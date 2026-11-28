@@ -171,8 +171,10 @@ export function usePersonalChatPaneScope(
     // An invalidated or stale bucket is not a refreshed list: keep the pane's
     // own load, which may be the newer answer.
     if (runtimeCatalogScopeNeedsRefresh(personalCatalogScopeKey)) return;
+    // A list with no usable model is no answer either: the pane's own load
+    // forces a read for exactly that case, so it must not be cancelled by one.
     const shared = getSharedRuntimeCatalog(personalCatalogScopeKey);
-    if (!shared) return;
+    if (!shared || !agentChatModelCatalogHasAvailableModels(shared)) return;
     requestSeqRef.current += 1;
     setCatalog(shared);
   }, [enabled, personalCatalogScopeKey, sharedCatalogVersion]);

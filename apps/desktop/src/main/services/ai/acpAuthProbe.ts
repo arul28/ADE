@@ -173,34 +173,34 @@ function publishResult(
   result: AcpAuthProbeResult,
   detail?: ProviderRuntimeFailureDetail,
 ): void {
+  switch (result.state) {
+    case "ready":
+      reportProviderRuntimeReady(provider);
+      break;
+    case "auth-failed":
+      reportProviderRuntimeAuthFailure(provider, result.message);
+      break;
+    case "runtime-failed":
+      reportProviderRuntimeFailure(provider, result.message, detail);
+      break;
+  }
   // A sign-in that changed state may now be a different account, whose models
   // differ. Only a sign-in change counts, compared with the last sign-in
   // verdict: a runtime failure (a timeout, a slow cold start) and its recovery
   // are the same account, and marking the list old on each flip started the
-  // agent again every time.
-  let signInChanged = false;
-  if (result.state === "ready" || result.state === "auth-failed") {
-    const before = lastSignInVerdict.get(provider);
-    signInChanged = before !== undefined && before !== result.state;
-    lastSignInVerdict.set(provider, result.state);
-  }
-  if (signInChanged) {
-    // Loaded on use: model discovery imports this module.
-    void import("../chat/acpHost/acpModelDiscovery")
-      .then((discovery) => discovery.markAcpModelCatalogStale(provider))
-      .catch(() => undefined);
-  }
-  switch (result.state) {
-    case "ready":
-      reportProviderRuntimeReady(provider);
-      return;
-    case "auth-failed":
-      reportProviderRuntimeAuthFailure(provider, result.message);
-      return;
-    case "runtime-failed":
-      reportProviderRuntimeFailure(provider, result.message, detail);
-      return;
-  }
+  // agent again every time. A refusal the probe could not name but the health
+  // record reads as a sign-in failure ("authentication failed") counts as one.
+  const verdict: "ready" | "auth-failed" | null = result.state === "runtime-failed"
+    ? (getProviderRuntimeHealth(provider)?.state === "auth-failed" ? "auth-failed" : null)
+    : result.state;
+  if (!verdict) return;
+  const before = lastSignInVerdict.get(provider);
+  lastSignInVerdict.set(provider, verdict);
+  if (before === undefined || before === verdict) return;
+  // Loaded on use: model discovery imports this module.
+  void import("../chat/acpHost/acpModelDiscovery")
+    .then((discovery) => discovery.markAcpModelCatalogStale(provider))
+    .catch(() => undefined);
 }
 
 /** Drop cached verdicts: one provider's after its sign-in changed, or all. */
