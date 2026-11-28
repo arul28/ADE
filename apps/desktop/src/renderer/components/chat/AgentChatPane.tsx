@@ -544,7 +544,7 @@ import { chatMentionMenu } from "./chatMentionClientRows";
 import { restingMentionSnapshot } from "./cloudMentionSnapshotCache";
 import { cloudMentionSnapshotFiles } from "../../../shared/cloudMentionSnapshot";
 import { CloudQueueSendCard, type CloudQueueSend } from "./CloudQueueSendCard";
-import { isAdeCloudComputer, useAdeCloudLaneComputers, useAdeCloudLaneForBinding } from "../../state/adeCloudLaneIndex";
+import { adeCloudLaneForBinding, isAdeCloudComputer, useAdeCloudLaneComputers, useAdeCloudLaneForBinding } from "../../state/adeCloudLaneIndex";
 import {
   LAUNCH_PROFILE_TITLE,
   type CliProvider,
@@ -14876,6 +14876,13 @@ export function AgentChatPane({
       // call went out.
       if (!sentInOneCall) assertActive?.();
       sentPromptHistory.record(prepared.text);
+      // The person's first message in a new chat on a DAEX Cloud computer: Pricing v3's proof. Its id is
+      // the chat's (a chat has one first message), as a new lane's launch names it, so it counts once.
+      noteCloudAdsSent(
+        { sessionId: createdSession.id, instanceId: adeCloudLaneForBinding(pin)?.instanceId ?? null, phoneId: null },
+        createdSession.id,
+        createdSession.id,
+      );
       if (canRefreshPinnedProject(pin)) {
         // The brain accepted the first turn. The create response still says idle,
         // so report the chat in flight: the new row reads "Working", not "Done",
@@ -18293,8 +18300,10 @@ export function AgentChatPane({
       }
       listPatch.flush();
       // The person sent a message: Pricing v3's proof for this chat's computer or iPhone.
+      // A new chat's first message counts too: the pane drew the draft (no chat yet), and this send made the chat.
       if (steerResult?.reason !== "queue_full") {
-        noteCloudAdsSent(cloudAdsProofRef.current, sessionId, steerResult?.steerId ?? sendIdentity?.record.clientSendId ?? null);
+        const proofTarget = justCreatedSession ? { ...cloudAdsProofRef.current, sessionId } : cloudAdsProofRef.current;
+        noteCloudAdsSent(proofTarget, sessionId, steerResult?.steerId ?? sendIdentity?.record.clientSendId ?? null);
       }
       if (steerResult?.reason === "queue_full") {
         // The steer queue is full — the backend dropped the message (and emitted
