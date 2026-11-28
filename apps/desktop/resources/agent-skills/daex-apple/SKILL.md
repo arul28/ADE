@@ -212,7 +212,7 @@ while you edit code and read screenshots. Before you start one:
      both are for that launch only. Keep env values free of spaces: one phone
      refuses them),
    - `daex apple open-url 'myapp://fixture?state=empty'`,
-   - `daex apple appearance dark|light`, `daex apple content-size ax-xl`,
+   - `daex apple appearance dark|light`, `daex apple content-size accessibility-extra-large`,
      `daex apple control location 37.77,-122.42`.
 4. **Stop between looks.** Run `daex apple stop` whenever your next look is
    more than about 2 minutes away (editing Swift, reading screenshots,
