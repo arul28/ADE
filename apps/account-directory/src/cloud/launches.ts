@@ -26,7 +26,9 @@ import {
   CLOUD_MAC_START_FAILED_SENTENCES,
   CLOUD_LAUNCH_OUT_OF_CREDITS,
   CLOUD_LAUNCH_OUT_OF_CREDITS_WAY_OUT,
+  CLOUD_LAUNCH_COMPUTER_KEPT,
   CLOUD_LAUNCH_SIGN_IN_TIMED_OUT,
+  CLOUD_LAUNCH_SIGN_IN_TIMED_OUT_KEPT,
   LEGACY_CLOUD_LAUNCH_SIGN_IN_TIMED_OUT,
   CLOUD_SIGN_IN_END_GRACE_MS,
   CLOUD_PATHS,
@@ -461,6 +463,17 @@ const RETRY_HOLD_MS = 5 * 60_000;
 const RETRY_STOPPED = "The retry stopped before its new computer was made. Retry again.";
 const retryHoldStopped = (row: LaunchRow, now: number): boolean => now - row.updated_at >= RETRY_HOLD_MS;
 
+/**
+ * A failed launch whose computer the server kept for its use: the error says
+ * the computer and its work are still there (unless the person deleted it
+ * since). The stored error stays as it was, for the sweeps that match it.
+ */
+function keptComputerError(error: string | null, kind: string | null): string | null {
+  if (error === LAUNCH_COMPUTER_DELETED || error === LEGACY_LAUNCH_COMPUTER_DELETED) return error;
+  if (isSignInNeverFinished(error)) return CLOUD_LAUNCH_SIGN_IN_TIMED_OUT_KEPT;
+  return `${error?.trim() || (kind === "lane" ? "The lane didn't start." : "The chat didn't start.")} ${CLOUD_LAUNCH_COMPUTER_KEPT}`;
+}
+
 export function recordOf(row: LaunchRow, now: number): CloudLaunchRecord {
   const neverJoined = joinNeverFinished(row, now);
   const retrying = row.state === "retrying";
@@ -469,6 +482,8 @@ export function recordOf(row: LaunchRow, now: number): CloudLaunchRecord {
   const retryStopped = retrying && retryHoldStopped(row, now);
   const ended = neverJoined || retryStopped || row.state === "failed" || row.state === "cancelled";
   const stages = parseJsonColumn<CloudLaunchStage[]>(row.stages_json, [], { launchId: row.launch_id, column: "stages_json" });
+  const computerInUse = !retrying && row.state !== "cancelled" && row.instance_id != null && (row.computer_used_at != null || row.sign_in_used_at != null);
+  const error = neverJoined ? JOIN_NEVER_FINISHED : retryStopped ? RETRY_STOPPED : row.error;
   return {
     launchId: row.launch_id,
     state: neverJoined || retryStopped ? "failed" : retrying ? "making" : row.state as CloudLaunchState,
@@ -488,11 +503,11 @@ export function recordOf(row: LaunchRow, now: number): CloudLaunchRecord {
     // (`pending`, drawn as a step not done) on one the person cancelled, which failed nowhere.
     stages: ended ? stages.map((stage) => (stage.status === "running" ? { ...stage, status: row.state === "cancelled" ? "pending" as const : "failed" as const } : stage)) : stages,
     sessionId: row.session_id,
-    error: neverJoined ? JOIN_NEVER_FINISHED : retryStopped ? RETRY_STOPPED : row.error,
+    error: ended && computerInUse ? keptComputerError(error, row.kind) : error,
     signIn: row.state === "waiting_for_sign_in" ? signInOfRow(row) : null,
     endNote: signInEndNoteOf({ ...row, state: neverJoined || retryStopped ? "failed" : row.state }),
     machine: row.kind === "machine" ? machineFactsOf(row) : null,
-    computerInUse: !retrying && row.state !== "cancelled" && row.instance_id != null && (row.computer_used_at != null || row.sign_in_used_at != null),
+    computerInUse,
     ...(row.kind !== "machine" && row.request_json?.includes('"os":"mac"') ? { os: "mac" as const } : {}),
     createdAt: row.created_at,
     updatedAt: row.updated_at,

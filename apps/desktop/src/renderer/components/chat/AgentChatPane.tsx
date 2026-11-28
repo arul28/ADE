@@ -11301,6 +11301,8 @@ export function AgentChatPane({
   // (model, effort, Fast, permission mode), not the composer's defaults.
   const seedComposerFromLaunch = useCallback((launch: ChatLaunchSnapshot): boolean => {
     const picked = getChatLaunchLocalRecord(launch.launchId)?.draftSnapshot ?? null;
+    // Moved to a free model in its sign-in step: the model that answers, not the pick at Send.
+    if (picked?.modelId && launch.modelId && isAdeFreeModelId(launch.modelId) && !isAdeFreeModelId(picked.modelId)) return false;
     if (!picked?.modelId) {
       // Started in another window, on another computer, or before a reload:
       // the launch itself carries what was picked at Send.

@@ -924,7 +924,13 @@ and cloud automations send it with no computer. Routes:
   proof on it, an outside agent's message, or an automation run. The server
   keeps such a computer, and a Retry makes the new one beside it, within the
   computer limit. The launch record's `computerInUse` says so, and a cancel
-  (which still deletes) warns first.
+  (which still deletes) warns first: the desktop and web confirms, and
+  `daex chat launch-status`. A failed launch with a kept computer reads its
+  error with "Your computer is still there with your work." added (the sign-in
+  timeout: "…Start the chat again to get a new sign-in page."), worded on the
+  server's record, so every screen says the same. The stored error stays as
+  it was for the sweeps. A launch the server says is cancelled, from any
+  screen, ends as a cancel on the desktop too, never a failure with a Retry.
 - Messages sent before the chat exists queue on the server (`launchMessages.ts`).
 - Continue launches: see
   [Continue a chat whose computer is gone](#continue-a-chat-whose-computer-is-gone-fork-continue).

@@ -46,6 +46,7 @@ import {
   DEFAULT_FINISHED_RETENTION_MS,
   DEFAULT_RESUME_DELAY_MS,
   LaunchCancelled,
+  LaunchCancelledOnServer,
   LaunchStepError,
   MAX_QUEUED_MESSAGES,
   RESUBSCRIBE_ATTEMPTS,
@@ -689,6 +690,16 @@ export function createCloudLaneLaunchService(deps: CloudLaneLaunchDeps) {
       await handOff(record, brain);
     } catch (error) {
       if (error instanceof LaunchCancelled || error instanceof CloudCreateCancelled || record.snapshot.phase === "cancelled" || disposed) return;
+      if (error instanceof LaunchCancelledOnServer) {
+        // Cancelled from the web, the phone, the CLI or another desktop: a cancel here too, not a failure to retry.
+        record.snapshot.cloud.endNote = error.endNote;
+        markCancelled(record);
+        stopFollowing(record.snapshot.launchId);
+        publish(record);
+        logger.info("cloud_lane_launch.cancelled_on_server", { launchId: record.snapshot.launchId, instanceId: record.snapshot.cloud.instanceId });
+        await cleanUp(record, { serverCancelled: true });
+        return;
+      }
       fail(record, error instanceof LaunchStepError && error.onSignIn ? null : failingStage(record), error);
     }
   };
@@ -708,6 +719,21 @@ export function createCloudLaneLaunchService(deps: CloudLaneLaunchDeps) {
   // ---------------------------------------------------------------------------
 
   /** Cancel's cleanup; a create still in flight is followed until its computer shows up and is deleted. */
+  /** Cancelled here: rows not done are skipped, and messages queued for the chat go with it. */
+  const markCancelled = (record: CloudLaneLaunchRecord): void => {
+    record.snapshot.phase = "cancelled";
+    record.snapshot.error = null;
+    record.snapshot.queuedMessages = [];
+    record.pendingMessageIds = [];
+    for (const stage of record.snapshot.stages) {
+      if (stage.status === "running" || stage.status === "pending") {
+        stage.status = "skipped";
+        stage.endedAt = nowIso();
+      }
+    }
+    record.snapshot.endedAt = nowIso();
+  };
+
   const cleanUp = async (record: CloudLaneLaunchRecord, options: { serverCancelled?: boolean } = {}): Promise<void> => {
     const launchId = record.snapshot.launchId;
     try {
@@ -952,17 +978,7 @@ export function createCloudLaneLaunchService(deps: CloudLaneLaunchDeps) {
     }
     const runtime = runtimeFor(launchId);
     const pipeline = runtime.pipeline;
-    record.snapshot.phase = "cancelled";
-    record.snapshot.error = null;
-    record.snapshot.queuedMessages = [];
-    record.pendingMessageIds = [];
-    for (const stage of record.snapshot.stages) {
-      if (stage.status === "running" || stage.status === "pending") {
-        stage.status = "skipped";
-        stage.endedAt = nowIso();
-      }
-    }
-    record.snapshot.endedAt = nowIso();
+    markCancelled(record);
     runtime.abort.abort();
     stopFollowing(launchId);
     publish(record);

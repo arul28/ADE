@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { isAdeCloudComputer } from "../../../state/adeCloudLaneIndex";
+import { isForgottenAdeCloudComputer } from "../../../state/adeCloudLaneIndex";
 import type { GitHubStatus, LaneSummary, OpenProjectBinding, UsageSnapshot } from "../../../../shared/types";
 import type { AttentionItem } from "../../../../shared/types/attention";
 import { isProviderInstanceProvider } from "../../../../shared/types/providerInstances";
 import { countActivityBoardColumns } from "../../../../shared/attention/activityBoardColumn";
 import { selectActiveProjectRoot, selectActiveProjectStateKey, useAppStore, workViewStoreForProject } from "../../../state/appStore";
 import { useActivityStore } from "../../../state/activityStore";
-import { useProjectMachines } from "../../../state/projectMachines";
+import { isAdeCloudProjectMachine, useProjectMachines } from "../../../state/projectMachines";
 import { activityAgentItemsWithDismissed } from "../../activity/activityPriority";
 import { useUsageSnapshot } from "../../usage/useUsageSnapshot";
 import { usageLeftLevel } from "../../usage/usageDesign";
@@ -72,8 +72,11 @@ export function SituationalSuggestions(props: Props): null {
   const { machines, settled: machinesSettled } = useProjectMachines(props.enabled);
   const otherMachines = machines.filter((machine) => !machine.isThisMachine);
   // Work goes by @ to another computer: not the one the tab works on, nor a lane's ADE Cloud computer (it has one lane).
+  // A DAEX Cloud computer is matched by its key too (its hostname may not be read yet), and one this window
+  // deleted stays out while the list still shows it online.
   const onlineMachineName = otherMachines.find((machine) => (
-    machine.online && !machine.isActiveBinding && !isAdeCloudComputer({ hostname: machine.hostname })
+    machine.online && !machine.isActiveBinding && !isAdeCloudProjectMachine(machine)
+    && !isForgottenAdeCloudComputer({ hostname: machine.hostname, machineKey: machine.machineId })
   ))?.machineName ?? null;
 
   useUsageLowSuggestion(props);

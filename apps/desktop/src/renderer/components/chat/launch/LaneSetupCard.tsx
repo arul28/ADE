@@ -39,6 +39,7 @@ import type {
 import {
   CHAT_LAUNCH_REFUSED_TITLE,
   CHAT_LAUNCH_STAGE_ORDER,
+  CLOUD_LAUNCH_IN_USE_CANCEL_NOTE,
   LANE_SETUP_CARD_TEMPLATE_METRIC,
   chatLaunchErrorMessage,
   chatLaunchHasWarnings,
@@ -468,7 +469,7 @@ export function LaneSetupCard({
       title: name === "cancel" || cloudLaunch ? "Cancel this launch?" : "Delete this launch?",
       message: cloudLaunch
         // An ADE Cloud lane's computer was made for it alone: it goes too.
-        ? `${BRAND.NAME} stops the setup and deletes the ${BRAND.CLOUD_NAME} computer it made for this lane. Your prompt goes back into the composer.`
+        ? `${BRAND.NAME} stops the setup and deletes the ${BRAND.CLOUD_NAME} computer it made for this lane.${snapshot.cloud?.computerInUse ? ` ${CLOUD_LAUNCH_IN_USE_CANCEL_NOTE}` : ""} Your prompt goes back into the composer.`
         : laneExists
           ? `${BRAND.NAME} deletes the lane it created for this ${subject} — its worktree and its local and remote branch — and the ${subject} itself. Your prompt goes back into the composer.`
           : "Setup stops before a lane is created. Your prompt goes back into the composer.",

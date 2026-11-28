@@ -172,6 +172,67 @@ describe("a cloud lane launch whose computer still clones", () => {
   });
 });
 
+describe("a cloud lane launch cancelled on another device", () => {
+  it("ends as a cancel with the server's end note, and the desktop sends no cancel of its own", async () => {
+    const recordsDir = fs.mkdtempSync(path.join(os.tmpdir(), "cloud-lane-launch-"));
+    const stages = HANDED_OFF_RECORD.snapshot.stages.map((stage) => ({
+      ...stage,
+      ...(["computer", "join"].includes(stage.id)
+        ? { startedAt: "2026-11-16T01:08:00.000Z" }
+        : { status: stage.id === "clone" ? "running" : "pending", startedAt: null, endedAt: null, detail: null }),
+    }));
+    fs.writeFileSync(path.join(recordsDir, `${LAUNCH_ID}.json`), JSON.stringify({
+      ...HANDED_OFF_RECORD,
+      targetId: null,
+      sequenceBase: 0,
+      snapshot: { ...HANDED_OFF_RECORD.snapshot, stages, cloud: { ...HANDED_OFF_RECORD.snapshot.cloud, binding: null, handedOff: false } },
+    }));
+    const server = {
+      launchId: LAUNCH_ID, state: "joined", kind: "chat", sizeId: "medium", projectOrigin: "github.com/arul28/ade", laneId: null, laneName: null,
+      instanceId: INSTANCE_ID, request: null, approval: null, sessionId: null, error: null, endNote: null as string | null, createdAt: 1, updatedAt: 1, expiresAt: 0,
+      stages: [{ id: "computer", status: "done" }, { id: "join", status: "done" }, { id: "clone", status: "running", detail: "arul28/ade" }],
+    };
+    let reads = 0;
+    const fetch = vi.fn(async (_url: string, init: { method: string }) => {
+      // The phone cancels after a few reads: the server answers the cancel from then on.
+      if (init.method === "GET" && ++reads === 3) Object.assign(server, { state: "cancelled", endNote: "Nothing was charged for the wait." });
+      return new Response(JSON.stringify(server), { status: 200 });
+    });
+    let ended: (phase: string) => void = () => undefined;
+    const end = new Promise<string>((resolve) => { ended = resolve; });
+    const instance = { id: INSTANCE_ID, status: "running", metadata: { ade_request_id: LAUNCH_ID } };
+    const service = createCloudLaneLaunchService({
+      recordsDir,
+      logger: quiet,
+      emit: (event: { launch?: { phase: string } }) => {
+        if (event.launch?.phase === "cancelled" || event.launch?.phase === "failed") ended(event.launch.phase);
+      },
+      creator: {
+        client: async () => ({ getInstance: async () => instance, listInstances: async () => [instance], deleteInstance: async () => undefined }),
+        directoryBaseUrl: () => "https://account.test",
+        getAccountToken: async () => "token",
+        fetch,
+      },
+      removeAccountMachine: async () => undefined,
+      forgetMachineConnections: () => undefined,
+      pairMachine: async (machineKey: string) => ({ targetId: machineKey }),
+      connect: async () => true,
+      listProjects: async () => [],
+      resolveBinding: vi.fn(),
+      callChatAction: vi.fn(),
+      subscribeChatLaunchEvents: async () => () => undefined,
+      sleep: () => new Promise<void>((resolve) => { setTimeout(resolve, 1); }),
+      resumeDelayMs: 0,
+    } as unknown as CloudLaneLaunchDeps);
+    services.push(service);
+
+    expect(await end).toBe("cancelled");
+    const snapshot = await service.get({ launchId: LAUNCH_ID });
+    expect(snapshot).toMatchObject({ phase: "cancelled", error: null, cloud: { endNote: "Nothing was charged for the wait." } });
+    expect(fetch.mock.calls.filter(([url, init]) => init.method === "DELETE" && String(url).includes(LAUNCH_ID))).toEqual([]);
+  });
+});
+
 describe("a cloud chat launch's model", () => {
   /** Starts a chat launch with these create fields and returns the model its saved record carries to the server and the computer. */
   async function savedModel(create: Record<string, unknown>) {
