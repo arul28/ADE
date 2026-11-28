@@ -489,6 +489,9 @@ const MAC_WAY_OUT = {
   ads_off: " A Mac runs on credits from a plan, or turn ads on and use a Small Linux computer.",
 } as const;
 
+/** A Mac's out-of-credits sentence with its way out (`MAC_WAY_OUT`). */
+const macOutOfHoursSentence = (way: string): string => `You're out of DAEX Cloud credits for this period.${way}`;
+
 function macOutOfHours(account: AccountRow, smallFree: boolean, freeGithub: CloudFreePlanGithub | null, wayOut: keyof typeof SMALL_WAY_OUT | null): Response {
   // A GitHub hold names itself, for a Mac too.
   if (freeGithub?.sentence) return outOfHours(account, smallFree, freeGithub, wayOut);
@@ -497,7 +500,7 @@ function macOutOfHours(account: AccountRow, smallFree: boolean, freeGithub: Clou
     : hasNoFreePlan(account) ? MAC_WAY_OUT.plan
       : smallFree ? MAC_WAY_OUT.small_free
         : MAC_WAY_OUT[wayOut ?? "plan"];
-  return fail("out_of_hours", `You're out of DAEX Cloud credits for this period.${way}`, 402);
+  return fail("out_of_hours", macOutOfHoursSentence(way), 402);
 }
 
 /**
@@ -2376,10 +2379,13 @@ async function routeCloudRequest(request: Request, env: CloudEnv, waitUntil?: Cl
   return knowsPricingV3(request) ? wayOutHere(request, env, caller.userId, routed) : todaysOutOfHours(env, caller.userId, routed);
 }
 
-/** Free's "ads off" way out, and the one it becomes where this request's messages count with ads (`adsOnHere`). */
+/**
+ * Free's "ads off" way out, and the one it becomes where this request's messages count with ads (`adsOnHere`).
+ * Built with the same functions that write the refusal, so the two can't drift apart.
+ */
 const ADS_OFF_TO_ON: ReadonlyMap<string, string> = new Map([
   [outOfHoursSentence(false, "ads_off"), outOfHoursSentence(false, "ads_on")],
-  [`You're out of DAEX Cloud credits for this period.${MAC_WAY_OUT.ads_off}`, `You're out of DAEX Cloud credits for this period.${MAC_WAY_OUT.ads_on}`],
+  [macOutOfHoursSentence(MAC_WAY_OUT.ads_off), macOutOfHoursSentence(MAC_WAY_OUT.ads_on)],
 ]);
 
 /**
