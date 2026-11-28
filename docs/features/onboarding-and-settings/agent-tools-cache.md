@@ -66,7 +66,7 @@ Node (Pi's terminal runtime only) and Muse. Versions are in the manifest.
 Still bundled: `@cursor/sdk` (Cursor chats; small, reached by bare `import()`),
 `@factory/droid-sdk` (pure JS), and the JS launcher/SDK halves of the npm tools
 (`@anthropic-ai/claude-agent-sdk`, `@openai/codex`, `@opencode/client`,
-`@github/copilot-sdk`). Only their native platform siblings move to the cache.
+`@microsoft/copilot-sdk`). Only their native platform siblings move to the cache.
 
 ## The manifest
 
@@ -75,7 +75,7 @@ Still bundled: `@cursor/sdk` (Cursor chats; small, reached by bare `import()`),
 | Input | Tools |
 |---|---|
 | `apps/ade-cli/package-lock.json` | `codex`, `claude-code`, `opencode` |
-| `apps/desktop/package-lock.json` | `copilot` (paired with `@github/copilot-sdk`, a desktop dependency; an SDK bump alone fails `tools:manifest:check`) |
+| `apps/desktop/package-lock.json` | `copilot` (paired with `@microsoft/copilot-sdk`, a desktop dependency; an SDK bump alone fails `tools:manifest:check`) |
 | `apps/ade-cli/scripts/muse-release.json` | `muse` (generation fails when its `sdkVersion` is not the locked `@muse-code/sdk`) |
 | `apps/ade-cli/scripts/pins/<tool>.json` | `droid`, `grok`, `qwen`, `kimi`, `devin`, `antigravity`, `pi`, `copilot-cli`, `cursor-cli`, `node` |
 
@@ -458,7 +458,7 @@ A bump is a product change: run the new version in DAEX before it merges.
 
 - **Lockfile tools**: edit the version in `apps/ade-cli/package.json`,
   reinstall, run `npm run tools:manifest` in `apps/ade-cli`, commit manifest and
-  lockfile together. `@github/copilot-sdk` is bumped in `apps/desktop` first;
+  lockfile together. `@microsoft/copilot-sdk` is bumped in `apps/desktop` first;
   `@muse-code/sdk` in both apps, then `npm run tools:muse-pin`.
 - **Vendor pins**: `npm run tools:pin -- <tool> [version]` (newest stable by
   default; `--latest-version` prints it). Set `GITHUB_TOKEN` for `qwen` and

@@ -1,7 +1,8 @@
 # GitHub Copilot SDK provider
 
-Copilot chats run on the official `@github/copilot-sdk`, driving the Copilot
-runtime that SDK ships (pinned and downloaded by DAEX). It is an SDK provider
+Copilot chats run on the official `@microsoft/copilot-sdk` (the 2.x line that
+replaced the deprecated `@github/copilot-sdk`), driving the Copilot runtime
+that SDK ships (pinned and downloaded by DAEX). It is an SDK provider
 like Droid and Cursor, not an ACP provider: DAEX never starts `copilot --acp`.
 The provider id is `copilot`. Terminals run the separate pinned `copilot-cli`.
 
@@ -54,22 +55,29 @@ renderer or iOS.
   standalone runtime's build installs only that package, and the CLI bundle
   inlines the SDK from there. Bump both together; `verify-built-cli.mjs`
   fails a build whose bundles name a package `apps/ade-cli` does not install.
-- `@github/copilot-sdk` 1.0.34 (`apps/desktop/package.json`) ships runtime
-  1.0.112 in `@github/copilot-sdk-<platform>`. DAEX pins it as tool `copilot`
-  (from `package-lock.json`) and downloads it to `~/.ade/tools`; the installer
-  does not carry it. The worker starts it via `RuntimeConnection.forStdio`.
+- `@microsoft/copilot-sdk` 2.0.4 (`apps/desktop/package.json`) ships runtime
+  1.0.117 (SDK protocol 4) in `@microsoft/copilot-sdk-<platform>`. DAEX pins
+  it as tool `copilot` (from `package-lock.json`) and downloads it to
+  `~/.ade/tools`; the installer does not carry it.
+- The worker starts it as a child process with
+  `RuntimeConnection.forSpawnedStdio` (`--headless --no-auto-update
+  --log-level error --stdio`) and client `mode: "coding-agent"`. SDK 2's own
+  default is to load the runtime into the worker process; DAEX never does,
+  since it runs its own pinned runtime with its own env and home.
 - The terminal pin `copilot-cli` (`apps/ade-cli/scripts/pins/copilot-cli.json`)
-  is 1.0.117, newer than the chat runtime. They differ because 1.0.34 is the
-  last `@github/copilot-sdk`: the package is deprecated in favour of
-  `@microsoft/copilot-sdk` 2.x, whose 2.0.4 pairs with 1.0.117, and that move
-  is a separate migration. The runtime must stay the version its SDK names (the
-  SDK's `package.json` `copilotCliVersion`), so the chat side cannot take
-  1.0.117 on its own. Both share `~/.copilot`, so a session the 1.0.117
-  terminal wrote can be continued as a chat on the older runtime; that is the
-  pairing to check after a bump.
-- A chat bump is `npm install @github/copilot-sdk@<v>` in `apps/desktop` and in
-  `apps/ade-cli`, then `npm run tools:manifest` in `apps/ade-cli`; a terminal
+  is 1.0.117 too, so a chat and a terminal run the same Copilot. The runtime
+  must stay the version its SDK names (the SDK's `package.json`
+  `copilotCliVersion`); move `copilot-cli` to that version with a chat bump.
+  Both share `~/.copilot`, so a session one wrote can be continued in the
+  other; that is the pairing to check after a bump.
+- A chat bump is `npm install @microsoft/copilot-sdk@<v>` in `apps/desktop` and
+  in `apps/ade-cli`, then `npm run tools:manifest` in `apps/ade-cli`; a terminal
   bump is `npm run tools:pin -- copilot-cli <v>`.
+- SDK 2 groups session options (`inference`, `permissions`, `interaction`,
+  `mcp`, `events`, `tools`, `state`, `filesystem`, `instructions`, `skills`,
+  `github`); the worker's `sessionConfig` is the one place that builds them.
+  Upstream's migration guide is `docs/v2-breaking-changes.md` in
+  `microsoft/copilot-sdk`.
 - Download happens at launch / `daex serve` when the machine shows signs of
   Copilot (CLI, token env, `~/.copilot`, `gh auth`), else on first status hit or
   first chat/task. See
@@ -128,7 +136,7 @@ renderer or iOS.
 - **Context tier** (`copilotContextTier`: `default` | `long_context`) is kept
   only on rows listing `long_context`. The chip toggles it.
 - **Auto profile** (`copilotAutoTier`: Efficiency, Balance, Intelligence)
-  replaces the effort picker on Auto. Sent as `capi: { autoTier }` on
+  replaces the effort picker on Auto. Sent as `github.capi.autoTier` on
   create/resume; live via `session.setAutoTier`. A `pending` answer shows
   "Applies from the next message"; `session.auto_tier_switch_failed` restores
   the last confirmed profile.
@@ -151,10 +159,11 @@ with session create and resume (`permissionMode`), so a resumed session never
 starts a turn in the mode it was saved with. Plan's session mode, and the check
 of what Copilot accepted, still follow once the session is open.
 
-**Read-only commands still ask in Ask.** Copilot 1.0.112 says it runs commands
-it recognizes as read-only without asking, but on Windows (PowerShell) `git
-status`, `ls` and `Get-Content` all reached DAEX's card in a live check; Copilot
-marked each one `readOnly: false`. macOS and Linux shells were not checked.
+**Read-only commands still ask in Ask.** Copilot says it runs commands it
+recognizes as read-only without asking, but on Windows (PowerShell) `git
+status`, `git log`, `ls`, `Get-ChildItem` and `Get-Content` all reached DAEX's
+card in live checks on runtimes 1.0.112 and 1.0.117; Copilot marked each one
+`readOnly: false`. macOS and Linux shells were not checked.
 
 - **Allow for this session** appears only when Copilot can remember it
   (`canOfferSessionApproval` plus a `promptRequest` to scope the rule). The
@@ -183,9 +192,11 @@ marked each one `readOnly: false`. macOS and Linux shells were not checked.
   switch to Auto" or "Wait for the limit"; the error (and usage-limit resume)
   shows only if the user waits.
 - **"Copilot can't use <model> on this account."** The chat's model is not in
-  the account's model list. Runtime 1.0.112 says so as "does not support
-  reasoning effort configuration" when the chat has an effort, or "Model … is
-  not available" at send; DAEX shows this line for both
+  the account's model list. Runtime 1.0.117 opens the session and fails the
+  first send with `Execution failed: Model "…" is not available.`, with or
+  without an effort; 1.0.112 refused at open with "does not support reasoning
+  effort configuration" when the chat had an effort. DAEX shows this line for
+  both
   (`copilotModelUnavailableMessage`) and does not report it to Sentry.
 - A live setting change Copilot refuses closes the session (conversation kept);
   the next message reopens it. A change to a stricter level stops a running turn
@@ -213,6 +224,10 @@ commands."
   - A full `assistant.message` is skipped when its deltas streamed.
   - `tool.execution_complete` `fileEdits` → file-change rows with diffs from
     `result.detailedContent`; write approvals also carry a `diff`.
+  - A running shell call's `tool.shell_output` chunks (append-only; runtime
+    1.0.117 no longer sends the cumulative `tool.execution_partial_result`)
+    are joined per call, so the live row shows the output so far (its last
+    64,000 characters); the finished call's result replaces it.
   - `session.todos_changed` → re-read via `rpc.plan.readSqlTodos()`.
   - `session.usage_info` drives the context meter.
   - `session.error` is classed by `errorType`, then `errorCode`, then HTTP
@@ -287,7 +302,7 @@ server in the user's Copilot config (fail closed if unlistable),
 - **Fork** (Copilot → Copilot) uses the SDK's session fork, cut at the next
   top-level user message after the chosen turn; refused mid-turn. Same-machine
   handoff fork is offered; cross-machine fork is not.
-- **Journal checkpoints.** Runtime 1.0.112 can split a long session's event log
+- **Journal checkpoints.** Runtime 1.0.112 and later can split a long session's event log
   into numbered archives and a replay head whose records carry `checkpoint:
   true` (copies, not new turns). Fork boundaries and the turn-to-event mapping
   skip those copies, so a turn that lives only in an archive is refused with
