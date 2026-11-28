@@ -1036,6 +1036,7 @@ import type {
   ChatLaunchCompleteClientArgs,
   ChatLaunchEvent,
   ChatLaunchIdArgs,
+  ChatLaunchCancelArgs,
   ChatLaunchQueueMessageArgs,
   ChatLaunchSnapshot,
   LaneOverlayOverrides,
@@ -9081,7 +9082,7 @@ const adeBridge = {
       const cloudIds = new Set(cloud.map((snapshot) => snapshot.launchId));
       return [...runtime.filter((snapshot) => !cloudIds.has(snapshot.launchId)), ...cloud];
     },
-    cancel: (args: ChatLaunchIdArgs, pin?: OpenProjectBinding | null): Promise<ChatLaunchSnapshot | null> =>
+    cancel: (args: ChatLaunchCancelArgs, pin?: OpenProjectBinding | null): Promise<ChatLaunchSnapshot | null> =>
       callChatLaunchById<ChatLaunchSnapshot | null>("cancel", "cancelLaunch", args, pin),
     retry: (args: ChatLaunchIdArgs, pin?: OpenProjectBinding | null): Promise<ChatLaunchSnapshot | null> =>
       callChatLaunchById<ChatLaunchSnapshot | null>("retry", "retryLaunch", args, pin),

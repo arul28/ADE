@@ -568,11 +568,15 @@ export async function queueAccountCloudMessage(launchId: string, text: string): 
   poller?.kick();
 }
 
-/** Cancels a launch (deletes its computer before the agent starts). */
-export async function cancelAccountCloudLaunch(launchId: string): Promise<void> {
+/**
+ * Cancels a launch (deletes its computer before the agent starts).
+ * `deleteComputer`: the person saw that someone used the computer and chose to delete that work too; without it,
+ * the server keeps such a computer and the answer says so (`keptComputerId`, its error).
+ */
+export async function cancelAccountCloudLaunch(launchId: string, options: { deleteComputer?: boolean } = {}): Promise<void> {
   const api = bridge();
   if (!api) return;
-  const record = await api.cancel(launchId);
+  const record = await api.cancel(launchId, options);
   patchEntry(launchId, { record });
 }
 

@@ -681,7 +681,7 @@ export function createWebCloudLaunchesNamespace(
     uploadFile: (launchId, fileId, bytes, contentType) => api().uploadLaunchFile(launchId, fileId, bytes, contentType),
     status: (launchId) => api().launchStatus(launchId),
     active: () => api().activeLaunches(),
-    cancel: (launchId) => api().cancelLaunch(launchId),
+    cancel: (launchId, options) => api().cancelLaunch(launchId, options),
     messages: (launchId) => api().launchMessages(launchId),
     addMessage: (launchId, message) => api().addLaunchMessage(launchId, message),
     signIns: () => api().accountSignIns(),

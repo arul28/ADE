@@ -326,8 +326,8 @@ const ADE_ACTION_INPUT_CONTRACTS: AdeActionInputContractTable = {
       example: "daex cloud resize --free 8 --reason \"the Android emulator's first boot needs 7.2 GB\"",
     },
     lane_launch_cancel: {
-      description: "Stop a DAEX Cloud lane launch before its chat starts, and delete the computer made for it. Only the chat that started it, or the person.",
-      input: "object { launchId: string }",
+      description: "Stop a DAEX Cloud lane launch before its chat starts, and delete the computer made for it. Only the chat that started it, or the person. A computer someone used meanwhile is kept unless the person passes deleteComputer.",
+      input: "object { launchId: string, deleteComputer?: boolean (the person only: delete a computer someone used, and that work) }",
       example: "daex chat launch-cancel <launchId> --machine cloud",
     },
     sleep: {

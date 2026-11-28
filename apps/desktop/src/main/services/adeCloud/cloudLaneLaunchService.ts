@@ -21,6 +21,7 @@ import type {
   ChatLaunchCompleteClientArgs,
   ChatLaunchEvent,
   ChatLaunchIdArgs,
+  ChatLaunchCancelArgs,
   ChatLaunchQueueMessageArgs,
   ChatLaunchSnapshot,
   ChatLaunchStage,
@@ -33,7 +34,7 @@ import { getErrorMessage } from "../shared/utils";
 import { CloudCreateCancelled, normalizeCloudMachineName } from "./cloudMachineCreator";
 import { lookUpCloudInstance } from "./cloudPendingCreates";
 import { createCloudLaneComputerStages } from "./cloudLaneComputerStages";
-import { CLOUD_AUTO_SIZE, cloudAutoSizeSentence } from "../../../../../account-directory/src/cloud/contract";
+import { CLOUD_AUTO_SIZE, CLOUD_LAUNCH_CANCELLED_COMPUTER_KEPT, cloudAutoSizeSentence } from "../../../../../account-directory/src/cloud/contract";
 import { launchFileName } from "./cloudLaunchFileCopies";
 import { createCloudLaneLaunchRecordStore, type CloudLaneLaunchRecord } from "./cloudLaneLaunchRecords";
 import {
@@ -744,8 +745,21 @@ export function createCloudLaneLaunchService(deps: CloudLaneLaunchDeps) {
     record.snapshot.endedAt = nowIso();
   };
 
-  const cleanUp = async (record: CloudLaneLaunchRecord, options: { serverCancelled?: boolean } = {}): Promise<void> => {
+  const cleanUp = async (record: CloudLaneLaunchRecord, options: { serverCancelled?: boolean; computerKept?: boolean } = {}): Promise<void> => {
     const launchId = record.snapshot.launchId;
+    // Someone used its computer and the person never chose to delete that work: it stays, a plain computer of the account.
+    const keep = () => {
+      logger.info("cloud_lane_launch.cancelled_computer_kept", { launchId, instanceId: record.snapshot.cloud.instanceId });
+      // Said where the cancel's end note shows (the cancel's toast), after what the wait cost.
+      const note = record.snapshot.cloud.endNote?.trim();
+      record.snapshot.cloud.endNote = note && !note.includes(CLOUD_LAUNCH_CANCELLED_COMPUTER_KEPT) ? `${note} ${CLOUD_LAUNCH_CANCELLED_COMPUTER_KEPT}` : CLOUD_LAUNCH_CANCELLED_COMPUTER_KEPT;
+      record.cleanupDone = true;
+      publish(record);
+    };
+    if (options.computerKept) {
+      keep();
+      return;
+    }
     try {
       // The server's cancel first: it deletes the computer, also one its create
       // is still making. `cancel` already asked (`serverCancelled`); this is ADE
@@ -753,6 +767,10 @@ export function createCloudLaneLaunchService(deps: CloudLaneLaunchDeps) {
       // tries once more.
       if (!options.serverCancelled && !isHandedOff(record) && record.via === "server") {
         const answer = await cancelOnServer(record);
+        if (answer === "kept") {
+          keep();
+          return;
+        }
         if (answer === "started") {
           // Its agent runs there (a cancel from before the server was asked first): that computer stays.
           logger.warn("cloud_lane_launch.cancelled_launch_running", { launchId });
@@ -963,17 +981,23 @@ export function createCloudLaneLaunchService(deps: CloudLaneLaunchDeps) {
       .sort((a, b) => a.startedAt.localeCompare(b.startedAt));
   };
 
-  const cancel = async (args: ChatLaunchIdArgs): Promise<ChatLaunchSnapshot | null> => {
+  const cancel = async (args: ChatLaunchCancelArgs): Promise<ChatLaunchSnapshot | null> => {
     const record = recordFor(args);
     if (!record) return null;
     const launchId = record.snapshot.launchId;
     if (record.snapshot.phase === "cancelled") return served(record);
     if (record.snapshot.agentStarted || record.snapshot.phase === "completed") throw new Error(chatLaunchAlreadyStartedMessage(record.snapshot.kind));
+    // Sent only after the person saw that someone used the computer and chose to delete that work too.
+    const deleteComputer = args.deleteComputer === true;
     const computerGone = record.snapshot.cloud.computerGone === true;
+    // A computer someone used, with no such choice: the launch ends, the computer stays.
+    let computerKept = false;
     if (computerGone) {
       // No brain to ask: the server's launch row is closed too, as far as it answers.
-      await cancelOnServer(record);
+      await cancelOnServer(record, { deleteComputer });
     } else if (isHandedOff(record)) {
+      // This app deletes a handed-off launch's computer itself: the server's word on its use is the last it read.
+      computerKept = !deleteComputer && record.snapshot.cloud.computerInUse === true;
       const binding = record.snapshot.cloud.binding!;
       // The brain refuses once the agent runs; then nothing here is deleted.
       const brain = await deps.callChatAction(binding, "cancelLaunch", { args: { launchId } }) as ChatLaunchSnapshot | null;
@@ -982,9 +1006,10 @@ export function createCloudLaneLaunchService(deps: CloudLaneLaunchDeps) {
     } else if (record.via === "server") {
       // The server's word first: the computer can start its agent before this
       // app has paired and read it, and then its work is never deleted here.
-      const answer = await cancelOnServer(record);
+      const answer = await cancelOnServer(record, { deleteComputer });
       if (answer === "started") throw new Error(chatLaunchAlreadyStartedMessage(record.snapshot.kind));
       if (answer === "unreached") throw new Error(`${BRAND.NAME} can't reach ${BRAND.CLOUD_NAME} to cancel this launch. Try again in a moment.`);
+      computerKept = answer === "kept";
     }
     const runtime = runtimeFor(launchId);
     const pipeline = runtime.pipeline;
@@ -996,7 +1021,7 @@ export function createCloudLaneLaunchService(deps: CloudLaneLaunchDeps) {
     if (pipeline) {
       await Promise.race([pipeline, sleep(CANCEL_PIPELINE_WAIT_MS)]);
     }
-    await cleanUp(record, { serverCancelled: computerGone || (!isHandedOff(record) && record.via === "server") });
+    await cleanUp(record, { serverCancelled: computerGone || (!isHandedOff(record) && record.via === "server"), computerKept });
     return served(record);
   };
 

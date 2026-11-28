@@ -1281,7 +1281,7 @@ export type CliPlan =
       /** `lanes create`: the lane alone on ADE Cloud, when the command runs with `--machine cloud`. Ignored otherwise. */
       cloudLaneCreate?: CloudLaneCreateDraft;
       /** `chat launch-status|launch-cancel --machine cloud`: the brain's `cloud` action for it. */
-      cloudLaneCall?: { action: "lane_launch_status" | "lane_launch_cancel"; launchId: string };
+      cloudLaneCall?: { action: "lane_launch_status" | "lane_launch_cancel"; launchId: string; deleteComputer?: boolean };
       /**
        * `shell start --wait`: after the shell starts, follow its output until
        * it ends, and exit with its exit code (see `followShellToExit`).
@@ -3137,7 +3137,8 @@ ${CHAT_CLOUD_HELP}    $ daex chat actions --personal --text            List mach
     $ daex chat launches --text                     List new-lane launches running or recently finished on the brain
     $ daex chat launch-status <launch>              One launch's stages (exit 1 when unknown or expired)
     $ daex chat launch-cancel <launch>              Cancel a launch before its agent starts; deletes its chat, lane, and branch
-                                                    (a cloud launch: its computer too, with any other work on it; launch-status says so)
+                                                    (a cloud launch: its computer too; one someone else used is kept unless you
+                                                    pass --delete-computer, which deletes that work too; launch-status says so)
     $ daex chat send <session> --text "next step"   Send a message; steers automatically if the turn is active
     $ daex chat show <session>                      Session summary (title, provider, model, activity report)
     $ daex chat status <session>                    Live turn status: RUNNING / BLOCKED / WAITING / IDLE
@@ -12433,8 +12434,8 @@ export function formatChatLaunch(value: unknown): string {
     ["stages", formatChatLaunchStages(snapshot)],
     ["now", liveDetail ? `${asString(live!.id) ?? "?"}: ${liveDetail}` : null],
     ["queued", queued > 0 ? `${queued} message${queued === 1 ? "" : "s"}` : null],
-    // Someone used its computer meanwhile: `launch-cancel` deletes that work too.
-    ["cancel", isRecord(snapshot.cloud) && snapshot.cloud.computerInUse === true && (snapshot.phase === "running" || snapshot.phase === "failed") ? CLOUD_LAUNCH_IN_USE_CANCEL_NOTE : null],
+    // Someone used its computer meanwhile: `launch-cancel` keeps it, and only `--delete-computer` deletes that work too.
+    ["cancel", isRecord(snapshot.cloud) && snapshot.cloud.computerInUse === true && (snapshot.phase === "running" || snapshot.phase === "failed") ? `${CLOUD_LAUNCH_IN_USE_CANCEL_NOTE.replace(/; that work is deleted too\.$/, ".")} launch-cancel keeps the computer; launch-cancel --delete-computer deletes it and that work.` : null],
     ["error", snapshot.error],
     ["wait", wrapper?.error === "timed_out" ? `timed out after ${String(wrapper.elapsedMs)}ms` : null],
     ["link", wrapper?.link],
@@ -13159,13 +13160,15 @@ function buildChatPlan(args: string[]): CliPlan {
       "launchId",
     );
     const cancel = sub === "launch-cancel";
+    // The person's choice to delete work someone did on the cloud computer too (launch-status names it); without it that computer is kept.
+    const deleteComputer = cancel && readFlag(args, ["--delete-computer"]);
     return {
       kind: "execute",
       label: `chat ${sub}`,
       formatter: "chat-launch",
       steps: [actionStep("result", "chat", cancel ? "cancelLaunch" : "getLaunch", { launchId })],
       // With --machine cloud: the launch this machine's brain owns for a new ADE Cloud lane.
-      cloudLaneCall: { action: cancel ? "lane_launch_cancel" : "lane_launch_status", launchId },
+      cloudLaneCall: { action: cancel ? "lane_launch_cancel" : "lane_launch_status", launchId, ...(deleteComputer ? { deleteComputer: true } : {}) },
       // getLaunch answers null once the record is gone (unknown id, or a
       // finished launch past its retention window).
       exitCodeFromResult: (result) => (isRecord(result) && typeof result.launchId === "string" ? 0 : 1),
