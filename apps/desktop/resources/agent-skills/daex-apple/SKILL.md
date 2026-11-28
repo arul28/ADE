@@ -208,8 +208,9 @@ while you edit code and read screenshots. Before you start one:
    a deep link, never a code change and a rebuild per variant:
    - `daex apple relaunch --bundle-id <id> -- -UseFixture grouped -Flag YES`
      (each token after `--` is one launch argument; `--env KEY=VALUE` adds env
-     values where the phone takes them with a launch; both are for that launch
-     only),
+     values where the phone takes them with a launch, repeat it for several;
+     both are for that launch only. Keep env values free of spaces: one phone
+     refuses them),
    - `daex apple open-url 'myapp://fixture?state=empty'`,
    - `daex apple appearance dark|light`, `daex apple content-size ax-xl`,
      `daex apple control location 37.77,-122.42`.
