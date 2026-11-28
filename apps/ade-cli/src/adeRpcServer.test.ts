@@ -2687,9 +2687,11 @@ describe("adeRpcServer", () => {
       // Without all three facts the caller cannot tell whether the CLI sent its
       // cwd or an env-provided root, so it retries the same failing command.
       const message = JSON.stringify(response.error ?? response.structuredContent ?? {});
-      expect(message).toContain(strayRoot);
+      // A path as it reads inside that JSON: a Windows path's backslashes come out doubled.
+      const inJson = (text: string) => JSON.stringify(text).slice(1, -1);
+      expect(message).toContain(inJson(strayRoot));
       expect(message).toContain("env ADE_WORKSPACE_ROOT");
-      expect(message).toContain(fs.realpathSync(laneRoot));
+      expect(message).toContain(inJson(fs.realpathSync(laneRoot)));
     } finally {
       fs.rmSync(strayRoot, { recursive: true, force: true });
     }
