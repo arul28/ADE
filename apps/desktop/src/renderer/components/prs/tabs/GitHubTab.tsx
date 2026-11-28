@@ -31,6 +31,7 @@ import {
   githubCoordKey,
   selectionTargetForItem,
   formatGitHubSnapshotError,
+  type GitHubReadNotice,
   initialGitHubFilterSelections,
   matchesFilter,
   normalizeGitHubFilter,
@@ -135,7 +136,10 @@ export function GitHubTab({
     () => initialWarmCacheRef.current?.snapshot ?? null,
   );
   const [loading, setLoading] = React.useState(() => !initialWarmCacheRef.current?.snapshot);
-  const [error, setError] = React.useState<string | null>(null);
+  const [error, setError] = React.useState<GitHubReadNotice | null>(null);
+  const handleRowActionError = React.useCallback((message: string) => {
+    setError({ text: message, kind: "failure" });
+  }, []);
   const [filter, setFilter] = React.useState<GitHubFilter>(() => normalizeGitHubFilter(initialWarmCacheRef.current?.filter));
   const [sort, setSort] = React.useState<GitHubTabSort>(
     () => normalizeGitHubTabSort(selectedSort ?? initialWarmCacheRef.current?.sort),
@@ -965,7 +969,7 @@ export function GitHubTab({
         list={{
           parentRef: listRef,
           onRowActionDone: handleRowActionDone,
-          onRowActionError: setError,
+          onRowActionError: handleRowActionError,
           filter,
           filterCounts,
           sort,

@@ -56,7 +56,7 @@ import {
 
 import { takeLegacyNoMachineTabs, useAppStore } from "../../state/appStore";
 import { adeCloudProjectForTabId, useAdeCloudTabFollowsCopy } from "../../state/adeCloudTabs";
-import { normalizeGitRemoteIdentity } from "../../../shared/crossMachineHandoff";
+import { isHostedRepositoryOrigin, normalizeGitRemoteIdentity } from "../../../shared/crossMachineHandoff";
 import { useActiveRepositoryReader, useTabCopyPin } from "../../state/repositoryScope";
 import { WorkToolPickerBackdrop } from "../terminals/WorkToolPickerBackdrop";
 import { useGithubProjectRemote } from "../../lib/useGithubProjectRemote";
@@ -168,17 +168,6 @@ type WindowFront = { bindingKey: string | null; newTab: boolean };
 function frontOfWindow(): WindowFront {
   const state = useAppStore.getState();
   return { bindingKey: state.projectBinding?.key ?? null, newTab: state.isNewTabOpen === true };
-}
-
-/**
- * True for a normalized origin that names a hosted repository
- * (`github.com/owner/name`). A folder path normalizes too ("C:\x" reads as
- * `c/\x`, "https://C:\x" as `c/x`); ADE Cloud has nothing to clone there.
- */
-function isHostedRepositoryOrigin(origin: string | null | undefined): origin is string {
-  if (!origin || /[\\\s]/.test(origin)) return false;
-  const [host = "", ...path] = origin.split("/");
-  return /^[a-z0-9-]+(\.[a-z0-9-]+)+(:\d+)?$/i.test(host) && path.filter(Boolean).length >= 2;
 }
 
 /**

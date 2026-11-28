@@ -61,6 +61,7 @@ type FakeRuntimeRpcClient = RuntimeRpcClient & {
   call: ReturnType<typeof vi.fn>;
   close: ReturnType<typeof vi.fn>;
   lastInboundAt: ReturnType<typeof vi.fn>;
+  onQuietWhileWaiting: ReturnType<typeof vi.fn>;
   emitDisconnect(error?: Error): void;
   emitNotification(method: string, params: unknown): void;
   onDisconnect: ReturnType<typeof vi.fn>;
@@ -137,6 +138,7 @@ function createClient(): FakeRuntimeRpcClient {
     call: vi.fn(),
     isClosed: vi.fn(() => false),
     lastInboundAt: vi.fn((): number | null => null),
+    onQuietWhileWaiting: vi.fn((_quietMs: number, _callback: () => void) => () => {}),
     close: vi.fn(() => {
       for (const listener of [...listeners]) {
         listener(new Error("closed"));
@@ -1148,6 +1150,24 @@ describe("RemoteConnectionPool", () => {
     );
   });
 
+  // A liveness ping uses the open connection only. With none (closed between a
+  // check's two pings, or never opened) it fails as a closed connection and
+  // dials nothing: a dial to a sleeping ADE Cloud computer would be a use of it.
+  it("pings only an open connection and never dials for it", async () => {
+    const client = createClient();
+    client.call.mockResolvedValue({ pong: true });
+    bootstrapRemoteRuntimeMock.mockResolvedValueOnce({ client, ssh: createSsh(), result: connectResult("1.0.0") });
+    const pool = new RemoteConnectionPool({ get: () => null } as unknown as RemoteTargetRegistry, "1.0.0");
+
+    await expect(pool.pingOpenLink(target.id, {}, { timeoutMs: 8_000 })).rejects.toThrow(/connection closed/);
+    await pool.connect(target, { initiatedBy: "user" });
+    await expect(pool.pingOpenLink(target.id, { link: {} }, { timeoutMs: 8_000 })).resolves.toEqual({ pong: true });
+    expect(client.call).toHaveBeenCalledWith("ping", { link: {} }, { timeoutMs: 8_000 });
+    client.emitDisconnect(new Error("Remote ADE service connection closed."));
+    await expect(pool.pingOpenLink(target.id, {}, { timeoutMs: 8_000 })).rejects.toThrow(/connection closed/);
+    expect(bootstrapRemoteRuntimeMock).toHaveBeenCalledTimes(1);
+  });
+
   // A read waiting on a link where nothing arrives: the link is checked while
   // it waits, not after its 25 s budget. Down: the connection closes as a
   // closed socket does, the read goes out again on the redial, and the
@@ -1158,11 +1178,9 @@ describe("RemoteConnectionPool", () => {
   ])("a read waiting on a silent link, $name", async ({ answers }) => {
     const firstClient = createClient();
     const watch: { quiet?: () => void } = {};
-    Object.assign(firstClient, {
-      onQuietWhileWaiting: vi.fn((_quietMs: number, callback: () => void) => {
-        watch.quiet = callback;
-        return () => {};
-      }),
+    firstClient.onQuietWhileWaiting.mockImplementation((_quietMs: number, callback: () => void) => {
+      watch.quiet = callback;
+      return () => {};
     });
     let failRead: (error: Error) => void = () => {};
     firstClient.call.mockImplementation((method: string) => {

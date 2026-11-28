@@ -7,6 +7,7 @@ import type {
   GitUpstreamSyncStatus,
   OpenProjectBinding,
 } from "../../../shared/types";
+import { createKeyedPromiseCache } from "../../../shared/expiringPromiseCache";
 
 /**
  * The last successful Branch diff and History read for each lane, kept across
@@ -74,7 +75,7 @@ export function writeLaneGitListCache(
   }
 }
 
-export function invalidateLaneGitListCache(projectKey: string | null | undefined, laneId: string | null): void {
+function invalidateLaneGitListCache(projectKey: string | null | undefined, laneId: string | null): void {
   invalidationEpoch += 1;
   const scope = laneGitListScope(projectKey, laneId);
   if (scope) entries.delete(scope);
@@ -161,7 +162,8 @@ export function invalidateLaneGitCaches(projectKey: string | null | undefined, l
 
 /* ---- One sync-status read per lane at a time ---- */
 
-const syncStatusInFlight = new Map<string, Promise<GitUpstreamSyncStatus>>();
+/** In-flight reads only (`ttlMs: 0`): a settled answer is never handed to a later reader. */
+const syncStatusReads = createKeyedPromiseCache<GitUpstreamSyncStatus>({ ttlMs: 0, maxEntries: 32 });
 
 /**
  * `git.getSyncStatus` for a lane, shared by the readers that ask at the same
@@ -175,16 +177,11 @@ export function readLaneSyncStatusShared(
   pin: OpenProjectBinding,
 ): Promise<GitUpstreamSyncStatus> {
   const key = `${invalidationEpoch}\u0000${pin.key}\u0000${laneId}`;
-  const existing = syncStatusInFlight.get(key);
-  if (existing) return existing;
-  const read = window.ade.git.getSyncStatus({ laneId }, pin).finally(() => {
-    if (syncStatusInFlight.get(key) === read) syncStatusInFlight.delete(key);
-  });
-  syncStatusInFlight.set(key, read);
-  return read;
+  return syncStatusReads.read(key, () => window.ade.git.getSyncStatus({ laneId }, pin));
 }
 
 export function __resetLaneGitListCacheForTests(): void {
   entries.clear();
+  syncStatusReads.clear();
   laneGitActionsStateByScope.clear();
 }

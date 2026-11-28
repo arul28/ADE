@@ -1831,6 +1831,8 @@ declare global {
           id: string,
           projectId: string,
           adeCloud?: OpenProjectBinding | null,
+          /** `frontOnFailure`: the tab that stays in front, and the window's binding, if the open fails. */
+          options?: { frontOnFailure?: OpenProjectBinding | null },
         ) => Promise<OpenProjectBinding>;
         callAction: (
           id: string,

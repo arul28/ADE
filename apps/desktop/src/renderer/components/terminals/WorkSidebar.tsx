@@ -30,6 +30,7 @@ import { isChatToolType, isPtyContextInsertableToolType, primarySessionLabel } f
 import { resolveLaneAccentColor } from "../../../shared/laneColorPalette";
 import { revealTransition } from "../../lib/motion";
 import { showToast } from "../app/toast/toastStore";
+import { usePageKeydown } from "../app/usePageKeydown";
 import { WorkToolHeader, workToolPanelId } from "./WorkToolHeader";
 import { WorkToolsMaximizeContext } from "./workToolsMaximize";
 import { cn } from "../ui/cn";
@@ -899,16 +900,11 @@ export function WorkSidebar({
   // Only ever for keystrokes that landed on `<body>`: anything with a real
   // focus target is handled by the pane's own capture handler above (or belongs
   // to whatever does have focus), so there is no double handling.
-  useEffect(() => {
-    if (!active) return undefined;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.target !== document.body) return;
-      if (!paneHasPointerRef.current) return;
-      applyPickerBinding(event, null, { insideTerminal: paneTerminalHasPointerRef.current });
-    };
-    document.addEventListener("keydown", onKeyDown, true);
-    return () => document.removeEventListener("keydown", onKeyDown, true);
-  }, [active, applyPickerBinding]);
+  usePageKeydown((event) => {
+    if (event.target !== document.body) return;
+    if (!paneHasPointerRef.current) return;
+    applyPickerBinding(event, null, { insideTerminal: paneTerminalHasPointerRef.current });
+  }, { target: "document", capture: true, enabled: active });
 
   // Browser: the page you are on. Terminal: how many shells. Git: the branch.
   // One compact fact, so the header answers "which one of these am I looking

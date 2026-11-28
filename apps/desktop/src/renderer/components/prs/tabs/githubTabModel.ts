@@ -6,6 +6,7 @@ import type {
   PrWithConflicts,
 } from "../../../../shared/types";
 import { syntheticGithubPrId } from "../../../../shared/types/prs";
+import { BRAND } from "../../../../shared/brand";
 import { GITHUB_PR_FILTER_ME } from "../../../../shared/githubPrSearch";
 import { isTerminalPrState } from "../../../lib/prState";
 import type { OptimisticTerminalState } from "../state/PrsContext";
@@ -123,27 +124,29 @@ export function writeGitHubTabWarmCache(cache: GitHubTabWarmCache): void {
   githubTabWarmCache = cache;
 }
 
-export function formatGitHubSnapshotError(err: unknown): string {
+/**
+ * What a failed GitHub read says on the PRs surface. `rate_limited` is a
+ * state, not a failure: what is on screen stays, under a warning.
+ */
+export type GitHubReadNotice = { text: string; kind: "rate_limited" | "failure" };
+
+export function formatGitHubSnapshotError(err: unknown): GitHubReadNotice {
   const raw = err instanceof Error ? err.message : String(err ?? "");
   const message = raw
     .replace(/^Error invoking remote method '[^']+':\s*/i, "")
     .replace(/^Error:\s*/i, "")
     .trim();
   if (/github (token|auth) missing/i.test(message)) {
-    return "Connect GitHub in Settings with gh auth or a PAT to sync pull requests.";
+    return { text: "Connect GitHub in Settings with gh auth or a PAT to sync pull requests.", kind: "failure" };
   }
-  if (isGitHubRateLimitMessage(message)) {
+  if (/rate limit/i.test(message)) {
     const resets = /resets at ([^)]+)\)/i.exec(message)?.[1]?.trim();
-    return `${GITHUB_RATE_LIMITED_NOTICE}${resets ? ` until ${resets}` : ""}. Showing the pull requests ADE read last.`;
+    return {
+      text: `GitHub is rate limited${resets ? ` until ${resets}` : ""}. Showing what ${BRAND.NAME} read last.`,
+      kind: "rate_limited",
+    };
   }
-  return message || "Unable to sync pull requests.";
-}
-
-/** The start of the notice the PRs list shows while GitHub refuses for a spent quota. */
-export const GITHUB_RATE_LIMITED_NOTICE = "GitHub is rate limited";
-
-export function isGitHubRateLimitMessage(message: string | null | undefined): boolean {
-  return Boolean(message && (/rate limit/i.test(message) || message.startsWith(GITHUB_RATE_LIMITED_NOTICE)));
+  return { text: message || "Unable to sync pull requests.", kind: "failure" };
 }
 
 function isKnownPrState(value: unknown): value is PrSummary["state"] {

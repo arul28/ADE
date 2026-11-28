@@ -63,6 +63,8 @@ import type { MuseBinaryStatus } from "../shared/museBinary";
 import type { GetProviderContextInventoryArgs, ProviderContextInventory } from "../shared/types/providerContext";
 import type { MuseSettingsRequest, MuseSettingsResult, MuseSettingsRunArgs } from "../shared/museSettings";
 import { SENTRY_ENABLED_ARGV } from "../shared/sentry/config";
+import { setBounded } from "../shared/boundedMap";
+import { createKeyedPromiseCache } from "../shared/expiringPromiseCache";
 import type { GitHubIssueTemplateSet } from "../shared/githubIssueTemplates";
 import type { JevAnswers, JevDecideRequest, JevQuestions, JevStatus } from "../shared/types/jev";
 import type {
@@ -1439,8 +1441,8 @@ type ShortIpcCacheGetOptions<T> = { force?: boolean; load?: () => Promise<T> };
 
 type ShortIpcCache<T> = {
   clear: () => void;
-  /** Only for a binding-scoped cache: drops one copy's entries. */
-  clearScope?: (scopeKey: string) => void;
+  /** Drops one copy's entries (a cache that is not binding-scoped has only the "" scope). */
+  clearScope: (scopeKey: string) => void;
   get: (opts?: ShortIpcCacheGetOptions<T>) => Promise<T>;
 };
 
@@ -1485,21 +1487,11 @@ function createShortIpcCache<T>(
   type Entry = { value: T | undefined; promise: Promise<T> | null; expiresAt: number };
   const guarded = options.bindingScoped === true || options.storeOnlyWhenStable === true;
   const entries = new Map<string, Entry>();
+  // The copy read last is the newest: the oldest copy past the cap goes.
   const entryFor = (scopeKey: string): Entry => {
-    const existing = entries.get(scopeKey);
-    if (existing) {
-      entries.delete(scopeKey);
-      entries.set(scopeKey, existing);
-      return existing;
-    }
-    const created: Entry = { value: undefined, promise: null, expiresAt: 0 };
-    entries.set(scopeKey, created);
-    while (entries.size > SCOPED_READ_CACHE_MAX_SCOPES) {
-      const oldest = entries.keys().next().value;
-      if (oldest === undefined) break;
-      entries.delete(oldest);
-    }
-    return created;
+    const entry = entries.get(scopeKey) ?? { value: undefined, promise: null, expiresAt: 0 };
+    setBounded(entries, scopeKey, entry, SCOPED_READ_CACHE_MAX_SCOPES);
+    return entry;
   };
 
   return {
@@ -1935,12 +1927,13 @@ let currentProjectBinding: OpenProjectBinding | null = null;
 let projectBindingGeneration = 0;
 let projectBindingVersion = 0;
 
-/** The `project.listRecent` read in flight, shared by readers that start while it runs. */
-let recentProjectsRead: {
-  bindingGeneration: number;
-  writeSerial: number;
-  promise: Promise<RecentProjectSummary[]>;
-} | null = null;
+/**
+ * The `project.listRecent` read in flight, shared by readers that start while
+ * it runs (no reuse once it settles: `ttlMs` 0). Keyed by the binding
+ * generation and the write serial, so a read is never shared across a binding
+ * change or a change to the list made from this window.
+ */
+const recentProjectsReads = createKeyedPromiseCache<RecentProjectSummary[]>({ ttlMs: 0, maxEntries: 2 });
 let recentProjectsWriteSerial = 0;
 
 /** A change to the recent list: a read started before it, or while it runs, is not shared after it. */
@@ -1980,6 +1973,18 @@ let windowBindingChangesInFlight = 0;
 let windowBindingRequestSeq = 0;
 let latestWindowBindingRequest: ((binding: OpenProjectBinding) => boolean) | null = null;
 
+/**
+ * The key of the tab in front whose open failed (`openProject` with
+ * `frontOnFailure`): the window shows that tab, from its cached view with the
+ * "Can't reach" banner, while main is still bound to the copy before it. Until
+ * the next binding change (Try again, the automatic retry, any switch) or a
+ * close, that tab is this window's binding: unpinned calls go to its machine,
+ * which refuses them while it is down exactly as it refuses a pinned call, and
+ * never to the copy main still has. Main's binding and project pushes, which
+ * are that other copy's, are not this window's (`isSupersededBindingPush`).
+ */
+let failedFrontOpenKey: string | null = null;
+
 function queueWindowBindingChange<T>(
   kind: OpenProjectBinding["kind"],
   matches: (binding: OpenProjectBinding) => boolean,
@@ -1987,6 +1992,8 @@ function queueWindowBindingChange<T>(
 ): Promise<T> {
   const seq = ++windowBindingRequestSeq;
   latestWindowBindingRequest = matches;
+  // A new request decides the front now; a failed open's front ends here.
+  failedFrontOpenKey = null;
   const isLatest = () => seq === windowBindingRequestSeq;
   windowBindingChangesInFlight += 1;
   const previous = kind === "local"
@@ -2004,10 +2011,29 @@ function queueWindowBindingChange<T>(
   });
 }
 
-/** Main's push for a binding change the user has since replaced with another. */
+/**
+ * Main's binding push that is not this window's front: one for a change the
+ * user has since replaced with another, or, while the front tab's open has
+ * failed, any push but that tab's (main is still bound to the copy before).
+ */
 function isSupersededBindingPush(binding: OpenProjectBinding | null): boolean {
+  if (failedFrontOpenKey != null) return binding?.key !== failedFrontOpenKey;
   if (!binding || windowBindingChangesInFlight === 0 || !latestWindowBindingRequest) return false;
   return !latestWindowBindingRequest(binding);
+}
+
+/**
+ * Main's project report that is not this window's front: the same rule for a
+ * project (a report names a folder). While a change is on its way only the
+ * latest request's folder is the front's (a remote open's own project arrives
+ * with its binding, so no report counts then), and none while a failed open
+ * holds the front.
+ */
+function isSupersededProjectPush(project: ProjectInfo | null): boolean {
+  if (failedFrontOpenKey != null) return true;
+  if (windowBindingChangesInFlight === 0 || !latestWindowBindingRequest) return false;
+  const rootPath = project?.rootPath?.trim();
+  return !rootPath || !latestWindowBindingRequest(localProjectBindingForRoot(rootPath));
 }
 
 /**
@@ -2210,6 +2236,9 @@ async function refreshProjectBinding(): Promise<OpenProjectBinding | null> {
     .then((session: { binding?: OpenProjectBinding | null } | null) => {
       const binding = session?.binding ?? null;
       if (projectBindingVersion !== refreshVersion) return currentProjectBinding;
+      // The front tab's open failed: main still names the copy before it,
+      // which is not this window's (`failedFrontOpenKey`).
+      if (failedFrontOpenKey != null) return currentProjectBinding;
       // A switch to a folder on this computer names its target here before
       // main binds the window, and main's answer until then is the binding
       // from before the switch (none, at launch). Adopting it would publish
@@ -5432,12 +5461,17 @@ function toTestEvent(payload: unknown): TestEvent | null {
   return null;
 }
 
+/** The reads a Git change (a commit, a branch move, a lane created) makes stale. */
+const gitReadCaches: ReadonlyArray<{ clear: () => void; clearScope: (scopeKey: string) => void }> = [
+  diffChangesCache,
+  gitBranchesCache,
+  lanesListCache,
+  lanesListSnapshotsCache,
+  sessionDeltaCache,
+];
+
 function clearGitReadCaches(): void {
-  diffChangesCache.clear();
-  gitBranchesCache.clear();
-  lanesListCache.clear();
-  lanesListSnapshotsCache.clear();
-  sessionDeltaCache.clear();
+  for (const cache of gitReadCaches) cache.clear();
 }
 
 function normalizeLaneIdArg(args: unknown): string {
@@ -5452,12 +5486,8 @@ function normalizeLaneIdArg(args: unknown): string {
 }
 
 /** The project-scoped read caches; each keeps its entries per copy (`bindingScoped`). */
-const projectScopedReadCaches: ReadonlyArray<{ clear: () => void; clearScope?: (scopeKey: string) => void }> = [
-  diffChangesCache,
-  gitBranchesCache,
-  lanesListCache,
-  lanesListSnapshotsCache,
-  sessionDeltaCache,
+const projectScopedReadCaches: ReadonlyArray<{ clear: () => void; clearScope: (scopeKey: string) => void }> = [
+  ...gitReadCaches,
   githubStatusCache,
   githubRemoteStatusCache,
   githubAppInstallationStatusCache,
@@ -5484,10 +5514,7 @@ function clearProjectScopedReadCaches(): void {
  * copies' entries stay; their own changes reach them the same way.
  */
 function clearProjectScopedReadCachesForScope(scopeKey: string): void {
-  for (const cache of projectScopedReadCaches) {
-    if (cache.clearScope) cache.clearScope(scopeKey);
-    else cache.clear();
-  }
+  for (const cache of projectScopedReadCaches) cache.clearScope(scopeKey);
 }
 
 /**
@@ -5568,10 +5595,13 @@ async function runProjectRuntimeTransition<T>(
 function createIpcEventFanout<T>(
   channel: string,
   beforeDispatch?: (payload: T) => void,
+  /** False drops the payload before `beforeDispatch` and every subscriber. */
+  accept?: (payload: T) => boolean,
 ): (cb: (payload: T) => void) => () => void {
   const callbacks = new Set<(payload: T) => void>();
   let subscribed = false;
   const listener = (_event: Electron.IpcRendererEvent, payload: T) => {
+    if (accept && !accept(payload)) return;
     beforeDispatch?.(payload);
     for (const cb of [...callbacks]) {
       // Isolate subscribers: a single throwing listener must not abort
@@ -5697,6 +5727,9 @@ const projectChangedFanout = createIpcEventFanout<ProjectInfo | null>(
     }
     clearProjectScopedReadCachesForScope(readCacheScopeKey());
   },
+  // A report for a tab the user has left is not this window's project: the
+  // renderer never hears it (`isSupersededProjectPush`).
+  (project) => !isSupersededProjectPush(project),
 );
 // Main's binding push. Subscribers hear it through `rememberProjectBinding`,
 // which publishes to `projectBindingChangedCallbacks`; this fan-out only keeps
@@ -6225,25 +6258,13 @@ const adeBridge = {
             () => ipcRenderer.invoke(IPC.projectClearLocalData, args),
           ),
       ),
-    listRecent: async (): Promise<RecentProjectSummary[]> => {
-      // A switch has several readers at once (tab strip, lanes, copies, the
-      // draft's machines). One read while it is in flight, never across a
-      // binding change or a change to the list made from this window.
-      const shared = recentProjectsRead;
-      if (shared && shared.bindingGeneration === projectBindingGeneration && shared.writeSerial === recentProjectsWriteSerial) {
-        return shared.promise;
-      }
-      const read = {
-        bindingGeneration: projectBindingGeneration,
-        writeSerial: recentProjectsWriteSerial,
-        promise: ipcRenderer.invoke(IPC.projectListRecent) as Promise<RecentProjectSummary[]>,
-      };
-      recentProjectsRead = read;
-      void read.promise.finally(() => {
-        if (recentProjectsRead === read) recentProjectsRead = null;
-      }).catch(() => undefined);
-      return read.promise;
-    },
+    // A switch has several readers at once (tab strip, lanes, copies, the
+    // draft's machines): they share one read (`recentProjectsReads`).
+    listRecent: async (): Promise<RecentProjectSummary[]> =>
+      recentProjectsReads.read(
+        `${projectBindingGeneration}:${recentProjectsWriteSerial}`,
+        () => ipcRenderer.invoke(IPC.projectListRecent) as Promise<RecentProjectSummary[]>,
+      ),
     // This computer's folders as its brain registers them (Home's "Only on
     // this computer"). Machine-local: no pin.
     listThisComputer: async (): Promise<RecentProjectSummary[] | null> =>
@@ -6269,6 +6290,10 @@ const adeBridge = {
     closeCurrent: async (): Promise<void> =>
       clearAround(
         () => {
+          // A close ends a remote open still on its way and a failed open's front:
+          // neither may bind the window after it.
+          supersedePendingRemoteOpen();
+          failedFrontOpenKey = null;
           detachProjectBindingForTransition();
           clearProjectScopedReadCaches();
         },
@@ -6609,13 +6634,29 @@ const adeBridge = {
       id: string,
       projectId: string,
       adeCloud?: OpenProjectBinding | null,
+      options?: {
+        /**
+         * The tab that stays in front if this open fails (a warm tab shown at
+         * the press): it stays the window's binding (`failedFrontOpenKey`)
+         * instead of main's copy from before.
+         */
+        frontOnFailure?: OpenProjectBinding | null;
+      },
     ): Promise<OpenProjectBinding> => {
       return runProjectRuntimeTransition(async () => {
         const generation = ++openRemoteProjectGeneration;
         activeRemoteProjectOpenGeneration = generation;
-        // In-flight, not settled — see `detachProjectBindingForTransition`.
-        // The success and failure paths below both publish the settled answer.
-        rememberProjectBinding(null, { publish: false });
+        const front = options?.frontOnFailure ?? null;
+        if (front) {
+          // A warm tab is in front from the press: it is the window's binding
+          // from now on, so no call goes to the copy before it, and the open's
+          // own answer confirms it without publishing anything new.
+          rememberProjectBinding(front);
+        } else {
+          // In-flight, not settled — see `detachProjectBindingForTransition`.
+          // The success and failure paths below both publish the settled answer.
+          rememberProjectBinding(null, { publish: false });
+        }
         // A tab bound to ADE Cloud opens with no connection (`adeCloudReadIpc.ts`).
         const adeCloudOpen = isAdeCloudTargetId(id)
           ? adeCloudBinding({
@@ -6651,7 +6692,13 @@ const adeBridge = {
           return binding;
         } catch (error) {
           if (generation === openRemoteProjectGeneration) {
-            await refreshProjectBinding().catch(() => {});
+            if (front) {
+              // The tab stays in front, and so does its binding: never the copy main still has.
+              rememberProjectBinding(front);
+              failedFrontOpenKey = front.key;
+            } else {
+              await refreshProjectBinding().catch(() => {});
+            }
             activeRemoteProjectOpenGeneration = null;
           }
           throw error;

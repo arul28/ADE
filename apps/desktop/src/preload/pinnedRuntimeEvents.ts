@@ -37,7 +37,7 @@ export const LOCAL_RUNTIME_EVENT_KEEPALIVE_POLL_MS = 45_000;
  * on in a hidden window until Chromium's own throttling (about one a minute
  * after five hidden minutes). Showing the window polls at once.
  */
-export const REMOTE_RUNTIME_EVENT_HIDDEN_IDLE_POLL_MS = 30_000;
+const REMOTE_RUNTIME_EVENT_HIDDEN_IDLE_POLL_MS = 30_000;
 const PINNED_RUNTIME_EVENT_FAILURE_BASE_POLL_MS = 2_000;
 const PINNED_RUNTIME_EVENT_FAILURE_MAX_POLL_MS = 30_000;
 

@@ -263,7 +263,7 @@ export type WorkBoardBuckets = Record<WorkBoardColumn, TerminalSessionSummary[]>
 import type { WorkBoardWaitingReason } from "../../../shared/types/chat";
 import { lanePrWaitingReason } from "../../../shared/sessionCanonicalState";
 import { useTabCopyPin } from "../../state/repositoryScope";
-import { useRemoteTargetReconnecting } from "../../state/projectMachines";
+import { useRemoteTargetPhase } from "../../state/projectMachines";
 import { noChatMachineError } from "../chat/chatMachinePin";
 import { laneDisplayName, sessionLaneDisplayName } from "../../../shared/laneDisplayName";
 
@@ -815,7 +815,8 @@ export function useWorkSessions({ active = true }: UseWorkSessionsOptions = {}) 
   const tabCopyPinRef = useRef(tabCopyPin);
   tabCopyPinRef.current = tabCopyPin;
   // The tab's machine dropped and ADE is dialing it again: its last rows stay.
-  const tabMachineReconnecting = useRemoteTargetReconnecting(remoteTargetId);
+  // Only `redialing` keeps rows: a `held` link still answers calls.
+  const tabMachineReconnecting = useRemoteTargetPhase(remoteTargetId) === "redialing";
   const tabMachineReconnectingRef = useRef(tabMachineReconnecting);
   tabMachineReconnectingRef.current = tabMachineReconnecting;
   const tabCopyPinKey = tabCopyPin?.key ?? null;
@@ -1925,14 +1926,22 @@ export function useWorkSessions({ active = true }: UseWorkSessionsOptions = {}) 
     }
     const hostPin = tabCopyPinRef.current;
     if (!hostPin) {
-      // No address for the tab's computer (it is offline, or the tab is just
-      // coming back to the front): an empty list here is not the computer's
-      // answer, so it must not close the chats the tab has open.
-      // No address means "cannot read right now" (a status blip, a binding
-      // rebuilt, a dropped link ADE is bringing back, a machine switched off):
-      // the rows it last sent stay on screen and nothing asks it until its
-      // address returns (the pin change refreshes the list then). The empty
-      // state is only for an answer that was empty, never for no answer.
+      // No address for the tab's computer. A short "not connected" keeps the
+      // address (the pin hold in `useTabCopyPin`), so a null pin here means the
+      // machine cannot be read: an empty list is not its answer either, so the
+      // chats the tab has open stay open.
+      hasAuthoritativeSessionsRef.current = false;
+      if (tabMachineReconnectingRef.current && hasLoadedOnceRef.current) {
+        // A dropped link ADE is bringing back: the rows it last sent stay on
+        // screen, read-only under the "Reconnecting" line, and nothing asks
+        // the machine until its address returns (the pin change refreshes the
+        // list then).
+        setLoading(false);
+        return;
+      }
+      // A Disconnect, or a machine that is off or removed: its rows cannot be
+      // read, so they go and the list shows "No computer connected" with Connect.
+      setHostSessions([]);
       setLoading(false);
       return;
     }
@@ -2062,9 +2071,8 @@ export function useWorkSessions({ active = true }: UseWorkSessionsOptions = {}) 
       hasLoadedOnceRef.current = true;
       hasAuthoritativeSessionsRef.current = true;
       // The guard holds a state key, not a root: on a tab on another machine
-      // the two differ (`remote:<target>:<project>`), and comparing the root
-      // left the guard up for good, so the rows were never mirrored into the
-      // project's cache and a warm tab came back to an empty list.
+      // the two differ (`remote:<target>:<project>`), and only the key lowers
+      // it, so the rows are mirrored into the project's cache.
       if (pendingProjectSwitchRef.current != null && pendingProjectSwitchRef.current === projectStateKeyRef.current) {
         pendingProjectSwitchRef.current = null;
       }

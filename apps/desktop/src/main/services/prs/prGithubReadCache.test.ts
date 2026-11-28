@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { GitHubRepoRef } from "../../../shared/types";
 import { createPrGithubReadCache } from "./prGithubReadCache";
 
@@ -36,6 +36,30 @@ describe("createPrGithubReadCache quiet reuse", () => {
     });
     expect(loads).toBe(1);
     expect(fresh).toEqual({ mergeStateStatus: "FRESH" });
+  });
+
+  it.each([
+    { name: "keeps the last answer", forget: () => {}, answered: true },
+    { name: "never across a new token or account", forget: (cache: ReturnType<typeof createPrGithubReadCache>) => cache.clearLive(), answered: false },
+    { name: "never across a write or a Refresh of the repo", forget: (cache: ReturnType<typeof createPrGithubReadCache>) => cache.forgetRepo(REPO), answered: false },
+  ])("answers a refused read from saved state: $name", async ({ forget, answered }) => {
+    let nowMs = 1_000;
+    const warn = vi.fn();
+    const cache = createPrGithubReadCache(() => nowMs, { logger: { warn } });
+    await cache.readShared(REPO, "files:42", async () => ["a.ts"]);
+    forget(cache);
+    nowMs += 60_000;
+    const refused = Object.assign(new Error("API rate limit exceeded for user ID 7."), {
+      authFailure: { kind: "rate_limited", message: "API rate limit exceeded for user ID 7.", retryAt: null },
+    });
+
+    const read = cache.readShared(REPO, "files:42", async () => { throw refused; });
+    if (answered) {
+      await expect(read).resolves.toEqual(["a.ts"]);
+      expect(warn).toHaveBeenCalledWith("prs.github_read_answered_from_saved", expect.objectContaining({ read: "files:42" }));
+    } else {
+      await expect(read).rejects.toBe(refused);
+    }
   });
 
   it("sends one read for callers that ask about the same pull while it is in flight", async () => {

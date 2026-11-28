@@ -1,6 +1,6 @@
 import type { OpenProjectBinding } from "../../../../shared/types";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { PARKED_PAGE_FRESH_MS } from "../../app/projectPageShown";
+import { useGatedReadEffect } from "../../app/pageReadGate";
 import {
   applyGithubRequestBudget,
   githubPollPeriodMs,
@@ -118,23 +118,15 @@ export function useGithubPollGovernor(
   );
 
   const pinKey = pin?.key ?? null;
-  // Which machine's budget was read last, and when the page went to the back.
-  // A page shown again within a few seconds of being parked reuses the budget.
-  const lastBudgetReadRef = useRef<{ pinKey: string; parkedAt: number | null } | null>(null);
+  // The budget is read when the machine changes and on a show the page's read
+  // gate says is due (`pageReadGate.tsx`); between those, the timer below.
+  useGatedReadEffect(() => {
+    if (pinKey) void refreshBudget();
+  }, [pinKey], active);
+  // A timer is a subscription: it runs only while the page is shown.
   useEffect(() => {
-    if (!active || !pinKey) {
-      if (lastBudgetReadRef.current && lastBudgetReadRef.current.parkedAt == null) lastBudgetReadRef.current.parkedAt = Date.now();
-      return undefined;
-    }
-    const readBudget = () => {
-      lastBudgetReadRef.current = { pinKey, parkedAt: null };
-      void refreshBudget();
-    };
-    const lastRead = lastBudgetReadRef.current;
-    const backQuickly = lastRead?.pinKey === pinKey && lastRead.parkedAt != null && Date.now() - lastRead.parkedAt < PARKED_PAGE_FRESH_MS;
-    if (backQuickly) lastBudgetReadRef.current = { pinKey, parkedAt: null };
-    else readBudget();
-    const id = window.setInterval(readBudget, GITHUB_REQUEST_BUDGET_REFRESH_MS);
+    if (!active || !pinKey) return undefined;
+    const id = window.setInterval(() => void refreshBudget(), GITHUB_REQUEST_BUDGET_REFRESH_MS);
     return () => window.clearInterval(id);
   }, [active, pinKey, refreshBudget]);
 

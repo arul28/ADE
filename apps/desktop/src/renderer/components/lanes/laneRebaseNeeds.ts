@@ -3,14 +3,21 @@ import { branchNameFromLaneRef } from "../../../shared/laneBaseResolution";
 import type { LaneSummary, OpenProjectBinding, RebaseNeed } from "../../../shared/types";
 import { foreignLaneKey } from "../../state/laneMachineRouting";
 import { callEachMachine, pinKeys, useEachMachineSubscription } from "../../state/repositoryScope";
+import { isFreshSince } from "../../lib/parkedFreshness";
 
 /** Wait this long after the Lanes tab shows before the first scan, so first paint stays local. */
 const FIRST_SCAN_DELAY_MS = 600;
 /** A finished rebase moves the lane; scan again once things settle. */
 const RESCAN_AFTER_REBASE_MS = 1_000;
 
-/** Coming back to the tab within this window reuses the last scan instead of starting one. */
-const RESCAN_AFTER_MS = 30_000;
+/**
+ * Coming back to the tab within this window reuses the last scan instead of
+ * starting one. Longer than the shared fresh window (`PARKED_FRESH_MS`) on
+ * purpose: a scan runs git on every machine, and the changes ADE makes itself
+ * (a rebase, a merge) ask for their own rescan, so only a change made outside
+ * ADE waits for it.
+ */
+const REBASE_SCAN_REUSE_MS = 30_000;
 
 const EMPTY_NEEDS: ReadonlyMap<string, RebaseNeed> = new Map();
 
@@ -129,7 +136,7 @@ export function useLaneRebaseNeeds(
     const current = machinesRef.current.map((machine) => machine.pin);
     const stale = current.filter((pin) => {
       const last = lastNeedsByPin.get(pin.key);
-      return !last || Date.now() - last.atMs >= RESCAN_AFTER_MS;
+      return !isFreshSince(last?.atMs, Date.now(), REBASE_SCAN_REUSE_MS);
     });
     const firstScan = stale.length > 0
       ? window.setTimeout(() => {

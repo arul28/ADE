@@ -907,7 +907,7 @@ type RegisteredRemoteCommand = {
 export const AI_STATUS_REMOTE_COMMAND_TIMEOUT_MS = 30_000;
 
 /** A PR read that fans out to GitHub: under the phone's 120 s wait for it, above the host's 60 s default. */
-export const PR_GITHUB_READ_COMMAND_BUDGET_MS = 110_000;
+const PR_GITHUB_READ_COMMAND_BUDGET_MS = 110_000;
 
 async function runAiStatusWithTimeout<T>(
   run: () => Promise<T>,

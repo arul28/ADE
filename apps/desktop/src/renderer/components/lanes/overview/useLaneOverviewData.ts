@@ -21,7 +21,8 @@ import { useActiveRepositoryReader } from "../../../state/repositoryScope";
 import { cacheScopePin } from "../../../lib/tabBindingKey";
 import { buildLanePrsByLaneId } from "../../terminals/useLanePrs";
 import { readLaneSyncStatusShared } from "../laneGitListCache";
-import { useLanesReadEpoch } from "../lanesReadGate";
+import { setBounded } from "../../../../shared/boundedMap";
+import { useGatedReadEffect } from "../../app/pageReadGate";
 import {
   EMPTY_LANE_GITHUB_PR_ROWS,
   EMPTY_LANE_PR_ROWS,
@@ -126,18 +127,11 @@ export function useLaneOverviewPrs(
   const prs = foreignPrs ?? boundPrs;
   const githubPrs = isForeign ? NO_GITHUB_PRS : boundGithubPrs;
 
-  const gate = useLanesReadEpoch(active);
-  const activeRef = gate.activeRef;
-
   // The reads: on open, then again only when the page's read gate says so (a
   // show after more than the fresh window), not on every show.
-  useEffect(() => {
+  useGatedReadEffect(() => {
     const tabPin = pinRef.current;
     if (isForeign || !tabPin || !window.ade?.prs) return;
-    if (!activeRef.current) {
-      gate.noteSkipped();
-      return;
-    }
     let cancelled = false;
     void revalidateLanePrRows({ projectRoot, pin: tabPin, bindingKey: projectBindingKey })
       .then((list) => {
@@ -152,9 +146,8 @@ export function useLaneOverviewPrs(
     return () => {
       cancelled = true;
     };
-    // `pinKey` carries the pin's identity; `gate.epoch` is when to read again.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [gate.epoch, isForeign, projectRoot, projectBindingKey, pinKey]);
+    // `pinKey` carries the pin's identity.
+  }, [isForeign, projectRoot, projectBindingKey, pinKey], active);
 
   // The PR feed: while the page is shown only (no listener while parked).
   useEffect(() => {
@@ -222,13 +215,7 @@ function createDetailCache<T>() {
       return entry && entry.token === token ? entry.value : undefined;
     },
     write(key: string, token: string, value: T): void {
-      entries.delete(key);
-      entries.set(key, { token, value });
-      while (entries.size > MAX_DETAIL_ENTRIES) {
-        const oldest = entries.keys().next().value;
-        if (oldest === undefined) break;
-        entries.delete(oldest);
-      }
+      setBounded(entries, key, { token, value }, MAX_DETAIL_ENTRIES);
     },
   };
 }
@@ -288,8 +275,6 @@ export function useLaneCommits(
     limit,
   ].join("|");
   const detailKey = laneDetailKey(pin, laneId);
-  const gate = useLanesReadEpoch(active);
-  const activeRef = gate.activeRef;
   const keptCommits = commitsCache.read(detailKey, branchKey);
   const [commits, setCommits] = useState<GitCommitSummary[]>(() => keptCommits ?? []);
   const [loaded, setLoaded] = useState(keptCommits != null);
@@ -307,12 +292,8 @@ export function useLaneCommits(
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [laneId, pinKey]);
 
-  useEffect(() => {
+  useGatedReadEffect(() => {
     if (!laneId || !pin) return;
-    if (!activeRef.current) {
-      gate.noteSkipped();
-      return;
-    }
     if (limit <= 0) {
       setCommits([]);
       setLoaded(true);
@@ -347,18 +328,13 @@ export function useLaneCommits(
       cancelled = true;
     };
     // branchKey carries every lane field this read depends on.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [gate.epoch, branchKey]);
+  }, [branchKey], active);
 
   // Commits whose trailers named no agent (or a host that predates trailers in
   // the commit list): read the full message of only the newest few, one at a
   // time. Older commits fall back to other signals.
-  useEffect(() => {
+  useGatedReadEffect(() => {
     if (!laneId || !lane || !pin) return;
-    if (!activeRef.current) {
-      gate.noteSkipped();
-      return;
-    }
     const pending = selectLaneCommits(commits, lane)
       .slice(0, TRAILER_LOOKUPS)
       .filter((commit) => !trailerProviderCache.has(commit.sha));
@@ -378,8 +354,7 @@ export function useLaneCommits(
       cancelled = true;
     };
     // `lane` is read only for its type and ahead count, both part of `commits`' key.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [gate.epoch, commits, laneId, pinKey]);
+  }, [commits, laneId, pinKey], active);
 
   const trailerProviderBySha = useMemo(() => {
     void trailerVersion;
@@ -465,15 +440,9 @@ export function useLaneSessions(
   const requestRef = useRef(0);
   const pinKey = pin?.key ?? null;
   const detailKey = laneDetailKey(pin, laneId);
-  const gate = useLanesReadEpoch(active);
-  const activeRef = gate.activeRef;
 
-  useEffect(() => {
+  useGatedReadEffect(() => {
     if (!laneId || !pin) return;
-    if (!activeRef.current) {
-      gate.noteSkipped();
-      return;
-    }
     const requestId = ++requestRef.current;
     const key = detailKey;
     void Promise.all([
@@ -489,8 +458,7 @@ export function useLaneSessions(
       setState({ laneId, pinKey, chats, terminals });
     });
     // `pinKey` carries the pin's identity.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [gate.epoch, laneId, pinKey, refreshKey]);
+  }, [laneId, pinKey, refreshKey], active);
 
   // Rows of the lane shown before are never shown for the next one: until its
   // read lands, this lane's last-known rows, or none.
@@ -516,23 +484,17 @@ export function useLaneUpstream(
 ): GitUpstreamSyncStatus | null {
   const [state, setState] = useState<{ laneKey: string | null; status: GitUpstreamSyncStatus | null }>({ laneKey: null, status: null });
   const laneId = lane?.id ?? null;
-  const pinKey = pin?.key ?? null;
-  const laneKey = laneId ? `${pinKey ?? ""}::${laneId}` : null;
+  // The same key as the other detail caches: null without a pin, so a lane
+  // with no machine online keeps nothing.
+  const laneKey = laneDetailKey(pin, laneId);
   const statusKey = lane
     ? `${lane.id}:${lane.branchRef}:${lane.status.ahead}:${lane.status.behind}:${lane.status.remoteBehind}:${lane.status.dirty}:${lane.status.lastCommitAt ?? ""}`
     : "";
 
   const branchToken = lane?.branchRef ?? "";
 
-  const gate = useLanesReadEpoch(active);
-  const activeRef = gate.activeRef;
-
-  useEffect(() => {
+  useGatedReadEffect(() => {
     if (!laneId || !pin) return;
-    if (!activeRef.current) {
-      gate.noteSkipped();
-      return;
-    }
     let cancelled = false;
     // Shared with the Git pane's read of the same lane at the same moment
     // (`readLaneSyncStatusShared`): opening a lane asked for it twice.
@@ -545,8 +507,7 @@ export function useLaneUpstream(
     return () => { cancelled = true; };
     // `statusKey` re-reads after a commit, pull or push changed the lane;
     // `laneKey` carries the pin's identity.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [gate.epoch, laneKey, statusKey]);
+  }, [laneKey, statusKey], active);
 
   // Until this lane's read lands: its last-known state on the same branch, or none.
   return state.laneKey === laneKey ? state.status : upstreamCache.read(laneKey, branchToken) ?? null;
@@ -702,13 +663,7 @@ export function useLaneOperations(
     key: detailKey,
     rows: operationsCache.read(detailKey, "") ?? [],
   }));
-  const gate = useLanesReadEpoch(active);
-  const activeRef = gate.activeRef;
-  useEffect(() => {
-    if (!activeRef.current) {
-      gate.noteSkipped();
-      return;
-    }
+  useGatedReadEffect(() => {
     if (!laneId || !pin || !window.ade?.history?.listOperations) {
       setOperations({ key: detailKey, rows: [] });
       return;
@@ -727,8 +682,7 @@ export function useLaneOperations(
       cancelled = true;
     };
     // `pinKey` carries the pin's identity.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [gate.epoch, laneId, pinKey, refreshKey]);
+  }, [laneId, pinKey, refreshKey], active);
   // Until this lane's read lands: its last-known records, or none (never the
   // lane shown before).
   if (operations.key !== detailKey) return operationsCache.read(detailKey, "") ?? EMPTY_OPERATIONS;

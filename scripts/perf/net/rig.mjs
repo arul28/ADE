@@ -63,11 +63,17 @@ function alive(pid) {
   try { process.kill(pid, 0); return true; } catch { return false; }
 }
 
-/** Ends a process and everything it started. */
+/**
+ * Ends a process and everything it started. The repo's tree-kill helpers (`terminateProcessTree` in
+ * services/shared/processExecution.ts) take a live child object and are TypeScript; this plain-Node script holds only
+ * a pid written by an earlier `up`. So `taskkill /T /F` by its System32 path (a poisoned PATH cannot swap it),
+ * hidden, and `alive` decides whether there is anything left to kill.
+ */
 function killTree(pid) {
   if (!pid || !alive(pid)) return;
   if (win) {
-    try { execFileSync("taskkill", ["/PID", String(pid), "/T", "/F"], { stdio: "ignore" }); } catch { /* already gone */ }
+    const taskkill = path.join(process.env.SystemRoot || "C:\\Windows", "System32", "taskkill.exe");
+    try { execFileSync(taskkill, ["/PID", String(pid), "/T", "/F"], { stdio: "ignore", windowsHide: true }); } catch { /* already gone */ }
     return;
   }
   try { process.kill(-pid, "SIGTERM"); } catch { try { process.kill(pid, "SIGTERM"); } catch { /* gone */ } }

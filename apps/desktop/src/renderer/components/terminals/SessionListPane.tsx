@@ -23,9 +23,8 @@ import {
 import { nextSnoozeDeadlineMs } from "../../lib/sessionSnooze";
 import { useAppStore, useRootAppStore } from "../../state/appStore";
 import { isSavedTerminalSession } from "../../state/cloudSavedTerminals";
-import { foreignLaneKey, machineBlockedReason, updatedAgoLabel } from "../../state/laneMachineRouting";
-import { useCrossMachineFreshness } from "../../state/crossMachineLaneMemory";
-import { ReconnectingMachineNotices } from "../lanes/ReconnectingMachineNotices";
+import { foreignLaneKey, machineBlockedReason } from "../../state/laneMachineRouting";
+import { firstRowPerMachine, reconnectingRowNote, sliceUpdatedAtMs, useCrossMachineFreshness } from "../../state/crossMachineLaneMemory";
 import { machineIdForBinding, machineIdOfSlot } from "../../../shared/machineIdentity";
 import { useAdeCloudLaneComputers, useMachineLabelForBinding } from "../../state/adeCloudLaneIndex";
 import { workFilterMachineId } from "../../state/workFilterMachine";
@@ -118,7 +117,8 @@ import {
 import { moveSessionOnBoard } from "./sessionBoardMoveUi";
 import { showToast } from "../app/toast/toastStore";
 import { Banner } from "../ui/notice";
-import { useRemoteTargetPersonFixFailure, useRemoteTargetReconnecting, useSlowLinkActive } from "../../state/projectMachines";
+import { useRemoteTargetPersonFixFailure, useRemoteTargetPhase, useSlowLinkActive } from "../../state/projectMachines";
+import { REMOTE_PENDING_SILENCE_CHECK_MS } from "../../../shared/remoteConnectionPhase";
 import { findGridSetForSession } from "../../lib/workGrid";
 import { LaneEmojiGlyph } from "../lanes/LaneEmojiGlyph";
 import { SmartTooltip } from "../ui/SmartTooltip";
@@ -1365,16 +1365,12 @@ export const SessionListPane = React.memo(function SessionListPane({
   const reconnectNoteByLaneKey = useMemo(() => {
     const notes = new Map<string, CloudLaneRowNote>();
     if (reconnectingMachineIds.length === 0) return notes;
-    const noted = new Set<string>();
-    for (const row of foreignRows) {
-      if (noted.has(row.machineId) || !reconnectingMachineIds.includes(row.machineId)) continue;
-      noted.add(row.machineId);
-      const slice = reconnectSlices?.[row.machineId];
-      const updated = updatedAgoLabel(slice?.lanesSyncedAtMs ?? slice?.lastSyncedAtMs ?? null);
-      notes.set(foreignLaneKey(row.machineId, row.lane.id), {
-        label: `Reconnecting… · ${updated.charAt(0).toLowerCase()}${updated.slice(1)}`,
-        title: `Reconnecting to ${row.machineName}. These chats are as it last sent them; actions on them wait until it is back.`,
-      });
+    const firstRows = firstRowPerMachine(foreignRows, (row) => row.machineId, (machineId) => reconnectingMachineIds.includes(machineId));
+    for (const [machineId, row] of firstRows) {
+      notes.set(
+        foreignLaneKey(machineId, row.lane.id),
+        reconnectingRowNote(row.machineName, sliceUpdatedAtMs(reconnectSlices?.[machineId]), "chats"),
+      );
     }
     return notes;
   }, [foreignRows, reconnectSlices, reconnectingMachineIds]);
@@ -1398,23 +1394,21 @@ export const SessionListPane = React.memo(function SessionListPane({
   );
   // No copy of the repository online: the list reads nothing and says so.
   const tabCopyPin = useTabCopyPin();
-  // The tab's machine dropped and ADE is dialing it again: say so, not "no computer".
+  // The phase of the tab machine's link (`shared/remoteConnectionPhase.ts`).
   const tabBinding = useAppStore((state) => state.projectBinding);
-  const tabReconnecting = useRemoteTargetReconnecting(tabBinding?.kind === "remote" ? tabBinding.targetId : null);
-  // Rows go read-only only once the tab has no address (the old meaning).
-  const reconnectingMachineName = !tabCopyPin && tabReconnecting && tabBinding?.kind === "remote"
-    ? tabBinding.runtimeName || "the machine"
-    : null;
+  const tabPhase = useRemoteTargetPhase(tabBinding?.kind === "remote" ? tabBinding.targetId : null);
+  const tabMachineName = tabBinding?.kind === "remote" ? tabBinding.runtimeName || "the machine" : null;
+  // The tab has no address and ADE is dialing its machine again: its rows are
+  // what it last sent and read-only, and the list says "reconnecting", not "no
+  // computer". Only `redialing` gates rows: calls made while `held` still go
+  // out (main holds them for the redial).
+  const reconnectingMachineName = !tabCopyPin && tabPhase === "redialing" ? tabMachineName : null;
   // The calm line says so earlier: from the moment the link is declared down
-  // (main holds it as connected while it redials, calls still go out), or
-  // once the tab's open has waited long. A line only; it gates nothing.
-  const tabLinkReconnecting = useRemoteTargetReconnecting(
-    tabBinding?.kind === "remote" ? tabBinding.targetId : null,
-    { includeHeld: true },
-  );
+  // (`held` or `redialing`), or once the tab's open has waited long. A line
+  // only; it gates nothing.
   const tabOpenWaitingLong = useTabOpenWaitingLong(tabBinding?.kind === "remote" ? tabBinding.key : null);
-  const reconnectingBannerName = (reconnectingMachineName != null || tabLinkReconnecting || tabOpenWaitingLong) && tabBinding?.kind === "remote"
-    ? tabBinding.runtimeName || "the machine"
+  const reconnectingBannerName = reconnectingMachineName != null || tabPhase === "held" || tabPhase === "redialing" || tabOpenWaitingLong
+    ? tabMachineName
     : null;
   // The tab's machine turned this device away (its pairing is out of date, or
   // the account would not vouch for it): no redial fixes that, so the list
@@ -2926,13 +2920,16 @@ export const SessionListPane = React.memo(function SessionListPane({
     const cloudResting = foreignRow != null && !foreignRow.online && foreignRow.cloudResting === true;
     const laneNote = laneNoteOf(foreignRow, session.laneId);
     const savedCopyReadable = session.cloudSavedCopy === true && foreignRow != null && !foreignRow.online;
-    const machineBlocked = foreignRow && !savedCopyReadable && !cloudResting
-      ? machineBlockedReason({ machineName: foreignRow.machineName, online: foreignRow.online, routable: foreignRow.binding != null })
-      : null;
     // Inside its redial window the machine is reconnecting, not offline (as on Lanes).
-    const disabledReason = (machineBlocked && foreignRow && !foreignRow.online && reconnectingMachineIds.includes(foreignRow.machineId)
-      ? `Reconnecting to ${foreignRow.machineName}…`
-      : machineBlocked)
+    const machineBlocked = foreignRow && !savedCopyReadable && !cloudResting
+      ? machineBlockedReason({
+        machineName: foreignRow.machineName,
+        online: foreignRow.online,
+        routable: foreignRow.binding != null,
+        reconnecting: reconnectingMachineIds.includes(foreignRow.machineId),
+      })
+      : null;
+    const disabledReason = machineBlocked
       ?? (laneDeleteProgress ? `${getLaneDeleteStatusLabel(laneDeleteProgress)} lane` : null);
     const card = (
       <SessionCard
@@ -4619,8 +4616,6 @@ export const SessionListPane = React.memo(function SessionListPane({
           }}
         />
       ) : null}
-      {/* The same line for another machine of the project that is being redialled. */}
-      {hasAnySessions ? <ReconnectingMachineNotices /> : null}
       {tabFix && hasAnySessions ? (
         <Banner
           layout="inline"
@@ -4791,21 +4786,18 @@ function MachineReadFailureNotice({ failure, onDismiss }: {
 }
 
 /**
- * How long a warm tab's open may wait before its list says it is reconnecting.
- * A machine that went silent without closing its link reads connected until
- * two pings go unanswered (about 22 s, `remoteLinkLiveness.ts`); main starts
- * that check after 8 s of silence, so the list says so from then on instead
- * of showing nothing.
+ * True once the open of the tab on another machine has waited as long as main
+ * waits before it checks a silent link (`REMOTE_PENDING_SILENCE_CHECK_MS`): a
+ * machine that went silent without closing its link reads connected until two
+ * pings go unanswered (about 22 s), so the list says "reconnecting" from then
+ * on instead of showing nothing. One timer while it waits.
  */
-const TAB_OPEN_WAITING_LONG_MS = 8_000;
-
-/** True once the open of the tab on another machine has waited `TAB_OPEN_WAITING_LONG_MS`; one timer while it waits. */
 function useTabOpenWaitingLong(bindingKey: string | null): boolean {
   const pending = useRootAppStore((state) => bindingKey != null && state.remoteOpenPendingKey === bindingKey);
   const [waitingLongKey, setWaitingLongKey] = useState<string | null>(null);
   useEffect(() => {
     if (!pending || !bindingKey) return undefined;
-    const timer = window.setTimeout(() => setWaitingLongKey(bindingKey), TAB_OPEN_WAITING_LONG_MS);
+    const timer = window.setTimeout(() => setWaitingLongKey(bindingKey), REMOTE_PENDING_SILENCE_CHECK_MS);
     return () => {
       window.clearTimeout(timer);
       setWaitingLongKey(null);

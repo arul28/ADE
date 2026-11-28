@@ -108,6 +108,7 @@ import {
   githubCredentialCooldown,
   githubCredentialIdentity,
   githubCredentialsAreDifferentUsers,
+  githubUserIdFromMessage,
   githubRequestBudget,
   githubCredentialNonRateLimitCooldown,
   githubCredentialRateLimitCooldown,
@@ -492,14 +493,12 @@ function releaseGitHubResponse(response: Response): void {
   void response.body?.cancel().catch(() => {});
 }
 
-/**
- * The single choke point for every GitHub HTTP call this service makes — the
- * credential-fallback helper, the raw helper, and the token probes all land
- * here — which makes it the one place request accounting can be complete.
- */
+/** Why a credential is not being sent right now, and the quota GitHub reported with it. */
+type GithubCooldown = { failure: GitHubAuthFailure; rateLimit: GitHubRateLimitState | null };
+
 /** A queued request whose credential started cooling down while it waited for a slot. */
 class GithubCooledWhileQueuedError extends Error {
-  constructor(readonly cooldown: { failure: GitHubAuthFailure; rateLimit: GitHubRateLimitState | null }) {
+  constructor(readonly cooldown: GithubCooldown) {
     super(cooldown.failure.message);
   }
 }
@@ -508,12 +507,9 @@ class GithubCooledWhileQueuedError extends Error {
  * GitHub refused for the user's spent primary quota (not a per-endpoint
  * secondary limit), which every credential of that user shares.
  */
-function isSpentUserQuota(
-  error: { rateLimit: GitHubRateLimitState | null; authFailure?: GitHubAuthFailure; failure?: GitHubAuthFailure },
-): boolean {
-  const failure = error.authFailure ?? error.failure;
-  if (failure?.kind !== "rate_limited") return false;
-  return error.rateLimit?.remaining === 0 || /user ID d+/i.test(failure.message ?? "");
+function isSpentUserQuota({ failure, rateLimit }: GithubCooldown): boolean {
+  if (failure.kind !== "rate_limited") return false;
+  return rateLimit?.remaining === 0 || githubUserIdFromMessage(failure.message) != null;
 }
 
 /**
@@ -526,6 +522,11 @@ function githubCredentialUsesUserQuota(candidate: { source: string }): boolean {
   return candidate.source !== "app" && candidate.source !== "account_app";
 }
 
+/**
+ * The single choke point for every GitHub HTTP call this service makes — the
+ * credential-fallback helper, the raw helper, and the token probes all land
+ * here — which makes it the one place request accounting can be complete.
+ */
 async function fetchGitHub(
   input: string | URL,
   init: RequestInit,
@@ -1703,10 +1704,12 @@ export function createGithubService({
     // The user whose quota GitHub reported spent. Another credential of the
     // same user would only be refused again, so only one known to be someone
     // else is tried after it.
-    let spentQuota: {
-      of: GithubCredentialIdentity;
-      answer: { failure: GitHubAuthFailure; rateLimit: GitHubRateLimitState | null };
-    } | null = null;
+    // Set inside `noteSpentQuota`, so the declared type is spelled out for the loop above it.
+    let spentQuota = null as { of: GithubCredentialIdentity; answer: GithubCooldown } | null;
+    const noteSpentQuota = (candidate: GitHubTokenCandidate, answer: GithubCooldown): void => {
+      if (spentQuota || !isSpentUserQuota(answer) || !githubCredentialUsesUserQuota(candidate)) return;
+      spentQuota = { of: githubCredentialIdentity(candidate), answer };
+    };
 
     for (let candidateIndex = 0; candidateIndex < candidates.length; candidateIndex += 1) {
       const candidate = candidates[candidateIndex]!;
@@ -1739,7 +1742,7 @@ export function createGithubService({
         : githubCredentialCooldown(candidate, Date.now(), { resource: rateLimitResource });
       if (cooldown) {
         firstUnavailable ??= cooldown;
-        if (isSpentUserQuota(cooldown) && githubCredentialUsesUserQuota(candidate)) spentQuota ??= { of: githubCredentialIdentity(candidate), answer: cooldown };
+        noteSpentQuota(candidate, cooldown);
         continue;
       }
 
@@ -1781,7 +1784,6 @@ export function createGithubService({
       };
 
       let response: Response;
-      let cooledWhileQueued: { failure: GitHubAuthFailure; rateLimit: GitHubRateLimitState | null } | null = null;
       try {
         response = await fetchGitHub(
           url.toString(),
@@ -1799,17 +1801,14 @@ export function createGithubService({
           },
         );
       } catch (error) {
-        if (!(error instanceof GithubCooledWhileQueuedError)) recordTransportFailure(error);
-        cooledWhileQueued = (error as GithubCooledWhileQueuedError).cooldown;
-        response = null as unknown as Response;
-      } finally {
         releaseConditionalRequest?.();
-      }
-      if (cooledWhileQueued) {
-        firstUnavailable ??= cooledWhileQueued;
-        if (isSpentUserQuota(cooledWhileQueued) && githubCredentialUsesUserQuota(candidate)) spentQuota ??= { of: githubCredentialIdentity(candidate), answer: cooledWhileQueued };
+        if (!(error instanceof GithubCooledWhileQueuedError)) return recordTransportFailure(error);
+        // Nothing was sent: the credential is cooling now, like the check above.
+        firstUnavailable ??= error.cooldown;
+        noteSpentQuota(candidate, error.cooldown);
         continue;
       }
+      releaseConditionalRequest?.();
 
       if (response.status === 304) {
         const cached = conditionalRequestCache.get(cacheKey);
@@ -1871,9 +1870,7 @@ export function createGithubService({
         lastAttemptError = attemptError;
         if (attemptError.authFailure.kind === "rate_limited") {
           firstRateLimitError ??= attemptError;
-          if (isSpentUserQuota(attemptError) && githubCredentialUsesUserQuota(candidate)) {
-            spentQuota ??= { of: githubCredentialIdentity(candidate), answer: { failure: attemptError.authFailure, rateLimit: attemptError.rateLimit } };
-          }
+          noteSpentQuota(candidate, { failure: attemptError.authFailure, rateLimit: attemptError.rateLimit });
         }
         // account_app: GitHub refused the account's token. Ask the account
         // directory once for the current one and try it next.
@@ -1928,9 +1925,7 @@ export function createGithubService({
         lastAttemptError = attemptError;
         if (attemptError.authFailure.kind === "rate_limited") {
           firstRateLimitError ??= attemptError;
-          if (isSpentUserQuota(attemptError) && githubCredentialUsesUserQuota(candidate)) {
-            spentQuota ??= { of: githubCredentialIdentity(candidate), answer: { failure: attemptError.authFailure, rateLimit: attemptError.rateLimit } };
-          }
+          noteSpentQuota(candidate, { failure: attemptError.authFailure, rateLimit: attemptError.rateLimit });
         }
         const canTryNext = !args.token
           && (capability === "read" || !graphqlFailure.hasData);

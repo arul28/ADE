@@ -29,7 +29,8 @@ import { PrRuntimePinProvider } from "./prMachines";
 import { readerPin, usePrsReader, type PrsReader } from "./prsReader";
 import { plainErrorText } from "../../../lib/plainError";
 import { BRAND } from "../../../../shared/brand";
-import { PARKED_PAGE_FRESH_MS } from "../../app/projectPageShown";
+import { isFreshSince } from "../../../lib/parkedFreshness";
+import { useGatedReadEffect } from "../../app/pageReadGate";
 
 type PrRefreshArgs = { prId?: string; prIds?: string[] };
 
@@ -185,17 +186,26 @@ function readPrsContextWarmCache(projectRoot?: string | null, pinKey?: string | 
   return prsContextWarmCacheByProject.get(prsContextCacheKey(projectRoot, pinKey)) ?? null;
 }
 
-function readInitialSelectedPrId(fallback?: PrsContextWarmCache | null): string | null {
+/**
+ * The PR the provider starts on: the one its page's route names, else the
+ * last one it showed. `route` is the page's own router location; a surface
+ * that is not the PRs page (a chat's PR pane) passes none.
+ */
+function readInitialSelectedPrId(
+  route: PrsProviderRoute | null,
+  fallback?: PrsContextWarmCache | null,
+): string | null {
+  if (!route) return fallback?.selectedPrId ?? null;
   try {
-    const route = parsePrsRouteState({
-      search: window.location.search,
-      hash: window.location.hash,
-    });
-    if (!hasExplicitPrsRouteState(route) && fallback) return fallback.selectedPrId;
-    return route.prId;
+    const parsed = parsePrsRouteState(route);
+    if (!hasExplicitPrsRouteState(parsed) && fallback) return fallback.selectedPrId;
+    return parsed.prId;
   } catch { /* ignore */ }
   return null;
 }
+
+/** A page's own router location (`useLocation()`), never the window's. */
+type PrsProviderRoute = { search: string; hash: string };
 
 /** Remove entries from a keyed record whose key is not in the allowed set. */
 function pruneByAllowedIds<T>(record: Record<string, T>, allowedIds: Set<string>): Record<string, T> {
@@ -237,9 +247,12 @@ const PR_SNAPSHOT_WARM_BATCH = 25;
 export function PrsProvider({
   active = true,
   pin: pinOverride,
+  route = null,
   children,
 }: {
   active?: boolean;
+  /** The PRs page's own route, read once for the starting selection. */
+  route?: PrsProviderRoute | null;
   /**
    * The machine whose PR rows this provider reads. Leave it out on the PRs
    * tab: the repository reader answers. A surface about one lane (a chat's PR
@@ -265,7 +278,7 @@ export function PrsProvider({
   // machine's state, so no old id goes to the new machine.
   const readerKey = `${reader.kind}:${readerPin(reader)?.key ?? ""}`;
   return (
-    <PrsReaderProvider key={readerKey} active={active} reader={reader} projectRoot={projectRoot}>
+    <PrsReaderProvider key={readerKey} active={active} reader={reader} projectRoot={projectRoot} route={route}>
       {children}
     </PrsReaderProvider>
   );
@@ -275,11 +288,13 @@ function PrsReaderProvider({
   active,
   reader,
   projectRoot,
+  route,
   children,
 }: {
   active: boolean;
   reader: PrsReader;
   projectRoot: string | null;
+  route: PrsProviderRoute | null;
   children: React.ReactNode;
 }) {
   const pin = readerPin(reader);
@@ -293,7 +308,8 @@ function PrsReaderProvider({
   // Read the route's PR exactly once per provider mount. The warm-cache
   // dependency is stable for the mount and lets plain /prs restores resume the
   // last in-memory selection.
-  const initialSelectedPrId = useMemo(() => readInitialSelectedPrId(warmCache), [warmCache]);
+  const initialRouteRef = React.useRef(route);
+  const initialSelectedPrId = useMemo(() => readInitialSelectedPrId(initialRouteRef.current, warmCache), [warmCache]);
   const [prs, setPrs] = useState<PrWithConflicts[]>(() => warmCache?.prs ?? []);
   const [lanes, setLanes] = useState<LaneSummary[]>(() => warmCache?.lanes ?? []);
   const [selectedPrId, setSelectedPrId] = useState<string | null>(initialSelectedPrId);
@@ -432,18 +448,13 @@ function PrsReaderProvider({
     [prs],
   );
   const prsSnapshotWarmKey = prsSnapshotWarmIds.join("|");
-  // The id list and machine last warmed, and when: a page shown again inside
-  // the freshness window with the same list asks for nothing.
-  const lastSnapshotWarmRef = React.useRef<{ key: string; at: number } | null>(null);
-  React.useEffect(() => {
+  // Warmed again when the list or the machine changes, and on a show the
+  // page's read gate says is due (see `pageReadGate.tsx`).
+  useGatedReadEffect(() => {
     const warmPin = pinRef.current;
-    if (!active || !warmPin || prsSnapshotWarmIds.length === 0 || typeof window.ade.prs.listSnapshots !== "function") {
+    if (!warmPin || prsSnapshotWarmIds.length === 0 || typeof window.ade.prs.listSnapshots !== "function") {
       return undefined;
     }
-    const warmKey = `${warmPin.key}\n${prsSnapshotWarmKey}`;
-    const lastWarm = lastSnapshotWarmRef.current;
-    if (lastWarm?.key === warmKey && Date.now() - lastWarm.at < PARKED_PAGE_FRESH_MS) return undefined;
-    lastSnapshotWarmRef.current = { key: warmKey, at: Date.now() };
     let cancelled = false;
     const batches: string[][] = [];
     for (let index = 0; index < prsSnapshotWarmIds.length; index += PR_SNAPSHOT_WARM_BATCH) {
@@ -465,8 +476,7 @@ function PrsReaderProvider({
     return () => {
       cancelled = true;
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- keyed on the id list's content
-  }, [active, mergeDetailSnapshots, prsSnapshotWarmKey, pinKey]);
+  }, [prsSnapshotWarmKey, pinKey], active);
 
   // Track whether the initial data load has completed
   const initialLoadDone = React.useRef(Boolean(warmCache));
@@ -526,9 +536,8 @@ function PrsReaderProvider({
       // in the background. Avoids the visible cold-load freeze on tab return.
       setLoading(false);
       initialLoadDone.current = true;
-      // A page shown again moments after it was read (a quick flip between
-      // project tabs) has nothing a read would change: repeat nothing.
-      if (warmCacheAgeMs < PARKED_PAGE_FRESH_MS) return;
+      // Read moments ago: nothing a read would change.
+      if (isFreshSince(warmCacheHydratedAtRef.current)) return;
       void applyLocalPrState()
         .then(() => {
           warmCacheHydratedAtRef.current = Date.now();
@@ -569,20 +578,11 @@ function PrsReaderProvider({
     }
   }, [active, applyLocalPrState]);
 
-  // Initial load, and a revalidate when the page is shown again after a park.
-  // Shown again within the fresh window of being parked (a quick flip between
-  // project tabs), it reads nothing: what it shows is what it had seconds ago.
-  const parkedAtRef = React.useRef<number | null>(null);
-  useEffect(() => {
-    if (!active) {
-      if (parkedAtRef.current == null) parkedAtRef.current = Date.now();
-      return;
-    }
-    const parkedAt = parkedAtRef.current;
-    parkedAtRef.current = null;
-    if (parkedAt != null && initialLoadDone.current && Date.now() - parkedAt < PARKED_PAGE_FRESH_MS) return;
+  // Initial load, and a revalidate on a show the page's read gate says is due
+  // (`pageReadGate.tsx`). Outside a kept page (a chat's PR pane) `active` decides.
+  useGatedReadEffect(() => {
     void refreshCore({ skipFreshWarmCache: true });
-  }, [active, refreshCore]);
+  }, [pinKey], active);
 
   const refreshForLaneLifecycle = useCallback(() => {
     void refreshCore();

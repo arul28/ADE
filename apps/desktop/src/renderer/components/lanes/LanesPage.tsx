@@ -105,7 +105,8 @@ import {
   revalidateLanePrRows,
   usePinKeyedCachedState,
 } from "./lanePinKeyedState";
-import { LanesReadGateContext, useLanesReadGate } from "./lanesReadGate";
+import { useGatedReadEffect, usePageReadGate } from "../app/pageReadGate";
+import { usePageKeydown } from "../app/usePageKeydown";
 import { logRendererDebugEvent } from "../../lib/debugLog";
 import { shouldRefreshSessionListForChatEvent } from "../../lib/chatSessionEvents";
 import { useLaneListInvalidation } from "../../hooks/useLaneListInvalidation";
@@ -155,7 +156,6 @@ const EMPTY_LANE_ID_SET: ReadonlySet<string> = new Set();
 const EMPTY_GROUP_IDS: string[] = [];
 const EMPTY_LANES: LaneSummary[] = [];
 const EMPTY_PRS: PrSummary[] = [];
-const NO_DIALOG_HANDLERS = {};
 
 function mergePrSummariesById(current: PrSummary[], refreshed: PrSummary[]): PrSummary[] {
   if (refreshed.length === 0) return current;
@@ -226,9 +226,11 @@ function laneDeleteWarnings(messagesByLaneId: Map<string, string>): LaneActionEr
 
 export function LanesPage({ active = true }: { active?: boolean } = {}) {
   // Shown again inside the shared fresh window after a park, the page repeats
-  // no read; longer, its reads run again behind the view (`lanesReadGate.ts`).
-  const readGate = useLanesReadGate(active);
-  const { epoch: readEpoch, activeRef: readActiveRef, noteSkipped: noteReadSkipped } = readGate;
+  // no read; longer, its reads run again behind the view (`pageReadGate.tsx`,
+  // provided by the kept-page wrapper in `App.tsx`).
+  const pageReadGate = usePageReadGate();
+  const activeRef = useRef(active);
+  activeRef.current = active;
   const appStore = useAppStoreApi();
   const location = useLocation();
   const navigate = useNavigate();
@@ -582,7 +584,7 @@ export function LanesPage({ active = true }: { active?: boolean } = {}) {
   );
   // Rows are on screen, so their agents are too. The page unmounts off-tab,
   // and `active` gates the roster while it is hidden.
-  const agentsByLaneId = useLaneAgents(active ? localFilteredLaneIds : EMPTY_LANE_IDS, tabLanePin);
+  const agentsByLaneId = useLaneAgents(localFilteredLaneIds, tabLanePin, active);
 
   // Rebase needs of every online machine's lanes: one scan of each after the
   // tab shows, then pushed updates. Keyed by row key.
@@ -932,7 +934,9 @@ export function LanesPage({ active = true }: { active?: boolean } = {}) {
     return unsubscribe;
   }, [active, clearLaneInspectorTab, queueLaneDeleteRefresh, selectLane, setDeleteProgressByLaneId, tabLanePinKey]);
 
-  useEffect(() => {
+  // Parked: no read. Shown again inside the fresh window: none either; longer,
+  // the gate runs it again.
+  useGatedReadEffect(() => {
     lanePrTagsRequestRef.current += 1;
     laneGithubPrTagsRequestRef.current += 1;
     laneGithubSnapshotForceRefreshProjectRootRef.current = null;
@@ -940,12 +944,6 @@ export function LanesPage({ active = true }: { active?: boolean } = {}) {
     // (`usePinKeyedCachedState` keys them by copy, so another copy's never
     // show) and the reads below replace them when they land.
     if (!activeProjectRoot) return;
-    // Parked: no read. Shown again inside the fresh window: none either (the
-    // effect keys on `readEpoch`, not `active`); longer, `readEpoch` moves.
-    if (!readActiveRef.current) {
-      noteReadSkipped();
-      return;
-    }
     // Keep the lane surface local-first. The selected lane's stale rows are
     // refreshed by the debounced pass below; a forced snapshot here made
     // opening the next PR surface compete with GitHub work.
@@ -955,7 +953,7 @@ export function LanesPage({ active = true }: { active?: boolean } = {}) {
       lanePrTagsRequestRef.current += 1;
       laneGithubPrTagsRequestRef.current += 1;
     };
-  }, [readEpoch, noteReadSkipped, readActiveRef, refreshLanePrTags, refreshLaneGithubPrTags, activeProjectRoot, lanePrBranchSignature, tabLanePinKey]);
+  }, [refreshLanePrTags, refreshLaneGithubPrTags, activeProjectRoot, lanePrBranchSignature, tabLanePinKey], active);
 
   useEffect(() => {
     if (!active || !activeProjectRoot || document.visibilityState !== "visible") return;
@@ -1027,18 +1025,14 @@ export function LanesPage({ active = true }: { active?: boolean } = {}) {
 
   // Opportunistically refresh the selected lane's stale linked PRs. Rows in the
   // list only need PR state, which the list read already carries.
-  useEffect(() => {
+  // The fresh-window rule of the page's other reads (see the PR list above).
+  useGatedReadEffect(() => {
     const projectRoot = activeProjectRoot;
     if (laneVisiblePrRefreshProjectRootRef.current !== projectRoot) {
       laneVisiblePrRefreshProjectRootRef.current = projectRoot;
       laneVisiblePrRefreshRequestedAtRef.current.clear();
     }
     if (!projectRoot || document.visibilityState !== "visible") return;
-    // The fresh-window rule of the page's other reads (see the PR list above).
-    if (!readActiveRef.current) {
-      noteReadSkipped();
-      return;
-    }
 
     const nowMs = Date.now();
     const prIds = selectVisibleLanePrRefreshIds({
@@ -1059,9 +1053,9 @@ export function LanesPage({ active = true }: { active?: boolean } = {}) {
     if (!pin) return;
     const timer = window.setTimeout(() => {
       // Parked inside the debounce: nothing is sent; the next show reads.
-      if (!readActiveRef.current) {
+      if (!activeRef.current) {
         for (const prId of prIds) laneVisiblePrRefreshRequestedAtRef.current.delete(prId);
-        noteReadSkipped();
+        pageReadGate?.noteSkipped();
         return;
       }
       void window.ade.prs.refresh({ prIds }, pin)
@@ -1077,16 +1071,13 @@ export function LanesPage({ active = true }: { active?: boolean } = {}) {
 
     return () => window.clearTimeout(timer);
   }, [
-    readEpoch,
-    readActiveRef,
-    noteReadSkipped,
     getActiveProjectRoot,
     activeProjectRoot,
     detailLaneIds,
     lanePrTagsByLaneId,
     lanePrTags,
     laneVisiblePrRefreshVisibilityToken,
-  ]);
+  ], active);
 
   // Runtime buckets drive each row's status dot. Refresh them without Git
   // status when sessions start, stop or produce output.
@@ -1333,35 +1324,30 @@ export function LanesPage({ active = true }: { active?: boolean } = {}) {
   const kbNextTab = useMemo(() => getEffectiveBinding(keybindings, "lanes.select.nextTab", "]"), [keybindings]);
   const kbPrevTab = useMemo(() => getEffectiveBinding(keybindings, "lanes.select.prevTab", "["), [keybindings]);
 
-  useEffect(() => {
-    if (!active) return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      const targetIsTyping = isTypingTarget(event.target);
-      if (!targetIsTyping && eventMatchesBinding(event, kbFilterFocus)) {
-        event.preventDefault();
-        const input = document.getElementById(LANES_FILTER_INPUT_ID);
-        if (input instanceof HTMLInputElement) { input.focus(); input.select(); }
-        return;
-      }
-      if (targetIsTyping) {
-        if (event.key === "Escape") {
-          const focused = document.activeElement;
-          if (focused instanceof HTMLInputElement && focused.id === LANES_FILTER_INPUT_ID) {
-            event.preventDefault();
-            if (laneFilter.length > 0) setLaneFilter("");
-            else focused.blur();
-          }
+  usePageKeydown((event) => {
+    const targetIsTyping = isTypingTarget(event.target);
+    if (!targetIsTyping && eventMatchesBinding(event, kbFilterFocus)) {
+      event.preventDefault();
+      const input = document.getElementById(LANES_FILTER_INPUT_ID);
+      if (input instanceof HTMLInputElement) { input.focus(); input.select(); }
+      return;
+    }
+    if (targetIsTyping) {
+      if (event.key === "Escape") {
+        const focused = document.activeElement;
+        if (focused instanceof HTMLInputElement && focused.id === LANES_FILTER_INPUT_ID) {
+          event.preventDefault();
+          if (laneFilter.length > 0) setLaneFilter("");
+          else focused.blur();
         }
-        return;
       }
-      if (eventMatchesBinding(event, kbPrevTab) || eventMatchesBinding(event, kbNextTab)) {
-        event.preventDefault();
-        stepLaneSelection(eventMatchesBinding(event, kbNextTab) ? 1 : -1);
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [active, laneFilter, setLaneFilter, stepLaneSelection, kbFilterFocus, kbNextTab, kbPrevTab]);
+      return;
+    }
+    if (eventMatchesBinding(event, kbPrevTab) || eventMatchesBinding(event, kbNextTab)) {
+      event.preventDefault();
+      stepLaneSelection(eventMatchesBinding(event, kbNextTab) ? 1 : -1);
+    }
+  }, { enabled: active });
 
   const isNextKey = useCallback((event: React.KeyboardEvent) => eventMatchesBinding(event.nativeEvent, kbNext), [kbNext]);
   const isPrevKey = useCallback((event: React.KeyboardEvent) => eventMatchesBinding(event.nativeEvent, kbPrev), [kbPrev]);
@@ -2362,18 +2348,16 @@ export function LanesPage({ active = true }: { active?: boolean } = {}) {
     openManageDialog(target.id);
   }, [dedupedLanes, lanesById, openManageDialog, selectedLaneId]);
 
-  // Only the page on screen answers the dialog bus: a page parked behind
-  // another project must not open its dialog for that project's request.
   const closeManageDialog = useCallback(() => setManageOpen(false), []);
-  useDialogBus("lanes.create", active ? {
+  useDialogBus("lanes.create", {
     onOpen: handleCreateDialogBusOpen,
     onClose: handleCreateDialogBusClose,
-  } : NO_DIALOG_HANDLERS);
+  });
 
-  useDialogBus("lanes.manage", active ? {
+  useDialogBus("lanes.manage", {
     onOpen: handleManageDialogBusOpen,
     onClose: closeManageDialog,
-  } : NO_DIALOG_HANDLERS);
+  });
 
   const refreshLaneAppearance = useCallback(() => refreshLanes({ includeStatus: false }).catch(() => {}), [refreshLanes]);
   const clearMultiSelection = useCallback(() => setMultiSelectedLaneIds(EMPTY_LANE_ID_SET), []);
@@ -2476,7 +2460,6 @@ export function LanesPage({ active = true }: { active?: boolean } = {}) {
   const detailCompareBase = detailLane ? laneCompareBase(detailLane) : null;
 
   return (
-    <LanesReadGateContext.Provider value={readGate}>
     <div data-route="lanes" className="flex h-full min-w-0" style={{ background: COLORS.pageBg }}>
       {hasProjectSidebar ? (
         <ProjectSidebarSlot active={active}>{laneList}</ProjectSidebarSlot>
@@ -2780,6 +2763,5 @@ export function LanesPage({ active = true }: { active?: boolean } = {}) {
       />
 
     </div>
-    </LanesReadGateContext.Provider>
   );
 }

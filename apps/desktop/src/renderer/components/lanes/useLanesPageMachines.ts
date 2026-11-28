@@ -14,7 +14,6 @@ import {
   useAllMachineLanes,
   type MachineChipModel,
   type MachineLane,
-  updatedAgoLabel,
 } from "../../state/laneMachineRouting";
 import { LANES_MACHINE_FILTER_ALL } from "../../state/laneMachineFilterIds";
 import { SAVED_CHATS_MACHINE_PREFIX } from "../../../shared/cloudSavedChats";
@@ -24,7 +23,7 @@ import { useMachineLabelForMachine } from "../cloudLane/useMachineLabelForMachin
 import { machineIsCloudResting } from "../../state/cloudRestingRows";
 import { isAdeCloudComputer, useAdeCloudLaneComputers } from "../../state/adeCloudLaneIndex";
 import { useCloudViewOnScreen } from "../../state/crossMachineLanes";
-import { sliceUnconfirmed, useCrossMachineFreshness } from "../../state/crossMachineLaneMemory";
+import { reconnectingRowNote, sliceUnconfirmed, sliceUpdatedAtMs, useCrossMachineFreshness } from "../../state/crossMachineLaneMemory";
 import { isCloudConnectionTarget, isSavedChatsMachineId } from "../../state/cloudSavedChats";
 import {
   COMPUTER_DELETED_ROW_NOTE,
@@ -41,7 +40,7 @@ import { BRAND } from "../../../shared/brand";
  * page's row keys (`ade-cloud-deleted:<laneId>`). No machine has this id, so
  * no call can be routed to it: `resolveLaneTarget` refuses these rows.
  */
-export const DELETED_CLOUD_COMPUTER_MACHINE_ID = "ade-cloud-deleted";
+const DELETED_CLOUD_COMPUTER_MACHINE_ID = "ade-cloud-deleted";
 const DELETED_CLOUD_COMPUTER_REASON = `This lane's ${BRAND.CLOUD_NAME} computer was deleted.`;
 
 /**
@@ -154,7 +153,7 @@ export function useLanesPageMachines({
     const freshness = { restoredAtByMachineId, reconnectingMachineIds };
     for (const entry of Object.values(crossMachineEntries ?? {})) {
       if (!sliceUnconfirmed(entry, freshness)) continue;
-      map.set(entry.machineId, entry.lanesSyncedAtMs ?? entry.lastSyncedAtMs ?? null);
+      map.set(entry.machineId, sliceUpdatedAtMs(entry));
     }
     return map;
   }, [crossMachineEntries, reconnectingMachineIds, restoredAtByMachineId]);
@@ -412,9 +411,9 @@ export function useLanesPageMachines({
       // An asleep ADE Cloud computer's lane opens normally; opening wakes it.
       // A deleted one's opens too: its chat, or what happened to its computer.
       if (restingMachineIds.has(row.machineId) || row.machineId === DELETED_CLOUD_COMPUTER_MACHINE_ID) continue;
-      const reason = machineBlockedReason(row);
       // Not offline: being redialled. The row stays inert until it is back.
-      if (reason) map.set(row.key, !row.online && reconnectingIdSet.has(row.machineId) ? `Reconnecting to ${row.machineName}…` : reason);
+      const reason = machineBlockedReason({ ...row, reconnecting: reconnectingIdSet.has(row.machineId) });
+      if (reason) map.set(row.key, reason);
     }
     return map;
   }, [foreignRowByKey, reconnectingIdSet, restingMachineIds]);
@@ -502,11 +501,7 @@ export function useLanesPageMachines({
     for (const machineId of reconnectingIdSet) {
       const entry = crossMachineEntries?.[machineId];
       if (!entry) continue;
-      const updated = updatedAgoLabel(entry.lanesSyncedAtMs ?? entry.lastSyncedAtMs ?? null);
-      notes.set(machineId, {
-        label: `Reconnecting… · ${updated.charAt(0).toLowerCase()}${updated.slice(1)}`,
-        title: `Reconnecting to ${cloudMachineLabel({ machineId, name: entry.machineName })}. These lanes are as it last sent them; actions on them wait until it is back.`,
-      });
+      notes.set(machineId, reconnectingRowNote(cloudMachineLabel({ machineId, name: entry.machineName }), sliceUpdatedAtMs(entry), "lanes"));
     }
     return notes;
   }, [cloudMachineLabel, crossMachineEntries, reconnectingIdSet]);

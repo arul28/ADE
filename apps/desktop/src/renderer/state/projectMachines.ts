@@ -20,6 +20,8 @@ import type { LaneSummary, OpenProjectBinding, RemoteRuntimeConnectionSnapshot }
 import { isRemoteMachineAwayError } from "../../shared/runtimeErrors";
 import { isProjectHostTransportDrop } from "../../shared/syncHostRecoveryUi";
 import { isPersonFixConnectionFailure, type RemoteRuntimeConnectionStatus } from "../../shared/types/remoteRuntime";
+import { connectionPhase, type RemoteConnectionPhase } from "../../shared/remoteConnectionPhase";
+import { connectionLinkSlow, machineReadTimeoutForConnection } from "./machineReadTimeout";
 import { FAR_RTT_ON_MS } from "../../shared/slowLinkMode";
 import { THIS_MACHINE_ID } from "../../shared/machineIdentity";
 import { readLocalSyncStatus } from "../lib/localSyncStatusReader";
@@ -187,7 +189,7 @@ function subscribeSharedSnapshot(listener: () => void): () => void {
  * snapshot, and for a target the snapshot does not list (the hosted web
  * client lists none). Pure.
  */
-export function remoteTargetState(
+function remoteTargetState(
   snapshot: Pick<RemoteRuntimeConnectionSnapshot, "connections"> | null,
   targetId: string,
 ): "online" | "offline" | "unknown" {
@@ -265,20 +267,13 @@ export function useReadRetryOnReconnect(pin: OpenProjectBinding | null | undefin
 }
 
 /**
- * Whether ADE is bringing a dropped link to this machine back on its own
- * ("reconnecting"), as opposed to waiting for the person. A background redial
- * publishes `connecting` with its recovery kept, so both states count; a first
- * connect, or one the person asked for, has no recovery and does not. Same
- * shared feed; null target: false, no feed.
- *
- * `includeHeld`: also a dropped link main still shows as connected while it
- * redials (`state: "connected"` with `reconnectingSinceMs`, set only once the
- * link is declared down, never on a slow reply). For a line that says so;
- * calls made then still go out (main holds them for the redial), so nothing
- * that gates an action or a read asks for it.
+ * The phase of the connection to this machine (`shared/remoteConnectionPhase.ts`):
+ * `live`, `held` (declared down, shown connected while main redials and holds
+ * calls), `redialing` (dropped, this app dialling it again on its own) or
+ * `offline` (a first connect and a deliberate Disconnect included). Each caller
+ * says which phases it means. Same shared feed; null target: `offline`, no feed.
  */
-export function useRemoteTargetReconnecting(targetId: string | null, options?: { includeHeld?: boolean }): boolean {
-  const includeHeld = options?.includeHeld === true;
+export function useRemoteTargetPhase(targetId: string | null): RemoteConnectionPhase {
   const subscribe = useMemo(
     () => (targetId ? subscribeSharedSnapshot : () => () => undefined),
     [targetId],
@@ -286,14 +281,23 @@ export function useRemoteTargetReconnecting(targetId: string | null, options?: {
   return useSyncExternalStore(
     subscribe,
     () => {
-      if (!targetId) return false;
+      if (!targetId) return "offline";
       const connection = sharedSnapshot?.connections.find((entry) => entry.target.id === targetId);
-      if (includeHeld && connection?.state === "connected" && typeof connection.reconnectingSinceMs === "number") return true;
-      return (connection?.state === "error" || connection?.state === "connecting")
-        && connection.recovery === "reconnecting";
+      // The phase itself does not read the clock; only its window does.
+      return connectionPhase(connection, 0).phase;
     },
-    () => false,
+    () => "offline",
   );
+}
+
+/**
+ * ADE is bringing a dropped link to this machine back on its own: the
+ * `redialing` phase only. A call made while the link is `held` still goes out
+ * (main holds it for the redial), so a caller that gates an action or a read
+ * (the draft's "Run on" default, the Work list's read) means this, not `held`.
+ */
+export function useRemoteTargetReconnecting(targetId: string | null): boolean {
+  return useRemoteTargetPhase(targetId) === "redialing";
 }
 
 /**
@@ -352,9 +356,6 @@ export function remoteConnectionMarkNow(targetId: string | null): string {
   return String(connection.connectedAt ?? "");
 }
 
-function connectionLinkSlow(connection: RemoteRuntimeConnectionStatus | undefined): boolean {
-  return connection?.state === "connected" && connection.slowLink?.active === true;
-}
 
 /**
  * Whether slow-connection mode is on for the connection to this machine
@@ -562,22 +563,16 @@ export function useProjectMachines(active = true, options: { ownOnly?: boolean }
   };
 }
 
-/** Upper bound on one machine's read, so a wedged machine never holds a list. */
-export const MACHINE_READ_TIMEOUT_MS = 8_000;
-/**
- * The same read over a link in slow-connection mode (`shared/slowLinkMode.ts`):
- * as long as the main process gives a remote read (REMOTE_ACTION_RPC_TIMEOUT_MS,
- * 25 s), so an answer the link is still carrying is not thrown away at 8 s while
- * main keeps waiting for it. Matches crossMachineLanes' slow-link read.
- */
-export const SLOW_LINK_MACHINE_READ_TIMEOUT_MS = 25_000;
+export { MACHINE_READ_TIMEOUT_MS, machineReadTimeoutForConnection } from "./machineReadTimeout";
 
 /**
- * How long a read on this machine may take: longer while its link is in
- * slow-connection mode. Found by target id, or by the machine's name when the
- * caller has only that. Read from the shared connection feed; no read of its own.
+ * The read timeout of a machine named by its target id, or by its name when a
+ * caller has only that (`withMachineTimeout` callers outside the cross-machine
+ * state pass a name). Read from the shared connection feed; no read of its own.
+ * The name form can match the wrong one of two machines of the same name; it
+ * stays until those callers pass their pin.
  */
-export function machineReadTimeoutMs(machine: { targetId?: string | null; name?: string | null }): number {
+function machineReadTimeoutMs(machine: { targetId?: string | null; name?: string | null }): number {
   const connections = sharedSnapshot?.connections ?? [];
   const name = machine.name?.trim().toLowerCase() || null;
   const connection = machine.targetId
@@ -585,7 +580,7 @@ export function machineReadTimeoutMs(machine: { targetId?: string | null; name?:
     : name
       ? connections.find((entry) => entry.target.name?.trim().toLowerCase() === name)
       : undefined;
-  return connectionLinkSlow(connection) ? SLOW_LINK_MACHINE_READ_TIMEOUT_MS : MACHINE_READ_TIMEOUT_MS;
+  return machineReadTimeoutForConnection(connection);
 }
 
 /**

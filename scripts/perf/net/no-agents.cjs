@@ -13,7 +13,8 @@
 //   - fetch, http(s).request/get and net/tls connections to model APIs (Anthropic, OpenAI, Cursor, Factory, xAI,
 //     Moonshot/Kimi, DashScope, Devin, Gemini, OpenRouter, DeepSeek, Mistral, Groq, Together, Fireworks) and to the
 //     local model servers' loopback ports (Ollama 11434, LM Studio 1234, Jan 1337, GPT4All 4891, llama.cpp 8080,
-//     and 5000/8000) fail before a byte leaves.
+//     and 5000/8000) fail before a byte leaves; in an Electron main process (the rig app) so do its `net` module
+//     and every renderer request on its sessions (rig-guard-kit.cjs blockElectronUrls).
 // Each blocked attempt is one JSON line on stderr and in $ADE_PERF_NO_AGENTS_LOG (if set): a run proves nothing
 // started by showing that file empty (or only `blocked` lines) and no provider process. Rig processes only.
 "use strict";
@@ -25,7 +26,7 @@ const Module = require("node:module");
 const net = require("node:net");
 const path = require("node:path");
 const tls = require("node:tls");
-const util = require("node:util");
+const { wrapFileCalls, wrapShellCalls, blockElectronUrls } = require("./rig-guard-kit.cjs");
 
 const logFile = process.env.ADE_PERF_NO_AGENTS_LOG || "";
 const standIn = path.join(__dirname, "no-agents-stand-in.cjs");
@@ -103,29 +104,12 @@ function standInOptions(options) {
 }
 
 // spawn / execFile / spawnSync / execFileSync: (file, [args], [options], [callback]).
-function wrapFileCall(original, label) {
-  return function wrapped(file, ...rest) {
-    const hasArgs = Array.isArray(rest[0]);
-    const options = hasArgs ? rest[1] : rest[0];
-    const viaShell = options && typeof options === "object" && options.shell;
-    const what = viaShell ? shellLineProvider([file, ...(hasArgs ? rest[0] : [])].join(" ")) : providerLaunch(file, hasArgs ? rest[0] : []);
-    if (!what) return original.call(this, file, ...rest);
-    const [cmd, args] = standInLaunch(`${label} ${what}: ${file} ${hasArgs ? rest[0].join(" ") : ""}`);
-    const tail = hasArgs ? rest.slice(1) : rest;
-    const opts = tail[0] && typeof tail[0] === "object" ? standInOptions(tail[0]) : standInOptions(undefined);
-    const after = tail[0] && typeof tail[0] === "object" ? tail.slice(1) : tail;
-    return original.call(this, cmd, args, opts, ...after);
-  };
-}
-const originalExecFile = childProcess.execFile;
-const wrappedExecFile = wrapFileCall(originalExecFile, "execFile");
-wrappedExecFile[util.promisify.custom] = (file, ...rest) => new Promise((resolve, reject) => {
-  wrappedExecFile(file, ...rest, (error, stdout, stderr) => (error ? reject(Object.assign(error, { stdout, stderr })) : resolve({ stdout, stderr })));
+wrapFileCalls((label, file, args, options) => {
+  const what = options && options.shell ? shellLineProvider([file, ...args].join(" ")) : providerLaunch(file, args);
+  if (!what) return null;
+  const [cmd, standInArgs] = standInLaunch(`${label} ${what}: ${file} ${args.join(" ")}`);
+  return { file: cmd, args: standInArgs, options: standInOptions(options) };
 });
-childProcess.execFile = wrappedExecFile;
-childProcess.execFileSync = wrapFileCall(childProcess.execFileSync, "execFileSync");
-childProcess.spawn = wrapFileCall(childProcess.spawn, "spawn");
-childProcess.spawnSync = wrapFileCall(childProcess.spawnSync, "spawnSync");
 // fork(modulePath, [args], [options]): a Node child running a provider SDK.
 const originalFork = childProcess.fork;
 childProcess.fork = function fork(modulePath, ...rest) {
@@ -134,17 +118,12 @@ childProcess.fork = function fork(modulePath, ...rest) {
   return originalFork.call(this, standIn, [`fork ${modulePath}`]);
 };
 // exec / execSync: a whole shell line.
-for (const name of ["exec", "execSync"]) {
-  const original = childProcess[name];
-  childProcess[name] = function wrapped(command, ...rest) {
-    const what = shellLineProvider(command);
-    if (!what) return original.call(this, command, ...rest);
-    report(name, `${what}: ${command}`);
-    const options = rest[0] && typeof rest[0] === "object" ? standInOptions(rest[0]) : standInOptions(undefined);
-    const after = rest[0] && typeof rest[0] === "object" ? rest.slice(1) : rest;
-    return original.call(this, `"${process.execPath}" "${standIn}" "${name} ${what}"`, options, ...after);
-  };
-}
+wrapShellCalls((label, command, options) => {
+  const what = shellLineProvider(command);
+  if (!what) return null;
+  report(label, `${what}: ${command}`);
+  return { command: `"${process.execPath}" "${standIn}" "${label} ${what}"`, options: standInOptions(options) };
+});
 
 // node-pty (terminal CLIs, provider sign-ins): spawn(file, args, options).
 const originalLoad = Module._load;
@@ -225,6 +204,9 @@ for (const [label, mod] of [["net", net], ["tls", tls]]) {
   mod.connect = wrapped;
   if (label === "net") mod.createConnection = wrapped;
 }
+
+// The rig app's Electron network stack (`net`, renderer requests): the same hosts and ports.
+blockElectronUrls("no-agents", (host, port, url) => modelTarget(host, port || (String(url).startsWith("https:") ? 443 : 80)) != null, report);
 
 if (process.env.ADE_PERF_NO_AGENTS_VERBOSE === "1") report("loaded", path.basename(process.argv[1] || process.execPath));
 module.exports = { providerLaunch, shellLineProvider, modelTarget };

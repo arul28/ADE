@@ -39,9 +39,9 @@ import {
 import {
   GITHUB_TAB_VIRTUALIZE_AT,
   bucketForState,
-  isGitHubRateLimitMessage,
   type GitHubFilter,
   type GitHubFilterCounts,
+  type GitHubReadNotice,
 } from "./githubTabModel";
 import type { GitHubTabSort } from "./prBlockedSort";
 import { prRouteCoordinatesMatch } from "../prsRouteState";
@@ -81,7 +81,7 @@ export type GitHubTabViewChrome = {
   syncing: boolean;
   syncedAt: string | null;
   onSync: () => void;
-  error: string | null;
+  error: GitHubReadNotice | null;
   onConnectGitHub: () => void;
   /** Drawn at the end of the search row (the page's Create PR button). */
   searchRowAction?: React.ReactNode;
@@ -123,7 +123,7 @@ type GitHubTabViewDetail = {
    * keeps its state when a row turns from unmapped to mapped, or from this
    * machine to another, instead of remounting and reading everything again.
    */
-  paneKey?: string | null;
+  paneKey: string | null;
   onSelect: (item: GitHubPrListItem) => void;
   onSync: () => void;
   onAddStackPullRequests: (pullRequests: number[]) => Promise<void>;
@@ -142,7 +142,7 @@ export function GitHubTabView({ chrome, list, detail }: GitHubTabViewProps) {
   const connectNeeded = Boolean(chrome.error && !list.hasSnapshot);
 
   const detailContent = connectNeeded ? (
-    <EmptyState title="GitHub" description={chrome.error ?? undefined}>
+    <EmptyState title="GitHub" description={chrome.error?.text}>
       <button
         type="button"
         onClick={chrome.onConnectGitHub}
@@ -422,7 +422,7 @@ function GitHubTabListColumn({
           layout="inline"
           style={{ margin: "6px 8px", flexShrink: 0 }}
           // A spent quota is a state, not a failure: the list keeps what it had.
-          model={{ id: "github-tab-error", tone: isGitHubRateLimitMessage(chrome.error) ? "warning" : "error", title: chrome.error }}
+          model={{ id: "github-tab-error", tone: chrome.error.kind === "rate_limited" ? "warning" : "error", title: chrome.error.text }}
         />
       ) : null}
 
@@ -647,7 +647,7 @@ function GitHubTabDetail({
         />
       ) : null}
       <div style={{ flex: 1, minHeight: 0, overflow: "hidden" }}>
-        <PrDetailPane key={detail.paneKey ?? detail.paneProps.pr.id} {...detail.paneProps} />
+        <PrDetailPane key={detail.paneKey ?? undefined} {...detail.paneProps} />
       </div>
     </div>
   );

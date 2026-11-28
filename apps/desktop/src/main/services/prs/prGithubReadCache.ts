@@ -1,6 +1,8 @@
 import type { GitHubRepoRef, PrActionJob } from "../../../shared/types";
 import { setBounded } from "../../../shared/boundedMap";
 import { createKeyedPromiseCache } from "../../../shared/expiringPromiseCache";
+import { githubAuthFailureKindOf } from "../github/githubRateLimit";
+import type { Logger } from "../logging/logger";
 
 /**
  * The GitHub answers the PR service keeps so that opening and refreshing a PR
@@ -65,16 +67,36 @@ function copyJobs(jobs: PrActionJob[]): PrActionJob[] {
   return jobs.map((job) => ({ ...job, steps: [...job.steps] }));
 }
 
-export function createPrGithubReadCache(now: () => number = Date.now) {
+/**
+ * The last answer of each PR read, served only while GitHub refuses for a
+ * spent quota, so a PR on screen keeps its data instead of failing. Keyed by
+ * repo and read, inside one cache: `clearLive` (a new token or account) drops
+ * them all and `forgetRepo` (a write through ADE, an explicit Refresh) drops
+ * the repo's, so a refusal is never answered with data read under another
+ * credential or from before a write, and a Refresh that GitHub refuses fails
+ * where the caller can see it.
+ */
+const LAST_ANSWERS_MAX_ENTRIES = 256;
+/** One warning per read and minute: a refused quota repeats every read. */
+const WARN_EVERY_MS = 60_000;
+const WARNED_MAX_ENTRIES = 256;
+
+export function createPrGithubReadCache(
+  now: () => number = Date.now,
+  options: { logger?: Pick<Logger, "warn"> } = {},
+) {
   const sharedReads = createKeyedPromiseCache<unknown>({
     ttlMs: SHARED_READ_TTL_MS,
     maxEntries: SHARED_READ_MAX_ENTRIES,
     now,
   });
   const quietReuse = new Map<string, { fingerprint: string; at: number; value: unknown }>();
-  const quietInFlight = new Map<string, Promise<unknown>>();
+  // In flight only: a settled read is kept by `quietReuse`, not here.
+  const quietInFlight = createKeyedPromiseCache<unknown>({ ttlMs: 0, maxEntries: QUIET_REUSE_MAX_ENTRIES, now });
   const settledCommitChecks = new Map<string, { status: SettledCommitCheck; at: number }>();
   const finishedRunJobs = new Map<string, PrActionJob[]>();
+  const lastAnswers = new Map<string, unknown>();
+  const warnedAt = new Map<string, number>();
   /**
    * Bumped by every forget, so a read that started before a write cannot
    * store its pre-write answer after the write cleared the repo.
@@ -83,53 +105,110 @@ export function createPrGithubReadCache(now: () => number = Date.now) {
   let generation = 0;
   const generationOf = (repoKey: string): number => generation + (generationByRepo.get(repoKey) ?? 0);
 
-  return {
-    /** Joins or reuses a read of `what` (for example `status:<sha>`) in `repo`. */
-    shared<T>(repo: GitHubRepoRef, what: string, load: () => Promise<T>): Promise<T> {
-      return sharedReads.read(`${githubRepoKey(repo)}|${what}`, load) as Promise<T>;
-    },
+  const warnOnce = (key: string, event: string, repo: GitHubRepoRef, what: string, error: unknown): void => {
+    const last = warnedAt.get(key);
+    if (last != null && now() - last < WARN_EVERY_MS) return;
+    setBounded(warnedAt, key, now(), WARNED_MAX_ENTRIES);
+    options.logger?.warn(event, {
+      repo: githubRepoKey(repo),
+      read: what,
+      error: error instanceof Error ? error.message : String(error),
+    });
+  };
 
-    /**
-     * Reuses a GraphQL answer while `pull` is unchanged. `settled` says
-     * whether an answer may be kept: one GitHub is still working out
-     * (mergeability computing) is not.
-     */
-    async whileQuiet<T>(
-      repo: GitHubRepoRef,
-      what: string,
-      pull: unknown,
-      load: () => Promise<T>,
-      settled: (value: T) => boolean = () => true,
-      maxAgeMs: number = QUIET_REUSE_MAX_AGE_MS,
-    ): Promise<T> {
-      const repoKey = githubRepoKey(repo);
-      const key = `${repoKey}|${what}`;
-      const fingerprint = quietFingerprint(pull);
-      const known = quietReuse.get(key);
-      if (fingerprint && known && known.fingerprint === fingerprint && now() - known.at < maxAgeMs) {
-        return structuredClone(known.value) as T;
+  const answerFromSavedOnRefusal = async <T>(
+    repo: GitHubRepoRef,
+    what: string,
+    read: () => Promise<T>,
+  ): Promise<T> => {
+    const repoKey = githubRepoKey(repo);
+    const key = `${repoKey}|${what}`;
+    const startedAt = generationOf(repoKey);
+    try {
+      const value = await read();
+      if (generationOf(repoKey) === startedAt) {
+        setBounded(lastAnswers, key, structuredClone(value), LAST_ANSWERS_MAX_ENTRIES);
       }
-      const startedAt = generationOf(repoKey);
-      // Callers that ask for the same answer about the same pull while it is
-      // being read join that read instead of starting their own.
-      const flightKey = `${key}|${fingerprint ?? ""}|${startedAt}`;
-      const joined = quietInFlight.get(flightKey);
-      if (joined) return structuredClone(await joined) as T;
-      const pending = load();
-      quietInFlight.set(flightKey, pending);
-      let value: T;
-      try {
-        value = await pending;
-      } finally {
-        if (quietInFlight.get(flightKey) === pending) quietInFlight.delete(flightKey);
-      }
-      if (generationOf(repoKey) !== startedAt) return value;
-      if (fingerprint && value != null && settled(value)) {
-        setBounded(quietReuse, key, { fingerprint, at: now(), value: structuredClone(value) }, QUIET_REUSE_MAX_ENTRIES);
+      return value;
+    } catch (error) {
+      if (githubAuthFailureKindOf(error) !== "rate_limited" || !lastAnswers.has(key)) throw error;
+      warnOnce(`saved|${key}`, "prs.github_read_answered_from_saved", repo, what, error);
+      return structuredClone(lastAnswers.get(key)) as T;
+    }
+  };
+
+  /** Joins or reuses a read of `what` (for example `status:<sha>`) in `repo`. */
+  const shared = <T>(repo: GitHubRepoRef, what: string, load: () => Promise<T>): Promise<T> =>
+    sharedReads.read(`${githubRepoKey(repo)}|${what}`, load) as Promise<T>;
+
+  /**
+   * Reuses a GraphQL answer while `pull` is unchanged. `settled` says
+   * whether an answer may be kept: one GitHub is still working out
+   * (mergeability computing) is not.
+   */
+  const whileQuiet = async <T>(
+    repo: GitHubRepoRef,
+    what: string,
+    pull: unknown,
+    load: () => Promise<T>,
+    settled: (value: T) => boolean = () => true,
+    maxAgeMs: number = QUIET_REUSE_MAX_AGE_MS,
+  ): Promise<T> => {
+    const repoKey = githubRepoKey(repo);
+    const key = `${repoKey}|${what}`;
+    const fingerprint = quietFingerprint(pull);
+    const known = quietReuse.get(key);
+    if (fingerprint && known && known.fingerprint === fingerprint && now() - known.at < maxAgeMs) {
+      return structuredClone(known.value) as T;
+    }
+    const startedAt = generationOf(repoKey);
+    // Callers that ask for the same answer about the same pull while it is
+    // being read join that read instead of starting their own.
+    const value = await quietInFlight.read(`${key}|${fingerprint ?? ""}|${startedAt}`, async () => {
+      const loaded = await load();
+      if (generationOf(repoKey) !== startedAt) return loaded;
+      if (fingerprint && loaded != null && settled(loaded as T)) {
+        setBounded(quietReuse, key, { fingerprint, at: now(), value: structuredClone(loaded) }, QUIET_REUSE_MAX_ENTRIES);
       } else {
         quietReuse.delete(key);
       }
-      return value;
+      return loaded;
+    });
+    return structuredClone(value) as T;
+  };
+
+  return {
+    shared,
+    whileQuiet,
+
+    /**
+     * One PR read shared by every caller (any window, pin or the web client):
+     * joined while in flight, reused for 5 s. Each caller gets its own copy.
+     */
+    async readShared<T>(repo: GitHubRepoRef, what: string, load: () => Promise<T>): Promise<T> {
+      return structuredClone(await answerFromSavedOnRefusal(repo, what, () => shared(repo, what, load)));
+    },
+
+    /**
+     * A PR read that moves only when the pull's record does (its files, its
+     * commit list): kept while `readPull` returns an unchanged record, shared
+     * for 5 s when the record cannot be read.
+     */
+    async readWhilePullQuiet<T>(
+      repo: GitHubRepoRef,
+      what: string,
+      readPull: () => Promise<unknown>,
+      load: () => Promise<T>,
+    ): Promise<T> {
+      return await answerFromSavedOnRefusal(repo, what, async () => {
+        const pull = await readPull().catch((error: unknown) => {
+          warnOnce(`pull|${githubRepoKey(repo)}|${what}`, "prs.github_read_pull_unavailable", repo, what, error);
+          return null;
+        });
+        return pull
+          ? await whileQuiet(repo, what, pull, load)
+          : await shared(repo, what, load);
+      });
     },
 
     commitCheck(repo: GitHubRepoRef, sha: string): SettledCommitCheck | null {
@@ -155,24 +234,28 @@ export function createPrGithubReadCache(now: () => number = Date.now) {
     },
 
     /**
-     * Drops a repo's shared and quiet answers after a write that can change
-     * them. Settled checks and finished jobs cannot change, so they stay.
+     * Drops a repo's shared, quiet and saved answers after a write that can
+     * change them, or an explicit Refresh. Settled checks and finished jobs
+     * cannot change, so they stay.
      */
     forgetRepo(repo: GitHubRepoRef): void {
       const repoKey = githubRepoKey(repo);
       setBounded(generationByRepo, repoKey, (generationByRepo.get(repoKey) ?? 0) + 1, QUIET_REUSE_MAX_ENTRIES);
       const prefix = `${repoKey}|`;
       sharedReads.forget((key) => key.startsWith(prefix));
-      for (const key of Array.from(quietReuse.keys())) {
-        if (key.startsWith(prefix)) quietReuse.delete(key);
+      for (const map of [quietReuse, lastAnswers]) {
+        for (const key of Array.from(map.keys())) {
+          if (key.startsWith(prefix)) map.delete(key);
+        }
       }
     },
 
-    /** Drops every shared and quiet answer (a new token or account). */
+    /** Drops every shared, quiet and saved answer (a new token or account). */
     clearLive(): void {
       generation += 1;
       sharedReads.clear();
       quietReuse.clear();
+      lastAnswers.clear();
     },
   };
 }

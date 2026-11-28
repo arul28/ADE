@@ -163,7 +163,7 @@ export type AllMachineLanes = {
  * computers (which the union already lists as machines) and the lanes kept
  * without a computer. Each lane computer holds one lane.
  */
-export type AdeCloudLaneGroup = {
+type AdeCloudLaneGroup = {
   /** Machines of the union that are a lane's own ADE Cloud computer. */
   machineIds: string[];
   /** Lanes on those machines, as the union lists them. */
@@ -189,21 +189,6 @@ export type MachineChipModel = Pick<LaneMachine, "machineId" | "machineName" | "
    */
   staleUpdatedAtMs?: number | null;
 };
-
-/**
- * "Updated 4 min ago" for a list that is not current. Worked out when it is
- * rendered: nothing ticks to keep it moving.
- */
-export function updatedAgoLabel(updatedAtMs: number | null | undefined, nowMs: number = Date.now()): string {
-  if (updatedAtMs == null || !Number.isFinite(updatedAtMs)) return "Not updated yet";
-  const minutes = Math.floor(Math.max(0, nowMs - updatedAtMs) / 60_000);
-  if (minutes < 1) return "Updated just now";
-  if (minutes < 60) return `Updated ${minutes} min ago`;
-  const hours = Math.floor(minutes / 60);
-  if (hours < 24) return `Updated ${hours} h ago`;
-  const days = Math.floor(hours / 24);
-  return `Updated ${days} ${days === 1 ? "day" : "days"} ago`;
-}
 
 /** The chip for a machine (a filter chip names every machine). */
 export function machineChipFor(machine: MachineChipModel): MachineChipModel {
@@ -339,10 +324,13 @@ export function effectiveLaneMachineFilter(
  * One wording everywhere: "<Machine> is offline" / "<Machine> is unavailable".
  */
 export function machineBlockedReason(
-  machine: Pick<LaneMachine, "machineName" | "online" | "routable"> | null | undefined,
+  machine: (Pick<LaneMachine, "machineName" | "online" | "routable"> & {
+    /** Being redialled (`useCrossMachineFreshness`): not offline, its actions still wait. */
+    reconnecting?: boolean;
+  }) | null | undefined,
 ): string | null {
   if (!machine) return null;
-  if (!machine.online) return `${machine.machineName} is offline`;
+  if (!machine.online) return machine.reconnecting ? `Reconnecting to ${machine.machineName}…` : `${machine.machineName} is offline`;
   if (!machine.routable) return `${machine.machineName} is unavailable`;
   return null;
 }

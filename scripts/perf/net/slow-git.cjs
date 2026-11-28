@@ -7,7 +7,7 @@
 // `phone-sync.bench.mts slow-command` to give a write command a known duration past the sync host's
 // 60 s message budget. Measurement brains only; never the installed app. Any OS.
 "use strict";
-const childProcess = require("node:child_process");
+const { wrapFileCalls } = require("./rig-guard-kit.cjs");
 
 const spec = process.env.ADE_PERF_SLOW_GIT || "fetch:75000";
 const colon = spec.lastIndexOf(":");
@@ -39,11 +39,8 @@ const STAND_IN = [
   "}, Number(delay));",
 ].join("\n");
 
-const originalSpawn = childProcess.spawn;
-childProcess.spawn = function spawn(file, args, options) {
-  if (delayMs > 0 && isGit(file) && Array.isArray(args) && subcommands.has(subcommandOf(args))) {
-    if (process.env.ADE_PERF_SLOW_GIT_LOG === "1") process.stderr.write(`[slow-git] ${subcommandOf(args)} +${delayMs} ms\n`);
-    return originalSpawn.call(this, process.execPath, ["-e", STAND_IN, String(file), String(delayMs), ...args.map(String)], options);
-  }
-  return originalSpawn.apply(this, arguments);
-};
+wrapFileCalls((_label, file, args) => {
+  if (delayMs <= 0 || !isGit(file) || !subcommands.has(subcommandOf(args))) return null;
+  if (process.env.ADE_PERF_SLOW_GIT_LOG === "1") process.stderr.write(`[slow-git] ${subcommandOf(args)} +${delayMs} ms\n`);
+  return { file: process.execPath, args: ["-e", STAND_IN, String(file), String(delayMs), ...args.map(String)] };
+}, ["spawn"]);

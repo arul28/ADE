@@ -15,6 +15,7 @@ import { LaneSidebarGroupHeader, LaneSidebarGroupMenu, laneGroupHasActions } fro
 import { LaneSidebarCreatingRow, LaneSidebarRow } from "./LaneSidebarRow";
 import type { MachineChipModel, LaneMachineFilterEntry } from "../../../state/laneMachineRouting";
 import { LANES_MACHINE_FILTER_ALL } from "../../../state/laneMachineFilterIds";
+import { firstRowPerMachine } from "../../../state/crossMachineLaneMemory";
 import { LANE_FILTER_PANEL_ID, LaneFilterPanel } from "./LaneFilterPanel";
 import {
   laneStateGroupSectionId,
@@ -201,15 +202,8 @@ export function LaneSidebarList(props: LaneSidebarListProps) {
   const machineNoteByLaneId = useMemo(() => {
     const notes = new Map<string, { label: string; title: string }>();
     if (!machineNoteByMachineId?.size || !machineIdForLaneKey) return notes;
-    const noted = new Set<string>();
-    for (const lane of laneSidebarLayoutLanes(layout)) {
-      const machineId = machineIdForLaneKey(lane.id);
-      if (!machineId || noted.has(machineId)) continue;
-      const note = machineNoteByMachineId.get(machineId);
-      if (!note) continue;
-      noted.add(machineId);
-      notes.set(lane.id, note);
-    }
+    const firstRows = firstRowPerMachine(laneSidebarLayoutLanes(layout), (lane) => machineIdForLaneKey(lane.id), (machineId) => machineNoteByMachineId.has(machineId));
+    for (const [machineId, lane] of firstRows) notes.set(lane.id, machineNoteByMachineId.get(machineId)!);
     return notes;
   }, [layout, machineIdForLaneKey, machineNoteByMachineId]);
 

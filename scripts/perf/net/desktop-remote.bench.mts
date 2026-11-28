@@ -48,6 +48,7 @@
 // bootstrap + one lane.list. The desktop's automatic reconnect also waits its backoff first
 // (remoteConnectionService); that wait is policy, reported in the docs, not timed here.
 import { generateKeyPairSync, randomUUID } from "node:crypto";
+import { median as benchMedian } from "../service/bench-kit.mts";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -75,9 +76,10 @@ if (!targetText) throw new Error("--target host:port is required");
 const target = { host: targetText.slice(0, targetText.lastIndexOf(":")) || "127.0.0.1", port: Number(targetText.slice(targetText.lastIndexOf(":") + 1)) };
 if (target.port === 8787) throw new Error("Refusing to measure 8787: that is the machine brain.");
 const statePath = read("--state") ?? path.join(os.tmpdir(), "ade-desktop-remote-state.json");
-const median = (values: number[]) => {
-  const sorted = values.filter(Number.isFinite).sort((a, b) => a - b);
-  return sorted.length ? sorted[Math.floor(sorted.length / 2)]! : null;
+/** The median of the runs that produced a number (a run that noticed nothing has none), or null. */
+const median = (values: number[]): number | null => {
+  const finite = values.filter(Number.isFinite);
+  return finite.length ? benchMedian(finite) : null;
 };
 
 async function pair(): Promise<void> {
@@ -249,7 +251,7 @@ type DeadLinkRow = { scenario: "deadlink"; fault: string; profile: string; run: 
 
 /**
  * A read waiting on the link when the fault hits (the 256 KiB page itself for `busy`). `pending`: the
- * pool's watch (remoteConnectionPool.watchQuietLink): after PENDING_SILENCE_CHECK_MS with the call
+ * pool's watch (remoteConnectionPool.watchQuietLink): after REMOTE_PENDING_SILENCE_CHECK_MS with the call
  * waiting and nothing received, checkLinkAlive; a link found down closes and the read fails. The
  * timer is RuntimeRpcClient.onQuietWhileWaiting itself. `pending-legacy`: the code before, where a
  * stream read caught it: its 30 s budget, then the 15 s probe (an action's timeout was rethrown
@@ -258,8 +260,9 @@ type DeadLinkRow = { scenario: "deadlink"; fault: string; profile: string; run: 
 async function pendingReadOutcome(client: RuntimeRpcClient, liveness: string, projectId: string, busy: Promise<unknown> | null): Promise<{ noticed: boolean; pings: number | null }> {
   let pings: number | null = null;
   if (liveness === "pending") {
-    const { checkLinkAlive, PENDING_SILENCE_CHECK_MS } = await import("../../../apps/desktop/src/main/services/remoteRuntime/remoteLinkLiveness");
-    client.onQuietWhileWaiting(PENDING_SILENCE_CHECK_MS, () => {
+    const { checkLinkAlive } = await import("../../../apps/desktop/src/main/services/remoteRuntime/remoteLinkLiveness");
+    const { REMOTE_PENDING_SILENCE_CHECK_MS } = await import("../../../apps/desktop/src/shared/remoteConnectionPhase");
+    client.onQuietWhileWaiting(REMOTE_PENDING_SILENCE_CHECK_MS, () => {
       void checkLinkAlive(client).then((verdict) => {
         pings = (pings ?? 0) + verdict.pings;
         if (!verdict.alive && !client.isClosed()) client.close(verdict.error);

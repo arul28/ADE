@@ -19,6 +19,8 @@ import { listSessionsCached } from "../../lib/sessionListCache";
 import { shouldRefreshSessionListForChatEvent } from "../../lib/chatSessionEvents";
 import { selectActiveProjectRoot, useAppStore } from "../../state/appStore";
 import { cacheScopePin } from "../../lib/tabBindingKey";
+import { setBounded } from "../../../shared/boundedMap";
+import { isFreshSince } from "../../lib/parkedFreshness";
 
 /**
  * Unified live state for an agent row, glanceable at a list level.
@@ -189,7 +191,7 @@ function cliAgentFrom(summary: TerminalSessionSummary): LaneAgent {
  * shells) into a single agent list, dead/ended agents last. Live-refreshes on
  * chat + session change events so the activity pulse stays glanceable.
  */
-export function buildLaneAgents(
+function buildLaneAgents(
   chatSessions: AgentChatSessionSummary[],
   cliSessions: TerminalSessionSummary[],
 ): LaneAgent[] {
@@ -241,18 +243,11 @@ type KeptRoster = {
   laneKey: string;
   chatsById: ReadonlyMap<string, AgentChatSessionSummary>;
   byLane: Map<string, LaneAgent[]>;
-  /** When the last full read landed; within `ROSTER_REUSE_MS` a remount reads nothing. */
+  /** When the last full read landed; inside the shared fresh window (`PARKED_FRESH_MS`) a remount reads nothing. */
   readAtMs: number;
 };
 const keptRosters = new Map<string, KeptRoster>();
 const MAX_KEPT_ROSTERS = 8;
-/**
- * A remount this soon after a full read takes the kept roster as current. The
- * page hears every chat event while it is mounted; this is only the time it
- * was away (a quick tab switch), so a chat started meanwhile on another page
- * shows within this window at most later than before.
- */
-const ROSTER_REUSE_MS = 10_000;
 
 function keptRoster(pinKey: string | null, laneKey: string): KeptRoster | null {
   if (!pinKey || !laneKey) return null;
@@ -261,13 +256,7 @@ function keptRoster(pinKey: string | null, laneKey: string): KeptRoster | null {
 }
 
 function keepRoster(pinKey: string, laneKey: string, roster: Omit<KeptRoster, "laneKey">): void {
-  keptRosters.delete(pinKey);
-  keptRosters.set(pinKey, { laneKey, ...roster });
-  while (keptRosters.size > MAX_KEPT_ROSTERS) {
-    const oldest = keptRosters.keys().next().value;
-    if (oldest === undefined) break;
-    keptRosters.delete(oldest);
-  }
+  setBounded(keptRosters, pinKey, { laneKey, ...roster }, MAX_KEPT_ROSTERS);
 }
 
 function sameLaneAgents(a: readonly LaneAgent[] | undefined, b: readonly LaneAgent[]): boolean {
@@ -299,13 +288,13 @@ function sameLaneAgents(a: readonly LaneAgent[] | undefined, b: readonly LaneAge
  * re-reads every chat. Any other event of a chat already listed (streamed text
  * moves its preview) re-reads that chat's summary alone: a full list summarizes
  * up to 500 chats on the brain, and it ran about three times a second while any
- * chat streamed. Events of chats the page does not list are ignored, and with
- * no lanes (the page parked) nothing is read or subscribed.
+ * chat streamed. Events of chats the page does not list are ignored.
  *
  * `pin` is the machine of the listed lanes. Null (the machine is offline):
- * nothing is read or subscribed.
+ * nothing is read or subscribed. `active` false (the page is parked): nothing
+ * is read or subscribed, and the roster on screen stays as it was.
  */
-export function useLaneAgents(laneIds: string[], pin: OpenProjectBinding | null): Map<string, LaneAgent[]> {
+export function useLaneAgents(laneIds: string[], pin: OpenProjectBinding | null, active = true): Map<string, LaneAgent[]> {
   const pinKey = pin?.key ?? null;
   const laneKey = useMemo(() => [...laneIds].sort().join(","), [laneIds]);
   // The roster the page last held for this machine and these lanes: a remount
@@ -315,6 +304,8 @@ export function useLaneAgents(laneIds: string[], pin: OpenProjectBinding | null)
   );
   const pinRef = useRef(pin);
   pinRef.current = pin;
+  const activeRef = useRef(active);
+  activeRef.current = active;
   const projectRoot = useAppStore(selectActiveProjectRoot);
   const refreshTimerRef = useRef<number | null>(null);
   const refreshInFlightRef = useRef(false);
@@ -354,12 +345,11 @@ export function useLaneAgents(laneIds: string[], pin: OpenProjectBinding | null)
       do {
         refreshQueuedRef.current = false;
 
+        // Parked: no read, and the roster on screen stays for the show.
+        if (!activeRef.current) return;
         const ids = laneKey ? laneKey.split(",") : [];
         const listPin = pinRef.current;
-        // No lanes asked for: the page is parked. It reads nothing and keeps
-        // what it shows, so coming back paints the same roster.
-        if (!ids.length) return;
-        if (!listPin) {
+        if (!ids.length || !listPin) {
           chatsByIdRef.current = new Map();
           if (byLaneRef.current.size > 0) {
             byLaneRef.current = EMPTY_LANE_AGENTS;
@@ -438,7 +428,7 @@ export function useLaneAgents(laneIds: string[], pin: OpenProjectBinding | null)
   useEffect(() => {
     // Re-run when the active project changes; listSessionsCached keys by active project.
     void projectRoot;
-    if (!laneKey) return;
+    if (!active || !laneKey) return;
     // The page is back within a few seconds of a full read for these lanes on
     // this machine (a tab switch): the kept roster is that read, and the
     // events below keep it current from here. Older, it is read again behind
@@ -450,7 +440,9 @@ export function useLaneAgents(laneIds: string[], pin: OpenProjectBinding | null)
         chatsByIdRef.current = new Map(kept.chatsById);
         setByLane(kept.byLane);
       }
-      if (Date.now() - kept.readAtMs < ROSTER_REUSE_MS) {
+      // The page hears every chat event while mounted; this covers only the
+      // time it was away (a quick tab switch), the shared fresh window.
+      if (isFreshSince(kept.readAtMs)) {
         fullRefreshDueRef.current = false;
         return;
       }
@@ -459,11 +451,11 @@ export function useLaneAgents(laneIds: string[], pin: OpenProjectBinding | null)
     void refresh();
     // `refresh` carries `laneKey` and `pinKey`.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [projectRoot, refresh]);
+  }, [active, projectRoot, refresh]);
 
   useEffect(() => {
     const subscribedPin = pinRef.current;
-    if (!laneKey || !subscribedPin) return;
+    if (!active || !laneKey || !subscribedPin) return;
     const scheduleRefresh = () => {
       if (refreshTimerRef.current != null) return;
       refreshTimerRef.current = window.setTimeout(() => {
@@ -496,7 +488,7 @@ export function useLaneAgents(laneIds: string[], pin: OpenProjectBinding | null)
       offSession?.();
     };
     // `refresh` changes with `pinKey`, which carries the pin's identity.
-  }, [laneKey, refresh]);
+  }, [active, laneKey, refresh]);
 
   return byLane;
 }

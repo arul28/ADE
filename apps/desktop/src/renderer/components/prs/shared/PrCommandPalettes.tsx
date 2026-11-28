@@ -7,12 +7,11 @@ import {
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
 } from "react";
-import * as Dialog from "@radix-ui/react-dialog";
+import { Dialog } from "../../ui/dialog";
 import { MagnifyingGlass } from "@phosphor-icons/react";
 
 import { COLORS, MONO_FONT } from "../../lanes/laneDesignTokens";
 import { isImeComposing } from "../../../lib/imeComposition";
-import { useProjectPageShown } from "../../app/projectPageShown";
 
 export type PaletteKind = "commit" | "thread" | "file" | "check";
 
@@ -124,7 +123,7 @@ export const PrCommandPalettes = memo(function PrCommandPalettes({
   const [query, setQuery] = useState("");
   const [selectedIdx, setSelectedIdx] = useState(0);
   const listRef = useRef<HTMLUListElement>(null);
-  const pageShown = useProjectPageShown();
+  const inputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     setQuery("");
@@ -192,116 +191,100 @@ export const PrCommandPalettes = memo(function PrCommandPalettes({
   }, [selectedIdx]);
 
   return (
-    <Dialog.Root
-      // Parked page: the palette's portal would draw over the project in front.
-      open={open !== null && pageShown}
+    <Dialog
+      open={open !== null}
       onOpenChange={(next) => {
         if (!next) onClose();
       }}
+      title={open ? paletteTitle(open) : "Command palette"}
+      description="Type to fuzzy-search. Press Enter to select, Esc to dismiss."
+      hideHeader
+      hideClose
+      placement="top"
+      width={520}
+      bodyPadding={false}
+      scrollBody={false}
+      initialFocusRef={inputRef}
     >
-      <Dialog.Portal>
-        <Dialog.Overlay
-          className="fixed inset-0"
-          style={{ background: "rgba(0,0,0,0.45)", backdropFilter: "blur(4px)" }}
-        />
-        <Dialog.Content
-          onOpenAutoFocus={(e) => e.preventDefault()}
-          className="fixed left-1/2 top-[16%] flex w-[520px] max-w-[90vw] -translate-x-1/2 flex-col outline-none"
-          style={{
-            background: COLORS.cardBgSolid,
-            border: `1px solid ${COLORS.border}`,
-            boxShadow: "0 24px 48px -12px rgba(0,0,0,0.6)",
+      <div
+        className="flex items-center gap-2 px-3"
+        style={{
+          borderBottom: `1px solid ${COLORS.border}`,
+          background: COLORS.recessedBg,
+        }}
+      >
+        <MagnifyingGlass size={14} weight="regular" style={{ color: COLORS.textMuted }} />
+        <input
+          ref={inputRef}
+          value={query}
+          onChange={(e) => {
+            setQuery(e.target.value);
+            setSelectedIdx(0);
           }}
-          aria-label={open ? paletteTitle(open) : undefined}
-        >
-          <Dialog.Title className="sr-only">
-            {open ? paletteTitle(open) : "Command palette"}
-          </Dialog.Title>
-          <Dialog.Description className="sr-only">
-            Type to fuzzy-search. Press Enter to select, Esc to dismiss.
-          </Dialog.Description>
+          onKeyDown={handleKeyDown}
+          placeholder={open ? placeholder(open) : ""}
+          className="h-10 w-full bg-transparent text-[13px] outline-none"
+          style={{
+            color: COLORS.textPrimary,
+            fontFamily: MONO_FONT,
+          }}
+          data-testid="pr-command-palette-input"
+        />
+      </div>
 
+      <div className="max-h-[360px] overflow-y-auto">
+        {filtered.length === 0 ? (
           <div
-            className="flex items-center gap-2 px-3"
-            style={{
-              borderBottom: `1px solid ${COLORS.border}`,
-              background: COLORS.recessedBg,
-            }}
+            className="px-3 py-6 text-[12px]"
+            style={{ color: COLORS.textDim, fontFamily: MONO_FONT }}
           >
-            <MagnifyingGlass size={14} weight="regular" style={{ color: COLORS.textMuted }} />
-            <input
-              autoFocus
-              value={query}
-              onChange={(e) => {
-                setQuery(e.target.value);
-                setSelectedIdx(0);
-              }}
-              onKeyDown={handleKeyDown}
-              placeholder={open ? placeholder(open) : ""}
-              className="h-10 w-full bg-transparent text-[13px] outline-none"
-              style={{
-                color: COLORS.textPrimary,
-                fontFamily: MONO_FONT,
-              }}
-              data-testid="pr-command-palette-input"
-            />
+            No matches.
           </div>
-
-          <div className="max-h-[360px] overflow-y-auto">
-            {filtered.length === 0 ? (
-              <div
-                className="px-3 py-6 text-[12px]"
-                style={{ color: COLORS.textDim, fontFamily: MONO_FONT }}
-              >
-                No matches.
-              </div>
-            ) : (
-              <ul ref={listRef} data-testid="pr-command-palette-list">
-                {filtered.map((item, idx) => {
-                  const selected = idx === selectedIdx;
-                  return (
-                    <li key={item.id} data-palette-row data-palette-id={item.id}>
-                      <button
-                        type="button"
-                        onClick={() => pick(item.id)}
-                        onMouseEnter={() => setSelectedIdx(idx)}
-                        className="flex w-full flex-col items-start gap-0.5 px-3 py-2 text-left transition-colors"
-                        style={
-                          selected
-                            ? {
-                                background: COLORS.accentSubtle,
-                                borderLeft: `3px solid ${COLORS.accent}`,
-                                paddingLeft: 9,
-                              }
-                            : {
-                                borderLeft: "3px solid transparent",
-                                paddingLeft: 9,
-                              }
-                        }
-                        aria-current={selected ? "true" : undefined}
-                      >
-                        <span
-                          className="max-w-full truncate text-[12px]"
-                          style={{ color: COLORS.textPrimary }}
-                        >
-                          {item.primary}
-                        </span>
-                        <span
-                          className="max-w-full truncate text-[10px]"
-                          style={{ color: COLORS.textMuted, fontFamily: MONO_FONT }}
-                        >
-                          {item.secondary}
-                        </span>
-                      </button>
-                    </li>
-                  );
-                })}
-              </ul>
-            )}
-          </div>
-        </Dialog.Content>
-      </Dialog.Portal>
-    </Dialog.Root>
+        ) : (
+          <ul ref={listRef} data-testid="pr-command-palette-list">
+            {filtered.map((item, idx) => {
+              const selected = idx === selectedIdx;
+              return (
+                <li key={item.id} data-palette-row data-palette-id={item.id}>
+                  <button
+                    type="button"
+                    onClick={() => pick(item.id)}
+                    onMouseEnter={() => setSelectedIdx(idx)}
+                    className="flex w-full flex-col items-start gap-0.5 px-3 py-2 text-left transition-colors"
+                    style={
+                      selected
+                        ? {
+                            background: COLORS.accentSubtle,
+                            borderLeft: `3px solid ${COLORS.accent}`,
+                            paddingLeft: 9,
+                          }
+                        : {
+                            borderLeft: "3px solid transparent",
+                            paddingLeft: 9,
+                          }
+                    }
+                    aria-current={selected ? "true" : undefined}
+                  >
+                    <span
+                      className="max-w-full truncate text-[12px]"
+                      style={{ color: COLORS.textPrimary }}
+                    >
+                      {item.primary}
+                    </span>
+                    <span
+                      className="max-w-full truncate text-[10px]"
+                      style={{ color: COLORS.textMuted, fontFamily: MONO_FONT }}
+                    >
+                      {item.secondary}
+                    </span>
+                  </button>
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </div>
+    </Dialog>
   );
 });
 

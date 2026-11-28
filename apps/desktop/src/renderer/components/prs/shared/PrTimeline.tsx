@@ -43,7 +43,7 @@ import type { PrNeedsAttentionItem } from "../../../../shared/prConversationDige
 import type { DigestTimelineModel } from "./prDigestTimelineModel";
 import { PrMarkdownEnvContext, PrQuoteSourceContext, type PrChatQuote } from "./prMarkdownContext";
 import { PrAddToChatButton } from "./PrProofMedia";
-import { useProjectPageShown } from "../../app/projectPageShown";
+import { usePageKeydown } from "../../app/usePageKeydown";
 import { PR_QUOTE_FROM_ATTRIBUTE, PrSelectionToolbar } from "./PrSelectionToolbar";
 
 /* ══════════════════ Types ══════════════════ */
@@ -223,7 +223,6 @@ export const PrTimeline = forwardRef<PrTimelineRef, PrTimelineProps>(function Pr
     [scrollToEventId],
   );
 
-  const pageShown = useProjectPageShown();
   const cycleUnresolved = useCallback(
     (direction: 1 | -1) => {
       if (unresolvedIds.length === 0) return;
@@ -252,28 +251,23 @@ export const PrTimeline = forwardRef<PrTimelineRef, PrTimelineProps>(function Pr
     [scrollToEventId, focusEvent, cycleUnresolved],
   );
 
-  // Keyboard: n / p for cycling unresolved. Not while the page is parked.
-  useEffect(() => {
-    if (!pageShown) return undefined;
-    const handler = (event: KeyboardEvent) => {
-      if (event.defaultPrevented) return;
-      const target = event.target as HTMLElement | null;
-      if (target) {
-        const tag = target.tagName;
-        if (tag === "INPUT" || tag === "TEXTAREA" || target.isContentEditable) return;
-      }
-      if (event.metaKey || event.ctrlKey || event.altKey) return;
-      if (event.key === "n") {
-        event.preventDefault();
-        cycleUnresolved(1);
-      } else if (event.key === "p") {
-        event.preventDefault();
-        cycleUnresolved(-1);
-      }
-    };
-    window.addEventListener("keydown", handler);
-    return () => window.removeEventListener("keydown", handler);
-  }, [cycleUnresolved, pageShown]);
+  // Keyboard: n / p for cycling unresolved, on the page on screen only.
+  usePageKeydown((event) => {
+    if (event.defaultPrevented) return;
+    const target = event.target as HTMLElement | null;
+    if (target) {
+      const tag = target.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA" || target.isContentEditable) return;
+    }
+    if (event.metaKey || event.ctrlKey || event.altKey) return;
+    if (event.key === "n") {
+      event.preventDefault();
+      cycleUnresolved(1);
+    } else if (event.key === "p") {
+      event.preventDefault();
+      cycleUnresolved(-1);
+    }
+  });
 
   // Scroll → visible-event callback (debounced). Used for URL round-trip.
   const lastReportedVisibleIdRef = useRef<string | null>(null);

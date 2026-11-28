@@ -3,7 +3,7 @@ import React from "react";
 import { CircleDashed, CircleNotch, DesktopTower, UsersThree } from "@phosphor-icons/react";
 import type { LaneListSnapshot, LaneSummary, OpenProjectBinding } from "../../../../shared/types";
 import { cn } from "../../ui/cn";
-import { relativeTimeCompact } from "../../../lib/format";
+import { formatUpdatedAgo, relativeTimeCompact } from "../../../lib/format";
 import { ToolLogo } from "../../terminals/ToolLogos";
 import { BranchIcon, LaneIcon } from "../../ui/vcsIcons";
 import { LinearMark, LinearStateIcon } from "../linearBrand";
@@ -20,7 +20,7 @@ import { LaneMacDesktopPeek } from "../LaneMacDesktopPeek";
 import { SessionHoverCard, useSessionHoverCard } from "../../terminals/SessionHoverCard";
 import { LaneEmojiGlyph } from "../LaneEmojiGlyph";
 import { LaneShareMark } from "../../laneShare/LaneShareMark";
-import { updatedAgoLabel, type MachineChipModel } from "../../../state/laneMachineRouting";
+import type { MachineChipModel } from "../../../state/laneMachineRouting";
 import {
   laneAgentToolType,
   laneBranchLabel,
@@ -472,7 +472,7 @@ export const LaneSidebarRow = React.memo(function LaneSidebarRow(props: LaneSide
             id: "updated",
             icon: <CircleDashed size={13} className="text-muted-fg/70" />,
             // Worked out when the card opens; nothing ticks.
-            value: updatedAgoLabel(machine.staleUpdatedAtMs),
+            value: formatUpdatedAgo(machine.staleUpdatedAtMs),
             testId: "lane-hover-updated",
           }] : [])]}
           cardProps={hoverCard.cardProps}

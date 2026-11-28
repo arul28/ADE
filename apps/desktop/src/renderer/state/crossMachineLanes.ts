@@ -81,17 +81,26 @@ import {
 import { chatLaunchBindingKey, noteChatLaunchSourceRead } from "./chatLaunchStore";
 import {
   forgetKeptSlices,
-  keptRepoSlices,
+  keptSeedForScope,
   markSlicesRestored,
+  noteSavedSeedPending,
   onKeptSlicesForgotten,
   onKeptSlicesRestored,
   rememberRepoSlices,
   resetSliceFreshness,
   setReconnectingMachineIds,
-  useCrossMachineFreshness,
+  takeSavedSeedPending,
 } from "./crossMachineLaneMemory";
-import { shouldRefreshSessionListForChatEvent } from "../lib/chatSessionEvents";
-import type { TerminalSessionChangedEvent } from "../../shared/types/sessions";
+import { connectionPhase, isSameLiveConnection, REMOTE_FAST_REDIAL_WINDOW_MS } from "../../shared/remoteConnectionPhase";
+import { MACHINE_READ_TIMEOUT_MS, machineReadTimeoutForConnection } from "./machineReadTimeout";
+import {
+  configureSessionFeeds,
+  disposeSessionFeeds,
+  fullSessionListDue,
+  noteFullSessionList,
+  readRunningSessions,
+  syncSessionFeeds,
+} from "./crossMachineSessionFeeds";
 import { isAdeAvailable } from "../lib/adeAvailability";
 import { isWebClientMode } from "../lib/webClientMode";
 import { subscribeAdeCloudAccess } from "./cloudAccess";
@@ -108,20 +117,9 @@ import { adeCloudLaneComputersNow, isAdeCloudLaneComputerMachine, machineLabelFo
 
 /** Coalescing window for burst-y event sources (lane lifecycle, session churn). */
 const REFRESH_COALESCE_MS = 400;
-/** A machine that stops answering must never stall the sidebar. */
-const MACHINE_READ_TIMEOUT_MS = 8_000;
-/**
- * The same read on a slow link (`shared/slowLinkMode.ts`): as long as the main
- * process gives a read before it tries again (25 s). A 300 KB list takes 3.3 s
- * on a quiet 700 ms satellite link, but more while a picture or a paste shares
- * it, and an answer that comes at 9 s is worth the wait: giving up threw away
- * what the link had already carried and counted a failure toward the notice.
- */
-const SLOW_LINK_MACHINE_READ_TIMEOUT_MS = 25_000;
-
+/** A machine that stops answering must never stall the sidebar: its read times out, longer on a slow link. */
 function machineReadTimeoutMs(targetId: string): number {
-  const connection = runtime.connections.find((candidate) => candidate.target.id === targetId);
-  return connection?.slowLink?.active === true ? SLOW_LINK_MACHINE_READ_TIMEOUT_MS : MACHINE_READ_TIMEOUT_MS;
+  return machineReadTimeoutForConnection(runtime.connections.find((candidate) => candidate.target.id === targetId));
 }
 /**
  * Failed reads in a row before Work says a machine's chats could not load. The
@@ -158,6 +156,8 @@ const FOREIGN_LANE_REFRESH_MS = 30_000;
  * actually looked at, which is when a stale badge would be visible.
  */
 type LaneReadDepth = "identity" | "status";
+/** What a read of a machine's sessions covers: its whole page, or (`cadence`) maybe only its running rows. */
+type SessionReadKind = "full" | "cadence";
 const EMPTY_WORK_LANE_ORDER: readonly string[] = [];
 const OFFLINE_DIVERGENCE_MAX_AGE_MS = 60_000;
 /**
@@ -183,30 +183,20 @@ const UNREACHABLE_CEILING_MS = 120_000;
  */
 const OFFLINE_RETENTION_MS = 24 * 60 * 60 * 1000;
 /**
- * How long after a drop a machine this app is still redialling counts as
- * reconnecting rather than offline: the main process redials a dropped link
- * every 2 s for 3 minutes (`FAST_REDIAL_WINDOW_MS` in
- * `remoteConnectionService.ts`), and reaches most links again inside it. The
- * Lanes list keeps such a machine's rows (dimmed, "Reconnecting…") until then,
- * instead of hiding them at the 40 s floor that dims them.
+ * When the dropped link of a machine went down, while it still counts as
+ * reconnecting: held or redialling (`shared/remoteConnectionPhase.ts`; a first
+ * connect, a deliberate Disconnect or a machine that waits for the person do
+ * not) and inside the fast redial window (`REMOTE_FAST_REDIAL_WINDOW_MS`).
+ * The Lanes list keeps such a machine's rows (dimmed, "Reconnecting…") until
+ * then, instead of hiding them at the 40 s floor that dims them. The drop time
+ * is the status's, else the drop this union recorded; null otherwise.
  */
-const REDIAL_ROWS_WINDOW_MS = 3 * 60_000;
-
-/**
- * When the dropped connection of a machine went away, while this app is still
- * dialling it again on its own; null when nothing redials it (the person
- * disconnected it, it waits for a fix or for Reconnect, it is idle).
- */
-function redialingSinceMs(targetId: string, recordedDropMs: number | null): number | null {
+function reconnectingSinceMs(targetId: string, recordedDropMs: number | null, nowMs: number): number | null {
   const connection = runtime.connections.find((candidate) => candidate.target.id === targetId);
-  if (!connection || connection.reconnectBlocked === "disconnected") return null;
-  const redialing = connection.state === "connecting"
-    || (connection.state === "error" && connection.recovery === "reconnecting")
-    || typeof connection.reconnectingSinceMs === "number";
-  if (!redialing) return null;
-  if (typeof connection.reconnectingSinceMs === "number") return connection.reconnectingSinceMs;
-  if (typeof connection.disconnectedAt === "number") return connection.disconnectedAt;
-  return recordedDropMs;
+  const { phase, sinceMs } = connectionPhase(connection, nowMs);
+  if (phase !== "held" && phase !== "redialing") return null;
+  const droppedAtMs = sinceMs ?? recordedDropMs;
+  return droppedAtMs != null && nowMs - droppedAtMs < REMOTE_FAST_REDIAL_WINDOW_MS ? droppedAtMs : null;
 }
 /**
  * Foreign session reads are a sidebar preview, not an archive. Archived rows are
@@ -271,7 +261,7 @@ export function resolveThisMachineBindingForOrigin(
  * This computer's checkouts of the repository, other than `exceptRootPath`.
  * Lane worktrees and folders that are gone are not checkouts.
  */
-export function resolveThisMachineCheckoutsForOrigin(
+function resolveThisMachineCheckoutsForOrigin(
   projects: readonly RecentProjectSummary[],
   originUrl: string | null | undefined,
   exceptRootPath: string | null,
@@ -337,7 +327,7 @@ export type CrossMachineLaneRow = {
  * what has actually left happens once, in `applyReachability`, at the store —
  * so there is still no filter for a consumer here to get wrong.
  */
-export type CrossMachineUnion = {
+type CrossMachineUnion = {
   /** Rows on machines other than this one, reachable first, then by activity. */
   foreignRows: CrossMachineLaneRow[];
   /**
@@ -395,7 +385,7 @@ export type CrossMachineLaneMarker = {
 const EMPTY_ROWS: CrossMachineLaneRow[] = [];
 const EMPTY_SESSION_IDS: ReadonlySet<string> = new Set<string>();
 const EMPTY_MARKERS = new Map<string, CrossMachineLaneMarker>();
-export const EMPTY_CROSS_MACHINE_UNION: CrossMachineUnion = {
+const EMPTY_CROSS_MACHINE_UNION: CrossMachineUnion = {
   foreignRows: EMPTY_ROWS,
   markersByLaneId: EMPTY_MARKERS,
 };
@@ -1306,7 +1296,7 @@ export function selectOtherMachineBranchStates(
 }
 
 /** Test seam — the branch-state memo is module state. */
-export function resetCrossMachineBranchStateCacheForTest(): void {
+function resetCrossMachineBranchStateCacheForTest(): void {
   branchStateCache = null;
 }
 
@@ -1388,20 +1378,13 @@ type SyncRuntime = {
   /** The change feeds of the tab's copy, and the address they follow. */
   tabFeed: { key: string; dispose: () => void } | null;
   /**
-   * Chat lifecycle listeners on each other machine the union reads, by pin key
-   * (see `syncForeignChatFeeds`). They ride that copy's shared event pump.
+   * What the next refresh reads of each machine's sessions: `full` (its whole
+   * page) when a person is looking again (show, focus, mount, a scope or
+   * connection change), else `cadence` (the bare timer tick, which may read
+   * only running rows; `readMachine`). Consumed by each refresh, like
+   * `pendingLaneReadDepth`.
    */
-  foreignChatFeeds: Map<string, { slotId: string; dispose: () => void }>;
-  /** Machines a chat event asked to read again, read together after `REFRESH_COALESCE_MS`. */
-  eventReadMachineIds: Set<string>;
-  /**
-   * Sessions a `terminal_session_changed` event named, by machine: read one by
-   * one (`session.get`) in the same window instead of the whole list.
-   */
-  sessionChangesByMachineId: Map<string, Map<string, TerminalSessionChangedEvent["reason"]>>;
-  /** The next refresh reads every machine's whole session page (see `scheduleRefresh`). */
-  fullSessionReadRequested: boolean;
-  eventReadTimer: ReturnType<typeof setTimeout> | null;
+  pendingSessionRead: SessionReadKind;
 };
 
 /**
@@ -1452,11 +1435,7 @@ const runtime: SyncRuntime = {
   legacySessionPageMachineIds: new Set(),
   connectionsReadSignature: null,
   tabFeed: null,
-  foreignChatFeeds: new Map(),
-  eventReadMachineIds: new Set(),
-  sessionChangesByMachineId: new Map(),
-  fullSessionReadRequested: false,
-  eventReadTimer: null,
+  pendingSessionRead: "cadence",
 };
 
 /**
@@ -1501,12 +1480,7 @@ function keptReadClock(machineId: string, kind: "lanes" | "status"): number | un
   const slotMachineId = machineIdOfSlot(machineId);
   if (slotMachineId !== THIS_MACHINE_ID) {
     const connection = runtime.connections.find((candidate) => candidate.target.id === slotMachineId);
-    if (
-      !connection
-      || connection.state !== "connected"
-      || typeof connection.reconnectingSinceMs === "number"
-      || String(connection.connectedAt ?? "") !== entry.connectedAt
-    ) {
+    if (!isSameLiveConnection(connection, entry.connectedAt)) {
       kept.byMachineId.delete(machineId);
       return undefined;
     }
@@ -1521,31 +1495,13 @@ function scopeRepoKey(scope: CrossMachineLaneScope = runtime.scope): string | nu
 }
 
 /**
- * Whether a kept slice belongs in this scope's union. Never the tab's own copy
- * (the tab lists those lanes itself), and this computer's slots only where the
- * scope reads them: its main slot while the tab is on another machine, its
- * other checkouts while the scope names them.
- */
-function keptSliceFitsScope(slice: CrossMachineMachineLanes, scope: CrossMachineLaneScope): boolean {
-  if (machineIdOfSlot(slice.machineId) === THIS_MACHINE_ID) {
-    if (slice.machineId === THIS_MACHINE_ID) return Boolean(scope.boundTargetId && scope.thisMachineBinding);
-    return (scope.thisMachineOtherBindings ?? []).some(
-      (binding) => checkoutSlotId(THIS_MACHINE_ID, binding.rootPath) === slice.machineId,
-    );
-  }
-  if (scope.boundTargetId && slice.machineId === scope.boundTargetId) return false;
-  if (scope.tabBinding && slice.binding?.key === scope.tabBinding.key) return false;
-  return true;
-}
-
-/**
  * Fills the union from the scope's kept slices: on a scope change in place of
  * an empty union, and after the saved copy comes back (only machines with no
  * slice yet). Seeded slices start offline and unconfirmed; the connection
  * snapshot decides which are reachable.
  */
 function seedKeptSlices(scope: CrossMachineLaneScope, intendedMachineIds: readonly string[] | undefined, options: { savedOnly?: boolean } = {}): void {
-  const seed = keptRepoSlices(scopeRepoKey(scope), options).filter((slice) => keptSliceFitsScope(slice, scope));
+  const seed = keptSeedForScope(scopeRepoKey(scope), scope, options);
   const store = rootAppStoreApi.getState();
   store.applyCrossMachineLaneScope(scope.scopeKey, intendedMachineIds, seed);
   if (seed.length === 0) return;
@@ -1570,17 +1526,15 @@ function rememberUnionSlices(): void {
 }
 
 // The saved copy for this account came back: the union shows its machines
-// before they answer (only machines with no slice yet).
-// The copy can come back while no surface lists other machines (the union is
-// detached), or before the union has a scope: the next attach seeds from it.
-let savedSeedPending = false;
+// before they answer (only machines with no slice yet). Detached, or before
+// the union has a scope, the next attach seeds from it.
 onKeptSlicesRestored(() => {
   const store = rootAppStoreApi.getState();
   if (runtime.refCount === 0 || store.crossMachineLaneScopeKey !== runtime.scope.scopeKey) {
-    savedSeedPending = true;
+    noteSavedSeedPending();
     return;
   }
-  savedSeedPending = false;
+  takeSavedSeedPending();
   seedKeptSlices(runtime.scope, undefined, { savedOnly: true });
 });
 
@@ -1593,7 +1547,6 @@ onKeptSlicesForgotten(() => {
   runtime.laneReadAtMsByMachineId.clear();
   runtime.laneStatusReadAtMsByMachineId.clear();
   keptReadClocks = null;
-  savedSeedPending = false;
   if (runtime.refCount > 0) scheduleRefresh("status");
 });
 
@@ -1899,151 +1852,6 @@ async function resolveLaneCadence(
   return lanes;
 }
 
-/**
- * Whether a machine's session events can be trusted to carry its session
- * lifecycle, so the cadence tick need not read its whole session page.
- *
- * The renderer cannot see its event pump's polls, so health is what it can
- * prove:
- * - this union holds a `terminal_session_changed` listener on that copy
- *   (`syncForeignChatFeeds`; dropped with the feed);
- * - the connection is connected, not inside a reconnect window, and is the
- *   same connection (`connectedAt`) the last full page was read on: a
- *   reconnect, or a drop that lost events, reads the whole page again at once;
- * - a full page was read since the listener started (`verifiedAtMs`), and the
- *   last full page agreed with what the events had said. A running row that
- *   ended, went away or appeared without an event (older than
- *   `SESSION_EVENT_GRACE_MS`) means the feed missed it: unhealthy until the
- *   next event from that machine proves it delivers again.
- * A feed that stops delivering silently is caught by the next full page,
- * which comes at most `HEALTHY_FULL_SESSION_LIST_MS` after the last one.
- */
-type SessionFeedHealth = {
-  verifiedAtMs: number | null;
-  connectedAt: string;
-  missedAtMs: number | null;
-  lastEventAtMs: number | null;
-};
-const sessionFeedHealthByMachineId = new Map<string, SessionFeedHealth>();
-/**
- * The whole session page, while the feed is healthy: once a minute, as the
- * Work list's own safety read of a remote machine
- * (`REMOTE_RUNNING_SESSION_REFRESH_INTERVAL_MS`). It bounds how stale a row
- * can be if the feed silently stops, and it is what a printing shell costs:
- * its rows change on every read, so the page never comes back "not modified".
- */
-const HEALTHY_FULL_SESSION_LIST_MS = 60_000;
-/** A change younger than this may still have its event on the way. */
-const SESSION_EVENT_GRACE_MS = 5_000;
-/** Running rows a cadence tick re-reads at most, oldest read first. */
-const MAX_RUNNING_SESSION_READS = 4;
-const runningRowReadAtMs = new Map<string, number>();
-
-function noteSessionFeedEvent(machineId: string): void {
-  const health = sessionFeedHealthByMachineId.get(machineId);
-  if (health) health.lastEventAtMs = Date.now();
-}
-
-function sessionFeedHealthy(machineId: string, targetId: string): boolean {
-  const health = sessionFeedHealthByMachineId.get(machineId);
-  if (!health || health.verifiedAtMs == null) return false;
-  const connection = runtime.connections.find((candidate) => candidate.target.id === targetId);
-  if (!connection || connection.state !== "connected" || typeof connection.reconnectingSinceMs === "number") return false;
-  if (String(connection.connectedAt ?? "") !== health.connectedAt) return false;
-  if (health.missedAtMs != null && (health.lastEventAtMs ?? 0) <= health.missedAtMs) return false;
-  return true;
-}
-
-/** Whether this tick must read the machine's whole session page. */
-function fullSessionListDue(machineId: string, targetId: string): boolean {
-  if (!sessionFeedHealthy(machineId, targetId)) return true;
-  const verifiedAtMs = sessionFeedHealthByMachineId.get(machineId)?.verifiedAtMs ?? 0;
-  return Date.now() - verifiedAtMs >= HEALTHY_FULL_SESSION_LIST_MS;
-}
-
-/** A full page came back: it re-verifies the feed, or shows it missed a change. */
-function noteFullSessionList(
-  machineId: string,
-  targetId: string,
-  previous: readonly TerminalSessionSummary[] | undefined,
-  next: readonly TerminalSessionSummary[],
-): void {
-  const health = sessionFeedHealthByMachineId.get(machineId);
-  if (!health) return;
-  const nowMs = Date.now();
-  if (health.verifiedAtMs != null && previous) {
-    const olderThanGrace = (iso: string | null | undefined) => {
-      const ms = iso ? Date.parse(iso) : Number.NaN;
-      return Number.isFinite(ms) && nowMs - ms > SESSION_EVENT_GRACE_MS;
-    };
-    const nextById = new Map(next.map((session) => [session.id, session] as const));
-    const previousIds = new Set(previous.map((session) => session.id));
-    const missed = previous.some((session) => {
-      if (session.status !== "running") return false;
-      const now = nextById.get(session.id);
-      // A running row that ended without an event (ends announce themselves).
-      return now != null && now.status !== "running" && olderThanGrace(now.endedAt);
-    }) || next.some((session) => !previousIds.has(session.id) && session.status === "running" && olderThanGrace(session.startedAt));
-    if (missed) health.missedAtMs = nowMs;
-  }
-  health.verifiedAtMs = nowMs;
-  health.connectedAt = connectedAtOf(targetId);
-}
-
-/**
- * The volatile part of a machine's running rows (the preview line and the
- * activity time a card shows): those rows only, one `session.get` each,
- * oldest read first, at most `MAX_RUNNING_SESSION_READS`. Their lifecycle
- * comes by event. With no running row nothing is read. Null when a read
- * failed: the caller reads the whole page instead.
- */
-async function readRunningSessions(
-  machineId: string,
-  binding: OpenProjectBinding,
-  track: <T>(promise: Promise<T>) => Promise<T>,
-  readTimeoutMs: number,
-): Promise<TerminalSessionSummary[] | null> {
-  const getSession = window.ade?.sessions?.get;
-  const slice = rootAppStoreApi.getState().crossMachineLanesByMachineId[machineId];
-  if (!slice || !isAdeAvailable(getSession)) return null;
-  const running = slice.sessions.filter((session) => session.status === "running" && !session.archivedAt);
-  if (running.length === 0) return slice.sessions;
-  const picked = running
-    .map((session) => ({ session, readAtMs: runningRowReadAtMs.get(`${machineId}\u0000${session.id}`) ?? 0 }))
-    .sort((a, b) => a.readAtMs - b.readAtMs)
-    .slice(0, MAX_RUNNING_SESSION_READS)
-    .map(({ session }) => session.id);
-  let fresh: Array<TerminalSessionSummary | null>;
-  try {
-    fresh = await Promise.all(picked.map((sessionId) => withTimeout(
-      track(getSession(sessionId, binding)),
-      readTimeoutMs,
-      `session.get on ${slice.machineName}`,
-    ).then((session) => (session ?? null) as TerminalSessionSummary | null)));
-  } catch {
-    return null;
-  }
-  const nowMs = Date.now();
-  const byId = new Map<string, TerminalSessionSummary | null>();
-  if (runningRowReadAtMs.size > 1_000) runningRowReadAtMs.clear();
-  picked.forEach((sessionId, index) => {
-    runningRowReadAtMs.set(`${machineId}\u0000${sessionId}`, nowMs);
-    byId.set(sessionId, fresh[index] ?? null);
-  });
-  const current = rootAppStoreApi.getState().crossMachineLanesByMachineId[machineId]?.sessions ?? slice.sessions;
-  const out: TerminalSessionSummary[] = [];
-  for (const session of current) {
-    if (!byId.has(session.id)) {
-      out.push(session);
-      continue;
-    }
-    const next = byId.get(session.id);
-    // Gone or archived since: its event may still be on the way; drop it now.
-    if (next && !next.archivedAt) out.push(next);
-  }
-  return out;
-}
-
 async function readMachine(
   machineId: string,
   machineName: string,
@@ -2052,8 +1860,8 @@ async function readMachine(
   binding: Extract<OpenProjectBinding, { kind: "remote" }>,
   generation: number,
   depth: LaneReadDepth,
-  /** `full`: read the whole session page. `auto`: the cadence tick, which may read running rows only. */
-  sessionRead: "full" | "auto" = "full",
+  /** `full`: the whole session page. `cadence`: the timer tick, which may read running rows only. */
+  sessionRead: SessionReadKind = "full",
 ): Promise<void> {
   const store = rootAppStoreApi.getState();
   // The pinned reads route by the binding on every client: the desktop
@@ -2134,12 +1942,12 @@ async function readMachine(
     const previousSessions = store.crossMachineLanesByMachineId[machineId]?.sessions;
     const readSessions = async (): Promise<{ result: unknown; full: boolean }> => {
       if (!fullList) {
-        const narrow = await readRunningSessions(machineId, binding, track, readTimeoutMs);
+        const narrow = await readRunningSessions(machineId, binding, track);
         if (narrow) return { result: narrow, full: false };
       }
       return { result: await readSessionList(), full: true };
     };
-    const [laneResult, sessionRead_, duePrs] = await Promise.all([
+    const [laneResult, sessionsAnswer, duePrs] = await Promise.all([
       lanesDue ? readLanes(statusDue) : null,
       readSessions(),
       lanesDue ? readPrs() : null,
@@ -2147,8 +1955,8 @@ async function readMachine(
     // Cancellation: a scope change or a newer snapshot bumped the generation
     // while this read was in flight, so its answer is about a different world.
     if (generation !== runtime.generation) return;
-    const sessions = decodeForeignSessions(sessionRead_.result);
-    if (sessionRead_.full) {
+    const sessions = decodeForeignSessions(sessionsAnswer.result);
+    if (sessionsAnswer.full) {
       noteForeignSessionPage(machineId, sessions);
       noteFullSessionList(machineId, targetId, previousSessions, sessions);
     }
@@ -2193,7 +2001,7 @@ async function readMachine(
       error: null,
     });
     // Only a full page can say a launched chat is absent from it.
-    if (sessionRead_.full) {
+    if (sessionsAnswer.full) {
       noteChatLaunchSourceRead(chatLaunchBindingKey(binding), readStartedAtMs, new Set(sessions.map((session) => session.id)));
     }
   } catch (error) {
@@ -2380,10 +2188,8 @@ async function runRefresh(): Promise<void> {
   const generation = ++runtime.generation;
   const depth = runtime.pendingLaneReadDepth;
   runtime.pendingLaneReadDepth = "identity";
-  // A person is looking again (show, focus, mount, a new machine): every
-  // machine's whole session page. Only the bare cadence tick may read less.
-  const sessionRead: "full" | "auto" = runtime.fullSessionReadRequested ? "full" : "auto";
-  runtime.fullSessionReadRequested = false;
+  const sessionRead = runtime.pendingSessionRead;
+  runtime.pendingSessionRead = "cadence";
   const scope = runtime.scope;
   const store = rootAppStoreApi.getState();
   const targets = resolveReadTargets();
@@ -2394,7 +2200,7 @@ async function runRefresh(): Promise<void> {
 
   // The event feeds first: a page read with its feed already listening is
   // what verifies that feed (`noteFullSessionList`).
-  syncForeignChatFeeds(targets);
+  syncSessionFeeds(wantedSessionFeeds(targets));
 
   // Bounded fan-out. Reads are independent, so a wedged machine costs one slot
   // for at most `MACHINE_READ_TIMEOUT_MS` and never blocks the others.
@@ -2439,7 +2245,7 @@ function readUnionTarget(
   target: UnionReadTarget,
   generation: number,
   depth: LaneReadDepth,
-  sessionRead: "full" | "auto" = "full",
+  sessionRead: SessionReadKind,
 ): Promise<void> {
   return readMachine(
     target.slotId,
@@ -2454,105 +2260,11 @@ function readUnionTarget(
 }
 
 /**
- * Chat lifecycle on another machine (a turn started or ended, an approval, a
- * new chat) reads that machine's chats again within `REFRESH_COALESCE_MS`
- * instead of waiting for the next `FOREIGN_MACHINE_REFRESH_MS` tick. Text
- * streaming, shell output and other events are not a reason
- * (`shouldRefreshSessionListForChatEvent`). The poll stays as the safety net.
- *
- * Each listener rides the copy's shared event pump: every online copy of the
- * project already has one for its PR events (`usePrEventToasts`), so a remote
- * copy pays no new poll for it. A copy no other listener pumps gets one
- * (5 s idle poll for a remote copy, a 45 s keep-alive for a local one).
+ * The pin a union slot is read through, or null when the scope no longer reads
+ * that slot: a machine's checkout, this computer's main slot while the tab is
+ * on another machine, or one of this computer's other checkouts.
  */
-function syncForeignChatFeeds(targets: readonly UnionReadTarget[] = resolveReadTargets()): void {
-  const subscribeChat = window.ade?.agentChat?.onEvent;
-  const subscribeSessions = window.ade?.sessions?.onChanged;
-  const wanted = new Map<string, { slotId: string; binding: OpenProjectBinding }>();
-  if (runtime.refCount > 0 && (isAdeAvailable(subscribeChat) || isAdeAvailable(subscribeSessions))) {
-    for (const target of targets) {
-      const binding = bindingForUnionTarget(target);
-      wanted.set(binding.key, { slotId: target.slotId, binding });
-    }
-    const scope = runtime.scope;
-    if (scope.boundTargetId && scope.thisMachineBinding) {
-      wanted.set(scope.thisMachineBinding.key, { slotId: THIS_MACHINE_ID, binding: scope.thisMachineBinding });
-    }
-    for (const { slotId, binding } of thisMachineOtherCheckouts()) wanted.set(binding.key, { slotId, binding });
-    // The tab's own copy has its own feed (`retargetTabFeed`).
-    if (scope.tabBinding) wanted.delete(scope.tabBinding.key);
-  }
-  for (const [key, feed] of runtime.foreignChatFeeds) {
-    if (wanted.get(key)?.slotId === feed.slotId) continue;
-    try {
-      feed.dispose();
-    } catch {
-      // A subscription that already tore itself down is not an error here.
-    }
-    runtime.foreignChatFeeds.delete(key);
-    // No listener, no trust: the next tick reads that machine's whole page.
-    sessionFeedHealthByMachineId.delete(feed.slotId);
-  }
-  for (const [key, { slotId, binding }] of wanted) {
-    if (runtime.foreignChatFeeds.has(key)) continue;
-    const disposers: Array<() => void> = [];
-    // Chat lifecycle (a turn started or ended, an approval, a new chat).
-    if (isAdeAvailable(subscribeChat)) {
-      disposers.push(subscribeChat((envelope) => {
-        if (!shouldRefreshSessionListForChatEvent(envelope)) return;
-        noteSessionFeedEvent(slotId);
-        requestMachineEventRead(slotId);
-      }, binding, { forcePinned: true }));
-    }
-    // Session lifecycle, for every kind of session and every provider's CLI:
-    // ADE's own `terminal_session_changed` (created, deleted, meta-updated: a
-    // rename, an archive, a settle or snooze, a status or activity change the
-    // brain wrote from whatever signal the CLI gave it). PTY output and
-    // resizes ride another stream and are never heard here.
-    if (isAdeAvailable(subscribeSessions)) {
-      disposers.push(subscribeSessions((event) => {
-        noteSessionFeedEvent(slotId);
-        requestMachineSessionChange(slotId, event);
-      }, binding));
-      // Not trusted until a whole page has been read with it listening.
-      sessionFeedHealthByMachineId.set(slotId, { verifiedAtMs: null, connectedAt: "", missedAtMs: null, lastEventAtMs: null });
-    }
-    runtime.foreignChatFeeds.set(key, {
-      slotId,
-      dispose: () => {
-        for (const dispose of disposers) dispose();
-      },
-    });
-  }
-}
-
-/** Reads one machine's chats (and its lanes, when its cadence says so) after a chat event there. */
-function requestMachineEventRead(slotId: string): void {
-  if (runtime.refCount === 0) return;
-  runtime.eventReadMachineIds.add(slotId);
-  scheduleMachineEventReads();
-}
-
-/** Notes one session a machine said changed; read with the others named in the same window. */
-function requestMachineSessionChange(slotId: string, event: TerminalSessionChangedEvent): void {
-  if (runtime.refCount === 0 || !event?.sessionId) return;
-  const changes = runtime.sessionChangesByMachineId.get(slotId) ?? new Map<string, TerminalSessionChangedEvent["reason"]>();
-  // A delete is final; any other change of the same session is one re-read.
-  if (changes.get(event.sessionId) !== "deleted") changes.set(event.sessionId, event.reason);
-  runtime.sessionChangesByMachineId.set(slotId, changes);
-  scheduleMachineEventReads();
-}
-
-function scheduleMachineEventReads(): void {
-  if (runtime.eventReadTimer) return;
-  runtime.eventReadTimer = setTimeout(runMachineEventReads, REFRESH_COALESCE_MS);
-}
-
-/** More sessions than this changed at once: one list read costs less than as many single reads. */
-const MAX_SESSION_READS_PER_WINDOW = 6;
-
-/** The pin a union slot is read through, or null when the scope no longer reads that slot. */
-function bindingForUnionSlot(slotId: string, targets: readonly UnionReadTarget[]): OpenProjectBinding | null {
+function bindingForUnionSlot(slotId: string, targets: readonly UnionReadTarget[] = resolveReadTargets()): OpenProjectBinding | null {
   const target = targets.find((candidate) => candidate.slotId === slotId);
   if (target) return bindingForUnionTarget(target);
   const scope = runtime.scope;
@@ -2560,139 +2272,55 @@ function bindingForUnionSlot(slotId: string, targets: readonly UnionReadTarget[]
   return thisMachineOtherCheckouts().find((checkout) => checkout.slotId === slotId)?.binding ?? null;
 }
 
-function runMachineEventReads(): void {
-  runtime.eventReadTimer = null;
-  if (runtime.refCount === 0 || !isDocumentVisible()) {
-    // Hidden: the visibility refresh reads every machine on the way back.
-    runtime.eventReadMachineIds.clear();
-    runtime.sessionChangesByMachineId.clear();
+/** The normal read of one union slot (its session page, its lanes when due), whichever kind of slot it is. */
+function readUnionSlot(slotId: string, generation: number): void {
+  const target = resolveReadTargets().find((candidate) => candidate.slotId === slotId);
+  if (target) {
+    void readUnionTarget(target, generation, "identity", "full");
     return;
   }
-  const generation = runtime.generation;
-  const targets = resolveReadTargets();
+  const binding = bindingForUnionSlot(slotId);
+  if (binding?.kind === "local") void readThisMachine(binding, generation, "identity", slotId);
+}
+
+/** The copies whose event feeds the union holds: every slot it reads, but the tab's own copy (`retargetTabFeed`). */
+function wantedSessionFeeds(targets: readonly UnionReadTarget[]): Map<string, { slotId: string; binding: OpenProjectBinding }> {
+  const wanted = new Map<string, { slotId: string; binding: OpenProjectBinding }>();
+  if (runtime.refCount === 0) return wanted;
+  for (const target of targets) {
+    const binding = bindingForUnionTarget(target);
+    wanted.set(binding.key, { slotId: target.slotId, binding });
+  }
   const scope = runtime.scope;
-  // Session changes: a few named sessions are read one by one; many, or a
-  // machine already due a full read, take the list read below.
-  for (const [machineId, changes] of [...runtime.sessionChangesByMachineId]) {
-    if (runtime.eventReadMachineIds.has(machineId)) {
-      runtime.sessionChangesByMachineId.delete(machineId);
-      continue;
-    }
-    // A read of this machine is out: these wait for it (below).
-    if (machineCallsInFlight.has(machineId)) continue;
-    runtime.sessionChangesByMachineId.delete(machineId);
-    const binding = bindingForUnionSlot(machineId, targets);
-    if (!binding) continue;
-    if (changes.size > MAX_SESSION_READS_PER_WINDOW) {
-      runtime.eventReadMachineIds.add(machineId);
-      continue;
-    }
-    void readChangedSessions(machineId, binding, changes, generation);
+  if (scope.boundTargetId && scope.thisMachineBinding) {
+    wanted.set(scope.thisMachineBinding.key, { slotId: THIS_MACHINE_ID, binding: scope.thisMachineBinding });
   }
-  const machineIds = [...runtime.eventReadMachineIds];
-  runtime.eventReadMachineIds.clear();
-  for (const machineId of machineIds) {
-    // A read of this machine is already out; it may have started before the
-    // event, so the event waits for it and reads once more.
-    if (machineCallsInFlight.has(machineId)) {
-      requestMachineEventRead(machineId);
-      continue;
-    }
-    const target = targets.find((candidate) => candidate.slotId === machineId);
-    if (target) {
-      void readUnionTarget(target, generation, "identity");
-      continue;
-    }
-    if (machineId === THIS_MACHINE_ID && scope.boundTargetId && scope.thisMachineBinding) {
-      void readThisMachine(scope.thisMachineBinding, generation, "identity");
-      continue;
-    }
-    const local = thisMachineOtherCheckouts().find((checkout) => checkout.slotId === machineId);
-    if (local) void readThisMachine(local.binding, generation, "identity", local.slotId);
-  }
-  // Session changes held back behind a read that was out: once more after it.
-  if (runtime.sessionChangesByMachineId.size > 0) scheduleMachineEventReads();
+  for (const { slotId, binding } of thisMachineOtherCheckouts()) wanted.set(binding.key, { slotId, binding });
+  if (scope.tabBinding) wanted.delete(scope.tabBinding.key);
+  return wanted;
 }
 
-/**
- * The sessions a machine named in `terminal_session_changed`, read one by one
- * (`session.get`, the same chat projection as `session.list`) and patched into
- * its slice, instead of its whole session page. A read that fails, or a
- * session on a lane the slice does not know, falls back to the machine's
- * normal read.
- */
-async function readChangedSessions(
-  machineId: string,
-  binding: OpenProjectBinding,
-  changes: ReadonlyMap<string, TerminalSessionChangedEvent["reason"]>,
-  generation: number,
-): Promise<void> {
-  const getSession = window.ade?.sessions?.get;
-  const entry = rootAppStoreApi.getState().crossMachineLanesByMachineId[machineId];
-  if (!entry || !isAdeAvailable(getSession)) {
-    requestMachineEventRead(machineId);
-    return;
-  }
-  const readTimeoutMs = binding.kind === "remote" ? machineReadTimeoutMs(binding.targetId) : MACHINE_READ_TIMEOUT_MS;
-  const reads = [...changes].map(async ([sessionId, reason]) => {
-    if (reason === "deleted") return { sessionId, session: null as TerminalSessionSummary | null };
-    const session = await withTimeout(
-      trackMachineCall(machineId, getSession(sessionId, binding)),
-      readTimeoutMs,
-      `session.get on ${entry.machineName}`,
-    );
-    return { sessionId, session: (session ?? null) as TerminalSessionSummary | null };
-  });
-  let results: Array<{ sessionId: string; session: TerminalSessionSummary | null }>;
-  try {
-    results = await Promise.all(reads);
-  } catch {
-    if (generation === runtime.generation) requestMachineEventRead(machineId);
-    return;
-  }
-  if (generation !== runtime.generation) return;
-  const current = rootAppStoreApi.getState().crossMachineLanesByMachineId[machineId];
-  if (!current) return;
-  const knownLaneIds = new Set(current.lanes.map((lane) => lane.id));
-  const byId = new Map(current.sessions.map((session) => [session.id, session] as const));
-  const added: TerminalSessionSummary[] = [];
-  let laneUnknown = false;
-  for (const { sessionId, session } of results) {
-    // Gone, or archived (the slice lists no archived rows, as its page does).
-    if (!session || session.archivedAt) {
-      byId.delete(sessionId);
-      continue;
-    }
-    if (session.laneId && !knownLaneIds.has(session.laneId)) laneUnknown = true;
-    if (byId.has(sessionId)) byId.set(sessionId, session);
-    else added.push(session);
-  }
-  rootAppStoreApi.getState().mergeCrossMachineLanes({
-    machineId,
-    machineName: current.machineName,
-    sessions: reconcileCrossMachineOptimisticSessions(binding, [...added, ...byId.values()]),
-  });
-  // A session on a lane this slice has never listed: its lane read names it.
-  if (laneUnknown) requestMachineEventRead(machineId);
-}
-
-function disposeForeignChatFeeds(): void {
-  sessionFeedHealthByMachineId.clear();
-  for (const feed of runtime.foreignChatFeeds.values()) {
-    try {
-      feed.dispose();
-    } catch {
-      // A subscription that already tore itself down is not an error here.
-    }
-  }
-  runtime.foreignChatFeeds.clear();
-  if (runtime.eventReadTimer) {
-    clearTimeout(runtime.eventReadTimer);
-    runtime.eventReadTimer = null;
-  }
-  runtime.eventReadMachineIds.clear();
-  runtime.sessionChangesByMachineId.clear();
-}
+configureSessionFeeds({
+  attached: () => runtime.refCount > 0,
+  visible: isDocumentVisible,
+  generation: () => runtime.generation,
+  connection: (targetId) => runtime.connections.find((candidate) => candidate.target.id === targetId),
+  slice: (machineId) => rootAppStoreApi.getState().crossMachineLanesByMachineId[machineId],
+  mergeSessions: (machineId, machineName, binding, sessions) => {
+    rootAppStoreApi.getState().mergeCrossMachineLanes({
+      machineId,
+      machineName,
+      sessions: reconcileCrossMachineOptimisticSessions(binding, sessions),
+    });
+  },
+  callInFlight: (machineId) => machineCallsInFlight.has(machineId),
+  trackCall: trackMachineCall,
+  withTimeout,
+  readTimeoutMs: (binding) => (binding.kind === "remote" ? machineReadTimeoutMs(binding.targetId) : MACHINE_READ_TIMEOUT_MS),
+  bindingForSlot: (slotId) => bindingForUnionSlot(slotId),
+  readSlot: readUnionSlot,
+  coalesceMs: REFRESH_COALESCE_MS,
+});
 
 /** One checkout to read for the union: a machine's first checkout, or another one under its own slot. */
 type UnionReadTarget = {
@@ -2770,12 +2398,12 @@ export function unionSlotIdForBinding(binding: OpenProjectBinding | null | undef
  * `identity`; see {@link LaneReadDepth}. Identity events coalesce onto the
  * existing foreign cadence instead of restarting it.
  */
-function scheduleRefresh(depth: LaneReadDepth = "identity", options: { fromTimer?: boolean } = {}): void {
+function scheduleRefresh(depth: LaneReadDepth = "identity", sessionRead: SessionReadKind = "full"): void {
   const force = depth === "status";
   if (force) runtime.pendingLaneReadDepth = "status";
   // Every status trigger but the bare cadence tick (show, focus, mount, scope,
   // a connection change, a machine asked for) reads whole session pages.
-  if (force && !options.fromTimer) runtime.fullSessionReadRequested = true;
+  if (force && sessionRead === "full") runtime.pendingSessionRead = "full";
   // Hidden windows read nothing at all. The visibility listener in `attach`
   // calls straight back here on the way in, so the list is refreshed once,
   // immediately, when it can actually be seen again.
@@ -2835,7 +2463,7 @@ function scheduleRefresh(depth: LaneReadDepth = "identity", options: { fromTimer
           // The timer is the one caller that is allowed to price lanes without
           // anyone asking. Its own period is the chat cadence; the lane status
           // cadence gates it down to `FOREIGN_LANE_REFRESH_MS` per machine.
-          scheduleRefresh("status", { fromTimer: true });
+          scheduleRefresh("status", "cadence");
         }, FOREIGN_MACHINE_REFRESH_MS);
       });
   }, delay);
@@ -3166,12 +2794,10 @@ function applyReachability(): void {
     if (isSavedChatsMachineId(machineId) || restingCloud.machineIds.has(machineId)) continue;
     const slotMachineId = machineIdOfSlot(machineId);
     if (slotMachineId === THIS_MACHINE_ID) continue;
-    const droppedAtMs = redialingSinceMs(slotMachineId, runtime.dropsByMachineId.get(machineId)?.droppedAtMs ?? null);
+    const droppedAtMs = reconnectingSinceMs(slotMachineId, runtime.dropsByMachineId.get(machineId)?.droppedAtMs ?? null, nowMs);
     if (droppedAtMs == null) continue;
-    const untilMs = droppedAtMs + REDIAL_ROWS_WINDOW_MS;
-    if (nowMs >= untilMs) continue;
     reconnecting.push(machineId);
-    noteDeadline(untilMs);
+    noteDeadline(droppedAtMs + REMOTE_FAST_REDIAL_WINDOW_MS);
   }
   setReconnectingMachineIds(reconnecting);
   // A machine whose rows just dimmed may be an ADE Cloud computer that fell
@@ -3269,32 +2895,6 @@ export function useCloudViewOnScreen(active: boolean): void {
       syncCloudTurnWatch();
     };
   }, [onScreen]);
-}
-
-/** Another machine of the project that is being redialled, for a list that says so. */
-export type ReconnectingMachine = { machineId: string; machineName: string; updatedAtMs: number | null };
-
-const NO_RECONNECTING_MACHINES: readonly ReconnectingMachine[] = [];
-
-/**
- * The other machines of the union that are reconnecting (held through a drop,
- * or dimmed while this app still redials them fast; see `applyReachability`)
- * and still list work. `updatedAtMs` is when their list was last read. Only
- * the store's slices and the freshness marks are read: nothing ticks.
- */
-export function useReconnectingForeignMachines(): readonly ReconnectingMachine[] {
-  const { reconnectingMachineIds } = useCrossMachineFreshness();
-  const machines = useRootAppStore((state) => state.crossMachineLanesByMachineId);
-  return useMemo(() => {
-    if (reconnectingMachineIds.length === 0) return NO_RECONNECTING_MACHINES;
-    const out: ReconnectingMachine[] = [];
-    for (const machineId of reconnectingMachineIds) {
-      const entry = machines?.[machineId];
-      if (!entry || (entry.sessions.length === 0 && entry.lanes.length === 0)) continue;
-      out.push({ machineId, machineName: entry.machineName, updatedAtMs: entry.lastSyncedAtMs ?? entry.lanesSyncedAtMs ?? null });
-    }
-    return out.length > 0 ? out : NO_RECONNECTING_MACHINES;
-  }, [machines, reconnectingMachineIds]);
 }
 
 /** Connects asked for by the resting watch, by connection target: one at a time per computer. */
@@ -3742,7 +3342,7 @@ function detach(): void {
   connectionSnapshotSeen = false;
   runtime.tabFeed?.dispose();
   runtime.tabFeed = null;
-  disposeForeignChatFeeds();
+  disposeSessionFeeds();
   // A re-attach of the same scope picks these up again (`keptReadClock`).
   keepReadClocks();
   runtime.generation += 1;
@@ -3762,6 +3362,7 @@ function detach(): void {
   runtime.refreshInFlight = false;
   runtime.lastRefreshStartedAtMs = null;
   runtime.pendingLaneReadDepth = "identity";
+  runtime.pendingSessionRead = "cadence";
   for (const dispose of runtime.disposers.splice(0)) {
     try {
       dispose();
@@ -3887,17 +3488,14 @@ export function startCrossMachineLaneSync(scope: CrossMachineLaneScope): () => v
     // Every kept slice comes in offline; `applyReachability` decides from the
     // live snapshot which machines are reachable.
     seedKeptSlices(scope, resolveRefillIntendedMachineIds(resolveReadTargets(), preserveExistingIntent));
-    savedSeedPending = false;
+    takeSavedSeedPending();
   }
   runtime.scope = scope;
   runtime.refCount += 1;
   if (runtime.refCount === 1) attach();
-  // The saved copy came back while the union was detached on this same scope.
-  if (savedSeedPending && !scopeChanged) {
-    savedSeedPending = false;
-    seedKeptSlices(scope, undefined, { savedOnly: true });
-  }
   else if (scopeChanged) retargetTabFeed();
+  // The saved copy came back while the union was detached on this same scope.
+  if (!scopeChanged && takeSavedSeedPending()) seedKeptSlices(scope, undefined, { savedOnly: true });
   if (scopeChanged || runtime.refCount === 1) {
     scheduleRefresh("status");
     // Before a first connection snapshot every saved computer would look deleted.

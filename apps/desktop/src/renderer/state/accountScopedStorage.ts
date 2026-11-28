@@ -21,7 +21,8 @@ import { isWebClientMode } from "../lib/webClientMode";
  */
 
 /** The account signed in here: its user id, null while signed out, undefined until a status says. */
-type Scope = string | null | undefined;
+export type AccountScope = string | null | undefined;
+type Scope = AccountScope;
 
 type Copy = {
   key: string;
@@ -31,7 +32,7 @@ type Copy = {
   unsaved: { value: unknown } | null;
 };
 
-export type AccountScopedCopy = {
+type AccountScopedCopy = {
   /** Keeps `value` for the account signed in now (never on ADE Web). */
   save(value: unknown): void;
   /** Drops the stored copy (the store keeps its memory). */
@@ -44,6 +45,7 @@ let watching = false;
 /** Moves on when the account is first known and at each sign-out or change of account (see `accountScopeGeneration`). */
 let generation = 0;
 const changeListeners = new Set<() => void>();
+const scopeListeners = new Set<(next: AccountScope, previous: AccountScope) => void>();
 
 function scopeOf(status: AdeAccountStatus): Scope {
   if (status.signedIn) return status.userId?.trim() || undefined;
@@ -124,6 +126,8 @@ function noteScope(next: Scope): void {
   if (previous !== undefined) {
     for (const listener of changeListeners) listener();
   }
+  // After every copy has settled (a first answer restores them first).
+  for (const listener of scopeListeners) listener(next, previous);
 }
 
 function watch(): void {
@@ -138,6 +142,42 @@ function watch(): void {
   // change signal (`cloudAccountChanged`): ask whose account this is again, so
   // a read for the new account is never kept under the last one.
   window.ade?.cloud?.onStatusChanged?.(() => void fetchAccountStatus({ force: true }));
+}
+
+/**
+ * The account signed in here, as this module believes it: the user id, `null`
+ * while signed out, `undefined` until a real status says. Only a status that
+ * was read counts: a read that failed ("unreadable") is no answer, and a
+ * made-up "signed out" (a missing bridge, a failed call) is never published.
+ * Nothing account-owned may be read back while it is `undefined`.
+ */
+export function accountScope(): AccountScope {
+  watch();
+  return scope;
+}
+
+/**
+ * Runs when the account becomes known (`previous` undefined), and at each
+ * sign-out or change of account after that, once every account-scoped copy
+ * has settled (so a first answer has already restored them). Answers the
+ * unsubscribe.
+ */
+export function onAccountScope(listener: (next: AccountScope, previous: AccountScope) => void): () => void {
+  scopeListeners.add(listener);
+  watch();
+  return () => scopeListeners.delete(listener);
+}
+
+/**
+ * A storage key that belongs to the account signed in here: `parts` joined
+ * with ":", then "::" and the account (`signed-out` while signed out). Null
+ * while the account is not known: nothing is read or written under a guess.
+ * A value kept under one account's key is never read for another.
+ */
+export function accountScopedKey(...parts: string[]): string | null {
+  const current = accountScope();
+  if (current === undefined) return null;
+  return `${parts.join(":")}::${current === null ? "signed-out" : current}`;
 }
 
 /**

@@ -70,7 +70,7 @@ import {
   writeLaneGitListCache,
 } from "./laneGitListCache";
 import { LaneDiffPane } from "./LaneDiffPane";
-import { useLanesReadEpoch } from "./lanesReadGate";
+import { useGatedReadEffect } from "../app/pageReadGate";
 import { LaneGitStashSection } from "./LaneGitStashSection";
 import { PushDivergenceDialog } from "./PushDivergenceDialog";
 import {
@@ -854,15 +854,10 @@ function LaneGitActionsPaneOnMachine({
   }, [laneGitActionScopeKey, laneId, listBranchRef, listScope, pin, projectStateKey]);
 
   // The lane's reads: on open and lane switch, and after a park only when the
-  // page's read gate says the data may have moved (`lanesReadGate.ts`).
-  const readGate = useLanesReadEpoch(active);
-  const paneActiveRef = readGate.activeRef;
-  useEffect(() => {
+  // page's read gate says the data may have moved (`pageReadGate.tsx`). In
+  // Work's tools pane there is no page gate: the pane's own `active` decides.
+  useGatedReadEffect(() => {
     if (!laneId) return;
-    if (!paneActiveRef.current) {
-      readGate.noteSkipped();
-      return;
-    }
     setBranchReadNonce((value) => value + 1);
     Promise.all([refreshChanges(laneId), refreshGitMeta(laneId)]).catch((err) => {
       patchLaneGitActionRuntimeState(laneGitActionScopeKey, {
@@ -871,8 +866,7 @@ function LaneGitActionsPaneOnMachine({
       });
     });
     // `refreshChanges` and `refreshGitMeta` are rebuilt each render and read the lane they are given.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [readGate.epoch, laneGitActionScopeKey, laneId, listBranchRef, listScope, pin, projectStateKey]);
+  }, [laneGitActionScopeKey, laneId, listBranchRef, listScope, pin, projectStateKey], active);
 
   useEffect(() => {
     if (!active || !laneId) return;

@@ -253,6 +253,7 @@ import type { LaneShareGuestRole } from "./laneShareGuestPolicy";
 import { type LaneShareRightsStore } from "../../../../desktop/src/main/services/lanes/laneShareRightsStore";
 import type { LaneShareMoveService } from "./laneShareMoveService";
 import { createLaneShareGuestHost, type LaneShareGuestHandoff } from "./laneShareGuestHost";
+import type { LaneShareGuestCommandBudget } from "./laneShareGuestGates";
 import type { LaneShareGrantSource } from "./laneShareGrantService";
 import {
   createRelayAuthorizationLifecycle,
@@ -682,16 +683,8 @@ const SLOW_REQUIRED_SEND_MS = 1_000;
 export const REQUIRED_SEND_MAX_BUFFERED_BYTES = 16 * 1024 * 1024;
 const SEND_AND_WAIT_TIMEOUT_MS = 15_000;
 const DEFAULT_SYNC_MESSAGE_TIMEOUT_MS = 60_000;
-/** How long one command holds its peer's queue before it goes on running off it (`handleCommandEnvelope`). */
-const COMMAND_QUEUE_HOLD_MS = 15_000;
-
-/** One command's budget, shared between its envelope's timer and `handleCommand` through its abort signal. */
-type CommandBudgetState = {
-  read: boolean;
-  budgetMs: number;
-  /** Set by `handleCommand`: answers a read that ran out of budget. */
-  onExpired: (() => void) | null;
-};
+/** One command's budget: set by its envelope's timer (`handleCommandEnvelope`), read by `handleCommand`. */
+type CommandBudget = LaneShareGuestCommandBudget;
 const DEFAULT_SYNC_SLOW_COMMAND_MS = 5_000;
 export const SYNC_HOST_CHAT_ACTIVE_BACKGROUND_BACKPRESSURE_BYTES = 512 * 1024;
 export const SYNC_HOST_CHAT_ACTIVE_CHANGESET_BATCH_BYTES = 64 * 1024;
@@ -7302,17 +7295,16 @@ export function createSyncHostService(args: SyncHostServiceArgs) {
     }
   }
 
-  const commandBudgetBySignal = new WeakMap<AbortSignal, CommandBudgetState>();
-
   async function handleCommand(
     peer: PeerState,
     requestId: string | null,
     payload: SyncCommandPayload,
     signal: AbortSignal,
+    budget: CommandBudget | null,
   ): Promise<void> {
     // Before the command cache and lane presence: a guest has its own path.
     if (peer.laneShareGuest) {
-      await handleLaneShareGuestCommand(peer, peer.laneShareGuest, requestId, payload, signal);
+      await handleLaneShareGuestCommand(peer, peer.laneShareGuest, requestId, payload, signal, budget);
       return;
     }
     const commandId = toOptionalString(payload.commandId) ?? requestId ?? `cmd-${Date.now()}`;
@@ -7492,7 +7484,6 @@ export function createSyncHostService(args: SyncHostServiceArgs) {
       answered = true;
       sendResult(acceptedRecord, result);
     };
-    const budget = commandBudgetBySignal.get(signal);
     if (budget?.read) {
       budget.onExpired = () => {
         if (answered) return;
@@ -7874,37 +7865,40 @@ export function createSyncHostService(args: SyncHostServiceArgs) {
   }
 
   /**
-   * A command's two clocks (ADE-123). Every other envelope keeps the single
-   * message timeout below, which closes the socket.
+   * A command's budget (ADE-123): its own (`budgetMs` on its registration) or
+   * the message timeout (60 s). Every other envelope keeps the single message
+   * timeout below, which closes the socket.
    *
-   * - The queue hold: a command holds this peer's queue (the requests behind
-   *   it) for at most COMMAND_QUEUE_HOLD_MS. Past it the command keeps running
-   *   off the queue, as `machine.updateAndRestart` always did, and the requests
-   *   behind it go on. 15 s sits under the phone's 30 s default wait, so a slow
-   *   pull no longer makes the phone time out everything sent after it.
-   * - The budget: the command's own (`budgetMs` on its registration) or the
-   *   message timeout (60 s). A read past it is aborted and gets an error
-   *   result for that request alone; its record is dropped, so a resend runs it
-   *   again. A write past it keeps running and its real outcome is sent when it
-   *   lands, to this request and to every resend of its command id (the
-   *   command ledger): ADE never reports a failure for work that then succeeds.
+   * - A write holds its peer's queue until it settles or its budget lapses,
+   *   whichever comes first, so a peer's writes run in order inside the budget
+   *   (a commit whose hooks take 20 s, then a push, pushes the new head). Past
+   *   the budget the write keeps running and is never failed
+   *   (`sync_host.command_still_running`); the queue goes on, and its real
+   *   outcome is sent when it lands, to this request and to every resend of its
+   *   command id (the command ledger).
+   * - A read holds its read slot (MAX_CONCURRENT_PEER_READS) until it settles
+   *   or is aborted at its budget with an error result for that request alone;
+   *   its record is dropped, so a resend runs it again.
    *
-   * The socket is never closed for a command. It used to be (4002), which
-   * failed every other request on the connection while the slow command went
-   * on running; the exactly-once guarantee that close was protecting is the
-   * command ledger's, and the ledger needs no close.
+   * The socket is never closed for a command: a close fails every other request
+   * on the connection while the slow command goes on running, and the
+   * exactly-once guarantee is the command ledger's, which needs no close.
    */
   function handleCommandEnvelope(peer: PeerState, envelope: ParsedSyncEnvelope): Promise<void> {
     const action = toOptionalString((envelope.payload as Partial<SyncCommandPayload> | null)?.action) ?? "unknown";
     const read = isConcurrentReadEnvelope(envelope);
     const budgetMs = commandBudgetMsFor(action);
-    const holdMs = Math.min(COMMAND_QUEUE_HOLD_MS, budgetMs);
     const operationController = new AbortController();
     peer.inFlightOperationControllers.add(operationController);
-    const budget: CommandBudgetState = { read, budgetMs, onExpired: null };
-    commandBudgetBySignal.set(operationController.signal, budget);
+    const budget: CommandBudget = { read, budgetMs, onExpired: null };
     const startedAtMs = Date.now();
+    let lapsed = false;
+    let releaseAtBudget = (): void => {};
+    const budgetLapsed = new Promise<void>((resolve) => {
+      releaseAtBudget = resolve;
+    });
     const budgetTimer = setTimeout(() => {
+      lapsed = true;
       const fields = {
         action,
         durationMs: Math.max(budgetMs, Date.now() - startedAtMs),
@@ -7914,20 +7908,20 @@ export function createSyncHostService(args: SyncHostServiceArgs) {
         args.logger.warn("sync_host.command_timed_out", { ...fields, timedOut: true, stillRunning: false });
         operationController.abort(new Error(`Timed out handling sync message command after ${budgetMs}ms.`));
         budget.onExpired?.();
-        return;
+      } else {
+        // A long write (a pull, a lane delete) is not a fault: it answers when it lands.
+        args.logger.info("sync_host.command_still_running", fields);
       }
-      // A long write (a pull, a lane delete) is not a fault: it answers when it lands.
-      args.logger.info("sync_host.command_still_running", fields);
+      releaseAtBudget();
     }, budgetMs);
     budgetTimer.unref?.();
-    let released = false;
-    const work = handleMessage(peer, envelope, operationController.signal).finally(() => {
+    const work = handleMessage(peer, envelope, operationController.signal, budget).finally(() => {
       clearTimeout(budgetTimer);
       peer.inFlightOperationControllers.delete(operationController);
     });
-    // Once released, the queue no longer reports this command's failure.
+    // Past its budget the queue has moved on and no longer reports this command's failure.
     work.catch((error) => {
-      if (!released) return;
+      if (!lapsed) return;
       args.logger.warn("sync_host.message_failed", {
         error: error instanceof Error ? error.message : String(error),
         peerDeviceId: peer.metadata?.deviceId ?? null,
@@ -7936,21 +7930,11 @@ export function createSyncHostService(args: SyncHostServiceArgs) {
         offQueue: true,
       });
     });
-    let holdTimer: ReturnType<typeof setTimeout> | null = null;
-    const hold = new Promise<void>((resolve) => {
-      holdTimer = setTimeout(() => {
-        released = true;
-        resolve();
-      }, holdMs);
-      holdTimer.unref?.();
-    });
-    return Promise.race([work, hold]).finally(() => {
-      if (holdTimer) clearTimeout(holdTimer);
-    });
+    return Promise.race([work, budgetLapsed]);
   }
 
   function commandBudgetMsFor(action: string): number {
-    return remoteCommandService.getBudgetMs?.(action) ?? messageTimeoutMs;
+    return remoteCommandService.getBudgetMs(action) ?? messageTimeoutMs;
   }
 
   function handleMessageWithTimeout(peer: PeerState, envelope: ParsedSyncEnvelope): Promise<void> {
@@ -7993,6 +7977,8 @@ export function createSyncHostService(args: SyncHostServiceArgs) {
     peer: PeerState,
     envelope: ParsedSyncEnvelope,
     signal: AbortSignal,
+    /** A command's budget (`handleCommandEnvelope`); null for every other envelope. */
+    commandBudget: CommandBudget | null = null,
   ): Promise<void> {
     const lifecycleGeneration = peer.lifecycleGeneration;
     if (!isPeerLifecycleCurrent(peer, lifecycleGeneration)) return;
@@ -9789,7 +9775,7 @@ export function createSyncHostService(args: SyncHostServiceArgs) {
           ...(!toOptionalString((envelope.payload as SyncCommandPayload | null)?.projectId) && envelope.projectId
             ? { projectId: envelope.projectId }
             : {}),
-        }, signal);
+        }, signal, commandBudget);
         break;
       default:
         break;

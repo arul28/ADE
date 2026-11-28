@@ -49,6 +49,7 @@
 // Bytes: per message type, wire bytes (what crossed the socket, frames as sent) and decoded bytes (JSON
 // the client parses). Proxy totals cover everything on the TCP connection, WebSocket framing included.
 import { execSync } from "node:child_process";
+import { median as benchMedian } from "../service/bench-kit.mts";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import { createRequire } from "node:module";
@@ -211,9 +212,10 @@ function peerMetadata(state: PhoneState, dbVersion: number, serverDbSiteId: stri
   };
 }
 
+/** The median of the runs that produced a number (a run that noticed nothing has none), or null. */
 const median = (values: number[]): number | null => {
-  const sorted = values.filter((v) => Number.isFinite(v)).sort((a, b) => a - b);
-  return sorted.length ? sorted[Math.floor(sorted.length / 2)]! : null;
+  const finite = values.filter(Number.isFinite);
+  return finite.length ? benchMedian(finite) : null;
 };
 const r0 = (value: number) => Math.round(value);
 
@@ -1118,6 +1120,11 @@ async function slowCommand(argv: string[], opts: Options): Promise<void> {
         neighbours: neighbours.length,
         ...counts,
         slowestNeighbourMs: neighbours.reduce((max, entry) => Math.max(max, entry.at != null ? entry.at - entry.sentAt : 0), 0),
+        // Each neighbour in the order it was answered: when it went out and when its result came (ms from the
+        // slow command's send), so a write queued behind the slow one shows where it ran.
+        timeline: neighbours
+          .map((entry) => ({ kind: entry.kind, sentMs: r0(entry.sentAt - t0), answeredMs: entry.at == null ? null : r0(entry.at - t0), ok: entry.ok, code: entry.code }))
+          .sort((a, b) => (a.answeredMs ?? Number.POSITIVE_INFINITY) - (b.answeredMs ?? Number.POSITIVE_INFINITY)),
       };
       if (run >= 1) {
         rows.push(row);

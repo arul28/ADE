@@ -116,10 +116,11 @@ export function LaneActiveWorkDialog({
   onContinue: () => void;
   onCancel: () => void;
 }) {
-  // Parked behind another project: no portal over it, and none of the reads,
-  // subscription or backstop below; all come back when the page shows.
+  // Parked behind another project, none of the reads, subscription or
+  // backstop below run (`Dialog` hides the panel itself); all come back when
+  // the page shows.
   const pageShown = useProjectPageShown();
-  const open = openRequested && pageShown;
+  const live = openRequested && pageShown;
   const machineEntry = useMachineEntryForBinding(pin);
   const onTabMachine = usePinTargetsTab(pin);
   // Read mid-sentence ("on this computer"), so ADE's own machine is lower case.
@@ -172,7 +173,7 @@ export function LaneActiveWorkDialog({
   // changes, so "Waiting" sees work finish without polling.
   const pinKey = pin.key;
   useEffect(() => {
-    if (!open) return undefined;
+    if (!live) return undefined;
     aliveRef.current = true;
     continuedRef.current = false;
     setRows(null);
@@ -193,7 +194,7 @@ export function LaneActiveWorkDialog({
       if (timer != null) window.clearTimeout(timer);
       unsubscribe();
     };
-  }, [laneId, load, open, pinKey]);
+  }, [laneId, live, load, pinKey]);
 
   const running = useMemo(() => rows?.filter((row) => row.state === "running") ?? [], [rows]);
 
@@ -211,10 +212,10 @@ export function LaneActiveWorkDialog({
   // A turn can end without a session change event; while the person waits,
   // read the lane again now and then as a backstop. Only while waiting.
   useEffect(() => {
-    if (!open || mode !== "waiting") return undefined;
+    if (!live || mode !== "waiting") return undefined;
     const interval = window.setInterval(() => { void load(); }, WAIT_BACKSTOP_MS);
     return () => window.clearInterval(interval);
-  }, [load, mode, open]);
+  }, [live, load, mode]);
 
   const stopAndContinue = useCallback(async () => {
     setMode("stopping");
@@ -320,7 +321,7 @@ export function LaneActiveWorkDialog({
 
   return (
     <Dialog
-      open={open}
+      open={openRequested}
       onOpenChange={(next) => { if (!next && !busy) onCancel(); }}
       title={running.length > 0 ? `Work is running in ${laneName}` : `Open work in ${laneName}`}
       description={description}

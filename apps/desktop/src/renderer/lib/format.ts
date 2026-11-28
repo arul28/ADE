@@ -275,3 +275,19 @@ export function formatAgo(ms: number, now: number): string {
   const days = Math.round(hours / 24);
   return days === 1 ? "1 day ago" : `${days} days ago`;
 }
+
+/**
+ * "Updated 4 min ago" for a list that is not current, worked out when it is
+ * rendered (nothing ticks to keep it moving). `inline`: lower case, for the
+ * middle of a line ("Reconnecting… · updated 4 min ago"). An unknown time
+ * reads "Not updated yet".
+ */
+export function formatUpdatedAgo(
+  updatedAtMs: number | null | undefined,
+  now: number = Date.now(),
+  options: { inline?: boolean } = {},
+): string {
+  const known = updatedAtMs != null && Number.isFinite(updatedAtMs);
+  const text = known ? `updated ${formatAgo(updatedAtMs, now)}` : "not updated yet";
+  return options.inline ? text : `${text.charAt(0).toUpperCase()}${text.slice(1)}`;
+}

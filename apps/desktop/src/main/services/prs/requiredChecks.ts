@@ -1,5 +1,6 @@
 import type { GitHubRepoRef } from "../../../shared/types/git";
 import type { RequiredContextSource } from "../../../shared/prChecksRollup";
+import { createKeyedPromiseCache } from "../../../shared/expiringPromiseCache";
 
 /**
  * Resolve the required status-check contexts for a base branch (ADE-135).
@@ -33,8 +34,6 @@ export type RequiredChecksResult = {
   source: RequiredContextSource;
 };
 
-type CacheEntry = { value: RequiredChecksResult; expiresAt: number };
-
 export type RequiredChecksResolver = {
   resolve: (
     repo: GitHubRepoRef,
@@ -50,6 +49,7 @@ export type RequiredChecksResolver = {
  * repo's rollups correct without re-asking GitHub for every check_run event.
  */
 const DEFAULT_TTL_MS = 5 * 60 * 1000;
+const CACHE_MAX_ENTRIES = 256;
 
 function cacheKey(repo: GitHubRepoRef, baseBranch: string): string {
   return `${repo.owner.toLowerCase()}/${repo.name.toLowerCase()}#${baseBranch}`;
@@ -118,8 +118,9 @@ export function createRequiredChecksResolver(args: {
 }): RequiredChecksResolver {
   const ttlMs = args.ttlMs ?? DEFAULT_TTL_MS;
   const now = args.now ?? (() => Date.now());
-  const cache = new Map<string, CacheEntry>();
-  const inFlight = new Map<string, Promise<RequiredChecksResult>>();
+  // Every PR read on a branch asks this: one read in flight answers all of
+  // them, and its answer ("no protection", a 404, included) is kept for the TTL.
+  const cache = createKeyedPromiseCache<RequiredChecksResult>({ ttlMs, maxEntries: CACHE_MAX_ENTRIES, now });
 
   const readRules = async (repo: GitHubRepoRef, baseBranch: string): Promise<string[] | null> => {
     try {
@@ -169,26 +170,10 @@ export function createRequiredChecksResolver(args: {
     const withMergeStateOverlay = (value: RequiredChecksResult): RequiredChecksResult =>
       value.contexts === null && mergeStateBlocked ? { contexts: null, source: "merge_state" } : value;
 
-    const key = cacheKey(repo, branch);
-    const cached = cache.get(key);
-    if (cached && cached.expiresAt > now()) {
-      return withMergeStateOverlay(cached.value);
-    }
-    // Every PR read on a branch asks this; one read answers all of them, and
-    // its answer — "no protection" (a 404) included — is kept for the TTL.
-    const pending = inFlight.get(key);
-    if (pending) return withMergeStateOverlay(await pending);
-    const read = readBranch(repo, branch);
-    inFlight.set(key, read);
-    try {
-      return withMergeStateOverlay(await read);
-    } finally {
-      if (inFlight.get(key) === read) inFlight.delete(key);
-    }
+    return withMergeStateOverlay(await cache.read(cacheKey(repo, branch), () => readBranch(repo, branch)));
   };
 
   const readBranch = async (repo: GitHubRepoRef, branch: string): Promise<RequiredChecksResult> => {
-    const key = cacheKey(repo, branch);
     let result: RequiredChecksResult;
     const fromRules = await readRules(repo, branch);
     if (fromRules && fromRules.length > 0) {
@@ -206,15 +191,12 @@ export function createRequiredChecksResolver(args: {
       }
     }
 
-    cache.set(key, { value: result, expiresAt: now() + ttlMs });
-    // Tier 3 never overrides a real answer; the caller adds it on the way out.
+    // Tier 3 never overrides a real answer; `resolve` adds it on the way out.
     return result;
   };
 
   const invalidate = (repo: GitHubRepoRef, baseBranch: string): void => {
-    const key = cacheKey(repo, baseBranch.trim());
-    cache.delete(key);
-    inFlight.delete(key);
+    cache.delete(cacheKey(repo, baseBranch.trim()));
   };
 
   return { resolve, invalidate };

@@ -5,9 +5,8 @@
  * went silent (PENDING_SILENCE_CHECK_MS), and when a call times out; one check
  * per link runs at a time (`SharedLinkChecks`).
  *
- * The ping used to wait the RPC client's 10-minute default, so a link that went
- * silent without a close (the other machine asleep, a Wi-Fi switch, a NAT that
- * forgot the flow) read as connected for up to ten minutes. Now:
+ * A link can go silent without a close (the other machine asleep, a Wi-Fi
+ * switch, a NAT that forgot the flow), so silence itself has to be noticed:
  *
  * - The ping waits LINK_PING_TIMEOUT_MS. 3G is 400 ms a round trip; a ping
  *   queued behind a 256 KB chat page on 400 kbps waits about 5 s.
@@ -15,7 +14,7 @@
  *   earlier call) proves the link carries traffic: a busy link is alive even
  *   when its ping waits behind other bytes.
  * - A miss sends one more ping at once, with LINK_PING_RETRY_TIMEOUT_MS. Both
- *   together cover LINK_SILENCE_LIMIT_MS (14 s), longer than the longest
+ *   together cover 14 s, longer than the longest
  *   event-loop stall ADE brains log (10 s on a loaded Windows PC), so a stalled
  *   brain answers inside the window and is not dropped.
  * - Only two unanswered pings with nothing received in between declare the link
@@ -24,24 +23,18 @@
  *   write in flight reports that its outcome is unknown.
  */
 
+import { BRAND } from "../../../shared/brand";
+import type { RpcLivenessClient } from "../../../shared/rpcLiveness";
 import { isRemoteRuntimeConnectionError, isRuntimeTransportTimeoutError } from "../../../shared/runtimeErrors";
 
 /** The first ping's wait. */
 export const LINK_PING_TIMEOUT_MS = 8_000;
 /** The second ping's wait, sent at once after a first ping that got nothing back. */
-export const LINK_PING_RETRY_TIMEOUT_MS = 6_000;
-/** How long a link may stay silent before it is declared down. */
-export const LINK_SILENCE_LIMIT_MS = LINK_PING_TIMEOUT_MS + LINK_PING_RETRY_TIMEOUT_MS;
-/**
- * A call that has waited this long on a link where nothing at all arrived
- * meanwhile starts the check at once (`RuntimeRpcClient.onQuietWhileWaiting`),
- * so a view waiting on a machine that went silent learns it in about
- * PENDING_SILENCE_CHECK_MS + LINK_SILENCE_LIMIT_MS (22 s), not after its own
- * 25 s budget and a ping more. A link that answers costs one ping per
- * PENDING_SILENCE_CHECK_MS of silence while a call waits on it (a followed job,
- * a slow action); a link with replies coming costs nothing.
- */
-export const PENDING_SILENCE_CHECK_MS = 8_000;
+const LINK_PING_RETRY_TIMEOUT_MS = 6_000;
+// A call that has waited REMOTE_PENDING_SILENCE_CHECK_MS (8 s, shared/remoteConnectionPhase.ts) on a link
+// where nothing arrived starts the check at once (`RuntimeRpcClient.onQuietWhileWaiting`): a view waiting
+// on a machine that went silent learns it in about 22 s. A link that answers costs one ping per 8 s of
+// silence while a call waits on it (a followed job, a slow action); one with replies coming costs nothing.
 
 /**
  * One check per link at a time. The 30 s maintenance, a call waiting on a
@@ -64,11 +57,12 @@ export class SharedLinkChecks {
   }
 }
 
-export type LinkLivenessClient = {
-  isClosed(): boolean;
-  lastInboundAt(): number | null;
-  call(method: string, params: Record<string, unknown>, options: { timeoutMs?: number }): Promise<unknown>;
-};
+/**
+ * The client shape both liveness checks read. This module and shared/rpcLiveness.ts are different checks on
+ * purpose: this one is two short pings that count only frames received during them; that one answers a
+ * timed-out call for every RPC client (the CLI's included), with a recent-traffic shortcut.
+ */
+export type LinkLivenessClient = RpcLivenessClient;
 
 export type LinkCheck =
   /** `reply` is the answer to a ping that came back, `rttMs` its round trip; both null when only other traffic proved the link. */
@@ -78,7 +72,7 @@ export type LinkCheck =
 /** The error a dead link fails with: read everywhere as a connection that closed. */
 export class RemoteLinkSilentError extends Error {
   constructor(silentMs: number, cause?: unknown) {
-    super(`Remote ADE service connection was interrupted: nothing arrived for ${Math.round(silentMs / 1000)}s and its pings went unanswered.`, cause === undefined ? undefined : { cause });
+    super(`Remote ${BRAND.NAME} service connection was interrupted: nothing arrived for ${Math.round(silentMs / 1000)}s and its pings went unanswered.`, cause === undefined ? undefined : { cause });
     this.name = "RemoteLinkSilentError";
   }
 }

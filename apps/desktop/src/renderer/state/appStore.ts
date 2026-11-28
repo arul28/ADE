@@ -4,6 +4,7 @@ import { createStore, type StoreApi } from "zustand/vanilla";
 import { shallow } from "zustand/shallow";
 import { reconcileRowsById, reconcileRowsByKey, reuseStructurallyEqualArray } from "../lib/stableIdentity";
 import { setTabBindingKey } from "../lib/tabBindingKey";
+import { isFreshSince } from "../lib/parkedFreshness";
 import type { StateCreator } from "zustand";
 import {
   DEFAULT_CODEX_VOICE_PREFERENCES,
@@ -37,7 +38,14 @@ import { GIT_UNTRUSTED_FOLDER_CODE, parseCodedErrorMessage, PROJECT_FOLDER_TOO_S
 import { RECOVERY_COPY, toAdeRecoveryErrorCode, type AdeRecoveryErrorCode, type ProjectDataProblem } from "../../shared/types/recovery";
 import { defaultLaneId, pickRestoredLaneId } from "../lib/laneSelection";
 import { isWebClientMode } from "../lib/webClientMode";
-import { laneCacheAccountScope, onLaneCacheAccountScopeChange } from "./laneCacheAccount";
+import {
+  onPendingLaneCacheRestore,
+  persistLaneCache,
+  persistLaneCacheIfChanged,
+  readPersistedLaneCache,
+  removePersistedLaneCache,
+  type WarmLaneCache,
+} from "./persistedLaneCache";
 import { getAiStatusCached, invalidateAiDiscoveryCache } from "../lib/aiDiscoveryCache";
 import { hasConfiguredAiProvider } from "../lib/aiProviderStatus";
 import { getKeybindingsCoalesced, listLaneSnapshotsCoalesced, listLanesCoalesced } from "../lib/laneReadCache";
@@ -493,32 +501,9 @@ export function takeLegacyNoMachineTabs(): LegacyNoMachineTab[] {
   }
 }
 const TERMINAL_PREFERENCES_STORAGE_KEY = "ade.terminalPreferences.v1";
-const LANE_CACHE_STORAGE_PREFIX = "ade.laneCache.v1:";
-const LANE_CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 /** Lane status older than this is re-measured when a surface shows it. */
 const LANE_STATUS_MAX_AGE_MS = 30_000;
-/** A switch back to an open tab inside this window repeats no lane or keybinding read. */
-const WARM_SWITCH_FRESH_MS = 5_000;
 
-/**
- * Tab switches whose answer from main has not landed yet. While one is on its
- * way, main's project reports can name a tab the user has since left (rapid
- * presses across open tabs); the shell drops those (`AppShell`).
- */
-let tabSwitchesInFlight = 0;
-
-export function isTabSwitchInFlight(): boolean {
-  return tabSwitchesInFlight > 0;
-}
-
-async function trackTabSwitch<T>(answer: Promise<T>): Promise<T> {
-  tabSwitchesInFlight += 1;
-  try {
-    return await answer;
-  } finally {
-    tabSwitchesInFlight = Math.max(0, tabSwitchesInFlight - 1);
-  }
-}
 /** Delay before a scheduled status read, so a burst of identity reads collapses into one. */
 const LANE_STATUS_READ_DELAY_MS = 1_200;
 
@@ -1155,192 +1140,43 @@ function removeWorkViewStateForProject(
   };
 }
 
-type WarmLaneCache = { lanes: LaneSummary[]; laneSnapshots: LaneListSnapshot[] };
-
-function laneCacheStorageKey(projectRoot: string): string {
-  return `${LANE_CACHE_STORAGE_PREFIX}${encodeURIComponent(projectRoot)}`;
-}
-
-function isLaneSummaryCandidate(value: unknown): value is LaneSummary {
-  if (!value || typeof value !== "object") return false;
-  const lane = value as Partial<LaneSummary>;
-  return typeof lane.id === "string"
-    && lane.id.trim().length > 0
-    && typeof lane.name === "string"
-    && lane.name.trim().length > 0;
-}
-
 /**
- * A lane cache key that names a folder on this computer (`/…`, `C:\…`,
- * `\\server\…`). Every other key (`remote:<target>:<project>`, a saved
- * binding's) names another machine's copy, whose lane list is account data.
+ * The deferred half of a launch restore (`persistedLaneCache.ts`): another
+ * machine's saved list that waited for the account. A store is filled only
+ * while it still shows that project, holds no lanes and is still waiting for
+ * them (or its read failed): a live read that already answered, even with no
+ * lanes, wins, and a list on screen is never replaced.
  */
-function isThisComputerLaneCacheKey(projectKey: string): boolean {
-  return /^(?:[A-Za-z]:[\\/]|\/|\\\\)/.test(projectKey);
-}
-
-/**
- * Who a saved lane list may be read back for. This computer's own folders are
- * this disk's, whoever is signed in. Another machine's list belongs to the
- * account it was read under (`laneCacheAccountScope`): `undefined` while that
- * is not known yet, and then nothing account-owned is read or written.
- */
-function laneCacheOwnerFor(projectKey: string): { owner: string | null } | null | undefined {
-  if (isThisComputerLaneCacheKey(projectKey)) return null;
-  const scope = laneCacheAccountScope();
-  return scope === undefined ? undefined : { owner: scope };
-}
-
-let webLaneCacheSwept = false;
-
-/**
- * The hosted web client keeps no lane list in the browser (a browser can be
- * shared). Drops every list an older build left there, once per page.
- */
-function sweepWebLaneCache(): void {
-  if (webLaneCacheSwept) return;
-  webLaneCacheSwept = true;
-  try {
-    const keys: string[] = [];
-    for (let index = 0; index < window.localStorage.length; index += 1) {
-      const key = window.localStorage.key(index);
-      if (key?.startsWith(LANE_CACHE_STORAGE_PREFIX)) keys.push(key);
-    }
-    for (const key of keys) window.localStorage.removeItem(key);
-  } catch {
-    // Storage unavailable: nothing was kept.
-  }
-}
-
-/**
- * On a sign-out or another account, the saved lane lists of other machines
- * that belonged to the last one go (this computer's own folders stay).
- */
-function dropAccountLaneCaches(keepOwner: string | null): void {
-  try {
-    const drop: string[] = [];
-    for (let index = 0; index < window.localStorage.length; index += 1) {
-      const key = window.localStorage.key(index);
-      if (!key?.startsWith(LANE_CACHE_STORAGE_PREFIX)) continue;
-      const projectKey = decodeURIComponent(key.slice(LANE_CACHE_STORAGE_PREFIX.length));
-      if (isThisComputerLaneCacheKey(projectKey)) continue;
-      let owner: unknown;
-      try {
-        owner = (JSON.parse(window.localStorage.getItem(key) ?? "null") as { owner?: unknown } | null)?.owner;
-      } catch {
-        owner = undefined;
-      }
-      if (owner !== keepOwner) drop.push(key);
-    }
-    for (const key of drop) window.localStorage.removeItem(key);
-  } catch {
-    // Storage unavailable: nothing was kept.
-  }
-  for (const projectKey of [...persistedLaneCacheByProject.keys()]) {
-    if (!isThisComputerLaneCacheKey(projectKey)) persistedLaneCacheByProject.delete(projectKey);
-  }
-}
-
-/**
- * Another machine's lane lists a restore asked for before the account was
- * known (`readPersistedLaneCache` reads none then). At launch the tab can
- * restore before the account status answers: both are reads that start when
- * the window loads, and nothing orders them. When the account becomes known,
- * each of these lists is restored into the store still showing that project
- * with no lanes (`restorePendingAccountLaneCaches`).
- */
-const pendingAccountLaneCacheKeys = new Set<string>();
-
-/**
- * The deferred half of a launch restore. A store is filled only while it
- * still shows that project, holds no lanes and is still waiting for them (or
- * its read failed): a live read that already answered, even with no lanes,
- * wins, and a list on screen is never replaced. The list is the same one the
- * restore would have shown; the live read replaces it as usual.
- */
-function restorePendingAccountLaneCaches(): void {
-  if (pendingAccountLaneCacheKeys.size === 0) return;
-  const keys = [...pendingAccountLaneCacheKeys];
-  pendingAccountLaneCacheKeys.clear();
+function applyPendingLaneCacheRestore(projectKey: string, cache: WarmLaneCache): void {
   const stores = new Set<AppStoreApi>([rootAppStore, ..._projectSurfaceStores.values()]);
-  for (const projectKey of keys) {
-    const cache = readPersistedLaneCache(projectKey);
-    if (!cache) continue;
-    for (const store of stores) {
-      store.setState((prev) => {
-        if (normalizeProjectKey(selectActiveProjectStateKey(prev)) !== projectKey) return prev;
-        if (prev.lanes.length > 0) return prev;
-        const waiting = prev.lanesLoading || prev.lanesLoadError?.projectKey === projectKey;
-        if (!waiting) return prev;
-        const savedLaneId = prev.laneSelectionByProject[projectKey]?.laneId ?? null;
-        const selectedLaneId = prev.selectedLaneId && cache.lanes.some((lane) => lane.id === prev.selectedLaneId)
-          ? prev.selectedLaneId
-          : savedLaneId && cache.lanes.some((lane) => lane.id === savedLaneId)
-            ? savedLaneId
-            : defaultLaneId(cache.lanes);
-        return {
-          lanes: cache.lanes,
-          laneSnapshots: [],
-          lanesLoading: false,
-          // A saved list's status is from any age: measured again before it counts.
-          laneStatusStale: true,
-          selectedLaneId,
-          laneCacheByProject: prev.laneCacheByProject[projectKey]
-            ? prev.laneCacheByProject
-            : { ...prev.laneCacheByProject, [projectKey]: cache },
-        };
-      });
-    }
+  for (const store of stores) {
+    store.setState((prev) => {
+      if (normalizeProjectKey(selectActiveProjectStateKey(prev)) !== projectKey) return prev;
+      if (prev.lanes.length > 0) return prev;
+      const waiting = prev.lanesLoading || prev.lanesLoadError?.projectKey === projectKey;
+      if (!waiting) return prev;
+      const savedLaneId = prev.laneSelectionByProject[projectKey]?.laneId ?? null;
+      const selectedLaneId = prev.selectedLaneId && cache.lanes.some((lane) => lane.id === prev.selectedLaneId)
+        ? prev.selectedLaneId
+        : savedLaneId && cache.lanes.some((lane) => lane.id === savedLaneId)
+          ? savedLaneId
+          : defaultLaneId(cache.lanes);
+      return {
+        lanes: cache.lanes,
+        laneSnapshots: [],
+        lanesLoading: false,
+        // A saved list's status is from any age: measured again before it counts.
+        laneStatusStale: true,
+        selectedLaneId,
+        laneCacheByProject: prev.laneCacheByProject[projectKey]
+          ? prev.laneCacheByProject
+          : { ...prev.laneCacheByProject, [projectKey]: cache },
+      };
+    });
   }
 }
 
-if (typeof window !== "undefined" && !isWebClientMode()) {
-  // The first answer at launch, and every change after it: only that account's
-  // lists stay, and the restores that waited for the answer run now.
-  onLaneCacheAccountScopeChange((next) => {
-    dropAccountLaneCaches(next ?? null);
-    restorePendingAccountLaneCaches();
-  });
-}
-
-function readPersistedLaneCache(projectRoot: string | null | undefined): WarmLaneCache | null {
-  const projectKey = normalizeProjectKey(projectRoot);
-  if (!projectKey) return null;
-  if (isWebClientMode()) {
-    sweepWebLaneCache();
-    return null;
-  }
-  try {
-    const raw = window.localStorage.getItem(laneCacheStorageKey(projectKey));
-    if (!raw) return null;
-    const parsed = JSON.parse(raw) as { savedAt?: unknown; lanes?: unknown; owner?: unknown };
-    const savedAt = typeof parsed.savedAt === "number" ? parsed.savedAt : 0;
-    if (!savedAt || Date.now() - savedAt > LANE_CACHE_TTL_MS) {
-      window.localStorage.removeItem(laneCacheStorageKey(projectKey));
-      return null;
-    }
-    const ownership = laneCacheOwnerFor(projectKey);
-    // Not known yet whose this window is: an account-owned list stays unread
-    // now, and is restored the moment the account is known (see above).
-    if (ownership === undefined) {
-      pendingAccountLaneCacheKeys.add(projectKey);
-      return null;
-    }
-    if (ownership) {
-      // A list with no owner is an older build's, saved before lists named
-      // their account: nobody can say whose it is, so it goes.
-      if (!("owner" in parsed) || parsed.owner !== ownership.owner) {
-        if (!("owner" in parsed)) window.localStorage.removeItem(laneCacheStorageKey(projectKey));
-        return null;
-      }
-    }
-    if (!Array.isArray(parsed.lanes)) return null;
-    const lanes = parsed.lanes.filter(isLaneSummaryCandidate);
-    return lanes.length > 0 ? { lanes, laneSnapshots: [] } : null;
-  } catch {
-    return null;
-  }
-}
+onPendingLaneCacheRestore(applyPendingLaneCacheRestore);
 
 const laneSnapshotKey = (snapshot: LaneListSnapshot): string => snapshot.lane.id;
 
@@ -1360,54 +1196,6 @@ function sameTerminalAttention(a: TerminalAttentionSnapshot, b: TerminalAttentio
 
 function sameCtoAttention(a: CtoAttentionState, b: CtoAttentionState): boolean {
   return a === b || (a.status === b.status && a.awaitingInput === b.awaitingInput && a.since === b.since);
-}
-
-/** The list each project's lane cache last saved, and when. */
-const persistedLaneCacheByProject = new Map<string, { lanes: LaneSummary[]; savedAt: number }>();
-/** Re-save an unchanged list this often, so its `savedAt` never ages out of the TTL while ADE runs. */
-const LANE_CACHE_RESAVE_MS = 60 * 60 * 1000;
-
-/**
- * `persistLaneCache`, skipped when this exact list was saved in the last hour.
- * A lane refresh runs on many events; most return the same lanes, and each
- * save serializes every lane into localStorage on the main thread.
- */
-function persistLaneCacheIfChanged(projectRoot: string | null | undefined, lanes: LaneSummary[]): void {
-  const projectKey = normalizeProjectKey(projectRoot);
-  if (!projectKey) return;
-  const last = persistedLaneCacheByProject.get(projectKey);
-  const now = Date.now();
-  if (last?.lanes === lanes && now - last.savedAt < LANE_CACHE_RESAVE_MS) return;
-  // Only a list that was written counts as saved: one held back until the
-  // account is known is written by the next refresh.
-  if (persistLaneCache(projectKey, lanes)) persistedLaneCacheByProject.set(projectKey, { lanes, savedAt: now });
-}
-
-/**
- * Saves the lane list for the next launch. Writes nothing on the hosted web
- * client, and nothing for another machine's copy until the account it belongs
- * to is known (`laneCacheOwnerFor`); that list is stamped with its account.
- * Answers whether it wrote.
- */
-function persistLaneCache(projectRoot: string | null | undefined, lanes: LaneSummary[]): boolean {
-  const projectKey = normalizeProjectKey(projectRoot);
-  if (!projectKey || lanes.length === 0) return false;
-  if (isWebClientMode()) {
-    sweepWebLaneCache();
-    return false;
-  }
-  const ownership = laneCacheOwnerFor(projectKey);
-  if (ownership === undefined) return false;
-  try {
-    window.localStorage.setItem(
-      laneCacheStorageKey(projectKey),
-      JSON.stringify({ savedAt: Date.now(), lanes, ...(ownership ? { owner: ownership.owner } : {}) }),
-    );
-    return true;
-  } catch {
-    // localStorage can be unavailable or full; the in-memory cache still works.
-    return false;
-  }
 }
 
 /*
@@ -1473,17 +1261,6 @@ function rememberKnownProjectInfo(project: ProjectInfo): void {
     window.localStorage.setItem(KNOWN_PROJECT_INFO_STORAGE_KEY, JSON.stringify(Object.fromEntries(map)));
   } catch {
     // Storage full or unavailable: the next launch opens the normal way.
-  }
-}
-
-function removePersistedLaneCache(projectRoot: string | null | undefined): void {
-  const projectKey = normalizeProjectKey(projectRoot);
-  if (!projectKey) return;
-  persistedLaneCacheByProject.delete(projectKey);
-  try {
-    window.localStorage.removeItem(laneCacheStorageKey(projectKey));
-  } catch {
-    // ignore
   }
 }
 
@@ -2426,7 +2203,12 @@ export type AppState = {
   switchRemoteProject: (
     targetId: string,
     projectId: string,
-    options?: { carryWorkView?: boolean; adeCloudProject?: AdeCloudBindingProject },
+    options?: {
+      carryWorkView?: boolean;
+      adeCloudProject?: AdeCloudBindingProject;
+      /** Keep the banner of the open that failed just before (the store's own reopen of the tab in front). */
+      keepTransitionError?: boolean;
+    },
   ) => Promise<OpenProjectBinding>;
   /**
    * True once for the binding of a remote open that Home superseded: the
@@ -2629,15 +2411,14 @@ const createAppState: StateCreator<AppState> = (set, get) => {
   let frontSwitchGeneration = 0;
   /**
    * When a tab switch last read a project's lanes, per project key. A switch
-   * back to an open tab inside `WARM_SWITCH_FRESH_MS` (a quick flip between
-   * tabs) reads nothing again: it shows what that read returned seconds ago,
-   * and the next switch after the window reads as before.
+   * back to an open tab inside the fresh window (`isFreshSince`, a quick flip
+   * between tabs) reads nothing again: it shows what that read returned
+   * seconds ago, and the next switch after the window reads as before.
    */
   const warmSwitchReadAt = new Map<string, number>();
   const takeWarmSwitchRead = (projectKey: string): boolean => {
     const now = Date.now();
-    const last = warmSwitchReadAt.get(projectKey);
-    if (last != null && now - last < WARM_SWITCH_FRESH_MS) return false;
+    if (isFreshSince(warmSwitchReadAt.get(projectKey), now)) return false;
     warmSwitchReadAt.set(projectKey, now);
     return true;
   };
@@ -2652,8 +2433,9 @@ const createAppState: StateCreator<AppState> = (set, get) => {
    * open still reports its project when it lands (`app.onProjectChanged`, the
    * web adapter's swap); for Home that report opens it under Home.
    */
-  const supersedeRemoteProjectSwitch = (prev: AppState, by: "home" | "switch"): Partial<AppState> => {
-    if (!pendingRemoteSwitch) return {};
+  /** Null when no remote open was on its way; else what the store sets for its end. */
+  const supersedeRemoteProjectSwitch = (prev: AppState, by: "home" | "switch"): Partial<AppState> | null => {
+    if (!pendingRemoteSwitch) return null;
     ++remoteProjectSwitchGeneration;
     const ownsTransition = pendingRemoteSwitch.transition != null && prev.projectTransition === pendingRemoteSwitch.transition;
     if (by === "home") remoteOpenSupersededByHome = { targetId: pendingRemoteSwitch.targetId, projectId: pendingRemoteSwitch.projectId };
@@ -3013,10 +2795,11 @@ const createAppState: StateCreator<AppState> = (set, get) => {
       };
     }),
   setOpenRemoteProjectTabs: (next) =>
-    set((prev) => ({
-      openRemoteProjectTabs:
-        typeof next === "function" ? next(prev.openRemoteProjectTabs) : next,
-    })),
+    set((prev) => {
+      const requested = typeof next === "function" ? next(prev.openRemoteProjectTabs) : next;
+      const openRemoteProjectTabs = reuseTabBindings(prev.openRemoteProjectTabs, requested);
+      return openRemoteProjectTabs === prev.openRemoteProjectTabs ? prev : { openRemoteProjectTabs };
+    }),
   evictProjectState: (projectKey) => {
     const key = normalizeProjectKey(projectKey);
     if (!key) return;
@@ -3093,27 +2876,15 @@ const createAppState: StateCreator<AppState> = (set, get) => {
   setProjectBinding: (incomingBinding) =>
     set((prev) => {
       // Main and preload push the binding again on every open and reconnect.
-      // Same fields, same object: a new one re-rendered (and re-ran the effects
-      // of) everything that reads the binding, for a switch that changed nothing.
-      const sameTabEntry = incomingBinding?.kind === "remote"
-        ? prev.openRemoteProjectTabs.find((entry) => entry.key === incomingBinding.key && shallow(entry, incomingBinding)) ?? null
+      const projectBinding = incomingBinding
+        ? reuseTabBinding([prev.projectBinding, ...prev.openRemoteProjectTabs], incomingBinding)
         : null;
-      const projectBinding = incomingBinding && prev.projectBinding && shallow(prev.projectBinding, incomingBinding)
-        ? prev.projectBinding
-        : sameTabEntry ?? incomingBinding;
       const shouldDropStaleRemoteRoot =
         projectBinding?.kind === "remote" &&
         !prev.projectInfoByRoot[projectBinding.rootPath];
-      const openRemoteProjectTabs =
-        projectBinding?.kind === "remote"
-          ? prev.openRemoteProjectTabs.some((entry) => entry.key === projectBinding.key)
-            ? prev.openRemoteProjectTabs.some((entry) => entry === projectBinding)
-              ? prev.openRemoteProjectTabs
-              : prev.openRemoteProjectTabs.map((entry) =>
-                  entry.key === projectBinding.key ? projectBinding : entry,
-                )
-            : [...prev.openRemoteProjectTabs, projectBinding]
-          : prev.openRemoteProjectTabs;
+      const openRemoteProjectTabs = projectBinding?.kind === "remote"
+        ? withTabEntry(prev.openRemoteProjectTabs, projectBinding)
+        : prev.openRemoteProjectTabs;
       const nextKey = projectBinding ? projectStateKeyForBinding(projectBinding) : "";
       const bindingChanged = Boolean(projectBinding)
         && nextKey !== selectActiveProjectStateKey(prev);
@@ -3700,7 +3471,7 @@ const createAppState: StateCreator<AppState> = (set, get) => {
     isNewTabOpen: true,
     showWelcome: true,
     standaloneSettingsOpen: false,
-    ...supersedeRemoteProjectSwitch(prev, "home"),
+    ...(supersedeRemoteProjectSwitch(prev, "home") ?? {}),
   })),
   cancelNewTab: () => {
     const hasProject = get().project != null;
@@ -4226,7 +3997,7 @@ const createAppState: StateCreator<AppState> = (set, get) => {
     // A press here replaces a remote open still on its way (a warm remote tab
     // whose open runs behind its view): that open no longer owns the front.
     const supersededRemote = supersedeRemoteProjectSwitch(get(), "switch");
-    if (Object.keys(supersededRemote).length > 0 || get().remoteOpenFailure) {
+    if (supersededRemote || get().remoteOpenFailure) {
       set({ ...supersededRemote, remoteOpenFailure: null });
     }
     // The copy the tab leaves: a move to this computer's copy of the same
@@ -4325,7 +4096,7 @@ const createAppState: StateCreator<AppState> = (set, get) => {
         : {}),
     });
     try {
-      const project = await trackTabSwitch(window.ade.project.switchToPath(rootPath));
+      const project = await window.ade.project.switchToPath(rootPath);
       if (showsCachedView && get().project?.rootPath !== rootPath) {
         // The user moved to another project (or a remote copy) while the saved
         // view's open ran. That move owns the window now; the open only
@@ -4541,12 +4312,23 @@ const createAppState: StateCreator<AppState> = (set, get) => {
           rootPath: null,
           startedAtMs: Date.now(),
         };
+    // The tab in front is a warm tab whose own open has not landed: this press
+    // supersedes that open, so main may never bind it. If this open fails, that
+    // tab is still the one on screen: it stays the window's binding (never the
+    // copy main had before it) and opens again (the catch below).
+    const supersededFront = !warmBinding
+      && outgoingBinding?.kind === "remote"
+      && get().remoteOpenPendingKey === outgoingBinding.key
+      ? outgoingBinding
+      : null;
     pendingRemoteSwitch = { transition, targetId, projectId };
     remoteOpenSupersededByHome = null;
     set((prev) => ({
       projectTransition: transition,
-      projectTransitionError: null,
+      projectTransitionError: options?.keepTransitionError ? prev.projectTransitionError : null,
       remoteOpenFailure: null,
+      // A first open veils the window: no warm tab's open is pending any more.
+      ...(warmBinding ? {} : { remoteOpenPendingKey: null }),
       ...(outgoingProjectKey
         ? {
             laneSelectionByProject: {
@@ -4569,9 +4351,15 @@ const createAppState: StateCreator<AppState> = (set, get) => {
       const adeCloud = isAdeCloudTargetId(targetId)
         ? adeCloudBinding(options?.adeCloudProject ?? adeCloudProjectForTab(get().openRemoteProjectTabs, projectId))
         : null;
-      const binding = await trackTabSwitch(adeCloud
-        ? window.ade.remoteRuntime.openProject(targetId, projectId, adeCloud)
-        : window.ade.remoteRuntime.openProject(targetId, projectId));
+      // A warm tab is in front already: if its open fails it stays in front,
+      // and the preload keeps it as the window's binding (never the copy main
+      // still has), so its view never reads another machine's data.
+      const frontOnFailure = warmBinding ?? supersededFront;
+      const binding = await (frontOnFailure
+        ? window.ade.remoteRuntime.openProject(targetId, projectId, adeCloud, { frontOnFailure })
+        : adeCloud
+          ? window.ade.remoteRuntime.openProject(targetId, projectId, adeCloud)
+          : window.ade.remoteRuntime.openProject(targetId, projectId));
       if (switchGeneration !== remoteProjectSwitchGeneration) {
         return binding;
       }
@@ -4583,16 +4371,12 @@ const createAppState: StateCreator<AppState> = (set, get) => {
         // The tab has been in front since the press; the open only confirms
         // its binding (and may carry fresher fields of it). Its lanes,
         // selection and view stay as the user has them now.
-        // A binding with the same fields keeps its object: a new one re-ran
-        // every effect keyed on the binding in the tab's view for nothing.
         set((prev) => {
-          const current = prev.openRemoteProjectTabs.find((entry) => entry.key === binding.key) ?? null;
-          const next = current && shallow(current, binding) ? current : binding;
+          const next = reuseTabBinding([prev.projectBinding, ...prev.openRemoteProjectTabs], binding);
           return {
-            projectBinding: prev.projectBinding?.key === binding.key && !shallow(prev.projectBinding, next) ? next : prev.projectBinding,
-            openRemoteProjectTabs: current === next
-              ? prev.openRemoteProjectTabs
-              : prev.openRemoteProjectTabs.map((entry) => (entry.key === binding.key ? next : entry)),
+            projectBinding: prev.projectBinding?.key === binding.key ? next : prev.projectBinding,
+            // A tab closed while its open ran stays closed.
+            openRemoteProjectTabs: withTabEntry(prev.openRemoteProjectTabs, next, { append: false }),
             remoteOpenPendingKey: null,
             remoteOpenFailure: null,
           };
@@ -4640,6 +4424,13 @@ const createAppState: StateCreator<AppState> = (set, get) => {
             lanesLoading: false,
             projectTransitionError: formatProjectTransitionError("switching", error),
           });
+          // The warm tab on screen lost its own open to this press: it opens
+          // again, behind this failure's banner, so main ends on the tab shown
+          // (or that tab shows "Can't reach" if its machine is down too).
+          if (supersededFront) {
+            void get().switchRemoteProject(supersededFront.targetId, supersededFront.projectId, { keepTransitionError: true })
+              .catch(() => undefined);
+          }
         }
       }
       throw error;
@@ -4922,11 +4713,58 @@ export function unregisterProjectSurfaceStore(projectKey: string, store: AppStor
  * cache. Used when the copy's open answers, and at the press for a tab whose
  * surface is still warm.
  */
+/**
+ * One object per unchanged binding. Main and preload push a tab's binding
+ * again on every open and reconnect, as a new object with the same fields; a
+ * new object re-renders, and re-runs every effect keyed on, everything that
+ * reads it. Returns the first of `known` with the same key and fields as
+ * `incoming`, else `incoming`. Every store path that writes a binding or a tab
+ * entry goes through this, so `App` can key a tab's surface on identity alone.
+ */
+export function reuseTabBinding<T extends OpenProjectBinding>(
+  known: ReadonlyArray<OpenProjectBinding | null | undefined>,
+  incoming: T,
+): T {
+  for (const candidate of known) {
+    if (candidate && candidate.key === incoming.key && shallow(candidate, incoming)) return candidate as T;
+  }
+  return incoming;
+}
+
+/** `reuseTabBinding` for a whole tab list: the previous list itself when no entry changed. */
+function reuseTabBindings(
+  previous: RemoteOpenProjectBinding[],
+  next: RemoteOpenProjectBinding[],
+): RemoteOpenProjectBinding[] {
+  if (previous === next) return previous;
+  const reused = next.map((entry) => reuseTabBinding(previous, entry));
+  return reused.length === previous.length && reused.every((entry, index) => entry === previous[index])
+    ? previous
+    : reused;
+}
+
+/**
+ * The tab list with `binding` as its tab's entry; the list itself when that
+ * entry is already this object. A tab not in the list is added, unless
+ * `append` is false (an open that lands after its tab was closed).
+ */
+function withTabEntry(
+  tabs: RemoteOpenProjectBinding[],
+  binding: RemoteOpenProjectBinding,
+  options: { append?: boolean } = {},
+): RemoteOpenProjectBinding[] {
+  const index = tabs.findIndex((entry) => entry.key === binding.key);
+  if (index === -1) return options.append === false ? tabs : [...tabs, binding];
+  if (tabs[index] === binding) return tabs;
+  return tabs.map((entry, entryIndex) => (entryIndex === index ? binding : entry));
+}
+
 function remoteFrontState(
   prev: AppState,
-  binding: RemoteOpenProjectBinding,
+  incomingBinding: RemoteOpenProjectBinding,
   outgoingProjectKey: string | null,
 ): Partial<AppState> {
+  const binding = reuseTabBinding([prev.projectBinding, ...prev.openRemoteProjectTabs], incomingBinding);
   const projectKey = normalizeProjectKey(binding.key);
   const cachedLanes =
     prev.laneCacheByProject[projectKey]
@@ -4944,25 +4782,17 @@ function remoteFrontState(
           [projectKey]: cachedLanes,
         }
       : prev.laneCacheByProject;
-  const existingBindingIndex = prev.openRemoteProjectTabs.findIndex(
-    (entry) => entry.key === binding.key,
-  );
   // The tab's own entry (a warm switch passes it): the list keeps its identity,
   // so nothing that reads the open tabs renders again for the switch.
-  const openRemoteProjectTabs =
-    existingBindingIndex === -1
-      ? [...prev.openRemoteProjectTabs, binding]
-      : prev.openRemoteProjectTabs[existingBindingIndex] === binding
-        ? prev.openRemoteProjectTabs
-        : prev.openRemoteProjectTabs.map((entry, index) =>
-            index === existingBindingIndex ? binding : entry,
-          );
+  const openRemoteProjectTabs = withTabEntry(prev.openRemoteProjectTabs, binding);
+  // The same copy in front already (a warm switch confirming itself): its project object stays.
+  const project = prev.projectBinding?.key === binding.key
+    && prev.project?.rootPath === binding.rootPath
+    && prev.project.displayName === binding.displayName
+    ? prev.project
+    : { rootPath: binding.rootPath, displayName: binding.displayName, baseRef: "main" };
   return {
-    project: {
-      rootPath: binding.rootPath,
-      displayName: binding.displayName,
-      baseRef: "main",
-    },
+    project,
     projectBinding: binding,
     projectRevision:
       outgoingProjectKey === projectKey

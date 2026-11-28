@@ -6,7 +6,7 @@ import { isAdeAvailable } from "../../../lib/adeAvailability";
 import { relativeWhen } from "../../../lib/format";
 import { Banner } from "../../ui/notice";
 import { formatMeasuredBytes } from "../../settings/storage/storageView";
-import { PARKED_PAGE_FRESH_MS } from "../../app/projectPageShown";
+import { isFreshSince } from "../../../lib/parkedFreshness";
 
 type Removed = NonNullable<StorageItem["buildOutputRemoved"]>;
 
@@ -80,7 +80,7 @@ export function LaneBuildOutputNotice({
         // An older machine without the read, or a lane it no longer has: no notice.
         .catch(() => {});
     };
-    if (!lastRead || Date.now() - lastRead.at >= PARKED_PAGE_FRESH_MS) refresh();
+    if (!isFreshSince(lastRead?.at)) refresh();
     // A reinstall or build in a terminal or another app brings the folders
     // back; re-check when the window comes back and, only while the notice
     // shows, once a minute, so it goes away without reopening the lane.

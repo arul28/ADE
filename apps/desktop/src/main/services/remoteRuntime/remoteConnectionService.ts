@@ -140,6 +140,7 @@ import { WOKEN_MACHINE_CONNECT_WAIT_MS } from "../../../shared/wokenMachine";
 import { BRAND } from "../../../shared/brand";
 import { PRODUCT_NAME_PATTERN } from "../../../shared/brandNames";
 import { checkLinkAlive, LINK_PING_TIMEOUT_MS } from "./remoteLinkLiveness";
+import { REMOTE_FAST_REDIAL_WINDOW_MS } from "../../../shared/remoteConnectionPhase";
 
 type StatusPatch = Partial<Omit<RemoteRuntimeConnectionStatus, "target">>;
 
@@ -283,7 +284,7 @@ const HOST_RETURN_WATCH_MS = 10 * 60_000;
  * the one before it failed, so a dead link costs one dial per interval, never
  * a tight loop; after the window the backoff above takes over.
  */
-const FAST_REDIAL_WINDOW_MS = 3 * 60_000;
+// The window is REMOTE_FAST_REDIAL_WINDOW_MS (shared/remoteConnectionPhase.ts): the renderer reads the same number.
 const FAST_REDIAL_INTERVAL_MS = 2_000;
 /**
  * While a dropped link redials, windows still see the machine as connected
@@ -511,7 +512,7 @@ export class RemoteConnectionService {
   );
   private readonly disconnectGenerationByTargetId = new Map<string, number>();
   private readonly latencyProbeTargetIds = new Set<string>();
-  /** Until when a dropped link redials fast (FAST_REDIAL_WINDOW_MS), by target. */
+  /** Until when a dropped link redials fast (REMOTE_FAST_REDIAL_WINDOW_MS), by target. */
   private readonly fastRedialUntilByTargetId = new Map<string, number>();
   /** When a held link dropped (RECONNECT_HOLD_MS), by target. */
   private readonly reconnectHoldSinceByTargetId = new Map<string, number>();
@@ -767,7 +768,7 @@ export class RemoteConnectionService {
     for (const targetId of removedTargetIds) {
       this.bumpDisconnectGeneration(targetId);
       this.pool.disconnect(targetId);
-      this.pool.forgetResults?.(targetId);
+      this.pool.forgetResults(targetId);
       this.statusById.delete(targetId);
       this.slowLinkMeasures.delete(targetId);
       this.linkSummaries.delete(targetId);
@@ -1206,7 +1207,7 @@ export class RemoteConnectionService {
       : null;
     this.disconnect(targetId);
     // Its kept read results go with it (a drop keeps them; a removal does not).
-    this.pool.forgetResults?.(targetId);
+    this.pool.forgetResults(targetId);
     this.manuallyDisconnectedTargetIds.delete(targetId);
     this.clearAutomaticReconnectState(targetId);
     this.endDropRecovery(targetId);
@@ -1404,7 +1405,7 @@ export class RemoteConnectionService {
     // that moment "connecting" read as offline: the tab's pin went null and a
     // warm tab emptied its list until its next read.
     const reusesOpenLink = this.statusById.get(target.id)?.state === "connected"
-      && this.pool.hasEntry?.(target.id) === true;
+      && this.pool.hasEntry(target.id);
     this.mergeStatus(target.id, quietRedial || reusesOpenLink
       ? { lastAttemptedAt: Date.now() }
       : { state: "connecting", lastAttemptedAt: Date.now(), lastError: null });
@@ -2441,15 +2442,17 @@ export class RemoteConnectionService {
         if (this.latencyProbeTargetIds.has(target.id)) continue;
         this.latencyProbeTargetIds.add(target.id);
         try {
-          // The same ping as always, now with its own wait (it used to wait the
-          // RPC client's 10 minutes) and one quick retry: a link that stays
-          // silent through both is down (`remoteLinkLiveness.ts`).
+          // The ping has its own wait and one quick retry: a link that stays
+          // silent through both is down (`remoteLinkLiveness.ts`). Both pings
+          // go on the open connection only (`pingOpenLink`): a check never
+          // dials, so it can neither wake a sleeping ADE Cloud computer nor
+          // open a link the person closed.
           const start = () => checkLinkAlive(
             {
-              // A closed connection fails the pool's call with a connection error.
+              // A closed connection fails the ping with a connection error.
               isClosed: () => false,
-              lastInboundAt: () => this.pool.lastInboundAt?.(target.id) ?? null,
-              call: (method, params, callOptions) => this.pool.callMachineForTarget(target, method, params, callOptions),
+              lastInboundAt: () => this.pool.lastInboundAt(target.id),
+              call: (method, params, callOptions) => this.pool.pingOpenLink(target.id, params, callOptions),
             },
             // An older machine ignores the report; a newer one logs it.
             { link: this.clientLinkReport(target.id) },
@@ -2457,10 +2460,11 @@ export class RemoteConnectionService {
           );
           // A call waiting on this link may have its check out already: join
           // it. When that check finds the link down, it closes the connection
-          // and the eviction listener takes the drop from there.
-          const { check, started } = this.pool.shareLinkCheck?.(target.id, start) ?? { check: start(), started: true };
+          // and the eviction listener takes the drop from there; so does a
+          // close between this check's two pings.
+          const { check, started } = this.pool.shareLinkCheck(target.id, start);
           const verdict = await check;
-          if (!verdict.alive && !started) continue;
+          if (!verdict.alive && (!started || this.statusById.get(target.id)?.state !== "connected")) continue;
           if (!verdict.alive) throw verdict.error;
           // Only other traffic proved the link: no round trip to sample.
           if (verdict.rttMs == null) continue;
@@ -2635,7 +2639,7 @@ export class RemoteConnectionService {
    */
   private beginDropRecovery(targetId: string, options: { hold: boolean }): void {
     const now = Date.now();
-    this.fastRedialUntilByTargetId.set(targetId, now + FAST_REDIAL_WINDOW_MS);
+    this.fastRedialUntilByTargetId.set(targetId, now + REMOTE_FAST_REDIAL_WINDOW_MS);
     // A failed redial before the drop must not hold the first fast one back.
     this.automaticReconnectFailuresByTargetId.delete(targetId);
     this.automaticReconnectRetryAtByTargetId.delete(targetId);

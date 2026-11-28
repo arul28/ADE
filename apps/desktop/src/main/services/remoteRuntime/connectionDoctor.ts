@@ -1,3 +1,4 @@
+import { percentileMs } from "../../../shared/slowLinkMode";
 import type {
   DesktopPairedMachineCredentials,
 } from "../../../shared/types/pairedRuntime";
@@ -71,13 +72,6 @@ function waitForPong(connection: AuthenticatedSyncConnection, requestId: string,
   ).then(() => undefined);
   connection.send("heartbeat", { kind: "ping", sentAt: new Date().toISOString(), dbVersion: 0 }, requestId);
   return reply;
-}
-
-/** Nearest-rank percentile of a few round trips. */
-function percentile(values: readonly number[], pct: number): number | null {
-  if (values.length === 0) return null;
-  const sorted = [...values].sort((a, b) => a - b);
-  return sorted[Math.min(sorted.length - 1, Math.ceil((pct / 100) * sorted.length) - 1)] ?? null;
 }
 
 export type PairedProbeOptions = {
@@ -261,7 +255,7 @@ async function checkedProbe(args: {
       // The handshake (socket and hello), as before the pings were added.
       latencyMs: Math.max(0, result?.handshakeMs ?? Date.now() - startedAt),
       ...(rtts.length > 0
-        ? { pingCount: rtts.length, rttP50Ms: percentile(rtts, 50) ?? undefined, rttP95Ms: percentile(rtts, 95) ?? undefined }
+        ? { pingCount: rtts.length, rttP50Ms: percentileMs(rtts, 50) ?? undefined, rttP95Ms: percentileMs(rtts, 95) ?? undefined }
         : {}),
       ...(result?.hostStall ? { hostStall: result.hostStall } : {}),
     };

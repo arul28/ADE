@@ -38,7 +38,8 @@ import type { RemotePtyDataFilter } from "../pty/ptyDataSubscriptions";
 import { bootstrapRemoteRuntime, ensureRemoteProject } from "./remoteBootstrap";
 import type { RemoteTargetRegistry } from "./remoteTargetRegistry";
 import { actionWaitsWhileRunning, isReplaySafeAdeAction } from "../../../shared/adeActionAccess";
-import { checkLinkAlive, PENDING_SILENCE_CHECK_MS, SharedLinkChecks, type LinkCheck } from "./remoteLinkLiveness";
+import { checkLinkAlive, SharedLinkChecks, type LinkCheck } from "./remoteLinkLiveness";
+import { REMOTE_PENDING_SILENCE_CHECK_MS } from "../../../shared/remoteConnectionPhase";
 import { RUNNING_REQUEST_MAX_EXTENSION_MS } from "../../../shared/runningRequests";
 import { FILE_DELETE_TIMEOUT_MS } from "../../../shared/removeTreeTimeouts";
 import {
@@ -706,8 +707,8 @@ export class RemoteConnectionPool {
   private linkRoundTripMs: ((targetId: string) => number | null) | null = null;
   /** Upload meter per machine, so a paste starts at the rate the last one measured. */
   private readonly uploadMeterByTargetId = new Map<string, LinkMeter>();
-  /** The live connection's client per machine, for the link summary log. */
-  private readonly clientByTargetId = new Map<string, { traffic: () => { bytesIn: number; bytesOut: number }; lastInboundAt: () => number | null }>();
+  /** The live connection's client per machine: the link summary log, its liveness, a ping on it (`pingOpenLink`). */
+  private readonly clientByTargetId = new Map<string, RuntimeRpcClient>();
   /** The link check out per machine: maintenance, a waiting call and a timed-out call share it. */
   private readonly linkChecks = new SharedLinkChecks();
   private readonly evictionListeners = new Set<
@@ -2011,7 +2012,7 @@ export class RemoteConnectionPool {
   }
 
   /**
-   * A call has waited PENDING_SILENCE_CHECK_MS on this connection and nothing
+   * A call has waited REMOTE_PENDING_SILENCE_CHECK_MS on this connection and nothing
    * arrived meanwhile: check the link now rather than when the call's budget
    * runs out. A link found down closes the way a closed socket does, with
    * `RemoteLinkSilentError`: every waiting call fails at once (a replay-safe
@@ -2021,7 +2022,7 @@ export class RemoteConnectionPool {
    * only: no dial, nothing that wakes a computer.
    */
   private watchQuietLink(targetId: string, entry: PoolEntry): void {
-    entry.client.onQuietWhileWaiting?.(PENDING_SILENCE_CHECK_MS, () => {
+    entry.client.onQuietWhileWaiting(REMOTE_PENDING_SILENCE_CHECK_MS, () => {
       if (entry.client.isClosed()) return;
       const { check, started } = this.linkChecks.run(targetId, entry.client, () => checkLinkAlive(entry.client));
       // Joined another asker's check: that one acts on what it finds.
@@ -2113,6 +2114,18 @@ export class RemoteConnectionPool {
   lastInboundAt(targetId: string): number | null {
     if (!this.entries.has(targetId)) return null;
     return this.clientByTargetId.get(targetId)?.lastInboundAt() ?? null;
+  }
+
+  /**
+   * A `ping` on the machine's open connection, and only on it: with none (it
+   * closed between a check's two pings, or never opened) it fails as a closed
+   * connection and dials nothing. A liveness check must never open a link: a
+   * dial to an ADE Cloud computer that went to sleep is a use of it.
+   */
+  pingOpenLink(targetId: string, params: Record<string, unknown>, options: { timeoutMs?: number }): Promise<unknown> {
+    const client = this.entries.has(targetId) ? this.clientByTargetId.get(targetId) : undefined;
+    if (!client || client.isClosed()) return Promise.reject(new Error(`Remote ${BRAND.NAME} service connection closed.`));
+    return client.call("ping", params, options);
   }
 
   /** Lets bulk transfers pick the slow-link path from the measured round trip. */

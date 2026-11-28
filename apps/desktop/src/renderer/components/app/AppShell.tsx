@@ -7,6 +7,7 @@ import { IssueLaunchHost } from "./IssueLaunchHost";
 import { CommandPalette, type CommandPaletteIntent } from "./CommandPalette";
 import { QuickSlotsHost } from "../../quickSlots/QuickSlotsHost";
 import { machineIdForBinding } from "../../../shared/machineIdentity";
+import { setBounded } from "../../../shared/boundedMap";
 import { IntegrationBanners } from "./IntegrationBanners";
 import { isCssZoomedBrowserSurface } from "../../lib/webClientMode";
 import { TopBar } from "./TopBar";
@@ -17,8 +18,8 @@ import { isMachineScopedSettingsRoute, settingsRouteFor } from "../settings/sett
 import { useProjectTabShortcuts } from "./useProjectTabShortcuts";
 import { ProjectTransitionErrorAlert } from "./ProjectTransitionErrorAlert";
 import { TabBackground } from "../ui/TabBackground";
-import { isTabSwitchInFlight, selectActiveProjectRoot, useAppStore } from "../../state/appStore";
-import { accountScopeGeneration } from "../../state/accountScopedStorage";
+import { selectActiveProjectRoot, useAppStore } from "../../state/appStore";
+import { accountScopedKey, onAccountScopeChange } from "../../state/accountScopedStorage";
 import { useActiveRepositoryReader, useTabCopyPin } from "../../state/repositoryScope";
 import { useRemoteTargetState } from "../../state/projectMachines";
 import { APP_BANNER_PRIORITY, AppBannerHost, useAppBanner } from "../ui/notice";
@@ -249,12 +250,19 @@ const GITHUB_STATUS_KEPT_SCOPES = 16;
 /**
  * The last GitHub status of one tab scope: the tab's copy and folder
  * (`githubStatusScope`) and the copy that reads GitHub for it. A status from
- * one copy or machine is never shown for another.
+ * one copy or machine is never shown for another. The key names the account
+ * signed in here (`accountScopedKey`): nothing kept under one account is read
+ * for another or after a sign-out. Null while the account is not known yet:
+ * nothing is kept or shown then. One part, joined by newlines, because the
+ * scope and the pin key contain ":".
  */
-function githubStatusKey(scope: string | null, readerPinKey: string): string {
-  // The signed-in account leads the key: after a sign-out or another account,
-  // nothing kept under the last one is shown.
-  return `${accountScopeGeneration()}\n${scope ?? ""}\n${readerPinKey}`;
+function githubStatusKey(scope: string | null, readerPinKey: string): string | null {
+  return accountScopedKey(`${scope ?? ""}\n${readerPinKey}`);
+}
+
+/** The status kept under `key`; none while the account is not known (a null key). */
+function readKeptGithubStatus(kept: ReadonlyMap<string, GitHubStatus>, key: string | null): GitHubStatus | null {
+  return key != null ? kept.get(key) ?? null : null;
 }
 
 function projectRouteStorageKey(projectRoot: string): string {
@@ -362,17 +370,19 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const githubStatusScope = `${projectBinding?.key ?? "bound"}:${currentProjectRoot ?? ""}`;
   const githubStatusScopeRef = useRef<string | null>(null);
   const githubStatusByScopeRef = useRef(new Map<string, GitHubStatus>());
-  const rememberGithubStatus = useCallback((statusKey: string, status: GitHubStatus | null) => {
+  const rememberGithubStatus = useCallback((statusKey: string | null, status: GitHubStatus | null) => {
+    // The account is not known yet: nothing is kept.
+    if (statusKey == null) return;
     const kept = githubStatusByScopeRef.current;
-    kept.delete(statusKey);
-    if (!status) return;
-    kept.set(statusKey, status);
-    while (kept.size > GITHUB_STATUS_KEPT_SCOPES) {
-      const oldest = kept.keys().next().value;
-      if (oldest === undefined) break;
-      kept.delete(oldest);
+    if (!status) {
+      kept.delete(statusKey);
+      return;
     }
+    setBounded(kept, statusKey, status, GITHUB_STATUS_KEPT_SCOPES);
   }, []);
+  // A sign-out or another account: the last account's statuses are never read
+  // again (their keys name it); they leave memory too.
+  useEffect(() => onAccountScopeChange(() => githubStatusByScopeRef.current.clear()), []);
   const githubStatusRequestRef = useRef(0);
   const githubConnectionStateRef = useRef<string | null>(null);
   const githubReconnectContextRef = useRef({
@@ -762,11 +772,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         currentRoot === nextRoot &&
         state.showWelcome === expectedShowWelcome;
 
+      // A report for a tab the user has since left never arrives: the preload
+      // owns which tab is in front and drops it (`isSupersededProjectPush`).
       if (state.projectTransition) return;
-      // A tab switch on its way (rapid presses across open tabs, or a warm
-      // tab on another machine whose open runs behind its view): a report for
-      // another project is the switch the user already left.
-      if ((state.remoteOpenPendingKey || isTabSwitchInFlight()) && nextRoot !== currentRoot) return;
 
       if (alreadyApplied) {
         setProject(nextProject);
@@ -781,16 +789,20 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     const disposeProjectBindingChanged = window.ade.app.onProjectBindingChanged((binding) => {
       const state = useAppStore.getState();
       if (!binding && cachedViewOpening()) return;
-      // A warm tab on another machine is in front while its open runs: the
-      // store already shows it, so this push is the open landing (or a folder
-      // switch that this press replaced), like a push during a transition.
-      if (state.projectTransition || state.remoteOpenPendingKey || isTabSwitchInFlight()) {
-        // A switch to a folder on this computer publishes its local binding
-        // before the project arrives. The store action that runs the switch
-        // sets the binding with the project; applied now, it would show the
-        // open project (perhaps one on another machine) as a local folder.
+      // Pushes for a tab the user has since left never arrive: the preload
+      // owns which tab is in front (`isSupersededBindingPush`).
+      // The tab the store already shows in front (a warm tab's press, its
+      // failed open): only its fields.
+      if (binding && binding.key === state.projectBinding?.key) {
+        setProjectBinding(binding);
+        return;
+      }
+      if (state.projectTransition) {
+        // A switch on its way owns the store: its own action sets the binding
+        // with the project. A switch to a folder on this computer publishes
+        // its local binding before the project arrives; applied now, it would
+        // show the open project (perhaps one on another machine) as that folder.
         if (binding?.kind === "local" && binding.rootPath !== state.project?.rootPath) return;
-        if (state.remoteOpenPendingKey && binding?.key !== state.remoteOpenPendingKey) return;
         setProjectBinding(binding);
         return;
       }
@@ -954,7 +966,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     // GitHub for it), shown at once on a switch back; the read below then
     // revalidates it. A scope never read waits out the start-up delay as before.
     const statusKey = githubStatusKey(githubStatusScope, readerPin.key);
-    const known = githubStatusByScopeRef.current.get(statusKey) ?? null;
+    const known = readKeptGithubStatus(githubStatusByScopeRef.current, statusKey);
     if (githubStatusScopeRef.current !== githubStatusScope) {
       githubStatusScopeRef.current = githubStatusScope;
       setGithubStatus(known);
@@ -1144,8 +1156,14 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           tone: "warning",
           icon: <WifiSlash size={13} weight="bold" />,
           title: `Can't reach ${shownRemoteOpenFailure.binding.runtimeName || "this tab's machine"}`,
-          detail: `Showing what this tab last had. ${shownRemoteOpenFailure.message}`,
+          detail: "Showing what this tab last had until the machine answers.",
           actions: [{ label: "Try again", variant: "secondary", onClick: retryRemoteOpen }],
+          // The open's own error goes behind Details and Report, not into the line.
+          report: {
+            surface: "remote_project_open",
+            code: "remote_open_unreachable",
+            technicalDetail: shownRemoteOpenFailure.message,
+          },
         }
       : null,
     { placement: "docked", priority: APP_BANNER_PRIORITY.project },
@@ -1186,7 +1204,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const shownGithubStatus = githubStatusScopeRef.current === githubStatusScope
     ? githubStatus
     : githubReaderPin && currentProjectRoot && shouldLoadShellGithubStatus(location.pathname, isRemoteProject)
-      ? githubStatusByScopeRef.current.get(githubStatusKey(githubStatusScope, githubReaderPin.key)) ?? null
+      ? readKeptGithubStatus(githubStatusByScopeRef.current, githubStatusKey(githubStatusScope, githubReaderPin.key))
       : null;
 
   const hasAnyAiProvider = useMemo(() => {

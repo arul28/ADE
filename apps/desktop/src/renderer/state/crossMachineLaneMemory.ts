@@ -1,8 +1,12 @@
 import { create } from "zustand";
 import type { LaneSummary, OpenProjectBinding } from "../../shared/types";
 import type { CrossMachineMachineLanes } from "./appStore";
-import { accountScopedCopy, accountScopeGeneration, onAccountScopeChange } from "./accountScopedStorage";
+import { accountScope, accountScopedCopy, onAccountScope, onAccountScopeChange } from "./accountScopedStorage";
 import { isWebClientMode } from "../lib/webClientMode";
+import { formatUpdatedAgo } from "../lib/format";
+import { setBounded } from "../../shared/boundedMap";
+import { checkoutSlotId, machineIdOfSlot, THIS_MACHINE_ID } from "../../shared/machineIdentity";
+import type { CrossMachineLaneScope } from "./crossMachineLanes";
 
 /**
  * What the cross-machine union (`crossMachineLanes.ts`) remembers of other
@@ -76,6 +80,11 @@ const savedLaneRefs = new Map<string, Map<string, LaneSummary[]>>();
 let saveTimer: ReturnType<typeof setTimeout> | null = null;
 const restoreListeners = new Set<() => void>();
 const forgetListeners = new Set<() => void>();
+/**
+ * The saved copy came back while no surface listed other machines (the union
+ * was detached) or before the union had a scope: the next attach seeds from it.
+ */
+let savedSeedPending = false;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -145,6 +154,8 @@ const saved = accountScopedCopy({
 
 /** Drops every kept slice, in memory and saved (a sign-out or another account). */
 export function forgetKeptSlices(): void {
+  saveWaitsForAccount = false;
+  savedSeedPending = false;
   memoryByRepo.clear();
   savedByRepo = new Map();
   savedLaneRefs.clear();
@@ -184,22 +195,25 @@ function savedLane(lane: LaneSummary): LaneSummary {
   };
 }
 
-/** Tries left to wait for the account before a save is given up (the next change tries again). */
-let accountWaitTries = 0;
-const MAX_ACCOUNT_WAIT_TRIES = 30;
+/** A save that came due before the account was known: written once it is (`onAccountScope`). */
+let saveWaitsForAccount = false;
+
+// The account is known: the saved copy has been read back by now (copies
+// settle before this runs), so a save that waited is written over it.
+onAccountScope((_next, previous) => {
+  if (previous !== undefined || !saveWaitsForAccount) return;
+  saveWaitsForAccount = false;
+  writeSaved();
+});
 
 function writeSaved(): void {
   saveTimer = null;
   // Until the account is known, a save would stand in for that account's
-  // saved copy and keep it from being read back: wait for the answer.
-  if (accountScopeGeneration() === 0) {
-    if (accountWaitTries < MAX_ACCOUNT_WAIT_TRIES) {
-      accountWaitTries += 1;
-      saveTimer = setTimeout(writeSaved, SAVE_DEBOUNCE_MS);
-    }
+  // saved copy and keep it from being read back: it waits for the answer.
+  if (accountScope() === undefined) {
+    saveWaitsForAccount = true;
     return;
   }
-  accountWaitTries = 0;
   const repos = [...savedByRepo.entries()].sort((a, b) => b[1].savedAt - a[1].savedAt).slice(0, MAX_SAVED_REPOS);
   let payload = { v: 1, repos: Object.fromEntries(repos) };
   let json = JSON.stringify(payload);
@@ -233,13 +247,7 @@ export function rememberRepoSlices(
 ): void {
   const memory = new Map<string, CrossMachineMachineLanes>();
   for (const slice of slices) memory.set(slice.machineId, slice);
-  memoryByRepo.delete(repoKey);
-  memoryByRepo.set(repoKey, memory);
-  while (memoryByRepo.size > MAX_MEMORY_REPOS) {
-    const oldest = memoryByRepo.keys().next().value;
-    if (oldest === undefined) break;
-    memoryByRepo.delete(oldest);
-  }
+  setBounded(memoryByRepo, repoKey, memory, MAX_MEMORY_REPOS);
 
   // ADE Web keeps no saved copy.
   if (isWebClientMode()) return;
@@ -265,7 +273,7 @@ export function rememberRepoSlices(
         binding: slice.binding ?? null,
         ...(slice.computerGone ? { computerGone: true } : {}),
         lanes: slice.lanes.slice(0, MAX_SAVED_LANES_PER_MACHINE).map(savedLane),
-        lanesSyncedAtMs: slice.lanesSyncedAtMs ?? slice.lastSyncedAtMs ?? null,
+        lanesSyncedAtMs: sliceUpdatedAtMs(slice),
       })),
     });
   }
@@ -279,7 +287,7 @@ export function rememberRepoSlices(
  * has shown the repository, else the saved lane lists (lanes only). Empty for
  * an unknown repository.
  */
-export function keptRepoSlices(
+function keptRepoSlices(
   repoKey: string | null,
   options: { savedOnly?: boolean } = {},
 ): CrossMachineMachineLanes[] {
@@ -343,7 +351,7 @@ export function setReconnectingMachineIds(machineIds: readonly string[]): void {
   useCrossMachineFreshnessStore.setState({ reconnectingMachineIds: sorted.length ? sorted : EMPTY_IDS });
 }
 
-export type CrossMachineFreshness = {
+type CrossMachineFreshness = {
   restoredAtByMachineId: Readonly<Record<string, number>>;
   reconnectingMachineIds: readonly string[];
 };
@@ -366,4 +374,88 @@ export function sliceUnconfirmed(
   if (freshness.reconnectingMachineIds.includes(slice.machineId)) return true;
   const restoredAt = freshness.restoredAtByMachineId[slice.machineId];
   return restoredAt != null && (slice.lanesSyncedAtMs ?? 0) < restoredAt;
+}
+
+/* ---- What the lists say about a slice that is not current ---- */
+
+/**
+ * When a slice's list was last read: its lane read, else any read of it. One
+ * order everywhere, so a banner and a row note never show two ages.
+ */
+export function sliceUpdatedAtMs(slice: Pick<CrossMachineMachineLanes, "lanesSyncedAtMs" | "lastSyncedAtMs"> | null | undefined): number | null {
+  return slice?.lanesSyncedAtMs ?? slice?.lastSyncedAtMs ?? null;
+}
+
+/**
+ * The one visible line of a machine being redialled, on its first row:
+ * "Reconnecting… · updated 3 min ago", with what the rows are as its hover.
+ * `noun`: what the rows are ("lanes", "chats"). Worked out when rendered.
+ */
+export function reconnectingRowNote(
+  machineName: string,
+  updatedAtMs: number | null,
+  noun: string,
+): { label: string; title: string } {
+  return {
+    label: `Reconnecting… · ${formatUpdatedAgo(updatedAtMs, Date.now(), { inline: true })}`,
+    title: `Reconnecting to ${machineName}. These ${noun} are as it last sent them; actions on them wait until it is back.`,
+  };
+}
+
+/**
+ * The first row of each machine in a list, in the order shown, for a note that
+ * is said once per machine. `machineOf` names a row's machine (null: none).
+ */
+export function firstRowPerMachine<Row>(
+  rows: Iterable<Row>,
+  machineOf: (row: Row) => string | null,
+  wanted: (machineId: string) => boolean,
+): Map<string, Row> {
+  const firstByMachine = new Map<string, Row>();
+  for (const row of rows) {
+    const machineId = machineOf(row);
+    if (!machineId || firstByMachine.has(machineId) || !wanted(machineId)) continue;
+    firstByMachine.set(machineId, row);
+  }
+  return firstByMachine;
+}
+
+/* ---- Seeding a scope's union from what is kept ---- */
+
+/**
+ * Whether a kept slice belongs in this scope's union. Never the tab's own copy
+ * (the tab lists those lanes itself), and this computer's slots only where the
+ * scope reads them: its main slot while the tab is on another machine, its
+ * other checkouts while the scope names them.
+ */
+function keptSliceFitsScope(slice: CrossMachineMachineLanes, scope: CrossMachineLaneScope): boolean {
+  if (machineIdOfSlot(slice.machineId) === THIS_MACHINE_ID) {
+    if (slice.machineId === THIS_MACHINE_ID) return Boolean(scope.boundTargetId && scope.thisMachineBinding);
+    return (scope.thisMachineOtherBindings ?? []).some(
+      (binding) => checkoutSlotId(THIS_MACHINE_ID, binding.rootPath) === slice.machineId,
+    );
+  }
+  if (scope.boundTargetId && slice.machineId === scope.boundTargetId) return false;
+  if (scope.tabBinding && slice.binding?.key === scope.tabBinding.key) return false;
+  return true;
+}
+
+/** The kept slices a scope's union starts from (see `keptRepoSlices`, `keptSliceFitsScope`). */
+export function keptSeedForScope(
+  repoKey: string | null,
+  scope: CrossMachineLaneScope,
+  options: { savedOnly?: boolean } = {},
+): CrossMachineMachineLanes[] {
+  return keptRepoSlices(repoKey, options).filter((slice) => keptSliceFitsScope(slice, scope));
+}
+
+export function noteSavedSeedPending(): void {
+  savedSeedPending = true;
+}
+
+/** Whether a seed from the saved copy is still owed; clears it. */
+export function takeSavedSeedPending(): boolean {
+  const pending = savedSeedPending;
+  savedSeedPending = false;
+  return pending;
 }

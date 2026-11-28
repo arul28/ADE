@@ -1,6 +1,7 @@
 import { useCallback, useRef, useState } from "react";
 import type { GitHubPrListItem, OpenProjectBinding, PrSummary } from "../../../shared/types";
 import { invalidatePrListCache, listPrsCached } from "../../lib/prReadCache";
+import { setBounded } from "../../../shared/boundedMap";
 
 /**
  * Page state that outlives the page: the last value the Lanes page held for a
@@ -10,20 +11,14 @@ import { invalidatePrListCache, listPrsCached } from "../../lib/prReadCache";
  *
  * Kept in memory only, a few entries per cache (one per copy the page showed).
  */
-export type PinKeyedCache<T> = { entries: Map<string, T>; max: number };
+type PinKeyedCache<T> = { entries: Map<string, T>; max: number };
 
-export function createPinKeyedCache<T>(max = 8): PinKeyedCache<T> {
+function createPinKeyedCache<T>(max = 8): PinKeyedCache<T> {
   return { entries: new Map(), max };
 }
 
 function remember<T>(cache: PinKeyedCache<T>, key: string, value: T): void {
-  cache.entries.delete(key);
-  cache.entries.set(key, value);
-  while (cache.entries.size > cache.max) {
-    const oldest = cache.entries.keys().next().value;
-    if (oldest === undefined) break;
-    cache.entries.delete(oldest);
-  }
+  setBounded(cache.entries, key, value, cache.max);
 }
 
 /**

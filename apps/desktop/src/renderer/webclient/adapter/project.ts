@@ -2,6 +2,7 @@ import type { ProjectInfo } from "../../../shared/types";
 import type { SyncMobileProjectSummary } from "../../../shared/types/sync";
 import type { AdapterInfra, AdeNamespace } from "./types";
 import { projectInfoFromCatalog } from "./infra/projectState";
+import { captureError } from "../../../shared/sentry/capture";
 
 export function createProjectNamespace(infra: AdapterInfra): AdeNamespace<"project"> {
   const { client, events, localState, state } = infra;
@@ -38,7 +39,14 @@ export function createProjectNamespace(infra: AdapterInfra): AdeNamespace<"proje
     })) as never;
   }
 
-  async function switchToProject(project: SyncMobileProjectSummary): Promise<ProjectInfo> {
+  /**
+   * The newest switch this page asked for. A switch answered after a later
+   * press binds nothing and reports nothing: the page is the later tab's now,
+   * as the desktop preload decides (`isSupersededProjectPush`).
+   */
+  let latestSwitch = 0;
+
+  async function switchToProject(project: SyncMobileProjectSummary, switchSeq: number): Promise<ProjectInfo> {
     const result = await client.switchProject(project.id);
     if (!result.ok) {
       throw new Error(result.message?.trim() || `Could not switch to ${project.displayName}.`);
@@ -51,6 +59,7 @@ export function createProjectNamespace(infra: AdapterInfra): AdeNamespace<"proje
             baseRef: result.project.defaultBaseRef ?? project.defaultBaseRef ?? "main",
           }
         : projectInfoFromCatalog(project);
+    if (switchSeq !== latestSwitch) return nextProject;
     state.bindProject(nextProject, result.project?.id ?? project.id);
     events.emit("projectChanged", nextProject);
     events.emit("projectBindingChanged", null);
@@ -68,22 +77,33 @@ export function createProjectNamespace(infra: AdapterInfra): AdeNamespace<"proje
     // catalog round trip first. The switch itself asks the host, which
     // refuses a project it no longer serves; that refusal is checked against
     // a fresh catalog, so a project removed since reads as missing, as before.
+    const switchSeq = ++latestSwitch;
     const known = state.getCatalogProjects().find((entry) => entry.rootPath === rootPath);
     if (known) {
       const refreshed = refreshCatalog();
       refreshed.catch(() => undefined);
       try {
-        return await switchToProject(known);
+        return await switchToProject(known, switchSeq);
       } catch (error) {
-        const projects = await refreshed;
-        if (!projects.some((entry) => entry.rootPath === rootPath)) return reportMissing(rootPath);
+        // The switch's own error is the answer; a refresh that failed too only
+        // means the catalog could not say whether the project is gone.
+        const projects = await refreshed.catch((refreshError: unknown) => {
+          captureError(refreshError, {
+            level: "warning",
+            handled: true,
+            tags: { surface: "web_project_switch" },
+            fingerprint: ["web-project-catalog-refresh-after-switch-failed"],
+          });
+          return null;
+        });
+        if (projects && !projects.some((entry) => entry.rootPath === rootPath)) return reportMissing(rootPath);
         throw error;
       }
     }
     const projects = await refreshCatalog();
     const project = projects.find((entry) => entry.rootPath === rootPath);
     if (!project) return reportMissing(rootPath);
-    return await switchToProject(project);
+    return await switchToProject(project, switchSeq);
   }
 
   const projectNamespace: Record<string, unknown> = {

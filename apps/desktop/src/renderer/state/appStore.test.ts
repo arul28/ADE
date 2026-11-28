@@ -54,6 +54,7 @@ const mockLocalStorage = {
 import { createProjectAppStore, effectiveThemeId, flushWorkViewStatePersistForTests, retainProjectAppStoreState, selectEffectiveThemeId, useAppStore, DEFAULT_TERMINAL_PREFERENCES, DEFAULT_CHAT_FONT_SIZE_PX } from "./appStore";
 import { DEFAULT_APPLE_DEVICE_PREFERENCES } from "../../shared/appleDeviceSettings";
 import { rememberProjectOriginSummaries, resetProjectOriginMemory } from "../components/lanes/laneMachines";
+import { publishAccountStatus } from "../lib/account";
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -542,12 +543,12 @@ describe("appStore", () => {
       expect(useAppStore.getState().laneCacheByProject[project.rootPath]?.lanes).toEqual([persistedLane]);
     });
 
-    it("setProject restores a remote project's lane cache using its binding key", () => {
-      // Regression: the warm cache is *written* under the binding key
-      // (`remote:<targetId>:<projectId>`) by refreshLanes, but setProject used to
-      // read it back by rootPath. Every remote project missed its own cache, so a
-      // cold start with a saved remote binding rendered an empty, spinning lane
-      // list even though the cached lanes were sitting in localStorage.
+    it("setProject restores a remote project's lane cache under its binding key once the account is known", () => {
+      // The warm cache is written under the binding key
+      // (`remote:<targetId>:<projectId>`), never the rootPath, and names the
+      // account it was read for. At launch the tab can open before the account
+      // status answers: the restore waits for it, then fills the store
+      // (the account rules themselves: persistedLaneCache.test.ts).
       const remoteBinding = {
         kind: "remote" as const,
         key: "remote:target-1:project-1",
@@ -561,6 +562,7 @@ describe("appStore", () => {
       mockStorage.set(laneCacheKey(remoteBinding.key), JSON.stringify({
         savedAt: Date.now(),
         lanes: [persistedLane],
+        owner: "user-a",
       }));
 
       useAppStore.getState().setProjectBinding(remoteBinding);
@@ -572,6 +574,9 @@ describe("appStore", () => {
         gitDefaultBranch: "main",
         createdAt: "",
       } as any);
+      expect(useAppStore.getState().lanes).toEqual([]);
+
+      publishAccountStatus({ signedIn: true, userId: "user-a" } as any);
 
       expect(useAppStore.getState().lanes).toEqual([persistedLane]);
       expect(useAppStore.getState().lanesLoading).toBe(false);

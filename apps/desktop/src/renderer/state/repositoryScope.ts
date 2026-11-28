@@ -46,7 +46,7 @@ import {
  * binding. A local binding carries no origin, so `originUrl` gives the one the
  * recents know for its folder (`originUrlForBinding`).
  */
-export function repositoryTabForBinding(
+function repositoryTabForBinding(
   binding: OpenProjectBinding | null,
   list: AccountProjectListState,
   originUrl: string | null = binding?.gitOriginUrl ?? null,
@@ -217,7 +217,7 @@ export function pinKeys(pins: readonly { key: string }[]): string {
 // ── One copy picked on a page (C-pick) ──────────────────────────────────────
 
 /** `{ ["<tab id>\n<scope>"]: "<address key>" }`: the copy this client picked on a page. */
-export const COPY_PICK_STORAGE_KEY = "ade.copyPick.v1";
+const COPY_PICK_STORAGE_KEY = "ade.copyPick.v1";
 
 function readCopyPick(slot: string): string | null {
   try {

@@ -123,8 +123,8 @@ export function recordGithubCredentialRepositoryAccess(
 }
 
 /** The user id GitHub names in a refusal ("... for user ID 31745423."), or null. */
-function githubUserIdFromMessage(message: string | null | undefined): string | null {
-  return /user ID (d+)/i.exec(message ?? "")?.[1] ?? null;
+export function githubUserIdFromMessage(message: string | null | undefined): string | null {
+  return /\buser ID (\d+)/i.exec(message ?? "")?.[1] ?? null;
 }
 
 /** Who a credential is known to act as on GitHub; either part may be unknown. */
@@ -296,7 +296,10 @@ function recordGithubFailure(
   // GitHub App user tokens, OAuth tokens, and PATs used on behalf of the same
   // account share the user's primary quota. Once GitHub reports that quota as
   // exhausted, stop every credential already known to represent that account.
-  if (failure.kind !== "rate_limited" || (!userLogin && !userId) || rateLimit?.remaining !== 0) return;
+  // A refusal that names the user ("for user ID <n>") is the primary quota
+  // too, even when the response carried no `x-ratelimit-remaining: 0`.
+  const spentUserQuota = rateLimit?.remaining === 0 || githubUserIdFromMessage(failure.message) != null;
+  if (failure.kind !== "rate_limited" || (!userLogin && !userId) || !spentUserQuota) return;
   const resource = rateLimitResource(rateLimit);
   for (const [candidateDigest, candidateHealth] of healthByTokenDigest) {
     const sameLogin = Boolean(userLogin) && candidateHealth.userLogin === userLogin;

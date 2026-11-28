@@ -5850,12 +5850,21 @@ describe("prService coordinate-based detail (unmapped PRs)", () => {
       expect(calls.get("/repos/up-owner/up-repo/pulls/77/commits")).toBe(1);
       expect(calls.get("/repos/up-owner/up-repo/actions/runs")).toBe(1);
 
+      // An explicit Refresh of the unmapped PR asks GitHub again at once.
+      await expect(service.refresh({ prId: "gh:up-owner/up-repo#77" })).resolves.toEqual([]);
+      await open();
+      expect(calls.get("/repos/up-owner/up-repo/pulls/77/files")).toBe(2);
+
       // Later, GitHub refuses for a spent quota: the PR keeps its last answer.
       vi.setSystemTime(Date.now() + 10 * 60_000);
       refusing = true;
       const [files, commits] = await open();
       expect(files.map((file) => file.filename)).toEqual(["a.ts"]);
       expect(commits.map((commit) => commit.sha)).toEqual(["c1"]);
+
+      // ...but a Refresh GitHub refuses says so instead of looking current.
+      await service.refresh({ prId: "gh:up-owner/up-repo#77" });
+      await expect(service.getFilesByGithub(coords)).rejects.toThrow(/rate limit/);
     } finally {
       vi.useRealTimers();
     }

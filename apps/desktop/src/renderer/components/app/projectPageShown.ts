@@ -1,4 +1,5 @@
 import { createContext, useContext } from "react";
+import { PARKED_FRESH_MS } from "../../lib/parkedFreshness";
 
 /**
  * True while the project page around a component is the one on screen.
@@ -17,9 +18,5 @@ export function useProjectPageShown(): boolean {
   return useContext(ProjectPageShownContext);
 }
 
-/**
- * How long data read by a kept page stays current. A page shown again inside
- * this window repeats no read: what it has is what a read would return. Past
- * it, the page revalidates in the background with its old view on screen.
- */
-export const PARKED_PAGE_FRESH_MS = 5_000;
+/** The shared fresh window (`lib/parkedFreshness.ts`), under the name kept pages import. */
+export const PARKED_PAGE_FRESH_MS = PARKED_FRESH_MS;

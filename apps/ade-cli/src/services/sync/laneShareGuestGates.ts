@@ -59,6 +59,14 @@ import {
  * gate is default refuse.
  */
 
+/** A guest command's budget, set by the sync host's envelope timer (`handleCommandEnvelope`). */
+export type LaneShareGuestCommandBudget = {
+  read: boolean;
+  budgetMs: number;
+  /** Set here: answers a read that ran out of budget. */
+  onExpired: (() => void) | null;
+};
+
 export type LaneShareGuestGatesDeps = LaneShareGuestSyncHostDeps & {
   args: {
     logger: Logger;
@@ -227,19 +235,59 @@ export function createLaneShareGuestGates(deps: LaneShareGuestGatesDeps) {
     return admitted;
   }
 
-  /** The whole command path for a guest. Never the command cache, never another project. */
+  /**
+   * The whole command path for a guest. Never the command cache, never another
+   * project. Every command gets exactly one result: its own, the timeout of a
+   * read past its budget (a late result after it is not sent), or the error of
+   * a step that threw before the command ran.
+   */
   async function handleLaneShareGuestCommand(
     peer: LaneShareGuestPeer,
     role: LaneShareGuestRole,
     requestId: string | null,
     payload: SyncCommandPayload,
     signal: AbortSignal,
+    budget: LaneShareGuestCommandBudget | null,
   ): Promise<void> {
     const commandId = toOptionalString(payload.commandId) ?? requestId ?? `cmd-${Date.now()}`;
     const action = typeof payload.action === "string" ? payload.action : "";
+    let answered = false;
+    const sendResult = (result: SyncCommandResultPayload): void => {
+      if (answered) return;
+      answered = true;
+      sendRequired(peer, "command_result", result, requestId, { action });
+    };
+    if (budget?.read) {
+      budget.onExpired = () => sendResult({
+        commandId,
+        ok: false,
+        error: {
+          code: "command_timeout",
+          message: `${action} took longer than ${Math.round(budget.budgetMs / 1000)} s on this computer. Try again.`,
+        },
+      });
+    }
+    try {
+      await runLaneShareGuestCommand(peer, role, requestId, payload, signal, commandId, action, sendResult);
+    } catch (error) {
+      sendResult(commandErrorResult(commandId, error));
+      throw error;
+    }
+  }
+
+  async function runLaneShareGuestCommand(
+    peer: LaneShareGuestPeer,
+    role: LaneShareGuestRole,
+    requestId: string | null,
+    payload: SyncCommandPayload,
+    signal: AbortSignal,
+    commandId: string,
+    action: string,
+    sendResult: (result: SyncCommandResultPayload) => void,
+  ): Promise<void> {
     const reply = (result: SyncCommandResultPayload, ack: SyncCommandAckPayload): void => {
       sendRequired(peer, "command_ack", ack, requestId, { action });
-      sendRequired(peer, "command_result", result, requestId, { action });
+      sendResult(result);
     };
     const reject = (message: string, code = "forbidden_command", resetAt?: number | null): void => {
       args.logger.warn("sync_host.lane_share_guest_refused_command", { action, code, guestUserId: role.userId });
@@ -365,7 +413,7 @@ export function createLaneShareGuestGates(deps: LaneShareGuestGatesDeps) {
       }
       recordLaneShareGuestResult(action, prepared.args, role, created);
       const cutoff = laneShareHistoryCutoffFor(role);
-      sendRequired(peer, "command_result", {
+      sendResult({
         commandId,
         ok: true,
         result: filterLaneShareActionHistory(
@@ -376,7 +424,7 @@ export function createLaneShareGuestGates(deps: LaneShareGuestGatesDeps) {
           ),
           cutoff,
         ),
-      } satisfies SyncCommandResultPayload, requestId, { action });
+      });
     } catch (error) {
       undoPrepared();
       // The refund moved the usage back.
@@ -388,7 +436,7 @@ export function createLaneShareGuestGates(deps: LaneShareGuestGatesDeps) {
           args.logger.warn("sync_host.lane_share_record_failed", { action, error: removeError instanceof Error ? removeError.message : String(removeError) });
         }
       }
-      sendRequired(peer, "command_result", commandErrorResult(commandId, error), requestId, { action });
+      sendResult(commandErrorResult(commandId, error));
     } finally {
       if (turnKey) {
         const left = (turnSendsInFlight.get(turnKey) ?? 1) - 1;

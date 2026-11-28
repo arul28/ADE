@@ -3,7 +3,8 @@ import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
 import { CaretUpDown, Check } from "@phosphor-icons/react";
 import { cn } from "../../ui/cn";
 import { MENU_CONTENT_CLASS, MENU_ITEM_CLASS, MENU_SEPARATOR_CLASS } from "../../ui/paneMenuTokens";
-import { updatedAgoLabel, type LaneMachineFilterEntry } from "../../../state/laneMachineRouting";
+import type { LaneMachineFilterEntry } from "../../../state/laneMachineRouting";
+import { formatUpdatedAgo } from "../../../lib/format";
 import { LANES_MACHINE_FILTER_ALL } from "../../../state/laneMachineFilterIds";
 import { useProjectPageShown } from "../../app/projectPageShown";
 
@@ -105,7 +106,7 @@ export function LaneFilterPanel({ entries, value, onChange, className }: LaneFil
                           worked out when the menu opens (nothing ticks). */}
                       {entry.staleUpdatedAtMs !== undefined ? (
                         <span className="shrink-0 pl-2 text-[10px] text-muted-fg/60" data-testid={`lane-filter-entry-updated-${entry.id}`}>
-                          {updatedAgoLabel(entry.staleUpdatedAtMs)}
+                          {formatUpdatedAgo(entry.staleUpdatedAtMs)}
                         </span>
                       ) : null}
                     </DropdownMenu.RadioItem>

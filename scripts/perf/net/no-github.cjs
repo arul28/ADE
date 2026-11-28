@@ -4,18 +4,19 @@
 // Windows: `gh auth token` reads the Windows Credential Manager whatever GH_CONFIG_DIR says, and gh sits at a
 // known install path whatever PATH says. So, in this process and in every Node process it starts (NODE_OPTIONS):
 //   - any spawn of `gh` / `gh.exe` runs a stand-in that prints nothing and exits 1 (gh "not signed in");
-//   - fetch, http(s).request/get and net/tls connections to GitHub hosts fail before a byte leaves.
+//   - fetch, http(s).request/get and net/tls connections to GitHub hosts fail before a byte leaves;
+//   - in an Electron main process (the rig app), its own network stack too: `net` and every renderer request on
+//     its sessions (rig-guard-kit.cjs blockElectronUrls).
 // Each blocked attempt is one JSON line on stderr and in $ADE_PERF_NO_GITHUB_LOG (if set), so a rig can prove no
 // request went out and see what tried. Measurement brains and rig apps only; never the installed app.
 "use strict";
-const childProcess = require("node:child_process");
 const fs = require("node:fs");
 const http = require("node:http");
 const https = require("node:https");
 const net = require("node:net");
 const path = require("node:path");
 const tls = require("node:tls");
-const util = require("node:util");
+const { wrapFileCalls, wrapShellCalls, blockElectronUrls } = require("./rig-guard-kit.cjs");
 
 const GITHUB_HOST = /(^|\.)(github\.com|githubusercontent\.com|githubcopilot\.com|githubassets\.com|ghcr\.io)$/i;
 const logFile = process.env.ADE_PERF_NO_GITHUB_LOG || "";
@@ -33,41 +34,21 @@ if (!String(process.env.NODE_OPTIONS || "").includes(self)) {
   process.env.NODE_OPTIONS = `${process.env.NODE_OPTIONS ? `${process.env.NODE_OPTIONS} ` : ""}${requireFlag}`;
 }
 
-const GH_STAND_IN = [process.execPath, ["-e", "process.exit(1)"]];
 function isGh(file) {
   const name = String(file ?? "").split(/[\\/]/).pop().toLowerCase().replace(/^"|"$/g, "");
   return name === "gh" || name === "gh.exe";
 }
-function wrapFileArgs(original, label) {
-  return function wrapped(file, ...rest) {
-    if (isGh(file)) {
-      report("spawn", `${label} ${file} ${Array.isArray(rest[0]) ? rest[0].join(" ") : ""}`);
-      const args = Array.isArray(rest[0]) ? rest.slice(1) : rest;
-      return original.call(this, GH_STAND_IN[0], GH_STAND_IN[1], ...args);
-    }
-    return original.call(this, file, ...rest);
-  };
-}
-const originalExecFile = childProcess.execFile;
-const wrappedExecFile = wrapFileArgs(originalExecFile, "execFile");
-wrappedExecFile[util.promisify.custom] = (file, ...rest) => new Promise((resolve, reject) => {
-  wrappedExecFile(file, ...rest, (error, stdout, stderr) => (error ? reject(Object.assign(error, { stdout, stderr })) : resolve({ stdout, stderr })));
+wrapFileCalls((label, file, args) => {
+  if (!isGh(file)) return null;
+  report("spawn", `${label} ${file} ${args.join(" ")}`);
+  return { file: process.execPath, args: ["-e", "process.exit(1)"] };
 });
-childProcess.execFile = wrappedExecFile;
-childProcess.execFileSync = wrapFileArgs(childProcess.execFileSync, "execFileSync");
-childProcess.spawn = wrapFileArgs(childProcess.spawn, "spawn");
-childProcess.spawnSync = wrapFileArgs(childProcess.spawnSync, "spawnSync");
 // A shell command line that starts with gh.
-for (const name of ["exec", "execSync"]) {
-  const original = childProcess[name];
-  childProcess[name] = function wrapped(command, ...rest) {
-    if (/^\s*"?([^"\s]*[\\/])?gh(\.exe)?"?(\s|$)/i.test(String(command))) {
-      report(name, command);
-      return original.call(this, `"${process.execPath}" -e "process.exit(1)"`, ...rest);
-    }
-    return original.call(this, command, ...rest);
-  };
-}
+wrapShellCalls((label, command) => {
+  if (!/^\s*"?([^"\s]*[\\/])?gh(\.exe)?"?(\s|$)/i.test(command)) return null;
+  report(label, command);
+  return { command: `"${process.execPath}" -e "process.exit(1)"` };
+});
 
 function hostOf(input) {
   try {
@@ -117,5 +98,7 @@ for (const [label, mod] of [["net", net], ["tls", tls]]) {
   mod.connect = wrapped;
   if (label === "net") mod.createConnection = wrapped;
 }
+
+blockElectronUrls("no-github", (host) => GITHUB_HOST.test(host), report);
 
 if (process.env.ADE_PERF_NO_GITHUB_VERBOSE === "1") report("loaded", path.basename(process.argv[1] || process.execPath));

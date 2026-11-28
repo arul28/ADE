@@ -6,7 +6,7 @@ import { Banner } from "../ui/notice";
 import { isSameListResult, laneGitListEpoch, readLaneGitListCache, writeLaneGitListCache } from "./laneGitListCache";
 import { AnchoredTooltip } from "../ui/AnchoredTooltip";
 import { extractError } from "../../lib/format";
-import { useLanesReadEpoch } from "./lanesReadGate";
+import { useGatedReadEffect } from "../app/pageReadGate";
 
 function formatTs(ts: string): string {
   const date = new Date(ts);
@@ -99,16 +99,8 @@ export function CommitTimeline({
   const scrollRef = React.useRef<HTMLDivElement | null>(null);
   const didInitialScrollRef = React.useRef(false);
 
-  // Parked: no read. Shown again, the history is read only when the page's
-  // read gate says so (`lanesReadGate.ts`), not on every show.
-  const readGate = useLanesReadEpoch(active);
-  const activeRef = readGate.activeRef;
   const load = React.useCallback(async () => {
     if (!laneId) return;
-    if (!activeRef.current) {
-      readGate.noteSkipped();
-      return;
-    }
     setLoading(true);
     setError(null);
     const epochAtStart = laneGitListEpoch();
@@ -123,9 +115,7 @@ export function CommitTimeline({
     } finally {
       setLoading(false);
     }
-    // `readGate.epoch` is when to read again after a park.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [readGate.epoch, cacheBranchRef, cacheScope, laneId, limit, pin]);
+  }, [cacheBranchRef, cacheScope, laneId, limit, pin]);
 
   React.useEffect(() => {
     metaByShaRef.current = new Map();
@@ -142,9 +132,11 @@ export function CommitTimeline({
     if (cached) startTransition(() => setCommits(cached));
   }, [cacheBranchRef, cacheScope]);
 
-  React.useEffect(() => {
+  // Parked: no read. Shown again, the history is read only when the page's
+  // read gate says so (`pageReadGate.tsx`), not on every show.
+  useGatedReadEffect(() => {
     void load();
-  }, [load, refreshTrigger]);
+  }, [load, refreshTrigger], active);
 
   // `commits` stays oldest-first (the shared list cache's shape); the pane
   // shows newest first so it opens on the head instead of a clipped old row.
