@@ -544,7 +544,7 @@ import {
   type HarnessPresetLaunchPlan,
 } from "./harnessPresetLaunch";
 import { prepareHarnessLaunch } from "./harnessLaunchPrepare";
-import { ADE_FREE_OPENCODE_PROVIDER_ID, isAdeFreeModelId } from "../../../shared/adeFreeModels";
+import { ADE_FREE_OPENCODE_PROVIDER_ID, adeFreeModelsRefusalOfError, isAdeFreeModelId } from "../../../shared/adeFreeModels";
 import type { FreeModelsRelay, FreeModelsRelayRegistration } from "../freeModels/freeModelsRelay";
 import {
   ADE_FREE_MODELS_SIGN_IN_MESSAGE,
@@ -33368,6 +33368,8 @@ export function createAgentChatService(args: {
     modelDisplayName: string,
   ): {
     message: string;
+    /** The account server's refusal code of an ADE Free Model (`free_models_*`), for the renderer to read. */
+    detail?: string;
     errorInfo: { category: "auth" | "rate_limit" | "network" | "unknown"; provider?: string; model?: string };
   } => {
     const readStatusCode = (value: unknown, seen = new Set<unknown>()): number | null => {
@@ -33426,6 +33428,20 @@ export function createAgentChatService(args: {
     const lower = rawMessage.toLowerCase();
 
     const statusCode = readStatusCode(error);
+
+    // An ADE Free Model refused by the account server (a 403 or 429 with a
+    // `free_models_*` code): the server's own sentence and its code, never the
+    // sign-in failure a 403 reads as below. The renderer shows the right line
+    // from the code (paused, locked) and asks the ad that lets a paused
+    // account run again.
+    const freeModelsRefusal = adeFreeModelsRefusalOfError(error);
+    if (freeModelsRefusal) {
+      return {
+        message: freeModelsRefusal.message,
+        detail: freeModelsRefusal.code,
+        errorInfo: { category: "unknown", provider: providerFamily, model: modelDisplayName },
+      };
+    }
 
     if (statusCode === 429 || lower.includes("rate limit") || lower.includes("429") || lower.includes("too many requests")) {
       return {
@@ -41861,8 +41877,8 @@ export function createAgentChatService(args: {
         ...doneCost,
       });
     } else if (failure) {
-      const { message, errorInfo } = failure;
-      emitChatEvent(managed, { type: "error", message, turnId, errorInfo });
+      const { message, detail, errorInfo } = failure;
+      emitChatEvent(managed, { type: "error", message, ...(detail ? { detail } : {}), turnId, errorInfo });
       emitChatEvent(managed, { type: "status", turnStatus: "failed", turnId });
       emitChatEvent(managed, {
         type: "done",

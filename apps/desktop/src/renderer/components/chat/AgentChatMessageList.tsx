@@ -4725,7 +4725,7 @@ function renderEvent(
     // ADE Free Models refused for the account (locked, or paused with no card shown): say so plainly, with the way out.
     const freeModelsRefusal = adeFreeModelsRefusalOf(errorCode, event.message, event.detail);
     const shownPresentation = freeModelsRefusal
-      ? adeFreeModelsRefusalPresentation(freeModelsRefusal, errorCopyValue)
+      ? adeFreeModelsRefusalPresentation(freeModelsRefusal, errorCopyValue, event.message)
       : basePresentation;
     // The turn's later errors ride under this one line's Details (`foldTurnFailureRows`).
     const presentation = envelope.failureNotes?.length

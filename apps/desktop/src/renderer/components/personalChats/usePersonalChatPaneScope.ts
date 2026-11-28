@@ -14,6 +14,8 @@ import {
 import { createPersonalAgentChatApi, personalCallResult, type PersonalChatsBridge } from "./personalAgentChatApi";
 import { callPersonalOn, personalAgentChatApiFor } from "./personalChatMachines";
 import { BRAND } from "../../../shared/brand";
+import { isAdeFreeModelId } from "../../../shared/adeFreeModels";
+import { useCloudAccount } from "../../state/cloudAccountStore";
 
 /**
  * The machine's personal-chat bridge. Resolved per call, so a runtime without
@@ -134,10 +136,20 @@ export function usePersonalChatPaneScope(
     });
   }, [enabled, loadModelCatalog, targetKey]);
 
-  const availableModelIds = useMemo(
-    () => (catalog ? descriptorsFromAgentChatModelCatalog(catalog, undefined, personalCatalogScopeKey).availableModelIds : []),
-    [catalog, personalCatalogScopeKey],
-  );
+  // ADE Free Models are the account's, not the machine catalog's (the picker
+  // lists them from the account): once the person agreed, the page sends with
+  // them too, so a picked one is never refused here.
+  const freeModels = useCloudAccount(enabled)?.freeModels ?? null;
+  const adeFreeIdsKey = freeModels?.available && freeModels.consent === "granted"
+    ? freeModels.modelIds.filter(isAdeFreeModelId).join("\n")
+    : "";
+  const availableModelIds = useMemo(() => {
+    const ids = catalog ? descriptorsFromAgentChatModelCatalog(catalog, undefined, personalCatalogScopeKey).availableModelIds : [];
+    if (!adeFreeIdsKey) return ids;
+    const merged = new Set(ids);
+    for (const id of adeFreeIdsKey.split("\n")) merged.add(id);
+    return [...merged];
+  }, [adeFreeIdsKey, catalog, personalCatalogScopeKey]);
 
   return {
     chatScope,

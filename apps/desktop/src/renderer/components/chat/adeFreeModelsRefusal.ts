@@ -10,8 +10,10 @@ import type { ChatErrorPresentation } from "../../../shared/chatErrorPresentatio
  * - `locked`: the GitHub rule holds them; a card (no charge) unlocks them.
  * - `no_cards`: used a long time with no card on screen; a card showing
  *   lets them run again.
+ * - `other`: any other `free_models_*` refusal (turned off, a country, the
+ *   busy limit…): the server's own sentence is the line.
  */
-export type AdeFreeModelsRefusal = "locked" | "no_cards";
+export type AdeFreeModelsRefusal = "locked" | "no_cards" | "other";
 
 const LOCKED = [/free_models_locked/, /to unlock (?:ADE|DAEX) Free Models/i];
 const NO_CARDS = [/free_models_no_cards/, /(?:ADE|DAEX) Free Models are paid for by the (?:sponsored cards|ads)/i];
@@ -21,11 +23,20 @@ export function adeFreeModelsRefusalOf(...texts: Array<string | null | undefined
   if (!text || !/free.?models/i.test(text)) return null;
   if (LOCKED.some((pattern) => pattern.test(text))) return "locked";
   if (NO_CARDS.some((pattern) => pattern.test(text))) return "no_cards";
+  if (/\bfree_models_[a-z_]+\b/.test(text)) return "other";
   return null;
 }
 
 /** The transcript's line for each refusal; the server's own words stay under Details. */
-export function adeFreeModelsRefusalPresentation(refusal: AdeFreeModelsRefusal, technicalDetail: string): ChatErrorPresentation {
+export function adeFreeModelsRefusalPresentation(refusal: AdeFreeModelsRefusal, technicalDetail: string, serverMessage = ""): ChatErrorPresentation {
+  // The line is the server's own sentence (it names the way out); the transcript shows only the title.
+  if (refusal === "other") {
+    return {
+      title: serverMessage.trim() || `${BRAND.NAME} Free Models didn't answer. Try again in a moment.`,
+      body: "",
+      technicalDetail,
+    };
+  }
   return refusal === "locked"
     ? {
         title: `${BRAND.NAME} Free Models are locked`,
