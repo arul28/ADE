@@ -1,7 +1,7 @@
 import { useState } from "react";
 import { ArrowUpRight, Megaphone } from "@phosphor-icons/react";
 import type { CloudAccountState } from "../../../../shared/adeCloud";
-import { CLOUD_ADS_WORDS, cloudAdsSentence, cloudAdsViewOf } from "../../../../shared/cloudAdPriceWords";
+import { CLOUD_ADS_WORDS, cloudAdsSaysOn, cloudAdsSentence, cloudAdsViewOf } from "../../../../shared/cloudAdPriceWords";
 import { openExternalUrl } from "../../../lib/openExternal";
 import { SettingsToggle } from "../primitives/SettingsControls";
 import { keepCloudAds, setCloudAdsOn, showCloudAdsAnswerFailure } from "../../chat/sponsored/cloudAdsAnswer";
@@ -21,6 +21,8 @@ import { Button } from "../../ui/Button";
  * Where ads start on and the person hasn't answered yet, the band gives the
  * first-chat notice's answer (Keep ads / Turn off ads) in place of the
  * switch, so one person never reads two answers; both save `noticeSeen`.
+ * It says ads are on only while they are (`cloudAdsSaysOn`): past the first
+ * 24 hours with the notice still due, it offers "Turn on ads" instead.
  */
 export function CloudAdsBand({ account }: { account: CloudAccountState }) {
   const view = cloudAdsViewOf(account);
@@ -28,7 +30,7 @@ export function CloudAdsBand({ account }: { account: CloudAccountState }) {
   if (!view || !view.available) return null;
   // Not answered yet where ads start on: the notice's answer, as the first chat shows it.
   const unanswered = view.startsOn && !view.noticeSeen;
-  const shownOn = view.noticeSeen ? view.on : view.startsOn;
+  const shownOn = cloudAdsSaysOn(view);
   const run = (answer: () => Promise<void>) => {
     setBusy(true);
     void answer()
@@ -47,7 +49,7 @@ export function CloudAdsBand({ account }: { account: CloudAccountState }) {
         {unanswered ? (
           <div className="flex flex-wrap gap-2">
             <Button size="sm" casing="sentence" variant="primary" disabled={busy} onClick={() => run(() => keepCloudAds(account))}>
-              {CLOUD_ADS_WORDS.keep}
+              {shownOn ? CLOUD_ADS_WORDS.keep : CLOUD_ADS_WORDS.turnOn}
             </Button>
             <Button size="sm" casing="sentence" variant="outline" disabled={busy} onClick={() => run(() => setCloudAdsOn(false, account))}>
               {CLOUD_ADS_WORDS.turnOff}

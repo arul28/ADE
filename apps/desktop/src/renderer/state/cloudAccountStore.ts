@@ -118,7 +118,13 @@ export async function setCloudSponsoredConsent(consent: CloudSponsoredChoice, co
       ...account,
       pricing: {
         ...account.pricing,
-        ads: { ...ads, on: consent === "granted" || (consent === "notice" && ads.startsOn) ? ads.available : consent === "declined" ? false : ads.on, noticeSeen: ads.noticeSeen || noticeSeen },
+        ads: {
+          ...ads,
+          on: consent === "granted" || (consent === "notice" && ads.startsOn) ? ads.available : consent === "declined" ? false : ads.on,
+          noticeSeen: ads.noticeSeen || noticeSeen,
+          // An answer ends the notice the next reply would have delivered.
+          ...(noticeSeen && ads.noticeDue !== undefined ? { noticeDue: false } : {}),
+        },
       },
     });
     refreshCloudAccount();

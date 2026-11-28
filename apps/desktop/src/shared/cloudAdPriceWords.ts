@@ -211,6 +211,18 @@ export function cloudAdsSentence(view: Pick<CloudAdsView, "discountPct" | "freeP
   return state === "on" ? `Ads are on, so ${BRAND.CLOUD_NAME} costs ${pct}% less.` : `Turn on ads to pay ${pct}% less.`;
 }
 
+/**
+ * Whether the words may say ads are on. Once the person answered, or on a
+ * server that delivers the notice itself (`noticeDue` present), the server's
+ * `on`: past the first 24 hours with the notice still due it is false, and
+ * nothing may claim ads are on or show the price with ads. An older server
+ * leaves `noticeDue` out and holds `on` false until the answer: there the
+ * notice's own words, where ads start on.
+ */
+export function cloudAdsSaysOn(view: Pick<CloudAdsView, "on" | "startsOn" | "noticeSeen" | "noticeDue">): boolean {
+  return view.noticeSeen || view.noticeDue !== undefined ? view.on : view.startsOn;
+}
+
 /** The fixed words of the notice, the switch and the two full-price notices. */
 export const CLOUD_ADS_WORDS = {
   label: "Ads",
