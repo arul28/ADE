@@ -688,6 +688,11 @@ async function handleAd(request: Request, env: GravityEnv, userId: string, now: 
     if (v3) {
       const computer = await ownCloudComputer(env, userId, body.instanceId);
       if (computer && (await chatRunsOn(env, userId, chatId, computer.instance_id))) targets = { instanceId: computer.instance_id, phoneId };
+      // A first reply on the account's own cloud computer, asked about before that computer saved the
+      // chat's copy: a proof is kept once per reply, so one counted now could never name the computer.
+      // Nothing is counted or asked of Gravity; the app asks once more a little later (`not_cloud`), as for
+      // any chat. A chat with no cloud computer named (the person's own machine) gets its ad as before.
+      else if (computer && (await chatRunsOn(env, userId, chatId, computer.instance_id, { newChat: true }))) return none("not_cloud");
     }
   } else {
     const switches = await gravitySwitches(env, settings);

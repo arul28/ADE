@@ -7568,6 +7568,23 @@ describe("Pricing v3's ad price", () => {
     expect(harness.row("select fm_proof_at from cloud_ad_targets where target = 'cloud-two'").fm_proof_at).toBeNull();
     expect(await sent({ chatId: "chat-fm", messageId: "f-3" })).toEqual({ counted: true });
     expect(priced()).toEqual({ rate: 0, adFull: 500 });
+
+    // A brand-new Free Models chat's first reply, asked about before its computer saved the chat: nothing is
+    // counted yet (one proof per reply could never name the computer later); the app's second ask, once the
+    // copy is saved, counts it for the computer. With no cloud computer named (the person's own machine), it counts at once.
+    const ad = (body: Row) => fromHome("POST", "/cloud/sponsored/ad", {
+      turnId: "turn-1", messages: [{ role: "user", content: "set up a database" }, { role: "assistant", content: "Use Postgres." }],
+      device: { type: "desktop", os: "macos", osVersion: "15.1", ua: "ADE/1.2.133" }, ...body,
+    }).then(async (response) => (await response.json()) as { reason?: string });
+    for (const chat of ["chat-fm-first", "chat-fm-local"]) harness.insert("cloud_free_model_chats", { user_id: OWNER, chat_id: chat, first_at: clock, last_at: clock, requests: 1 });
+    const proofOf = (chat: string) => harness.rows("select instance_id from cloud_ad_proofs where chat_id = ?", chat);
+    expect((await ad({ instanceId: INSTANCE, chatId: "chat-fm-first" })).reason).toBe("not_cloud");
+    expect(proofOf("chat-fm-first")).toEqual([]);
+    saveChat("chat-fm-first");
+    expect((await ad({ instanceId: INSTANCE, chatId: "chat-fm-first" })).reason).not.toBe("not_cloud");
+    expect(proofOf("chat-fm-first")).toEqual([{ instance_id: INSTANCE }]);
+    expect((await ad({ chatId: "chat-fm-local" })).reason).not.toBe("not_cloud");
+    expect(proofOf("chat-fm-local")).toEqual([{ instance_id: null }]);
   });
 
   it("an outside agent's computer keeps the full price until the idle report after a busy one, whatever order reports come in, or 30 minutes with no turn", async () => {
