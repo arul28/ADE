@@ -12,7 +12,7 @@ export function readDesktopUpdateInstallMode(): {
     const image = record?.executablePath === app.path
       ? record.linuxAppImage === true
       : app.path.toLowerCase().endsWith(".appimage");
-    if (!image) return { updateInstallMode: "manual_download", downloadUrl: record?.downloadUrl ?? "https://github.com/arul28/ADE/releases/latest" };
+    if (!image) return { updateInstallMode: "manual_download", downloadUrl: record?.downloadUrl ?? "https://github.com/arul28/DAEX/releases/latest" };
   }
   return { updateInstallMode: "in_place", downloadUrl: null };
 }

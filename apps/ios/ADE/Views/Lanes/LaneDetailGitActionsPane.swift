@@ -213,21 +213,30 @@ struct LaneDetailGitActionsPane: View {
 
   /// The rest of the git actions as a plain system menu row.
   private var moreActionsMenu: some View {
-    Menu {
-      Section("Pull with") {
-        Picker("Pull with", selection: $pullMode) {
+    ADEMenu {
+      Section {
+        Button { onPull(pullMode) } label: { Label("Pull", systemImage: "arrow.down") }
+        // A submenu showing the current choice, not two inline rows.
+        Picker(selection: $pullMode) {
           Label("Rebase", systemImage: "arrow.triangle.branch").tag("rebase")
           Label("Merge", systemImage: "arrow.triangle.merge").tag("merge")
+        } label: {
+          Label("Pull with", systemImage: "slider.horizontal.3")
         }
+        .pickerStyle(.menu)
+        Button { onFetch() } label: { Label("Fetch only", systemImage: "arrow.down.circle") }
       }
-      Button { onPull(pullMode) } label: { Label("Pull", systemImage: "arrow.down") }
-      Button { onFetch() } label: { Label("Fetch only", systemImage: "arrow.down.circle") }
-      Button { onSwitchBranch() } label: { Label("Switch branch", systemImage: "arrow.triangle.branch") }
-      Button { onStashPush(stashMessage) } label: { Label("Stash changes", systemImage: "tray.and.arrow.down") }
-      Divider()
-      Button { onRebaseLane() } label: { Label("Rebase lane", systemImage: "arrow.triangle.branch") }
-      Button { onRebaseAndPush() } label: { Label("Rebase and push", systemImage: "arrow.up.and.down.text.horizontal") }
-      Button(role: .destructive) { onForcePush() } label: { Label("Force push (lease)", systemImage: "arrow.up.forward.circle") }
+      Section {
+        Button { onSwitchBranch() } label: { Label("Switch branch", systemImage: "arrow.triangle.branch") }
+        Button { onStashPush(stashMessage) } label: { Label("Stash changes", systemImage: "tray.and.arrow.down") }
+      }
+      Section {
+        Button { onRebaseLane() } label: { Label("Rebase lane", systemImage: "arrow.triangle.branch") }
+        Button { onRebaseAndPush() } label: { Label("Rebase and push", systemImage: "arrow.up.and.down.text.horizontal") }
+      }
+      Section {
+        Button(role: .destructive) { onForcePush() } label: { Label("Force push (lease)", systemImage: "arrow.up.forward.circle") }
+      }
     } label: {
       Label("More git actions", systemImage: "ellipsis.circle")
         .font(.subheadline)
@@ -309,7 +318,7 @@ struct LaneDetailGitActionsPane: View {
       primary()
         .font(.caption.weight(.semibold))
         .textCase(nil)
-      Menu {
+      ADEMenu {
         menu()
       } label: {
         Image(systemName: "ellipsis")
@@ -379,7 +388,7 @@ struct LaneDetailGitActionsPane: View {
       }
       .disabled(!actionsEnabled)
     }
-    .contextMenu {
+    .adeContextMenu {
       Button { onOpenDiff(file, staged) } label: { Label("Diff", systemImage: "doc.text.magnifyingglass") }
       Button { onOpenFiles(file) } label: { Label("Open in Files", systemImage: "folder") }
       Button {
@@ -487,7 +496,7 @@ struct LaneDetailGitActionsPane: View {
         .disabled(!actionsEnabled || (stagedFiles.isEmpty && unstagedFiles.isEmpty))
       } else {
         ForEach(detail.stashes) { stash in
-          Menu {
+          ADEMenu {
             Button { onStashApply(stash.ref) } label: { Label("Apply", systemImage: "tray.and.arrow.down") }
             Button { onStashPop(stash.ref) } label: { Label("Pop", systemImage: "tray.and.arrow.up") }
             Divider()
@@ -567,7 +576,7 @@ struct LaneDetailGitActionsPane: View {
       .contentShape(Rectangle())
     }
     .buttonStyle(.plain)
-    .contextMenu {
+    .adeContextMenu {
       Button {
         Task { await onOpenCommitDiff(commit) }
       } label: {

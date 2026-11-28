@@ -229,6 +229,21 @@ struct WorkChatComposerOverflowMenu: View {
   let onDraftOrView: () -> Void
   let onScheduleSend: () -> Void
 
+  private var attachSectionHint: String? {
+    let hints = [attachHint, fileAttachmentAvailability.menuHint].compactMap { $0 }
+    return hints.isEmpty ? nil : hints.joined(separator: " ")
+  }
+
+  private func attachPhotoButton(title: String) -> some View {
+    Button {
+      presentedPicker = .photos
+    } label: {
+      Label(title, systemImage: "photo")
+    }
+    .disabled(attachDisabled)
+    .accessibilityLabel("Attach image")
+  }
+
   private var attachDisabled: Bool {
     !(canAttach ?? canCompose)
       || !attachmentsAvailable
@@ -236,46 +251,39 @@ struct WorkChatComposerOverflowMenu: View {
   }
 
   var body: some View {
-    Menu {
+    ADEMenu {
       if let extraMenuContent {
         extraMenuContent
       }
 
+      // Photo, video and file share one compact row. A hint (a pending
+      // question, a computer too old for files) heads the row.
       Section {
-        Button {
-          presentedPicker = .photos
-        } label: {
-          Label("Attach image", systemImage: "photo")
+        if fileAttachmentAvailability == .imagesOnly {
+          attachPhotoButton(title: "Attach image")
+        } else {
+          ControlGroup {
+            attachPhotoButton(title: "Photo")
+            Button {
+              presentedPicker = .videos
+            } label: {
+              Label("Video", systemImage: "film")
+            }
+            .disabled(attachDisabled || !fileAttachmentAvailability.isAvailable)
+            .accessibilityLabel("Attach video")
+
+            Button {
+              presentedPicker = .files
+            } label: {
+              Label("File", systemImage: "doc")
+            }
+            .disabled(attachDisabled || !fileAttachmentAvailability.isAvailable)
+            .accessibilityLabel("Attach file")
+          }
         }
-        .disabled(attachDisabled)
       } header: {
-        if let attachHint {
-          Text(attachHint)
-        }
-      }
-
-      // Hidden outright on an images-only chat; present but disabled under a
-      // plain-language header when the computer is simply out of date, so the
-      // user learns the fix instead of watching a picked file fail to send.
-      if fileAttachmentAvailability != .imagesOnly {
-        Section {
-          Button {
-            presentedPicker = .videos
-          } label: {
-            Label("Attach video…", systemImage: "film")
-          }
-          .disabled(attachDisabled || !fileAttachmentAvailability.isAvailable)
-
-          Button {
-            presentedPicker = .files
-          } label: {
-            Label("Attach file…", systemImage: "doc")
-          }
-          .disabled(attachDisabled || !fileAttachmentAvailability.isAvailable)
-        } header: {
-          if let hint = fileAttachmentAvailability.menuHint {
-            Text(hint)
-          }
+        if let attachSectionHint {
+          Text(attachSectionHint)
         }
       }
 

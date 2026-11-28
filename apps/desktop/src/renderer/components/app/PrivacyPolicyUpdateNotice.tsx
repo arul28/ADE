@@ -44,7 +44,10 @@ export function PrivacyPolicyUpdateNotice(): null {
           dismiss: { onDismiss: close },
         }
       : null,
-    { placement: "floating", priority: APP_BANNER_PRIORITY.prompt },
+    // Docked, in flow: a title, a sentence and two buttons are not a short floating prompt, and over the
+    // page they covered controls (the Settings search at 960 px). Ahead of the integration banners, so
+    // the "N more" fold never hides it on the day the policy changes.
+    { placement: "docked", priority: APP_BANNER_PRIORITY.app },
   );
 
   return null;

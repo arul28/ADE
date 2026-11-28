@@ -35,7 +35,6 @@ import {
   formatUsd,
   hoursOnSizesLine,
   listNames,
-  suggestPlan,
   type PricingPlan,
   type PricingSize,
 } from "../../lib/cloudPricing";
@@ -43,8 +42,8 @@ import { MARKETING_CTA_POSITIONS, MARKETING_FEATURES, MARKETING_SCREENS } from "
 import { captureMarketingFeature } from "../../lib/marketingAnalyticsBrowser";
 import { PLAN_CTAS } from "../../lib/planLinks";
 import { useDocumentTitle } from "../../lib/useDocumentTitle";
-import { adPriceOf, adPriceRuleSentence, creditUnitSentence, usePricingView, type Machine, type PricingView } from "../../lib/pricingView";
-import { useSiteOfferSettled } from "../../lib/siteOffer";
+import { adPriceOf, adPriceRuleSentence, creditUnitSentence, finderMonthFor, pricingViewFor, usePricingView, type Machine, type PricingView } from "../../lib/pricingView";
+import { useSiteOffer, useSiteOfferSettled } from "../../lib/siteOffer";
 import { BRAND } from "../../../../desktop/src/shared/brand";
 
 /** Each plan's tower over its card: more floors and more lights for a bigger plan. */
@@ -275,28 +274,22 @@ function PlanFinder() {
   const [macMinutes, setMacMinutes] = useState(0);
   const reported = useRef(false);
   const view = usePricingView();
+  const offer = useSiteOffer();
 
   const size = PRICING_SIZES.find((entry) => entry.id === sizeId) ?? SMALL_SIZE;
-  const machineOf = (id: string) => view.machines.find((machine) => machine.id === id);
-  const phone = machineOf("iphone")!;
-  const mac = machineOf("mac");
-  // Everything here is in the stored unit (Medium-hours); `view.credits` turns it into the credits shown.
-  const sizeRate = size.rate > 0 ? (machineOf(size.id)?.storedRate ?? size.rate) : 0;
-  const exact = computers * hoursEach * sizeRate + phoneMinutes * phone.storedRate + (mac ? macMinutes * mac.storedRate : 0);
-  const needed = view.v3 ? exact : Math.round(exact);
-  // Free's Small with no ads uses credits there, and only there.
-  const freeSmallHours = view.v3 && size.rate === 0 ? computers * hoursEach * view.freeSmallStoredRate : 0;
+  const phone = view.machines.find((machine) => machine.id === "iphone")!;
+  const mac = view.machines.find((machine) => machine.id === "mac");
+  const ask = { computers, hoursEach, size, phoneMinutes, macMinutes };
+  const { suggestion, shownNeeded } = finderMonthFor(view, ask);
   const rivals = rivalBills(computers * hoursEach, size);
-  // A Mac in use takes one of the plan's cloud computers too.
-  const slots = computers + (mac && macMinutes > 0 ? 1 : 0);
-  const suggestion = suggestPlan(needed, slots, { freeExtraHours: freeSmallHours });
   const best = suggestion?.pick;
   const other = suggestion?.other ?? null;
-  const onFreeSmall = freeSmallHours > 0 && best?.plan.priceUsd === 0;
-  const shownNeeded = view.credits(needed + (onFreeSmall ? freeSmallHours : 0));
   const usesUnits = shownNeeded > 0;
   const count = (stored: number) => view.creditsLabel(view.credits(stored));
-  const fullMonth = view.withAds ? exactFull(view, computers, hoursEach, size, phoneMinutes, macMinutes) : needed;
+  // With ads on, the same month at no-ads prices: what the page shows on "No ads" (Free's Small included).
+  const noAds = view.withAds ? finderMonthFor(pricingViewFor(offer, false), ask) : null;
+  const noAdsPick = noAds?.suggestion?.pick ?? null;
+  const noAdsDiffers = noAds != null && best != null && (noAds.shownNeeded !== shownNeeded || noAdsPick?.plan.id !== best.plan.id);
   const extraCost = (plan: PricingPlan) => (view.v3 ? `${view.extraPrice(plan)}` : `${formatCents(plan.extraHourCents ?? 0)} each`);
 
   const change = (apply: () => void) => {
@@ -413,8 +406,16 @@ function PlanFinder() {
                         ? `That fits in the free ${count(best.plan.hours)}, on ${cloudComputersPhrase(best.plan.computerLimit)}.`
                         : `${best.plan.name} has ${cloudComputersPhrase(best.plan.computerLimit)} and ${count(best.plan.hours)}, ${view.credits(best.spareHours) > 0 ? `so ${count(best.spareHours)} ${view.credits(best.spareHours) === 1 ? "is" : "are"} left over` : "just enough"}.`}
                 </p>
-                {view.withAds && view.credits(fullMonth) > view.credits(needed) ? (
-                  <p className="mt-2 text-[13px] leading-[1.55] text-white/45">That is with ads on. With no ads, the same month needs {view.creditsLabel(view.credits(fullMonth))}.</p>
+                {noAds && noAdsDiffers ? (
+                  <p className="mt-2 text-[13px] leading-[1.55] text-white/45">
+                    That is with ads on. With no ads, the same month needs{" "}
+                    {!noAdsPick
+                      ? view.creditsLabel(noAds.shownNeeded)
+                      : noAdsPick.plan.id === best!.plan.id
+                        ? `${view.creditsLabel(noAds.shownNeeded)} on ${noAdsPick.plan.name}${formatUsd(noAdsPick.costUsd) !== formatUsd(best!.costUsd) ? `, about ${formatUsd(noAdsPick.costUsd)} with ${UNIT.extra}` : ""}`
+                        : `${noAds.shownNeeded > 0 ? `${view.creditsLabel(noAds.shownNeeded)}, so ` : ""}${noAdsPick.plan.name} at ${formatUsd(noAdsPick.costUsd)}`}
+                    .
+                  </p>
                 ) : null}
                 {other ? (
                   <p className="mt-2 text-[14px] leading-[1.6] text-white/45">
@@ -470,12 +471,6 @@ const minutesMax = (machine: Machine): number => {
   return Math.floor(BIGGEST_PLAN_HOURS / fullStored / PHONE_MINUTES_STEP) * PHONE_MINUTES_STEP;
 };
 
-/** The finder's month at full prices, for the line under it while ads are on (Free's Small aside). */
-function exactFull(view: PricingView, computers: number, hours: number, size: PricingSize, phoneMinutes: number, macMinutes: number): number {
-  const full = (machine: Machine | undefined) => (machine ? (machine.price.struck ?? machine.price.now) / CREDIT_SCALE : 0);
-  const machine = (id: string) => view.machines.find((entry) => entry.id === id);
-  return computers * hours * (size.rate > 0 ? full(machine(size.id)) : 0) + phoneMinutes * full(machine("iphone")) + macMinutes * full(machine("mac"));
-}
 const PHONE_MINUTES_MAX = Math.floor(Math.max(...PRICING_PLANS.map((plan) => plan.hours)) / PHONE_CREDITS_PER_MINUTE / PHONE_MINUTES_STEP) * PHONE_MINUTES_STEP;
 
 /**

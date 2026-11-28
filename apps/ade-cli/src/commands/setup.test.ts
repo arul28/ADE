@@ -272,10 +272,10 @@ describe("parseDesktopManifest", () => {
 describe("release asset helpers", () => {
   it("delegates to the canonical release-feed URL shape", () => {
     expect(assetUrl("latest.yml")).toBe(
-      "https://github.com/arul28/ADE/releases/latest/download/latest.yml",
+      "https://github.com/arul28/DAEX/releases/latest/download/latest.yml",
     );
-    expect(assetUrl("latest.yml", "arul28/ADE", "v1.2.54")).toBe(
-      "https://github.com/arul28/ADE/releases/download/v1.2.54/latest.yml",
+    expect(assetUrl("latest.yml", "arul28/DAEX", "v1.2.54")).toBe(
+      "https://github.com/arul28/DAEX/releases/download/v1.2.54/latest.yml",
     );
   });
 

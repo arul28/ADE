@@ -85,6 +85,8 @@ export type CloudLaneDeleteResult = {
   unpushedLanes: CloudLaneWorkLane[];
   /** Whether its saved chats are still on ADE Cloud: asked to keep them, or their delete failed. */
   chatsKept: boolean;
+  /** Refused for now only (a Mac still saving its drive, `CloudMachineActionResult.retryLater`): a notice to wait. */
+  retryLater?: boolean;
 };
 
 export type CloudLaneFreeResult = {

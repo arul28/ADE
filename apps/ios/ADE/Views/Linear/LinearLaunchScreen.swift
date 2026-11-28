@@ -219,7 +219,7 @@ struct LinearLaunchScreen: View {
 
       Divider().overlay(ADEKit.edge.opacity(0.5))
 
-      Menu {
+      ADEMenu {
         ForEach(workRuntimeModeOptions(provider: provider)) { option in
           Button {
             runtimeMode = option.id

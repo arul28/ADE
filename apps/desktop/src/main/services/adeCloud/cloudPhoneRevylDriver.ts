@@ -113,6 +113,13 @@ function actionFailure(raw: Raw): string | null {
   return null;
 }
 
+/** The Dynamic Type names `simctl ui content_size` takes, as Revyl's `set_font_size` codes. */
+const CONTENT_SIZE_CODES: Readonly<Record<string, string>> = {
+  "extra-small": "xs", small: "s", medium: "m", large: "l", "extra-large": "xl", "extra-extra-large": "xxl", "extra-extra-extra-large": "xxxl",
+  "accessibility-medium": "ax-m", "accessibility-large": "ax-l", "accessibility-extra-large": "ax-xl",
+  "accessibility-extra-extra-large": "ax-xxl", "accessibility-extra-extra-extra-large": "ax-xxxl",
+};
+
 /**
  * Env values for a launch: `KEY=VALUE`, several split by spaces, commas or
  * lines (a value may hold them too, until the next `KEY=`).
@@ -489,7 +496,6 @@ export function createRevylDriver(ctx: CloudPhoneDriverContext): CloudPhoneDrive
     // The build step's lines only; the compiler's errors sit before its "BUILD FAILED" tail.
     const step = Number(runStepOf(status)?.index);
     const read = await logLines(account, job, BUILD_LOG_PAGES, Number.isInteger(step) ? step : null);
-    const complete = read.complete;
     // Revyl logs the step's own command (ADE's script) as a line when it runs and when it fails: never an error of the app's.
     const lines = read.lines.filter((line) => !line.includes("ade_xcodebuild"));
     const compiler = [...new Set(lines.filter((line) => /:\d+(:\d+)?: (fatal )?error:/.test(line)))];
@@ -511,7 +517,8 @@ export function createRevylDriver(ctx: CloudPhoneDriverContext): CloudPhoneDrive
         const exit = /failed with exit code (\d+)\s*$/.exec(value.trim());
         return exit ? `Its build step failed with exit code ${exit[1]}.` : value.trim().split("\n").pop()!.trim().slice(0, 300);
       });
-    const more = complete && compiler.length ? [] : ["", `The whole log: ${BRAND.CLI} apple build-log ${job} --out <file>.`];
+    // Always named, so the whole log (warnings, the lines around an error) stays one command away.
+    const more = ["", `The whole log: ${BRAND.CLI} apple build-log ${job} --out <file>.`];
     return ["The build failed.", ...why, ...(shown.length ? ["", ...shown] : []), ...more].join("\n");
   }
 
@@ -571,7 +578,7 @@ export function createRevylDriver(ctx: CloudPhoneDriverContext): CloudPhoneDrive
   function launchValues(input: { args?: string[]; value?: string; env?: string }): Record<string, unknown> {
     const args = input.args?.length ? input.args : (input.value?.trim() ? input.value.trim().split(/\s+/) : []);
     const env = envValues(input.env);
-    return { ...(args.length ? { launch_arguments: args } : {}), ...(Object.keys(env).length ? { launch_env: env } : {}) };
+    return { ...(args.length ? { launch_arguments: args } : {}), ...(Object.keys(env).length ? { launch_env_vars: env } : {}) };
   }
 
   /** Installs a build into the phone and, unless told not to, launches it: the answer, and its first screen. */
@@ -711,7 +718,9 @@ export function createRevylDriver(ctx: CloudPhoneDriverContext): CloudPhoneDrive
         case "text_size": {
           if (!value) return textAnswer("text_size is a size (xs … xxxl, ax-m … ax-xxxl) or a scale from 0.5 to 2.", true);
           const scale = Number(value);
-          return done(await act(phone, "set_font_size", { scale: Number.isFinite(scale) ? scale : value.toLowerCase() }, command()), `Text size is ${value}`);
+          const size = value.toLowerCase();
+          // Revyl takes short codes; the Mac's names (`simctl ui content_size`, as `ade apple content-size` documents) map onto them.
+          return done(await act(phone, "set_font_size", { scale: Number.isFinite(scale) ? scale : (CONTENT_SIZE_CODES[size] ?? size) }, command()), `Text size is ${value}`);
         }
         case "push": {
           const id = needApp();

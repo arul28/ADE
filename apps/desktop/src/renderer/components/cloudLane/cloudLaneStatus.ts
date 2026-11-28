@@ -17,6 +17,7 @@ import {
   cloudMacDriveText,
   cloudMacOfferOf,
   cloudMacPhaseOf,
+  cloudMacIdlePriceText,
   cloudMacPricePerMinute,
   cloudMacRateText,
   cloudMacSentence,
@@ -67,12 +68,13 @@ export function cloudLanePower(input: {
   unavailable?: boolean;
 }): CloudLanePower {
   if (input.waking) return "waking";
+  // A Mac saving its drive reads stopped on the server: it is still stopping, so no Start yet. Its
+  // connection can still be up while it saves, and the server's phase wins over it ("Stop now" was asked).
+  if (input.macPhase === "stopping") return "stopping";
   if (input.online) return "awake";
   if (input.unavailable) return "trouble";
   if (input.macPhase === "start_failed" || input.macPhase === "drive_lost") return "trouble";
   if (input.macPhase === "queued" || input.macPhase === "starting") return "waking";
-  // A Mac saving its drive reads stopped on the server: it is still stopping, so no Start yet.
-  if (input.macPhase === "stopping") return "stopping";
   if (input.resting) return input.state === "starting" ? "waking" : input.state === "stopping" ? "stopping" : "asleep";
   return cloudLanePowerOfState(input.state);
 }
@@ -286,8 +288,16 @@ export function cloudLaneStatusModel(input: {
     const view = cloudAdsViewOf(account);
     const reason = cloudFullPriceReasonLine(price, view);
     const priceText = cloudPriceNowText(price, view, words, mac ? "minute" : "hour");
-    const priceLines: CloudLaneStatusLine[] = power === "asleep"
-      ? [{ key: "price", text: mac ? "Uses nothing while stopped" : "Uses nothing while asleep", tone: null, hint: priceText }]
+    // A Mac costs something only while it is on: stopping, stopped, waiting or a start that failed says what it costs now.
+    const macIdlePhase = !mac || power === "awake" ? null
+      : power === "waking" ? (macPhase === "queued" ? "queued" : "starting")
+      : macPhase === "running" ? "stopping"
+      : macPhase;
+    const macIdle = cloudMacIdlePriceText(macIdlePhase);
+    const priceLines: CloudLaneStatusLine[] = macIdle
+      ? [{ key: "price", text: macIdle, tone: null, hint: priceText }]
+      : power === "asleep"
+      ? [{ key: "price", text: "Uses nothing while asleep", tone: null, hint: priceText }]
       : [
           { key: "price", text: priceText, tone: null },
           ...(reason ? [{ key: "price-reason", text: reason, tone: null }] : []),

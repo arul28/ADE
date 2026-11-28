@@ -126,7 +126,7 @@ function fixtureSource(file) {
     return start < 0 ? [] : commits.slice(start, end);
   };
   return {
-    repo: "arul28/ADE",
+    repo: "arul28/DAEX",
     now: Date.parse(data.now ?? new Date().toISOString()),
     tagCommits: () => data.tags ?? {},
     releases: () => data.releases ?? [],

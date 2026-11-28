@@ -53,18 +53,21 @@ export function publishCloudPhoneStatus(status: CloudPhoneStatusView, readAt = D
 }
 
 /**
- * The account's live cloud iPhone's id when this chat holds it (Pricing v3):
- * the phone is up, the brain that drives it says this chat made its latest
- * call, and the account's pricing names the same phone. Null otherwise (then
- * the chat gives no phone proof and asks no ad for it). Follows the reads the
- * phone surfaces already make; no read of its own.
+ * The account's live cloud iPhone's id when this chat holds it (Pricing v3,
+ * `priced`): the newest phone read says the phone is up and the brain that
+ * drives it says this chat started it or made its latest call. Null otherwise
+ * (then the chat gives no phone proof and asks no ad for it). The phone read
+ * is the account's own phone, and the server takes a proof only for the
+ * account's live phone, so no account read has to name it first: one taken
+ * before the phone started would hide it. Follows the reads the phone
+ * surfaces and the chat's turn ends make; no read of its own.
  */
-export function useCloudPhoneHeldBy(sessionId: string | null, accountPhoneId: string | null): string | null {
+export function useCloudPhoneHeldBy(sessionId: string | null, priced: boolean): string | null {
   // A string, not the read: the chat pane re-renders only when the answer changes.
   const heldBy = () => {
     const phone = live.status?.phone;
-    if (!sessionId || !accountPhoneId || !phone || phone.state === "ended") return null;
-    return live.status?.chatSessionId === sessionId && phone.id === accountPhoneId ? accountPhoneId : null;
+    if (!sessionId || !priced || !phone?.id || phone.state === "ended") return null;
+    return live.status?.chatSessionId === sessionId ? phone.id : null;
   };
   return useSyncExternalStore(subscribe, heldBy, heldBy);
 }

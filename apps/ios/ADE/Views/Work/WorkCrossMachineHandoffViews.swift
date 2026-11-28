@@ -837,6 +837,7 @@ struct WorkCrossMachineHandoffSheet: View {
             Label("Access · \(workRuntimeModeLabel(provider: provider, mode: runtimeMode))", systemImage: "lock.shield")
           }
           .pickerStyle(.menu)
+          .adeMenuHold()
           .tint(ADEColor.textPrimary)
         }
       }

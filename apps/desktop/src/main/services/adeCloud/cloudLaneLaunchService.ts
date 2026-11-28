@@ -31,6 +31,7 @@ import type {
 import { AdeExpectedError } from "../../../shared/expectedError";
 import { getErrorMessage } from "../shared/utils";
 import { CloudCreateCancelled, normalizeCloudMachineName } from "./cloudMachineCreator";
+import { lookUpCloudInstance } from "./cloudPendingCreates";
 import { createCloudLaneComputerStages } from "./cloudLaneComputerStages";
 import { CLOUD_AUTO_SIZE, cloudAutoSizeSentence } from "../../../../../account-directory/src/cloud/contract";
 import { launchFileName } from "./cloudLaunchFileCopies";
@@ -46,6 +47,7 @@ import {
   DEFAULT_FINISHED_RETENTION_MS,
   DEFAULT_RESUME_DELAY_MS,
   LaunchCancelled,
+  LaunchCancelledOnServer,
   LaunchStepError,
   MAX_QUEUED_MESSAGES,
   RESUBSCRIBE_ATTEMPTS,
@@ -282,8 +284,11 @@ export function createCloudLaneLaunchService(deps: CloudLaneLaunchDeps) {
     if (!next.stages.some((stage) => isChatLaunchCloudStageId(stage.id))) {
       next.stages = [...clone(local.stages.filter((stage) => isChatLaunchCloudStageId(stage.id))), ...next.stages];
     }
+    // An older ADE on the computer drops the opening message's issues: keep this launch's.
+    const contextAttachments = next.prompt.contextAttachments ?? local.prompt.contextAttachments;
     record.snapshot = {
       ...next,
+      prompt: { ...next.prompt, ...(contextAttachments?.length ? { contextAttachments } : {}) },
       // An older ADE on the computer has no picked settings to show: keep this launch's.
       chatSettings: next.chatSettings ?? local.chatSettings ?? null,
       sequence: Math.max(local.sequence, record.sequenceBase + brain.sequence),
@@ -465,11 +470,16 @@ export function createCloudLaneLaunchService(deps: CloudLaneLaunchDeps) {
     const now = Date.now();
     if (now - (computerGoneCheckedAt.get(launchId) ?? 0) < COMPUTER_GONE_CHECK_MS) return;
     computerGoneCheckedAt.set(launchId, now);
-    // The account's list, not a read of the one computer: a 404 also comes
-    // when the account has lost ADE Cloud, while a list that answers and
-    // leaves it out means it is gone. A list that fails proves nothing.
-    const instances = await (await providerClient()).listInstances();
-    const gone = !instances.some((instance) => instance.id === instanceId && instance.status !== "deleted");
+    // The account's list first: a 404 alone also comes when the account has
+    // lost ADE Cloud, so a list that answers must leave it out. One list
+    // proves nothing on its own either (a kept or partial answer), so the
+    // computer's own read must agree: not found or deleted. A read that fails
+    // proves nothing.
+    const client = await providerClient();
+    const instances = await client.listInstances();
+    if (instances.some((instance) => instance.id === instanceId && instance.status !== "deleted")) return;
+    const found = await lookUpCloudInstance(client, instanceId, logger);
+    const gone = found === null || found?.status === "deleted";
     if (!gone || records.get(launchId) !== record || isSettled(record)) return;
     record.snapshot.cloud.computerGone = true;
     stopFollowing(launchId);
@@ -576,6 +586,7 @@ export function createCloudLaneLaunchService(deps: CloudLaneLaunchDeps) {
               text: next.text,
               ...(next.displayText ? { displayText: next.displayText } : {}),
               ...(attachments?.length ? { attachments } : {}),
+              ...(next.contextAttachments?.length ? { contextAttachments: next.contextAttachments } : {}),
               // A retried hand-off (the reply was lost) is queued and sent once.
               clientSendId: next.id,
             },
@@ -689,6 +700,16 @@ export function createCloudLaneLaunchService(deps: CloudLaneLaunchDeps) {
       await handOff(record, brain);
     } catch (error) {
       if (error instanceof LaunchCancelled || error instanceof CloudCreateCancelled || record.snapshot.phase === "cancelled" || disposed) return;
+      if (error instanceof LaunchCancelledOnServer) {
+        // Cancelled from the web, the phone, the CLI or another desktop: a cancel here too, not a failure to retry.
+        record.snapshot.cloud.endNote = error.endNote;
+        markCancelled(record);
+        stopFollowing(record.snapshot.launchId);
+        publish(record);
+        logger.info("cloud_lane_launch.cancelled_on_server", { launchId: record.snapshot.launchId, instanceId: record.snapshot.cloud.instanceId });
+        await cleanUp(record, { serverCancelled: true });
+        return;
+      }
       fail(record, error instanceof LaunchStepError && error.onSignIn ? null : failingStage(record), error);
     }
   };
@@ -708,6 +729,21 @@ export function createCloudLaneLaunchService(deps: CloudLaneLaunchDeps) {
   // ---------------------------------------------------------------------------
 
   /** Cancel's cleanup; a create still in flight is followed until its computer shows up and is deleted. */
+  /** Cancelled here: rows not done are skipped, and messages queued for the chat go with it. */
+  const markCancelled = (record: CloudLaneLaunchRecord): void => {
+    record.snapshot.phase = "cancelled";
+    record.snapshot.error = null;
+    record.snapshot.queuedMessages = [];
+    record.pendingMessageIds = [];
+    for (const stage of record.snapshot.stages) {
+      if (stage.status === "running" || stage.status === "pending") {
+        stage.status = "skipped";
+        stage.endedAt = nowIso();
+      }
+    }
+    record.snapshot.endedAt = nowIso();
+  };
+
   const cleanUp = async (record: CloudLaneLaunchRecord, options: { serverCancelled?: boolean } = {}): Promise<void> => {
     const launchId = record.snapshot.launchId;
     try {
@@ -952,17 +988,7 @@ export function createCloudLaneLaunchService(deps: CloudLaneLaunchDeps) {
     }
     const runtime = runtimeFor(launchId);
     const pipeline = runtime.pipeline;
-    record.snapshot.phase = "cancelled";
-    record.snapshot.error = null;
-    record.snapshot.queuedMessages = [];
-    record.pendingMessageIds = [];
-    for (const stage of record.snapshot.stages) {
-      if (stage.status === "running" || stage.status === "pending") {
-        stage.status = "skipped";
-        stage.endedAt = nowIso();
-      }
-    }
-    record.snapshot.endedAt = nowIso();
+    markCancelled(record);
     runtime.abort.abort();
     stopFollowing(launchId);
     publish(record);
@@ -1041,7 +1067,9 @@ export function createCloudLaneLaunchService(deps: CloudLaneLaunchDeps) {
     if (!record) throw new Error(`Launch not found: ${String(args?.launchId)}`);
     const copies = localCopies && Object.keys(localCopies).length ? localCopies : undefined;
     const text = String(args.text ?? "");
-    if (!text.trim() && !args.attachments?.length) throw new Error("A queued message needs text or an attachment.");
+    if (!text.trim() && !args.attachments?.length && !args.contextAttachments?.length) {
+      throw new Error("A queued message needs text or an attachment.");
+    }
     if (record.snapshot.phase === "cancelled") throw new Error("This launch was cancelled.");
     if (record.snapshot.kind === "lane") throw new Error("This lane starts no chat, so it can't take messages.");
     if (hasLocalAttachments(args.attachments) && !deps.uploadAttachment) throw new Error(CANT_CARRY_FILES);
@@ -1049,7 +1077,13 @@ export function createCloudLaneLaunchService(deps: CloudLaneLaunchDeps) {
     if (isHandedOff(record) && !waitingHere) {
       const attachments = await carryAttachments(record, args.attachments, copies ?? record.localCopies);
       const brain = await deps.callChatAction(record.snapshot.cloud.binding!, "queueLaunchMessage", {
-        args: { launchId: record.snapshot.launchId, text, ...(args.displayText ? { displayText: args.displayText } : {}), ...(attachments?.length ? { attachments } : {}) },
+        args: {
+          launchId: record.snapshot.launchId,
+          text,
+          ...(args.displayText ? { displayText: args.displayText } : {}),
+          ...(attachments?.length ? { attachments } : {}),
+          ...(args.contextAttachments?.length ? { contextAttachments: args.contextAttachments } : {}),
+        },
       }) as ChatLaunchSnapshot;
       if (brain?.launchId === record.snapshot.launchId) {
         adoptBrainSnapshot(record, brain);

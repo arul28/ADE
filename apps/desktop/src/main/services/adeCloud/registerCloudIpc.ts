@@ -26,8 +26,8 @@ import {
 import { type CloudSignInStatus } from "../../../shared/cloudSignIns";
 import type { CloudGitPreflight } from "../../../shared/cloudGitCredential";
 import { IPC } from "../../../shared/ipc";
-import { isGravityUrl, type CloudFreeModelsSeenRequest, type CloudFreeModelsState, type CloudAdProofAnswer, type CloudAdSentRequest, type CloudSponsoredAdAnswer, type CloudSponsoredAdRequest, type CloudSponsoredHideRequest, type CloudSponsoredSeenRequest, type CloudSponsoredState } from "../../../shared/adeCloud";
-import { CloudApiError, createCloudApiClient } from "../../../shared/cloudApiClient";
+import { isGravityUrl, type CloudFreeModelsSeenRequest, type CloudFreeModelsState, type CloudAdProofAnswer, type CloudAdSentRequest, type CloudSponsoredAdAnswer, type CloudSponsoredAdRequest, type CloudSponsoredHideRequest, type CloudSponsoredSeenRequest, type CloudSponsoredState, type CloudSponsoredRefusal } from "../../../shared/adeCloud";
+import { CloudApiError, cloudSponsoredRefusalOf, createCloudApiClient } from "../../../shared/cloudApiClient";
 import { CLOUD_CHAT_MESSAGE_ID_PATTERN, type CloudChatSendAnswer } from "../../../shared/adeCloudMachine";
 import { isCloudTierId } from "../../../shared/cloudTiers";
 import { isCloudPhoneProviderChoice, type CloudPhoneProviderChoiceAnswer } from "../../../shared/cloudPhone";
@@ -294,10 +294,18 @@ export function registerCloudIpc(args: {
   // so no pin: the server checks the plan, the answer, and that the chat's
   // computer is one of this account's ADE Cloud computers. The renderer only
   // shows what the server returns.
-  ipcMain.handle(IPC.cloudSponsoredConsent, async (event, arg: { consent?: unknown; confirmed?: unknown; noticeSeen?: unknown }): Promise<CloudSponsoredState | null> => {
+  ipcMain.handle(IPC.cloudSponsoredConsent, async (event, arg: { consent?: unknown; confirmed?: unknown; noticeSeen?: unknown }): Promise<CloudSponsoredState | CloudSponsoredRefusal | null> => {
     if (!isTrustedAdeRendererSenderOrWarn(event, logger, IPC.cloudSponsoredConsent)) return null;
     if (arg?.consent !== "granted" && arg?.consent !== "declined" && arg?.consent !== "notice") throw new AdeExpectedError("Pick yes or no.", "user");
-    const state = await accountApi().setSponsoredConsent(arg.consent, arg.confirmed === true, arg.noticeSeen === true);
+    let state: CloudSponsoredState;
+    try {
+      state = await accountApi().setSponsoredConsent(arg.consent, arg.confirmed === true, arg.noticeSeen === true);
+    } catch (error) {
+      const refusal = cloudSponsoredRefusalOf(error);
+      if (!refusal) throw error;
+      logger.info("cloud.sponsored_consent_refused", { code: error instanceof CloudApiError ? error.code : null });
+      return refusal;
+    }
     logger.info("cloud.sponsored_consent", { consent: arg.consent, noticeSeen: arg.noticeSeen === true });
     sendToAllWindows(IPC.cloudStatusChanged);
     return state;
@@ -323,7 +331,7 @@ export function registerCloudIpc(args: {
   });
   ipcMain.handle(IPC.cloudSponsoredAd, async (event, arg: CloudSponsoredAdRequest | undefined): Promise<CloudSponsoredAdAnswer> => {
     if (!isTrustedAdeRendererSenderOrWarn(event, logger, IPC.cloudSponsoredAd)) return { ad: null, reason: "unavailable" };
-    // An ADE Free Models chat on any machine asks with no ADE Cloud computer (null).
+    // A chat on the person's own machine (an ADE Free Models chat there) asks with no ADE Cloud computer (null).
     if (!arg || (arg.instanceId !== null && typeof arg.instanceId !== "string") || (arg.phoneId != null && typeof arg.phoneId !== "string") || typeof arg.chatId !== "string" || typeof arg.turnId !== "string") {
       return { ad: null, reason: "unavailable" };
     }
@@ -529,7 +537,7 @@ export function registerCloudIpc(args: {
     // A miss refreshes the known computers only on a known yes to access.
     knownClient: () => knownCloudProvider(credentials),
     removeAccountMachine: args.removeAccountMachine,
-    onInstancesRead: (instances) => laneFollower.note(instances),
+    onInstancesRead: (instances, unconfirmed) => laneFollower.note(instances, unconfirmed),
     accountId: () => credentials.accountId(),
     // A computer made or deleted elsewhere (another device, the server's own
     // cleanup): this computer's saved connections to one that is gone go, and

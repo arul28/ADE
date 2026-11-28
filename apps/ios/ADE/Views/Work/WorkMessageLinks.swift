@@ -239,7 +239,7 @@ struct WorkMessageLinkMenuItems: View {
     if !links.isEmpty {
       Section {
         ForEach(links) { link in
-          Menu {
+          ADEMenu {
             if case .skill = link.kind {
               // No viewer on this surface (a preview), or the chat's machine
               // cannot read skills: Copy only, never a dead "View".

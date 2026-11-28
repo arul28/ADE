@@ -44,11 +44,11 @@ import {
   type ConsentRow,
   type SponsoredRequester,
 } from "./sponsoredConsent";
-import { noteSmallLook, smallStateOf, syncSmallRates } from "./sponsoredSmall";
+import { noteSmallLook, smallFreeFrom, smallLookNetwork, smallStateOf, syncSmallRates } from "./sponsoredSmall";
 import { resetFreeModelMeter } from "./freeModelsMeter";
 import type { CloudWaitUntil } from "./analytics";
 import { gravitySwitches, inferenceReaches, inferenceSwitch, isTester, pricingV3Mode, pricingV3Reaches, switchReaches, type Switches } from "./sponsoredSwitch";
-import { cloudNetworkOf, countAdProof, noteCloudNetworkProof, noteUnverified, syncAccountPrices, type ProofTargets } from "./adPrice";
+import { adsOnOf, cloudNetworkOf, countAdProof, noteCloudNetworkProof, noteUnverified, syncAccountPrices, type ProofTargets } from "./adPrice";
 import { handleSent } from "./adProof";
 import { freeYesHolds, honorFreeGpc, outsideInferenceCountries, readFreeConsent, readFreeModelChat } from "./freeModelsConsent";
 import {
@@ -513,19 +513,28 @@ async function handleConsent(request: Request, env: GravityEnv, userId: string, 
   // meanwhile holds. A no always saves.
   const guard = consent === "declined" ? "" : before ? " where cloud_sponsored_consent.decided_at = ?" : " where 0";
   // A yes is no look: Small is free only from the next card asked for in a cloud chat from the US
-  // (`handleAd`). Over a yes, the row's look and its network stay (a trip's, or one saved while the
+  // (`handleAd`). Over a yes, the later look and its network stay (a trip's, or one saved while the
   // email was read); a no keeps neither.
+  // Old apps, until the minimum version blocks them: a yes from the US with no `X-ADE-Pricing: 3`
+  // frees Small from now, like a look, with its network, as before Pricing v3.
+  const legacy = request.headers.get(CLOUD_PRICING_HEADER)?.trim() !== CLOUD_PRICING_VERSION;
+  const lookedAt = consent === "granted" && legacy && smallFreeFrom(who.country) ? now : null;
+  const lookedAsn = lookedAt == null ? null : smallLookNetwork(account, requestNetwork(request));
   const heldYes = "cloud_sponsored_consent.consent = 'granted' and excluded.consent = 'granted'";
+  const heldLook = `case when ${heldYes} then coalesce(cloud_sponsored_consent.looked_at, 0) else 0 end`;
   const write = env.DB.prepare(`
-    insert into cloud_sponsored_consent (user_id, consent, email_hash, decided_at, source, country, gpc, looked_at, looked_asn) values (?, ?, ?, ?, ?, ?, ?, null, null)
+    insert into cloud_sponsored_consent (user_id, consent, email_hash, decided_at, source, country, gpc, looked_at, looked_asn) values (?, ?, ?, ?, ?, ?, ?, ?, ?)
     on conflict (user_id) do update set consent = excluded.consent, email_hash = excluded.email_hash, decided_at = excluded.decided_at,
       source = excluded.source, country = excluded.country, gpc = excluded.gpc,
-      looked_at = case when ${heldYes} then cloud_sponsored_consent.looked_at end,
-      looked_asn = case when ${heldYes} then cloud_sponsored_consent.looked_asn end${guard}
+      looked_at = case when excluded.consent = 'granted' then nullif(max(coalesce(excluded.looked_at, 0), ${heldLook}), 0) end,
+      looked_asn = case when excluded.consent = 'granted' then
+        case when excluded.looked_at is not null and excluded.looked_at >= ${heldLook} then excluded.looked_asn
+          when ${heldYes} then cloud_sponsored_consent.looked_asn end end${guard}
   `).bind(
     userId, consent, emailHash, now, choice === "notice" ? "notice" : "answer", who.country,
     // A yes from a browser that sends Global Privacy Control, past the second confirm: it holds there.
     choice === "granted" && gpcOptsOut(who) ? 1 : 0,
+    lookedAt, lookedAsn,
     ...(guard && before ? [before.decided_at] : []),
   );
   // A no keeps nothing of where the person watched from: their address and device go too, in the same transaction.
@@ -688,6 +697,11 @@ async function handleAd(request: Request, env: GravityEnv, userId: string, now: 
     if (v3) {
       const computer = await ownCloudComputer(env, userId, body.instanceId);
       if (computer && (await chatRunsOn(env, userId, chatId, computer.instance_id))) targets = { instanceId: computer.instance_id, phoneId };
+      // A first reply on the account's own cloud computer, asked about before that computer saved the
+      // chat's copy: a proof is kept once per reply, so one counted now could never name the computer.
+      // Nothing is counted or asked of Gravity; the app asks once more a little later (`not_cloud`), as for
+      // any chat. A chat with no cloud computer named (the person's own machine) gets its ad as before.
+      else if (computer && (await chatRunsOn(env, userId, chatId, computer.instance_id, { newChat: true }))) return none("not_cloud");
     }
   } else {
     const switches = await gravitySwitches(env, settings);
@@ -697,8 +711,9 @@ async function handleAd(request: Request, env: GravityEnv, userId: string, now: 
     // A browser's Global Privacy Control from the US opts the whole account out, not just this card.
     const consent = await honorGpc(env, account, await readConsent(env, userId), who, now);
     if (!yesHolds(env, consent, who)) return none("consent");
-    // Pricing v3: never an ad before the account saw the notice.
-    if (v3 && consent.notice_seen_at == null && !(legacy && shownPlanIdOf(account) === "free")) return none("notice");
+    // Pricing v3: never an ad before the account saw the notice. On Free a yes
+    // given before Pricing v3 counts as seen (`adsOnOf`), for any app.
+    if (v3 && !adsOnOf(consent, account)) return none("notice");
     // Only a chat on one of the account's own DAEX Cloud computers (or, under Pricing v3, one
     // that holds its cloud iPhone): never one on the person's own machine otherwise.
     const computer = await ownCloudComputer(env, userId, body.instanceId);

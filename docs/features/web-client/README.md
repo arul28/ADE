@@ -87,8 +87,9 @@ Under `apps/desktop/src/renderer/webclient/` unless noted.
   `prs.ts`, `files.ts`, `sessionsPty.ts`, `project.ts`, `app.ts`, `misc.ts`,
   `account.ts`, `attention.ts`, `analytics.ts`, `providerAccounts.ts`,
   `macDesktop.ts`, `appControl.ts` (watch only), `githubStub.ts`, `search.ts`,
-  `remoteRuntime.ts`, `reconnectHold.ts`, `sessionLifecycleOverlay.ts`,
-  `sessionLifecycleSupport.ts`.
+  `remoteRuntime.ts`, `reconnectHold.ts`, `sessionLifecycleSupport.ts`
+  (the lifecycle overlay is `renderer/lib/sessionLifecycleOverlay.ts`, shared
+  with the desktop).
 - DAEX Cloud: `adeCloudSyncClient.ts` (stand-in sync client answering through
   the account reader; never dials, polls or wakes), `cloud.ts`
   (`window.ade.cloud` from the account server), `cloudBilling.ts`.

@@ -15,6 +15,7 @@
  * OpenCode would retry on its own.
  */
 import { BRAND } from "../../../shared/brand";
+import { cloudClientHeaders } from "../../../shared/cloudClientHeaders";
 import http from "node:http";
 import https from "node:https";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
@@ -267,6 +268,7 @@ export function createFreeModelsRelay(deps: FreeModelsRelayDeps): FreeModelsRela
     track(() => res.destroy());
 
     const headersFor = (token: string): Record<string, string> => ({
+      ...cloudClientHeaders(),
       authorization: `Bearer ${token}`,
       [CLOUD_FREE_MODELS_CHAT_HEADER.toLowerCase()]: registration.chatId,
       accept: typeof req.headers.accept === "string" ? req.headers.accept : "application/json",

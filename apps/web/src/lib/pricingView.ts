@@ -26,6 +26,8 @@ import {
   v3FullRateMilli,
   SMALL_NO_ADS_RATE,
   formatCount,
+  suggestPlan,
+  type PlanCost,
   type PricingPlan,
   type PricingSize,
 } from "./cloudPricing";
@@ -159,6 +161,43 @@ export function pricingViewFor(offer: SiteOffer, adsOnChoice: boolean): PricingV
       ? `bigger computers, the ${BRAND.CLOUD_NAME} Mac and the ${BRAND.CLOUD_NAME} iPhone`
       : `bigger computers and the ${BRAND.CLOUD_NAME} iPhone`,
   };
+}
+
+/** What the plan finder is asked: its sliders and its size. */
+export type FinderAsk = { computers: number; hoursEach: number; size: PricingSize; phoneMinutes: number; macMinutes: number };
+
+/** The finder's month on one view: what it uses (stored Medium-hours) and the plan it suggests. */
+export type FinderMonth = {
+  /** What the month uses on a paid plan. */
+  needed: number;
+  /** What Free's Small adds on Free only (0 with ads, or when Small is free there too). */
+  freeSmallHours: number;
+  /** Cloud computers the month takes: a Mac in use takes one. */
+  slots: number;
+  suggestion: { pick: PlanCost; other: PlanCost | null } | null;
+  /** Shown credits the month uses on the suggested plan (Free's Small counted when that plan is Free). */
+  shownNeeded: number;
+};
+
+/**
+ * The finder's month at the view's prices. Pure, so "With no ads" is the same
+ * sum on the no-ads view (`pricingViewFor(offer, false)`): every computer at
+ * its no-ads price, and the plan that fits it.
+ */
+export function finderMonthFor(view: PricingView, ask: FinderAsk): FinderMonth {
+  const machineOf = (id: string) => view.machines.find((machine) => machine.id === id);
+  const phone = machineOf("iphone");
+  const mac = machineOf("mac");
+  // Everything here is in the stored unit (Medium-hours); `view.credits` turns it into the credits shown.
+  const sizeRate = ask.size.rate > 0 ? (machineOf(ask.size.id)?.storedRate ?? ask.size.rate) : 0;
+  const exact = ask.computers * ask.hoursEach * sizeRate + ask.phoneMinutes * (phone?.storedRate ?? 0) + (mac ? ask.macMinutes * mac.storedRate : 0);
+  const needed = view.v3 ? exact : Math.round(exact);
+  // Free's Small with no ads uses credits there, and only there.
+  const freeSmallHours = view.v3 && ask.size.rate === 0 ? ask.computers * ask.hoursEach * view.freeSmallStoredRate : 0;
+  const slots = ask.computers + (mac && ask.macMinutes > 0 ? 1 : 0);
+  const suggestion = suggestPlan(needed, slots, { freeExtraHours: freeSmallHours });
+  const onFreeSmall = freeSmallHours > 0 && suggestion?.pick.plan.priceUsd === 0;
+  return { needed, freeSmallHours, slots, suggestion, shownNeeded: view.credits(needed + (onFreeSmall ? freeSmallHours : 0)) };
 }
 
 /** The view for this visitor, live with the server's answer and the control. */

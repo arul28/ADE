@@ -79,3 +79,55 @@ export function adeFreeModelById(modelId: string | null | undefined): AdeFreeMod
 export function isAdeFreeModelId(modelId: string | null | undefined): boolean {
   return adeFreeModelById(modelId) !== null;
 }
+
+/** A refusal from the account server for an ADE Free Model: its `CloudFreeModelsErrorCode` and its own sentence. */
+export type AdeFreeModelsServerRefusal = { code: string; message: string };
+
+/** A `CloudFreeModelsErrorCode` in a text: the account server's refusal of an ADE Free Model. */
+export const ADE_FREE_MODELS_REFUSAL_CODE = /\bfree_models_[a-z_]+\b/;
+
+/** Every message and raw response body on an error and the errors it wraps (`cause`, `error`, `data`, `response`). */
+function errorTexts(value: unknown, seen = new Set<unknown>()): string[] {
+  if (typeof value === "string") return value.trim() ? [value.trim()] : [];
+  if (!value || typeof value !== "object" || seen.has(value)) return [];
+  seen.add(value);
+  const record = value as Record<string, unknown>;
+  const response = record.response && typeof record.response === "object" ? record.response as Record<string, unknown> : null;
+  return [
+    ...[record.message, record.responseBody, response?.body].flatMap((text) => (typeof text === "string" && text.trim() ? [text.trim()] : [])),
+    ...errorTexts(record.data, seen),
+    ...errorTexts(record.cause, seen),
+    ...errorTexts(record.error, seen),
+  ];
+}
+
+/**
+ * The account server's refusal of an ADE Free Model in a failed model call,
+ * or null. The server answers an OpenAI-shaped error
+ * (`{ error: { code, message } }`, a 403 or 429); OpenCode passes on its
+ * sentence as the error's message and the raw answer as `response.body`.
+ * Read so the chat shows the server's sentence and keeps its code, instead
+ * of the sign-in failure a 403 otherwise reads as.
+ */
+export function adeFreeModelsRefusalOfError(error: unknown): AdeFreeModelsServerRefusal | null {
+  let code: string | null = null;
+  let message: string | null = null;
+  for (const text of errorTexts(error)) {
+    if (text.startsWith("{")) {
+      try {
+        const parsed = JSON.parse(text) as { error?: { code?: unknown; message?: unknown } } | null;
+        const body = parsed && typeof parsed === "object" ? parsed.error : null;
+        if (typeof body?.code === "string" && ADE_FREE_MODELS_REFUSAL_CODE.test(body.code)) {
+          code ??= body.code;
+          if (typeof body.message === "string" && body.message.trim()) message ??= body.message.trim();
+        }
+      } catch {
+        // A cut-off body: its code, if any, is read below.
+      }
+    }
+    const found = ADE_FREE_MODELS_REFUSAL_CODE.exec(text)?.[0];
+    if (found) code ??= found;
+    else if (!text.startsWith("{") && /Free Models/.test(text)) message ??= text;
+  }
+  return code && message ? { code, message } : null;
+}

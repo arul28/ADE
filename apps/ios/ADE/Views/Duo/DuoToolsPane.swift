@@ -373,13 +373,13 @@ struct DuoPaneActionMenu<Items: View>: View {
     if inBar && row {
       EmptyView()
     } else if inBar {
-      Menu {
+      ADEMenu {
         items()
       } label: {
         Label(title, systemImage: systemImage)
       }
     } else {
-      Menu {
+      ADEMenu {
         items()
       } label: {
         Image(systemName: systemImage)

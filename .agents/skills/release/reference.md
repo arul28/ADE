@@ -256,7 +256,7 @@ relevant preflights pass.
    test -f .github/workflows/release.yml
    test -f .github/workflows/release-core.yml
    test -f .github/workflows/release-publish.yml
-   gh workflow view release.yml --repo arul28/ADE
+   gh workflow view release.yml --repo arul28/DAEX
    ```
 
 6. For desktop releases, verify the workflow path is the intended one before
@@ -277,7 +277,7 @@ relevant preflights pass.
    This decides what the draft must contain in Phase 4:
 
    ```bash
-   gh variable get ADE_WINDOWS_PUBLIC_RELEASE_ENABLED --repo arul28/ADE 2>/dev/null || echo "unset"
+   gh variable get ADE_WINDOWS_PUBLIC_RELEASE_ENABLED --repo arul28/DAEX 2>/dev/null || echo "unset"
    ```
 
    - `1` means the release must carry macOS **and** Windows assets. Record
@@ -575,7 +575,7 @@ CI, and do not cancel or move the tag because of it.
 
 ```bash
 # RELEASE_SHA was recorded when the notes commit landed; do not re-read origin/main.
-gh api "repos/arul28/ADE/commits/$RELEASE_SHA/check-runs" \
+gh api "repos/arul28/DAEX/commits/$RELEASE_SHA/check-runs" \
   --jq '.check_runs[] | select(.name=="ci-pass") | {status,conclusion,html_url}'
 ```
 
@@ -587,7 +587,7 @@ matters here; each step below came from a release that waited on CI.
   (`gh run rerun "$RUN_ID" --failed`). GitHub refuses the rerun while any job
   in the run is still going, so in parallel start a fresh CI run on `main`'s
   head, but only while that head is still `RELEASE_SHA`:
-  `gh workflow run ci.yml --repo arul28/ADE --ref main`. If other PRs have
+  `gh workflow run ci.yml --repo arul28/DAEX --ref main`. If other PRs have
   merged since, a run on `main` tests their code, not this release's. A green `ci-pass` on
   either commit lets the tag through; tag on whichever lands first.
 - **The run is queued behind other CI:** cancel runs the release does not need,
@@ -628,7 +628,7 @@ was published — do **not** delete or move it. Wait for `ci-pass` to go green o
 the same SHA (or its release-notes-only parent), then rerun only the failed job:
 
 ```bash
-gh run rerun "$RUN_ID" --repo arul28/ADE --failed
+gh run rerun "$RUN_ID" --repo arul28/DAEX --failed
 ```
 
 The pushed tag triggers `.github/workflows/release.yml`, which calls
@@ -639,7 +639,7 @@ The pushed tag triggers `.github/workflows/release.yml`, which calls
 Find the run for the pushed tag/SHA:
 
 ```bash
-gh run list --repo arul28/ADE --workflow release.yml --event push \
+gh run list --repo arul28/DAEX --workflow release.yml --event push \
   --json databaseId,headBranch,headSha,status,conclusion,createdAt,url \
   --limit 20
 ```
@@ -650,8 +650,8 @@ Choose the run whose `headBranch` is `v<VERSION>` or whose `headSha` matches
 If this is a desktop-only release, `gh run watch` is fine:
 
 ```bash
-gh run view "$RUN_ID" --repo arul28/ADE --json status,conclusion,url,jobs
-gh run watch "$RUN_ID" --repo arul28/ADE --interval 60
+gh run view "$RUN_ID" --repo arul28/DAEX --json status,conclusion,url,jobs
+gh run watch "$RUN_ID" --repo arul28/DAEX --interval 60
 ```
 
 If iOS or Cloudflare is also in scope, poll instead and keep those legs
@@ -659,7 +659,7 @@ moving. `gh run watch` blocks the conductor for the whole notarization
 window.
 
 ```bash
-gh run view "$RUN_ID" --repo arul28/ADE --json status,conclusion,url,jobs
+gh run view "$RUN_ID" --repo arul28/DAEX --json status,conclusion,url,jobs
 # Poll on a timer between iOS/Cloudflare steps; do not exclusive-watch.
 ```
 
@@ -692,7 +692,7 @@ Do not start duplicate full release workflows.
 If a job fails or is cancelled:
 
 ```bash
-gh run rerun "$RUN_ID" --repo arul28/ADE --failed
+gh run rerun "$RUN_ID" --repo arul28/DAEX --failed
 ```
 
 If one mac notarization step sits far beyond recent normal history, treat it as
@@ -701,8 +701,8 @@ been about 6-8 minutes; use 12-15 minutes as the practical cutoff unless GitHub
 logs show useful progress. Cancel only the stuck run, then rerun failed jobs:
 
 ```bash
-gh run cancel "$RUN_ID" --repo arul28/ADE
-gh run rerun "$RUN_ID" --repo arul28/ADE --failed
+gh run cancel "$RUN_ID" --repo arul28/DAEX
+gh run rerun "$RUN_ID" --repo arul28/DAEX --failed
 ```
 
 If GitHub cannot recover after one narrow rerun, stop and report the failing job
@@ -715,10 +715,10 @@ When the workflow succeeds, the release should still be draft/private. Verify
 the draft before publishing:
 
 ```bash
-gh release view "v<VERSION>" --repo arul28/ADE --json tagName,isDraft,url,assets
+gh release view "v<VERSION>" --repo arul28/DAEX --json tagName,isDraft,url,assets
 rm -rf ".ade/tmp/release-v<VERSION>-verify"
 mkdir -p ".ade/tmp/release-v<VERSION>-verify"
-gh release download "v<VERSION>" --repo arul28/ADE \
+gh release download "v<VERSION>" --repo arul28/DAEX \
   --pattern latest-mac.yml \
   --dir ".ade/tmp/release-v<VERSION>-verify" \
   --clobber
@@ -728,7 +728,7 @@ cat ".ade/tmp/release-v<VERSION>-verify/latest-mac.yml"
 When `platforms` includes `win`, also pull the Windows updater feed:
 
 ```bash
-gh release download "v<VERSION>" --repo arul28/ADE \
+gh release download "v<VERSION>" --repo arul28/DAEX \
   --pattern latest.yml \
   --dir ".ade/tmp/release-v<VERSION>-verify" \
   --clobber
@@ -759,8 +759,8 @@ Required additionally when `platforms` includes `win`:
 Gate/asset agreement is a hard check, in both directions:
 
 ```bash
-WINDOWS_GATE="$(gh variable get ADE_WINDOWS_PUBLIC_RELEASE_ENABLED --repo arul28/ADE 2>/dev/null || echo unset)"
-WINDOWS_ASSETS="$(gh release view "v<VERSION>" --repo arul28/ADE --json assets \
+WINDOWS_GATE="$(gh variable get ADE_WINDOWS_PUBLIC_RELEASE_ENABLED --repo arul28/DAEX 2>/dev/null || echo unset)"
+WINDOWS_ASSETS="$(gh release view "v<VERSION>" --repo arul28/DAEX --json assets \
   --jq '[.assets[].name | select(test("win-x64|win32-x64|^latest\\.yml$|^install\\.ps1$"))] | length')"
 echo "gate=$WINDOWS_GATE windows_assets=$WINDOWS_ASSETS"
 ```
@@ -790,8 +790,8 @@ Also verify:
 Only after verification passes:
 
 ```bash
-gh release edit "v<VERSION>" --repo arul28/ADE --draft=false --latest
-gh api repos/arul28/ADE/releases/latest \
+gh release edit "v<VERSION>" --repo arul28/DAEX --draft=false --latest
+gh api repos/arul28/DAEX/releases/latest \
   --jq '{tag_name,draft,prerelease,html_url,asset_count:(.assets|length)}'
 ```
 
@@ -811,7 +811,7 @@ set -euo pipefail
 # The release event can take a few seconds to enqueue the runs.
 find_run() {
   local workflow="$1"
-  gh run list --repo arul28/ADE --workflow "$workflow" --event release \
+  gh run list --repo arul28/DAEX --workflow "$workflow" --event release \
     --json databaseId,headBranch,status,conclusion,url \
     --jq "[.[] | select(.headBranch==\"v<VERSION>\")][0].databaseId"
 }
@@ -819,7 +819,7 @@ run_id_ready() {
   [ -n "${1:-}" ] && [ "$1" != "null" ]
 }
 BREW_EXPECTED=0
-if [ "$(gh secret list --repo arul28/ADE --json name --jq 'any(.[]; .name == "HOMEBREW_TAP_DEPLOY_KEY")')" = "true" ]; then
+if [ "$(gh secret list --repo arul28/DAEX --json name --jq 'any(.[]; .name == "HOMEBREW_TAP_DEPLOY_KEY")')" = "true" ]; then
   BREW_EXPECTED=1
 fi
 for _ in 1 2 3 4 5 6; do
@@ -845,9 +845,9 @@ fi
 While iOS or Cloudflare is still in flight, poll — do not `wait` yet:
 
 ```bash
-gh run view "$NPM_RUN_ID" --repo arul28/ADE --json status,conclusion,url
+gh run view "$NPM_RUN_ID" --repo arul28/DAEX --json status,conclusion,url
 if [ -n "${BREW_RUN_ID:-}" ] && [ "$BREW_RUN_ID" != "null" ]; then
-  gh run view "$BREW_RUN_ID" --repo arul28/ADE --json status,conclusion,url
+  gh run view "$BREW_RUN_ID" --repo arul28/DAEX --json status,conclusion,url
 fi
 ```
 
@@ -855,17 +855,17 @@ Desktop-only, or joining after the other legs finished. Watch both in
 parallel so neither wait starts only after the other has already completed:
 
 ```bash
-gh run watch "$NPM_RUN_ID" --repo arul28/ADE --interval 30 --exit-status &
+gh run watch "$NPM_RUN_ID" --repo arul28/DAEX --interval 30 --exit-status &
 NPM_WATCH=$!
 if [ -n "${BREW_RUN_ID:-}" ] && [ "$BREW_RUN_ID" != "null" ]; then
-  gh run watch "$BREW_RUN_ID" --repo arul28/ADE --interval 30 --exit-status &
+  gh run watch "$BREW_RUN_ID" --repo arul28/DAEX --interval 30 --exit-status &
   BREW_WATCH=$!
 fi
 wait "$NPM_WATCH"
 [ -n "${BREW_WATCH:-}" ] && wait "$BREW_WATCH"
-gh run view "$NPM_RUN_ID" --repo arul28/ADE --json conclusion,url --exit-status
+gh run view "$NPM_RUN_ID" --repo arul28/DAEX --json conclusion,url --exit-status
 if [ -n "${BREW_RUN_ID:-}" ] && [ "$BREW_RUN_ID" != "null" ]; then
-  gh run view "$BREW_RUN_ID" --repo arul28/ADE --json conclusion,url --exit-status
+  gh run view "$BREW_RUN_ID" --repo arul28/DAEX --json conclusion,url --exit-status
 fi
 RUNTIME_VERSION=$(npm view @ade-dev/runtime version)
 DARWIN_VERSION=$(npm view @ade-dev/runtime-darwin-arm64 version)
@@ -1104,12 +1104,12 @@ the newest run whose **job for that surface** concluded `success`. Job names are
 a skipped job is not a success and does not appear in `jobs` at all.
 
 ```bash
-runs="$(gh run list --repo arul28/ADE --workflow deploy-web.yml --branch main \
+runs="$(gh run list --repo arul28/DAEX --workflow deploy-web.yml --branch main \
   --json databaseId --limit 20 --jq '.[].databaseId')"
 for surface in webclient account-directory webhook-relay tunnel-relay password-key-service push-relay; do
   base=""
   for id in $runs; do
-    sha="$(gh run view "$id" --repo arul28/ADE --json headSha,jobs \
+    sha="$(gh run view "$id" --repo arul28/DAEX --json headSha,jobs \
       --jq "if any(.jobs[]; .name==\"$surface\" and .conclusion==\"success\") then .headSha else empty end")"
     if [ -n "$sha" ]; then base="$sha"; break; fi
   done
@@ -1146,18 +1146,18 @@ never deployed this commit, which is a manual-deploy case, not a pass:
 
 ```bash
 RELEASE_SHA="$(git rev-parse origin/main)"
-RUN_ID="$(gh run list --repo arul28/ADE --workflow deploy-web.yml \
+RUN_ID="$(gh run list --repo arul28/DAEX --workflow deploy-web.yml \
   --json databaseId,headSha --limit 50 \
   --jq "[.[] | select(.headSha == \"$RELEASE_SHA\")] | .[0].databaseId // empty")"
 [ -n "$RUN_ID" ] || echo "no deploy-web.yml run for $RELEASE_SHA — deploy by hand"
-[ -n "$RUN_ID" ] && gh run view "$RUN_ID" --repo arul28/ADE --json status,conclusion,jobs
+[ -n "$RUN_ID" ] && gh run view "$RUN_ID" --repo arul28/DAEX --json status,conclusion,jobs
 ```
 
 A `workflow_dispatch` run deploys **every** surface — use it as the manual full
 reconcile when the automatic run is untrustworthy:
 
 ```bash
-gh workflow run deploy-web.yml --repo arul28/ADE
+gh workflow run deploy-web.yml --repo arul28/DAEX
 ```
 
 Any surface whose baseline came back `UNKNOWN` goes through that dispatch.

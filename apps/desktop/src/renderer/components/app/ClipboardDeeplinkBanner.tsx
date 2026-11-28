@@ -93,7 +93,10 @@ export function ClipboardDeeplinkBanner(): null {
           dismiss: { onDismiss },
         }
       : null,
-    { placement: "floating", priority: APP_BANNER_PRIORITY.prompt },
+    // Docked, in flow: floating over the page it covered the Settings search at the narrowest window.
+    // Ranked with the app banners, after account and project problems: it answers a link the person
+    // just copied, so it must not fold behind the integration banners' "N more".
+    { placement: "docked", priority: APP_BANNER_PRIORITY.app },
   );
 
   return null;

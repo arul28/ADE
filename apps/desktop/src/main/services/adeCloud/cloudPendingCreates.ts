@@ -129,7 +129,7 @@ function isNotFound(error: unknown): boolean {
 }
 
 /** The instance, null when the provider no longer has it (404), undefined when ADE couldn't ask. */
-async function lookUp(client: CloudProvider, instanceId: string, logger: Logger): Promise<CloudInstance | null | undefined> {
+export async function lookUpCloudInstance(client: Pick<CloudProvider, "getInstance">, instanceId: string, logger: Logger): Promise<CloudInstance | null | undefined> {
   try {
     return await client.getInstance(instanceId);
   } catch (error) {
@@ -158,7 +158,7 @@ export async function deleteCloudInstanceConfirmed(
     }
   }
   for (let attempt = 0; attempt < DELETE_CONFIRM_ATTEMPTS; attempt += 1) {
-    const instance = await lookUp(client, instanceId, deps.logger);
+    const instance = await lookUpCloudInstance(client, instanceId, deps.logger);
     if (instance === null || instance?.status === "deleted") return true;
     await deps.sleep(DELETE_CONFIRM_POLL_MS);
   }
@@ -235,7 +235,7 @@ export async function reconcileCloudPendingCreate(
     if (instance.metadata.ade_request_id === record.requestId) candidates.set(instance.id, instance);
   }
   for (const id of record.instanceIds) {
-    if (!candidates.has(id)) candidates.set(id, await lookUp(client, id, deps.logger));
+    if (!candidates.has(id)) candidates.set(id, await lookUpCloudInstance(client, id, deps.logger));
   }
   for (const [id, known] of candidates) {
     if (!record.instanceIds.includes(id)) deps.store.attach(record.requestId, id);

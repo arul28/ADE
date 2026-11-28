@@ -209,6 +209,11 @@ export async function deleteCloudLaneWithCheck(input: CloudLaneDeleteOptions & {
     setDeletePhase(instanceId, "deleting");
     progress("Deleting its computer…");
     const done = await deleteCloudLane(instanceId, { skipCheck: true, keepChats, ...(input.onlyChats ? { onlyChats: input.onlyChats } : {}) });
+    if (!done.ok && done.retryLater) {
+      // Nothing broke (a Mac still saving its drive): a plain notice to try again, no report.
+      showToast({ id: toastId, tone: "info", title: `${laneName} isn't deleted yet`, message: done.message, durationMs: READABLE_TOAST_DURATION_MS, replayMask: { title: true } });
+      return false;
+    }
     if (!done.ok) return fail(new Error(done.message));
     deleted = true;
     setDeletePhase(instanceId, "deleted");

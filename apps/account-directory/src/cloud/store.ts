@@ -286,6 +286,9 @@ export type ComputerRow = {
   mac_start_token?: string | null;
   mac_boot_job_id?: string | null;
   mac_boot_failures?: number | null;
+  /** A launch's delete that waits on the drive's save (`deleteLaunchComputer`): when it was asked, and its `{ who, reason }`. */
+  mac_delete_after_save_at?: number | null;
+  mac_delete_after_save_json?: string | null;
 };
 
 export type AccountRow = {
@@ -681,6 +684,14 @@ export async function listComputers(env: CloudDb, userId: string): Promise<Compu
 }
 
 /**
+ * The computers the person sees (the instance list, the account read): a launch's Mac that waits only for its
+ * delete (`deleteLaunchComputer`) is left out, as it is from the limit, and reported with the deleted ids.
+ */
+export async function listShownComputers(env: CloudDb, userId: string): Promise<ComputerRow[]> {
+  return (await listComputers(env, userId)).filter((computer) => computer.mac_delete_after_save_at == null);
+}
+
+/**
  * Holds a statement back unless the row still reads what the caller read, so two
  * requests racing a status change (the idle call and a tick or read) charge once.
  */
@@ -910,8 +921,11 @@ export function deleteLogStatement(
   now: number,
 ): D1PreparedStatement {
   const events = args.events ? JSON.stringify(args.events.slice(-500)) : null;
-  return env.DB.prepare("insert into cloud_delete_log (instance_id, user_id, who, reason, events_json, created_at) values (?, ?, ?, ?, ?, ?)")
-    .bind(computer.instance_id, computer.user_id, args.who, args.reason, events, now);
+  // Once per computer: a second close of a closed row (the tick's gone check racing a delete) logs nothing.
+  return env.DB.prepare(`
+    insert into cloud_delete_log (instance_id, user_id, who, reason, events_json, created_at)
+    select ?, ?, ?, ?, ?, ? where exists (select 1 from cloud_computers where instance_id = ? and deleted_at is null)
+  `).bind(computer.instance_id, computer.user_id, args.who, args.reason, events, now, computer.instance_id);
 }
 
 /** A launch whose computer was deleted before it finished: it ends with this error, and Retry makes a new computer. */
@@ -1283,6 +1297,8 @@ export function accountComputerCountSql(userIdSql: string, { moveFrom = null, cu
       + ` and ${counts("cc")}`
       // A Mac the switch no longer shows this account doesn't count (`macReaches`): it holds only its drive.
       + (hideMacs ? " and cc.type <> 'mac'" : "")
+      // A launch's Mac that waits only for its delete (`deleteLaunchComputer`) holds no place.
+      + " and cc.mac_delete_after_save_at is null"
       + ")",
     binds: moveSources ? [moveFrom, moveFrom, cutoff] : ["", cutoff, cutoff],
   };
@@ -1293,8 +1309,8 @@ const countsTowardLimit = (computer: Pick<ComputerRow, "instance_id" | "created_
   !isPendingId(computer.instance_id) || computer.created_at > now - PENDING_TIMEOUT_MS;
 
 /** The computers `computers` (one account's, not deleted) count toward the limit; as `accountComputerCountSql` with nothing left out. */
-export function countedComputers(all: Pick<ComputerRow, "instance_id" | "moving_from" | "created_at" | "type">[], now: number, { hideMacs = false }: { hideMacs?: boolean } = {}): number {
-  const computers = hideMacs ? all.filter((computer) => computer.type !== "mac") : all;
+export function countedComputers(all: Pick<ComputerRow, "instance_id" | "moving_from" | "created_at" | "type" | "mac_delete_after_save_at">[], now: number, { hideMacs = false }: { hideMacs?: boolean } = {}): number {
+  const computers = all.filter((computer) => computer.mac_delete_after_save_at == null && (!hideMacs || computer.type !== "mac"));
   const moving = new Set(computers.filter((computer) => computer.moving_from != null && countsTowardLimit(computer, now)).map((computer) => computer.moving_from));
   return computers.filter((computer) => !moving.has(computer.instance_id) && countsTowardLimit(computer, now)).length;
 }
@@ -1652,12 +1668,20 @@ async function startFreshPeriod(
 ): Promise<AccountRow> {
   const computers = await listComputers(env, account.user_id);
   const statements: D1PreparedStatement[] = [];
-  for (const computer of computers) statements.push(...settleStatements(env, computer, now, undefined, { partial: true }));
+  // Each held to the row as read: a stop or a price move that charged the stretch since (a request, the
+  // Mac tick beside the minute tick) is never charged again, and its new stretch isn't restarted.
   // Open stretches restart at the boundary (a free update window keeps its future start); a Mac's at its last whole minute charged.
-  statements.push(env.DB.prepare(`
-    update cloud_computers set awake_since = case when provider = 'nomac' then awake_since + ((cast(? as integer) - awake_since) / 60000) * 60000 else ? end
-    where user_id = ? and awake_since is not null and awake_since <= ?
-  `).bind(now, now, account.user_id, now));
+  for (const computer of computers) {
+    if (computer.awake_since == null || computer.awake_since > now) continue;
+    const guard = statusGuard(computer);
+    statements.push(
+      ...settleStatements(env, computer, now, guard, { partial: true }),
+      env.DB.prepare(`
+        update cloud_computers set awake_since = case when provider = 'nomac' then awake_since + ((cast(? as integer) - awake_since) / 60000) * 60000 else ? end
+        where instance_id = ? and ${guard.sql}
+      `).bind(now, now, computer.instance_id, ...guard.binds),
+    );
+  }
   // A running credits phone's minutes its provider hasn't billed yet go into the ending period, at its time
   // so far, before the earned draw reads `used_milli`; its later answers add nothing to the new period
   // (`phoneCreditStatements` counts a phone only in the period it started). Held to the period read, so

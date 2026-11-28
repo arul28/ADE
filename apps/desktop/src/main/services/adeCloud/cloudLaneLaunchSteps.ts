@@ -142,6 +142,15 @@ export class LaunchCancelled extends Error {
 }
 
 /**
+ * The server says the launch is cancelled (from the web, the phone, the CLI
+ * or another desktop): the card shows a cancel, never a failure with a Retry.
+ * `endNote`: what the sign-in wait cost, when it ended there.
+ */
+export class LaunchCancelledOnServer extends Error {
+  constructor(readonly endNote: string | null) { super("Launch cancelled on the server."); }
+}
+
+/**
  * A failure whose message is already the plain sentence to show. `refusal`:
  * the server's refusal code when the card offers a way out of its own (the
  * computer limit card).

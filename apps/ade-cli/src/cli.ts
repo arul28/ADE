@@ -138,6 +138,7 @@ import {
 } from "./commands/triage";
 import { redactDiagnosticText } from "./services/diagnostics/diagnosticReport";
 import { BRAND } from "../../desktop/src/shared/brand";
+import { CLOUD_LAUNCH_IN_USE_CANCEL_NOTE } from "../../desktop/src/shared/chatLaunch";
 export { readInstalledDesktopVersion };
 import {
   MAX_STATUS_NOTE_CHARACTERS,
@@ -767,6 +768,7 @@ import { cloudDeleteFreezeRefusal, liftCloudDeleteFreeze, liftCloudSleepFreeze }
 import { cloudMoveSendRefusal, isCloudMoveRefusal, isRemoteTurnStart } from "./services/power/cloudMoveMark";
 import { REMOTE_WORK_HOLD_REASON, createCloudRemoteWorkHold } from "./services/power/cloudRemoteWorkHold";
 import { CLOUD_COMPUTER_MOVING_CODE, CLOUD_COMPUTER_MOVING_SENTENCE } from "../../account-directory/src/cloud/contract";
+import { cloudClientHeaders } from "../../desktop/src/shared/cloudClientHeaders";
 import { encodeCodedErrorMessage } from "../../desktop/src/shared/codedError";
 import { isAdeCloudComputer, isAdeCloudMac } from "../../desktop/src/main/services/adeCloud/cloudComputerRules";
 import { endProviderLoginGateHold, holdProviderLoginGate } from "../../desktop/src/main/services/providerLogins/providerLoginHooks";
@@ -3130,6 +3132,7 @@ ${CHAT_CLOUD_HELP}    $ daex chat actions --personal --text            List mach
     $ daex chat launches --text                     List new-lane launches running or recently finished on the brain
     $ daex chat launch-status <launch>              One launch's stages (exit 1 when unknown or expired)
     $ daex chat launch-cancel <launch>              Cancel a launch before its agent starts; deletes its chat, lane, and branch
+                                                    (a cloud launch: its computer too, with any other work on it; launch-status says so)
     $ daex chat send <session> --text "next step"   Send a message; steers automatically if the turn is active
     $ daex chat show <session>                      Session summary (title, provider, model, activity report)
     $ daex chat status <session>                    Live turn status: RUNNING / BLOCKED / WAITING / IDLE
@@ -12373,6 +12376,8 @@ export function formatChatLaunch(value: unknown): string {
     ["stages", formatChatLaunchStages(snapshot)],
     ["now", liveDetail ? `${asString(live!.id) ?? "?"}: ${liveDetail}` : null],
     ["queued", queued > 0 ? `${queued} message${queued === 1 ? "" : "s"}` : null],
+    // Someone used its computer meanwhile: `launch-cancel` deletes that work too.
+    ["cancel", isRecord(snapshot.cloud) && snapshot.cloud.computerInUse === true && (snapshot.phase === "running" || snapshot.phase === "failed") ? CLOUD_LAUNCH_IN_USE_CANCEL_NOTE : null],
     ["error", snapshot.error],
     ["wait", wrapper?.error === "timed_out" ? `timed out after ${String(wrapper.elapsedMs)}ms` : null],
     ["link", wrapper?.link],
@@ -22364,7 +22369,8 @@ function formatCloudAccount(value: unknown): string {
   const earned = cloudEarnedHoursOf(account as Pick<CloudAccountState, "earnedHours">);
   const earnedLine = earned.grantedMilli > 0 ? `\n${words.num(earned.leftMilli)} earned ${words.noun} left (they never expire).` : "";
   const freePlan = cloudFreePlanOf(account as Pick<CloudAccountState, "freePlan">);
-  const freeLine = freePlan.sentence ? `\n${freePlan.sentence}` : "";
+  // Free only: on a paid plan the free plan's refusal no longer applies.
+  const freeLine = account.plan === "free" && freePlan.state === "refused" && freePlan.sentence ? `\n${freePlan.sentence}` : "";
   // The free plan's GitHub rules: why the free hours wait, and where to act (connect GitHub, or a card with no charge, in the app).
   const github = freePlan.github;
   const githubLine = github && github.state !== "ok" && github.sentence
@@ -31490,7 +31496,7 @@ async function runServe(
           const token = await auth.getAccessToken();
           const response = await fetch(`${base.replace(/\/+$/, "")}/cloud/wake`, {
             method: "clear" in wake ? "DELETE" : "PUT",
-            headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+            headers: { ...cloudClientHeaders(), "content-type": "application/json", authorization: `Bearer ${token}` },
             body: JSON.stringify("clear" in wake ? { instanceId: wake.instanceId } : wake),
             signal: AbortSignal.timeout(15_000),
           });
@@ -38532,6 +38538,18 @@ function formatSheetTime(value: unknown): string {
   return `${minutes}:${(seconds - minutes * 60).toFixed(1).padStart(4, "0")}`;
 }
 
+/**
+ * The clear-the-screen check, printed where an agent files and reviews proof:
+ * a capture takes whatever is on screen, and many agents never open the proof
+ * skill (or see it cut short), so the steps travel with the command output.
+ * Generic on purpose: it names kinds of clutter, never one app's notices.
+ */
+const PROOF_CLEAR_SCREEN_CHECK =
+  "Anything in it besides the subject (a banner, toast, popup, cookie bar, promo or trial card, chat popup, open menu)? "
+  + "Unless that is what the proof is about, close it with the control that only hides it "
+  + "(×, Not now, Got it, Escape; a cookie bar on a page you are testing: \"Necessary only\"; never Accept, Upgrade or Delete), "
+  + "capture again, and `daex proof rm` this one.";
+
 /** `ade proof review --text`: the file, its size and length, the contact sheet, then one finding per line. */
 function formatProofReview(value: unknown): string {
   const record = (unwrapActionEnvelope(value) ?? {}) as Record<string, unknown>;
@@ -38563,7 +38581,7 @@ function formatProofReview(value: unknown): string {
   if (otherProof.length) {
     lines.push(`also  ${otherProof.map((entry) => `${String(entry.id)} (${String(entry.kind)})`).join(", ")}: \`daex proof review <id>\``);
   }
-  lines.push("look  Open the image. Only the subject on screen (no banners, toasts, dev overlays, other windows)? Subject fills the frame (no big empty areas) and reads at phone size? Captions short? No secrets? If not: fix the stage, record again, `daex proof rm` this one.");
+  lines.push(`look  Open the image. ${PROOF_CLEAR_SCREEN_CHECK} Also check: no dev overlays or other windows, the subject fills the frame (no big empty areas) and reads at phone size, captions are short, no secrets.`);
   return lines.join("\n");
 }
 
@@ -44047,7 +44065,10 @@ function proofReviewNudgeLines(value: unknown, formatter?: FormatterId): string[
     if (isRecord(artifact) && (filedByScreen || asString(artifact.citation))) add(artifact.id);
   }
   if (!ids.size) return [];
-  return [`next: for proof a person will see, run ${[...ids].map((id) => `\`daex proof review ${id} --text\``).join(", ")} and fix what it shows (skill: ade-proof-artifacts)`];
+  const reviews = [...ids].map((id) => `\`daex proof review ${id} --text\``).join(", ");
+  return [
+    `next: before you show it, look at it. ${PROOF_CLEAR_SCREEN_CHECK} Then run ${reviews} and fix what it shows (skill: daex-proof-artifacts)`,
+  ];
 }
 
 /** The first line of a browser command's text output: which browser it ran in, when that needs saying. */

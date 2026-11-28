@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { CLOUD_COMPUTER_LIMIT_CODE, CLOUD_OUTSIDE_AGENT_FREE_CODE, cloudCatalogOf, readCloudComputerLimitDetail } from "../../../shared/adeCloud";
+import { isAdeFreeModelId } from "../../../shared/adeFreeModels";
 import { isChatLaunchCloudStageId } from "../../../shared/chatLaunch";
 import { cloudTier, type CloudTier } from "../../../shared/cloudTiers";
 import { normalizeGitRemoteIdentity } from "../../../shared/crossMachineHandoff";
@@ -30,6 +31,7 @@ import {
   CREATE_IN_PROGRESS_POLL_MS,
   CREATE_IN_PROGRESS_WAIT_MS,
   LaunchCancelled,
+  LaunchCancelledOnServer,
   LaunchStepError,
   SERVER_LAUNCH_POLL_MS,
   SERVER_LAUNCH_SLOW_POLL_MS,
@@ -334,6 +336,20 @@ export function createCloudLaneComputerStages(
     };
     const repository = record.project.identity.replace(/^github\.com\//i, "");
     const state = server.state;
+    // Someone used the computer meanwhile (a terminal, another chat): the card's Cancel says that work goes too.
+    const inUse = server.computerInUse === true;
+    if ((record.snapshot.cloud.computerInUse === true) !== inUse) {
+      if (inUse) record.snapshot.cloud.computerInUse = true;
+      else delete record.snapshot.cloud.computerInUse;
+      publish(record, { persist: false });
+    }
+    // The person moved the chat to a free model in its sign-in step: the launch shows the model that answers.
+    // Only the shown model: a Retry still sends the first choice, and the server keeps the move.
+    const movedTo = server.request?.chat?.modelId;
+    if (movedTo && isAdeFreeModelId(movedTo) && record.snapshot.modelId !== movedTo) {
+      record.snapshot.modelId = movedTo;
+      publish(record);
+    }
     const computerMade = Boolean(server.instanceId) && state !== "making";
     // A Mac waits in the server's queue, then starts: the row says the server's sentence while it does.
     const macWaiting = !computerMade && server.os === "mac" ? server.mac?.message?.trim() || null : null;
@@ -398,7 +414,6 @@ export function createCloudLaneComputerStages(
   const serverFailure = (server: CloudLaunchRecord, onSignIn: boolean): LaunchStepError => {
     // A launch that ended in its sign-in step says whether its wait was charged (the server's `endNote`).
     const note = server.endNote ? ` ${server.endNote}` : "";
-    if (server.state === "cancelled") return new LaunchStepError(`This launch was cancelled on ${BRAND.CLOUD_NAME}.${note}`, null, onSignIn);
     const failed = server.stages.find((stage) => stage.status === "failed");
     return new LaunchStepError(`${clip(server.error ?? failed?.error ?? "The new computer couldn't start the lane.", 400)}${note}`, null, onSignIn);
   };
@@ -546,7 +561,8 @@ export function createCloudLaneComputerStages(
           assertActive(record, signal);
           if (snapshot) return snapshot;
         }
-        if (server.state === "failed" || server.state === "cancelled") throw serverFailure(server, endedOnSignIn);
+        if (server.state === "cancelled") throw new LaunchCancelledOnServer(server.endNote ?? null);
+        if (server.state === "failed") throw serverFailure(server, endedOnSignIn);
         // A provider sign-in waits on a person: the time to find the launch starts again after it.
         if (server.state === "waiting_for_sign_in") clonedAt = null;
         const signedIn = server.state === "joined" || server.state === "running" || server.state === "done";

@@ -343,7 +343,8 @@ extension CloudServerClient {
   private struct LaunchList: Decodable { let launches: [CloudLaunchRecord] }
 
   func modelCatalog() async throws -> CloudModelCatalog {
-    try decode(CloudModelCatalog.self, from: try await send("GET", "cloud/models"))
+    // This app knows free models (their Free page and consent): the server lists them only for an app that says so.
+    try decode(CloudModelCatalog.self, from: try await send("GET", "cloud/models", query: [URLQueryItem(name: "freeModels", value: "1")]))
   }
 
   /// A file the first message names, sent before the start (raw bytes). The

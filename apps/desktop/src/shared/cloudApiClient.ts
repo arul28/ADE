@@ -18,6 +18,7 @@ import {
   CLOUD_CHAT_PROOF_MIME,
   CLOUD_CHAT_PROOF_SOURCE_HEADER,
   CLOUD_INSTANCE_HEADER,
+  CLOUD_MODELS_FREE_QUERY,
   CLOUD_PATHS,
   cloudBackupPath,
   cloudCapsulePath,
@@ -117,8 +118,6 @@ import {
   type CloudLinearQueryResult,
   type CloudFreeModelsSeenRequest,
   type CloudFreeModelsState,
-  CLOUD_PRICING_HEADER,
-  CLOUD_PRICING_VERSION,
   type CloudAdProofAnswer,
   type CloudAdSentRequest,
   type CloudSponsoredAdAnswer,
@@ -130,6 +129,8 @@ import {
   type CloudSponsoredState,
 } from "../../../account-directory/src/cloud/contract";
 import { BRAND } from "./brand";
+import type { CloudSponsoredRefusal } from "./adeCloud";
+import { cloudClientHeaders } from "./cloudClientHeaders";
 
 export type CloudApiFetch = (input: string, init?: RequestInit) => Promise<Response>;
 
@@ -158,6 +159,14 @@ export class CloudApiError extends Error {
   }
 }
 
+/** The ads answer's refusals the person reads: its hourly limit, a country without ads, a yes that needs a second confirm. */
+const SPONSORED_REFUSAL_CODES: ReadonlySet<string> = new Set(["rate_limited", "unavailable", "sponsored_confirm"]);
+
+/** An ads answer's refusal the person reads (`CloudSponsoredRefusal`), or null for a real failure. */
+export function cloudSponsoredRefusalOf(error: unknown): CloudSponsoredRefusal | null {
+  return error instanceof CloudApiError && SPONSORED_REFUSAL_CODES.has(error.code) ? { refused: true, message: error.message } : null;
+}
+
 const DEFAULT_TIMEOUT_MS = 30_000;
 /** Sleep, wake, resize and update: the server waits on its provider, and a move between hosts takes minutes. */
 const LIFECYCLE_TIMEOUT_MS = 3 * 60_000;
@@ -184,9 +193,9 @@ export function createCloudApiClient(options: CloudApiClientOptions) {
     const limitMs = init.timeoutMs ?? timeoutMs;
     const startedAt = Date.now();
     const outOfTime = () => new CloudApiError(`${BRAND.CLOUD_NAME} did not answer in time. Try again.`, "timeout", 0);
-    // Every call says this build knows Pricing v3 (`CLOUD_PRICING_HEADER`): the server
+    // Every call says this build knows Pricing v3 (`cloudClientHeaders`): the server
     // treats a call without it as an older build (no `pricing`, the old ad rules).
-    const headers: Record<string, string> = { accept: "application/json", [CLOUD_PRICING_HEADER]: CLOUD_PRICING_VERSION, ...init.headers };
+    const headers: Record<string, string> = { accept: "application/json", ...cloudClientHeaders(), ...init.headers };
     if (!init.anonymous) {
       let timer: ReturnType<typeof setTimeout> | undefined;
       const late = new Promise<never>((_resolve, reject) => {
@@ -400,8 +409,8 @@ export function createCloudApiClient(options: CloudApiClientOptions) {
       request<CloudAccountSignIns>("PUT", `${CLOUD_PATHS.signIns}/${encodeURIComponent(signInId)}`, { body: { key } }),
     removeAccountSignIn: (signInId: string) =>
       request<CloudAccountSignIns>("DELETE", `${CLOUD_PATHS.signIns}/${encodeURIComponent(signInId)}`),
-    /** Models per provider, for a picker before any computer exists. */
-    modelCatalog: () => request<CloudModelCatalog>("GET", CLOUD_PATHS.models),
+    /** Models per provider, for a picker before any computer exists. This app knows free models (their Free page and consent), so it asks for them. */
+    modelCatalog: () => request<CloudModelCatalog>("GET", `${CLOUD_PATHS.models}?${CLOUD_MODELS_FREE_QUERY}=1`),
     /* ---- Lanes kept without a computer (impl-renderer-core; ADE Web) ---- */
     /** The account's lanes whose computer was freed or removed. A server from before them has none (404). */
     lanesWithoutComputer: async () =>

@@ -43,6 +43,12 @@ import { BRAND } from "../../desktop/src/shared/brand";
  */
 type Args = { words: string[]; flags: Map<string, string | true>; afterDashes: string[]; root: () => string };
 
+/** A flag's value; `--env` repeats (`--env A=1 --env B=2`), its values joined as one list, never the last alone. */
+function setFlag(flags: Map<string, string | true>, name: string, value: string): void {
+  const before = flags.get(name);
+  flags.set(name, name === "--env" && typeof before === "string" ? `${before} ${value}` : value);
+}
+
 /** Words, `--flag value` / `--flag=value` / bare `--flag`, and everything after `--` (an app's launch arguments). */
 function readArgs(tokens: string[], valueFlags: ReadonlySet<string>, root: () => string): Args {
   const words: string[] = [];
@@ -57,9 +63,9 @@ function readArgs(tokens: string[], valueFlags: ReadonlySet<string>, root: () =>
     }
     const eq = token.indexOf("=");
     if (eq > 0) {
-      flags.set(token.slice(0, eq), token.slice(eq + 1));
+      setFlag(flags, token.slice(0, eq), token.slice(eq + 1));
     } else if (valueFlags.has(token) && index + 1 < head.length) {
-      flags.set(token, head[index + 1]!);
+      setFlag(flags, token, head[index + 1]!);
       index += 1;
     } else {
       flags.set(token, true);

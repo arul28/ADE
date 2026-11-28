@@ -371,7 +371,7 @@ const ADE_ACTION_INPUT_CONTRACTS: AdeActionInputContractTable = {
       example: "daex cloud lanes --stale --text",
     },
     lane_show: {
-      description: "One DAEX Cloud lane (as in lanes) and its saved chats [{chatId, machineKey, title, provider, model, updatedAt}]. No wake.",
+      description: "One DAEX Cloud lane (as in lanes) and its saved chats [{chatId, machineKey, title, provider, model, updatedAt}], with creditScale (Pricing v3: the computer's hoursRate times it is its credits an hour). No wake.",
       input: "object { lane: string (its name, id, branch or DAEX link; a name two lanes share is refused with their ids) }",
       example: "daex cloud lanes show fix-login --text",
     },
@@ -763,7 +763,7 @@ const ADE_ACTION_INPUT_CONTRACTS: AdeActionInputContractTable = {
     },
     queueLaunchMessage: {
       description: "Queue a message for a new-lane launch whose chat is still being set up; it is sent in order once the agent starts.",
-      input: "object { launchId: uuid, text: string, displayText?, attachments? }",
+      input: "object { launchId: uuid, text: string, displayText?, attachments?, contextAttachments?, clientSendId?: string }",
       example: "daex actions run chat.queueLaunchMessage --input-json '{\"launchId\":\"6f1c…\",\"text\":\"also check CI\"}'",
     },
     completeLaunchClient: {

@@ -2,6 +2,7 @@ import { useEffect, useSyncExternalStore } from "react";
 import type { CloudAccountState, CloudFreeModelsState, CloudMachinesResult, CloudSponsoredChoice, CloudSponsoredConsent, CloudSponsoredState } from "../../shared/adeCloud";
 import { useAdeCloudEnabled } from "./cloudAccess";
 import { BRAND } from "../../shared/brand";
+import { AdeExpectedError } from "../../shared/expectedError";
 
 /**
  * The ADE Cloud account (plan, hours, disk, referral) for the always-on
@@ -99,6 +100,12 @@ export async function setCloudSponsoredConsent(consent: CloudSponsoredChoice, co
     throw error;
   }
   if (!next) throw new Error(`${BRAND.NAME} couldn't reach your account. Try again in a moment.`);
+  if ("refused" in next) {
+    // The server's reason (its hourly limit, a country without ads, a yes that needs a second confirm):
+    // the person's to read, not a failure. The account is read again, as for a refusal above.
+    if (current === generation) refreshCloudAccount();
+    throw new AdeExpectedError(next.message, "user");
+  }
   // Another account signed in meanwhile: this answer was the old account's.
   if (current !== generation) return;
   noteCloudSponsoredState(next);
@@ -251,16 +258,18 @@ export function cloudAccountNow(): CloudAccountState | null {
   return account;
 }
 
-const pricedPhoneId = () => account?.pricing?.phone?.phoneId ?? null;
+const phonePriced = () => account?.pricing != null && account.phone?.access === "on";
+const notPriced = () => false;
 
 /**
- * Pricing v3's live cloud iPhone id from the account (`pricing.phone.phoneId`),
- * or null. A string, so a big surface (the chat pane) re-renders only when it
- * changes, not on every account read.
+ * Whether Pricing v3 prices this account's cloud iPhone: the account has the
+ * phone and the v3 prices. It changes with the plan, not when a phone starts,
+ * so a stale read never hides a phone that just started. A boolean, so a big
+ * surface (the chat pane) re-renders only when it changes.
  */
-export function useCloudAccountPricedPhoneId(active = true): string | null {
+export function useCloudAccountPhonePriced(active = true): boolean {
   const enabled = useAdeCloudEnabled() && active;
-  return useSyncExternalStore(enabled ? subscribe : noop, enabled ? pricedPhoneId : none, none);
+  return useSyncExternalStore(enabled ? subscribe : noop, enabled ? phonePriced : notPriced, notPriced);
 }
 
 export function useCloudAccount(active = true): CloudAccountState | null {

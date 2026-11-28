@@ -39,7 +39,7 @@ export function CloudSignInStep({
   // The minutes left count down on the renderer's shared minute timer, only while the step names its end.
   const now = useTicker(60_000, signIn.expiresAt != null);
   const words = cloudSignInStepWords(signIn, now);
-  const detail = [words.instruction, words.reason].filter(Boolean).join(" ");
+  const detail = words.detail ?? "";
   const meta = [words.timeLeft, words.charge].filter(Boolean).join(" ");
   return (
     <div className={className} data-testid={testId}>

@@ -156,7 +156,7 @@ export function cloudMacOffer(stopAfterIdleMinutes: number, adDiscountPct: numbe
     creditMilliPerMinute: MAC_MILLI_PER_MINUTE,
     ...(adDiscountPct != null ? { adCreditMilliPerMinute: adRateMilli(MAC_MILLI_PER_MINUTE, adDiscountPct) } : {}),
     stopAfterIdleMinutes,
-    startSeconds: { min: 20, max: 45 },
+    startSeconds: { min: 60, max: 120 },
     summary: `macOS with Xcode, ${CLOUD_MAC_SHAPE.cpu} CPU and ${CLOUD_MAC_SHAPE.memoryGb} GB, for Apple builds and the Simulator. Billed by the minute while it runs.`,
     keeps: `When work stops, the Mac stops after ${stopAfterIdleMinutes} minutes and keeps its ${CLOUD_MAC_SHAPE.driveGb} GB drive: the lane, its chats, build caches and Simulator data. Programs installed outside the drive and running servers don't stay.`,
   };

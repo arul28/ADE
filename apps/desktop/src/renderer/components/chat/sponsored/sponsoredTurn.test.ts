@@ -8,11 +8,13 @@ const env = (event: Record<string, unknown>): AgentChatEventEnvelope =>
 
 const ask = env({ type: "user_message", text: "Fix the login bug" });
 const reply = env({ type: "text", text: "Fixed it.", turnId: "t1" });
+// The event the brain emits for the account server's 403 (`classifyOpenCodeError`): its sentence, its code as the detail.
 const noCards = env({
   type: "error",
   turnId: "t1",
-  message: "ADE Free Models are paid for by the sponsored cards in your chats. Open this chat in ADE and let a card show to keep going.",
-  errorInfo: { category: "unknown", code: "free_models_no_cards" },
+  message: "DAEX Free Models are paid for by the ads in your chats. Open this chat in DAEX and let an ad show to keep going.",
+  detail: "free_models_no_cards",
+  errorInfo: { category: "unknown", provider: "opencode", model: "DeepSeek V4.1 Flash" },
 });
 const otherError = env({ type: "error", turnId: "t1", message: "Connection reset" });
 const done = (status: string) => env({ type: "done", turnId: "t1", status });

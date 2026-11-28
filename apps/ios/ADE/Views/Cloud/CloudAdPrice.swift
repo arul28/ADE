@@ -20,7 +20,8 @@ struct CloudPricingState: Decodable, Equatable {
   struct Ads: Decodable, Equatable {
     /// This request's country has ads. False: one price, nothing about ads.
     let available: Bool
-    /// Ads are on now: a yes that holds here and the notice seen.
+    /// Ads are on now: a yes that holds here and the notice seen (on Free, a
+    /// yes given before Pricing v3 counts as seen; `noticeSeen` stays false).
     let on: Bool
     /// This region starts with ads on: the notice tells, it does not ask.
     let startsOn: Bool

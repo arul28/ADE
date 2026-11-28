@@ -1,10 +1,10 @@
 import { PHONE_CREDIT_MILLI_PER_MINUTE, liveUsedWithPhones } from "./credits";
 import { sponsoredAccountState } from "./gravity";
 import { freeModelsAccountState } from "./freeModels";
-import { smallUsesNoHours } from "./sponsoredSmall";
+import { smallUsesNoHours, smallUsesNoHoursToday } from "./sponsoredSmall";
 import { pricingAccountState } from "./adPrice";
 import { adsCountryHas } from "./gravity";
-import { PHONE_MILLI_PER_MINUTE_V3 } from "./plans";
+import { CREDIT_SCALE, PHONE_MILLI_PER_MINUTE_V3 } from "./plans";
 import { sponsoredRequester } from "./sponsoredConsent";
 import { timedWakesCancelledOf } from "./accountNotices";
 import { CLOUD_PRICING_HEADER, CLOUD_PRICING_VERSION, type CloudAccountState } from "./contract";
@@ -29,7 +29,7 @@ import {
   extraUsedMilli,
   hoursState,
   includedMilliOf,
-  listComputers,
+  listShownComputers,
   liveUsedMilli,
   loadAccount,
   percentUsed,
@@ -64,8 +64,8 @@ const DELETED_IDS_LIMIT = 200;
 async function recentlyDeletedInstanceIds(env: CloudEnv, userId: string, now: number): Promise<string[]> {
   const rows = await env.DB.prepare(`
     select c.instance_id from cloud_computers c
-    where c.user_id = ? and c.deleted_at is not null and c.deleted_at >= ?
-    order by c.deleted_at desc
+    where c.user_id = ? and ((c.deleted_at is not null and c.deleted_at >= ?) or (c.deleted_at is null and c.mac_delete_after_save_at is not null))
+    order by coalesce(c.deleted_at, c.mac_delete_after_save_at) desc
     limit ?
   `).bind(userId, now - DELETED_REPORTED_MS, DELETED_IDS_LIMIT).all<{ instance_id: string }>();
   return (rows.results ?? []).map((row) => row.instance_id);
@@ -74,7 +74,7 @@ async function recentlyDeletedInstanceIds(env: CloudEnv, userId: string, now: nu
 export async function buildAccountState(env: CloudEnv, userId: string, now: number, request?: Request): Promise<CloudAccountState> {
   const account = await loadAccount(env, userId, now);
   const [computers, deletedInstanceIds, recentMilli, growth] = await Promise.all([
-    listComputers(env, userId),
+    listShownComputers(env, userId),
     recentlyDeletedInstanceIds(env, userId, now),
     recentUsedMilli(env, userId, now),
     // A summary that can't be read or built (D1, Clerk, a code clash) never costs the account read its answer.
@@ -116,6 +116,8 @@ export async function buildAccountState(env: CloudEnv, userId: string, now: numb
     return undefined;
   });
   const pricing = priced?.state;
+  // Credits in the dashboard's sentences, as this app shows them: Pricing v3's scale only where it reads `pricing` below.
+  const creditScale = pricing && knowsV3 ? CREDIT_SCALE : 1;
   // An app that doesn't know Pricing v3 (no `X-ADE-Pricing: 3`) gets no `pricing` while Pricing v3 reaches the
   // account, and `sponsored` only on Free, by today's Free rule: it keeps its ads there (its card requests are
   // proofs, and keep Small as free as today), and never shows an ad on a paid plan. The catalog's numbers are real.
@@ -155,7 +157,7 @@ export async function buildAccountState(env: CloudEnv, userId: string, now: numb
       usedThisPeriodMilli: earnedDrawMilli(account, live),
       grantedMilli: account.earned_granted_milli,
     },
-    freePlan: { ...freePlanOf(account, growth?.has_claim === 1), ...(freeGithub ? { github: freeGithub } : {}) },
+    freePlan: { ...freePlanOf(account, growth?.has_claim === 1, creditScale), ...(freeGithub ? { github: freeGithub } : {}) },
     ...(referral ? { referral } : {}),
     // D1 only: the account read is polled, and never asks NoMac.
     phone: await phoneAccountState(env, account, now, { liveUsedMilli: live, phoneRateMilli: pricing ? PHONE_MILLI_PER_MINUTE_V3 : PHONE_CREDIT_MILLI_PER_MINUTE }).catch((error: unknown) => {
@@ -179,7 +181,7 @@ export async function buildAccountState(env: CloudEnv, userId: string, now: numb
     // Small's rate is the account's own: half a Medium-hour on Free with no sponsored cards (`gravity.ts` `smallUsesNoHours`).
     catalog: {
       ...(priced
-        ? cloudCatalog(offers, shownPlan, { v3: priced.catalog })
+        ? await legacySmallRate(cloudCatalog(offers, shownPlan, { v3: priced.catalog }), knowsV3 ? null : () => smallUsesNoHoursToday(env, account))
         : cloudCatalog(offers, shownPlan, { smallUsesHours: !(await smallUsesNoHours(env, account)) })),
       // The DAEX Cloud Mac: only while the switch reaches this account (`macSwitch.ts`); absent, no app shows anything of it.
       // Under Pricing v3 it carries its ad price too (`adCreditMilliPerMinute`).
@@ -197,4 +199,15 @@ export async function buildAccountState(env: CloudEnv, userId: string, now: numb
     ...planCleanupState(env, account, computers, now),
     timedWakesCancelled: timedWakesCancelledOf(account),
   };
+}
+
+/**
+ * Old apps, until the minimum version blocks them: under Pricing v3 an app
+ * with no `X-ADE-Pricing: 3` reads Small at 0 while its look keeps it free
+ * (`smallUsesNoHoursToday`), as it runs for it, not at its full price.
+ * `smallFreeToday` null: an app that knows Pricing v3, the catalog as it is.
+ */
+async function legacySmallRate<T extends { sizes: Array<{ tier?: string | null; multiplierMilli: number }> }>(catalog: T, smallFreeToday: (() => Promise<boolean>) | null): Promise<T> {
+  if (!smallFreeToday || !catalog.sizes.some((size) => size.tier === "small" && size.multiplierMilli > 0) || !(await smallFreeToday())) return catalog;
+  return { ...catalog, sizes: catalog.sizes.map((size) => (size.tier === "small" ? { ...size, multiplierMilli: 0 } : size)) };
 }

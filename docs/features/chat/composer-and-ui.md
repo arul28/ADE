@@ -526,7 +526,8 @@ it.
   ads, on any plan. They come from the account (`CloudAccountState.freeModels`),
   not the machine, so every machine, DAEX Cloud and the web list them under
   **DAEX Free Models** with the **Ad-supported** badge while `available`.
-  Only the Work chat composer offers them; never in CLI mode, a subagent's
+  The Work chat composer and a chat without a project (Chats page, once the
+  answer is `granted`) offer them; never in CLI mode, a subagent's
   composer, a parallel set, Cursor Cloud or the CTO. They run in OpenCode on
   the chat's machine. Outside the US and Canada they are not listed.
   - **Consent.** The first pick opens `AdeFreeModelsConsentDialog.tsx`
@@ -550,16 +551,26 @@ it.
     prompt box (`AdeFreeModelsComposerNote.tsx`); a refused turn
     (`free_models_locked`, `free_models_no_cards`, `adeFreeModelsRefusal.ts`)
     reads plainly in the transcript, and a reply refused for no ads still
-    asks for its ad so the chat can run again (`lastFinishedTurn`).
+    asks for its ad so the chat can run again (`lastFinishedTurn`). The
+    brain keeps the server's refusal (`adeFreeModelsRefusalOfError` in
+    `classifyOpenCodeError`): its sentence is the error event's message and
+    its `free_models_*` code the detail, never "Authentication failed" or a
+    sign-in card. Any other refusal code shows the server's sentence. The
+    ad that resets a paused meter re-reads the account so the note clears.
   - **Turning them off.** Settings > DAEX Cloud has a **DAEX Free Models**
     switch beside the add-ons (`CloudPlans.tsx`; iOS `CloudFreeModelsCard` on
     the cloud dashboard). Off saves the consent's no on the account, which
     stops them on every device and deletes the viewer records; on (desktop and
     web) opens the consent sheet. The phone turns them on from the picker only.
+    With the answer `declined`, the desktop and web picker lists no DAEX
+    Free Models rows; a chat already on one gets the server's sentence.
   - **Account level.** Consent, the viewer report and ad requests take no
     pin; only the chat's launch and turns go to its machine.
-- **DAEX Cloud drafts.** A new chat on DAEX Cloud lists `GET /cloud/models`
-  (free rows carry `free: { source, badge }`). The picker gets
+- **DAEX Cloud drafts.** A new chat on DAEX Cloud lists
+  `GET /cloud/models?freeModels=1`: the marker says this app knows free
+  models, so free rows come (`free: { source, badge }`); an app without it gets
+  none, and DAEX Free Models rows come only while their switch reaches the
+  account. The picker gets
   `openCodeAssumed`, so the tab's machine is never probed, and the sign-in
   check never asks for a key for a free model.
 - **A held free plan on DAEX Cloud.** When `freePlan.github` holds a free

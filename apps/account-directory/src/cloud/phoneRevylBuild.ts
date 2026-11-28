@@ -148,9 +148,11 @@ function buildCommand(input: Pick<RevylBuildInput, "sub" | "scheme" | "configura
     "mkdir -p \"$ROOT/build\"",
     "LOG=\"$ROOT/build/ade-xcodebuild.log\"",
     "CODE_FILE=\"$ROOT/build/ade-xcodebuild.code\"",
-    `ACTION=${shellQuote(input.clean ? "clean build" : "build")}`,
+    // `clean` is its own word, empty when unasked: the runner's shell is zsh, which never splits one variable into two
+    // words (`ACTION="clean build"` reached xcodebuild as one unknown action), and drops an empty unquoted one.
+    `CLEAN=${input.clean ? "clean" : ""}`,
     // The log is kept to tell why it failed; the exit code goes through a file because a pipe answers tee's.
-    `ade_xcodebuild() { if xcodebuild "$@" -scheme "$SCHEME" -configuration ${input.configuration} -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath "$ROOT/build" ARCHS=arm64 CODE_SIGNING_ALLOWED=NO $ACTION; then echo 0 > "$CODE_FILE"; else echo $? > "$CODE_FILE"; fi; }`,
+    `ade_xcodebuild() { if xcodebuild "$@" -scheme "$SCHEME" -configuration ${input.configuration} -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath "$ROOT/build" ARCHS=arm64 CODE_SIGNING_ALLOWED=NO $CLEAN build; then echo 0 > "$CODE_FILE"; else echo $? > "$CODE_FILE"; fi; }`,
     // The first build's toolchain line stays out of the build's output: a fetch follows it, and a failure there says so
     // itself, so a later error is never blamed on a toolchain that was fetched. Each line goes on as it comes (`fflush`).
     "{ ade_xcodebuild \"$@\"; } 2>&1 | tee \"$LOG\" | awk '!/missing Metal Toolchain/ { print; fflush() }'",
@@ -163,7 +165,7 @@ function buildCommand(input: Pick<RevylBuildInput, "sub" | "scheme" | "configura
     `WAITED=0; while kill -0 "$FETCH" 2>/dev/null; do if [ "$WAITED" -ge ${METAL_DOWNLOAD_SECONDS} ]; then kill "$FETCH" 2>/dev/null || true; break; fi; sleep 2; WAITED=$((WAITED + 2)); done`,
     "if ! wait \"$FETCH\"; then echo \"error: The build runner couldn't fetch Apple's Metal Toolchain, which this project needs for its .metal shaders (missing Metal Toolchain).\" >&2; exit \"$CODE\"; fi",
     "echo 'DAEX: fetched the Metal Toolchain; building again.'",
-    "ACTION=build",
+    "CLEAN=",
     "{ ade_xcodebuild \"$@\"; } 2>&1 | tee \"$LOG\" | awk '{ print; fflush() }'",
     "exit \"$(cat \"$CODE_FILE\")\"",
   ].join("\n");

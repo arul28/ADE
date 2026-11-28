@@ -187,6 +187,15 @@ NoMac, everything else to Agent 37. Contract shapes: `CloudMacOffer`,
   Mac's (no plan disk). A kept drive unused for 25 days gets a short upkeep
   session (DAEX pays). The owner report carries Mac minutes, drive saves and
   upkeep.
+- **Delete while the drive saves.** NoMac refuses a label's delete until the
+  drive is saved. A person's own Delete answers "The Mac is still saving its
+  drive. Try again in a minute." A launch's own delete (a cancel, a failed or
+  timed-out launch, a Retry) instead marks the stopped Mac
+  (`mac_delete_after_save_at`) and answers as usual; the marked Mac holds no
+  place on the account, is left out of the person's instance list and account
+  read (reported with `deletedInstanceIds`), cannot start, gets no upkeep, and
+  the launch sweep
+  (`deleteMacsAfterSave`) deletes it and its drive after the save.
 - **Not on a Mac.** Resize, disk grow, copy, move, update, backups, public
   ports, signed URLs, auto-sleep settings: `409 mac_unsupported` with the
   sentence in `CLOUD_MAC_UNSUPPORTED_SENTENCES`.
@@ -481,7 +490,12 @@ settings (`scripts/cloud-owner.mjs set ...`). The shared contract is the
 - **Where ads are**: on to start in the US outside California; asked first in
   California, Canada, the UK and Australia; nowhere else. No ad before the
   account saw the notice (`notice_seen_at`, sent as `noticeSeen` on
-  `PUT /cloud/sponsored/consent`; one answer on every device). Answers have
+  `PUT /cloud/sponsored/consent`; one answer on every device). On Free a yes
+  given before Pricing v3 counts as the notice seen (`adsOnOf`): the account
+  read, the price, a message's or a first message's proof and a reply's ad all
+  follow it, on every app. `noticeSeen` stays false until the person answers,
+  so the apps still show the notice once; a paid plan's yes waits for the
+  notice. Answers have
   their own rate bucket (`sponsored_consent`, 20 an hour per account), since
   each one moves the account's prices.
 - **What makes a minute cost the ad price** (`decidePrice`, in this order):
@@ -493,8 +507,18 @@ settings (`scripts/cloud-owner.mjs set ...`). The shared contract is the
   fills too) and a sent message (`POST /cloud/sponsored/sent`). Each restarts
   that computer's (or iPhone's, through `phoneId`) window. One (account, chat,
   turn or message) counts once on any number of devices (`cloud_ad_proofs`), and
-  only for the caller's own computer. Apps send `/sent` only while the account
+  only for the caller's own computer. A DAEX Free Models chat's ad request
+  names its chat's computer and held iPhone like any chat's (desktop and web
+  `SponsoredReplySlot`, phone `WorkSponsoredCards`); on the person's own
+  computer both are null. Apps send `/sent` only while the account
   state has `pricing`; a caller Pricing v3 does not reach gets a cheap 404.
+  A chat holds the iPhone when the brain that drives it names that chat
+  (`cloud_phone.getStatus.chatSessionId`: the chat that started it, or the
+  chat of its latest call). Desktop and web read that from a phone read alone,
+  never from an account read that may predate the phone, and the chat reads
+  the phone once at each turn end (only for an account with the phone, also
+  on the tab's own machine), so the message sent right after a start names
+  it.
   `/sent` has its own rate bucket (`sponsored_sent`, 60 a minute).
 - **Bounds on a message's proof** (`adProof.ts`; a proof is the app's word,
   since the server never sees a cloud chat's messages): a `/sent` for a chat
@@ -511,7 +535,8 @@ settings (`scripts/cloud-owner.mjs set ...`). The shared contract is the
 - **A message that wakes a computer at 0 credits**: the computer wakes at the
   price it has now (`wakeRateMilli`): a paid plan's Small at 0, a Small on Free
   with a live proof at 0. A person's message that wakes it is that message's
-  proof first, so a Small on Free with ads on (country with ads, notice seen)
+  proof first, so a Small on Free with ads on (country with ads, and the notice
+  seen or a yes from before Pricing v3)
   wakes at 0 credits at the price with ads: through the chat queue
   (`POST /cloud/chats/.../messages`, a person's send), or
   `POST /cloud/instances/:id/start` with `adProof: { chatId, messageId }`. A
@@ -528,7 +553,11 @@ settings (`scripts/cloud-owner.mjs set ...`). The shared contract is the
   that price: the message counts once, at the create, at a replay of it (with
   its other last steps: a block, an outside agent's work), or in the next
   minute tick, whichever comes first, and only ever the message the create
-  checked. On desktop, a wake for a message sent from the app's own window
+  checked. A Retry of a failed launch deletes its computer, and with it that
+  message's proof row and its day count (`releaseFirstProof`), so the Retry's
+  new computer gets the price with ads from its first minute (a Free Small at
+  0 credits starts), the message still counts once, and one live computer
+  holds it at a time. On desktop, a wake for a message sent from the app's own window
   (a send, or a new chat's first message) carries that message as its proof
   (`personMessageOf`, `remoteConnectionService.ts`), and the app's early
   refusal (`cloudLaneStartBlock`) lets a person's chat launch on a size free
@@ -571,10 +600,13 @@ settings (`scripts/cloud-owner.mjs set ...`). The shared contract is the
   - `automation`: an automation's chat has work in hand.
   - `outside_agent`: an outside agent (DAEX MCP) sent a message through the
     account queue, or made the computer (a create or copy with outside-agent
-    metadata). It holds until the brain's idle report after the first busy
-    report that follows the message (the turn it began), whatever the order of
-    other reports; with no busy report at all, 30 minutes. The computer's
-    sleep clears it.
+    metadata). It holds until the brain's first report with no agent running
+    and no full-price work after the first report with an agent running that
+    follows the message (the turn it began), whatever the order of other
+    reports; with no turn seen at all, 30 minutes. The brain's busy flag
+    doesn't decide it: a waiting provider sign-in or a lane launch keeps the
+    computer awake but doesn't hold the full price. The computer's sleep
+    clears it.
   - Not detected (a decision: that process list also decides what keeps a
     computer awake): Pi, Qwen, Kimi, Grok, Copilot, Devin and Antigravity
     started by hand in a plain shell, and a hand-started CLI that runs under
@@ -613,7 +645,11 @@ settings (`scripts/cloud-owner.mjs set ...`). The shared contract is the
   request without the header is an older build: on Free it keeps today's
   `sponsored` answer and 7-day look, on a paid plan it gets neither. That path
   goes away once the client minimum passes the first build that sends the
-  header.
+  header. Every client builds it in one place (`shared/cloudClientHeaders.ts`):
+  `cloudApiClient`, the desktop's server provider, the web client's account
+  and billing calls, a brain's timed wake and the DAEX Free Models relay. The
+  web shows `sponsored` and `pricing` from its own account read, never a
+  connected computer's (that computer's country).
 - **The iPhone app** (`apps/ios/ADE/Views/Cloud/CloudAdPrice.swift`): reads
   `pricing` only from its own account read (a machine's copy of the account
   was read from that machine's country). It sends `/sent` only for a message a
@@ -733,8 +769,11 @@ the only caller of `inference.trygravity.ai`.
 - **Catalog:** `GET /cloud/models` lists them in OpenCode's group with
   `free: {source: "ade-free", badge: "ad-supported"}`, beside OpenCode Zen's
   free tier (`source: "opencode-zen"`) from the newest models.dev snapshot.
-  The list is the same for every account; clients show DAEX Free Models only
-  with `freeModels` in the account state.
+  Free rows go only to a client that asks with `?freeModels=1` (desktop,
+  web and phone do; an app released before them gets the list it always
+  had), and the DAEX Free Models rows only while their switch reaches the
+  account. Clients still show DAEX Free Models only with `freeModels` in the
+  account state.
 
 ## Referrals and the free plan
 
@@ -818,6 +857,21 @@ A blocked account (`POST /cloud/owner/block`) is read-only: GET routes in
   key: each reads the other's computers in the list but never takes them. Only
   production sends the owner the provider wallet's alerts, and the awake-limit
   alert counts its own server's computers.
+- `GET /cloud/instances` keeps Agent 37's list 5 seconds in the Cache API
+  (`instanceListCache.ts`), keyed by the server's environment: production
+  and development answer on one workers.dev subdomain and must never read
+  each other's list. The account's Macs come from the computer rows the
+  list read already (no read of every account's Macs per poll), and a
+  provider answer with no `data` is a failed read (502, reported), never an
+  empty list.
+- One list that leaves a computer out proves nothing. A client calls it
+  gone only when the computer's own read (`GET /cloud/instances/<id>`)
+  answers not found or deleted: the desktop keeps it listed, its key known
+  and its connections saved until then (`cloudMachines.ts` `held`, the lane
+  follower too), and so do ADE Web's account-only list and a brain's list.
+  A saved chat's `computer: {state: "exists"}` outweighs a list that lacks
+  it (`cloudSavedChatsSync.ts`), so a stopped computer's next message never
+  goes to a new one.
 - A server launch (`POST /cloud/launches`) whose create answer was lost (the
   client went away, the provider timed out) stays `making` while the provider
   makes the computer. Whichever adoption takes that computer (the minute tick,
@@ -913,6 +967,21 @@ and cloud automations send it with no computer. Routes:
   prefetches the agent's tool, and runs `chat.startLaunch` with the same ids,
   posting stage changes (`PUT .../stages`). A provider that needs a sign-in there
   reports `waiting_for_sign_in` (30 minutes on the computer, 45 on the server).
+- **A failed launch's computer**: a launch that never joined or never finished
+  its sign-in loses its computer at the next tick, and a Retry deletes the old
+  computer before it makes a new one. The exception is a computer the person
+  used before the chat started (`launchComputerUse.ts`): a terminal or work
+  named by its brain (`/use`, the activity report), another chat's copy or ad
+  proof on it, an outside agent's message, or an automation run. The server
+  keeps such a computer, and a Retry makes the new one beside it, within the
+  computer limit. The launch record's `computerInUse` says so, and a cancel
+  (which still deletes) warns first: the desktop and web confirms, and
+  `daex chat launch-status`. A failed launch with a kept computer reads its
+  error with "Your computer is still there with your work." added (the sign-in
+  timeout: "…Start the chat again to get a new sign-in page."), worded on the
+  server's record, so every screen says the same. The stored error stays as
+  it was for the sweeps. A launch the server says is cancelled, from any
+  screen, ends as a cancel on the desktop too, never a failure with a Retry.
 - Messages sent before the chat exists queue on the server (`launchMessages.ts`).
 - Continue launches: see
   [Continue a chat whose computer is gone](#continue-a-chat-whose-computer-is-gone-fork-continue).
@@ -975,6 +1044,18 @@ never a pin.
   destination.
 - **Keep the lane on a fresh computer**: push first, then the server deletes the
   computer with `keepLane` (`cloud_lanes_without_computer`).
+- **A message to a chat whose computer is gone** (`chatMessages.ts`
+  `sendThroughLaunch`) makes the lane's last size again for an app that sends
+  `X-ADE-Pricing: 3`: Small, Medium, Large, X-Large or a Mac, from its
+  `cloud_lanes_without_computer` row or its former computer's row. The lane
+  list and the project overview's `withoutComputer` carry it as `sizeId`, so
+  the size chip shows it before the send. A size the app names wins (on
+  Linux, also for a Mac lane). One that can't start now (credits, the
+  computer limit) is refused as a new start of it is, and the message is not
+  kept: no other size is made. A Mac lane the Mac switch no longer reaches
+  reads and starts as the plain lane it shows (Medium). The setup-memory rule
+  still moves a Small up. An older app keeps Small, or bigger if the project
+  needs it, and a Mac lane its Mac.
 - **Size change**: a resize in place when the kind stays, else a move; it starts
   when the agent is idle or now (`prepare-stop`). While it runs, the lane's chat
   sends through the account queue (files and comments wait in the box), shows one

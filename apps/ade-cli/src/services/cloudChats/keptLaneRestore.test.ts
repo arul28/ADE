@@ -24,7 +24,13 @@ describe("kept lane restore", () => {
    * `olderServer`: a server that doesn't say it honors `onlyIfSaved`, so it would delete the computer anyway.
    */
   type Asleep = { saved: boolean; refuse?: string; olderServer?: boolean };
-  const setup = (options: { laneFails?: boolean; chatFailsOnce?: string; alsoOnAnotherMachine?: boolean; asleep?: Asleep } = {}) => {
+  /**
+   * `cliOn`: one CLI's copy, uploaded by a computer (`CLI_BOX`) the account's list leaves out;
+   * the value is what that computer's own read answers.
+   */
+  type CliBox = "not found" | "deleted" | "still there" | "a failed read";
+  const CLI_BOX = "boxid12345";
+  const setup = (options: { laneFails?: boolean; chatFailsOnce?: string; alsoOnAnotherMachine?: boolean; asleep?: Asleep; cliOn?: CliBox } = {}) => {
     const steps: string[] = [];
     const here = new Set<string>();
     const asleep = options.asleep ?? null;
@@ -41,8 +47,15 @@ describe("kept lane restore", () => {
         computer: machineKey === "key-old" ? { state: "deleted", deletedAt: 1, reason: "idle" } : null,
       };
     };
+    const cliCopy = { sessionId: "cli-1", laneId: LANE, kind: "cli", toolType: "claude-code", title: "cli-1", machineKey: "key-box", instanceId: CLI_BOX, updatedAt: 15 };
     const api = {
-      computer: async (instanceId: string) => ({
+      listComputers: async () => [],
+      savedSession: async (machineKey: string, sessionId: string) => (options.cliOn && machineKey === cliCopy.machineKey && sessionId === cliCopy.sessionId ? { session: cliCopy } : null),
+      moveSavedSession: async (_from: string, sessionId: string) => {
+        steps.push(`move ${sessionId}`);
+        return {};
+      },
+      computer: async (instanceId: string) => (instanceId === CLI_BOX ? cliBoxRead(options.cliOn) : {
         id: instanceId, status: "sleeping", type: "default", resources: { cpu: 2, memory: 4 },
         backups: { saved: asleep?.saved === true, problems: [] },
         ...(asleep?.olderServer ? {} : { deleteOnlyIfSaved: true }),
@@ -61,7 +74,7 @@ describe("kept lane restore", () => {
       lanesWithoutComputer: async () => (keptOnServer ? [kept] : []),
       laneBackups: async () => [],
       savedChats: async () => ({ chats: [...copies.keys()].map(row), nextCursor: null }),
-      savedSessions: async () => ({ sessions: [], nextCursor: null }),
+      savedSessions: async () => ({ sessions: options.cliOn ? [cliCopy] : [], nextCursor: null }),
       savedChat: async ({ machineKey, chatId }: { machineKey: string; chatId: string }) => (copies.has(`${machineKey}/${chatId}`)
         ? { chat: row(`${machineKey}/${chatId}`), parts: [{ seq: 1, text: "" }], hasMore: false, nextBefore: null }
         : null),
@@ -97,8 +110,10 @@ describe("kept lane restore", () => {
         here.add(args.sessionId);
         return { sessionId: args.sessionId, restoredWith: "replay" };
       },
-      restoreCli: async () => {
-        throw new Error("no CLI in this lane");
+      restoreCli: async (args) => {
+        if (!options.cliOn) throw new Error("no CLI in this lane");
+        steps.push(`restore ${args.sessionId}`);
+        return { sessionId: args.sessionId, restoredWith: "fresh" };
       },
       adopt: async () => false,
       hold: () => {},
@@ -118,6 +133,30 @@ describe("kept lane restore", () => {
     };
     return { steps, store, project, finished, keptOnServer: () => keptOnServer, computerDeleted: () => computerDeleted };
   };
+
+  const cliBoxRead = async (answer: CliBox | undefined) => {
+    if (answer === "not found") throw new CloudApiError("Not found.", "not_found", 404);
+    if (answer === "a failed read") throw new CloudApiError("DAEX Cloud didn't answer.", "provider_unavailable", 503);
+    return { id: CLI_BOX, status: answer === "deleted" ? "deleted" : "sleeping", type: "default", resources: { cpu: 2, memory: 4 }, metadata: {} };
+  };
+
+  it.each<[CliBox, boolean]>([
+    ["not found", true],
+    ["deleted", true],
+    ["still there", false],
+    ["a failed read", false],
+  ])("a CLI copy whose computer one list leaves out moves here only when that computer's own read answers gone: %s", async (answer, moves) => {
+    const { steps, store, project, finished, keptOnServer } = setup({ cliOn: answer });
+    const record = await finished((await store.start(project, { laneId: LANE })).restoreId);
+    expect(steps.includes("move cli-1")).toBe(moves);
+    expect(steps.includes("restore cli-1")).toBe(moves);
+    // A copy left where it is keeps the kept lane (its forget would delete that copy); the lane's other chats still come.
+    if (!moves) {
+      expect([record.state, keptOnServer()]).toEqual(["failed", true]);
+      expect(record.chats.map((chat) => [chat.chatId, chat.state])).toEqual([["c1", "restored"], ["cli-1", "failed"], ["c2", "restored"]]);
+    }
+    else expect(record.chats.find((chat) => chat.chatId === "cli-1")?.state).toBe("restored");
+  });
 
   it("forgets the kept lane only after the lane and every chat are here; a failed chat keeps it and a new start goes on", async () => {
     const { steps, store, project, finished, keptOnServer } = setup({ chatFailsOnce: "c2" });

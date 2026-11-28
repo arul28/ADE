@@ -109,7 +109,7 @@ struct CloudNewComputerSizeMenu: View {
     let currentId = pick.picked ?? pick.laneSizeId ?? cloudQueueSizeId
     let current = pick.tiers.first { $0.id == currentId }
     let currentLabel = currentId == cloudMacSizeId ? CloudMacWords.name : current?.label ?? "Small"
-    Menu {
+    ADEMenu {
       Section("Size of the new computer") {
         if pick.laneSizeId == cloudMacSizeId {
           // The lane's own Mac: no pick, so the server makes its last size again.
@@ -632,7 +632,7 @@ struct CloudKeptLaneRow: View {
           }
         }
         Spacer(minLength: 6)
-        Menu {
+        ADEMenu {
           Button(role: .destructive) { deleteAsk = true } label: {
             Label(deleteLabel, systemImage: "trash")
           }

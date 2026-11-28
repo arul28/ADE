@@ -2,11 +2,9 @@ import { useState } from "react";
 import { ArrowUpRight, Megaphone } from "@phosphor-icons/react";
 import type { CloudAccountState } from "../../../../shared/adeCloud";
 import { CLOUD_ADS_WORDS, cloudAdsSentence, cloudAdsViewOf } from "../../../../shared/cloudAdPriceWords";
-import { ipcErrorMessage } from "../../../lib/format";
 import { openExternalUrl } from "../../../lib/openExternal";
-import { showToast } from "../../app/toast/toastStore";
 import { SettingsToggle } from "../primitives/SettingsControls";
-import { setCloudAdsOn } from "../../chat/sponsored/cloudAdsAnswer";
+import { setCloudAdsOn, showCloudAdsAnswerFailure } from "../../chat/sponsored/cloudAdsAnswer";
 
 /**
  * Settings › DAEX Cloud's one ads switch (Pricing v3), across the hero under
@@ -26,7 +24,7 @@ export function CloudAdsBand({ account }: { account: CloudAccountState }) {
   const flip = (on: boolean) => {
     setBusy(true);
     void setCloudAdsOn(on, account)
-      .catch((error: unknown) => showToast({ tone: "error", title: "Couldn't change ads", message: ipcErrorMessage(error) || "Try again in a moment." }))
+      .catch((error: unknown) => showCloudAdsAnswerFailure(error, "Couldn't change ads"))
       .finally(() => setBusy(false));
   };
   return (

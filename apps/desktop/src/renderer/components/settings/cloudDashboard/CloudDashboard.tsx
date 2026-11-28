@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from "react";
-import { AppleLogo, ArrowLeft, Broom, Cpu, Desktop, MagnifyingGlass, Trash } from "@phosphor-icons/react";
-import { CLOUD_COMPUTER_UNAVAILABLE_LABEL, CLOUD_MAC_NAME, cloudMachineAllows, type CloudComputerAction } from "../../../../shared/cloudMac";
+import { AppleLogo, ArrowLeft, Broom, Cpu, Desktop, MagnifyingGlass, Stop, Trash } from "@phosphor-icons/react";
+import { CLOUD_COMPUTER_UNAVAILABLE_LABEL, CLOUD_MAC_NAME, cloudMacIdlePriceText, cloudMachineAllows, type CloudComputerAction } from "../../../../shared/cloudMac";
 import {
   CLOUD_FREE_GITHUB_BANNER_ID,
   CLOUD_FREE_REFUSED_BANNER_ID,
@@ -11,6 +11,7 @@ import {
   cloudEarnedHoursOf,
   cloudExtraHourCentsOf,
   cloudFreePlanOf,
+  cloudFreePlanRefusedText,
   cloudCatalogOf,
   cloudPlanIdOf,
   cloudPlanLabelOf,
@@ -82,6 +83,9 @@ import { cloudLaneJobIsLive, type CloudLaneJobSnapshot } from "../../../../share
 import { CloudLaneWithoutComputerNotice } from "../../cloudLane/CloudLaneWithoutComputer";
 import { CloudSavedLaneWorkCard } from "../../cloudLane/CloudLaneSavedWork";
 import { CloudTierChangeDialog } from "../../cloudLane/CloudTierChangeDialog";
+import { sleepLaneComputer } from "../../cloudLane/CloudLaneHeaderButton";
+import { laneRunningChatCountNow } from "../../cloudLane/CloudLaneComputerPanel";
+import { cloudLanePendingPower, useCloudLanePendingVersion } from "../../cloudLane/cloudLanePendingPower";
 import { BRAND } from "../../../../shared/brand";
 
 /** The dashboard's element id. */
@@ -169,19 +173,30 @@ export function CloudDashboard({ account, machines }: { account: CloudAccountSta
     () => dashLanes({ machines: list, account, without, now }).filter((lane) => !lane.instanceId || deletes.get(lane.instanceId) !== "deleted"),
     [list, account, without, now, deletes],
   );
-  /** A lane's row says where its size change or its delete is, in place. */
+  // A Stop now or Start asked for here or in a lane's header reads from the click.
+  const pendingVersion = useCloudLanePendingVersion();
+  /** A lane's row says where its size change, its delete, or a stop or start just asked for is, in place. */
   const rowStatus = useCallback((lane: DashLane): RowStatus | null => {
     const deleting = lane.instanceId ? deletes.get(lane.instanceId) : undefined;
     if (deleting) return deleteRowStatus(deleting);
     if (!lane.instanceId) return null;
     const job = cloudLaneJobFor(jobs, { instanceId: lane.instanceId, laneId: lane.machine?.lane?.laneId ?? null });
-    return job ? jobRowStatus(job, account) : null;
-  }, [account, deletes, jobs]);
+    if (job) return jobRowStatus(job, account);
+    const pending = cloudLanePendingPower(lane.instanceId);
+    return pending ? { state: "starting", label: pending === "stopping" ? "Stopping" : "Starting", title: null } : null;
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `pendingVersion` re-reads the pending marks.
+  }, [account, deletes, jobs, pendingVersion]);
   const selected = lanes.find((lane) => lane.key === selectedKey) ?? null;
   // The lanes the table lists show their own saved work; the saved-work card shows the rest.
   const shownLaneIds = useMemo(
     () => new Set(lanes.flatMap((lane) => [lane.machine?.lane?.laneId, lane.without?.laneId]).filter((id): id is string => Boolean(id))),
     [lanes],
+  );
+  // Computers that still exist hold their own work (a Mac's drive, a Linux disk): their saves at rest are not
+  // lost work, so the card leaves them out. Unread computers (the web with none online) leave nothing out.
+  const liveMachineKeys = useMemo(
+    () => (computersUnread ? null : new Set(list.flatMap((machine) => (machine.machineKey ? [machine.machineKey.toLowerCase()] : [])))),
+    [computersUnread, list],
   );
   const selectedJob = selected?.instanceId ? cloudLaneJobFor(jobs, { instanceId: selected.instanceId, laneId: selected.machine?.lane?.laneId ?? null }) : null;
   const otherJobs = useMemo(() => [...jobs.values()].filter((job) => cloudLaneJobVisible(job) && job.phase !== "online"
@@ -340,6 +355,10 @@ export function CloudDashboard({ account, machines }: { account: CloudAccountSta
                   onSize: () => setSizing(lane),
                   onFree: () => void freeLane(lane),
                   onDelete: () => void deleteLane(lane),
+                  onStop: () => {
+                    const laneId = lane.machine?.lane?.laneId ?? null;
+                    if (lane.instanceId) void sleepLaneComputer(lane.instanceId, lane.name, laneId ? laneRunningChatCountNow(laneId) : 0, "chats", true);
+                  },
                 });
               }}
             />
@@ -358,7 +377,7 @@ export function CloudDashboard({ account, machines }: { account: CloudAccountSta
           "Providers on ADE Cloud" below this page instead. The web app reads
           the agent limits from the account; on a server without that route
           they need a connected computer (an ADE Cloud one will do). */}
-      <CloudSavedLaneWorkCard shownLaneIds={shownLaneIds} />
+      <CloudSavedLaneWorkCard shownLaneIds={shownLaneIds} liveMachineKeys={liveMachineKeys} />
       {ownComputer ? (
         <div className="adecd-pair">
           <div className="adecd-stack">
@@ -430,9 +449,10 @@ function CloudHero({
   const worth = heroCreditsWorth(account, words);
   const parts = heroBalanceParts(account);
   const computers = cloudAccountComputers(account);
-  // The free plan refused on this computer (another account used its free hours): one sentence from the server.
+  // The free plan refused (another account used a computer's free credits): the server's sentence, in a browser its own words.
+  // Free only: on a paid plan the refusal no longer applies, and its sentence offers a smaller plan.
   const freePlan = cloudFreePlanOf(account);
-  const blockedSentence = freePlan.state === "refused" ? freePlan.sentence ?? null : null;
+  const blockedSentence = account.plan === "free" ? cloudFreePlanRefusedText(account, isWebClientMode() ? "browser" : "app") : null;
   // The free plan's GitHub rules hold its hours: one line here, the plan card says what to do.
   const githubLine = account.rules === "free" && freePlan.github ? cloudFreeGithubHeroLine(freePlan.github) : null;
   const period = heroPeriodChip(account);
@@ -724,10 +744,10 @@ function LaneTable({
  */
 function PriceCell({ lane }: { lane: DashLane }) {
   if (!lane.price) return <span className="adecd-price" data-quiet="">—</span>;
-  if (lane.mac && lane.mac.phase !== "running") {
-    const idle = lane.mac.phase === "queued" ? "Nothing while it waits" : lane.mac.phase === "starting" ? "Nothing until it's on" : "Nothing while stopped";
-    return <span className="adecd-price" data-quiet="" title={lane.price.text}>{idle}</span>;
-  }
+  // A Stop now just asked for: nothing is charged from the click (the server closes the meter at the stop).
+  const stopping = lane.instanceId != null && cloudLanePendingPower(lane.instanceId) === "stopping";
+  const macIdle = lane.mac ? cloudMacIdlePriceText(stopping ? "stopping" : lane.mac.phase) : null;
+  if (macIdle) return <span className="adecd-price" data-quiet="" title={lane.price.text}>{macIdle}</span>;
   if (lane.state === "asleep" || lane.state === "none") {
     return <span className="adecd-price" data-quiet="" title={lane.price.text}>Nothing while asleep</span>;
   }
@@ -767,12 +787,18 @@ function laneMenuActions(lane: DashLane, args: {
   onSize: () => void;
   onFree: () => void;
   onDelete: () => void;
+  /** A running Mac's Stop now, as its lane header offers it. */
+  onStop: () => void;
 }): MachineAction[] {
   if (!lane.instanceId) return [];
   const life = cloudLaneChangesAvailable();
   // What the server refuses on this computer (`unsupported`) is not offered at all.
   const allows = (action: CloudComputerAction) => cloudMachineAllows(lane.machine, action);
   const actions: MachineAction[] = [];
+  // A running Mac stops from here too; one already stopping (or starting) offers no second one.
+  if (lane.mac?.phase === "running" && !cloudLanePendingPower(lane.instanceId)) {
+    actions.push({ key: "stop", label: "Stop now", icon: <Stop size={13} />, onSelect: args.onStop, disabled: args.busy });
+  }
   // A Mac's drive is measured only when it reports one.
   if (!lane.mac || lane.usage) {
     actions.push({ key: "disk", label: lane.mac ? "What uses the drive" : "What uses the disk", icon: <MagnifyingGlass size={13} />, onSelect: args.onLookInside });
