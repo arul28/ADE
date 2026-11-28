@@ -58,6 +58,7 @@ import {
 import { parseDiskUsageReport, recordDiskUsage, withUseFacts } from "./diskUsage";
 import { handleAgent37Webhook, isAgent37WebhookRequest, parseActivityReport, readComputerStatus, recordActivity } from "./computerStatus";
 import { ignoredFilesStatement, keepIdleComputer, parseIgnoredFiles, recordIdleUse } from "./idleCleanup";
+import { idleSleepBusy, noteIdleRefused } from "./idleSleep";
 import {
   CLOUD_BLOCKED_READ_ROUTES,
   CLOUD_COMPUTER_FEATURES,
@@ -1786,6 +1787,12 @@ const instanceRoutes: Record<string, (request: Request, env: CloudEnv, computer:
   "POST idle": async (request, env, computer, provider, { now }) => {
     const body = await readJson(request).catch(() => null);
     const reportId = typeof body?.backupReportId === "string" ? body.backupReportId : null;
+    // A person just started something for it: it stays awake, and its brain asks again after its idle wait.
+    const busy = await idleSleepBusy(env, computer, now);
+    if (busy) {
+      await noteIdleRefused(env, computer, busy, now);
+      return fail("computer_busy", "This computer just got work, so it stays awake for now.", 409);
+    }
     return handleSleepLike(env, computer, provider, now, "idle_request", reportId);
   },
   "POST start": handleStart,

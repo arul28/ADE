@@ -500,6 +500,44 @@ describe("ADE Cloud account", () => {
     expect(computer(harness).awake_since).toBeNull();
   });
 
+  // The computer's own idle sleep waits while a person just started something for it (a sleep would freeze it under
+  // that request); only rows younger than 10 minutes count, and the third ask in a row sleeps anyway.
+  it.each<[string, (at: number) => void, Array<200 | 409>, string | null]>([
+    ["a launch for it still before its chat", (at) => harness.insert("cloud_launches", { launch_id: "l-1", user_id: OWNER, state: "joined", kind: "chat", instance_id: INSTANCE, created_at: at - MINUTE, updated_at: at - MINUTE, expires_at: at + DAY }), [409, 409, 200], "launch"],
+    ["a chat message queued for it", (at) => harness.insert("cloud_chat_messages", { user_id: OWNER, machine_key: "key-a", chat_id: "c1", message_id: "m-1", instance_id: INSTANCE, via_launch: 0, seq: 1, body_sealed: "sealed", state: "queued", created_at: at - MINUTE, updated_at: at - MINUTE }), [409, 409, 200], "queued_message"],
+    ["a person's wake 30 seconds ago", (at) => harness.insert("cloud_power_log", { instance_id: INSTANCE, user_id: OWNER, action: "wake", reason: "user", created_at: at - 30_000 }), [409, 200], "recent_use"],
+    ["a launch and a queued message last touched 11 minutes ago", (at) => {
+      harness.insert("cloud_launches", { launch_id: "l-1", user_id: OWNER, state: "joined", kind: "chat", instance_id: INSTANCE, created_at: at - 11 * MINUTE, updated_at: at - 11 * MINUTE, expires_at: at + DAY });
+      harness.insert("cloud_chat_messages", { user_id: OWNER, machine_key: "key-a", chat_id: "c1", message_id: "m-1", instance_id: INSTANCE, via_launch: 0, seq: 1, body_sealed: "sealed", state: "queued", created_at: at - 11 * MINUTE, updated_at: at - 11 * MINUTE });
+    }, [200], null],
+    ["an ended launch", (at) => harness.insert("cloud_launches", { launch_id: "l-1", user_id: OWNER, state: "done", kind: "chat", instance_id: INSTANCE, created_at: at - MINUTE, updated_at: at - MINUTE, expires_at: at + DAY }), [200], null],
+  ])("the computer's idle sleep with %s", async (_label, busy, answers, cause) => {
+    seedAccount(harness, OWNER);
+    seedComputer(harness, { awake_since: NOW - HOUR, machine_key: "key-a" });
+    provide(harness);
+    busy(clock);
+    const seen: number[] = [];
+    for (const _ of answers) {
+      // The brain asks again after its idle wait (three minutes), its refusal read as a wake.
+      seen.push((await harness.send(OWNER, "POST", `/cloud/instances/${INSTANCE}/idle`)).status);
+      if (seen.at(-1) === 200) break;
+      clock += 3 * MINUTE;
+    }
+    expect(seen).toEqual(answers);
+    expect(harness.rows("select action, reason from cloud_power_log where instance_id = ? and action in ('idle_refused_busy', 'sleep') order by id", INSTANCE))
+      .toEqual(answers.map((answer) => (answer === 409 ? { action: "idle_refused_busy", reason: cause } : { action: "sleep", reason: "idle_request" })));
+    expect(providerCalls(harness, /POST .*\/sleep$/)).toHaveLength(1);
+  });
+
+  it("the person's Sleep goes ahead while a launch for the computer is under way", async () => {
+    seedAccount(harness, OWNER);
+    seedComputer(harness, { awake_since: NOW - HOUR, machine_key: "key-a" });
+    provide(harness);
+    harness.insert("cloud_launches", { launch_id: "l-1", user_id: OWNER, state: "joined", kind: "chat", instance_id: INSTANCE, created_at: clock - MINUTE, updated_at: clock - MINUTE, expires_at: clock + DAY });
+    expect((await harness.send(OWNER, "POST", `/cloud/instances/${INSTANCE}/sleep`)).status).toBe(200);
+    expect(computer(harness).status).toBe("sleeping");
+  });
+
   // A launch's computer has nothing to check in with until it signed in. A person who approved after the
   // no-check-in limit gets a computer that is past it the moment the launch moves on: the tick that sees the
   // launch leave `joining` before the first check-in lands must not sleep it. Linux and Mac alike.
@@ -8554,6 +8592,25 @@ describe("Pricing v3's ad price", () => {
       const v1 = createHmac("sha256", "whsec_test").update(`${t}.${raw}`).digest("hex");
       return handleNomacWebhook(new Request("https://directory.test/cloud/nomac/webhook", { method: "POST", headers: { "nomac-signature": `t=${t},v1=${v1}` }, body: raw }), harness.env, clock);
     };
+
+    // A Mac's idle "sleep" is a stop with a drive save, and NoMac has no sleep of its own to fall back on:
+    // a launch under way holds it twice at most, and the third ask stops it.
+    it("a Mac's idle sleep waits for a launch under way at most twice, then stops it", async () => {
+      seedAccount(harness, OWNER);
+      seedMac();
+      harness.insert("cloud_launches", { launch_id: "l-mac", user_id: OWNER, state: "joined", kind: "chat", instance_id: MAC, created_at: clock - MINUTE, updated_at: clock - MINUTE, expires_at: clock + DAY });
+      const answers: number[] = [];
+      for (let ask = 0; ask < 3; ask += 1) {
+        answers.push((await harness.send(OWNER, "POST", `/cloud/instances/${MAC}/idle`)).status);
+        if (ask < 2) expect(session.state).toBe("ready");
+        clock += 5 * MINUTE;
+      }
+      expect(answers).toEqual([409, 409, 200]);
+      expect(session.state).toBe("ended");
+      expect(harness.rows("select action, reason from cloud_power_log where instance_id = ? order by id", MAC)).toEqual([
+        { action: "idle_refused_busy", reason: "launch" }, { action: "idle_refused_busy", reason: "launch" }, { action: "stop", reason: "idle_request" },
+      ]);
+    });
 
     // How it ends: NoMac ends it, the person stops it, or DAEX's zero stop. Each logs its own reason (the launch end
     // and the owner report read it) and settles the stretch once.
