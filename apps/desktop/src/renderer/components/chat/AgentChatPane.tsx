@@ -757,6 +757,11 @@ const THREAD_COMMENT_SAVE_SEND_WAIT_MS = 10_000;
  */
 const DRAFT_CHAT_RECONCILE_DELAYS_MS = [0, 3_000, 7_000, 10_000] as const;
 export const DEFAULT_PARALLEL_ATTACHMENT_REQUEST = DEFAULT_ATTACHMENT_ONLY_PROMPT;
+/** What a send with issue context and no words of its own tells the agent, and what its bubble says. */
+const ISSUE_CONTEXT_ONLY_PROMPT = "Use the attached issue context.";
+const ISSUE_CONTEXT_ONLY_DISPLAY_TEXT = "Attached issue context";
+const QUEUED_ISSUES_NOT_KEPT_MESSAGE =
+  "Your message is queued, but the DAEX on this chat's computer is older and can't take issues while the lane is set up. The issues stayed in the box: send them once the agent starts.";
 
 const chatToolbarActionBase =
   "relative inline-flex h-6 shrink-0 items-center gap-1 rounded-md border px-2 font-sans text-[10px] font-medium transition-colors";
@@ -1687,9 +1692,9 @@ function prepareDraftLaunch(snapshot: DraftLaunchSnapshot): PreparedDraftLaunch 
     && snapshot.contextAttachments.length
     && !hasPastedTextPromptAttachment(snapshot.attachments)
   ) {
-    finalText = "Use the attached issue context.";
+    finalText = ISSUE_CONTEXT_ONLY_PROMPT;
   }
-  let finalDisplayText = composed.displayText ?? "Attached issue context";
+  let finalDisplayText = composed.displayText ?? ISSUE_CONTEXT_ONLY_DISPLAY_TEXT;
   if (composed.displayText == null && snapshot.attachments.length) {
     finalDisplayText = hasPastedTextPromptAttachment(snapshot.attachments)
       ? ""
@@ -4038,7 +4043,13 @@ function readLatestComposerDraftSnapshot(
  * that, so it takes the text from this event.
  */
 const UNSENT_TEXT_RESTORED_EVENT = "ade:chat-unsent-text-restored";
-type UnsentTextRestoredDetail = { storageKey: string; text: string };
+type UnsentTextRestoredDetail = {
+  storageKey: string;
+  text: string;
+  /** Merged into a composer open on that draft, so its next save keeps them. */
+  attachments?: AgentChatFileRef[];
+  contextAttachments?: AgentChatContextAttachment[];
+};
 /**
  * What a send put back in its chat's saved draft when the pane closed before
  * the send settled: its words and everything attached to them.
@@ -4245,7 +4256,7 @@ export function buildParallelLaunchPrompt(args: {
       ? ""
       : DEFAULT_PARALLEL_ATTACHMENT_REQUEST;
   } else if ((args.contextAttachmentCount ?? 0) > 0) {
-    displayText = "Use the attached issue context.";
+    displayText = ISSUE_CONTEXT_ONLY_PROMPT;
   }
   if (!displayText.length) {
     return { sendText: "", displayText: "" };
@@ -13164,11 +13175,15 @@ export function AgentChatPane({
     const onRestored = (event: Event) => {
       const detail = (event as CustomEvent<UnsentTextRestoredDetail>).detail;
       if (!paneMountedRef.current || detail?.storageKey !== composerDraftStorageKeyValue) return;
-      setDraft((current) => (current.trim().length ? current : detail.text));
+      if (detail.text) setDraft((current) => (current.trim().length ? current : detail.text));
+      if (detail.attachments?.length) setAttachments((current) => mergeAttachments(current, detail.attachments!));
+      if (detail.contextAttachments?.length) {
+        setContextAttachments((current) => mergeChatContextAttachments(current, detail.contextAttachments!));
+      }
     };
     window.addEventListener(UNSENT_TEXT_RESTORED_EVENT, onRestored);
     return () => window.removeEventListener(UNSENT_TEXT_RESTORED_EVENT, onRestored);
-  }, [composerDraftStorageKeyValue, setDraft]);
+  }, [composerDraftStorageKeyValue, setAttachments, setContextAttachments, setDraft]);
   useEffect(() => () => {
     const sendsInDoubt = sendsInDoubtRef.current;
     if (!sendsInDoubt.size) return;
@@ -17157,11 +17172,11 @@ export function AgentChatPane({
       // The lane is still being set up (or earlier queued messages still wait
       // for delivery): the message waits in the launch and is sent, in order,
       // once the agent runs. It never needs the session's model or summary,
-      // which may not exist yet. Issue context stays in the composer — a
-      // queued launch message carries text and files only.
+      // which may not exist yet. Attached issues go with it, shown on its
+      // bubble while it waits.
       const text = draft.trim();
       const visualContext = composeVisualContext(iosElementContextItems, appControlContextItems, builtInBrowserContextItems);
-      if (!text.length && !visualContext.prefix.length && !attachments.length) return;
+      if (!text.length && !visualContext.prefix.length && !attachments.length && !contextAttachments.length) return;
       if (pendingToDecline.length > 0) {
         setError({ message: PENDING_INPUT_SEND_BLOCKED_MESSAGE, kind: "status" });
         return;
@@ -17172,26 +17187,64 @@ export function AgentChatPane({
           ? visualContext
           : { ...visualContext, prefix: `${readAmbientPrefix()}${visualContext.prefix}` },
       );
+      const queuedContextAttachments = [...contextAttachments];
+      // Issues with no words: the host writes the prompt for them when it
+      // sends, as for any send. An older host refuses an empty message, so
+      // the issues come back to the box (the catch below) instead of going
+      // out without them.
+      const contextOnly = !composed.text.trim().length && !attachments.length && queuedContextAttachments.length > 0;
       const queuedText = composed.text;
-      const queuedDisplayText = composed.displayText ?? text;
+      const queuedDisplayText = composed.displayText ?? (contextOnly ? ISSUE_CONTEXT_ONLY_DISPLAY_TEXT : text);
       const queuedAttachments = [...attachments];
       const draftBeforeQueue = draft;
+      // What comes back goes to the chat it was typed in: the open composer
+      // while that chat is still open here, else that chat's saved draft.
+      const draftStorageKeyAtQueue = composerDraftStorageKeyRef.current;
+      const putBackQueued = (putBack: { text?: string; attachments?: AgentChatFileRef[]; contextAttachments: AgentChatContextAttachment[] }) => {
+        if (paneMountedRef.current && composerDraftStorageKeyRef.current === draftStorageKeyAtQueue) {
+          if (putBack.text) setDraft((current) => (current.trim().length ? current : putBack.text!));
+          if (putBack.attachments?.length) setAttachments((current) => mergeAttachments(current, putBack.attachments!));
+          setContextAttachments((current) => mergeChatContextAttachments(current, putBack.contextAttachments));
+          return;
+        }
+        const saved = readComposerDraftSnapshot(draftStorageKeyAtQueue, initialNativeControls)
+          ?? normalizeStoredComposerDraft({ text: "" }, initialNativeControls);
+        if (!saved) return;
+        writeComposerDraftSnapshot(draftStorageKeyAtQueue, {
+          ...saved,
+          text: saved.text.trim().length || !putBack.text ? saved.text : putBack.text,
+          attachments: putBack.attachments?.length ? mergeAttachments(saved.attachments, putBack.attachments) : saved.attachments,
+          contextAttachments: mergeChatContextAttachments(saved.contextAttachments, putBack.contextAttachments),
+          updatedAt: new Date().toISOString(),
+        });
+        // A pane opened on that chat since then already read its draft: it
+        // merges these in, so its next save does not write them away.
+        window.dispatchEvent(new CustomEvent<UnsentTextRestoredDetail>(UNSENT_TEXT_RESTORED_EVENT, {
+          detail: { storageKey: draftStorageKeyAtQueue, ...putBack, text: putBack.text ?? "" },
+        }));
+      };
       setError(null);
       setDraft("");
       draftsPerSessionRef.current.delete(selectedSessionId);
       setAttachments(keepEmptyArray);
+      setContextAttachments(keepEmptyArray);
       setIosElementContextItems(keepEmptyArray);
       setAppControlContextItems(keepEmptyArray);
       setBuiltInBrowserContextItems(keepEmptyArray);
       try {
-        await queueChatLaunchMessage(chatLaunch.launchId, {
+        const { issueContextKept } = await queueChatLaunchMessage(chatLaunch.launchId, {
           text: queuedText,
           displayText: queuedDisplayText,
           attachments: queuedAttachments,
+          ...(queuedContextAttachments.length ? { contextAttachments: queuedContextAttachments } : {}),
         });
+        if (!issueContextKept) {
+          // An older DAEX on the chat's computer queued the words but not the issues.
+          putBackQueued({ contextAttachments: queuedContextAttachments });
+          setError({ message: QUEUED_ISSUES_NOT_KEPT_MESSAGE, kind: "status" });
+        }
       } catch (queueError) {
-        setDraft((current) => (current.trim().length ? current : draftBeforeQueue));
-        setAttachments((current) => mergeAttachments(current, queuedAttachments));
+        putBackQueued({ text: draftBeforeQueue, attachments: queuedAttachments, contextAttachments: queuedContextAttachments });
         setError(errorMessage(queueError));
       }
       return;
@@ -17775,7 +17828,7 @@ export function AgentChatPane({
       if (attachmentsSnapshot.length) {
         optimisticDisplayText = hasPastedPrompt ? text : DEFAULT_PARALLEL_ATTACHMENT_REQUEST;
       } else if (contextAttachmentsSnapshot.length) {
-        optimisticDisplayText = "Attached issue context";
+        optimisticDisplayText = ISSUE_CONTEXT_ONLY_DISPLAY_TEXT;
       } else if (!text.length && includeThreadComments) {
         optimisticDisplayText = threadReviewCountLabel(threadCommentCountForSend);
       } else {
@@ -17841,13 +17894,13 @@ export function AgentChatPane({
       if (!finalText.trim().length && attachmentsSnapshot.length && !hasPastedPrompt) {
         finalText = DEFAULT_PARALLEL_ATTACHMENT_REQUEST;
       } else if (!finalText.trim().length && contextAttachmentsSnapshot.length && !hasPastedPrompt) {
-        finalText = "Use the attached issue context.";
+        finalText = ISSUE_CONTEXT_ONLY_PROMPT;
       }
       const finalDisplayText = composedWithVisualContext.displayText
         ?? (attachmentsSnapshot.length
           ? (hasPastedPrompt ? text : DEFAULT_PARALLEL_ATTACHMENT_REQUEST)
           : contextAttachmentsSnapshot.length || !includeThreadComments
-            ? "Attached issue context"
+            ? ISSUE_CONTEXT_ONLY_DISPLAY_TEXT
             : "");
       // After a hand-over, the store's list: an edit applied there gave a guest's comment a new revision.
       const guestCommentsForSend = includeThreadComments
@@ -18320,6 +18373,7 @@ export function AgentChatPane({
   }, [
     buildDeferredSessionUpdate,
     countSentMessages,
+    initialNativeControls,
     noteCloudQueuedSendBubble,
     putUnsentSendInSavedDraft,
     startFreedLaneChat,

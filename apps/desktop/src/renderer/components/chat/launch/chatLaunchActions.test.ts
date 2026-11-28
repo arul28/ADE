@@ -2,7 +2,7 @@
 
 import { act, renderHook } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { ChatLaunchSnapshot, OpenProjectBinding } from "../../../../shared/types";
+import type { AgentChatContextAttachment, ChatLaunchSnapshot, OpenProjectBinding } from "../../../../shared/types";
 import { UnsupportedRemoteCommandError } from "../../../webclient/adapter/infra/commandCaller";
 import {
   applyChatLaunchSnapshot,
@@ -126,6 +126,32 @@ describe("queueChatLaunchMessage", () => {
     api.queueMessage.mockRejectedValueOnce(new Error("Launch not found"));
     await expect(queueChatLaunchMessage("launch-q", { text: "lost?" })).rejects.toThrow("Launch not found");
     expect(queuedTexts()).toEqual([]);
+  });
+
+  // A current host marks every snapshot (`keepsIssueContext`); an older one
+  // drops the issues and still queues the words, or sends them straight on.
+  it.each([
+    { host: "an older brain", current: false, issues: true, kept: false },
+    { host: "an older brain that sent it straight to the chat", current: false, issues: true, kept: false, direct: true },
+    { host: "a current brain", current: true, issues: true, kept: true },
+    { host: "an older brain", current: false, issues: false, kept: true },
+  ])("tells the composer whether $host kept the issues (issues sent: $issues)", async ({ current, issues, kept, direct }) => {
+    applyChatLaunchSnapshot(BINDING, hostSnapshot({ sequence: 1 }));
+    api.queueMessage.mockImplementationOnce(async (args: { text: string; clientSendId: string; contextAttachments?: AgentChatContextAttachment[] }) => {
+      if (!direct) {
+        hostQueue = [...hostQueue, {
+          id: current ? args.clientSendId : "host-1",
+          text: args.text,
+          ...(current ? { contextAttachments: args.contextAttachments } : {}),
+          createdAt: "2026-09-22T10:00:05.000Z",
+        }];
+      }
+      const { keepsIssueContext: _marker, ...older } = hostSnapshot({ sequence: 3, queuedMessages: hostQueue });
+      return current ? hostSnapshot({ sequence: 3, queuedMessages: hostQueue }) : older;
+    });
+    const issue = { type: "linear_issue", issue: { id: "i-1", identifier: "ADE-1", title: "Fix it" }, source: "manual" } as AgentChatContextAttachment;
+    const result = await queueChatLaunchMessage("launch-q", { text: "also this", ...(issues ? { contextAttachments: [issue] } : {}) });
+    expect(result).toEqual({ issueContextKept: kept });
   });
 
   it("rejects a held message when the launch is deleted before the host accepted it", async () => {
