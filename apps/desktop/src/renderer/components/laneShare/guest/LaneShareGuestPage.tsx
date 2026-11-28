@@ -21,6 +21,7 @@ import {
 import { LaneShareGuestView } from "./LaneShareGuestView";
 import { LaneShareMeta, LaneShareState } from "../laneShareUi";
 import { LANE_SHARE_GUEST_ROUTE, laneShareGuestPath } from "./laneShareGuestRoute";
+import { openLaneShare } from "./laneShareOpen";
 import { BRAND } from "../../../../shared/brand";
 
 /**
@@ -186,6 +187,13 @@ export function LaneShareGuestPage() {
     navigate(options.lane && id ? `${path}&view=lane` : path, options.replace ? { replace: true } : undefined);
   }, [navigate]);
 
+  // Accepted: the lane opens where it belongs. With my own copy of the
+  // repository open, that is its Work tab (this page's tab then closes);
+  // else this page shows it.
+  const openAccepted = React.useCallback((accepted: LaneShareReceivedEntry) => {
+    void openLaneShare(accepted, (path) => navigate(path, { replace: true }));
+  }, [navigate]);
+
   // Nothing picked: open the first shared lane (or invite) instead of a
   // "pick one" page.
   const first = active[0] ?? invites[0] ?? null;
@@ -259,7 +267,7 @@ export function LaneShareGuestPage() {
       />
     );
   } else if (pendingListed) {
-    main = <InviteStrip entry={pendingListed} onAccepted={(accepted) => select(accepted.grantId, null, { replace: true })} />;
+    main = <InviteStrip entry={pendingListed} onAccepted={openAccepted} />;
   } else if (grantId && link?.kind === "loading") {
     main = <div className="p-6 text-[12px] text-fg/50">Opening the lane…</div>;
   } else if (grantId && link?.kind === "problem") {
@@ -283,7 +291,7 @@ export function LaneShareGuestPage() {
         />,
       );
     } else if (grant.state === "pending" || grant.state === "expired") {
-      main = <InviteStrip entry={grant} onAccepted={(accepted) => select(accepted.grantId, null, { replace: true })} />;
+      main = <InviteStrip entry={grant} onAccepted={openAccepted} />;
     } else if (grant.state === "active") {
       // Accepted on another device: the list catches up.
       main = <div className="p-6 text-[12px] text-fg/50">Opening the lane…</div>;

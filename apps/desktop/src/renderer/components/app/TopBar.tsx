@@ -78,6 +78,8 @@ import {
   projectSidebarShortcutLabel,
 } from "./projectSidebar/projectSidebarTabs";
 import { closeMusicTab, MusicTabContent } from "../music/MusicTabContent";
+import { LaneShareTabs } from "../laneShare/guest/LaneShareTabs";
+import { useLaneShareGuestStore } from "../laneShare/guest/laneShareGuestStore";
 import {
   activeMachineForGroup,
   groupProjectTabs,
@@ -864,6 +866,7 @@ export function TopBar({
   musicRouteActive = false,
   accountRouteActive = false,
   hubRouteActive = false,
+  sharedLaneGrantId = null,
   settingsRouteActive = false,
   projectSidebarLocked = false,
   onOpenActivityPane,
@@ -876,6 +879,11 @@ export function TopBar({
   musicRouteActive?: boolean;
   accountRouteActive?: boolean;
   hubRouteActive?: boolean;
+  /**
+   * A shared lane's page (`/shared`) is in front: its grant id, or "" for the
+   * page with no grant picked. Null on every other route.
+   */
+  sharedLaneGrantId?: string | null;
   /** The `#/settings` route is in front. Drives the standalone Settings tab. */
   settingsRouteActive?: boolean;
   /** Settings is in front and holds the project sidebar open, so its toggle is disabled. */
@@ -886,7 +894,8 @@ export function TopBar({
 } = {}) {
   const project = useAppStore((s) => s.project);
   // A machine-level tab (Chats, Browser) is in front, not a project surface.
-  const machineRouteActive = personalChatsRouteActive || browserRouteActive || musicRouteActive;
+  const machineRouteActive = personalChatsRouteActive || browserRouteActive || musicRouteActive || sharedLaneGrantId != null;
+  const laneShareTabCount = useLaneShareGuestStore((s) => s.openTabs.length);
   const theme = useAppStore((s) => s.theme);
   const usageHeaderPreferences = useUsageHeaderPreferences();
   const hasProject = Boolean(project?.rootPath);
@@ -2906,7 +2915,8 @@ export function TopBar({
           isSettingsTabOpen ||
           personalChatsTabOpen ||
           browserTabOpen ||
-          musicTabOpen ? (
+          musicTabOpen ||
+          laneShareTabCount > 0 ? (
             <>
               {tabGroups.map((group) => {
                 const machine = activeMachineForGroup(group);
@@ -3244,6 +3254,7 @@ export function TopBar({
                   <MusicTabContent active={musicRouteActive} />
                 </ShellNavTab>
               ) : null}
+              <LaneShareTabs activeGrantId={sharedLaneGrantId || null} onNavigate={onNavigate} />
               {isSettingsTabOpen && (
                 <ShellNavTab
                   active

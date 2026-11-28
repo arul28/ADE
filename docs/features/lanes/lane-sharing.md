@@ -159,8 +159,10 @@ reads carry `refuseIgnored`; git reads carry `onlyLaneHistory`.
 ### The guest's client
 
 - `laneShareGuestConnection.ts` never registers as a sync client, never touches a project database, and drops unknown envelope types.
-- **Work shelf** (`LaneShareGuestShelf.tsx`): "Shared with me", connecting only when the user opens a shared lane.
-- **`/shared` page** (`LaneShareGuestPage.tsx`, no project needed, also on the web): where invite links land (`?grant=<id>`), handling signed-out, wrong account, the owner's own link, pending (Accept and open) and active.
+- **Where a share opens** (`laneShareOpen.ts`): an accepted share of a repository the guest has open opens in that project tab's Work view (the tab in front, else another open tab of it, matched by `accountRepoScopeKey` of its origin). Any other share, and every invite not yet accepted, opens in its own top bar tab. The invite link, the Home row, Settings › Sharing and Accept all go through `openLaneShare`.
+- **Work shelf** (`LaneShareGuestShelf.tsx`): "Shared with me", only the shares of this tab's repository (`RepositoryTab.repoKeys`); connecting only when the user opens a shared lane.
+- **Share tab** (`LaneShareTabs.tsx`): a top bar tab like Chats or Music, one per share (`openTabs` in `laneShareGuestStore`, kept in sessionStorage for the window). Being on `/shared?grant=<id>` opens it; a share that ended, or another account's, has none.
+- **`/shared` page** (`LaneShareGuestPage.tsx`, no project needed, also on the web): the share tab's page and where invite links land (`?grant=<id>`), handling signed-out, wrong account, the owner's own link, pending (Accept and open) and active. It has Clone this project.
 - **Shared chat** (`LaneShareGuestChatPane.tsx`): the real `AgentChatPane` with a `lane_share_guest` scope; every call goes through the guest connection. Locked controls show disabled with the reason.
 
 Invite links: `https://ade-app.dev/open?type=lane-share&id=<grant>` and

@@ -1,5 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
+import { LANE_SHARE_GRANT_ID_PATTERN } from "../../../shared/laneShareDirectory";
+import { openLaneShareTab } from "../laneShare/guest/laneShareGuestStore";
+import { LANE_SHARE_GUEST_ROUTE } from "../laneShare/guest/laneShareGuestRoute";
 import { AccountSignedOutBanner } from "../account/AccountSignedOutBanner";
 import { IssueSheetHost } from "../issues/IssueSheetHost";
 import { IssueCreateHost } from "../issues/IssueCreateHost";
@@ -364,6 +367,12 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const isBrowserRoute = isBrowserTabRoute(location.pathname) && browserTabAvailable();
   // Music is machine-level too, and desktop only (the player is a local process).
   const isMusicRoute = isMusicTabRoute(location.pathname) && musicTabAvailable();
+  // A lane shared with me (`/shared?grant=…`): its own tab in the strip.
+  const sharedLaneGrantId = React.useMemo(() => {
+    if (location.pathname !== LANE_SHARE_GUEST_ROUTE) return null;
+    const grant = new URLSearchParams(location.search).get("grant")?.trim() ?? "";
+    return LANE_SHARE_GRANT_ID_PATTERN.test(grant) ? grant : "";
+  }, [location.pathname, location.search]);
   const activityDeepLink = isActivityRoute(location.pathname);
   const isAccountRoute =
     location.pathname === "/account" || location.pathname.startsWith("/account/");
@@ -453,10 +462,15 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     if (isMusicRoute) setMusicTabOpen(true);
   }, [isMusicRoute, setMusicTabOpen]);
 
+  // Same rule for a shared lane: being on its page puts its tab in the strip.
+  useEffect(() => {
+    if (sharedLaneGrantId) openLaneShareTab(sharedLaneGrantId);
+  }, [sharedLaneGrantId]);
+
   // Opening Chats, Browser or Music from a pending New Tab fills it, the way
   // opening a project does. Without this the blank "New Tab" pill stayed
   // beside the tab it had just become.
-  const isMachineTabRoute = isPersonalChatsRoute || isBrowserRoute || isMusicRoute;
+  const isMachineTabRoute = isPersonalChatsRoute || isBrowserRoute || isMusicRoute || sharedLaneGrantId != null;
   useEffect(() => {
     if (isMachineTabRoute && useAppStore.getState().isNewTabOpen) cancelNewTab();
   }, [cancelNewTab, isMachineTabRoute]);
@@ -1195,6 +1209,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
           personalChatsRouteActive={isPersonalChatsRoute}
           browserRouteActive={isBrowserRoute}
           musicRouteActive={isMusicRoute}
+          sharedLaneGrantId={sharedLaneGrantId}
           accountRouteActive={isAccountRoute}
           settingsRouteActive={location.pathname === "/settings"}
           projectSidebarLocked={isSettingsRoute(location.pathname)}
