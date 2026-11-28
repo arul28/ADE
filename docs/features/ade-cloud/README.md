@@ -968,6 +968,18 @@ never a pin.
   destination.
 - **Keep the lane on a fresh computer**: push first, then the server deletes the
   computer with `keepLane` (`cloud_lanes_without_computer`).
+- **A message to a chat whose computer is gone** (`chatMessages.ts`
+  `sendThroughLaunch`) makes the lane's last size again for an app that sends
+  `X-ADE-Pricing: 3`: Small, Medium, Large, X-Large or a Mac, from its
+  `cloud_lanes_without_computer` row or its former computer's row. The lane
+  list and the project overview's `withoutComputer` carry it as `sizeId`, so
+  the size chip shows it before the send. A size the app names wins (on
+  Linux, also for a Mac lane). One that can't start now (credits, the
+  computer limit) is refused as a new start of it is, and the message is not
+  kept: no other size is made. A Mac lane the Mac switch no longer reaches
+  reads and starts as the plain lane it shows (Medium). The setup-memory rule
+  still moves a Small up. An older app keeps Small, or bigger if the project
+  needs it, and a Mac lane its Mac.
 - **Size change**: a resize in place when the kind stays, else a move; it starts
   when the agent is idle or now (`prepare-stop`). While it runs, the lane's chat
   sends through the account queue (files and comments wait in the box), shows one

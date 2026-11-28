@@ -4727,6 +4727,67 @@ describe("ADE Cloud without a computer", () => {
     expect([third.status, ((await third.json()) as { wake: { launchId: string } }).wake.launchId]).toEqual([201, expect.not.stringMatching(wake.launchId)]);
   });
 
+  // A message to a chat whose computer is gone makes the lane's last size again, for an app that knows Pricing v3.
+  type Shape = { type: string; cpu: number; memory_gb: number };
+  const SMALL_SHAPE: Shape = { type: "default", cpu: 2, memory_gb: 4 };
+  const MEDIUM_SHAPE: Shape = { type: "default", cpu: 4, memory_gb: 8 };
+  const MAC_SHAPE: Shape = { type: "mac", cpu: CLOUD_MAC_SHAPE.cpu, memory_gb: CLOUD_MAC_SHAPE.memoryGb };
+  type KeepCase = { last: Shape; from?: "former"; sizeId?: string; old?: boolean; macOff?: boolean; zero?: boolean; full?: boolean };
+  type KeepAnswer = { size: string; choice: string } | { refused: [number, string] };
+  it.each<[string, KeepCase, string | null, KeepAnswer]>([
+    ["Small", { last: SMALL_SHAPE }, "small", { size: "small", choice: "default" }],
+    ["Medium", { last: MEDIUM_SHAPE }, "medium", { size: "medium", choice: "picked" }],
+    ["Large", { last: { type: "vm", cpu: 4, memory_gb: 8 } }, "large", { size: "large", choice: "picked" }],
+    ["X-Large, from the former computer's row", { last: { type: "vm", cpu: 4, memory_gb: 16 }, from: "former" }, null, { size: "xlarge", choice: "picked" }],
+    // A Mac's create needs its drive, which this harness has none of: only the Mac path answers `template_unset`.
+    ["a Mac", { last: MAC_SHAPE }, "mac", { refused: [503, "template_unset"] }],
+    ["a size the app names wins", { last: MEDIUM_SHAPE, sizeId: "small" }, "medium", { size: "small", choice: "picked" }],
+    ["a size the app names wins over a Mac", { last: MAC_SHAPE, sizeId: "medium" }, "mac", { size: "medium", choice: "picked" }],
+    ["a Mac lane the Mac switch no longer reaches: the plain lane it reads as", { last: MAC_SHAPE, macOff: true }, "medium", { size: "medium", choice: "picked" }],
+    ["a Medium that 0 credits can't start: refused, no Small instead", { last: MEDIUM_SHAPE, zero: true }, "medium", { refused: [402, "out_of_hours"] }],
+    ["the plan's computer limit: refused, nothing made", { last: MEDIUM_SHAPE, full: true }, "medium", { refused: [403, "computer_limit"] }],
+    ["an older app (no header): Small, as before", { last: MEDIUM_SHAPE, old: true }, "medium", { size: "small", choice: "default" }],
+    ["an older app's Mac lane keeps its Mac, as before", { last: MAC_SHAPE, old: true }, "mac", { refused: [503, "template_unset"] }],
+  ])("a send to a chat whose computer is gone, the lane last on %s", async (_label, c, listed, answer) => {
+    harness.env.CLERK_SECRET_KEY = "sk_test";
+    harness.env.CLOUD_LAUNCH_JOIN_KEY = "join-key-test";
+    harness.insert("cloud_settings", { key: "template_version", value: "ade@3", updated_at: NOW });
+    Object.assign(harness.env, { NOMAC_API_KEY: "nmk_test", MAC_COMPUTERS: "all" });
+    harness.insert("cloud_settings", { key: "mac_computers", value: c.macOff ? "off" : "all", updated_at: NOW });
+    seedAccount(harness, OWNER);
+    if (c.zero) harness.exec("update cloud_accounts set used_milli = included_milli where user_id = ?", OWNER);
+    seedComputer(harness, { machine_key: "key-gone", lane_id: LANE, lane_name: "Fix the login page", lane_project_origin: "https://github.com/acme/widgets", lane_branch: "ade/fix-login", ...c.last });
+    expect((await savePart(INSTANCE, "key-gone", 1, "{}\n")).status).toBe(200);
+    harness.exec("update cloud_computers set deleted_at = ?, status = 'deleted' where instance_id = ?", NOW, INSTANCE);
+    if (c.from !== "former") {
+      harness.insert("cloud_lanes_without_computer", {
+        user_id: OWNER, lane_id: LANE, lane_name: "Fix the login page", project_origin: "https://github.com/acme/widgets", branch_ref: "ade/fix-login",
+        reason: "idle_cleanup", ...c.last, former_instance_id: INSTANCE, former_machine_key: "key-gone", created_at: NOW,
+      });
+    }
+    if (c.full) {
+      seedComputer(harness, { instance_id: SECOND, machine_key: "key-2" });
+      seedComputer(harness, { instance_id: "third12345", machine_key: "key-3" });
+    }
+    const v3: Record<string, string> = c.old ? {} : { [CLOUD_PRICING_HEADER]: CLOUD_PRICING_VERSION };
+    // What the lane list tells the app's size chip before the send.
+    const lanes = (await (await harness.send(OWNER, "GET", "/cloud/lanes/without-computer", undefined, v3)).json()) as { lanes: Array<{ sizeId?: string | null }> };
+    expect(lanes.lanes[0]?.sizeId ?? null).toBe(listed);
+    const createsBefore = providerCalls(harness, /POST .*\/instances$/).length;
+    const sent = await harness.send(OWNER, "POST", "/cloud/chats/key-gone/c1/messages", { messageId: "m1", text: "Go on.", ...(c.sizeId ? { sizeId: c.sizeId } : {}) }, v3);
+    if ("refused" in answer) {
+      expect([sent.status, ((await sent.json()) as { error: { code: string } }).error.code]).toEqual(answer.refused);
+      // No other size is made instead, and the message isn't kept.
+      expect(providerCalls(harness, /POST .*\/instances$/)).toHaveLength(createsBefore);
+      expect(harness.rows("select message_id from cloud_chat_messages")).toEqual([]);
+      return;
+    }
+    expect([sent.status, sent.status === 201 ? null : await sent.text()]).toEqual([201, null]);
+    const launch = harness.row("select size_id, request_json from cloud_launches where continue_chat_id = 'c1'");
+    const request = JSON.parse(String(launch.request_json)) as { sizeId: string; sizeChoice: string; os?: string };
+    expect([request.os ?? "linux", { size: request.sizeId, choice: request.sizeChoice }]).toEqual(["linux", answer]);
+  });
+
   it("a saved CLI takes messages like a chat: its computer reads it as a CLI, a gone one continues it with no model, a shell takes none", async () => {
     harness.env.CLERK_SECRET_KEY = "sk_test";
     harness.env.CLOUD_LAUNCH_JOIN_KEY = "join-key-test";
