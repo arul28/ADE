@@ -412,7 +412,7 @@ function PlanFinder() {
                     {!noAdsPick
                       ? view.creditsLabel(noAds.shownNeeded)
                       : noAdsPick.plan.id === best!.plan.id
-                        ? `${view.creditsLabel(noAds.shownNeeded)} on ${noAdsPick.plan.name}`
+                        ? `${view.creditsLabel(noAds.shownNeeded)} on ${noAdsPick.plan.name}${formatUsd(noAdsPick.costUsd) !== formatUsd(best!.costUsd) ? `, about ${formatUsd(noAdsPick.costUsd)} with ${UNIT.extra}` : ""}`
                         : `${noAds.shownNeeded > 0 ? `${view.creditsLabel(noAds.shownNeeded)}, so ` : ""}${noAdsPick.plan.name} at ${formatUsd(noAdsPick.costUsd)}`}
                     .
                   </p>
