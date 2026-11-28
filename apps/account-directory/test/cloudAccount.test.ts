@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { handleCloudBillingPublicRequest, reportExtraHours } from "../src/cloud/billing";
 import { enforcePhoneAllowance, handleNomacWebhook } from "../src/cloud/phones";
 import { revylSpentMicros } from "../src/cloud/phoneRoute";
-import { CLOUD_BACKUP_MAX_ACCOUNT_BYTES, CLOUD_BACKUP_MAX_BYTES, CLOUD_BACKUP_MAX_PART_BYTES, CLOUD_BACKUP_NEVER_SAVED_SENTENCE, CLOUD_CAPSULE_MAX_PART_BYTES, CLOUD_CHAT_MAX_ACCOUNT_BYTES, CLOUD_CHAT_MAX_PART_BYTES, CLOUD_CHAT_MESSAGE_TTL_MS, CLOUD_CHAT_PROOF_MAX_BYTES, CLOUD_CHAT_PROOF_MAX_PER_CHAT, CLOUD_LAUNCH_MAX_DRAFT_BYTES_PER_ACCOUNT, CLOUD_LAUNCH_MAX_FILE_BYTES, CLOUD_LAUNCH_MAX_OPEN_DRAFTS, CLOUD_SESSION_MAX_BYTES, CLOUD_OUTSIDE_AGENT_FREE_MESSAGE, CLOUD_MAC_SHAPE, CLOUD_PRICING_HEADER, CLOUD_PRICING_VERSION, type CloudAccountState, type CloudCopyRecord, type CloudFreeRecord, type CloudMoveRecord, type CloudIdleHeldKind, CLOUD_LAUNCH_SIGN_IN_TIMED_OUT, CLOUD_LAUNCH_SIGN_IN_TIMED_OUT_KEPT, LEGACY_CLOUD_LAUNCH_SIGN_IN_TIMED_OUT, CLOUD_SIGN_IN_CODE_REFUSED, CLOUD_SIGN_IN_MAX_CODES, CLOUD_SIGN_IN_TOO_MANY_CODES, CLOUD_LAUNCH_COMPUTER_STOPPED, CLOUD_LAUNCH_OUT_OF_CREDITS, CLOUD_LAUNCH_OUT_OF_CREDITS_WAY_OUT, CLOUD_MAC_START_FAILED_SENTENCES, type CloudModelCatalog } from "../src/cloud/contract";
+import { CLOUD_BACKUP_MAX_ACCOUNT_BYTES, CLOUD_BACKUP_MAX_BYTES, CLOUD_BACKUP_MAX_PART_BYTES, CLOUD_BACKUP_NEVER_SAVED_SENTENCE, CLOUD_CAPSULE_MAX_PART_BYTES, CLOUD_CHAT_MAX_ACCOUNT_BYTES, CLOUD_CHAT_MAX_PART_BYTES, CLOUD_CHAT_MESSAGE_TTL_MS, CLOUD_CHAT_PROOF_MAX_BYTES, CLOUD_CHAT_PROOF_MAX_PER_CHAT, CLOUD_LAUNCH_MAX_DRAFT_BYTES_PER_ACCOUNT, CLOUD_LAUNCH_MAX_FILE_BYTES, CLOUD_LAUNCH_MAX_OPEN_DRAFTS, CLOUD_SESSION_MAX_BYTES, CLOUD_OUTSIDE_AGENT_FREE_MESSAGE, CLOUD_MAC_SHAPE, CLOUD_PRICING_HEADER, CLOUD_PRICING_VERSION, type CloudAccountState, type CloudCopyRecord, type CloudFreeRecord, type CloudMoveRecord, type CloudIdleHeldKind, CLOUD_LAUNCH_SIGN_IN_TIMED_OUT, CLOUD_LAUNCH_SIGN_IN_TIMED_OUT_KEPT, CLOUD_LAUNCH_CANCELLED_COMPUTER_KEPT, CLOUD_LAUNCH_CANCEL_DELETE_COMPUTER, LEGACY_CLOUD_LAUNCH_SIGN_IN_TIMED_OUT, CLOUD_SIGN_IN_CODE_REFUSED, CLOUD_SIGN_IN_MAX_CODES, CLOUD_SIGN_IN_TOO_MANY_CODES, CLOUD_LAUNCH_COMPUTER_STOPPED, CLOUD_LAUNCH_OUT_OF_CREDITS, CLOUD_LAUNCH_OUT_OF_CREDITS_WAY_OUT, CLOUD_MAC_START_FAILED_SENTENCES, type CloudModelCatalog } from "../src/cloud/contract";
 import { deleteAllAccountChats } from "../src/cloud/chats";
 import { CLOUD_MENTION_SNAPSHOT_MAX_BYTES } from "../../desktop/src/shared/cloudMentionSnapshot";
 import { pruneSponsored } from "../src/cloud/sponsoredReport";
@@ -3215,12 +3215,17 @@ describe("ADE Cloud server launcher", () => {
     });
     const stages = (body: Row) => harness.send(OWNER, "PUT", `/cloud/launches/${LAUNCH}/stages`, body);
     const at = (minutes: number) => { clock = NOW + minutes * MIN; };
+    /** The brain's report of a finished sign-in (`cloudLaunchSignInWait.ts`): its step's stage done. */
+    const signedIn = () => stages({ state: "joined", stages: [{ id: "computer", status: "done" }, { id: "clone", status: "done" }, { id: "sign_in", status: "done" }] });
+    /** A brain that restarted mid-wait reports its setup again (`cloudBootLaunch.ts`), before its new wait. */
+    const restarted = () => stages({ state: "joined", stages: [{ id: "computer", status: "done" }, { id: "join", status: "done" }, { id: "clone", status: "running" }] });
     /** The scheduled sweep deletes a launch's computer once the launch failed (`failUnjoinedLaunches`). */
     const endFailed = async () => {
       await failUnjoinedLaunches(harness.env, { provider: createCloudProvider("provider-key"), now: clock });
       expect(computer(harness, MADE).deleted_at).toBe(clock);
     };
-    const cancel = async () => expect((await harness.send(OWNER, "DELETE", `/cloud/launches/${LAUNCH}`)).status).toBe(200);
+    /** A cancel; `confirmed`: the person saw that someone used the computer and chose to delete it too. */
+    const cancel = async (confirmed = false) => expect((await harness.send(OWNER, "DELETE", `/cloud/launches/${LAUNCH}${confirmed ? `?${CLOUD_LAUNCH_CANCEL_DELETE_COMPUTER}` : ""}`)).status).toBe(200);
     const read = async () => (await (await harness.send(OWNER, "GET", `/cloud/launches/${LAUNCH}`)).json()) as { signIn: { charge: unknown; freeModel: unknown } | null; endNote: string | null };
     /** The computer started at NOW; its join and clone took 3 minutes, then it waits. */
     const startWaiting = async () => {
@@ -3254,8 +3259,12 @@ describe("ADE Cloud server launcher", () => {
         await endFailed();
       }, 0],
       ["a cancel is free", () => {}, async () => { at(10); await cancel(); }, 0],
-      ["a brain restart mid-wait starts its own clock again: the first end holds, and the sweep ends the wait there, free", () => {}, async () => {
+      ["a brain restart mid-wait starts its own clock again: the step stays, the first end holds, and the sweep ends the wait there, free", () => {}, async () => {
         at(15);
+        expect((await restarted()).status).toBe(200);
+        // Still the same wait: the step and its end stay, and nothing of an end ran (no charge, the window open).
+        expect(((await read()).signIn as { expiresAt?: number } | null)?.expiresAt).toBe(NOW + 33 * MIN);
+        at(16);
         expect((await stages({ state: "waiting_for_sign_in", signIn: signIn(clock) })).status).toBe(200);
         expect(((await read()).signIn as { expiresAt?: number } | null)?.expiresAt).toBe(NOW + 33 * MIN);
         // The first end plus the grace: the free window's own end.
@@ -3263,6 +3272,15 @@ describe("ADE Cloud server launcher", () => {
         await endFailed();
         expect(harness.row("select state, error from cloud_launches where launch_id = ?", LAUNCH)).toEqual({ state: "failed", error: CLOUD_LAUNCH_SIGN_IN_TIMED_OUT });
       }, 0],
+      ["a brain restart, then the provider already signed in: its started chat ends the wait, charged as a finished sign-in", () => {}, async () => {
+        at(15);
+        expect((await restarted()).status).toBe(200);
+        // No sign-in step this time (`waitForSignIn` answers ready): the next report is the started chat.
+        at(16);
+        expect((await stages({ state: "running", stages: [{ id: "computer", status: "done" }, { id: "clone", status: "done" }, { id: "agent", status: "running" }] })).status).toBe(200);
+        const record = await read() as unknown as { state: string; signIn: unknown };
+        expect([record.state, record.signIn]).toEqual(["running", null]);
+      }, milliFor(16)],
       ["a move to a free model, then a cancel, is free", freeModelsOn, async () => {
         at(5);
         expect((await harness.send(OWNER, "POST", `/cloud/launches/${LAUNCH}/free-model`, {})).status).toBe(200);
@@ -3283,26 +3301,35 @@ describe("ADE Cloud server launcher", () => {
       }, 0],
       ["a finished sign-in charges the whole wait from the computer's start, as before", () => {}, async () => {
         at(20);
-        expect((await stages({ state: "joined" })).status).toBe(200);
+        expect((await signedIn()).status).toBe(200);
       }, milliFor(20)],
+      ["a finished sign-in, then a later wait for a sign-in again, gets a fresh 30 minutes", () => {}, async () => {
+        at(10);
+        expect((await signedIn()).status).toBe(200);
+        at(12);
+        expect((await stages({ state: "waiting_for_sign_in", signIn: signIn(clock) })).status).toBe(200);
+        expect(((await read()).signIn as { expiresAt?: number } | null)?.expiresAt).toBe(NOW + 42 * MIN);
+        at(13);
+        await cancel();
+      }, milliFor(13)],
       ["a fourth wait the same day is charged", () => opensToday(3), async () => { at(10); await cancel(); }, milliFor(10)],
       ["the first remote work during the wait (`/use`) charges from that moment", () => {}, async () => {
         at(12);
         expect((await harness.send(OWNER, "POST", `/cloud/instances/${MADE}/use`, {})).status).toBe(200);
         at(20);
-        await cancel();
+        await cancel(true);
       }, milliFor(8)],
       ["a terminal in the brain's activity report charges from that report", () => {}, async () => {
         at(12);
         expect((await harness.send(OWNER, "POST", `/cloud/instances/${MADE}/activity`, { busy: true, idleSince: null, sleepsAt: null, runningAgents: 0, reportedAt: clock, openTerminals: 1 })).status).toBe(200);
         at(20);
-        await cancel();
+        await cancel(true);
       }, milliFor(8)],
       ["work during the wait, then a finished sign-in, charges the whole wait once", () => {}, async () => {
         at(12);
         expect((await harness.send(OWNER, "POST", `/cloud/instances/${MADE}/use`, {})).status).toBe(200);
         at(20);
-        expect((await stages({ state: "joined" })).status).toBe(200);
+        expect((await signedIn()).status).toBe(200);
         // The stretch that runs on after the sign-in is charged from 20 minutes, not again from 12.
         at(30);
         expect((await harness.send(OWNER, "POST", `/cloud/instances/${MADE}/stop`, {})).status).toBe(200);
@@ -3337,6 +3364,12 @@ describe("ADE Cloud server launcher", () => {
       ["another chat's agent in an activity report", () => activity({ runningAgents: 1 }), serverTimeout, true],
       ["another chat's ad proof on it", async () => harness.insert("cloud_ad_proofs", { user_id: OWNER, chat_id: "other-chat", turn_id: "msg:m1", kind: "sent", instance_id: MADE, at: clock }), serverTimeout, true],
       ["another chat's saved copy on it", async () => harness.insert("cloud_chat_copies", { user_id: OWNER, machine_key: "mk-made", chat_id: "other-chat", instance_id: MADE, r2_key: "k", updated_at: clock }), ownTimeout, true],
+      ["a brain restart, its new wait, then a terminal: the first end still times out the wait", async () => {
+        expect((await restarted()).status).toBe(200);
+        at(13);
+        expect((await stages({ state: "waiting_for_sign_in", signIn: signIn(clock) })).status).toBe(200);
+        return harness.send(OWNER, "POST", `/cloud/instances/${MADE}/use`, {});
+      }, serverTimeout, true],
     ])("a sign-in timeout keeps a computer the person used: %s", async (_label, use, end, kept) => {
       opensToday(3);
       await startWaiting();
@@ -3385,6 +3418,42 @@ describe("ADE Cloud server launcher", () => {
       expect(((await retried.json()) as { instanceId: string }).instanceId).toBe("madenew67890");
       expect(providerCalls(harness, /DELETE /)).toHaveLength(0);
       expect(computer(harness, MADE)).toMatchObject({ deleted_at: null, request_id: null });
+    });
+
+    // A cancel never deletes work someone did on the computer without the person's confirm, given after the warning.
+    it.each<[string, boolean, boolean, boolean]>([
+      ["in use, no confirm: the launch ends and the computer is kept, the answer names it", true, false, false],
+      ["in use, with the confirm: the computer is deleted", true, true, true],
+      ["not in use: the computer is deleted, as before", false, false, true],
+    ])("a cancel: %s", async (_label, used, confirmed, deleted) => {
+      await startWaiting();
+      at(12);
+      if (used) expect((await harness.send(OWNER, "POST", `/cloud/instances/${MADE}/use`, {})).status).toBe(200);
+      at(13);
+      const answer = await harness.send(OWNER, "DELETE", `/cloud/launches/${LAUNCH}${confirmed ? `?${CLOUD_LAUNCH_CANCEL_DELETE_COMPUTER}` : ""}`);
+      expect(answer.status).toBe(200);
+      const record = (await answer.json()) as { state: string; keptComputerId: string | null; error: string | null };
+      expect([record.state, record.keptComputerId, record.error]).toEqual(["cancelled", deleted ? null : MADE, deleted ? null : CLOUD_LAUNCH_CANCELLED_COMPUTER_KEPT]);
+      expect(computer(harness, MADE)).toMatchObject(deleted ? { deleted_at: clock } : { deleted_at: null, request_id: null });
+      // A cancel sent again (a lost answer) and the sweep decide nothing new.
+      at(14);
+      expect((await harness.send(OWNER, "DELETE", `/cloud/launches/${LAUNCH}`)).status).toBe(200);
+      await sweep();
+      expect(computer(harness, MADE).deleted_at != null).toBe(deleted);
+    });
+
+    it("the sweep skips a computer kept for its use in the sign-in wait, so it reaches an unused one behind a full tick of them", async () => {
+      const failed = (launchId: string, instanceId: string, signInUsedAt: number | null) => {
+        seedComputer(harness, { instance_id: instanceId, request_id: launchId });
+        harness.insert("cloud_launches", { launch_id: launchId, user_id: OWNER, state: "failed", kind: "chat", error: CLOUD_LAUNCH_SIGN_IN_TIMED_OUT, instance_id: instanceId, sign_in_used_at: signInUsedAt, created_at: NOW, updated_at: NOW, expires_at: NOW + DAY });
+      };
+      // A full tick (20) of computers used in their free window, then one nobody used.
+      for (let index = 0; index < 20; index += 1) failed(`used-${index}`, `useduse${String(index).padStart(4, "0")}`, NOW);
+      failed("unused-1", "unusedcomp01", null);
+      at(40);
+      await sweep();
+      expect(computer(harness, "unusedcomp01").deleted_at).toBe(clock);
+      expect(computer(harness, "useduse0000").deleted_at).toBeNull();
     });
 
     const paidPlan = () => harness.exec("update cloud_accounts set plan = 'paid', paid_plan = 'plus', stripe_status = 'active', included_milli = 300000 where user_id = ?", OWNER);
