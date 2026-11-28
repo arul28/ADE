@@ -8737,6 +8737,24 @@ describe("Pricing v3's ad price", () => {
       expect(computer(harness, MAC)).toMatchObject({ mac_booted_session: "ses_mac", mac_boot_job_id: null, mac_boot_failures: 0 });
     });
 
+    // The Agent 37 list moves Linux statuses only: the zero stop reads the rows, so a Mac never runs on past 0 credits.
+    it.each<[string, () => void]>([
+      ["its key missing, with a Linux computer live", () => {
+        seedComputer(harness);
+        harness.env.AGENT37_API_KEY = undefined;
+      }],
+      ["Agent 37 down", () => {
+        for (let n = 0; n < 6; n += 1) harness.net.once.push({ match: /GET .*\/instances$/, reply: harness.net.reply({ error: { code: "internal" } }, 500) });
+      }],
+    ])("a Mac at 0 credits is stopped while the Agent 37 list can't be read: %s", async (_name, unreadable) => {
+      seedMac();
+      harness.exec("update cloud_accounts set used_milli = included_milli where user_id = ?", OWNER);
+      unreadable();
+      await tickAt(t0 + MINUTE);
+      expect(computer(harness, MAC)).toMatchObject({ status: "stopped", awake_since: null });
+      expect(harness.rows("select reason from cloud_power_log where instance_id = ? and action = 'stop'", MAC)).toEqual([{ reason: "out_of_hours" }]);
+    });
+
     it("a queued Mac charges nothing; its charge starts at the tick that sees it ready", async () => {
       seedMac({ status: "starting", awake_since: null, mac_state: "queued" });
       Object.assign(session, { state: "queued", ready_at: null });
