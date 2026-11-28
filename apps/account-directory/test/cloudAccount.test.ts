@@ -8120,6 +8120,9 @@ describe("Pricing v3's ad price", () => {
     expect(await sent({ instanceId: id, chatId: "chat-x", messageId: "p-2" })).toEqual({ counted: true });
     expect((await fromHome("POST", "/cloud/chats/key-x/chat-x/messages", { messageId: "a-1", text: "Run the tests.", origin: "mcp" })).status).toBe(201);
     expect(onAd()).toBe(false);
+    // A report with an agent running, written 2 s before the message and arriving after it, is not the turn's begin.
+    expect((await report(true, clock - 2_000)).status).toBe(200);
+    expect(onAd()).toBe(false);
     // No agent before the turn began (the brain hadn't picked the message up): still full.
     clock += 60_000;
     expect((await report(false, clock)).status).toBe(200);
