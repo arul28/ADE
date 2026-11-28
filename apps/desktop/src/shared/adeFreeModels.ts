@@ -83,7 +83,8 @@ export function isAdeFreeModelId(modelId: string | null | undefined): boolean {
 /** A refusal from the account server for an ADE Free Model: its `CloudFreeModelsErrorCode` and its own sentence. */
 export type AdeFreeModelsServerRefusal = { code: string; message: string };
 
-const FREE_MODELS_CODE = /\bfree_models_[a-z_]+\b/;
+/** A `CloudFreeModelsErrorCode` in a text: the account server's refusal of an ADE Free Model. */
+export const ADE_FREE_MODELS_REFUSAL_CODE = /\bfree_models_[a-z_]+\b/;
 
 /** Every message and raw response body on an error and the errors it wraps (`cause`, `error`, `data`, `response`). */
 function errorTexts(value: unknown, seen = new Set<unknown>()): string[] {
@@ -116,7 +117,7 @@ export function adeFreeModelsRefusalOfError(error: unknown): AdeFreeModelsServer
       try {
         const parsed = JSON.parse(text) as { error?: { code?: unknown; message?: unknown } } | null;
         const body = parsed && typeof parsed === "object" ? parsed.error : null;
-        if (typeof body?.code === "string" && FREE_MODELS_CODE.test(body.code)) {
+        if (typeof body?.code === "string" && ADE_FREE_MODELS_REFUSAL_CODE.test(body.code)) {
           code ??= body.code;
           if (typeof body.message === "string" && body.message.trim()) message ??= body.message.trim();
         }
@@ -124,7 +125,7 @@ export function adeFreeModelsRefusalOfError(error: unknown): AdeFreeModelsServer
         // A cut-off body: its code, if any, is read below.
       }
     }
-    const found = FREE_MODELS_CODE.exec(text)?.[0];
+    const found = ADE_FREE_MODELS_REFUSAL_CODE.exec(text)?.[0];
     if (found) code ??= found;
     else if (!text.startsWith("{") && /Free Models/.test(text)) message ??= text;
   }

@@ -1,4 +1,5 @@
 import { BRAND } from "../../../shared/brand";
+import { ADE_FREE_MODELS_REFUSAL_CODE } from "../../../shared/adeFreeModels";
 import type { ChatErrorPresentation } from "../../../shared/chatErrorPresentation";
 
 /**
@@ -23,7 +24,7 @@ export function adeFreeModelsRefusalOf(...texts: Array<string | null | undefined
   if (!text || !/free.?models/i.test(text)) return null;
   if (LOCKED.some((pattern) => pattern.test(text))) return "locked";
   if (NO_CARDS.some((pattern) => pattern.test(text))) return "no_cards";
-  if (/\bfree_models_[a-z_]+\b/.test(text)) return "other";
+  if (ADE_FREE_MODELS_REFUSAL_CODE.test(text)) return "other";
   return null;
 }
 
