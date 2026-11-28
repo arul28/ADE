@@ -8,6 +8,12 @@ function text(value: unknown): string | null {
 
 export type CopilotSdkEventMapperState = {
   toolNames: Map<string, { name: string; args: unknown; mcp?: { server: string; tool: string } }>;
+  /**
+   * A running shell call's output so far. Runtime 1.0.117 sends only
+   * append-only `tool.shell_output` chunks, while a running tool row shows
+   * the latest result whole, so the chunks are joined here.
+   */
+  shellOutput: Map<string, string>;
   inputTokens: number;
   outputTokens: number;
   cacheReadTokens: number;
@@ -35,6 +41,7 @@ export type CopilotSdkEventMapperState = {
 export function createCopilotSdkEventMapperState(): CopilotSdkEventMapperState {
   return {
     toolNames: new Map(),
+    shellOutput: new Map(),
     inputTokens: 0,
     outputTokens: 0,
     cacheReadTokens: 0,
@@ -181,6 +188,9 @@ const ROOT_ONLY_EVENTS = new Set([
   "abort",
 ]);
 
+/** How much of a running shell call's output each live update carries. */
+const COPILOT_LIVE_SHELL_OUTPUT_MAX_CHARS = 64_000;
+
 export function mapCopilotSdkEvent(event: unknown, args: { turnId: string; state: CopilotSdkEventMapperState }): AgentChatEvent[] {
   const root = record(event);
   const data = record(root?.data) ?? {};
@@ -236,6 +246,7 @@ export function mapCopilotSdkEvent(event: unknown, args: { turnId: string; state
       if (!id) return [];
       const start = state.toolNames.get(id);
       state.toolNames.delete(id);
+      state.shellOutput.delete(id);
       const failed = data.success === false || text(data.status) === "failed";
       const result = record(data.result);
       const error = record(data.error);
@@ -362,11 +373,14 @@ export function mapCopilotSdkEvent(event: unknown, args: { turnId: string; state
       const progress = text(data.progressMessage);
       return id && progress ? [{ type: "tool_result", tool: start?.name ?? "tool", result: progress, itemId: id, turnId, status: "running", ...(start?.mcp ? { mcp: start.mcp } : {}) }] : [];
     }
-    case "tool.shell_output":
-    case "tool.execution_partial_result": {
+    case "tool.shell_output": {
       const id = text(data.toolCallId); const start = id ? state.toolNames.get(id) : undefined;
-      const output = text(data.text) ?? text(data.partialOutput);
-      return id && output ? [{ type: "tool_result", tool: start?.name ?? "shell", result: output, itemId: id, turnId, status: "running", ...(start?.mcp ? { mcp: start.mcp } : {}) }] : [];
+      const chunk = typeof data.text === "string" ? data.text : "";
+      if (!id || !chunk) return [];
+      // The tail a live row needs; the finished call's result replaces it.
+      const output = `${state.shellOutput.get(id) ?? ""}${chunk}`.slice(-COPILOT_LIVE_SHELL_OUTPUT_MAX_CHARS);
+      state.shellOutput.set(id, output);
+      return [{ type: "tool_result", tool: start?.name ?? "shell", result: output, itemId: id, turnId, status: "running", ...(start?.mcp ? { mcp: start.mcp } : {}) }];
     }
     case "subagent.started": {
       const id = text(root.agentId) ?? text(data.agentId) ?? text(data.toolCallId);
