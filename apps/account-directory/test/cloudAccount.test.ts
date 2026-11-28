@@ -189,7 +189,8 @@ function fakeNetwork() {
     if (method === "GET" && rest.startsWith("/usage")) return reply({ instances: [] });
     if (method === "GET" && rest === "/billing") return reply({ balance_usd: 100, instance_limit: 100, auto_top_up: { enabled: true } });
     if (method === "POST" && rest === "/instances") {
-      const made: FakeInstance = { id: "madenew12345", status: "running", type: "default", metadata: (body?.metadata ?? {}) as Record<string, string>, resources: body?.resources as Record<string, number> };
+      // A second computer made while the first is still there (a Retry that kept its used computer) gets its own id.
+      const made: FakeInstance = { id: instances.has("madenew12345") ? "madenew67890" : "madenew12345", status: "running", type: "default", metadata: (body?.metadata ?? {}) as Record<string, string>, resources: body?.resources as Record<string, number> };
       instances.set(made.id, made);
       return reply(instanceJson(made), 201);
     }
@@ -3218,6 +3219,77 @@ describe("ADE Cloud server launcher", () => {
       expect(usedMilli(harness)).toBe(expected);
     });
 
+    /*
+     * The server never deletes a computer the person used before the launch's
+     * chat started (`launchComputerInUse`): its sign-in timeout, a sweep a tick
+     * later and a Retry keep it. The day's fourth wait has no free window, so
+     * only the launch's own use note keeps it, not the window's.
+     */
+    const sweep = () => failUnjoinedLaunches(harness.env, { provider: createCloudProvider("provider-key"), now: clock });
+    const serverTimeout = async () => { at(36); await sweep(); };
+    const ownTimeout = async () => {
+      at(33);
+      expect((await stages({ state: "failed", error: CLOUD_LAUNCH_SIGN_IN_TIMED_OUT })).status).toBe(200);
+      at(34);
+      await sweep();
+    };
+    const activity = (report: Row) => harness.send(OWNER, "POST", `/cloud/instances/${MADE}/activity`, { busy: true, idleSince: null, sleepsAt: null, runningAgents: 0, reportedAt: clock, ...report });
+    it.each<[string, () => Promise<unknown>, () => Promise<void>, boolean]>([
+      ["no other use: the server's timeout deletes it", async () => {}, serverTimeout, false],
+      ["no other use: the computer's own timeout, then the sweep, deletes it", async () => {}, ownTimeout, false],
+      ["a terminal (`/use`) on the day's fourth wait", () => harness.send(OWNER, "POST", `/cloud/instances/${MADE}/use`, {}), serverTimeout, true],
+      ["a terminal in an activity report, then the computer's own timeout", () => activity({ openTerminals: 1 }), ownTimeout, true],
+      ["another chat's agent in an activity report", () => activity({ runningAgents: 1 }), serverTimeout, true],
+      ["another chat's ad proof on it", async () => harness.insert("cloud_ad_proofs", { user_id: OWNER, chat_id: "other-chat", turn_id: "msg:m1", kind: "sent", instance_id: MADE, at: clock }), serverTimeout, true],
+      ["another chat's saved copy on it", async () => harness.insert("cloud_chat_copies", { user_id: OWNER, machine_key: "mk-made", chat_id: "other-chat", instance_id: MADE, r2_key: "k", updated_at: clock }), ownTimeout, true],
+    ])("a sign-in timeout keeps a computer the person used: %s", async (_label, use, end, kept) => {
+      opensToday(3);
+      await startWaiting();
+      at(12);
+      await use();
+      await end();
+      const record = await read() as unknown as { state: string; error: string | null; computerInUse: boolean };
+      expect([record.state, record.error]).toEqual(["failed", CLOUD_LAUNCH_SIGN_IN_TIMED_OUT]);
+      expect(computer(harness, MADE).deleted_at).toBe(kept ? null : clock);
+      // The sweep a tick later decides nothing again.
+      at(40);
+      await sweep();
+      expect(computer(harness, MADE).deleted_at != null).toBe(!kept);
+      expect(record.computerInUse).toBe(kept);
+    });
+
+    it("a launch's own chat, once its agent stage started, is not other use: computerInUse stays false", async () => {
+      await startWaiting();
+      at(10);
+      expect((await stages({ state: "running", stages: [{ id: "computer", status: "done" }, { id: "clone", status: "done" }, { id: "sign_in", status: "done" }, { id: "agent", status: "running" }] })).status).toBe(200);
+      at(11);
+      expect((await harness.send(OWNER, "POST", `/cloud/instances/${MADE}/activity`, { busy: true, idleSince: null, sleepsAt: null, runningAgents: 1, reportedAt: clock, openTerminals: 0 })).status).toBe(200);
+      expect((await harness.send(OWNER, "POST", `/cloud/instances/${MADE}/use`, {})).status).toBe(200);
+      const record = await read() as unknown as { state: string; computerInUse: boolean };
+      expect([record.state, record.computerInUse]).toEqual(["running", false]);
+    });
+
+    it("a Retry of a used computer keeps it and makes the new one beside it; at the computer limit it is refused and nothing changes", async () => {
+      await startWaiting();
+      at(12);
+      expect((await harness.send(OWNER, "POST", `/cloud/instances/${MADE}/use`, {})).status).toBe(200);
+      at(13);
+      expect((await stages({ state: "failed", error: "The clone failed." })).status).toBe(200);
+      const retry = () => harness.send(OWNER, "POST", "/cloud/launches", { ...launchBody, sizeId: "medium", retry: true });
+      // A limit of one computer: the kept one fills it.
+      harness.exec("update cloud_accounts set test_computers = 1 where user_id = ?", OWNER);
+      const refused = await retry();
+      expect(refused.status).toBe(403);
+      expect(((await refused.json()) as { error: { code: string } }).error.code).toBe("computer_limit");
+      expect(harness.row("select state, instance_id from cloud_launches where launch_id = ?", LAUNCH)).toEqual({ state: "failed", instance_id: MADE });
+      harness.exec("update cloud_accounts set test_computers = null where user_id = ?", OWNER);
+      const retried = await retry();
+      expect(retried.status).toBe(201);
+      expect(((await retried.json()) as { instanceId: string }).instanceId).toBe("madenew67890");
+      expect(providerCalls(harness, /DELETE /)).toHaveLength(0);
+      expect(computer(harness, MADE)).toMatchObject({ deleted_at: null, request_id: null });
+    });
+
     const paidPlan = () => harness.exec("update cloud_accounts set plan = 'paid', paid_plan = 'plus', stripe_status = 'active', included_milli = 300000 where user_id = ?", OWNER);
     const creditsRunOut = async () => {
       harness.exec("update cloud_accounts set used_milli = included_milli where user_id = ?", OWNER);
@@ -4534,9 +4606,10 @@ describe("ADE Cloud without a computer", () => {
   });
 
   it.each([
-    { name: "fails before its agent runs: its computer goes and the lane is kept without one", agent: false, kept: true },
-    { name: "fails after its agent ran: its computer stays", agent: true, kept: false },
-  ])("a continue launch that $name", async ({ agent, kept }) => {
+    { name: "fails before its agent runs: its computer goes and the lane is kept without one", agent: false, kept: true, used: false },
+    { name: "fails after its agent ran: its computer stays", agent: true, kept: false, used: false },
+    { name: "fails before its agent runs on a computer the person used: it stays, and the next send continues the chat on a new one", agent: false, kept: false, used: true },
+  ])("a continue launch that $name", async ({ agent, kept, used }) => {
     harness.env.CLERK_SECRET_KEY = "sk_test";
     harness.env.CLOUD_LAUNCH_JOIN_KEY = "join-key-test";
     harness.insert("cloud_settings", { key: "template_version", value: "ade@3", updated_at: NOW });
@@ -4554,12 +4627,23 @@ describe("ADE Cloud without a computer", () => {
       { id: "checkout", status: agent ? "done" : "failed", detail: null, error: agent ? null : "Branch 'ade/fix-login' not found" },
       ...(agent ? [{ id: "agent", status: "failed", detail: null, error: "The agent stopped." }] : []),
     ];
+    // A terminal the person opened on it while it set up (its brain joined; the setup runs).
+    if (used) {
+      harness.exec("update cloud_launches set state = 'running' where launch_id = ?", wake.launchId);
+      expect((await harness.send(OWNER, "POST", `/cloud/instances/${instanceId}/use`, {})).status).toBe(200);
+    }
     harness.exec("update cloud_launches set state = 'failed', error = 'It failed.', stages_json = ? where launch_id = ?", JSON.stringify(stages), wake.launchId);
     await failUnjoinedLaunches(harness.env, { provider: createCloudProvider("provider-key"), now: clock });
 
     const alive = harness.rows("select instance_id from cloud_computers where instance_id = ? and deleted_at is null", instanceId);
     const lanes = ((await (await harness.send(OWNER, "GET", "/cloud/lanes/without-computer")).json()) as { lanes?: Array<{ laneId: string; branchRef: string | null }> }).lanes ?? [];
     expect([alive.length, lanes.map((lane) => [lane.laneId, lane.branchRef])]).toEqual(kept ? [0, [[LANE, "ade/fix-login"]]] : [1, []]);
+    if (!used) return;
+    const next = await harness.send(OWNER, "POST", "/cloud/chats/key-gone/c1/messages", { messageId: "m2", text: "And this." });
+    const { wake: again } = (await next.json()) as { wake: { launchId: string } };
+    const continued = harness.row("select instance_id, continue_chat_id from cloud_launches where launch_id = ?", again.launchId) as { instance_id: string; continue_chat_id: string };
+    expect([next.status, again.launchId !== wake.launchId, continued.continue_chat_id, continued.instance_id !== instanceId]).toEqual([201, true, "c1", true]);
+    expect(harness.rows("select instance_id from cloud_computers where instance_id = ? and deleted_at is null", instanceId)).toHaveLength(1);
   });
 
   it("a message's file reaches the computer that runs it: read from its upload, kept as long as the message can wait, and brought to a new computer", async () => {
@@ -7979,6 +8063,49 @@ describe("Pricing v3's ad price", () => {
       saveChat("chat-app", String(made[0]!.instance_id));
       expect(await sent({ instanceId: made[0]!.instance_id, chatId: "chat-app", messageId: "first-1" })).toEqual({ counted: false, reason: "repeat" });
     }
+  });
+
+  // A Retry deletes (or, used, keeps) the failed computer the first message was counted for: the message's proof moves to the new computer.
+  it.each<[string, { plan?: "pro"; size?: "medium"; zero?: boolean; used?: boolean; retries: number }, { rate: number; adFull: number }]>([
+    ["Free with ads on, 0 credits, a Small: the Retry starts at the price with ads", { zero: true, retries: 1 }, { rate: 0, adFull: 500 }],
+    ["Pro with ads on, a Medium: the Retry's computer is at 800 from its first minute", { plan: "pro", size: "medium", retries: 1 }, { rate: 800, adFull: 1000 }],
+    ["Free with ads on, 0 credits, a Small, a second Retry: still one proof, on the live computer", { zero: true, retries: 2 }, { rate: 0, adFull: 500 }],
+    ["Pro with ads on, a Medium the person used: it is kept at the full price, the Retry's computer gets the ad price", { plan: "pro", size: "medium", used: true, retries: 1 }, { rate: 800, adFull: 1000 }],
+  ])("a Retry of a launch priced for its first message keeps that price: %s", async (_label, c, price) => {
+    harness.env.CLOUD_LAUNCH_JOIN_KEY = "join-key-test";
+    harness.insert("cloud_settings", { key: "template_version", value: "ade@3", updated_at: NOW });
+    if (c.plan === "pro") harness.exec("update cloud_accounts set plan = 'paid', paid_plan = 'pro', stripe_customer_id = 'cus_1', stripe_subscription_id = 'sub_1', stripe_status = 'active' where user_id = ?", OWNER);
+    if (c.zero) harness.exec("update cloud_accounts set used_milli = included_milli where user_id = ?", OWNER);
+    const body = {
+      launchId: LAUNCH_ID, kind: "chat", sizeId: c.size ?? "small", project: { origin: "https://github.com/Acme/Widgets.git" },
+      lane: { id: "5d1e8a3c-2b4f-4e6a-9c7d-1f0b3a5e8c21", name: "Fix" },
+      chat: { provider: "codex", modelId: "gpt-5", permissions: "full-auto", prompt: "Fix it.", messageId: "first-1" },
+    };
+    const live = () => harness.rows("select instance_id, multiplier_milli as rate, ad_full_milli as adFull from cloud_computers where deleted_at is null");
+    expect((await fromHome("POST", "/cloud/launches", body)).status).toBe(201);
+    const kept: string[] = [];
+    for (let retry = 0; retry < c.retries; retry += 1) {
+      const failed = String(live().find((row) => !kept.includes(String(row.instance_id)))!.instance_id);
+      harness.exec("update cloud_launches set state = 'failed', error = 'The clone failed.' where launch_id = ?", LAUNCH_ID);
+      if (c.used) {
+        harness.exec("update cloud_launches set computer_used_at = ? where launch_id = ?", NOW, LAUNCH_ID);
+        kept.push(failed);
+      }
+      // The provider names each new computer anew.
+      const made = { id: `retried${retry}abcd`, status: "running", type: "default", metadata: { ade_request_id: LAUNCH_ID }, resources: { cpu: 2, memory: 4 } };
+      harness.net.instances.set(made.id, made);
+      harness.net.once.push({ match: /POST .*\/instances$/, reply: harness.net.reply(made, 201) });
+      expect((await fromHome("POST", "/cloud/launches", { ...body, retry: true })).status).toBe(201);
+      expect(providerCalls(harness, new RegExp(`DELETE .*/instances/${failed}$`))).toHaveLength(c.used ? 0 : 1);
+    }
+    const rows = live().filter((row) => !kept.includes(String(row.instance_id)));
+    expect(rows.map(({ rate, adFull }) => ({ rate, adFull }))).toEqual([price]);
+    // A kept computer's ad window ends with its proof: one computer at the ad price, never two.
+    expect(live().filter((row) => kept.includes(String(row.instance_id))).map(({ rate, adFull }) => ({ rate, adFull })))
+      .toEqual(c.used ? [{ rate: price.adFull, adFull: null }] : []);
+    expect(harness.rows("select chat_id, turn_id, instance_id from cloud_ad_proofs")).toEqual([{ chat_id: LAUNCH_ID, turn_id: "msg:first-1", instance_id: rows[0]!.instance_id }]);
+    // The owner's report counts the one message once, however many Retries.
+    expect(harness.row("select sum(count) as n from cloud_sponsored_days where kind like 'sent:%'").n).toBe(1);
   });
 
   // A create that dies after the provider made the computer (a request cut off at the app's timeout) never ran its last steps.

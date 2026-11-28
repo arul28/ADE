@@ -20,6 +20,7 @@ import { noteComputerNetwork, rateMilliFor, smallUsesNoHours, smallUsesNoHoursTo
 import { requestNetwork, sponsoredRequester } from "./sponsoredConsent";
 import { trustedHttpsOrigin } from "../trustedOrigin";
 import { handleLaunchJoin, isLaunchJoinRequest, launchAutoSizeCheck, rememberLaunchSetupDisk, routeLaunches, startServerLaunch, type LaunchRouteDeps } from "./launches";
+import { noteLaunchComputerUse } from "./launchComputerUse";
 import { createAnswerOf, createInProgress, type CreateComputerExtras, type CreateComputerOutcome, type ReplayOutcome } from "./createOutcome";
 import { handleMoveStart, routeMoves, type MoveRouteDeps } from "./moves";
 import { handleFreeStart, routeFrees } from "./frees";
@@ -1809,8 +1810,12 @@ const instanceRoutes: Record<string, (request: Request, env: CloudEnv, computer:
     // (`adPrice.ts`). Only from the newest report: one sent late never undoes a newer one.
     if (await recordActivity(env, computer.instance_id, report, waitUntil)) {
       await noteActivityReport(env as GravityEnv, computer, report, now);
-      // Work during a launch's free sign-in wait: the meter runs from here (`signInWait.ts`).
-      if (computer.free_wake_started_at != null && reportNamesWork(report)) await endSignInFreeAt(env, computer, now);
+      if (reportNamesWork(report)) {
+        // Work during a launch's free sign-in wait: the meter runs from here (`signInWait.ts`).
+        if (computer.free_wake_started_at != null) await endSignInFreeAt(env, computer, now);
+        // Work before a launch's chat started: the server keeps the computer for the person (`launchComputerInUse`).
+        await noteLaunchComputerUse(env, computer.instance_id, now);
+      }
     }
     // The network its brain calls from, for Free Small's tripwire (`sponsoredSmall.ts`). Never fails the report.
     await noteComputerNetwork(env, computer, requestNetwork(request)).catch((error: unknown) => {
@@ -2126,6 +2131,7 @@ function launchDepsFor(request: Request, env: CloudEnv, userId: string, provider
     gitCheck: (origin) => serverGitCheck(env, authorization, origin, userId),
     // A new launch makes a computer: the owner's kill switch and the hourly limit (never a replay of one).
     refuseNewLaunch: () => newWorkRefusal(env, userId, "launch", ctx.now, ctx.waitUntil),
+    computerLimitRefusal: async () => (await computerLimitCheck(env, await loadAccount(env, userId, ctx.now), ctx.now))?.response ?? null,
     onProgress: (record) => noteAutomationLaunchProgress(env, record, { now: ctx.now }),
     waitUntil: ctx.waitUntil,
     signInExtras: async () => {
@@ -2172,6 +2178,8 @@ async function handleComputerUse(env: CloudEnv, computer: ComputerRow, now: numb
   }
   // A person at its terminal during a launch's free sign-in wait: the meter runs from here.
   if (computer.free_wake_started_at != null) await endSignInFreeAt(env, computer, now);
+  // Before the launch's chat started, the server keeps the computer for the person (`launchComputerInUse`).
+  await noteLaunchComputerUse(env, computer.instance_id, now);
   const refused = await idleUseRefusal(env, computer, now);
   return refused ?? json({ ok: true });
 }

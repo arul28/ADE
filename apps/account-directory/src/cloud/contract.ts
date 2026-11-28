@@ -2958,6 +2958,14 @@ export type CloudLaunchRecord = {
   endNote?: string | null;
   /** A `machine` launch's computer; null for any other kind. Absent from an older server. */
   machine?: CloudMachineLaunchFacts | null;
+  /**
+   * Someone used this launch's computer before its chat started (a terminal,
+   * another chat, an outside agent's turn). The server never deletes it for
+   * the person: a sign-in timeout or a Retry keeps it (a failed launch with
+   * this set still has its computer), and a cancel, which does delete it,
+   * says so first. False with no computer; absent from an older server.
+   */
+  computerInUse?: boolean;
   /** What its computer runs. Absent from an older server: `linux`. */
   os?: CloudComputerOs;
   /**

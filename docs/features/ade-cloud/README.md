@@ -528,7 +528,11 @@ settings (`scripts/cloud-owner.mjs set ...`). The shared contract is the
   that price: the message counts once, at the create, at a replay of it (with
   its other last steps: a block, an outside agent's work), or in the next
   minute tick, whichever comes first, and only ever the message the create
-  checked. On desktop, a wake for a message sent from the app's own window
+  checked. A Retry of a failed launch deletes its computer, and with it that
+  message's proof row and its day count (`releaseFirstProof`), so the Retry's
+  new computer gets the price with ads from its first minute (a Free Small at
+  0 credits starts), the message still counts once, and one live computer
+  holds it at a time. On desktop, a wake for a message sent from the app's own window
   (a send, or a new chat's first message) carries that message as its proof
   (`personMessageOf`, `remoteConnectionService.ts`), and the app's early
   refusal (`cloudLaneStartBlock`) lets a person's chat launch on a size free
@@ -912,6 +916,15 @@ and cloud automations send it with no computer. Routes:
   prefetches the agent's tool, and runs `chat.startLaunch` with the same ids,
   posting stage changes (`PUT .../stages`). A provider that needs a sign-in there
   reports `waiting_for_sign_in` (30 minutes on the computer, 45 on the server).
+- **A failed launch's computer**: a launch that never joined or never finished
+  its sign-in loses its computer at the next tick, and a Retry deletes the old
+  computer before it makes a new one. The exception is a computer the person
+  used before the chat started (`launchComputerUse.ts`): a terminal or work
+  named by its brain (`/use`, the activity report), another chat's copy or ad
+  proof on it, an outside agent's message, or an automation run. The server
+  keeps such a computer, and a Retry makes the new one beside it, within the
+  computer limit. The launch record's `computerInUse` says so, and a cancel
+  (which still deletes) warns first.
 - Messages sent before the chat exists queue on the server (`launchMessages.ts`).
 - Continue launches: see
   [Continue a chat whose computer is gone](#continue-a-chat-whose-computer-is-gone-fork-continue).
