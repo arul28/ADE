@@ -979,9 +979,18 @@ and cloud automations send it with no computer. Routes:
   named by its brain (`/use`, the activity report), another chat's copy or ad
   proof on it, an outside agent's message, or an automation run. The server
   keeps such a computer, and a Retry makes the new one beside it, within the
-  computer limit. The launch record's `computerInUse` says so, and a cancel
-  (which still deletes) warns first: the desktop and web confirms, and
-  `daex chat launch-status`. A failed launch with a kept computer reads its
+  computer limit. The launch record's `computerInUse` says so (on the active
+  list too). A cancel keeps such a computer as well: the launch ends, and the
+  answer names the kept computer (`keptComputerId`) and says so in its error.
+  It deletes the computer only with `?deleteComputer=1`, which a client sends
+  after the person saw that warning and said yes: the desktop launch card and
+  the web card, `daex chat launch-cancel --machine cloud --delete-computer`
+  (the person only), and `daex cloud jobs cancel`, whose approval shows it.
+  Every other cancel sends none, and the desktop's own delete after a server
+  cancel skips a kept computer. A brain that restarts during a sign-in wait
+  reports "joined" before its new wait: that is the same wait (its step and
+  its end stay, nothing is charged); only the sign-in stage done, or
+  "running", "done" or "failed", ends it. A failed launch with a kept computer reads its
   error with "Your computer is still there with your work." added (the sign-in
   timeout: "…Start the chat again to get a new sign-in page."), worded on the
   server's record, so every screen says the same. The stored error stays as

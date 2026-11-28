@@ -7,6 +7,7 @@ import { CANCEL_PIPELINE_WAIT_MS, COMPUTER_DELETED_SENTENCE } from "./cloudLaneL
 import { CloudProviderError } from "./cloudProvider";
 import HANDED_OFF_RECORD from "./__fixtures__/handedOffCloudLaunch.json";
 import { encodeRoutePresetId } from "../../../shared/harnessRoutes";
+import { CLOUD_LAUNCH_CANCELLED_COMPUTER_KEPT } from "../../../../../account-directory/src/cloud/contract";
 
 const LAUNCH_ID = HANDED_OFF_RECORD.snapshot.launchId;
 const INSTANCE_ID = HANDED_OFF_RECORD.snapshot.cloud.instanceId;
@@ -102,7 +103,13 @@ describe("a cloud lane launch whose computer is gone", () => {
 });
 
 describe("a cloud lane launch whose computer still clones", () => {
-  it("pairs during the clone, finds the project only after it, and a cancel deletes the computer after the pairing lands", async () => {
+  // `kept`: someone used the computer and the person never chose to delete that work, so the server kept it,
+  // and nothing here may delete it either. `deleteComputer`: the person's yes after that warning.
+  it.each<[string, { deleteComputer: boolean; kept: boolean }]>([
+    ["a cancel deletes the computer after the pairing lands", { deleteComputer: false, kept: false }],
+    ["a cancel the server answers with a kept computer deletes nothing here", { deleteComputer: false, kept: true }],
+    ["a cancel with the person's confirm asks the server to delete a used computer, and it goes", { deleteComputer: true, kept: false }],
+  ])("pairs during the clone, finds the project only after it, and %s", async (_label, { deleteComputer, kept }) => {
     const recordsDir = fs.mkdtempSync(path.join(os.tmpdir(), "cloud-lane-launch-"));
     // The same launch before its hand-off: in the account, its machine key read, still cloning.
     const stages = HANDED_OFF_RECORD.snapshot.stages.map((stage) => ({
@@ -124,9 +131,12 @@ describe("a cloud lane launch whose computer still clones", () => {
     };
     let statusReads = 0;
     let afterReads: { count: number; resolve: () => void } | null = null;
-    const fetch = vi.fn(async (_url: string, init: { method: string }) => {
+    const cancelUrls: string[] = [];
+    const fetch = vi.fn(async (url: string, init: { method: string }) => {
       if (init.method === "GET" && afterReads && ++statusReads >= afterReads.count) afterReads.resolve();
-      return new Response(JSON.stringify(init.method === "DELETE" ? { ...server, state: "cancelled" } : server), { status: 200 });
+      if (init.method === "DELETE") cancelUrls.push(String(url));
+      const cancelled = { ...server, state: "cancelled", ...(kept ? { keptComputerId: INSTANCE_ID, error: CLOUD_LAUNCH_CANCELLED_COMPUTER_KEPT } : {}) };
+      return new Response(JSON.stringify(init.method === "DELETE" ? cancelled : server), { status: 200 });
     });
     const order: string[] = [];
     let release: () => void = () => undefined;
@@ -176,11 +186,18 @@ describe("a cloud lane launch whose computer still clones", () => {
     await new Promise<void>((resolve) => { afterReads = { count: statusReads + 3, resolve }; });
     expect(deps.listProjects).not.toHaveBeenCalled();
 
-    const cancelled = await service.cancel({ launchId: LAUNCH_ID });
+    const cancelled = await service.cancel({ launchId: LAUNCH_ID, ...(deleteComputer ? { deleteComputer: true } : {}) });
 
     expect(cancelled?.phase).toBe("cancelled");
-    expect(deleted).toBe(true);
-    expect(order).toEqual(["paired", "forgot"]);
+    expect(cancelUrls.map((url) => new URL(url).searchParams.get("deleteComputer"))).toEqual([deleteComputer ? "1" : null]);
+    expect(deleted).toBe(!kept);
+    if (kept) {
+      // Still on the account and in the machine lists, and the cancel's note says so.
+      expect(deps.forgetMachineConnections).not.toHaveBeenCalled();
+      expect(cancelled?.cloud?.endNote).toContain(CLOUD_LAUNCH_CANCELLED_COMPUTER_KEPT);
+    } else {
+      expect(order).toEqual(["paired", "forgot"]);
+    }
     expect(deps.listProjects).not.toHaveBeenCalled();
   });
 });
