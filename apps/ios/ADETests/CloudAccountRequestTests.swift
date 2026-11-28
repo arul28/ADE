@@ -198,14 +198,15 @@ extension CloudAccountRequestTests {
 
 extension CloudAccountRequestTests {
   /// What the phone does with a start at 0 credits before any call: send it
-  /// (nil) or refuse it with today's sentence.
+  /// (nil) or refuse it, saying so when turning ads on would let a Small run.
   func testStartAtZeroCreditsGoesOutOnlyWhenASmallStillRuns() throws {
     let refused = "This account has no DAEX Cloud credits left this period. Your lanes and chats stay readable."
     let adsOn = #""pricing":{"creditScale":1,"ads":{"available":true,"on":true,"startsOn":true,"noticeSeen":true,"discountPct":20,"windowMinutes":60}}"#
     let adsOff = #""pricing":{"creditScale":1,"ads":{"available":true,"on":false,"startsOn":true,"noticeSeen":true,"discountPct":20,"windowMinutes":60}}"#
     let cases: [(name: String, plan: String, pricing: String?, size: CloudStartSize, expected: String?)] = [
       ("Free, 0 credits, ads on: the Small goes out", #""plan":"free""#, adsOn, .unknown, nil),
-      ("Free, 0 credits, ads off: refused", #""plan":"free""#, adsOff, .unknown, refused),
+      ("Free, 0 credits, ads off: refused, and ads would let a Small run", #""plan":"free""#, adsOff, .unknown, "You're out of DAEX Cloud credits for this period. With ads on, Small computers keep working."),
+      ("Free, 0 credits, ads off, a Mac: refused; ads don't help a Mac", #""plan":"free""#, adsOff, .usesCredits, refused),
       ("Pro, 0 credits: Small never uses credits, goes out", #""plan":"paid","planId":"pro""#, adsOff, .small, nil),
       ("Pro, 0 credits, a Mac: refused", #""plan":"paid","planId":"pro""#, adsOn, .usesCredits, refused),
       ("no pricing in the answer: today's refusal", #""plan":"paid","planId":"pro""#, nil, .unknown, refused),

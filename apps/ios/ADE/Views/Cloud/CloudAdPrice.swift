@@ -514,7 +514,19 @@ func cloudOutOfCreditsRefusal(_ account: CloudPhoneAccount, size: CloudStartSize
   // Free credits held by the GitHub rule stop every size: say that, never "out of credits".
   if let hold = cloudFreeGithubHoldLine(account) { return "\(hold) Your lanes and chats stay readable." }
   if size != .usesCredits, cloudSmallRunsAtZero(account) { return nil }
+  if cloudAdsLetSmallRun(account, size: size) {
+    return "You're out of \(Brand.cloudName) credits for this period. With ads on, Small computers keep working."
+  }
   return "This account has no \(CloudBalanceWords(account).cloudUnit) left this period. Your lanes and chats stay readable."
+}
+
+/// At 0 credits on Free with ads available but off: turning ads on lets a Small run
+/// (the desktop composer's "Turn on ads"). Never for a size that always uses credits,
+/// or while the GitHub rule holds the credits.
+func cloudAdsLetSmallRun(_ account: CloudPhoneAccount, size: CloudStartSize) -> Bool {
+  guard account.outOfHours, size != .usesCredits, cloudFreeGithubHoldLine(account) == nil,
+        let ads = account.pricing?.ads, ads.available, !ads.on else { return false }
+  return account.currentPlanId == "free"
 }
 
 /// The composer's line at 0 credits while a Small still runs: the desktop's

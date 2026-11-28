@@ -403,8 +403,8 @@ struct CloudLaneStateLines: View {
     let deleted = state == .deleted
       ? cloudDeletedComputerFacts(fleetKey: fleetKey, sync: syncService, store: store) ?? .unknown
       : .unknown
-    // A kept Mac lane has one size: no size menu.
-    let sizeKey = state == .deleted && context == .chat && !tiers.isEmpty && !deleted.mac
+    // A kept Mac lane offers the sizes too, so the person can leave the Mac.
+    let sizeKey = state == .deleted && context == .chat && !tiers.isEmpty
       ? fleetKey.flatMap { syncService.cloudAccountMachineKey(fleetKey: $0)?.lowercased() }
       : nil
     CloudLaneStateLinesContent(
@@ -421,6 +421,7 @@ struct CloudLaneStateLines: View {
           tiers: tiers,
           picked: store.newComputerSizes[key],
           pick: { store.pickNewComputerSize(machineKey: key, sizeId: $0) },
+          laneSizeId: deleted.laneSizeId,
           words: CloudBalanceWords(store.account),
           leftMilli: store.account?.hoursLeftMilli
         )
@@ -727,7 +728,9 @@ struct CloudLaneStateLinesContent: View {
     let blocked = deleted.blocked != nil
     return VStack(alignment: .leading, spacing: 8) {
       deletedText(blocked: blocked)
-      if !blocked, let sizePick {
+      // Also beside a refusal: a size that can't start now is refused as a new start of it
+      // is, and another size may go.
+      if let sizePick {
         // Its own control, outside the combined text: VoiceOver reaches it on its own.
         CloudNewComputerSizeMenu(pick: sizePick)
           .padding(.leading, 28)
