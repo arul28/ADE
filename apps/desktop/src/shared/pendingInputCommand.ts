@@ -26,6 +26,19 @@ export function pendingInputIsAnswerable(request: Pick<PendingInputRequest, "kin
   return isQuestionKind(request.kind) || request.kind === "model_selection";
 }
 
+/**
+ * The choices a tool approval lists on its card (Copilot's "Allow *.example.com
+ * for this session", an ACP agent's allow/reject options, Claude's chips). The
+ * desktop, the phone and `--option` answer one with `accept` and the pick, and
+ * each host reads the pick before the decision. Plan approvals are left out:
+ * Claude's reads only the decision.
+ */
+function approvalCardOptions(request: PendingInputRequest | null): readonly PendingInputOption[] {
+  if (request?.kind !== "approval") return [];
+  const question = request.questions?.[0];
+  return question ? optionsForQuestion(request, question, 0) : [];
+}
+
 export function pendingInputItemId(request: Pick<PendingInputRequest, "itemId" | "requestId">): string {
   return request.itemId?.trim() || request.requestId;
 }
@@ -44,7 +57,12 @@ export function describePendingInputForAgent(sessionId: string, request: Pending
       lines.push(`  ${clip(description, MAX_QUESTION_CHARS)}`);
     }
     lines.push("  (An approval is the person's to answer unless you were told you may approve.)");
+    const cardOptions = approvalCardOptions(request);
+    cardOptions.slice(0, MAX_OPTIONS).forEach((option, optionIndex) => {
+      lines.push(`     ${optionIndex + 1}) ${clip(option.label, MAX_OPTION_CHARS)}`);
+    });
     lines.push(`  Approve: ${base} --approve   (or --approve-session to allow it for the rest of the chat)`);
+    if (cardOptions.length > 0) lines.push(`  Pick:    ${base} --option <number or label>`);
     lines.push(`  Deny:    ${base} --deny --text "<why>"`);
     return lines.join("\n");
   }
@@ -166,13 +184,14 @@ export function resolvePendingInputResponse(
   if (picksOrAnswers && !request) {
     throw new Error(`Could not read input ${itemId} on chat ${sessionId} to match --option/--answer; use --answers-json or --text.`);
   }
-  if (picksOrAnswers && !answerable) {
+  const cardOptions = approvalCardOptions(request);
+  if (picksOrAnswers && !answerable && (answerArgs.length > 0 || cardOptions.length === 0)) {
     throw new Error(`Input ${itemId} is an approval, not a question: use --approve, --approve-session, or --deny.`);
   }
   let decision: AgentChatApprovalDecision;
   if (flags.decision) {
     decision = flags.decision;
-  } else if (answerable) {
+  } else if (answerable || (cardOptions.length > 0 && (optionArgs.length > 0 || flags.answersJson !== undefined))) {
     decision = "accept";
   } else {
     throw new Error(

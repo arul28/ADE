@@ -10,6 +10,8 @@ import {
   codexPresetFromControls,
   cursorModeChoices,
   cursorModeLabel,
+  devinModeFromControls,
+  openCodePermissionModeForDevin,
   readUnifiedPermissionFromNativeControls,
   claudeSelectionMode,
 } from "../../lib/nativeLaunchControls";
@@ -24,6 +26,8 @@ import {
   codexPermissionPickerOption,
   COPILOT_PERMISSION_OPTIONS,
   cursorPermissionPickerOption,
+  DEVIN_CHAT_PERMISSION_OPTIONS,
+  DEVIN_CLI_PERMISSION_OPTIONS,
   DROID_PERMISSION_OPTIONS,
   MUSE_PERMISSION_OPTIONS,
   OPENCODE_PERMISSION_OPTIONS,
@@ -90,6 +94,10 @@ const MUSE_LAUNCH_OPTIONS = MUSE_PERMISSION_OPTIONS.filter(
   (option): option is PermissionModePickerOption<NativeControlState["musePermissionMode"]> => option.value !== "plan",
 );
 
+// A launched Devin terminal takes its mode from the generic word, which has
+// no Ask (Ask reads as Plan), so the launch offers the terminal modes it can start.
+const DEVIN_CLI_LAUNCH_OPTIONS = DEVIN_CLI_PERMISSION_OPTIONS.filter((option) => option.value !== "ask");
+
 /**
  * The permission pill for a launch: the same `PermissionModePicker`, options and
  * look as the chat composer, writing into the launch's native controls.
@@ -98,11 +106,13 @@ function LaunchNativePermissionControls({
   modelId,
   nativeControls,
   onNativeControlsChange,
+  sessionType = "chat",
   disabled = false,
 }: {
   modelId: string;
   nativeControls: NativeControlState;
   onNativeControlsChange: (next: NativeControlState) => void;
+  sessionType?: BatchLaunchSessionType;
   disabled?: boolean;
 }) {
   const descriptor = resolveModelDescriptorWithRuntimeCatalog(modelId) ?? getModelById(modelId);
@@ -186,6 +196,25 @@ function LaunchNativePermissionControls({
         options={COPILOT_PERMISSION_OPTIONS}
         disabled={disabled}
         onSelect={(mode) => onNativeControlsChange({ ...nativeControls, copilotPermissionMode: mode })}
+      />
+    );
+  }
+
+  if (provider === "devin") {
+    const surface = sessionType === "cli" ? "cli" : "chat";
+    const options = surface === "cli" ? DEVIN_CLI_LAUNCH_OPTIONS : DEVIN_CHAT_PERMISSION_OPTIONS;
+    const current = devinModeFromControls(nativeControls, surface);
+    return (
+      <PermissionModePicker
+        ariaLabel="Devin mode"
+        selectedValue={options.some((option) => option.value === current) ? current : options[0]!.value}
+        options={options}
+        disabled={disabled}
+        onSelect={(mode) => onNativeControlsChange({
+          ...nativeControls,
+          devinPermissionMode: mode,
+          opencodePermissionMode: openCodePermissionModeForDevin(mode),
+        })}
       />
     );
   }
@@ -298,6 +327,7 @@ export function SessionLaunchModelControls({
         modelId={config.modelId}
         nativeControls={config.nativeControls}
         onNativeControlsChange={patchNative}
+        sessionType={config.sessionType}
         disabled={disabled}
       />
     </div>

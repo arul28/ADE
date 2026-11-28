@@ -67,6 +67,8 @@ export type NativeControlState = {
   copilotContextTier?: import("../../shared/types/chat").AgentChatCopilotContextTier;
   copilotAutoTier?: import("../../shared/types/chat").AgentChatCopilotAutoTier | null;
   musePermissionMode: AgentChatMusePermissionMode;
+  /** Devin's own mode; absent reads the OpenCode word as the mode it maps to (`devinModeFromControls`). */
+  devinPermissionMode?: import("../../shared/types/chat").AgentChatDevinPermissionMode;
   cursorModeId: string | null;
   cursorConfigValues: Record<string, AgentChatCursorConfigValue>;
 };

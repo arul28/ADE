@@ -48,7 +48,7 @@ const SUMMARY_LIMIT = 8_000;
 const READ_BATCH = 200;
 const MAX_READ_BATCHES = 25;
 
-type Launch = { role: string; prompt: string; typeName: string | null };
+type Launch = { role: string; named: boolean; prompt: string; typeName: string | null };
 
 type Child = {
   taskId: string;
@@ -73,7 +73,8 @@ function parseArgs(args: string): Record<string, unknown> {
 function parseLaunch(args: string): Launch {
   const value = parseArgs(args);
   const str = (key: string) => (typeof value[key] === "string" ? (value[key] as string).trim() : "");
-  return { role: str("Role") || "Subagent", prompt: str("Prompt"), typeName: str("TypeName") || null };
+  const role = str("Role");
+  return { role: role || "Subagent", named: Boolean(role), prompt: str("Prompt"), typeName: str("TypeName") || null };
 }
 
 function bounded(text: string, limit: number): string {
@@ -145,11 +146,15 @@ export function createAntigravityBackgroundWork(args: {
         lastActivityAt: now(),
         signature: "",
       });
+      const label = ids.length > 1 ? `${info.role} ${index + 1}` : info.role;
       events.push({
         kind: "subagent_started",
         taskId: childId,
-        label: ids.length > 1 ? `${info.role} ${index + 1}` : info.role,
-        description: bounded(info.prompt || info.role, DESCRIPTION_LIMIT),
+        label,
+        // A card is titled from its description (`deriveSubagentCardName`), so
+        // the name the model gave (`Role`) goes there; the prompt stays on the
+        // parent's `invoke_subagent` tool row. With no name, the prompt titles it.
+        description: bounded(info.named ? label : info.prompt || label, DESCRIPTION_LIMIT),
         agentType: info.typeName,
         parentToolUseId: step.toolCall.id || null,
       });

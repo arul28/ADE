@@ -255,10 +255,21 @@ export function checkKimiWindowsPrerequisites(args?: {
     }
   });
 
+  // Windows variable names are case-insensitive, but only on `process.env`
+  // itself: a spread copy (a chat's runtime env) keeps the real spelling,
+  // `ProgramFiles`, and `env.PROGRAMFILES` reads undefined there.
+  const windowsVar = (name: string): string | undefined => {
+    const direct = env[name];
+    if (direct !== undefined) return direct;
+    const upper = name.toUpperCase();
+    const key = Object.keys(env).find((candidate) => candidate.toUpperCase() === upper);
+    return key === undefined ? undefined : env[key];
+  };
+  const localAppData = windowsVar("LOCALAPPDATA");
   const roots = [
-    env.PROGRAMFILES,
-    env["PROGRAMFILES(X86)"],
-    env.LOCALAPPDATA ? `${env.LOCALAPPDATA}\\Programs` : undefined,
+    windowsVar("PROGRAMFILES"),
+    windowsVar("PROGRAMFILES(X86)"),
+    localAppData ? `${localAppData}\\Programs` : undefined,
   ].filter((root): root is string => Boolean(root?.trim().length));
 
   const candidates = roots.map((root) => `${root}\\Git\\bin\\bash.exe`);

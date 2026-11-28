@@ -43,8 +43,11 @@
  *    (`accept-edits` "Code", `smart`, `ask`, `plan`, `bypass`) and `model`
  *    config options. An unknown config id is -32002 and an unknown `model`
  *    value is -32602, but an unknown `mode` value is accepted and leaves the
- *    session in `accept-edits` (3000.11.3 and 3000.15.14), so ADE maps its
- *    own words itself (`nativeModeValue`). `session/set_mode` returns `{}`.
+ *    session in `accept-edits` (3000.11.3 and 3000.15.14; `normal` and
+ *    `dangerous`, the terminal's words, land there too), so a chat sends only
+ *    these five (`nativeModeValue`). Signed in on 3000.15.14, each of the five
+ *    reports itself back after it is set, and Ask declined a file edit.
+ *    `session/set_mode` returns `{}`.
  * 6. An unauthenticated `session/prompt` is -32000 "Please log in to use
  *    Devin. Use `/login` to authenticate again." `isAcpAuthError` reads that
  *    as auth; the literal `notAuthErrorPatterns` regexes did not, so the
@@ -91,6 +94,8 @@ import {
 import { readDevinAccount } from "./acpAccounts";
 import { getApiCredentialKey } from "../../../ai/apiKeyStore";
 import { DEVIN_IN_PROCESS_ARGS, resolveDevinCliModelForLaunch } from "../../../../../shared/cliLaunch";
+import { isAgentChatDevinPermissionMode } from "../../../../../shared/types/chat";
+import { devinChatPermissionMode, devinPermissionModeFromAcpPermissionMode } from "../../../../../shared/modelPermissions";
 
 /**
  * A Windsurf API key saved on the Devin provider page files under the
@@ -131,25 +136,16 @@ export const devinDialect = defineAcpDialect({
   binaryNames: ["devin"],
   buildSpawnPlan,
 
-  // Devin takes any `mode` value and stays in `accept-edits` for one it does
-  // not know (rule 5), so ADE's words are mapped here. Ask has no Devin mode
-  // of its own yet; it keeps the `accept-edits` ("Code") Devin always gave it.
+  // A chat picks one of Devin's own modes (`devinPermissionMode`) and ADE
+  // sends it as is. Devin takes any `mode` value and stays in `accept-edits`
+  // for one it does not know (rule 5), so a chat saved before that, which
+  // holds only ADE's ladder word, is mapped to the mode it ran as.
   nativeModeValue: (mode) => {
-    switch (mode) {
-      case "plan":
-        return "plan";
-      case "auto-edit":
-        return "accept-edits";
-      case "auto":
-        return "smart";
-      case "yolo":
-        return "bypass";
-      default:
-        return "accept-edits";
-    }
+    if (isAgentChatDevinPermissionMode(mode)) return devinChatPermissionMode(mode);
+    return devinPermissionModeFromAcpPermissionMode(mode) ?? "accept-edits";
   },
-  // A refused Plan would leave the session in `accept-edits`, which edits.
-  modeSetupRequired: (nativeMode) => nativeMode === "plan",
+  // A refused Plan or Ask would leave the session in `accept-edits`, which edits.
+  modeSetupRequired: (nativeMode) => nativeMode === "plan" || nativeMode === "ask",
 
   // `session/cancel` as a request answers -32601; only the notification form
   // is accepted (verified 3000.11.3 and 3000.15.14, like the other four CLIs).

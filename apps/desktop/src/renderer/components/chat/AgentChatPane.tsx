@@ -116,9 +116,18 @@ import {
   queuedSteersCanReorder,
   AGENT_CHAT_MUSE_PERMISSION_MODE_DETAILS,
   AGENT_CHAT_MUSE_PERMISSION_MODE_VALUES,
+  isAgentChatDevinPermissionMode,
+  type AgentChatDevinPermissionMode,
   type ChatReactionEmoji,
 } from "../../../shared/types/chat";
-import { musePermissionModeFromLegacyPermissionMode, nativePermissionToCliMode, resolveModelPermissionValue } from "../../../shared/modelPermissions";
+import {
+  devinPermissionModeFromAcpPermissionMode,
+  devinPermissionModeFromLegacyPermissionMode,
+  legacyPermissionModeFromDevinPermissionMode,
+  musePermissionModeFromLegacyPermissionMode,
+  nativePermissionToCliMode,
+  resolveModelPermissionValue,
+} from "../../../shared/modelPermissions";
 import { providerDisplayLabel } from "../../../shared/pendingInputLabels";
 import {
   PENDING_INPUT_SEND_BLOCKED_MESSAGE,
@@ -670,6 +679,8 @@ import {
 import {
   applyUnifiedPermissionToNativeControls,
   defaultNativeControls,
+  devinModeFromControls,
+  openCodePermissionModeForDevin,
   summarizeNativeControls as summarizeNativeLaunchControls,
 } from "../../lib/nativeLaunchControls";
 import {
@@ -2672,6 +2683,10 @@ function legacyPermissionModeToDroidPermissionMode(
 }
 
 function cliPermissionModeFromNativeControls(provider: CliProvider, controls: NativeControlState): AgentChatPermissionMode {
+  // A Devin terminal has Normal, which a chat reads as Ask.
+  if (provider === "devin") {
+    return legacyPermissionModeFromDevinPermissionMode(devinModeFromControls(controls, "cli")) ?? "default";
+  }
   return summarizeNativeLaunchControls(provider, controls).permissionMode ?? "default";
 }
 
@@ -3531,6 +3546,7 @@ type LaunchConfigSessionSource = Pick<
   | "opencodePermissionMode"
   | "droidPermissionMode"
   | "musePermissionMode"
+  | "devinPermissionMode"
   | "cursorModeSnapshot"
   | "cursorModeId"
   | "cursorConfigValues"
@@ -3606,6 +3622,10 @@ function nativeControlsFromLaunchSource(
       MUSE_PERMISSION_MODES,
       musePermissionModeFromLegacyPermissionMode(source.permissionMode) ?? defaults.musePermissionMode,
     ),
+    // Only a real Devin choice; without one the OpenCode word stands for it.
+    ...(isAgentChatDevinPermissionMode(source.devinPermissionMode)
+      ? { devinPermissionMode: source.devinPermissionMode }
+      : defaults.devinPermissionMode ? { devinPermissionMode: defaults.devinPermissionMode } : {}),
     cursorModeId: source.cursorModeId !== undefined
       ? source.cursorModeId
       : source.cursorModeSnapshot?.currentModeId ?? defaults.cursorModeId,
@@ -3681,6 +3701,7 @@ function launchConfigFromMachineDefaults(
     opencodePermissionMode: defaults.opencodePermissionMode ?? undefined,
     droidPermissionMode: defaults.droidPermissionMode ?? undefined,
     musePermissionMode: defaults.musePermissionMode ?? undefined,
+    devinPermissionMode: defaults.devinPermissionMode ?? undefined,
     cursorModeId: defaults.cursorModeId ?? undefined,
     cursorConfigValues: defaults.cursorConfigValues ?? undefined,
   }, controlDefaults, defaults.updatedAt);
@@ -3822,6 +3843,7 @@ function rememberLaunchConfig(
     opencodePermissionMode: controls.opencodePermissionMode,
     droidPermissionMode: controls.droidPermissionMode,
     musePermissionMode: controls.musePermissionMode,
+    devinPermissionMode: controls.devinPermissionMode,
     cursorModeId: controls.cursorModeId,
     cursorConfigValues: controls.cursorConfigValues,
   }, defaults);
@@ -5104,6 +5126,8 @@ export function AgentChatPane({
   const [copilotContextTier, setCopilotContextTier] = useState<NonNullable<NativeControlState["copilotContextTier"]>>(initialNativeControls.copilotContextTier ?? "default");
   const [copilotAutoTier, setCopilotAutoTier] = useState<NativeControlState["copilotAutoTier"]>(initialNativeControls.copilotAutoTier ?? null);
   const [musePermissionMode, setMusePermissionMode] = useState<AgentChatMusePermissionMode>(initialNativeControls.musePermissionMode);
+  // Absent until a Devin mode is picked or read: the OpenCode word stands for it (`devinModeFromControls`).
+  const [devinPermissionMode, setDevinPermissionMode] = useState<AgentChatDevinPermissionMode | undefined>(initialNativeControls.devinPermissionMode);
   const [cursorModeId, setCursorModeId] = useState<string | null>(initialNativeControls.cursorModeId);
   const [cursorConfigValues, setCursorConfigValuesState] = useState<Record<string, AgentChatCursorConfigValue>>(initialNativeControls.cursorConfigValues);
   // Re-seeded on every chat switch; equal values keep the object (and the pane) as they are.
@@ -8405,6 +8429,7 @@ export function AgentChatPane({
     setCopilotContextTier(config.controls.copilotContextTier ?? "default");
     setCopilotAutoTier(config.controls.copilotAutoTier ?? null);
     setMusePermissionMode(config.controls.musePermissionMode);
+    setDevinPermissionMode(config.controls.devinPermissionMode);
     setCursorModeId(config.controls.cursorModeId);
     const nextCursorConfigValues = config.controls.cursorConfigValues;
     setCursorConfigValues({ ...nextCursorConfigValues });
@@ -8481,6 +8506,7 @@ export function AgentChatPane({
       setCopilotContextTier(initialNativeControls.copilotContextTier ?? "default");
       setCopilotAutoTier(initialNativeControls.copilotAutoTier ?? null);
       setMusePermissionMode(initialNativeControls.musePermissionMode);
+      setDevinPermissionMode(initialNativeControls.devinPermissionMode);
       setCursorModeId(initialNativeControls.cursorModeId);
       setCursorConfigValues(initialNativeControls.cursorConfigValues);
       setFastModeState(false);
@@ -8549,6 +8575,12 @@ export function AgentChatPane({
         ?? musePermissionModeFromLegacyPermissionMode(session.permissionMode)
         ?? initialNativeControls.musePermissionMode,
     );
+    // A Devin chat saved before it had its own modes holds the ACP ladder value.
+    setDevinPermissionMode(session.provider === "devin"
+      ? session.devinPermissionMode
+        ?? devinPermissionModeFromAcpPermissionMode(session.acpPermissionMode)
+        ?? devinPermissionModeFromLegacyPermissionMode(session.permissionMode, "chat")
+      : undefined);
     const cursorModeWasExplicitlyCleared = session.cursorModeId === null
       || session.cursorModeIdWasCleared === true;
     setCursorModeId(cursorModeWasExplicitlyCleared
@@ -11951,6 +11983,7 @@ export function AgentChatPane({
         if (meta.copilotAutoTierPending !== undefined) summaryPatch.copilotAutoTierPending = meta.copilotAutoTierPending;
         if (meta.claudeGoal !== undefined) summaryPatch.claudeGoal = meta.claudeGoal;
         if (meta.musePermissionMode !== undefined) summaryPatch.musePermissionMode = meta.musePermissionMode;
+        if (meta.devinPermissionMode !== undefined) summaryPatch.devinPermissionMode = meta.devinPermissionMode;
         if (meta.cursorModeId !== undefined) {
           summaryPatch.cursorModeId = meta.cursorModeId;
           summaryPatch.cursorModeIdWasCleared = meta.cursorModeId === null;
@@ -12021,6 +12054,7 @@ export function AgentChatPane({
           if (meta.copilotContextTier !== undefined) setCopilotContextTier(meta.copilotContextTier);
           if (meta.copilotAutoTier !== undefined) setCopilotAutoTier(meta.copilotAutoTier);
           if (meta.musePermissionMode !== undefined) setMusePermissionMode(meta.musePermissionMode);
+          if (meta.devinPermissionMode) setDevinPermissionMode(meta.devinPermissionMode);
           if (
             meta.cursorModeId !== undefined
             || meta.cursorModeSnapshot !== undefined
@@ -12970,9 +13004,11 @@ export function AgentChatPane({
     copilotContextTier,
     copilotAutoTier,
     musePermissionMode,
+    ...(devinPermissionMode ? { devinPermissionMode } : {}),
     cursorModeId,
     cursorConfigValues,
   }), [
+    devinPermissionMode,
     interactionMode,
     claudePermissionMode,
     codexApprovalPolicy,
@@ -14857,6 +14893,8 @@ export function AgentChatPane({
       runtimeCliLaunch: {
         provider,
         permissionMode,
+        // Devin's own terminal mode, so Normal, Ask and Smart reach the CLI as picked.
+        ...(provider === "devin" ? { devinPermissionMode: devinModeFromControls(prepared.nativeControls, "cli") } : {}),
         ...(cliSessionId ? { sessionId: cliSessionId } : {}),
         model: launchModel,
         reasoningEffort: prepared.reasoningEffort,
@@ -18749,6 +18787,7 @@ export function AgentChatPane({
     setCopilotContextTier(nextControls.copilotContextTier ?? "default");
     setCopilotAutoTier(nextControls.copilotAutoTier ?? null);
     setMusePermissionMode(nextControls.musePermissionMode);
+    setDevinPermissionMode(nextControls.devinPermissionMode);
     setCursorModeId(nextControls.cursorModeId);
     setCursorConfigValues(nextControls.cursorConfigValues);
 
@@ -18811,6 +18850,7 @@ export function AgentChatPane({
           copilotContextTier: updatedSession.copilotContextTier,
           copilotAutoTier: updatedSession.copilotAutoTier,
           musePermissionMode: updatedSession.musePermissionMode,
+          devinPermissionMode: updatedSession.devinPermissionMode,
           cursorModeId: updatedSession.cursorModeId,
           cursorModeSnapshot: updatedSession.cursorModeSnapshot,
         });
@@ -20153,6 +20193,7 @@ export function AgentChatPane({
         provider: signInProvider,
         reason: "failed-turn",
         ownerLabel: chatSignInOwnerOff?.ownerLabel ?? null,
+        signInTarget: chatSignInFailure.signInTarget ?? null,
         key: `${machineKey}:${chatSignInFailure.eventKey}`,
       };
     }
@@ -22455,6 +22496,12 @@ export function AgentChatPane({
             // not been sent yet is deferred inside updateNativeControls.
             onCopilotContextTierChange={(_modelId, tier) => { void updateNativeControls({ copilotContextTier: tier }); }}
             musePermissionMode={musePermissionMode}
+            devinPermissionMode={devinPermissionMode}
+            devinPermissionSurface={isWorkCliLaunchDraft ? "cli" : "chat"}
+            onDevinPermissionModeChange={(value) => {
+              // The OpenCode word follows, so the ladder and older readers agree.
+              void updateNativeControls({ devinPermissionMode: value, opencodePermissionMode: openCodePermissionModeForDevin(value) });
+            }}
             cursorModeSnapshot={effectiveCursorModeSnapshot}
             executionMode={selectedExecutionMode?.value ?? "focused"}
             computerUseSnapshot={renderedComputerUseSnapshot}

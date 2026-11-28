@@ -101,35 +101,49 @@ describe("discoverDroidCliModelDescriptors", () => {
   });
 
   it("normalizes removed Droid factory model IDs before surfacing them", async () => {
-    mockSpawnAsync.mockResolvedValueOnce(helpFromModels([
-      { id: "claude-sonnet-4-6", displayName: "Claude Sonnet 4.6" },
+    // Droid 1.23.0's own `exec --help` lines, then older spellings.
+    const realHelp = [
+      "  claude-fable-5.1             Fable 5.1",
+      "  claude-fable-5               Fable 5",
+      "  claude-opus-5-5              Opus 5.5 (default)",
+      "  claude-opus-4-8              Opus 4.8",
+      "  claude-sonnet-5              Sonnet 5",
+      "  claude-sonnet-4-6            Sonnet 4.6",
+    ];
+    const legacy = helpFromModels([
       { id: "sonnet-4-6", displayName: "Sonnet 4.6" },
       { id: "claude-opus-4-7", displayName: "Claude Opus 4.7" },
       { id: "opus-4-7", displayName: "Opus 4.7" },
       { id: "claude-opus-4-6-fast", displayName: "Claude Opus 4.6 Fast Mode" },
       { id: "opus", displayName: "Opus" },
-      { id: "claude-fable-5", displayName: "Claude Fable 5" },
+      // Anthropic's spelling, which Droid does not accept.
       { id: "claude-fable-5-1", displayName: "Claude Fable 5.1" },
-      { id: "claude-opus-4-8", displayName: "Claude Opus 4.8" },
-      { id: "claude-sonnet-5", displayName: "Claude Sonnet 5" },
-    ]));
+    ]).stdout.replace("Available Models:\n", "");
+    mockSpawnAsync.mockResolvedValueOnce({
+      status: 0,
+      stdout: `Available Models:\n${realHelp.join("\n")}\n${legacy}\nModel details:\n`,
+      stderr: "",
+    });
 
     const descriptors = await discoverDroidCliModelDescriptors("/mock/bin/droid");
 
     expect(descriptors.map((descriptor) => descriptor.id)).toEqual([
-      "droid/claude-fable-5-1",
+      "droid/claude-fable-5",
+      "droid/claude-fable-5.1",
       "droid/claude-opus-5",
       "droid/claude-opus-5-5",
       "droid/claude-sonnet-5",
     ]);
     expect(descriptors.map((descriptor) => descriptor.displayName)).toEqual([
+      "Fable 5",
       "Fable 5.1",
       "Opus 5",
       "Opus 5.5",
       "Sonnet 5 (1.2x)",
     ]);
     expect(descriptors.map((descriptor) => descriptor.providerModelId)).toEqual([
-      "claude-fable-5-1",
+      "claude-fable-5",
+      "claude-fable-5.1",
       "claude-opus-5",
       "claude-opus-5-5",
       "claude-sonnet-5",

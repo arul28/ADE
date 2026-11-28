@@ -48,7 +48,7 @@ export function cursorSdkRateLimitResetText(
   return `Cursor's limit resets ${when}.`;
 }
 
-export type CursorSdkErrorKind = "auth" | "rate_limit" | "network" | "busy" | "not_found" | "configuration" | "mcp_policy" | "unknown";
+export type CursorSdkErrorKind = "auth" | "rate_limit" | "network" | "busy" | "not_found" | "configuration" | "mcp_policy" | "worker_exit" | "unknown";
 
 export type CursorSdkPermissionPolicy = {
   chatMode: CursorSdkChatMode;
@@ -556,7 +556,47 @@ export function isCursorSdkBackoffErrorText(text: string | null | undefined): bo
     || lower.includes("quota exceeded")
     || lower.includes("slow down")
     || lower.includes("back off")
-    || lower.includes("429");
+    || isHttp429Text(lower);
+}
+
+/**
+ * HTTP 429 named as a status ("HTTP 429", "status code 429", "code: 429",
+ * "error 429"), never the digits inside another number: a Windows worker exit
+ * reads "Cursor SDK worker exited (4294967295)", which a bare substring check
+ * took for a rate limit.
+ */
+const HTTP_429_PATTERN = /(?:\bhttps?(?:\/[\d.]+)?|\bstatus(?:\s*code)?|\bcode|\berror)\W{0,3}429(?![\d.])/i;
+
+function isHttp429Text(text: string | null | undefined): boolean {
+  return Boolean(text) && HTTP_429_PATTERN.test(text ?? "");
+}
+
+/**
+ * The Cursor worker process died or its IPC channel closed under a request.
+ * The pool's own wording (`cursorSdkPool.ts`), so this is not a guess at
+ * Cursor's text.
+ */
+export function isCursorSdkWorkerExitText(...texts: Array<string | null | undefined>): boolean {
+  const joined = texts.filter(Boolean).join("\n").toLowerCase();
+  return joined.includes("cursor sdk worker exited (")
+    || joined.includes("cursor sdk worker ipc channel is closed");
+}
+
+/** Card for a Cursor worker that stopped under a turn. */
+export function presentCursorSdkWorkerExit(args: {
+  message?: string | null;
+  detail?: string | null;
+}): ChatErrorPresentation {
+  const technical = [args.message, args.detail]
+    .map((line) => line?.trim())
+    .filter((line, index, all): line is string => Boolean(line) && all.indexOf(line) === index)
+    .join("\n");
+  return {
+    title: "Cursor stopped",
+    body: "The Cursor worker stopped unexpectedly.",
+    nextAction: "Send again to continue.",
+    ...(technical ? { technicalDetail: technical } : {}),
+  };
 }
 
 /**
@@ -712,6 +752,9 @@ export function classifyCursorSdkErrorText(
   if (isCursorSdkBusyErrorText(joined)) return "busy";
   if (isCursorSdkBackoffErrorText(joined) || isCursorSdkUsageExhaustedText(joined)) return "rate_limit";
   if (isCursorSdkTransportErrorText(joined)) return "network";
+  // After the backoff and transport checks, so a worker that died of a real
+  // rate limit or a dropped stream (named in its stderr) keeps that card.
+  if (isCursorSdkWorkerExitText(joined)) return "worker_exit";
   if (
     joined.includes("agent_not_found")
     || joined.includes("agent not found")

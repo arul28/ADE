@@ -447,6 +447,45 @@ export function isPiSdkAccount(value: unknown): value is PiSdkAccount {
   return value.accountId === undefined || nonEmptyString(value.accountId);
 }
 
+/**
+ * A provider inside Pi whose saved sign-in its own server refused. Rides on a
+ * failed request's `detail` as `signInRefused`, so the host can show that
+ * provider's sign-in card instead of Pi's raw words.
+ */
+export type PiSdkSignInRefusal = { providerId: string; providerName: string };
+
+// pi-ai (1.4 and 1.7): `OAuth refresh failed for <provider id>: <the provider's own error>`.
+const PI_OAUTH_REFRESH_FAILURE = /\bOAuth refresh failed for ([A-Za-z0-9._-]+):\s*([^\n]*)/;
+// What a token endpoint answers when the saved sign-in is dead (RFC 6749 §5.2,
+// Kimi's "token refresh unauthorized", a revoked or reused refresh token).
+const PI_OAUTH_REFUSED_WORDS = /\b(?:invalid_grant|invalid_token|invalid_client|unauthorized_client|access_denied|expired_token|token_expired|refresh_token_reused|unauthori[sz]ed|revoked)\b/i;
+// The status a refusal comes with, in each provider's wording: xAI `(HTTP 400)`,
+// Anthropic `status=400`, Kimi `(status 401)`, OpenAI `failed (400)`. A
+// timeout, a 429, a 5xx or no network carries neither, so it stays Pi's error.
+const PI_OAUTH_REFUSED_STATUS = /(?:\bHTTP|\bstatus)\s*[=:]?\s*40[013]\b|\(40[013]\)/i;
+
+/**
+ * The provider whose OAuth refresh its server refused, read from Pi's error
+ * text, or null. A refresh that failed on the way (timeout, 5xx, 429, no
+ * network) is not a refusal: signing in again would not fix it.
+ */
+export function piOAuthRefreshRefusal(text: string | null | undefined): { providerId: string } | null {
+  const match = PI_OAUTH_REFRESH_FAILURE.exec(text ?? "");
+  if (!match) return null;
+  const cause = match[2] ?? "";
+  return PI_OAUTH_REFUSED_WORDS.test(cause) || PI_OAUTH_REFUSED_STATUS.test(cause) ? { providerId: match[1]! } : null;
+}
+
+/** The refusal a failed worker request carried in its `detail`, or null. */
+export function piSdkSignInRefusalFromDetail(detail: unknown): PiSdkSignInRefusal | null {
+  const value = isRecord(detail) ? detail.signInRefused : null;
+  if (!isRecord(value) || !nonEmptyString(value.providerId)) return null;
+  return {
+    providerId: value.providerId,
+    providerName: nonEmptyString(value.providerName) ? value.providerName : value.providerId,
+  };
+}
+
 function isPiSdkContextUsage(value: unknown): value is PiSdkContextUsage {
   return isRecord(value)
     && isFiniteNumber(value.tokens)

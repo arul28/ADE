@@ -12,6 +12,7 @@ import {
   PI_SDK_PROTOCOL_VERSION,
   parsePiSdkWorkerResponse,
   parsePiSdkWorkerRequest,
+  piSdkSignInRefusalFromDetail,
   validatePiSdkWorkerRequest,
   validatePiSdkWorkerResult,
   type JsonValue,
@@ -35,6 +36,7 @@ import {
 import { buildPiWorkerEnvironment, type PiWorkerActivityScope } from "./piSdkEnvironment";
 import { pinnedToolSelfUpdateEnv } from "../../../shared/pinnedToolSpawnEnv";
 import { startSdkWorker } from "./sdkWorkerProcess";
+import { notePiSignInRefused } from "../ai/piSignInRefusals";
 
 export type PiSdkBridge = {
   onEvent: ((event: JsonValue) => void) | null;
@@ -536,6 +538,10 @@ function createPiSdkConnection(args: AcquirePiSdkConnectionArgs): Promise<PiSdkP
         }
       } else {
         const error = workerError(waiter.type, message.error, message.detail);
+        // A provider inside Pi refused its saved sign-in: the status stops
+        // calling it signed in until auth.json changes.
+        const refusal = piSdkSignInRefusalFromDetail(message.detail);
+        if (refusal) notePiSignInRefused(path.join(args.agentDir, "auth.json"), refusal);
         waiter.reject(error);
         // A provider/request error is recoverable; the worker remains usable
         // for auth failures and model changes. Only malformed protocol data

@@ -2,6 +2,7 @@ import type {
   AgentChatCodexApprovalPolicy,
   AgentChatCodexConfigSource,
   AgentChatCodexSandbox,
+  AgentChatDevinPermissionMode,
   AgentChatDroidPermissionMode,
   AgentChatMusePermissionMode,
   AgentChatPermissionMode,
@@ -24,6 +25,7 @@ import {
   AGENT_CHAT_MUSE_PERMISSION_MODE_VALUES,
   AGENT_CHAT_PERMISSION_MODE_VALUES,
   droidPermissionModeFromLegacyPermissionMode,
+  isAgentChatDevinPermissionMode,
   museCliApprovalFlag,
 } from "./types/chat";
 import { codexCliApprovalFlagValue } from "./codexApprovalPolicy";
@@ -44,8 +46,8 @@ import { isProviderSlashCommandInput } from "./chatSlashCommands";
 import { PI_READ_ONLY_TOOLS, PI_SEARCH_TOOLS } from "./piTools";
 import { resolveClaudeCliModelAlias } from "./claudeCliModels";
 import { grokSupervisionEnv } from "./grokSupervision";
-import { decodeOpenCodeRegistryId, decodePiRegistryId } from "./modelRegistry";
-import { musePermissionModeFromLegacyPermissionMode } from "./modelPermissions";
+import { decodeOpenCodeRegistryId, decodePiRegistryId, resolveAcpModelDescriptor } from "./modelRegistry";
+import { devinPermissionModeFromLegacyPermissionMode, musePermissionModeFromLegacyPermissionMode } from "./modelPermissions";
 import { PI_THINKING_LEVELS } from "./piThinkingLevels";
 import { PROVIDER_DISPLAY_NAME } from "./providers";
 import { commandArrayToLine, parseCommandLine, quoteShellArg } from "./shell";
@@ -231,6 +233,7 @@ export type CliIdentityResumeMetadataArgs = {
   permissionMode: NonNullable<TerminalResumeLaunchConfig["permissionMode"]>;
   droidPermissionMode?: TerminalResumeLaunchConfig["droidPermissionMode"];
   musePermissionMode?: TerminalResumeLaunchConfig["musePermissionMode"];
+  devinPermissionMode?: TerminalResumeLaunchConfig["devinPermissionMode"];
   model: string | null;
   reasoningEffort: string | null;
   fastMode: boolean | null;
@@ -262,6 +265,7 @@ export function buildCliIdentityResumeMetadata(
       permissionMode: args.permissionMode,
       ...(args.droidPermissionMode !== undefined ? { droidPermissionMode: args.droidPermissionMode } : {}),
       ...(args.musePermissionMode !== undefined ? { musePermissionMode: args.musePermissionMode } : {}),
+      ...(args.devinPermissionMode !== undefined ? { devinPermissionMode: args.devinPermissionMode } : {}),
       model: args.model,
       reasoningEffort: args.reasoningEffort,
       fastMode: args.fastMode,
@@ -584,8 +588,8 @@ export function validateLaunchProfilePermissionMode(
   }
   if (profile === "devin") {
     // Devin covers the whole ladder except a raw config passthrough:
-    // `--permission-mode` normal / accept-edits / smart / bypass, and Plan as
-    // a `/plan` first message.
+    // `--permission-mode` normal / accept-edits / smart / bypass, and Ask and
+    // Plan as an `/ask` or `/plan` first message.
     if (mode === "config-toml") {
       throw new Error(`permissionMode ${mode} is not supported for Devin CLI sessions.`);
     }
@@ -1210,6 +1214,8 @@ export function buildTrackedCliStartupCommand(args: {
   droidPermissionMode?: AgentChatDroidPermissionMode | null;
   /** Muse's own approval mode; wins over the `permissionMode` mapping when set. */
   musePermissionMode?: AgentChatMusePermissionMode | null;
+  /** Devin's own mode; wins over the `permissionMode` mapping when set. */
+  devinPermissionMode?: AgentChatDevinPermissionMode | null;
   /** Extra stdio MCP servers for a Muse run, attached with `-c mcpServers.<name>=…`. */
   museMcpServers?: readonly MuseCliMcpServer[] | null;
   /** Pre-assigned session ID for Claude CLI (enables reliable resume). */
@@ -1251,6 +1257,8 @@ export function buildTrackedCliLaunchCommand(args: {
   droidPermissionMode?: AgentChatDroidPermissionMode | null;
   /** Muse's own approval mode; wins over the `permissionMode` mapping when set. */
   musePermissionMode?: AgentChatMusePermissionMode | null;
+  /** Devin's own mode; wins over the `permissionMode` mapping when set. */
+  devinPermissionMode?: AgentChatDevinPermissionMode | null;
   /** Extra stdio MCP servers for a Muse run, attached with `-c mcpServers.<name>=…`. */
   museMcpServers?: readonly MuseCliMcpServer[] | null;
   /** Pre-assigned session ID for Claude CLI (enables reliable resume). */
@@ -1601,8 +1609,16 @@ export function buildTrackedCliLaunchCommand(args: {
     commandArgs.push(...grokReasoningEffortFlags(args.reasoningEffort));
     commandArgs.push(...permissionModeToGrokFlags(permissionMode));
     commandArgs.push("--rules", sessionGuidance);
-    const promptRidesInArgv = Boolean(initialPrompt) && currentPlatform() !== "win32";
-    if (initialPrompt && promptRidesInArgv) {
+    // The prompt rides argv on every platform: `grok [PROMPT]...` is the
+    // "initial prompt for the interactive session", and `grok` is a native
+    // executable (no `.cmd` shim), so a direct spawn carries it intact. Grok
+    // queues it behind "Starting session…" and behind its "Do you trust the
+    // contents of this directory?" dialog, and submits it once the person
+    // answers "Yes" ("No" quits; nothing is sent). Typing it into the TUI
+    // instead lost it on Windows: Grok's prompt has no ready marker ADE can
+    // read, so the typed delivery always gave up. Verified on 1.0.92
+    // (Windows): `%USERPROFILE%`, quotes and a newline arrived as written.
+    if (initialPrompt) {
       commandArgs.push(initialPrompt);
     }
     const shellArgs = commandArgs.filter(
@@ -1613,14 +1629,17 @@ export function buildTrackedCliLaunchCommand(args: {
       args: commandArgs,
       startupCommand: commandArrayToLine(["grok", ...shellArgs], { platform: "linux" }),
       ...(assignedSessionId ? { assignedSessionId } : {}),
-      ...(initialPrompt && !promptRidesInArgv
-        ? { initialInput: initialPrompt, initialInputDelayMs: 750 }
-        : {}),
+      ...(initialPrompt ? { promptInArgs: true } : {}),
       // `--permission-mode` above only overrides `~/.grok/config.toml`. Without
       // the Claude-import kill switch beside it, Grok still merges the user's
       // `~/.claude/settings.json` `permissions.defaultMode` and auto-approves
       // writes in its own TUI too. The two halves travel together everywhere.
-      env: { ...(agentSkillEnv ?? {}), ...grokSupervisionEnv() },
+      // The config overlay keeps `-m` from becoming the person's Grok default.
+      env: {
+        ...(agentSkillEnv ?? {}),
+        ...grokSupervisionEnv(),
+        ...grokSessionConfigEnv(modelForLaunch, args.reasoningEffort),
+      },
     };
   }
 
@@ -1644,8 +1663,11 @@ export function buildTrackedCliLaunchCommand(args: {
     const copilotFirstMessage = initialPrompt
       ? workTabCliPrompt(initialPrompt, sessionGuidance, activityGuidance)
       : null;
-    const promptRidesInArgv = Boolean(copilotFirstMessage) && currentPlatform() !== "win32";
-    if (copilotFirstMessage && promptRidesInArgv) {
+    // Argv on every platform, as for Grok and Devin: ADE runs its own native
+    // `copilot.exe` on Windows, no `.cmd` shim. Copilot holds an `-i` prompt
+    // until its MCP servers connect (or it stops waiting, about 30 s in
+    // 1.0.117), where a typed one could land before the composer takes it.
+    if (copilotFirstMessage) {
       commandArgs.push("-i", copilotFirstMessage);
     }
     return {
@@ -1659,27 +1681,25 @@ export function buildTrackedCliLaunchCommand(args: {
         { platform: "linux" },
       ),
       ...(assignedSessionId ? { assignedSessionId } : {}),
-      ...(copilotFirstMessage && !promptRidesInArgv
-        ? { initialInput: copilotFirstMessage, initialInputDelayMs: 750 }
-        : {}),
       ...(agentSkillEnv ? { env: agentSkillEnv } : {}),
     };
   }
 
   if (args.provider === "devin") {
+    const devinMode = resolveDevinCliPermissionMode(args.devinPermissionMode, permissionMode);
     const commandArgs: string[] = [
       ...DEVIN_IN_PROCESS_ARGS,
       ...devinModelFlags(args.model),
-      ...permissionModeToDevinFlags(permissionMode),
+      ...permissionModeToDevinFlags(devinMode),
     ];
     // `devin` is a native binary on every platform (no `.cmd` shim), and its
     // documented initial-prompt spelling is `devin -- <prompt>` — argv is a
     // safe transport for it on Windows too. Devin discovers AGENTS.md and
     // `.agents/skills/` in the lane itself, but neither names the `ade`
     // commands, so ADE's guidance rides in front of the first message. An
-    // empty launch stays idle, as Cursor's does (a Plan launch sends `/plan`).
+    // empty launch stays idle, as Cursor's does (Ask and Plan send `/ask` or `/plan`).
     const devinFirstMessage = devinFirstMessageForMode(
-      permissionMode,
+      devinMode,
       initialPrompt ? workTabCliPrompt(initialPrompt, sessionGuidance, activityGuidance) : null,
     );
     if (devinFirstMessage) {
@@ -1693,7 +1713,7 @@ export function buildTrackedCliLaunchCommand(args: {
         [
           "devin",
           ...commandArgs.map((arg) => (
-            arg === devinFirstMessage && initialPrompt ? devinFirstMessageForMode(permissionMode, initialPrompt)! : arg
+            arg === devinFirstMessage && initialPrompt ? devinFirstMessageForMode(devinMode, initialPrompt)! : arg
           )),
         ],
         { platform: "linux" },
@@ -1705,7 +1725,7 @@ export function buildTrackedCliLaunchCommand(args: {
   if (args.provider === "antigravity") {
     const commandArgs: string[] = [
       ...antigravityModelFlags(modelForLaunch, passthroughModelId),
-      ...antigravityEffortFlags(args.reasoningEffort),
+      ...antigravityEffortFlags(args.reasoningEffort, modelForLaunch, passthroughModelId),
       ...permissionModeToAntigravityFlags(permissionMode),
     ];
     // Devin's shape: `agy` is a native binary on every platform (no `.cmd`
@@ -2288,12 +2308,26 @@ function antigravityModelFlags(model: string | null | undefined, passthrough = f
 /** `agy --effort` values (1.5.6). */
 const ANTIGRAVITY_REASONING_EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;
 
-/** ADE's effort as an `agy --effort` value; a level past Antigravity's lands on `max`, an unknown one is dropped. */
-export function antigravityEffortFlags(reasoningEffort: string | null | undefined): string[] {
+/**
+ * ADE's effort as an `agy --effort` value; a level past Antigravity's lands on
+ * `max`, an unknown one is dropped. So is one the model's row does not list:
+ * given a model that takes no such level (Claude, GPT-OSS, `xhigh` on Flash),
+ * agy drops the model and runs the account's default (1.5.6 and 1.5.19). With
+ * no row for the model (no catalog yet), the effort is passed as chosen.
+ */
+export function antigravityEffortFlags(
+  reasoningEffort: string | null | undefined,
+  model?: string | null,
+  passthrough = false,
+): string[] {
   const effort = normalizeCliFlagValue(reasoningEffort)?.toLowerCase();
   if (!effort) return [];
   const mapped = effort === "ultracode" || effort === "ultra" ? "max" : effort;
-  return (ANTIGRAVITY_REASONING_EFFORTS as readonly string[]).includes(mapped) ? ["--effort", mapped] : [];
+  if (!(ANTIGRAVITY_REASONING_EFFORTS as readonly string[]).includes(mapped)) return [];
+  const bare = passthrough ? normalizeCliFlagValue(model) : resolveAntigravityCliModelForLaunch(model);
+  const row = bare ? resolveAcpModelDescriptor("antigravity", bare) : undefined;
+  if (row && !(row.reasoningTiers ?? []).includes(mapped)) return [];
+  return ["--effort", mapped];
 }
 
 const GROK_REASONING_EFFORTS = ["low", "medium", "high", "xhigh"] as const;
@@ -2315,6 +2349,51 @@ export function resolveGrokReasoningEffort(reasoningEffort: string | null | unde
 export function grokReasoningEffortFlags(reasoningEffort: string | null | undefined): string[] {
   const effort = resolveGrokReasoningEffort(reasoningEffort);
   return effort ? ["--reasoning-effort", effort] : [];
+}
+
+/** Grok's config overlay variable: JSON deep-merged over `~/.grok/config.toml` for one process. */
+export const GROK_CONFIG_OVERLAY_ENV = "GROK_CONFIG";
+
+/**
+ * Keeps a Grok terminal's model choice out of the person's `config.toml`.
+ *
+ * The Grok TUI saves the model a launch's `-m` names (and its effort) as
+ * `[models] default` / `default_reasoning_effort` in `~/.grok/config.toml`,
+ * on a fresh start and on `-c`/`-r` alike (1.0.46 and 1.0.92). It skips that
+ * save when the `GROK_CONFIG` overlay already names the same default: measured
+ * on 1.0.92 in a scratch `GROK_HOME`, `-m grok-4.7-build-fast` rewrote
+ * `default = "grok-4.5"` every time without the overlay and never with it
+ * (fresh and resumed), and the footer showed the chosen model both ways.
+ * `GROK_DEFAULT_MODEL` does not stop the save. `-m` stays in argv so the launch
+ * line still records the model.
+ *
+ * A `GROK_CONFIG` the person already exports is kept, with ADE's two keys
+ * merged into its `models` table; one that is not a JSON object is replaced,
+ * as Grok itself would ignore it.
+ */
+export function grokSessionConfigEnv(
+  model: string | null | undefined,
+  reasoningEffort: string | null | undefined,
+  inheritedOverlay: string | null | undefined = typeof process !== "undefined" ? process.env?.[GROK_CONFIG_OVERLAY_ENV] : undefined,
+): Record<string, string> {
+  const resolvedModel = resolveGrokCliModelForLaunch(model);
+  if (!resolvedModel) return {};
+  const effort = resolveGrokReasoningEffort(reasoningEffort);
+  let base: Record<string, unknown> = {};
+  try {
+    const parsed: unknown = inheritedOverlay ? JSON.parse(inheritedOverlay) : null;
+    if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) base = parsed as Record<string, unknown>;
+  } catch {
+    // Not JSON: Grok ignores it too.
+  }
+  const models = base.models && typeof base.models === "object" && !Array.isArray(base.models)
+    ? base.models as Record<string, unknown>
+    : {};
+  const overlay = {
+    ...base,
+    models: { ...models, default: resolvedModel, ...(effort ? { default_reasoning_effort: effort } : {}) },
+  };
+  return { [GROK_CONFIG_OVERLAY_ENV]: JSON.stringify(overlay) };
 }
 
 /** `copilot --help` (1.0.105 through 1.0.117); which ones apply depends on the model. */
@@ -2389,37 +2468,46 @@ export function permissionModeToCopilotFlags(
 }
 
 /**
- * Devin's `--permission-mode` takes normal, accept-edits, smart, dangerous
- * (alias bypass) and autonomous. ADE's `auto` maps to `smart` — a fast model
- * auto-approves clearly-safe actions and prompts on anything else, the closest
- * honest tier. There is no plan value (3000.11.3 and 3000.15.14 reject
- * `plan`), so Plan rides the first message instead (`devinFirstMessageForMode`).
- * `config-toml` is already rejected upstream because Devin has no raw-config
- * passthrough.
+ * The Devin mode a terminal runs: Devin's own value when the launch named one,
+ * otherwise ADE's generic word read as what it always ran as
+ * (`devinPermissionModeFromLegacyPermissionMode`). Null leaves Devin on its
+ * configured default.
  */
-export function permissionModeToDevinFlags(
+function resolveDevinCliPermissionMode(
+  devinPermissionMode: AgentChatDevinPermissionMode | null | undefined,
   permissionMode: AgentChatPermissionMode | null | undefined,
-): string[] {
-  if (permissionMode == null) return [];
-  if (permissionMode === "full-auto") return ["--permission-mode", "bypass"];
-  if (permissionMode === "auto") return ["--permission-mode", "smart"];
-  if (permissionMode === "edit") return ["--permission-mode", "accept-edits"];
-  if (permissionMode === "plan") return [];
-  return ["--permission-mode", "normal"];
+): AgentChatDevinPermissionMode | null {
+  if (isAgentChatDevinPermissionMode(devinPermissionMode)) return devinPermissionMode;
+  return devinPermissionModeFromLegacyPermissionMode(permissionMode, "cli") ?? null;
 }
 
 /**
- * Devin's `/plan [prompt]` command as the first message: the REPL switches to
- * Plan mode, then sends the rest as the prompt (verified 3000.15.14, a
- * multi-line message after `/plan` and a newline). Other modes pass the
- * message through.
+ * Devin's `--permission-mode` takes normal, accept-edits, smart and dangerous
+ * (alias bypass); `autonomous` needs `--sandbox`, which is macOS and Linux
+ * only, so ADE does not offer it. Ask and Plan are not permission modes but
+ * the REPL's own modes, entered with `/ask` and `/plan` as the first message
+ * (`devinFirstMessageForMode`; 3000.11.3 and 3000.15.14 reject
+ * `--permission-mode plan`). Verified on 3000.15.14.
+ */
+export function permissionModeToDevinFlags(mode: AgentChatDevinPermissionMode | null): string[] {
+  if (mode == null || mode === "ask" || mode === "plan") return [];
+  // Bypass is Devin's own name for `dangerous` (the REPL footer says "bypass");
+  // the flag takes the canonical value.
+  return ["--permission-mode", mode === "bypass" ? "dangerous" : mode];
+}
+
+/**
+ * Devin's `/ask [question]` or `/plan [prompt]` command as the first message:
+ * the REPL switches mode, then sends the rest as the prompt (verified
+ * 3000.15.14, a multi-line message after the command and a newline). Other
+ * modes pass the message through.
  */
 function devinFirstMessageForMode(
-  permissionMode: AgentChatPermissionMode | null | undefined,
+  mode: AgentChatDevinPermissionMode | null,
   message: string | null,
 ): string | null {
-  if (permissionMode !== "plan") return message;
-  return message ? `/plan\n${message}` : "/plan";
+  if (mode !== "ask" && mode !== "plan") return message;
+  return message ? `/${mode}\n${message}` : `/${mode}`;
 }
 
 /**
@@ -3067,17 +3155,17 @@ function buildProviderResumeLaunchCommand(
     ];
     if (targetId) parts.push("-r", targetId);
     else parts.push("-c");
-    const promptRidesInArgv = Boolean(prompt) && (options.platform ?? process.platform) !== "win32";
-    if (prompt && promptRidesInArgv) parts.push(prompt);
+    // Argv on every platform, as on a fresh launch: `grok` is a native binary.
+    if (prompt) parts.push(prompt);
     return {
       command: parts[0]!,
       args: parts.slice(1),
       startupCommand: commandArrayToLine(parts, { platform: "linux" }),
-      ...(prompt && !promptRidesInArgv ? { initialInput: prompt, initialInputDelayMs: 750 } : {}),
       // A resumed Grok TUI re-reads the user's Claude settings on start, so the
       // kill switch has to ride the resume too. Fresh launch and resume must
-      // agree, or the same chat changes posture when it is reattached.
-      env: grokSupervisionEnv(),
+      // agree, or the same chat changes posture when it is reattached. `-m` on
+      // `-c`/`-r` is saved as the person's default too, so the overlay rides.
+      env: { ...grokSupervisionEnv(), ...grokSessionConfigEnv(modelForLaunch, reasoningEffort) },
     };
   }
 
@@ -3102,17 +3190,23 @@ function buildProviderResumeLaunchCommand(
   }
 
   if (metadata.provider === "devin") {
+    // A permission override speaks ADE's generic word, so it replaces the
+    // stored Devin mode, as for Muse.
+    const devinMode = resolveDevinCliPermissionMode(
+      overrides.permissionMode !== undefined ? null : metadata.launch.devinPermissionMode,
+      permissionMode,
+    );
     const parts = [
       "devin",
       ...DEVIN_IN_PROCESS_ARGS,
       ...devinModelFlags(model),
-      ...permissionModeToDevinFlags(permissionMode),
+      ...permissionModeToDevinFlags(devinMode),
     ];
     // `-r <id>` resumes a specific session; `-c` resumes the most recent one
     // in the current directory. The same `--` argv prompt as a fresh launch.
     if (targetId) parts.push("--resume", targetId);
     else parts.push("--continue");
-    const firstMessage = devinFirstMessageForMode(permissionMode, prompt || null);
+    const firstMessage = devinFirstMessageForMode(devinMode, prompt || null);
     if (firstMessage) parts.push("--", firstMessage);
     return {
       command: parts[0]!,
@@ -3125,7 +3219,7 @@ function buildProviderResumeLaunchCommand(
     const parts = [
       ANTIGRAVITY_CLI_COMMAND,
       ...antigravityModelFlags(modelForLaunch, passthroughModelId),
-      ...antigravityEffortFlags(reasoningEffort),
+      ...antigravityEffortFlags(reasoningEffort, modelForLaunch, passthroughModelId),
       ...permissionModeToAntigravityFlags(permissionMode),
     ];
     // `--conversation <id>` reopens one conversation; `--continue` the most

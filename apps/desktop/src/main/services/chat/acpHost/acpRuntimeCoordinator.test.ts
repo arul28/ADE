@@ -599,15 +599,44 @@ describe("model and effort selection", () => {
 // Devin accepts any `mode` value and stays in `accept-edits` for one it does
 // not know, so a word sent unmapped silently runs a different posture.
 describe("Devin session mode", () => {
+  beforeEach(() => {
+    openAcpSessionMock.mockReset();
+  });
+
   it.each([
+    // A chat saved before Devin had its own modes holds the ACP ladder value.
     { ade: "plan", devin: "plan" },
     { ade: "auto-edit", devin: "accept-edits" },
     { ade: "auto", devin: "smart" },
     { ade: "yolo", devin: "bypass" },
     { ade: "default", devin: "accept-edits" },
-  ])("sends ADE's $ade as Devin's $devin", async ({ ade, devin }) => {
+    // Devin's own modes go as they are.
+    { ade: "accept-edits", devin: "accept-edits" },
+    { ade: "smart", devin: "smart" },
+    { ade: "ask", devin: "ask" },
+    { ade: "bypass", devin: "bypass" },
+    // The terminal's Normal has no chat mode; it runs read-only, never as Code.
+    { ade: "normal", devin: "ask" },
+  ])("sends $ade as Devin's $devin", async ({ ade, devin }) => {
     const session = fakeSession(devinDialect);
     await openRuntime({ dialect: devinDialect, session, nativeModeValue: ade });
     expect(session.configCalls.filter((call) => call.configId === "mode")).toEqual([{ configId: "mode", value: devin }]);
+  });
+
+  // A refused read-only mode would leave the session in `accept-edits`, which edits.
+  it.each([
+    { mode: "plan", opens: false },
+    { mode: "ask", opens: false },
+    { mode: "accept-edits", opens: true },
+  ])("a refused $mode opens: $opens", async ({ mode, opens }) => {
+    const session = fakeSession(devinDialect, { failConfigId: { configId: "mode", error: new Error("mode refused") } });
+    const opened = openRuntime({ dialect: devinDialect, session, nativeModeValue: mode });
+    if (opens) {
+      await expect(opened).resolves.toBeDefined();
+      expect(session.close).not.toHaveBeenCalled();
+    } else {
+      await expect(opened).rejects.toThrow("mode refused");
+      expect(session.close).toHaveBeenCalledOnce();
+    }
   });
 });

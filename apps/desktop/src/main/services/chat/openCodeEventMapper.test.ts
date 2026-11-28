@@ -1,6 +1,6 @@
 import type { OpenCodeEvent } from "@opencode/client";
 import { describe, expect, it } from "vitest";
-import { createOpenCodeTurnMapper } from "./openCodeEventMapper";
+import { createOpenCodeTurnMapper, openCodeUsageLimit } from "./openCodeEventMapper";
 
 function makeMapper() {
   return createOpenCodeTurnMapper({
@@ -53,5 +53,36 @@ describe("OpenCode turn mapper tool failures", () => {
 
     expect(first).toHaveLength(1);
     expect(second).toEqual([]);
+  });
+});
+
+describe("openCodeUsageLimit", () => {
+  const zenBody = (name: string) => JSON.stringify({ type: "error", error: { type: name, message: "Free usage limit reached. Free models work in OpenCode (https://opencode.ai); subscribe to OpenCode Go to keep going: https://opencode.ai/go" } });
+  // Stored by 2.4.2 on a Zen free model's failed step and execution.
+  const freeLimit242 = {
+    type: "provider.free-limit",
+    message: "Free usage limit reached. Connect a provider or subscribe to OpenCode Go to keep going, or switch models.",
+    status: 429,
+    response: { body: zenBody("FreeUsageLimitError") },
+    retryAfterMs: 26_730_000,
+  };
+  // The same Zen refusal as 2.0.29 stored it.
+  const quota2029 = {
+    type: "provider.quota",
+    message: "Free usage limit reached. Free models work in OpenCode (https://opencode.ai); subscribe to OpenCode Go to keep going: https://opencode.ai/go",
+    status: 429,
+    response: { body: zenBody("FreeUsageLimitError") },
+  };
+  it.each([
+    ["2.4.2 free limit", freeLimit242, "free-allowance"],
+    ["2.0.29 free limit", quota2029, "free-allowance"],
+    ["a thrown error carrying it as cause", Object.assign(new Error("OpenCode turn failed."), { cause: freeLimit242 }), "free-allowance"],
+    ["2.4.2 Go limit", { type: "provider.go-limit", message: "OpenCode Go usage limit reached.", status: 429 }, "plan-limit"],
+    ["2.0.29 quota that is not the free allowance", { ...quota2029, response: { body: zenBody("GoUsageLimitError") } }, "plan-limit"],
+    ["a transient rate limit", { type: "provider.rate-limit", message: "Too many requests", status: 429, retryAfterMs: 2_000 }, null],
+    ["a tool error", { type: "ShellError", message: "command failed" }, null],
+    ["no error", null, null],
+  ])("classifies %s", (_label, error, kind) => {
+    expect(openCodeUsageLimit(error)?.kind ?? null).toBe(kind);
   });
 });

@@ -7,6 +7,12 @@ import type {
   AgentChatOpenCodePermissionMode,
 } from "../../../shared/types";
 import {
+  AGENT_CHAT_DEVIN_CHAT_PERMISSION_MODE_VALUES,
+  AGENT_CHAT_DEVIN_CLI_PERMISSION_MODE_VALUES,
+  AGENT_CHAT_DEVIN_PERMISSION_MODE_DETAILS,
+  type AgentChatDevinPermissionMode,
+} from "../../../shared/types/chat";
+import {
   DROID_PERMISSION_OPTIONS as BASE_DROID_PERMISSION_OPTIONS,
   MUSE_PERMISSION_OPTIONS as BASE_MUSE_PERMISSION_OPTIONS,
 } from "../../lib/nativeLaunchControls";
@@ -111,6 +117,35 @@ export const MUSE_PERMISSION_OPTIONS: Array<PermissionModePickerOption<MusePermi
   ...BASE_MUSE_PERMISSION_OPTIONS.map((option) => ({ ...option, ...MUSE_PERMISSION_OPTION_PRESENTATION[option.value] })),
 ];
 
+/**
+ * Devin's own modes, under Devin's names. A chat has the five its ACP session
+ * advertises; a terminal has `--permission-mode`'s four plus Ask and Plan,
+ * which the terminal enters through `/ask` and `/plan`.
+ */
+const DEVIN_PERMISSION_OPTION_PRESENTATION: Record<AgentChatDevinPermissionMode, Pick<PermissionModePickerOption<AgentChatDevinPermissionMode>, "tone" | "icon">> = {
+  normal: { tone: "green", icon: "manual" },
+  ask: { tone: "green", icon: "manual" },
+  plan: { tone: "purple", icon: "plan" },
+  "accept-edits": { tone: "amber", icon: "edit" },
+  smart: { tone: "amber", icon: "auto" },
+  bypass: { tone: "red", icon: "full" },
+};
+function devinPickerOption(value: AgentChatDevinPermissionMode, surface: "chat" | "cli"): PermissionModePickerOption<AgentChatDevinPermissionMode> {
+  const details = AGENT_CHAT_DEVIN_PERMISSION_MODE_DETAILS[value];
+  const label = surface === "cli" ? details.cliLabel : details.label;
+  return {
+    value,
+    label,
+    ...(value === "bypass" && surface === "chat" ? { triggerLabel: "Bypass" } : {}),
+    detail: details.detail,
+    ...DEVIN_PERMISSION_OPTION_PRESENTATION[value],
+  };
+}
+export const DEVIN_CHAT_PERMISSION_OPTIONS: Array<PermissionModePickerOption<AgentChatDevinPermissionMode>> =
+  AGENT_CHAT_DEVIN_CHAT_PERMISSION_MODE_VALUES.map((value) => devinPickerOption(value, "chat"));
+export const DEVIN_CLI_PERMISSION_OPTIONS: Array<PermissionModePickerOption<AgentChatDevinPermissionMode>> =
+  AGENT_CHAT_DEVIN_CLI_PERMISSION_MODE_VALUES.map((value) => devinPickerOption(value, "cli"));
+
 // ── Presentation by value ───────────────────────────────────────────────────
 // For surfaces that show a mode without opening the picker (the composer's model
 // chip, its hover card): the same tone and glyph, read from the tables above.
@@ -149,6 +184,7 @@ export function permissionModePresentation(
   }
   if (p === "droid" || p === "factory") return presentationIn(DROID_PERMISSION_OPTIONS, value) ?? FALLBACK_PRESENTATION;
   if (p === "muse") return presentationIn(MUSE_PERMISSION_OPTIONS, value) ?? FALLBACK_PRESENTATION;
+  if (p === "devin") return presentationIn(DEVIN_CLI_PERMISSION_OPTIONS, value) ?? FALLBACK_PRESENTATION;
   return presentationIn(OPENCODE_PERMISSION_OPTIONS, value) ?? FALLBACK_PRESENTATION;
 }
 

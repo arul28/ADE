@@ -618,7 +618,8 @@ describe("createAgentChatService", () => {
       await service.sendMessage({ sessionId: session.id, text: "Plan the migration." }, { awaitDispatch: true });
       await vi.waitFor(() => { expect(mockState.droidPromptCalls.length).toBe(1); });
       expect(mockState.droidPromptCalls[0]?.settings).toMatchObject({
-        modelId: "claude-fable-5-1",
+        // Droid's own spelling of the saved Anthropic id.
+        modelId: "claude-fable-5.1",
         reasoningEffort: "xhigh",
       });
       service.forceDisposeAll();

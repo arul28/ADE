@@ -119,6 +119,7 @@ import {
   probePiProfileInventory,
   readPiProfileInventory,
   resolvePiInstallation,
+  withPiSignInRefusals,
   type PiInstallation,
   type PiProfileInventory,
 } from "./piInstallation";
@@ -2245,8 +2246,9 @@ export function createAiIntegrationService(args: {
       });
     }
     // After a Pi sign-in the saved files are the honest answer until the
-    // worker reports again.
-    return current ? cached.inventory : readPiProfileInventory(installation);
+    // worker reports again. A sign-in a provider's server refused in a chat
+    // outranks both: its credential is still on disk.
+    return withPiSignInRefusals(current ? cached.inventory : readPiProfileInventory(installation));
   };
 
   /**

@@ -45,6 +45,7 @@ import { pinnedToolNotReadyError } from "../../ai/pinnedProviderTools";
 import { prepareAcpProbeSpawnPlan } from "../../ai/acpProbeSpawnPlan";
 import { ACP_HANDSHAKE_TIMEOUT_MS, createAcpConnection, initializeAcpConnection } from "./acpConnection";
 import { acpDialectFor } from "./acpDialects";
+import { antigravityModelEfforts } from "./acpDialects/antigravity";
 import { ACP_EFFORT_LADDER } from "./acpDialects/shared";
 import { resolveAdeCacheFile } from "../../shared/adeCacheFile";
 import { runAfterLaunchQuiet } from "../../shared/launchQuiet";
@@ -90,7 +91,11 @@ export type LiveAcpModelEntry = { id: string; name?: string | null };
  * The effort option a session lists describes its current model only. So the
  * current model takes the listed efforts; any other model keeps what the
  * registry already holds for it (a curated row's researched tiers, or what it
- * had when it was current). A model with neither:
+ * had when it was current). `modelEfforts`, when the provider named every
+ * model's levels (Antigravity's probe), wins over both for the other models.
+ * A model with none of these:
+ * - Antigravity: no efforts. Its models differ (Claude and GPT-OSS take
+ *   none) and `agy --effort` on such a model runs another model.
  * - Others: the session's listed efforts, the only evidence there is.
  */
 export function buildLiveAcpModelDescriptors(args: {
@@ -98,6 +103,7 @@ export function buildLiveAcpModelDescriptors(args: {
   models: readonly LiveAcpModelEntry[];
   currentModelId?: string | null;
   advertisedEffortValues?: readonly string[];
+  modelEfforts?: ReadonlyMap<string, readonly string[]>;
 }): ModelDescriptor[] {
   const advertised = acpAdvertisedReasoningTiers(args.advertisedEffortValues ?? []);
   const seen = new Set<string>();
@@ -108,10 +114,12 @@ export function buildLiveAcpModelDescriptors(args: {
     seen.add(modelId);
     // Read before the merge replaces it.
     const learned = resolveAcpModelDescriptor(args.provider, modelId)?.reasoningTiers ?? [];
+    const named = args.modelEfforts?.get(modelId);
     let reasoningTiers: string[];
-    {
-      reasoningTiers = modelId === args.currentModelId || !learned.length ? advertised : [...learned];
-    }
+    if (modelId === args.currentModelId) reasoningTiers = advertised;
+    else if (named) reasoningTiers = acpAdvertisedReasoningTiers(named);
+    else if (learned.length) reasoningTiers = [...learned];
+    else reasoningTiers = args.provider === "antigravity" ? [] : advertised;
     const name = entry.name?.trim();
     out.push(createDynamicAcpModelDescriptor(args.provider, modelId, {
       ...(name && name !== modelId ? { displayName: name } : {}),
@@ -123,8 +131,15 @@ export function buildLiveAcpModelDescriptors(args: {
 
 // ── Persistence ──────────────────────────────────────────────────────────────
 
-type PersistedCatalog = { savedAt: number; models: ModelDescriptor[] };
+type PersistedCatalog = { savedAt: number; models: ModelDescriptor[]; revision?: number };
 type PersistedFile = { version: number; providers: Partial<Record<AcpModelProviderGroup, PersistedCatalog>> };
+
+/**
+ * A provider's saved list from before a change to how its rows are built is
+ * dropped once, so the next read probes again. Antigravity 2: lists saved
+ * earlier gave Claude and GPT-OSS the efforts of whichever model was current.
+ */
+const CATALOG_REVISION: Partial<Record<AcpModelProviderGroup, number>> = { antigravity: 2 };
 let fileMemo: PersistedFile | null = null;
 let appliedFromDisk = false;
 
@@ -159,8 +174,10 @@ function readFile(): PersistedFile {
       const entry = raw as Record<string, unknown>;
       if (typeof entry.savedAt !== "number" || !Number.isFinite(entry.savedAt)) continue;
       if (!Array.isArray(entry.models)) continue;
+      const revision = typeof entry.revision === "number" ? entry.revision : 1;
+      if (revision < (CATALOG_REVISION[provider] ?? 1)) continue;
       const models = entry.models.filter((model): model is ModelDescriptor => isDescriptorFor(provider, model));
-      if (models.length) providers[provider] = { savedAt: entry.savedAt, models };
+      if (models.length) providers[provider] = { savedAt: entry.savedAt, models, ...(revision > 1 ? { revision } : {}) };
     }
     fileMemo = { version: CACHE_FILE_VERSION, providers };
   } catch {
@@ -176,9 +193,10 @@ function readFile(): PersistedFile {
  */
 function persist(provider: AcpModelProviderGroup, models: ModelDescriptor[], savedAt = Date.now()): void {
   const current = readFile();
+  const revision = CATALOG_REVISION[provider];
   const next: PersistedFile = {
     version: CACHE_FILE_VERSION,
-    providers: { ...current.providers, [provider]: { savedAt, models } },
+    providers: { ...current.providers, [provider]: { savedAt, models, ...(revision ? { revision } : {}) } },
   };
   fileMemo = next;
   try {
@@ -211,20 +229,23 @@ function signature(models: readonly ModelDescriptor[]): string {
  * what was there: a model the provider dropped, or one from another account,
  * leaves the picker. Devin is the exception: its sessions list model families
  * while `devin models list` lists the variants, so a Devin session is merged in
- * and does not count as a fresh complete list.
+ * and does not count as a fresh complete list. An Antigravity session replaces
+ * the list but does not count either: it names only the current model's
+ * efforts, and the probe, which reads every model's, must still come due.
  */
 export function recordAcpSessionModelCatalog(provider: AcpModelProviderGroup, descriptors: ModelDescriptor[]): void {
   if (!descriptors.length) return;
   applyPersistedAcpModelCatalogs();
   const saved = readFile().providers[provider];
   const partial = provider === "devin";
+  const keepsAge = partial || provider === "antigravity";
   if (partial) mergeDynamicAcpModelDescriptors(provider, descriptors);
   else replaceDynamicAcpModelDescriptors(provider, descriptors);
   const live = getLiveAcpModelDescriptors(provider);
   // An unchanged list is not written again: within 30 minutes of the last
-  // complete list, and never for a partial update, whose age does not move.
-  if (saved && signature(saved.models) === signature(live) && (partial || Date.now() - saved.savedAt < SESSION_REWRITE_MIN_MS)) return;
-  persist(provider, live, partial ? saved?.savedAt ?? 0 : Date.now());
+  // complete list, and never for an update whose age does not move.
+  if (saved && signature(saved.models) === signature(live) && (keepsAge || Date.now() - saved.savedAt < SESSION_REWRITE_MIN_MS)) return;
+  persist(provider, live, keepsAge ? saved?.savedAt ?? 0 : Date.now());
 }
 
 /**
@@ -300,6 +321,9 @@ async function probeAcpModels(provider: Exclude<AcpModelProviderGroup, "devin">,
       models,
       currentModelId,
       advertisedEffortValues: (effortOption?.options ?? []).map((entry) => entry.id),
+      ...(provider === "antigravity"
+        ? { modelEfforts: antigravityModelEfforts(models.map((entry) => entry.id), legacy?.availableModels) }
+        : {}),
     });
   } finally {
     connection.dispose("model discovery finished");

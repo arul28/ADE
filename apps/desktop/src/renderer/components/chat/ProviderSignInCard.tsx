@@ -475,6 +475,11 @@ export type ProviderSignInNeed = {
    * and it did not (`system_notice.providerLogin` "owner_off").
    */
   ownerLabel?: string | null;
+  /**
+   * The provider inside the agent whose sign-in failed, when it is not the
+   * agent's own: Pi's xAI after xAI refused its saved sign-in.
+   */
+  signInTarget?: string | null;
 };
 
 /**
@@ -563,9 +568,14 @@ export function ProviderSignInComposer({
 
   const onKeyDown = cardEscapeHandler({ signingIn, cancelSignIn: cancel, responding: false, onDecline: onDismiss });
   const host = linkHost(flow.url);
-  const heading = need.reason === "failed-turn" ? `Sign in to ${spec.label} again` : `Sign in to ${spec.label}`;
+  const target = need.reason === "failed-turn" ? need.signInTarget?.trim() || null : null;
+  const heading = target
+    ? `Sign in to ${target} again`
+    : need.reason === "failed-turn" ? `Sign in to ${spec.label} again` : `Sign in to ${spec.label}`;
   const startLabel = spec.via ? `Continue with ${spec.via}` : `Sign in to ${spec.label}`;
-  const reason = need.reason === "failed-turn"
+  const reason = target
+    ? `${spec.label}'s sign-in to ${target} expired or was revoked on ${where}. Sign in to ${target} again in ${spec.label}'s settings, then send your message again.`
+    : need.reason === "failed-turn"
     ? need.ownerLabel
       ? `${need.ownerLabel} didn't renew the ${spec.label} sign-in in time. Sign in on ${where}, or pick another model. Your message sends again as soon as you're back in.`
       : `${spec.label} is signed out on ${where}. Your message sends again as soon as you're back in.`
@@ -701,7 +711,7 @@ export function ProviderSignInComposer({
               >
                 <span className="ade-icc-primary-mark" aria-hidden>{brandMark(need.provider, 14)}</span>
                 {spec.kind === "settings"
-                  ? `Set up ${spec.label} on ${where}`
+                  ? target ? `Open ${spec.label}'s settings` : `Set up ${spec.label} on ${where}`
                   : stage === "failed" ? "Try again" : startLabel}
               </button>
           </div>

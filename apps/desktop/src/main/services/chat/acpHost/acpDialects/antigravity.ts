@@ -14,8 +14,9 @@
  * ## Spawn
  *
  * - `agy acp --disable-telemetry`.
- * - `AGY_CLI_DISABLE_AUTO_UPDATE=1` (from `pinnedToolSpawnEnv.ts`, through the
- *   chat runtime env): the CLI must not replace ADE's pinned bytes.
+ * - `AGY_CLI_DISABLE_AUTO_UPDATE=true` (from `pinnedToolSpawnEnv.ts`, through
+ *   the chat runtime env): the CLI must not replace ADE's pinned bytes. Only
+ *   the TUI runs the updater; `agy acp` does not.
  * - TMPDIR (TEMP and TMP on Windows) = an ADE-owned per-launch directory, so
  *   anything the CLI unpacks is removed on exit (`acpScratchDirs.ts`).
  * - BROWSER = a command that exits 0 and opens nothing, so a sign-in the
@@ -49,6 +50,10 @@
  *
  * 7. Config options `model` (Gemini, Claude and GPT-OSS models on the
  *    account), `thought_level` (1.5.19: low, medium, high, xhigh) and `mode`.
+ *    `thought_level` lists the current model's levels and is absent for a
+ *    model with none (Claude, GPT-OSS). `session/new` also lists every full
+ *    id under `models` (`gemini-3.8-flash-low`), which is where each model's
+ *    levels come from (`antigravityModelEfforts`).
  * 8. `_meta.antigravity.systemPrompt.append` reaches the model (1.5.6).
  * 9. The prompt result carries `usage`; `inputTokens` leaves out the cached
  *    tokens (`antigravityUsage`; 1.5.19 the same). Since 1.5.8 `usage_update`
@@ -83,6 +88,7 @@ import {
   type AcpSpawnPlan,
 } from "../acpHostTypes";
 import {
+  ACP_EFFORT_LADDER,
   ADE_CLIENT_INFO,
   inlineImagePrompt,
   readAcpPromptUsage,
@@ -102,6 +108,30 @@ import type { AntigravityAuthMethod } from "../../../../../shared/types/config";
 
 /** Config option ids the agent implements (`set_config_option`). */
 export const ANTIGRAVITY_CONFIG_OPTION_IDS = ["mode", "model", "thought_level"] as const;
+
+/**
+ * Each model's effort levels, from the full ids `session/new` lists under
+ * `models.availableModels`: `gemini-3.8-flash` takes the levels whose
+ * `gemini-3.8-flash-<level>` is listed, and a model with none listed (Claude,
+ * GPT-OSS) takes no effort. That matters: `agy --effort` on such a model makes
+ * agy drop the model and run the account's default (1.5.6 and 1.5.19). Empty
+ * when the field is missing, so the caller keeps what it knew.
+ */
+export function antigravityModelEfforts(models: readonly string[], availableModels: unknown): Map<string, string[]> {
+  const fullIds = new Set<string>();
+  if (Array.isArray(availableModels)) {
+    for (const entry of availableModels) {
+      const id = (entry as { modelId?: unknown } | null)?.modelId;
+      if (typeof id === "string" && id.trim()) fullIds.add(id.trim());
+    }
+  }
+  const efforts = new Map<string, string[]>();
+  if (!fullIds.size) return efforts;
+  for (const model of models) {
+    efforts.set(model, ACP_EFFORT_LADDER.filter((level) => fullIds.has(`${model}-${level}`)));
+  }
+  return efforts;
+}
 
 /**
  * agy reports `inputTokens` without the cached part (1.5.6 and 1.5.19:

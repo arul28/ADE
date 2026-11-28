@@ -62,7 +62,7 @@ Pins: `apps/ade-cli/scripts/pins/<tool>.json`.
 | grok | 1.0.92 | 1.0.46 | Handshake, live turns (image, write, delete), permissions (write and execute), Claude-settings kill switch, close | 2026-11-28 |
 | qwen | 0.28.7 | 0.25.0 | Handshake, config options, resume/load of a 0.25.0 session, cancel, close, fork, stdio MCP injection; no live turn (fake key on a dead loopback endpoint) | 2026-11-28 |
 | kimi | 2.8.1 | 2.3.1 | Handshake, config options, fork/close/resume/load across 2.3.1↔2.8.1 homes, stdio MCP injection (API-key provider on a dead loopback endpoint); no login, no live turn | 2026-11-28 |
-| devin | 3000.15.14 | 3000.11.3 | Handshake, methods without a prompt, set mode, unauthenticated prompt (auth error), signed-in session new/close/delete, terminal `/plan`; no signed-in chat prompt | 2026-11-28 |
+| devin | 3000.15.14 | 3000.11.3 | Handshake, methods without a prompt, set mode, unauthenticated prompt (auth error), signed-in session new/close/delete, each of the five chat modes set and read back, one Ask turn refusing an edit, terminal modes (`--permission-mode` footers, Normal asking before a write, `/ask`, `/plan`); no other signed-in chat turn | 2026-11-28 |
 | antigravity | 1.5.19 | 1.5.6 | Handshake, signed-in turns (edit and command permissions, a subagent, a background and a daemon command, a large read, a stdio MCP tool, cancel, an API error), usage, terminal modes; no resume/load ([antigravity-provider.md](antigravity-provider.md)) | 2026-11-28 |
 
 ## Architecture
@@ -202,7 +202,8 @@ quirks, cancel/close/usage behavior and the slash-command allowlist.
 - Usage rides xAI extension notifications (`x.ai/` and `_x.ai/` both
   registered): `response_completed` per request (`input_tokens` excludes cache
   reads), `turn_completed` totals (camelCase, `inputTokens` includes cache
-  reads, `costUsdTicks` in nano-dollars, `modelUsage` keyed by served model),
+  reads, `costUsdTicks` in xAI ticks, 10^10 to the dollar, `modelUsage` keyed
+  by served model),
   `x.ai/models/update` (current model and `totalContextTokens` per model),
   `subagent_spawned`/`_finished` → subagent events, `auto_compact_*` →
   provider `context_compact`. `pending_interaction{kind:"permission"}` is a
@@ -271,9 +272,9 @@ Checks:
   it. A signed-in account checked on 2026-11-28 defaulted to in-process.
 - Verified on 3000.15.14 (Windows x64, 2026-11-28; first on 3000.11.3, macOS
   arm64): `initialize` `agentInfo` is `affogato` 3000.15.14 (3000.11.3 said
-  `0.0.0-dev`); `fixtures/devin.initialize.json` is that handshake. A signed-in
-  prompt, usage, compaction, closing a busy session and `authenticate` are
-  unverified.
+  `0.0.0-dev`); `fixtures/devin.initialize.json` is that handshake. Beyond one
+  Ask turn (modes, below), a signed-in prompt, usage, compaction, closing a
+  busy session and `authenticate` are unverified.
 - Caps: loadSession, images, MCP http/sse, session list/delete/
   additionalDirectories/close. **No resume, fork or `session/set_model`**
   (`-32601`). Rejoin is `session/load`. `session/close` is new in 3000.13
@@ -284,17 +285,49 @@ Checks:
   (`oneProcessPerSession: false`). 3000.15.14 also advertises many
   `cognition.ai/*` `_meta` capabilities DAEX does not use yet (mid-turn
   prompts, rename, share, mention types).
-- Config options: `mode` (`accept-edits` "Code", `smart`, `ask`, `plan`,
-  `bypass`) and `model` (empty choices before login). An unknown `mode` value is
-  accepted and leaves the session in `accept-edits` (3000.11.3 and 3000.15.14),
-  so the dialect maps DAEX's modes (`nativeModeValue`): plan → `plan`, edit →
-  `accept-edits`, auto → `smart`, full access → `bypass`. Ask has no Devin mode
-  and keeps `accept-edits` (owner decision pending). A refused Plan fails the
-  chat closed rather than running in `accept-edits`.
-- Terminals: `devin --permission-mode` rejects `plan` (it takes normal,
-  accept-edits, smart, dangerous and autonomous), so a Plan terminal sends
-  `/plan` as its first message; the REPL answers "Switched to Plan mode" and
-  keeps the prompt (verified 3000.15.14).
+- Config options: `mode` and `model` (empty choices before login). An unknown
+  `mode` value is accepted and leaves the session in `accept-edits` (3000.11.3
+  and 3000.15.14; the terminal's `normal` and `dangerous` land there too).
+- Modes are Devin's own, under Devin's names, not DAEX's generic words. A
+  Devin chat or terminal stores `devinPermissionMode` (the per-provider field,
+  like Droid's, Copilot's and Muse's) and the composer, launch dialogs, Quick
+  slots and `daex new chat --provider devin --permissions <mode>` offer only
+  what Devin has. The list is static: the live `session/new` options do not
+  reach the renderer.
+
+  | Surface | Mode | Label | How it applies |
+  |---|---|---|---|
+  | Chat | `accept-edits` | Code | `session/set_config_option` `mode` |
+  | Chat | `smart` | Smart | same |
+  | Chat | `ask` | Ask | same (read-only; fails closed) |
+  | Chat | `plan` | Plan | same (fails closed) |
+  | Chat | `bypass` | Bypass Permissions | same |
+  | Terminal | `normal` | Normal | `--permission-mode normal` (asks before edits) |
+  | Terminal | `accept-edits` | Accept edits | `--permission-mode accept-edits` |
+  | Terminal | `smart` | Smart | `--permission-mode smart` |
+  | Terminal | `bypass` | Bypass | `--permission-mode dangerous` (the REPL footer calls it "bypass") |
+  | Terminal | `ask` | Ask | `/ask` as the first message |
+  | Terminal | `plan` | Plan | `/plan` as the first message (`--permission-mode` rejects `plan`) |
+
+  Verified signed in on 3000.15.14 (Windows x64, 2026-11-28): each chat mode
+  reports itself back after it is set, Ask declined a file edit ("I can't
+  create `made.txt` while in Ask mode"), `--permission-mode normal` asked
+  before a write, the REPL footer names each flag's mode, and `/ask`, `/plan`
+  answer "Switched to Ask/Plan mode". `autonomous` needs `--sandbox` (macOS
+  seatbelt, Linux bwrap; research preview), so DAEX does not offer it.
+- A chat has no `normal`; one given it (a terminal's choice, a CLI flag) runs
+  as Ask, the read-only mode, never the broader Code. A chat saved before
+  Devin had its own modes keeps the mode it ran as: `default` and `auto-edit`
+  → `accept-edits`, `auto` → `smart`, `yolo` and full access → `bypass`,
+  `plan` → `plan`. A new chat with no pick follows the DAEX default through
+  the same mapping (full access → `bypass`). The generic word is still stored
+  beside the Devin mode (Ask and Plan → plan, Normal → default, Code → edit,
+  Smart → auto, Bypass → full-auto) for the ladder, the parent ceiling and
+  older clients; an older brain that drops `devinPermissionMode` runs that
+  word, so Ask degrades to Plan, never to an editing mode.
+- A refused Plan or Ask fails the chat closed rather than running in
+  `accept-edits`. Devin's Plan and Ask share one ladder level, so a switch
+  between them still reopens the session with the new mode.
 - Downloads: `static.devin.ai` serves only the current release; older versions'
   `manifest.json` and archives answer 403. A pin works only while it is the
   newest build, which is why the pin has a fall-forward
@@ -395,8 +428,8 @@ the user's install.
   (`QWEN_CODE_SYSTEM_DEFAULTS_PATH`, `qwenSkillDefaults.ts`) with
   `general.enableAutoUpdate: false`; kimi `KIMI_CODE_NO_AUTO_UPDATE=1`; grok
   `GROK_DISABLE_AUTOUPDATER=1` + `--no-auto-update`; devin none; antigravity
-  `AGY_CLI_DISABLE_AUTO_UPDATE=1` (chats and terminals; still in the 1.5.19
-  binary).
+  `AGY_CLI_DISABLE_AUTO_UPDATE=true` (chats and terminals; only `true` works,
+  `1` is ignored; verified on 1.5.6 and 1.5.19).
 - **Logins** stay in the default homes, shared with the user's CLI. Login
   terminals run the pinned binary (`acpProviderMetadata.ts`).
 - **Bumping:** `npm run tools:pin -- <tool>`, then a live check (handshake,

@@ -27,6 +27,7 @@ import type {
   TurnModelRetryScheduledParams,
   TurnRetryScheduledParams,
 } from "@muse-code/sdk/dist/src/msp.js";
+import { BRAND } from "../../../shared/brand";
 import { isRecord } from "../shared/utils";
 import { liveContextUsageEvent } from "./liveContextUsageEvent";
 import {
@@ -66,6 +67,8 @@ export type MuseEventMapperState = {
   servedModelId: string | null;
   /** Last context window size Muse reported. */
   contextWindow: number | null;
+  /** The "set up Muse's Windows sandbox" notice was already shown. */
+  windowsSandboxSetupNoticed: boolean;
 };
 
 /**
@@ -131,7 +134,29 @@ export function createMuseEventMapperState(): MuseEventMapperState {
     turnUsage: null,
     servedModelId: null,
     contextWindow: null,
+    windowsSandboxSetupNoticed: false,
   };
+}
+
+/**
+ * Muse on Windows runs commands as two sandbox accounts that a one-time setup
+ * with administrator approval creates. Until then every command fails, at
+ * every permission level (Muse 1.4.25 `serve`), and Muse tells the model to
+ * report it instead of retrying. Say once what fixes it.
+ */
+const MUSE_WINDOWS_SANDBOX_SETUP_REQUIRED = /sandbox enforcement unavailable:\s*windows\S*\s+setup_required/i;
+
+function windowsSandboxSetupNotice(state: MuseEventMapperState, output: string, turnId: string | undefined): NoticeEvent[] {
+  if (state.windowsSandboxSetupNoticed || !MUSE_WINDOWS_SANDBOX_SETUP_REQUIRED.test(output)) return [];
+  state.windowsSandboxSetupNoticed = true;
+  return [{
+    type: "system_notice",
+    noticeKind: "provider_health",
+    severity: "warning",
+    message: "Muse can't run commands on this computer until its Windows sandbox is set up.",
+    detail: `Muse runs commands as two standard Windows accounts that it creates once, with administrator approval. Open a Muse terminal in ${BRAND.NAME} and choose "Yes, set up the sandbox", then send your message again.`,
+    ...(turnId ? { turnId } : {}),
+  }];
 }
 
 /** Clear the per-turn fields at a turn boundary; item identity maps survive (late completions). */
@@ -605,7 +630,7 @@ export function mapItemCompleted(item: Item, context: MuseMapContext, state: Mus
           ...(turnId ? { turnId } : {}),
           status: commandStatus(item.status),
           ...(typeof item.durationMs === "number" ? { durationMs: item.durationMs } : {}),
-        }];
+        }, ...(status === "failed" ? windowsSandboxSetupNotice(state, failure, turnId) : [])];
       }
       if (tool === "web_search") {
         return [{
@@ -650,7 +675,7 @@ export function mapItemCompleted(item: Item, context: MuseMapContext, state: Mus
         exitCode: typeof item.exitCode === "number" ? item.exitCode : null,
         ...(typeof item.durationMs === "number" ? { durationMs: item.durationMs } : {}),
         source: "userShell",
-      }];
+      }, ...(item.status === "failed" ? windowsSandboxSetupNotice(state, item.visibleOutput ?? "", turnId) : [])];
     case "subagent":
     case "workflow": {
       const events: AgentChatEvent[] = [];

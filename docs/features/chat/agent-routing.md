@@ -518,8 +518,9 @@ config-toml`) → native via `permissionMapping.ts`: Claude
 `claudePermissionMode`; Codex policy + sandbox; OpenCode
 `opencodePermissionMode`; Cursor `cursorModeId` (derived only for `full-auto` and
 `plan`, so a derived `agent` is never saved); Droid `droidPermissionMode` or
-absent; Pi uses the abstract field directly. The abstract field is saved beside
-the native ones.
+absent; Devin `devinPermissionMode` (Devin's own modes; Ask and Plan read as
+`plan`, see [acp-providers-spec.md](acp-providers-spec.md)); Pi uses the
+abstract field directly. The abstract field is saved beside the native ones.
 
 ### Interaction mode
 

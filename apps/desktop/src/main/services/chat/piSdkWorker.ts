@@ -9,6 +9,7 @@ import {
   PI_SHELL_TOOLS,
   normalizePiSdkContextUsage,
   parsePiSdkWorkerRequest,
+  piOAuthRefreshRefusal,
   piSupportedThinkingLevels,
   toPiSdkJson,
   type JsonValue,
@@ -16,6 +17,7 @@ import {
   type PiSdkModelRef,
   type PiSdkReady,
   type PiSdkSessionTarget,
+  type PiSdkSignInRefusal,
   type PiSdkImage,
   type PiSdkWorkerInit,
   type PiSdkWorkerRequest,
@@ -146,7 +148,28 @@ function post(message: PiSdkWorkerResponse): void {
   }
 }
 
+/**
+ * The provider inside Pi whose saved sign-in its server refused, with the
+ * name Pi shows for it, when `error` is that refusal. A turn reports it as
+ * the assistant's error text, so the text is all there is to read.
+ */
+function signInRefusal(error: unknown): PiSdkSignInRefusal | null {
+  const refusal = piOAuthRefreshRefusal(errorMessage(error));
+  if (!refusal) return null;
+  let providerName: string | null = null;
+  try {
+    const getProvider = modelRuntime ? (modelRuntime as Record<string, unknown>).getProvider : null;
+    providerName = typeof getProvider === "function"
+      ? nonEmpty(record((getProvider as Callable).call(modelRuntime, refusal.providerId))?.name)
+      : null;
+  } catch {
+    // The id names it well enough.
+  }
+  return { providerId: refusal.providerId, providerName: providerName ?? refusal.providerId };
+}
+
 function errorDetail(error: unknown): JsonValue {
+  const refused = signInRefusal(error);
   if (error instanceof Error) {
     const record = error as Error & { code?: unknown; status?: unknown; cause?: unknown };
     return toPiSdkJson({
@@ -154,9 +177,10 @@ function errorDetail(error: unknown): JsonValue {
       ...(record.code != null ? { code: record.code } : {}),
       ...(record.status != null ? { status: record.status } : {}),
       ...(record.cause != null ? { cause: errorMessage(record.cause) } : {}),
+      ...(refused ? { signInRefused: refused } : {}),
     });
   }
-  return toPiSdkJson(error);
+  return refused ? toPiSdkJson({ signInRefused: refused }) : toPiSdkJson(error);
 }
 
 function callable(value: unknown, name: string): Callable {

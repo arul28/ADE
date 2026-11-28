@@ -8,12 +8,14 @@ import {
   isPiSdkAccount,
   type PiSdkAccount,
   type PiSdkExtensionInfo,
+  type PiSdkSignInRefusal,
   type PiSdkUiNoticePayload,
   type PiSdkUiRequestPayload,
   type PiSdkUiResponsePayload,
 } from "./piSdkProtocol";
 import { finiteNumberOrNull, toOptionalString } from "../shared/utils";
 import { parseMcpToolName } from "../../../shared/permissionPolicy";
+import { resolveProviderRemediation } from "../../../shared/providerRemediation";
 
 function asRecord(value: unknown): Record<string, unknown> | null {
   return value && typeof value === "object" && !Array.isArray(value)
@@ -372,6 +374,33 @@ export function piUiNoticeToChatEvents(
     message,
     ...(turnId ? { turnId } : {}),
   }];
+}
+
+/**
+ * The turn's error when a provider inside Pi refused its saved sign-in (a
+ * dead OAuth refresh token): the sign-in card for Pi, naming that provider,
+ * with Pi's own words under Details.
+ */
+export function piSignInRefusedError(
+  refusal: PiSdkSignInRefusal,
+  rawMessage: string,
+): Pick<Extract<AgentChatEvent, { type: "error" }>, "message" | "detail" | "errorInfo"> {
+  const name = refusal.providerName;
+  return {
+    message: `Pi's sign-in to ${name} has expired or was revoked. Sign in to ${name} again in Pi, then send your message again.`,
+    detail: rawMessage,
+    errorInfo: {
+      category: "agent_cli_auth",
+      provider: "Pi",
+      agentCli: {
+        agent: "pi",
+        displayName: "Pi",
+        category: "unauthenticated",
+        authCommand: resolveProviderRemediation("pi", process.platform).loginCommand ?? "",
+        signInTarget: name,
+      },
+    },
+  };
 }
 
 /**

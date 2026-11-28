@@ -37,6 +37,7 @@ import type {
   AgentChatClaudePermissionMode,
   AgentChatCodexApprovalPolicy,
   AgentChatCodexSandbox,
+  AgentChatDevinPermissionMode,
   AgentChatDroidPermissionMode,
   AgentChatCopilotPermissionMode,
   AgentChatMusePermissionMode,
@@ -128,6 +129,30 @@ const MUSE_BY_LEVEL: Record<PermissionLevel, AgentChatMusePermissionMode> = {
   "auto-edit": "onRequest",
   "full-auto": "allowAll",
 };
+
+/**
+ * Devin's own modes. Plan and Ask are both read-only; the ask-before-edits rung
+ * is the terminal's `normal`, which a chat runs as Ask (`devinChatPermissionMode`).
+ */
+const DEVIN_BY_LEVEL: Record<PermissionLevel, AgentChatDevinPermissionMode> = {
+  "plan": "plan",
+  "ask": "normal",
+  "auto-edit": "accept-edits",
+  "full-auto": "bypass",
+};
+
+export function permissionLevelForDevin(mode: AgentChatDevinPermissionMode): PermissionLevel {
+  switch (mode) {
+    case "plan":
+    case "ask":
+      return "plan";
+    case "normal": return "ask";
+    case "accept-edits":
+    case "smart":
+      return "auto-edit";
+    case "bypass": return "full-auto";
+  }
+}
 
 /** The level a given family's concrete mode represents. */
 export function permissionLevelForClaude(mode: AgentChatClaudePermissionMode): PermissionLevel {
@@ -316,6 +341,7 @@ export type SessionPermissionFields = {
   droidPermissionMode?: AgentChatDroidPermissionMode | null;
   copilotPermissionMode?: AgentChatCopilotPermissionMode | null;
   acpPermissionMode?: AgentChatAcpPermissionMode | null;
+  devinPermissionMode?: AgentChatDevinPermissionMode | null;
   cursorModeId?: string | null;
   musePermissionMode?: AgentChatMusePermissionMode | null;
   interactionMode?: string | null;
@@ -383,6 +409,9 @@ export function sessionPermissionLevel(
     }
     return permissionLevelForOpenCode(fields.opencodePermissionMode);
   }
+  if (provider === "devin" && fields.devinPermissionMode) {
+    return permissionLevelForDevin(fields.devinPermissionMode);
+  }
   if (ACP_LADDER_PROVIDERS.has(provider)) {
     return fields.acpPermissionMode
       ? permissionLevelForAcp(fields.acpPermissionMode)
@@ -423,6 +452,7 @@ export type PermissionFieldsPatch = {
   droidPermissionMode?: AgentChatDroidPermissionMode;
   copilotPermissionMode?: AgentChatCopilotPermissionMode;
   acpPermissionMode?: AgentChatAcpPermissionMode;
+  devinPermissionMode?: AgentChatDevinPermissionMode;
   cursorModeId?: string;
   musePermissionMode?: AgentChatMusePermissionMode;
   interactionMode?: "plan" | "default";
@@ -469,6 +499,8 @@ export function permissionFieldsForLevel(
       return { musePermissionMode: resolved.musePermissionMode, interactionMode: level === "plan" ? "plan" : "default" };
     case "pi":
       return { permissionMode: GENERIC_BY_LEVEL[level] };
+    case "devin":
+      return { devinPermissionMode: DEVIN_BY_LEVEL[level], acpPermissionMode: resolved.acpPermissionMode };
     default:
       return ACP_LADDER_PROVIDERS.has(provider ?? "")
         ? { acpPermissionMode: resolved.acpPermissionMode }
