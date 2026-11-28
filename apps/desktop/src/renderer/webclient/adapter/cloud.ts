@@ -270,7 +270,7 @@ export function createWebCloudNamespace(
    * that country's) are the browser's own. A failed read shows no ads: no
    * `sponsored`, and the computer's prices with ads not offered.
    */
-  const withOwnSponsored = async (result: CloudMachinesResult): Promise<CloudMachinesResult> => {
+  const withOwnAds = async (result: CloudMachinesResult): Promise<CloudMachinesResult> => {
     const account = result.account;
     if (!account?.sponsored && !account?.pricing) return result;
     const own = await billing.readAccount().catch(() => null);
@@ -295,7 +295,7 @@ export function createWebCloudNamespace(
     }
     // A brain too old to answer still leaves the plan and hours to the server.
     const fromComputer = machinesResultOf(answer);
-    return fromComputer ? await withOwnSponsored(fromComputer) : await accountOnly();
+    return fromComputer ? await withOwnAds(fromComputer) : await accountOnly();
   };
 
   const getStatus = async (): Promise<CloudStatus | null> => {
