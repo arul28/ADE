@@ -5810,6 +5810,57 @@ describe("prService coordinate-based detail (unmapped PRs)", () => {
     });
   });
 
+  it("sends one GitHub read per PR for a burst of detail reads, and answers a refusal with the last answer", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      const db = makeMockDb();
+      db.get.mockImplementation(() => null);
+      db.all.mockImplementation(() => []);
+      let refusing = false;
+      const calls = new Map<string, number>();
+      const githubService = makeGithubService({
+        apiRequest: vi.fn(async (args: { path: string }) => {
+          calls.set(args.path, (calls.get(args.path) ?? 0) + 1);
+          if (refusing) {
+            throw Object.assign(new Error("API rate limit exceeded for user ID 7."), {
+              authFailure: { kind: "rate_limited", message: "API rate limit exceeded for user ID 7.", retryAt: null },
+            });
+          }
+          if (args.path === "/repos/up-owner/up-repo/pulls/77") {
+            return { data: makeGitHubPull({ number: 77, head: { ref: "f", sha: "head-sha" }, base: { ref: "main", sha: "base-sha" } }) };
+          }
+          if (args.path === "/repos/up-owner/up-repo/pulls/77/files") return { data: [{ filename: "a.ts", status: "modified" }] };
+          if (args.path === "/repos/up-owner/up-repo/pulls/77/commits") return { data: [{ sha: "c1", commit: { message: "m" } }] };
+          if (args.path === "/repos/up-owner/up-repo/actions/runs") return { data: { workflow_runs: [] } };
+          if (/\/commits\/.+\/check-runs/.test(args.path)) return { data: { check_runs: [] } };
+          throw new Error(`Unexpected GitHub API path: ${args.path}`);
+        }),
+      });
+      const { service } = buildService({ db, githubService });
+      const coords = { repoOwner: "up-owner", repoName: "up-repo", githubPrNumber: 77 };
+      const open = () => Promise.all([
+        service.getFilesByGithub(coords),
+        service.getCommitsByGithub(coords),
+        service.getActionRunsByGithub(coords),
+      ]);
+
+      // A pane that reopened twenty times while the first reads were answering.
+      await Promise.all(Array.from({ length: 20 }, open));
+      expect(calls.get("/repos/up-owner/up-repo/pulls/77/files")).toBe(1);
+      expect(calls.get("/repos/up-owner/up-repo/pulls/77/commits")).toBe(1);
+      expect(calls.get("/repos/up-owner/up-repo/actions/runs")).toBe(1);
+
+      // Later, GitHub refuses for a spent quota: the PR keeps its last answer.
+      vi.setSystemTime(Date.now() + 10 * 60_000);
+      refusing = true;
+      const [files, commits] = await open();
+      expect(files.map((file) => file.filename)).toEqual(["a.ts"]);
+      expect(commits.map((commit) => commit.sha)).toEqual(["c1"]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("returns a complete unmapped header and marks failed sidecars as unavailable", async () => {
     const db = makeMockDb();
     db.get.mockImplementation(() => null);

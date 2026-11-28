@@ -1030,11 +1030,127 @@ function summarizeFiles(files: string[]): void {
   summarize(results);
 }
 
+/**
+ * `slow-command`: one command that runs past the sync host's 60 s message budget on a phone-shaped
+ * connection, with neighbour requests on the same socket while it runs. The brain must make the command
+ * slow: start it with `slow-git.cjs` (ADE_PERF_SLOW_GIT=pull:75000) and the default action is `git.pull`
+ * on the primary lane. Every --neighbour-every-ms (5 s) a neighbour goes out, alternating a read
+ * (`lanes.list`) and a write (`lanes.presence.announce`), each with the phone's default 30 s wait
+ * (SyncRequestTimeout.defaultTimeoutNanoseconds). Reports when (and with what code) the socket closed,
+ * the slow command's own outcome, and how many neighbours were answered, failed, timed out or lost.
+ */
+async function slowCommand(argv: string[], opts: Options): Promise<void> {
+  const read = (name: string): string | null => {
+    const index = argv.indexOf(name);
+    return index >= 0 ? argv[index + 1] ?? null : null;
+  };
+  const action = read("--action") ?? "git.pull";
+  const extraArgs = JSON.parse(read("--args") ?? '{"mode":"ff-only"}') as Record<string, unknown>;
+  const neighbourEveryMs = Number(read("--neighbour-every-ms") ?? 5_000);
+  const neighbourTimeoutMs = Number(read("--neighbour-timeout-ms") ?? 30_000);
+  const observeMs = Number(read("--observe-ms") ?? 100_000);
+  const warmups = Number(read("--warmups") ?? 0);
+  const state = loadState(opts.state);
+  if (opts.project) state.projectId = opts.project;
+  await ensureHosted(opts, state);
+  const rows: Array<Record<string, unknown>> = [];
+  for (let run = 1 - warmups; run <= opts.runs; run += 1) {
+    const proxy = await startSlowProxy({ targetHost: opts.target.host, targetPort: opts.target.port, profile: opts.profiles[0] ?? "lan" });
+    const socket = new PhoneSocket(`ws://127.0.0.1:${proxy.port}/`);
+    const closedRef: { value: { atMs: number; code: number; reason: string } | null } = { value: null };
+    socket.ws.on("close", (code: number, reason: Buffer) => { closedRef.value ??= { atMs: r0(socket.elapsed()), code, reason: reason.toString("utf8") }; });
+    try {
+      await socket.opened();
+      const hello = await socket.request("hello", { peer: peerMetadata(state, 0, null, true), compression: ["deflate"], auth: authFor(state) });
+      if (hello.type !== "hello_ok") throw new Error(`hello failed: ${JSON.stringify(hello.payload).slice(0, 300)}`);
+      applyHelloOk(socket, hello.payload);
+      socket.projectId = state.projectId;
+      const lanes = await socket.command("lanes.list", {}, state.projectId, state.projectRootPath) as Array<{ id: string; laneType?: string }>;
+      const laneId = read("--lane") ?? lanes.find((lane) => lane.laneType === "primary")?.id ?? lanes[0]?.id;
+      if (!laneId) throw new Error("no lane to run the slow command on");
+      // Each request: a command envelope with its own id; its outcome is the first command_result.
+      const outcomes = new Map<string, { kind: string; sentAt: number; at: number | null; ok: boolean | null; code: string | null }>();
+      socket.on((envelope) => {
+        if (envelope.type !== "command_result" || !envelope.requestId) return;
+        const entry = outcomes.get(envelope.requestId);
+        if (!entry || entry.at != null) return;
+        entry.at = r0(socket.elapsed());
+        entry.ok = envelope.payload?.ok === true;
+        entry.code = envelope.payload?.error?.code ?? null;
+      });
+      const sendCommand = (kind: string, commandAction: string, args: Record<string, unknown>): string => {
+        const id = randomUUID().toUpperCase();
+        outcomes.set(id, { kind, sentAt: r0(socket.elapsed()), at: null, ok: null, code: null });
+        socket.send("command", { commandId: id, action: commandAction, args, projectId: state.projectId, ...(state.projectRootPath ? { projectRootPath: state.projectRootPath } : {}) }, id);
+        return id;
+      };
+      const t0 = socket.elapsed();
+      const slowId = sendCommand("slow", action, { laneId, ...extraArgs });
+      let neighbourIndex = 0;
+      while (socket.elapsed() - t0 < observeMs) {
+        await new Promise((resolve) => setTimeout(resolve, neighbourEveryMs));
+        if (socket.elapsed() - t0 >= observeMs) break;
+        if (socket.ws.readyState !== WebSocket.OPEN) continue;
+        neighbourIndex += 1;
+        if (neighbourIndex % 2) sendCommand("neighbour-read", "lanes.list", {});
+        else sendCommand("neighbour-write", "lanes.presence.announce", { laneId });
+      }
+      // Let the last neighbours run out their own wait.
+      await new Promise((resolve) => setTimeout(resolve, Math.min(neighbourTimeoutMs, 5_000)));
+      const neighbours = [...outcomes.values()].filter((entry) => entry.kind !== "slow");
+      const verdict = (entry: { sentAt: number; at: number | null; ok: boolean | null }) => {
+        if (entry.at != null && entry.at - entry.sentAt <= neighbourTimeoutMs) return entry.ok ? "ok" : "failed";
+        if (closedRef.value && closedRef.value.atMs < entry.sentAt + neighbourTimeoutMs) return "lost";
+        return "timedOut";
+      };
+      const counts = { ok: 0, failed: 0, timedOut: 0, lost: 0 } as Record<string, number>;
+      for (const entry of neighbours) counts[verdict(entry)] += 1;
+      const slow = outcomes.get(slowId)!;
+      const row = {
+        scenario: "slow-command",
+        run,
+        action,
+        closedAtMs: closedRef.value?.atMs ?? null,
+        closeCode: closedRef.value?.code ?? null,
+        slowResultAtMs: slow.at == null ? null : r0(slow.at - t0),
+        slowOk: slow.ok,
+        slowErrorCode: slow.code,
+        neighbours: neighbours.length,
+        ...counts,
+        slowestNeighbourMs: neighbours.reduce((max, entry) => Math.max(max, entry.at != null ? entry.at - entry.sentAt : 0), 0),
+      };
+      if (run >= 1) {
+        rows.push(row);
+        console.log(JSON.stringify(row));
+        if (opts.json) fs.appendFileSync(opts.json, `${JSON.stringify(row)}\n`);
+      }
+    } finally {
+      await socket.close();
+      await proxy.close();
+    }
+  }
+  const values = (key: string) => rows.map((row) => Number(row[key])).filter(Number.isFinite);
+  console.log(JSON.stringify({
+    summary: `slow-command ${action}`,
+    runs: rows.length,
+    socketClosedRuns: rows.filter((row) => row.closedAtMs != null).length,
+    closeCodes: [...new Set(rows.map((row) => row.closeCode).filter((code) => code != null))],
+    slowResultMsMedian: median(values("slowResultAtMs")),
+    slowOkRuns: rows.filter((row) => row.slowOk === true).length,
+    slowAnsweredRuns: rows.filter((row) => row.slowResultAtMs != null).length,
+    neighboursPerRun: median(values("neighbours")),
+    neighboursOkMedian: median(values("ok")),
+    neighboursLostOrTimedOutMedian: median(rows.map((row) => Number(row.lost) + Number(row.timedOut))),
+    slowestNeighbourMs: Math.max(0, ...values("slowestNeighbourMs")),
+  }));
+}
+
 if (process.argv[2] === "summarize") {
   summarizeFiles(process.argv.slice(3));
   process.exit(0);
 }
 const opts = parseArgs(process.argv.slice(2));
 if (opts.command === "pair") await pair(opts);
+else if (opts.command === "slow-command") await slowCommand(process.argv.slice(3), opts);
 else await measure(opts);
 process.exit(0);

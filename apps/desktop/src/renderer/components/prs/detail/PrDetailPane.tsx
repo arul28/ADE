@@ -71,6 +71,7 @@ import { PrRuntimePinProvider, usePrRuntimePin } from "../state/prMachines";
 import { type MachineChipModel } from "../../../state/laneMachineRouting";
 import { forgetGitHubPrSearchResults } from "../tabs/useGitHubPrFilterSearch";
 import { BRAND } from "../../../../shared/brand";
+import { useProjectPageShown } from "../../app/projectPageShown";
 
 // ---- Sub-tab type ----
 type DetailTab = PrDetailRouteTab;
@@ -102,6 +103,35 @@ type PrDetailPaneWarmCache = {
 type PrDetailPaneWarmCachePatch = Partial<Omit<PrDetailPaneWarmCache, "prId" | "cachedAt">>;
 
 const detailPaneWarmCacheByPrId = new Map<string, PrDetailPaneWarmCache>();
+
+/**
+ * The last live read of one PR's detail through one machine, shared by every
+ * pane that shows it: a pane that mounts again (a page shown again, a row that
+ * changed shape) joins a read in flight, and reuses one that finished in the
+ * last 30 s while the warm cache still holds its data, instead of sending the
+ * PR's six GitHub reads again.
+ */
+type DetailLiveLoad = { prId: string; settledAt: number | null; settled: Promise<void> };
+const DETAIL_LIVE_LOAD_FRESH_MS = 30_000;
+const DETAIL_LIVE_LOAD_MAX_ENTRIES = 50;
+const detailLiveLoads = new Map<string, DetailLiveLoad>();
+
+function detailLiveLoadKey(
+  pinKey: string,
+  pr: { repoOwner: string; repoName: string; githubPrNumber: number },
+): string {
+  return `${pinKey}|${pr.repoOwner.toLowerCase()}/${pr.repoName.toLowerCase()}#${pr.githubPrNumber}`;
+}
+
+function setBoundedDetailLiveLoad(key: string, entry: DetailLiveLoad): void {
+  detailLiveLoads.delete(key);
+  detailLiveLoads.set(key, entry);
+  while (detailLiveLoads.size > DETAIL_LIVE_LOAD_MAX_ENTRIES) {
+    const oldest = detailLiveLoads.keys().next().value;
+    if (oldest === undefined) break;
+    detailLiveLoads.delete(oldest);
+  }
+}
 
 function readDetailPaneWarmCache(prId: string): PrDetailPaneWarmCache | null {
   const cached = detailPaneWarmCacheByPrId.get(prId) ?? null;
@@ -618,9 +648,16 @@ function PrDetailPaneOnMachine({
     () => (ctxDetailPrId === pr.id ? detailDeployments : []),
     [ctxDetailPrId, detailDeployments, pr.id],
   );
+  // A page parked behind another project (or under CTO) keeps this pane
+  // mounted; it must not answer keys or poll while nobody sees it.
+  const pageShown = useProjectPageShown();
+  const pageShownRef = React.useRef(pageShown);
+  // The detail read a parked page put off until it is shown.
+  const pendingShowLoadRef = React.useRef<(() => void) | null>(null);
   // Page-level keyboard shortcuts scoped to the Timeline+Rails overview.
   // Only attach listeners when the flag is on AND the overview tab is active.
   React.useEffect(() => {
+    if (!pageShown) return undefined;
     const CHORD_WINDOW_MS = 800;
     const chordPalettes: Record<string, PaletteKind> = { c: "commit", t: "thread", f: "file" };
     let lastKey = "";
@@ -688,7 +725,7 @@ function PrDetailPaneOnMachine({
     };
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);
-  }, [activeTab, setActiveTab]);
+  }, [activeTab, pageShown, setActiveTab]);
   // Action states
   const [actionBusy, setActionBusy] = React.useState(false);
 
@@ -986,14 +1023,75 @@ function PrDetailPaneOnMachine({
     }
 
     snapshotPrefillPendingRef.current = true;
-    void loadDetail({ hydrateSnapshot: true, showLoading: !hasPrefill });
-    void refreshReviewThreads();
+    let cancelled = false;
+    const liveKey = detailLiveLoadKey(runtimePin.key, pr);
+    const startLiveLoad = () => {
+      if (cancelled) return;
+      const earlier = detailLiveLoads.get(liveKey);
+      const now = Date.now();
+      const warm = readDetailPaneWarmCache(pr.id);
+      const warmHasData = Boolean(warm && hasDetailPaneWarmCacheData(warm));
+      // The same PR read through the same machine moments ago, or still being
+      // read: show what that read keeps instead of asking GitHub again. A
+      // Refresh and a `prs-updated` change go through `forceLive` below.
+      if (earlier && earlier.prId === pr.id && earlier.settledAt != null
+        && now - earlier.settledAt < DETAIL_LIVE_LOAD_FRESH_MS && warmHasData) {
+        snapshotPrefillPendingRef.current = false;
+        setDetailLoading(false);
+        return;
+      }
+      if (earlier && earlier.prId === pr.id && earlier.settledAt == null) {
+        void earlier.settled.then(() => {
+          if (cancelled) return;
+          const after = readDetailPaneWarmCache(pr.id);
+          if (after && hasDetailPaneWarmCacheData(after)) {
+            applyDetailPaneWarmCache(after);
+            snapshotPrefillPendingRef.current = false;
+            setDetailLoading(false);
+            return;
+          }
+          // The read it joined belonged to a pane that went away before
+          // keeping anything: read for this one.
+          detailLiveLoads.delete(liveKey);
+          startLiveLoad();
+        });
+        return;
+      }
+      const entry: DetailLiveLoad = { prId: pr.id, settledAt: null, settled: Promise.resolve() };
+      entry.settled = Promise.allSettled([
+        loadDetail({ hydrateSnapshot: true, showLoading: !hasPrefill }),
+        refreshReviewThreads(),
+      ]).then(() => {
+        entry.settledAt = Date.now();
+      });
+      setBoundedDetailLiveLoad(liveKey, entry);
+    };
+    // A page parked behind another project keeps this pane mounted and asks
+    // nothing; the read waits until the page is shown.
+    if (pageShownRef.current) {
+      startLiveLoad();
+    } else {
+      pendingShowLoadRef.current = startLiveLoad;
+    }
     return () => {
+      cancelled = true;
+      if (pendingShowLoadRef.current === startLiveLoad) pendingShowLoadRef.current = null;
       detailLoadSeqRef.current += 1;
     };
+    // `runtimePin` is read by key (`liveKey`); `loadDetail` already changes with it.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [applyDetailPaneWarmCache, applySnapshotHydration, loadDetail, pr.id, refreshReviewThreads]);
 
   React.useEffect(() => {
+    pageShownRef.current = pageShown;
+    if (!pageShown) return;
+    const pending = pendingShowLoadRef.current;
+    pendingShowLoadRef.current = null;
+    pending?.();
+  }, [pageShown]);
+
+  React.useEffect(() => {
+    if (!pageShown) return;
     const key = [
       pr.id,
       pr.checksStatus ?? "",
@@ -1009,7 +1107,7 @@ function PrDetailPaneOnMachine({
     detailStatusRefreshKeyRef.current = key;
     void loadDetail({ forceLive: true });
     void refreshReviewThreads();
-  }, [loadDetail, pr.checksStatus, pr.id, pr.reviewStatus, pr.updatedAt, refreshReviewThreads]);
+  }, [loadDetail, pageShown, pr.checksStatus, pr.id, pr.reviewStatus, pr.updatedAt, refreshReviewThreads]);
 
   const derivedActivity = React.useMemo(
     () => buildActivityFromLoadedDetail(checks, reviews, comments),
@@ -1023,7 +1121,7 @@ function PrDetailPaneOnMachine({
 
   React.useEffect(() => {
     const shouldLoadImmediately = activeTab === "overview" || Boolean(deepLinkState.eventId);
-    if (!shouldLoadImmediately) return undefined;
+    if (!shouldLoadImmediately || !pageShown) return undefined;
     const key = `${pr.id}|${activeTab}|${deepLinkState.eventId ?? ""}`;
     if (activityFetchKeyRef.current === key) return undefined;
     activityFetchKeyRef.current = key;
@@ -1044,7 +1142,7 @@ function PrDetailPaneOnMachine({
       cancelled = true;
       window.clearTimeout(timeoutId);
     };
-  }, [activeTab, deepLinkState.eventId, fetchActivity, pr.id, updateDetailPaneWarmCache]);
+  }, [activeTab, deepLinkState.eventId, fetchActivity, pageShown, pr.id, updateDetailPaneWarmCache]);
 
   const [windowVisible, setWindowVisible] = React.useState(
     () => (typeof document === "undefined" ? true : document.visibilityState !== "hidden"),
@@ -1071,7 +1169,7 @@ function PrDetailPaneOnMachine({
   // is indistinguishable from, and the shared governor turns any rejection or
   // the quota reserve into a longer period for this timer.
   React.useEffect(() => {
-    if (!windowVisible) return undefined;
+    if (!windowVisible || !pageShown) return undefined;
     const checksTabOpen = activeTab === "checks";
     if (checksTabOpen && checksTerminal) return undefined;
     const basePeriodMs = checksTabOpen && !checksTerminal ? checksPollPeriodMs() : 60_000;
@@ -1131,7 +1229,7 @@ function PrDetailPaneOnMachine({
   }, [
     activeTab, checksTerminal, fetchActionRuns, fetchActivity, fetchChecks, fetchReviewThreadsApi,
     githubPollGeneration, githubPollPeriodFor, isGithubPollStoodDown, noteGithubReadFailure,
-    noteGithubReadSuccess, pr.id, updateDetailPaneWarmCache, windowVisible,
+    noteGithubReadSuccess, pageShown, pr.id, updateDetailPaneWarmCache, windowVisible,
   ]);
 
   // While GitHub is still computing mergeability for the selected PR, re-poll
@@ -1149,6 +1247,7 @@ function PrDetailPaneOnMachine({
       mergeabilityDeadlineRef.current = null;
       return undefined;
     }
+    if (!pageShown) return undefined;
     // Unmapped PRs have a synthetic `gh:` id that getStatus(prId) can't resolve,
     // so re-poll them by coords instead. With neither reader available there is
     // nothing to ask, so the loop never starts — it used to resolve `null`
@@ -1221,7 +1320,7 @@ function PrDetailPaneOnMachine({
     };
   }, [
     mergeabilityComputing, isUnmapped, githubPollGeneration, githubPollPeriodFor,
-    isGithubPollStoodDown, noteGithubReadFailure, noteGithubReadSuccess, onPin, pr.id,
+    isGithubPollStoodDown, noteGithubReadFailure, noteGithubReadSuccess, onPin, pageShown, pr.id,
     updateDetailPaneWarmCache,
   ]);
 

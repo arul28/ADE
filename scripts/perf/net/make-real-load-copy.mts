@@ -12,8 +12,10 @@
 // to the copy (through ADE's own kvDb, so cr-sqlite's triggers run), so a measurement brain that
 // opens the copy runs git and shells only inside it. Not copied: secrets, ade.yaml / local.yaml
 // (automations and processes), caches other than chat sessions.
-// Chats the source was running are copied as ended, and chat records lose their provider resume ids,
-// so a brain that opens the copy never resumes a live chat or writes into its provider session.
+// Chats the source was running are copied as ended (end times moved out of the restart-resume window), chat
+// records lose their provider resume ids and every queued or scheduled send, and queued automation, Linear and
+// wake-up work is dropped (brain-rpc.mts quietCopiedProject), so a brain that opens the copy never resumes a
+// chat, runs a turn, or writes into a provider session.
 //
 // Prints the copy's scale as JSON. Never commit, upload or show a copy: numbers only, delete when done.
 import { execFileSync } from "node:child_process";
@@ -23,7 +25,7 @@ import path from "node:path";
 import zlib from "node:zlib";
 import { isPathInside } from "../../../apps/desktop/src/main/services/shared/pathCompare";
 import { openKvDb } from "../../../apps/desktop/src/main/services/state/kvDb";
-import { retireCopiedChats } from "./brain-rpc.mts";
+import { quietCopiedProject } from "./brain-rpc.mts";
 
 const argv = process.argv.slice(2);
 const read = (name: string): string | null => {
@@ -166,7 +168,7 @@ if (fs.existsSync(sessionsDir)) {
   }
 }
 // Any brain that opens the copy would resume the source's running chats (see brain-rpc.mts).
-const { endedChats } = retireCopiedChats(db, copyAde);
+const { endedChats, cleared: selfActingCleared } = quietCopiedProject(db, copyAde);
 
 // 4. Lanes: one worktree per active lane, on its branch when the clone has it.
 // A lane can live outside the project (another tool's worktree folder). Point it into the copy, so a
@@ -282,5 +284,6 @@ console.log(JSON.stringify({
   rewrittenCells,
   rewrittenRecords,
   endedChats,
+  selfActingCleared,
 }));
 process.exit(0);

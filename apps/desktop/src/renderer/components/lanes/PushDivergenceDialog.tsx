@@ -1,6 +1,7 @@
 import React from "react";
 import { Warning } from "@phosphor-icons/react";
 import { Dialog } from "../ui/dialog";
+import { useProjectPageShown } from "../app/projectPageShown";
 import {
   formatPushDivergenceMessage,
   formatPushDivergenceTitle,
@@ -24,12 +25,14 @@ export function PushDivergenceDialog({
   onCancel: () => void;
   onConfirm: () => void;
 }) {
+  // A parked Lanes page keeps the question for when it shows again.
+  const pageShown = useProjectPageShown();
   if (!warning) return null;
 
   // Cancel is the safe default: it takes focus, and Escape picks it.
   return (
     <Dialog
-      open
+      open={pageShown}
       onOpenChange={(next) => {
         if (!next) onCancel();
       }}

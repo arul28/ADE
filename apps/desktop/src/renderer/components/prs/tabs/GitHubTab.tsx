@@ -14,6 +14,7 @@ import { selectActiveProjectRoot, useAppStore, useAppStoreApi } from "../../../s
 import type { UnmappedAffordance } from "../detail/PrDetailPane";
 import { usePrs } from "../state/PrsContext";
 import {
+  prRouteCoordinatesKey,
   prRouteCoordinatesMatch,
   type PrDetailRouteTab,
   type PrRouteSelectionTarget,
@@ -427,6 +428,15 @@ export function GitHubTab({
     }, eventPin);
     return unsubscribe;
   }, [active, currentHistoryPageLimit, loadSnapshot]);
+
+  // A hot refresh armed just before the page was parked does not fire behind
+  // another project; the revisit read below catches up when it is shown.
+  React.useEffect(() => {
+    if (active || hotRefreshTimerRef.current == null) return;
+    window.clearTimeout(hotRefreshTimerRef.current);
+    hotRefreshTimerRef.current = null;
+    hotRefreshUntilRef.current = 0;
+  }, [active]);
 
   // Shown again after a while away: read once if the copy is older than the
   // revisit window, the same rule a fresh mount follows.
@@ -981,6 +991,15 @@ export function GitHubTab({
           selectedStack,
           displayedItems,
           paneProps: detailPaneProps,
+          paneKey: detailPaneProps
+            // The repository reader's machine, not the lane owner's: a row whose
+            // lane is on another machine is the same PR on the same list.
+            ? `${readerPinKey ?? ""}|${prRouteCoordinatesKey({
+              prNumber: detailPaneProps.pr.githubPrNumber,
+              repoOwner: detailPaneProps.pr.repoOwner,
+              repoName: detailPaneProps.pr.repoName,
+            })}`
+            : null,
           onSelect: handleSelectItem,
           onSync: () => { void handleSync(); },
           onAddStackPullRequests: handleAddStackPullRequests,

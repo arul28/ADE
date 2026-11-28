@@ -66,9 +66,11 @@ import {
   patchLaneGitActionsCachedState,
   readLaneGitActionsCachedState,
   readLaneGitListCache,
+  readLaneSyncStatusShared,
   writeLaneGitListCache,
 } from "./laneGitListCache";
 import { LaneDiffPane } from "./LaneDiffPane";
+import { useLanesReadEpoch } from "./lanesReadGate";
 import { LaneGitStashSection } from "./LaneGitStashSection";
 import { PushDivergenceDialog } from "./PushDivergenceDialog";
 import {
@@ -546,7 +548,8 @@ function LaneGitActionsPaneOnMachine({
     if (!targetLaneId) return;
     const [stashesResult, syncStatusResult, conflictResult] = await Promise.allSettled([
       window.ade.git.stashList({ laneId: targetLaneId }, pin),
-      window.ade.git.getSyncStatus({ laneId: targetLaneId }, pin),
+      // Shared with the overview's status line when both ask at once (a lane open).
+      readLaneSyncStatusShared(targetLaneId, pin),
       window.ade.git.getConflictState(targetLaneId, pin)
     ]);
 
@@ -847,7 +850,19 @@ function LaneGitActionsPaneOnMachine({
     setAmendCommit(false);
     setConflictState(cached?.conflictState ?? null);
     setStuckRebase(cached?.stuckRebase ?? null);
-    if (!active || !laneId) return;
+    // A lane switch only: a show after a park keeps the view (folds, amend) as it was.
+  }, [laneGitActionScopeKey, laneId, listBranchRef, listScope, pin, projectStateKey]);
+
+  // The lane's reads: on open and lane switch, and after a park only when the
+  // page's read gate says the data may have moved (`lanesReadGate.ts`).
+  const readGate = useLanesReadEpoch(active);
+  const paneActiveRef = readGate.activeRef;
+  useEffect(() => {
+    if (!laneId) return;
+    if (!paneActiveRef.current) {
+      readGate.noteSkipped();
+      return;
+    }
     setBranchReadNonce((value) => value + 1);
     Promise.all([refreshChanges(laneId), refreshGitMeta(laneId)]).catch((err) => {
       patchLaneGitActionRuntimeState(laneGitActionScopeKey, {
@@ -855,7 +870,9 @@ function LaneGitActionsPaneOnMachine({
         error: formatLaneGitError(err, pin),
       });
     });
-  }, [active, laneGitActionScopeKey, laneId, listBranchRef, listScope, pin, projectStateKey]);
+    // `refreshChanges` and `refreshGitMeta` are rebuilt each render and read the lane they are given.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [readGate.epoch, laneGitActionScopeKey, laneId, listBranchRef, listScope, pin, projectStateKey]);
 
   useEffect(() => {
     if (!active || !laneId) return;
@@ -1877,7 +1894,8 @@ function LaneGitActionsPaneOnMachine({
           selectedPath={selectedPath}
           selectedFileMode={selectedMode}
           selectedCommit={selectedCommit}
-          liveSync
+          // Parked: no file watch; it starts again when the page shows.
+          liveSync={active}
         />
       </div>
     </section>

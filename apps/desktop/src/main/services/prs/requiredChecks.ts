@@ -119,6 +119,7 @@ export function createRequiredChecksResolver(args: {
   const ttlMs = args.ttlMs ?? DEFAULT_TTL_MS;
   const now = args.now ?? (() => Date.now());
   const cache = new Map<string, CacheEntry>();
+  const inFlight = new Map<string, Promise<RequiredChecksResult>>();
 
   const readRules = async (repo: GitHubRepoRef, baseBranch: string): Promise<string[] | null> => {
     try {
@@ -173,7 +174,21 @@ export function createRequiredChecksResolver(args: {
     if (cached && cached.expiresAt > now()) {
       return withMergeStateOverlay(cached.value);
     }
+    // Every PR read on a branch asks this; one read answers all of them, and
+    // its answer — "no protection" (a 404) included — is kept for the TTL.
+    const pending = inFlight.get(key);
+    if (pending) return withMergeStateOverlay(await pending);
+    const read = readBranch(repo, branch);
+    inFlight.set(key, read);
+    try {
+      return withMergeStateOverlay(await read);
+    } finally {
+      if (inFlight.get(key) === read) inFlight.delete(key);
+    }
+  };
 
+  const readBranch = async (repo: GitHubRepoRef, branch: string): Promise<RequiredChecksResult> => {
+    const key = cacheKey(repo, branch);
     let result: RequiredChecksResult;
     const fromRules = await readRules(repo, branch);
     if (fromRules && fromRules.length > 0) {
@@ -192,14 +207,14 @@ export function createRequiredChecksResolver(args: {
     }
 
     cache.set(key, { value: result, expiresAt: now() + ttlMs });
-
-    // Tier 3 never overrides a real answer; it only labels the unknown case so
-    // the rollup can say *something* was expected here.
-    return withMergeStateOverlay(result);
+    // Tier 3 never overrides a real answer; the caller adds it on the way out.
+    return result;
   };
 
   const invalidate = (repo: GitHubRepoRef, baseBranch: string): void => {
-    cache.delete(cacheKey(repo, baseBranch.trim()));
+    const key = cacheKey(repo, baseBranch.trim());
+    cache.delete(key);
+    inFlight.delete(key);
   };
 
   return { resolve, invalidate };

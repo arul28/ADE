@@ -13385,7 +13385,12 @@ describe("sync host reliability guards", () => {
     }
   });
 
-  it("closes a timed-out command peer while preserving exactly-once completion for a replacement", async () => {
+  // ADE-123: a write past its budget used to close the socket (4002), failing
+  // every other request on it while the write went on. Now the socket stays,
+  // the requests behind it are answered, and the write's real outcome reaches
+  // the original request, a resend on the same socket and one from a
+  // replacement connection, exactly once.
+  it("keeps a slow write's socket open, answers its neighbours, and completes it exactly once", async () => {
     const { projectRoot, cleanup } = createTempProjectRoot();
     const logger = createDiscoveryLogger();
     let releaseSendMessage!: () => void;
@@ -13430,24 +13435,38 @@ describe("sync host reliability guards", () => {
         payload: {},
       }));
 
-      await waitForValue(() => peer?.closeEvents[0], "mutating message timeout close");
-      expect(peer.envelopes.some((envelope) => envelope.requestId === "catalog-after-timeout")).toBe(false);
+      // The request behind the slow write is answered once the write's queue hold ends.
       await waitForValue(
-        () => logger.warn.mock.calls.find(([event]) => event === "sync_host.message_failed") ?? null,
-        "message timeout warning",
+        () => peer?.envelopes.find((envelope) => envelope.requestId === "catalog-after-timeout"),
+        "catalog answered behind a slow write",
       );
-      expect(logger.warn).toHaveBeenCalledWith("sync_host.message_failed", expect.objectContaining({
-        error: expect.stringContaining("Timed out handling sync message command"),
-        messageType: "command",
-        peerDeviceId: "desktop-timeout",
-        requestId: "hung-command",
+      await waitForValue(
+        () => logger.info.mock.calls.find(([event]) => event === "sync_host.command_still_running") ?? null,
+        "command past its budget",
+      );
+      expect(logger.info).toHaveBeenCalledWith("sync_host.command_still_running", expect.objectContaining({
+        action: "chat.send",
       }));
+      expect(logger.warn).not.toHaveBeenCalledWith("sync_host.command_timed_out", expect.anything());
+      // A write past its budget is not failed: no error result, no close.
+      expect(peer.envelopes.some((envelope) => envelope.type === "command_result" && envelope.requestId === "hung-command")).toBe(false);
+      expect(peer.closeEvents).toEqual([]);
 
-      replacement = await connectPeer(port, host.getBootstrapToken(), "desktop-timeout");
-      sendCommand(replacement, "hung-command-retry");
-      await waitForEnvelope(replacement.envelopes, "command_ack", "hung-command-retry");
+      // A resend on the same socket joins the running write.
+      sendCommand(peer, "hung-command-same-socket");
+      await waitForEnvelope(peer.envelopes, "command_ack", "hung-command-same-socket");
       expect(sendMessage).toHaveBeenCalledTimes(1);
       releaseSendMessage();
+      for (const requestId of ["hung-command", "hung-command-same-socket"]) {
+        await expect(waitForEnvelope(peer.envelopes, "command_result", requestId)).resolves.toMatchObject({
+          payload: { commandId: "hung-command", ok: true, result: { ok: true } },
+        });
+      }
+      expect(peer.closeEvents).toEqual([]);
+
+      // A phone that reconnected (a replacement connection of the same device) gets the outcome replayed.
+      replacement = await connectPeer(port, host.getBootstrapToken(), "desktop-timeout");
+      sendCommand(replacement, "hung-command-retry");
       await expect(waitForEnvelope(
         replacement.envelopes,
         "command_result",
@@ -13481,22 +13500,28 @@ describe("sync host reliability guards", () => {
     }
   });
 
-  it("aborts an opt-in remote command executor when the message timeout fires", async () => {
+  // A read past its budget: aborted, answered with a timeout for that request
+  // alone, the socket kept, and a resend of the same id runs the read again
+  // (the first run, which ignored its abort, finishes late in between).
+  it("aborts a read past its budget and answers only that request, keeping the socket", async () => {
     const { projectRoot, cleanup } = createTempProjectRoot();
     const logger = createDiscoveryLogger();
     let markAborted!: () => void;
     const aborted = new Promise<void>((resolve) => { markAborted = resolve; });
+    // The first run ignores its abort and finishes late; later runs answer at once.
+    let finishLate!: () => void;
     const execute = vi.fn((
-      _payload: SyncCommandPayload,
+      payload: SyncCommandPayload,
       context?: { signal?: AbortSignal },
-    ): Promise<unknown> => new Promise((_resolve, reject) => {
-      const onAbort = () => {
-        markAborted();
-        reject(context?.signal?.reason ?? new Error("aborted"));
-      };
-      if (context?.signal?.aborted) onAbort();
-      else context?.signal?.addEventListener("abort", onAbort, { once: true });
-    }));
+    ): Promise<unknown> => {
+      if (payload.action === "lanes.list" && execute.mock.calls.length > 1) return Promise.resolve([]);
+      return new Promise((resolve) => {
+        finishLate = () => resolve([{ id: "late" }]);
+        const onAbort = () => markAborted();
+        if (context?.signal?.aborted) onAbort();
+        else context?.signal?.addEventListener("abort", onAbort, { once: true });
+      });
+    });
     const host = createReliabilityHost(projectRoot, {
       logger,
       messageTimeoutMs: 100,
@@ -13528,7 +13553,24 @@ describe("sync host reliability guards", () => {
         durationMs: expect.any(Number),
         peerKind: "mobile",
         timedOut: true,
+        stillRunning: false,
       });
+      await expect(waitForEnvelope(peer.envelopes, "command_result", "timeout-abort")).resolves.toMatchObject({
+        payload: { commandId: "timeout-abort", ok: false, error: { code: "command_timeout" } },
+      });
+      finishLate();
+      // The same id again runs the read again (a timeout is not replayed).
+      peer.ws.send(encodeSyncEnvelope({
+        type: "command",
+        requestId: "timeout-abort-again",
+        projectId: "project-2",
+        payload: { commandId: "timeout-abort", action: "lanes.list", projectId: "project-2", args: {} },
+      }));
+      await expect(waitForEnvelope(peer.envelopes, "command_result", "timeout-abort-again")).resolves.toMatchObject({
+        payload: { commandId: "timeout-abort", ok: true },
+      });
+      expect(execute).toHaveBeenCalledTimes(2);
+      expect(peer.closeEvents).toEqual([]);
     } finally {
       peer?.ws.close();
       await host.dispose();

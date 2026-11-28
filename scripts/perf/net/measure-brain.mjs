@@ -22,6 +22,11 @@ import { fileURLToPath } from "node:url";
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, "../../..");
 const guard = path.join(here, "guard-sync-port.cjs");
+// Every measurement brain is kept off GitHub (no-github.cjs: gh and GitHub hosts blocked), whatever its env.
+const noGithub = path.join(here, "no-github.cjs");
+// ... and never runs an agent turn or reaches a model (no-agents.cjs: every provider launch and model host blocked),
+// with "continue after restart" and automations off, so nothing in a project it opens acts on its own.
+const noAgents = path.join(here, "no-agents.cjs");
 // ADE_PERF_LOOP_DELAY_FILE=<file.jsonl> also preloads the event-loop stall probe, and
 // ADE_PERF_EXTRA_REQUIRE=<file.cjs>[<path delimiter><file.cjs>...] any other preloads (spawn-trace.cjs,
 // a statement timer).
@@ -71,6 +76,18 @@ function brainEnv() {
     // installed brain and every other lane's measurement brain. Its own file keeps this brain from
     // reading or writing theirs (and from refusing to host because another measurement brain runs).
     ADE_SYNC_HOST_LOCK_PATH: path.join(root, "sync-host-lock.json"),
+    // No GitHub credential can be found: no gh CLI fallback, an empty gh config, no OS keyring store.
+    ADE_DISABLE_GH_AUTH_FALLBACK: "1",
+    GH_CONFIG_DIR: path.join(root, "home", "gh-empty"),
+    ADE_CREDENTIAL_STORE_DISABLE_KEYTAR: "1",
+    GIT_TERMINAL_PROMPT: "0",
+    GCM_INTERACTIVE: "never",
+    // Its CLI calls and every Node child load the block too.
+    NODE_OPTIONS: `--require ${JSON.stringify(noGithub)} --require ${JSON.stringify(noAgents)}`,
+    ADE_PERF_NO_GITHUB_LOG: path.join(root, "no-github-" + n + ".jsonl"),
+    ADE_PERF_NO_AGENTS_LOG: path.join(root, "no-agents-" + n + ".jsonl"),
+    // Nothing a project holds runs on its own: no automation rule, schedule or webhook fires.
+    ADE_DISABLE_AUTOMATIONS: "1",
   };
   if (process.platform === "win32") {
     for (const key of ["SystemRoot", "ComSpec", "PATHEXT", "TEMP", "TMP"]) if (process.env[key]) env[key] = process.env[key];
@@ -81,6 +98,19 @@ function brainEnv() {
   // each process's real caller instead of the off-thread worker (attribution runs only, not timing).
   if (process.env.ADE_DISABLE_OFF_THREAD_SPAWN) env.ADE_DISABLE_OFF_THREAD_SPAWN = process.env.ADE_DISABLE_OFF_THREAD_SPAWN;
   return env;
+}
+
+/**
+ * A brain home that acts on nothing by itself. The machine setting "Continue chats after restarts"
+ * (apps/ade-cli/src/services/runtime/continueAfterRestartStore.ts) off, so a brain that opens a project whose chats
+ * read as cut off never resumes them. Before every start (rig.mjs writes the same file for the rig app's home).
+ */
+function quietBrainHome(adeHomeDir) {
+  fs.mkdirSync(adeHomeDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(adeHomeDir, "continue-after-restart.json"),
+    `${JSON.stringify({ continueAfterRestart: false, updatedAt: new Date().toISOString() })}\n`,
+  );
 }
 
 function alive(pid) {
@@ -115,10 +145,12 @@ async function start() {
     if (alive(old.pid)) throw new Error(`brain ${n} is already running (pid ${old.pid}); stop it first`);
   }
   fs.mkdirSync(adeHome, { recursive: true });
+  if (!fs.existsSync(noAgents)) throw new Error(`Missing ${noAgents}; refusing to start a brain that could run agent turns.`);
+  quietBrainHome(adeHome);
   if (process.platform !== "win32") fs.rmSync(socket, { force: true });
   const log = fs.openSync(logPath, "a");
   const extra = (process.env.ADE_PERF_EXTRA_REQUIRE ?? "").split(path.delimiter).filter(Boolean).map((file) => path.resolve(file));
-  const preloads = ["--require", guard, ...(process.env.ADE_PERF_LOOP_DELAY_FILE ? ["--require", loopProbe] : []), ...extra.flatMap((file) => ["--require", file])];
+  const preloads = ["--require", guard, "--require", noGithub, "--require", noAgents,...(process.env.ADE_PERF_LOOP_DELAY_FILE ? ["--require", loopProbe] : []), ...extra.flatMap((file) => ["--require", file])];
   const child = spawn(process.execPath, [...preloads, cli, "--role", "cto", "serve", "--socket", socket], {
     cwd: root,
     env: brainEnv(),

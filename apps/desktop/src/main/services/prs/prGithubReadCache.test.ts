@@ -37,4 +37,24 @@ describe("createPrGithubReadCache quiet reuse", () => {
     expect(loads).toBe(1);
     expect(fresh).toEqual({ mergeStateStatus: "FRESH" });
   });
+
+  it("sends one read for callers that ask about the same pull while it is in flight", async () => {
+    const cache = createPrGithubReadCache(() => 1_000);
+    let loads = 0;
+    let answer: (value: string[]) => void = () => {};
+    const load = () => {
+      loads += 1;
+      return new Promise<string[]>((resolve) => { answer = resolve; });
+    };
+    // A pane that mounts again and again while GitHub is answering the first read.
+    const callers = Array.from({ length: 5 }, () => cache.whileQuiet(REPO, "files:42", PULL, load));
+    answer(["a.ts"]);
+    const answers = await Promise.all(callers);
+
+    expect(loads).toBe(1);
+    expect(answers).toEqual(Array.from({ length: 5 }, () => ["a.ts"]));
+    // Every caller gets its own copy.
+    answers[0]!.push("changed.ts");
+    expect(answers[1]).toEqual(["a.ts"]);
+  });
 });

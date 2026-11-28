@@ -6444,7 +6444,15 @@ export function createPrService({
       restHeadSha ? bestEffort("computeStatus.fetchCombinedStatus", fetchCombinedStatus(repo, restHeadSha), { state: "", statuses: [] }, () => { checkRunsFetchFailed = true; }) : Promise.resolve({ state: "", statuses: [] }),
       restHeadSha ? bestEffort("computeStatus.fetchCheckRuns", fetchCheckRuns(repo, restHeadSha), [] as any[], () => { checkRunsFetchFailed = true; }) : Promise.resolve([]),
       bestEffort("computeStatus.fetchReviews", fetchReviews(repo, prNumber), [], () => { reviewsFetchFailed = true; }),
-      baseSha && restHeadSha ? bestEffort("computeStatus.fetchCompare", fetchCompare(repo, baseSha, restHeadSha), { behindBy: null as number | null }) : Promise.resolve({ behindBy: null as number | null }),
+      // The base/head compare is fixed by the two SHAs, both in the pull's
+      // record: kept while that record is unchanged.
+      baseSha && restHeadSha
+        ? bestEffort(
+          "computeStatus.fetchCompare",
+          readCache.whileQuiet(repo, `compare:${prNumber}`, pr, () => fetchCompare(repo, baseSha, restHeadSha)),
+          { behindBy: null as number | null },
+        )
+        : Promise.resolve({ behindBy: null as number | null }),
       readCache.whileQuiet(
         repo,
         `merge:${prNumber}`,
@@ -6571,8 +6579,12 @@ export function createPrService({
   // `computeStatus`, keyed on coords, without persisting a row.
   const getStatusByCoords = async (coords: PrGithubCoords): Promise<PrStatus> => {
     const repo: GitHubRepoRef = { owner: coords.repoOwner, name: coords.repoName };
-    const { status } = await computeMergeStatus(repo, Number(coords.githubPrNumber), syntheticGithubPrId(coords));
-    return status;
+    // Shared for 5 s, not kept while the pull is quiet: the status carries the
+    // head's checks. Its pull-bound parts (compare, merge box) are kept inside.
+    return await sharedPrRead(repo, `statusByCoords:${Number(coords.githubPrNumber)}`, async () => {
+      const { status } = await computeMergeStatus(repo, Number(coords.githubPrNumber), syntheticGithubPrId(coords));
+      return status;
+    });
   };
 
   /**
@@ -6789,11 +6801,11 @@ export function createPrService({
 
   const getFilesSnapshotByCoords = async (coords: PrGithubCoords): Promise<PrFile[]> => {
     const repo: GitHubRepoRef = { owner: coords.repoOwner, name: coords.repoName };
-    const data = await fetchAllPages<any>({
+    const data = await readWhilePullQuiet(repo, Number(coords.githubPrNumber), "files", () => fetchAllPages<any>({
       path: `/repos/${repo.owner}/${repo.name}/pulls/${Number(coords.githubPrNumber)}/files`,
       pageSize: PR_FILES_PAGE_SIZE,
       maxPages: PR_FILES_MAX_PAGES,
-    });
+    }));
     return data.map((f: any) => ({
       filename: asString(f?.filename) || "",
       status: toFileStatus(f?.status),
@@ -7015,12 +7027,70 @@ export function createPrService({
     return out;
   };
 
+  /**
+   * One PR's detail reads, shared by every caller (any window, pin or the web
+   * client): a read in flight is joined and a settled one reused for 5 s; the
+   * lists that only move when the pull moves (files, commits, the base/head
+   * compare) are reused for as long as the pull's record is unchanged. A pane
+   * that mounted 190 times in ten seconds used to send each of them 190 times.
+   * Every caller gets its own copy.
+   */
+  const sharedPrRead = async <T>(repo: GitHubRepoRef, what: string, load: () => Promise<T>): Promise<T> =>
+    structuredClone(await answeredFromSavedOnRefusal(repo, what, () => readCache.shared(repo, what, load)));
+
+  const readWhilePullQuiet = async <T>(
+    repo: GitHubRepoRef,
+    prNumber: number,
+    what: string,
+    load: () => Promise<T>,
+  ): Promise<T> => {
+    const key = `${what}:${prNumber}`;
+    return await answeredFromSavedOnRefusal(repo, key, async () => {
+      const pull = await fetchPr(repo, prNumber).catch(() => null);
+      return pull
+        ? await readCache.whileQuiet(repo, key, pull, load)
+        : await readCache.shared(repo, key, load);
+    });
+  };
+
+  /**
+   * While GitHub refuses for a spent quota, a PR read is answered with what it
+   * last returned (when it has returned anything) instead of failing: the pane
+   * keeps showing the PR, and the rate-limit notice says why it is not moving.
+   */
+  const LAST_PR_ANSWERS_MAX_ENTRIES = 256;
+  const lastPrAnswers = new Map<string, unknown>();
+  const answeredFromSavedOnRefusal = async <T>(
+    repo: GitHubRepoRef,
+    what: string,
+    read: () => Promise<T>,
+  ): Promise<T> => {
+    const key = `${repoRefKey(repo) ?? `${repo.owner}/${repo.name}`.toLowerCase()}|${what}`;
+    try {
+      const value = await read();
+      setBounded(lastPrAnswers, key, structuredClone(value), LAST_PR_ANSWERS_MAX_ENTRIES);
+      return value;
+    } catch (error) {
+      if (isGithubRateLimitFailure(error) && lastPrAnswers.has(key)) {
+        return structuredClone(lastPrAnswers.get(key)) as T;
+      }
+      throw error;
+    }
+  };
+
   const getCommitsSnapshotByCoords = async (coords: PrGithubCoords): Promise<PrCommit[]> => {
     const repo: GitHubRepoRef = { owner: coords.repoOwner, name: coords.repoName };
+    return await sharedPrRead(repo, `commits:${Number(coords.githubPrNumber)}`, () => getCommitsSnapshotByCoordsUncached(coords));
+  };
+
+  const getCommitsSnapshotByCoordsUncached = async (coords: PrGithubCoords): Promise<PrCommit[]> => {
+    const repo: GitHubRepoRef = { owner: coords.repoOwner, name: coords.repoName };
     const prId = String(coords.githubPrNumber);
-    const list = await fetchAllPages<any>({
+    // The list moves only when the pull does; the head's check status below
+    // is read every time (shared for 5 s above), since checks move on their own.
+    const list = await readWhilePullQuiet(repo, Number(coords.githubPrNumber), "commitList", () => fetchAllPages<any>({
       path: `/repos/${repo.owner}/${repo.name}/pulls/${Number(coords.githubPrNumber)}/commits`,
-    });
+    }));
     const capped = list.slice(-30);
     const baseCommits: PrCommit[] = capped.map((entry) => {
       const sha = asString(entry?.sha) || "";
@@ -7129,7 +7199,14 @@ export function createPrService({
     return await getCommitsSnapshotByCoords(coordsFromRow(row));
   };
 
+  // Runs and checks move while the pull's record does not, so they are only
+  // joined and shared for 5 s, never kept while the pull is quiet.
   const getActionRunsByCoords = async (coords: PrGithubCoords): Promise<PrActionRun[]> => {
+    const repo: GitHubRepoRef = { owner: coords.repoOwner, name: coords.repoName };
+    return await sharedPrRead(repo, `actionRuns:${Number(coords.githubPrNumber)}`, () => getActionRunsByCoordsUncached(coords));
+  };
+
+  const getActionRunsByCoordsUncached = async (coords: PrGithubCoords): Promise<PrActionRun[]> => {
     const repo: GitHubRepoRef = { owner: coords.repoOwner, name: coords.repoName };
     const pr = await fetchPr(repo, Number(coords.githubPrNumber));
     const headSha = asString(pr?.head?.sha);
@@ -10957,6 +11034,12 @@ export function createPrService({
         ...((args.prIds ?? []).map((prId) => String(prId ?? "").trim()).filter(Boolean)),
       ];
       if (requestedPrIds.length > 0) {
+        // Asked for by name (a Refresh, a mutation's follow-up): the shared and
+        // quiet-kept answers of these PRs' repositories go through at once.
+        for (const prId of requestedPrIds) {
+          const row = getRow(prId);
+          if (row) readCache.forgetRepo(repoFromRow(row));
+        }
         const refreshed = await refreshPrIds(requestedPrIds);
         // A requested read that succeeds restores the background sweep.
         for (const pr of refreshed) githubReadBackoff.clear(backgroundPrReadKey(pr.id));

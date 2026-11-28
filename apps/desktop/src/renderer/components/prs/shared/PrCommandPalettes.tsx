@@ -12,6 +12,7 @@ import { MagnifyingGlass } from "@phosphor-icons/react";
 
 import { COLORS, MONO_FONT } from "../../lanes/laneDesignTokens";
 import { isImeComposing } from "../../../lib/imeComposition";
+import { useProjectPageShown } from "../../app/projectPageShown";
 
 export type PaletteKind = "commit" | "thread" | "file" | "check";
 
@@ -123,6 +124,7 @@ export const PrCommandPalettes = memo(function PrCommandPalettes({
   const [query, setQuery] = useState("");
   const [selectedIdx, setSelectedIdx] = useState(0);
   const listRef = useRef<HTMLUListElement>(null);
+  const pageShown = useProjectPageShown();
 
   useEffect(() => {
     setQuery("");
@@ -191,7 +193,8 @@ export const PrCommandPalettes = memo(function PrCommandPalettes({
 
   return (
     <Dialog.Root
-      open={open !== null}
+      // Parked page: the palette's portal would draw over the project in front.
+      open={open !== null && pageShown}
       onOpenChange={(next) => {
         if (!next) onClose();
       }}

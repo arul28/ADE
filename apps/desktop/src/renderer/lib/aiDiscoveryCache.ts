@@ -5,7 +5,7 @@ import type {
   OpenProjectBinding,
 } from "../../shared/types";
 import { arePathsEqual } from "./pathUtils";
-import { cacheScopePin } from "./tabBindingKey";
+import { cacheScopeKey } from "./tabBindingKey";
 
 type StatusCacheEntry = {
   value: AiSettingsStatus | null;
@@ -82,9 +82,16 @@ function normalizeProjectRoot(projectRoot: string | null | undefined): string {
   return projectRoot?.trim() || "<no-project>";
 }
 
+/**
+ * The copy an entry belongs to: the pin's key, or the tab's own copy for no
+ * pin (`cacheScopeKey`). So a pin naming the tab's copy and no pin share one
+ * entry, and two copies with the same folder path (one here, one on another
+ * machine) never do. A tab switch therefore needs no invalidation: the next
+ * copy reads its own entry.
+ */
 function bindingCacheSuffix(rawPin: OpenProjectBinding | null | undefined): string {
-  const pin = cacheScopePin(rawPin);
-  return pin?.key ? `::pin:${pin.key}` : "";
+  const copyKey = cacheScopeKey(rawPin);
+  return copyKey ? `::copy:${copyKey}` : "";
 }
 
 function statusCacheKey(
@@ -168,12 +175,20 @@ export async function getAiStatusCached(args: {
     return existing.inFlight;
   }
 
+  // A read with no pin goes to the tab's copy as of when it lands. If the tab
+  // moved to another copy meanwhile, the answer may be that copy's, so it is
+  // returned but not kept under this entry.
+  const copyAtStart = cacheScopeKey(args.pin);
   let request: Promise<AiSettingsStatus> | null = null;
   request = window.ade.ai.getStatus({
     force: args.force === true,
     refreshOpenCodeInventory: requiresOpenCodeInventory,
   }, ...(args.pin ? [args.pin] as const : [])).then((status) => {
     const current = aiStatusCache.get(key);
+    if (current?.inFlight === request && cacheScopeKey(args.pin) !== copyAtStart) {
+      aiStatusCache.set(key, { ...current, inFlight: null, inFlightIncludesOpenCodeInventory: false });
+      return status;
+    }
     if (current?.inFlight === request) {
       aiStatusCache.set(key, {
         value: status,
@@ -285,7 +300,7 @@ export function invalidateAiDiscoveryCache(
 
   const normalized = normalizeProjectRoot(projectRoot);
   for (const key of aiStatusCache.keys()) {
-    if (key === normalized || key.startsWith(`${normalized}::pin:`)) {
+    if (key === normalized || key.startsWith(`${normalized}::copy:`)) {
       aiStatusCache.delete(key);
     }
   }

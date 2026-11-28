@@ -6,12 +6,16 @@ type, and (with the same proxy) a remote desktop. Results and ceilings live in
 
 | File | What it is |
 |---|---|
-| `slow-proxy.mjs` | TCP pass-through proxy with 3g (400 kbps, 400 ms RTT), lte (10 Mbps, 60 ms) and lan profiles. Counts bytes each way and connections. No admin rights, any OS. |
-| `phone-sync.bench.mts` | Headless phone. Speaks the sync protocol as the iOS app does and times each connect step through the proxy. |
+| `slow-proxy.mjs` | TCP pass-through proxy with 3g (400 kbps, 400 ms RTT), lte (10 Mbps, 60 ms) and lan profiles. Counts bytes each way and connections. Faults: `blackhole` (hold every byte, close nothing: a host asleep, a Wi-Fi switch), `--loss <pct>` (a lost piece arrives one retransmission timeout late), `reset` (TCP RST), `drop` (FIN), a profile change mid-run, and `--schedule "<ms>:<fault>,…"`. `--control 127.0.0.1:0` serves `/stats`, `/mode?to=`, `/profile?to=`, `/reset`, `/drop` over HTTP (Windows has no SIGUSR2). No admin rights, any OS. |
+| `phone-sync.bench.mts` | Headless phone. Speaks the sync protocol as the iOS app does and times each connect step through the proxy. `slow-command`: one command past the host's 60 s budget with neighbour requests on the same socket (needs `slow-git.cjs` in the brain). |
+| `desktop-remote.bench.mts` | Headless remote desktop (the desktop's own paired transport and RPC client). `run`: connect, project usable, chat open, reconnect. `deadlink`: how long the 30 s maintenance check takes to notice a silent link (`--liveness legacy` is the check before ADE-255, `current` is `remoteLinkLiveness.ts`), and that a 10 s stall or a busy link is not taken for dead. `reconnect-reads`: bytes and time of the first Work reads after a redial, with the kept read results cleared (before) or kept. |
+| `slow-git.cjs` | Brain preload: makes chosen git subcommands slow (`ADE_PERF_SLOW_GIT=pull:75000`), for `slow-command`. |
 | `make-synthetic-project.mts` | Seeded 1,000-chat project (20 lanes, a 1,000-turn chat, an icon). Same seed, same bytes. |
+| `rig.mjs` | The rig's `up`/`down`/`reset`/`status` in Node, for Windows, macOS and Linux (`rig.sh` is zsh and macOS only). Same `machines.json`, plus each proxy's control URL. `up --no-app` starts only the brains and proxies, for the headless benches. |
 | `rig.sh`, `rig-pair.mts`, `rig-scenarios.mjs` | Three-machine rig: a dev desktop paired (through its own pairing call) with two measurement brains behind slow proxies (`wan30` = 30 ms RTT), and the scenarios run on it: reload → rows from every machine, cross-machine chat switches and project tab switches, each with proxy bytes. Sources are make-real-load-copy copies; run up → measure → down in one heavy slot. See the header of `rig.sh`. |
 | `make-real-load-copy.mts` | Runnable copy of a real project for real-load runs (macOS and Windows): database by SQLite backup, transcripts as APFS clones (plain copies on Windows), `git clone --local`, one worktree per active lane, every path rewritten to the copy, the copied sync cluster record cleared, the source's running chats ended and their provider resume ids dropped (a brain that opens a copy would resume them), origin pointed nowhere. Read-only on the source. Numbers only; never commit or show a copy. |
-| `measure-brain.mjs` | Starts and stops an isolated sync-ON brain. |
+| `measure-brain.mjs` | Starts and stops an isolated sync-ON brain (never runs an agent: see the rule below). |
+| `no-github.cjs`, `no-agents.cjs` | Preloads in every measurement brain and rig app: no GitHub request, no provider launch, no model connection. Each blocked attempt is a JSON line in `ADE_PERF_NO_GITHUB_LOG` / `ADE_PERF_NO_AGENTS_LOG`. |
 | `guard-sync-port.cjs` | Preload that keeps a measurement brain from touching the machine (below). |
 | `sql-trace.cjs` | Preload that times every SQLite statement and transaction in a measurement brain, with its thread (`brain-db-steps.bench.mts`). |
 | `brain-rpc.mts` | Start and stop a measurement brain and talk JSON-RPC to it from a bench (`git-status-burst`, `brain-db-steps`). `--prepare <copy>` readies an older copy for a new brain (sync record cleared, running chats ended); `measure-brain.mjs cli -- projects add` refuses a copy that still has running chats. |
@@ -34,6 +38,39 @@ npx tsx ../../scripts/perf/net/phone-sync.bench.mts all --target 127.0.0.1:<sync
   --project <registry project id from pair> --chat <bigChatId> --profiles 3g,lte,lan --runs 3
 cd ../.. && node scripts/perf/net/measure-brain.mjs stop --dir $D
 ```
+
+### Windows (PowerShell)
+
+The same steps, with a named pipe instead of a socket (measure-brain picks it). A desktop pairing gets
+runtime RPC only from a hosted project, so let the phone host it first (`cold` once), then pair the desktop.
+
+```powershell
+npm --prefix apps/ade-cli run build
+$D = Join-Path $env:TEMP 'ade-net'                 # scratch, outside any repo
+Push-Location apps/ade-cli
+npx tsx ../../scripts/perf/net/make-synthetic-project.mts "$D\projects\synth"   # prints projectId, bigChatId
+Pop-Location
+# Optional: slow `git pull` for the slow-command scenario.
+$env:ADE_PERF_EXTRA_REQUIRE = (Resolve-Path scripts/perf/net/slow-git.cjs).Path; $env:ADE_PERF_SLOW_GIT = 'pull:75000'
+node scripts/perf/net/measure-brain.mjs start --dir $D                           # prints {"syncPort": 8788, ...}
+Remove-Item Env:ADE_PERF_EXTRA_REQUIRE, Env:ADE_PERF_SLOW_GIT
+node scripts/perf/net/measure-brain.mjs cli --dir $D --cwd "$D\projects\synth" -- projects add "$D\projects\synth"
+New-Item -ItemType Directory -Force "$D\home\.ade\secrets" | Out-Null
+'{"pin":"424242","updatedAt":"2026-01-01T00:00:00.000Z"}' | Set-Content -NoNewline "$D\home\.ade\secrets\sync-pin.json"
+Push-Location apps/ade-cli
+npx tsx ../../scripts/perf/net/phone-sync.bench.mts pair --target 127.0.0.1:8788 --pin 424242 --state "$D\phone.json"
+npx tsx ../../scripts/perf/net/phone-sync.bench.mts cold --target 127.0.0.1:8788 --state "$D\phone.json" --project <id> --profiles lan --runs 1
+npx tsx ../../scripts/perf/net/desktop-remote.bench.mts pair --target 127.0.0.1:8788 --pin 424242 --state "$D\desktop.json"
+npx tsx ../../scripts/perf/net/desktop-remote.bench.mts deadlink --target 127.0.0.1:8788 --state "$D\desktop.json" --project <id> --chat <bigChatId> --profiles lan,3g --runs 5 --warmups 2
+npx tsx ../../scripts/perf/net/desktop-remote.bench.mts reconnect-reads --target 127.0.0.1:8788 --state "$D\desktop.json" --project <id> --profiles lan,3g --runs 5 --warmups 2
+npx tsx ../../scripts/perf/net/phone-sync.bench.mts slow-command --target 127.0.0.1:8788 --state "$D\phone.json" --project <id> --profiles lan --runs 5 --warmups 2
+Pop-Location
+node scripts/perf/net/measure-brain.mjs stop --dir $D
+```
+
+The rig without bash: `$env:RIG_DIR = …; $env:RIG_STUDIO_SOURCE = …; $env:RIG_WIN_SOURCE = …; $env:RIG_LOCAL_SOURCE = …;
+node scripts/perf/net/rig.mjs up` (or `up --no-app`), then `rig-scenarios.mjs --machines "$env:RIG_DIR\machines.json"`, then
+always `node scripts/perf/net/rig.mjs down`. There is no `lockf` on Windows: run one heavy measurement at a time by hand.
 
 `pair` prints the machine's project ids (the registry ids, `project_<hash>`); pass the synthetic one to
 `--project`. Wrap every run in the machine's heavy lock when other agents share the machine
@@ -99,9 +136,37 @@ are all real hazards. Each is handled by `measure-brain.mjs` plus `guard-sync-po
 Also: run the CLI from inside the project you mean (`--cwd`). Run from a directory that has its own
 `.ade` (such as `/tmp` on some machines), the brain registers and opens that directory's database.
 
+## Rule: a measurement never runs an agent
+
+No bench, rig brain or rig app may start an agent turn, spend a provider's usage, or reach a model. A
+rig brain on a copy once resumed that copy's 26 cut-off chats (17 Claude, 5 Codex, 4 OpenCode); the
+provider programs started under the rig's home, and OpenCode reached a model server on the same PC.
+Four layers, all on by default:
+
+- **The copy** (`brain-rpc.mts quietCopiedProject`, run by `make-real-load-copy.mts` and by
+  `--prepare`, which `rig.mjs` runs before every brain start): running chats ended and every end time
+  moved out of the restart-resume window, chat records stripped of provider resume ids and of queued,
+  held and scheduled sends, scheduled chat work, waiters and CTO nudges removed from `kv`, queued
+  automation and Linear work removed, planned CLI reopen lists removed.
+- **The brain home**: `measure-brain.mjs` (and `rig.mjs` for the app's home) writes
+  `continue-after-restart.json` with `continueAfterRestart: false` (ADE's own "Continue chats after
+  restarts" setting) before every start, and sets `ADE_DISABLE_AUTOMATIONS=1`.
+- **The guard**: `no-agents.cjs` in every brain, rig app and their Node children (`NODE_OPTIONS`). A launch
+  of any of the 13 providers' programs (directly, through a shell line or `.cmd` shim, through node-pty, or
+  ADE's provider SDK workers) runs a stand-in that prints `[no-agents] blocked …` and exits 1; connections
+  to model APIs and to local model servers' loopback ports fail. Every attempt is a line in
+  `<dir>/no-agents-<n>.jsonl` (`no-agents-app.jsonl` for the rig app).
+- **The proof** after a run: that file holds only `blocked` lines (or nothing), the project log has no
+  `agent_chat.turn_dispatch*` / `restart_resume_armed` line, and no provider process ran.
+
+Never sign a rig home in to a provider, and never point a bench at a project that is not a copy or a
+synthetic project.
+
 ## Proxy model and limits
 
 Per connection and direction: bytes leave no faster than the profile's rate, arrive half an RTT
-later, and the upstream connect is held one RTT (a TCP handshake). Not modelled: loss, TCP slow
-start, TLS, a bandwidth pool shared by connections. Good for comparing builds and products under one
+later, and the upstream connect is held one RTT (a TCP handshake). Loss is modelled as TCP sees it: a
+lost piece arrives one retransmission timeout late and holds what follows. A blackhole holds bytes in
+both directions without a close; `pass` delivers them, as retransmission would. Not modelled: TCP slow
+start, TLS, a bandwidth pool shared by connections, a real RTO backoff or keepalive. Good for comparing builds and products under one
 condition; not a substitute for a real phone on a real cell network.

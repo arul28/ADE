@@ -57,13 +57,32 @@ export function createProjectNamespace(infra: AdapterInfra): AdeNamespace<"proje
     return nextProject;
   }
 
+  function reportMissing(rootPath: string): ProjectInfo {
+    events.emit("projectMissing", { rootPath });
+    return state.getProject() ?? { rootPath, displayName: rootPath.split("/").pop() || rootPath, baseRef: "main" };
+  }
+
   async function switchToPath(rootPath: string): Promise<ProjectInfo> {
+    // A tab switch names a project the catalog this page already holds lists:
+    // switch at once and refresh the catalog behind it, instead of waiting a
+    // catalog round trip first. The switch itself asks the host, which
+    // refuses a project it no longer serves; that refusal is checked against
+    // a fresh catalog, so a project removed since reads as missing, as before.
+    const known = state.getCatalogProjects().find((entry) => entry.rootPath === rootPath);
+    if (known) {
+      const refreshed = refreshCatalog();
+      refreshed.catch(() => undefined);
+      try {
+        return await switchToProject(known);
+      } catch (error) {
+        const projects = await refreshed;
+        if (!projects.some((entry) => entry.rootPath === rootPath)) return reportMissing(rootPath);
+        throw error;
+      }
+    }
     const projects = await refreshCatalog();
     const project = projects.find((entry) => entry.rootPath === rootPath);
-    if (!project) {
-      events.emit("projectMissing", { rootPath });
-      return state.getProject() ?? { rootPath, displayName: rootPath.split("/").pop() || rootPath, baseRef: "main" };
-    }
+    if (!project) return reportMissing(rootPath);
     return await switchToProject(project);
   }
 

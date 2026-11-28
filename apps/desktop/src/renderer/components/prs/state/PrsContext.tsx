@@ -29,6 +29,7 @@ import { PrRuntimePinProvider } from "./prMachines";
 import { readerPin, usePrsReader, type PrsReader } from "./prsReader";
 import { plainErrorText } from "../../../lib/plainError";
 import { BRAND } from "../../../../shared/brand";
+import { PARKED_PAGE_FRESH_MS } from "../../app/projectPageShown";
 
 type PrRefreshArgs = { prId?: string; prIds?: string[] };
 
@@ -431,11 +432,18 @@ function PrsReaderProvider({
     [prs],
   );
   const prsSnapshotWarmKey = prsSnapshotWarmIds.join("|");
+  // The id list and machine last warmed, and when: a page shown again inside
+  // the freshness window with the same list asks for nothing.
+  const lastSnapshotWarmRef = React.useRef<{ key: string; at: number } | null>(null);
   React.useEffect(() => {
     const warmPin = pinRef.current;
     if (!active || !warmPin || prsSnapshotWarmIds.length === 0 || typeof window.ade.prs.listSnapshots !== "function") {
       return undefined;
     }
+    const warmKey = `${warmPin.key}\n${prsSnapshotWarmKey}`;
+    const lastWarm = lastSnapshotWarmRef.current;
+    if (lastWarm?.key === warmKey && Date.now() - lastWarm.at < PARKED_PAGE_FRESH_MS) return undefined;
+    lastSnapshotWarmRef.current = { key: warmKey, at: Date.now() };
     let cancelled = false;
     const batches: string[][] = [];
     for (let index = 0; index < prsSnapshotWarmIds.length; index += PR_SNAPSHOT_WARM_BATCH) {
@@ -518,6 +526,9 @@ function PrsReaderProvider({
       // in the background. Avoids the visible cold-load freeze on tab return.
       setLoading(false);
       initialLoadDone.current = true;
+      // A page shown again moments after it was read (a quick flip between
+      // project tabs) has nothing a read would change: repeat nothing.
+      if (warmCacheAgeMs < PARKED_PAGE_FRESH_MS) return;
       void applyLocalPrState()
         .then(() => {
           warmCacheHydratedAtRef.current = Date.now();
@@ -558,9 +569,18 @@ function PrsReaderProvider({
     }
   }, [active, applyLocalPrState]);
 
-  // Initial load
+  // Initial load, and a revalidate when the page is shown again after a park.
+  // Shown again within the fresh window of being parked (a quick flip between
+  // project tabs), it reads nothing: what it shows is what it had seconds ago.
+  const parkedAtRef = React.useRef<number | null>(null);
   useEffect(() => {
-    if (!active) return;
+    if (!active) {
+      if (parkedAtRef.current == null) parkedAtRef.current = Date.now();
+      return;
+    }
+    const parkedAt = parkedAtRef.current;
+    parkedAtRef.current = null;
+    if (parkedAt != null && initialLoadDone.current && Date.now() - parkedAt < PARKED_PAGE_FRESH_MS) return;
     void refreshCore({ skipFreshWarmCache: true });
   }, [active, refreshCore]);
 

@@ -21,6 +21,7 @@ import { branchNameFromRef } from "./githubPrBranch";
 import { prRouteCoordinatesEqual, prRouteCoordinatesKey } from "../prsRouteState";
 import { isImeComposing } from "../../../lib/imeComposition";
 import { BRAND } from "../../../../shared/brand";
+import { useProjectPageShown } from "../../app/projectPageShown";
 
 type CreateLaneFromPrBranchApi = {
   preflightCreateLaneFromPrBranch: (
@@ -212,6 +213,7 @@ export function CreateLaneFromPrBranchDialog({
   onConfirm: (laneName: string) => void;
 }) {
   const nameInputRef = useRef<HTMLInputElement | null>(null);
+  const pageShown = useProjectPageShown();
   const requestKey = createLaneFromPrBranchRequestKey(item);
   const [laneName, setLaneName] = useState("");
   const seededRequestRef = useRef<string | null>(null);
@@ -255,7 +257,9 @@ export function CreateLaneFromPrBranchDialog({
 
   return (
     <Dialog
-      open
+      // A page parked behind another project keeps the dialog's state but not
+      // its window-wide portal; it shows again with the page.
+      open={pageShown}
       onOpenChange={(open) => { if (!open) onCancel(); }}
       title="Create lane from PR branch"
       description={onAdeCloud

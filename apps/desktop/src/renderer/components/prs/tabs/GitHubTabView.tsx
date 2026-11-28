@@ -39,6 +39,7 @@ import {
 import {
   GITHUB_TAB_VIRTUALIZE_AT,
   bucketForState,
+  isGitHubRateLimitMessage,
   type GitHubFilter,
   type GitHubFilterCounts,
 } from "./githubTabModel";
@@ -117,6 +118,12 @@ type GitHubTabViewDetail = {
   selectedStack: GitHubPrStack | null;
   displayedItems: GitHubPrListItem[];
   paneProps: React.ComponentProps<typeof PrDetailPane> | null;
+  /**
+   * Who the pane is about: the reading machine and the PR coordinates. The pane
+   * keeps its state when a row turns from unmapped to mapped, or from this
+   * machine to another, instead of remounting and reading everything again.
+   */
+  paneKey?: string | null;
   onSelect: (item: GitHubPrListItem) => void;
   onSync: () => void;
   onAddStackPullRequests: (pullRequests: number[]) => Promise<void>;
@@ -414,7 +421,8 @@ function GitHubTabListColumn({
         <Banner
           layout="inline"
           style={{ margin: "6px 8px", flexShrink: 0 }}
-          model={{ id: "github-tab-error", tone: "error", title: chrome.error }}
+          // A spent quota is a state, not a failure: the list keeps what it had.
+          model={{ id: "github-tab-error", tone: isGitHubRateLimitMessage(chrome.error) ? "warning" : "error", title: chrome.error }}
         />
       ) : null}
 
@@ -639,7 +647,7 @@ function GitHubTabDetail({
         />
       ) : null}
       <div style={{ flex: 1, minHeight: 0, overflow: "hidden" }}>
-        <PrDetailPane key={detail.paneProps.pr.id} {...detail.paneProps} />
+        <PrDetailPane key={detail.paneKey ?? detail.paneProps.pr.id} {...detail.paneProps} />
       </div>
     </div>
   );

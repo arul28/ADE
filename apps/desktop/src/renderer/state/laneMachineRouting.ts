@@ -181,7 +181,29 @@ export function shouldShowMachineChips(machineCount: number): boolean {
 }
 
 /** What a machine chip renders. */
-export type MachineChipModel = Pick<LaneMachine, "machineId" | "machineName" | "online" | "isThisMachine">;
+export type MachineChipModel = Pick<LaneMachine, "machineId" | "machineName" | "online" | "isThisMachine"> & {
+  /**
+   * Set while the machine's lane list is not confirmed (kept from before, or
+   * the machine is redialing): when that list was last read, or null when not
+   * known. Absent while the list is current.
+   */
+  staleUpdatedAtMs?: number | null;
+};
+
+/**
+ * "Updated 4 min ago" for a list that is not current. Worked out when it is
+ * rendered: nothing ticks to keep it moving.
+ */
+export function updatedAgoLabel(updatedAtMs: number | null | undefined, nowMs: number = Date.now()): string {
+  if (updatedAtMs == null || !Number.isFinite(updatedAtMs)) return "Not updated yet";
+  const minutes = Math.floor(Math.max(0, nowMs - updatedAtMs) / 60_000);
+  if (minutes < 1) return "Updated just now";
+  if (minutes < 60) return `Updated ${minutes} min ago`;
+  const hours = Math.floor(minutes / 60);
+  if (hours < 24) return `Updated ${hours} h ago`;
+  const days = Math.floor(hours / 24);
+  return `Updated ${days} ${days === 1 ? "day" : "days"} ago`;
+}
 
 /** The chip for a machine (a filter chip names every machine). */
 export function machineChipFor(machine: MachineChipModel): MachineChipModel {
@@ -218,6 +240,8 @@ export type LaneMachineFilterEntry = {
   laneCount: number;
   /** The tab's own computer: it leads the list, right after All. */
   isThisMachine: boolean;
+  /** Set while a list this entry shows is not confirmed: the oldest read of those lists (see `MachineChipModel`). */
+  staleUpdatedAtMs?: number | null;
 };
 
 /** A listed machine as the filter sees it: one per union slice (a computer may have two checkouts). */
@@ -229,6 +253,8 @@ export type LaneMachineFilterMachine = {
   isThisMachine: boolean;
   /** Lanes this slice contributes. */
   laneCount: number;
+  /** Set while the slice's list is not confirmed (see `MachineChipModel`). */
+  staleUpdatedAtMs?: number | null;
 };
 
 /**
@@ -245,6 +271,13 @@ export function laneFilterEntryId(machineId: string, isCloudMachine: boolean): s
  * Pure: names, counts and cloud-ness are decided by the caller, which holds the
  * cloud index and the lane labels.
  */
+/** The older of two "last read" times; an unknown one (null) is the oldest. */
+function oldestUpdate(a: number | null | undefined, b: number | null): number | null {
+  if (a === undefined) return b;
+  if (a === null || b === null) return null;
+  return Math.min(a, b);
+}
+
 export function buildLaneMachineFilterEntries(input: {
   machines: readonly LaneMachineFilterMachine[];
 }): LaneMachineFilterEntry[] {
@@ -257,6 +290,7 @@ export function buildLaneMachineFilterEntries(input: {
     if (known) {
       known.laneCount += machine.laneCount;
       known.isThisMachine ||= machine.isThisMachine;
+      if (machine.staleUpdatedAtMs !== undefined) known.staleUpdatedAtMs = oldestUpdate(known.staleUpdatedAtMs, machine.staleUpdatedAtMs);
       continue;
     }
     byEntryId.set(machine.entryId, {
@@ -265,6 +299,7 @@ export function buildLaneMachineFilterEntries(input: {
       kind: machine.isCloud ? "cloud" : "computer",
       laneCount: machine.laneCount,
       isThisMachine: machine.isThisMachine,
+      ...(machine.staleUpdatedAtMs !== undefined ? { staleUpdatedAtMs: machine.staleUpdatedAtMs } : {}),
     });
   }
   const computers = [...byEntryId.values()]

@@ -290,6 +290,8 @@ export type RemoteRuntimeConnectionAttempt = {
   failure?: RemoteRuntimeConnectionAttemptFailure;
   /** Why it failed, as a fixed token (`ECONNREFUSED`, `http_502`, `ws_close_4505`). Never message text. */
   errorCode?: string;
+  /** A paired route that connected: socket open, hello answered, `ade/initialize` answered (ms from the attempt's start). */
+  phases?: { socketMs: number | null; helloMs: number | null; initializeMs: number | null };
 };
 
 export type RemoteRuntimeConnectionRoute = {
@@ -484,7 +486,12 @@ export type RemoteRuntimeDoctorCheck = {
   route: RemoteRuntimeRouteKind;
   endpoint: string;
   ok: boolean;
+  /** The route's handshake: socket open and hello answered. */
   latencyMs?: number;
+  /** Heartbeat pings answered after the handshake (up to 5), and their round trips. Paired routes that logged in only. */
+  pingCount?: number;
+  rttP50Ms?: number;
+  rttP95Ms?: number;
   error?: string;
   /** What failed, classified from the error. Absent on older desktops. */
   failure?: RemoteRuntimeDoctorFailure;

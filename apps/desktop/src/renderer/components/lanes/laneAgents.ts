@@ -231,6 +231,45 @@ export function buildLaneAgents(
 
 const EMPTY_LANE_AGENTS: Map<string, LaneAgent[]> = new Map();
 
+/**
+ * The roster each machine's lanes last showed, by pin key and lane set, so a
+ * Lanes page that mounts again (a tab switch back) paints its agents at once
+ * instead of an empty list that fills in and moves rows between State groups.
+ * Kept in memory only; a few entries (one per machine copy the page showed).
+ */
+type KeptRoster = {
+  laneKey: string;
+  chatsById: ReadonlyMap<string, AgentChatSessionSummary>;
+  byLane: Map<string, LaneAgent[]>;
+  /** When the last full read landed; within `ROSTER_REUSE_MS` a remount reads nothing. */
+  readAtMs: number;
+};
+const keptRosters = new Map<string, KeptRoster>();
+const MAX_KEPT_ROSTERS = 8;
+/**
+ * A remount this soon after a full read takes the kept roster as current. The
+ * page hears every chat event while it is mounted; this is only the time it
+ * was away (a quick tab switch), so a chat started meanwhile on another page
+ * shows within this window at most later than before.
+ */
+const ROSTER_REUSE_MS = 10_000;
+
+function keptRoster(pinKey: string | null, laneKey: string): KeptRoster | null {
+  if (!pinKey || !laneKey) return null;
+  const kept = keptRosters.get(pinKey);
+  return kept && kept.laneKey === laneKey ? kept : null;
+}
+
+function keepRoster(pinKey: string, laneKey: string, roster: Omit<KeptRoster, "laneKey">): void {
+  keptRosters.delete(pinKey);
+  keptRosters.set(pinKey, { laneKey, ...roster });
+  while (keptRosters.size > MAX_KEPT_ROSTERS) {
+    const oldest = keptRosters.keys().next().value;
+    if (oldest === undefined) break;
+    keptRosters.delete(oldest);
+  }
+}
+
 function sameLaneAgents(a: readonly LaneAgent[] | undefined, b: readonly LaneAgent[]): boolean {
   if (!a || a.length !== b.length) return false;
   for (let index = 0; index < a.length; index += 1) {
@@ -267,12 +306,16 @@ function sameLaneAgents(a: readonly LaneAgent[] | undefined, b: readonly LaneAge
  * nothing is read or subscribed.
  */
 export function useLaneAgents(laneIds: string[], pin: OpenProjectBinding | null): Map<string, LaneAgent[]> {
-  const [byLane, setByLane] = useState<Map<string, LaneAgent[]>>(EMPTY_LANE_AGENTS);
+  const pinKey = pin?.key ?? null;
+  const laneKey = useMemo(() => [...laneIds].sort().join(","), [laneIds]);
+  // The roster the page last held for this machine and these lanes: a remount
+  // (a tab switch back) shows it at once, and the next read replaces it.
+  const [byLane, setByLane] = useState<Map<string, LaneAgent[]>>(
+    () => keptRoster(pinKey, laneKey)?.byLane ?? EMPTY_LANE_AGENTS,
+  );
   const pinRef = useRef(pin);
   pinRef.current = pin;
-  const pinKey = pin?.key ?? null;
   const projectRoot = useAppStore(selectActiveProjectRoot);
-  const laneKey = useMemo(() => [...laneIds].sort().join(","), [laneIds]);
   const refreshTimerRef = useRef<number | null>(null);
   const refreshInFlightRef = useRef(false);
   const refreshQueuedRef = useRef(false);
@@ -280,7 +323,7 @@ export function useLaneAgents(laneIds: string[], pin: OpenProjectBinding | null)
   const fullRefreshDueRef = useRef(true);
   const staleChatIdsRef = useRef(new Set<string>());
   /** The chats of the listed lanes, by id, as the last read left them. */
-  const chatsByIdRef = useRef(new Map<string, AgentChatSessionSummary>());
+  const chatsByIdRef = useRef(new Map<string, AgentChatSessionSummary>(keptRoster(pinKey, laneKey)?.chatsById ?? []));
   const byLaneRef = useRef(byLane);
 
   const commit = useCallback((next: Map<string, LaneAgent[]>) => {
@@ -313,7 +356,10 @@ export function useLaneAgents(laneIds: string[], pin: OpenProjectBinding | null)
 
         const ids = laneKey ? laneKey.split(",") : [];
         const listPin = pinRef.current;
-        if (!ids.length || !listPin) {
+        // No lanes asked for: the page is parked. It reads nothing and keeps
+        // what it shows, so coming back paints the same roster.
+        if (!ids.length) return;
+        if (!listPin) {
           chatsByIdRef.current = new Map();
           if (byLaneRef.current.size > 0) {
             byLaneRef.current = EMPTY_LANE_AGENTS;
@@ -372,6 +418,15 @@ export function useLaneAgents(laneIds: string[], pin: OpenProjectBinding | null)
           buildLaneAgents(chatByLane.get(laneId) ?? [], cliByLane.get(laneId) ?? []),
         ] as const);
         commit(new Map(entries));
+        // A read of another pin since (a tab switch) must not write under this one.
+        if (pinRef.current?.key === listPin.key) {
+          keepRoster(listPin.key, laneKey, {
+            chatsById: chatsByIdRef.current,
+            byLane: byLaneRef.current,
+            // Only a full read restarts the reuse window: a partial one saw only its chats.
+            readAtMs: full && chat ? Date.now() : keptRoster(listPin.key, laneKey)?.readAtMs ?? 0,
+          });
+        }
       } while (refreshQueuedRef.current);
     } finally {
       refreshInFlightRef.current = false;
@@ -383,8 +438,27 @@ export function useLaneAgents(laneIds: string[], pin: OpenProjectBinding | null)
   useEffect(() => {
     // Re-run when the active project changes; listSessionsCached keys by active project.
     void projectRoot;
+    if (!laneKey) return;
+    // The page is back within a few seconds of a full read for these lanes on
+    // this machine (a tab switch): the kept roster is that read, and the
+    // events below keep it current from here. Older, it is read again behind
+    // the kept rows.
+    const kept = keptRoster(pinKey, laneKey);
+    if (kept) {
+      if (byLaneRef.current !== kept.byLane) {
+        byLaneRef.current = kept.byLane;
+        chatsByIdRef.current = new Map(kept.chatsById);
+        setByLane(kept.byLane);
+      }
+      if (Date.now() - kept.readAtMs < ROSTER_REUSE_MS) {
+        fullRefreshDueRef.current = false;
+        return;
+      }
+    }
     fullRefreshDueRef.current = true;
     void refresh();
+    // `refresh` carries `laneKey` and `pinKey`.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [projectRoot, refresh]);
 
   useEffect(() => {

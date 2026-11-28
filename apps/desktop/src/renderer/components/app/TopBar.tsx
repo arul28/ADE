@@ -149,7 +149,7 @@ import {
 } from "../../lib/workSidebarBrowserResize";
 import { settingsRouteFor } from "../settings/settingsManifest";
 import { AccountAvatar } from "../account/AccountAvatar";
-import { useAccountStatus } from "../../lib/account";
+import { useAccountStatus, useAccountUserId } from "../../lib/account";
 import { fixedFrameOf, fixedRect, fixedViewport } from "../../lib/webZoom";
 import { isAdeAvailable } from "../../lib/adeAvailability";
 import { useProjectTabStripOverflow } from "./useProjectTabStripOverflow";
@@ -171,6 +171,17 @@ function frontOfWindow(): WindowFront {
 }
 
 /**
+ * True for a normalized origin that names a hosted repository
+ * (`github.com/owner/name`). A folder path normalizes too ("C:\x" reads as
+ * `c/\x`, "https://C:\x" as `c/x`); ADE Cloud has nothing to clone there.
+ */
+function isHostedRepositoryOrigin(origin: string | null | undefined): origin is string {
+  if (!origin || /[\\\s]/.test(origin)) return false;
+  const [host = "", ...path] = origin.split("/");
+  return /^[a-z0-9-]+(\.[a-z0-9-]+)+(:\d+)?$/i.test(host) && path.filter(Boolean).length >= 2;
+}
+
+/**
  * The ADE Cloud tab of a saved repository tab whose copy is `copy`. The tab
  * id names an account project (`ap_…`) or a repository (`repo:…`); a second
  * checkout's tab is keyed by its binding, so its repository comes from the
@@ -181,7 +192,7 @@ function adeCloudProjectForCopy(tabId: string, displayName: string, copy: Remote
   const fromTab = adeCloudProjectForTabId(tabId, displayName);
   const gitOriginUrl = fromTab.gitOriginUrl ?? copy.gitOriginUrl?.trim() ?? null;
   const origin = normalizeGitRemoteIdentity(gitOriginUrl);
-  if (!gitOriginUrl || !origin) return null;
+  if (!gitOriginUrl || !isHostedRepositoryOrigin(origin)) return null;
   return {
     ...fromTab,
     accountProjectId: named ? tabId : `repo:${origin}`,
@@ -1497,11 +1508,20 @@ export function TopBar({
    * opens its copy when the computer is back. False when the tab stays: a
    * connected computer that refused the open keeps the error banner, a folder
    * with no repository has no ADE Cloud tab, and a later choice (another
-   * open, or Home) owns the front. `frontBefore` is `frontOfWindow()` taken
+   * open, or Home) owns the front. Signed out, or for an origin that is a
+   * folder rather than a hosted repository, a warm tab keeps its cached view
+   * and the "Can't reach" banner (`remoteOpenFailure`) instead.
+   * `frontBefore` is `frontOfWindow()` taken
    * just before the open started. An open refused because the computer is
    * asleep falls back even while its link still reads connected (a sleeping
    * computer's relay can look open).
    */
+  // ADE Cloud is the account's machine: signed out there is no ADE Cloud tab
+  // to move to. The shared status is kept current by the account surfaces;
+  // this reads nothing itself.
+  const accountUserId = useAccountUserId();
+  const signedInRef = useRef(accountUserId != null);
+  signedInRef.current = accountUserId != null;
   const moveFailedOpenToAdeCloud = useCallback((
     binding: RemoteOpenProjectBinding,
     adeCloud: AdeCloudBindingProject | null,
@@ -1514,7 +1534,7 @@ export function TopBar({
     const store = useAppStore.getState();
     const front = frontOfWindow();
     const chosenSince = front.bindingKey !== frontBefore.bindingKey || front.newTab !== frontBefore.newTab;
-    if (connected || !adeCloud || store.projectTransition || chosenSince) return false;
+    if (connected || !adeCloud || !signedInRef.current || store.projectTransition || chosenSince) return false;
     const nextRemoteTabs = openRemoteProjectTabsRef.current.filter((entry) => entry.key !== binding.key);
     openRemoteProjectTabsRef.current = nextRemoteTabs;
     setOpenRemoteProjectTabs(nextRemoteTabs);
@@ -1898,7 +1918,10 @@ export function TopBar({
     if (isAdeCloudTargetId(tab.targetId)) return null;
     const group = tabGroupsRef.current.find((entry) =>
       entry.machines.some((machine) => machine.bindingKey === tab.key));
-    if (!group?.origin) return null;
+    // A folder origin ("repo:c/\users…") names no repository ADE Cloud can open.
+    if (!isHostedRepositoryOrigin(group?.origin)) return null;
+    const stampedOrigin = tab.gitOriginUrl?.trim() || null;
+    if (stampedOrigin && !isHostedRepositoryOrigin(normalizeGitRemoteIdentity(stampedOrigin))) return null;
     // A group keyed by a folder (a second clone's tab) names its
     // repository apart.
     const keyedByFolder = group.machines.some((machine) => machine.bindingKey === group.id);
@@ -1911,7 +1934,7 @@ export function TopBar({
       accountProjectId: repositoryId,
       displayName: recordNameForRef.current(group) ?? tab.displayName,
       // A copy with no stamped origin still names its repository: the group has it.
-      gitOriginUrl: tab.gitOriginUrl?.trim() || `https://${group.origin}`,
+      gitOriginUrl: stampedOrigin ?? `https://${group.origin}`,
       iconDataUrl: tab.iconDataUrl ?? null,
     };
   }, []);
@@ -1925,8 +1948,12 @@ export function TopBar({
         return Promise.resolve();
       }
       carryRouteToCopy(remoteBinding?.key ?? project?.rootPath ?? null, binding.key, tabGroupsRef.current);
+      const switching = switchRemoteProject(binding.targetId, binding.projectId);
+      // Read after the switch's synchronous part: a warm tab is already in
+      // front by now (its open runs behind it), a first open is not. Either
+      // way this is the front the open's own outcome may still change.
       const frontBefore = frontOfWindow();
-      return switchRemoteProject(binding.targetId, binding.projectId).then(() => {}).catch((error: unknown) => {
+      return switching.then(() => {}).catch((error: unknown) => {
         moveFailedOpenToAdeCloud(binding, adeCloudTabFor(binding), frontBefore, error);
       });
     },

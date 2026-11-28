@@ -682,6 +682,16 @@ const SLOW_REQUIRED_SEND_MS = 1_000;
 export const REQUIRED_SEND_MAX_BUFFERED_BYTES = 16 * 1024 * 1024;
 const SEND_AND_WAIT_TIMEOUT_MS = 15_000;
 const DEFAULT_SYNC_MESSAGE_TIMEOUT_MS = 60_000;
+/** How long one command holds its peer's queue before it goes on running off it (`handleCommandEnvelope`). */
+const COMMAND_QUEUE_HOLD_MS = 15_000;
+
+/** One command's budget, shared between its envelope's timer and `handleCommand` through its abort signal. */
+type CommandBudgetState = {
+  read: boolean;
+  budgetMs: number;
+  /** Set by `handleCommand`: answers a read that ran out of budget. */
+  onExpired: (() => void) | null;
+};
 const DEFAULT_SYNC_SLOW_COMMAND_MS = 5_000;
 export const SYNC_HOST_CHAT_ACTIVE_BACKGROUND_BACKPRESSURE_BYTES = 512 * 1024;
 export const SYNC_HOST_CHAT_ACTIVE_CHANGESET_BATCH_BYTES = 64 * 1024;
@@ -7292,6 +7302,8 @@ export function createSyncHostService(args: SyncHostServiceArgs) {
     }
   }
 
+  const commandBudgetBySignal = new WeakMap<AbortSignal, CommandBudgetState>();
+
   async function handleCommand(
     peer: PeerState,
     requestId: string | null,
@@ -7471,6 +7483,34 @@ export function createSyncHostService(args: SyncHostServiceArgs) {
       message: `Executing ${payload.action}.`,
     });
 
+    // One answer per command: a read that ran out of budget was answered with
+    // its timeout, and its late result (a handler that ignored the abort) is
+    // not sent after it.
+    let answered = false;
+    const answer = (result: SyncCommandResultPayload): void => {
+      if (answered) return;
+      answered = true;
+      sendResult(acceptedRecord, result);
+    };
+    const budget = commandBudgetBySignal.get(signal);
+    if (budget?.read) {
+      budget.onExpired = () => {
+        if (answered) return;
+        // A resend of this id runs the read again instead of replaying the timeout.
+        if (commandCacheKey && mobileCommandResultCache.get(commandCacheKey) === acceptedRecord) {
+          mobileCommandResultCache.delete(commandCacheKey);
+        }
+        answer({
+          commandId,
+          ok: false,
+          error: {
+            code: "command_timeout",
+            message: `${payload.action} took longer than ${Math.round(budget.budgetMs / 1000)} s on this computer. Try again.`,
+          },
+        });
+      };
+    }
+
     const execute = async (): Promise<void> => {
       try {
         const executor = shouldRouteToProject && args.remoteCommandExecutor
@@ -7595,13 +7635,13 @@ export function createSyncHostService(args: SyncHostServiceArgs) {
         // Create-in-place (possibly into another project) adds a lane/chat row the
         // hub must see; nudge the roster (coalesced, no-op without subscribers).
         if (ROSTER_DIRTYING_COMMAND_ACTIONS.has(payload.action)) markRosterDirty();
-        sendResult(acceptedRecord, {
+        answer({
           commandId,
           ok: true,
           result: decorateCommandResult(payload.action, created),
         });
       } catch (error) {
-        sendResult(acceptedRecord, commandErrorResult(commandId, error));
+        answer(commandErrorResult(commandId, error));
       }
     };
     // A command that runs for minutes (an update downloading and installing)
@@ -7833,29 +7873,94 @@ export function createSyncHostService(args: SyncHostServiceArgs) {
     return true;
   }
 
+  /**
+   * A command's two clocks (ADE-123). Every other envelope keeps the single
+   * message timeout below, which closes the socket.
+   *
+   * - The queue hold: a command holds this peer's queue (the requests behind
+   *   it) for at most COMMAND_QUEUE_HOLD_MS. Past it the command keeps running
+   *   off the queue, as `machine.updateAndRestart` always did, and the requests
+   *   behind it go on. 15 s sits under the phone's 30 s default wait, so a slow
+   *   pull no longer makes the phone time out everything sent after it.
+   * - The budget: the command's own (`budgetMs` on its registration) or the
+   *   message timeout (60 s). A read past it is aborted and gets an error
+   *   result for that request alone; its record is dropped, so a resend runs it
+   *   again. A write past it keeps running and its real outcome is sent when it
+   *   lands, to this request and to every resend of its command id (the
+   *   command ledger): ADE never reports a failure for work that then succeeds.
+   *
+   * The socket is never closed for a command. It used to be (4002), which
+   * failed every other request on the connection while the slow command went
+   * on running; the exactly-once guarantee that close was protecting is the
+   * command ledger's, and the ledger needs no close.
+   */
+  function handleCommandEnvelope(peer: PeerState, envelope: ParsedSyncEnvelope): Promise<void> {
+    const action = toOptionalString((envelope.payload as Partial<SyncCommandPayload> | null)?.action) ?? "unknown";
+    const read = isConcurrentReadEnvelope(envelope);
+    const budgetMs = commandBudgetMsFor(action);
+    const holdMs = Math.min(COMMAND_QUEUE_HOLD_MS, budgetMs);
+    const operationController = new AbortController();
+    peer.inFlightOperationControllers.add(operationController);
+    const budget: CommandBudgetState = { read, budgetMs, onExpired: null };
+    commandBudgetBySignal.set(operationController.signal, budget);
+    const startedAtMs = Date.now();
+    const budgetTimer = setTimeout(() => {
+      const fields = {
+        action,
+        durationMs: Math.max(budgetMs, Date.now() - startedAtMs),
+        peerKind: usageClientSurfaceFromPeer(peer.metadata?.deviceType, peer.metadata?.platform),
+      };
+      if (read) {
+        args.logger.warn("sync_host.command_timed_out", { ...fields, timedOut: true, stillRunning: false });
+        operationController.abort(new Error(`Timed out handling sync message command after ${budgetMs}ms.`));
+        budget.onExpired?.();
+        return;
+      }
+      // A long write (a pull, a lane delete) is not a fault: it answers when it lands.
+      args.logger.info("sync_host.command_still_running", fields);
+    }, budgetMs);
+    budgetTimer.unref?.();
+    let released = false;
+    const work = handleMessage(peer, envelope, operationController.signal).finally(() => {
+      clearTimeout(budgetTimer);
+      peer.inFlightOperationControllers.delete(operationController);
+    });
+    // Once released, the queue no longer reports this command's failure.
+    work.catch((error) => {
+      if (!released) return;
+      args.logger.warn("sync_host.message_failed", {
+        error: error instanceof Error ? error.message : String(error),
+        peerDeviceId: peer.metadata?.deviceId ?? null,
+        messageType: envelope.type,
+        requestId: envelope.requestId ?? null,
+        offQueue: true,
+      });
+    });
+    let holdTimer: ReturnType<typeof setTimeout> | null = null;
+    const hold = new Promise<void>((resolve) => {
+      holdTimer = setTimeout(() => {
+        released = true;
+        resolve();
+      }, holdMs);
+      holdTimer.unref?.();
+    });
+    return Promise.race([work, hold]).finally(() => {
+      if (holdTimer) clearTimeout(holdTimer);
+    });
+  }
+
+  function commandBudgetMsFor(action: string): number {
+    return remoteCommandService.getBudgetMs?.(action) ?? messageTimeoutMs;
+  }
+
   function handleMessageWithTimeout(peer: PeerState, envelope: ParsedSyncEnvelope): Promise<void> {
+    if (envelope.type === "command") return handleCommandEnvelope(peer, envelope);
     const operationGeneration = peer.lifecycleGeneration;
     const operationController = new AbortController();
     peer.inFlightOperationControllers.add(operationController);
-    const operationStartedAtMs = Date.now();
     let timer: ReturnType<typeof setTimeout> | null = null;
     const timeout = new Promise<never>((_resolve, reject) => {
       timer = setTimeout(() => {
-        const durationMs = Math.max(messageTimeoutMs, Date.now() - operationStartedAtMs);
-        if (envelope.type === "command") {
-          const action = toOptionalString(
-            (envelope.payload as Partial<SyncCommandPayload> | null)?.action,
-          ) ?? "unknown";
-          args.logger.warn("sync_host.command_timed_out", {
-            action,
-            durationMs,
-            peerKind: usageClientSurfaceFromPeer(
-              peer.metadata?.deviceType,
-              peer.metadata?.platform,
-            ),
-            timedOut: true,
-          });
-        }
         operationController.abort(
           new Error(`Timed out handling sync message ${envelope.type} after ${messageTimeoutMs}ms.`),
         );

@@ -166,6 +166,8 @@ vi.mock("../../state/appStore", async (importOriginal) => {
     useAppStore,
     useAppStoreApi,
     useRootAppStore: useAppStore,
+    // One fake store stands for the surface and the root.
+    rootAppStoreApi: appStoreApi,
   };
 });
 

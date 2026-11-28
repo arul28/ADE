@@ -132,7 +132,18 @@ export function formatGitHubSnapshotError(err: unknown): string {
   if (/github (token|auth) missing/i.test(message)) {
     return "Connect GitHub in Settings with gh auth or a PAT to sync pull requests.";
   }
+  if (isGitHubRateLimitMessage(message)) {
+    const resets = /resets at ([^)]+)\)/i.exec(message)?.[1]?.trim();
+    return `${GITHUB_RATE_LIMITED_NOTICE}${resets ? ` until ${resets}` : ""}. Showing the pull requests ADE read last.`;
+  }
   return message || "Unable to sync pull requests.";
+}
+
+/** The start of the notice the PRs list shows while GitHub refuses for a spent quota. */
+export const GITHUB_RATE_LIMITED_NOTICE = "GitHub is rate limited";
+
+export function isGitHubRateLimitMessage(message: string | null | undefined): boolean {
+  return Boolean(message && (/rate limit/i.test(message) || message.startsWith(GITHUB_RATE_LIMITED_NOTICE)));
 }
 
 function isKnownPrState(value: unknown): value is PrSummary["state"] {

@@ -124,6 +124,22 @@ describe("createRequiredChecksResolver", () => {
     expect(apiRequest).toHaveBeenCalledTimes(1);
   });
 
+  it("answers a burst of reads at once with one read, a 'no protection' 404 included", async () => {
+    // Every PR detail open asks for its base branch; a pane that reopened 190
+    // times sent the branch-protection 404 once per open.
+    const { apiRequest, instance } = resolver(async (path) => {
+      if (path.includes("/rules/branches/")) return { data: [] };
+      throw Object.assign(new Error("Branch not protected"), { status: 404 });
+    });
+
+    const answers = await Promise.all(Array.from({ length: 20 }, () => instance.resolve(repo, "main", false)));
+    await instance.resolve(repo, "main", false);
+
+    expect(answers.every((answer) => answer.source === "rulesets" && answer.contexts?.length === 0)).toBe(true);
+    // One rulesets read and one protection read, for all 21.
+    expect(apiRequest).toHaveBeenCalledTimes(2);
+  });
+
   it("does not serve one branch's requirements to another", async () => {
     const { instance } = resolver(async (path) => {
       if (!path.includes("/rules/branches/")) return { data: {} };

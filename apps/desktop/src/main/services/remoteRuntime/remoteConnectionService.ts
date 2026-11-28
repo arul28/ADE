@@ -139,6 +139,7 @@ import { isMachineScopeOlderBrainError, MACHINE_SCOPE_PROJECT_ID, machineScopeDo
 import { WOKEN_MACHINE_CONNECT_WAIT_MS } from "../../../shared/wokenMachine";
 import { BRAND } from "../../../shared/brand";
 import { PRODUCT_NAME_PATTERN } from "../../../shared/brandNames";
+import { checkLinkAlive, LINK_PING_TIMEOUT_MS } from "./remoteLinkLiveness";
 
 type StatusPatch = Partial<Omit<RemoteRuntimeConnectionStatus, "target">>;
 
@@ -149,6 +150,8 @@ const LINK_SUMMARY_MAX_SAMPLES = 60;
 type LinkSummaryPeriod = {
   startedAt: number;
   rttMs: number[];
+  /** The route each round trip in rttMs went over (lan, tailnet, relay, ssh). */
+  rttRoutes: string[];
   drops: number;
   switches: number;
   /** The connection's byte counters at the start of the period. */
@@ -293,6 +296,20 @@ const RECONNECT_CALL_WAIT_MS = 8_000;
 /** Network changes that come together (a Wi-Fi rejoin) redial once. */
 const NETWORK_CHANGE_DEBOUNCE_MS = 1_000;
 const DISCOVERED_ENDPOINT_REFRESH_INTERVAL_MS = 60_000;
+
+/** One link summary period's round trips, grouped by route. */
+function rttByRoute(summary: Pick<LinkSummaryPeriod, "rttMs" | "rttRoutes">): Record<string, { samples: number; p50Ms: number | null; p95Ms: number | null }> {
+  const byRoute = new Map<string, number[]>();
+  summary.rttMs.forEach((rtt, index) => {
+    const route = summary.rttRoutes[index] ?? "unknown";
+    byRoute.set(route, [...(byRoute.get(route) ?? []), rtt]);
+  });
+  return Object.fromEntries([...byRoute].map(([route, samples]) => [route, {
+    samples: samples.length,
+    p50Ms: percentileMs(samples, 50),
+    p95Ms: percentileMs(samples, 95),
+  }]));
+}
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -532,6 +549,8 @@ export class RemoteConnectionService {
    * failure (a new `lastErrorInfo` object) or connects.
    */
   private readonly personFixReleasedFailureByTargetId = new Map<string, unknown>();
+  /** The connection whose phases were last logged, per machine (`logConnectPhases`). */
+  private readonly loggedConnectMarkByTargetId = new Map<string, string>();
   /** Strictly increasing, so a window can always tell the newer of two snapshots. */
   private lastSnapshotAt = 0;
   /** Machine and id pairs already logged by `noteUnroutedProjectId`. */
@@ -748,6 +767,7 @@ export class RemoteConnectionService {
     for (const targetId of removedTargetIds) {
       this.bumpDisconnectGeneration(targetId);
       this.pool.disconnect(targetId);
+      this.pool.forgetResults?.(targetId);
       this.statusById.delete(targetId);
       this.slowLinkMeasures.delete(targetId);
       this.linkSummaries.delete(targetId);
@@ -837,7 +857,11 @@ export class RemoteConnectionService {
     const summary = this.linkSummaryFor(targetId);
     if (typeof sample.rttMs === "number") {
       summary.rttMs.push(Math.round(sample.rttMs));
-      if (summary.rttMs.length > LINK_SUMMARY_MAX_SAMPLES) summary.rttMs.shift();
+      summary.rttRoutes.push(this.statusById.get(targetId)?.route?.kind ?? "unknown");
+      if (summary.rttMs.length > LINK_SUMMARY_MAX_SAMPLES) {
+        summary.rttMs.shift();
+        summary.rttRoutes.shift();
+      }
     }
     if (sample.drop) summary.drops += 1;
     const next = slowLinkStatus(measure, normalizeSlowLinkPreference(target.slowLinkMode));
@@ -866,10 +890,34 @@ export class RemoteConnectionService {
   private linkSummaryFor(targetId: string): LinkSummaryPeriod {
     let summary = this.linkSummaries.get(targetId);
     if (!summary) {
-      summary = { startedAt: Date.now(), rttMs: [], drops: 0, switches: 0, traffic: null };
+      summary = { startedAt: Date.now(), rttMs: [], rttRoutes: [], drops: 0, switches: 0, traffic: null };
       this.linkSummaries.set(targetId, summary);
     }
     return summary;
+  }
+
+  /**
+   * One line per connect that opened: which route, how long each route tried
+   * took, and the phases of the one that connected (socket, hello,
+   * `ade/initialize`). No addresses: route kinds and times only.
+   */
+  private logConnectPhases(result: RemoteRuntimeConnectResult): void {
+    const route = result.route;
+    if (!route) return;
+    // A connect that joined the open connection returns its result again: logged once.
+    const mark = route.correlationId ?? String(result.target.lastConnectedAt ?? "");
+    if (this.loggedConnectMarkByTargetId.get(result.target.id) === mark) return;
+    this.loggedConnectMarkByTargetId.set(result.target.id, mark);
+    const connected = [...(route.attempts ?? [])].reverse().find((attempt) => attempt.outcome === "connected");
+    this.options.logger?.info("remote.connect_phases", {
+      targetId: result.target.id,
+      route: route.kind,
+      latencyMs: route.latencyMs ?? null,
+      socketMs: connected?.phases?.socketMs ?? null,
+      helloMs: connected?.phases?.helloMs ?? null,
+      initializeMs: connected?.phases?.initializeMs ?? null,
+      tried: (route.attempts ?? []).map((attempt) => ({ kind: attempt.kind, outcome: attempt.outcome, durationMs: attempt.durationMs, ...(attempt.failure ? { failure: attempt.failure } : {}) })),
+    });
   }
 
   /** What this desktop tells the machine about the link on the maintenance ping. */
@@ -900,6 +948,8 @@ export class RemoteConnectionService {
       rttP50Ms: percentileMs(summary.rttMs, 50),
       rttP95Ms: percentileMs(summary.rttMs, 95),
       rttMaxMs: summary.rttMs.length ? Math.max(...summary.rttMs) : null,
+      // Each round trip by the route it went over: a link that moved (LAN to relay) shows both.
+      rttByRoute: rttByRoute(summary),
       drops: summary.drops,
       slow: this.statusById.get(targetId)?.slowLink?.active === true,
       slowReason: this.statusById.get(targetId)?.slowLink?.reason ?? null,
@@ -907,7 +957,7 @@ export class RemoteConnectionService {
       bytesIn: traffic ? traffic.bytesIn - (fresh ? 0 : previous!.bytesIn) : null,
       bytesOut: traffic ? traffic.bytesOut - (fresh ? 0 : previous!.bytesOut) : null,
     });
-    this.linkSummaries.set(targetId, { startedAt: now, rttMs: [], drops: 0, switches: 0, traffic });
+    this.linkSummaries.set(targetId, { startedAt: now, rttMs: [], rttRoutes: [], drops: 0, switches: 0, traffic });
   }
 
   setAutoConnect(targetId: string, enabled: boolean): RemoteRuntimeTarget {
@@ -1155,6 +1205,8 @@ export class RemoteConnectionService {
       ? this.pairedStore.getForReference(target.pairedMachine)
       : null;
     this.disconnect(targetId);
+    // Its kept read results go with it (a drop keeps them; a removal does not).
+    this.pool.forgetResults?.(targetId);
     this.manuallyDisconnectedTargetIds.delete(targetId);
     this.clearAutomaticReconnectState(targetId);
     this.endDropRecovery(targetId);
@@ -1347,7 +1399,13 @@ export class RemoteConnectionService {
     const quietRedial = (!explicit || unattended)
       && this.inFastRedial(target.id)
       && this.statusById.get(target.id)?.state === "error";
-    this.mergeStatus(target.id, quietRedial
+    // A connect that finds the link open (switching to a tab of a connected
+    // machine) dials nothing, so the windows keep seeing it connected. For
+    // that moment "connecting" read as offline: the tab's pin went null and a
+    // warm tab emptied its list until its next read.
+    const reusesOpenLink = this.statusById.get(target.id)?.state === "connected"
+      && this.pool.hasEntry?.(target.id) === true;
+    this.mergeStatus(target.id, quietRedial || reusesOpenLink
       ? { lastAttemptedAt: Date.now() }
       : { state: "connecting", lastAttemptedAt: Date.now(), lastError: null });
     try {
@@ -1411,6 +1469,7 @@ export class RemoteConnectionService {
         lastAttemptedAt: Date.now(),
         lastError: null,
       });
+      this.logConnectPhases(connectedResult);
       this.clearAutomaticReconnectState(connectedResult.target.id);
       this.hostReturnWatches.stop(connectedResult.target.id);
       this.endDropRecovery(connectedResult.target.id);
@@ -2381,22 +2440,36 @@ export class RemoteConnectionService {
       if (status?.state === "connected") {
         if (this.latencyProbeTargetIds.has(target.id)) continue;
         this.latencyProbeTargetIds.add(target.id);
-        const startedAt = Date.now();
         try {
-          const pong = await this.pool.callMachineForTarget(
-            target,
-            "ping",
+          // The same ping as always, now with its own wait (it used to wait the
+          // RPC client's 10 minutes) and one quick retry: a link that stays
+          // silent through both is down (`remoteLinkLiveness.ts`).
+          const start = () => checkLinkAlive(
+            {
+              // A closed connection fails the pool's call with a connection error.
+              isClosed: () => false,
+              lastInboundAt: () => this.pool.lastInboundAt?.(target.id) ?? null,
+              call: (method, params, callOptions) => this.pool.callMachineForTarget(target, method, params, callOptions),
+            },
             // An older machine ignores the report; a newer one logs it.
             { link: this.clientLinkReport(target.id) },
-            {
-              timeoutMs: options.pingTimeoutMs,
-            },
+            { timeoutMs: options.pingTimeoutMs ?? LINK_PING_TIMEOUT_MS },
           );
+          // A call waiting on this link may have its check out already: join
+          // it. When that check finds the link down, it closes the connection
+          // and the eviction listener takes the drop from there.
+          const { check, started } = this.pool.shareLinkCheck?.(target.id, start) ?? { check: start(), started: true };
+          const verdict = await check;
+          if (!verdict.alive && !started) continue;
+          if (!verdict.alive) throw verdict.error;
+          // Only other traffic proved the link: no round trip to sample.
+          if (verdict.rttMs == null) continue;
+          const pong = verdict.reply;
           // A machine whose ADE froze answers late, and says so: that round
           // trip measured the freeze, not the network, so it is not a sample.
           const hostFrozenMs = Number((pong as Partial<RuntimePingReply> | null | undefined)?.hostFrozenMs);
           if (Number.isFinite(hostFrozenMs) && hostFrozenMs > 0) continue;
-          const latencyMs = Date.now() - startedAt;
+          const latencyMs = verdict.rttMs;
           const currentRoute = this.statusById.get(target.id)?.route;
           if (currentRoute) {
             this.mergeStatus(target.id, {

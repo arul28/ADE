@@ -13,6 +13,7 @@ import { Banner, InlineErrorNotice } from "../../ui/notice";
 import { ToolLogo } from "../../terminals/ToolLogos";
 import { COLORS, SANS_FONT } from "../laneDesignTokens";
 import { BRAND } from "../../../../shared/brand";
+import { useProjectPageShown } from "../../app/projectPageShown";
 
 /** What one open session in the lane is doing, for the dialog. */
 export type LaneActiveWorkRow = {
@@ -92,7 +93,7 @@ function plural(count: number, one: string, many = `${one}s`): string {
  * caller's `onContinue` switches there too.
  */
 export function LaneActiveWorkDialog({
-  open,
+  open: openRequested,
   laneId,
   laneName,
   pin,
@@ -115,6 +116,10 @@ export function LaneActiveWorkDialog({
   onContinue: () => void;
   onCancel: () => void;
 }) {
+  // Parked behind another project: no portal over it, and none of the reads,
+  // subscription or backstop below; all come back when the page shows.
+  const pageShown = useProjectPageShown();
+  const open = openRequested && pageShown;
   const machineEntry = useMachineEntryForBinding(pin);
   const onTabMachine = usePinTargetsTab(pin);
   // Read mid-sentence ("on this computer"), so ADE's own machine is lower case.

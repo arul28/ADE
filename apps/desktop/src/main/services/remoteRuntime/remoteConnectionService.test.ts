@@ -26,6 +26,7 @@ import {
   RemoteConnectionService,
 } from "./remoteConnectionService";
 import type { RemoteTargetRegistry } from "./remoteTargetRegistry";
+import { RemoteLinkSilentError } from "./remoteLinkLiveness";
 import {
   PairedRuntimeRelayAuthRequiredError,
   PairedRuntimeRpcOverBudgetError,
@@ -744,6 +745,15 @@ describe("RemoteConnectionService", () => {
     expect(forward.localPort).toBe(57_000);
     expect(pool.connect).toHaveBeenCalledTimes(1);
     expect(snapshots).toHaveLength(0);
+
+    // Switching to a tab of this machine connects again (explicitly) on the open
+    // link. The windows read "connecting" as offline: the tab's pin went null
+    // and a warm tab's list went blank until its next read.
+    await service.connect(remote.id, { explicit: true });
+    const states = snapshots.map((snapshot) => (snapshot as { connections: Array<{ state: string }> }).connections[0]?.state);
+    expect(states).not.toContain("connecting");
+    expect(service.snapshot().connections[0]?.state).toBe("connected");
+    snapshots.length = 0;
 
     (pool.callActionForTarget as ReturnType<typeof vi.fn>).mockRejectedValueOnce(
       new Error("Remote runtime connection was interrupted."),
@@ -2271,7 +2281,20 @@ describe("RemoteConnectionService", () => {
     }
   });
 
-  it("does not disconnect a healthy client when a resume probe request times out", async () => {
+  // The maintenance ping decides when a link that went silent (the other
+  // machine asleep, a Wi-Fi switch) is down: only when two pings in a row get
+  // nothing back and nothing else arrived meanwhile. One slow round trip, or a
+  // busy link whose ping waits behind other bytes, keeps the connection.
+  const pingTimeout = () => new Error("Remote ADE service timed out waiting for method ping (5000ms).");
+  // `joined`: a call waiting on the link already has its check out and found
+  // the link down. The maintenance sends no ping of its own and leaves the
+  // drop to that check (it closes the connection; the eviction listener takes it).
+  it.each([
+    { name: "a ping that times out, then one that answers", replies: ["timeout", "pong"], traffic: false, down: false, joined: false },
+    { name: "two timed-out pings on a link still receiving other bytes", replies: ["timeout", "timeout"], traffic: true, down: false, joined: false },
+    { name: "two timed-out pings on a silent link", replies: ["timeout", "timeout"], traffic: false, down: true, joined: false },
+    { name: "a waiting call's check already out on a silent link", replies: [], traffic: false, down: false, joined: true },
+  ])("maintenance ping: $name", async ({ replies, traffic, down, joined }) => {
     const previouslyConnected = target("previously-connected", 1_700_000_000);
     const registry = {
       list: vi.fn(() => [previouslyConnected]),
@@ -2279,16 +2302,24 @@ describe("RemoteConnectionService", () => {
         id === previouslyConnected.id ? previouslyConnected : null,
       ),
     } as unknown as RemoteTargetRegistry;
+    let calls = 0;
     const pool = {
       connect: vi.fn(async (target: RemoteRuntimeTarget) =>
         connectResult(target),
       ),
       disconnect: vi.fn(),
       callMachineForTarget: vi.fn(async () => {
-        throw new Error(
-          "Remote ADE service timed out waiting for method ping (5000ms).",
-        );
+        const reply = replies[calls] ?? "timeout";
+        calls += 1;
+        if (reply === "timeout") throw pingTimeout();
+        return { pong: true };
       }),
+      // A busy link: something arrived after the first ping went out.
+      lastInboundAt: vi.fn(() => (traffic && calls > 0 ? Date.now() : null)),
+      // The pool's one check per link: the maintenance's own runs, or one already out.
+      shareLinkCheck: vi.fn((_targetId: string, start: () => Promise<unknown>) => (joined
+        ? { check: Promise.resolve({ alive: false, error: new RemoteLinkSilentError(14_000), pings: 2 }), started: false }
+        : { check: start(), started: true })),
       onHostStorageWait: vi.fn(() => () => {}),
       onEntryConnected: vi.fn(() => () => {}),
       onDialFailed: vi.fn(() => () => {}),
@@ -2302,6 +2333,14 @@ describe("RemoteConnectionService", () => {
     await service.connect(previouslyConnected.id, { explicit: true });
 
     service.probeSavedConnections();
+    if (joined) {
+      await vi.waitFor(() => expect(pool.shareLinkCheck).toHaveBeenCalled());
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(pool.callMachineForTarget).not.toHaveBeenCalled();
+      expect(pool.disconnect).not.toHaveBeenCalled();
+      service.stopHostReturnWatches();
+      return;
+    }
     await vi.waitFor(() => {
       expect(pool.callMachineForTarget).toHaveBeenCalledWith(
         previouslyConnected,
@@ -2310,12 +2349,19 @@ describe("RemoteConnectionService", () => {
         { timeoutMs: 5_000 },
       );
     });
+    await vi.waitFor(() => expect(calls).toBeGreaterThanOrEqual(traffic ? 1 : 2));
     await new Promise((resolve) => setImmediate(resolve));
 
-    expect(pool.disconnect).not.toHaveBeenCalled();
-    expect(pool.connect).toHaveBeenCalledTimes(1);
-    expect(service.snapshot().connections[0]?.state).toBe("connected");
-    expect(service.snapshot().connections[0]?.lastError).toBeNull();
+    if (down) {
+      expect(pool.disconnect).toHaveBeenCalledWith(previouslyConnected.id);
+      // Windows keep it for the reconnect hold while it redials.
+      expect(typeof service.snapshot().connections[0]?.reconnectingSinceMs).toBe("number");
+    } else {
+      expect(pool.disconnect).not.toHaveBeenCalled();
+      expect(service.snapshot().connections[0]?.state).toBe("connected");
+      expect(service.snapshot().connections[0]?.lastError).toBeNull();
+    }
+    service.stopHostReturnWatches();
   });
 
   // The probe's ping shares the socket with every event pump. A host that

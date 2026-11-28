@@ -72,6 +72,7 @@ export function createPrGithubReadCache(now: () => number = Date.now) {
     now,
   });
   const quietReuse = new Map<string, { fingerprint: string; at: number; value: unknown }>();
+  const quietInFlight = new Map<string, Promise<unknown>>();
   const settledCommitChecks = new Map<string, { status: SettledCommitCheck; at: number }>();
   const finishedRunJobs = new Map<string, PrActionJob[]>();
   /**
@@ -109,7 +110,19 @@ export function createPrGithubReadCache(now: () => number = Date.now) {
         return structuredClone(known.value) as T;
       }
       const startedAt = generationOf(repoKey);
-      const value = await load();
+      // Callers that ask for the same answer about the same pull while it is
+      // being read join that read instead of starting their own.
+      const flightKey = `${key}|${fingerprint ?? ""}|${startedAt}`;
+      const joined = quietInFlight.get(flightKey);
+      if (joined) return structuredClone(await joined) as T;
+      const pending = load();
+      quietInFlight.set(flightKey, pending);
+      let value: T;
+      try {
+        value = await pending;
+      } finally {
+        if (quietInFlight.get(flightKey) === pending) quietInFlight.delete(flightKey);
+      }
       if (generationOf(repoKey) !== startedAt) return value;
       if (fingerprint && value != null && settled(value)) {
         setBounded(quietReuse, key, { fingerprint, at: now(), value: structuredClone(value) }, QUIET_REUSE_MAX_ENTRIES);

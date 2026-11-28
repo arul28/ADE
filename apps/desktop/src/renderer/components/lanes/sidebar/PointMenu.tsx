@@ -2,6 +2,7 @@ import React from "react";
 import { createPortal } from "react-dom";
 import { useClampedFixedPosition } from "../../../hooks/useClampedFixedPosition";
 import { COLORS } from "../laneDesignTokens";
+import { useProjectPageShown } from "../../app/projectPageShown";
 
 /**
  * A right-click menu pinned to a point and portaled to `document.body`.
@@ -26,8 +27,16 @@ export function PointMenu({
   children: React.ReactNode;
 }) {
   const { ref: menuRef, position } = useClampedFixedPosition(point, remeasureKey);
+  // The page went to the back (another project, or a keyboard switch with the
+  // menu open): a menu is a moment, so it closes instead of floating over the
+  // project in front.
+  const pageShown = useProjectPageShown();
+  React.useEffect(() => {
+    if (!pageShown) onClose();
+  }, [onClose, pageShown]);
 
   React.useEffect(() => {
+    if (!pageShown) return undefined;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== "Escape") return;
       event.preventDefault();
@@ -40,7 +49,7 @@ export function PointMenu({
       document.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("pointerdown", onPointerDown);
     };
-  }, [onClose]);
+  }, [onClose, pageShown]);
 
   React.useEffect(() => {
     menuRef.current?.focus();

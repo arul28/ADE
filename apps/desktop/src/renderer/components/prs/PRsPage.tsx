@@ -18,6 +18,7 @@ import {
   prRouteCoordinatesMatch,
   prRouteSelectionTarget,
   prRouteTargetsEqual,
+  readStoredPrsRoute,
   writeStoredPrsRoute,
   type PrDetailRouteTab,
   type PrRouteSelectionTarget,
@@ -83,14 +84,81 @@ function createInitialValuesFromDialogProps(props?: Record<string, unknown>): Cr
   return { sourceLaneId: sourceLaneId || null, target };
 }
 
+/** The `/prs` search that names a selection, keeping per-PR deep-link params while they still point at it. */
+function canonicalPrsRouteSearch(args: {
+  search: string;
+  hash: string;
+  prs: ReadonlyArray<Pick<PrSummary, "id" | "githubPrNumber" | "repoOwner" | "repoName">>;
+  selectedPrId: string | null;
+  selectedPrTarget: PrRouteSelectionTarget | null;
+  detailTab: PrDetailRouteTab | null;
+  githubSort: GitHubTabSort | null;
+}): string {
+  const { selectedPrId, selectedPrTarget, prs } = args;
+  const current = parsePrsRouteState({ search: args.search, hash: args.hash });
+  const localSelectedPr = selectedPrId ? prs.find((pr) => pr.id === selectedPrId) ?? null : null;
+  const target = selectedPrTarget ?? (localSelectedPr ? {
+    prId: localSelectedPr.id,
+    prNumber: localSelectedPr.githubPrNumber,
+    repoOwner: localSelectedPr.repoOwner,
+    repoName: localSelectedPr.repoName,
+  } : null);
+  // A route can carry only a local id while the matching ADE row already
+  // provides coordinates. Enrich that partial target once, then serialize
+  // the single resolved target consistently.
+  const routeTarget = target && localSelectedPr ? {
+    ...target,
+    prNumber: target.prNumber ?? localSelectedPr.githubPrNumber,
+    repoOwner: target.repoOwner ?? localSelectedPr.repoOwner,
+    repoName: target.repoName ?? localSelectedPr.repoName,
+  } : target;
+  const hasPrNumber = routeTarget?.prNumber != null;
+  const hasCoordinates = Boolean(routeTarget?.repoOwner && routeTarget.repoName && hasPrNumber);
+  // Coordinate targets deliberately omit a missing local id. This keeps the
+  // route addressable on the GitHub surface instead of sending a foreign or
+  // not-yet-hydrated ADE id back through PrsContext.
+  const routePrId = selectedPrId ?? (hasCoordinates ? null : routeTarget?.prId ?? null);
+  // Preserve per-PR deep-link params (eventId/threadId/commitSha) as long as
+  // the URL still points at the same selected PR, including coordinate-only
+  // routes. When the PR changes, stale deep-link params get dropped.
+  const sameCoordinateTarget = Boolean(
+    routeTarget?.prNumber != null
+    && current.prNumber != null
+    && prRouteCoordinatesMatch(routeTarget, current),
+  );
+  const preserveDeepLinks = current.prId === routePrId || sameCoordinateTarget;
+  const deepLinks = preserveDeepLinks
+    ? { eventId: current.eventId, threadId: current.threadId, commitSha: current.commitSha }
+    : { eventId: null, threadId: null, commitSha: null };
+  return buildPrsRouteSearch({
+    activeTab: "normal",
+    selectedPrId: routePrId,
+    selectedPrNumber: hasPrNumber ? routeTarget?.prNumber ?? null : null,
+    repoOwner: hasCoordinates ? routeTarget?.repoOwner ?? null : null,
+    repoName: hasCoordinates ? routeTarget?.repoName ?? null : null,
+    detailTab: args.detailTab,
+    githubSort: args.githubSort,
+    ...deepLinks,
+  });
+}
+
+/**
+ * Keeps the Linear team keys fresh (at most hourly) for the PR markdown, which
+ * turns a typed `ADE-123` into a link to the issue in ADE. Mounted only while
+ * the page is shown: a parked page must not read or listen.
+ */
+function LinearTeamKeysWhileShown() {
+  useLinearWorkspaceTeamKeys();
+  return null;
+}
+
+const NO_DIALOG_BUS_HANDLERS = {};
+
 function PRsPageInner({ active }: { active: boolean }) {
   const navigate = useNavigate();
   const location = useLocation();
   const projectRoot = useAppStore(selectActiveProjectRoot);
   const refreshLanes = useAppStore((state) => state.refreshLanes);
-  // Keeps the Linear team keys fresh (at most hourly) for the PR markdown,
-  // which turns a typed `ADE-123` into a link to the issue in ADE.
-  useLinearWorkspaceTeamKeys();
   const {
     prs,
     lanes,
@@ -115,8 +183,10 @@ function PRsPageInner({ active }: { active: boolean }) {
   const lastAppliedSelectionKeyRef = React.useRef<string | null>(null);
   const [selectedPrTarget, setSelectedPrTarget] = React.useState<PrRouteSelectionTarget | null>(() => {
     try {
+      // The page's own location, not the window's: a page mounted for a
+      // project the window has not navigated to yet reads its own route.
       return prRouteSelectionTarget(parsePrsRouteState({
-        search: window.location.search,
+        search: location.search,
         hash: window.location.hash,
       }));
     } catch {
@@ -125,19 +195,26 @@ function PRsPageInner({ active }: { active: boolean }) {
   });
   const [selectedDetailTab, setSelectedDetailTab] = React.useState<PrDetailRouteTab | null>(() => {
     try {
-      return parsePrsRouteState({ search: window.location.search, hash: window.location.hash }).detailTab;
+      return parsePrsRouteState({ search: location.search, hash: window.location.hash }).detailTab;
     } catch {
       return null;
     }
   });
   const [githubSort, setGithubSort] = React.useState<GitHubTabSort | null>(() => {
     try {
-      return parsePrsRouteState({ search: window.location.search, hash: window.location.hash }).githubSort;
+      return parsePrsRouteState({ search: location.search, hash: window.location.hash }).githubSort;
     } catch {
       return null;
     }
   });
   const visibleLanes = lanes;
+  // What the page shows now, for the route reader's plain-`/prs` case (it
+  // must not depend on the selection, or it would re-run on its own writes).
+  const latestSelectionRef = React.useRef({ prs, selectedPrId, selectedPrTarget, detailTab: selectedDetailTab, githubSort });
+  latestSelectionRef.current = { prs, selectedPrId, selectedPrTarget, detailTab: selectedDetailTab, githubSort };
+  // The last search this page wrote itself, so the reader can tell its own
+  // write from a navigation someone else made.
+  const lastWrittenSearchRef = React.useRef<string | null>(null);
 
   const handleRefresh = React.useCallback(async (args: PrRefreshArgs = {}) => {
     const targeted = Boolean(args.prId || (args.prIds?.length ?? 0) > 0);
@@ -163,10 +240,13 @@ function PRsPageInner({ active }: { active: boolean }) {
   }, []);
   const closeCreatePr = React.useCallback(() => setCreatePrOpen(false), []);
 
-  useDialogBus("prs.create", {
-    onOpen: openCreatePr,
-    onClose: closeCreatePr,
-  });
+  // The bus is global: a PRs page parked behind another project must not open
+  // its dialog for a request meant for the page on screen.
+  const createPrBusHandlers = React.useMemo(
+    () => (active ? { onOpen: openCreatePr, onClose: closeCreatePr } : NO_DIALOG_BUS_HANDLERS),
+    [active, closeCreatePr, openCreatePr],
+  );
+  useDialogBus("prs.create", createPrBusHandlers);
 
   const handlePrCreated = React.useCallback(async (created: PrSummary[]) => {
     await handleRefresh();
@@ -220,6 +300,32 @@ function PRsPageInner({ active }: { active: boolean }) {
         const selectionKey = `${locationKey}|${localRouteId ?? prNumberMatch ?? ""}`;
         const selectionChanged = lastAppliedSelectionKeyRef.current !== selectionKey;
         lastAppliedSelectionKeyRef.current = selectionKey;
+        // A plain `/prs` (the PRs tab, the command palette) names no PR. It
+        // keeps the page's selection, or brings back the page's stored route,
+        // instead of clearing what the page shows. The page's own write of an
+        // empty selection (a filter that emptied the list) is not one.
+        const plainRoute = !hasExplicitPrSelection
+          && !createRequest
+          && !routeState.laneId
+          && routeState.detailTab == null
+          && routeState.githubSort == null;
+        if (plainRoute && locationChanged && location.search !== lastWrittenSearchRef.current) {
+          const latest = latestSelectionRef.current;
+          if (latest.selectedPrId || latest.selectedPrTarget) {
+            const nextSearch = canonicalPrsRouteSearch({ ...latest, search: location.search, hash: window.location.hash });
+            if (nextSearch !== location.search) {
+              lastWrittenSearchRef.current = nextSearch;
+              void navigate({ pathname: location.pathname, search: nextSearch }, { replace: true });
+            }
+            return;
+          }
+          const stored = readStoredPrsRoute(projectRoot);
+          const storedSearch = stored?.startsWith("/prs?") ? stored.slice("/prs".length) : null;
+          if (storedSearch && prRouteSelectionTarget(parsePrsRouteState({ search: storedSearch, hash: "" }))) {
+            void navigate({ pathname: location.pathname, search: storedSearch }, { replace: true });
+            return;
+          }
+        }
         if ((hasExplicitPrSelection && selectionChanged) || locationChanged) {
           // A coordinate route is still valid without an ADE row. Keep the
           // route target alive, but only hand a local id to PrsContext once
@@ -250,56 +356,43 @@ function PRsPageInner({ active }: { active: boolean }) {
       window.removeEventListener("popstate", syncFromLocation);
       window.removeEventListener("hashchange", syncFromLocation);
     };
-  }, [active, location.hash, location.pathname, location.search, loading, prs, setSelectedPrId]);
+  }, [active, location.hash, location.pathname, location.search, loading, navigate, projectRoot, prs, setSelectedPrId]);
 
+  // The URL follows the selection. This effect owns one direction only: it
+  // runs when the selection changes, never in the pass where the URL changed.
+  // That pass belongs to the reader above, and its state updates have not
+  // rendered yet, so writing here would put the previous PR's URL back over
+  // the new one. The two then swapped on every render (about 50 navigations a
+  // second, each reloading the PR detail) until Chromium's navigation flood
+  // guard dropped them, which is how one deep link to a PR without a local
+  // row drained the GitHub quota on 2026-11-28.
+  const writerLocationKeyRef = React.useRef<string | null>(null);
+  const writerSelectionRef = React.useRef<unknown[] | null>(null);
   React.useEffect(() => {
+    const locationKey = `${location.pathname}${location.search}${location.hash}`;
+    const locationMoved = writerLocationKeyRef.current !== locationKey;
+    writerLocationKeyRef.current = locationKey;
+    const selection = [selectedPrId, selectedPrTarget, selectedDetailTab, githubSort];
+    const previousSelection = writerSelectionRef.current;
+    writerSelectionRef.current = selection;
+    // The first selection came from the URL the page mounted with: nothing to write.
+    const selectionChanged = previousSelection != null && selection.some((value, index) => value !== previousSelection[index]);
     if (!active || location.pathname !== "/prs") return;
-    const current = parsePrsRouteState({ search: location.search, hash: location.hash });
-    const localSelectedPr = selectedPrId ? prs.find((pr) => pr.id === selectedPrId) ?? null : null;
-    const target = selectedPrTarget ?? (localSelectedPr ? {
-      prId: localSelectedPr.id,
-      prNumber: localSelectedPr.githubPrNumber,
-      repoOwner: localSelectedPr.repoOwner,
-      repoName: localSelectedPr.repoName,
-    } : null);
-    // A route can carry only a local id while the matching ADE row already
-    // provides coordinates. Enrich that partial target once, then serialize
-    // the single resolved target consistently.
-    const routeTarget = target && localSelectedPr ? {
-      ...target,
-      prNumber: target.prNumber ?? localSelectedPr.githubPrNumber,
-      repoOwner: target.repoOwner ?? localSelectedPr.repoOwner,
-      repoName: target.repoName ?? localSelectedPr.repoName,
-    } : target;
-    const hasPrNumber = routeTarget?.prNumber != null;
-    const hasCoordinates = Boolean(routeTarget?.repoOwner && routeTarget.repoName && hasPrNumber);
-    // Coordinate targets deliberately omit a missing local id. This keeps the
-    // route addressable on the GitHub surface instead of sending a foreign or
-    // not-yet-hydrated ADE id back through PrsContext.
-    const routePrId = selectedPrId ?? (hasCoordinates ? null : routeTarget?.prId ?? null);
-    // Preserve per-PR deep-link params (eventId/threadId/commitSha) as long as
-    // the URL still points at the same selected PR, including coordinate-only
-    // routes. When the PR changes, stale deep-link params get dropped.
-    const sameCoordinateTarget = Boolean(
-      routeTarget?.prNumber != null
-      && current.prNumber != null
-      && prRouteCoordinatesMatch(routeTarget, current),
-    );
-    const preserveDeepLinks = current.prId === routePrId || sameCoordinateTarget;
-    const deepLinks = preserveDeepLinks
-      ? { eventId: current.eventId, threadId: current.threadId, commitSha: current.commitSha }
-      : { eventId: null, threadId: null, commitSha: null };
-    const nextSearch = buildPrsRouteSearch({
-      activeTab: "normal",
-      selectedPrId: routePrId,
-      selectedPrNumber: hasPrNumber ? routeTarget?.prNumber ?? null : null,
-      repoOwner: hasCoordinates ? routeTarget?.repoOwner ?? null : null,
-      repoName: hasCoordinates ? routeTarget?.repoName ?? null : null,
+    // A URL change with the selection as it was is the reader's pass. A new
+    // selection is written even when the URL moved in the same render: it is
+    // newer than that URL. A new PR list alone only enriches a settled URL.
+    if (locationMoved && !selectionChanged) return;
+    const nextSearch = canonicalPrsRouteSearch({
+      search: location.search,
+      hash: location.hash,
+      prs,
+      selectedPrId,
+      selectedPrTarget,
       detailTab: selectedDetailTab,
       githubSort,
-      ...deepLinks,
     });
     if (location.search === nextSearch) return;
+    lastWrittenSearchRef.current = nextSearch;
     void navigate({ pathname: location.pathname, search: nextSearch }, { replace: true });
   }, [
     active,
@@ -346,7 +439,11 @@ function PRsPageInner({ active }: { active: boolean }) {
     </EmptyState>
   ) : null;
 
-  const errorContent = !noMachine && error && prs.length === 0 ? (
+  // Once the list has been on screen, a failed or refused read never takes it
+  // down: the list keeps the last pull requests it read (GitHub refusing for a
+  // spent quota emptied the page over data it already had).
+  const listShownRef = React.useRef(false);
+  const errorContent = !noMachine && error && prs.length === 0 && !listShownRef.current ? (
     <EmptyState title="PRs" description={`Failed to load PRs: ${error}`}>
       <button
         type="button"
@@ -372,7 +469,7 @@ function PRsPageInner({ active }: { active: boolean }) {
     </EmptyState>
   ) : null;
 
-  const loadingContent = !errorContent && loading && prs.length === 0 ? (
+  const loadingContent = !errorContent && loading && prs.length === 0 && !listShownRef.current ? (
     <div className="flex flex-1 flex-col items-center justify-center gap-3">
       <style>{`
         @keyframes prs-shimmer {
@@ -407,6 +504,7 @@ function PRsPageInner({ active }: { active: boolean }) {
     </button>
   );
   const listReady = !noMachineContent && !errorContent && !loadingContent;
+  if (listReady) listShownRef.current = true;
 
   // The list column: an empty host that the GitHub view fills with its own
   // controls and list. Create PR sits at the end of its search row; while the
@@ -422,6 +520,7 @@ function PRsPageInner({ active }: { active: boolean }) {
 
   return (
     <div className="flex h-full min-w-0" style={{ background: "var(--chat-canvas-bg)" }}>
+      {active ? <LinearTeamKeysWhileShown /> : null}
       {hasProjectSidebar ? (
         <ProjectSidebarSlot active={active}>{listColumn}</ProjectSidebarSlot>
       ) : (
@@ -451,8 +550,10 @@ function PRsPageInner({ active }: { active: boolean }) {
         </PrsListHostProvider>
       </div>
 
+      {/* A dialog draws in a portal over the whole window, so a parked page
+          hides its open dialog until it is shown again. */}
       <CreatePrModal
-        open={createPrOpen && !noMachine}
+        open={createPrOpen && !noMachine && active}
         onOpenChange={setCreatePrOpen}
         onCreated={handlePrCreated}
         initialValues={createPrInitialValues}

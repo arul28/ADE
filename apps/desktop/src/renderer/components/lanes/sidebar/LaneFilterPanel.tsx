@@ -3,8 +3,9 @@ import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
 import { CaretUpDown, Check } from "@phosphor-icons/react";
 import { cn } from "../../ui/cn";
 import { MENU_CONTENT_CLASS, MENU_ITEM_CLASS, MENU_SEPARATOR_CLASS } from "../../ui/paneMenuTokens";
-import type { LaneMachineFilterEntry } from "../../../state/laneMachineRouting";
+import { updatedAgoLabel, type LaneMachineFilterEntry } from "../../../state/laneMachineRouting";
 import { LANES_MACHINE_FILTER_ALL } from "../../../state/laneMachineFilterIds";
+import { useProjectPageShown } from "../../app/projectPageShown";
 
 /**
  * The Lanes sidebar's filter panel, opened by the funnel in the search row.
@@ -47,6 +48,12 @@ export function LaneFilterPanel({ entries, value, onChange, className }: LaneFil
   // built; this only keeps the trigger readable if it ever arrives stale.
   const current = entries.find((entry) => entry.id === value) ?? entries[0] ?? null;
   const filtered = value !== LANES_MACHINE_FILTER_ALL;
+  // The menu portals over the window: it closes when the page goes to the back.
+  const pageShown = useProjectPageShown();
+  const [menuOpen, setMenuOpen] = React.useState(false);
+  React.useEffect(() => {
+    if (!pageShown) setMenuOpen(false);
+  }, [pageShown]);
   return (
     <div
       id={LANE_FILTER_PANEL_ID}
@@ -68,7 +75,7 @@ export function LaneFilterPanel({ entries, value, onChange, className }: LaneFil
       <div className="flex min-w-0 items-center gap-2">
         <span className={ROW_LABEL_CLASS}>Computer</span>
         <div className="flex min-w-0 flex-1">
-          <DropdownMenu.Root modal={false}>
+          <DropdownMenu.Root modal={false} open={menuOpen && pageShown} onOpenChange={setMenuOpen}>
             <DropdownMenu.Trigger asChild>
               <button
                 type="button"
@@ -94,6 +101,13 @@ export function LaneFilterPanel({ entries, value, onChange, className }: LaneFil
                         <DropdownMenu.ItemIndicator><Check size={10} weight="bold" /></DropdownMenu.ItemIndicator>
                       </span>
                       <span className="min-w-0 flex-1 truncate">{entry.name}</span>
+                      {/* A list kept from before, not read again yet: how old it is,
+                          worked out when the menu opens (nothing ticks). */}
+                      {entry.staleUpdatedAtMs !== undefined ? (
+                        <span className="shrink-0 pl-2 text-[10px] text-muted-fg/60" data-testid={`lane-filter-entry-updated-${entry.id}`}>
+                          {updatedAgoLabel(entry.staleUpdatedAtMs)}
+                        </span>
+                      ) : null}
                     </DropdownMenu.RadioItem>
                   ))}
                 </DropdownMenu.RadioGroup>

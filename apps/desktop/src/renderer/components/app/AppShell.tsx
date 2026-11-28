@@ -17,8 +17,10 @@ import { isMachineScopedSettingsRoute, settingsRouteFor } from "../settings/sett
 import { useProjectTabShortcuts } from "./useProjectTabShortcuts";
 import { ProjectTransitionErrorAlert } from "./ProjectTransitionErrorAlert";
 import { TabBackground } from "../ui/TabBackground";
-import { selectActiveProjectRoot, useAppStore } from "../../state/appStore";
+import { isTabSwitchInFlight, selectActiveProjectRoot, useAppStore } from "../../state/appStore";
+import { accountScopeGeneration } from "../../state/accountScopedStorage";
 import { useActiveRepositoryReader, useTabCopyPin } from "../../state/repositoryScope";
+import { useRemoteTargetState } from "../../state/projectMachines";
 import { APP_BANNER_PRIORITY, AppBannerHost, useAppBanner } from "../ui/notice";
 import { ProjectMoveHost } from "../projectMove/ProjectMoveHost";
 import type {
@@ -69,7 +71,7 @@ import { CloudSignInEndNotice } from "../settings/providers/cloud/CloudSignInEnd
 import { BrainRecoveryNotice } from "./BrainRecoveryNotice";
 import { BrainRestartNotice } from "./BrainRestartNotice";
 import { AppFallbackBanner } from "./AppFallbackBanner";
-import { FolderSimpleDashed, ShieldWarning } from "@phosphor-icons/react";
+import { FolderSimpleDashed, ShieldWarning, WifiSlash } from "@phosphor-icons/react";
 import { ELEVATED_DESKTOP_MESSAGE, ELEVATED_DESKTOP_TITLE } from "../../../shared/types/builtInBrowser";
 import { usePrEventToasts } from "./toast/usePrEventToasts";
 import { useStaleCliToast } from "./toast/useStaleCliToast";
@@ -239,6 +241,21 @@ const AI_STATUS_CHAT_EVENT_REFRESH_MIN_GAP_MS = 30_000;
 const GITHUB_STATUS_STARTUP_DELAY_MS = 12_000;
 const GITHUB_STATUS_DISMISSED_BANNER_DELAY_MS = 30_000;
 const GITHUB_STATUS_RECONNECT_DELAY_MS = 750;
+/** A scope shown again with a status it already had revalidates after this, off the switch's path. */
+const GITHUB_STATUS_REVALIDATE_DELAY_MS = 750;
+/** Tab scopes whose last GitHub status the shell keeps for a switch back. */
+const GITHUB_STATUS_KEPT_SCOPES = 16;
+
+/**
+ * The last GitHub status of one tab scope: the tab's copy and folder
+ * (`githubStatusScope`) and the copy that reads GitHub for it. A status from
+ * one copy or machine is never shown for another.
+ */
+function githubStatusKey(scope: string | null, readerPinKey: string): string {
+  // The signed-in account leads the key: after a sign-out or another account,
+  // nothing kept under the last one is shown.
+  return `${accountScopeGeneration()}\n${scope ?? ""}\n${readerPinKey}`;
+}
 
 function projectRouteStorageKey(projectRoot: string): string {
   return `${PROJECT_ROUTE_STORAGE_PREFIX}${projectRoot}`;
@@ -344,6 +361,18 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const lastRouteSaveProjectRootRef = useRef<string | null | undefined>(undefined);
   const githubStatusScope = `${projectBinding?.key ?? "bound"}:${currentProjectRoot ?? ""}`;
   const githubStatusScopeRef = useRef<string | null>(null);
+  const githubStatusByScopeRef = useRef(new Map<string, GitHubStatus>());
+  const rememberGithubStatus = useCallback((statusKey: string, status: GitHubStatus | null) => {
+    const kept = githubStatusByScopeRef.current;
+    kept.delete(statusKey);
+    if (!status) return;
+    kept.set(statusKey, status);
+    while (kept.size > GITHUB_STATUS_KEPT_SCOPES) {
+      const oldest = kept.keys().next().value;
+      if (oldest === undefined) break;
+      kept.delete(oldest);
+    }
+  }, []);
   const githubStatusRequestRef = useRef(0);
   const githubConnectionStateRef = useRef<string | null>(null);
   const githubReconnectContextRef = useRef({
@@ -734,6 +763,10 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         state.showWelcome === expectedShowWelcome;
 
       if (state.projectTransition) return;
+      // A tab switch on its way (rapid presses across open tabs, or a warm
+      // tab on another machine whose open runs behind its view): a report for
+      // another project is the switch the user already left.
+      if ((state.remoteOpenPendingKey || isTabSwitchInFlight()) && nextRoot !== currentRoot) return;
 
       if (alreadyApplied) {
         setProject(nextProject);
@@ -748,12 +781,16 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     const disposeProjectBindingChanged = window.ade.app.onProjectBindingChanged((binding) => {
       const state = useAppStore.getState();
       if (!binding && cachedViewOpening()) return;
-      if (state.projectTransition) {
+      // A warm tab on another machine is in front while its open runs: the
+      // store already shows it, so this push is the open landing (or a folder
+      // switch that this press replaced), like a push during a transition.
+      if (state.projectTransition || state.remoteOpenPendingKey || isTabSwitchInFlight()) {
         // A switch to a folder on this computer publishes its local binding
         // before the project arrives. The store action that runs the switch
         // sets the binding with the project; applied now, it would show the
         // open project (perhaps one on another machine) as a local folder.
         if (binding?.kind === "local" && binding.rootPath !== state.project?.rootPath) return;
+        if (state.remoteOpenPendingKey && binding?.key !== state.remoteOpenPendingKey) return;
         setProjectBinding(binding);
         return;
       }
@@ -913,22 +950,31 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       setGithubStatus(null);
       return;
     }
+    // The last status this tab's scope had (its copy and the copy that reads
+    // GitHub for it), shown at once on a switch back; the read below then
+    // revalidates it. A scope never read waits out the start-up delay as before.
+    const statusKey = githubStatusKey(githubStatusScope, readerPin.key);
+    const known = githubStatusByScopeRef.current.get(statusKey) ?? null;
     if (githubStatusScopeRef.current !== githubStatusScope) {
       githubStatusScopeRef.current = githubStatusScope;
-      setGithubStatus(null);
+      setGithubStatus(known);
     }
-    const delayMs = currentProjectRoot && hasDismissedGithubReminder(currentProjectRoot)
-      ? GITHUB_STATUS_DISMISSED_BANNER_DELAY_MS
-      : GITHUB_STATUS_STARTUP_DELAY_MS;
+    const delayMs = known
+      ? GITHUB_STATUS_REVALIDATE_DELAY_MS
+      : currentProjectRoot && hasDismissedGithubReminder(currentProjectRoot)
+        ? GITHUB_STATUS_DISMISSED_BANNER_DELAY_MS
+        : GITHUB_STATUS_STARTUP_DELAY_MS;
     const githubTimer = window.setTimeout(() => {
       const request = ++githubStatusRequestRef.current;
       void window.ade.github.getStatus({
         forceRefresh: false,
       }, readerPin).then((status) => {
         if (cancelled || request !== githubStatusRequestRef.current) return;
+        rememberGithubStatus(statusKey, status);
         setGithubStatus(status);
       }).catch(() => {
         if (cancelled || request !== githubStatusRequestRef.current) return;
+        rememberGithubStatus(statusKey, null);
         setGithubStatus(null);
       });
     }, delayMs);
@@ -942,6 +988,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     githubReaderPin?.key,
     isRemoteProject,
     location.pathname,
+    rememberGithubStatus,
   ]);
 
   useEffect(() => {
@@ -968,18 +1015,22 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       const readerPin = githubReaderPinRef.current;
       if (!isCurrentContext() || !readerPin) return;
       const request = ++githubStatusRequestRef.current;
+      const statusKey = githubStatusKey(githubStatusScopeRef.current, readerPin.key);
       void window.ade.github.getStatus({ forceRefresh: true }, readerPin).then((status) => {
         if (!isCurrentContext() || request !== githubStatusRequestRef.current) return;
+        rememberGithubStatus(statusKey, status);
         setGithubStatus(status);
       }).catch(() => {
-        if (isCurrentContext() && request === githubStatusRequestRef.current) setGithubStatus(null);
+        if (!isCurrentContext() || request !== githubStatusRequestRef.current) return;
+        rememberGithubStatus(statusKey, null);
+        setGithubStatus(null);
       });
     }, GITHUB_STATUS_RECONNECT_DELAY_MS);
     return () => {
       cancelled = true;
       window.clearTimeout(githubTimer);
     };
-  }, [githubConnectionGeneration]);
+  }, [githubConnectionGeneration, rememberGithubStatus]);
 
   // Local events may arrive while this tab owns a remote project. Treat those
   // as refresh signals and read through the reader copy instead of accepting
@@ -991,18 +1042,22 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     const off = window.ade.github?.onStatusChanged?.((status) => {
       if (!currentProjectRoot || !shouldLoadShellGithubStatus(location.pathname, isRemoteProject)) return;
       const request = ++githubStatusRequestRef.current;
+      const statusKey = githubStatusKey(githubStatusScopeRef.current, readerPin.key);
       if (!isRemoteProject) {
+        rememberGithubStatus(statusKey, status);
         setGithubStatus(status);
         return;
       }
       void window.ade.github.getStatus(undefined, readerPin).then((boundStatus) => {
-        if (!cancelled && request === githubStatusRequestRef.current) setGithubStatus(boundStatus);
+        if (cancelled || request !== githubStatusRequestRef.current) return;
+        rememberGithubStatus(statusKey, boundStatus);
+        setGithubStatus(boundStatus);
       }).catch((error: unknown) => {
         if (!cancelled && request === githubStatusRequestRef.current) captureError(error, { fingerprint: ["github", "bound-status-refresh"] });
       });
     }, readerPin);
     return () => { cancelled = true; off?.(); };
-  }, [currentProjectRoot, githubReaderPin?.key, isRemoteProject, location.pathname]);
+  }, [currentProjectRoot, githubReaderPin?.key, isRemoteProject, location.pathname, rememberGithubStatus]);
 
   const relocateMissingProject = useCallback(() => {
     void openRepo()
@@ -1046,6 +1101,56 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     { placement: "docked", priority: APP_BANNER_PRIORITY.project },
   );
 
+  // A tab on another machine came to the front from its warm view and its
+  // open then failed: the view stays readable from what it had, and this says
+  // why it is not live. A state, so a banner; it clears with the next switch
+  // or a successful try again.
+  const remoteOpenFailure = useAppStore((s) => s.remoteOpenFailure);
+  const shownRemoteOpenFailure = remoteOpenFailure && projectBinding?.kind === "remote"
+    && projectBinding.key === remoteOpenFailure.bindingKey
+    ? { binding: projectBinding, message: remoteOpenFailure.message }
+    : null;
+  const retryRemoteOpen = useCallback(() => {
+    if (!shownRemoteOpenFailure) return;
+    const { targetId, projectId } = shownRemoteOpenFailure.binding;
+    void useAppStore.getState().switchRemoteProject(targetId, projectId).catch(() => {});
+  }, [shownRemoteOpenFailure]);
+  // The machine's link came back on its own (a restarted brain, a network
+  // that returned): the open runs again, as Try again does, which clears the
+  // banner and reads the view again. Only on a link that was down since the
+  // failure and is live now: an open that failed over a link that still reads
+  // connected (a stall) waits for the person, so a failing open never loops.
+  const failedTargetId = shownRemoteOpenFailure?.binding.targetId ?? null;
+  const failedBindingKey = shownRemoteOpenFailure?.binding.key ?? null;
+  const failedTargetState = useRemoteTargetState(failedTargetId);
+  const failedLinkWentDownRef = useRef<string | null>(null);
+  useEffect(() => {
+    if (!failedBindingKey) {
+      failedLinkWentDownRef.current = null;
+      return;
+    }
+    if (failedTargetState !== "online") {
+      failedLinkWentDownRef.current = failedBindingKey;
+      return;
+    }
+    if (failedLinkWentDownRef.current !== failedBindingKey) return;
+    failedLinkWentDownRef.current = null;
+    retryRemoteOpen();
+  }, [failedBindingKey, failedTargetState, retryRemoteOpen]);
+  useAppBanner(
+    shownRemoteOpenFailure
+      ? {
+          id: "remote-open-unreachable",
+          tone: "warning",
+          icon: <WifiSlash size={13} weight="bold" />,
+          title: `Can't reach ${shownRemoteOpenFailure.binding.runtimeName || "this tab's machine"}`,
+          detail: `Showing what this tab last had. ${shownRemoteOpenFailure.message}`,
+          actions: [{ label: "Try again", variant: "secondary", onClick: retryRemoteOpen }],
+        }
+      : null,
+    { placement: "docked", priority: APP_BANNER_PRIORITY.project },
+  );
+
   // Windows: an ADE started as administrator cannot be reached by its own
   // background service. A lasting state, so a docked banner says so.
   const [elevatedDesktop, setElevatedDesktop] = useState(false);
@@ -1074,6 +1179,15 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       : null,
     { placement: "docked", priority: APP_BANNER_PRIORITY.app },
   );
+
+  // The GitHub status of the scope on screen. In the render that switches tabs
+  // the effect above has not run yet: show the new scope's last status, never
+  // the scope the window just left.
+  const shownGithubStatus = githubStatusScopeRef.current === githubStatusScope
+    ? githubStatus
+    : githubReaderPin && currentProjectRoot && shouldLoadShellGithubStatus(location.pathname, isRemoteProject)
+      ? githubStatusByScopeRef.current.get(githubStatusKey(githubStatusScope, githubReaderPin.key)) ?? null
+      : null;
 
   const hasAnyAiProvider = useMemo(() => {
     return hasConfiguredAiProvider(aiStatus);
@@ -1222,12 +1336,13 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       <BrainRecoveryNotice />
       <BrainRestartNotice />
       <AppFallbackBanner />
+      {/* Not keyed by the tab: it keys its own App reads by folder and reader
+          copy, so a tab switch re-registers nothing that did not change. */}
       {!showWelcome && project?.rootPath ? (
         <IntegrationBanners
-          key={projectBinding?.key ?? currentProjectRoot}
           machineId={machineIdForBinding(projectBinding)}
           currentProjectRoot={currentProjectRoot}
-          githubStatus={githubStatusScopeRef.current === githubStatusScope ? githubStatus : null}
+          githubStatus={shownGithubStatus}
           hasAnyAiProvider={hasAnyAiProvider}
           freeModelsReady={freeModelsReady}
           aiStatusLoaded={aiStatusLoaded && aiStatus !== null}
@@ -1241,7 +1356,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         projectRoot={project?.rootPath ?? null}
         projectBinding={projectBinding}
         lanes={lanes}
-        githubStatus={githubStatus}
+        githubStatus={shownGithubStatus}
         navigate={navigate}
       />
       {/* One ask a minute after the window opens; the card loads only when a survey is due. */}

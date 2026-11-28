@@ -698,8 +698,10 @@ export function CommandPalette({
   const [supportsIosSimulator, setSupportsIosSimulator] = useState(true);
   useEffect(() => {
     // The Apple tool works on a project's lanes; with no project open there is
-    // no runtime to ask (and no tool to offer).
-    if (!tabCopyPin) return undefined;
+    // no runtime to ask (and no tool to offer). Read on open, like the Mac
+    // desktop and Android reads below: a closed palette shows no tools, and
+    // keying on the tab alone read the simulator status on every switch.
+    if (!open || !tabCopyPin) return undefined;
     let cancelled = false;
     void window.ade?.iosSimulator?.getStatus(tabCopyPin)?.then((status) => {
       if (!cancelled && typeof status.supported === "boolean") {
@@ -710,7 +712,7 @@ export function CommandPalette({
       cancelled = true;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [tabCopyPin?.key]);
+  }, [open, tabCopyPin?.key]);
   // The lane-screen tool follows the HOST platform, from the same cached
   // support read the Work tools use: a Windows host offers Windows Desktop
   // only, a Mac host Mac Desktop only.

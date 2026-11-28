@@ -91,6 +91,7 @@ import { PrChecksGraphSkeleton } from "./PrChecksGraphSkeleton";
 import { OpenOnGitHubButton, STATE_COLOR, STATE_LABEL, StateIcon, fmtMs, tint } from "./prChecksVisuals";
 import { plainErrorText } from "../../../lib/plainError";
 import { BRAND } from "../../../../shared/brand";
+import { useProjectPageShown } from "../../app/projectPageShown";
 
 /**
  * React Flow is ~100 KB of JavaScript plus a stylesheet, and the PR detail pane
@@ -657,7 +658,10 @@ export function PrChecksTab({
 
   const buckets = React.useMemo(() => graphBuckets(graph), [graph]);
   const anythingRunning = buckets.running > 0 || buckets.queued > 0;
-  const now = useLiveNow(anythingRunning);
+  // A parked page (another project in front, or CTO over it) neither ticks nor
+  // answers keys.
+  const pageShown = useProjectPageShown();
+  const now = useLiveNow(anythingRunning && pageShown);
   const failures = React.useMemo(() => failingNodes(graph), [graph]);
 
   // ---- log drawer -------------------------------------------------------
@@ -765,6 +769,7 @@ export function PrChecksTab({
   }, [paletteRequest]);
 
   React.useEffect(() => {
+    if (!pageShown) return undefined;
     const CHORD_WINDOW_MS = 800;
     let lastKey = "";
     let lastKeyAt = 0;
@@ -810,7 +815,7 @@ export function PrChecksTab({
     };
     window.addEventListener("keydown", handler);
     return () => window.removeEventListener("keydown", handler);
-  }, [failures, focusedFailureIdx, toggleDrawerFor]);
+  }, [failures, focusedFailureIdx, pageShown, toggleDrawerFor]);
 
   const paletteChecks = React.useMemo<PaletteCheck[]>(
     () => graph.nodes.map((node) => ({

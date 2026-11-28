@@ -74,6 +74,7 @@ import {
   githubCredentialCooldown,
   githubCredentialRepositoryAccess,
   recordGithubCredentialFailure,
+  registerGithubCredentialIdentity,
 } from "./githubCredentialHealth";
 import { makeStoredAppUserToken } from "./githubAppUserAuth.testFixtures";
 import {
@@ -506,6 +507,68 @@ describe("githubService.apiRequest", () => {
         name: "GitHubRateLimitError",
         rateLimitResetAtMs: resetAtSec * 1_000,
       });
+  });
+
+  it.each([
+    { name: "not when the next credential may be the same user", identities: null, calls: 1 },
+    { name: "when the next credential is known to be another user", identities: ["alice", "bob"], calls: 2 },
+  ] as Array<{ name: string; identities: [string, string] | null; calls: number }>)(
+    "falls back after a spent user quota $name",
+    async ({ identities, calls }) => {
+      delete process.env.ADE_DISABLE_GH_AUTH_FALLBACK;
+      process.env.GITHUB_TOKEN = "ghp_environment_token";
+      if (identities) {
+        registerGithubCredentialIdentity({ source: "environment", token: "ghp_environment_token", capabilities: ["read"] }, identities[0]);
+        registerGithubCredentialIdentity({ source: "gh", token: "gho_cli_token", capabilities: ["read"] }, identities[1]);
+      }
+      mockFetch
+        .mockResolvedValueOnce(jsonResponse(403, { message: "API rate limit exceeded for user ID 7." }, {
+          "x-ratelimit-limit": "5000",
+          "x-ratelimit-remaining": "0",
+          "x-ratelimit-reset": String(Math.floor(Date.now() / 1_000) + 3_600),
+          "x-ratelimit-resource": "core",
+        }))
+        .mockResolvedValueOnce(jsonResponse(200, { id: 1 }));
+      const service = makeService({
+        ghAuthTokenProvider: () => ({ token: "gho_cli_token", ghCliPath: "/opt/homebrew/bin/gh", ghAuthError: null }),
+      });
+
+      const request = service.apiRequest({ method: "GET", path: "/repos/acme/ade" });
+      if (calls === 1) await expect(request).rejects.toMatchObject({ name: "GitHubRateLimitError" });
+      else await expect(request).resolves.toMatchObject({ data: { id: 1 } });
+      // A spent quota belongs to the user: another token of that user is only refused again.
+      expect(mockFetch).toHaveBeenCalledTimes(calls);
+    },
+  );
+
+  it("does not send a queued request whose credential started cooling down while it waited", async () => {
+    process.env.GITHUB_TOKEN = "ghp_environment_token";
+    const releases: Array<() => void> = [];
+    let open = false;
+    mockFetch.mockImplementation(() => (open
+      ? Promise.resolve(jsonResponse(200, { id: 1 }))
+      : new Promise((resolve) => {
+        releases.push(() => resolve(jsonResponse(200, { id: 1 })));
+      })));
+    const service = makeService();
+    // Six requests take every slot; the seventh waits in the queue.
+    const inFlight = Array.from({ length: 6 }, (_, index) => service.apiRequest({ method: "GET", path: `/repos/acme/ade/pulls/${index}` }));
+    await vi.waitFor(() => expect(mockFetch).toHaveBeenCalledTimes(6));
+    const queued = service.apiRequest({ method: "GET", path: "/repos/acme/ade/pulls/99" });
+    await new Promise((resolve) => setTimeout(resolve, 0));
+
+    // While it waits, GitHub reports this credential's quota spent.
+    recordGithubCredentialFailure(
+      { source: "environment", token: "ghp_environment_token", capabilities: ["read"] },
+      { kind: "rate_limited", message: "API rate limit exceeded for user ID 7.", retryAt: null },
+      { limit: 5000, remaining: 0, used: 5000, resetAt: new Date(Date.now() + 3_600_000).toISOString(), resource: "core" },
+    );
+    open = true;
+    for (const release of releases) release();
+    await Promise.all(inFlight);
+
+    await expect(queued).rejects.toMatchObject({ name: "GitHubRateLimitError" });
+    expect(mockFetch).toHaveBeenCalledTimes(6);
   });
 
   it("retries a credential on later operations after an endpoint-level 403", async () => {

@@ -1,4 +1,4 @@
-import { cacheScopePin } from "./tabBindingKey";
+import { cacheScopeKey } from "./tabBindingKey";
 import { NO_PROJECT_COMPUTER_ONLINE } from "./requirePin";
 
 type ProjectConfigSnapshot = Awaited<ReturnType<typeof window.ade.projectConfig.get>>;
@@ -17,10 +17,15 @@ function getProjectRootKey(projectRoot: string | null | undefined, pin?: OpenPro
   return projectRoot?.trim() || pin?.rootPath?.trim() || "__no_project__";
 }
 
+/**
+ * Keyed by folder and copy: two copies with the same folder path (one here,
+ * one on another machine) never share an entry, so a tab switch needs no
+ * invalidation and a switch back inside the TTL reads nothing again.
+ */
 function getCacheKey(projectRoot: string | null | undefined, rawPin?: OpenProjectBinding | null): string {
   const rootKey = getProjectRootKey(projectRoot, rawPin);
-  const pin = cacheScopePin(rawPin);
-  return pin?.key ? `${rootKey}::pin:${pin.key}` : rootKey;
+  const copyKey = cacheScopeKey(rawPin);
+  return copyKey ? `${rootKey}::copy:${copyKey}` : rootKey;
 }
 
 /** `pin`: the copy whose config to read. Null: none is online, so the read fails. */
@@ -86,7 +91,7 @@ export function invalidateProjectConfigCache(projectRoot?: string | null): void 
     return;
   }
   const rootKey = getProjectRootKey(projectRoot);
-  const pinnedPrefix = `${rootKey}::pin:`;
+  const pinnedPrefix = `${rootKey}::copy:`;
   for (const key of configCache.keys()) {
     if (key === rootKey || key.startsWith(pinnedPrefix)) {
       configCache.delete(key);

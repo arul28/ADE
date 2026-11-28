@@ -93,6 +93,19 @@ export type LaneSidebarListProps = {
   disabledReasonByLaneId?: ReadonlyMap<string, string>;
   /** Row keys of lanes on machines other than the tab's. */
   foreignLaneIds?: ReadonlySet<string>;
+  /**
+   * Row keys of other machines' lanes whose list is not confirmed yet: kept
+   * from before (a project switch, the last launch) and not read again since,
+   * or a machine that is redialing. They show quietly, as stale status does.
+   */
+  staleLaneIds?: ReadonlySet<string>;
+  /**
+   * The visible line for a machine being redialled ("Reconnecting… · updated
+   * 3 min ago"), by machine id. It shows on that machine's first row on screen.
+   */
+  machineNoteByMachineId?: ReadonlyMap<string, { label: string; title: string }>;
+  /** The machine of a row key (the tab's own for its lanes). */
+  machineIdForLaneKey?: (laneKey: string) => string | null;
   /** Rendered between the filter row and the list (the ADE Cloud notices). */
   toolbar?: React.ReactNode;
   /** A quiet mark per row key ("Computer deleted", "Deleting soon") with its hover text. */
@@ -154,6 +167,9 @@ export function LaneSidebarList(props: LaneSidebarListProps) {
     shareTargetByLaneId,
     disabledReasonByLaneId,
     foreignLaneIds,
+    staleLaneIds,
+    machineNoteByMachineId,
+    machineIdForLaneKey,
     toolbar,
     noteByLaneId,
     machineFilterEntries = EMPTY_MACHINE_FILTER_ENTRIES,
@@ -181,6 +197,22 @@ export function LaneSidebarList(props: LaneSidebarListProps) {
     [layout, machineByLaneId],
   );
 
+  // A reconnecting machine says so once, on its first row in the order shown.
+  const machineNoteByLaneId = useMemo(() => {
+    const notes = new Map<string, { label: string; title: string }>();
+    if (!machineNoteByMachineId?.size || !machineIdForLaneKey) return notes;
+    const noted = new Set<string>();
+    for (const lane of laneSidebarLayoutLanes(layout)) {
+      const machineId = machineIdForLaneKey(lane.id);
+      if (!machineId || noted.has(machineId)) continue;
+      const note = machineNoteByMachineId.get(machineId);
+      if (!note) continue;
+      noted.add(machineId);
+      notes.set(lane.id, note);
+    }
+    return notes;
+  }, [layout, machineIdForLaneKey, machineNoteByMachineId]);
+
   // Keep the selected row on screen when the selection moves by keyboard or
   // by a deep link.
   useEffect(() => {
@@ -207,7 +239,7 @@ export function LaneSidebarList(props: LaneSidebarListProps) {
     const laneId = row.lane.id;
     const deleteProgress = deleteProgressByLaneId[laneId] ?? null;
     const deleting = isLaneDeleteProgressActive(deleteProgress);
-    const note = noteByLaneId?.get(laneId) ?? null;
+    const note = noteByLaneId?.get(laneId) ?? machineNoteByLaneId.get(laneId) ?? null;
     return (
       <LaneSidebarRow
         key={laneId}
@@ -234,6 +266,7 @@ export function LaneSidebarList(props: LaneSidebarListProps) {
         shareTarget={shareTargetByLaneId?.get(laneId) ?? null}
         disabledReason={disabledReasonByLaneId?.get(laneId) ?? null}
         foreign={foreignLaneIds?.has(laneId) ?? false}
+        stale={staleLaneIds?.has(laneId) ?? false}
         noteLabel={note?.label ?? null}
         noteTitle={note?.title ?? null}
         onSelect={onSelectRow}

@@ -46,6 +46,7 @@ import "./PrFloatingDock.css";
 import { modifierChordLabel } from "../../../lib/platform";
 import { isImeComposing } from "../../../lib/imeComposition";
 import { BRAND } from "../../../../shared/brand";
+import { useProjectPageShown } from "../../app/projectPageShown";
 
 /* ══════════════════ The dock ══════════════════ */
 
@@ -82,9 +83,11 @@ export function PrFloatingDock({
   onOpenChange: (id: PrDockId | null) => void;
 }) {
   const open = items.find((item) => item.id === openId) ?? null;
+  // Escape belongs to the page on screen, not to one parked behind it.
+  const pageShown = useProjectPageShown();
 
   React.useEffect(() => {
-    if (!openId) return undefined;
+    if (!openId || !pageShown) return undefined;
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== "Escape" || event.defaultPrevented) return;
       const target = event.target as HTMLElement | null;
@@ -93,7 +96,7 @@ export function PrFloatingDock({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [onOpenChange, openId]);
+  }, [onOpenChange, openId, pageShown]);
 
   return (
     <div className="ade-pr-dock" data-testid="pr-floating-dock">

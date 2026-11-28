@@ -5,6 +5,7 @@ import type {
   GitConflictState,
   GitStashSummary,
   GitUpstreamSyncStatus,
+  OpenProjectBinding,
 } from "../../../shared/types";
 
 /**
@@ -156,6 +157,31 @@ export function invalidateLaneGitCaches(projectKey: string | null | undefined, l
   if (key && cached?.changes) {
     laneGitActionsStateByScope.set(key, { ...cached, changes: undefined, updatedAtMs: Date.now() });
   }
+}
+
+/* ---- One sync-status read per lane at a time ---- */
+
+const syncStatusInFlight = new Map<string, Promise<GitUpstreamSyncStatus>>();
+
+/**
+ * `git.getSyncStatus` for a lane, shared by the readers that ask at the same
+ * moment: opening a lane read it twice (the overview's status line and the Git
+ * pane). Only reads in flight are shared, never a settled answer, and a read
+ * started before a git mutation (`invalidationEpoch`) never answers one asked
+ * after it.
+ */
+export function readLaneSyncStatusShared(
+  laneId: string,
+  pin: OpenProjectBinding,
+): Promise<GitUpstreamSyncStatus> {
+  const key = `${invalidationEpoch}\u0000${pin.key}\u0000${laneId}`;
+  const existing = syncStatusInFlight.get(key);
+  if (existing) return existing;
+  const read = window.ade.git.getSyncStatus({ laneId }, pin).finally(() => {
+    if (syncStatusInFlight.get(key) === read) syncStatusInFlight.delete(key);
+  });
+  syncStatusInFlight.set(key, read);
+  return read;
 }
 
 export function __resetLaneGitListCacheForTests(): void {

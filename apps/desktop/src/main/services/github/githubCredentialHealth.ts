@@ -62,6 +62,12 @@ type CredentialResourceHealth = {
 type CredentialHealth = {
   resources: Map<string, CredentialResourceHealth>;
   userLogin: string | null;
+  /**
+   * The GitHub user id the credential acts as, when GitHub has named it (a
+   * spent quota says "rate limit exceeded for user ID <n>"). Two tokens with
+   * no known login are still known to share a quota once both have said so.
+   */
+  userId?: string | null;
 };
 
 const healthByTokenDigest = new Map<string, CredentialHealth>();
@@ -116,6 +122,37 @@ export function recordGithubCredentialRepositoryAccess(
   });
 }
 
+/** The user id GitHub names in a refusal ("... for user ID 31745423."), or null. */
+function githubUserIdFromMessage(message: string | null | undefined): string | null {
+  return /user ID (d+)/i.exec(message ?? "")?.[1] ?? null;
+}
+
+/** Who a credential is known to act as on GitHub; either part may be unknown. */
+export type GithubCredentialIdentity = { login: string | null; userId: string | null };
+
+export function githubCredentialIdentity(candidate: GithubCredentialCandidate): GithubCredentialIdentity {
+  const health = healthFor(candidate);
+  return {
+    login: normalizedLogin(candidate.userLogin ?? health?.userLogin),
+    userId: health?.userId ?? null,
+  };
+}
+
+/**
+ * True only when the two are known to be different GitHub users. A spent
+ * quota belongs to the user, so another credential is worth trying only when
+ * it is known to be someone else: an unknown one on the same machine is, in
+ * practice, the same person (gh, a pasted token, the environment).
+ */
+export function githubCredentialsAreDifferentUsers(
+  left: GithubCredentialIdentity,
+  right: GithubCredentialIdentity,
+): boolean {
+  if (left.userId && right.userId) return left.userId !== right.userId;
+  if (left.login && right.login) return left.login !== right.login;
+  return false;
+}
+
 function normalizedLogin(login: string | null | undefined): string | null {
   const value = login?.trim().toLowerCase() ?? "";
   return value || null;
@@ -149,6 +186,7 @@ export function registerGithubCredentialIdentity(
   healthByTokenDigest.set(digest, {
     resources: new Map(existing?.resources ?? []),
     userLogin: normalizedLogin(userLogin ?? candidate.userLogin),
+    userId: existing?.userId ?? null,
   });
 }
 
@@ -168,6 +206,7 @@ export function recordGithubCredentialSuccess(
       failureAtMs: 0,
     })),
     userLogin: normalizedLogin(userLogin ?? candidate.userLogin ?? existing?.userLogin),
+    userId: existing?.userId ?? null,
   });
   return rateLimit;
 }
@@ -187,6 +226,7 @@ export function recordGithubCredentialProbeSuccess(
       failureAtMs: 0,
     })),
     userLogin: normalizedLogin(userLogin ?? candidate.userLogin ?? existing?.userLogin),
+    userId: existing?.userId ?? null,
   });
 }
 
@@ -241,6 +281,7 @@ function recordGithubFailure(
   const digest = githubCredentialTokenDigest(candidate.token);
   const existing = healthByTokenDigest.get(digest);
   const userLogin = normalizedLogin(candidate.userLogin ?? existing?.userLogin);
+  const userId = githubUserIdFromMessage(failure.message) ?? existing?.userId ?? null;
   const nowMs = Date.now();
   const next: CredentialHealth = {
     resources: updateResourceHealth(existing, rateLimit, (current) => ({
@@ -248,16 +289,19 @@ function recordGithubFailure(
       rateLimit: rateLimit ?? current?.rateLimit ?? null,
     })),
     userLogin,
+    userId,
   };
   healthByTokenDigest.set(digest, next);
 
   // GitHub App user tokens, OAuth tokens, and PATs used on behalf of the same
   // account share the user's primary quota. Once GitHub reports that quota as
   // exhausted, stop every credential already known to represent that account.
-  if (failure.kind !== "rate_limited" || !userLogin || rateLimit?.remaining !== 0) return;
+  if (failure.kind !== "rate_limited" || (!userLogin && !userId) || rateLimit?.remaining !== 0) return;
   const resource = rateLimitResource(rateLimit);
   for (const [candidateDigest, candidateHealth] of healthByTokenDigest) {
-    if (candidateHealth.userLogin !== userLogin) continue;
+    const sameLogin = Boolean(userLogin) && candidateHealth.userLogin === userLogin;
+    const sameId = Boolean(userId) && candidateHealth.userId === userId;
+    if (!sameLogin && !sameId) continue;
     const resources = new Map(candidateHealth.resources);
     const current = resources.get(resource);
     resources.set(resource, {

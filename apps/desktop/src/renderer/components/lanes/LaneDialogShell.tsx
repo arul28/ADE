@@ -1,5 +1,6 @@
 import type { ComponentType, ReactNode } from "react";
 import { Dialog } from "../ui/dialog";
+import { useProjectPageShown } from "../app/projectPageShown";
 
 export function LaneDialogShell({
   open,
@@ -43,9 +44,12 @@ export function LaneDialogShell({
   /** Focus the panel, not its first control (e.g. an icon button that would show a focus ring). */
   preventAutoFocus?: boolean;
 }) {
+  // A Lanes page parked behind another project keeps its dialog's state but
+  // not its window-wide portal; it shows again with the page.
+  const pageShown = useProjectPageShown();
   return (
     <Dialog
-      open={open}
+      open={open && pageShown}
       onOpenChange={(next) => { if (!busy || next) onOpenChange(next); }}
       title={title}
       titleContent={titleContent}

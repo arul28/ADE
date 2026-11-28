@@ -3,7 +3,9 @@ import { useAccountSettingsSync } from "../../lib/useAccountSettingsSync";
 import {
   BrowserRouter,
   HashRouter,
+  type Location,
   Navigate,
+  parsePath,
   Route,
   Routes,
   UNSAFE_LocationContext as RouterLocationContext,
@@ -67,6 +69,7 @@ import { preloadRoute, registerRoutePreload, scheduleQuietRoutePreload } from ".
 import { hydrateFastModeEnabled } from "../../lib/fastModePolicy";
 import { cn } from "../ui/cn";
 import { parkedSurfaceProps, useParkedSurfaceFocus } from "../../lib/parkedSurface";
+import { PARKED_PAGE_FRESH_MS, ProjectPageShownContext } from "./projectPageShown";
 import { AppearanceRoot } from "./AppearanceRoot";
 import { AppearanceScheduleHost } from "./AppearanceScheduleHost";
 import { fgTint } from "../lanes/laneDesignTokens";
@@ -421,6 +424,26 @@ function serializeStoredProjectRoute(location: ReturnType<typeof useLocation>): 
   return `${location.pathname}${search ? `?${search}` : ""}${location.hash ?? ""}`;
 }
 
+function serializeRouterLocation(location: Pick<Location, "pathname" | "search" | "hash">): string {
+  return `${location.pathname || "/work"}${location.search ?? ""}${location.hash ?? ""}`;
+}
+
+/** The router's location context with a location built from `route` (no state, key "default", as `<Routes location="…">` builds one). */
+function locationContextForRoute(
+  base: React.ContextType<typeof RouterLocationContext>,
+  route: string,
+): React.ContextType<typeof RouterLocationContext> {
+  const parsed = parsePath(route);
+  const location: Location = {
+    pathname: parsed.pathname || "/work",
+    search: parsed.search ?? "",
+    hash: parsed.hash ?? "",
+    state: null,
+    key: "default",
+  };
+  return { ...base, location };
+}
+
 type ProjectSurfaceEntry = {
   surfaceKey: string;
   project: ProjectInfo;
@@ -484,7 +507,38 @@ function ProjectTransitionVeil({ label }: { label: string }) {
   );
 }
 
-function ProjectRouteContent({ active, route }: { active: boolean; route: string }) {
+/**
+ * The pages that stay mounted (parked) while their project is not in front, so
+ * a switch back shows them as they were: same nodes, scroll and selection, and
+ * a quiet revalidate instead of an empty list that refills.
+ *
+ * A page joins only once it is inert while parked: with `active` false (and
+ * `ProjectPageShownContext` false) it makes no call, keeps no timer, poll,
+ * subscription or global key handler, opens no portal, and every call it makes
+ * when shown again carries its own project's pin. That is the bug the old
+ * `active &&` gate was added for: a hidden surface calling the front tab's
+ * machine. Lanes keys its reads on `lanesReadGate.ts` (a show inside
+ * `PARKED_PAGE_FRESH_MS` reads nothing) and its menus and dialogs on
+ * `ProjectPageShownContext`. The pages not listed stay gated and repaint from
+ * their caches:
+ * - Files: the workbench disposes its Monaco models when it goes inactive, and
+ *   an editor kept mounted over a disposed model is unproven. Its remount
+ *   already paints from the tree and file caches in its first frame.
+ * - Settings, Automations, CTO, History: sections and the CTO chat keep
+ *   focus listeners and chat subscriptions that do not read `active`.
+ */
+const KEPT_PARKED_PAGE_PATHS: ReadonlySet<string> = new Set(["/prs", "/lanes"]);
+
+function isKeptParkedPagePath(pagePath: string | null): boolean {
+  if (pagePath == null) return false;
+  // Lanes routes carry the lane (`/lanes/<id>`); the page is the same one.
+  return KEPT_PARKED_PAGE_PATHS.has(pagePath) || isLanesRoutePath(pagePath);
+}
+
+/** The front project and the three shown most recently keep their page. */
+const KEPT_PAGE_SURFACE_LIMIT = 4;
+
+function ProjectRouteContent({ active, keepPage, route }: { active: boolean; keepPage: boolean; route: string }) {
   const bannerAnchorRef = useAppBannerAnchorRef(active);
   const navigate = useNavigate();
   const projectRoot = useAppStore(selectActiveProjectRoot);
@@ -515,6 +569,10 @@ function ProjectRouteContent({ active, route }: { active: boolean; route: string
   const [workMounted, setWorkMounted] = React.useState(isWorkRoute);
   const [lanesRoute, setLanesRoute] = React.useState(() => isLanesRoute ? route : "/lanes");
   const pageActive = active && !overlayOpen;
+  // Parked with another project (or a machine page) in front: the page this
+  // project shows stays mounted when it is one of the kept pages.
+  const keepParkedPage = !active && keepPage && isKeptParkedPagePath(pagePath);
+  const pageMounted = active || keepParkedPage;
   // CTO stays mounted (parked) once opened, like Work: leaving it for a chat
   // and pressing CTO again shows its thread where it was, with no reload.
   const isCtoRoute = pathname === "/cto" || pathname.startsWith("/cto/");
@@ -525,7 +583,7 @@ function ProjectRouteContent({ active, route }: { active: boolean; route: string
   const ctoSurfaceRef = React.useRef<HTMLDivElement | null>(null);
   useParkedSurfaceFocus(ctoSurfaceRef, !isCtoRoute, ctoMounted);
   const shouldRenderWork = workMounted || isWorkRoute || heldWork;
-  const shouldRenderLanes = active && (isLanesRoute || heldLanes);
+  const shouldRenderLanes = pageMounted && (isLanesRoute || heldLanes);
   const visibleWorkRoute = isWorkRoute ? route : workRoute;
   const visibleLanesRoute = isLanesRoute ? route : lanesRoute;
   // `ade ui show` for this project's runtime. Answered here, whatever tab is
@@ -642,7 +700,9 @@ function ProjectRouteContent({ active, route }: { active: boolean; route: string
             <React.Suspense fallback={LazyFallback}>
               <ProjectSidebarHold held={heldLanes}>
                 <CloudViewsShownContext.Provider value={active && isLanesRoute}>
-                  <LanesPage active={active && isLanesRoute} />
+                  <ProjectPageShownContext.Provider value={active && isLanesRoute}>
+                    <LanesPage active={active && isLanesRoute} />
+                  </ProjectPageShownContext.Provider>
                 </CloudViewsShownContext.Provider>
               </ProjectSidebarHold>
             </React.Suspense>
@@ -663,13 +723,14 @@ function ProjectRouteContent({ active, route }: { active: boolean; route: string
           <div className="relative min-h-0 w-full flex-1">
             {workSurface}
             {lanesSurface}
-            {active && pageRoute && pagePath && !isWorkRoutePath(pagePath) && !isLanesRoutePath(pagePath) ? (
+            {pageMounted && pageRoute && pagePath && !isWorkRoutePath(pagePath) && !isLanesRoutePath(pagePath) ? (
               <div
                 ref={pageSurfaceRef}
                 className="ade-project-page h-full min-h-0 w-full"
                 {...parkedSurfaceProps(overlayOpen)}
               >
                 <ProjectSidebarHold held={overlayOpen}>
+                  <ProjectPageShownContext.Provider value={pageActive}>
                   <Routes location={pageLocation ?? undefined}>
                     <Route path="/" element={<Navigate to="/work" replace />} />
                     <Route path="/onboarding" element={<Navigate to="/work" replace />} />
@@ -695,6 +756,7 @@ function ProjectRouteContent({ active, route }: { active: boolean; route: string
                     } />
                     <Route path="*" element={<Navigate to="/work" replace />} />
                   </Routes>
+                  </ProjectPageShownContext.Provider>
                 </ProjectSidebarHold>
               </div>
             ) : null}
@@ -738,14 +800,31 @@ function ProjectRouteContent({ active, route }: { active: boolean; route: string
  * location and not the visible project's. It gets the live values again in
  * the render that shows it.
  */
-function ProjectSurfaceRouterScope({ active, children }: { active: boolean; children: React.ReactNode }) {
+function ProjectSurfaceRouterScope({ active, route, children }: {
+  active: boolean;
+  /**
+   * The surface's own route. When given, `active` says the live location is
+   * this surface's; otherwise (another project's URL, as in the render that
+   * switches projects, or before this surface was ever shown) the surface
+   * reads a location built from its own route, never the live one.
+   */
+  route?: string;
+  children: React.ReactNode;
+}) {
   const liveLocation = React.useContext(RouterLocationContext);
   const liveRoute = React.useContext(RouterRouteContext);
-  const held = React.useRef({ location: liveLocation, route: liveRoute });
-  if (active) held.current = { location: liveLocation, route: liveRoute };
+  const held = React.useRef<{ location: typeof liveLocation; route: typeof liveRoute } | null>(null);
+  if (active) {
+    held.current = { location: liveLocation, route: liveRoute };
+  } else if (route != null && (!held.current || serializeRouterLocation(held.current.location.location) !== route)) {
+    held.current = { location: locationContextForRoute(liveLocation, route), route: held.current?.route ?? liveRoute };
+  } else if (!held.current) {
+    held.current = { location: liveLocation, route: liveRoute };
+  }
+  const shown = held.current;
   return (
-    <RouterLocationContext.Provider value={held.current.location}>
-      <RouterRouteContext.Provider value={held.current.route}>
+    <RouterLocationContext.Provider value={shown.location}>
+      <RouterRouteContext.Provider value={shown.route}>
         {children}
       </RouterRouteContext.Provider>
     </RouterLocationContext.Provider>
@@ -754,19 +833,29 @@ function ProjectSurfaceRouterScope({ active, children }: { active: boolean; chil
 
 const ProjectSurface = React.memo(function ProjectSurface({
   active,
+  keepPage,
   project,
   projectBinding,
   route,
+  routeIsLive,
   store,
 }: {
   active: boolean;
+  keepPage: boolean;
   project: ProjectInfo;
   projectBinding: OpenProjectBinding;
   route: string;
+  /** `route` is the window's live URL, and that URL is this project's. */
+  routeIsLive: boolean;
   store: AppStoreApi;
 }) {
   const surfaceRef = React.useRef<HTMLDivElement | null>(null);
   const remoteTargetId = projectBinding.kind === "remote" ? projectBinding.targetId : null;
+  // When this surface last went to the back. A return inside the freshness
+  // window repeats none of the reads below: nothing they answer has had time
+  // to change, and a quick flip between tabs would otherwise cost them each time.
+  const parkedAtRef = React.useRef<number | null>(null);
+  const shownOnceRef = React.useRef(false);
 
   React.useEffect(() => {
     hydrateProjectAppStore(store, {
@@ -792,7 +881,16 @@ const ProjectSurface = React.memo(function ProjectSurface({
   }, [active, route]);
 
   React.useEffect(() => {
-    if (!active) return;
+    if (!active) {
+      if (parkedAtRef.current == null) parkedAtRef.current = Date.now();
+      return;
+    }
+    const parkedAt = parkedAtRef.current;
+    parkedAtRef.current = null;
+    // Run again while the surface stayed in front (a new store, the tab's
+    // machine named again): that is no show, so it reads nothing again.
+    const shownBefore = shownOnceRef.current;
+    shownOnceRef.current = true;
     const state = store.getState();
     let cancelLaneRetry: (() => void) | undefined;
     if (state.lanes.length === 0) {
@@ -801,7 +899,12 @@ const ProjectSurface = React.memo(function ProjectSurface({
         targetId: remoteTargetId,
         load: () => store.getState().refreshLanes({ includeStatus: false }),
       });
-    } else if (projectBinding.kind === "remote") {
+    }
+    const backWithinFreshWindow = parkedAt != null
+      ? Date.now() - parkedAt < PARKED_PAGE_FRESH_MS
+      : shownBefore;
+    if (backWithinFreshWindow) return cancelLaneRetry;
+    if (state.lanes.length > 0 && projectBinding.kind === "remote") {
       void state.refreshLanes({ includeStatus: false }).catch(() => {});
     }
     // A surface seeded from the lane cache shows whatever status that cache
@@ -824,8 +927,8 @@ const ProjectSurface = React.memo(function ProjectSurface({
         data-project-binding-key={projectBinding.key}
         data-project-root={project.rootPath}
       >
-        <ProjectSurfaceRouterScope active={active}>
-          <ProjectRouteContent active={active} route={route} />
+        <ProjectSurfaceRouterScope active={active && routeIsLive} route={route}>
+          <ProjectRouteContent active={active} keepPage={keepPage} route={route} />
         </ProjectSurfaceRouterScope>
       </div>
       {/* `ade apple render` for this project's lanes when no Apple pane is
@@ -950,6 +1053,21 @@ function ProjectTabHost() {
     localBindingsRef.current.set(binding.key, binding);
     return binding;
   }, []);
+  // The same rule for a tab on another machine: its project info and its
+  // binding keep their objects while their fields stay the same. A new object
+  // on every switch (or when the background open lands with the same binding)
+  // re-rendered that tab's whole surface and re-ran every effect keyed on them.
+  const remoteSurfaceRef = React.useRef(new Map<string, { project: ProjectInfo; binding: OpenProjectBinding }>());
+  const stableRemoteEntry = React.useCallback((binding: OpenProjectBinding): { project: ProjectInfo; binding: OpenProjectBinding } => {
+    const known = remoteSurfaceRef.current.get(binding.key);
+    const stableBinding = known && shallow(known.binding, binding) ? known.binding : binding;
+    const project = known && known.project.rootPath === binding.rootPath && known.project.displayName === binding.displayName
+      ? known.project
+      : { rootPath: binding.rootPath, displayName: binding.displayName, baseRef: "main" };
+    const entry = known && known.binding === stableBinding && known.project === project ? known : { project, binding: stableBinding };
+    remoteSurfaceRef.current.set(binding.key, entry);
+    return entry;
+  }, []);
   const activeBinding = React.useMemo(
     () => {
       if (showWelcome || !activeProject?.rootPath) return null;
@@ -964,7 +1082,15 @@ function ProjectTabHost() {
   );
   const activeSurfaceKey = activeBinding?.key ?? null;
   const previousActiveSurfaceKeyRef = React.useRef<string | null>(null);
-  const pendingNavigationRef = React.useRef<{ surfaceKey: string; route: string } | null>(null);
+  // `fromKey`: the history entry that was live when the switch asked for
+  // `route`; until the router leaves it, that URL is the previous project's.
+  const pendingNavigationRef = React.useRef<{ surfaceKey: string; route: string; fromKey: string } | null>(null);
+  // Which project each history entry belongs to (by `location.key`), so Back or
+  // Forward onto another project's entry is never read as this project's URL.
+  const locationOwnerRef = React.useRef(new Map<string, string>());
+  const locationOwner = location.key && location.key !== "default"
+    ? locationOwnerRef.current.get(location.key) ?? null
+    : null;
 
   React.useEffect(() => {
     for (const store of storesRef.current.values()) {
@@ -1042,7 +1168,10 @@ function ProjectTabHost() {
     const previousSurfaceKey = previousActiveSurfaceKeyRef.current;
     if (previousSurfaceKey === activeSurfaceKey) return;
     const currentRoute = serializeStoredProjectRoute(location);
-    if (previousSurfaceKey && currentRoute) {
+    // A URL that another project's history entry holds (Back onto it) is not
+    // the leaving project's route.
+    const currentOwnedElsewhere = locationOwner != null && locationOwner !== previousSurfaceKey;
+    if (previousSurfaceKey && currentRoute && !currentOwnedElsewhere) {
       writeStoredProjectRoute(previousSurfaceKey, currentRoute);
       setRoutesBySurfaceKey((prev) => ({ ...prev, [previousSurfaceKey]: currentRoute }));
     }
@@ -1054,24 +1183,35 @@ function ProjectTabHost() {
       return;
     }
     const nextRoute = routesBySurfaceKey[activeSurfaceKey] ?? readStoredProjectRoute(activeSurfaceKey) ?? "/work";
-    pendingNavigationRef.current = { surfaceKey: activeSurfaceKey, route: nextRoute };
+    pendingNavigationRef.current = { surfaceKey: activeSurfaceKey, route: nextRoute, fromKey: location.key };
     if (currentRoute !== nextRoute) {
       navigate(nextRoute, { replace: true });
     }
-  }, [activeSurfaceKey, isAccountRoute, isLegacyHubRoute, isMachineRoute, location, navigate, routesBySurfaceKey]);
+  }, [activeSurfaceKey, isAccountRoute, isLegacyHubRoute, isMachineRoute, location, locationOwner, navigate, routesBySurfaceKey]);
 
   React.useEffect(() => {
     if (!activeSurfaceKey) return;
     const route = serializeStoredProjectRoute(location);
     if (!route) return;
     const pending = pendingNavigationRef.current;
-    if (pending?.surfaceKey === activeSurfaceKey && pending.route !== route) return;
-    if (pending?.surfaceKey === activeSurfaceKey && pending.route === route) {
+    if (pending?.surfaceKey === activeSurfaceKey) {
+      // Still on the entry the switch left: that URL is the previous project's.
+      if (pending.fromKey === location.key && pending.route !== route) return;
+      // The restore landed, or the router moved on (a deep link, a page that
+      // redirected the stored route): this URL is the project's own.
       pendingNavigationRef.current = null;
+    }
+    // Back or Forward onto another project's entry: not this project's route.
+    if (locationOwner != null && locationOwner !== activeSurfaceKey) return;
+    if (location.key && location.key !== "default") {
+      const owners = locationOwnerRef.current;
+      owners.delete(location.key);
+      owners.set(location.key, activeSurfaceKey);
+      if (owners.size > 500) owners.delete(owners.keys().next().value as string);
     }
     writeStoredProjectRoute(activeSurfaceKey, route);
     setRoutesBySurfaceKey((prev) => (prev[activeSurfaceKey] === route ? prev : { ...prev, [activeSurfaceKey]: route }));
-  }, [activeSurfaceKey, location]);
+  }, [activeSurfaceKey, location, locationOwner]);
 
   // The origins of the open local tabs, as one string: a change to another
   // folder's origin in the memory does not render the app again.
@@ -1101,16 +1241,9 @@ function ProjectTabHost() {
       const binding = stableLocalBinding(project);
       entries.push({ surfaceKey: binding.key, project, binding });
     }
-    for (const binding of openRemoteProjectTabs) {
-      entries.push({
-        surfaceKey: binding.key,
-        project: {
-          rootPath: binding.rootPath,
-          displayName: binding.displayName,
-          baseRef: "main",
-        },
-        binding,
-      });
+    for (const tab of openRemoteProjectTabs) {
+      const { project, binding } = stableRemoteEntry(tab);
+      entries.push({ surfaceKey: binding.key, project, binding });
     }
     if (activeProject && activeBinding && !entries.some((entry) => entry.surfaceKey === activeBinding.key)) {
       entries.unshift({
@@ -1131,6 +1264,7 @@ function ProjectTabHost() {
     openRemoteProjectTabs,
     projectInfoByRoot,
     stableLocalBinding,
+    stableRemoteEntry,
   ]);
 
   React.useEffect(() => {
@@ -1168,6 +1302,21 @@ function ProjectTabHost() {
     const tabOrder = new Map(projectEntries.map((entry, index) => [entry.surfaceKey, index]));
     return warm.sort((left, right) => (tabOrder.get(left.surfaceKey) ?? 0) - (tabOrder.get(right.surfaceKey) ?? 0));
   }, [activeSurfaceKey, projectEntries]);
+
+  // Of the warm surfaces, the ones that also keep their current page mounted
+  // while parked: the front project and the ones shown most recently. A surface
+  // that drops out of this set keeps its Work surface and loses only the page.
+  // `lruRef` names the previous front project first during the render that
+  // switches, so the project being left is still in the set.
+  const keptPageSurfaceKeys = React.useMemo(() => {
+    const mounted = new Set(mountedProjects.map((entry) => entry.surfaceKey));
+    const kept = new Set<string>();
+    for (const key of [activeSurfaceKey, ...lruRef.current]) {
+      if (kept.size >= KEPT_PAGE_SURFACE_LIMIT) break;
+      if (key && mounted.has(key)) kept.add(key);
+    }
+    return kept;
+  }, [activeSurfaceKey, mountedProjects]);
 
   // Inside a project, the account lives in Settings. `/account` (sign-in
   // banners, the Connections panel, old links) lands there. With no project
@@ -1281,6 +1430,21 @@ function ProjectTabHost() {
       break;
   }
 
+  // Whether the window's URL is the active project's. Not in the render that
+  // switches projects (the URL is still the last project's until the restore
+  // below `navigate`s), not while the router is still on the entry the switch
+  // left, and not on a history entry another project wrote (Back/Forward).
+  // The active surface then shows its own stored route, so it never reads
+  // another project's `/lanes/<id>`, `?pr=…`, file or chat for a render.
+  const previousSurfaceKeyForRender = previousActiveSurfaceKeyRef.current;
+  const pendingNavigation = pendingNavigationRef.current;
+  const liveLocationIsActiveSurfaces = activeSurfaceKey != null
+    && (previousSurfaceKeyForRender == null || previousSurfaceKeyForRender === activeSurfaceKey)
+    && (locationOwner == null || locationOwner === activeSurfaceKey)
+    && !(pendingNavigation?.surfaceKey === activeSurfaceKey
+      && pendingNavigation.fromKey === location.key
+      && pendingNavigation.route !== serializeStoredProjectRoute(location));
+
   return (
     <div className="relative h-full min-h-0 w-full">
       {webMode ? <ProjectHostStartingBanner /> : null}
@@ -1291,15 +1455,17 @@ function ProjectTabHost() {
         }
         const store = storesRef.current.get(surfaceKey);
         if (!store) return null;
-        const liveRoute = surfaceKey === activeSurfaceKey ? serializeProjectRoute(location) : null;
+        const liveRoute = surfaceKey === activeSurfaceKey && liveLocationIsActiveSurfaces ? serializeProjectRoute(location) : null;
         const route = liveRoute ?? routesBySurfaceKey[surfaceKey] ?? readStoredProjectRoute(surfaceKey) ?? "/work";
         return (
           <ProjectSurface
             key={surfaceKey}
             active={!isMachineRoute && !isAccountRoute && surfaceKey === activeSurfaceKey}
+            keepPage={keptPageSurfaceKeys.has(surfaceKey)}
             project={project}
             projectBinding={projectBinding}
             route={route}
+            routeIsLive={liveRoute != null}
             store={store}
           />
         );
