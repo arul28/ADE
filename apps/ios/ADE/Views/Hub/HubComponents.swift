@@ -1312,6 +1312,9 @@ struct HubProjectTile: View, Equatable {
     }
   }
 
+  /// Other folders listed in the menu itself; more open in a submenu.
+  private static let inlineFolderLimit = 2
+
   @ViewBuilder
   private var menuItems: some View {
       if let machineLabel {
@@ -1320,8 +1323,8 @@ struct HubProjectTile: View, Equatable {
       Button(action: onOpenProject) {
         Label("Open", systemImage: "arrow.up.forward.app")
       }
-      if otherFolders.count > 2 {
-        // Many folders open in a submenu instead of lengthening this one.
+      if otherFolders.count > Self.inlineFolderLimit {
+        // More folders open in a submenu instead of lengthening this one.
         ADEMenu {
           ForEach(otherFolders) { folder in
             Button { onOpenFolder(folder) } label: {

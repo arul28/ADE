@@ -198,7 +198,7 @@ struct WorkChatAccountNote: View {
   /// The second line of an account row: its `@domain` and the room it has left.
   @ViewBuilder
   private func accountMenuDetail(_ account: ProviderAccount, quota: MobileUsageQuotaSnapshot?) -> some View {
-    let parts = [workAccountMenuNameParts(account.displayName).domain, roomLabel(account, quota: quota)].compactMap { $0 }
+    let parts = [account.menuNameParts.domain, roomLabel(account, quota: quota)].compactMap { $0 }
     if !parts.isEmpty { Text(parts.joined(separator: " · ")) }
   }
 
@@ -211,7 +211,7 @@ struct WorkChatAccountNote: View {
     return ADEMenu {
       Section("Run this chat on") {
         Button {} label: {
-          Label(workAccountMenuNameParts(current.displayName).title, systemImage: "checkmark")
+          Label(current.menuNameParts.title, systemImage: "checkmark")
           accountMenuDetail(current, quota: quota)
         }
         .accessibilityAddTraits(.isSelected)
@@ -219,7 +219,7 @@ struct WorkChatAccountNote: View {
           Button {
             switchTo(target, onSwitch: onSwitch)
           } label: {
-            Text(workAccountMenuNameParts(target.displayName).title)
+            Text(target.menuNameParts.title)
             accountMenuDetail(target, quota: quota)
           }
           .disabled(busy || pendingId != nil)

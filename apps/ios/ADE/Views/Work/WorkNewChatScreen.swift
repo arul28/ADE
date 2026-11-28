@@ -1818,16 +1818,14 @@ struct WorkNewChatScreen: View {
     }
   }
 
-  /// The launch options, drawn by the composer's ⋯ menu: which account the run
-  /// starts on, and the issues it starts with.
+  /// The account the launch runs on, as one row that opens a submenu: the
+  /// full email addresses would otherwise fill the ⋯ menu.
   @ViewBuilder
-  private var launchOptionsMenu: some View {
+  private var launchAccountMenu: some View {
     let accounts = launchAccountChoices
     // ADE Cloud signs its computer in with your logins; there is no machine
     // account list to pick from.
     if !isCloudSelected, launchAccountState.error || !accounts.isEmpty {
-      // One row with the pick as its subtitle; the accounts (full email
-      // addresses) open in a submenu instead of filling the ⋯ menu.
       Section {
         ADEMenu {
           Button {
@@ -1872,6 +1870,13 @@ struct WorkNewChatScreen: View {
         .accessibilityIdentifier("Work.NewChat.AccountMenu")
       }
     }
+  }
+
+  /// The launch options, drawn by the composer's ⋯ menu: which account the run
+  /// starts on, and the issues it starts with.
+  @ViewBuilder
+  private var launchOptionsMenu: some View {
+    launchAccountMenu
     if (canAttachLinearLaunchIssue && syncService.linearConnected)
         || githubIssuesAvailable
         || !launchIssues.isEmpty {
@@ -1916,7 +1921,7 @@ struct WorkNewChatScreen: View {
   /// An email reads as its name with the domain beneath it, so a long
   /// address no longer wraps mid-word in a narrow menu.
   private func launchAccountMenuRow(_ account: ProviderAccount, checked: Bool) -> some View {
-    let (title, domain) = workAccountMenuNameParts(account.displayName)
+    let (title, domain) = account.menuNameParts
     var details = [domain].compactMap { $0 }
     if account.isDefault { details.append("machine default") }
     return launchMenuRow(

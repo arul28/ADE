@@ -2435,7 +2435,7 @@ extension View {
     reaction: WorkAssistantReactionInfo? = nil,
     onReact: (@MainActor (String) -> Void)? = nil
   ) -> some View {
-    contextMenu {
+    adeContextMenu {
       // The CTO thread: the long press that copies also reacts.
       if let onReact {
         WorkAssistantReactionPicker(current: reaction?.emoji, onPick: onReact)
