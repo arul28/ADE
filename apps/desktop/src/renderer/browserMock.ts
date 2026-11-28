@@ -7244,6 +7244,7 @@ if (typeof window !== "undefined" && shouldInstallBrowserMock(window)) {
       onProjectChanged: () => () => {},
       onProjectBindingChanged: () => () => {},
       onNavigate: () => () => {},
+      onNavigationPending: () => () => {},
       openExternal: resolvedArg(undefined),
       revealPath: resolvedArg(undefined),
       writeClipboardText: async (text: string): Promise<void> => {

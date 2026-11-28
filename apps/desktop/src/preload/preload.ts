@@ -5703,6 +5703,14 @@ const adeBridge = {
         appNavigateCallbacks.delete(cb);
       };
     },
+    /** A link's open waits on the account: show "Opening…" while `pending`. */
+    onNavigationPending: (cb: (event: { id: string; pending: boolean }) => void) => {
+      const listener = (_event: Electron.IpcRendererEvent, payload: { id: string; pending: boolean }) => cb(payload);
+      ipcRenderer.on(IPC.appNavigationPending, listener);
+      return () => {
+        ipcRenderer.removeListener(IPC.appNavigationPending, listener);
+      };
+    },
     openExternal: async (url: string): Promise<void> =>
       ipcRenderer.invoke(IPC.appOpenExternal, { url }),
     /**

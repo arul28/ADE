@@ -338,7 +338,10 @@ because recovery branches on it.
 web alike. For a machine that isn't connected (an offline Activity item, a link
 to a machine this desktop holds no connection to) it first reads the machine's
 saved chats (`readSavedChatAccount`, one account read that wakes nothing,
-capped at 6 s). Only their own `computer` state skips the pair (the server lets
+capped at 6 s). A link whose account reads take over a second shows "Opening…"
+until they end (`withOpeningSign`, in the focused window, else the one that will
+take the chat); the same link clicked again while it waits starts nothing
+(`createDeeplinkOpenGuard`). Only their own `computer` state skips the pair (the server lets
 a live computer with the same machine key win). A machine list that leaves the
 computer out is never asked: it can be capped or late. The computer's own read
 (`computerGoneByOwnRead`: 404 or `deleted`, by the newest id its saved chats or
