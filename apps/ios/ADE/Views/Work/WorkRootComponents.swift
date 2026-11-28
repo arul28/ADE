@@ -179,7 +179,7 @@ struct WorkFiltersSection: View {
     active: Bool,
     @ViewBuilder content: () -> Content
   ) -> some View {
-    Menu {
+    ADEMenu {
       content()
     } label: {
       HStack(spacing: 6) {
@@ -483,7 +483,7 @@ struct WorkSidebarSectionHeader: View {
     .padding(.horizontal, 4)
     .padding(.vertical, isQuietRow ? 3 : 8)
     .opacity(isQuietRow ? 0.72 : 1)
-    .contextMenu {
+    .adeContextMenu {
       if let lane, let laneMenu, group.laneId != nil, !group.isOrphaned {
         WorkLaneContextMenuContent(lane: lane, actions: laneMenu)
       }
@@ -669,7 +669,7 @@ struct WorkLaneContextMenuContent: View {
     } label: {
       Label("Open in web", systemImage: "safari")
     }
-    Menu {
+    ADEMenu {
       Button {
         actions.onCopyLaneLink(lane)
       } label: {
@@ -697,7 +697,7 @@ struct WorkLaneContextMenuContent: View {
     }
     let resting = actions.restsOnCloud(lane)
     if actions.colorAvailable, !resting {
-      Menu {
+      ADEMenu {
         ForEach(LaneColorPalette.entries) { entry in
           Button {
             actions.onSetColor(lane, entry.hex)
@@ -1065,7 +1065,7 @@ struct WorkSessionListRow: View {
     // fenced behind a divider and never before it — the deletes. Ordering is not
     // cosmetic here: a mis-tap right after the menu opens lands mid-list, which
     // is exactly where the deletes used to sit.
-    .contextMenu {
+    .adeContextMenu {
       WorkSessionActionsMenuContent(row: self, includesSelect: true)
     }
     .overlay {
@@ -1150,7 +1150,7 @@ struct WorkSessionListRow: View {
   fileprivate var generateNamesMenu: some View {
     if isChat && generateNamesAvailable {
       let cloudOwned = !canRename
-      Menu {
+      ADEMenu {
         if !cloudOwned {
           Button {
             onGenerateNames(session, ["title"])
@@ -1261,7 +1261,7 @@ struct WorkSessionListRow: View {
             Label("Wake now", systemImage: "sun.max")
           }
         } else {
-          Menu {
+          ADEMenu {
             ForEach(snoozeOptions, id: \.duration.id) { option in
               Button {
                 onSnooze(session, option.duration)
@@ -1374,7 +1374,7 @@ struct WorkSessionListRow: View {
         }
       }
       if let lane, let laneMenu {
-        Menu {
+        ADEMenu {
           WorkLaneContextMenuContent(lane: lane, actions: laneMenu)
         } label: {
           Label("Lane", systemImage: "square.stack.3d.up")
@@ -1386,7 +1386,7 @@ struct WorkSessionListRow: View {
   /// Section 7 — Copy ▸.
   fileprivate var copyMenuSection: some View {
     Section {
-      Menu {
+      ADEMenu {
         Button {
           onCopyId(session)
         } label: {
@@ -2188,7 +2188,7 @@ struct WorkHeaderOverflowMenu: View {
   }
 
   private var menu: some View {
-    Menu {
+    ADEMenu {
       if let viewMode {
         Section("View") {
           Picker("View", selection: viewMode) {
@@ -2294,7 +2294,7 @@ struct WorkFilterMenu: View {
   private var selectedMachines: Set<String> { workParseMachineFilter(machineFilter) }
 
   var body: some View {
-    Menu {
+    ADEMenu {
       Section("Group by") {
         Picker("Group by", selection: $organization.animation(.snappy(duration: 0.18))) {
           ForEach(WorkSessionOrganization.allCases) { option in
@@ -2316,7 +2316,7 @@ struct WorkFilterMenu: View {
         }
         .pickerStyle(.menu)
         if machineOptions.count > 1 || !selectedMachines.isEmpty {
-          Menu {
+          ADEMenu {
             ForEach(machineOptions) { machine in
               Toggle(
                 machine.isLive ? machine.name : "\(machine.name) (offline)",

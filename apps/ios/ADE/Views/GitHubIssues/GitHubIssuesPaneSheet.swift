@@ -296,7 +296,7 @@ struct GitHubIssueDetailScreen: View {
   @ToolbarContentBuilder
   private var toolbar: some ToolbarContent {
     ToolbarItem(placement: .topBarTrailing) {
-      Menu {
+      ADEMenu {
         if writable {
           if issue.isOpen {
             Button {

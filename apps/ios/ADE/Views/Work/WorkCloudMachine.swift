@@ -523,7 +523,7 @@ struct CloudLaneHeaderStateButton: View {
 
   private func menu(_ shown: Shown, fleetKey: String) -> some View {
     let mac = computer.macPhase != nil
-    return Menu {
+    return ADEMenu {
       if let problem = shown.problem {
         Section(problem) {
           if shown.asleep {

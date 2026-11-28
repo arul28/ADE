@@ -56,7 +56,7 @@ or the update feed.
 | Windows install | `%LOCALAPPDATA%\Programs\ADE\ADE.exe` | The installer reuses the folder recorded under `HKCU\Software\<GUID>\InstallLocation`; taskbar pins and the `ade://` registration point at this exe. |
 | Linux install | `/opt/ADE`, executable `ade-desktop`, deb package `ade-desktop`, `ade-desktop.desktop`, WM class `ade-desktop` | The deb installs to `/opt/<productName>`; the in-app updater relaunches from there; the desktop entry matches the window by WM class. |
 | URL scheme | `ade://` | Accepted forever. `daex://` is now registered beside it (`build.protocols` lists both, `registerAdeProtocolHandler` claims both) and every parser accepts both. New links are made as `daex://` (`BRAND.LINK_SCHEME_FOR_NEW_LINKS`); the launch minimum version keeps releases that register only `ade://` from running. |
-| Update feed | GitHub `arul28/ADE`; assets `ADE-<version>-<arch>.dmg/.zip`, `ADE-<version>-win-x64.exe`, `ADE-<version>-linux-<arch>.AppImage`; `latest*.yml` | Released builds look for these exact names. The Homebrew cask and `scripts/release-tools/verify-desktop-draft.sh` use them too. |
+| Update feed | GitHub `arul28/DAEX`; assets `ADE-<version>-<arch>.dmg/.zip`, `ADE-<version>-win-x64.exe`, `ADE-<version>-linux-<arch>.AppImage`; `latest*.yml` | Released builds look for these exact names. The Homebrew cask and `scripts/release-tools/verify-desktop-draft.sh` use them too. |
 | Windows file type ProgID | `com.ade.desktop.files` | The registry key for file associations. |
 | `ADE_DESKTOP_APP_NAME` | `ADE` / `ADE Alpha` | Names the installed app on disk for native helper lookups and the CLI wrappers. Not a display name. |
 
@@ -346,7 +346,7 @@ platform for now and takes only Paradev's display-name mechanism (the
    Task Manager.
 4. **Linux `/opt/ADE` and `productName`.** Recommendation: keep, as Paradev
    did.
-5. **Artifact and feed names** (`ADE-<version>-…`, `arul28/ADE`).
+5. **Artifact and feed names** (`ADE-<version>-…`, `arul28/DAEX`).
    Recommendation: keep until a release publishes both names and released
    builds have moved to a feed that knows the new ones.
 6. **`daex://`.** Done: `build.protocols` registers `ade` and `daex`, the
@@ -359,7 +359,7 @@ platform for now and takes only Paradev's display-name mechanism (the
 
 Run on 2026-11-27 in Windows Sandbox on Windows 11 (nothing ran on the host).
 The old build is the released Stable `ADE-1.2.137-win-x64.exe` from
-`arul28/ADE`. The new build is this branch's NSIS config and `installer.nsh`
+`arul28/DAEX`. The new build is this branch's NSIS config and `installer.nsh`
 wrapped around the 1.2.137 app files: `7z` pulls `$PLUGINSDIR\app-64.7z` out
 of the released installer and unpacks it, then
 `ADE_DESKTOP_VERSION=1.2.138 node scripts/run-electron-builder.mjs --win --x64

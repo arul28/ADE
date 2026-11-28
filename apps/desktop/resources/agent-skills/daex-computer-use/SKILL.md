@@ -128,8 +128,10 @@ guess. Today only the Mac Desktop prints it. What each value means:
 | Browser | `daex browser proof --tab <id> --caption "<what>"` | `daex browser record start --tab <id> --caption "<what>"`, then `record stop --tab <id>` |
 
 Stage before showcase proof: close or minimize every window that is not the
-subject (`daex screen windows --text`). Per surface, and the steps, in
-`references/proof-staging-and-demos.md` and **daex-proof-artifacts**.
+subject (`daex screen windows --text`), and dismiss every banner, toast and
+popup that is not the subject with the control that only hides it. Per
+surface, and the steps, in `references/proof-staging-and-demos.md` and
+**daex-proof-artifacts**.
 
 `daex proof capture` and `daex proof record` capture the lane's display. They
 refuse the user's real screen unless you pass `--real-screen`. Pass it only
@@ -440,6 +442,16 @@ do not pipe the command into `tail` or `head` without `set -o pipefail`.
   whole app goes to the user. Report it too.
 
 ## Capture and proof
+
+**Clear the screen before you capture.** A capture takes whatever is on
+screen. Close everything that is not the subject, with the control that only
+hides it: banners and toasts (×), popups (Got it, Close, Escape), promo and
+trial cards, also ones inside the page (Not now), chat popups, menus left
+open. A cookie bar on a page you are testing: "Necessary only" or "Reject
+all". Never Accept, Upgrade, Start trial or Delete. Keep the one the claim is
+about. Before you cite the proof, look at it: if any of these is still in
+it, clear the screen and capture again. Full steps:
+**daex-proof-artifacts**, step 2.
 
 ```bash
 daex screen screenshot --out shot.png --text

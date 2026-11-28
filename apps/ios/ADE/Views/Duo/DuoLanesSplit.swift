@@ -269,7 +269,7 @@ struct LaneHeaderSearchField<MenuContent: View>: View {
         .buttonStyle(.plain)
         .accessibilityLabel("Clear search")
       }
-      Menu {
+      ADEMenu {
         menuContent()
       } label: {
         Image(systemName: "line.3.horizontal.decrease")

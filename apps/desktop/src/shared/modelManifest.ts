@@ -18,7 +18,7 @@ import type { ModelDescriptor, ModelProviderGroup } from "./modelRegistry";
 export const MODEL_MANIFEST_SCHEMA_VERSION = 1;
 
 export const MODEL_MANIFEST_REMOTE_URL =
-  "https://raw.githubusercontent.com/arul28/ADE/main/apps/desktop/src/shared/model-manifest.json";
+  "https://raw.githubusercontent.com/arul28/DAEX/main/apps/desktop/src/shared/model-manifest.json";
 
 /** Descriptor fields a manifest may set. Everything else is code-owned. */
 export const MODEL_MANIFEST_PATCHABLE_FIELDS = [

@@ -1,4 +1,4 @@
-import type { AgentChatCreateArgs, AgentChatSendArgs, AgentChatFileRef } from "./chat";
+import type { AgentChatContextAttachment, AgentChatCreateArgs, AgentChatSendArgs, AgentChatFileRef } from "./chat";
 import type { LaneEnvInitStep } from "./config";
 import type { LaneJiraIssue } from "./jira";
 import type { LaneGitHubIssue, LaneLinearIssue } from "./lanes";
@@ -122,6 +122,8 @@ export type ChatLaunchQueuedMessage = {
   text: string;
   displayText?: string;
   attachments?: AgentChatFileRef[];
+  /** Issues (Linear, GitHub, Jira) attached to the message; shown on its bubble and sent with it. */
+  contextAttachments?: AgentChatContextAttachment[];
   createdAt: string;
   /**
    * The last delivery failure, or absent/null while it has not failed. The
@@ -259,6 +261,12 @@ export type ChatLaunchSnapshot = {
     text: string;
     displayText: string | null;
     attachments: AgentChatFileRef[];
+    /**
+     * Issues (Linear, GitHub, Jira) attached to the opening message, so its
+     * bubble shows them while the lane is set up. Absent when none, and on a
+     * launch from an older brain.
+     */
+    contextAttachments?: AgentChatContextAttachment[];
   };
   /** Chat model id the launch runs with (for display). */
   modelId: string | null;
@@ -302,6 +310,13 @@ export type ChatLaunchSnapshot = {
   sequence: number;
   /** Present only for an ADE Cloud launch. */
   cloud?: ChatLaunchCloudState;
+  /**
+   * True on a snapshot from a host that keeps attached issues
+   * (`contextAttachments`) on the opening message and on every queued
+   * message, on every delivery path. Absent from an older host, which drops
+   * them: a client then keeps a queued message's issues in its composer.
+   */
+  keepsIssueContext?: true;
 };
 
 export type ChatLaunchEvent =
@@ -461,6 +476,8 @@ export type ChatLaunchQueueMessageArgs = {
   text: string;
   displayText?: string | null;
   attachments?: AgentChatFileRef[];
+  /** Issues (Linear, GitHub, Jira) attached to the message. */
+  contextAttachments?: AgentChatContextAttachment[];
   /**
    * The message's id from whoever queued it first (an ADE Cloud launch hands
    * its queued messages to the computer with their ids). It becomes the queued

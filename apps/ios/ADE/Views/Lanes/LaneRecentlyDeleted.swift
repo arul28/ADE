@@ -218,7 +218,7 @@ struct RecentlyDeletedSections: View {
       }
       .disabled(disabled)
     }
-    .contextMenu {
+    .adeContextMenu {
       Button {
         Task { await store.restore(entry, sync: syncService, onRestored: onRestored) }
       } label: {
@@ -272,7 +272,7 @@ struct RecentlyDeletedSections: View {
       }
       .disabled(disabled)
     }
-    .contextMenu {
+    .adeContextMenu {
       Button {
         store.open(entry)
       } label: {

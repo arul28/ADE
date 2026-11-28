@@ -11,6 +11,7 @@ import type {
   ChatLaunchQueueMessageArgs,
 } from "../../../shared/types";
 import { chatLaunchKindOf, normalizeChatLaunchPriorStages } from "../../../shared/chatLaunch";
+import { normalizeChatContextAttachments } from "../../../shared/chatContextAttachments";
 import { normalizeHarnessPreset } from "../../../shared/harnessPresets";
 import { parseLaneGitHubIssueValue } from "../../../shared/laneGitHubIssue";
 import { parseLaneJiraIssueValue } from "../../../shared/laneJiraIssue";
@@ -227,12 +228,13 @@ function parseChatLaunchChat(value: unknown): ChatLaunchChatArgs {
   };
   const runtime = rawMessage.runtime === "local" || rawMessage.runtime === "cloud" ? rawMessage.runtime : null;
   const remoteMcp = parseRemoteMcpTurnLabel(rawMessage.metadata);
+  // Validated here, not only at send: the launch shows them to every client
+  // while the lane is set up, and a malformed issue would break that bubble.
+  const contextAttachments = normalizeChatContextAttachments(rawMessage.contextAttachments);
   const message: ChatLaunchChatArgs["message"] = {
     text: rawMessage.text,
     ...parseAgentChatMessageFields(rawMessage),
-    ...(Array.isArray(rawMessage.contextAttachments)
-      ? { contextAttachments: rawMessage.contextAttachments.filter(isRecord) as unknown as NonNullable<AgentChatSendArgs["contextAttachments"]> }
-      : {}),
+    ...(contextAttachments.length ? { contextAttachments } : {}),
     ...(runtime ? { runtime } : {}),
     ...(remoteMcp ? { metadata: { remoteMcp } } : {}),
   };
@@ -342,11 +344,13 @@ export function parseChatLaunchIdArgs(value: unknown, actionName: string): ChatL
 export function parseChatLaunchQueueMessageArgs(value: unknown): ChatLaunchQueueMessageArgs {
   const record = requireRecord(value, "chat.queueLaunchMessage");
   const attachments = parseAgentChatFileRefs(record.attachments);
+  const contextAttachments = normalizeChatContextAttachments(record.contextAttachments);
   return {
     launchId: requireString(record.launchId, "chat.queueLaunchMessage requires launchId."),
     text: typeof record.text === "string" ? record.text : "",
     ...(asTrimmedString(record.displayText) ? { displayText: asTrimmedString(record.displayText)! } : {}),
     ...(attachments?.length ? { attachments } : {}),
+    ...(contextAttachments.length ? { contextAttachments } : {}),
     ...clientSendIdField(record.clientSendId),
   };
 }

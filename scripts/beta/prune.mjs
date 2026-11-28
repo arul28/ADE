@@ -41,7 +41,7 @@ function liveInputs(repo) {
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   const options = parseArgs(process.argv.slice(2));
-  const repo = process.env.GH_REPO || process.env.GITHUB_REPOSITORY || "arul28/ADE";
+  const repo = process.env.GH_REPO || process.env.GITHUB_REPOSITORY || "arul28/DAEX";
   const inputs = options.fixture
     ? (({ tags = {}, releases = [], now }) => ({ tags, releases, now: Date.parse(now) }))(JSON.parse(fs.readFileSync(options.fixture, "utf8")))
     : liveInputs(repo);

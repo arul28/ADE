@@ -24,7 +24,7 @@ import os from "node:os";
 import path from "node:path";
 
 const isWindows = process.platform === "win32";
-const repo = process.env.GITHUB_REPOSITORY || "arul28/ADE";
+const repo = process.env.GITHUB_REPOSITORY || "arul28/DAEX";
 const args = process.argv.slice(2);
 const flag = (name) => {
   const index = args.indexOf(name);

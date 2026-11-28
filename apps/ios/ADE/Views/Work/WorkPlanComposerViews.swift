@@ -239,7 +239,7 @@ struct WorkPlanComposerStrip: View {
           // mirroring the desktop card's split button. It is a menu rather than
           // a second pill so the destructive-looking choice ("a new chat") is
           // never one stray tap away.
-          Menu {
+          ADEMenu {
             Button {
               onImplementInNewChat()
             } label: {

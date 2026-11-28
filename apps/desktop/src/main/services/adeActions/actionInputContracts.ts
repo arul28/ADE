@@ -763,7 +763,7 @@ const ADE_ACTION_INPUT_CONTRACTS: AdeActionInputContractTable = {
     },
     queueLaunchMessage: {
       description: "Queue a message for a new-lane launch whose chat is still being set up; it is sent in order once the agent starts.",
-      input: "object { launchId: uuid, text: string, displayText?, attachments? }",
+      input: "object { launchId: uuid, text: string, displayText?, attachments?, contextAttachments?, clientSendId?: string }",
       example: "daex actions run chat.queueLaunchMessage --input-json '{\"launchId\":\"6f1c…\",\"text\":\"also check CI\"}'",
     },
     completeLaunchClient: {
