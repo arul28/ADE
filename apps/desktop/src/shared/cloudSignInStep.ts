@@ -34,6 +34,12 @@ export type CloudSignInStepWords = {
   freeModelButton: string | null;
   freeModelNote: string | null;
   ownComputer: string | null;
+  /**
+   * The step's one line: what changed first, then what to do. A new code after
+   * the last one went reads "<reason> The new code: <code>", so it never reads
+   * as if the code shown is the one that expired.
+   */
+  detail: string | null;
 };
 
 export const CLOUD_SIGN_IN_FREE_MODEL_NOTE = "Free with ads, on this computer.";
@@ -55,10 +61,12 @@ export function cloudSignInStepWords(signIn: CloudSignInStepFacts, now: number):
         ? "Open sign-in, then paste the code it shows here. It needs a Claude subscription."
         : "Open sign-in, then paste the code it shows here."
       : null;
+  const reason = signIn.reason?.trim() || null;
   return {
     title: `Sign in to ${signIn.label} to start the chat`,
     instruction,
-    reason: signIn.reason?.trim() || null,
+    reason,
+    detail: reason && signIn.userCode ? `${reason} The new code: ${signIn.userCode}` : [reason, instruction].filter(Boolean).join(" ") || null,
     timeLeft: timeLeftOf(signIn.expiresAt, now),
     charge: signIn.charge?.sentence?.trim() || null,
     freeModelButton: signIn.freeModel ? `Start with ${signIn.freeModel.label} instead` : null,

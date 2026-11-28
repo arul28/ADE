@@ -184,6 +184,12 @@ export type ChatLaunchCloudState = {
   /** The server's note on a launch cancelled in its sign-in step: what the wait cost (`CloudLaunchRecord.endNote`). */
   endNote?: string | null;
   /**
+   * Someone used the launch's computer before its chat started (a terminal,
+   * another chat): a cancel deletes that work too, so its confirm says so
+   * (`CloudLaunchRecord.computerInUse`).
+   */
+  computerInUse?: boolean;
+  /**
    * What the start's GitHub check (contract C4) could not settle, in plain
    * words: GitHub didn't answer whether the repository is public, and the
    * account has no GitHub sign-in, so a private one won't clone. The card

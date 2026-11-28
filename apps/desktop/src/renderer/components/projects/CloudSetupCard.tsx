@@ -18,6 +18,8 @@ import {
 import { CLOUD_REMOTE_SIGN_IN, type CloudLaunchRecord, type CloudLaunchSignIn, type CloudLaunchStage } from "../../../shared/accountCloudLaunches";
 import { humanizeProvider } from "../usage/usageProviderNames";
 import { BRAND } from "../../../shared/brand";
+import { CLOUD_LAUNCH_IN_USE_CANCEL_NOTE } from "../../../shared/chatLaunch";
+import { confirmDialog } from "../ui/dialog";
 
 /**
  * The launch's stage ids (`CloudLaunchStage.id`) by the step they show on.
@@ -154,7 +156,7 @@ function SignInDetail({ signIn, instanceId, launchId }: { signIn: CloudLaunchSig
   };
 
   const needsCode = signIn.kind !== "api_key" && (signIn.needsPastedCode || signIn.kind === "url_paste");
-  const said = signIn.kind === "api_key" ? null : [words.instruction, words.reason].filter(Boolean).join(" ");
+  const said = signIn.kind === "api_key" ? null : words.detail ?? "";
   const meta = [words.timeLeft, words.charge].filter(Boolean).join(" ");
   return (
     <div className="mt-1.5 flex flex-col gap-2">
@@ -444,6 +446,13 @@ export function CloudSetupCard({
   const failureReason = entry.startError?.trim() || record?.error?.trim() || null;
   const signIn = record?.signIn ?? null;
   const cancel = async () => {
+    // Someone used the computer meanwhile (a terminal, another chat): the cancel deletes that work too, so ask first.
+    if (record?.computerInUse && !await confirmDialog({
+      title: "Cancel this chat?",
+      message: `${BRAND.NAME} deletes the ${BRAND.CLOUD_NAME} computer it made for this chat. ${CLOUD_LAUNCH_IN_USE_CANCEL_NOTE}`,
+      confirmLabel: "Cancel and delete computer",
+      destructive: true,
+    })) return;
     setCancelling(true);
     setCancelError(null);
     try {
@@ -540,7 +549,8 @@ export function CloudSetupCard({
             model={{
               id: `cloud-setup-failed-${entry.launchId}`,
               tone: "error",
-              title: entry.startError ? "The chat didn't start" : "The computer stopped before the chat started",
+              // The detail says why (a stop, a sign-in that timed out, a clone): the title never guesses it.
+              title: "The chat didn't start",
               // The server's sentence once: the report's raw error is the same
               // text, so the notice hides its "›" line. The message rows above
               // already say "Not sent".

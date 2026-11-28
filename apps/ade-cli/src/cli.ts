@@ -138,6 +138,7 @@ import {
 } from "./commands/triage";
 import { redactDiagnosticText } from "./services/diagnostics/diagnosticReport";
 import { BRAND } from "../../desktop/src/shared/brand";
+import { CLOUD_LAUNCH_IN_USE_CANCEL_NOTE } from "../../desktop/src/shared/chatLaunch";
 export { readInstalledDesktopVersion };
 import {
   MAX_STATUS_NOTE_CHARACTERS,
@@ -3130,6 +3131,7 @@ ${CHAT_CLOUD_HELP}    $ daex chat actions --personal --text            List mach
     $ daex chat launches --text                     List new-lane launches running or recently finished on the brain
     $ daex chat launch-status <launch>              One launch's stages (exit 1 when unknown or expired)
     $ daex chat launch-cancel <launch>              Cancel a launch before its agent starts; deletes its chat, lane, and branch
+                                                    (a cloud launch: its computer too, with any other work on it; launch-status says so)
     $ daex chat send <session> --text "next step"   Send a message; steers automatically if the turn is active
     $ daex chat show <session>                      Session summary (title, provider, model, activity report)
     $ daex chat status <session>                    Live turn status: RUNNING / BLOCKED / WAITING / IDLE
@@ -12373,6 +12375,8 @@ export function formatChatLaunch(value: unknown): string {
     ["stages", formatChatLaunchStages(snapshot)],
     ["now", liveDetail ? `${asString(live!.id) ?? "?"}: ${liveDetail}` : null],
     ["queued", queued > 0 ? `${queued} message${queued === 1 ? "" : "s"}` : null],
+    // Someone used its computer meanwhile: `launch-cancel` deletes that work too.
+    ["cancel", isRecord(snapshot.cloud) && snapshot.cloud.computerInUse === true && (snapshot.phase === "running" || snapshot.phase === "failed") ? CLOUD_LAUNCH_IN_USE_CANCEL_NOTE : null],
     ["error", snapshot.error],
     ["wait", wrapper?.error === "timed_out" ? `timed out after ${String(wrapper.elapsedMs)}ms` : null],
     ["link", wrapper?.link],

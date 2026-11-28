@@ -3392,6 +3392,14 @@ export type CloudRemoteSignInRow = {
  */
 export const CLOUD_LAUNCH_SIGN_IN_TIMED_OUT = "The sign-in wasn't done in time, so the chat didn't start. Start it again to get a new sign-in page.";
 /**
+ * What a failed launch whose computer was kept (`computerInUse`: someone used
+ * it) says, in place of its error: the computer and its work are still there.
+ * The server words it on the record, so the desktop, the web, the phone and
+ * the CLI say the same with no code of their own.
+ */
+export const CLOUD_LAUNCH_COMPUTER_KEPT = "Your computer is still there with your work.";
+export const CLOUD_LAUNCH_SIGN_IN_TIMED_OUT_KEPT = `The sign-in wasn't done in time, so the chat didn't start. ${CLOUD_LAUNCH_COMPUTER_KEPT} Start the chat again to get a new sign-in page.`;
+/**
  * The same ending in its earlier words: a computer on a released DAEX still
  * reports it, and launches that failed before keep it. The server reads both
  * as the sign-in timeout and stores the current words from a report.
