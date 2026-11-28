@@ -15,6 +15,12 @@ export const IDLE_BUSY_RECENT_MS = 10 * 60_000;
 export const IDLE_RECENT_USE_MS = 60_000;
 /** The money guard: after this many refusals in a row, the next ask sleeps the computer anyway. */
 export const IDLE_REFUSALS_IN_A_ROW = 2;
+/**
+ * How far back refusals in a row are read. Far longer than any idle wait (3
+ * minutes on Linux, a Mac's idleMinutes, 5 by default), so asks far apart
+ * still count in a row; it only bounds the read.
+ */
+export const IDLE_REFUSAL_STREAK_MS = 2 * 60 * 60_000;
 
 /** Why an idle sleep waited, as its power log row says (`idle_refused_busy`). */
 export type IdleBusyCause = "launch" | "queued_message" | "recent_use";
@@ -26,33 +32,39 @@ type IdleBusyRead = { launch: number; queued: number; recent_use: number; refusa
 
 /**
  * Whether the computer's idle sleep waits now, and why; null when it sleeps.
- * One read on indexed columns: a launch for it still before its chat
- * (`cloud_launches`, not ended), a chat message queued for it and not
- * delivered (`cloud_chat_messages`), and a person's use in the last minute (a
- * wake or start, a message or reply proof, a launch's use of it, a queued
- * message). Refusals count in a row: since the last other power change and the
- * last use, within {@link IDLE_BUSY_RECENT_MS}; at {@link IDLE_REFUSALS_IN_A_ROW}
- * it sleeps anyway.
+ * One read on indexed columns:
+ * - a launch for it still before its chat (`cloud_launches`, not ended);
+ * - a chat message queued for it and not delivered (`cloud_chat_messages`);
+ * - a person's act in the last minute: a start or wake, a message proof
+ *   (`kind` sent), a chat message queued for it.
+ * A launch or message row counts only within {@link IDLE_BUSY_RECENT_MS}.
+ * Refusals count in a row since the last power change (start, wake, sleep,
+ * stop) and the person's last act, read back {@link IDLE_REFUSAL_STREAK_MS};
+ * at {@link IDLE_REFUSALS_IN_A_ROW} it sleeps anyway. A launch's own reports
+ * (its stages, the brain's use) are not a person's act and never reset it.
  */
 export async function idleSleepBusy(env: CloudEnv, computer: Pick<ComputerRow, "instance_id">, now: number): Promise<IdleBusyCause | null> {
-  const recent = now - IDLE_BUSY_RECENT_MS;
   const row = await env.DB.prepare(`
-    with uses (at) as (
-      select max(created_at) from cloud_power_log where instance_id = ?1 and action in ('start', 'wake') and created_at >= ?2
-      union all select max(at) from cloud_ad_proofs where instance_id = ?1 and at >= ?2
-      union all select max(computer_used_at) from cloud_launches where instance_id = ?1 and computer_used_at >= ?2
-      union all select max(created_at) from cloud_chat_messages where instance_id = ?1 and created_at >= ?2
-    )
+    with
+      streak (since) as (select max(?2, coalesce((
+        select max(created_at) from cloud_power_log where instance_id = ?1 and created_at >= ?2 and action in ('start', 'wake', 'sleep', 'stop')
+      ), 0))),
+      floor (at) as (select min(?4, coalesce((
+        select min(created_at) from cloud_power_log where instance_id = ?1 and action = '${IDLE_REFUSED_ACTION}' and created_at > (select since from streak)
+      ), ?4))),
+      acts (at) as (
+        select max(created_at) from cloud_power_log where instance_id = ?1 and action in ('start', 'wake') and created_at >= (select at from floor)
+        union all select max(at) from cloud_ad_proofs where instance_id = ?1 and at >= (select at from floor) and kind = 'sent'
+        union all select max(created_at) from cloud_chat_messages where instance_id = ?1 and created_at >= (select at from floor)
+      ),
+      last_act (at) as (select coalesce(max(at), 0) from acts)
     select
-      exists (select 1 from cloud_launches where instance_id = ?1 and state not in ('draft', 'done', 'failed', 'cancelled', 'retrying') and updated_at >= ?2) as launch,
-      exists (select 1 from cloud_chat_messages where instance_id = ?1 and state in ('queued', 'sending', 'waiting_for_sign_in') and updated_at >= ?2) as queued,
-      coalesce((select max(at) from uses), 0) >= ?3 as recent_use,
-      (select count(*) from cloud_power_log where instance_id = ?1 and action = '${IDLE_REFUSED_ACTION}' and created_at > max(
-        ?2,
-        coalesce((select max(at) from uses), 0),
-        coalesce((select max(created_at) from cloud_power_log where instance_id = ?1 and created_at >= ?2 and action <> '${IDLE_REFUSED_ACTION}'), 0)
-      )) as refusals
-  `).bind(computer.instance_id, recent, now - IDLE_RECENT_USE_MS).first<IdleBusyRead>();
+      exists (select 1 from cloud_launches where instance_id = ?1 and state not in ('draft', 'done', 'failed', 'cancelled', 'retrying') and updated_at >= ?3) as launch,
+      exists (select 1 from cloud_chat_messages where instance_id = ?1 and state in ('queued', 'sending', 'waiting_for_sign_in') and updated_at >= ?3) as queued,
+      (select at from last_act) >= ?4 as recent_use,
+      (select count(*) from cloud_power_log where instance_id = ?1 and action = '${IDLE_REFUSED_ACTION}'
+        and created_at > max((select since from streak), (select at from last_act))) as refusals
+  `).bind(computer.instance_id, now - IDLE_REFUSAL_STREAK_MS, now - IDLE_BUSY_RECENT_MS, now - IDLE_RECENT_USE_MS).first<IdleBusyRead>();
   const cause: IdleBusyCause | null = !row ? null : row.launch ? "launch" : row.queued ? "queued_message" : row.recent_use ? "recent_use" : null;
   if (cause && row!.refusals >= IDLE_REFUSALS_IN_A_ROW) {
     logCloud("cloud.idle_sleep_busy_cap", { instanceId: computer.instance_id, cause, refusals: row!.refusals });

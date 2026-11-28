@@ -501,8 +501,12 @@ describe("ADE Cloud account", () => {
   });
 
   // The computer's own idle sleep waits while a person just started something for it (a sleep would freeze it under
-  // that request); only rows younger than 10 minutes count, and the third ask in a row sleeps anyway.
-  it.each<[string, (at: number) => void, Array<200 | 409>, string | null]>([
+  // that request); only rows younger than 10 minutes count, and the third ask in a row sleeps anyway, however far
+  // apart the asks come. `wait`: the brain's idle wait in minutes (3 on Linux unless set); `fresh`: the busy row is
+  // touched each minute (a launch's stage reports), which is not a person's act; `afterAsk`: what happens after an ask.
+  type IdleAsks = { wait?: number; fresh?: boolean; afterAsk?: (ask: number, at: number) => void };
+  const launchUnderWay = (at: number) => harness.insert("cloud_launches", { launch_id: "l-1", user_id: OWNER, state: "waiting_for_sign_in", kind: "chat", instance_id: INSTANCE, created_at: at - MINUTE, updated_at: at - MINUTE, expires_at: at + DAY });
+  it.each<[string, (at: number) => void, Array<200 | 409>, string | null, IdleAsks?]>([
     ["a launch for it still before its chat", (at) => harness.insert("cloud_launches", { launch_id: "l-1", user_id: OWNER, state: "joined", kind: "chat", instance_id: INSTANCE, created_at: at - MINUTE, updated_at: at - MINUTE, expires_at: at + DAY }), [409, 409, 200], "launch"],
     ["a chat message queued for it", (at) => harness.insert("cloud_chat_messages", { user_id: OWNER, machine_key: "key-a", chat_id: "c1", message_id: "m-1", instance_id: INSTANCE, via_launch: 0, seq: 1, body_sealed: "sealed", state: "queued", created_at: at - MINUTE, updated_at: at - MINUTE }), [409, 409, 200], "queued_message"],
     ["a person's wake 30 seconds ago", (at) => harness.insert("cloud_power_log", { instance_id: INSTANCE, user_id: OWNER, action: "wake", reason: "user", created_at: at - 30_000 }), [409, 200], "recent_use"],
@@ -511,17 +515,28 @@ describe("ADE Cloud account", () => {
       harness.insert("cloud_chat_messages", { user_id: OWNER, machine_key: "key-a", chat_id: "c1", message_id: "m-1", instance_id: INSTANCE, via_launch: 0, seq: 1, body_sealed: "sealed", state: "queued", created_at: at - 11 * MINUTE, updated_at: at - 11 * MINUTE });
     }, [200], null],
     ["an ended launch", (at) => harness.insert("cloud_launches", { launch_id: "l-1", user_id: OWNER, state: "done", kind: "chat", instance_id: INSTANCE, created_at: at - MINUTE, updated_at: at - MINUTE, expires_at: at + DAY }), [200], null],
-  ])("the computer's idle sleep with %s", async (_label, busy, answers, cause) => {
+    ["a launch reporting a stage each minute, asks 10 minutes apart (an idle wait set to 10)", launchUnderWay, [409, 409, 200], "launch", { wait: 10, fresh: true }],
+    ["a queued message touched each minute for 30 minutes, asks 15 minutes apart", (at) => harness.insert("cloud_chat_messages", { user_id: OWNER, machine_key: "key-a", chat_id: "c1", message_id: "m-1", instance_id: INSTANCE, via_launch: 0, seq: 1, body_sealed: "sealed", state: "waiting_for_sign_in", created_at: at - MINUTE, updated_at: at - MINUTE }), [409, 409, 200], "queued_message", { wait: 15, fresh: true }],
+    ["a launch under way and the person's message after the second refusal (it starts the count again)", launchUnderWay, [409, 409, 409, 409, 200], "launch", { fresh: true, afterAsk: (ask, at) => {
+      if (ask === 2) harness.insert("cloud_ad_proofs", { user_id: OWNER, chat_id: "c1", turn_id: "msg:m-2", kind: "sent", instance_id: INSTANCE, at: at + MINUTE });
+    } }],
+  ])("the computer's idle sleep with %s", async (_label, busy, answers, cause, asks = {}) => {
     seedAccount(harness, OWNER);
     seedComputer(harness, { awake_since: NOW - HOUR, machine_key: "key-a" });
     provide(harness);
     busy(clock);
     const seen: number[] = [];
     for (const _ of answers) {
-      // The brain asks again after its idle wait (three minutes), its refusal read as a wake.
+      // The brain asks again after its whole idle wait, its refusal read as a wake.
       seen.push((await harness.send(OWNER, "POST", `/cloud/instances/${INSTANCE}/idle`)).status);
       if (seen.at(-1) === 200) break;
-      clock += 3 * MINUTE;
+      asks.afterAsk?.(seen.length, clock);
+      for (let minute = 0; minute < (asks.wait ?? 3); minute += 1) {
+        clock += MINUTE;
+        if (!asks.fresh) continue;
+        harness.exec("update cloud_launches set updated_at = ? where instance_id = ?", clock, INSTANCE);
+        harness.exec("update cloud_chat_messages set updated_at = ? where instance_id = ?", clock, INSTANCE);
+      }
     }
     expect(seen).toEqual(answers);
     expect(harness.rows("select action, reason from cloud_power_log where instance_id = ? and action in ('idle_refused_busy', 'sleep') order by id", INSTANCE))
@@ -8594,15 +8609,19 @@ describe("Pricing v3's ad price", () => {
     };
 
     // A Mac's idle "sleep" is a stop with a drive save, and NoMac has no sleep of its own to fall back on:
-    // a launch under way holds it twice at most, and the third ask stops it.
+    // a launch under way holds it twice at most, and the third ask stops it. A Mac asks after its idleMinutes (5)
+    // and a tick, so about 6 minutes apart, while the launch waiting for a sign-in reports a stage each minute.
     it("a Mac's idle sleep waits for a launch under way at most twice, then stops it", async () => {
       seedMac();
-      harness.insert("cloud_launches", { launch_id: "l-mac", user_id: OWNER, state: "joined", kind: "chat", instance_id: MAC, created_at: clock - MINUTE, updated_at: clock - MINUTE, expires_at: clock + DAY });
+      harness.insert("cloud_launches", { launch_id: "l-mac", user_id: OWNER, state: "waiting_for_sign_in", kind: "chat", instance_id: MAC, created_at: clock - MINUTE, updated_at: clock - MINUTE, expires_at: clock + DAY });
       const answers: number[] = [];
       for (let ask = 0; ask < 3; ask += 1) {
         answers.push((await harness.send(OWNER, "POST", `/cloud/instances/${MAC}/idle`)).status);
         if (ask < 2) expect(session.state).toBe("ready");
-        clock += 5 * MINUTE;
+        for (let minute = 0; minute < 6; minute += 1) {
+          clock += MINUTE;
+          harness.exec("update cloud_launches set updated_at = ? where launch_id = 'l-mac'", clock);
+        }
       }
       expect(answers).toEqual([409, 409, 200]);
       expect(session.state).toBe("ended");

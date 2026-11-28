@@ -1165,8 +1165,11 @@ One list, `decideCloudBusy` (`cloudKeepAwake.ts`); unknown is busy.
   something for the computer (`idleSleep.ts`): a launch for it under way, a
   chat message queued for it, or a wake or use in the last minute. Only rows
   from the last 10 minutes count, each refusal is an `idle_refused_busy` power
-  log row with its cause, and the third ask in a row sleeps it anyway. The
-  brain reads the refusal as a wake and asks again after its whole idle wait.
+  log row with its cause, and the third ask in a row sleeps it anyway, however
+  far apart the asks come. Only a power change or a person's act (a start or
+  wake, a message, a queued message) starts the count again; a launch's own
+  stage reports never do. The brain reads the refusal as a wake and asks again
+  after its whole idle wait.
   The person's Sleep, the server's own sleeps and stops, and a delete never
   wait.
 - **The person's Sleep** runs `prepare-stop --timeout 20 --for-sleep` (stop turns,
