@@ -447,6 +447,7 @@
 		F1000000000000000000000A /* ADEUsageDesign.swift in Sources */ = {isa = PBXBuildFile; fileRef = F2000000000000000000000A /* ADEUsageDesign.swift */; };
 		F10000000000000000000A01 /* ADEResetCreditRows.swift in Sources */ = {isa = PBXBuildFile; fileRef = F20000000000000000000A01 /* ADEResetCreditRows.swift */; };
 		F10000000000000000000B51 /* ADEGlassComposer.swift in Sources */ = {isa = PBXBuildFile; fileRef = F20000000000000000000B51 /* ADEGlassComposer.swift */; };
+		F10000000000000000000E51 /* ADEMenu.swift in Sources */ = {isa = PBXBuildFile; fileRef = F20000000000000000000E51 /* ADEMenu.swift */; };
 		F10000000000000000000008 /* SettingsUsagePage.swift in Sources */ = {isa = PBXBuildFile; fileRef = F20000000000000000000008 /* SettingsUsagePage.swift */; };
 		5E77000000000000000B0001 /* SettingsRoute.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5E77000000000000000A0001 /* SettingsRoute.swift */; };
 		5E77000000000000000B0002 /* SettingsGeneralPage.swift in Sources */ = {isa = PBXBuildFile; fileRef = 5E77000000000000000A0002 /* SettingsGeneralPage.swift */; };
@@ -1096,6 +1097,7 @@
 		F2000000000000000000000A /* ADEUsageDesign.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = ADEUsageDesign.swift; path = ADE/Views/Components/ADEUsageDesign.swift; sourceTree = "<group>"; };
 		F20000000000000000000A01 /* ADEResetCreditRows.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = ADEResetCreditRows.swift; path = ADE/Views/Components/ADEResetCreditRows.swift; sourceTree = "<group>"; };
 		F20000000000000000000B51 /* ADEGlassComposer.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = ADEGlassComposer.swift; path = ADE/Views/Components/ADEGlassComposer.swift; sourceTree = "<group>"; };
+		F20000000000000000000E51 /* ADEMenu.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = ADEMenu.swift; path = ADE/Views/Components/ADEMenu.swift; sourceTree = "<group>"; };
 		F20000000000000000000008 /* SettingsUsagePage.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = SettingsUsagePage.swift; path = ADE/Views/Settings/SettingsUsagePage.swift; sourceTree = "<group>"; };
 		5E77000000000000000A0001 /* SettingsRoute.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = SettingsRoute.swift; path = ADE/Views/Settings/SettingsRoute.swift; sourceTree = "<group>"; };
 		5E77000000000000000A0002 /* SettingsGeneralPage.swift */ = {isa = PBXFileReference; includeInIndex = 1; lastKnownFileType = sourcecode.swift; name = SettingsGeneralPage.swift; path = ADE/Views/Settings/SettingsGeneralPage.swift; sourceTree = "<group>"; };
@@ -1362,6 +1364,7 @@
 				F2000000000000000000000A /* ADEUsageDesign.swift */,
 				F20000000000000000000A01 /* ADEResetCreditRows.swift */,
 				F20000000000000000000B51 /* ADEGlassComposer.swift */,
+				F20000000000000000000E51 /* ADEMenu.swift */,
 				A1000000000000000000001A /* ADEHaptics.swift */,
 				D20000000000000000000F30 /* ADEFlat.swift */,
 				D20000000000000000000F3A /* ADEKit.swift */,
@@ -2659,6 +2662,7 @@
 				F1000000000000000000000A /* ADEUsageDesign.swift in Sources */,
 				F10000000000000000000A01 /* ADEResetCreditRows.swift in Sources */,
 				F10000000000000000000B51 /* ADEGlassComposer.swift in Sources */,
+				F10000000000000000000E51 /* ADEMenu.swift in Sources */,
 				F10000000000000000000008 /* SettingsUsagePage.swift in Sources */,
 				F1000000000000000000AB01 /* SettingsWebhooksPage.swift in Sources */,
 				5E77000000000000000B0001 /* SettingsRoute.swift in Sources */,

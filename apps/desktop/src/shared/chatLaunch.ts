@@ -237,6 +237,7 @@ export function createChatLaunchSnapshot(args: {
       text: chat?.message.text ?? prompt,
       displayText: launch.displayPrompt ?? chat?.message.displayText ?? null,
       attachments: launch.attachments ?? chat?.message.attachments ?? [],
+      ...(chat?.message.contextAttachments?.length ? { contextAttachments: chat.message.contextAttachments } : {}),
     },
     modelId: launch.modelId ?? chat?.create.modelId ?? null,
     chatSettings: chat ? chatLaunchChatSettings(chat.create) : null,
@@ -258,6 +259,7 @@ export function createChatLaunchSnapshot(args: {
     endedAt: null,
     updatedAt: args.nowIso,
     sequence: 0,
+    keepsIssueContext: true,
   };
 }
 
@@ -311,7 +313,7 @@ function chatLaunchStageActiveLabel(
  * client building an optimistic copy passes its own.
  */
 export function toQueuedMessage(
-  args: Pick<ChatLaunchQueueMessageArgs, "text" | "displayText" | "attachments">,
+  args: Pick<ChatLaunchQueueMessageArgs, "text" | "displayText" | "attachments" | "contextAttachments">,
   meta: { id: string; createdAt: string },
 ): ChatLaunchQueuedMessage {
   return {
@@ -319,6 +321,7 @@ export function toQueuedMessage(
     text: args.text,
     ...(args.displayText ? { displayText: args.displayText } : {}),
     ...(args.attachments?.length ? { attachments: args.attachments } : {}),
+    ...(args.contextAttachments?.length ? { contextAttachments: args.contextAttachments } : {}),
     createdAt: meta.createdAt,
   };
 }

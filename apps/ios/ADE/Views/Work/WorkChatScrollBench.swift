@@ -422,7 +422,7 @@ struct WorkChatScrollBenchScreen: View {
       title: "Scroll bench",
       subtitle: workChatHeaderSubtitle(machineName: "MacBook Pro")
     ) {
-      Menu {
+      ADEMenu {
         Button("Chat Info") {}
         Button("Proof") {}
       } label: {

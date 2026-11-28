@@ -20,7 +20,7 @@ const OUT = path.resolve(process.argv[2] ?? path.join(here, "../../src/renderer/
 
 const ROOT = "/Users/demo/Projects/acme-shop";
 /**
- * One real pull request from ADE's own public repo (arul28/ADE #1811): its
+ * One real pull request from ADE's own public repo (arul28/DAEX #1811): its
  * title, description, files and passing checks, so the PR screen shows a real
  * PR body. The author shows as the demo account. Refresh with
  * `gh pr view 1811 --json ...` if it ever needs to change.
@@ -211,7 +211,7 @@ const realPr = {
   repoName: "acme-shop",
   githubNodeId: null,
   githubPrNumber: REAL_PR.number,
-  githubUrl: `https://github.com/arul28/ADE/pull/${REAL_PR.number}`,
+  githubUrl: `https://github.com/arul28/DAEX/pull/${REAL_PR.number}`,
   title: REAL_PR.title,
   headBranch: REAL_PR.headBranch,
   baseBranch: REAL_PR.baseBranch,

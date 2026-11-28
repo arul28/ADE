@@ -12,7 +12,7 @@ import { createNudgeSchedule, type NudgeCounts, type NudgeShowing } from "./nudg
  * progress.
  */
 
-export const ADE_GITHUB_REPO_URL = "https://github.com/arul28/ADE";
+export const ADE_GITHUB_REPO_URL = "https://github.com/arul28/DAEX";
 
 /** After the first dismissal the pill returns once this many sent messages later. */
 export const STAR_PILL_SNOOZE_MESSAGES = 20;

@@ -67,7 +67,7 @@ export async function materializeAppImageRuntime(version: string): Promise<{ bin
     const stagedVersion = stripCliNamePrefix(checked.stdout.trim());
     if (stagedVersion !== version) throw new Error(`Bundled runtime version ${stagedVersion} does not match app ${version}.`);
     const manifest = path.join(staging, "manifest.json");
-    await fs.writeFile(manifest, JSON.stringify({ version, repo: "arul28/ADE", target, adeHome: layout.adeDir,
+    await fs.writeFile(manifest, JSON.stringify({ version, repo: "arul28/DAEX", target, adeHome: layout.adeDir,
       binaryPath: binary, runtimeTargetDir: runtimeRoot, stagedRuntimeRoot: stagedRoot, stagedBinaryPath: stagedBinary,
       nativeArchivePath: archive, restartService: false, createdAt: new Date().toISOString() }));
     applying = true;

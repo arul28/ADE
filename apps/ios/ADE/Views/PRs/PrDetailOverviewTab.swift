@@ -418,7 +418,7 @@ struct PrHumanEntryRow: View {
       }
     }
     .contentShape(Rectangle())
-    .contextMenu {
+    .adeContextMenu {
       if conversation.canEdit(entry) {
         Button(action: onEdit) {
           Label("Edit comment", systemImage: "pencil")

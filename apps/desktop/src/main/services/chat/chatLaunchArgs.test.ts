@@ -10,6 +10,11 @@ import {
 } from "./chatLaunchArgs";
 
 const LAUNCH_ID = "6f1c2a4e-1b2c-4d5e-8f90-123456789abc";
+const LINEAR_ISSUE = {
+  id: "issue-1", identifier: "ADE-1", title: "Fix it", teamId: "team-1", teamKey: "ADE",
+  stateId: "state-1", stateName: "Todo", stateType: "unstarted",
+  createdAt: "2026-11-01T00:00:00.000Z", updatedAt: "2026-11-01T00:00:00.000Z",
+};
 
 function rawLaunch(chat: Record<string, unknown>) {
   return { kind: "chat", mode: "foreground", launchId: LAUNCH_ID, prompt: "fix it", chat };
@@ -37,7 +42,13 @@ describe("chatLaunchArgs (desktop action + sync host share this parser)", () => 
       message: {
         text: "",
         displayText: "Selected visual app context",
-        contextAttachments: [{ kind: "linear_issue", id: "ADE-1" }, "junk"],
+        // One real issue, then shapes a client must never see: no issue, a bare id, a string.
+        contextAttachments: [
+          { type: "linear_issue", issue: LINEAR_ISSUE },
+          { type: "linear_issue" },
+          { kind: "linear_issue", id: "ADE-2" },
+          "junk",
+        ],
         runtime: "local",
         attachments: [{ path: "/tmp/a.png", type: "image" }, { path: "", type: "file" }],
       },
@@ -52,13 +63,15 @@ describe("chatLaunchArgs (desktop action + sync host share this parser)", () => 
     // Fields a launch must not set from outside are dropped.
     expect(parsed.chat?.create).not.toHaveProperty("laneId");
     expect(parsed.chat?.create).not.toHaveProperty("identityKey");
-    expect(parsed.chat?.message).toEqual({
+    const { contextAttachments, ...message } = parsed.chat?.message ?? {};
+    expect(message).toEqual({
       text: "",
       displayText: "Selected visual app context",
       attachments: [{ path: "/tmp/a.png", type: "image" }],
-      contextAttachments: [{ kind: "linear_issue", id: "ADE-1" }],
       runtime: "local",
     });
+    expect(contextAttachments?.map((attachment) => attachment.type === "linear_issue" && attachment.issue.identifier))
+      .toEqual(["ADE-1"]);
   });
 
   it("CLI launches carry no chat", () => {

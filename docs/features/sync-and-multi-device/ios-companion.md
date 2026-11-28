@@ -699,6 +699,12 @@ dropped in `WorkTimelineHelpers.swift`).
   publishes while a context menu is open (a connected phone publishes ~15×/s and
   SwiftUI rebuilds open menus). Use `@ObservedObject private var syncPublishes =
   SyncMenuSafePublisher.shared`, never `@EnvironmentObject var syncService`.
+- **Every menu is an `ADEMenu`.** A screen also re-renders for its other stores
+  (the machine fleet, the cloud stores), and each re-render rebuilt an open
+  menu: it flickered and a scrolled one snapped to its top. `ADEMenu`,
+  `.adeContextMenu` and `.adeMenuHold()` (`Views/Components/ADEMenu.swift`)
+  skip updates while a native menu is open and take the newest values once it
+  closes. The iOS CI job fails on a plain `Menu` or `.contextMenu`.
 - **The local DB is the read source.** Fix stale reads on the runtime push side.
   Personal chats are the exception.
 - **Regenerate `DatabaseBootstrap.sql`** when `kvDb.ts` changes, and add each new

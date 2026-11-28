@@ -467,7 +467,7 @@ private struct DuoAppTabsMenu: View {
   }
 
   var body: some View {
-    Menu {
+    ADEMenu {
       Section {
         ForEach(navigation.destinations) { item in
           menuButton(item, isSelected: item.id == navigation.selectedId)

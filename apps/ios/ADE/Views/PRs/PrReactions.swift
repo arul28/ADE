@@ -92,7 +92,7 @@ struct PrReactionBar: View {
           pill(tally)
         }
         if canReact {
-          Menu {
+          ADEMenu {
             ForEach(prReactionOptions, id: \.content) { option in
               Button("\(option.emoji)  \(option.name)") { add(option.content) }
             }

@@ -282,8 +282,11 @@ export function createCloudLaneLaunchService(deps: CloudLaneLaunchDeps) {
     if (!next.stages.some((stage) => isChatLaunchCloudStageId(stage.id))) {
       next.stages = [...clone(local.stages.filter((stage) => isChatLaunchCloudStageId(stage.id))), ...next.stages];
     }
+    // An older ADE on the computer drops the opening message's issues: keep this launch's.
+    const contextAttachments = next.prompt.contextAttachments ?? local.prompt.contextAttachments;
     record.snapshot = {
       ...next,
+      prompt: { ...next.prompt, ...(contextAttachments?.length ? { contextAttachments } : {}) },
       // An older ADE on the computer has no picked settings to show: keep this launch's.
       chatSettings: next.chatSettings ?? local.chatSettings ?? null,
       sequence: Math.max(local.sequence, record.sequenceBase + brain.sequence),
@@ -576,6 +579,7 @@ export function createCloudLaneLaunchService(deps: CloudLaneLaunchDeps) {
               text: next.text,
               ...(next.displayText ? { displayText: next.displayText } : {}),
               ...(attachments?.length ? { attachments } : {}),
+              ...(next.contextAttachments?.length ? { contextAttachments: next.contextAttachments } : {}),
               // A retried hand-off (the reply was lost) is queued and sent once.
               clientSendId: next.id,
             },
@@ -1037,7 +1041,9 @@ export function createCloudLaneLaunchService(deps: CloudLaneLaunchDeps) {
     if (!record) throw new Error(`Launch not found: ${String(args?.launchId)}`);
     const copies = localCopies && Object.keys(localCopies).length ? localCopies : undefined;
     const text = String(args.text ?? "");
-    if (!text.trim() && !args.attachments?.length) throw new Error("A queued message needs text or an attachment.");
+    if (!text.trim() && !args.attachments?.length && !args.contextAttachments?.length) {
+      throw new Error("A queued message needs text or an attachment.");
+    }
     if (record.snapshot.phase === "cancelled") throw new Error("This launch was cancelled.");
     if (record.snapshot.kind === "lane") throw new Error("This lane starts no chat, so it can't take messages.");
     if (hasLocalAttachments(args.attachments) && !deps.uploadAttachment) throw new Error(CANT_CARRY_FILES);
@@ -1045,7 +1051,13 @@ export function createCloudLaneLaunchService(deps: CloudLaneLaunchDeps) {
     if (isHandedOff(record) && !waitingHere) {
       const attachments = await carryAttachments(record, args.attachments, copies ?? record.localCopies);
       const brain = await deps.callChatAction(record.snapshot.cloud.binding!, "queueLaunchMessage", {
-        args: { launchId: record.snapshot.launchId, text, ...(args.displayText ? { displayText: args.displayText } : {}), ...(attachments?.length ? { attachments } : {}) },
+        args: {
+          launchId: record.snapshot.launchId,
+          text,
+          ...(args.displayText ? { displayText: args.displayText } : {}),
+          ...(attachments?.length ? { attachments } : {}),
+          ...(args.contextAttachments?.length ? { contextAttachments: args.contextAttachments } : {}),
+        },
       }) as ChatLaunchSnapshot;
       if (brain?.launchId === record.snapshot.launchId) {
         adoptBrainSnapshot(record, brain);

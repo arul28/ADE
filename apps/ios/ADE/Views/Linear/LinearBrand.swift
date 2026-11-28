@@ -292,7 +292,7 @@ struct LinearPrChip: View {
       }
     } else if prs.count > 1 {
       if interactive {
-        Menu {
+        ADEMenu {
           ForEach(Array(prs.enumerated()), id: \.offset) { _, pr in
             if let url = pr.url.flatMap(URL.init(string:)) {
               Button {
@@ -359,7 +359,7 @@ func linearPrMenuTitle(_ pr: LinearIssuePullRequest) -> String {
   return "\(number) \(title)"
 }
 
-/// `Open · arul28/ADE`.
+/// `Open · arul28/DAEX`.
 func linearPrMenuSubtitle(_ pr: LinearIssuePullRequest) -> String {
   var parts: [String] = []
   let state = linearPrState(pr)

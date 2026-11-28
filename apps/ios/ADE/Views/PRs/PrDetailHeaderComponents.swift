@@ -80,7 +80,7 @@ struct PrFlatDetailHeader: View {
             ADEKitChip(symbol: nil, text: "was: \(ghostLaneName)", tint: ADEColor.textMuted)
           }
           if canCreateLane || canLinkLane {
-            Menu {
+            ADEMenu {
               if canCreateLane {
                 Button(action: onCreateLane) { Label("Create lane from branch", systemImage: "plus.square.on.square") }
               }

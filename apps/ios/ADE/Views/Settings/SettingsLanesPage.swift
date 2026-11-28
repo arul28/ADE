@@ -175,7 +175,7 @@ struct SettingsLanesPage: View {
         ? "The primary lane has no branch checked out. New lanes can't start from it until it's on a branch."
         : laneStartSentence(start.on, sourceBranch: source, subject: "New lanes")
     ) {
-      Menu {
+      ADEMenu {
         Picker("Start from", selection: Binding(
           get: { start.from },
           set: { from in
@@ -258,7 +258,7 @@ struct SettingsLanesPage: View {
         ? "The machine that owns this project needs a newer \(Brand.name) to change branch names."
         : patternError ?? problem ?? "“Fix login bug” becomes \(laneBranchPatternExample(shown, user: user))"
     ) {
-      Menu {
+      ADEMenu {
         Picker("Branch names", selection: Binding(
           get: { showsCustom ? Self.customTag : saved },
           set: { value in
@@ -354,7 +354,7 @@ struct SettingsLanesPage: View {
     let hint = "Auto-create lane too. You can pick another when you make a lane."
     if syncService.supportsRemoteAction("lanes.setDefaultTemplate") {
       ADESettingsRow(title: "New lanes use", hint: hint) {
-        Menu {
+        ADEMenu {
           Picker("New lanes use", selection: Binding(
             get: { defaultTemplateId ?? "" },
             set: { saveDefaultTemplate($0.isEmpty ? nil : $0) }

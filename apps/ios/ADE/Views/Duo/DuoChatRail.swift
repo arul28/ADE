@@ -270,7 +270,7 @@ struct DuoChatRail: ViewModifier {
       .accessibilityIdentifier("Duo.Cto.Settings")
     }
     if !paneBesideChat && duo.hasEdgeBar {
-      Menu {
+      ADEMenu {
         DuoAppUtilityMenuItems()
       } label: {
         Label("More", systemImage: "ellipsis")
@@ -356,7 +356,7 @@ struct DuoChatRail: ViewModifier {
   /// Tools: the running tools and the PR, one of which opens beside the
   /// thread.
   private var toolsMenu: some View {
-    Menu {
+    ADEMenu {
       WorkChatToolsMenuItems(
         tools: model.menu.tools,
         hasPullRequest: model.menu.hasPullRequest,
@@ -377,7 +377,7 @@ struct DuoChatRail: ViewModifier {
 
   /// ⋯: the chat's actions, exactly the Work list row's menu (Select aside).
   private var actionsMenu: some View {
-    Menu {
+    ADEMenu {
       WorkChatRailActionsItems(model: model.menu, session: model.session, actions: actions)
         .equatable()
     } label: {
