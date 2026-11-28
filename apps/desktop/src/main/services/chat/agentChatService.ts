@@ -79600,11 +79600,21 @@ export function createAgentChatService(args: {
           // An active read waits for the provider's own list when it is
           // missing or old (a sign-in marks it old), so the answer carries
           // it, not the list from before. Refresh asks again even when fresh.
+          const stateBeforeWait = health?.state ?? null;
           await refreshAcpModelCatalog(provider, {
             logger,
             waitMs: ACP_REFRESH_LIST_WAIT_MS,
             force: args.recheckAuth === true,
           });
+          // The sign-in can change during that wait (a sign-out resets the
+          // verdict, a re-check records "not signed in"), and the registry
+          // still holds the earlier rows. Then the not-ready rule applies:
+          // no rows, except the last list after a runtime failure.
+          const stateAfterWait = getProviderRuntimeHealth(provider)?.state ?? null;
+          if (stateAfterWait !== stateBeforeWait && stateAfterWait !== "ready") {
+            applyPersistedAcpModelCatalogs();
+            if (stateAfterWait !== "runtime-failed" || !hasLiveAcpModelCatalog(provider)) return [];
+          }
         } else {
           // The provider's live list is the picker once it exists; refresh it in
           // the background when missing or old (never blocks this read, and

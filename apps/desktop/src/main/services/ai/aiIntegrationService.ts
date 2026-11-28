@@ -1040,6 +1040,8 @@ export const PROVIDER_STATUS_FAMILIES = {
 function buildStatusModelLists(
   available: ModelDescriptorForStatus[],
   availability: AiIntegrationStatus["availableProviders"],
+  /** An ACP provider not ready only after a runtime failure keeps its last list here too. */
+  keepsLastAcpList: (provider: AcpModelProviderGroup) => boolean = () => false,
 ): AiIntegrationStatus["models"] {
   return {
     claude: availability.claude.auth.ready ? agentModelsFromAvailable(available, "anthropic") : [],
@@ -1051,12 +1053,14 @@ function buildStatusModelLists(
     muse: availability.muse ? agentModelsFromAvailable(available, "muse") : [],
     // Provider-owned model catalogs are shown when the CLI is present, including
     // before sign-in, so an empty page does not misstate an auth problem.
-    qwen: availability.qwen ? agentModelsFromAvailable(available, PROVIDER_STATUS_FAMILIES.qwen) : [],
-    kimi: availability.kimi ? agentModelsFromAvailable(available, PROVIDER_STATUS_FAMILIES.kimi) : [],
-    grok: availability.grok ? agentModelsFromAvailable(available, PROVIDER_STATUS_FAMILIES.grok) : [],
+    qwen: availability.qwen || keepsLastAcpList("qwen") ? agentModelsFromAvailable(available, PROVIDER_STATUS_FAMILIES.qwen) : [],
+    kimi: availability.kimi || keepsLastAcpList("kimi") ? agentModelsFromAvailable(available, PROVIDER_STATUS_FAMILIES.kimi) : [],
+    grok: availability.grok || keepsLastAcpList("grok") ? agentModelsFromAvailable(available, PROVIDER_STATUS_FAMILIES.grok) : [],
     copilot: availability.copilot ? agentModelsFromAvailable(available, PROVIDER_STATUS_FAMILIES.copilot) : [],
-    devin: availability.devin ? agentModelsFromAvailable(available, PROVIDER_STATUS_FAMILIES.devin) : [],
-    antigravity: availability.antigravity ? agentModelsFromAvailable(available, PROVIDER_STATUS_FAMILIES.antigravity) : [],
+    devin: availability.devin || keepsLastAcpList("devin") ? agentModelsFromAvailable(available, PROVIDER_STATUS_FAMILIES.devin) : [],
+    antigravity: availability.antigravity || keepsLastAcpList("antigravity")
+      ? agentModelsFromAvailable(available, PROVIDER_STATUS_FAMILIES.antigravity)
+      : [],
   };
 }
 
@@ -2629,7 +2633,7 @@ export function createAiIntegrationService(args: {
               ...piProfileInventory.availableModelIds,
             ])];
           });
-          const models = timeSyncPhase("build_model_lists", () => buildStatusModelLists(runtimeFilteredAvailable, availability));
+          const models = timeSyncPhase("build_model_lists", () => buildStatusModelLists(runtimeFilteredAvailable, availability, keepsLastAcpList));
 
           const result: AiIntegrationStatus = {
             mode: timeSyncPhase("derive_mode", () => deriveMode({ snapshot: projectConfigService.get(), auth, providerConnections })),

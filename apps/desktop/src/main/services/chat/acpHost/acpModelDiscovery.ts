@@ -258,6 +258,9 @@ export function recordAcpSessionModelCatalog(provider: AcpModelProviderGroup, de
  * shown, but counts as old: the next catalog read probes for the real one.
  */
 export function markAcpModelCatalogStale(provider: AcpModelProviderGroup): void {
+  // A discovery run that began before this belongs to the old sign-in: its
+  // answer is dropped and no new request joins it (`runDiscovery`).
+  signInGeneration.set(provider, currentSignInGeneration(provider) + 1);
   const saved = readFile().providers[provider];
   lastEmptyAt.delete(provider);
   failureBackoff.delete(provider);
@@ -347,7 +350,16 @@ async function discoverProviderModels(provider: AcpModelProviderGroup, env: Node
 
 const inFlight = new Set<AcpModelProviderGroup>();
 /** The discovery spawn running now, per provider. A warm and a refresh share it. */
-const runningDiscovery = new Map<AcpModelProviderGroup, Promise<void>>();
+const runningDiscovery = new Map<AcpModelProviderGroup, { generation: number; promise: Promise<void> }>();
+/** Moves when a provider's sign-in changes (`markAcpModelCatalogStale`). */
+const signInGeneration = new Map<AcpModelProviderGroup, number>();
+function currentSignInGeneration(provider: AcpModelProviderGroup): number {
+  return signInGeneration.get(provider) ?? 0;
+}
+/** A discovery run is going that began under the current sign-in. */
+function hasCurrentRun(provider: AcpModelProviderGroup): boolean {
+  return runningDiscovery.get(provider)?.generation === currentSignInGeneration(provider);
+}
 const failureBackoff = new Map<AcpModelProviderGroup, FailureBackoff>();
 function providerFailureBackoff(provider: AcpModelProviderGroup): FailureBackoff {
   let backoff = failureBackoff.get(provider);
@@ -382,11 +394,21 @@ function providerOnDisk(provider: AcpModelProviderGroup, options?: DiscoveryOpti
  * Never throws.
  */
 function runDiscovery(provider: AcpModelProviderGroup, options?: DiscoveryOptions): Promise<void> {
+  // Requests under one sign-in share one run; a run from before a sign-in
+  // change is not joined, so a Refresh after the change asks again.
+  const generation = currentSignInGeneration(provider);
   const running = runningDiscovery.get(provider);
-  if (running) return running;
+  if (running && running.generation === generation) return running.promise;
   const run = (async () => {
     try {
       const models = await discoverProviderModels(provider, options?.env ?? process.env);
+      if (generation !== currentSignInGeneration(provider)) {
+        // The sign-in changed while this run waited: its list may be the
+        // previous account's, so it neither replaces the list nor clears the
+        // old marker the change set.
+        options?.logger?.info?.("ai.acp_model_discovery.superseded", { provider });
+        return;
+      }
       if (!models.length) {
         // No list (an Auto-only plan with no model option, a signed-out CLI):
         // keep whatever is shown. Asking again every few minutes would start
@@ -399,6 +421,8 @@ function runDiscovery(provider: AcpModelProviderGroup, options?: DiscoveryOption
       providerFailureBackoff(provider).reset();
       options?.logger?.info?.("ai.acp_model_discovery.ready", { provider, count: models.length });
     } catch (error) {
+      // A run from before a sign-in change does not back the new sign-in off.
+      if (generation !== currentSignInGeneration(provider)) return;
       const retryInMs = providerFailureBackoff(provider).recordFailure();
       options?.logger?.warn?.("ai.acp_model_discovery.failed", {
         provider,
@@ -407,9 +431,9 @@ function runDiscovery(provider: AcpModelProviderGroup, options?: DiscoveryOption
       });
     }
   })().finally(() => {
-    if (runningDiscovery.get(provider) === run) runningDiscovery.delete(provider);
+    if (runningDiscovery.get(provider)?.promise === run) runningDiscovery.delete(provider);
   });
-  runningDiscovery.set(provider, run);
+  runningDiscovery.set(provider, { generation, promise: run });
   return run;
 }
 
@@ -433,7 +457,7 @@ export async function refreshAcpModelCatalog(
   if (options?.force) {
     failureBackoff.delete(provider);
     lastEmptyAt.delete(provider);
-  } else if (!runningDiscovery.has(provider)) {
+  } else if (!hasCurrentRun(provider)) {
     const saved = readFile().providers[provider];
     if (saved && Date.now() - saved.savedAt < CATALOG_TTL_MS) return;
     if (!providerFailureBackoff(provider).canAttempt()) return;
@@ -467,7 +491,7 @@ export function warmAcpModelCatalog(
   applyPersistedAcpModelCatalogs();
   const saved = readFile().providers[provider];
   if (saved && Date.now() - saved.savedAt < CATALOG_TTL_MS) return;
-  if (inFlight.has(provider) || runningDiscovery.has(provider)) return;
+  if (inFlight.has(provider) || hasCurrentRun(provider)) return;
   if (!providerFailureBackoff(provider).canAttempt()) return;
   if (Date.now() - (lastEmptyAt.get(provider) ?? 0) < CATALOG_TTL_MS) return;
   // A model list read never downloads an agent; the curated rows stand in until it is here.
@@ -481,7 +505,7 @@ export function warmAcpModelCatalog(
     // again so a queued warm does not start the agent right after it.
     const latest = readFile().providers[provider];
     if (latest && Date.now() - latest.savedAt < CATALOG_TTL_MS) return;
-    if (!runningDiscovery.has(provider)) {
+    if (!hasCurrentRun(provider)) {
       if (!providerFailureBackoff(provider).canAttempt()) return;
       if (Date.now() - (lastEmptyAt.get(provider) ?? 0) < CATALOG_TTL_MS) return;
     }
