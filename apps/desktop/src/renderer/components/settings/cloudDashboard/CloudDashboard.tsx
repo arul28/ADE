@@ -736,7 +736,9 @@ function LaneTable({
  */
 function PriceCell({ lane }: { lane: DashLane }) {
   if (!lane.price) return <span className="adecd-price" data-quiet="">—</span>;
-  const macIdle = lane.mac ? cloudMacIdlePriceText(lane.mac.phase) : null;
+  // A Stop now just asked for: nothing is charged from the click (the server closes the meter at the stop).
+  const stopping = lane.instanceId != null && cloudLanePendingPower(lane.instanceId) === "stopping";
+  const macIdle = lane.mac ? cloudMacIdlePriceText(stopping ? "stopping" : lane.mac.phase) : null;
   if (macIdle) return <span className="adecd-price" data-quiet="" title={lane.price.text}>{macIdle}</span>;
   if (lane.state === "asleep" || lane.state === "none") {
     return <span className="adecd-price" data-quiet="" title={lane.price.text}>Nothing while asleep</span>;
