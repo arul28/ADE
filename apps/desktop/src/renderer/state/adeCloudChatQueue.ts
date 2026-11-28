@@ -21,7 +21,7 @@
  * window hears. Nothing else polls.
  */
 
-import { useCallback, useEffect, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useRef, useSyncExternalStore } from "react";
 import { CLOUD_CHAT_MESSAGE_MAX_CHARS, type CloudChatQueuedMessage, type CloudWakeOutcome } from "../../../../account-directory/src/cloud/contract";
 import { newClientSendId, queuedMessageOpen } from "../../shared/adeCloud/chatQueue";
 import type { CloudChatSendAnswer } from "../../shared/adeCloudMachine";
@@ -343,6 +343,9 @@ export function useAdeCloudChatQueue(args: { pin: OpenProjectBinding | null | un
   const waking = state.messages.some((message) => message.state === "queued") && state.wake?.state !== "launching" && state.wake?.state !== "moving";
   // While it wakes, the queue reads again with a growing gap, so the row moves on (sent, or a
   // sign-in it waits for) soon after the server does. Ends when nothing waits, the chat closes, or after the limit.
+  // Keyed on the address and `waking` only (the newest `refresh` through a ref): a re-render never restarts the gaps or the limit.
+  const refreshRef = useRef(refresh);
+  refreshRef.current = refresh;
   useEffect(() => {
     if (!waking || !machineKey || !chatId) return;
     const started = Date.now();
@@ -353,7 +356,7 @@ export function useAdeCloudChatQueue(args: { pin: OpenProjectBinding | null | un
       step += 1;
       if (Date.now() - started + delay > QUEUE_REREAD_LIMIT_MS) return;
       timer = window.setTimeout(() => {
-        refresh();
+        refreshRef.current();
         next();
       }, delay);
     };
@@ -361,6 +364,6 @@ export function useAdeCloudChatQueue(args: { pin: OpenProjectBinding | null | un
     return () => {
       if (timer != null) window.clearTimeout(timer);
     };
-  }, [chatId, machineKey, refresh, waking]);
+  }, [chatId, machineKey, waking]);
   return { ...state, address: machineKey && chatId ? { machineKey, chatId } : null, waking, refresh, cancel, dismiss };
 }

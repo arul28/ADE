@@ -153,19 +153,23 @@ function providerFailure(event: string, answer: NomacAnswer, meta: Record<string
 const NO_PERSON_STOPS: ReadonlySet<string> = new Set();
 
 /**
- * The Macs among `rows` that save their drive after the person's own Stop now
- * (their last power change has the reason `user`; work ending or an idle
- * stop has another). One indexed read for each Mac saving its drive right
- * now, none otherwise: a stop's save lasts seconds to a few minutes.
+ * The Macs among `rows` that save their drive after the person's own stop: a
+ * `stop` logged with the reason `user` since this save began (`mac_state_at`;
+ * `stopMac` writes both in one batch). Work ending, an idle stop or a stop
+ * from before this save never match, so "You stopped the Mac" shows only
+ * after the person's own. A person's Sleep on a Mac is a stop too (a Mac has
+ * no sleep: its status goes to stopped, logged as `stop`), so it says the same,
+ * on purpose. One indexed read for each Mac saving its drive right now, none
+ * otherwise: a stop's save lasts seconds to a few minutes.
  */
 export async function macsStoppedByPerson(env: CloudEnv, rows: readonly ComputerRow[]): Promise<ReadonlySet<string>> {
-  const saving = rows.filter((row) => isMacRow(row) && row.mac_state === "stopping");
+  const saving = rows.filter((row) => isMacRow(row) && row.mac_state === "stopping" && row.mac_state_at != null);
   if (!saving.length) return NO_PERSON_STOPS;
-  const last = await Promise.all(saving.map((row) => env.DB
-    .prepare("select reason from cloud_power_log where instance_id = ? order by created_at desc limit 1")
-    .bind(row.instance_id)
-    .first<{ reason: string | null }>()));
-  return new Set(saving.filter((_, index) => last[index]?.reason === "user").map((row) => row.instance_id));
+  const found = await Promise.all(saving.map((row) => env.DB
+    .prepare("select 1 as hit from cloud_power_log where instance_id = ? and action = 'stop' and reason = 'user' and created_at >= ? limit 1")
+    .bind(row.instance_id, row.mac_state_at)
+    .first<{ hit: number }>()));
+  return new Set(saving.filter((_, index) => found[index] != null).map((row) => row.instance_id));
 }
 
 export type MacRow = ComputerRow;

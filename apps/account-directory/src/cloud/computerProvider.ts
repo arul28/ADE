@@ -87,6 +87,8 @@ export function createComputerProvider(env: CloudEnv, fetcher: typeof fetch = fe
     },
     // A Mac's stop writes its own status and power log (`stopMac`), so the caller's reason goes with it: the caller's
     // own status write then finds the row stopped and logs nothing. Without one, the action's own word.
+    // A Mac has no sleep: a person's Sleep stops it (logged as `stop` with `user`), and its save then says
+    // "You stopped the Mac" like a Stop now's (`macsStoppedByPerson`). That is right; keep it.
     async sleepInstance(id, reason) {
       const row = await fresh(id);
       if (!row) return L().sleepInstance(id);
