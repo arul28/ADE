@@ -3,7 +3,7 @@ import { createPortal } from "react-dom";
 import { ArrowUpRight, Coins, Eye, Megaphone, ShareNetwork, X } from "@phosphor-icons/react";
 import type { AgentChatEventEnvelope } from "../../../../shared/types";
 import { isGravityUrl, type CloudAccountState, type CloudSponsoredAd, type CloudSponsoredAdAnswer, type CloudSponsoredConsent, type CloudSponsoredFormat } from "../../../../shared/adeCloud";
-import { CLOUD_ADS_WORDS, cloudAdsSentence, cloudAdsViewOf, type CloudAdsView } from "../../../../shared/cloudAdPriceWords";
+import { CLOUD_ADS_WORDS, cloudAdsSaysOn, cloudAdsSentence, cloudAdsViewOf, type CloudAdsView } from "../../../../shared/cloudAdPriceWords";
 import { cloudAccountGeneration, cloudAccountNow, noteSponsoredNoticeShown, refreshCloudAccount, setCloudSponsoredConsent, useCloudAccount } from "../../../state/cloudAccountStore";
 import { confirmDialog } from "../../ui/dialog";
 import { openExternalUrl } from "../../../lib/openExternal";
@@ -49,6 +49,13 @@ import { BRAND } from "../../../../shared/brand";
  * saved with `noticeSeen` on the account, so it never shows again on any
  * device. After that, ads only while `pricing.ads.on`.
  *
+ * Where ads start on and the server delivers the notice itself (`noticeDue`
+ * present), a reply asks for its ad while ads are on or the notice is due:
+ * that request is what keeps the price with ads past the first 24 hours. The
+ * first reply asked while the notice was due shows the notice, whatever its
+ * answer (`notice`, an ad, a failure); the account is read again so the next
+ * reply shows an ad, as after "Keep ads", with no answer saved.
+ *
  * Never mounted in a subagent view, a CLI terminal, the Work list, or a
  * notification; on the person's own machine (no ADE Cloud lane for its pin)
  * only for a DAEX Free Models chat, or under Pricing v3 a chat holding the
@@ -87,6 +94,16 @@ function sponsoredViewabilityUrl(impUrl: string, ev: "measured" | "viewable"): s
   }
 }
 const hiddenTurns = new Set<string>();
+/**
+ * The reply that delivered the ads notice in this window (`noticeDue`), for
+ * the account signed in then: only it shows the notice, so the card never
+ * comes back in the chat once delivered.
+ */
+let noticeDelivery: { generation: number; turnKey: string } | null = null;
+
+function noticeDeliveryTurn(): string | null {
+  return noticeDelivery && noticeDelivery.generation === cloudAccountGeneration() ? noticeDelivery.turnKey : null;
+}
 /**
  * Replies that showed the notice that cards are on (`startsOn`): false while
  * it shows, true once the person dismissed it. That reply asks for no card:
@@ -169,7 +186,11 @@ export function SponsoredReplySlot({ instanceId, sessionId, events, turnActive, 
   }
   const view = cloudAdsViewOf(account);
   if (view && account) {
-    // Pricing v3: one notice per account, then ads while the switch is on.
+    // Pricing v3: one notice per account, then ads while the switch is on. Where the server delivers
+    // the notice (`noticeDue` present), replies ask while ads are on or the notice is due; elsewhere
+    // (ask-first places, an older server) the notice shows on each reply until answered.
+    const delivers = view.startsOn && !view.noticeSeen && view.noticeDue !== undefined;
+    const asks = view.noticeSeen ? view.on : delivers && (view.on || view.noticeDue === true);
     if ((!instanceId && !phoneId) || !view.available || (view.noticeSeen && !view.on)) return null;
     return (
       <SponsoredReplySlotOn
@@ -180,7 +201,7 @@ export function SponsoredReplySlot({ instanceId, sessionId, events, turnActive, 
         events={events}
         turnActive={turnActive}
         paneVisible={paneVisible}
-        consent={view.noticeSeen && view.on ? "granted" : null}
+        consent={asks ? "granted" : null}
         startsOn={false}
         test={sponsored?.test === true}
         smallNeedsCards={false}
@@ -188,6 +209,8 @@ export function SponsoredReplySlot({ instanceId, sessionId, events, turnActive, 
         format={sponsored?.format ?? "below_reply"}
         pricingV3
         adsNotice={view.noticeSeen ? null : { view, account }}
+        noticeDelivers={delivers}
+        noticeDue={view.noticeDue === true}
       />
     );
   }
@@ -227,11 +250,17 @@ function SponsoredReplySlotOn({
   phoneId = null,
   pricingV3 = false,
   adsNotice = null,
+  noticeDelivers = false,
+  noticeDue = false,
 }: Omit<SponsoredReplySlotProps, "instanceId" | "sessionId" | "freeModelChat"> & {
   /** The account has Pricing v3: no old question or notice, only `adsNotice`. */
   pricingV3?: boolean;
   /** Pricing v3, before the account saw the ads notice: the notice shows under the reply instead of the old question. */
   adsNotice?: { view: CloudAdsView; account: Pick<CloudAccountState, "sponsored"> } | null;
+  /** Pricing v3, the server delivers the notice: it shows only on the reply that delivered it. */
+  noticeDelivers?: boolean;
+  /** The account read says the next reply's ad request delivers the notice. */
+  noticeDue?: boolean;
   /** An ADE Free Models chat: a reply refused for no cards still gets its card (`lastFinishedTurn`). */
   pausedRecovery?: boolean;
   /** The ADE Cloud computer the chat runs on, which the card's request names (its ad price's proof); null on the person's own machine. */
@@ -308,6 +337,8 @@ function SponsoredReplySlotOn({
   const placeFree = holder === null || holder === slotId;
 
   const [ad, setAd] = useState<{ key: string; turnId: string; format: CloudSponsoredFormat; ad: CloudSponsoredAd } | null>(null);
+  // The reply that delivered the notice (module-wide, for every pane); this state only redraws on it.
+  const [, setDeliveredOn] = useState<string | null>(null);
   // A chat's first reply can be asked about before its computer saved the
   // chat's copy (`not_cloud`): one more ask a little later, never more.
   const [askAgain, setAskAgain] = useState<string | null>(null);
@@ -318,6 +349,12 @@ function SponsoredReplySlotOn({
     if (!askAd) return;
     let live = true;
     let timer: number | null = null;
+    // The first reply asked while the notice is due delivers it: it shows the notice, whatever the answer.
+    if (noticeDelivers && noticeDue && noticeDeliveryTurn() === null) {
+      noticeDelivery = { generation: cloudAccountGeneration(), turnKey };
+      setDeliveredOn(turnKey);
+    }
+    const delivering = noticeDelivers && noticeDeliveryTurn() === turnKey;
     noteAsked(turnKey, shownFormat);
     const askedFormat = askedFormats.get(turnKey) ?? shownFormat;
     const input = {
@@ -336,6 +373,9 @@ function SponsoredReplySlotOn({
         // A free-model chat's ad request resets the account's no-ads meter on the server:
         // read the account again so a slowed or paused note goes at once, not at the next refresh.
         if (pausedRecovery && cloudAccountNow()?.freeModels?.throttle) refreshCloudAccount();
+        // The notice was delivered (or may have been, for a lost answer): read `noticeDue` again, so the
+        // next reply asks for an ad.
+        if (delivering) refreshCloudAccount();
         if (!live) return;
         if (answer.ad && isGravityUrl(answer.ad.clickUrl)) setAd({ key: turnKey, turnId: turn.turnId, format: askedFormat, ad: answer.ad });
         else if (answer.reason === "not_cloud" && askAgain !== turnKey) {
@@ -349,13 +389,16 @@ function SponsoredReplySlotOn({
       live = false;
       if (timer != null) window.clearTimeout(timer);
     };
-  }, [consent, notice, wanted, seen, targetReady, placeFree, turn, turnKey, ad?.key, instanceId, phoneId, sessionId, askAgain, shownFormat, pausedRecovery]);
+  }, [consent, notice, wanted, seen, targetReady, placeFree, turn, turnKey, ad?.key, instanceId, phoneId, sessionId, askAgain, shownFormat, pausedRecovery, noticeDelivers, noticeDue]);
 
   const adShown = ad !== null && ad.key === turnKey && ad.format === shownFormat;
   // Where cards start on, the person is told instead of asked; the notice stays on its reply
   // (after saving it made the answer a yes) until dismissed. A turned-off notice unmounts the slot.
   // Pricing v3: the ads notice until the account saw it (on any device); its reply then asks no ad.
-  const told = pricingV3 ? adsNotice !== null : startsOn && consent === null;
+  // Where the server delivers it, only on the reply that did.
+  const told = pricingV3
+    ? adsNotice !== null && (!noticeDelivers || (turnKey !== null && turnKey === noticeDeliveryTurn()))
+    : startsOn && consent === null;
   const noticeShowing = pricingV3 ? told : notice === undefined ? told : notice === false && (told || consent === "granted");
   const asking = !pricingV3 && consent === null && !startsOn && notice !== true;
   let showing: "consent" | "ad" | null = null;
@@ -519,8 +562,10 @@ function SponsoredConsentCard({ smallNeedsCards, confirmYes, format, notice, onD
  */
 function CloudAdsNoticeCard({ view, account }: { view: CloudAdsView; account: Pick<CloudAccountState, "sponsored"> }) {
   const [busy, setBusy] = useState(false);
-  // Before the notice is seen the server holds ads off everywhere; where they start on, the notice says they are on.
-  const startsOn = view.noticeSeen ? view.on : view.startsOn;
+  // Where ads start on the notice tells (Keep ads / Turn off ads); elsewhere it asks. Its words say ads
+  // are on only while they are (`cloudAdsSaysOn`).
+  const startsOn = view.startsOn;
+  const saysOn = cloudAdsSaysOn(view);
   const run = (answer: () => Promise<void>) => {
     setBusy(true);
     void answer()
@@ -531,7 +576,7 @@ function CloudAdsNoticeCard({ view, account }: { view: CloudAdsView; account: Pi
     <section className="ade-sponsored ade-sponsored--consent" aria-label={`Ads in ${BRAND.CLOUD_NAME}`}>
       <span className="ade-sponsored-consent-icon" aria-hidden><Megaphone size={16} weight="duotone" /></span>
       <div className="ade-sponsored-consent-body">
-        <p className="ade-sponsored-title">{cloudAdsSentence(view, startsOn ? "on" : "ask")}</p>
+        <p className="ade-sponsored-title">{cloudAdsSentence(view, saysOn ? "on" : "ask")}</p>
         <ul className="ade-sponsored-facts">
           <li><Eye size={14} aria-hidden /><span>{CLOUD_ADS_WORDS.fineLine}</span></li>
           <li data-fine=""><ShareNetwork size={14} aria-hidden /><span>{CLOUD_ADS_WORDS.sends}</span></li>
@@ -540,7 +585,7 @@ function CloudAdsNoticeCard({ view, account }: { view: CloudAdsView; account: Pi
           {startsOn ? (
             <>
               <Button size="sm" casing="sentence" variant="primary" disabled={busy} onClick={() => run(() => keepCloudAds(account))}>
-                {CLOUD_ADS_WORDS.keep}
+                {saysOn ? CLOUD_ADS_WORDS.keep : CLOUD_ADS_WORDS.turnOn}
               </Button>
               <Button size="sm" casing="sentence" variant="outline" disabled={busy} onClick={() => run(() => setCloudAdsOn(false, account))}>
                 {CLOUD_ADS_WORDS.turnOff}
