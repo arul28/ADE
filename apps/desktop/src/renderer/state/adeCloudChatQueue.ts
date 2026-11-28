@@ -18,7 +18,9 @@
  * focus), and while a message in an open chat waits for its computer, a few
  * more with a growing gap for at most 5 minutes (`QUEUE_REREAD_MS`): the
  * server moves it on (sent, or waiting for a sign-in) with no event this
- * window hears. Nothing else polls.
+ * window hears. The account's computer list is read with them until it shows
+ * the computer on (or done trying), so the chat header, the Lanes rows and
+ * Settings follow the wake too. Nothing else polls.
  */
 
 import { useCallback, useEffect, useRef, useSyncExternalStore } from "react";
@@ -30,6 +32,7 @@ import type { AgentChatSendArgs } from "../../shared/types/chat";
 import type { OpenProjectBinding } from "../../shared/types/core";
 import { noteQueuedChatPicksSent, peekQueuedChatPicks, savedChatLocation, savedChatLocationForSession, type SavedChatQueueTarget } from "./cloudSavedChats";
 import { BRAND } from "../../shared/brand";
+import { cloudMachineWakeSettled, refreshCloudMachines } from "../components/remoteTargets/useCloudMachines";
 
 export type AdeCloudChatQueueState = {
   /** Messages the chat shows as its own rows: queued, sending, or waiting for a sign-in. Oldest first. */
@@ -343,6 +346,9 @@ export function useAdeCloudChatQueue(args: { pin: OpenProjectBinding | null | un
   const waking = state.messages.some((message) => message.state === "queued") && state.wake?.state !== "launching" && state.wake?.state !== "moving";
   // While it wakes, the queue reads again with a growing gap, so the row moves on (sent, or a
   // sign-in it waits for) soon after the server does. Ends when nothing waits, the chat closes, or after the limit.
+  // The computer list is read with them: the send's own read came before the wake moved the computer, and
+  // nothing settles in that list for its re-reads to follow. The first gap always reads it (the list may be
+  // older than the wake); after that, not once it shows the computer on or done trying.
   // Keyed on the address and `waking` only (the newest `refresh` through a ref): a re-render never restarts the gaps or the limit.
   const refreshRef = useRef(refresh);
   refreshRef.current = refresh;
@@ -353,10 +359,12 @@ export function useAdeCloudChatQueue(args: { pin: OpenProjectBinding | null | un
     let timer: number | null = null;
     const next = () => {
       const delay = QUEUE_REREAD_MS[Math.min(step, QUEUE_REREAD_MS.length - 1)]!;
+      const first = step === 0;
       step += 1;
       if (Date.now() - started + delay > QUEUE_REREAD_LIMIT_MS) return;
       timer = window.setTimeout(() => {
         refreshRef.current();
+        if (first || !cloudMachineWakeSettled(machineKey)) refreshCloudMachines();
         next();
       }, delay);
     };
