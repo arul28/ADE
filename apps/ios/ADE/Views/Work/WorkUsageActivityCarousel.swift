@@ -383,7 +383,7 @@ struct WorkUsageActivityCarousel: View {
   }
 
   private var rangeControl: some View {
-    Menu {
+    ADEMenu {
       Picker("Time range", selection: $rangeRaw) {
         ForEach(WorkUsageRange.allCases) { option in
           Text(option.title).tag(option.rawValue)

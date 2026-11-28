@@ -32,9 +32,38 @@ proof you did not file.
    demo per thing worth seeing. Anything that moves (a drag, live filtering,
    a panel opening, an animation) is a video; a still is for a state. An
    internal or tiny change may need none.
-2. **Stage first.** Only the subject on screen:
-   - Dismiss banners, toasts, notifications, update prompts, dev overlays and
-     element inspectors. Close unrelated windows, tabs and panels.
+2. **Clear the screen.** Do this before every capture a person will see,
+   including a quick screenshot in a mid-task answer. The proof command takes
+   whatever is on screen; it removes nothing for you.
+   1. **Look.** Take a scratch screenshot or observation first. List
+      everything on screen that is not the subject and not needed to
+      understand it: announcement or notice bars, toasts and notifications,
+      cookie and consent bars, "what's new", update, tip, survey and
+      onboarding popups, promo, upgrade and trial cards (also the ones that
+      sit in the page like any other card), chat and help popups, tooltips,
+      hover cards and menus left open by earlier clicks, dev overlays,
+      element inspectors, and unrelated windows, tabs and panels.
+   2. **Close each one with the control that only hides it:** ×, Close,
+      Dismiss, Got it, Not now, Maybe later, Skip, Escape, or a click on
+      empty space. Never take an action to get rid of something: no Accept,
+      Upgrade, Start trial, Subscribe, Enable, Sign in, Take the tour,
+      Delete, and no setting changes.
+      - A cookie or consent bar with no close button: on a page you are
+        building or testing (localhost, a preview or staging site), pick the
+        least-sharing choice ("Reject all", "Necessary only"). On a live site
+        where the person is signed in, leave their choice to them.
+      - A small launcher that has no close (a round help or chat button) may
+        stay.
+      - Anything else you cannot close this way: crop it out, or say in the
+        caption that it is there.
+   3. **Keep the subject.** When the claim is about a banner, toast, dialog or
+      popup, that one stays and everything else on the list goes. When the
+      clutter is the point (a bug report about a popup), capture it as it is.
+   4. **Look again, then capture.** Take a fresh look and go through the list
+      once more. Things come back: a toast fires after a click, a popup opens
+      on load or on a timer. Capture only when nothing on the list is left
+      but the subject. Do the same before you start a recording.
+3. **Stage the subject.** Make it easy to see:
    - Make the subject big and whole: size the window to it (at least 1280
      wide, 2× scale), collapse sidebars, open the panel full size, zoom the
      page. Nothing the demo uses may be cut off at an edge, and the subject
@@ -43,21 +72,23 @@ proof you did not file.
    - Real or demo data is fine; secrets never (tokens, keys, passwords,
      private messages). Use demo data when the user asks or the app has it.
    - Get to the starting state (signed in, data loaded) before recording.
-3. **Script 3–6 beats.** Before each one: `daex proof step "<caption>"`, at most
+4. **Script 3–6 beats.** Before each one: `daex proof step "<caption>"`, at most
    60 characters, saying what happens ("Fold it. The app follows."), not
    what you click. Add `--focus x,y,w,h` (fractions of the recorded frame,
    judged from a screenshot of the same surface) to hold the camera on a
    small subject for that beat.
-4. **Record only the flow.** Start, run the beats, stop when the result
+5. **Record only the flow.** Start, run the beats, stop when the result
    shows. Every visible change gets its own beat; do nothing unscripted on
    camera. A mistake means record again, not carry on.
-5. **Check it.** `daex proof review <id> --text`, then open the image it
-   prints and fix everything it lists. Anything off: fix the stage, record
-   again, `daex proof rm` the old one.
-6. **Pictures**: crop to the subject with a little context; one picture per
+6. **Check it.** Every still and every video: `daex proof review <id> --text`,
+   then open the image it prints and look at it yourself. Anything from
+   step 2's list still showing, the subject cut off or too small: fix the
+   screen, capture again, `daex proof rm` the old one. Cite only proof you
+   looked at.
+7. **Pictures**: crop to the subject with a little context; one picture per
    claim. Before/after is always one `proof-compare` block, never two
    separate pictures.
-7. **Publish once**, the final set: see **Put proof on the PR**.
+8. **Publish once**, the final set: see **Put proof on the PR**.
 
 ## Show the proof in your answer
 

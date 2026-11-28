@@ -664,7 +664,7 @@ struct SettingsMachineSections: View {
   }
 
   private var addMenu: some View {
-    Menu {
+    ADEMenu {
       Button { presentedSheet = .scan } label: { Label("Scan pairing code", systemImage: "qrcode.viewfinder") }
       Button { presentedSheet = .discover } label: { Label("Find on this network", systemImage: "wifi") }
       Button { presentedSheet = .ssh } label: { Label("Connect over SSH", systemImage: "terminal") }

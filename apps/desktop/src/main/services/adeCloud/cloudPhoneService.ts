@@ -159,6 +159,10 @@ const BUILD_NEEDS_PHONE = `This account's cloud iPhone builds on the phone itsel
 
 /** One line for a failed build that cost no phone. */
 const NO_PHONE_SPENT = "No cloud iPhone was started for this build, so it used no phone minutes.";
+
+/** A failed build while this account's phone was already up: no phone was started, but that one still counts. */
+const PHONE_STILL_UP = `No cloud iPhone was started for this build. The one already up keeps running and counting minutes: ${BRAND.CLI} apple stop while you fix the build.`;
+
 /** One line for a failed build whose phone had started for its install: stopped at once. */
 const EARLY_PHONE_STOPPED = "A cloud iPhone had started for the install as the build neared its end; it was stopped at once.";
 /** A phone started for a build that then failed is stopped once its start answers: waited for this long. */
@@ -525,8 +529,9 @@ export function createCloudPhoneService(deps: CloudPhoneServiceDeps) {
       }
       return { built, reused: false, spent: null };
     }
+    // A phone already up for this account kept running (and counting) through the build: said so, never "no minutes".
+    if (!early.phone) return { built, reused: false, spent: held?.account === account ? PHONE_STILL_UP : NO_PHONE_SPENT };
     // Packing the app failed after a phone started for it (rare): one this start made goes again.
-    if (!early.phone) return { built, reused: false, spent: NO_PHONE_SPENT };
     return { built, reused: false, spent: (await stopPhoneStartedFor(early.phone, origin)) ? EARLY_PHONE_STOPPED : null };
   }
 

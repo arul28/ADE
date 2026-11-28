@@ -640,7 +640,7 @@ struct TerminalSessionScreen: View {
   }
 
   private var overflowMenu: some View {
-    Menu {
+    ADEMenu {
       overflowKey("^C", sends: "\u{03}")
       overflowKey("^D", sends: "\u{04}")
       overflowKey("^Z", sends: "\u{1A}")

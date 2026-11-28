@@ -208,10 +208,11 @@ while you edit code and read screenshots. Before you start one:
    a deep link, never a code change and a rebuild per variant:
    - `daex apple relaunch --bundle-id <id> -- -UseFixture grouped -Flag YES`
      (each token after `--` is one launch argument; `--env KEY=VALUE` adds env
-     values where the phone takes them with a launch; both are for that launch
-     only),
+     values where the phone takes them with a launch, repeat it for several;
+     both are for that launch only. Keep env values free of spaces: one phone
+     refuses them),
    - `daex apple open-url 'myapp://fixture?state=empty'`,
-   - `daex apple appearance dark|light`, `daex apple content-size ax-xl`,
+   - `daex apple appearance dark|light`, `daex apple content-size accessibility-extra-large`,
      `daex apple control location 37.77,-122.42`.
 4. **Stop between looks.** Run `daex apple stop` whenever your next look is
    more than about 2 minutes away (editing Swift, reading screenshots,
@@ -476,6 +477,16 @@ unless the user closed that player (then only `apple show` or the user brings
 it back).
 
 ## Proof is automatic, and only on this path
+
+**Clear the screen before you capture.** A capture takes whatever is on
+screen. Close everything that is not the subject, with the control that only
+hides it: banners and toasts (×), popups (Got it, Close, Escape), promo and
+trial cards, also ones inside the page (Not now), chat popups, menus left
+open. A cookie bar on a page you are testing: "Necessary only" or "Reject
+all". Never Accept, Upgrade, Start trial or Delete. Keep the one the claim is
+about. Before you cite the proof, look at it: if any of these is still in
+it, clear the screen and capture again. Full steps:
+**daex-proof-artifacts**, step 2.
 
 You do not pin anything. Both of these file themselves in the proof drawer and
 return a `proofArtifactId`:

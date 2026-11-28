@@ -326,7 +326,7 @@ private struct LaneFileRow: View {
       .opacity(allowsLiveActions ? 1 : 0.45)
       .accessibilityLabel(primaryActionTitle)
 
-      Menu {
+      ADEMenu {
         Button { onDiff() } label: { Label("Diff", systemImage: "doc.text.magnifyingglass") }
           .disabled(!allowsDiffInspection)
         if let onOpenFiles {

@@ -176,7 +176,7 @@ struct DuoActivityStateMenu: View {
 
   var body: some View {
     let counts = HubRosterFilter.counts(from: drawer.columnCounts)
-    Menu {
+    ADEMenu {
       Picker("Agent state", selection: selection) {
         ForEach(HubRosterFilter.allCases) { filter in
           Label(

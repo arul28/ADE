@@ -296,7 +296,7 @@ extension View {
     @ViewBuilder preview: @escaping () -> Preview
   ) -> some View {
     if enabled {
-      contextMenu {
+      adeContextMenu {
         Button {
           onExpand()
         } label: {

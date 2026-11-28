@@ -63,7 +63,7 @@ async function message(win: BrowserWindow | null, options: Electron.MessageBoxOp
 }
 
 function notReadyMessage(snapshot: AutoUpdateSnapshot): Electron.MessageBoxOptions {
-  const releases = `You can also download ${BRAND.NAME} from https://github.com/arul28/ADE/releases/latest.`;
+  const releases = `You can also download ${BRAND.NAME} from https://github.com/arul28/DAEX/releases/latest.`;
   switch (snapshot.status) {
     case "error":
       return { type: "warning", message: `${BRAND.NAME} could not check for updates.`, detail: `${snapshot.error ?? "The update check failed."} ${releases}`, buttons: ["OK"] };
@@ -120,7 +120,7 @@ export async function runNativeUpdateInstall(service: NativeUpdateService, win: 
     await message(win, {
       type: "warning",
       message: "The update did not start.",
-      detail: `Try again in a moment, or download ${BRAND.NAME} from https://github.com/arul28/ADE/releases/latest and install it over this copy.`,
+      detail: `Try again in a moment, or download ${BRAND.NAME} from https://github.com/arul28/DAEX/releases/latest and install it over this copy.`,
       buttons: ["OK"],
     });
   }

@@ -591,7 +591,7 @@ struct PRsTabView: View, Equatable {
 
   /// PR list refresh menu.
   private var duoTitleMenu: some View {
-    Menu {
+    ADEMenu {
       Section {
         Button {
           Task {
@@ -891,7 +891,7 @@ struct PRsTabView: View, Equatable {
         .padding(.vertical, 2)
     )
     .adeFlatRow(insets: EdgeInsets(top: 11, leading: 16, bottom: 11, trailing: 16))
-    .contextMenu {
+    .adeContextMenu {
       if hasLane {
         Button { openLane(for: item) } label: { Label("Open lane", systemImage: "arrow.triangle.branch") }
       } else if item.scope != "external" {

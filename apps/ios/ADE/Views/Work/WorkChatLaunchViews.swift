@@ -665,7 +665,7 @@ struct WorkChatLaunchQueueComposer: View {
         dictationTargetId: dictationTargetId,
         onSend: onSend,
         menu: { startDictation in
-          Menu {
+          ADEMenu {
             if SpeechDictationService.isAvailable {
               Button(action: startDictation) {
                 Label("Dictate", systemImage: "mic")

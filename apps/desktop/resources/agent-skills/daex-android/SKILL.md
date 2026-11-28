@@ -186,6 +186,16 @@ a tap is fresh. `--fresh` reads again anyway.
 
 ## Recordings and proof
 
+**Clear the screen before you capture.** A capture takes whatever is on
+screen. Close everything that is not the subject, with the control that only
+hides it: banners and toasts (×), popups (Got it, Close, Escape), promo and
+trial cards, also ones inside the page (Not now), chat popups, menus left
+open. A cookie bar on a page you are testing: "Necessary only" or "Reject
+all". Never Accept, Upgrade, Start trial or Delete. Keep the one the claim is
+about. Before you cite the proof, look at it: if any of these is still in
+it, clear the screen and capture again. Full steps:
+**daex-proof-artifacts**, step 2.
+
 - `screenshot`, `record-stop` and `proof-bundle` file to this chat's proof
   drawer by themselves. Do not capture with `adb exec-out screencap` or
   `adb shell screenrecord`: those files have no owner and nobody sees them.

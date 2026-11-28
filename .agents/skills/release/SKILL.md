@@ -200,7 +200,7 @@ bash scripts/release-tools/ios-testflight.sh <mv> <build> $IOS_SHA   # run_in_ba
 ### 4. Desktop workflow (~30 min)
 
 ```bash
-gh run list --repo arul28/ADE --workflow release.yml --limit 2 --json databaseId,headBranch,status,conclusion
+gh run list --repo arul28/DAEX --workflow release.yml --limit 2 --json databaseId,headBranch,status,conclusion
 ```
 
 Poll it in the background. **The moment any job fails, read its log and act;
@@ -215,7 +215,7 @@ When the run is green:
 
 ```bash
 bash scripts/release-tools/verify-desktop-draft.sh <V>                 # must print DRAFT OK
-gh release edit v<V> --repo arul28/ADE --draft=false --latest
+gh release edit v<V> --repo arul28/DAEX --draft=false --latest
 ```
 
 Undraft also starts `cloud-template.yml`, which builds the DAEX Cloud computer template from this tag; it changes nothing else and a failure there blocks nothing. Undraft starts `publish-runtime-packages.yml` and `update-brew-tap.yml`. Both
@@ -259,7 +259,7 @@ One short block:
 |---|---|
 | `main`'s `ci-pass` red before notes | Read the failed job. Flaky → rerun it. Secret-scan false positive → allowlist it in `.gitleaks.toml` in a PR. Real → stop. |
 | Release `verify` job fails | Get `ci-pass` green on the same SHA, then `gh run rerun <id> --failed`. |
-| A failed release left its tag behind | `release-publish.yml` creates the tag before the draft. To build again at a different commit, delete the private draft and the tag first: `gh release delete v<V> --repo arul28/ADE --yes` (drafts only; never a public release), then `git push origin :refs/tags/v<V>`. |
+| A failed release left its tag behind | `release-publish.yml` creates the tag before the draft. To build again at a different commit, delete the private draft and the tag first: `gh release delete v<V> --repo arul28/DAEX --yes` (drafts only; never a public release), then `git push origin :refs/tags/v<V>`. |
 | No beta to promote | `beta.yml` failing: read the **Beta build failed** issue. Every beta fails the gate: report why and skip desktop this run. No machine ran it: it waits for a Beta machine. `gh workflow run beta.yml -f force=true` only if the owner asks. |
 | `beta-gate.mjs` exits 2 | It could not check (no token, Sentry unreachable). Fix that; never read it as a pass. |
 | Publish step: `Reference update failed (HTTP 422)` | The run tried to create the stable tag itself. Push `v<V>` at the run's commit (step 3), then `gh run rerun <id> --failed`. |

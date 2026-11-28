@@ -81,7 +81,7 @@ struct ActivityDrawerSheet: View {
                     }
                 }
                 ToolbarItem(placement: .topBarTrailing) {
-                    Menu {
+                    ADEMenu {
                         Button {
                             drawer.markAllSeen()
                         } label: {
@@ -270,7 +270,7 @@ struct ActivityDrawerSheet: View {
             // Swipe is not an affordance every input method has. Voice Control,
             // Switch Control, and direct-touch users with limited mobility get
             // the same two actions here.
-            .contextMenu {
+            .adeContextMenu {
                 // Not an action: where the session runs, as on Work rows. The
                 // row itself names no computer.
                 let machine = row.machineName.trimmingCharacters(in: .whitespacesAndNewlines)

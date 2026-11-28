@@ -9,13 +9,13 @@
 
 export type BetaTimerEnv = {
   /**
-   * Fine-grained GitHub token for arul28/ADE with "Actions: read and write"
+   * Fine-grained GitHub token for arul28/DAEX with "Actions: read and write"
    * (wrangler secret). Unset, the timer does nothing.
    */
   GITHUB_BETA_DISPATCH_TOKEN?: string;
 };
 
-const WORKFLOW_URL = "https://api.github.com/repos/arul28/ADE/actions/workflows/beta.yml";
+const WORKFLOW_URL = "https://api.github.com/repos/arul28/DAEX/actions/workflows/beta.yml";
 
 // A 4xx means the token or the workflow is wrong, which only a person can fix,
 // so it throws and reaches Sentry. A 5xx is GitHub having a bad moment; the

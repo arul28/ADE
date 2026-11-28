@@ -16,7 +16,7 @@ const executable = channel === "stable" ? "ade-desktop" : `ade-desktop-${channel
 // /opt/<productName>, and released builds update from there
 // (docs/brand/desktop-packaging.md).
 const displayName = identity.productName.replace(/^ADE(?= |$)/, "DAEX");
-const repository = process.env.ADE_RELEASE_REPOSITORY?.trim() || "arul28/ADE";
+const repository = process.env.ADE_RELEASE_REPOSITORY?.trim() || "arul28/DAEX";
 if (!/^[A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+$/.test(repository)) throw new Error("ADE_RELEASE_REPOSITORY must be an owner/repo pair");
 const [owner, repo] = repository.split("/");
 const iconChannel = channel !== "stable" ? channel : (/^v?\d+\.\d+\.\d+-beta\./.test(process.env.ADE_RELEASE_TAG || "") ? "beta" : null);

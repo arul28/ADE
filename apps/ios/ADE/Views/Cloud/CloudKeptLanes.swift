@@ -103,7 +103,7 @@ struct CloudNewComputerSizeMenu: View {
   var body: some View {
     let currentId = pick.picked ?? cloudQueueSizeId
     let current = pick.tiers.first { $0.id == currentId }
-    Menu {
+    ADEMenu {
       Section("Size of the new computer") {
         ForEach(pick.tiers) { tier in
           // A button, not a picker row: a menu button shows its second line.
@@ -571,7 +571,7 @@ struct CloudKeptLaneRow: View {
           }
         }
         Spacer(minLength: 6)
-        Menu {
+        ADEMenu {
           Button(role: .destructive) { deleteAsk = true } label: {
             Label(deleteLabel, systemImage: "trash")
           }

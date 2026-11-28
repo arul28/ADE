@@ -67,7 +67,11 @@ final class SpeechDictationService: ObservableObject {
   // MARK: - Private speech/audio state
 
   private let glossary: VoiceGlossary
-  private let audioEngine = AVAudioEngine()
+  /// Made again for every recording (`startIOS26`): an engine keeps the input
+  /// format it first read, and once the mic's sample rate moved (AirPods, the
+  /// keyboard's own dictation, a call) installing a tap with it throws an
+  /// Objective-C exception that kills the app (ADE-IOS-3B).
+  private var audioEngine = AVAudioEngine()
 
   #if compiler(>=6.0)
   // iOS 26 Speech analyzer pieces are only referenced under availability.
@@ -389,6 +393,7 @@ final class SpeechDictationService: ObservableObject {
     try checkStartStillCurrent(generation)
 
     try configureAudioSession()
+    audioEngine = AVAudioEngine()
     try installInputTap(box: box)
     audioEngine.prepare()
     try audioEngine.start()
@@ -397,7 +402,7 @@ final class SpeechDictationService: ObservableObject {
   @available(iOS 26.0, *)
   private func installInputTap(box: AnalyzerBox) throws {
     let inputNode = audioEngine.inputNode
-    let inputFormat = inputNode.outputFormat(forBus: 0)
+    let inputFormat = try Self.tapFormat(for: inputNode)
 
     // A smaller buffer means the tap fires more often (~20-40Hz at 44.1/48kHz),
     // so `audioLevel` is republished more frequently and the steady-tick
@@ -416,6 +421,27 @@ final class SpeechDictationService: ObservableObject {
         self?.publishLevel(level)
       }
     }
+  }
+
+  /// The tap must run at the hardware's sample rate: AVAudioEngine checks
+  /// `format.sampleRate == inputHWFormat.sampleRate` with an exception Swift
+  /// cannot catch. No input (rate 0) is a session failure, not a crash.
+  private static func tapFormat(for inputNode: AVAudioInputNode) throws -> AVAudioFormat {
+    let hardwareFormat = inputNode.inputFormat(forBus: 0)
+    guard hardwareFormat.sampleRate > 0, hardwareFormat.channelCount > 0 else {
+      throw DictationError.audioSessionFailed
+    }
+    let busFormat = inputNode.outputFormat(forBus: 0)
+    if busFormat.sampleRate == hardwareFormat.sampleRate, busFormat.channelCount > 0 {
+      return busFormat
+    }
+    guard let matched = AVAudioFormat(
+      standardFormatWithSampleRate: hardwareFormat.sampleRate,
+      channels: hardwareFormat.channelCount
+    ) else {
+      throw DictationError.audioSessionFailed
+    }
+    return matched
   }
 
   @available(iOS 26.0, *)
