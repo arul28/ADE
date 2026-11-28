@@ -44,7 +44,7 @@ import {
   type ConsentRow,
   type SponsoredRequester,
 } from "./sponsoredConsent";
-import { noteSmallLook, smallStateOf, syncSmallRates } from "./sponsoredSmall";
+import { noteSmallLook, smallFreeFrom, smallLookNetwork, smallStateOf, syncSmallRates } from "./sponsoredSmall";
 import { resetFreeModelMeter } from "./freeModelsMeter";
 import type { CloudWaitUntil } from "./analytics";
 import { gravitySwitches, inferenceReaches, inferenceSwitch, isTester, pricingV3Mode, pricingV3Reaches, switchReaches, type Switches } from "./sponsoredSwitch";
@@ -513,19 +513,28 @@ async function handleConsent(request: Request, env: GravityEnv, userId: string, 
   // meanwhile holds. A no always saves.
   const guard = consent === "declined" ? "" : before ? " where cloud_sponsored_consent.decided_at = ?" : " where 0";
   // A yes is no look: Small is free only from the next card asked for in a cloud chat from the US
-  // (`handleAd`). Over a yes, the row's look and its network stay (a trip's, or one saved while the
+  // (`handleAd`). Over a yes, the later look and its network stay (a trip's, or one saved while the
   // email was read); a no keeps neither.
+  // Old apps, until the minimum version blocks them: a yes from the US with no `X-ADE-Pricing: 3`
+  // frees Small from now, like a look, with its network, as before Pricing v3.
+  const legacy = request.headers.get(CLOUD_PRICING_HEADER)?.trim() !== CLOUD_PRICING_VERSION;
+  const lookedAt = consent === "granted" && legacy && smallFreeFrom(who.country) ? now : null;
+  const lookedAsn = lookedAt == null ? null : smallLookNetwork(account, requestNetwork(request));
   const heldYes = "cloud_sponsored_consent.consent = 'granted' and excluded.consent = 'granted'";
+  const heldLook = `case when ${heldYes} then coalesce(cloud_sponsored_consent.looked_at, 0) else 0 end`;
   const write = env.DB.prepare(`
-    insert into cloud_sponsored_consent (user_id, consent, email_hash, decided_at, source, country, gpc, looked_at, looked_asn) values (?, ?, ?, ?, ?, ?, ?, null, null)
+    insert into cloud_sponsored_consent (user_id, consent, email_hash, decided_at, source, country, gpc, looked_at, looked_asn) values (?, ?, ?, ?, ?, ?, ?, ?, ?)
     on conflict (user_id) do update set consent = excluded.consent, email_hash = excluded.email_hash, decided_at = excluded.decided_at,
       source = excluded.source, country = excluded.country, gpc = excluded.gpc,
-      looked_at = case when ${heldYes} then cloud_sponsored_consent.looked_at end,
-      looked_asn = case when ${heldYes} then cloud_sponsored_consent.looked_asn end${guard}
+      looked_at = case when excluded.consent = 'granted' then nullif(max(coalesce(excluded.looked_at, 0), ${heldLook}), 0) end,
+      looked_asn = case when excluded.consent = 'granted' then
+        case when excluded.looked_at is not null and excluded.looked_at >= ${heldLook} then excluded.looked_asn
+          when ${heldYes} then cloud_sponsored_consent.looked_asn end end${guard}
   `).bind(
     userId, consent, emailHash, now, choice === "notice" ? "notice" : "answer", who.country,
     // A yes from a browser that sends Global Privacy Control, past the second confirm: it holds there.
     choice === "granted" && gpcOptsOut(who) ? 1 : 0,
+    lookedAt, lookedAsn,
     ...(guard && before ? [before.decided_at] : []),
   );
   // A no keeps nothing of where the person watched from: their address and device go too, in the same transaction.

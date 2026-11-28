@@ -104,6 +104,16 @@ export async function smallUsesNoHours(env: GravityEnv, account: AccountRow, set
 }
 
 /**
+ * Old apps, until the minimum version blocks them: `smallUsesNoHours` by the
+ * rule before Pricing v3 (a recent US look keeps Small free), for what an app
+ * with no `X-ADE-Pricing: 3` reads. Under Pricing v3 the look still holds for
+ * them (`adPrice.ts` `smallLookUntil`), so this is what their Small costs.
+ */
+export async function smallUsesNoHoursToday(env: GravityEnv, account: AccountRow, settings?: CloudSettings, now = Date.now()): Promise<boolean> {
+  return SMALL_FREE_WHYS.has(await smallRule(env, account, settings, now, { beforeV3: true }));
+}
+
+/**
  * Why Small is free or not: not on Free, the ad switch doesn't reach the
  * account, a recent US look (`look`), a yes whose looks lapsed (`lapsed`), or
  * no yes at all.
@@ -118,10 +128,10 @@ const SMALL_FREE_WHYS: ReadonlySet<SmallWhy> = new Set(["not_free", "unreached",
  */
 export const freeRuleCharges = (account: AccountRow): boolean => shownPlanIdOf(account) === "free" && boughtPlanIdOf(account) === "free";
 
-async function smallRule(env: GravityEnv, account: AccountRow, settings: CloudSettings | undefined, now: number): Promise<SmallWhy> {
+async function smallRule(env: GravityEnv, account: AccountRow, settings: CloudSettings | undefined, now: number, { beforeV3 = false }: { beforeV3?: boolean } = {}): Promise<SmallWhy> {
   const read = settings ?? (await readCloudSettings(env));
   // Pricing v3 owns Small's rate there (`adPrice.ts`): this rule writes nothing.
-  if (await pricingV3Reaches(env, account.user_id, await pricingV3Mode(env, read))) return "pricing_v3";
+  if (!beforeV3 && await pricingV3Reaches(env, account.user_id, await pricingV3Mode(env, read))) return "pricing_v3";
   if (!freeRuleCharges(account)) return "not_free";
   const { mode } = await gravitySwitches(env, read);
   if (!(await switchReaches(env, account, mode))) return "unreached";
