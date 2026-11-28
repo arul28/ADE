@@ -15,7 +15,7 @@ import {
   type AttentionItem,
 } from "../../../shared/types";
 import { useAccountStatus } from "../../lib/account";
-import { relativeWhen } from "../../lib/format";
+import { ipcErrorMessage, relativeWhen } from "../../lib/format";
 import { openAdeDeeplink } from "../../lib/openExternal";
 import {
   ADE_BROWSER_VIEW_OCCLUSION_END_EVENT,
@@ -40,15 +40,16 @@ import {
   type ActivityOfflineMachine,
 } from "./activityPriority";
 import { refreshActivitySnapshot } from "./useActivitySync";
+import { isDeletedCloudComputer, useDeletedCloudComputers } from "./useDeletedCloudComputers";
 import "./HeaderActivityControl.css";
 import { BRAND } from "../../../shared/brand";
 
 const RELATIVE_TIME_TICK_MS = 30_000;
 const IDLE_TICK_MS = 120_000;
 
+/** The sentence an open failed with, without the IPC wrapper ("Error invoking remote method …"). */
 function navigationErrorMessage(error: unknown): string {
-  if (error instanceof Error && error.message.trim()) return error.message.trim();
-  return `${BRAND.NAME} couldn’t open the exact machine and project for this item.`;
+  return ipcErrorMessage(error).trim() || `${BRAND.NAME} couldn’t open the exact machine and project for this item.`;
 }
 
 /**
@@ -66,14 +67,25 @@ function ActivityOfflineDisclosure({
   itemCount: number;
 }) {
   const [open, setOpen] = useState(false);
+  // A deleted ADE Cloud computer's rows are not last-known state: it is gone, and its chats are saved.
+  const deletedComputers = useDeletedCloudComputers(machines.map((machine) => machine.accountMachineKey));
+  const deletedItemCount = machines
+    .filter((machine) => isDeletedCloudComputer(deletedComputers, machine.accountMachineKey))
+    .reduce((sum, machine) => sum + machine.itemCount, 0);
+  const offlineItemCount = Math.max(0, itemCount - deletedItemCount);
   return (
     <div className="activity-hdr-note activity-hdr-offline">
       <WifiSlash size={12} />
       <div className="activity-hdr-offline-body">
         <div className="activity-hdr-offline-head">
           <span>
-            {itemCount} item{itemCount === 1 ? " is" : "s are"} last-known state
-            from an offline machine.
+            {offlineItemCount > 0
+              ? `${offlineItemCount} item${offlineItemCount === 1 ? " is" : "s are"} last-known state from an offline machine.`
+              : null}
+            {offlineItemCount > 0 && deletedItemCount > 0 ? " " : null}
+            {deletedItemCount > 0
+              ? `${deletedItemCount} item${deletedItemCount === 1 ? " is" : "s are"} from a deleted ${BRAND.CLOUD_NAME} computer; the chats are saved.`
+              : null}
           </span>
           <button
             type="button"
@@ -92,16 +104,21 @@ function ActivityOfflineDisclosure({
           </button>
         </div>
         <ul id="activity-hdr-offline-list" className="activity-hdr-offline-list" hidden={!open}>
-          {machines.map((machine) => (
-            <li key={machine.machineKey}>
-              <span className="truncate">{machine.name}</span>
-              <span>
-                {machine.lastSeenAt
-                  ? `last seen ${relativeWhen(machine.lastSeenAt)}`
-                  : "never seen"}
-              </span>
-            </li>
-          ))}
+          {machines.map((machine) => {
+            const deleted = isDeletedCloudComputer(deletedComputers, machine.accountMachineKey);
+            return (
+              <li key={machine.machineKey}>
+                <span className="truncate">{deleted ? BRAND.CLOUD_NAME : machine.name}</span>
+                <span>
+                  {deleted
+                    ? "computer deleted, chats saved"
+                    : machine.lastSeenAt
+                      ? `last seen ${relativeWhen(machine.lastSeenAt)}`
+                      : "never seen"}
+                </span>
+              </li>
+            );
+          })}
         </ul>
       </div>
     </div>

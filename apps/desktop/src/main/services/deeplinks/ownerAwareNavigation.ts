@@ -9,6 +9,14 @@ import {
 } from "../../../shared/accountProject";
 import { BRAND } from "../../../shared/brand";
 import { PRODUCT_NAME_PATTERN } from "../../../shared/brandNames";
+import {
+  openOnMachineOrSavedCopy,
+  SAVED_CHAT_MACHINE_GONE_MESSAGE,
+  SAVED_CHAT_NO_REPOSITORY_MESSAGE,
+  SAVED_CHAT_OPEN_FAILED_MESSAGE,
+  type SavedChatAccountRead,
+  type SavedChatCopy,
+} from "../../../shared/savedChatRoute";
 
 export type OwnerAwareNavigationDependencies = {
   getLocalMachineKey(): string;
@@ -31,6 +39,14 @@ export type OwnerAwareNavigationDependencies = {
    * instead and answer true; false leaves the failure to the caller.
    */
   openAsleepOnAdeCloud(error: unknown, ownership: DeeplinkOwnership, request: AppNavigationRequest): Promise<boolean>;
+  /** Whether this desktop holds a live connection to the machine now. */
+  isConnected(accountMachineKey: string): boolean;
+  /** What the machine's saved chats say about a chat whose computer may be gone (`openOnMachineOrSavedCopy`). */
+  readSavedChatAccount(machineKey: string, chatId: string | null): Promise<SavedChatAccountRead>;
+  /** After a failed pair: whether the computer's own read answers gone (`computerGoneByOwnRead`). */
+  cloudComputerGone(machineKey: string, instanceId: string | null): Promise<boolean | null>;
+  /** Open the chat from its saved copy, as the Work list shows it. */
+  openSavedChat(copy: SavedChatCopy, request: AppNavigationRequest): Promise<void>;
 };
 
 export function appNavigationOwnership(
@@ -93,20 +109,29 @@ export async function dispatchOwnerAwareNavigation(
     ownership.projectId,
     ownedProjectRoot,
   );
-  let handle = existing;
-  if (!handle) {
-    try {
-      handle = await deps.openRemote(
-        ownership.accountMachineKey,
-        ownership.projectId,
-        ownedProjectRoot,
-      );
-    } catch (error) {
-      if (await deps.openAsleepOnAdeCloud(error, ownership, request)) return true;
-      throw error;
-    }
+  if (existing) {
+    await deps.deliverRemote(existing, request);
+    return true;
   }
-  await deps.deliverRemote(handle, request);
+  // A machine this desktop isn't connected to may be gone: the Activity rule.
+  // A deleted ADE Cloud computer's chat opens from its saved copy and never
+  // pairs; a pair that fails opens the saved copy too (asleep, unreachable).
+  let handle: unknown = null;
+  const target = request.target;
+  await openOnMachineOrSavedCopy({
+    machineKey: ownership.accountMachineKey,
+    chatId: (target.kind === "work" || target.kind === "chat") ? target.sessionId?.trim() || null : null,
+    checkFirst: !deps.isConnected(ownership.accountMachineKey),
+  }, {
+    readAccount: (machineKey, chatId) => deps.readSavedChatAccount(machineKey, chatId),
+    computerGone: (machineKey, instanceId) => deps.cloudComputerGone(machineKey, instanceId),
+    openOnMachine: async () => {
+      handle = await deps.openRemote(ownership.accountMachineKey, ownership.projectId, ownedProjectRoot);
+    },
+    openSavedChat: (copy) => deps.openSavedChat(copy, request),
+    openAsleepOnAdeCloud: (error) => deps.openAsleepOnAdeCloud(error, ownership, request),
+  });
+  if (handle) await deps.deliverRemote(handle, request);
   return true;
 }
 
@@ -250,6 +275,20 @@ export function ownerNavigationFailureCopy(
   const detail = error instanceof Error && error.message.trim()
     ? error.message.trim()
     : `The owning ${BRAND.NAME} machine did not accept the destination.`;
+  if (detail === SAVED_CHAT_MACHINE_GONE_MESSAGE) {
+    return {
+      title: "Computer deleted",
+      message: detail,
+      detail: `Chats it saved to your account still open from Work.`,
+    };
+  }
+  if (detail === SAVED_CHAT_NO_REPOSITORY_MESSAGE || detail === SAVED_CHAT_OPEN_FAILED_MESSAGE) {
+    return {
+      title: "Couldn’t open the saved chat",
+      message: detail,
+      detail: `Its computer can’t answer, so ${BRAND.NAME} opens the copy your account saved.`,
+    };
+  }
   const incompatible = OLDER_PEER_ANSWER.test(detail);
   if (incompatible) {
     return {

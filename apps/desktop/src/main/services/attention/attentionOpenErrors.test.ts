@@ -5,9 +5,10 @@ import { describeAttentionOpenFailure } from "./attentionOpenErrors";
 /**
  * The contract this file defends: an Activity click-through that fails must
  * read as plain language naming the machine, never as the raw RPC string that
- * produced it. Seeing the item already proved the machine is on the account, so
- * the copy has to point at the real problem (asleep, offline, signed out) or
- * the user concludes ADE itself is broken.
+ * produced it. A computer the account confirms deleted never gets here (it is
+ * never paired: `openOnMachineOrSavedCopy`), so the copy has to point at the
+ * real problem (asleep, offline, signed out) or the user concludes ADE itself
+ * is broken.
  */
 describe("describeAttentionOpenFailure", () => {
   it("reports an unreachable machine in the user's own terms", () => {
