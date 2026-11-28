@@ -437,3 +437,34 @@ extension CloudAccountRequestTests {
     }
   }
 }
+
+extension CloudAccountRequestTests {
+  /// Pricing v3: when a reply asks for its ad, which reply shows the ads
+  /// notice, and when the words may say ads are on. Where the server
+  /// delivers the notice (`noticeDue` present), only the reply asked while it
+  /// was due shows it, and ads follow; ask-first places and older servers are
+  /// as before.
+  func testTheAdsNoticeShowsOnTheReplyThatDeliveredIt() throws {
+    func ads(_ fields: String) throws -> CloudPricingState.Ads {
+      try JSONDecoder().decode(CloudPricingState.Ads.self, from: Data(#"{"available":true,"discountPct":20,"windowMinutes":60,\#(fields)}"#.utf8))
+    }
+    // (name, ads, asks, says on, the delivering reply's notice, another reply's notice)
+    let cases: [(name: String, fields: String, asks: Bool, saysOn: Bool, delivering: Bool?, other: Bool?)] = [
+      ("starts on, notice due, price with ads", #""on":true,"startsOn":true,"noticeSeen":false,"noticeDue":true"#, true, true, true, nil),
+      ("starts on, notice due, past the first day", #""on":false,"startsOn":true,"noticeSeen":false,"noticeDue":true"#, true, false, true, nil),
+      ("starts on, delivered, no answer: its reply keeps the card, the next shows ads", #""on":true,"startsOn":true,"noticeSeen":false,"noticeDue":false"#, true, true, true, nil),
+      ("an answer of yes", #""on":true,"startsOn":true,"noticeSeen":true,"noticeDue":false"#, true, true, nil, nil),
+      ("turned off", #""on":false,"startsOn":true,"noticeSeen":true,"noticeDue":false"#, false, false, nil, nil),
+      ("ask-first place, not answered", #""on":false,"startsOn":false,"noticeSeen":false,"noticeDue":false"#, false, false, false, false),
+      ("older server, starts on, not answered", #""on":false,"startsOn":true,"noticeSeen":false"#, false, true, true, true),
+    ]
+    for c in cases {
+      let a = try ads(c.fields)
+      XCTAssertEqual(a.replyAsks, c.asks, "asks: \(c.name)")
+      XCTAssertEqual(a.saysOn, c.saysOn, "says on: \(c.name)")
+      XCTAssertEqual(a.replyNotice(turnKey: "c:t1", deliveryTurn: "c:t1", answeredHere: false), c.delivering, "delivering reply: \(c.name)")
+      XCTAssertEqual(a.replyNotice(turnKey: "c:t2", deliveryTurn: "c:t1", answeredHere: false), c.other, "another reply: \(c.name)")
+      XCTAssertNil(a.replyNotice(turnKey: "c:t1", deliveryTurn: "c:t1", answeredHere: true), "answered here: \(c.name)")
+    }
+  }
+}

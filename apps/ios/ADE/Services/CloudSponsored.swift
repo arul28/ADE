@@ -814,6 +814,14 @@ final class CloudSponsoredStore: ObservableObject {
   @Published private(set) var adsNoticeAnswered = false
 
   func noteAdsNoticeAnswered() { adsNoticeAnswered = true }
+  /// Pricing v3: the reply whose ad request went out while the notice was due
+  /// (`Ads.noticeDue`). It shows the notice, also when that request failed;
+  /// no later reply does. One per run.
+  @Published private(set) var adsNoticeTurn: String?
+
+  func noteAdsNoticeTurn(_ turnKey: String) {
+    if adsNoticeTurn == nil { adsNoticeTurn = turnKey }
+  }
 
   private static let answerLimit = 50
   private static let seenEvery: TimeInterval = 4 * 60
@@ -1154,6 +1162,7 @@ final class CloudSponsoredStore: ObservableObject {
     foldedPicks = []
     noticeTurns = [:]
     adsNoticeAnswered = false
+    adsNoticeTurn = nil
     holder = nil
     lastSeenAt = [:]
     lastSeenTracking = [:]
