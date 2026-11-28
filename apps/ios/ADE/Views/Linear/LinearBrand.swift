@@ -292,7 +292,7 @@ struct LinearPrChip: View {
       }
     } else if prs.count > 1 {
       if interactive {
-        Menu {
+        ADEMenu {
           ForEach(Array(prs.enumerated()), id: \.offset) { _, pr in
             if let url = pr.url.flatMap(URL.init(string:)) {
               Button {

@@ -149,7 +149,7 @@ struct RecentlyDeletedChatSheet: View {
         .foregroundStyle(ADEColor.textSecondary)
         .fixedSize()
       if let lanes {
-        Menu {
+        ADEMenu {
           Picker("Reopen in lane", selection: $targetLaneId) {
             ForEach(lanes) { lane in
               Text("\(lane.emoji.map { "\($0) " } ?? "")\(lane.displayName)").tag(lane.id)

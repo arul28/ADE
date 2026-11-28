@@ -43,7 +43,7 @@ struct WorkToolsTabRow: View {
         }
       }
       .contentShape(Rectangle())
-      .contextMenu {
+      .adeContextMenu {
         if let onClose {
           Button(role: .destructive, action: onClose) {
             Label("Close tab", systemImage: "xmark")

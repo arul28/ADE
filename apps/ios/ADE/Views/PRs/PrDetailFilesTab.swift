@@ -89,7 +89,7 @@ struct PrFilesSections: View {
               .buttonStyle(.plain)
               .adeFlatRow(insets: EdgeInsets(top: 8, leading: 16, bottom: 8, trailing: 16))
               .listRowBackground(selection.wrappedValue == entry.file.filename ? ADEColor.accent.opacity(0.12) : Color.clear)
-              .contextMenu {
+              .adeContextMenu {
                 if canOpenFiles {
                   Button { onOpenFile(entry.file) } label: { Label("Open in Files", systemImage: "folder") }
                 }
@@ -191,7 +191,7 @@ struct PrFileDiffPage: View {
     .toolbar {
       ToolbarItem(placement: .topBarTrailing) {
         if let file {
-          Menu {
+          ADEMenu {
             if canOpenFiles {
               Button { onOpenFile(file) } label: { Label("Open in Files", systemImage: "folder") }
             }

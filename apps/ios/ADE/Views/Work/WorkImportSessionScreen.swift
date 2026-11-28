@@ -492,7 +492,7 @@ struct WorkImportSessionScreen: View {
   private var machinePicker: some View {
     let options = machineOptions
     let selected = selectedMachine
-    return Menu {
+    return ADEMenu {
       Section("Connected") {
         ForEach(options.filter { $0.isPrimary || $0.isLive }) { option in
           Button {
@@ -533,7 +533,7 @@ struct WorkImportSessionScreen: View {
   }
 
   private var scopePicker: some View {
-    Menu {
+    ADEMenu {
       Picker("Where to look", selection: $scope) {
         Label("This project", systemImage: "folder").tag("project")
         Label("All folders", systemImage: "externaldrive").tag("all")
@@ -1271,7 +1271,7 @@ private struct WorkImportLaneFilterMenu: View {
   }
 
   var body: some View {
-    Menu {
+    ADEMenu {
       Picker("Lane", selection: $selection) {
         Text("All lanes · \(totalCount)").tag(workImportAllLanesFilter)
         ForEach(lanesWithSessions) { lane in

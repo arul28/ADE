@@ -779,7 +779,7 @@ struct HubProjectsHeader: View {
 
   /// "· 3 hidden": a menu that shows them all again, or one by name.
   private var hiddenMenu: some View {
-    Menu {
+    ADEMenu {
       Section("Hidden on this iPhone") {
         Button {
           onShowHidden(hidden.reduce(into: Set<String>()) { $0.formUnion($1.allKeys) })
@@ -940,7 +940,7 @@ struct HubLocalFolderSection: View {
     }
     .buttonStyle(ADEKitRowButtonStyle())
     .accessibilityAddTraits(selected == true ? .isSelected : [])
-    .contextMenu {
+    .adeContextMenu {
       if selected == nil {
         Button { onOpen(presentation) } label: { Label("Open", systemImage: "arrow.up.forward.app") }
         if let path = project.rootPath, !path.isEmpty {

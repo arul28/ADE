@@ -781,7 +781,7 @@ struct PrDetailView: View {
           .disabled(!canOpenCurrentPrInGitHub)
         Button { copy(currentPr.githubUrl, "Link copied") } label: { Label("Copy link", systemImage: "link") }
           .disabled(currentPr.githubUrl.isEmpty)
-        Menu {
+        ADEMenu {
           Button { copy("#\(currentPr.githubPrNumber)", "PR number copied") } label: { Label("PR number", systemImage: "number") }
           Button { copy(currentPr.headBranch, "Branch copied") } label: { Label("Branch name", systemImage: "arrow.triangle.branch") }
             .disabled(currentPr.headBranch.isEmpty)
@@ -2214,7 +2214,7 @@ struct PrDuoDetail<Header: View, Overflow: View>: View {
       // ticks, so ⋯ sits beside the title; with a normal bar (an iPad, the
       // Duo upright) it is the bar's trailing item, as on the phone.
       if (context == .column && duo.hasEdgeBar) || controlsInTitleRow {
-        Menu {
+        ADEMenu {
           overflow()
         } label: {
           Image(systemName: "ellipsis")
@@ -2557,7 +2557,7 @@ struct PrDuoDetail<Header: View, Overflow: View>: View {
     switch context {
     case .phone:
       ToolbarItem(placement: .topBarTrailing) {
-        Menu {
+        ADEMenu {
           overflow()
         } label: {
           Image(systemName: "ellipsis")
@@ -2571,7 +2571,7 @@ struct PrDuoDetail<Header: View, Overflow: View>: View {
       }
       if context == .column && !duo.hasEdgeBar {
         ToolbarItem(placement: .topBarTrailing) {
-          Menu {
+          ADEMenu {
             overflow()
           } label: {
             Image(systemName: "ellipsis")

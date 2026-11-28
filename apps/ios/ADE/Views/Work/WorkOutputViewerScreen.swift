@@ -445,7 +445,7 @@ struct WorkOutputViewerScreen: View {
       }
       .accessibilityLabel(searchVisible ? "Hide search" : "Search output")
 
-      Menu {
+      ADEMenu {
         Toggle("Wrap lines", isOn: $wrapsLines)
         Button {
           UIPasteboard.general.string = request.text

@@ -67,6 +67,16 @@ struct ProviderAccount: Codable, Equatable, Identifiable {
   /// working login still reads as signed in. Desktop `AccountCard`'s name, with
   /// the strings of `PROVIDER_ACCOUNT_SIGNED_IN_NO_EMAIL` / `_NOT_SIGNED_IN`.
   var displayName: String { email ?? (hasLogin ? "Signed in, no email" : "Not signed in") }
+  /// `displayName` for a menu row: an email's name as the title and its
+  /// `@domain` as the second line, so a long address does not wrap mid-word.
+  var menuNameParts: (title: String, domain: String?) {
+    let name = displayName
+    guard let at = name.lastIndex(of: "@"),
+          at != name.startIndex,
+          name.index(after: at) != name.endIndex
+    else { return (name, nil) }
+    return (String(name[..<at]), String(name[at...]))
+  }
   var plan: String? { nonEmpty(account?.plan) }
   /// The config home names a login, working or not.
   var hasLogin: Bool { signedIn || loginBroken == true }

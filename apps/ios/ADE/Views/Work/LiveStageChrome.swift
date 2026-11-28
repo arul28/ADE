@@ -625,7 +625,7 @@ struct LiveStagePlacementMenu: View {
 
   var body: some View {
     let current = placements.arrangement(for: context)
-    Menu {
+    ADEMenu {
       ForEach(context.choices) { choice in
         Button {
           onPick()
