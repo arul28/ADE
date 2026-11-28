@@ -189,7 +189,8 @@ function fakeNetwork() {
     if (method === "GET" && rest.startsWith("/usage")) return reply({ instances: [] });
     if (method === "GET" && rest === "/billing") return reply({ balance_usd: 100, instance_limit: 100, auto_top_up: { enabled: true } });
     if (method === "POST" && rest === "/instances") {
-      const made: FakeInstance = { id: "madenew12345", status: "running", type: "default", metadata: (body?.metadata ?? {}) as Record<string, string>, resources: body?.resources as Record<string, number> };
+      // A second computer made while the first is still there (a Retry that kept its used computer) gets its own id.
+      const made: FakeInstance = { id: instances.has("madenew12345") ? "madenew67890" : "madenew12345", status: "running", type: "default", metadata: (body?.metadata ?? {}) as Record<string, string>, resources: body?.resources as Record<string, number> };
       instances.set(made.id, made);
       return reply(instanceJson(made), 201);
     }
@@ -3159,6 +3160,66 @@ describe("ADE Cloud server launcher", () => {
       await startWaiting();
       await end();
       expect(usedMilli(harness)).toBe(expected);
+    });
+
+    /*
+     * The server never deletes a computer the person used before the launch's
+     * chat started (`launchComputerInUse`): its sign-in timeout, a sweep a tick
+     * later and a Retry keep it. The day's fourth wait has no free window, so
+     * only the launch's own use note keeps it, not the window's.
+     */
+    const sweep = () => failUnjoinedLaunches(harness.env, { provider: createCloudProvider("provider-key"), now: clock });
+    const serverTimeout = async () => { at(36); await sweep(); };
+    const ownTimeout = async () => {
+      at(33);
+      expect((await stages({ state: "failed", error: CLOUD_LAUNCH_SIGN_IN_TIMED_OUT })).status).toBe(200);
+      at(34);
+      await sweep();
+    };
+    const activity = (report: Row) => harness.send(OWNER, "POST", `/cloud/instances/${MADE}/activity`, { busy: true, idleSince: null, sleepsAt: null, runningAgents: 0, reportedAt: clock, ...report });
+    it.each<[string, () => Promise<unknown>, () => Promise<void>, boolean]>([
+      ["no other use: the server's timeout deletes it", async () => {}, serverTimeout, false],
+      ["no other use: the computer's own timeout, then the sweep, deletes it", async () => {}, ownTimeout, false],
+      ["a terminal (`/use`) on the day's fourth wait", () => harness.send(OWNER, "POST", `/cloud/instances/${MADE}/use`, {}), serverTimeout, true],
+      ["a terminal in an activity report, then the computer's own timeout", () => activity({ openTerminals: 1 }), ownTimeout, true],
+      ["another chat's agent in an activity report", () => activity({ runningAgents: 1 }), serverTimeout, true],
+      ["another chat's ad proof on it", async () => harness.insert("cloud_ad_proofs", { user_id: OWNER, chat_id: "other-chat", turn_id: "msg:m1", kind: "sent", instance_id: MADE, at: clock }), serverTimeout, true],
+      ["another chat's saved copy on it", async () => harness.insert("cloud_chat_copies", { user_id: OWNER, machine_key: "mk-made", chat_id: "other-chat", instance_id: MADE, r2_key: "k", updated_at: clock }), ownTimeout, true],
+    ])("a sign-in timeout keeps a computer the person used: %s", async (_label, use, end, kept) => {
+      opensToday(3);
+      await startWaiting();
+      at(12);
+      await use();
+      await end();
+      const record = await read() as unknown as { state: string; error: string | null; computerInUse: boolean };
+      expect([record.state, record.error]).toEqual(["failed", CLOUD_LAUNCH_SIGN_IN_TIMED_OUT]);
+      expect(computer(harness, MADE).deleted_at).toBe(kept ? null : clock);
+      // The sweep a tick later decides nothing again.
+      at(40);
+      await sweep();
+      expect(computer(harness, MADE).deleted_at != null).toBe(!kept);
+      expect(record.computerInUse).toBe(kept);
+    });
+
+    it("a Retry of a used computer keeps it and makes the new one beside it; at the computer limit it is refused and nothing changes", async () => {
+      await startWaiting();
+      at(12);
+      expect((await harness.send(OWNER, "POST", `/cloud/instances/${MADE}/use`, {})).status).toBe(200);
+      at(13);
+      expect((await stages({ state: "failed", error: "The clone failed." })).status).toBe(200);
+      const retry = () => harness.send(OWNER, "POST", "/cloud/launches", { ...launchBody, sizeId: "medium", retry: true });
+      // A limit of one computer: the kept one fills it.
+      harness.exec("update cloud_accounts set test_computers = 1 where user_id = ?", OWNER);
+      const refused = await retry();
+      expect(refused.status).toBe(403);
+      expect(((await refused.json()) as { error: { code: string } }).error.code).toBe("computer_limit");
+      expect(harness.row("select state, instance_id from cloud_launches where launch_id = ?", LAUNCH)).toEqual({ state: "failed", instance_id: MADE });
+      harness.exec("update cloud_accounts set test_computers = null where user_id = ?", OWNER);
+      const retried = await retry();
+      expect(retried.status).toBe(201);
+      expect(((await retried.json()) as { instanceId: string }).instanceId).toBe("madenew67890");
+      expect(providerCalls(harness, /DELETE /)).toHaveLength(0);
+      expect(computer(harness, MADE)).toMatchObject({ deleted_at: null, request_id: null });
     });
 
     const paidPlan = () => harness.exec("update cloud_accounts set plan = 'paid', paid_plan = 'plus', stripe_status = 'active', included_milli = 300000 where user_id = ?", OWNER);
