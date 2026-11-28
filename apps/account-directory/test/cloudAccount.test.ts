@@ -8295,7 +8295,8 @@ describe("Pricing v3's ad price", () => {
       cost_micros: 0, free: 0, updated_at: clock, credits: 1, credited_milli: 0, rate_milli: 500,
     });
     Object.assign(harness.env, { GRAVITY_INFERENCE_KEY: "gr_inf_test", GRAVITY_INFERENCE: "all" });
-    setting("gravity_inference", "all");
+    setting("gravity_inference", "testers");
+    harness.insert("cloud_sponsored_testers", { user_id: OWNER, added_at: NOW });
     harness.insert("cloud_free_model_consent", { user_id: OWNER, consent: "granted", email_hash: "f".repeat(64), decided_at: NOW, country: "US", terms_version: 1 });
     harness.insert("cloud_free_model_chats", { user_id: OWNER, chat_id: "chat-fm", first_at: clock, last_at: clock, requests: 1 });
     saveChat("chat-fm");
