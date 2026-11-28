@@ -54,6 +54,11 @@ import { createSessionService } from "../sessions/sessionService";
 import { createPrChatLinkStore } from "../prs/prChatLinkStore";
 import type { HarnessPreset } from "../../../shared/harnessPresets";
 import {
+  clearDynamicAcpModelDescriptors,
+  createDynamicAcpModelDescriptor,
+  replaceDynamicAcpModelDescriptors,
+} from "../../../shared/modelRegistry";
+import {
   TOOL_INSTALL_SENTINEL,
   findToolTargetPin,
   loadToolsManifest,
@@ -4023,6 +4028,32 @@ describe("createAgentChatService", () => {
       const models = await service.getAvailableModels({ provider: "qwen", activateRuntime: true });
 
       expect(models.map((model) => model.id)).toEqual(["qwen/gpt-5.5"]);
+    });
+
+    // The catalog is what every picker (and the phone) groups and names rows
+    // from. Rows from `devin models list` (3000.15.14, 2026-11-28).
+    it("lists a signed-in Devin's live models in the catalog under Devin, with Devin's names", async () => {
+      vi.mocked(detectCliAuthStatuses).mockResolvedValue([
+        { cli: "devin", installed: true, path: "/usr/local/bin/devin", authenticated: true, verified: false },
+      ] as never);
+      replaceDynamicAcpModelDescriptors("devin", [
+        createDynamicAcpModelDescriptor("devin", "swe-2-flash-medium", { displayName: "SWE-2 Flash Medium" }),
+        createDynamicAcpModelDescriptor("devin", "swe-1-6-slow", { displayName: "SWE-1.6 Slow" }),
+      ]);
+      try {
+        const { service } = createService();
+        const catalog = await service.getModelCatalog({ mode: "force" });
+        const rows = catalog.groups
+          .filter((group) => group.key === "devin")
+          .flatMap((group) => group.providers.flatMap((provider) => provider.subsections.flatMap((subsection) => subsection.models)));
+        expect(rows.find((row) => row.id === "devin/swe-2-flash-medium")).toMatchObject({
+          displayName: "SWE-2 Flash Medium",
+          family: "devin",
+          isAvailable: true,
+        });
+      } finally {
+        clearDynamicAcpModelDescriptors();
+      }
     });
 
     // Settings can switch a provider off. That has to mean the same thing on

@@ -10,11 +10,14 @@ export type CopilotSdkEventMapperState = {
   /** `command` is set for a shell call, which shows as a command row. */
   toolNames: Map<string, { name: string; args: unknown; mcp?: { server: string; tool: string }; command?: string }>;
   /**
-   * A running shell call's output so far. Runtime 1.0.117 sends only
-   * append-only `tool.shell_output` chunks, while a running tool row shows
-   * the latest result whole, so the chunks are joined here.
+   * A running shell call's output so far: runtime 1.0.117 sends append-only
+   * `tool.shell_output` chunks. A running tool row shows the latest result
+   * whole, so it gets the joined text (its last
+   * COPILOT_LIVE_SHELL_OUTPUT_MAX_CHARS); a command row appends each chunk, and
+   * its completion is matched against the joined text. `overflowed` is set once
+   * the joined text lost its start to that cap.
    */
-  shellOutput: Map<string, string>;
+  shellOutput: Map<string, { text: string; overflowed: boolean }>;
   inputTokens: number;
   outputTokens: number;
   cacheReadTokens: number;
@@ -237,6 +240,25 @@ function copilotShellCwd(result: Record<string, unknown> | null): string {
   return "";
 }
 
+/**
+ * The output a finished command event carries. A command row appends a
+ * running event's output and lets a later output replace it only when that
+ * output starts with what the row holds (`mergeWorkLogOutput`): Codex streams
+ * deltas and finishes with the whole output. Copilot's result is not always
+ * the joined chunks (1.0.117 ends the chunks `aedfdabb5\n` and the result
+ * `aedfdabb5`), and anything else would be appended after them.
+ */
+function copilotCompletedShellOutput(result: string, live: { text: string; overflowed: boolean } | undefined): string {
+  // No live chunks: the row is empty and the result is all of it.
+  if (!live?.text) return result;
+  // Too long to know what the row starts with: it keeps what it streamed.
+  if (live.overflowed) return "";
+  // The result extends what streamed: it replaces it.
+  if (result.startsWith(live.text)) return result;
+  // Otherwise the row's own text, which replaces it with itself.
+  return live.text;
+}
+
 export function mapCopilotSdkEvent(event: unknown, args: { turnId: string; state: CopilotSdkEventMapperState }): AgentChatEvent[] {
   const root = record(event);
   const data = record(root?.data) ?? {};
@@ -297,6 +319,7 @@ export function mapCopilotSdkEvent(event: unknown, args: { turnId: string; state
       const id = text(data.toolCallId);
       if (!id) return [];
       const start = state.toolNames.get(id);
+      const live = state.shellOutput.get(id);
       state.toolNames.delete(id);
       state.shellOutput.delete(id);
       const failed = data.success === false || text(data.status) === "failed";
@@ -306,7 +329,7 @@ export function mapCopilotSdkEvent(event: unknown, args: { turnId: string; state
         const shell = splitCopilotShellTrailer(text(result?.content) ?? text(result?.detailedContent) ?? text(error?.message) ?? "");
         const exitCode = copilotShellExitCode(data, result) ?? shell.exitCode;
         return [{
-          type: "command", command: start.command, cwd: copilotShellCwd(result), output: shell.output, itemId: id, turnId,
+          type: "command", command: start.command, cwd: copilotShellCwd(result), output: copilotCompletedShellOutput(shell.output, live), itemId: id, turnId,
           exitCode, status: failed || (exitCode != null && exitCode !== 0) ? "failed" : "completed",
         }];
       }
@@ -441,14 +464,17 @@ export function mapCopilotSdkEvent(event: unknown, args: { turnId: string; state
       const id = text(data.toolCallId); const start = id ? state.toolNames.get(id) : undefined;
       const chunk = typeof data.text === "string" ? data.text : "";
       if (!id || !chunk) return [];
-      // The tail a live row needs; the finished call's result replaces it.
-      const output = `${state.shellOutput.get(id) ?? ""}${chunk}`.slice(-COPILOT_LIVE_SHELL_OUTPUT_MAX_CHARS);
-      state.shellOutput.set(id, output);
       // The trailer is the result's, but a chunk must never show it either.
-      const shown = splitCopilotShellTrailer(output).output;
+      const delta = splitCopilotShellTrailer(chunk).output;
+      const previous = state.shellOutput.get(id);
+      const joined = `${previous?.text ?? ""}${delta}`;
+      const overflowed = previous?.overflowed === true || joined.length > COPILOT_LIVE_SHELL_OUTPUT_MAX_CHARS;
+      state.shellOutput.set(id, { text: joined.slice(-COPILOT_LIVE_SHELL_OUTPUT_MAX_CHARS), overflowed });
       if (start?.command !== undefined) {
-        return [{ type: "command", command: start.command, cwd: "", output: shown, itemId: id, turnId, status: "running" }];
+        // A command row appends what each running event carries (as Codex's deltas).
+        return delta ? [{ type: "command", command: start.command, cwd: "", output: delta, itemId: id, turnId, status: "running" }] : [];
       }
+      const shown = joined.slice(-COPILOT_LIVE_SHELL_OUTPUT_MAX_CHARS);
       return [{ type: "tool_result", tool: start?.name ?? "shell", result: shown, itemId: id, turnId, status: "running", ...(start?.mcp ? { mcp: start.mcp } : {}) }];
     }
     case "subagent.started": {

@@ -79571,6 +79571,7 @@ export function createAgentChatService(args: {
     "droid",
     "kimi",
     "qwen",
+    "devin",
     "antigravity",
   ] as const satisfies readonly AgentChatProvider[];
 
@@ -79665,6 +79666,9 @@ export function createAgentChatService(args: {
       "muse",
       "kimi",
       "qwen",
+      // Without Devin here its live models reached the picker only as bare
+      // ids from the status, with no name and no Devin group.
+      "devin",
       "antigravity",
     ] as ModelProviderGroup[]).filter((provider) => !providerIsDisabled(provider));
     const modelsByProvider = await Promise.all(

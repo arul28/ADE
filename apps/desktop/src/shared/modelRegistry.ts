@@ -3297,12 +3297,20 @@ function constructDynamicModelDescriptor(normalized: string): ModelDescriptor | 
       return createDynamicMuseModelDescriptor(providerModelId);
     }
   }
-  // A Copilot SDK model this process has no live list for: the renderer (the
-  // catalog crosses IPC as rows, not descriptors), a restart, a remote host.
-  // Without this the id became an unknown placeholder and the chat ran as OpenCode.
-  if (normalized.toLowerCase().startsWith("github-copilot/")) {
-    const providerModelId = normalized.slice("github-copilot/".length).trim();
-    if (providerModelId) return createDynamicAcpModelDescriptor("copilot", providerModelId);
+  // A Copilot SDK or ACP model this process has no live list for: the renderer
+  // (the catalog crosses IPC as rows, not descriptors), a restart, a remote
+  // host. Without this the id became an unknown placeholder: the picker filed
+  // `devin/swe-2-flash-medium` under OpenRouter, judged it by OpenRouter's
+  // sign-in, and the chat ran as OpenCode. A live spelling of a curated model
+  // (`xai/grok-4.5` for `xai/grok-4-5`) resolves only while a live list names it.
+  const lower = normalized.toLowerCase();
+  for (const provider of ["copilot", ...ACP_MODEL_PROVIDER_GROUPS] as const) {
+    const prefix = `${ACP_GROUP_METADATA[provider].family}/`;
+    if (!lower.startsWith(prefix)) continue;
+    const providerModelId = normalized.slice(prefix.length).trim();
+    if (!providerModelId) return undefined;
+    if (provider !== "copilot" && curatedAcpRowForLiveModel(provider, { id: normalized, providerModelId })) return undefined;
+    return createDynamicAcpModelDescriptor(provider, providerModelId);
   }
   return undefined;
 }
