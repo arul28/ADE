@@ -470,6 +470,11 @@ final class AccountCloudStore: ObservableObject {
   func followQueue(machineKey: String, chatId: String, using sync: SyncService, onDelivered: @escaping @MainActor () async -> Void) async {
     let key = Self.chatKey(machineKey: machineKey, chatId: chatId)
     var delay: UInt64 = 3
+    // The computer list, read again a few times while a message waits: the
+    // queue wakes or makes the computer, and the chat's header and its lane's
+    // row follow it (asleep → waking → on) instead of an old list's state.
+    var computerReadsLeft = Self.followComputerReads
+    var reads = 0
     // Read once at open: another device may have queued a message.
     await reconcile(machineKey: machineKey, chatId: chatId, using: sync)
     while !Task.isCancelled {
@@ -477,6 +482,12 @@ final class AccountCloudStore: ObservableObject {
       try? await Task.sleep(nanoseconds: delay * 1_000_000_000)
       if Task.isCancelled { return }
       guard UIApplication.shared.applicationState == .active else { delay = 10; continue }
+      reads += 1
+      if computerReadsLeft > 0, reads % 2 == 1 {
+        computerReadsLeft -= 1
+        await sync.refreshCloudServerInstances()
+        if Task.isCancelled { return }
+      }
       let openBefore = Set((queued[key] ?? []).filter(\.isOpen).map(\.messageId))
       await reconcile(machineKey: machineKey, chatId: chatId, using: sync)
       let openAfter = Set((queued[key] ?? []).filter(\.isOpen).map(\.messageId))
@@ -494,6 +505,10 @@ final class AccountCloudStore: ObservableObject {
       }
     }
   }
+
+  /// How many times one follow reads the computer list again (every other
+  /// queue read: about the first two minutes of a wait), never more.
+  static let followComputerReads = 6
 
   /// Reads one chat's held messages from the server.
   func reconcile(machineKey: String, chatId: String, using sync: SyncService) async {

@@ -210,6 +210,11 @@ extension CloudAccountRequestTests {
       ("Pro, 0 credits: Small never uses credits, goes out", #""plan":"paid","planId":"pro""#, adsOff, .small, nil),
       ("Pro, 0 credits, a Mac: refused", #""plan":"paid","planId":"pro""#, adsOn, .usesCredits, refused),
       ("no pricing in the answer: today's refusal", #""plan":"paid","planId":"pro""#, nil, .unknown, refused),
+      (
+        "Free, refused free plan, ads on: refused, with no ads way-out and no plan to pick",
+        #""plan":"free","freePlan":{"state":"refused"}"#, adsOn, .unknown,
+        "You're out of DAEX Cloud credits for this period. This computer already used another account's free credits, so this account has no free plan on it. Use DAEX on a computer of your own to get this account's free credits back."
+      ),
     ]
     for c in cases {
       let json = #"{\#(c.plan),"hours":{"includedMilli":5000,"leftMilli":0,"usedMilli":5000,"state":"zero"},"credits":{"phoneMilliPerMinute":1000}\#(c.pricing.map { "," + $0 } ?? "")}"#
@@ -333,7 +338,7 @@ extension CloudAccountRequestTests {
   /// The lane list after a lane's computer changes: a lane a new computer
   /// took is not "Computer deleted", and the DAEX Cloud picker keeps the
   /// focused cloud computer's lanes when it sleeps.
-  func testTheLaneListFollowsTheComputerThatHoldsTheLane() {
+  func testTheLaneListFollowsTheComputerThatHoldsTheLane() throws {
     let saved = ADECloudMachine.savedFleetKeyPrefix + "old-key"
     func box(laneId: String) -> CloudServerInstance {
       // A new computer that has not joined the account yet: no machine key.
@@ -347,6 +352,23 @@ extension CloudAccountRequestTests {
     ]
     for c in deletedCases {
       XCTAssertEqual(cloudLaneComputerDeleted(laneId: c.laneId, instances: c.instances), c.expected, c.name)
+    }
+
+    // The chat header of a deleted computer's chat follows the new computer
+    // a message made for its lane (coming up), and reads deleted otherwise.
+    func row(machineKey: String, laneId: String) throws -> CloudSavedChatRow {
+      try JSONDecoder().decode(CloudSavedChatRow.self, from: Data(#"{"machineKey":"\#(machineKey)","chatId":"c","laneId":"\#(laneId)"}"#.utf8))
+    }
+    let chats = [try row(machineKey: "Old-Key", laneId: "say"), try row(machineKey: "other-key", laneId: "other")]
+    let gone = CloudServerInstance(id: "gone", name: nil, status: "deleted", pastDue: false, metadata: ["ade_lane_id": "say"])
+    let replacementCases: [(name: String, instances: [CloudServerInstance], expected: String?)] = [
+      ("no computer holds the lane", [], nil),
+      ("a new computer took the lane", [box(laneId: "say")], "new"),
+      ("a new computer holds another computer's lane", [box(laneId: "other")], nil),
+      ("the lane's computer is gone", [gone], nil),
+    ]
+    for c in replacementCases {
+      XCTAssertEqual(cloudLaneReplacementInstance(savedAccountKey: "old-key", chats: chats, instances: c.instances)?.id, c.expected, c.name)
     }
 
     func lane(_ id: String, _ type: String = "worktree") -> LaneSummary {

@@ -234,12 +234,17 @@ func cloudDeletedComputerFacts(
 ) -> CloudDeletedComputerFacts {
   let fate = kept.map { cloudComputerFateSentence(cloudComputerFate(serverReason: $0.reason), deletedAt: $0.since) }
     ?? cloudComputerFateSentence(cloudComputerFate(serverReason: computer?.reason), deletedAt: computer?.deletedAt)
+  // The saved chat's computer names the lane's last size too (newer servers):
+  // it counts for a message when no kept lane names one.
+  let chatSize = viaQueue && kept?.sizeIdKnown != true && computer?.sizeIdKnown == true ? computer : nil
   // A kept Mac lane continues on a Mac, through the queue or its own start.
-  let mac = kept.map { cloudKeptLaneIsMac($0, account: store.account) } ?? false
+  let mac = chatSize.map { $0.sizeId == cloudMacSizeId }
+    ?? kept.map { cloudKeptLaneIsMac($0, account: store.account) } ?? false
   guard let kept, !viaQueue else {
     // The lane's last size, when the server names one; else the queue's default (Small, or
     // bigger if the project needs it).
-    let last = kept.flatMap { cloudKeptLaneLastTier($0, account: store.account) }
+    let last = chatSize.map { chat in cloudPhoneTiers(store.account?.catalog).first { $0.id == chat.sizeId } }
+      ?? kept.flatMap { cloudKeptLaneLastTier($0, account: store.account) }
     return CloudDeletedComputerFacts(
       fate: fate,
       branch: kept?.branchName,
