@@ -29,7 +29,7 @@ import {
   extraUsedMilli,
   hoursState,
   includedMilliOf,
-  listComputers,
+  listShownComputers,
   liveUsedMilli,
   loadAccount,
   percentUsed,
@@ -64,8 +64,8 @@ const DELETED_IDS_LIMIT = 200;
 async function recentlyDeletedInstanceIds(env: CloudEnv, userId: string, now: number): Promise<string[]> {
   const rows = await env.DB.prepare(`
     select c.instance_id from cloud_computers c
-    where c.user_id = ? and c.deleted_at is not null and c.deleted_at >= ?
-    order by c.deleted_at desc
+    where c.user_id = ? and ((c.deleted_at is not null and c.deleted_at >= ?) or (c.deleted_at is null and c.mac_delete_after_save_at is not null))
+    order by coalesce(c.deleted_at, c.mac_delete_after_save_at) desc
     limit ?
   `).bind(userId, now - DELETED_REPORTED_MS, DELETED_IDS_LIMIT).all<{ instance_id: string }>();
   return (rows.results ?? []).map((row) => row.instance_id);
@@ -74,7 +74,7 @@ async function recentlyDeletedInstanceIds(env: CloudEnv, userId: string, now: nu
 export async function buildAccountState(env: CloudEnv, userId: string, now: number, request?: Request): Promise<CloudAccountState> {
   const account = await loadAccount(env, userId, now);
   const [computers, deletedInstanceIds, recentMilli, growth] = await Promise.all([
-    listComputers(env, userId),
+    listShownComputers(env, userId),
     recentlyDeletedInstanceIds(env, userId, now),
     recentUsedMilli(env, userId, now),
     // A summary that can't be read or built (D1, Clerk, a code clash) never costs the account read its answer.

@@ -144,6 +144,7 @@ import {
   isOwnEnvironment,
   isPendingId,
   listComputers,
+  listShownComputers,
   liveUsedMilli,
   loadAccount,
   newPendingId,
@@ -263,7 +264,7 @@ async function computerLimitLanes(env: CloudEnv, userId: string): Promise<CloudC
   try {
     const rows = await env.DB.prepare(`
       select instance_id, coalesce(lane_name, name, instance_id) as label, status, last_awake_at, (lane_id is not null and lane_name is not null) as has_lane from cloud_computers
-      where user_id = ? and deleted_at is null and instance_id not like 'pending:%'
+      where user_id = ? and deleted_at is null and instance_id not like 'pending:%' and mac_delete_after_save_at is null
       order by coalesce(last_awake_at, created_at), instance_id limit 30
     `).bind(userId).all<{ instance_id: string; label: string; status: string; last_awake_at: number | null; has_lane: number }>();
     return (rows.results ?? []).map((row) => ({ instanceId: row.instance_id, laneName: row.label, awake: isMeteredStatus(row.status), lastAwakeAt: row.last_awake_at, hasLane: row.has_lane === 1 }));
@@ -1657,7 +1658,7 @@ async function handleTemplate(env: CloudEnv, provider: CloudProvider): Promise<R
 }
 
 async function handleList(env: CloudEnv, userId: string, provider: CloudProvider): Promise<Response> {
-  const [rows, targets] = await Promise.all([listComputers(env, userId), readUpdateTargets(env)]);
+  const [rows, targets] = await Promise.all([listShownComputers(env, userId), readUpdateTargets(env)]);
   // A Mac the switch doesn't reach reads as a plain stopped computer whose wake answers one sentence (`hiddenMacInstance`).
   const macHidden = rows.some(isMacRow) && !await macReaches(env, userId);
   // The provider list is kept a few seconds (`instanceListCache.ts`), except right after this account's rows changed.
@@ -1905,7 +1906,9 @@ async function routeInstance(request: Request, env: CloudEnv, provider: CloudPro
   const { now } = ctx;
   if (!CLOUD_INSTANCE_ID.test(instanceId)) return notFound();
   const computer = await ownedComputer(env, userId, instanceId);
-  if (!computer) return notFound();
+  // A launch's Mac that waits only for its delete (`deleteLaunchComputer`) is gone for the person: its own read
+  // answers as the list does, so a client holding it from an earlier list lets it go at once.
+  if (!computer || computer.mac_delete_after_save_at != null) return notFound();
   if (isMacRow(computer)) {
     // The switch doesn't reach this account: a plain stopped computer that can't wake (`hiddenMacInstance`); it can
     // still be deleted. Its drive stays under the cleanup clock.

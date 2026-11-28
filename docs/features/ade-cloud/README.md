@@ -187,6 +187,15 @@ NoMac, everything else to Agent 37. Contract shapes: `CloudMacOffer`,
   Mac's (no plan disk). A kept drive unused for 25 days gets a short upkeep
   session (DAEX pays). The owner report carries Mac minutes, drive saves and
   upkeep.
+- **Delete while the drive saves.** NoMac refuses a label's delete until the
+  drive is saved. A person's own Delete answers "The Mac is still saving its
+  drive. Try again in a minute." A launch's own delete (a cancel, a failed or
+  timed-out launch, a Retry) instead marks the stopped Mac
+  (`mac_delete_after_save_at`) and answers as usual; the marked Mac holds no
+  place on the account, is left out of the person's instance list and account
+  read (reported with `deletedInstanceIds`), cannot start, gets no upkeep, and
+  the launch sweep
+  (`deleteMacsAfterSave`) deletes it and its drive after the save.
 - **Not on a Mac.** Resize, disk grow, copy, move, update, backups, public
   ports, signed URLs, auto-sleep settings: `409 mac_unsupported` with the
   sentence in `CLOUD_MAC_UNSUPPORTED_SENTENCES`.

@@ -597,7 +597,7 @@ function computerDeleteReason(reason: string | null | undefined): CloudComputerD
 /** D1 refuses a statement with too many bound values; `in (…)` reads go in chunks. */
 const D1_IN_CHUNK = 90;
 
-type ComputerRow = { instance_id: string; machine_key: string | null; deleted_at: number | null };
+type ComputerRow = { instance_id: string; machine_key: string | null; deleted_at: number | null; mac_delete_after_save_at: number | null };
 
 /** The rows of `select … where user_id = ? and <column> in (values)`, read in chunks. */
 async function rowsIn<T>(env: CloudEnv, select: string, column: string, userId: string, values: readonly string[]): Promise<T[]> {
@@ -625,7 +625,7 @@ async function savedChatComputers(
 ): Promise<(row: CopyRow) => CloudChatComputer | null> {
   if (page.length === 0) return () => null;
   // Only the computers this page names, by id or by key: an account keeps every deleted computer's row.
-  const select = "select instance_id, machine_key, deleted_at from cloud_computers";
+  const select = "select instance_id, machine_key, deleted_at, mac_delete_after_save_at from cloud_computers";
   const [byId, byKey] = await Promise.all([
     rowsIn<ComputerRow>(env, select, "instance_id", userId, [...new Set(page.flatMap((row) => (row.instance_id ? [row.instance_id] : [])))]),
     rowsIn<ComputerRow>(env, select, "lower(machine_key)", userId, [...new Set(page.map((row) => row.machine_key.toLowerCase()))]),
@@ -642,7 +642,7 @@ async function savedChatComputers(
   }
   const matchOf = (row: CopyRow) => {
     const sameKey = byMachineKey.get(row.machine_key.toLowerCase()) ?? [];
-    const live = sameKey.find((computer) => computer.deleted_at == null);
+    const live = sameKey.find((computer) => computer.deleted_at == null && computer.mac_delete_after_save_at == null);
     if (live) return live;
     const own = row.instance_id ? byInstance.get(row.instance_id) : undefined;
     return own
@@ -659,6 +659,8 @@ async function savedChatComputers(
   return (row) => {
     const computer = matchOf(row);
     if (!computer) return null;
+    // A launch's Mac that waits only for its delete (`deleteLaunchComputer`) reads as deleted by its launch, as in the computer list.
+    if (computer.deleted_at == null && computer.mac_delete_after_save_at != null) return { state: "deleted", deletedAt: computer.mac_delete_after_save_at, reason: "launch" };
     if (computer.deleted_at == null) return { state: "exists" };
     return { state: "deleted", deletedAt: computer.deleted_at, reason: computerDeleteReason(reasons.get(computer.instance_id)) };
   };

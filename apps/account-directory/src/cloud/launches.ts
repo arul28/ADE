@@ -53,7 +53,7 @@ import {
 } from "./contract";
 import { ROW_ID, UNREADABLE_REQUEST_MESSAGE, UUID_PATTERN, badRequest, clippedText, fail, json, readJson, shortString } from "./http";
 import { WAKE_PORT, cloudSizeFor, cloudSizeForTier, type CloudSize } from "./plans";
-import { CloudProviderError, type CloudProvider } from "./provider";
+import { CloudProviderError, TRY_AGAIN_CODE, type CloudProvider } from "./provider";
 import { requestNetwork } from "./sponsoredConsent";
 import { noteComputerJoin, smallUsesNoHours } from "./sponsoredSmall";
 import { freeSmallWayOut, releaseFirstProof } from "./adPrice";
@@ -1590,7 +1590,50 @@ async function deleteLaunchComputer(
   if (!row.instance_id) return;
   const computer = await ownedComputer(env, row.user_id, row.instance_id);
   if (!computer) return;
-  await deleteComputer(env, provider, computer, why, now);
+  try {
+    await deleteComputer(env, provider, computer, why, now);
+  } catch (error) {
+    // A Mac whose drive NoMac still saves can't be deleted yet: it is marked, holds no place and meters
+    // nothing (its stop came first), and the launch sweep deletes it and its drive after the save.
+    if (!(isMacRow(computer) && error instanceof CloudProviderError && error.code === TRY_AGAIN_CODE)) throw error;
+    await env.DB.prepare(`
+      update cloud_computers set mac_delete_after_save_at = coalesce(mac_delete_after_save_at, ?), mac_delete_after_save_json = coalesce(mac_delete_after_save_json, ?)
+      where instance_id = ? and user_id = ? and deleted_at is null
+    `).bind(now, JSON.stringify(why), computer.instance_id, row.user_id).run();
+    logCloud("cloud.mac_delete_after_save", { launchId: row.launch_id, instanceId: computer.instance_id, reason: why.reason });
+  }
+}
+
+const MAC_SAVE_STUCK_MS = 60 * 60_000;
+
+/**
+ * The Macs a launch's delete marked while their drive saved (`deleteLaunchComputer`):
+ * deleted now, label and drive, with the reason the launch gave. One still saving
+ * refuses again and stays marked for the next tick.
+ */
+async function deleteMacsAfterSave(env: CloudEnv, provider: CloudProvider, now: number): Promise<void> {
+  const rows = (await env.DB.prepare(`
+    select * from cloud_computers where mac_delete_after_save_at is not null and deleted_at is null order by mac_delete_after_save_at limit ?
+  `).bind(UNJOINED_PER_TICK).all<ComputerRow>()).results ?? [];
+  for (const computer of rows) {
+    const why = parseJsonColumn<{ who?: unknown; reason?: unknown } | null>(computer.mac_delete_after_save_json ?? null, null, { launchId: computer.request_id ?? computer.instance_id, column: "mac_delete_after_save_json" });
+    const args = {
+      who: typeof why?.who === "string" ? why.who : "launch_cancel",
+      reason: typeof why?.reason === "string" ? why.reason : "launch_cancelled",
+    };
+    try {
+      await deleteComputer(env, provider, computer, args, now);
+    } catch (error) {
+      if (error instanceof CloudProviderError && error.code === TRY_AGAIN_CODE) {
+        // A save takes minutes; one NoMac still refuses after an hour is a drive DAEX pays for and nobody uses.
+        if (now - (computer.mac_delete_after_save_at ?? now) > MAC_SAVE_STUCK_MS) {
+          reportCloudFailure("cloud.mac_delete_after_save_stuck", { instanceId: computer.instance_id });
+        }
+        continue;
+      }
+      reportCloudFailure("cloud.mac_delete_after_save_failed", { instanceId: computer.instance_id, code: error instanceof CloudProviderError ? error.code : "unknown" });
+    }
+  }
 }
 
 async function handleCancel(env: CloudEnv, row: LaunchRow, deps: LaunchRouteDeps, request?: Request): Promise<Response> {
@@ -2173,7 +2216,7 @@ export async function failUnjoinedLaunches(
   // person used it. A computer kept for its use is noted once and never read here again.
   const left = (await env.DB.prepare(`
     select l.* from cloud_launches l join cloud_computers c on c.instance_id = l.instance_id and c.user_id = l.user_id
-    where l.state = 'failed' and l.error in (?, ?, ?, ?) and l.computer_used_at is null and c.deleted_at is null limit ?
+    where l.state = 'failed' and l.error in (?, ?, ?, ?) and l.computer_used_at is null and c.deleted_at is null and c.mac_delete_after_save_at is null limit ?
   `).bind(JOIN_NEVER_FINISHED, SIGN_IN_NEVER_FINISHED, MAC_BOOT_NEVER_FINISHED, LEGACY_CLOUD_LAUNCH_SIGN_IN_TIMED_OUT, UNJOINED_PER_TICK).all<LaunchRow>()).results ?? [];
   for (const row of left) {
     if (await launchComputerInUse(env, row, now)) {
@@ -2260,7 +2303,7 @@ export async function failUnjoinedLaunches(
   // computer with no machine key whose launch's join code was never used.
   const leftByCancel = (await env.DB.prepare(`
     select l.* from cloud_launches l join cloud_computers c on c.instance_id = l.instance_id and c.user_id = l.user_id
-    where l.state = 'cancelled' and l.kind in ('chat', 'lane') and l.join_used_at is null and c.deleted_at is null and c.machine_key is null
+    where l.state = 'cancelled' and l.kind in ('chat', 'lane') and l.join_used_at is null and c.deleted_at is null and c.machine_key is null and c.mac_delete_after_save_at is null
     limit ?
   `).bind(UNJOINED_PER_TICK).all<LaunchRow>()).results ?? [];
   for (const row of leftByCancel) {
@@ -2268,6 +2311,9 @@ export async function failUnjoinedLaunches(
       reportCloudFailure("cloud.launch_cancel_delete_failed", { launchId: row.launch_id, code: error instanceof CloudProviderError ? error.code : "unknown" });
     });
   }
+  await deleteMacsAfterSave(env, provider, now).catch((error: unknown) => {
+    reportCloudFailure("cloud.mac_delete_after_save_failed", { code: error instanceof Error ? error.name : "unknown" });
+  });
   return ended;
 }
 
