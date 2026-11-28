@@ -4,7 +4,7 @@ import { ArrowUpRight, Coins, Eye, Megaphone, ShareNetwork, X } from "@phosphor-
 import type { AgentChatEventEnvelope } from "../../../../shared/types";
 import { isGravityUrl, type CloudAccountState, type CloudSponsoredAd, type CloudSponsoredAdAnswer, type CloudSponsoredConsent, type CloudSponsoredFormat } from "../../../../shared/adeCloud";
 import { CLOUD_ADS_WORDS, cloudAdsSentence, cloudAdsViewOf, type CloudAdsView } from "../../../../shared/cloudAdPriceWords";
-import { cloudAccountGeneration, noteSponsoredNoticeShown, setCloudSponsoredConsent, useCloudAccount } from "../../../state/cloudAccountStore";
+import { cloudAccountGeneration, cloudAccountNow, noteSponsoredNoticeShown, refreshCloudAccount, setCloudSponsoredConsent, useCloudAccount } from "../../../state/cloudAccountStore";
 import { ipcErrorMessage } from "../../../lib/format";
 import { showToast } from "../../app/toast/toastStore";
 import { confirmDialog } from "../../ui/dialog";
@@ -331,6 +331,9 @@ function SponsoredReplySlotOn({
     };
     void askOnce(turnKey, () => askAd(input))
       .then((answer) => {
+        // A free-model chat's ad request resets the account's no-ads meter on the server:
+        // read the account again so a slowed or paused note goes at once, not at the next refresh.
+        if (pausedRecovery && cloudAccountNow()?.freeModels?.throttle) refreshCloudAccount();
         if (!live) return;
         if (answer.ad && isGravityUrl(answer.ad.clickUrl)) setAd({ key: turnKey, turnId: turn.turnId, format: askedFormat, ad: answer.ad });
         else if (answer.reason === "not_cloud" && askAgain !== turnKey) {
@@ -344,7 +347,7 @@ function SponsoredReplySlotOn({
       live = false;
       if (timer != null) window.clearTimeout(timer);
     };
-  }, [consent, notice, wanted, seen, targetReady, placeFree, turn, turnKey, ad?.key, instanceId, phoneId, sessionId, askAgain, shownFormat]);
+  }, [consent, notice, wanted, seen, targetReady, placeFree, turn, turnKey, ad?.key, instanceId, phoneId, sessionId, askAgain, shownFormat, pausedRecovery]);
 
   const adShown = ad !== null && ad.key === turnKey && ad.format === shownFormat;
   // Where cards start on, the person is told instead of asked; the notice stays on its reply
