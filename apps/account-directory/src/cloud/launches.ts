@@ -941,7 +941,7 @@ async function restartFailedLaunch(env: CloudEnv, userId: string, launchId: stri
   const stored = row.instance_id ? parseJsonColumn<CloudServerLaunchRequest | null>(row.request_json, null, { launchId, column: "request_json" }) : null;
   const firstMessageId = stored?.chat ? stored.chat.messageId ?? launchId : null;
   if (row.instance_id && firstMessageId) {
-    await releaseFirstProof(env as GravityEnv, userId, row.instance_id, firstMessageId);
+    await releaseFirstProof(env as GravityEnv, userId, row.instance_id, firstMessageId, deps.now);
   }
   logCloud("cloud.launch_retried", { userId, launchId, instanceId: row.instance_id });
   return "restarted";

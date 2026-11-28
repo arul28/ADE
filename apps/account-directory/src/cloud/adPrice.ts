@@ -21,7 +21,7 @@ import { readCloudSettings, settingChangedAt, type CloudSettings } from "./setti
 import { readConsent, sponsoredRequester, startsOnFor, yesHolds, type ConsentRow, type SponsoredRequester } from "./sponsoredConsent";
 import { freeRuleCharges, smallLookUntil } from "./sponsoredSmall";
 import { adTerms, gravitySwitches, pricingV3Mode, pricingV3Reaches, type PricingV3Mode, type SponsoredMode } from "./sponsoredSwitch";
-import { isPendingId, logCloud, reportCloudFailure, restartStretchAtStatements, shownPlanIdOf, statusGuard, type AccountRow, type ComputerRow } from "./store";
+import { isPendingId, loadAccount, logCloud, reportCloudFailure, restartStretchAtStatements, shownPlanIdOf, statusGuard, type AccountRow, type ComputerRow } from "./store";
 
 /**
  * Pricing v3: the ad price (`docs/features/ade-cloud/README.md`, "Plans,
@@ -712,30 +712,44 @@ export async function countStoredFirstProof(env: GravityEnv, account: AccountRow
 }
 
 /**
- * A Retry deleted the computer a launch's first message was counted for
- * (`restartFailedLaunch`): that proof row goes, and its day's count with it,
- * so the Retry's create counts the message once for the new computer, at the
- * price with ads, and the owner's report still counts one message once.
+ * A Retry left the computer a launch's first message was counted for
+ * (`restartFailedLaunch`: deleted, or kept as the person's computer when they
+ * used it): that proof row goes, with its day's count, so the Retry's create
+ * counts the message once for the new computer, at the price with ads, and the
+ * owner's report still counts one message once. A kept computer's window ends
+ * with the proof (its `proof_at` falls back to its other proofs), so only the
+ * new computer has the price with ads from that message.
  */
-export async function releaseFirstProof(env: GravityEnv, userId: string, instanceId: string, messageId: string): Promise<void> {
+export async function releaseFirstProof(env: GravityEnv, userId: string, instanceId: string, messageId: string, now: number): Promise<void> {
   try {
-    await releaseFirstProofRows(env, userId, instanceId, messageId);
+    if (!(await releaseFirstProofRows(env, userId, instanceId, messageId))) return;
+    // A kept computer goes back to the full price at once; nothing for a deleted one.
+    await syncAccountPrices(env, await loadAccount(env, userId, now), now, { instanceIds: [instanceId] });
   } catch (error) {
     // Never fails the Retry: at worst its computer starts at the full price, as before.
     reportCloudFailure("cloud.ad_price.first_proof_release_failed", { message: error instanceof Error ? error.message : "unknown" });
   }
 }
 
-async function releaseFirstProofRows(env: GravityEnv, userId: string, instanceId: string, messageId: string): Promise<void> {
+async function releaseFirstProofRows(env: GravityEnv, userId: string, instanceId: string, messageId: string): Promise<boolean> {
   const counted = await env.DB.prepare("select chat_id, turn_id, kind, phone_id, at from cloud_ad_proofs where user_id = ? and instance_id = ? and turn_id in (?, ?)")
     .bind(userId, instanceId, `msg:${messageId}`, `new:${messageId}`)
     .all<{ chat_id: string; turn_id: string; kind: "reply" | "sent"; phone_id: string | null; at: number }>();
-  const statements = (counted.results ?? []).flatMap((row) => [
-    env.DB.prepare("delete from cloud_ad_proofs where user_id = ? and chat_id = ? and turn_id = ?").bind(userId, row.chat_id, row.turn_id),
-    env.DB.prepare("update cloud_sponsored_days set count = count - 1 where day = ? and user_id = '*' and kind = ? and count > 0")
-      .bind(utcDay(row.at), `${row.kind === "reply" ? "proof" : "sent"}:${productOf({ instanceId, phoneId: row.phone_id }, false)}`),
+  const rows = counted.results ?? [];
+  if (rows.length === 0) return false;
+  await env.DB.batch([
+    ...rows.flatMap((row) => [
+      // Lowered only while the row is still there: two releases of one row lower it once.
+      env.DB.prepare(`
+        update cloud_sponsored_days set count = count - 1 where day = ? and user_id = '*' and kind = ? and count > 0
+          and exists (select 1 from cloud_ad_proofs where user_id = ? and chat_id = ? and turn_id = ?)
+      `).bind(utcDay(row.at), `${row.kind === "reply" ? "proof" : "sent"}:${productOf({ instanceId, phoneId: row.phone_id }, false)}`, userId, row.chat_id, row.turn_id),
+      env.DB.prepare("delete from cloud_ad_proofs where user_id = ? and chat_id = ? and turn_id = ?").bind(userId, row.chat_id, row.turn_id),
+    ]),
+    env.DB.prepare("update cloud_ad_targets set proof_at = (select max(at) from cloud_ad_proofs where user_id = ? and instance_id = ?) where target = ?")
+      .bind(userId, instanceId, instanceId),
   ]);
-  if (statements.length > 0) await env.DB.batch(statements);
+  return true;
 }
 
 /** The day's count of proofs by product (`proof:<product>` for replies, `sent:<product>` for messages), for the owner's report: added only with the proof's own row. */
