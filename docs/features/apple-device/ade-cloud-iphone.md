@@ -242,7 +242,14 @@ tools pane (CloudIphonePanel)   CLI (daex apple …)   any provider's agent
   earliest stop, since another machine may use the phone.
 - **iPhone app.** Tools › DAEX Cloud iPhone opens a sheet over `cloudPhone.*`
   on the chat's machine, with a sandboxed web view of the player (only the
-  provider's origin loads). No Record.
+  provider's origin loads). No Record. It asks for a control link; NoMac's
+  page opens in watch mode and a tap on the phone takes control, and those taps
+  count as use. The sheet says "Stops after 5 minutes with no taps or agent
+  use." while the phone runs and under Start phone (no countdown or Keep on, unlike
+  the desktop pane). A phone that ends while the sheet shows it leaves a line
+  in the off state: its end reason when the status names one, else "The phone
+  stopped." Every read goes through the chat's machine, so the sheet needs that
+  computer awake.
 
 ## CLI
 

@@ -364,6 +364,7 @@ final class AccountCloudStore: ObservableObject {
       await sync.refreshCloudServerInstances()
       return nil
     } catch {
+      accountCloudLog.error("cloud_store delete_held=failed error=\(CrashReporting.redactedErrorDescription(error), privacy: .public)")
       return cloudServerFailureMessage(error)
     }
   }

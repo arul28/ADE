@@ -422,7 +422,13 @@ func cloudAdWindowPhrase(_ minutes: Int) -> String? {
   let named = cloudPricing()?.phone?.phoneId
   let held = await cloudHeldPhoneId(sessionId: sessionId, named: named, phoneOn: store.account?.phoneOn == true) {
     guard sync.supportsCloudIphone(sessionId: sessionId) else { return nil }
-    return try? await sync.fetchCloudIphoneStatus(sessionId: sessionId)
+    do {
+      return try await sync.fetchCloudIphoneStatus(sessionId: sessionId)
+    } catch {
+      // The proof goes without the phone's id, so a held phone keeps the full price.
+      cloudSponsoredLog.notice("held phone read failed error=\(CrashReporting.redactedErrorDescription(error), privacy: .public)")
+      return nil
+    }
   }
   if let held, held != named, cloudPhonePriceReads.insert(held).inserted,
      let client = await sync.cloudServerClient(), let owner = AccountService.shared.currentPairingAuthorization {

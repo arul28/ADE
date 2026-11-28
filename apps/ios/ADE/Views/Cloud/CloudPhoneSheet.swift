@@ -377,7 +377,6 @@ final class CloudIphoneModel: ObservableObject {
   let sessionId: String
   private let service: SyncService
   var syncService: SyncService { service }
-  private var stoppedHere = false
   /// Only the newest read lands.
   private var statusRequest = 0
   private var linkRequest = 0
@@ -510,9 +509,10 @@ final class CloudIphoneModel: ObservableObject {
     stopping = true
     actionError = nil
     defer { stopping = false }
+    var stopped = false
     do {
       _ = try await service.stopCloudIphone(sessionId: sessionId)
-      stoppedHere = true
+      stopped = true
       link = nil
       linkError = nil
       ADEHaptics.success()
@@ -522,7 +522,7 @@ final class CloudIphoneModel: ObservableObject {
     }
     await refreshStatus()
     // Stopped from this sheet: the person knows why it is off.
-    if stoppedHere { endedLine = nil; stoppedHere = false }
+    if stopped { endedLine = nil }
   }
 
   func screenshot() async {
