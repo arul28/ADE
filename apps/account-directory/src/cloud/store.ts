@@ -378,6 +378,10 @@ export type AccountRow = {
   test_hours_milli?: number | null;
   test_until?: number | null;
   test_note?: string | null;
+  /** Pricing v3 (migration 0084): when a reply's ad request delivered the ads notice to an account that never answered it (`adPrice.ts` `adsOnHere`). */
+  ad_notice_shown_at?: number | null;
+  /** Pricing v3 (migration 0084): the account's first counted proof, not a Free Models one (`adPrice.ts` `UNANSWERED_PROOF_MS`). */
+  ad_first_proof_at?: number | null;
   deleted_at: number | null;
   created_at: number;
   updated_at: number;

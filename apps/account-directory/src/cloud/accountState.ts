@@ -112,7 +112,7 @@ export async function buildAccountState(env: CloudEnv, userId: string, now: numb
     return undefined;
   });
   // Pricing v3 (`adPrice.ts`): left out while `pricing_v3` doesn't reach the account; then nothing below changes.
-  const priced = await pricingAccountState(env, account, computers, who, adsCountryHas(env, who.country), now).catch((error: unknown) => {
+  const priced = await pricingAccountState(env, account, computers, who, adsCountryHas(env, who.country), knowsV3, now).catch((error: unknown) => {
     reportCloudFailure("cloud.ad_price.state_failed", { userId, message: error instanceof Error ? error.message : "unknown" });
     return undefined;
   });

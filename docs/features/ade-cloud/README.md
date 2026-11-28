@@ -495,7 +495,30 @@ settings (`scripts/cloud-owner.mjs set ...`). The shared contract is the
   read, the price, a message's or a first message's proof and a reply's ad all
   follow it, on every app. `noticeSeen` stays false until the person answers,
   so the apps still show the notice once; a paid plan's yes waits for the
-  notice. Answers have
+  notice. Where ads start on, ads are on from the first minute, before the
+  notice is answered, on every plan (`adsOnHere`): only a no on record (even
+  one run out) keeps them off. The account read's `ads.on`, a message's or a
+  first message's proof and the price follow it. The first reply's ad request
+  delivers the notice: it counts as its proof and gets no ad (`notice`), with
+  nothing sent to Gravity and no card request kept, and the server marks the
+  notice delivered (`ad_notice_shown_at`, migration `0084_ad_notice_shown`;
+  the read's `noticeDue` turns false). From the next reply ads show, as after
+  a yes, with no hashed email; the agent Index and `/seen` still wait for a
+  real yes. Before the notice is delivered, proofs count for 24 hours from the
+  account's first counted one (`ad_first_proof_at`, `UNANSWERED_PROOF_MS`),
+  so an app that never asks for an ad can't keep the price with ads; past
+  that, `ads.on` is false and the price full until a reply delivers it. A
+  reply on the account's cloud computer, or in a chat on the person's own
+  computer that holds the cloud iPhone, delivers it (a DAEX Free Models
+  chat's ad request does not). "Turn off ads" is the full price at once. Each request is judged where it comes from: from California
+  or another ask-first place, or with Global Privacy Control, no proof counts
+  without a yes and the notice seen, while a window opened elsewhere runs to
+  its end, as for a notice's yes. Only an app that sends `X-ADE-Pricing: 3`
+  gets this; an older app keeps `adsOnOf`. The credits emails and a
+  launch's stop sentence have no request: "ads on" for them is a yes with the
+  notice seen, or a delivered notice with no no since. An `out_of_hours`
+  refusal to a header app is worded for its request's place, both ways, and where there are no ads it names only the paid ways (`wayOutHere`).
+  Answers have
   their own rate bucket (`sponsored_consent`, 20 an hour per account), since
   each one moves the account's prices.
 - **What makes a minute cost the ad price** (`decidePrice`, in this order):
@@ -536,7 +559,7 @@ settings (`scripts/cloud-owner.mjs set ...`). The shared contract is the
   price it has now (`wakeRateMilli`): a paid plan's Small at 0, a Small on Free
   with a live proof at 0. A person's message that wakes it is that message's
   proof first, so a Small on Free with ads on (country with ads, and the notice
-  seen or a yes from before Pricing v3)
+  seen, a yes from before Pricing v3, or no answer yet where ads start on)
   wakes at 0 credits at the price with ads: through the chat queue
   (`POST /cloud/chats/.../messages`, a person's send), or
   `POST /cloud/instances/:id/start` with `adProof: { chatId, messageId }`. A

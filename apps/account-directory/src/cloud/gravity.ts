@@ -46,7 +46,7 @@ import { noteSmallLook, smallFreeFrom, smallLookNetwork, smallStateOf, syncSmall
 import { resetFreeModelMeter } from "./freeModelsMeter";
 import type { CloudWaitUntil } from "./analytics";
 import { gravitySwitches, inferenceReaches, inferenceSwitch, isTester, pricingV3Mode, pricingV3Reaches, switchReaches, type Switches } from "./sponsoredSwitch";
-import { adsOnOf, cloudNetworkOf, countAdProof, noteCloudNetworkProof, noteUnverified, syncAccountPrices, type ProofTargets } from "./adPrice";
+import { adsOnOf, cloudNetworkOf, markNoticeShown, toldHere, countAdProof, noteCloudNetworkProof, noteUnverified, syncAccountPrices, type ProofTargets } from "./adPrice";
 import { handleSent } from "./adProof";
 import { freeYesHolds, honorFreeGpc, outsideInferenceCountries, readFreeConsent, readFreeModelChat } from "./freeModelsConsent";
 import {
@@ -689,6 +689,8 @@ async function handleAd(request: Request, env: GravityEnv, userId: string, now: 
   let lookUnder: ConsentRow | null = null;
   // What this request proves in use under Pricing v3: the computer the chat runs on, the phone it holds.
   let targets: ProofTargets = { instanceId: null, phoneId };
+  // Pricing v3 where ads start on, the notice not delivered yet: this request delivers it (the proof, no ad).
+  let deliversNotice = false;
   if (free) {
     live = free.live;
     emailHash = free.emailHash;
@@ -708,10 +710,18 @@ async function handleAd(request: Request, env: GravityEnv, userId: string, now: 
     if (blocked) return none(blocked);
     // A browser's Global Privacy Control from the US opts the whole account out, not just this card.
     const consent = await honorGpc(env, account, await readConsent(env, userId), who, now);
-    if (!yesHolds(env, consent, who)) return none("consent");
+    const holds = yesHolds(env, consent, who);
     // Pricing v3: never an ad before the account saw the notice. On Free a yes
     // given before Pricing v3 counts as seen (`adsOnOf`), for any app.
-    if (v3 && !adsOnOf(consent, account)) return none("notice");
+    const yesOn = holds && adsOnOf(consent, account);
+    // Where ads start on, from an app that knows Pricing v3, with no no (`toldHere`): the person is told, not
+    // asked. The first reply's ad request delivers the notice: it counts as the reply's proof below, gets no
+    // ad, and marks the notice shown, with nothing sent to Gravity or kept for it (no card request noted).
+    // Ads show from the next reply, as after a yes, but with no hashed email until the person answers.
+    const told = v3 && !legacy && !yesOn && toldHere(env, consent, who);
+    if (!holds && !told) return none("consent");
+    if (v3 && !yesOn && !told) return none("notice");
+    deliversNotice = told && account.ad_notice_shown_at == null;
     // Only a chat on one of the account's own DAEX Cloud computers (or, under Pricing v3, one
     // that holds its cloud iPhone): never one on the person's own machine otherwise.
     const computer = await ownCloudComputer(env, userId, body.instanceId);
@@ -723,7 +733,7 @@ async function handleAd(request: Request, env: GravityEnv, userId: string, now: 
     targets = { instanceId: onComputer, phoneId };
     cloudInstanceId = onComputer;
     live = switches.live;
-    emailHash = consent.email_hash;
+    emailHash = consent?.email_hash ?? null;
     // Pricing v3 replaces Free Small's look with the ad price, except for an older app on Free: its
     // card request still moves the look, so its Small stays as free as today (`adPrice.ts` `smallLookUntil`).
     lookUnder = v3 && !legacy ? null : consent;
@@ -744,6 +754,10 @@ async function handleAd(request: Request, env: GravityEnv, userId: string, now: 
       await countAdProof(env, account, { chatId, turnId, kind: "reply", freeModel: free != null, ...targets }, now).catch((error: unknown) => {
         reportCloudFailure("cloud.ad_price.proof_failed", { message: error instanceof Error ? error.message : "unknown" });
       });
+    }
+    if (deliversNotice) {
+      await markNoticeShown(env, userId, now);
+      return none("notice");
     }
   }
   const format = isSponsoredFormat(body.format) ? body.format : "below_reply";
