@@ -282,8 +282,11 @@ export function createCloudLaneLaunchService(deps: CloudLaneLaunchDeps) {
     if (!next.stages.some((stage) => isChatLaunchCloudStageId(stage.id))) {
       next.stages = [...clone(local.stages.filter((stage) => isChatLaunchCloudStageId(stage.id))), ...next.stages];
     }
+    // An older ADE on the computer drops the opening message's issues: keep this launch's.
+    const contextAttachments = next.prompt.contextAttachments ?? local.prompt.contextAttachments;
     record.snapshot = {
       ...next,
+      prompt: { ...next.prompt, ...(contextAttachments?.length ? { contextAttachments } : {}) },
       // An older ADE on the computer has no picked settings to show: keep this launch's.
       chatSettings: next.chatSettings ?? local.chatSettings ?? null,
       sequence: Math.max(local.sequence, record.sequenceBase + brain.sequence),

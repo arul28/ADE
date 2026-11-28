@@ -195,6 +195,9 @@ export function buildChatLaunchThreadEvents(
   ));
   const out: AgentChatEventEnvelope[] = [];
   if (!hasRealUserMessage) {
+    // An older host drops the opening message's issues; this window still has what it sent.
+    const contextAttachments = snapshot.prompt.contextAttachments
+      ?? getChatLaunchLocalRecord(snapshot.launchId)?.args.chat?.message.contextAttachments;
     out.push({
       sessionId,
       timestamp: snapshot.startedAt,
@@ -203,7 +206,7 @@ export function buildChatLaunchThreadEvents(
         text: snapshot.prompt.text,
         ...(snapshot.prompt.displayText ? { displayText: snapshot.prompt.displayText } : {}),
         ...(snapshot.prompt.attachments.length ? { attachments: snapshot.prompt.attachments } : {}),
-        ...(snapshot.prompt.contextAttachments?.length ? { contextAttachments: snapshot.prompt.contextAttachments } : {}),
+        ...(contextAttachments?.length ? { contextAttachments } : {}),
         messageId: `launch-prompt:${snapshot.launchId}`,
       },
     });

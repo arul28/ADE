@@ -1142,6 +1142,13 @@ Stages:
    failed delivery stays listed and retries). A CLI launch stops at
    `awaiting-client`; the client reports with `chat.completeLaunchClient`.
 
+Attached issues (Linear, GitHub, Jira: `contextAttachments`) show on the
+opening message for the whole setup (`snapshot.prompt.contextAttachments`,
+checked by the parser, since every client renders them) and travel with each
+queued message. An older brain drops a queued message's issues: the composer
+sees its echo lack them and puts them back in the box with a note. The iPhone
+shows no issue chips on user messages.
+
 The lane gets a deterministic name, then `generateAutoLaneIdentity` renames it.
 
 - `chat.cancelLaunch` is for setup only (after the agent starts it refuses);

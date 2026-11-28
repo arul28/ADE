@@ -757,6 +757,11 @@ const THREAD_COMMENT_SAVE_SEND_WAIT_MS = 10_000;
  */
 const DRAFT_CHAT_RECONCILE_DELAYS_MS = [0, 3_000, 7_000, 10_000] as const;
 export const DEFAULT_PARALLEL_ATTACHMENT_REQUEST = DEFAULT_ATTACHMENT_ONLY_PROMPT;
+/** What a send with issue context and no words of its own tells the agent, and what its bubble says. */
+const ISSUE_CONTEXT_ONLY_PROMPT = "Use the attached issue context.";
+const ISSUE_CONTEXT_ONLY_DISPLAY_TEXT = "Attached issue context";
+const QUEUED_ISSUES_NOT_KEPT_MESSAGE =
+  "Your message is queued, but the DAEX on this chat's computer is older and can't take issues while the lane is set up. The issues stayed in the box: send them once the agent starts.";
 
 const chatToolbarActionBase =
   "relative inline-flex h-6 shrink-0 items-center gap-1 rounded-md border px-2 font-sans text-[10px] font-medium transition-colors";
@@ -1687,9 +1692,9 @@ function prepareDraftLaunch(snapshot: DraftLaunchSnapshot): PreparedDraftLaunch 
     && snapshot.contextAttachments.length
     && !hasPastedTextPromptAttachment(snapshot.attachments)
   ) {
-    finalText = "Use the attached issue context.";
+    finalText = ISSUE_CONTEXT_ONLY_PROMPT;
   }
-  let finalDisplayText = composed.displayText ?? "Attached issue context";
+  let finalDisplayText = composed.displayText ?? ISSUE_CONTEXT_ONLY_DISPLAY_TEXT;
   if (composed.displayText == null && snapshot.attachments.length) {
     finalDisplayText = hasPastedTextPromptAttachment(snapshot.attachments)
       ? ""
@@ -4245,7 +4250,7 @@ export function buildParallelLaunchPrompt(args: {
       ? ""
       : DEFAULT_PARALLEL_ATTACHMENT_REQUEST;
   } else if ((args.contextAttachmentCount ?? 0) > 0) {
-    displayText = "Use the attached issue context.";
+    displayText = ISSUE_CONTEXT_ONLY_PROMPT;
   }
   if (!displayText.length) {
     return { sendText: "", displayText: "" };
@@ -17173,9 +17178,13 @@ export function AgentChatPane({
           : { ...visualContext, prefix: `${readAmbientPrefix()}${visualContext.prefix}` },
       );
       const queuedContextAttachments = [...contextAttachments];
+      // Issues with no words: the host writes the prompt for them when it
+      // sends, as for any send. An older host refuses an empty message, so
+      // the issues come back to the box (the catch below) instead of going
+      // out without them.
       const contextOnly = !composed.text.trim().length && !attachments.length && queuedContextAttachments.length > 0;
-      const queuedText = contextOnly ? "Use the attached issue context." : composed.text;
-      const queuedDisplayText = composed.displayText ?? (contextOnly ? "Attached issue context" : text);
+      const queuedText = composed.text;
+      const queuedDisplayText = composed.displayText ?? (contextOnly ? ISSUE_CONTEXT_ONLY_DISPLAY_TEXT : text);
       const queuedAttachments = [...attachments];
       const draftBeforeQueue = draft;
       setError(null);
@@ -17187,12 +17196,17 @@ export function AgentChatPane({
       setAppControlContextItems(keepEmptyArray);
       setBuiltInBrowserContextItems(keepEmptyArray);
       try {
-        await queueChatLaunchMessage(chatLaunch.launchId, {
+        const { issueContextKept } = await queueChatLaunchMessage(chatLaunch.launchId, {
           text: queuedText,
           displayText: queuedDisplayText,
           attachments: queuedAttachments,
           ...(queuedContextAttachments.length ? { contextAttachments: queuedContextAttachments } : {}),
         });
+        if (!issueContextKept) {
+          // An older DAEX on the chat's computer queued the words but not the issues.
+          setContextAttachments((current) => mergeChatContextAttachments(current, queuedContextAttachments));
+          setError({ message: QUEUED_ISSUES_NOT_KEPT_MESSAGE, kind: "status" });
+        }
       } catch (queueError) {
         setDraft((current) => (current.trim().length ? current : draftBeforeQueue));
         setAttachments((current) => mergeAttachments(current, queuedAttachments));
@@ -17780,7 +17794,7 @@ export function AgentChatPane({
       if (attachmentsSnapshot.length) {
         optimisticDisplayText = hasPastedPrompt ? text : DEFAULT_PARALLEL_ATTACHMENT_REQUEST;
       } else if (contextAttachmentsSnapshot.length) {
-        optimisticDisplayText = "Attached issue context";
+        optimisticDisplayText = ISSUE_CONTEXT_ONLY_DISPLAY_TEXT;
       } else if (!text.length && includeThreadComments) {
         optimisticDisplayText = threadReviewCountLabel(threadCommentCountForSend);
       } else {
@@ -17846,13 +17860,13 @@ export function AgentChatPane({
       if (!finalText.trim().length && attachmentsSnapshot.length && !hasPastedPrompt) {
         finalText = DEFAULT_PARALLEL_ATTACHMENT_REQUEST;
       } else if (!finalText.trim().length && contextAttachmentsSnapshot.length && !hasPastedPrompt) {
-        finalText = "Use the attached issue context.";
+        finalText = ISSUE_CONTEXT_ONLY_PROMPT;
       }
       const finalDisplayText = composedWithVisualContext.displayText
         ?? (attachmentsSnapshot.length
           ? (hasPastedPrompt ? text : DEFAULT_PARALLEL_ATTACHMENT_REQUEST)
           : contextAttachmentsSnapshot.length || !includeThreadComments
-            ? "Attached issue context"
+            ? ISSUE_CONTEXT_ONLY_DISPLAY_TEXT
             : "");
       // After a hand-over, the store's list: an edit applied there gave a guest's comment a new revision.
       const guestCommentsForSend = includeThreadComments

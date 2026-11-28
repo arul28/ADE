@@ -18,6 +18,7 @@ import {
   parseCodedErrorMessage,
 } from "../../../../shared/codedError";
 import { toQueuedMessage } from "../../../../shared/chatLaunch";
+import { newClientSendId } from "../../../../shared/adeCloud/chatQueue";
 import { extractError } from "../../../lib/format";
 import {
   announceChatLaunchClosed,
@@ -221,9 +222,28 @@ function whenHostAccepted(launchId: string): Promise<void> {
 }
 
 /**
+ * Whether the host kept the issues a queued message carried. An older brain
+ * drops `contextAttachments` from a queued message and still queues its text,
+ * so the caller can put the issues back in the composer instead of losing
+ * them. The host's copy is found by the id this window sent, else (a host
+ * that makes its own ids) by its text, newest first. Not found means it went
+ * straight to the chat, which carries the issues on a current host.
+ */
+export function hostKeptQueuedIssueContext(
+  snapshot: Pick<ChatLaunchSnapshot, "queuedMessages">,
+  sent: { clientSendId: string; text: string; contextAttachments?: AgentChatContextAttachment[] },
+): boolean {
+  if (!sent.contextAttachments?.length) return true;
+  const hostCopy = snapshot.queuedMessages.find((queued) => queued.id === sent.clientSendId)
+    ?? [...snapshot.queuedMessages].reverse().find((queued) => queued.text === sent.text);
+  return hostCopy ? Boolean(hostCopy.contextAttachments?.length) : true;
+}
+
+/**
  * A message typed while the lane is still being set up (or while earlier
  * queued messages still wait for delivery); the host sends them in order once
- * the agent runs. Resolves when the host has the message. On rejection the
+ * the agent runs. Resolves when the host has the message, with whether it
+ * kept the message's issues (`hostKeptQueuedIssueContext`). On rejection the
  * bubble is gone and the caller puts the text back in the composer.
  */
 export function queueChatLaunchMessage(
@@ -234,19 +254,21 @@ export function queueChatLaunchMessage(
     attachments?: AgentChatFileRef[];
     contextAttachments?: AgentChatContextAttachment[];
   },
-): Promise<void> {
-  const optimisticId = `local:${Date.now().toString(36)}:${Math.random().toString(36).slice(2, 8)}`;
+): Promise<{ issueContextKept: boolean }> {
+  const clientSendId = newClientSendId();
+  const optimisticId = `local:${clientSendId}`;
   const queued = toQueuedMessage(message, { id: optimisticId, createdAt: new Date().toISOString() });
   appendOptimisticQueuedMessage(launchId, queued);
-  const send = async () => {
+  const send = async (): Promise<{ issueContextKept: boolean }> => {
     await whenHostAccepted(launchId);
     const { id: _id, createdAt: _createdAt, ...fields } = queued;
-    const snapshot = await window.ade.chatLaunch.queueMessage({ launchId, ...fields }, requireChatPin(pinFor(launchId)));
+    const snapshot = await window.ade.chatLaunch.queueMessage({ launchId, ...fields, clientSendId }, requireChatPin(pinFor(launchId)));
     // An older host answers an unknown launch with null instead of throwing.
     if (!snapshot) throw new Error(LAUNCH_NOT_FOUND_MESSAGE);
     // The host's copy (its own id) replaces the stand-in.
     removeOptimisticQueuedMessage(launchId, optimisticId);
     applyResult(launchId, snapshot);
+    return { issueContextKept: hostKeptQueuedIssueContext(snapshot, { clientSendId, ...message }) };
   };
   const previous = queueChains.get(launchId) ?? Promise.resolve();
   // An earlier message failing must not stop this one from being tried.
