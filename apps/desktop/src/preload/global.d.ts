@@ -17,7 +17,7 @@ import type { CloudAccountState, CloudAgentLimits, CloudComputerStatus, CloudCre
 import type { CloudSignInEnd, CloudSignInClaudeStartArgs, CloudSignInId, CloudSignInStatus } from "../shared/cloudSignIns";
 import type { CloudAccessIpcAnswer, CloudChatSendAnswer, CloudChatSendRequest } from "../shared/adeCloudMachine";
 import type { AdeCloudBridge } from "../shared/adeCloud/chatQueue";
-import type { CloudCarriedSignIns, CloudLaunchRecord as AccountCloudLaunchRecord, CloudModelCatalog } from "../../../account-directory/src/cloud/contract";
+import type { CloudCarriedSignIns, CloudPhoneState, CloudLaunchRecord as AccountCloudLaunchRecord, CloudModelCatalog } from "../../../account-directory/src/cloud/contract";
 import type { CloudGitPreflight } from "../shared/cloudGitCredential";
 import type { CloudSavedChatDeleteArgs, CloudSavedChatList, CloudSavedChatPage, CloudSavedChatProofArgs, CloudSavedChatProofResult, CloudSavedChatReadArgs, CloudSavedChatsListArgs } from "../shared/cloudSavedChats";
 import type { RemoteWorkCopyListing } from "../shared/types/remoteWork";
@@ -5303,6 +5303,9 @@ declare global {
          */
         sponsoredSent?: (input: CloudAdSentRequest) => Promise<CloudAdProofAnswer>;
         sponsoredSeen?: (input: CloudSponsoredSeenRequest) => Promise<void>;
+        /** The account's cloud iPhone through the account server (no pin), for a pane whose chat's computer can't answer. */
+        phoneAccountState?: () => Promise<CloudPhoneState | null>;
+        phoneAccountStop?: (phoneId?: string) => Promise<{ stopped: boolean }>;
         /** The person hid a reply's card: counted for the formats' A/B test. */
         sponsoredHide?: (input: CloudSponsoredHideRequest) => Promise<void>;
         sponsoredAd?: (input: CloudSponsoredAdRequest) => Promise<CloudSponsoredAdAnswer>;

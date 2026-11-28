@@ -1244,6 +1244,8 @@ export const IPC = {
   /** Sponsored cards (account level, no pin): the answer to the one-time question, a viewer's presence, one card per finished reply. */
   cloudSponsoredConsent: "ade.cloud.sponsoredConsent",
   cloudSponsoredSeen: "ade.cloud.sponsoredSeen",
+  cloudPhoneAccountState: "ade.cloud.phoneAccountState",
+  cloudPhoneAccountStop: "ade.cloud.phoneAccountStop",
   cloudSponsoredHide: "ade.cloud.sponsoredHide",
   cloudSponsoredAd: "ade.cloud.sponsoredAd",
   cloudSponsoredSent: "ade.cloud.sponsoredSent",

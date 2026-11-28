@@ -41,6 +41,13 @@ export const CLOUD_KEEP_AWAKE_SCHEDULE_WINDOW_MS = 5 * 60_000;
 export const CLOUD_KEEP_AWAKE_UNSENT_SCHEDULE_WINDOW_MS = 60 * 60_000;
 const PING_TIMEOUT_MS = 10_000;
 
+/**
+ * The busy reason while a live cloud iPhone this brain drives runs: a
+ * person's taps go to the phone, so the brain sees no use of its own. The
+ * account server counts it as a person's use, not the agent's work.
+ */
+export const CLOUD_PHONE_BUSY_REASON = "cloud_phone";
+
 /** Idle this long and the brain asks the server to sleep it; matches the chat process timer `SESSION_INACTIVITY_TIMEOUT_MS`. */
 export const CLOUD_IDLE_SLEEP_AFTER_MS = 3 * 60_000;
 /**
@@ -186,7 +193,7 @@ export function decideCloudBusy(
 
 export type CloudKeepAwakeBusy = {
   busy: boolean;
-  /** What is running, for the state file and logs: "chat", "terminal", "agent_cli", "shell_agent_cli" (one started by hand in a shell), "disk_grow_command" (an `ade` command waiting on its own disk grow), "setup", "lane_setup", "move", "copy", "first_clone", "lane_launch", "schedule", "in_use", "unknown" (a read that failed, or a project still opening at the brain's start). */
+  /** What is running, for the state file and logs: "chat", "terminal", "agent_cli", "shell_agent_cli" (one started by hand in a shell), "disk_grow_command" (an `ade` command waiting on its own disk grow), "setup", "lane_setup", "move", "copy", "first_clone", "lane_launch", "schedule", "in_use", "cloud_phone" (a live cloud iPhone this brain drives), "unknown" (a read that failed, or a project still opening at the brain's start). */
   reasons: string[];
   /** When the machine's next timer is due (a scheduled wake-up, an automation), or null. */
   nextWakeAt?: number | null;

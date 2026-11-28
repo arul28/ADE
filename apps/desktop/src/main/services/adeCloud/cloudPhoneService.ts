@@ -43,6 +43,7 @@ import { CloudProviderError } from "./cloudProvider";
 import {
   CLOUD_PHONE_AGENT_ACTIONS,
   CLOUD_PHONE_DEVICES,
+  CLOUD_PHONE_MAX_MINUTES,
   cloudPhoneActionAbility,
   cloudPhoneControlAbility,
   isCloudPhoneDevice,
@@ -182,6 +183,9 @@ const withoutProvider = (phone: CloudPhoneSummary | null): CloudPhoneStatusView[
 
 
 
+/** A live phone is read for the computer's keep-awake at most this often (its checks run once a minute). */
+const KEEP_AWAKE_READ_MS = 50_000;
+
 export function createCloudPhoneService(deps: CloudPhoneServiceDeps) {
   const fetcher = deps.fetch ?? ((input: RequestInfo | URL, init?: RequestInit) => fetch(input, init));
   let held: Held | null = null;
@@ -196,6 +200,8 @@ export function createCloudPhoneService(deps: CloudPhoneServiceDeps) {
   const lastBuilds = new Map<string, { fingerprint: string; version: string; job: string; at: number; account: string | null }>();
   /** The phones each chat's calls drove, so `stop` and `getStatus` say what that chat's phones used. */
   const chatPhones = new Map<string, Set<string>>();
+  /** `keepsComputerAwake`'s last read of the live run's phone: one read a minute at most, however often the busy list asks. */
+  let awakeRead: { phoneId: string; at: number; awake: boolean } | null = null;
 
   const accountOf = (client: CloudProvider | null): string | null => client?.account ?? null;
 
@@ -833,6 +839,34 @@ export function createCloudPhoneService(deps: CloudPhoneServiceDeps) {
         ...(!grep ? ["", "The end of the log:", ...log.lines.slice(-20)] : []),
       ].join("\n");
       return { ...textAnswer(text), path: target, lines: log.lines.length, complete: log.complete };
+    },
+
+    /**
+     * Whether this brain's live cloud iPhone keeps its cloud computer awake.
+     * A person's taps go straight to the phone's provider, so the computer's
+     * brain sees no use while someone works the phone; its keep-awake asks
+     * here once a minute. With no live run it answers false and reads
+     * nothing. With one, it reads the phone (at most once a minute): ended or
+     * gone settles the run (so the next ask reads nothing) and answers false;
+     * starting or ready answers true; a phone it can't read counts only until
+     * the phone's time limit after it was ready, so the computer is never held
+     * awake past the longest a phone can live.
+     */
+    async keepsComputerAwake(now = Date.now()): Promise<boolean> {
+      const run = liveRun;
+      if (!run) return false;
+      if (awakeRead?.phoneId === run.phoneId && now - awakeRead.at < KEEP_AWAKE_READ_MS) return awakeRead.awake;
+      const read = await driverOf(run.phone).read(run.phone).catch((error: unknown) => {
+        deps.logger?.warn?.("cloud_phone.keep_awake_read_failed", { error: error instanceof Error ? error.message : String(error) });
+        return null;
+      });
+      if (read?.state === "ended") announceEnd(run, read.end);
+      else if (read?.state === "gone") announceEnd(run, { why: null, at: null });
+      const live = read?.state === "starting" || read?.state === "ready";
+      const withinLimit = now - (run.readyAt ?? run.heldAt) < CLOUD_PHONE_MAX_MINUTES * 60_000;
+      const awake = live || ((read == null || read.state === "unreadable") && withinLimit);
+      awakeRead = { phoneId: run.phoneId, at: now, awake };
+      return awake;
     },
 
     /**

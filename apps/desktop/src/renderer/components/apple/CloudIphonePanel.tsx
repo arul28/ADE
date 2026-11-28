@@ -94,6 +94,12 @@ function useCloudPhoneStatus(pin: OpenProjectBinding | null, hidden: boolean) {
   // The account's phone, as any surface of this window last read it.
   const status = useCloudPhoneLive().status;
   const [error, setError] = useState<string | null>(null);
+  // The account's live phone, read from the account server (no pin) when the
+  // chat's machine can't answer (asleep, offline): the phone keeps costing, so
+  // the pane still offers Stop for it.
+  const [stranded, setStranded] = useState<{ id: string } | null>(null);
+  const statusRef = useRef(status);
+  statusRef.current = status;
   const pinRef = useRef(pin);
   pinRef.current = pin;
   const seq = useRef(0);
@@ -108,9 +114,14 @@ function useCloudPhoneStatus(pin: OpenProjectBinding | null, hidden: boolean) {
       await readCloudPhoneStatus(pinRef.current);
       if (mine !== seq.current) return;
       setError(null);
+      setStranded(null);
     } catch (caught) {
       if (mine !== seq.current) return;
       setError(caught instanceof Error ? ipcErrorMessage(caught) : String(caught));
+      const account = await readAccountPhone();
+      if (mine !== seq.current) return;
+      // The account server can't answer either: the last phone read decides, so a live one keeps its Stop.
+      setStranded(account === "unread" ? livePhoneOf(statusRef.current?.phone) : account);
     }
   }, []);
   const pinKey = pin?.key ?? null;
@@ -121,7 +132,23 @@ function useCloudPhoneStatus(pin: OpenProjectBinding | null, hidden: boolean) {
     const timer = window.setInterval(() => { void refresh(); }, cadence);
     return () => window.clearInterval(timer);
   }, [cadence, hidden, refresh]);
-  return { status, error, refresh };
+  return { status, error, stranded, refresh };
+}
+
+function livePhoneOf(phone: { id: string; state: string } | null | undefined): { id: string } | null {
+  return phone && (phone.state === "starting" || phone.state === "ready") ? { id: phone.id } : null;
+}
+
+/** The account's live phone from the account server, null with none, or "unread" when that read failed too. */
+async function readAccountPhone(): Promise<{ id: string } | null | "unread"> {
+  const read = window.ade?.cloud?.phoneAccountState;
+  if (!read) return "unread";
+  try {
+    return livePhoneOf((await read())?.phone);
+  } catch (caught) {
+    console.warn("cloud_phone.account_read_failed", caught instanceof Error ? caught.message : String(caught));
+    return "unread";
+  }
 }
 
 /**
@@ -174,7 +201,7 @@ function useCloudPhoneLink(pin: OpenProjectBinding | null, phoneId: string | nul
  * Start / Stop. Always on the chat's machine (`pin`).
  */
 function useCloudPhoneControl(pin: OpenProjectBinding | null, hidden: boolean) {
-  const { status, error: statusError, refresh } = useCloudPhoneStatus(pin, hidden);
+  const { status, error: statusError, stranded, refresh } = useCloudPhoneStatus(pin, hidden);
   // The account (already read for the header's meter): the iPhone has no
   // minutes of its own and draws from the credits. Account level, no pin.
   const account = useCloudAccount();
@@ -201,7 +228,7 @@ function useCloudPhoneControl(pin: OpenProjectBinding | null, hidden: boolean) {
     setError(null);
     try {
       if (what === "start") await api.start(nextDevice ? { device: nextDevice } : {}, pinRef.current);
-      else await api.stop(pinRef.current);
+      else await stopPhone(api, pinRef.current, stranded?.id ?? phone?.id ?? null);
     } catch (caught) {
       setError(caught);
     } finally {
@@ -215,9 +242,12 @@ function useCloudPhoneControl(pin: OpenProjectBinding | null, hidden: boolean) {
     status,
     refresh,
     phone,
+    stranded,
     ready,
     link,
     /** What the strip shows first: a failed Start/Stop or capture, else a failed read not dismissed. */
+    /** A failed Start/Stop. */
+    actionError: error,
     failure: error ?? (shownReadFailure ? new Error(shownReadFailure) : null),
     /** Dismisses what the strip shows. */
     dismiss: () => {
@@ -244,6 +274,22 @@ function useCloudPhoneControl(pin: OpenProjectBinding | null, hidden: boolean) {
 type CloudPhoneControl = ReturnType<typeof useCloudPhoneControl>;
 
 /**
+ * Stop on the chat's machine; when that machine can't answer, the account
+ * server stops the same phone (it is the account's, no pin). The phone id
+ * keeps it from stopping a phone another machine started since.
+ */
+async function stopPhone(api: typeof window.ade.cloudPhone, pin: OpenProjectBinding | null, phoneId: string | null): Promise<void> {
+  try {
+    await api.stop(pin);
+  } catch (caught) {
+    const accountStop = window.ade?.cloud?.phoneAccountStop;
+    if (!phoneId || !accountStop) throw caught;
+    console.warn("cloud_phone.stop_via_account", caught instanceof Error ? caught.message : String(caught));
+    await accountStop(phoneId);
+  }
+}
+
+/**
  * "418 credits left, 1 credit a minute": one balance, the iPhone has no
  * minutes of its own, so the phone's minutes left are the credits left at
  * its rate.
@@ -255,7 +301,20 @@ function cloudPhoneLeftText(minutesLeft: number, words: CloudUnitWords, priceTex
 
 /** The one line on top, as the local pane has: a failure, else a fact about the device. */
 function CloudPhoneStrip({ control, failure = control.failure }: { control: CloudPhoneControl; failure?: unknown }) {
-  const { status, phone, minutes, words, off, busy, run, dismiss, price } = control;
+  const { status, phone, stranded, minutes, words, off, busy, run, dismiss, price } = control;
+  // A live phone this pane can't reach through its computer still costs: never without Stop.
+  if (stranded) {
+    return (
+      <AppleDeviceNoticeStrip
+        sentence={control.actionError
+          ? `Couldn't stop the ${BRAND.CLOUD_NAME} iPhone: ${control.actionError instanceof Error ? ipcErrorMessage(control.actionError) : String(control.actionError)}`
+          : `The ${BRAND.CLOUD_NAME} iPhone is still on and uses credits, but its computer isn't answering.`}
+        actionLabel={busy === "stop" ? "Stopping" : "Stop"}
+        busy={busy === "stop"}
+        onAction={() => void run("stop")}
+      />
+    );
+  }
   if (failure) return <AppleDeviceStatusStrip error={failure} onDismiss={dismiss} />;
   if (status?.access === "on" && off) {
     const reason = phone?.endReason ? END_REASONS[phone.endReason] : null;

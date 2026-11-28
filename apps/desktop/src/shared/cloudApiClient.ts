@@ -128,6 +128,7 @@ import {
   type CloudSponsoredSeenRequest,
   type CloudSponsoredHideRequest,
   type CloudSponsoredState,
+  type CloudPhoneState,
 } from "../../../account-directory/src/cloud/contract";
 import { BRAND } from "./brand";
 
@@ -283,6 +284,15 @@ export function createCloudApiClient(options: CloudApiClientOptions) {
      * as not counted.
      */
     sponsoredSent: (input: CloudAdSentRequest) => request<CloudAdProofAnswer>("POST", CLOUD_PATHS.sponsoredSent, { body: input }),
+    /**
+     * The account's cloud iPhone, read and stopped through the account
+     * server: for a pane whose chat's computer can't answer (asleep, offline),
+     * so a live phone that uses credits is never shown without its Stop.
+     */
+    phoneState: () => request<CloudPhoneState>("GET", CLOUD_PATHS.phone),
+    phoneStop: (phoneId?: string) =>
+      request<{ stopped?: boolean }>("DELETE", phoneId ? `${CLOUD_PATHS.phone}?phoneId=${encodeURIComponent(phoneId)}` : CLOUD_PATHS.phone)
+        .then((answer) => ({ stopped: answer?.stopped === true })),
     /** A person has a chat or terminal of this ADE Cloud computer open. */
     sponsoredSeen: (input: CloudSponsoredSeenRequest) => request<{ ok: boolean }>("POST", CLOUD_PATHS.sponsoredSeen, { body: input }),
     sponsoredHide: (input: CloudSponsoredHideRequest) => request<{ ok: boolean }>("POST", CLOUD_PATHS.sponsoredHide, { body: input }),
