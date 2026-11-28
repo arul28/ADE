@@ -14,9 +14,12 @@ const USAGE = `Usage: node scripts/cloud-owner.mjs <command> [args]
 Accounts (an email, or a Clerk user id that starts with user_):
   show <account>                         the real plan, the test, what is in force, the change log
   act-as <account> <free|plus|pro|max>   the account acts as that plan (limits, hours, cards); Stripe untouched
-  limits <account> [--computers N] [--hours N]
+  limits <account> [--computers N] [--credits N | --hours N]
                                          its own computer limit and monthly credits this period
-                                         (the iPhone draws from them; none: clear it; no option: clear both)
+                                         (the iPhone draws from them; none: clear it; no option: clear both).
+                                         --credits: as the account's app shows them (under Pricing v3,
+                                         Plus is 1,000). --hours: old units, one Medium-hour each
+                                         (10 credits under Pricing v3: --hours 50 is 500 credits)
   phone <account> <on|off>               on the ADE Cloud iPhone's beta list, or off it; not a test
                                          (a tester picks their own provider in an ADE beta app)
   tester <account> <on|off>              on the sponsored testers list (ads switch "testers")
@@ -77,7 +80,7 @@ function fail(message) {
 /** The options each command takes; any other is refused before a request goes. */
 const COMMAND_OPTIONS = {
   "act-as": ["days", "note"],
-  limits: ["computers", "hours", "days", "note"],
+  limits: ["computers", "credits", "hours", "days", "note"],
   set: ["note"],
   ab: ["days"],
   "ad-price": ["days"],
@@ -136,15 +139,21 @@ async function call(path, body) {
 
 const when = (ms) => (ms ? new Date(ms).toISOString().replace("T", " ").slice(0, 16) + " UTC" : "never");
 
+const count = (value) => Number(value).toLocaleString("en-US");
+
 function printAccount({ account, warnings = [] }) {
+  // Credits in the scale the account's DAEX app shows (10 under Pricing v3); an older server answers old units only.
+  const scale = account.creditScale ?? 1;
+  const credits = (part, key) => count(part[key === "used" ? "usedCredits" : "credits"] ?? part[key === "used" ? "usedHours" : "hours"]);
   const lines = [
     `${account.email ?? account.userId} (${account.userId})`,
-    `  Real plan:  ${account.real.plan} · ${account.real.computers} computers · ${account.real.hours} credits this period · Stripe ${account.real.stripeStatus ?? "none"}`,
+    `  Credits:    ${scale > 1 ? `Pricing v3 scale (x${scale}), as a current DAEX app shows them; an app before Pricing v3 shows a tenth` : "the old scale (Pricing v3 doesn't reach this account)"}`,
+    `  Real plan:  ${account.real.plan} · ${account.real.computers} computers · ${credits(account.real)} credits this period · Stripe ${account.real.stripeStatus ?? "none"}`,
     account.test
-      ? `  Test:       ${[account.test.plan && `acts as ${account.test.plan}`, account.test.computers != null && `${account.test.computers} computers`, account.test.hours != null && `${account.test.hours} credits`].filter(Boolean).join(" · ")} · ends ${when(account.test.until)}${account.test.note ? ` · "${account.test.note}"` : ""}`
+      ? `  Test:       ${[account.test.plan && `acts as ${account.test.plan}`, account.test.computers != null && `${account.test.computers} computers`, account.test.hours != null && `${credits(account.test)} credits`].filter(Boolean).join(" · ")} · ends ${when(account.test.until)}${account.test.note ? ` · "${account.test.note}"` : ""}`
       : "  Test:       none",
     `  iPhone:     ${account.phone.access}${account.phone.listed ? ` · beta list (provider: ${account.phone.listed})` : " · not on the beta list"} · ${account.phone.usedMinutes} minutes used, from credits (about ${account.phone.minutesLeft} left)`,
-    `  In force:   ${account.inForce.plan} · ${account.inForce.computers} computers · ${account.inForce.hours} credits (${account.inForce.usedHours} used) · Small ${account.inForce.smallUsesHours ? "uses credits" : "unlimited"}`,
+    `  In force:   ${account.inForce.plan} · ${account.inForce.computers} computers · ${credits(account.inForce)} credits (${credits(account.inForce, "used")} used) · Small ${account.inForce.smallUsesHours ? "uses credits" : "unlimited"}`,
     `  Sponsored:  switch ${account.sponsored.mode} · ${account.sponsored.tester ? "on the testers list" : "not a tester"} · answer ${account.sponsored.consent ?? "never asked"} · format ${account.sponsored.format ?? "the switch's"}`,
   ];
   // An older server answers no `freeModels`.
@@ -184,11 +193,14 @@ switch (command) {
   case "limits": {
     const computers = whole("computers", options.computers);
     const hours = whole("hours", options.hours);
-    const given = computers !== undefined || hours !== undefined;
+    const credits = whole("credits", options.credits);
+    if (hours !== undefined && credits !== undefined) fail(`limits takes --credits or --hours, not both.\n\n${USAGE}`);
+    const given = computers !== undefined || hours !== undefined || credits !== undefined;
     printAccount(await call("account", {
       ...accountRef(rest[0]),
       computers: given ? computers : null,
-      hours: given ? hours : null,
+      // Credits as the app shows them, or old units; no option clears the test's credits.
+      ...(credits !== undefined ? { credits } : { hours: given ? hours : null }),
       ...test(),
     }));
     break;

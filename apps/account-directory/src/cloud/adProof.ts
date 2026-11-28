@@ -51,12 +51,11 @@ async function chatPlace(env: GravityEnv, userId: string, chatId: string, instan
   return copies.here && !copies.child ? "here" : "elsewhere";
 }
 
-/** Proofs for unsaved chats this target took today (`turn_id` `new:<message>`). */
-async function unsavedProofsToday(env: GravityEnv, userId: string, target: { instanceId: string | null; phoneId: string | null }, now: number): Promise<number> {
+/** Proofs for unsaved chats one computer or phone took today (`turn_id` `new:<message>`). */
+async function unsavedProofsToday(env: GravityEnv, userId: string, column: "instance_id" | "phone_id", id: string, now: number): Promise<number> {
   const dayStart = Date.parse(`${utcDay(now)}T00:00:00Z`);
-  const column = target.instanceId ? "instance_id" : "phone_id";
   const row = await env.DB.prepare(`select count(*) as n from cloud_ad_proofs where user_id = ? and ${column} = ? and turn_id like 'new:%' and at >= ?`)
-    .bind(userId, target.instanceId ?? target.phoneId, dayStart).first<{ n: number }>();
+    .bind(userId, id, dayStart).first<{ n: number }>();
   return row?.n ?? 0;
 }
 
@@ -103,12 +102,16 @@ async function proveSent(
   const saved = instanceId ? place === "here" : (await chatPlace(env, userId, input.chatId, null)) === "here";
   if (await messageCounted(env, userId, input.messageId)) return refused("repeat");
   if (saved) return countAdProof(env, account, { chatId: input.chatId, turnId: `msg:${input.messageId}`, kind: "sent", freeModel, ...targets }, now);
-  const cap = instanceId ? UNSAVED_CHAT_PROOFS_A_DAY.computer : UNSAVED_CHAT_PROOFS_A_DAY.phone;
-  if ((await unsavedProofsToday(env, userId, targets, now)) >= cap) return refused("not_cloud");
+  // Each target has its own day's cap: a chat on a computer that holds the phone still counts for the phone once the computer's are used.
+  const capped = {
+    instanceId: instanceId && (await unsavedProofsToday(env, userId, "instance_id", instanceId, now)) < UNSAVED_CHAT_PROOFS_A_DAY.computer ? instanceId : null,
+    phoneId: phoneId && (await unsavedProofsToday(env, userId, "phone_id", phoneId, now)) < UNSAVED_CHAT_PROOFS_A_DAY.phone ? phoneId : null,
+  };
+  if (!capped.instanceId && !capped.phoneId) return refused("not_cloud");
   // Kept as a proof whose window ends in a few minutes (never past the whole window's).
   const windowMs = adTerms(await readCloudSettings(env)).windowMinutes * 60_000;
   const targetAt = Math.min(now, now - windowMs + UNSAVED_CHAT_WINDOW_MS);
-  return countAdProof(env, account, { chatId: input.chatId, turnId: `new:${input.messageId}`, kind: "sent", freeModel, targetAt, ...targets }, now);
+  return countAdProof(env, account, { chatId: input.chatId, turnId: `new:${input.messageId}`, kind: "sent", freeModel, targetAt, ...capped }, now);
 }
 
 /**

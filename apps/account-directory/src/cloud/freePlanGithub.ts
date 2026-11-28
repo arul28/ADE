@@ -11,7 +11,7 @@ import {
 } from "./contract";
 import { CLOUD_PLANS, FREE_INCLUDED_MILLI } from "./plans";
 import { sendOwnerAlert } from "./blocks";
-import { PAID_RULES_SQL, accountRules, isProduction, logCloud, reportCloudFailure, type AccountRow, type CloudEnv } from "./store";
+import { PAID_RULES_SQL, accountRules, isProduction, logCloud, reportCloudFailure, shownRulesOf, type AccountRow, type CloudEnv } from "./store";
 
 /**
  * The GitHub rules of the free plan (README, "Referrals and the free plan"),
@@ -320,11 +320,12 @@ async function settle(env: CloudEnv, account: AccountRow, ctx: Ctx): Promise<voi
 
 /**
  * The dashboard's view of the GitHub rules, from what is stored (no GitHub
- * call). `ok` for a paid plan, an exempt account, and one that claimed.
+ * call). `ok` for a paid plan (as the person sees it: the account test tool's
+ * plan too, `shownRulesOf`), an exempt account, and one that claimed.
  */
 export async function freePlanGithubOf(env: CloudEnv, account: AccountRow): Promise<CloudFreePlanGithub> {
   const hold = holdOf(account);
-  if (!hold || accountRules(account) !== "free") {
+  if (!hold || shownRulesOf(account) !== "free") {
     return { state: "ok", oldEnoughAt: null, canUnlockWithCard: false, githubLogin: null, sentence: null };
   }
   const state = STATE_OF[hold];

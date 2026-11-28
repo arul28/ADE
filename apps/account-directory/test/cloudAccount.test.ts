@@ -1769,6 +1769,24 @@ describe("ADE Cloud earned hours, referrals and the free plan per computer", () 
     expect(refused.freePlan).toMatchObject({ state: "refused", sentence: "This computer already used another account's free credits. Plus gives you 100 credits a month." });
     expect([refused.hours.includedMilli, refused.hours.state]).toEqual([0, "zero"]);
     expect((await stateOf(OTHER)).freePlan?.state).toBe("claimed");
+    // Under Pricing v3 the number is in the credits the reading app shows: x10 for an app that knows it, today's for an older one.
+    Object.assign(harness.env, { PRICING_V3: "all" });
+    harness.insert("cloud_settings", { key: "pricing_v3", value: "all", updated_at: NOW });
+    expect([(await stateOf(OWNER, { "X-ADE-Pricing": "3" })).freePlan?.sentence, (await stateOf(OWNER)).freePlan?.sentence].map((sentence) => sentence?.match(/Plus gives you ([\d,]+) credits/)?.[1]))
+      .toEqual(["1,000", "100"]);
+
+    // Paid rules as the person sees them (the account test tool's plan, or a real paid plan): no free plan to refuse.
+    const freePlan = async () => (await stateOf(OWNER)).freePlan;
+    harness.exec("update cloud_accounts set test_plan = 'pro', test_until = ? where user_id = ?", NOW + DAY, OWNER);
+    expect(await freePlan()).toMatchObject({ state: "unclaimed", sentence: null });
+    harness.exec("update cloud_accounts set test_plan = null, test_until = null, plan = 'paid', paid_plan = 'pro', included_milli = 1600000, stripe_customer_id = 'cus_1', stripe_subscription_id = 'sub_1', stripe_status = 'active' where user_id = ?", OWNER);
+    expect(await freePlan()).toMatchObject({ state: "unclaimed", sentence: null });
+    // A paid plan is never refused by the free-plan rule.
+    harness.insert("cloud_settings", { key: "template_version", value: "ade@3", updated_at: NOW });
+    expect((await harness.send(OWNER, "POST", "/cloud/instances", create, from(COMPUTER))).status).toBe(201);
+    // Back on Free: refused again, read again on the next account read.
+    harness.exec("update cloud_accounts set plan = 'free', stripe_status = 'canceled' where user_id = ?", OWNER);
+    expect((await freePlan())?.state).toBe("refused");
   });
 
   it.each<[string, Array<[string, "GET" | "POST", Record<string, string>]>, Record<string, string>]>([
@@ -4074,6 +4092,18 @@ describe("ADE Cloud without a computer", () => {
     expect(harness.rows("select project_key from cloud_mention_snapshots")).toEqual([]);
   });
 
+  it("a computer with no boot report yet keeps a message (not known yet) and wakes; a report without chat_queue then fails it with the update's words", async () => {
+    seedAccount(harness, OWNER);
+    seedComputer(harness, { machine_key: "key-a", status: "sleeping", awake_since: null });
+    provide(harness, INSTANCE, "sleeping");
+    expect((await savePart(INSTANCE, "key-a", 1, "{}\n")).status).toBe(200);
+    const sent = await harness.send(OWNER, "POST", "/cloud/chats/key-a/c1/messages", { messageId: "m1", text: "Fix the footer." });
+    expect([sent.status, providerCalls(harness, /POST .*\/start$/).length]).toEqual([201, 1]);
+    expect((await harness.send(OWNER, "POST", `/cloud/instances/${INSTANCE}/booted`, { adeVersion: "1.2.100" })).status).toBe(200);
+    const row = harness.row("select state, error from cloud_chat_messages where message_id = 'm1'") as { state: string; error: string };
+    expect([row.state, row.error.startsWith("This computer runs an older DAEX")]).toEqual(["failed", true]);
+  });
+
   it("a message to a resting chat is kept once and sent once: a refused send stores nothing, two claims race and one wins, only it finishes the message, its checked settings go sealed to the computer only", async () => {
     seedAccount(harness, OWNER, { used_milli: 100_000 });
     seedComputer(harness, { machine_key: "key-a", status: "sleeping", awake_since: null });
@@ -4089,7 +4119,8 @@ describe("ADE Cloud without a computer", () => {
     expect(providerCalls(harness, /POST .*\/start$/)).toHaveLength(0);
 
     harness.exec("update cloud_accounts set used_milli = 0 where user_id = ?", OWNER);
-    // An image that never listed `chat_queue` can't drain: refused before anything is kept, until its boot report lists it.
+    // An image whose boot report didn't list `chat_queue` can't drain: refused before anything is kept, until its boot report lists it.
+    expect((await harness.send(OWNER, "POST", `/cloud/instances/${INSTANCE}/booted`, { adeVersion: "1.2.100" })).status).toBe(200);
     const old = await harness.send(OWNER, "POST", messages, { messageId: "m1", text: "Fix the footer." });
     expect([old.status, ((await old.json()) as { error?: { code?: string } }).error?.code]).toEqual([409, "update_needed"]);
     expect(queued()).toEqual([]);
@@ -6868,6 +6899,18 @@ describe("sponsored cards", () => {
     harness.exec("update cloud_accounts set paid_plan = 'plus', included_milli = 100000, used_milli = 0 where user_id = ?", OWNER);
     const max = await (await owner("account", { userId: OWNER, plan: "max" })).json() as { account: Row };
     expect([max.account.inForce, (await accountState()).hours.includedMilli]).toEqual([expect.objectContaining({ plan: "max", hours: 2000 }), 2_000_000]);
+
+    // Under Pricing v3 the tool reads and sets credits as the app shows them (x10): Plus is 1,000, and 500 credits are 50 old units.
+    await owner("account", { userId: OWNER, reset: true });
+    // Before it reaches the account, credits are old units, with the same bound as hours.
+    expect((await owner("account", { userId: OWNER, credits: 10_001 })).status).toBe(400);
+    Object.assign(harness.env, { PRICING_V3: "all" });
+    harness.insert("cloud_settings", { key: "pricing_v3", value: "all", updated_at: NOW });
+    const shown = await (await owner("account", { userId: OWNER })).json() as { account: { creditScale: number; real: Row; inForce: Row } };
+    expect([shown.account.creditScale, shown.account.real.credits, shown.account.real.hours]).toEqual([10, 1000, 100]);
+    const testCredits = await (await owner("account", { userId: OWNER, credits: 500 })).json() as { account: { test: Row } };
+    expect([testCredits.account.test.credits, harness.row("select test_hours_milli from cloud_accounts where user_id = ?", OWNER).test_hours_milli]).toEqual([500, 50_000]);
+    expect((await owner("account", { userId: OWNER, credits: 500, hours: 50 })).status).toBe(400);
   });
 
   it("where ads reach Free, a no runs Small at half a Medium-hour, a card asked for under a yes at none, each charged for its own stretch; an older no is asked again; ads off frees Small", async () => {
@@ -7653,6 +7696,13 @@ describe("Pricing v3's ad price", () => {
     for (let n = 2; n <= 6; n += 1) expect(await sent({ chatId: `chat-new-${n}`, messageId: `n-${n}` })).toEqual({ counted: true });
     expect(await sent({ chatId: "chat-new-7", messageId: "n-7" })).toEqual({ counted: false, reason: "not_cloud" });
     expect(await sent({ instanceId: "cloud-two", chatId: "chat-new-7", messageId: "n-7" })).toEqual({ counted: true });
+    // A chat on the capped computer that holds a live phone: the phone has its own twelve, so it counts for the phone alone.
+    harness.insert("cloud_phones", {
+      phone_id: "ses_cap", user_id: OWNER, device: "iphone", state: "live", created_at: clock, ready_at: clock, billed_seconds: 0,
+      cost_micros: 0, free: 0, updated_at: clock, credits: 1, credited_milli: 0, rate_milli: 500,
+    });
+    expect(await sent({ chatId: "chat-new-8", messageId: "n-8", phoneId: "ses_cap" })).toEqual({ counted: true });
+    expect(harness.row("select instance_id, phone_id from cloud_ad_proofs where turn_id = 'new:n-8'")).toEqual({ instance_id: null, phone_id: "ses_cap" });
     // A chat another computer saved is not this computer's.
     expect(await sent({ instanceId: "cloud-two", chatId: "chat-1", messageId: "m-2" })).toEqual({ counted: false, reason: "not_cloud" });
 
@@ -7880,6 +7930,9 @@ describe("Pricing v3's ad price", () => {
     expect(harness.rows("select turn_id from cloud_ad_proofs")).toEqual([]);
     // From its reservation it holds the gate's price: no full-price stretch before the message counts.
     expect(harness.rows("select multiplier_milli as rate, ad_full_milli as adFull from cloud_computers where deleted_at is null")).toEqual([{ rate: 0, adFull: 500 }]);
+    // The account read shows that price too, before the message counts.
+    const read = (await (await harness.send(OWNER, "GET", "/cloud/account", undefined, { [CLOUD_PRICING_HEADER]: CLOUD_PRICING_VERSION })).json()) as CloudAccountState;
+    expect(read.pricing?.computers.map((price) => price.now)).toEqual(["ad"]);
 
     if (then === "replay") {
       // A repeat naming another message gets nothing for it; the message the gate checked counts once, however many repeats.

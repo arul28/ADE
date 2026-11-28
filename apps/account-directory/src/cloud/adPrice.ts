@@ -680,6 +680,18 @@ export async function countAdProof(
   return { counted: true };
 }
 
+/**
+ * The read of a new computer whose create's first message isn't counted yet
+ * (`ad_first_proof`, counted by the next tick at the latest): its window from
+ * the create, as `countStoredFirstProof` will count it (a row not adopted
+ * yet too), so the price shown is the rate its reservation already gave it.
+ */
+function withStoredFirstProof(target: DecisionTarget | null, computer: Pick<ComputerRow, "created_at" | "ad_first_proof">): DecisionTarget | null {
+  if (!readFirstProof(computer.ad_first_proof)) return target;
+  const base: DecisionTarget = target ?? { proof_at: null, fm_proof_at: null, unverified_at: null, full_work: null, outside_at: null, outside_busy_at: null };
+  return { ...base, proof_at: Math.max(base.proof_at ?? computer.created_at, computer.created_at) };
+}
+
 /** `cloud_computers.ad_first_proof` as written by the create's reservation (`[chat id, message id]`), or null. */
 export function readFirstProof(value: string | null | undefined): { chatId: string; messageId: string } | null {
   if (!value) return null;
@@ -904,7 +916,7 @@ export async function pricingAccountState(
   const computerPrices: CloudComputerPrice[] = computers.map((computer) => {
     const awake = computer.awake_since != null && isMeteredStatus(computer.status) ? computer.awake_since : null;
     const rates = computerRatesMilli(computer, ctx);
-    const decision = decidePrice(targets.get(computer.instance_id) ?? null, ctx, awake, now, { smallLook: isChargedSmall(rates) });
+    const decision = decidePrice(withStoredFirstProof(targets.get(computer.instance_id) ?? null, computer), ctx, awake, now, { smallLook: isChargedSmall(rates) });
     return { instanceId: computer.instance_id, ...priceOf(decision, rates, here) };
   });
   const phone = live
