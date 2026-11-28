@@ -75,7 +75,11 @@ export type AdContext = {
   adsReach: boolean;
   /** Free's Small rule may charge it (`freeRuleCharges`). */
   freeRule: boolean;
-  /** Ads are on: a yes and the notice seen. The country is checked where a proof comes from. */
+  /**
+   * A counted proof holds the price with ads: no no on record. Which requests
+   * count one (a yes with the notice seen, or no answer yet where ads start
+   * on: `adsOnHere`) is checked where the proof comes from.
+   */
   adsOn: boolean;
   discountPct: number;
   windowMs: number;
@@ -231,13 +235,32 @@ async function testersAmong(env: GravityEnv, userIds: readonly string[]): Promis
 const reaches = (mode: string, tester: boolean): boolean => mode === "all" || (mode === "testers" && tester);
 
 /**
- * Whether ads are on for the price: a yes, and the notice seen. On Free a yes
+ * Whether a yes counts as ads on: the notice seen. On Free a yes
  * given before Pricing v3 (to the Free plan's own ads question or notice)
  * counts as seen, so an older app on Free keeps its ads. Where the proof came
  * from was checked when it came.
  */
 export const adsOnOf = (consent: Pick<ConsentRow, "consent" | "notice_seen_at"> | null, account: Pick<AccountRow, "plan" | "paid_plan">): boolean =>
   consent?.consent === "granted" && (consent.notice_seen_at != null || shownPlanIdOf(account) === "free");
+
+/**
+ * Where ads start on (`startsOnFor`) the person is told, not asked: ads are on
+ * from the first minute, before the notice is answered, on every plan. Only a
+ * no on record keeps them off, even one run out (that person is asked again,
+ * never told).
+ */
+const startsOnAdsOn = (env: GravityEnv, consent: Pick<ConsentRow, "consent"> | null, who: SponsoredRequester): boolean =>
+  consent?.consent !== "declined" && startsOnFor(env, who);
+
+/**
+ * Whether ads are on for this request: its proof counts, and the account read
+ * says so. A yes that holds here with the notice seen (`adsOnOf`), or, from an
+ * app that sends `X-ADE-Pricing: 3`, no no where ads start on
+ * (`startsOnAdsOn`). An older app keeps `adsOnOf` alone. `consent` is read
+ * after this request's Global Privacy Control (`honorGpc`).
+ */
+export const adsOnHere = (env: GravityEnv, consent: ConsentRow | null, account: AccountRow, who: SponsoredRequester, knowsV3: boolean): boolean =>
+  (yesHolds(env, consent, who) && adsOnOf(consent, account)) || (knowsV3 && startsOnAdsOn(env, consent, who));
 
 type ContextConsent = Pick<ConsentRow, "consent" | "notice_seen_at" | "looked_at">;
 
@@ -246,7 +269,7 @@ function contextOf(switches: PricingSwitches, account: AccountRow, tester: boole
     v3: reaches(switches.mode, tester),
     adsReach: reaches(switches.adsMode, tester),
     freeRule: freeRuleCharges(account),
-    adsOn: adsOnOf(consent, account),
+    adsOn: consent?.consent !== "declined",
     discountPct: switches.discountPct,
     windowMs: switches.windowMs,
     windowChangedAt: switches.windowChangedAt,
@@ -1002,7 +1025,8 @@ export async function freeSmallWayOut(env: GravityEnv, account: AccountRow): Pro
   if ((await pricingV3Mode(env, settings)) === "off") return null;
   const { ctx, consent } = await adContextFor(env, account, await pricingSwitches(env, settings));
   if (!ctx.v3 || !ctx.adsReach || !adsCountryHas(env, consent?.country ?? null)) return null;
-  return ctx.adsOn ? "ads_on" : "ads_off";
+  // With no request, where ads start on can't be told: a yes with the notice seen, as before.
+  return adsOnOf(consent, account) ? "ads_on" : "ads_off";
 }
 
 /* ---- What the apps read ---- */
@@ -1035,6 +1059,7 @@ export async function pricingAccountState(
   computers: readonly ComputerRow[],
   who: SponsoredRequester,
   available: boolean,
+  knowsV3: boolean,
   now: number,
 ): Promise<{ state: CloudPricingState; catalog: V3CatalogTerms } | undefined> {
   const settings = await readCloudSettings(env);
@@ -1047,20 +1072,27 @@ export async function pricingAccountState(
   const here: AdsWhere = { available: available && ctx.adsReach };
   const ads: CloudAdsState = {
     available: here.available,
-    on: ctx.adsOn && ctx.adsReach && yesHolds(env, consent, who),
+    on: ctx.adsReach && adsOnHere(env, consent, account, who, knowsV3),
     startsOn: here.available && startsOnFor(env, who),
     noticeSeen: consent?.notice_seen_at != null,
     discountPct: ctx.discountPct,
     windowMinutes: Math.round(ctx.windowMs / 60_000),
   };
+  // The price charged now, account-wide (a window another place's proof opened holds). At the full
+  // price with ads off for this request, the reason is the one ads off gives (`ads_off` first).
+  const offCtx: AdContext = { ...ctx, adsOn: false };
+  const decide = (target: DecisionTarget | null, awake: number | null, smallLook = false): PriceDecision => {
+    const decision = decidePrice(target, ctx, awake, now, { smallLook });
+    return decision.now === "full" && !ads.on ? decidePrice(target, offCtx, awake, now, { smallLook }) : decision;
+  };
   const computerPrices: CloudComputerPrice[] = computers.map((computer) => {
     const awake = computer.awake_since != null && isMeteredStatus(computer.status) ? computer.awake_since : null;
     const rates = computerRatesMilli(computer, ctx);
-    const decision = decidePrice(withStoredFirstProof(targets.get(computer.instance_id) ?? null, computer), ctx, awake, now, { smallLook: isChargedSmall(rates) });
+    const decision = decide(withStoredFirstProof(targets.get(computer.instance_id) ?? null, computer), awake, isChargedSmall(rates));
     return { instanceId: computer.instance_id, ...priceOf(decision, rates, here) };
   });
   const phone = live
-    ? { phoneId: live.phone_id, ...priceOf(decidePrice(targets.get(phoneTarget(live.phone_id)) ?? null, ctx, null, now), phoneRatesMilli(live.rate_milli, ctx.discountPct), here) }
+    ? { phoneId: live.phone_id, ...priceOf(decide(targets.get(phoneTarget(live.phone_id)) ?? null, null), phoneRatesMilli(live.rate_milli, ctx.discountPct), here) }
     : null;
   return { state: { creditScale: CREDIT_SCALE, ads, computers: computerPrices, phone }, catalog: { discountPct: ctx.discountPct, smallFullMilli: smallFullMilli(ctx), freeSmallMilli: smallFullMilli({ ...ctx, freeRule: true }) } };
 }

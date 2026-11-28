@@ -1,11 +1,11 @@
 import type { CloudWaitUntil } from "./analytics";
-import { UNSAVED_CHAT_WINDOW_MS, adContextFor, adsOnOf, cloudNetworkOf, computerRatesMilli, countAdProof, noteCloudNetworkProof, noteUnverified, repeatOfCountedMessage } from "./adPrice";
+import { UNSAVED_CHAT_WINDOW_MS, adContextFor, adsOnHere, cloudNetworkOf, computerRatesMilli, countAdProof, noteCloudNetworkProof, noteUnverified, repeatOfCountedMessage } from "./adPrice";
 import type { CloudAdProofAnswer } from "./contract";
 import { blockedReason, freeModelAdGate, honorGpc, ownCloudComputer, ownLivePhone, type GravityEnv } from "./gravity";
-import { ROW_ID, UNREADABLE_REQUEST_MESSAGE, badRequest, fail, json, readJson, shortString } from "./http";
+import { ROW_ID, UNREADABLE_REQUEST_MESSAGE, badRequest, fail, json, knowsPricingV3, readJson, shortString } from "./http";
 import { utcDay, type CloudSize, type V3Rate } from "./plans";
 import { readCloudSettings } from "./settings";
-import { readConsent, requestNetwork, sponsoredRequester, yesHolds } from "./sponsoredConsent";
+import { readConsent, requestNetwork, sponsoredRequester } from "./sponsoredConsent";
 import { adTerms, pricingV3Mode, pricingV3Reaches } from "./sponsoredSwitch";
 import { loadAccount, reportCloudFailure, type AccountRow, type ComputerRow } from "./store";
 
@@ -59,8 +59,8 @@ async function unsavedProofsToday(env: GravityEnv, userId: string, column: "inst
 
 /**
  * One person's message as a proof for the computer its chat runs on and the
- * live phone it holds. Ads must hold here (a yes, the notice seen, a country
- * with ads), except in an DAEX Free Models chat, whose ad shows with ads off:
+ * live phone it holds. Ads must hold here (`adsOnHere`: a yes with the notice
+ * seen, or no answer yet where ads start on; a country with ads), except in an DAEX Free Models chat, whose ad shows with ads off:
  * its proof counts only for a computer that saved the chat. A chat no
  * computer saved yet opens a short window, a few times a day.
  */
@@ -82,7 +82,7 @@ async function proveSent(
     if (blocked === "country") return refused("no_ads_here");
     if (blocked) return refused("ads_off");
     const consent = await honorGpc(env, account, await readConsent(env, userId), who, now);
-    if (!yesHolds(env, consent, who) || !adsOnOf(consent, account)) return refused("ads_off");
+    if (!adsOnHere(env, consent, account, who, knowsPricingV3(request))) return refused("ads_off");
   }
   const computer = await ownCloudComputer(env, userId, input.instanceId);
   const place = computer ? await chatPlace(env, userId, input.chatId, computer.instance_id) : null;
@@ -161,7 +161,7 @@ export async function firstMessageRate(env: GravityEnv, account: AccountRow, siz
     const who = sponsoredRequester(proof.request);
     if (await blockedReason(env, account, who.country, undefined, true)) return null;
     const consent = await honorGpc(env, account, await readConsent(env, account.user_id), who, now);
-    if (!yesHolds(env, consent, who) || !adsOnOf(consent, account)) return null;
+    if (!adsOnHere(env, consent, account, who, knowsPricingV3(proof.request))) return null;
     if (await messageCounted(env, account.user_id, proof.messageId)) return null;
     const asn = requestNetwork(proof.request);
     const network = await cloudNetworkOf(env, account.user_id, asn, now);

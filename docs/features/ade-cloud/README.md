@@ -495,7 +495,18 @@ settings (`scripts/cloud-owner.mjs set ...`). The shared contract is the
   read, the price, a message's or a first message's proof and a reply's ad all
   follow it, on every app. `noticeSeen` stays false until the person answers,
   so the apps still show the notice once; a paid plan's yes waits for the
-  notice. Answers have
+  notice. Where ads start on, ads are on from the first minute, before the
+  notice is answered, on every plan (`adsOnHere`): only a no on record (even
+  one run out) keeps them off. The account read's `ads.on`, a message's or a
+  first message's proof and the price follow it; a reply's ad request counts
+  as its proof and gets no ad (`notice`), with nothing sent to Gravity and no
+  card request kept, until the person keeps ads. "Turn off ads" is the full
+  price at once. Each request is judged where it comes from: from California
+  or another ask-first place, or with Global Privacy Control, no proof counts
+  without a yes and the notice seen, while a window opened elsewhere runs to
+  its end, as for a notice's yes. Only an app that sends `X-ADE-Pricing: 3`
+  gets this; an older app keeps `adsOnOf`. The credits emails and the
+  `out_of_hours` sentence have no request and keep `adsOnOf`. Answers have
   their own rate bucket (`sponsored_consent`, 20 an hour per account), since
   each one moves the account's prices.
 - **What makes a minute cost the ad price** (`decidePrice`, in this order):
@@ -536,7 +547,7 @@ settings (`scripts/cloud-owner.mjs set ...`). The shared contract is the
   price it has now (`wakeRateMilli`): a paid plan's Small at 0, a Small on Free
   with a live proof at 0. A person's message that wakes it is that message's
   proof first, so a Small on Free with ads on (country with ads, and the notice
-  seen or a yes from before Pricing v3)
+  seen, a yes from before Pricing v3, or no answer yet where ads start on)
   wakes at 0 credits at the price with ads: through the chat queue
   (`POST /cloud/chats/.../messages`, a person's send), or
   `POST /cloud/instances/:id/start` with `adProof: { chatId, messageId }`. A
