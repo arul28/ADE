@@ -48,7 +48,7 @@ import {
   type WarmLaneCache,
 } from "./persistedLaneCache";
 import { isAccountOwnedCopyKey, isReadStillOwned, registerAccountOwnedCache } from "./accountOwnedCaches";
-import { accountReadStamp, sameReadStamp } from "./accountScopedStorage";
+import { accountReadStamp, sameReadStamp, type AccountReadStamp } from "./accountScopedStorage";
 import { getAiStatusCached, invalidateAiDiscoveryCache } from "../lib/aiDiscoveryCache";
 import { hasConfiguredAiProvider } from "../lib/aiProviderStatus";
 import { getKeybindingsCoalesced, listLaneSnapshotsCoalesced, listLanesCoalesced } from "../lib/laneReadCache";
@@ -1220,7 +1220,13 @@ function dropAccountOwnedLaneCaches(): void {
       };
     });
   }
-  for (const store of rereads) void store.getState().refreshLanes().catch(() => {});
+  // After every registered cache has dropped (the shared lane-read cache's
+  // reads on their way among them), so these reads start anew under the new
+  // account instead of joining one started under the last.
+  if (rereads.length === 0) return;
+  queueMicrotask(() => {
+    for (const store of rereads) void store.getState().refreshLanes().catch(() => {});
+  });
 }
 
 registerAccountOwnedCache("project stores: lane lists and Work session rows", dropAccountOwnedLaneCaches);
@@ -2488,6 +2494,8 @@ const createAppState: StateCreator<AppState> = (set, get) => {
   };
   let laneRefreshInFlight: Promise<void> | null = null;
   let activeLaneRefreshProjectKey: string | null = null;
+  /** The account the lane read in flight started under (`accountReadStamp`). */
+  let activeLaneRefreshAccount: AccountReadStamp | null = null;
   let activeLaneRefreshToken = 0;
   let activeLaneRefreshRequest: LaneRefreshRequest | null = null;
   let pendingLaneRefreshRequest: LaneRefreshRequest | null = null;
@@ -3649,6 +3657,7 @@ const createAppState: StateCreator<AppState> = (set, get) => {
       // Another machine's lane list is account data: the account this read
       // started under is the only one its answer may be shown or saved for.
       const readAccount = accountReadStamp();
+      activeLaneRefreshAccount = readAccount;
       activeLaneRefreshProjectKey = requestedProjectKey;
       const token = ++laneRefreshVersion;
       activeLaneRefreshToken = token;
@@ -3837,9 +3846,15 @@ const createAppState: StateCreator<AppState> = (set, get) => {
       const activeRequest = activeLaneRefreshRequest;
       const activeProjectKey = activeLaneRefreshProjectKey;
       const requestProjectKey = normalizeProjectKey(selectActiveProjectStateKey(get()));
+      // A read started under the last account answers nothing now (it is
+      // dropped when it lands): a request after an account change queues a
+      // read of its own instead of joining it.
+      const activeAccount = activeLaneRefreshAccount;
       const activeSatisfies =
         activeRequest != null
         && activeProjectKey === requestProjectKey
+        && activeAccount != null
+        && isReadStillOwned(activeProjectKey, activeAccount)
         && (activeRequest.includeStatus || !request.includeStatus)
         && (activeRequest.includeSnapshots || !request.includeSnapshots)
         && (activeRequest.includeConflictStatus || !request.includeConflictStatus);

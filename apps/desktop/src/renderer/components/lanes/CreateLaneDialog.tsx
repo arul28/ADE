@@ -45,6 +45,7 @@ import { LaneStartBranchField, LaneStartOnSwitch } from "./LaneStartPicker";
 import "./createLaneComposer.css";
 import { isImeComposing } from "../../lib/imeComposition";
 import { BRAND } from "../../../shared/brand";
+import { isInParkedSurface } from "../../lib/parkedSurface";
 
 export type CreateLaneMode = "new" | "existing";
 
@@ -406,9 +407,11 @@ export function CreateLaneDialog({
       width="min(580px, calc(100vw - 24px))"
       onCloseAutoFocus={(event) => {
         event.preventDefault();
-        const target = document.querySelector<HTMLElement>(
+        // The shown page's control: kept Lanes pages of other projects stay
+        // mounted with the same controls, parked.
+        const target = [...document.querySelectorAll<HTMLElement>(
           '[data-tour="lanes.laneTab"], [data-tour="lanes.newLane"]',
-        );
+        )].find((candidate) => !isInParkedSurface(candidate));
         target?.focus?.();
       }}
       footer={(

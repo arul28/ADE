@@ -305,7 +305,6 @@ export function PushDivider({
   return (
     <div
       data-testid="pr-digest-push"
-      id={`pr-timeline-${push.id}`}
       className="flex items-center gap-2 pt-3 text-[11px]"
       style={{ color: COLORS.textMuted }}
     >
@@ -410,7 +409,7 @@ export function BotGroupRow({
             const line = entryLine(event);
             const entryOpen = openEntryId === event.id;
             return (
-              <li key={event.id} id={`pr-timeline-${event.id}`} data-event-id={event.id}>
+              <li key={event.id} data-event-id={event.id}>
                 <button
                   type="button"
                   onClick={() => {

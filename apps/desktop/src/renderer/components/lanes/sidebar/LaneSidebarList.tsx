@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { Funnel, ListBullets, MagnifyingGlass, Plus, Rows, X } from "@phosphor-icons/react";
 import type { LaneDeleteProgress, LaneListSnapshot, OpenProjectBinding } from "../../../../shared/types";
 import type { LaneRebaseLine } from "../laneRebaseNeeds";
@@ -16,7 +16,8 @@ import { LaneSidebarCreatingRow, LaneSidebarRow } from "./LaneSidebarRow";
 import type { MachineChipModel, LaneMachineFilterEntry } from "../../../state/laneMachineRouting";
 import { LANES_MACHINE_FILTER_ALL } from "../../../state/laneMachineFilterIds";
 import { firstRowPerMachine } from "../../../state/crossMachineLaneMemory";
-import { LANE_FILTER_PANEL_ID, LaneFilterPanel } from "./LaneFilterPanel";
+import { LaneFilterPanel } from "./LaneFilterPanel";
+import { LANES_FILTER_INPUT_ATTRIBUTE } from "../../../lib/lanesFilterFocus";
 import {
   laneStateGroupSectionId,
   type LaneGroupBulkAction,
@@ -37,9 +38,9 @@ const EMPTY_AGENTS: LaneAgent[] = [];
 const EMPTY_LANE_IDS: ReadonlySet<string> = new Set();
 const EMPTY_MACHINE_FILTER_ENTRIES: readonly LaneMachineFilterEntry[] = [];
 
-export const LANES_FILTER_INPUT_ID = "lanes-filter-input";
-
 export type LaneSidebarListProps = {
+  /** This page's lane filter field (the page's `/` and `Mod+F` focus it). */
+  filterInputRef?: React.Ref<HTMLInputElement>;
   layout: LaneSidebarLayout;
   onGroupByChange: (next: LaneSidebarGroupBy) => void;
   /** Section ids of collapsed State groups. */
@@ -177,8 +178,11 @@ export function LaneSidebarList(props: LaneSidebarListProps) {
     machineFilter = LANES_MACHINE_FILTER_ALL,
     onMachineFilterChange,
     emptyMessage,
+    filterInputRef,
   } = props;
   const listRef = useRef<HTMLDivElement>(null);
+  // Unique per page: a fixed id would repeat across the mounted Lanes pages.
+  const filterPanelId = useId();
   const [groupMenu, setGroupMenu] = useState<{ groupId: LaneStateGroupId; laneIds: string[]; x: number; y: number } | null>(null);
   const closeGroupMenu = useCallback(() => setGroupMenu(null), []);
   // The filter panel is open while the person uses it; which computer it picked
@@ -299,7 +303,8 @@ export function LaneSidebarList(props: LaneSidebarListProps) {
             style={{ color: COLORS.textDim }}
           />
           <input
-            id={LANES_FILTER_INPUT_ID}
+            ref={filterInputRef}
+            {...{ [LANES_FILTER_INPUT_ATTRIBUTE]: "" }}
             data-tour="lanes.filter"
             value={filter}
             onChange={(event) => onFilterChange(event.target.value)}
@@ -363,7 +368,7 @@ export function LaneSidebarList(props: LaneSidebarListProps) {
               )}
               style={{ color: machineFilterActive ? COLORS.textPrimary : COLORS.textSecondary }}
               aria-expanded={filterPanelOpen}
-              aria-controls={LANE_FILTER_PANEL_ID}
+              aria-controls={filterPanelId}
               aria-label={machineFilterActive ? "Filters, 1 on" : "Filters"}
               data-testid="lane-filter-toggle"
               onClick={() => setFilterPanelOpen((open) => !open)}
@@ -391,6 +396,7 @@ export function LaneSidebarList(props: LaneSidebarListProps) {
 
       {filterPanelOpen && machineFilterOffered && onMachineFilterChange ? (
         <LaneFilterPanel
+          id={filterPanelId}
           entries={machineFilterEntries}
           value={machineFilter}
           onChange={onMachineFilterChange}

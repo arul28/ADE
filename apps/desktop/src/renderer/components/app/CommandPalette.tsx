@@ -136,6 +136,7 @@ import {
 } from "../chat/chatFindPalette";
 import { readStoredPrsRoute } from "../prs/prsRouteState";
 import { lanePrTagRoutePath, type LaneTabPrTag } from "../lanes/lanePageModel";
+import { focusShownLanesFilter } from "../../lib/lanesFilterFocus";
 import { useCommandPaletteLanePr } from "./commandPaletteLanePr";
 import { writeStoredProjectRoute } from "./projectRouteStorage";
 import { AddProjectMoreActions } from "../projects/AddProjectMoreActions";
@@ -990,11 +991,7 @@ export function CommandPalette({
         run: () => {
           navigate("/lanes");
           setTimeout(() => {
-            const input = document.getElementById("lanes-filter-input");
-            if (input instanceof HTMLInputElement) {
-              input.focus();
-              input.select();
-            }
+            focusShownLanesFilter();
           }, 30);
         },
       },

@@ -108,6 +108,9 @@ function LaneDiffPaneOnMachine({
   commitHeaderStart = null
 }: LaneDiffPaneProps & { runtimePin: OpenProjectBinding }) {
   const navigate = useNavigate();
+  // The panel library keys its groups by id across the app: a fixed id would
+  // join this pane to the same pane of another mounted page.
+  const panelScopeId = React.useId();
   const pin = runtimePin;
   // A foreign lane's diff stays read-only. Live sync watches the lane's own
   // machine through the pinned Files API, so it follows edits made there.
@@ -344,11 +347,11 @@ function LaneDiffPaneOnMachine({
         </div>
         <div className="flex-1 min-h-0">
           <Group
-            id={`diff-pane-commit:${selectedCommit.sha}`}
+            id={`${panelScopeId}diff-pane-commit:${selectedCommit.sha}`}
             orientation="horizontal"
             className="h-full min-h-0"
           >
-            <Panel id="diff-pane-commit-files" minSize="15%" defaultSize="32%" className="min-w-0">
+            <Panel id={`${panelScopeId}diff-pane-commit-files`} minSize="15%" defaultSize="32%" className="min-w-0">
               <div className="flex h-full min-h-0 flex-col">
                 <div className="flex h-8 shrink-0 items-center gap-2 px-3 text-[12px]">
                   <span className="font-medium" style={{ color: COLORS.textMuted }}>Files</span>
@@ -404,7 +407,7 @@ function LaneDiffPaneOnMachine({
               </div>
             </Panel>
             <ResizeGutter orientation="vertical" />
-            <Panel id="diff-pane-commit-content" minSize="30%" defaultSize="68%" className="min-w-0">
+            <Panel id={`${panelScopeId}diff-pane-commit-content`} minSize="30%" defaultSize="68%" className="min-w-0">
               {!selectedCommitFilePath ? (
                 <div className="flex h-full items-center justify-center p-3">
                   <EmptyState title="No files found" description="This commit may be empty." />

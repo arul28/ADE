@@ -467,7 +467,6 @@ function TimelineRow(props: TimelineRowProps) {
       data-index={index}
       data-event-id={event.id}
       data-event-type={event.type}
-      id={`pr-timeline-${event.id}`}
       style={{
         position: "absolute",
         top: 0,

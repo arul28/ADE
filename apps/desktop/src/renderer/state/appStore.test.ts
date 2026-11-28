@@ -55,6 +55,7 @@ import { createProjectAppStore, effectiveThemeId, flushWorkViewStatePersistForTe
 import { DEFAULT_APPLE_DEVICE_PREFERENCES } from "../../shared/appleDeviceSettings";
 import { rememberProjectOriginSummaries, resetProjectOriginMemory } from "../components/lanes/laneMachines";
 import { publishAccountStatus } from "../lib/account";
+import { accountScope } from "./accountScopedStorage";
 
 // ---------------------------------------------------------------------------
 // Helpers
@@ -652,15 +653,27 @@ describe("appStore", () => {
         displayName: "Acct",
       };
       const project = { rootPath: binding.rootPath, displayName: binding.displayName, baseRef: "main" } as any;
+      // The window follows the account status from load (in the app the store's import starts it).
+      accountScope();
       publishAccountStatus({ signedIn: true, userId: "user-a" } as any);
       const projectStore = createProjectAppStore(project, binding);
       registerProjectSurfaceStore(binding.key, projectStore);
-      (window.ade.lanes.listSnapshots as any).mockResolvedValueOnce([{
-        lane: { id: "lane-of-a", name: "A's lane" },
+      const laneRow = (id: string) => ({
+        lane: { id, name: id },
         runtime: { bucket: "idle", runningCount: 0, awaitingInputCount: 0, endedCount: 0, sessionCount: 0 },
         conflictStatus: null,
         stateSnapshot: null,
-      }]);
+      });
+      // This copy's reads, in order (other stores' reads answer nothing): A's
+      // list, then a read of A's still on its way when B signs in, then B's.
+      const readOfA: { answer: ((rows: unknown[]) => void) | null } = { answer: null };
+      const answers: Array<() => Promise<unknown[]>> = [
+        async () => [laneRow("lane-of-a")],
+        () => new Promise((resolve) => { readOfA.answer = resolve; }),
+        async () => [laneRow("lane-of-b")],
+      ];
+      (window.ade.lanes.listSnapshots as any).mockImplementation(async (_args: unknown, pin?: { key?: string }) =>
+        pin?.key === binding.key ? (answers.shift() ?? (async () => []))() : []);
       await projectStore.getState().refreshLanes();
       expect(projectStore.getState().lanes.map((lane) => lane.id)).toEqual(["lane-of-a"]);
       // A's own saved copy goes with the account change (accountOwnedCaches.test.ts).
@@ -669,6 +682,9 @@ describe("appStore", () => {
       const rowsOfA = { [binding.key]: [{ id: "session-of-a", laneId: "lane-of-a" }] as any[] };
       projectStore.setState({ sessionsCacheByProject: rowsOfA });
       useAppStore.setState((prev) => ({ sessionsCacheByProject: { ...prev.sessionsCacheByProject, ...rowsOfA } }));
+      // Another read of A's lanes is on its way when B signs in.
+      const readStillOut = projectStore.getState().refreshLanes();
+      await vi.waitFor(() => expect(readOfA.answer).not.toBeNull());
 
       publishAccountStatus({ signedIn: true, userId: "user-b" } as any);
       expect(projectStore.getState().lanes).toEqual([]);
@@ -678,7 +694,13 @@ describe("appStore", () => {
       retainProjectAppStoreState(projectStore, binding);
       expect(mockStorage.get(laneCacheKey(binding.key)) ?? "").not.toContain("lane-of-a");
       expect(useAppStore.getState().laneCacheByProject[binding.key]?.lanes ?? []).toEqual([]);
+
+      // A's read lands and is dropped; B's own read was made, and its lanes show.
+      readOfA.answer?.([laneRow("lane-of-a")]);
+      await readStillOut;
+      await vi.waitFor(() => expect(projectStore.getState().lanes.map((lane) => lane.id)).toEqual(["lane-of-b"]));
       releaseProjectAppStore(projectStore, binding);
+      (window.ade.lanes.listSnapshots as any).mockImplementation(async () => []);
     });
 
     it("setProjectHydrated tracks whether startup project hydration finished", () => {

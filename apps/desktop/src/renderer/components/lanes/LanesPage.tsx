@@ -61,7 +61,7 @@ import {
   type LanePaneDetailSelection,
 } from "./laneUtils";
 import { ProjectSidebarSlot, useHasProjectSidebar } from "../app/projectSidebar/ProjectSidebarSlot";
-import { LaneSidebarList, LANES_FILTER_INPUT_ID } from "./sidebar/LaneSidebarList";
+import { LaneSidebarList } from "./sidebar/LaneSidebarList";
 import { LaneSidebarBulkContextMenu } from "./sidebar/LaneSidebarBulkContextMenu";
 import { LaneSidebarContextMenu } from "./sidebar/LaneSidebarContextMenu";
 import { LaneSidebarBulkCatchUpDialog, type LaneBulkCatchUpTarget } from "./sidebar/LaneSidebarBulkCatchUpDialog";
@@ -1334,18 +1334,21 @@ export function LanesPage({ active = true }: { active?: boolean } = {}) {
   const kbNextTab = useMemo(() => getEffectiveBinding(keybindings, "lanes.select.nextTab", "]"), [keybindings]);
   const kbPrevTab = useMemo(() => getEffectiveBinding(keybindings, "lanes.select.prevTab", "["), [keybindings]);
 
+  // This page's own filter field: several Lanes pages stay mounted, so a
+  // document-wide lookup could find a parked page's field.
+  const filterInputRef = useRef<HTMLInputElement>(null);
   usePageKeydown((event) => {
     const targetIsTyping = isTypingTarget(event.target);
     if (!targetIsTyping && eventMatchesBinding(event, kbFilterFocus)) {
       event.preventDefault();
-      const input = document.getElementById(LANES_FILTER_INPUT_ID);
-      if (input instanceof HTMLInputElement) { input.focus(); input.select(); }
+      const input = filterInputRef.current;
+      if (input) { input.focus(); input.select(); }
       return;
     }
     if (targetIsTyping) {
       if (event.key === "Escape") {
         const focused = document.activeElement;
-        if (focused instanceof HTMLInputElement && focused.id === LANES_FILTER_INPUT_ID) {
+        if (focused instanceof HTMLInputElement && focused === filterInputRef.current) {
           event.preventDefault();
           if (laneFilter.length > 0) setLaneFilter("");
           else focused.blur();
@@ -2413,6 +2416,7 @@ export function LanesPage({ active = true }: { active?: boolean } = {}) {
 
   const laneList = (
     <LaneSidebarList
+      filterInputRef={filterInputRef}
       layout={sidebarLayout}
       onGroupByChange={setLaneGroupBy}
       collapsedGroupIds={laneCollapsedGroupSet}

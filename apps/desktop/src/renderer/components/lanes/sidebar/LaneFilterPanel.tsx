@@ -21,9 +21,6 @@ import { useProjectPageShown } from "../../../lib/projectPageShown";
  * only lanes no computer holds, and this is the one place to reach them.
  */
 
-/** The panel element's id, so the funnel can name what it controls. */
-export const LANE_FILTER_PANEL_ID = "lanes-filter-panel";
-
 const SECTION_LABEL_CLASS = "text-[9.5px] font-semibold uppercase tracking-[0.08em] text-muted-fg/50";
 const ROW_LABEL_CLASS = "w-[58px] shrink-0 text-[10.5px] text-muted-fg/75";
 const TRIGGER_CLASS = cn(
@@ -36,6 +33,8 @@ const TRIGGER_CLASS = cn(
 const CHECK_CLASS = "flex w-3 shrink-0 justify-center text-[var(--color-accent)]";
 
 export type LaneFilterPanelProps = {
+  /** The panel element's id, unique per page (several Lanes pages stay mounted), so the funnel can name what it controls. */
+  id: string;
   /** `All`, each computer, `ADE Cloud`, then the lanes without a computer. */
   entries: readonly LaneMachineFilterEntry[];
   /** `"all"`, a computer id, ADE Cloud, or the without-a-computer value. */
@@ -44,7 +43,7 @@ export type LaneFilterPanelProps = {
   className?: string;
 };
 
-export function LaneFilterPanel({ entries, value, onChange, className }: LaneFilterPanelProps) {
+export function LaneFilterPanel({ id, entries, value, onChange, className }: LaneFilterPanelProps) {
   // The stored value is already reduced to a listed entry where the list is
   // built; this only keeps the trigger readable if it ever arrives stale.
   const current = entries.find((entry) => entry.id === value) ?? entries[0] ?? null;
@@ -57,7 +56,7 @@ export function LaneFilterPanel({ entries, value, onChange, className }: LaneFil
   if (menuOpen && !pageShown) setMenuOpen(false);
   return (
     <div
-      id={LANE_FILTER_PANEL_ID}
+      id={id}
       data-testid="lane-filter-panel"
       className={cn("ade-chat-drawer-glass ade-lanes-filter-panel mx-2 mb-1.5 mt-1.5 flex flex-col gap-2.5 p-2.5", className)}
     >

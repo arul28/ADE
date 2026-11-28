@@ -1077,8 +1077,9 @@ function PrDetailPaneOnMachine({
     const shouldLoadImmediately = activeTab === "overview" || Boolean(deepLinkState.eventId);
     if (!shouldLoadImmediately || !pageShown) return undefined;
     const key = `${pr.id}|${activeTab}|${deepLinkState.eventId ?? ""}`;
+    // Marked read only once its answer is applied: a park, a cancel or a
+    // failure in between leaves it due, so the next show reads it.
     if (activityFetchKeyRef.current === key) return undefined;
-    activityFetchKeyRef.current = key;
     let cancelled = false;
     const hasLocalActivity = visibleActivityCountRef.current > 0;
     const delay = !deepLinkState.eventId && (hasLocalActivity || snapshotPrefillPendingRef.current)
@@ -1087,6 +1088,7 @@ function PrDetailPaneOnMachine({
     const timeoutId = window.setTimeout(() => {
       fetchActivity().then((events) => {
         if (!cancelled) {
+          activityFetchKeyRef.current = key;
           setActivity(events);
           updateDetailPaneWarmCache({ activity: events });
         }

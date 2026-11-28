@@ -434,12 +434,16 @@ export function GitHubTab({
   }, [active, currentHistoryPageLimit, loadSnapshot]);
 
   // A hot refresh armed just before the page was parked does not fire behind
-  // another project; the revisit read below catches up when it is shown.
+  // another project. It stays due: the revisit read below runs it on the next
+  // show even when the copy is younger than the revisit window, since it was
+  // armed for a change that copy does not have.
+  const hotRefreshDueRef = React.useRef(false);
   React.useEffect(() => {
     if (active || hotRefreshTimerRef.current == null) return;
     window.clearTimeout(hotRefreshTimerRef.current);
     hotRefreshTimerRef.current = null;
     hotRefreshUntilRef.current = 0;
+    hotRefreshDueRef.current = true;
   }, [active]);
 
   // Shown again after a while away: read once if the copy is older than the
@@ -449,11 +453,14 @@ export function GitHubTab({
     const wasActive = wasActiveRef.current;
     wasActiveRef.current = active;
     if (!active || wasActive) return;
-    if (Date.now() - lastSnapshotLoadedAtRef.current < GITHUB_TAB_REVISIT_CACHE_TTL_MS) return;
+    const hotRefreshDue = hotRefreshDueRef.current;
+    hotRefreshDueRef.current = false;
+    if (!hotRefreshDue && Date.now() - lastSnapshotLoadedAtRef.current < GITHUB_TAB_REVISIT_CACHE_TTL_MS) return;
     const includeExternalClosed =
       externalHistoryLoadedRef.current || filterRef.current !== "open";
     void loadSnapshot({
       silent: snapshotRef.current != null,
+      ...(hotRefreshDue ? { force: true, automaticRefresh: true } : {}),
       ...(includeExternalClosed ? { includeExternalClosed: true, historyPageLimit: currentHistoryPageLimit() } : {}),
     });
   }, [active, currentHistoryPageLimit, loadSnapshot]);
@@ -588,7 +595,10 @@ export function GitHubTab({
     }
     if (missingLinkedPrHydrationRef.current === missingLinkedPrId) return;
     missingLinkedPrHydrationRef.current = missingLinkedPrId;
-    void onRefreshAll({ prId: missingLinkedPrId }).catch(() => {});
+    void onRefreshAll({ prId: missingLinkedPrId }).catch(() => {
+      // A failed read stays due: the next run of this effect asks again.
+      if (missingLinkedPrHydrationRef.current === missingLinkedPrId) missingLinkedPrHydrationRef.current = null;
+    });
   }, [missingLinkedPrId, onRefreshAll]);
 
   const syntheticUnmappedId = selectedIsUnmapped && selectedItem
