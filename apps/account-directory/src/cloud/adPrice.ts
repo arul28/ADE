@@ -319,10 +319,12 @@ export function rateMoveStatements(env: GravityEnv, computer: ComputerRow, rate:
  */
 export function computerPriceStatements(env: GravityEnv, computer: ComputerRow, target: AdTargetRow | null, ctx: AdContext, now: number): D1PreparedStatement[] {
   const rates = computerRatesMilli(computer, ctx);
+  // A first message the create kept and hasn't counted yet holds as the read shows it (`withStoredFirstProof`).
+  const proofs = withStoredFirstProof(target, computer);
   // Off the ad price: from the end of its window when that ended (whatever the reason now: no use,
   // ads off after a free-model chat's window, the switch), else now (work begun, ads turned off).
   const offAd = (rate: number) => {
-    const until = adWindow(target, ctx, isChargedSmall(rates)).until;
+    const until = adWindow(proofs, ctx, isChargedSmall(rates)).until;
     const edge = computer.awake_since != null && until != null && until <= now ? fullPriceEdge(until, ctx, computer.awake_since, now) : now;
     return rateMoveStatements(env, computer, rate, null, edge, target);
   };
@@ -332,7 +334,7 @@ export function computerPriceStatements(env: GravityEnv, computer: ComputerRow, 
     if (computer.ad_full_milli == null && !v3Full) return [];
     return computer.ad_full_milli != null ? offAd(v2RateMilli(computer, ctx, now)) : rateMoveStatements(env, computer, v2RateMilli(computer, ctx, now), null, now);
   }
-  const decision = decidePrice(target, ctx, computer.awake_since, now, { smallLook: isChargedSmall(rates) });
+  const decision = decidePrice(proofs, ctx, computer.awake_since, now, { smallLook: isChargedSmall(rates) });
   if (decision.now === "ad") return rateMoveStatements(env, computer, rates.adMilli, rates.fullMilli, now);
   const work = decision.reason === "cli_session" || decision.reason === "automation" || decision.reason === "outside_agent";
   return computer.ad_full_milli != null && !work ? offAd(rates.fullMilli) : rateMoveStatements(env, computer, rates.fullMilli, null, now);

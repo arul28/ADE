@@ -8357,9 +8357,8 @@ describe("Pricing v3's ad price", () => {
     const keptPrice = () => live().filter((row) => kept.includes(String(row.instance_id))).map(({ rate, adFull }) => ({ rate, adFull }));
     expect(keptPrice()).toEqual(c.used ? [c.unsaved ? price : { rate: price.adFull, adFull: null }] : []);
     if (c.unsaved) {
-      clock += 11 * 60_000;
-      await harness.tick();
-      expect(keptPrice()).toEqual([{ rate: price.adFull, adFull: null }]);
+      const read = (await (await harness.send(OWNER, "GET", "/cloud/account", undefined, { [CLOUD_PRICING_HEADER]: CLOUD_PRICING_VERSION })).json()) as CloudAccountState;
+      expect(read.pricing?.computers.find((computer) => computer.instanceId === kept[0])?.adUntil).toBe(clock + 10 * 60_000);
     }
     expect(harness.rows("select chat_id, turn_id, instance_id from cloud_ad_proofs where turn_id like 'msg:%'")).toEqual([{ chat_id: LAUNCH_ID, turn_id: "msg:first-1", instance_id: rows[0]!.instance_id }]);
     // The owner's report counts the one message once, however many Retries.
