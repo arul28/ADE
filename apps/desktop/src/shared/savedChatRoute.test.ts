@@ -62,7 +62,7 @@ describe("readSavedChatAccount", () => {
   } as Row);
 
   it.each([
-    { name: "the saved chats name the computer deleted", chats: [row({ state: "deleted", deletedAt: 1, reason: "user" } as Row["computer"])], live: false, own: undefined, deleted: true },
+    { name: "the saved chats name the computer deleted", chats: [row({ state: "deleted", deletedAt: 1, reason: "idle" })], live: false, own: undefined, deleted: true },
     { name: "the saved chats say it exists, whatever a list says", chats: [row({ state: "exists" })], live: false, own: null, deleted: false },
     { name: "no ADE Cloud computer saved it (a lane moved to an own machine)", chats: [row(null)], live: false, own: null, deleted: false },
     { name: "no saved chat says, a recent list names it live", chats: [], live: true, own: null, deleted: false },

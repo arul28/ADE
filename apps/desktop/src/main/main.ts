@@ -10680,22 +10680,31 @@ app.whenReady().then(async () => {
         openRemote: async (accountMachineKey, projectId, projectRoot) => {
           // Never the focused window: a deeplink is a side errand, and rebinding
           // the window the user is working in throws away their project context.
-          const win = await acquireRemoteAttentionHostWindow();
-          if (!win || win.isDestroyed() || !ipcBridge) {
+          const host = await acquireRemoteAttentionHost();
+          // A window opened for an open that failed closes: the person stays where they were.
+          const dropHost = () => { if (host?.opened && !host.win.isDestroyed()) closeWindowWithoutPrompt(host.win); };
+          if (!host || host.win.isDestroyed() || !ipcBridge) {
+            dropHost();
             throw new Error(`No ${BRAND.NAME} window is available for the owning machine.`);
           }
-          const binding = await ipcBridge.openAttentionProject({
-            machineKey: accountMachineKey,
-            projectId,
-            rootPath: projectRoot,
-            machineName:
-              ipcBridge.resolveTargetNameForMachineKey(accountMachineKey),
-            windowId: win.id,
-          });
-          return matchingRemoteProjectWindow(binding.targetId, {
-            projectId: binding.projectId,
-            rootPath: binding.rootPath,
-          }) ?? win;
+          const win = host.win;
+          try {
+            const binding = await ipcBridge.openAttentionProject({
+              machineKey: accountMachineKey,
+              projectId,
+              rootPath: projectRoot,
+              machineName:
+                ipcBridge.resolveTargetNameForMachineKey(accountMachineKey),
+              windowId: win.id,
+            });
+            return matchingRemoteProjectWindow(binding.targetId, {
+              projectId: binding.projectId,
+              rootPath: binding.rootPath,
+            }) ?? win;
+          } catch (error) {
+            dropHost();
+            throw error;
+          }
         },
         deliverRemote: async (handle, ownedRequest) => {
           if (!(handle instanceof BrowserWindow) || handle.isDestroyed()) {
@@ -11184,9 +11193,6 @@ app.whenReady().then(async () => {
     const win = opened.windowId == null ? null : BrowserWindow.fromId(opened.windowId);
     return win && !win.isDestroyed() ? { win, opened: true } : null;
   };
-
-  const acquireRemoteAttentionHostWindow = async (): Promise<BrowserWindow | null> =>
-    (await acquireRemoteAttentionHost())?.win ?? null;
 
   /**
    * An open failed. When it failed because the copy's ADE Cloud computer is

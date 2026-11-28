@@ -143,6 +143,7 @@ struct ActivityRow: View {
         case .idle: return nil
         case .connecting(let machine): return "connecting to \(machine)"
         case .unreachable(let machine): return "could not reach \(machine)"
+        case .gone: return "its computer is no longer on your \(Brand.name) account"
         }
     }
 
