@@ -407,7 +407,10 @@ struct CloudSponsoredCard: View {
     pendingOn = consent == CloudSponsoredState.granted
     error = nil
     Task {
-      switch await cloudSaveSponsoredConsent(consent, confirmed: confirmed, since: since) {
+      // `noticeSeen`: this card shows when the phone's own account read is missing, and the
+      // server keeps it only for a Pricing v3 account. Without it, a yes here leaves the notice
+      // unseen and the first computer runs at the full price.
+      switch await cloudSaveSponsoredConsent(consent, confirmed: confirmed, since: since, noticeSeen: true) {
       case .success(let state): saved = state
       case .failure(let failure): error = failure.message
       }
