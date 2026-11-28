@@ -74,7 +74,7 @@ struct WorkSessionHandoffMenu: View {
   var body: some View {
     if isChat && (localHandoffAvailable || crossMachineHandoffAvailable || autoHandoffAvailable || move != nil) {
       Section {
-        Menu {
+        ADEMenu {
           moveItems
           if localHandoffAvailable {
             Button {
@@ -632,6 +632,7 @@ struct WorkAutoHandoffSheet: View {
             }
           }
           .pickerStyle(.menu)
+          .adeMenuHold()
           .tint(ADEColor.textPrimary)
         }
       }

@@ -136,8 +136,8 @@ export function lastActiveAtOf(computer: UseRow): number | null {
   return computer.last_active_at ?? computer.last_awake_at ?? computer.awake_since ?? null;
 }
 
-/** The instance as the list shows it, with its use facts. */
-export function withUseFacts(instance: CloudInstance, computer: UseRow | null | undefined): CloudInstance {
+/** The instance as the list shows it, with its use facts. `personStopped`: a Mac saving its drive after its person's Stop now. */
+export function withUseFacts(instance: CloudInstance, computer: UseRow | null | undefined, personStopped = false): CloudInstance {
   if (!computer) return instance;
   return {
     ...instance,
@@ -154,7 +154,7 @@ export function withUseFacts(instance: CloudInstance, computer: UseRow | null | 
     ignoredFiles: ignoredFilesOf(computer),
     deleteOnlyIfSaved: true,
     // A Mac says so, with its state and what it refuses; a Linux row adds nothing (an older app reads the same answer).
-    ...(isMacRow(computer) ? { os: "mac" as const, mac: macStateForClient(computer), unsupported: unsupportedActionsOf(computer) } : {}),
+    ...(isMacRow(computer) ? { os: "mac" as const, mac: macStateForClient(computer, personStopped), unsupported: unsupportedActionsOf(computer) } : {}),
   };
 }
 

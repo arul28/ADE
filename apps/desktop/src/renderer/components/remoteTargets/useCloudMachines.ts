@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from "react";
-import { cloudMachineSettling, type CloudMachinesResult } from "../../../shared/adeCloud";
+import { cloudMachineSettling, type CloudMachine, type CloudMachinesResult } from "../../../shared/adeCloud";
+import { cloudMacPhaseOf, cloudMacPhaseSettling } from "../../../shared/cloudMac";
 import { captureError } from "../../../shared/sentry/capture";
 import { extractError } from "../../lib/format";
 import { accountScopeGeneration, onAccountScopeChange } from "../../state/accountScopedStorage";
@@ -10,6 +11,9 @@ import { isChatLaunchSucceeded } from "../../../shared/chatLaunch";
 
 /** While a box is waking, sleeping or resizing, how often its state is read again. */
 const SETTLING_POLL_MS = 4_000;
+/** After the first minute of settling (a Mac waiting in the queue, a long save), the re-reads slow down to this. */
+const SETTLING_POLL_SLOW_MS = 15_000;
+const SETTLING_POLL_FAST_FOR_MS = 60_000;
 /** A box that never settles stops the quick re-reads after this; focus reads again. */
 const SETTLING_POLL_LIMIT_MS = 5 * 60_000;
 /** A surface that opens this soon after a read shares it instead of asking again. */
@@ -59,15 +63,25 @@ function clearSettlingTimer(): void {
   settlingTimer = null;
 }
 
+/**
+ * A box between two states. A Mac's `state` comes from the server's status,
+ * which reads "stopped" while the Mac still saves its drive (and "stopped"
+ * while it waits in the queue), so its own phase counts too.
+ */
+function cloudMachineSettlingNow(machine: Pick<CloudMachine, "state" | "mac">): boolean {
+  return cloudMachineSettling(machine.state) || (machine.mac != null && cloudMacPhaseSettling(cloudMacPhaseOf(machine.mac)));
+}
+
 function scheduleSettlingRead(result: CloudMachinesResult | null): void {
   clearSettlingTimer();
-  if (settlingSubscribers === 0 || !result?.machines.some((machine) => cloudMachineSettling(machine.state))) {
+  if (settlingSubscribers === 0 || !result?.machines.some(cloudMachineSettlingNow)) {
     settlingSince = null;
     return;
   }
   settlingSince ??= Date.now();
-  if (Date.now() - settlingSince > SETTLING_POLL_LIMIT_MS) return;
-  settlingTimer = window.setTimeout(load, SETTLING_POLL_MS);
+  const settlingFor = Date.now() - settlingSince;
+  if (settlingFor > SETTLING_POLL_LIMIT_MS) return;
+  settlingTimer = window.setTimeout(load, settlingFor < SETTLING_POLL_FAST_FOR_MS ? SETTLING_POLL_MS : SETTLING_POLL_SLOW_MS);
 }
 
 function load(): void {
@@ -130,6 +144,8 @@ function subscribeWith(listener: () => void, settle: boolean): () => void {
   if (settle) settlingSubscribers += 1;
   if (first) startWatching();
   if (first || Date.now() - lastReadAt > JOIN_LAST_READ_MS) load();
+  // Joined a fresh read that a quiet surface started: the settle re-reads start from it.
+  else if (settle && settlingTimer == null && !snapshot.loading) scheduleSettlingRead(snapshot.result);
   return () => {
     listeners.delete(listener);
     if (settle) {

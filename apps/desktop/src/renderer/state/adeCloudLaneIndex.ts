@@ -151,10 +151,27 @@ function noteCloudLaneComputers(
 }
 
 /**
+ * DAEX Cloud computers this window deleted (`forgetCloudLaneComputer`), by id
+ * and machine key: the machine lists can still show one as online for a while
+ * after, under its own name, so a suggestion never offers it.
+ */
+const forgotten = new Set<string>();
+
+/** Whether a machine is a DAEX Cloud computer this window deleted (`forgetCloudLaneComputer`). */
+export function isForgottenAdeCloudComputer(machine: { hostname?: string | null; machineKey?: string | null }): boolean {
+  const host = machine.hostname?.trim().toLowerCase() ?? "";
+  const key = machine.machineKey?.trim() ?? "";
+  return (host !== "" && forgotten.has(host)) || (key !== "" && forgotten.has(key));
+}
+
+/**
  * Drops one lane computer at once, after this window freed or deleted it, so a
  * chat's chip and the machine lists stop naming it before the next read.
  */
-export function forgetCloudLaneComputer(instanceId: string): void {
+export function forgetCloudLaneComputer(instanceId: string, machineKey: string | null = null): void {
+  const gone = state.cloudComputers.find((computer) => computer.instanceId === instanceId);
+  forgotten.add(instanceId.toLowerCase());
+  for (const key of [gone?.machineKey, machineKey]) if (key?.trim()) forgotten.add(key.trim());
   const computers = state.computers.filter((computer) => computer.instanceId !== instanceId);
   const cloudComputers = state.cloudComputers.filter((computer) => computer.instanceId !== instanceId);
   if (computers.length === state.computers.length && cloudComputers.length === state.cloudComputers.length) return;

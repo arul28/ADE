@@ -179,6 +179,12 @@ struct CloudFreeModelsState: Decodable, Equatable {
     return modelIds.contains { workAdeFreeModel(modelId: $0)?.alias == model.alias }
   }
 
+  /// The pickers offer this model: listed, and not turned off in Settings
+  /// (`declined`); the Settings card turns them back on (the desktop's rule).
+  func offers(_ modelId: String) -> Bool {
+    consent != CloudSponsoredState.declined && lists(modelId)
+  }
+
   /// What the one-time sheet says, as the server's terms say it
   /// (`CLOUD_FREE_MODELS_TERMS_VERSION`).
   static let sheetTitle = "\(Brand.name) Free Models show ads"

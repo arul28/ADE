@@ -4890,13 +4890,13 @@ private struct WorkChatComposerDraftInput: View {
   @ViewBuilder
   private var stopAndSendSettingsMenu: some View {
     Section {
-      Menu {
+      ADEMenu {
         // Written bottom-up: the menu opens upward from the composer and iOS
         // lays items out nearest-first, so this reads Send, then Stop, each
         // listing its modes in table order.
         // Buttons, not a Picker: a mode the provider cannot honour is listed
         // disabled with the reason under it, as on desktop.
-        Menu {
+        ADEMenu {
           let current = stopAndSendSettingsCurrentStopMode
           let childCount = activeChildChatCount
           ForEach(stopAndSendSettingsStopModes.reversed(), id: \.self) { mode in

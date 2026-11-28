@@ -45,19 +45,13 @@ final class SyncMenuSafePublisher: ObservableObject {
 
   private func forward() {
     guard heldPublish == nil else { return }
-    guard Self.menuIsPresented() else {
+    guard let held = Self.presentedMenu() else {
       objectWillChange.send()
       return
     }
-    // One publish stands for every change made while the menu was up. Held
-    // `maxHold` at most, so a menu container that lingers can never freeze
-    // the screens: they then update at that pace instead. Long, because the
-    // release itself rebuilds an open menu (10 s cut a reader off mid-menu).
+    // One publish stands for every change made while the menu was up.
     heldPublish = Task { @MainActor [weak self] in
-      let started = ContinuousClock.now
-      while Self.menuIsPresented(), ContinuousClock.now - started < Self.maxHold {
-        try? await Task.sleep(for: .milliseconds(150))
-      }
+      await Self.menuClosed(holding: held)
       guard let self else { return }
       self.heldPublish = nil
       self.objectWillChange.send()
@@ -67,17 +61,46 @@ final class SyncMenuSafePublisher: ObservableObject {
   /// A native menu (a `Menu`, a context menu) is up in one of the app's
   /// windows: UIKit adds its container straight to the window while it shows.
   static func menuIsPresented() -> Bool {
-    for scene in UIApplication.shared.connectedScenes {
+    presentedMenu() != nil
+  }
+
+  private static var presentedMenuCache: (at: CFTimeInterval, menu: ObjectIdentifier?) = (-1, nil)
+
+  /// The visible menu container, if any. Cached for one frame: every held
+  /// menu asks on each update (`ADEMenu`).
+  static func presentedMenu() -> ObjectIdentifier? {
+    let now = CACurrentMediaTime()
+    if now - presentedMenuCache.at < 0.008 { return presentedMenuCache.menu }
+    var found: ObjectIdentifier?
+    search: for scene in UIApplication.shared.connectedScenes {
       guard let windowScene = scene as? UIWindowScene,
             windowScene.activationState != .background
       else { continue }
       for window in windowScene.windows where !window.isHidden {
-        for view in window.subviews where NSStringFromClass(type(of: view)).contains("ContextMenuContainer") {
-          return true
+        for view in window.subviews
+        where !view.isHidden && view.alpha > 0.01
+          && NSStringFromClass(type(of: view)).contains("ContextMenuContainer") {
+          found = ObjectIdentifier(view)
+          break search
         }
       }
     }
-    return false
+    presentedMenuCache = (now, found)
+    return found
+  }
+
+  /// Returns once the menu open now closes, or another menu replaces it (so a
+  /// second menu opened right after the first shows fresh values), and after
+  /// `maxHold` at most: a container that lingers can never freeze the screens.
+  /// Long, because the release itself rebuilds an open menu (10 s cut a
+  /// reader off mid-menu).
+  /// `held` is read when the hold starts, so a menu that replaces it before
+  /// the waiting task runs still ends the wait.
+  static func menuClosed(holding held: ObjectIdentifier) async {
+    let started = ContinuousClock.now
+    while presentedMenu() == held, ContinuousClock.now - started < maxHold {
+      try? await Task.sleep(for: .milliseconds(150))
+    }
   }
 }
 
@@ -88,3 +111,4 @@ extension SyncService {
     ObservedObject(wrappedValue: self).projectedValue
   }
 }
+

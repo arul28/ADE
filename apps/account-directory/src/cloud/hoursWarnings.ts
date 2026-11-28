@@ -74,6 +74,9 @@ const WARNINGS: Record<Exclude<CloudHoursState, "none">, {
   },
 };
 
+/** Whether `state` has a warning this period hasn't sent yet. */
+export const hoursWarningDue = (account: AccountRow, state: CloudHoursState): boolean => state !== "none" && account[WARNINGS[state].column] == null;
+
 /**
  * Sends the account's warning for `state` once a period. The thresholds count
  * the one balance (`credits.ts`), the iPhone's use included.

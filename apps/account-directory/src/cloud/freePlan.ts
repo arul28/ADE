@@ -7,7 +7,7 @@ import {
   type CloudFreePlan,
 } from "./contract";
 import { CLOUD_PLANS, FREE_INCLUDED_MILLI } from "./plans";
-import { PAID_RULES_SQL, accountRules, isProduction, logCloud, reportCloudFailure, type AccountRow, type CloudEnv } from "./store";
+import { PAID_RULES_SQL, accountRules, isProduction, logCloud, reportCloudFailure, shownRulesOf, type AccountRow, type CloudEnv } from "./store";
 
 /**
  * One free plan per physical computer (README, "Referrals and the free plan").
@@ -255,10 +255,16 @@ async function settle(env: CloudEnv, account: AccountRow, signal: CloudComputerS
   if (account.free_refused_at != null) await restore(env, account, signal.platform, ctx);
 }
 
-/** The dashboard's free-plan state for an account; `hasClaim` from `cloud_free_plan_claims`. */
-export function freePlanOf(account: Pick<AccountRow, "plan" | "stripe_status" | "free_refused_at">, hasClaim: boolean): CloudFreePlan {
-  if (account.free_refused_at != null && !hasClaim) {
-    return { state: "refused", sentence: accountRules(account) === "free" ? cloudFreePlanRefusedSentence(CLOUD_PLANS.plus.includedMilli) : null };
+/**
+ * The dashboard's free-plan state for an account; `hasClaim` from `cloud_free_plan_claims`;
+ * `creditScale`: the credits the reading app shows. Refused only while the person sees Free
+ * rules (`shownRulesOf`: the account test tool's plan too): a paid plan has no free plan to
+ * refuse, and apps that draw their own line from `refused` show none there. Read again on
+ * every account read, so a move back to Free shows it.
+ */
+export function freePlanOf(account: Pick<AccountRow, "plan" | "stripe_status" | "free_refused_at" | "test_plan">, hasClaim: boolean, creditScale: number): CloudFreePlan {
+  if (account.free_refused_at != null && !hasClaim && shownRulesOf(account) === "free") {
+    return { state: "refused", sentence: cloudFreePlanRefusedSentence(CLOUD_PLANS.plus.includedMilli, creditScale) };
   }
   return { state: hasClaim ? "claimed" : "unclaimed", sentence: null };
 }

@@ -917,34 +917,50 @@ struct WorkNewChatScreen: View {
     cloudLaunches.catalog?.providers.first { $0.provider == provider }
   }
 
+  /// What this start runs on: a Mac always uses credits; otherwise the
+  /// server picks the size (a new lane's default, or the lane's computer).
+  private var cloudStartSize: CloudStartSize {
+    cloudMac && cloudMacOffer != nil ? .usesCredits : .unknown
+  }
+
   /// The footnote under the composer while ADE Cloud is picked: why it
-  /// can't start work now, or what a model that signs in on the desktop needs.
-  private var cloudFootnote: String? {
+  /// can't start work now, what a model that signs in on the desktop needs,
+  /// or that only a Small still runs at 0 credits. `warns` draws it orange.
+  private var cloudFootnote: (text: String, warns: Bool)? {
     guard isCloudSelected else { return nil }
-    if let refusal = cloudStore.doingRefusal { return refusal }
+    if let refusal = cloudStore.startRefusal(cloudStartSize) { return (refusal, true) }
     if let entry = cloudProviderEntry, entry.remoteSignIn == "desktop" {
       // The desktop's sign-in already reached ADE Cloud: nothing to do.
       if cloudLaunches.carriedSignIns[entry.provider] == true {
-        return "Uses your \(entry.label) sign-in from \(Brand.name) desktop."
+        return ("Uses your \(entry.label) sign-in from \(Brand.name) desktop.", false)
       }
-      return cloudDesktopSignInSentence(label: entry.label)
+      return (cloudDesktopSignInSentence(label: entry.label), false)
     }
     if cloudLaunches.catalog != nil, cloudProviderEntry?.models.contains(where: { $0.id == modelId }) != true {
-      return "Pick a model \(Brand.cloudName) runs."
+      return ("Pick a model \(Brand.cloudName) runs.", false)
     }
+    if let line = cloudStore.account.flatMap(cloudSmallStillRunsLine) { return (line, true) }
     return nil
   }
 
-  /// The lanes of the chosen machine.
+  /// The lanes of the chosen machine. A focused cloud lane computer exists
+  /// for its one lane: its main checkout is only the clone that lane came
+  /// from, so it is left out (the desktop's rule, `crossMachineLanes.ts`).
   private var visibleLanes: [LaneSummary] {
-    selectedMachineKey == nil ? lanes : remoteLanes
+    guard selectedMachineKey == nil else { return remoteLanes }
+    return focusedIsCloudComputer ? lanes.filter { $0.laneType != "primary" } : lanes
+  }
+
+  private var focusedIsCloudComputer: Bool {
+    syncService.isCloudFleetKey(syncService.focusedMachineKey)
   }
 
   private var defaultNewSessionLane: LaneSummary? {
     if let preferredLaneId, let lane = visibleLanes.first(where: { $0.id == preferredLaneId }) {
       return lane
     }
-    return workNewChatPrimaryLane(visibleLanes)
+    // A cloud lane computer has no main checkout listed: its own lane.
+    return workNewChatPrimaryLane(visibleLanes) ?? (focusedIsCloudComputer && selectedMachineKey == nil ? visibleLanes.first : nil)
   }
 
   private var selectedConcreteLane: LaneSummary? {
@@ -1089,13 +1105,18 @@ struct WorkNewChatScreen: View {
         }
 
         if let cloudFootnote {
-          Text(cloudFootnote)
+          Text(cloudFootnote.text)
             .font(.caption)
-            .foregroundStyle(cloudStore.doingRefusal != nil ? ADEColor.warning : ADEColor.textSecondary)
+            .foregroundStyle(cloudFootnote.warns ? ADEColor.warning : ADEColor.textSecondary)
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 14)
             .adeInspectable("Work.NewChat.CloudFootnote")
+          if let account = cloudStore.account, cloudAdsLetSmallRun(account, size: cloudStartSize) {
+            CloudTurnOnAdsButton()
+              .frame(maxWidth: .infinity, alignment: .leading)
+              .padding(.horizontal, 14)
+          }
         }
 
         launchSelectionRow
@@ -1815,8 +1836,11 @@ struct WorkNewChatScreen: View {
     )
     guard !launchAccountState.error,
           launchAccountState.loadedScope == launchAccountsScope else { return }
+    // A pick that is no longer a choice (signed out, or now the only working
+    // login, which is the machine default) is dropped, so the Account row and
+    // pill always name what the launch sends.
     if let selectedLaunchAccountId,
-       !launchAccountState.accounts.contains(where: { $0.id == selectedLaunchAccountId && $0.canTakeChats }) {
+       !launchAccountChoices.contains(where: { $0.id == selectedLaunchAccountId }) {
       self.selectedLaunchAccountId = nil
     }
   }
@@ -1880,45 +1904,65 @@ struct WorkNewChatScreen: View {
     }
   }
 
-  /// The launch options, drawn by the composer's ⋯ menu: which account the run
-  /// starts on, and the issues it starts with.
+  /// The account the launch runs on, as one row that opens a submenu: the
+  /// full email addresses would otherwise fill the ⋯ menu.
   @ViewBuilder
-  private var launchOptionsMenu: some View {
+  private var launchAccountMenu: some View {
     let accounts = launchAccountChoices
     // ADE Cloud signs its computer in with your logins; there is no machine
     // account list to pick from.
     if !isCloudSelected, launchAccountState.error || !accounts.isEmpty {
-      Section("Account") {
-        Button {
-          selectedLaunchAccountId = nil
+      Section {
+        ADEMenu {
+          Button {
+            selectedLaunchAccountId = nil
+          } label: {
+            launchMenuRow(
+              "Machine default",
+              subtitle: "Picked by the machine",
+              checked: selectedLaunchAccountId == nil
+            )
+          }
+          Section {
+            if let failure = launchAccountState.failure {
+              if failure == .retryable {
+                Button {
+                  Task { await loadLaunchAccounts() }
+                } label: {
+                  Label("Couldn't load accounts. Retry", systemImage: "arrow.clockwise")
+                }
+                .accessibilityIdentifier("Work.NewChat.AccountRetry")
+              } else {
+                Text("Accounts aren't available on this machine.")
+              }
+            } else {
+              ForEach(accounts) { account in
+                Button {
+                  selectedLaunchAccountId = account.id
+                } label: {
+                  launchAccountMenuRow(account, checked: selectedLaunchAccount?.id == account.id)
+                }
+              }
+            }
+          }
         } label: {
-          launchMenuRow("Default (machine picks)", checked: selectedLaunchAccountId == nil)
-        }
-        if let failure = launchAccountState.failure {
-          if failure == .retryable {
-            Button {
-              Task { await loadLaunchAccounts() }
-            } label: {
-              Label("Couldn't load accounts. Retry", systemImage: "arrow.clockwise")
-            }
-            .accessibilityIdentifier("Work.NewChat.AccountRetry")
-          } else {
-            Text("Accounts aren't available on this machine.")
-          }
-        } else {
-          ForEach(accounts) { account in
-            Button {
-              selectedLaunchAccountId = account.id
-            } label: {
-              launchMenuRow(
-                account.displayName + (account.isDefault ? " (default)" : ""),
-                checked: selectedLaunchAccount?.id == account.id
-              )
-            }
+          Label {
+            Text("Account")
+            Text(selectedLaunchAccount?.displayName ?? "Machine default")
+          } icon: {
+            Image(systemName: "person.crop.circle")
           }
         }
+        .accessibilityIdentifier("Work.NewChat.AccountMenu")
       }
     }
+  }
+
+  /// The launch options, drawn by the composer's ⋯ menu: which account the run
+  /// starts on, and the issues it starts with.
+  @ViewBuilder
+  private var launchOptionsMenu: some View {
+    launchAccountMenu
     if (canAttachLinearLaunchIssue && syncService.linearConnected)
         || githubIssuesAvailable
         || !launchIssues.isEmpty {
@@ -1951,12 +1995,26 @@ struct WorkNewChatScreen: View {
   }
 
   @ViewBuilder
-  private func launchMenuRow(_ title: String, checked: Bool) -> some View {
+  private func launchMenuRow(_ title: String, subtitle: String? = nil, checked: Bool) -> some View {
     if checked {
       Label(title, systemImage: "checkmark")
     } else {
       Text(title)
     }
+    if let subtitle { Text(subtitle) }
+  }
+
+  /// An email reads as its name with the domain beneath it, so a long
+  /// address no longer wraps mid-word in a narrow menu.
+  private func launchAccountMenuRow(_ account: ProviderAccount, checked: Bool) -> some View {
+    let (title, domain) = account.menuNameParts
+    var details = [domain].compactMap { $0 }
+    if account.isDefault { details.append("machine default") }
+    return launchMenuRow(
+      title,
+      subtitle: details.isEmpty ? nil : details.joined(separator: " · "),
+      checked: checked
+    )
   }
 
   private func launchOptionPill(systemImage: String, title: String) -> some View {
@@ -2268,7 +2326,7 @@ struct WorkNewChatScreen: View {
   /// opens at once, as a launch on a computer of your own does: the message,
   /// the setup steps (with Retry when the start fails), then the chat.
   private func submitOnCloud(opener: String, rawText: String, attachments: [WorkChatInputAttachment]) async -> Bool {
-    if let refusal = cloudStore.doingRefusal {
+    if let refusal = cloudStore.startRefusal(cloudStartSize) {
       errorMessage = refusal
       return false
     }

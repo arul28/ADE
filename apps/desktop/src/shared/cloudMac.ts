@@ -29,7 +29,7 @@ export const CLOUD_MAC_STOP_SEEN_SETTING_KEY = "cloudMacStopSeen";
 /** The synced account setting: Settings' "How a DAEX Cloud Mac works" box was read. */
 export const CLOUD_MAC_EXPLAINER_READ_SETTING_KEY = "cloudMacExplainerRead";
 
-/** How long a Mac takes to start, in the server's words ("in under a minute"); never the catalog's seconds. */
+/** How long a Mac takes to start, in the server's words ("in a minute or two"); never the catalog's seconds. */
 export { CLOUD_MAC_START_WORDS } from "../../../account-directory/src/cloud/contract";
 
 export const CLOUD_MAC_NAME = `${BRAND.CLOUD_NAME} Mac`;
@@ -168,6 +168,22 @@ export function cloudMacPhaseOf(mac: CloudMacState | null | undefined, status?: 
   if (status === "running") return "running";
   if (status === "starting" || status === "provisioning" || status === "waking") return "starting";
   return "stopped";
+}
+
+/** A Mac between two resting phases (queued, starting, saving its drive): its list reads again until it rests. */
+export function cloudMacPhaseSettling(phase: CloudMacPhase | null | undefined): boolean {
+  return phase === "queued" || phase === "starting" || phase === "stopping";
+}
+
+/**
+ * What a Mac that isn't on costs now, the same words in the Settings row and
+ * the menus: it is charged only while on. Null while it is on (its price shows).
+ */
+export function cloudMacIdlePriceText(phase: CloudMacPhase | null | undefined): string | null {
+  if (!phase || phase === "running") return null;
+  if (phase === "queued") return "Nothing while it waits";
+  if (phase === "starting") return "Nothing until it's on";
+  return "Nothing while stopped";
 }
 
 /** The state word for a computer the server can't wake or send to now (`CloudMachine.unavailable`). */

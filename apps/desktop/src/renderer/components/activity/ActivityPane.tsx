@@ -13,7 +13,7 @@ import {
   type AttentionAction,
   type AttentionItem,
 } from "../../../shared/types";
-import { relativeWhen } from "../../lib/format";
+import { ipcErrorMessage, relativeWhen } from "../../lib/format";
 import { openAdeDeeplink } from "../../lib/openExternal";
 import {
   ADE_BROWSER_VIEW_OCCLUSION_END_EVENT,
@@ -43,9 +43,9 @@ import { Banner } from "../ui/notice/Banner";
 import "./Activity.css";
 import { BRAND } from "../../../shared/brand";
 
+/** The sentence an open failed with, without the IPC wrapper ("Error invoking remote method …"). */
 function navigationErrorMessage(error: unknown): string {
-  if (error instanceof Error && error.message.trim()) return error.message.trim();
-  return `${BRAND.NAME} couldn’t open the exact machine and project for this item.`;
+  return ipcErrorMessage(error).trim() || `${BRAND.NAME} couldn’t open the exact machine and project for this item.`;
 }
 
 /**

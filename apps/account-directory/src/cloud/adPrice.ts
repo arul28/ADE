@@ -21,7 +21,7 @@ import { readCloudSettings, settingChangedAt, type CloudSettings } from "./setti
 import { readConsent, sponsoredRequester, startsOnFor, yesHolds, type ConsentRow, type SponsoredRequester } from "./sponsoredConsent";
 import { freeRuleCharges, smallLookUntil } from "./sponsoredSmall";
 import { adTerms, gravitySwitches, pricingV3Mode, pricingV3Reaches, type PricingV3Mode, type SponsoredMode } from "./sponsoredSwitch";
-import { isPendingId, logCloud, reportCloudFailure, restartStretchAtStatements, shownPlanIdOf, statusGuard, type AccountRow, type ComputerRow } from "./store";
+import { isPendingId, loadAccount, logCloud, reportCloudFailure, restartStretchAtStatements, shownPlanIdOf, statusGuard, type AccountRow, type ComputerRow } from "./store";
 
 /**
  * Pricing v3: the ad price (`docs/features/ade-cloud/README.md`, "Plans,
@@ -41,7 +41,7 @@ import { isPendingId, logCloud, reportCloudFailure, restartStretchAtStatements, 
  *    account that pays for the computer, once per (account, chat, turn);
  * 3. its brain reports no full-price work while it is awake (an agent CLI
  *    session, an automation), and no outside agent sent it a message through
- *    the account server since its last idle report.
+ *    the account server whose turn may still run (`noteActivityReport`).
  *
  * The rate lives on the computer row (`multiplier_milli`) and the meter's
  * stretches charge it, as a resize does: this module is the one writer that
@@ -63,7 +63,7 @@ export type AdTargetRow = {
   full_work_at: number | null;
   /** An outside agent sent one of its chats a message through the account server (`chatMessages.ts`), or made it. */
   outside_at: number | null;
-  /** The brain's first busy report after that message (its turn began); its next idle report ends the hold. */
+  /** The brain's first report with an agent running after that message (its turn began); its next report with no agent and no full-price work ends the hold. */
   outside_busy_at: number | null;
 };
 
@@ -146,9 +146,9 @@ export function readFullPriceWork(value: unknown): CloudFullPriceWork[] {
   return CLOUD_FULL_PRICE_WORK.filter((kind) => list.includes(kind));
 }
 
-/** An outside agent's message holds the full price at most this long with no idle report (a brain that never sent one). */
+/** An outside agent's message holds the full price at most this long with no report that ends its turn (a brain that never sent one). */
 const OUTSIDE_AGENT_HOLD_MS = 6 * 60 * 60_000;
-/** An outside agent's message whose turn never began (no busy report since) holds the full price this long. */
+/** An outside agent's message whose turn never began (no report with an agent running since) holds the full price this long. */
 export const OUTSIDE_AGENT_NO_TURN_MS = 30 * 60_000;
 
 export type PriceDecision = { now: "ad" | "full"; reason: CloudFullPriceReason | null; adUntil: number | null };
@@ -191,8 +191,8 @@ export function decidePrice(
   // computer's sleep clears it (`statusChangeStatements`). Not the stretch, which every rate move restarts.
   const work = awakeSince != null ? readFullPriceWork(target?.full_work ?? null) : [];
   if (work.length) return { now: "full", reason: work[0]!, adUntil: null };
-  // An outside agent's message (or computer) through the account server: until the brain's idle report
-  // after the turn it began, whatever order other reports came in (`noteActivityReport`).
+  // An outside agent's message (or computer) through the account server: until the brain's report with no
+  // agent after the turn it began, whatever order other reports came in (`noteActivityReport`).
   if (awakeSince != null && outsideHolds(target, now)) return { now: "full", reason: "outside_agent", adUntil: null };
   if (live) return { now: "ad", reason: null, adUntil: until };
   const unverified = target?.unverified_at != null && target.unverified_at >= (proof ?? 0) && target.unverified_at + ctx.windowMs > now;
@@ -680,6 +680,18 @@ export async function countAdProof(
   return { counted: true };
 }
 
+/**
+ * The read of a new computer whose create's first message isn't counted yet
+ * (`ad_first_proof`, counted by the next tick at the latest): its window from
+ * the create, as `countStoredFirstProof` will count it (a row not adopted
+ * yet too), so the price shown is the rate its reservation already gave it.
+ */
+function withStoredFirstProof(target: DecisionTarget | null, computer: Pick<ComputerRow, "created_at" | "ad_first_proof">): DecisionTarget | null {
+  if (!readFirstProof(computer.ad_first_proof)) return target;
+  const base: DecisionTarget = target ?? { proof_at: null, fm_proof_at: null, unverified_at: null, full_work: null, outside_at: null, outside_busy_at: null };
+  return { ...base, proof_at: Math.max(base.proof_at ?? computer.created_at, computer.created_at) };
+}
+
 /** `cloud_computers.ad_first_proof` as written by the create's reservation (`[chat id, message id]`), or null. */
 export function readFirstProof(value: string | null | undefined): { chatId: string; messageId: string } | null {
   if (!value) return null;
@@ -711,6 +723,47 @@ export async function countStoredFirstProof(env: GravityEnv, account: AccountRow
   }
 }
 
+/**
+ * A Retry left the computer a launch's first message was counted for
+ * (`restartFailedLaunch`: deleted, or kept as the person's computer when they
+ * used it): that proof row goes, with its day's count, so the Retry's create
+ * counts the message once for the new computer, at the price with ads, and the
+ * owner's report still counts one message once. A kept computer's window ends
+ * with the proof (its `proof_at` falls back to its other proofs), so only the
+ * new computer has the price with ads from that message.
+ */
+export async function releaseFirstProof(env: GravityEnv, userId: string, instanceId: string, messageId: string, now: number): Promise<void> {
+  try {
+    if (!(await releaseFirstProofRows(env, userId, instanceId, messageId))) return;
+    // A kept computer goes back to the full price at once; nothing for a deleted one.
+    await syncAccountPrices(env, await loadAccount(env, userId, now), now, { instanceIds: [instanceId] });
+  } catch (error) {
+    // Never fails the Retry: at worst its computer starts at the full price, as before.
+    reportCloudFailure("cloud.ad_price.first_proof_release_failed", { message: error instanceof Error ? error.message : "unknown" });
+  }
+}
+
+async function releaseFirstProofRows(env: GravityEnv, userId: string, instanceId: string, messageId: string): Promise<boolean> {
+  const counted = await env.DB.prepare("select chat_id, turn_id, kind, phone_id, at from cloud_ad_proofs where user_id = ? and instance_id = ? and turn_id in (?, ?)")
+    .bind(userId, instanceId, `msg:${messageId}`, `new:${messageId}`)
+    .all<{ chat_id: string; turn_id: string; kind: "reply" | "sent"; phone_id: string | null; at: number }>();
+  const rows = counted.results ?? [];
+  if (rows.length === 0) return false;
+  await env.DB.batch([
+    ...rows.flatMap((row) => [
+      // Lowered only while the row is still there: two releases of one row lower it once.
+      env.DB.prepare(`
+        update cloud_sponsored_days set count = count - 1 where day = ? and user_id = '*' and kind = ? and count > 0
+          and exists (select 1 from cloud_ad_proofs where user_id = ? and chat_id = ? and turn_id = ?)
+      `).bind(utcDay(row.at), `${row.kind === "reply" ? "proof" : "sent"}:${productOf({ instanceId, phoneId: row.phone_id }, false)}`, userId, row.chat_id, row.turn_id),
+      env.DB.prepare("delete from cloud_ad_proofs where user_id = ? and chat_id = ? and turn_id = ?").bind(userId, row.chat_id, row.turn_id),
+    ]),
+    env.DB.prepare("update cloud_ad_targets set proof_at = (select max(at) from cloud_ad_proofs where user_id = ? and instance_id = ?) where target = ?")
+      .bind(userId, instanceId, instanceId),
+  ]);
+  return true;
+}
+
 /** The day's count of proofs by product (`proof:<product>` for replies, `sent:<product>` for messages), for the owner's report: added only with the proof's own row. */
 function countProofStatement(env: GravityEnv, day: string, kind: string, userId: string, chatId: string, turnId: string, now: number): D1PreparedStatement {
   return env.DB.prepare(`
@@ -730,17 +783,22 @@ async function v3Reaches(env: GravityEnv, userId: string): Promise<boolean> {
 /**
  * The newest activity report of a computer's brain (`POST .../activity`, one
  * sent late never comes here): the full-price work it names, and the turn of
- * an outside agent's message. A busy report after that message means its turn
- * began; the idle report after it ends the hold. Moves the computer to the
- * price it now has. Never fails the report.
+ * an outside agent's message. A report with an agent running after that
+ * message means its turn began; the next one with no agent and no full-price
+ * work ends the hold. Not the brain's busy flag: a waiting provider sign-in
+ * or a lane launch keeps the brain busy (and the computer awake) with no
+ * agent, and must not hold the full price. Moves the computer to the price
+ * it now has. Never fails the report.
  */
-export async function noteActivityReport(env: GravityEnv, computer: ComputerRow, report: Pick<CloudComputerActivityReport, "busy" | "fullPriceWork">, now: number): Promise<void> {
+export async function noteActivityReport(env: GravityEnv, computer: ComputerRow, report: Pick<CloudComputerActivityReport, "runningAgents" | "fullPriceWork">, now: number): Promise<void> {
   try {
     const work = report.fullPriceWork ?? [];
     // None (an older brain leaves the field out, which means none too) only clears what was kept, and
     // never adds a row. Work is kept only while Pricing v3 reaches the account: nothing kept at `off`
     // turns into a price when it comes on (the brain reports again on its next change).
     const keep = work.length > 0 && (await v3Reaches(env, computer.user_id));
+    const turnBegan = report.runningAgents > 0;
+    const turnEnded = !turnBegan && work.length === 0;
     const statements = [
       keep
         ? env.DB.prepare(`
@@ -750,13 +808,15 @@ export async function noteActivityReport(env: GravityEnv, computer: ComputerRow,
         `).bind(computer.instance_id, computer.user_id, JSON.stringify(work), now, now)
         : env.DB.prepare("update cloud_ad_targets set full_work = '[]', full_work_at = ?, updated_at = ? where target = ? and coalesce(full_work, '[]') <> '[]'")
           .bind(now, now, computer.instance_id),
-      report.busy
-        ? env.DB.prepare("update cloud_ad_targets set outside_busy_at = ? where target = ? and outside_at is not null and outside_busy_at is null").bind(now, computer.instance_id)
-        : env.DB.prepare("update cloud_ad_targets set outside_at = null, outside_busy_at = null, updated_at = ? where target = ? and outside_busy_at is not null").bind(now, computer.instance_id),
+      ...(turnBegan
+        ? [env.DB.prepare("update cloud_ad_targets set outside_busy_at = ? where target = ? and outside_at is not null and outside_busy_at is null").bind(now, computer.instance_id)]
+        : turnEnded
+          ? [env.DB.prepare("update cloud_ad_targets set outside_at = null, outside_busy_at = null, updated_at = ? where target = ? and outside_busy_at is not null").bind(now, computer.instance_id)]
+          : []),
     ];
     const [worked, turned] = await env.DB.batch(statements);
     // A turn that began changes no price; its end, or new work, does.
-    if (worked?.meta?.changes || (!report.busy && turned?.meta?.changes)) await syncComputerPrice(env, computer, now);
+    if (worked?.meta?.changes || (turnEnded && turned?.meta?.changes)) await syncComputerPrice(env, computer, now);
   } catch (error) {
     reportCloudFailure("cloud.ad_price.work_failed", { message: error instanceof Error ? error.message : "unknown" });
   }
@@ -765,8 +825,9 @@ export async function noteActivityReport(env: GravityEnv, computer: ComputerRow,
 /**
  * An outside agent (DAEX MCP) sent a message to a chat on this computer
  * through the account server (`origin: "mcp"`), or made the computer: the
- * full price until the brain's idle report after the turn it starts
- * (`noteActivityReport`), or `OUTSIDE_AGENT_NO_TURN_MS` with no turn at all.
+ * full price until the brain's report after the turn it starts that shows
+ * no agent running (`noteActivityReport`), or `OUTSIDE_AGENT_NO_TURN_MS`
+ * with no turn at all.
  * Nothing while Pricing v3 doesn't reach the account. Never fails the caller.
  */
 export async function noteOutsideAgentWork(env: GravityEnv, computer: Pick<ComputerRow, "instance_id" | "user_id">, now: number): Promise<void> {
@@ -786,6 +847,30 @@ export async function noteOutsideAgentWork(env: GravityEnv, computer: Pick<Compu
 export async function syncComputerPrice(env: GravityEnv, computer: Pick<ComputerRow, "instance_id" | "user_id">, now: number): Promise<void> {
   const account = await env.DB.prepare("select * from cloud_accounts where user_id = ?").bind(computer.user_id).first<AccountRow>();
   if (account) await syncAccountPrices(env, account, now, { instanceIds: [computer.instance_id] });
+}
+
+/**
+ * What a wake needs to go on its price in the wake's own batch: read before
+ * the batch (the account's terms, the computer's proofs and reports), then
+ * the statements for the computer as the wake left it (awake from `now`), so
+ * no minute after the wake runs at the rate it slept at. Null while Pricing v3
+ * doesn't reach the account and the computer is on no ad rate (one settings
+ * read), or when the read fails: the next tick puts it right.
+ */
+export async function readWakePrice(env: GravityEnv, computer: ComputerRow): Promise<((awake: ComputerRow, now: number) => D1PreparedStatement[]) | null> {
+  try {
+    const settings = await readCloudSettings(env);
+    if ((await pricingV3Mode(env, settings)) === "off" && computer.ad_full_milli == null) return null;
+    const account = await env.DB.prepare("select * from cloud_accounts where user_id = ?").bind(computer.user_id).first<AccountRow>();
+    if (!account) return null;
+    const { ctx } = await adContextFor(env, account, await pricingSwitches(env, settings));
+    if (!ctx.v3 && computer.ad_full_milli == null) return null;
+    const target = (await targetsOf(env, [computer.instance_id])).get(computer.instance_id) ?? null;
+    return (awake, now) => computerPriceStatements(env, awake, target, ctx, now);
+  } catch (error) {
+    reportCloudFailure("cloud.ad_price.wake_read_failed", { instanceId: computer.instance_id, message: error instanceof Error ? error.message : "unknown" });
+    return null;
+  }
 }
 
 /**
@@ -872,7 +957,7 @@ export async function pricingAccountState(
   const computerPrices: CloudComputerPrice[] = computers.map((computer) => {
     const awake = computer.awake_since != null && isMeteredStatus(computer.status) ? computer.awake_since : null;
     const rates = computerRatesMilli(computer, ctx);
-    const decision = decidePrice(targets.get(computer.instance_id) ?? null, ctx, awake, now, { smallLook: isChargedSmall(rates) });
+    const decision = decidePrice(withStoredFirstProof(targets.get(computer.instance_id) ?? null, computer), ctx, awake, now, { smallLook: isChargedSmall(rates) });
     return { instanceId: computer.instance_id, ...priceOf(decision, rates, here) };
   });
   const phone = live

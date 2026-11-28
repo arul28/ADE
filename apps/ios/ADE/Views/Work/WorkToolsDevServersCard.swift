@@ -132,7 +132,7 @@ private struct WorkToolsDevServerRow: View {
       }
     }
     .frame(maxWidth: .infinity, minHeight: 34, alignment: .leading)
-    .contextMenu {
+    .adeContextMenu {
       Button {
         UIPasteboard.general.string = server.url
       } label: {

@@ -236,6 +236,7 @@ export function createChatLaunchSnapshot(args: {
       text: chat?.message.text ?? prompt,
       displayText: launch.displayPrompt ?? chat?.message.displayText ?? null,
       attachments: launch.attachments ?? chat?.message.attachments ?? [],
+      ...(chat?.message.contextAttachments?.length ? { contextAttachments: chat.message.contextAttachments } : {}),
     },
     modelId: launch.modelId ?? chat?.create.modelId ?? null,
     chatSettings: chat ? chatLaunchChatSettings(chat.create) : null,
@@ -257,6 +258,7 @@ export function createChatLaunchSnapshot(args: {
     endedAt: null,
     updatedAt: args.nowIso,
     sequence: 0,
+    keepsIssueContext: true,
   };
 }
 
@@ -310,7 +312,7 @@ function chatLaunchStageActiveLabel(
  * client building an optimistic copy passes its own.
  */
 export function toQueuedMessage(
-  args: Pick<ChatLaunchQueueMessageArgs, "text" | "displayText" | "attachments">,
+  args: Pick<ChatLaunchQueueMessageArgs, "text" | "displayText" | "attachments" | "contextAttachments">,
   meta: { id: string; createdAt: string },
 ): ChatLaunchQueuedMessage {
   return {
@@ -318,6 +320,7 @@ export function toQueuedMessage(
     text: args.text,
     ...(args.displayText ? { displayText: args.displayText } : {}),
     ...(args.attachments?.length ? { attachments: args.attachments } : {}),
+    ...(args.contextAttachments?.length ? { contextAttachments: args.contextAttachments } : {}),
     createdAt: meta.createdAt,
   };
 }
@@ -371,6 +374,9 @@ function chatLaunchActiveStage(launch: Pick<ChatLaunchSnapshot, "stages">): Chat
     ?? null;
 }
 
+/** A cancel's confirm, on every screen, when someone used the launch's computer (`computerInUse`): that work goes with it. */
+export const CLOUD_LAUNCH_IN_USE_CANCEL_NOTE = "Another chat or terminal was used on this computer; that work is deleted too.";
+
 /**
  * The launch in one short line, for the sidebar row and the slide-out:
  * "Checking out files · 62%", "Applying lane template · Install dependencies",
@@ -388,6 +394,8 @@ export function chatLaunchStatusLine(launch: ChatLaunchSnapshot): string {
   if (launch.phase === "completed") {
     return launch.kind === "cli" ? "CLI session started" : launch.kind === "lane" ? "Lane ready" : "Agent started";
   }
+  // The computer waits for the person's provider sign-in, whatever row is still open beside it.
+  if (launch.cloud?.signIn) return "Waiting for sign-in";
   const active = chatLaunchActiveStage(launch);
   if (!active) return "Setting up lane";
   const label = chatLaunchStageActiveLabel(active.id, context);

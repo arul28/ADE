@@ -127,8 +127,11 @@ credits when that switch is on. Out of credits with extra off, a start answers
 - **Abilities, not names** (`CLOUD_PHONE_PROVIDER_ABILITIES`): NoMac has `tests`,
   `uninstall`, `storekit`, `locale`, `timezone`, `statusBar`, `launchEnv`; Revyl
   has `perf` (`daex apple perf`), `shake`, `orientation`, `launchEnv`. Launch
-  arguments and env values (`relaunch -- …`, `--env`) are for that launch
-  only; NoMac takes env values only with a build. A brain that sends no
+  arguments and env values (`relaunch -- …`, `--env`, which repeats) are for
+  that launch only; NoMac takes env values only with a build, and none with a
+  space. Revyl takes them as `launch_env_vars` (the field its own CLI sends; a
+  `launch_env` field is ignored without an error) and also passes each one as
+  a `-KEY value` launch argument, so `UserDefaults` reads it too. A brain that sends no
   `launchValues` on its start never lands on a phone that would refuse them:
   it is told to update DAEX. `GET /cloud/phone`
   returns `abilities`; the brain's status adds `lacks`. A missing ability answers
@@ -239,7 +242,22 @@ tools pane (CloudIphonePanel)   CLI (daex apple …)   any provider's agent
   earliest stop, since another machine may use the phone.
 - **iPhone app.** Tools › DAEX Cloud iPhone opens a sheet over `cloudPhone.*`
   on the chat's machine, with a sandboxed web view of the player (only the
-  provider's origin loads). No Record.
+  provider's origin loads). No Record. It asks for a control link; NoMac's
+  page opens in watch mode and a tap on the phone takes control, and those taps
+  count as use. The sheet says "Stops after 5 minutes with no taps or agent
+  use." while the phone runs and under Start phone (no countdown or Keep on, unlike
+  the desktop pane). A phone that ends while the sheet shows it leaves a line
+  in the off state: its end reason when the status names one, else "The phone
+  stopped." Reads go through the chat's machine. When it can't answer (asleep,
+  offline, or too old to show the phone), the sheet reads `GET /cloud/phone` on
+  the account server; while that names a live phone (or, when that read fails
+  too, while the last read did) it shows "The DAEX Cloud iPhone is still on and
+  uses credits, but its computer isn't answering." with Stop, the desktop and
+  web panes' words. Stop then goes to `DELETE /cloud/phone?phoneId=` (only that
+  phone), as does a Stop the machine fails. A live, billing phone is never on
+  screen without Stop. The account is read every 15 s only while the sheet is
+  open, the computer doesn't answer and a phone is live; once the phone ended
+  it stops, and with no live phone it looks once (on open, or on Try again).
 
 ## CLI
 
@@ -269,7 +287,9 @@ daex apple launch --machine cloud   # one command on the phone
   with no phone where builds run before it; `build-log <build id> [--out]
   [--grep]` saves a build's whole log.
 - `appearance dark|light` and `content-size <size>` are the Mac's verbs for
-  `control appearance` and `control text_size`.
+  `control appearance` and `control text_size`. Revyl takes short size codes
+  (`xs` … `xxxl`, `ax-m` … `ax-xxxl`); the Mac's names
+  (`accessibility-extra-large`) map onto them.
 - `install --app <Simulator .app> [--no-launch]` uploads an app built elsewhere
   (Expo/EAS with `"simulator": true`, Flutter `--simulator`).
 - `open-url`, `logs [--grep] [--since] [--wait-for] [--crashes]`,

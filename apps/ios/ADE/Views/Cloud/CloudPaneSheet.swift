@@ -261,8 +261,6 @@ final class CloudPaneStore: ObservableObject {
 
   func machine(_ id: String) -> CloudPhoneMachine? { machines.first { $0.instanceId == id } }
 
-  var outOfHours: Bool { account?.outOfHours == true }
-
   var tiers: [CloudPhoneTier] { cloudPhoneTiers(account?.catalog) }
   /// The account's unit (`CloudBalanceWords`).
   var words: CloudBalanceWords { CloudBalanceWords(account) }
@@ -352,7 +350,16 @@ final class CloudPaneStore: ObservableObject {
     limitsError = nil
     async let limitsRead = client.agentLimits()
     let (account, instancesResult) = await (accountRead, instancesRead)
-    let instances = try? instancesResult.get()
+    // One list never forgets a computer (`cloudInstancesAfterList`): one it
+    // leaves out stays until its own read answers 404 or deleted. The page's
+    // first read starts from the phone's own list.
+    var instances: [CloudServerInstance]?
+    if let listed = try? instancesResult.get() {
+      let previous = serverInstances.isEmpty ? syncService.cloudServerInstances : Array(serverInstances.values)
+      instances = await cloudInstancesAfterList(previous: previous, listed: listed) { id in
+        await SyncService.cloudOwnRead(client, instanceId: id)
+      }
+    }
     if case .failure(let error) = instancesResult {
       instancesError = cloudPhoneWords(cloudServerFailureMessage(error)) ?? "\(Brand.cloudName) couldn't list your computers. Try again in a moment."
       cloudPaneLog.notice("cloud_pane read=instances failed error=\(CrashReporting.redactedErrorDescription(error), privacy: .public)")
@@ -488,7 +495,11 @@ final class CloudPaneStore: ObservableObject {
     serverInstances[instanceId] ?? syncService.cloudServerInstances.first { $0.id == instanceId }
   }
 
+  /// Macs this phone stopped (its own Stop now), for the stop's words.
+  @Published private(set) var stoppedByYou: Set<String> = []
+
   func sleep(_ machine: CloudPhoneMachine) async {
+    if machine.isMac { stoppedByYou.insert(machine.instanceId) }
     if writesThroughComputer { return await run("sleep", on: machine) }
     await act(on: machine) { client in
       try await client.sleep(instanceId: machine.instanceId)
@@ -497,6 +508,7 @@ final class CloudPaneStore: ObservableObject {
   }
 
   func wake(_ machine: CloudPhoneMachine) async {
+    stoppedByYou.remove(machine.instanceId)
     if writesThroughComputer { return await run("wake", on: machine) }
     await act(on: machine) { client in
       try await client.start(instanceId: machine.instanceId)

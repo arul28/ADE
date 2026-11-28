@@ -72,6 +72,8 @@ Shared and renderer:
 | `apps/desktop/src/shared/sessionSpawnNesting.ts` | By-lane filing of subagents and shells; `isChatToolType`. |
 | `apps/desktop/src/shared/types/sync.ts` | Terminal stream envelopes (`terminal_subscribe` … `terminal_resize`). |
 | `renderer/lib/sessionSnooze.ts`, `components/terminals/sessionLifecycleActions.ts` | Snooze presets and the one place for snooze/wake/override writes. |
+| `renderer/lib/sessionLifecycleOverlay.ts` | The optimistic overlay for settle, un-settle, snooze, wake, keep-active and the woke clear, shared by the desktop and the web client, plus its patch builders. A second action on a row layers over the first; a failed write drops only its own layer. |
+| `renderer/state/sessionLifecycleOptimism.ts` | The desktop Work tab's use of that overlay (`withOptimisticLifecycle`), so a row changes on the click; the write still goes to the session's machine by its pin. |
 | `components/terminals/CliAgentPane.tsx` | A CLI's actions pane: agents it started, proof, open cards; reads carry the CLI's pin. |
 | `renderer/webclient/sync/client.ts`, `adapter/sessionsPty.ts` | Web terminal state and gap recovery. |
 | `apps/ade-cli/src/cli.ts`, `adeRpcServer.ts`, `sessionSnoozeDuration.ts` | `daex new chat --mode cli`, `start_cli_session`, `daex session …`. |
@@ -89,7 +91,8 @@ Renderer and iOS files: [ui-surfaces.md](./ui-surfaces.md#source-file-map).
 - **Never stamp `provider_structured` without an item id**, or the row says Needs you with no card to answer. `chatSessionProjection` stamps it only when it can name the card.
 - **Settling a card is not the whole answer.** `respondToInput` clears the turn-start markers once, after delivery succeeds; paths that empty a provider's pending map emit a `pending_input_resolved` receipt per item.
 - **Process exit is not settlement.** Exit 0 stays `ended`.
-- **The settle tuple is host-authoritative.** A controller never writes `settled_at` / `settle_override` / `settle_source` into its replica; `syncHostService` drops them from inbound phone changesets. iOS uses a local overlay (`PendingSessionSettleStates.swift`). See [sync → host-authoritative columns](../sync-and-multi-device/README.md#host-authoritative-columns-are-peer-scoped).
+- **The settle tuple is host-authoritative.** A controller never writes `settled_at` / `settle_override` / `settle_source` into its replica; `syncHostService` drops them from inbound phone changesets. iOS uses a local overlay (`PendingSessionSettleStates.swift`); desktop and web use `lib/sessionLifecycleOverlay.ts`. See [sync → host-authoritative columns](../sync-and-multi-device/README.md#host-authoritative-columns-are-peer-scoped).
+- **Lifecycle clicks paint first, and only Work readers see it.** `useWorkSessions`, `useCrossMachineLaneUnion`, `TerminalsPage` and `useSessionLifecycleSnapshot` decorate rows; `useRetainedCrossMachineSlices` stays raw so the chat and PR panes do not re-render. A patch retires when the host row agrees (never while an older write on the row still runs), on a failed or no-op write, or at 20 s. A write that a later action on the same settle or snooze state replaced fails quietly (`SupersededLifecycleWriteError`).
 - **Settlement is not a pending-input response.** Keep dismissal and settle inside `settleTerminalSession`; raw native CLI prompts are not dismissible.
 - **Persisted chat `running` is not UI running.** Route list/detail reads through `chatSessionProjection.ts`.
 - **Chat rows have no PTY.** Guard PTY-only calls with `isChatToolType(toolType)`.

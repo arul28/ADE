@@ -303,6 +303,13 @@ export const CLOUD_PATHS = {
   freeModelsChat: "/cloud/free-models/v1/chat/completions",
 } as const;
 
+/**
+ * The query field a client sends on `GET /cloud/models` when it knows free
+ * models (their Free page, the DAEX Free Models consent): `?freeModels=1`.
+ * Without it the list has no free rows, as for an app released before them.
+ */
+export const CLOUD_MODELS_FREE_QUERY = "freeModels";
+
 /** The header an ADE Free Models request names its chat in. */
 export const CLOUD_FREE_MODELS_CHAT_HEADER = "X-ADE-Chat-Id";
 
@@ -378,6 +385,9 @@ export const CLOUD_LANE_METADATA = {
  */
 export type CloudLaneMovedRequest = { toMachineKey: string; keepBackups: boolean };
 
+/** A lane's last size: one of the four sizes, or a DAEX Cloud Mac (`CloudLaneWithoutComputer.sizeId`). */
+export type CloudLaneSizeId = CloudTierId | "mac";
+
 export type CloudLaneWithoutComputer = {
   laneId: string;
   laneName: string;
@@ -402,6 +412,15 @@ export type CloudLaneWithoutComputer = {
   type: "default" | "vm" | "mac";
   cpu: number;
   memoryGb: number;
+  /**
+   * The size a message that continues one of this lane's chats makes when the
+   * app names none (`CloudChatMessageRequest.sizeId`), for an app that sends
+   * `X-ADE-Pricing: 3`: the last computer's. `mac` only while the Mac switch
+   * reaches the account (otherwise the plain lane it reads as, Medium). Null:
+   * a size DAEX no longer offers, so Small, or bigger if the project needs
+   * it. An older app gets Small or bigger, as before. Older servers leave it out.
+   */
+  sizeId?: CloudLaneSizeId | null;
   formerInstanceId: string;
   /** The old computer's ADE machine key: its saved chats are filed under it. */
   formerMachineKey: string | null;
@@ -573,7 +592,7 @@ export type CloudMacOffer = {
 /**
  * A Mac's state, beside the computer's `status`:
  * - `queued`: waiting for a free Mac (it can take minutes at busy hours; nothing is charged).
- * - `starting`: a Mac was found and is starting with the lane's drive (under a minute), then DAEX starts on it.
+ * - `starting`: a Mac was found and is starting with the lane's drive (a minute or two), then DAEX starts on it.
  * - `running`: on, and charged by the minute.
  * - `stopping`: work stopped; the Mac saves its drive and goes.
  * - `stopped`: only the drive is kept. The next message or a start makes a new Mac with it.
@@ -608,7 +627,7 @@ export type CloudMacState = {
 
 /** The words for each state. The server sends them in `CloudMacState.message`; clients show the server's. */
 /** How long a Mac takes to start, in every sentence that says it (the catalog's `startSeconds` is the range behind it). */
-export const CLOUD_MAC_START_WORDS = "in under a minute";
+export const CLOUD_MAC_START_WORDS = "in a minute or two";
 
 export const CLOUD_MAC_STATE_SENTENCES: Readonly<Record<CloudMacStateName, string>> = {
   queued: "Waiting for a free Mac. It starts as soon as one is free, and nothing is charged while it waits.",
@@ -617,6 +636,9 @@ export const CLOUD_MAC_STATE_SENTENCES: Readonly<Record<CloudMacStateName, strin
   stopping: "Work stopped, so the Mac is saving its drive and stopping.",
   stopped: `The Mac is stopped and its drive is kept. The next message starts it again ${CLOUD_MAC_START_WORDS}.`,
 };
+
+/** `stopping` after a person's own Stop now (their stop, not the end of work), in `CloudMacState.message`. */
+export const CLOUD_MAC_PERSON_STOPPING_SENTENCE = "You stopped the Mac; it is saving its drive.";
 
 /** Why a start ended with no Mac (`CloudMacState.failure`). */
 export type CloudMacStartFailure = "queue_expired" | "unavailable" | "drive_lost";
@@ -1197,7 +1219,23 @@ export type CloudFreePlanGithub = {
 export const formatCloudFreeGithubDay = (at: number): string =>
   new Date(at).toLocaleDateString("en-US", { month: "long", day: "numeric", timeZone: "UTC" });
 
-/** The server's sentence for each GitHub rule that holds the free hours; the server passes `CLOUD_PLANS.plus.includedMilli`. */
+/**
+ * What Plus gives, in the credits the reader's app shows: `creditScale` 10 for
+ * an app that shows Pricing v3's credits, 1 for one before it. `null` when the
+ * reader's app isn't known (a refusal, or a note stored for any app to read):
+ * no number, so it is never wrong.
+ */
+const plusCreditsWords = (plusIncludedMilli: number, creditScale: number | null): string =>
+  creditScale == null
+    ? "Pick a plan in Settings › DAEX Cloud › Plans for credits every month."
+    : `Plus gives you ${Math.round((plusIncludedMilli * creditScale) / 1000).toLocaleString("en-US")} credits a month.`;
+
+/**
+ * The server's sentence for each GitHub rule that holds the free hours. The
+ * same words go in the out-of-credits refusal, which any app reads, so `used`
+ * names no number of credits (`plusCreditsWords`); `plusIncludedMilli` is kept
+ * for callers that still pass it.
+ */
 export function cloudFreeGithubSentence(state: CloudFreePlanGithubState, facts: { oldEnoughAt: number | null; plusIncludedMilli: number }): string | null {
   switch (state) {
     case "no_github":
@@ -1207,7 +1245,7 @@ export function cloudFreeGithubSentence(state: CloudFreePlanGithubState, facts: 
         ? `Your GitHub account is new, so free credits start on ${formatCloudFreeGithubDay(facts.oldEnoughAt)}. Add a card (no charge) to start now.`
         : "Your GitHub account is new, so free credits start when it is 30 days old. Add a card (no charge) to start now.";
     case "used":
-      return `This GitHub account already has a free plan on another DAEX account. Plus gives you ${Math.round(facts.plusIncludedMilli / 1000).toLocaleString("en-US")} credits a month.`;
+      return `This GitHub account already has a free plan on another DAEX account. ${plusCreditsWords(facts.plusIncludedMilli, null)}`;
     case "checking":
       return "DAEX couldn't check your GitHub account just now. It tries again in a few minutes.";
     default:
@@ -1225,9 +1263,9 @@ export type CloudFreeUnlockResult = { url: string; unlocked: false } | { url: nu
  */
 export type CloudSustainedCpuReport = { since: number; minutes: number; cpuPercent: number };
 
-/** The dashboard's sentence for a refused free plan; the server passes `CLOUD_PLANS.plus.includedMilli` (`plans.ts`). */
-export const cloudFreePlanRefusedSentence = (plusIncludedMilli: number): string =>
-  `This computer already used another account's free credits. Plus gives you ${Math.round(plusIncludedMilli / 1000).toLocaleString("en-US")} credits a month.`;
+/** The dashboard's sentence for a refused free plan; the server passes `CLOUD_PLANS.plus.includedMilli` (`plans.ts`) and the reader's `creditScale` (`plusCreditsWords`). */
+export const cloudFreePlanRefusedSentence = (plusIncludedMilli: number, creditScale: number | null = 1): string =>
+  `This computer already used another account's free credits. ${plusCreditsWords(plusIncludedMilli, creditScale)}`;
 
 export type CloudReferralSummary = {
   /** This account's invite code and link. */
@@ -2127,8 +2165,13 @@ export type CloudChatMessageRequest = {
   settings?: CloudChatMessageSettings | null;
   /**
    * The size of the new computer when this message makes one (the chat's
-   * computer was deleted). Left out: Small, or bigger if the project needed
-   * it before. Ignored when the chat's computer still exists.
+   * computer was deleted), on Linux, also for a Mac lane. Left out: the lane's
+   * last size (`CloudLaneWithoutComputer.sizeId`) for an app that sends
+   * `X-ADE-Pricing: 3`; otherwise Small, or bigger if the project needed it
+   * before. A size that can't start now (credits, the plan's limits, a Mac
+   * that can't start) is refused as a new start of it is, and no other size
+   * is made.
+   * Ignored when the chat's computer still exists.
    */
   sizeId?: CloudTierId | null;
   /** `mcp`: an outside agent (ADE MCP) sent it, refused on the free plan (`outside_agent_free_plan`). Left out: a person. */
@@ -2543,7 +2586,7 @@ export type CloudLaneOverview = {
   /** The machine key its saved chats are under (the computer's, or the former computer's). */
   machineKey: string | null;
   computer: CloudComputerTruth | null;
-  withoutComputer: Pick<CloudLaneWithoutComputer, "reason" | "since" | "formerInstanceId"> | null;
+  withoutComputer: Pick<CloudLaneWithoutComputer, "reason" | "since" | "formerInstanceId" | "sizeId"> | null;
   prState: CloudLaneWork["prState"];
 };
 
@@ -2935,6 +2978,14 @@ export type CloudLaunchRecord = {
   endNote?: string | null;
   /** A `machine` launch's computer; null for any other kind. Absent from an older server. */
   machine?: CloudMachineLaunchFacts | null;
+  /**
+   * Someone used this launch's computer before its chat started (a terminal,
+   * another chat, an outside agent's turn). The server never deletes it for
+   * the person: a sign-in timeout or a Retry keeps it (a failed launch with
+   * this set still has its computer), and a cancel, which does delete it,
+   * says so first. False with no computer; absent from an older server.
+   */
+  computerInUse?: boolean;
   /** What its computer runs. Absent from an older server: `linux`. */
   os?: CloudComputerOs;
   /**
@@ -3384,6 +3435,14 @@ export type CloudRemoteSignInRow = {
  */
 export const CLOUD_LAUNCH_SIGN_IN_TIMED_OUT = "The sign-in wasn't done in time, so the chat didn't start. Start it again to get a new sign-in page.";
 /**
+ * What a failed launch whose computer was kept (`computerInUse`: someone used
+ * it) says, in place of its error: the computer and its work are still there.
+ * The server words it on the record, so the desktop, the web, the phone and
+ * the CLI say the same with no code of their own.
+ */
+export const CLOUD_LAUNCH_COMPUTER_KEPT = "Your computer is still there with your work.";
+export const CLOUD_LAUNCH_SIGN_IN_TIMED_OUT_KEPT = `The sign-in wasn't done in time, so the chat didn't start. ${CLOUD_LAUNCH_COMPUTER_KEPT} Start the chat again to get a new sign-in page.`;
+/**
  * The same ending in its earlier words: a computer on a released DAEX still
  * reports it, and launches that failed before keep it. The server reads both
  * as the sign-in timeout and stores the current words from a report.
@@ -3408,6 +3467,8 @@ export const CLOUD_LAUNCH_OUT_OF_CREDITS_WAY_OUT = {
   plan: " Pick a plan in Settings › DAEX Cloud › Plans, then Retry.",
   /** A paid plan. */
   credits: " Add credits or pick a bigger plan in Settings › DAEX Cloud › Plans, then Retry.",
+  /** Max: no bigger plan to pick. */
+  credits_top: " Turn on extra credits in Settings › DAEX Cloud, then Retry.",
 } as const;
 /** Any other stop before the chat started. */
 export const CLOUD_LAUNCH_COMPUTER_STOPPED = "The computer stopped before the chat started. Retry starts the chat on a new computer.";
@@ -4510,7 +4571,8 @@ export type CloudFullPriceWork = (typeof CLOUD_FULL_PRICE_WORK)[number];
 /**
  * Why a computer or the iPhone has the full price now, one line in the price
  * row ("Full price: a CLI session runs here"):
- * - `ads_off`: ads are off for the account (or it hasn't seen the notice).
+ * - `ads_off`: ads are off for the account (or it hasn't seen the notice; on
+ *   Free a yes from before Pricing v3 counts as seen).
  * - `no_ads_here`: the person's country (this request's) has no ads.
  * - `not_in_use`: no message sent and no finished reply in its chats within
  *   the window (`CloudAdsState.windowMinutes`).
@@ -4546,11 +4608,16 @@ export type CloudComputerPrice = CloudPrice & { instanceId: string };
 export type CloudAdsState = {
   /** This request's country has ads (US, Canada, the UK, Australia). False: show no second price and nothing about ads. */
   available: boolean;
-  /** Ads are on for the account now: a yes that holds here and the notice seen. */
+  /**
+   * Ads are on for the account now: a yes that holds here and the notice
+   * seen. On Free a yes given before Pricing v3 counts as the notice seen
+   * (`adsOnOf`), for the price, its proofs and its ads alike; `noticeSeen`
+   * stays false until the person answers the notice.
+   */
   on: boolean;
   /** This region starts with ads on (the US outside California): the notice tells, instead of asking. */
   startsOn: boolean;
-  /** The account saw the ads notice (one answer on every device). No ad shows before it. */
+  /** The account saw the ads notice (one answer on every device). No ad shows before it, except under `on`'s Free rule; the apps still show it once. */
   noticeSeen: boolean;
   /** The ad price's discount, in percent (`ad_discount_pct`). */
   discountPct: number;

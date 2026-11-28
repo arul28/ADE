@@ -276,6 +276,7 @@ export function createCloudLaneAccount(deps: CloudLaneAccountDeps) {
       unpushed: state?.unpushed ?? null,
       unpushedLanes: state?.unpushedLanes ?? [],
       chatsKept: result.ok ? args.keepChats === true || keepLane || chatsDeleted == null : true,
+      ...(result.retryLater ? { retryLater: true } : {}),
     };
   };
 

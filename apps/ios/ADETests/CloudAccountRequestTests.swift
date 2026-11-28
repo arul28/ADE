@@ -15,6 +15,17 @@ import XCTest
 /// - "Delete anyway" on a computer the idle cleanup kept (ADE-223): it must
 ///   keep the lane (the server takes its branch from its own row), or the
 ///   lane and its chats are lost with the computer.
+/// - A start at 0 credits: the phone must send it while a Small still runs
+///   free (Pricing v3), and refuse it before any call otherwise, so a refusal
+///   never hides a free Small and a paid size never starts against no credits.
+/// - The cloud iPhone a chat holds: its proof names the live phone from the
+///   chat's own phone status, also when the account read predates the phone,
+///   or the phone stays at the full price with ads on.
+/// - A live cloud iPhone whose computer doesn't answer: the sheet reads it and
+///   stops it by its id on the account server, or it bills with no Stop.
+/// - The computer list: one list that leaves a computer out never forgets it
+///   (the server's list can answer empty for a few seconds); only its own read
+///   answering 404 or deleted does, or the phone drops its pairing and lanes.
 final class CloudAccountRequestTests: XCTestCase {
   private struct Case {
     let name: String
@@ -134,6 +145,32 @@ extension CloudAccountRequestTests {
     let json = try XCTUnwrap(try JSONSerialization.jsonObject(with: body) as? NSDictionary)
     XCTAssertEqual(json, ["reason": "freed", "keepLane": ["branchRef": NSNull()]] as NSDictionary)
   }
+
+  /// A live phone whose computer doesn't answer (EXTRA-19): the sheet reads it and stops it
+  /// on the account server, no machine. The read must see the live phone, and the stop must
+  /// name it, so a phone another machine started since is never stopped.
+  func testAStrandedPhoneIsReadAndStoppedOnTheAccountServer() async throws {
+    let configuration = URLSessionConfiguration.ephemeral
+    configuration.protocolClasses = [CloudAccountStubProtocol.self]
+    var client = CloudServerClient(baseURL: URL(string: "https://account.test")!, token: "token")
+    client.session = URLSession(configuration: configuration)
+    CloudAccountStubProtocol.reset()
+    defer { CloudAccountStubProtocol.reset() }
+
+    CloudAccountStubProtocol.answer = Data(#"{"access":"on","minutes":{"included":1000,"used":5,"left":995},"phone":{"provider":"nomac","id":"ses_1","state":"ready","device":"iphone","readyAt":1,"queueUntil":null,"endReason":null,"stopNotice":null},"recent":[]}"#.utf8)
+    let state = try await client.phoneState()
+    XCTAssertTrue(state.isReady)
+    XCTAssertEqual(state.phone?.id, "ses_1")
+    XCTAssertEqual(CloudAccountStubProtocol.request?.httpMethod, "GET")
+    XCTAssertEqual(CloudAccountStubProtocol.request?.url?.path, "/cloud/phone")
+
+    CloudAccountStubProtocol.answer = Data(#"{"ok":true,"stopped":true}"#.utf8)
+    let stopped = try await client.stopPhone(phoneId: "ses_1")
+    XCTAssertTrue(stopped)
+    let stop = try XCTUnwrap(CloudAccountStubProtocol.deleteRequest)
+    XCTAssertEqual(stop.url?.path, "/cloud/phone")
+    XCTAssertEqual(URLComponents(url: try XCTUnwrap(stop.url), resolvingAgainstBaseURL: false)?.queryItems, [URLQueryItem(name: "phoneId", value: "ses_1")])
+  }
 }
 
 extension CloudAccountRequestTests {
@@ -155,6 +192,85 @@ extension CloudAccountRequestTests {
       let json = #"{"launchId":"launch-1","state":"\#(c.state)","stages":\#(c.stages)}"#
       let record = try JSONDecoder().decode(CloudLaunchRecord.self, from: Data(json.utf8))
       XCTAssertEqual(cloudSetupStepStates(record), c.expected, c.name)
+    }
+  }
+}
+
+extension CloudAccountRequestTests {
+  /// What the phone does with a start at 0 credits before any call: send it
+  /// (nil) or refuse it, saying so when turning ads on would let a Small run.
+  func testStartAtZeroCreditsGoesOutOnlyWhenASmallStillRuns() throws {
+    let refused = "This account has no DAEX Cloud credits left this period. Your lanes and chats stay readable."
+    let adsOn = #""pricing":{"creditScale":1,"ads":{"available":true,"on":true,"startsOn":true,"noticeSeen":true,"discountPct":20,"windowMinutes":60}}"#
+    let adsOff = #""pricing":{"creditScale":1,"ads":{"available":true,"on":false,"startsOn":true,"noticeSeen":true,"discountPct":20,"windowMinutes":60}}"#
+    let cases: [(name: String, plan: String, pricing: String?, size: CloudStartSize, expected: String?)] = [
+      ("Free, 0 credits, ads on: the Small goes out", #""plan":"free""#, adsOn, .unknown, nil),
+      ("Free, 0 credits, ads off: refused, and ads would let a Small run", #""plan":"free""#, adsOff, .unknown, "You're out of DAEX Cloud credits for this period. With ads on, Small computers keep working."),
+      ("Free, 0 credits, ads off, a Mac: refused; ads don't help a Mac", #""plan":"free""#, adsOff, .usesCredits, refused),
+      ("Pro, 0 credits: Small never uses credits, goes out", #""plan":"paid","planId":"pro""#, adsOff, .small, nil),
+      ("Pro, 0 credits, a Mac: refused", #""plan":"paid","planId":"pro""#, adsOn, .usesCredits, refused),
+      ("no pricing in the answer: today's refusal", #""plan":"paid","planId":"pro""#, nil, .unknown, refused),
+    ]
+    for c in cases {
+      let json = #"{\#(c.plan),"hours":{"includedMilli":5000,"leftMilli":0,"usedMilli":5000,"state":"zero"},"credits":{"phoneMilliPerMinute":1000}\#(c.pricing.map { "," + $0 } ?? "")}"#
+      let account = try JSONDecoder().decode(CloudPhoneAccount.self, from: Data(json.utf8))
+      XCTAssertEqual(cloudOutOfCreditsRefusal(account, size: c.size), c.expected, c.name)
+    }
+  }
+}
+
+extension CloudAccountRequestTests {
+  /// What a new computer list leaves the phone with, by each computer's own read.
+  func testAListWithoutAComputerKeepsItUntilItsOwnReadSaysGone() async {
+    func box(_ id: String, _ status: String = "asleep") -> CloudServerInstance {
+      CloudServerInstance(id: id, name: id, status: status, pastDue: false, metadata: ["ade_machine_key": "key-\(id)"])
+    }
+    let cases: [(name: String, listed: [CloudServerInstance], read: CloudInstanceOwnRead?, expected: [String: String])] = [
+      ("listed: kept as the list says", [box("a", "running")], nil, ["a": "running"]),
+      ("left out, its own read finds it: kept, fresh", [], .found(box("a", "running")), ["a": "running"]),
+      ("left out, its own read fails: kept as it was", [], .unknown, ["a": "asleep"]),
+      ("left out, its own read answers 404: forgotten", [], .gone, [:]),
+      ("left out, its own read answers deleted: forgotten", [], .found(box("a", "deleted")), [:]),
+      ("listed as deleted: forgotten", [box("a", "deleted")], nil, [:]),
+    ]
+    for c in cases {
+      var reads: [String] = []
+      let kept = await cloudInstancesAfterList(previous: [box("a")], listed: c.listed) { id in
+        reads.append(id)
+        return c.read ?? .unknown
+      }
+      XCTAssertEqual(Dictionary(uniqueKeysWithValues: kept.map { ($0.id, $0.status) }), c.expected, c.name)
+      XCTAssertEqual(reads, c.read == nil ? [] : ["a"], "\(c.name): reads only a computer the list left out")
+    }
+  }
+}
+
+extension CloudAccountRequestTests {
+  /// Which phone a chat's proof names, from the chat's own phone status.
+  func testAChatHoldingALivePhoneNamesItEvenWithAStaleAccountRead() async throws {
+    func status(_ phone: String?, state: String = "ready", heldBy chat: String? = "chat-2") throws -> CloudIphoneStatus {
+      let phoneJSON = phone.map { #","phone":{"id":"\#($0)","state":"\#(state)","device":"iphone"}"# } ?? ""
+      let chatJSON = chat.map { #","chatSessionId":"\#($0)""# } ?? ""
+      let json = #"{"access":"on","capabilities":[],"supported":true\#(phoneJSON)\#(chatJSON)}"#
+      return try JSONDecoder().decode(CloudIphoneStatus.self, from: Data(json.utf8))
+    }
+    let cases: [(name: String, named: String?, phoneOn: Bool, status: CloudIphoneStatus?, reads: Bool, expected: String?)] = [
+      ("a live phone with a stale account read: the proof carries the phoneId", nil, true, try status("phone-1"), true, "phone-1"),
+      ("the account read names it: the proof carries it", "phone-1", true, try status("phone-1"), true, "phone-1"),
+      ("another chat holds it: no phoneId", nil, true, try status("phone-1", heldBy: "chat-9"), true, nil),
+      ("it ended: no phoneId", "phone-1", true, try status("phone-1", state: "ended"), true, nil),
+      ("no phone: no phoneId", nil, true, try status(nil, heldBy: nil), true, nil),
+      ("the status read failed: no phoneId", nil, true, nil, true, nil),
+      ("no iPhone on the account and none named: no read", nil, false, try status("phone-1"), false, nil),
+    ]
+    for c in cases {
+      var read = false
+      let held = await cloudHeldPhoneId(sessionId: "chat-2", named: c.named, phoneOn: c.phoneOn) {
+        read = true
+        return c.status
+      }
+      XCTAssertEqual(held, c.expected, c.name)
+      XCTAssertEqual(read, c.reads, "\(c.name): reads the status only while a phone can be live")
     }
   }
 }

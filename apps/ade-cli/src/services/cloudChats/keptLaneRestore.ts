@@ -164,6 +164,7 @@ async function laneRows(
   machineKey: string,
   kept: CloudLaneWithoutComputer,
   hasSession: (sessionId: string) => Promise<boolean>,
+  logger: Logger,
 ): Promise<{ rows: LaneRow[]; complete: boolean }> {
   // The kept lane's own computer: gone, or (a preview of a release) asleep and about to go.
   const formerKey = kept.formerMachineKey?.toLowerCase() ?? null;
@@ -222,12 +223,29 @@ async function laneRows(
     });
   }
   // Only a computer uploads a CLI's copy (a move re-files it with no computer id). A copy whose
-  // computer is not in the account's list now comes from one deleted earlier (a size change).
+  // computer is not in the account's list now, and whose own read finds it gone, comes from one
+  // deleted earlier (a size change). One list proves nothing alone (a kept or partial answer):
+  // a copy whose computer still answers stays where it is.
   let liveComputers: Set<string> | null = null;
+  const ownReads = new Map<string, boolean>();
   const computerGone = async (instanceId: string | null): Promise<boolean> => {
     if (!instanceId) return false;
     liveComputers ??= new Set((await api.listComputers()).map((computer) => computer.id));
-    return !liveComputers.has(instanceId);
+    if (liveComputers.has(instanceId)) return false;
+    let gone = ownReads.get(instanceId);
+    if (gone === undefined) {
+      // A read that failed says nothing: the copy stays where it is (asked again on the next run), the others go on.
+      gone = await api.computer(instanceId).then(
+        (computer) => computer.status === "deleted",
+        (error: unknown) => {
+          if (error instanceof CloudApiError && error.status === 404) return true;
+          logger.warn("cloud.kept_lane_computer_check_failed", { instanceId, error: errorText(error) });
+          return false;
+        },
+      );
+      ownReads.set(instanceId, gone);
+    }
+    return gone;
   };
   for (const row of clis.values()) {
     const own = sameKey(row.machineKey, machineKey);
@@ -418,7 +436,7 @@ export function createKeptLaneRestores(deps: KeptLaneRestoresDeps): KeptLaneRest
       record.step = "chats";
       touch();
       // 2. Each chat. One that fails doesn't stop the others; any failure keeps the kept lane.
-      const { rows, complete } = await laneRows(api, machineKey, kept, project.hasSession);
+      const { rows, complete } = await laneRows(api, machineKey, kept, project.hasSession, logger);
       record.chats = rows.map((row) => ({ chatId: row.chatId, title: row.title, state: row.here ? "restored" : "pending", history: null, error: null }));
       touch();
       for (const [index, row] of rows.entries()) {
@@ -517,7 +535,7 @@ export function createKeptLaneRestores(deps: KeptLaneRestoresDeps): KeptLaneRest
         .filter((entry) => entry.laneId === laneId && !sameKey(entry.machineKey, machineKey))
         .sort((a, b) => b.savedAt - a.savedAt)[0];
       // What comes back: a chat on another computer of the person's stays there (the start then keeps the lane).
-      const listed = (await laneRows(api, machineKey, kept, project.hasSession)).rows;
+      const listed = (await laneRows(api, machineKey, kept, project.hasSession, logger)).rows;
       const rows = listed.filter((row) => !row.here && !row.elsewhere);
       const blocked = listed.filter((row) => row.elsewhere).map((row) => ({ chatId: row.chatId, title: row.title, kind: row.kind }));
       const chats: CloudKeptLaneRestorePreview["chats"] = [];

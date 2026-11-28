@@ -77,7 +77,7 @@ struct LinearFiltersMenu: View {
   var includesState = false
 
   var body: some View {
-    Menu {
+    ADEMenu {
       if includesState {
         Picker("State", selection: $store.statePreset) {
           ForEach(LinearPaneStore.StatePreset.allCases) { preset in
@@ -86,7 +86,7 @@ struct LinearFiltersMenu: View {
         }
         .pickerStyle(.inline)
       }
-      Menu("Project") {
+      ADEMenu("Project") {
         Button {
           store.projectId = nil
         } label: {
@@ -100,7 +100,7 @@ struct LinearFiltersMenu: View {
           }
         }
       }
-      Menu("Priority") {
+      ADEMenu("Priority") {
         priorityButton("Any", nil)
         priorityButton("Urgent", 1)
         priorityButton("High", 2)
@@ -141,10 +141,10 @@ struct LinearDisplayMenu: View {
   private var preferences: LinearDisplayPreferences { store.displayPreferences }
 
   var body: some View {
-    Menu {
+    ADEMenu {
       // Each choice is a submenu whose label carries the current value as
       // its subtitle; the inline picker inside draws the checkmarks.
-      Menu {
+      ADEMenu {
         Picker("Grouping", selection: groupingBinding) {
           ForEach(LinearIssueGrouping.allCases, id: \.self) { grouping in
             Text(linearGroupingTitle(grouping)).tag(grouping)
@@ -155,7 +155,7 @@ struct LinearDisplayMenu: View {
         menuLabel("Grouping", value: linearGroupingTitle(preferences.grouping), systemImage: "rectangle.grid.1x2")
       }
 
-      Menu {
+      ADEMenu {
         Picker("Ordering", selection: orderingBinding) {
           ForEach(LinearIssueOrdering.allCases, id: \.self) { ordering in
             Text(linearOrderingTitle(ordering)).tag(ordering)
@@ -167,7 +167,7 @@ struct LinearDisplayMenu: View {
       }
 
       if let titles = linearDirectionTitles(preferences.ordering) {
-        Menu {
+        ADEMenu {
           Picker("Direction", selection: directionBinding) {
             Text(titles.ascending).tag("asc")
             Text(titles.descending).tag("desc")
@@ -182,7 +182,7 @@ struct LinearDisplayMenu: View {
         }
       }
 
-      Menu {
+      ADEMenu {
         Picker("Sub-issues", selection: nestingBinding) {
           ForEach([LinearIssueNesting.showAll, .showMatching, LinearIssueNesting.none], id: \.self) { nesting in
             Text(linearNestingTitle(nesting)).tag(nesting)

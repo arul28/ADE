@@ -105,7 +105,7 @@ struct ProviderAccountSettingsSection: View {
   ) -> some View {
     let current = choices.first { $0.value == selected }?.title ?? choices[0].title
     return ADESettingsRow(title: title, hint: hint, symbol: symbol, tint: tint) {
-      Menu {
+      ADEMenu {
         ForEach(choices, id: \.title) { choice in
           Button {
             guard choice.value != selected else { return }
@@ -159,7 +159,7 @@ struct ProviderAccountCompactionPage: View {
     ADESettingsSection("This account") {
       ADESettingsRows {
         ADESettingsRow(title: "Compaction", hint: custom == nil ? "Same as the provider default." : "This account's own settings.") {
-          Menu {
+          ADEMenu {
             Button { save(account, nil) } label: {
               Text("Same as provider default")
               if custom == nil { Image(systemName: "checkmark") }
@@ -225,7 +225,7 @@ struct ProviderAccountCompactionPage: View {
   ) -> some View {
     let value = custom[keyPath: key]
     return ADESettingsRow(title: title, hint: hint) {
-      Menu {
+      ADEMenu {
         // Auto is sent as null, so it overrides a token limit set on the provider.
         Button { var next = custom; next[keyPath: key] = nil; next[keyPath: autoKey] = true; save(account, next) } label: {
           Text(autoLabel)
@@ -257,7 +257,7 @@ struct ProviderAccountCompactionPage: View {
         ? "After an hour idle, or 5 minutes on the 5-minute cache. In Always, \(Brand.name) also compacts a large chat 54 minutes in, while the cache is still warm."
         : "OpenAI's prompt cache lasts 30 minutes, so the pill offers to compact a large chat once it is idle that long. Nothing runs on its own."
     ) {
-      Menu {
+      ADEMenu {
         ForEach(choices, id: \.value) { choice in
           Button { var next = custom; next.idleMode = choice.value; save(account, next) } label: {
             Text(choice.title)

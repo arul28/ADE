@@ -426,6 +426,8 @@ in a literal).
 
 When the policy changes, existing users see "We updated our Privacy Policy"
 once (`app/PrivacyPolicyUpdateNotice.tsx`; iOS `PrivacyPolicyNoticeBanner`).
+On iOS it sits above the app in its flow, under the app-update banner when
+both show, so every page starts below it and nothing is covered.
 The seen version is per device: it is a notice, not a consent. It does not
 spend the unasked budget. To reshow it, change `LAST_UPDATED`
 (`apps/web/src/app/pages/PrivacyPage.tsx`), `PRIVACY_POLICY_VERSION`

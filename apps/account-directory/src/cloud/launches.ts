@@ -26,7 +26,9 @@ import {
   CLOUD_MAC_START_FAILED_SENTENCES,
   CLOUD_LAUNCH_OUT_OF_CREDITS,
   CLOUD_LAUNCH_OUT_OF_CREDITS_WAY_OUT,
+  CLOUD_LAUNCH_COMPUTER_KEPT,
   CLOUD_LAUNCH_SIGN_IN_TIMED_OUT,
+  CLOUD_LAUNCH_SIGN_IN_TIMED_OUT_KEPT,
   LEGACY_CLOUD_LAUNCH_SIGN_IN_TIMED_OUT,
   CLOUD_SIGN_IN_END_GRACE_MS,
   CLOUD_PATHS,
@@ -51,14 +53,17 @@ import {
 } from "./contract";
 import { ROW_ID, UNREADABLE_REQUEST_MESSAGE, UUID_PATTERN, badRequest, clippedText, fail, json, readJson, shortString } from "./http";
 import { WAKE_PORT, cloudSizeFor, cloudSizeForTier, type CloudSize } from "./plans";
-import { CloudProviderError, type CloudProvider } from "./provider";
+import { CloudProviderError, TRY_AGAIN_CODE, type CloudProvider } from "./provider";
 import { requestNetwork } from "./sponsoredConsent";
 import { noteComputerJoin, smallUsesNoHours } from "./sponsoredSmall";
-import { freeSmallWayOut } from "./adPrice";
+import { freeSmallWayOut, releaseFirstProof } from "./adPrice";
+import type { GravityEnv } from "./gravity";
 import { ACCOUNT_BLOCKED_MESSAGE } from "./blocks";
 import { freePlanGithubOf } from "./freePlanGithub";
 import { FILE_ID, handleGetFile, handlePutFile, r2KeyOf, r2PrefixOf } from "./launchFiles";
+import { LAUNCH_AGENT_STAGE, launchComputerInUse } from "./launchComputerUse";
 import {
+  boughtPlanIdOf,
   LAUNCH_COMPUTER_DELETED,
   LEGACY_LAUNCH_COMPUTER_DELETED,
   PENDING_TIMEOUT_MS,
@@ -78,7 +83,7 @@ import {
 } from "./store";
 import { createAnswerOf, type CreateComputerExtras, type CreateComputerOutcome } from "./createOutcome";
 import { launchChannel, readUpdateChannel, readUpdateTargets } from "./updates";
-import { MAC_SIZE, isMacRow, macStateForClient } from "./macProvider";
+import { MAC_SIZE, isMacRow, macStateForClient, macsStoppedByPerson } from "./macProvider";
 import { macReaches } from "./macSwitch";
 import { markKeepLaneStatement } from "./lanesWithoutComputer";
 import type { ServerGitCheck } from "./accountVault";
@@ -164,6 +169,8 @@ export type LaunchRow = {
   sign_in_free_opened_at?: number | null;
   sign_in_charged_at?: number | null;
   sign_in_used_at?: number | null;
+  /** Migration 0083: someone used its computer before its chat started (`launchComputerInUse`). */
+  computer_used_at?: number | null;
   created_at: number;
   updated_at: number;
   expires_at: number;
@@ -185,6 +192,11 @@ export type LaunchRouteDeps = {
    * (an automation's run), only the create's own checks run.
    */
   refuseNewLaunch?: () => Promise<Response | null>;
+  /**
+   * The plan's computer limit, asked before a Retry that keeps its used
+   * computer and makes a new one beside it. Left out: the create's own check refuses.
+   */
+  computerLimitRefusal?: () => Promise<Response | null>;
   /** Told after the computer wrote progress or the launch was cancelled (an automation's run follows its launch). */
   onProgress?: (record: CloudLaunchRecord) => Promise<void>;
   /**
@@ -243,7 +255,7 @@ const LAUNCH_MADE_NOTHING = "DAEX Cloud couldn't make this lane's computer. Try 
 /** The computer joined before its launch's create finished: it asks again in a moment. */
 const joinNotReady = () => fail("join_not_ready", "The computer is still being set up.", 409);
 /** The stages before which a cancel still deletes the computer: nothing of the agent ran yet. */
-const AGENT_STAGE = "agent";
+const AGENT_STAGE = LAUNCH_AGENT_STAGE;
 
 /** `/cloud/launches/<id>/<action>/<rest...>`, or null for any other path. */
 export function launchRouteOf(path: string): { launchId: string; action: string | undefined; rest: string[] } | null {
@@ -451,6 +463,17 @@ const RETRY_HOLD_MS = 5 * 60_000;
 const RETRY_STOPPED = "The retry stopped before its new computer was made. Retry again.";
 const retryHoldStopped = (row: LaunchRow, now: number): boolean => now - row.updated_at >= RETRY_HOLD_MS;
 
+/**
+ * A failed launch whose computer the server kept for its use: the error says
+ * the computer and its work are still there (unless the person deleted it
+ * since). The stored error stays as it was, for the sweeps that match it.
+ */
+function keptComputerError(error: string | null, kind: string | null): string | null {
+  if (error === LAUNCH_COMPUTER_DELETED || error === LEGACY_LAUNCH_COMPUTER_DELETED) return error;
+  if (isSignInNeverFinished(error)) return CLOUD_LAUNCH_SIGN_IN_TIMED_OUT_KEPT;
+  return `${error?.trim() || (kind === "lane" ? "The lane didn't start." : "The chat didn't start.")} ${CLOUD_LAUNCH_COMPUTER_KEPT}`;
+}
+
 export function recordOf(row: LaunchRow, now: number): CloudLaunchRecord {
   const neverJoined = joinNeverFinished(row, now);
   const retrying = row.state === "retrying";
@@ -459,6 +482,8 @@ export function recordOf(row: LaunchRow, now: number): CloudLaunchRecord {
   const retryStopped = retrying && retryHoldStopped(row, now);
   const ended = neverJoined || retryStopped || row.state === "failed" || row.state === "cancelled";
   const stages = parseJsonColumn<CloudLaunchStage[]>(row.stages_json, [], { launchId: row.launch_id, column: "stages_json" });
+  const computerInUse = !retrying && row.state !== "cancelled" && row.instance_id != null && (row.computer_used_at != null || row.sign_in_used_at != null);
+  const error = neverJoined ? JOIN_NEVER_FINISHED : retryStopped ? RETRY_STOPPED : row.error;
   return {
     launchId: row.launch_id,
     state: neverJoined || retryStopped ? "failed" : retrying ? "making" : row.state as CloudLaunchState,
@@ -478,10 +503,11 @@ export function recordOf(row: LaunchRow, now: number): CloudLaunchRecord {
     // (`pending`, drawn as a step not done) on one the person cancelled, which failed nowhere.
     stages: ended ? stages.map((stage) => (stage.status === "running" ? { ...stage, status: row.state === "cancelled" ? "pending" as const : "failed" as const } : stage)) : stages,
     sessionId: row.session_id,
-    error: neverJoined ? JOIN_NEVER_FINISHED : retryStopped ? RETRY_STOPPED : row.error,
+    error: ended && computerInUse ? keptComputerError(error, row.kind) : error,
     signIn: row.state === "waiting_for_sign_in" ? signInOfRow(row) : null,
     endNote: signInEndNoteOf({ ...row, state: neverJoined || retryStopped ? "failed" : row.state }),
     machine: row.kind === "machine" ? machineFactsOf(row) : null,
+    computerInUse,
     ...(row.kind !== "machine" && row.request_json?.includes('"os":"mac"') ? { os: "mac" as const } : {}),
     createdAt: row.created_at,
     updatedAt: row.updated_at,
@@ -503,7 +529,10 @@ export async function withMacFacts(env: CloudEnv, record: CloudLaunchRecord, use
   }
   if (!record.instanceId || !(record.state === "making" || record.state === "joining")) return { ...record, mac: null };
   const row = await env.DB.prepare("select * from cloud_computers where instance_id = ? and deleted_at is null").bind(record.instanceId).first<ComputerRow>();
-  return { ...record, mac: row && isMacRow(row) && row.mac_state !== "running" ? macStateForClient(row) : null };
+  if (!row || !isMacRow(row) || row.mac_state === "running") return { ...record, mac: null };
+  // The person stopped the Mac while its launch still joins: the card says so as Settings does.
+  const personStopped = (await macsStoppedByPerson(env, [row])).has(row.instance_id);
+  return { ...record, mac: macStateForClient(row, personStopped) };
 }
 
 /**
@@ -871,7 +900,10 @@ function agentStartedIn(row: LaunchRow): boolean {
  * A Retry of a launch whose computer failed before its agent started (it
  * couldn't join in time, clone or start): the failed computer is deleted,
  * and the launch goes back to `making` with no computer, which the start
- * below then makes again, under the same id. Anything else (still running,
+ * below then makes again, under the same id. A computer the person used
+ * (`launchComputerInUse`) is kept instead, as a plain computer of the
+ * account, and the new one is made beside it within the computer limit.
+ * Anything else (still running,
  * finished, an agent that started) is left as it is, and the start answers
  * it.
  *
@@ -893,7 +925,13 @@ async function restartFailedLaunch(env: CloudEnv, userId: string, launchId: stri
   // A Retry makes a new computer: refused before the failed one is deleted.
   const refusal = await deps.refuseNewLaunch?.();
   if (refusal) return refusal;
-  if (row.instance_id && !deps.provider) return fail("unavailable", "DAEX Cloud can't delete the failed computer right now. Try again soon.", 503);
+  // A computer the person used stays theirs: the Retry makes a new one beside it, so the computer limit counts both.
+  const keep = row.instance_id != null && await ownedComputer(env, userId, row.instance_id) != null && await launchComputerInUse(env, row, deps.now);
+  if (keep) {
+    const atLimit = await deps.computerLimitRefusal?.();
+    if (atLimit) return atLimit;
+  }
+  if (row.instance_id && !keep && !deps.provider) return fail("unavailable", "DAEX Cloud can't delete the failed computer right now. Try again soon.", 503);
   // One live launch per continued chat: a newer send already started another one, and the chat's messages go there.
   const continuing = () => fail("computer_busy", "This chat already continues on another new computer. Its messages go there.", 409);
   if (row.continue_chat_id && row.lane_id) {
@@ -914,7 +952,12 @@ async function restartFailedLaunch(env: CloudEnv, userId: string, launchId: stri
     throw error;
   }
   if ((claimed.meta?.changes ?? 0) !== 1) return null;
-  if (row.instance_id) {
+  if (row.instance_id && keep) {
+    // A plain computer of the account from here: the Retry's create can't take it back as its own (`replayRequest`).
+    await env.DB.prepare("update cloud_computers set request_id = null where instance_id = ? and user_id = ? and request_id = ?")
+      .bind(row.instance_id, userId, launchId).run();
+    logCloud("cloud.launch_computer_kept", { launchId, instanceId: row.instance_id, why: "retry" });
+  } else if (row.instance_id) {
     try {
       await deleteLaunchComputer(env, deps.provider!, row, deps.now, { who: "launch_retry", reason: "launch_retried" });
     } catch (error) {
@@ -928,11 +971,23 @@ async function restartFailedLaunch(env: CloudEnv, userId: string, launchId: stri
   }
   // Released for the start below; a cancel that landed meanwhile keeps the launch cancelled.
   const released = await env.DB.prepare(`
-    update cloud_launches set state = 'making', instance_id = null, sign_in_free_at = null, sign_in_used_at = null, updated_at = ?
+    update cloud_launches set state = 'making', instance_id = null, sign_in_free_at = null, sign_in_used_at = null, computer_used_at = null, updated_at = ?
     where launch_id = ? and user_id = ? and state = 'retrying'
   `).bind(deps.now, launchId, userId).run();
+  if ((released.meta?.changes ?? 0) !== 1) return null;
+  // Pricing v3: the first message counted as the proof of the failed computer, deleted or kept (`countStoredFirstProof`).
+  // It moves to the Retry's computer: without this, `firstMessageRate` sees it counted, so the new computer
+  // starts at the full price, and a Free Small at 0 credits is refused. Only the failed computer's row goes,
+  // and a kept computer's ad window ends with it, so one live computer holds the proof at a time and Retries
+  // never add a second ad price. The id is
+  // the stored first start's (as `startServerLaunch` counted it), never one the Retry's body names.
+  const stored = row.instance_id ? parseJsonColumn<CloudServerLaunchRequest | null>(row.request_json, null, { launchId, column: "request_json" }) : null;
+  const firstMessageId = stored?.chat ? stored.chat.messageId ?? launchId : null;
+  if (row.instance_id && firstMessageId) {
+    await releaseFirstProof(env as GravityEnv, userId, row.instance_id, firstMessageId, deps.now);
+  }
   logCloud("cloud.launch_retried", { userId, launchId, instanceId: row.instance_id });
-  return (released.meta?.changes ?? 0) === 1 ? "restarted" : null;
+  return "restarted";
 }
 
 /**
@@ -1450,6 +1505,10 @@ async function handleStages(request: Request, env: CloudEnv, row: LaunchRow, now
   if (state === undefined || (body.stages !== undefined && !stages) || signIn === undefined && body.signIn !== undefined) return badRequest(UNREADABLE_REQUEST_MESSAGE);
   // A launch waits on a sign-in only while it names one; any other state clears it.
   if (state === "waiting_for_sign_in" && !signIn) return badRequest("A launch waiting for a sign-in names the sign-in.");
+  // One wait per try: a brain that restarts mid-wait starts its own clock again, but the end
+  // already stored holds (a Retry clears it). The step's charge and its sweep read this end.
+  const storedEnd = state === "waiting_for_sign_in" ? signInOfRow(row)?.expiresAt : undefined;
+  if (signIn && typeof storedEnd === "number" && Number.isFinite(storedEnd) && (typeof signIn.expiresAt !== "number" || signIn.expiresAt > storedEnd)) signIn.expiresAt = storedEnd;
   const signInJson = state === "waiting_for_sign_in" ? JSON.stringify(signIn) : null;
   // A finished launch stays finished: a report that left the computer before the last one can land after it.
   if (row.state === "done" && state !== "done") return fail("launch_closed", "This launch already finished.", 409);
@@ -1534,7 +1593,50 @@ async function deleteLaunchComputer(
   if (!row.instance_id) return;
   const computer = await ownedComputer(env, row.user_id, row.instance_id);
   if (!computer) return;
-  await deleteComputer(env, provider, computer, why, now);
+  try {
+    await deleteComputer(env, provider, computer, why, now);
+  } catch (error) {
+    // A Mac whose drive NoMac still saves can't be deleted yet: it is marked, holds no place and meters
+    // nothing (its stop came first), and the launch sweep deletes it and its drive after the save.
+    if (!(isMacRow(computer) && error instanceof CloudProviderError && error.code === TRY_AGAIN_CODE)) throw error;
+    await env.DB.prepare(`
+      update cloud_computers set mac_delete_after_save_at = coalesce(mac_delete_after_save_at, ?), mac_delete_after_save_json = coalesce(mac_delete_after_save_json, ?)
+      where instance_id = ? and user_id = ? and deleted_at is null
+    `).bind(now, JSON.stringify(why), computer.instance_id, row.user_id).run();
+    logCloud("cloud.mac_delete_after_save", { launchId: row.launch_id, instanceId: computer.instance_id, reason: why.reason });
+  }
+}
+
+const MAC_SAVE_STUCK_MS = 60 * 60_000;
+
+/**
+ * The Macs a launch's delete marked while their drive saved (`deleteLaunchComputer`):
+ * deleted now, label and drive, with the reason the launch gave. One still saving
+ * refuses again and stays marked for the next tick.
+ */
+async function deleteMacsAfterSave(env: CloudEnv, provider: CloudProvider, now: number): Promise<void> {
+  const rows = (await env.DB.prepare(`
+    select * from cloud_computers where mac_delete_after_save_at is not null and deleted_at is null order by mac_delete_after_save_at limit ?
+  `).bind(UNJOINED_PER_TICK).all<ComputerRow>()).results ?? [];
+  for (const computer of rows) {
+    const why = parseJsonColumn<{ who?: unknown; reason?: unknown } | null>(computer.mac_delete_after_save_json ?? null, null, { launchId: computer.request_id ?? computer.instance_id, column: "mac_delete_after_save_json" });
+    const args = {
+      who: typeof why?.who === "string" ? why.who : "launch_cancel",
+      reason: typeof why?.reason === "string" ? why.reason : "launch_cancelled",
+    };
+    try {
+      await deleteComputer(env, provider, computer, args, now);
+    } catch (error) {
+      if (error instanceof CloudProviderError && error.code === TRY_AGAIN_CODE) {
+        // A save takes minutes; one NoMac still refuses after an hour is a drive DAEX pays for and nobody uses.
+        if (now - (computer.mac_delete_after_save_at ?? now) > MAC_SAVE_STUCK_MS) {
+          reportCloudFailure("cloud.mac_delete_after_save_stuck", { instanceId: computer.instance_id });
+        }
+        continue;
+      }
+      reportCloudFailure("cloud.mac_delete_after_save_failed", { instanceId: computer.instance_id, code: error instanceof CloudProviderError ? error.code : "unknown" });
+    }
+  }
 }
 
 async function handleCancel(env: CloudEnv, row: LaunchRow, deps: LaunchRouteDeps, request?: Request): Promise<Response> {
@@ -2033,7 +2135,7 @@ async function stoppedLaunchSentence(env: CloudEnv, userId: string, reason: stri
     const held = await freePlanGithubOf(env, account).catch(() => null);
     if (held && held.state !== "ok") return `${CLOUD_LAUNCH_OUT_OF_CREDITS} ${held.sentence}`;
   }
-  if (account.plan !== "free") return CLOUD_LAUNCH_OUT_OF_CREDITS + CLOUD_LAUNCH_OUT_OF_CREDITS_WAY_OUT.credits;
+  if (account.plan !== "free") return CLOUD_LAUNCH_OUT_OF_CREDITS + CLOUD_LAUNCH_OUT_OF_CREDITS_WAY_OUT[boughtPlanIdOf(account) === "max" ? "credits_top" : "credits"];
   if (hasNoFreePlan(account)) return CLOUD_LAUNCH_OUT_OF_CREDITS + CLOUD_LAUNCH_OUT_OF_CREDITS_WAY_OUT.plan;
   const gravity = env as Parameters<typeof smallUsesNoHours>[0];
   if (await smallUsesNoHours(gravity, account)) return CLOUD_LAUNCH_OUT_OF_CREDITS + CLOUD_LAUNCH_OUT_OF_CREDITS_WAY_OUT.small_free;
@@ -2102,7 +2204,9 @@ export async function failUnjoinedLaunches(
     logCloud("cloud.launch_sign_in_never_finished", { userId: row.user_id, launchId: row.launch_id, instanceId: row.instance_id });
     await failQueuedMessagesStatement(env, row.launch_id, SIGN_IN_NEVER_FINISHED, now).run();
     try {
-      await deleteLaunchComputer(env, provider, row, now, { who: "launch_sign_in", reason: "launch_sign_in_never_finished" });
+      // A computer the person used meanwhile stays (a terminal, another chat): only the chat didn't start.
+      if (await launchComputerInUse(env, row, now)) logCloud("cloud.launch_computer_kept", { launchId: row.launch_id, instanceId: row.instance_id, why: "sign_in" });
+      else await deleteLaunchComputer(env, provider, row, now, { who: "launch_sign_in", reason: "launch_sign_in_never_finished" });
       const latest = await readLaunch(env, row.launch_id);
       if (latest && deps.onProgress) await deps.onProgress(recordOf(latest, now));
     } catch (error) {
@@ -2111,12 +2215,17 @@ export async function failUnjoinedLaunches(
   }
   // A launch failed here whose computer is still on the account (a delete that
   // failed, a Worker that stopped between the claim and the delete, or a
-  // computer that reported its own sign-in timeout): delete it.
+  // computer that reported its own sign-in timeout): delete it, unless the
+  // person used it. A computer kept for its use is noted once and never read here again.
   const left = (await env.DB.prepare(`
     select l.* from cloud_launches l join cloud_computers c on c.instance_id = l.instance_id and c.user_id = l.user_id
-    where l.state = 'failed' and l.error in (?, ?, ?, ?) and c.deleted_at is null limit ?
+    where l.state = 'failed' and l.error in (?, ?, ?, ?) and l.computer_used_at is null and c.deleted_at is null and c.mac_delete_after_save_at is null limit ?
   `).bind(JOIN_NEVER_FINISHED, SIGN_IN_NEVER_FINISHED, MAC_BOOT_NEVER_FINISHED, LEGACY_CLOUD_LAUNCH_SIGN_IN_TIMED_OUT, UNJOINED_PER_TICK).all<LaunchRow>()).results ?? [];
   for (const row of left) {
+    if (await launchComputerInUse(env, row, now)) {
+      logCloud("cloud.launch_computer_kept", { launchId: row.launch_id, instanceId: row.instance_id, why: "left" });
+      continue;
+    }
     const why = isSignInNeverFinished(row.error)
       ? { who: "launch_sign_in", reason: "launch_sign_in_never_finished" }
       : row.error === MAC_BOOT_NEVER_FINISHED
@@ -2133,7 +2242,7 @@ export async function failUnjoinedLaunches(
   // without one again, so the next send starts a new computer as before.
   const continued = (await env.DB.prepare(`
     select l.* from cloud_launches l join cloud_computers c on c.instance_id = l.instance_id and c.user_id = l.user_id
-    where l.state = 'failed' and l.continue_chat_id is not null and l.lane_id is not null and c.deleted_at is null
+    where l.state = 'failed' and l.continue_chat_id is not null and l.lane_id is not null and l.computer_used_at is null and c.deleted_at is null
       and not exists (
         select 1 from json_each(case when json_valid(l.stages_json) then l.stages_json else '[]' end)
         where json_extract(value, '$.id') = ? and coalesce(json_extract(value, '$.status'), 'pending') <> 'pending'
@@ -2142,6 +2251,13 @@ export async function failUnjoinedLaunches(
   `).bind(AGENT_STAGE, UNJOINED_PER_TICK).all<LaunchRow>()).results ?? [];
   for (const row of continued) {
     try {
+      // The person used it: it stays theirs, lane and all. The chat was never restored there (that runs once
+      // the lane is ready), and a send to it still finds no computer by its own machine, so it starts a new
+      // continue launch that restores it (`sendThroughLaunch` in chatMessages.ts).
+      if (await launchComputerInUse(env, row, now)) {
+        logCloud("cloud.launch_computer_kept", { launchId: row.launch_id, instanceId: row.instance_id, why: "continue" });
+        continue;
+      }
       const computer = await ownedComputer(env, row.user_id, row.instance_id!);
       if (!computer) continue;
       const facts = {
@@ -2190,7 +2306,7 @@ export async function failUnjoinedLaunches(
   // computer with no machine key whose launch's join code was never used.
   const leftByCancel = (await env.DB.prepare(`
     select l.* from cloud_launches l join cloud_computers c on c.instance_id = l.instance_id and c.user_id = l.user_id
-    where l.state = 'cancelled' and l.kind in ('chat', 'lane') and l.join_used_at is null and c.deleted_at is null and c.machine_key is null
+    where l.state = 'cancelled' and l.kind in ('chat', 'lane') and l.join_used_at is null and c.deleted_at is null and c.machine_key is null and c.mac_delete_after_save_at is null
     limit ?
   `).bind(UNJOINED_PER_TICK).all<LaunchRow>()).results ?? [];
   for (const row of leftByCancel) {
@@ -2198,6 +2314,9 @@ export async function failUnjoinedLaunches(
       reportCloudFailure("cloud.launch_cancel_delete_failed", { launchId: row.launch_id, code: error instanceof CloudProviderError ? error.code : "unknown" });
     });
   }
+  await deleteMacsAfterSave(env, provider, now).catch((error: unknown) => {
+    reportCloudFailure("cloud.mac_delete_after_save_failed", { code: error instanceof Error ? error.name : "unknown" });
+  });
   return ended;
 }
 

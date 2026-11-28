@@ -24,7 +24,14 @@ import { isTrustedAdeRendererSenderOrWarn } from "../ipc/trustedRendererSender";
 import type { Logger } from "../logging/logger";
 import { BRAND } from "../../../shared/brand";
 
-export function registerCloudSavedChatsIpc(args: { logger: Logger }): void {
+/** The account reads main itself makes (an Activity row whose computer can't answer). */
+export type CloudSavedChatsReader = {
+  listSavedChats(args: CloudSavedChatsListArgs): Promise<CloudSavedChatList | null>;
+  /** The computer id the newest of this machine's saved CLI and shell copies names (a read, no wake); null when none or no answer. */
+  savedSessionInstanceId(machineKey: string): Promise<string | null>;
+};
+
+export function registerCloudSavedChatsIpc(args: { logger: Logger }): CloudSavedChatsReader {
   const { logger } = args;
   const credentials = cloudAccessDepsFor({
     account: () => getSharedAccountAuthService(),
@@ -83,4 +90,22 @@ export function registerCloudSavedChatsIpc(args: { logger: Logger }): void {
       : null;
     if (!deleted) throw new Error("This saved chat can't be deleted right now.");
   });
+
+  return {
+    listSavedChats: (listArgs) => read((server) => server.listSavedChats(listArgs)),
+    savedSessionInstanceId: async (machineKey) => {
+      const baseUrl = credentials.signedIn() ? credentials.directoryBaseUrl() : null;
+      if (!baseUrl) return null;
+      try {
+        const list = await createCloudApiClient({ baseUrl, accessToken: () => credentials.accessToken() }).savedSessions({ machineKey });
+        // The newest copy's computer: a lane that moved keeps its machine key.
+        const named = (list?.sessions ?? []).filter((row) => row.instanceId);
+        named.sort((a, b) => b.updatedAt - a.updatedAt);
+        return named[0]?.instanceId ?? null;
+      } catch (error) {
+        logger.warn("cloud.saved_sessions_request_failed", { error: error instanceof Error ? error.name : "unknown" });
+        return null;
+      }
+    },
+  };
 }

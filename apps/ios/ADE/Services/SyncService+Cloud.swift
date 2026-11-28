@@ -9,6 +9,38 @@ let cloudServerLog = Logger(subsystem: "com.ade.ios", category: "cloud")
 // ADE Cloud access, the hours and the limits are the account's, so every machine answers
 // the same. The phone is the person's own client, so nothing raises a card.
 
+/// What a computer's own read (`GET /cloud/instances/:id`) said of it.
+enum CloudInstanceOwnRead: Equatable {
+  /// Its answer; `deleted` is gone.
+  case found(CloudServerInstance)
+  /// 404.
+  case gone
+  /// No answer: nothing is known.
+  case unknown
+}
+
+/// The computers a new list leaves the phone with. The server's list can
+/// answer without a computer for a few seconds, so one list never forgets
+/// one: each earlier computer it leaves out stays until its own read answers
+/// 404 or deleted (a failed read keeps it). One the list names as deleted
+/// goes. The desktop, brain and web hold them the same way.
+func cloudInstancesAfterList(
+  previous: [CloudServerInstance],
+  listed: [CloudServerInstance],
+  ownRead: (String) async -> CloudInstanceOwnRead
+) async -> [CloudServerInstance] {
+  var kept = listed.filter { !$0.isGone }
+  let named = Set(listed.map(\.id))
+  for old in previous where !named.contains(old.id) {
+    switch await ownRead(old.id) {
+    case .found(let fresh): if !fresh.isGone { kept.append(fresh) }
+    case .gone: continue
+    case .unknown: kept.append(old)
+    }
+  }
+  return kept
+}
+
 struct CloudPhoneSleep: Decodable, Equatable {
   let state: String
   let afterMinutes: Int?
@@ -1047,7 +1079,11 @@ extension SyncService {
       objectWillChange.send()
     }
     if let instances {
-      cloudServerInstances = instances.filter { !$0.isGone }
+      let kept = await cloudInstancesAfterList(previous: cloudServerInstances, listed: instances) { id in
+        await Self.cloudOwnRead(client, instanceId: id)
+      }
+      guard !Task.isCancelled, AccountService.shared.isPairingCommitAuthorized(owner) else { return }
+      cloudServerInstances = kept
       // Note these computers as ADE Cloud: every machine row names them "ADE Cloud".
       CloudLaneComputerLabels.noteServerInstances(cloudServerInstances)
       // The focused cloud computer is no longer on the account server: the
@@ -1171,6 +1207,19 @@ extension SyncService {
     }
   }
 
+  /// One computer's own read (`GET /cloud/instances/:id`): 404 is gone; no
+  /// answer is unknown.
+  static func cloudOwnRead(_ client: CloudServerClient, instanceId: String) async -> CloudInstanceOwnRead {
+    do {
+      return .found(try await client.instance(instanceId))
+    } catch CloudServerClient.Failure.noAccess {
+      return .gone
+    } catch {
+      cloudServerLog.error("cloud_server read=instance failed error=\(String(describing: error), privacy: .public)")
+      return .unknown
+    }
+  }
+
   /// Wakes an ADE Cloud computer through the account server, with no other
   /// computer: finds it by its machine key and asks the server to start it.
   /// `name` is the computer's name for the failure message.
@@ -1179,13 +1228,19 @@ extension SyncService {
           let owner = AccountService.shared.currentPairingAuthorization
     else { return .failed("Sign in to \(Brand.name) to wake \(name).") }
     var listed = false
+    let previous = cloudServerInstances
     do {
       let instances = try await client.instances()
       listed = true
+      // A list without it is not its delete: the earlier list's copy stays
+      // until its own read answers 404 or deleted, and it wakes from there.
+      let kept = await cloudInstancesAfterList(previous: previous, listed: instances) { id in
+        await Self.cloudOwnRead(client, instanceId: id)
+      }
       // An account change while it read: the list is the old account's.
       guard AccountService.shared.isPairingCommitAuthorized(owner) else { return .skipped }
-      cloudServerInstances = instances.filter { !$0.isGone }
-      guard let box = instances.first(where: { !$0.isGone && $0.machineKey == machineKey }) else {
+      cloudServerInstances = kept
+      guard let box = kept.first(where: { $0.machineKey == machineKey }) else {
         return .failed("\(name) is no longer on this account's \(Brand.cloudName).")
       }
       if box.isAwake || box.isComingUp { return .started }

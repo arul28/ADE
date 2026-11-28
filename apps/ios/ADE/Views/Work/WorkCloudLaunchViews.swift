@@ -25,6 +25,26 @@ func workCloudLaunchId(routeSessionId: String) -> String? {
   return id.isEmpty ? nil : id
 }
 
+/// `CLOUD_LAUNCH_IN_USE_CANCEL_NOTE`: a cancel of a launch whose computer someone used.
+let workCloudLaunchInUseCancelNote = "Another chat or terminal was used on this computer; that work is deleted too."
+
+/// The cancel confirm of a launch, on its card and its row.
+func workCloudLaunchCancelTitle(_ entry: AccountCloudLaunchStore.Entry) -> String {
+  entry.isLane ? "Stop making this computer?" : "Cancel this chat?"
+}
+
+func workCloudLaunchCancelButton(_ entry: AccountCloudLaunchStore.Entry) -> String {
+  entry.isLane ? "Stop it" : "Cancel chat"
+}
+
+/// What a cancel deletes; with the server's `computerInUse`, the work done on it too.
+func workCloudLaunchCancelMessage(_ entry: AccountCloudLaunchStore.Entry) -> String {
+  let base = entry.isLane
+    ? "\(Brand.cloudName) deletes the new computer. The lane stays."
+    : "\(Brand.cloudName) deletes the new computer. Your messages are not sent."
+  return entry.record?.computerInUse == true ? "\(base) \(workCloudLaunchInUseCancelNote)" : base
+}
+
 /// The row and page title: the first line of the message, else the lane.
 func workCloudLaunchTitle(_ entry: AccountCloudLaunchStore.Entry) -> String {
   let firstLine = entry.prompt
@@ -125,6 +145,8 @@ struct WorkCloudLaunchRow: View {
   let onOpen: () -> Void
   @ObservedObject private var syncPublishes = SyncMenuSafePublisher.shared
   @ObservedObject private var launches = AccountCloudLaunchStore.shared
+  /// Cancel asks first when someone used the computer (its work goes too).
+  @State private var cancelConfirmationPresented = false
   private var syncService: SyncService { syncPublishes.service }
 
   private var waitsForPerson: Bool { entry.record?.waitsForPerson == true }
@@ -139,7 +161,7 @@ struct WorkCloudLaunchRow: View {
     Button(action: onOpen) {
       HStack(alignment: .top, spacing: 10) {
         WorkProviderBareLogo(
-          provider: entry.provider ?? entry.record?.provider,
+          provider: entry.shownProvider,
           fallbackSymbol: entry.isLane ? "cloud" : "bubble.left.and.bubble.right",
           tint: ADEColor.accent,
           size: 20
@@ -194,7 +216,7 @@ struct WorkCloudLaunchRow: View {
       .contentShape(Rectangle())
     }
     .buttonStyle(.plain)
-    .contextMenu {
+    .adeContextMenu {
       if entry.failed {
         if !entry.cancelled {
           Button {
@@ -217,11 +239,23 @@ struct WorkCloudLaunchRow: View {
         }
       } else if entry.record != nil {
         Button(role: .destructive) {
-          Task { _ = await launches.cancel(entry.launchId, using: syncService) }
+          if entry.record?.computerInUse == true {
+            cancelConfirmationPresented = true
+          } else {
+            Task { _ = await launches.cancel(entry.launchId, using: syncService) }
+          }
         } label: {
           Label("Cancel", systemImage: "xmark.circle")
         }
       }
+    }
+    .confirmationDialog(workCloudLaunchCancelTitle(entry), isPresented: $cancelConfirmationPresented, titleVisibility: .visible) {
+      Button(workCloudLaunchCancelButton(entry), role: .destructive) {
+        Task { _ = await launches.cancel(entry.launchId, using: syncService) }
+      }
+      Button("Keep", role: .cancel) {}
+    } message: {
+      Text(workCloudLaunchCancelMessage(entry))
     }
     .accessibilityElement(children: .combine)
     .accessibilityLabel("\(workCloudLaunchTitle(entry)), \(Brand.cloudName), \(laneName), \(statusLine)")
@@ -366,8 +400,8 @@ struct WorkCloudLaunchPendingScreen: View {
       }
     }
     .adeScreenBackground()
-    .environment(\.workChatProvider, entry.provider ?? entry.record?.provider)
-    .environment(\.workChatModelId, entry.modelId ?? entry.record?.modelId)
+    .environment(\.workChatProvider, entry.shownProvider)
+    .environment(\.workChatModelId, entry.shownModelId)
     .safeAreaInset(edge: .bottom, spacing: 0) {
       if !entry.isLane {
         WorkChatLaunchQueueComposer(
@@ -533,11 +567,11 @@ struct WorkCloudLaunchSetupCard: View {
     }
     .animation(ADEMotion.quick(reduceMotion: reduceMotion), value: record)
     .confirmationDialog(
-      entry.isLane ? "Stop making this computer?" : "Cancel this chat?",
+      workCloudLaunchCancelTitle(entry),
       isPresented: $cancelConfirmationPresented,
       titleVisibility: .visible
     ) {
-      Button(entry.isLane ? "Stop it" : "Cancel chat", role: .destructive) {
+      Button(workCloudLaunchCancelButton(entry), role: .destructive) {
         busy = "cancel"
         cancelError = nil
         Task {
@@ -547,9 +581,7 @@ struct WorkCloudLaunchSetupCard: View {
       }
       Button("Keep", role: .cancel) {}
     } message: {
-      Text(entry.isLane
-        ? "\(Brand.cloudName) deletes the new computer. The lane stays."
-        : "\(Brand.cloudName) deletes the new computer. Your messages are not sent.")
+      Text(workCloudLaunchCancelMessage(entry))
     }
     .accessibilityElement(children: .contain)
   }

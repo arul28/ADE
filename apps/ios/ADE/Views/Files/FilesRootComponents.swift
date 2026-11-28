@@ -121,7 +121,7 @@ struct FilesProofArtifactRow: View {
       .contentShape(Rectangle())
     }
     .buttonStyle(.plain)
-    .contextMenu {
+    .adeContextMenu {
       Button("Copy Reference", systemImage: "doc.on.doc", action: onCopyReference)
     }
     .accessibilityLabel("Open proof \(artifact.title)")

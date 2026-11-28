@@ -462,7 +462,7 @@ enum CloudPreviews {
     let machines = [
       mac("mac0running", lane: "ios-snapshot-tests", state: "running", phone: "running", extra: #""message":"The Mac is on.",\#(drive)"#),
       mac("mac0queued", lane: "xcode-build-cache", state: "queued", phone: "starting", extra: #""message":"Waiting for a free Mac. It starts as soon as one is free, and nothing is charged while it waits.",\#(drive)"#),
-      mac("mac0stopped", lane: "swiftui-onboarding", state: "stopped", phone: "stopped", extra: #""message":"The Mac is stopped and its drive is kept. The next message starts it again in under a minute.",\#(drive)"#),
+      mac("mac0stopped", lane: "swiftui-onboarding", state: "stopped", phone: "stopped", extra: #""message":"The Mac is stopped and its drive is kept. The next message starts it again in a minute or two.",\#(drive)"#),
       mac("mac0failed", lane: "widget-timeline", state: "stopped", phone: "stopped", extra: #""message":"DAEX Cloud can't start a Mac right now. DAEX has been told. Try again later.","startFailed":true,"failure":"unavailable",\#(drive)"#),
       mac("mac0lost", lane: "watch-complication", state: "stopped", phone: "stopped", extra: #""message":"This Mac's drive is gone, so its lane can't start again. Its saved work is in Lanes without a computer.","startFailed":true,"failure":"drive_lost",\#(drive)"#),
     ].joined(separator: ",")

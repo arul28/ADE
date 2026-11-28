@@ -27,7 +27,7 @@ struct LaneTreeRow: View {
         card
       }
       .buttonStyle(ADEKitRowButtonStyle())
-      .contextMenu {
+      .adeContextMenu {
         onContextMenu(snapshot)
       } preview: {
         LanePeekPreview(snapshot: snapshot, pullRequest: pullRequest, machineName: machineName)

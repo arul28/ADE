@@ -14,17 +14,22 @@ struct CloudHoursNote: Hashable {
 
 /// The hero's lines under the hours: why the free plan has no hours (warnings,
 /// in full), then short lines for earned hours, extra hours and the pace.
-func cloudHoursNotes(_ account: CloudPhoneAccount, now: Date) -> [CloudHoursNote] {
+@MainActor func cloudHoursNotes(_ account: CloudPhoneAccount, now: Date) -> [CloudHoursNote] {
   let words = CloudBalanceWords(account)
   var notes: [CloudHoursNote] = []
-  // Free only: on a paid plan the free plan's refusal no longer applies.
-  if account.plan == "free", let free = account.freePlan, free.state == "refused" {
+  // The free plan's holds (another account's free plan here, the GitHub
+  // rules) are Free only: on a paid plan they no longer apply.
+  let onFree = account.plan == "free"
+  let freeRefused = onFree && account.freePlan?.state == "refused"
+  if freeRefused {
     // The phone's own words: the server's sentence names a plan to get
     // (App Store 3.1.1, see `cloudPhoneWords`).
     notes.append(.init(text: "This computer already used another account's \(words.free), so the free plan has no \(words.unit) here.", tone: .warn))
   }
-  if let line = cloudFreeGithubLine(account) {
+  if onFree, let line = cloudFreeGithubLine(account) {
     notes.append(.init(text: line, tone: .warn))
+  } else if account.hours.state == "zero", !freeRefused {
+    notes.append(.init(text: cloudOutOfCreditsLine(account), tone: .warn))
   }
   if let earned = account.earnedHours, earned.leftMilli > 0 {
     notes.append(.init(text: "+\(words.amount(earned.leftMilli)) from invites", tone: .lamp))
@@ -34,6 +39,20 @@ func cloudHoursNotes(_ account: CloudPhoneAccount, now: Date) -> [CloudHoursNote
     notes.append(.init(text: forecast, tone: .chip))
   }
   return notes
+}
+
+/// At 0 credits with nothing held: what stops and what keeps working (the
+/// desktop's "You're out of credits" banner, without its plan prices).
+@MainActor func cloudOutOfCreditsLine(_ account: CloudPhoneAccount) -> String {
+  let words = CloudBalanceWords(account)
+  let lead = "You're out of \(words.unit)."
+  if cloudSmallTierUsingHours(account) == nil {
+    return "\(lead) Bigger computers are stopped until the plan renews. Small computers keep working."
+  }
+  if account.pricing?.ads.available == true {
+    return "\(lead) Your cloud computers are stopped until the plan renews. Small computers are free while a chat with ads is in use."
+  }
+  return "\(lead) Your cloud computers are stopped until the plan renews."
 }
 
 /// Why the free plan's GitHub rules hold its hours, in the phone's own words:
@@ -403,6 +422,13 @@ struct CloudPhoneTier: Identifiable, Equatable {
     return atRate(ad)
   }
 
+  /// This size uses credits at its full price, and `now` (its price now) is
+  /// free only through ads: never "Unlimited", since a wake with no message
+  /// pays the full price.
+  func isFreeOnlyWithAds(now: CloudPhoneTier) -> Bool {
+    usesHours && !now.usesHours && adMultiplierMilli == 0
+  }
+
   /// One computer of this size at the rate the server says it pays now
   /// (`pricing.computers[].rateMilli`): a computer kept at the full price
   /// while ads are on counts its time at the full price. With no row for it,
@@ -507,9 +533,16 @@ func cloudPhoneTiers(_ catalog: CloudPhoneAccount.Catalog?) -> [CloudPhoneTier] 
 
 /// The size a computer runs at, from its CPU and memory; nil without them.
 func cloudPhoneTier(of machine: CloudPhoneMachine, in tiers: [CloudPhoneTier]) -> CloudPhoneTier? {
-  guard let resources = machine.resources, machine.type != "performance" else { return nil }
-  let type = machine.isVM ? "vm" : "default"
-  return tiers.first { $0.type == type && $0.cpu == resources.cpu && $0.memoryGb == resources.memoryGb }
+  guard let resources = machine.resources else { return nil }
+  return cloudPhoneTier(type: machine.type, cpu: resources.cpu, memoryGb: resources.memoryGb, in: tiers)
+}
+
+/// The size of a computer of this kind (`vm` full, anything else standard)
+/// and shape; nil for a `performance` computer or a shape no size has.
+func cloudPhoneTier(type: String?, cpu: Int, memoryGb: Double, in tiers: [CloudPhoneTier]) -> CloudPhoneTier? {
+  guard type != "performance" else { return nil }
+  let kind = type == "vm" ? "vm" : "default"
+  return tiers.first { $0.type == kind && $0.cpu == cpu && $0.memoryGb == memoryGb }
 }
 
 struct CloudShapeOption {
@@ -1067,7 +1100,7 @@ enum CloudMacPhase: String, Equatable {
 enum CloudMacWords {
   static let name = "\(Brand.cloudName) Mac"
   /// `CLOUD_MAC_START_WORDS`: how long a start takes, never the catalog's seconds.
-  static let startWords = "in under a minute"
+  static let startWords = "in a minute or two"
   /// `CLOUD_COMPUTER_UNAVAILABLE_SENTENCE`, for a server that sent no message.
   static let unavailableSentence = "This lane's computer isn't available right now, so \(Brand.name) can't wake it or send it messages. The lane, its work and its chats are kept."
   static let unavailableLabel = "Not available"
@@ -1097,11 +1130,22 @@ enum CloudMacWords {
     }
   }
 
+  /// A stop the person asked for, while the drive saves (the server's
+  /// `mac.message` after a person's own Stop now).
+  static let stoppedByYouSentence = "You stopped the Mac; it is saving its drive."
+
+  /// The re-reads of a Mac page while its Mac moves, in seconds apart: a few
+  /// seconds at first, then slower; about 10 minutes in all, then it stops.
+  static let movingReadDelays: [Double] = [3, 3, 5, 5, 10, 10, 15, 20, 30, 30, 60, 60, 60, 60, 60, 60, 60, 60]
+
   /// The server's sentence for the state (or why the start failed).
-  static func sentence(_ mac: CloudMacState?) -> String? {
+  /// `stoppedByYou`: this phone's own Stop now, for a server that sent no sentence.
+  static func sentence(_ mac: CloudMacState?, stoppedByYou: Bool = false) -> String? {
     guard let mac else { return nil }
     if let message = mac.message { return message }
-    return mac.startFailed == true ? nil : stateSentence(mac.state)
+    if mac.startFailed == true { return nil }
+    if stoppedByYou && mac.state == "stopping" { return stoppedByYouSentence }
+    return stateSentence(mac.state)
   }
 
   /// "7.4 of 20 GB": the drive as the last stop saved it, or its size before the first save.

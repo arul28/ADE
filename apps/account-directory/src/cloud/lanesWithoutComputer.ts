@@ -13,7 +13,8 @@
  * person deleting the lane, which also deletes the lane's backups.
  */
 
-import { CLOUD_LANE_METADATA, CLOUD_PATHS, type CloudLaneWithoutComputer } from "./contract";
+import { CLOUD_LANE_METADATA, CLOUD_PATHS, type CloudLaneSizeId, type CloudLaneWithoutComputer } from "./contract";
+import { cloudSizeFor } from "./plans";
 import { ROW_ID, UNREADABLE_REQUEST_MESSAGE, fail, json, readJson } from "./http";
 import type { CloudDb, ComputerRow } from "./store";
 
@@ -178,8 +179,19 @@ export function endLaneStatement(env: CloudDb, userId: string, laneId: string | 
 /** What a Mac lane is called while the Mac switch doesn't reach the account: a plain lane at Medium's shape, nothing of the Mac. */
 const HIDDEN_MAC_LANE = { type: "default", cpu: 4, memoryGb: 8 } as const;
 
+/**
+ * The size a lane's last computer had, as a message that continues its chats
+ * makes it again (`CloudLaneWithoutComputer.sizeId`): one of the four sizes,
+ * or `mac` while the Mac switch reaches the account (otherwise the plain lane
+ * it reads as). Null for a size DAEX no longer offers.
+ */
+export function laneSizeIdOf(shape: { type: string; cpu: number; memory_gb: number }, macShown: boolean): CloudLaneSizeId | null {
+  if (shape.type === "mac") return macShown ? "mac" : cloudSizeFor(HIDDEN_MAC_LANE.type, HIDDEN_MAC_LANE.cpu, HIDDEN_MAC_LANE.memoryGb)?.tier ?? null;
+  return cloudSizeFor(shape.type, shape.cpu, shape.memory_gb)?.tier ?? null;
+}
+
 function toLane(row: LaneRow, macShown: boolean): CloudLaneWithoutComputer {
-  if (row.type === "mac" && !macShown) return { ...toLane({ ...row, type: "default" }, false), ...HIDDEN_MAC_LANE };
+  if (row.type === "mac" && !macShown) return { ...toLane({ ...row, type: "default" }, false), ...HIDDEN_MAC_LANE, sizeId: laneSizeIdOf(row, false) };
   return {
     laneId: row.lane_id,
     laneName: row.lane_name,
@@ -189,6 +201,7 @@ function toLane(row: LaneRow, macShown: boolean): CloudLaneWithoutComputer {
     type: row.type === "vm" || row.type === "mac" ? row.type : "default",
     cpu: row.cpu,
     memoryGb: row.memory_gb,
+    sizeId: laneSizeIdOf(row, macShown),
     formerInstanceId: row.former_instance_id,
     formerMachineKey: row.former_machine_key,
     since: row.created_at,

@@ -9,7 +9,9 @@ import { listSavedChats } from "./chats";
 import { laneWorkOfRow, lastActiveAtOf } from "./diskUsage";
 import { countsOf, listGitSummaries } from "./gitSummaries";
 import { fail, json } from "./http";
+import { laneSizeIdOf } from "./lanesWithoutComputer";
 import { githubOriginOf } from "./launches";
+import { macReaches } from "./macSwitch";
 import { userKeys } from "./seal";
 import { listSessionRows } from "./sessionCopies";
 import type { CloudEnv, ComputerRow } from "./store";
@@ -71,6 +73,9 @@ type LaneKeptRow = {
   project_origin: string | null;
   branch_ref: string | null;
   reason: string;
+  type: string;
+  cpu: number;
+  memory_gb: number;
   former_instance_id: string;
   former_machine_key: string | null;
   created_at: number;
@@ -83,12 +88,13 @@ export async function handleProjectOverview(url: URL, env: CloudEnv, userId: str
   if (!keys) return fail("unavailable", "DAEX Cloud can't read this project right now. Try again soon.", 503);
 
   // Both lists are the account's own, indexed by user (`idx_cloud_computers_user`) and bounded.
-  const [computers, kept, chats, sessions, git] = await Promise.all([
+  const [computers, kept, chats, sessions, git, macShown] = await Promise.all([
     env.DB.prepare("select * from cloud_computers where user_id = ? and deleted_at is null order by created_at desc limit 500").bind(userId).all<ComputerRow>(),
     env.DB.prepare("select * from cloud_lanes_without_computer where user_id = ? order by created_at desc limit 500").bind(userId).all<LaneKeptRow>(),
     listSavedChats(env, keys, userId, { project: origin, limit: OVERVIEW_CHATS }),
     listSessionRows(env, keys, userId, { project: origin, limit: OVERVIEW_SESSIONS }),
     listGitSummaries(env, keys, userId, origin),
+    macReaches(env, userId),
   ]);
 
   // A lane's color is what the newest of its saved chats and copies in this answer carries: no extra read.
@@ -129,6 +135,7 @@ export async function handleProjectOverview(url: URL, env: CloudEnv, userId: str
         reason: lane.reason === "inactive" || lane.reason === "idle_cleanup" || lane.reason === "plan_limit" ? lane.reason : "freed",
         since: lane.created_at,
         formerInstanceId: lane.former_instance_id,
+        sizeId: laneSizeIdOf(lane, macShown),
       },
       prState: null,
     });

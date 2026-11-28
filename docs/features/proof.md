@@ -165,7 +165,13 @@ first engine with `contactSheet`. `pickSheetFrames` chooses 4–16 frames: ends,
 each step's outcome, the biggest changes, then even fill. Findings flag
 recordings under 3 s or over 90 s, no captions, plain or fallback recordings,
 older videos, and small pictures. It reads the caller's own proof only. Every
-filing command prints a `next:` line naming the review command.
+filing command prints a `next:` line naming the review command. That line and
+the review's closing `look` line both carry the clear-the-screen check
+(`PROOF_CLEAR_SCREEN_CHECK` in `apps/ade-cli/src/cli.ts`): the kinds of clutter
+to look for, the controls that only hide them, and the actions never to take.
+It travels with the output because many agents file proof without opening the
+**daex-proof-artifacts** skill, or see it cut short. DAEX detects no clutter
+itself; the agent looks.
 
 ### Limits every recording shares
 

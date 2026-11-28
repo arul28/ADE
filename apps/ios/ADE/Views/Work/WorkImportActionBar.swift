@@ -156,7 +156,7 @@ struct WorkImportActionBar: View {
         if plan.laneLocked {
           lockedChip
         } else {
-          Menu {
+          ADEMenu {
             Picker("Import into lane", selection: $targetLaneId) {
               ForEach(lanes) { lane in
                 Text("\(lane.emoji.map { "\($0) " } ?? "")\(lane.displayName)").tag(lane.id)

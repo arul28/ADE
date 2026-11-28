@@ -19,6 +19,12 @@ struct CloudMachineScreen: View {
 
   private var shownId: String { movedTo ?? instanceId }
 
+  /// The shown Mac and its phase while it moves; nil once it settles.
+  private var macMovingKey: String? {
+    guard let phase = store.machine(shownId)?.macPhase, phase.isMoving else { return nil }
+    return "\(shownId)#\(phase)"
+  }
+
   var body: some View {
     ScrollView {
       if let machine = store.machine(shownId) {
@@ -48,6 +54,18 @@ struct CloudMachineScreen: View {
     .navigationTitle(store.machine(shownId)?.displayName ?? "Computer")
     .navigationBarTitleDisplayMode(.inline)
     .onChange(of: instanceId) { _, _ in movedTo = nil }
+    // A Mac on its way up or down (queued, starting, stopping) says when it
+    // settles only to a new read: read again while the page is open, a few
+    // seconds apart at first, then slower, never past the bound.
+    .task(id: macMovingKey) {
+      guard macMovingKey != nil else { return }
+      for delay in CloudMacWords.movingReadDelays {
+        do { try await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000)) } catch { return }
+        guard !Task.isCancelled else { return }
+        await store.reload()
+        guard store.machine(shownId)?.macPhase?.isMoving == true else { return }
+      }
+    }
     // Freed or deleted from this page (or elsewhere) while it was open: back to
     // the list, not a page about a computer that is gone. A move goes on to
     // its new computer below first.
@@ -184,7 +202,12 @@ struct CloudMachineFacts: View {
         } else if let tier {
           fact("Size", "\(tier.label)\(tier.full ? ", full computer" : "") · \(tier.cpu) CPU · \(cloudGbText(tier.memoryGb)) GB")
           // At the price this computer pays now (the ad price while ads are on).
-          fact(store.words.title, tier.atComputerPriceNow(cloudPricing(), instanceId: machine.instanceId).hoursLine(leftMilli: store.hoursLeftMilli, words: store.words))
+          // A size that uses credits, free now only for its ad window: free in its
+          // chats with ads, while a wake from here (no message) pays the full price.
+          let priceNow = tier.atComputerPriceNow(cloudPricing(), instanceId: machine.instanceId)
+          fact(store.words.title, tier.isFreeOnlyWithAds(now: priceNow)
+            ? "Free in chats with ads; a wake from here uses \(store.words.unit)"
+            : priceNow.hoursLine(leftMilli: store.hoursLeftMilli, words: store.words))
         } else if let size = machine.size {
           fact("Size", size)
         }
@@ -214,7 +237,7 @@ struct CloudMachineFacts: View {
       .font(.subheadline)
       if let unavailable = machine.unavailable, !machine.isAwake {
         ADESettingsNotice(message: unavailable, tone: .warn)
-      } else if let phase = machine.macPhase, let sentence = CloudMacWords.sentence(machine.mac) {
+      } else if let phase = machine.macPhase, let sentence = CloudMacWords.sentence(machine.mac, stoppedByYou: store.stoppedByYou.contains(machine.instanceId)) {
         // The server's sentence for where the Mac is, or why its start failed.
         ADESettingsNotice(message: sentence, tone: phase == .startFailed || phase == .driveLost ? .crit : .neutral)
       }
@@ -460,7 +483,7 @@ struct CloudMachineSizeCard: View {
             .fixedSize(horizontal: false, vertical: true)
         }
         Spacer(minLength: 8)
-        Text(store.hoursLeftMilli.map { now.hoursLeftLabel($0) } ?? (now.usesHours ? "Uses \(store.words.unit)" : "Unlimited"))
+        Text(tier.isFreeOnlyWithAds(now: now) ? "Free with ads" : store.hoursLeftMilli.map { now.hoursLeftLabel($0) } ?? (now.usesHours ? "Uses \(store.words.unit)" : "Unlimited"))
           .font(.system(size: 13, weight: .semibold))
           .monospacedDigit()
           .foregroundStyle(CloudBrandColor.mark)
@@ -489,6 +512,9 @@ struct CloudMachineSizeCard: View {
 /// lane's saved work. Its size and caches are the cards above.
 struct CloudMachineControls: View {
   @ObservedObject var store: CloudPaneStore
+  /// The phone's own account read: a connected machine's copy (`store.account`)
+  /// carries that machine's country, so ads are never read from it.
+  @ObservedObject private var accountStore = AccountCloudStore.shared
   let machine: CloudPhoneMachine
   /// False when this page was opened from the lane's own at-rest screen.
   var showsOpenWork = true
@@ -503,6 +529,10 @@ struct CloudMachineControls: View {
   }
   private var heldWords: CloudIdleHeldWords? {
     idle.flatMap { CloudIdleHeldWords($0, now: store.now.timeIntervalSince1970 * 1000) }
+  }
+  /// Why Wake can't run now (no credits for its full price); nil when it can.
+  private var wakeRefusal: String? {
+    cloudManualWakeRefusal(accountStore.account ?? store.account, tier: cloudPhoneTier(of: machine, in: store.tiers), isMac: machine.isMac)
   }
 
   var body: some View {
@@ -566,7 +596,7 @@ struct CloudMachineControls: View {
               Label(machine.isMac ? "Start" : "Wake", systemImage: machine.isMac ? "play.circle" : "sun.max")
             }
               .buttonStyle(ADEKitButtonStyle())
-              .disabled(busy || store.outOfHours)
+              .disabled(busy || wakeRefusal != nil)
           }
           if machine.allows("update"), store.serverInstance(machine.instanceId)?.updateBehind == true {
             Button { ADEHaptics.light(); Task { await store.update(machine) } } label: { Label("Update", systemImage: "arrow.triangle.2.circlepath") }
@@ -590,6 +620,12 @@ struct CloudMachineControls: View {
             .buttonStyle(ADEKitButtonStyle(tone: .crit))
             .disabled(busy)
         }
+      }
+      if store.canManage, machine.isAsleep, let wakeRefusal {
+        Text(wakeRefusal)
+          .font(.system(size: 12))
+          .foregroundStyle(ADEColor.warning)
+          .fixedSize(horizontal: false, vertical: true)
       }
       if working {
         HStack(spacing: 8) {

@@ -284,12 +284,13 @@ export function createWebCloudLaneLife(deps: WebCloudLaneLifeDeps) {
 
     deleteLane: async (args: { instanceId: string; skipCheck?: boolean; keepChats?: boolean; keepLane?: boolean }): Promise<CloudLaneDeleteResult> => {
       const api = need();
-      const refuse = (message: string, state: CloudLaneWorkState | null = null): CloudLaneDeleteResult => ({
+      const refuse = (message: string, state: CloudLaneWorkState | null = null, retryLater = false): CloudLaneDeleteResult => ({
         ok: false,
         message,
         unpushed: state?.unpushed ?? null,
         unpushedLanes: state?.unpushedLanes ?? [],
         chatsKept: true,
+        ...(retryLater ? { retryLater: true } : {}),
       });
       if (deps.changing(args.instanceId)) {
         return refuse("This lane is changing size. Wait for it to finish, or cancel it, then delete.");
@@ -309,7 +310,8 @@ export function createWebCloudLaneLife(deps: WebCloudLaneLifeDeps) {
       try {
         gone = await deleteComputerConfirmed(api, args.instanceId, keepLane);
       } catch (error) {
-        return refuse(errorText(error), state);
+        // A Mac still saving its drive (`try_again`): a wait, not a failure.
+        return refuse(errorText(error), state, error instanceof CloudApiError && error.code === "try_again");
       }
       if (!gone) return refuse(DELETE_UNCONFIRMED, state);
       // The chats go after the computer, so a turn that saves a last part can't bring one back.

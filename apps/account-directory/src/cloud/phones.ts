@@ -78,7 +78,7 @@ import {
 } from "./contract";
 import { readBoundedBody, sha256Hex } from "../sinkUtils";
 import { CLOUD_PLANS } from "./plans";
-import { forgetNomacLabel, nomacSignatureValid, phoneLabelFor, sessionOf, userIdOfLabel } from "./phoneNomac";
+import { forgetNomacLabel, nomacSignatureValid, phoneLabelFor, sessionOf, userIdOfLabel, webhookEndReason } from "./phoneNomac";
 import { LIVE_STATES, isoMs, sentryCode, type PhoneRead, type PhoneSession, type PhoneWhere } from "./phoneProvider";
 import { forgetRevylAccount } from "./phoneRevyl";
 import { isRevylBuildAction, routeRevylBuild, type RevylBuildEnd } from "./phoneRevylBuild";
@@ -641,7 +641,8 @@ function startRefusal(context: PhoneContext): { code: string; message: string } 
   const next = accountRules(account) === "free"
     ? "Pick a plan in Settings › DAEX Cloud for more"
     : "Turn on extra credits in Settings › DAEX Cloud to keep going";
-  return { code: "phone_credits_out", message: `Your DAEX Cloud credits are used up, and the iPhone uses one a minute. ${next}, or wait until ${formatDay(account.period_end)}.` };
+  // No rate in the words: it is a credit a minute before Pricing v3, and 5 shown credits (half an old one) under it.
+  return { code: "phone_credits_out", message: `Your DAEX Cloud credits are used up, so the iPhone can't start. ${next}, or wait until ${formatDay(account.period_end)}.` };
 }
 
 /**
@@ -1106,7 +1107,10 @@ export async function handleNomacWebhook(request: Request, env: CloudEnv, now: n
 
   try {
     if (type.startsWith("phone.")) {
-      const session = sessionOf(event?.data?.session);
+      const given = sessionOf(event?.data?.session);
+      // The end's reason comes beside the session (`data.reason`), never in it: the row and the analytics keep it.
+      const reason = type === "phone.ended" ? webhookEndReason(event.data) : null;
+      const session = given && reason && !given.ended?.reason ? { ...given, ended: { ...given.ended, reason } } : given;
       const known = session ? await updatePhone(env, session, now) : null;
       if (session && known && type === "phone.ended" && !known.wasEnded) {
         const account = await env.DB.prepare("select plan, paid_plan, stripe_status from cloud_accounts where user_id = ?")

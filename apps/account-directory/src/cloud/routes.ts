@@ -1,4 +1,4 @@
-import { countStoredFirstProof, freeSmallWayOut, noteActivityReport, noteOutsideAgentWork, syncComputerPrice, wakeRateMilli } from "./adPrice";
+import { countStoredFirstProof, freeSmallWayOut, noteActivityReport, noteOutsideAgentWork, readWakePrice, syncComputerPrice, wakeRateMilli } from "./adPrice";
 import { firstMessageRate, proofIds, proveWakeMessage } from "./adProof";
 import { authenticate } from "../callerToken";
 import { liveUsedWithPhones } from "./credits";
@@ -16,10 +16,11 @@ import { routeSponsored, type GravityEnv } from "./gravity";
 import { freeModelsAccountState, routeFreeModels } from "./freeModels";
 import { endSignInFreeAt, reportNamesWork } from "./signInWait";
 import { ADE_FREE_MODELS } from "../../../desktop/src/shared/adeFreeModels";
-import { noteComputerNetwork, rateMilliFor, smallUsesNoHours } from "./sponsoredSmall";
+import { noteComputerNetwork, rateMilliFor, smallUsesNoHours, smallUsesNoHoursToday } from "./sponsoredSmall";
 import { requestNetwork, sponsoredRequester } from "./sponsoredConsent";
 import { trustedHttpsOrigin } from "../trustedOrigin";
 import { handleLaunchJoin, isLaunchJoinRequest, launchAutoSizeCheck, rememberLaunchSetupDisk, routeLaunches, startServerLaunch, type LaunchRouteDeps } from "./launches";
+import { noteLaunchComputerUse } from "./launchComputerUse";
 import { createAnswerOf, createInProgress, type CreateComputerExtras, type CreateComputerOutcome, type ReplayOutcome } from "./createOutcome";
 import { handleMoveStart, routeMoves, type MoveRouteDeps } from "./moves";
 import { handleFreeStart, routeFrees } from "./frees";
@@ -84,6 +85,8 @@ import {
   type CloudInstance,
   type CloudPlanId,
   CLOUD_INSTANCE_ID,
+  CLOUD_PRICING_HEADER,
+  CLOUD_PRICING_VERSION,
 } from "./contract";
 import { commandWith, overPlanInForce, readPlanCleanupChoiceIds, readPlanCleanupPick, readResult, restingBackupState, unfreezeComputer } from "./planCleanup";
 import { deleteBackupsForLane, deleteBackupsWithComputer, markRestedWithBackups, routeLaneBackups } from "./laneBackups";
@@ -92,9 +95,9 @@ import { freeCapRefuses } from "./costReport";
 import { ACCOUNT_BLOCKED_MESSAGE, accountBlocked, isCloudBlocked, isCloudBlockedForRequest, newWorkRefusal } from "./blocks";
 import { enforcePhoneAllowance, handleNomacWebhook, handlePhoneViewer, isNomacWebhookRequest, isPhoneViewerRequest, routePhone } from "./phones";
 import { enforceBlockAfterCreate, handleCloudOwnerRequest, isCloudOwnerRequest } from "./safety";
-import { INSTANCE_LIST_TTL_S, listInstancesCached } from "./instanceListCache";
+import { INSTANCE_LIST_TTL_S, keepInstanceList } from "./instanceListCache";
 import { boundedDisplayText } from "../displayText";
-import { ROW_ID, UNREADABLE_REQUEST_MESSAGE, badRequest, fail, json, readJson, tooManyRequests } from "./http";
+import { ROW_ID, UNREADABLE_REQUEST_MESSAGE, badRequest, fail, json, knowsPricingV3, readJson, tooManyRequests } from "./http";
 import {
   AWAKE_COMPUTER_CAP,
   CLOUD_PLANS,
@@ -113,7 +116,7 @@ import {
 import { CloudProviderError, cloudErrorMessage, type CloudProvider } from "./provider";
 import { createComputerProvider } from "./computerProvider";
 import { templateDriveFor } from "./macDrives";
-import { hiddenMacInstance, isMacRow, touchMac } from "./macProvider";
+import { hiddenMacInstance, isMacRow, macsStoppedByPerson, touchMac } from "./macProvider";
 import { macIdleStopMinutes, macReaches } from "./macSwitch";
 import {
   accountComputerCount,
@@ -141,6 +144,7 @@ import {
   isOwnEnvironment,
   isPendingId,
   listComputers,
+  listShownComputers,
   liveUsedMilli,
   loadAccount,
   newPendingId,
@@ -211,12 +215,12 @@ const SMALL_WAY_OUT = {
   ads_on: " Small computers keep working in chats with ads: send a message to start one.",
   ads_off: " With ads on, Small computers keep working.",
 } as const;
+const outOfHoursSentence = (smallFree: boolean, wayOut: keyof typeof SMALL_WAY_OUT | null): string => (smallFree
+  ? "You're out of DAEX Cloud credits for this period. Small computers don't use credits, so they keep working."
+  : `You're out of DAEX Cloud credits for this period.${wayOut ? SMALL_WAY_OUT[wayOut] : ""}`);
 const outOfHours = (account?: Pick<AccountRow, "plan" | "free_refused_at" | "free_github_hold">, smallFree = true, freeGithub: CloudFreePlanGithub | null = null, wayOut: keyof typeof SMALL_WAY_OUT | null = null) => fail(
   "out_of_hours",
-  freeGithub?.sentence
-    ?? (account && smallFree && !hasNoFreePlan(account)
-      ? "You're out of DAEX Cloud credits for this period. Small computers don't use credits, so they keep working."
-      : `You're out of DAEX Cloud credits for this period.${wayOut ? SMALL_WAY_OUT[wayOut] : ""}`),
+  freeGithub?.sentence ?? outOfHoursSentence(Boolean(account && smallFree && !hasNoFreePlan(account)), wayOut),
   402,
   freeGithub?.sentence ? { freeGithub } satisfies CloudOutOfHoursDetail : undefined,
 );
@@ -260,7 +264,7 @@ async function computerLimitLanes(env: CloudEnv, userId: string): Promise<CloudC
   try {
     const rows = await env.DB.prepare(`
       select instance_id, coalesce(lane_name, name, instance_id) as label, status, last_awake_at, (lane_id is not null and lane_name is not null) as has_lane from cloud_computers
-      where user_id = ? and deleted_at is null and instance_id not like 'pending:%'
+      where user_id = ? and deleted_at is null and instance_id not like 'pending:%' and mac_delete_after_save_at is null
       order by coalesce(last_awake_at, created_at), instance_id limit 30
     `).bind(userId).all<{ instance_id: string; label: string; status: string; last_awake_at: number | null; has_lane: number }>();
     return (rows.results ?? []).map((row) => ({ instanceId: row.instance_id, laneName: row.label, awake: isMeteredStatus(row.status), lastAwakeAt: row.last_awake_at, hasLane: row.has_lane === 1 }));
@@ -469,6 +473,30 @@ async function providerCall(run: () => Promise<Response>): Promise<Response> {
 }
 
 /**
+ * A Mac at 0 credits: the Small way out names a Linux computer, which doesn't
+ * help a person who asked for a Mac. The words name what runs a Mac (credits
+ * from a plan, or extra credits on a paid one) and a Small Linux computer as
+ * the other choice where it keeps working for this account.
+ */
+const MAC_WAY_OUT = {
+  credits: " A Mac runs on credits: turn on extra credits in Settings › DAEX Cloud to keep going, or use a Small Linux computer, which uses none.",
+  plan: " A Mac runs on credits: pick a plan in Settings › DAEX Cloud › Plans.",
+  small_free: " A Mac runs on credits from a plan, or use a Small Linux computer, which uses none.",
+  ads_on: " A Mac runs on credits from a plan, or use a Small Linux computer, which keeps working in chats with ads.",
+  ads_off: " A Mac runs on credits from a plan, or turn ads on and use a Small Linux computer.",
+} as const;
+
+function macOutOfHours(account: AccountRow, smallFree: boolean, freeGithub: CloudFreePlanGithub | null, wayOut: keyof typeof SMALL_WAY_OUT | null): Response {
+  // A GitHub hold names itself, for a Mac too.
+  if (freeGithub?.sentence) return outOfHours(account, smallFree, freeGithub, wayOut);
+  const way = account.plan !== "free" ? MAC_WAY_OUT.credits
+    : hasNoFreePlan(account) ? MAC_WAY_OUT.plan
+      : smallFree ? MAC_WAY_OUT.small_free
+        : MAC_WAY_OUT[wayOut ?? "plan"];
+  return fail("out_of_hours", `You're out of DAEX Cloud credits for this period.${way}`, 402);
+}
+
+/**
  * The account, its computers, and whether a computer at a rate may not run
  * for lack of hours (`isOutOfHoursFor`: Small never uses hours, except on an
  * account with no free plan).
@@ -476,9 +504,10 @@ async function providerCall(run: () => Promise<Response>): Promise<Response> {
 async function getAccountContext(env: CloudEnv, userId: string, now: number): Promise<{
   account: AccountRow;
   computers: ComputerRow[];
-  outOfHoursFor: (multiplierMilli: number) => Refused | null;
+  /** `mac`: a cloud Mac's refusal names what runs a Mac (`macOutOfHours`). */
+  outOfHoursFor: (multiplierMilli: number, mac?: boolean) => Refused | null;
   /** The same check at the rate the computer runs at, as it is (Pricing v3's price now). */
-  outOfHoursAt: (rateMilli: number) => Refused | null;
+  outOfHoursAt: (rateMilli: number, mac?: boolean) => Refused | null;
   /** Small runs without hours for this account now (`smallUsesNoHours`). */
   smallFree: boolean;
 }> {
@@ -493,15 +522,16 @@ async function getAccountContext(env: CloudEnv, userId: string, now: number): Pr
   const held = freeGithub && freeGithub.state !== "ok" ? freeGithub : null;
   // Free under Pricing v3 with no credits left: the refusal says how its Small keeps working. Read only then.
   const wayOut = !smallFree && !hasNoFreePlan(account) && isOutOfHours(account, liveUsed) ? await freeSmallWayOut(env as GravityEnv, account) : null;
+  const refusal = (mac: boolean) => (mac ? macOutOfHours(account, smallFree, held, wayOut) : outOfHours(account, smallFree, held, wayOut));
   return {
     account,
     computers,
     smallFree,
-    outOfHoursFor: (multiplierMilli) => {
+    outOfHoursFor: (multiplierMilli, mac = false) => {
       const rate = multiplierMilli === 0 && !smallFree ? SMALL_NO_CARDS_RATE_MILLI : multiplierMilli;
-      return isOutOfHoursFor(account, liveUsed, rate) ? { response: outOfHours(account, smallFree, held, wayOut), refusal: "out_of_hours" } : null;
+      return isOutOfHoursFor(account, liveUsed, rate) ? { response: refusal(mac), refusal: "out_of_hours" } : null;
     },
-    outOfHoursAt: (rateMilli) => (isOutOfHoursFor(account, liveUsed, rateMilli) ? { response: outOfHours(account, smallFree, held, wayOut), refusal: "out_of_hours" } : null),
+    outOfHoursAt: (rateMilli, mac = false) => (isOutOfHoursFor(account, liveUsed, rateMilli) ? { response: refusal(mac), refusal: "out_of_hours" } : null),
   };
 }
 
@@ -519,7 +549,8 @@ async function wakeBlocker(
   // Pricing v3: the computer wakes at the price it has now (a Small on Free with a live proof at the
   // price with ads, 0; a paid plan's Small, 0), not its size's rule. A resize keeps the size's rule.
   const v3Rate = multiplierMilli === computer.multiplier_milli ? await wakeRateMilli(env as GravityEnv, account, computer, now) : null;
-  return { account, blocked: v3Rate != null ? outOfHoursAt(v3Rate) : outOfHoursFor(multiplierMilli) };
+  const mac = isMacRow(computer);
+  return { account, blocked: v3Rate != null ? outOfHoursAt(v3Rate, mac) : outOfHoursFor(multiplierMilli, mac) };
 }
 
 /**
@@ -546,9 +577,17 @@ const MAC_REFUSED_ROUTES: Readonly<Record<string, CloudComputerAction>> = {
 /** The instance actions that start, restart or wake the computer. */
 const WAKING_ACTIONS: ReadonlySet<string> = new Set(["POST start", "POST update", "POST resize", "POST move", "POST free"]);
 
-/** Writes the status from a provider answer, on change only. */
+/**
+ * Writes the status from a provider answer, on change only. A wake (a person's
+ * start, an event wake, a chat message's, a read that sees it running) goes on
+ * the price `/cloud/account` answers now (Pricing v3) in the same batch, not
+ * at the rate it slept at until the next tick.
+ */
 async function recordStatus(env: CloudEnv, computer: ComputerRow, status: string, now: number, reason: string): Promise<void> {
+  if (computer.status === status) return;
+  const wakePrice = computer.awake_since == null && isMeteredStatus(status) ? await readWakePrice(env as GravityEnv, computer) : null;
   const statements = statusChangeStatements(env, computer, status, now, reason);
+  if (wakePrice && computer.awake_since != null) statements.push(...wakePrice(computer, now));
   if (statements.length) await env.DB.batch(statements);
 }
 
@@ -840,7 +879,7 @@ export async function createComputer(env: CloudEnv, userId: string, provider: Cl
   const firstProof = extras.adProof && !isMove && !clientMetadata.ade_made_by_agent ? extras.adProof : null;
   const adRates = firstProof ? await firstMessageRate(env as GravityEnv, account, size, firstProof, now, waitUntil) : null;
   // Only the size being made: a Small computer never uses hours.
-  const empty = adRates ? outOfHoursAt(adRates.adMilli) : outOfHoursFor(size.multiplierMilli);
+  const empty = adRates ? outOfHoursAt(adRates.adMilli, size.type === "mac") : outOfHoursFor(size.multiplierMilli, size.type === "mac");
   if (empty) return refused(refuse(empty));
   // The owner's cap limits free use only: a paid account is never refused here.
   if (await freeCapRefuses(env, account, now, waitUntil)) return refused(refuse({ response: cantMakeComputer(), refusal: "owner_limit" }));
@@ -1619,13 +1658,14 @@ async function handleTemplate(env: CloudEnv, provider: CloudProvider): Promise<R
 }
 
 async function handleList(env: CloudEnv, userId: string, provider: CloudProvider): Promise<Response> {
-  const [rows, targets] = await Promise.all([listComputers(env, userId), readUpdateTargets(env)]);
+  const [rows, targets] = await Promise.all([listShownComputers(env, userId), readUpdateTargets(env)]);
   // A Mac the switch doesn't reach reads as a plain stopped computer whose wake answers one sentence (`hiddenMacInstance`).
   const macHidden = rows.some(isMacRow) && !await macReaches(env, userId);
-  // The provider list is kept a few seconds (`instanceListCache.ts`), except right after this account's rows changed.
+  // Agent 37's list is kept a few seconds (`instanceListCache.ts`), except right after this account's rows changed.
   const changedSince = Date.now() - INSTANCE_LIST_TTL_S * 1000;
   const fresh = rows.some((row) => isPendingId(row.instance_id) || row.created_at > changedSince || row.status_changed_at > changedSince);
-  const all = await listInstancesCached(provider, fresh);
+  // The account's Macs come from `rows` (read above): no second read of the Mac rows.
+  const all = await provider.listInstances(keepInstanceList(env, fresh), { rows });
   const owned = new Set<string>();
   const pendingRequestIds = new Map<string, string>();
   const rowById = new Map<string, ComputerRow>();
@@ -1657,13 +1697,14 @@ async function handleList(env: CloudEnv, userId: string, provider: CloudProvider
       }
     }
   }
+  const personStopped = await macsStoppedByPerson(env, [...rowById.values()]);
   return json({
     data: all
       .filter((instance) => owned.has(instance.id))
       .map((instance) => {
         const row = rowById.get(instance.id);
         if (macHidden && row && isMacRow(row)) return hiddenMacInstance(row);
-        return withUseFacts(withUpdateFacts(instance, row, targets), row);
+        return withUseFacts(withUpdateFacts(instance, row, targets), row, personStopped.has(instance.id));
       }),
   });
 }
@@ -1734,8 +1775,14 @@ const instanceRoutes: Record<string, (request: Request, env: CloudEnv, computer:
     const adeVersion = shortText(body.adeVersion, 64);
     const { sleepWhenIdle } = await recordBootReport(env, computer, adeVersion, now);
     // The message queue reads the features (`chatWakeFor`). Every report replaces them: an older image sends none.
+    const features = featuresOf(body.features);
     await env.DB.prepare("update cloud_computers set ade_version = coalesce(?, ade_version), ade_version_at = ?, ade_features = ? where instance_id = ?")
-      .bind(adeVersion, now, featuresOf(body.features), computer.instance_id).run();
+      .bind(adeVersion, now, features, computer.instance_id).run();
+    // A message queued before its first report (not known yet) that this DAEX can't drain fails now, with the update's words.
+    if (!features?.split(",").includes("chat_queue")) {
+      await env.DB.prepare("update cloud_chat_messages set state = 'failed', error = ?, updated_at = ? where instance_id = ? and via_launch = 0 and state = 'queued'")
+        .bind(UPDATE_NEEDED_MESSAGE, now, computer.instance_id).run();
+    }
     // A Mac stops when it rests, after the server's own minutes (`mac_idle_stop_minutes`); Linux keeps the brain's 3.
     return json({ ok: true, sleepWhenIdle, ...(isMacRow(computer) ? { idleMinutes: await macIdleStopMinutes(env) } : {}) });
   },
@@ -1766,8 +1813,12 @@ const instanceRoutes: Record<string, (request: Request, env: CloudEnv, computer:
     // (`adPrice.ts`). Only from the newest report: one sent late never undoes a newer one.
     if (await recordActivity(env, computer.instance_id, report, waitUntil)) {
       await noteActivityReport(env as GravityEnv, computer, report, now);
-      // Work during a launch's free sign-in wait: the meter runs from here (`signInWait.ts`).
-      if (computer.free_wake_started_at != null && reportNamesWork(report)) await endSignInFreeAt(env, computer, now);
+      if (reportNamesWork(report)) {
+        // Work during a launch's free sign-in wait: the meter runs from here (`signInWait.ts`).
+        if (computer.free_wake_started_at != null) await endSignInFreeAt(env, computer, now);
+        // Work before a launch's chat started: the server keeps the computer for the person (`launchComputerInUse`).
+        await noteLaunchComputerUse(env, computer.instance_id, now);
+      }
     }
     // The network its brain calls from, for Free Small's tripwire (`sponsoredSmall.ts`). Never fails the report.
     await noteComputerNetwork(env, computer, requestNetwork(request)).catch((error: unknown) => {
@@ -1857,7 +1908,9 @@ async function routeInstance(request: Request, env: CloudEnv, provider: CloudPro
   const { now } = ctx;
   if (!CLOUD_INSTANCE_ID.test(instanceId)) return notFound();
   const computer = await ownedComputer(env, userId, instanceId);
-  if (!computer) return notFound();
+  // A launch's Mac that waits only for its delete (`deleteLaunchComputer`) is gone for the person: its own read
+  // answers as the list does, so a client holding it from an earlier list lets it go at once.
+  if (!computer || computer.mac_delete_after_save_at != null) return notFound();
   if (isMacRow(computer)) {
     // The switch doesn't reach this account: a plain stopped computer that can't wake (`hiddenMacInstance`); it can
     // still be deleted. Its drive stays under the cleanup clock.
@@ -1879,7 +1932,8 @@ async function routeInstance(request: Request, env: CloudEnv, provider: CloudPro
         const instance = await provider.getInstance(instanceId);
         await recordStatus(env, computer, instance.status, now, "seen");
         await laneFactsStatement(env, instanceId, computer, instance.metadata)?.run();
-        return json(withUseFacts(withUpdateFacts(instance, computer, await readUpdateTargets(env)), computer));
+        const personStopped = await macsStoppedByPerson(env, [computer]);
+        return json(withUseFacts(withUpdateFacts(instance, computer, await readUpdateTargets(env)), computer, personStopped.has(instanceId)));
       } catch (error) {
         if (error instanceof CloudProviderError && error.status === 404) await markGone(env, computer, now);
         throw error;
@@ -2083,6 +2137,7 @@ function launchDepsFor(request: Request, env: CloudEnv, userId: string, provider
     gitCheck: (origin) => serverGitCheck(env, authorization, origin, userId),
     // A new launch makes a computer: the owner's kill switch and the hourly limit (never a replay of one).
     refuseNewLaunch: () => newWorkRefusal(env, userId, "launch", ctx.now, ctx.waitUntil),
+    computerLimitRefusal: async () => (await computerLimitCheck(env, await loadAccount(env, userId, ctx.now), ctx.now))?.response ?? null,
     onProgress: (record) => noteAutomationLaunchProgress(env, record, { now: ctx.now }),
     waitUntil: ctx.waitUntil,
     signInExtras: async () => {
@@ -2129,6 +2184,8 @@ async function handleComputerUse(env: CloudEnv, computer: ComputerRow, now: numb
   }
   // A person at its terminal during a launch's free sign-in wait: the meter runs from here.
   if (computer.free_wake_started_at != null) await endSignInFreeAt(env, computer, now);
+  // Before the launch's chat started, the server keeps the computer for the person (`launchComputerInUse`).
+  await noteLaunchComputerUse(env, computer.instance_id, now);
   const refused = await idleUseRefusal(env, computer, now);
   return refused ?? json({ ok: true });
 }
@@ -2177,15 +2234,18 @@ function chatWakeFor(request: Request, env: CloudEnv, userId: string, provider: 
       const planRefused = await planRefusal(computer, outsideAgent, computer.multiplier_milli, message);
       if (planRefused) return planRefused;
       if (computer.update_state === "updating") return fail("update_in_progress", new CloudUpdateInProgressError().message, 409);
-      // A computer that never reported `chat_queue` can't drain, and the image a
+      // A computer whose boot report didn't list `chat_queue` can't drain, and the image a
       // wake would update it to may have no drain either: the client wakes it and sends.
-      if (!computer.ade_features?.split(",").includes("chat_queue")) {
+      // No report yet (a slow first boot, or a report that failed and retries) is not known
+      // yet, not older: the message is kept, the wake boots it, and its report decides.
+      if (computer.ade_version_at != null && !computer.ade_features?.split(",").includes("chat_queue")) {
         return fail("update_needed", UPDATE_NEEDED_MESSAGE, 409);
       }
       const awake = isMeteredStatus(computer.status);
-      if (!awake && provider) {
+      // A Mac is never past due (only Agent 37 suspends a computer), so it skips the list.
+      if (!awake && provider && !isMacRow(computer)) {
         // The provider suspends a computer whose plan payment failed: the server's own sentence, before anything is stored.
-        const listed = (await listInstancesCached(provider, false)).find((instance) => instance.id === computer.instance_id);
+        const listed = (await provider.listInstances(keepInstanceList(env, false), { rows: [] })).find((instance) => instance.id === computer.instance_id);
         if (listed?.pastDue) return fail("plan_past_due", CLOUD_PLAN_PAST_DUE_SENTENCE, 402);
       }
       const capped = await awakeRoom(env, computer, now, AWAKE_CAP_WAIT_MS);
@@ -2282,6 +2342,32 @@ async function routeCloudRequest(request: Request, env: CloudEnv, waitUntil?: Cl
       ? fail("unavailable", "DAEX Cloud can't check your sign-in right now. Try again soon.", 503)
       : fail("unauthorized", "Sign in to DAEX to use DAEX Cloud.", 401);
   }
+  const routed = await routeAccountRequest(request, env, url, path, caller.userId, waitUntil);
+  return request.headers.get(CLOUD_PRICING_HEADER)?.trim() === CLOUD_PRICING_VERSION ? routed : todaysOutOfHours(env, caller.userId, routed);
+}
+
+/** The sentences only `outOfHours` writes when it names no GitHub hold: the ones an old app reads as before Pricing v3. */
+const OUT_OF_HOURS_SENTENCES: ReadonlySet<string> = new Set(
+  [null, ...Object.keys(SMALL_WAY_OUT) as (keyof typeof SMALL_WAY_OUT)[]].map((wayOut) => (outOfHoursSentence(false, wayOut))),
+);
+
+/**
+ * Old apps, until the minimum version blocks them: an `out_of_hours` refusal
+ * to an app with no `X-ADE-Pricing: 3` reads as before Pricing v3. It can't
+ * prove a message (`/cloud/sponsored/sent`) to wake Small at the price with
+ * ads, so no such way out; Small is named free by its look, as it runs for it.
+ */
+async function todaysOutOfHours(env: CloudEnv, userId: string, response: Response): Promise<Response> {
+  if (response.status !== 402) return response;
+  const body = await response.clone().json().catch(() => null) as { error?: { code?: unknown; message?: unknown; freeGithub?: unknown } } | null;
+  const error = body?.error;
+  if (error?.code !== "out_of_hours" || error.freeGithub != null || typeof error.message !== "string" || !OUT_OF_HOURS_SENTENCES.has(error.message)) return response;
+  const account = await loadAccount(env, userId, Date.now());
+  return outOfHours(account, await smallUsesNoHoursToday(env as GravityEnv, account));
+}
+
+async function routeAccountRequest(request: Request, env: CloudEnv, url: URL, path: string, userId: string, waitUntil?: CloudWaitUntil): Promise<Response> {
+  const caller = { userId };
   // Every account may use ADE Cloud, except one the owner blocked (`safety.ts`).
   const blocked = await isCloudBlockedForRequest(env, caller.userId);
   if (path === CLOUD_PATHS.access) {
@@ -2341,7 +2427,9 @@ async function routeCloudRequest(request: Request, env: CloudEnv, waitUntil?: Cl
     // Answers about cards have their own hour.
     const bucket = path === CLOUD_PATHS.sponsoredSent ? "sponsored_sent" : path === CLOUD_PATHS.sponsoredConsent ? "sponsored_consent" : "sponsored";
     if (!await takeRequest(env, caller.userId, bucket, now)) {
-      return tooManyRequests(bucket === "sponsored_consent" ? "Too many answers about sponsored cards from this account in the last hour. Try again later." : undefined);
+      return tooManyRequests(bucket !== "sponsored_consent" ? undefined
+        : knowsPricingV3(request) ? "Too many answers about ads from this account in the last hour. Try again later."
+          : "Too many answers about sponsored cards from this account in the last hour. Try again later.");
     }
     const sponsored = await routeSponsored(request, path, env, caller.userId, now, waitUntil);
     if (sponsored) return sponsored;
@@ -2404,7 +2492,7 @@ async function routeCloudRequest(request: Request, env: CloudEnv, waitUntil?: Cl
   if (path === CLOUD_EDGE_PATHS.jiraIssue) return routeJiraIssue(request, env, caller.userId, now);
   const eventWakes = EVENT_WAKES_ROUTE.exec(path);
   if (eventWakes) return CLOUD_INSTANCE_ID.test(eventWakes[1]!) ? routeEventWakeSubscription(request, env, caller.userId, eventWakes[1]!, now) : notFound();
-  if (path === CLOUD_PATHS.models) return handleCloudModels(request, env);
+  if (path === CLOUD_PATHS.models) return handleCloudModels(request, env, caller.userId);
   // The server launcher: a launch's record reads with no provider; only the start and a cancel need it.
   if (path === CLOUD_PATHS.launches || path.startsWith(`${CLOUD_PATHS.launches}/`)) {
     return providerCall(() => routeLaunches(request, path, env, caller.userId, launchDepsFor(request, env, caller.userId, provider, ctx)));

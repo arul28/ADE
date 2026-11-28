@@ -566,8 +566,11 @@ it.
     Free Models rows; a chat already on one gets the server's sentence.
   - **Account level.** Consent, the viewer report and ad requests take no
     pin; only the chat's launch and turns go to its machine.
-- **DAEX Cloud drafts.** A new chat on DAEX Cloud lists `GET /cloud/models`
-  (free rows carry `free: { source, badge }`). The picker gets
+- **DAEX Cloud drafts.** A new chat on DAEX Cloud lists
+  `GET /cloud/models?freeModels=1`: the marker says this app knows free
+  models, so free rows come (`free: { source, badge }`); an app without it gets
+  none, and DAEX Free Models rows come only while their switch reaches the
+  account. The picker gets
   `openCodeAssumed`, so the tab's machine is never probed, and the sign-in
   check never asks for a key for a free model.
 - **A held free plan on DAEX Cloud.** When `freePlan.github` holds a free

@@ -2,6 +2,9 @@ import Foundation
 import SwiftUI
 import UIKit
 import WebKit
+import os
+
+private let cloudIphoneLog = Logger(subsystem: "com.ade.ios", category: "cloud-iphone")
 
 // The ADE Cloud iPhone on the phone: the iOS Simulator ADE runs at NoMac for
 // the account, opened from the chat's Tools menu. The chat's machine brokers
@@ -20,7 +23,11 @@ struct CloudIphoneSheet: View {
   /// Bumped by Try again, and after Start or Stop, to restart the read loop.
   @State private var pollGeneration = 0
 
+  /// Reads the account again when a phone starts, for its price now.
+  private let syncService: SyncService
+
   init(sessionId: String, syncService: SyncService) {
+    self.syncService = syncService
     _model = StateObject(wrappedValue: CloudIphoneModel(sessionId: sessionId, syncService: syncService))
   }
 
@@ -41,6 +48,15 @@ struct CloudIphoneSheet: View {
       guard scenePhase == .active else { return }
       await model.run()
     }
+    .task(id: model.status?.phone?.id) {
+      // The account read before this phone started has no price for it:
+      // read it once, so the header says what the phone costs now.
+      guard let phoneId = model.status?.phone?.id,
+            accountStore.account?.pricing?.phone?.phoneId != phoneId,
+            let client = await syncService.cloudServerClient(),
+            let owner = AccountService.shared.currentPairingAuthorization else { return }
+      await accountStore.refresh(client: client, owner: owner)
+    }
     .adeToast($model.toast)
   }
 
@@ -58,14 +74,17 @@ struct CloudIphoneSheet: View {
 
   /// Pricing v3: what the live iPhone costs now, short ("4/min with ads"), and why it has the full price.
   private var phonePriceNow: (short: String, reason: String?)? {
-    guard let adWords = CloudAdPriceWords(accountStore.account), let price = adWords.pricing.phone else { return nil }
+    guard let adWords = CloudAdPriceWords(accountStore.account), let price = adWords.pricing.phone,
+          price.phoneId == nil || price.phoneId == model.status?.phone?.id else { return nil }
     return (adWords.compactPriceNow(price, unit: .minute), adWords.reasonLine(price))
   }
 
   @ViewBuilder
   private var content: some View {
-    if !model.supported {
-      noticeContent("The machine this chat runs on needs a newer \(Brand.name) to show the \(Brand.cloudName) iPhone.")
+    if let status = model.status, model.viaAccount, status.isReady || status.isStarting {
+      unreachableContent(status)
+    } else if !model.supported {
+      noticeContent(CloudIphoneModel.unsupportedLine)
     } else if let status = model.status {
       if !status.isOn {
         accessContent(status)
@@ -135,11 +154,14 @@ struct CloudIphoneSheet: View {
     ScrollView {
       VStack(alignment: .leading, spacing: 14) {
         header(status)
+        if model.computerQuiet {
+          ADESettingsNotice(message: CloudIphoneModel.unreachableLine, tone: .warn)
+        }
         if let error = model.actionError {
           ADESettingsNotice(message: error, tone: .warn)
         }
         VStack(alignment: .leading, spacing: 12) {
-          if let line = cloudIphoneEndLine(status.phone) {
+          if let line = model.endedLine ?? cloudIphoneEndLine(status.phone) {
             Text(line)
               .font(.system(size: 13.5))
               .foregroundStyle(ADEColor.textSecondary)
@@ -163,7 +185,7 @@ struct CloudIphoneSheet: View {
           }
           .buttonStyle(ADEKitButtonStyle(prominent: true, wide: true))
           .disabled(model.starting)
-          Text(words.phoneStartNote(device: cloudIphoneDeviceName("iphone"), rate: phoneRatePair))
+          Text("\(words.phoneStartNote(device: cloudIphoneDeviceName("iphone"), rate: phoneRatePair)) \(cloudIphoneIdleRule)")
             .font(.system(size: 12))
             .foregroundStyle(ADEColor.textMuted)
             .fixedSize(horizontal: false, vertical: true)
@@ -184,6 +206,12 @@ struct CloudIphoneSheet: View {
   private func readyContent(_ status: CloudIphoneStatus) -> some View {
     VStack(spacing: 10) {
       header(status)
+        .padding(.horizontal, 16)
+      Text(cloudIphoneIdleRule)
+        .font(.system(size: 12))
+        .foregroundStyle(ADEColor.textMuted)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .fixedSize(horizontal: false, vertical: true)
         .padding(.horizontal, 16)
       if let notice = cloudIphoneStopNotice(status) {
         Text(notice)
@@ -256,25 +284,62 @@ struct CloudIphoneSheet: View {
 
       Spacer(minLength: 8)
 
-      Button {
-        ADEHaptics.light()
-        Task {
-          await model.stop()
-          pollGeneration += 1
-        }
-      } label: {
-        if model.stopping {
-          ProgressView()
-        } else {
-          Label("Stop", systemImage: "stop.fill")
-        }
-      }
-      .buttonStyle(ADEKitButtonStyle(tone: .crit))
-      .disabled(model.stopping || model.screenshotting)
-      .accessibilityHint("Ends the cloud iPhone. Its apps and their data go; the project stays.")
+      stopButton(wide: false)
     }
     .padding(.horizontal, 16)
     .padding(.bottom, 10)
+  }
+
+  private func stopButton(wide: Bool) -> some View {
+    Button {
+      ADEHaptics.light()
+      Task {
+        await model.stop()
+        pollGeneration += 1
+      }
+    } label: {
+      if model.stopping {
+        ProgressView()
+      } else {
+        Label("Stop", systemImage: "stop.fill")
+      }
+    }
+    .buttonStyle(ADEKitButtonStyle(tone: .crit, wide: wide))
+    .disabled(model.stopping || model.screenshotting)
+    .accessibilityHint("Ends the cloud iPhone. Its apps and their data go; the project stays.")
+  }
+
+  // MARK: - Live, but the chat's computer can't show it
+
+  /// The account server still has the phone when the chat's computer can't answer: a live,
+  /// billing phone is never on screen without Stop.
+  private func unreachableContent(_ status: CloudIphoneStatus) -> some View {
+    ScrollView {
+      VStack(alignment: .leading, spacing: 14) {
+        header(status)
+        if let error = model.actionError {
+          ADESettingsNotice(message: "Couldn't stop the \(Brand.cloudName) iPhone: \(error)", tone: .warn)
+        } else {
+          ADESettingsNotice(message: CloudIphoneModel.strandedLine, tone: .warn)
+        }
+        VStack(alignment: .leading, spacing: 12) {
+          if !model.supported {
+            Text(CloudIphoneModel.unsupportedLine)
+              .font(.system(size: 13.5))
+              .foregroundStyle(ADEColor.textSecondary)
+              .fixedSize(horizontal: false, vertical: true)
+          }
+          stopButton(wide: true)
+          Text(cloudIphoneIdleRule)
+            .font(.system(size: 12))
+            .foregroundStyle(ADEColor.textMuted)
+            .fixedSize(horizontal: false, vertical: true)
+        }
+        .adeKitCard()
+        Spacer(minLength: 0)
+      }
+      .padding(16)
+    }
   }
 
   // MARK: - Shared pieces
@@ -349,6 +414,17 @@ final class CloudIphoneModel: ObservableObject {
   @Published private(set) var stopping = false
   @Published private(set) var screenshotting = false
   @Published private(set) var actionError: String?
+  /// Why the phone on screen went away, once the sheet sees it end: a phone
+  /// that ended by itself is no longer in the status, so its reason is kept here.
+  @Published private(set) var endedLine: String?
+  /// The status came from the account server: the chat's computer couldn't answer (or
+  /// can't show the phone) while a phone is live. The account is read only then.
+  @Published private(set) var viaAccount = false
+  /// The chat's computer didn't answer the last read.
+  @Published private(set) var computerQuiet = false
+  /// One account read may look for a live phone the sheet never saw (opened while the
+  /// computer was already quiet); spent on an answer with none, given back by Try again.
+  private var accountLookLeft = true
   @Published var toast: ADEToastMessage?
 
   let sessionId: String
@@ -372,6 +448,13 @@ final class CloudIphoneModel: ObservableObject {
   /// An answer that names no expiry is asked for again this often, never in
   /// a tight loop.
   static let linkRetryWithoutExpiryMilliseconds: Double = 60_000
+  /// While the status comes from the account server.
+  static let accountPollNanoseconds: UInt64 = 15_000_000_000
+
+  static let unsupportedLine = "The machine this chat runs on needs a newer \(Brand.name) to show the \(Brand.cloudName) iPhone."
+  static let unreachableLine = "The computer this chat runs on isn't answering, so the phone can't be shown here."
+  /// The desktop and web panes' words for the same state.
+  static let strandedLine = "The \(Brand.cloudName) iPhone is still on and uses credits, but its computer isn't answering."
 
   init(sessionId: String, syncService: SyncService) {
     self.sessionId = sessionId
@@ -384,10 +467,9 @@ final class CloudIphoneModel: ObservableObject {
   /// it is off, and every 30 s while it is ready, so a phone that stopped on
   /// its own shows Start again. While ready the link is also kept alive.
   func run() async {
-    guard supported else { return }
     if status == nil { await refreshStatus() }
     while !Task.isCancelled {
-      if status?.isReady == true {
+      if status?.isReady == true, !viaAccount {
         if link == nil, linkError == nil { await refreshLink() }
         guard link != nil, linkError == nil else { return }
         let untilLinkDue = linkDueAt - Date().timeIntervalSince1970 * 1000
@@ -404,7 +486,9 @@ final class CloudIphoneModel: ObservableObject {
         continue
       }
       let startingNow = status?.isStarting == true || starting
-      let wait = startingNow ? Self.startingPollNanoseconds : Self.offPollNanoseconds
+      let wait = viaAccount
+        ? Self.accountPollNanoseconds
+        : (startingNow ? Self.startingPollNanoseconds : Self.offPollNanoseconds)
       do { try await Task.sleep(nanoseconds: wait) } catch { return }
       guard !Task.isCancelled else { return }
       await refreshStatus()
@@ -412,22 +496,85 @@ final class CloudIphoneModel: ObservableObject {
   }
 
   func refreshStatus() async {
-    guard supported else { return }
     statusRequest += 1
     let request = statusRequest
+    guard supported else {
+      await readThroughAccount(request)
+      return
+    }
     do {
       let next = try await service.fetchCloudIphoneStatus(sessionId: sessionId)
       guard request == statusRequest else { return }
-      status = next
-      loadError = nil
-      if !next.isReady {
-        link = nil
-        linkError = nil
+      if viaAccount {
+        // The computer answers again: the live picture comes back through it.
+        viaAccount = false
+        actionError = nil
       }
+      computerQuiet = false
+      apply(next)
     } catch {
       guard request == statusRequest else { return }
+      computerQuiet = true
+      if await readThroughAccount(request) { return }
       if status == nil { loadError = Self.message(for: error) }
     }
+  }
+
+  private func apply(_ next: CloudIphoneStatus) {
+    if next.isReady || next.isStarting {
+      endedLine = nil
+    } else if status?.isReady == true || status?.isStarting == true {
+      endedLine = cloudIphoneEndLine(next.phone) ?? "The phone stopped."
+    }
+    status = next
+    loadError = nil
+    if !next.isReady || viaAccount {
+      link = nil
+      linkError = nil
+    }
+  }
+
+  /// The chat's computer couldn't answer, or can't show the phone: the account server
+  /// still knows it. Read only while a phone is live (or once, to look for one the sheet
+  /// never saw), so it stops once the phone ended and nothing reads while none lives.
+  /// True when the answer was used.
+  @discardableResult
+  private func readThroughAccount(_ request: Int) async -> Bool {
+    let showedLive = status?.isReady == true || status?.isStarting == true
+    guard showedLive || viaAccount || accountLookLeft else { return false }
+    let next: CloudIphoneStatus
+    do {
+      guard let client = await service.cloudServerClient() else { throw CloudServerClient.Failure.transport }
+      next = try await client.phoneState()
+    } catch {
+      cloudIphoneLog.notice("account phone read failed error=\(CrashReporting.redactedErrorDescription(error), privacy: .public)")
+      guard request == statusRequest else { return true }
+      // Neither answers: the phone last read live keeps its Stop.
+      guard showedLive else { return false }
+      viaAccount = true
+      link = nil
+      linkError = nil
+      return true
+    }
+    guard request == statusRequest else { return true }
+    let live = next.isReady || next.isStarting
+    if live {
+      viaAccount = true
+      apply(next)
+      return true
+    }
+    // No live phone: the account is not read again until one is seen or Try again.
+    accountLookLeft = false
+    let wasStranded = viaAccount
+    viaAccount = false
+    guard showedLive || wasStranded else { return false }
+    if supported {
+      apply(next)
+    } else {
+      // On a machine that can't show it, only the notice is left.
+      status = nil
+    }
+    return true
   }
 
   func refreshLink() async {
@@ -481,8 +628,20 @@ final class CloudIphoneModel: ObservableObject {
     stopping = true
     actionError = nil
     defer { stopping = false }
+    var stopped = false
     do {
-      _ = try await service.stopCloudIphone(sessionId: sessionId)
+      if viaAccount || !supported {
+        try await stopThroughAccount()
+      } else {
+        do {
+          _ = try await service.stopCloudIphone(sessionId: sessionId)
+        } catch {
+          // The account server stops the phone with no computer.
+          cloudIphoneLog.notice("stop through the computer failed, stopping through the account error=\(CrashReporting.redactedErrorDescription(error), privacy: .public)")
+          try await stopThroughAccount()
+        }
+      }
+      stopped = true
       link = nil
       linkError = nil
       ADEHaptics.success()
@@ -491,6 +650,17 @@ final class CloudIphoneModel: ObservableObject {
       ADEHaptics.error()
     }
     await refreshStatus()
+    // Stopped from this sheet: the person knows why it is off.
+    if stopped { endedLine = nil }
+  }
+
+  /// Stops the phone on screen through the account server. A phone that is no longer the
+  /// live one (`stopped: false`) has already stopped.
+  private func stopThroughAccount() async throws {
+    guard let client = await service.cloudServerClient() else {
+      throw NSError(domain: "ADE.CloudIphone", code: 2, userInfo: [NSLocalizedDescriptionKey: "Sign in to \(Brand.name) to stop the phone from here."])
+    }
+    try await client.stopPhone(phoneId: status?.phone?.id)
   }
 
   func screenshot() async {
@@ -517,6 +687,7 @@ final class CloudIphoneModel: ObservableObject {
   func prepareToRetry() {
     actionError = nil
     loadError = nil
+    accountLookLeft = true
     if linkError != nil {
       linkError = nil
       link = nil
@@ -658,12 +829,15 @@ func cloudIphoneAllowsNavigation(_ url: URL) -> Bool {
   (url.scheme?.lowercased() == "https" && url.host?.lowercased() == "nomac.app") || cloudIphoneIsAdeViewer(url)
 }
 
+/// NoMac's idle stop, said while the phone runs and before it starts.
+let cloudIphoneIdleRule = "Stops after 5 minutes with no taps or agent use."
+
 /// Why the phone ended, in the phone's words.
 func cloudIphoneEndLine(_ phone: CloudIphoneStatus.Phone?) -> String? {
   guard let phone, phone.state == "ended" else { return nil }
   switch phone.endReason {
   case "stopped": return "You stopped it."
-  case "idle": return "It stopped after 5 minutes with no use."
+  case "idle": return "It stopped after 5 minutes with no taps or agent use."
   case "time_limit": return "It reached its 2-hour limit."
   // No per-phone billing mode reaches the app, and a phone started before
   // credits keeps its minutes: one line that is true for both.

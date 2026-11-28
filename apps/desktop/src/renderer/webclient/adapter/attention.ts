@@ -39,6 +39,18 @@ import type { AdapterInfra } from "./types";
 import type { AccountLaneIndexRow } from "../../../../../account-directory/src/cloud/contract";
 import { PRIMARY_LANE_DISPLAY_NAME } from "../../../shared/laneDisplayName";
 import { BRAND } from "../../../shared/brand";
+import { accountProjectOrigins } from "../../../shared/accountProject";
+import { CloudApiError } from "../../../shared/cloudApiClient";
+import { normalizeGitRemoteIdentity } from "../../../shared/crossMachineHandoff";
+import { AdeExpectedError } from "../../../shared/expectedError";
+import {
+  computerGoneByOwnRead,
+  openOnMachineOrSavedCopy,
+  readSavedChatAccount,
+  SAVED_CHAT_NO_REPOSITORY_MESSAGE,
+  SAVED_CHAT_OPEN_FAILED_MESSAGE,
+  type SavedChatCopy,
+} from "../../../shared/savedChatRoute";
 
 /** How long one read of the account lane index names the lanes of later snapshots. */
 const LANE_INDEX_REUSE_MS = 60_000;
@@ -630,6 +642,103 @@ export function createAttentionNamespace(
     return result.body ?? {};
   };
 
+  /** Pair with the item's machine when needed, open its project there and show the item. */
+  const openOnOwnerMachine = async (item: AttentionItem): Promise<void> => {
+    const accountSnapshot = accountClient.getSnapshot();
+    const ownerMachineKey = item.machine.accountMachineKey?.trim() ?? "";
+    const ownerMachine = ownerMachineKey
+      ? accountSnapshot.machines.find((machine) => machine.machineKey === ownerMachineKey)
+      : item.machine.deviceId
+        ? accountSnapshot.machines.find((machine) => machine.deviceId === item.machine.deviceId)
+        : null;
+    const currentHostDeviceId = infra.client.getStatus().hostDeviceId?.trim() ?? "";
+    if (ownerMachine && ownerMachine.deviceId !== currentHostDeviceId) {
+      const lease = accountClient.captureSessionLease();
+      if (!lease) throw new Error("Sign in again to open this Activity item.");
+      const accessToken = await accountClient.getAccessToken();
+      await infra.client.pairWithAccountMachine({
+        machine: ownerMachine,
+        accessToken,
+        accountSessionLease: lease,
+        isAccountSessionLeaseCurrent: (candidate) =>
+          accountClient.isSessionLeaseCurrent(candidate),
+        deviceName: `${BRAND.NAME} Web on ${
+          typeof window === "undefined"
+            ? "browser"
+            : window.location.hostname || "browser"
+        }`,
+        relayBaseUrls: accountClient.getRelayBaseUrls(),
+        getRelayAccountToken: () => accountClient.getAccessToken(),
+      });
+    } else if (
+      (ownerMachineKey || item.machine.deviceId)
+      && !ownerMachine
+      && item.machine.deviceId !== currentHostDeviceId
+    ) {
+      throw new Error(
+        `${item.machine.name} owns this item but is no longer available in your ${BRAND.NAME} account.`,
+      );
+    }
+    if (
+      item.project.projectId
+      && item.project.projectId !== infra.state.getProjectId()
+    ) {
+      // The item's projectId is the owning machine's `ade.db` uuid, which the
+      // host's project registry has never seen — its resolver matches the
+      // registry id OR the root path, so the root path is what actually
+      // lands. Sending both keeps a same-machine id match working.
+      const switched = await infra.client.switchProject(
+        item.project.projectId,
+        item.project.rootPath ?? null,
+      );
+      if (!switched.ok) {
+        throw new Error(
+          `${item.machine.name} owns this item. Connect to that machine, then open ${item.project.name}.`,
+        );
+      }
+    }
+    const parsed = parseDeeplink(attentionDestinationDeepLink(item.destination, item));
+    if (!parsed.ok) throw new Error("This Activity destination is invalid.");
+    const target = deeplinkToNavigationTarget(parsed.target);
+    // Web opens the agent in a NEW TAB: the current tab is a workspace the
+    // user is in the middle of, and an Activity click is a side errand.
+    // A blocked popup is not a failure — fall back to navigating in place.
+    if (openWebTargetInNewTab(parsed.target)) return;
+    infra.events.emit("navigate", { target, source: "attention" });
+  };
+
+  /**
+   * Open a chat from its saved copy on the account, with its resting banner:
+   * on its repository's ADE Cloud tab (the tab in place when it already
+   * shows the repository). Nothing pairs or wakes.
+   */
+  const openSavedChatOnWeb = async (copy: SavedChatCopy, item: AttentionItem): Promise<void> => {
+    const projectKey = normalizeGitRemoteIdentity(copy.projectKey);
+    const list = await accountClient.readAccountProjects().catch(() => null);
+    const project = list?.state === "ready" && projectKey
+      ? list.projects.find((entry) => accountProjectOrigins(entry).includes(projectKey)) ?? null
+      : null;
+    if (!project) {
+      // Only a list the account answered can say the repository isn't there.
+      throw list?.state === "ready"
+        ? new AdeExpectedError(SAVED_CHAT_NO_REPOSITORY_MESSAGE, "user")
+        : new Error(SAVED_CHAT_OPEN_FAILED_MESSAGE);
+    }
+    infra.events.emit("navigate", {
+      target: {
+        kind: "account-project",
+        accountProjectId: project.id,
+        name: project.name,
+        reason: "no-copy",
+        sessionId: copy.chatId,
+        laneId: copy.laneId ?? item.laneId ?? null,
+        savedCopy: true,
+        projectKey,
+      },
+      source: "attention",
+    });
+  };
+
   return {
     async getSnapshot(since = 0, streamId?: string | null) {
       if (!browserAccountIsSignedIn(accountClient.getSnapshot().state)) {
@@ -935,67 +1044,44 @@ export function createAttentionNamespace(
     },
 
     async openItem(item: AttentionItem) {
-      const accountSnapshot = accountClient.getSnapshot();
-      const ownerMachineKey = item.machine.accountMachineKey?.trim() ?? "";
-      const ownerMachine = ownerMachineKey
-        ? accountSnapshot.machines.find((machine) => machine.machineKey === ownerMachineKey)
-        : item.machine.deviceId
-          ? accountSnapshot.machines.find((machine) => machine.deviceId === item.machine.deviceId)
-          : null;
-      const currentHostDeviceId = infra.client.getStatus().hostDeviceId?.trim() ?? "";
-      if (ownerMachine && ownerMachine.deviceId !== currentHostDeviceId) {
-        const lease = accountClient.captureSessionLease();
-        if (!lease) throw new Error("Sign in again to open this Activity item.");
-        const accessToken = await accountClient.getAccessToken();
-        await infra.client.pairWithAccountMachine({
-          machine: ownerMachine,
-          accessToken,
-          accountSessionLease: lease,
-          isAccountSessionLeaseCurrent: (candidate) =>
-            accountClient.isSessionLeaseCurrent(candidate),
-          deviceName: `${BRAND.NAME} Web on ${
-            typeof window === "undefined"
-              ? "browser"
-              : window.location.hostname || "browser"
-          }`,
-          relayBaseUrls: accountClient.getRelayBaseUrls(),
-          getRelayAccountToken: () => accountClient.getAccessToken(),
-        });
-      } else if (
-        (ownerMachineKey || item.machine.deviceId)
-        && !ownerMachine
-        && item.machine.deviceId !== currentHostDeviceId
-      ) {
-        throw new Error(
-          `${item.machine.name} owns this item but is no longer available in your ${BRAND.NAME} account.`,
-        );
-      }
-      if (
-        item.project.projectId
-        && item.project.projectId !== infra.state.getProjectId()
-      ) {
-        // The item's projectId is the owning machine's `ade.db` uuid, which the
-        // host's project registry has never seen — its resolver matches the
-        // registry id OR the root path, so the root path is what actually
-        // lands. Sending both keeps a same-machine id match working.
-        const switched = await infra.client.switchProject(
-          item.project.projectId,
-          item.project.rootPath ?? null,
-        );
-        if (!switched.ok) {
-          throw new Error(
-            `${item.machine.name} owns this item. Connect to that machine, then open ${item.project.name}.`,
-          );
-        }
-      }
-      const parsed = parseDeeplink(attentionDestinationDeepLink(item.destination, item));
-      if (!parsed.ok) throw new Error("This Activity destination is invalid.");
-      const target = deeplinkToNavigationTarget(parsed.target);
-      // Web opens the agent in a NEW TAB: the current tab is a workspace the
-      // user is in the middle of, and an Activity click is a side errand.
-      // A blocked popup is not a failure — fall back to navigating in place.
-      if (openWebTargetInNewTab(parsed.target)) return;
-      infra.events.emit("navigate", { target, source: "attention" });
+      // The desktop's rule: an offline machine may be gone, and only its
+      // saved chats' own answer skips the pair. Its chat then opens from the
+      // saved copy; a pair that fails opens the saved copy too, and the
+      // computer's own read only picks the sentence after a failed pair.
+      await openOnMachineOrSavedCopy({
+        machineKey: item.machine.accountMachineKey?.trim() || null,
+        chatId: item.destination.kind === "session" ? item.destination.sessionId : null,
+        checkFirst: !item.machine.online,
+      }, {
+        // The account client only when a read runs: an online machine that pairs needs none.
+        readAccount: (machineKey, chatId) => {
+          const api = accountClient.cloudApi();
+          return api
+            ? readSavedChatAccount(machineKey, chatId, { listSavedChats: (args) => api.savedChats(args).catch(() => null) })
+            : Promise.resolve({ copy: null, computerDeleted: null, instanceId: null });
+        },
+        computerGone: (machineKey, instanceId) => {
+          const api = accountClient.cloudApi();
+          return api ? computerGoneByOwnRead(machineKey, instanceId, {
+            // The web keeps no computer list: the computer's own read answers.
+            liveComputerListed: () => false,
+            savedSessionInstanceId: async (key) => {
+              const named = ((await api.savedSessions({ machineKey: key }).catch(() => null))?.sessions ?? []).filter((row) => row.instanceId);
+              named.sort((a, b) => b.updatedAt - a.updatedAt);
+              return named[0]?.instanceId ?? null;
+            },
+            ownRead: async (instanceId) => {
+              try {
+                return await api.computer(instanceId);
+              } catch (error) {
+                return error instanceof CloudApiError && error.status === 404 ? null : undefined;
+              }
+            },
+          }) : Promise.resolve(null);
+        },
+        openOnMachine: () => openOnOwnerMachine(item),
+        openSavedChat: (copy) => openSavedChatOnWeb(copy, item),
+      });
     },
   };
 }

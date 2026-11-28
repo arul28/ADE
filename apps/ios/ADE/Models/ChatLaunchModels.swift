@@ -224,6 +224,27 @@ struct ChatLaunchQueuedMessage: Codable, Equatable, Identifiable {
   }
 }
 
+/// The DAEX Cloud facts of a launch the phone needs (`ChatLaunchCloudState`):
+/// which computer it made, and whether someone used it before the chat began.
+struct ChatLaunchCloudFacts: Codable, Equatable {
+  var instanceId: String?
+  /// A cancel deletes that work too.
+  var computerInUse: Bool?
+
+  private enum CodingKeys: String, CodingKey { case instanceId, computerInUse }
+
+  init(instanceId: String? = nil, computerInUse: Bool? = nil) {
+    self.instanceId = instanceId
+    self.computerInUse = computerInUse
+  }
+
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    instanceId = (try? c.decodeIfPresent(String.self, forKey: .instanceId)).flatMap { $0?.isEmpty == false ? $0 : nil }
+    computerInUse = try? c.decodeIfPresent(Bool.self, forKey: .computerInUse)
+  }
+}
+
 struct ChatLaunchSnapshot: Codable, Equatable, Identifiable {
   /// Stable id for the launch. For a chat launch this equals `sessionId`.
   var launchId: String
@@ -261,6 +282,9 @@ struct ChatLaunchSnapshot: Codable, Equatable, Identifiable {
   var updatedAt: String
   /// Monotonic per launch; clients drop snapshots older than the one they hold.
   var sequence: Int
+  /// A launch on a DAEX Cloud computer (`ChatLaunchCloudState`); nil on the
+  /// person's own computer and from an older brain.
+  var cloud: ChatLaunchCloudFacts? = nil
 
   var id: String { launchId }
 
@@ -324,11 +348,12 @@ struct ChatLaunchSnapshot: Codable, Equatable, Identifiable {
     case launchId, kind, mode, sessionId, laneId, laneName, laneNaming, branchRef, baseRef
     case worktreePath, templateName, title, prompt, modelId, phase, stages, error
     case laneCreated, sessionCreated, agentStarted, queuedMessages, originClientId
-    case startedAt, endedAt, updatedAt, sequence
+    case startedAt, endedAt, updatedAt, sequence, cloud
   }
 
   init(from decoder: Decoder) throws {
     let c = try decoder.container(keyedBy: CodingKeys.self)
+    cloud = try? c.decodeIfPresent(ChatLaunchCloudFacts.self, forKey: .cloud)
     launchId = try c.decode(String.self, forKey: .launchId)
     kind = (try? c.decodeIfPresent(ChatLaunchKind.self, forKey: .kind)) ?? .chat
     mode = (try? c.decodeIfPresent(ChatLaunchMode.self, forKey: .mode)) ?? .foreground

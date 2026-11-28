@@ -90,9 +90,11 @@ import {
   adeCloudNavigationForCopy,
   appNavigationOwnership,
   type AccountProjectCopyRef,
+  createDeeplinkOpenGuard,
   dispatchOwnerAwareNavigation,
   resolveAccountProjectNavigation,
   ownerNavigationFailureCopy,
+  withOpeningSign,
 } from "./services/deeplinks/ownerAwareNavigation";
 import { resolveLocalProjectRoot } from "./services/deeplinks/localProjectResolution";
 import {
@@ -101,6 +103,10 @@ import {
 } from "./services/deeplinks/projectNavigationWindowSelection";
 import { registerIpc } from "./services/ipc/registerIpc";
 import { CloudComputerAsleepError } from "./services/ipc/runtimeBridge";
+import { accountProjectOrigins, type AccountProjectView } from "../shared/accountProject";
+import { isAdeCloudBinding } from "../shared/adeCloud/binding";
+import { normalizeGitRemoteIdentity } from "../shared/crossMachineHandoff";
+import { sameMachineKey } from "../shared/machineAddress";
 import { isTrustedAdeRendererSender } from "./services/ipc/trustedRendererSender";
 import { connectBrowserToNowPlaying, registerHomeWidgetsIpc } from "./services/home/registerHomeWidgetsIpc";
 import { registerAppBundleOwnershipIpc } from "./services/updates/registerAppBundleOwnershipIpc";
@@ -294,6 +300,13 @@ import {
   attentionItemNavigationRequest,
   remoteBindingMatchesProject,
 } from "./services/attention/attentionItemRouting";
+import {
+  openOnMachineOrSavedCopy,
+  SAVED_CHAT_NO_REPOSITORY_MESSAGE,
+  SAVED_CHAT_OPEN_FAILED_MESSAGE,
+  type SavedChatAccountRead,
+  type SavedChatCopy,
+} from "../shared/savedChatRoute";
 import { pathKey, pathsEqual } from "./services/shared/pathCompare";
 import {
   assertLocalProjectDataAvailable,
@@ -10614,11 +10627,38 @@ app.whenReady().then(async () => {
       : null;
   };
 
+  const deeplinkOpens = createDeeplinkOpenGuard();
+  let openingSignSeq = 0;
+  /**
+   * "Opening…" for a link whose account reads are slow, in the window that
+   * has focus, else the one that will take the chat (an empty window), else
+   * the one the person used last, brought forward when DAEX is behind
+   * another app. Answers how to take it down; null with no window.
+   */
+  const showOpeningSign = (id: string): (() => void) | null => {
+    const windows = adeWindows().filter((win) => !win.isDestroyed());
+    const focused = BrowserWindow.getFocusedWindow();
+    const win = (focused && windows.includes(focused) ? focused : null)
+      ?? emptyAttentionHostWindow()
+      ?? windows.find((candidate) => candidate.id === lastFocusedAdeWindowId)
+      ?? windows[0]
+      ?? null;
+    if (!win) return null;
+    if (win !== focused) foregroundAttentionWindow(win);
+    win.webContents.send(IPC.appNavigationPending, { id, pending: true });
+    return () => {
+      if (!win.isDestroyed()) win.webContents.send(IPC.appNavigationPending, { id, pending: false });
+    };
+  };
+
   dispatchAppNavigationRequest = (incoming) => {
-    void (async () => {
+    const signId = `deeplink-opening-${++openingSignSeq}`;
+    const whileSlow = <T,>(work: Promise<T>): Promise<T> => withOpeningSign(work, () => showOpeningSign(signId));
+    // The same link clicked again while its open still runs does nothing new.
+    void deeplinkOpens.run(JSON.stringify(incoming.target), async () => {
       // A link that names an account project goes to a reachable copy of it,
       // or opens its tab with no machine (L33). Old links pass unchanged.
-      const request = await keptCloudLaneNavigation(incoming) ?? await resolveAccountProjectNavigation(incoming, {
+      const request = await whileSlow(keptCloudLaneNavigation(incoming)) ?? await whileSlow(resolveAccountProjectNavigation(incoming, {
         readAccountList: async () => ipcBridge?.readAccountProjectList() ?? { state: "not_loaded", projects: [] },
         getLocalMachineKey: () => ipcBridge?.getLocalMachineIdentity().machineKey ?? "",
         connectedMachineKeys: () => ipcBridge?.connectedMachineKeys() ?? [],
@@ -10629,7 +10669,7 @@ app.whenReady().then(async () => {
           ]);
           return listed?.state === "ok" ? listed.machines.filter((machine) => machine.online).map((machine) => machine.machineKey) : [];
         },
-      });
+      }));
       const handledByOwner = await dispatchOwnerAwareNavigation(request, {
         getLocalMachineKey: () =>
           ipcBridge?.getLocalMachineIdentity().machineKey ?? "",
@@ -10669,22 +10709,31 @@ app.whenReady().then(async () => {
         openRemote: async (accountMachineKey, projectId, projectRoot) => {
           // Never the focused window: a deeplink is a side errand, and rebinding
           // the window the user is working in throws away their project context.
-          const win = await acquireRemoteAttentionHostWindow();
-          if (!win || win.isDestroyed() || !ipcBridge) {
+          const host = await acquireRemoteAttentionHost();
+          // A window opened for an open that failed closes: the person stays where they were.
+          const dropHost = () => { if (host?.opened && !host.win.isDestroyed()) closeWindowWithoutPrompt(host.win); };
+          if (!host || host.win.isDestroyed() || !ipcBridge) {
+            dropHost();
             throw new Error(`No ${BRAND.NAME} window is available for the owning machine.`);
           }
-          const binding = await ipcBridge.openAttentionProject({
-            machineKey: accountMachineKey,
-            projectId,
-            rootPath: projectRoot,
-            machineName:
-              ipcBridge.resolveTargetNameForMachineKey(accountMachineKey),
-            windowId: win.id,
-          });
-          return matchingRemoteProjectWindow(binding.targetId, {
-            projectId: binding.projectId,
-            rootPath: binding.rootPath,
-          }) ?? win;
+          const win = host.win;
+          try {
+            const binding = await ipcBridge.openAttentionProject({
+              machineKey: accountMachineKey,
+              projectId,
+              rootPath: projectRoot,
+              machineName:
+                ipcBridge.resolveTargetNameForMachineKey(accountMachineKey),
+              windowId: win.id,
+            });
+            return matchingRemoteProjectWindow(binding.targetId, {
+              projectId: binding.projectId,
+              rootPath: binding.rootPath,
+            }) ?? win;
+          } catch (error) {
+            dropHost();
+            throw error;
+          }
         },
         deliverRemote: async (handle, ownedRequest) => {
           if (!(handle instanceof BrowserWindow) || handle.isDestroyed()) {
@@ -10700,6 +10749,10 @@ app.whenReady().then(async () => {
           projectId: ownership.projectId,
           rootPath: ownership.projectRoot ?? null,
         }, ownedRequest),
+        isConnected: (accountMachineKey) => ipcBridge?.connectedMachineKeys().some((key) => sameMachineKey(key, accountMachineKey)) ?? false,
+        readSavedChatAccount: (machineKey, chatId) => whileSlow(readSavedChatAccount(machineKey, chatId)),
+        cloudComputerGone: (machineKey, instanceId) => whileSlow(cloudComputerGone(machineKey, instanceId)),
+        openSavedChat: (copy, ownedRequest) => openSavedChatCopy(copy, ownedRequest, acquireRemoteAttentionHost),
       });
       if (handledByOwner) return;
 
@@ -10720,7 +10773,7 @@ app.whenReady().then(async () => {
       targetWindow.show();
       targetWindow.focus();
       targetWindow.webContents.send(IPC.appNavigate, request);
-    })().catch((error: unknown) => {
+    }).catch((error: unknown) => {
       const ownership = appNavigationOwnership(incoming.target);
       getActiveContext().logger.warn("deeplink.dispatch_window_failed", {
         ...(ownership
@@ -11154,17 +11207,21 @@ app.whenReady().then(async () => {
     return win && !win.isDestroyed() ? win : null;
   };
 
+  /** A window for a remote destination; `opened` when it was opened for it (so an unused one closes again). */
+  type AttentionHost = { win: BrowserWindow; opened: boolean };
+
   /**
    * Where to put a remote project opened from Activity or a deeplink. Never a
    * window that already holds a project — rebinding one yanks the user's global
    * project context out from under them just because they clicked a
    * notification about another machine.
    */
-  const acquireRemoteAttentionHostWindow = async (): Promise<BrowserWindow | null> => {
+  const acquireRemoteAttentionHost = async (): Promise<AttentionHost | null> => {
     const empty = emptyAttentionHostWindow();
-    if (empty) return empty;
+    if (empty) return { win: empty, opened: false };
     const opened = await openAdeWindow();
-    return opened.windowId == null ? null : BrowserWindow.fromId(opened.windowId);
+    const win = opened.windowId == null ? null : BrowserWindow.fromId(opened.windowId);
+    return win && !win.isDestroyed() ? { win, opened: true } : null;
   };
 
   /**
@@ -11178,16 +11235,162 @@ app.whenReady().then(async () => {
     error: unknown,
     copy: AccountProjectCopyRef,
     request: AppNavigationRequest,
+    takeHost: () => Promise<AttentionHost | null> = acquireRemoteAttentionHost,
   ): Promise<boolean> => {
     if (!(error instanceof CloudComputerAsleepError) || !ipcBridge) return false;
     const list = await ipcBridge.readAccountProjectList().catch(() => null);
     const adeCloud = list ? adeCloudNavigationForCopy(request, list, copy) : null;
     if (!adeCloud) return false;
-    const win = await acquireRemoteAttentionHostWindow();
-    if (!win || win.isDestroyed()) return false;
-    foregroundAttentionWindow(win);
-    win.webContents.send(IPC.appNavigate, adeCloud);
+    const host = await takeHost();
+    if (!host || host.win.isDestroyed()) return false;
+    foregroundAttentionWindow(host.win);
+    host.win.webContents.send(IPC.appNavigate, adeCloud);
     return true;
+  };
+
+  /**
+   * A window whose project in front is this repository: a copy of it on this
+   * computer or on another machine, or its ADE Cloud tab. The focused window
+   * first, so the chat opens where the person is.
+   */
+  const windowShowingRepository = (
+    project: AccountProjectView | null,
+    projectKey: string | null,
+    savedMachineKey: string,
+  ): BrowserWindow | null => {
+    const localKey = ipcBridge?.getLocalMachineIdentity().machineKey ?? "";
+    const frontId = BrowserWindow.getFocusedWindow()?.id ?? lastFocusedAdeWindowId;
+    // A window still bound to the saved chat's own computer can't answer for it.
+    const savedTargetId = ipcBridge?.resolveTargetIdForMachineKey(savedMachineKey) ?? null;
+    const shows = (win: BrowserWindow): boolean => {
+      const root = windowProjectRoots.get(win.id);
+      if (root) {
+        return Boolean(project?.copies.some((copy) => sameMachineKey(copy.machineKey, localKey) && pathsEqual(copy.rootPath, root)));
+      }
+      const binding = windowProjectBindings.get(win.id);
+      if (!binding || (savedTargetId != null && binding.targetId === savedTargetId)) return false;
+      if (projectKey && normalizeGitRemoteIdentity(binding.gitOriginUrl ?? null) === projectKey) return true;
+      if (!project) return false;
+      if (isAdeCloudBinding(binding)) return binding.projectId === project.id;
+      return project.copies.some((copy) => {
+        const copyTargetId = ipcBridge?.resolveTargetIdForMachineKey(copy.machineKey) ?? null;
+        return copyTargetId != null && remoteBindingMatchesProject(binding, { rootPath: copy.rootPath }, copyTargetId);
+      });
+    };
+    const windows = adeWindows().filter((win) => !win.isDestroyed());
+    return windows.find((win) => win.id === frontId && shows(win)) ?? windows.find(shows) ?? null;
+  };
+
+  /** The account's answer about a chat whose computer may be gone; no answer when the bridge isn't up. */
+  const readSavedChatAccount = async (machineKey: string, chatId: string | null): Promise<SavedChatAccountRead> => (
+    await ipcBridge?.readSavedChatAccount(machineKey, chatId) ?? { copy: null, computerDeleted: null, instanceId: null }
+  );
+  const cloudComputerGone = async (machineKey: string, instanceId: string | null): Promise<boolean | null> => (
+    await ipcBridge?.cloudComputerGone(machineKey, instanceId) ?? null
+  );
+
+  /**
+   * Open a chat from its saved copy on the account, as the Work list shows it
+   * (with its resting banner): in a window that already shows its repository,
+   * else on the repository's ADE Cloud tab in an empty window or one of its
+   * own. Nothing pairs or wakes, and no window that holds a project changes
+   * project: a failed open leaves every window as it was.
+   */
+  const openSavedChatCopy = async (
+    saved: SavedChatCopy,
+    request: AppNavigationRequest,
+    takeHost: () => Promise<AttentionHost | null>,
+  ): Promise<void> => {
+    const target = request.target;
+    if (target.kind !== "work" && target.kind !== "chat") throw new Error(SAVED_CHAT_OPEN_FAILED_MESSAGE);
+    const laneId = saved.laneId ?? target.laneId ?? null;
+    const workRequest: AppNavigationRequest = { ...request, target: { ...target, sessionId: saved.chatId, laneId, savedCopy: true } };
+    const list = await ipcBridge?.readAccountProjectList().catch((error: unknown) => {
+      logMachineEvent("warn", "attention.saved_chat_project_list_failed", { error: error instanceof Error ? error.message : String(error) });
+      return null;
+    }) ?? null;
+    const projectKey = normalizeGitRemoteIdentity(saved.projectKey);
+    const project = list?.state === "ready" && projectKey
+      ? list.projects.find((entry) => accountProjectOrigins(entry).includes(projectKey)) ?? null
+      : null;
+    const shown = windowShowingRepository(project, projectKey, saved.machineKey);
+    if (shown) {
+      foregroundAttentionWindow(shown);
+      shown.webContents.send(IPC.appNavigate, workRequest);
+      return;
+    }
+    // Only a list the account answered can say the repository isn't there.
+    if (!project) {
+      throw list?.state === "ready"
+        ? new AdeExpectedError(SAVED_CHAT_NO_REPOSITORY_MESSAGE, "user")
+        : new Error(SAVED_CHAT_OPEN_FAILED_MESSAGE);
+    }
+    const host = await takeHost();
+    if (!host || host.win.isDestroyed()) throw new Error(SAVED_CHAT_OPEN_FAILED_MESSAGE);
+    foregroundAttentionWindow(host.win);
+    const adeCloudRequest: AppNavigationRequest = {
+      ...request,
+      target: {
+        kind: "account-project",
+        accountProjectId: project.id,
+        name: project.name,
+        reason: "no-copy",
+        sessionId: saved.chatId,
+        laneId,
+        savedCopy: true,
+        newWindow: host.opened,
+        projectKey,
+      },
+    };
+    host.win.webContents.send(IPC.appNavigate, adeCloudRequest);
+  };
+
+  /**
+   * Pair with the item's machine when needed, open its project in a window of
+   * its own (or the window already showing it) and show the item there.
+   * A window opened for a failed open is handed to `keepSpare`, so the next
+   * route can use it, or it closes.
+   */
+  const openAttentionItemOnMachine = async (
+    item: AttentionItem,
+    request: AppNavigationRequest,
+    accountMachineKey: string,
+    targetId: string | null,
+    takeHost: () => Promise<AttentionHost | null>,
+    keepSpare: (host: AttentionHost) => void,
+  ): Promise<void> => {
+    // A canonical foreign-machine identity with no resolved target has no
+    // window it may reuse: matching on root path alone would hand it a window
+    // bound to a different host that happens to check the repo out at the same
+    // path.
+    let remoteWindow = targetId
+      ? matchingRemoteBindingWindow((binding) => remoteBindingMatchesProject(binding, item.project, targetId))
+      : null;
+    if (!remoteWindow) {
+      // No window is showing this remote project yet, so give it one of its
+      // own — a reusable empty window if there is one, otherwise a new window.
+      const host = await takeHost();
+      if (!host || host.win.isDestroyed() || !ipcBridge) {
+        if (host) keepSpare(host);
+        throw new Error(`${BRAND.NAME} could not open the remote Activity destination.`);
+      }
+      try {
+        const binding = await ipcBridge.openAttentionProject({
+          machineKey: accountMachineKey,
+          projectId: item.project.projectId,
+          // The item's uuid is not an id this runtime knows; its root path is.
+          rootPath: item.project.rootPath ?? null,
+          machineName: item.machine.name,
+          windowId: host.win.id,
+        });
+        remoteWindow = matchingRemoteProjectWindow(binding.targetId, item.project) ?? host.win;
+      } catch (error) {
+        keepSpare(host);
+        throw error;
+      }
+    }
+    foregroundAttentionWindow(remoteWindow);
+    remoteWindow.webContents.send(IPC.appNavigate, request);
   };
 
   const navigateFromAttentionItem = async (
@@ -11203,51 +11406,49 @@ app.whenReady().then(async () => {
       accountMachineKey
       && accountMachineKey !== localMachineKey,
     );
-    // A canonical foreign-machine identity with no resolved target has no
-    // window it may reuse: matching on root path alone would hand it a window
-    // bound to a different host that happens to check the repo out at the same
-    // path. Every other case names the machine it means, or means none.
-    let remoteWindow = requiresRemoteMachine && !targetId
-      ? null
-      : matchingRemoteBindingWindow(
-        (binding) => remoteBindingMatchesProject(binding, item.project, targetId),
-      );
 
-    if (requiresRemoteMachine && !remoteWindow) {
-      // No window is showing this remote project yet, so give it one of its
-      // own — a reusable empty window if there is one, otherwise a new window.
-      const win = await acquireRemoteAttentionHostWindow();
-      if (!win || win.isDestroyed() || !ipcBridge) {
-        throw new Error(`${BRAND.NAME} could not open the remote Activity destination.`);
-      }
-      let binding: Awaited<ReturnType<typeof ipcBridge.openAttentionProject>>;
+    if (requiresRemoteMachine) {
+      // A window this open opened and has not used yet: the next route takes
+      // it, and it closes when none does, so a failed open leaves the person
+      // where they were instead of on an empty window.
+      const spare: { host: AttentionHost | null } = { host: null };
+      const takeHost = async (): Promise<AttentionHost | null> => {
+        const host = spare.host ?? await acquireRemoteAttentionHost();
+        spare.host = null;
+        return host;
+      };
       try {
-        binding = await ipcBridge.openAttentionProject({
+        // An offline machine may be gone: the account is asked before any pair.
+        await openOnMachineOrSavedCopy({
           machineKey: accountMachineKey,
-          projectId: item.project.projectId,
-          // The item's uuid is not an id this runtime knows; its root path is.
-          rootPath: item.project.rootPath ?? null,
-          machineName: item.machine.name,
-          windowId: win.id,
+          chatId: item.destination.kind === "session" ? item.destination.sessionId : null,
+          checkFirst: !item.machine.online,
+        }, {
+          readAccount: readSavedChatAccount,
+          computerGone: cloudComputerGone,
+          openOnMachine: () => openAttentionItemOnMachine(item, request, accountMachineKey, targetId, takeHost, (host) => {
+            if (host.opened) spare.host = host;
+          }),
+          openSavedChat: (saved) => openSavedChatCopy(saved, request, takeHost),
+          openAsleepOnAdeCloud: (error) => openAsleepCopyOnAdeCloud(error, {
+            machineKey: accountMachineKey,
+            projectId: item.project.canonicalId ?? null,
+            rootPath: item.project.rootPath ?? null,
+          }, request, takeHost),
         });
-      } catch (error) {
-        const copy = { machineKey: accountMachineKey, projectId: item.project.canonicalId ?? null, rootPath: item.project.rootPath ?? null };
-        if (await openAsleepCopyOnAdeCloud(error, copy, request)) return;
-        throw error;
+      } finally {
+        if (spare.host && !spare.host.win.isDestroyed()) closeWindowWithoutPrompt(spare.host.win);
       }
-      remoteWindow = matchingRemoteProjectWindow(binding.targetId, item.project) ?? win;
+      return;
     }
 
+    const remoteWindow = matchingRemoteBindingWindow(
+      (binding) => remoteBindingMatchesProject(binding, item.project, targetId),
+    );
     if (remoteWindow) {
       foregroundAttentionWindow(remoteWindow);
       remoteWindow.webContents.send(IPC.appNavigate, request);
       return;
-    }
-
-    // A canonical foreign-machine identity must never fall through to a local
-    // project with a coincidentally matching path.
-    if (requiresRemoteMachine) {
-      throw new Error(`The owning ${BRAND.NAME} machine could not be connected.`);
     }
 
     const projectRoot = item.project.rootPath?.trim() ?? "";

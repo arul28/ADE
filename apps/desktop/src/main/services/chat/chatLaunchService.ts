@@ -1542,7 +1542,9 @@ export function createChatLaunchService(deps: ChatLaunchServiceDeps) {
     // mistake "no such launch" for "queued".
     if (!record) throw new Error(`Launch not found: ${launchId}`);
     const text = String(args.text ?? "");
-    if (!text.trim() && !args.attachments?.length) throw new Error("A queued message needs text or an attachment.");
+    if (!text.trim() && !args.attachments?.length && !args.contextAttachments?.length) {
+      throw new Error("A queued message needs text or an attachment.");
+    }
     if (record.snapshot.phase === "cancelled") throw new Error("This launch was cancelled.");
     if (record.snapshot.kind === "lane") throw new Error(CHAT_LAUNCH_NO_CHAT_ERROR);
     // A client that still sees the failed launch routes the chat's sends here.

@@ -346,6 +346,11 @@ struct CloudLaneWithoutComputer: Decodable, Equatable, Identifiable {
   let formerInstanceId: String?
   /// When the computer went (ms).
   let since: Double?
+  /// The lane's last size, which a message to its chat makes again: a size id or `mac`
+  /// (sent only while the Mac switch reaches the account). Nil: a size DAEX no longer offers.
+  let sizeId: String?
+  /// The server sent `sizeId` (an older server doesn't: today's default stays).
+  let sizeIdKnown: Bool
 
   var id: String { laneId }
   /// The branch without its remote's name (`ade/x`, never `origin/ade/x`).
@@ -354,7 +359,7 @@ struct CloudLaneWithoutComputer: Decodable, Equatable, Identifiable {
     return ref.hasPrefix("origin/") ? String(ref.dropFirst("origin/".count)) : ref
   }
 
-  private enum CodingKeys: String, CodingKey { case laneId, laneName, projectOrigin, branchRef, reason, type, cpu, memoryGb, formerMachineKey, formerInstanceId, since }
+  private enum CodingKeys: String, CodingKey { case laneId, laneName, projectOrigin, branchRef, reason, type, cpu, memoryGb, formerMachineKey, formerInstanceId, since, sizeId }
 
   init(from decoder: Decoder) throws {
     let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -369,6 +374,8 @@ struct CloudLaneWithoutComputer: Decodable, Equatable, Identifiable {
     formerMachineKey = c.lenient(String.self, forKey: .formerMachineKey)
     formerInstanceId = c.lenient(String.self, forKey: .formerInstanceId)
     since = c.lenient(Double.self, forKey: .since)
+    sizeIdKnown = c.contains(.sizeId)
+    sizeId = c.lenient(String.self, forKey: .sizeId).flatMap { nonEmptyTrimmed($0) }
   }
 }
 
@@ -483,6 +490,7 @@ struct CloudServerClient {
     let nextCursor: String?
   }
   private struct LanesWithoutComputer: Decodable { let lanes: [CloudLaneWithoutComputer] }
+  private struct CloudPhoneStopAnswer: Decodable { let stopped: Bool }
   private struct QueuedMessageList: Decodable { let messages: [CloudChatQueuedMessage] }
 
   func instances() async throws -> [CloudServerInstance] {
@@ -554,6 +562,20 @@ struct CloudServerClient {
   func setPhoneProvider(_ provider: String) async throws {
     let body = try JSONSerialization.data(withJSONObject: ["provider": provider])
     _ = try await send("POST", "cloud/phone/provider", body: body)
+  }
+
+  /// The account's phone as the account server knows it (`GET /cloud/phone`), with no
+  /// computer: the cloud iPhone sheet's read when the chat's computer can't answer.
+  func phoneState() async throws -> CloudIphoneStatus {
+    try decode(CloudIphoneStatus.self, from: try await send("GET", "cloud/phone", timeout: 20))
+  }
+
+  /// Stops the account's phone (`DELETE /cloud/phone`), which the server always allows.
+  /// With `phoneId`, only that phone: false when it is no longer the live one.
+  @discardableResult
+  func stopPhone(phoneId: String?) async throws -> Bool {
+    let query = phoneId.map { [URLQueryItem(name: "phoneId", value: $0)] } ?? []
+    return try decode(CloudPhoneStopAnswer.self, from: try await send("DELETE", "cloud/phone", query: query, timeout: 30)).stopped
   }
 
   func lanesWithoutComputer() async throws -> [CloudLaneWithoutComputer] {

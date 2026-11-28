@@ -18,7 +18,7 @@ import { projectPinOnMachine } from "../../lib/machineConnect";
 import { savedChatProofResultOf, type CloudSavedChatList, type CloudSavedChatPage } from "../../../shared/cloudSavedChats";
 import type { AdapterInfra } from "./types";
 import { runAdeCloudAccountCall } from "../../../shared/adeCloud/accountCalls";
-import type { CloudAgentLimitsState } from "../../../../../account-directory/src/cloud/contract";
+import type { CloudAgentLimitsState, CloudInstance } from "../../../../../account-directory/src/cloud/contract";
 import { forwardSignalToSentry } from "../../../shared/sentry/logBridge";
 import { UnsupportedRemoteCommandError } from "./infra/commandCaller";
 import { launchFreeModelVia, type AccountCloudLaunchesBridge } from "../../../shared/accountCloudLaunches";
@@ -231,6 +231,33 @@ export function createWebCloudNamespace(
 
   const access = async (): Promise<boolean> => (await readCloudAccess(infra, billing, () => accountClient.getSnapshot().userId ?? null)).enabled;
 
+  /** The computers the last account-only list showed, and for whom (`withUnconfirmed`). */
+  let shownComputers: { userId: string | null; byId: Map<string, CloudInstance> } | null = null;
+  /**
+   * One list that leaves out a computer the last one showed proves nothing (a
+   * kept answer, a server's partial read): it stays until its own read
+   * (`GET /cloud/instances/<id>`) answers not found or deleted. A check that
+   * fails keeps it, as the last list had it.
+   */
+  const withUnconfirmed = async (api: CloudApiClient, instances: CloudInstance[]): Promise<CloudInstance[]> => {
+    const userId = accountClient.getSnapshot().userId ?? null;
+    const previous = shownComputers?.userId === userId ? shownComputers.byId : new Map<string, CloudInstance>();
+    const listed = new Set(instances.map((instance) => instance.id));
+    const kept = await Promise.all([...previous.values()].filter((instance) => !listed.has(instance.id)).map(async (instance) => {
+      try {
+        const current = await api.computer(instance.id);
+        return current.status === "deleted" ? null : current;
+      } catch (error) {
+        if (error instanceof CloudApiError && error.status === 404) return null;
+        forwardSignalToSentry("web.cloud_computer_check_failed", { code: error instanceof CloudApiError ? error.code : null }, "cloud_computer_check_failed", "info");
+        return instance;
+      }
+    }));
+    const shown = [...instances, ...kept.filter((instance): instance is CloudInstance => instance != null)];
+    shownComputers = { userId, byId: new Map(shown.filter((instance) => instance.status !== "deleted").map((instance) => [instance.id, instance])) };
+    return shown;
+  };
+
   /**
    * No computer online: the plan, hours and the account's ADE Cloud computers
    * straight from the account server (`GET /cloud/instances`), so a person
@@ -241,7 +268,7 @@ export function createWebCloudNamespace(
     const account = await billing.readAccount();
     const api = accountClient.cloudApi();
     const instances = api
-      ? await api.listComputers().catch((error: unknown) => {
+      ? await api.listComputers().then((listed) => withUnconfirmed(api, listed)).catch((error: unknown) => {
         // The page still shows the plan and hours; the computers come on the next read.
         forwardSignalToSentry("web.cloud_computers_read_failed", { code: error instanceof CloudApiError ? error.code : null }, "cloud_computers_read_failed", "info");
         return null;

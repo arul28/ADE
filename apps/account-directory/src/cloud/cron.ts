@@ -9,7 +9,7 @@ import { resolvePendingPhoneBeta } from "./phoneBeta";
 import { enforcePhoneAllowance, runPhoneChecks, stopPhonesDue } from "./phones";
 import { unsettledPhoneMilliByUser } from "./credits";
 import { sendCloudEmail } from "./email";
-import { warnHours } from "./hoursWarnings";
+import { hoursWarningDue, warnHours } from "./hoursWarnings";
 import { laneFactsStatement } from "./lanesWithoutComputer";
 import { markRestedWithBackups } from "./laneBackups";
 import { sweepLeftovers } from "./storageSweeps";
@@ -309,8 +309,10 @@ async function confirmGone(env: CloudEnv, provider: CloudProvider, gone: TickCom
       await provider.getInstance(computer.instance_id);
     } catch (error) {
       if (!(error instanceof CloudProviderError && error.status === 404)) continue;
-      await env.DB.batch(goneFromProviderStatements(env, computer, now));
+      const [logged] = await env.DB.batch(goneFromProviderStatements(env, computer, now));
       live.splice(live.indexOf(computer), 1);
+      // Our own delete closed it after this tick read it: nothing went missing.
+      if (!logged?.meta?.changes) continue;
       // Nobody here deleted it: worth a look every time.
       reportCloudFailure("cloud.computer_gone", { instanceId: computer.instance_id });
     }
@@ -321,6 +323,33 @@ async function accountsOf(env: CloudEnv, byUser: Map<string, unknown>): Promise<
   const accounts = await env.DB.prepare("select * from cloud_accounts where user_id in (select value from json_each(?))")
     .bind(JSON.stringify([...byUser.keys()])).all<AccountRow>();
   return accounts.results ?? [];
+}
+
+/**
+ * The account and its computers' stretches read in one batch (one snapshot), the tick's `owned` rows
+ * updated in place: what a stop or a price move since the tick's read charged is counted once. Null
+ * when the read fails: the tick's own rows decide, as before.
+ */
+async function freshAccountAndComputers(env: CloudEnv, userId: string, owned: TickComputer[]): Promise<AccountRow | null> {
+  try {
+    const [accounts, rows] = await env.DB.batch([
+      env.DB.prepare("select * from cloud_accounts where user_id = ?").bind(userId),
+      env.DB.prepare("select instance_id, status, status_changed_at, awake_since, multiplier_milli, ad_full_milli from cloud_computers where instance_id in (select value from json_each(?))")
+        .bind(JSON.stringify(owned.map((computer) => computer.instance_id))),
+    ]);
+    const account = (accounts?.results as AccountRow[] | undefined)?.[0];
+    if (!account) return null;
+    type Fresh = Pick<TickComputer, "instance_id" | "status" | "status_changed_at" | "awake_since" | "multiplier_milli" | "ad_full_milli">;
+    const byId = new Map(((rows?.results ?? []) as Fresh[]).map((row) => [row.instance_id, row]));
+    for (const computer of owned) {
+      const row = byId.get(computer.instance_id);
+      if (row) Object.assign(computer, row);
+    }
+    return account;
+  } catch (error) {
+    reportCloudFailure("cloud.tick_fresh_read_failed", { userId, message: error instanceof Error ? error.message : "unknown" });
+    return null;
+  }
 }
 
 /**
@@ -352,14 +381,26 @@ async function settleAccounts(env: CloudEnv, provider: CloudProvider, computers:
         await forgetDeletedAccountComputers(env, row.user_id);
         return;
       }
-      const account = await rollPeriodIfDue(env, row, now);
+      let account = await rollPeriodIfDue(env, row, now);
       const owned = byUser.get(account.user_id) ?? [];
       // A roll restarted the open stretches at this instant (see startFreshPeriod).
       if (account !== row) {
         for (const computer of owned) if (computer.awake_since != null && computer.awake_since <= now) computer.awake_since = now;
       }
-      const used = liveUsedMilli(account, owned, now) + (account === row ? phones.get(account.user_id) ?? 0 : 0);
-      const state = hoursState(account, used);
+      const phoneMilli = account === row ? phones.get(account.user_id) ?? 0 : 0;
+      let used = liveUsedMilli(account, owned, now) + phoneMilli;
+      let state = hoursState(account, used);
+      // The rows are from the tick's start: a request since (a stop, a move between prices) may have charged
+      // an open stretch into `used_milli`, which the stale row would count again. Before a stop or a
+      // warning acts on it, the account and its awake computers are read again, together.
+      if (account === row && (state === "zero" || hoursWarningDue(account, state)) && owned.some((computer) => computer.awake_since != null)) {
+        const fresh = await freshAccountAndComputers(env, account.user_id, owned);
+        if (fresh) {
+          account = fresh;
+          used = liveUsedMilli(account, owned, now) + phoneMilli;
+          state = hoursState(account, used);
+        }
+      }
       const runsNothing = hasNoFreePlan(account);
       await warnHours(env, account, state, used, now, runsNothing);
       if (state === "zero") {

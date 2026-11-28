@@ -200,7 +200,7 @@ extension FilesDetailScreen {
             }
             .disabled(editorModes.count < 2)
             .accessibilityLabel(changesButtonTitle)
-            Menu {
+            ADEMenu {
               viewerMenuContent(duoChrome)
             } label: {
               Image(systemName: "ellipsis")
@@ -235,7 +235,7 @@ extension FilesDetailScreen {
         .accessibilityLabel("Back")
         viewerHeaderCapsule
         Spacer(minLength: 0)
-        Menu {
+        ADEMenu {
           viewerMenuContent(duoChrome)
         } label: {
           Image(systemName: "ellipsis")
@@ -253,11 +253,16 @@ extension FilesDetailScreen {
 
   var viewerHeaderCapsule: some View {
     let folders = filesBreadcrumbItems(relativePath: parentDirectory(of: relativePath), includeCurrentFile: false)
-    return Menu {
+    return ADEMenu {
       Section("Reveal in Files") {
         Button(workspace.name, systemImage: "folder") { navigateToDirectory("") }
         ForEach(folders.reversed(), id: \.path) { folder in
-          Button(folder.path, systemImage: "folder") { navigateToDirectory(folder.path) }
+          // The folder's name, with where it sits beneath: a full path wraps.
+          Button { navigateToDirectory(folder.path) } label: {
+            Label(lastPathComponent(folder.path), systemImage: "folder")
+            let parent = parentDirectory(of: folder.path)
+            if !parent.isEmpty { Text(parent) }
+          }
         }
       }
       Button("Copy Relative Path", systemImage: "doc.on.clipboard") {
@@ -345,7 +350,7 @@ extension FilesDetailScreen {
       }
     }
     ToolbarItem(placement: .primaryAction) {
-      Menu {
+      ADEMenu {
         viewerMenuContent(chrome)
       } label: {
         Label("More", systemImage: "ellipsis")

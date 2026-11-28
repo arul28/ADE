@@ -20,7 +20,8 @@ struct CloudPricingState: Decodable, Equatable {
   struct Ads: Decodable, Equatable {
     /// This request's country has ads. False: one price, nothing about ads.
     let available: Bool
-    /// Ads are on now: a yes that holds here and the notice seen.
+    /// Ads are on now: a yes that holds here and the notice seen (on Free, a
+    /// yes given before Pricing v3 counts as seen; `noticeSeen` stays false).
     let on: Bool
     /// This region starts with ads on: the notice tells, it does not ask.
     let startsOn: Bool
@@ -409,17 +410,45 @@ func cloudAdWindowPhrase(_ minutes: Int) -> String? {
 
 /// The live DAEX Cloud iPhone's id when this chat holds it (the rule every
 /// DAEX app uses): the chat made its brain's latest call to the live phone
-/// (`CloudIphoneStatus.chatSessionId`, read through the chat's own brain) and
-/// the account's `pricing.phone` names that phone. Nil otherwise, and with no
-/// live phone (then nothing is read). One status read, only while a phone runs.
+/// (`CloudIphoneStatus.chatSessionId`, read through the chat's own brain).
+/// The chat's own phone status is the source, not the account read: a phone
+/// started after that read (here or on another device) is not in it yet, and
+/// a proof without the phone's id leaves it at the full price. Nil otherwise.
+/// One status read, only while a phone can be live; a live phone the account
+/// read lacks reads the account once, so every screen shows its price.
 @MainActor func cloudHeldPhoneId(sessionId: String) async -> String? {
-  guard let phoneId = cloudPricing()?.phone?.phoneId else { return nil }
+  let store = AccountCloudStore.shared
   let sync = SyncMenuSafePublisher.shared.service
-  guard sync.supportsCloudIphone(sessionId: sessionId),
-        let status = try? await sync.fetchCloudIphoneStatus(sessionId: sessionId),
-        let live = status.phone, live.state != "ended",
-        status.chatSessionId == sessionId, live.id == phoneId else { return nil }
-  return phoneId
+  let named = cloudPricing()?.phone?.phoneId
+  let held = await cloudHeldPhoneId(sessionId: sessionId, named: named, phoneOn: store.account?.phoneOn == true) {
+    guard sync.supportsCloudIphone(sessionId: sessionId) else { return nil }
+    do {
+      return try await sync.fetchCloudIphoneStatus(sessionId: sessionId)
+    } catch {
+      // The proof goes without the phone's id, so a held phone keeps the full price.
+      cloudSponsoredLog.notice("held phone read failed error=\(CrashReporting.redactedErrorDescription(error), privacy: .public)")
+      return nil
+    }
+  }
+  if let held, held != named, cloudPhonePriceReads.insert(held).inserted,
+     let client = await sync.cloudServerClient(), let owner = AccountService.shared.currentPairingAuthorization {
+    await store.refresh(client: client, owner: owner)
+  }
+  return held
+}
+
+/// The live phones whose missing price already read the account once.
+@MainActor private var cloudPhonePriceReads: Set<String> = []
+
+/// `cloudHeldPhoneId`'s rule. `named`: the account read's live phone (it may
+/// predate a phone that started since); `phoneOn`: the account has the
+/// iPhone, so a phone may be live that the read doesn't name. `status` reads
+/// the chat's own phone status, only when a phone can be live.
+func cloudHeldPhoneId(sessionId: String, named: String?, phoneOn: Bool, status: () async -> CloudIphoneStatus?) async -> String? {
+  guard named != nil || phoneOn, let status = await status(),
+        let live = status.phone, live.state != "ended", !live.id.isEmpty,
+        status.chatSessionId == sessionId else { return nil }
+  return live.id
 }
 
 /// Pricing v3's proof that a person sent a message (`POST /cloud/sponsored/sent`):
@@ -440,4 +469,89 @@ func cloudAdWindowPhrase(_ minutes: Int) -> String? {
       cloudSponsoredLog.notice("ad proof (sent) failed error=\(CrashReporting.redactedErrorDescription(error), privacy: .public)")
     }
   }
+}
+
+// MARK: - What still runs at 0 credits
+
+/// What a start or a wake on ADE Cloud runs on, as far as the phone knows.
+enum CloudStartSize: Equatable {
+  /// A Small Linux computer.
+  case small
+  /// A size that always uses credits: a bigger Linux size or a DAEX Cloud Mac.
+  case usesCredits
+  /// The server picks (a new lane at its default size, the queue's computer):
+  /// it refuses a size that needs credits with its own sentence.
+  case unknown
+}
+
+/// The size a computer of `tierId` runs at (`cloudPhoneTiers`); nil: the server picks.
+func cloudStartSize(tierId: String?) -> CloudStartSize {
+  guard let tierId else { return .unknown }
+  return tierId == "small" ? .small : .usesCredits
+}
+
+/// The size an account-server computer runs at, from its kind and shape.
+func cloudStartSize(of instance: CloudServerInstance?, account: CloudPhoneAccount?) -> CloudStartSize {
+  guard let instance else { return .unknown }
+  if instance.isMac { return .usesCredits }
+  guard let resources = instance.resources else { return .unknown }
+  let tier = cloudPhoneTier(type: instance.type, cpu: resources.cpu, memoryGb: resources.memory, in: cloudPhoneTiers(account?.catalog))
+  return cloudStartSize(tierId: tier?.id)
+}
+
+/// Pricing v3: a Small computer still runs at 0 credits. On a paid plan Small
+/// never uses credits; on Free it is free while ads are on here. With no
+/// `pricing` in the answer (the switch off, an older server): never, as before.
+func cloudSmallRunsAtZero(_ account: CloudPhoneAccount) -> Bool {
+  guard let pricing = account.pricing else { return false }
+  return account.currentPlanId != "free" || (pricing.ads.available && pricing.ads.on)
+}
+
+/// Why the account's credits stop a start or a wake of `size` now, in a
+/// sentence; nil when they don't. A Small (or a size the server picks) still
+/// goes out while `cloudSmallRunsAtZero`.
+func cloudOutOfCreditsRefusal(_ account: CloudPhoneAccount, size: CloudStartSize) -> String? {
+  guard account.outOfHours else { return nil }
+  // Free credits held by the GitHub rule stop every size: say that, never "out of credits".
+  if let hold = cloudFreeGithubHoldLine(account) { return "\(hold) Your lanes and chats stay readable." }
+  if size != .usesCredits, cloudSmallRunsAtZero(account) { return nil }
+  if cloudAdsLetSmallRun(account, size: size) {
+    return "You're out of \(Brand.cloudName) credits for this period. With ads on, Small computers keep working."
+  }
+  return "This account has no \(CloudBalanceWords(account).cloudUnit) left this period. Your lanes and chats stay readable."
+}
+
+/// At 0 credits on Free with ads available but off: turning ads on lets a Small run
+/// (the desktop composer's "Turn on ads"). Never for a size that always uses credits,
+/// or while the GitHub rule holds the credits.
+func cloudAdsLetSmallRun(_ account: CloudPhoneAccount, size: CloudStartSize) -> Bool {
+  guard account.outOfHours, size != .usesCredits, cloudFreeGithubHoldLine(account) == nil,
+        let ads = account.pricing?.ads, ads.available, !ads.on else { return false }
+  return account.currentPlanId == "free"
+}
+
+/// The composer's line at 0 credits while a Small still runs: the desktop's
+/// out-of-credits sentence with its way out (`cloudLaneStartBlock`). Nil otherwise.
+func cloudSmallStillRunsLine(_ account: CloudPhoneAccount) -> String? {
+  guard account.outOfHours, cloudFreeGithubHoldLine(account) == nil, cloudSmallRunsAtZero(account) else { return nil }
+  let wayOut = account.currentPlanId == "free"
+    ? "Small computers keep working in chats with ads: send a message to start one."
+    : "Small computers keep working."
+  return "You're out of \(Brand.cloudName) credits for this period. \(wayOut)"
+}
+
+/// Why the Wake button can't wake a computer at 0 credits; nil when it can.
+/// A wake from the button carries no message, so it pays the full price: a
+/// size whose full price is 0 (a paid plan's Small) wakes, every other size
+/// and a Mac wait for the credits. On Free with ads on, a message in the
+/// computer's chat still wakes a Small free, and the line says so.
+func cloudManualWakeRefusal(_ account: CloudPhoneAccount?, tier: CloudPhoneTier?, isMac: Bool) -> String? {
+  guard let account, account.outOfHours else { return nil }
+  if let hold = cloudFreeGithubHoldLine(account) { return hold }
+  if !isMac, let tier, tier.multiplierMilli == 0 { return nil }
+  let words = CloudBalanceWords(account)
+  if !isMac, tier?.id == "small", cloudSmallRunsAtZero(account) {
+    return "No \(words.cloudUnit) left. Waking it here uses the full price; a message in its chat wakes it free with ads."
+  }
+  return "No \(words.cloudUnit) left this period, so it can't wake until they reset."
 }

@@ -195,6 +195,9 @@ export function buildChatLaunchThreadEvents(
   ));
   const out: AgentChatEventEnvelope[] = [];
   if (!hasRealUserMessage) {
+    // An older host drops the opening message's issues; this window still has what it sent.
+    const contextAttachments = snapshot.prompt.contextAttachments
+      ?? getChatLaunchLocalRecord(snapshot.launchId)?.args.chat?.message.contextAttachments;
     out.push({
       sessionId,
       timestamp: snapshot.startedAt,
@@ -203,6 +206,7 @@ export function buildChatLaunchThreadEvents(
         text: snapshot.prompt.text,
         ...(snapshot.prompt.displayText ? { displayText: snapshot.prompt.displayText } : {}),
         ...(snapshot.prompt.attachments.length ? { attachments: snapshot.prompt.attachments } : {}),
+        ...(contextAttachments?.length ? { contextAttachments } : {}),
         messageId: `launch-prompt:${snapshot.launchId}`,
       },
     });
@@ -225,6 +229,7 @@ export function buildChatLaunchThreadEvents(
         text: queued.text,
         ...(queued.displayText ? { displayText: queued.displayText } : {}),
         ...(queued.attachments?.length ? { attachments: queued.attachments } : {}),
+        ...(queued.contextAttachments?.length ? { contextAttachments: queued.contextAttachments } : {}),
         messageId: `launch-queued:${queued.id}`,
         ...(deliveryError
           ? { deliveryState: "failed" as const, metadata: { [LAUNCH_DELIVERY_ERROR_METADATA_KEY]: deliveryError } }

@@ -13,6 +13,7 @@ import {
   type CloudPricingState,
 } from "../../../shared/adeCloud";
 import { cloudAdsViewOf, cloudComputerPriceOf, cloudPriceNowCompact } from "../../../shared/cloudAdPriceWords";
+import { cloudMacPricePerMinute, isCloudMacMachine } from "../../../shared/cloudMac";
 import { buildAccountMachineSnapshot } from "../../../shared/accountMachineSnapshot";
 import { CLOUD_CREDIT_WORDS, type CloudUnitWords } from "../../../shared/cloudUnitWords";
 import type { AdeAccountMachine } from "../../../shared/types/account";
@@ -124,8 +125,12 @@ export function describeCloudRate(
   if (box.state === "asleep" || box.state === "stopped") return `No ${words.noun}`;
   const rate = cloudCurrentHoursRate(box);
   if (rate == null) return null;
-  const price = cloudComputerPriceOf(account, box.instanceId);
-  return price ? cloudPriceNowCompact(price, cloudAdsViewOf(account), words) : capitalizeCloudPhrase(formatCloudHoursRate(rate, words));
+  const listed = cloudComputerPriceOf(account, box.instanceId);
+  if (!listed) return capitalizeCloudPhrase(formatCloudHoursRate(rate, words));
+  // A Mac's price comes an hour from the server and reads a minute.
+  return isCloudMacMachine(box)
+    ? cloudPriceNowCompact(cloudMacPricePerMinute(listed), cloudAdsViewOf(account), words, "minute")
+    : cloudPriceNowCompact(listed, cloudAdsViewOf(account), words);
 }
 
 export const CLOUD_STATE_LABELS: Record<CloudMachineState, string> = {

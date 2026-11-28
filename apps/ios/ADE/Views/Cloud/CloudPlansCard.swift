@@ -407,7 +407,10 @@ struct CloudSponsoredCard: View {
     pendingOn = consent == CloudSponsoredState.granted
     error = nil
     Task {
-      switch await cloudSaveSponsoredConsent(consent, confirmed: confirmed, since: since) {
+      // `noticeSeen`: this card shows when the phone's own account read is missing, and the
+      // server keeps it only for a Pricing v3 account. Without it, a yes here leaves the notice
+      // unseen and the first computer runs at the full price.
+      switch await cloudSaveSponsoredConsent(consent, confirmed: confirmed, since: since, noticeSeen: true) {
       case .success(let state): saved = state
       case .failure(let failure): error = failure.message
       }
@@ -477,12 +480,74 @@ struct CloudFreeModelsCard: View {
   }
 }
 
+/// "Turn on ads" under the out-of-credits refusal: the Settings switch's yes, with its
+/// confirm when the server asks (`confirmYes`). The save reads the account again, so the
+/// refusal lifts with it. An account call: no machine, no pin.
+struct CloudTurnOnAdsButton: View {
+  @ObservedObject private var accountStore = AccountCloudStore.shared
+  @State private var saving = false
+  @State private var confirming = false
+  /// The account the confirm was opened for (`AccountCloudStore.generation`).
+  @State private var confirmGeneration = 0
+  @State private var failure: String?
+
+  var body: some View {
+    VStack(alignment: .leading, spacing: 4) {
+      Button {
+        ADEHaptics.light()
+        if accountStore.account?.sponsored?.confirmYes == true {
+          confirmGeneration = accountStore.generation
+          confirming = true
+        } else {
+          save(confirmed: false, since: nil)
+        }
+      } label: {
+        if saving {
+          ProgressView().controlSize(.small)
+        } else {
+          Text(CloudAdPriceWords.turnOnAds)
+        }
+      }
+      .buttonStyle(ADEKitButtonStyle())
+      .disabled(saving)
+      .accessibilityIdentifier("Cloud.TurnOnAds")
+      if let failure {
+        Text("Couldn't turn on ads. \(failure)")
+          .font(.caption)
+          .foregroundStyle(ADEColor.warning)
+          .fixedSize(horizontal: false, vertical: true)
+      }
+    }
+    .alert(CloudAdPriceWords.confirmTitle, isPresented: $confirming) {
+      Button(CloudAdPriceWords.turnOnAds) { save(confirmed: true, since: confirmGeneration) }
+      Button(CloudAdPriceWords.keepAdsOff, role: .cancel) {}
+    } message: {
+      Text(CloudAdPriceWords.dataLine)
+    }
+  }
+
+  private func save(confirmed: Bool, since: Int?) {
+    guard !saving else { return }
+    saving = true
+    failure = nil
+    Task {
+      if case .failure(let error) = await cloudSaveSponsoredConsent(CloudSponsoredState.granted, confirmed: confirmed, since: since, noticeSeen: true) {
+        failure = error.message
+      }
+      saving = false
+    }
+  }
+}
+
 /// Pricing v3's one switch for the account: "Ads",
 /// the plan's sentence, then the full-price rule and the data line. It sits
 /// under the credits on the DAEX Cloud page because it changes every price
 /// below it. Off is one tap with no dialog; on asks a second time only when
 /// the server says so (`confirmYes`). Either answer counts as the notice
 /// seen. Shown only where ads exist for this phone (`pricing.ads.available`).
+/// Ads that start on and weren't answered yet read as on, as the first-chat
+/// notice says: the card asks that notice's question (Keep ads, Turn off ads)
+/// instead of a switch, and either answer brings the switch back.
 /// An account call: no machine, no pin.
 struct CloudAdsCard: View {
   @ObservedObject private var accountStore = AccountCloudStore.shared
@@ -493,10 +558,80 @@ struct CloudAdsCard: View {
   @State private var confirming = false
   /// The account the second confirm was opened for (`AccountCloudStore.generation`).
   @State private var confirmGeneration = 0
+  /// The notice's answer is out: its card stays until the account read after it lands.
+  @State private var answeringNotice = false
 
   var body: some View {
     if let words = CloudAdPriceWords(accountStore.account), words.pricing.ads.available {
-      let on = pendingOn ?? words.pricing.ads.on
+      // Ads that start on and weren't answered yet show as on, as the first-chat notice says,
+      // and the card asks the notice's question instead of showing a switch that reads off.
+      if words.pricing.ads.startsOn && !words.pricing.ads.noticeSeen || answeringNotice {
+        noticeAnswer(words)
+      } else {
+        switchCard(words, on: pendingOn ?? words.pricing.ads.on)
+      }
+    }
+  }
+
+  /// "Keep ads" (primary) and "Turn off ads": the first-chat notice's answer, saved the same way.
+  private func noticeAnswer(_ words: CloudAdPriceWords) -> some View {
+    VStack(alignment: .leading, spacing: 0) {
+      ADESettingsRow(title: CloudAdPriceWords.switchLabel, symbol: "megaphone") { EmptyView() }
+      VStack(alignment: .leading, spacing: 8) {
+        Text(words.offer(on: true))
+          .font(.system(size: 13.5, weight: .medium))
+          .foregroundStyle(ADEColor.textPrimary)
+          .fixedSize(horizontal: false, vertical: true)
+        HStack(spacing: 8) {
+          Button(CloudAdPriceWords.keepAds) { answerNotice(CloudSponsoredState.notice) }
+            .buttonStyle(ADEKitButtonStyle(prominent: true))
+            .accessibilityIdentifier("Cloud.Ads.Keep")
+          Button(CloudAdPriceWords.turnOffAds) { answerNotice(CloudSponsoredState.declined) }
+            .buttonStyle(ADEKitButtonStyle())
+            .accessibilityIdentifier("Cloud.Ads.TurnOff")
+        }
+        .disabled(saving)
+        Text(CloudAdPriceWords.switchNote)
+          .font(.system(size: 12.5))
+          .foregroundStyle(ADEColor.textSecondary)
+          .fixedSize(horizontal: false, vertical: true)
+        Text(LocalizedStringKey("\(CloudAdPriceWords.dataLine) [How it works](https://ade-app.dev/privacy#sponsored)"))
+          .font(.system(size: 11.5))
+          .foregroundStyle(ADEColor.textMuted)
+          .tint(ADEColor.accent)
+          .fixedSize(horizontal: false, vertical: true)
+        if let error {
+          Text(error)
+            .font(.system(size: 12))
+            .foregroundStyle(ADEColor.danger)
+        }
+      }
+      .padding(.horizontal, ADEKit.inset)
+      .padding(.top, -2)
+      .padding(.bottom, 12)
+    }
+    .adeKitCard(padding: nil)
+  }
+
+  private func answerNotice(_ consent: String) {
+    guard !saving else { return }
+    saving = true
+    answeringNotice = true
+    error = nil
+    let generation = AccountCloudStore.shared.generation
+    Task {
+      switch await cloudSaveSponsoredConsent(consent, since: generation, noticeSeen: true) {
+      case .failure(let failure): error = failure.message
+      case .success:
+        // One answer for the account: the first-chat notice doesn't ask again.
+        if generation == AccountCloudStore.shared.generation { CloudSponsoredStore.shared.noteAdsNoticeAnswered() }
+      }
+      saving = false
+      answeringNotice = false
+    }
+  }
+
+  private func switchCard(_ words: CloudAdPriceWords, on: Bool) -> some View {
       VStack(alignment: .leading, spacing: 0) {
         ADESettingsRow(title: CloudAdPriceWords.switchLabel, symbol: "megaphone") {
           Toggle(CloudAdPriceWords.switchLabel, isOn: Binding(
@@ -546,7 +681,6 @@ struct CloudAdsCard: View {
       } message: {
         Text(CloudAdPriceWords.dataLine)
       }
-    }
   }
 
   private func save(_ consent: String, confirmed: Bool = false, since: Int? = nil) {

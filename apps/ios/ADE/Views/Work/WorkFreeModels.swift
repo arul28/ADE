@@ -143,7 +143,8 @@ struct WorkFreeModelGroup: Identifiable, Equatable {
 /// Every free model in the catalog, grouped by source in first-seen order.
 ///
 /// The ADE Free Models come from the account, not from a machine: their rows
-/// show only while `adeFree` lists them and says they are available, on any
+/// show only while `adeFree` lists them, says they are available and was not
+/// turned off in Settings (`declined`), on any
 /// machine, and a row the account lists but the catalog lacks is added from the
 /// account. `cloudFree` is ADE Cloud's own marking (`free` on a `/cloud/models`
 /// model), which wins over the id rule. `includeAdeFree` is false for a CLI
@@ -170,13 +171,13 @@ func workFreeModelGroups(
       for model in provider.models {
         guard let entry = cloudFree[model.id] ?? workFreeModelEntry(modelId: model.id) else { continue }
         if entry.badge == .adSupported || entry.source == workAdeFreeModelsSource {
-          guard includeAdeFree, adeFree?.lists(model.id) == true else { continue }
+          guard includeAdeFree, adeFree?.offers(model.id) == true else { continue }
         }
         add(model, entry)
       }
     }
   }
-  if includeAdeFree, fillFromAccount, let adeFree, adeFree.available {
+  if includeAdeFree, fillFromAccount, let adeFree, adeFree.available, adeFree.consent != CloudSponsoredState.declined {
     for option in workAdeFreeAccountModelOptions(adeFree) {
       add(option, WorkFreeModelEntry(source: workAdeFreeModelsSource, badge: .adSupported))
     }
