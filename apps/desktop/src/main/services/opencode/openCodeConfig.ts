@@ -454,6 +454,9 @@ export function buildOpenCodeConfig(args: BuildOpenCodeConfigArgs): OpenCodeServ
     } } : {}),
     share: "disabled",
     update: "disable",
+    // DAEX has its own automations and stops an idle server, which would miss
+    // OpenCode's (2.4+) timers. 2.0.x ignores the key.
+    automations: false,
   };
 }
 
