@@ -4609,13 +4609,20 @@ export type CloudAdsState = {
   /** This request's country has ads (US, Canada, the UK, Australia). False: show no second price and nothing about ads. */
   available: boolean;
   /**
-   * Ads are on for the account now: a yes that holds here and the notice
-   * seen. On Free a yes given before Pricing v3 counts as the notice seen
-   * (`adsOnOf`), for the price, its proofs and its ads alike; `noticeSeen`
-   * stays false until the person answers the notice.
+   * Ads are on for this request: its messages count for the price with ads.
+   * A yes that holds here and the notice seen; on Free a yes given before
+   * Pricing v3 counts as the notice seen (`adsOnOf`). Where ads start on
+   * (`startsOn`), also no answer yet, on every plan: on from the first
+   * minute, before the notice is answered; only a no keeps it false. No ad
+   * shows until the notice is answered either way; `noticeSeen` stays false
+   * until then.
    */
   on: boolean;
-  /** This region starts with ads on (the US outside California): the notice tells, instead of asking. */
+  /**
+   * This request's region starts with ads on (the US outside California): the
+   * notice tells, instead of asking. With `noticeSeen` false the apps show the
+   * notice, and `on` is already true unless the person said no.
+   */
   startsOn: boolean;
   /** The account saw the ads notice (one answer on every device). No ad shows before it, except under `on`'s Free rule; the apps still show it once. */
   noticeSeen: boolean;
