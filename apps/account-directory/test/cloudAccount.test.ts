@@ -7962,6 +7962,10 @@ describe("Pricing v3's ad price", () => {
     provide(harness);
     provide(harness, "cloud-two");
     saveChat("chat-1");
+    // A message an older Worker counted without its window (its request cut between the two): the app's retry is a repeat that sets the window back.
+    harness.insert("cloud_ad_proofs", { user_id: OWNER, chat_id: "chat-1", turn_id: "msg:m-0", kind: "sent", instance_id: INSTANCE, at: clock });
+    expect(await sent({ messageId: "m-0" })).toEqual({ counted: false, reason: "repeat" });
+    expect(priced()).toEqual({ rate: 0, adFull: 500 });
     // A saved chat's message: the whole window (60 minutes).
     expect(await sent({ messageId: "m-1" })).toEqual({ counted: true });
     expect(priced()).toEqual({ rate: 0, adFull: 500 });
@@ -7970,6 +7974,9 @@ describe("Pricing v3's ad price", () => {
     expect(priced().rate).toBe(0);
     clock += 2 * 60_000;
     await harness.tick();
+    expect(priced()).toEqual({ rate: 500, adFull: null });
+    // A repeat of a message whose window ended moves nothing.
+    expect(await sent({ messageId: "m-1" })).toEqual({ counted: false, reason: "repeat" });
     expect(priced()).toEqual({ rate: 500, adFull: null });
 
     // A chat no computer saved: 10 minutes.
@@ -8297,13 +8304,15 @@ describe("Pricing v3's ad price", () => {
 
   // A Retry deletes (or, used, keeps) the failed computer the first message was counted for: the message's proof moves to the new computer.
   // `uncounted`: the first message was not counted yet when the launch failed (its computer's row still holds it).
-  it.each<[string, { plan?: "pro"; size?: "medium"; zero?: boolean; used?: boolean; uncounted?: boolean; retries: number }, { rate: number; adFull: number }]>([
+  // `unsaved`: the computer the person used also took a message in a chat no computer saved (its 10 minutes stay its own).
+  it.each<[string, { plan?: "pro"; size?: "medium"; zero?: boolean; used?: boolean; uncounted?: boolean; unsaved?: boolean; retries: number }, { rate: number; adFull: number }]>([
     ["Free with ads on, 0 credits, a Small: the Retry starts at the price with ads", { zero: true, retries: 1 }, { rate: 0, adFull: 500 }],
     ["Pro with ads on, a Medium: the Retry's computer is at 800 from its first minute", { plan: "pro", size: "medium", retries: 1 }, { rate: 800, adFull: 1000 }],
     ["Free with ads on, 0 credits, a Small, a second Retry: still one proof, on the live computer", { zero: true, retries: 2 }, { rate: 0, adFull: 500 }],
     ["Pro with ads on, a Medium the person used: it is kept at the full price, the Retry's computer gets the ad price", { plan: "pro", size: "medium", used: true, retries: 1 }, { rate: 800, adFull: 1000 }],
     ["Free with ads on, 0 credits, a Small whose message was not counted yet: the Retry starts at the price with ads", { zero: true, uncounted: true, retries: 1 }, { rate: 0, adFull: 500 }],
     ["Pro with ads on, a Medium the person used, its message not counted yet: it is kept at the full price, the Retry's computer gets the ad price", { plan: "pro", size: "medium", used: true, uncounted: true, retries: 1 }, { rate: 800, adFull: 1000 }],
+    ["Pro with ads on, a Medium the person used that took a message in a chat no computer saved: it keeps that message's 10 minutes, not a whole window", { plan: "pro", size: "medium", used: true, unsaved: true, retries: 1 }, { rate: 800, adFull: 1000 }],
   ])("a Retry of a launch priced for its first message keeps that price: %s", async (_label, c, price) => {
     harness.env.CLOUD_LAUNCH_JOIN_KEY = "join-key-test";
     harness.insert("cloud_settings", { key: "template_version", value: "ade@3", updated_at: NOW });
@@ -8319,6 +8328,10 @@ describe("Pricing v3's ad price", () => {
     const kept: string[] = [];
     for (let retry = 0; retry < c.retries; retry += 1) {
       const failed = String(live().find((row) => !kept.includes(String(row.instance_id)))!.instance_id);
+      if (c.unsaved) {
+        provide(harness, failed);
+        expect(await sent({ instanceId: failed, chatId: "chat-unsaved", messageId: "n-1" })).toEqual({ counted: true });
+      }
       harness.exec("update cloud_launches set state = 'failed', error = 'The clone failed.' where launch_id = ?", LAUNCH_ID);
       if (c.used) {
         harness.exec("update cloud_launches set computer_used_at = ? where launch_id = ?", NOW, LAUNCH_ID);
@@ -8341,28 +8354,45 @@ describe("Pricing v3's ad price", () => {
     const rows = live().filter((row) => !kept.includes(String(row.instance_id)));
     expect(rows.map(({ rate, adFull }) => ({ rate, adFull }))).toEqual([price]);
     // A kept computer's ad window ends with its proof: one computer at the ad price, never two.
-    expect(live().filter((row) => kept.includes(String(row.instance_id))).map(({ rate, adFull }) => ({ rate, adFull })))
-      .toEqual(c.used ? [{ rate: price.adFull, adFull: null }] : []);
-    expect(harness.rows("select chat_id, turn_id, instance_id from cloud_ad_proofs")).toEqual([{ chat_id: LAUNCH_ID, turn_id: "msg:first-1", instance_id: rows[0]!.instance_id }]);
+    const keptPrice = () => live().filter((row) => kept.includes(String(row.instance_id))).map(({ rate, adFull }) => ({ rate, adFull }));
+    expect(keptPrice()).toEqual(c.used ? [c.unsaved ? price : { rate: price.adFull, adFull: null }] : []);
+    if (c.unsaved) {
+      clock += 11 * 60_000;
+      await harness.tick();
+      expect(keptPrice()).toEqual([{ rate: price.adFull, adFull: null }]);
+    }
+    expect(harness.rows("select chat_id, turn_id, instance_id from cloud_ad_proofs where turn_id like 'msg:%'")).toEqual([{ chat_id: LAUNCH_ID, turn_id: "msg:first-1", instance_id: rows[0]!.instance_id }]);
     // The owner's report counts the one message once, however many Retries.
-    expect(harness.row("select sum(count) as n from cloud_sponsored_days where kind like 'sent:%'").n).toBe(1);
+    expect(harness.row("select sum(count) as n from cloud_sponsored_days where kind like 'sent:%'").n).toBe(c.unsaved ? 2 : 1);
   });
 
   // A create that dies after the provider made the computer (a request cut off at the app's timeout) never ran its last steps.
-  it.each<[string, "adoption" | "finish", "replay" | "tick"]>([
+  // `window`: cut between the first message's row and its window (they go in one batch). `older`: an older Worker's create
+  // left the row without its window; a repeat sets the window back.
+  it.each<[string, "adoption" | "finish" | "window" | "older", "replay" | "tick"]>([
     ["it died before its adoption; the app asks again", "adoption", "replay"],
     ["it died after its adoption; the app asks again", "finish", "replay"],
     ["it died after its adoption; nobody asks again", "finish", "tick"],
+    ["it was cut writing its first message's window; the app asks again", "window", "replay"],
+    ["it was cut writing its first message's window; nobody asks again", "window", "tick"],
+    ["an older Worker counted its first message's row but not its window; the app asks again", "older", "replay"],
+    ["an older Worker counted its first message's row but not its window; nobody asks again", "older", "tick"],
   ])("a create priced at the ad price for a first message keeps that price and counts the message once: %s", async (_label, dies, then) => {
     harness.insert("cloud_settings", { key: "template_version", value: "ade@3", updated_at: NOW });
     // Free at 0 credits with ads on: only the ad price lets its Small run.
     harness.exec("update cloud_accounts set used_milli = included_milli where user_id = ?", OWNER);
     const body = { type: "default", resources: { cpu: 2, memory: 4 }, metadata: { ade_request_id: "req-first" }, adProof: { chatId: "chat-new", messageId: "first-1" } };
-    harness.injectFault((sql) => (dies === "adoption" ? /update cloud_computers set instance_id = \?/ : /select instance_id, created_at, ad_first_proof/).test(sql));
+    const fault = { adoption: /update cloud_computers set instance_id = \?/, finish: /select instance_id, created_at, ad_first_proof/, window: /insert into cloud_ad_targets/, older: /select instance_id, created_at, ad_first_proof/ }[dies];
+    harness.injectFault((sql) => fault.test(sql));
     const died = await fromHome("POST", "/cloud/instances", body).catch(() => null);
     harness.injectFault(null);
-    expect(died?.status ?? 500).toBeGreaterThanOrEqual(500);
+    // A failed first message never fails the create; the others died.
+    if (dies !== "window") expect(died?.status ?? 500).toBeGreaterThanOrEqual(500);
     expect(harness.rows("select turn_id from cloud_ad_proofs")).toEqual([]);
+    if (dies === "older") {
+      harness.insert("cloud_ad_proofs", { user_id: OWNER, chat_id: "chat-new", turn_id: "msg:first-1", kind: "sent", instance_id: "madenew12345", at: clock });
+      harness.insert("cloud_sponsored_days", { day: new Date(clock).toISOString().slice(0, 10), user_id: "*", kind: "sent:linux", count: 1 });
+    }
     // From its reservation it holds the gate's price: no full-price stretch before the message counts.
     expect(harness.rows("select multiplier_milli as rate, ad_full_milli as adFull from cloud_computers where deleted_at is null")).toEqual([{ rate: 0, adFull: 500 }]);
     // The account read shows that price too, before the message counts.

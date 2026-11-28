@@ -1,5 +1,5 @@
 import type { CloudWaitUntil } from "./analytics";
-import { adContextFor, adsOnOf, cloudNetworkOf, computerRatesMilli, countAdProof, noteCloudNetworkProof, noteUnverified } from "./adPrice";
+import { UNSAVED_CHAT_WINDOW_MS, adContextFor, adsOnOf, cloudNetworkOf, computerRatesMilli, countAdProof, noteCloudNetworkProof, noteUnverified, repeatOfCountedMessage } from "./adPrice";
 import type { CloudAdProofAnswer } from "./contract";
 import { blockedReason, freeModelAdGate, honorGpc, ownCloudComputer, ownLivePhone, type GravityEnv } from "./gravity";
 import { ROW_ID, UNREADABLE_REQUEST_MESSAGE, badRequest, fail, json, readJson, shortString } from "./http";
@@ -17,8 +17,6 @@ import { loadAccount, reportCloudFailure, type AccountRow, type ComputerRow } fr
 // network of the account's own cloud computers; and a chat no computer saved
 // yet holds the price with ads only briefly, a few times a day.
 
-/** A proof for a chat with no saved copy holds the price with ads this long, not the whole window. */
-export const UNSAVED_CHAT_WINDOW_MS = 10 * 60_000;
 /** How many proofs for chats with no saved copy one computer takes a UTC day (a phone: one session's 120 minutes). */
 export const UNSAVED_CHAT_PROOFS_A_DAY = { computer: 6, phone: 12 } as const;
 
@@ -100,7 +98,8 @@ async function proveSent(
   }
   if (network === "cloud") await noteCloudNetworkProof(env, account, asn, now, waitUntil);
   const saved = instanceId ? place === "here" : (await chatPlace(env, userId, input.chatId, null)) === "here";
-  if (await messageCounted(env, userId, input.messageId)) return refused("repeat");
+  // A repeat (a second device, or a retry of a request cut short): its window set back if the cut lost it.
+  if (await repeatOfCountedMessage(env, account, input.messageId, freeModel, now)) return refused("repeat");
   if (saved) return countAdProof(env, account, { chatId: input.chatId, turnId: `msg:${input.messageId}`, kind: "sent", freeModel, ...targets }, now);
   // Each target has its own day's cap: a chat on a computer that holds the phone still counts for the phone once the computer's are used.
   const capped = {
