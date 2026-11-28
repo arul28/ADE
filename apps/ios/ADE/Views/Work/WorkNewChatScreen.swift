@@ -1753,8 +1753,11 @@ struct WorkNewChatScreen: View {
     )
     guard !launchAccountState.error,
           launchAccountState.loadedScope == launchAccountsScope else { return }
+    // A pick that is no longer a choice (signed out, or now the only working
+    // login, which is the machine default) is dropped, so the Account row and
+    // pill always name what the launch sends.
     if let selectedLaunchAccountId,
-       !launchAccountState.accounts.contains(where: { $0.id == selectedLaunchAccountId && $0.canTakeChats }) {
+       !launchAccountChoices.contains(where: { $0.id == selectedLaunchAccountId }) {
       self.selectedLaunchAccountId = nil
     }
   }

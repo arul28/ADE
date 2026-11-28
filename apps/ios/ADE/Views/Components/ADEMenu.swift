@@ -69,8 +69,12 @@ final class MenuHoldRelease: ObservableObject {
 
   func noteHeldUpdate() {
     guard watcher == nil else { return }
+    guard let held = SyncMenuSafePublisher.presentedMenu() else {
+      revision &+= 1
+      return
+    }
     watcher = Task { @MainActor [weak self] in
-      await SyncMenuSafePublisher.menuClosed()
+      await SyncMenuSafePublisher.menuClosed(holding: held)
       guard let self else { return }
       self.watcher = nil
       self.revision &+= 1

@@ -45,13 +45,13 @@ final class SyncMenuSafePublisher: ObservableObject {
 
   private func forward() {
     guard heldPublish == nil else { return }
-    guard Self.menuIsPresented() else {
+    guard let held = Self.presentedMenu() else {
       objectWillChange.send()
       return
     }
     // One publish stands for every change made while the menu was up.
     heldPublish = Task { @MainActor [weak self] in
-      await Self.menuClosed()
+      await Self.menuClosed(holding: held)
       guard let self else { return }
       self.heldPublish = nil
       self.objectWillChange.send()
@@ -94,8 +94,9 @@ final class SyncMenuSafePublisher: ObservableObject {
   /// `maxHold` at most: a container that lingers can never freeze the screens.
   /// Long, because the release itself rebuilds an open menu (10 s cut a
   /// reader off mid-menu).
-  static func menuClosed() async {
-    guard let held = presentedMenu() else { return }
+  /// `held` is read when the hold starts, so a menu that replaces it before
+  /// the waiting task runs still ends the wait.
+  static func menuClosed(holding held: ObjectIdentifier) async {
     let started = ContinuousClock.now
     while presentedMenu() == held, ContinuousClock.now - started < maxHold {
       try? await Task.sleep(for: .milliseconds(150))

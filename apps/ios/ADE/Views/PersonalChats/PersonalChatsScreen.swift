@@ -90,6 +90,9 @@ struct PersonalChatsScreen: View {
         chatList
       }
     }
+    // The 5 s refresh must not drop a row (or swap in the empty state) while
+    // that row's menu is open; the list catches up when the menu closes.
+    .adeMenuHold()
     // Every list column's header (Work, Lanes): ‹ ADE and the title, then
     // search with its filter inside, and New chat.
     .navigationTitle("")
