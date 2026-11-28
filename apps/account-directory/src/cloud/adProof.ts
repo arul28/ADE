@@ -83,7 +83,7 @@ async function proveSent(
     if (blocked === "country") return refused("no_ads_here");
     if (blocked) return refused("ads_off");
     const consent = await honorGpc(env, account, await readConsent(env, userId), who, now);
-    if (!adsOnHere(env, consent, account, who, knowsPricingV3(request))) return refused("ads_off");
+    if (!adsOnHere(env, consent, account, who, knowsPricingV3(request), now)) return refused("ads_off");
   }
   const computer = await ownCloudComputer(env, userId, input.instanceId);
   const place = computer ? await chatPlace(env, userId, input.chatId, computer.instance_id) : null;
@@ -162,7 +162,7 @@ export async function firstMessageRate(env: GravityEnv, account: AccountRow, siz
     const who = sponsoredRequester(proof.request);
     if (await blockedReason(env, account, who.country, undefined, true)) return null;
     const consent = await honorGpc(env, account, await readConsent(env, account.user_id), who, now);
-    if (!adsOnHere(env, consent, account, who, knowsPricingV3(proof.request))) return null;
+    if (!adsOnHere(env, consent, account, who, knowsPricingV3(proof.request), now)) return null;
     if (await messageCounted(env, account.user_id, proof.messageId)) return null;
     const asn = requestNetwork(proof.request);
     const network = await cloudNetworkOf(env, account.user_id, asn, now);

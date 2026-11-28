@@ -244,23 +244,39 @@ export const adsOnOf = (consent: Pick<ConsentRow, "consent" | "notice_seen_at"> 
   consent?.consent === "granted" && (consent.notice_seen_at != null || shownPlanIdOf(account) === "free");
 
 /**
- * Where ads start on (`startsOnFor`) the person is told, not asked: ads are on
- * from the first minute, before the notice is answered, on every plan. Only a
- * no on record keeps them off, even one run out (that person is asked again,
+ * Where ads start on (`startsOnFor`) the person is told, not asked. Only a no
+ * on record keeps them off, even one run out (that person is asked again,
  * never told).
  */
-const startsOnAdsOn = (env: GravityEnv, consent: Pick<ConsentRow, "consent"> | null, who: SponsoredRequester): boolean =>
+export const toldHere = (env: GravityEnv, consent: Pick<ConsentRow, "consent"> | null, who: SponsoredRequester): boolean =>
   consent?.consent !== "declined" && startsOnFor(env, who);
+
+/**
+ * Before a reply's ad request delivered the notice (`ad_notice_shown_at`), an
+ * account told where ads start on has the price with ads from its first
+ * message, but its proofs count only this long from its first counted one: an
+ * app that never asks for an ad can't keep it.
+ */
+export const UNANSWERED_PROOF_MS = 24 * 60 * 60_000;
 
 /**
  * Whether ads are on for this request: its proof counts, and the account read
  * says so. A yes that holds here with the notice seen (`adsOnOf`), or, from an
- * app that sends `X-ADE-Pricing: 3`, no no where ads start on
- * (`startsOnAdsOn`). An older app keeps `adsOnOf` alone. `consent` is read
- * after this request's Global Privacy Control (`honorGpc`).
+ * app that sends `X-ADE-Pricing: 3` where ads start on with no no
+ * (`toldHere`), on every plan: once the notice was delivered, or for
+ * `UNANSWERED_PROOF_MS` from the first counted proof before that. An older app
+ * keeps `adsOnOf` alone. `consent` is read after this request's Global
+ * Privacy Control (`honorGpc`).
  */
-export const adsOnHere = (env: GravityEnv, consent: ConsentRow | null, account: AccountRow, who: SponsoredRequester, knowsV3: boolean): boolean =>
-  (yesHolds(env, consent, who) && adsOnOf(consent, account)) || (knowsV3 && startsOnAdsOn(env, consent, who));
+export const adsOnHere = (env: GravityEnv, consent: ConsentRow | null, account: AccountRow, who: SponsoredRequester, knowsV3: boolean, now: number): boolean =>
+  (yesHolds(env, consent, who) && adsOnOf(consent, account))
+  || (knowsV3 && toldHere(env, consent, who)
+    && (account.ad_notice_shown_at != null || account.ad_first_proof_at == null || now < account.ad_first_proof_at + UNANSWERED_PROOF_MS));
+
+/** A reply's ad request delivered the notice to an account told where ads start on (`gravity.ts` `handleAd`): ads show from the next reply. */
+export async function markNoticeShown(env: GravityEnv, userId: string, now: number): Promise<void> {
+  await env.DB.prepare("update cloud_accounts set ad_notice_shown_at = coalesce(ad_notice_shown_at, ?), updated_at = ? where user_id = ?").bind(now, now, userId).run();
+}
 
 type ContextConsent = Pick<ConsentRow, "consent" | "notice_seen_at" | "looked_at">;
 
@@ -705,15 +721,18 @@ export async function countAdProof(
   const scope = { instanceIds: proof.instanceId ? [proof.instanceId] : [] };
   if (keys.length) await syncAccountPrices(env, account, now, scope);
   // Pruned by `pruneSponsored` (`sponsoredReport.ts`), never here. Each target moves only with this request's own row.
-  const ours = "where exists (select 1 from cloud_ad_proofs where user_id = ? and chat_id = ? and turn_id = ? and at = ?)";
+  const ownRow = "exists (select 1 from cloud_ad_proofs where user_id = ? and chat_id = ? and turn_id = ? and at = ?)";
   const [claimed] = await env.DB.batch([
     env.DB.prepare(`
       insert into cloud_ad_proofs (user_id, chat_id, turn_id, kind, instance_id, phone_id, at, target_at) values (?, ?, ?, ?, ?, ?, ?, ?)
       on conflict (user_id, chat_id, turn_id) do nothing
     `).bind(account.user_id, proof.chatId, proof.turnId, proof.kind, proof.instanceId, proof.phoneId, now, targetAt),
     countProofStatement(env, utcDay(now), `${proof.kind === "reply" ? "proof" : "sent"}:${productOf(proof, proof.freeModel)}`, account.user_id, proof.chatId, proof.turnId, now),
-    ...keys.map((key) => env.DB.prepare(raiseTargetSql(column, `select ?, ?, ?, ? ${ours}`))
+    ...keys.map((key) => env.DB.prepare(raiseTargetSql(column, `select ?, ?, ?, ? where ${ownRow}`))
       .bind(key, account.user_id, targetAt, now, account.user_id, proof.chatId, proof.turnId, now)),
+    // The first one starts the hours an unanswered notice's proofs count for (`UNANSWERED_PROOF_MS`). A repeat sets nothing.
+    ...(proof.freeModel ? [] : [env.DB.prepare(`update cloud_accounts set ad_first_proof_at = ? where user_id = ? and ad_first_proof_at is null and ${ownRow}`)
+      .bind(now, account.user_id, account.user_id, proof.chatId, proof.turnId, now)]),
   ]);
   // Another request counted the same turn first.
   if (!claimed?.meta?.changes) return repeat();
@@ -1025,8 +1044,9 @@ export async function freeSmallWayOut(env: GravityEnv, account: AccountRow): Pro
   if ((await pricingV3Mode(env, settings)) === "off") return null;
   const { ctx, consent } = await adContextFor(env, account, await pricingSwitches(env, settings));
   if (!ctx.v3 || !ctx.adsReach || !adsCountryHas(env, consent?.country ?? null)) return null;
-  // With no request, where ads start on can't be told: a yes with the notice seen, as before.
-  return adsOnOf(consent, account) ? "ads_on" : "ads_off";
+  // With no request, where ads start on can't be told: a yes with the notice seen, or a notice delivered
+  // there with no no since (a header request's refusal is worded for its place, `routes.ts`).
+  return adsOnOf(consent, account) || (consent?.consent !== "declined" && account.ad_notice_shown_at != null) ? "ads_on" : "ads_off";
 }
 
 /* ---- What the apps read ---- */
@@ -1072,9 +1092,10 @@ export async function pricingAccountState(
   const here: AdsWhere = { available: available && ctx.adsReach };
   const ads: CloudAdsState = {
     available: here.available,
-    on: ctx.adsReach && adsOnHere(env, consent, account, who, knowsV3),
+    on: ctx.adsReach && adsOnHere(env, consent, account, who, knowsV3, now),
     startsOn: here.available && startsOnFor(env, who),
     noticeSeen: consent?.notice_seen_at != null,
+    noticeDue: knowsV3 && here.available && account.ad_notice_shown_at == null && toldHere(env, consent, who) && !(yesHolds(env, consent, who) && adsOnOf(consent, account)),
     discountPct: ctx.discountPct,
     windowMinutes: Math.round(ctx.windowMs / 60_000),
   };

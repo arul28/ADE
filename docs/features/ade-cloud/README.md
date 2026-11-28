@@ -498,15 +498,27 @@ settings (`scripts/cloud-owner.mjs set ...`). The shared contract is the
   notice. Where ads start on, ads are on from the first minute, before the
   notice is answered, on every plan (`adsOnHere`): only a no on record (even
   one run out) keeps them off. The account read's `ads.on`, a message's or a
-  first message's proof and the price follow it; a reply's ad request counts
-  as its proof and gets no ad (`notice`), with nothing sent to Gravity and no
-  card request kept, until the person keeps ads. "Turn off ads" is the full
-  price at once. Each request is judged where it comes from: from California
+  first message's proof and the price follow it. The first reply's ad request
+  delivers the notice: it counts as its proof and gets no ad (`notice`), with
+  nothing sent to Gravity and no card request kept, and the server marks the
+  notice delivered (`ad_notice_shown_at`, migration `0084_ad_notice_shown`;
+  the read's `noticeDue` turns false). From the next reply ads show, as after
+  a yes, with no hashed email; the agent Index and `/seen` still wait for a
+  real yes. Before the notice is delivered, proofs count for 24 hours from the
+  account's first counted one (`ad_first_proof_at`, `UNANSWERED_PROOF_MS`),
+  so an app that never asks for an ad can't keep the price with ads; past
+  that, `ads.on` is false and the price full until a reply delivers it. A
+  reply on the account's cloud computer, or in a chat on the person's own
+  computer that holds the cloud iPhone, delivers it (a DAEX Free Models
+  chat's ad request does not). "Turn off ads" is the full price at once. Each request is judged where it comes from: from California
   or another ask-first place, or with Global Privacy Control, no proof counts
   without a yes and the notice seen, while a window opened elsewhere runs to
   its end, as for a notice's yes. Only an app that sends `X-ADE-Pricing: 3`
-  gets this; an older app keeps `adsOnOf`. The credits emails and the
-  `out_of_hours` sentence have no request and keep `adsOnOf`. Answers have
+  gets this; an older app keeps `adsOnOf`. The credits emails and a
+  launch's stop sentence have no request: "ads on" for them is a yes with the
+  notice seen, or a delivered notice with no no since. An `out_of_hours`
+  refusal to a header app is worded for its request's place (`wayOutHere`).
+  Answers have
   their own rate bucket (`sponsored_consent`, 20 an hour per account), since
   each one moves the account's prices.
 - **What makes a minute cost the ad price** (`decidePrice`, in this order):

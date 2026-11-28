@@ -46,7 +46,7 @@ import { noteSmallLook, smallFreeFrom, smallLookNetwork, smallStateOf, syncSmall
 import { resetFreeModelMeter } from "./freeModelsMeter";
 import type { CloudWaitUntil } from "./analytics";
 import { gravitySwitches, inferenceReaches, inferenceSwitch, isTester, pricingV3Mode, pricingV3Reaches, switchReaches, type Switches } from "./sponsoredSwitch";
-import { adsOnHere, adsOnOf, cloudNetworkOf, countAdProof, noteCloudNetworkProof, noteUnverified, syncAccountPrices, type ProofTargets } from "./adPrice";
+import { adsOnOf, cloudNetworkOf, markNoticeShown, toldHere, countAdProof, noteCloudNetworkProof, noteUnverified, syncAccountPrices, type ProofTargets } from "./adPrice";
 import { handleSent } from "./adProof";
 import { freeYesHolds, honorFreeGpc, outsideInferenceCountries, readFreeConsent, readFreeModelChat } from "./freeModelsConsent";
 import {
@@ -689,8 +689,8 @@ async function handleAd(request: Request, env: GravityEnv, userId: string, now: 
   let lookUnder: ConsentRow | null = null;
   // What this request proves in use under Pricing v3: the computer the chat runs on, the phone it holds.
   let targets: ProofTargets = { instanceId: null, phoneId };
-  // Pricing v3 before the notice is answered (only where ads start on gets this far): the proof, no ad.
-  let beforeNotice = false;
+  // Pricing v3 where ads start on, the notice not delivered yet: this request delivers it (the proof, no ad).
+  let deliversNotice = false;
   if (free) {
     live = free.live;
     emailHash = free.emailHash;
@@ -713,13 +713,15 @@ async function handleAd(request: Request, env: GravityEnv, userId: string, now: 
     const holds = yesHolds(env, consent, who);
     // Pricing v3: never an ad before the account saw the notice. On Free a yes
     // given before Pricing v3 counts as seen (`adsOnOf`), for any app.
-    beforeNotice = v3 && !(holds && adsOnOf(consent, account));
-    // Except where ads start on, from an app that knows Pricing v3 (`adsOnHere`): before the notice
-    // is answered the request still counts as the reply's proof below, then gets no ad. Nothing
-    // about it reaches Gravity or is kept for it (no card request noted) until a yes.
-    const proofOnly = beforeNotice && adsOnHere(env, consent, account, who, !legacy);
-    if (!holds && !proofOnly) return none("consent");
-    if (beforeNotice && !proofOnly) return none("notice");
+    const yesOn = holds && adsOnOf(consent, account);
+    // Where ads start on, from an app that knows Pricing v3, with no no (`toldHere`): the person is told, not
+    // asked. The first reply's ad request delivers the notice: it counts as the reply's proof below, gets no
+    // ad, and marks the notice shown, with nothing sent to Gravity or kept for it (no card request noted).
+    // Ads show from the next reply, as after a yes, but with no hashed email until the person answers.
+    const told = v3 && !legacy && !yesOn && toldHere(env, consent, who);
+    if (!holds && !told) return none("consent");
+    if (v3 && !yesOn && !told) return none("notice");
+    deliversNotice = told && account.ad_notice_shown_at == null;
     // Only a chat on one of the account's own DAEX Cloud computers (or, under Pricing v3, one
     // that holds its cloud iPhone): never one on the person's own machine otherwise.
     const computer = await ownCloudComputer(env, userId, body.instanceId);
@@ -753,7 +755,10 @@ async function handleAd(request: Request, env: GravityEnv, userId: string, now: 
         reportCloudFailure("cloud.ad_price.proof_failed", { message: error instanceof Error ? error.message : "unknown" });
       });
     }
-    if (beforeNotice) return none("notice");
+    if (deliversNotice) {
+      await markNoticeShown(env, userId, now);
+      return none("notice");
+    }
   }
   const format = isSponsoredFormat(body.format) ? body.format : "below_reply";
   // The inline format is ADE's own linked sentence at the reply's end, never a

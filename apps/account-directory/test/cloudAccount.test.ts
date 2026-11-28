@@ -7884,13 +7884,13 @@ describe("Pricing v3's ad price", () => {
   const CLOUD_NET = 24940;
   const setting = (key: string, value: string) => harness.exec("insert or replace into cloud_settings (key, value, updated_at) values (?, ?, ?)", key, value, NOW - DAY);
   // Texas by default: a place where ads start on.
-  const from = (asn: number, regionCode = "TX") => (method: string, path: string, body?: Row, headers: Record<string, string> = {}) => {
+  const from = (asn: number, regionCode = "TX", country = "US") => (method: string, path: string, body?: Row, headers: Record<string, string> = {}) => {
     const request = new Request(`https://directory.test${path}`, {
       method,
       headers: { authorization: `Bearer ${tokens[OWNER]}`, "content-type": "application/json", "cf-connecting-ip": "203.0.113.7", ...headers },
       ...(body ? { body: JSON.stringify(body) } : {}),
     });
-    Object.defineProperty(request, "cf", { value: { country: "US", regionCode, asn } });
+    Object.defineProperty(request, "cf", { value: { country, regionCode, asn } });
     return handleCloudRequest(request, harness.env);
   };
   const fromHome = from(HOME);
@@ -8200,14 +8200,14 @@ describe("Pricing v3's ad price", () => {
     expect(proofs()).toEqual(["msg:m-1", "turn-1"]);
   });
 
-  it("where ads start on, a Pricing v3 app's never-asked account has ads on from the first message: its reply's ad request is a proof with no ad and nothing sent, Turn off ads is the full price at once; California, a GPC browser and an older app stay as they were", async () => {
-    const V3 = { [CLOUD_PRICING_HEADER]: CLOUD_PRICING_VERSION };
+  // Where ads start on, a Pricing v3 app's account that never answered: told, not asked.
+  const startsOnSetup = () => {
     const inner = globalThis.fetch;
-    let gravityCalls = 0;
+    const gravity: Row[] = [];
     vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input instanceof Request ? input.url : input);
       if (!/trygravity\./.test(url)) return inner(input as RequestInfo, init);
-      gravityCalls += 1;
+      gravity.push(JSON.parse(String(init?.body ?? (input instanceof Request ? await input.clone().text() : "{}"))) as Row);
       const ad = { adText: "Serverless Postgres.", title: "Neon", brandName: "Neon", cta: "Try Neon", url: "https://neon.tech", clickUrl: "https://api.trygravity.ai/track/click?p=1", impUrl: "https://api.trygravity.ai/ack?p=1" };
       return new Response(JSON.stringify([ad]), { status: 200, headers: { "content-type": "application/json" } });
     });
@@ -8215,51 +8215,116 @@ describe("Pricing v3's ad price", () => {
     seedComputer(harness, { multiplier_milli: 500 });
     provide(harness);
     saveChat("chat-1");
-    const texas = (method: string, path: string, body?: Row, headers: Record<string, string> = {}) => fromHome(method, path, body, { ...V3, ...headers });
-    const california = (method: string, path: string, body?: Row, headers: Record<string, string> = {}) => from(HOME, "CA")(method, path, body, { ...V3, ...headers });
-    const gpc = (method: string, path: string, body?: Row) => texas(method, path, body, { "sec-gpc": "1" });
+    const V3 = { [CLOUD_PRICING_HEADER]: CLOUD_PRICING_VERSION };
+    const at = (regionCode: string, country = "US") => (method: string, path: string, body?: Row, headers: Record<string, string> = {}) => from(HOME, regionCode, country)(method, path, body, { ...V3, ...headers });
+    const texas = at("TX");
     const ads = async (send = texas) => ((await (await send("GET", "/cloud/account")).json()) as CloudAccountState).pricing?.ads;
-    const card = async (turnId: string, send = texas) => (await send("POST", "/cloud/sponsored/ad", {
+    const card = async (turnId: string, send = texas, body: Row = {}) => (await send("POST", "/cloud/sponsored/ad", {
       instanceId: INSTANCE, chatId: "chat-1", turnId, device: { type: "desktop", os: "macos", osVersion: "15.1", ua: "ADE/1.2.133" },
-      messages: [{ role: "user", content: "set up a database" }, { role: "assistant", content: "Use Postgres." }],
+      messages: [{ role: "user", content: "set up a database" }, { role: "assistant", content: "Use Postgres." }], ...body,
     })).json() as Promise<{ ad: Row | null; reason?: string }>;
+    const shownAt = () => harness.row("select ad_notice_shown_at from cloud_accounts where user_id = ?", OWNER).ad_notice_shown_at;
+    return { gravity, V3, at, texas, ads, card, shownAt };
+  };
+
+  it("where ads start on, a Pricing v3 app's never-asked account has ads on from the first message; its first reply's ad request delivers the notice (a proof, no ad, nothing sent) and ads show from the next one; Turn off is the full price at once, and a later yes needs no notice; California, a place with no ads, a GPC browser and an older app stay as they were", async () => {
+    const { gravity, at, texas, ads, card, shownAt } = startsOnSetup();
+    const california = at("CA");
+    const france = at("", "FR");
+    const gpc = (method: string, path: string, body?: Row) => texas(method, path, body, { "sec-gpc": "1" });
     const proofs = () => harness.rows("select turn_id from cloud_ad_proofs order by turn_id").map((row) => row.turn_id);
     const kept = () => harness.rows("select turn_id from cloud_sponsored_turns").length + harness.rows("select user_id from cloud_sponsored_viewers").length;
 
-    // California, an older app (no `X-ADE-Pricing: 3`) and a GPC browser: off, as before; no proof, nothing sent.
-    expect(await ads(california)).toMatchObject({ on: false, startsOn: false, noticeSeen: false });
+    // California, a place with no ads, an older app (no `X-ADE-Pricing: 3`) and a GPC browser: off, as before; no proof, no mark, nothing sent.
+    expect(await ads(california)).toMatchObject({ on: false, startsOn: false, noticeSeen: false, noticeDue: false });
     expect(await sent({ messageId: "ca-1" }, california)).toEqual({ counted: false, reason: "ads_off" });
     expect(await card("ca-turn", california)).toEqual({ ad: null, reason: "consent" });
+    expect(await ads(france)).toMatchObject({ available: false, on: false, noticeDue: false });
+    expect(await sent({ messageId: "fr-1" }, france)).toEqual({ counted: false, reason: "no_ads_here" });
+    expect(await card("fr-turn", france)).toEqual({ ad: null, reason: "country" });
     expect(await sent({ messageId: "old-1" })).toEqual({ counted: false, reason: "ads_off" });
     expect(await card("old-turn", fromHome)).toEqual({ ad: null, reason: "consent" });
     expect(await sent({ messageId: "gpc-1" }, gpc)).toEqual({ counted: false, reason: "ads_off" });
     expect(harness.row("select consent, source from cloud_sponsored_consent where user_id = ?", OWNER)).toEqual({ consent: "declined", source: "gpc" });
     harness.exec("delete from cloud_sponsored_consent where user_id = ?", OWNER);
-    expect(proofs()).toEqual([]);
-    expect(priced()).toEqual({ rate: 500, adFull: null });
+    expect([proofs(), shownAt(), gravity.length, priced()]).toEqual([[], null, 0, { rate: 500, adFull: null }]);
 
-    // Texas, never asked: on from the first message; the notice is still due.
-    expect(await ads()).toMatchObject({ on: true, startsOn: true, noticeSeen: false });
+    // Texas, never asked: on from the first message; the notice is due.
+    expect(await ads()).toMatchObject({ on: true, startsOn: true, noticeSeen: false, noticeDue: true });
     expect(await sent({ messageId: "m-1" }, texas)).toEqual({ counted: true });
     expect(priced()).toEqual({ rate: 0, adFull: 500 });
-    // The reply's ad request is a proof, and no ad before the notice is answered: nothing reaches Gravity or is kept for it.
+    // The first reply's ad request delivers the notice: a proof, no ad, nothing reaches Gravity or is kept; the notice is marked delivered.
     expect(await card("turn-1")).toEqual({ ad: null, reason: "notice" });
     expect(proofs()).toEqual(["msg:m-1", "turn-1"]);
-    expect([gravityCalls, kept()]).toEqual([0, 0]);
+    expect([gravity.length, kept(), shownAt()]).toEqual([0, 0, clock]);
+    expect(await ads()).toMatchObject({ on: true, noticeSeen: false, noticeDue: false });
+    // The next reply's ad: from Gravity, as after a yes, with no hashed email; still no answer saved.
+    expect((await card("turn-2")).ad).toMatchObject({ brand: "Neon" });
+    expect(gravity).toHaveLength(1);
+    expect(JSON.stringify(gravity[0])).not.toContain("hashed_email");
+    expect(harness.rows("select consent from cloud_sponsored_consent")).toEqual([]);
 
-    // "Turn off ads" on the notice: the full price at once, the window ends, no proof after.
+    // "Turn off ads": the full price at once, no ad, no proof.
     expect((await texas("PUT", "/cloud/sponsored/consent", { consent: "declined", noticeSeen: true })).status).toBe(200);
     expect(priced()).toEqual({ rate: 500, adFull: null });
-    expect(await ads()).toMatchObject({ on: false, noticeSeen: true });
+    expect(await ads()).toMatchObject({ on: false, noticeSeen: true, noticeDue: false });
     expect(await sent({ messageId: "m-2" }, texas)).toEqual({ counted: false, reason: "ads_off" });
-    expect(await card("turn-2")).toEqual({ ad: null, reason: "consent" });
+    expect(await card("turn-3")).toEqual({ ad: null, reason: "consent" });
+    expect(gravity).toHaveLength(1);
 
-    // Never asked again, then "Keep ads": the answer saved as before, and ads show.
-    harness.exec("delete from cloud_sponsored_consent where user_id = ?", OWNER);
-    expect((await texas("PUT", "/cloud/sponsored/consent", { consent: "notice", noticeSeen: true })).status).toBe(200);
-    expect(harness.row("select consent, source from cloud_sponsored_consent where user_id = ?", OWNER)).toEqual({ consent: "granted", source: "notice" });
-    expect((await card("turn-3")).ad).toMatchObject({ brand: "Neon" });
-    expect(gravityCalls).toBe(1);
+    // Turned on again in Settings, days later: a real yes rules, whatever the mark or the 24 hours.
+    clock += 3 * DAY;
+    harness.exec("update cloud_accounts set ad_notice_shown_at = null where user_id = ?", OWNER);
+    expect((await texas("PUT", "/cloud/sponsored/consent", { consent: "granted", confirmed: true, noticeSeen: true })).status).toBe(200);
+    expect(await sent({ messageId: "m-3" }, texas)).toEqual({ counted: true });
+    expect((await card("turn-4")).ad).toMatchObject({ brand: "Neon" });
+    expect(await ads()).toMatchObject({ on: true, noticeDue: false });
+  });
+
+  // Every place a person's app asks for a reply's ad delivers the notice; a DAEX Free Models chat's ad doesn't.
+  it.each<[string, Row, boolean]>([
+    ["a cloud chat on the desktop", {}, true],
+    ["a cloud chat on the web", { surface: "web" }, true],
+    ["a cloud chat on the phone", { device: { type: "mobile", os: "ios", osVersion: "27.0" } }, true],
+    ["a chat on the person's own computer that holds the cloud iPhone", { instanceId: null, phoneId: "ses_held" }, true],
+    ["a DAEX Free Models chat", { chatId: "chat-fm" }, false],
+  ])("where ads start on, the first reply's ad request from %s delivers the notice", async (_label, body, delivers) => {
+    const { gravity, card, shownAt } = startsOnSetup();
+    harness.insert("cloud_phones", {
+      phone_id: "ses_held", user_id: OWNER, device: "iphone", state: "live", created_at: clock, ready_at: clock, billed_seconds: 0,
+      cost_micros: 0, free: 0, updated_at: clock, credits: 1, credited_milli: 0, rate_milli: 500,
+    });
+    Object.assign(harness.env, { GRAVITY_INFERENCE_KEY: "gr_inf_test", GRAVITY_INFERENCE: "all" });
+    setting("gravity_inference", "all");
+    harness.insert("cloud_free_model_consent", { user_id: OWNER, consent: "granted", email_hash: "f".repeat(64), decided_at: NOW, country: "US", terms_version: 1 });
+    harness.insert("cloud_free_model_chats", { user_id: OWNER, chat_id: "chat-fm", first_at: clock, last_at: clock, requests: 1 });
+    saveChat("chat-fm");
+    const first = await card("turn-1", undefined, body);
+    expect([first.reason === "notice", shownAt() != null]).toEqual([delivers, delivers]);
+    if (!delivers) return;
+    expect(gravity).toHaveLength(0);
+    expect((await card("turn-2", undefined, body)).ad).toMatchObject({ brand: "Neon" });
+  });
+
+  it("where ads start on, before a reply delivered the notice, proofs count for 24 hours from the first one; past that the price is full and the notice still due, until the next reply delivers it", async () => {
+    const { texas, ads, card, shownAt } = startsOnSetup();
+    expect(await sent({ messageId: "m-1" }, texas)).toEqual({ counted: true });
+    clock += 24 * HOUR - 60_000;
+    expect(await sent({ messageId: "m-2" }, texas)).toEqual({ counted: true });
+    expect(priced().rate).toBe(0);
+    // Past 24 hours, no reply delivered the notice: no proof counts, and the window ends as usual.
+    clock += 2 * 60_000;
+    expect(await sent({ messageId: "m-3" }, texas)).toEqual({ counted: false, reason: "ads_off" });
+    expect(await ads()).toMatchObject({ on: false, noticeDue: true });
+    clock += 60 * 60_000;
+    await harness.tick();
+    expect(priced()).toEqual({ rate: 500, adFull: null });
+    // The next finished reply delivers it: its proof counts, and the price with ads is back.
+    expect(await card("turn-1")).toEqual({ ad: null, reason: "notice" });
+    expect(shownAt()).toBe(clock);
+    expect(priced()).toEqual({ rate: 0, adFull: 500 });
+    expect(await ads()).toMatchObject({ on: true, noticeDue: false });
+    expect(await sent({ messageId: "m-4" }, texas)).toEqual({ counted: true });
   });
 
   it("a window's end moved in the tick is charged once: the rest of the tick reads the rate and stretch it wrote", async () => {

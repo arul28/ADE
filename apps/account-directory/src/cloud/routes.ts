@@ -1,4 +1,4 @@
-import { countStoredFirstProof, freeSmallWayOut, noteActivityReport, noteOutsideAgentWork, readWakePrice, syncComputerPrice, wakeRateMilli } from "./adPrice";
+import { adsOnHere, countStoredFirstProof, freeSmallWayOut, noteActivityReport, noteOutsideAgentWork, readWakePrice, syncComputerPrice, wakeRateMilli } from "./adPrice";
 import { firstMessageRate, proofIds, proveWakeMessage } from "./adProof";
 import { authenticate } from "../callerToken";
 import { liveUsedWithPhones } from "./credits";
@@ -17,7 +17,7 @@ import { freeModelsAccountState, routeFreeModels } from "./freeModels";
 import { endSignInFreeAt, reportNamesWork } from "./signInWait";
 import { ADE_FREE_MODELS } from "../../../desktop/src/shared/adeFreeModels";
 import { noteComputerNetwork, rateMilliFor, smallUsesNoHours, smallUsesNoHoursToday } from "./sponsoredSmall";
-import { requestNetwork, sponsoredRequester } from "./sponsoredConsent";
+import { readConsent, requestNetwork, sponsoredRequester } from "./sponsoredConsent";
 import { trustedHttpsOrigin } from "../trustedOrigin";
 import { handleLaunchJoin, isLaunchJoinRequest, launchAutoSizeCheck, rememberLaunchSetupDisk, routeLaunches, startServerLaunch, type LaunchRouteDeps } from "./launches";
 import { noteLaunchComputerUse } from "./launchComputerUse";
@@ -2373,7 +2373,30 @@ async function routeCloudRequest(request: Request, env: CloudEnv, waitUntil?: Cl
       : fail("unauthorized", "Sign in to DAEX to use DAEX Cloud.", 401);
   }
   const routed = await routeAccountRequest(request, env, url, path, caller.userId, waitUntil);
-  return knowsPricingV3(request) ? routed : todaysOutOfHours(env, caller.userId, routed);
+  return knowsPricingV3(request) ? wayOutHere(request, env, caller.userId, routed) : todaysOutOfHours(env, caller.userId, routed);
+}
+
+/** Free's "ads off" way out, and the one it becomes where this request's messages count with ads (`adsOnHere`). */
+const ADS_OFF_TO_ON: ReadonlyMap<string, string> = new Map([
+  [outOfHoursSentence(false, "ads_off"), outOfHoursSentence(false, "ads_on")],
+  [`You're out of DAEX Cloud credits for this period.${MAC_WAY_OUT.ads_off}`, `You're out of DAEX Cloud credits for this period.${MAC_WAY_OUT.ads_on}`],
+]);
+
+/**
+ * An app that knows Pricing v3: the `out_of_hours` refusal is written with no
+ * request (`freeSmallWayOut`), so where ads start on and the person never
+ * answered, it would say "with ads on" to someone whose next message already
+ * starts Small at the price with ads. Worded for this request's place.
+ */
+async function wayOutHere(request: Request, env: CloudEnv, userId: string, response: Response): Promise<Response> {
+  if (response.status !== 402) return response;
+  const body = await response.clone().json().catch(() => null) as { error?: { code?: unknown; message?: unknown } } | null;
+  const on = typeof body?.error?.message === "string" && body.error.code === "out_of_hours" ? ADS_OFF_TO_ON.get(body.error.message) : undefined;
+  if (!on) return response;
+  const now = Date.now();
+  const account = await loadAccount(env, userId, now);
+  if (!adsOnHere(env as GravityEnv, await readConsent(env, userId), account, sponsoredRequester(request), true, now)) return response;
+  return fail("out_of_hours", on, 402);
 }
 
 /** The sentences only `outOfHours` writes when it names no GitHub hold: the ones an old app reads as before Pricing v3. */
