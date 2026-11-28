@@ -91,7 +91,7 @@ function resolveWorkerPath(): string {
  * Copilot refusing to run because the organisation's managed settings require
  * a newer client, in the precise words (required and pinned versions, and that
  * only an ADE update helps); null for every other text. ADE never moves
- * Copilot past its pin: the runtime is paired with @github/copilot-sdk.
+ * Copilot past its pin: the runtime is paired with @microsoft/copilot-sdk.
  */
 export function copilotUpdateRequiredMessage(text: unknown, logger?: Logger): string | null {
   const rejection = detectCopilotVersionRejection(text);

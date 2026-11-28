@@ -57,14 +57,14 @@ export const RUNTIME_FETCHED_TOOL_PACKAGES = new Set([
   "@opencode/cli-windows-arm64",
   "@opencode/cli-windows-x64",
   "@opencode/cli-windows-x64-baseline",
-  "@github/copilot-sdk-darwin-arm64",
-  "@github/copilot-sdk-darwin-x64",
-  "@github/copilot-sdk-linux-arm64",
-  "@github/copilot-sdk-linux-x64",
-  "@github/copilot-sdk-linuxmusl-arm64",
-  "@github/copilot-sdk-linuxmusl-x64",
-  "@github/copilot-sdk-win32-arm64",
-  "@github/copilot-sdk-win32-x64",
+  "@microsoft/copilot-sdk-darwin-arm64",
+  "@microsoft/copilot-sdk-darwin-x64",
+  "@microsoft/copilot-sdk-linux-arm64",
+  "@microsoft/copilot-sdk-linux-x64",
+  "@microsoft/copilot-sdk-linuxmusl-arm64",
+  "@microsoft/copilot-sdk-linuxmusl-x64",
+  "@microsoft/copilot-sdk-win32-arm64",
+  "@microsoft/copilot-sdk-win32-x64",
 ]);
 
 // The Droid adapter is part of the SEA bundle (see `noExternal` in

@@ -109,11 +109,11 @@ const TOOLS = [
     entry: { kind: "binary", path: "prebuilds/*/copilot-runtime", windowsPath: "prebuilds/*/copilot-runtime.exe" },
     lockPath: desktopLockPath,
     packages: {
-      "darwin-arm64": "@github/copilot-sdk-darwin-arm64",
-      "darwin-x64": "@github/copilot-sdk-darwin-x64",
-      "linux-arm64": "@github/copilot-sdk-linux-arm64",
-      "linux-x64": "@github/copilot-sdk-linux-x64",
-      "win32-x64": "@github/copilot-sdk-win32-x64",
+      "darwin-arm64": "@microsoft/copilot-sdk-darwin-arm64",
+      "darwin-x64": "@microsoft/copilot-sdk-darwin-x64",
+      "linux-arm64": "@microsoft/copilot-sdk-linux-arm64",
+      "linux-x64": "@microsoft/copilot-sdk-linux-x64",
+      "win32-x64": "@microsoft/copilot-sdk-win32-x64",
     },
   },
 ];

@@ -1,4 +1,4 @@
-import type { PermissionRequestResult } from "@github/copilot-sdk";
+import type { PermissionRequestResult } from "@microsoft/copilot-sdk";
 import { asRecord as record, toOptionalString as text } from "../shared/utils";
 
 type SessionApproval = Extract<PermissionRequestResult, { kind: "approve-for-session" }>;
@@ -53,9 +53,10 @@ export function copilotSessionApproval(promptRequest: unknown): SessionApproval 
       const operation = text(prompt.operation);
       return { kind: "approve-for-session", approval: { kind: "extension-management", ...(operation ? { operation } : {}) } };
     }
-    case "extension-permission-access": {
+    // An extension asking to start (SDK 2 folds the old capability consent into it).
+    case "extension-launch": {
       const extensionName = text(prompt.extensionName);
-      return extensionName ? { kind: "approve-for-session", approval: { kind: "extension-permission-access", extensionName } } : null;
+      return extensionName ? { kind: "approve-for-session", approval: { kind: "extension-launch", extensionName } } : null;
     }
     case "workflow": {
       const approvalKey = text(prompt.approvalKey);
@@ -63,7 +64,7 @@ export function copilotSessionApproval(promptRequest: unknown): SessionApproval 
         ? { kind: "approve-for-session", approval: { kind: "workflow", approvalKey } }
         : null;
     }
-    // Path grants, hook prompts and extension env access have no session rule.
+    // Path grants, hook prompts and extension env access get no session rule here.
     default:
       return null;
   }

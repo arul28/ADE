@@ -5,8 +5,8 @@ import type {
   ExitPlanModeResult,
   PermissionRequest,
   PermissionRequestResult,
-  SessionConfig,
-} from "@github/copilot-sdk";
+  SessionMcpOptions,
+} from "@microsoft/copilot-sdk";
 import type { AgentChatCopilotAutoTier, AgentChatCopilotContextTier } from "../../../shared/types/chat";
 
 export type CopilotSdkWorkerInit = {
@@ -30,7 +30,7 @@ export type CopilotSdkSessionConfig = {
   autoTier?: AgentChatCopilotAutoTier | null;
   systemMessage?: string;
   skillDirectories?: string[];
-  mcpServers?: SessionConfig["mcpServers"];
+  mcpServers?: SessionMcpOptions["servers"];
   disabledMcpServers?: string[];
   permissionMode?: string;
   /** Context use (0–1) at which Copilot starts compacting in the background; its default otherwise. */
