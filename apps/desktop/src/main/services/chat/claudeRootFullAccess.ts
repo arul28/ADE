@@ -2,7 +2,7 @@
  * Full access for Claude on a machine where ADE runs as root.
  *
  * Claude Code refuses `bypassPermissions` as root unless it is told it runs in
- * a sandbox. Its rule, read in the CLI (SDK 0.3.319): `getuid() === 0 &&
+ * a sandbox. Its rule, read in the CLI (SDK 0.3.319, unchanged in 0.3.332): `getuid() === 0 &&
  * IS_SANDBOX !== "1" && !CLAUDE_CODE_BUBBLEWRAP`. ADE Cloud computers set
  * `IS_SANDBOX=1` in their image, so the rule never applies there.
  *

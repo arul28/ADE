@@ -17,7 +17,10 @@ const CHOICES = [approveOnce, approveSession, denyOnce];
 
 describe("museChoiceForAnswer", () => {
   it.each([
-    ["an explicit choice id wins over the generic decision", { decision: "decline" as const, responseText: "approve-session" }, "approve-session"],
+    ["an explicit choice id wins over the generic decision", { decision: "accept" as const, responseText: "approve-session" }, "approve-session"],
+    ["an accept with a deny pick stays a denial", { decision: "accept" as const, answers: { choice: ["deny-once"] } }, "deny-once"],
+    ["a decline never takes an approve pick", { decision: "decline" as const, responseText: "approve-session" }, "deny-once"],
+    ["a decline never takes an approve answer", { decision: "decline" as const, answers: { choice: ["approve-once"] } }, "deny-once"],
     ["accept picks the once-scoped approval", { decision: "accept" as const }, "approve-once"],
     ["accept_for_session picks the session-scoped approval", { decision: "accept_for_session" as const }, "approve-session"],
     ["a plain decline picks the once-scoped denial", { decision: "decline" as const }, "deny-once"],

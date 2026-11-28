@@ -205,9 +205,27 @@ function approvalDescription(request: ApprovalRequestParams): string {
     ?? null;
   const lines = [target ?? (request.rawArgs ?? "").slice(0, 2000)];
   if (request.protectedWrite) lines.push("This writes to a protected location.");
-  if (request.judgeEscalated) lines.push("Muse's approval judge sent this to you.");
+  if (request.judgeEscalated) {
+    const reason = request.reviewerReason?.trim();
+    lines.push(reason ? `Muse's approval judge sent this to you: ${reason}` : "Muse's approval judge sent this to you.");
+  }
   if (request.subagentOrigin) lines.push("Requested by a Muse subagent.");
   return lines.filter(Boolean).join("\n");
+}
+
+/**
+ * Why Muse closed an approval by itself (`decision: "abort"` with an
+ * `abortReason`), in plain words; null when there is nothing to say.
+ */
+export function museApprovalAbortText(decision: unknown, abortReason: unknown): string | null {
+  if (decision !== "abort" || typeof abortReason !== "string" || !abortReason.trim()) return null;
+  if (abortReason === "brokerUnavailable") {
+    return "Muse stopped waiting for this approval because its approval service was unavailable.";
+  }
+  if (abortReason === "lockEpochEnded") {
+    return "Muse stopped waiting for this approval because the session it belonged to was released.";
+  }
+  return "Muse stopped waiting for this approval.";
 }
 
 /** Whether a Muse approval decision approved the request (`approved`, `approvedForSession`, ...). */
@@ -257,18 +275,21 @@ export function buildMuseApprovalCard(request: ApprovalRequestParams, cardId: st
  * Which Muse choice an ADE answer means. An explicit option pick wins; the
  * generic accept / accept-for-session / decline buttons map onto the choice
  * with the matching decision and scope. Never fails open: no deny choice and
- * a decline means "no choice" (the caller interrupts instead).
+ * a decline means "no choice" (the caller interrupts instead). A decline never
+ * takes an approve pick sent beside it (`--deny --answers-json`).
  */
 export function museChoiceForAnswer(
   choices: readonly ApprovalChoice[],
   answer: { decision?: AgentChatApprovalDecision; responseText?: string | null; answers?: Record<string, string | string[]> },
 ): ApprovalChoice | null {
+  const decision = answer.decision ?? "decline";
+  const allowing = decision === "accept" || decision === "accept_for_session";
   const explicit = [
     answer.responseText?.trim(),
     ...Object.values(answer.answers ?? {}).flat(),
-  ].find((value): value is string => typeof value === "string" && choices.some((choice) => choice.choiceId === value));
+  ].find((value): value is string => typeof value === "string"
+    && choices.some((choice) => choice.choiceId === value && (allowing || !isApprove(choice))));
   if (explicit) return choices.find((choice) => choice.choiceId === explicit) ?? null;
-  const decision = answer.decision ?? "decline";
   if (decision === "accept_for_session") {
     return choices.find((choice) => isApprove(choice) && choice.scope === "session")
       ?? choices.find((choice) => isApprove(choice) && choice.scope === "localPersistent")

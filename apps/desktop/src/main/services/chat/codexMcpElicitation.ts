@@ -71,7 +71,11 @@ export function mcpElicitationSessionPersistScope(...metas: unknown[]): "session
   return null;
 }
 
-/** `Allow the <server> MCP server to run tool "<tool>"?` — Codex's wording (0.156.1 through 0.167.0). */
+/**
+ * `Allow the <server> MCP server to run tool "<tool>"?` — Codex's wording
+ * (0.156.1 through 0.167.0, measured live; the same template and the
+ * `codex_approval_kind` key are still in the 0.172.0 binary).
+ */
 const CODEX_MCP_TOOL_APPROVAL_MESSAGE = /\brun tool "(.+)"\?\s*$/s;
 
 /**

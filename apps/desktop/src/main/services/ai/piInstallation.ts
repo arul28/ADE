@@ -14,6 +14,7 @@ import {
 import type { AiPiProviderAuthSource, AiPiProviderStatus } from "../../../shared/types/config";
 import { getPinnedToolStatus, resolvePinnedTool } from "../../../../../ade-cli/src/services/tools/pinnedTool";
 import { pinnedToolBlocker } from "./pinnedProviderTools";
+import { piSignInRefusedProviders } from "./piSignInRefusals";
 import { BRAND } from "../../../shared/brand";
 
 export { PI_SDK_MIN_NODE } from "../chat/piSdkProtocol";
@@ -67,6 +68,8 @@ export type PiProfileInventory = {
   modelsFileDetected: boolean;
   settingsFileDetected: boolean;
   error?: string | null;
+  /** Names of the providers whose saved sign-in their server refused (`withPiSignInRefusals`). */
+  signInRefused?: string[];
 };
 
 function nonEmpty(value: unknown): string | null {
@@ -302,6 +305,25 @@ export function readPiProfileInventory(installation = resolvePiInstallation()): 
     modelsFileDetected,
     settingsFileDetected,
   };
+}
+
+/**
+ * The inventory with each provider whose saved sign-in its server refused
+ * (`piSignInRefusals`) marked not configured. Pi lists it as signed in while
+ * the dead credential is on disk; with no other provider left, Pi reads as
+ * signed out. Its models stay listed, so a chat on one fails into the sign-in
+ * card instead of losing its model.
+ */
+export function withPiSignInRefusals(inventory: PiProfileInventory): PiProfileInventory {
+  const refused = piSignInRefusedProviders(inventory.authPath);
+  if (refused.size === 0) return inventory;
+  const names: string[] = [];
+  const providers = inventory.providers.map((provider) => {
+    if (!refused.has(provider.id)) return provider;
+    names.push(provider.name !== provider.id ? provider.name : refused.get(provider.id) ?? provider.id);
+    return { ...provider, configured: false };
+  });
+  return names.length ? { ...inventory, providers, signInRefused: names } : inventory;
 }
 
 function providerAuthSourcePath(

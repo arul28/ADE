@@ -10,7 +10,7 @@
  *   its `input_tokens` EXCLUDES the cache read (18962 + 3456 cached = 22418
  *   in the capture).
  * - `turn_completed` — the turn totals, camelCase, where `inputTokens`
- *   INCLUDES the cache read. `costUsdTicks` are nano-dollars (1e9 = $1), and
+ *   INCLUDES the cache read. `costUsdTicks` are xAI ticks (1e10 = $1), and
  *   `modelUsage` is keyed by the model that SERVED the turn (`grok-4.5-build`
  *   for a `grok-4.5` request). The `session/prompt` result `_meta` repeats it.
  * - `subagent_spawned` / `subagent_finished` — the task tool's children, with
@@ -19,15 +19,22 @@
  *   own compaction, with `tokens_before` / `tokens_after` on completion.
  * - `model_changed` / `model_auto_switched` — the requested model moved.
  * - `pending_interaction` — a spinner hint that looks like a permission
- *   request. It maps to nothing, on purpose.
+ *   request. It maps to nothing, on purpose. 1.0.92 also sends
+ *   `interaction_resolved` after it and `tool_call_delta_chunk` while a tool
+ *   call streams; both map to nothing too.
  *
  * `x.ai/models/update` carries `{ currentModelId, availableModels: [{ modelId,
  * _meta: { totalContextTokens } }] }`, the requested model and each window.
  * `totalContextTokens` is the effective window, and it moved with the CLI:
- * 1.0.41 reported grok-4.6 and grok-4.5 at 500000, while 1.0.46 reports every
- * model at 256000 and adds `_meta.contextWindows: [256000, 500000]`, the sizes
- * its TUI-only picker offers. ADE reads `totalContextTokens`, not the menu, so
- * its context meter follows whatever the installed CLI advertises.
+ * 1.0.41 reported grok-4.6 and grok-4.5 at 500000, while 1.0.46 and 1.0.92
+ * report every model at 256000 and add `_meta.contextWindows: [256000,
+ * 500000]`, the sizes its TUI-only picker offers. ADE reads
+ * `totalContextTokens`, not the menu, so its context meter follows whatever
+ * the installed CLI advertises.
+ *
+ * Re-checked live on 1.0.92 (Windows, grok-4.5): the shapes above hold, a
+ * `response_completed` `input_tokens` of 15013 plus 640 cached equals the
+ * turn's `inputTokens` of 15653, and `modelUsage` is keyed `grok-4.5-build`.
  *
  * Grok 1.0.13 spelled these methods without the leading underscore and 1.0.40
  * adds it. Both spellings are registered.

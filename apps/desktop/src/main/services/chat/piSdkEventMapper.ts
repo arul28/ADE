@@ -8,12 +8,14 @@ import {
   isPiSdkAccount,
   type PiSdkAccount,
   type PiSdkExtensionInfo,
+  type PiSdkSignInRefusal,
   type PiSdkUiNoticePayload,
   type PiSdkUiRequestPayload,
   type PiSdkUiResponsePayload,
 } from "./piSdkProtocol";
 import { finiteNumberOrNull, toOptionalString } from "../shared/utils";
 import { parseMcpToolName } from "../../../shared/permissionPolicy";
+import { resolveProviderRemediation } from "../../../shared/providerRemediation";
 
 function asRecord(value: unknown): Record<string, unknown> | null {
   return value && typeof value === "object" && !Array.isArray(value)
@@ -50,14 +52,30 @@ export type PiSdkTurnUsage = {
   contextTokens?: number;
   requestCount: number;
   costUsd?: number;
+  /**
+   * True while every cost summed into `costUsd` was the provider's billed
+   * amount (`usage.cost.totalFromProvider`), false once one was a catalog
+   * estimate. Read by the done event; never part of its `usage`.
+   */
+  costFromProvider?: boolean;
 };
+
+/** Add one request's cost, and keep whether the running total is still all billed amounts. */
+function addCost(usage: PiSdkTurnUsage, cost: Record<string, unknown> | null): void {
+  const total = finiteNumberOrNull(cost?.total);
+  if (total == null) return;
+  usage.costUsd = (usage.costUsd ?? 0) + total;
+  usage.costFromProvider = (usage.costFromProvider ?? true) && cost?.totalFromProvider === true;
+}
 
 /** What one turn's events told the mapper; the done event reads it. */
 export type PiSdkEventMapperState = {
   usage: PiSdkTurnUsage;
   /**
-   * Prompt-cache refreshes Pi ran between turns (`cacheWarming: "idle"`). They
-   * are billed like any request, so the next turn's totals carry them.
+   * Prompt-cache refreshes Pi ran between turns (`cacheWarming: "idle"`, only
+   * when the user's own Pi settings choose it; ADE keeps `"streaming"`
+   * otherwise, see `keepPiCacheWarmingDuringRuns`). They are billed like any
+   * request, so the next turn's totals carry them.
    */
   idleCacheWarmUsage?: PiSdkTurnUsage;
   servedModel?: string;
@@ -80,7 +98,8 @@ export function resetPiSdkEventMapperTurn(state: PiSdkEventMapperState): void {
 
 /**
  * Pi keeps a provider's prompt cache warm with 1-token refresh requests during
- * long tool runs (and, if the user turned it on, between turns). Each refresh
+ * long tool runs (and, if the user's Pi settings choose `"idle"`, between
+ * turns). Each refresh
  * is a `usage` entry of kind `cache_warm`, not an assistant message, so it never
  * reaches `message_end`. Its tokens and cost count toward the turn; the
  * request count and the context reading do not move, because a refresh adds
@@ -95,7 +114,7 @@ function addCacheWarmUsage(entry: Record<string, unknown>, turnId: string | unde
   addUsageValue(target, "cacheReadTokens", finiteNumberOrNull(usage.cacheRead));
   addUsageValue(target, "cacheCreationTokens", finiteNumberOrNull(usage.cacheWrite));
   addUsageValue(target, "cacheWrite1hTokens", finiteNumberOrNull(usage.cacheWrite1h));
-  addUsageValue(target, "costUsd", finiteNumberOrNull(asRecord(usage.cost)?.total));
+  addCost(target, asRecord(usage.cost));
 }
 
 function mapAssistantMessageEnd(
@@ -116,7 +135,7 @@ function mapAssistantMessageEnd(
   addUsageValue(state.usage, "cacheCreationTokens", cacheWriteTokens);
   addUsageValue(state.usage, "cacheWrite1hTokens", finiteNumberOrNull(usage?.cacheWrite1h));
   addUsageValue(state.usage, "reasoningTokens", reasoningTokens);
-  addUsageValue(state.usage, "costUsd", finiteNumberOrNull(asRecord(usage?.cost)?.total));
+  addCost(state.usage, asRecord(usage?.cost));
   state.usage.contextTokens = inputTokens != null || cacheReadTokens != null || cacheWriteTokens != null
     ? (inputTokens ?? 0) + (cacheReadTokens ?? 0) + (cacheWriteTokens ?? 0)
     : undefined;
@@ -298,7 +317,7 @@ export function mapPiSdkRunResultToDoneEvent(meta: {
 }): Extract<AgentChatEvent, { type: "done" }> {
   // A copy: the live state keeps accumulating until the next reset, and the
   // cost rides on `done.costUsd`, never inside `usage`.
-  const { costUsd, ...usage } = meta.state.usage;
+  const { costUsd, costFromProvider, ...usage } = meta.state.usage;
   const upstream = meta.state.provider ?? meta.provider ?? meta.account?.upstream ?? null;
   // The account the turn's own events named wins over the one the worker
   // reported at start; either counts only when it is for the upstream that ran.
@@ -327,7 +346,7 @@ export function mapPiSdkRunResultToDoneEvent(meta: {
     model: meta.model,
     ...(meta.modelId ? { modelId: meta.modelId } : {}),
     ...(hasUsage ? { usage } : {}),
-    ...(costUsd != null ? { costUsd, costSource: "list_price" as const } : {}),
+    ...(costUsd != null ? { costUsd, costSource: costFromProvider ? "provider" as const : "list_price" as const } : {}),
     ...(servedModel ? { servedModel } : {}),
     ...(account ? { account } : {}),
   };
@@ -358,6 +377,33 @@ export function piUiNoticeToChatEvents(
 }
 
 /**
+ * The turn's error when a provider inside Pi refused its saved sign-in (a
+ * dead OAuth refresh token): the sign-in card for Pi, naming that provider,
+ * with Pi's own words under Details.
+ */
+export function piSignInRefusedError(
+  refusal: PiSdkSignInRefusal,
+  rawMessage: string,
+): Pick<Extract<AgentChatEvent, { type: "error" }>, "message" | "detail" | "errorInfo"> {
+  const name = refusal.providerName;
+  return {
+    message: `Pi's sign-in to ${name} has expired or was revoked. Sign in to ${name} again in Pi, then send your message again.`,
+    detail: rawMessage,
+    errorInfo: {
+      category: "agent_cli_auth",
+      provider: "Pi",
+      agentCli: {
+        agent: "pi",
+        displayName: "Pi",
+        category: "unauthenticated",
+        authCommand: resolveProviderRemediation("pi", process.platform).loginCommand ?? "",
+        signInTarget: name,
+      },
+    },
+  };
+}
+
+/**
  * One-time summary of which Pi extensions loaded into this chat and what the
  * UI bridge cannot render, so a missing terminal widget reads as a known
  * limitation rather than a broken extension.
@@ -366,8 +412,18 @@ export function piExtensionLoadNotice(
   extensions: PiSdkExtensionInfo[] | undefined,
   extensionsError: string | null | undefined,
   ungateableTools: string[] = [],
+  modelsError?: string | null,
 ): AgentChatEvent[] {
   const events: AgentChatEvent[] = [];
+  if (modelsError?.trim()) {
+    events.push({
+      type: "system_notice",
+      noticeKind: "config",
+      severity: "warning",
+      message: "Pi could not read your models.json, so the models it adds are missing from this chat. Fix the file and start a new chat.",
+      detail: modelsError.trim(),
+    });
+  }
   if (ungateableTools.length) {
     const list = ungateableTools.join(", ");
     events.push({
@@ -420,7 +476,7 @@ export function piUiRequestToPendingInput(
     requestId,
     itemId: requestId,
     source: "pi",
-    kind: payload.origin === "approval"
+    kind: payload.origin === "approval" || payload.approval === true
       ? "approval"
       : hasOptions ? "structured_question" : "question",
     title: payload.title ?? null,
@@ -464,7 +520,7 @@ export function piUiResponseFromAnswer(
   const value = typeof picked === "string" && picked.length
     ? picked
     : typeof response.responseText === "string" ? response.responseText : "";
-  if (payload.origin !== "approval") return { ok: true, value };
+  if (payload.origin !== "approval" && payload.approval !== true) return { ok: true, value };
   // An approval card carries its verdict in the decision, not in text — a
   // surface that attaches a comment to an accept must still read as an allow
   // rather than as an unrecognized value the gate would deny.

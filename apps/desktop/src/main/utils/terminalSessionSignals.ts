@@ -40,6 +40,15 @@ const MUSE_EXIT_RESUME_HINT_REGEX = /\brun\s+(muse\s+resume\s+[0-9a-f]{8}-[0-9a-
 // Drawn with cursor positioning, not on its own line, so it is not anchored.
 const MUSE_RESUMED_SESSION_REGEX = /\bresumed session ([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\b/i;
 
+/**
+ * The Cursor CLI's exit hint, "To resume this session: agent --resume=<id>"
+ * (2026.10.16 and 2026.11.22 print the same line). The command word is the
+ * name the CLI was started as (`CURSOR_INVOKED_AS`): `agent` when DAEX runs
+ * the pinned `node index.js`, `cursor-agent` or `agent` from the launchers.
+ * The status bar is drawn onto the same line after it, so it is not anchored.
+ */
+const CURSOR_EXIT_RESUME_HINT_REGEX = /\bTo resume this session:\s+(?:\S*[\\/])?(?:cursor-)?agent(?:-local)?(?:\.(?:exe|cmd|ps1))?\s+--resume(?:=|\s+)([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\b/i;
+
 const RESUME_NATIVE_ACP_COMMAND_LINE_REGEX = /^((?:[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|[^\s]+)\s+)*(?:qwen|kimi|grok|copilot|agy)\s.+)$/i;
 
 function normalizeCommand(raw: string): string {
@@ -732,6 +741,8 @@ export function extractResumeCommandFromOutput(
         if (museExit) return [museExit];
         const museResumed = trimmed.match(MUSE_RESUMED_SESSION_REGEX)?.[1];
         if (museResumed) return [`muse resume ${museResumed}`];
+        const cursorExit = trimmed.match(CURSOR_EXIT_RESUME_HINT_REGEX)?.[1];
+        if (cursorExit) return [`cursor-agent --resume=${cursorExit.toLowerCase()}`];
         const hinted = trimmed.match(RESUME_HINT_PREFIX_REGEX)?.[1]?.trim();
         if (hinted && toolFromCommand(hinted)) return [hinted];
         const command = (

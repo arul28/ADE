@@ -27,7 +27,7 @@ const loginChangedListeners = new Set<(provider: string) => void>();
 const providerGenerations = new Map<string, number>();
 
 const RUNTIME_HEALTH_PROVIDERS: ReadonlySet<string> = new Set<ProviderRuntimeHealthProvider>([
-  "claude", "codex", "cursor", "pi", "muse", "qwen", "kimi", "grok", "copilot", "devin", "antigravity",
+  "claude", "codex", "cursor", "droid", "pi", "muse", "qwen", "kimi", "grok", "copilot", "devin", "antigravity",
 ]);
 
 /** A provider whose chats and checks report runtime health. */

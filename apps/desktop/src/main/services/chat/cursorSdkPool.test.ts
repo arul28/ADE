@@ -626,6 +626,11 @@ describe("Cursor SDK pool paths", () => {
     const stripped = {
       CURSOR_API_KEY: "cursor-secret",
       CURSOR_AUTH_TOKEN: "cursor-token",
+      // The SDK reads these ahead of the user's sign-in and matches the
+      // names without regard to case.
+      GROK_BUILD_API_KEY: "grok-build-secret",
+      Grok_Build_Api_Key: "grok-build-secret-mixed-case",
+      cursor_api_key: "cursor-secret-lower-case",
       ADE_HOME: "/Users/admin/.ade-beta",
       ADE_PACKAGE_CHANNEL: "beta",
       ADE_RUNTIME_SOCKET_PATH: "/Users/admin/.ade-beta/sock/ade.sock",

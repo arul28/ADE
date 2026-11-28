@@ -5838,6 +5838,9 @@ describe("sync host account authentication", () => {
         // runs in, not from a stored label that lags it.
         ["bypass, named by a stale label, when no mode is allowed", { permissionMode: "full-auto" }, "lane_share_permission_locked", true, [], { permissionMode: "full-auto", claudePermissionMode: "default" }],
         ["the mode the chat runs in, when no mode is allowed", { permissionMode: "default" }, null, true, [], { permissionMode: "full-auto", claudePermissionMode: "default" }],
+        // A Devin chat runs its own mode, whatever the shared OpenCode word says.
+        ["plan, on a Devin chat in Bypass under stale plan words, when no mode is allowed", { permissionMode: "plan" }, "lane_share_permission_locked", true, [], { provider: "devin", permissionMode: "plan", opencodePermissionMode: "plan", devinPermissionMode: "bypass" }],
+        ["the mode a Devin chat runs in, when no mode is allowed", { permissionMode: "full-auto" }, null, true, [], { provider: "devin", permissionMode: "plan", opencodePermissionMode: "plan", devinPermissionMode: "bypass" }],
       ])("refuses a session change to %s", async (_label, change, code, guestStarted, permissionModes = ["default"], mode = {}) => {
         const rights = laneSharePresetRights("collaborate");
         rights.run.models = ["claude-sonnet", "claude-gone"];
@@ -6356,6 +6359,7 @@ describe("sync host account authentication", () => {
         // The choice saved by a picked option, not by the decision.
         ["pick Claude's Allow for Session", "chat.respondToInput", { kind: "approval", questions: offers("allow_once", "allow_session") }, "lane_share_owner_only", { decision: "accept", answers: { tool_decision: ["allow_session"] } }],
         ["pick Copilot's session approval", "chat.respondToInput", { kind: "approval", questions: offers("approve-once", "approve-for-session") }, "lane_share_owner_only", { decision: "accept", answers: { choice: " Approve-For-Session " } }],
+        ["pick Copilot's whole-site approval", "chat.respondToInput", { kind: "approval", questions: offers("approve-once", "approve-parent-domain") }, "lane_share_owner_only", { decision: "accept", answers: { "copilot-permission": ["approve-parent-domain"] } }],
         // A typed answer that only reads like an option saves nothing.
         ["be refused for typing 'Always' in a question", "chat.respondToInput", { kind: "question", questions: offers("Sometimes", "Never") }, null, { answers: { q1: "Always" } }],
         // An answer can reach the agent as a message.

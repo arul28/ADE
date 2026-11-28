@@ -6,7 +6,7 @@
 // The bundles inline code from `apps/desktop/src`, and a package that only the
 // desktop installs then cannot be found there. For an `import()` with a
 // `.catch()`, or a `require()` inside `try`, esbuild only warns and leaves the
-// import external, so the runtime shipped a bare `import("@github/copilot-sdk")`
+// import external, so the runtime shipped a bare `import("@microsoft/copilot-sdk")`
 // and every Copilot chat on it failed at its first turn. In a checkout the same
 // import resolves from `apps/desktop/node_modules`, so nothing local saw it.
 //

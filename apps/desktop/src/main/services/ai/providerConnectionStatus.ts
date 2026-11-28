@@ -619,6 +619,9 @@ export async function buildProviderConnections(
     blocker: droidBlocker,
     signInState: signInStateFromFlags(droidFlags),
   };
+  // Droid's saved login is encrypted, so the files only say one is there; a
+  // chat or the sign-in check says whether it still works.
+  applyRuntimeHealth(droid, getProviderRuntimeHealth("droid"));
 
   const piInstallation = options?.piInstallation ?? null;
   const piInventory = options?.piInventory ?? null;
@@ -631,6 +634,9 @@ export async function buildProviderConnections(
   if (!piBlocker) {
     if (!piRuntimeDetected) {
       piBlocker = runtimeMissingBlocker("pi", null);
+    } else if (!piAuthAvailable && piInventory?.signInRefused?.length) {
+      const names = piInventory.signInRefused.join(", ");
+      piBlocker = `Pi's sign-in to ${names} has expired or was revoked. Sign in to ${names} again in Settings > Providers > Pi.`;
     } else if (!piAuthAvailable) {
       piBlocker = "No Pi providers are configured yet. Use Pi /login or edit auth.json/models.json.";
     } else if (!piRuntimeAvailable) {

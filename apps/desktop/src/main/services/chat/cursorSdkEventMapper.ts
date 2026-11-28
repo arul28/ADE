@@ -5,13 +5,17 @@ import {
   CURSOR_SDK_COMPACTION_SIGNAL_MARK,
   CURSOR_SDK_TURN_TELEMETRY_KEY,
   classifyCursorSdkErrorText,
+  cursorSdkRateLimitResetText,
+  presentCursorSdkInlineMcpBlocked,
+  presentCursorSdkWorkerExit,
   type CursorSdkErrorKind,
 } from "./cursorSdkProtocol";
 import { presentChatFailure } from "../../../shared/chatErrorPresentation";
 import { liveContextUsageEvent } from "./liveContextUsageEvent";
 import { cursorWebToolSourceRefs } from "./chatSourceAdapters";
 
-const CURSOR_WORKING_ACTIVITY_DETAIL = "Preparing response";
+export const CURSOR_SDK_WORKING_ACTIVITY_DETAIL = "Preparing response";
+const CURSOR_WORKING_ACTIVITY_DETAIL = CURSOR_SDK_WORKING_ACTIVITY_DETAIL;
 
 type SdkMessageRecord = Record<string, unknown>;
 
@@ -110,9 +114,80 @@ function extractCwd(args: unknown, fallback: string): string {
   return readString(record?.cwd) ?? readString(record?.workingDirectory) ?? fallback;
 }
 
-function extractExitCode(result: unknown): number | null {
+/**
+ * Whether a finished Cursor tool call failed. Cursor reports a refused or failed
+ * call with an outer `completed` status and the failure inside the result
+ * (`{ status: "error", error: { message } }`), so the outer status alone
+ * reads a denied command or a missing file as a success.
+ */
+function cursorToolResultFailed(status: string, result: unknown): boolean {
+  return status === "error" || readString(asRecord(result)?.status)?.toLowerCase() === "error";
+}
+
+/**
+ * The text a successful read or edit produced, in place of Cursor's
+ * `{ status: "success", value: {...} }` wrapper: the file content for `read`
+ * (`value.content`) and the diff for `edit` (`value.diffString`). Other tools
+ * keep their structured result.
+ */
+function cursorReadableToolResult(lowerTool: string, result: unknown): unknown {
+  const value = asRecord(asRecord(result)?.value);
+  if (!value) return result;
+  if (lowerTool === "read" && typeof value.content === "string") return value.content;
+  if (lowerTool === "edit" && typeof value.diffString === "string") return value.diffString;
+  return result;
+}
+
+/** The message of a failed tool result, without Cursor's note to the model. */
+function cursorToolErrorMessage(result: unknown): string | null {
   const record = asRecord(result);
-  return readNumber(record?.exitCode) ?? readNumber(record?.exit_code) ?? readNumber(record?.code);
+  const error = record?.error;
+  const message = typeof error === "string" ? error : readString(asRecord(error)?.message);
+  const visible = message?.split(/\n\s*\nAgent note:/)[0]?.trim();
+  return visible || null;
+}
+
+/**
+ * A finished shell call as a command row: the text it printed, its exit code
+ * and its run time.
+ *
+ * Real `@cursor/sdk` results (the same in 1.3.1 and 1.5.2):
+ * - ran: `{ status: "success", value: { exitCode, signal, stdout, stderr, executionTime } }`;
+ *   a non-zero exit is still `success`, with the code in `value.exitCode`.
+ * - refused (DAEX's hook or path guard) or failed to start:
+ *   `{ status: "error", error: { message, command, workingDirectory } }`, with an outer
+ *   `completed` status.
+ * The flat `{ exitCode, output }` shape is kept for older runs.
+ */
+function cursorShellOutcome(status: string, result: unknown): {
+  output: string;
+  exitCode: number | null;
+  durationMs: number | null;
+  failed: boolean;
+} {
+  const record = asRecord(result);
+  const value = asRecord(record?.value) ?? record;
+  if (cursorToolResultFailed(status, result)) {
+    return {
+      output: cursorToolErrorMessage(result) ?? (typeof result === "string" ? result : ""),
+      exitCode: readNumber(value?.exitCode) ?? null,
+      durationMs: null,
+      failed: true,
+    };
+  }
+  if (typeof result === "string") return { output: result, exitCode: null, durationMs: null, failed: false };
+  const exitCode = readNumber(value?.exitCode) ?? readNumber(value?.exit_code) ?? readNumber(value?.code);
+  const streams = [value?.stdout ?? value?.output, value?.stderr];
+  const hasStreams = streams.some((part) => typeof part === "string");
+  const printed = streams.filter((part): part is string => typeof part === "string" && part.trim().length > 0);
+  return {
+    output: printed.length
+      ? printed.map((part) => part.replace(/\s+$/, "")).join("\n")
+      : hasStreams ? "" : summarizeResult(result),
+    exitCode,
+    durationMs: readNumber(value?.executionTime),
+    failed: exitCode != null && exitCode !== 0,
+  };
 }
 
 type CursorTodoItem = {
@@ -544,15 +619,17 @@ export function mapCursorSdkMessageToChatEvents(
         ? extractCommand(args)
         : null;
       if (command) {
+        const outcome = status === "running" ? null : cursorShellOutcome(status, result);
         out.push(tagRuntime({
           type: "command" as const,
           command,
           cwd: extractCwd(args, meta.cwd),
-          output: status === "running" ? "" : summarizeResult(result),
+          output: outcome?.output ?? "",
           itemId: callId,
           turnId,
-          status: status === "error" ? "failed" : status === "completed" ? "completed" : "running",
-          ...(status !== "running" ? { exitCode: extractExitCode(result) } : {}),
+          status: !outcome ? "running" : outcome.failed ? "failed" : "completed",
+          ...(outcome ? { exitCode: outcome.exitCode } : {}),
+          ...(outcome?.durationMs != null ? { durationMs: outcome.durationMs } : {}),
         }, runtime));
         return out;
       }
@@ -561,15 +638,18 @@ export function mapCursorSdkMessageToChatEvents(
         out.push(tagRuntime({ type: "tool_call" as const, tool, args, itemId: callId, turnId }, runtime));
       } else {
         // webSearch/webFetch keep their tool row; the hits ride along as sources.
-        const sources = status === "error" ? [] : cursorWebToolSourceRefs(tool, args, result);
+        // A refused or failed read/edit/grep arrives as `completed` with an
+        // error result, so the result decides (see `cursorToolResultFailed`).
+        const failed = cursorToolResultFailed(status, result);
+        const sources = failed ? [] : cursorWebToolSourceRefs(tool, args, result);
         out.push(tagRuntime({
           type: "tool_result" as const,
           tool,
-          result,
+          result: failed ? result : cursorReadableToolResult(lowerTool, result),
           ...(sources.length ? { sources } : {}),
           itemId: callId,
           turnId,
-          status: status === "error" ? "failed" : "completed",
+          status: failed ? "failed" : "completed",
         }, runtime));
       }
       return out;
@@ -651,13 +731,24 @@ export function mapCursorSdkMessageToChatEvents(
         const detailName = readString(errorDetail?.name);
         const requestId = readString(errorDetail?.requestId);
         const kind = classifyCursorSdkErrorText(errorCode, detail, detailMessage, detailCode, detailName);
-        const presented = presentChatFailure({
-          kind,
-          message: CURSOR_FAILURE_MESSAGES[kind] ?? detail,
-          detail: detailMessage ?? detail,
-          errorCode,
-          provider: "Cursor",
-        });
+        const resetText = kind === "rate_limit"
+          ? cursorSdkRateLimitResetText({
+            retryAfterMs: readNumber(errorDetail?.retryAfterMs) ?? undefined,
+            rateLimitReset: readNumber(errorDetail?.rateLimitReset) ?? undefined,
+          })
+          : null;
+        const failureMessage = CURSOR_FAILURE_MESSAGES[kind];
+        const presented = kind === "mcp_policy"
+          ? presentCursorSdkInlineMcpBlocked({ message: detailMessage ?? detail, detail })
+          : kind === "worker_exit"
+            ? presentCursorSdkWorkerExit({ message: detailMessage ?? detail, detail })
+            : presentChatFailure({
+              kind,
+              message: (failureMessage && resetText ? `${failureMessage} ${resetText}` : failureMessage) ?? detail,
+              detail: detailMessage ?? detail,
+              errorCode,
+              provider: "Cursor",
+            });
         const message = presented.body;
         const eventDetail = uniqueLines([
           presented.technicalDetail,

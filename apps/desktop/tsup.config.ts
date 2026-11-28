@@ -51,7 +51,7 @@ export default defineConfig({
   target: "node18",
   // Electron provides the "electron" module at runtime; bundling the npm package breaks it.
   // node-pty is native and must be resolved at runtime for Electron.
-  external: ["electron", "node-pty", "@cursor/sdk", "@factory/droid-sdk", "@github/copilot-sdk"],
+  external: ["electron", "node-pty", "@cursor/sdk", "@factory/droid-sdk", "@microsoft/copilot-sdk"],
   // @opencode/client is ESM-only (no "require" export); force-inline it so
   // the CJS bundle doesn't emit a bare require() that Node/Electron can't resolve.
   // It is a devDependency, so neither it nor its `effect` dependency ships.

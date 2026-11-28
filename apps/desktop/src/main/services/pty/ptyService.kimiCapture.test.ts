@@ -11,7 +11,8 @@ import {
 // Fixtures follow Kimi Code 0.39.1's on-disk layout, read from the installed
 // binary (`encodeWorkDirKey`, session-store.ts): no Kimi sessions exist on the
 // machine this was written on, so the layout is verified against the binary's
-// source, not against a live session.
+// source, not against a live session. Bucket names and the 2.8 registry were
+// re-checked against no-prompt sessions from Kimi Code 2.3.1 and 2.8.1.
 describe("Kimi session capture", () => {
   let root: string;
   let kimiHome: string;
@@ -67,13 +68,29 @@ describe("Kimi session capture", () => {
     ]);
   });
 
-  it("also reads buckets that workspaces.json maps to this cwd", () => {
+  // Kimi 2.8 keeps the registry in projects.json (shape captured from 2.8.1);
+  // older builds, and homes 2.8 migrated, keep workspaces.json.
+  it.each([
+    {
+      file: "projects.json",
+      registry: (root: string) => ({
+        schema_version: 2,
+        projects: { wd_alias_0123456789ab: { root, name: "alias", kind: "implicit", additional_dirs: [] } },
+        deleted_project_ids: [],
+        idempotency_keys: {},
+      }),
+    },
+    {
+      file: "workspaces.json",
+      registry: (root: string) => ({
+        version: 1,
+        workspaces: { wd_alias_0123456789ab: { root, name: "alias" } },
+        deleted_workspace_ids: [],
+      }),
+    },
+  ])("also reads buckets that $file maps to this cwd", ({ file, registry }) => {
     fs.mkdirSync(kimiHome, { recursive: true });
-    fs.writeFileSync(path.join(kimiHome, "workspaces.json"), JSON.stringify({
-      version: 1,
-      workspaces: { wd_alias_0123456789ab: { root: cwd, name: "alias" } },
-      deleted_workspace_ids: [],
-    }));
+    fs.writeFileSync(path.join(kimiHome, file), JSON.stringify(registry(cwd)));
     writeSession("wd_alias_0123456789ab", "session_eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee", { workDir: cwd, createdAt: Date.now() });
     expect(listKimiSessionCandidates({ kimiHome, cwd }).map((candidate) => candidate.id))
       .toEqual(["session_eeeeeeee-eeee-4eee-8eee-eeeeeeeeeeee"]);

@@ -25,7 +25,8 @@ function isDroidExecutable(command: unknown): boolean {
  * Force `windowsHide` on the `droid` child process, and make a shim spawnable.
  *
  * @factory/droid-sdk's `ProcessTransport.connect()` spawns the CLI with only
- * `{ stdio, cwd, env }` — no `windowsHide`, no `shell` — and exposes no way to
+ * `{ stdio, cwd, env }` — no `windowsHide`, no `shell` (still so in 0.11, which
+ * calls `child_process.spawn` through the module, so this patch applies) — and exposes no way to
  * pass spawn options through `createSession()`. Two Windows failures follow.
  *
  * 1. A console is allocated for `droid.exe`, and with Windows Terminal as the

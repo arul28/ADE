@@ -340,6 +340,7 @@ export type ChatLaunchChatSettings = Pick<
   | "droidPermissionMode"
   | "copilotPermissionMode"
   | "musePermissionMode"
+  | "devinPermissionMode"
   | "cursorModeId"
 >;
 

@@ -22,6 +22,7 @@ const server = vi.hoisted(() => ({
 vi.mock("./openCodeServer", () => ({
   acquireOpenCodeServer: vi.fn(async () => ({ client: server.client, release: () => {} })),
   peekOpenCodeServerUrl: vi.fn(() => null),
+  waitForOpenCodeCatalog: vi.fn(async () => ({ settled: true, waited: false })),
 }));
 
 const { DatabaseSync } = createRequire(path.join(process.cwd(), "ade-runtime.cjs"))("node:sqlite") as {

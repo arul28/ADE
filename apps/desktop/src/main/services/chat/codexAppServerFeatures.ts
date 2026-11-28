@@ -1,5 +1,5 @@
 export const CODEX_COMPACTION_STALL_MS = 180_000;
-export const PINNED_CODEX_APP_SERVER_VERSION = "0.169.0";
+export const PINNED_CODEX_APP_SERVER_VERSION = "0.172.0";
 
 export type CodexAppServerVersion = {
   major: number;
@@ -84,6 +84,14 @@ export function codexServerSupportsGoalMutationOrigin(version: CodexAppServerVer
  */
 export function codexServerSupportsThreadSample(version: CodexAppServerVersion | null): boolean {
   return codexServerAtLeast(version, 164);
+}
+
+/**
+ * `thread/sample` prompts over 4,000 bytes (0.172+, openai/codex#62378).
+ * Older servers refuse them; an unknown version keeps the old cap.
+ */
+export function codexServerSupportsLongThreadSamplePrompt(version: CodexAppServerVersion | null): boolean {
+  return codexServerAtLeast(version, 172);
 }
 
 export type { ContextCompactFailReason as CodexCompactionFailReason } from "../../../shared/contextCompaction";

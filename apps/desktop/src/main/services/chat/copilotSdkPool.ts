@@ -8,7 +8,7 @@ import { captureWorkerFailure } from "../../sentry/workerFailures";
 import { reportCopilotProblem } from "./copilotSentry";
 import { markExpected } from "../../../shared/expectedError";
 import { resolveCopilotSdkRuntime } from "../ai/acpExecutables";
-import { pinnedToolNotReadyError } from "../ai/pinnedProviderTools";
+import { copilotRuntimeVersion, noteCopilotRuntimeStatus, pinnedToolNotReadyError } from "../ai/pinnedProviderTools";
 import { copilotVersionRejectionMessage, detectCopilotVersionRejection } from "../ai/providerVersionRejection";
 import { getPinnedToolStatus } from "../../../../../ade-cli/src/services/tools/pinnedTool";
 import { pinnedToolSelfUpdateEnv } from "../../../shared/pinnedToolSpawnEnv";
@@ -29,7 +29,7 @@ import type {
   CopilotSdkWorkerRequest,
   CopilotSdkWorkerResponse,
 } from "./copilotSdkProtocol";
-import { COPILOT_SDK_WAITERS, type CopilotSdkWaiterType } from "./copilotSdkProtocol";
+import { COPILOT_PERSON_ATTRIBUTED_WAITERS, COPILOT_SDK_WAITERS, isCopilotPersonAnswer, type CopilotSdkWaiterType } from "./copilotSdkProtocol";
 import { withCopilotCarriedEnv } from "../providerLogins/providerLoginCopilotEnv";
 
 type Waiter = { resolve: (value: unknown) => void; reject: (error: Error) => void; type: string };
@@ -91,7 +91,7 @@ function resolveWorkerPath(): string {
  * Copilot refusing to run because the organisation's managed settings require
  * a newer client, in the precise words (required and pinned versions, and that
  * only an ADE update helps); null for every other text. ADE never moves
- * Copilot past its pin: the runtime is paired with @github/copilot-sdk.
+ * Copilot past its pin: the runtime is paired with @microsoft/copilot-sdk.
  */
 export function copilotUpdateRequiredMessage(text: unknown, logger?: Logger): string | null {
   const rejection = detectCopilotVersionRejection(text);
@@ -102,7 +102,23 @@ export function copilotUpdateRequiredMessage(text: unknown, logger?: Logger): st
     reportedVersion: rejection.reportedVersion,
     pinnedVersion: pinned.version,
   });
-  return copilotVersionRejectionMessage(rejection, pinned.runningVersion ?? pinned.version);
+  // The pin is the SDK's version (2.0.4); the message names the runtime's.
+  return copilotVersionRejectionMessage(rejection, copilotRuntimeVersion());
+}
+
+/**
+ * A model Copilot will not run for this account, in words that point at the
+ * picker; null for every other text. Runtime 1.0.112 says it two ways: at
+ * create, when a reasoning effort is set, "Model 'x' does not support
+ * reasoning effort configuration. Use models.list …"; at send,
+ * `Execution failed: Model "x" is not available.` ADE only sends an effort
+ * the model's row lists, so the first means the model is not in the list.
+ */
+export function copilotModelUnavailableMessage(text: unknown): string | null {
+  if (typeof text !== "string") return null;
+  const match = text.match(/Model ['"]([^'"]+)['"] (?:does not support reasoning effort configuration|is not available)/);
+  if (!match) return null;
+  return `Copilot can't use ${match[1]} on this account. Pick another model in the model picker.`;
 }
 
 function poolKey(init: CopilotSdkWorkerInit): string {
@@ -193,7 +209,11 @@ async function create(init: CopilotSdkWorkerInit, logger?: Logger, initLimitMs?:
       else {
         // A runtime GitHub no longer accepts needs an ADE update, not a bug report.
         const updateRequired = copilotUpdateRequiredMessage(message.error, logger);
-        waiter.reject(updateRequired ? markExpected(new Error(updateRequired), "environment") : new Error(`Copilot SDK ${waiter.type} failed: ${message.error}`));
+        // A model the account cannot use is the person's pick to change, not a bug.
+        const modelUnavailable = waiter.type === "create" || waiter.type === "resume" ? copilotModelUnavailableMessage(message.error) : null;
+        waiter.reject(updateRequired ? markExpected(new Error(updateRequired), "environment")
+          : modelUnavailable ? markExpected(new Error(modelUnavailable), "user")
+            : new Error(`Copilot SDK ${waiter.type} failed: ${message.error}`));
       }
       return;
     }
@@ -206,8 +226,11 @@ async function create(init: CopilotSdkWorkerInit, logger?: Logger, initLimitMs?:
     }
     const waiter = COPILOT_SDK_WAITERS[message.type];
     const callback = bridge[WAITER_HANDLERS[message.type]];
-    const respond = (answer: unknown) => {
-      pooled.request(waiter.respondType, { waiterId: message.waiterId, [waiter.payloadKey]: answer }).catch((error) => logger?.warn("agent_chat.copilot_sdk_callback_failed", { error: error instanceof Error ? error.message : String(error) }));
+    const respond = (raw: unknown) => {
+      // Only the four prompts Copilot attributes carry a person's label.
+      const byPerson = isCopilotPersonAnswer(raw) && COPILOT_PERSON_ATTRIBUTED_WAITERS.has(message.type);
+      const answer = isCopilotPersonAnswer(raw) ? raw.answer : raw;
+      pooled.request(waiter.respondType, { waiterId: message.waiterId, [waiter.payloadKey]: answer, ...(byPerson ? { byPerson: true } : {}) }).catch((error) => logger?.warn("agent_chat.copilot_sdk_callback_failed", { error: error instanceof Error ? error.message : String(error) }));
     };
     void Promise.resolve(callback ? callback(message.chatId, message.waiterId, message.request) : waiter.fallback)
       .then(respond, (error) => {
@@ -229,7 +252,11 @@ async function create(init: CopilotSdkWorkerInit, logger?: Logger, initLimitMs?:
   // A caller with a limit (the sign-in check) must not leave a worker whose
   // runtime never answers running: past the limit it is disposed, and the
   // dispose kills it after its grace.
-  const initialized = pooled.request("init", init);
+  // The worker's init answers with the runtime's `getStatus` ({ version: "1.0.117", ... }).
+  const initialized = pooled.request("init", init).then((status) => {
+    noteCopilotRuntimeStatus(status);
+    return status;
+  });
   try {
     await (initLimitMs != null
       ? withinMs(initialized, initLimitMs, `The Copilot runtime did not start in ${Math.round(initLimitMs / 1000)} seconds.`)

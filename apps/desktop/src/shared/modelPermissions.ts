@@ -18,12 +18,17 @@
 
 import { CURSOR_AVAILABLE_MODE_IDS, formatCursorModeLabel } from "./cursorModes";
 import {
+  AGENT_CHAT_DEVIN_CHAT_PERMISSION_MODE_VALUES,
+  AGENT_CHAT_DEVIN_PERMISSION_MODE_DETAILS,
   AGENT_CHAT_DROID_PERMISSION_MODE_OPTIONS,
   AGENT_CHAT_MUSE_PERMISSION_MODE_DETAILS,
   AGENT_CHAT_MUSE_PERMISSION_MODE_VALUES,
   DEFAULT_MUSE_PERMISSION_MODE,
   droidPermissionModeFromLegacyPermissionMode,
+  isAgentChatDevinPermissionMode,
   legacyPermissionModeFromDroidPermissionMode,
+  type AgentChatAcpPermissionMode,
+  type AgentChatDevinPermissionMode,
   type AgentChatDroidPermissionMode,
   type AgentChatMusePermissionMode,
   type AgentChatPermissionMode,
@@ -101,6 +106,135 @@ export function legacyPermissionModeFromMusePermissionMode(
   }
 }
 
+const DEVIN_OPTIONS: ModelPermissionOption[] = AGENT_CHAT_DEVIN_CHAT_PERMISSION_MODE_VALUES.map((value) => ({
+  value,
+  label: AGENT_CHAT_DEVIN_PERMISSION_MODE_DETAILS[value].label,
+}));
+
+/**
+ * ADE's generic word as the Devin mode it has always run as. A chat sent the
+ * generic word through the ACP ladder, where `default` (and a `config-toml`
+ * that had no meaning) landed on accept-edits; a terminal sent `default` as
+ * `--permission-mode normal`. So `default` reads per surface.
+ */
+export function devinPermissionModeFromLegacyPermissionMode(
+  mode: AgentChatPermissionMode | string | null | undefined,
+  surface: "chat" | "cli",
+): AgentChatDevinPermissionMode | undefined {
+  switch (mode) {
+    case "plan": return "plan";
+    case "edit": return "accept-edits";
+    case "auto": return "smart";
+    case "full-auto": return "bypass";
+    case "default": return surface === "chat" ? "accept-edits" : "normal";
+    case "config-toml": return surface === "chat" ? "accept-edits" : undefined;
+    default: return undefined;
+  }
+}
+
+/** A Devin chat's stored ACP ladder value as the Devin mode it ran as. */
+export function devinPermissionModeFromAcpPermissionMode(
+  mode: AgentChatAcpPermissionMode | string | null | undefined,
+): AgentChatDevinPermissionMode | undefined {
+  switch (mode) {
+    case "plan": return "plan";
+    case "default":
+    case "auto-edit":
+      return "accept-edits";
+    case "auto": return "smart";
+    case "yolo": return "bypass";
+    default: return undefined;
+  }
+}
+
+/**
+ * A Devin mode as ADE's generic word, for the ladder, the `--permissions`
+ * flags and older readers. Ask is read-only, so it reads as plan.
+ */
+export function legacyPermissionModeFromDevinPermissionMode(
+  mode: AgentChatDevinPermissionMode | string | null | undefined,
+): AgentChatPermissionMode | undefined {
+  switch (mode) {
+    case "plan":
+    case "ask":
+      return "plan";
+    case "normal": return "default";
+    case "accept-edits": return "edit";
+    case "smart": return "auto";
+    case "bypass": return "full-auto";
+    default: return undefined;
+  }
+}
+
+/**
+ * The mode a Devin chat sets. Its ACP session has no `normal` (ask before
+ * edits), which only the terminal has, so a chat given it takes read-only Ask
+ * rather than the broader Code.
+ */
+export function devinChatPermissionMode(mode: AgentChatDevinPermissionMode): AgentChatDevinPermissionMode {
+  return mode === "normal" ? "ask" : mode;
+}
+
+/** A Devin chat's or terminal's stored permission fields. */
+export type DevinPermissionFields = {
+  devinPermissionMode?: string | null;
+  acpPermissionMode?: string | null;
+  permissionMode?: string | null;
+};
+
+/**
+ * The mode a Devin chat runs, read from whichever field is set in the order
+ * the runtime reads them: its own mode, then the ACP ladder value it was saved
+ * with, then the generic word, then Devin's own start mode (Code). The
+ * permission ladder, the agent ceiling and the lane-share lock read this, so
+ * the mode judged is always the mode run.
+ */
+export function devinChatModeFromFields(fields: DevinPermissionFields): AgentChatDevinPermissionMode {
+  const own = isAgentChatDevinPermissionMode(fields.devinPermissionMode) ? fields.devinPermissionMode : null;
+  return devinChatPermissionMode(
+    own
+    ?? devinPermissionModeFromAcpPermissionMode(fields.acpPermissionMode)
+    ?? devinPermissionModeFromLegacyPermissionMode(fields.permissionMode, "chat")
+    ?? "accept-edits",
+  );
+}
+
+/**
+ * The Devin mode a chat update sets, or null when the update leaves it to the
+ * generic word (or unchanged). Its own mode wins (a Normal stored as the Ask
+ * it runs as); an ACP value sent alone, by an older client, moves it too. The
+ * agent ceiling judges this same value before the update applies it.
+ */
+export function devinModeFromUpdate(update: DevinPermissionFields): AgentChatDevinPermissionMode | null {
+  if (isAgentChatDevinPermissionMode(update.devinPermissionMode)) {
+    return devinChatPermissionMode(update.devinPermissionMode);
+  }
+  if (update.permissionMode === undefined && update.acpPermissionMode !== undefined) {
+    return devinPermissionModeFromAcpPermissionMode(update.acpPermissionMode) ?? null;
+  }
+  return null;
+}
+
+/**
+ * The mode a Devin terminal runs: its own mode, else the generic word as the
+ * mode it always ran as. Null leaves Devin on its own configured default.
+ */
+export function devinTerminalModeFromFields(fields: DevinPermissionFields): AgentChatDevinPermissionMode | null {
+  if (isAgentChatDevinPermissionMode(fields.devinPermissionMode)) return fields.devinPermissionMode;
+  return devinPermissionModeFromLegacyPermissionMode(fields.permissionMode, "cli") ?? null;
+}
+
+/**
+ * The OpenCode word that matches a Devin mode, kept beside it so every reader
+ * of the shared ACP control (the composer ladder, handoff, older clients)
+ * agrees with the mode Devin runs.
+ */
+export function openCodePermissionModeFromDevinPermissionMode(mode: AgentChatDevinPermissionMode): "plan" | "edit" | "full-auto" {
+  if (mode === "plan" || mode === "ask") return "plan";
+  if (mode === "bypass") return "full-auto";
+  return "edit";
+}
+
 function isDroidProvider(provider: string): boolean {
   return provider === "droid" || provider === "factory";
 }
@@ -113,6 +247,7 @@ export function modelPermissionOptions(provider: string | null | undefined): Mod
   if (p === "cursor") return CURSOR_OPTIONS;
   if (isDroidProvider(p)) return DROID_OPTIONS;
   if (p === "muse") return MUSE_OPTIONS;
+  if (p === "devin") return DEVIN_OPTIONS;
   return OPENCODE_OPTIONS;
 }
 
@@ -124,6 +259,7 @@ export function defaultModelPermission(provider: string | null | undefined): str
   if (p === "cursor") return "agent";
   if (isDroidProvider(p)) return "auto-low";
   if (p === "muse") return DEFAULT_MUSE_PERMISSION_MODE;
+  if (p === "devin") return "accept-edits";
   return "edit";
 }
 
@@ -175,6 +311,7 @@ export function legacyPermissionToNative(provider: string | null | undefined, le
     return native ?? null;
   }
   if (p === "muse") return musePermissionModeFromLegacyPermissionMode(legacy) ?? null;
+  if (p === "devin") return devinPermissionModeFromLegacyPermissionMode(legacy, "chat") ?? null;
   // OpenCode / Pi / ACP tail: `default` and `auto` both mean the cautious
   // editing tier; `edit` is that tier's native name.
   switch (legacy) {
@@ -247,5 +384,6 @@ export function nativePermissionToCliMode(provider: string | null | undefined, n
     return legacyPermissionModeFromDroidPermissionMode(native as AgentChatDroidPermissionMode) ?? null;
   }
   if (p === "muse") return legacyPermissionModeFromMusePermissionMode(native) ?? null;
+  if (p === "devin") return legacyPermissionModeFromDevinPermissionMode(native) ?? null;
   return isModelPermissionValue(p, native) ? native : null;
 }

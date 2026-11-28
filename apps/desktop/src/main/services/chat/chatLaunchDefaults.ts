@@ -118,6 +118,7 @@ export function launchDefaultsFromSession(session: AgentChatSession, now = new D
     opencodePermissionMode: session.opencodePermissionMode ?? null,
     droidPermissionMode: session.droidPermissionMode ?? null,
     acpPermissionMode: session.acpPermissionMode ?? null,
+    ...(session.provider === "devin" ? { devinPermissionMode: session.devinPermissionMode ?? null } : {}),
     cursorModeId: session.cursorModeId ?? null,
     cursorConfigValues: session.cursorConfigValues ?? null,
     updatedAt: now.toISOString(),

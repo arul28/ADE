@@ -60,15 +60,14 @@ export function createProviderSignInCheck(deps: ProviderSignInCheckDeps) {
   const checkProviderSignIn = async (provider: string): Promise<SignInVerdict> => {
     switch (provider) {
       case "claude":
-      case "codex": {
+      case "codex":
+      case "droid": {
         const verdict = await checkCliSignInLive(provider);
         // What the CLI says now replaces what an older chat reported.
         if (verdict.state === "signed-in") reportProviderRuntimeReady(provider);
         if (verdict.state === "signed-out") reportProviderRuntimeAuthFailure(provider, verdict.reason ?? "Not signed in.");
         return verdict;
       }
-      case "droid":
-        return checkCliSignInLive("droid");
       case "cursor": {
         const auth = await deps.detectAuth();
         const keyEntry = auth.find(

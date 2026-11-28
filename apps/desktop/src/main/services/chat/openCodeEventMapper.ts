@@ -57,6 +57,51 @@ export type OpenCodeMappedEvent = {
 
 export type OpenCodeStructuredError = { type: string; message: string; status?: number };
 
+/**
+ * OpenCode's typed usage limits (`Session.StructuredError.type`). All arrive
+ * as HTTP 429 but none clears on a retry: the person has to switch model,
+ * connect a provider, or pay. `provider.rate-limit` is the transient one and
+ * stays out. 2.4.2 types each limit; 2.0.29 sends every one as
+ * `provider.quota`, with the Zen error name only in the response body.
+ */
+const OPENCODE_USAGE_LIMIT_TYPES = new Set([
+  "provider.free-limit",
+  "provider.go-limit",
+  "provider.budget-limit",
+  "provider.model-budget-limit",
+  "provider.chatgpt-limit",
+  "provider.chatgpt-workspace-limit",
+  "provider.quota",
+]);
+
+export type OpenCodeUsageLimit = {
+  /** `free-allowance`: an OpenCode Zen free model's allowance is used up. */
+  kind: "free-allowance" | "plan-limit";
+  /** OpenCode's own sentence, which already says what to do for plan limits. */
+  message: string;
+};
+
+/** The OpenCode usage limit an error reports, from its typed `type`, or null. */
+export function openCodeUsageLimit(error: unknown): OpenCodeUsageLimit | null {
+  const seen = new Set<unknown>();
+  const visit = (value: unknown, depth: number): OpenCodeUsageLimit | null => {
+    if (!value || typeof value !== "object" || seen.has(value) || depth > 4) return null;
+    seen.add(value);
+    const record = value as Record<string, unknown>;
+    if (typeof record.type === "string" && OPENCODE_USAGE_LIMIT_TYPES.has(record.type)) {
+      const body = (record.response as { body?: unknown } | undefined)?.body;
+      const free = record.type === "provider.free-limit"
+        || (record.type === "provider.quota" && typeof body === "string" && body.includes("FreeUsageLimitError"));
+      return {
+        kind: free ? "free-allowance" : "plan-limit",
+        message: typeof record.message === "string" ? record.message.trim() : "",
+      };
+    }
+    return visit(record.error, depth + 1) ?? visit(record.cause, depth + 1) ?? visit(record.data, depth + 1);
+  };
+  return visit(error, 0);
+}
+
 /** The session id any OpenCode event concerns, or null for server-wide events. */
 export function openCodeEventSessionId(event: OpenCodeEvent): string | null {
   const data = (event as { data?: unknown }).data;
@@ -326,7 +371,11 @@ export function createOpenCodeTurnMapper(args: {
       }
       case "session.retry.scheduled": {
         const data = event.data;
-        const delayMs = Math.max(0, data.at - Date.now());
+        // The provider's own wait (2.1.2+) when it gave one; else the scheduled time.
+        const providerDelayMs = data.error?.retryAfterMs;
+        const delayMs = typeof providerDelayMs === "number" && providerDelayMs > 0
+          ? providerDelayMs
+          : Math.max(0, data.at - Date.now());
         return [{
           liveOnly: true,
           event: {
