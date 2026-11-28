@@ -2,6 +2,7 @@ import { useEffect, useSyncExternalStore } from "react";
 import type { CloudAccountState, CloudFreeModelsState, CloudMachinesResult, CloudSponsoredChoice, CloudSponsoredConsent, CloudSponsoredState } from "../../shared/adeCloud";
 import { useAdeCloudEnabled } from "./cloudAccess";
 import { BRAND } from "../../shared/brand";
+import { AdeExpectedError } from "../../shared/expectedError";
 
 /**
  * The ADE Cloud account (plan, hours, disk, referral) for the always-on
@@ -99,6 +100,12 @@ export async function setCloudSponsoredConsent(consent: CloudSponsoredChoice, co
     throw error;
   }
   if (!next) throw new Error(`${BRAND.NAME} couldn't reach your account. Try again in a moment.`);
+  if ("refused" in next) {
+    // The server's reason (its hourly limit, a country without ads, a yes that needs a second confirm):
+    // the person's to read, not a failure. The account is read again, as for a refusal above.
+    if (current === generation) refreshCloudAccount();
+    throw new AdeExpectedError(next.message, "user");
+  }
   // Another account signed in meanwhile: this answer was the old account's.
   if (current !== generation) return;
   noteCloudSponsoredState(next);

@@ -431,8 +431,9 @@ function CloudHero({
   const parts = heroBalanceParts(account);
   const computers = cloudAccountComputers(account);
   // The free plan refused on this computer (another account used its free hours): one sentence from the server.
+  // Free only: on a paid plan the refusal no longer applies, and its sentence offers a smaller plan.
   const freePlan = cloudFreePlanOf(account);
-  const blockedSentence = freePlan.state === "refused" ? freePlan.sentence ?? null : null;
+  const blockedSentence = account.plan === "free" && freePlan.state === "refused" ? freePlan.sentence ?? null : null;
   // The free plan's GitHub rules hold its hours: one line here, the plan card says what to do.
   const githubLine = account.rules === "free" && freePlan.github ? cloudFreeGithubHeroLine(freePlan.github) : null;
   const period = heroPeriodChip(account);

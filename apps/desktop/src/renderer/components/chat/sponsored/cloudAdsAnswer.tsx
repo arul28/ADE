@@ -3,6 +3,9 @@ import type { CloudAccountState } from "../../../../shared/adeCloud";
 import { CLOUD_ADS_WORDS } from "../../../../shared/cloudAdPriceWords";
 import { cloudAccountGeneration, cloudAccountNow, setCloudSponsoredConsent } from "../../../state/cloudAccountStore";
 import { confirmDialog } from "../../ui/dialog";
+import { expectedErrorKind } from "../../../../shared/expectedError";
+import { ipcErrorMessage } from "../../../lib/format";
+import { READABLE_TOAST_DURATION_MS, showToast } from "../../app/toast/toastStore";
 
 /**
  * The person's answers to Pricing v3's ads notice and switch, saved on the
@@ -44,4 +47,22 @@ export async function keepCloudAds(account: Pick<CloudAccountState, "sponsored">
   const since = cloudAccountGeneration();
   const consent = account.sponsored?.consent === "granted" ? "granted" : "notice";
   await setCloudSponsoredConsent(consent, false, since, true);
+}
+
+/** One notice for every ads answer: a repeated click updates it instead of stacking another. */
+const ADS_ANSWER_TOAST_ID = "cloud-ads-answer";
+
+/**
+ * Why an ads answer didn't save. A refusal the server gives a reason for (its
+ * hourly limit, a country without ads, a yes that needs a second confirm) is
+ * an answer: a plain notice with that reason, no Report. Anything else is a
+ * failure and reports as one.
+ */
+export function showCloudAdsAnswerFailure(error: unknown, title: string): void {
+  const message = ipcErrorMessage(error) || "Try again in a moment.";
+  if (expectedErrorKind(error) === "user") {
+    showToast({ id: ADS_ANSWER_TOAST_ID, tone: "info", title, message, durationMs: READABLE_TOAST_DURATION_MS });
+    return;
+  }
+  showToast({ id: ADS_ANSWER_TOAST_ID, tone: "error", title, message });
 }
