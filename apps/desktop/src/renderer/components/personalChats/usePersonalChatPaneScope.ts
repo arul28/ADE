@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type {
   AgentChatModelCatalog,
   OpenProjectBinding,
@@ -146,7 +146,11 @@ export function usePersonalChatPaneScope(
   }, [enabled, loadModelCatalog, targetKey]);
 
   // The picker's reads and Refresh for this bucket go to this pane's machine.
-  useEffect(() => {
+  // A layout effect, so it is registered before any child's ordinary effect
+  // (the composer's first cached read) runs: React runs every layout effect in
+  // the tree before the first passive one, while children's passive effects
+  // run before this parent's.
+  useLayoutEffect(() => {
     if (!machineId) return;
     return registerPersonalCatalogReader(
       personalCatalogScopeKey,
