@@ -1,8 +1,6 @@
 import { noteOutsideAgentWork } from "./adPrice";
 import type { GravityEnv } from "./gravity";
 import {
-  CLOUD_PRICING_HEADER,
-  CLOUD_PRICING_VERSION,
   CLOUD_CHAT_MESSAGE_MAX_CHARS,
   CLOUD_CHAT_MESSAGE_PRUNE_MS,
   CLOUD_CHAT_MESSAGE_TTL_MS,
@@ -24,7 +22,7 @@ import {
   type CloudTierId,
   type CloudWakeOutcome,
 } from "./contract";
-import { ROW_ID, UNREADABLE_REQUEST_MESSAGE, UUID_PATTERN, badRequest, clippedText, fail, json, readJson, shortString } from "./http";
+import { ROW_ID, UNREADABLE_REQUEST_MESSAGE, UUID_PATTERN, badRequest, clippedText, fail, json, knowsPricingV3, readJson, shortString } from "./http";
 import { addLaunchMessage, cancelLaunchMessageStatement, LAUNCH_MESSAGE_ID, launchMessageOf } from "./launchMessages";
 import { activeContinueLaunch, githubOriginOf, parseAttachments, parseSignIn, recordOf, type LaunchRow, type ParsedLaunchRequest } from "./launches";
 import { draftsFull, insertDraft, r2KeyOf } from "./launchFiles";
@@ -678,7 +676,7 @@ async function handleSend(request: Request, env: CloudEnv, userId: string, machi
   // `origin: "mcp"`: an outside agent (ADE MCP) sending; on the free plan it can't wake or start a computer.
   const input: SendInput = {
     messageId, text, attachments, provider, modelId, settings, sizeId, outsideAgent: body.origin === "mcp",
-    restoresLastSize: request.headers.get(CLOUD_PRICING_HEADER)?.trim() === CLOUD_PRICING_VERSION,
+    restoresLastSize: knowsPricingV3(request),
   };
   // The chat's computer, or the one a move took its lane to; `held` while a move of it runs.
   const { computer, held, landsOn } = await queueComputerOf(env, userId, chat);

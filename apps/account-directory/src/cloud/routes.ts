@@ -85,8 +85,6 @@ import {
   type CloudInstance,
   type CloudPlanId,
   CLOUD_INSTANCE_ID,
-  CLOUD_PRICING_HEADER,
-  CLOUD_PRICING_VERSION,
 } from "./contract";
 import { commandWith, overPlanInForce, readPlanCleanupChoiceIds, readPlanCleanupPick, readResult, restingBackupState, unfreezeComputer } from "./planCleanup";
 import { deleteBackupsForLane, deleteBackupsWithComputer, markRestedWithBackups, routeLaneBackups } from "./laneBackups";
@@ -2343,7 +2341,7 @@ async function routeCloudRequest(request: Request, env: CloudEnv, waitUntil?: Cl
       : fail("unauthorized", "Sign in to DAEX to use DAEX Cloud.", 401);
   }
   const routed = await routeAccountRequest(request, env, url, path, caller.userId, waitUntil);
-  return request.headers.get(CLOUD_PRICING_HEADER)?.trim() === CLOUD_PRICING_VERSION ? routed : todaysOutOfHours(env, caller.userId, routed);
+  return knowsPricingV3(request) ? routed : todaysOutOfHours(env, caller.userId, routed);
 }
 
 /** The sentences only `outOfHours` writes when it names no GitHub hold: the ones an old app reads as before Pricing v3. */

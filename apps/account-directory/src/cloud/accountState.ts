@@ -7,7 +7,8 @@ import { adsCountryHas } from "./gravity";
 import { CREDIT_SCALE, PHONE_MILLI_PER_MINUTE_V3 } from "./plans";
 import { sponsoredRequester } from "./sponsoredConsent";
 import { timedWakesCancelledOf } from "./accountNotices";
-import { CLOUD_PRICING_HEADER, CLOUD_PRICING_VERSION, type CloudAccountState } from "./contract";
+import type { CloudAccountState } from "./contract";
+import { knowsPricingV3 } from "./http";
 import { RECENT_USE_DAYS, recentUsedMilli } from "./diskUsage";
 import { freePlanOf } from "./freePlan";
 import { freePlanGithubOf } from "./freePlanGithub";
@@ -105,7 +106,7 @@ export async function buildAccountState(env: CloudEnv, userId: string, now: numb
   // Sponsored cards (`gravity.ts`): left out while the switch doesn't reach the account. A read that fails never costs the account read.
   const who = sponsoredRequester(request ?? null);
   // Read before Pricing v3's state below: an older app (no `X-ADE-Pricing: 3`) gets today's Free rule.
-  const knowsV3 = request?.headers.get(CLOUD_PRICING_HEADER)?.trim() === CLOUD_PRICING_VERSION;
+  const knowsV3 = request ? knowsPricingV3(request) : false;
   const sponsoredRead = await sponsoredAccountState(env, account, who, now, { legacy: !knowsV3 }).catch((error: unknown) => {
     reportCloudFailure("cloud.sponsored.state_failed", { userId, message: error instanceof Error ? error.message : "unknown" });
     return undefined;
