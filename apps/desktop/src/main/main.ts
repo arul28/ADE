@@ -11278,7 +11278,11 @@ app.whenReady().then(async () => {
       return;
     }
     // Only a list the account answered can say the repository isn't there.
-    if (!project) throw new Error(list?.state === "ready" ? SAVED_CHAT_NO_REPOSITORY_MESSAGE : SAVED_CHAT_OPEN_FAILED_MESSAGE);
+    if (!project) {
+      throw list?.state === "ready"
+        ? new AdeExpectedError(SAVED_CHAT_NO_REPOSITORY_MESSAGE, "user")
+        : new Error(SAVED_CHAT_OPEN_FAILED_MESSAGE);
+    }
     const host = await takeHost();
     if (!host || host.win.isDestroyed()) throw new Error(SAVED_CHAT_OPEN_FAILED_MESSAGE);
     foregroundAttentionWindow(host.win);

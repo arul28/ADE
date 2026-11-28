@@ -31,14 +31,17 @@ project and session.
   `activityBoardColumn.cases.json`), `activityStateGroup.cases.json`,
   `apps/desktop/src/shared/activityCatalog.ts` (events and default policy).
 - `apps/desktop/src/main/services/attention/` — `attentionAccountCoordinator.ts`
-  (desktop reads and writes), `remoteProjectIdentity.ts`,
-  `attentionOpenErrors.ts`, `userActivityProbe.ts`.
+  (desktop reads and writes), `attentionItemRouting.ts` (an item's destination,
+  and `openRemoteAttentionItem`: which route opens an item from another
+  machine), `remoteProjectIdentity.ts`, `attentionOpenErrors.ts`,
+  `userActivityProbe.ts`.
 - `apps/desktop/src/main/services/deeplinks/localProjectResolution.ts`,
   `projectNavigationWindowSelection.ts` — opening an item.
 - `apps/desktop/src/renderer/components/activity/` — `ActivityPanel.tsx`,
   `HeaderActivityControl.tsx`, `ActivityPane.tsx`, `ActivityCard.tsx` (read its
   header comment before reusing `SessionCard`), `activityPriority.ts`,
-  `activityPresentation.ts`, `useActivitySync.ts`; state in
+  `activityPresentation.ts`, `useActivitySync.ts`, `useDeletedCloudComputers.ts`
+  (which offline machines are deleted DAEX Cloud computers); state in
   `renderer/state/activityStore.ts`.
 - `apps/desktop/src/renderer/webclient/adapter/attention.ts` — the web reader.
 - `apps/push-relay/src/attention.ts`, `attentionAuth.ts`, `liveActivity.ts`,
@@ -60,7 +63,8 @@ project and session.
   event).
 - Account views never assume the open project or machine is the whole account.
 - Opening an item from another machine pairs, connects and opens, and names the
-  step that failed.
+  step that failed. A chat whose computer can't answer opens from its saved
+  copy instead, and a machine the account no longer lists is never paired.
 - Remote items never run a current-host App Intent.
 - Previews and Live Activity content honor `hideDetails`.
 
@@ -326,6 +330,22 @@ shape. A cross-machine item never rebinds the working window
 (`selectWindowForProjectNavigation`). `describeAttentionOpenFailure` names the
 failed step (`pair`, `connect`, `open`); `RemoteProjectNotFoundError` is a class
 because recovery branches on it.
+
+`openRemoteAttentionItem` picks the route. For an offline item it first asks
+the account two reads that wake nothing: whether the account still lists the
+machine, and the chat's saved copy. A machine the account no longer lists, or a
+saved copy that names its DAEX Cloud computer deleted, is never paired: the
+chat opens from the saved copy, and any other row (a CLI session, a PR) fails
+with one sentence. Otherwise the machine is paired as before; when that fails
+(asleep, unreachable) the saved copy opens, then the sleeping computer's
+repository on DAEX Cloud. A saved copy opens in a window already showing its
+repository (never one bound to the gone machine), else this computer's copy of
+the repository, else the repository's DAEX Cloud tab, as a Work target with
+`savedCopy`; Work opens it once the copy lists, with the Work list's resting
+banner, or says in one toast that it couldn't. A window opened for an attempt
+that failed closes, so the person stays where they were. The panel, the header
+note and the detail sheet label a deleted computer's rows "computer deleted,
+chats saved" (`useDeletedCloudComputers`), not "last-known state".
 
 - **Presence** (`lib/presenceReporter.ts`): foreground, ambient surface visible,
   visible item ids, `userActive`; every 30 s visible, 120 s hidden, plus on focus

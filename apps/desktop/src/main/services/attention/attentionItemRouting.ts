@@ -5,6 +5,7 @@ import type {
 } from "../../../shared/types";
 import { ATTENTION_CONTRACT_VERSION } from "../../../shared/types/attention";
 import { BRAND } from "../../../shared/brand";
+import { AdeExpectedError } from "../../../shared/expectedError";
 import { remoteProjectRootPathsMatch } from "./remoteProjectIdentity";
 
 const MAX_ATTENTION_ACTIONS = 12;
@@ -333,7 +334,8 @@ export async function openRemoteAttentionItem(
     saved = copy;
     if (listed === false || copy?.computerDeleted) {
       if (copy) return deps.openSavedChat(copy);
-      throw new Error(ATTENTION_MACHINE_GONE_MESSAGE);
+      // An answer, not a defect: Sentry keeps it out of issues.
+      throw new AdeExpectedError(ATTENTION_MACHINE_GONE_MESSAGE, "user");
     }
   }
   try {
