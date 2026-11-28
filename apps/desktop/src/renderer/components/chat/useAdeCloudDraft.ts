@@ -86,12 +86,13 @@ export function adeCloudAccountBlock(
   if (hold) return { tone: "blocked", message: block.message, short: block.short, actions: [], hold };
   const upgrade: AdeCloudTrayAction[] = account.rules === "free" ? ["upgrade"] : [];
   // Out of credits with ads off where they're shown: with ads on, a message starts a Small for free.
-  // The person's other way out is the Settings switch, so it sits beside Upgrade.
+  // That free way out (the Settings switch's answer) comes first: a narrow tray keeps only its first
+  // action, and it must never hide the one that costs nothing. Upgrade follows it.
   const ads = block.code === "out_of_hours" ? cloudAdsViewOf(account) : null;
   const adsOn: AdeCloudTrayAction[] = ads?.available && !ads.on ? ["ads-on"] : [];
   const actions: AdeCloudTrayAction[] = block.code === "computer_limit"
     ? ["computer-limit"]
-    : [...(upgrade.length ? upgrade : ["settings" as const]), ...adsOn];
+    : [...adsOn, ...(upgrade.length ? upgrade : ["settings" as const])];
   return { tone: "blocked", message: block.message, short: block.short, actions };
 }
 
