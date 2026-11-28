@@ -27,6 +27,7 @@ import { type CloudSignInStatus } from "../../../shared/cloudSignIns";
 import type { CloudGitPreflight } from "../../../shared/cloudGitCredential";
 import { IPC } from "../../../shared/ipc";
 import { isGravityUrl, type CloudFreeModelsSeenRequest, type CloudFreeModelsState, type CloudAdProofAnswer, type CloudAdSentRequest, type CloudSponsoredAdAnswer, type CloudSponsoredAdRequest, type CloudSponsoredHideRequest, type CloudSponsoredSeenRequest, type CloudSponsoredState, type CloudSponsoredRefusal } from "../../../shared/adeCloud";
+import type { CloudPhoneState } from "../../../../../account-directory/src/cloud/contract";
 import { CloudApiError, cloudSponsoredRefusalOf, createCloudApiClient } from "../../../shared/cloudApiClient";
 import { CLOUD_CHAT_MESSAGE_ID_PATTERN, type CloudChatSendAnswer } from "../../../shared/adeCloudMachine";
 import { isCloudTierId } from "../../../shared/cloudTiers";
@@ -318,6 +319,19 @@ export function registerCloudIpc(args: {
     } catch (error) {
       logger.info("cloud.sponsored_seen_failed", { error: getErrorMessage(error) });
     }
+  });
+  // The account's cloud iPhone through the account server, for a pane whose
+  // chat's computer can't answer: the phone is the account's, so no pin.
+  ipcMain.handle(IPC.cloudPhoneAccountState, async (event): Promise<CloudPhoneState | null> => {
+    if (!isTrustedAdeRendererSenderOrWarn(event, logger, IPC.cloudPhoneAccountState)) return null;
+    return await accountApi().phoneState();
+  });
+  ipcMain.handle(IPC.cloudPhoneAccountStop, async (event, arg: { phoneId?: unknown } | undefined): Promise<{ stopped: boolean }> => {
+    if (!isTrustedAdeRendererSenderOrWarn(event, logger, IPC.cloudPhoneAccountStop)) return { stopped: false };
+    const phoneId = typeof arg?.phoneId === "string" && arg.phoneId.length <= 128 ? arg.phoneId : undefined;
+    const answer = await accountApi().phoneStop(phoneId);
+    logger.info("cloud.phone_account_stop", { stopped: answer.stopped });
+    return answer;
   });
   // A hidden card, for the formats' A/B test: an account call, no machine pin.
   ipcMain.handle(IPC.cloudSponsoredHide, async (event, arg: CloudSponsoredHideRequest | undefined): Promise<void> => {

@@ -31214,14 +31214,21 @@ async function runServe(
           },
         };
         const sources = { projectRegistry, scopeRegistry: readyScopes };
-        const [facts, nextWakeAt] = await Promise.all([
+        const [facts, nextWakeAt, phoneAwake] = await Promise.all([
           readMachineBusyFacts({ ...sources, personalChatScope }),
           readMachineNextScheduledWakeAt({ ...sources, personalChatScope }),
+          // A live cloud iPhone this brain drives: a person's taps reach the phone, never this brain.
+          import("../../desktop/src/main/services/adeActions/registry")
+            .then(({ cloudPhoneKeepsComputerAwake }) => cloudPhoneKeepsComputerAwake())
+            .catch((error: unknown) => {
+              headlessProjectLogger.warn("cloud.keep_awake_phone_read_failed", { error: error instanceof Error ? error.message : String(error) });
+              return false;
+            }),
         ]);
         const { busy, reasons, waitingOnPerson } = cloudKeepAwakeModule.decideCloudBusy({
           ...facts,
           setupRunning: cloudKeepAwakeModule.cloudReadySetupRunning(layout.adeDir),
-          holds: cloudKeepAwakeModule.cloudBusyHolds(layout.adeDir),
+          holds: [...cloudKeepAwakeModule.cloudBusyHolds(layout.adeDir), ...(phoneAwake ? [cloudKeepAwakeModule.CLOUD_PHONE_BUSY_REASON] : [])],
         }, Date.now());
         cloudActivityReporter?.noteAgents(facts);
         // A timer soon keeps it awake too (keep-awake adds "schedule"); a later
