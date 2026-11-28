@@ -7936,6 +7936,39 @@ describe("Pricing v3's ad price", () => {
       expect(usedMilli(harness) - before).toBe(30 * 500);
     });
 
+    // A wake through a request (a person's start, a client's read that sees it running) goes on the price
+    // `/cloud/account` answers in the wake's own batch: no part of a minute runs at the rate it slept at.
+    it.each<[string, "ad" | "full" | "mac", { rate: number; adFull: number | null }, number]>([
+      ["a Medium that slept at its full price wakes into the price with ads", "ad", { rate: 800, adFull: 1000 }, 13],
+      ["a Medium that slept at the price with ads wakes into its full price", "full", { rate: 1000, adFull: null }, 17],
+      ["a Mac whose start finds its session ready wakes into the price with ads: minute one costs 4, not 5", "mac", { rate: 400 * 60, adFull: 500 * 60 }, 400],
+    ])("a wake is on its price at once, before any tick: %s", async (_name, kind, price, charged) => {
+      const before = usedMilli(harness);
+      if (kind === "mac") {
+        seedMac({ status: "starting", awake_since: null, mac_state: "starting" });
+        harness.insert("cloud_ad_targets", { target: MAC, user_id: OWNER, proof_at: clock, updated_at: clock });
+        clock = t0 + 10_000;
+        Object.assign(session, { ready_at: new Date(clock).toISOString() });
+        expect((await harness.send(OWNER, "POST", `/cloud/instances/${MAC}/start`, {})).status).toBe(200);
+        expect(computer(harness, MAC)).toMatchObject({ status: "running", awake_since: clock });
+        expect(priced(MAC)).toEqual(price);
+        endAt(clock + 50_000);
+        await tickAt(clock + 55_000);
+        expect(computer(harness, MAC).status).toBe("stopped");
+      } else {
+        const id = "medium0001";
+        seedComputer(harness, { instance_id: id, cpu: 4, memory_gb: 8, status: "stopped", awake_since: null, ...(kind === "ad" ? { multiplier_milli: 1000 } : { multiplier_milli: 800, ad_full_milli: 1000 }) });
+        provide(harness, id, "stopped").resources = { cpu: 4, memory: 8, disk: 4 };
+        // A message counted a minute ago (its window open), or three hours ago (over).
+        harness.insert("cloud_ad_targets", { target: id, user_id: OWNER, proof_at: clock - (kind === "ad" ? MINUTE : 3 * HOUR), updated_at: clock });
+        expect((await harness.send(OWNER, "POST", `/cloud/instances/${id}/start`, {})).status).toBe(200);
+        expect(priced(id)).toEqual(price);
+        clock += MINUTE;
+        expect((await harness.send(OWNER, "POST", `/cloud/instances/${id}/stop`, {})).status).toBe(200);
+      }
+      expect(usedMilli(harness) - before).toBe(charged);
+    });
+
     it("a Mac the webhook moves to running is on its price at once: with ads on and a proof in its window, minute one costs 4, not 5", async () => {
       seedMac({ status: "starting", awake_since: null, mac_state: "starting" });
       // A person's message already counted for it (its window open); its row still holds the full rate.
