@@ -725,7 +725,21 @@ describe("ADE Cloud account", () => {
       ["the provider answered a list without its data", () => {
         harness.net.once.push({ match: /GET .*\/instances$/, reply: harness.net.reply({}) });
       }, () => {}, [INSTANCE]],
-    ] as Array<[string, () => void, () => void, string[]]>).map(([label, before, between, listed]): [string, () => Promise<void>] => [
+      // A provider whose key is missing while the account has computers of its kind: a failed read, never an empty part.
+      ["the Linux provider's key is missing while the account has a Linux computer", () => {
+        Object.assign(harness.env, { NOMAC_API_KEY: "nmk_test", MAC_COMPUTERS: "all", AGENT37_API_KEY: undefined });
+      }, () => {}, 503],
+      ["the Mac provider's key is missing while the account has a Mac", () => {
+        seedComputer(harness, {
+          instance_id: "mac0123456789abcdef0123456789abcdef", provider: "nomac", os: "mac", type: "mac", status: "stopped", status_changed_at: NOW - HOUR,
+          awake_since: null, mac_state: "stopped", machine_key: "mk-mac",
+        });
+      }, async () => {
+        // The tick neither takes the Mac for gone (Agent 37 answers 404 for its id) nor closes its row.
+        await harness.tick();
+        expect(computer(harness, "mac0123456789abcdef0123456789abcdef").deleted_at).toBeNull();
+      }, 503],
+    ] as Array<[string, () => void, () => void | Promise<void>, string[] | number]>).map(([label, before, between, listed]): [string, () => Promise<void>] => [
       `the computer list is never an earlier answer this server can't stand by: ${label}`, async () => {
         shareCaches();
         seedComputer(harness, { status_changed_at: NOW - HOUR });
@@ -736,7 +750,7 @@ describe("ADE Cloud account", () => {
           return answer.ok ? ((await answer.json()) as { data: Array<{ id: string }> }).data.map((entry) => entry.id).sort() : answer.status;
         };
         await ids();
-        between();
+        await between();
         expect(await ids()).toEqual(listed);
       },
     ]),
