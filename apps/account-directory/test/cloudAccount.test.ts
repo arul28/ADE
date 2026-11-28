@@ -7570,7 +7570,58 @@ describe("Pricing v3's ad price", () => {
     expect(priced()).toEqual({ rate: 0, adFull: 500 });
   });
 
-  it("an outside agent's computer keeps the full price until the idle report after a busy one, whatever order reports come in, or 30 minutes with no turn", async () => {
+  it("an old brain's report without fullPriceWork counts as none; unreadable values are none; a late report never undoes a newer one; at pricing_v3 off nothing is kept", async () => {
+    seedComputer(harness, { multiplier_milli: 500 });
+    seedComputer(harness, { instance_id: SECOND, multiplier_milli: 500 });
+    provide(harness);
+    provide(harness, SECOND);
+    saveChat("chat-1");
+    saveChat("chat-2", SECOND);
+    const report = (id: string, extra: Row, reportedAt: number) =>
+      from(CLOUD_NET)("POST", `/cloud/instances/${id}/activity`, { busy: true, idleSince: null, sleepsAt: null, runningAgents: 1, reportedAt, ...extra });
+    const target = (id: string) => harness.rows("select full_work from cloud_ad_targets where target = ?", id);
+
+    expect(await sent({ messageId: "m-1" })).toEqual({ counted: true });
+    expect(priced()).toEqual({ rate: 0, adFull: 500 });
+    // A new brain names a CLI session: the full price.
+    clock += 1000;
+    expect((await report(INSTANCE, { fullPriceWork: ["cli_session"] }, clock)).status).toBe(200);
+    expect(target(INSTANCE)).toEqual([{ full_work: '["cli_session"]' }]);
+    expect(priced().rate).toBe(500);
+    // The same computer now runs an older brain: no field means none, the ad price comes back.
+    clock += 1000;
+    expect((await report(INSTANCE, {}, clock)).status).toBe(200);
+    expect(target(INSTANCE)).toEqual([{ full_work: "[]" }]);
+    expect(priced()).toEqual({ rate: 0, adFull: 500 });
+    // Unreadable values (null, a string, an object) are none too.
+    for (const bad of [null, "cli_session", { cli_session: true }]) {
+      clock += 1000;
+      expect((await report(INSTANCE, { fullPriceWork: ["automation"] }, clock)).status).toBe(200);
+      expect(priced().rate).toBe(500);
+      clock += 1000;
+      expect((await report(INSTANCE, { fullPriceWork: bad }, clock)).status).toBe(200);
+      expect(priced().rate).toBe(0);
+    }
+    // A late new-brain report (older reportedAt) never undoes the old brain's newer none.
+    expect((await report(INSTANCE, { fullPriceWork: ["cli_session"] }, clock - 500)).status).toBe(200);
+    expect(priced().rate).toBe(0);
+    // A computer with no kept row: an old brain's report adds none, and its price is untouched.
+    const before = target(SECOND);
+    expect((await report(SECOND, {}, clock)).status).toBe(200);
+    expect(target(SECOND)).toEqual(before);
+    expect(priced(SECOND).rate).toBe(500);
+    // At pricing_v3 off, a new brain's work is never kept (nothing turns into a price later).
+    setting("pricing_v3", "off");
+    Object.assign(harness.env, { PRICING_V3: "off" });
+    clock += 1000;
+    expect((await report(SECOND, { fullPriceWork: ["cli_session"] }, clock)).status).toBe(200);
+    expect(target(SECOND)).toEqual(before);
+  });
+
+  it.each([
+    { name: "nothing else runs", busyWithoutAgent: false },
+    { name: "a waiting provider sign-in keeps the brain busy", busyWithoutAgent: true },
+  ])("an outside agent's computer keeps the full price until the report with no agent after its turn ($name), whatever order reports come in, or 30 minutes with no turn", async ({ busyWithoutAgent }) => {
     harness.env.CLOUD_CHAT_MASTER_KEY = Buffer.alloc(32, 9).toString("base64");
     harness.env.CLOUD_CHATS = memoryBucket();
     harness.exec("update cloud_accounts set plan = 'paid', paid_plan = 'plus', stripe_customer_id = 'cus_1', stripe_subscription_id = 'sub_1', stripe_status = 'active' where user_id = ?", OWNER);
@@ -7583,9 +7634,12 @@ describe("Pricing v3's ad price", () => {
     provide(harness, id, "running");
     saveChat("chat-x", id, "key-x");
     const seen = () => harness.exec("update machines set last_seen_at = ? where machine_key = 'key-x'", clock);
-    const report = (busy: boolean, reportedAt: number) =>
+    // `turn`: the agent's turn runs. A waiting sign-in (`claude setup-token`) keeps the brain busy with no agent.
+    const report = (turn: boolean, reportedAt: number) => {
+      const busy = turn || busyWithoutAgent;
       // From the computer's own network (a report sets it), never the person's.
-      from(CLOUD_NET)("POST", `/cloud/instances/${id}/activity`, { busy, idleSince: busy ? null : reportedAt - 1000, sleepsAt: busy ? null : reportedAt + HOUR, runningAgents: busy ? 1 : 0, reportedAt });
+      return from(CLOUD_NET)("POST", `/cloud/instances/${id}/activity`, { busy, idleSince: busy ? null : reportedAt - 1000, sleepsAt: busy ? null : reportedAt + HOUR, runningAgents: turn ? 1 : 0, reportedAt });
+    };
     const onAd = () => priced(id).adFull != null;
 
     // A person's proof: the agent's work holds the full price while its turn may still begin.
@@ -7605,7 +7659,7 @@ describe("Pricing v3's ad price", () => {
     expect(await sent({ instanceId: id, chatId: "chat-x", messageId: "p-2" })).toEqual({ counted: true });
     expect((await fromHome("POST", "/cloud/chats/key-x/chat-x/messages", { messageId: "a-1", text: "Run the tests.", origin: "mcp" })).status).toBe(201);
     expect(onAd()).toBe(false);
-    // Idle before the turn began (the brain hadn't picked the message up): still full.
+    // No agent before the turn began (the brain hadn't picked the message up): still full.
     clock += 60_000;
     expect((await report(false, clock)).status).toBe(200);
     expect(onAd()).toBe(false);
@@ -7613,11 +7667,11 @@ describe("Pricing v3's ad price", () => {
     const busyAt = clock;
     expect((await report(true, busyAt)).status).toBe(200);
     expect(onAd()).toBe(false);
-    // An idle report written before the busy one, arriving late, never ends it.
+    // A report with no agent written before the turn's, arriving late, never ends it.
     clock += 60_000;
     expect((await report(false, busyAt - 30_000)).status).toBe(200);
     expect(onAd()).toBe(false);
-    // The idle report after the turn ends it: the price with ads.
+    // The report with no agent after the turn ends it, busy or not: the price with ads.
     expect((await report(false, clock)).status).toBe(200);
     expect(onAd()).toBe(true);
   });

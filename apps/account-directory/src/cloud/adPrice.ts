@@ -41,7 +41,7 @@ import { isPendingId, logCloud, reportCloudFailure, restartStretchAtStatements, 
  *    account that pays for the computer, once per (account, chat, turn);
  * 3. its brain reports no full-price work while it is awake (an agent CLI
  *    session, an automation), and no outside agent sent it a message through
- *    the account server since its last idle report.
+ *    the account server whose turn may still run (`noteActivityReport`).
  *
  * The rate lives on the computer row (`multiplier_milli`) and the meter's
  * stretches charge it, as a resize does: this module is the one writer that
@@ -63,7 +63,7 @@ export type AdTargetRow = {
   full_work_at: number | null;
   /** An outside agent sent one of its chats a message through the account server (`chatMessages.ts`), or made it. */
   outside_at: number | null;
-  /** The brain's first busy report after that message (its turn began); its next idle report ends the hold. */
+  /** The brain's first report with an agent running after that message (its turn began); its next report with no agent and no full-price work ends the hold. */
   outside_busy_at: number | null;
 };
 
@@ -146,9 +146,9 @@ export function readFullPriceWork(value: unknown): CloudFullPriceWork[] {
   return CLOUD_FULL_PRICE_WORK.filter((kind) => list.includes(kind));
 }
 
-/** An outside agent's message holds the full price at most this long with no idle report (a brain that never sent one). */
+/** An outside agent's message holds the full price at most this long with no report that ends its turn (a brain that never sent one). */
 const OUTSIDE_AGENT_HOLD_MS = 6 * 60 * 60_000;
-/** An outside agent's message whose turn never began (no busy report since) holds the full price this long. */
+/** An outside agent's message whose turn never began (no report with an agent running since) holds the full price this long. */
 export const OUTSIDE_AGENT_NO_TURN_MS = 30 * 60_000;
 
 export type PriceDecision = { now: "ad" | "full"; reason: CloudFullPriceReason | null; adUntil: number | null };
@@ -191,8 +191,8 @@ export function decidePrice(
   // computer's sleep clears it (`statusChangeStatements`). Not the stretch, which every rate move restarts.
   const work = awakeSince != null ? readFullPriceWork(target?.full_work ?? null) : [];
   if (work.length) return { now: "full", reason: work[0]!, adUntil: null };
-  // An outside agent's message (or computer) through the account server: until the brain's idle report
-  // after the turn it began, whatever order other reports came in (`noteActivityReport`).
+  // An outside agent's message (or computer) through the account server: until the brain's report with no
+  // agent after the turn it began, whatever order other reports came in (`noteActivityReport`).
   if (awakeSince != null && outsideHolds(target, now)) return { now: "full", reason: "outside_agent", adUntil: null };
   if (live) return { now: "ad", reason: null, adUntil: until };
   const unverified = target?.unverified_at != null && target.unverified_at >= (proof ?? 0) && target.unverified_at + ctx.windowMs > now;
@@ -730,17 +730,22 @@ async function v3Reaches(env: GravityEnv, userId: string): Promise<boolean> {
 /**
  * The newest activity report of a computer's brain (`POST .../activity`, one
  * sent late never comes here): the full-price work it names, and the turn of
- * an outside agent's message. A busy report after that message means its turn
- * began; the idle report after it ends the hold. Moves the computer to the
- * price it now has. Never fails the report.
+ * an outside agent's message. A report with an agent running after that
+ * message means its turn began; the next one with no agent and no full-price
+ * work ends the hold. Not the brain's busy flag: a waiting provider sign-in
+ * or a lane launch keeps the brain busy (and the computer awake) with no
+ * agent, and must not hold the full price. Moves the computer to the price
+ * it now has. Never fails the report.
  */
-export async function noteActivityReport(env: GravityEnv, computer: ComputerRow, report: Pick<CloudComputerActivityReport, "busy" | "fullPriceWork">, now: number): Promise<void> {
+export async function noteActivityReport(env: GravityEnv, computer: ComputerRow, report: Pick<CloudComputerActivityReport, "runningAgents" | "fullPriceWork">, now: number): Promise<void> {
   try {
     const work = report.fullPriceWork ?? [];
     // None (an older brain leaves the field out, which means none too) only clears what was kept, and
     // never adds a row. Work is kept only while Pricing v3 reaches the account: nothing kept at `off`
     // turns into a price when it comes on (the brain reports again on its next change).
     const keep = work.length > 0 && (await v3Reaches(env, computer.user_id));
+    const turnBegan = report.runningAgents > 0;
+    const turnEnded = !turnBegan && work.length === 0;
     const statements = [
       keep
         ? env.DB.prepare(`
@@ -750,13 +755,15 @@ export async function noteActivityReport(env: GravityEnv, computer: ComputerRow,
         `).bind(computer.instance_id, computer.user_id, JSON.stringify(work), now, now)
         : env.DB.prepare("update cloud_ad_targets set full_work = '[]', full_work_at = ?, updated_at = ? where target = ? and coalesce(full_work, '[]') <> '[]'")
           .bind(now, now, computer.instance_id),
-      report.busy
-        ? env.DB.prepare("update cloud_ad_targets set outside_busy_at = ? where target = ? and outside_at is not null and outside_busy_at is null").bind(now, computer.instance_id)
-        : env.DB.prepare("update cloud_ad_targets set outside_at = null, outside_busy_at = null, updated_at = ? where target = ? and outside_busy_at is not null").bind(now, computer.instance_id),
+      ...(turnBegan
+        ? [env.DB.prepare("update cloud_ad_targets set outside_busy_at = ? where target = ? and outside_at is not null and outside_busy_at is null").bind(now, computer.instance_id)]
+        : turnEnded
+          ? [env.DB.prepare("update cloud_ad_targets set outside_at = null, outside_busy_at = null, updated_at = ? where target = ? and outside_busy_at is not null").bind(now, computer.instance_id)]
+          : []),
     ];
     const [worked, turned] = await env.DB.batch(statements);
     // A turn that began changes no price; its end, or new work, does.
-    if (worked?.meta?.changes || (!report.busy && turned?.meta?.changes)) await syncComputerPrice(env, computer, now);
+    if (worked?.meta?.changes || (turnEnded && turned?.meta?.changes)) await syncComputerPrice(env, computer, now);
   } catch (error) {
     reportCloudFailure("cloud.ad_price.work_failed", { message: error instanceof Error ? error.message : "unknown" });
   }
@@ -765,8 +772,9 @@ export async function noteActivityReport(env: GravityEnv, computer: ComputerRow,
 /**
  * An outside agent (DAEX MCP) sent a message to a chat on this computer
  * through the account server (`origin: "mcp"`), or made the computer: the
- * full price until the brain's idle report after the turn it starts
- * (`noteActivityReport`), or `OUTSIDE_AGENT_NO_TURN_MS` with no turn at all.
+ * full price until the brain's report after the turn it starts that shows
+ * no agent running (`noteActivityReport`), or `OUTSIDE_AGENT_NO_TURN_MS`
+ * with no turn at all.
  * Nothing while Pricing v3 doesn't reach the account. Never fails the caller.
  */
 export async function noteOutsideAgentWork(env: GravityEnv, computer: Pick<ComputerRow, "instance_id" | "user_id">, now: number): Promise<void> {
