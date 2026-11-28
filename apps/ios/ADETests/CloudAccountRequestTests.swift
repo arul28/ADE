@@ -328,3 +328,46 @@ private final class CloudAccountStubProtocol: URLProtocol {
     return data
   }
 }
+
+extension CloudAccountRequestTests {
+  /// The lane list after a lane's computer changes: a lane a new computer
+  /// took is not "Computer deleted", and the DAEX Cloud picker keeps the
+  /// focused cloud computer's lanes when it sleeps.
+  func testTheLaneListFollowsTheComputerThatHoldsTheLane() {
+    let saved = ADECloudMachine.savedFleetKeyPrefix + "old-key"
+    func box(laneId: String) -> CloudServerInstance {
+      // A new computer that has not joined the account yet: no machine key.
+      CloudServerInstance(id: "new", name: "new", status: "sleeping", pastDue: false, metadata: ["ade_lane_id": laneId])
+    }
+    let deletedCases: [(name: String, laneId: String, instances: [CloudServerInstance], expected: Bool)] = [
+      ("deleted computer, no computer holds the lane", workRemoteLaneId(machineKey: saved, laneId: "say"), [], true),
+      ("deleted computer, a new computer took the lane", workRemoteLaneId(machineKey: saved, laneId: "say"), [box(laneId: "say")], false),
+      ("deleted computer, a new computer holds another lane", workRemoteLaneId(machineKey: saved, laneId: "say"), [box(laneId: "other")], true),
+      ("a live computer's lane", workRemoteLaneId(machineKey: "machine:abc", laneId: "say"), [], false),
+    ]
+    for c in deletedCases {
+      XCTAssertEqual(cloudLaneComputerDeleted(laneId: c.laneId, instances: c.instances), c.expected, c.name)
+    }
+
+    func lane(_ id: String, _ type: String = "worktree") -> LaneSummary {
+      RemoteRosterLane(id: id, name: id, color: nil, icon: nil, laneType: type, branchRef: "ade/\(id)").asLaneSummary()
+    }
+    let listed = [lane(workRemoteLaneId(machineKey: "machine:other", laneId: "a"))]
+    let focusedLanes = [lane("main", "primary"), lane("say-one-word"), lane("a")]
+    let pickerCases: [(name: String, focusedCloudKey: String?, expected: [String])] = [
+      ("focused machine is not a cloud computer: the fleet's lanes only", nil, listed.map(\.id)),
+      (
+        "focused cloud computer: its lanes join, no main checkout, no lane twice",
+        "machine:focused",
+        listed.map(\.id) + [workRemoteLaneId(machineKey: "machine:focused", laneId: "say-one-word")]
+      ),
+    ]
+    for c in pickerCases {
+      XCTAssertEqual(
+        workNewChatCloudLanes(listed: listed, focusedCloudKey: c.focusedCloudKey, focusedLanes: focusedLanes).map(\.id),
+        c.expected,
+        c.name
+      )
+    }
+  }
+}

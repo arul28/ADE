@@ -304,7 +304,7 @@ struct CloudHero: View {
   /// this month: the GitHub rules hold them, or this computer's free plan
   /// went to another account.
   private func freeHoursHeld(_ account: CloudPhoneAccount) -> Bool {
-    guard account.plan == "free", account.hours.includedMilli <= 0, (account.catalog?.plans.free.includedMilli ?? 0) > 0 else { return false }
+    guard account.freeRulesApply, account.hours.includedMilli <= 0, (account.catalog?.plans.free.includedMilli ?? 0) > 0 else { return false }
     // A GitHub check that passed (`ok`) holds nothing, as on the desktop's hero.
     return cloudFreeGithubLine(account) != nil || account.freePlan?.state == "refused"
   }
@@ -436,7 +436,7 @@ struct CloudHero: View {
       return "\(lead) computers keep going on extra \(words.unit), billed after use."
         + (used > 0 ? " \(words.number(used)) extra \(words.unit) this month." : "")
     }
-    guard account.plan == "free" else { return nil }
+    guard account.freeRulesApply else { return nil }
     if freeHoursHeld(account) {
       let wait = "cloud computers wait until the free plan's check clears, or you pick a plan."
       return (account.earnedHours?.leftMilli ?? 0) > 0
@@ -454,7 +454,7 @@ struct CloudHero: View {
       let used = extra.usedMilli ?? 0
       return ("Keep going", used > 0 ? "\(words.amount(used)) extra this month" : "Extra \(words.unit), billed after use")
     }
-    if account.plan == "free" {
+    if account.freeRulesApply {
       // Held free credits (GitHub check, or refused here) don't come back at the reset: say what clears the hold.
       if freeHoursHeld(account) {
         let wait = "cloud computers wait until the free plan's check clears, or you pick a plan"

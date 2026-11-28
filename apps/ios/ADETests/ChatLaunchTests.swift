@@ -644,6 +644,15 @@ final class ChatLaunchTests: XCTestCase {
     let afterStart = workOverlayChatLaunches(sessions: [real], lanes: [], launches: [started])
     XCTAssertNil(afterStart.sessions.first?.statusNote)
     XCTAssertNil(afterStart.sessions.first?.launchRail)
+
+    // A failed setup groups as Failed, never Working: no turn ever started,
+    // whether the row is the stand-in or the host's own row.
+    var failed = entry
+    failed.snapshot.phase = .failed
+    for sessions in [[], [real]] {
+      let row = workOverlayChatLaunches(sessions: sessions, lanes: [], launches: [failed]).sessions.first
+      XCTAssertEqual(row.map { workCanonicalSessionState(session: $0, summary: nil).phase }, .failed)
+    }
   }
 
   // MARK: - Transcript card (lane_setup ade_card)
