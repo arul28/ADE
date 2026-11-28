@@ -595,6 +595,7 @@
     "src/renderer/components/app/toast/toastStore.test.ts": 107,
     "src/renderer/components/app/toast/usePrEventToasts.test.tsx": 193,
     "src/renderer/components/app/useArchiveReminderBanner.test.tsx": 26,
+    "src/renderer/components/app/useProjectRouteOwnership.test.ts": 20,
     "src/renderer/components/app/useProjectTabLifecycle.test.tsx": 45,
     "src/renderer/components/app/useProjectTabShortcuts.test.tsx": 33,
     "src/renderer/components/apple/AppleDevice3DView.test.tsx": 17,

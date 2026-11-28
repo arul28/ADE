@@ -69,6 +69,22 @@ function historyEntryId(location: Location): string | null {
   return location.key && location.key !== "default" ? `router:${location.key}` : null;
 }
 
+/** The project that was in front when the entry `entryId` was current; none for an entry not tagged. */
+function ownerOfEntry(owners: ReadonlyMap<string, string>, entryId: string | null): string | null {
+  return entryId ? owners.get(entryId) ?? null : null;
+}
+
+/**
+ * The entry the app just replaced is `surfaceKey`'s now. A replace keeps a
+ * Navigation API key (the same slot), so it is tagged again here;
+ * react-router's fallback key changes on a replace, so the new entry starts
+ * untagged and is the front project's on its own.
+ */
+function ownReplacedEntry(owners: Map<string, string>, surfaceKey: string): void {
+  const navigationKey = navigationEntryKey();
+  if (navigationKey) setBounded(owners, `entry:${navigationKey}`, surfaceKey, MAX_OWNED_ENTRIES);
+}
+
 /**
  * True while the router is still on the history entry a switch left, with
  * that entry's URL: it is the previous project's. The one place this is
@@ -119,19 +135,7 @@ export function useProjectRouteOwnership(args: {
   // (a direct hash write, a new one, any entry after a reload) has no owner
   // and is the front project's.
   const locationOwnerRef = React.useRef(new Map<string, string>());
-  const ownerOfEntry = (entryId: string | null): string | null =>
-    entryId ? locationOwnerRef.current.get(entryId) ?? null : null;
-  const locationOwner = ownerOfEntry(historyEntryId(location));
-  /**
-   * The entry the app just replaced is the front project's now. A replace
-   * keeps a Navigation API key (the same slot), so it is tagged again here;
-   * react-router's fallback key changes on a replace, so the new entry starts
-   * untagged and is the front project's on its own.
-   */
-  const ownReplacedEntry = (surfaceKey: string) => {
-    const navigationKey = navigationEntryKey();
-    if (navigationKey) setBounded(locationOwnerRef.current, `entry:${navigationKey}`, surfaceKey, MAX_OWNED_ENTRIES);
-  };
+  const locationOwner = ownerOfEntry(locationOwnerRef.current, historyEntryId(location));
 
   const rememberRoute = React.useCallback((surfaceKey: string, route: string) => {
     writeStoredProjectRoute(surfaceKey, route);
@@ -146,7 +150,7 @@ export function useProjectRouteOwnership(args: {
     const currentRoute = serializeStoredProjectRoute(location);
     // A URL that another project's history entry holds (Back onto it) is not
     // the leaving project's route.
-    const currentOwner = ownerOfEntry(historyEntryId(location));
+    const currentOwner = ownerOfEntry(locationOwnerRef.current, historyEntryId(location));
     const currentOwnedElsewhere = currentOwner != null && currentOwner !== previousSurfaceKey;
     if (previousSurfaceKey && currentRoute && !currentOwnedElsewhere) rememberRoute(previousSurfaceKey, currentRoute);
     previousActiveSurfaceKeyRef.current = activeSurfaceKey;
@@ -160,8 +164,7 @@ export function useProjectRouteOwnership(args: {
     pendingRestoreRef.current = { surfaceKey: activeSurfaceKey, route: nextRoute, fromKey: location.key };
     if (currentRoute !== nextRoute) navigate(nextRoute, { replace: true });
     // The entry the switch lands on holds the incoming project's route now.
-    ownReplacedEntry(activeSurfaceKey);
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- `ownerOfEntry`/`ownReplacedEntry` read refs only.
+    ownReplacedEntry(locationOwnerRef.current, activeSurfaceKey);
   }, [activeSurfaceKey, location, navigate, rememberRoute, restorePaused, routesBySurfaceKey]);
 
   // Every move of the front project's URL: tag the entry and remember the route.
@@ -174,7 +177,7 @@ export function useProjectRouteOwnership(args: {
     // redirected the stored route): this URL is the project's own.
     if (pendingRestoreRef.current?.surfaceKey === activeSurfaceKey) pendingRestoreRef.current = null;
     const entryId = historyEntryId(location);
-    const owner = ownerOfEntry(entryId);
+    const owner = ownerOfEntry(locationOwnerRef.current, entryId);
     if (owner != null && owner !== activeSurfaceKey) {
       // Back or Forward onto another project's entry: the entry becomes the
       // front project's own route, so the URL, the shell around the page and
@@ -183,13 +186,12 @@ export function useProjectRouteOwnership(args: {
       // mouse button); a tab switch is the way to the other project.
       if (!restorePaused) {
         navigate(routesBySurfaceKeyRef.current[activeSurfaceKey] ?? readStoredProjectRoute(activeSurfaceKey) ?? "/work", { replace: true });
-        ownReplacedEntry(activeSurfaceKey);
+        ownReplacedEntry(locationOwnerRef.current, activeSurfaceKey);
       }
       return;
     }
     if (entryId) setBounded(locationOwnerRef.current, entryId, activeSurfaceKey, MAX_OWNED_ENTRIES);
     rememberRoute(activeSurfaceKey, route);
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- `ownerOfEntry`/`ownReplacedEntry` read refs only.
   }, [activeSurfaceKey, location, navigate, rememberRoute, restorePaused]);
 
   // A closed tab's remembered route goes with it.

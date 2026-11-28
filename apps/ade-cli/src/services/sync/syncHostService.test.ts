@@ -5015,8 +5015,8 @@ describe("sync host account authentication", () => {
       projectScopes?: { getIfBooted: (projectId: string) => Promise<unknown> | null };
       /** Runs a file read in another open project (the routed file path). */
       executeFileRequest?: (...callArgs: unknown[]) => unknown;
-      /** Every command's budget (`getBudgetMs`); default the host's message timeout. */
-      budgetMs?: number;
+      /** One action's budget (`getBudgetMs`); null or absent: the host's message timeout. */
+      budgetMsFor?: (action: string) => number | null;
     } = {}) {
       const { projectRoot, cleanup } = createTempProjectRoot();
       const baseArgs = createHostArgs(projectRoot, []);
@@ -5191,7 +5191,7 @@ describe("sync host account authentication", () => {
             : null),
           getSupportedActions: () => actions,
           getDescriptors: () => actions.map((action) => ({ action, scope: "project", policy: { viewerAllowed: true } })),
-          getBudgetMs: () => options.budgetMs ?? null,
+          getBudgetMs: (action: string) => options.budgetMsFor?.(action) ?? null,
           execute,
         },
       } as unknown as Parameters<typeof createSyncHostService>[0]);
@@ -5359,27 +5359,50 @@ describe("sync host account authentication", () => {
     // request alone; its late answer is never sent after it; the socket stays.
     it("answers a guest's read past its budget exactly once and keeps its socket", async () => {
       const directory = fakeDirectory(grantsBody([grant()]));
-      const env = await startGuestHost(directory, { budgetMs: 100 });
+      // Only the slow read has a budget of its own; every other command keeps the host's.
+      const env = await startGuestHost(directory, { budgetMsFor: (action) => (action === "work.listSessions" ? 30_000 : null) });
       let guest: Awaited<ReturnType<typeof connectGuest>> | null = null;
+      const resultOf = (client: { ws: WebSocket; envelopes: ParsedSyncEnvelope[] }, requestId: string) =>
+        new Promise<ParsedSyncEnvelope>((resolve) => {
+          const find = (): boolean => {
+            const match = client.envelopes.find((entry) => entry.type === "command_result" && entry.requestId === requestId);
+            if (!match) return false;
+            client.ws.off("message", find);
+            resolve(match);
+            return true;
+          };
+          if (!find()) client.ws.on("message", find);
+        });
+      const send = (client: { ws: WebSocket }, requestId: string, action: string, args: Record<string, unknown>) => {
+        client.ws.send(encodeSyncEnvelope({ type: "command", requestId, projectId: "project-1", payload: { commandId: requestId, action, args } }));
+      };
       try {
         guest = await connectGuest(env.port, env.proof, directory, { mint: { repoKey: "repo:github.com/acme/widgets" } });
         expect(guest.first.type).toBe("hello_ok");
+        // The host's timers on fake time; the client's messages still arrive as I/O.
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });
         let finishLate: (() => void) | null = null;
-        env.execute.mockImplementationOnce(() => new Promise<Array<{ id: string; laneId: string }>>((resolve) => {
-          finishLate = () => resolve([{ id: "session-shared", laneId: sharedLane }]);
-        }));
-
-        expect(await runCommand(guest.client, "slow-list", "work.listSessions", { laneId: sharedLane })).toMatchObject({
-          ok: false,
-          error: { code: "command_timeout" },
+        const reachedExecutor = new Promise<void>((reached) => {
+          env.execute.mockImplementationOnce(() => new Promise<Array<{ id: string; laneId: string }>>((resolve) => {
+            finishLate = () => resolve([{ id: "session-shared", laneId: sharedLane }]);
+            reached();
+          }));
         });
-        expect(finishLate, "the read reached the executor").not.toBeNull();
+
+        const slow = resultOf(guest.client, "slow-list");
+        send(guest.client, "slow-list", "work.listSessions", { laneId: sharedLane });
+        await reachedExecutor;
+        await vi.advanceTimersByTimeAsync(30_001);
+        expect((await slow).payload).toMatchObject({ ok: false, error: { code: "command_timeout" } });
         finishLate!();
-        // The barrier: a read after the late answer is answered on the same socket.
-        expect(await runCommand(guest.client, "after-slow", "work.listSessions", { laneId: sharedLane })).toMatchObject({ ok: true });
+        // The barrier: a command after the late answer is answered on the same socket.
+        const after = resultOf(guest.client, "after-slow");
+        send(guest.client, "after-slow", "chat.getSummary", { sessionId: "session-shared" });
+        await after;
         expect(guest.client.envelopes.filter((entry) => entry.type === "command_result" && entry.requestId === "slow-list")).toHaveLength(1);
         expect(guest.client.ws.readyState).toBe(WebSocket.OPEN);
       } finally {
+        vi.useRealTimers();
         await env.close([guest?.client ?? null]);
       }
     });
