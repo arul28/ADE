@@ -97,3 +97,35 @@ describe("ADE Cloud iPhone: a phone started for a build that fails", () => {
     else expect(answer.text).not.toMatch(/no phone minutes|stopped at once/);
   }, 30_000);
 });
+
+/**
+ * Pricing v3: a chat's messages give the account's cloud iPhone the ad price
+ * only while the brain names that chat as the phone's holder
+ * (`getStatus.chatSessionId`). The chat whose agent started the phone holds it
+ * from the start, not only after its next phone command.
+ */
+describe("ADE Cloud iPhone: the chat that holds the phone", () => {
+  it("is the chat that started it", async () => {
+    let live: CloudPhoneStart["phone"] | null = null;
+    const phone: CloudPhoneStart["phone"] = { id: "phone-1", state: "ready", device: "iphone", readyAt: Date.now(), queueUntil: null, endReason: null, stopNotice: null, provider: "revyl" };
+    const client = {
+      account: "account-1",
+      async phoneState(): Promise<CloudPhoneState> {
+        return { access: "on", minutes: { included: 100, used: 0, left: 100 }, phone: live };
+      },
+      async phoneStart(): Promise<CloudPhoneStart> {
+        live = phone;
+        return { phone, reused: false, token: { token: "", expiresAt: Date.now() + 3_600_000 }, minutes: { included: 100, used: 0, left: 100 }, apiBase: "", provider: "revyl" };
+      },
+    } as unknown as CloudProvider;
+    const service = createCloudPhoneService({
+      provider: async () => client,
+      whyNoProvider: async () => null,
+      fetch: (async () => new Response(null, { status: 204 })) as unknown as typeof fetch,
+    });
+
+    await service.start({ approval: { chatSessionId: "chat-a" } } as Parameters<typeof service.start>[0]);
+
+    expect((await service.getStatus()).chatSessionId).toBe("chat-a");
+  });
+});

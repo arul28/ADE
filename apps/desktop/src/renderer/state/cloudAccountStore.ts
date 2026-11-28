@@ -251,16 +251,18 @@ export function cloudAccountNow(): CloudAccountState | null {
   return account;
 }
 
-const pricedPhoneId = () => account?.pricing?.phone?.phoneId ?? null;
+const phonePriced = () => account?.pricing != null && account.phone?.access === "on";
+const notPriced = () => false;
 
 /**
- * Pricing v3's live cloud iPhone id from the account (`pricing.phone.phoneId`),
- * or null. A string, so a big surface (the chat pane) re-renders only when it
- * changes, not on every account read.
+ * Whether Pricing v3 prices this account's cloud iPhone: the account has the
+ * phone and the v3 prices. It changes with the plan, not when a phone starts,
+ * so a stale read never hides a phone that just started. A boolean, so a big
+ * surface (the chat pane) re-renders only when it changes.
  */
-export function useCloudAccountPricedPhoneId(active = true): string | null {
+export function useCloudAccountPhonePriced(active = true): boolean {
   const enabled = useAdeCloudEnabled() && active;
-  return useSyncExternalStore(enabled ? subscribe : noop, enabled ? pricedPhoneId : none, none);
+  return useSyncExternalStore(enabled ? subscribe : noop, enabled ? phonePriced : notPriced, notPriced);
 }
 
 export function useCloudAccount(active = true): CloudAccountState | null {
