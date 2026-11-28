@@ -85,6 +85,7 @@ import {
   type CloudInstance,
   type CloudPlanId,
   CLOUD_INSTANCE_ID,
+  CLOUD_NO_FREE_PLAN_WAY_OUT,
 } from "./contract";
 import { commandWith, overPlanInForce, readPlanCleanupChoiceIds, readPlanCleanupPick, readResult, restingBackupState, unfreezeComputer } from "./planCleanup";
 import { deleteBackupsForLane, deleteBackupsWithComputer, markRestedWithBackups, routeLaneBackups } from "./laneBackups";
@@ -216,9 +217,13 @@ const SMALL_WAY_OUT = {
 const outOfHoursSentence = (smallFree: boolean, wayOut: keyof typeof SMALL_WAY_OUT | null): string => (smallFree
   ? "You're out of DAEX Cloud credits for this period. Small computers don't use credits, so they keep working."
   : `You're out of DAEX Cloud credits for this period.${wayOut ? SMALL_WAY_OUT[wayOut] : ""}`);
+/** Free with no free plan on this computer (`free_refused_at`, one free plan per computer): every size stops, so the refusal says why. */
+const refusedFreePlan = (account?: Pick<AccountRow, "plan" | "free_refused_at">): boolean => account?.plan === "free" && account.free_refused_at != null;
 const outOfHours = (account?: Pick<AccountRow, "plan" | "free_refused_at" | "free_github_hold">, smallFree = true, freeGithub: CloudFreePlanGithub | null = null, wayOut: keyof typeof SMALL_WAY_OUT | null = null) => fail(
   "out_of_hours",
-  freeGithub?.sentence ?? outOfHoursSentence(Boolean(account && smallFree && !hasNoFreePlan(account)), wayOut),
+  freeGithub?.sentence ?? (refusedFreePlan(account)
+    ? `You're out of DAEX Cloud credits for this period.${CLOUD_NO_FREE_PLAN_WAY_OUT}`
+    : outOfHoursSentence(Boolean(account && smallFree && !hasNoFreePlan(account)), wayOut)),
   402,
   freeGithub?.sentence ? { freeGithub } satisfies CloudOutOfHoursDetail : undefined,
 );
@@ -488,6 +493,7 @@ function macOutOfHours(account: AccountRow, smallFree: boolean, freeGithub: Clou
   // A GitHub hold names itself, for a Mac too.
   if (freeGithub?.sentence) return outOfHours(account, smallFree, freeGithub, wayOut);
   const way = account.plan !== "free" ? MAC_WAY_OUT.credits
+    : refusedFreePlan(account) ? CLOUD_NO_FREE_PLAN_WAY_OUT
     : hasNoFreePlan(account) ? MAC_WAY_OUT.plan
       : smallFree ? MAC_WAY_OUT.small_free
         : MAC_WAY_OUT[wayOut ?? "plan"];

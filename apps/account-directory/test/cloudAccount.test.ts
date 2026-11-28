@@ -5019,7 +5019,7 @@ describe("ADE Cloud without a computer", () => {
     ["Small", { last: SMALL_SHAPE }, "small", { size: "small", choice: "default" }],
     ["Medium", { last: MEDIUM_SHAPE }, "medium", { size: "medium", choice: "picked" }],
     ["Large", { last: { type: "vm", cpu: 4, memory_gb: 8 } }, "large", { size: "large", choice: "picked" }],
-    ["X-Large, from the former computer's row", { last: { type: "vm", cpu: 4, memory_gb: 16 }, from: "former" }, null, { size: "xlarge", choice: "picked" }],
+    ["X-Large, from the former computer's row (no kept lane: only its saved chat says it)", { last: { type: "vm", cpu: 4, memory_gb: 16 }, from: "former" }, "xlarge", { size: "xlarge", choice: "picked" }],
     // A Mac's create needs its drive, which this harness has none of: only the Mac path answers `template_unset`.
     ["a Mac", { last: MAC_SHAPE }, "mac", { refused: [503, "template_unset"] }],
     ["a size the app names wins", { last: MEDIUM_SHAPE, sizeId: "small" }, "medium", { size: "small", choice: "picked" }],
@@ -5051,9 +5051,11 @@ describe("ADE Cloud without a computer", () => {
       seedComputer(harness, { instance_id: "third12345", machine_key: "key-3" });
     }
     const v3: Record<string, string> = c.old ? {} : { [CLOUD_PRICING_HEADER]: CLOUD_PRICING_VERSION };
-    // What the lane list tells the app's size chip before the send.
+    // What the app's size chip shows before the send: the kept lane's size, and its saved chat's (the only one for a lane with no kept record).
     const lanes = (await (await harness.send(OWNER, "GET", "/cloud/lanes/without-computer", undefined, v3)).json()) as { lanes: Array<{ sizeId?: string | null }> };
-    expect(lanes.lanes[0]?.sizeId ?? null).toBe(listed);
+    expect(lanes.lanes[0]?.sizeId ?? null).toBe(c.from === "former" ? null : listed);
+    const chats = (await (await harness.send(OWNER, "GET", `/cloud/chats?lane=${LANE}`, undefined, v3)).json()) as { chats: Array<{ chatId: string; computer?: { state: string; sizeId?: string | null } | null }> };
+    expect(chats.chats.find((chat) => chat.chatId === "c1")?.computer).toMatchObject({ state: "deleted", sizeId: listed });
     const createsBefore = providerCalls(harness, /POST .*\/instances$/).length;
     const sent = await harness.send(OWNER, "POST", "/cloud/chats/key-gone/c1/messages", { messageId: "m1", text: "Go on.", ...(c.sizeId ? { sizeId: c.sizeId } : {}) }, v3);
     if ("refused" in answer) {

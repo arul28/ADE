@@ -1263,6 +1263,15 @@ export type CloudFreeUnlockResult = { url: string; unlocked: false } | { url: nu
  */
 export type CloudSustainedCpuReport = { since: number; minutes: number; cpuPercent: number };
 
+/**
+ * The way out an out-of-credits refusal names for a Free account with no free
+ * plan on the computer it uses (`CloudFreePlanState` `refused`): every size
+ * stops then, Small and a Mac too. Separate sentences, so the phone keeps the
+ * ones that point at no purchase (`cloudPhoneWords`). The apps' own refusal
+ * before a start uses the same words.
+ */
+export const CLOUD_NO_FREE_PLAN_WAY_OUT = " This computer already used another account's free credits, so this account has no free plan on it. Use DAEX on a computer of your own to get this account's free credits back. Or pick a plan in Settings › DAEX Cloud › Plans.";
+
 /** The dashboard's sentence for a refused free plan; the server passes `CLOUD_PLANS.plus.includedMilli` (`plans.ts`) and the reader's `creditScale` (`plusCreditsWords`). */
 export const cloudFreePlanRefusedSentence = (plusIncludedMilli: number, creditScale: number | null = 1): string =>
   `This computer already used another account's free credits. ${plusCreditsWords(plusIncludedMilli, creditScale)}`;
@@ -1900,7 +1909,20 @@ export type CloudComputerDeleteReason = "you" | "freed" | "idle" | "plan" | "aut
  */
 export type CloudChatComputer =
   | { state: "exists" }
-  | { state: "deleted"; deletedAt: number; reason: CloudComputerDeleteReason };
+  | {
+    state: "deleted";
+    deletedAt: number;
+    reason: CloudComputerDeleteReason;
+    /**
+     * The size a message that continues this chat makes when the app names
+     * none, for an app that sends `X-ADE-Pricing: 3`: its lane's last
+     * computer's, as `CloudLaneWithoutComputer.sizeId` says for a kept lane
+     * (`mac` only while the Mac switch reaches the account). Null: no lane, or
+     * a size DAEX no longer offers, so Small, or bigger if the project needs
+     * it. An older app gets Small or bigger, as before. Older servers leave it out.
+     */
+    sizeId?: CloudLaneSizeId | null;
+  };
 
 export type CloudChatRow = CloudChatRowInput & {
   machineKey: string;
