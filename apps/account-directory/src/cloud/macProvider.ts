@@ -332,7 +332,7 @@ export async function startMac(env: CloudEnv, row: ComputerRow, now: number, mac
     }
   }
   const token = crypto.randomUUID();
-  const claimed = await env.DB.prepare(`update cloud_computers set mac_start_token = ? where instance_id = ? and deleted_at is null${retry ? " and mac_state = 'queued' and mac_session_id is null" : ""}`)
+  const claimed = await env.DB.prepare(`update cloud_computers set mac_start_token = ? where instance_id = ? and deleted_at is null and mac_delete_after_save_at is null${retry ? " and mac_state = 'queued' and mac_session_id is null" : ""}`)
     .bind(token, row.instance_id).run();
   if ((claimed.meta?.changes ?? 0) !== 1) return retry ? "stopped" : macStatusOf((row.mac_state as CloudMacStateName | null) ?? "stopped");
   row.mac_start_token = token;

@@ -260,7 +260,7 @@ async function computerLimitLanes(env: CloudEnv, userId: string): Promise<CloudC
   try {
     const rows = await env.DB.prepare(`
       select instance_id, coalesce(lane_name, name, instance_id) as label, status, last_awake_at, (lane_id is not null and lane_name is not null) as has_lane from cloud_computers
-      where user_id = ? and deleted_at is null and instance_id not like 'pending:%'
+      where user_id = ? and deleted_at is null and instance_id not like 'pending:%' and mac_delete_after_save_at is null
       order by coalesce(last_awake_at, created_at), instance_id limit 30
     `).bind(userId).all<{ instance_id: string; label: string; status: string; last_awake_at: number | null; has_lane: number }>();
     return (rows.results ?? []).map((row) => ({ instanceId: row.instance_id, laneName: row.label, awake: isMeteredStatus(row.status), lastAwakeAt: row.last_awake_at, hasLane: row.has_lane === 1 }));

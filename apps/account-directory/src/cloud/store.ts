@@ -286,6 +286,9 @@ export type ComputerRow = {
   mac_start_token?: string | null;
   mac_boot_job_id?: string | null;
   mac_boot_failures?: number | null;
+  /** A launch's delete that waits on the drive's save (`deleteLaunchComputer`): when it was asked, and its `{ who, reason }`. */
+  mac_delete_after_save_at?: number | null;
+  mac_delete_after_save_json?: string | null;
 };
 
 export type AccountRow = {
@@ -1283,6 +1286,8 @@ export function accountComputerCountSql(userIdSql: string, { moveFrom = null, cu
       + ` and ${counts("cc")}`
       // A Mac the switch no longer shows this account doesn't count (`macReaches`): it holds only its drive.
       + (hideMacs ? " and cc.type <> 'mac'" : "")
+      // A launch's Mac that waits only for its delete (`deleteLaunchComputer`) holds no place.
+      + " and cc.mac_delete_after_save_at is null"
       + ")",
     binds: moveSources ? [moveFrom, moveFrom, cutoff] : ["", cutoff, cutoff],
   };
@@ -1293,8 +1298,8 @@ const countsTowardLimit = (computer: Pick<ComputerRow, "instance_id" | "created_
   !isPendingId(computer.instance_id) || computer.created_at > now - PENDING_TIMEOUT_MS;
 
 /** The computers `computers` (one account's, not deleted) count toward the limit; as `accountComputerCountSql` with nothing left out. */
-export function countedComputers(all: Pick<ComputerRow, "instance_id" | "moving_from" | "created_at" | "type">[], now: number, { hideMacs = false }: { hideMacs?: boolean } = {}): number {
-  const computers = hideMacs ? all.filter((computer) => computer.type !== "mac") : all;
+export function countedComputers(all: Pick<ComputerRow, "instance_id" | "moving_from" | "created_at" | "type" | "mac_delete_after_save_at">[], now: number, { hideMacs = false }: { hideMacs?: boolean } = {}): number {
+  const computers = all.filter((computer) => computer.mac_delete_after_save_at == null && (!hideMacs || computer.type !== "mac"));
   const moving = new Set(computers.filter((computer) => computer.moving_from != null && countsTowardLimit(computer, now)).map((computer) => computer.moving_from));
   return computers.filter((computer) => !moving.has(computer.instance_id) && countsTowardLimit(computer, now)).length;
 }

@@ -20,6 +20,7 @@ import { runPlanCleanupPicks } from "../src/cloud/planCleanup";
 import { CloudProviderError, createCloudProvider } from "../src/cloud/provider";
 import { startCloudUpdate } from "../src/cloud/updates";
 import { failUnjoinedLaunches, MACHINE_LAUNCH_MIN_VERSION_SETTING } from "../src/cloud/launches";
+import { createComputerProvider } from "../src/cloud/computerProvider";
 import { chargeSignInWait } from "../src/cloud/signInWait";
 import { enforceBlockOnComputer } from "../src/cloud/safety";
 import { ACCOUNT_BLOCKED_MESSAGE } from "../src/cloud/blocks";
@@ -7934,6 +7935,79 @@ describe("Pricing v3's ad price", () => {
       await tickAt(t0 + 31 * MINUTE);
       expect(computer(harness, MAC).status).toBe("stopped");
       expect(usedMilli(harness) - before).toBe(30 * 500);
+    });
+
+    // A launch's Mac deleted while NoMac still saves its drive (NoMac refuses the label's delete until then): the
+    // launch ends as asked, the Mac holds no place and meters nothing, and the sweep deletes it and its drive after the save.
+    it.each<[string, (launch: string, sweep: () => Promise<void>) => Promise<void>, number]>([
+      ["a cancel in its sign-in step answers the cancelled launch", async (launch) => {
+        const answer = await fromHome("DELETE", `/cloud/launches/${launch}`);
+        expect(answer.status).toBe(200);
+        expect(await answer.json()).toMatchObject({ state: "cancelled" });
+      }, 0],
+      ["the sign-in timeout ends the launch", async (_launch, sweep) => {
+        clock = t0 + 50 * MINUTE;
+        await sweep();
+      }, 0],
+      ["a Retry starts again on a new Mac", async (launch) => {
+        Object.assign(harness.env, { CLERK_SECRET_KEY: "sk_test", CLOUD_LAUNCH_JOIN_KEY: "join-key-test" });
+        harness.insert("cloud_settings", { key: "mac_template_drive", value: "adem:template", updated_at: t0 });
+        harness.exec("update cloud_launches set state = 'failed', error = 'The clone failed.' where launch_id = ?", launch);
+        const answer = await fromHome("POST", "/cloud/launches", {
+          launchId: launch, kind: "chat", os: "mac", sizeId: "small", retry: true,
+          project: { origin: "https://github.com/Acme/Widgets.git" },
+          lane: { id: launch, name: "Mac lane" },
+          chat: { provider: "codex", modelId: "gpt-5", permissions: "full-auto", prompt: "Fix the login page." },
+        });
+        expect(answer.status).toBe(201);
+      }, 1],
+    ])("a launch's Mac whose drive still saves: %s, and is deleted with its drive after the save", async (_label, end, othersAfter) => {
+      /** The launch sweep of the scheduled minute (`failUnjoinedLaunches`, run beside the minute tick). */
+      const sweep = async () => { await failUnjoinedLaunches(harness.env, { provider: createComputerProvider(harness.env), now: clock }); };
+      const launch = "7d0e5c1a-2b3f-4a6d-8e9c-0f1a2b3c4d5e";
+      let saving = true;
+      const labelDeletes: boolean[] = [];
+      const nomac = globalThis.fetch;
+      vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input instanceof Request ? input.url : input);
+        if ((init?.method ?? "GET") === "DELETE" && url === `https://nomac.app/api/v1/labels/${encodeURIComponent(`adem:${MAC}`)}`) {
+          labelDeletes.push(saving);
+          return saving
+            ? new Response(JSON.stringify({ error: { code: "drive_saving", message: "The drive is still saving." } }), { status: 409 })
+            : new Response(null, { status: 204 });
+        }
+        // The Retry's new Mac: NoMac starts its session.
+        if ((init?.method ?? "GET") === "POST" && url === "https://nomac.app/api/v1/mac/sessions") {
+          const { label } = JSON.parse(String(init?.body)) as { label: string };
+          return new Response(JSON.stringify({ session: { id: "ses_retry", state: "starting", label } }), { status: 201 });
+        }
+        return nomac(input, init);
+      });
+      seedMac();
+      harness.insert("cloud_launches", {
+        launch_id: launch, user_id: OWNER, state: "waiting_for_sign_in", kind: "chat", instance_id: MAC, join_used_at: t0, join_salt: "salt",
+        created_at: t0, updated_at: t0, expires_at: t0 + DAY,
+      });
+      clock = t0 + 3 * MINUTE;
+      await end(launch, sweep);
+      // Stopped, not yet deleted: it holds no place on the account, and its stop settled what it ran.
+      expect(computer(harness, MAC)).toMatchObject({ status: "stopped", deleted_at: null });
+      const total = async () => ((await (await fromHome("GET", "/cloud/account")).json()) as CloudAccountState).computers.total;
+      expect(await total()).toBe(othersAfter);
+      const settled = usedMilli(harness);
+      expect(labelDeletes).toContain(true);
+      // Still saving at the next sweep: kept, still holds no place.
+      await tickAt(clock + MINUTE);
+      await sweep();
+      expect(computer(harness, MAC).deleted_at).toBeNull();
+      // The save ends: the next sweep deletes the Mac and its drive (the label), and charges nothing more.
+      saving = false;
+      await tickAt(clock + MINUTE);
+      await sweep();
+      expect(computer(harness, MAC).deleted_at).toBe(clock);
+      expect(labelDeletes.at(-1)).toBe(false);
+      expect(await total()).toBe(othersAfter);
+      expect(usedMilli(harness)).toBe(settled);
     });
 
     it("a Mac the webhook moves to running is on its price at once: with ads on and a proof in its window, minute one costs 4, not 5", async () => {

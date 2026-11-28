@@ -163,7 +163,7 @@ export async function runMacDriveUpkeep(env: CloudEnv, now: number): Promise<num
   await settleUpkeepSessions(env, now);
   const due = await env.DB.prepare(`
     select c.instance_id, c.user_id, c.mac_label from cloud_computers c
-    where c.provider = 'nomac' and c.deleted_at is null and c.instance_id not like 'pending:%' and c.mac_session_id is null
+    where c.provider = 'nomac' and c.deleted_at is null and c.mac_delete_after_save_at is null and c.instance_id not like 'pending:%' and c.mac_session_id is null
       and coalesce(c.mac_state, 'stopped') = 'stopped' and coalesce(c.mac_last_session_at, c.created_at) < ?
       and not exists (select 1 from cloud_mac_sessions u where u.instance_id = c.instance_id and u.upkeep = 1 and u.ended_at is null
         and coalesce(u.end_reason, '') <> 'drive_save')
