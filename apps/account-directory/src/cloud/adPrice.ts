@@ -319,10 +319,12 @@ export function rateMoveStatements(env: GravityEnv, computer: ComputerRow, rate:
  */
 export function computerPriceStatements(env: GravityEnv, computer: ComputerRow, target: AdTargetRow | null, ctx: AdContext, now: number): D1PreparedStatement[] {
   const rates = computerRatesMilli(computer, ctx);
+  // A first message the create kept and hasn't counted yet holds as the read shows it (`withStoredFirstProof`).
+  const proofs = withStoredFirstProof(target, computer);
   // Off the ad price: from the end of its window when that ended (whatever the reason now: no use,
   // ads off after a free-model chat's window, the switch), else now (work begun, ads turned off).
   const offAd = (rate: number) => {
-    const until = adWindow(target, ctx, isChargedSmall(rates)).until;
+    const until = adWindow(proofs, ctx, isChargedSmall(rates)).until;
     const edge = computer.awake_since != null && until != null && until <= now ? fullPriceEdge(until, ctx, computer.awake_since, now) : now;
     return rateMoveStatements(env, computer, rate, null, edge, target);
   };
@@ -332,7 +334,7 @@ export function computerPriceStatements(env: GravityEnv, computer: ComputerRow, 
     if (computer.ad_full_milli == null && !v3Full) return [];
     return computer.ad_full_milli != null ? offAd(v2RateMilli(computer, ctx, now)) : rateMoveStatements(env, computer, v2RateMilli(computer, ctx, now), null, now);
   }
-  const decision = decidePrice(target, ctx, computer.awake_since, now, { smallLook: isChargedSmall(rates) });
+  const decision = decidePrice(proofs, ctx, computer.awake_since, now, { smallLook: isChargedSmall(rates) });
   if (decision.now === "ad") return rateMoveStatements(env, computer, rates.adMilli, rates.fullMilli, now);
   const work = decision.reason === "cli_session" || decision.reason === "automation" || decision.reason === "outside_agent";
   return computer.ad_full_milli != null && !work ? offAd(rates.fullMilli) : rateMoveStatements(env, computer, rates.fullMilli, null, now);
@@ -640,12 +642,24 @@ const targetKeys = (targets: ProofTargets): string[] => [
   ...(targets.phoneId ? [phoneTarget(targets.phoneId)] : []),
 ];
 
+/** A proof for a chat with no saved copy holds the price with ads this long, not the whole window. */
+export const UNSAVED_CHAT_WINDOW_MS = 10 * 60_000;
+
+/** A target's window column set to `at` if that is later; a new target row otherwise. */
+const raiseTargetSql = (column: "proof_at" | "fm_proof_at", select: string): string => `
+  insert into cloud_ad_targets (target, user_id, ${column}, updated_at) ${select}
+  on conflict (target) do update set ${column} = max(coalesce(${column}, 0), excluded.${column}), updated_at = excluded.updated_at
+`;
+
 /**
  * Counts one proof, once per (account, chat, turn): its targets' window
  * starts again, and the computer or phone moves to the ad price now if its
  * rules allow. `freeModel`: it came from an DAEX Free Models chat, whose ad
  * shows with ads off, so it holds with ads off. The caller checked the
- * targets are the account's own, the country, and the network.
+ * targets are the account's own, the country, and the network. The proof's
+ * row and its targets' window are written in one batch, so a request cut
+ * short keeps both or neither; a repeat sets back a window a row from before
+ * that never wrote (`reassertProofs`) and moves nothing else.
  */
 export async function countAdProof(
   env: GravityEnv,
@@ -657,27 +671,95 @@ export async function countAdProof(
   // A free-model chat on the person's own machine prices nothing, but counts for the owner's report.
   if (keys.length === 0 && !proof.freeModel) return { counted: false, reason: "not_cloud" };
   const column = proof.freeModel ? "fm_proof_at" : "proof_at";
-  // Pruned by `pruneSponsored` (`sponsoredReport.ts`), never here.
-  const [claimed] = await env.DB.batch([
-    env.DB.prepare(`
-      insert into cloud_ad_proofs (user_id, chat_id, turn_id, kind, instance_id, phone_id, at) values (?, ?, ?, ?, ?, ?, ?)
-      on conflict (user_id, chat_id, turn_id) do nothing
-    `).bind(account.user_id, proof.chatId, proof.turnId, proof.kind, proof.instanceId, proof.phoneId, now),
-    countProofStatement(env, utcDay(now), `${proof.kind === "reply" ? "proof" : "sent"}:${productOf(proof, proof.freeModel)}`, account.user_id, proof.chatId, proof.turnId, now),
-  ]);
-  // A replay of the same turn moves nothing.
-  if (!claimed?.meta?.changes) return { counted: false, reason: "repeat" };
-  if (keys.length === 0) return { counted: true };
+  const repeat = async (): Promise<CloudAdProofAnswer> => {
+    await reassertProofs(env, account, await storedProofs(env, account.user_id, column, "p.chat_id = ? and p.turn_id = ?", [proof.chatId, proof.turnId]), column, now);
+    return { counted: false, reason: "repeat" };
+  };
+  if (await env.DB.prepare("select 1 as hit from cloud_ad_proofs where user_id = ? and chat_id = ? and turn_id = ?").bind(account.user_id, proof.chatId, proof.turnId).first()) return repeat();
+  const targetAt = proof.targetAt ?? now;
   // A window that ended since the last tick goes back to the full price at its end first: the new
   // proof would otherwise hide that gap (the computer still on its ad rate, the phone's mark old).
   const scope = { instanceIds: proof.instanceId ? [proof.instanceId] : [] };
-  await syncAccountPrices(env, account, now, scope);
-  await env.DB.batch(keys.map((key) => env.DB.prepare(`
-    insert into cloud_ad_targets (target, user_id, ${column}, updated_at) values (?, ?, ?, ?)
-    on conflict (target) do update set ${column} = max(coalesce(${column}, 0), excluded.${column}), updated_at = excluded.updated_at
-  `).bind(key, account.user_id, proof.targetAt ?? now, now)));
-  await syncAccountPrices(env, account, now, scope);
+  if (keys.length) await syncAccountPrices(env, account, now, scope);
+  // Pruned by `pruneSponsored` (`sponsoredReport.ts`), never here. Each target moves only with this request's own row.
+  const ours = "where exists (select 1 from cloud_ad_proofs where user_id = ? and chat_id = ? and turn_id = ? and at = ?)";
+  const [claimed] = await env.DB.batch([
+    env.DB.prepare(`
+      insert into cloud_ad_proofs (user_id, chat_id, turn_id, kind, instance_id, phone_id, at, target_at) values (?, ?, ?, ?, ?, ?, ?, ?)
+      on conflict (user_id, chat_id, turn_id) do nothing
+    `).bind(account.user_id, proof.chatId, proof.turnId, proof.kind, proof.instanceId, proof.phoneId, now, targetAt),
+    countProofStatement(env, utcDay(now), `${proof.kind === "reply" ? "proof" : "sent"}:${productOf(proof, proof.freeModel)}`, account.user_id, proof.chatId, proof.turnId, now),
+    ...keys.map((key) => env.DB.prepare(raiseTargetSql(column, `select ?, ?, ?, ? ${ours}`))
+      .bind(key, account.user_id, targetAt, now, account.user_id, proof.chatId, proof.turnId, now)),
+  ]);
+  // Another request counted the same turn first.
+  if (!claimed?.meta?.changes) return repeat();
+  if (keys.length) await syncAccountPrices(env, account, now, scope);
   return { counted: true };
+}
+
+/** A counted proof as `reassertProofs` reads it: its targets and their window column now. */
+type StoredProof = { turn_id: string; instance_id: string | null; phone_id: string | null; at: number; target_at: number | null; instance_at: number | null; phone_at: number | null };
+
+async function storedProofs(env: GravityEnv, userId: string, column: "proof_at" | "fm_proof_at", where: string, binds: readonly string[]): Promise<StoredProof[]> {
+  const rows = await env.DB.prepare(`
+    select p.turn_id, p.instance_id, p.phone_id, p.at, p.target_at, ti.${column} as instance_at, tp.${column} as phone_at
+    from cloud_ad_proofs p
+    left join cloud_ad_targets ti on ti.target = p.instance_id
+    left join cloud_ad_targets tp on tp.target = 'phone:' || p.phone_id
+    where p.user_id = ? and ${where}
+  `).bind(userId, ...binds).all<StoredProof>();
+  return rows.results ?? [];
+}
+
+/**
+ * A counted proof's window start: its own (`target_at`); on a row from before
+ * that column, the time it counted, or for a chat no computer saved yet
+ * (`new:`) the short window's start, so an old row never gains time.
+ */
+function proofTargetAt(row: Pick<StoredProof, "turn_id" | "at" | "target_at">, windowMs: number): number {
+  if (row.target_at != null) return row.target_at;
+  return row.turn_id.startsWith("new:") ? Math.min(row.at, row.at - windowMs + UNSAVED_CHAT_WINDOW_MS) : row.at;
+}
+
+/** The ad window in milliseconds, read only when a row from before `target_at` needs it. */
+async function windowMsFor(env: GravityEnv, rows: readonly Pick<StoredProof, "turn_id" | "target_at">[]): Promise<number> {
+  return rows.some((row) => row.target_at == null && row.turn_id.startsWith("new:")) ? adTerms(await readCloudSettings(env)).windowMinutes * 60_000 : 0;
+}
+
+/**
+ * A repeat of counted proofs: each target whose window is older than the
+ * proof's own start goes back to it (a request cut after the row, before the
+ * window, on a row from before both went in one batch) and the price moves
+ * with it. Never later than the first count set it.
+ */
+async function reassertProofs(env: GravityEnv, account: AccountRow, rows: readonly StoredProof[], column: "proof_at" | "fm_proof_at", now: number): Promise<void> {
+  const windowMs = await windowMsFor(env, rows);
+  const moves = rows.flatMap((row) => {
+    const at = proofTargetAt(row, windowMs);
+    return [
+      ...(row.instance_id && (row.instance_at ?? 0) < at ? [{ key: row.instance_id, at }] : []),
+      ...(row.phone_id && (row.phone_at ?? 0) < at ? [{ key: phoneTarget(row.phone_id), at }] : []),
+    ];
+  });
+  if (moves.length === 0) return;
+  const scope = { instanceIds: rows.flatMap((row) => (row.instance_id ? [row.instance_id] : [])) };
+  logCloud("cloud.ad_price.proof_window_restored", { userId: account.user_id, targets: moves.length });
+  await syncAccountPrices(env, account, now, scope);
+  await env.DB.batch(moves.map((move) => env.DB.prepare(raiseTargetSql(column, "values (?, ?, ?, ?)")).bind(move.key, account.user_id, move.at, now)));
+  await syncAccountPrices(env, account, now, scope);
+}
+
+/**
+ * A message already counted under any chat (`msg:` or `new:`): a repeat. Its
+ * targets' windows are set back if a cut request never wrote them.
+ */
+export async function repeatOfCountedMessage(env: GravityEnv, account: AccountRow, messageId: string, freeModel: boolean, now: number): Promise<boolean> {
+  const column = freeModel ? "fm_proof_at" : "proof_at";
+  const rows = await storedProofs(env, account.user_id, column, "p.turn_id in (?, ?)", [`msg:${messageId}`, `new:${messageId}`]);
+  if (rows.length === 0) return false;
+  await reassertProofs(env, account, rows, column, now);
+  return true;
 }
 
 /**
@@ -708,9 +790,10 @@ export function readFirstProof(value: string | null | undefined): { chatId: stri
  * (`ad_first_proof`, kept by its reservation): counted as its proof once, by
  * whichever comes first, the create itself, a replay of it (the create died
  * after the provider made the computer) or the minute tick (nobody asked
- * again), for the whole window from the reservation's time. Then cleared.
- * Never another message than the one the create's gate checked, and never
- * fails the caller.
+ * again), for the whole window from the reservation's time. Cleared only
+ * once its window holds (a repeat sets back a window a cut create never
+ * wrote, `countAdProof`). Never another message than the one the create's
+ * gate checked, and never fails the caller.
  */
 export async function countStoredFirstProof(env: GravityEnv, account: AccountRow, computer: Pick<ComputerRow, "instance_id" | "created_at" | "ad_first_proof">, now: number): Promise<void> {
   const proof = readFirstProof(computer.ad_first_proof);
@@ -756,6 +839,7 @@ async function releaseFirstProofRows(env: GravityEnv, userId: string, instanceId
     .all<{ chat_id: string; turn_id: string; kind: "reply" | "sent"; phone_id: string | null; at: number }>();
   const rows = counted.results ?? [];
   if (rows.length === 0) return false;
+  const windowMs = adTerms(await readCloudSettings(env)).windowMinutes * 60_000;
   await env.DB.batch([
     ...rows.flatMap((row) => [
       // Lowered only while the row is still there: two releases of one row lower it once.
@@ -765,8 +849,12 @@ async function releaseFirstProofRows(env: GravityEnv, userId: string, instanceId
       `).bind(utcDay(row.at), `${row.kind === "reply" ? "proof" : "sent"}:${productOf({ instanceId, phoneId: row.phone_id }, false)}`, userId, row.chat_id, row.turn_id),
       env.DB.prepare("delete from cloud_ad_proofs where user_id = ? and chat_id = ? and turn_id = ?").bind(userId, row.chat_id, row.turn_id),
     ]),
-    env.DB.prepare("update cloud_ad_targets set proof_at = (select max(at) from cloud_ad_proofs where user_id = ? and instance_id = ?) where target = ?")
-      .bind(userId, instanceId, instanceId),
+    // From the rows left, each at its own window start (`proofTargetAt`, the same rule in SQL): an unsaved chat's proof keeps its short window.
+    env.DB.prepare(`
+      update cloud_ad_targets set proof_at = (
+        select max(coalesce(target_at, case when turn_id like 'new:%' then min(at, at - ? + ?) else at end)) from cloud_ad_proofs where user_id = ? and instance_id = ?
+      ) where target = ?
+    `).bind(windowMs, UNSAVED_CHAT_WINDOW_MS, userId, instanceId, instanceId),
   ]);
   return true;
 }
