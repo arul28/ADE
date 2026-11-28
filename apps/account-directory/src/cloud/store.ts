@@ -854,20 +854,27 @@ export function nameMachineAfterComputerStatement(env: CloudEnv, computer: Pick<
   return env.DB.prepare("update machines set custom_name = ? where user_id = ? and machine_key = ? and custom_name is null").bind(name, computer.user_id, machineKey);
 }
 
-export function statusChangeStatements(env: CloudEnv, computer: ComputerRow, status: string, now: number, reason: string): D1PreparedStatement[] {
+/**
+ * The writes of a status change, read from `computer` as it was read. `onlyIf`: a condition every write also
+ * needs, checked in the same batch (a Mac's webhook start counts only where its own guarded move landed).
+ */
+export function statusChangeStatements(env: CloudEnv, computer: ComputerRow, status: string, now: number, reason: string, onlyIf?: StatusGuard): D1PreparedStatement[] {
   if (computer.status === status) return [];
   const statements: D1PreparedStatement[] = [];
   const previous = computer.status;
   // Read before the row changes below: every statement here needs the row as it was read.
-  const guard = statusGuard(computer);
+  const read = statusGuard(computer);
+  const guard: StatusGuard = onlyIf ? { sql: `${read.sql} and ${onlyIf.sql}`, binds: [...read.binds, ...onlyIf.binds] } : read;
+  const also = onlyIf ? ` and ${onlyIf.sql}` : "";
+  const alsoBinds = onlyIf?.binds ?? [];
   const wasMetered = computer.awake_since != null;
   const nextMetered = isMeteredStatus(status);
   if (wasMetered && !nextMetered) {
     statements.push(...settleStatements(env, computer, now, guard), ...freeWakeStatements(env, computer, now, guard));
     // Pricing v3 (`adPrice.ts`): the full-price work its brain reported, and an outside agent's
     // message, end with the stretch awake.
-    statements.push(env.DB.prepare("update cloud_ad_targets set full_work = '[]', full_work_at = ?, outside_at = null, outside_busy_at = null, updated_at = ? where target = ? and (coalesce(full_work, '[]') <> '[]' or outside_at is not null)")
-      .bind(now, now, computer.instance_id));
+    statements.push(env.DB.prepare(`update cloud_ad_targets set full_work = '[]', full_work_at = ?, outside_at = null, outside_busy_at = null, updated_at = ? where target = ? and (coalesce(full_work, '[]') <> '[]' or outside_at is not null)${also}`)
+      .bind(now, now, computer.instance_id, ...alsoBinds));
     // A free wake that didn't count as use (an automatic update's window) leaves
     // `last_awake_at` before its start; closing it keeps the 30-day delete clock where it was.
     const freeWakeNotUse = computer.free_wake_started_at != null
@@ -882,7 +889,7 @@ export function statusChangeStatements(env: CloudEnv, computer: ComputerRow, sta
     computer.delete_warned_7d_at = null;
     computer.delete_warned_1d_at = null;
     // Awake, its lanes can change: the backups it rested with are not current any more.
-    statements.push(clearBackupRestStatement(env, computer.instance_id));
+    statements.push(clearBackupRestStatement(env, computer.instance_id, onlyIf));
   }
   computer.status = status;
   computer.status_changed_at = now;
@@ -896,11 +903,11 @@ export function statusChangeStatements(env: CloudEnv, computer: ComputerRow, sta
   statements.push(env.DB.prepare(`
     update cloud_computers set status = ?, status_changed_at = ?, awake_since = ?, last_awake_at = ?,
       cold_storage = 0, free_wake_started_at = ?, free_wake_until = ?, delete_warned_7d_at = ?, delete_warned_1d_at = ?
-    where instance_id = ? and status = ?
+    where instance_id = ? and status = ?${also}
   `).bind(
     status, now, computer.awake_since, computer.last_awake_at,
     computer.free_wake_started_at, computer.free_wake_until, computer.delete_warned_7d_at, computer.delete_warned_1d_at,
-    computer.instance_id, previous,
+    computer.instance_id, previous, ...alsoBinds,
   ));
   return statements;
 }
@@ -910,8 +917,9 @@ export function statusChangeStatements(env: CloudEnv, computer: ComputerRow, sta
  * with is no longer current (`laneBackups.ts`). Every path that starts a
  * computer runs this with its status write.
  */
-export function clearBackupRestStatement(env: CloudDb, instanceId: string): D1PreparedStatement {
-  return env.DB.prepare("update cloud_computers set backup_rest_at = null, backup_report_state = null, backup_report_id = null where instance_id = ?").bind(instanceId);
+export function clearBackupRestStatement(env: CloudDb, instanceId: string, onlyIf?: StatusGuard): D1PreparedStatement {
+  return env.DB.prepare(`update cloud_computers set backup_rest_at = null, backup_report_state = null, backup_report_id = null where instance_id = ?${onlyIf ? ` and ${onlyIf.sql}` : ""}`)
+    .bind(instanceId, ...(onlyIf?.binds ?? []));
 }
 
 export function deleteLogStatement(

@@ -149,6 +149,10 @@ async function runComputerTick(env: CloudEnv, now: number, options: { provider?:
     instances = await provider.listInstances();
   } catch (error) {
     reportCloudFailure("cloud.tick_list_failed", { code: error instanceof CloudProviderError ? error.code : "unknown" });
+    // The list only moves statuses and finds gone computers; the zero stop and the warnings read the rows. So an
+    // unreadable list (Agent 37 down or its key missing, or the Mac's key missing) never lets a computer of either
+    // kind run past 0 credits unwarned: each stop goes to its own provider, and one that fails is reported.
+    await settleAccounts(env, provider, computers.filter((computer) => !isPendingId(computer.instance_id)), now);
     await runOwnerChecks(env, provider, [], computers, now);
     return;
   }
