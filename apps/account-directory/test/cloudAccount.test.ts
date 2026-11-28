@@ -3257,6 +3257,36 @@ describe("ADE Cloud server launcher", () => {
       expect(usedMilli(harness)).toBe(milliFor(10));
     });
 
+    // A Retry long after the move to a free model: the new computer's chat calls first, before any device
+    // says it is open, so the launch's stand-in must be fresh (`noteFreeModelLaunch`, `LAUNCH_CLAIM_MS`).
+    it.each<[string, Row | null, boolean]>([
+      ["a Retry with the client's own first request", {}, true],
+      ["a Retry whose request names the free model already", { chat: { ...launchBody.chat, provider: "opencode", modelId: "opencode/ade-free/deepseek-v4.1-flash" } }, true],
+      ["no Retry: the move's note is too old", null, false],
+    ])("the free model's first call 40 minutes after the move: %s", async (_label, retryBody, watched) => {
+      const person = { "cf-connecting-ip": "203.0.113.7" };
+      freeModelsOn();
+      await startWaiting();
+      at(5);
+      expect((await harness.send(OWNER, "POST", `/cloud/launches/${LAUNCH}/free-model`, {}, person)).status).toBe(200);
+      at(6);
+      expect((await stages({ state: "failed", error: "The clone failed." })).status).toBe(200);
+      at(40);
+      if (retryBody) {
+        const retried = await harness.send(OWNER, "POST", "/cloud/launches", { ...launchBody, sizeId: "medium", ...retryBody, retry: true }, person);
+        expect(retried.status).toBe(201);
+        expect(((await retried.json()) as { request: { chat: Row } }).request.chat).toMatchObject({ provider: "opencode", modelId: "opencode/ade-free/deepseek-v4.1-flash" });
+      }
+      at(45);
+      // A chat id nobody reported yet, from the new computer's network.
+      const call = await harness.send(OWNER, "POST", "/cloud/free-models/v1/chat/completions", {
+        model: "ade-free/deepseek-v4.1-flash", messages: [{ role: "user", content: "hi" }], stream: true,
+      }, { "x-ade-chat-id": "chat-after-retry", "cf-connecting-ip": "198.51.100.9" });
+      const code = call.status === 200 ? null : ((await call.json()) as { error?: { code?: string } }).error?.code ?? null;
+      if (watched) expect(code).not.toBe("free_models_not_watched");
+      else expect(code).toBe("free_models_not_watched");
+    });
+
     it("the move to a free model: only the person, once, the same message on the same computer", async () => {
       freeModelsOn();
       await startWaiting();
