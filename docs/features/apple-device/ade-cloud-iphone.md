@@ -252,7 +252,9 @@ tools pane (CloudIphonePanel)   CLI (daex apple …)   any provider's agent
   uses credits, but its computer isn't answering." with Stop, the desktop and
   web panes' words. Stop then goes to `DELETE /cloud/phone?phoneId=` (only that
   phone), as does a Stop the machine fails. A live, billing phone is never on
-  screen without Stop.
+  screen without Stop. The account is read every 15 s only while the sheet is
+  open, the computer doesn't answer and a phone is live; once the phone ended
+  it stops, and with no live phone it looks once (on open, or on Try again).
 
 ## CLI
 

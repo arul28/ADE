@@ -21,6 +21,8 @@ import XCTest
 /// - The cloud iPhone a chat holds: its proof names the live phone from the
 ///   chat's own phone status, also when the account read predates the phone,
 ///   or the phone stays at the full price with ads on.
+/// - A live cloud iPhone whose computer doesn't answer: the sheet reads it and
+///   stops it by its id on the account server, or it bills with no Stop.
 /// - The computer list: one list that leaves a computer out never forgets it
 ///   (the server's list can answer empty for a few seconds); only its own read
 ///   answering 404 or deleted does, or the phone drops its pairing and lanes.
@@ -142,6 +144,32 @@ extension CloudAccountRequestTests {
     let body = try XCTUnwrap(CloudAccountStubProtocol.deleteBody)
     let json = try XCTUnwrap(try JSONSerialization.jsonObject(with: body) as? NSDictionary)
     XCTAssertEqual(json, ["reason": "freed", "keepLane": ["branchRef": NSNull()]] as NSDictionary)
+  }
+
+  /// A live phone whose computer doesn't answer (EXTRA-19): the sheet reads it and stops it
+  /// on the account server, no machine. The read must see the live phone, and the stop must
+  /// name it, so a phone another machine started since is never stopped.
+  func testAStrandedPhoneIsReadAndStoppedOnTheAccountServer() async throws {
+    let configuration = URLSessionConfiguration.ephemeral
+    configuration.protocolClasses = [CloudAccountStubProtocol.self]
+    var client = CloudServerClient(baseURL: URL(string: "https://account.test")!, token: "token")
+    client.session = URLSession(configuration: configuration)
+    CloudAccountStubProtocol.reset()
+    defer { CloudAccountStubProtocol.reset() }
+
+    CloudAccountStubProtocol.answer = Data(#"{"access":"on","minutes":{"included":1000,"used":5,"left":995},"phone":{"provider":"nomac","id":"ses_1","state":"ready","device":"iphone","readyAt":1,"queueUntil":null,"endReason":null,"stopNotice":null},"recent":[]}"#.utf8)
+    let state = try await client.phoneState()
+    XCTAssertTrue(state.isReady)
+    XCTAssertEqual(state.phone?.id, "ses_1")
+    XCTAssertEqual(CloudAccountStubProtocol.request?.httpMethod, "GET")
+    XCTAssertEqual(CloudAccountStubProtocol.request?.url?.path, "/cloud/phone")
+
+    CloudAccountStubProtocol.answer = Data(#"{"ok":true,"stopped":true}"#.utf8)
+    let stopped = try await client.stopPhone(phoneId: "ses_1")
+    XCTAssertTrue(stopped)
+    let stop = try XCTUnwrap(CloudAccountStubProtocol.deleteRequest)
+    XCTAssertEqual(stop.url?.path, "/cloud/phone")
+    XCTAssertEqual(URLComponents(url: try XCTUnwrap(stop.url), resolvingAgainstBaseURL: false)?.queryItems, [URLQueryItem(name: "phoneId", value: "ses_1")])
   }
 }
 

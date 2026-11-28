@@ -154,7 +154,7 @@ struct CloudIphoneSheet: View {
     ScrollView {
       VStack(alignment: .leading, spacing: 14) {
         header(status)
-        if model.viaAccount {
+        if model.computerQuiet {
           ADESettingsNotice(message: CloudIphoneModel.unreachableLine, tone: .warn)
         }
         if let error = model.actionError {
@@ -418,8 +418,13 @@ final class CloudIphoneModel: ObservableObject {
   /// that ended by itself is no longer in the status, so its reason is kept here.
   @Published private(set) var endedLine: String?
   /// The status came from the account server: the chat's computer couldn't answer (or
-  /// can't show the phone), and the sheet still showed, or the server has, a live phone.
+  /// can't show the phone) while a phone is live. The account is read only then.
   @Published private(set) var viaAccount = false
+  /// The chat's computer didn't answer the last read.
+  @Published private(set) var computerQuiet = false
+  /// One account read may look for a live phone the sheet never saw (opened while the
+  /// computer was already quiet); spent on an answer with none, given back by Try again.
+  private var accountLookLeft = true
   @Published var toast: ADEToastMessage?
 
   let sessionId: String
@@ -505,9 +510,11 @@ final class CloudIphoneModel: ObservableObject {
         viaAccount = false
         actionError = nil
       }
+      computerQuiet = false
       apply(next)
     } catch {
       guard request == statusRequest else { return }
+      computerQuiet = true
       if await readThroughAccount(request) { return }
       if status == nil { loadError = Self.message(for: error) }
     }
@@ -528,11 +535,13 @@ final class CloudIphoneModel: ObservableObject {
   }
 
   /// The chat's computer couldn't answer, or can't show the phone: the account server
-  /// still knows it. Its answer is used while it has a live phone, or once the phone
-  /// the sheet showed has ended. True when the answer was used.
+  /// still knows it. Read only while a phone is live (or once, to look for one the sheet
+  /// never saw), so it stops once the phone ended and nothing reads while none lives.
+  /// True when the answer was used.
   @discardableResult
   private func readThroughAccount(_ request: Int) async -> Bool {
     let showedLive = status?.isReady == true || status?.isStarting == true
+    guard showedLive || viaAccount || accountLookLeft else { return false }
     let next: CloudIphoneStatus
     do {
       guard let client = await service.cloudServerClient() else { throw CloudServerClient.Failure.transport }
@@ -549,15 +558,22 @@ final class CloudIphoneModel: ObservableObject {
     }
     guard request == statusRequest else { return true }
     let live = next.isReady || next.isStarting
-    guard live || showedLive || viaAccount else { return false }
-    guard live || supported else {
-      // No live phone, on a machine that can't show it: only the notice is left.
-      viaAccount = false
-      status = nil
+    if live {
+      viaAccount = true
+      apply(next)
       return true
     }
-    viaAccount = true
-    apply(next)
+    // No live phone: the account is not read again until one is seen or Try again.
+    accountLookLeft = false
+    let wasStranded = viaAccount
+    viaAccount = false
+    guard showedLive || wasStranded else { return false }
+    if supported {
+      apply(next)
+    } else {
+      // On a machine that can't show it, only the notice is left.
+      status = nil
+    }
     return true
   }
 
@@ -671,6 +687,7 @@ final class CloudIphoneModel: ObservableObject {
   func prepareToRetry() {
     actionError = nil
     loadError = nil
+    accountLookLeft = true
     if linkError != nil {
       linkError = nil
       link = nil
