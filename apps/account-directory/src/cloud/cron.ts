@@ -309,8 +309,10 @@ async function confirmGone(env: CloudEnv, provider: CloudProvider, gone: TickCom
       await provider.getInstance(computer.instance_id);
     } catch (error) {
       if (!(error instanceof CloudProviderError && error.status === 404)) continue;
-      await env.DB.batch(goneFromProviderStatements(env, computer, now));
+      const [logged] = await env.DB.batch(goneFromProviderStatements(env, computer, now));
       live.splice(live.indexOf(computer), 1);
+      // Our own delete closed it after this tick read it: nothing went missing.
+      if (!logged?.meta?.changes) continue;
       // Nobody here deleted it: worth a look every time.
       reportCloudFailure("cloud.computer_gone", { instanceId: computer.instance_id });
     }

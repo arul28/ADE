@@ -1197,7 +1197,23 @@ export type CloudFreePlanGithub = {
 export const formatCloudFreeGithubDay = (at: number): string =>
   new Date(at).toLocaleDateString("en-US", { month: "long", day: "numeric", timeZone: "UTC" });
 
-/** The server's sentence for each GitHub rule that holds the free hours; the server passes `CLOUD_PLANS.plus.includedMilli`. */
+/**
+ * What Plus gives, in the credits the reader's app shows: `creditScale` 10 for
+ * an app that shows Pricing v3's credits, 1 for one before it. `null` when the
+ * reader's app isn't known (a refusal, or a note stored for any app to read):
+ * no number, so it is never wrong.
+ */
+const plusCreditsWords = (plusIncludedMilli: number, creditScale: number | null): string =>
+  creditScale == null
+    ? "Pick a plan in Settings › DAEX Cloud › Plans for credits every month."
+    : `Plus gives you ${Math.round((plusIncludedMilli * creditScale) / 1000).toLocaleString("en-US")} credits a month.`;
+
+/**
+ * The server's sentence for each GitHub rule that holds the free hours. The
+ * same words go in the out-of-credits refusal, which any app reads, so `used`
+ * names no number of credits (`plusCreditsWords`); `plusIncludedMilli` is kept
+ * for callers that still pass it.
+ */
 export function cloudFreeGithubSentence(state: CloudFreePlanGithubState, facts: { oldEnoughAt: number | null; plusIncludedMilli: number }): string | null {
   switch (state) {
     case "no_github":
@@ -1207,7 +1223,7 @@ export function cloudFreeGithubSentence(state: CloudFreePlanGithubState, facts: 
         ? `Your GitHub account is new, so free credits start on ${formatCloudFreeGithubDay(facts.oldEnoughAt)}. Add a card (no charge) to start now.`
         : "Your GitHub account is new, so free credits start when it is 30 days old. Add a card (no charge) to start now.";
     case "used":
-      return `This GitHub account already has a free plan on another DAEX account. Plus gives you ${Math.round(facts.plusIncludedMilli / 1000).toLocaleString("en-US")} credits a month.`;
+      return `This GitHub account already has a free plan on another DAEX account. ${plusCreditsWords(facts.plusIncludedMilli, null)}`;
     case "checking":
       return "DAEX couldn't check your GitHub account just now. It tries again in a few minutes.";
     default:
@@ -1225,9 +1241,9 @@ export type CloudFreeUnlockResult = { url: string; unlocked: false } | { url: nu
  */
 export type CloudSustainedCpuReport = { since: number; minutes: number; cpuPercent: number };
 
-/** The dashboard's sentence for a refused free plan; the server passes `CLOUD_PLANS.plus.includedMilli` (`plans.ts`). */
-export const cloudFreePlanRefusedSentence = (plusIncludedMilli: number): string =>
-  `This computer already used another account's free credits. Plus gives you ${Math.round(plusIncludedMilli / 1000).toLocaleString("en-US")} credits a month.`;
+/** The dashboard's sentence for a refused free plan; the server passes `CLOUD_PLANS.plus.includedMilli` (`plans.ts`) and the reader's `creditScale` (`plusCreditsWords`). */
+export const cloudFreePlanRefusedSentence = (plusIncludedMilli: number, creditScale: number | null = 1): string =>
+  `This computer already used another account's free credits. ${plusCreditsWords(plusIncludedMilli, creditScale)}`;
 
 export type CloudReferralSummary = {
   /** This account's invite code and link. */
@@ -3408,6 +3424,8 @@ export const CLOUD_LAUNCH_OUT_OF_CREDITS_WAY_OUT = {
   plan: " Pick a plan in Settings › DAEX Cloud › Plans, then Retry.",
   /** A paid plan. */
   credits: " Add credits or pick a bigger plan in Settings › DAEX Cloud › Plans, then Retry.",
+  /** Max: no bigger plan to pick. */
+  credits_top: " Turn on extra credits in Settings › DAEX Cloud, then Retry.",
 } as const;
 /** Any other stop before the chat started. */
 export const CLOUD_LAUNCH_COMPUTER_STOPPED = "The computer stopped before the chat started. Retry starts the chat on a new computer.";

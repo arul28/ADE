@@ -1761,8 +1761,14 @@ const instanceRoutes: Record<string, (request: Request, env: CloudEnv, computer:
     const adeVersion = shortText(body.adeVersion, 64);
     const { sleepWhenIdle } = await recordBootReport(env, computer, adeVersion, now);
     // The message queue reads the features (`chatWakeFor`). Every report replaces them: an older image sends none.
+    const features = featuresOf(body.features);
     await env.DB.prepare("update cloud_computers set ade_version = coalesce(?, ade_version), ade_version_at = ?, ade_features = ? where instance_id = ?")
-      .bind(adeVersion, now, featuresOf(body.features), computer.instance_id).run();
+      .bind(adeVersion, now, features, computer.instance_id).run();
+    // A message queued before its first report (not known yet) that this DAEX can't drain fails now, with the update's words.
+    if (!features?.split(",").includes("chat_queue")) {
+      await env.DB.prepare("update cloud_chat_messages set state = 'failed', error = ?, updated_at = ? where instance_id = ? and via_launch = 0 and state = 'queued'")
+        .bind(UPDATE_NEEDED_MESSAGE, now, computer.instance_id).run();
+    }
     // A Mac stops when it rests, after the server's own minutes (`mac_idle_stop_minutes`); Linux keeps the brain's 3.
     return json({ ok: true, sleepWhenIdle, ...(isMacRow(computer) ? { idleMinutes: await macIdleStopMinutes(env) } : {}) });
   },
@@ -2204,9 +2210,11 @@ function chatWakeFor(request: Request, env: CloudEnv, userId: string, provider: 
       const planRefused = await planRefusal(computer, outsideAgent, computer.multiplier_milli, message);
       if (planRefused) return planRefused;
       if (computer.update_state === "updating") return fail("update_in_progress", new CloudUpdateInProgressError().message, 409);
-      // A computer that never reported `chat_queue` can't drain, and the image a
+      // A computer whose boot report didn't list `chat_queue` can't drain, and the image a
       // wake would update it to may have no drain either: the client wakes it and sends.
-      if (!computer.ade_features?.split(",").includes("chat_queue")) {
+      // No report yet (a slow first boot, or a report that failed and retries) is not known
+      // yet, not older: the message is kept, the wake boots it, and its report decides.
+      if (computer.ade_version_at != null && !computer.ade_features?.split(",").includes("chat_queue")) {
         return fail("update_needed", UPDATE_NEEDED_MESSAGE, 409);
       }
       const awake = isMeteredStatus(computer.status);

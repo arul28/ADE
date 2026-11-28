@@ -4,7 +4,7 @@ import { freeModelsAccountState } from "./freeModels";
 import { smallUsesNoHours } from "./sponsoredSmall";
 import { pricingAccountState } from "./adPrice";
 import { adsCountryHas } from "./gravity";
-import { PHONE_MILLI_PER_MINUTE_V3 } from "./plans";
+import { CREDIT_SCALE, PHONE_MILLI_PER_MINUTE_V3 } from "./plans";
 import { sponsoredRequester } from "./sponsoredConsent";
 import { timedWakesCancelledOf } from "./accountNotices";
 import { CLOUD_PRICING_HEADER, CLOUD_PRICING_VERSION, type CloudAccountState } from "./contract";
@@ -116,6 +116,8 @@ export async function buildAccountState(env: CloudEnv, userId: string, now: numb
     return undefined;
   });
   const pricing = priced?.state;
+  // Credits in the dashboard's sentences, as this app shows them: Pricing v3's scale only where it reads `pricing` below.
+  const creditScale = pricing && knowsV3 ? CREDIT_SCALE : 1;
   // An app that doesn't know Pricing v3 (no `X-ADE-Pricing: 3`) gets no `pricing` while Pricing v3 reaches the
   // account, and `sponsored` only on Free, by today's Free rule: it keeps its ads there (its card requests are
   // proofs, and keep Small as free as today), and never shows an ad on a paid plan. The catalog's numbers are real.
@@ -155,7 +157,7 @@ export async function buildAccountState(env: CloudEnv, userId: string, now: numb
       usedThisPeriodMilli: earnedDrawMilli(account, live),
       grantedMilli: account.earned_granted_milli,
     },
-    freePlan: { ...freePlanOf(account, growth?.has_claim === 1), ...(freeGithub ? { github: freeGithub } : {}) },
+    freePlan: { ...freePlanOf(account, growth?.has_claim === 1, creditScale), ...(freeGithub ? { github: freeGithub } : {}) },
     ...(referral ? { referral } : {}),
     // D1 only: the account read is polled, and never asks NoMac.
     phone: await phoneAccountState(env, account, now, { liveUsedMilli: live, phoneRateMilli: pricing ? PHONE_MILLI_PER_MINUTE_V3 : PHONE_CREDIT_MILLI_PER_MINUTE }).catch((error: unknown) => {

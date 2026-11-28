@@ -910,8 +910,11 @@ export function deleteLogStatement(
   now: number,
 ): D1PreparedStatement {
   const events = args.events ? JSON.stringify(args.events.slice(-500)) : null;
-  return env.DB.prepare("insert into cloud_delete_log (instance_id, user_id, who, reason, events_json, created_at) values (?, ?, ?, ?, ?, ?)")
-    .bind(computer.instance_id, computer.user_id, args.who, args.reason, events, now);
+  // Once per computer: a second close of a closed row (the tick's gone check racing a delete) logs nothing.
+  return env.DB.prepare(`
+    insert into cloud_delete_log (instance_id, user_id, who, reason, events_json, created_at)
+    select ?, ?, ?, ?, ?, ? where exists (select 1 from cloud_computers where instance_id = ? and deleted_at is null)
+  `).bind(computer.instance_id, computer.user_id, args.who, args.reason, events, now, computer.instance_id);
 }
 
 /** A launch whose computer was deleted before it finished: it ends with this error, and Retry makes a new computer. */

@@ -255,10 +255,10 @@ async function settle(env: CloudEnv, account: AccountRow, signal: CloudComputerS
   if (account.free_refused_at != null) await restore(env, account, signal.platform, ctx);
 }
 
-/** The dashboard's free-plan state for an account; `hasClaim` from `cloud_free_plan_claims`. */
-export function freePlanOf(account: Pick<AccountRow, "plan" | "stripe_status" | "free_refused_at">, hasClaim: boolean): CloudFreePlan {
+/** The dashboard's free-plan state for an account; `hasClaim` from `cloud_free_plan_claims`; `creditScale`: the credits the reading app shows. */
+export function freePlanOf(account: Pick<AccountRow, "plan" | "stripe_status" | "free_refused_at">, hasClaim: boolean, creditScale: number): CloudFreePlan {
   if (account.free_refused_at != null && !hasClaim) {
-    return { state: "refused", sentence: accountRules(account) === "free" ? cloudFreePlanRefusedSentence(CLOUD_PLANS.plus.includedMilli) : null };
+    return { state: "refused", sentence: accountRules(account) === "free" ? cloudFreePlanRefusedSentence(CLOUD_PLANS.plus.includedMilli, creditScale) : null };
   }
   return { state: hasClaim ? "claimed" : "unclaimed", sentence: null };
 }
