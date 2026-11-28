@@ -31,10 +31,13 @@ project and session.
   `activityBoardColumn.cases.json`), `activityStateGroup.cases.json`,
   `apps/desktop/src/shared/activityCatalog.ts` (events and default policy).
 - `apps/desktop/src/main/services/attention/` — `attentionAccountCoordinator.ts`
-  (desktop reads and writes), `attentionItemRouting.ts` (an item's destination,
-  and `openRemoteAttentionItem`: which route opens an item from another
-  machine), `remoteProjectIdentity.ts`, `attentionOpenErrors.ts`,
+  (desktop reads and writes), `attentionItemRouting.ts` (an item's
+  destination), `remoteProjectIdentity.ts`, `attentionOpenErrors.ts`,
   `userActivityProbe.ts`.
+- `apps/desktop/src/shared/savedChatRoute.ts` — which route opens a chat from
+  another machine (`openOnMachineOrSavedCopy`) and what the account confirms
+  about its computer (`readSavedChatAccount`); the desktop's Activity and
+  deeplinks and the web all use it.
 - `apps/desktop/src/main/services/deeplinks/localProjectResolution.ts`,
   `projectNavigationWindowSelection.ts` — opening an item.
 - `apps/desktop/src/renderer/components/activity/` — `ActivityPanel.tsx`,
@@ -64,7 +67,7 @@ project and session.
 - Account views never assume the open project or machine is the whole account.
 - Opening an item from another machine pairs, connects and opens, and names the
   step that failed. A chat whose computer can't answer opens from its saved
-  copy instead, and a machine the account no longer lists is never paired.
+  copy instead, and a computer the account confirms deleted is never paired.
 - Remote items never run a current-host App Intent.
 - Previews and Live Activity content honor `hideDetails`.
 
@@ -331,21 +334,32 @@ shape. A cross-machine item never rebinds the working window
 failed step (`pair`, `connect`, `open`); `RemoteProjectNotFoundError` is a class
 because recovery branches on it.
 
-`openRemoteAttentionItem` picks the route. For an offline item it first asks
-the account two reads that wake nothing: whether the account still lists the
-machine, and the chat's saved copy. A machine the account no longer lists, or a
-saved copy that names its DAEX Cloud computer deleted, is never paired: the
-chat opens from the saved copy, and any other row (a CLI session, a PR) fails
-with one sentence. Otherwise the machine is paired as before; when that fails
-(asleep, unreachable) the saved copy opens, then the sleeping computer's
-repository on DAEX Cloud. A saved copy opens in a window already showing its
-repository (never one bound to the gone machine), else this computer's copy of
-the repository, else the repository's DAEX Cloud tab, as a Work target with
-`savedCopy`; Work opens it once the copy lists, with the Work list's resting
-banner, or says in one toast that it couldn't. A window opened for an attempt
-that failed closes, so the person stays where they were. The panel, the header
-note and the detail sheet label a deleted computer's rows "computer deleted,
-chats saved" (`useDeletedCloudComputers`), not "last-known state".
+`openOnMachineOrSavedCopy` picks the route, for Activity, deeplinks and the
+web alike. For a machine that isn't connected (an offline Activity item, a link
+to a machine this desktop holds no connection to) it first asks the account,
+with reads that wake nothing (`readSavedChatAccount`). Only a confirmed answer
+says a computer is deleted: the saved chats' own `computer` state (the server
+lets a live computer with the same machine key win), else, when no saved chat
+says, the computer's own read by an id its saved chats or CLI copies name (404
+or `deleted`), after a live computer on a recent list answers "not deleted". A
+machine list that leaves the computer out is never asked: it can be capped or
+late. A confirmed deleted computer is never paired: the chat opens from its
+saved copy, and any other row (a CLI session, a PR, a lane link) fails with one
+sentence. Otherwise the machine is paired as before; when that fails (asleep,
+unreachable) the saved copy opens, then the sleeping computer's repository on
+DAEX Cloud. A saved copy opens in a window already showing its repository
+(never one bound to the gone machine), else on the repository's DAEX Cloud tab
+in an empty window or a new one, never by switching a window that holds a
+project. Work opens it once the copy lists, with the Work list's resting
+banner, or says in one toast that it couldn't. A failed open leaves things as
+they were: an unused window main opened closes, an empty window is empty
+again, a window opened for the DAEX Cloud tab closes after the toast, and a web
+tab that showed a project shows it again. The panel, the header note and the
+detail sheet label a deleted computer's rows "computer deleted, chats saved"
+(`useDeletedCloudComputers`, asked again every 5 minutes), not "last-known
+state". On the phone the Activity drawer opens a row whose saved chats name
+the computer deleted from its saved copy in Work (`KeptCloudLane.openChat`),
+and a row with no saved copy says the computer is gone, with no retry.
 
 - **Presence** (`lib/presenceReporter.ts`): foreground, ambient surface visible,
   visible item ids, `userActive`; every 30 s visible, 120 s hidden, plus on focus

@@ -234,7 +234,10 @@ import {
   toShallowRecentProjectSummary,
 } from "../projects/recentProjectSummary";
 import { authorizeRecentProjectRuntimeRoot } from "../projects/recentProjectRuntimeAuthorization";
-import { parseAttentionItem, type AttentionSavedChat } from "../attention/attentionItemRouting";
+import { parseAttentionItem } from "../attention/attentionItemRouting";
+import { readSavedChatAccount, type SavedChatAccountRead } from "../../../shared/savedChatRoute";
+import { CLOUD_MACHINE_KEY_METADATA } from "../../../shared/cloudMachineOfInstance";
+import { lookUpCloudInstance } from "../adeCloud/cloudPendingCreates";
 import { createUserActivityProbe } from "../attention/userActivityProbe";
 import type { HostReachabilityReport } from "../../../shared/connectionDiagnosis";
 import { AttentionAccountCoordinator } from "../attention/attentionAccountCoordinator";
@@ -1890,9 +1893,8 @@ function prChatLinkBoolean(raw: unknown, field: string): boolean | undefined {
 
 /** How long an Activity open waits on one account read before it goes on without it. */
 const ATTENTION_ACCOUNT_READ_MS = 6_000;
-/** A computer's saved chats are read in pages of this many, at most this many pages, to find one chat. */
-const SAVED_CHAT_COPY_PAGE_SIZE = 200;
-const SAVED_CHAT_COPY_PAGES = 3;
+/** A live computer on a list read this recently wins over a missing saved-chat answer. */
+const SAVED_CHAT_LIVE_LIST_MS = 5 * 60_000;
 
 export function registerIpc({
   getCtx,
@@ -15058,45 +15060,29 @@ export function registerIpc({
       return lanes.some((lane) => lane.laneId === laneId);
     },
     /**
-     * Whether the account still lists this machine (a read, no wake): false
-     * once it was deleted or removed, null when the account can't say.
+     * What the account says about a chat whose computer may be gone (reads,
+     * no wake): its saved copy, and whether its ADE Cloud computer is
+     * confirmed deleted. Confirmed means the saved chats' own state, else the
+     * computer's own read (404 or `deleted`) found by an id its saved chats
+     * or CLI copies name; a live computer with the same machine key wins (a
+     * move keeps the key). A machine list is never asked: one that leaves a
+     * live computer out (capped, late) must not read as its delete.
      */
-    async accountListsMachine(machineKey: string): Promise<boolean | null> {
-      const listed = await withDeadline(accountBridge.listMachines(), ATTENTION_ACCOUNT_READ_MS).catch((error: unknown) => {
-        getCtx().logger.warn("attention.account_read_failed", { read: "machines", error: getErrorMessage(error) });
-        return null;
+    async readSavedChatAccount(machineKey: string, chatId: string | null): Promise<SavedChatAccountRead> {
+      const read = readSavedChatAccount(machineKey, chatId, {
+        listSavedChats: (args) => cloudSavedChats.listSavedChats(args),
+        liveComputerListed: (key) => (cloudMachines.recentInstances(SAVED_CHAT_LIVE_LIST_MS) ?? []).some((instance) => (
+          instance.status !== "deleted" && sameMachineKey(instance.metadata[CLOUD_MACHINE_KEY_METADATA] ?? "", key)
+        )),
+        savedSessionInstanceId: (key) => cloudSavedChats.savedSessionInstanceId(key),
+        ownRead: async (instanceId) => {
+          const client = await cloudClient().catch(() => null);
+          return client ? await lookUpCloudInstance(client, instanceId, getCtx().logger) : undefined;
+        },
       });
-      if (listed?.state !== "ok") return null;
-      return listed.machines.some((machine) => sameMachineKey(machine.machineKey, machineKey));
-    },
-    /**
-     * An Activity chat's saved copy on the account (a read, no wake), for an
-     * open whose computer can't answer. Null when the account has none or
-     * can't say.
-     */
-    async readSavedChatCopy(machineKey: string, chatId: string): Promise<AttentionSavedChat | null> {
-      const read = async (): Promise<AttentionSavedChat | null> => {
-        let cursor: string | null = null;
-        for (let page = 0; page < SAVED_CHAT_COPY_PAGES; page += 1) {
-          const list = await cloudSavedChats.listSavedChats({ machineKey, limit: SAVED_CHAT_COPY_PAGE_SIZE, cursor });
-          const row = list?.chats.find((chat) => chat.chatId === chatId);
-          if (row) {
-            return {
-              machineKey: row.machineKey,
-              chatId: row.chatId,
-              laneId: row.laneId ?? null,
-              projectKey: row.projectKey ?? null,
-              computerDeleted: row.computer?.state === "deleted",
-            };
-          }
-          if (!list?.nextCursor) return null;
-          cursor = list.nextCursor;
-        }
-        return null;
-      };
-      return await withDeadline(read(), ATTENTION_ACCOUNT_READ_MS).catch((error: unknown) => {
+      return await withDeadline(read, ATTENTION_ACCOUNT_READ_MS).catch((error: unknown) => {
         getCtx().logger.warn("attention.account_read_failed", { read: "saved_chat", error: getErrorMessage(error) });
-        return null;
+        return { copy: null, computerDeleted: null };
       });
     },
     /** Account machine keys of the machines this desktop is connected to now. */

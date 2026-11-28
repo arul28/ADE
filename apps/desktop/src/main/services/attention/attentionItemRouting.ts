@@ -4,8 +4,6 @@ import type {
   OpenProjectBinding,
 } from "../../../shared/types";
 import { ATTENTION_CONTRACT_VERSION } from "../../../shared/types/attention";
-import { BRAND } from "../../../shared/brand";
-import { AdeExpectedError } from "../../../shared/expectedError";
 import { remoteProjectRootPathsMatch } from "./remoteProjectIdentity";
 
 const MAX_ATTENTION_ACTIONS = 12;
@@ -272,78 +270,4 @@ export function attentionItemNavigationRequest(item: AttentionItem): AppNavigati
     },
     source: "attention",
   };
-}
-
-/** A chat's saved copy on the account, as an Activity open needs it. */
-export type AttentionSavedChat = {
-  /** The machine the copy is saved under. */
-  machineKey: string;
-  chatId: string;
-  laneId: string | null;
-  /** The repository the chat ran in (`host/owner/name`), or null. */
-  projectKey: string | null;
-  /** The account says the copy's ADE Cloud computer was deleted. */
-  computerDeleted: boolean;
-};
-
-export type RemoteAttentionOpenDependencies = {
-  /** Whether the account still lists the machine; null when it can't say (offline, signed out). */
-  accountListsMachine(machineKey: string): Promise<boolean | null>;
-  /** The chat's saved copy on the account, or null (none, or the read failed). */
-  readSavedChat(machineKey: string, chatId: string): Promise<AttentionSavedChat | null>;
-  /** Pair with the machine when needed, open the item's project there and show the item. */
-  openOnMachine(): Promise<void>;
-  /** Open the chat from its saved copy, as the Work list does. */
-  openSavedChat(saved: AttentionSavedChat): Promise<void>;
-  /** `openOnMachine` failed because an ADE Cloud computer sleeps: the repository opens on ADE Cloud. */
-  openAsleepOnAdeCloud(error: unknown): Promise<boolean>;
-};
-
-/** A gone machine's row with no saved copy (a CLI session, a PR): one sentence, never a pair. */
-export const ATTENTION_MACHINE_GONE_MESSAGE = `The computer this ran on is no longer on your ${BRAND.NAME} account, so it can't be opened.`;
-/** A saved chat whose repository the account doesn't list: nowhere to show it. */
-export const SAVED_CHAT_NO_REPOSITORY_MESSAGE = `${BRAND.NAME} couldn't find this chat's repository in your account, so it can't show the saved chat.`;
-export const SAVED_CHAT_OPEN_FAILED_MESSAGE = `${BRAND.NAME} couldn't open the saved chat. Try again in a moment.`;
-
-/**
- * Open an Activity item that lives on another machine.
- *
- * An offline machine may be gone: the account says so (reads, no wake). A
- * machine the account no longer lists, or a chat whose ADE Cloud computer was
- * deleted, is never paired: its chat opens from the saved copy, and any other
- * row says it can't be opened. Otherwise the machine is paired and opened as
- * before; when that fails (asleep, unreachable) the chat's saved copy opens
- * instead, then the sleeping computer's repository on ADE Cloud.
- */
-export async function openRemoteAttentionItem(
-  item: AttentionItem,
-  deps: RemoteAttentionOpenDependencies,
-): Promise<void> {
-  const machineKey = item.machine.accountMachineKey?.trim() ?? "";
-  const chatId = item.destination.kind === "session" ? item.destination.sessionId : null;
-  const readSaved = () => (chatId && machineKey
-    ? deps.readSavedChat(machineKey, chatId).catch(() => null)
-    : Promise.resolve(null));
-  // Undefined until asked: null is "asked, and the account has none".
-  let saved: AttentionSavedChat | null | undefined;
-  if (!item.machine.online && machineKey) {
-    const [listed, copy] = await Promise.all([
-      deps.accountListsMachine(machineKey).catch(() => null),
-      readSaved(),
-    ]);
-    saved = copy;
-    if (listed === false || copy?.computerDeleted) {
-      if (copy) return deps.openSavedChat(copy);
-      // An answer, not a defect: Sentry keeps it out of issues.
-      throw new AdeExpectedError(ATTENTION_MACHINE_GONE_MESSAGE, "user");
-    }
-  }
-  try {
-    await deps.openOnMachine();
-  } catch (error) {
-    if (saved === undefined) saved = await readSaved();
-    if (saved) return deps.openSavedChat(saved);
-    if (await deps.openAsleepOnAdeCloud(error)) return;
-    throw error;
-  }
 }

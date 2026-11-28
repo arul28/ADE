@@ -5,8 +5,8 @@ import { describeAttentionOpenFailure } from "./attentionOpenErrors";
 /**
  * The contract this file defends: an Activity click-through that fails must
  * read as plain language naming the machine, never as the raw RPC string that
- * produced it. A machine the account no longer lists never gets here (it is
- * never paired: `openRemoteAttentionItem`), so the copy has to point at the
+ * produced it. A computer the account confirms deleted never gets here (it is
+ * never paired: `openOnMachineOrSavedCopy`), so the copy has to point at the
  * real problem (asleep, offline, signed out) or the user concludes ADE itself
  * is broken.
  */

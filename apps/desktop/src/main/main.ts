@@ -296,12 +296,15 @@ import {
 
 import {
   attentionItemNavigationRequest,
-  openRemoteAttentionItem,
   remoteBindingMatchesProject,
+} from "./services/attention/attentionItemRouting";
+import {
+  openOnMachineOrSavedCopy,
   SAVED_CHAT_NO_REPOSITORY_MESSAGE,
   SAVED_CHAT_OPEN_FAILED_MESSAGE,
-  type AttentionSavedChat,
-} from "./services/attention/attentionItemRouting";
+  type SavedChatAccountRead,
+  type SavedChatCopy,
+} from "../shared/savedChatRoute";
 import { pathKey, pathsEqual } from "./services/shared/pathCompare";
 import {
   assertLocalProjectDataAvailable,
@@ -10708,6 +10711,9 @@ app.whenReady().then(async () => {
           projectId: ownership.projectId,
           rootPath: ownership.projectRoot ?? null,
         }, ownedRequest),
+        isConnected: (accountMachineKey) => ipcBridge?.connectedMachineKeys().some((key) => sameMachineKey(key, accountMachineKey)) ?? false,
+        readSavedChatAccount: (machineKey, chatId) => readSavedChatAccount(machineKey, chatId),
+        openSavedChat: (copy, ownedRequest) => openSavedChatCopy(copy, ownedRequest, acquireRemoteAttentionHost),
       });
       if (handledByOwner) return;
 
@@ -11239,14 +11245,20 @@ app.whenReady().then(async () => {
     return windows.find((win) => win.id === frontId && shows(win)) ?? windows.find(shows) ?? null;
   };
 
+  /** The account's answer about a chat whose computer may be gone; no answer when the bridge isn't up. */
+  const readSavedChatAccount = async (machineKey: string, chatId: string | null): Promise<SavedChatAccountRead> => (
+    await ipcBridge?.readSavedChatAccount(machineKey, chatId) ?? { copy: null, computerDeleted: null }
+  );
+
   /**
-   * Open an Activity chat from its saved copy on the account, as the Work list
-   * shows it (with its resting banner): in a window that already shows its
-   * repository, else in this computer's copy of the repository, else in the
-   * repository's ADE Cloud tab in a window of its own. Nothing pairs or wakes.
+   * Open a chat from its saved copy on the account, as the Work list shows it
+   * (with its resting banner): in a window that already shows its repository,
+   * else on the repository's ADE Cloud tab in an empty window or one of its
+   * own. Nothing pairs or wakes, and no window that holds a project changes
+   * project: a failed open leaves every window as it was.
    */
   const openSavedChatCopy = async (
-    saved: AttentionSavedChat,
+    saved: SavedChatCopy,
     request: AppNavigationRequest,
     takeHost: () => Promise<AttentionHost | null>,
   ): Promise<void> => {
@@ -11268,15 +11280,6 @@ app.whenReady().then(async () => {
       shown.webContents.send(IPC.appNavigate, workRequest);
       return;
     }
-    const localKey = ipcBridge?.getLocalMachineIdentity().machineKey ?? "";
-    const localCopy = project?.copies.find((copy) => (
-      sameMachineKey(copy.machineKey, localKey) && Boolean(copy.rootPath) && fs.existsSync(copy.rootPath)
-    ));
-    if (localCopy) {
-      const delivered = await deliverAppNavigationToProject(localCopy.rootPath, workRequest);
-      if (!delivered.ok) throw new Error(SAVED_CHAT_OPEN_FAILED_MESSAGE);
-      return;
-    }
     // Only a list the account answered can say the repository isn't there.
     if (!project) {
       throw list?.state === "ready"
@@ -11296,6 +11299,8 @@ app.whenReady().then(async () => {
         sessionId: saved.chatId,
         laneId,
         savedCopy: true,
+        newWindow: host.opened,
+        projectKey,
       },
     };
     host.win.webContents.send(IPC.appNavigate, adeCloudRequest);
@@ -11374,9 +11379,13 @@ app.whenReady().then(async () => {
         return host;
       };
       try {
-        await openRemoteAttentionItem(item, {
-          accountListsMachine: async (machineKey) => await ipcBridge?.accountListsMachine(machineKey) ?? null,
-          readSavedChat: async (machineKey, chatId) => await ipcBridge?.readSavedChatCopy(machineKey, chatId) ?? null,
+        // An offline machine may be gone: the account is asked before any pair.
+        await openOnMachineOrSavedCopy({
+          machineKey: accountMachineKey,
+          chatId: item.destination.kind === "session" ? item.destination.sessionId : null,
+          checkFirst: !item.machine.online,
+        }, {
+          readAccount: readSavedChatAccount,
           openOnMachine: () => openAttentionItemOnMachine(item, request, accountMachineKey, targetId, takeHost, (host) => {
             if (host.opened) spare.host = host;
           }),

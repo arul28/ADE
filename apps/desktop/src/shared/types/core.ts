@@ -821,6 +821,10 @@ export type AppNavigationTarget =
       sessionId?: string | null;
       laneId?: string | null;
       savedCopy?: boolean;
+      /** With `savedCopy`: main opened this window for it, so a failed open closes it again. */
+      newWindow?: boolean;
+      /** With `savedCopy`: the chat's repository (`host/owner/name`), so a tab already showing it opens the chat in place. */
+      projectKey?: string | null;
     }
   | {
       kind: "files-external";

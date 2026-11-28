@@ -27,6 +27,8 @@ import { BRAND } from "../../../shared/brand";
 /** The account reads main itself makes (an Activity row whose computer can't answer). */
 export type CloudSavedChatsReader = {
   listSavedChats(args: CloudSavedChatsListArgs): Promise<CloudSavedChatList | null>;
+  /** The computer id this machine's saved CLI and shell copies name (a read, no wake); null when none or no answer. */
+  savedSessionInstanceId(machineKey: string): Promise<string | null>;
 };
 
 export function registerCloudSavedChatsIpc(args: { logger: Logger }): CloudSavedChatsReader {
@@ -91,5 +93,16 @@ export function registerCloudSavedChatsIpc(args: { logger: Logger }): CloudSaved
 
   return {
     listSavedChats: (listArgs) => read((server) => server.listSavedChats(listArgs)),
+    savedSessionInstanceId: async (machineKey) => {
+      const baseUrl = credentials.signedIn() ? credentials.directoryBaseUrl() : null;
+      if (!baseUrl) return null;
+      try {
+        const list = await createCloudApiClient({ baseUrl, accessToken: () => credentials.accessToken() }).savedSessions({ machineKey });
+        return list?.sessions.find((row) => row.instanceId)?.instanceId ?? null;
+      } catch (error) {
+        logger.warn("cloud.saved_sessions_request_failed", { error: error instanceof Error ? error.name : "unknown" });
+        return null;
+      }
+    },
   };
 }

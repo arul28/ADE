@@ -24,6 +24,9 @@ enum ActivityRowConnectState: Equatable {
     case idle
     case connecting(String)
     case unreachable(String)
+    /// The account says its DAEX Cloud computer was deleted and it has no
+    /// saved copy to open: no retry, since none can reach it.
+    case gone
 }
 
 struct ActivityRow: View {
@@ -99,6 +102,12 @@ struct ActivityRow: View {
                     ActivityRowConnectLine(
                         text: "Could not reach \(machine). Tap to retry.",
                         tint: activityToneColor(.amber),
+                        showsSpinner: false
+                    )
+                case .gone:
+                    ActivityRowConnectLine(
+                        text: ActivityRowConnectLine.goneText,
+                        tint: ADEColor.textMuted,
                         showsSpinner: false
                     )
                 }
@@ -277,6 +286,12 @@ struct ActivityRow: View {
                     tint: activityToneColor(.amber),
                     showsSpinner: false
                 )
+            case .gone:
+                ActivityRowConnectLine(
+                    text: ActivityRowConnectLine.goneText,
+                    tint: ADEColor.textMuted,
+                    showsSpinner: false
+                )
             }
 
             if let assetName = row.providerMark {
@@ -300,6 +315,8 @@ struct ActivityRow: View {
 /// Replaces that line rather than sitting under it, so the row cannot grow
 /// under the finger that just tapped it and reflow the list mid-gesture.
 private struct ActivityRowConnectLine: View {
+    static let goneText = "Its computer is no longer on your \(Brand.name) account."
+
     let text: String
     let tint: Color
     let showsSpinner: Bool

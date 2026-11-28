@@ -5,11 +5,14 @@ import { useEffect, useMemo, useSyncExternalStore } from "react";
  * rows say so (the chats are saved) instead of "last-known state from an
  * offline machine". The account answers from a machine's saved chats (a
  * read, never a wake): one row is enough, since the computer's state is the
- * machine's. A deleted computer stays deleted, so that answer is kept; any
- * other is asked again after a while.
+ * machine's. Every answer is asked again after a while, "deleted" too: a
+ * lane that moved keeps its machine key, and a live computer with that key
+ * wins on the server.
  */
 
 const ASK_AGAIN_MS = 5 * 60_000;
+/** How often mounted rows look for an answer that has grown old (an ask only goes out for one). */
+const LOOK_AGAIN_MS = 60_000;
 
 const answers = new Map<string, { deleted: boolean; atMs: number }>();
 const asking = new Set<string>();
@@ -28,7 +31,7 @@ function ask(machineKey: string): void {
   const key = machineKey.toLowerCase();
   if (!list || asking.has(key)) return;
   const known = answers.get(key);
-  if (known && (known.deleted || Date.now() - known.atMs < ASK_AGAIN_MS)) return;
+  if (known && Date.now() - known.atMs < ASK_AGAIN_MS) return;
   asking.add(key);
   void list({ machineKey, limit: 1 })
     .then((page) => {
@@ -49,7 +52,12 @@ export function useDeletedCloudComputers(machineKeys: readonly (string | null | 
   const signature = keys.join("\n");
   const seen = useSyncExternalStore(subscribe, readVersion);
   useEffect(() => {
-    for (const key of signature ? signature.split("\n") : []) ask(key);
+    if (!signature) return;
+    const askAll = () => { for (const key of signature.split("\n")) ask(key); };
+    askAll();
+    // While rows show, each answer is asked again once it is old.
+    const timer = window.setInterval(askAll, LOOK_AGAIN_MS);
+    return () => window.clearInterval(timer);
   }, [signature]);
   return useMemo(() => {
     void seen;
