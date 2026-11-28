@@ -596,7 +596,8 @@ describe("ACP CLI providers", () => {
     ["auto", ["--mode", "auto"]],
     ["full-auto", ["--dangerously-skip-permissions"]],
   ] as const)("opens an Antigravity terminal for permission %s with %j", (permissionMode, flags) => {
-    const launch = buildTrackedCliLaunchCommand({ provider: "antigravity", ...(permissionMode ? { permissionMode } : {}) });
+    // A fresh launch always names a mode; only a resume can have none saved.
+    const launch = buildTrackedCliLaunchCommand({ provider: "antigravity", permissionMode: permissionMode ?? "default" });
     const resumed = buildTrackedCliResumeLaunchCommand({
       provider: "antigravity",
       targetKind: "session",
