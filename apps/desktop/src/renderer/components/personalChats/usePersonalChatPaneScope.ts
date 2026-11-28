@@ -12,7 +12,7 @@ import {
   personalChatCatalogScopeKey,
   registerPersonalCatalogReader,
 } from "../shared/ModelPicker/modelCatalog";
-import { getSharedRuntimeCatalog } from "../shared/ModelPicker/runtimeCatalogCache";
+import { getSharedRuntimeCatalog, runtimeCatalogScopeNeedsRefresh } from "../shared/ModelPicker/runtimeCatalogCache";
 import { useRuntimeCatalogVersion } from "../shared/ModelPicker/useRuntimeCatalogVersion";
 import { createPersonalAgentChatApi, personalCallResult, type PersonalChatsBridge } from "./personalAgentChatApi";
 import { callPersonalOn, personalAgentChatApiFor } from "./personalChatMachines";
@@ -168,8 +168,11 @@ export function usePersonalChatPaneScope(
     if (seenSharedVersionRef.current === sharedCatalogVersion) return;
     seenSharedVersionRef.current = sharedCatalogVersion;
     if (!enabled) return;
+    // An invalidated or stale bucket is not a refreshed list: keep the pane's
+    // own load, which may be the newer answer.
+    if (runtimeCatalogScopeNeedsRefresh(personalCatalogScopeKey)) return;
     const shared = getSharedRuntimeCatalog(personalCatalogScopeKey);
-    if (!shared || shared.stale === true) return;
+    if (!shared) return;
     requestSeqRef.current += 1;
     setCatalog(shared);
   }, [enabled, personalCatalogScopeKey, sharedCatalogVersion]);

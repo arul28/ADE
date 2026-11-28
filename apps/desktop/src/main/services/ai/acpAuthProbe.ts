@@ -161,18 +161,29 @@ function loginBlocker(provider: AcpChatProvider): string {
   return `${dialect.displayName} is not signed in. Run \`${dialect.authProbe.loginCommand}\` in a terminal${keyHint}, then refresh AI settings.`;
 }
 
+/**
+ * The last sign-in verdict (`ready` or `auth-failed`) per provider. A runtime
+ * failure is not one, so it never stands in between: ready, a timeout, then
+ * signed out still reads as a sign-in change.
+ */
+const lastSignInVerdict = new Map<AcpChatProvider, "ready" | "auth-failed">();
+
 function publishResult(
   provider: AcpChatProvider,
   result: AcpAuthProbeResult,
   detail?: ProviderRuntimeFailureDetail,
 ): void {
   // A sign-in that changed state may now be a different account, whose models
-  // differ. Only a sign-in change counts: a runtime failure (a timeout, a slow
-  // cold start) and its recovery are the same account, and marking the list
-  // old on each flip started the agent again every time.
-  const before = getProviderRuntimeHealth(provider)?.state ?? null;
-  const signInChanged = (before === "ready" && result.state === "auth-failed")
-    || (before === "auth-failed" && result.state === "ready");
+  // differ. Only a sign-in change counts, compared with the last sign-in
+  // verdict: a runtime failure (a timeout, a slow cold start) and its recovery
+  // are the same account, and marking the list old on each flip started the
+  // agent again every time.
+  let signInChanged = false;
+  if (result.state === "ready" || result.state === "auth-failed") {
+    const before = lastSignInVerdict.get(provider);
+    signInChanged = before !== undefined && before !== result.state;
+    lastSignInVerdict.set(provider, result.state);
+  }
   if (signInChanged) {
     // Loaded on use: model discovery imports this module.
     void import("../chat/acpHost/acpModelDiscovery")
@@ -194,10 +205,14 @@ function publishResult(
 
 /** Drop cached verdicts: one provider's after its sign-in changed, or all. */
 export function resetAcpAuthProbeCache(provider?: AcpChatProvider): void {
+  // A sign-in change already marks the list old (`noteProviderModelsChanged`);
+  // the next verdict starts a new comparison.
   if (!provider) {
     probeCache.clear();
+    lastSignInVerdict.clear();
     return;
   }
+  lastSignInVerdict.delete(provider);
   for (const key of [...probeCache.keys()]) {
     if (key.startsWith(`${provider}:`)) probeCache.delete(key);
   }

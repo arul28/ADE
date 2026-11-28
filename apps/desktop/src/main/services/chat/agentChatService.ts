@@ -79566,9 +79566,10 @@ export function createAgentChatService(args: {
         let health = getProviderRuntimeHealth(provider);
         let authReady = health ? health.state === "ready" : cli.authenticated;
         // No verdict yet: an active read checks once. A Refresh the person
-        // asked for checks again even over a cached "not ready", which can be
-        // a check that failed for a moment or landed after the sign-in.
-        if (!authReady && args.activateRuntime && cli.installed && (!health || args.recheckAuth)) {
+        // asked for always checks again: a cached "not ready" can be a check
+        // that failed for a moment or landed after the sign-in, and a cached
+        // "ready" can outlive credentials that have since expired.
+        if (args.activateRuntime && cli.installed && (args.recheckAuth || (!authReady && !health))) {
           // A Refresh's re-check gets the agent's own limits (the handshake's
           // minute): a slow start must not read as "not signed in". Its
           // verdict, a failure included, is published as the provider's

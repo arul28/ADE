@@ -394,12 +394,12 @@ effort.
 - **A person's read waits** (`refreshAcpModelCatalog`). Opening a provider's
   page waits for a missing or old list (a sign-in marks it old). The page's
   **Refresh** (`userRefresh` on the catalog call) asks even when fresh,
-  re-checks a cached "not ready" sign-in, and skips the backoff; a `force` the
-  host schedules for a stale catalog does neither. A warm and a refresh share
-  one spawn. A runtime failure keeps the last list; only a sign-in failure
-  drops it, and only a sign-in change marks it old. Each catalog build
-  publishes every provider's latest completed read, taken after its last
-  await.
+  re-checks the sign-in (a cached verdict, ready or not, may be out of date),
+  and skips the backoff; a `force` the host schedules for a stale catalog does
+  neither. A warm and a refresh share one spawn. A runtime failure keeps the
+  last list; only a sign-in failure drops it, and only a sign-in change,
+  compared with the last sign-in verdict, marks it old. Each catalog build
+  publishes every provider's latest completed read, taken after its last await.
 - **After every entry** (`new`, `resume`, `load`): mode (only if the dialect's
   `configOptionIds` lists it), then model, then effort. A model change tears the
   runtime down; the next send rejoins.
