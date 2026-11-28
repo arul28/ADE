@@ -385,6 +385,9 @@ export const CLOUD_LANE_METADATA = {
  */
 export type CloudLaneMovedRequest = { toMachineKey: string; keepBackups: boolean };
 
+/** A lane's last size: one of the four sizes, or a DAEX Cloud Mac (`CloudLaneWithoutComputer.sizeId`). */
+export type CloudLaneSizeId = CloudTierId | "mac";
+
 export type CloudLaneWithoutComputer = {
   laneId: string;
   laneName: string;
@@ -409,6 +412,15 @@ export type CloudLaneWithoutComputer = {
   type: "default" | "vm" | "mac";
   cpu: number;
   memoryGb: number;
+  /**
+   * The size a message that continues one of this lane's chats makes when the
+   * app names none (`CloudChatMessageRequest.sizeId`), for an app that sends
+   * `X-ADE-Pricing: 3`: the last computer's. `mac` only while the Mac switch
+   * reaches the account (otherwise the plain lane it reads as, Medium). Null:
+   * a size DAEX no longer offers, so Small, or bigger if the project needs
+   * it. An older app gets Small or bigger, as before. Older servers leave it out.
+   */
+  sizeId?: CloudLaneSizeId | null;
   formerInstanceId: string;
   /** The old computer's ADE machine key: its saved chats are filed under it. */
   formerMachineKey: string | null;
@@ -2153,8 +2165,13 @@ export type CloudChatMessageRequest = {
   settings?: CloudChatMessageSettings | null;
   /**
    * The size of the new computer when this message makes one (the chat's
-   * computer was deleted). Left out: Small, or bigger if the project needed
-   * it before. Ignored when the chat's computer still exists.
+   * computer was deleted), on Linux, also for a Mac lane. Left out: the lane's
+   * last size (`CloudLaneWithoutComputer.sizeId`) for an app that sends
+   * `X-ADE-Pricing: 3`; otherwise Small, or bigger if the project needed it
+   * before. A size that can't start now (credits, the plan's limits, a Mac
+   * that can't start) is refused as a new start of it is, and no other size
+   * is made.
+   * Ignored when the chat's computer still exists.
    */
   sizeId?: CloudTierId | null;
   /** `mcp`: an outside agent (ADE MCP) sent it, refused on the free plan (`outside_agent_free_plan`). Left out: a person. */
@@ -2569,7 +2586,7 @@ export type CloudLaneOverview = {
   /** The machine key its saved chats are under (the computer's, or the former computer's). */
   machineKey: string | null;
   computer: CloudComputerTruth | null;
-  withoutComputer: Pick<CloudLaneWithoutComputer, "reason" | "since" | "formerInstanceId"> | null;
+  withoutComputer: Pick<CloudLaneWithoutComputer, "reason" | "since" | "formerInstanceId" | "sizeId"> | null;
   prState: CloudLaneWork["prState"];
 };
 

@@ -1,6 +1,8 @@
 import { noteOutsideAgentWork } from "./adPrice";
 import type { GravityEnv } from "./gravity";
 import {
+  CLOUD_PRICING_HEADER,
+  CLOUD_PRICING_VERSION,
   CLOUD_CHAT_MESSAGE_MAX_CHARS,
   CLOUD_CHAT_MESSAGE_PRUNE_MS,
   CLOUD_CHAT_MESSAGE_TTL_MS,
@@ -28,6 +30,7 @@ import { activeContinueLaunch, githubOriginOf, parseAttachments, parseSignIn, re
 import { draftsFull, insertDraft, r2KeyOf } from "./launchFiles";
 import { cloudSizeForTier, type CloudSize } from "./plans";
 import { macReaches } from "./macSwitch";
+import { laneSizeIdOf } from "./lanesWithoutComputer";
 import { openJson, sealJson, userKeys, type UserKeys } from "./seal";
 import { handOverQueuedMessagesStatements, logCloud, ownedComputer, reportCloudFailure, type CloudEnv, type ComputerRow } from "./store";
 import { copyRow, openSummary, type CopyRow } from "./chats";
@@ -560,6 +563,8 @@ type SendInput = {
   sizeId?: CloudTierId | null;
   /** Sent by an outside agent (`origin: "mcp"`). Left out: a person. */
   outsideAgent?: boolean;
+  /** The app sends `X-ADE-Pricing: 3`: a new computer with no size named is the lane's last size. */
+  restoresLastSize?: boolean;
 };
 
 type InsertWhere = { instanceId: string | null; launchId: string | null; viaLaunch: boolean };
@@ -671,7 +676,10 @@ async function handleSend(request: Request, env: CloudEnv, userId: string, machi
   if (!deps.wake) return fail("unavailable", "DAEX Cloud can't wake computers right now. Try again soon.", 503);
 
   // `origin: "mcp"`: an outside agent (ADE MCP) sending; on the free plan it can't wake or start a computer.
-  const input: SendInput = { messageId, text, attachments, provider, modelId, settings, sizeId, outsideAgent: body.origin === "mcp" };
+  const input: SendInput = {
+    messageId, text, attachments, provider, modelId, settings, sizeId, outsideAgent: body.origin === "mcp",
+    restoresLastSize: request.headers.get(CLOUD_PRICING_HEADER)?.trim() === CLOUD_PRICING_VERSION,
+  };
   // The chat's computer, or the one a move took its lane to; `held` while a move of it runs.
   const { computer, held, landsOn } = await queueComputerOf(env, userId, chat);
   if (held && !computer) return fail("computer_busy", "This chat's computer is moving to a new one. Send the message again in a minute.", 409);
@@ -758,13 +766,19 @@ async function sendThroughLaunch(env: CloudEnv, keys: UserKeys, userId: string, 
   }
   // A Mac lane continues on a Mac while the switch reaches the account; otherwise the lane reads as a plain one
   // (\`lanesWithoutComputer.ts\`) and continues on Linux, as the person was shown.
-  const onMac = lane.mac && await macReaches(env, userId);
+  const macShown = lane.mac && await macReaches(env, userId);
+  // An app that knows Pricing v3 shows the lane's last size before the send and gets it: a named size wins,
+  // also over a Mac, and one that can't start now is refused as a new start of it is (never another size).
+  // An older app gets today's: Small, or bigger if the project needed it, and a Mac lane its Mac.
+  const last = input.restoresLastSize && !input.sizeId && lane.size ? laneSizeIdOf(lane.size, macShown) : null;
+  const onMac = input.restoresLastSize ? last === "mac" : macShown;
+  const sizeId = input.sizeId ?? (last && last !== "mac" ? last : "small");
   const parsed: ParsedLaunchRequest = {
     launchId: crypto.randomUUID(),
     kind: "chat",
-    // A picked size starts as picked; none is Small, or bigger if the project needed it (`startSizeOf`). A Mac has one size.
-    sizeId: input.sizeId ?? "small",
-    sizeChoice: input.sizeId || onMac ? "picked" : "default",
+    // A picked or restored size stays; Small left to DAEX may move up once (`startSizeOf`). A Mac has one size.
+    sizeId,
+    sizeChoice: input.sizeId || onMac || sizeId !== "small" ? "picked" : "default",
     ...(onMac ? { os: "mac" as const } : {}),
     project: { origin },
     lane: {
@@ -816,18 +830,21 @@ async function addToLaunch(env: CloudEnv, keys: UserKeys, userId: string, chat: 
   return json({ message: await messageOf(env, keys, row), wake: { state: "launching", launchId: launch.launch_id } } satisfies CloudChatMessageAddResult, created ? 201 : 200);
 }
 
+type LaneShape = { type: string; cpu: number; memory_gb: number };
+
 /**
  * The lane a gone computer held: its lane-without-computer row first, else the computer's own row. \`mac\`: its
  * last computer was a DAEX Cloud Mac, so its next one is a Mac too (while the switch reaches the account).
+ * \`size\`: that last computer's type, CPU and memory.
  */
-async function laneFactsForChat(env: CloudEnv, userId: string, chat: QueueTarget): Promise<{ laneName: string | null; projectOrigin: string | null; branch: string | null; mac: boolean }> {
-  const kept = await env.DB.prepare("select lane_name, project_origin, branch_ref, type from cloud_lanes_without_computer where user_id = ? and lane_id = ?")
-    .bind(userId, chat.lane_id).first<{ lane_name: string; project_origin: string | null; branch_ref: string | null; type: string }>();
-  if (kept) return { laneName: kept.lane_name, projectOrigin: kept.project_origin, branch: kept.branch_ref, mac: kept.type === "mac" };
+async function laneFactsForChat(env: CloudEnv, userId: string, chat: QueueTarget): Promise<{ laneName: string | null; projectOrigin: string | null; branch: string | null; mac: boolean; size: LaneShape | null }> {
+  const kept = await env.DB.prepare("select lane_name, project_origin, branch_ref, type, cpu, memory_gb from cloud_lanes_without_computer where user_id = ? and lane_id = ?")
+    .bind(userId, chat.lane_id).first<{ lane_name: string; project_origin: string | null; branch_ref: string | null } & LaneShape>();
+  if (kept) return { laneName: kept.lane_name, projectOrigin: kept.project_origin, branch: kept.branch_ref, mac: kept.type === "mac", size: kept };
   const former = await env.DB.prepare(`
-    select lane_name, lane_project_origin, lane_branch, type from cloud_computers where user_id = ? and lane_id = ? order by created_at desc limit 1
-  `).bind(userId, chat.lane_id).first<{ lane_name: string | null; lane_project_origin: string | null; lane_branch: string | null; type: string }>();
-  return { laneName: former?.lane_name ?? null, projectOrigin: former?.lane_project_origin ?? null, branch: former?.lane_branch ?? null, mac: former?.type === "mac" };
+    select lane_name, lane_project_origin, lane_branch, type, cpu, memory_gb from cloud_computers where user_id = ? and lane_id = ? order by created_at desc limit 1
+  `).bind(userId, chat.lane_id).first<{ lane_name: string | null; lane_project_origin: string | null; lane_branch: string | null } & LaneShape>();
+  return { laneName: former?.lane_name ?? null, projectOrigin: former?.lane_project_origin ?? null, branch: former?.lane_branch ?? null, mac: former?.type === "mac", size: former ?? null };
 }
 
 async function handleCancel(env: CloudEnv, userId: string, machineKey: string, chatId: string, messageId: string, now: number): Promise<Response> {
