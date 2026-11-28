@@ -80,6 +80,7 @@ import {
   grokSubagentConfigTomlLines,
   type HarnessSubagentLaunch,
 } from "../../../shared/harnessSubagentLaunch";
+import { BRAND } from "../../../shared/brand";
 
 /** Header OpenCode Go routes and caches by. */
 export const OPENCODE_SESSION_HEADER = "x-opencode-session";
@@ -325,7 +326,7 @@ type ProxyTarget = {
 
 const PROXY_NOT_READY: RouteUnsupported = {
   status: "unsupported",
-  unsupported: "ADE's proxy is not running. It starts on demand; try the launch again.",
+  unsupported: `${BRAND.NAME}'s proxy is not running. It starts on demand; try the launch again.`,
   reasonCode: "proxy-not-ready",
 };
 
@@ -386,7 +387,7 @@ function proxyTarget(args: {
     } catch (error) {
       return {
         status: "unsupported",
-        unsupported: `ADE could not configure its proxy for this model: ${error instanceof Error ? error.message : String(error)}`,
+        unsupported: `${BRAND.NAME} could not configure its proxy for this model: ${error instanceof Error ? error.message : String(error)}`,
       };
     }
   }
@@ -518,7 +519,7 @@ function buildHarnessEndpointEnv(args: {
       if (args.writeConfig) {
         ensurePrivateDirectory(args.configHome, args.security);
         writePrivateFile(path.join(args.configHome, "config.toml"), [
-          "# Written by ADE for a Custom provider. Edits here are overwritten on launch.",
+          "# Written by DAEX for a Custom provider. Edits here are overwritten on launch.",
           `default_model = ${tomlString(alias)}`,
           "",
           `[providers.${KIMI_ROUTE_PROVIDER_ID}]`,
@@ -641,8 +642,8 @@ export function codexRouteConfigToml(args: {
   subagent?: HarnessSubagentLaunch;
 }): string {
   const lines = [
-    "# Written by ADE for a routed launch. Edits here are overwritten on launch.",
-    "# ADE never writes to ~/.codex/config.toml; CODEX_HOME points Codex here.",
+    "# Written by DAEX for a routed launch. Edits here are overwritten on launch.",
+    "# DAEX never writes to ~/.codex/config.toml; CODEX_HOME points Codex here.",
     'model_provider = "ade"',
   ];
   if (args.limits.contextWindow) lines.push(`model_context_window = ${Math.floor(args.limits.contextWindow)}`);
@@ -650,7 +651,7 @@ export function codexRouteConfigToml(args: {
   lines.push(
     "",
     "[model_providers.ade]",
-    `name = ${tomlString(args.label || "ADE")}`,
+    `name = ${tomlString(args.label || "DAEX")}`,
     `base_url = ${tomlString(args.baseUrl.replace(/\/+$/, ""))}`,
     'wire_api = "responses"',
     `env_key = ${tomlString(ROUTE_KEY_ENV)}`,
@@ -679,8 +680,8 @@ export function grokRouteConfigToml(args: {
   subagent?: HarnessSubagentLaunch;
 }): string {
   const lines = [
-    "# Written by ADE for a routed launch. Edits here are overwritten on launch.",
-    "# ADE never writes to ~/.grok; GROK_HOME points Grok here.",
+    "# Written by DAEX for a routed launch. Edits here are overwritten on launch.",
+    "# DAEX never writes to ~/.grok; GROK_HOME points Grok here.",
     "[models]",
     `default = ${tomlString(args.model)}`,
     "",

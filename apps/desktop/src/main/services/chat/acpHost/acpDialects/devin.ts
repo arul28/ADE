@@ -61,6 +61,12 @@
  *    A signed-in account here defaulted to in-process; with the flag no
  *    daemon started either.
  *
+ * Re-checked 2026-11-28 on 3000.15.14 (the pin after Devin deleted 3000.11.3
+ * from its CDN), through ADE's host with no login: the same handshake,
+ * `session/new` with `mode` and `model`, set mode, and the same -32000 login
+ * error on a prompt. New: it advertises and answers `session/close`, which ADE
+ * now uses (`closeStyle: "close_request"`, rule 2).
+ *
  * Unverified and left alone: `session/prompt` beyond the auth error, usage,
  * compaction, closing a busy session, and `authenticate`.
  */

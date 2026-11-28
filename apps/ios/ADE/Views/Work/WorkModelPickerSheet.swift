@@ -722,7 +722,7 @@ struct WorkModelPickerSheet: View {
       Spacer(minLength: 24)
       ProgressView()
         .tint(ADEColor.accent)
-      Text(cloudCatalog == nil ? "Loading models from the paired machine…" : "Loading ADE Cloud’s models…")
+      Text(cloudCatalog == nil ? "Loading models from the paired machine…" : "Loading \(Brand.cloudName)’s models…")
         .font(.footnote)
         .foregroundStyle(ADEColor.textSecondary)
       Spacer(minLength: 24)
@@ -736,7 +736,7 @@ struct WorkModelPickerSheet: View {
       Image(systemName: "exclamationmark.icloud")
         .font(.title3.weight(.semibold))
         .foregroundStyle(ADEColor.textMuted)
-      Text("Couldn't load ADE Cloud's models.")
+      Text("Couldn't load \(Brand.cloudName)'s models.")
         .font(.subheadline.weight(.semibold))
         .foregroundStyle(ADEColor.textPrimary)
       Text(message)
@@ -1757,7 +1757,7 @@ struct ModelPickerContentPane: View {
     }
     switch selection {
     case .favorites:
-      return "Tap the star on any model to pin it here. Favorites sync across your ADE account."
+      return "Tap the star on any model to pin it here. Favorites sync across your \(Brand.name) account."
     case .recents:
       return "Models you pick here will appear in the recents list, on every paired surface."
     case .free:
@@ -1927,6 +1927,9 @@ struct ModelPickerListRow: View {
             .font(.system(size: 14.5, weight: isSelected ? .semibold : .medium))
             .foregroundStyle(model.isAvailable ? ADEColor.textPrimary : ADEColor.textMuted)
             .lineLimit(1)
+          if newerVersionName != nil {
+            previousVersionTag
+          }
         }
         if let piContextLabel {
           Text(piContextLabel)
@@ -1955,6 +1958,9 @@ struct ModelPickerListRow: View {
             .font(.system(size: 14.5, weight: isSelected ? .semibold : .medium))
             .foregroundStyle(model.isAvailable ? ADEColor.textPrimary : ADEColor.textMuted)
             .lineLimit(1)
+          if newerVersionName != nil {
+            previousVersionTag
+          }
         }
         if let piContextLabel {
           Text(piContextLabel)
@@ -1969,6 +1975,18 @@ struct ModelPickerListRow: View {
     .accessibilityLabel(modelAccessibilityLabel)
   }
 
+  /// An older version of a model the provider has replaced (ADE-300).
+  private var newerVersionName: String? {
+    workModelNewerVersionName(model.id)
+  }
+
+  /// The quiet tag beside an older version's name.
+  private var previousVersionTag: some View {
+    ADEKitTag(text: "Previous", tone: .neutral, keepsCase: true)
+      .layoutPriority(1)
+      .accessibilityHidden(true)
+  }
+
   /// A free model's badge, wherever the row shows.
   private var freeEntry: WorkFreeModelEntry? {
     workFreeModelEntry(modelId: model.id)
@@ -1978,6 +1996,7 @@ struct ModelPickerListRow: View {
     [
       model.displayName,
       freeEntry?.badge.label,
+      newerVersionName.map { "Previous version. \($0) is the newer version" },
       piContextLabel,
       model.isAvailable ? "Available" : "Unavailable",
       isSelected ? "Selected" : nil,

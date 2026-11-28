@@ -1,3 +1,4 @@
+import { BRAND } from "../../../shared/brand";
 import { isSandboxUnsupportedFailureText, type ChatErrorPresentation } from "../../../shared/chatErrorPresentation";
 
 export type CursorSdkChatMode = "agent" | "ask" | "plan";
@@ -693,8 +694,8 @@ export function presentCursorSdkInlineMcpBlocked(args: {
     .filter((line, index, all): line is string => Boolean(line) && all.indexOf(line) === index)
     .join("\n");
   return {
-    title: "Cursor blocked ADE's tools",
-    body: "Your Cursor team's MCP policy blocked the tools ADE gives this chat, so Cursor did not start it.",
+    title: `Cursor blocked ${BRAND.NAME}'s tools`,
+    body: `Your Cursor team's MCP policy blocked the tools ${BRAND.NAME} gives this chat, so Cursor did not start it.`,
     nextAction: "Ask a Cursor team admin to allow these MCP servers, or use another provider for this chat.",
     ...(technical ? { technicalDetail: technical } : {}),
   };
