@@ -91,6 +91,8 @@ export const RECONCILE_GRACE_MS = 8_000;
 type PendingLayer = {
   token: number;
   patch: SessionLifecyclePatch;
+  /** The machine acked this write. */
+  acked: boolean;
 };
 
 /**
@@ -148,7 +150,7 @@ export class SessionLifecycleOverlay {
   begin(sessionId: string, patch: SessionLifecyclePatch): number {
     const token = this.nextToken++;
     if (!sessionId) return token;
-    const layers = [...(this.pending.get(sessionId)?.layers ?? []), { token, patch }];
+    const layers = [...(this.pending.get(sessionId)?.layers ?? []), { token, patch, acked: false }];
     this.pending.set(sessionId, {
       layers,
       patch: mergeLayers(layers),
@@ -164,7 +166,10 @@ export class SessionLifecycleOverlay {
    */
   confirm(sessionId: string, token: number): void {
     const entry = this.pending.get(sessionId);
-    if (!entry || entry.layers[entry.layers.length - 1]?.token !== token) return;
+    const layer = entry?.layers.find((candidate) => candidate.token === token);
+    if (!entry || !layer) return;
+    layer.acked = true;
+    if (entry.layers[entry.layers.length - 1] !== layer) return;
     entry.expiresAtMs = this.now() + this.confirmGraceMs;
   }
 
@@ -225,6 +230,9 @@ export class SessionLifecycleOverlay {
     for (const row of rows) {
       const entry = this.pending.get(row.id);
       if (!entry) continue;
+      // An older write still running can land after this row and change it
+      // (Settle, then Undo: the row from before the Settle matches the Undo).
+      if (entry.layers.slice(0, -1).some((layer) => !layer.acked)) continue;
       if (!patchSatisfiedBy(entry.patch, row)) continue;
       this.pending.delete(row.id);
       reconciled.push(row.id);

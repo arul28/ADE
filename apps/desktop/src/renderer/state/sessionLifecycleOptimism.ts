@@ -45,17 +45,19 @@ export type LifecycleRowDecorator = {
 const overlay = new SessionLifecycleOverlay({ confirmGraceMs: CONFIRM_GRACE_MS });
 /**
  * What each write is about. A failed write was superseded only when a later
- * write on the row is about the same thing: Un-settle replaces a settle, Wake
- * replaces a snooze, but the woke-clear after a wake touches only the marker,
- * so a failed wake still reports.
+ * write on the row is about the same thing: Un-settle or Keep active replaces
+ * a settle (the machine keeps all three in one settle record, and any change
+ * to it cancels a settle still waiting), Wake replaces a snooze, but the
+ * woke-clear after a wake touches only the marker, so a failed wake still
+ * reports.
  */
-const WRITE_INTENT: Record<LifecycleWriteAction, keyof SessionLifecyclePatch> = {
-  settle: "settledAt",
-  unsettle: "settledAt",
-  snooze: "snoozedUntil",
-  wake: "snoozedUntil",
-  settle_override: "settleOverride",
-  clear_woke: "wokeAt",
+const WRITE_INTENT: Record<LifecycleWriteAction, "settle" | "snooze" | "woke"> = {
+  settle: "settle",
+  unsettle: "settle",
+  settle_override: "settle",
+  snooze: "snooze",
+  wake: "snooze",
+  clear_woke: "woke",
 };
 
 /** Per row, the newest write started on each intent, kept while any write on the row runs. */

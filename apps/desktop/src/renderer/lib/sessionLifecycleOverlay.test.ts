@@ -131,11 +131,21 @@ describe("SessionLifecycleOverlay", () => {
     // so the host's stale "active" pin must not show through the settle's clear.
     const host = row({ id: "s2", settleOverride: "active" });
     const settle = overlay.begin("s2", { settledAt: "2026-07-26T10:00:00.000Z", settleOverride: null });
-    overlay.begin("s2", { settledAt: null });
+    const undo = overlay.begin("s2", { settledAt: null });
     expect(overlay.decorate(host)).toMatchObject({ settledAt: null, settleOverride: null });
 
+    // A row read from before the Settle matches the Undo, but the Settle can
+    // still land after it: nothing retires while an older write runs.
+    const preSettle = row({ id: "s2", settledAt: null, settleOverride: null });
+    expect(overlay.reconcile([preSettle]).reconciled).toEqual([]);
+    overlay.confirm("s2", settle);
+    overlay.confirm("s2", undo);
+    expect(overlay.reconcile([preSettle]).reconciled).toEqual(["s2"]);
+    const retry = overlay.begin("s2", { settledAt: "2026-07-26T10:00:00.000Z", settleOverride: null });
+    overlay.begin("s2", { settledAt: null });
+
     // The settle aborts (the Undo moved the row): only its columns go back.
-    overlay.reject("s2", settle);
+    overlay.reject("s2", retry);
     expect(overlay.decorate(host)).toMatchObject({ settledAt: null, settleOverride: "active" });
   });
 
