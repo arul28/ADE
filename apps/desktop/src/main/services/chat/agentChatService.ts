@@ -4260,6 +4260,8 @@ type CopilotRuntime = {
   reopenAfterTurn?: boolean;
   /** Copilot's own slash commands and skills, as its runtime last listed them; null before the first list. */
   slashCommands: CopilotSlashCommandInfo[] | null;
+  /** This session already said Copilot's Assisted reviewer could not review a request. */
+  assistedReviewFailureNoticed?: boolean;
 };
 
 type PiRuntime = {
@@ -66879,6 +66881,21 @@ export function createAgentChatService(args: {
         const assisted = assistedRaw && typeof assistedRaw === "object" ? assistedRaw as Record<string, unknown> : null;
         if (!managedApprovalRequired && mode === "assisted" && assisted?.recommendation === "approve") {
           return { kind: "approve-once", approvedInteractively: false };
+        }
+        // The reviewer itself failed (runtime 1.0.117 sends `recommendation:
+        // "error"`): the request asks like Ask, and the chat says why once per session.
+        if (mode === "assisted" && assisted?.recommendation === "error" && target.runtime.kind === "copilot" && !target.runtime.assistedReviewFailureNoticed) {
+          target.runtime.assistedReviewFailureNoticed = true;
+          logger.info("agent_chat.copilot_assisted_review_failed", {
+            sessionId: target.session.id,
+            failureReason: typeof assisted.failureReason === "string" ? assisted.failureReason : null,
+          });
+          emitChatEvent(target, {
+            type: "system_notice",
+            noticeKind: "warning",
+            severity: "warning",
+            message: `Copilot's Assisted reviewer couldn't check this request, so ${BRAND.NAME} is asking you instead. Requests it can't review will ask, as in Ask.`,
+          });
         }
         if (!managedApprovalRequired && mode === "auto-edit" && (kind === "read" || kind === "write")) {
           const requestedPath = typeof request.fileName === "string" ? request.fileName : typeof request.path === "string" ? request.path : "";
