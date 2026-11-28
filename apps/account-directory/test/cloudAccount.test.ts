@@ -7738,6 +7738,8 @@ describe("Pricing v3's ad price", () => {
     const rows = live();
     expect(rows.map(({ rate, adFull }) => ({ rate, adFull }))).toEqual([price]);
     expect(harness.rows("select chat_id, turn_id, instance_id from cloud_ad_proofs")).toEqual([{ chat_id: LAUNCH_ID, turn_id: "msg:first-1", instance_id: rows[0]!.instance_id }]);
+    // The owner's report counts the one message once, however many Retries.
+    expect(harness.row("select sum(count) as n from cloud_sponsored_days where kind like 'sent:%'").n).toBe(1);
   });
 
   // A create that dies after the provider made the computer (a request cut off at the app's timeout) never ran its last steps.
