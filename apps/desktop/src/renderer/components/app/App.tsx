@@ -69,6 +69,7 @@ import { hydrateFastModeEnabled } from "../../lib/fastModePolicy";
 import { cn } from "../ui/cn";
 import { parkedSurfaceProps, useParkedSurfaceFocus } from "../../lib/parkedSurface";
 import { ProjectPageScope, usePageReadGateOwner } from "./pageReadGate";
+import { useRemoteOpenStillConnecting } from "./useRemoteOpenWait";
 import { AppearanceRoot } from "./AppearanceRoot";
 import { AppearanceScheduleHost } from "./AppearanceScheduleHost";
 import { fgTint } from "../lanes/laneDesignTokens";
@@ -457,7 +458,8 @@ function projectNameFromRoot(rootPath: string | null | undefined): string | null
   return segments[segments.length - 1] ?? rootPath;
 }
 
-function ProjectTransitionVeil({ label }: { label: string }) {
+/** `onCancel`: a first remote open that is taking long gives it up (`cancelRemoteOpen`). */
+function ProjectTransitionVeil({ label, onCancel }: { label: string; onCancel?: () => void }) {
   return (
     <div
       data-testid="project-transition-veil"
@@ -471,6 +473,16 @@ function ProjectTransitionVeil({ label }: { label: string }) {
           className="h-3 w-3 shrink-0 animate-spin rounded-full border border-muted-fg/40 border-t-accent"
         />
         <span className="max-w-[320px] truncate">{label}</span>
+        {onCancel ? (
+          <button
+            type="button"
+            className="ade-shell-control ml-1 rounded px-2 py-0.5 text-[12px] font-medium"
+            data-variant="ghost"
+            onClick={onCancel}
+          >
+            Cancel
+          </button>
+        ) : null}
       </div>
     </div>
   );
@@ -918,6 +930,8 @@ function ProjectTabHost() {
   const setStandaloneSettingsOpen = useAppStore((s) => s.setStandaloneSettingsOpen);
   const projectTransition = useAppStore((s) => s.projectTransition);
   const projectTransitionError = useAppStore((s) => s.projectTransitionError);
+  const remoteOpenStillConnecting = useRemoteOpenStillConnecting();
+  const cancelRemoteOpen = useAppStore((s) => s.cancelRemoteOpen);
   // The project's .ade folder or database disappeared (or was swapped) while
   // it was open: show the recovery screen instead of letting every panel fail.
   // Asked once when the window loads (the project that could not reopen at
@@ -1315,7 +1329,8 @@ function ProjectTabHost() {
   let transitionLabel: string | null = null;
   switch (projectTransition?.kind) {
     case "switching":
-      transitionLabel = `Switching${transitionTargetName ? ` to ${transitionTargetName}` : " projects"}...`;
+      transitionLabel = remoteOpenStillConnecting
+        ?? `Switching${transitionTargetName ? ` to ${transitionTargetName}` : " projects"}...`;
       break;
     case "opening":
       transitionLabel = "Opening project...";
@@ -1402,7 +1417,9 @@ function ProjectTabHost() {
           </React.Suspense>
         </PageErrorBoundary>
       ) : null}
-      {transitionLabel ? <ProjectTransitionVeil label={transitionLabel} /> : null}
+      {transitionLabel ? (
+        <ProjectTransitionVeil label={transitionLabel} onCancel={remoteOpenStillConnecting ? cancelRemoteOpen : undefined} />
+      ) : null}
       {webMode && !isAccountRoute && !isMachineRoute ? <ProjectHostRecoveryScreen /> : null}
     </div>
   );

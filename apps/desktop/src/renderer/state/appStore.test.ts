@@ -958,6 +958,46 @@ describe("appStore", () => {
       expect(useAppStore.getState().lanesLoading).toBe(false);
     });
 
+    it("refreshLanes keeps what a status read measured through a read without status, and takes what that read changed", async () => {
+      useAppStore.setState({ project: { rootPath: "/p/measured", displayName: "Measured", baseRef: "main" } as any });
+      bindTabCopy();
+      const measured = { dirty: false, ahead: 2, behind: 0, remoteBehind: 0, rebaseInProgress: false, headBranchRef: "feature/x" };
+      const placeholder = { dirty: false, ahead: 0, behind: 0, remoteBehind: 0, rebaseInProgress: false };
+      // The brain's two shapes: a status read measures, a read without status
+      // carries placeholders and no worktree check (`toLaneSummary`).
+      const withStatus = (name: string) => ({
+        id: "lane-m", name, worktreePath: "/w/m", worktreeAvailable: true, status: measured,
+        branchDrift: null, lastCommitAt: "2026-11-01T10:00:00.000Z", trackedFileCount: 12,
+      });
+      const withoutStatus = (name: string) => ({
+        id: "lane-m", name, worktreePath: "/w/m", status: placeholder,
+        branchDrift: null, lastCommitAt: null, trackedFileCount: null,
+      });
+      (window.ade.lanes.list as any).mockResolvedValueOnce([withStatus("Lane m")]);
+      await useAppStore.getState().refreshLanes({ includeStatus: true, includeSnapshots: false });
+      const afterStatusRead = useAppStore.getState().lanes;
+
+      // Nothing changed: the same list and row objects, and no store write at all.
+      const writes = vi.fn();
+      const unsubscribe = useAppStore.subscribe(writes);
+      (window.ade.lanes.list as any).mockResolvedValueOnce([withoutStatus("Lane m")]);
+      await useAppStore.getState().refreshLanes({ includeStatus: false });
+      unsubscribe();
+      expect(useAppStore.getState().lanes).toBe(afterStatusRead);
+      expect(writes).not.toHaveBeenCalled();
+
+      // What the lighter read does carry still lands; what it does not measure stays.
+      (window.ade.lanes.list as any).mockResolvedValueOnce([withoutStatus("Lane m renamed")]);
+      await useAppStore.getState().refreshLanes({ includeStatus: false });
+      expect(useAppStore.getState().lanes[0]).toEqual(expect.objectContaining({
+        name: "Lane m renamed",
+        status: measured,
+        worktreeAvailable: true,
+        lastCommitAt: "2026-11-01T10:00:00.000Z",
+        trackedFileCount: 12,
+      }));
+    });
+
     it("refreshLanes can request the cheaper lane-list path while preserving prior git status", async () => {
       useAppStore.setState({
         project: { rootPath: "/p/lite", displayName: "Lite", baseRef: "main" } as any,

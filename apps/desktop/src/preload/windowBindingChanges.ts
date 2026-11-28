@@ -11,8 +11,9 @@ import type { FailedFrontSummary, OpenProjectBinding, ProjectInfo } from "../sha
  * the last bind winning, and settles remote opens among themselves (only the
  * newest binds), but a folder switch and a remote open do not know of each
  * other there. So a folder switch starts after the folder switches before it,
- * a remote open after the folder switches before it, and a folder press
- * abandons the remote opens still on their way instead of waiting for them.
+ * a remote open after the folder switches before it, and every press (a
+ * folder or another remote tab) abandons the remote opens still on their way
+ * instead of waiting for them.
  *
  * Until the last change settles, main's pushes for an earlier request are not
  * this window's binding (`isSupersededBindingPush`), and a superseded
@@ -66,7 +67,7 @@ export function createWindowBindingChanges(deps: WindowBindingChangesDeps) {
   /** The remote opens on their way, by target and project. */
   const pendingRemoteOpenKeys = new Set<string>();
   /**
-   * Remote opens abandoned by a folder press or a close that have not settled,
+   * Remote opens abandoned by a later press or a close that have not settled,
    * and abandoned ones that main bound anyway until the window is taken back
    * from them: a push for one is not this window's, and main's binding of one
    * is never adopted.
@@ -238,10 +239,11 @@ export function createWindowBindingChanges(deps: WindowBindingChangesDeps) {
     },
 
     /**
-     * A folder press or a close replaces every remote open on its way: the
-     * folder switch starts at once instead of waiting for them (an open can
-     * hang for minutes), their transitions end, they stop counting as changes
-     * in flight, and a warm front still opening is no longer pending.
+     * A press (a folder, another remote tab) or a close replaces every remote
+     * open on its way: the folder switch starts at once instead of waiting for
+     * them (an open can hang for minutes), their transitions end, they stop
+     * counting as changes in flight, and a warm front still opening is no
+     * longer pending.
      */
     abandonPendingRemoteChanges(): void {
       for (const end of [...openTransitionEnds]) end();

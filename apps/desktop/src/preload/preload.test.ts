@@ -7339,9 +7339,11 @@ describe("preload window binding interleavings", () => {
     | ["switch", string]
     | ["close"]
     | ["read"]
+    | ["write"]
     | ["answer", string, "ok" | "fail"];
 
-  it.each<{ name: string; steps: Step[]; front: string | null; failed: string | null; main: string | null; reads?: string[] }>([
+  // `calls`: where each read and write made during the steps went, in order; a refused write goes nowhere.
+  it.each<{ name: string; steps: Step[]; front: string | null; failed: string | null; main: string | null; calls?: string[] }>([
     {
       name: "a warm tab whose open fails stays in front, failed",
       steps: [["open", "b", "warm"], ["answer", "open:b", "fail"]],
@@ -7352,7 +7354,15 @@ describe("preload window binding interleavings", () => {
       // main's binding would send the read in between there instead of to y.
       name: "a superseded open that fails while the newer one is on its way: reads wait for the newer one",
       steps: [["open", "x", "cold"], ["open", "y", "cold"], ["answer", "open:x", "fail"], ["read"], ["answer", "open:y", "ok"]],
-      front: "y", failed: null, main: "remote:mac:y", reads: ["y"],
+      front: "y", failed: null, main: "remote:mac:y", calls: ["y"],
+    },
+    {
+      // A press during a cold open to a stalled machine supersedes it: once
+      // the newer open lands, the window's writes go through at once instead
+      // of being refused until the stalled open gives up.
+      name: "a press during a cold remote open supersedes it",
+      steps: [["open", "x", "cold"], ["open", "y", "cold"], ["answer", "open:y", "ok"], ["write"], ["answer", "open:x", "fail"]],
+      front: "y", failed: null, main: "remote:mac:y", calls: ["y"],
     },
     {
       name: "a late success of a superseded open leaves the newer open in front",
@@ -7394,7 +7404,7 @@ describe("preload window binding interleavings", () => {
       steps: [["open", "b", "warm"], ["answer", "open:b", "fail"], ["open", "d", "cold"], ["answer", "open:d", "fail"]],
       front: "b", failed: "remote:mac:b", main: "local:/a",
     },
-  ])("$name", async ({ steps, front, failed, main: mainKey, reads = [] }) => {
+  ])("$name", async ({ steps, front, failed, main: mainKey, calls = [] }) => {
     // Main: binds the window to one copy, the last bind winning; of remote
     // opens only the newest binds. Each switch and open waits for the test.
     const main: { binding: Record<string, unknown> | null; newestOpen: number } = { binding: local("/a"), newestOpen: 0 };
@@ -7461,6 +7471,9 @@ describe("preload window binding interleavings", () => {
       } else if (step[0] === "read") {
         // An unpinned read made now: it goes where the window's front is.
         presses.push(bridge.lanes.list().catch(() => undefined));
+      } else if (step[0] === "write") {
+        // An unpinned write made now: refused while a switch is on its way.
+        await bridge.iosSimulator.shutdown({ laneId: "probe" }).catch(() => undefined);
       } else {
         const [, key, outcome] = step;
         // The request reaches main only after the changes queued before it.
@@ -7480,7 +7493,7 @@ describe("preload window binding interleavings", () => {
 
     expect(bridge.remoteRuntime.failedFront()?.bindingKey ?? null).toBe(failed);
     await bridge.iosSimulator.shutdown({ laneId: "probe" });
-    expect(routes).toEqual([...reads, front ?? "main"]);
+    expect(routes).toEqual([...calls, front ?? "main"]);
   });
 });
 

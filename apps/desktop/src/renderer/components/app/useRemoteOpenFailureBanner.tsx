@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useRef, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type MutableRefObject } from "react";
 import { WifiSlash } from "@phosphor-icons/react";
 import { useAppStore } from "../../state/appStore";
-import { useRemoteTargetState } from "../../state/projectMachines";
+import { useLinkRoundTripMs, useRemoteConnectionMark, useRemoteTargetPhase } from "../../state/projectMachines";
 import { APP_BANNER_PRIORITY, useAppBanner } from "../ui/notice";
 import type { FailedFrontSummary } from "../../../shared/types";
 
@@ -26,6 +26,33 @@ function subscribeFailedFront(onChange: () => void): () => void {
   return window.ade?.remoteRuntime?.onFailedFrontChanged?.(() => onChange()) ?? (() => {});
 }
 
+/** The open runs again on its own this long after the failure, then after each failed retry; then only Try again. */
+const RETRY_DELAYS_MS = [5_000, 15_000, 45_000] as const;
+/** Retries on a sign the link is back, per failure: a link that keeps changing never loops. */
+const LINK_BACK_RETRIES = 3;
+
+/** One failure of one tab's open, from the banner showing until the failed front ends. */
+type RetryEpisode = { key: string; timed: number; linkBack: number; linkMark: string | null };
+
+function episodeFor(ref: MutableRefObject<RetryEpisode | null>, key: string): RetryEpisode {
+  if (ref.current?.key !== key) ref.current = { key, timed: 0, linkBack: 0, linkMark: null };
+  return ref.current;
+}
+
+/**
+ * What the connection feed says of the machine's link, as one string that
+ * changes with any sign it is back: a phase change (a drop or a hold ending),
+ * a new connection (a restarted brain, a woken computer), or a fresh round
+ * trip on a link that never dropped. `ready`: the link is live. Primitives
+ * from the shared feed, so a push that changes none of them renders nothing.
+ */
+function useLinkBackMark(targetId: string | null): { mark: string; ready: boolean } {
+  const phase = useRemoteTargetPhase(targetId);
+  const connectionMark = useRemoteConnectionMark(targetId);
+  const roundTripMs = useLinkRoundTripMs(targetId);
+  return { mark: `${phase}|${connectionMark}|${roundTripMs ?? ""}`, ready: phase === "live" };
+}
+
 /**
  * The "Can't reach" banner of a tab on another machine that came to the front
  * from its warm view and whose open then failed: the view stays readable from
@@ -35,48 +62,87 @@ function subscribeFailedFront(onChange: () => void): () => void {
  * it there, so it clears with the next switch, a close or a successful try
  * again, all of which end it in the preload.
  *
+ * It recovers by itself: while the tab is on screen the open runs again after
+ * `RETRY_DELAYS_MS`, and at once on a sign the link is back (`useLinkBackMark`,
+ * at most `LINK_BACK_RETRIES` times); then Try again is left. A retry on its
+ * way keeps the banner up, so a failing one does not flash it.
+ *
  * Shown only while that tab is the one on screen: not under Home or a New
  * Tab, not under the Chats, Browser or Music tabs (`machineTabInFront`).
  * Hidden, it neither shows nor retries, so a reconnect never brings it
- * forward over what is in front.
+ * forward over what is in front. With no banner it keeps no timer and does
+ * not listen to the connection feed.
  */
 export function useRemoteOpenFailureBanner({ machineTabInFront }: { machineTabInFront: boolean }): void {
   const remoteOpenFailure = useSyncExternalStore(subscribeFailedFront, readFailedFront, readFailedFront);
   const projectBinding = useAppStore((s) => s.projectBinding);
   const showWelcome = useAppStore((s) => s.showWelcome);
   const isNewTabOpen = useAppStore((s) => s.isNewTabOpen);
+  // The failure a retry on its way was started from: the preload ends the
+  // failed front as the open starts and sets it again if it fails.
+  const [retrying, setRetrying] = useState<FailedFrontSummary | null>(null);
+  const retryingRef = useRef(false);
+  const failure = remoteOpenFailure ?? retrying;
   const failedTabOnScreen = !showWelcome && !isNewTabOpen && !machineTabInFront;
-  const shownRemoteOpenFailure = remoteOpenFailure && failedTabOnScreen && projectBinding?.kind === "remote"
-    && projectBinding.key === remoteOpenFailure.bindingKey
-    ? { binding: projectBinding, message: remoteOpenFailure.message }
+  const shownRemoteOpenFailure = failure && failedTabOnScreen && projectBinding?.kind === "remote"
+    && projectBinding.key === failure.bindingKey
+    ? { binding: projectBinding, message: failure.message }
     : null;
+  const shownRef = useRef(shownRemoteOpenFailure);
+  shownRef.current = shownRemoteOpenFailure;
   const retryRemoteOpen = useCallback(() => {
-    if (!shownRemoteOpenFailure) return;
-    const { targetId, projectId } = shownRemoteOpenFailure.binding;
-    void useAppStore.getState().switchRemoteProject(targetId, projectId).catch(() => {});
-  }, [shownRemoteOpenFailure]);
-  // The machine's link came back on its own (a restarted brain, a network
-  // that returned): the open runs again, as Try again does, which clears the
-  // banner and reads the view again. Only on a link that was down since the
-  // failure and is live now: an open that failed over a link that still reads
-  // connected (a stall) waits for the person, so a failing open never loops.
-  const failedTargetId = shownRemoteOpenFailure?.binding.targetId ?? null;
-  const failedBindingKey = shownRemoteOpenFailure?.binding.key ?? null;
-  const failedTargetState = useRemoteTargetState(failedTargetId);
-  const failedLinkWentDownRef = useRef<string | null>(null);
+    const shown = shownRef.current;
+    if (!shown || retryingRef.current) return;
+    const { key, targetId, projectId } = shown.binding;
+    // Read live, not from the last render: a press that left the tab just
+    // now (a timer firing before the re-render) has ended its failed front,
+    // and a retry must never pull the tab back over it.
+    const state = useAppStore.getState();
+    if (readFailedFront()?.bindingKey !== key || state.projectBinding?.key !== key || state.isNewTabOpen || state.showWelcome) return;
+    const held: FailedFrontSummary = { bindingKey: key, message: shown.message };
+    retryingRef.current = true;
+    setRetrying(held);
+    void useAppStore.getState().switchRemoteProject(targetId, projectId).catch(() => {}).finally(() => {
+      retryingRef.current = false;
+      setRetrying((now) => (now === held ? null : now));
+    });
+  }, []);
+
+  const episodeRef = useRef<RetryEpisode | null>(null);
+  const shownKey = shownRemoteOpenFailure?.binding.key ?? null;
+  // The failure ended (the open landed, or a press or a close replaced it):
+  // the next failure starts its schedule anew.
   useEffect(() => {
-    if (!failedBindingKey) {
-      failedLinkWentDownRef.current = null;
-      return;
-    }
-    if (failedTargetState !== "online") {
-      failedLinkWentDownRef.current = failedBindingKey;
-      return;
-    }
-    if (failedLinkWentDownRef.current !== failedBindingKey) return;
-    failedLinkWentDownRef.current = null;
+    if (!remoteOpenFailure && !retrying) episodeRef.current = null;
+  }, [remoteOpenFailure, retrying]);
+
+  // The bounded schedule: one timer while the banner shows and no retry is on its way.
+  useEffect(() => {
+    if (!shownKey || retrying) return undefined;
+    const episode = episodeFor(episodeRef, shownKey);
+    const delay = RETRY_DELAYS_MS[episode.timed];
+    if (delay === undefined) return undefined;
+    const timer = setTimeout(() => {
+      episode.timed += 1;
+      retryRemoteOpen();
+    }, delay);
+    return () => clearTimeout(timer);
+  }, [retryRemoteOpen, retrying, shownKey]);
+
+  // A sign the link is back runs the open at once.
+  const failedTargetId = shownRemoteOpenFailure?.binding.targetId ?? null;
+  const link = useLinkBackMark(failedTargetId);
+  useEffect(() => {
+    if (!shownKey) return;
+    const episode = episodeFor(episodeRef, shownKey);
+    const previous = episode.linkMark;
+    episode.linkMark = link.mark;
+    if (previous === null || previous === link.mark || !link.ready || retrying) return;
+    if (episode.linkBack >= LINK_BACK_RETRIES) return;
+    episode.linkBack += 1;
     retryRemoteOpen();
-  }, [failedBindingKey, failedTargetState, retryRemoteOpen]);
+  }, [link.mark, link.ready, retryRemoteOpen, retrying, shownKey]);
+
   useAppBanner(
     shownRemoteOpenFailure
       ? {

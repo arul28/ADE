@@ -55,6 +55,7 @@ import {
 } from "../../../shared/projectRecord";
 
 import { takeLegacyNoMachineTabs, useAppStore } from "../../state/appStore";
+import { useEscapeCancelsRemoteOpen, useRemoteOpenStillConnecting } from "./useRemoteOpenWait";
 import { adeCloudProjectForTabId, useAdeCloudTabFollowsCopy } from "../../state/adeCloudTabs";
 import { isHostedRepositoryOrigin, normalizeGitRemoteIdentity } from "../../../shared/crossMachineHandoff";
 import { useActiveRepositoryReader, useTabCopyPin } from "../../state/repositoryScope";
@@ -992,6 +993,14 @@ export function TopBar({
     setConnectionsOpen(true);
   }, []);
   const isProjectBusy = projectTransition != null || relocatingPath != null;
+  // A first open of another machine's tab waits on that machine, which may
+  // be stalled: a press on any tab or Home replaces it at once (the preload
+  // drops its late answer). Closing, dragging and moving tabs still wait.
+  const remoteOpenPending = projectTransition?.remoteOpen != null;
+  const isPressBlocked = relocatingPath != null || (projectTransition != null && !remoteOpenPending);
+  const cancelRemoteOpen = useAppStore((s) => s.cancelRemoteOpen);
+  const remoteOpenStillConnecting = useRemoteOpenStillConnecting();
+  useEscapeCancelsRemoteOpen();
   const remoteBinding =
     projectBinding?.kind === "remote" ? projectBinding : null;
   const chromePanelOccludesNativeBrowser = !webMode && connectionsOpen;
@@ -1829,10 +1838,10 @@ export function TopBar({
   );
 
   const handleOpenNew = useCallback(() => {
-    if (isProjectBusy) return;
+    if (isPressBlocked) return;
     openNewTab();
     if (machineRouteActive || accountRouteActive || hubRouteActive) onNavigate?.("/work");
-  }, [accountRouteActive, hubRouteActive, isProjectBusy, onNavigate, openNewTab, machineRouteActive]);
+  }, [accountRouteActive, hubRouteActive, isPressBlocked, onNavigate, openNewTab, machineRouteActive]);
   // The batch launcher's model picker needs a way out of its empty Harnesses
   // tab. It routes through the same `onNavigate` the shell supplies, so a top
   // bar rendered without a router (tests) simply has no CTA.
@@ -1876,10 +1885,12 @@ export function TopBar({
   // in-flight transition.
   const handleSwitchProject = useCallback(
     (rootPath: string, opts?: { skipWorktreeGate?: boolean }): Promise<void> => {
-      if (isProjectBusy) return Promise.resolve();
+      if (isPressBlocked) return Promise.resolve();
       leaveMachineRoute();
       if (!remoteBinding && project?.rootPath === rootPath) {
         cancelNewTab();
+        // The tab under a first remote open's cover: it comes back.
+        if (remoteOpenPending) cancelRemoteOpen();
         return Promise.resolve();
       }
       carryRouteToCopy(remoteBinding?.key ?? project?.rootPath ?? null, rootPath, tabGroupsRef.current);
@@ -1892,10 +1903,12 @@ export function TopBar({
     },
     [
       cancelNewTab,
-      isProjectBusy,
+      cancelRemoteOpen,
+      isPressBlocked,
       leaveMachineRoute,
       project?.rootPath,
       remoteBinding,
+      remoteOpenPending,
       switchProjectToPath,
     ],
   );
@@ -1930,10 +1943,12 @@ export function TopBar({
 
   const handleSwitchRemoteProject = useCallback(
     (binding: RemoteOpenProjectBinding): Promise<void> => {
-      if (isProjectBusy) return Promise.resolve();
+      if (isPressBlocked) return Promise.resolve();
       leaveMachineRoute();
       if (remoteBinding?.key === binding.key && !hubRouteActive) {
         cancelNewTab();
+        // The tab under a first remote open's cover: it comes back.
+        if (remoteOpenPending) cancelRemoteOpen();
         return Promise.resolve();
       }
       carryRouteToCopy(remoteBinding?.key ?? project?.rootPath ?? null, binding.key, tabGroupsRef.current);
@@ -1949,12 +1964,14 @@ export function TopBar({
     [
       adeCloudTabFor,
       cancelNewTab,
+      cancelRemoteOpen,
       hubRouteActive,
-      isProjectBusy,
+      isPressBlocked,
       leaveMachineRoute,
       moveFailedOpenToAdeCloud,
       project?.rootPath,
       remoteBinding?.key,
+      remoteOpenPending,
       switchRemoteProject,
     ],
   );
@@ -2856,7 +2873,7 @@ export function TopBar({
         projectTransitionLabel = "Opening project…";
         break;
       case "switching":
-        projectTransitionLabel = `Switching to ${transitionTargetName}…`;
+        projectTransitionLabel = remoteOpenStillConnecting ?? `Switching to ${transitionTargetName}…`;
         break;
       case "closing":
         projectTransitionLabel = "Closing project…";
@@ -3077,7 +3094,7 @@ export function TopBar({
                     }
                     aria-current={isCurrent && !isNewTabOpen ? "true" : undefined}
                     aria-disabled={
-                      isRelocating || isProjectBusy ? true : undefined
+                      isRelocating || isPressBlocked ? true : undefined
                     }
                     {...{ [PROJECT_TAB_KEY_ATTR]: localTabKey }}
                     onPointerDown={(event) => {
@@ -3206,6 +3223,7 @@ export function TopBar({
                   active={personalChatsRouteActive}
                   label="Chats"
                   onActivate={() => {
+                    if (remoteOpenPending) cancelRemoteOpen();
                     if (!personalChatsRouteActive) onNavigate?.("/chats");
                   }}
                   onClose={() => {
@@ -3225,6 +3243,7 @@ export function TopBar({
                   active={browserRouteActive}
                   label="Browser"
                   onActivate={() => {
+                    if (remoteOpenPending) cancelRemoteOpen();
                     if (!browserRouteActive) onNavigate?.("/browser");
                   }}
                   onClose={() => {
@@ -3245,6 +3264,7 @@ export function TopBar({
                   label="Music"
                   className="relative max-w-[220px]"
                   onActivate={() => {
+                    if (remoteOpenPending) cancelRemoteOpen();
                     if (!musicRouteActive) onNavigate?.("/music");
                   }}
                   onClose={() => {
@@ -3334,7 +3354,7 @@ export function TopBar({
           )}
           data-variant="ghost"
           onClick={handleOpenNew}
-          disabled={isProjectBusy}
+          disabled={isPressBlocked}
           // The tooltip names the action; the glow and the count say other computers are online.
           title={
             !webMode && remoteStatusCount > 0
@@ -3387,6 +3407,18 @@ export function TopBar({
         >
           <CircleNotch size={12} weight="bold" className="animate-spin" />
           <span className="max-w-[240px] truncate">{projectTransitionLabel}</span>
+          {/* The cover over the project has its own Cancel; Home and the
+              new-project screen have no cover, so this is theirs. */}
+          {remoteOpenStillConnecting && (isNewTabOpen || showWelcome || !hasProject) ? (
+            <button
+              type="button"
+              className="ade-shell-control ml-0.5 rounded px-1.5 text-[11px] font-medium"
+              data-variant="ghost"
+              onClick={cancelRemoteOpen}
+            >
+              Cancel
+            </button>
+          ) : null}
         </div>
       ) : null}
 

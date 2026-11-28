@@ -4601,8 +4601,8 @@ export const SessionListPane = React.memo(function SessionListPane({
         />
       ))}
 
-      {/* The tab's machine dropped: its rows are what it last sent, and they
-          wait for it. Said once above the list, not on every row. */}
+      {/* The tab's machine dropped: its rows are what it last sent. Said once
+          above the list, not on every row. */}
       {reconnectingBannerName && hasAnySessions ? (
         <Banner
           layout="inline"

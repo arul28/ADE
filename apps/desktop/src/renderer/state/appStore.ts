@@ -1845,6 +1845,12 @@ export type AppState = {
         kind: "opening" | "switching" | "closing";
         rootPath: string | null;
         startedAtMs: number;
+        /**
+         * A first open of a tab on another machine: it waits on that machine,
+         * which may be stalled, so a press on any tab, Home, Escape or the
+         * cover's Cancel replaces it (`cancelRemoteOpen`).
+         */
+        remoteOpen?: { targetId: string; machineName: string | null };
       }
     | null;
   projectTransitionError: ProjectTransitionError | null;
@@ -2257,6 +2263,13 @@ export type AppState = {
     },
   ) => Promise<OpenProjectBinding>;
   /**
+   * Gives up a first remote open still on its way (Escape, the cover's Cancel,
+   * a press of the tab under the cover): what was in front before comes back
+   * as a press of it would bring it, and the open's late answer changes
+   * nothing. Does nothing when no such open is on its way.
+   */
+  cancelRemoteOpen: () => void;
+  /**
    * True once for the binding of a remote open that Home superseded: the
    * open still reports its project, which then opens under Home instead of
    * replacing it.
@@ -2311,15 +2324,49 @@ function mergeLaneRefreshRequests(current: LaneRefreshRequest, next: LaneRefresh
   };
 }
 
+/**
+ * The fields a lane list read without status does not measure. The brain
+ * builds every summary with `toLaneSummary` (`laneService.ts`); without status
+ * it passes the placeholder status and no worktree check, so these are the
+ * fields that come from that: `status`, `branchDrift` (from the status's head
+ * branch), `lastCommitAt` and `trackedFileCount` (from the status), and
+ * `worktreeAvailable` (left out). Every other field is read from the lane's
+ * row, the same in both reads.
+ */
+const LANE_FIELDS_ONLY_A_STATUS_READ_CARRIES = new Set<string>([
+  "status",
+  "branchDrift",
+  "lastCommitAt",
+  "trackedFileCount",
+  "worktreeAvailable",
+] satisfies (keyof LaneSummary)[]);
+
+/**
+ * A lane from a read without status, with what the last fuller read measured
+ * kept: the status-derived fields come from the previous lane, every other
+ * field from this read (it always wins). The next status read replaces them
+ * all, so nothing stale outlives it. Built in the previous lane's key order,
+ * so an unchanged lane compares equal (`reconcileRowsById`) and keeps its object.
+ */
 function withPreservedLaneStatus(
   lane: LaneSummary,
   previousLanesById: Map<string, LaneSummary>,
   previousSnapshotsById: Map<string, LaneListSnapshot>,
 ): LaneSummary {
   const previousLane = previousLanesById.get(lane.id) ?? previousSnapshotsById.get(lane.id)?.lane;
-  return previousLane
-    ? { ...lane, status: previousLane.status }
-    : lane;
+  if (!previousLane) return lane;
+  const read = lane as unknown as Record<string, unknown>;
+  const previous = previousLane as unknown as Record<string, unknown>;
+  const merged: Record<string, unknown> = {};
+  for (const key of Object.keys(previous)) {
+    if (LANE_FIELDS_ONLY_A_STATUS_READ_CARRIES.has(key)) merged[key] = previous[key];
+    else if (key in read) merged[key] = read[key];
+  }
+  // Fields this read has that the previous lane did not.
+  for (const key of Object.keys(read)) {
+    if (!(key in merged) && !(LANE_FIELDS_ONLY_A_STATUS_READ_CARRIES.has(key) && key in previous)) merged[key] = read[key];
+  }
+  return merged as unknown as LaneSummary;
 }
 
 /**
@@ -3916,7 +3963,9 @@ const createAppState: StateCreator<AppState> = (set, get) => {
       activeLaneRefreshProjectKey = null;
       activeLaneRefreshRequest = null;
       pendingLaneRefreshRequest = null;
-      set({ lanesLoading: false });
+      // Only when it is on: an unconditional write notifies every subscriber
+      // of a refresh that changed nothing.
+      if (get().lanesLoading) set({ lanesLoading: false });
     });
 
     await laneRefreshInFlight;
@@ -4377,12 +4426,16 @@ const createAppState: StateCreator<AppState> = (set, get) => {
     const warmBinding = openTab && _projectSurfaceStores.has(normalizeProjectKey(projectStateKeyForBinding(openTab)))
       ? openTab
       : null;
+    // For the cover of a first open that waits on that machine.
+    const machineName = get().openRemoteProjectTabs.find((entry) => entry.targetId === targetId)?.runtimeName?.trim()
+      || (isAdeCloudTargetId(targetId) ? "ADE Cloud" : null);
     const transition: AppState["projectTransition"] = warmBinding
       ? null
       : {
           kind: "switching",
           rootPath: null,
           startedAtMs: Date.now(),
+          remoteOpen: { targetId, machineName },
         };
     pendingRemoteSwitch = { transition, targetId, projectId };
     remoteOpenSupersededByHome = null;
@@ -4485,6 +4538,26 @@ const createAppState: StateCreator<AppState> = (set, get) => {
       }
       throw error;
     }
+  },
+
+  cancelRemoteOpen: () => {
+    const state = get();
+    const pending = pendingRemoteSwitch;
+    if (!pending?.transition?.remoteOpen || state.projectTransition !== pending.transition) return;
+    // The front under the cover is what was in front at the press: the store
+    // moves its binding only when the open lands. A press of it replaces the
+    // open on every path (the preload abandons the open for a folder or a
+    // remote press), so its late answer is dropped.
+    const front = state.projectBinding;
+    if (state.isNewTabOpen || state.showWelcome || !front) {
+      state.openNewTab();
+      return;
+    }
+    if (front.kind === "remote") {
+      void state.switchRemoteProject(front.targetId, front.projectId).catch(() => {});
+      return;
+    }
+    void state.switchProjectToPath(front.rootPath, { skipWorktreeGate: true }).catch(() => {});
   },
 
   takeRemoteOpenSupersededByHome: (binding) => {

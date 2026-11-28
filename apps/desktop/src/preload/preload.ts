@@ -1986,8 +1986,9 @@ const windowBindingChanges = createWindowBindingChanges({
  * on screen, so it stays the window's binding: a warm tab opens again here, a
  * failed front stays failed. Otherwise a failure leaves exactly what main holds.
  *
- * Its transition ends with the open, or earlier when a folder press or a close
- * abandons it: writes and chat reads then stop waiting for an open nobody wants.
+ * Its transition ends with the open, or earlier when a folder press, a close or
+ * the next remote press abandons it: writes and chat reads then stop waiting
+ * for an open nobody wants (an open to a stalled machine can hang for 30 s).
  */
 async function openRemoteProject(
   id: string,
@@ -2000,6 +2001,11 @@ async function openRemoteProject(
     const ownFront = options?.frontOnFailure ?? null;
     const replaced = ownFront ? null : windowBindingChanges.unconfirmedFront();
     const front = ownFront ?? replaced?.binding ?? null;
+    // This press replaces every remote open still on its way, as a folder
+    // press does: their transitions end now, and their late answers are not
+    // this window's. After `unconfirmedFront`, which still names a warm tab
+    // whose own open this abandons.
+    windowBindingChanges.abandonPendingRemoteChanges();
     // A tab bound to ADE Cloud opens with no connection (`adeCloudReadIpc.ts`).
     const adeCloudOpen = isAdeCloudTargetId(id)
       ? adeCloudBinding({

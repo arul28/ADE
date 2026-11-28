@@ -401,7 +401,8 @@ export function reconnectingRowNote(
 ): { label: string; title: string } {
   return {
     label: `Reconnecting… · ${formatUpdatedAgo(updatedAtMs, Date.now(), { inline: true })}`,
-    title: `Reconnecting to ${machineName}. These ${noun} are as it last sent them; actions on them wait until it is back.`,
+    // Nothing waits: an action pressed now fails with "Can't reach …".
+    title: `Reconnecting to ${machineName}. These are the ${noun} it last sent. Actions work again when it is back.`,
   };
 }
 
