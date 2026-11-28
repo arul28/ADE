@@ -470,13 +470,34 @@ final class AccountCloudStore: ObservableObject {
   func followQueue(machineKey: String, chatId: String, using sync: SyncService, onDelivered: @escaping @MainActor () async -> Void) async {
     let key = Self.chatKey(machineKey: machineKey, chatId: chatId)
     var delay: UInt64 = 3
+    // The computer list, read again while a message waits (every other queue
+    // read): the queue wakes or makes the computer, and the chat's header and
+    // its lane's row follow it (asleep → waking → on). The reads stop once
+    // that computer is on or its start ended without it, or after
+    // `followComputerWindow` (a Mac start or a provider's queue can take minutes).
+    let readsUntil = Date().addingTimeInterval(Self.followComputerWindow)
+    var sawComingUp = false
+    var computerSettled = false
+    var reads = 0
     // Read once at open: another device may have queued a message.
     await reconcile(machineKey: machineKey, chatId: chatId, using: sync)
     while !Task.isCancelled {
-      guard (queued[key] ?? []).contains(where: \.isMoving) else { return }
+      guard (queued[key] ?? []).contains(where: \.isMoving) else {
+        // The message ended (sent or failed) while the computer's start was unsettled: one last read.
+        if reads > 0, !computerSettled { await sync.refreshCloudServerInstances() }
+        return
+      }
       try? await Task.sleep(nanoseconds: delay * 1_000_000_000)
       if Task.isCancelled { return }
       guard UIApplication.shared.applicationState == .active else { delay = 10; continue }
+      reads += 1
+      if !computerSettled, reads % 2 == 1, Date() < readsUntil {
+        await sync.refreshCloudServerInstances()
+        if Task.isCancelled { return }
+        let box = sync.cloudFollowedInstance(accountMachineKey: machineKey)
+        sawComingUp = sawComingUp || box?.isComingUp == true
+        computerSettled = cloudFollowSettled(box, sawComingUp: sawComingUp)
+      }
       let openBefore = Set((queued[key] ?? []).filter(\.isOpen).map(\.messageId))
       await reconcile(machineKey: machineKey, chatId: chatId, using: sync)
       let openAfter = Set((queued[key] ?? []).filter(\.isOpen).map(\.messageId))
@@ -494,6 +515,10 @@ final class AccountCloudStore: ObservableObject {
       }
     }
   }
+
+  /// How long one follow reads the computer list again at most (the desktop's
+  /// 5 minutes): about 14 reads, never more.
+  static let followComputerWindow: TimeInterval = 5 * 60
 
   /// Reads one chat's held messages from the server.
   func reconcile(machineKey: String, chatId: String, using sync: SyncService) async {

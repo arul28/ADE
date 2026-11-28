@@ -156,9 +156,12 @@ struct CloudLaunchRecord: Decodable, Equatable {
   /// Someone used the launch's computer before its chat started (a terminal,
   /// another chat): a cancel deletes that work too. Nil from an older server.
   let computerInUse: Bool?
+  /// A cancel kept the computer because someone used it (`error` says so);
+  /// nil when it was deleted, and from an older server.
+  let keptComputerId: String?
 
   private enum CodingKeys: String, CodingKey {
-    case launchId, state, kind, projectOrigin, laneId, laneName, instanceId, stages, sessionId, error, signIn, provider, modelId, request, approval, createdAt, endNote, computerInUse
+    case launchId, state, kind, projectOrigin, laneId, laneName, instanceId, stages, sessionId, error, signIn, provider, modelId, request, approval, createdAt, endNote, computerInUse, keptComputerId
     case os, mac
   }
   private struct Approval: Decodable { let url: String? }
@@ -194,6 +197,7 @@ struct CloudLaunchRecord: Decodable, Equatable {
     createdAt = c.lenient(Double.self, forKey: .createdAt)
     endNote = c.lenient(String.self, forKey: .endNote).flatMap { nonEmptyTrimmed($0) }
     computerInUse = c.lenient(Bool.self, forKey: .computerInUse)
+    keptComputerId = c.lenient(String.self, forKey: .keptComputerId).flatMap { nonEmptyTrimmed($0) }
     os = c.lenient(String.self, forKey: .os)
     mac = os == "mac" ? c.lenient(CloudMacState.self, forKey: .mac) : nil
   }
@@ -369,8 +373,11 @@ extension CloudServerClient {
   }
 
   /// Stops a launch before its agent starts; the server refuses once it has (`launch_started`).
-  func cancelLaunch(_ launchId: String) async throws -> CloudLaunchRecord {
-    try decode(CloudLaunchRecord.self, from: try await send("DELETE", "cloud/launches/\(segment(launchId))"))
+  /// A computer someone used stays (`keptComputerId`) unless `deleteComputer`: sent only after
+  /// the person confirmed a cancel whose warning said that work goes too.
+  func cancelLaunch(_ launchId: String, deleteComputer: Bool = false) async throws -> CloudLaunchRecord {
+    let query = deleteComputer ? [URLQueryItem(name: "deleteComputer", value: "1")] : []
+    return try decode(CloudLaunchRecord.self, from: try await send("DELETE", "cloud/launches/\(segment(launchId))", query: query))
   }
 
   func launch(_ launchId: String) async throws -> CloudLaunchRecord {
@@ -1025,11 +1032,12 @@ final class AccountCloudLaunchStore: ObservableObject {
   }
 
   /// Cancels a launch still on its way. Answers the server's reason when it refused.
-  func cancel(_ launchId: String, using sync: SyncService) async -> String? {
+  /// `deleteComputer`: the person confirmed a warning that the work done on its computer goes too.
+  func cancel(_ launchId: String, deleteComputer: Bool = false, using sync: SyncService) async -> String? {
     let generation = accountGeneration
     guard let client = await sync.cloudServerClient() else { return "Sign in to \(Brand.name) to cancel this chat." }
     do {
-      let record = try await client.cancelLaunch(launchId)
+      let record = try await client.cancelLaunch(launchId, deleteComputer: deleteComputer)
       if generation == accountGeneration { patch(launchId) { Self.take(record, into: &$0) } }
       return nil
     } catch {

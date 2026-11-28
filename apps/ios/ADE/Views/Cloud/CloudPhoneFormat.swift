@@ -19,7 +19,7 @@ struct CloudHoursNote: Hashable {
   var notes: [CloudHoursNote] = []
   // The free plan's holds (another account's free plan here, the GitHub
   // rules) are Free only: on a paid plan they no longer apply.
-  let onFree = account.plan == "free"
+  let onFree = account.freeRulesApply
   let freeRefused = onFree && account.freePlan?.state == "refused"
   if freeRefused {
     // The phone's own words: the server's sentence names a plan to get
@@ -84,7 +84,7 @@ func cloudFreeGithubLine(_ account: CloudPhoneAccount) -> String? {
 /// only (`cloudCardElsewhereLine`): no button or link to payment from the
 /// app. Nil on a paid plan and when nothing is held.
 func cloudFreeGithubHoldLine(_ account: CloudPhoneAccount) -> String? {
-  guard account.plan == "free", let github = account.freePlan?.github,
+  guard account.freeRulesApply, let github = account.freePlan?.github,
         let state = github.state, state != "ok", let line = cloudFreeGithubLine(account) else { return nil }
   guard state == "too_new", github.canUnlockWithCard != false else { return line }
   return "\(line) You can start them sooner from \(Brand.name) on your computer."

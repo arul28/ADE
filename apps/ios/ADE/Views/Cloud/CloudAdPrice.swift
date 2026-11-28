@@ -503,8 +503,15 @@ func cloudStartSize(of instance: CloudServerInstance?, account: CloudPhoneAccoun
 /// never uses credits; on Free it is free while ads are on here. With no
 /// `pricing` in the answer (the switch off, an older server): never, as before.
 func cloudSmallRunsAtZero(_ account: CloudPhoneAccount) -> Bool {
-  guard let pricing = account.pricing else { return false }
+  guard let pricing = account.pricing, !cloudFreePlanRefused(account) else { return false }
   return account.currentPlanId != "free" || (pricing.ads.available && pricing.ads.on)
+}
+
+/// This computer already gave another account its free credits, so this Free
+/// account has no free plan here: nothing runs at 0 credits, ads or not (the
+/// server's `hasNoFreePlan`).
+func cloudFreePlanRefused(_ account: CloudPhoneAccount) -> Bool {
+  account.freeRulesApply && account.freePlan?.state == "refused"
 }
 
 /// Why the account's credits stop a start or a wake of `size` now, in a
@@ -514,6 +521,10 @@ func cloudOutOfCreditsRefusal(_ account: CloudPhoneAccount, size: CloudStartSize
   guard account.outOfHours else { return nil }
   // Free credits held by the GitHub rule stop every size: say that, never "out of credits".
   if let hold = cloudFreeGithubHoldLine(account) { return "\(hold) Your lanes and chats stay readable." }
+  // The server's sentence without its "pick a plan" (App Store 3.1.1, `cloudPhoneWords`).
+  if cloudFreePlanRefused(account) {
+    return "You're out of \(Brand.cloudName) credits for this period. This computer already used another account's free credits, so this account has no free plan on it. Use \(Brand.name) on a computer of your own to get this account's free credits back."
+  }
   if size != .usesCredits, cloudSmallRunsAtZero(account) { return nil }
   if cloudAdsLetSmallRun(account, size: size) {
     return "You're out of \(Brand.cloudName) credits for this period. With ads on, Small computers keep working."
@@ -525,7 +536,7 @@ func cloudOutOfCreditsRefusal(_ account: CloudPhoneAccount, size: CloudStartSize
 /// (the desktop composer's "Turn on ads"). Never for a size that always uses credits,
 /// or while the GitHub rule holds the credits.
 func cloudAdsLetSmallRun(_ account: CloudPhoneAccount, size: CloudStartSize) -> Bool {
-  guard account.outOfHours, size != .usesCredits, cloudFreeGithubHoldLine(account) == nil,
+  guard account.outOfHours, size != .usesCredits, cloudFreeGithubHoldLine(account) == nil, !cloudFreePlanRefused(account),
         let ads = account.pricing?.ads, ads.available, !ads.on else { return false }
   return account.currentPlanId == "free"
 }
@@ -548,6 +559,7 @@ func cloudSmallStillRunsLine(_ account: CloudPhoneAccount) -> String? {
 func cloudManualWakeRefusal(_ account: CloudPhoneAccount?, tier: CloudPhoneTier?, isMac: Bool) -> String? {
   guard let account, account.outOfHours else { return nil }
   if let hold = cloudFreeGithubHoldLine(account) { return hold }
+  if cloudFreePlanRefused(account) { return cloudOutOfCreditsRefusal(account, size: .usesCredits) }
   if !isMac, let tier, tier.multiplierMilli == 0 { return nil }
   let words = CloudBalanceWords(account)
   if !isMac, tier?.id == "small", cloudSmallRunsAtZero(account) {

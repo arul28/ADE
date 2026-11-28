@@ -210,6 +210,11 @@ extension CloudAccountRequestTests {
       ("Pro, 0 credits: Small never uses credits, goes out", #""plan":"paid","planId":"pro""#, adsOff, .small, nil),
       ("Pro, 0 credits, a Mac: refused", #""plan":"paid","planId":"pro""#, adsOn, .usesCredits, refused),
       ("no pricing in the answer: today's refusal", #""plan":"paid","planId":"pro""#, nil, .unknown, refused),
+      (
+        "Free, refused free plan, ads on: refused, with no ads way-out and no plan to pick",
+        #""plan":"free","freePlan":{"state":"refused"}"#, adsOn, .unknown,
+        "You're out of DAEX Cloud credits for this period. This computer already used another account's free credits, so this account has no free plan on it. Use DAEX on a computer of your own to get this account's free credits back."
+      ),
     ]
     for c in cases {
       let json = #"{\#(c.plan),"hours":{"includedMilli":5000,"leftMilli":0,"usedMilli":5000,"state":"zero"},"credits":{"phoneMilliPerMinute":1000}\#(c.pricing.map { "," + $0 } ?? "")}"#
@@ -326,5 +331,109 @@ private final class CloudAccountStubProtocol: URLProtocol {
       data.append(buffer, count: count)
     }
     return data
+  }
+}
+
+extension CloudAccountRequestTests {
+  /// The lane list after a lane's computer changes: a lane a new computer
+  /// took is not "Computer deleted", and the DAEX Cloud picker keeps the
+  /// focused cloud computer's lanes when it sleeps.
+  func testTheLaneListFollowsTheComputerThatHoldsTheLane() throws {
+    let saved = ADECloudMachine.savedFleetKeyPrefix + "old-key"
+    func box(laneId: String) -> CloudServerInstance {
+      // A new computer that has not joined the account yet: no machine key.
+      CloudServerInstance(id: "new", name: "new", status: "sleeping", pastDue: false, metadata: ["ade_lane_id": laneId])
+    }
+    let deletedCases: [(name: String, laneId: String, instances: [CloudServerInstance], expected: Bool)] = [
+      ("deleted computer, no computer holds the lane", workRemoteLaneId(machineKey: saved, laneId: "say"), [], true),
+      ("deleted computer, a new computer took the lane", workRemoteLaneId(machineKey: saved, laneId: "say"), [box(laneId: "say")], false),
+      ("deleted computer, a new computer holds another lane", workRemoteLaneId(machineKey: saved, laneId: "say"), [box(laneId: "other")], true),
+      ("a live computer's lane", workRemoteLaneId(machineKey: "machine:abc", laneId: "say"), [], false),
+    ]
+    for c in deletedCases {
+      XCTAssertEqual(cloudLaneComputerDeleted(laneId: c.laneId, instances: c.instances), c.expected, c.name)
+    }
+
+    // The chat header of a deleted computer's chat follows the new computer
+    // a message made for its lane (coming up), and reads deleted otherwise.
+    func row(machineKey: String, laneId: String) throws -> CloudSavedChatRow {
+      try JSONDecoder().decode(CloudSavedChatRow.self, from: Data(#"{"machineKey":"\#(machineKey)","chatId":"c","laneId":"\#(laneId)"}"#.utf8))
+    }
+    let chats = [try row(machineKey: "Old-Key", laneId: "say"), try row(machineKey: "other-key", laneId: "other")]
+    let gone = CloudServerInstance(id: "gone", name: nil, status: "deleted", pastDue: false, metadata: ["ade_lane_id": "say"])
+    let replacementCases: [(name: String, instances: [CloudServerInstance], expected: String?)] = [
+      ("no computer holds the lane", [], nil),
+      ("a new computer took the lane", [box(laneId: "say")], "new"),
+      ("a new computer holds another computer's lane", [box(laneId: "other")], nil),
+      ("the lane's computer is gone", [gone], nil),
+    ]
+    for c in replacementCases {
+      XCTAssertEqual(cloudLaneReplacementInstance(savedAccountKey: "old-key", chats: chats, instances: c.instances)?.id, c.expected, c.name)
+    }
+
+    // A follow stops reading the computer list once the start settled: on, or ended without it.
+    func state(_ status: String) -> CloudServerInstance {
+      CloudServerInstance(id: "c", name: nil, status: status, pastDue: false, metadata: [:])
+    }
+    let settledCases: [(name: String, box: CloudServerInstance?, sawComingUp: Bool, expected: Bool)] = [
+      ("no computer yet", nil, false, false),
+      ("asleep, before the wake starts", state("sleeping"), false, false),
+      ("starting (a Mac's minutes)", state("starting"), true, false),
+      ("on", state("running"), true, true),
+      ("asleep again after starting: the start failed", state("sleeping"), true, true),
+      ("deleted", state("deleted"), false, true),
+    ]
+    for c in settledCases {
+      XCTAssertEqual(cloudFollowSettled(c.box, sawComingUp: c.sawComingUp), c.expected, c.name)
+    }
+
+    func lane(_ id: String, _ type: String = "worktree") -> LaneSummary {
+      RemoteRosterLane(id: id, name: id, color: nil, icon: nil, laneType: type, branchRef: "ade/\(id)").asLaneSummary()
+    }
+    let listed = [lane(workRemoteLaneId(machineKey: "machine:other", laneId: "a"))]
+    let focusedLanes = [lane("main", "primary"), lane("say-one-word"), lane("a")]
+    let pickerCases: [(name: String, focusedCloudKey: String?, expected: [String])] = [
+      ("focused machine is not a cloud computer: the fleet's lanes only", nil, listed.map(\.id)),
+      (
+        "focused cloud computer: its lanes join, no main checkout, no lane twice",
+        "machine:focused",
+        listed.map(\.id) + [workRemoteLaneId(machineKey: "machine:focused", laneId: "say-one-word")]
+      ),
+    ]
+    for c in pickerCases {
+      XCTAssertEqual(
+        workNewChatCloudLanes(listed: listed, focusedCloudKey: c.focusedCloudKey, focusedLanes: focusedLanes).map(\.id),
+        c.expected,
+        c.name
+      )
+    }
+  }
+}
+
+extension CloudAccountRequestTests {
+  /// A cancel deletes a used launch computer only with the person's confirm
+  /// (`?deleteComputer=1`); without it the server keeps the computer and the
+  /// answer names it (`keptComputerId`).
+  func testACancelDeletesAUsedComputerOnlyWithTheConfirm() async throws {
+    let configuration = URLSessionConfiguration.ephemeral
+    configuration.protocolClasses = [CloudAccountStubProtocol.self]
+    var client = CloudServerClient(baseURL: URL(string: "https://account.test")!, token: "token")
+    client.session = URLSession(configuration: configuration)
+    defer { CloudAccountStubProtocol.reset() }
+
+    let kept = "Cancelled. Someone used its computer, so DAEX kept it. Your computer is still there with your work."
+    let cases: [(name: String, confirm: Bool, answer: String, query: [URLQueryItem]?, keptId: String?)] = [
+      ("no confirm: the server keeps a used computer", false, #"{"launchId":"l-1","state":"cancelled","keptComputerId":"inst-9","error":"\#(kept)"}"#, nil, "inst-9"),
+      ("the person's yes: the computer goes", true, #"{"launchId":"l-1","state":"cancelled","keptComputerId":null,"error":null}"#, [URLQueryItem(name: "deleteComputer", value: "1")], nil),
+    ]
+    for c in cases {
+      CloudAccountStubProtocol.reset()
+      CloudAccountStubProtocol.answer = Data(c.answer.utf8)
+      let record = try await client.cancelLaunch("l-1", deleteComputer: c.confirm)
+      let request = try XCTUnwrap(CloudAccountStubProtocol.deleteRequest, c.name)
+      XCTAssertEqual(request.url?.path, "/cloud/launches/l-1", c.name)
+      XCTAssertEqual(URLComponents(url: try XCTUnwrap(request.url), resolvingAgainstBaseURL: false)?.queryItems, c.query, c.name)
+      XCTAssertEqual(record.keptComputerId, c.keptId, c.name)
+    }
   }
 }

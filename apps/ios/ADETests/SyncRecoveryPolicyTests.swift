@@ -510,6 +510,10 @@ final class SyncRecoveryPolicyTests: XCTestCase {
     XCTAssertEqual(service.connectionState, .connecting)
     XCTAssertGreaterThan(service.connectionGenerationForTesting(), healthyGeneration)
     XCTAssertTrue(service.hasScheduledReconnectWorkForTesting())
+    // A dead link speaks for itself: every pending request and the banner get
+    // the link's words, never those of the request whose timeout started the
+    // probe (a relay re-authorization's timeout once read as a launch failure).
+    XCTAssertEqual(service.lastError, SyncUserFacingError.error(from: syncTransportSilenceRecoveryError()).localizedDescription)
   }
 
   @MainActor

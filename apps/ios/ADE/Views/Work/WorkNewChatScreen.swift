@@ -1680,7 +1680,11 @@ struct WorkNewChatScreen: View {
       // ADE Cloud: a new cloud lane by default, or one of the project's
       // cloud lanes. Its models come from the server's catalog.
       selectedPreset = nil
-      remoteLanes = syncService.cloudLanesForActiveProject()
+      remoteLanes = workNewChatCloudLanes(
+        listed: syncService.cloudLanesForActiveProject(),
+        focusedCloudKey: focusedIsCloudComputer ? syncService.focusedMachineKey : nil,
+        focusedLanes: lanes
+      )
       selectedLaneId = workAutoCreateLaneSentinelId
       machineModelHint = nil
       Task {

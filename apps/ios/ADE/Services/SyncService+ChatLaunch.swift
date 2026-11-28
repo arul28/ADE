@@ -310,7 +310,10 @@ extension SyncService {
     if syncChatLaunchErrorIsUnsupportedCommand(error) {
       chatLaunchKnownUnsupported = true
       message = "This machine's \(Brand.name) can't set up lanes for new chats yet. Delete this and send the message again, or update \(Brand.name) on the machine."
-    } else if isSyncRequestTimeoutError(error) {
+    } else if isSyncRequestTimeoutError(error) || isSyncConnectionRetiredError(error) {
+      // No answer came: it timed out, or the link went down under it (a cloud
+      // computer that slept). The teardown's words belong to the link, not to
+      // this launch.
       message = "The machine didn't answer. Retry to try again."
     } else {
       message = SyncUserFacingError.message(for: error)

@@ -553,6 +553,9 @@ struct CloudPhoneAccount: Decodable, Equatable {
   }
 
   let plan: String
+  /// The plan whose rules apply now (`rules`): a past_due account pays for a
+  /// plan but runs on Free's until a paid invoice. Nil from an older server.
+  let rules: String?
   let planId: String?
   let hours: Hours
   let extraHours: ExtraHours?
@@ -591,13 +594,14 @@ struct CloudPhoneAccount: Decodable, Equatable {
   var pricing: CloudPricingState?
 
   private enum CodingKeys: String, CodingKey {
-    case plan, planId, hours, extraHours, disk, computers, recentUse, billing, catalog
+    case plan, rules, planId, hours, extraHours, disk, computers, recentUse, billing, catalog
     case earnedHours, freePlan, planCleanup, planCleanupDone, timedWakesCancelled, dueForDeletion, referral, phone, credits, sponsored, freeModels, pricing
   }
 
   init(from decoder: Decoder) throws {
     let c = try decoder.container(keyedBy: CodingKeys.self)
     plan = try c.decode(String.self, forKey: .plan)
+    rules = c.lenient(String.self, forKey: .rules)
     planId = c.lenient(String.self, forKey: .planId)
     hours = try c.decode(Hours.self, forKey: .hours)
     extraHours = c.lenient(ExtraHours.self, forKey: .extraHours)
@@ -620,6 +624,11 @@ struct CloudPhoneAccount: Decodable, Equatable {
     freeModels = c.lenient(CloudFreeModelsState.self, forKey: .freeModels)
     pricing = c.lenient(CloudPricingState.self, forKey: .pricing)
   }
+
+  /// The free plan's rules apply now: its holds and its pause at run-out.
+  /// `rules`, else the stored plan on an older server. Not "pays nothing":
+  /// that is `plan`.
+  var freeRulesApply: Bool { (rules ?? plan) == "free" }
 
   /// The plan's computer limit (`docs/features/ade-cloud/README.md`, "Plans, credits and sizes").
   var computerLimit: Int? {
@@ -1434,6 +1443,14 @@ extension SyncService {
   func isCloudFleetKey(_ fleetKey: String?) -> Bool {
     guard let fleetKey else { return false }
     return cloudMachineFleetKeys.contains(fleetKey) || fleetKey.hasPrefix(ADECloudMachine.savedFleetKeyPrefix)
+  }
+
+  /// The computer a message to this account machine key's chat goes to: its
+  /// own row, else (it was deleted) the live computer that took its lane.
+  func cloudFollowedInstance(accountMachineKey: String) -> CloudServerInstance? {
+    let key = accountMachineKey.lowercased()
+    return cloudServerInstances.first { $0.machineKey?.lowercased() == key && !$0.isGone }
+      ?? cloudLaneReplacementInstance(savedAccountKey: key, chats: cloudSavedChats, instances: cloudServerInstances)
   }
 
   /// The account server's row for the computer behind a fleet key.

@@ -629,9 +629,13 @@ final class CloudIphoneModel: ObservableObject {
     actionError = nil
     defer { stopping = false }
     var stopped = false
+    var stoppedThroughAccount = false
     do {
-      if viaAccount || !supported {
+      // A computer that didn't answer the last read goes untried: calling it
+      // would wake a sleeping one (and spend its time) just to stop the phone.
+      if viaAccount || computerQuiet || !supported {
         try await stopThroughAccount()
+        stoppedThroughAccount = true
       } else {
         do {
           _ = try await service.stopCloudIphone(sessionId: sessionId)
@@ -639,6 +643,7 @@ final class CloudIphoneModel: ObservableObject {
           // The account server stops the phone with no computer.
           cloudIphoneLog.notice("stop through the computer failed, stopping through the account error=\(CrashReporting.redactedErrorDescription(error), privacy: .public)")
           try await stopThroughAccount()
+          stoppedThroughAccount = true
         }
       }
       stopped = true
@@ -649,7 +654,14 @@ final class CloudIphoneModel: ObservableObject {
       actionError = Self.message(for: error)
       ADEHaptics.error()
     }
-    await refreshStatus()
+    if stoppedThroughAccount {
+      // Read the answer where the stop went: the stranded state clears at
+      // once, and a sleeping computer is not asked (or woken) for it.
+      statusRequest += 1
+      if !(await readThroughAccount(statusRequest)) { await refreshStatus() }
+    } else {
+      await refreshStatus()
+    }
     // Stopped from this sheet: the person knows why it is off.
     if stopped { endedLine = nil }
   }

@@ -199,8 +199,25 @@ struct CloudSavedChatComputer: Decodable, Equatable {
   let state: String
   let deletedAt: Double?
   let reason: String?
+  /// A deleted computer's lane's last size: what a message that continues the
+  /// chat makes (a size id, or `cloudMacSizeId`). Nil with `sizeIdKnown`: no
+  /// lane or a size DAEX no longer offers, so the queue's default. An older
+  /// server leaves it out (`sizeIdKnown` false).
+  let sizeId: String?
+  let sizeIdKnown: Bool
 
   var isDeleted: Bool { state == "deleted" }
+
+  private enum CodingKeys: String, CodingKey { case state, deletedAt, reason, sizeId }
+
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    state = try c.decode(String.self, forKey: .state)
+    deletedAt = c.lenient(Double.self, forKey: .deletedAt)
+    reason = c.lenient(String.self, forKey: .reason)
+    sizeIdKnown = c.contains(.sizeId)
+    sizeId = c.lenient(String.self, forKey: .sizeId)
+  }
 }
 
 /// The server's saved copy of one chat of an ADE Cloud computer.

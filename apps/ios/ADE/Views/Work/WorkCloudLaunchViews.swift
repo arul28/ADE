@@ -37,12 +37,18 @@ func workCloudLaunchCancelButton(_ entry: AccountCloudLaunchStore.Entry) -> Stri
   entry.isLane ? "Stop it" : "Cancel chat"
 }
 
+/// The cancel's warning says the work done on the computer goes too (`computerInUse`):
+/// its confirm is the person's yes to delete that computer.
+func workCloudLaunchCancelDeletesUsedWork(_ entry: AccountCloudLaunchStore.Entry) -> Bool {
+  entry.record?.computerInUse == true
+}
+
 /// What a cancel deletes; with the server's `computerInUse`, the work done on it too.
 func workCloudLaunchCancelMessage(_ entry: AccountCloudLaunchStore.Entry) -> String {
   let base = entry.isLane
     ? "\(Brand.cloudName) deletes the new computer. The lane stays."
     : "\(Brand.cloudName) deletes the new computer. Your messages are not sent."
-  return entry.record?.computerInUse == true ? "\(base) \(workCloudLaunchInUseCancelNote)" : base
+  return workCloudLaunchCancelDeletesUsedWork(entry) ? "\(base) \(workCloudLaunchInUseCancelNote)" : base
 }
 
 /// The row and page title: the first line of the message, else the lane.
@@ -239,7 +245,7 @@ struct WorkCloudLaunchRow: View {
         }
       } else if entry.record != nil {
         Button(role: .destructive) {
-          if entry.record?.computerInUse == true {
+          if workCloudLaunchCancelDeletesUsedWork(entry) {
             cancelConfirmationPresented = true
           } else {
             Task { _ = await launches.cancel(entry.launchId, using: syncService) }
@@ -251,7 +257,9 @@ struct WorkCloudLaunchRow: View {
     }
     .confirmationDialog(workCloudLaunchCancelTitle(entry), isPresented: $cancelConfirmationPresented, titleVisibility: .visible) {
       Button(workCloudLaunchCancelButton(entry), role: .destructive) {
-        Task { _ = await launches.cancel(entry.launchId, using: syncService) }
+        // The warning on screen named the used computer's work: this yes deletes it.
+        let deleteComputer = workCloudLaunchCancelDeletesUsedWork(entry)
+        Task { _ = await launches.cancel(entry.launchId, deleteComputer: deleteComputer, using: syncService) }
       }
       Button("Keep", role: .cancel) {}
     } message: {
@@ -574,8 +582,9 @@ struct WorkCloudLaunchSetupCard: View {
       Button(workCloudLaunchCancelButton(entry), role: .destructive) {
         busy = "cancel"
         cancelError = nil
+        let deleteComputer = workCloudLaunchCancelDeletesUsedWork(entry)
         Task {
-          cancelError = await launches.cancel(entry.launchId, using: syncService)
+          cancelError = await launches.cancel(entry.launchId, deleteComputer: deleteComputer, using: syncService)
           busy = nil
         }
       }
@@ -592,6 +601,8 @@ struct WorkCloudLaunchSetupCard: View {
     // The server's note after a wait in the sign-in step ("Nothing was charged for the wait.").
     let endNote = record?.endNote.map { " \($0)" } ?? ""
     if entry.cancelled {
+      // Someone used its computer, so the cancel kept it: the server's sentence says so.
+      if record?.keptComputerId != nil, let kept = record?.error.flatMap({ nonEmptyTrimmed($0) }) { return kept + endNote }
       return (entry.isLane ? "Making this computer was stopped." : "This chat was cancelled. Its messages were not sent.") + endNote
     }
     if entry.failed { return (entry.startError ?? record?.error ?? "\(Brand.cloudName) didn't say why.") + (entry.startError == nil ? endNote : "") }

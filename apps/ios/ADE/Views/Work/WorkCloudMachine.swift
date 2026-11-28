@@ -325,6 +325,29 @@ enum CloudLaneState: Equatable {
   case refused(String)
 }
 
+/// The live computer that took over a deleted computer's lane: a computer
+/// made for one of the lanes whose saved chats still list under the deleted
+/// computer's key (it moves them once it joins the account).
+func cloudLaneReplacementInstance(savedAccountKey: String, chats: [CloudSavedChatRow], instances: [CloudServerInstance]) -> CloudServerInstance? {
+  let key = savedAccountKey.lowercased()
+  let laneIds = Set(chats.filter { $0.machineKey.lowercased() == key }.compactMap { nonEmptyTrimmed($0.laneId) })
+  guard !laneIds.isEmpty else { return nil }
+  return instances.first { box in
+    guard let laneId = box.laneId, !box.isGone else { return false }
+    return laneIds.contains(laneId) && box.machineKey?.lowercased() != key
+  }
+}
+
+/// A follow can stop reading the computer list: the computer that takes the
+/// chat is on, or its start ended without it (deleted, unavailable, a lost
+/// drive, or at rest again after it was seen coming up). No computer yet
+/// (the queue hasn't made it): not settled.
+func cloudFollowSettled(_ box: CloudServerInstance?, sawComingUp: Bool) -> Bool {
+  guard let box else { return false }
+  if box.isAwake || box.isGone || box.unavailable != nil || box.macDriveLost { return true }
+  return sawComingUp && box.isResting
+}
+
 @MainActor
 func cloudLaneState(fleetKey: String?, sync: SyncService, store: AccountCloudStore) -> CloudLaneState? {
   guard let fleetKey, sync.isCloudFleetKey(fleetKey) else { return nil }
@@ -333,7 +356,13 @@ func cloudLaneState(fleetKey: String?, sync: SyncService, store: AccountCloudSto
   }
   if let failure = sync.cloudWakeFailure(fleetKey: fleetKey) { return .wakeFailed(failure) }
   if sync.wakingCloudMachineKeys.contains(fleetKey) { return .waking }
-  if fleetKey.hasPrefix(ADECloudMachine.savedFleetKeyPrefix) { return .deleted }
+  if fleetKey.hasPrefix(ADECloudMachine.savedFleetKeyPrefix) {
+    // A message already made the lane's new computer: it is coming up (it
+    // joins the account, then the chat moves to it), not deleted.
+    let accountKey = sync.cloudAccountMachineKey(fleetKey: fleetKey) ?? ""
+    let replacement = cloudLaneReplacementInstance(savedAccountKey: accountKey, chats: sync.cloudSavedChats, instances: sync.cloudServerInstances)
+    return replacement == nil ? .deleted : .waking
+  }
   let instance = sync.cloudServerInstance(fleetKey: fleetKey)
   if instance?.isComingUp == true { return .waking }
   // A wake of a Small still runs at 0 credits under Pricing v3; a bigger size or a Mac does not.
