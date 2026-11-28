@@ -59,7 +59,7 @@ import type { GravityEnv } from "./gravity";
 import { ACCOUNT_BLOCKED_MESSAGE } from "./blocks";
 import { freePlanGithubOf } from "./freePlanGithub";
 import { FILE_ID, handleGetFile, handlePutFile, r2KeyOf, r2PrefixOf } from "./launchFiles";
-import { launchComputerInUse } from "./launchComputerUse";
+import { LAUNCH_AGENT_STAGE, launchComputerInUse } from "./launchComputerUse";
 import {
   LAUNCH_COMPUTER_DELETED,
   LEGACY_LAUNCH_COMPUTER_DELETED,
@@ -252,7 +252,7 @@ const LAUNCH_MADE_NOTHING = "DAEX Cloud couldn't make this lane's computer. Try 
 /** The computer joined before its launch's create finished: it asks again in a moment. */
 const joinNotReady = () => fail("join_not_ready", "The computer is still being set up.", 409);
 /** The stages before which a cancel still deletes the computer: nothing of the agent ran yet. */
-const AGENT_STAGE = "agent";
+const AGENT_STAGE = LAUNCH_AGENT_STAGE;
 
 /** `/cloud/launches/<id>/<action>/<rest...>`, or null for any other path. */
 export function launchRouteOf(path: string): { launchId: string; action: string | undefined; rest: string[] } | null {
@@ -2185,7 +2185,9 @@ export async function failUnjoinedLaunches(
   `).bind(AGENT_STAGE, UNJOINED_PER_TICK).all<LaunchRow>()).results ?? [];
   for (const row of continued) {
     try {
-      // The person used it: the lane stays on it, as it is.
+      // The person used it: it stays theirs, lane and all. The chat was never restored there (that runs once
+      // the lane is ready), and a send to it still finds no computer by its own machine, so it starts a new
+      // continue launch that restores it (`sendThroughLaunch` in chatMessages.ts).
       if (await launchComputerInUse(env, row, now)) {
         logCloud("cloud.launch_computer_kept", { launchId: row.launch_id, instanceId: row.instance_id, why: "continue" });
         continue;

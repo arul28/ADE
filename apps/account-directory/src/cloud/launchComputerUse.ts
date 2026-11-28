@@ -20,6 +20,9 @@ export type LaunchComputerRow = {
   created_at: number;
 };
 
+/** The launch's agent stage (`AGENT_STAGE` in launches.ts): from its start, the work on the computer is the launch's own. */
+export const LAUNCH_AGENT_STAGE = "agent";
+
 /** The launch states whose computer's use is noted (`noteLaunchComputerUse`): its brain runs, and a sweep or a Retry could still delete it. */
 const USE_NOTED_STATES = ["joined", "waiting_for_sign_in", "running", "failed"] as const;
 
@@ -27,14 +30,20 @@ const USE_NOTED_STATES = ["joined", "waiting_for_sign_in", "running", "failed"] 
  * The brain's `/use`, or an activity report naming work (a terminal, a chat
  * or CLI turn, an outside agent's turn), on a launch's computer before its
  * chat started: the launch notes it, whatever the sign-in wait's free window
- * did. One indexed write; never fails the report.
+ * did. Once its agent's stage started, the launch's own chat or CLI is the
+ * work the report names, so nothing is noted (and nothing deletes the
+ * computer from then on). One indexed write; never fails the report.
  */
 export async function noteLaunchComputerUse(env: CloudEnv, instanceId: string, now: number): Promise<void> {
   try {
     await env.DB.prepare(`
       update cloud_launches set computer_used_at = ? where instance_id = ? and computer_used_at is null
         and state in (select value from json_each(?))
-    `).bind(now, instanceId, JSON.stringify(USE_NOTED_STATES)).run();
+        and not exists (
+          select 1 from json_each(case when json_valid(stages_json) then stages_json else '[]' end)
+          where json_extract(value, '$.id') = ? and coalesce(json_extract(value, '$.status'), 'pending') <> 'pending'
+        )
+    `).bind(now, instanceId, JSON.stringify(USE_NOTED_STATES), LAUNCH_AGENT_STAGE).run();
   } catch (error) {
     reportCloudFailure("cloud.launch_computer_use_note_failed", { instanceId, message: error instanceof Error ? error.name : "unknown" });
   }
