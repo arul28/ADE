@@ -42,7 +42,7 @@ export type CloudSignInStepWords = {
   detail: string | null;
 };
 
-export const CLOUD_SIGN_IN_FREE_MODEL_NOTE = "Free with ads, on this computer.";
+export const CLOUD_SIGN_IN_FREE_MODEL_NOTE = "The model is free with ads. The computer is charged as usual, from when this wait started.";
 
 function timeLeftOf(expiresAt: number | null | undefined, now: number): string | null {
   if (expiresAt == null || !Number.isFinite(expiresAt)) return null;
