@@ -1858,6 +1858,18 @@ ipcRenderer.on(IPC.appNavigate, (_event: Electron.IpcRendererEvent, payload: App
   }
   for (const callback of [...appNavigateCallbacks]) callback(payload);
 });
+/** A link's failure that arrives before the app subscribes (a window opened to say it) waits for it. */
+type AppNavigationFailure = { title: string; message: string; detail: string; expected?: boolean };
+const earlyNavigationFailures: AppNavigationFailure[] = [];
+const navigationFailureCallbacks = new Set<(copy: AppNavigationFailure) => void>();
+ipcRenderer.on(IPC.appNavigationFailed, (_event: Electron.IpcRendererEvent, payload: AppNavigationFailure) => {
+  if (navigationFailureCallbacks.size === 0) {
+    earlyNavigationFailures.push(payload);
+    if (earlyNavigationFailures.length > 4) earlyNavigationFailures.shift();
+    return;
+  }
+  for (const callback of [...navigationFailureCallbacks]) callback(payload);
+});
 const projectBindingChangedCallbacks = new Set<
   (binding: OpenProjectBinding | null) => void
 >();
@@ -5709,6 +5721,14 @@ const adeBridge = {
       ipcRenderer.on(IPC.appNavigationPending, listener);
       return () => {
         ipcRenderer.removeListener(IPC.appNavigationPending, listener);
+      };
+    },
+    /** A link could not open: why, to show as a notice. */
+    onNavigationFailed: (cb: (copy: AppNavigationFailure) => void) => {
+      navigationFailureCallbacks.add(cb);
+      for (const copy of earlyNavigationFailures.splice(0)) cb(copy);
+      return () => {
+        navigationFailureCallbacks.delete(cb);
       };
     },
     openExternal: async (url: string): Promise<void> =>

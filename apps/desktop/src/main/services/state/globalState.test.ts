@@ -314,4 +314,31 @@ describe("readGlobalStateForUpdate", () => {
     expect(readGlobalState(filePath)).toEqual(lenient);
     fs.rmSync(dir, { recursive: true, force: true });
   });
+
+  it("reads a DAEX Cloud recent an older build saved under a doubled id as the account project it names", () => {
+    const cloud = (projectId: string, extra: Record<string, unknown> = {}) => ({
+      rootPath: `remote:${projectId}`,
+      displayName: "Hello-World",
+      lastOpenedAt: "2026-11-28T00:00:00.000Z",
+      remote: { targetId: "__ade_cloud__", projectId, runtimeName: "DAEX Cloud", hostname: "DAEX Cloud" },
+      ...extra,
+    });
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ade-global-state-"));
+    const filePath = path.join(dir, "global-state.json");
+    fs.writeFileSync(filePath, JSON.stringify({
+      recentProjects: [
+        cloud("remote:__ade_cloud__:remote:__ade_cloud__:ap_one"),
+        cloud("ap_one", { pinned: true }),
+        cloud("remote:__ade_cloud__:ap_two"),
+        { rootPath: "/work/local", displayName: "local", lastOpenedAt: "2026-11-28T00:00:00.000Z" },
+      ],
+    }));
+    const recents = readGlobalStateForUpdate(filePath).recentProjects ?? [];
+    expect(recents.map((entry) => [entry.rootPath, entry.remote?.projectId ?? null, entry.pinned ?? false])).toEqual([
+      ["remote:ap_one", "ap_one", true],
+      ["remote:ap_two", "ap_two", false],
+      ["/work/local", null, false],
+    ]);
+    fs.rmSync(dir, { recursive: true, force: true });
+  });
 });

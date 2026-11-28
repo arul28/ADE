@@ -62,6 +62,8 @@ export const IPC = {
   appNavigate: "ade.app.navigate",
   /** main -> one window: a link's open is waiting on the account ("Opening…"), or no longer. */
   appNavigationPending: "ade.app.navigationPending",
+  /** main -> one window: a link could not open; show why as a notice. */
+  appNavigationFailed: "ade.app.navigationFailed",
   appOpenOwnedDeeplink: "ade.app.openOwnedDeeplink",
   /**
    * Every native-menu command main offers the renderer, on one channel:

@@ -3254,6 +3254,10 @@ export function useCrossMachineLaneSync(active = true): void {
   // Read by the identity effect below, which restarts only on the binding's ids.
   const tabBindingRef = useRef(tabBinding);
   tabBindingRef.current = tabBinding;
+  // The origin on the live binding: a DAEX Cloud tab built before the account
+  // list was read takes it later under the same key, and the identity effect
+  // must see it then, or the tab never lists its saved chats.
+  const tabOrigin = projectBinding?.gitOriginUrl?.trim() || null;
   const scopeKey = useAppStore((state) => selectActiveProjectStateKey(state));
   const projectRoot = useAppStore((state) => state.project?.rootPath ?? null);
   const projectDisplayName = useAppStore((state) => state.project?.displayName ?? null);
@@ -3379,7 +3383,7 @@ export function useCrossMachineLaneSync(active = true): void {
         // binding, or the one the recents and account copies remembered):
         // seed the identity from it, so this computer's copy and other
         // machines' copies stay listed while the tab's own copy is offline.
-        const knownOrigin = originUrlForBinding(tabBindingRef.current);
+        const knownOrigin = tabOrigin ?? originUrlForBinding(tabBindingRef.current);
         if (!knownOrigin) return;
         setLocalRepoIdentity((current) =>
           current && current.scopeKey === scopeKey && current.originUrl
@@ -3442,7 +3446,7 @@ export function useCrossMachineLaneSync(active = true): void {
       cancelled = true;
       unsubscribe?.();
     };
-  }, [boundProjectId, boundTargetId, projectRoot, scopeKey]);
+  }, [boundProjectId, boundTargetId, projectRoot, scopeKey, tabOrigin]);
 
   useEffect(
     () => {

@@ -36,9 +36,23 @@ export function adeCloudBindingRoot(accountProjectId: string): string {
   return `remote:${accountProjectId}`;
 }
 
+const ADE_CLOUD_BINDING_KEY_PREFIX = remoteProjectBindingKey(ADE_CLOUD_MACHINE_ID, "");
+
+/**
+ * The account project id a DAEX Cloud tab id names. A tab saved before its
+ * repository was known is keyed by its binding (`remote:__ade_cloud__:ap_…`),
+ * and a restore that took that key for the id prefixed it once more. Every
+ * copy of the prefix comes off, so such a tab heals on its next restore.
+ */
+export function adeCloudAccountProjectId(id: string): string {
+  let rest = id.trim();
+  while (rest.startsWith(ADE_CLOUD_BINDING_KEY_PREFIX)) rest = rest.slice(ADE_CLOUD_BINDING_KEY_PREFIX.length).trim();
+  return rest;
+}
+
 /** The binding of a project tab that is bound to ADE Cloud. */
 export function adeCloudBinding(project: AdeCloudBindingProject): AdeCloudOpenProjectBinding {
-  const id = project.accountProjectId.trim();
+  const id = adeCloudAccountProjectId(project.accountProjectId);
   return {
     kind: "remote",
     key: remoteProjectBindingKey(ADE_CLOUD_MACHINE_ID, id),

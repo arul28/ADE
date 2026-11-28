@@ -107,7 +107,7 @@ export type { InterfaceMonoFont, InterfacePreferences, InterfaceSansFont, ThemeI
 import { captureHomeTabOpened } from "../components/home/homeAnalytics";
 import { READABLE_TOAST_DURATION_MS, showToast } from "../components/app/toast/toastStore";
 import { temporaryFolderWarning } from "../../shared/temporaryFolder";
-import { adeCloudBinding, isAdeCloudBinding, isAdeCloudTargetId, type AdeCloudBindingProject } from "../../shared/adeCloud/binding";
+import { adeCloudAccountProjectId, adeCloudBinding, isAdeCloudBinding, isAdeCloudTargetId, type AdeCloudBindingProject } from "../../shared/adeCloud/binding";
 import { applyInterfacePreferences } from "../theme/applyInterface";
 import { BRAND } from "../../shared/brand";
 
@@ -462,10 +462,11 @@ export type LegacyNoMachineTab = { id: string; displayName: string };
  * project. A caller that opens a new one passes its project itself.
  */
 function adeCloudProjectForTab(tabs: readonly OpenProjectBinding[], projectId: string): AdeCloudBindingProject {
-  const open = tabs.find((entry) => isAdeCloudBinding(entry) && entry.projectId === projectId);
+  const id = adeCloudAccountProjectId(projectId);
+  const open = tabs.find((entry) => isAdeCloudBinding(entry) && entry.projectId === id);
   return open
-    ? { accountProjectId: projectId, displayName: open.displayName, gitOriginUrl: open.gitOriginUrl ?? null, iconDataUrl: open.kind === "remote" ? open.iconDataUrl ?? null : null }
-    : { accountProjectId: projectId, displayName: projectId };
+    ? { accountProjectId: id, displayName: open.displayName, gitOriginUrl: open.gitOriginUrl ?? null, iconDataUrl: open.kind === "remote" ? open.iconDataUrl ?? null : null }
+    : { accountProjectId: id, displayName: id };
 }
 
 let legacyNoMachineTabsTaken = false;

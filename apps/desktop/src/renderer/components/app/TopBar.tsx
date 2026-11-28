@@ -55,7 +55,12 @@ import {
 } from "../../../shared/projectRecord";
 
 import { takeLegacyNoMachineTabs, useAppStore } from "../../state/appStore";
-import { adeCloudProjectForTabId, useAdeCloudTabFollowsCopy } from "../../state/adeCloudTabs";
+import {
+  adeCloudProjectForTabId,
+  healedAdeCloudBinding,
+  useAdeCloudTabFollowsCopy,
+  useAdeCloudTabsTakeTheirOrigin,
+} from "../../state/adeCloudTabs";
 import { normalizeGitRemoteIdentity } from "../../../shared/crossMachineHandoff";
 import { useActiveRepositoryReader, useTabCopyPin } from "../../state/repositoryScope";
 import { WorkToolPickerBackdrop } from "../terminals/WorkToolPickerBackdrop";
@@ -177,14 +182,14 @@ function frontOfWindow(): WindowFront {
  * copy's own Git origin. Null for a folder with no repository.
  */
 function adeCloudProjectForCopy(tabId: string, displayName: string, copy: RemoteOpenProjectBinding): AdeCloudBindingProject | null {
-  const named = tabId.startsWith("ap_") || tabId.startsWith("repo:");
   const fromTab = adeCloudProjectForTabId(tabId, displayName);
+  const named = fromTab.accountProjectId.startsWith("ap_") || fromTab.accountProjectId.startsWith("repo:");
   const gitOriginUrl = fromTab.gitOriginUrl ?? copy.gitOriginUrl?.trim() ?? null;
   const origin = normalizeGitRemoteIdentity(gitOriginUrl);
   if (!gitOriginUrl || !origin) return null;
   return {
     ...fromTab,
-    accountProjectId: named ? tabId : `repo:${origin}`,
+    accountProjectId: named ? fromTab.accountProjectId : `repo:${origin}`,
     gitOriginUrl,
     iconDataUrl: fromTab.iconDataUrl ?? copy.iconDataUrl ?? null,
   };
@@ -1565,9 +1570,11 @@ export function TopBar({
           ...(launchStrip?.remoteBindings ?? []),
         ];
         if (sessionBindings.length) {
+          // A DAEX Cloud tab an older build saved with a doubled id or no
+          // origin heals here, so it lists its saved chats again.
           const restoredRemoteBindings = sessionBindings.filter(
             (entry): entry is RemoteOpenProjectBinding => entry.kind === "remote",
-          );
+          ).map((entry) => healedAdeCloudBinding(entry));
           if (restoredRemoteBindings.length > 0) {
             setOpenRemoteProjectTabs((current) => {
               const byKey = new Map(current.map((entry) => [entry.key, entry]));
@@ -2247,6 +2254,7 @@ export function TopBar({
 
   // A tab bound to ADE Cloud moves to an own computer's copy once one is online.
   useAdeCloudTabFollowsCopy();
+  useAdeCloudTabsTakeTheirOrigin();
   // ADE Web: a computer that leaves this tab (forgotten, removed or stopped) never closes a tab.
   useWebTabsFollowComputers({
     webMode,
