@@ -119,12 +119,21 @@ export async function accountWithUnsettledPhones(env: Pick<CloudEnv, "DB">, user
   const [accounts, computers, phones] = await env.DB.batch([
     env.DB.prepare("select * from cloud_accounts where user_id = ?").bind(userId),
     env.DB.prepare("select * from cloud_computers where user_id = ? and deleted_at is null").bind(userId),
-    env.DB.prepare(`${LIVE_CREDIT_PHONES_SQL} and user_id = ?`).bind(userId),
+    liveCreditPhonesRead(env.DB, userId),
   ]);
   const account = (accounts?.results?.[0] as AccountRow | undefined) ?? null;
   if (!account) return { account: null, liveUsedMilli: null };
-  const unsettled = unsettledOf((phones?.results ?? []) as CreditPhone[], [account], now).get(userId) ?? 0;
-  return { account, liveUsedMilli: liveUsedMilli(account, (computers?.results ?? []) as ComputerRow[], now) + unsettled };
+  return { account, liveUsedMilli: liveUsedMilli(account, (computers?.results ?? []) as ComputerRow[], now) + unsettledPhoneMilliOfRead(phones, account, now) };
+}
+
+/** One account's running credits phones, as a statement for the caller's own batch (read with `unsettledPhoneMilliOfRead`). */
+export function liveCreditPhonesRead(db: CloudEnv["DB"], userId: string): D1PreparedStatement {
+  return db.prepare(`${LIVE_CREDIT_PHONES_SQL} and user_id = ?`).bind(userId);
+}
+
+/** The account's unsettled phone use from the result of its `liveCreditPhonesRead`. */
+export function unsettledPhoneMilliOfRead(read: D1Result | undefined, account: Pick<AccountRow, "user_id" | "period_start">, now: number): number {
+  return unsettledOf((read?.results ?? []) as CreditPhone[], [account], now).get(account.user_id) ?? 0;
 }
 
 /**

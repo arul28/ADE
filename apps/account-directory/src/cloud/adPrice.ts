@@ -730,11 +730,18 @@ export async function countStoredFirstProof(env: GravityEnv, account: AccountRow
  * counts the message once for the new computer, at the price with ads, and the
  * owner's report still counts one message once. A kept computer's window ends
  * with the proof (its `proof_at` falls back to its other proofs), so only the
- * new computer has the price with ads from that message.
+ * new computer has the price with ads from that message. A message not counted
+ * yet (still on the computer's row, `ad_first_proof`) moves the same way: the
+ * Retry's create would otherwise find it held (`routes.ts` `reserveComputer`).
  */
 export async function releaseFirstProof(env: GravityEnv, userId: string, instanceId: string, messageId: string, now: number): Promise<void> {
   try {
-    if (!(await releaseFirstProofRows(env, userId, instanceId, messageId))) return;
+    const released = await releaseFirstProofRows(env, userId, instanceId, messageId);
+    const unstored = await env.DB.prepare(`
+      update cloud_computers set ad_first_proof = null
+      where instance_id = ? and user_id = ? and ad_first_proof is not null and case when json_valid(ad_first_proof) then json_extract(ad_first_proof, '$[1]') end = ?
+    `).bind(instanceId, userId, messageId).run();
+    if (!released && !unstored.meta?.changes) return;
     // A kept computer goes back to the full price at once; nothing for a deleted one.
     await syncAccountPrices(env, await loadAccount(env, userId, now), now, { instanceIds: [instanceId] });
   } catch (error) {
@@ -787,10 +794,14 @@ async function v3Reaches(env: GravityEnv, userId: string): Promise<boolean> {
  * message means its turn began; the next one with no agent and no full-price
  * work ends the hold. Not the brain's busy flag: a waiting provider sign-in
  * or a lane launch keeps the brain busy (and the computer awake) with no
- * agent, and must not hold the full price. Moves the computer to the price
- * it now has. Never fails the report.
+ * agent, and must not hold the full price. A report written before the
+ * message (`reportedAt`, the computer's clock; sent before it, arriving
+ * after) neither begins nor ends its turn. A computer clock far behind can
+ * miss the begin: the hold then ends as for a turn that never began
+ * (`OUTSIDE_AGENT_NO_TURN_MS`). Moves the computer to the price it now has.
+ * Never fails the report.
  */
-export async function noteActivityReport(env: GravityEnv, computer: ComputerRow, report: Pick<CloudComputerActivityReport, "runningAgents" | "fullPriceWork">, now: number): Promise<void> {
+export async function noteActivityReport(env: GravityEnv, computer: ComputerRow, report: Pick<CloudComputerActivityReport, "runningAgents" | "fullPriceWork" | "reportedAt">, now: number): Promise<void> {
   try {
     const work = report.fullPriceWork ?? [];
     // None (an older brain leaves the field out, which means none too) only clears what was kept, and
@@ -809,9 +820,9 @@ export async function noteActivityReport(env: GravityEnv, computer: ComputerRow,
         : env.DB.prepare("update cloud_ad_targets set full_work = '[]', full_work_at = ?, updated_at = ? where target = ? and coalesce(full_work, '[]') <> '[]'")
           .bind(now, now, computer.instance_id),
       ...(turnBegan
-        ? [env.DB.prepare("update cloud_ad_targets set outside_busy_at = ? where target = ? and outside_at is not null and outside_busy_at is null").bind(now, computer.instance_id)]
+        ? [env.DB.prepare("update cloud_ad_targets set outside_busy_at = ? where target = ? and outside_at <= ? and outside_busy_at is null").bind(now, computer.instance_id, report.reportedAt)]
         : turnEnded
-          ? [env.DB.prepare("update cloud_ad_targets set outside_at = null, outside_busy_at = null, updated_at = ? where target = ? and outside_busy_at is not null").bind(now, computer.instance_id)]
+          ? [env.DB.prepare("update cloud_ad_targets set outside_at = null, outside_busy_at = null, updated_at = ? where target = ? and outside_at <= ? and outside_busy_at is not null").bind(now, computer.instance_id, report.reportedAt)]
           : []),
     ];
     const [worked, turned] = await env.DB.batch(statements);

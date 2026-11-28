@@ -1765,15 +1765,18 @@ describe("ADE Cloud earned hours, referrals and the free plan per computer", () 
     expect(first.hours.usedMilli).toBe(0);
   });
 
-  // A person's stop lands while the minute tick, or a period's roll, holds the row it read with the stretch
-  // still open: the stretch is charged once, and the tick never reads it twice into a false zero stop.
-  it.each<[string, "tick" | "roll"]>([
+  // A person's stop (or a phone's settle) lands while the minute tick, or a period's roll, holds the row it
+  // read with the use still open: it is charged once, and the tick never reads it twice into a false zero stop.
+  it.each<[string, "tick" | "roll" | "phone" | "rolls"]>([
     ["the minute tick's zero check", "tick"],
     ["a period's roll", "roll"],
+    ["the minute tick's re-read, after a phone's settle", "phone"],
+    ["two rolls of one period, the stop between them", "rolls"],
   ])("a stop that charged a stretch meanwhile is counted once: %s", async (_name, holder) => {
     const id = "medium0001";
-    seedAccount(harness, OWNER, holder === "tick"
-      ? { plan: "paid", paid_plan: "pro", included_milli: 600_000, used_milli: 592_000, stripe_customer_id: "cus_1", stripe_subscription_id: "sub_1", stripe_status: "active" }
+    const pro = { plan: "paid", paid_plan: "pro", included_milli: 600_000, stripe_customer_id: "cus_1", stripe_subscription_id: "sub_1", stripe_status: "active" };
+    seedAccount(harness, OWNER, holder === "tick" ? { ...pro, used_milli: 592_000 }
+      : holder === "phone" ? { ...pro, used_milli: 591_000 }
       : { period_start: NOW - 31 * DAY, period_end: NOW - HOUR, used_milli: 20_000 });
     seedComputer(harness, { instance_id: id, cpu: 4, memory_gb: 8, multiplier_milli: 1000, status: "running", awake_since: NOW - 5 * HOUR, status_changed_at: NOW - 5 * HOUR, machine_key: "mk-held" });
     harness.insert("machines", { user_id: OWNER, machine_key: "mk-held", last_seen_at: NOW });
@@ -1786,6 +1789,32 @@ describe("ADE Cloud earned hours, referrals and the free plan per computer", () 
       // 5 hours at 1,000 charged once: 597,000 of 600,000, not a zero stop.
       expect(harness.row("select used_milli, warned_zero_at from cloud_accounts where user_id = ?", OWNER)).toEqual({ used_milli: 597_000, warned_zero_at: null });
       expect(providerCalls(harness, /POST .*\/stop$/)).toHaveLength(1);
+    } else if (holder === "phone") {
+      // A running credits phone, 3 minutes unsettled: 591,000 + 5,000 + 3,000 is the 95% warning, which reads again.
+      harness.insert("cloud_phones", { phone_id: "ses_tick", user_id: OWNER, device: "iphone", state: "live", created_at: NOW - 3 * 60_000, ready_at: NOW - 3 * 60_000, billed_seconds: 0, cost_micros: 0, free: 0, updated_at: NOW, credits: 1, credited_milli: 0 });
+      // Before that read, the phone's provider bills its 3 minutes: they move into `used_milli`.
+      landBefore(/select instance_id, status, status_changed_at, awake_since/, async () => {
+        harness.exec("update cloud_phones set billed_seconds = 180, credited_milli = 3000 where phone_id = 'ses_tick'");
+        harness.exec("update cloud_accounts set used_milli = used_milli + 3000 where user_id = ?", OWNER);
+      });
+      await harness.tick();
+      // 594,000 + 5,000 (the tick charges the stretch) + 0 unsettled: 599,000 of 600,000, not 602,000 and a zero stop.
+      expect(harness.row("select used_milli, warned_zero_at from cloud_accounts where user_id = ?", OWNER)).toEqual({ used_milli: 599_000, warned_zero_at: null });
+      expect(providerCalls(harness, /POST .*\/stop$/)).toHaveLength(0);
+      expect(computer(harness, id)).toMatchObject({ status: "running" });
+      return;
+    } else if (holder === "rolls") {
+      // Roll A has read the ended period; roll B starts the next one first, then a stop 2 hours in charges 2,000 to it.
+      landBefore(/insert into cloud_computer_days/, async () => {
+        await stateOf();
+        clock = NOW + 2 * HOUR;
+        await stop();
+      });
+      await stateOf();
+      // Roll A changes nothing: the new period keeps its 2,000.
+      expect(harness.row("select used_milli, period_end > ? as current from cloud_accounts where user_id = ?", NOW, OWNER)).toEqual({ used_milli: 2_000, current: 1 });
+      expect(meteredMilli(harness, id)).toBe(7_000);
+      return;
     } else {
       // Between the roll's read of the computers and its batch.
       landBefore(/insert into cloud_computer_days/, stop);
@@ -8097,6 +8126,9 @@ describe("Pricing v3's ad price", () => {
     expect(await sent({ instanceId: id, chatId: "chat-x", messageId: "p-2" })).toEqual({ counted: true });
     expect((await fromHome("POST", "/cloud/chats/key-x/chat-x/messages", { messageId: "a-1", text: "Run the tests.", origin: "mcp" })).status).toBe(201);
     expect(onAd()).toBe(false);
+    // A report with an agent running, written 2 s before the message and arriving after it, is not the turn's begin.
+    expect((await report(true, clock - 2_000)).status).toBe(200);
+    expect(onAd()).toBe(false);
     // No agent before the turn began (the brain hadn't picked the message up): still full.
     clock += 60_000;
     expect((await report(false, clock)).status).toBe(200);
@@ -8188,13 +8220,17 @@ describe("Pricing v3's ad price", () => {
   // A new lane's first message, from a person, is its new computer's proof: before the hours check, and for the price from the first minute.
   const LAUNCH_ID = "0b7c2f4e-9a51-4d0e-8c1a-3f6b2d9e7a10";
   // `consent`: "v2", a yes from before Pricing v3 with no notice seen yet; "none", never asked.
-  type FirstCase = { path: "launch" | "create" | "create-old" | "resting"; plan?: "pro"; size?: "medium"; zero?: boolean; madeBy?: Row; adsOff?: boolean; v3Off?: boolean; consent?: "v2" | "none" };
+  // `firstTry`: the same message's first try, which the provider refused (400, its reservation released) or failed (500, kept until a tick closes it).
+  type FirstCase = { path: "launch" | "create" | "create-old" | "resting"; plan?: "pro"; size?: "medium"; zero?: boolean; madeBy?: Row; adsOff?: boolean; v3Off?: boolean; consent?: "v2" | "none"; firstTry?: 400 | 500 };
   it.each<[string, FirstCase, number, { rate: number; adFull: number | null } | null, boolean]>([
     ["a launch, Free with ads on, credits left", { path: "launch" }, 201, { rate: 0, adFull: 500 }, true],
     ["a launch, Free with ads on, 0 credits", { path: "launch", zero: true }, 201, { rate: 0, adFull: 500 }, true],
     ["the app's create with adProof, Free with ads on, credits left", { path: "create" }, 201, { rate: 0, adFull: 500 }, true],
     ["the app's create with adProof, Free with ads on, 0 credits", { path: "create", zero: true }, 201, { rate: 0, adFull: 500 }, true],
     ["a person's message to a resting chat (its computer deleted), Free with ads on, 0 credits", { path: "resting", zero: true }, 201, { rate: 0, adFull: 500 }, true],
+    ["the app's create with adProof sent again after the provider refused its first try, Free with ads on, 0 credits", { path: "create", zero: true, firstTry: 400 }, 201, { rate: 0, adFull: 500 }, true],
+    ["a person's message to a resting chat sent again after the provider refused its first try, Free with ads on, 0 credits", { path: "resting", zero: true, firstTry: 400 }, 201, { rate: 0, adFull: 500 }, true],
+    ["a person's message to a resting chat sent again after the provider failed its first try, Free with ads on, 0 credits", { path: "resting", zero: true, firstTry: 500 }, 201, { rate: 0, adFull: 500 }, true],
     ["an outside agent's message to a resting chat, Free with ads on", { path: "resting", madeBy: { origin: "mcp" } }, 403, null, false],
     ["an older app's create (no adProof), Free with ads on, 0 credits", { path: "create-old", zero: true }, 402, null, false],
     ["a launch, Pro with ads on, a Medium", { path: "launch", plan: "pro", size: "medium" }, 201, { rate: 800, adFull: 1000 }, true],
@@ -8230,7 +8266,7 @@ describe("Pricing v3's ad price", () => {
       })).status).toBe(200);
       harness.exec("update cloud_computers set deleted_at = ?, status = 'deleted' where instance_id = ?", NOW, INSTANCE);
     }
-    const answer = c.path === "resting"
+    const send = async () => c.path === "resting"
       ? await fromHome("POST", "/cloud/chats/key-gone/c1/messages", { messageId: "first-1", text: "Go on.", ...(c.madeBy ?? {}) })
       : c.path === "launch"
       ? await fromHome("POST", "/cloud/launches", {
@@ -8240,8 +8276,21 @@ describe("Pricing v3's ad price", () => {
         ...(c.madeBy ? { madeBy: c.madeBy } : {}),
       })
       : await fromHome("POST", "/cloud/instances", { type: "default", resources, metadata: {}, ...(c.path === "create" ? { adProof: { chatId: "chat-new", messageId: "first-1" } } : {}) });
+    if (c.firstTry) {
+      harness.net.once.push({ match: /POST .*\/instances$/, reply: harness.net.reply({ error: { code: "upstream", message: "busy" } }, c.firstTry) });
+      expect((await send().catch(() => null))?.status ?? 500).toBeGreaterThanOrEqual(400);
+      if (c.path === "resting") {
+        // The message rides that launch until it made nothing: once no reservation of it is left, a tick fails it,
+        // and the message is sent again (a new launch).
+        clock += 21 * 60_000;
+        await harness.tick();
+        await failUnjoinedLaunches(harness.env, { provider: createCloudProvider("provider-key"), now: clock });
+        expect(harness.rows("select state from cloud_launches")).toEqual([{ state: "failed" }]);
+      }
+    }
+    const answer = await send();
     expect(answer.status).toBe(status);
-    const made = harness.rows("select instance_id, multiplier_milli, ad_full_milli from cloud_computers where deleted_at is null");
+    const made = harness.rows("select instance_id, multiplier_milli, ad_full_milli from cloud_computers where deleted_at is null and instance_id not like 'pending:%'");
     expect(made.map((row) => ({ rate: row.multiplier_milli, adFull: row.ad_full_milli }))[0] ?? null).toEqual(price);
     expect(harness.rows("select chat_id, turn_id, instance_id from cloud_ad_proofs"))
       .toEqual(proved ? [{ chat_id: c.path === "launch" ? LAUNCH_ID : c.path === "resting" ? "c1" : "chat-new", turn_id: "msg:first-1", instance_id: made[0]!.instance_id }] : []);
@@ -8253,11 +8302,14 @@ describe("Pricing v3's ad price", () => {
   });
 
   // A Retry deletes (or, used, keeps) the failed computer the first message was counted for: the message's proof moves to the new computer.
-  it.each<[string, { plan?: "pro"; size?: "medium"; zero?: boolean; used?: boolean; retries: number }, { rate: number; adFull: number }]>([
+  // `uncounted`: the first message was not counted yet when the launch failed (its computer's row still holds it).
+  it.each<[string, { plan?: "pro"; size?: "medium"; zero?: boolean; used?: boolean; uncounted?: boolean; retries: number }, { rate: number; adFull: number }]>([
     ["Free with ads on, 0 credits, a Small: the Retry starts at the price with ads", { zero: true, retries: 1 }, { rate: 0, adFull: 500 }],
     ["Pro with ads on, a Medium: the Retry's computer is at 800 from its first minute", { plan: "pro", size: "medium", retries: 1 }, { rate: 800, adFull: 1000 }],
     ["Free with ads on, 0 credits, a Small, a second Retry: still one proof, on the live computer", { zero: true, retries: 2 }, { rate: 0, adFull: 500 }],
     ["Pro with ads on, a Medium the person used: it is kept at the full price, the Retry's computer gets the ad price", { plan: "pro", size: "medium", used: true, retries: 1 }, { rate: 800, adFull: 1000 }],
+    ["Free with ads on, 0 credits, a Small whose message was not counted yet: the Retry starts at the price with ads", { zero: true, uncounted: true, retries: 1 }, { rate: 0, adFull: 500 }],
+    ["Pro with ads on, a Medium the person used, its message not counted yet: it is kept at the full price, the Retry's computer gets the ad price", { plan: "pro", size: "medium", used: true, uncounted: true, retries: 1 }, { rate: 800, adFull: 1000 }],
   ])("a Retry of a launch priced for its first message keeps that price: %s", async (_label, c, price) => {
     harness.env.CLOUD_LAUNCH_JOIN_KEY = "join-key-test";
     harness.insert("cloud_settings", { key: "template_version", value: "ade@3", updated_at: NOW });
@@ -8277,6 +8329,13 @@ describe("Pricing v3's ad price", () => {
       if (c.used) {
         harness.exec("update cloud_launches set computer_used_at = ? where launch_id = ?", NOW, LAUNCH_ID);
         kept.push(failed);
+      }
+      if (c.uncounted) {
+        // As a create that died before its last steps leaves it (`countStoredFirstProof` not run yet).
+        harness.exec("delete from cloud_ad_proofs where user_id = ?", OWNER);
+        harness.exec("update cloud_sponsored_days set count = count - 1 where kind like 'sent:%'");
+        harness.exec("update cloud_computers set ad_first_proof = ? where instance_id = ?", JSON.stringify([LAUNCH_ID, "first-1"]), failed);
+        harness.exec("update cloud_ad_targets set proof_at = null where target = ?", failed);
       }
       // The provider names each new computer anew.
       const made = { id: `retried${retry}abcd`, status: "running", type: "default", metadata: { ade_request_id: LAUNCH_ID }, resources: { cpu: 2, memory: 4 } };
@@ -8327,6 +8386,18 @@ describe("Pricing v3's ad price", () => {
     expect(harness.row("select sum(count) as n from cloud_sponsored_days where kind like 'sent:%'").n).toBe(1);
     expect(harness.row("select status, multiplier_milli as rate, ad_full_milli as adFull, ad_first_proof as stored, zero_stop_started_at as zeroStop from cloud_computers where instance_id = 'madenew12345'"))
       .toEqual({ status: "running", rate: 0, adFull: 500, stored: null, zeroStop: null });
+  });
+
+  it("two creates naming one first message: one starts at the price with ads, the other at the full price", async () => {
+    harness.insert("cloud_settings", { key: "template_version", value: "ade@3", updated_at: NOW });
+    harness.exec("update cloud_accounts set plan = 'paid', paid_plan = 'pro', stripe_customer_id = 'cus_1', stripe_subscription_id = 'sub_1', stripe_status = 'active' where user_id = ?", OWNER);
+    const create = (requestId: string) => fromHome("POST", "/cloud/instances", { type: "default", resources: { cpu: 4, memory: 8 }, metadata: { ade_request_id: requestId }, adProof: { chatId: "chat-new", messageId: "first-1" } });
+    // The second lands after the first priced its Medium at the ad price, before the first's reservation.
+    landBefore(/insert into cloud_computers \(instance_id, user_id, request_id/, async () => expect((await create("req-two")).status).toBe(201));
+    expect((await create("req-one")).status).toBe(201);
+    expect(harness.rows("select instance_id as id, multiplier_milli as rate, ad_full_milli as adFull from cloud_computers where deleted_at is null order by instance_id"))
+      .toEqual([{ id: "madenew12345", rate: 800, adFull: 1000 }, { id: "madenew67890", rate: 1000, adFull: null }]);
+    expect(harness.rows("select turn_id, instance_id from cloud_ad_proofs")).toEqual([{ turn_id: "msg:first-1", instance_id: "madenew12345" }]);
   });
 
   it("a blocked account's computer returned by a repeat of its create is stopped", async () => {
