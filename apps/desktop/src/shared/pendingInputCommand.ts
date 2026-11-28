@@ -188,6 +188,12 @@ export function resolvePendingInputResponse(
   if (picksOrAnswers && !answerable && (answerArgs.length > 0 || cardOptions.length === 0)) {
     throw new Error(`Input ${itemId} is an approval, not a question: use --approve, --approve-session, or --deny.`);
   }
+  // A pick is itself a decision: beside --deny or --cancel it could only
+  // contradict it, and some hosts read the pick first.
+  if (!answerable && (optionArgs.length > 0 || flags.answersJson !== undefined)
+    && (flags.decision === "decline" || flags.decision === "cancel")) {
+    throw new Error(`Input ${itemId}: --option and --answers-json pick an answer; use --deny or --cancel on its own.`);
+  }
   let decision: AgentChatApprovalDecision;
   if (flags.decision) {
     decision = flags.decision;

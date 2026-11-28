@@ -80,6 +80,8 @@ describe("copilot chat runtime", () => {
   it.each([
     ["an agent", "respond_as_agent", "accept", undefined, false, { kind: "approve-once", approvedInteractively: true }],
     ["approveToolUse", "approve_tool_use", "accept", undefined, false, { kind: "approve-once", approvedInteractively: true }],
+    // A plain `ade` shell may be an agent's: the RPC server marks it unattributed.
+    ["a plain ade shell", "respond_unattributed", "accept", undefined, false, { kind: "approve-once", approvedInteractively: true }],
     ["the person picking the whole site", "respond", "accept_for_session", "approve-parent-domain", true, { kind: "approve-for-session", domain: "https://*.example.com" }],
     ["the person allowing the exact site", "respond", "accept_for_session", undefined, true, { kind: "approve-for-session", domain: "api.example.com" }],
   ] as const)("a URL prompt answered by %s", async (_label, via, decision, option, byPerson, expected) => {
@@ -90,7 +92,11 @@ describe("copilot chat runtime", () => {
     const itemId = (chat.cards()[0]!.event as { itemId: string }).itemId;
     const args = { sessionId: chat.session.id, itemId, decision, ...(option ? { answers: { "copilot-permission": [option] } } : {}) };
     if (via === "approve_tool_use") await chat.harness.service.approveToolUse(args as never);
-    else await chat.harness.service.respondToInput({ ...args, ...(via === "respond_as_agent" ? { runtimeActor: { kind: "agent", chatSessionId: null } } : {}) } as never);
+    else await chat.harness.service.respondToInput({
+      ...args,
+      ...(via === "respond_as_agent" ? { runtimeActor: { kind: "agent", chatSessionId: null } } : {}),
+      ...(via === "respond_unattributed" ? { unattributed: true } : {}),
+    } as never);
     const result = await answer;
     expect(result).toEqual(byPerson ? { copilotPersonAnswer: true, answer: expected } : expected);
   });

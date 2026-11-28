@@ -62,7 +62,9 @@ export async function runAcpOneShotPrompt(args: {
       // The agent's ask-first mode, whatever mode a session opens in. agy's
       // terminal default became Auto in 1.5.7, where nothing asks; its ACP
       // sessions still open in `default` (verified 1.5.19), so this is a guard.
-      const askMode = dialect.nativeModeValue?.("default") ?? null;
+      // Devin's `default` maps to Code, which edits; its read-only mode is Ask.
+      // (Devin's own one-shots run `devin -p` today; this keeps this path safe.)
+      const askMode = dialect.nativeModeValue?.(args.provider === "devin" ? "ask" : "default") ?? null;
       const setConfig = behaviorOf(dialect.sessionConfig);
       if (askMode && setConfig) {
         const mode = resolveAcpConfigValue(normalizeAcpConfigOptions(created?.configOptions), "mode", askMode);

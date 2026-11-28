@@ -25,6 +25,7 @@ import {
   AGENT_CHAT_MUSE_PERMISSION_MODE_VALUES,
   DEFAULT_MUSE_PERMISSION_MODE,
   droidPermissionModeFromLegacyPermissionMode,
+  isAgentChatDevinPermissionMode,
   legacyPermissionModeFromDroidPermissionMode,
   type AgentChatAcpPermissionMode,
   type AgentChatDevinPermissionMode,
@@ -172,6 +173,66 @@ export function legacyPermissionModeFromDevinPermissionMode(
  */
 export function devinChatPermissionMode(mode: AgentChatDevinPermissionMode): AgentChatDevinPermissionMode {
   return mode === "normal" ? "ask" : mode;
+}
+
+/** A Devin chat's or terminal's stored permission fields. */
+export type DevinPermissionFields = {
+  devinPermissionMode?: string | null;
+  acpPermissionMode?: string | null;
+  permissionMode?: string | null;
+};
+
+/**
+ * The mode a Devin chat runs, read from whichever field is set in the order
+ * the runtime reads them: its own mode, then the ACP ladder value it was saved
+ * with, then the generic word, then Devin's own start mode (Code). The
+ * permission ladder, the agent ceiling and the lane-share lock read this, so
+ * the mode judged is always the mode run.
+ */
+export function devinChatModeFromFields(fields: DevinPermissionFields): AgentChatDevinPermissionMode {
+  const own = isAgentChatDevinPermissionMode(fields.devinPermissionMode) ? fields.devinPermissionMode : null;
+  return devinChatPermissionMode(
+    own
+    ?? devinPermissionModeFromAcpPermissionMode(fields.acpPermissionMode)
+    ?? devinPermissionModeFromLegacyPermissionMode(fields.permissionMode, "chat")
+    ?? "accept-edits",
+  );
+}
+
+/**
+ * The Devin mode a chat update sets, or null when the update leaves it to the
+ * generic word (or unchanged). Its own mode wins (a Normal stored as the Ask
+ * it runs as); an ACP value sent alone, by an older client, moves it too. The
+ * agent ceiling judges this same value before the update applies it.
+ */
+export function devinModeFromUpdate(update: DevinPermissionFields): AgentChatDevinPermissionMode | null {
+  if (isAgentChatDevinPermissionMode(update.devinPermissionMode)) {
+    return devinChatPermissionMode(update.devinPermissionMode);
+  }
+  if (update.permissionMode === undefined && update.acpPermissionMode !== undefined) {
+    return devinPermissionModeFromAcpPermissionMode(update.acpPermissionMode) ?? null;
+  }
+  return null;
+}
+
+/**
+ * The mode a Devin terminal runs: its own mode, else the generic word as the
+ * mode it always ran as. Null leaves Devin on its own configured default.
+ */
+export function devinTerminalModeFromFields(fields: DevinPermissionFields): AgentChatDevinPermissionMode | null {
+  if (isAgentChatDevinPermissionMode(fields.devinPermissionMode)) return fields.devinPermissionMode;
+  return devinPermissionModeFromLegacyPermissionMode(fields.permissionMode, "cli") ?? null;
+}
+
+/**
+ * The OpenCode word that matches a Devin mode, kept beside it so every reader
+ * of the shared ACP control (the composer ladder, handoff, older clients)
+ * agrees with the mode Devin runs.
+ */
+export function openCodePermissionModeFromDevinPermissionMode(mode: AgentChatDevinPermissionMode): "plan" | "edit" | "full-auto" {
+  if (mode === "plan" || mode === "ask") return "plan";
+  if (mode === "bypass") return "full-auto";
+  return "edit";
 }
 
 function isDroidProvider(provider: string): boolean {

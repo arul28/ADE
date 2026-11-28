@@ -4672,8 +4672,15 @@ function directParentSessionId(runtime: AdeRuntime, sessionId: string): string |
 function withTrustedAgentProvenance(
   runtime: AdeRuntime,
   session: SessionState,
-  chatArgs: Record<string, unknown>,
+  rawChatArgs: Record<string, unknown>,
 ): Record<string, unknown> {
+  // `sentByUser` says a person typed this. Claude reads a message without it
+  // as not the person's words (auto mode, titles), so only the desktop, which
+  // sends what its person typed, may say it. An agent, a CTO, another brain or
+  // a plain `ade` shell (which may be an agent's) is not believed. The phone
+  // and web client reach the chat over sync, which stamps it itself.
+  const { sentByUser: callerSentByUser, ...chatArgs } = rawChatArgs;
+  if (callerSentByUser === true && mayUseUserOnlyActions(session)) chatArgs.sentByUser = true;
   const callerSessionId = asOptionalTrimmedString(session.identity.chatSessionId);
   const targetSessionId = asOptionalTrimmedString(chatArgs.sessionId);
   const existingMetadata = isRecord(chatArgs.metadata) ? { ...chatArgs.metadata } : {};
@@ -7913,7 +7920,12 @@ async function runTool(args: {
       // capped at its own chat's permission level; the user's clients are not.
       // Positional args would skip the stamp, so a non-user caller must send
       // one object.
-      if (!isUserClient && (argsList || hasScalarArg)) {
+      // A card answer is the person's only from the desktop (the phone and web
+      // reach it over sync, which never sets the flag below). A plain `ade`
+      // shell may be an agent's, as for `sentByUser`: its answer is delivered
+      // but not attributed to the person.
+      const unattributedAnswer = action === "respondToInput" && !mayUseUserOnlyActions(session);
+      if ((!isUserClient || unattributedAnswer) && (argsList || hasScalarArg)) {
         throw new JsonRpcError(
           JsonRpcErrorCode.invalidParams,
           `run_ade_action:chat.${action} takes one object argument.`,
@@ -7921,6 +7933,10 @@ async function runTool(args: {
       }
       const actor = await callerRuntimeActor(runtime, session, isUserClient);
       scopedObjectArgs = stampChatRuntimeActor(action, scopedObjectArgs, actor);
+      if (action === "respondToInput") {
+        const { unattributed: _callerSent, ...answerArgs } = scopedObjectArgs;
+        scopedObjectArgs = unattributedAnswer ? { ...answerArgs, unattributed: true } : answerArgs;
+      }
       if (action === "launchCli" && actor?.kind === "agent") {
         // A terminal agent has no chat record to clamp later, so its
         // permission word (full-auto when omitted) is capped here.

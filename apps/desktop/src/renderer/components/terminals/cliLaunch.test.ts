@@ -528,6 +528,21 @@ describe("ACP CLI providers", () => {
     expect(launch.args[iIndex + 1]).toMatch(/^DAEX session guidance\b/u);
     expect(launch.args[iIndex + 1].endsWith("Plan the change.")).toBe(true);
     expect(launch.initialInput).toBeUndefined();
+
+    // A resume with a message, by id and of the latest session: `-i` beside
+    // the selector, nothing left to type.
+    const prompt = `Continue a" & calc & "b %TEMP%\nsecond line`;
+    for (const targetId of ["11111111-2222-3333-4444-555555555555", null]) {
+      const resume = buildTrackedCliResumeLaunchCommand({
+        provider: "copilot",
+        targetKind: "session",
+        targetId,
+        launch: { permissionMode: "default" },
+      }, { prompt }, { platform });
+      expect(resume.args.slice(-2)).toEqual(["-i", prompt]);
+      expect(resume.args).toContain(targetId ? `--resume=${targetId}` : "--continue");
+      expect(resume.initialInput).toBeUndefined();
+    }
   });
 
   it("rejects the permission modes each ACP provider has no mapping for", () => {
@@ -646,19 +661,20 @@ describe("ACP CLI providers", () => {
   });
 
   // Devin's own terminal mode wins over the generic word; Ask and Plan are REPL
-  // modes (`--permission-mode` rejects plan), so they ride the first message.
+  // modes (`--permission-mode` rejects plan), so they ride the first message,
+  // over Normal so the session never takes a broader mode from Devin's config.
   // A generic word alone reads as the mode it always ran as.
   it.each([
     [{ devinPermissionMode: "normal" }, "normal", null],
     [{ devinPermissionMode: "accept-edits" }, "accept-edits", null],
     [{ devinPermissionMode: "smart" }, "smart", null],
     [{ devinPermissionMode: "bypass" }, "dangerous", null],
-    [{ devinPermissionMode: "ask" }, null, "/ask"],
-    [{ devinPermissionMode: "plan" }, null, "/plan"],
+    [{ devinPermissionMode: "ask" }, "normal", "/ask"],
+    [{ devinPermissionMode: "plan" }, "normal", "/plan"],
     [{ permissionMode: "default" }, "normal", null],
     [{ permissionMode: "auto" }, "smart", null],
     [{ permissionMode: "full-auto" }, "dangerous", null],
-    [{ permissionMode: "plan" }, null, "/plan"],
+    [{ permissionMode: "plan" }, "normal", "/plan"],
   ] as const)("opens a Devin terminal for %j with --permission-mode %s and command %s", (mode, flag, command) => {
     const permissionMode = "permissionMode" in mode ? mode.permissionMode : "full-auto";
     const devinPermissionMode = "devinPermissionMode" in mode ? mode.devinPermissionMode : undefined;

@@ -10,6 +10,7 @@ import {
   LANE_SHARE_PLAIN_TEXT_ONLY_MESSAGE,
   leadingPromptCommandCharacter,
 } from "../../../../desktop/src/shared/messageAuthor";
+import { devinChatModeFromFields, legacyPermissionModeFromDevinPermissionMode } from "../../../../desktop/src/shared/modelPermissions";
 import { isChatToolType } from "../../../../desktop/src/shared/sessionSpawnNesting";
 import { laneShareIsAdeStatePath, rowField } from "./laneShareGuestScrub";
 import { isTrackedAgentCliToolType, type TerminalToolType } from "../../../../desktop/src/shared/types/sessions";
@@ -592,6 +593,8 @@ export type LaneShareSessionModes = {
   droidPermissionMode?: string | null;
   copilotPermissionMode?: string | null;
   musePermissionMode?: string | null;
+  devinPermissionMode?: string | null;
+  acpPermissionMode?: string | null;
   cursorModeId?: string | null;
 };
 
@@ -653,6 +656,11 @@ export function laneShareEffectiveModes(session: LaneShareSessionModes): string[
       return withPlan(session.cursorModeId === null ? "default" : ownMode(CURSOR_TO_MODE, session.cursorModeId));
     case "pi":
       return withPlan(legacy);
+    case "devin":
+      // The mode Devin runs, read as its runtime and the agent ceiling read it
+      // (own mode, then the ACP value, then the generic word, where `default`
+      // is Code). Ask is read-only, so it holds as plan.
+      return [legacyPermissionModeFromDevinPermissionMode(devinChatModeFromFields(session)) ?? "edit"];
     default:
       // OpenCode and providers that speak its modes.
       return withPlan(session.opencodePermissionMode ? ownMode(OPENCODE_TO_MODE, session.opencodePermissionMode) : legacy);
@@ -775,6 +783,7 @@ const GUEST_CHAT_SUMMARY_FIELDS = [
   "droidPermissionMode",
   "copilotPermissionMode",
   "musePermissionMode",
+  "devinPermissionMode",
   "cursorModeId",
   "acpPermissionMode",
   // Composer and header state: enum and boolean values.

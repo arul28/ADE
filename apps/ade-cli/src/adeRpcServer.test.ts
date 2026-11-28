@@ -5321,6 +5321,43 @@ describe("adeRpcServer", () => {
     expect(getSessionInputOrigin("chat-1")).toEqual(desktopStamp);
   });
 
+  it.each([
+    // [caller, initialize identity, initialize params, believed]
+    ["a chat-bound agent", { callerId: "agent-1", role: "agent", chatSessionId: "chat-2" }, {}, false],
+    ["an agent at CTO role", { callerId: "agent-1", role: "cto", chatSessionId: "chat-2" }, {}, false],
+    ["a plain ade shell", { callerId: "ade-cli:test", role: "cto" }, { clientName: "ade-cli" }, false],
+    ["the person's desktop", { callerId: "ade-desktop:test", role: "cto" }, { clientName: "ade-desktop-local" }, true],
+  ] as const)("believes sentByUser on a chat send or steer, and a card answer as the person's, only from the desktop (%s)", async (_caller, identity, params, believed) => {
+    // Claude reads a message without `sentByUser` as not the person's words
+    // (auto mode). An agent asserting it would speak for the person.
+    const fixture = createRuntime();
+    const respondToInput = vi.fn(async () => undefined);
+    Object.assign(fixture.runtime.agentChatService, { respondToInput, isUserOnlyPendingInput: vi.fn(() => false) });
+    const handler = createAdeRpcRequestHandler({ runtime: fixture.runtime, serverVersion: "test" });
+    await initialize(handler, identity, params);
+    for (const action of ["sendMessage", "steer", "messageSession"] as const) {
+      await callTool(handler, "run_ade_action", {
+        domain: "chat",
+        action,
+        args: { sessionId: "chat-2", text: "do it", sentByUser: true },
+      });
+      const service = fixture.runtime.agentChatService[action];
+      expect(service).toHaveBeenCalledWith(believed
+        ? expect.objectContaining({ sentByUser: true })
+        : expect.not.objectContaining({ sentByUser: true }));
+    }
+    // Copilot records a card answer as the person's unless it is marked
+    // unattributed; a caller cannot clear the mark itself.
+    await callTool(handler, "run_ade_action", {
+      domain: "chat",
+      action: "respondToInput",
+      args: { sessionId: "chat-2", itemId: "card-1", decision: "accept", unattributed: false },
+    });
+    expect(respondToInput).toHaveBeenCalledWith(believed
+      ? expect.not.objectContaining({ unattributed: expect.anything() })
+      : expect.objectContaining({ unattributed: true }));
+  });
+
   it("stamps who started a cross-machine move from the caller's identity, never its arguments", async () => {
     // [caller identity, initialize params, the stamp the brain must see]
     const callers: Array<[string, Record<string, unknown>, Record<string, unknown>, "user" | "agent"]> = [

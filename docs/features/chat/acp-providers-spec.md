@@ -191,7 +191,9 @@ quirks, cancel/close/usage behavior and the slash-command allowlist.
   `promptCapabilities.image: true` (1.0.46 said false), so DAEX sends inline
   images. Checked live on Windows: grok-4.6, grok-4.7 and grok-4.7-build-fast
   described a red PNG correctly, while grok-4.5 drops the image and answers as
-  if it saw something else (the dialect's degradation note says so). Never
+  if it saw something else. The audio note shows on every Grok chat; the image
+  note (`degradationNoteForModel`) only on a chat that runs grok-4.5, from its
+  first send on 4.5, also after a switch mid-chat. Never
   advertise client `fs` (Grok corrupts binary reads through it). Slash commands
   are re-emitted repeatedly → dedupe.
 - Config options: `model`, `reasoning_effort`; no `mode`, so full-auto
@@ -306,8 +308,13 @@ Checks:
   | Terminal | `accept-edits` | Accept edits | `--permission-mode accept-edits` |
   | Terminal | `smart` | Smart | `--permission-mode smart` |
   | Terminal | `bypass` | Bypass | `--permission-mode dangerous` (the REPL footer calls it "bypass") |
-  | Terminal | `ask` | Ask | `/ask` as the first message |
-  | Terminal | `plan` | Plan | `/plan` as the first message (`--permission-mode` rejects `plan`) |
+  | Terminal | `ask` | Ask | `/ask` as the first message, over `--permission-mode normal` |
+  | Terminal | `plan` | Plan | `/plan` as the first message, over `--permission-mode normal` (`--permission-mode` rejects `plan`) |
+
+  With no `--permission-mode`, a Devin session takes `permission_mode` from
+  Devin's config file, so Ask and Plan pass `normal` on launch and on resume:
+  the session under them never runs a broader configured mode. Leaving Plan
+  with Shift+Tab lands on Normal (verified on 3000.15.14).
 
   Verified signed in on 3000.15.14 (Windows x64, 2026-11-28): each chat mode
   reports itself back after it is set, Ask declined a file edit ("I can't

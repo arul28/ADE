@@ -243,9 +243,14 @@ export const grokDialect = defineAcpDialect({
     apiKeyEnvVars: ["XAI_API_KEY"],
   },
 
-  degradationNotes: [
-    "Grok does not accept audio attachments, and Grok 4.5 cannot see images. Use Grok 4.6 or newer for images.",
-  ],
+  degradationNotes: ["Grok does not accept audio attachments."],
+  // Only grok-4.5 drops images (rule 11); 4.6 and newer see them, so the note
+  // shows only on a chat that runs 4.5, from the first send on it.
+  degradationNoteForModel: (modelToken) => (
+    modelToken === "grok-4.5" || modelToken?.startsWith("grok-4.5-")
+      ? "Grok 4.5 cannot see images. Use Grok 4.6 or newer for images."
+      : null
+  ),
 
   usage: capability(({ promptResponse }) =>
     readGrokPromptUsage((promptResponse?._meta ?? null) as Record<string, unknown> | null),

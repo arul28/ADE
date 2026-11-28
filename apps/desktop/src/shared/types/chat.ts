@@ -7239,6 +7239,11 @@ export type AgentChatRespondToInputArgs = {
   planAction?: "new_chat";
   /** Stamped by trusted ingress; an agent cannot approve its own handoff. */
   runtimeActor?: AgentChatRuntimeActor;
+  /**
+   * Stamped by trusted ingress: the answer came from a caller that may be an
+   * agent (a plain `ade` shell). It is delivered, never labeled the person's.
+   */
+  unattributed?: boolean;
   sessionId: string;
   itemId: string;
   decision?: AgentChatApprovalDecision;

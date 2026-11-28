@@ -422,7 +422,14 @@ describe("acp chat runtime", () => {
     });
   });
 
-  it("sends the reject option when the user declines, never a silent allow", async () => {
+  // `daex chat respond --deny --option 1` names the allow option beside the
+  // decline; the decline still wins.
+  it.each([
+    ["a bare decline", {}],
+    ["a decline with an allow pick", { answers: { decision: "allow" } }],
+    ["a decline with an allow pick as a list", { answers: { decision: ["allow"] } }],
+    ["a decline whose text names the allow option", { responseText: "allow" }],
+  ] as const)("sends the reject option for %s, never a silent allow", async (_label, extra) => {
     const harness = await openAcpHarness({
       provider: "qwen",
       model: "qwen3-coder-plus",
@@ -450,7 +457,8 @@ describe("acp chat runtime", () => {
       sessionId: harness.session.id,
       itemId: eventsOfType(harness, "approval_request")[0]!.itemId,
       decision: "decline",
-    });
+      ...extra,
+    } as Parameters<typeof harness.service.respondToInput>[0]);
 
     await vi.waitFor(() => {
       expect(permissionAnswer).not.toBeNull();

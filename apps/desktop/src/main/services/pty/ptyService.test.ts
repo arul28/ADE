@@ -3869,37 +3869,61 @@ describe("ptyService", () => {
       }
     });
 
-    // Copilot 1.0.117 on Windows: folder trust, then up to a minute of MCP
-    // loading, then its composer. The trust answer must not cancel the first
-    // message, and the message must not go in before the composer is there.
-    it("sends a typed first message after the person answers a launch dialog and the CLI's prompt shows", async () => {
+    // A typed first message and the person's own keys, in launch order. A key
+    // that answers a launch dialog (Kimi 2.8.1's folder trust) leaves the
+    // message pending until the prompt shows; a message the person submits at
+    // the prompt cancels it for good, even while the CLI then works on theirs
+    // (Codex before its first OSC 7501 report).
+    it.each([
+      {
+        name: "sends it after the person answers Kimi's trust dialog and its prompt shows",
+        toolType: "kimi" as const,
+        steps: [
+          { data: "Trust this folder?\n❯ Trust and continue\n  Exit\n", advanceMs: 2_000 },
+          { write: "\r", data: "\x1b[2J\x1b[HPreparing Kimi Code…\n> \n", advanceMs: 10_000, sentYet: false },
+          { data: "\x1b[2J\x1b[H╭────╮\n│ >  │\n╰────╯\ncontext: 0%\n", advanceMs: 2_000 },
+        ],
+        sent: true,
+      },
+      {
+        name: "never sends it after the person submits their own message at Codex's prompt",
+        toolType: "codex" as const,
+        steps: [
+          { data: "\x1b[2J\x1b[HOpenAI Codex\nmodel: gpt-5.6-terra\n› \n", advanceMs: 1_000 },
+          { write: "my own task\r", data: "\x1b]7501;state=working:app=codex\x07Working (1s)\n", advanceMs: 5_000 },
+          { data: "\x1b[2J\x1b[HOpenAI Codex\nmodel: gpt-5.6-terra\n› \x1b]7501;state=idle:app=codex\x07", advanceMs: 5_000 },
+        ],
+        sent: false,
+      },
+    ])("typed first message: $name", async ({ toolType, steps, sent }) => {
       vi.useFakeTimers();
       try {
         const { service, mockPty } = createHarness();
-
         const created = await service.create({
           laneId: "lane-1",
-          title: "Copilot CLI",
+          title: `${toolType} CLI`,
           cols: 80,
           rows: 24,
-          toolType: "copilot",
-          command: "copilot",
+          toolType,
+          command: toolType,
           args: [],
-          startupCommand: "copilot",
-          initialInput: "print cwd",
+          startupCommand: toolType,
+          initialInput: "ADE_FIRST_MESSAGE",
           initialInputDelayMs: 750,
+          initialInputReadyTimeoutMs: 20_000,
         });
+        const writes = () => vi.mocked(mockPty.write).mock.calls.map(([data]) => String(data));
+        const firstMessageWritten = () => writes().some((data) => data.includes("ADE_FIRST_MESSAGE"));
 
-        mockPty._emitter.emit("data", "Confirm folder trust\nDo you trust the files in this folder?\n❯ 1. Yes\n");
-        await vi.advanceTimersByTimeAsync(2_000);
-        service.write({ ptyId: created.ptyId, data: "1\r" });
-        mockPty._emitter.emit("data", "\x1b[2J\x1b[HLoading: still waiting on mcp: higgsfield\n");
-        await vi.advanceTimersByTimeAsync(60_000);
-        expect(mockPty.write).toHaveBeenCalledTimes(1);
-
-        mockPty._emitter.emit("data", "\x1b[2J\x1b[H❯ \n← open sidebar · Interactive · Manual Approval · / commands · ? help\n");
-        await vi.advanceTimersByTimeAsync(2_000);
-        expect(mockPty.write).toHaveBeenCalledWith("print cwd");
+        for (const step of steps as Array<{ data: string; advanceMs: number; write?: string; sentYet?: boolean }>) {
+          if (step.write) service.write({ ptyId: created.ptyId, data: step.write });
+          mockPty._emitter.emit("data", step.data);
+          await vi.advanceTimersByTimeAsync(step.advanceMs);
+          if (step.sentYet === false) expect(firstMessageWritten()).toBe(false);
+        }
+        expect(firstMessageWritten()).toBe(sent);
+        // Nothing DAEX writes clears a line the person typed.
+        if (!sent) expect(writes()).toEqual(["my own task\r"]);
       } finally {
         vi.useRealTimers();
       }
@@ -6070,6 +6094,75 @@ describe("ptyService", () => {
       expect(error).toBeInstanceOf(Error);
       expect((error as Error).message).toMatch(/Cursor exited before DAEX could capture a concrete resume target/);
       expect(loadPty).not.toHaveBeenCalled();
+    });
+
+    // The chats-folder fallback for a Cursor terminal that ended without its
+    // exit line. Terminal A ended; terminal B runs in the same lane folder and
+    // has no id yet (Cursor prints it only on exit), so B's chat is the only one
+    // in A's window. Adopting it gives A the wrong conversation and hides B's.
+    it.each([
+      { name: "A never sent a message", aTranscript: "Cursor Agent\n→ Plan, search, build anything", withB: true, adopts: false },
+      { name: "A never sent a message, alone", aTranscript: "Cursor Agent\n→ Plan, search, build anything", withB: false, adopts: false },
+      { name: "A ran a turn, B overlaps uncaptured", aTranscript: "Cursor Agent\nctrl+c to stop", withB: true, adopts: false },
+      { name: "A ran a turn alone", aTranscript: "Cursor Agent\nctrl+c to stop", withB: false, adopts: true },
+    ])("Cursor chats-folder backfill: $name", async ({ aTranscript, withB, adopts }) => {
+      const home = path.resolve("/cursor-chats-home");
+      vi.stubEnv("HOME", home);
+      vi.stubEnv("USERPROFILE", home);
+      try {
+        const { service, sessionService } = createHarness();
+        const chatId = "6a0b6e3c-1111-4111-8111-111111111111";
+        const bucket = path.join(
+          home,
+          ".cursor",
+          "chats",
+          (await import("node:crypto")).createHash("md5").update(path.resolve("/tmp/test-worktree")).digest("hex"),
+        );
+        mocks.dirEntries.set(bucket, [{ name: chatId, isDirectory: () => true }] as unknown as string[]);
+        mocks.fileContents.set(path.join(bucket, chatId, "meta.json"), JSON.stringify({
+          schemaVersion: 1,
+          createdAtMs: Date.parse("2026-04-09T12:05:00.000Z"),
+          hasConversation: true,
+          cwd: path.resolve("/tmp/test-worktree"),
+        }));
+        sessionService.readTranscriptTail.mockImplementation((async (transcriptPath: string) =>
+          transcriptPath.includes("cursor-a") ? aTranscript : "Cursor Agent\nctrl+c to stop") as never);
+        sessionService.create({
+          sessionId: "session-cursor-a",
+          laneId: "lane-1",
+          ptyId: null,
+          tracked: true,
+          title: "Cursor CLI",
+          startedAt: "2026-04-09T12:00:00.000Z",
+          transcriptPath: "/tmp/transcripts/session-cursor-a.log",
+          toolType: "cursor-cli",
+        });
+        sessionService.end({
+          sessionId: "session-cursor-a",
+          endedAt: "2026-04-09T12:30:00.000Z",
+          exitCode: 0,
+          status: "completed",
+        });
+        if (withB) {
+          sessionService.create({
+            sessionId: "session-cursor-b",
+            laneId: "lane-1",
+            ptyId: null,
+            tracked: true,
+            title: "Cursor CLI",
+            startedAt: "2026-04-09T12:04:00.000Z",
+            transcriptPath: "/tmp/transcripts/session-cursor-b.log",
+            toolType: "cursor-cli",
+          });
+        }
+
+        await service.ensureResumeTargets(["session-cursor-a"]);
+
+        const resumeCommand = sessionService.get("session-cursor-a")?.resumeCommand ?? "";
+        expect(resumeCommand.includes(chatId)).toBe(adopts);
+      } finally {
+        vi.unstubAllEnvs();
+      }
     });
 
     // The Windows Droid resume runs `powershell.exe -Command <line>`, whose

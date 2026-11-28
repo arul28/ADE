@@ -1618,8 +1618,11 @@ export function buildTrackedCliLaunchCommand(args: {
     // instead lost it on Windows: Grok's prompt has no ready marker ADE can
     // read, so the typed delivery always gave up. Verified on 1.0.92
     // (Windows): `%USERPROFILE%`, quotes and a newline arrived as written.
+    // `--` first: a prompt starting with `-` (a list item) is otherwise a flag
+    // and Grok exits 2 ("unexpected argument '-x' found"); after `--` 1.0.92
+    // queues it as written.
     if (initialPrompt) {
-      commandArgs.push(initialPrompt);
+      commandArgs.push("--", initialPrompt);
     }
     const shellArgs = commandArgs.filter(
       (arg, i, all) => arg !== "--rules" && all[i - 1] !== "--rules",
@@ -1667,17 +1670,14 @@ export function buildTrackedCliLaunchCommand(args: {
     // `copilot.exe` on Windows, no `.cmd` shim. Copilot holds an `-i` prompt
     // until its MCP servers connect (or it stops waiting, about 30 s in
     // 1.0.117), where a typed one could land before the composer takes it.
-    if (copilotFirstMessage) {
-      commandArgs.push("-i", copilotFirstMessage);
-    }
     return {
       command: "copilot",
-      args: commandArgs,
+      args: copilotFirstMessage ? [...commandArgs, "-i", copilotFirstMessage] : commandArgs,
       // The shell fallback types this line; it carries the user's prompt only.
       // The guidance is several KB of multi-line text with apostrophes, which
       // the direct argv path carries safely and a typed line does not.
       startupCommand: commandArrayToLine(
-        ["copilot", ...commandArgs.map((arg) => (arg === copilotFirstMessage && initialPrompt ? initialPrompt : arg))],
+        ["copilot", ...commandArgs, ...(initialPrompt ? ["-i", initialPrompt] : [])],
         { platform: "linux" },
       ),
       ...(assignedSessionId ? { assignedSessionId } : {}),
@@ -2487,10 +2487,13 @@ function resolveDevinCliPermissionMode(
  * only, so ADE does not offer it. Ask and Plan are not permission modes but
  * the REPL's own modes, entered with `/ask` and `/plan` as the first message
  * (`devinFirstMessageForMode`; 3000.11.3 and 3000.15.14 reject
- * `--permission-mode plan`). Verified on 3000.15.14.
+ * `--permission-mode plan`). Without the flag a session takes `permission_mode`
+ * from Devin's config file, so Ask and Plan pass Normal: the session under
+ * them never inherits a broader configured mode. Verified on 3000.15.14.
  */
 export function permissionModeToDevinFlags(mode: AgentChatDevinPermissionMode | null): string[] {
-  if (mode == null || mode === "ask" || mode === "plan") return [];
+  if (mode == null) return [];
+  if (mode === "ask" || mode === "plan") return ["--permission-mode", "normal"];
   // Bypass is Devin's own name for `dangerous` (the REPL footer says "bypass");
   // the flag takes the canonical value.
   return ["--permission-mode", mode === "bypass" ? "dangerous" : mode];
@@ -3156,7 +3159,8 @@ function buildProviderResumeLaunchCommand(
     if (targetId) parts.push("-r", targetId);
     else parts.push("-c");
     // Argv on every platform, as on a fresh launch: `grok` is a native binary.
-    if (prompt) parts.push(prompt);
+    // After `--`, so a prompt starting with `-` is not read as a flag.
+    if (prompt) parts.push("--", prompt);
     return {
       command: parts[0]!,
       args: parts.slice(1),
@@ -3179,13 +3183,13 @@ function buildProviderResumeLaunchCommand(
     ];
     if (targetId) parts.push(`--resume=${targetId}`);
     else parts.push("--continue");
-    const promptRidesInArgv = Boolean(prompt) && (options.platform ?? process.platform) !== "win32";
-    if (prompt && promptRidesInArgv) parts.push("-i", prompt);
+    // Argv on every platform, as on a fresh launch (ADE's native copilot.exe;
+    // 1.0.117 takes `-i` beside `--resume`/`--continue` and stays interactive).
+    if (prompt) parts.push("-i", prompt);
     return {
       command: parts[0]!,
       args: parts.slice(1),
       startupCommand: commandArrayToLine(parts, { platform: "linux" }),
-      ...(prompt && !promptRidesInArgv ? { initialInput: prompt, initialInputDelayMs: 750 } : {}),
     };
   }
 

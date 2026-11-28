@@ -275,18 +275,21 @@ export function buildMuseApprovalCard(request: ApprovalRequestParams, cardId: st
  * Which Muse choice an ADE answer means. An explicit option pick wins; the
  * generic accept / accept-for-session / decline buttons map onto the choice
  * with the matching decision and scope. Never fails open: no deny choice and
- * a decline means "no choice" (the caller interrupts instead).
+ * a decline means "no choice" (the caller interrupts instead). A decline never
+ * takes an approve pick sent beside it (`--deny --answers-json`).
  */
 export function museChoiceForAnswer(
   choices: readonly ApprovalChoice[],
   answer: { decision?: AgentChatApprovalDecision; responseText?: string | null; answers?: Record<string, string | string[]> },
 ): ApprovalChoice | null {
+  const decision = answer.decision ?? "decline";
+  const allowing = decision === "accept" || decision === "accept_for_session";
   const explicit = [
     answer.responseText?.trim(),
     ...Object.values(answer.answers ?? {}).flat(),
-  ].find((value): value is string => typeof value === "string" && choices.some((choice) => choice.choiceId === value));
+  ].find((value): value is string => typeof value === "string"
+    && choices.some((choice) => choice.choiceId === value && (allowing || !isApprove(choice))));
   if (explicit) return choices.find((choice) => choice.choiceId === explicit) ?? null;
-  const decision = answer.decision ?? "decline";
   if (decision === "accept_for_session") {
     return choices.find((choice) => isApprove(choice) && choice.scope === "session")
       ?? choices.find((choice) => isApprove(choice) && choice.scope === "localPersistent")

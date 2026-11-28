@@ -176,6 +176,7 @@ import { buildAdeRuntimeSocketEnv } from "../../../shared/adeCliGuidance";
 import { resolveTrackedCliPreset } from "../chat/harnessPresetLaunch";
 import { prepareHarnessLaunch } from "../chat/harnessLaunchPrepare";
 import {
+  cmdLineCannotCarryArg,
   commandArrayToLine,
   commandArrayToWindowsShellLine,
   quoteShellArg,
@@ -445,6 +446,12 @@ const AGENT_CLI_READY_TIMEOUT_MS = 20_000;
  */
 const AGENT_CLI_LAUNCH_READY_TIMEOUT_MS = 180_000;
 const CODEX_CLI_READY_TIMEOUT_MS = 60_000;
+/**
+ * How long a message waits for a CLI that a resume just started. Covers
+ * Codex's no-OSC fallback (composer + CODEX_CLI_FIRST_STATE_WAIT_MS + quiet)
+ * and a resumed Copilot, Kimi or Qwen still loading its MCP servers.
+ */
+const AGENT_CLI_RESUME_READY_TIMEOUT_MS = CODEX_CLI_READY_TIMEOUT_MS;
 /** How long Codex's composer may show before its first OSC 7501 report (seen up to ~9 s at a cold start). */
 const CODEX_CLI_FIRST_STATE_WAIT_MS = 20_000;
 const AGENT_CLI_READY_POLL_MS = 100;
@@ -929,6 +936,12 @@ type PtyEntry = {
   initialInputTimer: ReturnType<typeof setTimeout> | null;
   /** Cancels a readiness wait that is not a plain timer (Pi's quiescence wait). */
   initialInputCancel: (() => void) | null;
+  /**
+   * While a typed first message waits: told of each key the person presses,
+   * with the generation before it, so a key that answers a launch dialog
+   * does not count as taking over (`launchDialogVisible`).
+   */
+  initialInputUserKey: ((generationBefore: number) => void) | null;
   cliUserTitleLineBuffer: string;
   cliUserTitleCommitted: boolean;
   /**
@@ -2209,6 +2222,11 @@ function hasProviderStorageBackfillEvidence(provider: TerminalResumeProvider, te
     // Muse draws `Muse Code <version>` above its composer on every start and
     // resume (1.4.7). A terminal that never got past that has no session.
     return /\bMuse Code \d+\.\d+/u.test(visible);
+  }
+  if (provider === "cursor") {
+    // Cursor draws "ctrl+c to stop" only while a turn runs (2026.10.16 and
+    // 2026.11.22). A terminal that never sent a message has no chat to resume.
+    return normalized.includes("ctrl+c to stop");
   }
   if (provider === "opencode") {
     if (
@@ -4810,6 +4828,20 @@ export function createPtyService({
     scheduleNextAttempt();
   };
 
+  /**
+   * A lane's Cursor terminal rows, read once per `ensureResumeTargets` batch
+   * (one query per lane, not per session) and only by the chats-folder
+   * fallback. Without a batch (close, dispose, resume) it is read per call.
+   */
+  type CursorBackfillBatch = { cursorSessionsByLane: Map<string, TerminalSessionSummary[]> };
+  const cursorSessionsForLane = (laneId: string, batch?: CursorBackfillBatch): TerminalSessionSummary[] => {
+    const cached = batch?.cursorSessionsByLane.get(laneId);
+    if (cached) return cached;
+    const rows = sessionService.list({ laneId, toolTypes: ["cursor-cli"], limit: null });
+    batch?.cursorSessionsByLane.set(laneId, rows);
+    return rows;
+  };
+
   const tryBackfillResumeTarget = async (
     sessionId: string,
     preferredToolType: TerminalToolType | null,
@@ -4817,6 +4849,7 @@ export function createPtyService({
     sessionCwd?: string | null,
     sessionEnv?: NodeJS.ProcessEnv | null,
     knownSession?: TerminalSessionSummary | null,
+    cursorBatch?: CursorBackfillBatch,
   ): Promise<boolean> => {
     const session = knownSession !== undefined ? knownSession : sessionService.get(sessionId);
     if (!session?.tracked) return false;
@@ -4998,23 +5031,49 @@ export function createPtyService({
 
     // Cursor with no exit hint in the transcript (closed or killed before it
     // printed one): its chats folder, by this terminal's cwd and run window.
-    // Adopted only when exactly one conversation fits and no other terminal
-    // already owns it; a wrong chat is worse than no resume.
-    if (effectiveToolType === "cursor-cli" && cwd) {
+    // A wrong chat is worse than no resume, so it adopts only when
+    //  1. this terminal ran a turn (the evidence gate: no message, no chat);
+    //  2. no other Cursor terminal of this lane overlaps the window without a
+    //     captured id (running, or ended uncaptured): Cursor prints its id only
+    //     on exit, so that terminal's chat looks unowned here;
+    //  3. exactly one chat is left once ids other terminals own are removed.
+    if (effectiveToolType === "cursor-cli" && cwd && hasStorageBackfillEvidence) {
       const startMs = Date.parse(session.startedAt);
       const endMs = session.endedAt ? Date.parse(session.endedAt) : Date.now();
       if (Number.isFinite(startMs) && Number.isFinite(endMs)) {
+        const windowStartMs = startMs - 5_000;
+        const windowEndMs = endMs + 5_000;
         const adopted = new Set<string>();
-        for (const candidate of sessionService.list({ limit: null })) {
-          if (candidate.id === sessionId) continue;
-          const targetId = resumeTargetIdForProvider(candidate, "cursor");
-          if (targetId) adopted.add(targetId.toLowerCase());
+        let contestedBy: string | null = null;
+        for (const other of cursorSessionsForLane(session.laneId, cursorBatch)) {
+          if (other.id === sessionId) continue;
+          const targetId = resumeTargetIdForProvider(other, "cursor");
+          if (targetId) {
+            adopted.add(targetId.toLowerCase());
+            continue;
+          }
+          const otherStartMs = Date.parse(other.startedAt);
+          const otherEndMs = other.endedAt ? Date.parse(other.endedAt) : Date.now();
+          // An unreadable time cannot be ruled out, so it counts as overlapping.
+          if (
+            !Number.isFinite(otherStartMs)
+            || !Number.isFinite(otherEndMs)
+            || (otherStartMs <= windowEndMs && otherEndMs >= windowStartMs)
+          ) {
+            contestedBy = other.id;
+            break;
+          }
         }
-        const ids = cursorCliChatIdsCreatedBetween({
-          cwd: path.resolve(cwd),
-          startMs: startMs - 5_000,
-          endMs: endMs + 5_000,
-        }).filter((id) => !adopted.has(id.toLowerCase()));
+        const ids = contestedBy
+          ? []
+          : cursorCliChatIdsCreatedBetween({
+            cwd: path.resolve(cwd),
+            startMs: windowStartMs,
+            endMs: windowEndMs,
+          }).filter((id) => !adopted.has(id.toLowerCase()));
+        if (contestedBy) {
+          logger.info("pty.resume_target_cursor_chats_contested", { sessionId, reason, otherSessionId: contestedBy });
+        }
         if (ids.length === 1) {
           missingResumeTargetBackfillFailures.delete(sessionId);
           sessionService.setResumeCommand(sessionId, buildTrackedCliResumeCommand({
@@ -6629,10 +6688,8 @@ export function createPtyService({
     provider: TerminalResumeProvider,
     timeoutMs = AGENT_CLI_READY_TIMEOUT_MS,
     options: {
-      /** A launch's first message: also accept `providerLaunchReadyMarkerVisible`. */
+      /** A message to a CLI this launch started: also accept `providerLaunchReadyMarkerVisible`. */
       launch?: boolean;
-      /** Called on each poll while no ready marker is on screen (a dialog, a loading screen). */
-      onNotReady?: () => void;
     } = {},
   ): Promise<boolean> => {
     const deadline = Date.now() + timeoutMs;
@@ -6642,7 +6699,6 @@ export function createPtyService({
     while (Date.now() < deadline) {
       const readiness = agentCliInputReadiness(sessionId, provider, options.launch === true);
       if (!readiness) return false;
-      if (!readiness.markerVisible) options.onNotReady?.();
       // Codex draws a composer while it is still starting, then swaps in the
       // real one when its session is up, the moment it first reports its state
       // (OSC 7501). An Enter typed into the first one can be lost (0.169 and
@@ -6675,6 +6731,46 @@ export function createPtyService({
     return false;
   };
 
+  /** The screen readiness is read from: the visible rows, or the output tail before any. */
+  const agentCliReadinessText = (entry: PtyEntry): string => {
+    const visibleText = entry.terminalSnapshot
+      ? visibleRowsFromTerminal(entry.terminalSnapshot.terminal)
+        .map((row) => row.text)
+        .join("\n")
+      : "";
+    return visibleText.trim().length > 0
+      ? visibleText
+      : stripAnsi(readRecentOutputTail(entry)).replace(/\r/g, "\n");
+  };
+
+  /**
+   * Launch dialogs a person answers before the CLI's prompt opens, from the
+   * same real screens as `providerLaunchReadyMarkerVisible` (Copilot 1.0.117,
+   * Kimi 2.8.1, Qwen 0.28.7) and Pi 1.7.0's trust dialog. Only dialogs: a
+   * loading screen ("Loading:", "Preparing Kimi Code…") already shows the
+   * composer, so a key there is the person's own message.
+   */
+  const LAUNCH_DIALOG_SCREENS: Partial<Record<TerminalResumeProvider, readonly string[]>> = {
+    copilot: ["confirm folder trust", "do you trust the files in this folder"],
+    kimi: ["trust this folder?"],
+    qwen: ["do you trust this folder", "connect a provider"],
+    pi: ["trust project folder?"],
+  };
+
+  /**
+   * A launch dialog is up now, and the CLI is not reporting a turn: a key
+   * pressed now answers the dialog, not the CLI's prompt.
+   */
+  const launchDialogVisible = (entry: PtyEntry, provider: TerminalResumeProvider): boolean => {
+    const screens = LAUNCH_DIALOG_SCREENS[provider];
+    if (!screens || entry.disposed) return false;
+    // `blocked` is the dialog itself (Qwen); any other report but idle is a turn.
+    if (entry.agentCliState != null && !["idle", "done", "blocked"].includes(entry.agentCliState)) return false;
+    const text = agentCliReadinessText(entry);
+    if (lastIndexOfAny(text.toLowerCase(), screens) < 0) return false;
+    return !providerReadyMarkerVisible(provider, text) && !providerLaunchReadyMarkerVisible(provider, text);
+  };
+
   const agentCliInputReadiness = (
     sessionId: string,
     provider: TerminalResumeProvider,
@@ -6683,13 +6779,7 @@ export function createPtyService({
     const live = liveEntryBySessionId(sessionId);
     if (!live || live[1].disposed) return null;
     const entry = live[1];
-    const outputTail = stripAnsi(readRecentOutputTail(entry)).replace(/\r/g, "\n");
-    const visibleText = entry.terminalSnapshot
-      ? visibleRowsFromTerminal(entry.terminalSnapshot.terminal)
-        .map((row) => row.text)
-        .join("\n")
-      : "";
-    const readinessText = visibleText.trim().length > 0 ? visibleText : outputTail;
+    const readinessText = agentCliReadinessText(entry);
     const runtime = runtimeStates.get(sessionId);
     const quietForMs = runtime ? Date.now() - runtime.lastActivityAt : 0;
     // A CLI that reports its own state (OSC 7501) is ready only when it says
@@ -7233,6 +7323,10 @@ export function createPtyService({
         promptAtLaunch
         && candidate.command
         && shouldUseWindowsCmdWrapper(candidate.command, "win32")
+        // `copilot` is swapped for ADE's native copilot.exe and spawned with
+        // no cmd.exe, so its `-i` prompt stays in argv. Typing it fails: the
+        // send waits for a ready prompt Copilot never shows.
+        && !(metadata.provider === "copilot" && pinnedProviderCliState("copilot").kind === "ready")
       ) {
         // cmd.exe expands percent-delimited environment variables before the
         // provider sees argv. Keep user text out of that command line and send
@@ -7345,6 +7439,7 @@ export function createPtyService({
     }
     entry.lastUserInputAt = Date.now();
     entry.userInputGeneration += 1;
+    entry.initialInputUserKey?.(entry.userInputGeneration - 1);
     if (submitted) entry.submittedInputGeneration = entry.userInputGeneration;
     if (entry.cliTurn) noteCliTurnInput(entry, data, submitted);
     if (entry.tracked && isTrackedAgentCliToolType(entry.toolTypeHint)) {
@@ -7487,6 +7582,8 @@ export function createPtyService({
           .map((sessionId) => (typeof sessionId === "string" ? sessionId.trim() : ""))
           .filter((sessionId) => sessionId.length > 0),
       ));
+      // Cursor's chats-folder fallback reads each lane's Cursor rows once here.
+      const cursorBatch: CursorBackfillBatch = { cursorSessionsByLane: new Map() };
       for (const sessionId of uniqueSessionIds) {
         try {
           const session = sessionService.get(sessionId);
@@ -7502,7 +7599,7 @@ export function createPtyService({
               // the lane runtime env is unavailable.
             }
           }
-          await tryBackfillResumeTarget(sessionId, null, "session-list", undefined, sessionEnv, session);
+          await tryBackfillResumeTarget(sessionId, null, "session-list", undefined, sessionEnv, session, cursorBatch);
         } catch (err) {
           logger.warn("pty.resume_target_backfill_failed", {
             sessionId,
@@ -8673,6 +8770,7 @@ export function createPtyService({
         startupTimer: null,
         initialInputTimer: null,
         initialInputCancel: null,
+        initialInputUserKey: null,
         cliUserTitleLineBuffer: "",
         cliUserTitleCommitted: false,
         agentCliState: null,
@@ -9022,8 +9120,28 @@ export function createPtyService({
           writeStartupLine(line);
         }
       };
+      // cmd.exe is the last-resort shell (neither PowerShell started). It
+      // expands `%NAME%` inside quoted text with no escape, so an agent CLI
+      // launch whose argv carries `%` (a prompt on the command line: Grok,
+      // Copilot and Antigravity `-i`, Muse, Devin's first message) is not typed
+      // there. PowerShell and POSIX lines quote everything (`shared/shell.ts`).
+      const cmdRefusesLaunchLine = (canonicalLine: string): boolean => {
+        if (selectedWindowsShellKind !== "cmd" || !isTrackedAgentCliToolType(toolTypeHint)) return false;
+        const launch = resolveCanonicalCommandLineLaunch(canonicalLine);
+        const unsafe = launch
+          ? [launch.command, ...launch.args].some(cmdLineCannotCarryArg)
+          : cmdLineCannotCarryArg(canonicalLine);
+        if (!unsafe) return false;
+        logger.warn("pty.startup_line_refused_cmd", { ptyId, sessionId, toolType: toolTypeHint });
+        entry.processOutputData?.(
+          `${BRAND.NAME} did not start this CLI: only cmd.exe opened here, and cmd cannot pass a % in its text safely. Remove the %, or make PowerShell available, and start it again.\r\n`,
+        );
+        return true;
+      };
       if (selectedStartupCommand && !launchedDirectCommand && selectedShell) {
-        scheduleStartupLine(selectedStartupCommand);
+        const callerLine = Boolean(selectedWindowsShellKind && !pinnedCliApplied
+          && effectiveArgs.windowsStartupCommands?.[selectedWindowsShellKind]);
+        if (callerLine || !cmdRefusesLaunchLine(startupCommand)) scheduleStartupLine(selectedStartupCommand);
       }
       // A provider CLI that was not on this machine yet: say so in the
       // terminal, and type the launch once ADE's copy lands. A failed or
@@ -9054,6 +9172,7 @@ export function createPtyService({
               closeEntry(ptyId, 1);
               return false;
             }
+            if (cmdRefusesLaunchLine(line)) return false;
             scheduleStartupLine(renderForSelectedShell(line));
             return true;
           })()
@@ -9089,14 +9208,19 @@ export function createPtyService({
             maxTimeoutMs: 300_000,
           });
         }
-        // Keys the person presses while no prompt is on screen answer a dialog
-        // (folder trust, a sign-in choice); they move this baseline instead of
-        // cancelling the first message, which then goes in once the CLI's
-        // prompt shows. Keys pressed at the prompt are the person's own message.
+        // Any key the person presses cancels the first message, except one
+        // pressed while a launch dialog (folder trust) is up and nothing they
+        // typed before it counted: that answers the dialog, so it moves this
+        // baseline and the first message goes in once the CLI's prompt shows.
+        // Judged at the key, from the screen it was pressed on: the dialog may
+        // be gone before the next readiness poll.
         let initialInputUserGeneration = entry.userInputGeneration;
-        const noteInitialInputNotReady = (): void => {
-          initialInputUserGeneration = entry.userInputGeneration;
-        };
+        entry.initialInputUserKey = provider
+          ? (generationBefore) => {
+            if (generationBefore !== initialInputUserGeneration) return;
+            if (launchDialogVisible(entry, provider)) initialInputUserGeneration = entry.userInputGeneration;
+          }
+          : null;
         // Said in the terminal itself: the launch already returned, so a log
         // line alone would leave an empty prompt with no reason.
         const showInitialInputNotSent = (reason: string): void => {
@@ -9112,7 +9236,6 @@ export function createPtyService({
             if (provider) {
               while (!await waitForAgentCliInputReady(sessionId, provider, initialInputReadyTimeoutMs, {
                 launch: true,
-                onNotReady: noteInitialInputNotReady,
               })) {
                 if (entry.disposed || !liveEntryBySessionId(sessionId)) {
                   throw new Error("Terminal session closed before initial input could be sent.");
@@ -9216,6 +9339,8 @@ export function createPtyService({
               err: String(err),
             });
             throw err;
+          } finally {
+            entry.initialInputUserKey = null;
           }
         };
         const failInitialInputLaunch = (err: unknown): void => {
@@ -9480,7 +9605,11 @@ export function createPtyService({
         inputText: string,
         /** Null for a running CLI that ADE cannot name (a Devin launch without resume metadata). */
         provider: TerminalResumeProvider | null,
-        options: { waitForReady?: boolean } = {},
+        options: {
+          waitForReady?: boolean;
+          /** The CLI was just (re)started for this message: wait as for a launch's first message. */
+          launched?: boolean;
+        } = {},
       ): Promise<boolean> => {
         const previous = submitInputFlights.get(targetSessionId) ?? Promise.resolve(true);
         const submitKey = AGENT_CLI_LINE_SUBMIT_KEY;
@@ -9488,7 +9617,19 @@ export function createPtyService({
           .catch(() => true)
           .then(async () => {
             if (options.waitForReady && provider) {
-              const ready = await waitForAgentCliInputReady(targetSessionId, provider);
+              // A resumed Copilot, Kimi or Qwen is ready only by its launch
+              // markers. A resumed Codex build that never reports OSC 7501 is
+              // let in by the screen alone only after its composer has shown
+              // for CODEX_CLI_FIRST_STATE_WAIT_MS, which a 20 s wait never
+              // reaches, so a launch waits as long as Codex's first message.
+              const ready = await waitForAgentCliInputReady(
+                targetSessionId,
+                provider,
+                options.launched && (provider === "codex" || !agentCliReadsFreePrompt(provider))
+                  ? AGENT_CLI_RESUME_READY_TIMEOUT_MS
+                  : AGENT_CLI_READY_TIMEOUT_MS,
+                { launch: options.launched === true },
+              );
               if (!ready) return false;
             }
             const textWritten = await writeAgentCliInput(
@@ -9629,6 +9770,7 @@ export function createPtyService({
           || provider === "cursor"
           || resumeFlightAlreadyInProgress
           || !resumeFlightCreated,
+        launched: true,
       });
       if (!written) {
         // The usual cause: the resumed CLI ended before its prompt was ready

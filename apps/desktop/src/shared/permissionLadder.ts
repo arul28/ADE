@@ -44,6 +44,7 @@ import type {
   AgentChatOpenCodePermissionMode,
 } from "./types/chat";
 import { ACP_PROVIDER_IDS } from "./acpProviderMetadata";
+import { devinChatModeFromFields, devinTerminalModeFromFields } from "./modelPermissions";
 
 /** Ordered from most cautious to most autonomous. The order is the contract. */
 export const PERMISSION_LEVELS = ["plan", "ask", "auto-edit", "full-auto"] as const;
@@ -368,6 +369,8 @@ function levelForGenericMode(mode: string | null | undefined): PermissionLevel |
 export function sessionPermissionLevel(
   fields: SessionPermissionFields,
   unknown: PermissionLevel,
+  /** A tracked terminal's launch fields read as that terminal runs them (Devin's differ from its chat's). */
+  options: { surface?: "chat" | "terminal" } = {},
 ): PermissionLevel {
   const provider = fields.provider ?? "";
   if (provider === "claude") {
@@ -409,8 +412,16 @@ export function sessionPermissionLevel(
     }
     return permissionLevelForOpenCode(fields.opencodePermissionMode);
   }
-  if (provider === "devin" && fields.devinPermissionMode) {
-    return permissionLevelForDevin(fields.devinPermissionMode);
+  if (provider === "devin") {
+    // The mode Devin runs, read in the runtime's own order (its own mode, the
+    // ACP value, the generic word), so the level judged is the level run: a
+    // chat's `default` runs as Code, not as an ask-first mode.
+    if (options.surface === "terminal") {
+      const mode = devinTerminalModeFromFields(fields);
+      // No mode at all: the terminal runs Devin's own config, which ADE cannot read.
+      return mode ? permissionLevelForDevin(mode) : unknown;
+    }
+    return permissionLevelForDevin(devinChatModeFromFields(fields));
   }
   if (ACP_LADDER_PROVIDERS.has(provider)) {
     return fields.acpPermissionMode

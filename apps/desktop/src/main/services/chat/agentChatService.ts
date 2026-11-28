@@ -1834,9 +1834,11 @@ import type {
   ViewPageResult,
 } from "@muse-code/sdk/dist/src/msp.js";
 import {
+  devinChatModeFromFields,
   devinChatPermissionMode,
-  devinPermissionModeFromAcpPermissionMode,
+  devinModeFromUpdate,
   devinPermissionModeFromLegacyPermissionMode,
+  openCodePermissionModeFromDevinPermissionMode,
   legacyPermissionModeFromDevinPermissionMode,
   legacyPermissionModeFromMusePermissionMode,
   modelPermissionLabel,
@@ -12211,6 +12213,13 @@ function normalizeSessionNativePermissionControls(
   } else if (session.provider === "cursor") {
     delete session.interactionMode;
     applyCursorModeIdFromLegacyPermissionMode(session);
+  } else if (session.provider === "devin" && isAgentChatDevinPermissionMode(session.devinPermissionMode)) {
+    // Devin's own mode is the truth; the shared OpenCode word follows it so
+    // older readers of that word never see a stale level. A chat has no
+    // Normal, so one (a clamp to Ask writes it) is kept as the Ask it runs as.
+    delete session.interactionMode;
+    session.devinPermissionMode = devinChatPermissionMode(session.devinPermissionMode);
+    session.opencodePermissionMode = openCodePermissionModeFromDevinPermissionMode(session.devinPermissionMode);
   } else {
     delete session.interactionMode;
     session.opencodePermissionMode = resolveSessionOpenCodePermissionMode(session, config.opencodePermissionMode);
@@ -21550,7 +21559,7 @@ export function createAgentChatService(args: {
     }
     const resume = row?.tracked ? row.resumeMetadata : null;
     if (!resume?.launch) return null;
-    return sessionPermissionLevel({ provider: resume.provider, ...resume.launch }, "ask");
+    return sessionPermissionLevel({ provider: resume.provider, ...resume.launch }, "ask", { surface: "terminal" });
   };
 
   /**
@@ -38861,13 +38870,9 @@ export function createAgentChatService(args: {
    * saved before Devin had its own modes reads its ladder word as the mode it
    * ran as (`default` was Code).
    */
+  // The ladder reads the same function, so the level an agent ceiling judges is the mode run.
   const resolveDevinChatPermissionMode = (session: AgentChatSession): AgentChatDevinPermissionMode =>
-    devinChatPermissionMode(
-      session.devinPermissionMode
-      ?? devinPermissionModeFromAcpPermissionMode(session.acpPermissionMode)
-      ?? devinPermissionModeFromLegacyPermissionMode(session.permissionMode, "chat")
-      ?? "accept-edits",
-    );
+    devinChatModeFromFields(session);
 
   /**
    * True when ADE should answer a permission card itself rather than show it.
@@ -38914,9 +38919,12 @@ export function createAgentChatService(args: {
     permissionMode?: string | null,
   ): void => {
     const modeNote = dialect.degradationNoteForMode?.(permissionMode);
+    // The chat's model now, so a mid-chat switch onto a model with a hole shows it.
+    const modelNote = dialect.degradationNoteForModel?.(acpModelTokenFor(managed.session));
     const notes = [
       ...dialect.degradationNotes,
       ...(modeNote ? [modeNote] : []),
+      ...(modelNote ? [modelNote] : []),
     ];
     if (!notes.length) return;
     if (!managed.acpDegradationNotesShown) {
@@ -39124,13 +39132,19 @@ export function createAgentChatService(args: {
           pending.cancel();
           return;
         }
+        const pickedAnswer = response.answers?.decision;
         const chosen = typeof response.responseText === "string" && response.responseText.trim().length
           ? response.responseText.trim()
-          : typeof response.answers?.decision === "string"
-            ? response.answers.decision
-            : null;
-        const matched = chosen ? pending.options.find((option) => option.optionId === chosen) : null;
-        const fallback = decision === "accept" || decision === "accept_for_session"
+          : (Array.isArray(pickedAnswer) ? pickedAnswer[0] : pickedAnswer) ?? null;
+        const allowing = decision === "accept" || decision === "accept_for_session";
+        // A decline never selects an allow option, whatever was picked with it
+        // (`--deny --option 1`). An accept with a reject pick (a "Reject" chip
+        // answers with accept) stays a reject: a contradiction fails closed.
+        const matched = chosen
+          ? pending.options.find((option) => option.optionId === chosen
+            && (allowing || option.kind === "reject_once" || option.kind === "reject_always"))
+          : null;
+        const fallback = allowing
           ? (decision === "accept_for_session"
               ? pending.options.find((option) => option.kind === "allow_always")
                 ?? pending.options.find((option) => option.kind === "allow_once")
@@ -39839,7 +39853,8 @@ export function createAgentChatService(args: {
       // with no way for the user to see why.
       markSessionIdleWithFreshCache(managed);
       const message = error instanceof Error ? error.message : String(error);
-      reportProviderRuntimeFailure(provider, message);
+      // Settings shows this as the provider's blocker: the agent's sentence, not the RPC lead-in.
+      reportProviderRuntimeFailure(provider, acpAgentErrorText(message));
       // A crash before the runtime existed (during the handshake) never fires
       // onProcessExit, so the pool's rethrow is the only carrier of stderr.
       emitAcpTurnFailure(
@@ -40015,7 +40030,7 @@ export function createAgentChatService(args: {
         emitChatEvent(managed, { type: "status", turnStatus: "interrupted", turnId });
         emitChatEvent(managed, { type: "done", turnId, status: "interrupted", ...doneModel });
       } else {
-        reportProviderRuntimeFailure(provider, message);
+        reportProviderRuntimeFailure(provider, acpAgentErrorText(message));
         emitAcpTurnFailure(managed, turnId, message);
         emitChatEvent(managed, { type: "status", turnStatus: "failed", turnId });
         emitChatEvent(managed, { type: "done", turnId, status: "failed", ...doneModel });
@@ -62971,7 +62986,8 @@ export function createAgentChatService(args: {
     request: DroidSdkPermissionRequest,
     answers?: Record<string, string | string[]>,
   ): DroidSdkPermissionDecision => {
-    if (answers) {
+    // A decline is a cancel whatever option was sent beside it.
+    if (answers && (decision === "accept" || decision === "accept_for_session")) {
       const explicit = Object.values(answers).flat()[0];
       if (typeof explicit === "string" && request.options.some((option) => option.value === explicit)) {
         return { selectedOption: explicit };
@@ -78120,12 +78136,14 @@ export function createAgentChatService(args: {
     answers,
     responseText,
     runtimeActor,
+    unattributed,
   }: AgentChatRespondToInputArgs, delivery?: { unattributed?: boolean }): Promise<void> => {
     const managed = ensureManagedSession(sessionId);
     const resolvedDecision: AgentChatApprovalDecision = decision ?? "decline";
-    // A person's answer: no stamped agent or CTO caller, and not the
+    // A person's answer: no stamped agent or CTO caller, not a caller the RPC
+    // server could not vouch for (a plain `ade` shell), and not the
     // approveToolUse path, which agents reach without a stamp.
-    const byPerson = !runtimeActor && delivery?.unattributed !== true;
+    const byPerson = !runtimeActor && unattributed !== true && delivery?.unattributed !== true;
 
     // Cards answered by SENDING rather than by answering a request. Nothing is
     // waiting on a JSON-RPC response — Codex reads the reply as an ordinary
@@ -81641,6 +81659,11 @@ export function createAgentChatService(args: {
       const after = { ...managed.session, provider };
       if (permissionMode !== undefined) applyLegacyPermissionModeToNativeControls(after, permissionMode);
       Object.assign(after, nativePermissionPatch);
+      // Devin's mode as the update will leave it (an ACP value alone moves it too).
+      const devinAfter = provider === "devin"
+        ? devinModeFromUpdate({ devinPermissionMode: requestedDevinPermissionModeArg, acpPermissionMode: requestedAcpPermissionMode, permissionMode })
+        : null;
+      if (devinAfter) after.devinPermissionMode = devinAfter;
       if (interactionMode !== undefined) after.interactionMode = interactionMode ?? undefined;
       // The same normalization the update ends with (Claude rebuilds its
       // access mode from the generic word here).
@@ -82471,23 +82494,13 @@ export function createAgentChatService(args: {
       managed.session.musePermissionMode = requestedMusePermissionMode;
     }
 
-    // After the generic word, so Devin's own mode wins when both arrive.
-    // A chat has no Normal, so one sent here is stored as the Ask it runs as.
-    const requestedDevinPermissionMode = managed.session.provider === "devin"
-      && isAgentChatDevinPermissionMode(requestedDevinPermissionModeArg)
-      ? devinChatPermissionMode(requestedDevinPermissionModeArg)
+    // After the generic word, so Devin's own mode wins when both arrive. The
+    // agent ceiling above judged this same value (`devinModeFromUpdate`).
+    const requestedDevinPermissionMode = managed.session.provider === "devin" && !permissionsPinned
+      ? devinModeFromUpdate({ devinPermissionMode: requestedDevinPermissionModeArg, acpPermissionMode: requestedAcpPermissionMode, permissionMode })
       : null;
-    if (requestedDevinPermissionMode && !permissionsPinned) {
+    if (requestedDevinPermissionMode) {
       managed.session.devinPermissionMode = requestedDevinPermissionMode;
-    } else if (
-      managed.session.provider === "devin"
-      && !permissionsPinned
-      && permissionMode === undefined
-      && requestedAcpPermissionMode !== undefined
-    ) {
-      // An older client that sends only the ACP ladder value.
-      const fromAcp = devinPermissionModeFromAcpPermissionMode(requestedAcpPermissionMode);
-      if (fromAcp) managed.session.devinPermissionMode = fromAcp;
     }
 
     if (cursorModeId !== undefined && !permissionsPinned) {

@@ -12,9 +12,9 @@ function isWindowsPlatform(platform: ShellPlatform = currentShellPlatform()): bo
   return platform === "win32";
 }
 
-function quoteWindowsArg(arg: string): string {
+function quoteWindowsArg(arg: string, force = false): string {
   if (!arg.length) return "\"\"";
-  if (!/[\s"]/.test(arg)) return arg;
+  if (!force && !/[\s"]/.test(arg)) return arg;
   let quoted = "\"";
   let backslashes = 0;
   for (const char of arg) {
@@ -107,7 +107,10 @@ function quotePowerShellArg(value: string, legacy: boolean): string {
   const escaped = native
     .replace(/`/gu, "``")
     .replace(/\$/gu, "`$")
-    .replace(/"/gu, "`\"")
+    // PowerShell also ends a "…" string at the typographic quotes “ ” „, so
+    // pasted text with them (`x” ; calc ; “y`) ran the middle as a command in
+    // pwsh 7. They are escaped like `"`.
+    .replace(/["“”„]/gu, "`$&")
     .replace(/\r/gu, "`r")
     .replace(/\n/gu, "`n")
     .replace(/\t/gu, "`t");
@@ -143,7 +146,19 @@ function commandArrayToPowerShellLine(command: readonly string[], shellPath: str
  * so at least spaces, quotes and backslashes survive.
  */
 function commandArrayToCmdLine(command: readonly string[]): string {
-  return command.map((arg) => quoteWindowsArg(arg.replace(/[\r\n]/gu, " "))).join(" ");
+  return command.map((arg) => {
+    const flat = arg.replace(/[\r\n]/gu, " ");
+    // Unquoted, `a&b` runs `b`: cmd's operators are literal only inside quotes.
+    return quoteWindowsArg(flat, /[&|<>^()]/u.test(flat));
+  }).join(" ");
+}
+
+/**
+ * What a typed cmd.exe line cannot carry as written: `%NAME%` expands even
+ * inside quotes, and nothing on an interactive cmd line escapes it there.
+ */
+export function cmdLineCannotCarryArg(arg: string): boolean {
+  return arg.includes("%");
 }
 
 /**
