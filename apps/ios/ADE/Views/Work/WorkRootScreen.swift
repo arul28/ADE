@@ -160,6 +160,37 @@ struct WorkRootSessionPresentationTaskKey: Equatable {
   let foldBusyLanes: Bool
 }
 
+/// The project the Work tab shows: a computer's copy, or the account
+/// project while no computer shows it.
+struct WorkProjectScope: Equatable {
+  let projectId: String?
+  let rootPath: String?
+  let hostIdentity: String?
+  let accountScopeId: String?
+
+  init(_ inputs: WorkRootSyncInputs) {
+    projectId = inputs.activeProjectId
+    rootPath = inputs.activeProjectRootPath
+    hostIdentity = inputs.activeProjectHostIdentity
+    accountScopeId = inputs.accountScopeProjectId
+  }
+
+  /// The id changed but the open chat's home did not, so it stays open:
+  /// the same checkout on the same computer re-keyed to that computer's own
+  /// project id, or the account-only scope (no computer showed the project)
+  /// handing over to the copy of a computer that just woke. Any other change,
+  /// another computer's copy included, closes it.
+  /// `copyAccountProjectId`: the account project of the copy now open.
+  func keepsOpenPage(from previous: WorkProjectScope, copyAccountProjectId: () -> String?) -> Bool {
+    if previous.projectId != nil {
+      guard let rootPath, let hostIdentity else { return false }
+      return rootPath == previous.rootPath && hostIdentity == previous.hostIdentity
+    }
+    guard projectId != nil, let scopeId = previous.accountScopeId else { return false }
+    return copyAccountProjectId() == scopeId
+  }
+}
+
 /// The slice of `SyncService` the Work list renders from, read once per
 /// publish by `WorkRootScreen` and compared before anything else runs.
 ///
@@ -183,6 +214,9 @@ struct WorkRootSyncInputs: Equatable {
   var activeProjectId: String?
   var activeProjectRootPath: String?
   var activeProjectHostIdentity: String?
+  /// The account project the tabs show while no computer's copy is open
+  /// (`WorkProjectScope.keepsOpenPage`).
+  var accountScopeProjectId: String?
   var workSessionNavigationRequestId: String?
   var workLaneNavigationRequestId: String?
   // Tracked only while the list is visible.
@@ -254,6 +288,7 @@ struct WorkRootSyncInputs: Equatable {
     activeProjectId = sync.activeProjectId
     activeProjectRootPath = sync.activeProjectRootPath
     activeProjectHostIdentity = sync.activeProjectHostIdentity
+    accountScopeProjectId = sync.activeAccountProjectId
     workSessionNavigationRequestId = sync.requestedWorkSessionNavigation?.id
     workLaneNavigationRequestId = sync.requestedWorkLaneNavigation?.id
     guard listVisible else { return }
@@ -2239,14 +2274,17 @@ struct WorkRootListScreen: View, Equatable {
         await refreshFromPullGesture()
       }
       .sensoryFeedback(.success, trigger: refreshFeedbackToken)
-      .onChange(of: inputs.activeProjectId) { _, projectId in
+      .onChange(of: WorkProjectScope(inputs)) { previous, scope in
+        guard previous.projectId != scope.projectId else { return }
         #if DEBUG
         // A fixture keeps one project for its whole run (`WorkListPreviewHost`);
         // a flicker of the active id must not pop its open chat.
         if WorkRootPreviewFixture.active != nil { return }
         #endif
         applyWorkViewStateScope()
-        resetWorkProjectionForProjectChange(projectId)
+        resetWorkProjectionForProjectChange(scope.projectId, keepOpenPage: scope.keepsOpenPage(from: previous) {
+          syncService.accountProjectForActiveProject()?.id
+        })
         // A live stream belongs to a lane of the project just left.
         LiveStage.shared.end()
       }
