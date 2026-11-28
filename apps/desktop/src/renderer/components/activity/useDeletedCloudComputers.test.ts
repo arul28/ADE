@@ -54,7 +54,10 @@ describe("useDeletedCloudComputers", () => {
     expect(list).toHaveBeenCalledTimes(1);
     await act(async () => { await vi.advanceTimersByTimeAsync(1_000); });
     expect(list).toHaveBeenCalledTimes(2);
-    await act(async () => { await vi.advanceTimersByTimeAsync(10 * MINUTE); });
-    expect(list).toHaveBeenCalledTimes(4);
+    // One act() holds React's re-render until it ends: step a timer at a time.
+    for (const calls of [3, 4]) {
+      await act(async () => { await vi.advanceTimersByTimeAsync(5 * MINUTE); });
+      expect(list).toHaveBeenCalledTimes(calls);
+    }
   });
 });
