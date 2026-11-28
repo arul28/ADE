@@ -8405,8 +8405,13 @@ describe("Pricing v3's ad price", () => {
     const MAC = "mac0123456789abcdef0123456789abcdef";
     const session: Row = { id: "ses_mac", state: "ready", label: `adem:${MAC}` };
     const t0 = NOW;
+    /** NoMac's reads of the session, and the boot jobs asked for (their idempotency keys). */
+    let reads = 0;
+    let bootKeys: string[] = [];
 
     beforeEach(() => {
+      reads = 0;
+      bootKeys = [];
       Object.assign(session, { state: "ready", ready_at: new Date(t0 - MINUTE).toISOString(), created_at: new Date(t0 - 2 * MINUTE).toISOString(), shutdown_at: null });
       Object.assign(harness.env, { NOMAC_API_KEY: "nmk_test", MAC_COMPUTERS: "all" });
       setting("mac_computers", "all");
@@ -8416,7 +8421,15 @@ describe("Pricing v3's ad price", () => {
         const url = String(input instanceof Request ? input.url : input);
         if (!url.startsWith("https://nomac.app/")) return network(input, init);
         const call = `${init?.method ?? "GET"} ${url.replace("https://nomac.app/api/v1", "")}`;
-        if (call === "GET /mac/sessions/ses_mac") return new Response(JSON.stringify({ session }), { status: 200 });
+        if (call === "GET /mac/sessions/ses_mac") {
+          reads += 1;
+          return new Response(JSON.stringify({ session }), { status: 200 });
+        }
+        const key = new Headers(init?.headers).get("idempotency-key") ?? "";
+        if (call.startsWith("POST /mac/sessions/ses_mac/jobs?") && key.startsWith("ade-mac-boot-")) {
+          bootKeys.push(key);
+          return new Response(JSON.stringify({ job: { id: "job_boot", state: "exited", exit_code: 0 } }), { status: 200 });
+        }
         if (call.startsWith("GET /mac/sessions?")) return new Response(JSON.stringify({ sessions: [session] }), { status: 200 });
         // A stop: the session ends.
         if (call === "DELETE /mac/sessions/ses_mac?confirm=true") {
@@ -8665,6 +8678,63 @@ describe("Pricing v3's ad price", () => {
       expect((await macDelivery("mac.ended", { reason: "idle" })).status).toBe(200);
       expect(computer(harness, MAC).status).toBe("stopped");
       expect(harness.row("select end_reason from cloud_mac_sessions where session_id = 'ses_mac'")).toEqual({ end_reason: "idle" });
+    });
+
+    // NoMac's own read of a session takes seconds just as it turns ready, longer than NoMac waits for the answer.
+    it("mac.ready moves a starting Mac with no provider read; a later tick and a repeat charge its first minute once", async () => {
+      seedMac({ status: "starting", awake_since: null, mac_state: "starting", mac_booted_session: null });
+      const before = usedMilli(harness);
+      clock = t0 + 10_000;
+      expect((await macDelivery("mac.ready")).status).toBe(200);
+      expect(reads).toBe(0);
+      expect(computer(harness, MAC)).toMatchObject({ status: "running", mac_state: "running", awake_since: t0 + 10_000 });
+      // The tick after it reads the Mac (and boots it), and starts nothing again; a repeat is a duplicate.
+      await tickAt(t0 + 40_000);
+      clock = t0 + 45_000;
+      expect(await (await macDelivery("mac.ready")).json()).toEqual({ ok: true, duplicate: true });
+      expect(computer(harness, MAC).awake_since).toBe(t0 + 10_000);
+      expect(harness.rows("select reason from cloud_power_log where instance_id = ? and action = 'start'", MAC)).toEqual([{ reason: "webhook_mac.ready" }]);
+      // Stopped 50 s after the webhook's start: one minute.
+      endAt(t0 + 60_000);
+      await tickAt(t0 + 61_000);
+      expect(usedMilli(harness) - before).toBe(500);
+    });
+
+    it.each<[string, Row]>([
+      ["after its end (mac.ended or the tick)", { status: "stopped", awake_since: null, mac_state: "stopped", mac_session_id: null }],
+      ["after the person's Stop, while its drive saves", { status: "stopped", awake_since: null, mac_state: "stopping" }],
+      ["while it waits for its delete after a cancel", { status: "starting", awake_since: null, mac_state: "starting", mac_delete_after_save_at: NOW }],
+      ["on a newer session of the computer", { status: "starting", awake_since: null, mac_state: "starting", mac_session_id: "ses_newer" }],
+    ])("a late mac.ready changes nothing: %s", async (_name, state) => {
+      seedMac(state);
+      const rowBefore = computer(harness, MAC);
+      clock = t0 + 10_000;
+      expect((await macDelivery("mac.ready")).status).toBe(200);
+      expect(computer(harness, MAC)).toEqual(rowBefore);
+      expect(harness.rows("select action from cloud_power_log where instance_id = ?", MAC)).toEqual([]);
+    });
+
+    it("a mac.ready the Worker was cut on is done by NoMac's retry, not taken as a repeat", async () => {
+      seedMac({ status: "starting", awake_since: null, mac_state: "starting", mac_booted_session: null });
+      const db = harness.env.DB;
+      let reached!: () => void;
+      const cut = new Promise<void>((resolve) => { reached = resolve; });
+      // The first delivery's write never answers: NoMac gave up at 5 s, and the Worker went with the request.
+      harness.env.DB = { prepare: (sql: string) => db.prepare(sql), batch: () => { harness.env.DB = db; reached(); return new Promise(() => undefined); } } as unknown as D1Database;
+      clock = t0 + 10_000;
+      void macDelivery("mac.ready");
+      await cut;
+      clock = t0 + 70_000;
+      expect(await (await macDelivery("mac.ready")).json()).toEqual({ ok: true });
+      expect(computer(harness, MAC)).toMatchObject({ status: "running", awake_since: t0 + 70_000 });
+    });
+
+    it("a boot claim whose worker was cut before NoMac answered is booted again by the tick, with the same job key", async () => {
+      // Claimed three minutes ago (its mark), the job's answer never saved.
+      seedMac({ mac_boot_job_id: `pending:${t0 - 3 * MINUTE}` });
+      await tickAt(t0 + 30_000);
+      expect(bootKeys).toEqual(["ade-mac-boot-ses_mac-0"]);
+      expect(computer(harness, MAC)).toMatchObject({ mac_booted_session: "ses_mac", mac_boot_job_id: null, mac_boot_failures: 0 });
     });
 
     it("a queued Mac charges nothing; its charge starts at the tick that sees it ready", async () => {

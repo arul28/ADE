@@ -1071,9 +1071,10 @@ export const isNomacWebhookRequest = (path: string, method: string): boolean => 
 /**
  * `POST /cloud/nomac/webhook`: NoMac's signed deliveries. A phone's ready and
  * end settle its row (an end with its billed minutes and cost), for phones
- * this Worker started only; low credit alerts the owner. Each delivery id is
- * taken once, and given back when its work fails so NoMac's retry is done.
- * Answers 2xx quickly: NoMac retries anything else for an hour.
+ * this Worker started only; low credit alerts the owner. A delivery id is
+ * counted once its work is done, so a retry of one that failed or was cut
+ * does the work, and one after a success does nothing. Answers within NoMac's
+ * 5 s (no slow provider call first): NoMac retries anything else.
  */
 export async function handleNomacWebhook(request: Request, env: CloudEnv, now: number, waitUntil?: CloudWaitUntil): Promise<Response> {
   const secret = env.NOMAC_WEBHOOK_SECRET?.trim();
@@ -1102,8 +1103,9 @@ export async function handleNomacWebhook(request: Request, env: CloudEnv, now: n
   const id = typeof event?.id === "string" && event.id ? event.id : request.headers.get("nomac-delivery");
   const type = typeof event?.type === "string" ? event.type : "";
   if (!id) return fail("bad_request", "That delivery has no id.", 400);
-  const taken = await env.DB.prepare("insert or ignore into cloud_nomac_deliveries (id, received_at) values (?, ?)").bind(id, now).run();
-  if ((taken.meta?.changes ?? 0) !== 1) return json({ ok: true, duplicate: true });
+  // Counted only once its work is done (below): a delivery cut part way, or one that failed, is done again
+  // when NoMac sends it again. Every handler below is safe to run twice.
+  if (await env.DB.prepare("select 1 as hit from cloud_nomac_deliveries where id = ?").bind(id).first()) return json({ ok: true, duplicate: true });
 
   try {
     if (type.startsWith("phone.")) {
@@ -1126,7 +1128,7 @@ export async function handleNomacWebhook(request: Request, env: CloudEnv, now: n
     } else if (type.startsWith("mac.") || type.startsWith("drive.")) {
       // The DAEX Cloud Mac (`macProvider.ts`): an unknown or stale session is nothing; the tick is the backstop.
       const data = event.data && typeof event.data === "object" ? event.data as Record<string, unknown> : null;
-      await handleMacWebhook(env, type, data, now);
+      await handleMacWebhook(env, type, data, now, waitUntil);
     } else if (type === "credit.low") {
       const day = new Date(now).toISOString().slice(0, 10);
       await sendOwnerAlert(env, {
@@ -1138,11 +1140,11 @@ export async function handleNomacWebhook(request: Request, env: CloudEnv, now: n
       }, now, waitUntil);
     }
   } catch (error) {
-    // Given back, so NoMac's retry of this delivery is done rather than taken as a repeat.
-    await env.DB.prepare("delete from cloud_nomac_deliveries where id = ?").bind(id).run().catch(() => undefined);
+    // Not counted, so NoMac's retry of this delivery is done rather than taken as a repeat.
     reportCloudFailure("cloud.nomac_webhook_failed", { type, message: error instanceof Error ? error.message : "unknown" });
     return fail("unavailable", "That delivery could not be saved. Send it again.", 503);
   }
+  await env.DB.prepare("insert or ignore into cloud_nomac_deliveries (id, received_at) values (?, ?)").bind(id, now).run();
   return json({ ok: true });
 }
 
