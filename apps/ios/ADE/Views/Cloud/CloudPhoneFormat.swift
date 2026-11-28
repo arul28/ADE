@@ -17,15 +17,18 @@ struct CloudHoursNote: Hashable {
 @MainActor func cloudHoursNotes(_ account: CloudPhoneAccount, now: Date) -> [CloudHoursNote] {
   let words = CloudBalanceWords(account)
   var notes: [CloudHoursNote] = []
-  // Free only: on a paid plan the free plan's refusal no longer applies.
-  if account.plan == "free", let free = account.freePlan, free.state == "refused" {
+  // The free plan's holds (another account's free plan here, the GitHub
+  // rules) are Free only: on a paid plan they no longer apply.
+  let onFree = account.plan == "free"
+  let freeRefused = onFree && account.freePlan?.state == "refused"
+  if freeRefused {
     // The phone's own words: the server's sentence names a plan to get
     // (App Store 3.1.1, see `cloudPhoneWords`).
     notes.append(.init(text: "This computer already used another account's \(words.free), so the free plan has no \(words.unit) here.", tone: .warn))
   }
-  if let line = cloudFreeGithubLine(account) {
+  if onFree, let line = cloudFreeGithubLine(account) {
     notes.append(.init(text: line, tone: .warn))
-  } else if account.hours.state == "zero", account.freePlan?.state != "refused" {
+  } else if account.hours.state == "zero", !freeRefused {
     notes.append(.init(text: cloudOutOfCreditsLine(account), tone: .warn))
   }
   if let earned = account.earnedHours, earned.leftMilli > 0 {

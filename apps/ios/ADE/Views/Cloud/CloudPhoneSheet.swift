@@ -153,7 +153,7 @@ struct CloudIphoneSheet: View {
           ADESettingsNotice(message: error, tone: .warn)
         }
         VStack(alignment: .leading, spacing: 12) {
-          if let line = cloudIphoneEndLine(status.phone) {
+          if let line = model.endedLine ?? cloudIphoneEndLine(status.phone) {
             Text(line)
               .font(.system(size: 13.5))
               .foregroundStyle(ADEColor.textSecondary)
@@ -177,7 +177,7 @@ struct CloudIphoneSheet: View {
           }
           .buttonStyle(ADEKitButtonStyle(prominent: true, wide: true))
           .disabled(model.starting)
-          Text(words.phoneStartNote(device: cloudIphoneDeviceName("iphone"), rate: phoneRatePair))
+          Text("\(words.phoneStartNote(device: cloudIphoneDeviceName("iphone"), rate: phoneRatePair)) \(cloudIphoneIdleRule)")
             .font(.system(size: 12))
             .foregroundStyle(ADEColor.textMuted)
             .fixedSize(horizontal: false, vertical: true)
@@ -198,6 +198,12 @@ struct CloudIphoneSheet: View {
   private func readyContent(_ status: CloudIphoneStatus) -> some View {
     VStack(spacing: 10) {
       header(status)
+        .padding(.horizontal, 16)
+      Text(cloudIphoneIdleRule)
+        .font(.system(size: 12))
+        .foregroundStyle(ADEColor.textMuted)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .fixedSize(horizontal: false, vertical: true)
         .padding(.horizontal, 16)
       if let notice = cloudIphoneStopNotice(status) {
         Text(notice)
@@ -363,11 +369,15 @@ final class CloudIphoneModel: ObservableObject {
   @Published private(set) var stopping = false
   @Published private(set) var screenshotting = false
   @Published private(set) var actionError: String?
+  /// Why the phone on screen went away, once the sheet sees it end: a phone
+  /// that ended by itself is no longer in the status, so its reason is kept here.
+  @Published private(set) var endedLine: String?
   @Published var toast: ADEToastMessage?
 
   let sessionId: String
   private let service: SyncService
   var syncService: SyncService { service }
+  private var stoppedHere = false
   /// Only the newest read lands.
   private var statusRequest = 0
   private var linkRequest = 0
@@ -432,6 +442,11 @@ final class CloudIphoneModel: ObservableObject {
     do {
       let next = try await service.fetchCloudIphoneStatus(sessionId: sessionId)
       guard request == statusRequest else { return }
+      if next.isReady || next.isStarting {
+        endedLine = nil
+      } else if status?.isReady == true {
+        endedLine = cloudIphoneEndLine(next.phone) ?? "The phone stopped."
+      }
       status = next
       loadError = nil
       if !next.isReady {
@@ -497,6 +512,7 @@ final class CloudIphoneModel: ObservableObject {
     defer { stopping = false }
     do {
       _ = try await service.stopCloudIphone(sessionId: sessionId)
+      stoppedHere = true
       link = nil
       linkError = nil
       ADEHaptics.success()
@@ -505,6 +521,8 @@ final class CloudIphoneModel: ObservableObject {
       ADEHaptics.error()
     }
     await refreshStatus()
+    // Stopped from this sheet: the person knows why it is off.
+    if stoppedHere { endedLine = nil; stoppedHere = false }
   }
 
   func screenshot() async {
@@ -672,12 +690,15 @@ func cloudIphoneAllowsNavigation(_ url: URL) -> Bool {
   (url.scheme?.lowercased() == "https" && url.host?.lowercased() == "nomac.app") || cloudIphoneIsAdeViewer(url)
 }
 
+/// NoMac's idle stop, said while the phone runs and before it starts.
+let cloudIphoneIdleRule = "Stops after 5 minutes with no taps or agent use."
+
 /// Why the phone ended, in the phone's words.
 func cloudIphoneEndLine(_ phone: CloudIphoneStatus.Phone?) -> String? {
   guard let phone, phone.state == "ended" else { return nil }
   switch phone.endReason {
   case "stopped": return "You stopped it."
-  case "idle": return "It stopped after 5 minutes with no use."
+  case "idle": return "It stopped after 5 minutes with no taps or agent use."
   case "time_limit": return "It reached its 2-hour limit."
   // No per-phone billing mode reaches the app, and a phone started before
   // credits keeps its minutes: one line that is true for both.
