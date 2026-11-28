@@ -237,7 +237,7 @@ const MOCK_MAC_OFFER: CloudMacOffer = {
   ...CLOUD_MAC_SHAPE,
   creditMilliPerMinute: 500,
   stopAfterIdleMinutes: 5,
-  startSeconds: { min: 20, max: 45 },
+  startSeconds: { min: 60, max: 120 },
   summary: "A macOS computer for Xcode and the iOS Simulator.",
   keeps: "A Mac stops 5 minutes after work ends. Only its 20 GB drive is kept; anything outside it is gone.",
 };

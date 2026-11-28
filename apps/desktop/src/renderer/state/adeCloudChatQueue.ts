@@ -14,11 +14,14 @@
  * dismisses it. The server cannot take back a failed message, so that
  * choice is kept in this browser (`dismissAdeCloudFailedMessage`).
  *
- * Reads ride existing triggers only (a send, the chat opening, the window
- * getting focus). Nothing here polls.
+ * Reads ride existing triggers (a send, the chat opening, the window getting
+ * focus), and while a message in an open chat waits for its computer, a few
+ * more with a growing gap for at most 5 minutes (`QUEUE_REREAD_MS`): the
+ * server moves it on (sent, or waiting for a sign-in) with no event this
+ * window hears. Nothing else polls.
  */
 
-import { useCallback, useEffect, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useRef, useSyncExternalStore } from "react";
 import { CLOUD_CHAT_MESSAGE_MAX_CHARS, type CloudChatQueuedMessage, type CloudWakeOutcome } from "../../../../account-directory/src/cloud/contract";
 import { newClientSendId, queuedMessageOpen } from "../../shared/adeCloud/chatQueue";
 import type { CloudChatSendAnswer } from "../../shared/adeCloudMachine";
@@ -43,6 +46,11 @@ export type AdeCloudChatQueueState = {
 };
 
 const EMPTY: AdeCloudChatQueueState = { messages: [], failed: [], wake: null, readFailed: false };
+
+/** The gaps between the queue's reads while a message waits for its computer; the last repeats. */
+const QUEUE_REREAD_MS = [5_000, 10_000, 20_000, 30_000];
+/** Those reads stop this long after the wait began (the next focus or send reads again). */
+const QUEUE_REREAD_LIMIT_MS = 5 * 60_000;
 
 /** Failed messages the person put back or dismissed, by id. Per browser; the server prunes failed rows after 7 days. */
 const DISMISSED_STORAGE_KEY = "ade.cloudQueue.dismissedFailed.v1";
@@ -333,5 +341,29 @@ export function useAdeCloudChatQueue(args: { pin: OpenProjectBinding | null | un
   }, [chatId, machineKey]);
   // A new computer (`launching`) or a move (`moving`) holds them: nothing wakes.
   const waking = state.messages.some((message) => message.state === "queued") && state.wake?.state !== "launching" && state.wake?.state !== "moving";
+  // While it wakes, the queue reads again with a growing gap, so the row moves on (sent, or a
+  // sign-in it waits for) soon after the server does. Ends when nothing waits, the chat closes, or after the limit.
+  // Keyed on the address and `waking` only (the newest `refresh` through a ref): a re-render never restarts the gaps or the limit.
+  const refreshRef = useRef(refresh);
+  refreshRef.current = refresh;
+  useEffect(() => {
+    if (!waking || !machineKey || !chatId) return;
+    const started = Date.now();
+    let step = 0;
+    let timer: number | null = null;
+    const next = () => {
+      const delay = QUEUE_REREAD_MS[Math.min(step, QUEUE_REREAD_MS.length - 1)]!;
+      step += 1;
+      if (Date.now() - started + delay > QUEUE_REREAD_LIMIT_MS) return;
+      timer = window.setTimeout(() => {
+        refreshRef.current();
+        next();
+      }, delay);
+    };
+    next();
+    return () => {
+      if (timer != null) window.clearTimeout(timer);
+    };
+  }, [chatId, machineKey, waking]);
   return { ...state, address: machineKey && chatId ? { machineKey, chatId } : null, waking, refresh, cancel, dismiss };
 }

@@ -26,6 +26,7 @@ import { CLOUD_COMPUTER_UNAVAILABLE_LABEL, CLOUD_MAC_NAME, cloudMachineAllows, c
 import { deleteCloudLaneWithCheck } from "./deleteCloudLane";
 import { canDeleteIdleComputerAnyway, deleteIdleComputerAnyway, heldIdleEntry, heldIdleSentences } from "./cloudIdleHeld";
 import { forgetCloudComputerStatus, useCloudComputerStatus } from "./useCloudComputerStatus";
+import { cloudLanePendingPower, holdCloudLanePendingPower, useCloudLanePendingPower } from "./cloudLanePendingPower";
 import "../remoteTargets/cloudBrand.css";
 import "../remoteTargets/connections.css";
 import "./cloudLaneStatus.css";
@@ -58,11 +59,13 @@ export function CloudLaneHeaderButton({ laneId, turnRunning, runningKind = "chat
   const scope = useChatRuntimeScope();
   const menu = useAnchoredActionMenu();
   const [sizing, setSizing] = useState(false);
+  // A stop or start asked for here (or in the lane's panel) shows from the click.
+  const pendingPower = useCloudLanePendingPower(computer?.instanceId);
   if (!computer) return null;
   const name = computer.laneName || "this lane";
   const idle = account?.dueForDeletion?.find((entry) => entry.instanceId === computer.instanceId) ?? null;
   const held = heldIdleEntry(idle);
-  const power = cloudLanePower({
+  const power = pendingPower ?? cloudLanePower({
     state: computer.state,
     waking: machine.waking,
     resting: machine.resting,
@@ -70,6 +73,8 @@ export function CloudLaneHeaderButton({ laneId, turnRunning, runningKind = "chat
     macPhase: computer.macPhase ?? null,
     unavailable: computer.unavailable === true,
   });
+  // While it moves between states, the account's list reads again until it rests (bounded in `useCloudMachines`).
+  const settling = power === "waking" || power === "stopping";
   const powerText = computer.unavailable && power === "trouble" ? CLOUD_COMPUTER_UNAVAILABLE_LABEL : cloudLanePowerText(power, computer.macPhase);
   const noun = computer.os === "mac" ? CLOUD_MAC_NAME : `${BRAND.CLOUD_NAME} computer`;
   const title = [
@@ -78,14 +83,20 @@ export function CloudLaneHeaderButton({ laneId, turnRunning, runningKind = "chat
   ].filter(Boolean).join(". ");
 
   const wakeNow = async () => {
+    if (cloudLanePendingPower(computer.instanceId)) return;
     forgetCloudComputerStatus(computer.instanceId);
     // The chat's own wake connects it too, and its failure shows in the chat (with Try again).
     if (machine.resting) {
       await machine.wake();
       return;
     }
+    // A Mac's start (Start, Try again) reads Starting from the click, not after the server answers.
+    const hold = holdCloudLanePendingPower(computer.instanceId, "waking");
+    if (!hold) return;
     const result = await callCloudMachineAction({ instanceId: computer.instanceId, action: "wake" });
-    if (!result?.ok) {
+    if (result?.ok) hold.answered();
+    else {
+      hold.release();
       showToast({
         tone: "warning",
         title: `Couldn't wake ${name}'s computer`,
@@ -124,8 +135,20 @@ export function CloudLaneHeaderButton({ laneId, turnRunning, runningKind = "chat
         />
       ) : null}
       {sizing ? <CloudTierChangeDialog instanceId={computer.instanceId} laneName={name} onClose={() => setSizing(false)} /> : null}
+      {settling ? <CloudLaneSettleWatch /> : null}
     </>
   );
+}
+
+/**
+ * Mounted only while the header's computer moves between states: it keeps the
+ * account's list watched with the settle re-reads (`useCloudMachines`), so the
+ * mark reaches Stopped or On by itself. Unmounted once it rests, and with it
+ * the re-reads stop.
+ */
+function CloudLaneSettleWatch() {
+  useCloudMachines(true);
+  return null;
 }
 
 /**
@@ -143,13 +166,16 @@ export function SessionCloudLaneButton({ session, runtimePin }: { session: Pick<
   const laneId = session.laneId ?? null;
   const computer = useCloudLaneComputer(laneId);
   const boundBinding = useAppStore((state) => state.projectBinding);
+  const pendingPower = useCloudLanePendingPower(computer?.instanceId);
   if (!computer) return null;
+  // A Mac costs nothing from its stop on (asked here, or the server's saving phase).
+  const charged = cloudLanePowerOfState(computer.state) === "awake" && pendingPower !== "stopping" && computer.macPhase !== "stopping";
   return (
     <ChatRuntimeScopeProvider pin={runtimePin} binding={runtimePin ?? boundBinding} laneId={laneId} sessionId={null}>
       <ChatMachineWakeProvider>
         <SessionWakeFailureToast name={computer.laneName || "this lane"} />
         {/* What this computer costs now, next to its cloud button; asleep it costs nothing, so the button's mark says enough. */}
-        {cloudLanePowerOfState(computer.state) === "awake" ? <CloudComputerPriceRow instanceId={computer.instanceId} compact mac={computer.macPhase != null} /> : null}
+        {charged ? <CloudComputerPriceRow instanceId={computer.instanceId} compact mac={computer.macPhase != null} /> : null}
         <CloudLaneHeaderButton laneId={laneId} turnRunning={session.status === "running"} runningKind="session" />
       </ChatMachineWakeProvider>
     </ChatRuntimeScopeProvider>
@@ -248,7 +274,8 @@ function CloudLaneStatusMenu({
         {mac ? (
           // A Mac starts again with its drive; a lost drive can't (its saved work is in Lanes without a computer).
           // A Mac the server can't start now (`unavailable`) offers no start: its line says why.
-          (power === "asleep" || macPhase === "start_failed") && !box?.unavailable && !computer.unavailable ? (
+          // A start already asked for reads "waking": no second one.
+          (power === "asleep" || (macPhase === "start_failed" && power === "trouble")) && !box?.unavailable && !computer.unavailable ? (
             <button type="button" role="menuitem" className="ade-cx-menu-item" onClick={run(onWake)}>
               <span className="ade-cx-menu-icon"><SunHorizon size={13} /></span>
               {macPhase === "start_failed" ? "Couldn't start · Try again" : "Stopped · Start the Mac"}
@@ -419,14 +446,22 @@ export async function keepLaneComputer(instanceId: string, name: string): Promis
  * chats run there, the IPC call, a toast either way, then the list read again.
  */
 export async function sleepLaneComputer(instanceId: string, name: string, running: number, what: CloudSleepRunning = "chats", mac = false): Promise<void> {
+  // One already in flight: its mark and toast say where it is.
+  if (cloudLanePendingPower(instanceId)) return;
   // A Mac's sleep is its stop (the server saves its drive and lets the Mac go).
   if (!(await confirmCloudSleep(mac ? `${name}'s Mac` : `${name}'s computer`, running, what, mac))) return;
+  // The stop takes seconds to answer (a Mac's longer): it reads Stopping from the click, with no second Stop.
+  const hold = holdCloudLanePendingPower(instanceId, "stopping");
+  if (!hold) return;
   const result = await callCloudMachineAction({ instanceId, action: "sleep" });
   if (result?.ok) {
+    hold.answered();
     showToast({ tone: "info", title: mac ? `${name}'s Mac is stopping. Its drive is saved.` : `${name}'s computer is going to sleep.` });
   } else {
+    hold.release();
     showToast({
-      tone: "warning",
+      // A wait the server names (the Mac still saving its drive) is a notice, not a failure.
+      tone: result?.retryLater ? "info" : "warning",
       title: mac ? `Couldn't stop ${name}'s Mac` : `Couldn't put ${name}'s computer to sleep`,
       message: result?.message || `This window can't reach ${BRAND.CLOUD_NAME}. Try it from the ${BRAND.NAME} desktop app.`,
     });

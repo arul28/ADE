@@ -116,7 +116,7 @@ import {
 import { CloudProviderError, cloudErrorMessage, type CloudProvider } from "./provider";
 import { createComputerProvider } from "./computerProvider";
 import { templateDriveFor } from "./macDrives";
-import { hiddenMacInstance, isMacRow, touchMac } from "./macProvider";
+import { hiddenMacInstance, isMacRow, macsStoppedByPerson, touchMac } from "./macProvider";
 import { macIdleStopMinutes, macReaches } from "./macSwitch";
 import {
   accountComputerCount,
@@ -1697,13 +1697,14 @@ async function handleList(env: CloudEnv, userId: string, provider: CloudProvider
       }
     }
   }
+  const personStopped = await macsStoppedByPerson(env, [...rowById.values()]);
   return json({
     data: all
       .filter((instance) => owned.has(instance.id))
       .map((instance) => {
         const row = rowById.get(instance.id);
         if (macHidden && row && isMacRow(row)) return hiddenMacInstance(row);
-        return withUseFacts(withUpdateFacts(instance, row, targets), row);
+        return withUseFacts(withUpdateFacts(instance, row, targets), row, personStopped.has(instance.id));
       }),
   });
 }
@@ -1931,7 +1932,8 @@ async function routeInstance(request: Request, env: CloudEnv, provider: CloudPro
         const instance = await provider.getInstance(instanceId);
         await recordStatus(env, computer, instance.status, now, "seen");
         await laneFactsStatement(env, instanceId, computer, instance.metadata)?.run();
-        return json(withUseFacts(withUpdateFacts(instance, computer, await readUpdateTargets(env)), computer));
+        const personStopped = await macsStoppedByPerson(env, [computer]);
+        return json(withUseFacts(withUpdateFacts(instance, computer, await readUpdateTargets(env)), computer, personStopped.has(instanceId)));
       } catch (error) {
         if (error instanceof CloudProviderError && error.status === 404) await markGone(env, computer, now);
         throw error;

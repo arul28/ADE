@@ -1167,6 +1167,11 @@ export type CloudMachineActionResult = {
    * `message` always says it plainly.
    */
   diskRefusal?: { reason: string };
+  /**
+   * A refusal that passes on its own (the server's `try_again`: a Mac still
+   * saving its drive): a notice to wait, not a failure to report.
+   */
+  retryLater?: boolean;
 };
 
 /**

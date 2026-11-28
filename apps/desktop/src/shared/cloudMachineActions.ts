@@ -51,6 +51,8 @@ export function cloudMachineRefusal(
   if (code === "computer_limit") {
     return { ok: false, blocker: "computer_limit", message, computerLimit: readCloudComputerLimitDetail(refused.detail) };
   }
+  // A wait the server names (a Mac still saving its drive): nothing broke, so no failure.
+  if (code === "try_again") return { ok: false, blocker: null, message, retryLater: true };
   // A disk refusal keeps its reason, so a notice can offer the way out (a bigger size).
   const reason = code === "disk_limit" || code === "needs_paid_plan"
     ? refused.reason ?? (code === "needs_paid_plan" ? "plan_disk" : null)

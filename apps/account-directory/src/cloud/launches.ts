@@ -83,7 +83,7 @@ import {
 } from "./store";
 import { createAnswerOf, type CreateComputerExtras, type CreateComputerOutcome } from "./createOutcome";
 import { launchChannel, readUpdateChannel, readUpdateTargets } from "./updates";
-import { MAC_SIZE, isMacRow, macStateForClient } from "./macProvider";
+import { MAC_SIZE, isMacRow, macStateForClient, macsStoppedByPerson } from "./macProvider";
 import { macReaches } from "./macSwitch";
 import { markKeepLaneStatement } from "./lanesWithoutComputer";
 import type { ServerGitCheck } from "./accountVault";
@@ -529,7 +529,10 @@ export async function withMacFacts(env: CloudEnv, record: CloudLaunchRecord, use
   }
   if (!record.instanceId || !(record.state === "making" || record.state === "joining")) return { ...record, mac: null };
   const row = await env.DB.prepare("select * from cloud_computers where instance_id = ? and deleted_at is null").bind(record.instanceId).first<ComputerRow>();
-  return { ...record, mac: row && isMacRow(row) && row.mac_state !== "running" ? macStateForClient(row) : null };
+  if (!row || !isMacRow(row) || row.mac_state === "running") return { ...record, mac: null };
+  // The person stopped the Mac while its launch still joins: the card says so as Settings does.
+  const personStopped = (await macsStoppedByPerson(env, [row])).has(row.instance_id);
+  return { ...record, mac: macStateForClient(row, personStopped) };
 }
 
 /**

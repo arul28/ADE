@@ -7,6 +7,7 @@ import {
   cloudPricingOf,
 } from "../../../shared/cloudAdPriceWords";
 import { cloudUnitWords } from "../../../shared/cloudUnitWords";
+import { cloudMacPricePerMinute } from "../../../shared/cloudMac";
 import { useAdeCloudLaneComputers } from "../../state/adeCloudLaneIndex";
 import { useCloudAccount } from "../../state/cloudAccountStore";
 import type { CloudLaneRowNote } from "./cloudLanesWithoutComputer";
@@ -15,7 +16,7 @@ const NONE: ReadonlyMap<string, CloudLaneRowNote> = new Map();
 
 /**
  * Pricing v3's quiet word on a cloud lane's header in the Work list: what its
- * computer costs now ("8/h with ads", "10/h · Full price"), with the full
+ * computer costs now ("8/h with ads", "10/h · Full price", a Mac "4/min with ads"), with the full
  * line and the reason as its tooltip. Awake computers only; nothing without
  * Pricing v3.
  *
@@ -37,13 +38,17 @@ export function useCloudLanePriceNotes(): ReadonlyMap<string, CloudLaneRowNote> 
     const next = new Map<string, CloudLaneRowNote>();
     for (const computer of computers) {
       if (computer.state !== "running") continue;
-      const price = byInstance.get(computer.instanceId);
-      if (!price) continue;
+      const listed = byInstance.get(computer.instanceId);
+      if (!listed) continue;
+      // A Mac's price comes an hour from the server and reads a minute ("4/min with ads"), as on every Mac surface.
+      const mac = computer.os === "mac";
+      const price = mac ? cloudMacPricePerMinute(listed) : listed;
+      const unit = mac ? "minute" : "hour";
       const reason = cloudFullPriceReasonLine(price, view);
-      const compact = cloudPriceNowCompact(price, view, words);
+      const compact = cloudPriceNowCompact(price, view, words, unit);
       next.set(computer.laneId, {
         label: reason ? `${compact} · Full price` : compact,
-        title: [cloudPriceNowText(price, view, words), reason].filter(Boolean).join(". "),
+        title: [cloudPriceNowText(price, view, words, unit), reason].filter(Boolean).join(". "),
       });
     }
     const previous = last.current;

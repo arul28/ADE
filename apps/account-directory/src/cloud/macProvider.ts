@@ -40,6 +40,7 @@ import {
   CLOUD_COMPUTER_UNAVAILABLE_SENTENCE,
   CLOUD_LAUNCH_JOIN_TTL_MS,
   CLOUD_MAC_SHAPE,
+  CLOUD_MAC_PERSON_STOPPING_SENTENCE,
   CLOUD_MAC_START_FAILED_SENTENCES,
   CLOUD_MAC_STATE_SENTENCES,
   CLOUD_MAC_UNSUPPORTED,
@@ -149,6 +150,28 @@ function providerFailure(event: string, answer: NomacAnswer, meta: Record<string
 
 /* ---- The row's Mac columns ---- */
 
+const NO_PERSON_STOPS: ReadonlySet<string> = new Set();
+
+/**
+ * The Macs among `rows` that save their drive after the person's own stop: a
+ * `stop` logged with the reason `user` since this save began (`mac_state_at`;
+ * `stopMac` writes both in one batch). Work ending, an idle stop or a stop
+ * from before this save never match, so "You stopped the Mac" shows only
+ * after the person's own. A person's Sleep on a Mac is a stop too (a Mac has
+ * no sleep: its status goes to stopped, logged as `stop`), so it says the same,
+ * on purpose. One indexed read for each Mac saving its drive right now, none
+ * otherwise: a stop's save lasts seconds to a few minutes.
+ */
+export async function macsStoppedByPerson(env: CloudEnv, rows: readonly ComputerRow[]): Promise<ReadonlySet<string>> {
+  const saving = rows.filter((row) => isMacRow(row) && row.mac_state === "stopping" && row.mac_state_at != null);
+  if (!saving.length) return NO_PERSON_STOPS;
+  const found = await Promise.all(saving.map((row) => env.DB
+    .prepare("select 1 as hit from cloud_power_log where instance_id = ? and action = 'stop' and reason = 'user' and created_at >= ? limit 1")
+    .bind(row.instance_id, row.mac_state_at)
+    .first<{ hit: number }>()));
+  return new Set(saving.filter((_, index) => found[index] != null).map((row) => row.instance_id));
+}
+
 export type MacRow = ComputerRow;
 
 export function macMetadataOf(row: Pick<ComputerRow, "mac_metadata_json">): Record<string, string> {
@@ -164,15 +187,20 @@ export function macMetadataOf(row: Pick<ComputerRow, "mac_metadata_json">): Reco
 /** What `macStateForClient` reads of a row. */
 export type MacFactsRow = Pick<ComputerRow, "provider" | "mac_state" | "mac_state_at" | "mac_start_failed" | "mac_drive_used_bytes" | "mac_drive_saved_at" | "status_changed_at">;
 
-/** The Mac's state for clients (`CloudInstance.mac`). */
-export function macStateForClient(row: MacFactsRow): CloudMacState {
+/**
+ * The Mac's state for clients (`CloudInstance.mac`). `personStopped`: its stop
+ * was the person's own Stop now (`macsStoppedByPerson`), so a saving Mac says so.
+ */
+export function macStateForClient(row: MacFactsRow, personStopped = false): CloudMacState {
   const state = (row.mac_state as CloudMacStateName | null) ?? "stopped";
   const failed = row.mac_start_failed as CloudMacStartFailure | null;
   const failedSentence = failed && Object.hasOwn(CLOUD_MAC_START_FAILED_SENTENCES, failed) ? CLOUD_MAC_START_FAILED_SENTENCES[failed] : null;
   return {
     state,
     since: row.mac_state_at ?? row.status_changed_at,
-    message: state === "stopped" && failedSentence ? failedSentence : CLOUD_MAC_STATE_SENTENCES[state],
+    message: state === "stopped" && failedSentence ? failedSentence
+      : state === "stopping" && personStopped ? CLOUD_MAC_PERSON_STOPPING_SENTENCE
+      : CLOUD_MAC_STATE_SENTENCES[state],
     ...(state === "stopped" && failedSentence && failed ? { startFailed: true, failure: failed } : {}),
     drive: {
       sizeGb: CLOUD_MAC_SHAPE.driveGb,
