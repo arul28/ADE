@@ -12,7 +12,9 @@ import {
   type ModelDescriptor,
 } from "../../../desktop/src/shared/modelRegistry";
 import { readNewestSnapshot } from "../modelRegistry";
-import { CLOUD_REMOTE_SIGN_IN, type CloudCatalogModel, type CloudCatalogProvider, type CloudModelCatalog } from "./contract";
+import { CLOUD_MODELS_FREE_QUERY, CLOUD_REMOTE_SIGN_IN, type CloudCatalogModel, type CloudCatalogProvider, type CloudModelCatalog } from "./contract";
+import type { GravityEnv } from "./gravity";
+import { inferenceReaches, inferenceSwitch } from "./sponsoredSwitch";
 import { fail, json } from "./http";
 import { reportCloudFailure, type CloudDb } from "./store";
 
@@ -28,8 +30,11 @@ import { reportCloudFailure, type CloudDb } from "./store";
  * OpenCode's group also lists the free models (`free` names their Free page
  * group and tag): the ADE Free Models, and OpenCode Zen's free tier as the
  * newest models.dev snapshot has it (Zen's free models come and go, so the
- * bundled list can't hold them). The list is the same for every account; a
- * client shows ADE Free Models only when the account state has `freeModels`.
+ * bundled list can't hold them). Only a client that asks with
+ * `?freeModels=1` (`CLOUD_MODELS_FREE_QUERY`) gets free rows: an app released
+ * before them gets the list it always had, with nothing it can't run. Of
+ * those, the DAEX Free Models rows come only while their switch reaches the
+ * account; a client still shows them only when the account state has `freeModels`.
  * Free rows need no sign-in: Zen's need no key, and ADE Free Models run on
  * the account's own sign-in.
  */
@@ -38,8 +43,8 @@ import { reportCloudFailure, type CloudDb } from "./store";
 const isLocal = (descriptor: ModelDescriptor): boolean =>
   descriptor.family === "ollama" || descriptor.family === "lmstudio" || descriptor.authTypes.includes("local");
 
-function modelOf(descriptor: ModelDescriptor): CloudCatalogModel {
-  const free = freeModelEntry({ id: descriptor.id });
+function modelOf(descriptor: ModelDescriptor, marksFree: boolean): CloudCatalogModel {
+  const free = marksFree ? freeModelEntry({ id: descriptor.id }) : null;
   return {
     id: descriptor.id,
     displayName: descriptor.displayName,
@@ -66,9 +71,9 @@ function versionOf(providers: CloudCatalogProvider[]): string {
  * Zen's free ones from the snapshot's OpenCode Zen prices, and ADE's own
  * fallback free model when the snapshot has none of them.
  */
-function freeDescriptors(zenModelIds: readonly string[]): ModelDescriptor[] {
+function freeDescriptors(zenModelIds: readonly string[], withAdeFree: boolean): ModelDescriptor[] {
   const ids = [
-    ...ADE_FREE_MODELS.map((model) => model.id),
+    ...(withAdeFree ? ADE_FREE_MODELS.map((model) => model.id) : []),
     ...zenModelIds.filter((id) => modelOnlyRunsInOpenCode("opencode", id)).map((id) => encodeOpenCodeRegistryId("opencode", id)),
     FREE_MODEL_FALLBACK_DEFAULT_ID,
   ];
@@ -78,7 +83,14 @@ function freeDescriptors(zenModelIds: readonly string[]): ModelDescriptor[] {
   });
 }
 
-function buildCatalog(zenModelIds: readonly string[]): CloudModelCatalog {
+/**
+ * Which free rows a list carries: `none` (an app that doesn't know them, the
+ * list it always had), `zen` (OpenCode Zen's free models), `all` (Zen's and
+ * the DAEX Free Models).
+ */
+type FreeRows = "none" | "zen" | "all";
+
+function buildCatalog(zenModelIds: readonly string[], freeRows: FreeRows): CloudModelCatalog {
   const providers: CloudCatalogProvider[] = [];
   for (const provider of MODEL_PROVIDER_GROUPS) {
     const row = CLOUD_REMOTE_SIGN_IN.find((entry) => entry.provider === provider);
@@ -88,12 +100,12 @@ function buildCatalog(zenModelIds: readonly string[]): CloudModelCatalog {
     const usableFallback = fallback && !isLocal(fallback) ? fallback : null;
     // A provider whose list is its CLI's (Cursor, Droid) still offers the model a chat there starts with.
     if (usableFallback && !descriptors.some((descriptor) => descriptor.id === usableFallback.id)) descriptors.unshift(usableFallback);
-    if (provider === "opencode") {
-      for (const descriptor of freeDescriptors(zenModelIds)) {
+    if (provider === "opencode" && freeRows !== "none") {
+      for (const descriptor of freeDescriptors(zenModelIds, freeRows === "all")) {
         if (!descriptors.some((entry) => entry.id === descriptor.id)) descriptors.push(descriptor);
       }
     }
-    const models = descriptors.map(modelOf);
+    const models = descriptors.map((descriptor) => modelOf(descriptor, freeRows !== "none"));
     providers.push({
       provider,
       label: row.label,
@@ -113,7 +125,7 @@ function buildCatalog(zenModelIds: readonly string[]): CloudModelCatalog {
 const CATALOG_TTL_MS = 10 * 60_000;
 /** After a snapshot that can't be read, the next try. */
 const CATALOG_RETRY_MS = 60_000;
-let built: { catalog: CloudModelCatalog; until: number } | null = null;
+let built: { catalogs: Record<FreeRows, CloudModelCatalog>; until: number } | null = null;
 
 /** OpenCode Zen's model ids in the newest models.dev snapshot, or null when it can't be read. */
 async function zenModelIds(env: CloudDb): Promise<string[] | null> {
@@ -126,15 +138,22 @@ async function zenModelIds(env: CloudDb): Promise<string[] | null> {
   }
 }
 
-export async function cloudModelCatalog(env: CloudDb, now = Date.now()): Promise<CloudModelCatalog> {
-  if (built && now < built.until) return built.catalog;
-  const zen = await zenModelIds(env);
-  built = { catalog: buildCatalog(zen ?? []), until: now + (zen ? CATALOG_TTL_MS : CATALOG_RETRY_MS) };
-  return built.catalog;
+export async function cloudModelCatalog(env: CloudDb, freeRows: FreeRows = "all", now = Date.now()): Promise<CloudModelCatalog> {
+  if (!built || now >= built.until) {
+    const zen = await zenModelIds(env);
+    const ids = zen ?? [];
+    built = {
+      catalogs: { none: buildCatalog(ids, "none"), zen: buildCatalog(ids, "zen"), all: buildCatalog(ids, "all") },
+      until: now + (zen ? CATALOG_TTL_MS : CATALOG_RETRY_MS),
+    };
+  }
+  return built.catalogs[freeRows];
 }
 
-/** `GET /cloud/models`. */
-export async function handleCloudModels(request: Request, env: CloudDb): Promise<Response> {
+/** `GET /cloud/models`: free rows only for a client that knows them, DAEX Free Models only where their switch reaches. */
+export async function handleCloudModels(request: Request, env: GravityEnv, userId: string): Promise<Response> {
   if (request.method !== "GET") return fail("not_found", "DAEX Cloud has no such route.", 404);
-  return json(await cloudModelCatalog(env));
+  const knowsFree = new URL(request.url).searchParams.get(CLOUD_MODELS_FREE_QUERY) === "1";
+  const freeRows: FreeRows = !knowsFree ? "none" : (await inferenceReaches(env, userId, await inferenceSwitch(env))) ? "all" : "zen";
+  return json(await cloudModelCatalog(env, freeRows));
 }

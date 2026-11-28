@@ -303,6 +303,13 @@ export const CLOUD_PATHS = {
   freeModelsChat: "/cloud/free-models/v1/chat/completions",
 } as const;
 
+/**
+ * The query field a client sends on `GET /cloud/models` when it knows free
+ * models (their Free page, the DAEX Free Models consent): `?freeModels=1`.
+ * Without it the list has no free rows, as for an app released before them.
+ */
+export const CLOUD_MODELS_FREE_QUERY = "freeModels";
+
 /** The header an ADE Free Models request names its chat in. */
 export const CLOUD_FREE_MODELS_CHAT_HEADER = "X-ADE-Chat-Id";
 

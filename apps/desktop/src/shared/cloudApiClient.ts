@@ -18,6 +18,7 @@ import {
   CLOUD_CHAT_PROOF_MIME,
   CLOUD_CHAT_PROOF_SOURCE_HEADER,
   CLOUD_INSTANCE_HEADER,
+  CLOUD_MODELS_FREE_QUERY,
   CLOUD_PATHS,
   cloudBackupPath,
   cloudCapsulePath,
@@ -400,8 +401,8 @@ export function createCloudApiClient(options: CloudApiClientOptions) {
       request<CloudAccountSignIns>("PUT", `${CLOUD_PATHS.signIns}/${encodeURIComponent(signInId)}`, { body: { key } }),
     removeAccountSignIn: (signInId: string) =>
       request<CloudAccountSignIns>("DELETE", `${CLOUD_PATHS.signIns}/${encodeURIComponent(signInId)}`),
-    /** Models per provider, for a picker before any computer exists. */
-    modelCatalog: () => request<CloudModelCatalog>("GET", CLOUD_PATHS.models),
+    /** Models per provider, for a picker before any computer exists. This app knows free models (their Free page and consent), so it asks for them. */
+    modelCatalog: () => request<CloudModelCatalog>("GET", `${CLOUD_PATHS.models}?${CLOUD_MODELS_FREE_QUERY}=1`),
     /* ---- Lanes kept without a computer (impl-renderer-core; ADE Web) ---- */
     /** The account's lanes whose computer was freed or removed. A server from before them has none (404). */
     lanesWithoutComputer: async () =>
