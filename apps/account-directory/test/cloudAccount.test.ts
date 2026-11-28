@@ -5128,11 +5128,14 @@ describe("ADE Cloud iPhone", () => {
     });
   }
 
-  /** A signed NoMac delivery about phone `id` (labelled for OWNER), started at `startedAt`: ready, unless `type` and `session` say more. */
-  async function nomacDelivery(id: string, startedAt: number, type = "phone.ready", session: Row = {}): Promise<Response> {
+  /**
+   * A signed NoMac delivery about phone `id` (labelled for OWNER), started at `startedAt`: ready, unless `type` and `session` say more.
+   * `data`: what comes beside the session (an end's `reason`).
+   */
+  async function nomacDelivery(id: string, startedAt: number, type = "phone.ready", session: Row = {}, data: Row = {}): Promise<Response> {
     harness.env.NOMAC_WEBHOOK_SECRET = "whsec_test";
     const at = (ms: number) => new Date(ms).toISOString();
-    const raw = JSON.stringify({ id: `evt_${id}_${type}`, type, data: { session: { id, state: "ready", label: `ade:${OWNER}`, device: "iphone", created_at: at(startedAt), ready_at: at(startedAt), ...session } } });
+    const raw = JSON.stringify({ id: `evt_${id}_${type}`, type, data: { ...data, session: { id, state: "ready", label: `ade:${OWNER}`, device: "iphone", created_at: at(startedAt), ready_at: at(startedAt), ...session } } });
     const t = Math.floor(clock / 1000);
     const v1 = createHmac("sha256", "whsec_test").update(`${t}.${raw}`).digest("hex");
     return handleNomacWebhook(new Request("https://directory.test/cloud/nomac/webhook", { method: "POST", headers: { "nomac-signature": `t=${t},v1=${v1}` }, body: raw }), harness.env, clock);
@@ -5148,6 +5151,15 @@ describe("ADE Cloud iPhone", () => {
     // Its final charge: 5 minutes at 400, into the balance once.
     expect(Number(harness.row("select used_milli from cloud_accounts where user_id = ?", OWNER).used_milli)).toBe(usedBefore + 2_000);
     expect(phoneCreditMilliOf({ ...harness.row("select * from cloud_phones where phone_id = 'ses_floor'"), state: "live", ready_at: startedAt } as never, clock)).toBe(2_000);
+  });
+
+  it("a phone NoMac ended keeps the reason its webhook gives beside the session (the session carries none)", async () => {
+    seedPhoneAccount();
+    const startedAt = clock - 5 * 60_000;
+    seedPhone("ses_idle", 0, startedAt, "live", true);
+    const ended = { state: "stopped", shutdown_at: new Date(clock).toISOString(), cost: { billed_seconds: 300, accrued_microunits: "0" } };
+    expect((await nomacDelivery("ses_idle", startedAt, "phone.ended", ended, { reason: "idle" })).status).toBe(200);
+    expect(harness.row("select state, end_reason from cloud_phones where phone_id = 'ses_idle'")).toEqual({ state: "ended", end_reason: "idle" });
   });
 
   it("a phone found with no row (its start's answer was lost) is billed in credits", async () => {
@@ -7862,6 +7874,14 @@ describe("Pricing v3's ad price", () => {
     const used = () => liveUsedMilli(harness.row("select * from cloud_accounts where user_id = ?", OWNER) as never, [computer(harness, MAC) as never], clock);
     /** NoMac ends the session at `at`; the next tick hears it. */
     const endAt = (at: number) => Object.assign(session, { state: "ended", shutdown_at: new Date(at).toISOString() });
+    /** NoMac's signed delivery of `type` about the session (as `delivered` says), at `clock`; `data`: what comes beside it. */
+    const macDelivery = (type: string, data: Row = {}, delivered: Row = {}) => {
+      harness.env.NOMAC_WEBHOOK_SECRET = "whsec_test";
+      const raw = JSON.stringify({ id: `evt_${type}`, type, data: { ...data, session: { ...session, ...delivered } } });
+      const t = Math.floor(clock / 1000);
+      const v1 = createHmac("sha256", "whsec_test").update(`${t}.${raw}`).digest("hex");
+      return handleNomacWebhook(new Request("https://directory.test/cloud/nomac/webhook", { method: "POST", headers: { "nomac-signature": `t=${t},v1=${v1}` }, body: raw }), harness.env, clock);
+    };
 
     // How it ends: NoMac ends it, the person stops it, or DAEX's zero stop. Each logs its own reason (the launch end
     // and the owner report read it) and settles the stretch once.
@@ -7943,13 +7963,8 @@ describe("Pricing v3's ad price", () => {
       expect(priced(MAC)).toEqual({ rate: 500 * 60, adFull: null });
       const before = usedMilli(harness);
       // NoMac says ready, signed as NoMac signs.
-      harness.env.NOMAC_WEBHOOK_SECRET = "whsec_test";
       clock = t0 + 10_000;
-      const raw = JSON.stringify({ id: "evt_mac_ready", type: "mac.ready", data: { session: { ...session, ready_at: new Date(clock).toISOString() } } });
-      const t = Math.floor(clock / 1000);
-      const v1 = createHmac("sha256", "whsec_test").update(`${t}.${raw}`).digest("hex");
-      const delivered = await handleNomacWebhook(new Request("https://directory.test/cloud/nomac/webhook", { method: "POST", headers: { "nomac-signature": `t=${t},v1=${v1}` }, body: raw }), harness.env, clock);
-      expect(delivered.status).toBe(200);
+      expect((await macDelivery("mac.ready", {}, { ready_at: new Date(clock).toISOString() })).status).toBe(200);
       expect(computer(harness, MAC)).toMatchObject({ status: "running", awake_since: clock });
       expect(priced(MAC)).toEqual({ rate: 400 * 60, adFull: 500 * 60 });
       // Stopped 50 s in, before any tick: one minute, at the price with ads.
@@ -7957,6 +7972,15 @@ describe("Pricing v3's ad price", () => {
       await tickAt(clock + 55_000);
       expect(computer(harness, MAC).status).toBe("stopped");
       expect(usedMilli(harness) - before).toBe(400);
+    });
+
+    it("a Mac NoMac ended keeps the reason its webhook gives on its session row (NoMac's session read carries none)", async () => {
+      seedMac();
+      endAt(t0 + 30_000);
+      clock = t0 + 31_000;
+      expect((await macDelivery("mac.ended", { reason: "idle" })).status).toBe(200);
+      expect(computer(harness, MAC).status).toBe("stopped");
+      expect(harness.row("select end_reason from cloud_mac_sessions where session_id = 'ses_mac'")).toEqual({ end_reason: "idle" });
     });
 
     it("a queued Mac charges nothing; its charge starts at the tick that sees it ready", async () => {

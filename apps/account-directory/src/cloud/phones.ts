@@ -78,7 +78,7 @@ import {
 } from "./contract";
 import { readBoundedBody, sha256Hex } from "../sinkUtils";
 import { CLOUD_PLANS } from "./plans";
-import { forgetNomacLabel, nomacSignatureValid, phoneLabelFor, sessionOf, userIdOfLabel } from "./phoneNomac";
+import { forgetNomacLabel, nomacSignatureValid, phoneLabelFor, sessionOf, userIdOfLabel, webhookEndReason } from "./phoneNomac";
 import { LIVE_STATES, isoMs, sentryCode, type PhoneRead, type PhoneSession, type PhoneWhere } from "./phoneProvider";
 import { forgetRevylAccount } from "./phoneRevyl";
 import { isRevylBuildAction, routeRevylBuild, type RevylBuildEnd } from "./phoneRevylBuild";
@@ -1106,7 +1106,10 @@ export async function handleNomacWebhook(request: Request, env: CloudEnv, now: n
 
   try {
     if (type.startsWith("phone.")) {
-      const session = sessionOf(event?.data?.session);
+      const given = sessionOf(event?.data?.session);
+      // The end's reason comes beside the session (`data.reason`), never in it: the row and the analytics keep it.
+      const reason = type === "phone.ended" ? webhookEndReason(event.data) : null;
+      const session = given && reason && !given.ended?.reason ? { ...given, ended: { ...given.ended, reason } } : given;
       const known = session ? await updatePhone(env, session, now) : null;
       if (session && known && type === "phone.ended" && !known.wasEnded) {
         const account = await env.DB.prepare("select plan, paid_plan, stripe_status from cloud_accounts where user_id = ?")
