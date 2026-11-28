@@ -52,7 +52,8 @@ function ownerNavigationDependencies() {
     deliverRemote: vi.fn(async () => undefined),
     openAsleepOnAdeCloud: vi.fn(async (_error: unknown, _ownership: unknown, _request: AppNavigationRequest) => false),
     isConnected: vi.fn((_machineKey: string) => false),
-    readSavedChatAccount: vi.fn(async (_machineKey: string, _chatId: string | null) => ({ copy: null, computerDeleted: null })),
+    readSavedChatAccount: vi.fn(async (_machineKey: string, _chatId: string | null) => ({ copy: null, computerDeleted: null, instanceId: null })),
+    cloudComputerGone: vi.fn(async (_machineKey: string, _instanceId: string | null): Promise<boolean | null> => null),
     openSavedChat: vi.fn(async () => undefined),
   };
 }

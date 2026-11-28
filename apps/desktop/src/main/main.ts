@@ -10722,6 +10722,7 @@ app.whenReady().then(async () => {
         }, ownedRequest),
         isConnected: (accountMachineKey) => ipcBridge?.connectedMachineKeys().some((key) => sameMachineKey(key, accountMachineKey)) ?? false,
         readSavedChatAccount: (machineKey, chatId) => readSavedChatAccount(machineKey, chatId),
+        cloudComputerGone: (machineKey, instanceId) => cloudComputerGone(machineKey, instanceId),
         openSavedChat: (copy, ownedRequest) => openSavedChatCopy(copy, ownedRequest, acquireRemoteAttentionHost),
       });
       if (handledByOwner) return;
@@ -11253,7 +11254,10 @@ app.whenReady().then(async () => {
 
   /** The account's answer about a chat whose computer may be gone; no answer when the bridge isn't up. */
   const readSavedChatAccount = async (machineKey: string, chatId: string | null): Promise<SavedChatAccountRead> => (
-    await ipcBridge?.readSavedChatAccount(machineKey, chatId) ?? { copy: null, computerDeleted: null }
+    await ipcBridge?.readSavedChatAccount(machineKey, chatId) ?? { copy: null, computerDeleted: null, instanceId: null }
+  );
+  const cloudComputerGone = async (machineKey: string, instanceId: string | null): Promise<boolean | null> => (
+    await ipcBridge?.cloudComputerGone(machineKey, instanceId) ?? null
   );
 
   /**
@@ -11392,6 +11396,7 @@ app.whenReady().then(async () => {
           checkFirst: !item.machine.online,
         }, {
           readAccount: readSavedChatAccount,
+          computerGone: cloudComputerGone,
           openOnMachine: () => openAttentionItemOnMachine(item, request, accountMachineKey, targetId, takeHost, (host) => {
             if (host.opened) spare.host = host;
           }),

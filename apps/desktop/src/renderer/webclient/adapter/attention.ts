@@ -44,6 +44,7 @@ import { CloudApiError } from "../../../shared/cloudApiClient";
 import { normalizeGitRemoteIdentity } from "../../../shared/crossMachineHandoff";
 import { AdeExpectedError } from "../../../shared/expectedError";
 import {
+  computerGoneByOwnRead,
   openOnMachineOrSavedCopy,
   readSavedChatAccount,
   SAVED_CHAT_NO_REPOSITORY_MESSAGE,
@@ -1044,22 +1045,26 @@ export function createAttentionNamespace(
 
     async openItem(item: AttentionItem) {
       const api = accountClient.cloudApi();
-      // The desktop's rule: an offline machine may be gone, and only the
-      // account's confirmed answer (the saved chats' state, or the
-      // computer's own read) says so. Its chat then opens from the saved
-      // copy and nothing pairs; a pair that fails opens the saved copy too.
+      // The desktop's rule: an offline machine may be gone, and only its
+      // saved chats' own answer skips the pair. Its chat then opens from the
+      // saved copy; a pair that fails opens the saved copy too, and the
+      // computer's own read only picks the sentence after a failed pair.
       await openOnMachineOrSavedCopy({
         machineKey: item.machine.accountMachineKey?.trim() || null,
         chatId: item.destination.kind === "session" ? item.destination.sessionId : null,
         checkFirst: !item.machine.online,
       }, {
-        readAccount: (machineKey, chatId) => (api ? readSavedChatAccount(machineKey, chatId, {
-          listSavedChats: (args) => api.savedChats(args).catch(() => null),
+        readAccount: (machineKey, chatId) => (api
+          ? readSavedChatAccount(machineKey, chatId, { listSavedChats: (args) => api.savedChats(args).catch(() => null) })
+          : Promise.resolve({ copy: null, computerDeleted: null, instanceId: null })),
+        computerGone: (machineKey, instanceId) => (api ? computerGoneByOwnRead(machineKey, instanceId, {
           // The web keeps no computer list: the computer's own read answers.
           liveComputerListed: () => false,
-          savedSessionInstanceId: async (key) => (
-            (await api.savedSessions({ machineKey: key }).catch(() => null))?.sessions.find((row) => row.instanceId)?.instanceId ?? null
-          ),
+          savedSessionInstanceId: async (key) => {
+            const named = ((await api.savedSessions({ machineKey: key }).catch(() => null))?.sessions ?? []).filter((row) => row.instanceId);
+            named.sort((a, b) => b.updatedAt - a.updatedAt);
+            return named[0]?.instanceId ?? null;
+          },
           ownRead: async (instanceId) => {
             try {
               return await api.computer(instanceId);
@@ -1067,7 +1072,7 @@ export function createAttentionNamespace(
               return error instanceof CloudApiError && error.status === 404 ? null : undefined;
             }
           },
-        }) : Promise.resolve({ copy: null, computerDeleted: null })),
+        }) : Promise.resolve(null)),
         openOnMachine: () => openOnOwnerMachine(item),
         openSavedChat: (copy) => openSavedChatOnWeb(copy, item),
       });

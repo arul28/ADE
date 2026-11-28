@@ -1,20 +1,27 @@
-import { useEffect, useMemo, useSyncExternalStore } from "react";
+import { useEffect, useMemo, useState, useSyncExternalStore } from "react";
 
 /**
  * Which offline Activity machines are deleted ADE Cloud computers, so their
  * rows say so (the chats are saved) instead of "last-known state from an
  * offline machine". The account answers from a machine's saved chats (a
  * read, never a wake): one row is enough, since the computer's state is the
- * machine's. Every answer is asked again after a while, "deleted" too: a
- * lane that moved keeps its machine key, and a live computer with that key
- * wins on the server.
+ * machine's.
+ *
+ * Every answer is asked again once it is 5 minutes old, "deleted" too: a lane
+ * that moved keeps its machine key, and a live computer with that key wins on
+ * the server. Only a mounted caller asks, and the callers are the Activity
+ * surfaces that unmount when closed (the header popover, the Activity pane,
+ * the detail sheet), for their offline machines' rows. With none open, or no
+ * offline rows, nothing runs. While one shows, a single timer waits for the
+ * oldest ask to turn 5 minutes old; each run is one `limit: 1` saved-chats
+ * read per machine whose ask is that old.
  */
 
 const ASK_AGAIN_MS = 5 * 60_000;
-/** How often mounted rows look for an answer that has grown old (an ask only goes out for one). */
-const LOOK_AGAIN_MS = 60_000;
 
-const answers = new Map<string, { deleted: boolean; atMs: number }>();
+const answers = new Map<string, { deleted: boolean }>();
+/** When each machine was last asked, answered or not: a failed read waits as long as an answer. */
+const askedAtMs = new Map<string, number>();
 const asking = new Set<string>();
 const listeners = new Set<() => void>();
 let version = 0;
@@ -30,13 +37,14 @@ function ask(machineKey: string): void {
   const list = window.ade?.cloud?.savedChats?.list;
   const key = machineKey.toLowerCase();
   if (!list || asking.has(key)) return;
-  const known = answers.get(key);
-  if (known && Date.now() - known.atMs < ASK_AGAIN_MS) return;
+  const askedAt = askedAtMs.get(key);
+  if (askedAt != null && Date.now() - askedAt < ASK_AGAIN_MS) return;
   asking.add(key);
+  askedAtMs.set(key, Date.now());
   void list({ machineKey, limit: 1 })
     .then((page) => {
       // Null is "couldn't ask": keep what was known.
-      if (page) answers.set(key, { deleted: page.chats[0]?.computer?.state === "deleted", atMs: Date.now() });
+      if (page) answers.set(key, { deleted: page.chats[0]?.computer?.state === "deleted" });
     })
     .catch(() => undefined)
     .finally(() => {
@@ -51,14 +59,23 @@ export function useDeletedCloudComputers(machineKeys: readonly (string | null | 
   const keys = [...new Set(machineKeys.map((key) => key?.trim() ?? "").filter(Boolean))].sort();
   const signature = keys.join("\n");
   const seen = useSyncExternalStore(subscribe, readVersion);
+  // A timer that fired runs the effect again, which sets the next one.
+  const [tick, setTick] = useState(0);
   useEffect(() => {
     if (!signature) return;
-    const askAll = () => { for (const key of signature.split("\n")) ask(key); };
-    askAll();
-    // While rows show, each answer is asked again once it is old.
-    const timer = window.setInterval(askAll, LOOK_AGAIN_MS);
-    return () => window.clearInterval(timer);
-  }, [signature]);
+    const shown = signature.split("\n");
+    for (const key of shown) ask(key);
+    // One timer, for the oldest ask among the shown machines. An ask still
+    // out sets none: its answer changes `seen`, which runs this again.
+    let dueAtMs = Number.POSITIVE_INFINITY;
+    for (const key of shown) {
+      const askedAt = askedAtMs.get(key.toLowerCase());
+      if (askedAt != null && !asking.has(key.toLowerCase())) dueAtMs = Math.min(dueAtMs, askedAt + ASK_AGAIN_MS);
+    }
+    if (!Number.isFinite(dueAtMs)) return;
+    const timer = window.setTimeout(() => setTick((value) => value + 1), Math.max(0, dueAtMs - Date.now()));
+    return () => window.clearTimeout(timer);
+  }, [signature, seen, tick]);
   return useMemo(() => {
     void seen;
     const deleted = new Set<string>();

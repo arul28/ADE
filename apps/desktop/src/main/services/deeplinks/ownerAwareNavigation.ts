@@ -41,8 +41,10 @@ export type OwnerAwareNavigationDependencies = {
   openAsleepOnAdeCloud(error: unknown, ownership: DeeplinkOwnership, request: AppNavigationRequest): Promise<boolean>;
   /** Whether this desktop holds a live connection to the machine now. */
   isConnected(accountMachineKey: string): boolean;
-  /** What the account says about a chat whose computer may be gone (`openOnMachineOrSavedCopy`). */
+  /** What the machine's saved chats say about a chat whose computer may be gone (`openOnMachineOrSavedCopy`). */
   readSavedChatAccount(machineKey: string, chatId: string | null): Promise<SavedChatAccountRead>;
+  /** After a failed pair: whether the computer's own read answers gone (`computerGoneByOwnRead`). */
+  cloudComputerGone(machineKey: string, instanceId: string | null): Promise<boolean | null>;
   /** Open the chat from its saved copy, as the Work list shows it. */
   openSavedChat(copy: SavedChatCopy, request: AppNavigationRequest): Promise<void>;
 };
@@ -122,6 +124,7 @@ export async function dispatchOwnerAwareNavigation(
     checkFirst: !deps.isConnected(ownership.accountMachineKey),
   }, {
     readAccount: (machineKey, chatId) => deps.readSavedChatAccount(machineKey, chatId),
+    computerGone: (machineKey, instanceId) => deps.cloudComputerGone(machineKey, instanceId),
     openOnMachine: async () => {
       handle = await deps.openRemote(ownership.accountMachineKey, ownership.projectId, ownedProjectRoot);
     },

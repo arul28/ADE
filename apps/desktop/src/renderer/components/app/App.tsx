@@ -220,7 +220,7 @@ import {
   type AppStoreApi,
 } from "../../state/appStore";
 import { adeCloudProjectForTabId } from "../../state/adeCloudTabs";
-import { isAdeCloudBinding } from "../../../shared/adeCloud/binding";
+import { adeCloudBinding, isAdeCloudBinding } from "../../../shared/adeCloud/binding";
 import { normalizeGitRemoteIdentity } from "../../../shared/crossMachineHandoff";
 import { getDirtyFileTextForWindow } from "../../lib/dirtyWorkspaceBuffers";
 import { filesProjectCacheKey, releaseFilesProjectCaches } from "../files/v2/filesTreeCache";
@@ -1684,22 +1684,30 @@ function AppNavigationBridge() {
         );
         if (showsRepository) return await openFromSavedCopy(sessionId, target.laneId);
         const wasEmpty = !previous && !useAppStore.getState().project;
+        const cloudTabKey = adeCloudBinding(tab).key;
+        const cloudTabWasOpen = useAppStore.getState().openRemoteProjectTabs.some((entry) => entry.key === cloudTabKey);
         const opened = await useAppStore.getState().openAdeCloudProject(tab).then(() => true, () => false)
           && await openFromSavedCopy(sessionId, target.laneId, { toastOnFailure: false });
         if (opened) return true;
         // A failed open leaves the window as it was: one opened for it closes
         // once the sentence has been read, an empty one is empty again, and
-        // one that showed a project shows it again.
+        // one that showed a project shows it again, without the DAEX Cloud
+        // tab this open added.
         showToast({ tone: "error", title: SAVED_CHAT_OPEN_FAILED_MESSAGE });
         const store = useAppStore.getState();
+        const dropAddedTab = () => {
+          if (cloudTabWasOpen) return;
+          store.setOpenRemoteProjectTabs((tabs) => tabs.filter((entry) => entry.key !== cloudTabKey));
+          store.evictProjectState(cloudTabKey);
+        };
         if (target.newWindow) {
           window.setTimeout(() => { void window.ade.app.closeWindow().catch(() => undefined); }, SAVED_COPY_FAILED_CLOSE_MS);
         } else if (wasEmpty) {
           void store.closeProject().catch(() => undefined);
         } else if (previous?.kind === "local") {
-          void store.switchProjectToPath(previous.rootPath).catch(() => undefined);
+          void store.switchProjectToPath(previous.rootPath).then(dropAddedTab, () => undefined);
         } else if (previous) {
-          void store.switchRemoteProject(previous.targetId, previous.projectId).catch(() => undefined);
+          void store.switchRemoteProject(previous.targetId, previous.projectId).then(dropAddedTab, () => undefined);
         }
         return true;
       }

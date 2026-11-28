@@ -235,7 +235,7 @@ import {
 } from "../projects/recentProjectSummary";
 import { authorizeRecentProjectRuntimeRoot } from "../projects/recentProjectRuntimeAuthorization";
 import { parseAttentionItem } from "../attention/attentionItemRouting";
-import { readSavedChatAccount, type SavedChatAccountRead } from "../../../shared/savedChatRoute";
+import { computerGoneByOwnRead, readSavedChatAccount, type SavedChatAccountRead } from "../../../shared/savedChatRoute";
 import { CLOUD_MACHINE_KEY_METADATA } from "../../../shared/cloudMachineOfInstance";
 import { lookUpCloudInstance } from "../adeCloud/cloudPendingCreates";
 import { createUserActivityProbe } from "../attention/userActivityProbe";
@@ -15060,29 +15060,37 @@ export function registerIpc({
       return lanes.some((lane) => lane.laneId === laneId);
     },
     /**
-     * What the account says about a chat whose computer may be gone (reads,
-     * no wake): its saved copy, and whether its ADE Cloud computer is
-     * confirmed deleted. Confirmed means the saved chats' own state, else the
-     * computer's own read (404 or `deleted`) found by an id its saved chats
-     * or CLI copies name; a live computer with the same machine key wins (a
-     * move keeps the key). A machine list is never asked: one that leaves a
-     * live computer out (capped, late) must not read as its delete.
+     * What a machine's saved chats say about a chat whose computer may be
+     * gone (an account read, no wake): its saved copy and the server's own
+     * answer about the computer (`readSavedChatAccount`). No machine list is
+     * asked. No answer within the deadline is "can't say", never "gone".
      */
     async readSavedChatAccount(machineKey: string, chatId: string | null): Promise<SavedChatAccountRead> {
-      const read = readSavedChatAccount(machineKey, chatId, {
-        listSavedChats: (args) => cloudSavedChats.listSavedChats(args),
+      const read = readSavedChatAccount(machineKey, chatId, { listSavedChats: (args) => cloudSavedChats.listSavedChats(args) });
+      return await withDeadline(read, ATTENTION_ACCOUNT_READ_MS).catch((error: unknown) => {
+        getCtx().logger.warn("attention.account_read_failed", { read: "saved_chat", error: getErrorMessage(error) });
+        return { copy: null, computerDeleted: null, instanceId: null };
+      });
+    },
+    /**
+     * After a failed pair: whether the computer's own read answers gone
+     * (`computerGoneByOwnRead`), for the sentence only. A live computer on a
+     * list read in the last 5 minutes answers "not gone".
+     */
+    async cloudComputerGone(machineKey: string, instanceId: string | null): Promise<boolean | null> {
+      const read = computerGoneByOwnRead(machineKey, instanceId, {
         liveComputerListed: (key) => (cloudMachines.recentInstances(SAVED_CHAT_LIVE_LIST_MS) ?? []).some((instance) => (
           instance.status !== "deleted" && sameMachineKey(instance.metadata[CLOUD_MACHINE_KEY_METADATA] ?? "", key)
         )),
         savedSessionInstanceId: (key) => cloudSavedChats.savedSessionInstanceId(key),
-        ownRead: async (instanceId) => {
+        ownRead: async (id) => {
           const client = await cloudClient().catch(() => null);
-          return client ? await lookUpCloudInstance(client, instanceId, getCtx().logger) : undefined;
+          return client ? await lookUpCloudInstance(client, id, getCtx().logger) : undefined;
         },
       });
       return await withDeadline(read, ATTENTION_ACCOUNT_READ_MS).catch((error: unknown) => {
-        getCtx().logger.warn("attention.account_read_failed", { read: "saved_chat", error: getErrorMessage(error) });
-        return { copy: null, computerDeleted: null };
+        getCtx().logger.warn("attention.account_read_failed", { read: "own_read", error: getErrorMessage(error) });
+        return null;
       });
     },
     /** Account machine keys of the machines this desktop is connected to now. */

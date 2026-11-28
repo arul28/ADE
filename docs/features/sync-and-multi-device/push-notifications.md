@@ -336,14 +336,16 @@ because recovery branches on it.
 
 `openOnMachineOrSavedCopy` picks the route, for Activity, deeplinks and the
 web alike. For a machine that isn't connected (an offline Activity item, a link
-to a machine this desktop holds no connection to) it first asks the account,
-with reads that wake nothing (`readSavedChatAccount`). Only a confirmed answer
-says a computer is deleted: the saved chats' own `computer` state (the server
-lets a live computer with the same machine key win), else, when no saved chat
-says, the computer's own read by an id its saved chats or CLI copies name (404
-or `deleted`), after a live computer on a recent list answers "not deleted". A
-machine list that leaves the computer out is never asked: it can be capped or
-late. A confirmed deleted computer is never paired: the chat opens from its
+to a machine this desktop holds no connection to) it first reads the machine's
+saved chats (`readSavedChatAccount`, one account read that wakes nothing,
+capped at 6 s). Only their own `computer` state skips the pair (the server lets
+a live computer with the same machine key win). A machine list that leaves the
+computer out is never asked: it can be capped or late. The computer's own read
+(`computerGoneByOwnRead`: 404 or `deleted`, by the newest id its saved chats or
+CLI copies name, after a live computer on a recent list answers "not gone")
+runs only after a failed pair, to pick the sentence: the id can be an older
+computer's when a lane moved and kept its machine key, so it never skips a pair.
+A computer its saved chats name deleted is never paired: the chat opens from its
 saved copy, and any other row (a CLI session, a PR, a lane link) fails with one
 sentence. Otherwise the machine is paired as before; when that fails (asleep,
 unreachable) the saved copy opens, then the sleeping computer's repository on
@@ -356,8 +358,10 @@ they were: an unused window main opened closes, an empty window is empty
 again, a window opened for the DAEX Cloud tab closes after the toast, and a web
 tab that showed a project shows it again. The panel, the header note and the
 detail sheet label a deleted computer's rows "computer deleted, chats saved"
-(`useDeletedCloudComputers`, asked again every 5 minutes), not "last-known
-state". On the phone the Activity drawer opens a row whose saved chats name
+(`useDeletedCloudComputers`), not "last-known state". It asks only while the
+header popover, the Activity pane or the detail sheet is open and shows an
+offline machine's rows (they unmount when closed), with one timer for the oldest
+ask: one `limit: 1` saved-chats read per machine every 5 minutes, "deleted" too. On the phone the Activity drawer opens a row whose saved chats name
 the computer deleted from its saved copy in Work (`KeptCloudLane.openChat`),
 and a row with no saved copy says the computer is gone, with no retry.
 
