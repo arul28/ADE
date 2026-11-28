@@ -37,9 +37,12 @@ import { BRAND } from "../../../../shared/brand";
  *
  * An ADE Free Models chat (`shared/adeFreeModels.ts`) shows the same cards on
  * any machine and any plan, once the account said yes to their sheet: those
- * models are paid for by these cards. It asks with no ADE Cloud computer
- * (`instanceId` null), in the free models' own format, and never shows the
- * Free plan's question or notice (the sheet was the question).
+ * models are paid for by these cards. It asks in the free models' own format,
+ * and never shows the Free plan's question or notice (the sheet was the
+ * question). It names the chat's DAEX Cloud computer and the cloud iPhone it
+ * holds, as any chat does: under Pricing v3 the server counts the request as
+ * the proof that gives them the ad price. On the person's own computer both
+ * are null.
  *
  * Pricing v3 (the account state carries `pricing`): ads show in chats on a
  * cloud computer on every plan, and in a chat on the person's own computer
@@ -149,7 +152,8 @@ export function SponsoredReplySlot({ instanceId, sessionId, events, turnActive, 
     if (freeModels?.consent !== "granted") return null;
     return (
       <SponsoredReplySlotOn
-        instanceId={null}
+        instanceId={instanceId}
+        phoneId={phoneId}
         viewerInstanceId={cloudCardsOn ? instanceId : null}
         sessionId={sessionId}
         events={events}
@@ -232,7 +236,7 @@ function SponsoredReplySlotOn({
   adsNotice?: { view: CloudAdsView; account: Pick<CloudAccountState, "sponsored"> } | null;
   /** An ADE Free Models chat: a reply refused for no cards still gets its card (`lastFinishedTurn`). */
   pausedRecovery?: boolean;
-  /** The ADE Cloud computer the card is asked for; null for an ADE Free Models chat, on any machine. */
+  /** The ADE Cloud computer the chat runs on, which the card's request names (its ad price's proof); null on the person's own machine. */
   instanceId: string | null;
   /** The ADE Cloud computer whose Index hears that someone watches it, or null. */
   viewerInstanceId: string | null;

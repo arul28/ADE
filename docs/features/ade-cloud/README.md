@@ -493,7 +493,10 @@ settings (`scripts/cloud-owner.mjs set ...`). The shared contract is the
   fills too) and a sent message (`POST /cloud/sponsored/sent`). Each restarts
   that computer's (or iPhone's, through `phoneId`) window. One (account, chat,
   turn or message) counts once on any number of devices (`cloud_ad_proofs`), and
-  only for the caller's own computer. Apps send `/sent` only while the account
+  only for the caller's own computer. A DAEX Free Models chat's ad request
+  names its chat's computer and held iPhone like any chat's (desktop and web
+  `SponsoredReplySlot`, phone `WorkSponsoredCards`); on the person's own
+  computer both are null. Apps send `/sent` only while the account
   state has `pricing`; a caller Pricing v3 does not reach gets a cheap 404.
   `/sent` has its own rate bucket (`sponsored_sent`, 60 a minute).
 - **Bounds on a message's proof** (`adProof.ts`; a proof is the app's word,
