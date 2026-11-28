@@ -22,6 +22,8 @@ import {
   cloudLaneColorOf,
 } from "./contract";
 import { ROW_ID, UNREADABLE_REQUEST_MESSAGE, fail, json, pageCursorOf, pageCursorSql, readJson } from "./http";
+import { lastLaneSizeIds } from "./lanesWithoutComputer";
+import { macReaches } from "./macSwitch";
 import { rewardAfterCloudChat } from "./referrals";
 import { captureCloudSafety, type CloudWaitUntil } from "./analytics";
 import { logCloud, moveQueuedMessagesStatement, ownMachineMoveTarget, ownedComputer, warnCloud, type CloudEnv } from "./store";
@@ -656,13 +658,17 @@ async function savedChatComputers(
   logged.sort((a, b) => a.created_at - b.created_at);
   const reasons = new Map<string, string>();
   for (const entry of logged) if (!reasons.has(entry.instance_id)) reasons.set(entry.instance_id, entry.reason);
+  const goneOf = (computer: ComputerRow | undefined) => computer != null && (computer.deleted_at != null || computer.mac_delete_after_save_at != null);
+  // The size a message to a chat whose computer is gone makes (`CloudChatComputer.sizeId`), read only for those chats' lanes.
+  const sizes = await lastLaneSizeIds(env, userId, page.flatMap((row) => (row.lane_id && goneOf(matchOf(row)) ? [row.lane_id] : [])), () => macReaches(env, userId));
   return (row) => {
     const computer = matchOf(row);
     if (!computer) return null;
+    const sizeId = row.lane_id ? sizes.get(row.lane_id) ?? null : null;
     // A launch's Mac that waits only for its delete (`deleteLaunchComputer`) reads as deleted by its launch, as in the computer list.
-    if (computer.deleted_at == null && computer.mac_delete_after_save_at != null) return { state: "deleted", deletedAt: computer.mac_delete_after_save_at, reason: "launch" };
+    if (computer.deleted_at == null && computer.mac_delete_after_save_at != null) return { state: "deleted", deletedAt: computer.mac_delete_after_save_at, reason: "launch", sizeId };
     if (computer.deleted_at == null) return { state: "exists" };
-    return { state: "deleted", deletedAt: computer.deleted_at, reason: computerDeleteReason(reasons.get(computer.instance_id)) };
+    return { state: "deleted", deletedAt: computer.deleted_at, reason: computerDeleteReason(reasons.get(computer.instance_id)), sizeId };
   };
 }
 

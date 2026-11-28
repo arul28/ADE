@@ -190,6 +190,28 @@ export function laneSizeIdOf(shape: { type: string; cpu: number; memory_gb: numb
   return cloudSizeFor(shape.type, shape.cpu, shape.memory_gb)?.tier ?? null;
 }
 
+type LaneShape = { lane_id: string; type: string; cpu: number; memory_gb: number };
+
+/**
+ * Each lane's last size, as a message that continues one of its chats makes it
+ * again (`chatMessages.ts` `laneFactsForChat`): its kept lane record's, else
+ * its newest computer's (deleted ones included). A lane with neither is left
+ * out. Two reads, whatever the number of lanes.
+ */
+export async function lastLaneSizeIds(env: { DB: CloudDb["DB"] }, userId: string, laneIds: readonly string[], macShown: () => Promise<boolean>): Promise<Map<string, CloudLaneSizeId | null>> {
+  if (laneIds.length === 0) return new Map();
+  const lanes = JSON.stringify([...new Set(laneIds)]);
+  const [kept, computers] = await Promise.all([
+    env.DB.prepare("select lane_id, type, cpu, memory_gb from cloud_lanes_without_computer where user_id = ? and lane_id in (select value from json_each(?))").bind(userId, lanes).all<LaneShape>(),
+    env.DB.prepare("select lane_id, type, cpu, memory_gb from cloud_computers where user_id = ? and lane_id in (select value from json_each(?)) order by created_at desc").bind(userId, lanes).all<LaneShape>(),
+  ]);
+  const shapes = new Map<string, LaneShape>();
+  // Kept records first, then each lane's newest computer (rows come newest first).
+  for (const row of [...(kept.results ?? []), ...(computers.results ?? [])]) if (!shapes.has(row.lane_id)) shapes.set(row.lane_id, row);
+  const mac = [...shapes.values()].some((shape) => shape.type === "mac") && await macShown();
+  return new Map([...shapes].map(([laneId, shape]) => [laneId, laneSizeIdOf(shape, mac)]));
+}
+
 function toLane(row: LaneRow, macShown: boolean): CloudLaneWithoutComputer {
   if (row.type === "mac" && !macShown) return { ...toLane({ ...row, type: "default" }, false), ...HIDDEN_MAC_LANE, sizeId: laneSizeIdOf(row, false) };
   return {
