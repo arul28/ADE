@@ -956,10 +956,11 @@ async function restartFailedLaunch(env: CloudEnv, userId: string, launchId: stri
     where launch_id = ? and user_id = ? and state = 'retrying'
   `).bind(deps.now, launchId, userId).run();
   if ((released.meta?.changes ?? 0) !== 1) return null;
-  // Pricing v3: the first message counted as the proof of the computer just deleted (`countStoredFirstProof`).
+  // Pricing v3: the first message counted as the proof of the failed computer, deleted or kept (`countStoredFirstProof`).
   // It moves to the Retry's computer: without this, `firstMessageRate` sees it counted, so the new computer
-  // starts at the full price, and a Free Small at 0 credits is refused. Only the deleted computer's row
-  // goes, so one live computer holds the proof at a time and Retries never add a second ad price. The id is
+  // starts at the full price, and a Free Small at 0 credits is refused. Only the failed computer's row goes,
+  // and a kept computer's ad window ends with it, so one live computer holds the proof at a time and Retries
+  // never add a second ad price. The id is
   // the stored first start's (as `startServerLaunch` counted it), never one the Retry's body names.
   const stored = row.instance_id ? parseJsonColumn<CloudServerLaunchRequest | null>(row.request_json, null, { launchId, column: "request_json" }) : null;
   const firstMessageId = stored?.chat ? stored.chat.messageId ?? launchId : null;

@@ -7769,11 +7769,12 @@ describe("Pricing v3's ad price", () => {
     }
   });
 
-  // A Retry deletes the failed computer the first message was counted for: the message's proof moves to the new computer.
-  it.each<[string, { plan?: "pro"; size?: "medium"; zero?: boolean; retries: number }, { rate: number; adFull: number }]>([
+  // A Retry deletes (or, used, keeps) the failed computer the first message was counted for: the message's proof moves to the new computer.
+  it.each<[string, { plan?: "pro"; size?: "medium"; zero?: boolean; used?: boolean; retries: number }, { rate: number; adFull: number }]>([
     ["Free with ads on, 0 credits, a Small: the Retry starts at the price with ads", { zero: true, retries: 1 }, { rate: 0, adFull: 500 }],
     ["Pro with ads on, a Medium: the Retry's computer is at 800 from its first minute", { plan: "pro", size: "medium", retries: 1 }, { rate: 800, adFull: 1000 }],
     ["Free with ads on, 0 credits, a Small, a second Retry: still one proof, on the live computer", { zero: true, retries: 2 }, { rate: 0, adFull: 500 }],
+    ["Pro with ads on, a Medium the person used: it is kept at the full price, the Retry's computer gets the ad price", { plan: "pro", size: "medium", used: true, retries: 1 }, { rate: 800, adFull: 1000 }],
   ])("a Retry of a launch priced for its first message keeps that price: %s", async (_label, c, price) => {
     harness.env.CLOUD_LAUNCH_JOIN_KEY = "join-key-test";
     harness.insert("cloud_settings", { key: "template_version", value: "ade@3", updated_at: NOW });
@@ -7786,18 +7787,26 @@ describe("Pricing v3's ad price", () => {
     };
     const live = () => harness.rows("select instance_id, multiplier_milli as rate, ad_full_milli as adFull from cloud_computers where deleted_at is null");
     expect((await fromHome("POST", "/cloud/launches", body)).status).toBe(201);
+    const kept: string[] = [];
     for (let retry = 0; retry < c.retries; retry += 1) {
-      const failed = String(live()[0]!.instance_id);
+      const failed = String(live().find((row) => !kept.includes(String(row.instance_id)))!.instance_id);
       harness.exec("update cloud_launches set state = 'failed', error = 'The clone failed.' where launch_id = ?", LAUNCH_ID);
+      if (c.used) {
+        harness.exec("update cloud_launches set computer_used_at = ? where launch_id = ?", NOW, LAUNCH_ID);
+        kept.push(failed);
+      }
       // The provider names each new computer anew.
       const made = { id: `retried${retry}abcd`, status: "running", type: "default", metadata: { ade_request_id: LAUNCH_ID }, resources: { cpu: 2, memory: 4 } };
       harness.net.instances.set(made.id, made);
       harness.net.once.push({ match: /POST .*\/instances$/, reply: harness.net.reply(made, 201) });
       expect((await fromHome("POST", "/cloud/launches", { ...body, retry: true })).status).toBe(201);
-      expect(providerCalls(harness, new RegExp(`DELETE .*/instances/${failed}$`))).toHaveLength(1);
+      expect(providerCalls(harness, new RegExp(`DELETE .*/instances/${failed}$`))).toHaveLength(c.used ? 0 : 1);
     }
-    const rows = live();
+    const rows = live().filter((row) => !kept.includes(String(row.instance_id)));
     expect(rows.map(({ rate, adFull }) => ({ rate, adFull }))).toEqual([price]);
+    // A kept computer's ad window ends with its proof: one computer at the ad price, never two.
+    expect(live().filter((row) => kept.includes(String(row.instance_id))).map(({ rate, adFull }) => ({ rate, adFull })))
+      .toEqual(c.used ? [{ rate: price.adFull, adFull: null }] : []);
     expect(harness.rows("select chat_id, turn_id, instance_id from cloud_ad_proofs")).toEqual([{ chat_id: LAUNCH_ID, turn_id: "msg:first-1", instance_id: rows[0]!.instance_id }]);
     // The owner's report counts the one message once, however many Retries.
     expect(harness.row("select sum(count) as n from cloud_sponsored_days where kind like 'sent:%'").n).toBe(1);
