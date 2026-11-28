@@ -767,6 +767,7 @@ import { cloudDeleteFreezeRefusal, liftCloudDeleteFreeze, liftCloudSleepFreeze }
 import { cloudMoveSendRefusal, isCloudMoveRefusal, isRemoteTurnStart } from "./services/power/cloudMoveMark";
 import { REMOTE_WORK_HOLD_REASON, createCloudRemoteWorkHold } from "./services/power/cloudRemoteWorkHold";
 import { CLOUD_COMPUTER_MOVING_CODE, CLOUD_COMPUTER_MOVING_SENTENCE } from "../../account-directory/src/cloud/contract";
+import { cloudClientHeaders } from "../../desktop/src/shared/cloudClientHeaders";
 import { encodeCodedErrorMessage } from "../../desktop/src/shared/codedError";
 import { isAdeCloudComputer, isAdeCloudMac } from "../../desktop/src/main/services/adeCloud/cloudComputerRules";
 import { endProviderLoginGateHold, holdProviderLoginGate } from "../../desktop/src/main/services/providerLogins/providerLoginHooks";
@@ -31490,7 +31491,7 @@ async function runServe(
           const token = await auth.getAccessToken();
           const response = await fetch(`${base.replace(/\/+$/, "")}/cloud/wake`, {
             method: "clear" in wake ? "DELETE" : "PUT",
-            headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+            headers: { ...cloudClientHeaders(), "content-type": "application/json", authorization: `Bearer ${token}` },
             body: JSON.stringify("clear" in wake ? { instanceId: wake.instanceId } : wake),
             signal: AbortSignal.timeout(15_000),
           });

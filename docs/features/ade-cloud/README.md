@@ -609,7 +609,11 @@ settings (`scripts/cloud-owner.mjs set ...`). The shared contract is the
   request without the header is an older build: on Free it keeps today's
   `sponsored` answer and 7-day look, on a paid plan it gets neither. That path
   goes away once the client minimum passes the first build that sends the
-  header.
+  header. Every client builds it in one place (`shared/cloudClientHeaders.ts`):
+  `cloudApiClient`, the desktop's server provider, the web client's account
+  and billing calls, a brain's timed wake and the DAEX Free Models relay. The
+  web shows `sponsored` and `pricing` from its own account read, never a
+  connected computer's (that computer's country).
 - **The iPhone app** (`apps/ios/ADE/Views/Cloud/CloudAdPrice.swift`): reads
   `pricing` only from its own account read (a machine's copy of the account
   was read from that machine's country). It sends `/sent` only for a message a
