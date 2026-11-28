@@ -726,8 +726,11 @@ the only caller of `inference.trygravity.ai`.
 - **Catalog:** `GET /cloud/models` lists them in OpenCode's group with
   `free: {source: "ade-free", badge: "ad-supported"}`, beside OpenCode Zen's
   free tier (`source: "opencode-zen"`) from the newest models.dev snapshot.
-  The list is the same for every account; clients show DAEX Free Models only
-  with `freeModels` in the account state.
+  Free rows go only to a client that asks with `?freeModels=1` (desktop,
+  web and phone do; an app released before them gets the list it always
+  had), and the DAEX Free Models rows only while their switch reaches the
+  account. Clients still show DAEX Free Models only with `freeModels` in the
+  account state.
 
 ## Referrals and the free plan
 

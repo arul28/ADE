@@ -138,7 +138,7 @@ async function zenModelIds(env: CloudDb): Promise<string[] | null> {
   }
 }
 
-export async function cloudModelCatalog(env: CloudDb, freeRows: FreeRows = "all", now = Date.now()): Promise<CloudModelCatalog> {
+export async function cloudModelCatalog(env: CloudDb, freeRows: FreeRows, now = Date.now()): Promise<CloudModelCatalog> {
   if (!built || now >= built.until) {
     const zen = await zenModelIds(env);
     const ids = zen ?? [];
@@ -154,6 +154,20 @@ export async function cloudModelCatalog(env: CloudDb, freeRows: FreeRows = "all"
 export async function handleCloudModels(request: Request, env: GravityEnv, userId: string): Promise<Response> {
   if (request.method !== "GET") return fail("not_found", "DAEX Cloud has no such route.", 404);
   const knowsFree = new URL(request.url).searchParams.get(CLOUD_MODELS_FREE_QUERY) === "1";
-  const freeRows: FreeRows = !knowsFree ? "none" : (await inferenceReaches(env, userId, await inferenceSwitch(env))) ? "all" : "zen";
+  const freeRows: FreeRows = knowsFree ? await freeRowsFor(env, userId) : "none";
   return json(await cloudModelCatalog(env, freeRows));
+}
+
+/**
+ * Zen's free rows always, and the DAEX Free Models while their switch
+ * reaches the account. A switch that can't be read lists no DAEX Free Models:
+ * the list still answers, with nothing the server would then refuse.
+ */
+async function freeRowsFor(env: GravityEnv, userId: string): Promise<FreeRows> {
+  try {
+    return (await inferenceReaches(env, userId, await inferenceSwitch(env))) ? "all" : "zen";
+  } catch (error) {
+    reportCloudFailure("cloud.models.free_switch_unreadable", { message: error instanceof Error ? error.message : "unknown" });
+    return "zen";
+  }
 }
