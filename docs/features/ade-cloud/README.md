@@ -547,7 +547,9 @@ settings (`scripts/cloud-owner.mjs set ...`). The shared contract is the
   gone (the queue's launch, under the chat's id; not a resting CLI's, which is
   full-price work), or the app's `POST /cloud/instances` with `adProof`.
   One message id counts once on any chat id, so the app's later `/sent` of it
-  is a repeat. The create's reservation already holds the ad rates and the
+  is a repeat, and of two creates naming one message only one gets the ad
+  price (its reservation's write decides; the other is checked and made at
+  the full price). The create's reservation already holds the ad rates and the
   message (`cloud_computers.ad_first_proof`), so a create that died after the
   provider made the computer (a request cut off at the app's timeout) keeps
   that price: the message counts once, at the create, at a replay of it (with
@@ -603,7 +605,9 @@ settings (`scripts/cloud-owner.mjs set ...`). The shared contract is the
     metadata). It holds until the brain's first report with no agent running
     and no full-price work after the first report with an agent running that
     follows the message (the turn it began), whatever the order of other
-    reports; with no turn seen at all, 30 minutes. The brain's busy flag
+    reports; a report written before the message (its `reportedAt`, arriving
+    late) neither begins nor ends that turn. With no turn seen at all, 30
+    minutes. The brain's busy flag
     doesn't decide it: a waiting provider sign-in or a lane launch keeps the
     computer awake but doesn't hold the full price. The computer's sleep
     clears it.
