@@ -4,6 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import type { WorkChatSessionCreatedDetail } from "../../lib/chatSessionEvents";
 import { createDefaultWorkProjectViewState } from "../../state/appStore";
+import { publishAccountStatus } from "../../lib/account";
 import {
   chatCompanionUiStorageKey,
   closeWorkLiveCardForChat,
@@ -3459,6 +3460,38 @@ describe("useWorkSessions — refresh-before-focus ordering", () => {
     await waitFor(() => expect(listSessionsCachedMock).toHaveBeenCalledTimes(2));
 
     expect(result.current.sessions.map((session) => session.id)).not.toContain("session-of-a");
+  });
+
+  it("shows a session read that was on its way when the account first answered at launch", async () => {
+    // The window opens on another machine's copy before the account status
+    // answers: the read in flight is that first account's, not a dropped one.
+    const copyA = {
+      kind: "remote" as const,
+      key: "remote:target-launch:project-launch",
+      targetId: "target-launch",
+      runtimeName: "Studio",
+      projectId: "project-launch",
+      rootPath: "/fake/project",
+      displayName: "Repo",
+    };
+    fakeAppStoreState = { ...fakeAppStoreState, projectBinding: copyA };
+    const firstRead: { answer: ((rows: unknown[]) => void) | null } = { answer: null };
+    listSessionsCachedMock
+      .mockImplementationOnce(() => new Promise((resolve) => { firstRead.answer = resolve; }))
+      // Any read after it never answers: only the first read can show the row.
+      .mockImplementation(() => new Promise(() => {}));
+
+    const { result } = renderHook(() => useWorkSessions());
+    await waitFor(() => expect(firstRead.answer).not.toBeNull());
+
+    await act(async () => {
+      publishAccountStatus({ signedIn: true, userId: "user-launch" } as never);
+      firstRead.answer?.([makeSession("session-at-launch", "lane-1")]);
+    });
+
+    await waitFor(() => expect(result.current.sessions.map((session) => session.id)).toContain("session-at-launch"));
+    listSessionsCachedMock.mockReset();
+    listSessionsCachedMock.mockResolvedValue([]);
   });
 
   it("does not prune warm-cached project tabs using the previous project's session list", async () => {

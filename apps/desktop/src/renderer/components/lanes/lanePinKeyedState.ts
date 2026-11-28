@@ -2,10 +2,11 @@ import { useCallback, useRef, useState } from "react";
 import type { GitHubPrListItem, OpenProjectBinding, PrSummary } from "../../../shared/types";
 import { invalidatePrListCache, listPrsCached } from "../../lib/prReadCache";
 import { setBounded } from "../../../shared/boundedMap";
-import { accountReadStamp, isAccountReadCurrent, type AccountReadStamp } from "../../state/accountScopedStorage";
+import { accountReadStamp, type AccountReadStamp } from "../../state/accountScopedStorage";
 import {
   deleteAccountOwnedKeys,
   isAccountOwnedCopyKey,
+  isReadStillOwned,
   registerAccountOwnedCache,
   useAccountOwnedDropEpoch,
 } from "../../state/accountOwnedCaches";
@@ -75,7 +76,9 @@ export function usePinKeyedCachedState<T>(
   const set = useCallback<PinKeyedSetter<T>>((next, readFor) => {
     const key = pinKeyRef.current;
     if (readFor.pinKey !== key) return;
-    if (isAccountOwnedCopyKey(key) && !isAccountReadCurrent(readFor.account)) return;
+    // Dropped for an account change: the reader's read runs again on the drop
+    // (`useAccountOwnedReadEpoch` in its deps), so this is never left empty.
+    if (!isReadStillOwned(key, readFor.account)) return;
     const epoch = epochRef.current;
     setState((previous) => {
       const base = current(previous, key, epoch) ? previous.value : (key ? cache.entries.get(key) ?? empty : empty);

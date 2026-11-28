@@ -1011,6 +1011,58 @@ describe("RemoteConnectionService", () => {
     }
   });
 
+  it("ends a slow connect's \"connecting\" as still trying, for the newest attempt only, with one dial and a late success", async () => {
+    vi.useFakeTimers();
+    const computer = target("slow-computer", 1_700_000_000);
+    const registry = {
+      list: vi.fn(() => [computer]),
+      get: vi.fn((id: string) => (id === computer.id ? computer : null)),
+    } as unknown as RemoteTargetRegistry;
+    const pool = {
+      connect: vi.fn(async (t: RemoteRuntimeTarget) => connectResult(t)),
+      disconnect: vi.fn(),
+      onHostStorageWait: vi.fn(() => () => {}),
+      onEntryConnected: vi.fn(() => () => {}),
+      onDialFailed: vi.fn(() => () => {}),
+      onEntryEvicted: vi.fn(() => () => {}),
+      ...poolConnectStateStubs(),
+    } as unknown as RemoteConnectionPool;
+    // Each person's Connect waits on a cloud wake that answers only when the test says so.
+    const wakes: Array<(woke: boolean) => void> = [];
+    const wakeForUse = vi.fn(() => new Promise<boolean>((resolve) => wakes.push(resolve)));
+    const service = new RemoteConnectionService(registry, pool, { wakeForUse });
+    const status = () => service.snapshot().connections[0];
+
+    try {
+      const first = service.connect(computer.id, { explicit: true });
+      await vi.advanceTimersByTimeAsync(100_000);
+      // Connect pressed again: this attempt supersedes the first, whose deadline must not end it.
+      const second = service.connect(computer.id, { explicit: true });
+      await vi.advanceTimersByTimeAsync(100_000);
+      expect(status()?.state).toBe("connecting");
+
+      // The newest attempt's deadline: the windows stop reading "connecting", told the dial goes on.
+      await vi.advanceTimersByTimeAsync(100_000);
+      expect(status()?.state).toBe("error");
+      expect(status()?.recovery ?? null).toBeNull();
+      expect(status()?.lastError).toMatch(/taking longer than expected.*still trying/i);
+
+      // The maintenance does not skip an errored machine: it joins the dial in flight.
+      service.probeSavedConnections();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(pool.connect).not.toHaveBeenCalled();
+      expect(status()?.state).toBe("error");
+
+      // The wakes land: the status turns connected with nobody pressing anything.
+      for (const wake of wakes) wake(true);
+      await Promise.all([first, second]);
+      expect(status()?.state).toBe("connected");
+      expect(status()?.lastError).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("redials a machine whose sign-in failed once the signed-in account changes, through the call after the pass too", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     const saved = target("signin-machine", 1_700_000_000);

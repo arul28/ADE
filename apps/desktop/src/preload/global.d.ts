@@ -1390,6 +1390,8 @@ declare global {
         stopBackgroundServiceAndQuit?: (request: StopBackgroundServiceRequest) => Promise<StopBackgroundServiceResult>;
         getLatestRelease: () => Promise<LatestReleaseInfo | null>;
         getProject: () => Promise<ProjectInfo | null>;
+        /** Drops every per-copy read kept in the preload, on a sign-out or another account. */
+        dropAccountOwnedReads?: () => void;
         getWindowSession: () => Promise<{
           windowId: number | null;
           project: ProjectInfo | null;

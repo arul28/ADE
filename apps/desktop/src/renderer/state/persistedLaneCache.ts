@@ -17,7 +17,8 @@ import { isAccountOwnedCopyKey } from "./accountOwnedCaches";
  *   whoever is signed in.
  * - **Another machine's copy** (`remote:<target>:<project>`, a saved binding's
  *   key) is account data: it is saved with the account it was read under (the
- *   list's read stamp, `stampLaneList`) and read back only for that account.
+ *   stamp its cache entry carries, `WarmLaneCache.readFor`) and read back only
+ *   for that account.
  *   A list with no stamp, or a stamp from before an account change, is never
  *   saved. While the account is not known, nothing of it is read or written;
  *   a restore asked for then waits and runs the moment the account is known
@@ -32,7 +33,14 @@ const LANE_CACHE_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 /** Re-save an unchanged list this often, so its `savedAt` never ages out of the TTL while ADE runs. */
 const LANE_CACHE_RESAVE_MS = 60 * 60 * 1000;
 
-export type WarmLaneCache = { lanes: LaneSummary[]; laneSnapshots: LaneListSnapshot[] };
+/**
+ * A project's lane list as the store keeps it between reads, with the read
+ * stamp of the read that produced it (`accountReadStamp()` when it started).
+ * An edit of the list (an optimistic rename or delete) keeps the stamp of the
+ * read it edits. Null: no read is known to have produced it, so another
+ * machine's list with no stamp is never saved.
+ */
+export type WarmLaneCache = { lanes: LaneSummary[]; laneSnapshots: LaneListSnapshot[]; readFor: AccountReadStamp | null };
 
 function normalizeKey(projectRoot: string | null | undefined): string {
   return typeof projectRoot === "string" ? projectRoot.trim() : "";
@@ -51,64 +59,15 @@ function isLaneSummaryCandidate(value: unknown): value is LaneSummary {
     && lane.name.trim().length > 0;
 }
 
-function isThisComputerLaneCacheKey(projectKey: string): boolean {
-  return /^(?:[A-Za-z]:[\\/]|\/|\\\\)/.test(projectKey);
-}
-
 /**
  * Who a saved lane list may be read back for: `null` for this computer's own
  * folders, `{ owner }` for another machine's copy, `undefined` while the
  * account is not known (then nothing account-owned is read or written).
  */
 function laneCacheOwnerFor(projectKey: string): { owner: string | null } | null | undefined {
-  if (isThisComputerLaneCacheKey(projectKey)) return null;
+  if (!isAccountOwnedCopyKey(projectKey)) return null;
   const scope = accountScope();
   return scope === undefined ? undefined : { owner: scope };
-}
-
-/** Whether a project key's lane list is account data (another machine's copy), not this disk's. */
-export function isAccountOwnedLaneCacheKey(projectKey: string | null | undefined): boolean {
-  return isAccountOwnedCopyKey(projectKey);
-}
-
-/**
- * The account a lane list was read under, taken when the read starts: null for
- * this computer's own folders (anyone's), else the account's read stamp.
- */
-export type LaneListReadAccount = AccountReadStamp | null;
-
-export function laneListReadAccount(projectKey: string | null | undefined): LaneListReadAccount {
-  if (!isAccountOwnedLaneCacheKey(projectKey)) return null;
-  watchAccount();
-  return accountReadStamp();
-}
-
-/**
- * Whether a read's answer may still be shown: false once another account (or
- * none) signed in after a known account's read started, because the answer is
- * that account's. A read that started before any account was known has no
- * owner to lose and is shown; it is never saved (`laneCacheOwnerOf`).
- */
-export function laneListReadStillOwned(startedFor: LaneListReadAccount): boolean {
-  if (!startedFor || startedFor.scope === undefined) return true;
-  return isAccountReadCurrent(startedFor);
-}
-
-/**
- * The read stamp of each lane list the store holds, beside the list itself
- * (keyed by the list, so every store and cache entry that shares the list
- * shares its stamp). A list ADE did not stamp has no account to be saved for.
- */
-const laneListStamps = new WeakMap<readonly LaneSummary[], LaneListReadAccount>();
-
-/** Records which account `lanes` was read under (`laneListReadAccount` when its read started). */
-export function stampLaneList(lanes: readonly LaneSummary[], readFor: LaneListReadAccount): void {
-  laneListStamps.set(lanes, readFor);
-}
-
-/** The account `lanes` was read under; undefined when nothing stamped it. */
-export function laneListStamp(lanes: readonly LaneSummary[]): LaneListReadAccount | undefined {
-  return laneListStamps.get(lanes);
 }
 
 /**
@@ -118,9 +77,9 @@ export function laneListStamp(lanes: readonly LaneSummary[]): LaneListReadAccoun
  */
 function laneCacheOwnerOf(
   projectKey: string,
-  readFor: LaneListReadAccount | undefined,
+  readFor: AccountReadStamp | null,
 ): { owner: string | null } | null | undefined {
-  if (!isAccountOwnedLaneCacheKey(projectKey)) return null;
+  if (!isAccountOwnedCopyKey(projectKey)) return null;
   // No stamp: nobody can say whose list it is.
   if (!readFor) return undefined;
   // Read before any account was known: it belongs to none.
@@ -158,7 +117,7 @@ function dropAccountLaneCaches(keepOwner: string | null): void {
       const key = window.localStorage.key(index);
       if (!key?.startsWith(LANE_CACHE_STORAGE_PREFIX)) continue;
       const projectKey = decodeURIComponent(key.slice(LANE_CACHE_STORAGE_PREFIX.length));
-      if (isThisComputerLaneCacheKey(projectKey)) continue;
+      if (!isAccountOwnedCopyKey(projectKey)) continue;
       let owner: unknown;
       try {
         owner = (JSON.parse(window.localStorage.getItem(key) ?? "null") as { owner?: unknown } | null)?.owner;
@@ -172,7 +131,7 @@ function dropAccountLaneCaches(keepOwner: string | null): void {
     // Storage unavailable: nothing was kept.
   }
   for (const projectKey of [...persistedLaneCacheByProject.keys()]) {
-    if (!isThisComputerLaneCacheKey(projectKey)) persistedLaneCacheByProject.delete(projectKey);
+    if (isAccountOwnedCopyKey(projectKey)) persistedLaneCacheByProject.delete(projectKey);
   }
 }
 
@@ -253,9 +212,8 @@ export function readPersistedLaneCache(projectRoot: string | null | undefined): 
     if (!Array.isArray(parsed.lanes)) return null;
     const lanes = parsed.lanes.filter(isLaneSummaryCandidate);
     if (lanes.length === 0) return null;
-    // Read back for the account it was saved for: that account is its stamp.
-    stampLaneList(lanes, ownership ? accountReadStamp() : null);
-    return { lanes, laneSnapshots: [] };
+    // Read back for the account it was saved for (the one signed in now): that is its stamp.
+    return { lanes, laneSnapshots: [], readFor: accountReadStamp() };
   } catch {
     return null;
   }
@@ -264,15 +222,15 @@ export function readPersistedLaneCache(projectRoot: string | null | undefined): 
 /**
  * Saves the lane list for the next launch. Writes nothing on the hosted web
  * client. Another machine's copy is saved with the account `readFor` says it
- * was read under (`laneListReadAccount` when its read started, or the list's
- * `laneListStamp`), only while that account is still the one signed in, and
+ * was read under (its read's stamp, `WarmLaneCache.readFor`), only while that
+ * account is still the one signed in, and
  * never without a stamp: the account current when the write runs is never
  * used. Answers whether it wrote.
  */
 export function persistLaneCache(
   projectRoot: string | null | undefined,
   lanes: LaneSummary[],
-  readFor: LaneListReadAccount | undefined,
+  readFor: AccountReadStamp | null,
 ): boolean {
   const projectKey = normalizeKey(projectRoot);
   if (!projectKey || lanes.length === 0) return false;
@@ -303,7 +261,7 @@ export function persistLaneCache(
 export function persistLaneCacheIfChanged(
   projectRoot: string | null | undefined,
   lanes: LaneSummary[],
-  readFor: LaneListReadAccount | undefined,
+  readFor: AccountReadStamp | null,
 ): void {
   const projectKey = normalizeKey(projectRoot);
   if (!projectKey) return;

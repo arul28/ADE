@@ -6,6 +6,7 @@ import { knownSameGithubUser, type GithubCredentialKeys } from "../github/github
 import {
   githubRefusedBy,
   joinGithubRead,
+  joinKeyedGithubRead,
   passGithubReadSeen,
   watchGithubRead,
   type GithubWatchedRead,
@@ -240,15 +241,8 @@ export function createPrGithubReadCache(
    * A joiner gets what the read saw (its refusals and credentials) as if it
    * had run it; a read a refusal degraded is not reused.
    */
-  const shared = <T>(repo: GitHubRepoRef, what: string, load: () => Promise<T>): Promise<T> => {
-    const key = `${githubRepoKey(repo)}|${what}`;
-    return joinGithubRead((start) => sharedReads.read(key, async () => {
-      const watched = await start();
-      // Callers already waiting still get it, with its refusals.
-      if (watched.seen.refusals.length > 0) sharedReads.delete(key);
-      return watched;
-    }) as Promise<GithubWatchedRead<T>>, load);
-  };
+  const shared = <T>(repo: GitHubRepoRef, what: string, load: () => Promise<T>): Promise<T> =>
+    joinKeyedGithubRead<T>(sharedReads, `${githubRepoKey(repo)}|${what}`, load);
 
   /**
    * Reuses a GraphQL answer while `pull` is unchanged. `settled` says

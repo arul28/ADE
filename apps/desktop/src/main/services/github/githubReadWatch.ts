@@ -97,3 +97,23 @@ export async function joinGithubRead<T>(
   passGithubReadSeen(watched.seen);
   return watched.value;
 }
+
+/**
+ * `joinGithubRead` over a keyed promise cache (`createKeyedPromiseCache`):
+ * one read per key in flight or kept, and an answer a refusal degraded is
+ * forgotten once read (callers already waiting still get it, with its refusals).
+ */
+export function joinKeyedGithubRead<T>(
+  cache: {
+    read(key: string, load: () => Promise<GithubWatchedRead<T>>): Promise<unknown>;
+    delete(key: string): void;
+  },
+  key: string,
+  read: () => Promise<T>,
+): Promise<T> {
+  return joinGithubRead((start) => cache.read(key, async () => {
+    const watched = await start();
+    if (watched.seen.refusals.length > 0) cache.delete(key);
+    return watched;
+  }) as Promise<GithubWatchedRead<T>>, read);
+}

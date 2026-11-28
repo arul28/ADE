@@ -44,6 +44,8 @@ let scope: AccountScope = undefined;
 let watching = false;
 /** Moves on when the account is first known and at each sign-out or change of account (see `accountScopeGeneration`). */
 let generation = 0;
+/** The generation the first answer set; null until the account is first known. */
+let firstAnswerGeneration: number | null = null;
 const scopeListeners = new Set<(next: AccountScope, previous: AccountScope) => void>();
 
 function scopeOf(status: AdeAccountStatus): AccountScope {
@@ -110,8 +112,9 @@ function noteScope(next: AccountScope): void {
   if (next === undefined || next === scope) return;
   const previous = scope;
   scope = next;
-  // A read still on its way started before this answer: its account is not known.
+  // A read still on its way started under the last account (or before any was known).
   generation += 1;
+  if (previous === undefined) firstAnswerGeneration = generation;
   for (const copy of copies) {
     if (previous === undefined) {
       settle(copy);
@@ -195,12 +198,17 @@ export function accountReadStamp(): AccountReadStamp {
 }
 
 /**
- * False once the account changed after the stamp was taken: a sign-in, a
- * sign-out, another account, or the first answer at launch (an answer to a
- * read started before then belongs to no known account).
+ * Whether the answer to a read stamped `stamp` may still be shown: true until
+ * the account changes after the stamp was taken (a sign-out or another
+ * account). A read stamped while the account was not known yet (at launch,
+ * before the status answers) stays current through that first answer, and
+ * only through it: the first account to be known is the one it was read for.
+ * Saving is stricter: a stamp whose `scope` is undefined names no account,
+ * so nothing is saved for it (`laneCacheOwnerOf` in `persistedLaneCache.ts`).
  */
 export function isAccountReadCurrent(stamp: AccountReadStamp): boolean {
-  return stamp.generation === generation;
+  if (stamp.generation === generation) return true;
+  return stamp.scope === undefined && firstAnswerGeneration === generation;
 }
 
 function subscribeAccountScope(onChange: () => void): () => void {

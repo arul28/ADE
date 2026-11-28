@@ -4,10 +4,10 @@ import type { LaneSummary, OpenProjectBinding, RebaseNeed } from "../../../share
 import { foreignLaneKey } from "../../state/laneMachineRouting";
 import { callEachMachine, pinKeys, useEachMachineSubscription } from "../../state/repositoryScope";
 import { isFreshSince } from "../../lib/parkedFreshness";
-import { accountReadStamp, isAccountReadCurrent } from "../../state/accountScopedStorage";
+import { accountReadStamp } from "../../state/accountScopedStorage";
 import {
   deleteAccountOwnedKeys,
-  isAccountOwnedCopyKey,
+  isReadStillOwned,
   registerAccountOwnedCache,
   useAccountOwnedDropEpoch,
 } from "../../state/accountOwnedCaches";
@@ -121,8 +121,9 @@ export function useLaneRebaseNeeds(
     const account = accountReadStamp();
     void callEachMachine(targets, scanRebaseNeedsCoalesced, { tabPinKey }).then((results) => {
       for (const result of results) {
-        // Another machine's scan from before an account change is not this account's.
-        if (isAccountOwnedCopyKey(result.pin.key) && !isAccountReadCurrent(account)) continue;
+        // Another machine's scan from before an account change is not this
+        // account's; the drop re-runs the first scan below (`dropEpoch`).
+        if (!isReadStillOwned(result.pin.key, account)) continue;
         // A machine that cannot scan keeps its rows on each lane's behind count.
         if (result.ok) applyRef.current(result.pin.key, result.value);
       }

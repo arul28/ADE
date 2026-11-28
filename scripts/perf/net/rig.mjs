@@ -23,9 +23,9 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { readPidRecord, stillTheSameProcess, writePidRecord } from "./process-identity.mjs";
-import guardKit from "./rig-guard-kit.cjs";
+import scratchPathGuard from "./scratch-path-guard.cjs";
 
-const { assertScratchPath, canonicalPath, pathsOverlap } = guardKit;
+const { assertScratchPath, canonicalPath, pathsOverlap } = scratchPathGuard;
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, "../../..");
@@ -49,8 +49,8 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const file = (name) => path.join(rig, name);
 
 /**
- * Before anything is deleted: RIG_DIR (every rig destination lives in it) must pass the kit's scratch-path guard
- * (`assertScratchPath`: not the real home, no real ADE home of any channel or the caller's ADE_HOME, none of their
+ * Before anything is deleted: RIG_DIR (every rig destination lives in it) must pass scratch-path-guard.cjs
+ * (`assertScratchPath`: not the real home, no real ADE home of any channel, `~/.ade*` folder or the caller's ADE_HOME, none of their
  * registered projects) and stay clear of the repo and app worktrees; and no copy source may overlap RIG_DIR, or
  * `reset` would delete it before the clone reads it.
  */

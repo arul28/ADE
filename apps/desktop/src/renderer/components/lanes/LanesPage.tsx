@@ -108,7 +108,7 @@ import {
 } from "./lanePinKeyedState";
 import { useGatedReadEffect, usePageReadGate } from "../app/pageReadGate";
 import { usePageKeydown } from "../app/usePageKeydown";
-import { useAccountOwnedDropEpoch } from "../../state/accountOwnedCaches";
+import { useAccountOwnedReadEpoch } from "../../state/accountOwnedCaches";
 import { logRendererDebugEvent } from "../../lib/debugLog";
 import { shouldRefreshSessionListForChatEvent } from "../../lib/chatSessionEvents";
 import { useLaneListInvalidation } from "../../hooks/useLaneListInvalidation";
@@ -231,8 +231,6 @@ export function LanesPage({ active = true }: { active?: boolean } = {}) {
   // no read; longer, its reads run again behind the view (`pageReadGate.tsx`,
   // provided by the kept-page wrapper in `App.tsx`).
   const pageReadGate = usePageReadGate();
-  // Moves when another machine's data was dropped on an account change: the reads run again.
-  const accountDropEpoch = useAccountOwnedDropEpoch();
   const activeRef = useRef(active);
   activeRef.current = active;
   const appStore = useAppStoreApi();
@@ -453,6 +451,9 @@ export function LanesPage({ active = true }: { active?: boolean } = {}) {
   const tabLanePinRef = useRef(tabLanePin);
   tabLanePinRef.current = tabLanePin;
   const tabLanePinKey = tabLanePin?.key ?? null;
+  // Moves when the tab copy's data was dropped on an account change (another
+  // machine's copy only): the PR reads run again.
+  const accountDropEpoch = useAccountOwnedReadEpoch(tabLanePinKey);
   const consumedLaneIdsDeepLinkSignatureRef = useRef<string | null>(null);
   const consumedCommitDeepLinkSignatureRef = useRef<string | null>(null);
 

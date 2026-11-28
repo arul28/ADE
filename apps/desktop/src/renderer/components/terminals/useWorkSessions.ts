@@ -263,8 +263,8 @@ export type WorkBoardBuckets = Record<WorkBoardColumn, TerminalSessionSummary[]>
 import type { WorkBoardWaitingReason } from "../../../shared/types/chat";
 import { lanePrWaitingReason } from "../../../shared/sessionCanonicalState";
 import { useTabCopyPin } from "../../state/repositoryScope";
-import { accountReadStamp, isAccountReadCurrent } from "../../state/accountScopedStorage";
-import { isAccountOwnedCopyKey, useAccountOwnedDropEpoch } from "../../state/accountOwnedCaches";
+import { accountReadStamp } from "../../state/accountScopedStorage";
+import { isReadStillOwned, useAccountOwnedReadEpoch, useOnAccountOwnedDrop } from "../../state/accountOwnedCaches";
 import { useRemoteTargetPhase } from "../../state/projectMachines";
 import { noChatMachineError } from "../chat/chatMachinePin";
 import { laneDisplayName, sessionLaneDisplayName } from "../../../shared/laneDisplayName";
@@ -1997,9 +1997,15 @@ export function useWorkSessions({ active = true }: UseWorkSessionsOptions = {}) 
         projectRootRef.current !== requestedProjectRoot
         || projectStateKeyRef.current !== requestedStateKey
         || (tabCopyPinRef.current?.key ?? null) !== requestedPinKey
-        || (isAccountOwnedCopyKey(requestedPinKey) && !isAccountReadCurrent(requestedAccount))
       ) {
         return;
+      }
+      // Read through another machine's copy before an account change: that
+      // account's rows are not shown. This is no answer, so the list is read
+      // again (queued behind this read) and the caller awaits that read: a
+      // first load never takes the dropped read for an empty list.
+      if (!isReadStillOwned(requestedPinKey, requestedAccount)) {
+        return refresh(options);
       }
       // Counted before the optimistic rows below join `rows`: only what the host listed counts.
       if (awaitingHostRow) noteChatLaunchSourceRead(bindingKey, readStartedAtMs, new Set(rows.map((session) => session.id)));
@@ -2246,16 +2252,12 @@ export function useWorkSessions({ active = true }: UseWorkSessionsOptions = {}) 
   // A sign-out or another account: another machine's rows on screen go (its
   // cached rows went with `accountOwnedCaches.ts`), and the list below reads
   // that copy again under the new account, as a first load.
-  const accountDropEpoch = useAccountOwnedDropEpoch();
-  const seenAccountDropEpochRef = useRef(accountDropEpoch);
-  useEffect(() => {
-    if (seenAccountDropEpochRef.current === accountDropEpoch) return;
-    seenAccountDropEpochRef.current = accountDropEpoch;
-    if (!isAccountOwnedCopyKey(projectStateKey)) return;
+  const accountDropEpoch = useAccountOwnedReadEpoch(projectStateKey);
+  useOnAccountOwnedDrop(projectStateKey, () => {
     hasLoadedOnceRef.current = false;
     hasAuthoritativeSessionsRef.current = false;
     setHostSessions([]);
-  }, [accountDropEpoch, projectStateKey]);
+  });
 
   useEffect(() => {
     if (!projectRoot || !projectStateKey || !isWorkRoute) return;

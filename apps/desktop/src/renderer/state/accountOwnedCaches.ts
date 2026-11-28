@@ -1,5 +1,5 @@
-import { useSyncExternalStore } from "react";
-import { onAccountScopeChange } from "./accountScopedStorage";
+import { useEffect, useRef, useSyncExternalStore } from "react";
+import { isAccountReadCurrent, onAccountScopeChange, type AccountReadStamp } from "./accountScopedStorage";
 
 /**
  * The caches of data read through another machine's copy, which belongs to
@@ -10,10 +10,13 @@ import { onAccountScopeChange } from "./accountScopedStorage";
  * another machine's copy under the previous account stays in memory or on
  * screen. Each such cache registers its `drop` here once; one account
  * listener runs them all, then moves `useAccountOwnedDropEpoch`, so a mounted
- * view clears what it holds and reads again under the new account. A read
- * that started before the change must not refill a cache after it: its writer
- * takes `accountReadStamp()` when the read starts and writes only while
- * `isAccountReadCurrent(stamp)` (`accountScopedStorage.ts`).
+ * view clears what it holds and reads again under the new account
+ * (`useOnAccountOwnedDrop`, `useAccountOwnedReadEpoch`). A read that started
+ * before the change must not refill a cache after it: its reader takes
+ * `accountReadStamp()` when the read starts and keeps the answer only while
+ * `isReadStillOwned(copyKey, stamp)`. A reader that drops an answer this way
+ * reads again (the drop moves the epoch its read keys on); it never shows the
+ * dropped answer as an empty result.
  *
  * This computer's own copies (`local:` pin keys, this disk's folders) are not
  * account data and stay.
@@ -32,6 +35,17 @@ function isThisComputerCopyKey(key: string): boolean {
 export function isAccountOwnedCopyKey(key: string | null | undefined): boolean {
   const trimmed = typeof key === "string" ? key.trim() : "";
   return trimmed.length > 0 && !isThisComputerCopyKey(trimmed);
+}
+
+/**
+ * Whether an answer read through the copy `copyKey` under `stamp` may still be
+ * kept and shown: always for this computer's own copy; for another machine's,
+ * until the account changes after the read started (a read started before the
+ * account was first known counts for that first account:
+ * `isAccountReadCurrent`).
+ */
+export function isReadStillOwned(copyKey: string | null | undefined, stamp: AccountReadStamp): boolean {
+  return !isAccountOwnedCopyKey(copyKey) || isAccountReadCurrent(stamp);
 }
 
 /** Deletes every key of `map` that names another machine's copy. */
@@ -75,4 +89,31 @@ function readDropEpoch(): number {
 /** Moves each time the caches were dropped: a mounted view keyed on it clears and reads again. */
 export function useAccountOwnedDropEpoch(): number {
   return useSyncExternalStore(subscribeDropEpoch, readDropEpoch, readDropEpoch);
+}
+
+/**
+ * The drop epoch for a read of the copy `copyKey`: it moves on each drop for
+ * another machine's copy and stays 0 for this computer's own, so a read
+ * effect that lists it runs again exactly when its copy's data was dropped.
+ */
+export function useAccountOwnedReadEpoch(copyKey: string | null | undefined): number {
+  const epoch = useAccountOwnedDropEpoch();
+  return isAccountOwnedCopyKey(copyKey) ? epoch : 0;
+}
+
+/**
+ * Runs `reset` after each drop, while the view shows another machine's copy
+ * `copyKey` (not on mount): the view clears what it holds of that copy. Its
+ * reads key on `useAccountOwnedReadEpoch` to run again.
+ */
+export function useOnAccountOwnedDrop(copyKey: string | null | undefined, reset: () => void): void {
+  const epoch = useAccountOwnedDropEpoch();
+  const seenRef = useRef(epoch);
+  const resetRef = useRef(reset);
+  resetRef.current = reset;
+  useEffect(() => {
+    if (seenRef.current === epoch) return;
+    seenRef.current = epoch;
+    if (isAccountOwnedCopyKey(copyKey)) resetRef.current();
+  }, [copyKey, epoch]);
 }

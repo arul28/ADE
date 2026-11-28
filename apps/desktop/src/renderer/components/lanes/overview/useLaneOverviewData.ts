@@ -25,11 +25,11 @@ import { setBounded } from "../../../../shared/boundedMap";
 import { useGatedReadEffect } from "../../app/pageReadGate";
 import {
   deleteAccountOwnedKeys,
-  isAccountOwnedCopyKey,
+  isReadStillOwned,
   registerAccountOwnedCache,
-  useAccountOwnedDropEpoch,
+  useAccountOwnedReadEpoch,
 } from "../../../state/accountOwnedCaches";
-import { accountReadStamp, isAccountReadCurrent, type AccountReadStamp } from "../../../state/accountScopedStorage";
+import { accountReadStamp, type AccountReadStamp } from "../../../state/accountScopedStorage";
 import {
   EMPTY_LANE_GITHUB_PR_ROWS,
   EMPTY_LANE_PR_ROWS,
@@ -134,7 +134,8 @@ export function useLaneOverviewPrs(
   pinRef.current = pin;
   const prs = foreignPrs ?? boundPrs;
   const githubPrs = isForeign ? NO_GITHUB_PRS : boundGithubPrs;
-  const accountDropEpoch = useAccountOwnedDropEpoch();
+  // Moves when this copy's data was dropped on an account change: the reads run again.
+  const accountDropEpoch = useAccountOwnedReadEpoch(pinKey);
 
   // The reads: on open, then again only when the page's read gate says so (a
   // show after more than the fresh window), not on every show.
@@ -217,15 +218,6 @@ export function useLaneOverviewPrs(
 type DetailEntry<T> = { token: string; value: T };
 const MAX_DETAIL_ENTRIES = 24;
 
-/**
- * Whether an answer read under `readFor` may still be kept for `key`: always
- * for this computer's own copy; for another machine's, only while the account
- * it was read under is still the one signed in.
- */
-function answerStillOwned(key: string, readFor: AccountReadStamp): boolean {
-  return !isAccountOwnedCopyKey(key) || isAccountReadCurrent(readFor);
-}
-
 function createDetailCache<T>() {
   const entries = new Map<string, DetailEntry<T>>();
   return {
@@ -236,7 +228,7 @@ function createDetailCache<T>() {
     },
     /** `readFor`: the account stamp taken when the read started. */
     write(key: string, token: string, value: T, readFor: AccountReadStamp): void {
-      if (!answerStillOwned(key, readFor)) return;
+      if (!isReadStillOwned(key, readFor)) return;
       setBounded(entries, key, { token, value }, MAX_DETAIL_ENTRIES);
     },
     /** Another machine's entries (a sign-out or another account). */
@@ -313,6 +305,8 @@ export function useLaneCommits(
     limit,
   ].join("|");
   const detailKey = laneDetailKey(pin, laneId);
+  // An account change dropped this copy's answers: the reads below run again.
+  const readEpoch = useAccountOwnedReadEpoch(pin?.key);
   const keptCommits = commitsCache.read(detailKey, branchKey);
   const [commits, setCommits] = useState<GitCommitSummary[]>(() => keptCommits ?? []);
   const [loaded, setLoaded] = useState(keptCommits != null);
@@ -344,7 +338,7 @@ export function useLaneCommits(
     // trailers name an agent.
     void window.ade.git.listRecentCommits({ laneId, limit, includeCoAuthors: true }, pin)
       .then((rows) => {
-        if (cancelled || !answerStillOwned(pin.key, account)) return;
+        if (cancelled || !isReadStillOwned(pin.key, account)) return;
         for (const row of rows) {
           // Only a hit is final. git reads trailers from the message's last
           // block only, so a commit without one still gets the full-message
@@ -367,7 +361,7 @@ export function useLaneCommits(
       cancelled = true;
     };
     // branchKey carries every lane field this read depends on.
-  }, [branchKey], active, Boolean(laneId && pin));
+  }, [branchKey, readEpoch], active, Boolean(laneId && pin));
 
   // Commits whose trailers named no agent (or a host that predates trailers in
   // the commit list): read the full message of only the newest few, one at a
@@ -382,10 +376,10 @@ export function useLaneCommits(
     const account = accountReadStamp();
     void (async () => {
       for (const commit of pending) {
-        if (cancelled || !answerStillOwned(pin.key, account)) return;
+        if (cancelled || !isReadStillOwned(pin.key, account)) return;
         const message = await window.ade.git.getCommitMessage({ laneId, commitSha: commit.sha }, pin)
           .catch(() => null);
-        if (message == null || !answerStillOwned(pin.key, account)) continue;
+        if (message == null || !isReadStillOwned(pin.key, account)) continue;
         trailerProviderCache.set(commit.sha, parseCoAuthorProvider(message));
       }
       if (!cancelled) setTrailerVersion((value) => value + 1);
@@ -394,7 +388,7 @@ export function useLaneCommits(
       cancelled = true;
     };
     // `lane` is read only for its type and ahead count, both part of `commits`' key.
-  }, [commits, laneId, pinKey], active, Boolean(laneId && lane && pin));
+  }, [commits, laneId, pinKey, readEpoch], active, Boolean(laneId && lane && pin));
 
   const trailerProviderBySha = useMemo(() => {
     void trailerVersion;
@@ -480,6 +474,7 @@ export function useLaneSessions(
   const requestRef = useRef(0);
   const pinKey = pin?.key ?? null;
   const detailKey = laneDetailKey(pin, laneId);
+  const readEpoch = useAccountOwnedReadEpoch(pin?.key);
 
   useGatedReadEffect(() => {
     if (!laneId || !pin) return;
@@ -495,12 +490,12 @@ export function useLaneSessions(
       ).catch(() => []),
     ]).then(([chats, terminals]) => {
       if (requestId !== requestRef.current) return;
-      if (!answerStillOwned(pin.key, account)) return;
+      if (!isReadStillOwned(pin.key, account)) return;
       if (key) sessionsCache.write(key, "", { chats, terminals }, account);
       setState({ laneId, pinKey, chats, terminals });
     });
     // `pinKey` carries the pin's identity.
-  }, [laneId, pinKey, refreshKey], active, Boolean(laneId && pin));
+  }, [laneId, pinKey, refreshKey, readEpoch], active, Boolean(laneId && pin));
 
   // Rows of the lane shown before are never shown for the next one: until its
   // read lands, this lane's last-known rows, or none.
@@ -529,6 +524,7 @@ export function useLaneUpstream(
   // The same key as the other detail caches: null without a pin, so a lane
   // with no machine online keeps nothing.
   const laneKey = laneDetailKey(pin, laneId);
+  const readEpoch = useAccountOwnedReadEpoch(pin?.key);
   const statusKey = lane
     ? `${lane.id}:${lane.branchRef}:${lane.status.ahead}:${lane.status.behind}:${lane.status.remoteBehind}:${lane.status.dirty}:${lane.status.lastCommitAt ?? ""}`
     : "";
@@ -543,7 +539,7 @@ export function useLaneUpstream(
     // (`readLaneSyncStatusShared`): opening a lane asked for it twice.
     readLaneSyncStatusShared(laneId, pin)
       .then((next) => {
-        if (!answerStillOwned(pin.key, account)) return;
+        if (!isReadStillOwned(pin.key, account)) return;
         if (laneKey) upstreamCache.write(laneKey, branchToken, next, account);
         if (!cancelled) setState({ laneKey, status: next });
       })
@@ -551,7 +547,7 @@ export function useLaneUpstream(
     return () => { cancelled = true; };
     // `statusKey` re-reads after a commit, pull or push changed the lane;
     // `laneKey` carries the pin's identity.
-  }, [laneKey, statusKey], active, Boolean(laneId && pin));
+  }, [laneKey, statusKey, readEpoch], active, Boolean(laneId && pin));
 
   // Until this lane's read lands: its last-known state on the same branch, or none.
   return state.laneKey === laneKey ? state.status : upstreamCache.read(laneKey, branchToken) ?? null;
@@ -661,6 +657,10 @@ export function useLanePrDetail(
   const readerPinRef = useRef(readerPin);
   readerPinRef.current = readerPin;
   const readerPinKey = readerPin?.key ?? null;
+  // The copy the detail is read through: the lane's machine for a linked PR,
+  // the repository's reader copy for a GitHub-only one.
+  const readPinKey = pr?.linkedPrId ? pin?.key ?? null : readerPinKey;
+  const readEpoch = useAccountOwnedReadEpoch(readPinKey);
 
   useEffect(() => {
     if (!key || !active || !window.ade?.prs) return;
@@ -673,8 +673,9 @@ export function useLanePrDetail(
     const account = accountReadStamp();
     // `key` already carries the pin, so the ref is current for this key.
     void readPrDetail(current, cached, pinRef.current, readerPinRef.current).then((detail) => {
-      // Read before an account change: not this account's.
-      if (!isAccountReadCurrent(account)) return;
+      // Read through another machine's copy before an account change: not this
+      // account's; the drop re-runs this read (`readEpoch`).
+      if (!isReadStillOwned(readPinKey, account)) return;
       rememberPrDetail(key, { ...detail, token, at: Date.now() });
       if (!cancelled) setState({ key, detail, loaded: true });
     });
@@ -682,7 +683,7 @@ export function useLanePrDetail(
       cancelled = true;
     };
     // `readerPinKey` re-reads a GitHub-only PR once a reader copy is online.
-  }, [active, key, token, readerPinKey]);
+  }, [active, key, token, readerPinKey, readEpoch]);
 
   if (state.key !== key) {
     const cached = key ? prDetailCache.get(key) ?? null : null;
@@ -706,6 +707,7 @@ export function useLaneOperations(
 ): OperationRecord[] {
   const pinKey = pin?.key ?? null;
   const detailKey = laneDetailKey(pin, laneId);
+  const readEpoch = useAccountOwnedReadEpoch(pin?.key);
   const [operations, setOperations] = useState<{ key: string | null; rows: OperationRecord[] }>(() => ({
     key: detailKey,
     rows: operationsCache.read(detailKey, "") ?? [],
@@ -720,7 +722,7 @@ export function useLaneOperations(
     const account = accountReadStamp();
     void window.ade.history.listOperations({ laneId, limit: OPERATION_LIMIT }, pin)
       .then((rows) => {
-        if (!answerStillOwned(pin.key, account)) return;
+        if (!isReadStillOwned(pin.key, account)) return;
         if (key) operationsCache.write(key, "", rows, account);
         if (!cancelled) setOperations({ key, rows });
       })
@@ -731,7 +733,7 @@ export function useLaneOperations(
       cancelled = true;
     };
     // `pinKey` carries the pin's identity.
-  }, [laneId, pinKey, refreshKey], active, Boolean(laneId && pin));
+  }, [laneId, pinKey, refreshKey, readEpoch], active, Boolean(laneId && pin));
   // Until this lane's read lands: its last-known records, or none (never the
   // lane shown before).
   if (operations.key !== detailKey) return operationsCache.read(detailKey, "") ?? EMPTY_OPERATIONS;

@@ -30,4 +30,24 @@ describe("caches of another machine's data", () => {
     for (const step of steps) publishAccountStatus(step);
     expect([first.mock.calls.length, second.mock.calls.length]).toEqual([drops, drops]);
   });
+
+  it.each([
+    { name: "a read stamped before the first answer counts for that first account", before: [], after: [status("user-a")], copy: "remote:t:p", owned: true },
+    { name: "and not past a later change of account", before: [], after: [status("user-a"), status("user-b")], copy: "remote:t:p", owned: false },
+    { name: "a read stamped under one account is not the next one's", before: [status("user-a")], after: [status("user-b")], copy: "remote:t:p", owned: false },
+    { name: "a sign-out ends it too", before: [status("user-a")], after: [status(null)], copy: "remote:t:p", owned: false },
+    { name: "the same account again keeps it", before: [status("user-a")], after: [status("user-a")], copy: "remote:t:p", owned: true },
+    { name: "this computer's own copy is never another account's", before: [status("user-a")], after: [status("user-b")], copy: "local:/repo", owned: true },
+  ])("$name", async ({ before, after, copy, owned }) => {
+    vi.resetModules();
+    const { publishAccountStatus } = await import("../lib/account");
+    const { accountReadStamp, accountScope } = await import("./accountScopedStorage");
+    const { isReadStillOwned } = await import("./accountOwnedCaches");
+    // The window follows the account status from load.
+    accountScope();
+    for (const step of before) publishAccountStatus(step);
+    const stamp = accountReadStamp();
+    for (const step of after) publishAccountStatus(step);
+    expect(isReadStillOwned(copy, stamp)).toBe(owned);
+  });
 });

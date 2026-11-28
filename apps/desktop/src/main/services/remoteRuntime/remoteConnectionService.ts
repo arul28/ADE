@@ -498,6 +498,11 @@ export class RemoteConnectionService {
   private readonly statusById = new Map<string, StatusPatch>();
   /** The newest connect per machine: only its CONNECTING_STATUS_DEADLINE_MS may end "connecting". */
   private readonly latestConnectAttemptById = new Map<string, object>();
+  /** The connect in flight per machine, and the disconnect generation it started in (`connect`). */
+  private readonly connectsInFlightById = new Map<
+    string,
+    { generation: number; promise: Promise<RemoteRuntimeConnectResult> }
+  >();
   /** Measured round trips and drops per machine, for slow-connection mode. */
   private readonly slowLinkMeasures = new Map<string, SlowLinkMeasure>();
   private readonly linkSummaries = new Map<string, LinkSummaryPeriod>();
@@ -1372,9 +1377,33 @@ export class RemoteConnectionService {
     this.networkChangeTimer = null;
   }
 
+  /**
+   * One dial per machine at a time. A connect nobody asked for (the 30 s maintenance, a host-return redial, an
+   * autoconnect) joins the one in flight: past CONNECTING_STATUS_DEADLINE_MS a slow dial reads "error", which the
+   * maintenance does not skip, and while that dial waits on a wake or between its woken-machine attempts the pool
+   * holds no entry to join, so a second connect there would start a second dial and a second hello. A person's
+   * Connect still dials as theirs (it may wake the machine and start its brain).
+   */
   async connect(
     targetId: string,
     options: RemoteConnectionConnectOptions = {},
+  ): Promise<RemoteRuntimeConnectResult> {
+    const inFlight = this.connectsInFlightById.get(targetId);
+    if (options.explicit !== true && inFlight && this.isDisconnectGenerationCurrent(targetId, inFlight.generation)) {
+      return await inFlight.promise;
+    }
+    const record = { generation: this.getDisconnectGeneration(targetId), promise: this.connectOnce(targetId, options) };
+    this.connectsInFlightById.set(targetId, record);
+    try {
+      return await record.promise;
+    } finally {
+      if (this.connectsInFlightById.get(targetId) === record) this.connectsInFlightById.delete(targetId);
+    }
+  }
+
+  private async connectOnce(
+    targetId: string,
+    options: RemoteConnectionConnectOptions,
   ): Promise<RemoteRuntimeConnectResult> {
     const target = this.requireTarget(targetId);
     // Taken before the first await so a cancel (disconnect or remove) that
@@ -1421,8 +1450,9 @@ export class RemoteConnectionService {
       ? { lastAttemptedAt: Date.now() }
       : { state: "connecting", lastAttemptedAt: Date.now(), lastError: null });
     // "connecting" ends by CONNECTING_STATUS_DEADLINE_MS whatever the dial is waiting on (a wake, an account
-    // token, a route): the windows read a machine in "connecting" as still coming back and keep its rows. The
-    // dial itself goes on; if it lands later, the status turns connected then.
+    // token, a route): the windows read a machine in "connecting" as still coming back and keep its rows, and
+    // must not for ever. The dial itself goes on, so the status says so; it is not a failure (no backoff, no
+    // redial count). A late success turns it connected, a late failure shows that failure (below).
     const attempt = {};
     this.latestConnectAttemptById.set(target.id, attempt);
     const connectingDeadline = quietRedial || reusesOpenLink ? null : setTimeout(() => {
@@ -1431,7 +1461,8 @@ export class RemoteConnectionService {
       if (!this.isDisconnectGenerationCurrent(target.id, disconnectGeneration)) return;
       this.mergeStatus(target.id, {
         state: "error",
-        ...errorStatusPatch(new Error(`${target.name} did not finish connecting within ${Math.round(CONNECTING_STATUS_DEADLINE_MS / 1000)} s.`)),
+        recovery: null,
+        ...errorStatusPatch(new Error(`${target.name} is taking longer than expected to connect. ${BRAND.NAME} is still trying.`)),
       });
     }, CONNECTING_STATUS_DEADLINE_MS);
     connectingDeadline?.unref?.();

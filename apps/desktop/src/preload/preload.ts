@@ -1473,12 +1473,20 @@ function readCacheScopeKey(): string {
 }
 
 /**
+ * Moves when the account signed in here changes (`app.dropAccountOwnedReads`):
+ * the per-copy caches are keyed by copy, and another account that reaches the
+ * same machine reaches the same copy key.
+ */
+let accountReadEpoch = 0;
+
+/**
  * Null while a binding change is on its way; otherwise a stamp that changes
- * with every change, so a read can tell whether one happened while it ran.
+ * with every change and every account change, so a read can tell whether one
+ * happened while it ran (its answer is then not kept).
  */
 function stableReadCacheStamp(): string | null {
   if (projectRuntimeTransitionDepth > 0 || windowBindingChanges.changesInFlight() > 0) return null;
-  return `${projectBindingGeneration}:${windowBindingChanges.requestSeq()}`;
+  return `${projectBindingGeneration}:${windowBindingChanges.requestSeq()}:${accountReadEpoch}`;
 }
 
 function createShortIpcCache<T>(
@@ -5919,6 +5927,14 @@ const adeBridge = {
       ipcRenderer.invoke(IPC.appGetLatestRelease),
     getProject: async (): Promise<ProjectInfo | null> =>
       ipcRenderer.invoke(IPC.appGetProject),
+    /**
+     * A sign-out or another account: every per-copy read kept here goes, and a
+     * read started before it does not refill a cache (`accountReadEpoch`).
+     */
+    dropAccountOwnedReads: (): void => {
+      accountReadEpoch += 1;
+      clearProjectScopedReadCaches();
+    },
     getWindowSession: async (): Promise<{
       windowId: number | null;
       project: ProjectInfo | null;

@@ -2573,7 +2573,7 @@ describe("pinned lane resolution reads the store that owns the union", () => {
     projectStore.setState({
       lanes: [makeLane({ id: "lane-of-the-tabs-machine" })],
       laneCacheByProject: {
-        [pin.key]: { lanes: [makeLane({ id: "lane-cached" })], laneSnapshots: [] },
+        [pin.key]: { lanes: [makeLane({ id: "lane-cached" })], laneSnapshots: [], readFor: null },
       },
     });
 

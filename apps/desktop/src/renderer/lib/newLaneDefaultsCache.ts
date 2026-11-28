@@ -3,6 +3,7 @@ import type { NewLaneDefaults } from "../../shared/laneStart";
 import type { NewLaneDefaultsSnapshot, OpenProjectBinding } from "../../shared/types";
 import { cacheScopePin } from "./tabBindingKey";
 import { requirePin } from "./requirePin";
+import { registerAccountOwnedCache } from "../state/accountOwnedCaches";
 
 /**
  * The project's new-lane defaults, per machine, read once and shared by every
@@ -182,3 +183,9 @@ export function useNewLaneDefaultsState(args: {
     },
   };
 }
+
+/** A sign-out or another account: new-lane defaults read through other machines' copies go. A read on its way writes only while its own entry stands. */
+registerAccountOwnedCache("newLaneDefaultsCache", () => {
+  cache.clear();
+  notify();
+});

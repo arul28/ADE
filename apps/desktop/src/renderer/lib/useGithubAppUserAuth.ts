@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import type { GitHubAppUserAuthStatus, OpenProjectBinding } from "../../shared/types";
 import { cacheScopeKey } from "./tabBindingKey";
+import { isAccountOwnedCopyKey, registerAccountOwnedCache } from "../state/accountOwnedCaches";
 
 /**
  * The ADE GitHub App account status, shared by every surface that renders it.
@@ -184,3 +185,20 @@ export function useGithubAppUserAuth(pin: OpenProjectBinding | null = null): Use
 
   return { appAuth, loaded, refresh, set };
 }
+
+/**
+ * A sign-out or another account: each other machine's status is forgotten in
+ * place (its pages keep listening) and shows as unread; a read started before
+ * the change cannot publish (`readSeq` moved past it). The tab's own unpinned
+ * slot may name another machine too, so it goes the same way.
+ */
+registerAccountOwnedCache("githubAppUserAuth", () => {
+  for (const [key, state] of machines) {
+    if (key !== UNPINNED_KEY && !isAccountOwnedCopyKey(key)) continue;
+    state.readSeq += 1;
+    state.publishedSeq = state.readSeq;
+    state.cachedStatus = null;
+    state.inFlight = null;
+    for (const listener of state.listeners) listener(null);
+  }
+});

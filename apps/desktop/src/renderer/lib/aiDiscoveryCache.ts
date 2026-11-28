@@ -6,6 +6,7 @@ import type {
 } from "../../shared/types";
 import { arePathsEqual } from "./pathUtils";
 import { cacheScopeKey } from "./tabBindingKey";
+import { registerAccountOwnedCache } from "../state/accountOwnedCaches";
 
 type StatusCacheEntry = {
   value: AiSettingsStatus | null;
@@ -315,3 +316,9 @@ export function invalidateAiDiscoveryCache(
     force,
   });
 }
+
+/** A sign-out or another account: AI status and models read through other machines' copies go. A read on its way writes only into its own entry. */
+registerAccountOwnedCache("aiDiscoveryCache", () => {
+  aiStatusCache.clear();
+  providerModelsCache.clear();
+});

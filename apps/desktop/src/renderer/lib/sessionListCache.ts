@@ -4,6 +4,7 @@ import {
   selectActiveProjectStateKey,
   useAppStore,
 } from "../state/appStore";
+import { isAccountOwnedCopyKey, registerAccountOwnedCache } from "../state/accountOwnedCaches";
 
 type SessionToolType = NonNullable<ListSessionsArgs["toolTypes"]>[number];
 
@@ -160,3 +161,21 @@ export function invalidateSessionListCache(scope?: SessionListCacheScope): void 
     cache.delete(key);
   }
 }
+
+/**
+ * A sign-out or another account: the session lists of other machines' copies
+ * go. A read on its way writes only into its own entry (`inFlight === request`
+ * above), so one that started before the change cannot refill it.
+ */
+registerAccountOwnedCache("sessionListCache", () => {
+  for (const key of [...cache.keys()]) {
+    let machine: string | null = null;
+    try {
+      machine = (JSON.parse(key) as { machine?: string | null }).machine ?? null;
+    } catch {
+      cache.delete(key);
+      continue;
+    }
+    if (isAccountOwnedCopyKey(machine)) cache.delete(key);
+  }
+});

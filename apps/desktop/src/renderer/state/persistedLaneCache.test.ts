@@ -23,9 +23,10 @@ async function launch(options: { web?: boolean } = {}) {
   (window as unknown as { __adeWebClient?: boolean }).__adeWebClient = options.web === true;
   const account = await import("../lib/account");
   // The window follows the account status from load (its account-scoped copies start it).
-  (await import("./accountScopedStorage")).accountScope();
+  const scoped = await import("./accountScopedStorage");
+  scoped.accountScope();
   const cache = await import("./persistedLaneCache");
-  return { publish: account.publishAccountStatus, ...cache };
+  return { publish: account.publishAccountStatus, readStamp: scoped.accountReadStamp, ...cache };
 }
 
 /** What an earlier launch left in storage. */
@@ -45,7 +46,7 @@ describe("persisted lane cache of another machine's copy", () => {
       run: async () => {
         const first = await launch();
         first.publish(signedIn("user-a"));
-        expect(first.persistLaneCache(REMOTE_KEY, LANES, first.laneListReadAccount(REMOTE_KEY))).toBe(true);
+        expect(first.persistLaneCache(REMOTE_KEY, LANES, first.readStamp())).toBe(true);
         const next = await launch();
         next.publish(signedIn("user-a"));
         expect(next.readPersistedLaneCache(REMOTE_KEY)?.lanes).toEqual(LANES);
@@ -70,15 +71,15 @@ describe("persisted lane cache of another machine's copy", () => {
         expect(readPersistedLaneCache(REMOTE_KEY)).toBeNull();
         expect(restored).not.toHaveBeenCalled();
         publish(signedIn("user-a"));
-        expect(restored).toHaveBeenCalledWith(REMOTE_KEY, { lanes: LANES, laneSnapshots: [] });
+        expect(restored).toHaveBeenCalledWith(REMOTE_KEY, { lanes: LANES, laneSnapshots: [], readFor: expect.objectContaining({ scope: "user-a" }) });
       },
     },
     {
       name: "is gone after a sign-out, even when the same account signs back in",
       run: async () => {
-        const { publish, persistLaneCache, readPersistedLaneCache, laneListReadAccount } = await launch();
+        const { publish, persistLaneCache, readPersistedLaneCache, readStamp } = await launch();
         publish(signedIn("user-a"));
-        persistLaneCache(REMOTE_KEY, LANES, laneListReadAccount(REMOTE_KEY));
+        persistLaneCache(REMOTE_KEY, LANES, readStamp());
         publish(SIGNED_OUT);
         publish(signedIn("user-a"));
         expect(readPersistedLaneCache(REMOTE_KEY)).toBeNull();
@@ -98,11 +99,11 @@ describe("persisted lane cache of another machine's copy", () => {
       name: "keeps nothing on the web client",
       run: async () => {
         stored({ owner: "user-a" });
-        const { publish, persistLaneCache, readPersistedLaneCache, laneListReadAccount } = await launch({ web: true });
+        const { publish, persistLaneCache, readPersistedLaneCache, readStamp } = await launch({ web: true });
         publish(signedIn("user-a"));
         expect(readPersistedLaneCache(REMOTE_KEY)).toBeNull();
         expect(window.localStorage.getItem(STORAGE_KEY)).toBeNull();
-        expect(persistLaneCache(REMOTE_KEY, LANES, laneListReadAccount(REMOTE_KEY))).toBe(false);
+        expect(persistLaneCache(REMOTE_KEY, LANES, readStamp())).toBe(false);
         expect(window.localStorage.length).toBe(0);
       },
     },

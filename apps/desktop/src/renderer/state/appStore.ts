@@ -40,19 +40,15 @@ import { RECOVERY_COPY, toAdeRecoveryErrorCode, type AdeRecoveryErrorCode, type 
 import { defaultLaneId, pickRestoredLaneId } from "../lib/laneSelection";
 import { isWebClientMode } from "../lib/webClientMode";
 import {
-  isAccountOwnedLaneCacheKey,
-  laneListReadAccount,
-  laneListReadStillOwned,
-  laneListStamp,
   onPendingLaneCacheRestore,
   persistLaneCache,
   persistLaneCacheIfChanged,
   readPersistedLaneCache,
   removePersistedLaneCache,
-  stampLaneList,
   type WarmLaneCache,
 } from "./persistedLaneCache";
-import { registerAccountOwnedCache } from "./accountOwnedCaches";
+import { isAccountOwnedCopyKey, isReadStillOwned, registerAccountOwnedCache } from "./accountOwnedCaches";
+import { accountReadStamp, type AccountReadStamp } from "./accountScopedStorage";
 import { getAiStatusCached, invalidateAiDiscoveryCache } from "../lib/aiDiscoveryCache";
 import { hasConfiguredAiProvider } from "../lib/aiProviderStatus";
 import { getKeybindingsCoalesced, listLaneSnapshotsCoalesced, listLanesCoalesced } from "../lib/laneReadCache";
@@ -1185,6 +1181,11 @@ function applyPendingLaneCacheRestore(projectKey: string, cache: WarmLaneCache):
 
 onPendingLaneCacheRestore(applyPendingLaneCacheRestore);
 
+/** Two read stamps of the same account and generation. */
+function sameReadStamp(a: AccountReadStamp | null | undefined, b: AccountReadStamp | null | undefined): boolean {
+  return a?.generation === b?.generation && a?.scope === b?.scope;
+}
+
 /**
  * Another account signed in here, or the account signed out: the lane lists
  * and Work session rows of other machines' copies were the last account's
@@ -1199,17 +1200,20 @@ function dropAccountOwnedLaneCaches(): void {
   const rereads: AppStoreApi[] = [];
   for (const store of stores) {
     store.setState((prev) => {
-      const keys = Object.keys(prev.laneCacheByProject).filter(isAccountOwnedLaneCacheKey);
-      const sessionKeys = Object.keys(prev.sessionsCacheByProject).filter(isAccountOwnedLaneCacheKey);
-      const showsAccountList = isAccountOwnedLaneCacheKey(selectActiveProjectStateKey(prev))
-        && (prev.lanes.length > 0 || prev.laneSnapshots.length > 0);
+      const keys = Object.keys(prev.laneCacheByProject).filter(isAccountOwnedCopyKey);
+      const sessionKeys = Object.keys(prev.sessionsCacheByProject).filter(isAccountOwnedCopyKey);
+      // Showing another machine's copy: its list is read again under the new
+      // account, also when it showed none yet (a read the change dropped must
+      // not leave it loading for good).
+      const onAccountCopy = Boolean(prev.project) && isAccountOwnedCopyKey(selectActiveProjectStateKey(prev));
+      if (onAccountCopy) rereads.push(store);
+      const showsAccountList = onAccountCopy && (prev.lanes.length > 0 || prev.laneSnapshots.length > 0);
       if (keys.length === 0 && sessionKeys.length === 0 && !showsAccountList) return prev;
       const laneCacheByProject = { ...prev.laneCacheByProject };
       for (const key of keys) delete laneCacheByProject[key];
       const sessionsCacheByProject = { ...prev.sessionsCacheByProject };
       for (const key of sessionKeys) delete sessionsCacheByProject[key];
       if (!showsAccountList) return { laneCacheByProject, sessionsCacheByProject };
-      rereads.push(store);
       return {
         laneCacheByProject,
         sessionsCacheByProject,
@@ -3649,7 +3653,7 @@ const createAppState: StateCreator<AppState> = (set, get) => {
       const requestedPin = get().projectBinding ?? null;
       // Another machine's lane list is account data: the account this read
       // started under is the only one its answer may be shown or saved for.
-      const readAccount = laneListReadAccount(requestedProjectKey);
+      const readAccount = accountReadStamp();
       activeLaneRefreshProjectKey = requestedProjectKey;
       const token = ++laneRefreshVersion;
       activeLaneRefreshToken = token;
@@ -3690,7 +3694,7 @@ const createAppState: StateCreator<AppState> = (set, get) => {
         return;
       }
       // Another account (or none) signed in while it was on its way.
-      if (!laneListReadStillOwned(readAccount)) {
+      if (!isReadStillOwned(requestedProjectKey, readAccount)) {
         return;
       }
       // The project opens again: its refusal banner, if it had one, goes.
@@ -3763,15 +3767,19 @@ const createAppState: StateCreator<AppState> = (set, get) => {
         // project can apply lanes immediately (no flicker, no chat unmount).
         const activeProjectKey = selectActiveProjectStateKey(get());
         const cachedEntry = activeProjectKey ? prev.laneCacheByProject[activeProjectKey] : undefined;
+        // The entry carries the account this read was made under: a new stamp
+        // (another account's first read) rewrites it even for the same list.
         const nextLaneCache = activeProjectKey
-          && !(cachedEntry?.lanes === nextLanes && cachedEntry.laneSnapshots === nextSnapshots)
+          && !(
+            cachedEntry?.lanes === nextLanes
+            && cachedEntry.laneSnapshots === nextSnapshots
+            && sameReadStamp(cachedEntry.readFor, readAccount)
+          )
           ? {
               ...prev.laneCacheByProject,
-              [activeProjectKey]: { lanes: nextLanes, laneSnapshots: nextSnapshots },
+              [activeProjectKey]: { lanes: nextLanes, laneSnapshots: nextSnapshots, readFor: readAccount },
             }
           : prev.laneCacheByProject;
-        // The list on screen and in the cache carries the account it was read under.
-        stampLaneList(nextLanes, readAccount);
         persistLaneCacheIfChanged(activeProjectKey, nextLanes, readAccount);
         const nextLaneStatusStale = currentRequest.includeStatus
           ? false
@@ -4911,6 +4919,8 @@ export function retainProjectAppStoreState(
         ?? {
           lanes: surfaceState.lanes,
           laneSnapshots: surfaceState.laneSnapshots,
+          // No read is known to have produced it: another machine's list is not saved.
+          readFor: null,
         },
     };
     const sessionsCacheByProject = { ...prev.sessionsCacheByProject };
@@ -4928,10 +4938,10 @@ export function retainProjectAppStoreState(
         : {},
       upsertLaneScopes: retainedLaneScopes,
     });
-    // Saved for the account its read was stamped with (`laneListStamp`); a list
-    // without one, or read before an account change, is not saved.
-    const retainedLanes = laneCacheByProject[projectKey]?.lanes ?? [];
-    persistLaneCache(projectKey, retainedLanes, laneListStamp(retainedLanes));
+    // Saved for the account the entry's read was stamped with; a list without
+    // one, or read before an account change, is not saved.
+    const retained = laneCacheByProject[projectKey];
+    persistLaneCache(projectKey, retained?.lanes ?? [], retained?.readFor ?? null);
     return {
       workViewByProject,
       laneWorkViewByScope,

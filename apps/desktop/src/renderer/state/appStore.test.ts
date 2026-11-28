@@ -509,8 +509,8 @@ describe("appStore", () => {
       const laneB = { id: "lane-b", laneType: "primary" } as any;
       useAppStore.setState({
         laneCacheByProject: {
-          [a.rootPath]: { lanes: [laneA], laneSnapshots: [] },
-          [b.rootPath]: { lanes: [laneB], laneSnapshots: [] },
+          [a.rootPath]: { lanes: [laneA], laneSnapshots: [], readFor: null },
+          [b.rootPath]: { lanes: [laneB], laneSnapshots: [], readFor: null },
         },
         laneSelectionByProject: { [b.rootPath]: { laneId: laneA.id, sessionId: "stale" } },
       });
@@ -614,7 +614,7 @@ describe("appStore", () => {
       useAppStore.setState((prev) => ({
         laneCacheByProject: {
           ...prev.laneCacheByProject,
-          [otherRemoteKey]: { lanes: [{ id: "lane-a-other", name: "A's other lane" }] as any[], laneSnapshots: [] },
+          [otherRemoteKey]: { lanes: [{ id: "lane-a-other", name: "A's other lane" }] as any[], laneSnapshots: [], readFor: null },
         },
       }));
       const read: { answer: ((rows: unknown[]) => void) | null } = { answer: null };
@@ -652,9 +652,9 @@ describe("appStore", () => {
         displayName: "Acct",
       };
       const project = { rootPath: binding.rootPath, displayName: binding.displayName, baseRef: "main" } as any;
+      publishAccountStatus({ signedIn: true, userId: "user-a" } as any);
       const projectStore = createProjectAppStore(project, binding);
       registerProjectSurfaceStore(binding.key, projectStore);
-      publishAccountStatus({ signedIn: true, userId: "user-a" } as any);
       (window.ade.lanes.listSnapshots as any).mockResolvedValueOnce([{
         lane: { id: "lane-of-a", name: "A's lane" },
         runtime: { bucket: "idle", runningCount: 0, awaitingInputCount: 0, endedCount: 0, sessionCount: 0 },
@@ -1811,7 +1811,7 @@ describe("appStore", () => {
       useAppStore.setState({
         project: { rootPath: "/p/a", displayName: "A", baseRef: "main" } as any,
         laneCacheByProject: {
-          "/p/b": { lanes: cachedLanes, laneSnapshots: cachedSnapshots },
+          "/p/b": { lanes: cachedLanes, laneSnapshots: cachedSnapshots, readFor: null },
         },
       });
 
@@ -1851,7 +1851,7 @@ describe("appStore", () => {
         },
         lanes: [{ id: "lane-A1", name: "Lane A1" }] as any[],
         laneCacheByProject: {
-          "/p/b": { lanes: cachedLanesB, laneSnapshots: cachedSnapshotsB },
+          "/p/b": { lanes: cachedLanesB, laneSnapshots: cachedSnapshotsB, readFor: null },
         },
       });
 

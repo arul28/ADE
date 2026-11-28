@@ -1,5 +1,6 @@
 import { cacheScopeKey } from "./tabBindingKey";
 import { NO_PROJECT_COMPUTER_ONLINE } from "./requirePin";
+import { registerAccountOwnedCache } from "../state/accountOwnedCaches";
 
 type ProjectConfigSnapshot = Awaited<ReturnType<typeof window.ade.projectConfig.get>>;
 type OpenProjectBinding = import("../../shared/types/core").OpenProjectBinding;
@@ -52,10 +53,14 @@ export async function getProjectConfigCached(args: {
   }
 
   const promise = window.ade.projectConfig.get(pin).then((value) => {
-    configCache.set(key, {
-      value,
-      expiresAt: Date.now() + ttlMs,
-    });
+    // Only this read's own entry takes its answer: an account change dropped
+    // the entry, and a read started before it must not refill it.
+    if (configCache.get(key)?.promise === promise) {
+      configCache.set(key, {
+        value,
+        expiresAt: Date.now() + ttlMs,
+      });
+    }
     return value;
   }).catch((error) => {
     const existing = configCache.get(key);
@@ -86,3 +91,6 @@ export function invalidateProjectConfigCache(projectRoot?: string | null): void 
     }
   }
 }
+
+/** A sign-out or another account: project config read through other machines' copies goes. A read on its way writes only into its own entry. */
+registerAccountOwnedCache("projectConfigCache", () => configCache.clear());

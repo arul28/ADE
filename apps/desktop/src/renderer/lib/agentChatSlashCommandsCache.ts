@@ -4,6 +4,7 @@ import type {
   OpenProjectBinding,
 } from "../../shared/types";
 import { cacheScopeKey } from "./tabBindingKey";
+import { registerAccountOwnedCache } from "../state/accountOwnedCaches";
 
 type CacheEntry = {
   value?: AgentChatSlashCommand[];
@@ -91,3 +92,6 @@ export function invalidateAgentChatSlashCommandsCache(args?: AgentChatSlashComma
     if (key.endsWith(suffix)) slashCommandCache.delete(key);
   }
 }
+
+/** A sign-out or another account: the slash commands read through other machines' copies go. A read on its way writes only into its own entry. */
+registerAccountOwnedCache("agentChatSlashCommandsCache", () => slashCommandCache.clear());

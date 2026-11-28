@@ -18,7 +18,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { processIdentity, stillTheSameProcess } from "./process-identity.mjs";
-import guardKit from "./rig-guard-kit.cjs";
+import scratchPathGuard from "./scratch-path-guard.cjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, "../../..");
@@ -48,8 +48,9 @@ if (!dir) throw new Error("--dir <scratch dir> is required");
 const n = read("--n", "1");
 const root = path.resolve(dir);
 // The scratch dir holds the brain's own HOME and is written and cleaned: never the real home, any real ADE home
-// (every channel's, the caller's ADE_HOME), a project registered in one, or this repo (rig-guard-kit.cjs).
-guardKit.assertScratchPath(root, { label: "--dir", extra: [[repo, "the repo worktree"]] });
+// (every channel's, any ~/.ade* folder, the caller's ADE_HOME), a project registered in one, or this repo
+// (scratch-path-guard.cjs).
+scratchPathGuard.assertScratchPath(root, { label: "--dir", extra: [[repo, "the repo worktree"]] });
 const home = path.join(root, "home");
 const adeHome = path.join(home, ".ade");
 // The socket name carries a hash of the scratch dir: two lanes that both use the default --n 1 must not

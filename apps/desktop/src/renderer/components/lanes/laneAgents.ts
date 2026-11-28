@@ -21,12 +21,12 @@ import { selectActiveProjectRoot, useAppStore } from "../../state/appStore";
 import { cacheScopePin } from "../../lib/tabBindingKey";
 import { setBounded } from "../../../shared/boundedMap";
 import { isFreshSince } from "../../lib/parkedFreshness";
-import { accountReadStamp, isAccountReadCurrent } from "../../state/accountScopedStorage";
+import { accountReadStamp } from "../../state/accountScopedStorage";
 import {
   deleteAccountOwnedKeys,
-  isAccountOwnedCopyKey,
+  isReadStillOwned,
   registerAccountOwnedCache,
-  useAccountOwnedDropEpoch,
+  useOnAccountOwnedDrop,
 } from "../../state/accountOwnedCaches";
 
 /**
@@ -352,6 +352,8 @@ export function useLaneAgents(laneIds: string[], pin: OpenProjectBinding | null,
     refreshInFlightRef.current = true;
     // The page moved to another copy while a read was on its way.
     let movedToAnotherCopy = false;
+    // Another account signed in while a read was on its way: read again.
+    let accountChanged = false;
     try {
       do {
         refreshQueuedRef.current = false;
@@ -385,11 +387,13 @@ export function useLaneAgents(laneIds: string[], pin: OpenProjectBinding | null,
         // Another copy's lanes are on screen now, or another account signed
         // in: this answer is the last copy's (or account's), and is not
         // written into this one's roster.
-        if (
-          pinRef.current?.key !== listPin.key
-          || (isAccountOwnedCopyKey(listPin.key) && !isAccountReadCurrent(account))
-        ) {
+        if (pinRef.current?.key !== listPin.key) {
           movedToAnotherCopy = true;
+          fullRefreshDueRef.current = true;
+          break;
+        }
+        if (!isReadStillOwned(listPin.key, account)) {
+          accountChanged = true;
           fullRefreshDueRef.current = true;
           break;
         }
@@ -444,8 +448,10 @@ export function useLaneAgents(laneIds: string[], pin: OpenProjectBinding | null,
     } finally {
       refreshInFlightRef.current = false;
     }
-    // A read asked for meanwhile is the new copy's: it runs with that copy's lanes.
-    if (movedToAnotherCopy && refreshQueuedRef.current) {
+    // A read asked for meanwhile is the new copy's: it runs with that copy's
+    // lanes. An answer the account change dropped is read again in any case,
+    // so the roster never stays empty for it.
+    if ((movedToAnotherCopy && refreshQueuedRef.current) || accountChanged) {
       refreshQueuedRef.current = false;
       void latestRefreshRef.current();
     }
@@ -456,19 +462,14 @@ export function useLaneAgents(laneIds: string[], pin: OpenProjectBinding | null,
 
   // A sign-out or another account: another machine's roster on screen goes
   // (its kept copy went with `accountOwnedCaches.ts`), and is read again.
-  const dropEpoch = useAccountOwnedDropEpoch();
-  const seenDropEpochRef = useRef(dropEpoch);
-  useEffect(() => {
-    if (seenDropEpochRef.current === dropEpoch) return;
-    seenDropEpochRef.current = dropEpoch;
-    if (!isAccountOwnedCopyKey(pinKey)) return;
+  useOnAccountOwnedDrop(pinKey, () => {
     chatsByIdRef.current = new Map();
     staleChatIdsRef.current = new Set();
     fullRefreshDueRef.current = true;
     byLaneRef.current = EMPTY_LANE_AGENTS;
     setByLane(EMPTY_LANE_AGENTS);
-    if (activeRef.current) void refresh();
-  }, [dropEpoch, pinKey, refresh]);
+    if (activeRef.current) void latestRefreshRef.current();
+  });
 
   useEffect(() => {
     // Re-run when the active project changes; listSessionsCached keys by active project.
