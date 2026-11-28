@@ -483,6 +483,7 @@ struct CloudServerClient {
     let nextCursor: String?
   }
   private struct LanesWithoutComputer: Decodable { let lanes: [CloudLaneWithoutComputer] }
+  private struct CloudPhoneStopAnswer: Decodable { let stopped: Bool }
   private struct QueuedMessageList: Decodable { let messages: [CloudChatQueuedMessage] }
 
   func instances() async throws -> [CloudServerInstance] {
@@ -554,6 +555,20 @@ struct CloudServerClient {
   func setPhoneProvider(_ provider: String) async throws {
     let body = try JSONSerialization.data(withJSONObject: ["provider": provider])
     _ = try await send("POST", "cloud/phone/provider", body: body)
+  }
+
+  /// The account's phone as the account server knows it (`GET /cloud/phone`), with no
+  /// computer: the cloud iPhone sheet's read when the chat's computer can't answer.
+  func phoneState() async throws -> CloudIphoneStatus {
+    try decode(CloudIphoneStatus.self, from: try await send("GET", "cloud/phone", timeout: 20))
+  }
+
+  /// Stops the account's phone (`DELETE /cloud/phone`), which the server always allows.
+  /// With `phoneId`, only that phone: false when it is no longer the live one.
+  @discardableResult
+  func stopPhone(phoneId: String?) async throws -> Bool {
+    let query = phoneId.map { [URLQueryItem(name: "phoneId", value: $0)] } ?? []
+    return try decode(CloudPhoneStopAnswer.self, from: try await send("DELETE", "cloud/phone", query: query, timeout: 30)).stopped
   }
 
   func lanesWithoutComputer() async throws -> [CloudLaneWithoutComputer] {
