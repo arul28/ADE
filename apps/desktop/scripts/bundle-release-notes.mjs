@@ -77,6 +77,7 @@ export const bundledReleaseNotes: {
 `;
 
 const existing = await readFile(targetPath, "utf8").catch(() => "");
-if (existing !== source) {
+// A Windows checkout (core.autocrlf) holds the file in CRLF: the same notes must not rewrite it on every build.
+if (existing.replace(/\r\n/g, "\n") !== source) {
   await writeFile(targetPath, source);
 }
