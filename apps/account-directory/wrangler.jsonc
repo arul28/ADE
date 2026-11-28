@@ -392,6 +392,14 @@
         // ads stay Gravity's free test ads. GRAVITY_API_KEY is a secret.
         "GRAVITY_ADS": "all",
         "GRAVITY_LIVE": "1",
+        // DAEX Free Models (src/cloud/freeModels.ts): the ceiling of the
+        // instant `gravity_inference` setting, which starts off (no row reads
+        // off); the owner flips that setting. Under `all` it reaches
+        // non-testers only while real ads are on (`gravity_live`).
+        // GRAVITY_INFERENCE_KEY is a secret. Countries: where Gravity serves
+        // the models (also the default).
+        "GRAVITY_INFERENCE": "all",
+        "GRAVITY_INFERENCE_COUNTRIES": "US,CA",
         // Pricing v3 (src/cloud/adPrice.ts): the ceiling of the instant
         // `pricing_v3` setting, which starts off (no row reads off). The owner
         // flips that setting; `off` here (or unset) is the hard off.
