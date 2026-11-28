@@ -346,6 +346,11 @@ struct CloudLaneWithoutComputer: Decodable, Equatable, Identifiable {
   let formerInstanceId: String?
   /// When the computer went (ms).
   let since: Double?
+  /// The lane's last size, which a message to its chat makes again: a size id or `mac`
+  /// (sent only while the Mac switch reaches the account). Nil: a size DAEX no longer offers.
+  let sizeId: String?
+  /// The server sent `sizeId` (an older server doesn't: today's default stays).
+  let sizeIdKnown: Bool
 
   var id: String { laneId }
   /// The branch without its remote's name (`ade/x`, never `origin/ade/x`).
@@ -354,7 +359,7 @@ struct CloudLaneWithoutComputer: Decodable, Equatable, Identifiable {
     return ref.hasPrefix("origin/") ? String(ref.dropFirst("origin/".count)) : ref
   }
 
-  private enum CodingKeys: String, CodingKey { case laneId, laneName, projectOrigin, branchRef, reason, type, cpu, memoryGb, formerMachineKey, formerInstanceId, since }
+  private enum CodingKeys: String, CodingKey { case laneId, laneName, projectOrigin, branchRef, reason, type, cpu, memoryGb, formerMachineKey, formerInstanceId, since, sizeId }
 
   init(from decoder: Decoder) throws {
     let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -369,6 +374,8 @@ struct CloudLaneWithoutComputer: Decodable, Equatable, Identifiable {
     formerMachineKey = c.lenient(String.self, forKey: .formerMachineKey)
     formerInstanceId = c.lenient(String.self, forKey: .formerInstanceId)
     since = c.lenient(Double.self, forKey: .since)
+    sizeIdKnown = c.contains(.sizeId)
+    sizeId = c.lenient(String.self, forKey: .sizeId).flatMap { nonEmptyTrimmed($0) }
   }
 }
 

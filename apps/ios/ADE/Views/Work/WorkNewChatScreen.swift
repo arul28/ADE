@@ -1112,6 +1112,11 @@ struct WorkNewChatScreen: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 14)
             .adeInspectable("Work.NewChat.CloudFootnote")
+          if let account = cloudStore.account, cloudAdsLetSmallRun(account, size: cloudStartSize) {
+            CloudTurnOnAdsButton()
+              .frame(maxWidth: .infinity, alignment: .leading)
+              .padding(.horizontal, 14)
+          }
         }
 
         launchSelectionRow

@@ -75,6 +75,8 @@ enum CloudLaneLineContext {
 /// The size a message to a deleted computer's chat makes its new computer
 /// at: the account's queue takes no size (the desktop's `CLOUD_QUEUE_SIZE_ID`).
 let cloudQueueSizeId = "small"
+/// A kept lane's last size when it was a DAEX Cloud Mac (`CloudLaneWithoutComputer.sizeId`).
+let cloudMacSizeId = "mac"
 
 /// The queue's size as a sentence says it ("Small or bigger if the project
 /// needs it"): the server can start Medium, and the setup can move it up.
@@ -89,6 +91,9 @@ struct CloudNewComputerSizePick {
   let tiers: [CloudPhoneTier]
   let picked: String?
   let pick: (String?) -> Void
+  /// What the message makes with no pick: the lane's last size (a size id, or
+  /// `cloudMacSizeId`), else the queue's default.
+  var laneSizeId: String? = nil
   /// The account's unit.
   let words: CloudBalanceWords
   /// The account's hours left, so each size says how long they last on it.
@@ -101,10 +106,20 @@ struct CloudNewComputerSizeMenu: View {
   let pick: CloudNewComputerSizePick
 
   var body: some View {
-    let currentId = pick.picked ?? cloudQueueSizeId
+    let currentId = pick.picked ?? pick.laneSizeId ?? cloudQueueSizeId
     let current = pick.tiers.first { $0.id == currentId }
+    let currentLabel = currentId == cloudMacSizeId ? CloudMacWords.name : current?.label ?? "Small"
     ADEMenu {
       Section("Size of the new computer") {
+        if pick.laneSizeId == cloudMacSizeId {
+          // The lane's own Mac: no pick, so the server makes its last size again.
+          Button {
+            pick.pick(nil)
+          } label: {
+            Label(CloudMacWords.name, systemImage: currentId == cloudMacSizeId ? "checkmark" : "apple.logo")
+          }
+          .accessibilityAddTraits(currentId == cloudMacSizeId ? .isSelected : [])
+        }
         ForEach(pick.tiers) { tier in
           // A button, not a picker row: a menu button shows its second line.
           Button {
@@ -123,9 +138,9 @@ struct CloudNewComputerSizeMenu: View {
       }
     } label: {
       HStack(spacing: 5) {
-        Image(systemName: current?.symbol ?? "square")
+        Image(systemName: currentId == cloudMacSizeId ? "apple.logo" : current?.symbol ?? "square")
           .font(.system(size: 11, weight: .semibold))
-        Text(current?.label ?? "Small")
+        Text(currentLabel)
           .font(.caption.weight(.semibold))
         Image(systemName: "chevron.up.chevron.down")
           .font(.system(size: 9, weight: .semibold))
@@ -137,7 +152,7 @@ struct CloudNewComputerSizeMenu: View {
       .contentShape(Capsule())
     }
     .accessibilityLabel("Size of the new computer")
-    .accessibilityValue(current?.label ?? "Small")
+    .accessibilityValue(currentLabel)
     .adeInspectable("CloudLane.NewComputerSize")
   }
 }
@@ -163,6 +178,9 @@ struct CloudDeletedComputerFacts: Equatable {
   var words: CloudBalanceWords = .credits
   /// A kept DAEX Cloud Mac lane: its next message or start makes a Mac (one size).
   var mac = false
+  /// What a message makes with no size picked: the lane's last size (a size id or
+  /// `cloudMacSizeId`); nil for the queue's default (an older server, or a size gone).
+  var laneSizeId: String? = nil
 
   /// Nothing known beyond the delete.
   static let unknown = CloudDeletedComputerFacts(fate: cloudComputerFateSentence(nil, deletedAt: nil))
@@ -219,15 +237,18 @@ func cloudDeletedComputerFacts(
   // A kept Mac lane continues on a Mac, through the queue or its own start.
   let mac = kept.map { cloudKeptLaneIsMac($0, account: store.account) } ?? false
   guard let kept, !viaQueue else {
+    // The lane's last size, when the server names one; else the queue's default (Small, or
+    // bigger if the project needs it).
+    let last = kept.flatMap { cloudKeptLaneLastTier($0, account: store.account) }
     return CloudDeletedComputerFacts(
       fate: fate,
       branch: kept?.branchName,
-      sizeLabel: mac ? CloudMacWords.name : cloudQueueSizeLabel(account: store.account),
+      sizeLabel: mac ? CloudMacWords.name : last?.label ?? cloudQueueSizeLabel(account: store.account),
       viaQueue: true,
-      // The queue's computer: the server picks its size (Small, or bigger if the project needs it).
-      blocked: store.startRefusal(mac ? .usesCredits : .unknown),
+      blocked: store.startRefusal(mac ? .usesCredits : last.map { cloudStartSize(tierId: $0.id) } ?? .unknown),
       words: CloudBalanceWords(store.account),
-      mac: mac
+      mac: mac,
+      laneSizeId: mac ? cloudMacSizeId : last?.id
     )
   }
   return CloudDeletedComputerFacts(
@@ -237,7 +258,8 @@ func cloudDeletedComputerFacts(
     viaQueue: false,
     blocked: cloudKeptLaneRestartProblem(kept),
     words: CloudBalanceWords(store.account),
-    mac: mac
+    mac: mac,
+    laneSizeId: mac ? cloudMacSizeId : cloudKeptLaneRestartSizeId(kept, account: store.account)
   )
 }
 
@@ -256,10 +278,11 @@ func cloudDeletedComputerFacts(fleetKey: String?, sync: SyncService, store: Acco
     ?? store.lanesWithoutComputer.first { laneIds.contains($0.laneId) }
   let computer = chats.lazy.compactMap(\.computer).first { $0.isDeleted }
   var facts = cloudDeletedComputerFacts(kept: kept, computer: computer, viaQueue: true, store: store)
-  // The size picked in the chat's line, else ADE's (a Mac has one).
-  if !facts.mac, let picked = store.newComputerSizes[accountKey],
+  // The size picked in the chat's line wins, also over a Mac lane's Mac; else the lane's last size.
+  if let picked = store.newComputerSizes[accountKey],
      let tier = cloudPhoneTiers(store.account?.catalog).first(where: { $0.id == picked }) {
     facts.sizeLabel = tier.label
+    facts.mac = false
     facts.blocked = store.startRefusal(cloudStartSize(tierId: tier.id))
   }
   return facts
@@ -291,8 +314,17 @@ func cloudKeptLaneRestartProblem(_ lane: CloudLaneWithoutComputer) -> String? {
 /// The size the old computer had, as one of today's sizes; nil (ADE Cloud's default) when none matches.
 /// A kept lane whose computer was a DAEX Cloud Mac, while the account still has the offer
 /// (without it, a new computer is Linux, as the desktop's `cloudLaneRestartOs`).
+/// The server's `sizeId` decides when it sends one (`mac` only while the Mac reaches the account).
 func cloudKeptLaneIsMac(_ lane: CloudLaneWithoutComputer, account: CloudPhoneAccount?) -> Bool {
-  lane.type == "mac" && account?.macOffer != nil
+  if lane.sizeIdKnown { return lane.sizeId == cloudMacSizeId }
+  return lane.type == "mac" && account?.macOffer != nil
+}
+
+/// The lane's last Linux size as the server names it (`sizeId`); nil for a Mac, a size
+/// DAEX no longer offers, or an older server.
+func cloudKeptLaneLastTier(_ lane: CloudLaneWithoutComputer, account: CloudPhoneAccount?) -> CloudPhoneTier? {
+  guard lane.sizeIdKnown, let id = lane.sizeId, id != cloudMacSizeId else { return nil }
+  return cloudPhoneTiers(account?.catalog).first { $0.id == id }
 }
 
 func cloudKeptLaneRestartSizeId(_ lane: CloudLaneWithoutComputer, account: CloudPhoneAccount?) -> String? {
@@ -301,6 +333,7 @@ func cloudKeptLaneRestartSizeId(_ lane: CloudLaneWithoutComputer, account: Cloud
 
 /// The size `cloudKeptLaneRestartSizeId` names, with its label.
 func cloudKeptLaneRestartTier(_ lane: CloudLaneWithoutComputer, account: CloudPhoneAccount?) -> CloudPhoneTier? {
+  if lane.sizeIdKnown { return cloudKeptLaneLastTier(lane, account: account) }
   guard let cpu = lane.cpu, let memory = lane.memoryGb else { return nil }
   let type = lane.type ?? "default"
   return cloudPhoneTiers(account?.catalog).first { $0.type == type && $0.cpu == cpu && $0.memoryGb == memory }
