@@ -3332,7 +3332,7 @@ export type CloudLaunchList = { launches: CloudLaunchSummary[] };
 export type CloudLaunchSummary = Pick<
   CloudLaunchRecord,
   "launchId" | "state" | "kind" | "projectOrigin" | "laneId" | "laneName" | "instanceId" | "approval" | "sessionId" | "error" | "createdAt" | "updatedAt"
-> & Pick<CloudLaunchRecord, "endNote"> & {
+> & Pick<CloudLaunchRecord, "endNote" | "computerInUse" | "keptComputerId"> & {
   /** The stage running now, or the last one (`CloudLaunchStage.id`). */
   stage: CloudLaunchStage | null;
   signIn: CloudLaunchSignIn | null;

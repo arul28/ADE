@@ -662,6 +662,9 @@ function summaryOf(row: LaunchRow, now: number): CloudLaunchSummary {
     stage: running ?? record.stages[record.stages.length - 1] ?? null,
     signIn: record.signIn ?? null,
     endNote: record.endNote ?? null,
+    // A cancel's warning reads these from the list too (`daex cloud jobs cancel`, the phone).
+    computerInUse: record.computerInUse ?? false,
+    keptComputerId: record.keptComputerId ?? null,
     provider: record.request?.chat?.provider ?? null,
     modelId: record.request?.chat?.modelId ?? null,
   };
@@ -1507,13 +1510,12 @@ async function handleStages(request: Request, env: CloudEnv, row: LaunchRow, now
   if (state === undefined || (body.stages !== undefined && !stages) || signIn === undefined && body.signIn !== undefined) return badRequest(UNREADABLE_REQUEST_MESSAGE);
   // A launch waits on a sign-in only while it names one; any other state clears it.
   if (state === "waiting_for_sign_in" && !signIn) return badRequest("A launch waiting for a sign-in names the sign-in.");
-  // A brain that restarts mid-wait reports its setup again ("joined" with its clone not done, before
-  // any sign-in stage) ahead of its new wait (`runCloudBootLaunch` in cloudBootLaunch.ts): the same wait,
-  // not its end. The launch stays waiting with its stored step, and nothing of an end runs (no charge
-  // of the wait, no "signed in"). A finished sign-in reports its stage done, and everything after a
-  // wait (a provider already signed in, a move to a free model) reports "running": those end it.
+  // A brain that restarts mid-wait reports its setup again ("joined", whatever its setup stages say)
+  // ahead of its new wait (`runCloudBootLaunch` in cloudBootLaunch.ts): the same wait, not its end. The
+  // launch stays waiting with its stored step, and nothing of an end runs (no charge of the wait, no
+  // "signed in"). Only a finished sign-in (its stage done) or the state "running", "done" or "failed"
+  // (a provider already signed in, a move to a free model, the chat started or the setup failed) ends it.
   const restartedWait = row.state === "waiting_for_sign_in" && state === "joined"
-    && (stages ?? []).some((stage) => stage.id === "clone" && stage.status !== "done")
     && !(stages ?? []).some((stage) => (stage.id === SIGN_IN_STAGE_ID || stage.id === AGENT_STAGE) && stage.status !== "pending");
   if (restartedWait) state = null;
   // One wait per try: the restarted brain's new wait starts its own clock again, but the end

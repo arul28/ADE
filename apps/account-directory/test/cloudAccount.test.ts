@@ -3272,6 +3272,19 @@ describe("ADE Cloud server launcher", () => {
         await endFailed();
         expect(harness.row("select state, error from cloud_launches where launch_id = ?", LAUNCH)).toEqual({ state: "failed", error: CLOUD_LAUNCH_SIGN_IN_TIMED_OUT });
       }, 0],
+      ["a brain restart that reports each setup step (clone running, then done), then its new wait: one wait, the first end kept, free", () => {}, async () => {
+        at(15);
+        expect((await restarted()).status).toBe(200);
+        // A report with the clone already done (a repository cloned before), sign-in not started yet.
+        at(16);
+        expect((await stages({ state: "joined", stages: [{ id: "computer", status: "done" }, { id: "join", status: "done" }, { id: "clone", status: "done" }, { id: "sign_in", status: "pending" }] })).status).toBe(200);
+        expect(((await read()).signIn as { expiresAt?: number } | null)?.expiresAt).toBe(NOW + 33 * MIN);
+        at(17);
+        expect((await stages({ state: "waiting_for_sign_in", signIn: signIn(clock) })).status).toBe(200);
+        expect(((await read()).signIn as { expiresAt?: number } | null)?.expiresAt).toBe(NOW + 33 * MIN);
+        at(18);
+        await cancel();
+      }, 0],
       ["a brain restart, then the provider already signed in: its started chat ends the wait, charged as a finished sign-in", () => {}, async () => {
         at(15);
         expect((await restarted()).status).toBe(200);
@@ -3659,7 +3672,7 @@ describe("ADE Cloud server launcher", () => {
       ["no free window, then a stopped computer", () => opensToday(3), null, stopped, "This wait used credits."],
       ["a finished sign-in, then a failed setup: charged as the chat started, no note", () => {}, async () => {
         at(10);
-        expect((await stages({ state: "joined" })).status).toBe(200);
+        expect((await signedIn()).status).toBe(200);
       }, async () => {
         at(12);
         expect((await stages({ state: "failed", error: "The clone failed." })).status).toBe(200);
@@ -3732,7 +3745,7 @@ describe("ADE Cloud server launcher", () => {
       expect(computer(harness, MADE)).toMatchObject({ multiplier_milli: rates.to, awake_since: windowEnd, free_wake_until: windowEnd });
       expect(usedMilli(harness)).toBe(0);
       at(20);
-      expect((await stages({ state: "joined" })).status).toBe(200);
+      expect((await signedIn()).status).toBe(200);
       expect(usedMilli(harness)).toBe(Math.round((20 * MIN * rates.to) / HOUR));
     });
   });
