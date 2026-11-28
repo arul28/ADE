@@ -355,11 +355,18 @@ unreachable) the saved copy opens, then the sleeping computer's repository on
 DAEX Cloud. A saved copy opens in a window already showing its repository
 (never one bound to the gone machine), else on the repository's DAEX Cloud tab
 in an empty window or a new one, never by switching a window that holds a
-project. Work opens it once the copy lists, with the Work list's resting
-banner, or says in one toast that it couldn't. A failed open leaves things as
-they were: an unused window main opened closes, an empty window is empty
-again, a window opened for the DAEX Cloud tab closes after the toast, and a web
-tab that showed a project shows it again. The panel, the header note and the
+project. The route carries the repository (`projectKey`), so that tab has its
+origin, and lists its saved chats, before its window has read the account list;
+a DAEX Cloud tab built with no origin takes it once the list names its project
+(`useAdeCloudTabsTakeTheirOrigin`). Work opens the chat once the copy lists,
+with the Work list's resting banner, or says it couldn't in a toast with Retry
+that stays until it is closed. A window that had no project (an empty one, or
+one main opened for the chat) stays on the repository's DAEX Cloud tab; a
+window or web tab that showed a project shows it again. A link that fails in
+main says why as a toast in a DAEX window, never as a dialog that blocks the
+app. A restored DAEX Cloud tab id or recent that an older build saved with the
+binding prefix doubled (`remote:__ade_cloud__:remote:__ade_cloud__:ap_…`)
+heals on the next start (`adeCloudAccountProjectId`). The panel, the header note and the
 detail sheet label a deleted computer's rows "computer deleted, chats saved"
 (`useDeletedCloudComputers`), not "last-known state". It asks only while the
 header popover, the Activity pane or the detail sheet is open and shows an

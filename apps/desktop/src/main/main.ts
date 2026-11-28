@@ -10630,12 +10630,11 @@ app.whenReady().then(async () => {
   const deeplinkOpens = createDeeplinkOpenGuard();
   let openingSignSeq = 0;
   /**
-   * "Opening…" for a link whose account reads are slow, in the window that
-   * has focus, else the one that will take the chat (an empty window), else
-   * the one the person used last, brought forward when DAEX is behind
-   * another app. Answers how to take it down; null with no window.
+   * The window that tells the person about a link: the one that has focus,
+   * else the one that will take the chat (an empty window), else the one
+   * the person used last, brought forward when DAEX is behind another app.
    */
-  const showOpeningSign = (id: string): (() => void) | null => {
+  const linkNoticeWindow = (): BrowserWindow | null => {
     const windows = adeWindows().filter((win) => !win.isDestroyed());
     const focused = BrowserWindow.getFocusedWindow();
     const win = (focused && windows.includes(focused) ? focused : null)
@@ -10643,8 +10642,13 @@ app.whenReady().then(async () => {
       ?? windows.find((candidate) => candidate.id === lastFocusedAdeWindowId)
       ?? windows[0]
       ?? null;
+    if (win && win !== focused) foregroundAttentionWindow(win);
+    return win;
+  };
+  /** "Opening…" for a link whose account reads are slow. Answers how to take it down; null with no window. */
+  const showOpeningSign = (id: string): (() => void) | null => {
+    const win = linkNoticeWindow();
     if (!win) return null;
-    if (win !== focused) foregroundAttentionWindow(win);
     win.webContents.send(IPC.appNavigationPending, { id, pending: true });
     return () => {
       if (!win.isDestroyed()) win.webContents.send(IPC.appNavigationPending, { id, pending: false });
@@ -10784,15 +10788,19 @@ app.whenReady().then(async () => {
           : {}),
         error: error instanceof Error ? error.message : String(error),
       });
+      // Why it didn't open, as a notice in a window: never a dialog that
+      // holds the whole app until it is closed. With no window, one opens.
       if (ownership) {
         const copy = ownerNavigationFailureCopy(error);
-        void dialog.showMessageBox({
-          type: "warning",
-          buttons: ["OK"],
-          title: copy.title,
-          message: copy.message,
-          detail: copy.detail,
-        }).catch(() => {});
+        void (async () => {
+          let win = linkNoticeWindow();
+          if (!win) {
+            const opened = await openAdeWindow();
+            win = opened.windowId != null ? BrowserWindow.fromId(opened.windowId) : null;
+          }
+          // A cause the person settles (a computer they deleted) is not DAEX's to hear about.
+          if (win && !win.isDestroyed()) win.webContents.send(IPC.appNavigationFailed, { ...copy, expected: expectedErrorKind(error) === "user" });
+        })().catch(() => {});
       }
     });
   };
@@ -11338,7 +11346,6 @@ app.whenReady().then(async () => {
         sessionId: saved.chatId,
         laneId,
         savedCopy: true,
-        newWindow: host.opened,
         projectKey,
       },
     };
