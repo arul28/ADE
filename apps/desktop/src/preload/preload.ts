@@ -165,7 +165,7 @@ import type { CloudAccountState, CloudAgentLimits, CloudComputerStatus, CloudCre
 import type { CloudSavedChatDeleteArgs, CloudSavedChatList, CloudSavedChatPage, CloudSavedChatProofArgs, CloudSavedChatProofResult, CloudSavedChatReadArgs, CloudSavedChatsListArgs } from "../shared/cloudSavedChats";
 import type { CloudSignInEnd, CloudSignInClaudeStartArgs, CloudSignInId, CloudSignInStatus } from "../shared/cloudSignIns";
 import type { CloudAccessIpcAnswer, CloudChatSendAnswer, CloudChatSendRequest } from "../shared/adeCloudMachine";
-import type { CloudCarriedSignIns, CloudLaneBackup, CloudLaunchRecord as AccountCloudLaunchRecord, CloudModelCatalog } from "../../../account-directory/src/cloud/contract";
+import type { CloudCarriedSignIns, CloudPhoneState, CloudLaneBackup, CloudLaunchRecord as AccountCloudLaunchRecord, CloudModelCatalog } from "../../../account-directory/src/cloud/contract";
 import type { CloudGitPreflight } from "../shared/cloudGitCredential";
 import type { CloudLaunchFreeModelResult, CloudRemoteSignInStatus } from "../shared/accountCloudLaunches";
 import {
@@ -14632,6 +14632,9 @@ const adeBridge = {
     // Pricing v3's message proof: account level, no pin (`instanceId` names the chat's own computer).
     sponsoredSent: (input: CloudAdSentRequest): Promise<CloudAdProofAnswer> => ipcRenderer.invoke(IPC.cloudSponsoredSent, input),
     sponsoredSeen: (input: CloudSponsoredSeenRequest): Promise<void> => ipcRenderer.invoke(IPC.cloudSponsoredSeen, input),
+    // The account's cloud iPhone through the account server (no pin): a pane whose chat's computer can't answer.
+    phoneAccountState: (): Promise<CloudPhoneState | null> => ipcRenderer.invoke(IPC.cloudPhoneAccountState),
+    phoneAccountStop: (phoneId?: string): Promise<{ stopped: boolean }> => ipcRenderer.invoke(IPC.cloudPhoneAccountStop, { phoneId }),
     sponsoredHide: (input: CloudSponsoredHideRequest): Promise<void> => ipcRenderer.invoke(IPC.cloudSponsoredHide, input),
     sponsoredAd: (input: CloudSponsoredAdRequest): Promise<CloudSponsoredAdAnswer> => ipcRenderer.invoke(IPC.cloudSponsoredAd, input),
     sponsoredViewed: (impUrl: string): Promise<boolean> => ipcRenderer.invoke(IPC.cloudSponsoredViewed, { impUrl }),

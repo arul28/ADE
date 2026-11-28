@@ -1,9 +1,9 @@
 import { useMemo, useState, type CSSProperties } from "react";
 import { cloudCatalogOf, cloudHoursLeftMilli, type CloudAccountState } from "../../../shared/adeCloud";
 import type { CloudLaneWithoutComputer } from "../../../shared/cloudLaneLife";
-import { cloudTiers, type CloudTierId } from "../../../shared/cloudTiers";
+import { cloudTiers, isCloudTierId, type CloudTierId } from "../../../shared/cloudTiers";
 import { pickCloudDefaultTier } from "../../lib/cloudDefaultTier";
-import { pickNewComputerSize, useNewComputerSize } from "../../state/adeCloudChatQueue";
+import { pickNewComputerSize } from "../../state/adeCloudChatQueue";
 import { useRootAppStore } from "../../state/appStore";
 import type { OpenProjectBinding } from "../../../shared/types/core";
 import { adeCloudDoBlock, useAdeCloudAccess } from "../../state/cloudAccess";
@@ -15,7 +15,7 @@ import { CloudMark } from "../remoteTargets/cloudBrand";
 import { Banner, NoticePopover, type NoticeAction } from "../ui/notice";
 import { cloudAdsViewOf, cloudPricingOf } from "../../../shared/cloudAdPriceWords";
 import { cloudLaneRestartOs, cloudLaneRestartProblem, cloudLaneRestartTier, useStartLaneOnNewComputer } from "./CloudLaneWithoutComputer";
-import { CLOUD_MAC_NAME } from "../../../shared/cloudMac";
+import { CLOUD_MAC_NAME, cloudMacOfferOf } from "../../../shared/cloudMac";
 import { cloudUnitWords } from "../../../shared/cloudUnitWords";
 import {
   CLOUD_LANE_WITHOUT_COMPUTER_DELETE_LABEL,
@@ -42,8 +42,9 @@ import { BRAND } from "../../../shared/brand";
  *
  * A send in the chat goes through the account's queue
  * (`sendThroughCloudQueue`): the server makes a new computer for the lane at
- * the size picked in the banner's chip, else at ADE's size, Small or bigger
- * (`cloudQueueSizeLabel`), and continues the chat there. A server without the queue gets a kept lane's
+ * the size picked in the banner's chip, else at the lane's last size (the
+ * kept lane's `sizeId`, a Mac lane's Mac), else at ADE's size, Small or
+ * bigger (`cloudQueueSizeLabel`), and continues the chat there. A server without the queue gets a kept lane's
  * old path, a new chat on a new computer at the old size
  * (`startFreedLaneChat`). When a new computer can't start, the banner turns
  * to a warning with the reason, and the composer's Send is off with the same
@@ -64,6 +65,10 @@ export type CloudLaneComputerDeleted = {
   sizeLabel: string;
   /** The new computer is a Mac (a kept Mac lane's own start): no size, the Mac's words. */
   mac: boolean;
+  /** The lane's last computer was a Mac: the chip offers Linux | Mac, and Mac is its own (no pick). */
+  macLane: boolean;
+  /** The size the chip shows: the person's pick, else the lane's last size; null is ADE's size. */
+  chipTier: CloudTierId | null;
   /** Why no new computer can start now, and the fixes that reason implies. */
   blocked: { message: string; actions: AdeCloudTrayAction[] } | null;
   kept: CloudLaneWithoutComputer | null;
@@ -87,15 +92,25 @@ export function cloudLaneComputerDeletedFacts(input: {
   doBlock: string | null;
   defaultTier: CloudTierId;
   viaQueue: boolean;
+  /** The size picked in the banner's chip for the new computer (`useNewComputerSize`), queue only. */
+  picked?: CloudTierId | null;
   binding: OpenProjectBinding | null;
   originUrl: string | null;
 }): CloudLaneComputerDeleted {
   const { kept, account } = input;
   const fate = kept ? cloudLaneWithoutComputerFate({ kept, computer: null }) : savedChatFateSentence(input.computer);
   const branch = cloudLaneWithoutComputerBranch(kept, input.branch ?? null);
+  // A send through the queue makes the lane's last size (`sizeId`; left out by an older server) unless a size is
+  // picked, which wins on Linux, also for a Mac lane. A kept lane's own start keeps its old shape.
+  const last = input.viaQueue ? kept?.sizeId : undefined;
+  const picked = input.viaQueue ? input.picked ?? null : null;
   // A kept Mac lane continues on a Mac: its own start and a send through the queue both make one.
-  const mac = kept != null && cloudLaneRestartOs(kept, account) === "mac";
-  const accountBlock = adeCloudAccountBlock(account, { newLane: true, os: mac ? "mac" : null });
+  const macLane = kept != null && (last !== undefined ? last === "mac" && cloudMacOfferOf(account) != null : cloudLaneRestartOs(kept, account) === "mac");
+  const mac = macLane && !picked;
+  const chipTier = picked ?? (last && isCloudTierId(last) ? last : null);
+  // The size the send makes is the size the refusal is for: credits and the computer limit, as a new start of it.
+  const shownSize = chipTier && !mac ? { sizeId: chipTier, personMessage: true } : {};
+  const accountBlock = adeCloudAccountBlock(account, { newLane: true, os: mac ? "mac" : null, ...shownSize });
   // Without the queue, the new computer starts from this window: a kept lane's own start, or nothing.
   const localProblem = input.viaQueue
     ? null
@@ -110,8 +125,14 @@ export function cloudLaneComputerDeletedFacts(input: {
     laneName: kept?.laneName ?? input.laneName,
     fate,
     branch,
-    sizeLabel: mac ? CLOUD_MAC_NAME : input.viaQueue || !kept ? cloudQueueSizeLabel(account) : cloudTierLabel(account, cloudLaneRestartTier(kept, account, input.defaultTier)),
+    sizeLabel: mac
+      ? CLOUD_MAC_NAME
+      : chipTier
+        ? cloudTierLabel(account, chipTier)
+        : input.viaQueue || !kept ? cloudQueueSizeLabel(account) : cloudTierLabel(account, cloudLaneRestartTier(kept, account, input.defaultTier)),
     mac,
+    macLane,
+    chipTier,
     blocked,
     kept,
   };
@@ -178,16 +199,22 @@ function useDeleteAction(facts: CloudLaneComputerDeleted, row: CloudLaneWithoutC
 }
 
 /**
- * The size chip of the new computer a chat's next message makes: ADE's size
- * (Small, or bigger if the project needed it) until the person picks one.
+ * The size chip of the new computer a chat's next message makes: the lane's
+ * last size (a Mac lane's Mac, with Linux | Mac), else ADE's size (Small, or
+ * bigger if the project needed it), until the person picks one. Picking Mac
+ * again drops the pick: the lane's own Mac is what an unpicked send makes.
  */
-function NewComputerSizeChip({ machineKey, account, picked }: { machineKey: string; account: CloudAccountState | null; picked: CloudTierId | null }) {
+function NewComputerSizeChip({ machineKey, account, facts }: { machineKey: string; account: CloudAccountState | null; facts: CloudLaneComputerDeleted }) {
   const defaultTier = useRootAppStore((state) => state.cloudDefaultTier);
   const tiers = useMemo(() => cloudTiers(cloudCatalogOf(account)), [account]);
+  const macOffer = facts.macLane ? cloudMacOfferOf(account) : null;
   return (
     <CloudSizeButton
       tiers={tiers}
-      tierId={picked ?? CLOUD_QUEUE_SIZE_ID}
+      tierId={facts.chipTier ?? CLOUD_QUEUE_SIZE_ID}
+      macOffer={macOffer}
+      os={facts.mac ? "mac" : "linux"}
+      onChooseOs={macOffer ? (os) => pickNewComputerSize(machineKey, os === "mac" ? null : facts.chipTier ?? defaultTier) : undefined}
       defaultTier={defaultTier}
       onChoose={(tier) => pickNewComputerSize(machineKey, tier)}
       onSetDefault={pickCloudDefaultTier}
@@ -224,10 +251,10 @@ export function CloudLaneComputerDeletedBanner({
   style?: CSSProperties;
 }) {
   const deleteAction = useDeleteAction(facts, row);
-  const picked = useNewComputerSize(sizeMachineKey);
   const account = useCloudAccount(Boolean(sizeMachineKey));
   const branch = facts.branch ?? "the lane's branch";
-  const sizeLabel = picked && !facts.mac ? cloudTierLabel(account, picked) : facts.sizeLabel;
+  // A refusal for the size shown keeps the chip, so the person can pick another.
+  const sizeChip = sizeMachineKey ? <NewComputerSizeChip machineKey={sizeMachineKey} account={account} facts={facts} /> : undefined;
   // In Lanes, a lane with no kept record is only its saved chats: say so, so its Delete reads plainly.
   const onlyChats = where === "lane" && !facts.kept && row && row.sessions.length > 0 ? onlyChatsLeftSentence(row.sessions.length) : null;
   if (facts.blocked) {
@@ -246,6 +273,7 @@ export function CloudLaneComputerDeletedBanner({
           title: `${BRAND.NAME} can't make a new computer for this lane`,
           detail: onlyChats ? `${facts.blocked.message} ${onlyChats}` : facts.blocked.message,
           actions: [...fixes, ...(onOpenChat ? [{ label: "Open chat", variant: "secondary" as const, onClick: onOpenChat }] : []), ...(deleteAction ? [deleteAction] : [])],
+          extra: sizeChip,
         }}
       />
     );
@@ -253,7 +281,7 @@ export function CloudLaneComputerDeletedBanner({
   const next = where === "chat"
     ? facts.mac
       ? `Your next message starts a new Mac on ${branch} and continues this chat there.`
-      : `Your next message makes a new computer on ${branch}, at ${sizeLabel}, and continues this chat there.`
+      : `Your next message makes a new computer on ${branch}, at ${facts.sizeLabel}, and continues this chat there.`
     : newComputer
       ? facts.mac ? `A new Mac for it starts on ${branch}.` : `A new computer for it starts on ${branch}, at ${facts.sizeLabel}.`
       : facts.mac
@@ -279,7 +307,7 @@ export function CloudLaneComputerDeletedBanner({
           </>
         ),
         actions: [...primary, ...(deleteAction ? [deleteAction] : [])],
-        extra: sizeMachineKey && !facts.mac ? <NewComputerSizeChip machineKey={sizeMachineKey} account={account} picked={picked} /> : undefined,
+        extra: sizeChip,
       }}
     />
   );

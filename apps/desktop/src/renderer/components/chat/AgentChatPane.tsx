@@ -537,7 +537,7 @@ import { chatQueueMachineKey, isCloudPin, savedChatComputerGone, savedChatLocati
 import { releaseHeldAttachments, releaseSentHeldAttachments } from "./heldChatAttachments";
 import { prepareDeviceHeldForSend } from "./deviceHeldSend";
 import { newClientSendId } from "../../../shared/adeCloud/chatQueue";
-import { adeCloudQueueHoldsMessage, markAdeCloudQueuedMessageDelivered, noteAdeCloudQueuedSend, peekNewComputerSize, pickNewComputerSize, useAdeCloudChatQueue } from "../../state/adeCloudChatQueue";
+import { adeCloudQueueHoldsMessage, markAdeCloudQueuedMessageDelivered, noteAdeCloudQueuedSend, peekNewComputerSize, pickNewComputerSize, useAdeCloudChatQueue, useNewComputerSize } from "../../state/adeCloudChatQueue";
 import { CloudQueuedBubbleContext, CloudQueuedMessages, draftWithPutBack } from "./CloudQueuedMessages";
 import { cloudQueueWaitLine, useCloudQueuedBubbles } from "./useCloudQueuedBubbles";
 import { chatMentionMenu } from "./chatMentionClientRows";
@@ -20181,6 +20181,8 @@ export function AgentChatPane({
   // The queue needs the old computer's key (the saved chat's, else the kept lane's), as Send does.
   const deletedComputerMachineKey = chatGoneLocation?.machineKey ?? freedChatLaneRef.current?.formerMachineKey ?? null;
   const deletedComputerViaQueue = Boolean(window.ade?.cloud?.sendChatMessage) && Boolean(deletedComputerMachineKey);
+  // The banner's chip pick: the facts (its words, its refusal) are for the size the send makes.
+  const deletedComputerPicked = useNewComputerSize(deletedComputerViaQueue ? deletedComputerMachineKey : null);
   const deletedComputerFacts = chatComputerDeleted && deletedComputerLaneId
     ? cloudLaneComputerDeletedFacts({
         laneId: deletedComputerLaneId,
@@ -20192,6 +20194,7 @@ export function AgentChatPane({
         doBlock: adeCloud.doBlock,
         defaultTier: rootAppStoreApi.getState().cloudDefaultTier,
         viaQueue: deletedComputerViaQueue,
+        picked: deletedComputerPicked,
         binding: projectBinding,
         originUrl: originUrlForBinding(projectBinding),
       })

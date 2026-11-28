@@ -240,6 +240,28 @@ tools pane (CloudIphonePanel)   CLI (daex apple …)   any provider's agent
   reads every 30 s while running; the top bar on focus, every 30 s while
   running, every 2 minutes otherwise, never while hidden. The countdown is the
   earliest stop, since another machine may use the phone.
+- **Keeping a cloud computer awake.** A person's taps go straight to the
+  provider, so the brain sees no use while someone works the phone. The
+  computer's keep-awake check (once a minute) asks
+  `cloudPhoneService.keepsComputerAwake`: with no live run it answers no and
+  reads nothing; with one it reads the phone at most once a minute. Starting
+  or ready adds the busy reason `cloud_phone` (the account server counts it as
+  a person's use, not agent work: `NOT_AGENT_WORK`); ended or gone settles the
+  run, so no read follows; a phone it can't read counts only until
+  `CLOUD_PHONE_MAX_MINUTES` after it was ready. The phone's idle stop then
+  ends it, and the computer sleeps 3 minutes later.
+- **Stop when the computer can't answer.** When the pane's read on the chat's
+  machine fails, it reads the account's phone from the account server
+  (`GET /cloud/phone`, no pin: `cloud.phoneAccountState`). A live phone then
+  shows "still on and uses credits, but its computer isn't answering" with
+  Stop. A phone known stranded stops through
+  `DELETE /cloud/phone?phoneId=` (`cloud.phoneAccountStop`) at once (a call to
+  the machine would wake a sleeping computer); otherwise Stop tries the chat's
+  machine first, then that route. The id makes the server stop only that
+  phone. The tools pane offers the cloud iPhone from the same account read when
+  the chat's machine can't answer (`useToolMachines`), and a pick of it that
+  machine can't keep still shows the pane (`useWorkToolCatalogState`). Desktop
+  goes through main-process IPC, web through its account client.
 - **iPhone app.** Tools › DAEX Cloud iPhone opens a sheet over `cloudPhone.*`
   on the chat's machine, with a sandboxed web view of the player (only the
   provider's origin loads). No Record. It asks for a control link; NoMac's

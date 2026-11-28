@@ -4671,6 +4671,15 @@ function cloudPhoneServiceFor(runtime: AccountDomainRuntime): CloudPhoneService 
 }
 
 /**
+ * Whether this brain's live cloud iPhone keeps its cloud computer awake
+ * (`CloudPhoneService.keepsComputerAwake`): the computer's keep-awake asks
+ * once a minute. False with no read at all until a phone call made the service.
+ */
+export function cloudPhoneKeepsComputerAwake(): Promise<boolean> {
+  return cloudPhoneServiceSingleton ? cloudPhoneServiceSingleton.keepsComputerAwake() : Promise.resolve(false);
+}
+
+/**
  * Refusals that are the account's or the caller's state, not a failure: out
  * of credits, not on the list, paused by the owner, signed out, an agent the
  * person's settings hold back, a bad argument. They reach the person as their

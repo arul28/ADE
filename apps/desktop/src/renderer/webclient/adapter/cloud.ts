@@ -635,6 +635,9 @@ export function createWebCloudNamespace(
     sponsoredSeen: async (input) => {
       await accountClient.cloudApi()?.sponsoredSeen(input).catch(() => undefined);
     },
+    // Straight from this browser to the account server: the phone is the account's, so no pin.
+    phoneAccountState: async () => (await accountClient.cloudApi()?.phoneState()) ?? null,
+    phoneAccountStop: async (phoneId) => (await accountClient.cloudApi()?.phoneStop(phoneId)) ?? { stopped: false },
     sponsoredHide: async (input) => {
       await accountClient.cloudApi()?.sponsoredHide(input).catch(() => undefined);
     },
