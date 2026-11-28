@@ -38,15 +38,17 @@ const NO_MACHINES: readonly CloudMachine[] = [];
 /** The Run on menu's ADE Cloud entry. One entry for every ADE Cloud lane. */
 import { ADE_CLOUD_MACHINE_ID } from "../../../shared/adeCloudMachine";
 import { BRAND } from "../../../shared/brand";
+import { setCloudAdsOn, showCloudAdsAnswerFailure } from "./sponsored/cloudAdsAnswer";
+import { cloudAccountNow } from "../../state/cloudAccountStore";
 export { ADE_CLOUD_MACHINE_ID };
 
 /**
  * What can open from the label above the box: the plan row, the Free up space
- * flow, the ADE Cloud page, GitHub's settings, or the computer limit card
+ * flow, the ADE Cloud page, GitHub's settings, the computer limit card
  * (all the plan's cloud computers in use: free one up, delete a lane, or a
- * bigger plan).
+ * bigger plan), or the ads answer itself (`ads-on`, the Settings switch's yes).
  */
-export type AdeCloudTrayAction = "upgrade" | "free-space" | "settings" | "github" | "computer-limit" | "mac-stop-read";
+export type AdeCloudTrayAction = "upgrade" | "free-space" | "settings" | "github" | "computer-limit" | "mac-stop-read" | "ads-on";
 
 /**
  * The label above the prompt box while ADE Cloud is picked and Send can't go:
@@ -83,9 +85,13 @@ export function adeCloudAccountBlock(
   const hold = block.code === "out_of_hours" ? freePlanGithubHold(account) : null;
   if (hold) return { tone: "blocked", message: block.message, short: block.short, actions: [], hold };
   const upgrade: AdeCloudTrayAction[] = account.rules === "free" ? ["upgrade"] : [];
+  // Out of credits with ads off where they're shown: with ads on, a message starts a Small for free.
+  // The person's other way out is the Settings switch, so it sits beside Upgrade.
+  const ads = block.code === "out_of_hours" ? cloudAdsViewOf(account) : null;
+  const adsOn: AdeCloudTrayAction[] = ads?.available && !ads.on ? ["ads-on"] : [];
   const actions: AdeCloudTrayAction[] = block.code === "computer_limit"
     ? ["computer-limit"]
-    : upgrade.length ? upgrade : ["settings"];
+    : [...(upgrade.length ? upgrade : ["settings" as const]), ...adsOn];
   return { tone: "blocked", message: block.message, short: block.short, actions };
 }
 
@@ -116,6 +122,12 @@ export function runAdeCloudTrayAction(action: AdeCloudTrayAction, navigate: (rou
   }
   if (action === "computer-limit") {
     openCloudComputerLimitCard();
+    return;
+  }
+  if (action === "ads-on") {
+    // The Settings switch's yes: its "Turn on ads?" confirm when the server asks for one, and `noticeSeen`.
+    // The account read that follows lifts the block, so Send works.
+    void setCloudAdsOn(true, cloudAccountNow() ?? {}).catch((error: unknown) => showCloudAdsAnswerFailure(error, "Couldn't turn on ads"));
     return;
   }
   navigate(adeCloudTrayActionRoute(action));
