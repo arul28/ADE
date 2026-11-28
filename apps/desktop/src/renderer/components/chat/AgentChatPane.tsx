@@ -481,7 +481,7 @@ import { readAccountProjectList } from "../../state/useRepositoryCopies";
 import { useAdeCloudSignInNeed } from "./useAdeCloudSignInNeed";
 import { CloudLaneChatStatus, CloudTierRequestsAboveComposer, useCloudTierRequestCards } from "../cloudLane/CloudLaneChatCards";
 import { CloudLaneComputerDeletedBanner, cloudLaneComputerDeletedFacts } from "../cloudLane/CloudLaneComputerDeletedBanner";
-import { cloudAccountNow, useCloudAccount, useCloudAccountPricedPhoneId } from "../../state/cloudAccountStore";
+import { cloudAccountNow, useCloudAccount, useCloudAccountPhonePriced } from "../../state/cloudAccountStore";
 import { readCloudPhoneStatus, useCloudPhoneHeldBy } from "../../state/cloudPhoneLive";
 import { askCloudCliStart } from "../cloudLane/cloudCliStartNotice";
 import { useFollowLaneMoves } from "../cloudLane/useFollowLaneMoves";
@@ -7575,26 +7575,29 @@ export function AgentChatPane({
   const isSubagentView = subagentView != null || Boolean(selectedSession?.orchestrationParentSessionId) || selectedSession?.spawnKind === "subagent";
   const chatCloudInstanceId = chatCloudLane?.instanceId ?? null;
   // Pricing v3: the account's cloud iPhone when this chat holds it (the brain
-  // that drives it names the chat of its latest call). Ads and the proof below
-  // follow it, on any machine. Strings from both stores, so the pane re-renders
-  // only when the answer changes; no read of its own.
-  const pricedPhoneId = useCloudAccountPricedPhoneId(!isSubagentView && renderedSessionId != null);
-  const heldPhoneId = useCloudPhoneHeldBy(isSubagentView ? null : renderedSessionId, pricedPhoneId);
-  // Only the brain that drives the phone names its chat, and the top bar reads
-  // through the tab's machine. A chat on another machine reads the phone
-  // through its own machine when it opens and when each turn ends (its agent's
-  // phone calls happen in turns). No timer; nothing while no phone runs.
+  // that drives it names the chat that started it or made its latest call).
+  // Ads and the proof below follow it, on any machine. A boolean and a string
+  // from the two stores, so the pane re-renders only when the answer changes.
+  const phonePriced = useCloudAccountPhonePriced(!isSubagentView && renderedSessionId != null);
+  const heldPhoneId = useCloudPhoneHeldBy(isSubagentView ? null : renderedSessionId, phonePriced);
+  // Only the brain that drives the phone names its chat. The chat reads the
+  // phone through its own machine when it opens and when each turn ends (its
+  // agent starts and drives the phone in turns), also on the tab's machine:
+  // the top bar's 30 s read is too late for the message sent right after. One
+  // read per turn end, only for an account with the phone; nothing while a
+  // turn runs, no timer.
   const renderedChatPinRef = useRef(renderedChatRuntimePin);
   renderedChatPinRef.current = renderedChatRuntimePin;
-  const phoneReadThroughChat = pricedPhoneId != null
+  const phoneReadAtTurnEnd = phonePriced
     && renderedSessionId != null
     && !isSubagentView
     && renderedChatPinKey != null
-    && renderedChatPinKey !== projectBinding?.key;
+    // ADE Cloud as a machine has no brain to ask (a computer's own pin does).
+    && !isAdeCloudBinding(renderedChatRuntimePin);
   useEffect(() => {
-    if (!phoneReadThroughChat || turnActive) return;
+    if (!phoneReadAtTurnEnd || turnActive) return;
     void readCloudPhoneStatus(renderedChatPinRef.current).catch(() => undefined);
-  }, [phoneReadThroughChat, renderedSessionId, renderedChatPinKey, turnActive]);
+  }, [phoneReadAtTurnEnd, renderedSessionId, renderedChatPinKey, turnActive]);
   const cloudAdsProofRef = useRef<CloudAdsProofTarget>({ sessionId: null, instanceId: null, phoneId: null });
   cloudAdsProofRef.current = isSubagentView
     ? { sessionId: null, instanceId: null, phoneId: null }

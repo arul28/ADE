@@ -285,7 +285,10 @@ export const ModelPicker = memo(function ModelPicker({
   // while the list is open: the ids it lists as available here, chat only.
   const adeFreeOffered = offersAdeFreeModels && harnessLaunchMode === "chat" && !allowCliOnlyModels;
   const adeFreeState = useCloudAccount(adeFreeOffered && open)?.freeModels ?? null;
-  const adeFreeIdsKey = adeFreeOffered && adeFreeState?.available ? adeFreeState.modelIds.filter(isAdeFreeModelId).join("\n") : "";
+  // Turned off in Settings (`declined`): no rows; the Settings card turns them back on.
+  const adeFreeIdsKey = adeFreeOffered && adeFreeState?.available && adeFreeState.consent !== "declined"
+    ? adeFreeState.modelIds.filter(isAdeFreeModelId).join("\n")
+    : "";
   const adeFreeModelIds = useMemo(() => (adeFreeIdsKey ? adeFreeIdsKey.split("\n") : []), [adeFreeIdsKey]);
   const adeFreeConsentRef = useRef(adeFreeState?.consent ?? null);
   adeFreeConsentRef.current = adeFreeState?.consent ?? null;

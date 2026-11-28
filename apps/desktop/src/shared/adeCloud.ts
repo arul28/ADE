@@ -96,6 +96,12 @@ export type {
   CloudFreeModelsThrottle,
 } from "../../../account-directory/src/cloud/contract";
 export { CLOUD_SPONSORED_MESSAGE_MAX_CHARS, CLOUD_SPONSORED_NEED_MAX_CHARS, isGravityUrl } from "../../../account-directory/src/cloud/contract";
+/**
+ * The server refused an ads answer with a reason the person reads (its hourly
+ * limit, a country without ads, a yes that needs its second confirm): an
+ * answer, not a failure. Crosses IPC as a value, since an error's code does not.
+ */
+export type CloudSponsoredRefusal = { refused: true; message: string };
 /** The shared sentences for a cheaper plan's limits and cancelled timed wakes (the server's emails say the same). */
 export { overPlanLimitsSentence, planCleanupDoneSentence, planCleanupSentence, timedWakesCancelledSentence } from "../../../account-directory/src/cloud/contract";
 /** Pricing v2's shared sentences and codes (`docs/features/ade-cloud/README.md`): every surface says the same. */
@@ -1033,8 +1039,31 @@ export function formatCloudDate(ms: number): string {
 export const CLOUD_FREE_GITHUB_BANNER_ID = "cloud-free-github";
 export const CLOUD_FREE_REFUSED_BANNER_ID = "cloud-free-refused";
 
+/** Where a sentence shows: the desktop app (or the CLI), or the hosted web client in a browser. */
+export type CloudSentencePlace = "app" | "browser";
+
+/**
+ * Why a refused free plan has no free credits, or null when it isn't refused.
+ * The server's sentence says "This computer", which is right in the desktop
+ * app: the rule counts the computer the desktop app runs on. A browser is
+ * never that computer, so the web says which computer it means, with Plus's
+ * credits from the catalog at the account's scale.
+ */
+export function cloudFreePlanRefusedText(
+  account: Pick<CloudAccountState, "freePlan" | "catalog" | "credits"> & { pricing?: CloudAccountState["pricing"] },
+  place: CloudSentencePlace = "app",
+): string | null {
+  const freePlan = cloudFreePlanOf(account);
+  if (freePlan.state !== "refused" || !freePlan.sentence) return null;
+  if (place === "app") return freePlan.sentence;
+  const plus = cloudCatalogOf(account).plans.plus?.includedMilli;
+  const words = cloudUnitWords(account);
+  const plusLine = plus != null && plus > 0 ? ` Plus gives you ${words.num(plus)} ${words.noun} a month.` : "";
+  return `Another account already used the free credits on a computer where you use the ${BRAND.NAME} app.${plusLine}`;
+}
+
 /** "You're out of hours", "You've used 95%", a failed payment: one banner, the most urgent. */
-export function cloudAccountBanner(account: CloudAccountState): CloudAccountBanner | null {
+export function cloudAccountBanner(account: CloudAccountState, place: CloudSentencePlace = "app"): CloudAccountBanner | null {
   const resetDate = formatCloudDate(account.billing.periodEnd);
   const words = cloudUnitWords(account);
   const { noun } = words;
@@ -1053,9 +1082,9 @@ export function cloudAccountBanner(account: CloudAccountState): CloudAccountBann
     return { id: CLOUD_FREE_GITHUB_BANNER_ID, tone: "warning", title: `Free ${noun} wait on GitHub`, detail: github.sentence };
   }
   // Another account already used this computer's free plan: those hours never come back at the reset, so never say "until Dec 1".
-  const freePlan = account.rules === "free" ? cloudFreePlanOf(account) : undefined;
-  if (account.hours.state === "zero" && freePlan?.state === "refused" && freePlan.sentence) {
-    return { id: CLOUD_FREE_REFUSED_BANNER_ID, tone: "warning", title: `No free ${noun} on this account`, detail: freePlan.sentence };
+  const refused = account.rules === "free" ? cloudFreePlanRefusedText(account, place) : null;
+  if (account.hours.state === "zero" && refused) {
+    return { id: CLOUD_FREE_REFUSED_BANNER_ID, tone: "warning", title: `No free ${noun} on this account`, detail: refused };
   }
   if (account.hours.state === "zero") {
     // Small computers usually never use hours, so they keep working: only the bigger sizes stop.

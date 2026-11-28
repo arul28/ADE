@@ -4,13 +4,11 @@ import { ArrowUpRight, Coins, Eye, Megaphone, ShareNetwork, X } from "@phosphor-
 import type { AgentChatEventEnvelope } from "../../../../shared/types";
 import { isGravityUrl, type CloudAccountState, type CloudSponsoredAd, type CloudSponsoredAdAnswer, type CloudSponsoredConsent, type CloudSponsoredFormat } from "../../../../shared/adeCloud";
 import { CLOUD_ADS_WORDS, cloudAdsSentence, cloudAdsViewOf, type CloudAdsView } from "../../../../shared/cloudAdPriceWords";
-import { cloudAccountGeneration, noteSponsoredNoticeShown, setCloudSponsoredConsent, useCloudAccount } from "../../../state/cloudAccountStore";
-import { ipcErrorMessage } from "../../../lib/format";
-import { showToast } from "../../app/toast/toastStore";
+import { cloudAccountGeneration, cloudAccountNow, noteSponsoredNoticeShown, refreshCloudAccount, setCloudSponsoredConsent, useCloudAccount } from "../../../state/cloudAccountStore";
 import { confirmDialog } from "../../ui/dialog";
 import { openExternalUrl } from "../../../lib/openExternal";
 import { Button } from "../../ui/Button";
-import { keepCloudAds, setCloudAdsOn } from "./cloudAdsAnswer";
+import { keepCloudAds, setCloudAdsOn, showCloudAdsAnswerFailure } from "./cloudAdsAnswer";
 import { holdSponsoredPlace, releaseSponsoredPlace, useOnScreen, useSponsoredPlaceHolder } from "./sponsoredOnScreen";
 import { SponsoredGravityCard, type SponsoredGravityPlace } from "./SponsoredGravityCard";
 import { SponsoredOutletsContext, useSponsoredOutlet } from "./sponsoredOutlets";
@@ -37,9 +35,12 @@ import { BRAND } from "../../../../shared/brand";
  *
  * An ADE Free Models chat (`shared/adeFreeModels.ts`) shows the same cards on
  * any machine and any plan, once the account said yes to their sheet: those
- * models are paid for by these cards. It asks with no ADE Cloud computer
- * (`instanceId` null), in the free models' own format, and never shows the
- * Free plan's question or notice (the sheet was the question).
+ * models are paid for by these cards. It asks in the free models' own format,
+ * and never shows the Free plan's question or notice (the sheet was the
+ * question). It names the chat's DAEX Cloud computer and the cloud iPhone it
+ * holds, as any chat does: under Pricing v3 the server counts the request as
+ * the proof that gives them the ad price. On the person's own computer both
+ * are null.
  *
  * Pricing v3 (the account state carries `pricing`): ads show in chats on a
  * cloud computer on every plan, and in a chat on the person's own computer
@@ -149,7 +150,8 @@ export function SponsoredReplySlot({ instanceId, sessionId, events, turnActive, 
     if (freeModels?.consent !== "granted") return null;
     return (
       <SponsoredReplySlotOn
-        instanceId={null}
+        instanceId={instanceId}
+        phoneId={phoneId}
         viewerInstanceId={cloudCardsOn ? instanceId : null}
         sessionId={sessionId}
         events={events}
@@ -232,7 +234,7 @@ function SponsoredReplySlotOn({
   adsNotice?: { view: CloudAdsView; account: Pick<CloudAccountState, "sponsored"> } | null;
   /** An ADE Free Models chat: a reply refused for no cards still gets its card (`lastFinishedTurn`). */
   pausedRecovery?: boolean;
-  /** The ADE Cloud computer the card is asked for; null for an ADE Free Models chat, on any machine. */
+  /** The ADE Cloud computer the chat runs on, which the card's request names (its ad price's proof); null on the person's own machine. */
   instanceId: string | null;
   /** The ADE Cloud computer whose Index hears that someone watches it, or null. */
   viewerInstanceId: string | null;
@@ -331,6 +333,9 @@ function SponsoredReplySlotOn({
     };
     void askOnce(turnKey, () => askAd(input))
       .then((answer) => {
+        // A free-model chat's ad request resets the account's no-ads meter on the server:
+        // read the account again so a slowed or paused note goes at once, not at the next refresh.
+        if (pausedRecovery && cloudAccountNow()?.freeModels?.throttle) refreshCloudAccount();
         if (!live) return;
         if (answer.ad && isGravityUrl(answer.ad.clickUrl)) setAd({ key: turnKey, turnId: turn.turnId, format: askedFormat, ad: answer.ad });
         else if (answer.reason === "not_cloud" && askAgain !== turnKey) {
@@ -344,7 +349,7 @@ function SponsoredReplySlotOn({
       live = false;
       if (timer != null) window.clearTimeout(timer);
     };
-  }, [consent, notice, wanted, seen, targetReady, placeFree, turn, turnKey, ad?.key, instanceId, phoneId, sessionId, askAgain, shownFormat]);
+  }, [consent, notice, wanted, seen, targetReady, placeFree, turn, turnKey, ad?.key, instanceId, phoneId, sessionId, askAgain, shownFormat, pausedRecovery]);
 
   const adShown = ad !== null && ad.key === turnKey && ad.format === shownFormat;
   // Where cards start on, the person is told instead of asked; the notice stays on its reply
@@ -453,7 +458,7 @@ function SponsoredConsentCard({ smallNeedsCards, confirmYes, format, notice, onD
   const answer = (consent: CloudSponsoredConsent) => {
     setBusy(true);
     void (consent === "granted" ? turnOnSponsoredCards(confirmYes) : setCloudSponsoredConsent(consent))
-      .catch((error: unknown) => showToast({ tone: "error", title: "Couldn't save your answer", message: ipcErrorMessage(error) || "Try again in a moment." }))
+      .catch((error: unknown) => showCloudAdsAnswerFailure(error, "Couldn't save your answer"))
       .finally(() => setBusy(false));
   };
   const title = notice ? "Sponsored cards are on" : smallNeedsCards ? "Keep Small computers free" : "Free cloud chats are ad-supported";
@@ -515,7 +520,7 @@ function CloudAdsNotice({ view, account }: { view: CloudAdsView; account: Pick<C
   const run = (answer: () => Promise<void>) => {
     setBusy(true);
     void answer()
-      .catch((error: unknown) => showToast({ tone: "error", title: "Couldn't save your answer", message: ipcErrorMessage(error) || "Try again in a moment." }))
+      .catch((error: unknown) => showCloudAdsAnswerFailure(error, "Couldn't save your answer"))
       .finally(() => setBusy(false));
   };
   return (

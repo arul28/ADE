@@ -502,8 +502,18 @@ settings (`scripts/cloud-owner.mjs set ...`). The shared contract is the
   fills too) and a sent message (`POST /cloud/sponsored/sent`). Each restarts
   that computer's (or iPhone's, through `phoneId`) window. One (account, chat,
   turn or message) counts once on any number of devices (`cloud_ad_proofs`), and
-  only for the caller's own computer. Apps send `/sent` only while the account
+  only for the caller's own computer. A DAEX Free Models chat's ad request
+  names its chat's computer and held iPhone like any chat's (desktop and web
+  `SponsoredReplySlot`, phone `WorkSponsoredCards`); on the person's own
+  computer both are null. Apps send `/sent` only while the account
   state has `pricing`; a caller Pricing v3 does not reach gets a cheap 404.
+  A chat holds the iPhone when the brain that drives it names that chat
+  (`cloud_phone.getStatus.chatSessionId`: the chat that started it, or the
+  chat of its latest call). Desktop and web read that from a phone read alone,
+  never from an account read that may predate the phone, and the chat reads
+  the phone once at each turn end (only for an account with the phone, also
+  on the tab's own machine), so the message sent right after a start names
+  it.
   `/sent` has its own rate bucket (`sponsored_sent`, 60 a minute).
 - **Bounds on a message's proof** (`adProof.ts`; a proof is the app's word,
   since the server never sees a cloud chat's messages): a `/sent` for a chat
@@ -622,7 +632,11 @@ settings (`scripts/cloud-owner.mjs set ...`). The shared contract is the
   request without the header is an older build: on Free it keeps today's
   `sponsored` answer and 7-day look, on a paid plan it gets neither. That path
   goes away once the client minimum passes the first build that sends the
-  header.
+  header. Every client builds it in one place (`shared/cloudClientHeaders.ts`):
+  `cloudApiClient`, the desktop's server provider, the web client's account
+  and billing calls, a brain's timed wake and the DAEX Free Models relay. The
+  web shows `sponsored` and `pricing` from its own account read, never a
+  connected computer's (that computer's country).
 - **The iPhone app** (`apps/ios/ADE/Views/Cloud/CloudAdPrice.swift`): reads
   `pricing` only from its own account read (a machine's copy of the account
   was read from that machine's country). It sends `/sent` only for a message a

@@ -11,6 +11,7 @@ import {
   cloudEarnedHoursOf,
   cloudExtraHourCentsOf,
   cloudFreePlanOf,
+  cloudFreePlanRefusedText,
   cloudCatalogOf,
   cloudPlanIdOf,
   cloudPlanLabelOf,
@@ -448,9 +449,10 @@ function CloudHero({
   const worth = heroCreditsWorth(account, words);
   const parts = heroBalanceParts(account);
   const computers = cloudAccountComputers(account);
-  // The free plan refused on this computer (another account used its free hours): one sentence from the server.
+  // The free plan refused (another account used a computer's free credits): the server's sentence, in a browser its own words.
+  // Free only: on a paid plan the refusal no longer applies, and its sentence offers a smaller plan.
   const freePlan = cloudFreePlanOf(account);
-  const blockedSentence = freePlan.state === "refused" ? freePlan.sentence ?? null : null;
+  const blockedSentence = account.plan === "free" ? cloudFreePlanRefusedText(account, isWebClientMode() ? "browser" : "app") : null;
   // The free plan's GitHub rules hold its hours: one line here, the plan card says what to do.
   const githubLine = account.rules === "free" && freePlan.github ? cloudFreeGithubHeroLine(freePlan.github) : null;
   const period = heroPeriodChip(account);

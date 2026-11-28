@@ -160,7 +160,8 @@ export function cloudTierRequestRateText(
 ): string {
   const after = capitalized(`${words.hourly(to.multiplierMilli / 1000)} on ${to.label}`);
   if (!from) return after;
-  const now = from.multiplierMilli > 0 ? Number((from.multiplierMilli / 1000).toFixed(2)).toLocaleString("en-US") : "none";
+  // The number "now" at the same scale as the rate before it (Pricing v3 shows credits x its scale).
+  const now = from.multiplierMilli > 0 ? Number(((from.multiplierMilli / 1000) * words.scale).toFixed(2)).toLocaleString("en-US") : "none";
   return `${after} (${now} now)`;
 }
 

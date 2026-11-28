@@ -1,7 +1,7 @@
 import { cloudCatalogOf, isCloudInstanceId, isGravityUrl } from "../../../shared/adeCloud";
 import { cloudMachineOfInstance } from "../../../shared/cloudMachineOfInstance";
 import { cloudMachineRefusal, runCloudMachineLifecycleAction } from "../../../shared/cloudMachineActions";
-import { CloudApiError, type CloudApiClient } from "../../../shared/cloudApiClient";
+import { CloudApiError, cloudSponsoredRefusalOf, type CloudApiClient } from "../../../shared/cloudApiClient";
 import type {
   CloudAgentLimits,
   CloudMachineActionArgs,
@@ -290,15 +290,19 @@ export function createWebCloudNamespace(
   };
 
   /**
-   * Sponsored cards follow where this browser is (its country, its Global
-   * Privacy Control), so the page reads them itself: a computer's answer
-   * says where that computer is, and would tell a person cards are on (or
-   * ask) by the wrong country. A failed read shows none.
+   * Ads follow where this browser is (its country, its Global Privacy
+   * Control), so the page reads them itself: a computer's answer says where
+   * that computer is, and would tell a person ads are on (or ask) by the
+   * wrong country. So `sponsored` and Pricing v3's `pricing` (its `ads` is
+   * that country's) are the browser's own. A failed read shows no ads: no
+   * `sponsored`, and the computer's prices with ads not offered.
    */
-  const withOwnSponsored = async (result: CloudMachinesResult): Promise<CloudMachinesResult> => {
-    if (!result.account?.sponsored) return result;
+  const withOwnAds = async (result: CloudMachinesResult): Promise<CloudMachinesResult> => {
+    const account = result.account;
+    if (!account?.sponsored && !account?.pricing) return result;
     const own = await billing.readAccount().catch(() => null);
-    return { ...result, account: { ...result.account, sponsored: own?.sponsored } };
+    const pricing = own ? own.pricing : account.pricing && { ...account.pricing, ads: { ...account.pricing.ads, available: false, on: false } };
+    return { ...result, account: { ...account, sponsored: own?.sponsored, pricing } };
   };
 
   const listMachines = async (): Promise<CloudMachinesResult | null> => {
@@ -318,7 +322,7 @@ export function createWebCloudNamespace(
     }
     // A brain too old to answer still leaves the plan and hours to the server.
     const fromComputer = machinesResultOf(answer);
-    return fromComputer ? await withOwnSponsored(fromComputer) : await accountOnly();
+    return fromComputer ? await withOwnAds(fromComputer) : await accountOnly();
   };
 
   const getStatus = async (): Promise<CloudStatus | null> => {
@@ -609,7 +613,16 @@ export function createWebCloudNamespace(
     setExtraHours: (enabled) => billing.setExtraHours(enabled),
     // Sponsored cards: straight from this browser to the account server, which
     // reads the browser's own address and user agent. Account level, no pin.
-    setSponsoredConsent: async (consent, confirmed, noticeSeen) => (await accountClient.cloudApi()?.setSponsoredConsent(consent, confirmed === true, noticeSeen === true)) ?? null,
+    setSponsoredConsent: async (consent, confirmed, noticeSeen) => {
+      try {
+        return (await accountClient.cloudApi()?.setSponsoredConsent(consent, confirmed === true, noticeSeen === true)) ?? null;
+      } catch (error) {
+        // The desktop's IPC answers a refusal the person reads as a value; the same here.
+        const refusal = cloudSponsoredRefusalOf(error);
+        if (refusal) return refusal;
+        throw error;
+      }
+    },
     sponsoredSent: async (input) => {
       const api = accountClient.cloudApi();
       if (!api) return { counted: false };

@@ -750,6 +750,8 @@ export function createCloudPhoneService(deps: CloudPhoneServiceDeps) {
       if (!asked.every(isCloudPhoneAbility)) throw new CloudPhoneError(`needs is a list of ${CLOUD_PHONE_ABILITIES.join(", ")}.`, "bad_request");
       const chatSessionId = cloudPhoneCallerChat(args);
       const phone = await ensure({ device, chatSessionId, needs: cloudPhoneAbilitiesOf(asked) });
+      // Pricing v3: the chat that started the phone holds it from its start, like any chat whose call drove it.
+      noteHolder(phone, chatSessionId);
       noteChatPhone(chatSessionId, phone.phoneId);
       const state = await (await provider()).phoneState!();
       return { phone: withoutProvider(state.phone), minutes: state.minutes ?? phone.minutes, abilities: [...CLOUD_PHONE_PROVIDER_ABILITIES[phone.provider]] };
