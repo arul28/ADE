@@ -209,7 +209,7 @@ struct CloudSignInStepDetail: View {
         }
         .buttonStyle(ADEKitButtonStyle())
         .disabled(freeModelBusy)
-        line("Free with ads, on this computer.", muted: true)
+        line("The model is free with ads. The computer is charged as usual, from when this wait started.", muted: true)
         if let freeModelError {
           line(freeModelError, tone: ADEColor.danger)
         }
@@ -389,10 +389,13 @@ struct CloudLaneStateLines: View {
   private var syncService: SyncService { syncPublishes.service }
   @State private var keeping = false
   @State private var keepError: String?
+  @State private var deletingHeld = false
 
   var body: some View {
     let instance = syncService.cloudServerInstance(fleetKey: fleetKey)
     let deleting = store.deletingSoon(instanceId: instance?.id)
+    // Kept after a failed save: its own words, never "deleted in N days … saved first".
+    let held = deleting.flatMap { CloudIdleHeldWords($0, now: Date().timeIntervalSince1970 * 1000) }
     let state = cloudLaneState(fleetKey: fleetKey, sync: syncService, store: store)
     // A chat's next message makes the new computer: its line offers the size,
     // once the account's sizes are known (no menu with nothing in it).
@@ -407,7 +410,8 @@ struct CloudLaneStateLines: View {
     CloudLaneStateLinesContent(
       state: state,
       showsRestingState: showsRestingState,
-      deletingDays: deleting.map { cloudDeletingSoonDays(deletesAt: $0.deletesAt) },
+      deletingDays: held == nil ? deleting.map { cloudDeletingSoonDays(deletesAt: $0.deletesAt) } : nil,
+      held: held,
       deletingSizeLabel: cloudQueueSizeLabel(account: store.account),
       deleted: deleted,
       computer: CloudLaneComputerWords(instance),
@@ -421,7 +425,7 @@ struct CloudLaneStateLines: View {
           leftMilli: store.account?.hoursLeftMilli
         )
       },
-      keeping: keeping,
+      keeping: keeping || deletingHeld,
       keepError: keepError,
       onDismissFailure: {
         if let fleetKey { syncService.clearCloudWakeFailure(fleetKey: fleetKey) }
@@ -434,6 +438,16 @@ struct CloudLaneStateLines: View {
           keepError = await store.keep(instanceId: instanceId, using: syncService)
           keeping = false
           if keepError == nil { ADEHaptics.success() }
+        }
+      },
+      onDeleteHeld: {
+        guard let instanceId = instance?.id, let held else { return }
+        deletingHeld = true
+        keepError = nil
+        Task {
+          keepError = await store.deleteHeld(instanceId: instanceId, keepLane: held.hasLane, using: syncService)
+          deletingHeld = false
+          if keepError == nil { ADEHaptics.success() } else { ADEHaptics.error() }
         }
       }
     )
@@ -605,6 +619,9 @@ struct CloudLaneStateLinesContent: View {
   var showsRestingState = true
   /// Days until the idle cleanup deletes the computer; nil when none is due.
   let deletingDays: Int?
+  /// The idle cleanup kept the computer because its save failed: the hold's
+  /// words, Keep it and Delete anyway (as the desktop chat's hold banner).
+  var held: CloudIdleHeldWords? = nil
   /// The size a message after that delete starts the new computer at ("Small").
   var deletingSizeLabel: String? = nil
   /// What the `.deleted` line says: what happened and what makes the new
@@ -619,8 +636,11 @@ struct CloudLaneStateLinesContent: View {
   var keepError: String?
   var onDismissFailure: () -> Void = {}
   var onKeep: () -> Void = {}
+  var onDeleteHeld: () -> Void = {}
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @State private var whyOpen = false
+  @State private var heldWhyOpen = false
+  @State private var confirmingDelete = false
 
   var body: some View {
     VStack(spacing: 6) {
@@ -669,7 +689,9 @@ struct CloudLaneStateLinesContent: View {
       case .awake?, .asleep?, .waking?, nil:
         EmptyView()
       }
-      if let deletingDays {
+      if let held {
+        heldLine(held)
+      } else if let deletingDays {
         deletingSoonLine(days: deletingDays)
       }
     }
@@ -762,6 +784,79 @@ struct CloudLaneStateLinesContent: View {
     // One element: the title and what happened, then Why? (activating it
     // opens the two lines, which then read as part of it).
     .accessibilityElement(children: .combine)
+  }
+
+  private func heldLine(_ words: CloudIdleHeldWords) -> some View {
+    HStack(alignment: .top, spacing: 10) {
+      Image(systemName: "exclamationmark.triangle.fill")
+        .font(.system(size: 14, weight: .semibold))
+        .foregroundStyle(ADEColor.warning)
+        .accessibilityHidden(true)
+      VStack(alignment: .leading, spacing: 6) {
+        Text(words.title)
+          .font(.subheadline.weight(.semibold))
+          .foregroundStyle(ADEColor.textPrimary)
+          .fixedSize(horizontal: false, vertical: true)
+        Text(words.action)
+          .font(.caption)
+          .foregroundStyle(ADEColor.textSecondary)
+          .fixedSize(horizontal: false, vertical: true)
+        Button {
+          if reduceMotion {
+            heldWhyOpen.toggle()
+          } else {
+            withAnimation(.snappy(duration: 0.2)) { heldWhyOpen.toggle() }
+          }
+        } label: {
+          Text("Why?")
+            .font(.caption.weight(.semibold))
+            .padding(.vertical, 4)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.borderless)
+        .tint(ADEColor.accent)
+        .accessibilityValue(heldWhyOpen ? "Open" : "Closed")
+        if heldWhyOpen {
+          ForEach(Array(words.why.enumerated()), id: \.offset) { _, line in
+            Text(line)
+              .font(.caption)
+              .foregroundStyle(ADEColor.textSecondary)
+              .fixedSize(horizontal: false, vertical: true)
+          }
+          .transition(.opacity)
+        }
+        if let keepError {
+          Text(keepError)
+            .font(.caption)
+            .foregroundStyle(ADEColor.danger)
+            .fixedSize(horizontal: false, vertical: true)
+        }
+        HStack(spacing: 8) {
+          Button(action: onKeep) {
+            if keeping { ProgressView().controlSize(.small) } else { Text("Keep it") }
+          }
+          .buttonStyle(ADEKitButtonStyle())
+          .adeInspectable("CloudLane.HeldKeepIt")
+          // Delete anyway loses work, so it is always behind one confirm.
+          Button(role: .destructive) { confirmingDelete = true } label: {
+            Text("Delete anyway")
+          }
+          .buttonStyle(ADEKitButtonStyle(tone: .crit))
+          .adeInspectable("CloudLane.HeldDelete")
+        }
+        .disabled(keeping)
+      }
+      .frame(maxWidth: .infinity, alignment: .leading)
+    }
+    .stateLineChrome()
+    .accessibilityElement(children: .contain)
+    .adeInspectable("CloudLane.Held")
+    .alert(words.confirmTitle, isPresented: $confirmingDelete) {
+      Button(CloudIdleHeldWords.confirmLabel, role: .destructive, action: onDeleteHeld)
+      Button("Cancel", role: .cancel) {}
+    } message: {
+      Text(words.confirmBody)
+    }
   }
 
   private func deletingSoonLine(days: Int) -> some View {

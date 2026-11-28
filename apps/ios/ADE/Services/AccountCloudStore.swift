@@ -352,6 +352,22 @@ final class AccountCloudStore: ObservableObject {
     }
   }
 
+  /// "Delete anyway" for a computer the idle cleanup kept after a failed save:
+  /// deleted (its lane kept when it has one), then the computer lists read
+  /// again. Nil when it worked, else the sentence to show.
+  func deleteHeld(instanceId: String, keepLane: Bool, using sync: SyncService) async -> String? {
+    guard let client = await sync.cloudServerClient() else { return "Sign in to \(Brand.name) to delete this computer." }
+    do {
+      guard try await client.deleteInstanceConfirmed(instanceId, keepLane: keepLane) else { return "Try again in a moment." }
+      accountCloudLog.notice("cloud_store delete_held=done")
+      CloudLaneActions.shared.deleted(instanceId: instanceId)
+      await sync.refreshCloudServerInstances()
+      return nil
+    } catch {
+      return cloudServerFailureMessage(error)
+    }
+  }
+
   /// "Update & restart" for an ADE Cloud computer whose ADE is too old to
   /// keep working on (`ClientUpdateGate.swift`). Nil when the update started,
   /// else the sentence to show.

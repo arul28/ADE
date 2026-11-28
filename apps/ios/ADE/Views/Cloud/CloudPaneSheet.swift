@@ -350,7 +350,16 @@ final class CloudPaneStore: ObservableObject {
     limitsError = nil
     async let limitsRead = client.agentLimits()
     let (account, instancesResult) = await (accountRead, instancesRead)
-    let instances = try? instancesResult.get()
+    // One list never forgets a computer (`cloudInstancesAfterList`): one it
+    // leaves out stays until its own read answers 404 or deleted. The page's
+    // first read starts from the phone's own list.
+    var instances: [CloudServerInstance]?
+    if let listed = try? instancesResult.get() {
+      let previous = serverInstances.isEmpty ? syncService.cloudServerInstances : Array(serverInstances.values)
+      instances = await cloudInstancesAfterList(previous: previous, listed: listed) { id in
+        await SyncService.cloudOwnRead(client, instanceId: id)
+      }
+    }
     if case .failure(let error) = instancesResult {
       instancesError = cloudPhoneWords(cloudServerFailureMessage(error)) ?? "\(Brand.cloudName) couldn't list your computers. Try again in a moment."
       cloudPaneLog.notice("cloud_pane read=instances failed error=\(CrashReporting.redactedErrorDescription(error), privacy: .public)")
