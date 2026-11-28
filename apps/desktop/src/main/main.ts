@@ -11252,10 +11252,12 @@ app.whenReady().then(async () => {
   ): Promise<void> => {
     const target = request.target;
     if (target.kind !== "work" && target.kind !== "chat") throw new Error(SAVED_CHAT_OPEN_FAILED_MESSAGE);
-    const savedCopy = { machineKey: saved.machineKey };
     const laneId = saved.laneId ?? target.laneId ?? null;
-    const workRequest: AppNavigationRequest = { ...request, target: { ...target, sessionId: saved.chatId, laneId, savedCopy } };
-    const list = await ipcBridge?.readAccountProjectList().catch(() => null) ?? null;
+    const workRequest: AppNavigationRequest = { ...request, target: { ...target, sessionId: saved.chatId, laneId, savedCopy: true } };
+    const list = await ipcBridge?.readAccountProjectList().catch((error: unknown) => {
+      logMachineEvent("warn", "attention.saved_chat_project_list_failed", { error: error instanceof Error ? error.message : String(error) });
+      return null;
+    }) ?? null;
     const projectKey = normalizeGitRemoteIdentity(saved.projectKey);
     const project = list?.state === "ready" && projectKey
       ? list.projects.find((entry) => accountProjectOrigins(entry).includes(projectKey)) ?? null
@@ -11275,7 +11277,8 @@ app.whenReady().then(async () => {
       if (!delivered.ok) throw new Error(SAVED_CHAT_OPEN_FAILED_MESSAGE);
       return;
     }
-    if (!project) throw new Error(SAVED_CHAT_NO_REPOSITORY_MESSAGE);
+    // Only a list the account answered can say the repository isn't there.
+    if (!project) throw new Error(list?.state === "ready" ? SAVED_CHAT_NO_REPOSITORY_MESSAGE : SAVED_CHAT_OPEN_FAILED_MESSAGE);
     const host = await takeHost();
     if (!host || host.win.isDestroyed()) throw new Error(SAVED_CHAT_OPEN_FAILED_MESSAGE);
     foregroundAttentionWindow(host.win);
@@ -11288,7 +11291,7 @@ app.whenReady().then(async () => {
         reason: "no-copy",
         sessionId: saved.chatId,
         laneId,
-        savedCopy,
+        savedCopy: true,
       },
     };
     host.win.webContents.send(IPC.appNavigate, adeCloudRequest);
@@ -11360,10 +11363,10 @@ app.whenReady().then(async () => {
       // A window this open opened and has not used yet: the next route takes
       // it, and it closes when none does, so a failed open leaves the person
       // where they were instead of on an empty window.
-      let spare: AttentionHost | null = null;
+      const spare: { host: AttentionHost | null } = { host: null };
       const takeHost = async (): Promise<AttentionHost | null> => {
-        const host = spare ?? await acquireRemoteAttentionHost();
-        spare = null;
+        const host = spare.host ?? await acquireRemoteAttentionHost();
+        spare.host = null;
         return host;
       };
       try {
@@ -11371,7 +11374,7 @@ app.whenReady().then(async () => {
           accountListsMachine: async (machineKey) => await ipcBridge?.accountListsMachine(machineKey) ?? null,
           readSavedChat: async (machineKey, chatId) => await ipcBridge?.readSavedChatCopy(machineKey, chatId) ?? null,
           openOnMachine: () => openAttentionItemOnMachine(item, request, accountMachineKey, targetId, takeHost, (host) => {
-            if (host.opened) spare = host;
+            if (host.opened) spare.host = host;
           }),
           openSavedChat: (saved) => openSavedChatCopy(saved, request, takeHost),
           openAsleepOnAdeCloud: (error) => openAsleepCopyOnAdeCloud(error, {
@@ -11381,8 +11384,7 @@ app.whenReady().then(async () => {
           }, request, takeHost),
         });
       } finally {
-        const unused = spare as AttentionHost | null;
-        if (unused && !unused.win.isDestroyed()) closeWindowWithoutPrompt(unused.win);
+        if (spare.host && !spare.host.win.isDestroyed()) closeWindowWithoutPrompt(spare.host.win);
       }
       return;
     }

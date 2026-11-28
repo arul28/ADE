@@ -675,9 +675,6 @@ export type ProjectTabAdoptRequest = {
 /** A project binding on another machine. */
 export type RemoteOpenProjectBinding = Extract<OpenProjectBinding, { kind: "remote" }>;
 
-/** A chat's saved copy on the account: the machine it was saved from (`machineKey`). */
-export type SavedChatCopyRef = { machineKey: string };
-
 export type AppNavigationTarget =
   | {
       kind: "work" | "chat";
@@ -691,10 +688,10 @@ export type AppNavigationTarget =
       accountProjectId?: string | null;
       /**
        * From Activity: the chat's computer can't answer (deleted, asleep or
-       * unreachable), so it opens from the account's saved copy on that
-       * machine, as the Work list shows it. Never a pair or a wake.
+       * unreachable), so it opens from the account's saved copy, as the Work
+       * list shows it. Never a pair or a wake.
        */
-      savedCopy?: SavedChatCopyRef | null;
+      savedCopy?: boolean;
     }
   | {
       kind: "file";
@@ -823,7 +820,7 @@ export type AppNavigationTarget =
       /** With `savedCopy`: the chat to open from its saved copy once the tab is open. */
       sessionId?: string | null;
       laneId?: string | null;
-      savedCopy?: SavedChatCopyRef | null;
+      savedCopy?: boolean;
     }
   | {
       kind: "files-external";

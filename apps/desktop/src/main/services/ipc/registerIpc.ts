@@ -15062,7 +15062,10 @@ export function registerIpc({
      * once it was deleted or removed, null when the account can't say.
      */
     async accountListsMachine(machineKey: string): Promise<boolean | null> {
-      const listed = await withDeadline(accountBridge.listMachines(), ATTENTION_ACCOUNT_READ_MS).catch(() => null);
+      const listed = await withDeadline(accountBridge.listMachines(), ATTENTION_ACCOUNT_READ_MS).catch((error: unknown) => {
+        getCtx().logger.warn("attention.account_read_failed", { read: "machines", error: getErrorMessage(error) });
+        return null;
+      });
       if (listed?.state !== "ok") return null;
       return listed.machines.some((machine) => sameMachineKey(machine.machineKey, machineKey));
     },
@@ -15091,7 +15094,10 @@ export function registerIpc({
         }
         return null;
       };
-      return await withDeadline(read(), ATTENTION_ACCOUNT_READ_MS).catch(() => null);
+      return await withDeadline(read(), ATTENTION_ACCOUNT_READ_MS).catch((error: unknown) => {
+        getCtx().logger.warn("attention.account_read_failed", { read: "saved_chat", error: getErrorMessage(error) });
+        return null;
+      });
     },
     /** Account machine keys of the machines this desktop is connected to now. */
     connectedMachineKeys(): string[] {
