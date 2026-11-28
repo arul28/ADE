@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { CloudBackupReport, CloudLaneBackup, CloudLaneBackupFacts } from "../../../../account-directory/src/cloud/contract";
 import type { CloudApiClient } from "../../../../desktop/src/shared/cloudApiClient";
 import { prepareLaneBranchFromBackup, restoreLaneBackupIfNeeded, runLaneBackups } from "./cloudLaneBackup";
@@ -147,9 +147,16 @@ const save = (server: ReturnType<typeof fakeServer>, worktreePath: string, machi
 
 beforeEach(() => {
   root = fs.mkdtempSync(path.join(os.tmpdir(), "ade-lane-backup-test-"));
+  // The host's git config, not the product: Git for Windows turns on core.autocrlf system-wide, so a
+  // checkout here writes CRLF while the test writes LF, and equal trees compare unequal. Off for every
+  // git this test starts, its own and the code's (`runGit` passes process.env on, off-thread too).
+  vi.stubEnv("GIT_CONFIG_COUNT", "1");
+  vi.stubEnv("GIT_CONFIG_KEY_0", "core.autocrlf");
+  vi.stubEnv("GIT_CONFIG_VALUE_0", "false");
 });
 
 afterEach(() => {
+  vi.unstubAllEnvs();
   fs.rmSync(root, { recursive: true, force: true });
 });
 
