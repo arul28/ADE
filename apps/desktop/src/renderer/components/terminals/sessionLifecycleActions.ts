@@ -36,6 +36,7 @@ import {
   wakeLifecyclePatch,
   type SessionLifecyclePatch,
 } from "../../lib/sessionLifecycleOverlay";
+import { BRAND } from "../../../shared/brand";
 
 /**
  * One place for every write the Work tab's menus make against a session: the
@@ -628,7 +629,7 @@ export async function handoffAgentCliSession(
       tone: "success",
       title: mode === "fork" ? "Forked into a chat" : "Handed off to a chat",
       message: result.cliContextSource === "terminal_output"
-        ? "ADE couldn't read the CLI's conversation, so the chat starts from its last terminal output."
+        ? `${BRAND.NAME} couldn't read the CLI's conversation, so the chat starts from its last terminal output.`
         : "The chat carries the CLI's conversation. The CLI is left as it was.",
     });
   } catch (error) {

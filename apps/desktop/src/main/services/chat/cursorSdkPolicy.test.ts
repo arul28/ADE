@@ -15,7 +15,7 @@ import {
 import { cursorProjectSlug } from "../../../shared/cursorProjectSlug";
 
 const LANE = "/tmp/ade-lane";
-const READONLY_TOOLS = ["read", "grep", "glob", "ls"];
+const READONLY_TOOLS = ["read", "grep", "glob", "ls", "semSearch", "readLints", "webSearch", "webFetch", "shell"];
 
 type HookContext = Omit<Parameters<typeof evaluateCursorSdkHook>[0], "request" | "policy" | "laneRoot"> & {
   laneRoot?: string;
@@ -115,6 +115,12 @@ describe("Cursor SDK policy", () => {
     ["plan", "write", { path: "src/app.ts", content: "x" }, "deny", null],
     ["plan", "TodoWrite", { todos: [{ content: "Inspect wiring", status: "in_progress" }] }, "deny", null],
     ["plan", "mcp", { serverName: "stale-planning-tools", toolName: "update_plan", arguments: { steps: [] } }, "deny", null],
+    // A plan still reads: a command that only reads runs, any other is refused.
+    ["plan", "shell", { command: "ade linear issue ADE-296 --text" }, "allow", null],
+    ["ask", "shell", { command: "git log --oneline -5" }, "allow", null],
+    ["plan", "shell", { command: "ade linear comment ADE-296 done" }, "deny", "read-only"],
+    ["plan", "shell", { command: "git log && rm -rf src" }, "deny", "read-only"],
+    ["plan", "webFetch", { url: "https://example.com" }, "allow", null],
   ] as const)("%s mode: %s %j -> %s", (modeId, toolName, toolInput, expected, reason) => {
     const result = decide(modeId, toolName, toolInput);
     expect(result.decision).toBe(expected);
@@ -154,6 +160,7 @@ describe("Cursor SDK policy", () => {
     "ade chat scheduled-work create --prompt=/test",
     "FOO=bar ade chat scheduled-work create --prompt /ship",
     "date\nade chat note /ship",
+    'daex chat note "/ship"',
   ])("allows a slash command in an ade prompt: %s", (command) => {
     expect(decide("full-auto", "shell", { command }).decision).toBe("allow");
   });
@@ -184,7 +191,7 @@ describe("Cursor SDK policy", () => {
       ["type .\\..\\..\\secret.txt", "outside the active lane"],
       ["type %USERPROFILE%\\.ssh\\id_rsa", "outside the active lane"],
       ["Get-Content $env:USERPROFILE\\.aws\\credentials", "outside the active lane"],
-      ["type .ade\\secrets\\token", "protected by ADE"],
+      ["type .ade\\secrets\\token", "protected by DAEX"],
     ];
     for (const [command, reason] of cases) {
       const result = decide("full-auto", "shell", { command }, { laneRoot, userHomeDir });

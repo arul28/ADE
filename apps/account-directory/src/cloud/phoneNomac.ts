@@ -96,11 +96,11 @@ function providerFailure(event: string, answer: NomacAnswer, userId: string): Re
   if (code === "insufficient_credit" || code === "credit") {
     reportCloudFailure("cloud.phone_nomac_credit", { status: answer.status });
     // A 5xx may still hide a phone it made (502); a 4xx refusal made none.
-    return fail("phone_unavailable", "The ADE Cloud iPhone can't start right now. ADE has been told.", answer.status >= 500 ? 502 : 503);
+    return fail("phone_unavailable", "The DAEX Cloud iPhone can't start right now. DAEX has been told.", answer.status >= 500 ? 502 : 503);
   }
   return fail("phone_unavailable", answer.status >= 500 || answer.status === 503
-    ? "The ADE Cloud iPhone isn't answering right now. Try again in a moment."
-    : `The ADE Cloud iPhone refused that: ${withoutPhoneProviderNames(message)}`, answer.status >= 500 ? 502 : 400);
+    ? "The DAEX Cloud iPhone isn't answering right now. Try again in a moment."
+    : `The DAEX Cloud iPhone refused that: ${withoutPhoneProviderNames(message)}`, answer.status >= 500 ? 502 : 400);
 }
 
 export function sessionOf(value: unknown): PhoneSession | null {
@@ -143,11 +143,19 @@ async function signPhoneVisitor(secret: string, sessionId: string, visitor: stri
   return `${header}.${payload}.${base64url(mac)}`;
 }
 
+/**
+ * NoMac builds on the phone's own Mac (`app_run`), with the Xcode that host
+ * has: 27.2 when last seen (2026-11-27). NoMac has no build-only tool, so a
+ * build there always has the phone up.
+ */
+const NOMAC_TOOLCHAIN = { xcode: "27.2", sdk: "iOS 27.2", buildsBeforePhone: false } as const;
+
 export const NOMAC_PHONE: PhoneProviderServer = {
   canStart: (env) => Boolean(env.NOMAC_API_KEY?.trim()),
   hasKey: (env) => Boolean(env.NOMAC_API_KEY?.trim()),
   ownsTimeLimit: true,
   stopFailedEvent: "cloud.phone_stop_failed.",
+  toolchain: () => ({ ...NOMAC_TOOLCHAIN }),
 
   async start(env, { userId, label, device, minutes, lastPhoneId, now }) {
     const answer = await nomac(env, "POST", "/api/v1/simulator/sessions", {

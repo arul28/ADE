@@ -398,6 +398,8 @@ import { AskQuestionComposer } from "./AskQuestionComposer";
 import { findUserMessageForTurn, isParentUserMessage, resolveTurnActive, rowSaysTurnEnded } from "./chatTurnState";
 import { ModelPicker } from "../shared/ModelPicker/ModelPicker";
 import { useFreeModelsDraft } from "./useFreeModelsDraft";
+import { useModelUpgradeSuggestion } from "./useModelUpgradeSuggestion";
+import { ModelUpgradeStrip } from "./ModelUpgradeStrip";
 import type { ModelPickerSelection } from "../shared/ModelPicker/ModelPickerContent";
 import { DevinLogo } from "../shared/ProviderLogos";
 import { ReasoningEffortPicker } from "../shared/ModelPicker/ReasoningEffortPicker";
@@ -436,7 +438,7 @@ import { settingsRouteFor } from "../settings/settingsManifest";
 import { cardShowsOwnError, readNativeInputCard } from "../../../shared/nativeInputCards";
 import { providerSettingsEntryId, providerSignInKnownBeforeSend, providerSignInSpec, type ProviderSignInNeed } from "./ProviderSignInCard";
 import { AccountSwitchRecoveryCard, ChatSignInCard } from "./ProviderLoginRecoveryCards";
-import { ProviderSignInCardHolder, ProviderSignInStrip } from "./ProviderSignInSlot";
+import { ComposerNoticeStack, ProviderSignInCardHolder, ProviderSignInStrip } from "./ProviderSignInSlot";
 import { CHAT_AUTH_RECOVERED_EVENT, CHAT_AUTH_RETRY_REJECTED_EVENT, CHAT_RETRY_AUTH_TURN_EVENT } from "./AgentCliAuthCard";
 import { rootAppStoreApi, selectActiveProjectRoot, selectActiveProjectStateKey, useAppStore, useRootAppStore, type WorkDraftCloudTarget } from "../../state/appStore";
 import { useWorkDraftLaneRequest } from "./useWorkDraftLaneRequest";
@@ -691,10 +693,13 @@ import { useActiveRepositoryTab, useActiveStartOn, useTabCopyPin } from "../../s
 import { repositoryReaderAddress, type StartOnChoice } from "../../../shared/repositoryTab";
 import { recordStartOnLastMachine } from "./startOnLastMachine";
 import { plainErrorText } from "../../lib/plainError";
+import { BRAND } from "../../../shared/brand";
+import { PRODUCT_NAME_PATTERN } from "../../../shared/brandNames";
 
 /** The reason after a label such as "Delete failed:" when the error says nothing a person can use. */
 const CHAT_NO_ANSWER = "the chat did not answer.";
-const STOP_TASK_FAILED = "ADE couldn't stop the task.";
+const STOP_TASK_FAILED = `${BRAND.NAME} couldn't stop the task.`;
+const CHAT_COULD_NOT_AUTHENTICATE = new RegExp(`${PRODUCT_NAME_PATTERN} chat could not authenticate`, "i");
 
 /**
  * The pin a draft's new-lane defaults are read with: the machine the draft
@@ -1794,7 +1799,7 @@ function draftLaunchJobMessage(job: DraftLaunchJob): string {
 }
 
 function staleDraftLaunchJobMessage(job: DraftLaunchJob): string {
-  return `${draftLaunchJobMessage(job)} Still working. You can hide this status while ADE continues in the background.`;
+  return `${draftLaunchJobMessage(job)} Still working. You can hide this status while ${BRAND.NAME} continues in the background.`;
 }
 
 /**
@@ -4471,7 +4476,7 @@ async function readMachineFile(filePath: string, pin: OpenProjectBinding | null)
   if (!pin) throw new Error("the machine that holds it is not connected");
   const { dataUrl } = await window.ade.agentChat.getImageDataUrl(filePath, pin);
   const match = /^data:([^;,]*)(;base64)?,(.*)$/s.exec(dataUrl ?? "");
-  if (!match) throw new Error("ADE couldn't read the file on this machine");
+  if (!match) throw new Error(`${BRAND.NAME} couldn't read the file on this machine`);
   const body = match[3] ?? "";
   const bytes = match[2]
     ? Uint8Array.from(atob(body), (char) => char.charCodeAt(0))
@@ -6995,7 +7000,7 @@ export function AgentChatPane({
         ));
       return result.restored;
     } catch (error) {
-      setError(plainErrorText(error, "ADE couldn't restore the queued messages."));
+      setError(plainErrorText(error, `${BRAND.NAME} couldn't restore the queued messages.`));
       return false;
     }
   }, [selectedSessionId]);
@@ -7945,7 +7950,7 @@ export function AgentChatPane({
       return {
         tone: "warning" as const,
         title: `${localRuntimeState.label} runtime`,
-        message: `ADE could not read ${localRuntimeState.label} status right now. It will still try the OpenCode runtime path, but refresh settings if the runtime changed.`,
+        message: `${BRAND.NAME} could not read ${localRuntimeState.label} status right now. It will still try the OpenCode runtime path, but refresh settings if the runtime changed.`,
       };
     }
     if (localRuntimeState.blocker) {
@@ -7959,7 +7964,7 @@ export function AgentChatPane({
       return {
         tone: "warning" as const,
         title: `${localRuntimeState.label} runtime`,
-        message: `${localRuntimeState.label} is not detected at ${localRuntimeState.endpoint}. Start it, load a model, then refresh so ADE can use the local runtime.`,
+        message: `${localRuntimeState.label} is not detected at ${localRuntimeState.endpoint}. Start it, load a model, then refresh so ${BRAND.NAME} can use the local runtime.`,
       };
     }
     if (!localRuntimeState.modelIds.length) {
@@ -8068,9 +8073,9 @@ export function AgentChatPane({
     : "codex";
   const cliRuntimeBody = activeProviderConnection?.blocker
     ?? (activeProviderConnection?.provider === "droid"
-      ? "Droid is not available. Let ADE finish downloading Droid for this machine, then sign in to Factory or set FACTORY_API_KEY."
+      ? `Droid is not available. Let ${BRAND.NAME} finish downloading Droid for this machine, then sign in to Factory or set FACTORY_API_KEY.`
       : activeProviderConnection?.provider === "muse"
-        ? "Muse Code is not available. Let ADE finish downloading its pinned Muse, then sign in with `" + MUSE_LOGIN_COMMAND + "` or set META_API_KEY."
+        ? `Muse Code is not available. Let ${BRAND.NAME} finish downloading its pinned Muse, then sign in with \`` + MUSE_LOGIN_COMMAND + "` or set META_API_KEY."
       : activeProviderConnection?.provider === "cursor"
         ? "Cursor agent is not available. Sign in with Cursor or add a Cursor API key in Settings > Providers."
       : null);
@@ -12453,7 +12458,7 @@ export function AgentChatPane({
       addAttachment({ path: saved.path, type: inferAttachmentType(saved.path, "image/png") });
       return { path: saved.path, cancelled: false };
     } catch (error) {
-      setError(plainErrorText(error, "ADE couldn't save the screenshot."));
+      setError(plainErrorText(error, `${BRAND.NAME} couldn't save the screenshot.`));
       return { path: null, cancelled: false };
     }
   }, [addAttachment]);
@@ -12756,7 +12761,7 @@ export function AgentChatPane({
     }
     if (!userEvent) {
       rejectAuthRetry(sessionId);
-      return "ADE could not find the original message for this failed turn.";
+      return `${BRAND.NAME} could not find the original message for this failed turn.`;
     }
     const text = userEvent.text;
     const displayText = typeof userEvent.displayText === "string" ? userEvent.displayText : text;
@@ -13595,7 +13600,7 @@ export function AgentChatPane({
     try {
       await onOpenShellSession(laneId, draftExecutionBindingRef.current);
     } catch (err) {
-      setError(plainErrorText(err, "ADE couldn't open the terminal."));
+      setError(plainErrorText(err, `${BRAND.NAME} couldn't open the terminal.`));
     } finally {
       setShellLaunchBusy(false);
     }
@@ -13727,7 +13732,7 @@ export function AgentChatPane({
     // unreachable host resolving to a fallback) used to surface three calls
     // later as the host rejecting `chat.send` for a missing sessionId.
     if (!created?.id) {
-      throw new Error("The chat was not created: this ADE runtime returned a session with no id.");
+      throw new Error(`The chat was not created: this ${BRAND.NAME} runtime returned a session with no id.`);
     }
     invalidateAgentChatSessionListCache({ laneId: targetLaneId });
     // ADE's pick stays its own until a person picks a model. Read from the
@@ -14661,8 +14666,8 @@ export function AgentChatPane({
         invalidateAgentChatSessionListCache({ laneId: targetLane.laneId });
         throw new Error(
           reconciled?.outcome === "waiting"
-            ? "The chat started, but ADE could not confirm that your message reached it. Open the chat to check before you send it again."
-            : "ADE could not confirm whether the chat started. Check the chat list before you send it again.",
+            ? `The chat started, but ${BRAND.NAME} could not confirm that your message reached it. Open the chat to check before you send it again.`
+            : `${BRAND.NAME} could not confirm whether the chat started. Check the chat list before you send it again.`,
         );
       }
     }
@@ -14950,14 +14955,14 @@ export function AgentChatPane({
   ): boolean => {
     const origin = normalizeGitRemoteIdentity(cloud.originUrl);
     if (!origin) {
-      setError({ message: "This project has no GitHub repository for ADE Cloud to clone.", kind: "status" });
+      setError({ message: `This project has no GitHub repository for ${BRAND.CLOUD_NAME} to clone.`, kind: "status" });
       return false;
     }
     const prepared = prepareDraftLaunch(snapshot);
     // Only images can be read back from the machine that holds them; another file would be lost on the way.
     const notImages = prepared.selectedAttachments.filter((file) => file.type === "file").map((file) => file.path.split(/[\\/]/).pop() || "file");
     if (notImages.length) {
-      setError({ message: `A new ADE Cloud chat from here can carry images, not other files. Remove ${notImages.join(", ")} to start it.`, kind: "status" });
+      setError({ message: `A new ${BRAND.CLOUD_NAME} chat from here can carry images, not other files. Remove ${notImages.join(", ")} to start it.`, kind: "status" });
       return false;
     }
     let built: ReturnType<typeof buildChatCreateArgs>;
@@ -15180,7 +15185,7 @@ export function AgentChatPane({
     const sentDraft = draftStore.get();
     const text = sentDraft.trim();
     if (attachments.length > 0 || contextAttachments.length > 0) {
-      setError({ message: "Files can't go with this message while the chat moves to a new ADE Cloud computer. Send the text first, then the files once it is up.", kind: "hint" });
+      setError({ message: `Files can't go with this message while the chat moves to a new ${BRAND.CLOUD_NAME} computer. Send the text first, then the files once it is up.`, kind: "hint" });
       return "refused";
     }
     if (!text) return "refused";
@@ -15234,7 +15239,7 @@ export function AgentChatPane({
       ?? cloudLaneStartBlock(account, { newLane: true })?.message
       ?? null;
     if (problem || !tabBinding || !lane.branchRef) {
-      setError({ message: problem ?? "Open the lane's project in ADE to start it.", kind: "status" });
+      setError({ message: problem ?? `Open the lane's project in ${BRAND.NAME} to start it.`, kind: "status" });
       return;
     }
     if (!modelId) {
@@ -15253,7 +15258,7 @@ export function AgentChatPane({
       snapshot,
       tabBinding,
       null,
-      () => setError({ message: "This ADE can't start an ADE Cloud lane. Update ADE, then send again.", kind: "status" }),
+      () => setError({ message: `This ${BRAND.NAME} can't start a ${BRAND.CLOUD_NAME} lane. Update ${BRAND.NAME}, then send again.`, kind: "status" }),
       {
         sizeId: cloudLaneRestartTier(lane, account, rootAppStoreApi.getState().cloudDefaultTier),
         originUrl,
@@ -15284,7 +15289,7 @@ export function AgentChatPane({
     if (!cloudSend && draftMachineUnavailableRef.current) {
       setError({
         message: draftCloudRecoveryAvailableRef.current
-          ? "The selected machine is not currently available. Choose ADE Cloud to run it there."
+          ? `The selected machine is not currently available. Choose ${BRAND.CLOUD_NAME} to run it there.`
           : "The selected machine is not currently available.",
         kind: "status",
       });
@@ -15366,7 +15371,7 @@ export function AgentChatPane({
         const tabBinding = cloudSend.tabBinding;
         if (!tabBinding) {
           draftLaunchInFlightKeysRef.current.delete(cloudRequestKey);
-          setError({ message: "Open a project to start a lane on ADE Cloud.", kind: "status" });
+          setError({ message: `Open a project to start a lane on ${BRAND.CLOUD_NAME}.`, kind: "status" });
           return;
         }
         // A start from a branch the person picked: it must be on GitHub
@@ -15404,7 +15409,7 @@ export function AgentChatPane({
           tabBinding,
           draftNewLaneConfig,
           // Main owns every ADE Cloud launch; there is no older path to fall back to.
-          () => setError({ message: "This ADE can't start an ADE Cloud lane. Update ADE, then send again.", kind: "status" }),
+          () => setError({ message: `This ${BRAND.NAME} can't start a ${BRAND.CLOUD_NAME} lane. Update ${BRAND.NAME}, then send again.`, kind: "status" }),
           { sizeId: cloudSend.tierId, sizeChoice: cloudSend.sizeChoice, originUrl: cloudSend.originUrl },
           newDraftMarkAtSend,
         );
@@ -15472,7 +15477,7 @@ export function AgentChatPane({
         refreshLanes: refreshLanesStore,
         openLaunchedDraftSession,
         clearSelectedSession: () => setSelectedSessionId(null),
-        launchMachineName: () => "ADE Cloud",
+        launchMachineName: () => BRAND.CLOUD_NAME,
       });
       return;
     }
@@ -16245,7 +16250,7 @@ export function AgentChatPane({
    */
   const handleHandoffToDevinCloud = useCallback(() => {
     const lines = [
-      "This task was handed off from an ADE lane chat for continuation in the cloud.",
+      `This task was handed off from a ${BRAND.NAME} lane chat for continuation in the cloud.`,
       selectedSession?.title?.trim() ? `Task so far: ${selectedSession.title.trim()}` : null,
       laneDisplayLabel ? `Lane: ${laneDisplayLabel}` : null,
       "Continue the work against this lane's repository.",
@@ -16360,7 +16365,7 @@ export function AgentChatPane({
       invalidateCurrentChatSessionList();
       void refreshSessions({ force: true }).catch(() => {});
     } catch (handoffError) {
-      const rawMessage = plainErrorText(handoffError, "ADE couldn't hand off the chat.");
+      const rawMessage = plainErrorText(handoffError, `${BRAND.NAME} couldn't hand off the chat.`);
       // A transport timeout abandons the RPC but does not cancel the
       // daemon-side handoff, which usually still completes. Say so instead of
       // reporting a hard failure, and re-poll the session list so a late
@@ -16370,7 +16375,7 @@ export function AgentChatPane({
       // but those are real failures that must surface as errors.
       const isTransportTimeout = isRuntimeTransportTimeoutError(handoffError);
       const message = isTransportTimeout
-        ? "The handoff is taking longer than expected. ADE is still finishing it in the background — if it completes, the new chat will appear in the session list."
+        ? `The handoff is taking longer than expected. ${BRAND.NAME} is still finishing it in the background — if it completes, the new chat will appear in the session list.`
         : rawMessage;
       setError({ message: message, kind: isTransportTimeout ? "status" : "failure" });
       setLocalHandoffError(message);
@@ -16641,7 +16646,7 @@ export function AgentChatPane({
         ).catch((error: unknown) => console.warn("Could not open the implementation chat", error));
       }
     } catch (approvalError) {
-      const message = plainErrorText(approvalError, "ADE couldn't send your answer.");
+      const message = plainErrorText(approvalError, `${BRAND.NAME} couldn't send your answer.`);
       if (options?.inlineError) {
         // The card shows it itself, beside the fields the person retries.
         setInlineApprovalError({ sessionId: selectedSessionId, itemId, message });
@@ -16687,7 +16692,7 @@ export function AgentChatPane({
       return true;
     } catch (dismissError) {
       setRespondingApprovalIds((prev) => { const next = new Set(prev); next.delete(itemId); return next; });
-      setError(plainErrorText(dismissError, "ADE couldn't dismiss that request."));
+      setError(plainErrorText(dismissError, `${BRAND.NAME} couldn't dismiss that request.`));
       return false;
     }
   }, [refreshSessions, selectedSessionId, touchSession]);
@@ -16819,7 +16824,7 @@ export function AgentChatPane({
       showToast({
         tone: "warning",
         title: `Couldn't send to ${where}`,
-        message: `${plainErrorText(routeError, "ADE couldn't reach that computer.", where)} Your draft is still here.`,
+        message: `${plainErrorText(routeError, `${BRAND.NAME} couldn't reach that computer.`, where)} Your draft is still here.`,
       });
       return true;
     } finally {
@@ -17463,7 +17468,7 @@ export function AgentChatPane({
             : async () => {},
           onCleanupError: logParallelLaunchCleanupError,
         });
-        const message = plainErrorText(submitError, "ADE couldn't start the parallel chats.");
+        const message = plainErrorText(submitError, `${BRAND.NAME} couldn't start the parallel chats.`);
         if (cleanupIssues.length === 0) {
           await persistParallelLaunchState(null, launchBinding);
         } else {
@@ -17633,7 +17638,7 @@ export function AgentChatPane({
         await withChatPin(chatApiPin(chatRuntimePinRef.current, isBoundScopePaneRef.current), (chatPin) => agentChatApiRef.current.getContextUsage({ sessionId: selectedSessionId }, chatPin));
       } catch (contextError) {
         setDraft((current) => (current.trim().length ? current : draft));
-        setError(plainErrorText(contextError, "ADE couldn't read the context usage."));
+        setError(plainErrorText(contextError, `${BRAND.NAME} couldn't read the context usage.`));
       } finally {
         setBusy(false);
       }
@@ -17661,7 +17666,7 @@ export function AgentChatPane({
         void refreshSessions().catch(() => {});
       } catch (outputStyleError) {
         setDraft((current) => (current.trim().length ? current : draft));
-        setError(plainErrorText(outputStyleError, "ADE couldn't change the output style."));
+        setError(plainErrorText(outputStyleError, `${BRAND.NAME} couldn't change the output style.`));
       } finally {
         setBusy(false);
       }
@@ -17683,7 +17688,7 @@ export function AgentChatPane({
         await withChatPin(chatApiPin(chatRuntimePinRef.current, isBoundScopePaneRef.current), (chatPin) => agentChatApiRef.current.codex.resetMemory({ sessionId: selectedSessionId }, chatPin));
       } catch (resetError) {
         setDraft((current) => (current.trim().length ? current : text));
-        setError(plainErrorText(resetError, "ADE couldn't reset Codex memory."));
+        setError(plainErrorText(resetError, `${BRAND.NAME} couldn't reset Codex memory.`));
       } finally {
         setBusy(false);
       }
@@ -18300,7 +18305,7 @@ export function AgentChatPane({
         : message);
       await refreshSessions({ force: true }).catch(() => {});
       if (
-        /ade chat could not authenticate/i.test(message)
+        CHAT_COULD_NOT_AUTHENTICATE.test(message)
         || /not authenticated/i.test(message)
         || /login required/i.test(message)
       ) {
@@ -18452,7 +18457,7 @@ export function AgentChatPane({
         text: "/compact",
       }, chatPin)));
     } catch (compactError) {
-      const message = plainErrorText(compactError, "ADE couldn't compact the chat.");
+      const message = plainErrorText(compactError, `${BRAND.NAME} couldn't compact the chat.`);
       setError(message);
     } finally {
       submitInFlightRef.current = false;
@@ -18608,7 +18613,7 @@ export function AgentChatPane({
         }, chatPin));
         void refreshSessions().catch(() => {});
       } catch (runError) {
-        const message = plainErrorText(runError, "ADE couldn't send that message.");
+        const message = plainErrorText(runError, `${BRAND.NAME} couldn't send that message.`);
         setError(message);
         throw runError;
       } finally {
@@ -18654,7 +18659,7 @@ export function AgentChatPane({
         const message = reactError instanceof Error ? reactError.message : String(reactError);
         // A machine on an older ADE does not know the action yet.
         setError(/unknown action|not callable/i.test(message)
-          ? "This chat's machine runs an older ADE. Update ADE there to react to messages."
+          ? `This chat's machine runs an older ${BRAND.NAME}. Update ${BRAND.NAME} there to react to messages.`
           : message);
         throw reactError;
       }
@@ -18689,7 +18694,7 @@ export function AgentChatPane({
         chatPin,
       ));
     } catch (interruptError) {
-      setError(plainErrorText(interruptError, "ADE couldn't stop the turn."));
+      setError(plainErrorText(interruptError, `${BRAND.NAME} couldn't stop the turn.`));
     }
   }, [selectedSessionId, touchSession]);
 
@@ -18811,7 +18816,7 @@ export function AgentChatPane({
         void refreshSessions().catch(() => {});
       } catch (err) {
         void refreshSessions().catch(() => {});
-        setError(plainErrorText(err, "ADE couldn't change that chat setting."));
+        setError(plainErrorText(err, `${BRAND.NAME} couldn't change that chat setting.`));
         throw err;
       } finally {
         const pending = pendingNativeControlUpdateRef.current;
@@ -18912,7 +18917,7 @@ export function AgentChatPane({
         patchSessionSummary(targetSessionId, { reasoningEffort: previousReasoningEffort });
       }
       void refreshSessions().catch(() => {});
-      setError(plainErrorText(err, "ADE couldn't change the reasoning effort."));
+      setError(plainErrorText(err, `${BRAND.NAME} couldn't change the reasoning effort.`));
     });
   }, [
     draftLaunchConfigScopeKey,
@@ -18961,7 +18966,7 @@ export function AgentChatPane({
           patchSessionSummary(targetSessionId, { codexDaybreak: current.confirmed });
           if (selectedSessionIdRef.current === targetSessionId) setCodexDaybreak(current.confirmed);
         }
-        setError(plainErrorText(err, "ADE couldn't change that setting."));
+        setError(plainErrorText(err, `${BRAND.NAME} couldn't change that setting.`));
       });
     updates.set(targetSessionId, { latest: updateId, chain, confirmed: entry.confirmed });
   }, [patchSessionSummary, selectedSessionCodexDaybreak, selectedSessionId]);
@@ -19020,7 +19025,7 @@ export function AgentChatPane({
         patchSessionSummary(targetSessionId, { fastMode: previousFastMode, fastTier: previousFastTier });
       }
       void refreshSessions().catch(() => {});
-      setError(plainErrorText(err, "ADE couldn't change fast mode."));
+      setError(plainErrorText(err, `${BRAND.NAME} couldn't change fast mode.`));
       throw err;
     }).finally(() => {
       const pending = pendingFastModeUpdateRef.current;
@@ -19067,7 +19072,7 @@ export function AgentChatPane({
       });
       void refreshSessions().catch(() => {});
     }).catch((err) => {
-      setError(plainErrorText(err, "ADE couldn't change the speed tier."));
+      setError(plainErrorText(err, `${BRAND.NAME} couldn't change the speed tier.`));
       void refreshSessions().catch(() => {});
     });
   }, [
@@ -19566,7 +19571,7 @@ export function AgentChatPane({
             ? {
                 detail: "Offline",
                 unavailableReason: adeCloudRow.length && !adeCloudUnavailableReason
-                  ? `${standInName} is offline. Choose ADE Cloud to continue.`
+                  ? `${standInName} is offline. Choose ${BRAND.CLOUD_NAME} to continue.`
                   : `${standInName} is offline.`,
               }
             : {}),
@@ -19843,7 +19848,7 @@ export function AgentChatPane({
             }), recoveryBinding);
             if (!cancelled) {
               setError(formatParallelLaunchFailureMessage({
-                launchError: "Recovered an unfinished parallel launch from before ADE closed.",
+                launchError: `Recovered an unfinished parallel launch from before ${BRAND.NAME} closed.`,
                 cleanupIssues,
               }));
             }
@@ -20370,7 +20375,7 @@ export function AgentChatPane({
     return null;
   }, [readVisibleTranscript]);
   const continueSwitchInNewThread = useCallback(async (): Promise<string | null> => {
-    if (!selectedSessionId || !selectedSessionModelId) return "ADE could not tell this chat's model.";
+    if (!selectedSessionId || !selectedSessionModelId) return `${BRAND.NAME} could not tell this chat's model.`;
     const note = lastParentUserText();
     // A brief hand-off: the new chat gets the history as text, then the message.
     const result = await withChatPin(chatApiPin(chatRuntimePinRef.current, isBoundScopePaneRef.current), (chatPin) => agentChatApiRef.current.handoff({
@@ -20386,12 +20391,54 @@ export function AgentChatPane({
   }, [invalidateCurrentChatSessionList, lastParentUserText, notifySessionCreated, refreshSessions, selectedSessionId, selectedSessionModelId]);
   const changeSwitchBack = useCallback(async (): Promise<string | null> => {
     const instanceId = accountSwitchShown?.notice.from?.instanceId;
-    if (!selectedSessionId || !instanceId) return "ADE could not tell the account to change back to.";
+    if (!selectedSessionId || !instanceId) return `${BRAND.NAME} could not tell the account to change back to.`;
     const result = await withChatPin(chatApiPin(chatRuntimePinRef.current, isBoundScopePaneRef.current), (chatPin) => agentChatApiRef.current.switchAccount({ sessionId: selectedSessionId, instanceId }, chatPin));
     if (!result.ok) return result.message;
     const failure = await resendLastUserMessage(selectedSessionId, null);
     return typeof failure === "string" ? failure : null;
   }, [accountSwitchShown, resendLastUserMessage, selectedSessionId]);
+  const cursorCloudSessionActive = cursorCloudMode || cursorRuntime === "cloud";
+  const devinCloudSessionActive = devinCloudMode || devinRuntime === "cloud";
+  // A resting ADE Cloud computer cannot say which models it can run: its
+  // sign-ins are unknown, not missing. The picker then lists every model as
+  // one to pick (the send wakes the computer, which names a real sign-in
+  // problem), instead of "Sign in" rows that lead to a settings page for a
+  // computer that is asleep.
+  const restingModelPicker = chatComputerResting && !cursorCloudSessionActive;
+  const composerAvailableModelIds = cursorCloudSessionActive
+    ? cursorCloudModelIds
+    : adeCloudMode && !selectedSessionId && adeCloudModelIds
+      ? adeCloudModelIds
+      : effectiveAvailableModelIds;
+  // A new chat on ADE Cloud offers only the models ADE Cloud runs, each one to
+  // pick (see `adeCloudProviderAuthStatus`), as Cursor Cloud narrows to its own.
+  const adeCloudDraftAuthStatus = adeCloudMode && !selectedSessionId && !cursorCloudSessionActive && adeCloudModelIds
+    ? adeCloudProviderAuthStatus
+    : null;
+  const composerConstrainModelSelection = modelSelectionConstrained || cursorCloudSessionActive || adeCloudDraftAuthStatus != null;
+  // The composer's model controls are locked (the same rule its picker uses).
+  const composerModelLocked = modelSelectionLocked || sessionMutationKind === "model" || turnActive
+    || projectTransitionBlocksChat || Boolean(subagentView);
+  // A newer version of the composer's model (ADE-300): offered, never applied
+  // by ADE. Only a model this composer can pick on the chat's machine.
+  // Not a parallel or Devin Cloud draft: they launch their slots' models or
+  // Devin's version pick, not `modelId`.
+  const { suggestion: modelUpgrade, notePicked: noteModelPicked } = useModelUpgradeSuggestion({
+    modelId,
+    availableModelIds: composerAvailableModelIds,
+    canSwitch: !composerModelLocked && !hideModelControls && !isPersistentIdentitySurface
+      && !activeHarnessPresetId && !parallelDraftActive && !devinCloudMode,
+    personModelChangeRef,
+  });
+  // Held while the suggestion holds: a fresh element each render would
+  // re-render the composer through the slot memos below.
+  const modelUpgradeStrip = useMemo(() => (modelUpgrade ? (
+    <ModelUpgradeStrip
+      key={`${modelUpgrade.fromModelId}>${modelUpgrade.toModelId}`}
+      upgrade={modelUpgrade}
+      catalogScopeKey={composerModelCatalogScopeKey}
+    />
+  ) : null), [composerModelCatalogScopeKey, modelUpgrade]);
   // Sits above the prompt box, which stays mounted: typed text never hides.
   const providerSignInSlot = useMemo(() => {
     if (!providerSignInShown && accountSwitchShown) {
@@ -20411,28 +20458,38 @@ export function AgentChatPane({
       );
     }
     if (!providerSignInShown) {
-      return adeCloudSignInNeed ? (
-        <ProviderSignInStrip
-          key={adeCloudSignInNeed.key}
-          provider={adeCloudSignInNeed.provider}
-          machineName="ADE Cloud"
-          runsHere={false}
-          adeCloudPass={adeCloudSignInNeed.kind === "claude-pass"}
-          onSignIn={openAdeCloudSignIn}
-        />
-      ) : null;
+      if (!adeCloudSignInNeed && !modelUpgradeStrip) return null;
+      return (
+        <ComposerNoticeStack>
+          {adeCloudSignInNeed ? (
+            <ProviderSignInStrip
+              key={adeCloudSignInNeed.key}
+              provider={adeCloudSignInNeed.provider}
+              machineName={BRAND.CLOUD_NAME}
+              runsHere={false}
+              adeCloudPass={adeCloudSignInNeed.kind === "claude-pass"}
+              onSignIn={openAdeCloudSignIn}
+            />
+          ) : null}
+          {modelUpgradeStrip}
+        </ComposerNoticeStack>
+      );
     }
     const openedFromStrip = providerSignInShown.key === signInCardKey;
     if (providerSignInShown.reason === "no-login" && !openedFromStrip) {
+      // The sign-in first (it blocks the send), then a newer version, as one tab.
       return (
-        <ProviderSignInStrip
-          key={providerSignInShown.key}
-          provider={providerSignInShown.provider}
-          machineName={signInMachineName}
-          runsHere={signInRunsHere}
-          onSignIn={() => setSignInCardKey(providerSignInShown.key)}
-          {...(offerFreeModel ? { onUseFreeModel: handleUseFreeModel } : {})}
-        />
+        <ComposerNoticeStack>
+          <ProviderSignInStrip
+            key={providerSignInShown.key}
+            provider={providerSignInShown.provider}
+            machineName={signInMachineName}
+            runsHere={signInRunsHere}
+            onSignIn={() => setSignInCardKey(providerSignInShown.key)}
+            {...(offerFreeModel ? { onUseFreeModel: handleUseFreeModel } : {})}
+          />
+          {modelUpgradeStrip}
+        </ComposerNoticeStack>
       );
     }
     return (
@@ -20462,6 +20519,7 @@ export function AgentChatPane({
     continueSwitchInNewThread,
     handleProviderSignedIn,
     handleUseFreeModel,
+    modelUpgradeStrip,
     offerFreeModel,
     openAdeCloudSignIn,
     openSignInSettings,
@@ -20782,8 +20840,6 @@ export function AgentChatPane({
     chatRuntimePinKey,
   );
 
-  const cursorCloudSessionActive = cursorCloudMode || cursorRuntime === "cloud";
-  const devinCloudSessionActive = devinCloudMode || devinRuntime === "cloud";
   // Held while its five flags hold: an inline object here is a fresh prop on
   // every pane render, which would defeat the composer's memo boundary.
   // Above the early return below: hooks must run in the same order every render.
@@ -20890,7 +20946,7 @@ export function AgentChatPane({
             nextWakeAt: result.nextWakeAt,
           });
         }).catch((pauseError) => {
-          setError(plainErrorText(pauseError, "ADE couldn't pause the scheduled work."));
+          setError(plainErrorText(pauseError, `${BRAND.NAME} couldn't pause the scheduled work.`));
         });
       } : undefined}
       onCancelScheduledWork={selectedSessionId ? (schedule) => {
@@ -20906,7 +20962,7 @@ export function AgentChatPane({
           });
           scheduleSessionsRefresh();
         }).catch((cancelError) => {
-          setError(plainErrorText(cancelError, "ADE couldn't cancel the schedule."));
+          setError(plainErrorText(cancelError, `${BRAND.NAME} couldn't cancel the schedule.`));
         });
       } : undefined}
       onStopBackgroundTask={selectedSessionId ? (snapshot) => {
@@ -20921,7 +20977,7 @@ export function AgentChatPane({
             sessionId: selectedSessionId,
             processId,
           }, chatPin)).catch((stopError) => {
-            setError(plainErrorText(stopError, "ADE couldn't stop the process."));
+            setError(plainErrorText(stopError, `${BRAND.NAME} couldn't stop the process.`));
           });
           return;
         }
@@ -21586,7 +21642,7 @@ export function AgentChatPane({
             <SmartTooltip
               content={{
                 label: appControlOpen ? "Close App Control" : "Open App Control",
-                description: "Launch or attach to a local Electron app. ADE can click, type, read its logs, answer its prompts, and capture screenshots and DOM context for the chat.",
+                description: `Launch or attach to a local Electron app. ${BRAND.NAME} can click, type, read its logs, answer its prompts, and capture screenshots and DOM context for the chat.`,
                 effect: appControlContextItems.length
                   ? `${appControlContextItems.length} element context attached`
                   : undefined,
@@ -21789,8 +21845,8 @@ export function AgentChatPane({
             type="button"
             data-testid="devin-cloud-header-link"
             className="inline-flex shrink-0 items-center gap-1 rounded-md border border-sky-300/20 bg-sky-500/[0.08] px-1.5 py-0.5 font-sans text-[10px] font-medium text-sky-100/80 transition-colors hover:border-sky-300/35 hover:text-sky-50"
-            title="Open this Devin session's live view inside ADE"
-            aria-label="Open Devin session in ADE browser"
+            title={`Open this Devin session's live view inside ${BRAND.NAME}`}
+            aria-label={`Open Devin session in ${BRAND.NAME} browser`}
             onClick={() => {
               void navigateUrlInAdeBrowser(
                 `https://app.devin.ai/sessions/${selectedSession.devinSessionId}`,
@@ -22025,7 +22081,7 @@ export function AgentChatPane({
               spawnKind: "subagent",
               subagentTakeoverPromptShownAt: previousShownAt,
             });
-            setError(plainErrorText(err, "ADE couldn't take over the subagent."));
+            setError(plainErrorText(err, `${BRAND.NAME} couldn't take over the subagent.`));
           });
         }}
         onKeepReporting={() => {
@@ -22044,7 +22100,7 @@ export function AgentChatPane({
             void refreshSessions({ force: true }).catch(() => {});
           }).catch((err) => {
             patchSessionSummary(sessionId, { subagentTakeoverPromptShownAt: null });
-            setError(plainErrorText(err, "ADE couldn't take over the subagent."));
+            setError(plainErrorText(err, `${BRAND.NAME} couldn't take over the subagent.`));
           });
         }}
       />
@@ -22052,23 +22108,6 @@ export function AgentChatPane({
     : null;
 
   const composerMachineBinding = activeComposerRuntimeBinding;
-  // A resting ADE Cloud computer cannot say which models it can run: its
-  // sign-ins are unknown, not missing. The picker then lists every model as
-  // one to pick (the send wakes the computer, which names a real sign-in
-  // problem), instead of "Sign in" rows that lead to a settings page for a
-  // computer that is asleep.
-  const restingModelPicker = chatComputerResting && !cursorCloudSessionActive;
-  const composerAvailableModelIds = cursorCloudSessionActive
-    ? cursorCloudModelIds
-    : adeCloudMode && !selectedSessionId && adeCloudModelIds
-      ? adeCloudModelIds
-      : effectiveAvailableModelIds;
-  // A new chat on ADE Cloud offers only the models ADE Cloud runs, each one to
-  // pick (see `adeCloudProviderAuthStatus`), as Cursor Cloud narrows to its own.
-  const adeCloudDraftAuthStatus = adeCloudMode && !selectedSessionId && !cursorCloudSessionActive && adeCloudModelIds
-    ? adeCloudProviderAuthStatus
-    : null;
-  const composerConstrainModelSelection = modelSelectionConstrained || cursorCloudSessionActive || adeCloudDraftAuthStatus != null;
 
   const compactionIdleMode = selectedSession?.compactionIdleMode;
   const selectedProvider = selectedSession?.provider ?? "";
@@ -22248,6 +22287,15 @@ export function AgentChatPane({
     if (applied) draftModelChosenRef.current = true;
     return applied;
   };
+  // The composer's own picker and @ menu: an older version chosen there by
+  // hand is the person's answer to "a newer version is out" (ADE-300), so
+  // that suggestion is not shown for it. Not the tour's pick or a draft
+  // request, which ADE or a caller made.
+  const handlePickerModelChange = (nextModelId: string, options?: ModelPickerSelection) => {
+    const applied = handlePersonModelChange(nextModelId, options);
+    if (applied && !options?.presetId) noteModelPicked(nextModelId);
+    return applied;
+  };
   personModelChangeRef.current = handlePersonModelChange;
   adeModelChangeRef.current = handleComposerModelChange;
   applyWorkDraftModelRequestRef.current = (request) => {
@@ -22413,7 +22461,7 @@ export function AgentChatPane({
             appControlContextItems={appControlContextItems}
             builtInBrowserContextItems={builtInBrowserContextItems}
             executionModeOptions={launchModeEditable ? executionModeOptions : EMPTY_EXECUTION_MODE_OPTIONS}
-            modelSelectionLocked={modelSelectionLocked || sessionMutationKind === "model" || turnActive || projectTransitionBlocksChat || Boolean(subagentView)}
+            modelSelectionLocked={composerModelLocked}
             // Effort can change mid-turn: the service applies it when the turn ends.
             effortSelectionLocked={modelSelectionLocked || effortSelectionLocked || sessionMutationKind === "model" || projectTransitionBlocksChat || Boolean(subagentView)}
             permissionModeLocked={permissionModeLocked || Boolean(permissionModeLockReason) || identitySessionSettingsBusy || projectTransitionBlocksChat}
@@ -22464,7 +22512,7 @@ export function AgentChatPane({
             launchPromptClipboardEnabled={launchPromptClipboardEnabled}
             launchPromptClipboardNoticeEnabled={launchPromptClipboardNoticeEnabled}
             onOpenLaunchPromptClipboardSettings={openLaunchPromptClipboardSettings}
-            onModelChange={handlePersonModelChange}
+            onModelChange={handlePickerModelChange}
             onOpenModelPickerRequest={handleListChooseProviderFailureModel}
             sessionLaneId={laneId}
             onReasoningEffortChange={handleReasoningEffortChange}
@@ -23152,7 +23200,7 @@ export function AgentChatPane({
                   ? [{ label: "Use this computer", onClick: useThisComputerForDraft }]
                   : []),
                 ...(draftCloudRecoveryAvailable && !adeCloudMode
-                  ? [{ label: "Use ADE Cloud", onClick: useAdeCloudForDraft }]
+                  ? [{ label: `Use ${BRAND.CLOUD_NAME}`, onClick: useAdeCloudForDraft }]
                   : []),
                 ...(restorableErrorDraftLaunchJob
                   ? [{
@@ -23557,7 +23605,7 @@ export function AgentChatPane({
                           exit={{ opacity: 0, scale: 0.8, transition: { duration: 0.3, ease: "easeOut" } }}
                         >
                           {emptyStateHero ?? <AdeWordmark
-                            alt="ADE"
+                            alt={BRAND.NAME}
                             className="relative z-10 h-full w-full object-contain"
                           />}
                         </motion.div>
@@ -23619,7 +23667,7 @@ export function AgentChatPane({
                                 disabled={shellLaunchBusy}
                                 onOpen={handleDraftMachinePickerOpen}
                                 autoPick={draftAutoMachine}
-                                autoPickUnavailableReason={adeCloudMode ? "Each ADE Cloud lane has its own computer." : null}
+                                autoPickUnavailableReason={adeCloudMode ? `Each ${BRAND.CLOUD_NAME} lane has its own computer.` : null}
                                 onPointerClose={returnFocusToComposer}
                                 side="bottom"
                                 menuLabel="Run on"

@@ -14,8 +14,7 @@
  * one phone (it can drive that phone, never start, list or stop one) and a
  * person's window gets a view link signed for their account alone. Revyl has
  * no per-phone token, so its calls go through `POST /cloud/phone/call`. See
- * docs/features/apple-device/ade-cloud-iphone.md and
- * docs/plans/ade-cloud-iphone-launch.md.
+ * docs/features/apple-device/ade-cloud-iphone.md.
  *
  * Who may use it: `CLOUD_PHONE_ACCESS` (`beta`, the default: the owner's list
  * in `cloud_phone_beta`; `all`; `off`). `CLOUD_PHONES_PAUSED=1` refuses new
@@ -47,6 +46,7 @@ import { settleFreePlanGithub } from "./freePlanGithub";
 import {
   CLOUD_DELETED_ACCOUNT_PREFIX,
   CLOUD_PATHS,
+  CLOUD_PHONE_BUILD_NEEDS,
   CLOUD_PHONE_DEVICES,
   CLOUD_PHONE_PROVIDER_ABILITIES,
   CLOUD_PHONE_PROVIDERS,
@@ -67,6 +67,7 @@ import {
   type CloudPhoneStart,
   type CloudPhoneState,
   type CloudPhoneSummary,
+  type CloudPhoneToolchain,
   type CloudPhoneUse,
   type CloudPhoneView,
 } from "./contract";
@@ -75,6 +76,7 @@ import { CLOUD_PLANS } from "./plans";
 import { forgetNomacLabel, nomacSignatureValid, phoneLabelFor, sessionOf, userIdOfLabel } from "./phoneNomac";
 import { LIVE_STATES, isoMs, sentryCode, type PhoneRead, type PhoneSession, type PhoneWhere } from "./phoneProvider";
 import { forgetRevylAccount } from "./phoneRevyl";
+import { isRevylBuildAction, routeRevylBuild, type RevylBuildEnd } from "./phoneRevylBuild";
 import { PHONE_PROVIDERS, abilityWords, buildGaps, clientDrives, heldToUnsureStart, nextAbilities, pickedProviderOf, recordBuildGap, revylLimitEndsAt, revylLimitMicros, revylMinutesLeft, revylSpentMicros, routeForBuilds, routeOf, startOnRoute, type PhoneRoute } from "./phoneRoute";
 import { phoneViewerPage } from "./phoneViewerPage";
 import { CLOUD_PHONE_MAX_MINUTES } from "../../../desktop/src/shared/cloudPhone";
@@ -176,7 +178,7 @@ function phoneFacts(session: PhoneSession, now: number) {
   };
 }
 
-/** How a known row takes a newer answer: an ended phone never goes back to live (and holds no build), billed time and cost only grow. */
+/** How a known row takes a newer answer: an ended phone never goes back to live, billed time and cost only grow. */
 const PHONE_MERGE_SQL = `
   state = case when cloud_phones.state = 'ended' then 'ended' else excluded.state end,
   device = coalesce(excluded.device, cloud_phones.device),
@@ -187,7 +189,6 @@ const PHONE_MERGE_SQL = `
   end_reason = coalesce(cloud_phones.end_reason, excluded.end_reason),
   free = max(cloud_phones.free, excluded.free),
   provider_ref = coalesce(cloud_phones.provider_ref, excluded.provider_ref),
-  build_started_at = case when cloud_phones.state = 'ended' or excluded.state = 'ended' then null else cloud_phones.build_started_at end,
   updated_at = excluded.updated_at`;
 
 /** A credits phone's billed minutes in thousandths of a credit, as SQL on its `cloud_phones` row. */
@@ -294,6 +295,7 @@ function rowMinutes(row: PhoneRow, now: number): number {
 /** The period's phones as a person reads where the minutes went (rows are newest first). */
 function recentPhonesOf(rows: readonly PhoneRow[], now: number): CloudPhoneUse[] {
   return rows.slice(0, CLOUD_PHONE_RECENT_SHOWN).map((row) => ({
+    id: row.phone_id,
     startedAt: row.created_at,
     endedAt: row.state === "live" ? null : row.ended_at,
     minutes: rowMinutes(row, now),
@@ -315,7 +317,7 @@ async function stopPhone(env: CloudEnv, userId: string, phoneId: string, now: nu
   }
   if (stopped.after) await savePhone(env, userId, stopped.after.session, now);
   else if (stopped.status === 404) {
-    await env.DB.prepare("update cloud_phones set state = 'ended', ended_at = coalesce(ended_at, ?), end_reason = coalesce(end_reason, 'gone'), build_started_at = null, updated_at = ? where phone_id = ?")
+    await env.DB.prepare("update cloud_phones set state = 'ended', ended_at = coalesce(ended_at, ?), end_reason = coalesce(end_reason, 'gone'), updated_at = ? where phone_id = ?")
       .bind(now, now, phoneId).run();
   }
   logCloud("cloud.phone_stopped", { userId, phoneId, why });
@@ -375,7 +377,7 @@ async function setProviderChoice(request: Request, env: CloudEnv, userId: string
   const provider = body?.provider;
   if (provider !== "auto" && !isCloudPhoneProvider(provider)) return fail("bad_request", `provider is auto, ${CLOUD_PHONE_PROVIDERS.join(" or ")}.`, 400);
   const saved = await env.DB.prepare("update cloud_phone_beta set provider = ? where user_id = ?").bind(provider === "auto" ? null : provider, userId).run();
-  if ((saved.meta?.changes ?? 0) !== 1) return fail("phone_not_on_account", "Only ADE Cloud iPhone testers can pick a provider.", 403);
+  if ((saved.meta?.changes ?? 0) !== 1) return fail("phone_not_on_account", "Only DAEX Cloud iPhone testers can pick a provider.", 403);
   logCloud("cloud.phone_provider_picked", { userId, provider });
   return json({ ok: true, provider } satisfies CloudPhoneProviderChoiceAnswer);
 }
@@ -479,7 +481,7 @@ async function phoneContext(env: CloudEnv, userId: string, now: number): Promise
   const label = phoneLabelFor(userId);
   if (!label) {
     logCloud("cloud.phone_label_unusable", { userId });
-    return fail("phone_unavailable", "The ADE Cloud iPhone can't be used with this account.", 400);
+    return fail("phone_unavailable", "The DAEX Cloud iPhone can't be used with this account.", 400);
   }
   const account = await loadAccount(env, userId, now);
   let rows = await periodPhones(env, userId, account.period_start);
@@ -604,9 +606,24 @@ function startRefusal(context: PhoneContext): { code: string; message: string } 
   const { usage, account } = context;
   if (allowedMinutes(usage) > 0) return null;
   const next = accountRules(account) === "free"
-    ? "Pick a plan in Settings › ADE Cloud for more"
-    : "Turn on extra credits in Settings › ADE Cloud to keep going";
-  return { code: "phone_credits_out", message: `Your ADE Cloud credits are used up, and the iPhone uses one a minute. ${next}, or wait until ${formatDay(account.period_end)}.` };
+    ? "Pick a plan in Settings › DAEX Cloud for more"
+    : "Turn on extra credits in Settings › DAEX Cloud to keep going";
+  return { code: "phone_credits_out", message: `Your DAEX Cloud credits are used up, and the iPhone uses one a minute. ${next}, or wait until ${formatDay(account.period_end)}.` };
+}
+
+/**
+ * Why the account may not start a new phone now (or a build that spends like
+ * one), or null: the pause, the owner's free-use cap (`freeCap`: a new free
+ * phone is refused as a new free computer is, never naming why), then the
+ * credits. `reason` names it for the caller's log line and PostHog.
+ */
+async function newPhoneRefusal(env: CloudEnv, context: PhoneContext, now: number, { freeCap, waitUntil }: { freeCap: boolean; waitUntil?: CloudWaitUntil }): Promise<{ reason: string; answer: Response } | null> {
+  if (env.CLOUD_PHONES_PAUSED?.trim() === "1") return { reason: "paused", answer: fail("phone_paused", "New DAEX Cloud iPhones are paused for a moment. Try again soon.", 503) };
+  if (freeCap && await freeCapRefuses(env, context.account, now, waitUntil)) {
+    return { reason: "free_cap", answer: fail("phone_unavailable", "The DAEX Cloud iPhone can't start right now. Try again soon.", 503) };
+  }
+  const credits = startRefusal(context);
+  return credits ? { reason: credits.code, answer: fail(credits.code, credits.message, 402, { minutes: minutesOf(context.usage) }) } : null;
 }
 
 /**
@@ -618,7 +635,7 @@ export async function routePhone(request: Request, path: string, env: CloudEnv, 
   const { access, choice } = await phoneAccess(env, userId);
   const picked = choice?.picked ?? null;
   if (path === CLOUD_PATHS.phoneProvider) {
-    return request.method === "POST" ? setProviderChoice(request, env, userId) : fail("not_found", "ADE Cloud has no such route.", 404);
+    return request.method === "POST" ? setProviderChoice(request, env, userId) : fail("not_found", "DAEX Cloud has no such route.", 404);
   }
 
   if (path === CLOUD_PATHS.phone && request.method === "GET") {
@@ -631,18 +648,22 @@ export async function routePhone(request: Request, path: string, env: CloudEnv, 
       phone: context.live ? summaryOfSession(context.live.session, context.live.stopNotice) : null,
       recent: recentPhonesOf(context.rows, now),
       abilities: context.live ? [...CLOUD_PHONE_PROVIDER_ABILITIES[context.live.where.provider]] : nextAbilities(env, picked),
+      toolchains: await toolchainsOf(env, context, picked, now),
     } satisfies CloudPhoneState);
   }
 
   // Stopping your own phone is always allowed, whatever the access says now.
+  // `?phoneId=`: stop only that phone. A brain cleaning up after its own build names its phone, so a phone
+  // another machine started since is never stopped by mistake.
   if (path === CLOUD_PATHS.phone && request.method === "DELETE") {
     if (!anyProviderKey(env)) return json({ ok: true, stopped: false });
     const context = await phoneContext(env, userId, now);
     if (context instanceof Response) return context;
     const phoneId = context.live?.session.id ?? context.liveRowId;
-    if (!phoneId) return json({ ok: true, stopped: false });
+    const named = new URL(request.url).searchParams.get("phoneId");
+    if (!phoneId || (named && named !== phoneId)) return json({ ok: true, stopped: false });
     if (!(await stopPhone(env, userId, phoneId, now, "person"))) {
-      return fail("phone_unavailable", "The ADE Cloud iPhone isn't answering right now. Try again in a moment.", 502);
+      return fail("phone_unavailable", "The DAEX Cloud iPhone isn't answering right now. Try again in a moment.", 502);
     }
     return json({ ok: true, stopped: true });
   }
@@ -650,11 +671,11 @@ export async function routePhone(request: Request, path: string, env: CloudEnv, 
   if (access !== "on") {
     // Set up, but this account isn't on the beta list: the one answer that isn't "try again".
     return anyProviderConfigured(env) && phoneAccessSetting(env) === "beta"
-      ? fail("phone_not_on_account", "The ADE Cloud iPhone isn't on this account.", 403)
-      : fail("phone_unavailable", "The ADE Cloud iPhone isn't available right now.", 503);
+      ? fail("phone_not_on_account", "The DAEX Cloud iPhone isn't on this account.", 403)
+      : fail("phone_unavailable", "The DAEX Cloud iPhone isn't available right now.", 503);
   }
   if (path === CLOUD_PATHS.phoneCall) {
-    return request.method === "POST" ? routePhoneCall(request, env, userId, now) : fail("not_found", "ADE Cloud has no such route.", 404);
+    return request.method === "POST" ? routePhoneCall(request, env, userId, picked, now, waitUntil) : fail("not_found", "DAEX Cloud has no such route.", 404);
   }
   const starting = path === CLOUD_PATHS.phone && request.method === "POST";
   // A start is use of the free plan: one free plan per computer and per GitHub account, as a computer's start
@@ -667,10 +688,10 @@ export async function routePhone(request: Request, path: string, env: CloudEnv, 
   const context = await phoneContext(env, userId, now);
   if (context instanceof Response) return context;
   if (starting) return startPhone(request, env, userId, now, context, picked, waitUntil);
-  if (request.method !== "POST") return fail("not_found", "ADE Cloud has no such route.", 404);
+  if (request.method !== "POST") return fail("not_found", "DAEX Cloud has no such route.", 404);
 
   const live = context.live;
-  if (!live) return fail("phone_not_running", "Your ADE Cloud iPhone isn't running. Start it first.", 409);
+  if (!live) return fail("phone_not_running", "Your DAEX Cloud iPhone isn't running. Start it first.", 409);
   const body = await readJson(request);
   // The view: a control link by default (the person uses the phone in the pane).
   const view = await PHONE_PROVIDERS[live.where.provider].view(env, {
@@ -725,8 +746,13 @@ async function startPhone(request: Request, env: CloudEnv, userId: string, now: 
   if (!body) return fail("bad_request", "That request could not be read.", 400);
   let device = readDevice(body.device);
   if (device === null) return fail("bad_request", `device is one of ${CLOUD_PHONE_DEVICES.join(", ")}.`, 400);
-  const drives = clientDrives(body.providers);
   const needs = cloudPhoneAbilitiesOf(body.needs);
+  // A brain from before Revyl took launch values (no `launchValues`) refuses them on a Revyl phone itself, after the
+  // phone started: for a start that needs them it can't drive Revyl, so it is told to update before any phone starts.
+  const drivesAny = clientDrives(body.providers);
+  const drives = needs.includes("launchEnv") && body.launchValues !== true
+    ? (provider: CloudPhoneProvider) => provider !== "revyl" && drivesAny(provider)
+    : drivesAny;
   const builds = cloudPhoneBuildNeedsOf(body.builds);
   const missing = body.missing && typeof body.missing === "object" && !Array.isArray(body.missing) ? body.missing as { phoneId?: unknown; need?: unknown } : null;
   if (missing && typeof missing.phoneId === "string" && missing.phoneId.length <= 200 && isCloudPhoneBuildNeed(missing.need) && body.attach !== true) {
@@ -740,7 +766,7 @@ async function startPhone(request: Request, env: CloudEnv, userId: string, now: 
   if (context.live && startedBeforePeriod(context) && body.attach !== true) {
     // A stop the provider refused leaves that phone running: no second one beside it.
     if (!(await stopPhone(env, userId, context.live.session.id, now, "period_changed"))) {
-      return fail("phone_unavailable", "Your ADE Cloud iPhone from last period couldn't be stopped yet. Try again in a moment.", 503);
+      return fail("phone_unavailable", "Your DAEX Cloud iPhone from last period couldn't be stopped yet. Try again in a moment.", 503);
     }
     // The new phone is held to what reaches the account now, not to the stopped one's billing.
     const fresh = await phoneContext(env, userId, now);
@@ -752,18 +778,18 @@ async function startPhone(request: Request, env: CloudEnv, userId: string, now: 
   let provider: CloudPhoneProvider = context.live?.where.provider ?? "nomac";
   // `attach`: a token for the live phone only (a brain keeping it on); never a start. A client that can't
   // drive the live phone's provider (an old brain, a Revyl phone) is told it isn't running.
-  if (body.attach === true && (!session || !drives(provider))) return fail("phone_not_running", "Your ADE Cloud iPhone isn't running.", 409);
+  if (body.attach === true && (!session || !drives(provider))) return fail("phone_not_running", "Your DAEX Cloud iPhone isn't running.", 409);
   // A plain start from that client, with such a phone live: it can't drive what it would get (an empty token).
   if (session && !drives(provider)) {
-    return fail("phone_needs_update", "Your ADE Cloud iPhone is running somewhere this version of ADE can't drive. Update ADE, or stop the phone first.", 409);
+    return fail("phone_needs_update", "Your DAEX Cloud iPhone is running somewhere this version of DAEX can't drive. Update DAEX, or stop the phone first.", 409);
   }
   // A running phone keeps its provider: one that can't do what this start needs is never swapped quietly.
   const lacked = session && body.attach !== true ? cloudPhoneLacks(provider, needs) : [];
   if (lacked.length) {
-    return fail("phone_lacks", `Your running ADE Cloud iPhone can't ${abilityWords(lacked)}. Stop it first, then start a new one.`, 409);
+    return fail("phone_lacks", `Your running DAEX Cloud iPhone can't ${abilityWords(lacked)}. Stop it first, then start a new one.`, 409);
   }
   if (session && device && session.device && session.device !== device) {
-    return fail("phone_running", `Your ADE Cloud iPhone is already running as ${session.device}. Stop it first to start a ${device}.`, 409);
+    return fail("phone_running", `Your DAEX Cloud iPhone is already running as ${session.device}. Stop it first to start a ${device}.`, 409);
   }
   // The live phone's provider can't build what this start needs (a tester's pick stays theirs): swapped for one that
   // can, but only once a start may go there; a refusal leaves the live phone as it is.
@@ -773,14 +799,13 @@ async function startPhone(request: Request, env: CloudEnv, userId: string, now: 
       captureCloudPhone(env, waitUntil, userId, { step: "refused", plan, reason }, reason, now);
       return answer;
     };
-    if (env.CLOUD_PHONES_PAUSED?.trim() === "1") return refused(fail("phone_paused", "New ADE Cloud iPhones are paused for a moment. Try again soon.", 503), "paused");
-    const credits = startRefusal(context);
-    if (credits) return refused(fail(credits.code, credits.message, 402, { minutes: minutesOf(context.usage) }), credits.code);
+    const held = await newPhoneRefusal(env, context, now, { freeCap: false });
+    if (held) return refused(held.answer, held.reason);
     const swap = await routeOfStart(env, userId, context, plan, picked, free, drives, now);
     const usable = swap instanceof Response ? swap : routeForBuilds(env, swap.route, { builds, gapped, needs, free, drives });
     if (usable instanceof Response) return refused(usable, await refusalCode(usable));
     if (!(await stopPhone(env, userId, session.id, now, "build_tool"))) {
-      return fail("phone_unavailable", "Your ADE Cloud iPhone couldn't be swapped for one that can build this app yet. Try again in a moment.", 503);
+      return fail("phone_unavailable", "Your DAEX Cloud iPhone couldn't be swapped for one that can build this app yet. Try again in a moment.", 503);
     }
     logCloud("cloud.phone_build_swap", { userId, phoneId: session.id, from: provider, builds });
     // The new phone is the same model as the one it replaces (a launch names none).
@@ -792,27 +817,18 @@ async function startPhone(request: Request, env: CloudEnv, userId: string, now: 
     reused = false;
   }
   if (!session) {
-    if (env.CLOUD_PHONES_PAUSED?.trim() === "1") {
-      captureCloudPhone(env, waitUntil, userId, { step: "refused", plan, reason: "paused" }, "paused", now);
-      return fail("phone_paused", "New ADE Cloud iPhones are paused for a moment. Try again soon.", 503);
-    }
-    // The owner's free-use cap refuses a new free phone as it refuses a new free computer (never naming why).
-    if (await freeCapRefuses(env, context.account, now, waitUntil)) {
-      captureCloudPhone(env, waitUntil, userId, { step: "refused", plan, reason: "free_cap" }, "free_cap", now);
-      return fail("phone_unavailable", "The ADE Cloud iPhone can't start right now. Try again soon.", 503);
-    }
-    const refusal = startRefusal(context);
+    const refusal = await newPhoneRefusal(env, context, now, { freeCap: true, waitUntil });
     if (refusal) {
-      logCloud("cloud.phone_start_refused", { userId, code: refusal.code, left: context.usage.left, used: context.usage.used });
-      captureCloudPhone(env, waitUntil, userId, { step: "refused", plan, reason: refusal.code }, refusal.code, now);
-      return fail(refusal.code, refusal.message, 402, { minutes: minutesOf(context.usage) });
+      logCloud("cloud.phone_start_refused", { userId, code: refusal.reason, left: context.usage.left, used: context.usage.used });
+      captureCloudPhone(env, waitUntil, userId, { step: "refused", plan, reason: refusal.reason }, refusal.reason, now);
+      return refusal.answer;
     }
     // What this phone may use: the credits left, then extra credits, and never more than one phone's longest.
     // A live phone its provider couldn't answer for now may still be running: a start now could add a
     // second billed phone (at another provider, or one that can do what this one needs). Ask again, or stop it.
     if (context.liveRowId) {
       logCloud("cloud.phone_start_refused", { userId, code: "phone_unreadable", phoneId: context.liveRowId });
-      return fail("phone_unavailable", "Your ADE Cloud iPhone isn't answering right now. Try again in a moment, or stop it first.", 503);
+      return fail("phone_unavailable", "Your DAEX Cloud iPhone isn't answering right now. Try again in a moment, or stop it first.", 503);
     }
     const minutes = Math.min(CLOUD_PHONE_MAX_MINUTES, allowedMinutes(context.usage));
     const planned = await routeOfStart(env, userId, context, plan, picked, free, drives, now);
@@ -828,7 +844,7 @@ async function startPhone(request: Request, env: CloudEnv, userId: string, now: 
     }
     // One start per account at a time, across providers and machines: two starts that both saw no live phone
     // would each make one (and bill both). The other is told to try again, and then finds this phone.
-    const startingElsewhere = (): Response => fail("phone_starting", "Your ADE Cloud iPhone is starting. Try again in a moment.", 409);
+    const startingElsewhere = (): Response => fail("phone_starting", "Your DAEX Cloud iPhone is starting. Try again in a moment.", 409);
     const claimed = await env.DB.prepare("update cloud_accounts set phone_start_claim = ? where user_id = ? and (phone_start_claim is null or phone_start_claim < ?)")
       .bind(now, userId, now - PHONE_START_CLAIM_MS).run();
     if ((claimed.meta?.changes ?? 0) !== 1) return startingElsewhere();
@@ -847,7 +863,7 @@ async function startPhone(request: Request, env: CloudEnv, userId: string, now: 
       const lacking = cloudPhoneLacks(route.order[0], needs);
       if (lacking.length) {
         logCloud("cloud.phone_start_refused", { userId, code: "phone_lacks", needs: lacking, provider: route.order[0] });
-        return fail("phone_lacks", `The ADE Cloud iPhone can't ${abilityWords(lacking)}.`, 409);
+        return fail("phone_lacks", `The DAEX Cloud iPhone can't ${abilityWords(lacking)}.`, 409);
       }
       route.order = route.order.filter((provider) => cloudPhoneLacks(provider, needs).length === 0);
       // A start that finished between this request's read and its claim: its phone is the answer next time.
@@ -874,7 +890,7 @@ async function startPhone(request: Request, env: CloudEnv, userId: string, now: 
             env.DB.prepare("update cloud_phone_revyl set user_id = ? where user_id = ?").bind(hashed, userId),
           ]);
         }
-        return fail("not_found", "This ADE account no longer exists.", 404);
+        return fail("not_found", "This DAEX account no longer exists.", 404);
       }
     } finally {
       await env.DB.prepare("update cloud_accounts set phone_start_claim = null where user_id = ? and phone_start_claim = ?").bind(userId, now).run();
@@ -909,15 +925,27 @@ async function startPhone(request: Request, env: CloudEnv, userId: string, now: 
 
 /**
  * `POST /cloud/phone/call`: one call to the live phone at a provider with no
- * per-phone token. Brains poll it (`wait`), so it reads the live row alone:
- * no account load, no provider read, no write.
+ * per-phone token. Brains poll it (`wait`, a build's status), so a phone's
+ * call reads the live row alone: no account load, no provider read, no write.
+ * A build's own calls (`isRevylBuildAction`) belong to the account, not to a
+ * phone: they run with or without one up (`routeRevylBuild`), and only the
+ * ones that spend are held to what a start is held to (`buildRefusal`).
  */
-async function routePhoneCall(request: Request, env: CloudEnv, userId: string, now: number): Promise<Response> {
-  const row = await env.DB.prepare("select phone_id, provider, provider_ref, device, ready_at from cloud_phones where user_id = ? and state = 'live' order by created_at desc limit 1")
-    .bind(userId).first<Pick<PhoneRow, "phone_id" | "provider" | "provider_ref" | "device" | "ready_at">>();
-  if (!row) return fail("phone_not_running", "Your ADE Cloud iPhone isn't running. Start it first.", 409);
+async function routePhoneCall(request: Request, env: CloudEnv, userId: string, picked: CloudPhoneProvider | null, now: number, waitUntil?: CloudWaitUntil): Promise<Response> {
   const body = await readJson(request);
   if (!body) return fail("bad_request", "That request could not be read.", 400);
+  const row = await env.DB.prepare("select phone_id, provider, provider_ref, device, ready_at from cloud_phones where user_id = ? and state = 'live' order by created_at desc limit 1")
+    .bind(userId).first<Pick<PhoneRow, "phone_id" | "provider" | "provider_ref" | "device" | "ready_at">>();
+  if (isRevylBuildAction(body.action)) {
+    // With a Revyl phone up, its build runs as it always did; with none (or a NoMac one), only where a new phone would build first.
+    const revylPhone = row && whereOfRow(row).provider === "revyl" ? row.phone_id : null;
+    return routeRevylBuild(env, userId, body, now, {
+      phoneId: revylPhone,
+      mayBuild: revylPhone ? async () => null : () => buildRefusal(env, userId, body, picked, now, waitUntil),
+      onEnded: (end, job) => captureBuildEnd(env, userId, end, job, now, waitUntil),
+    });
+  }
+  if (!row) return fail("phone_not_running", "Your DAEX Cloud iPhone isn't running. Start it first.", 409);
   // The phone the brain holds (`phoneId`): once another one replaced it, its steps never reach the new phone.
   if (typeof body.phoneId === "string" && body.phoneId !== row.phone_id) {
     return fail("phone_not_running", "The cloud iPhone this command was using has stopped.", 409);
@@ -925,8 +953,77 @@ async function routePhoneCall(request: Request, env: CloudEnv, userId: string, n
   const where = whereOfRow(row);
   const call = PHONE_PROVIDERS[where.provider].call;
   if (!call) return fail("bad_request", "This phone takes its calls directly.", 400);
-  if (row.ready_at == null) return fail("phone_starting", "Your ADE Cloud iPhone is still starting. Try again in a moment.", 409);
+  if (row.ready_at == null) return fail("phone_starting", "Your DAEX Cloud iPhone is still starting. Try again in a moment.", 409);
   return call(env, userId, { id: row.phone_id, ref: where.ref }, body, now);
+}
+
+/**
+ * A build's end in PostHog (`ade_cloud_phone` step `built`): its outcome, the
+ * runner minutes it used and whether a phone was up. Once per build (its job
+ * hashed into the uuid, never sent). The plan is read now (one D1 read, once
+ * per build).
+ */
+async function captureBuildEnd(env: CloudEnv, userId: string, end: RevylBuildEnd, job: string, now: number, waitUntil?: CloudWaitUntil): Promise<void> {
+  if (!env.POSTHOG_PROJECT_TOKEN?.trim()) return;
+  // Read before the answer goes back (the send itself is held by `waitUntil`); a failed read never fails the call.
+  const account = await env.DB.prepare("select plan, paid_plan, stripe_status from cloud_accounts where user_id = ?").bind(userId)
+    .first<Pick<AccountRow, "plan" | "paid_plan" | "stripe_status">>()
+    .catch((error: unknown) => {
+      logCloud("cloud.phone_build_capture_failed", { message: error instanceof Error ? error.message : "unknown" });
+      return null;
+    });
+  captureCloudPhone(env, waitUntil, userId, {
+    step: "built",
+    plan: account ? planIdOf(account) : "free",
+    reason: end.outcome,
+    billedMinutes: Math.ceil(end.seconds / 60),
+    provider: "revyl",
+    route: end.withPhone ? "with_phone" : "before_phone",
+  }, job, now);
+}
+
+/**
+ * Why a build with no Revyl phone up may not run now, or null when it may.
+ * Held to what a new phone's start is held to (the pause, the credits, the
+ * free-use cap, the route with the project's build tools), and run only where
+ * the account's next phone would build before it starts: a route whose first
+ * stop is Revyl's runners. Anywhere else (NoMac) the build runs on the phone
+ * itself, so it is told `phone_builds_on_phone` and the brain starts the phone
+ * to build. A failed build here costs no phone minutes and no credits; its
+ * runner time counts in the paid plan's Revyl limit (`revylSpentMicros`).
+ */
+async function buildRefusal(env: CloudEnv, userId: string, body: Record<string, unknown>, picked: CloudPhoneProvider | null, now: number, waitUntil?: CloudWaitUntil): Promise<Response | null> {
+  const context = await phoneContext(env, userId, now);
+  if (context instanceof Response) return context;
+  const refusal = await newPhoneRefusal(env, context, now, { freeCap: true, waitUntil });
+  if (refusal) return refusal.answer;
+  const free = accountRules(context.account) === "free";
+  const drives = clientDrives(body.providers);
+  const builds = cloudPhoneBuildNeedsOf(body.builds);
+  const planned = await routeOfStart(env, userId, context, planIdOf(context.account), picked, free, drives, now);
+  if (planned instanceof Response) return planned;
+  const routed = routeForBuilds(env, planned.route, { builds, gapped: await buildGaps(env, builds, now, free ? userId : null), needs: [], free, drives });
+  if (routed instanceof Response) return routed;
+  if (routed.order[0] !== "revyl") return fail("phone_builds_on_phone", "This account's cloud iPhone builds on the phone itself, so a build starts the phone.", 409);
+  return null;
+}
+
+/**
+ * What the account's builds use (`CloudPhoneState.toolchains`): the live
+ * phone's, or along the route a new phone would take, so an agent picks
+ * before it spends a minute. `lacks`: build tools the provider's hosts were
+ * found without in the last day (a free plan reads only its own reports).
+ * Never names a provider.
+ */
+async function toolchainsOf(env: CloudEnv, context: PhoneContext, picked: CloudPhoneProvider | null, now: number): Promise<CloudPhoneToolchain[]> {
+  const free = accountRules(context.account) === "free";
+  const route = context.live ? { order: [context.live.where.provider] } : routeOf(env, { picked, free }, () => true);
+  if (route instanceof Response) return [];
+  const gaps = await Promise.all(CLOUD_PHONE_BUILD_NEEDS.map(async (need) => ({ need, gapped: await buildGaps(env, [need], now, free ? context.account.user_id : null) })));
+  return route.order.map((provider) => ({
+    ...PHONE_PROVIDERS[provider].toolchain(env),
+    lacks: gaps.filter(({ gapped }) => gapped.has(provider)).map(({ need }) => need),
+  }));
 }
 
 /** `GET /cloud/phone/viewer`: ADE's page for a phone streamed over WebRTC (Revyl's). Static; the link's `#` part names the phone. */
@@ -995,8 +1092,8 @@ export async function handleNomacWebhook(request: Request, env: CloudEnv, now: n
         key: `nomac_credit_low:${day}`,
         kind: "nomac_credit_low",
         userId: null,
-        subject: "ADE Cloud: NoMac credit is low",
-        reason: "NoMac's prepaid credit covers less than an hour of the phones running now. Add credit at nomac.app before every ADE Cloud iPhone stops.",
+        subject: "DAEX Cloud: NoMac credit is low",
+        reason: "NoMac's prepaid credit covers less than an hour of the phones running now. Add credit at nomac.app before every DAEX Cloud iPhone stops.",
       }, now, waitUntil);
     }
   } catch (error) {
