@@ -281,7 +281,7 @@ struct PrsListPreviewHost: View {
               let machine = item.linkedLaneId?.hasPrefix("fleet|") == true ? "MacBook Pro" : nil
               PrRowCard(item: item, laneMachineName: machine)
                 .adeFlatRow(insets: EdgeInsets(top: 11, leading: 16, bottom: 11, trailing: 16))
-                .contextMenu {
+                .adeContextMenu {
                   Button("Open lane", systemImage: "arrow.triangle.branch") {}
                   Button("Open in GitHub", systemImage: "arrow.up.right.square") {}
                   Button("Copy link", systemImage: "link") {}

@@ -165,7 +165,7 @@ struct WorkNewChatMachineDropdown: View {
   let onSelect: (WorkNewChatMachineOption) -> Void
 
   var body: some View {
-    Menu {
+    ADEMenu {
       let connected = options.filter { !$0.isCloud && ($0.isPrimary || $0.isLive) }
       if !connected.isEmpty {
         Section("Connected") {

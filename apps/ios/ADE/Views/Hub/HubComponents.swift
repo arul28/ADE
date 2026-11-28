@@ -368,7 +368,7 @@ struct HubConnectionMenu: View {
   @Environment(\.hubHeaderMenuAdd) private var menuAdd
 
   var body: some View {
-    Menu {
+    ADEMenu {
       if let menuAdd {
         Button(action: menuAdd) {
           Label("Add project", systemImage: "plus")
@@ -1074,7 +1074,7 @@ struct HubProjectCard: View, Equatable {
     .padding(.trailing, 8)
     .padding(.vertical, 10)
     .contentShape(Rectangle())
-    .contextMenu {
+    .adeContextMenu {
       Button { onOpenProject() } label: { Label("Open project", systemImage: "rectangle.stack") }
       Button(role: .destructive, action: onForget) { Label("Remove from list", systemImage: "trash") }
     }
@@ -1284,7 +1284,7 @@ struct HubProjectTile: View, Equatable {
     .accessibilityLabel(tileSpokenLabel)
     .accessibilityHint(selection == nil ? "Opens the project." : "Selects the project.")
     .accessibilityAddTraits(selection == true ? .isSelected : [])
-    .contextMenu {
+    .adeContextMenu {
       if selection == nil {
         menuItems
       }
@@ -1320,7 +1320,19 @@ struct HubProjectTile: View, Equatable {
       Button(action: onOpenProject) {
         Label("Open", systemImage: "arrow.up.forward.app")
       }
-      if !otherFolders.isEmpty {
+      if otherFolders.count > 2 {
+        // Many folders open in a submenu instead of lengthening this one.
+        ADEMenu {
+          ForEach(otherFolders) { folder in
+            Button { onOpenFolder(folder) } label: {
+              Label(folder.label, systemImage: "folder")
+            }
+          }
+        } label: {
+          Label("Other folders", systemImage: "folder")
+          Text("\(otherFolders.count)")
+        }
+      } else if !otherFolders.isEmpty {
         Section("Other folders") {
           ForEach(otherFolders) { folder in
             Button { onOpenFolder(folder) } label: {
@@ -1583,7 +1595,7 @@ struct HubLaneSection: View, Equatable {
       }
       .buttonStyle(.plain)
       .disabled(!allowsCollapse)
-      .contextMenu {
+      .adeContextMenu {
         Button { onViewInWork() } label: { Label("View in Work tab", systemImage: "terminal") }
         Button { onViewInLanes() } label: { Label("View in Lanes tab", systemImage: "square.stack.3d.up") }
       }
@@ -1689,7 +1701,7 @@ struct HubChatRow: View, Equatable {
     // The hub uses a scrolling LazyVStack (not a List), where SwiftUI
     // `.swipeActions` are unavailable — so pin/archive/close are offered through
     // a long-press context menu instead, routed to the chat's project.
-    .contextMenu {
+    .adeContextMenu {
       if row.chat.isChatTool {
         Button { onOpen() } label: { Label("Open chat", systemImage: "bubble.left.and.bubble.right") }
         Button { onArchive() } label: { Label("Archive", systemImage: "archivebox") }

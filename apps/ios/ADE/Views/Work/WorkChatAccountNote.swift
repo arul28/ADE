@@ -195,25 +195,32 @@ struct WorkChatAccountNote: View {
     return "Runs on \(providerName) account \(model.primary)"
   }
 
+  /// The second line of an account row: its `@domain` and the room it has left.
+  @ViewBuilder
+  private func accountMenuDetail(_ account: ProviderAccount, quota: MobileUsageQuotaSnapshot?) -> some View {
+    let parts = [workAccountMenuNameParts(account.displayName).domain, roomLabel(account, quota: quota)].compactMap { $0 }
+    if !parts.isEmpty { Text(parts.joined(separator: " · ")) }
+  }
+
   private func switcher(
     model: WorkChatAccountNoteModel,
     current: ProviderAccount,
     onSwitch: @escaping @MainActor (String) async -> String?
   ) -> some View {
     let quota = resolvedRegistry?.quota
-    return Menu {
+    return ADEMenu {
       Section("Run this chat on") {
         Button {} label: {
-          Label(current.displayName, systemImage: "checkmark")
-          if let side = roomLabel(current, quota: quota) { Text(side) }
+          Label(workAccountMenuNameParts(current.displayName).title, systemImage: "checkmark")
+          accountMenuDetail(current, quota: quota)
         }
         .accessibilityAddTraits(.isSelected)
         ForEach(model.targets) { target in
           Button {
             switchTo(target, onSwitch: onSwitch)
           } label: {
-            Text(target.displayName)
-            if let side = roomLabel(target, quota: quota) { Text(side) }
+            Text(workAccountMenuNameParts(target.displayName).title)
+            accountMenuDetail(target, quota: quota)
           }
           .disabled(busy || pendingId != nil)
         }

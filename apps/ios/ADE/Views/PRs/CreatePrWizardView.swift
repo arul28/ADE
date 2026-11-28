@@ -907,7 +907,7 @@ struct PrDescriptionMediaView: View {
               .clipShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
               // No tap action: a tap happens by accident during a scroll, and
               // it would leave the app. The menu is a deliberate long press.
-              .contextMenu {
+              .adeContextMenu {
                 Button {
                   openURL(media.url)
                 } label: {

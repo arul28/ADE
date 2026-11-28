@@ -95,3 +95,14 @@ final class WorkLaunchAccountState {
     }
   }
 }
+
+/// An account's name split for a menu row: an email's local part as the title
+/// and its `@domain` as the second line, so a long address does not wrap
+/// mid-word. Anything that is not an email stays whole.
+func workAccountMenuNameParts(_ name: String) -> (title: String, domain: String?) {
+  guard let at = name.lastIndex(of: "@"),
+        at != name.startIndex,
+        name.index(after: at) != name.endIndex
+  else { return (name, nil) }
+  return (String(name[..<at]), String(name[at...]))
+}

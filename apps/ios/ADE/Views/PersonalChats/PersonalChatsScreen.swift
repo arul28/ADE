@@ -227,7 +227,7 @@ struct PersonalChatsScreen: View {
             }
           }
           .buttonStyle(ADEKitRowButtonStyle())
-          .contextMenu {
+          .adeContextMenu {
             if summary.archivedAt == nil {
               Button {
                 Task { await perform(.archive, on: entry) }
@@ -765,7 +765,7 @@ struct PersonalChatNewScreen: View {
       dictationTargetId: "personal-new-chat",
       onSend: { Task { await create() } },
       menu: { startDictation in
-        Menu {
+        ADEMenu {
           Button { modelPickerPresented = true } label: {
             Label("Model · \(workKnownModelDisplayName(modelId) ?? modelId)", systemImage: "cpu")
           }

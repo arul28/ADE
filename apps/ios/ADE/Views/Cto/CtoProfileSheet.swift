@@ -154,7 +154,7 @@ struct CtoRoutineRow: View {
     .animation(reduceMotion ? nil : .snappy(duration: 0.3), value: failing)
     .animation(reduceMotion ? nil : .snappy(duration: 0.3), value: off)
     .contentShape(Rectangle())
-    .contextMenu {
+    .adeContextMenu {
       if pending, canRunNow {
         Button { Task { await store.runNow(item) } } label: { Label("Run now", systemImage: "bolt") }
       }

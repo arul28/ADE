@@ -286,7 +286,7 @@ struct WorkChatHeaderMenu: View, Equatable {
   }
 
   var body: some View {
-    Menu {
+    ADEMenu {
       Section {
         Button(action: onShowChatInfo) {
           Label("Chat Info", systemImage: DuoToolTab.chatInfo.symbolName)
@@ -294,7 +294,7 @@ struct WorkChatHeaderMenu: View, Equatable {
             Text("\(model.chatInfoCount) agent\(model.chatInfoCount == 1 ? "" : "s") and jobs")
           }
         }
-        Menu {
+        ADEMenu {
           WorkChatToolsMenuItems(
             tools: model.tools,
             hasPullRequest: model.hasPullRequest,
@@ -353,7 +353,7 @@ struct WorkChatRailButtons: View {
     Button("Chat Info", systemImage: DuoToolTab.chatInfo.symbolName, action: onShowChatInfo)
       .badge(model.chatInfoCount)
       .accessibilityIdentifier("Work.Chat.Rail.ChatInfo")
-    Menu {
+    ADEMenu {
       WorkChatToolsMenuItems(
         tools: model.tools,
         hasPullRequest: model.hasPullRequest,
@@ -368,7 +368,7 @@ struct WorkChatRailButtons: View {
     }
     .badge(model.tools.count)
     .accessibilityIdentifier("Work.Chat.Rail.Tools")
-    Menu {
+    ADEMenu {
       WorkChatActionsMenuItems(
         session: session,
         model: model,
@@ -733,7 +733,7 @@ struct WorkChatMessageBubble: View, Equatable {
       }
     }
     .frame(maxWidth: .infinity)
-    .contextMenu {
+    .adeContextMenu {
       Button {
         UIPasteboard.general.string = message.markdown
       } label: {
@@ -2570,7 +2570,7 @@ struct WorkAssistantReactionPill: View {
   var body: some View {
     Group {
       if let onReact {
-        Menu {
+        ADEMenu {
           WorkAssistantReactionPicker(current: emoji, onPick: onReact)
         } label: {
           label

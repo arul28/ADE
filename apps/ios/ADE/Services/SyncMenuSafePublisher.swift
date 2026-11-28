@@ -88,3 +88,115 @@ extension SyncService {
     ObservedObject(wrappedValue: self).projectedValue
   }
 }
+
+/// Publishes once after a native menu closes, for the menus that held an
+/// update back while it was open (`ADEMenu`, `adeMenuHold()`).
+@MainActor
+final class MenuHoldRelease: ObservableObject {
+  static let shared = MenuHoldRelease()
+
+  @Published private(set) var revision = 0
+  private var watcher: Task<Void, Never>?
+  private static let maxHold: Duration = .seconds(60)
+
+  /// A menu skipped an update while a menu was up: publish once it closes.
+  func noteHeldUpdate() {
+    guard watcher == nil else { return }
+    watcher = Task { @MainActor [weak self] in
+      let started = ContinuousClock.now
+      while SyncMenuSafePublisher.menuIsPresented(), ContinuousClock.now - started < Self.maxHold {
+        try? await Task.sleep(for: .milliseconds(150))
+      }
+      guard let self else { return }
+      self.watcher = nil
+      self.revision &+= 1
+    }
+  }
+}
+
+/// Holds a view still while a native menu is open.
+///
+/// `SyncMenuSafePublisher` only holds `SyncService`. A screen also re-renders
+/// for its other stores (the machine fleet, the cloud stores, a parent's
+/// state), and each re-render rebuilds an open `Menu`: it flickers and a
+/// scrolled list snaps back to its top. This skips the view's updates while a
+/// menu is up and takes the newest values in one update after it closes.
+/// With no menu open it updates exactly as before.
+private struct ADEMenuHoldView<Content: View>: View, Equatable {
+  let revision: Int
+  let content: Content
+
+  nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+    guard lhs.revision == rhs.revision else { return false }
+    return MainActor.assumeIsolated {
+      guard SyncMenuSafePublisher.menuIsPresented() else { return false }
+      MenuHoldRelease.shared.noteHeldUpdate()
+      return true
+    }
+  }
+
+  var body: some View { content }
+}
+
+private struct ADEMenuHold<Content: View>: View {
+  @ObservedObject private var release = MenuHoldRelease.shared
+  let content: Content
+
+  var body: some View {
+    ADEMenuHoldView(revision: release.revision, content: content).equatable()
+  }
+}
+
+extension View {
+  /// Keeps this view (a `Menu`, a `.menu` picker, a row with a context
+  /// menu) from updating while a native menu is open. See `ADEMenuHoldView`.
+  func adeMenuHold() -> some View {
+    ADEMenuHold(content: self)
+  }
+}
+
+/// `Menu`, held still while it is open (see `ADEMenuHoldView`). Use it for
+/// every menu in the app: a plain `Menu` flickers and cannot be scrolled when
+/// anything above it re-renders.
+struct ADEMenu<Label: View, Content: View>: View {
+  private let content: Content
+  private let label: Label
+
+  init(@ViewBuilder content: () -> Content, @ViewBuilder label: () -> Label) {
+    self.content = content()
+    self.label = label()
+  }
+
+  var body: some View {
+    Menu { content } label: { label }
+      .adeMenuHold()
+  }
+}
+
+extension ADEMenu where Label == Text {
+  init(_ titleKey: LocalizedStringKey, @ViewBuilder content: () -> Content) {
+    self.content = content()
+    self.label = Text(titleKey)
+  }
+
+  @_disfavoredOverload
+  init<S: StringProtocol>(_ title: S, @ViewBuilder content: () -> Content) {
+    self.content = content()
+    self.label = Text(title)
+  }
+}
+
+extension View {
+  /// `.contextMenu`, with the view held still while the menu is open (see
+  /// `ADEMenuHoldView`).
+  func adeContextMenu<MenuItems: View>(@ViewBuilder menuItems: () -> MenuItems) -> some View {
+    contextMenu(menuItems: menuItems).adeMenuHold()
+  }
+
+  func adeContextMenu<MenuItems: View, Preview: View>(
+    @ViewBuilder menuItems: () -> MenuItems,
+    @ViewBuilder preview: () -> Preview
+  ) -> some View {
+    contextMenu(menuItems: menuItems, preview: preview).adeMenuHold()
+  }
+}

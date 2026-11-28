@@ -187,7 +187,7 @@ struct WorkCloudLaunchRow: View {
       .contentShape(Rectangle())
     }
     .buttonStyle(.plain)
-    .contextMenu {
+    .adeContextMenu {
       if entry.failed {
         if !entry.cancelled {
           Button {

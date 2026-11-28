@@ -285,7 +285,7 @@ struct CloudLaneHeaderStateButton: View {
   }
 
   private func menu(_ shown: Shown, fleetKey: String) -> some View {
-    Menu {
+    ADEMenu {
       if shown.asleep {
         Section("Asleep · you're reading the saved copy. Sending a message wakes it too.") {
           Button {
