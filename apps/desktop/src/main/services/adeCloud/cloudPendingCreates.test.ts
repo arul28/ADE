@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { SyncCredentialStore } from "../../../../../ade-cli/src/services/credentials/credentialStore";
 import { createCloudServerProvider } from "./cloudServerProvider";
+import { CloudProviderError } from "./cloudProvider";
 
 const createProvider = ({ fetch }: { fetch: (url: string, init?: RequestInit) => Promise<Response> }) =>
   createCloudServerProvider({ accessToken: async () => "account-token", baseUrl: () => "https://directory.invalid", account: "https://directory.invalid|account", fetch });
@@ -266,16 +267,29 @@ describe("which machines are cloud computers", () => {
 });
 
 describe("a computer made or deleted from another device", () => {
-  it("is reported only when a newer good read for the same account leaves it out", async () => {
+  type Box = { id: string; status: string; metadata: Record<string, string> };
+  /** Lets every check a read started finish (they run after the read answers). */
+  const settled = () => new Promise<void>((resolve) => setImmediate(resolve));
+  const notFound = () => new CloudProviderError("That computer isn't on this account.", "not_found", 404);
+
+  it("is reported only when a newer good read for the same account leaves it out and its own read confirms it", async () => {
     let nowMs = 1_000_000;
     let account: string | null = "user-1";
-    let boxes: Array<{ id: string; status: string; metadata: Record<string, string> }> = [
+    let boxes: Box[] = [
       { id: "box0", status: "running", metadata: { ade_machine_key: "key-0" } },
       { id: "box1", status: "asleep", metadata: { ade_machine_key: "key-1" } },
     ];
     const changes: Array<Array<{ instanceId: string; machineKey: string | null }>> = [];
     const machines = createCloudMachines({
-      client: async () => ({ listInstances: async () => boxes.map((box) => ({ ...box })), getAccount: async () => null }) as never,
+      client: async () => ({
+        listInstances: async () => boxes.map((box) => ({ ...box })),
+        getAccount: async () => null,
+        getInstance: async (id: string) => {
+          const box = boxes.find((entry) => entry.id === id);
+          if (!box) throw notFound();
+          return { ...box };
+        },
+      }) as never,
       removeAccountMachine: async () => {},
       accountId: () => account,
       onMachinesChanged: ({ gone }) => changes.push(gone),
@@ -292,6 +306,7 @@ describe("a computer made or deleted from another device", () => {
     const sleepWatchRead = machines.startRead();
     boxes = boxes.filter((box) => box.id !== "box1");
     machines.noteInstances(boxes as never, sleepWatchRead);
+    await settled();
     expect(changes).toEqual([[{ instanceId: "box1", machineKey: "key-1" }]]);
 
     // A read that started before a computer was made, and answers after a read that lists it, is older news.
@@ -302,12 +317,72 @@ describe("a computer made or deleted from another device", () => {
     expect(changes).toHaveLength(2);
     expect(changes[1]).toEqual([]);
     machines.noteInstances(before as never, slowRead);
+    await settled();
     expect(changes).toHaveLength(2);
 
     // Signed in as someone else: their computers are not this account's computers going away.
     account = "user-2";
     boxes = [{ id: "box9", status: "running", metadata: { ade_machine_key: "key-9" } }];
     await machines.list();
+    await settled();
     expect(changes).toHaveLength(2);
+  });
+
+  // One list that leaves a computer out (a kept answer, a server's partial read) must never make this app forget it.
+  it.each<[string, (box: Box) => Promise<Box>, boolean]>([
+    ["its own read answers not found", async () => { throw notFound(); }, true],
+    ["its own read answers deleted", async (box) => ({ ...box, status: "deleted" }), true],
+    ["its own read still finds it", async (box) => ({ ...box }), false],
+    ["its own read fails", async () => { throw new Error("The account server didn't answer."); }, false],
+  ])("a computer an empty list leaves out, when %s", async (_label, ownRead, forgotten) => {
+    let nowMs = 1_000_000;
+    const all: Box[] = [
+      { id: "box0", status: "running", metadata: { ade_machine_key: "key-0" } },
+      { id: "box1", status: "asleep", metadata: { ade_machine_key: "key-1" } },
+    ];
+    let boxes = all;
+    let reads = 0;
+    const changes: Array<Array<{ instanceId: string; machineKey: string | null }>> = [];
+    const unconfirmed: string[][] = [];
+    const provider = {
+      listInstances: async () => {
+        reads += 1;
+        return boxes.map((box) => ({ ...box }));
+      },
+      getAccount: async () => null,
+      getInstance: async (id: string) => await ownRead(all.find((box) => box.id === id)!),
+    } as never;
+    const machines = createCloudMachines({
+      client: async () => provider,
+      knownClient: () => provider,
+      removeAccountMachine: async () => {},
+      accountId: () => "user-1",
+      onMachinesChanged: ({ gone }) => changes.push(gone),
+      onInstancesRead: (_instances, held) => unconfirmed.push([...held].sort()),
+      logger: quiet,
+      sleep: noWait,
+      now: () => nowMs,
+    });
+    await machines.list();
+
+    boxes = [];
+    const shown = await machines.list();
+    await settled();
+    // The lane follower is told which computers the read left out unconfirmed, whatever their check says later.
+    expect(unconfirmed.at(-1)).toEqual(["box0", "box1"]);
+    reads = 0;
+    nowMs += 1_000;
+    if (forgotten) {
+      expect(changes).toEqual([[{ instanceId: "box0", machineKey: "key-0" }, { instanceId: "box1", machineKey: "key-1" }]]);
+      // Its key is no cloud computer's any more: one read asks.
+      expect(await machines.knowsBox("key-1")).toBe(false);
+      expect(reads).toBe(1);
+    } else {
+      // Nothing forgotten: still shown, its connections kept, its key a cloud computer's with no read.
+      expect(changes).toEqual([]);
+      expect(shown.machines.map((machine) => machine.instanceId).sort()).toEqual(["box0", "box1"]);
+      expect(await machines.knowsBox("key-1")).toBe(true);
+      expect(reads).toBe(0);
+    }
   });
 });

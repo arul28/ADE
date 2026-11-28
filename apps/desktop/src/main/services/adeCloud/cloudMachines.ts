@@ -28,7 +28,7 @@ import { CLOUD_MACHINE_KEY_METADATA, cloudMachineOfInstance as toCloudMachine } 
 import type { CloudPhoneProviderChoice, CloudPhoneProviderChoiceAnswer } from "../../../shared/cloudPhone";
 import { cloudMachineRefusal, runCloudMachineLifecycleAction } from "../../../shared/cloudMachineActions";
 import { CLOUD_ACCESS_REFUSED, CloudProviderError, type CloudProvider, type CloudInstance } from "./cloudProvider";
-import { deleteCloudInstanceConfirmed } from "./cloudPendingCreates";
+import { deleteCloudInstanceConfirmed, lookUpCloudInstance } from "./cloudPendingCreates";
 import { wakeThroughTransition } from "./cloudInstanceOps";
 import { getErrorMessage } from "../shared/utils";
 import { withDeadline } from "../shared/withTimeout";
@@ -66,13 +66,19 @@ export type CloudMachinesDeps = {
   knownClient?: () => CloudProvider | null;
   /** Removes a machine from the ADE account directory (the "Remove from ADE" half of a delete). */
   removeAccountMachine: (machineKey: string) => Promise<unknown>;
-  /** Every good read of the account's computers (the lane follower, `cloudLaneFollow.ts`). */
-  onInstancesRead?: (instances: CloudInstance[]) => void;
+  /**
+   * Every good read of the account's computers (the lane follower,
+   * `cloudLaneFollow.ts`). `unconfirmed` are the computers an earlier read
+   * listed and this one left out, not yet confirmed gone: keep them.
+   */
+  onInstancesRead?: (instances: CloudInstance[], unconfirmed: ReadonlySet<string>) => void;
   /**
    * A good read listed other computers than the good read before it, for the
    * same account: one was made or one is gone, perhaps from another device.
-   * `gone` are the computers the earlier read listed and this one does not,
-   * with the machine key each had joined with (null before it joined).
+   * `gone` are computers confirmed gone: a read left them out and the
+   * computer's own read then answered not found or deleted (one list that
+   * leaves a computer out proves nothing), with the machine key each had
+   * joined with (null before it joined).
    */
   onMachinesChanged?: (change: { gone: Array<{ instanceId: string; machineKey: string | null }> }) => void;
   /** The signed-in account, so a sign-in as someone else is never read as their computers going away. */
@@ -117,6 +123,12 @@ const KNOWN_KEYS_READ_TIMEOUT_MS = 5_000;
  * every couple of minutes all day.
  */
 const KNOWN_KEYS_NOT_LISTED_TTL_MS = 10 * 60_000;
+/**
+ * A key only one read left out is asked about again after this long: the
+ * server keeps its list a few seconds, so only a second read later than that
+ * can confirm it (`KNOWN_KEYS_NOT_LISTED_TTL_MS` from then on).
+ */
+const KNOWN_KEYS_UNCONFIRMED_NOT_LISTED_MS = 30_000;
 /** After a read that failed, a miss waits this long before it reads again. */
 const KNOWN_KEYS_FAILED_READ_PAUSE_MS = 60_000;
 
@@ -226,8 +238,13 @@ export function createCloudMachines(deps: CloudMachinesDeps) {
   let knownMachineKeys = new Set<string>();
   /** The last good read: every computer and when. Stamped by every good read. */
   let lastRead: { instances: CloudInstance[]; atMs: number } | null = null;
-  /** Keys a good read covered and did not list: not cloud computers, as of `lastRead`. */
-  const notListedKeys = new Set<string>();
+  /**
+   * Keys a good read covered and did not list: not cloud computers, as of
+   * `lastRead`. `readAtMs` is the read that first left the key out;
+   * `confirmed` once a read at least `KNOWN_KEYS_UNCONFIRMED_NOT_LISTED_MS`
+   * later left it out too.
+   */
+  const notListedKeys = new Map<string, { readAtMs: number; confirmed: boolean }>();
   let lastFailedReadAtMs = Number.NEGATIVE_INFINITY;
   let knownKeysRead: Promise<boolean> | null = null;
   /** From the last account read that worked, so a failed read doesn't bring deleted computers' rows back. */
@@ -241,40 +258,24 @@ export function createCloudMachines(deps: CloudMachinesDeps) {
    * computer deleted while the app was closed is only missing from the lists,
    * never "gone" here.
    */
-  let lastListed: { accountId: string; startedAtMs: number; keys: Map<string, string | null> } | null = null;
+  let lastListed: { accountId: string; startedAtMs: number; instances: Map<string, CloudInstance> } | null = null;
+  /**
+   * Computers the last good read listed that a newer read left out, until
+   * their own read confirms them gone (`confirmHeld`). They stay listed, their
+   * keys known and their connections saved: one short or empty list (a kept
+   * answer, a server's partial read) must never make this app forget a computer.
+   */
+  const held = new Map<string, CloudInstance>();
+  const checking = new Set<string>();
 
   function startRead(): CloudRead {
     return { accountId: deps.accountId?.() ?? null, startedAtMs: now() };
   }
 
-  /**
-   * Compares one good read with the one before it. `read` is the account the
-   * read was asked for and when it was asked: a read that started before the
-   * last one compared is older news (a computer made since is missing from
-   * it), so it changes nothing.
-   */
-  function noteListed(instances: readonly CloudInstance[], read: CloudRead): void {
-    const { accountId, startedAtMs } = read;
-    if (!accountId || (deps.accountId && deps.accountId() !== accountId)) {
-      // Signed out, or the account changed while this read ran: nothing to compare with.
-      lastListed = null;
-      return;
-    }
-    const sameAccount = lastListed?.accountId === accountId;
-    if (sameAccount && startedAtMs < lastListed!.startedAtMs) return;
-    const keys = new Map<string, string | null>();
-    for (const instance of instances) {
-      if (instance.status === "deleted") continue;
-      keys.set(instance.id, instance.metadata[CLOUD_MACHINE_KEY_METADATA] ?? null);
-    }
-    const previous = sameAccount ? lastListed!.keys : null;
-    lastListed = { accountId, startedAtMs, keys };
-    if (!previous) return;
-    const gone = [...previous]
-      .filter(([instanceId]) => !keys.has(instanceId))
-      .map(([instanceId, machineKey]) => ({ instanceId, machineKey }));
-    const made = [...keys.keys()].some((instanceId) => !previous.has(instanceId));
-    if (!gone.length && !made) return;
+  const machineKeyOf = (instance: CloudInstance): string | null => instance.metadata[CLOUD_MACHINE_KEY_METADATA] ?? null;
+
+  /** Tells the listener what changed; a listener that throws changes nothing here. */
+  function announce(gone: Array<{ instanceId: string; machineKey: string | null }>): void {
     if (gone.length) logger.info?.("cloud.machines_gone", { instanceIds: gone.map((machine) => machine.instanceId) });
     try {
       deps.onMachinesChanged?.({ gone });
@@ -283,16 +284,113 @@ export function createCloudMachines(deps: CloudMachinesDeps) {
     }
   }
 
-  function recordRead(instances: CloudInstance[], read: CloudRead): void {
-    knownMachineKeys = liveMachineKeys(instances);
-    lastRead = { instances, atMs: now() };
+  /** Drops computers confirmed gone from every copy this module keeps; answers the ones it had. */
+  function dropConfirmed(ids: readonly string[]): Array<{ instanceId: string; machineKey: string | null }> {
+    const gone: Array<{ instanceId: string; machineKey: string | null }> = [];
+    for (const instanceId of ids) {
+      const instance = held.get(instanceId) ?? lastListed?.instances.get(instanceId);
+      held.delete(instanceId);
+      if (lastListed?.instances.delete(instanceId) && instance) gone.push({ instanceId, machineKey: machineKeyOf(instance) });
+    }
+    if (lastRead) {
+      const dropped = new Set(ids);
+      lastRead = { ...lastRead, instances: lastRead.instances.filter((instance) => !dropped.has(instance.id)) };
+      knownMachineKeys = liveMachineKeys(lastRead.instances);
+    }
+    return gone;
+  }
+
+  /**
+   * Asks each held computer's own read (`GET /cloud/instances/<id>`): not
+   * found or deleted confirms it gone. Anything else keeps it held: still
+   * there, or a check that failed, which the next read that leaves it out
+   * asks again.
+   */
+  async function confirmHeld(accountId: string): Promise<void> {
+    const ids = [...held.keys()].filter((id) => !checking.has(id));
+    if (!ids.length) return;
+    const client = await deps.client().catch(() => null);
+    if (!client) return;
+    for (const id of ids) checking.add(id);
+    const gone: string[] = [];
+    await Promise.all(ids.map(async (id) => {
+      const found = await lookUpCloudInstance(client, id, logger).finally(() => checking.delete(id));
+      if (found === null || found?.status === "deleted") gone.push(id);
+    }));
+    // Signed out or someone else since: their computers are not this account's computers going away.
+    if (lastListed?.accountId !== accountId || (deps.accountId && deps.accountId() !== accountId)) return;
+    const confirmed = dropConfirmed(gone.filter((id) => held.has(id)));
+    if (confirmed.length) announce(confirmed);
+  }
+
+  /**
+   * Compares one good read with the one before it. `read` is the account the
+   * read was asked for and when it was asked: a read that started before the
+   * last one compared is older news (a computer made since is missing from
+   * it), so it changes nothing. Answers the read with the computers it left
+   * out that nobody confirmed gone yet (`held`).
+   */
+  function noteListed(instances: readonly CloudInstance[], read: CloudRead): { shown: CloudInstance[]; announce: () => void } {
+    const nothing = () => undefined;
+    const { accountId, startedAtMs } = read;
+    if (!accountId || (deps.accountId && deps.accountId() !== accountId)) {
+      // Signed out, or the account changed while this read ran: nothing to compare with.
+      lastListed = null;
+      held.clear();
+      return { shown: [...instances], announce: nothing };
+    }
+    const sameAccount = lastListed?.accountId === accountId;
+    if (!sameAccount) held.clear();
+    const withHeld = (): CloudInstance[] => {
+      const ids = new Set(instances.map((instance) => instance.id));
+      return [...instances, ...[...held.values()].filter((instance) => !ids.has(instance.id))];
+    };
+    if (sameAccount && startedAtMs < lastListed!.startedAtMs) return { shown: withHeld(), announce: nothing };
+    const listed = new Map<string, CloudInstance>();
+    const deletedNow = new Set<string>();
+    for (const instance of instances) {
+      if (instance.status === "deleted") deletedNow.add(instance.id);
+      else listed.set(instance.id, instance);
+    }
+    const previous = sameAccount ? lastListed!.instances : null;
+    for (const id of listed.keys()) held.delete(id);
+    // The server itself says deleted: that is confirmed. Left out: held until its own read says so.
+    const deleted: string[] = [];
+    for (const [id, instance] of previous ?? []) {
+      if (listed.has(id)) continue;
+      if (deletedNow.has(id)) deleted.push(id);
+      else held.set(id, instance);
+    }
+    for (const id of deleted) held.delete(id);
+    lastListed = { accountId, startedAtMs, instances: new Map([...listed, ...held]) };
+    const gone = deleted.flatMap((id) => {
+      const instance = previous?.get(id);
+      return instance ? [{ instanceId: id, machineKey: machineKeyOf(instance) }] : [];
+    });
+    const made = previous != null && [...listed.keys()].some((id) => !previous.has(id));
+    return {
+      shown: withHeld(),
+      announce: () => {
+        if (gone.length || made) announce(gone);
+        if (held.size) void confirmHeld(accountId);
+      },
+    };
+  }
+
+  /** Every good read: answers the computers to show, the held ones included. */
+  function recordRead(instances: CloudInstance[], read: CloudRead): CloudInstance[] {
+    const { shown, announce: announceChanges } = noteListed(instances, read);
+    knownMachineKeys = liveMachineKeys(shown);
+    for (const key of knownMachineKeys) notListedKeys.delete(key);
+    lastRead = { instances: shown, atMs: now() };
     try {
-      deps.onInstancesRead?.(instances);
+      deps.onInstancesRead?.(instances, new Set(held.keys()));
     } catch (error) {
       logger.warn?.("cloud.instances_read_listener_failed", { error: getErrorMessage(error) });
     }
     // After the lane follower: a lane that moved is re-pointed before its old computer is forgotten.
-    noteListed(instances, read);
+    announceChanges();
+    return shown;
   }
 
   /** One bounded read of the account's computers, shared by concurrent callers. True when it worked. */
@@ -345,8 +443,7 @@ export function createCloudMachines(deps: CloudMachinesDeps) {
       lastDeletedInstanceIds = account.deletedInstanceIds;
     }
     const catalog = cloudCatalogOf(account);
-    const live = instances.filter((instance) => instance.status !== "deleted");
-    recordRead(instances, asked);
+    const live = recordRead(instances, asked).filter((instance) => instance.status !== "deleted");
     const machines = live.map((instance) => toCloudMachine(instance, catalog));
     return {
       state: "ok",
@@ -402,6 +499,9 @@ export function createCloudMachines(deps: CloudMachinesDeps) {
             };
           }
           logger.info?.("cloud.machine_deleted", { instanceId });
+          // Confirmed gone by this delete: no read needs to confirm it again.
+          const confirmed = dropConfirmed([instanceId]);
+          if (confirmed.length) announce(confirmed);
           const machineKey = typeof args.machineKey === "string" && args.machineKey.trim() ? args.machineKey.trim() : null;
           if (machineKey) {
             try {
@@ -475,7 +575,10 @@ export function createCloudMachines(deps: CloudMachinesDeps) {
      * Whether this ADE machine is a cloud box:
      * - a key the last good read listed: yes, no call;
      * - a key a good read covered and did not list: no, with no call until
-     *   the last good read is 10 minutes old, then one read;
+     *   the last good read is 30 s old; once a second read at least 30 s
+     *   later left it out too (a laptop), until it is 10 minutes old;
+     * - a key an earlier read listed and a later one left out: yes, until
+     *   that computer's own read says it is gone (`held`);
      * - a key no good read covered yet (a box made or paired since): one read
      *   at once, joined with any read already running.
      * No call without a known yes to ADE Cloud access, and none for 60 s
@@ -485,8 +588,9 @@ export function createCloudMachines(deps: CloudMachinesDeps) {
       if (knownMachineKeys.has(machineKey)) return true;
       let read = knownKeysRead;
       if (!read) {
-        const covered = notListedKeys.has(machineKey) && lastRead != null;
-        if (covered && now() - lastRead!.atMs < KNOWN_KEYS_NOT_LISTED_TTL_MS) return false;
+        const notListed = notListedKeys.get(machineKey);
+        const quietMs = notListed?.confirmed ? KNOWN_KEYS_NOT_LISTED_TTL_MS : KNOWN_KEYS_UNCONFIRMED_NOT_LISTED_MS;
+        if (notListed && lastRead != null && now() - lastRead.atMs < quietMs) return false;
         if (now() - lastFailedReadAtMs < KNOWN_KEYS_FAILED_READ_PAUSE_MS) return false;
         const client = deps.knownClient?.() ?? null;
         if (!client) return false;
@@ -495,7 +599,12 @@ export function createCloudMachines(deps: CloudMachinesDeps) {
       // A failed read covers nothing.
       if (!(await read)) return false;
       if (knownMachineKeys.has(machineKey)) return true;
-      notListedKeys.add(machineKey);
+      // One read that leaves a key out does not stop the asking for 10 minutes: a second, later one does.
+      const readAtMs = lastRead?.atMs ?? now();
+      const earlier = notListedKeys.get(machineKey);
+      notListedKeys.set(machineKey, earlier && (earlier.confirmed || readAtMs - earlier.readAtMs >= KNOWN_KEYS_UNCONFIRMED_NOT_LISTED_MS)
+        ? { readAtMs: earlier.readAtMs, confirmed: true }
+        : { readAtMs: earlier?.readAtMs ?? readAtMs, confirmed: false });
       return false;
     },
     /** Reads the known keys once (at startup); nothing when this account has no ADE Cloud. */
@@ -511,7 +620,7 @@ export function createCloudMachines(deps: CloudMachinesDeps) {
      * compared with the last one, so a computer made or deleted from another
      * device is noticed on a read ADE makes anyway (`onMachinesChanged`).
      */
-    noteInstances: (instances: CloudInstance[], read: CloudRead): void => noteListed(instances, read),
+    noteInstances: (instances: CloudInstance[], read: CloudRead): void => noteListed(instances, read).announce(),
     /** The account and time to hand `noteInstances` with a read made elsewhere: taken just before that read. */
     startRead: (): CloudRead => startRead(),
     /** Every computer from the last good read, when it is at most `maxAgeMs` old; else null. */

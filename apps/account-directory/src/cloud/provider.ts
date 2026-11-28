@@ -253,6 +253,9 @@ function lastPoint(series: unknown): { value: number; at: number } | null {
 
 export type CloudProvider = ReturnType<typeof createCloudProvider>;
 
+/** Keeps a provider's instance list (or reads it): `read` asks the provider. */
+export type InstanceListKeep = (read: () => Promise<CloudInstance[]>) => Promise<CloudInstance[]>;
+
 export function createCloudProvider(apiKey: string, fetcher: typeof fetch = fetch) {
   const key = apiKey.trim();
 
@@ -307,10 +310,19 @@ export function createCloudProvider(apiKey: string, fetcher: typeof fetch = fetc
     str((body as Record<string, unknown> | null)?.status) ?? fallback;
 
   return {
-    async listInstances(): Promise<CloudInstance[]> {
-      const body = await api("GET", "/instances") as Record<string, unknown> | null;
-      const data = Array.isArray(body?.data) ? body.data : [];
-      return data.map(toInstance).filter((instance): instance is CloudInstance => instance != null);
+    /** `keep`: how the caller keeps the list a few seconds (`instanceListCache.ts`), handed the read itself. */
+    async listInstances(keep?: InstanceListKeep): Promise<CloudInstance[]> {
+      const read = async (): Promise<CloudInstance[]> => {
+        const body = await api("GET", "/instances") as Record<string, unknown> | null;
+        // A list with no `data` is an answer DAEX can't read, never "no computers": nothing is kept of it.
+        if (!Array.isArray(body?.data)) throw new CloudProviderError("DAEX Cloud answered with a list DAEX could not read.", "bad_response", 200);
+        const list = body.data.map(toInstance).filter((instance): instance is CloudInstance => instance != null);
+        if (list.length < body.data.length) {
+          console.warn(JSON.stringify({ ts: new Date().toISOString(), svc: "ade-account-directory", kind: "cloud.instance_list_unreadable_rows", level: "warn", count: body.data.length - list.length }));
+        }
+        return list;
+      };
+      return keep ? keep(read) : read();
     },
 
     async getInstance(id: string): Promise<CloudInstance> {

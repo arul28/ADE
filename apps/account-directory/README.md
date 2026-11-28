@@ -449,7 +449,7 @@ account bearer. The plan rules, hours, disk and cleanups are in
 | --- | --- |
 | `GET /cloud/access` | `{ enabled }`; a blocked account gets `{ enabled: false, readOnly: true, reason }` |
 | `GET /cloud/account` | Plan, hours, disk, billing notice, `blocked` |
-| `GET/POST /cloud/instances` | The account's computers (`idleSaving` while an idle save runs; a 5-second Cache API copy of the provider's list, skipped after a change of the account's rows), or a create |
+| `GET/POST /cloud/instances` | The account's computers (`idleSaving` while an idle save runs; a 5-second Cache API copy of Agent 37's list, keyed by the server's environment and skipped after a change of the account's rows; Macs come from the rows on every read), or a create |
 | `POST /cloud/instances/:id/<action>` | `sleep`, `idle` (the brain asks to sleep; `{backupReportId}` rests it with that lane backup report), `start` (every wake is use; none at 0 hours), `stop`, `update`, `booted`, `keep`, `resize`, `fork`, `exec`, `disk-usage`, `cpu-report`, `backups`, `signed-url`, `public-ports`, `sign-ins`, and `use` (a person's use during the idle save, `last_active_at`; 409 `computer_deleting` once the delete runs). `PUT` `auto-sleep`, `name`, `metadata` |
 | `GET /cloud/instances/:id/update-check` | Whether the computer is behind its channel's image |
 | `PUT /cloud/instances/:id/event-wakes`, `PUT/DELETE /cloud/wake` | [Timed wakes and event wakes](#ade-cloud-timed-wakes-and-event-wakes) |

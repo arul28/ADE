@@ -61,8 +61,9 @@ export function createComputerProvider(env: CloudEnv, fetcher: typeof fetch = fe
   };
 
   const router: CloudProvider = {
-    async listInstances() {
-      const [linuxList, macs] = await Promise.all([linux ? linux.listInstances() : Promise.resolve([]), hasMac ? listMacInstances(env) : Promise.resolve([])]);
+    // Only Agent 37's list is ever kept (`keep`): a Mac is read from this Worker's rows each time, so one just adopted is never missing.
+    async listInstances(keep) {
+      const [linuxList, macs] = await Promise.all([linux ? linux.listInstances(keep) : Promise.resolve([]), hasMac ? listMacInstances(env) : Promise.resolve([])]);
       return [...linuxList, ...macs];
     },
     async getInstance(id) {

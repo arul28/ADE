@@ -222,12 +222,27 @@ async function laneRows(
     });
   }
   // Only a computer uploads a CLI's copy (a move re-files it with no computer id). A copy whose
-  // computer is not in the account's list now comes from one deleted earlier (a size change).
+  // computer is not in the account's list now, and whose own read finds it gone, comes from one
+  // deleted earlier (a size change). One list proves nothing alone (a kept or partial answer):
+  // a copy whose computer still answers stays where it is.
   let liveComputers: Set<string> | null = null;
+  const ownReads = new Map<string, boolean>();
   const computerGone = async (instanceId: string | null): Promise<boolean> => {
     if (!instanceId) return false;
     liveComputers ??= new Set((await api.listComputers()).map((computer) => computer.id));
-    return !liveComputers.has(instanceId);
+    if (liveComputers.has(instanceId)) return false;
+    let gone = ownReads.get(instanceId);
+    if (gone === undefined) {
+      gone = await api.computer(instanceId).then(
+        (computer) => computer.status === "deleted",
+        (error: unknown) => {
+          if (error instanceof CloudApiError && error.status === 404) return true;
+          throw error;
+        },
+      );
+      ownReads.set(instanceId, gone);
+    }
+    return gone;
   };
   for (const row of clis.values()) {
     const own = sameKey(row.machineKey, machineKey);

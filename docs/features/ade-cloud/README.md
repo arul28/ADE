@@ -811,6 +811,19 @@ A blocked account (`POST /cloud/owner/block`) is read-only: GET routes in
   key: each reads the other's computers in the list but never takes them. Only
   production sends the owner the provider wallet's alerts, and the awake-limit
   alert counts its own server's computers.
+- `GET /cloud/instances` keeps Agent 37's list 5 seconds in the Cache API
+  (`instanceListCache.ts`), keyed by the server's environment: production
+  and development answer on one workers.dev subdomain and must never read
+  each other's list. Macs come from the server's own rows on every read, and
+  a provider answer with no `data` is a failed read, never an empty list.
+- One list that leaves a computer out proves nothing. A client calls it
+  gone only when the computer's own read (`GET /cloud/instances/<id>`)
+  answers not found or deleted: the desktop keeps it listed, its key known
+  and its connections saved until then (`cloudMachines.ts` `held`, the lane
+  follower too), and so do ADE Web's account-only list and a brain's list.
+  A saved chat's `computer: {state: "exists"}` outweighs a list that lacks
+  it (`cloudSavedChatsSync.ts`), so a stopped computer's next message never
+  goes to a new one.
 - A server launch (`POST /cloud/launches`) whose create answer was lost (the
   client went away, the provider timed out) stays `making` while the provider
   makes the computer. Whichever adoption takes that computer (the minute tick,
