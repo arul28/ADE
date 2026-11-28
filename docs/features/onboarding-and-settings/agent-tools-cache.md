@@ -79,21 +79,21 @@ has them in `node_modules`, so it never downloads them.
 
 | Tool | Version | Format | Integrity | Download host |
 |---|---|---|---|---|
-| `claude-code` | 0.3.321 (Claude Code 2.1.321) | `npm-tarball` | npm sha512 SRI | `registry.npmjs.org` |
-| `codex` | 0.169.0 | `npm-tarball` | npm sha512 SRI | `registry.npmjs.org` |
-| `opencode` | 2.0.29 | `npm-tarball` | npm sha512 SRI | `registry.npmjs.org` |
-| `copilot` | 1.0.28 | `npm-tarball` | npm sha512 SRI | `registry.npmjs.org` |
-| `copilot-cli` | 1.0.105 | `npm-tarball` | npm sha512 SRI | `registry.npmjs.org` |
-| `droid` | 0.244.0 | `npm-tarball` | npm sha512 SRI | `registry.npmjs.org` |
-| `grok` | 1.0.46 | `npm-tarball` + brotli step | npm sha512 SRI | `registry.npmjs.org` |
-| `pi` | 1.4.0 | `npm-tree` (about 119 packages per target, hoisted flat since Pi stopped shipping `npm-shrinkwrap.json` in 1.0.2) | npm sha512 SRI per package | `registry.npmjs.org` |
-| `qwen` | 0.25.0 | `archive` (tar.gz, win zip, strip 1) | vendor `SHA256SUMS`, cross-checked with GitHub asset digests | `github.com` + release-asset hosts |
-| `kimi` | 2.3.1 | `archive` (tar.gz, win zip) | vendor `.sha256` sidecars, cross-checked with GitHub asset digests | `github.com` + release-asset hosts |
-| `devin` | 3000.11.3 | `archive` (tar.gz, win zip) | vendor `manifest.json` sha256 | `static.devin.ai` |
-| `antigravity` | 1.5.6 | `archive` (tar.gz, win zip) | GitHub asset digests, checked against the download | `github.com` + release-asset hosts |
-| `cursor-cli` | 2026.10.16-e3cb207 | `archive` (tar.gz, win zip, strip 1) | sha256 computed by `tools:pin` (Cursor publishes none) | `downloads.cursor.com` |
-| `node` | 24.22.0 | `archive` (tar.gz, win zip, strip 1) | vendor `SHASUMS256.txt` | `nodejs.org` |
-| `muse` | 1.4.7-R6101.1 | `file` | Meta manifest sha256 + size | `lookaside.facebook.com` |
+| `claude-code` | 0.3.332 (Claude Code 2.1.332) | `npm-tarball` | npm sha512 SRI | `registry.npmjs.org` |
+| `codex` | 0.172.0 | `npm-tarball` | npm sha512 SRI | `registry.npmjs.org` |
+| `opencode` | 2.4.2 | `npm-tarball` | npm sha512 SRI | `registry.npmjs.org` |
+| `copilot` | 1.0.34 | `npm-tarball` | npm sha512 SRI | `registry.npmjs.org` |
+| `copilot-cli` | 1.0.117 | `npm-tarball` | npm sha512 SRI | `registry.npmjs.org` |
+| `droid` | 1.23.0 | `npm-tarball` | npm sha512 SRI | `registry.npmjs.org` |
+| `grok` | 1.0.92 | `npm-tarball` + brotli step | npm sha512 SRI | `registry.npmjs.org` |
+| `pi` | 1.7.0 | `npm-tree` (about 123 packages per target, hoisted flat since Pi stopped shipping `npm-shrinkwrap.json` in 1.0.2) | npm sha512 SRI per package | `registry.npmjs.org` |
+| `qwen` | 0.28.7 | `archive` (tar.gz, win zip, strip 1) | vendor `SHA256SUMS`, cross-checked with GitHub asset digests | `github.com` + release-asset hosts |
+| `kimi` | 2.8.1 | `archive` (tar.gz, win zip) | vendor `.sha256` sidecars, cross-checked with GitHub asset digests | `github.com` + release-asset hosts |
+| `devin` | 3000.15.14 | `archive` (tar.gz, win zip) | vendor `manifest.json` sha256 | `static.devin.ai` |
+| `antigravity` | 1.5.19 | `archive` (tar.gz, win zip) | GitHub asset digests, checked against the download | `github.com` + release-asset hosts |
+| `cursor-cli` | 2026.11.22-e9042b2 | `archive` (tar.gz, win zip, strip 1) | sha256 computed by `tools:pin` (Cursor publishes none) | `downloads.cursor.com` |
+| `node` | 24.22.3 | `archive` (tar.gz, win zip, strip 1) | vendor `SHASUMS256.txt` | `nodejs.org` |
+| `muse` | 1.4.25-R9361.1 | `file` | Meta manifest sha256 + size | `lookaside.facebook.com` |
 
 For the computed hash (Cursor), the first download is trusted; re-pinning the same
 version must reproduce the hash or `tools:pin` fails.
