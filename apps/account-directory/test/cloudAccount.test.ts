@@ -3110,6 +3110,15 @@ describe("ADE Cloud server launcher", () => {
         await endFailed();
       }, 0],
       ["a cancel is free", () => {}, async () => { at(10); await cancel(); }, 0],
+      ["a brain restart mid-wait starts its own clock again: the first end holds, and the sweep ends the wait there, free", () => {}, async () => {
+        at(15);
+        expect((await stages({ state: "waiting_for_sign_in", signIn: signIn(clock) })).status).toBe(200);
+        expect(((await read()).signIn as { expiresAt?: number } | null)?.expiresAt).toBe(NOW + 33 * MIN);
+        // The first end plus the grace: the free window's own end.
+        at(35);
+        await endFailed();
+        expect(harness.row("select state, error from cloud_launches where launch_id = ?", LAUNCH)).toEqual({ state: "failed", error: CLOUD_LAUNCH_SIGN_IN_TIMED_OUT });
+      }, 0],
       ["a move to a free model, then a cancel, is free", freeModelsOn, async () => {
         at(5);
         expect((await harness.send(OWNER, "POST", `/cloud/launches/${LAUNCH}/free-model`, {})).status).toBe(200);
