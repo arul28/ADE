@@ -1,4 +1,8 @@
 import { readBoundedJson } from "../sinkUtils";
+import { CLOUD_PRICING_HEADER, CLOUD_PRICING_VERSION } from "./contract";
+
+/** The app says it knows Pricing v3 (`X-ADE-Pricing: 3`). An older app keeps today's words, until the minimum version blocks it. */
+export const knowsPricingV3 = (request: Request): boolean => request.headers.get(CLOUD_PRICING_HEADER)?.trim() === CLOUD_PRICING_VERSION;
 
 /** The JSON answers every ADE Cloud route gives. */
 
