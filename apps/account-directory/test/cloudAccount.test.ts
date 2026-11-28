@@ -1764,15 +1764,17 @@ describe("ADE Cloud earned hours, referrals and the free plan per computer", () 
     expect(first.hours.usedMilli).toBe(0);
   });
 
-  // A person's stop lands while the minute tick, or a period's roll, holds the row it read with the stretch
-  // still open: the stretch is charged once, and the tick never reads it twice into a false zero stop.
-  it.each<[string, "tick" | "roll"]>([
+  // A person's stop (or a phone's settle) lands while the minute tick, or a period's roll, holds the row it
+  // read with the use still open: it is charged once, and the tick never reads it twice into a false zero stop.
+  it.each<[string, "tick" | "roll" | "phone"]>([
     ["the minute tick's zero check", "tick"],
     ["a period's roll", "roll"],
+    ["the minute tick's re-read, after a phone's settle", "phone"],
   ])("a stop that charged a stretch meanwhile is counted once: %s", async (_name, holder) => {
     const id = "medium0001";
-    seedAccount(harness, OWNER, holder === "tick"
-      ? { plan: "paid", paid_plan: "pro", included_milli: 600_000, used_milli: 592_000, stripe_customer_id: "cus_1", stripe_subscription_id: "sub_1", stripe_status: "active" }
+    const pro = { plan: "paid", paid_plan: "pro", included_milli: 600_000, stripe_customer_id: "cus_1", stripe_subscription_id: "sub_1", stripe_status: "active" };
+    seedAccount(harness, OWNER, holder === "tick" ? { ...pro, used_milli: 592_000 }
+      : holder === "phone" ? { ...pro, used_milli: 591_000 }
       : { period_start: NOW - 31 * DAY, period_end: NOW - HOUR, used_milli: 20_000 });
     seedComputer(harness, { instance_id: id, cpu: 4, memory_gb: 8, multiplier_milli: 1000, status: "running", awake_since: NOW - 5 * HOUR, status_changed_at: NOW - 5 * HOUR, machine_key: "mk-held" });
     harness.insert("machines", { user_id: OWNER, machine_key: "mk-held", last_seen_at: NOW });
@@ -1785,6 +1787,20 @@ describe("ADE Cloud earned hours, referrals and the free plan per computer", () 
       // 5 hours at 1,000 charged once: 597,000 of 600,000, not a zero stop.
       expect(harness.row("select used_milli, warned_zero_at from cloud_accounts where user_id = ?", OWNER)).toEqual({ used_milli: 597_000, warned_zero_at: null });
       expect(providerCalls(harness, /POST .*\/stop$/)).toHaveLength(1);
+    } else if (holder === "phone") {
+      // A running credits phone, 3 minutes unsettled: 591,000 + 5,000 + 3,000 is the 95% warning, which reads again.
+      harness.insert("cloud_phones", { phone_id: "ses_tick", user_id: OWNER, device: "iphone", state: "live", created_at: NOW - 3 * 60_000, ready_at: NOW - 3 * 60_000, billed_seconds: 0, cost_micros: 0, free: 0, updated_at: NOW, credits: 1, credited_milli: 0 });
+      // Before that read, the phone's provider bills its 3 minutes: they move into `used_milli`.
+      landBefore(/select instance_id, status, status_changed_at, awake_since/, async () => {
+        harness.exec("update cloud_phones set billed_seconds = 180, credited_milli = 3000 where phone_id = 'ses_tick'");
+        harness.exec("update cloud_accounts set used_milli = used_milli + 3000 where user_id = ?", OWNER);
+      });
+      await harness.tick();
+      // 594,000 + 5,000 (the tick charges the stretch) + 0 unsettled: 599,000 of 600,000, not 602,000 and a zero stop.
+      expect(harness.row("select used_milli, warned_zero_at from cloud_accounts where user_id = ?", OWNER)).toEqual({ used_milli: 599_000, warned_zero_at: null });
+      expect(providerCalls(harness, /POST .*\/stop$/)).toHaveLength(0);
+      expect(computer(harness, id)).toMatchObject({ status: "running" });
+      return;
     } else {
       // Between the roll's read of the computers and its batch.
       landBefore(/insert into cloud_computer_days/, stop);
