@@ -241,6 +241,7 @@ describe("copilot chat runtime", () => {
     const viewId = "call_ac5ab7b16ed24ab8b45643f076a0eddf";
     const linesId = "call_awAOVFQtBwSl8268F52eHckM";
     const quietId = "call_quiet";
+    const repeatId = "call_repeat";
     const file = "C:\\Users\\me\\lane\\notes.txt";
     const chunk = (toolCallId: string, text: string, sequence: number) => ({ type: "tool.shell_output", data: { toolCallId, stream: "stdout", text, sequence } });
     const shellDone = (toolCallId: string, shellId: string, content: string) => ({ type: "tool.execution_complete", data: { toolCallId, shellExecution: { exitCode: 0 }, success: true, result: {
@@ -254,6 +255,10 @@ describe("copilot chat runtime", () => {
           shellDone(linesId, "1", "one\ntwo\nthree\n"),
           { type: "tool.execution_start", data: { toolCallId: quietId, toolName: "powershell", arguments: { command: "git rev-parse --short HEAD" } } },
           shellDone(quietId, "2", "aedfdabb5\n"),
+          // A chunk that starts with everything shown so far reads as a resend unless it says so.
+          { type: "tool.execution_start", data: { toolCallId: repeatId, toolName: "powershell", arguments: { command: "Write-Output x; Write-Output x; Write-Output done" } } },
+          chunk(repeatId, "x\n", 0), chunk(repeatId, "x\n", 1), chunk(repeatId, "done\n", 2),
+          shellDone(repeatId, "3", "x\nx\ndone\n"),
           { type: "tool.execution_start", data: { toolCallId: shellId, toolName: "powershell", arguments: { command: "echo hello-ade; exit 3", description: "Run requested shell command" }, toolTitle: "Running command", shellToolInfo: { possiblePaths: [], hasWriteFileRedirection: false } } },
           { type: "tool.shell_output", data: { toolCallId: shellId, stream: "stdout", text: "hello-ad", sequence: 0 } },
           { type: "tool.shell_output", data: { toolCallId: shellId, stream: "stdout", text: "e\r\n", sequence: 1 } },
@@ -286,6 +291,7 @@ describe("copilot chat runtime", () => {
     expect(rowOutput(shellId)).toEqual(["hello-ade\r\n"]);
     expect(rowOutput(linesId)).toEqual(["one\r\ntwo\r\nthree\r\n"]);
     expect(rowOutput(quietId)).toEqual(["aedfdabb5"]);
+    expect(rowOutput(repeatId)).toEqual(["x\nx\ndone\n"]);
     expect(rows.some((event) => event.itemId === shellId && (event.type === "tool_call" || event.type === "tool_result"))).toBe(false);
     expect(rows.find((event) => event.type === "tool_call" && event.itemId === viewId)).toMatchObject({ tool: "Read", args: { path: file } });
     expect(rows.find((event) => event.type === "tool_result" && event.itemId === viewId)).toMatchObject({ tool: "Read", result: "alpha\nbeta\r\n", status: "completed" });
