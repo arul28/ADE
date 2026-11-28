@@ -498,6 +498,13 @@ settings (`scripts/cloud-owner.mjs set ...`). The shared contract is the
   `SponsoredReplySlot`, phone `WorkSponsoredCards`); on the person's own
   computer both are null. Apps send `/sent` only while the account
   state has `pricing`; a caller Pricing v3 does not reach gets a cheap 404.
+  A chat holds the iPhone when the brain that drives it names that chat
+  (`cloud_phone.getStatus.chatSessionId`: the chat that started it, or the
+  chat of its latest call). Desktop and web read that from a phone read alone,
+  never from an account read that may predate the phone, and the chat reads
+  the phone once at each turn end (only for an account with the phone, also
+  on the tab's own machine), so the message sent right after a start names
+  it.
   `/sent` has its own rate bucket (`sponsored_sent`, 60 a minute).
 - **Bounds on a message's proof** (`adProof.ts`; a proof is the app's word,
   since the server never sees a cloud chat's messages): a `/sent` for a chat
