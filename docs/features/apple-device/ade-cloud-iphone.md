@@ -127,8 +127,11 @@ credits when that switch is on. Out of credits with extra off, a start answers
 - **Abilities, not names** (`CLOUD_PHONE_PROVIDER_ABILITIES`): NoMac has `tests`,
   `uninstall`, `storekit`, `locale`, `timezone`, `statusBar`, `launchEnv`; Revyl
   has `perf` (`daex apple perf`), `shake`, `orientation`, `launchEnv`. Launch
-  arguments and env values (`relaunch -- …`, `--env`) are for that launch
-  only; NoMac takes env values only with a build. A brain that sends no
+  arguments and env values (`relaunch -- …`, `--env`, which repeats) are for
+  that launch only; NoMac takes env values only with a build, and none with a
+  space. Revyl takes them as `launch_env_vars` (the field its own CLI sends; a
+  `launch_env` field is ignored without an error) and also passes each one as
+  a `-KEY value` launch argument, so `UserDefaults` reads it too. A brain that sends no
   `launchValues` on its start never lands on a phone that would refuse them:
   it is told to update DAEX. `GET /cloud/phone`
   returns `abilities`; the brain's status adds `lacks`. A missing ability answers
@@ -269,7 +272,9 @@ daex apple launch --machine cloud   # one command on the phone
   with no phone where builds run before it; `build-log <build id> [--out]
   [--grep]` saves a build's whole log.
 - `appearance dark|light` and `content-size <size>` are the Mac's verbs for
-  `control appearance` and `control text_size`.
+  `control appearance` and `control text_size`. Revyl takes short size codes
+  (`xs` … `xxxl`, `ax-m` … `ax-xxxl`); the Mac's names
+  (`accessibility-extra-large`) map onto them.
 - `install --app <Simulator .app> [--no-launch]` uploads an app built elsewhere
   (Expo/EAS with `"simulator": true`, Flutter `--simulator`).
 - `open-url`, `logs [--grep] [--since] [--wait-for] [--crashes]`,
