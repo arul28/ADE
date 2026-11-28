@@ -8214,13 +8214,17 @@ describe("Pricing v3's ad price", () => {
   // A new lane's first message, from a person, is its new computer's proof: before the hours check, and for the price from the first minute.
   const LAUNCH_ID = "0b7c2f4e-9a51-4d0e-8c1a-3f6b2d9e7a10";
   // `consent`: "v2", a yes from before Pricing v3 with no notice seen yet; "none", never asked.
-  type FirstCase = { path: "launch" | "create" | "create-old" | "resting"; plan?: "pro"; size?: "medium"; zero?: boolean; madeBy?: Row; adsOff?: boolean; v3Off?: boolean; consent?: "v2" | "none" };
+  // `firstTry`: the same message's first try, which the provider refused (400, its reservation released) or failed (500, kept until a tick closes it).
+  type FirstCase = { path: "launch" | "create" | "create-old" | "resting"; plan?: "pro"; size?: "medium"; zero?: boolean; madeBy?: Row; adsOff?: boolean; v3Off?: boolean; consent?: "v2" | "none"; firstTry?: 400 | 500 };
   it.each<[string, FirstCase, number, { rate: number; adFull: number | null } | null, boolean]>([
     ["a launch, Free with ads on, credits left", { path: "launch" }, 201, { rate: 0, adFull: 500 }, true],
     ["a launch, Free with ads on, 0 credits", { path: "launch", zero: true }, 201, { rate: 0, adFull: 500 }, true],
     ["the app's create with adProof, Free with ads on, credits left", { path: "create" }, 201, { rate: 0, adFull: 500 }, true],
     ["the app's create with adProof, Free with ads on, 0 credits", { path: "create", zero: true }, 201, { rate: 0, adFull: 500 }, true],
     ["a person's message to a resting chat (its computer deleted), Free with ads on, 0 credits", { path: "resting", zero: true }, 201, { rate: 0, adFull: 500 }, true],
+    ["the app's create with adProof sent again after the provider refused its first try, Free with ads on, 0 credits", { path: "create", zero: true, firstTry: 400 }, 201, { rate: 0, adFull: 500 }, true],
+    ["a person's message to a resting chat sent again after the provider refused its first try, Free with ads on, 0 credits", { path: "resting", zero: true, firstTry: 400 }, 201, { rate: 0, adFull: 500 }, true],
+    ["a person's message to a resting chat sent again after the provider failed its first try, Free with ads on, 0 credits", { path: "resting", zero: true, firstTry: 500 }, 201, { rate: 0, adFull: 500 }, true],
     ["an outside agent's message to a resting chat, Free with ads on", { path: "resting", madeBy: { origin: "mcp" } }, 403, null, false],
     ["an older app's create (no adProof), Free with ads on, 0 credits", { path: "create-old", zero: true }, 402, null, false],
     ["a launch, Pro with ads on, a Medium", { path: "launch", plan: "pro", size: "medium" }, 201, { rate: 800, adFull: 1000 }, true],
@@ -8256,7 +8260,7 @@ describe("Pricing v3's ad price", () => {
       })).status).toBe(200);
       harness.exec("update cloud_computers set deleted_at = ?, status = 'deleted' where instance_id = ?", NOW, INSTANCE);
     }
-    const answer = c.path === "resting"
+    const send = async () => c.path === "resting"
       ? await fromHome("POST", "/cloud/chats/key-gone/c1/messages", { messageId: "first-1", text: "Go on.", ...(c.madeBy ?? {}) })
       : c.path === "launch"
       ? await fromHome("POST", "/cloud/launches", {
@@ -8266,8 +8270,21 @@ describe("Pricing v3's ad price", () => {
         ...(c.madeBy ? { madeBy: c.madeBy } : {}),
       })
       : await fromHome("POST", "/cloud/instances", { type: "default", resources, metadata: {}, ...(c.path === "create" ? { adProof: { chatId: "chat-new", messageId: "first-1" } } : {}) });
+    if (c.firstTry) {
+      harness.net.once.push({ match: /POST .*\/instances$/, reply: harness.net.reply({ error: { code: "upstream", message: "busy" } }, c.firstTry) });
+      expect((await send().catch(() => null))?.status ?? 500).toBeGreaterThanOrEqual(400);
+      if (c.path === "resting") {
+        // The message rides that launch until it made nothing: once no reservation of it is left, a tick fails it,
+        // and the message is sent again (a new launch).
+        clock += 21 * 60_000;
+        await harness.tick();
+        await failUnjoinedLaunches(harness.env, { provider: createCloudProvider("provider-key"), now: clock });
+        expect(harness.rows("select state from cloud_launches")).toEqual([{ state: "failed" }]);
+      }
+    }
+    const answer = await send();
     expect(answer.status).toBe(status);
-    const made = harness.rows("select instance_id, multiplier_milli, ad_full_milli from cloud_computers where deleted_at is null");
+    const made = harness.rows("select instance_id, multiplier_milli, ad_full_milli from cloud_computers where deleted_at is null and instance_id not like 'pending:%'");
     expect(made.map((row) => ({ rate: row.multiplier_milli, adFull: row.ad_full_milli }))[0] ?? null).toEqual(price);
     expect(harness.rows("select chat_id, turn_id, instance_id from cloud_ad_proofs"))
       .toEqual(proved ? [{ chat_id: c.path === "launch" ? LAUNCH_ID : c.path === "resting" ? "c1" : "chat-new", turn_id: "msg:first-1", instance_id: made[0]!.instance_id }] : []);
@@ -8279,11 +8296,14 @@ describe("Pricing v3's ad price", () => {
   });
 
   // A Retry deletes (or, used, keeps) the failed computer the first message was counted for: the message's proof moves to the new computer.
-  it.each<[string, { plan?: "pro"; size?: "medium"; zero?: boolean; used?: boolean; retries: number }, { rate: number; adFull: number }]>([
+  // `uncounted`: the first message was not counted yet when the launch failed (its computer's row still holds it).
+  it.each<[string, { plan?: "pro"; size?: "medium"; zero?: boolean; used?: boolean; uncounted?: boolean; retries: number }, { rate: number; adFull: number }]>([
     ["Free with ads on, 0 credits, a Small: the Retry starts at the price with ads", { zero: true, retries: 1 }, { rate: 0, adFull: 500 }],
     ["Pro with ads on, a Medium: the Retry's computer is at 800 from its first minute", { plan: "pro", size: "medium", retries: 1 }, { rate: 800, adFull: 1000 }],
     ["Free with ads on, 0 credits, a Small, a second Retry: still one proof, on the live computer", { zero: true, retries: 2 }, { rate: 0, adFull: 500 }],
     ["Pro with ads on, a Medium the person used: it is kept at the full price, the Retry's computer gets the ad price", { plan: "pro", size: "medium", used: true, retries: 1 }, { rate: 800, adFull: 1000 }],
+    ["Free with ads on, 0 credits, a Small whose message was not counted yet: the Retry starts at the price with ads", { zero: true, uncounted: true, retries: 1 }, { rate: 0, adFull: 500 }],
+    ["Pro with ads on, a Medium the person used, its message not counted yet: it is kept at the full price, the Retry's computer gets the ad price", { plan: "pro", size: "medium", used: true, uncounted: true, retries: 1 }, { rate: 800, adFull: 1000 }],
   ])("a Retry of a launch priced for its first message keeps that price: %s", async (_label, c, price) => {
     harness.env.CLOUD_LAUNCH_JOIN_KEY = "join-key-test";
     harness.insert("cloud_settings", { key: "template_version", value: "ade@3", updated_at: NOW });
@@ -8303,6 +8323,13 @@ describe("Pricing v3's ad price", () => {
       if (c.used) {
         harness.exec("update cloud_launches set computer_used_at = ? where launch_id = ?", NOW, LAUNCH_ID);
         kept.push(failed);
+      }
+      if (c.uncounted) {
+        // As a create that died before its last steps leaves it (`countStoredFirstProof` not run yet).
+        harness.exec("delete from cloud_ad_proofs where user_id = ?", OWNER);
+        harness.exec("update cloud_sponsored_days set count = count - 1 where kind like 'sent:%'");
+        harness.exec("update cloud_computers set ad_first_proof = ? where instance_id = ?", JSON.stringify([LAUNCH_ID, "first-1"]), failed);
+        harness.exec("update cloud_ad_targets set proof_at = null where target = ?", failed);
       }
       // The provider names each new computer anew.
       const made = { id: `retried${retry}abcd`, status: "running", type: "default", metadata: { ade_request_id: LAUNCH_ID }, resources: { cpu: 2, memory: 4 } };
