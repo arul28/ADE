@@ -45,7 +45,7 @@ import { BRAND } from "../../../../shared/brand";
  * Pricing v3 (the account state carries `pricing`): ads show in chats on a
  * cloud computer on every plan, and in a chat on the person's own computer
  * that holds the account's cloud iPhone (`phoneId`). The first finished reply
- * shows the ads notice instead of an ad (`CloudAdsNotice`); its answer is
+ * shows the ads notice instead of an ad (`CloudAdsNoticeCard`); its answer is
  * saved with `noticeSeen` on the account, so it never shows again on any
  * device. After that, ads only while `pricing.ads.on`.
  *
@@ -418,7 +418,7 @@ function SponsoredReplySlotOn({
     <div ref={regionRef} className="w-full max-w-[var(--chat-content-width,52rem)]">
       <div aria-hidden className="h-px w-full" />
       {holds && showing === "consent" && adsNotice ? (
-        <CloudAdsNotice view={adsNotice.view} account={adsNotice.account} />
+        <CloudAdsNoticeCard view={adsNotice.view} account={adsNotice.account} />
       ) : holds && showing === "consent" ? (
         <SponsoredConsentCard smallNeedsCards={smallNeedsCards} confirmYes={confirmYes} format={shownFormat} notice={noticeShowing} onDismiss={dismissNotice} />
       ) : null}
@@ -512,8 +512,12 @@ function SponsoredConsentCard({ smallNeedsCards, confirmYes, format, notice, onD
  * "Turn off ads"; elsewhere "Turn on ads" or "No thanks", the same weight (a
  * yes is consent). Each answer saves `noticeSeen` on the account; off is one
  * click with no dialog. Words: `CLOUD_ADS_WORDS`, `cloudAdsSentence`.
+ *
+ * A consent card in the reply slot, drawn like the Free plan's question
+ * (`SponsoredConsentCard`) and the ad cards it sits among, not a status
+ * notice: a refused answer is a toast (`showCloudAdsAnswerFailure`).
  */
-function CloudAdsNotice({ view, account }: { view: CloudAdsView; account: Pick<CloudAccountState, "sponsored"> }) {
+function CloudAdsNoticeCard({ view, account }: { view: CloudAdsView; account: Pick<CloudAccountState, "sponsored"> }) {
   const [busy, setBusy] = useState(false);
   // Before the notice is seen the server holds ads off everywhere; where they start on, the notice says they are on.
   const startsOn = view.noticeSeen ? view.on : view.startsOn;
