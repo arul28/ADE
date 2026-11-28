@@ -117,7 +117,8 @@ function main() {
   if (check) {
     // CI runs this after the CLI build: a help text change must ship with the
     // digest the desktop app hands its agents.
-    const current = fs.existsSync(outPath) ? fs.readFileSync(outPath, "utf8") : null;
+    // A Windows checkout (core.autocrlf) holds the digest in CRLF; the content is what must match.
+    const current = fs.existsSync(outPath) ? fs.readFileSync(outPath, "utf8").replace(/\r\n/g, "\n") : null;
     if (current !== content) {
       process.stderr.write(
         `[regen-ade-cli-help] ${path.relative(repoRoot, outPath)} is stale. ` +
