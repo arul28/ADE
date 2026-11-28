@@ -132,7 +132,9 @@ function useCloudPhoneStatus(pin: OpenProjectBinding | null, hidden: boolean) {
     const timer = window.setInterval(() => { void refresh(); }, cadence);
     return () => window.clearInterval(timer);
   }, [cadence, hidden, refresh]);
-  return { status, error, stranded, refresh };
+  // A stop that went through: the phone is no longer stranded (the next read says so too).
+  const forgetStranded = useCallback(() => setStranded(null), []);
+  return { status, error, stranded, forgetStranded, refresh };
 }
 
 function livePhoneOf(phone: { id: string; state: string } | null | undefined): { id: string } | null {
@@ -201,7 +203,7 @@ function useCloudPhoneLink(pin: OpenProjectBinding | null, phoneId: string | nul
  * Start / Stop. Always on the chat's machine (`pin`).
  */
 function useCloudPhoneControl(pin: OpenProjectBinding | null, hidden: boolean) {
-  const { status, error: statusError, stranded, refresh } = useCloudPhoneStatus(pin, hidden);
+  const { status, error: statusError, stranded, forgetStranded, refresh } = useCloudPhoneStatus(pin, hidden);
   // The account (already read for the header's meter): the iPhone has no
   // minutes of its own and draws from the credits. Account level, no pin.
   const account = useCloudAccount();
@@ -228,7 +230,10 @@ function useCloudPhoneControl(pin: OpenProjectBinding | null, hidden: boolean) {
     setError(null);
     try {
       if (what === "start") await api.start(nextDevice ? { device: nextDevice } : {}, pinRef.current);
-      else await stopPhone(api, pinRef.current, stranded?.id ?? phone?.id ?? null);
+      else {
+        await stopPhone(api, pinRef.current, stranded?.id ?? phone?.id ?? null, stranded != null);
+        forgetStranded();
+      }
     } catch (caught) {
       setError(caught);
     } finally {
@@ -276,13 +281,19 @@ type CloudPhoneControl = ReturnType<typeof useCloudPhoneControl>;
 /**
  * Stop on the chat's machine; when that machine can't answer, the account
  * server stops the same phone (it is the account's, no pin). The phone id
- * keeps it from stopping a phone another machine started since.
+ * keeps it from stopping a phone another machine started since. A phone
+ * already known stranded goes to the account server first: a call to the
+ * machine would wake a sleeping computer just to stop it.
  */
-async function stopPhone(api: typeof window.ade.cloudPhone, pin: OpenProjectBinding | null, phoneId: string | null): Promise<void> {
+async function stopPhone(api: typeof window.ade.cloudPhone, pin: OpenProjectBinding | null, phoneId: string | null, stranded: boolean): Promise<void> {
+  const accountStop = window.ade?.cloud?.phoneAccountStop;
+  if (stranded && phoneId && accountStop) {
+    await accountStop(phoneId);
+    return;
+  }
   try {
     await api.stop(pin);
   } catch (caught) {
-    const accountStop = window.ade?.cloud?.phoneAccountStop;
     if (!phoneId || !accountStop) throw caught;
     console.warn("cloud_phone.stop_via_account", caught instanceof Error ? caught.message : String(caught));
     await accountStop(phoneId);

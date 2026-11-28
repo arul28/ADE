@@ -251,10 +251,14 @@ tools pane (CloudIphonePanel)   CLI (daex apple …)   any provider's agent
   machine fails, it reads the account's phone from the account server
   (`GET /cloud/phone`, no pin: `cloud.phoneAccountState`). A live phone then
   shows "still on and uses credits, but its computer isn't answering" with
-  Stop; Stop tries the chat's machine first, then
-  `DELETE /cloud/phone?phoneId=` (`cloud.phoneAccountStop`), which stops only
-  that phone. Desktop goes through main-process IPC, web through its account
-  client.
+  Stop. A phone known stranded stops through
+  `DELETE /cloud/phone?phoneId=` (`cloud.phoneAccountStop`) at once (a call to
+  the machine would wake a sleeping computer); otherwise Stop tries the chat's
+  machine first, then that route. The id makes the server stop only that
+  phone. The tools pane offers the cloud iPhone from the same account read when
+  the chat's machine can't answer (`useToolMachines`), and a pick of it that
+  machine can't keep still shows the pane (`useWorkToolCatalogState`). Desktop
+  goes through main-process IPC, web through its account client.
 - **iPhone app.** Tools › DAEX Cloud iPhone opens a sheet over `cloudPhone.*`
   on the chat's machine, with a sandboxed web view of the player (only the
   provider's origin loads). No Record.
