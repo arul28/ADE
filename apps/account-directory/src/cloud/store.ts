@@ -1652,12 +1652,20 @@ async function startFreshPeriod(
 ): Promise<AccountRow> {
   const computers = await listComputers(env, account.user_id);
   const statements: D1PreparedStatement[] = [];
-  for (const computer of computers) statements.push(...settleStatements(env, computer, now, undefined, { partial: true }));
+  // Each held to the row as read: a stop or a price move that charged the stretch since (a request, the
+  // Mac tick beside the minute tick) is never charged again, and its new stretch isn't restarted.
   // Open stretches restart at the boundary (a free update window keeps its future start); a Mac's at its last whole minute charged.
-  statements.push(env.DB.prepare(`
-    update cloud_computers set awake_since = case when provider = 'nomac' then awake_since + ((cast(? as integer) - awake_since) / 60000) * 60000 else ? end
-    where user_id = ? and awake_since is not null and awake_since <= ?
-  `).bind(now, now, account.user_id, now));
+  for (const computer of computers) {
+    if (computer.awake_since == null || computer.awake_since > now) continue;
+    const guard = statusGuard(computer);
+    statements.push(
+      ...settleStatements(env, computer, now, guard, { partial: true }),
+      env.DB.prepare(`
+        update cloud_computers set awake_since = case when provider = 'nomac' then awake_since + ((cast(? as integer) - awake_since) / 60000) * 60000 else ? end
+        where instance_id = ? and ${guard.sql}
+      `).bind(now, now, computer.instance_id, ...guard.binds),
+    );
+  }
   // A running credits phone's minutes its provider hasn't billed yet go into the ending period, at its time
   // so far, before the earned draw reads `used_milli`; its later answers add nothing to the new period
   // (`phoneCreditStatements` counts a phone only in the period it started). Held to the period read, so

@@ -1697,6 +1697,36 @@ describe("ADE Cloud earned hours, referrals and the free plan per computer", () 
     expect(first.hours.usedMilli).toBe(0);
   });
 
+  // A person's stop lands while the minute tick, or a period's roll, holds the row it read with the stretch
+  // still open: the stretch is charged once, and the tick never reads it twice into a false zero stop.
+  it.each<[string, "tick" | "roll"]>([
+    ["the minute tick's zero check", "tick"],
+    ["a period's roll", "roll"],
+  ])("a stop that charged a stretch meanwhile is counted once: %s", async (_name, holder) => {
+    const id = "medium0001";
+    seedAccount(harness, OWNER, holder === "tick"
+      ? { plan: "paid", paid_plan: "pro", included_milli: 600_000, used_milli: 592_000, stripe_customer_id: "cus_1", stripe_subscription_id: "sub_1", stripe_status: "active" }
+      : { period_start: NOW - 31 * DAY, period_end: NOW - HOUR, used_milli: 20_000 });
+    seedComputer(harness, { instance_id: id, cpu: 4, memory_gb: 8, multiplier_milli: 1000, status: "running", awake_since: NOW - 5 * HOUR, status_changed_at: NOW - 5 * HOUR, machine_key: "mk-held" });
+    harness.insert("machines", { user_id: OWNER, machine_key: "mk-held", last_seen_at: NOW });
+    provide(harness, id).resources = { cpu: 4, memory: 8, disk: 4 };
+    const stop = async () => expect((await harness.send(OWNER, "POST", `/cloud/instances/${id}/stop`, {})).status).toBe(200);
+    if (holder === "tick") {
+      // Between the tick's read of the computers and its read of the accounts.
+      landBefore(/select \* from cloud_accounts where user_id in \(select value from json_each/, stop);
+      await harness.tick();
+      // 5 hours at 1,000 charged once: 597,000 of 600,000, not a zero stop.
+      expect(harness.row("select used_milli, warned_zero_at from cloud_accounts where user_id = ?", OWNER)).toEqual({ used_milli: 597_000, warned_zero_at: null });
+      expect(providerCalls(harness, /POST .*\/stop$/)).toHaveLength(1);
+    } else {
+      // Between the roll's read of the computers and its batch.
+      landBefore(/insert into cloud_computer_days/, stop);
+      await stateOf();
+      expect(computer(harness, id)).toMatchObject({ status: "stopped", awake_since: null });
+    }
+    expect(meteredMilli(harness, id)).toBe(5_000);
+  });
+
   it("a failed payment and a paid invoice in the same period draw that period's earned hours once", async () => {
     seedAccount(harness, OWNER, { ...plus, used_milli: 320_000, earned_granted_milli: 30_000 });
 
