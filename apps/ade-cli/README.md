@@ -51,11 +51,11 @@ Source dev launches use the temp dev endpoint and the `ade-desktop-dev` Electron
 1. **Standalone runtime install**: one static binary plus its native archive from a GitHub release, for headless macOS/Linux servers and Windows x64.
 
    ```bash
-   curl -fsSL https://github.com/arul28/ADE/releases/latest/download/install.sh | sh
+   curl -fsSL https://github.com/arul28/DAEX/releases/latest/download/install.sh | sh
    ```
 
    ```powershell
-   irm https://github.com/arul28/ADE/releases/latest/download/install.ps1 | iex
+   irm https://github.com/arul28/DAEX/releases/latest/download/install.ps1 | iex
    ```
 
    `install.sh` accepts `ADE_VERSION=vX.Y.Z` (default `latest`), `ADE_INSTALL_DIR` (default `$ADE_HOME/bin`), `ADE_RELEASE_REPO=owner/repo`, `ADE_HOME`, `ADE_INSTALL_NO_PROMPT=1` (no sign-in or desktop offers) and `ADE_INSTALL_NO_PATH=1` (write `$ADE_HOME/env`, edit no profile). For an unpublished Windows proof bundle, run `install.ps1 -AssetDirectory <dir>` (or `ADE_RELEASE_ASSET_DIR`).

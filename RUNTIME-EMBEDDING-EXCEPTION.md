@@ -5,7 +5,7 @@ version 1.0, 2 September 2026)
 
 DAEX was previously named ADE. Every permission in this document applies in the
 same way to binaries and packages published under the old name: the `ade`
-executable, releases of `arul28/ADE`, and the `@ade-dev` npm packages.
+executable, releases of `arul28/DAEX`, and the `@ade-dev` npm packages.
 
 DAEX is licensed under the GNU Affero General Public License, version 3 only
 (AGPL-3.0-only). This document adds one permission on top of that license. It
@@ -33,8 +33,8 @@ An unmodified DAEX runtime binary is:
    and `daex.cmd` on Windows) together with the native modules and vendored
    libraries that ship beside it, and
 2. taken byte for byte from an official DAEX distribution. The official
-   distributions are the assets of a GitHub release of `arul28/daex` (formerly
-   `arul28/ADE`) and the `@ade-dev/runtime` and `@ade-dev/runtime-*` npm
+   distributions are the assets of a GitHub release of `arul28/DAEX` (formerly
+   `arul28/DAEX`) and the `@ade-dev/runtime` and `@ade-dev/runtime-*` npm
    packages.
 
 The following do not change the bytes and do not end this permission:

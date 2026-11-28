@@ -9,7 +9,7 @@ import { resolveTrustedWindowsTool } from "./windowsSystemTools.js";
 const execFileAsync = promisify(execFile);
 
 /** Default GitHub repository that publishes the standalone runtime assets. */
-export const DEFAULT_RELEASE_REPO = "arul28/ADE";
+export const DEFAULT_RELEASE_REPO = "arul28/DAEX";
 
 /**
  * Asset naming and URL scheme, mirrored from

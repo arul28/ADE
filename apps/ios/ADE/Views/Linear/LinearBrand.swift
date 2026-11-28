@@ -359,7 +359,7 @@ func linearPrMenuTitle(_ pr: LinearIssuePullRequest) -> String {
   return "\(number) \(title)"
 }
 
-/// `Open · arul28/ADE`.
+/// `Open · arul28/DAEX`.
 func linearPrMenuSubtitle(_ pr: LinearIssuePullRequest) -> String {
   var parts: [String] = []
   let state = linearPrState(pr)
