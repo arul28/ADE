@@ -564,10 +564,13 @@ settings (`scripts/cloud-owner.mjs set ...`). The shared contract is the
   - `automation`: an automation's chat has work in hand.
   - `outside_agent`: an outside agent (DAEX MCP) sent a message through the
     account queue, or made the computer (a create or copy with outside-agent
-    metadata). It holds until the brain's idle report after the first busy
-    report that follows the message (the turn it began), whatever the order of
-    other reports; with no busy report at all, 30 minutes. The computer's
-    sleep clears it.
+    metadata). It holds until the brain's first report with no agent running
+    and no full-price work after the first report with an agent running that
+    follows the message (the turn it began), whatever the order of other
+    reports; with no turn seen at all, 30 minutes. The brain's busy flag
+    doesn't decide it: a waiting provider sign-in or a lane launch keeps the
+    computer awake but doesn't hold the full price. The computer's sleep
+    clears it.
   - Not detected (a decision: that process list also decides what keeps a
     computer awake): Pi, Qwen, Kimi, Grok, Copilot, Devin and Antigravity
     started by hand in a plain shell, and a hand-started CLI that runs under
