@@ -70,12 +70,28 @@ export function copilotSessionApproval(promptRequest: unknown): SessionApproval 
 }
 
 /**
+ * The broader "Allow for this session" a URL prompt can offer: Copilot's
+ * `parentDomainPattern` (runtime 1.0.112+), a wildcard over the site's
+ * registrable domain and its subdomains such as `https://*.example.com`,
+ * returned as the approval's domain. Copilot leaves it out where it is not
+ * safe (IP addresses, private names, public suffixes, sandbox bypass), and
+ * then so does ADE. Session-only: Copilot never saves it.
+ */
+export function copilotParentDomainApproval(promptRequest: unknown): SessionApproval | null {
+  const prompt = record(promptRequest);
+  if (!prompt || prompt.kind !== "url") return null;
+  const pattern = text(prompt.parentDomainPattern);
+  return pattern ? { kind: "approve-for-session", domain: pattern } : null;
+}
+
+/**
  * The option label for a session approval, naming what it covers: Copilot's
  * `read`, `write` and `memory` rules cover every request of that kind for the
  * rest of the session, not only the one on the card.
  */
 export function copilotSessionApprovalLabel(approval: SessionApproval): string {
-  if (approval.domain) return `Allow ${approval.domain} for this session`;
+  // A parent-domain pattern reads without its default `https://`.
+  if (approval.domain) return `Allow ${approval.domain.replace(/^https:\/\//, "")} for this session`;
   const rule = approval.approval;
   switch (rule?.kind) {
     case "commands":

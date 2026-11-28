@@ -73,6 +73,13 @@ export type CursorSdkBridge = {
         meta?: CursorSdkRuntimeMeta,
       ) => void)
     | null;
+  /** The local agent's transport retry state (worker `connection_state`). */
+  onConnectionState?:
+    | ((
+        event: { state: "connected" | "reconnecting"; attempt?: number },
+        meta?: CursorSdkRuntimeMeta,
+      ) => void)
+    | null;
   onHookRequest: ((request: CursorSdkHookRequest) => Promise<CursorSdkHookDecision>) | null;
   /** The hook behind an `onHookRequest` stopped waiting; its answer can no longer be delivered. */
   onHookAbandoned: ((requestId: string) => void) | null;
@@ -154,7 +161,14 @@ export const CURSOR_SDK_REPLACE_WAIT_MS =
 export const MAX_CURSOR_SDK_SOCKET_PATH_BYTES = 100;
 /** Fallback socket root when the platform tmpdir is too deep to bind under. */
 const SHORT_SOCKET_ROOT = "/tmp";
+/**
+ * Stripped from the worker's environment, matched without regard to case.
+ * `@cursor/sdk` (1.4+) reads its key as `GROK_BUILD_API_KEY`, then
+ * `CURSOR_API_KEY`, and matches those names case-insensitively, so a stray
+ * key in any spelling would outrank the user's ADE sign-in.
+ */
 const CURSOR_SDK_WORKER_ENV_DENYLIST = [
+  "GROK_BUILD_API_KEY",
   "CURSOR_API_KEY",
   "CURSOR_AUTH_TOKEN",
   "ADE_HOME",
@@ -174,6 +188,7 @@ const CURSOR_SDK_WORKER_ENV_DENYLIST = [
   "ADE_ALLOW_LOCAL_RELEASE_SERVICE_INSTALL",
   "ELECTRON_RUN_AS_NODE",
 ] as const;
+const CURSOR_SDK_WORKER_ENV_DENYSET: ReadonlySet<string> = new Set(CURSOR_SDK_WORKER_ENV_DENYLIST);
 const moduleDir =
   typeof __dirname === "string"
     ? __dirname
@@ -232,8 +247,8 @@ function socketPathFor(
 
 export function sanitizeCursorSdkWorkerBaseEnv(base: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const env = { ...base };
-  for (const key of CURSOR_SDK_WORKER_ENV_DENYLIST) {
-    delete env[key];
+  for (const key of Object.keys(env)) {
+    if (CURSOR_SDK_WORKER_ENV_DENYSET.has(key.toUpperCase())) delete env[key];
   }
   return env;
 }
@@ -911,6 +926,13 @@ async function createCursorSdkConnection(args: Parameters<typeof acquireCursorSd
     }
     if (message.type === "hook_abandoned") {
       bridge.onHookAbandoned?.(message.requestId);
+      return;
+    }
+    if (message.type === "connection_state") {
+      bridge.onConnectionState?.(
+        { state: message.state, ...(message.attempt != null ? { attempt: message.attempt } : {}) },
+        { runtime: message.runtime, runId: message.runId, agentId: message.agentId },
+      );
       return;
     }
     if (message.type === "hook_request") {

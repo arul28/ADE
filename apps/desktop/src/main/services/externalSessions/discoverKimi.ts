@@ -32,17 +32,20 @@ import {
 } from "./discoverAcpShared";
 
 /**
- * Kimi Code (0.39.1).
+ * Kimi Code (written against 0.39.1; layout re-checked on 2.3.1 and 2.8.1).
  *
- * UNVERIFIED AGAINST REAL SESSIONS: no Kimi session existed on the machine this
- * was written on, so the layout and record shapes below come from reading the
- * shipped `kimi` bundle, not from real files. Every read is defensive — any
- * missing or unexpected piece yields a thinner row or no row, never a throw.
+ * The layout below was read from the shipped `kimi` bundle and, on 2.3.1 and
+ * 2.8.1, from no-prompt sessions in a scratch home; no real prompted session
+ * was available. Every read is defensive — any missing or unexpected piece
+ * yields a thinner row or no row, never a throw.
  *
  * Layout (`KIMI_CODE_HOME`, default `~/.kimi-code`):
  *
- * - `workspaces.json` — `{ workspaces: { "wd_<slug>_<sha256(root)[:12]>":
- *   { root, name, created_at, last_opened_at } } }`
+ * - `projects.json` (2.8+) — `{ schema_version: 2, projects: {
+ *   "wd_<slug>_<sha256(root)[:12]>": { root, name, kind, … } } }`, migrated
+ *   once from `workspaces.json` — `{ workspaces: { "wd_…":
+ *   { root, name, created_at, last_opened_at } } }`, which older builds write.
+ *   See {@link readKimiWorkspaceRoots}.
  * - `session_index.jsonl` — `{ sessionId, sessionDir, workDir }` rows, and
  *   `{ sessionId, deleted: true }` tombstones.
  * - `sessions/<workspaceId>/<sessionId>/state.json` — `{ title, customTitle,
@@ -65,12 +68,21 @@ function kimiHomes(args: ExternalSessionDiscoveryArgs): Array<{ home: string; co
   ], (entry) => entry.home);
 }
 
-function readWorkspaceRoots(home: string): Map<string, string> {
+/**
+ * Kimi's workspace registry, `bucket id -> root`. Kimi 2.8 moved it from
+ * `workspaces.json` (`{ workspaces: { … } }`) to `projects.json`
+ * (`{ schema_version: 2, projects: { … } }`): it migrates once and leaves the
+ * old file behind, and an older Kimi on the same home keeps writing the old
+ * one. Both are read; `projects.json` wins for an id in both.
+ */
+export function readKimiWorkspaceRoots(home: string): Map<string, string> {
   const roots = new Map<string, string>();
-  const workspaces = asRecord(readSmallJson(path.join(home, "workspaces.json"), 1024 * 1024)?.workspaces);
-  for (const [id, value] of Object.entries(workspaces ?? {})) {
-    const root = asString(asRecord(value)?.root);
-    if (root) roots.set(id, root);
+  for (const [file, key] of [["projects.json", "projects"], ["workspaces.json", "workspaces"]] as const) {
+    const entries = asRecord(readSmallJson(path.join(home, file), 4 * 1024 * 1024)?.[key]);
+    for (const [id, value] of Object.entries(entries ?? {})) {
+      const root = asString(asRecord(value)?.root);
+      if (root && !roots.has(id)) roots.set(id, root);
+    }
   }
   return roots;
 }
@@ -180,7 +192,7 @@ function listKimiCandidates(
   lookupId: string | null,
 ): KimiCandidate[] {
   const sessionsDir = path.join(home, "sessions");
-  const workspaceRoots = readWorkspaceRoots(home);
+  const workspaceRoots = readKimiWorkspaceRoots(home);
   const candidates: KimiCandidate[] = [];
   for (const workspaceEntry of safeReadDir(sessionsDir)) {
     if (!workspaceEntry.isDirectory()) continue;

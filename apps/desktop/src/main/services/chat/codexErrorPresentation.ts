@@ -99,7 +99,8 @@ export function presentCodexTurnError(args: {
   const technicalDetail = [args.message.trim(), args.detail?.trim()].filter(Boolean).join("\n");
   const detail = technicalDetail ? { technicalDetail } : {};
   const model = args.model?.trim();
-  switch (codexErrorKind(args.errorInfo)) {
+  const kind = codexErrorKind(args.errorInfo);
+  switch (kind) {
     case "modelnotfound":
       return {
         title: "Model not available",
@@ -112,6 +113,33 @@ export function presentCodexTurnError(args: {
         title: "No capacity available",
         body: "OpenAI's policy limits which servers can run this request, and none of them has room right now.",
         nextAction: "Retry in a few minutes, or choose another model.",
+        ...detail,
+      };
+    // Since 0.172 an API spend limit names its scope. A spend limit does not
+    // reset on a short window, so these are never usage limits (no auto-retry).
+    case "apikeyspendlimitexceeded":
+    case "projectspendlimitexceeded":
+    case "organizationspendlimitexceeded": {
+      const scope = kind === "apikeyspendlimitexceeded" ? "API key" : kind === "projectspendlimitexceeded" ? "project" : "organization";
+      return {
+        title: "API spend limit reached",
+        body: `The OpenAI ${scope} this chat uses has reached its spend limit.`,
+        nextAction: "Raise the limit on the OpenAI platform, or sign in to Codex with ChatGPT instead.",
+        ...detail,
+      };
+    }
+    case "cyberpolicy":
+      return {
+        title: "Blocked by OpenAI's security safeguards",
+        body: "OpenAI stopped this request because it looked like risky cybersecurity work.",
+        nextAction: "Rephrase the request. For authorized security work, try Daybreak for this chat if your account offers it.",
+        ...detail,
+      };
+    case "biopolicy":
+      return {
+        title: "Blocked by OpenAI's safety safeguards",
+        body: "OpenAI stopped this request because it touched on biological safety risks.",
+        nextAction: "Rephrase the request, or start a new chat.",
         ...detail,
       };
     default:

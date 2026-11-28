@@ -6,9 +6,9 @@
  * `session/new`, the chat's model, one `session/prompt`, then the process
  * tree is killed (the dialect's spawn plan and `createAcpConnection` give it
  * the same environment and per-launch scratch directory a chat gets, and the
- * scratch directory goes when the process exits). A permission request is
- * always refused: nobody watches a background job, and everything it needs is
- * in the prompt.
+ * scratch directory goes when the process exits). The session runs in the
+ * agent's ask-first mode and a permission request is always refused: nobody
+ * watches a background job, and everything it needs is in the prompt.
  */
 
 import { isAcpAuthError, acpProbeConfigHome } from "../../ai/acpAuthProbe";
@@ -58,6 +58,19 @@ export async function runAcpOneShotPrompt(args: {
       }
       const sessionId = typeof created?.sessionId === "string" ? created.sessionId : null;
       if (!sessionId) throw new Error(`${dialect.displayName} opened no session.`);
+
+      // The agent's ask-first mode, whatever mode a session opens in. agy's
+      // terminal default became Auto in 1.5.7, where nothing asks; its ACP
+      // sessions still open in `default` (verified 1.5.19), so this is a guard.
+      const askMode = dialect.nativeModeValue?.("default") ?? null;
+      const setConfig = behaviorOf(dialect.sessionConfig);
+      if (askMode && setConfig) {
+        const mode = resolveAcpConfigValue(normalizeAcpConfigOptions(created?.configOptions), "mode", askMode);
+        if (mode.kind === "advertised" && !mode.current) {
+          const call = setConfig({ sessionId, configId: "mode", value: mode.value });
+          await connection.request(call.method, call.params);
+        }
+      }
 
       if (args.modelToken) {
         const optionId = dialect.modelConfigOptionId ?? "model";

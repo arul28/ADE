@@ -31,18 +31,24 @@
  *    `x.ai/yolo_mode_changed` is method-not-found on 1.0.13. The working kill
  *    switch is `_GROK_CLAUDE_MARKER_OVERRIDE=1` in the child environment, and
  *    it only works together with `--permission-mode`. Both halves and the risk
- *    they carry are documented in `shared/grokSupervision.ts`.
+ *    they carry are documented in `shared/grokSupervision.ts`. Re-checked on
+ *    1.0.92 (Windows): with `defaultMode: "bypassPermissions"` in the Claude
+ *    settings under `USERPROFILE`, `grok inspect` lists that file as a
+ *    permission source without the marker and none with it, and a write and
+ *    a delete both still asked.
  * 2. `_meta.clientIdentifier: "ade"` must be stamped at `initialize`.
  * 3. `x.ai/session_notification` with `pending_interaction{kind:"permission"}`
  *    is a spinner hint, not a permission request. Never answer it. The same
  *    method carries Grok's usage, so its reader maps that payload to nothing.
  * 4. Read, Grep, and WebSearch never prompt. They are safe commands. Silence
- *    for reads is correct behavior, not a missing prompt.
+ *    for reads is correct behavior, not a missing prompt. Grok also runs
+ *    commands it judges safe in the workspace (`echo`, `mkdir`) without
+ *    asking, on 1.0.46 and 1.0.92 alike; a delete asks.
  * 5. The permission option ids depend on the tool. A write offers
  *    `allow-edits-session`, `allow-once`, and `reject-once`; an execute offers
  *    `always-allow`, `allow-once`, `reject-once`, and `reject-always`
- *    (measured on 1.0.41 and 1.0.46). The permission bridge classifies every
- *    id it sees, so an unrecognized id still lands on a safe kind.
+ *    (measured on 1.0.41, 1.0.46 and 1.0.92). The permission bridge classifies
+ *    every id it sees, so an unrecognized id still lands on a safe kind.
  * 6. `session/cancel` as a REQUEST answers -32601. Send it as a notification.
  * 7. Usage does not arrive as `usage_update`. Per-response usage, turn totals,
  *    subagents, compaction, and the model catalog ride xAI extension
@@ -65,7 +71,12 @@
  *    served `grok-4.7-build-fast`. There is no `mode` option. Builds before
  *    1.0.40 advertise no `reasoning_effort` option, so the spawn flag still
  *    carries the effort for them. The option ids and the model list are the
- *    same on 1.0.41 and 1.0.46; no context-window option reaches ACP.
+ *    same on 1.0.41, 1.0.46 and 1.0.92 (1.0.92 opens at `high` effort); no
+ *    context-window option reaches ACP.
+ * 11. Images (1.0.92 advertises `promptCapabilities.image`; 1.0.46 did not).
+ *    An inline PNG reached grok-4.6, grok-4.7 and grok-4.7-build-fast, which
+ *    described it correctly. grok-4.5 drops it and answers as if it saw
+ *    something else, so the degradation note names it.
  */
 
 import {
@@ -79,6 +90,7 @@ import {
 import {
   ADE_CLIENT_INFO,
   extensionMethodVariants,
+  inlineImagePrompt,
   standardClose,
   standardLoad,
   standardResume,
@@ -232,7 +244,7 @@ export const grokDialect = defineAcpDialect({
   },
 
   degradationNotes: [
-    "Grok does not accept image or audio attachments.",
+    "Grok does not accept audio attachments, and Grok 4.5 cannot see images. Use Grok 4.6 or newer for images.",
   ],
 
   usage: capability(({ promptResponse }) =>
@@ -251,8 +263,8 @@ export const grokDialect = defineAcpDialect({
   sessionConfig: capability(standardSetConfigOption),
   modelSelection: capabilityAbsent,
   mcpInjection: capability(transportGatedMcpInjection),
-  // No image or audio prompt support.
-  imagePrompts: capabilityAbsent,
+  // Inline images (1.0.92, rule 11). No audio.
+  imagePrompts: capability(inlineImagePrompt),
   configOptionIds: GROK_CONFIG_OPTION_IDS,
   // A clear puts back the effort the session opened with. A failed set is
   // logged, and the session keeps running on its own effort.

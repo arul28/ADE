@@ -1,22 +1,27 @@
 /**
  * Antigravity's tool-call quirks, corrected before ADE reads an update.
- * Each one was seen on the wire (agy 1.5.6, Windows x64, 2026-11-12):
+ * Each one was seen on the wire (agy 1.5.6, Windows x64, 2026-11-12; the
+ * path and command ones again on 1.5.19, 2026-11-28):
  *
  * - An edit's finished update names its file as a URL path, `/C:/Users/…`,
  *   where the permission request had `C:\Users\…`. A leading slash before a
  *   drive letter is dropped, so the row links to the real file.
- * - `write_file`'s finished diff gives one newline more than the file got
- *   (`alpha\n\n` for a file holding `alpha\n`). Its `Content` argument is
- *   what was written, so a new file's text comes from there.
+ * - `write_file`'s finished diff gave one newline more than the file got
+ *   (`alpha\n\n` for a file holding `alpha\n`; fixed in 1.5.9 by its release
+ *   notes). Its `Content` argument is what was written, so a new file's text
+ *   still comes from there.
  * - An edit's diff is only the replaced snippet (`oldText` "alpha", `newText`
  *   "beta"), so a hunk would always sit at line 1. When the edit has finished
  *   and the new snippet occurs exactly once in the file, the diff becomes the
  *   whole file before and after, so the hunk lands on its real lines. Any
  *   doubt (several matches, a large or unreadable file) keeps the snippet.
  * - `run_command` output starts with a header ("Created At: …", "Completed
- *   At: …", "Command exited with code N."), then "Command output:" and the
- *   output, or "No output from the command.". The row shows the output; the
- *   exit code is in `rawOutput.exit_code` and goes on the row.
+ *   At: …", "Command exited with code N."; a command that went to the
+ *   background has no time lines), then "Command output:" and the output, or
+ *   "No output from the command.". The row shows the output; the exit code
+ *   is in `rawOutput.exit_code` and goes on the row.
+ * - File reads (800 lines at most) and MCP output (cut at about 10 KB) come
+ *   in the finished update since 1.5.19, with no header; they are left as is.
  */
 
 import fs from "node:fs";
@@ -27,7 +32,7 @@ import type { AcpSessionUpdate, AcpToolCallContent } from "../acpProtocolTypes";
 const EDIT_LOCATE_MAX_BYTES = 512 * 1024;
 
 const WINDOWS_URL_PATH = /^\/([A-Za-z]:[\\/])/;
-const COMMAND_HEADER = /^Created At: [^\n]*\nCompleted At: [^\n]*\nCommand exited with code -?\d+\.\n\n/;
+const COMMAND_HEADER = /^(?:Created At: [^\n]*\nCompleted At: [^\n]*\n)?Command exited with code -?\d+\.\n\n/;
 const COMMAND_OUTPUT = "Command output:\n";
 const NO_OUTPUT = "No output from the command.";
 

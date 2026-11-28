@@ -34,6 +34,7 @@ import {
   PI_FALLBACK_THINKING_LEVEL,
   createPiSettingsManager,
   isPiThinkingLevel,
+  keepPiCacheWarmingDuringRuns,
   piDefaultThinkingLevel,
   resolvePiExactModel,
 } from "./piSdkSelection";
@@ -100,6 +101,7 @@ let disposed = false;
 let loadedExtensions: Array<{ id: string; name?: string | null }> = [];
 let ungateableTools: string[] = [];
 let extensionsError: string | null = null;
+let modelsError: string | null = null;
 const uiBridge: PiUiBridge = createPiUiBridge(post, () => randomUUID());
 const piAuth = createPiWorkerAuth({
   getModelRuntime: () => modelRuntime as Record<string, unknown> | null,
@@ -447,6 +449,7 @@ function ready(): PiSdkReady {
     ...(providerId ? { account: accountReader.accountFor(providerId) } : {}),
     extensions: loadedExtensions,
     extensionsError,
+    ...(modelsError ? { modelsError } : {}),
     ungateableTools,
     ...(Array.isArray(activeTools)
       ? { activeTools: activeTools.filter((tool): tool is string => typeof tool === "string" && tool.length > 0) }
@@ -609,6 +612,11 @@ async function initWorker(init: PiSdkWorkerInit): Promise<PiSdkReady> {
     modelsPath: path.join(init.agentDir, "models.json"),
     modelsStorePath: path.join(init.agentDir, "models-store.json"),
   }) as PiRuntime;
+  // A broken models.json otherwise only shows up later as "model not found".
+  const readModelsError = (modelRuntime as Record<string, unknown>).getError;
+  modelsError = typeof readModelsError === "function"
+    ? nonEmpty((readModelsError as Callable).call(modelRuntime))
+    : null;
 
   if (init.inventoryOnly) {
     const result = ready();
@@ -643,6 +651,7 @@ async function initWorker(init: PiSdkWorkerInit): Promise<PiSdkReady> {
       } });
     }
   }
+  keepPiCacheWarmingDuringRuns(pi.SettingsManager, settingsManager);
   defaultThinkingLevel = piDefaultThinkingLevel(settingsManager);
   // Without a settings manager ADE cannot pin `projectTrusted`, and Pi's own
   // default would trust the checkout — so extensions stay off rather than
@@ -874,6 +883,20 @@ async function disposeWorker(): Promise<void> {
     }
   } catch {
     // ignore
+  }
+  // An OAuth refresh in flight may already have spent the old single-use
+  // refresh token; exiting before Pi saves the new one loses the sign-in.
+  try {
+    const settle = (modelRuntime as Record<string, unknown> | null)?.settleCredentialWrites;
+    if (typeof settle === "function") {
+      // Capped, so a token endpoint that never answers cannot keep the worker alive.
+      await Promise.race([
+        Promise.resolve((settle as Callable).call(modelRuntime)),
+        new Promise<void>((resolve) => setTimeout(resolve, 15_000).unref()),
+      ]);
+    }
+  } catch {
+    // A failed write is Pi's to report; disposal goes on.
   }
   session = null;
   sessionManager = null;

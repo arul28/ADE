@@ -64,7 +64,7 @@ let droidSdkGenCounter = 0;
 const pools = new Map<string, { ref: number; generation: number; pooled: DroidSdkPooled }>();
 const pendingInits = new Map<string, Promise<DroidSdkPooled>>();
 const STALE_INIT_RETRY_LIMIT = 2;
-// @factory/droid-sdk 0.9.x's ProcessTransport.close() gives `droid` a 2s grace
+// @factory/droid-sdk's ProcessTransport.close() (0.9.x through 0.11) gives `droid` a 2s grace
 // period before escalating to SIGKILL; force-kill the worker only after that
 // grace plus headroom, or the worker dies mid-close and leaves `droid` behind.
 const WORKER_FORCE_KILL_DELAY_MS = 6_000;

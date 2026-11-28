@@ -1,4 +1,4 @@
-import { isSandboxUnsupportedFailureText } from "../../../shared/chatErrorPresentation";
+import { isSandboxUnsupportedFailureText, type ChatErrorPresentation } from "../../../shared/chatErrorPresentation";
 
 export type CursorSdkChatMode = "agent" | "ask" | "plan";
 export type CursorSdkApprovalPolicy = "on-request" | "read-only" | "never";
@@ -13,9 +13,41 @@ export type CursorSdkErrorDetail = {
   operation?: string;
   endpoint?: string;
   name?: string;
+  /** The server's retry hint (`CursorSdkError.retryAfterMs`, @cursor/sdk 1.5+). */
+  retryAfterMs?: number;
+  /** Unix seconds when the rate-limit window resets (`RateLimitError.rateLimit.reset`, `X-RateLimit-Reset`). */
+  rateLimitReset?: number;
 };
 
-export type CursorSdkErrorKind = "auth" | "rate_limit" | "network" | "busy" | "not_found" | "configuration" | "unknown";
+/**
+ * "Cursor's limit resets in about 5 minutes." from a rate-limit error's retry
+ * hint or reset time, or null when it carries neither. Relative on purpose: the
+ * chat may be read on another machine in another time zone.
+ */
+export function cursorSdkRateLimitResetText(
+  detail: Pick<CursorSdkErrorDetail, "retryAfterMs" | "rateLimitReset"> | null | undefined,
+  now: number = Date.now(),
+): string | null {
+  const waitMs = detail?.retryAfterMs != null && detail.retryAfterMs > 0
+    ? detail.retryAfterMs
+    : detail?.rateLimitReset != null
+      ? detail.rateLimitReset * 1000 - now
+      : null;
+  if (waitMs == null || !Number.isFinite(waitMs) || waitMs <= 0) return null;
+  const minutes = Math.ceil(waitMs / 60_000);
+  const hours = Math.round(waitMs / 3_600_000);
+  const days = Math.round(waitMs / 86_400_000);
+  const when = waitMs < 60_000
+    ? "in under a minute"
+    : minutes < 90
+      ? `in about ${minutes} minute${minutes === 1 ? "" : "s"}`
+      : hours < 36
+        ? `in about ${hours} hours`
+        : `in about ${days} days`;
+  return `Cursor's limit resets ${when}.`;
+}
+
+export type CursorSdkErrorKind = "auth" | "rate_limit" | "network" | "busy" | "not_found" | "configuration" | "mcp_policy" | "unknown";
 
 export type CursorSdkPermissionPolicy = {
   chatMode: CursorSdkChatMode;
@@ -464,6 +496,20 @@ export type CursorSdkWorkerResponse =
    * ADE retires the approval card instead of leaving it pending.
    */
   | { type: "hook_abandoned"; requestId: string }
+  /**
+   * The local agent's transport retry changed state (`local.onConnectionStateChange`,
+   * @cursor/sdk 1.4.2+). `reconnecting` comes after the SDK's stall detector
+   * gave up on the attempt; `connected` once the retried attempt makes progress.
+   * A healthy run never sends either.
+   */
+  | {
+      type: "connection_state";
+      runtime: "local";
+      state: "connected" | "reconnecting";
+      attempt?: number;
+      agentId?: string;
+      runId?: string;
+    }
   | { type: "log"; level: "debug" | "info" | "warn" | "error"; message: string; detail?: unknown };
 
 /**
@@ -624,11 +670,44 @@ export function isCursorSdkBusyErrorText(text: string | null | undefined): boole
     || lower.includes("already running another task");
 }
 
+/**
+ * `@cursor/sdk` 1.5+ fails the local agent with `InlineMcpServersBlockedError`
+ * when the Cursor team's MCP policy refuses a server passed in `mcpServers`,
+ * which is how ADE hands Cursor its own tools. The text is
+ * "Inline mcpServers were rejected by team MCP policy and were not started:
+ * <name> (<reason>): <message>".
+ */
+export function isCursorSdkInlineMcpBlockedText(...texts: Array<string | null | undefined>): boolean {
+  const joined = texts.filter(Boolean).join("\n").toLowerCase();
+  return joined.includes("inlinemcpserversblockederror")
+    || joined.includes("inline mcpservers were rejected by team mcp policy");
+}
+
+/** Card for a chat Cursor refused to start because team policy blocked ADE's tools. */
+export function presentCursorSdkInlineMcpBlocked(args: {
+  message?: string | null;
+  detail?: string | null;
+}): ChatErrorPresentation {
+  const technical = [args.message, args.detail]
+    .map((line) => line?.trim())
+    .filter((line, index, all): line is string => Boolean(line) && all.indexOf(line) === index)
+    .join("\n");
+  return {
+    title: "Cursor blocked ADE's tools",
+    body: "Your Cursor team's MCP policy blocked the tools ADE gives this chat, so Cursor did not start it.",
+    nextAction: "Ask a Cursor team admin to allow these MCP servers, or use another provider for this chat.",
+    ...(technical ? { technicalDetail: technical } : {}),
+  };
+}
+
 export function classifyCursorSdkErrorText(
   ...texts: Array<string | null | undefined>
 ): CursorSdkErrorKind {
   const joined = texts.filter(Boolean).join("\n").toLowerCase();
   if (!joined) return "unknown";
+  // First: the policy's own reason is quoted in the text and can contain any
+  // word the matchers below look for ("forbidden", "network", "429").
+  if (isCursorSdkInlineMcpBlockedText(joined)) return "mcp_policy";
   if (isCursorSdkBusyErrorText(joined)) return "busy";
   if (isCursorSdkBackoffErrorText(joined) || isCursorSdkUsageExhaustedText(joined)) return "rate_limit";
   if (isCursorSdkTransportErrorText(joined)) return "network";

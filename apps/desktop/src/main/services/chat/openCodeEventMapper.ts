@@ -326,7 +326,11 @@ export function createOpenCodeTurnMapper(args: {
       }
       case "session.retry.scheduled": {
         const data = event.data;
-        const delayMs = Math.max(0, data.at - Date.now());
+        // The provider's own wait (2.1.2+) when it gave one; else the scheduled time.
+        const providerDelayMs = data.error?.retryAfterMs;
+        const delayMs = typeof providerDelayMs === "number" && providerDelayMs > 0
+          ? providerDelayMs
+          : Math.max(0, data.at - Date.now());
         return [{
           liveOnly: true,
           event: {

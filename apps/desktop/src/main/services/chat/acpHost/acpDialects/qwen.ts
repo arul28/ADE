@@ -1,29 +1,35 @@
 /**
  * Qwen Code dialect. `qwen --acp`, npm package `@qwen-code/qwen-code`.
  *
- * Live handshakes on 0.22.3 and 0.25.0 are identical apart from the version
- * string: `loadSession`, session list/resume, image + audio prompts, MCP
- * http/sse, `session/set_config_option` for mode/model/reasoning_effort.
+ * Live handshakes on 0.22.3, 0.25.0 and 0.28.7 are identical apart from the
+ * version string: `loadSession`, session list/resume, image + audio prompts,
+ * MCP http/sse, `session/set_config_option` for mode/model/reasoning_effort.
  * Slash via `available_commands_update`. The 0.24.0 handshake captured earlier
- * had the same shape.
+ * had the same shape. 0.28.7 resumes and loads a 0.25.0 session in the same
+ * home, and its `session/new` adds a `workflow_mode` option and a
+ * `_meta.generatedUi` status (MCP Apps, off unless the client sends
+ * `clientCapabilities._meta["qwen.mcpAppHost"]`); ADE uses neither yet.
  *
- * Neither 0.22.3 nor 0.25.0 advertises `session/close`, and a dummy
- * `session/close` is -32601 on both. Ending a chat therefore ends the process
+ * None of 0.22.3, 0.25.0 and 0.28.7 advertises `session/close`, and a dummy
+ * `session/close` is -32601 on all. Ending a chat therefore ends the process
  * (one process per session), using the private-process posture required by
  * this dialect. Qwen follows the handshake so leaked agent sessions cannot pile
  * up in a pooled process.
  *
- * Cancel is a **notification**, not a request: both versions answer a
- * `session/cancel` request with -32601 and register only the notification
+ * Cancel is a **notification**, not a request: every version answers a
+ * `session/cancel` request with -32601 and registers only the notification
  * handler. ADE sends the notification directly.
  *
  * `QWEN_HOME` names the config directory, in the same shape as `CODEX_HOME`.
  *
- * `qwen auth` is removed. Unauthenticated `session/new` is
- * "Authentication required: Use Qwen Code CLI to authenticate first."
- * (-32000) on both versions. The advertised method set varies by version:
- * 0.22.3 and 0.25.0 advertise only `openai`, while 0.24.0 also advertised
- * `openai-responses` (all use `OPENAI_API_KEY`). ADE selects the stable
+ * `qwen auth` is removed. Unauthenticated `session/new` is -32000
+ * "Authentication required: Use Qwen Code CLI to authenticate first." on
+ * 0.22.3 and 0.25.0, and "Authentication required: Use /auth to sign in or
+ * configure a model first." on 0.28.7; ADE matches the shared prefix. The
+ * advertised method set varies by version: 0.22.3, 0.25.0 and 0.28.7
+ * advertise only `openai`, while 0.24.0 also advertised `openai-responses`
+ * (all use `OPENAI_API_KEY`). The `qwen-oauth` and `qwen-subscription`
+ * (0.26.8+) sign-ins happen in the TUI's `/auth`, not over ACP. ADE selects the stable
  * `openai` probe, which every version advertises, and does not write
  * `~/.qwen`, reusing whatever the Qwen CLI already has.
  *
@@ -45,7 +51,7 @@
  *
  * ## Model selection
  *
- * Verified with no-prompt sessions on 0.22.3 and 0.25.0: `session/new`
+ * Verified with no-prompt sessions on 0.22.3, 0.25.0 and 0.28.7: `session/new`
  * advertises the `model` option with the suffixed ids of the models in Qwen's
  * settings. `session/set_config_option` takes the suffixed id and the bare id
  * (`gpt-5.5`) alike. A model that is not configured for the auth type is
@@ -81,7 +87,11 @@ import { createQwenUsageLedger } from "./qwenUsageLedger";
 import { QWEN_SYSTEM_DEFAULTS_PATH_ENV } from "./qwenSkillDefaults";
 import { pinnedToolSelfUpdateEnv } from "../../../../../shared/pinnedToolSpawnEnv";
 
-/** Config option ids Qwen exposes through `session/set_config_option`. */
+/**
+ * Config option ids ADE sets through `session/set_config_option`. Qwen 0.26.3+
+ * also advertises `workflow_mode` (off/on); ADE leaves it alone on purpose for
+ * now, so a session keeps Qwen's own default.
+ */
 export const QWEN_CONFIG_OPTION_IDS = ["mode", "model", "reasoning_effort"] as const;
 
 /** Qwen's `reasoning_effort` value that clears a session-scoped effort. */
@@ -130,7 +140,7 @@ export const qwenDialect = defineAcpDialect({
   binaryNames: ["qwen"],
   buildSpawnPlan,
 
-  // Both 0.22.3 and 0.25.0 register `session/cancel` only as a notification and
+  // 0.22.3, 0.25.0 and 0.28.7 register `session/cancel` only as a notification and
   // answer the request form with -32601, so ADE sends the notification directly.
   cancelStyle: "notification",
   // The skill-defaults path is a pool key for the same reason the config home
@@ -145,7 +155,7 @@ export const qwenDialect = defineAcpDialect({
     "OPENAI_API_KEY",
     "DASHSCOPE_API_KEY",
   ],
-  // 0.22.3/0.24.0/0.25.0 have no `session/close`. A process may never be shared.
+  // 0.22.3/0.24.0/0.25.0/0.28.7 have no `session/close`. A process may never be shared.
   oneProcessPerSession: true,
   advertiseFsCapability: false,
   advertiseTerminalCapability: false,
@@ -192,7 +202,7 @@ export const qwenDialect = defineAcpDialect({
   imagePrompts: capability(inlineImagePrompt),
   configOptionIds: QWEN_CONFIG_OPTION_IDS,
   // `default` is Qwen's own value for "no session-scoped effort". 0.22.3
-  // advertises it; 0.25.0 dropped it from the choices but still accepts it and
+  // advertises it; 0.25.0 and 0.28.7 leave it out of the choices but still accept it and
   // resets to the model's default effort (`_meta.qwenCode/reasoning.defaultEffort`,
   // `medium` for gpt-5.5). ADE sends `default` for every clear, also when the
   // session does not list it, so a resumed session cannot keep an older effort.

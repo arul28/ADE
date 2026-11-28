@@ -37,7 +37,7 @@ import {
   peekOpenCodeAuthMethods,
   probeOpenCodeProviderInventory,
 } from "./openCodeInventory";
-import { acquireOpenCodeServer, peekOpenCodeServerUrl, type OpenCodeServerLease } from "./openCodeServer";
+import { acquireOpenCodeServer, peekOpenCodeServerUrl, waitForOpenCodeCatalog, type OpenCodeServerLease } from "./openCodeServer";
 
 /** OAuth completion poll cadence. */
 const POLL_INTERVAL_MS = 2_000;
@@ -172,7 +172,9 @@ export async function listAuthMethods(deps: OpenCodeAuthDeps): Promise<{ methods
   if (cached) return { methods: cached };
   const lease = await acquireAuthLease(deps);
   try {
-    const listed = await lease.client.integration.list({ location: { directory: deps.projectRoot } });
+    const location = { directory: deps.projectRoot };
+    await waitForOpenCodeCatalog(lease.client, location);
+    const listed = await lease.client.integration.list({ location });
     return { methods: openCodeAuthMethodsFromIntegrations(listed.data) };
   } finally {
     lease.release();
@@ -255,9 +257,10 @@ export async function startOAuth(
   const location = { directory: deps.projectRoot };
   let handedOff = false;
   try {
-    // `integration.list` waits until this location's catalog has loaded;
-    // `integration.get` does not, and just after a start it reports a real
-    // provider as missing.
+    // Just after a start the integrations of plugins that have not loaded
+    // yet are missing, and `integration.list` stopped waiting for them in
+    // 2.2.7, so the location's plugins settle first.
+    await waitForOpenCodeCatalog(lease.client, location);
     const listed = await lease.client.integration.list({ location });
     const integration = listed.data.find((entry) => entry.id === providerId);
     if (!integration) throw new Error(`OpenCode does not offer a sign-in for ${providerId}.`);

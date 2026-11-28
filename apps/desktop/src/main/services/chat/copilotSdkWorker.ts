@@ -7,16 +7,28 @@ import type {
   CopilotSdkWorkerResponse,
   CopilotSdkWaiterType,
 } from "./copilotSdkProtocol";
-import { COPILOT_SDK_WAITERS } from "./copilotSdkProtocol";
+import { COPILOT_PERSON_ATTRIBUTED_WAITERS, COPILOT_SDK_WAITERS } from "./copilotSdkProtocol";
 import { loadCopilotSdk } from "../ai/copilotSdkLoader";
 
 type Client = InstanceType<typeof CopilotSdk.CopilotClient>;
 type Session = Awaited<ReturnType<Client["createSession"]>>;
 type ReasoningEffort = NonNullable<CopilotSdk.SessionConfig["reasoningEffort"]>;
-const REASONING_EFFORTS: ReadonlySet<string> = new Set<ReasoningEffort>(["low", "medium", "high", "xhigh", "max"]);
+/** How a person's answer on ADE's card is labeled (SDK createAttributedResult). */
+const PERSON_DECISION: CopilotSdk.PermissionDecisionContext = {
+  source: "human_response",
+  responseCapability: "interactive",
+  surface: "sdk",
+  outcome: "prompted_user",
+};
 
+/**
+ * Efforts are the model's own strings since SDK 1.0.34 (`none`, `minimal`, a
+ * BYOK provider's levels). The chat already holds only a level its model
+ * lists (validateSessionReasoningEffort), so any non-empty one is passed on.
+ */
 function reasoningEffort(value: string | null | undefined): ReasoningEffort | undefined {
-  return value && REASONING_EFFORTS.has(value) ? value as ReasoningEffort : undefined;
+  const effort = value?.trim();
+  return effort ? effort : undefined;
 }
 type UserInputResponse = { answer: string; wasFreeform: boolean };
 type McpAuthResult = { kind: "cancelled" } | { kind: "token"; accessToken: string; expiresIn: number };
@@ -86,12 +98,13 @@ type ForkTarget = { throughEventId?: string; throughMessageText?: string; throug
  */
 function forkBoundaryAfterTurn(events: readonly unknown[], target: ForkTarget): string | undefined {
   const roots = events.flatMap((raw, index) => {
-    const event = raw as { id?: unknown; type?: unknown; agentId?: unknown; ephemeral?: unknown; data?: { content?: unknown; isAutopilotContinuation?: unknown; source?: unknown } };
+    const event = raw as { id?: unknown; type?: unknown; agentId?: unknown; ephemeral?: unknown; checkpoint?: unknown; data?: { content?: unknown; isAutopilotContinuation?: unknown; source?: unknown } };
     // Only prompts start a turn. Autopilot continuations, hidden injections
     // (`source`, e.g. a loaded skill) and ephemeral messages belong to the turn
-    // before them; the same rule picks the turn's id in agentChatService.
+    // before them, and a journal checkpoint's replayed copy (`checkpoint`,
+    // runtime 1.0.112) is not a turn; the same rule picks the turn's id in agentChatService.
     return event.type === "user.message" && !event.agentId && typeof event.id === "string"
-      && event.data?.isAutopilotContinuation !== true && !event.data?.source && event.ephemeral !== true
+      && event.data?.isAutopilotContinuation !== true && !event.data?.source && event.ephemeral !== true && event.checkpoint !== true
       ? [{ index, id: event.id, text: typeof event.data?.content === "string" ? event.data.content.trim() : "" }]
       : [];
   });
@@ -116,10 +129,15 @@ function requireSession(chatId: string): Session {
  * plan under allow-all and never ask), and leaving it restores the
  * interactive session. Assisted that the plan refuses falls back to manual.
  */
+/** Copilot's permission mode for one of ADE's levels; Plan asks for everything. */
+function copilotPermissionMode(level: string | undefined): NonNullable<CopilotSdk.SessionConfig["permissionMode"]> {
+  return level === "assisted" ? "assisted" : level === "full-auto" ? "allow-all" : "manual";
+}
+
 async function applyPermissionMode(session: Session, chatId: string, level: string | undefined): Promise<{ mode: string; error: string | null }> {
   const plan = level === "plan";
   await session.rpc.mode.set({ mode: plan ? "plan" : "interactive" });
-  const requested = plan ? "manual" : level === "assisted" ? "assisted" : level === "full-auto" ? "allow-all" : "manual";
+  const requested = copilotPermissionMode(level);
   let error: string | null = null;
   try {
     await session.rpc.permissions.setMode({ mode: requested });
@@ -186,7 +204,11 @@ function sessionConfig(config: CopilotSdkSessionConfig): CopilotSdk.SessionConfi
       ? async () => ({ kind: "cancelled" as const })
       : (request) => waitFor<McpAuthResult>("mcp_auth_request", config.chatId, request),
     onExitPlanModeRequest: config.utility ? undefined : (request) => waitFor("exit_plan_request", config.chatId, request),
-    // Plan mode is applied after open through the experimental session mode RPC.
+    // The level's permission mode is in place before the first turn, so a
+    // resumed session never runs in the mode it was saved with (runtime
+    // 1.0.112+). Plan mode, and the check of what Copilot accepted, still
+    // follow after open (applyPermissionMode).
+    ...(config.utility || !config.permissionMode ? {} : { permissionMode: copilotPermissionMode(config.permissionMode) }),
   };
 }
 
@@ -239,8 +261,9 @@ async function dispatch(req: CopilotSdkWorkerRequest): Promise<unknown> {
     const waiter = waiters.get(req.payload.waiterId);
     if (waiter) {
       const result = req.type === "respond_user_input" ? req.payload.response : req.payload.result;
-      waiter.resolve(result);
       waiters.delete(req.payload.waiterId);
+      const byPerson = "byPerson" in req.payload && req.payload.byPerson === true && COPILOT_PERSON_ATTRIBUTED_WAITERS.has(waiter.type);
+      waiter.resolve(byPerson ? (await loadCopilotSdk()).createAttributedResult(result as never, PERSON_DECISION) : result);
     }
     return {};
   }

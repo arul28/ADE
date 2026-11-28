@@ -182,6 +182,7 @@ import {
 import { claudeProjectSlugForCwd } from "../externalSessions/discoveryUtils";
 import { discoverPiSessions } from "../externalSessions/discoverPi";
 import { droidProjectSlugForCwd } from "../externalSessions/discoverDroid";
+import { readKimiWorkspaceRoots } from "../externalSessions/discoverKimi";
 import { routeHomeLaunchEnv } from "../externalSessions/adeConfigHomes";
 import {
   captureProviderSessionFromPidTree,
@@ -2630,26 +2631,19 @@ function kimiTimestampMs(value: unknown): number | null {
  * List the Kimi sessions stored for `cwd`, reading Kimi's real layout:
  * `<kimiHome>/sessions/wd_<slug>_<hash12>/<sessionId>/` holding `state.json`,
  * `agents/main/wire.jsonl` (legacy: `context.jsonl`). The bucket comes from
- * {@link kimiWorkDirKey} for each spelling of the cwd, plus any
- * `<kimiHome>/workspaces.json` entry whose `root` is the cwd — Kimi can alias
- * a workspace to an id it minted earlier.
+ * {@link kimiWorkDirKey} for each spelling of the cwd, plus any entry of
+ * Kimi's workspace registry (`projects.json`, older `workspaces.json`) whose
+ * `root` is the cwd — Kimi can alias a workspace to an id it minted earlier.
  */
 export function listKimiSessionCandidates(args: { kimiHome: string; cwd: string }): KimiSessionCandidate[] {
   const sessionsBase = path.join(args.kimiHome, "sessions");
   const spellings = kimiCwdSpellings(args.cwd);
   const bucketIds = new Set(spellings.map((spelling) => kimiWorkDirKey(spelling)));
-  try {
-    const parsed = JSON.parse(fs.readFileSync(path.join(args.kimiHome, "workspaces.json"), "utf8")) as {
-      workspaces?: Record<string, { root?: unknown }>;
-    };
-    for (const [id, workspace] of Object.entries(parsed.workspaces ?? {})) {
-      const root = typeof workspace?.root === "string" ? workspace.root : "";
-      // The id becomes a folder name: only Kimi's own `wd_<slug>_<hash>` shape,
-      // so a hand-edited entry cannot point the scan outside `sessions/`.
-      if (KIMI_BUCKET_ID_RE.test(id) && root && spellings.some((spelling) => pathsEqual(root, spelling))) bucketIds.add(id);
-    }
-  } catch {
-    // No or unreadable workspaces.json: the computed bucket still applies.
+  // No or unreadable registry: the computed bucket still applies.
+  for (const [id, root] of readKimiWorkspaceRoots(args.kimiHome)) {
+    // The id becomes a folder name: only Kimi's own `wd_<slug>_<hash>` shape,
+    // so a hand-edited entry cannot point the scan outside `sessions/`.
+    if (KIMI_BUCKET_ID_RE.test(id) && spellings.some((spelling) => pathsEqual(root, spelling))) bucketIds.add(id);
   }
 
   const candidates: KimiSessionCandidate[] = [];

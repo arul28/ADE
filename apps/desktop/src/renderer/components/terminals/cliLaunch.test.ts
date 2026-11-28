@@ -584,6 +584,31 @@ describe("ACP CLI providers", () => {
     // Kimi spells continue with a lowercase short flag, not `--continue`.
     expect(kimi.args).toContain("-c");
   });
+
+  // agy ignores a `--mode` it does not know and starts in its own default,
+  // Auto (1.5.7+), so every ADE permission needs a switch agy honors, on a
+  // fresh launch and on a resume alike.
+  it.each([
+    ["default", ["--settings", "{\"agentMode\":\"\"}"]],
+    [undefined, ["--settings", "{\"agentMode\":\"\"}"]],
+    ["plan", ["--mode", "plan"]],
+    ["edit", ["--mode", "accept-edits"]],
+    ["auto", ["--mode", "auto"]],
+    ["full-auto", ["--dangerously-skip-permissions"]],
+  ] as const)("opens an Antigravity terminal for permission %s with %j", (permissionMode, flags) => {
+    const launch = buildTrackedCliLaunchCommand({ provider: "antigravity", ...(permissionMode ? { permissionMode } : {}) });
+    const resumed = buildTrackedCliResumeLaunchCommand({
+      provider: "antigravity",
+      targetKind: "session",
+      targetId: "11111111-2222-3333-4444-555555555555",
+      launch: permissionMode ? { permissionMode } : {},
+    });
+    for (const args of [launch.args, resumed.args]) {
+      const at = args.indexOf(flags[0]);
+      expect(args.slice(at, at + flags.length)).toEqual(flags);
+      if (flags[0] !== "--mode") expect(args).not.toContain("--mode");
+    }
+  });
 });
 
 describe("resolveCleanShellLaunchFields", () => {

@@ -2,7 +2,7 @@
  * Dialect claims vs captured initialize responses from real binaries.
  *
  * These fixtures were recorded on 2026-10-05 against the latest CLI releases:
- * Grok 1.0.46, Qwen Code 0.25.0, Kimi Code 2.3.1, and Devin
+ * Grok 1.0.46, Qwen Code 0.28.7 and Kimi Code 2.8.1 (both re-captured 2026-11-28), and Devin
  * 3000.11.3. Each one was diffed against the older build installed on the
  * capture machine; the handshakes differ only in the version string.
  */
@@ -24,7 +24,7 @@ describe("captured initialize fixtures", () => {
     const init = loadFixture<AcpInitializeResponse>("grok.initialize.json");
     expect(init.protocolVersion).toBe(1);
     expect(init.agentCapabilities?.loadSession).toBe(true);
-    expect(init.agentCapabilities?.promptCapabilities?.image).toBe(false);
+    expect(init.agentCapabilities?.promptCapabilities?.image).toBe(true);
     expect(init.agentCapabilities?.mcpCapabilities).toEqual({ http: true, sse: true });
     expect(init.agentCapabilities?.sessionCapabilities).toMatchObject({
       list: {},
@@ -34,7 +34,7 @@ describe("captured initialize fixtures", () => {
     expect(grokDialect.loadPolicy).toBe("resume_preferred");
     expect(grokDialect.tier).toBe("first_class");
     expect(grokDialect.closeStyle).toBe("close_request");
-    expect(grokDialect.imagePrompts.declared).toBe(false);
+    expect(grokDialect.imagePrompts.declared).toBe(true);
     expect(grokDialect.mcpInjection.declared).toBe(true);
     expect(grokDialect.cancelStyle).toBe("notification");
     expect(grokDialect.advertiseFsCapability).toBe(false);
@@ -99,10 +99,10 @@ describe("captured initialize fixtures", () => {
   });
 
 
-  it("qwen 0.25.0 advertises resume and image/audio, not close", () => {
+  it("qwen 0.28.7 advertises resume and image/audio, not close", () => {
     const init = loadFixture<AcpInitializeResponse>("qwen.initialize.json");
     expect(init.protocolVersion).toBe(1);
-    expect(init.agentInfo?.version).toBe("0.25.0");
+    expect(init.agentInfo?.version).toBe("0.28.7");
     expect(init.agentCapabilities?.loadSession).toBe(true);
     expect(init.agentCapabilities?.promptCapabilities).toEqual({
       image: true,
@@ -121,10 +121,10 @@ describe("captured initialize fixtures", () => {
     expect(qwenDialect.cancelStyle).toBe("notification");
   });
 
-  it("kimi 2.3.1 advertises close, fork, login terminal-auth, and reads usage_update", () => {
+  it("kimi 2.8.1 advertises close, fork, login terminal-auth, and reads usage_update", () => {
     const init = loadFixture<AcpInitializeResponse>("kimi.initialize.json");
     expect(init.protocolVersion).toBe(1);
-    expect(init.agentInfo?.version).toBe("2.3.1");
+    expect(init.agentInfo?.version).toBe("2.8.1");
     expect(init.agentCapabilities?.loadSession).toBe(true);
     expect(init.agentCapabilities?.promptCapabilities).toEqual({
       image: true,
@@ -153,22 +153,21 @@ describe("captured initialize fixtures", () => {
     expect(kimiDialect.cancelStyle).toBe("notification");
   });
 
-  it("devin 3000.11.3 advertises load and list, not resume, close, or set_model", () => {
+  it("devin 3000.15.14 advertises load, list and close, not resume or set_model", () => {
     const init = loadFixture<AcpInitializeResponse>("devin.initialize.json");
     expect(init.protocolVersion).toBe(1);
     expect(init.agentCapabilities?.loadSession).toBe(true);
-    expect(init.agentCapabilities?.promptCapabilities).toEqual({
+    expect(init.agentCapabilities?.promptCapabilities).toMatchObject({
       image: true,
       audio: false,
       embeddedContext: true,
     });
     expect(init.agentCapabilities?.mcpCapabilities).toEqual({ http: true, sse: true });
-    expect(init.agentCapabilities?.sessionCapabilities).toMatchObject({ list: {}, delete: {} });
+    expect(init.agentCapabilities?.sessionCapabilities).toMatchObject({ list: {}, delete: {}, close: {} });
     expect(init.agentCapabilities?.sessionCapabilities).not.toHaveProperty("resume");
-    expect(init.agentCapabilities?.sessionCapabilities).not.toHaveProperty("close");
-    expect(devinDialect.closeStyle).toBe("kill_process");
-    // With no close, ending a chat can only end its session by ending the process.
-    expect(devinDialect.oneProcessPerSession).toBe(true);
+    expect(devinDialect.closeStyle).toBe("close_request");
+    // `session/close` ends one session, so chats share a process.
+    expect(devinDialect.oneProcessPerSession).toBe(false);
     expect(devinDialect.loadPolicy).toBe("load_only");
     expect(devinDialect.resumeSession.declared).toBe(false);
     expect(devinDialect.cancelStyle).toBe("notification");

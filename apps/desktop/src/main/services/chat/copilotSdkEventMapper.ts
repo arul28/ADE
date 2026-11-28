@@ -1,6 +1,6 @@
 import type { AgentChatContextUsage, AgentChatEvent } from "../../../shared/types";
 import { asRecord as record, finiteNumberOrNull as number, redactSecrets } from "../shared/utils";
-import { copilotUpdateRequiredMessage } from "./copilotSdkPool";
+import { copilotModelUnavailableMessage, copilotUpdateRequiredMessage } from "./copilotSdkPool";
 
 function text(value: unknown): string | null {
   return typeof value === "string" && value.length ? value : null;
@@ -318,7 +318,7 @@ export function mapCopilotSdkEvent(event: unknown, args: { turnId: string; state
     }
     case "session.error": {
       // An organisation policy that needs a newer Copilot gets precise words.
-      const message = copilotUpdateRequiredMessage(data) ?? text(data.message) ?? "Copilot reported a runtime error.";
+      const message = copilotUpdateRequiredMessage(data) ?? copilotModelUnavailableMessage(text(data.message)) ?? text(data.message) ?? "Copilot reported a runtime error.";
       const remediation = COPILOT_REMEDIATIONS[text(data.remediation) ?? ""] ?? null;
       const detail = [remediation, text(data.url), copilotErrorDiagnostics(data)].filter(Boolean).join("\n");
       const error: Extract<AgentChatEvent, { type: "error" }> = {
@@ -385,6 +385,46 @@ export function mapCopilotSdkEvent(event: unknown, args: { turnId: string; state
     default:
       return [];
   }
+}
+
+const GOAL_BLOCKER_REASONS: Record<string, string> = {
+  permission_required: "it needed a permission it was not given",
+  repeated_attempt: "it kept asking for a permission that was denied",
+  attempts_exhausted: "it ran out of ways to go on without a denied permission",
+  permission_denied: "a permission it asked for was denied",
+  responder_unavailable: "no one was there to answer its permission request",
+  permission_recovery_run_limit: "too many of its requests were denied",
+};
+
+const BLOCKED_PERMISSION_KINDS: Record<string, string> = {
+  shell: "shell commands",
+  write: "file edits",
+  read: "file reads",
+  url: "web access",
+  mcp: "MCP tools",
+  memory: "memory",
+};
+
+/**
+ * Why a Copilot goal stopped, in plain words, from `session.task_complete`'s
+ * `blocker` and `blockedActions` (runtime 1.0.112): the reason and the kinds
+ * of action that stayed blocked. Null when the event says nothing about it.
+ */
+export function copilotGoalBlockedDetail(data: unknown): string | null {
+  const event = record(data);
+  if (!event) return null;
+  const blocker = record(event.blocker);
+  const reason = GOAL_BLOCKER_REASONS[text(blocker?.reason) ?? ""] ?? null;
+  const kinds = [...new Set((Array.isArray(event.blockedActions) ? event.blockedActions : [])
+    .map((action) => text(record(action)?.permissionKind))
+    .filter((kind): kind is string => Boolean(kind))
+    .map((kind) => BLOCKED_PERMISSION_KINDS[kind] ?? kind))];
+  const runtimeReason = text(event.reason);
+  const parts = [
+    reason ? `Copilot stopped because ${reason}.` : runtimeReason ? `Copilot stopped: ${runtimeReason}.` : null,
+    kinds.length ? `Blocked: ${kinds.join(", ")}.` : null,
+  ].filter((part): part is string => Boolean(part));
+  return parts.length ? parts.join(" ") : null;
 }
 
 export function copilotSdkDoneUsage(state: CopilotSdkEventMapperState): NonNullable<Extract<AgentChatEvent, { type: "done" }>['usage']> {

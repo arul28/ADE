@@ -17399,6 +17399,7 @@ export function AgentChatPane({
                   text: sendText,
                   ...(attachmentsSnapshot.length ? { attachments: attachmentsSnapshot } : {}),
                   ...(contextAttachmentsSnapshot.length ? { contextAttachments: contextAttachmentsSnapshot } : {}),
+                  sentByUser: true,
                 }, launchBinding);
               } catch (steerError) {
                 if (!isNoActiveTurnToSteerError(steerError)) throw steerError;

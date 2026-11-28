@@ -578,17 +578,19 @@ export function validateLaunchProfilePermissionMode(
     return;
   }
   if (profile === "devin") {
-    // Devin's `--permission-mode` covers the whole ladder except a raw config
-    // passthrough: normal / accept-edits / smart / plan / bypass all map.
+    // Devin covers the whole ladder except a raw config passthrough:
+    // `--permission-mode` normal / accept-edits / smart / bypass, and Plan as
+    // a `/plan` first message.
     if (mode === "config-toml") {
       throw new Error(`permissionMode ${mode} is not supported for Devin CLI sessions.`);
     }
     return;
   }
   if (profile === "antigravity") {
-    // `agy --mode` takes accept-edits / auto / plan, no flag is its ask-first
-    // default, and `--dangerously-skip-permissions` is full access. There is
-    // no raw-config passthrough.
+    // `agy --mode` takes accept-edits / auto / plan, its ask-first Default is
+    // a `--settings` overlay (`permissionModeToAntigravityFlags`), and
+    // `--dangerously-skip-permissions` is full access. There is no raw-config
+    // passthrough.
     if (mode === "config-toml") {
       throw new Error(`permissionMode ${mode} is not supported for Antigravity CLI sessions.`);
     }
@@ -1658,6 +1660,7 @@ export function buildTrackedCliLaunchCommand(args: {
 
   if (args.provider === "devin") {
     const commandArgs: string[] = [
+      ...DEVIN_IN_PROCESS_ARGS,
       ...devinModelFlags(args.model),
       ...permissionModeToDevinFlags(permissionMode),
     ];
@@ -1666,10 +1669,11 @@ export function buildTrackedCliLaunchCommand(args: {
     // safe transport for it on Windows too. Devin discovers AGENTS.md and
     // `.agents/skills/` in the lane itself, but neither names the `ade`
     // commands, so ADE's guidance rides in front of the first message. An
-    // empty launch stays idle, as Cursor's does.
-    const devinFirstMessage = initialPrompt
-      ? workTabCliPrompt(initialPrompt, sessionGuidance, activityGuidance)
-      : null;
+    // empty launch stays idle, as Cursor's does (a Plan launch sends `/plan`).
+    const devinFirstMessage = devinFirstMessageForMode(
+      permissionMode,
+      initialPrompt ? workTabCliPrompt(initialPrompt, sessionGuidance, activityGuidance) : null,
+    );
     if (devinFirstMessage) {
       commandArgs.push("--", devinFirstMessage);
     }
@@ -1678,7 +1682,12 @@ export function buildTrackedCliLaunchCommand(args: {
       args: commandArgs,
       // As for Copilot: the typed fallback line carries the user's prompt only.
       startupCommand: commandArrayToLine(
-        ["devin", ...commandArgs.map((arg) => (arg === devinFirstMessage && initialPrompt ? initialPrompt : arg))],
+        [
+          "devin",
+          ...commandArgs.map((arg) => (
+            arg === devinFirstMessage && initialPrompt ? devinFirstMessageForMode(permissionMode, initialPrompt)! : arg
+          )),
+        ],
         { platform: "linux" },
       ),
       ...(agentSkillEnv ? { env: agentSkillEnv } : {}),
@@ -1971,7 +1980,7 @@ export function piThinkingFlags(reasoningEffort: string | null | undefined): str
  */
 export const MUSE_CLI_COMMAND = "muse";
 
-/** Every reasoning effort `muse --reasoning-effort` accepts (1.4.7). */
+/** Every reasoning effort `muse --reasoning-effort` accepts (1.4.7; unchanged in 1.4.25's --help). */
 const MUSE_REASONING_EFFORTS = ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"] as const;
 
 /** Muse takes its own model id; ADE's registry ids carry a `muse/` prefix. */
@@ -2244,6 +2253,14 @@ function devinModelFlags(model: string | null | undefined): string[] {
   return resolved ? ["--model", resolved] : [];
 }
 
+/**
+ * Devin 3000.13+ can run sessions in a shared background daemon, chosen by
+ * the account's server default. A daemon ignores the launching process's
+ * settings (ADE's key, model, pinned binary) and outlives it, so every agent
+ * ADE starts runs inside its own process.
+ */
+export const DEVIN_IN_PROCESS_ARGS: readonly string[] = ["--process-model", "in-process"];
+
 /** The command word of an Antigravity terminal; the PTY host swaps in ADE's pinned `antigravity` binary. */
 export const ANTIGRAVITY_CLI_COMMAND = "agy";
 
@@ -2290,12 +2307,14 @@ export function grokReasoningEffortFlags(reasoningEffort: string | null | undefi
   return effort ? ["--reasoning-effort", effort] : [];
 }
 
-const COPILOT_REASONING_EFFORTS = ["low", "medium", "high", "xhigh"] as const;
+/** `copilot --help` (1.0.105 through 1.0.117); which ones apply depends on the model. */
+const COPILOT_REASONING_EFFORTS = ["none", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
 
 export function copilotReasoningEffortFlags(reasoningEffort: string | null | undefined): string[] {
   const effort = normalizeCliFlagValue(reasoningEffort)?.toLowerCase();
   if (!effort) return [];
-  const mapped = effort === "max" || effort === "ultracode" ? "xhigh" : effort;
+  // Claude's `ultracode` is xhigh effort plus its own setting; Copilot has only the effort.
+  const mapped = effort === "ultracode" ? "xhigh" : effort;
   if (!(COPILOT_REASONING_EFFORTS as readonly string[]).includes(mapped)) return [];
   return ["--reasoning-effort", mapped];
 }
@@ -2360,11 +2379,13 @@ export function permissionModeToCopilotFlags(
 }
 
 /**
- * Devin's `--permission-mode` accepts the mode names its `/mode` command
- * documents: normal, accept-edits, smart, plan, bypass. ADE's `auto` maps to
- * `smart` — a fast model auto-approves clearly-safe actions and prompts on
- * anything else, the closest honest tier. `config-toml` is already rejected
- * upstream because Devin has no raw-config passthrough.
+ * Devin's `--permission-mode` takes normal, accept-edits, smart, dangerous
+ * (alias bypass) and autonomous. ADE's `auto` maps to `smart` — a fast model
+ * auto-approves clearly-safe actions and prompts on anything else, the closest
+ * honest tier. There is no plan value (3000.11.3 and 3000.15.14 reject
+ * `plan`), so Plan rides the first message instead (`devinFirstMessageForMode`).
+ * `config-toml` is already rejected upstream because Devin has no raw-config
+ * passthrough.
  */
 export function permissionModeToDevinFlags(
   permissionMode: AgentChatPermissionMode | null | undefined,
@@ -2373,15 +2394,32 @@ export function permissionModeToDevinFlags(
   if (permissionMode === "full-auto") return ["--permission-mode", "bypass"];
   if (permissionMode === "auto") return ["--permission-mode", "smart"];
   if (permissionMode === "edit") return ["--permission-mode", "accept-edits"];
-  if (permissionMode === "plan") return ["--permission-mode", "plan"];
+  if (permissionMode === "plan") return [];
   return ["--permission-mode", "normal"];
 }
 
 /**
- * `agy --mode` takes accept-edits, auto and plan; leaving it off is the CLI's
- * ask-first default. Full access is its own switch, not a mode.
- * `config-toml` is already rejected upstream: Antigravity has no raw-config
- * passthrough.
+ * Devin's `/plan [prompt]` command as the first message: the REPL switches to
+ * Plan mode, then sends the rest as the prompt (verified 3000.15.14, a
+ * multi-line message after `/plan` and a newline). Other modes pass the
+ * message through.
+ */
+function devinFirstMessageForMode(
+  permissionMode: AgentChatPermissionMode | null | undefined,
+  message: string | null,
+): string | null {
+  if (permissionMode !== "plan") return message;
+  return message ? `/plan\n${message}` : "/plan";
+}
+
+/**
+ * `agy --mode` takes accept-edits, auto and plan. Its ask-first Default has no
+ * `--mode` value, and since 1.5.7 a session with no saved mode starts in Auto,
+ * so Default is the session-only settings overlay `agentMode: ""` (what
+ * `/config` saves for Default; merged over the user's settings.json, and it
+ * also holds on a resumed conversation; verified 1.5.19). Full access is its
+ * own switch, not a mode. `config-toml` is already rejected upstream:
+ * Antigravity has no raw-config passthrough.
  */
 export function permissionModeToAntigravityFlags(
   permissionMode: AgentChatPermissionMode | null | undefined,
@@ -2390,7 +2428,7 @@ export function permissionModeToAntigravityFlags(
   if (permissionMode === "auto") return ["--mode", "auto"];
   if (permissionMode === "edit") return ["--mode", "accept-edits"];
   if (permissionMode === "plan") return ["--mode", "plan"];
-  return [];
+  return ["--settings", JSON.stringify({ agentMode: "" })];
 }
 
 function permissionModeToCursorFlags(permissionMode: AgentChatPermissionMode | null | undefined): string[] {
@@ -3056,6 +3094,7 @@ function buildProviderResumeLaunchCommand(
   if (metadata.provider === "devin") {
     const parts = [
       "devin",
+      ...DEVIN_IN_PROCESS_ARGS,
       ...devinModelFlags(model),
       ...permissionModeToDevinFlags(permissionMode),
     ];
@@ -3063,7 +3102,8 @@ function buildProviderResumeLaunchCommand(
     // in the current directory. The same `--` argv prompt as a fresh launch.
     if (targetId) parts.push("--resume", targetId);
     else parts.push("--continue");
-    if (prompt) parts.push("--", prompt);
+    const firstMessage = devinFirstMessageForMode(permissionMode, prompt || null);
+    if (firstMessage) parts.push("--", firstMessage);
     return {
       command: parts[0]!,
       args: parts.slice(1),

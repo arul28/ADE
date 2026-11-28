@@ -551,6 +551,7 @@ vi.mock("@opencode/client", () => ({
       const client: any = {
         config: { get: vi.fn(async () => [{ type: "document", info: { default_agent: "build" } }]) },
         integration: { list: vi.fn(async () => ({ data: [] })) },
+        plugin: { list: vi.fn(async () => ({ data: [{ id: "builtin" }] })) },
         event: {
           subscribe: vi.fn(async function* ({ signal }: { signal?: AbortSignal } = {}) {
             yield { type: "server.connected", data: {} };
@@ -587,10 +588,7 @@ vi.mock("@opencode/client", () => ({
           interrupt: vi.fn(async () => ({ data: {} })),
           remove: vi.fn(async ({ sessionID }: any) => { sessions.delete(sessionID); return {}; }),
           fork: vi.fn(async ({ sessionID }: any) => createSession({ ...findSession(sessionID) })),
-          export: vi.fn(async ({ sessionID }: any) => ({ info: findSession(sessionID), messages: [] })),
-          import: vi.fn(async () => createSession()),
           move: vi.fn(async () => ({})),
-          wait: vi.fn(async () => ({})),
           prompt: vi.fn(async (args: any) => {
             if (!args.delivery) mockState.openCodePromptCalls.push(args);
             if (mockState.openCodePromptError) throw mockState.openCodePromptError;
@@ -614,7 +612,15 @@ vi.mock("@opencode/client", () => ({
             mockState.openCodeEnvironmentCalls.push(args);
             return {};
           }),
-          instructions: { entry: { put: vi.fn(async () => ({})) } },
+        },
+        // 2.4 keeps these under `experimental`; the top-level aliases are deprecated.
+        experimental: {
+          session: {
+            export: vi.fn(async ({ sessionID }: any) => ({ info: findSession(sessionID), messages: [] })),
+            import: vi.fn(async () => createSession()),
+            wait: vi.fn(async () => ({})),
+            instructions: { entry: { put: vi.fn(async () => ({})) } },
+          },
         },
       };
       return client;

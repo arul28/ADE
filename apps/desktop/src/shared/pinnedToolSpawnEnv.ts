@@ -92,6 +92,11 @@ export const CODEX_NO_UPDATE_CHECK_ARGS: readonly string[] = ["-c", "check_for_u
  * startup fetch of the plugin directory and recommendations (0.166+; older
  * builds ignore the key). ADE only reads the installed inventory through
  * `plugin/list`, which this leaves unchanged.
+ *
+ * `codex features list` reports `plugin_discovery_prefetch` as removed in
+ * both 0.169.0 and 0.172.0: they accept the key (even with `--strict-config`)
+ * and ignore it, so on those builds the flag does nothing. It stays because
+ * it is harmless there and still applies to an older Codex.
  */
 export const CODEX_APP_SERVER_STARTUP_ARGS: readonly string[] = [
   ...CODEX_NO_UPDATE_CHECK_ARGS,

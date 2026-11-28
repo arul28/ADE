@@ -3,7 +3,9 @@
  *
  * `agy acp` reports an upstream failure (a quota, a rate limit, a Google API
  * error) as a chat message and `end_turn`, so the prompt result alone reads
- * as a finished turn. The CLI's own session log says otherwise: each session
+ * as a finished turn (still so on 1.5.19, where the message is empty and the
+ * log's error step starts "Agent execution terminated due to error." then
+ * the API error). The CLI's own session log says otherwise: each session
  * is a SQLite file, `~/.gemini/antigravity-cli/conversations/<sessionId>.db`,
  * and a turn that failed ends with an error step (`step_type` 17,
  * CORTEX_STEP_TYPE_ERROR_MESSAGE) whose payload starts with the harness's
@@ -35,7 +37,17 @@ const MAX_ERROR_PAYLOAD_BYTES = 16_384;
 const API_ERROR = /Error (\d{3}), Message: (.+?), Status: ([A-Z_]+)/s;
 /** Antigravity 1.5's Google-account rendering: `NOT_FOUND (code 404): ...`. */
 const STATUS_ERROR = /(?<![A-Z_])([A-Z_]+) \(code (\d{3})\): (\P{Cc}+)/u;
-const QUOTA_EXHAUSTED = /\breason:QUOTA_EXHAUSTED\b/;
+/** Also Gemini Enterprise's `reason:GEMINI_ENTERPRISE_USER_QUOTA_EXHAUSTED`. */
+const QUOTA_EXHAUSTED = /\breason:(?:[A-Z]+_)*QUOTA_EXHAUSTED\b/;
+/** agy's own sentence for a used-up model quota. */
+const QUOTA_SENTENCE = /You have exhausted your quota on this model\./;
+/**
+ * A turn the account cannot pay for, which no wait fixes: agy's own sentences
+ * (an empty Gemini Enterprise prepaid wallet, 1.5.17; AI credits), or a
+ * Gemini API spend cap or depleted prepaid credits in Google's message.
+ */
+const BILLING_SENTENCE = /Your organization's prepaid balance is insufficient\.[^\n]*|Your AI credits balance is too low to continue\./;
+const BILLING_API_MESSAGE = /\bspend(?:ing)?[ -]cap\b|\bprepaid credits\b/i;
 const RESET_TIMESTAMP = /\bquotaResetTimeStamp:([^\s\]]+)/;
 const GO_DURATION = "((?:\\d+(?:\\.\\d+)?(?:ns|us|µs|μs|ms|h|m|s))+)(?=[\\s\\]])";
 const RESET_DELAY = new RegExp(`\\bquotaResetDelay:${GO_DURATION}`);
@@ -163,7 +175,18 @@ function antigravityTurnFailure(
   if (errorText === undefined && stopReason !== "refusal") return null;
   const text = errorText ?? "";
   const apiError = apiErrorOf(text);
-  if (stopReason === "refusal" || QUOTA_EXHAUSTED.test(text)) {
+  const billing = BILLING_SENTENCE.exec(text)?.[0]
+    ?? (apiError && BILLING_API_MESSAGE.test(apiError[2]) ? apiError[2] : null);
+  if (billing) {
+    return {
+      kind: "usage_limit",
+      message: bounded(billing),
+      code: apiError?.[3] ?? null,
+      retryable: false,
+      resetAt: null,
+    };
+  }
+  if (stopReason === "refusal" || QUOTA_EXHAUSTED.test(text) || QUOTA_SENTENCE.test(text)) {
     return {
       kind: "usage_limit",
       message: "You have reached your Antigravity quota for this period.",

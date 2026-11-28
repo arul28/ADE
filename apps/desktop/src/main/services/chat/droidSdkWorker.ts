@@ -39,7 +39,7 @@ import { cliSignInTransport } from "./droidSdkCliTransport";
 // Must run before the SDK spawns `droid`; see droidSdkWindowsHide.ts.
 ensureDroidSpawnsAreWindowless();
 
-// Session APIs live on the `/node` entrypoint (0.9.x); handler payload/result and
+// Session APIs live on the `/node` entrypoint (0.9.x through 0.11); handler payload/result and
 // content-block types stay on the browser-safe package root.
 type DroidSdkModule = typeof DroidSdkNodeTypes;
 type DroidSession = Awaited<ReturnType<DroidSdkModule["createSession"]>>;
@@ -344,6 +344,80 @@ function renderMissionProposal(proposal: unknown): string {
   return "";
 }
 
+function nonEmptyText(value: unknown): string | null {
+  return typeof value === "string" && value.trim().length ? value.trim() : null;
+}
+
+/** One call inside a Script confirmation: its tool and the command or file it touches. */
+function describeDroidScriptCall(call: unknown): string | null {
+  const record = call && typeof call === "object" ? call as Record<string, unknown> : null;
+  if (!record) return null;
+  const toolName = nonEmptyText(record.toolName) ?? "tool";
+  const confirmation = record.confirmation && typeof record.confirmation === "object"
+    ? record.confirmation as Record<string, unknown>
+    : null;
+  const input = record.toolInput && typeof record.toolInput === "object"
+    ? record.toolInput as Record<string, unknown>
+    : null;
+  const target = nonEmptyText(confirmation?.fullCommand)
+    ?? nonEmptyText(confirmation?.filePath)
+    ?? nonEmptyText(confirmation?.command)
+    ?? nonEmptyText(input?.command)
+    ?? nonEmptyText(input?.file_path)
+    ?? nonEmptyText(input?.path);
+  return target ? `${toolName} ${target}` : toolName;
+}
+
+const DROID_SCRIPT_CALLS_SHOWN = 6;
+
+/**
+ * Title and one-line summary for the confirmations whose details carry no
+ * command or file path of their own, so the card says what is being approved:
+ * a sandbox block, a Droid Shield flag, or the calls a Script will make.
+ */
+function summarizeDroidGuardDetails(details: Record<string, unknown> | undefined): { title: string; summary: string } | null {
+  const type = nonEmptyText(details?.type);
+  if (type === "sandbox_violation") {
+    const blockedTool = nonEmptyText(details?.violatingToolName);
+    const reason = nonEmptyText(details?.reason);
+    const target = nonEmptyText(details?.target);
+    const parts = [
+      reason,
+      target ? `Target: ${target}` : null,
+      details?.isOrgDeny === true ? "Your organization's policy blocks this." : null,
+    ].filter((part): part is string => Boolean(part));
+    return {
+      title: blockedTool ? `Sandbox blocked ${blockedTool}` : "Sandbox blocked a tool",
+      summary: parts.join(" · ") || "The sandbox blocked this action.",
+    };
+  }
+  if (type === "droid_shield_violation") {
+    const reason = nonEmptyText(details?.reason);
+    const command = nonEmptyText(details?.command);
+    return {
+      title: "Droid Shield flagged a command",
+      summary: [reason, command].filter((part): part is string => Boolean(part)).join(" · ") || "Droid Shield flagged this command.",
+    };
+  }
+  if (type === "script") {
+    const calls = Array.isArray(details?.calls) ? details.calls : [];
+    const described = calls.map(describeDroidScriptCall).filter((line): line is string => Boolean(line));
+    const shown = described.slice(0, DROID_SCRIPT_CALLS_SHOWN);
+    const more = described.length - shown.length;
+    const impact = nonEmptyText(details?.impactLevel);
+    const count = `${calls.length} tool call${calls.length === 1 ? "" : "s"}`;
+    return {
+      title: "Run script",
+      summary: [
+        `Runs ${count}${impact ? ` (${impact} impact)` : ""}`,
+        ...shown,
+        ...(more > 0 ? [`and ${more} more`] : []),
+      ].join(" · "),
+    };
+  }
+  return null;
+}
+
 function summarizePermission(params: DroidSdkTypes.RequestPermissionRequestParams): DroidSdkPermissionRequest {
   const toolUses = Array.isArray(params.toolUses) ? params.toolUses : [];
   const first = toolUses[0];
@@ -398,16 +472,17 @@ function summarizePermission(params: DroidSdkTypes.RequestPermissionRequestParam
     : detailType.length
       ? detailType
       : "tool";
-  const title =
-    typeof details?.title === "string" && details.title.trim().length
+  const guard = summarizeDroidGuardDetails(details);
+  const title = guard?.title
+    ?? (typeof details?.title === "string" && details.title.trim().length
       ? details.title.trim()
-      : toolName;
-  const summary =
-    typeof details?.fullCommand === "string" && details.fullCommand.trim().length
+      : toolName);
+  const summary = guard?.summary
+    ?? (typeof details?.fullCommand === "string" && details.fullCommand.trim().length
       ? details.fullCommand.trim()
       : typeof details?.filePath === "string" && details.filePath.trim().length
         ? details.filePath.trim()
-        : title;
+        : title);
   return {
     id: toolUse?.id ?? `droid-permission-${Date.now()}`,
     title,
@@ -475,7 +550,7 @@ function statedReasoningEffort(): DroidSdkReasoningEffort | null {
 /**
  * The model Droid resolved for this session.
  *
- * `DroidSession` in @factory/droid-sdk 0.9.x exposes the live settings through
+ * `DroidSession` in @factory/droid-sdk 0.9.x through 0.11 exposes the live settings through
  * `session.settings` (and the session id through `session.id`); the old
  * `initResult.currentModelId`/`initResult.availableModels` surface is gone. The
  * model *list* is discovered separately via the CLI (`droidModelsDiscovery`), so
@@ -495,15 +570,20 @@ function buildReady(): DroidSdkReady {
 }
 
 /**
- * DroidSession exposes MCP enumeration publicly, but @factory/droid-sdk 0.9.x
+ * DroidSession exposes MCP enumeration publicly, but @factory/droid-sdk 0.11.x
  * still exposes the per-tool enable switch (`toggleMcpTool`) only on its
  * low-level client. Keep the private-field bridge in one place and fail closed
  * if a future SDK removes it.
+ *
+ * `DroidClient.toggleMcpTool(serverName, toolName, enabled)` is positional, and
+ * Droid's refusal comes back as a response `error`, not a throw. Verified
+ * against SDK 0.11.0 and droid 1.23.0: an object argument was refused with
+ * -32602 and left the tool enabled.
  */
 async function disableUnmanagedMcpTools(): Promise<void> {
   const allowedServerNames = initState?.allowedMcpServerNames;
   if (!session || !allowedServerNames) return;
-  // 0.9.x `listMcpTools()` returns `McpToolInfo[]` directly (0.2 wrapped it in
+  // `listMcpTools()` returns `McpToolInfo[]` directly (0.2 wrapped it in
   // `{ tools }`).
   const listed = await session.listMcpTools();
   if (!Array.isArray(listed)) {
@@ -513,22 +593,19 @@ async function disableUnmanagedMcpTools(): Promise<void> {
   if (!toDisable.length) return;
   const client = (session as unknown as {
     _client?: {
-      toggleMcpTool?: (params: {
-        serverName: string;
-        toolName: string;
-        enabled: boolean;
-      }) => Promise<unknown>;
+      toggleMcpTool?: (serverName: string, toolName: string, enabled: boolean) => Promise<unknown>;
     };
   })._client;
   if (!client || typeof client.toggleMcpTool !== "function") {
     throw new Error("This Droid SDK build does not expose session-scoped toggleMcpTool.");
   }
   for (const tool of toDisable) {
-    await client.toggleMcpTool({
-      serverName: tool.serverName,
-      toolName: tool.toolName,
-      enabled: false,
-    });
+    const response = await client.toggleMcpTool(tool.serverName, tool.toolName, false);
+    const refusal = (response as { error?: { message?: unknown } } | null)?.error;
+    if (refusal) {
+      const reason = typeof refusal.message === "string" && refusal.message.trim() ? `: ${refusal.message.trim()}` : ".";
+      throw new Error(`Droid did not turn off the MCP tool ${tool.serverName}/${tool.toolName}${reason}`);
+    }
   }
   post({
     type: "log",
@@ -725,7 +802,7 @@ async function sendPrompt(payload: DroidSdkWorkerRequest & { type: "send" }): Pr
 
 // Terminate a single AGI mission worker. killWorkerSession lives only on the
 // low-level DroidClient — DroidSession (what createSession/resumeSession return)
-// exposes no public getter at @factory/droid-sdk 0.9.x — so reach the underlying
+// exposes no public getter through @factory/droid-sdk 0.11 — so reach the underlying
 // client via its (TS-private, runtime-present) `_client` field.
 async function killWorker(workerSessionId: string): Promise<void> {
   return withSessionOp(() => killWorkerLocked(workerSessionId));

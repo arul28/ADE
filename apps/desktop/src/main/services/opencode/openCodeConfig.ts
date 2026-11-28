@@ -119,7 +119,10 @@ const rule = (action: OpenCodePermissionAction, effect: PermissionEffect, resour
  * session that moves leaves the lane its chat is bound to. A tool whose
  * permission name is denied outright is left out of the model's catalog; Code
  * Mode tools without a permission of their own go by `opencode_<name>`
- * (verified against 2.0.29). `worktree_remove` asks for `edit` on the
+ * (verified against 2.0.29). 2.4 moved the session tool to the
+ * `opencode.session` namespace as `move`, and names it `<namespace>_<name>`
+ * with dots as underscores, so it is still `opencode_session_move` (2.4.2
+ * source). `worktree_remove` asks for `edit` on the
  * worktree's path, relative to the session directory, so denying `edit` on
  * `.` keeps a chat from removing its own lane without touching file edits,
  * whose resources are file paths.

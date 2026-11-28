@@ -24,6 +24,7 @@ import type {
   SessionTodoListChangedParams,
   SessionTokenUsageParams,
   TokenUsage,
+  TurnModelRetryScheduledParams,
   TurnRetryScheduledParams,
 } from "@muse-code/sdk/dist/src/msp.js";
 import { isRecord } from "../shared/utils";
@@ -34,6 +35,8 @@ import {
 } from "./museSdkHost";
 
 type TodoEvent = Extract<AgentChatEvent, { type: "todo_update" }>;
+type TextEvent = Extract<AgentChatEvent, { type: "text" }>;
+type NoticeEvent = Extract<AgentChatEvent, { type: "system_notice" }>;
 type DoneUsage = NonNullable<Extract<AgentChatEvent, { type: "done" }>["usage"]>;
 
 type MuseItemKind = Item["kind"];
@@ -47,6 +50,12 @@ export type MuseEventMapperState = {
   streamedByItemField: Map<string, string>;
   /** Tool name per tool-call item, for its result. */
   toolByItemId: Map<string, string>;
+  /** Tool-call item per provider call id, so later receipts find their row. */
+  toolItemByCallId: Map<string, string>;
+  /** Command text per shell tool-call item, so a later receipt keeps the row's command. */
+  commandByItemId: Map<string, string>;
+  /** Muse's narration-or-answer label per agent message (deltas carry only the id). */
+  phaseByItemId: Map<string, NonNullable<TextEvent["phase"]>>;
   /** Items that already emitted their start event. */
   startedItemIds: Set<string>;
   /** Subagent items that already announced themselves. */
@@ -114,6 +123,9 @@ export function createMuseEventMapperState(): MuseEventMapperState {
     turnByItemId: new Map(),
     streamedByItemField: new Map(),
     toolByItemId: new Map(),
+    toolItemByCallId: new Map(),
+    commandByItemId: new Map(),
+    phaseByItemId: new Map(),
     startedItemIds: new Set(),
     announcedSubagents: new Set(),
     turnUsage: null,
@@ -241,7 +253,196 @@ function subagentResultStatus(status: string): "completed" | "failed" | "stopped
   return "failed";
 }
 
+/** Muse's `messagePhase` as ADE's text phase; null when Muse named none ADE knows. */
+function museTextPhase(phase: unknown): NonNullable<TextEvent["phase"]> | null {
+  if (phase === "commentary") return "commentary";
+  if (phase === "finalAnswer") return "final_answer";
+  return null;
+}
+
+/** What later events about an item need and cannot carry themselves. */
+function noteItemFacts(item: Item, state: MuseEventMapperState): void {
+  if (item.kind === "toolCall" && typeof item.callId === "string" && item.callId) {
+    state.toolItemByCallId.set(item.callId, item.itemId);
+  }
+  if (item.kind === "agentMessage") {
+    const phase = museTextPhase(item.messagePhase);
+    if (phase) state.phaseByItemId.set(item.itemId, phase);
+  }
+}
+
+function textPhaseOf(state: MuseEventMapperState, itemId: string): { phase?: NonNullable<TextEvent["phase"]> } {
+  const phase = state.phaseByItemId.get(itemId);
+  return phase ? { phase } : {};
+}
+
+/**
+ * Kinds Muse added after 1.4.7. They are facts that settle at once (a
+ * notice, a receipt, a delivered message), so ADE draws them when they
+ * complete and never as a "working" line while they open.
+ */
+const MUSE_SETTLED_ONLY_KINDS: ReadonlySet<string> = new Set([
+  "monitorFeed",
+  "damagedRange",
+  "scheduledFire",
+  "backgroundTerminalCompletion",
+  "overdueNotice",
+  "earlierHistory",
+  "peerMessage",
+  "subagentInput",
+  "subagentResult",
+  "systemNotice",
+  "bodyCompletion",
+]);
+
+function museNoticeSeverity(value: unknown): "info" | "warning" | "error" {
+  return value === "warning" || value === "error" ? value : "info";
+}
+
+function museNotice(
+  turnId: string | undefined,
+  message: string,
+  severity: "info" | "warning" | "error",
+  detail?: string | null,
+  noticeKind?: NoticeEvent["noticeKind"],
+): NoticeEvent {
+  return {
+    type: "system_notice",
+    noticeKind: noticeKind ?? severity,
+    severity,
+    message,
+    ...(detail ? { detail } : {}),
+    ...(turnId ? { turnId } : {}),
+  };
+}
+
+function itemText(item: Item): string | null {
+  return item.fallbackText?.trim() || (typeof item.text === "string" && item.text.trim()) || null;
+}
+
+/** The restored tail of a compacted chat, as one readable block. */
+function earlierHistoryDetail(item: Item): string | null {
+  const lines = (item.earlierHistory?.messages ?? []).flatMap((message) => {
+    const who = message.role === "user" ? "You" : message.role === "assistant" ? "Muse" : null;
+    const text = message.text?.trim();
+    return who && text ? [`${who}: ${text}`] : [];
+  });
+  return lines.length ? lines.join("\n\n") : null;
+}
+
+/**
+ * The settled facts Muse reports as items of their own. Null for every other
+ * kind. A finished background command or tool body updates the row of the
+ * call it belongs to when ADE saw that call; subagent inputs and results are
+ * already on the subagent's own row, so they add nothing.
+ */
+function mapSettledOnlyItem(
+  item: Item,
+  context: MuseMapContext,
+  state: MuseEventMapperState,
+  turnId: string | undefined,
+): AgentChatEvent[] | null {
+  if (!MUSE_SETTLED_ONLY_KINDS.has(item.kind)) return null;
+  const turn = turnId ? { turnId } : {};
+  const fallback = (): AgentChatEvent[] => {
+    const text = itemText(item);
+    return text ? [museNotice(turnId, text, "info")] : [];
+  };
+  switch (item.kind) {
+    case "subagentInput":
+    case "subagentResult":
+      return [];
+    case "systemNotice": {
+      const text = itemText(item);
+      if (!text) return [];
+      const severity = museNoticeSeverity(item.noticeSeverity);
+      return [museNotice(turnId, text, severity, null, item.noticeOrigin === "hook" ? "hook" : undefined)];
+    }
+    case "earlierHistory":
+      return [museNotice(turnId, "Earlier conversation restored from a saved checkpoint.", "info", earlierHistoryDetail(item))];
+    case "peerMessage": {
+      const message = item.peerMessage;
+      if (!message?.body?.trim()) return fallback();
+      return [museNotice(turnId, `Message from ${message.senderLabel?.trim() || "another session"}`, "info", message.body)];
+    }
+    case "monitorFeed": {
+      const description = item.monitorDescription?.trim();
+      const text = typeof item.text === "string" ? item.text.trim() : "";
+      if (!description && !text) return fallback();
+      return [museNotice(turnId, description ? `Monitor: ${description}` : "Monitor event", "info", text || null)];
+    }
+    case "scheduledFire":
+      return [museNotice(turnId, itemText(item) ?? "A scheduled task ran.", "info")];
+    case "overdueNotice":
+      return [museNotice(turnId, itemText(item) ?? "A background task is taking longer than expected.", "warning")];
+    case "damagedRange": {
+      const range = item.damagedRange;
+      const detail = range
+        ? `${range.missingRecords} saved records are missing and ${range.unreadableLines} lines could not be read.`
+        : null;
+      return [museNotice(turnId, "Part of this chat's saved history could not be read.", "warning", detail)];
+    }
+    case "backgroundTerminalCompletion": {
+      const done = item.backgroundTerminalCompletion;
+      if (!done) return fallback();
+      const target = state.toolItemByCallId.get(done.toolCallId);
+      const tool = target ? state.toolByItemId.get(target) : undefined;
+      if (target && tool && !isMuseShellTool(tool)) {
+        const status = terminalStatus(done.terminalStatus);
+        return [{
+          type: "tool_result",
+          tool,
+          result: done.output,
+          itemId: target,
+          ...turn,
+          status: status === "running" ? "completed" : status,
+        }];
+      }
+      return [{
+        type: "command",
+        command: (target ? state.commandByItemId.get(target) : undefined) ?? done.command,
+        cwd: context.cwd,
+        output: done.output,
+        itemId: target ?? item.itemId,
+        ...turn,
+        status: commandStatus(done.terminalStatus),
+        exitCode: typeof done.exitCode === "number" ? done.exitCode : null,
+      }];
+    }
+    case "bodyCompletion": {
+      const body = item.bodyCompletion;
+      const target = body?.originCallId ? state.toolItemByCallId.get(body.originCallId) : undefined;
+      if (!body || !target) return fallback();
+      const tool = state.toolByItemId.get(target) ?? "tool";
+      if (isMuseShellTool(tool)) {
+        return [{
+          type: "command",
+          command: state.commandByItemId.get(target) ?? "",
+          cwd: context.cwd,
+          output: body.resultSummary,
+          itemId: target,
+          ...turn,
+          status: commandStatus(body.status),
+        }];
+      }
+      const status = terminalStatus(body.status);
+      return [{
+        type: "tool_result",
+        tool,
+        result: body.resultSummary,
+        itemId: target,
+        ...turn,
+        status: status === "running" ? "completed" : status,
+      }];
+    }
+    default:
+      return fallback();
+  }
+}
+
 function mapItemStarted(item: Item, context: MuseMapContext, state: MuseEventMapperState): AgentChatEvent[] {
+  noteItemFacts(item, state);
+  if (MUSE_SETTLED_ONLY_KINDS.has(item.kind)) return [];
   const turnId = itemTurnId(item, context, state);
   const itemId = item.itemId;
   switch (item.kind) {
@@ -254,11 +455,14 @@ function mapItemStarted(item: Item, context: MuseMapContext, state: MuseEventMap
       state.toolByItemId.set(itemId, tool);
       const args = parseMuseToolArgs(item.args);
       if (isMuseShellTool(tool)) {
+        const command = museShellCommandText(args);
+        state.commandByItemId.set(itemId, command);
         return [
-          { type: "activity", activity: "running_command", detail: museShellCommandText(args), ...(turnId ? { turnId } : {}) },
+          // Muse's short title for the command, when it sends one, reads better than the raw text.
+          { type: "activity", activity: "running_command", detail: item.bashTitle?.trim() || command, ...(turnId ? { turnId } : {}) },
           {
             type: "command",
-            command: museShellCommandText(args),
+            command,
             cwd: context.cwd,
             output: item.visibleOutput ?? "",
             itemId,
@@ -278,7 +482,7 @@ function mapItemStarted(item: Item, context: MuseMapContext, state: MuseEventMap
             ? "web_searching" as const
             : "tool_calling" as const;
       return [
-        { type: "activity", activity, detail: museEditPath(args) ?? tool, ...(turnId ? { turnId } : {}) },
+        { type: "activity", activity, detail: item.displayLabel?.active?.trim() || museEditPath(args) || tool, ...(turnId ? { turnId } : {}) },
         { type: "tool_call", tool, args, itemId, ...(turnId ? { turnId } : {}) },
       ];
     }
@@ -348,15 +552,18 @@ function mapItemStarted(item: Item, context: MuseMapContext, state: MuseEventMap
  * directly; `item/completed` routes here as well.
  */
 export function mapItemCompleted(item: Item, context: MuseMapContext, state: MuseEventMapperState): AgentChatEvent[] {
+  noteItemFacts(item, state);
   const turnId = itemTurnId(item, context, state);
   const itemId = item.itemId;
+  const settled = mapSettledOnlyItem(item, context, state, turnId);
+  if (settled) return settled;
   switch (item.kind) {
     case "userMessage":
       return [];
     case "agentMessage": {
       const events: AgentChatEvent[] = [];
       const rest = unstreamedRemainder(state, itemId, "text", item.text);
-      if (rest) events.push({ type: "text", text: rest, itemId, ...(turnId ? { turnId } : {}) });
+      if (rest) events.push({ type: "text", text: rest, itemId, ...textPhaseOf(state, itemId), ...(turnId ? { turnId } : {}) });
       if (item.cutOff) {
         events.push({
           type: "system_notice",
@@ -522,7 +729,7 @@ function mapDelta(params: ItemDeltaParams, context: MuseMapContext, state: MuseE
   const turnId = state.turnByItemId.get(itemId) ?? context.activeTurnId ?? undefined;
   if (!params.delta) return [];
   if (kind === "agentMessage" && field === "text") {
-    return [{ type: "text", text: params.delta, itemId, ...(turnId ? { turnId } : {}) }];
+    return [{ type: "text", text: params.delta, itemId, ...textPhaseOf(state, itemId), ...(turnId ? { turnId } : {}) }];
   }
   if (kind === "reasoning") {
     const match = /^summary\.(\d+)$/.exec(field);
@@ -612,6 +819,7 @@ export function mapMuseNotification(
       state.kindByItemId.set(item.itemId, item.kind);
       if (typeof item.turnId === "string" && item.turnId) state.turnByItemId.set(item.itemId, item.turnId);
       if (item.kind === "toolCall" && item.tool) state.toolByItemId.set(item.itemId, item.tool);
+      noteItemFacts(item, state);
       if (notification.method === "item/updated" || state.startedItemIds.has(item.itemId)) {
         if ((item.kind === "subagent" || item.kind === "workflow") && item.statusLine) {
           return [{
@@ -675,6 +883,31 @@ export function mapMuseNotification(
         detail: `Retrying (${retry.nextAttempt}/${retry.maxAttempts}): ${retry.reason}`,
         providerRetry: true,
         turnId: retry.turnId,
+      }];
+    }
+    case "turn/modelRetryScheduled": {
+      // The model call itself is retried inside the turn (1.4.25 rides out a
+      // brief outage this way); Muse sends no reason words for it.
+      const retry: TurnModelRetryScheduledParams = notification.params;
+      const seconds = Math.max(1, Math.round(retry.retryDelayMs / 1000));
+      return [{
+        type: "activity",
+        activity: "thinking",
+        detail: `Model unavailable, retrying in ${seconds}s (${retry.nextAttempt}/${retry.maxAttempts})`,
+        providerRetry: true,
+        turnId: retry.turnId,
+      }];
+    }
+    case "turn/modelAttemptStarted":
+      return [{ type: "activity", activity: "thinking", turnId: notification.params.turnId }];
+    case "approval/reviewing": {
+      // Muse's own reviewer holds the approval; a card follows only if it hands it over.
+      const tool = notification.params.toolName?.trim();
+      return [{
+        type: "activity",
+        activity: "working",
+        detail: tool ? `Muse is reviewing ${tool}` : "Muse is reviewing an action",
+        ...(notification.params.turnId ? { turnId: notification.params.turnId } : {}),
       }];
     }
     default:

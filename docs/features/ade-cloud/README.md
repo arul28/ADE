@@ -1202,8 +1202,8 @@ OpenCode's sign-in (`providerLoginCarry.ts`, `openCodeCarryWriter.ts`):
   changed it. A sign-in made in OpenCode on that computer afterwards is a new
   row in use, so the copy stops there.
 - The computer that signed in renews it ahead: 270 s before expiry, ADE asks
-  its OpenCode server to load a new, empty folder, which makes OpenCode 2.0.29
-  renew the login (it renews only inside the last 5 minutes). No model
+  its OpenCode server to load a new, empty folder, which makes OpenCode
+  (2.0.29, checked again on 2.4.2) renew the login (it renews only inside the last 5 minutes). No model
   request. The renewed row is pushed by the next pass. A renewal timer more
   than 24.8 days out (setTimeout's limit) wakes early and waits again; it
   does not count as a try.

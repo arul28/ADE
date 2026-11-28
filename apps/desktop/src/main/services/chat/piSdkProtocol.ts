@@ -256,6 +256,12 @@ export type PiSdkUiRequestPayload = {
   /** Provider id, extension id, or tool name — shown so the user knows who is asking. */
   sourceId?: string | null;
   detail?: JsonValue;
+  /**
+   * Show the card as an approval: an extension dialog Pi marks as a
+   * permission request (`blockedKind: "permission"`, Pi's default for
+   * `confirm()`). Answered like a tool approval.
+   */
+  approval?: boolean;
 };
 
 export type PiSdkUiResponsePayload = {
@@ -358,6 +364,8 @@ export type PiSdkReady = {
   extensions?: PiSdkExtensionInfo[];
   /** Why extensions could not be loaded, when the caller asked for them. */
   extensionsError?: string | null;
+  /** Why Pi could not use the user's `models.json` (`ModelRuntime.getError()`), when it could not. */
+  modelsError?: string | null;
   /** Tools withheld because this Pi build cannot supply a gateable definition. */
   ungateableTools?: string[];
   /** The tools Pi declares to the model (`getActiveToolNames()`); absent without a session. */
@@ -491,6 +499,7 @@ function validateUiRequestPayload(payload: unknown): string | null {
     }
   }
   if (payload.detail !== undefined && !isJsonValue(payload.detail)) return "Pi SDK ui_request detail must be JSON-safe.";
+  if (payload.approval !== undefined && typeof payload.approval !== "boolean") return "Pi SDK ui_request approval must be a boolean.";
   return null;
 }
 
@@ -508,6 +517,9 @@ function validateReadyShape(ready: Record<string, unknown>, label: string): stri
   if (ready.extensions !== undefined && !isExtensionInfoList(ready.extensions)) return `Pi SDK ${label} extensions must be a list of {id}.`;
   if (ready.extensionsError !== undefined && ready.extensionsError !== null && typeof ready.extensionsError !== "string") {
     return `Pi SDK ${label} extensionsError must be a string or null.`;
+  }
+  if (ready.modelsError !== undefined && ready.modelsError !== null && typeof ready.modelsError !== "string") {
+    return `Pi SDK ${label} modelsError must be a string or null.`;
   }
   if (ready.ungateableTools !== undefined
     && (!Array.isArray(ready.ungateableTools) || !ready.ungateableTools.every((tool) => nonEmptyString(tool)))) {

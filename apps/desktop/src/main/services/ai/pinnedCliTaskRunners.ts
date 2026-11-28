@@ -19,6 +19,7 @@ import { parseStructuredOutput } from "./utils";
 import { userProcessEnv } from "../shared/hostRuntimeEnv";
 import { openProviderTaskMcpOff } from "../mcp/providerTaskMcpOff";
 import {
+  DEVIN_IN_PROCESS_ARGS,
   resolveDevinCliModelForLaunch,
   resolveGrokCliModelForLaunch,
   resolveKimiCliModelForLaunch,
@@ -236,7 +237,8 @@ export async function runDevinTask(args: ProviderTaskRunnerArgs): Promise<Provid
   return await withTaskDir("ade-devin-task-", async (dir) => {
     const promptPath = path.join(dir, "prompt.md");
     fs.writeFileSync(promptPath, combinedTaskPrompt(args), "utf8");
-    const cliArgs = [...cli.leadingArgs, "-p", "--prompt-file", promptPath, "--permission-mode", "auto"];
+    // In-process, or a daemon would run it without the MCP-off environment below.
+    const cliArgs = [...cli.leadingArgs, ...DEVIN_IN_PROCESS_ARGS, "-p", "--prompt-file", promptPath, "--permission-mode", "auto"];
     const model = resolveDevinCliModelForLaunch(args.descriptor.providerModelId);
     if (model) cliArgs.push("--model", model);
     // The scratch cwd is not a trusted workspace, and print mode cannot ask.

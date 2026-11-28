@@ -462,6 +462,10 @@ function buildHarnessEndpointEnv(args: {
       // still resume; new presets run in the user's own home.
       if (fs.existsSync(path.join(args.configHome, "projects"))) env.CLAUDE_CONFIG_DIR = args.configHome;
       if (limits.contextWindow) env.CLAUDE_CODE_MAX_CONTEXT_TOKENS = String(limits.contextWindow);
+      // Since 2.1.323 Claude Code gives a model id it does not know a 1M window
+      // (200K before). Another vendor's model with a smaller, unknown window
+      // would then fill up and fail every turn instead of compacting.
+      else if (!args.firstPartyAnthropic && !/claude/i.test(model)) env.CLAUDE_CODE_DISABLE_1M_CONTEXT = "1";
       if (limits.maxOutputTokens) env.CLAUDE_CODE_MAX_OUTPUT_TOKENS = String(Math.min(limits.maxOutputTokens, 128_000));
       if (args.sessionHeader) env.ANTHROPIC_CUSTOM_HEADERS = `${OPENCODE_SESSION_HEADER}: ${args.sessionHeader}`;
       return { status: "ready", env, model };

@@ -1,7 +1,7 @@
 import { createRequire } from "node:module";
 import { fileURLToPath } from "node:url";
 // Node session APIs (createSession/resumeSession/tool/createSdkMcpServer) live on
-// the `@factory/droid-sdk/node` entrypoint as of 0.9.x. The package root is the
+// the `@factory/droid-sdk/node` entrypoint as of 0.9.x (still so in 0.11). The package root is the
 // browser/daemon surface and no longer exports them.
 import type * as DroidSdkModuleTypes from "@factory/droid-sdk/node";
 

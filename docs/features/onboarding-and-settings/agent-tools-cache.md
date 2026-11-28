@@ -233,10 +233,10 @@ package, so its pins have `"format": "file"` instead of the default
 ```
 format:   file
 package:  muse-code-darwin-arm64     <- the cache directory name, not an npm package
-version:  1.4.7-R6101.1
-url:      https://lookaside.facebook.com/lookaside/muse/download/?channel=muse&version=1.4.7-R6101.1&file=muse-aarch64-macos
-sha256:   87ff5a31…                  <- lowercase hex, from Meta's manifest
-size:     358892272                  <- exact bytes, for the disk preflight and a truncation check
+version:  1.4.25-R9361.1
+url:      https://lookaside.facebook.com/lookaside/muse/download/?channel=muse&version=1.4.25-R9361.1&file=muse-aarch64-macos
+sha256:   d8faeec8…                  <- lowercase hex, from Meta's manifest
+size:     478310160                  <- exact bytes, for the disk preflight and a truncation check
 ```
 
 The download **is** the binary. `install.ts` writes it straight to the entry
@@ -251,7 +251,7 @@ Where the pins come from, and why the generator stays offline:
 
 | Step | What |
 |---|---|
-| `npm run tools:muse-pin` (`scripts/pin-muse-release.mjs`) | The only network step. Reads the locked `@muse-code/sdk` version, picks the paired binary build (`--version X.Y.Z-R…`, else Meta's `muse-stable` channel, else the existing pin), refuses anything that does not start with `<sdk version>-R`, fetches `…/download/?channel=muse&version=<v>&file=manifest.json`, and writes `scripts/muse-release.json` (per target: Meta artifact key, url, sha256, size; plus the MSP schema fingerprint). It warns when that fingerprint differs from the SDK's. Then it runs the generator. |
+| `npm run tools:muse-pin` (`scripts/pin-muse-release.mjs`) | The only network step. Reads the locked `@muse-code/sdk` version, picks the paired binary build (`--version X.Y.Z-R…`, else Meta's `muse-stable` channel, else the existing pin), refuses anything that does not start with `<sdk version>-R`, fetches `…/download/?channel=muse&version=<v>&file=manifest.json`, and writes `scripts/muse-release.json` (per target: Meta artifact key, url, sha256, size; plus the MSP schema fingerprint). It warns when that fingerprint differs from the SDK's (read from the SDK's `fingerprint.stamped.js`, or `fingerprint.js` on older SDKs). Then it runs the generator. |
 | `scripts/muse-release.json` | Checked in. |
 | `npm run tools:manifest` | Offline. Reads `muse-release.json` and **fails when its `sdkVersion` is not the locked `@muse-code/sdk`**, so an SDK bump without a re-pin fails `tools:manifest:check` (the `pretest` gate) instead of shipping a mismatched binary. |
 
@@ -517,7 +517,7 @@ Every place that starts a pinned copy applies `shared/pinnedToolSpawnEnv.ts`:
 | `pi` | `PI_SKIP_VERSION_CHECK=1` |
 | `cursor-cli` | `--disable-auto-update` (no env var; its updater would relink the user's `~/.local/bin/cursor-agent`) |
 | `antigravity` | `AGY_CLI_DISABLE_AUTO_UPDATE=1` |
-| `devin`, `muse` | none found; their updaters do not touch ADE's layout |
+| `devin`, `muse` | none found; their updaters do not touch ADE's layout. Devin (3000.15.14) has a user-config `auto_update` key and no env var, and its docs say the background updater runs only for its own curl install (a `current` symlink swap) |
 
 ### Claude fall-forward
 
@@ -1134,10 +1134,24 @@ needs only Node built-ins (plus the `npm` CLI for Pi's tree); no `npm ci`.
 | `cursor-cli` | the build named in `https://cursor.com/install` | downloads every target and hashes it (~0.8 GB) |
 | `node` | newest Node 24 LTS in `nodejs.org/dist/index.json` (`NODE_MAJOR` in the script) | `SHASUMS256.txt` |
 
+`static.devin.ai` serves only the current Devin release: an older version's
+`manifest.json` and archives answer 403 (checked 2026-11-28: 3000.11.3 and
+every older version tried, 3000.12.0 to 3000.15.13, were gone once 3000.15.14
+shipped). So
+`tools:pin -- devin <v>` works only for the current `<v>`, and a Devin pin on
+`main` stops downloading on a machine without a cached copy as soon as Devin
+ships again.
+
 `qwen` and `kimi` use the GitHub API (60 unauthenticated requests an hour per
 IP); set `GITHUB_TOKEN`. A Pi bump needs more than a re-pin: re-check its CLI
 path (see [Entry paths](#entry-paths)) and the SDK surface the worker uses
-(`piSdkWorker.ts`). ADE is built against Pi 1.4.
+(`piSdkWorker.ts`). ADE is built against Pi 1.7. Two changes since 1.4
+need worker code: Pi 1.5.1 made `cacheWarming` default
+to `"idle"` (billed cache refreshes between turns), and ADE keeps
+`"streaming"` unless the user's own `settings.json` names a mode
+(`keepPiCacheWarmingDuringRuns`); Pi 1.5.1 also waits for OAuth refreshes on
+exit, so the worker awaits `ModelRuntime.settleCredentialWrites()` before it
+exits.
 
 The scheduled workflow `.github/workflows/agent-tool-pins.yml` is the one
 upgrade flow for both the vendor pins and the provider SDKs. It runs daily at

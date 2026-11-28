@@ -9460,6 +9460,14 @@ function AgentChatComposerImpl({
                   {approvalOffersSessionChoice ? (
                     <button type="button" disabled={approvalResponding} className="rounded-[var(--chat-radius-pill)] border border-border/20 px-3 py-1 font-mono text-[length:calc(var(--chat-font-size)*9/14)] font-medium text-fg/50 transition-colors hover:bg-border/10 disabled:opacity-40 disabled:pointer-events-none" onClick={() => onApproval("accept_for_session")}>{isMcpElicitation ? "Always allow" : "Accept all"}</button>
                   ) : null}
+                  {/* Copilot's whole-site URL approval ("Allow *.example.com for this session"). */}
+                  {(() => {
+                    const question = pendingInput.questions[0];
+                    const siteOption = question?.options?.find((option) => option.value === "approve-parent-domain");
+                    return question && siteOption ? (
+                      <button type="button" disabled={approvalResponding} className="rounded-[var(--chat-radius-pill)] border border-border/20 px-3 py-1 font-mono text-[length:calc(var(--chat-font-size)*9/14)] font-medium text-fg/50 transition-colors hover:bg-border/10 disabled:opacity-40 disabled:pointer-events-none" onClick={() => onApproval("accept_for_session", null, { [question.id]: [siteOption.value] })}>{siteOption.label}</button>
+                    ) : null;
+                  })()}
                   <button type="button" disabled={approvalResponding} className="rounded-[var(--chat-radius-pill)] border border-border/20 px-3 py-1 font-mono text-[length:calc(var(--chat-font-size)*9/14)] font-medium text-fg/40 transition-colors hover:bg-border/10 disabled:opacity-40 disabled:pointer-events-none" onClick={() => onApproval("decline")}>{isMcpElicitation ? "Deny" : "Decline"}</button>
                 </div>
                 {pendingInput.subagent && approvalOffersSessionChoice ? (

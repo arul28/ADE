@@ -204,7 +204,7 @@ export async function applyOpenCodeSessionContext(
 ): Promise<void> {
   const instructions = context.instructions?.trim();
   if (instructions) {
-    await handle.client.session.instructions.entry.put({
+    await handle.client.experimental.session.instructions.entry.put({
       sessionID: handle.sessionId,
       key: OPENCODE_ADE_INSTRUCTION_KEY,
       value: instructions,
@@ -392,7 +392,7 @@ export async function runOpenCodeTextPrompt(args: {
       sessionID: sessionId,
       text: args.prompt,
     });
-    await client.session.wait({ sessionID: sessionId }, args.signal ? { signal: args.signal } : undefined);
+    await client.experimental.session.wait({ sessionID: sessionId }, args.signal ? { signal: args.signal } : undefined);
     if (args.signal?.aborted) throw new Error("OpenCode prompt aborted.");
     const info = await client.session.get({ sessionID: sessionId });
     if (info.outcome === "failed") throw new Error("OpenCode prompt failed.");

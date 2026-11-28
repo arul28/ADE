@@ -642,7 +642,7 @@ const ROWS: CarryRow[] = [
   {
     provider: "qwen",
     carry: "carried",
-    message: "ADE copies Qwen's key settings (settings.json and .env). For a Qwen OAuth sign-in, sign in on the cloud computer.",
+    message: "ADE copies Qwen's key settings (settings.json and .env). For a Qwen OAuth or Qwen subscription sign-in, sign in on the cloud computer.",
     locate: (ctx) => {
       const home = qwenConfigHome({ env: ctx.env, homeDir: ctx.homeDir });
       return [{
@@ -657,8 +657,9 @@ const ROWS: CarryRow[] = [
       const settingsText = text(contents, "settings.json");
       const dotenv = text(contents, ".env");
       const settings = parseQwenUserSettings(settingsText ?? "");
-      // Qwen OAuth (oauth_creds.json) is not tested: fallback.
-      if (settings.selectedType === "qwen-oauth") return { logins: [], skipped: [{ slot: "base", state: "not_checked" }] };
+      // Qwen OAuth and the Qwen subscription (0.26.8+) sign in to an account,
+      // not a key; carrying them is not tested: fallback.
+      if (settings.selectedType === "qwen-oauth" || settings.selectedType === "qwen-subscription") return { logins: [], skipped: [{ slot: "base", state: "not_checked" }] };
       const hasKey = settings.authenticated || Boolean(dotenv?.trim());
       if (!hasKey) return { logins: [], skipped: [] };
       return {
@@ -983,7 +984,7 @@ export function accessOnlyFile(provider: ProviderLoginProvider, rel: string, dat
 /**
  * The opencode.ai credential value without its refresh token, for the same
  * reason as `accessOnlyFile`. The field stays, empty, as OpenCode keeps it
- * for a login with no refresh token: OpenCode 2.0.29 then fails its renewal
+ * for a login with no refresh token: OpenCode (2.0.29, 2.4.2) then fails its renewal
  * in the last 5 minutes and leaves the row as it is.
  */
 export function accessOnlyOpenCodeValue(value: Record<string, unknown>): Record<string, unknown> {

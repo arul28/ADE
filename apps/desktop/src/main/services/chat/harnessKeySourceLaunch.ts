@@ -168,6 +168,13 @@ function buildKeySourceEnv(args: {
       // ANTHROPIC_API_KEY is non-empty — including one inherited from the
       // user's shell. Emptying it is the documented way to suppress the header.
       if (isOpenRouterEndpoint(baseUrl)) env.ANTHROPIC_API_KEY = "";
+      // Since 2.1.323 Claude Code gives a model id it does not know a 1M
+      // window (200K before). An endpoint whose listed models are all another
+      // vendor's would fill up and fail every turn instead of compacting.
+      const listedModels = (credential.models ?? []).filter((model) => model.trim().length);
+      if (baseUrl && listedModels.length && !listedModels.some((model) => /claude/i.test(model))) {
+        env.CLAUDE_CODE_DISABLE_1M_CONTEXT = "1";
+      }
       return { status: "ready", env };
     }
     case "codex": {

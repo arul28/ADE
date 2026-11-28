@@ -165,8 +165,9 @@ const SPECS: Readonly<Record<AgentCliLoginProvider, ProviderLoginSpec>> = {
     deviceCode: true,
     pasteCode: false,
     opensBrowser: false,
-    // Copilot 1.0.105 rewrites config.json when the login starts, then exits
-    // once GitHub approves (measured with a real sign-in).
+    // Copilot rewrites config.json when the login starts, then exits once
+    // GitHub approves (measured with a real sign-in on 1.0.105; `login
+    // --device-code` is unchanged in 1.0.117's help).
     verifyOnExitOnly: true,
   },
   // No login subcommand: signed out, the TUI opens on a menu with Login

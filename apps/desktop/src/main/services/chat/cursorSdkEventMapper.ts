@@ -5,13 +5,16 @@ import {
   CURSOR_SDK_COMPACTION_SIGNAL_MARK,
   CURSOR_SDK_TURN_TELEMETRY_KEY,
   classifyCursorSdkErrorText,
+  cursorSdkRateLimitResetText,
+  presentCursorSdkInlineMcpBlocked,
   type CursorSdkErrorKind,
 } from "./cursorSdkProtocol";
 import { presentChatFailure } from "../../../shared/chatErrorPresentation";
 import { liveContextUsageEvent } from "./liveContextUsageEvent";
 import { cursorWebToolSourceRefs } from "./chatSourceAdapters";
 
-const CURSOR_WORKING_ACTIVITY_DETAIL = "Preparing response";
+export const CURSOR_SDK_WORKING_ACTIVITY_DETAIL = "Preparing response";
+const CURSOR_WORKING_ACTIVITY_DETAIL = CURSOR_SDK_WORKING_ACTIVITY_DETAIL;
 
 type SdkMessageRecord = Record<string, unknown>;
 
@@ -651,13 +654,22 @@ export function mapCursorSdkMessageToChatEvents(
         const detailName = readString(errorDetail?.name);
         const requestId = readString(errorDetail?.requestId);
         const kind = classifyCursorSdkErrorText(errorCode, detail, detailMessage, detailCode, detailName);
-        const presented = presentChatFailure({
-          kind,
-          message: CURSOR_FAILURE_MESSAGES[kind] ?? detail,
-          detail: detailMessage ?? detail,
-          errorCode,
-          provider: "Cursor",
-        });
+        const resetText = kind === "rate_limit"
+          ? cursorSdkRateLimitResetText({
+            retryAfterMs: readNumber(errorDetail?.retryAfterMs) ?? undefined,
+            rateLimitReset: readNumber(errorDetail?.rateLimitReset) ?? undefined,
+          })
+          : null;
+        const failureMessage = CURSOR_FAILURE_MESSAGES[kind];
+        const presented = kind === "mcp_policy"
+          ? presentCursorSdkInlineMcpBlocked({ message: detailMessage ?? detail, detail })
+          : presentChatFailure({
+            kind,
+            message: (failureMessage && resetText ? `${failureMessage} ${resetText}` : failureMessage) ?? detail,
+            detail: detailMessage ?? detail,
+            errorCode,
+            provider: "Cursor",
+          });
         const message = presented.body;
         const eventDetail = uniqueLines([
           presented.technicalDetail,

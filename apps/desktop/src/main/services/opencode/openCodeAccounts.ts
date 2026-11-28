@@ -47,6 +47,7 @@ import {
   lastOpenCodeDiscoveredLocalModels,
   probeOpenCodeProviderInventory,
 } from "./openCodeInventory";
+import { waitForOpenCodeCatalog } from "./openCodeServer";
 
 function errorMessage(error: unknown): string {
   if (error && typeof error === "object") {
@@ -125,9 +126,9 @@ async function reconcileCloudLogins(deps: OpenCodeAuthDeps): Promise<boolean> {
         deps.logger.warn("opencode.cloud_login_sync_remove_failed", { providerId: credential.integrationId, error: errorMessage(err) });
       }
     }
-    // `integration.list` waits for this location's catalog; a connect sent to
-    // a server that just started reports a real provider as missing.
-    if (toAdd.length) await lease.client.integration.list({ location });
+    // A connect sent to a server that just started reports a real provider as
+    // missing until the location's plugins have loaded.
+    if (toAdd.length) await waitForOpenCodeCatalog(lease.client, location);
     for (const login of toAdd) {
       const previouslyActive = credentials.find((entry) => entry.integrationId === login.providerId && entry.active);
       try {
@@ -324,7 +325,8 @@ export async function connectOpenCodeCloudLogin(
   try {
     login = await withCredentialClient(deps, async (client) => {
       const location = { directory: deps.projectRoot };
-      // `integration.list` waits for this location's catalog (see startOAuth).
+      // The location's plugins settle first (see startOAuth).
+      await waitForOpenCodeCatalog(client, location);
       const listed = await client.integration.list({ location });
       const integration = listed.data.find((entry) => entry.id === providerId);
       if (!integration) throw new Error(`OpenCode does not offer a cloud login for ${providerId}.`);

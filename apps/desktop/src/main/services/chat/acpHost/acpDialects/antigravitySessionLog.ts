@@ -5,7 +5,8 @@
  * `~/.gemini/antigravity-cli/conversations/<conversationId>.db`, with a
  * `steps` table (`idx`, `step_type`, `step_payload`). A payload is a protobuf
  * message (exa.cortex_pb trajectory steps). Only length-delimited fields are
- * read here, and only the ones verified on agy 1.5.6 (Windows, 2026-11-12):
+ * read here, and only the ones verified on agy 1.5.6 (Windows, 2026-11-12;
+ * unchanged on 1.5.19, 2026-11-28):
  *
  * | step_type | meaning | fields read |
  * |---|---|---|
@@ -15,8 +16,11 @@
  * | 101 | a message from another conversation (a subagent's result) | 114.2.1 title, 114.2.10.1 content, 114.4.3 sender id |
  * | any other | a tool's step | 5.4 tool call (1 id, 2 name, 3 args JSON), 140.2.1 result text |
  *
- * A step's `status` column (1.5.6): 3 done, 6 cancelled, 7 failed or denied,
- * 9 waiting for the user's approval; anything else is still running.
+ * A step's `status` column: 3 done, 6 cancelled (also a command stopped by
+ * `session/cancel`, 1.5.19), 12 interrupted (read as cancelled), 7 failed or
+ * denied, 9 waiting for the user's approval; anything else (1 pending, 2
+ * running, 8 generating, 11 queued, and 5 cleared, never seen in a log) reads
+ * as still running, which the importer skips.
  *
  * A reply's or tool's step has its time at 5.6 (1 seconds). A tool's result
  * text opens with a "Created At: …" and a "Completed At: …" line, which are
@@ -58,13 +62,15 @@ export type AntigravityStep =
   | { kind: "error"; idx: number; text: string }
   | { kind: "other"; idx: number; type: number };
 
-/** A tool step's state, from the `steps.status` column (values seen on 1.5.6). */
+/** A tool step's state, from the `steps.status` column (CORTEX_STEP_STATUS_*). */
 export type AntigravityStepStatus = "done" | "cancelled" | "failed" | "waiting" | "running";
 
 function stepStatus(value: unknown): AntigravityStepStatus {
   switch (value) {
     case 3: return "done";
     case 6: return "cancelled";
+    // INTERRUPTED: stopped mid-run and never resumed.
+    case 12: return "cancelled";
     case 7: return "failed";
     case 9: return "waiting";
     default: return "running";
@@ -261,18 +267,6 @@ export function readAntigravitySteps(file: string, afterIdx: number, limit = 200
       "SELECT idx, step_type AS type, status, substr(step_payload, 1, ?) AS payload FROM steps WHERE idx > ? ORDER BY idx LIMIT ?",
     )
     .all<StepRow>(MAX_PAYLOAD_BYTES, afterIdx, limit)
-    .flatMap(stepFromRow));
-}
-
-/** The given steps as they are now: a running tool's later state. */
-export function readAntigravityStepsAt(file: string, indexes: readonly number[]): AntigravityStep[] | undefined {
-  const wanted = indexes.filter((index) => Number.isSafeInteger(index)).slice(0, 200);
-  if (!wanted.length) return [];
-  return withLog(file, (db) => db
-    .prepare(
-      `SELECT idx, step_type AS type, status, substr(step_payload, 1, ?) AS payload FROM steps WHERE idx IN (${wanted.map(() => "?").join(", ")}) ORDER BY idx`,
-    )
-    .all<StepRow>(MAX_PAYLOAD_BYTES, ...wanted)
     .flatMap(stepFromRow));
 }
 

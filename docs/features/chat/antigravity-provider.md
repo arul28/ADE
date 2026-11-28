@@ -16,7 +16,7 @@ into the CLI at 1.5.0, so ADE pins the CLI.
 | Read-only session-log reader (steps, conversation metadata) | `apps/desktop/src/main/services/chat/acpHost/acpDialects/antigravitySessionLog.ts` |
 | Background subagents (cards, progress, results, agy's reply) | `apps/desktop/src/main/services/chat/acpHost/acpDialects/antigravityChildWork.ts` |
 | Import of past agy conversations | `apps/desktop/src/main/services/externalSessions/discoverAntigravity.ts`, `externalSessions/events/antigravity.ts` |
-| Captured `initialize` (1.5.6) | `apps/desktop/src/main/services/chat/acpHost/fixtures/antigravity.initialize.json` |
+| Captured `initialize` (1.5.19) | `apps/desktop/src/main/services/chat/acpHost/fixtures/antigravity.initialize.json` |
 | Per-launch temp directories | `apps/desktop/src/main/services/chat/acpHost/acpScratchDirs.ts` |
 | Signed-in check, credential environment, ADE's own settings | `apps/desktop/src/main/services/ai/antigravityAuth.ts` |
 | Sign-in runner (`agy acp --login`, paste-back code, `authenticate` for the other methods) | `apps/desktop/src/main/services/ai/antigravitySignIn.ts` |
@@ -57,7 +57,12 @@ bytes are the ones that run.
 - ADE never passes `--gemini-dir` or `--app-data-dir`: the login and the
   conversations are the user's own, the same as `agy` in their terminal.
 
-## Capabilities (verified 2026-11-11, 1.5.6, Windows x64)
+ADE's background tasks on Antigravity (a chat title, a summary) start
+`agy acp` for one prompt (`acpOneShotPrompt.ts`). The session runs in
+`default` (ADE sets it if the session opened in another mode) and every
+permission request is refused, so nothing it does writes or runs.
+
+## Capabilities (verified 2026-11-11, 1.5.6, Windows x64; re-checked 2026-11-28 on 1.5.19)
 
 - ACP v1. `authMethods`: `oauth-personal`, `oauth-business`, `gemini-api-key`,
   `agent-platform`. Unauthenticated `session/new` is `-32000 Authentication
@@ -77,43 +82,57 @@ bytes are the ones that run.
 - `auth.logout` is advertised; ADE hides the agent's `/logout` from the slash
   picker because it signs out every client on the machine.
 - Models are the `model` config option (signed in on a Google account:
-  Gemini, Claude and GPT-OSS models); `thought_level` (low, medium, high)
-  carries reasoning effort. From 1.5.1 every model on the account is offered
-  to every ACP client.
+  Gemini, Claude and GPT-OSS models); `thought_level` (1.5.19: low, medium,
+  high, xhigh) carries reasoning effort. From 1.5.1 every model on the
+  account is offered to every ACP client.
 - `session/new` names the account tier in `_meta.antigravity.tier`
   (`{ name, id, upgradeUri }`; "Antigravity Starter Quota" on a Google
   account). Its name is the turn account's plan.
 - Usage comes on the prompt result. agy's `inputTokens` leaves out the cached
-  tokens (`totalTokens` = input + cachedRead + output), so the dialect adds
-  them back before ADE's reader splits them off (`antigravityUsage`). There is
-  no `usage_update`.
+  tokens (`totalTokens` = input + cachedRead + output, still so on 1.5.19), so
+  the dialect adds them back before ADE's reader splits them off
+  (`antigravityUsage`). Since 1.5.8 `usage_update` (`used`, `size`) also
+  comes, at session start and after each model call; a turn's last one
+  arrives before the prompt result, so the context meter shows that turn.
 
 ### Failed turns
 
 agy reports a quota, a rate limit or a Google API error as a chat message and
-`end_turn`. Its session log says otherwise: every session is a SQLite file,
+`end_turn` (1.5.19: an empty message). Its session log says otherwise: every session is a SQLite file,
 `~/.gemini/antigravity-cli/conversations/<sessionId>.db`, and a failed turn
 ends with an error step (`step_type` 17) whose text is the API error
 (`Error 429, Message: …, Status: RESOURCE_EXHAUSTED`, plus `quotaResetDelay`,
 `quotaResetTimeStamp` or `retryDelay`). An exhausted quota can also come back
 as `stopReason: "refusal"`. Before each prompt ADE notes the log's last step;
 after it, it reads only the newest new step, read-only, and a bounded prefix of
-its text (`dialect.turnOutcome`). A quota or a 429 fails the turn with a
-usage-limit card, and the reset time it names arms auto-resume; any other API
-error fails the turn with the agent's message. A log that is missing,
-unreadable or not a plain file leaves the turn as the agent answered it.
+its text (`dialect.turnOutcome`). On 1.5.19 the error step starts "Agent
+execution terminated due to error." and then the API error. A quota or a 429
+fails the turn with a usage-limit card, and the reset time it names arms
+auto-resume; so do agy's own "You have exhausted your quota on this model."
+and a Gemini Enterprise `…_QUOTA_EXHAUSTED` reason. A turn the account cannot
+pay for (agy's "Your organization's prepaid balance is insufficient…" from
+1.5.17, "Your AI credits balance is too low to continue.", or a Gemini API
+spend cap or depleted prepaid credits) fails with a usage-limit card in agy's
+words and no auto-resume, since waiting does not fix it. Any other API error
+fails the turn with the agent's message. A log that is missing, unreadable or
+not a plain file leaves the turn as the agent answered it.
 
-### Tool calls (verified 1.5.6, Windows)
+### Tool calls (verified 1.5.6, Windows; re-checked 1.5.19)
 
 - Permission requests offer only `allow` (`allow_once`) and `deny`
   (`reject_once`).
 - An edit's finished update names its file `/C:/Users/…`; ADE drops the
   slash before a drive letter. A finished snippet edit is placed on its real
   lines when the new snippet occurs once in the file (512 KB or less).
-- `write_file`'s finished diff has one newline more than the file; the new
-  file's text comes from its `Content` argument.
+- `write_file`'s finished diff had one newline more than the file (fixed in
+  1.5.9); the new file's text still comes from its `Content` argument.
 - `run_command` output loses agy's "Created At / Completed At / Command
-  exited" header, and the exit code (`rawOutput.exit_code`) goes on the row.
+  exited" header (a command that went to the background has no time lines),
+  and the exit code (`rawOutput.exit_code`) goes on the row.
+- Since 1.5.19 file reads and MCP tools put their output in the finished
+  update. agy bounds both itself: a read returns at most 800 lines, and MCP
+  output past about 10 KB becomes a note naming the file that holds all of
+  it. ADE's stored transcript bounds tool results as for every provider.
 - A PDF sent as a resource (link or blob) never reaches the model, but agy's
   `read_file` reads one from a path, so binary attachments are handed over by
   path (`readsBinaryAttachments`).
@@ -133,36 +152,48 @@ unreadable or not a plain file leaves the turn as the agent answered it.
 | Full access | `default`, and ADE answers every permission request (`hostAnswersFullAccess`) |
 
 The CLI has no full-access mode over ACP, so Full access is ADE approving each
-request and recording it in the transcript.
+request and recording it in the transcript. A new ACP session opens in
+`default` (1.5.19, also with Auto saved in agy's `/config`), and ADE sets the
+chat's mode on every session it opens.
 
 ### Subagents
 
 `invoke_subagent` (`{ Prompt, Role, TypeName, Model, Workspace }`) returns at
-once, and the turn ends while the subagent runs on in agy's process with its
-own conversation log. Its result goes to agy as a message, and agy writes a
-reply, but none of that comes over ACP. ADE reads it from the logs instead
-(`dialect.backgroundWork`, `antigravityChildWork.ts`):
+once, and the subagent runs in agy's process with its own conversation log.
+What comes over ACP (verified 1.5.19, Windows):
 
-- When a turn ends, each launch in the steps it added becomes a subagent card.
-  The child's conversation id is in the launch's result.
+- The turn stays open until its non-daemon subagents and background commands
+  finish (1.5.15). The subagent's result goes to agy as a message, and agy's
+  reply to it streams in the same turn.
+- A subagent's own steps never come over ACP. Its tool calls that need
+  approval do, on the parent's session, with a `<childId>:<callId>` tool call
+  id, and so does their `session/request_permission` (with the parent's
+  `sessionId`), so they show as rows and cards in the running turn.
+- Work after a turn (a daemon command, `IsDaemon`, that wakes agy when it
+  finishes) comes over ACP as it happens (1.5.10): the tool's update and
+  agy's reply, outside any turn.
+
+So ADE reads the logs for subagent cards only (`dialect.backgroundWork`,
+`antigravityChildWork.ts`):
+
+- When a turn ends, each launch in the steps it added becomes a subagent card,
+  and a child that already reported settles its card. The child's
+  conversation id is in the launch's result.
 - While a child is open, a 2-second poll reads the child's log for progress
-  and the parent's for the result and what agy did next. It runs only then,
-  and skips a log whose size and time have not changed. agy's thinking, text
-  and finished tool calls (with their output) show as a turn of their own, or
-  in the running turn when the user has already sent another message. A tool
-  still running is read again until it finishes.
-- A tool that needs approval is held, not asked for: agy sends nothing until
-  the next `session/prompt`, which opens with that tool call and its
-  `session/request_permission`. ADE shows a note ("Antigravity is waiting to
-  run …") and the approval card comes with the user's next message.
-- A chat with an open subagent, a running background tool, or a held tool is
-  not closed for idling. Closing agy's process cancels a held tool (verified).
-  A held tool keeps the chat open for at most 30 minutes. A child that writes
+  and the parent's for its result and any later launch. It runs only then
+  (and for 90 seconds after a child settles), and skips a log whose size and
+  time have not changed. agy's own replies and tool calls are never read from
+  the log, since ACP already carried them.
+- A chat with an open subagent is not closed for idling. A child that writes
   nothing for 30 minutes is reported stopped, and so is every open child when
   the chat's agy process exits.
 
-A step's status is in the `steps.status` column: 3 done, 6 cancelled, 7 failed
-or denied, 9 waiting for approval, anything else running.
+A subagent the turn waits for shows its card when the turn ends, already
+finished; until then its approvals show in the turn.
+
+A step's status is in the `steps.status` column: 3 done, 6 cancelled (also a
+command stopped by `session/cancel`), 12 interrupted (read as cancelled), 7
+failed or denied, 9 waiting for approval, anything else running.
 
 Cost (measured on Windows against real agy logs, 1.5.6): an idle tick is two
 `stat` calls (about 25 µs); a tick after a change, and the read at each turn's
@@ -215,7 +246,15 @@ reads (macOS numbers in `docs/perf/macos-baseline.md`).
 
 The `antigravity` terminal profile runs the TUI from the same pin. ADE's
 permission maps to `--mode plan`, `--mode accept-edits`, `--mode auto` or
-`--dangerously-skip-permissions` (Full access); the model and effort go in
+`--dangerously-skip-permissions` (Full access). Ask (Default) has no `--mode`
+value (`--mode default` is ignored with a warning), and since 1.5.7 a TUI with
+no saved mode starts in Auto, so ADE passes `--settings '{"agentMode":""}'`,
+the session-only overlay of what `/config` saves for Default. Verified on
+1.5.19: with it the TUI asks before running a command (without it, the same
+command runs and the status line says "auto"); edits inside the workspace go
+through, as in 1.5.6's Default; the overlay merges over the user's own
+`settings.json` (their `toolPermission` stays); and it holds on a resumed
+conversation that was in Auto. The model and effort go in
 `--model` and `--effort`; a prompt goes in `-i`. Resume is `--conversation
 <id>` when ADE knows the id, else `--continue`. The TUI prints
 `agy --conversation=<id>` when it exits, and ADE reads the id from the

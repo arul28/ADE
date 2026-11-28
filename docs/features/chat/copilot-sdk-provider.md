@@ -89,12 +89,17 @@ shared ACP host. Their spec is `acp-providers-spec.md`.
   through the executable's hidden `__ade-copilot-sdk-worker` command
   (`chat/sdkWorkerProcess.ts`). Cursor, Droid and Pi do the same with
   `__ade-cursor-sdk-worker`, `__ade-droid-sdk-worker` and `__ade-pi-sdk-worker`.
-- **Versions.** `@github/copilot-sdk` 1.0.28 with its runtime 1.0.105, and the
-  terminal `copilot-cli` at the same 1.0.105, so a chat and a terminal run the
-  same Copilot. A bump moves all three: `npm install @github/copilot-sdk@<v>`
-  in `apps/desktop`, then `npm run tools:manifest` and
-  `npm run tools:pin -- copilot-cli <runtime version>` in `apps/ade-cli` (the
-  SDK's `package.json` names its runtime as `copilotCliVersion`).
+- **Versions.** Chats run `@github/copilot-sdk` 1.0.34 with its runtime
+  1.0.112. Terminals run the `copilot-cli` pin at 1.0.117. They differ because
+  1.0.34 is the last `@github/copilot-sdk`: the package is deprecated in favour
+  of `@microsoft/copilot-sdk` 2.x, whose 2.0.4 pairs with 1.0.117, and that
+  move is a separate migration. The runtime must stay the version its SDK names
+  (the SDK's `package.json` `copilotCliVersion`), so the chat side cannot take
+  1.0.117 on its own. Both share `~/.copilot`, so a session the 1.0.117
+  terminal wrote can be continued as a chat on the older runtime; that is the
+  pairing to check after a bump. A chat bump is `npm install
+  @github/copilot-sdk@<v>` in `apps/desktop`, then `npm run tools:manifest` in
+  `apps/ade-cli`; a terminal bump is `npm run tools:pin -- copilot-cli <v>`.
 - **The terminal Copilot CLI** is a separate pin, `copilot-cli` (npm
   `@github/copilot-<platform>`), because the SDK runtime is not an
   interactive CLI. Terminals and sign-in run it by absolute path
@@ -168,8 +173,12 @@ shared ACP host. Their spec is `acp-providers-spec.md`.
   `billing.tokenPrices.longContext.maxPromptTokens` for the long tier (each
   falling back to its deprecated `contextMax`). Without tier prices the window is
   `capabilities.limits.max_prompt_tokens`, then `max_context_window_tokens`.
-- Reasoning effort comes only from the model's own `supportedReasoningEfforts`
-  (the SDK ladder: low, medium, high, xhigh, max). Changing it calls
+- Reasoning effort comes only from the model's own `supportedReasoningEfforts`.
+  Since SDK 1.0.34 these are the model's own strings (low through max, and
+  `none` or `minimal` where a model lists them), and the worker passes on
+  whatever level the chat holds; the chat only holds a level its model lists.
+  The terminal passes the same level as `--reasoning-effort` (Claude's
+  `ultracode` becomes `xhigh`). Changing it calls
   `session.setModel(model, { reasoningEffort })` on the live session. No process
   restarts.
 - Model switches are live. The served model comes from `session.model_change`,
@@ -229,6 +238,16 @@ ADE's five levels map onto Copilot's session mode and permission mode:
 Shared permission ladder: Plan maps to `plan`, Ask to `default`, Assisted and
 Auto-edit to `edit`, and Full-auto to `full-auto`.
 
+The level's Copilot permission mode (manual, assisted or allow-all) goes out
+with session create and resume (`permissionMode`), so a resumed session never
+starts a turn in the mode it was saved with. Plan's session mode, and the check
+of what Copilot accepted, still follow once the session is open.
+
+**Read-only commands still ask in Ask.** Copilot 1.0.112 says it runs commands
+it recognizes as read-only without asking, but on Windows (PowerShell) `git
+status`, `ls` and `Get-Content` all reached ADE's card in a live check; Copilot
+marked each one `readOnly: false`. macOS and Linux shells were not checked.
+
 **Allow for this session** is offered only when Copilot can remember it
 (`copilotSessionApproval`): shell and write prompts must say
 `canOfferSessionApproval`, and the answer carries the rule Copilot matches later
@@ -240,6 +259,25 @@ rule to. The option names its scope (`copilotSessionApprovalLabel`), because
 Copilot's `read`, `write` and `memory` rules cover every request of that kind
 for the rest of the session: "Allow all file reads for this session", "Allow
 these commands for this session", "Allow example.com for this session".
+
+A URL prompt can also offer the whole site, when Copilot sends a
+`parentDomainPattern` (`copilotParentDomainApproval`): one more button on the
+card, "Allow *.example.com for this session", which approves the registrable
+domain and its subdomains for this session only. Copilot leaves it out for IP
+addresses, private names, public suffixes and sandbox bypass, and so does ADE.
+
+**A person's answer is labeled as theirs.** When a person answers a permission,
+question, plan or MCP form card through `chat.respondToInput` (the desktop
+card, a phone's question answer, a reply on Linear), the worker sends it with
+the SDK's `createAttributedResult`
+(`source: "human_response"`), and Copilot records `permission.completed`
+`decisionSource: "human_response"`; Assisted treats that as the person's own
+authority. ADE's automatic approvals (Auto-edit, Full-auto, an Assisted
+`approve`), cancels, timeouts and fallbacks go back unlabeled, and so does any
+answer an agent gives: a stamped agent or CTO caller of `chat.respondToInput`,
+and every answer through `approveToolUse`, which agents reach unstamped. The
+phone's approve buttons use `chat.approve`, which is that path, so they are
+unlabeled too.
 
 Questions from the agent go to ADE's question card through `onUserInputRequest`.
 Free-form answers are allowed unless the request forbids them.
@@ -267,7 +305,10 @@ when the user chooses to wait.
   accept one.
 - A goal ends when `session.task_complete` arrives. A successful task posts
   "Goal reached: <objective>". An unsuccessful one posts "Goal blocked:
-  <objective>". The desktop also raises an OS notification, and the phone gets a
+  <objective>", with a second line from the event's `blocker` and
+  `blockedActions` when Copilot sends them (`copilotGoalBlockedDetail`), such
+  as "Copilot stopped because a permission it asked for was denied. Blocked:
+  shell commands." The desktop also raises an OS notification, and the phone gets a
   push. An abort with reason `autopilot_credit_limit` posts "Goal blocked".
 - `/goal clear` ends the goal without a reached or blocked notice.
 
@@ -374,7 +415,7 @@ Titles and summaries run on a utility session, not on a chat:
   would reach the model as prose and spend a request.
   - The `/` menu lists what the runtime reports
     (`commands.list` with built-ins and skills): `/compact`, `/context`,
-    `/usage`, `/env`, `/review`, `/security-review`, `/plan`, `/init`,
+    `/usage`, `/env`, `/review`, `/rubber-duck`, `/security-review`, `/plan`, `/init`,
     `/research`, `/fleet`, `/mcp`, `/skills`, `/memory`, `/session`, `/share`,
     `/add-dir`, `/list-dirs`, `/reset-allowed-tools`, `/blame`, `/chronicle`,
     `/plugin`, `/sandbox`, the runtime's own skills, and the skills Copilot
@@ -438,6 +479,14 @@ Titles and summaries run on a utility session, not on a chat:
   by the Copilot event id ADE recorded for it (see Rewind); older chats fall back
   to its text and order. The new session id is stored as the new chat's `copilotSdkSessionId`.
   A fork is refused while a turn is running.
+- **Journal checkpoints.** Runtime 1.0.112 can split a long session's event log
+  into numbered archives and a replay head whose records carry `checkpoint:
+  true` (copies, not new turns). Fork boundaries and the turn-to-event mapping
+  skip those copies, so a turn that lives only in an archive is refused with
+  "fork the full chat instead" rather than forked at a copy. Session import
+  reads `events.jsonl` with its checkpoint copies kept: that file is the replay
+  head, which Copilot says is the view for previews, and the archives
+  (`session.journal_link` `previousFile`) are not followed.
 - **Cross-machine.** Cross-machine fork is not offered for Copilot. The fork
   belongs to the source machine's Copilot CLI and cannot be resumed by another
   machine's install. Same-machine handoff fork is offered.
@@ -538,6 +587,11 @@ These are deliberately not built yet:
   chat's saved Copilot session is gone (Copilot's session store was cleared, or
   the chat came from another machine). ADE opens a new session; the earlier
   messages stay in the chat, but Copilot cannot see them.
+- **"Copilot can't use <model> on this account."** The chat's model is not in the
+  account's model list. Runtime 1.0.112 says so as "does not support reasoning
+  effort configuration" when the chat has an effort, or "Model … is not
+  available" at send; ADE shows this line for both (`copilotModelUnavailableMessage`)
+  and does not report it to Sentry. Pick another model in the model picker.
 - **"Copilot could not switch to the new model / permission level."** Copilot
   refused a live change. ADE closes the session (the conversation is kept) and
   the next message reopens it with the new setting. If a turn is running it

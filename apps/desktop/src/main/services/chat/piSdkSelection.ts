@@ -104,6 +104,35 @@ export function createPiSettingsManager(
   return manager;
 }
 
+/**
+ * Keep Pi's prompt-cache refreshes to the runs themselves for users who never
+ * chose otherwise.
+ *
+ * Pi 1.5.1 changed the default `cacheWarming` from `"streaming"` (refresh only
+ * while a run is going) to `"idle"` (also up to 30 minutes between runs), and
+ * every refresh is a billed request. An ADE chat must not start spending
+ * between turns because of a version bump, so the old default stays unless
+ * the user's own settings.json names a mode, which then wins.
+ *
+ * Pi reads the mode from its global settings only, so the setter is the one
+ * way in. It is called only on a manager built over the read-only storage
+ * (`fromStorage`), where its write is dropped and the user's file is never
+ * changed.
+ */
+export function keepPiCacheWarmingDuringRuns(
+  SettingsManager: unknown,
+  settingsManager: Record<string, unknown> | null,
+): void {
+  const ctor = typeof SettingsManager === "function" ? SettingsManager as unknown as Record<string, unknown> : null;
+  if (!settingsManager || typeof ctor?.fromStorage !== "function") return;
+  const readGlobal = settingsManager.getGlobalSettings;
+  const setMode = settingsManager.setCacheWarmingMode;
+  if (typeof readGlobal !== "function" || typeof setMode !== "function") return;
+  const global = record((readGlobal as Callable).call(settingsManager));
+  if (global?.cacheWarming !== undefined) return;
+  (setMode as Callable).call(settingsManager, "streaming");
+}
+
 /** True for a level Pi's SDK accepts. */
 export function isPiThinkingLevel(value: unknown): value is string {
   return typeof value === "string" && (PI_THINKING_LEVELS as readonly string[]).includes(value);

@@ -4,20 +4,24 @@
  * This is NOT the deprecated Python `kimi-cli`.
  *
  * Captured handshake, verified live 2026-10-05 on both the installed 0.39.1
- * baseline and 2.1.1, and again 2026-10-23 on the pinned 2.3.1: `loadSession`,
- * list, resume, **and `session/close`** (also delete/fork/additionalDirectories).
- * A dummy `session/close` returns `{}`. All implement the mode/model/thinking
- * `session/set_config_option` dispatcher, which ADE exposes below. Image
- * prompts yes. Audio no. The `initialize` responses are identical apart from
- * `agentInfo.version`, so `fixtures/kimi.initialize.json` (captured from 2.3.1)
- * describes all three.
+ * baseline and 2.1.1, again 2026-10-23 on 2.3.1, and 2026-11-28 on the pinned
+ * 2.8.1: `loadSession`, list, resume, **and `session/close`** (also
+ * delete/fork/additionalDirectories). A dummy `session/close` returns `{}`. All
+ * implement the mode/model/thinking `session/set_config_option` dispatcher,
+ * which ADE exposes below. Image prompts yes. Audio no. The `initialize`
+ * responses are identical apart from `agentInfo.version`, so
+ * `fixtures/kimi.initialize.json` (captured from 2.8.1) describes all of them.
+ * 2.8.1 resumes and loads a 2.3.1 session in the same home, and 2.3.1 still
+ * opens a home 2.8.1 has used.
  *
  * Fork (side chats): `session/fork { sessionId, cwd, mcpServers }` copies the
- * whole session and opens the copy live in the same process. It refuses while
- * the source runs a turn (`SESSION_FORK_ACTIVE_TURN`), and ACP has no cut
- * point (the engine's `turnIndex` is not on the wire). Since 2.3.0 a session is
- * locked to the process that holds it (`KIMI_CODE_SESSION_LOCK`), so a fork
- * meant for another process is closed in this one first.
+ * whole session and opens the copy live in the same process. Through 2.3.x it
+ * refuses while the source runs a turn (`SESSION_FORK_ACTIVE_TURN`); 2.8.1
+ * forks a running session from a history snapshot instead and refuses only
+ * during another history operation. ADE still forks between turns only. ACP
+ * has no cut point (the engine's `turnIndex` is not on the wire). Since 2.3.0 a
+ * session is locked to the process that holds it (`KIMI_CODE_SESSION_LOCK`), so
+ * a fork meant for another process is closed in this one first.
  *
  * Usage (code-verified in the 0.39.1 binary; an authenticated turn is not
  * live-verified on either version, because this machine has no usable Kimi
@@ -25,15 +29,17 @@
  * size }`, where `used` is the agent's context token count and `size` the bound
  * model's window. It is
  * skipped while the bound model is not in Kimi's catalog, and it arrives AFTER
- * the `session/prompt` result, so the host waits briefly for it. The prompt
- * result may also carry the ACP `usage` block (`inputTokens`, `outputTokens`,
- * `cachedReadTokens`, `cachedWriteTokens`, `thoughtTokens`, `totalTokens`).
+ * the `session/prompt` result, so the host waits briefly for it (the same code
+ * in 2.3.1 and 2.8.1). The prompt result may also carry the ACP `usage` block
+ * (`inputTokens`, `outputTokens`, `cachedReadTokens`, `cachedWriteTokens`,
+ * `thoughtTokens`, `totalTokens`); 2.3.1 and 2.8.1 send only `stopReason`.
  * Both are read when present; absent stays absent, with no banner.
  * `agentCapabilities.auth.logout` is advertised; ADE has no ACP logout action
  * yet.
  *
  * Kimi cannot take a session id at launch. The host reads the id the agent
- * reports at `session/new`, and W4 stores it. The ids are ULID shaped.
+ * reports at `session/new`, and W4 stores it. The ids are `session_<uuid>`
+ * (2.3.1 and 2.8.1).
  *
  * `KIMI_CODE_HOME` names the config directory itself, and it defaults to
  * `~/.kimi-code`. The config file inside is `config.toml`. ADE does not write
@@ -42,12 +48,17 @@
  * Auth: `authenticate` method id `login`, type `terminal` (`kimi login` /
  * `kimi acp --login`). Region is `--region global` (kimi.ai) or
  * `mainland-cn` (kimi.com). Unauthenticated `session/new` is `-32000
- * Authentication required` on both 0.39.1 and 2.1.1.
+ * Authentication required` on 0.39.1, 2.1.1, 2.3.1 and 2.8.1.
  *
- * MCP: both versions' ACP `mcpServers` conversion
- * (`acpMcpServersToConfigRecord`) pins `runtime_id: "local"` on stdio entries,
- * which satisfies the engine's stdio runtime-id requirement. Live confirmation
- * of an injected server is blocked by the missing login.
+ * MCP: the ACP `mcpServers` conversion (`acpMcpServersToConfigRecord`) pins
+ * stdio entries to the local runtime (`runtime_id: "local"` through 2.3.x,
+ * `environment_id: "local"` in 2.8.1). Verified 2026-11-28 on 2.3.1 and 2.8.1
+ * with an API-key provider in a scratch home: an injected stdio server is
+ * started and answers `initialize` and `tools/list`. 2.8.0+ waits for injected
+ * servers to connect before `session/new` answers.
+ *
+ * Kimi's workspace registry moved from `workspaces.json` to `projects.json` in
+ * 2.8 (see `readKimiWorkspaceRoots` in `externalSessions/discoverKimi.ts`).
  *
  * On Windows the native binary needs Git for Windows, because Git Bash is its
  * shell. W4 runs that preflight check and reports a clear error.
@@ -74,12 +85,40 @@ import {
 } from "./shared";
 import { readKimiAccount } from "./acpAccounts";
 import { pinnedToolSelfUpdateEnv } from "../../../../../shared/pinnedToolSpawnEnv";
+import type { AcpSessionUpdate } from "../acpProtocolTypes";
+import { ADE_COMPACTION_TOKENS_META } from "../acpTelemetryReaders";
 
 export const KIMI_WINDOWS_DEGRADATION_NOTE =
   "Kimi needs Git for Windows on this machine, because Git Bash is its shell.";
 
 /** Config option ids Kimi Code exposes through `session/set_config_option`. */
 export const KIMI_CONFIG_OPTION_IDS = ["mode", "model", "thinking"] as const;
+
+/**
+ * Kimi's whole compaction report, `formatCompactionCompleted` in 2.3.1 and
+ * 2.8.1: one `agent_message_chunk` of exactly these four lines, with en-US
+ * grouped integers. Anchored on the full shape so no streamed reply matches.
+ */
+const KIMI_COMPACTION_COMPLETED =
+  /^Compaction completed\.\n- Messages compacted: \d{1,3}(?:,\d{3})*\n- Tokens before: (\d{1,3}(?:,\d{3})*)\n- Tokens after: (\d{1,3}(?:,\d{3})*)$/;
+
+/**
+ * Kimi reports a finished compaction as assistant text, not as a
+ * `compaction_update`. That one chunk becomes a completed `compaction_update`
+ * carrying the before and after context, so ADE shows a compaction divider
+ * instead of the text. Every other update passes through unchanged.
+ */
+export function normalizeKimiSessionUpdate(update: AcpSessionUpdate): AcpSessionUpdate {
+  if (update.sessionUpdate !== "agent_message_chunk" || update.content.type !== "text") return update;
+  const match = KIMI_COMPACTION_COMPLETED.exec(update.content.text);
+  if (!match) return update;
+  const count = (value: string) => Number(value.replaceAll(",", ""));
+  return {
+    sessionUpdate: "compaction_update",
+    status: "completed",
+    _meta: { [ADE_COMPACTION_TOKENS_META]: { preTokens: count(match[1]!), postTokens: count(match[2]!) } },
+  };
+}
 
 function buildSpawnPlan(context: AcpSpawnContext): AcpSpawnPlan {
   const args: string[] = [];
@@ -110,8 +149,8 @@ export const kimiDialect = defineAcpDialect({
   binaryNames: ["kimi"],
   buildSpawnPlan,
 
-  // 0.39.1 and 2.1.1 both answer a `session/cancel` REQUEST with -32601:
-  // `session_cancel` is registered as a notification, not a request, in both
+  // 0.39.1, 2.1.1, 2.3.1 and 2.8.1 answer a `session/cancel` REQUEST with -32601:
+  // `session_cancel` is registered as a notification, not a request, in these
   // binaries. The spec-form notification is the method they implement.
   cancelStyle: "notification",
   poolEnvKeys: ["KIMI_CODE_HOME", "MOONSHOT_API_KEY"],
@@ -130,8 +169,10 @@ export const kimiDialect = defineAcpDialect({
   extensionNotifications: {},
   localUsage: capabilityAbsent,
   readAccount: readKimiAccount,
-  // Kimi reports context size but no compaction event.
+  // Kimi has no compaction event: its "Compaction completed." text becomes one
+  // (`normalizeKimiSessionUpdate`), and a sharp context drop covers the rest.
   inferCompaction: true,
+  normalizeSessionUpdate: normalizeKimiSessionUpdate,
   // `emitUsageUpdate()` runs after the prompt result settles.
   usageUpdateAfterTurn: true,
 
@@ -139,7 +180,8 @@ export const kimiDialect = defineAcpDialect({
     // The launcher cannot choose the id. The agent mints it.
     assignableAtLaunch: false,
     sessionsDirName: "sessions",
-    idShape: "ulid",
+    // `session_<uuid>`, not a bare UUID or a ULID.
+    idShape: "opaque",
   },
 
   authProbe: {

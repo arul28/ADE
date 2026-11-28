@@ -118,7 +118,11 @@ process names are deleted too (one `ps` read; on Windows, where no command
 line can be read, files older than seven days, so a long-running chat's file
 is kept). Tracked Claude terminals already
 used a private file in the same folder
-(`trackedCliUserMcp.ts`).
+(`trackedCliUserMcp.ts`). ADE's own Claude binaries (bundled or tools cache)
+take the servers over stdin instead (`mcpServersDelivery: "initialize"`, SDK
+0.3.326+, `claudeMcpServersDeliveryForSource`), so there is no `--mcp-config`
+to move; a binary from `CLAUDE_CODE_EXECUTABLE_PATH` keeps argv delivery and
+the private file.
 
 Two things are not secrets in this model and do sync in the list as written: a
 command's arguments, and a URL. A token passed as an argument or in a query

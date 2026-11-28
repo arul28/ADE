@@ -60,14 +60,39 @@ describe("copilot chat runtime", () => {
     const answer = chat.ask({ ...request });
 
     if (decision === null) {
-      await expect(answer).resolves.toMatchObject(expected);
+      // ADE's own approval is never labeled as the person's.
+      const automatic = await answer;
+      expect(automatic).toMatchObject(expected);
+      expect(automatic).not.toHaveProperty("copilotPersonAnswer");
       expect(chat.cards(), "no approval card for an approved-by-level request").toHaveLength(0);
       return;
     }
     await waitFor(() => chat.cards().length === 1);
     const card = chat.cards()[0]!.event as { itemId: string };
     await chat.harness.service.respondToInput({ sessionId: chat.session.id, itemId: card.itemId, decision } as never);
-    await expect(answer).resolves.toMatchObject(expected);
+    // The person's answer goes back labeled, for Copilot to record as theirs.
+    await expect(answer).resolves.toMatchObject({ copilotPersonAnswer: true, answer: expected });
+  });
+
+  // Who answered decides whether Copilot records the decision as the
+  // person's (Assisted treats that as their authority). An agent's answer,
+  // stamped or through approveToolUse, must never carry the label.
+  it.each([
+    ["an agent", "respond_as_agent", "accept", undefined, false, { kind: "approve-once", approvedInteractively: true }],
+    ["approveToolUse", "approve_tool_use", "accept", undefined, false, { kind: "approve-once", approvedInteractively: true }],
+    ["the person picking the whole site", "respond", "accept_for_session", "approve-parent-domain", true, { kind: "approve-for-session", domain: "https://*.example.com" }],
+    ["the person allowing the exact site", "respond", "accept_for_session", undefined, true, { kind: "approve-for-session", domain: "api.example.com" }],
+  ] as const)("a URL prompt answered by %s", async (_label, via, decision, option, byPerson, expected) => {
+    const chat = await openCopilotChat("ask");
+    const url = "https://api.example.com/v1";
+    const answer = chat.ask({ kind: "url", url, promptRequest: { kind: "url", url, parentDomainPattern: "https://*.example.com" } });
+    await waitFor(() => chat.cards().length === 1);
+    const itemId = (chat.cards()[0]!.event as { itemId: string }).itemId;
+    const args = { sessionId: chat.session.id, itemId, decision, ...(option ? { answers: { "copilot-permission": [option] } } : {}) };
+    if (via === "approve_tool_use") await chat.harness.service.approveToolUse(args as never);
+    else await chat.harness.service.respondToInput({ ...args, ...(via === "respond_as_agent" ? { runtimeActor: { kind: "agent", chatSessionId: null } } : {}) } as never);
+    const result = await answer;
+    expect(result).toEqual(byPerson ? { copilotPersonAnswer: true, answer: expected } : expected);
   });
 
   it("rewinds the exact turn picked, even when another turn reads the same", async () => {

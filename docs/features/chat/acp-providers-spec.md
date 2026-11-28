@@ -22,15 +22,16 @@ handshake with a message naming the CLI and telling the user to update ADE.
 
 ### Last verified versions
 
-The current pins are grok 1.0.46, qwen 0.25.0, kimi 2.3.1 and devin 3000.11.3,
-the latest verified versions below.
+The current pins are grok 1.0.92, qwen 0.28.7, kimi 2.8.1, devin 3000.15.14 and
+antigravity 1.5.19, the latest verified versions below.
 
 | Provider | Latest verified | Older version checked | Scope | Date |
 |---|---|---|---|---|
-| grok | 1.0.46 | 1.0.41 | Handshake, live turn, cancel, permissions, close, resume | 2026-10-05 |
-| qwen | 0.25.0 | 0.22.3 | Handshake, config options, cancel, close; no live turn (no reachable model) | 2026-10-05 |
-| kimi | 2.3.1 | 0.39.1 | Handshake and unauthenticated methods only (no active login) | 2026-10-23 |
-| devin | 3000.11.3 | — | Handshake and unauthenticated methods only (no login; cloud relay unreachable) | 2026-10-05 |
+| grok | 1.0.92 | 1.0.46 | Handshake, live turns (image, write, delete), permissions, Claude-settings kill switch, close | 2026-11-28 |
+| qwen | 0.28.7 | 0.25.0 | Handshake, config options, resume/load of a 0.25.0 session, cancel, close, fork, stdio MCP injection; no live turn (fake key on a dead loopback endpoint) | 2026-11-28 |
+| kimi | 2.8.1 | 2.3.1 | Handshake, config options, fork/close/resume/load across 2.3.1↔2.8.1 homes, stdio MCP injection (API-key provider on a dead loopback endpoint); no login, no live turn | 2026-11-28 |
+| devin | 3000.15.14 | 3000.11.3 | Handshake, methods without a prompt, signed-in session new/close/delete, terminal `/plan`; no chat prompt | 2026-11-28 |
+| antigravity | 1.5.19 | 1.5.6 | Handshake, signed-in turns (edit and command permissions, a subagent, a background and a daemon command, a large read, a stdio MCP tool, cancel, an API error), usage, terminal modes; no resume/load ([antigravity-provider.md](antigravity-provider.md)) | 2026-11-28 |
 
 > **Copilot is out of this spec.** It is an SDK provider now, documented in
 > `copilot-sdk-provider.md`. Copilot facts in sections 3.5 through 8 below are
@@ -85,27 +86,41 @@ providers identically.
 
 ## 3. Per-provider dialects (verified facts — do not re-derive)
 
-### Qwen (`qwen --acp`, **0.22.3 / 0.24.0 / 0.25.0**; ADE pins the vendor's standalone bundle 0.25.0)
-- Caps (0.22.3, 0.24.0, and 0.25.0 agree): loadSession, session list/resume,
+### Qwen (`qwen --acp`, **0.22.3 / 0.24.0 / 0.25.0 / 0.28.7**; ADE pins the vendor's standalone bundle 0.28.7)
+- Caps (0.22.3, 0.24.0, 0.25.0 and 0.28.7 agree): loadSession, session list/resume,
   image **and audio** prompts, MCP http/sse. Slash via
   `available_commands_update`. **`session/close` is not advertised and answers
-  -32601 on all three.** ADE ends the process (one process per session). Cancel
-  is a **notification**: a `session/cancel` request answers -32601 on 0.22.3 and
-  0.25.0 (the shipped ACP SDK registers only the notification handler), so ADE
+  -32601 on all of them.** ADE ends the process (one process per session). Cancel
+  is a **notification**: a `session/cancel` request answers -32601 on 0.22.3,
+  0.25.0 and 0.28.7 (the shipped ACP SDK registers only the notification handler), so ADE
   sends the notification directly. Through 0.24.0, default `qwen --help` hides
   `--acp`, `--approval-mode`, `--session-id`, `--yolo`, and
   `--append-system-prompt`; they exist (error-path help lists them). 0.25.0 lists
   them in the default help. The `--yolo` vs `--approval-mode` and
   `--session-id` vs `--resume`/`--continue` parse errors are unchanged.
-- Auth: `qwen auth` is **removed**. The advertised method set varies: 0.22.3 and
-  0.25.0 advertise only `openai`; 0.24.0 also advertised `openai-responses` (all
+- 0.28.7 (verified 2026-11-28 against 0.25.0 in scratch homes): `initialize`
+  is identical apart from the version; it resumes and loads a 0.25.0 session
+  in the same home (mode kept), and `settings.json` stays `"$version": 4`.
+  `session/new` adds a `workflow_mode` option (off/on, `_meta["qwen.workflowMode"]`),
+  which ADE leaves alone on purpose, and `_meta.generatedUi` (MCP Apps, off until
+  the client sends `clientCapabilities._meta["qwen.mcpAppHost"]`; ADE does not).
+  Model entries gain `_meta` fields (`authType`, `baseModelId`, `baseUrl`,
+  `envKey`, …); ADE keeps only id and name. A created but unused session no
+  longer appears in `session/list`. New slash commands `/workflows`, `/pr`,
+  `/autofix-pr`; the bundled `browser-use` and `computer-use` skills are gone.
+  0.28.7 drops Qwen's own model-loop detection and tool-call cap.
+- Auth: `qwen auth` is **removed**. The advertised method set varies: 0.22.3,
+  0.25.0 and 0.28.7 advertise only `openai`; 0.24.0 also advertised `openai-responses` (all
   use `OPENAI_API_KEY`; `OPENAI_BASE_URL` and a custom provider in
   `~/.qwen/settings.json` remain supported). ADE probes the stable `openai`
   method, which every version advertises. It does **not** write that file — it
   reuses the Qwen CLI the user already configured, including a local
   OpenAI-compatible proxy. Unauthenticated `session/new` is
   `-32000 Authentication required: Use Qwen Code CLI to authenticate first.` on
-  0.22.3 and 0.25.0. `authenticate` with `openai` and no key is `-32603 Internal
+  0.22.3 and 0.25.0, and `-32000 Authentication required: Use /auth to sign in
+  or configure a model first.` on 0.28.7 (ADE matches "authentication
+  required"). The `qwen-oauth` and `qwen-subscription` (0.26.8+, the paid
+  plan) sign-ins happen in the TUI's `/auth`, not over ACP. `authenticate` with `openai` and no key is `-32603 Internal
   error` whose `data.details` say "Missing API key" even when the key already
   lives in settings.json, so ADE's auth probe uses `session/new` as the proof.
   Free OAuth tier is dead (2026-04). Live model ids come from `settings.json`
@@ -127,20 +142,21 @@ providers identically.
   { currentModelId }` (sent without an underscore by 0.24/0.25's ACP SDK; both
   spellings are registered) names the model after a switch; ACP model ids
   carry an auth-type suffix (`gpt-5.5(openai)`) that ADE strips. Account: the
-  row's `authType` is the upstream; `qwen-oauth` is a subscription. Any other
+  row's `authType` is the upstream; `qwen-oauth` and `qwen-subscription` are a
+  subscription (neither is carried to a cloud computer). Any other
   type whose `settings.json` `model.baseUrl` (or `OPENAI_BASE_URL`) is
   loopback is a `local` account, with only the URL's origin
   (`scheme://host:port`, never userinfo, path, or query) as the endpoint;
   every other type is an API key with no endpoint.
 - Session config via `session/set_config_option` (mode/model/reasoning_effort).
-  Approval modes on all three: plan|default|auto-edit|auto|yolo. The
+  Approval modes on all of them: plan|default|auto-edit|auto|yolo. The
   `reasoning_effort` choices differ: 0.22.3 lists
-  default|low|medium|high|xhigh|max; 0.25.0 lists none|low|medium|high|xhigh (no
-  `default`, no `max`) and marks its default through
-  `_meta.qwenCode/reasoning.defaultEffort` (`medium` for gpt-5.5). Both still
+  default|low|medium|high|xhigh|max; 0.25.0 and 0.28.7 list none|low|medium|high|xhigh (no
+  `default`, no `max`) and mark the default through
+  `_meta.qwenCode/reasoning.defaultEffort` (`medium` for gpt-5.5). All still
   accept `default` when ADE clears the effort; an unknown value is -32602.
 - Model selection (verified 2026-09-23 with no-prompt sessions on 0.22.3, and
-  re-verified on 0.25.0). `session/new` advertises the `model` option. Its
+  re-verified on 0.25.0 and 0.28.7). `session/new` advertises the `model` option. Its
   values are the suffixed ids of the models in `settings.json`
   (`gpt-5.5(openai)`). Qwen accepts the suffixed id and the bare id (`gpt-5.5`).
   A model that is not configured for the auth type fails with `-32603` `Model
@@ -152,9 +168,9 @@ providers identically.
   <uuid>`; resume `--resume <id>` / `--continue`; NEVER pass `--yolo` together
   with `--approval-mode` (parse error: use `--approval-mode=yolo`). NEVER pass
   `--session-id` with `--resume`/`--continue`. `--append-system-prompt` carries
-  ADE guidance. The flag set and its parse errors are identical on 0.22.3 and
-  0.25.0; only the default help text changed (0.25.0 lists the load-bearing
-  flags that older builds hid).
+  ADE guidance. The flag set and its parse errors are identical on 0.22.3,
+  0.25.0 and 0.28.7; only the default help text changed (0.25.0 lists the load-bearing
+  flags that older builds hid; 0.28.7 only adds flags and subcommands).
 - Spawn: the pinned bundle's own Node runs its script, `<root>/node/bin/node
   <root>/lib/cli-entry.js --acp` (`node\node.exe` on Windows); the script rides
   `binaryArgs`. Never a `.cmd` shim or Electron-as-Node.
@@ -162,28 +178,40 @@ providers identically.
   !== "win32"`), same rule as Claude. The rule dates from the npm `.cmd` shim
   and is kept.
 
-### Kimi (`kimi acp`, latest verified **2.3.1**, baseline **0.39.1**,
+### Kimi (`kimi acp`, latest verified **2.8.1**, baseline **0.39.1**,
 repo MoonshotAI/kimi-code — NOT the deprecated Python kimi-cli)
-- Caps (live-verified identical on 0.39.1, 2.1.1 and 2.3.1, 2026-10-23): loadSession,
+- Caps (live-verified identical on 0.39.1, 2.1.1 and 2.3.1, 2026-10-23, and on 2.8.1, 2026-11-28): loadSession,
   list, resume, **`session/close` (implemented; a dummy id returns `{}`)**,
   plus delete/fork/additionalDirectories. Image prompts yes, audio no. MCP
   http/sse. `agentCapabilities.auth.logout` is advertised; ADE has no ACP
-  logout yet. `fixtures/kimi.initialize.json` is captured from 2.3.1; the only
-  difference from 0.39.1 is `agentInfo.version`.
+  logout yet. `fixtures/kimi.initialize.json` is captured from 2.8.1; the only
+  difference from 0.39.1 is `agentInfo.version`. With an API-key provider in a
+  scratch home, `session/new`, the config options, fork, close, resume and load
+  answer the same on 2.3.1 and 2.8.1, and each opens the other's sessions.
 - Fork: `session/fork` copies the whole session and opens it live in the
-  same process; it refuses mid-turn (`SESSION_FORK_ACTIVE_TURN`) and takes no
-  cut point over ACP. Side chats use it between turns. Since 2.3.0 a session is
+  same process and takes no cut point over ACP. Through 2.3.x it refuses
+  mid-turn (`SESSION_FORK_ACTIVE_TURN`); 2.8.1 forks a running session from a
+  history snapshot and refuses only during another history operation (binary
+  read; not live-verified). Side chats still use it between turns. Since 2.3.0 a session is
   locked to its process (`KIMI_CODE_SESSION_LOCK=0` turns that off), so ADE
   closes the fork in the main chat's process before the side chat resumes it.
 - Cancel: `session_cancel` is a notification in both binaries. A
   `session/cancel` REQUEST answers `-32601` on both (verified live), so the
   dialect sends the spec notification directly. `stopReason: "cancelled"` maps
   to ADE's interrupted turn.
-- MCP: both versions convert ACP `session/new` `mcpServers` and pin
-  `runtime_id: "local"` on stdio entries (`acpMcpServersToConfigRecord`), which
-  satisfies the engine's stdio runtime-id requirement (MoonshotAI/kimi-code
-  #3167). Live confirmation of an injected server is blocked by the missing
-  login.
+- MCP: Kimi converts ACP `session/new` `mcpServers` and pins stdio entries to
+  the local runtime (`acpMcpServersToConfigRecord`: `runtime_id: "local"`
+  through 2.3.x, `environment_id: "local"` in 2.8.1), which satisfies the
+  engine's stdio requirement (MoonshotAI/kimi-code #3167). Verified 2026-11-28
+  on 2.3.1 and 2.8.1 with an API-key provider: an injected stdio server starts
+  and answers `initialize` and `tools/list`. 2.8.0+ waits for injected servers
+  to connect before answering `session/new` or a resume.
+- Compaction: Kimi reports a finished compaction as one `agent_message_chunk`
+  ("Compaction completed." plus messages compacted and tokens before/after).
+  The dialect's `normalizeSessionUpdate` turns exactly that chunk into a
+  completed `compaction_update` with the before/after context, so ADE shows a
+  compaction divider instead of the text. Its "Compacting conversation
+  context." start line stays text.
 - Usage (code-verified in the 0.39.1 binary; **not live-verified on either
   version**, this machine has no usable Kimi login): after every settled turn
   Kimi's
@@ -191,9 +219,10 @@ repo MoonshotAI/kimi-code — NOT the deprecated Python kimi-cli)
   count against the bound model's catalog window), skipped while the bound
   model is not in Kimi's catalog. It arrives AFTER the `session/prompt`
   result, so the host waits up to 250 ms for it (and stops waiting in a
-  session where it never came). The prompt result may carry the ACP `usage`
+  session where it never came; the same code in 2.3.1 and 2.8.1). The prompt result may carry the ACP `usage`
   block (`inputTokens`, `outputTokens`, `cachedReadTokens`,
-  `cachedWriteTokens`, `thoughtTokens`, `totalTokens`). ADE reads both when
+  `cachedWriteTokens`, `thoughtTokens`, `totalTokens`); 2.3.1 and 2.8.1 send
+  only `stopReason`. ADE reads both when
   present; absent stays absent, with no degradation note. The `model` config
   option's `currentValue` names the served model. Account: a
   `$KIMI_CODE_HOME/credentials/kimi-code.json` login is a subscription,
@@ -220,7 +249,7 @@ repo MoonshotAI/kimi-code — NOT the deprecated Python kimi-cli)
   the device code is read from the link's `user_code`. ADE does **not** write
   `~/.kimi-code/config.toml`. `authenticate` method id
   `login`, type `terminal`. Unauthenticated `session/new` is `-32000
-  Authentication required` on both 0.39.1 and 2.1.1.
+  Authentication required` on 0.39.1, 2.1.1, 2.3.1 and 2.8.1.
 - Config home: `KIMI_CODE_HOME` (dir itself, default `~/.kimi-code`),
   `config.toml`. Live probe: `kimi doctor` and ACP both honour it. Installer
   default bin is `$HOME/.kimi-code/bin` — ADE's known-dir lookup includes that
@@ -228,7 +257,9 @@ repo MoonshotAI/kimi-code — NOT the deprecated Python kimi-cli)
   not a raw model id. ADE forwards the selected model alias and supported
   abstract permission mode before the `acp` subcommand (`--model <alias>`,
   `--plan`, `--auto`, or `--yolo`); ADE rejects `auto-edit` because Kimi has no
-  equivalent mode. Kimi has no ACP session config setter.
+  equivalent mode. In ACP mode those flags do not change the session's mode
+  (verified on 2.3.1 and 2.8.1); the `mode` config option set after each entry
+  does.
 - Tracked CLI: NO argv prompt for interactive TUI → use
   `{ initialInput: prompt, initialInputDelayMs: 750 }` (Cursor-branch shape).
   Non-interactive `-p/--prompt` exists and **cannot** combine with `--yolo`,
@@ -244,7 +275,10 @@ repo MoonshotAI/kimi-code — NOT the deprecated Python kimi-cli)
   request remains rejected rather than being silently broadened to `--auto`.
 - Session id: NOT assignable at launch. Capture via sessions-dir disk-adopt
   (pattern: `scheduleCodexSessionIdCaptureBestEffort` in `ptyService.ts`) or a
-  `SessionStart` hook. IDs are ULID-shaped.
+  `SessionStart` hook. IDs are `session_<uuid>` (2.3.1, 2.8.1). Sessions live in
+  `sessions/wd_<slug>_<hash12>/<id>/`; an aliased bucket is listed in Kimi's
+  workspace registry, `projects.json` since 2.8 (migrated once from
+  `workspaces.json`, which is left in place), and ADE reads both.
 - Windows: native binary; REQUIRES Git for Windows (bundled Git Bash is its
   shell) → preflight check + clear error.
 
@@ -260,9 +294,21 @@ Rust, Apache-2.0)
   hosts; leader mode cross-contaminates sessions. ADE owns plan UX. The same
   pair rides the tracked-CLI launch and resume commands.
 - Caps: loadSession, list/resume/close all advertised and verified across host
-  restart. NO image/audio. MCP http/sse. Re-verified on 1.0.41 (installed) and
-  1.0.46: the `initialize` handshake is byte-identical apart from `agentVersion`
-  and model context-window metadata.
+  restart. MCP http/sse. Re-verified on 1.0.41 (installed) and 1.0.46: the
+  `initialize` handshake is byte-identical apart from `agentVersion` and model
+  context-window metadata. 1.0.92 adds `promptCapabilities.image: true`
+  (1.0.46 said false); ADE now sends inline images. Checked live on Windows: a
+  red PNG was described correctly by grok-4.6, grok-4.7 and
+  grok-4.7-build-fast, while grok-4.5 drops the image and answers as if it saw
+  something else (the dialect's degradation note says so). No audio.
+- 1.0.92 re-check (2026-11-28, Windows, signed in): the model list, the
+  `model`/`reasoning_effort` options and the permission option ids are as
+  below; a new session opens at `high` effort. The Claude-settings kill switch
+  still holds: with `defaultMode: "bypassPermissions"` in the scratch
+  `USERPROFILE`'s `.claude/settings.json`, `grok inspect` lists that file as a
+  source without the marker and none with it, and a write and a delete both
+  asked. `--permission-mode plan` now really opens the terminal TUI in plan
+  mode (fixed in 1.0.65; 1.0.46 opened in default).
 - Permissions ARE standard `session/request_permission`. Critical rules
   (rewritten 2026-08-31 after a live 6-arm experiment on 1.0.13):
   1. Grok merges permission RULES from several sources and evaluates MODE
@@ -389,8 +435,8 @@ Rust, Apache-2.0)
      reads is normal.
   7. Option ids depend on the tool. A write offers `allow-edits-session`,
      `allow-once`, `reject-once`; an execute offers `always-allow`,
-     `allow-once`, `reject-once`, `reject-always` (measured on 1.0.41 and
-     1.0.46) — NOT `enable-always-approve`. The bridge derives a kind from the
+     `allow-once`, `reject-once`, `reject-always` (measured on 1.0.41, 1.0.46
+     and 1.0.92) — NOT `enable-always-approve`. The bridge derives a kind from the
      id, so an unrecognized id still lands on a safe kind.
 - Cancel: send `session/cancel` as a JSON-RPC NOTIFICATION (request → -32601).
   Result arrives as `stopReason:"cancelled"`.
@@ -470,7 +516,7 @@ Rust, Apache-2.0)
   options, cancel-as-notification, close, resume, and a
   `session/request_permission` for a write and an execute in
   `--permission-mode default` with `_GROK_CLAUDE_MARKER_OVERRIDE=1`, including a
-  symlinked cwd. ADE pins `@xai-official/grok-<target>` 1.0.46 and downloads it
+  symlinked cwd. ADE pins `@xai-official/grok-<target>` 1.0.92 and downloads it
   on demand; `--no-auto-update` plus `GROK_DISABLE_AUTOUPDATER=1` keep it at
   the pin.
 
@@ -483,34 +529,65 @@ is in `copilot-sdk-provider.md`. The Copilot CLI facts that still matter for
 the terminal CLI and for usage history stay in `terminals-and-sessions/` and
 `onboarding-and-settings/usage-tracking.md`.
 
-### Devin (`devin acp`, latest verified **3000.11.3**, PREVIEW)
-- Spawn: `devin acp [--model <name>]`. `--model` is a global default for every
-  session the server opens (accepts the same fuzzy family name as `/model` and
-  `DEVIN_MODEL`); the per-session `model` config option still overrides it.
-  `--cloud` is the separate relay dialect; `--agent-type` and `--model` are
-  ignored under `--cloud`.
-- Verification scope (2026-10-05, macOS arm64): handshake and unauthenticated
-  methods only. No Devin login exists on the machine, so `session/prompt`
-  beyond the auth error, usage, compaction, and `authenticate` are unverified.
-  The binary's `--version` is `3000.11.3 (9c803229faa4)`; its `initialize`
-  `agentInfo` reports name `affogato`, version `0.0.0-dev`.
-  `fixtures/devin.initialize.json` is the captured handshake.
+### Devin (`devin acp`, latest verified **3000.15.14**, PREVIEW)
+- Spawn: `devin acp --process-model in-process [--model <name>]`. `--model` is
+  a global default for every session the server opens (accepts the same fuzzy
+  family name as `/model` and `DEVIN_MODEL`); the per-session `model` config
+  option still overrides it. `--cloud` is the separate relay dialect;
+  `--agent-type` and `--model` are ignored under `--cloud`.
+- `--process-model in-process` (3000.13+): Devin can otherwise run sessions in
+  a shared background daemon (`devin daemon start|stop|status`), picked by the
+  account's server default. A daemon ignores the launching process's settings
+  (it says so: "the daemon runs without per-process settings") and outlives
+  it, so ADE's key, model and pinned binary would not apply and closing a chat
+  would not end its session. Chats, terminals (`cliLaunch.ts`, launch and
+  resume) and `devin -p` tasks (`pinnedCliTaskRunners.ts`) all pass it. A
+  signed-in account checked on 2026-11-28 defaulted to in-process; with the
+  flag no daemon started either.
+- Verification scope (2026-11-28, Windows x64, 3000.15.14; first 2026-10-05,
+  macOS arm64, 3000.11.3): handshake and methods that need no prompt, plus a
+  signed-in `session/new`/`close`/`delete`. `session/prompt` beyond the auth
+  error, usage, compaction, closing a busy session, and `authenticate` are
+  unverified. `--version` is `3000.15.14 (cfa79668e1a5)`; `initialize`
+  `agentInfo` reports `affogato` 3000.15.14 (3000.11.3 said `0.0.0-dev`).
+  `fixtures/devin.initialize.json` is the 3000.15.14 handshake.
 - Caps: `loadSession`, image prompts (`image: true`, audio false), MCP http/sse,
-  and session `list`/`delete`/`additionalDirectories`. **No `session/close`,
-  no `session/resume`, no `session/fork`** (all -32601). `_meta.mcpConfigPath`
-  lands inside `$XDG_CONFIG_HOME/devin`.
+  and session `list`/`delete`/`additionalDirectories`/`close`. `session/close`
+  is new in 3000.13 (`_meta["cognition.ai/force"]`; 3000.11.3 answered -32601).
+  **No `session/resume`, no `session/set_model`** (-32601). 3000.15.14 adds many
+  `cognition.ai/*` `_meta` capabilities ADE does not use yet (mid-turn prompts,
+  rename, share, mention types). `_meta.mcpConfigPath` lands in Devin's config
+  dir (`%APPDATA%\devin` on Windows, `$XDG_CONFIG_HOME/devin` elsewhere).
 - Lifecycle: `session/cancel` is a **notification** — the request form answers
   -32601, same as the other four CLIs. Rejoin is `session/load` only; a stored
-  id replays through it. With no `session/close`, the host releases the pooled
-  process rather than evicting it.
-- `session/new` succeeds **without** a login and advertises `mode` and `model`
-  config options. `session/set_config_option` on `mode` works (`accept-edits`,
-  `smart`, `ask`, `plan`, `bypass`); an unknown config id is -32002, an unknown
-  value -32602. `session/set_mode` returns `{}`. `model` has a `currentValue`
+  id replays through it. One process holds several sessions: closing one
+  leaves the others working, the closed one then answers -32002, and
+  `session/load` reopens it. So the dialect closes with `session/close` and
+  chats in one lane share a process (`oneProcessPerSession: false`).
+- `session/new` succeeds **without** a login and advertises `mode` (`accept-edits`
+  "Code", `smart`, `ask`, `plan`, `bypass`) and `model` config options. An
+  unknown config id is -32002 and an unknown `model` value -32602, but **an
+  unknown `mode` value is accepted and leaves the session in `accept-edits`**
+  (3000.11.3 and 3000.15.14; the -32602 recorded here before was wrong). So the
+  dialect maps ADE's words (`nativeModeValue`): plan → `plan`, edit →
+  `accept-edits`, auto → `smart`, full access → `bypass`. Ask has no Devin
+  mode and keeps the `accept-edits` it always got (owner decision pending).
+  A refused Plan fails the chat closed rather than running in `accept-edits`.
+  `session/set_mode` returns `{}`. `model` has a `currentValue`
   and an empty choice list pre-login. **Model selection is the `model` config
   option**: `session/set_model` is -32601, so the dialect declares no
   `modelSelection` and ADE sends `session/set_config_option` (as for Grok,
   Qwen, and Kimi).
+- Terminals: `devin --permission-mode` takes normal, accept-edits, smart,
+  dangerous (bypass) and autonomous, and rejects `plan` (3000.11.3 and
+  3000.15.14). A Plan terminal sends `/plan` as its first message instead
+  (`/plan` and a newline before the first prompt); the REPL answers "Switched
+  to Plan mode" and keeps the prompt (verified 3000.15.14).
+- Downloads: `static.devin.ai` serves only the current release. Older
+  versions' `manifest.json` and archives answer 403 (3000.11.3 and every
+  older version tried were gone once 3000.15.14 shipped), so a pin works only
+  while it is the newest build, and
+  `tools:pin -- devin <v>` only for the current `<v>`.
 - Auth: `devin auth login` browser OAuth; the handshake advertises only the
   `devin-browser` method. Settings and first-run setup run
   `devin auth login --force-manual-token-flow` in-app
@@ -599,8 +676,10 @@ the terminal CLI and for usage history stay in `terminals-and-sessions/` and
   Grok sends its own compaction on `_x.ai/session_notification`
   (`auto_compact_completed` with `tokens_before`/`tokens_after`, verified live
   with `/compact`). Both accepted `clientCapabilities.session.compaction` without
-  error, and neither was seen to send `compaction_update`. Qwen and Kimi never
-  report a compaction, and Copilot's ledger can be unreadable, so a
+  error, and neither was seen to send `compaction_update`. Kimi reports a
+  finished compaction only as assistant text, which its dialect turns into a
+  `compaction_update` (§3 Kimi). Qwen never reports a compaction, Kimi's text
+  carries no start, and Copilot's ledger can be unreadable, so a
   `usage_update.used`
   that falls by more than 40% AND more than 20k tokens against the previous
   sample in the same session — same window, no model switch, no provider
@@ -845,7 +924,8 @@ warning line.
 | qwen | `QWEN_CODE_SKIP_UPDATE_CHECK_ONCE=true`; ADE's system-defaults file (`QWEN_CODE_SYSTEM_DEFAULTS_PATH`, `qwenSkillDefaults.ts`) always sets `general.enableAutoUpdate: false` and is written for every lane launch. The user's `~/.qwen/settings.json` is never written. |
 | kimi | `KIMI_CODE_NO_AUTO_UPDATE=1` |
 | grok | `GROK_DISABLE_AUTOUPDATER=1` plus `--no-auto-update` |
-| devin | none found; its updater targets its own layout |
+| devin | none found; its updater targets its own layout (3000.15.14: a user-config `auto_update` key, no env var; it runs only for Devin's own curl install) |
+| antigravity | `AGY_CLI_DISABLE_AUTO_UPDATE=1` (chats and terminals; still in the 1.5.19 binary) |
 
 - **Logins** stay in the default homes (`QWEN_HOME`, `KIMI_CODE_HOME`,
   `GROK_HOME`, Devin's XDG dirs), shared with the user's own CLI. Login

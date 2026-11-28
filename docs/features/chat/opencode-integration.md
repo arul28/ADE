@@ -6,10 +6,45 @@ work, and how subagents, permissions, and questions reach ADE. Read this before
 changing `apps/desktop/src/main/services/opencode/**`, the OpenCode branch of
 `agentChatService.ts`, or `openCodeEventMapper.ts`.
 
-ADE pins OpenCode **2.0.29** exactly (`@opencode/cli`, `@opencode/client`;
+ADE pins OpenCode **2.4.2** exactly (`@opencode/cli`, `@opencode/client`;
 the tools manifest in `apps/ade-cli` follows it). There is no 1.x code path.
-Behavior noted below as verified against 2.0.18 was checked again on 2.0.29
-where this doc says so.
+Behavior noted below as verified against 2.0.18 or 2.0.29 was checked again on
+2.4.2 where this doc says so.
+
+## What changed from 2.0.29 to 2.4.2
+
+- **The catalog loads after the server answers.** Right after a start the
+  model, provider and integration lists hold only what has loaded (10 of 88
+  models on 2.4.2), and `integration.list` no longer waits (2.2.7).
+  `plugin.list` stays empty until the plugins, the built-in providers among
+  them, have settled. `waitForOpenCodeCatalog` (`openCodeServer.ts`) waits for
+  that, bounded at 10 s, before a server is handed out, before a sign-in reads
+  its methods, and in the inventory probe. A probe that had to wait also lists
+  again until two lists in a row agree (the first models.dev refresh lands
+  about half a second later), and a list that never settles is not persisted.
+- **Assistant parts are rows.** 2.4.0 stores each assistant part in
+  `session_part` (`message_id`, `ordinal`, `type`, `call_id`, `data`) and leaves
+  the message's `content` empty. ADE's direct store reader
+  (`externalSessions/openCodeStore.ts`) puts the rows back in ordinal order, as
+  OpenCode does; a 2.0 store has no such table and reads unchanged. A 2.0.x
+  binary opening a store 2.4 wrote sees those messages as empty.
+- **Experimental client methods moved.** `session.wait`, instruction entries,
+  export and import are called through `client.experimental.session.*`; the
+  top-level names are deprecated aliases (same HTTP routes).
+- **Subagents always run in the background** (2.3.0). The call returns at once
+  with the child's session id, and each time the child goes idle the parent
+  gets a `<background-result>` wake, which ADE shows as a turn with no user
+  message. A follow-up to an existing child passes its `sessionID` and starts
+  no new session.
+- **Shells on Windows run under `opencode-pty.exe`**, an unsigned helper 2.4.2
+  extracts to `XDG_CACHE_HOME/opencode/bin/opencode-pty/<version>/`. The pid
+  OpenCode reports is the shell's, so ADE's tree kill still works, and the
+  helper exits with the server.
+- **`claude-agent`** (2.2.3, Claude Code's login and models through OpenCode)
+  is not offered: its `external` method `claude-login` is not an ADE cloud
+  login, so it is left out of sign-ins and of the provider list.
+- **Retries** carry the provider's wait as `error.retryAfterMs` (2.1.2); the
+  retry line uses it when present.
 
 ## Source file map
 
@@ -83,9 +118,9 @@ providers are connected through the 2.0 integration flow into the owned store.
 Every OAuth method 2.0.18 offers (OpenAI browser and headless, GitHub Copilot,
 xAI SuperGrok, OpenCode Console account, GitLab, Poe, DigitalOcean, Snowflake)
 starts in `auto` mode: a browser page or a device code ADE shows, with no code
-pasted back. `startOAuth` reads the provider from `integration.list`, which
-waits for the location's catalog; `integration.get` just after a server start
-reports real providers as missing. OpenCode Go has no OAuth method of its own:
+pasted back. `startOAuth` waits for the location's plugins
+(`waitForOpenCodeCatalog`), then reads the provider from `integration.list`;
+just after a server start, providers whose plugins have not loaded are missing. OpenCode Go has no OAuth method of its own:
 its models come with the opencode.ai account sign-in on the `opencode` provider
 (what `opencode auth login opencode` does; verified 2026-09-27, 33 Go models and
 a completed Go turn). The Go dialog signs in through that provider; a Go key
@@ -114,8 +149,9 @@ provider that offers a sign-in.
   login's answers are read.
 - **Cloud logins** are OpenCode's `external` methods: `google-adc` (Vertex
   through gcloud application-default credentials) and `aws-profile` (Bedrock
-  through an AWS profile); Azure's appears when the Azure CLI is installed.
-  They store which machine login to use, never a token, and OpenCode checks
+  through an AWS profile); Azure's (`azure-cli`) appears when the Azure CLI is
+  installed. Only these three method ids are offered as cloud logins
+  (`openCodeAuthMethods.ts`); any other `external` method is left out. They store which machine login to use, never a token, and OpenCode checks
   nothing when one is added. `ai.opencodeCloudConnect` adds one and saves it to
   the ADE account setting `opencodeCloudLogins` (scope `all`). Every machine
   signed in to the account brings its store in line when its accounts are
@@ -126,8 +162,7 @@ provider that offers a sign-in.
   whether that machine has the login behind it (the ADC file, or the AWS
   profile in `~/.aws`) and the command that fixes it.
 - `integration.connect.*` sent to a server that just started reports a real
-  provider as missing; ADE lists integrations first, which waits for the
-  catalog.
+  provider as missing; ADE waits for the location's plugins first.
 
 ## Lane guard
 
@@ -140,7 +175,11 @@ Mode catalog (a tool whose permission name is denied outright is not offered),
 and denying `edit` on `.` stops `worktree_remove` from removing the chat's own
 lane without touching file edits. `worktree_remove` itself stays listed, since
 it asks for `edit`; another lane's worktree is as reachable as it is through
-`git worktree remove` in the shell.
+`git worktree remove` in the shell. 2.4 moved the session tool to
+`tools.opencode.session.move` in Code Mode; its permission name is still
+`opencode_session_move` (a namespaced tool is named `<namespace>_<name>`, dots
+as underscores; 2.4.2 source). The `cd` tool that changes a session's working
+directory exists only behind the `machines` flag, which is off in releases.
 
 ## Custom providers
 
@@ -182,8 +221,9 @@ zstd on their own.
 - Cancel is `inbox.cancel`; "send now" is `inbox.update(delivery: "steer")`.
 - Stop (`stop_and_clear`) cancels the inbox rows, then interrupts. `stop_only`
   keeps them, and OpenCode continues with them after the interrupt.
-- A steer reaches the model only at a step boundary. While a foreground
-  subagent runs, the parent is inside one step, so a steer waits for the child.
+- A steer reaches the model only at a step boundary. Subagents run in the
+  background since 2.3.0, so a running child no longer holds the parent inside
+  one step.
 
 ## System prompt and environment
 
@@ -192,8 +232,12 @@ zstd on their own.
   instruction entry `ade`, which OpenCode puts in the system prompt as
   `<context key="ade">`; a later change reaches the model as a context message
   at the next step, which keeps the prompt cache stable.
-- 2.0 has no OpenCode base prompt; `AGENTS.md` and skills are included. It reads
-  only `AGENTS.md` (no `CLAUDE.md` fallback) and runs no LSP.
+- 2.0 has no OpenCode base prompt; `AGENTS.md` and skills are included, and it
+  runs no LSP. Since 2.3.1 it also reads `CLAUDE.md` in any directory that has
+  no `AGENTS.md`, and falls back to `~/.claude/CLAUDE.md` when there is no
+  global `AGENTS.md`, nested files included. ADE sets neither of OpenCode's off
+  switches (`OPENCODE_DISABLE_CLAUDE_CODE`, `OPENCODE_DISABLE_CLAUDE_CODE_PROMPT`),
+  so an OpenCode chat can get the person's own Claude Code instructions.
 - `session.environment` sets the shell environment of the session's commands
   to ADE's agent environment, so `ade` resolves and knows the chat, lane, and
   workspace.
@@ -225,7 +269,9 @@ zstd on their own.
 
 - The `subagent` tool starts a child session; its `session.created` carries
   `parentID` (nested children are tracked too). The child card links to the
-  tool call that started it and carries the call's description.
+  tool call that started it and carries the call's description. A call with a
+  `sessionID` is a follow-up to that child: it creates no session, so ADE does
+  not hold it for the next new child (`rememberOpenCodeSubagentCall`).
 - Children report usage from their steps and settle on their own execution
   events. A parent turn's cost includes what its children spent since the
   last turn (`takeUnbilledOpenCodeChildCost`), so a background child that
@@ -289,8 +335,9 @@ zstd on their own.
 
 - A model change still starts a fresh OpenCode session with ADE's
   reconstruction context, as before.
-- `session.wait`, instruction entries, export/import, and `generate` are marked
-  experimental in 2.0.18; ADE depends on events more than on `wait`.
+- `session.wait`, instruction entries, export/import, and `generate` are
+  experimental (`client.experimental.*` since 2.2.1); ADE depends on events
+  more than on `wait`.
 - OpenCode issue [#49765](https://github.com/anomalyco/opencode/issues/49765):
   a subagent ignores its agent's configured model in 2.0.8+.
 - An attached terminal TUI gets `OPENCODE_SERVER_PASSWORD` in its PTY env. When
