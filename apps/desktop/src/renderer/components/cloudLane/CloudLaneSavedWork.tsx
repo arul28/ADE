@@ -225,11 +225,15 @@ function savedLaneName(backup: Pick<CloudLaneBackup, "laneName">): string | null
 
 /**
  * Settings › ADE Cloud: saved lane work that no lane row on the page shows
- * (`shownLaneIds`), such as the lanes of a project whose computers were
- * deleted. Hidden when there is none.
+ * (`shownLaneIds`) and whose computer is gone (`liveMachineKeys`, null when
+ * the computers weren't read), such as the lanes of a project whose computers
+ * were deleted. A computer that still exists keeps its own work, so its save
+ * at rest (a Mac's stop, a Linux computer's sleep) is not listed as lost.
+ * Hidden when there is none.
  */
-export function CloudSavedLaneWorkCard({ shownLaneIds }: { shownLaneIds: ReadonlySet<string> }) {
-  const rows = newestPerLane(useLaneBackups()).filter((backup) => !shownLaneIds.has(backup.laneId));
+export function CloudSavedLaneWorkCard({ shownLaneIds, liveMachineKeys }: { shownLaneIds: ReadonlySet<string>; liveMachineKeys: ReadonlySet<string> | null }) {
+  const rows = newestPerLane(useLaneBackups())
+    .filter((backup) => !shownLaneIds.has(backup.laneId) && !liveMachineKeys?.has(backup.machineKey.toLowerCase()));
   if (rows.length === 0) return null;
   return (
     <section className="kit-card adecd-card" aria-label="Saved lane work" data-cloud-saved-lane-work>
