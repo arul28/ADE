@@ -947,7 +947,7 @@ function disposeWorker(): Promise<void> {
  * time some are found, the pool is told, and it waits up to
  * PI_SDK_CREDENTIAL_SETTLE_MS longer before it kills this worker.
  */
-async function credentialWritesInFlight(runtime: unknown): Promise<Promise<void> | null> {
+async function credentialWritesInFlight(runtime: unknown): Promise<{ settled: Promise<void> } | null> {
   try {
     const settle = (runtime as Record<string, unknown> | null)?.settleCredentialWrites;
     if (typeof settle !== "function") return null;
@@ -962,7 +962,9 @@ async function credentialWritesInFlight(runtime: unknown): Promise<Promise<void>
       credentialSettleBy = Date.now() + PI_SDK_CREDENTIAL_SETTLE_MS;
       post({ protocolVersion: PI_SDK_PROTOCOL_VERSION, type: "lifecycle", event: "settling_credentials" });
     }
-    return settled;
+    // Wrapped: an async function that returns a promise waits for it, which
+    // would hold the caller for the whole write and skip its deadline.
+    return { settled };
   } catch {
     return null;
   }
@@ -994,12 +996,12 @@ async function tearDown(): Promise<void> {
   }
   // An OAuth refresh in flight may already have spent the old single-use
   // refresh token; exiting before Pi saves the new one loses the sign-in.
-  const settled = await credentialWritesInFlight(runtime);
+  const writes = await credentialWritesInFlight(runtime);
   const settleBy = credentialSettleBy;
-  if (settled && settleBy !== null) {
+  if (writes && settleBy !== null) {
     // Capped, so a token endpoint that never answers cannot keep the worker alive.
     await Promise.race([
-      settled,
+      writes.settled,
       new Promise<void>((resolve) => setTimeout(resolve, Math.max(0, settleBy - Date.now())).unref()),
     ]);
   }
