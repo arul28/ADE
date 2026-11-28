@@ -624,6 +624,14 @@ vs 1.3 s / 17 KB.
   on 3G (2.0 / 5.3 / 7.5 s; on the owner's 29 ms link 0.16 / 0.28 / 0.34 s; no
   target).
 
+Not measured on macOS: the dead-link rows (`desktop-remote.bench.mts
+deadlink`), the reads after a reconnect (`reconnect-reads`), a slow command on
+a phone connection (`phone-sync.bench.mts slow-command`), the two-brain rig
+rows (a warm switch to another machine's tab, session changes from another
+machine) and the GitHub request counts (`pr-github-requests`). They were
+measured on Windows: `docs/perf/windows-baseline.md`, **Project switch, other
+machines and GitHub reads**.
+
 ### Open items (measured, over budget or unbudgeted)
 
 - **Files tab switch:** 0–295 ms. The profile shows the kept-alive Work tab
@@ -780,6 +788,47 @@ you add a poll, a timer, a spawn, a read or a background job.
   chat title, must not load project instructions, settings or hooks.
 - **Never block the first usable frame on the brain.** Show the cached state
   first, then hand over to the live state.
+- **One effect follows the URL.** A page that writes its selection into the
+  URL and also reads the URL into its selection must not let the two overwrite
+  each other: they loop until the browser's navigation guard stops them, and
+  each turn reloads what the URL names. Found: a deep link to a PR with no
+  local row made 397 navigations and 198 detail loads in 20 s (renderer
+  browser mock, Windows). The PRs page now has one URL reader, which reads the
+  page's own router location, and a writer that never runs in a render where
+  the URL moved: 1 navigation and 1 detail load.
+- **A fallback poll does not re-read what an event feed already delivers.**
+  While the feed is proven healthy, the poll reads only what the feed cannot
+  carry, and the whole list rarely. Found: the cross-machine union read every
+  other machine's whole session list every 10 s; one printing shell on another
+  machine cost 85.3 KB down per 40 s, and a new session took 9.8 s to show.
+  Session events now trigger a narrow read of the named sessions, and the 10 s
+  tick reads only running rows while the feed is healthy, with the full list
+  once a minute: 46-62 KB per 40 s, a new session in 0.33 s (two-brain rig,
+  Windows).
+- **A read cache shares the read in flight, per key.** A cache that only keeps
+  finished answers lets every caller that arrives before the first answer send
+  its own request, so a caller storm becomes a request storm. Found: one PR
+  opened 190 times in 10 s sent 898 GitHub requests (120 counted against the
+  quota). The brain now joins a PR's read in flight and reuses it for 5 s
+  (`prGithubReadCache.ts`), and the renderer runs one live detail load per PR
+  (`prDetailLiveLoad.ts`): 22 requests, 17 counted (`pr-github-requests`
+  bench, Windows).
+- **A refusal is not retried on another credential of the same user.** GitHub
+  counts the quota per user, so a second token of the same user is refused the
+  same way. Found: with three credentials of one user and the quota spent, one
+  PR open met 12 refusals and 20 opens in 1 s met 119. After a spent quota
+  `githubService.ts` now tries only a credential known to be a different user
+  (`knownDifferentGithubUsers`): 2 and 9.
+- **A liveness check has a timeout of its own.** A link can go silent with no
+  close (a machine asleep, a Wi-Fi switch), and a check with no timeout of its
+  own waits as long as the link stays silent. It must also use only the open
+  connection: a check that dials wakes a sleeping DAEX Cloud computer. Found: a silent link was not noticed
+  within 45 s by the maintenance check (0 of 5 runs), and a read waiting on it
+  failed only after 46.0 s. `remoteLinkLiveness.ts` now pings with its own 8 s
+  wait and one 6 s retry, counts anything received as proof of life, and starts
+  the check when a call has waited 8 s with nothing received: noticed in
+  14.0 s, the read fails in 22.0 s, and a 10 s host stall or a busy 3G link is
+  still not taken for dead (`desktop-remote.bench.mts deadlink`, Windows).
 
 For each new poll, timer or spawn, state in the PR what it costs while the app
 is idle, and measure it with `process-cpu.sh` and `spawn-trace.cjs` (see
@@ -836,8 +885,10 @@ UI, against a running dev app (`scripts/perf/ui/`). The packaged app works too: 
 | `gpu-trace.mjs <secs>` | Frames drawn, GPU swap time and rendering phases, for the whole browser |
 | `render-count.mjs <secs> reload` | React commits and which components re-render, and why (changed props or hooks) |
 | `chat-switch.mjs [rounds]` | Clicks through the chat list; time until each transcript settles, and long tasks |
+| `interaction.mjs lanes [rounds]` | The Lanes list from a switch: first row, first other-machine row, last PR chip, rows that changed State group, and whether a loading or empty message showed; for Work → Lanes, project A → B → A and a reload. `CAP_MS` sets the longest watch (8000 by default) |
 | `interaction.mjs tabs\|chats\|projects\|pickers [rounds]` | Per tab, chat or project switch, or composer picker open (`pickers`; `SCREENCAST=1` for a covered window): time to the first frame that shows a change, time until the page stops changing (`settled`, every DOM change), and long frames in between. `content settled` ignores decoration and tickers (`data-perf-ignore`, `aria-hidden` inside `<main>`), and `content ready` is when the page's `<main>` first has new text. The rules are in `scripts/perf/ui/settle.mjs`. Finer than long tasks, which miss every frame under 50 ms |
 | `press-to-paint.mjs chats\|tabs\|projects [rounds]` | The same switches from the hand: real mouse input (move, press, a held button, release) and the time from the press to the first frame that shows the new chat, page or project. `interaction.mjs` starts its clock in the click handler and cannot see the time the button is held |
+| `press-to-paint.mjs projects [rounds] --route <route>` | Parks every open project on one route (`lanes`, `prs`, `files`, `settings`, `work`, …), scrolls its biggest scroller to 40%, then presses the project tabs round-robin and watches the shown page for 4 s (`WATCH_MS`): time until the page is back to 90% of the elements and text it had when it was left, whether it is the same DOM node (a remount), whether its scroll was kept, and its last change. This is what a person sees as "the page reloaded" |
 | `press-to-paint.mjs rapid [runs]` | Presses several chat rows a fixed interval apart: time from the last press to the last chat's content, which earlier chats painted on the way, and the main-thread work of the whole burst |
 | `typing.mjs <keys>` | Types into the composer; keystroke events slower than 16 ms |
 | `composer-typing-renders.mjs --port <cdp> --transcript <chat .jsonl>` | Browser mock: component renders while 20 keys are typed into a real chat's composer, median and worst of 3, the top components, and with `--detail` which component started each render and which props changed |
@@ -858,8 +909,11 @@ Brain and services, no app needed (`scripts/perf/service/`, run from
 wall time and synced row changes), `db-reads <ade.db>` (the heaviest reads
 on a copy of a project database), `tree-watcher` (plus `tree-watcher-parity.mts`, a
 comparison and not a timing), `codex-app-server` (macOS: Codex app-server
-memory and thread start, one process per chat vs one shared). They read temp
-copies of state and never write to `~/.ade`.
+memory and thread start, one process per chat vs one shared),
+`pr-github-requests` (the real PR service against a fake GitHub that answers
+ETags: requests sent and requests counted against the quota for a PR open, a
+burst of opens, 15 PRs, a rate limit and a change of GitHub user; nothing goes
+to the network). They read temp copies of state and never write to `~/.ade`.
 `chat-transcript` is the chat renderer's own pipeline (live merge, display
 filter, row builder) run on real transcripts: one full pass as a chat opens,
 then 500 events one at a time as a turn streams.
@@ -869,13 +923,37 @@ landed page, reported per page (`--synthetic N` builds a transcript instead of
 reading one).
 
 Network and phone, no app needed (`scripts/perf/net/`, see its README):
-`slow-proxy.mjs` (3G/LTE/LAN shaping), `phone-sync.bench.mts` (headless
-phone, cold and reconnect), `replica-catchup.bench.mts` (a phone's first
-replica on a copy of any project database), `desktop-remote.bench.mts`
-(remote desktop connect), `make-synthetic-project.mts` (the seeded
-1,000-chat project), `measure-brain.mjs` (an isolated sync-ON brain; read
-the README before starting one: a bare sync brain binds 8787 first, scans
-and reaps other listeners, and edits `tailscale serve`).
+`slow-proxy.mjs` (3G/LTE/LAN shaping; faults `blackhole`, `--loss`,
+`reset`, `drop`, a profile change mid-run, `--schedule`, and a `--control`
+HTTP port for Windows), `phone-sync.bench.mts` (headless phone, cold and
+reconnect; `slow-command`: one command past the host's 60 s budget with
+neighbour requests on the same socket, with `slow-git.cjs` in the brain),
+`replica-catchup.bench.mts` (a phone's first replica on a copy of any project
+database), `desktop-remote.bench.mts` (remote desktop connect; `deadlink`
+with `--liveness current|pending|probe|legacy`: how long a dead link takes to
+notice, and that a stall or a busy link is not taken for dead;
+`reconnect-reads`: bytes and time of the first reads after a redial;
+`pty-stream`: what a hidden shell's output costs), `make-synthetic-project.mts`
+(the seeded 1,000-chat project), `measure-brain.mjs` (an isolated sync-ON
+brain; read the README before starting one: a bare sync brain binds 8787
+first, scans and reaps other listeners, and edits `tailscale serve`),
+`rig.mjs` (the rig's `up`/`down`/`reset`/`status` in Node, for Windows, macOS
+and Linux; no bash), and the guards every measurement brain and rig app loads:
+`no-github.cjs`, `no-agents.cjs` (with `rig-guard-kit.cjs`, checked by
+`guard-self-check.cjs`), `scratch-path-guard.cjs` (where a script may delete
+and write) and `process-identity.mjs` (stop only a pid whose start time and
+command line still match).
+
+Two rules every measurement follows, enforced by those guards:
+
+- **A measurement never calls GitHub.** A dev app or brain on the shared home
+  uses the owner's `gh` sign-in and spends the owner's GitHub budget; one
+  spent all of it. Measure GitHub traffic with the `pr-github-requests`
+  service bench and its fake GitHub.
+- **A measurement never runs an agent.** No bench, rig brain or rig app starts
+  a turn, spends a provider's usage or reaches a model.
+
+Details and the proof each run leaves: `scripts/perf/net/README.md`.
 
 Production-build chat streaming and typing:
 `scripts/perf-chat-stream.mjs` (headless Chromium against `vite preview`).
@@ -908,8 +986,10 @@ one 8.7 MB chat) and on a three-machine setup. To repeat or extend them:
    `lan`) in front of the brain, then `phone-sync.bench.mts`, or
    `run-phone-matrix.sh` for every profile. Each connect opens a fresh
    connection.
-5. **Several machines:** `rig.sh up`, then `rig-scenarios.mjs`, then always
-   `rig.sh down`, all inside one lock (see the header of `rig.sh`).
+5. **Several machines:** `rig.sh up` (or `node scripts/perf/net/rig.mjs up`
+   on any OS), then `rig-scenarios.mjs`, then always `rig.sh down` (or
+   `rig.mjs down`), all inside one lock (see the header of `rig.sh`). The rig's
+   brains and app load `no-github.cjs` and `no-agents.cjs`.
 6. **Desktop:** the UI scripts above against a dev app on the copy, and the
    service benches (`db-reads`, `chat-transcript`, `chat-backfill`) on it.
 7. **How a number counts.** Measure before and after on the same machine,
@@ -2419,6 +2499,11 @@ CPU and no page faults: a sleeping wait, which is what this lock wait is
 (25 ms sleeps until the holder, often an `ade` CLI call, lets go).
 
 ## Mac Studio (M4 Max): project switch and launch (2026-10-26)
+
+The kept Lanes and PRs pages (a parked project keeps its page mounted) and
+the per-route switch rows (`press-to-paint.mjs projects --route <r>`) were
+measured on Windows only, not on macOS: see `docs/perf/windows-baseline.md`,
+**Project switch, other machines and GitHub reads**.
 
 Lane `ade/perf-p3-switch-startup`, before is main at `e2f42f44c`. Not the
 baseline machine; other lanes' agents and benches were running (1-minute load

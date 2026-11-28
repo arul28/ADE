@@ -268,6 +268,19 @@ Project reads are live round-trips to the binding's machine.
 - **Browser storage** holds only UI state, pairings and the catalog paint cache
   (8 machines, 24 projects each, pruned by owner at boot), plus browser-only
   preferences (`adapter/infra/localState.ts`).
+- **No saved lane lists.** A browser can be shared, so the web client saves no
+  tab's lane list (`state/persistedLaneCache.ts`) and no copy of other
+  machines' lanes (`state/crossMachineLaneMemory.ts`), and drops any an older
+  build left. Account copies made through `accountScopedCopy` live in memory
+  only here. On a sign-out or a change of account the in-memory caches of
+  other machines' data are dropped as on the desktop
+  (`state/accountOwnedCaches.ts`).
+- **A project switch shows only the front project.** The desktop keeps parked
+  project surfaces and their Lanes and PRs pages mounted; the web client
+  renders only the project in front (`App.tsx`), so a switch back mounts the
+  page again and paints from the in-memory caches. A switch starts at once
+  from the catalog the page already holds; an answer to an older switch binds
+  nothing (`adapter/project.ts`).
 - Sub-protocols: `command`, `file_request`, `chat_subscribe`,
   `terminal_subscribe`, `project_catalog` / `project_switch_request`, and
   personal chats with `chatScope: "personal"`.

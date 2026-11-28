@@ -1,8 +1,9 @@
 # Network and phone benches
 
-Measures what ADE costs over a slow link: a phone's cold connect and reconnect, the bytes per message
+Measures what DAEX costs over a slow link: a phone's cold connect and reconnect, the bytes per message
 type, and (with the same proxy) a remote desktop. Results and ceilings live in
-`docs/perf/macos-baseline.md`, section **Network and remote**.
+`docs/perf/macos-baseline.md`, section **Network and remote**; numbers measured on the Windows PC
+(dead link, reconnect reads, slow command, the two-brain rig) are in `docs/perf/windows-baseline.md`.
 
 | File | What it is |
 |---|---|
@@ -127,19 +128,38 @@ are all real hazards. Each is handled by `measure-brain.mjs` plus `guard-sync-po
 - Sync turns on only when `ADE_HOME` is `$HOME/.ade`, so the brain gets a fake `HOME`.
 - The listener always tries 8787 first, and retries it every few minutes. The guard makes 8787 look
   taken, so the brain lands on 8788+ even when the installed brain restarts.
-- The singleton lease scans every listener on 8787–8999 and refuses to host while another ADE
+- The singleton lease scans every listener on 8787–8999 and refuses to host while another DAEX
   listens; the stale-holder reaper reads the same scan before it stops a holder. The guard answers
   those scans with "nothing", so the measurement brain never targets another process.
 - The orphan reapers list every process (`ps -axo`) and SIGKILL orphaned `dns-sd` and stale brains.
   The guard answers those listings with nothing.
 - The host publishes itself with `tailscale serve --tcp=<port>` and turns off forwards it thinks are
   stale. That is machine-wide config. The guard makes every `tailscale` call a no-op.
-- ADE's cloud (relay, push relay, analytics, crash reports): lookups of `ade-app.dev`, `posthog.com`
+- DAEX's cloud (relay, push relay, analytics, crash reports): lookups of `ade-app.dev`, `posthog.com`
   and `sentry.io` fail, so a scratch home never publishes itself.
 - `ADE_SYNC_BIND_HOST=127.0.0.1`: no LAN listener, no Bonjour.
 
 Also: run the CLI from inside the project you mean (`--cwd`). Run from a directory that has its own
 `.ade` (such as `/tmp` on some machines), the brain registers and opens that directory's database.
+
+## Rule: a measurement never calls GitHub
+
+No bench, rig brain or rig app may send a request to GitHub. A dev brain on a shared home once spent
+the owner's whole GitHub API budget: a dev app or measurement brain that reads the real home uses the
+owner's `gh` sign-in and tokens, and its PR polls count against the owner's quota. Setting the
+environment is not enough on Windows: `gh auth token` reads the Windows Credential Manager whatever
+`GH_CONFIG_DIR` says, and `gh` sits at a known install path whatever `PATH` says. So `no-github.cjs`
+is loaded into every measurement brain, rig app and their Node children (`measure-brain.mjs` and
+`rig.mjs` add it themselves):
+
+- any launch of `gh` runs a stand-in that prints nothing and exits 1 (`gh` "not signed in");
+- `fetch`, `http(s)` and `net`/`tls` connections to GitHub hosts fail before a byte leaves, and in the
+  rig app Electron's own network stack too;
+- every blocked attempt is a JSON line in `ADE_PERF_NO_GITHUB_LOG`, so a run can prove nothing went
+  out.
+
+To measure GitHub traffic, use `scripts/perf/service/pr-github-requests.bench.mts`: it runs the real
+PR service against a fake GitHub and counts requests. Never measure against real GitHub.
 
 ## Rule: a measurement never runs an agent
 
@@ -154,11 +174,11 @@ Four layers, all on by default:
   held and scheduled sends, scheduled chat work, waiters and CTO nudges removed from `kv`, queued
   automation and Linear work removed, planned CLI reopen lists removed.
 - **The brain home**: `measure-brain.mjs` (and `rig.mjs` for the app's home) writes
-  `continue-after-restart.json` with `continueAfterRestart: false` (ADE's own "Continue chats after
+  `continue-after-restart.json` with `continueAfterRestart: false` (DAEX's own "Continue chats after
   restarts" setting) before every start, and sets `ADE_DISABLE_AUTOMATIONS=1`.
 - **The guard**: `no-agents.cjs` in every brain, rig app and their Node children (`NODE_OPTIONS`). A launch
   of any of the 13 providers' programs (directly, through a shell line or `.cmd` shim, through node-pty, or
-  ADE's provider SDK workers) runs a stand-in that prints `[no-agents] blocked …` and exits 1; connections
+  DAEX's provider SDK workers) runs a stand-in that prints `[no-agents] blocked …` and exits 1; connections
   to model APIs and to local model servers' loopback ports fail. Every attempt is a line in
   `<dir>/no-agents-<n>.jsonl` (`no-agents-app.jsonl` for the rig app).
 - **The proof** after a run: that file holds only `blocked` lines (or nothing), the project log has no

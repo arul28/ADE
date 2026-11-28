@@ -7309,6 +7309,175 @@ describe("preload remote project binding", () => {
   });
 });
 
+// Which tab is in front after binding changes interleave: where the window's
+// unpinned calls go, the failed front the renderer is told about, and what main
+// holds. A wrong answer sends a tab's calls to another machine's copy.
+describe("preload window binding interleavings", () => {
+  beforeEach(() => {
+    vi.resetModules();
+    delete (globalThis as any).__adeBridge;
+  });
+
+  afterEach(() => {
+    vi.resetModules();
+    vi.doUnmock("electron");
+    delete (globalThis as any).__adeBridge;
+  });
+
+  const local = (rootPath: string) => ({ kind: "local", key: `local:${rootPath}`, rootPath, displayName: rootPath });
+  const remote = (projectId: string) => ({
+    kind: "remote",
+    key: `remote:mac:${projectId}`,
+    targetId: "mac",
+    runtimeName: "Mac",
+    projectId,
+    rootPath: `/remote/${projectId}`,
+    displayName: projectId,
+  });
+  type Step =
+    | ["open", string, "warm" | "cold"]
+    | ["switch", string]
+    | ["close"]
+    | ["answer", string, "ok" | "fail"];
+
+  it.each<{ name: string; steps: Step[]; front: string | null; failed: string | null; main: string | null }>([
+    {
+      name: "a warm tab whose open fails stays in front, failed",
+      steps: [["open", "b", "warm"], ["answer", "open:b", "fail"]],
+      front: "b", failed: "remote:mac:b", main: "local:/a",
+    },
+    {
+      name: "a late failure of a superseded open leaves the newer open in front",
+      steps: [["open", "x", "cold"], ["open", "y", "cold"], ["answer", "open:y", "ok"], ["answer", "open:x", "fail"]],
+      front: "y", failed: null, main: "remote:mac:y",
+    },
+    {
+      name: "a late success of a superseded open leaves the newer open in front",
+      steps: [["open", "x", "cold"], ["open", "y", "cold"], ["answer", "open:y", "ok"], ["answer", "open:x", "ok"]],
+      front: "y", failed: null, main: "remote:mac:y",
+    },
+    {
+      name: "two folder switches that fail in order leave what main holds",
+      steps: [["switch", "/p1"], ["switch", "/p2"], ["answer", "switch:/p1", "fail"], ["answer", "switch:/p2", "fail"]],
+      front: "/a", failed: null, main: "local:/a",
+    },
+    {
+      name: "a folder press during a hanging open that main binds later: the window takes main back",
+      steps: [["open", "r", "cold"], ["switch", "/f"], ["answer", "switch:/f", "ok"], ["answer", "open:r", "ok"], ["answer", "switch:/f", "ok"]],
+      front: "/f", failed: null, main: "local:/f",
+    },
+    {
+      name: "a folder press during a hanging open that fails later",
+      steps: [["open", "r", "cold"], ["switch", "/f"], ["answer", "switch:/f", "ok"], ["answer", "open:r", "fail"]],
+      front: "/f", failed: null, main: "local:/f",
+    },
+    {
+      name: "a close during a hanging open that main binds later: the window closes main again",
+      steps: [["open", "r", "cold"], ["close"], ["answer", "open:r", "ok"]],
+      front: null, failed: null, main: null,
+    },
+    {
+      name: "warm B, then cold D that fails: B opens again and lands",
+      steps: [["open", "b", "warm"], ["open", "d", "cold"], ["answer", "open:d", "fail"], ["answer", "open:b", "ok"], ["answer", "open:b", "ok"]],
+      front: "b", failed: null, main: "remote:mac:b",
+    },
+    {
+      name: "warm B, then cold D that fails: B opens again and fails, so B is the failed front",
+      steps: [["open", "b", "warm"], ["open", "d", "cold"], ["answer", "open:d", "fail"], ["answer", "open:b", "fail"], ["answer", "open:b", "fail"]],
+      front: "b", failed: "remote:mac:b", main: "local:/a",
+    },
+    {
+      name: "a cold open over a failed front that fails keeps the failed front",
+      steps: [["open", "b", "warm"], ["answer", "open:b", "fail"], ["open", "d", "cold"], ["answer", "open:d", "fail"]],
+      front: "b", failed: "remote:mac:b", main: "local:/a",
+    },
+  ])("$name", async ({ steps, front, failed, main: mainKey }) => {
+    // Main: binds the window to one copy, the last bind winning; of remote
+    // opens only the newest binds. Each switch and open waits for the test.
+    const main: { binding: Record<string, unknown> | null; newestOpen: number } = { binding: local("/a"), newestOpen: 0 };
+    const waiting = new Map<string, Array<{ ok: () => void; fail: (error: Error) => void }>>();
+    const answerFor = (key: string) => new Promise<void>((ok, fail) => {
+      waiting.set(key, [...(waiting.get(key) ?? []), { ok, fail }]);
+    });
+    const routes: Array<string | null> = [];
+    const invoke = vi.fn(async (channel: string, payload?: any) => {
+      if (channel === IPC.appGetWindowSession) return { windowId: 1, project: null, binding: main.binding };
+      if (channel === IPC.projectSwitchToPath) {
+        await answerFor(`switch:${payload.rootPath}`);
+        main.binding = local(payload.rootPath);
+        return { rootPath: payload.rootPath, displayName: payload.rootPath, baseRef: "main" };
+      }
+      if (channel === IPC.remoteRuntimeOpenProject) {
+        const seq = ++main.newestOpen;
+        await answerFor(`open:${payload.projectId}`);
+        if (seq === main.newestOpen) main.binding = remote(payload.projectId);
+        return remote(payload.projectId);
+      }
+      if (channel === IPC.projectCloseCurrent) {
+        main.binding = null;
+        return undefined;
+      }
+      if (channel === IPC.localRuntimeCallAction) {
+        routes.push(payload.rootPath);
+        return { result: { released: true } };
+      }
+      if (channel === IPC.remoteRuntimeCallAction) {
+        routes.push(payload.projectId);
+        return { result: { released: true } };
+      }
+      // No binding: the call goes to main's own handler.
+      if (channel === IPC.iosSimulatorShutdown) {
+        routes.push("main");
+        return { released: true };
+      }
+      throw new Error(`unexpected IPC: ${channel}`);
+    });
+    // Lets the preload finish what the answers started (a reopen it runs on its own).
+    const settle = async () => {
+      for (let turn = 0; turn < 20; turn += 1) await new Promise<void>((resolve) => setImmediate(resolve));
+    };
+    vi.doMock("electron", () => ({
+      contextBridge: { exposeInMainWorld: (_name: string, value: unknown) => { (globalThis as any).__adeBridge = value; } },
+      ipcRenderer: { invoke, on: vi.fn(), removeListener: vi.fn() },
+      webFrame: { getZoomLevel: vi.fn(() => 0), setZoomLevel: vi.fn(), getZoomFactor: vi.fn(() => 1) },
+    }));
+    await import("./preload");
+    const bridge = (globalThis as any).__adeBridge;
+    await bridge.app.getWindowSession();
+
+    const presses: Promise<unknown>[] = [];
+    for (const step of steps) {
+      if (step[0] === "open") {
+        const [, projectId, kind] = step;
+        const options = kind === "warm" ? { frontOnFailure: remote(projectId) } : undefined;
+        presses.push(bridge.remoteRuntime.openProject("mac", projectId, null, options).catch(() => undefined));
+      } else if (step[0] === "switch") {
+        presses.push(bridge.project.switchToPath(step[1]).catch(() => undefined));
+      } else if (step[0] === "close") {
+        presses.push(bridge.project.closeCurrent().catch(() => undefined));
+      } else {
+        const [, key, outcome] = step;
+        // The request reaches main only after the changes queued before it.
+        await vi.waitFor(() => expect(waiting.get(key)?.length ?? 0).toBeGreaterThan(0));
+        const [first, ...rest] = waiting.get(key)!;
+        waiting.set(key, rest);
+        if (outcome === "ok") first!.ok();
+        else first!.fail(new Error(`${key} failed`));
+        await settle();
+      }
+    }
+    await Promise.all(presses);
+    await settle();
+    const unanswered = [...waiting.entries()].filter(([, list]) => list.length > 0).map(([key]) => key);
+    expect(unanswered, "every request main got was answered").toEqual([]);
+    expect((main.binding as { key?: string } | null)?.key ?? null).toBe(mainKey);
+
+    expect(bridge.remoteRuntime.failedFront()?.bindingKey ?? null).toBe(failed);
+    await bridge.iosSimulator.shutdown({ laneId: "probe" });
+    expect(routes).toEqual([front ?? "main"]);
+  });
+});
+
 describe("per-chat runtime routing", () => {
   beforeEach(() => {
     vi.resetModules();

@@ -24,7 +24,7 @@ daemon, and the desktop main process serves local-bound windows):
 | `githubReadBackoff.ts` | The failure ladder shared by snapshot and per-branch reads. |
 | `requiredChecks.ts` | A base branch's required contexts: rulesets → classic protection → `mergeStateStatus === "blocked"` (corroboration only); `null` means unknown. 5-minute cache. |
 | `mergeStateGraphqlBrake.ts` | Per-repo brake on the merge-box GraphQL read. |
-| `prGithubReadCache.ts` | Shared and while-quiet reuse of GitHub answers for an open PR. |
+| `prGithubReadCache.ts` | The brain's shared GitHub reads per PR: in-flight join and 5 s reuse, files and commits kept while the pull is unchanged, and the saved last answers replayed on a refusal ([below](#keeping-automatic-github-reads-inside-the-quota)). |
 | `pullRequestRowCleanup.ts` | The only writer of the detach columns; PR↔chat edge cleanup. |
 | `prMergeAutoSettlementService.ts` | Files sessions after a merge ([Merge settlement scope](#merge-settlement-scope)). |
 | `prChatCards.ts` | Durable `ade_card` episodes for linked chats (CI, review, merge ready, conflict, merged, stack land). |
@@ -44,7 +44,8 @@ GitHub access (`apps/desktop/src/main/services/github/` unless noted):
 | File | Owns |
 |---|---|
 | `githubService.ts`, `apps/ade-cli/src/headlessLinearServices.ts` | Desktop and daemon request paths: credential chain, retries, transport-failure recording, `getStatus`, `getRequestBudget`. Keep both in step. |
-| `githubCredentialHealth.ts`, `githubRateLimit.ts` | Per-token health, cooldowns, rate-limit resets, the 500-request reserve, failure classification. |
+| `githubCredentialHealth.ts`, `githubRateLimit.ts` | Per-token health, cooldowns, rate-limit resets, the 500-request reserve, failure classification; which credentials are the same GitHub user (`knownSameGithubUser`, `knownDifferentGithubUsers`). |
+| `githubReadWatch.ts` | What GitHub did during one read: the refusals it met and which credentials it answered or refused, handed to every caller that joins a shared read. |
 | `githubRequestGate.ts`, `githubRequestAccounting.ts` | Six requests in flight per process; a usage summary log every 10 minutes. |
 | `githubAppUserAuth*.ts` | The DAEX GitHub App user credential; see [automations](../automations/README.md#how-ade-stops-a-github-app-refresh-storm). |
 | `githubStatusPage.ts`, `apps/desktop/src/shared/githubServiceHealth.ts` | Outage corroboration. |
@@ -58,7 +59,8 @@ Renderer (`apps/desktop/src/renderer/components/prs/`):
 
 | File | Owns |
 |---|---|
-| `PRsPage.tsx`, `prsRouteState.ts` | Page shell and URL state; last route per project root. |
+| `PRsPage.tsx`, `prsRouteState.ts` | Page shell and URL state; last route per project root. The one URL reader. |
+| `detail/prDetailLiveLoad.ts` | One live detail load per PR and machine, shared by every pane that shows it (joined in flight, reused for 30 s). |
 | `state/PrsContext.tsx` | List, selection, stacks, viewer logins, optimistic terminal states, poll governor. |
 | `state/githubPollGovernor.ts`, `state/useGithubPollGovernor.ts` | The brake on automatic reads. |
 | `state/prsReader.ts`, `DirectPrsList.tsx`, `LaneMentionChip.tsx`, `state/accountLaneMentions.ts` | Reader choice and the no-machine list. |
@@ -107,6 +109,10 @@ githubUrl, adeUrl }`; `pr_*` tools), `apps/ade-cli/src/prEventFanout.ts`.
 - **`mergeStateStatus` needs** `Accept: application/vnd.github.merge-info-preview+json`, else the REST heuristic is used.
 - **The direct reader never pins to DAEX Cloud** and reads the account lane index once per list open.
 - **Count lane provenance before the delete cascade**, or the counts freeze at zero.
+- **One effect follows the URL.** In `PRsPage.tsx` only the URL reader applies the URL to the selection, and it reads the page's own router location (path, search and hash), never `window.location`. The writer that puts the selection into the URL never runs in a render where the URL moved. A second reader, or a writer that ignores a moved URL, makes the two overwrite each other until the browser's navigation guard stops them, reloading the PR every time.
+- **The detail pane is keyed on repository, PR number and the reader's pin**, not on the row's lane owner. A new pane load goes through `readPrDetailLive`, so a remount joins the load already running.
+- **A refused request is not retried on another credential of the same user.** After GitHub reports a user's quota spent, `githubService` tries only a credential known to be a different user (`knownDifferentGithubUsers`).
+- **The PRs page stays mounted while its project is parked, and must be inert then** (see [Architecture › Kept project pages](../../ARCHITECTURE.md#kept-project-pages)).
 
 ## Where this runs
 
@@ -404,6 +410,11 @@ unbounded hour would spend the 5,000/hour quota.
 - The failure ladder and the 500-request **reserve** are separate stand-downs; only the ladder clears on success.
 - **The budget read is zero-network and zero-subprocess.** It reads in-memory credential health across every credential (quota is per account), reports the worst kind seen in the last 90 s by `REQUEST_BUDGET_FAILURE_SEVERITY`, which must stay in step with the governor's `ladderBaseMs`. Transport failures (hangs, timeouts, stalled bodies) are recorded too.
 - **The background sweep rethrows only a GitHub-wide failure** (`isGithubWideFailure`), so one row that permanently 404s cannot pin the poller at max backoff.
+- **The brain shares GitHub reads per PR** (`prGithubReadCache.ts`), for every caller: any window, any pin, the web client. A read in flight is joined, so many callers send one request. Files, the commit list and the compare are kept while the pull's own record is unchanged. Action runs and status are shared for 5 s. Each caller gets its own copy.
+- **A saved answer on a refusal, only when it is safe.** While GitHub refuses for a spent quota, the last good answer of a PR read is replayed only when all three hold: GitHub is refusing the same GitHub user who read it (`knownSameGithubUser`), the pull is still at the version (head and base sha) it was read at, and it is under an hour old. Otherwise the read fails with the rate-limit notice. A second refusal sends nothing more to GitHub. An answer a refusal degraded is never saved. A write through DAEX or an explicit Refresh drops the repo's saved answers (`forgetRepo`).
+- **No retry across one user's credentials.** A refusal for a spent quota is not retried on another credential of the same user; only a credential known to be someone else is tried (`githubService.ts`).
+- **The list stays on screen when rate limited.** The PRs list shows "GitHub is rate limited until <time>. Showing what DAEX read last." and keeps the rows it already had.
+- **One live detail load per PR** in the renderer (`detail/prDetailLiveLoad.ts`): panes that mount again join a load in flight or reuse one from the last 30 s.
 - **Merge-box brake** (`mergeStateGraphqlBrake.ts`): a typed `rate_limited` arms a per-repo cooldown of `max(reset, now + 5 min)`; a missing `stack` field is memoized per repo. A failure must not resolve to `null`, which the renderer would count as success.
 - **Delta sweeps** stop at the first page older than the last sweep (minus 60 s). The cursor stays in memory on the service: a CRR `kv` cursor would tell machine B that machine A swept. Only automatic sweeps stop early.
 - **Fewer reads per PR**: one gate of six requests in flight; status/checks/reviews share reads (in-flight join, 5 s reuse); the merge box and review threads are reused while the PR is quiet (≤ 3 min, never while GitHub is computing; any DAEX write clears them); hidden windows skip detail ticks.

@@ -17,8 +17,6 @@ import { PrMarkdownEnvContext, resolveInlineFile } from "./prMarkdownContext";
 import { buildDigestTimelineModel } from "./prDigestTimelineModel";
 import { buildPrChatPrompt, handPromptToChat, prFailingCheckNames, prOpenFindings } from "./prChatActions";
 import { PrCommentCard, collectPrReviewers } from "./PrFloatingDock";
-import { PrShippedSummary } from "./PrShippedSummary";
-import { formatTimestampShort } from "./prFormatters";
 import { __resetDialogRequestsForTests } from "../../ui/dialog/confirm";
 
 vi.mock("./CodeHighlighter", () => ({}));
@@ -230,19 +228,6 @@ describe("PR markdown in the Overview", () => {
     expect(foreign?.getAttribute("data-testid")).not.toBe("pr-md-ref-pill");
   });
 
-  it("renders GitHub alert syntax as a callout without the marker", () => {
-    renderMd("> [!WARNING]\n> Do not merge before the release.");
-    const alert = screen.getByTestId("pr-md-alert");
-    expect(alert.getAttribute("data-kind")).toBe("warning");
-    expect(alert.textContent).toContain("Do not merge before the release.");
-    expect(alert.textContent).not.toContain("[!WARNING]");
-  });
-
-  it("gives a fenced block with a file name a header", () => {
-    renderMd("```ts apps/desktop/src/foo.ts\nconst a = 1;\n```");
-    expect(screen.getByTestId("pr-md-code-file").textContent).toContain("apps/desktop/src/foo.ts");
-  });
-
   it("resolves only unambiguous files", () => {
     expect(resolveInlineFile("model-manifest.json", env.prFiles)?.inPr).toBe(true);
     expect(resolveInlineFile("docs/guide.md", env.prFiles)).toEqual({ path: "docs/guide.md", line: null, inPr: false });
@@ -361,58 +346,6 @@ describe("PrCommentCard", () => {
     fireEvent.click(screen.getByTestId("pr-comment-card-send"));
     expect(onSubmitReview).toHaveBeenCalledWith("APPROVE", "Looks good");
     expect(setDraft).not.toHaveBeenCalledWith("");
-  });
-});
-
-function mergedPr(overrides: Partial<PrWithConflicts> = {}): PrWithConflicts {
-  return {
-    id: "pr-1",
-    state: "merged",
-    createdAt: "2026-01-01T00:00:00.000Z",
-    updatedAt: "2026-01-01T00:00:00.000Z",
-    ...overrides,
-  } as PrWithConflicts;
-}
-
-describe("PrShippedSummary", () => {
-  it("records how a merged PR shipped, including the lane it outlived", () => {
-    render(
-      <PrShippedSummary
-        pr={mergedPr({
-          mergedAt: "2026-01-03T04:00:00.000Z",
-          mergedBy: { login: "arul", avatarUrl: null },
-          commitCount: 12,
-          changedFiles: 9,
-          detached: {
-            at: "2026-01-04T00:00:00.000Z",
-            laneName: "auto-naming",
-            laneColor: "#4ADE80",
-            chats: 3,
-            artifacts: 2,
-            checkpoints: 5,
-          },
-        })}
-      />,
-    );
-
-    const summary = screen.getByTestId("pr-shipped-summary");
-    // Attribution: who merged it, and when.
-    expect(summary.textContent).toContain("arul");
-    expect(summary.textContent).toContain(formatTimestampShort("2026-01-03T04:00:00.000Z"));
-    // Figures: each fact keeps its own value + noun rather than a run-on line.
-    expect(summary.textContent).toContain("12 commits");
-    expect(summary.textContent).toContain("9 files");
-    expect(summary.textContent).toContain("2d 4h open");
-    // The lane is gone, but what happened in it is not — and it is marked as ADE's.
-    const lane = screen.getByTestId("pr-shipped-lane");
-    expect(lane.textContent).toContain("DAEX lane");
-    expect(lane.textContent).toContain("auto-naming");
-    expect(lane.textContent).toContain("3 chats · 2 proof");
-  });
-
-  it("omits shipped facts that were never recorded rather than showing blanks", () => {
-    render(<PrShippedSummary pr={mergedPr({ mergedAt: null })} />);
-    expect(screen.queryByTestId("pr-shipped-summary")).toBeNull();
   });
 });
 

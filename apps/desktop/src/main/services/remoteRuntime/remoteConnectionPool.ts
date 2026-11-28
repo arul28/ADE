@@ -789,8 +789,10 @@ export class RemoteConnectionPool {
     for (const listener of [...this.evictionListeners]) {
       try {
         listener(targetId, error);
-      } catch {
-        // Lifecycle notifications are best-effort.
+      } catch (listenerError) {
+        // Best-effort for the other listeners, but a listener that throws is a
+        // defect: the machine may not show as reconnecting.
+        captureError(listenerError, { fingerprint: ["remote-connection-pool", "entry-evicted-listener"] });
       }
     }
   }

@@ -4,6 +4,7 @@ import { syntheticCallerId } from "../../../shared/syntheticCallerId";
 import { carryExpected, markExpectedFromWire } from "../../../shared/expectedError";
 import { armDeadline, type DeadlineTimer } from "../../../shared/deadlineTimer";
 import { forwardSignalToSentry } from "../../../shared/sentry/logBridge";
+import { captureError } from "../../../shared/sentry/capture";
 import { readBrainConnectionLossData, type BrainConnectionLossData } from "../../../shared/brainConnectionLoss";
 import { wireBrainFrames, type RuntimeActionReplyError } from "../../../shared/runtimeActionReplyError";
 import { RPC_LIVENESS_PROBE_TIMEOUT_MS } from "../../../shared/rpcLiveness";
@@ -165,6 +166,8 @@ export class RuntimeRpcClient {
   /** Since when at least one call has waited, without a moment with none; null with none waiting. */
   private waitingSince: number | null = null;
   private quietReportedAt = 0;
+  /** A quiet-watch listener failure is reported once per connection. */
+  private quietWatchFailureReported = false;
 
   constructor(
     private readonly transport: RuntimeRpcTransport,
@@ -355,8 +358,13 @@ export class RuntimeRpcClient {
       this.quietReportedAt = now;
       try {
         watch.callback();
-      } catch {
-        // The listener's failure must not stop the connection's own work.
+      } catch (error) {
+        // The listener's failure must not stop the connection's own work. It is
+        // a defect, reported once per connection (the watch fires every quietMs).
+        if (!this.quietWatchFailureReported) {
+          this.quietWatchFailureReported = true;
+          captureError(error, { fingerprint: ["runtime-rpc-client", "quiet-watch-listener"] });
+        }
       }
     }
     this.armQuietWatch(now);

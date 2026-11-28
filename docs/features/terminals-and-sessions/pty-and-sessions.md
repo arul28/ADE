@@ -26,7 +26,7 @@ spawns and streams nothing.
 - `reattach` resets a row to `running` for a resume, keeping identity, lane, transcript and metadata.
 - `reopen` (from any non-running status) and `repairStaleDetachOnActivity` (from `detached` only, called by the activity writers `setLastOutputPreview` / `touchSessionActivity`). See [Stale-detached repair](README.md#stale-detached-repair).
 - `reconcileStaleRunningSessions` takes live and known owner identities from the machine-local `runtime_processes` table: a crashed local owner's rows detach; an unknown owner (another machine) is kept. Fresh rows get a 2-minute grace (`STALE_RUNNING_SESSION_FRESH_ACTIVITY_GRACE_MS`).
-- `onChanged` fires from `updateMeta` and `deleteSession`, never on create or end (`ptyService` broadcasts those).
+- `onChanged` (`terminal_session_changed` on the wire) fires `created` from `create`, `deleted` from `deleteSession`, and `meta-updated` from `updateMeta`, the other row writes (meta changes, activity, archive, reopen, reattach), and every `end` that wrote a row (a clean exit as well as a failed one, once, after the row is written). Another machine's lists hear about a session's state only through this event ([Lanes](../lanes/README.md#switching-projects-and-machines-that-drop)), so a new write that changes a row must emit it.
 - `manuallyNamed` stops automatic titles; **Name & status** is an explicit user command that can still replace it.
 
 ## `ptyService`

@@ -2458,12 +2458,16 @@ describe("sessionService snooze overlay", () => {
     service.snoozeSession("session-cli", "2026-03-17T06:00:00.000Z", {
       snoozedAt: "2026-03-17T02:00:00.000Z",
     });
+    // Other machines' lists hear of an end only through this event: once, wake included.
+    const events: string[] = [];
+    service.onChanged((event) => events.push(`${event.reason}:${event.sessionId}`));
     service.end({
       sessionId: "session-cli",
       endedAt: "2026-03-17T03:00:00.000Z",
       exitCode: 1,
       status: "failed",
     });
+    expect(events).toEqual(["meta-updated:session-cli"]);
 
     expect(service.get("session-cli")).toEqual(expect.objectContaining({
       snoozedUntil: null,
@@ -2490,12 +2494,17 @@ describe("sessionService snooze overlay", () => {
     service.snoozeSession("session-cli-clean", "2026-03-17T06:00:00.000Z", {
       snoozedAt: "2026-03-17T02:00:00.000Z",
     });
+    const events: string[] = [];
+    service.onChanged((event) => events.push(`${event.reason}:${event.sessionId}`));
     service.end({
       sessionId: "session-cli-clean",
       endedAt: "2026-03-17T03:00:00.000Z",
       exitCode: 0,
       status: "completed",
     });
+    // A clean end is a change of the row too; an end of no row is none.
+    service.end({ sessionId: "session-never-created", endedAt: "2026-03-17T03:00:00.000Z", exitCode: 0, status: "completed" });
+    expect(events).toEqual(["meta-updated:session-cli-clean"]);
 
     expect(service.get("session-cli-clean")).toEqual(expect.objectContaining({
       snoozedUntil: "2026-03-17T06:00:00.000Z",

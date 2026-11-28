@@ -548,7 +548,7 @@ describe("appStore", () => {
       // (`remote:<targetId>:<projectId>`), never the rootPath, and names the
       // account it was read for. At launch the tab can open before the account
       // status answers: the restore waits for it, then fills the store
-      // (the account rules themselves: persistedLaneCache.test.ts).
+      // (the account rules themselves: accountOwnedCaches.test.ts).
       const remoteBinding = {
         kind: "remote" as const,
         key: "remote:target-1:project-1",
@@ -663,7 +663,7 @@ describe("appStore", () => {
       }]);
       await projectStore.getState().refreshLanes();
       expect(projectStore.getState().lanes.map((lane) => lane.id)).toEqual(["lane-of-a"]);
-      // A's own saved copy goes with the account change (persistedLaneCache.test.ts).
+      // A's own saved copy goes with the account change (accountOwnedCaches.test.ts).
       mockStorage.delete(laneCacheKey(binding.key));
       // Work's rows of that copy, read under A, in the surface and the root store.
       const rowsOfA = { [binding.key]: [{ id: "session-of-a", laneId: "lane-of-a" }] as any[] };

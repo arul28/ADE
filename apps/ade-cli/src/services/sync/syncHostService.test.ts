@@ -5015,6 +5015,8 @@ describe("sync host account authentication", () => {
       projectScopes?: { getIfBooted: (projectId: string) => Promise<unknown> | null };
       /** Runs a file read in another open project (the routed file path). */
       executeFileRequest?: (...callArgs: unknown[]) => unknown;
+      /** Every command's budget (`getBudgetMs`); default the host's message timeout. */
+      budgetMs?: number;
     } = {}) {
       const { projectRoot, cleanup } = createTempProjectRoot();
       const baseArgs = createHostArgs(projectRoot, []);
@@ -5189,7 +5191,7 @@ describe("sync host account authentication", () => {
             : null),
           getSupportedActions: () => actions,
           getDescriptors: () => actions.map((action) => ({ action, scope: "project", policy: { viewerAllowed: true } })),
-          getBudgetMs: () => null,
+          getBudgetMs: () => options.budgetMs ?? null,
           execute,
         },
       } as unknown as Parameters<typeof createSyncHostService>[0]);
@@ -5347,6 +5349,36 @@ describe("sync host account authentication", () => {
           entry.type === "changeset_batch" || entry.type === "brain_status" || entry.type === "project_catalog"
         )).toBe(false);
         expect(env.ownerVerifier).not.toHaveBeenCalled();
+      } finally {
+        await env.close([guest?.client ?? null]);
+      }
+    });
+
+    // A guest has its own command path, with no command ledger behind it: a
+    // read past its budget is answered once, with the timeout, for that
+    // request alone; its late answer is never sent after it; the socket stays.
+    it("answers a guest's read past its budget exactly once and keeps its socket", async () => {
+      const directory = fakeDirectory(grantsBody([grant()]));
+      const env = await startGuestHost(directory, { budgetMs: 100 });
+      let guest: Awaited<ReturnType<typeof connectGuest>> | null = null;
+      try {
+        guest = await connectGuest(env.port, env.proof, directory, { mint: { repoKey: "repo:github.com/acme/widgets" } });
+        expect(guest.first.type).toBe("hello_ok");
+        let finishLate: (() => void) | null = null;
+        env.execute.mockImplementationOnce(() => new Promise<Array<{ id: string; laneId: string }>>((resolve) => {
+          finishLate = () => resolve([{ id: "session-shared", laneId: sharedLane }]);
+        }));
+
+        expect(await runCommand(guest.client, "slow-list", "work.listSessions", { laneId: sharedLane })).toMatchObject({
+          ok: false,
+          error: { code: "command_timeout" },
+        });
+        expect(finishLate, "the read reached the executor").not.toBeNull();
+        finishLate!();
+        // The barrier: a read after the late answer is answered on the same socket.
+        expect(await runCommand(guest.client, "after-slow", "work.listSessions", { laneId: sharedLane })).toMatchObject({ ok: true });
+        expect(guest.client.envelopes.filter((entry) => entry.type === "command_result" && entry.requestId === "slow-list")).toHaveLength(1);
+        expect(guest.client.ws.readyState).toBe(WebSocket.OPEN);
       } finally {
         await env.close([guest?.client ?? null]);
       }

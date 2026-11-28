@@ -463,7 +463,9 @@ sync-backed subset of `window.ade`. `WebMachineSessionManager` holds at most
 four live machine connections and parks the least recently used one. A
 federated `window.ade` adapter pins project calls to the exact machine and
 project; `renderer/webclient/adapter/runtimePinGuard.ts` throws on a pin it
-cannot route instead of answering from the wrong host. See
+cannot route instead of answering from the wrong host. It saves no lane list
+in the browser, and it renders only the front project (no
+[kept project pages](#kept-project-pages)). See
 [web-client](./features/web-client/README.md).
 
 ### 2.5 Web app (`apps/web/`)
@@ -754,7 +756,25 @@ typed by `preload/global.d.ts` and `shared/types/`.
   epoch. Remote event domains register once in `preload/remoteRuntimeFanout.ts`;
   a domain missing there gets no events.
 - **Read caches** are keyed by binding (`boundReadCacheKey()`), because one
-  preload serves every machine a window talks to.
+  preload serves every machine a window talks to. Project-scoped caches keep
+  entries per copy (up to 8 copies) instead of clearing on a switch, so a
+  switch back inside the TTL repeats no read. An answer is kept only when no
+  binding change started or ran while it was read (`stableReadCacheStamp`).
+  On a sign-out or a change of account the entries of other machines' copies
+  are dropped (`app.dropAccountOwnedReads`, called from the renderer's
+  [account-owned caches](#account-owned-caches)).
+- **Which tab is in front** has one owner, the preload
+  (`preload/windowBindingChanges.ts`). Binding changes run in the order the
+  person asked for them; a folder press abandons remote opens still on their
+  way. A tab that is already warm (local, another machine or DAEX Cloud)
+  comes to the front at once, with no veil, and its binding change runs
+  behind it. Until the last change settles, main's pushes for an earlier
+  request are not this window's binding. When a warm remote tab's own open
+  fails, it stays in front as the **failed front**: the cached view stays
+  readable under a "Can't reach <machine>" banner with **Try again**
+  (`components/app/useRemoteOpenFailureBanner.tsx`), unpinned calls go to that
+  tab's machine (which refuses them while it is down), and the banner clears by
+  itself when that machine's link comes back.
 - During a project switch, mutating calls that target the ambiguous active
   binding are refused; explicitly pinned work proceeds.
 - `contextIsolation: true`, `nodeIntegration: false`, `sandbox: false`.
@@ -914,6 +934,32 @@ sessions for the repository the tab shows, so Work lists work from every
 machine. `appearanceStore.ts` holds theme, fonts and motion. Theming:
 [design/theming.md](./design/theming.md).
 
+<a id="account-owned-caches"></a>
+
+**Account-owned caches.** Data read through another machine's copy (a pin key
+like `remote:<target>:<project>`) belongs to the account signed in when it was
+read. Two modules own this:
+
+- `renderer/state/accountScopedStorage.ts` is the one owner of "which account
+  is signed in here" (`accountScope`, `onAccountScope`, `useAccountScope`,
+  `accountScopedKey`). A read takes `accountReadStamp()` when it starts;
+  `isAccountReadCurrent(stamp)` says whether the account is still the same. A
+  read started before the first account answer at launch counts for that first
+  account.
+- `renderer/state/accountOwnedCaches.ts` is the registry. **A new cache of
+  another machine's data registers here** (`registerAccountOwnedCache`). On a
+  sign-out or a change of account every registered cache is dropped, and so is
+  what a mounted view shows of it (`useOnAccountOwnedDrop`,
+  `useAccountOwnedReadEpoch`). A read keeps its answer only while
+  `isReadStillOwned(copyKey, stamp)`, so a read that started before the change
+  cannot refill a cache after it. `isAccountOwnedCopyKey` tells another
+  machine's copy from this computer's (`local:` keys and this disk's folders,
+  which stay).
+- Saved copies follow the same rule: `persistedLaneCache.ts` saves another
+  machine's lane list with the account it was read under and reads it back only
+  for that account; `crossMachineLaneMemory.ts` saves other machines' lanes per
+  account. The hosted web client saves neither.
+
 `renderer/lib/pendingRequestChannel.ts` is the one way a surface asks another
 surface to open something it owns (`createPendingRequestChannel`,
 `createKeyedPendingStore`).
@@ -937,10 +983,43 @@ The look of every surface follows [design/visual-language.md](./design/visual-la
 - `PaneTilingLayout` with pure tree ops in `paneTreeOps.ts`; layouts persist per
   client and per repository (`ui/clientLayoutStore.ts`), not per machine.
 - `App.tsx`'s `ProjectTabHost` mounts one persistent `ProjectSurface` per open
-  tab, keyed by binding. Each surface remembers its own route
+  tab (up to 8 warm), keyed by binding. Each surface remembers its own route
   (`ade:project-route:<bindingKey>` in `localStorage`).
+- **Route ownership** (`components/app/useProjectRouteOwnership.ts`). Each
+  history entry is tagged with the project that wrote it. A surface never gets
+  another project's URL: not in the render that switches, not while the router
+  is still on the entry the switch left, not on Back or Forward onto another
+  project's entry.
 - Lazy pages take an `active` prop and gate polling, subscriptions and fetches
   on it, so a parked tab does no work.
+
+<a id="kept-project-pages"></a>
+
+**Kept project pages.** A parked project keeps its current page mounted when
+that page is Lanes or PRs (`KEPT_PARKED_PAGE_PATHS`), for the front project and
+the three shown most recently (`KEPT_PAGE_SURFACE_LIMIT`, 4). A switch back
+shows the same nodes, scroll and selection. Files, Settings, Automations, CTO
+and History still remount and paint from their caches. Work stays mounted as
+before. The hosted web client renders only the front project.
+
+A kept page must be **inert while parked**: no call, timer, poll,
+subscription, global key handler or portal. The pieces:
+
+- `ProjectPageScope` (`components/app/pageReadGate.tsx`) wraps a kept page. It
+  provides `ProjectPageShownContext` (`renderer/lib/projectPageShown.ts`) and
+  the page's read gate.
+- `useGatedReadEffect` is how a kept page writes a read. Shown again within 5 s
+  (`PARKED_FRESH_MS`, `renderer/lib/parkedFreshness.ts`) it reads nothing; later
+  it reads once, behind the view on screen. A read that was due while parked
+  runs on the next show.
+- `usePageKeydown` (`components/app/usePageKeydown.ts`) listens only while the
+  page is shown.
+- The `Dialog` primitive and portaled context menus read
+  `useProjectPageShown()` and show nothing while the page is parked;
+  `useDialogBus` does not listen then.
+- Every call a kept page makes when shown again carries its own project's pin.
+
+A page joins `KEPT_PARKED_PAGE_PATHS` only once all of this holds for it.
 
 ### 7.5 Performance contract
 

@@ -50,6 +50,15 @@ See also [internal architecture](internal-architecture.md) and
   Windows machine that cannot self-install.
 - `connectionDoctor.ts` and `apps/desktop/src/shared/connectionDiagnosis.ts` —
   Test connection and the one wording module for failures.
+- `remoteLinkLiveness.ts` — is a link still alive: the two-ping check
+  (`checkLinkAlive`), one check per link at a time (`SharedLinkChecks`),
+  `RemoteLinkSilentError`.
+- `conditionalActionCache.ts` — results with the host's etag, kept across a
+  redial, scoped by the paired host and the account.
+- `apps/desktop/src/shared/remoteConnectionPhase.ts` — the one owner of a
+  connection's phase (`live`, `held`, `redialing`, `offline`), the fast redial
+  window (`REMOTE_FAST_REDIAL_WINDOW_MS`) and the 8 s pending-silence check
+  (`REMOTE_PENDING_SILENCE_CHECK_MS`). Main and the renderer both read it.
 - `attachmentUploadRoute.ts`, `attachmentUploadClient.ts` — HTTP attachment
   upload on direct routes.
 
@@ -68,6 +77,9 @@ See also [internal architecture](internal-architecture.md) and
 - `apps/desktop/src/preload/pinnedRuntimeEvents.ts`, `remoteTargetGate.ts` —
   event pumps for pinned bindings; the preload answers for a manually
   disconnected machine.
+- `apps/desktop/src/preload/windowBindingChanges.ts` — the one owner of which
+  tab the window has in front: binding changes in the order asked, a warm tab to
+  the front at once, and the failed front (a warm tab whose open failed).
 - `apps/desktop/src/main/services/machines/machineConnector.ts` —
   `machines.connect` (one flight per machine).
 - `apps/desktop/src/main/services/account/accountBridge.ts`,
@@ -124,7 +136,16 @@ See also [internal architecture](internal-architecture.md) and
   repository (joined on git origin); `THIS_MACHINE_ID`, `machineDisplayName`.
 - `apps/desktop/src/renderer/state/crossMachineLanes.ts`,
   `connectRepositoryCopies.ts` — the cross-machine Work union and background
-  joins.
+  joins; `crossMachineLaneMemory.ts`, `crossMachineSessionFeeds.ts` — its kept
+  slices and its event feeds ([Lanes](../lanes/README.md#switching-projects-and-machines-that-drop)).
+- `apps/desktop/src/renderer/state/machineReadTimeout.ts` — how long one read
+  of another machine may take (8 s, 25 s in slow-connection mode).
+- `apps/desktop/src/renderer/state/accountOwnedCaches.ts`,
+  `accountScopedStorage.ts` — the registry of caches of other machines' data,
+  dropped on a sign-out or a change of account
+  ([Architecture › Account-owned caches](../../ARCHITECTURE.md#account-owned-caches)).
+- `apps/desktop/src/renderer/components/app/useRemoteOpenFailureBanner.tsx` —
+  the "Can't reach <machine>" banner of a warm tab whose open failed.
 - `apps/desktop/src/renderer/lib/chatMachineRouting.ts`,
   `components/chat/ChatRuntimeScope.tsx`,
   `components/terminals/useWorkMachineRouter.ts` — per-session pins.
@@ -182,6 +203,15 @@ See also [internal architecture](internal-architecture.md) and
   from the account server; opening it never wakes the computer
   (`CloudComputerAsleepError` opens the DAEX Cloud tab instead). See
   [DAEX Cloud](../ade-cloud/README.md#daex-cloud-with-no-computer-of-your-own).
+- **A liveness ping never dials.** It goes on the open connection only
+  (`pingOpenLink`); with none it fails as a closed link. A dial is a use of a
+  DAEX Cloud computer and would wake one that went to sleep.
+- **Read a connection's phase from `connectionPhase()`**
+  (`shared/remoteConnectionPhase.ts`), never from the status fields. Lists,
+  the "Run on" default and the union must agree on what "reconnecting" means.
+- **A cache of another machine's data registers for account drops**
+  (`registerAccountOwnedCache`), and a read keeps its answer only while
+  `isReadStillOwned(copyKey, stamp)`.
 - **A dev desktop never auto-connects** (`explicitConnectOnly`), because a paired
   host keeps one connection per device and every DAEX on a computer shares the
   pairing. `ADE_DEV_REMOTE_AUTOCONNECT=1` turns it back on.
@@ -307,7 +337,8 @@ directory; nothing re-pairs on its own. Account adoption keeps its own classifie
   every route; relay close `4501` is `host_offline`, an unresolvable relay name
   is `no_network`. A probe hello sets `peer.connectionPurpose: "probe"`; against
   a host without `features.connectionProbe` while this app is connected, it only
-  opens routes, so it cannot supersede the live connection.
+  opens routes, so it cannot supersede the live connection. Each route that
+  answers its pings reports the ping count and the p50 and p95 round trip.
 - **Check** on the This computer card (`sync.checkReachability`,
   `hostReachabilityCheck.ts`) asks this computer's brain: listener, relay control
   and bridge, a real relay self-probe, Tailscale (including an exit node that
@@ -402,6 +433,16 @@ Lane preview URLs open through a local TCP forward. A remote tab shows the
 host-resolved project icon (inlined on `projects.list`). Agent CLI download and
 sign-in cards run on the chat's machine.
 
+### Switching to a tab on another machine
+
+A warm tab on another machine or on DAEX Cloud comes to the front at once from
+its cached view, with no veil; its open runs behind it
+(`preload/windowBindingChanges.ts`, the one owner of which tab is in front).
+When that open fails, the tab stays in front, readable, under a "Can't reach
+<machine>" banner with **Try again** (`useRemoteOpenFailureBanner.tsx`). The
+banner clears by itself when that machine's link comes back. Details:
+[Architecture › Typed preload](../../ARCHITECTURE.md#51-typed-preload).
+
 ### Which desktop shows it
 
 Two desktops can show one chat. Preload stamps `chat.sendMessage`,
@@ -469,9 +510,39 @@ Each machine connection measures itself; nothing is global.
   reconnect only to a brain with `clientSendDedupe`; `chat.typeIntoCli` uses
   `clientMessageId` with `agentCliTypeNow`.
 - **A blip.** A dropped link redials every 2 s for 3 minutes
-  (`FAST_REDIAL_WINDOW_MS`). For 20 s (`RECONNECT_HOLD_MS`) the machine still
-  reads as connected and calls wait up to 8 s (`RECONNECT_CALL_WAIT_MS`). Cloud
-  computers skip the hold.
+  (`REMOTE_FAST_REDIAL_WINDOW_MS`, `shared/remoteConnectionPhase.ts`). For 20 s
+  (`RECONNECT_HOLD_MS`) the machine still reads as connected and calls wait up
+  to 8 s (`RECONNECT_CALL_WAIT_MS`). Cloud computers skip the hold.
+- **One phase per connection.** `connectionPhase()` says `live`, `held`
+  (declared down, calls held for the redial), `redialing` (live in this
+  session, dropped, being dialled again) or `offline` (anything else: a first
+  connect, a Disconnect, a machine waiting for the person). Lanes keeps a
+  `held` or `redialing` machine's rows inside the fast window and marks them
+  "Reconnecting…" ([Lanes](../lanes/README.md#switching-projects-and-machines-that-drop)).
+- **A silent link is noticed** (`remoteLinkLiveness.ts`). A link can go
+  quiet with no close (a machine asleep, a Wi-Fi switch, a NAT that forgot the
+  flow). The 30 s maintenance ping waits 8 s, and a miss sends one more ping
+  that waits 6 s. Anything received while a ping waits (a reply, an event, a
+  late answer) proves the link alive, so a busy link is never dropped. Two
+  unanswered pings with nothing received declare the link down; the pool
+  treats that as a closed connection, so replay-safe reads wait for the redial
+  and a write in flight reports an unknown outcome. A call that has waited 8 s
+  with nothing received starts the same check at once, so a view waiting on a
+  silent machine learns it in about 22 s. One check per link runs at a time.
+  The ping uses the open connection only (`pingOpenLink`) and never dials.
+- **One dial per machine.** The 30 s maintenance, a host-return redial and a
+  person's Connect join the dial in flight.
+- **A slow connect says so.** A connect that has not finished in 150 s reads
+  "<machine> is taking longer than expected to connect. DAEX is still trying."
+  A late success still turns it connected.
+- **Reads after a reconnect are cheap.** The conditional result cache
+  (`conditionalActionCache.ts`) keeps results with the host's etag across a
+  redial, so the first reads after it can come back "not modified". It is
+  keyed by the paired host's device id and the target's account, and forgotten
+  when the target is removed or its account changes.
+- **A hidden window polls less.** A remote event pump's idle backstop poll is
+  5 s while the window is visible and 30 s while it is hidden; pushes still
+  arrive at once, and showing the window polls at once.
 - **Only shown terminals stream** (`ptyDataIds`; see
   [PTY and sessions](../terminals-and-sessions/pty-and-sessions.md)).
 - **Numbers.** `remote.link_summary` (desktop) and `rpc.link_summary` (brain)

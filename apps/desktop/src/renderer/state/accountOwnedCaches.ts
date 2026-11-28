@@ -1,4 +1,5 @@
 import { useEffect, useRef, useSyncExternalStore } from "react";
+import { captureError } from "../../shared/sentry/capture";
 import { isAccountReadCurrent, onAccountScopeChange, type AccountReadStamp } from "./accountScopedStorage";
 
 /**
@@ -80,11 +81,13 @@ export function registerAccountOwnedCache(name: string, drop: () => void): () =>
 registerAccountOwnedCache("preloadReadCaches", () => window.ade?.app?.dropAccountOwnedReads?.());
 
 onAccountScopeChange(() => {
-  for (const drop of drops.values()) {
+  for (const [name, drop] of drops) {
     try {
       drop();
-    } catch {
-      // One cache failing to drop must not keep the others.
+    } catch (error) {
+      // One cache failing to drop must not keep the others. It may still hold
+      // the last account's data, so it is reported (once per account change).
+      captureError(error, { fingerprint: ["account-owned-caches", "drop-failed", name], tags: { cache: name } });
     }
   }
   dropEpoch += 1;
