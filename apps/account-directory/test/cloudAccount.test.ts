@@ -7708,6 +7708,38 @@ describe("Pricing v3's ad price", () => {
     }
   });
 
+  // A Retry deletes the failed computer the first message was counted for: the message's proof moves to the new computer.
+  it.each<[string, { plan?: "pro"; size?: "medium"; zero?: boolean; retries: number }, { rate: number; adFull: number }]>([
+    ["Free with ads on, 0 credits, a Small: the Retry starts at the price with ads", { zero: true, retries: 1 }, { rate: 0, adFull: 500 }],
+    ["Pro with ads on, a Medium: the Retry's computer is at 800 from its first minute", { plan: "pro", size: "medium", retries: 1 }, { rate: 800, adFull: 1000 }],
+    ["Free with ads on, 0 credits, a Small, a second Retry: still one proof, on the live computer", { zero: true, retries: 2 }, { rate: 0, adFull: 500 }],
+  ])("a Retry of a launch priced for its first message keeps that price: %s", async (_label, c, price) => {
+    harness.env.CLOUD_LAUNCH_JOIN_KEY = "join-key-test";
+    harness.insert("cloud_settings", { key: "template_version", value: "ade@3", updated_at: NOW });
+    if (c.plan === "pro") harness.exec("update cloud_accounts set plan = 'paid', paid_plan = 'pro', stripe_customer_id = 'cus_1', stripe_subscription_id = 'sub_1', stripe_status = 'active' where user_id = ?", OWNER);
+    if (c.zero) harness.exec("update cloud_accounts set used_milli = included_milli where user_id = ?", OWNER);
+    const body = {
+      launchId: LAUNCH_ID, kind: "chat", sizeId: c.size ?? "small", project: { origin: "https://github.com/Acme/Widgets.git" },
+      lane: { id: "5d1e8a3c-2b4f-4e6a-9c7d-1f0b3a5e8c21", name: "Fix" },
+      chat: { provider: "codex", modelId: "gpt-5", permissions: "full-auto", prompt: "Fix it.", messageId: "first-1" },
+    };
+    const live = () => harness.rows("select instance_id, multiplier_milli as rate, ad_full_milli as adFull from cloud_computers where deleted_at is null");
+    expect((await fromHome("POST", "/cloud/launches", body)).status).toBe(201);
+    for (let retry = 0; retry < c.retries; retry += 1) {
+      const failed = String(live()[0]!.instance_id);
+      harness.exec("update cloud_launches set state = 'failed', error = 'The clone failed.' where launch_id = ?", LAUNCH_ID);
+      // The provider names each new computer anew.
+      const made = { id: `retried${retry}abcd`, status: "running", type: "default", metadata: { ade_request_id: LAUNCH_ID }, resources: { cpu: 2, memory: 4 } };
+      harness.net.instances.set(made.id, made);
+      harness.net.once.push({ match: /POST .*\/instances$/, reply: harness.net.reply(made, 201) });
+      expect((await fromHome("POST", "/cloud/launches", { ...body, retry: true })).status).toBe(201);
+      expect(providerCalls(harness, new RegExp(`DELETE .*/instances/${failed}$`))).toHaveLength(1);
+    }
+    const rows = live();
+    expect(rows.map(({ rate, adFull }) => ({ rate, adFull }))).toEqual([price]);
+    expect(harness.rows("select chat_id, turn_id, instance_id from cloud_ad_proofs")).toEqual([{ chat_id: LAUNCH_ID, turn_id: "msg:first-1", instance_id: rows[0]!.instance_id }]);
+  });
+
   // A create that dies after the provider made the computer (a request cut off at the app's timeout) never ran its last steps.
   it.each<[string, "adoption" | "finish", "replay" | "tick"]>([
     ["it died before its adoption; the app asks again", "adoption", "replay"],

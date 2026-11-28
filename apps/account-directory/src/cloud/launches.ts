@@ -854,7 +854,7 @@ async function handleStart(request: Request, env: CloudEnv, userId: string, deps
   if (parsed.os === "mac" && !await macReaches(env, userId)) return badRequest("That size isn't one DAEX Cloud offers.");
   let restarted = false;
   if (body.retry === true) {
-    const answer = await restartFailedLaunch(env, userId, parsed.launchId, deps);
+    const answer = await restartFailedLaunch(env, userId, parsed.launchId, deps, parsed.chat?.messageId ?? null);
     if (answer instanceof Response) return answer;
     restarted = answer === "restarted";
   }
@@ -884,7 +884,7 @@ function agentStartedIn(row: LaunchRow): boolean {
  * refuses puts the launch back as failed with that computer, so a later
  * Retry deletes it instead of leaving it on the account.
  */
-async function restartFailedLaunch(env: CloudEnv, userId: string, launchId: string, deps: LaunchRouteDeps): Promise<Response | "restarted" | null> {
+async function restartFailedLaunch(env: CloudEnv, userId: string, launchId: string, deps: LaunchRouteDeps, firstMessageId: string | null): Promise<Response | "restarted" | null> {
   const row = await ownLaunch(env, userId, launchId);
   if (!row) return null;
   const failed = row.state === "failed" || joinNeverFinished(row, deps.now)
@@ -931,8 +931,17 @@ async function restartFailedLaunch(env: CloudEnv, userId: string, launchId: stri
     update cloud_launches set state = 'making', instance_id = null, sign_in_free_at = null, sign_in_used_at = null, updated_at = ?
     where launch_id = ? and user_id = ? and state = 'retrying'
   `).bind(deps.now, launchId, userId).run();
+  if ((released.meta?.changes ?? 0) !== 1) return null;
+  // Pricing v3: the first message counted as the proof of the computer just deleted (`countStoredFirstProof`).
+  // It moves to the Retry's computer: without this, `firstMessageRate` sees it counted, so the new computer
+  // starts at the full price, and a Free Small at 0 credits is refused. Only the deleted computer's row
+  // goes, so one live computer holds the proof at a time and Retries never add a second ad price.
+  if (row.instance_id && firstMessageId) {
+    await env.DB.prepare("delete from cloud_ad_proofs where user_id = ? and instance_id = ? and turn_id in (?, ?)")
+      .bind(userId, row.instance_id, `msg:${firstMessageId}`, `new:${firstMessageId}`).run();
+  }
   logCloud("cloud.launch_retried", { userId, launchId, instanceId: row.instance_id });
-  return (released.meta?.changes ?? 0) === 1 ? "restarted" : null;
+  return "restarted";
 }
 
 /**
