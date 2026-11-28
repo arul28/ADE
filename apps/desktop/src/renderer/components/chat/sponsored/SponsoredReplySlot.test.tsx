@@ -83,3 +83,33 @@ describe("SponsoredReplySlot: a DAEX Free Models chat's ad request", () => {
     if (!phoneId) expect(input).not.toHaveProperty("phoneId");
   });
 });
+
+describe("SponsoredReplySlot: a cloud chat's reply asks for its ad (Pricing v3)", () => {
+  // The request is the reply's proof for the price with ads, and where ads start on it delivers the notice.
+  const ads = { available: true, discountPct: 20, windowMinutes: 60 };
+  it.each([
+    ["ads start on, notice due, price with ads", { on: true, startsOn: true, noticeSeen: false, noticeDue: true }, true],
+    ["ads start on, notice due, past the first 24 hours", { on: false, startsOn: true, noticeSeen: false, noticeDue: true }, true],
+    ["ads start on, notice delivered, no answer", { on: true, startsOn: true, noticeSeen: false, noticeDue: false }, true],
+    ["an answer of yes", { on: true, startsOn: false, noticeSeen: true, noticeDue: false }, true],
+    ["an ask-first place, not answered", { on: false, startsOn: false, noticeSeen: false, noticeDue: false }, false],
+    ["an older server, ads start on, not answered", { on: false, startsOn: true, noticeSeen: false }, false],
+  ])("%s", async (_name, adsState, asks) => {
+    const sessionId = `chat-${_name}`;
+    const pricedAccount = { ...account, freeModels: undefined, pricing: { creditScale: 10, ads: { ...ads, ...adsState } } } as unknown as CloudAccountState;
+    const pricedListed = { ...listed, account: pricedAccount } as unknown as CloudMachinesResult;
+    // The account read the slot refreshes from answers the same state.
+    window.ade.cloud!.listMachines = async () => pricedListed;
+    noteCloudAccountRead(pricedListed);
+    render(
+      <SponsoredReplySlot instanceId="inst-1" sessionId={sessionId} events={events(sessionId)} turnActive={false} paneVisible />,
+    );
+    if (asks) {
+      await waitFor(() => expect(sponsoredAd).toHaveBeenCalledTimes(1));
+      expect(sponsoredAd.mock.calls[0]![0]).toMatchObject({ instanceId: "inst-1", chatId: sessionId, turnId: "t1" });
+    } else {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(sponsoredAd).not.toHaveBeenCalled();
+    }
+  });
+});

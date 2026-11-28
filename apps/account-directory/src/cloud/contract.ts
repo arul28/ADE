@@ -4609,16 +4609,35 @@ export type CloudAdsState = {
   /** This request's country has ads (US, Canada, the UK, Australia). False: show no second price and nothing about ads. */
   available: boolean;
   /**
-   * Ads are on for the account now: a yes that holds here and the notice
-   * seen. On Free a yes given before Pricing v3 counts as the notice seen
-   * (`adsOnOf`), for the price, its proofs and its ads alike; `noticeSeen`
-   * stays false until the person answers the notice.
+   * Ads are on for this request: its messages count for the price with ads.
+   * A yes that holds here and the notice seen; on Free a yes given before
+   * Pricing v3 counts as the notice seen (`adsOnOf`). Where ads start on
+   * (`startsOn`), also no answer yet, on every plan, unless the person said
+   * no: once a reply delivered the notice (`noticeDue` false), or before that
+   * for 24 hours from the account's first counted message. Past those 24
+   * hours with the notice still due, false: the price is the full one until
+   * the next finished reply delivers it. `noticeSeen` stays false until the
+   * person answers.
    */
   on: boolean;
-  /** This region starts with ads on (the US outside California): the notice tells, instead of asking. */
+  /**
+   * This request's region starts with ads on (the US outside California): the
+   * notice tells, instead of asking. With `noticeSeen` false the apps show the
+   * notice, and `on` is already true unless the person said no.
+   */
   startsOn: boolean;
   /** The account saw the ads notice (one answer on every device). No ad shows before it, except under `on`'s Free rule; the apps still show it once. */
   noticeSeen: boolean;
+  /**
+   * Where ads start on, the person never answered and no reply delivered the
+   * notice yet: the next finished reply's ad request (`POST /cloud/sponsored/ad`)
+   * delivers it. Its answer is `notice` (no ad, the reply's proof counted);
+   * the server marks it delivered, and from the next reply ads show as after
+   * a yes, with no answer saved. Ask that request while `on` or `noticeDue`,
+   * and show the notice on the reply whose answer is `notice`. Older servers
+   * leave it out.
+   */
+  noticeDue?: boolean;
   /** The ad price's discount, in percent (`ad_discount_pct`). */
   discountPct: number;
   /** How long a message or a finished reply keeps the ad price (`ad_window_minutes`). */
