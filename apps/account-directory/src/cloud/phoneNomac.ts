@@ -104,6 +104,15 @@ function providerFailure(event: string, answer: NomacAnswer, userId: string): Re
     : `The DAEX Cloud iPhone refused that: ${withoutPhoneProviderNames(message)}`, answer.status >= 500 ? 502 : 400);
 }
 
+/**
+ * Why a NoMac webhook says a session ended: its `data.reason` (`idle`, `stopped`, `time_limit`, …), sent beside the
+ * session, which carries none. A short word, or null.
+ */
+export function webhookEndReason(data: unknown): string | null {
+  const reason = data && typeof data === "object" ? (data as Record<string, unknown>).reason : null;
+  return typeof reason === "string" && /^[a-z_]{1,40}$/.test(reason) ? reason : null;
+}
+
 export function sessionOf(value: unknown): PhoneSession | null {
   const session = value as PhoneSession | null;
   return session && typeof session.id === "string" && typeof session.state === "string" ? session : null;

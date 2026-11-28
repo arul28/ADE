@@ -58,7 +58,7 @@ import { MAC_MILLI_PER_MINUTE, cloudSizeFor } from "./plans";
 import { accountWithUnsettledPhones } from "./credits";
 import { failMacLaunchAtBootCap, macBootJoinCode } from "./launches";
 import type { CloudWaitUntil } from "./analytics";
-import { errorOf, type NomacAnswer } from "./phoneNomac";
+import { errorOf, webhookEndReason, type NomacAnswer } from "./phoneNomac";
 import { MAC_VERSION_SHAPE, clearUpkeepFor, stopUpkeepSession, templateDriveFor, upkeepClaimOf } from "./macDrives";
 import {
   instanceIdOfMacLabel,
@@ -888,6 +888,13 @@ export async function handleMacWebhook(env: CloudEnv, type: string, data: Record
   // `mac.ready`, `mac.ending`, `mac.ended`, …: read the Mac it has now.
   const wasRunning = row.status === "running";
   await syncMac(env, row, now, `webhook_${type.replace(/[^a-z_.]/g, "").slice(0, 24)}`);
+  // NoMac's session read never says why it ended; its `mac.ended` does (`data.reason`). Kept on the person's
+  // session row (an upkeep session's reason is its own state), after the read that made the row.
+  const endReason = type === "mac.ended" ? webhookEndReason(data) : null;
+  if (endReason && session) {
+    await env.DB.prepare("update cloud_mac_sessions set end_reason = coalesce(end_reason, ?) where session_id = ? and instance_id = ? and upkeep = 0")
+      .bind(endReason, session.id, instanceId).run();
+  }
   // Moved to running here, not by the tick: put it on its price now (Pricing v3's ad price; nothing while that is
   // off), so minute one goes at that price. Its stretch began now, so no whole minute is charged at the old rate.
   // A failed price sync never fails the delivery or the move; the next tick puts it right.
