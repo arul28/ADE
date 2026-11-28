@@ -5,12 +5,10 @@ import type { AgentChatEventEnvelope } from "../../../../shared/types";
 import { isGravityUrl, type CloudAccountState, type CloudSponsoredAd, type CloudSponsoredAdAnswer, type CloudSponsoredConsent, type CloudSponsoredFormat } from "../../../../shared/adeCloud";
 import { CLOUD_ADS_WORDS, cloudAdsSentence, cloudAdsViewOf, type CloudAdsView } from "../../../../shared/cloudAdPriceWords";
 import { cloudAccountGeneration, cloudAccountNow, noteSponsoredNoticeShown, refreshCloudAccount, setCloudSponsoredConsent, useCloudAccount } from "../../../state/cloudAccountStore";
-import { ipcErrorMessage } from "../../../lib/format";
-import { showToast } from "../../app/toast/toastStore";
 import { confirmDialog } from "../../ui/dialog";
 import { openExternalUrl } from "../../../lib/openExternal";
 import { Button } from "../../ui/Button";
-import { keepCloudAds, setCloudAdsOn } from "./cloudAdsAnswer";
+import { keepCloudAds, setCloudAdsOn, showCloudAdsAnswerFailure } from "./cloudAdsAnswer";
 import { holdSponsoredPlace, releaseSponsoredPlace, useOnScreen, useSponsoredPlaceHolder } from "./sponsoredOnScreen";
 import { SponsoredGravityCard, type SponsoredGravityPlace } from "./SponsoredGravityCard";
 import { SponsoredOutletsContext, useSponsoredOutlet } from "./sponsoredOutlets";
@@ -460,7 +458,7 @@ function SponsoredConsentCard({ smallNeedsCards, confirmYes, format, notice, onD
   const answer = (consent: CloudSponsoredConsent) => {
     setBusy(true);
     void (consent === "granted" ? turnOnSponsoredCards(confirmYes) : setCloudSponsoredConsent(consent))
-      .catch((error: unknown) => showToast({ tone: "error", title: "Couldn't save your answer", message: ipcErrorMessage(error) || "Try again in a moment." }))
+      .catch((error: unknown) => showCloudAdsAnswerFailure(error, "Couldn't save your answer"))
       .finally(() => setBusy(false));
   };
   const title = notice ? "Sponsored cards are on" : smallNeedsCards ? "Keep Small computers free" : "Free cloud chats are ad-supported";
@@ -522,7 +520,7 @@ function CloudAdsNotice({ view, account }: { view: CloudAdsView; account: Pick<C
   const run = (answer: () => Promise<void>) => {
     setBusy(true);
     void answer()
-      .catch((error: unknown) => showToast({ tone: "error", title: "Couldn't save your answer", message: ipcErrorMessage(error) || "Try again in a moment." }))
+      .catch((error: unknown) => showCloudAdsAnswerFailure(error, "Couldn't save your answer"))
       .finally(() => setBusy(false));
   };
   return (

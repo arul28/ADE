@@ -1,7 +1,7 @@
 import { cloudCatalogOf, isCloudInstanceId, isGravityUrl } from "../../../shared/adeCloud";
 import { cloudMachineOfInstance } from "../../../shared/cloudMachineOfInstance";
 import { cloudMachineRefusal, runCloudMachineLifecycleAction } from "../../../shared/cloudMachineActions";
-import { CloudApiError, type CloudApiClient } from "../../../shared/cloudApiClient";
+import { CloudApiError, cloudSponsoredRefusalOf, type CloudApiClient } from "../../../shared/cloudApiClient";
 import type {
   CloudAgentLimits,
   CloudMachineActionArgs,
@@ -586,7 +586,16 @@ export function createWebCloudNamespace(
     setExtraHours: (enabled) => billing.setExtraHours(enabled),
     // Sponsored cards: straight from this browser to the account server, which
     // reads the browser's own address and user agent. Account level, no pin.
-    setSponsoredConsent: async (consent, confirmed, noticeSeen) => (await accountClient.cloudApi()?.setSponsoredConsent(consent, confirmed === true, noticeSeen === true)) ?? null,
+    setSponsoredConsent: async (consent, confirmed, noticeSeen) => {
+      try {
+        return (await accountClient.cloudApi()?.setSponsoredConsent(consent, confirmed === true, noticeSeen === true)) ?? null;
+      } catch (error) {
+        // The desktop's IPC answers a refusal the person reads as a value; the same here.
+        const refusal = cloudSponsoredRefusalOf(error);
+        if (refusal) return refusal;
+        throw error;
+      }
+    },
     sponsoredSent: async (input) => {
       const api = accountClient.cloudApi();
       if (!api) return { counted: false };

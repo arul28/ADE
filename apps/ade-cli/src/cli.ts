@@ -22365,7 +22365,8 @@ function formatCloudAccount(value: unknown): string {
   const earned = cloudEarnedHoursOf(account as Pick<CloudAccountState, "earnedHours">);
   const earnedLine = earned.grantedMilli > 0 ? `\n${words.num(earned.leftMilli)} earned ${words.noun} left (they never expire).` : "";
   const freePlan = cloudFreePlanOf(account as Pick<CloudAccountState, "freePlan">);
-  const freeLine = freePlan.sentence ? `\n${freePlan.sentence}` : "";
+  // Free only: on a paid plan the free plan's refusal no longer applies.
+  const freeLine = account.plan === "free" && freePlan.state === "refused" && freePlan.sentence ? `\n${freePlan.sentence}` : "";
   // The free plan's GitHub rules: why the free hours wait, and where to act (connect GitHub, or a card with no charge, in the app).
   const github = freePlan.github;
   const githubLine = github && github.state !== "ok" && github.sentence

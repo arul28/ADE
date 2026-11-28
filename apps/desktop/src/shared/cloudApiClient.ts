@@ -128,6 +128,7 @@ import {
   type CloudSponsoredState,
 } from "../../../account-directory/src/cloud/contract";
 import { BRAND } from "./brand";
+import type { CloudSponsoredRefusal } from "./adeCloud";
 import { cloudClientHeaders } from "./cloudClientHeaders";
 
 export type CloudApiFetch = (input: string, init?: RequestInit) => Promise<Response>;
@@ -155,6 +156,14 @@ export class CloudApiError extends Error {
     super(message);
     this.name = "CloudApiError";
   }
+}
+
+/** The ads answer's refusals the person reads: its hourly limit, a country without ads, a yes that needs a second confirm. */
+const SPONSORED_REFUSAL_CODES: ReadonlySet<string> = new Set(["rate_limited", "unavailable", "sponsored_confirm"]);
+
+/** An ads answer's refusal the person reads (`CloudSponsoredRefusal`), or null for a real failure. */
+export function cloudSponsoredRefusalOf(error: unknown): CloudSponsoredRefusal | null {
+  return error instanceof CloudApiError && SPONSORED_REFUSAL_CODES.has(error.code) ? { refused: true, message: error.message } : null;
 }
 
 const DEFAULT_TIMEOUT_MS = 30_000;
