@@ -175,14 +175,17 @@ export async function getAiStatusCached(args: {
   }, ...(args.pin ? [args.pin] as const : [])).then((status) => {
     const current = aiStatusCache.get(key);
     if (current?.inFlight === request) {
+      // A stand-in (no machine answered) never replaces a real answer and is
+      // never fresh: the next read asks again.
+      const placeholder = status.placeholder === true;
       aiStatusCache.set(key, {
-        value: status,
-        timestamp: Date.now(),
+        value: placeholder ? current.value ?? status : status,
+        timestamp: placeholder ? 0 : Date.now(),
         inFlight: null,
-        includesOpenCodeInventory: requiresOpenCodeInventory,
+        includesOpenCodeInventory: requiresOpenCodeInventory && !placeholder,
         inFlightIncludesOpenCodeInventory: false,
       });
-      emitAiStatusCacheUpdated(args.projectRoot);
+      if (!placeholder) emitAiStatusCacheUpdated(args.projectRoot);
     }
     return status;
   }).catch((error) => {
