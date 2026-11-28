@@ -1625,7 +1625,8 @@ async function handleList(env: CloudEnv, userId: string, provider: CloudProvider
   // Agent 37's list is kept a few seconds (`instanceListCache.ts`), except right after this account's rows changed.
   const changedSince = Date.now() - INSTANCE_LIST_TTL_S * 1000;
   const fresh = rows.some((row) => isPendingId(row.instance_id) || row.created_at > changedSince || row.status_changed_at > changedSince);
-  const all = await provider.listInstances(keepInstanceList(env, fresh));
+  // The account's Macs come from `rows` (read above): no second read of the Mac rows.
+  const all = await provider.listInstances(keepInstanceList(env, fresh), { rows });
   const owned = new Set<string>();
   const pendingRequestIds = new Map<string, string>();
   const rowById = new Map<string, ComputerRow>();
@@ -2183,9 +2184,10 @@ function chatWakeFor(request: Request, env: CloudEnv, userId: string, provider: 
         return fail("update_needed", UPDATE_NEEDED_MESSAGE, 409);
       }
       const awake = isMeteredStatus(computer.status);
-      if (!awake && provider) {
+      // A Mac is never past due (only Agent 37 suspends a computer), so it skips the list.
+      if (!awake && provider && !isMacRow(computer)) {
         // The provider suspends a computer whose plan payment failed: the server's own sentence, before anything is stored.
-        const listed = (await provider.listInstances(keepInstanceList(env, false))).find((instance) => instance.id === computer.instance_id);
+        const listed = (await provider.listInstances(keepInstanceList(env, false), { rows: [] })).find((instance) => instance.id === computer.instance_id);
         if (listed?.pastDue) return fail("plan_past_due", CLOUD_PLAN_PAST_DUE_SENTENCE, 402);
       }
       const capped = await awakeRoom(env, computer, now, AWAKE_CAP_WAIT_MS);

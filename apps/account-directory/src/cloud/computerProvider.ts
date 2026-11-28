@@ -14,6 +14,7 @@ import {
   execMac,
   listMacInstances,
   macInstanceOf,
+  macInstancesOf,
   macMetadataOf,
   macRowOf,
   macUnavailableError,
@@ -62,9 +63,11 @@ export function createComputerProvider(env: CloudEnv, fetcher: typeof fetch = fe
 
   const router: CloudProvider = {
     // Only Agent 37's list is ever kept (`keep`): a Mac is read from this Worker's rows each time, so one just adopted is never missing.
-    async listInstances(keep) {
-      const [linuxList, macs] = await Promise.all([linux ? linux.listInstances(keep) : Promise.resolve([]), hasMac ? listMacInstances(env) : Promise.resolve([])]);
-      return [...linuxList, ...macs];
+    // `scope`: the caller's own rows hold its account's Macs, so none is read again (every poll comes here).
+    async listInstances(keep, scope) {
+      const macs = !hasMac ? Promise.resolve([]) : scope ? Promise.resolve(macInstancesOf(scope.rows)) : listMacInstances(env);
+      const [linuxList, macList] = await Promise.all([linux ? linux.listInstances(keep) : Promise.resolve([]), macs]);
+      return [...linuxList, ...macList];
     },
     async getInstance(id) {
       const row = await fresh(id);

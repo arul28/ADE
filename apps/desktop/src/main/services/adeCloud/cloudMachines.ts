@@ -313,12 +313,21 @@ export function createCloudMachines(deps: CloudMachinesDeps) {
     if (!client) return;
     for (const id of ids) checking.add(id);
     const gone: string[] = [];
+    const live = new Map<string, CloudInstance>();
     await Promise.all(ids.map(async (id) => {
       const found = await lookUpCloudInstance(client, id, logger).finally(() => checking.delete(id));
       if (found === null || found?.status === "deleted") gone.push(id);
+      else if (found) live.set(id, found);
     }));
     // Signed out or someone else since: their computers are not this account's computers going away.
     if (lastListed?.accountId !== accountId || (deps.accountId && deps.accountId() !== accountId)) return;
+    // Still there: shown as its own read has it now (it may have slept or woken since the list that last had it).
+    for (const [id, found] of live) {
+      if (!held.has(id)) continue;
+      held.set(id, found);
+      lastListed.instances.set(id, found);
+      if (lastRead) lastRead = { ...lastRead, instances: lastRead.instances.map((instance) => (instance.id === id ? found : instance)) };
+    }
     const confirmed = dropConfirmed(gone.filter((id) => held.has(id)));
     if (confirmed.length) announce(confirmed);
   }

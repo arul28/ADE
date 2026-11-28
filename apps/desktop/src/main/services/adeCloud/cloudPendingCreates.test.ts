@@ -329,12 +329,13 @@ describe("a computer made or deleted from another device", () => {
   });
 
   // One list that leaves a computer out (a kept answer, a server's partial read) must never make this app forget it.
-  it.each<[string, (box: Box) => Promise<Box>, boolean]>([
-    ["its own read answers not found", async () => { throw notFound(); }, true],
-    ["its own read answers deleted", async (box) => ({ ...box, status: "deleted" }), true],
-    ["its own read still finds it", async (box) => ({ ...box }), false],
-    ["its own read fails", async () => { throw new Error("The account server didn't answer."); }, false],
-  ])("a computer an empty list leaves out, when %s", async (_label, ownRead, forgotten) => {
+  // `heldStatus`: what the next list shows for a kept computer: its own read's answer, or (a failed read) the last list's.
+  it.each<[string, (box: Box) => Promise<Box>, boolean, string[] | null]>([
+    ["its own read answers not found", async () => { throw notFound(); }, true, null],
+    ["its own read answers deleted", async (box) => ({ ...box, status: "deleted" }), true, null],
+    ["its own read still finds it, asleep since", async (box) => ({ ...box, status: "sleeping" }), false, ["sleeping", "sleeping"]],
+    ["its own read fails", async () => { throw new Error("The account server didn't answer."); }, false, ["running", "asleep"]],
+  ])("a computer an empty list leaves out, when %s", async (_label, ownRead, forgotten, heldStatus) => {
     let nowMs = 1_000_000;
     const all: Box[] = [
       { id: "box0", status: "running", metadata: { ade_machine_key: "key-0" } },
@@ -383,6 +384,8 @@ describe("a computer made or deleted from another device", () => {
       expect(shown.machines.map((machine) => machine.instanceId).sort()).toEqual(["box0", "box1"]);
       expect(await machines.knowsBox("key-1")).toBe(true);
       expect(reads).toBe(0);
+      const again = await machines.list();
+      expect(again.machines.map((machine) => machine.status)).toEqual(heldStatus);
     }
   });
 });

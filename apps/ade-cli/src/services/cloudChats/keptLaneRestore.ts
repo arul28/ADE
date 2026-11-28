@@ -164,6 +164,7 @@ async function laneRows(
   machineKey: string,
   kept: CloudLaneWithoutComputer,
   hasSession: (sessionId: string) => Promise<boolean>,
+  logger: Logger,
 ): Promise<{ rows: LaneRow[]; complete: boolean }> {
   // The kept lane's own computer: gone, or (a preview of a release) asleep and about to go.
   const formerKey = kept.formerMachineKey?.toLowerCase() ?? null;
@@ -233,11 +234,13 @@ async function laneRows(
     if (liveComputers.has(instanceId)) return false;
     let gone = ownReads.get(instanceId);
     if (gone === undefined) {
+      // A read that failed says nothing: the copy stays where it is (asked again on the next run), the others go on.
       gone = await api.computer(instanceId).then(
         (computer) => computer.status === "deleted",
         (error: unknown) => {
           if (error instanceof CloudApiError && error.status === 404) return true;
-          throw error;
+          logger.warn("cloud.kept_lane_computer_check_failed", { instanceId, error: errorText(error) });
+          return false;
         },
       );
       ownReads.set(instanceId, gone);
@@ -433,7 +436,7 @@ export function createKeptLaneRestores(deps: KeptLaneRestoresDeps): KeptLaneRest
       record.step = "chats";
       touch();
       // 2. Each chat. One that fails doesn't stop the others; any failure keeps the kept lane.
-      const { rows, complete } = await laneRows(api, machineKey, kept, project.hasSession);
+      const { rows, complete } = await laneRows(api, machineKey, kept, project.hasSession, logger);
       record.chats = rows.map((row) => ({ chatId: row.chatId, title: row.title, state: row.here ? "restored" : "pending", history: null, error: null }));
       touch();
       for (const [index, row] of rows.entries()) {
@@ -532,7 +535,7 @@ export function createKeptLaneRestores(deps: KeptLaneRestoresDeps): KeptLaneRest
         .filter((entry) => entry.laneId === laneId && !sameKey(entry.machineKey, machineKey))
         .sort((a, b) => b.savedAt - a.savedAt)[0];
       // What comes back: a chat on another computer of the person's stays there (the start then keeps the lane).
-      const listed = (await laneRows(api, machineKey, kept, project.hasSession)).rows;
+      const listed = (await laneRows(api, machineKey, kept, project.hasSession, logger)).rows;
       const rows = listed.filter((row) => !row.here && !row.elsewhere);
       const blocked = listed.filter((row) => row.elsewhere).map((row) => ({ chatId: row.chatId, title: row.title, kind: row.kind }));
       const chats: CloudKeptLaneRestorePreview["chats"] = [];

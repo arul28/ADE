@@ -150,8 +150,11 @@ describe("kept lane restore", () => {
     const record = await finished((await store.start(project, { laneId: LANE })).restoreId);
     expect(steps.includes("move cli-1")).toBe(moves);
     expect(steps.includes("restore cli-1")).toBe(moves);
-    // A copy left where it is keeps the kept lane (its forget would delete that copy).
-    if (!moves) expect([record.state, keptOnServer()]).toEqual(["failed", true]);
+    // A copy left where it is keeps the kept lane (its forget would delete that copy); the lane's other chats still come.
+    if (!moves) {
+      expect([record.state, keptOnServer()]).toEqual(["failed", true]);
+      expect(record.chats.map((chat) => [chat.chatId, chat.state])).toEqual([["c1", "restored"], ["cli-1", "failed"], ["c2", "restored"]]);
+    }
     else expect(record.chats.find((chat) => chat.chatId === "cli-1")?.state).toBe("restored");
   });
 

@@ -814,8 +814,10 @@ A blocked account (`POST /cloud/owner/block`) is read-only: GET routes in
 - `GET /cloud/instances` keeps Agent 37's list 5 seconds in the Cache API
   (`instanceListCache.ts`), keyed by the server's environment: production
   and development answer on one workers.dev subdomain and must never read
-  each other's list. Macs come from the server's own rows on every read, and
-  a provider answer with no `data` is a failed read, never an empty list.
+  each other's list. The account's Macs come from the computer rows the
+  list read already (no read of every account's Macs per poll), and a
+  provider answer with no `data` is a failed read (502, reported), never an
+  empty list.
 - One list that leaves a computer out proves nothing. A client calls it
   gone only when the computer's own read (`GET /cloud/instances/<id>`)
   answers not found or deleted: the desktop keeps it listed, its key known
