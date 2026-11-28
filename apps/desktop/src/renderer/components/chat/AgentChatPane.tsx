@@ -17157,11 +17157,11 @@ export function AgentChatPane({
       // The lane is still being set up (or earlier queued messages still wait
       // for delivery): the message waits in the launch and is sent, in order,
       // once the agent runs. It never needs the session's model or summary,
-      // which may not exist yet. Issue context stays in the composer — a
-      // queued launch message carries text and files only.
+      // which may not exist yet. Attached issues go with it, shown on its
+      // bubble while it waits.
       const text = draft.trim();
       const visualContext = composeVisualContext(iosElementContextItems, appControlContextItems, builtInBrowserContextItems);
-      if (!text.length && !visualContext.prefix.length && !attachments.length) return;
+      if (!text.length && !visualContext.prefix.length && !attachments.length && !contextAttachments.length) return;
       if (pendingToDecline.length > 0) {
         setError({ message: PENDING_INPUT_SEND_BLOCKED_MESSAGE, kind: "status" });
         return;
@@ -17172,14 +17172,17 @@ export function AgentChatPane({
           ? visualContext
           : { ...visualContext, prefix: `${readAmbientPrefix()}${visualContext.prefix}` },
       );
-      const queuedText = composed.text;
-      const queuedDisplayText = composed.displayText ?? text;
+      const queuedContextAttachments = [...contextAttachments];
+      const contextOnly = !composed.text.trim().length && !attachments.length && queuedContextAttachments.length > 0;
+      const queuedText = contextOnly ? "Use the attached issue context." : composed.text;
+      const queuedDisplayText = composed.displayText ?? (contextOnly ? "Attached issue context" : text);
       const queuedAttachments = [...attachments];
       const draftBeforeQueue = draft;
       setError(null);
       setDraft("");
       draftsPerSessionRef.current.delete(selectedSessionId);
       setAttachments(keepEmptyArray);
+      setContextAttachments(keepEmptyArray);
       setIosElementContextItems(keepEmptyArray);
       setAppControlContextItems(keepEmptyArray);
       setBuiltInBrowserContextItems(keepEmptyArray);
@@ -17188,10 +17191,12 @@ export function AgentChatPane({
           text: queuedText,
           displayText: queuedDisplayText,
           attachments: queuedAttachments,
+          ...(queuedContextAttachments.length ? { contextAttachments: queuedContextAttachments } : {}),
         });
       } catch (queueError) {
         setDraft((current) => (current.trim().length ? current : draftBeforeQueue));
         setAttachments((current) => mergeAttachments(current, queuedAttachments));
+        setContextAttachments((current) => mergeChatContextAttachments(current, queuedContextAttachments));
         setError(errorMessage(queueError));
       }
       return;

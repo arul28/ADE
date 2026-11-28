@@ -11,6 +11,7 @@ import type {
   ChatLaunchQueueMessageArgs,
 } from "../../../shared/types";
 import { chatLaunchKindOf, normalizeChatLaunchPriorStages } from "../../../shared/chatLaunch";
+import { normalizeChatContextAttachments } from "../../../shared/chatContextAttachments";
 import { normalizeHarnessPreset } from "../../../shared/harnessPresets";
 import { parseLaneGitHubIssueValue } from "../../../shared/laneGitHubIssue";
 import { parseLaneJiraIssueValue } from "../../../shared/laneJiraIssue";
@@ -342,11 +343,13 @@ export function parseChatLaunchIdArgs(value: unknown, actionName: string): ChatL
 export function parseChatLaunchQueueMessageArgs(value: unknown): ChatLaunchQueueMessageArgs {
   const record = requireRecord(value, "chat.queueLaunchMessage");
   const attachments = parseAgentChatFileRefs(record.attachments);
+  const contextAttachments = normalizeChatContextAttachments(record.contextAttachments);
   return {
     launchId: requireString(record.launchId, "chat.queueLaunchMessage requires launchId."),
     text: typeof record.text === "string" ? record.text : "",
     ...(asTrimmedString(record.displayText) ? { displayText: asTrimmedString(record.displayText)! } : {}),
     ...(attachments?.length ? { attachments } : {}),
+    ...(contextAttachments.length ? { contextAttachments } : {}),
     ...clientSendIdField(record.clientSendId),
   };
 }

@@ -203,6 +203,7 @@ export function buildChatLaunchThreadEvents(
         text: snapshot.prompt.text,
         ...(snapshot.prompt.displayText ? { displayText: snapshot.prompt.displayText } : {}),
         ...(snapshot.prompt.attachments.length ? { attachments: snapshot.prompt.attachments } : {}),
+        ...(snapshot.prompt.contextAttachments?.length ? { contextAttachments: snapshot.prompt.contextAttachments } : {}),
         messageId: `launch-prompt:${snapshot.launchId}`,
       },
     });
@@ -225,6 +226,7 @@ export function buildChatLaunchThreadEvents(
         text: queued.text,
         ...(queued.displayText ? { displayText: queued.displayText } : {}),
         ...(queued.attachments?.length ? { attachments: queued.attachments } : {}),
+        ...(queued.contextAttachments?.length ? { contextAttachments: queued.contextAttachments } : {}),
         messageId: `launch-queued:${queued.id}`,
         ...(deliveryError
           ? { deliveryState: "failed" as const, metadata: { [LAUNCH_DELIVERY_ERROR_METADATA_KEY]: deliveryError } }

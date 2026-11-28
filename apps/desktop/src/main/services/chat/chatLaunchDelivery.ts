@@ -35,13 +35,14 @@ export function createQueuedMessageDelivery(deps: {
    */
   const send = (
     sessionId: string,
-    message: Pick<ChatLaunchQueueMessageArgs, "text" | "displayText" | "attachments"> & { clientSendId?: string },
+    message: Pick<ChatLaunchQueueMessageArgs, "text" | "displayText" | "attachments" | "contextAttachments"> & { clientSendId?: string },
   ): Promise<unknown> => deps.sendMessage(
     {
       sessionId,
       text: message.text,
       ...(message.displayText ? { displayText: message.displayText } : {}),
       ...(message.attachments?.length ? { attachments: message.attachments } : {}),
+      ...(message.contextAttachments?.length ? { contextAttachments: message.contextAttachments } : {}),
       ...(message.clientSendId ? { clientSendId: message.clientSendId } : {}),
     },
     { awaitDispatch: false, routeActiveToSteer: true },

@@ -1,4 +1,4 @@
-import type { AgentChatFileRef, ChatLaunchSnapshot, OpenProjectBinding } from "../../../../shared/types";
+import type { AgentChatContextAttachment, AgentChatFileRef, ChatLaunchSnapshot, OpenProjectBinding } from "../../../../shared/types";
 import {
   appendOptimisticQueuedMessage,
   applyChatLaunchSnapshot,
@@ -228,7 +228,12 @@ function whenHostAccepted(launchId: string): Promise<void> {
  */
 export function queueChatLaunchMessage(
   launchId: string,
-  message: { text: string; displayText?: string | null; attachments?: AgentChatFileRef[] },
+  message: {
+    text: string;
+    displayText?: string | null;
+    attachments?: AgentChatFileRef[];
+    contextAttachments?: AgentChatContextAttachment[];
+  },
 ): Promise<void> {
   const optimisticId = `local:${Date.now().toString(36)}:${Math.random().toString(36).slice(2, 8)}`;
   const queued = toQueuedMessage(message, { id: optimisticId, createdAt: new Date().toISOString() });
