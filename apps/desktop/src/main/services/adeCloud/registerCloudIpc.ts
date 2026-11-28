@@ -323,7 +323,7 @@ export function registerCloudIpc(args: {
   });
   ipcMain.handle(IPC.cloudSponsoredAd, async (event, arg: CloudSponsoredAdRequest | undefined): Promise<CloudSponsoredAdAnswer> => {
     if (!isTrustedAdeRendererSenderOrWarn(event, logger, IPC.cloudSponsoredAd)) return { ad: null, reason: "unavailable" };
-    // An ADE Free Models chat on any machine asks with no ADE Cloud computer (null).
+    // A chat on the person's own machine (an ADE Free Models chat there) asks with no ADE Cloud computer (null).
     if (!arg || (arg.instanceId !== null && typeof arg.instanceId !== "string") || (arg.phoneId != null && typeof arg.phoneId !== "string") || typeof arg.chatId !== "string" || typeof arg.turnId !== "string") {
       return { ad: null, reason: "unavailable" };
     }
