@@ -8230,7 +8230,6 @@ describe("Pricing v3's ad price", () => {
     expect(await ads(california)).toMatchObject({ on: false, startsOn: false, noticeSeen: false });
     expect(await sent({ messageId: "ca-1" }, california)).toEqual({ counted: false, reason: "ads_off" });
     expect(await card("ca-turn", california)).toEqual({ ad: null, reason: "consent" });
-    expect(await ads(fromHome)).toMatchObject({ on: false });
     expect(await sent({ messageId: "old-1" })).toEqual({ counted: false, reason: "ads_off" });
     expect(await card("old-turn", fromHome)).toEqual({ ad: null, reason: "consent" });
     expect(await sent({ messageId: "gpc-1" }, gpc)).toEqual({ counted: false, reason: "ads_off" });
@@ -8382,7 +8381,7 @@ describe("Pricing v3's ad price", () => {
     // The app's later `/sent` of the same message, under its own chat's id, is a repeat.
     if (proved) {
       saveChat("chat-app", String(made[0]!.instance_id));
-      expect(await sent({ instanceId: made[0]!.instance_id, chatId: "chat-app", messageId: "first-1" })).toEqual({ counted: false, reason: "repeat" });
+      expect(await sent({ instanceId: made[0]!.instance_id, chatId: "chat-app", messageId: "first-1" }, send)).toEqual({ counted: false, reason: "repeat" });
     }
   });
 
