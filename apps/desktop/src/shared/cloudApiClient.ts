@@ -117,8 +117,6 @@ import {
   type CloudLinearQueryResult,
   type CloudFreeModelsSeenRequest,
   type CloudFreeModelsState,
-  CLOUD_PRICING_HEADER,
-  CLOUD_PRICING_VERSION,
   type CloudAdProofAnswer,
   type CloudAdSentRequest,
   type CloudSponsoredAdAnswer,
@@ -130,6 +128,7 @@ import {
   type CloudSponsoredState,
 } from "../../../account-directory/src/cloud/contract";
 import { BRAND } from "./brand";
+import { cloudClientHeaders } from "./cloudClientHeaders";
 
 export type CloudApiFetch = (input: string, init?: RequestInit) => Promise<Response>;
 
@@ -184,9 +183,9 @@ export function createCloudApiClient(options: CloudApiClientOptions) {
     const limitMs = init.timeoutMs ?? timeoutMs;
     const startedAt = Date.now();
     const outOfTime = () => new CloudApiError(`${BRAND.CLOUD_NAME} did not answer in time. Try again.`, "timeout", 0);
-    // Every call says this build knows Pricing v3 (`CLOUD_PRICING_HEADER`): the server
+    // Every call says this build knows Pricing v3 (`cloudClientHeaders`): the server
     // treats a call without it as an older build (no `pricing`, the old ad rules).
-    const headers: Record<string, string> = { accept: "application/json", [CLOUD_PRICING_HEADER]: CLOUD_PRICING_VERSION, ...init.headers };
+    const headers: Record<string, string> = { accept: "application/json", ...cloudClientHeaders(), ...init.headers };
     if (!init.anonymous) {
       let timer: ReturnType<typeof setTimeout> | undefined;
       const late = new Promise<never>((_resolve, reject) => {

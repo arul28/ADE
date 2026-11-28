@@ -263,15 +263,19 @@ export function createWebCloudNamespace(
   };
 
   /**
-   * Sponsored cards follow where this browser is (its country, its Global
-   * Privacy Control), so the page reads them itself: a computer's answer
-   * says where that computer is, and would tell a person cards are on (or
-   * ask) by the wrong country. A failed read shows none.
+   * Ads follow where this browser is (its country, its Global Privacy
+   * Control), so the page reads them itself: a computer's answer says where
+   * that computer is, and would tell a person ads are on (or ask) by the
+   * wrong country. So `sponsored` and Pricing v3's `pricing` (its `ads` is
+   * that country's) are the browser's own. A failed read shows no ads: no
+   * `sponsored`, and the computer's prices with ads not offered.
    */
   const withOwnSponsored = async (result: CloudMachinesResult): Promise<CloudMachinesResult> => {
-    if (!result.account?.sponsored) return result;
+    const account = result.account;
+    if (!account?.sponsored && !account?.pricing) return result;
     const own = await billing.readAccount().catch(() => null);
-    return { ...result, account: { ...result.account, sponsored: own?.sponsored } };
+    const pricing = own ? own.pricing : account.pricing && { ...account.pricing, ads: { ...account.pricing.ads, available: false, on: false } };
+    return { ...result, account: { ...account, sponsored: own?.sponsored, pricing } };
   };
 
   const listMachines = async (): Promise<CloudMachinesResult | null> => {

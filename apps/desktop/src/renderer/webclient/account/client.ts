@@ -9,6 +9,7 @@ import { forwardSignalToSentry } from "../../../shared/sentry/logBridge";
 // Loaded on the first read, so the signed-out page does not pay for it.
 import type { AccountProjectChangeResult, AccountProjectListResult } from "../../../shared/accountProject";
 import { createCloudApiClient, type CloudApiClient } from "../../../shared/cloudApiClient";
+import { cloudClientHeaders } from "../../../shared/cloudClientHeaders";
 import {
   DEFAULT_ADE_CLERK_ISSUER,
   DEFAULT_ADE_CLERK_OAUTH_CLIENT_ID,
@@ -1230,6 +1231,8 @@ export class BrowserAccountClient {
           method: request.method,
           headers: {
             accept: "application/json",
+            // A cloud call says what this build knows, as the desktop's does (`cloudClientHeaders`).
+            ...(request.path.startsWith("/cloud/") ? cloudClientHeaders() : {}),
             ...(request.body ? { "content-type": "application/json" } : {}),
             authorization: `Bearer ${accessToken}`,
             "x-ade-correlation-id": createAccountDirectoryCorrelationId(),
