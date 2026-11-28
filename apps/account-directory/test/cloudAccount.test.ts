@@ -7994,6 +7994,10 @@ describe("Pricing v3's ad price", () => {
       expect(computer(harness, MAC)).toMatchObject({ status: "stopped", deleted_at: null });
       const total = async () => ((await (await fromHome("GET", "/cloud/account")).json()) as CloudAccountState).computers.total;
       expect(await total()).toBe(othersAfter);
+      // The person no longer sees it: not in the instance list, and the account read reports it with the deleted ids.
+      const listed = (await (await fromHome("GET", "/cloud/instances")).json()) as { data: Array<{ id: string }> };
+      expect(listed.data.map((instance) => instance.id)).not.toContain(MAC);
+      expect(((await (await fromHome("GET", "/cloud/account")).json()) as CloudAccountState).deletedInstanceIds).toContain(MAC);
       const settled = usedMilli(harness);
       expect(labelDeletes).toContain(true);
       // Still saving at the next sweep: kept, still holds no place.

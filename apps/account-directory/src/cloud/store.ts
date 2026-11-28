@@ -684,6 +684,14 @@ export async function listComputers(env: CloudDb, userId: string): Promise<Compu
 }
 
 /**
+ * The computers the person sees (the instance list, the account read): a launch's Mac that waits only for its
+ * delete (`deleteLaunchComputer`) is left out, as it is from the limit, and reported with the deleted ids.
+ */
+export async function listShownComputers(env: CloudDb, userId: string): Promise<ComputerRow[]> {
+  return (await listComputers(env, userId)).filter((computer) => computer.mac_delete_after_save_at == null);
+}
+
+/**
  * Holds a statement back unless the row still reads what the caller read, so two
  * requests racing a status change (the idle call and a tick or read) charge once.
  */

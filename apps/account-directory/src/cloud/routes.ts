@@ -141,6 +141,7 @@ import {
   isOwnEnvironment,
   isPendingId,
   listComputers,
+  listShownComputers,
   liveUsedMilli,
   loadAccount,
   newPendingId,
@@ -1619,7 +1620,7 @@ async function handleTemplate(env: CloudEnv, provider: CloudProvider): Promise<R
 }
 
 async function handleList(env: CloudEnv, userId: string, provider: CloudProvider): Promise<Response> {
-  const [rows, targets] = await Promise.all([listComputers(env, userId), readUpdateTargets(env)]);
+  const [rows, targets] = await Promise.all([listShownComputers(env, userId), readUpdateTargets(env)]);
   // A Mac the switch doesn't reach reads as a plain stopped computer whose wake answers one sentence (`hiddenMacInstance`).
   const macHidden = rows.some(isMacRow) && !await macReaches(env, userId);
   // The provider list is kept a few seconds (`instanceListCache.ts`), except right after this account's rows changed.

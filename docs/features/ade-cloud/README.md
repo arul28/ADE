@@ -192,7 +192,9 @@ NoMac, everything else to Agent 37. Contract shapes: `CloudMacOffer`,
   drive. Try again in a minute." A launch's own delete (a cancel, a failed or
   timed-out launch, a Retry) instead marks the stopped Mac
   (`mac_delete_after_save_at`) and answers as usual; the marked Mac holds no
-  place on the account, cannot start, gets no upkeep, and the launch sweep
+  place on the account, is left out of the person's instance list and account
+  read (reported with `deletedInstanceIds`), cannot start, gets no upkeep, and
+  the launch sweep
   (`deleteMacsAfterSave`) deletes it and its drive after the save.
 - **Not on a Mac.** Resize, disk grow, copy, move, update, backups, public
   ports, signed URLs, auto-sleep settings: `409 mac_unsupported` with the
