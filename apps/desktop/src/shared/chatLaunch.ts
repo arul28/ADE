@@ -178,6 +178,7 @@ const CHAT_LAUNCH_SETTING_KEYS = [
   "droidPermissionMode",
   "copilotPermissionMode",
   "musePermissionMode",
+  "devinPermissionMode",
   "cursorModeId",
 ] as const satisfies ReadonlyArray<keyof ChatLaunchChatSettings>;
 

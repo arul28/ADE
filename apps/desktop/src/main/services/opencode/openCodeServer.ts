@@ -101,6 +101,8 @@ export type OpenCodeServerLease = {
   /** The server password a separate client (the terminal app) authenticates with. */
   readonly password: string;
   readonly client: OpenCodeClient;
+  /** When the server began listening (ms); its catalog can still change for a few seconds after. */
+  readonly startedAt: number;
   /** False once the process exited or was shut down. */
   isAlive(): boolean;
   listen(listener: OpenCodeEventListener): () => void;
@@ -174,6 +176,28 @@ const EVENT_STREAM_FIRST_ACTIVITY_MS = 10_000;
 const EVENT_STREAM_SILENCE_MS = 45_000;
 const EVENT_STREAM_WATCHDOG_TICK_MS = 2_000;
 const OPENCODE_BASIC_AUTH_USER = "opencode";
+const CATALOG_SETTLE_POLL_MS = 250;
+const CATALOG_SETTLE_TIMEOUT_MS = 10_000;
+
+/**
+ * Wait, bounded, until a location's plugins have loaded. Since 2.4 OpenCode
+ * answers the model, provider and integration lists at once with whatever has
+ * loaded so far (verified on 2.4.2: 10 of 88 models right after a start), and
+ * `plugin.list` stays empty until the plugins, the built-in providers among
+ * them, have settled. `waited` is true when the first answer was not settled.
+ */
+export async function waitForOpenCodeCatalog(
+  client: OpenCodeClient,
+  location?: { directory: string },
+): Promise<{ settled: boolean; waited: boolean }> {
+  const deadline = Date.now() + CATALOG_SETTLE_TIMEOUT_MS;
+  for (let attempt = 0; ; attempt += 1) {
+    const plugins = await client.plugin.list(location ? { location } : undefined);
+    if (plugins.data.length > 0) return { settled: true, waited: attempt > 0 };
+    if (Date.now() >= deadline) return { settled: false, waited: true };
+    await new Promise((resolve) => setTimeout(resolve, CATALOG_SETTLE_POLL_MS));
+  }
+}
 
 const serverEntries = new Map<string, OpenCodeServerEntry>();
 const inFlightEntries = new Map<string, Promise<OpenCodeServerEntry>>();
@@ -854,9 +878,11 @@ async function startEntry(args: {
     }
   });
   // A new server answers before its model catalog has loaded; a session
-  // created with a model in that window races it. `integration.list` blocks
-  // until the catalog is ready.
-  await client.integration.list().catch((error: unknown) => {
+  // created with a model in that window races it. `integration.list` stopped
+  // waiting for the catalog in 2.2.7; the plugins settling is the signal now.
+  await waitForOpenCodeCatalog(client).then((catalog) => {
+    if (!catalog.settled) args.logger?.warn("opencode.server_catalog_wait_timed_out", { profile: args.profile.key });
+  }, (error: unknown) => {
     args.logger?.warn("opencode.server_catalog_wait_failed", {
       profile: args.profile.key,
       error: error instanceof Error ? error.message : String(error),
@@ -878,6 +904,7 @@ function buildLease(
     url: entry.server.url,
     password: entry.password,
     client: entry.client,
+    startedAt: entry.startedAt,
     isAlive: () => !entry.closed,
     listen(listener) {
       entry.listeners.add(listener);
@@ -957,7 +984,7 @@ export async function acquireOpenCodeServer(args: {
       const download = pinnedToolDownload("opencode");
       pending = (download ?? Promise.resolve()).then(() => startEntry({
         profile,
-        config: args.config ?? { share: "disabled", update: "disable" },
+        config: args.config ?? { share: "disabled", update: "disable", automations: false },
         logger: args.logger,
       })).finally(() => {
         inFlightEntries.delete(profile.key);

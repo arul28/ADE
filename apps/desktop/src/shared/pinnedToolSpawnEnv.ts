@@ -29,9 +29,10 @@ const SELF_UPDATE_ENV: Readonly<Record<string, Readonly<Record<string, string>>>
   // sets `general.enableAutoUpdate: false` (qwenSkillDefaults.ts).
   qwen: { QWEN_CODE_SKIP_UPDATE_CHECK_ONCE: "true" },
   pi: { PI_SKIP_VERSION_CHECK: "1" },
-  // The agy CLI's background updater reads this before it asks the release
-  // server; it covers `agy acp` chats and the terminal TUI.
-  antigravity: { AGY_CLI_DISABLE_AUTO_UPDATE: "1" },
+  // The agy TUI's background updater stops on exactly "true" ("1" is ignored,
+  // 1.5.6 and 1.5.19); left running, it replaces the running binary in its own
+  // folder. `agy acp` never starts the updater.
+  antigravity: { AGY_CLI_DISABLE_AUTO_UPDATE: "true" },
 };
 
 export type PinnedProviderToolSpec = {
@@ -92,6 +93,11 @@ export const CODEX_NO_UPDATE_CHECK_ARGS: readonly string[] = ["-c", "check_for_u
  * startup fetch of the plugin directory and recommendations (0.166+; older
  * builds ignore the key). ADE only reads the installed inventory through
  * `plugin/list`, which this leaves unchanged.
+ *
+ * `codex features list` reports `plugin_discovery_prefetch` as removed in
+ * both 0.169.0 and 0.172.0: they accept the key (even with `--strict-config`)
+ * and ignore it, so on those builds the flag does nothing. It stays because
+ * it is harmless there and still applies to an older Codex.
  */
 export const CODEX_APP_SERVER_STARTUP_ARGS: readonly string[] = [
   ...CODEX_NO_UPDATE_CHECK_ARGS,

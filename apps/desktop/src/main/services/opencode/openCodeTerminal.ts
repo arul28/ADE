@@ -37,8 +37,8 @@ import { BRAND } from "../../../shared/brand";
  * By default the 2.0 TUI connects to OpenCode's shared background service,
  * which runs on the user's default data home and migrates their v1 store in
  * place. ADE instead launches `opencode --server <ADE url> --session <id>`
- * with `OPENCODE_SERVER_PASSWORD` in the PTY environment (verified on 2.0.18:
- * without it the TUI refuses the server instead of falling back).
+ * with `OPENCODE_SERVER_PASSWORD` in the PTY environment (verified on 2.0.18
+ * and 2.4.2: without it the TUI refuses the server instead of falling back).
  *
  * The TUI takes no `--agent` or `--model` flag, and ADE's agents and rules
  * live on the server, so ADE creates the session itself — with the ADE agent

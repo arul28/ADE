@@ -3230,6 +3230,11 @@ export function appendCollapsedChatTranscriptEvent(
   // `api_retry` is a live provider-health signal, not durable transcript
   // content. Its compact replacement is emitted on the activity stream.
   if (event.type === "api_retry") return;
+  // A state patch, never a transcript row: the live intake applies it and
+  // drops it, but one stored in the transcript (every ACP chat's
+  // `acpConfigSnapshot`, since 2026-09) came back on history load and drew the
+  // empty "event" divider.
+  if (event.type === "session_meta_updated") return;
   // A restart resume's "Woke at" line: the restart notice already says the
   // agent continues.
   if (event.type === "scheduled_work_update" && isRestartResumeScheduleId(event.id)) return;

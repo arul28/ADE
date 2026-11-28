@@ -230,6 +230,29 @@ describe("account usage merge", () => {
       .toEqual([["laptop", "rollup", 315], ["local", "live", 150]]);
   });
 
+  it("merges a peer's raw model id into this machine's row only when the id names that model exactly", () => {
+    // This machine names its rows by display name; a peer's rollup carries the id Copilot logged.
+    const localStats = makeStats();
+    localStats.models = [{
+      provider: "copilot", model: "GPT-5.6 Luna", calls: 0,
+      inputTokens: 100, outputTokens: 50, cachedTokens: 0, totalTokens: 150, costUsd: 1,
+    }];
+    const remote = makeRollup("laptop", [
+      row({ date: TODAY, provider: "copilot", model: "gpt-5.6-luna", inputTokens: 20, outputTokens: 10, totalTokens: 30, costUsd: 0.5 }),
+      row({ date: TODAY, provider: "copilot", model: "some-model-no-registry-knows", totalTokens: 5 }),
+      // `gpt` is an alias of Devin's "GPT (Devin)", another provider's model.
+      row({ date: TODAY, provider: "copilot", model: "gpt", totalTokens: 7 }),
+    ]);
+
+    const merged = mergeAccountUsageStats({ localStats, contributions: [contribution(remote)], nowMs: NOW_MS });
+
+    expect(merged.models.map((entry) => [entry.model, entry.totalTokens])).toEqual([
+      ["GPT-5.6 Luna", 180],
+      ["gpt", 7],
+      ["some-model-no-registry-knows", 5],
+    ]);
+  });
+
   it("carries each machine's live quota as a per-environment side channel, including a failed one", () => {
     const liveWindow = (accountId: string) => ({
       provider: "claude" as const,

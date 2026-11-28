@@ -3,6 +3,7 @@ import type {
   AgentChatClaudePermissionMode,
   AgentChatCursorConfigOption,
   AgentChatCursorModeSnapshot,
+  AgentChatDevinPermissionMode,
   AgentChatDroidPermissionMode,
   AgentChatInteractionMode,
   AgentChatMusePermissionMode,
@@ -48,6 +49,9 @@ export type QuickSlotComposerState = {
   droidPermissionMode: AgentChatDroidPermissionMode | null | undefined;
   copilotPermissionMode: CopilotPermissionMode | null | undefined;
   musePermissionMode: AgentChatMusePermissionMode | null | undefined;
+  /** Devin's own mode, and whether the composer is starting a chat or a terminal. */
+  devinPermissionMode: AgentChatDevinPermissionMode;
+  devinPermissionSurface: "chat" | "cli";
   cursorModeSnapshot: AgentChatCursorModeSnapshot | null | undefined;
   cursorModeOption: AgentChatCursorConfigOption | null;
   codexPreset: CodexPermissionPreset;
@@ -63,6 +67,7 @@ export type QuickSlotComposerState = {
   applyDroidMode: (mode: AgentChatDroidPermissionMode) => void;
   applyCopilotMode: (mode: CopilotPermissionMode) => void;
   applyMuseMode: (value: MusePermissionPickerValue) => void;
+  applyDevinMode: (mode: AgentChatDevinPermissionMode) => void;
   applyCursorMode: (modeId: string) => void;
   applyCodexPreset: (preset: CodexPreset) => void;
 };
@@ -83,6 +88,9 @@ const OPENCODE_CYCLE = OPENCODE_PERMISSION_OPTIONS.map((option) => option.value)
 const DROID_CYCLE = DROID_PERMISSION_OPTIONS.map((option) => option.value);
 const COPILOT_CYCLE = COPILOT_PERMISSION_OPTIONS.map((option) => option.value);
 const MUSE_CYCLE = MUSE_PERMISSION_OPTIONS.map((option) => option.value).filter((value) => value !== "denyUnmatched");
+// Devin's modes by how much they allow; Plan is not a rung (a slot leaves it to Ask).
+const DEVIN_CHAT_CYCLE: readonly AgentChatDevinPermissionMode[] = ["ask", "accept-edits", "smart", "bypass"];
+const DEVIN_CLI_CYCLE: readonly AgentChatDevinPermissionMode[] = ["ask", "normal", "accept-edits", "smart", "bypass"];
 // Codex's presets come from the runtime; these are the ones a slot steps through.
 const CODEX_CYCLE: readonly CodexPreset[] = ["default", "edit", "plan", "full-auto"];
 
@@ -100,6 +108,7 @@ function currentPermission(state: QuickSlotComposerState): string | null {
     case "droid": return state.droidPermissionMode ?? "auto-low";
     case "muse": return state.interactionMode === "plan" ? "plan" : state.musePermissionMode ?? "onRequest";
     case "cursor": return state.cursorModeSnapshot?.currentModeId ?? null;
+    case "devin": return state.devinPermissionMode;
     default: return state.opencodePermissionMode ?? "edit";
   }
 }
@@ -134,6 +143,14 @@ function cyclePermission(state: QuickSlotComposerState): { from: string; to: str
       const from = state.interactionMode === "plan" ? "plan" : state.musePermissionMode ?? "onRequest";
       const to = from === "plan" ? "promptUnmatched" : clampNext(MUSE_CYCLE, from);
       if (to !== from) state.applyMuseMode(to);
+      return { from, to };
+    }
+    case "devin": {
+      const from = state.devinPermissionMode;
+      const to = from === "plan"
+        ? "ask"
+        : clampNext(state.devinPermissionSurface === "cli" ? DEVIN_CLI_CYCLE : DEVIN_CHAT_CYCLE, from);
+      if (to !== from) state.applyDevinMode(to);
       return { from, to };
     }
     case "codex": {

@@ -259,8 +259,13 @@ import type { SyncHostStartupLoopDeps } from "./services/sync/syncHostStartupLoo
 import type { ProjectSecretStorage } from "../../desktop/src/shared/types/projectSecrets";
 import type { SyncHostReadinessSnapshot } from "../../desktop/src/shared/types/syncHostRecovery";
 import type { SyncHostSingletonConflict } from "./services/sync/syncHostSingleton";
+import { legacyPermissionModeFromDevinPermissionMode } from "../../desktop/src/shared/modelPermissions";
 import {
   CHAT_PROVIDER_IDS,
+  AGENT_CHAT_DEVIN_CHAT_PERMISSION_MODE_VALUES,
+  AGENT_CHAT_DEVIN_CLI_PERMISSION_MODE_VALUES,
+  isAgentChatDevinPermissionMode,
+  type AgentChatDevinPermissionMode,
   droidPermissionModeFromLegacyPermissionMode,
   isAgentChatDroidPermissionMode,
   type AdeChatSessionSummaryActionResult,
@@ -2651,7 +2656,7 @@ export const HELP_BY_COMMAND: Record<string, string> = lazyRecord(() => ({
                            Copilot only: plan | ask | assisted | auto-edit | full-auto.
     --copilot-context-tier <t>
                            Copilot only: default | long_context (long context costs more per token).
-    --copilot-auto-tier <p> Copilot Auto only: efficiency | balance | intelligence.
+    --copilot-auto-tier <p> Copilot Auto only: balance (Standard) | intelligence.
     --fast                 Request fast service tier when supported.
     --ultrafast             Codex: Fast at the Ultrafast tier, on models whose catalog offers it.
     --no-fast, --standard  Disable fast service tier explicitly.
@@ -3429,7 +3434,7 @@ ${CHAT_CLOUD_HELP}    $ daex chat actions --personal --text            List mach
                             Copilot only: plan | ask | assisted | auto-edit | full-auto.
     --copilot-context-tier <t>
                             Copilot only: default | long_context (long context costs more per token).
-    --copilot-auto-tier <p> Copilot Auto only: efficiency | balance | intelligence.
+    --copilot-auto-tier <p> Copilot Auto only: balance (Standard) | intelligence.
     --fast                  Request fast service tier when supported.
     --ultrafast             Codex: Fast at the Ultrafast tier, on models whose catalog offers it.
     --no-fast, --standard   Disable fast mode explicitly.
@@ -5721,6 +5726,42 @@ function readCopilotLaunchFlags(args: string[], provider: string): {
     flags.copilotAutoTier = auto as (typeof COPILOT_AUTO_TIER_VALUES)[number];
   }
   return flags;
+}
+
+/** Devin's own names for its modes that are not its mode ids. */
+const DEVIN_PERMISSION_ALIASES: Record<string, AgentChatDevinPermissionMode> = {
+  code: "accept-edits",
+  dangerous: "bypass",
+};
+
+/**
+ * `--permissions` on a Devin chat or terminal also takes Devin's own mode
+ * names (a chat: accept-edits or code, smart, ask, plan, bypass; a terminal
+ * adds normal). The generic word goes along for the ladder, the parent
+ * ceiling and older readers; a generic word, or any other provider, passes
+ * through unchanged.
+ */
+function readDevinPermissionWord(
+  permissionMode: string | null,
+  provider: string | null | undefined,
+  mode: "chat" | "cli",
+): { permissionMode: string | null; devinPermissionMode?: AgentChatDevinPermissionMode } {
+  if (provider !== "devin" || permissionMode == null) return { permissionMode };
+  const word = permissionMode.trim().toLowerCase();
+  const devinMode = DEVIN_PERMISSION_ALIASES[word] ?? (isAgentChatDevinPermissionMode(word) ? word : null);
+  if (!devinMode || word === "plan") return { permissionMode };
+  const allowed: readonly string[] = mode === "chat"
+    ? AGENT_CHAT_DEVIN_CHAT_PERMISSION_MODE_VALUES
+    : AGENT_CHAT_DEVIN_CLI_PERMISSION_MODE_VALUES;
+  if (!allowed.includes(devinMode)) {
+    throw new CliUsageError(
+      `A Devin ${mode === "chat" ? "chat" : "terminal"} has no "${word}" mode. Use one of: ${allowed.join(", ")}.`,
+    );
+  }
+  return {
+    permissionMode: legacyPermissionModeFromDevinPermissionMode(devinMode) ?? "default",
+    devinPermissionMode: devinMode,
+  };
 }
 
 function readDroidPermissionMode(args: string[]): AgentChatDroidPermissionMode | null {
@@ -8872,7 +8913,13 @@ function readChatUpdateFields(args: string[]): JsonObject {
   const tag = readValue(args, ["--tag"]);
   const provider = readValue(args, ["--provider"]);
   const reasoningEffort = readValue(args, ["--reasoning-effort", "--effort"]);
-  const permissionMode = readValue(args, ["--permission-mode", "--permissions"]);
+  // Devin's own names need the provider; a chat's own provider is known only to the brain.
+  const devinPermissions = readDevinPermissionWord(
+    readValue(args, ["--permission-mode", "--permissions"]),
+    provider?.trim().toLowerCase(),
+    "chat",
+  );
+  const permissionMode = devinPermissions.permissionMode;
   const droidPermissionMode = readDroidPermissionMode(args);
   const fastMode = readFastModeFlag(args);
   const fastTier = readFastTierFlag(args);
@@ -8883,6 +8930,7 @@ function readChatUpdateFields(args: string[]): JsonObject {
     ...(model ? { model, modelId: model } : {}),
     ...(reasoningEffort ? { reasoningEffort } : {}),
     ...(permissionMode ? { permissionMode } : {}),
+    ...(devinPermissions.devinPermissionMode ? { devinPermissionMode: devinPermissions.devinPermissionMode } : {}),
     ...(droidPermissionMode ? { droidPermissionMode } : {}),
     ...(fastMode !== undefined ? { fastMode } : {}),
     ...(fastTier ? { fastTier } : {}),
@@ -9044,7 +9092,7 @@ function buildNewChatPlan(args: string[], defaultMode: "chat" | "cli"): CliPlan 
   refuseRemovedFlags(args, REMOVED_LAUNCH_FLAGS);
   const modelArg = readValue(args, ["--model"]);
   const reasoningEffort = readValue(args, ["--reasoning-effort", "--effort"]);
-  const permissionMode = readValue(args, ["--permission-mode", "--permissions"]);
+  const permissionModeArg = readValue(args, ["--permission-mode", "--permissions"]);
   const droidPermissionMode = readDroidPermissionMode(args);
   const fastMode = readFastModeFlag(args);
   const title = readValue(args, ["--title"]);
@@ -9064,6 +9112,11 @@ function buildNewChatPlan(args: string[], defaultMode: "chat" | "cli"): CliPlan 
   if (mode !== "chat" && Object.keys(copilotFlags).length > 0) {
     throw new CliUsageError("--copilot-permission-mode, --copilot-context-tier and --copilot-auto-tier apply to chat mode only.");
   }
+  const devinPermissions = readDevinPermissionWord(permissionModeArg, provider, mode === "chat" ? "chat" : "cli");
+  const permissionMode = devinPermissions.permissionMode;
+  const devinPermissionArgs = devinPermissions.devinPermissionMode
+    ? { devinPermissionMode: devinPermissions.devinPermissionMode }
+    : {};
   if (mode === "cli") {
     const effectivePermissionMode = permissionMode ?? "default";
     if (!isTrackedCliPermissionMode(effectivePermissionMode)) {
@@ -9096,6 +9149,7 @@ function buildNewChatPlan(args: string[], defaultMode: "chat" | "cli"): CliPlan 
         permissionMode,
         ...lineageArgs,
         ...(droidPermissionMode ? { droidPermissionMode } : {}),
+        ...devinPermissionArgs,
         ...copilotFlags,
         title,
         surface: readValue(args, ["--surface"]) ?? "work",
@@ -9117,6 +9171,7 @@ function buildNewChatPlan(args: string[], defaultMode: "chat" | "cli"): CliPlan 
         modelId: modelArg,
         reasoningEffort,
         ...(droidPermissionMode ? { droidPermissionMode } : {}),
+        ...devinPermissionArgs,
         ...(instanceId ? { instanceId } : {}),
         ...(presetId ? { presetId } : {}),
         ...(credentialId ? { credentialId } : {}),
@@ -12073,11 +12128,13 @@ function buildChatLaunchPlan(args: string[]): CliPlan {
   const input = collectGenericObjectArgs(args);
   const prompt = requireValue(explicitPrompt ?? (promptTail?.join(" ").trim() || args.join(" ").trim() || null), "prompt");
 
+  const devinPermissions = readDevinPermissionWord(permissionMode, provider, "chat");
   const create: JsonObject = { provider };
   maybePut(create, "model", modelArg);
   maybePut(create, "modelId", modelArg);
   maybePut(create, "reasoningEffort", reasoningEffort);
-  maybePut(create, "permissionMode", permissionMode);
+  maybePut(create, "permissionMode", devinPermissions.permissionMode);
+  maybePut(create, "devinPermissionMode", devinPermissions.devinPermissionMode ?? null);
   maybePut(create, "droidPermissionMode", droidPermissionMode);
   maybePut(create, "instanceId", instanceId);
   maybePut(create, "presetId", presetId);

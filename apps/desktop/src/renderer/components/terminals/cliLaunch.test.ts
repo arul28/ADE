@@ -34,6 +34,7 @@ import { PI_THINKING_LEVELS } from "../../../shared/cliLaunch";
 import { PI_THINKING_LEVELS as PI_SDK_THINKING_LEVELS } from "../../../main/services/chat/piSdkProtocol";
 import { ADE_AGENT_SKILLS_DIRS_ENV } from "../../../shared/agentSkillRoots";
 import { GROK_CLAUDE_MARKER_OVERRIDE_ENV } from "../../../shared/grokSupervision";
+import { createDynamicAcpModelDescriptor, replaceDynamicAcpModelDescriptors } from "../../../shared/modelRegistry";
 import type { AgentChatPermissionMode, OpenProjectBinding, TerminalSessionSummary } from "../../../shared/types";
 
 const originalPlatform = process.platform;
@@ -503,8 +504,10 @@ describe("ACP CLI providers", () => {
     expect(preset.args).toEqual(expect.arrayContaining(["--model", "openai/gpt-x"]));
   });
 
-  it("assigns a Copilot session through --session-id and maps plan to tool denials", () => {
-    const launch = withProcessPlatform("darwin", () => buildTrackedCliLaunchCommand({
+  // ADE runs its own native copilot.exe on Windows (no .cmd shim), so the first
+  // prompt rides `-i` there too; a typed one can land before the composer.
+  it.each(["darwin", "win32"] as const)("assigns a Copilot session through --session-id and maps plan to tool denials on %s", (platform) => {
+    const launch = withProcessPlatform(platform, () => buildTrackedCliLaunchCommand({
       provider: "copilot",
       permissionMode: "plan",
       sessionId: "11111111-2222-3333-4444-555555555555",
@@ -524,6 +527,22 @@ describe("ACP CLI providers", () => {
     expect(iIndex).toBeGreaterThan(-1);
     expect(launch.args[iIndex + 1]).toMatch(/^DAEX session guidance\b/u);
     expect(launch.args[iIndex + 1].endsWith("Plan the change.")).toBe(true);
+    expect(launch.initialInput).toBeUndefined();
+
+    // A resume with a message, by id and of the latest session: `-i` beside
+    // the selector, nothing left to type.
+    const prompt = `Continue a" & calc & "b %TEMP%\nsecond line`;
+    for (const targetId of ["11111111-2222-3333-4444-555555555555", null]) {
+      const resume = buildTrackedCliResumeLaunchCommand({
+        provider: "copilot",
+        targetKind: "session",
+        targetId,
+        launch: { permissionMode: "default" },
+      }, { prompt }, { platform });
+      expect(resume.args.slice(-2)).toEqual(["-i", prompt]);
+      expect(resume.args).toContain(targetId ? `--resume=${targetId}` : "--continue");
+      expect(resume.initialInput).toBeUndefined();
+    }
   });
 
   it("rejects the permission modes each ACP provider has no mapping for", () => {
@@ -583,6 +602,99 @@ describe("ACP CLI providers", () => {
     });
     // Kimi spells continue with a lowercase short flag, not `--continue`.
     expect(kimi.args).toContain("-c");
+  });
+
+  // agy ignores a `--mode` it does not know and starts in its own default,
+  // Auto (1.5.7+), so every ADE permission needs a switch agy honors, on a
+  // fresh launch and on a resume alike.
+  it.each([
+    ["default", ["--settings", "{\"agentMode\":\"\"}"]],
+    [undefined, ["--settings", "{\"agentMode\":\"\"}"]],
+    ["plan", ["--mode", "plan"]],
+    ["edit", ["--mode", "accept-edits"]],
+    ["auto", ["--mode", "auto"]],
+    ["full-auto", ["--dangerously-skip-permissions"]],
+  ] as const)("opens an Antigravity terminal for permission %s with %j", (permissionMode, flags) => {
+    // A fresh launch always names a mode; only a resume can have none saved.
+    const launch = buildTrackedCliLaunchCommand({ provider: "antigravity", permissionMode: permissionMode ?? "default" });
+    const resumed = buildTrackedCliResumeLaunchCommand({
+      provider: "antigravity",
+      targetKind: "session",
+      targetId: "11111111-2222-3333-4444-555555555555",
+      launch: permissionMode ? { permissionMode } : {},
+    });
+    for (const args of [launch.args, resumed.args]) {
+      const at = args.indexOf(flags[0]);
+      expect(args.slice(at, at + flags.length)).toEqual(flags);
+      if (flags[0] !== "--mode") expect(args).not.toContain("--mode");
+    }
+  });
+
+  // `agy --effort` on a model that takes no such level drops the model and
+  // runs the account's default, so only a level the model's row lists is sent.
+  it.each([
+    ["antigravity/gemini-3.8-flash", "low", ["--model", "gemini-3.8-flash", "--effort", "low"]],
+    ["antigravity/gemini-3.8-flash", "xhigh", ["--model", "gemini-3.8-flash"]],
+    ["antigravity/claude-sonnet-4-6", "low", ["--model", "claude-sonnet-4-6"]],
+    ["antigravity/gemini-9-unlisted", "low", ["--model", "gemini-9-unlisted", "--effort", "low"]],
+  ] as const)("opens an Antigravity terminal on %s with effort %s as %j", (model, reasoningEffort, flags) => {
+    replaceDynamicAcpModelDescriptors("antigravity", [
+      createDynamicAcpModelDescriptor("antigravity", "gemini-3.8-flash", { reasoningTiers: ["low", "medium", "high"] }),
+      createDynamicAcpModelDescriptor("antigravity", "claude-sonnet-4-6"),
+    ]);
+    try {
+      const launch = buildTrackedCliLaunchCommand({ provider: "antigravity", permissionMode: "default", model, reasoningEffort });
+      const resumed = buildTrackedCliResumeLaunchCommand({
+        provider: "antigravity",
+        targetKind: "session",
+        targetId: "11111111-2222-3333-4444-555555555555",
+        launch: { permissionMode: "default", model, reasoningEffort },
+      });
+      for (const args of [launch.args, resumed.args]) {
+        const at = args.indexOf("--model");
+        expect(args.slice(at, at + flags.length)).toEqual(flags);
+        if (flags.length === 2) expect(args).not.toContain("--effort");
+      }
+    } finally {
+      replaceDynamicAcpModelDescriptors("antigravity", []);
+    }
+  });
+
+  // Devin's own terminal mode wins over the generic word; Ask and Plan are REPL
+  // modes (`--permission-mode` rejects plan), so they ride the first message,
+  // over Normal so the session never takes a broader mode from Devin's config.
+  // A generic word alone reads as the mode it always ran as.
+  it.each([
+    [{ devinPermissionMode: "normal" }, "normal", null],
+    [{ devinPermissionMode: "accept-edits" }, "accept-edits", null],
+    [{ devinPermissionMode: "smart" }, "smart", null],
+    [{ devinPermissionMode: "bypass" }, "dangerous", null],
+    [{ devinPermissionMode: "ask" }, "normal", "/ask"],
+    [{ devinPermissionMode: "plan" }, "normal", "/plan"],
+    [{ permissionMode: "default" }, "normal", null],
+    [{ permissionMode: "auto" }, "smart", null],
+    [{ permissionMode: "full-auto" }, "dangerous", null],
+    [{ permissionMode: "plan" }, "normal", "/plan"],
+  ] as const)("opens a Devin terminal for %j with --permission-mode %s and command %s", (mode, flag, command) => {
+    const permissionMode = "permissionMode" in mode ? mode.permissionMode : "full-auto";
+    const devinPermissionMode = "devinPermissionMode" in mode ? mode.devinPermissionMode : undefined;
+    const launch = buildTrackedCliLaunchCommand({ provider: "devin", permissionMode, devinPermissionMode, initialPrompt: "fix it" });
+    const resumed = buildTrackedCliResumeLaunchCommand(
+      {
+        provider: "devin",
+        targetKind: "session",
+        targetId: "cliff-watcher",
+        launch: { permissionMode, ...(devinPermissionMode ? { devinPermissionMode } : {}) },
+      },
+      { prompt: "fix it" },
+    );
+    for (const args of [launch.args, resumed.args]) {
+      const at = args.indexOf("--permission-mode");
+      expect(at < 0 ? null : args[at + 1]).toBe(flag);
+      const message = args[args.indexOf("--") + 1] ?? "";
+      if (command) expect(message.split("\n")[0]).toBe(command);
+      else expect(message.startsWith("/")).toBe(false);
+    }
   });
 });
 

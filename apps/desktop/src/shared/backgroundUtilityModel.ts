@@ -118,7 +118,7 @@ export function claudeBackgroundUtilityFlags(): string[] {
 
 /**
  * Environment for a Claude background utility call: no CLAUDE.md files (the
- * user's own included). Read in the CLI (2.1.321), not documented: recheck on
+ * user's own included). Read in the CLI (2.1.321, re-checked 2.1.332), not documented: recheck on
  * a bump.
  */
 export function claudeBackgroundUtilityEnv(): Record<string, string> {

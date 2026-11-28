@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import type * as CopilotSdk from "@github/copilot-sdk";
+import type * as CopilotSdk from "@microsoft/copilot-sdk";
 import type {
   CopilotSdkSessionConfig,
   CopilotSdkWorkerInit,
@@ -7,43 +7,75 @@ import type {
   CopilotSdkWorkerResponse,
   CopilotSdkWaiterType,
 } from "./copilotSdkProtocol";
-import { COPILOT_SDK_WAITERS } from "./copilotSdkProtocol";
+import { COPILOT_PERSON_ATTRIBUTED_WAITERS, COPILOT_SDK_WAITERS } from "./copilotSdkProtocol";
 import { loadCopilotSdk } from "../ai/copilotSdkLoader";
 import { BRAND } from "../../../shared/brand";
 
 type Client = InstanceType<typeof CopilotSdk.CopilotClient>;
 type Session = Awaited<ReturnType<Client["createSession"]>>;
-type ReasoningEffort = NonNullable<CopilotSdk.SessionConfig["reasoningEffort"]>;
-const REASONING_EFFORTS: ReadonlySet<string> = new Set<ReasoningEffort>(["low", "medium", "high", "xhigh", "max"]);
+type ReasoningEffort = NonNullable<CopilotSdk.SessionInferenceOptions["reasoningEffort"]>;
+type SessionOptions = CopilotSdk.CreateSessionOptions & CopilotSdk.ResumeSessionOptions;
+/** How a person's answer on ADE's card is labeled (SDK createAttributedResult). */
+const PERSON_DECISION: CopilotSdk.PermissionDecisionContext = {
+  source: "human_response",
+  responseCapability: "interactive",
+  surface: "sdk",
+  outcome: "prompted_user",
+};
 
+/**
+ * Efforts are the model's own strings since SDK 1.0.34 (`none`, `minimal`, a
+ * BYOK provider's levels). The chat already holds only a level its model
+ * lists (validateSessionReasoningEffort), so any non-empty one is passed on.
+ */
 function reasoningEffort(value: string | null | undefined): ReasoningEffort | undefined {
-  return value && REASONING_EFFORTS.has(value) ? value as ReasoningEffort : undefined;
+  const effort = value?.trim();
+  return effort ? effort : undefined;
 }
 type UserInputResponse = { answer: string; wasFreeform: boolean };
 type McpAuthResult = { kind: "cancelled" } | { kind: "token"; accessToken: string; expiresIn: number };
 let client: Client | null = null;
+
+/** The named connection a Custom provider's sessions route through. Cannot contain `/`. */
+const CUSTOM_PROVIDER_NAME = "ade-route";
+type CustomRoute = { provider: CopilotSdk.NamedProviderConfig; model?: CopilotSdk.ProviderModelConfig };
 /**
  * A Custom provider's endpoint for this runtime's sessions, from the
  * `COPILOT_PROVIDER_*` env its preset set (harnessRouteLaunch.ts). The Copilot
  * CLI reads those itself; the SDK runtime does not (it still asks for a GitHub
  * login), so every session it creates or resumes names the provider instead.
+ * SDK 2 takes a named connection plus a model definition that owns the
+ * limits; CAPI is switched off so the route never falls back to GitHub's
+ * models, and the connection is the default for the route's bare model name.
  */
-let customProvider: CopilotSdk.SessionConfig["provider"] | undefined;
+let customRoute: CustomRoute | undefined;
 
-function providerFromEnv(env: Record<string, string | undefined>): CopilotSdk.SessionConfig["provider"] | undefined {
+function customRouteFromEnv(env: Record<string, string | undefined>): CustomRoute | undefined {
   const baseUrl = env.COPILOT_PROVIDER_BASE_URL?.trim();
   if (!baseUrl) return undefined;
   const type = env.COPILOT_PROVIDER_TYPE === "anthropic" || env.COPILOT_PROVIDER_TYPE === "azure" ? env.COPILOT_PROVIDER_TYPE : "openai";
   const maxPrompt = Number(env.COPILOT_PROVIDER_MAX_PROMPT_TOKENS);
   const maxOutput = Number(env.COPILOT_PROVIDER_MAX_OUTPUT_TOKENS);
+  const modelId = env.COPILOT_MODEL?.trim();
+  const wireModel = env.COPILOT_PROVIDER_WIRE_MODEL?.trim() || modelId;
   return {
-    type,
-    baseUrl,
-    ...(env.COPILOT_PROVIDER_API_KEY ? { apiKey: env.COPILOT_PROVIDER_API_KEY } : {}),
-    ...(type !== "anthropic" ? { wireApi: env.COPILOT_PROVIDER_WIRE_API === "responses" ? "responses" as const : "completions" as const } : {}),
-    ...(Number.isFinite(maxPrompt) && maxPrompt > 0 ? { maxPromptTokens: maxPrompt } : {}),
-    ...(Number.isFinite(maxOutput) && maxOutput > 0 ? { maxOutputTokens: maxOutput } : {}),
-  } as CopilotSdk.SessionConfig["provider"];
+    provider: {
+      name: CUSTOM_PROVIDER_NAME,
+      type,
+      baseUrl,
+      ...(env.COPILOT_PROVIDER_API_KEY ? { apiKey: env.COPILOT_PROVIDER_API_KEY } : {}),
+      ...(type !== "anthropic" ? { wireApi: env.COPILOT_PROVIDER_WIRE_API === "responses" ? "responses" as const : "completions" as const } : {}),
+    },
+    ...(modelId ? {
+      model: {
+        provider: CUSTOM_PROVIDER_NAME,
+        id: modelId,
+        ...(wireModel ? { wireModel } : {}),
+        ...(Number.isFinite(maxPrompt) && maxPrompt > 0 ? { maxPromptTokens: maxPrompt } : {}),
+        ...(Number.isFinite(maxOutput) && maxOutput > 0 ? { maxOutputTokens: maxOutput } : {}),
+      },
+    } : {}),
+  };
 }
 const sessions = new Map<string, Session>();
 const waiters = new Map<string, { chatId: string; type: CopilotSdkWaiterType; resolve: (value: unknown) => void }>();
@@ -87,12 +119,13 @@ type ForkTarget = { throughEventId?: string; throughMessageText?: string; throug
  */
 function forkBoundaryAfterTurn(events: readonly unknown[], target: ForkTarget): string | undefined {
   const roots = events.flatMap((raw, index) => {
-    const event = raw as { id?: unknown; type?: unknown; agentId?: unknown; ephemeral?: unknown; data?: { content?: unknown; isAutopilotContinuation?: unknown; source?: unknown } };
+    const event = raw as { id?: unknown; type?: unknown; agentId?: unknown; ephemeral?: unknown; checkpoint?: unknown; data?: { content?: unknown; isAutopilotContinuation?: unknown; source?: unknown } };
     // Only prompts start a turn. Autopilot continuations, hidden injections
     // (`source`, e.g. a loaded skill) and ephemeral messages belong to the turn
-    // before them; the same rule picks the turn's id in agentChatService.
+    // before them, and a journal checkpoint's replayed copy (`checkpoint`,
+    // runtime 1.0.112) is not a turn; the same rule picks the turn's id in agentChatService.
     return event.type === "user.message" && !event.agentId && typeof event.id === "string"
-      && event.data?.isAutopilotContinuation !== true && !event.data?.source && event.ephemeral !== true
+      && event.data?.isAutopilotContinuation !== true && !event.data?.source && event.ephemeral !== true && event.checkpoint !== true
       ? [{ index, id: event.id, text: typeof event.data?.content === "string" ? event.data.content.trim() : "" }]
       : [];
   });
@@ -117,10 +150,15 @@ function requireSession(chatId: string): Session {
  * plan under allow-all and never ask), and leaving it restores the
  * interactive session. Assisted that the plan refuses falls back to manual.
  */
+/** Copilot's permission mode for one of ADE's levels; Plan asks for everything. */
+function copilotPermissionMode(level: string | undefined): NonNullable<CopilotSdk.SessionPermissionOptions["mode"]> {
+  return level === "assisted" ? "assisted" : level === "full-auto" ? "allow-all" : "manual";
+}
+
 async function applyPermissionMode(session: Session, chatId: string, level: string | undefined): Promise<{ mode: string; error: string | null }> {
   const plan = level === "plan";
   await session.rpc.mode.set({ mode: plan ? "plan" : "interactive" });
-  const requested = plan ? "manual" : level === "assisted" ? "assisted" : level === "full-auto" ? "allow-all" : "manual";
+  const requested = copilotPermissionMode(level);
   let error: string | null = null;
   try {
     await session.rpc.permissions.setMode({ mode: requested });
@@ -134,7 +172,41 @@ async function applyPermissionMode(session: Session, chatId: string, level: stri
   return { mode, error };
 }
 
-function sessionConfig(config: CopilotSdkSessionConfig): CopilotSdk.SessionConfig {
+/**
+ * Where a session's models come from. A Custom provider's chat uses only its
+ * route (CAPI off, the route's connection as default). Any other chat uses
+ * GitHub's models; a resume says so explicitly, because routing persists with
+ * the session and a chat opened once on a route must not keep it.
+ */
+function sessionRouting(config: CopilotSdkSessionConfig, resume: boolean): Pick<SessionOptions, "model" | "inference" | "github"> {
+  const selected = config.model && config.model !== "auto" ? config.model : undefined;
+  if (customRoute) {
+    return {
+      // With CAPI off the runtime needs a model named; the route's own is the fallback.
+      model: selected ?? customRoute.model?.id,
+      inference: {
+        providers: [customRoute.provider],
+        models: customRoute.model ? [customRoute.model] : [],
+        defaultProvider: CUSTOM_PROVIDER_NAME,
+      },
+      github: { capi: { enabled: false } },
+    };
+  }
+  const capi: CopilotSdk.CapiSessionOptions = {
+    ...(resume ? { enabled: true } : {}),
+    ...(config.autoTier ? { autoTier: config.autoTier } : {}),
+  };
+  return {
+    model: selected,
+    ...(resume ? { inference: { defaultProvider: null } } : {}),
+    ...(Object.keys(capi).length ? { github: { capi } } : {}),
+  };
+}
+
+function sessionConfig(config: CopilotSdkSessionConfig, resume = false): SessionOptions {
+  const routing = sessionRouting(config, resume);
+  const interactive = !config.utility;
+  const effort = reasoningEffort(config.reasoningEffort);
   return {
     sessionId: config.sessionId,
     // Recorded as `client_name` in the session's `workspace.yaml` (on create
@@ -142,52 +214,61 @@ function sessionConfig(config: CopilotSdkSessionConfig): CopilotSdk.SessionConfi
     // tells ADE's chats apart from the user's CLI sessions in the shared store.
     clientName: "ade",
     workingDirectory: config.cwd,
-    model: config.model && config.model !== "auto" ? config.model : undefined,
-    reasoningEffort: reasoningEffort(config.reasoningEffort),
-    streaming: true,
+    model: routing.model,
     systemMessage: config.systemMessage ? { mode: "append", content: config.systemMessage } : undefined,
-    skillDirectories: config.skillDirectories,
-    mcpServers: config.mcpServers,
-    disabledMcpServers: config.disabledMcpServers,
-    contextTier: config.contextTier,
-    capi: config.autoTier ? { autoTier: config.autoTier } : undefined,
     // Interactive chats inherit workspace `.mcp.json` like the Copilot CLI.
     // Utility sessions must remain isolated from user/workspace/plugin MCP.
-    enableConfigDiscovery: !config.utility,
-    ...(customProvider ? { provider: customProvider } : {}),
+    enableConfigDiscovery: interactive,
+    inference: {
+      ...routing.inference,
+      ...(effort ? { reasoningEffort: effort } : {}),
+      ...(config.contextTier ? { contextTier: config.contextTier } : {}),
+    },
+    ...(routing.github ? { github: routing.github } : {}),
+    events: { streaming: true },
+    ...(config.skillDirectories ? { skills: { directories: config.skillDirectories } } : {}),
+    mcp: {
+      ...(config.mcpServers ? { servers: config.mcpServers } : {}),
+      ...(config.disabledMcpServers ? { disabledServers: config.disabledMcpServers } : {}),
+      onAuthRequest: interactive
+        ? (request) => waitFor<McpAuthResult>("mcp_auth_request", config.chatId, request)
+        : async () => ({ kind: "cancelled" as const }),
+    },
     // Rewind needs Copilot to snapshot file changes per turn.
-    enableFileChangeTracking: !config.utility,
-    infiniteSessions: config.utility
-      ? { enabled: false }
-      : { enabled: true, ...(config.backgroundCompactionThreshold ? { backgroundCompactionThreshold: config.backgroundCompactionThreshold } : {}) },
-    availableTools: config.utility ? [] : undefined,
-    skipCustomInstructions: config.utility,
-    onPermissionRequest: config.utility
-      ? () => ({ kind: "reject" as const })
-      // The safety judge's recommendation (`assistedApproval`), managed policy
-      // and the session-approval data live on the invocation's `promptRequest`.
-      : (request, invocation) => waitFor<CopilotSdk.PermissionRequestResult>(
-        "permission_request",
-        config.chatId,
-        invocation.promptRequest ? { ...request, promptRequest: invocation.promptRequest } : request,
-      ),
-    onUserInputRequest: config.utility
-      ? undefined
-      : (request) => waitFor<UserInputResponse>("user_input_request", config.chatId, request),
-    // An eligible rate limit asks whether to continue on Auto instead of
-    // waiting for the limit to reset.
-    onAutoModeSwitchRequest: config.utility
-      ? undefined
-      : (request) => waitFor<CopilotSdk.AutoModeSwitchResponse>("auto_mode_switch_request", config.chatId, request),
-    // MCP servers can ask the user for structured input (form or URL).
-    onElicitationRequest: config.utility
-      ? undefined
-      : (request) => waitFor<CopilotSdk.ElicitationResult>("elicitation_request", config.chatId, request),
-    onMcpAuthRequest: config.utility
-      ? async () => ({ kind: "cancelled" as const })
-      : (request) => waitFor<McpAuthResult>("mcp_auth_request", config.chatId, request),
-    onExitPlanModeRequest: config.utility ? undefined : (request) => waitFor("exit_plan_request", config.chatId, request),
-    // Plan mode is applied after open through the experimental session mode RPC.
+    filesystem: { trackFileChanges: interactive },
+    state: {
+      infiniteSessions: interactive
+        ? { enabled: true, ...(config.backgroundCompactionThreshold ? { backgroundCompactionThreshold: config.backgroundCompactionThreshold } : {}) }
+        : { enabled: false },
+    },
+    ...(interactive ? {} : { tools: { availableTools: [] }, instructions: { skipCustomInstructions: true } }),
+    permissions: {
+      onRequest: interactive
+        // The safety judge's recommendation (`assistedApproval`), managed policy
+        // and the session-approval data live on the invocation's `promptRequest`.
+        ? (request, invocation) => waitFor<CopilotSdk.PermissionRequestResult>(
+          "permission_request",
+          config.chatId,
+          invocation.promptRequest ? { ...request, promptRequest: invocation.promptRequest } : request,
+        )
+        : () => ({ kind: "reject" as const }),
+      // The level's permission mode is in place before the first turn, so a
+      // resumed session never runs in the mode it was saved with (runtime
+      // 1.0.112+). Plan mode, and the check of what Copilot accepted, still
+      // follow after open (applyPermissionMode).
+      ...(interactive && config.permissionMode ? { mode: copilotPermissionMode(config.permissionMode) } : {}),
+    },
+    ...(interactive ? {
+      interaction: {
+        onUserInputRequest: (request) => waitFor<UserInputResponse>("user_input_request", config.chatId, request),
+        // An eligible rate limit asks whether to continue on Auto instead of
+        // waiting for the limit to reset.
+        onAutoModeSwitchRequest: (request) => waitFor<CopilotSdk.AutoModeSwitchResponse>("auto_mode_switch_request", config.chatId, request),
+        // MCP servers can ask the user for structured input (form or URL).
+        onElicitationRequest: (request) => waitFor<CopilotSdk.ElicitationResult>("elicitation_request", config.chatId, request),
+        onExitPlanModeRequest: (request) => waitFor("exit_plan_request", config.chatId, request),
+      },
+    } : {}),
   };
 }
 
@@ -210,15 +291,19 @@ function watchSession(chatId: string, session: Session): void {
 
 async function initialize(payload: CopilotSdkWorkerInit): Promise<unknown> {
   const sdk = await loadCopilotSdk();
-  customProvider = providerFromEnv(payload.baseEnv);
+  customRoute = customRouteFromEnv(payload.baseEnv);
   client = new sdk.CopilotClient({
-    connection: sdk.RuntimeConnection.forStdio({
+    // CLI-like tools and defaults; SDK 2 has no default mode, and 1.x behaved like this.
+    mode: "coding-agent",
+    // A child process, never SDK 2's default of hosting the runtime inside this
+    // worker: ADE runs its own pinned runtime with its own env and home.
+    runtime: sdk.RuntimeConnection.forSpawnedStdio({
       path: payload.cliPath,
       env: Object.fromEntries(Object.entries(payload.baseEnv).filter((entry): entry is [string, string] => typeof entry[1] === "string")),
+      baseDirectory: payload.baseDirectory,
     }),
-    baseDirectory: payload.baseDirectory,
-    useLoggedInUser: true,
-    logLevel: "error",
+    github: { useLoggedInUser: true },
+    observability: { logLevel: "error" },
   });
   try {
     await client.start();
@@ -240,8 +325,9 @@ async function dispatch(req: CopilotSdkWorkerRequest): Promise<unknown> {
     const waiter = waiters.get(req.payload.waiterId);
     if (waiter) {
       const result = req.type === "respond_user_input" ? req.payload.response : req.payload.result;
-      waiter.resolve(result);
       waiters.delete(req.payload.waiterId);
+      const byPerson = "byPerson" in req.payload && req.payload.byPerson === true && COPILOT_PERSON_ATTRIBUTED_WAITERS.has(waiter.type);
+      waiter.resolve(byPerson ? (await loadCopilotSdk()).createAttributedResult(result as never, PERSON_DECISION) : result);
     }
     return {};
   }
@@ -261,8 +347,9 @@ async function dispatch(req: CopilotSdkWorkerRequest): Promise<unknown> {
   if (req.type === "models") return client.listModels();
   if (req.type === "account_quota") return client.rpc.account.getQuota(req.payload?.gitHubToken ? { gitHubToken: req.payload.gitHubToken } : {});
   if (req.type === "create" || req.type === "resume") {
-    const config = sessionConfig(req.payload);
-    const session = req.type === "resume" && req.payload.sessionId
+    const resume = req.type === "resume" && Boolean(req.payload.sessionId);
+    const config = sessionConfig(req.payload, resume);
+    const session = resume && req.payload.sessionId
       ? await client.resumeSession(req.payload.sessionId, { ...config, continuePendingWork: false })
       : await client.createSession(config);
     const { mode: permissionMode, error: permissionError } = await applyPermissionMode(session, req.payload.chatId, req.payload.permissionMode);

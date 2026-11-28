@@ -1,13 +1,24 @@
 import type { AgentChatContextUsage, AgentChatEvent } from "../../../shared/types";
 import { asRecord as record, finiteNumberOrNull as number, redactSecrets } from "../shared/utils";
-import { copilotUpdateRequiredMessage } from "./copilotSdkPool";
+import { copilotModelUnavailableMessage, copilotUpdateRequiredMessage } from "./copilotSdkPool";
 
 function text(value: unknown): string | null {
   return typeof value === "string" && value.length ? value : null;
 }
 
 export type CopilotSdkEventMapperState = {
-  toolNames: Map<string, { name: string; args: unknown; mcp?: { server: string; tool: string } }>;
+  /** `command` is set for a shell call, which shows as a command row. */
+  toolNames: Map<string, { name: string; args: unknown; mcp?: { server: string; tool: string }; command?: string }>;
+  /**
+   * A running shell call's output so far: runtime 1.0.117 sends append-only
+   * `tool.shell_output` chunks. A running tool row shows the latest result
+   * whole, so it gets the joined text (its last
+   * COPILOT_LIVE_SHELL_OUTPUT_MAX_CHARS); a command row appends each chunk, and
+   * its completion is matched against the joined text. `length` is the whole
+   * joined length, which is the command row's length; `overflowed` is set once
+   * the joined text lost its start to that cap.
+   */
+  shellOutput: Map<string, CopilotLiveShellOutput>;
   inputTokens: number;
   outputTokens: number;
   cacheReadTokens: number;
@@ -35,6 +46,7 @@ export type CopilotSdkEventMapperState = {
 export function createCopilotSdkEventMapperState(): CopilotSdkEventMapperState {
   return {
     toolNames: new Map(),
+    shellOutput: new Map(),
     inputTokens: 0,
     outputTokens: 0,
     cacheReadTokens: 0,
@@ -181,6 +193,103 @@ const ROOT_ONLY_EVENTS = new Set([
   "abort",
 ]);
 
+/** How much of a running shell call's output each live update carries. */
+const COPILOT_LIVE_SHELL_OUTPUT_MAX_CHARS = 64_000;
+
+/**
+ * Copilot's shell tools (`powershell` on Windows, `bash` elsewhere; arguments
+ * `{ command, description }` in runtimes 1.0.112 and 1.0.117). They show as
+ * command rows, with the command line and exit code, as Codex's and Muse's do.
+ */
+const COPILOT_SHELL_TOOLS = new Set(["powershell", "bash"]);
+
+/**
+ * Copilot tools that are another provider's tool under a different name,
+ * shown as that tool so the row names its target: `view` takes `{ path }`.
+ */
+const COPILOT_TOOL_ALIASES: Record<string, string> = { view: "Read" };
+
+/** The line Copilot ends a shell result with: `<shellId: 0 completed with exit code 3>`. */
+const COPILOT_SHELL_TRAILER = /\r?\n?<shellId: [^>\n]*>\s*$/;
+
+/** A shell result without Copilot's trailer, and the exit code the trailer names. */
+function splitCopilotShellTrailer(output: string): { output: string; exitCode: number | null } {
+  const trailer = output.match(COPILOT_SHELL_TRAILER)?.[0];
+  if (!trailer) return { output, exitCode: null };
+  const code = trailer.match(/exit code (-?\d+)/)?.[1];
+  return { output: output.slice(0, -trailer.length), exitCode: code != null ? Number(code) : null };
+}
+
+/** The exit code of a finished shell call: `shellExecution`, then the result's `shell_exit` part. */
+function copilotShellExitCode(data: Record<string, unknown>, result: Record<string, unknown> | null): number | null {
+  const direct = number(record(data.shellExecution)?.exitCode);
+  if (direct != null) return direct;
+  const contents = Array.isArray(result?.contents) ? result.contents : [];
+  for (const part of contents) {
+    const entry = record(part);
+    if (entry?.type === "shell_exit" && number(entry.exitCode) != null) return number(entry.exitCode);
+  }
+  return null;
+}
+
+function copilotShellCwd(result: Record<string, unknown> | null): string {
+  const contents = Array.isArray(result?.contents) ? result.contents : [];
+  for (const part of contents) {
+    const cwd = text(record(part)?.cwd);
+    if (cwd) return cwd;
+  }
+  return "";
+}
+
+/** A running shell call's joined chunks, as the mapper state keeps them. */
+type CopilotLiveShellOutput = { text: string; length: number; overflowed: boolean };
+
+/**
+ * The outputs the running command events for one chunk carry. A command row
+ * appends each running event's output, except that an output starting with the
+ * row's whole text replaces it (`mergeWorkLogOutput`, which also takes a full
+ * resend). A chunk can be read that way only when it is at least as long as
+ * the row and starts with it (chunks `x\n`, `x\n`), so:
+ *
+ * - a chunk shorter than the row's text, or the first one, goes as it is;
+ * - a chunk that starts with the whole known text goes as text plus chunk,
+ *   which the row takes as a replace with the same result as an append;
+ * - once the kept text was cut to COPILOT_LIVE_SHELL_OUTPUT_MAX_CHARS, the row
+ *   is longer than that cap and its start is unknown, so a chunk at least as
+ *   long as the row goes in pieces of at most the cap, each shorter than the
+ *   row.
+ */
+function copilotLiveShellOutputs(delta: string, live: CopilotLiveShellOutput | undefined): string[] {
+  if (!delta) return [];
+  const length = live?.length ?? 0;
+  if (!live || delta.length < length) return [delta];
+  if (!live.overflowed) return [delta.startsWith(live.text) ? `${live.text}${delta}` : delta];
+  const pieces: string[] = [];
+  for (let at = 0; at < delta.length; at += COPILOT_LIVE_SHELL_OUTPUT_MAX_CHARS) {
+    pieces.push(delta.slice(at, at + COPILOT_LIVE_SHELL_OUTPUT_MAX_CHARS));
+  }
+  return pieces;
+}
+
+/**
+ * The output a finished command event carries. A command row appends a
+ * running event's output and lets a later output replace it only when that
+ * output starts with what the row holds (`mergeWorkLogOutput`): Codex streams
+ * deltas and finishes with the whole output. Copilot's result is not always
+ * the joined chunks (1.0.117 ends the chunks `aedfdabb5\n` and the result
+ * `aedfdabb5`), and anything else would be appended after them.
+ */
+function copilotCompletedShellOutput(result: string, live: CopilotLiveShellOutput | undefined): string {
+  // No live chunks: the row is empty and the result is all of it.
+  if (!live?.text) return result;
+  // Too long to know what the row starts with: it keeps what it streamed.
+  if (live.overflowed) return "";
+  // The result extends what streamed: it replaces it.
+  if (result.startsWith(live.text)) return result;
+  // Otherwise the row's own text, which replaces it with itself.
+  return live.text;
+}
+
 export function mapCopilotSdkEvent(event: unknown, args: { turnId: string; state: CopilotSdkEventMapperState }): AgentChatEvent[] {
   const root = record(event);
   const data = record(root?.data) ?? {};
@@ -228,18 +337,36 @@ export function mapCopilotSdkEvent(event: unknown, args: { turnId: string; state
       const server = text(data.mcpServerName);
       const tool = text(data.mcpToolName);
       if (!id) return [];
-      state.toolNames.set(id, { name: server && tool ? `${server}:${tool}` : name, args: data.arguments ?? {}, ...(server && tool ? { mcp: { server, tool } } : {}) });
-      return [{ type: "tool_call", tool: server && tool ? `${server}:${tool}` : name, args: data.arguments ?? {}, itemId: id, turnId, ...(server && tool ? { mcp: { server, tool } } : {}) }];
+      if (!server && COPILOT_SHELL_TOOLS.has(name)) {
+        const command = text(record(data.arguments)?.command) ?? "";
+        state.toolNames.set(id, { name, args: data.arguments ?? {}, command });
+        return [{ type: "command", command, cwd: "", output: "", itemId: id, turnId, status: "running" }];
+      }
+      const shown = server && tool ? `${server}:${tool}` : COPILOT_TOOL_ALIASES[name] ?? name;
+      state.toolNames.set(id, { name: shown, args: data.arguments ?? {}, ...(server && tool ? { mcp: { server, tool } } : {}) });
+      return [{ type: "tool_call", tool: shown, args: data.arguments ?? {}, itemId: id, turnId, ...(server && tool ? { mcp: { server, tool } } : {}) }];
     }
     case "tool.execution_complete": {
       const id = text(data.toolCallId);
       if (!id) return [];
       const start = state.toolNames.get(id);
+      const live = state.shellOutput.get(id);
       state.toolNames.delete(id);
+      state.shellOutput.delete(id);
       const failed = data.success === false || text(data.status) === "failed";
       const result = record(data.result);
       const error = record(data.error);
-      const resultText = text(result?.detailedContent) ?? text(result?.content) ?? text(error?.message) ?? text(data.textOutput) ?? "";
+      if (start?.command !== undefined) {
+        const shell = splitCopilotShellTrailer(text(result?.content) ?? text(result?.detailedContent) ?? text(error?.message) ?? "");
+        const exitCode = copilotShellExitCode(data, result) ?? shell.exitCode;
+        return [{
+          type: "command", command: start.command, cwd: copilotShellCwd(result), output: copilotCompletedShellOutput(shell.output, live), itemId: id, turnId,
+          exitCode, status: failed || (exitCode != null && exitCode !== 0) ? "failed" : "completed",
+        }];
+      }
+      // `view`'s detailed content is a diff header around the file; its content is the file.
+      const resultText = (start?.name === "Read" ? text(result?.content) : null)
+        ?? text(result?.detailedContent) ?? text(result?.content) ?? text(error?.message) ?? text(data.textOutput) ?? "";
       const out: AgentChatEvent[] = [{ type: "tool_result", tool: start?.name ?? text(data.toolName) ?? "tool", result: resultText, itemId: id, turnId, status: failed ? "failed" : "completed", ...(start?.mcp ? { mcp: start.mcp } : {}) }];
       const edits = Array.isArray(data.fileEdits) ? data.fileEdits : [];
       for (const raw of edits) {
@@ -318,7 +445,7 @@ export function mapCopilotSdkEvent(event: unknown, args: { turnId: string; state
     }
     case "session.error": {
       // An organisation policy that needs a newer Copilot gets precise words.
-      const message = copilotUpdateRequiredMessage(data) ?? text(data.message) ?? "Copilot reported a runtime error.";
+      const message = copilotUpdateRequiredMessage(data) ?? copilotModelUnavailableMessage(text(data.message)) ?? text(data.message) ?? "Copilot reported a runtime error.";
       const remediation = COPILOT_REMEDIATIONS[text(data.remediation) ?? ""] ?? null;
       const detail = [remediation, text(data.url), copilotErrorDiagnostics(data)].filter(Boolean).join("\n");
       const error: Extract<AgentChatEvent, { type: "error" }> = {
@@ -360,13 +487,28 @@ export function mapCopilotSdkEvent(event: unknown, args: { turnId: string; state
     case "tool.execution_progress": {
       const id = text(data.toolCallId); const start = id ? state.toolNames.get(id) : undefined;
       const progress = text(data.progressMessage);
+      // A command row shows its output, not progress lines.
+      if (start?.command !== undefined) return [];
       return id && progress ? [{ type: "tool_result", tool: start?.name ?? "tool", result: progress, itemId: id, turnId, status: "running", ...(start?.mcp ? { mcp: start.mcp } : {}) }] : [];
     }
-    case "tool.shell_output":
-    case "tool.execution_partial_result": {
+    case "tool.shell_output": {
       const id = text(data.toolCallId); const start = id ? state.toolNames.get(id) : undefined;
-      const output = text(data.text) ?? text(data.partialOutput);
-      return id && output ? [{ type: "tool_result", tool: start?.name ?? "shell", result: output, itemId: id, turnId, status: "running", ...(start?.mcp ? { mcp: start.mcp } : {}) }] : [];
+      const chunk = typeof data.text === "string" ? data.text : "";
+      if (!id || !chunk) return [];
+      // The trailer is the result's, but a chunk must never show it either.
+      const delta = splitCopilotShellTrailer(chunk).output;
+      const previous = state.shellOutput.get(id);
+      const joined = `${previous?.text ?? ""}${delta}`;
+      const overflowed = previous?.overflowed === true || joined.length > COPILOT_LIVE_SHELL_OUTPUT_MAX_CHARS;
+      state.shellOutput.set(id, { text: joined.slice(-COPILOT_LIVE_SHELL_OUTPUT_MAX_CHARS), length: (previous?.length ?? 0) + delta.length, overflowed });
+      const command = start?.command;
+      if (command !== undefined) {
+        // A command row appends what each running event carries (as Codex's deltas).
+        return copilotLiveShellOutputs(delta, previous)
+          .map((output): AgentChatEvent => ({ type: "command", command, cwd: "", output, itemId: id, turnId, status: "running" }));
+      }
+      const shown = joined.slice(-COPILOT_LIVE_SHELL_OUTPUT_MAX_CHARS);
+      return [{ type: "tool_result", tool: start?.name ?? "shell", result: shown, itemId: id, turnId, status: "running", ...(start?.mcp ? { mcp: start.mcp } : {}) }];
     }
     case "subagent.started": {
       const id = text(root.agentId) ?? text(data.agentId) ?? text(data.toolCallId);
@@ -385,6 +527,46 @@ export function mapCopilotSdkEvent(event: unknown, args: { turnId: string; state
     default:
       return [];
   }
+}
+
+const GOAL_BLOCKER_REASONS: Record<string, string> = {
+  permission_required: "it needed a permission it was not given",
+  repeated_attempt: "it kept asking for a permission that was denied",
+  attempts_exhausted: "it ran out of ways to go on without a denied permission",
+  permission_denied: "a permission it asked for was denied",
+  responder_unavailable: "no one was there to answer its permission request",
+  permission_recovery_run_limit: "too many of its requests were denied",
+};
+
+const BLOCKED_PERMISSION_KINDS: Record<string, string> = {
+  shell: "shell commands",
+  write: "file edits",
+  read: "file reads",
+  url: "web access",
+  mcp: "MCP tools",
+  memory: "memory",
+};
+
+/**
+ * Why a Copilot goal stopped, in plain words, from `session.task_complete`'s
+ * `blocker` and `blockedActions` (runtime 1.0.112): the reason and the kinds
+ * of action that stayed blocked. Null when the event says nothing about it.
+ */
+export function copilotGoalBlockedDetail(data: unknown): string | null {
+  const event = record(data);
+  if (!event) return null;
+  const blocker = record(event.blocker);
+  const reason = GOAL_BLOCKER_REASONS[text(blocker?.reason) ?? ""] ?? null;
+  const kinds = [...new Set((Array.isArray(event.blockedActions) ? event.blockedActions : [])
+    .map((action) => text(record(action)?.permissionKind))
+    .filter((kind): kind is string => Boolean(kind))
+    .map((kind) => BLOCKED_PERMISSION_KINDS[kind] ?? kind))];
+  const runtimeReason = text(event.reason);
+  const parts = [
+    reason ? `Copilot stopped because ${reason}.` : runtimeReason ? `Copilot stopped: ${runtimeReason}.` : null,
+    kinds.length ? `Blocked: ${kinds.join(", ")}.` : null,
+  ].filter((part): part is string => Boolean(part));
+  return parts.length ? parts.join(" ") : null;
 }
 
 export function copilotSdkDoneUsage(state: CopilotSdkEventMapperState): NonNullable<Extract<AgentChatEvent, { type: "done" }>['usage']> {

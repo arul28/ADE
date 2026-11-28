@@ -2209,11 +2209,12 @@ describe("createAgentChatService", () => {
     });
 
     // Claude Code keeps a slow WebFetch running, and moves a running Bash
-    // command to the background, only for a person's "now".
+    // command to the background, only for a person's "now". Anything else is
+    // marked synthetic, so auto mode never reads it as the person's intent.
     it.each([
-      { sender: "a person", sentByUser: true, origin: { kind: "human" } },
-      { sender: "an agent", sentByUser: undefined, origin: undefined },
-    ])("dispatchSteer mode:'interrupt' uses Claude priority-now without tearing down the query ($sender)", async ({ sentByUser, origin }) => {
+      { sender: "a person", sentByUser: true, origin: { kind: "human" }, isSynthetic: undefined },
+      { sender: "an agent", sentByUser: undefined, origin: undefined, isSynthetic: true },
+    ])("dispatchSteer mode:'interrupt' uses Claude priority-now without tearing down the query ($sender)", async ({ sentByUser, origin, isSynthetic }) => {
       const events: AgentChatEventEnvelope[] = [];
       const send = vi.fn().mockResolvedValue(undefined);
       const setPermissionMode = vi.fn().mockResolvedValue(undefined);
@@ -2281,6 +2282,7 @@ describe("createAgentChatService", () => {
         .find((arg: any) => arg?.priority === "now" && arg?.shouldQuery === true);
       expect(interruptPayload).toBeDefined();
       expect(interruptPayload.origin).toEqual(origin);
+      expect(interruptPayload.isSynthetic).toBe(isSynthetic);
       expect(queryInterrupt).not.toHaveBeenCalled();
 
       await service.interrupt({ sessionId: session.id });

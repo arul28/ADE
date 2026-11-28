@@ -1,6 +1,7 @@
 import {
   clampGenericPermissionMode,
   permissionFieldsForLevel,
+  permissionLevelForDevin,
   permissionLevelForDroid,
   permissionLevelForMuse,
   permissionLevelRank,
@@ -179,7 +180,7 @@ import {
   type LaunchProfile,
   type TrackedCliLaunchCommand,
 } from "../../desktop/src/shared/cliLaunch";
-import type { AgentChatDroidPermissionMode, AgentChatMusePermissionMode, AgentChatPermissionMode, AgentChatRuntimeActor, AgentChatSpawnKind, AgentSpawnLineage, TerminalResumeMetadata, TerminalSessionSummary } from "../../desktop/src/shared/types";
+import type { AgentChatDevinPermissionMode, AgentChatDroidPermissionMode, AgentChatMusePermissionMode, AgentChatPermissionMode, AgentChatRuntimeActor, AgentChatSpawnKind, AgentSpawnLineage, TerminalResumeMetadata, TerminalSessionSummary } from "../../desktop/src/shared/types";
 import type { AdeRuntime } from "./bootstrap";
 import {
   recordUsageInteraction,
@@ -226,6 +227,7 @@ import { APP_CONTROL_CODE_SYNC_ACTIONS, APP_CONTROL_LANE_FREE_ACTIONS } from "..
 import { trackBrainLoopWatchdogCommand, brainPingReply } from "./services/runtime/brainLoopWatchdog";
 import { passesPtyDataFilter, readPtyDataIds } from "./runtimeEventVolume";
 import {
+  AGENT_CHAT_DEVIN_CLI_PERMISSION_MODE_VALUES,
   AGENT_CHAT_DROID_PERMISSION_MODE_VALUES,
   AGENT_CHAT_MUSE_PERMISSION_MODE_VALUES,
   AGENT_CHAT_PERMISSION_MODE_VALUES,
@@ -583,6 +585,7 @@ const TOOL_SPECS: ToolSpec[] = [
         permissionMode: { type: "string", enum: [...AGENT_CHAT_PERMISSION_MODE_VALUES], default: "default" },
         droidPermissionMode: { type: "string", enum: [...AGENT_CHAT_DROID_PERMISSION_MODE_VALUES] },
         musePermissionMode: { type: "string", enum: [...AGENT_CHAT_MUSE_PERMISSION_MODE_VALUES] },
+        devinPermissionMode: { type: "string", enum: [...AGENT_CHAT_DEVIN_CLI_PERMISSION_MODE_VALUES], description: "Devin's own terminal mode (Devin CLI sessions only); wins over permissionMode." },
         copilotPermissionMode: { type: "string", enum: ["plan", "ask", "assisted", "auto-edit", "full-auto"] },
         copilotContextTier: { type: "string", enum: ["default", "long_context"] },
         copilotAutoTier: { type: "string", enum: ["efficiency", "balance", "intelligence"] },
@@ -2397,6 +2400,16 @@ function parseCliSessionMusePermissionMode(value: unknown): AgentChatMusePermiss
   throw new JsonRpcError(
     JsonRpcErrorCode.invalidParams,
     `musePermissionMode must be one of ${AGENT_CHAT_MUSE_PERMISSION_MODE_VALUES.join(", ")}`,
+  );
+}
+
+function parseCliSessionDevinPermissionMode(value: unknown): AgentChatDevinPermissionMode | undefined {
+  const mode = asTrimmedString(value).toLowerCase();
+  if (!mode) return undefined;
+  if ((AGENT_CHAT_DEVIN_CLI_PERMISSION_MODE_VALUES as readonly string[]).includes(mode)) return mode as AgentChatDevinPermissionMode;
+  throw new JsonRpcError(
+    JsonRpcErrorCode.invalidParams,
+    `devinPermissionMode must be one of ${AGENT_CHAT_DEVIN_CLI_PERMISSION_MODE_VALUES.join(", ")}`,
   );
 }
 
@@ -4659,8 +4672,15 @@ function directParentSessionId(runtime: AdeRuntime, sessionId: string): string |
 function withTrustedAgentProvenance(
   runtime: AdeRuntime,
   session: SessionState,
-  chatArgs: Record<string, unknown>,
+  rawChatArgs: Record<string, unknown>,
 ): Record<string, unknown> {
+  // `sentByUser` says a person typed this. Claude reads a message without it
+  // as not the person's words (auto mode, titles), so only the desktop, which
+  // sends what its person typed, may say it. An agent, a CTO, another brain or
+  // a plain `ade` shell (which may be an agent's) is not believed. The phone
+  // and web client reach the chat over sync, which stamps it itself.
+  const { sentByUser: callerSentByUser, ...chatArgs } = rawChatArgs;
+  if (callerSentByUser === true && mayUseUserOnlyActions(session)) chatArgs.sentByUser = true;
   const callerSessionId = asOptionalTrimmedString(session.identity.chatSessionId);
   const targetSessionId = asOptionalTrimmedString(chatArgs.sessionId);
   const existingMetadata = isRecord(chatArgs.metadata) ? { ...chatArgs.metadata } : {};
@@ -7900,7 +7920,12 @@ async function runTool(args: {
       // capped at its own chat's permission level; the user's clients are not.
       // Positional args would skip the stamp, so a non-user caller must send
       // one object.
-      if (!isUserClient && (argsList || hasScalarArg)) {
+      // A card answer is the person's only from the desktop (the phone and web
+      // reach it over sync, which never sets the flag below). A plain `ade`
+      // shell may be an agent's, as for `sentByUser`: its answer is delivered
+      // but not attributed to the person.
+      const unattributedAnswer = action === "respondToInput" && !mayUseUserOnlyActions(session);
+      if ((!isUserClient || unattributedAnswer) && (argsList || hasScalarArg)) {
         throw new JsonRpcError(
           JsonRpcErrorCode.invalidParams,
           `run_ade_action:chat.${action} takes one object argument.`,
@@ -7908,6 +7933,10 @@ async function runTool(args: {
       }
       const actor = await callerRuntimeActor(runtime, session, isUserClient);
       scopedObjectArgs = stampChatRuntimeActor(action, scopedObjectArgs, actor);
+      if (action === "respondToInput") {
+        const { unattributed: _callerSent, ...answerArgs } = scopedObjectArgs;
+        scopedObjectArgs = unattributedAnswer ? { ...answerArgs, unattributed: true } : answerArgs;
+      }
       if (action === "launchCli" && actor?.kind === "agent") {
         // A terminal agent has no chat record to clamp later, so its
         // permission word (full-auto when omitted) is capped here.
@@ -8065,6 +8094,13 @@ async function runTool(args: {
         "musePermissionMode is only supported for Muse CLI sessions.",
       );
     }
+    const requestedDevinPermissionMode = parseCliSessionDevinPermissionMode(toolArgs.devinPermissionMode);
+    if (requestedDevinPermissionMode && provider !== "devin") {
+      throw new JsonRpcError(
+        JsonRpcErrorCode.invalidParams,
+        "devinPermissionMode is only supported for Devin CLI sessions.",
+      );
+    }
     const orchestrationParentSessionId = toolArgs.orchestrationParentSessionId == null
       ? null
       : assertNonEmptyString(toolArgs.orchestrationParentSessionId, "orchestrationParentSessionId");
@@ -8110,7 +8146,8 @@ async function runTool(args: {
       : null;
     const permissionNamed = Boolean(asOptionalTrimmedString(toolArgs.permissionMode))
       || Boolean(requestedDroidPermissionMode)
-      || Boolean(requestedMusePermissionMode);
+      || Boolean(requestedMusePermissionMode)
+      || Boolean(requestedDevinPermissionMode);
     // Nothing named: the CLI starts where a chat launched the same way would
     // (a full-auto parent's subagent follows it; otherwise the project's
     // default, full access when unconfigured). The ceiling below still caps it.
@@ -8131,6 +8168,11 @@ async function runTool(args: {
       && permissionLevelRank(permissionLevelForMuse(requestedMusePermissionMode)) > permissionLevelRank(cliCeiling)
       ? permissionFieldsForLevel("muse", cliCeiling).musePermissionMode
       : requestedMusePermissionMode;
+    // Same ceiling rule for Devin's own terminal mode.
+    const devinPermissionMode = cliCeiling && requestedDevinPermissionMode
+      && permissionLevelRank(permissionLevelForDevin(requestedDevinPermissionMode)) > permissionLevelRank(cliCeiling)
+      ? permissionFieldsForLevel("devin", cliCeiling).devinPermissionMode
+      : requestedDevinPermissionMode;
     // A parentless CLI launched by a bound agent records who launched it. This
     // is a passive fact: it does not nest the session or wake the launcher.
     // The CTO is not an agent launcher, so it records nothing here.
@@ -8242,6 +8284,7 @@ async function runTool(args: {
         ...(spawnLineage ? { spawnLineage } : {}),
         ...(droidPermissionMode ? { droidPermissionMode } : {}),
         ...(musePermissionMode ? { musePermissionMode } : {}),
+        ...(devinPermissionMode ? { devinPermissionMode } : {}),
         sessionId: preassignedSessionId,
         model,
         reasoningEffort,
@@ -8304,7 +8347,13 @@ async function runTool(args: {
       ...launchFields,
     });
 
-    const initialInputWritten = Boolean(initialInput && isCliProvider(provider));
+    // True only when the prompt rode the launch's command line. A prompt the
+    // terminal types once the CLI's prompt shows has not landed yet when this
+    // returns, and may never (a dialog nobody answers): `initialInputPending`.
+    const initialInputPending = Boolean(
+      initialInput && isCliProvider(provider) && launchFields.initialInput !== undefined,
+    );
+    const initialInputWritten = Boolean(initialInput && isCliProvider(provider)) && !initialInputPending;
 
     const autoTitleApplied = Boolean(initialInputMeta.promptTitle) && title === initialInputMeta.promptTitle;
     if (initialInputMeta.goal || autoTitleApplied) {
@@ -8344,11 +8393,13 @@ async function runTool(args: {
       permissionMode,
       droidPermissionMode: droidPermissionMode ?? null,
       musePermissionMode: musePermissionMode ?? null,
+      ...(provider === "devin" ? { devinPermissionMode: devinPermissionMode ?? null } : {}),
       model: provider === "claude" ? model ?? null : null,
       ptyId: created.ptyId,
       sessionId: created.sessionId,
       startupCommand: launchFields.startupCommand ?? null,
       initialInputWritten,
+      initialInputPending,
       session: enrichedSession ?? null,
     };
   }

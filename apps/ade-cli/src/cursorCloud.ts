@@ -230,6 +230,17 @@ function resolveApiKey(args: Args): string | undefined {
   return undefined;
 }
 
+/**
+ * `ade cursor cloud` uses `--api-key`, then `CURSOR_API_KEY`, then the Cursor
+ * sign-in. `@cursor/sdk` 1.4+ reads `GROK_BUILD_API_KEY` (any case) ahead of the
+ * sign-in, so this one-shot command drops it before the SDK can see it.
+ */
+function dropSdkOnlyApiKeyEnv(env: NodeJS.ProcessEnv = process.env): void {
+  for (const key of Object.keys(env)) {
+    if (key.toUpperCase() === "GROK_BUILD_API_KEY") delete env[key];
+  }
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
 }
@@ -324,6 +335,7 @@ async function listCursorCloudPages<T>(
 export async function runCursorCloud(args: Args, outputMode: CursorOutputMode): Promise<CursorCloudExecutionResult> {
   const cleaned = [...args];
   const apiKey = resolveApiKey(cleaned);
+  dropSdkOnlyApiKeyEnv();
   const output: CursorOutputMode = readFlag(cleaned, ["--text"]) ? "text" : readFlag(cleaned, ["--json"]) ? "json" : outputMode;
   const pretty = readFlag(cleaned, ["--compact"]) ? false : true;
   const opts: CursorCloudOptions = { apiKey, output, pretty };

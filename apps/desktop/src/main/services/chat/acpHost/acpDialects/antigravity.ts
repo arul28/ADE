@@ -14,8 +14,9 @@
  * ## Spawn
  *
  * - `agy acp --disable-telemetry`.
- * - `AGY_CLI_DISABLE_AUTO_UPDATE=1` (from `pinnedToolSpawnEnv.ts`, through the
- *   chat runtime env): the CLI must not replace ADE's pinned bytes.
+ * - `AGY_CLI_DISABLE_AUTO_UPDATE=true` (from `pinnedToolSpawnEnv.ts`, through
+ *   the chat runtime env): the CLI must not replace ADE's pinned bytes. Only
+ *   the TUI runs the updater; `agy acp` does not.
  * - TMPDIR (TEMP and TMP on Windows) = an ADE-owned per-launch directory, so
  *   anything the CLI unpacks is removed on exit (`acpScratchDirs.ts`).
  * - BROWSER = a command that exits 0 and opens nothing, so a sign-in the
@@ -23,9 +24,10 @@
  * - Google credential variables are removed and only the recorded method's
  *   are put back (`antigravityCredentialEnv`).
  *
- * ## Verified (2026-11-11, agy 1.5.6, Windows x64)
+ * ## Verified (2026-11-11, agy 1.5.6, Windows x64; re-checked 2026-11-28 on 1.5.19)
  *
- * `fixtures/antigravity.initialize.json` holds the captured `initialize`.
+ * `fixtures/antigravity.initialize.json` holds the captured `initialize`
+ * (1.5.19; the same as 1.5.6 apart from the version).
  *
  * 1. ACP v1. `authMethods`: oauth-personal, oauth-business, gemini-api-key,
  *    agent-platform. `authenticate` opens the OS browser by itself and waits
@@ -33,31 +35,46 @@
  *    it for the Google account.
  * 2. `sessionCapabilities`: resume, close, load, list, additionalDirectories.
  *    With `session/close`, chats in one lane share one process.
- * 3. No `mcpCapabilities`: MCP servers reach it over stdio only.
+ * 3. No `mcpCapabilities`: MCP servers reach it over stdio only (1.5.19: a
+ *    stdio server's tool ran; output over about 10 KB is cut to a note that
+ *    names the file holding all of it).
  * 4. Session modes `default`, `accept-edits`, `plan`, and `auto` (1.5.4+,
  *    not for Gemini Enterprise accounts). There is no full-access mode: a
- *    Full access chat runs in `default` and ADE answers each request.
- * 5. Unauthenticated `session/new` is -32000 "Authentication required".
+ *    Full access chat runs in `default` and ADE answers each request. A new
+ *    ACP session opens in `default` even where the terminal's default is Auto
+ *    (1.5.7+) and with `agentMode: "auto"` saved (1.5.19).
+ * 5. Unauthenticated `session/new` is -32000 "Authentication required" (1.5.6).
  * 6. 1.5.1+ offers every model on the account to every ACP client.
  *
- * Signed in (Google account, same day):
+ * Signed in (Google account):
  *
  * 7. Config options `model` (Gemini, Claude and GPT-OSS models on the
- *    account), `thought_level` (low, medium, high) and `mode`.
- * 8. `_meta.antigravity.systemPrompt.append` reaches the model.
+ *    account), `thought_level` (1.5.19: low, medium, high, xhigh) and `mode`.
+ *    `thought_level` lists the current model's levels and is absent for a
+ *    model with none (Claude, GPT-OSS). `session/new` also lists every full
+ *    id under `models` (`gemini-3.8-flash-low`), which is where each model's
+ *    levels come from (`antigravityModelEfforts`).
+ * 8. `_meta.antigravity.systemPrompt.append` reaches the model (1.5.6).
  * 9. The prompt result carries `usage`; `inputTokens` leaves out the cached
- *    tokens (`antigravityUsage`). No `usage_update`.
- * 10. `plan` does not edit; `default` asks before an edit and a command.
+ *    tokens (`antigravityUsage`; 1.5.19 the same). Since 1.5.8 `usage_update`
+ *    (`used`, `size`) also comes, at session start and after each model call,
+ *    the last one before the prompt result (so `usageUpdateAfterTurn` is false).
+ * 10. `plan` does not edit (1.5.6); `default` asks before an edit and a
+ *     command (1.5.19).
  * 11. A quota or Google API error ends the turn as `end_turn` with the error
- *     as text; the session log's last step is the error
- *     (`antigravityTurnOutcome.ts`). An exhausted quota is `refusal`.
+ *     as text (1.5.19: empty text); the session log's last step is the error
+ *     (`antigravityTurnOutcome.ts`). An exhausted quota is `refusal` (1.5.6).
  * 12. Tool calls: the permission options are only `allow` (allow_once) and
- *     `deny` (reject_once). Edit and command quirks are corrected in
+ *     `deny` (reject_once) (1.5.19). Edit and command quirks are corrected in
  *     `antigravitySessionUpdates.ts`. `ask_question` ends the turn with the
  *     question and its options as text; the next message is the answer.
- *     `invoke_subagent` returns at once and the subagent runs on in the
- *     background; its result reaches the agent, not ACP, so the agent's
- *     reply waits for the next prompt.
+ * 13. `invoke_subagent` returns at once, but since 1.5.15 the turn stays open
+ *     until non-daemon subagents and background tasks finish, and agy's reply
+ *     to a result streams in that turn. Work after a turn (a daemon task
+ *     waking the agent) comes over ACP as it happens (1.5.10). A subagent's
+ *     own steps never reach ACP, only its tool calls that need approval, on
+ *     the parent's session; subagent cards come from the logs
+ *     (`antigravityChildWork.ts`).
  */
 
 import {
@@ -71,6 +88,7 @@ import {
   type AcpSpawnPlan,
 } from "../acpHostTypes";
 import {
+  ACP_EFFORT_LADDER,
   ADE_CLIENT_INFO,
   inlineImagePrompt,
   readAcpPromptUsage,
@@ -92,9 +110,34 @@ import type { AntigravityAuthMethod } from "../../../../../shared/types/config";
 export const ANTIGRAVITY_CONFIG_OPTION_IDS = ["mode", "model", "thought_level"] as const;
 
 /**
- * agy reports `inputTokens` without the cached part (1.5.6: `totalTokens` =
- * input + cachedRead + output), while ADE's reader takes the ACP reading, in
- * which the cached tokens are part of the input. Add them back first.
+ * Each model's effort levels, from the full ids `session/new` lists under
+ * `models.availableModels`: `gemini-3.8-flash` takes the levels whose
+ * `gemini-3.8-flash-<level>` is listed, and a model with none listed (Claude,
+ * GPT-OSS) takes no effort. That matters: `agy --effort` on such a model makes
+ * agy drop the model and run the account's default (1.5.6 and 1.5.19). Empty
+ * when the field is missing, so the caller keeps what it knew.
+ */
+export function antigravityModelEfforts(models: readonly string[], availableModels: unknown): Map<string, string[]> {
+  const fullIds = new Set<string>();
+  if (Array.isArray(availableModels)) {
+    for (const entry of availableModels) {
+      const id = (entry as { modelId?: unknown } | null)?.modelId;
+      if (typeof id === "string" && id.trim()) fullIds.add(id.trim());
+    }
+  }
+  const efforts = new Map<string, string[]>();
+  if (!fullIds.size) return efforts;
+  for (const model of models) {
+    efforts.set(model, ACP_EFFORT_LADDER.filter((level) => fullIds.has(`${model}-${level}`)));
+  }
+  return efforts;
+}
+
+/**
+ * agy reports `inputTokens` without the cached part (1.5.6 and 1.5.19:
+ * `totalTokens` = input + cachedRead + output), while ADE's reader takes the
+ * ACP reading, in which the cached tokens are part of the input. Add them
+ * back first. A `usage_update` carries only the context size and is read as is.
  */
 const antigravityUsage: AcpUsageBehavior = ({ usageUpdate, promptUsage }) => {
   if (usageUpdate || !promptUsage) return standardAcpUsage({ usageUpdate, promptUsage });
@@ -258,7 +301,7 @@ export const antigravityDialect = defineAcpDialect({
   readsBinaryAttachments: true,
   // `ask_question` ends the turn; the answer is the next message.
   asyncQuestions: antigravityAskQuestions,
-  // Background subagents, read from agy's session logs (antigravityChildWork.ts).
+  // Subagent cards, read from agy's session logs (antigravityChildWork.ts).
   backgroundWork: createAntigravityBackgroundWork,
 
   cancelStyle: "notification",
@@ -318,7 +361,7 @@ export const antigravityDialect = defineAcpDialect({
   mcpInjection: capability(transportGatedMcpInjection),
   imagePrompts: capability(inlineImagePrompt),
   configOptionIds: ANTIGRAVITY_CONFIG_OPTION_IDS,
-  // `thought_level` lists the model's levels (1.5.6: low, medium, high); only a level the session
+  // `thought_level` lists the model's levels (1.5.19: low, medium, high, xhigh); only a level the session
   // offers is sent, and ADE's `none` has no equivalent.
   reasoningEffortOption: {
     configId: "thought_level",

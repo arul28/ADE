@@ -57,12 +57,13 @@ pinned CLI when a pin moves.
 
 Pins: `apps/ade-cli/scripts/pins/<tool>.json`.
 
-| Provider | Pin | Verified scope |
-|---|---|---|
-| grok | 1.0.46 | Handshake, live turn, cancel, permissions (write and execute), close, resume |
-| qwen | 0.25.0 | Handshake, config options, cancel, close; no live turn |
-| kimi | 2.3.1 | Handshake and unauthenticated methods only |
-| devin | 3000.15.14 | Handshake, `session/new`, set mode, unauthenticated prompt (auth error); no login |
+| Provider | Pin | Older version checked | Verified scope | Date |
+|---|---|---|---|---|
+| grok | 1.0.92 | 1.0.46 | Handshake, live turns (image, write, delete), permissions (write and execute), Claude-settings kill switch, close | 2026-11-28 |
+| qwen | 0.28.7 | 0.25.0 | Handshake, config options, resume/load of a 0.25.0 session, cancel, close, fork, stdio MCP injection; no live turn (fake key on a dead loopback endpoint) | 2026-11-28 |
+| kimi | 2.8.1 | 2.3.1 | Handshake, config options, fork/close/resume/load across 2.3.1↔2.8.1 homes, stdio MCP injection (API-key provider on a dead loopback endpoint); no login, no live turn | 2026-11-28 |
+| devin | 3000.15.14 | 3000.11.3 | Handshake, methods without a prompt, set mode, unauthenticated prompt (auth error), signed-in session new/close/delete, each of the five chat modes set and read back, one Ask turn refusing an edit, terminal modes (`--permission-mode` footers, Normal asking before a write, `/ask`, `/plan`); no other signed-in chat turn | 2026-11-28 |
+| antigravity | 1.5.19 | 1.5.6 | Handshake, signed-in turns (edit and command permissions, a subagent, a background and a daemon command, a large read, a stdio MCP tool, cancel, an API error), usage, terminal modes; no resume/load ([antigravity-provider.md](antigravity-provider.md)) | 2026-11-28 |
 
 ## Architecture
 
@@ -77,15 +78,34 @@ quirks, cancel/close/usage behavior and the slash-command allowlist.
   (`<root>/node/bin/node <root>/lib/cli-entry.js --acp`; the script rides
   `binaryArgs`). Never a `.cmd` shim or Electron-as-Node.
 - Caps: loadSession, list/resume, image **and audio**, MCP http/sse, slash via
-  `available_commands_update`. **No `session/close`** (`-32601`): DAEX ends the
-  process (one process per session).
+  `available_commands_update` (0.22.3 through 0.28.7 agree). **No
+  `session/close`** (`-32601`): DAEX ends the process (one process per
+  session). `session/cancel` as a request is `-32601` on 0.22.3, 0.25.0 and
+  0.28.7; DAEX sends the notification.
+- 0.28.7 (checked 2026-11-28 against 0.25.0 in scratch homes): `initialize` is
+  the same apart from the version; it resumes and loads a 0.25.0 session in the
+  same home (mode kept), and `settings.json` stays `"$version": 4`.
+  `session/new` adds a `workflow_mode` option (off/on,
+  `_meta["qwen.workflowMode"]`), which DAEX leaves alone on purpose, and
+  `_meta.generatedUi` (MCP Apps, off until the client sends
+  `clientCapabilities._meta["qwen.mcpAppHost"]`; DAEX does not). Model entries
+  gain `_meta` fields (`authType`, `baseModelId`, `baseUrl`, `envKey`, …); DAEX
+  keeps only id and name. A created but unused session no longer appears in
+  `session/list`. New slash commands `/workflows`, `/pr`, `/autofix-pr`; the
+  bundled `browser-use` and `computer-use` skills are gone. 0.28.7 drops Qwen's
+  own model-loop detection and tool-call cap.
 - Auth: `openai` method (`OPENAI_API_KEY`, `OPENAI_BASE_URL`, or a custom
   provider in `~/.qwen/settings.json`). DAEX never writes that file. The probe
   uses `session/new` as proof (`authenticate` with no key errors even when the
-  key is in settings). Unauthenticated `session/new` → `-32000`.
+  key is in settings). Unauthenticated `session/new` → `-32000`
+  ("Authentication required: Use Qwen Code CLI to authenticate first." through
+  0.25.0, "Authentication required: Use /auth to sign in or configure a model
+  first." on 0.28.7; DAEX matches "authentication required"). The `qwen-oauth`
+  and `qwen-subscription` (0.26.8+, the paid plan) sign-ins happen in the TUI's
+  `/auth`, not over ACP.
 - Config home `QWEN_HOME`; runtime state `QWEN_RUNTIME_DIR`.
 - Config options: `mode`, `model`, `reasoning_effort`. Approval modes
-  plan|default|auto-edit|auto|yolo. 0.25.0 efforts: none|low|medium|high|xhigh
+  plan|default|auto-edit|auto|yolo. 0.25.0 and 0.28.7 efforts: none|low|medium|high|xhigh
   (default marked in `_meta.qwenCode/reasoning.defaultEffort`); `default` is
   still accepted to clear. ACP model ids carry an auth-type suffix
   (`gpt-5.5(openai)`) that DAEX strips to match.
@@ -96,40 +116,64 @@ quirks, cancel/close/usage behavior and the slash-command allowlist.
   `servedModel`, and `subagentUsage` per non-`main` source. Ledger
   `inputTokens` includes cached tokens. `qwen/notify/session/model-update`
   (both spellings registered) names the model after a switch.
-- Account: `qwen-oauth` = subscription; a loopback `baseUrl` = `local` (origin
-  only); else API key.
+- Account: `qwen-oauth` or `qwen-subscription` = subscription (neither is
+  carried to a cloud computer); a loopback `baseUrl` = `local` (origin only);
+  else API key.
 - Tracked CLI: `qwen -i "<prompt>" -m <model> --approval-mode=<m> --session-id
   <uuid>`; resume `--resume <id>` / `--continue`. Never `--yolo` with
   `--approval-mode` (use `--approval-mode=yolo`); never `--session-id` with
-  resume flags. `--append-system-prompt` carries DAEX guidance. On Windows the
-  prompt rides the PTY, not argv.
+  resume flags. `--append-system-prompt` carries DAEX guidance. The flag set and
+  its parse errors are the same on 0.22.3, 0.25.0 and 0.28.7 (0.28.7 only adds
+  flags and subcommands). On Windows the prompt rides the PTY, not argv.
 
 ## Kimi (`kimi acp`, MoonshotAI/kimi-code)
 
 - Spawn: `--model <alias>` and `--plan` / `--auto` / `--yolo` go before `acp`.
-  DAEX's `auto-edit` is refused (no Kimi equivalent).
-- Caps: loadSession, list, resume, `session/close`, delete, fork,
-  additionalDirectories; images, no audio; MCP http/sse. Stdio MCP entries get
-  `runtime_id: "local"` (`acpMcpServersToConfigRecord`).
-- Fork: `session/fork` copies the whole session, refuses mid-turn, takes no cut
-  point. Side chats use it between turns. Sessions are locked to their process
-  (since 2.3.0), so DAEX closes the fork in the main process before the side
-  chat resumes it.
+  DAEX's `auto-edit` is refused (no Kimi equivalent). In ACP mode those flags do
+  not change the session's mode (verified on 2.3.1 and 2.8.1); the `mode`
+  config option set after each entry does.
+- Caps (the same on 0.39.1, 2.1.1, 2.3.1 and 2.8.1): loadSession, list, resume,
+  `session/close`, delete, fork, additionalDirectories; images, no audio; MCP
+  http/sse. `fixtures/kimi.initialize.json` is from 2.8.1. With an API-key
+  provider in a scratch home, `session/new`, the config options, fork, close,
+  resume and load answer the same on 2.3.1 and 2.8.1, and each opens the
+  other's sessions.
+- MCP: stdio entries are pinned to the local runtime
+  (`acpMcpServersToConfigRecord`: `runtime_id: "local"` through 2.3.x,
+  `environment_id: "local"` in 2.8.1). Verified on 2.3.1 and 2.8.1: an injected
+  stdio server starts and answers `initialize` and `tools/list`. 2.8.0+ waits
+  for injected servers to connect before answering `session/new` or a resume.
+- Fork: `session/fork` copies the whole session and takes no cut point. Through
+  2.3.x it refuses mid-turn; 2.8.1 forks a running session from a history
+  snapshot and refuses only during another history operation (binary read; not
+  live-verified). Side chats still use it between turns. Sessions are locked to
+  their process (since 2.3.0), so DAEX closes the fork in the main process
+  before the side chat resumes it.
+- Compaction: Kimi reports a finished compaction as one `agent_message_chunk`
+  ("Compaction completed." plus messages compacted and tokens before/after).
+  The dialect's `normalizeSessionUpdate` turns exactly that chunk into a
+  completed `compaction_update`, so DAEX shows a compaction divider instead of
+  the text. Its "Compacting conversation context." start line stays text.
 - Config options: `mode`, `model` (catalog aliases like `kimi-code/k3`, equal to
   DAEX's `providerModelId`), `thinking` (`off` plus the model's levels; sent only
   when offered).
 - Usage: `usage_update` arrives **after** the prompt result, so the host waits
-  up to 250 ms (`ACP_SETTLED_USAGE_WAIT_MS`). The prompt result may carry the
-  ACP `usage` block. Not live-verified (no login on the test machine).
+  up to 250 ms (`ACP_SETTLED_USAGE_WAIT_MS`; the same code in 2.3.1 and 2.8.1).
+  The prompt result may carry the ACP `usage` block; 2.3.1 and 2.8.1 send only
+  `stopReason`. Not live-verified (no login on the test machine).
 - Auth: `kimi login --region <mainland-cn|global>` in-app
   (`agentCliLoginRunner.ts`); method `login`, type `terminal`. DAEX never writes
   `~/.kimi-code/config.toml`. Config home `KIMI_CODE_HOME`. A
   `credentials/kimi-code.json` login = subscription; `MOONSHOT_API_KEY` alone =
-  API key.
+  API key. Unauthenticated `session/new` is `-32000 Authentication required` on
+  0.39.1, 2.1.1, 2.3.1 and 2.8.1.
 - Tracked CLI: no argv prompt for the TUI → `initialInput` with a 750 ms delay.
   `-p` cannot combine with `--yolo`/`--auto`/`--plan`; `--yolo` XOR `--auto`.
-  Resume `-S [<id>]` / `-c`. Session id is not assignable at launch (ULID,
-  captured afterwards).
+  Resume `-S [<id>]` / `-c`. Session id is not assignable at launch (captured
+  afterwards; `session_<uuid>` on 2.3.1 and 2.8.1). Sessions live in
+  `sessions/wd_<slug>_<hash12>/<id>/`; an aliased bucket is listed in Kimi's
+  workspace registry, `projects.json` since 2.8 (migrated once from
+  `workspaces.json`, which is left in place), and DAEX reads both.
 - Title tasks use `--prompt` with a temporary `--agent-file` whose `tools` list
   is empty.
 - Windows needs Git for Windows (Git Bash is its shell): preflight and a clear
@@ -143,17 +187,25 @@ quirks, cancel/close/usage behavior and the slash-command allowlist.
   builds whose session lacks the option). Auto-update swaps binaries, native plan
   mode hangs hosts, leader mode mixes sessions. DAEX plan maps to
   `--permission-mode default`.
-- Caps: loadSession, list/resume/close; no image or audio; MCP http/sse. Never
+- Caps: loadSession, list/resume/close; MCP http/sse; no audio. 1.0.92 adds
+  `promptCapabilities.image: true` (1.0.46 said false), so DAEX sends inline
+  images. Checked live on Windows: grok-4.6, grok-4.7 and grok-4.7-build-fast
+  described a red PNG correctly, while grok-4.5 drops the image and answers as
+  if it saw something else. The audio note shows on every Grok chat; the image
+  note (`degradationNoteForModel`) only on a chat that runs grok-4.5, from its
+  first send on 4.5, also after a switch mid-chat. Never
   advertise client `fs` (Grok corrupts binary reads through it). Slash commands
   are re-emitted repeatedly → dedupe.
 - Config options: `model`, `reasoning_effort`; no `mode`, so full-auto
   auto-approves permission cards on the DAEX side. Resume brings back the last
   model and effort and ignores `-m`; the coordinator sets both after every
   entry. Grok serves models under build names (`grok-4.7` as `grok-4.7-build`).
+  On 1.0.92 a new session opens at `high` effort.
 - Usage rides xAI extension notifications (`x.ai/` and `_x.ai/` both
   registered): `response_completed` per request (`input_tokens` excludes cache
   reads), `turn_completed` totals (camelCase, `inputTokens` includes cache
-  reads, `costUsdTicks` in nano-dollars, `modelUsage` keyed by served model),
+  reads, `costUsdTicks` in xAI ticks, 10^10 to the dollar, `modelUsage` keyed
+  by served model),
   `x.ai/models/update` (current model and `totalContextTokens` per model),
   `subagent_spawned`/`_finished` → subagent events, `auto_compact_*` →
   provider `context_compact`. `pending_interaction{kind:"permission"}` is a
@@ -163,7 +215,8 @@ quirks, cancel/close/usage behavior and the slash-command allowlist.
   `grok login` (device flow, in-app) outranks `XAI_API_KEY`.
 - Tracked CLI: positional prompt, `-s <uuid>`, `-r <id>` / `-c`,
   `--permission-mode`, `--reasoning-effort`, `--rules`, `--no-alt-screen`. Never
-  `-w/--worktree` (collides with lanes).
+  `-w/--worktree` (collides with lanes). `--permission-mode plan` really opens
+  the TUI in plan mode since 1.0.65 (1.0.46 opened in default).
 - Self-update off: `--no-auto-update` plus `GROK_DISABLE_AUTOUPDATER=1`.
 
 ### Grok supervision
@@ -197,26 +250,102 @@ Checks:
   `allow-once`, `reject-once`; execute: `always-allow`, `allow-once`,
   `reject-once`, `reject-always`). The bridge derives a kind from the id, so an
   unknown id lands on a safe kind.
+- Re-checked on 1.0.92 (2026-11-28, Windows, signed in): with
+  `defaultMode: "bypassPermissions"` in a scratch `USERPROFILE`'s
+  `.claude/settings.json`, `grok inspect` lists that file as a source without
+  the marker and none with it, and a write and a delete both asked. The
+  permission option ids above held on 1.0.41, 1.0.46 and 1.0.92.
 - Fallback if the hatch disappears: a DAEX-owned `GROK_HOME` with
   `[claude_compat] imported = true` (copy `auth.json`, never symlink). Not the
   default: it drops Claude-derived skills, agents and MCP.
 
 ## Devin (`devin acp`, preview)
 
-- Spawn: `devin acp [--model <name>]` (`--model` is the server-wide default;
-  the session `model` option overrides). `devin acp --cloud` is the separate
-  `devinCloud.ts` dialect (options `repos`, `devin_version`, `platform`;
-  load-only rejoin; unverified here).
+- Spawn: `devin acp --process-model in-process [--model <name>]` (`--model` is
+  the server-wide default; the session `model` option overrides). `devin acp
+  --cloud` is the separate `devinCloud.ts` dialect (options `repos`,
+  `devin_version`, `platform`; load-only rejoin; unverified here).
+- `--process-model in-process` (3000.13+): Devin can otherwise run sessions in
+  a shared background daemon (`devin daemon start|stop|status`), picked by the
+  account's server default. A daemon ignores the launching process's settings
+  and outlives it, so DAEX's key, model and pinned binary would not apply and
+  closing a chat would not end its session. Chats, terminals (`cliLaunch.ts`,
+  launch and resume) and `devin -p` tasks (`pinnedCliTaskRunners.ts`) all pass
+  it. A signed-in account checked on 2026-11-28 defaulted to in-process.
+- Verified on 3000.15.14 (Windows x64, 2026-11-28; first on 3000.11.3, macOS
+  arm64): `initialize` `agentInfo` is `affogato` 3000.15.14 (3000.11.3 said
+  `0.0.0-dev`); `fixtures/devin.initialize.json` is that handshake. Beyond one
+  Ask turn (modes, below), a signed-in prompt, usage, compaction, closing a
+  busy session and `authenticate` are unverified.
 - Caps: loadSession, images, MCP http/sse, session list/delete/
-  additionalDirectories. **No close, resume or fork.** Rejoin is `session/load`;
-  without close the host releases the pooled process instead of evicting.
-- Config options: `mode` (`accept-edits`, `smart`, `ask`, `plan`, `bypass`) and
-  `model` (empty choices before login).
+  additionalDirectories/close. **No resume, fork or `session/set_model`**
+  (`-32601`). Rejoin is `session/load`. `session/close` is new in 3000.13
+  (`_meta["cognition.ai/force"]`; 3000.11.3 answered `-32601`): one process
+  holds several sessions, closing one leaves the others working, and
+  `session/load` reopens it. So the dialect closes with `session/close`
+  (`closeStyle: "close_request"`) and chats in one lane share a process
+  (`oneProcessPerSession: false`). 3000.15.14 also advertises many
+  `cognition.ai/*` `_meta` capabilities DAEX does not use yet (mid-turn
+  prompts, rename, share, mention types).
+- Config options: `mode` and `model` (empty choices before login). An unknown
+  `mode` value is accepted and leaves the session in `accept-edits` (3000.11.3
+  and 3000.15.14; the terminal's `normal` and `dangerous` land there too).
+- Modes are Devin's own, under Devin's names, not DAEX's generic words. A
+  Devin chat or terminal stores `devinPermissionMode` (the per-provider field,
+  like Droid's, Copilot's and Muse's) and the composer, launch dialogs, Quick
+  slots and `daex new chat --provider devin --permissions <mode>` offer only
+  what Devin has. The list is static: the live `session/new` options do not
+  reach the renderer.
+
+  | Surface | Mode | Label | How it applies |
+  |---|---|---|---|
+  | Chat | `accept-edits` | Code | `session/set_config_option` `mode` |
+  | Chat | `smart` | Smart | same |
+  | Chat | `ask` | Ask | same (read-only; fails closed) |
+  | Chat | `plan` | Plan | same (fails closed) |
+  | Chat | `bypass` | Bypass Permissions | same |
+  | Terminal | `normal` | Normal | `--permission-mode normal` (asks before edits) |
+  | Terminal | `accept-edits` | Accept edits | `--permission-mode accept-edits` |
+  | Terminal | `smart` | Smart | `--permission-mode smart` |
+  | Terminal | `bypass` | Bypass | `--permission-mode dangerous` (the REPL footer calls it "bypass") |
+  | Terminal | `ask` | Ask | `/ask` as the first message, over `--permission-mode normal` |
+  | Terminal | `plan` | Plan | `/plan` as the first message, over `--permission-mode normal` (`--permission-mode` rejects `plan`) |
+
+  With no `--permission-mode`, a Devin session takes `permission_mode` from
+  Devin's config file, so Ask and Plan pass `normal` on launch and on resume:
+  the session under them never runs a broader configured mode. Leaving Plan
+  with Shift+Tab lands on Normal (verified on 3000.15.14).
+
+  Verified signed in on 3000.15.14 (Windows x64, 2026-11-28): each chat mode
+  reports itself back after it is set, Ask declined a file edit ("I can't
+  create `made.txt` while in Ask mode"), `--permission-mode normal` asked
+  before a write, the REPL footer names each flag's mode, and `/ask`, `/plan`
+  answer "Switched to Ask/Plan mode". `autonomous` needs `--sandbox` (macOS
+  seatbelt, Linux bwrap; research preview), so DAEX does not offer it.
+- A chat has no `normal`; one given it (a terminal's choice, a CLI flag) runs
+  as Ask, the read-only mode, never the broader Code. A chat saved before
+  Devin had its own modes keeps the mode it ran as: `default` and `auto-edit`
+  → `accept-edits`, `auto` → `smart`, `yolo` and full access → `bypass`,
+  `plan` → `plan`. A new chat with no pick follows the DAEX default through
+  the same mapping (full access → `bypass`). The generic word is still stored
+  beside the Devin mode (Ask and Plan → plan, Normal → default, Code → edit,
+  Smart → auto, Bypass → full-auto) for the ladder, the parent ceiling and
+  older clients; an older brain that drops `devinPermissionMode` runs that
+  word, so Ask degrades to Plan, never to an editing mode.
+- A refused Plan or Ask fails the chat closed rather than running in
+  `accept-edits`. Devin's Plan and Ask share one ladder level, so a switch
+  between them still reopens the session with the new mode.
+- Downloads: `static.devin.ai` serves only the current release; older versions'
+  `manifest.json` and archives answer 403. A pin works only while it is the
+  newest build, which is why the pin has a fall-forward
+  ([agent-tools-cache.md](../onboarding-and-settings/agent-tools-cache.md#devin-fall-forward-deleted-pin)),
+  and `tools:pin -- devin <v>` works only for the current `<v>`.
 - Auth: `devin auth login --force-manual-token-flow` in-app (link, then pasted
   code). Unauthenticated prompts answer "Please log in to use Devin…", which
   `isAcpAuthError` reads as auth. Config in `~/.config/devin`
   (`%APPDATA%\devin`); no override env.
-- No self-update switch found.
+- No self-update switch found (3000.15.14 has a user-config `auto_update` key,
+  no env var; it runs only for Devin's own curl install).
 
 ## Shared telemetry
 
@@ -240,7 +369,8 @@ Checks:
   card; Grok's `subagent_finished` is real work and stays `subagent_result`.
 - Compaction: `compaction_update` → `context_compact { detection: "provider" }`
   (DAEX does not advertise `clientCapabilities.session.compaction`). Grok's own
-  `auto_compact_*` is provider-detected. Otherwise a `usage_update.used` drop of
+  `auto_compact_*` is provider-detected, and Kimi's completion text becomes a
+  `compaction_update` in its dialect. Otherwise a `usage_update.used` drop of
   > 40% **and** > 20k tokens (same window, no model switch, no provider
   compaction) publishes one inferred `context_compact`
   (`ACP_INFERRED_COMPACTION_MIN_DROP_RATIO`, `ACP_INFERRED_COMPACTION_MIN_DROP_TOKENS`).
@@ -304,7 +434,9 @@ the user's install.
   qwen `QWEN_CODE_SKIP_UPDATE_CHECK_ONCE=true` plus a system-defaults file
   (`QWEN_CODE_SYSTEM_DEFAULTS_PATH`, `qwenSkillDefaults.ts`) with
   `general.enableAutoUpdate: false`; kimi `KIMI_CODE_NO_AUTO_UPDATE=1`; grok
-  `GROK_DISABLE_AUTOUPDATER=1` + `--no-auto-update`; devin none.
+  `GROK_DISABLE_AUTOUPDATER=1` + `--no-auto-update`; devin none; antigravity
+  `AGY_CLI_DISABLE_AUTO_UPDATE=true` (chats and terminals; only `true` works,
+  `1` is ignored; verified on 1.5.6 and 1.5.19).
 - **Logins** stay in the default homes, shared with the user's CLI. Login
   terminals run the pinned binary (`acpProviderMetadata.ts`).
 - **Bumping:** `npm run tools:pin -- <tool>`, then a live check (handshake,

@@ -329,7 +329,7 @@ describe("parseGrokTurnEntries", () => {
       outputTokens: 32,
       cachedTokens: 5888,
       requestContextTokens: 29805,
-      costOverrideUsd: 0.086649,
+      costOverrideUsd: 0.0086649,
       timestamp: 1788158671191,
       projectPath: "/Users/me/proj",
     });

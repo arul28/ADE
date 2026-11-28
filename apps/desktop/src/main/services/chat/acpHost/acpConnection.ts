@@ -106,6 +106,20 @@ export class AcpRpcError extends Error {
   }
 }
 
+/** The `ACP <method> failed (<code>): ` lead-in `AcpRpcError` puts before the agent's own words. */
+const ACP_RPC_ERROR_PREFIX = /ACP [\w./$-]+ failed \(-?\d+\): /g;
+
+/**
+ * An agent failure as a person should read it: the agent's own sentence
+ * ("Authentication required: Use /auth to sign in…"), without the JSON-RPC
+ * method and code ADE prepends for logs. For a sign-in card or a Settings
+ * status reason; logs and technical detail keep the full message.
+ */
+export function acpAgentErrorText(input: unknown): string {
+  const text = input instanceof Error ? input.message : String(input ?? "");
+  return text.replace(ACP_RPC_ERROR_PREFIX, "");
+}
+
 /** The connection went away before the request settled. */
 export class AcpConnectionClosedError extends Error {
   constructor(reason: string) {

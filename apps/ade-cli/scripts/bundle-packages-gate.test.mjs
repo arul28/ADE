@@ -26,8 +26,8 @@ function metafile({ external = [], inputs = [] }) {
 for (const [label, meta, expected] of [
   [
     "an SDK the bundle leaves external that apps/ade-cli does not install (the Copilot SDK on the runtime)",
-    metafile({ external: ["@github/copilot-sdk"] }),
-    [{ name: "@github/copilot-sdk", reason: "external-not-installed", outputs: ["dist/cli.cjs"] }],
+    metafile({ external: ["@microsoft/copilot-sdk"] }),
+    [{ name: "@microsoft/copilot-sdk", reason: "external-not-installed", outputs: ["dist/cli.cjs"] }],
   ],
   [
     "an external that is only a dev install",

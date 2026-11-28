@@ -5,7 +5,11 @@
     "promptCapabilities": {
       "image": true,
       "audio": false,
-      "embeddedContext": true
+      "embeddedContext": true,
+      "_meta": {
+        "cognition.ai/untrustedPageContent": true,
+        "cognition.ai/cloudSetupOrgId": true
+      }
     },
     "mcpCapabilities": {
       "http": true,
@@ -14,19 +18,29 @@
     "sessionCapabilities": {
       "list": {},
       "delete": {},
-      "additionalDirectories": {}
+      "additionalDirectories": {},
+      "close": {
+        "_meta": {
+          "cognition.ai/force": true
+        }
+      }
     },
     "auth": {},
     "_meta": {
+      "cognition.ai/sessionDefaultConfigOptions": true,
       "cognition.ai/multiRootWorkspace": true,
+      "cognition.ai/sessionListContentSearch": true,
       "cognition.ai/sessionListOrderBy": [
         "updated_at",
         "created_at"
       ],
+      "cognition.ai/sessionListSortDirection": true,
       "cognition.ai/sessionRename": true,
+      "cognition.ai/persistOnCreate": true,
       "cognition.ai/sessionShare": true,
       "cognition.ai/documentLifecycle": true,
       "cognition.ai/userEdits": true,
+      "cognition.ai/pickup": true,
       "cognition.ai/terminalLifecycle": true,
       "cognition.ai/userConfig": true,
       "cognition.ai/userShellCommand": true,
@@ -34,7 +48,45 @@
       "cognition.ai/commandRevision": true,
       "cognition.ai/chains": true,
       "cognition.ai/megaplan": true,
-      "cognition.ai/ruleMentions": true
+      "cognition.ai/ruleMentions": true,
+      "cognition.ai/mentionTypes": [
+        {
+          "type": "file"
+        },
+        {
+          "type": "directory"
+        },
+        {
+          "type": "git"
+        },
+        {
+          "type": "rule",
+          "icon": "book",
+          "label": "Rules"
+        },
+        {
+          "type": "skill",
+          "icon": "zap",
+          "label": "Skills"
+        },
+        {
+          "type": "plan",
+          "icon": "file-text",
+          "label": "Plans"
+        },
+        {
+          "type": "conversation"
+        },
+        {
+          "type": "terminal"
+        },
+        {
+          "type": "codemap",
+          "icon": "map",
+          "label": "Codemaps"
+        }
+      ],
+      "cognition.ai/midTurnPrompts": true
     }
   },
   "authMethods": [
@@ -47,7 +99,7 @@
   "agentInfo": {
     "name": "affogato",
     "title": "Devin Agent",
-    "version": "0.0.0-dev"
+    "version": "3000.15.14"
   },
   "_meta": {
     "mcpConfigPath": "/tmp/ade-devin-home/devin/mcp_config.json"

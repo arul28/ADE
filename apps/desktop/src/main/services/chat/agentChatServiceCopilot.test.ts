@@ -9,6 +9,7 @@ import { AdeExpectedError } from "../../../shared/expectedError";
 import { connectSentry } from "../../../shared/sentry/capture";
 import { replaceDynamicCopilotModelDescriptors } from "../../../shared/modelRegistry";
 import { copilotSdkModelDescriptors } from "./copilotModelsDiscovery";
+import { collapseChatTranscriptEvents } from "../../../renderer/components/chat/chatTranscriptRows";
 
 // ---------------------------------------------------------------------------
 // GitHub Copilot (SDK provider)
@@ -60,14 +61,45 @@ describe("copilot chat runtime", () => {
     const answer = chat.ask({ ...request });
 
     if (decision === null) {
-      await expect(answer).resolves.toMatchObject(expected);
+      // ADE's own approval is never labeled as the person's.
+      const automatic = await answer;
+      expect(automatic).toMatchObject(expected);
+      expect(automatic).not.toHaveProperty("copilotPersonAnswer");
       expect(chat.cards(), "no approval card for an approved-by-level request").toHaveLength(0);
       return;
     }
     await waitFor(() => chat.cards().length === 1);
     const card = chat.cards()[0]!.event as { itemId: string };
     await chat.harness.service.respondToInput({ sessionId: chat.session.id, itemId: card.itemId, decision } as never);
-    await expect(answer).resolves.toMatchObject(expected);
+    // The person's answer goes back labeled, for Copilot to record as theirs.
+    await expect(answer).resolves.toMatchObject({ copilotPersonAnswer: true, answer: expected });
+  });
+
+  // Who answered decides whether Copilot records the decision as the
+  // person's (Assisted treats that as their authority). An agent's answer,
+  // stamped or through approveToolUse, must never carry the label.
+  it.each([
+    ["an agent", "respond_as_agent", "accept", undefined, false, { kind: "approve-once", approvedInteractively: true }],
+    ["approveToolUse", "approve_tool_use", "accept", undefined, false, { kind: "approve-once", approvedInteractively: true }],
+    // A plain `ade` shell may be an agent's: the RPC server marks it unattributed.
+    ["a plain ade shell", "respond_unattributed", "accept", undefined, false, { kind: "approve-once", approvedInteractively: true }],
+    ["the person picking the whole site", "respond", "accept_for_session", "approve-parent-domain", true, { kind: "approve-for-session", domain: "https://*.example.com" }],
+    ["the person allowing the exact site", "respond", "accept_for_session", undefined, true, { kind: "approve-for-session", domain: "api.example.com" }],
+  ] as const)("a URL prompt answered by %s", async (_label, via, decision, option, byPerson, expected) => {
+    const chat = await openCopilotChat("ask");
+    const url = "https://api.example.com/v1";
+    const answer = chat.ask({ kind: "url", url, promptRequest: { kind: "url", url, parentDomainPattern: "https://*.example.com" } });
+    await waitFor(() => chat.cards().length === 1);
+    const itemId = (chat.cards()[0]!.event as { itemId: string }).itemId;
+    const args = { sessionId: chat.session.id, itemId, decision, ...(option ? { answers: { "copilot-permission": [option] } } : {}) };
+    if (via === "approve_tool_use") await chat.harness.service.approveToolUse(args as never);
+    else await chat.harness.service.respondToInput({
+      ...args,
+      ...(via === "respond_as_agent" ? { runtimeActor: { kind: "agent", chatSessionId: null } } : {}),
+      ...(via === "respond_unattributed" ? { unattributed: true } : {}),
+    } as never);
+    const result = await answer;
+    expect(result).toEqual(byPerson ? { copilotPersonAnswer: true, answer: expected } : expected);
   });
 
   it("rewinds the exact turn picked, even when another turn reads the same", async () => {
@@ -188,6 +220,81 @@ describe("copilot chat runtime", () => {
     expect(done.status).toBe("failed");
     expect(errors).toHaveLength(1);
     expect(errors[0]).toMatchObject({ message: "You have hit the rate limit.", errorInfo: { category: "rate_limit" } });
+  });
+
+  // Runtime 1.0.117's own payloads (SDK 2.0.4; 1.0.112 sends the same): a
+  // shell call is a command row with its line and exit code, never Copilot's
+  // `<shellId: …>` trailer, and its output once, whether the result repeats the
+  // live chunks differently (LF for CRLF, no last newline) or there were none;
+  // `view` is a read row of its file.
+  it("shows Copilot's shell and view calls as a command and a read of their target", async () => {
+    const events: AgentChatEventEnvelope[] = [];
+    const harness = createService({ onEvent: (event: AgentChatEventEnvelope) => events.push(event) });
+    const session = await harness.service.createSession({
+      laneId: "lane-1", provider: "copilot", model: "auto", modelId: "github-copilot/auto",
+    } as never);
+    const dones = () => events.filter((envelope) => envelope.event.type === "done");
+    await harness.service.sendMessage({ sessionId: session.id, text: "open the runtime" });
+    await waitFor(() => dones().length === 1);
+    const pooled = mockState.copilotPooled;
+    const shellId = "call_95d21bbf09d74873b6807d04c5e9cebb";
+    const viewId = "call_ac5ab7b16ed24ab8b45643f076a0eddf";
+    const linesId = "call_awAOVFQtBwSl8268F52eHckM";
+    const quietId = "call_quiet";
+    const repeatId = "call_repeat";
+    const file = "C:\\Users\\me\\lane\\notes.txt";
+    const chunk = (toolCallId: string, text: string, sequence: number) => ({ type: "tool.shell_output", data: { toolCallId, stream: "stdout", text, sequence } });
+    const shellDone = (toolCallId: string, shellId: string, content: string) => ({ type: "tool.execution_complete", data: { toolCallId, shellExecution: { exitCode: 0 }, success: true, result: {
+      content: `${content}<shellId: ${shellId} completed with exit code 0>`, contents: [{ type: "shell_exit", shellId, exitCode: 0, cwd: "C:\\Users\\me\\lane" }],
+    } } });
+    pooled.send.mockImplementation(async (chatId: string) => {
+      queueMicrotask(() => {
+        for (const event of [
+          { type: "tool.execution_start", data: { toolCallId: linesId, toolName: "powershell", arguments: { command: "Write-Output one; Start-Sleep -Milliseconds 700; Write-Output two; Start-Sleep -Milliseconds 700; Write-Output three" } } },
+          chunk(linesId, "on", 0), chunk(linesId, "e\r\n", 1), chunk(linesId, "two", 2), chunk(linesId, "\r\n", 3), chunk(linesId, "thre", 4), chunk(linesId, "e\r\n", 5),
+          shellDone(linesId, "1", "one\ntwo\nthree\n"),
+          { type: "tool.execution_start", data: { toolCallId: quietId, toolName: "powershell", arguments: { command: "git rev-parse --short HEAD" } } },
+          shellDone(quietId, "2", "aedfdabb5\n"),
+          // A chunk that starts with everything shown so far reads as a resend unless it says so.
+          { type: "tool.execution_start", data: { toolCallId: repeatId, toolName: "powershell", arguments: { command: "Write-Output x; Write-Output x; Write-Output done" } } },
+          chunk(repeatId, "x\n", 0), chunk(repeatId, "x\n", 1), chunk(repeatId, "done\n", 2),
+          shellDone(repeatId, "3", "x\nx\ndone\n"),
+          { type: "tool.execution_start", data: { toolCallId: shellId, toolName: "powershell", arguments: { command: "echo hello-ade; exit 3", description: "Run requested shell command" }, toolTitle: "Running command", shellToolInfo: { possiblePaths: [], hasWriteFileRedirection: false } } },
+          { type: "tool.shell_output", data: { toolCallId: shellId, stream: "stdout", text: "hello-ad", sequence: 0 } },
+          { type: "tool.shell_output", data: { toolCallId: shellId, stream: "stdout", text: "e\r\n", sequence: 1 } },
+          { type: "tool.execution_complete", data: { toolCallId: shellId, shellExecution: { exitCode: 3 }, success: true, result: {
+            content: "hello-ade\n<shellId: 0 completed with exit code 3>", detailedContent: "hello-ade\n<shellId: 0 completed with exit code 3>",
+            contents: [{ type: "shell_exit", shellId: "0", exitCode: 3, cwd: "C:\\Users\\me\\lane", outputPreview: "hello-ade\n" }], structuredContent: { shellId: "0" },
+          } } },
+          { type: "tool.execution_start", data: { toolCallId: viewId, toolName: "view", arguments: { path: file }, toolTitle: "Viewing file" } },
+          { type: "tool.execution_complete", data: { toolCallId: viewId, success: true, result: {
+            content: "alpha\nbeta\r\n", detailedContent: "\ndiff --git a/C:/Users/me/lane/notes.txt b/C:/Users/me/lane/notes.txt\n@@ -1,3 +1,3 @@\n alpha\n beta\n",
+          } } },
+          { type: "session.idle", data: {} },
+        ]) pooled.bridge.onEvent?.(chatId, event);
+      });
+      return "copilot-message-2";
+    });
+
+    await harness.service.sendMessage({ sessionId: session.id, text: "run it and read it" });
+    await waitFor(() => dones().length === 2);
+
+    const rows = events.map((envelope) => envelope.event as Record<string, unknown>);
+    const commands = rows.filter((event) => event.type === "command" && event.itemId === shellId);
+    expect(commands.at(-1)).toMatchObject({ command: "echo hello-ade; exit 3", exitCode: 3, status: "failed", cwd: "C:\\Users\\me\\lane" });
+    expect(rows.some((event) => event.type === "command" && String(event.output).includes("<shellId"))).toBe(false);
+    // What the row shows once its running and finished events are merged.
+    const shown = collapseChatTranscriptEvents(events);
+    const rowOutput = (itemId: string) => shown.flatMap((row) => (
+      row.event.type === "work_log_entry" && row.event.entry.itemId === itemId ? [row.event.entry.output] : []
+    ));
+    expect(rowOutput(shellId)).toEqual(["hello-ade\r\n"]);
+    expect(rowOutput(linesId)).toEqual(["one\r\ntwo\r\nthree\r\n"]);
+    expect(rowOutput(quietId)).toEqual(["aedfdabb5"]);
+    expect(rowOutput(repeatId)).toEqual(["x\nx\ndone\n"]);
+    expect(rows.some((event) => event.itemId === shellId && (event.type === "tool_call" || event.type === "tool_result"))).toBe(false);
+    expect(rows.find((event) => event.type === "tool_call" && event.itemId === viewId)).toMatchObject({ tool: "Read", args: { path: file } });
+    expect(rows.find((event) => event.type === "tool_result" && event.itemId === viewId)).toMatchObject({ tool: "Read", result: "alpha\nbeta\r\n", status: "completed" });
   });
 
   // Which Copilot failures reach Sentry as issues, and what they carry. The

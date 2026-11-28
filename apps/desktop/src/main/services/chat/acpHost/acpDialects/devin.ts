@@ -4,8 +4,8 @@
  * Windows x86 and arm64 builds exist.
  *
  * Auth: `devin auth login` stores account credentials (browser OAuth, any
- * Devin account — no org required). The only auth method the 3000.11.3
- * handshake advertises is `devin-browser`, the browser OAuth flow. ADE still
+ * Devin account — no org required). The only auth method the 3000.11.3 and
+ * 3000.15.14 handshakes advertise is `devin-browser`, the browser OAuth flow. ADE still
  * exports the `WINDSURF_API_KEY` a user saved on the Devin provider page, and
  * `devin acp` accepts the ACP `authenticate` request at runtime, so an
  * in-process sign-in path exists — but neither was exercised here.
@@ -18,19 +18,20 @@
  * cloud surface covers that path natively, so no dialect wiring is needed
  * for it here.
  *
- * ## Verified (2026-10-05, CLI 3000.11.3, macOS arm64)
+ * ## Verified (CLI 3000.15.14, Windows x64, 2026-11-28; first on 3000.11.3, macOS arm64)
  *
- * Handshake and unauthenticated methods only: this machine has no Devin login
- * and `authenticate` was not called. The binary reports
- * `devin 3000.11.3 (9c803229faa4)` from `--version`, while its `initialize`
- * `agentInfo` says name `affogato`, version `0.0.0-dev`.
- * `fixtures/devin.initialize.json` holds the captured handshake.
+ * Handshake and methods that need no prompt; `authenticate` was not called.
+ * `--version` is `devin 3000.15.14 (cfa79668e1a5)` and `initialize`
+ * `agentInfo` is `affogato` 3000.15.14 (3000.11.3 said `0.0.0-dev`).
+ * `fixtures/devin.initialize.json` holds the 3000.15.14 handshake.
  *
  * 1. `session/cancel` as a REQUEST answers -32601. The notification form is
  *    the only one accepted, exactly like Grok, Qwen, and Kimi.
- * 2. There is no `session/close`: the method answers -32601, and the handshake
- *    advertises only `list`, `delete`, and `additionalDirectories` under
- *    `sessionCapabilities`. A pooled process is released, not evicted.
+ * 2. `session/close` exists from 3000.13 (advertised under
+ *    `sessionCapabilities.close`, with `_meta["cognition.ai/force"]`; 3000.11.3
+ *    answered -32601). One process holds several sessions: closing one leaves
+ *    the others working, the closed one then answers -32002, and
+ *    `session/load` reopens it. So chats in one lane share a process.
  * 3. There is no `session/resume` (-32601). `session/load` exists and returns
  *    the session's modes and config options, and `loadSession` is true, so
  *    rejoin is `load_only`.
@@ -38,10 +39,15 @@
  *    session config option; `session/new` advertises it with a `currentValue`
  *    and, without a login, an empty choice list. ADE sets it through
  *    `session/set_config_option`, like Grok, Qwen, and Kimi.
- * 5. `session/new` succeeds with no login and advertises `mode` and `model`
- *    config options. `session/set_config_option` on `mode` works; an unknown
- *    config id is -32002 and an unknown value is -32602. `session/set_mode`
- *    exists and returns `{}`.
+ * 5. `session/new` succeeds with no login and advertises `mode`
+ *    (`accept-edits` "Code", `smart`, `ask`, `plan`, `bypass`) and `model`
+ *    config options. An unknown config id is -32002 and an unknown `model`
+ *    value is -32602, but an unknown `mode` value is accepted and leaves the
+ *    session in `accept-edits` (3000.11.3 and 3000.15.14; `normal` and
+ *    `dangerous`, the terminal's words, land there too), so a chat sends only
+ *    these five (`nativeModeValue`). Signed in on 3000.15.14, each of the five
+ *    reports itself back after it is set, and Ask declined a file edit.
+ *    `session/set_mode` returns `{}`.
  * 6. An unauthenticated `session/prompt` is -32000 "Please log in to use
  *    Devin. Use `/login` to authenticate again." `isAcpAuthError` reads that
  *    as auth; the literal `notAuthErrorPatterns` regexes did not, so the
@@ -49,17 +55,23 @@
  *    "Not logged in. Please run `auth login` first.".
  * 7. Image prompts are advertised (`promptCapabilities.image: true`); audio is
  *    not. MCP http and sse are advertised, and the handshake's
- *    `_meta.mcpConfigPath` lands inside `$XDG_CONFIG_HOME/devin`.
+ *    `_meta.mcpConfigPath` lands inside Devin's config dir (`%APPDATA%\devin`
+ *    on Windows, `$XDG_CONFIG_HOME/devin` elsewhere).
+ * 8. 3000.13+ can run sessions in a shared background daemon instead
+ *    (`--process-model daemon|in-process`; the default comes from the
+ *    account). A daemon ignores the launching process's settings and outlives
+ *    it, so ADE passes `--process-model in-process` (`DEVIN_IN_PROCESS_ARGS`).
+ *    A signed-in account here defaulted to in-process; with the flag no
+ *    daemon started either.
  *
  * Re-checked 2026-11-28 on 3000.15.14 (the pin after Devin deleted 3000.11.3
  * from its CDN), through ADE's host with no login: the same handshake,
  * `session/new` with `mode` and `model`, set mode, and the same -32000 login
- * error on a prompt. New: it advertises and answers `session/close`; ADE still
- * ends the process (`kill_process`), which stays correct.
+ * error on a prompt. New: it advertises and answers `session/close`, which ADE
+ * now uses (`closeStyle: "close_request"`, rule 2).
  *
  * Unverified and left alone: `session/prompt` beyond the auth error, usage,
- * compaction, and `authenticate` all need a real login. `oneProcessPerSession`
- * stays false — no multi-session Devin process was exercised.
+ * compaction, closing a busy session, and `authenticate`.
  */
 
 import {
@@ -69,10 +81,12 @@ import {
   type AcpSpawnContext,
   type AcpSpawnPlan,
 } from "../acpHostTypes";
+import type { AcpSessionUpdate } from "../acpProtocolTypes";
 import {
   ADE_CLIENT_INFO,
   inlineImagePrompt,
   standardAcpUsage,
+  standardClose,
   standardLoad,
   standardSetConfigOption,
   transportGatedMcpInjection,
@@ -80,7 +94,9 @@ import {
 } from "./shared";
 import { readDevinAccount } from "./acpAccounts";
 import { getApiCredentialKey } from "../../../ai/apiKeyStore";
-import { resolveDevinCliModelForLaunch } from "../../../../../shared/cliLaunch";
+import { DEVIN_IN_PROCESS_ARGS, resolveDevinCliModelForLaunch } from "../../../../../shared/cliLaunch";
+import { isAgentChatDevinPermissionMode } from "../../../../../shared/types/chat";
+import { devinChatPermissionMode, devinPermissionModeFromAcpPermissionMode } from "../../../../../shared/modelPermissions";
 
 /**
  * A Windsurf API key saved on the Devin provider page files under the
@@ -97,12 +113,45 @@ function storedDevinCliApiKey(baseEnv: NodeJS.ProcessEnv): string | null {
   }
 }
 
+/**
+ * A command's output arrives twice on 3000.15.14: a running update marked
+ * `_meta["cognition.ai/terminalPreview"]`, then one with the same text and
+ * `_meta.terminal_exit` (verified 2026-11-28, `echo probe-devin`). ADE appends
+ * each update's text, so the row printed it twice. The preview's text is
+ * dropped, and the exit code goes where the row reads it. The opening
+ * `tool_call` also carries the command itself as a resource marked
+ * `cognition.ai/preview_is_shell_command`; the row already shows the command,
+ * so that block is dropped too.
+ */
+function normalizeDevinSessionUpdate(update: AcpSessionUpdate): AcpSessionUpdate {
+  if (update.sessionUpdate === "tool_call" && update.content?.length) {
+    const content = update.content.filter((item) => {
+      if (item.type !== "content" || item.content.type !== "resource") return true;
+      const blockMeta = item.content._meta as Record<string, unknown> | null | undefined;
+      return blockMeta?.["cognition.ai/preview_is_shell_command"] !== true;
+    });
+    return content.length === update.content.length ? update : { ...update, content };
+  }
+  if (update.sessionUpdate !== "tool_call_update") return update;
+  const meta = update._meta && typeof update._meta === "object" ? update._meta as Record<string, unknown> : null;
+  if (!meta) return update;
+  if (meta["cognition.ai/terminalPreview"] === true && update.content?.length) {
+    return { ...update, content: [] };
+  }
+  const exit = meta.terminal_exit && typeof meta.terminal_exit === "object" ? meta.terminal_exit as Record<string, unknown> : null;
+  if (exit && typeof exit.exit_code === "number" && update.rawOutput === undefined) {
+    return { ...update, rawOutput: { exit_code: exit.exit_code } };
+  }
+  return update;
+}
+
 function buildSpawnPlan(context: AcpSpawnContext): AcpSpawnPlan {
   // `devin acp --model <name>` sets the default model for every ACP session the
   // server opens; the per-session `model` config option still overrides it. The
   // CLI accepts the same fuzzy family names ADE's registry rows carry.
   const model = resolveDevinCliModelForLaunch(context.modelId);
-  const args = ["acp", ...(model ? ["--model", model] : [])];
+  // In-process, so this spawn's key and model apply and closing it ends its sessions (rule 8).
+  const args = ["acp", ...DEVIN_IN_PROCESS_ARGS, ...(model ? ["--model", model] : [])];
   return {
     command: context.binaryPath,
     args,
@@ -120,14 +169,24 @@ export const devinDialect = defineAcpDialect({
   binaryNames: ["devin"],
   buildSpawnPlan,
 
+  // A chat picks one of Devin's own modes (`devinPermissionMode`) and ADE
+  // sends it as is. Devin takes any `mode` value and stays in `accept-edits`
+  // for one it does not know (rule 5), so a chat saved before that, which
+  // holds only ADE's ladder word, is mapped to the mode it ran as.
+  nativeModeValue: (mode) => {
+    if (isAgentChatDevinPermissionMode(mode)) return devinChatPermissionMode(mode);
+    return devinPermissionModeFromAcpPermissionMode(mode) ?? "accept-edits";
+  },
+  // A refused Plan or Ask would leave the session in `accept-edits`, which edits.
+  modeSetupRequired: (nativeMode) => nativeMode === "plan" || nativeMode === "ask",
+
   // `session/cancel` as a request answers -32601; only the notification form
-  // is accepted (verified 3000.11.3, like the other four CLIs).
+  // is accepted (verified 3000.11.3 and 3000.15.14, like the other four CLIs).
   cancelStyle: "notification",
   poolEnvKeys: ["WINDSURF_API_KEY"],
-  // No `session/close`, so a chat can only end its session by ending the
-  // process. A shared process would keep every closed chat's session alive
-  // for as long as any other chat held it.
-  oneProcessPerSession: true,
+  // `session/close` ends one session and leaves the process's others
+  // running (rule 2), so chats share a process.
+  oneProcessPerSession: false,
   advertiseFsCapability: false,
   advertiseTerminalCapability: false,
   initializeMeta: null,
@@ -148,6 +207,8 @@ export const devinDialect = defineAcpDialect({
     apiKeyEnvVars: ["WINDSURF_API_KEY"],
   },
 
+  normalizeSessionUpdate: normalizeDevinSessionUpdate,
+
   degradationNotes: [
     "Devin CLI does not yet expose account Knowledge, Playbooks, or Secrets to local sessions.",
   ],
@@ -163,10 +224,9 @@ export const devinDialect = defineAcpDialect({
   inferCompaction: true,
   usageUpdateAfterTurn: false,
 
-  // No `session/close` on the wire (-32601). The handshake also omits `close`,
-  // so ending a chat ends its private process.
-  closeStyle: "kill_process",
-  closeSession: capabilityAbsent,
+  // `session/close` (3000.13+, rule 2).
+  closeStyle: "close_request",
+  closeSession: capability(standardClose),
 
   // `session/resume` is -32601 and absent from the handshake; `session/load`
   // works and `loadSession` is true.

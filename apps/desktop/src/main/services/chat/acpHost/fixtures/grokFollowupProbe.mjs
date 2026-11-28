@@ -190,7 +190,8 @@ function usageFromPrompt(result) {
     outputTokens: nested.outputTokens ?? meta.outputTokens ?? null,
     cachedReadTokens: nested.cachedReadTokens ?? meta.cachedReadTokens ?? null,
     costUsdTicks: ticks,
-    costUsdNano: typeof ticks === "number" ? ticks / 1_000_000_000 : null,
+    // xAI ticks: 10^10 to the dollar.
+    costUsd: typeof ticks === "number" ? ticks / 10_000_000_000 : null,
     stopReason: result?.stopReason ?? null,
     rawMeta: meta,
   };

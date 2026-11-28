@@ -744,6 +744,12 @@ export type AcpDialectBase = {
   /** Optional mode-specific degradation note, emitted only for that mode. */
   readonly degradationNoteForMode?: (permissionMode: string | null | undefined) => string | null;
 
+  /**
+   * Optional model-specific degradation note (the provider's model token),
+   * read at each send, so a switch onto that model shows it then.
+   */
+  readonly degradationNoteForModel?: (modelToken: string | null) => string | null;
+
   /** Optional capabilities. Present ones carry their behavior. */
   readonly sessionConfig: AcpCapability<AcpSessionConfigBehavior>;
   readonly modelSelection: AcpCapability<AcpModelSelectionBehavior>;
