@@ -33,6 +33,9 @@ this page explains how the code meets them.
 | `apps/desktop/src/main/services/chat/laneShareMoveChat.ts`, `laneShareMoveTransfer.ts` | Landing a moved chat; bundle bytes. |
 | `apps/desktop/src/renderer/components/laneShare/`, `guest/` | Owner UI; guest connection, store, shelf, page, chat pane, move. |
 | `apps/desktop/src/renderer/webclient/sync/relayReady.ts` | Relay ready handshake for browser sockets. |
+| `apps/ade-cli/src/services/sync/syncRemoteCommandService.ts` | The phone's `laneShare.*` sync commands. |
+| `apps/ios/ADE/Models/LaneShareModels.swift`, `Services/SyncService+LaneShare.swift` | Phone: rights mirror, presets and risk; calls to the lane's machine, header status. |
+| `apps/ios/ADE/Views/Lanes/LaneShareSheet.swift`, `Views/Settings/SettingsSharingPage.swift` | Phone: share sheet, person page, More options, header mark; Settings › Sharing. |
 
 ## Gotchas
 
@@ -83,6 +86,16 @@ A guest never reaches the domain.
 The renderer calls `window.ade.laneShare.*` with the lane's pin. The hosted
 web client answers `lane_share_desktop_only`.
 
+The phone (owner side only) uses sync commands on the lane's machine, which
+call the same service as a person: `laneShare.list` (viewers allowed), and
+`laneShare.create`, `laneShare.updateRights`, `laneShare.revoke`,
+`laneShare.resendInvite` (controller only, never queued while offline). They
+are optional capabilities: a phone shows sharing only on a machine that
+advertises them, and a guest never reaches them (they are not on the guest
+command list). A lane on another machine sends to that machine
+(`fleet|<machine>|<lane>` ids, the machine's project id), never to the
+focused one.
+
 - `create` asks the directory for an invite with the owner's token, then stores the rights locally.
 - `revoke` closes the guest's connections first, removes queued messages not yet started, then tells the directory; a failed directory call leaves the share "removed here" with **Retry**.
 - The host pushes `lane_share_event` (`lane_share_changed`, `lane_share_presence_changed`, `lane_share_guest_turn_running`, `lane_share_move_changed`); `laneShareStore.ts` refreshes from these, so a lane with no share costs no extra call.
@@ -108,6 +121,7 @@ change anything on the host.
 - Share sheet (`LaneShareSheet.tsx`, `LaneShareRightsPanel.tsx`): email, people with access, access level with live risk, and a "More options" fold.
 - `LaneShareMark.tsx` on the lane row and header; `LaneShareHeaderButton.tsx` in a shared lane's chat (filled while a guest is connected; "Move this chat to them…").
 - A guest's messages show "From <name>"; drafts name their author.
+- **Phone:** **Share lane…** / **Manage sharing…** in the lane row menu and the lane page's menu; a sharing mark in a shared lane's chat header (filled while a guest is connected); a share sheet with invite, people with access (change access, resend, stop) and More options. **Settings › Sharing** on the phone lists the open project's shares from every live computer (one `laneShare.list` each), grouped by lane. The header mark reads the list at most once a minute per machine.
 - **Settings › Sharing** (`SharingSettingsPage.tsx`, desktop only): Lanes you shared (from the directory, `GET /lane-shares/given`, so it works with no computer online), Lanes shared with you, and Default access (`laneShare.defaultRights`). Rights changes go only through the lane's computer; a directory-side revoke takes effect at the host's next grant read (30 s).
 
 ### Host records
@@ -202,5 +216,7 @@ switch is inert with the reason, and the guest sees "Typing into a CLI is not
 available on this computer of <owner>." The host still refuses typed lines with
 `lane_share_cli_typing_unavailable`.
 
-Phone guests are out of scope. Each successful owner mutation records one
-`ade_feature_used` (`feature: "lanes"`); see [logging](../../logging.md).
+The phone manages shares as the owner; a phone cannot join a share as a
+guest. Each successful owner mutation records one `ade_feature_used`
+(`feature: "lanes"`) on desktop and `ade_mobile_feature_used`
+(`feature: "lane_share"`) on the phone; see [logging](../../logging.md).

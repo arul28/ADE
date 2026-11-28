@@ -950,6 +950,29 @@ struct WorkSessionDestinationView: View {
     return "\(laneId)|\(syncService.prsProjectionRevision)|\(githubKey)"
   }
 
+  /// The lane whose sharing the header shows: a lane-backed session of the
+  /// project (not a personal chat), on the lane's own machine. Nil for none.
+  var chatLaneShareLaneId: String? {
+    guard !personalChat, showsLaneActions, !isRemoteOnlyChat, let current = session ?? initialSession else { return nil }
+    let laneId = current.laneId.trimmingCharacters(in: .whitespacesAndNewlines)
+    guard !laneId.isEmpty else { return nil }
+    // A chat another machine serves: its lane is that machine's, never a
+    // lane of the focused machine with the same id or name.
+    if let machineKey = syncService.remoteChatMachineKey(sessionId: current.id) {
+      if let tagged = workParseRemoteLaneId(laneId) {
+        return tagged.machineKey == machineKey ? laneId : nil
+      }
+      return workRemoteLaneId(machineKey: machineKey, laneId: laneId)
+    }
+    return laneId
+  }
+
+  /// The chat lane's share mark: nil while the lane is not shared.
+  var chatLaneShareState: LaneShareHeaderState? {
+    guard let laneId = chatLaneShareLaneId, let current = session ?? initialSession else { return nil }
+    return syncService.laneShareHeaderState(laneId: laneId, laneName: current.laneName)
+  }
+
   /// Trailing nav-bar overflow menu for chat sessions: proof drawer plus lane
   /// shortcuts when the session is lane-backed.
   @ViewBuilder
@@ -958,6 +981,10 @@ struct WorkSessionDestinationView: View {
       // An ADE Cloud chat's computer: asleep, waking or awake. Shown before
       // the chat's row loads too (an asleep chat with nothing cached).
       CloudLaneHeaderStateButton(fleetKey: sessionCloudMachineKey)
+      // The lane is shared: who has access, filled while a guest is here now.
+      if let shareState = chatLaneShareState {
+        LaneShareHeaderButton(state: shareState)
+      }
       if let session, isChatSession(session) {
         if currentSideChatSessionId != nil {
           WorkSideChatHeaderButton { openSideChatPanel() }
@@ -971,6 +998,9 @@ struct WorkSessionDestinationView: View {
   @ViewBuilder
   var sessionRailControls: some View {
     CloudLaneHeaderStateButton(fleetKey: sessionCloudMachineKey, inToolbar: true)
+    if let shareState = chatLaneShareState {
+      LaneShareHeaderButton(state: shareState, inToolbar: true)
+    }
     if let session, isChatSession(session) {
       WorkChatRailButtons(
         model: headerMenuModel(session),
@@ -1524,7 +1554,8 @@ struct WorkSessionDestinationView: View {
         menu: menu,
         session: current,
         isChat: isChat,
-        prBadge: duoPrLabelInHeader ? chatPrBadgeModel : nil
+        prBadge: duoPrLabelInHeader ? chatPrBadgeModel : nil,
+        laneShare: chatLaneShareState
       ),
       showsSidebarButton: !duoShowsSidebar && onDuoToggleSidebar != nil,
       actions: DuoChatRailActions(
@@ -2105,6 +2136,9 @@ struct WorkSessionDestinationView: View {
       .task(id: session?.laneId ?? initialSession?.laneId ?? "") {
         await syncLanePresence()
       }
+      // The lane's share mark in the header: its machine's list, read at
+      // most once a minute.
+      .laneShareStatusRefresh(laneId: chatLaneShareLaneId, sync: syncService)
       .task(id: headerMenuPrLookupKey) {
         // PR + lane presence lookups read the active project's caches; skip
         // them for a cross-project quick look (the header hides lane/PR actions).

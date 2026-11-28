@@ -598,6 +598,10 @@ struct LaneDuoDetailLayout<Dashboard: View, Git: View>: View {
   let onCopyBranchLink: () -> Void
   /// "Move to…": the lane moves to another of the person's computers. Nil hides it.
   var onMove: (() -> Void)? = nil
+  /// "Share lane…": the lane's share sheet. Nil hides it.
+  var onShare: (() -> Void)? = nil
+  /// The lane is shared now: the item reads "Manage sharing…".
+  var isShared = false
   /// Set when something in the lane asks for Git (a diff opening).
   var forcesGit = false
   @ViewBuilder let dashboard: () -> Dashboard
@@ -794,6 +798,9 @@ struct LaneDuoDetailLayout<Dashboard: View, Git: View>: View {
   @ViewBuilder
   private var overflowItems: some View {
     Button("Refresh", systemImage: "arrow.clockwise", action: onRefresh)
+    if let onShare {
+      Button(isShared ? "Manage sharing…" : "Share lane…", systemImage: "person.2", action: onShare)
+    }
     if let onMove {
       Button("Move to…", systemImage: "arrow.right.circle", action: onMove)
     }

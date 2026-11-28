@@ -172,6 +172,8 @@ struct ContentView: View {
       .modifier(DuoWindowPresentations(syncService: syncService, appUpdateAdvisor: appUpdateAdvisor))
       // A cloud lane's delete and its computer's page, asked from any tab.
       .cloudLaneActionsHost()
+      // A lane's share sheet, asked from a lane menu, a lane page or a chat header.
+      .laneShareSheetHost()
       .sheet(isPresented: syncService.bindings.cursorCloudPanePresented) {
         CursorCloudPaneSheet(syncService: syncService)
           .environmentObject(syncService)

@@ -476,6 +476,23 @@ extension LanesTabView {
     }
   }
 
+  /// "Share lane…" (or "Manage sharing…" once it is shared): the lane's
+  /// share sheet, sent to the lane's own computer. None for the main
+  /// checkout, an archived lane, or a computer that can't take shares from
+  /// the phone.
+  @ViewBuilder
+  func shareLaneButton(_ snapshot: LaneListSnapshot) -> some View {
+    if canRunLiveActions, syncService.canShareLane(snapshot.lane),
+       let target = syncService.laneShareTarget(laneId: snapshot.lane.id, laneName: snapshot.lane.displayName) {
+      let shared = LaneShareStatusStore.shared.shares(laneId: target.laneId, on: target.machine, sync: syncService).contains(where: \.isLive)
+      Button {
+        LaneSharePresenter.shared.present(target, fromMenu: true)
+      } label: {
+        Label(shared ? "Manage sharing…" : "Share lane…", systemImage: "person.2")
+      }
+    }
+  }
+
   /// "Delete lane" for a lane on its own ADE Cloud computer, awake or
   /// asleep: the account deletes the computer, with no wake.
   @ViewBuilder
@@ -745,6 +762,7 @@ extension LanesTabView {
       }
     }
     manageLaneButton(snapshot)
+    shareLaneButton(snapshot)
     // The branch list belongs to the focused machine's primary lane.
     if snapshot.lane.laneType == "primary", !isWorkRemoteLaneId(snapshot.lane.id), !primaryBranches.isEmpty {
       Menu {

@@ -90,6 +90,9 @@ enum ADEAnalyticsFeature: String, CaseIterable {
   case threadComment = "thread_comment"
   /// A lane's dev server opened in a desktop browser from the phone: `completed` only.
   case devServerOpen = "dev_server_open"
+  /// The lane's machine took a lane share change made on the phone (invite,
+  /// rights, resend, stop): `completed` only. Never an email or a grant id.
+  case laneShare = "lane_share"
 }
 
 /// What the person did in the invite funnel, in the desktop's action names.
