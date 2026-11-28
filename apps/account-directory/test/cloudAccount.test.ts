@@ -5014,7 +5014,7 @@ describe("ADE Cloud without a computer", () => {
   const SMALL_SHAPE: Shape = { type: "default", cpu: 2, memory_gb: 4 };
   const MEDIUM_SHAPE: Shape = { type: "default", cpu: 4, memory_gb: 8 };
   const MAC_SHAPE: Shape = { type: "mac", cpu: CLOUD_MAC_SHAPE.cpu, memory_gb: CLOUD_MAC_SHAPE.memoryGb };
-  type KeepCase = { last: Shape; from?: "former"; sizeId?: string; old?: boolean; macOff?: boolean; zero?: boolean; full?: boolean };
+  type KeepCase = { last: Shape; from?: "former"; sizeId?: string; old?: boolean; macOff?: boolean; zero?: boolean; full?: boolean; outsideAgent?: boolean };
   type KeepAnswer = { size: string; choice: string } | { refused: [number, string] };
   it.each<[string, KeepCase, string | null, KeepAnswer]>([
     ["Small", { last: SMALL_SHAPE }, "small", { size: "small", choice: "default" }],
@@ -5030,6 +5030,8 @@ describe("ADE Cloud without a computer", () => {
     ["the plan's computer limit: refused, nothing made", { last: MEDIUM_SHAPE, full: true }, "medium", { refused: [403, "computer_limit"] }],
     ["an older app (no header): Small, as before", { last: MEDIUM_SHAPE, old: true }, "medium", { size: "small", choice: "default" }],
     ["an older app's Mac lane keeps its Mac, as before", { last: MAC_SHAPE, old: true }, "mac", { refused: [503, "template_unset"] }],
+    // The owner's rule: the last size as it was, whoever sends (an outside agent needs a paid plan).
+    ["X-Large, an outside agent's message on a paid plan: the last size too", { last: { type: "vm", cpu: 4, memory_gb: 16 }, outsideAgent: true }, "xlarge", { size: "xlarge", choice: "picked" }],
   ])("a send to a chat whose computer is gone, the lane last on %s", async (_label, c, listed, answer) => {
     harness.env.CLERK_SECRET_KEY = "sk_test";
     harness.env.CLOUD_LAUNCH_JOIN_KEY = "join-key-test";
@@ -5038,6 +5040,7 @@ describe("ADE Cloud without a computer", () => {
     harness.insert("cloud_settings", { key: "mac_computers", value: c.macOff ? "off" : "all", updated_at: NOW });
     seedAccount(harness, OWNER);
     if (c.zero) harness.exec("update cloud_accounts set used_milli = included_milli where user_id = ?", OWNER);
+    if (c.outsideAgent) harness.exec("update cloud_accounts set plan = 'paid', paid_plan = 'pro', stripe_customer_id = 'cus_1', stripe_subscription_id = 'sub_1', stripe_status = 'active' where user_id = ?", OWNER);
     seedComputer(harness, { machine_key: "key-gone", lane_id: LANE, lane_name: "Fix the login page", lane_project_origin: "https://github.com/acme/widgets", lane_branch: "ade/fix-login", ...c.last });
     expect((await savePart(INSTANCE, "key-gone", 1, "{}\n")).status).toBe(200);
     harness.exec("update cloud_computers set deleted_at = ?, status = 'deleted' where instance_id = ?", NOW, INSTANCE);
@@ -5058,7 +5061,7 @@ describe("ADE Cloud without a computer", () => {
     const chats = (await (await harness.send(OWNER, "GET", `/cloud/chats?lane=${LANE}`, undefined, v3)).json()) as { chats: Array<{ chatId: string; computer?: { state: string; sizeId?: string | null } | null }> };
     expect(chats.chats.find((chat) => chat.chatId === "c1")?.computer).toMatchObject({ state: "deleted", sizeId: listed });
     const createsBefore = providerCalls(harness, /POST .*\/instances$/).length;
-    const sent = await harness.send(OWNER, "POST", "/cloud/chats/key-gone/c1/messages", { messageId: "m1", text: "Go on.", ...(c.sizeId ? { sizeId: c.sizeId } : {}) }, v3);
+    const sent = await harness.send(OWNER, "POST", "/cloud/chats/key-gone/c1/messages", { messageId: "m1", text: "Go on.", ...(c.sizeId ? { sizeId: c.sizeId } : {}), ...(c.outsideAgent ? { origin: "mcp" } : {}) }, v3);
     if ("refused" in answer) {
       expect([sent.status, ((await sent.json()) as { error: { code: string } }).error.code]).toEqual(answer.refused);
       // No other size is made instead, and the message isn't kept.
