@@ -24,7 +24,12 @@ import { isTrustedAdeRendererSenderOrWarn } from "../ipc/trustedRendererSender";
 import type { Logger } from "../logging/logger";
 import { BRAND } from "../../../shared/brand";
 
-export function registerCloudSavedChatsIpc(args: { logger: Logger }): void {
+/** The account reads main itself makes (an Activity row whose computer can't answer). */
+export type CloudSavedChatsReader = {
+  listSavedChats(args: CloudSavedChatsListArgs): Promise<CloudSavedChatList | null>;
+};
+
+export function registerCloudSavedChatsIpc(args: { logger: Logger }): CloudSavedChatsReader {
   const { logger } = args;
   const credentials = cloudAccessDepsFor({
     account: () => getSharedAccountAuthService(),
@@ -83,4 +88,8 @@ export function registerCloudSavedChatsIpc(args: { logger: Logger }): void {
       : null;
     if (!deleted) throw new Error("This saved chat can't be deleted right now.");
   });
+
+  return {
+    listSavedChats: (listArgs) => read((server) => server.listSavedChats(listArgs)),
+  };
 }

@@ -249,12 +249,12 @@ import {
 import { showToast } from "./toast/toastStore";
 import { cloudKeptLaneSettingsPath, isCloudLaneKeptWithoutComputer } from "../cloudLane/cloudLaneActions";
 import { buildPrsRouteSearch } from "../prs/prsRouteState";
-import { CloudViewsShownContext, useCrossMachineLaneSync } from "../../state/crossMachineLanes";
+import { CloudViewsShownContext, requestCloudSavedChatsRead, useCrossMachineLaneSync } from "../../state/crossMachineLanes";
 import { useTabCopyPin } from "../../state/repositoryScope";
 import { runFirstLoadWithRetry } from "../../lib/firstLoadRetry";
 import { useHomeAppEffects } from "../home/useHomeAppEffects";
 import { BootSplashReveal, useBootSplashHold } from "./BootSplashReveal";
-import { findOnOtherMachines, readOtherMachines, type OtherMachines } from "../../lib/otherMachineNavigation";
+import { findOnOtherMachines, readOtherMachines, waitForSavedCopyListing, type OtherMachines } from "../../lib/otherMachineNavigation";
 import type {
   AppNavigationRequest,
   AppNavigationTarget,
@@ -1494,8 +1494,25 @@ function AppNavigationBridge() {
         : Promise.resolve(find(readOtherMachinesNow()));
     const otherMachineIdForLane = (laneId: string | null | undefined, machineId: string | null | undefined) =>
       laneId ? onOtherMachines((other) => other.machineIdForLane(laneId, machineId)) : Promise.resolve(null);
+    // From Activity: a chat whose computer can't answer (deleted, asleep or
+    // unreachable) lists only from the account's saved copy, so Work opens it
+    // once that copy lists, as its row there does. When it never lists, one
+    // sentence says so and the page stays as it was.
+    const openFromSavedCopy = async (sessionId: string, laneId: string | null | undefined): Promise<boolean> => {
+      if (!(await waitForSavedCopyListing(sessionId, requestCloudSavedChatsRead, onOtherMachineWait))) {
+        showToast({ tone: "error", title: `${BRAND.NAME} couldn't open the saved chat. Try again in a moment.` });
+        return true;
+      }
+      const params = new URLSearchParams({ sessionId });
+      if (laneId) params.set("laneId", laneId);
+      navigate(`/work?${params.toString()}`);
+      return true;
+    };
 
     if (target.kind === "chat" || target.kind === "work") {
+      if (target.sessionId && target.savedCopy && !options.forceLocal) {
+        return await openFromSavedCopy(target.sessionId, target.laneId);
+      }
       if (target.sessionId && !options.forceLocal) {
         const tabPin = tabCopyPinRef.current;
         const localSession = tabPin
@@ -1640,10 +1657,22 @@ function AppNavigationBridge() {
       // opening never wakes one): the repository opens on ADE Cloud, as a
       // Home row does.
       if (target.reason === "no-copy") {
-        void useAppStore.getState().openAdeCloudProject(
+        const opening = useAppStore.getState().openAdeCloudProject(
           adeCloudProjectForTabId(target.accountProjectId, target.name?.trim() || "Project"),
-        ).catch(() => undefined);
-        return true;
+        );
+        const sessionId = target.sessionId?.trim();
+        if (!sessionId || !target.savedCopy) {
+          void opening.catch(() => undefined);
+          return true;
+        }
+        // From Activity: the chat opens from its saved copy once its repository's tab is open.
+        try {
+          await opening;
+        } catch {
+          showToast({ tone: "error", title: `${BRAND.NAME} couldn't open the saved chat. Try again in a moment.` });
+          return true;
+        }
+        return await openFromSavedCopy(sessionId, target.laneId);
       }
       showToast(target.reason === "removed"
         ? { tone: "info", title: `${target.name?.trim() || "This project"} was removed from ${BRAND.NAME}.` }

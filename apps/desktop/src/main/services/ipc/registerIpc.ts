@@ -10,6 +10,7 @@ import { encodeClipboardImageWithinCap } from "../chat/clipboardImageEncoding";
 import { parseGitHubIssueCreateInput, parseGitHubIssueUpdate } from "../../../shared/laneGitHubIssue";
 import { parseGitHubIssueListState } from "../../../shared/githubIssueList";
 import { buildHistoryExport } from "../../../shared/historyExport";
+import { sameMachineKey } from "../../../shared/machineAddress";
 import { execFile } from "node:child_process";
 import type { MachineResetOptions, MachineResetPlan } from "../../../shared/types/machineReset";
 import { planMachineResetFromDesktop, startMachineResetFromDesktop } from "../runtime/machineResetLauncher";
@@ -233,7 +234,7 @@ import {
   toShallowRecentProjectSummary,
 } from "../projects/recentProjectSummary";
 import { authorizeRecentProjectRuntimeRoot } from "../projects/recentProjectRuntimeAuthorization";
-import { parseAttentionItem } from "../attention/attentionItemRouting";
+import { parseAttentionItem, type AttentionSavedChat } from "../attention/attentionItemRouting";
 import { createUserActivityProbe } from "../attention/userActivityProbe";
 import type { HostReachabilityReport } from "../../../shared/connectionDiagnosis";
 import { AttentionAccountCoordinator } from "../attention/attentionAccountCoordinator";
@@ -1153,7 +1154,7 @@ import type { ConfigReloadService } from "../projects/configReloadService";
 import type { createProjectScaffoldService } from "../projects/projectScaffoldService";
 import type { createAdeCliService } from "../cli/adeCliService";
 import { getErrorMessage, isPathEscapeError, isRecord, nowIso, resolvePathWithinRoot } from "../shared/utils";
-import { withTimeout } from "../shared/withTimeout";
+import { withDeadline, withTimeout } from "../shared/withTimeout";
 import { createComputerUseArtifactPath, toProjectArtifactUri } from "../computerUse/localComputerUse";
 import { prepareMcpAppDocument, prepareSceneDocument } from "../scenes/sceneDocumentStore";
 import {
@@ -1886,6 +1887,12 @@ function prChatLinkBoolean(raw: unknown, field: string): boolean | undefined {
   const value = prChatLinkRecord(raw)[field];
   return typeof value === "boolean" ? value : undefined;
 }
+
+/** How long an Activity open waits on one account read before it goes on without it. */
+const ATTENTION_ACCOUNT_READ_MS = 6_000;
+/** A computer's saved chats are read in pages of this many, at most this many pages, to find one chat. */
+const SAVED_CHAT_COPY_PAGE_SIZE = 200;
+const SAVED_CHAT_COPY_PAGES = 3;
 
 export function registerIpc({
   getCtx,
@@ -13106,7 +13113,7 @@ export function registerIpc({
   };
   const accountVaultBridge = createAccountVaultBridge(vaultBridgeOptions);
 
-  registerCloudSavedChatsIpc({ logger: getCtx().logger });
+  const cloudSavedChats = registerCloudSavedChatsIpc({ logger: getCtx().logger });
   // ADE with no computer: a tab bound to ADE Cloud, its account reads, and the chat message queue.
   registerAdeCloudReadIpc({ logger: getCtx().logger, bindRemoteProject });
 
@@ -15049,6 +15056,42 @@ export function registerIpc({
     async cloudLaneKeptWithoutComputer(laneId: string): Promise<boolean> {
       const lanes = await cloudLaneLife.lanesWithoutComputer().catch(() => []);
       return lanes.some((lane) => lane.laneId === laneId);
+    },
+    /**
+     * Whether the account still lists this machine (a read, no wake): false
+     * once it was deleted or removed, null when the account can't say.
+     */
+    async accountListsMachine(machineKey: string): Promise<boolean | null> {
+      const listed = await withDeadline(accountBridge.listMachines(), ATTENTION_ACCOUNT_READ_MS).catch(() => null);
+      if (listed?.state !== "ok") return null;
+      return listed.machines.some((machine) => sameMachineKey(machine.machineKey, machineKey));
+    },
+    /**
+     * An Activity chat's saved copy on the account (a read, no wake), for an
+     * open whose computer can't answer. Null when the account has none or
+     * can't say.
+     */
+    async readSavedChatCopy(machineKey: string, chatId: string): Promise<AttentionSavedChat | null> {
+      const read = async (): Promise<AttentionSavedChat | null> => {
+        let cursor: string | null = null;
+        for (let page = 0; page < SAVED_CHAT_COPY_PAGES; page += 1) {
+          const list = await cloudSavedChats.listSavedChats({ machineKey, limit: SAVED_CHAT_COPY_PAGE_SIZE, cursor });
+          const row = list?.chats.find((chat) => chat.chatId === chatId);
+          if (row) {
+            return {
+              machineKey: row.machineKey,
+              chatId: row.chatId,
+              laneId: row.laneId ?? null,
+              projectKey: row.projectKey ?? null,
+              computerDeleted: row.computer?.state === "deleted",
+            };
+          }
+          if (!list?.nextCursor) return null;
+          cursor = list.nextCursor;
+        }
+        return null;
+      };
+      return await withDeadline(read(), ATTENTION_ACCOUNT_READ_MS).catch(() => null);
     },
     /** Account machine keys of the machines this desktop is connected to now. */
     connectedMachineKeys(): string[] {

@@ -2,8 +2,10 @@ import { describe, expect, it } from "vitest";
 
 import {
   attentionItemNavigationRequest,
+  openRemoteAttentionItem,
   parseAttentionItem,
   remoteBindingMatchesProject,
+  type AttentionSavedChat,
 } from "./attentionItemRouting";
 import type { AttentionItem } from "../../../shared/types";
 import { ATTENTION_CONTRACT_VERSION } from "../../../shared/types/attention";
@@ -117,6 +119,45 @@ describe("Activity item routing", () => {
     )).toBe(false);
   });
 
+
+  // The account still says what a deleted ADE Cloud computer was: its machine
+  // left the account's list, and its saved chats name it deleted. Either one
+  // means pairing can only fail, so the chat opens from its saved copy.
+  it.each([
+    { signal: "the account no longer lists the machine", listed: false, computerDeleted: false },
+    { signal: "the saved copy names its computer deleted", listed: null, computerDeleted: true },
+  ])("opens a deleted cloud computer's chat from its saved copy and never pairs ($signal)", async ({ listed, computerDeleted }) => {
+    const cloudKey = "a".repeat(32);
+    const row = item({
+      machine: { machineKey: "push-key", accountMachineKey: cloudKey, name: "ade-cloud-1", online: false, lastSeenAt: null },
+    });
+    const saved: AttentionSavedChat = {
+      machineKey: cloudKey,
+      chatId: "session-1",
+      laneId: row.laneId ?? null,
+      projectKey: "github.com/acme/ade",
+      computerDeleted,
+    };
+    const calls: string[] = [];
+    await openRemoteAttentionItem(row, {
+      accountListsMachine: async (machineKey) => {
+        calls.push(`listed:${machineKey}`);
+        return listed;
+      },
+      readSavedChat: async (machineKey, chatId) => (machineKey === cloudKey && chatId === "session-1" ? saved : null),
+      openOnMachine: async () => {
+        calls.push("pair");
+      },
+      openSavedChat: async (copy) => {
+        calls.push(`saved:${copy.machineKey}:${copy.chatId}`);
+      },
+      openAsleepOnAdeCloud: async () => {
+        calls.push("asleep");
+        return false;
+      },
+    });
+    expect(calls).toEqual([`listed:${cloudKey}`, `saved:${cloudKey}:session-1`]);
+  });
 
   it("rejects malformed or cross-kind renderer payloads", () => {
     expect(parseAttentionItem(item())).not.toBeNull();
