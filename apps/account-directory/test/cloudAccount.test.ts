@@ -8430,6 +8430,26 @@ describe("Pricing v3's ad price", () => {
     expect(harness.row("select sum(count) as n from cloud_sponsored_days where kind like 'sent:%'").n).toBe(1);
   });
 
+  it("a cancel that keeps a used computer priced for its first message keeps it at the full price, its proof released", async () => {
+    harness.env.CLOUD_LAUNCH_JOIN_KEY = "join-key-test";
+    harness.insert("cloud_settings", { key: "template_version", value: "ade@3", updated_at: NOW });
+    harness.exec("update cloud_accounts set plan = 'paid', paid_plan = 'pro', stripe_customer_id = 'cus_1', stripe_subscription_id = 'sub_1', stripe_status = 'active' where user_id = ?", OWNER);
+    const body = {
+      launchId: LAUNCH_ID, kind: "chat", sizeId: "medium", project: { origin: "https://github.com/Acme/Widgets.git" },
+      lane: { id: "5d1e8a3c-2b4f-4e6a-9c7d-1f0b3a5e8c21", name: "Fix" },
+      chat: { provider: "codex", modelId: "gpt-5", permissions: "full-auto", prompt: "Fix it.", messageId: "first-1" },
+    };
+    expect((await fromHome("POST", "/cloud/launches", body)).status).toBe(201);
+    const live = () => harness.rows("select instance_id, multiplier_milli as rate, ad_full_milli as adFull from cloud_computers where deleted_at is null");
+    expect(live().map(({ rate, adFull }) => ({ rate, adFull }))).toEqual([{ rate: 800, adFull: 1000 }]);
+    harness.exec("update cloud_launches set computer_used_at = ? where launch_id = ?", NOW, LAUNCH_ID);
+    const answer = (await (await fromHome("DELETE", `/cloud/launches/${LAUNCH_ID}`)).json()) as { keptComputerId: string | null };
+    expect(answer.keptComputerId).toBe(live()[0]!.instance_id);
+    expect(live().map(({ rate, adFull }) => ({ rate, adFull }))).toEqual([{ rate: 1000, adFull: null }]);
+    expect(harness.rows("select turn_id from cloud_ad_proofs")).toEqual([]);
+    expect(harness.row("select coalesce(sum(count), 0) as n from cloud_sponsored_days where kind like 'sent:%'").n).toBe(0);
+  });
+
   // A create that dies after the provider made the computer (a request cut off at the app's timeout) never ran its last steps.
   it.each<[string, "adoption" | "finish", "replay" | "tick"]>([
     ["it died before its adoption; the app asks again", "adoption", "replay"],

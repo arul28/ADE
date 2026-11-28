@@ -1704,6 +1704,9 @@ async function handleCancel(env: CloudEnv, row: LaunchRow, deps: LaunchRouteDeps
       ]);
       latest.error = CLOUD_LAUNCH_CANCELLED_COMPUTER_KEPT;
       latest.instance_id = closed.instance_id;
+      // Pricing v3: as a Retry's keep, the chat that never started holds no ad price on it (`releaseFirstProof`).
+      const stored = parseJsonColumn<CloudServerLaunchRequest | null>(latest.request_json, null, { launchId: row.launch_id, column: "request_json" });
+      if (stored?.chat) await releaseFirstProof(env as GravityEnv, row.user_id, closed.instance_id, stored.chat.messageId ?? row.launch_id, deps.now);
       logCloud("cloud.launch_computer_kept", { launchId: row.launch_id, instanceId: closed.instance_id, why: "cancel" });
     } else {
       if (!deps.provider) return cannotDelete();
