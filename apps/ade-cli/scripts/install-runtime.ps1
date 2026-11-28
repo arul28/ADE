@@ -1,7 +1,7 @@
 [CmdletBinding()]
 param(
   [string]$Version = $(if ($env:ADE_VERSION) { $env:ADE_VERSION } else { "latest" }),
-  [string]$Repo = $(if ($env:ADE_RELEASE_REPO) { $env:ADE_RELEASE_REPO } else { "arul28/ADE" }),
+  [string]$Repo = $(if ($env:ADE_RELEASE_REPO) { $env:ADE_RELEASE_REPO } else { "arul28/daex" }),
   [string]$AssetDirectory = $env:ADE_RELEASE_ASSET_DIR,
   [string]$InstallDir = $env:ADE_INSTALL_DIR,
   [string]$AdeHome = $env:ADE_HOME,

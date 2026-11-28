@@ -276,11 +276,11 @@ export function runtimePackageManifest({ target, os: osName, cpu, version }) {
     license: "AGPL-3.0-only",
     repository: {
       type: "git",
-      url: "git+https://github.com/arul28/ADE.git",
+      url: "git+https://github.com/arul28/daex.git",
       directory: "apps/ade-cli",
     },
-    homepage: "https://github.com/arul28/ADE/tree/main/packages/sdk",
-    bugs: { url: "https://github.com/arul28/ADE/issues" },
+    homepage: "https://github.com/arul28/daex/tree/main/packages/sdk",
+    bugs: { url: "https://github.com/arul28/daex/issues" },
     os: [osName],
     cpu: [cpu],
     // No `exports` map: `@ade-dev/sdk` resolves this package by
@@ -322,11 +322,11 @@ export function metaPackageManifest({ version }) {
     license: "AGPL-3.0-only",
     repository: {
       type: "git",
-      url: "git+https://github.com/arul28/ADE.git",
+      url: "git+https://github.com/arul28/daex.git",
       directory: "apps/ade-cli",
     },
-    homepage: "https://github.com/arul28/ADE/tree/main/packages/sdk",
-    bugs: { url: "https://github.com/arul28/ADE/issues" },
+    homepage: "https://github.com/arul28/daex/tree/main/packages/sdk",
+    bugs: { url: "https://github.com/arul28/daex/issues" },
     // npm installs exactly the one whose `os`/`cpu` match, and skips the rest
     // without failing the install. That is the whole point of the pattern.
     optionalDependencies,

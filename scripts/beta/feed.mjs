@@ -2,7 +2,7 @@
 // Builds the three beta-feed assets from a published beta release.
 //
 //   node scripts/beta/feed.mjs --tag v1.2.128-beta.3 --in <dir> --out <dir> \
-//     --assets <file with one asset name per line> [--repo arul28/ADE]
+//     --assets <file with one asset name per line> [--repo arul28/daex]
 //
 // <dir> holds what was downloaded from the versioned release: latest-mac.yml,
 // latest.yml when Windows was published, latest-linux.yml and
@@ -28,7 +28,7 @@ const desktopRequire = createRequire(
 const { parse, stringify } = desktopRequire("yaml");
 
 function parseArgs(argv) {
-  const options = { repo: process.env.GH_REPO || process.env.GITHUB_REPOSITORY || "arul28/ADE" };
+  const options = { repo: process.env.GH_REPO || process.env.GITHUB_REPOSITORY || "arul28/daex" };
   for (let index = 0; index < argv.length; index += 1) {
     const key = argv[index].replace(/^--/, "");
     options[key] = argv[++index];

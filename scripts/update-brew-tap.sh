@@ -17,7 +17,7 @@
 set -euo pipefail
 
 tag="${1:?usage: update-brew-tap.sh <vX.Y.Z|latest>}"
-repo="arul28/ADE"
+repo="arul28/daex"
 tap_repo="arul28/homebrew-ade"
 
 if [ "$tag" = "latest" ]; then
@@ -70,10 +70,10 @@ cask "ade" do
   version "$version"
   sha256 arm: "$arm_sha", intel: "$intel_sha"
 
-  url "https://github.com/arul28/ADE/releases/download/v#{version}/ADE-#{version}-#{arch}.dmg"
+  url "https://github.com/arul28/daex/releases/download/v#{version}/ADE-#{version}-#{arch}.dmg"
   name "DAEX"
   desc "Agent development environment for orchestrating coding agents, lanes, and PRs"
-  homepage "https://github.com/arul28/ADE"
+  homepage "https://github.com/arul28/daex"
 
   livecheck do
     url :url

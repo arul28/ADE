@@ -73,7 +73,7 @@ download, `process.execPath` before install.
 
 **Windows**: per-user NSIS with `latest.yml` + blockmap. `app-update.yml` comes
 from the build's publish config and must match `ADE_RELEASE_REPOSITORY` (default
-`arul28/ADE`; forks override). The handoff is silent
+`arul28/daex`; forks override). The handoff is silent
 (`quitAndInstall(true, true)`).
 
 - **Progress window.** `windowsInstallProgress.ts` starts

@@ -1,7 +1,7 @@
 #!/usr/bin/env sh
 set -eu
 
-repo="${ADE_RELEASE_REPO:-arul28/ADE}"
+repo="${ADE_RELEASE_REPO:-arul28/daex}"
 version="${ADE_VERSION:-latest}"
 # Releases are tagged "v1.2.129"; a bare "1.2.129" means the same release.
 case "$version" in

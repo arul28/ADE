@@ -17,7 +17,7 @@ import { BRAND } from "../../../../desktop/src/shared/brand";
  */
 
 /** ADE's public repository (the triage playbook is read from it). */
-export const DIAGNOSTIC_ISSUE_REPO = "arul28/ADE";
+export const DIAGNOSTIC_ISSUE_REPO = "arul28/daex";
 
 /** Per-log-file tail caps. Newest lines are kept, oldest dropped. */
 export const LOG_TAIL_MAX_LINES = 120;

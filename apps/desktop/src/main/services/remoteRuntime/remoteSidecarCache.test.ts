@@ -227,7 +227,7 @@ describe("resolveRemoteRuntimeSidecars", () => {
 
     expect((error as RemoteSidecarFetchError).kind).toBe("network");
     expect((error as Error).message).toContain(
-      `https://github.com/arul28/ADE/releases/download/v1.2.33/${BINARY_ASSET}`,
+      `https://github.com/arul28/daex/releases/download/v1.2.33/${BINARY_ASSET}`,
     );
     expect((error as Error).message).toContain("getaddrinfo ENOTFOUND github.com");
     expect((error as Error).message).toContain('run "ade brain update" on the remote machine');

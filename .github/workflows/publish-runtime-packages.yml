@@ -29,7 +29,7 @@
 # Credentials — the same two modes as publish-sdk-packages.yml:
 #
 # 1. Trusted publishing (OIDC, no secret). Configure per package on npmjs.com →
-#    Settings → Trusted Publisher: repository `arul28/ADE`, workflow
+#    Settings → Trusted Publisher: repository `arul28/daex`, workflow
 #    `publish-runtime-packages.yml`. Then set the repo variable
 #    `RUNTIME_TRUSTED_PUBLISHING=true`.
 # 2. `NPM_TOKEN` secret — a granular access token scoped to the `@ade-dev`

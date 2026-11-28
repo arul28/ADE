@@ -11,7 +11,7 @@
 # pushing the tag vX.Y.Z (the beta's X.Y.Z) at its commit; see the release
 # skill.
 set -uo pipefail
-REPO="${GH_REPO:-arul28/ADE}"
+REPO="${GH_REPO:-arul28/daex}"
 COUNT="${1:-5}"
 
 # tag -> commit for every tag; annotated tags list their commit on ^{}.

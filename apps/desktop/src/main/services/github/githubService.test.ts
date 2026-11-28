@@ -3556,7 +3556,7 @@ describe("fetchAdeLatestRelease", () => {
     const fetchImpl = vi.fn().mockResolvedValue(
       releaseResponse(200, {
         tag_name: "v1.2.0",
-        html_url: "https://github.com/arul28/ADE/releases/tag/v1.2.0",
+        html_url: "https://github.com/arul28/daex/releases/tag/v1.2.0",
         published_at: "2026-05-20T00:00:00Z",
       }),
     );
@@ -3564,7 +3564,7 @@ describe("fetchAdeLatestRelease", () => {
     expect(release).toEqual({
       version: "1.2.0",
       tagName: "v1.2.0",
-      htmlUrl: "https://github.com/arul28/ADE/releases/tag/v1.2.0",
+      htmlUrl: "https://github.com/arul28/daex/releases/tag/v1.2.0",
       publishedAt: "2026-05-20T00:00:00Z",
     });
     // version is normalized so compareUpdateVersions(release.version, installed) works

@@ -16,7 +16,7 @@
 #
 # 1. Trusted publishing (OIDC, no secret at all). npm mints a short-lived
 #    credential from this workflow's identity. Configure it per package on
-#    npmjs.com → Settings → Trusted Publisher: repository `arul28/ADE`,
+#    npmjs.com → Settings → Trusted Publisher: repository `arul28/daex`,
 #    workflow `publish-sdk-packages.yml`. npm requires the PACKAGE TO ALREADY
 #    EXIST to configure it, so the first version of each package ships by mode
 #    2 (or from a maintainer machine); everything after can be token-free.

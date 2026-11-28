@@ -29,7 +29,7 @@ function checksumFileFor(target: string, binaryContent: string, archiveContent =
 
 function downloadRuntimeFixture(target: string, version = "v1.2.13") {
   const binaryName = `ade-${target}${target.startsWith("win32-") ? ".exe" : ""}`;
-  const binaryUrl = brainUpdateAssetUrl("arul28/ADE", version, binaryName);
+  const binaryUrl = brainUpdateAssetUrl("arul28/daex", version, binaryName);
   return async (url: string, outPath: string) => {
     if (url.endsWith("/SHA256SUMS")) {
       fs.writeFileSync(outPath, checksumFileFor(target, binaryUrl));
@@ -80,21 +80,21 @@ describe("brain update command", () => {
   });
 
   it("builds latest and tagged release asset URLs", () => {
-    expect(brainUpdateAssetUrl("arul28/ADE", "latest", "ade-darwin-arm64"))
-      .toBe("https://github.com/arul28/ADE/releases/latest/download/ade-darwin-arm64");
-    expect(brainUpdateAssetUrl("arul28/ADE", "v1.2.13", "ade-darwin-arm64"))
-      .toBe("https://github.com/arul28/ADE/releases/download/v1.2.13/ade-darwin-arm64");
+    expect(brainUpdateAssetUrl("arul28/daex", "latest", "ade-darwin-arm64"))
+      .toBe("https://github.com/arul28/daex/releases/latest/download/ade-darwin-arm64");
+    expect(brainUpdateAssetUrl("arul28/daex", "v1.2.13", "ade-darwin-arm64"))
+      .toBe("https://github.com/arul28/daex/releases/download/v1.2.13/ade-darwin-arm64");
     // A bare app version (what the desktop's "Update & restart" sends) must map
     // onto the `v`-prefixed release tag instead of a 404 URL.
-    expect(brainUpdateAssetUrl("arul28/ADE", "1.2.74", "ade-darwin-arm64"))
-      .toBe("https://github.com/arul28/ADE/releases/download/v1.2.74/ade-darwin-arm64");
+    expect(brainUpdateAssetUrl("arul28/daex", "1.2.74", "ade-darwin-arm64"))
+      .toBe("https://github.com/arul28/daex/releases/download/v1.2.74/ade-darwin-arm64");
     expect(() => brainUpdateAssetUrl("../nope", "latest", "ade-darwin-arm64")).toThrow(/owner\/repo/);
   });
 
   it("reports dry-run update inputs without downloading assets", async () => {
     const root = tempRoot();
     const result = await runBrainUpdateCommand(
-      ["update", "--dry-run", "--version", "v1.2.13", "--repo", "arul28/ADE"],
+      ["update", "--dry-run", "--version", "v1.2.13", "--repo", "arul28/daex"],
       {
         env: { ADE_HOME: root },
         platform: "darwin",
@@ -138,7 +138,7 @@ describe("brain update command", () => {
               outPath,
               checksumFileFor(
                 "linux-x64",
-                "https://github.com/arul28/ADE/releases/download/v1.2.13/ade-linux-x64",
+                "https://github.com/arul28/daex/releases/download/v1.2.13/ade-linux-x64",
               ),
             );
           } else {
@@ -163,9 +163,9 @@ describe("brain update command", () => {
     );
 
     expect(downloads).toEqual([
-      "https://github.com/arul28/ADE/releases/download/v1.2.13/ade-linux-x64",
-      "https://github.com/arul28/ADE/releases/download/v1.2.13/ade-linux-x64.native.tar.gz",
-      "https://github.com/arul28/ADE/releases/download/v1.2.13/SHA256SUMS",
+      "https://github.com/arul28/daex/releases/download/v1.2.13/ade-linux-x64",
+      "https://github.com/arul28/daex/releases/download/v1.2.13/ade-linux-x64.native.tar.gz",
+      "https://github.com/arul28/daex/releases/download/v1.2.13/SHA256SUMS",
     ]);
     const stagingDir = path.dirname(spawns[0]?.command ?? "");
     expect(stagingDir.startsWith(path.join(root, "runtime", "updates", "update-"))).toBe(true);
@@ -220,7 +220,7 @@ describe("brain update command", () => {
               outPath,
               checksumFileFor(
                 "darwin-arm64",
-                "https://github.com/arul28/ADE/releases/download/v1.2.13/ade-darwin-arm64",
+                "https://github.com/arul28/daex/releases/download/v1.2.13/ade-darwin-arm64",
               ),
             );
           } else {
@@ -307,7 +307,7 @@ describe("brain update command", () => {
               outPath,
               checksumFileFor(
                 "win32-x64",
-                "https://github.com/arul28/ADE/releases/download/v1.2.13/ade-win32-x64.exe",
+                "https://github.com/arul28/daex/releases/download/v1.2.13/ade-win32-x64.exe",
               ),
             );
           } else {
@@ -479,7 +479,7 @@ describe("brain update command", () => {
               outPath,
               checksumFileFor(
                 "linux-x64",
-                "https://github.com/arul28/ADE/releases/download/v1.2.13/ade-linux-x64",
+                "https://github.com/arul28/daex/releases/download/v1.2.13/ade-linux-x64",
               ),
             );
           } else {
@@ -631,7 +631,7 @@ describe("brain update command", () => {
               outPath,
               checksumFileFor(
                 "linux-x64",
-                "https://github.com/arul28/ADE/releases/download/v1.2.13/ade-linux-x64",
+                "https://github.com/arul28/daex/releases/download/v1.2.13/ade-linux-x64",
               ),
             );
           } else {
@@ -804,7 +804,7 @@ describe("brain update on a Mac with the ADE app installed", () => {
       applicationsDirs: [appsDir],
       downloadFile: async (url, outPath) => {
         if (url.endsWith("/SHA256SUMS")) {
-          fs.writeFileSync(outPath, checksumFileFor("darwin-arm64", "https://github.com/arul28/ADE/releases/download/v1.2.13/ade-darwin-arm64"));
+          fs.writeFileSync(outPath, checksumFileFor("darwin-arm64", "https://github.com/arul28/daex/releases/download/v1.2.13/ade-darwin-arm64"));
         } else if (url.endsWith("/latest-mac.yml")) {
           fs.writeFileSync(outPath, [
             "version: 1.2.13",

@@ -1,10 +1,10 @@
 {
   "schemaVersion": "ade.windows-source-provenance/v1",
   "sourcePullRequest": {
-    "baseRepository": "arul28/ADE",
+    "baseRepository": "arul28/daex",
     "headRepository": "nsxdavid/ADE",
     "number": 999,
-    "url": "https://github.com/arul28/ADE/pull/999",
+    "url": "https://github.com/arul28/daex/pull/999",
     "authorName": "David Whatley",
     "authorLogin": "nsxdavid",
     "headSha": "24e47be41ad942f80f423eea9e67bab25218ac0d"

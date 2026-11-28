@@ -361,11 +361,11 @@ export function validateProvenance(provenance) {
     ]);
     if (source.number !== 999) addError(errors, "sourcePullRequest.number", "must equal 999");
     if (source.headRepository !== "nsxdavid/ADE") addError(errors, "sourcePullRequest.headRepository", "must credit nsxdavid/ADE");
-    if (source.baseRepository !== "arul28/ADE") addError(errors, "sourcePullRequest.baseRepository", "must identify arul28/ADE");
+    if (source.baseRepository !== "arul28/daex") addError(errors, "sourcePullRequest.baseRepository", "must identify arul28/daex");
     if (source.authorName !== "David Whatley" || source.authorLogin !== "nsxdavid") {
       addError(errors, "sourcePullRequest.author", "must credit David Whatley (nsxdavid)");
     }
-    if (source.url !== "https://github.com/arul28/ADE/pull/999") {
+    if (source.url !== "https://github.com/arul28/daex/pull/999") {
       addError(errors, "sourcePullRequest.url", "must identify the canonical pull request");
     }
     requireString(errors, source.headSha, "sourcePullRequest.headSha", COMMIT_SHA_PATTERN);

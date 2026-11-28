@@ -5,7 +5,7 @@
 #
 # Read-only. Prints one block per tier plus the ci-pass state of origin/main.
 set -uo pipefail
-REPO="${GH_REPO:-arul28/ADE}"
+REPO="${GH_REPO:-arul28/daex}"
 
 git fetch origin --tags --prune -q
 

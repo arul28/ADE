@@ -154,16 +154,16 @@ describe("openPublicIssue", () => {
   it("reports that the issue opened when the browser accepted the link", async () => {
     const opened: string[] = [];
 
-    await expect(openPublicIssue("https://github.com/arul28/ADE/issues/new?title=x", {
+    await expect(openPublicIssue("https://github.com/arul28/daex/issues/new?title=x", {
       open: async (url) => {
         opened.push(url);
       },
     })).resolves.toBe(true);
-    expect(opened).toEqual(["https://github.com/arul28/ADE/issues/new?title=x"]);
+    expect(opened).toEqual(["https://github.com/arul28/daex/issues/new?title=x"]);
   });
 
   it("reports that the issue did not open on a box with no browser, without throwing", async () => {
-    await expect(openPublicIssue("https://github.com/arul28/ADE/issues/new", {
+    await expect(openPublicIssue("https://github.com/arul28/daex/issues/new", {
       open: async () => {
         throw new Error("no browser here");
       },
@@ -182,7 +182,7 @@ describe("buildReportIssuePayload", () => {
       built,
       { ok: true, id: "abcdef12-3456-4789-8abc-def012345678", reference: "abcdef12" },
       "/tmp/reports/2026-08-19-cli.md",
-      { url: "https://github.com/arul28/ADE/issues/new?title=x", opened: true },
+      { url: "https://github.com/arul28/daex/issues/new?title=x", opened: true },
     );
 
     expect(payload).toEqual({
@@ -191,7 +191,7 @@ describe("buildReportIssuePayload", () => {
       report: "REPORT BODY",
       reportPath: "/tmp/reports/2026-08-19-cli.md",
       sent: { ok: true, reference: "abcdef12" },
-      issueUrl: "https://github.com/arul28/ADE/issues/new?title=x",
+      issueUrl: "https://github.com/arul28/daex/issues/new?title=x",
       opened: true,
     });
   });

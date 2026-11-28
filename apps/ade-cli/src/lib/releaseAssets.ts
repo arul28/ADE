@@ -69,7 +69,7 @@ export function detectRuntimeTargetResult(platform: string, arch: string): Runti
 }
 
 export const RELEASE_CHECKSUMS_ASSET = "SHA256SUMS";
-export const DEFAULT_ADE_RELEASE_REPO = "arul28/ADE";
+export const DEFAULT_ADE_RELEASE_REPO = "arul28/daex";
 export const RELEASE_DOWNLOAD_TIMEOUT_MS = 30_000;
 const MAX_RELEASE_DOWNLOAD_REDIRECTS = 5;
 
