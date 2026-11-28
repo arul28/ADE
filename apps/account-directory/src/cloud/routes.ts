@@ -12,7 +12,7 @@ import { deleteSavedChatsForLaneEverywhere, routeSavedChats } from "./chats";
 import { readComputerSignal, settleFreePlanComputer } from "./freePlan";
 import { freePlanGithubOf, settleFreePlanGithub } from "./freePlanGithub";
 import { routeReferrals } from "./referrals";
-import { routeSponsored, type GravityEnv } from "./gravity";
+import { adsCountryHas, routeSponsored, type GravityEnv } from "./gravity";
 import { freeModelsAccountState, routeFreeModels } from "./freeModels";
 import { endSignInFreeAt, reportNamesWork } from "./signInWait";
 import { ADE_FREE_MODELS } from "../../../desktop/src/shared/adeFreeModels";
@@ -2380,32 +2380,37 @@ async function routeCloudRequest(request: Request, env: CloudEnv, waitUntil?: Cl
 }
 
 /**
- * Free's two ways out, `[ads off, ads on]`, for Linux and for a Mac. Built with
- * the same functions that write the refusal, so the two can't drift apart.
+ * Free's ways out, `[ads off, ads on, no ads here]`, for Linux and for a Mac:
+ * the last is what a never-asked account hears where there are no ads (the
+ * paid ways only). Built with the same functions that write the refusal, so
+ * they can't drift apart.
  */
-const WAY_OUT_PAIRS: readonly (readonly [off: string, on: string])[] = [
-  [outOfHoursSentence(false, "ads_off"), outOfHoursSentence(false, "ads_on")],
-  [macOutOfHoursSentence(MAC_WAY_OUT.ads_off), macOutOfHoursSentence(MAC_WAY_OUT.ads_on)],
+const WAY_OUT_SETS: readonly (readonly [off: string, on: string, none: string])[] = [
+  [outOfHoursSentence(false, "ads_off"), outOfHoursSentence(false, "ads_on"), outOfHoursSentence(false, null)],
+  [macOutOfHoursSentence(MAC_WAY_OUT.ads_off), macOutOfHoursSentence(MAC_WAY_OUT.ads_on), macOutOfHoursSentence(MAC_WAY_OUT.plan)],
 ];
 
 /**
  * An app that knows Pricing v3: the `out_of_hours` refusal is written with no
  * request (`freeSmallWayOut`), so it can name the wrong way out for this
  * request's place: "with ads on" where the person's next message already
- * starts Small at the price with ads (ads start on, never answered), or "send
- * a message" where that message wouldn't count (a notice delivered in one
- * state, asked from one where ads start off). Worded for this request's
- * place (`adsOnHere`), both ways.
+ * starts Small at the price with ads (ads start on, never answered), "send a
+ * message" where that message wouldn't count (a notice delivered in one state,
+ * asked from one where ads start off), or either where there are no ads at
+ * all. Worded for this request's place: ads on here (`adsOnHere`), ads
+ * offered here, or none here (the paid ways only, whatever was answered
+ * elsewhere).
  */
 async function wayOutHere(request: Request, env: CloudEnv, userId: string, response: Response): Promise<Response> {
   if (response.status !== 402) return response;
   const body = await response.clone().json().catch(() => null) as { error?: { code?: unknown; message?: unknown } } | null;
   const message = body?.error?.code === "out_of_hours" ? body.error.message : undefined;
-  const pair = WAY_OUT_PAIRS.find((sentences) => sentences.includes(message as string));
-  if (!pair) return response;
+  const sentences = WAY_OUT_SETS.find((set) => set.slice(0, 2).includes(message as string));
+  if (!sentences) return response;
+  const who = sponsoredRequester(request);
   const now = Date.now();
-  const account = await loadAccount(env, userId, now);
-  const here = pair[adsOnHere(env as GravityEnv, await readConsent(env, userId), account, sponsoredRequester(request), true, now) ? 1 : 0];
+  const here = !adsCountryHas(env as GravityEnv, who.country) ? sentences[2]
+    : sentences[adsOnHere(env as GravityEnv, await readConsent(env, userId), await loadAccount(env, userId, now), who, true, now) ? 1 : 0];
   return here === message ? response : fail("out_of_hours", here, 402);
 }
 

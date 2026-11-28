@@ -8328,13 +8328,18 @@ describe("Pricing v3's ad price", () => {
     expect(await sent({ messageId: "m-4" }, texas)).toEqual({ counted: true });
   });
 
-  it("a notice delivered where ads start on: at 0 credits, a Pricing v3 app's refusal names the way out that works where it asks from", async () => {
-    const { texas, at, card, shownAt } = startsOnSetup();
-    const california = at("CA");
+  // Free at 0 credits with a stopped Small: the refusal of a wake with no message, as an app asking from `send`'s place reads it.
+  const zeroCreditWakeRefusal = () => {
     harness.exec("update cloud_accounts set used_milli = included_milli where user_id = ?", OWNER);
     seedComputer(harness, { instance_id: "sleepsmall1", user_id: OWNER, cpu: 2, memory_gb: 4, multiplier_milli: 500, status: "stopped", awake_since: null, machine_key: "mk-s", ade_features: "chat_queue" });
     provide(harness, "sleepsmall1", "stopped");
-    const refusal = async (send: typeof texas) => ((await (await send("POST", "/cloud/instances/sleepsmall1/start", {})).json()) as { error: { code: string; message: string } }).error;
+    return async (send: (method: string, path: string, body?: Row) => Promise<Response>) => ((await (await send("POST", "/cloud/instances/sleepsmall1/start", {})).json()) as { error: { code: string; message: string } }).error;
+  };
+
+  it("a notice delivered where ads start on: at 0 credits, a Pricing v3 app's refusal names the way out that works where it asks from", async () => {
+    const { texas, at, card, shownAt } = startsOnSetup();
+    const california = at("CA");
+    const refusal = zeroCreditWakeRefusal();
     // Before the notice, California's words: a message there wouldn't count.
     const askFirst = await refusal(california);
     expect(askFirst.code).toBe("out_of_hours");
@@ -8346,6 +8351,18 @@ describe("Pricing v3's ad price", () => {
     // From California the message still doesn't count, so the refusal keeps California's words, not a way out that leads back here.
     expect(await refusal(california)).toEqual(askFirst);
     expect(await sent({ messageId: "ca-1" }, california)).toEqual({ counted: false, reason: "ads_off" });
+  });
+
+  it("a yes given in the US: at 0 credits, a Pricing v3 app's refusal asked from a place with no ads names only the paid ways", async () => {
+    const { texas, at } = startsOnSetup();
+    const france = at("", "FR");
+    harness.insert("cloud_sponsored_consent", { user_id: OWNER, consent: "granted", email_hash: "e".repeat(64), decided_at: NOW - DAY, notice_seen_at: NOW - DAY, country: "US" });
+    const refusal = zeroCreditWakeRefusal();
+    const fromFrance = await refusal(france);
+    expect([fromFrance.code, fromFrance.message === (await refusal(texas)).message]).toEqual(["out_of_hours", false]);
+    // The words the server writes with no request where the account's ads answer has no ads: neither ads nor a message.
+    harness.exec("update cloud_sponsored_consent set country = 'FR' where user_id = ?", OWNER);
+    expect(await refusal(france)).toEqual(fromFrance);
   });
 
   it("a window's end moved in the tick is charged once: the rest of the tick reads the rate and stretch it wrote", async () => {
