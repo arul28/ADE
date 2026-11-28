@@ -517,7 +517,7 @@ settings (`scripts/cloud-owner.mjs set ...`). The shared contract is the
   gets this; an older app keeps `adsOnOf`. The credits emails and a
   launch's stop sentence have no request: "ads on" for them is a yes with the
   notice seen, or a delivered notice with no no since. An `out_of_hours`
-  refusal to a header app is worded for its request's place (`wayOutHere`).
+  refusal to a header app is worded for its request's place, both ways (`wayOutHere`).
   Answers have
   their own rate bucket (`sponsored_consent`, 20 an hour per account), since
   each one moves the account's prices.

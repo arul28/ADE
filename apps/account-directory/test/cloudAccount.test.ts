@@ -8328,6 +8328,26 @@ describe("Pricing v3's ad price", () => {
     expect(await sent({ messageId: "m-4" }, texas)).toEqual({ counted: true });
   });
 
+  it("a notice delivered where ads start on: at 0 credits, a Pricing v3 app's refusal names the way out that works where it asks from", async () => {
+    const { texas, at, card, shownAt } = startsOnSetup();
+    const california = at("CA");
+    harness.exec("update cloud_accounts set used_milli = included_milli where user_id = ?", OWNER);
+    seedComputer(harness, { instance_id: "sleepsmall1", user_id: OWNER, cpu: 2, memory_gb: 4, multiplier_milli: 500, status: "stopped", awake_since: null, machine_key: "mk-s", ade_features: "chat_queue" });
+    provide(harness, "sleepsmall1", "stopped");
+    const refusal = async (send: typeof texas) => ((await (await send("POST", "/cloud/instances/sleepsmall1/start", {})).json()) as { error: { code: string; message: string } }).error;
+    // Before the notice, California's words: a message there wouldn't count.
+    const askFirst = await refusal(california);
+    expect(askFirst.code).toBe("out_of_hours");
+    // Delivered in Texas, never answered: from Texas the next message starts Small at the price with ads, so the words differ.
+    expect(await card("turn-1")).toEqual({ ad: null, reason: "notice" });
+    expect(shownAt()).toBe(clock);
+    const told = await refusal(texas);
+    expect([told.code, told.message === askFirst.message]).toEqual(["out_of_hours", false]);
+    // From California the message still doesn't count, so the refusal keeps California's words, not a way out that leads back here.
+    expect(await refusal(california)).toEqual(askFirst);
+    expect(await sent({ messageId: "ca-1" }, california)).toEqual({ counted: false, reason: "ads_off" });
+  });
+
   it("a window's end moved in the tick is charged once: the rest of the tick reads the rate and stretch it wrote", async () => {
     // A Medium at the price with ads for 6 hours; its window ended a minute ago.
     seedComputer(harness, { cpu: 4, memory_gb: 8, awake_since: clock - 6 * HOUR, status_changed_at: clock - 6 * HOUR, last_awake_at: clock - 6 * HOUR });

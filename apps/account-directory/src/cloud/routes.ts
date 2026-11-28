@@ -2380,29 +2380,33 @@ async function routeCloudRequest(request: Request, env: CloudEnv, waitUntil?: Cl
 }
 
 /**
- * Free's "ads off" way out, and the one it becomes where this request's messages count with ads (`adsOnHere`).
- * Built with the same functions that write the refusal, so the two can't drift apart.
+ * Free's two ways out, `[ads off, ads on]`, for Linux and for a Mac. Built with
+ * the same functions that write the refusal, so the two can't drift apart.
  */
-const ADS_OFF_TO_ON: ReadonlyMap<string, string> = new Map([
+const WAY_OUT_PAIRS: readonly (readonly [off: string, on: string])[] = [
   [outOfHoursSentence(false, "ads_off"), outOfHoursSentence(false, "ads_on")],
   [macOutOfHoursSentence(MAC_WAY_OUT.ads_off), macOutOfHoursSentence(MAC_WAY_OUT.ads_on)],
-]);
+];
 
 /**
  * An app that knows Pricing v3: the `out_of_hours` refusal is written with no
- * request (`freeSmallWayOut`), so where ads start on and the person never
- * answered, it would say "with ads on" to someone whose next message already
- * starts Small at the price with ads. Worded for this request's place.
+ * request (`freeSmallWayOut`), so it can name the wrong way out for this
+ * request's place: "with ads on" where the person's next message already
+ * starts Small at the price with ads (ads start on, never answered), or "send
+ * a message" where that message wouldn't count (a notice delivered in one
+ * state, asked from one where ads start off). Worded for this request's
+ * place (`adsOnHere`), both ways.
  */
 async function wayOutHere(request: Request, env: CloudEnv, userId: string, response: Response): Promise<Response> {
   if (response.status !== 402) return response;
   const body = await response.clone().json().catch(() => null) as { error?: { code?: unknown; message?: unknown } } | null;
-  const on = typeof body?.error?.message === "string" && body.error.code === "out_of_hours" ? ADS_OFF_TO_ON.get(body.error.message) : undefined;
-  if (!on) return response;
+  const message = body?.error?.code === "out_of_hours" ? body.error.message : undefined;
+  const pair = WAY_OUT_PAIRS.find((sentences) => sentences.includes(message as string));
+  if (!pair) return response;
   const now = Date.now();
   const account = await loadAccount(env, userId, now);
-  if (!adsOnHere(env as GravityEnv, await readConsent(env, userId), account, sponsoredRequester(request), true, now)) return response;
-  return fail("out_of_hours", on, 402);
+  const here = pair[adsOnHere(env as GravityEnv, await readConsent(env, userId), account, sponsoredRequester(request), true, now) ? 1 : 0];
+  return here === message ? response : fail("out_of_hours", here, 402);
 }
 
 /** The sentences only `outOfHours` writes when it names no GitHub hold: the ones an old app reads as before Pricing v3. */
