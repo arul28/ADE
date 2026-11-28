@@ -409,17 +409,39 @@ func cloudAdWindowPhrase(_ minutes: Int) -> String? {
 
 /// The live DAEX Cloud iPhone's id when this chat holds it (the rule every
 /// DAEX app uses): the chat made its brain's latest call to the live phone
-/// (`CloudIphoneStatus.chatSessionId`, read through the chat's own brain) and
-/// the account's `pricing.phone` names that phone. Nil otherwise, and with no
-/// live phone (then nothing is read). One status read, only while a phone runs.
+/// (`CloudIphoneStatus.chatSessionId`, read through the chat's own brain).
+/// The chat's own phone status is the source, not the account read: a phone
+/// started after that read (here or on another device) is not in it yet, and
+/// a proof without the phone's id leaves it at the full price. Nil otherwise.
+/// One status read, only while a phone can be live; a live phone the account
+/// read lacks reads the account once, so every screen shows its price.
 @MainActor func cloudHeldPhoneId(sessionId: String) async -> String? {
-  guard let phoneId = cloudPricing()?.phone?.phoneId else { return nil }
+  let store = AccountCloudStore.shared
   let sync = SyncMenuSafePublisher.shared.service
-  guard sync.supportsCloudIphone(sessionId: sessionId),
-        let status = try? await sync.fetchCloudIphoneStatus(sessionId: sessionId),
-        let live = status.phone, live.state != "ended",
-        status.chatSessionId == sessionId, live.id == phoneId else { return nil }
-  return phoneId
+  let named = cloudPricing()?.phone?.phoneId
+  let held = await cloudHeldPhoneId(sessionId: sessionId, named: named, phoneOn: store.account?.phoneOn == true) {
+    guard sync.supportsCloudIphone(sessionId: sessionId) else { return nil }
+    return try? await sync.fetchCloudIphoneStatus(sessionId: sessionId)
+  }
+  if let held, held != named, cloudPhonePriceReads.insert(held).inserted,
+     let client = await sync.cloudServerClient(), let owner = AccountService.shared.currentPairingAuthorization {
+    await store.refresh(client: client, owner: owner)
+  }
+  return held
+}
+
+/// The live phones whose missing price already read the account once.
+@MainActor private var cloudPhonePriceReads: Set<String> = []
+
+/// `cloudHeldPhoneId`'s rule. `named`: the account read's live phone (it may
+/// predate a phone that started since); `phoneOn`: the account has the
+/// iPhone, so a phone may be live that the read doesn't name. `status` reads
+/// the chat's own phone status, only when a phone can be live.
+func cloudHeldPhoneId(sessionId: String, named: String?, phoneOn: Bool, status: () async -> CloudIphoneStatus?) async -> String? {
+  guard named != nil || phoneOn, let status = await status(),
+        let live = status.phone, live.state != "ended", !live.id.isEmpty,
+        status.chatSessionId == sessionId else { return nil }
+  return live.id
 }
 
 /// Pricing v3's proof that a person sent a message (`POST /cloud/sponsored/sent`):

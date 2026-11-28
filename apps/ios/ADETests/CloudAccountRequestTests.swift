@@ -18,6 +18,9 @@ import XCTest
 /// - A start at 0 credits: the phone must send it while a Small still runs
 ///   free (Pricing v3), and refuse it before any call otherwise, so a refusal
 ///   never hides a free Small and a paid size never starts against no credits.
+/// - The cloud iPhone a chat holds: its proof names the live phone from the
+///   chat's own phone status, also when the account read predates the phone,
+///   or the phone stays at the full price with ads on.
 /// - The computer list: one list that leaves a computer out never forgets it
 ///   (the server's list can answer empty for a few seconds); only its own read
 ///   answering 404 or deleted does, or the phone drops its pairing and lanes.
@@ -209,6 +212,36 @@ extension CloudAccountRequestTests {
       }
       XCTAssertEqual(Dictionary(uniqueKeysWithValues: kept.map { ($0.id, $0.status) }), c.expected, c.name)
       XCTAssertEqual(reads, c.read == nil ? [] : ["a"], "\(c.name): reads only a computer the list left out")
+    }
+  }
+}
+
+extension CloudAccountRequestTests {
+  /// Which phone a chat's proof names, from the chat's own phone status.
+  func testAChatHoldingALivePhoneNamesItEvenWithAStaleAccountRead() async throws {
+    func status(_ phone: String?, state: String = "ready", heldBy chat: String? = "chat-2") throws -> CloudIphoneStatus {
+      let phoneJSON = phone.map { #","phone":{"id":"\#($0)","state":"\#(state)","device":"iphone"}"# } ?? ""
+      let chatJSON = chat.map { #","chatSessionId":"\#($0)""# } ?? ""
+      let json = #"{"access":"on","capabilities":[],"supported":true\#(phoneJSON)\#(chatJSON)}"#
+      return try JSONDecoder().decode(CloudIphoneStatus.self, from: Data(json.utf8))
+    }
+    let cases: [(name: String, named: String?, phoneOn: Bool, status: CloudIphoneStatus?, reads: Bool, expected: String?)] = [
+      ("a live phone with a stale account read: the proof carries the phoneId", nil, true, try status("phone-1"), true, "phone-1"),
+      ("the account read names it: the proof carries it", "phone-1", true, try status("phone-1"), true, "phone-1"),
+      ("another chat holds it: no phoneId", nil, true, try status("phone-1", heldBy: "chat-9"), true, nil),
+      ("it ended: no phoneId", "phone-1", true, try status("phone-1", state: "ended"), true, nil),
+      ("no phone: no phoneId", nil, true, try status(nil, heldBy: nil), true, nil),
+      ("the status read failed: no phoneId", nil, true, nil, true, nil),
+      ("no iPhone on the account and none named: no read", nil, false, try status("phone-1"), false, nil),
+    ]
+    for c in cases {
+      var read = false
+      let held = await cloudHeldPhoneId(sessionId: "chat-2", named: c.named, phoneOn: c.phoneOn) {
+        read = true
+        return c.status
+      }
+      XCTAssertEqual(held, c.expected, c.name)
+      XCTAssertEqual(read, c.reads, "\(c.name): reads the status only while a phone can be live")
     }
   }
 }

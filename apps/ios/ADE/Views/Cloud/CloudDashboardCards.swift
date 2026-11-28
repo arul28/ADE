@@ -305,7 +305,8 @@ struct CloudHero: View {
   /// went to another account.
   private func freeHoursHeld(_ account: CloudPhoneAccount) -> Bool {
     guard account.plan == "free", account.hours.includedMilli <= 0, (account.catalog?.plans.free.includedMilli ?? 0) > 0 else { return false }
-    return account.freePlan?.github != nil || account.freePlan?.state == "refused"
+    // A GitHub check that passed (`ok`) holds nothing, as on the desktop's hero.
+    return cloudFreeGithubLine(account) != nil || account.freePlan?.state == "refused"
   }
 
   private func balance(_ account: CloudPhoneAccount, words: CloudBalanceWords) -> some View {

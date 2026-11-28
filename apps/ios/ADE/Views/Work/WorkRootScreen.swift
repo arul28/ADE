@@ -2432,7 +2432,7 @@ struct WorkRootListScreen: View, Equatable {
             searchText: searchTextBinding,
             filterOpen: $filterPanelOpen,
             activeFilterCount: workActiveFilterCount,
-            isLive: inputs.isLive,
+            canStartChat: canStartNewChat,
             showsLinear: inputs.showsLinear,
             showsCursorCloud: inputs.showsCursorCloud,
             showsGitHubIssues: inputs.showsGitHubIssues,

@@ -153,9 +153,12 @@ struct CloudLaunchRecord: Decodable, Equatable {
   /// The server's sentence after a launch that failed or was cancelled in its
   /// sign-in step ("Nothing was charged for the wait."). Nil from an older server.
   let endNote: String?
+  /// Someone used the launch's computer before its chat started (a terminal,
+  /// another chat): a cancel deletes that work too. Nil from an older server.
+  let computerInUse: Bool?
 
   private enum CodingKeys: String, CodingKey {
-    case launchId, state, kind, projectOrigin, laneId, laneName, instanceId, stages, sessionId, error, signIn, provider, modelId, request, approval, createdAt, endNote
+    case launchId, state, kind, projectOrigin, laneId, laneName, instanceId, stages, sessionId, error, signIn, provider, modelId, request, approval, createdAt, endNote, computerInUse
     case os, mac
   }
   private struct Approval: Decodable { let url: String? }
@@ -190,6 +193,7 @@ struct CloudLaunchRecord: Decodable, Equatable {
     approvalUrl = c.lenient(Approval.self, forKey: .approval)?.url
     createdAt = c.lenient(Double.self, forKey: .createdAt)
     endNote = c.lenient(String.self, forKey: .endNote).flatMap { nonEmptyTrimmed($0) }
+    computerInUse = c.lenient(Bool.self, forKey: .computerInUse)
     os = c.lenient(String.self, forKey: .os)
     mac = os == "mac" ? c.lenient(CloudMacState.self, forKey: .mac) : nil
   }
@@ -548,6 +552,18 @@ final class AccountCloudLaunchStore: ObservableObject {
     var startedHere = false
 
     var isLane: Bool { kind == "lane" }
+    /// The model the chat answers with: the server's record once it names a
+    /// DAEX Free Model (a "Start with … instead" from any device, also after
+    /// a failed setup), else this phone's pick at Send.
+    var shownModelId: String? {
+      if let recorded = record?.modelId, workIsAdeFreeModel(recorded) { return recorded }
+      return modelId ?? record?.modelId
+    }
+    /// The provider of `shownModelId`.
+    var shownProvider: String? {
+      if let recorded = record?.modelId, workIsAdeFreeModel(recorded) { return record?.provider ?? provider }
+      return provider ?? record?.provider
+    }
     /// A start whose answer was lost is followed as in progress, even over an
     /// older failed record (a Retry): the server may run it already.
     var inProgress: Bool { startError == nil && (answerLost != nil || (record?.inProgress ?? true)) }

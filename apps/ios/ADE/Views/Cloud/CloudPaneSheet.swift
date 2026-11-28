@@ -495,7 +495,11 @@ final class CloudPaneStore: ObservableObject {
     serverInstances[instanceId] ?? syncService.cloudServerInstances.first { $0.id == instanceId }
   }
 
+  /// Macs this phone stopped (its own Stop now), for the stop's words.
+  @Published private(set) var stoppedByYou: Set<String> = []
+
   func sleep(_ machine: CloudPhoneMachine) async {
+    if machine.isMac { stoppedByYou.insert(machine.instanceId) }
     if writesThroughComputer { return await run("sleep", on: machine) }
     await act(on: machine) { client in
       try await client.sleep(instanceId: machine.instanceId)
@@ -504,6 +508,7 @@ final class CloudPaneStore: ObservableObject {
   }
 
   func wake(_ machine: CloudPhoneMachine) async {
+    stoppedByYou.remove(machine.instanceId)
     if writesThroughComputer { return await run("wake", on: machine) }
     await act(on: machine) { client in
       try await client.start(instanceId: machine.instanceId)

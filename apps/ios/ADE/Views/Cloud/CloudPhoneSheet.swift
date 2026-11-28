@@ -20,7 +20,11 @@ struct CloudIphoneSheet: View {
   /// Bumped by Try again, and after Start or Stop, to restart the read loop.
   @State private var pollGeneration = 0
 
+  /// Reads the account again when a phone starts, for its price now.
+  private let syncService: SyncService
+
   init(sessionId: String, syncService: SyncService) {
+    self.syncService = syncService
     _model = StateObject(wrappedValue: CloudIphoneModel(sessionId: sessionId, syncService: syncService))
   }
 
@@ -41,6 +45,15 @@ struct CloudIphoneSheet: View {
       guard scenePhase == .active else { return }
       await model.run()
     }
+    .task(id: model.status?.phone?.id) {
+      // The account read before this phone started has no price for it:
+      // read it once, so the header says what the phone costs now.
+      guard let phoneId = model.status?.phone?.id,
+            accountStore.account?.pricing?.phone?.phoneId != phoneId,
+            let client = await syncService.cloudServerClient(),
+            let owner = AccountService.shared.currentPairingAuthorization else { return }
+      await accountStore.refresh(client: client, owner: owner)
+    }
     .adeToast($model.toast)
   }
 
@@ -58,7 +71,8 @@ struct CloudIphoneSheet: View {
 
   /// Pricing v3: what the live iPhone costs now, short ("4/min with ads"), and why it has the full price.
   private var phonePriceNow: (short: String, reason: String?)? {
-    guard let adWords = CloudAdPriceWords(accountStore.account), let price = adWords.pricing.phone else { return nil }
+    guard let adWords = CloudAdPriceWords(accountStore.account), let price = adWords.pricing.phone,
+          price.phoneId == nil || price.phoneId == model.status?.phone?.id else { return nil }
     return (adWords.compactPriceNow(price, unit: .minute), adWords.reasonLine(price))
   }
 
