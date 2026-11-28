@@ -23,6 +23,7 @@ export function isDatabaseClosedError(error: unknown): boolean {
 
 export function getUnavailableAiStatus(): AiSettingsStatus {
   return {
+    placeholder: true,
     mode: "guest",
     availableProviders: {
       claude: {
