@@ -449,9 +449,20 @@ describe("terminalSessionSignals", () => {
     });
   });
 
-  it("extracts Cursor resume commands printed by ADE launch wrappers", () => {
-    const chunk = "[ADE] Resume with cursor-agent --resume chat-abc";
-    expect(extractResumeCommandFromOutput(chunk, "cursor-cli")).toBe("cursor-agent --resume chat-abc");
+  it.each([
+    ["[ADE] Resume with cursor-agent --resume chat-abc", "cursor-agent --resume chat-abc"],
+    // The pinned CLI's own exit hint (2026.11.22 bytes from a DAEX terminal):
+    // named `agent`, `=`-joined, with the status bar drawn onto the same line.
+    [
+      "  Press Ctrl+C again to exit\r\n\r\n  \x1b[90mTo resume this session: \x1b[36m\x1b[1magent --resume=62369c27-9801-4788-a771-63a8a058017e\x1b[m\x1b[25;1H  \x1b[2mGrok 4.5 High Fast\x1b[22m \x1b[2m·\x1b[22m \x1b[2m17.4%\x1b[22m\x1b[K",
+      "cursor-agent --resume=62369c27-9801-4788-a771-63a8a058017e",
+    ],
+    [
+      "To resume this session: cursor-agent --resume=62369C27-9801-4788-A771-63A8A058017E",
+      "cursor-agent --resume=62369c27-9801-4788-a771-63a8a058017e",
+    ],
+  ])("extracts the Cursor resume command from %j", (chunk, expected) => {
+    expect(extractResumeCommandFromOutput(chunk, "cursor-cli")).toBe(expected);
   });
 
   it.each([

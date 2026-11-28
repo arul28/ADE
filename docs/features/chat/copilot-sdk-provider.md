@@ -5,6 +5,11 @@ replaced the deprecated `@github/copilot-sdk`), driving the Copilot runtime
 that SDK ships (pinned and downloaded by DAEX). It is an SDK provider
 like Droid and Cursor, not an ACP provider: DAEX never starts `copilot --acp`.
 The provider id is `copilot`. Terminals run the separate pinned `copilot-cli`.
+A new terminal passes its first prompt as `-i <prompt>` on every platform
+(`shared/cliLaunch.ts`); Copilot holds it until its MCP servers connect. Text
+DAEX types later starts with End, not Ctrl+E (`writeAgentCliInput`): in 1.0.117
+Ctrl+E in an empty composer before the first message opens the "Where should
+this session run?" picker, which swallows what follows.
 
 Read before changing the Copilot branch of `agentChatService.ts`,
 `services/chat/copilotSdk*`, or Copilot permission/model mappings in the
@@ -135,8 +140,15 @@ renderer or iOS.
   switch reason from `session.model_change.cause`. Never for Auto.
 - **Context tier** (`copilotContextTier`: `default` | `long_context`) is kept
   only on rows listing `long_context`. The chip toggles it.
-- **Auto profile** (`copilotAutoTier`: Efficiency, Balance, Intelligence)
-  replaces the effort picker on Auto. Sent as `github.capi.autoTier` on
+- **Auto profile** (`copilotAutoTier`: Standard, which is `balance`, and
+  Intelligence) replaces the effort picker on Auto. Copilot retired Efficiency:
+  runtime 1.0.112 answers a saved one with "The Auto preference "Efficiency" is
+  no longer available, so Auto now uses its default preference, "Standard"",
+  and refuses it live; 1.0.117 accepts it at open and moves the session back
+  to its default at once. DAEX moves a saved `efficiency` to `balance`
+  (`normalizeCopilotAutoTier`). Fusion High and Max (`hydrafusion`,
+  `hydrafusion-max`, or SDK 2's `fusionTier`) are plan-gated and not offered.
+  Sent as `github.capi.autoTier` on
   create/resume; live via `session.setAutoTier`. A `pending` answer shows
   "Applies from the next message"; `session.auto_tier_switch_failed` restores
   the last confirmed profile.
@@ -147,7 +159,7 @@ renderer or iOS.
 |---|---|
 | Plan | Session mode `plan`, approvals manual. Leaving plan shows DAEX's plan-approval card; approving picks Copilot's recommended action (never Autopilot) and moves the chat to Ask. |
 | Ask (default) | Every request → approval card: Allow once / Allow for this session / Deny. |
-| Assisted | Copilot's safety model attaches a recommendation; DAEX auto-approves only `approve`, everything else goes to the card. Unavailable plan → Ask, with a notice. |
+| Assisted | Copilot's safety model attaches a recommendation; DAEX auto-approves only `approve`, everything else goes to the card. Unavailable plan → Ask, with a notice. When the reviewer itself fails (`recommendation: "error"`; intermittent on runtime 1.0.117, the next session's reviewer answered), the request goes to the card and the chat says so once per session. |
 | Auto-edit | Reads and writes inside the lane worktree approved; everything else asks. |
 | Full-auto | Approved once each; `managedApprovalRequired` still asks. |
 
@@ -173,7 +185,10 @@ card in live checks on runtimes 1.0.112 and 1.0.117; Copilot marked each one
   `parentDomainPattern` (`copilotParentDomainApproval`): one more button, "Allow
   *.example.com for this session", which approves the registrable domain and its
   subdomains for this session only. Copilot leaves it out for IP addresses,
-  private names, public suffixes and sandbox bypass, and so does DAEX.
+  private names, public suffixes and sandbox bypass, and so does DAEX. From the
+  CLI, `daex chat pending --text` lists the card's choices and `daex chat
+  respond <chat> --option <number or label>` picks one (accept plus the pick, as
+  the phone sends it).
 - **A person's answer is labeled as theirs.** When a person answers a
   permission, question, plan or MCP form card through `chat.respondToInput` (the
   desktop card, a phone's question answer, a reply on Linear), the worker sends
@@ -316,7 +331,8 @@ server in the user's Copilot config (fail closed if unlistable),
 `daex chat create` / `daex new chat`: `--copilot-permission-mode`
 (`plan|ask|assisted|auto-edit|full-auto`), `--copilot-context-tier`
 (`default|long_context`), `--copilot-auto-tier`
-(`efficiency|balance|intelligence`). Errors with another provider.
+(`balance|intelligence`; a retired `efficiency` is still accepted and moved to
+`balance`). Errors with another provider.
 
 ## Session import
 

@@ -160,26 +160,93 @@ describe("Cursor SDK event mapper", () => {
     }, mapperMeta())).toEqual([]);
   });
 
-  it("maps shell tool calls to command events", () => {
+  // Results copied from real `@cursor/sdk` runs (1.5.2; 1.3.1 sends the same
+  // shapes). A refused command arrives with an outer `completed` status and the
+  // refusal inside the result; a non-zero exit is still `success`.
+  it.each([
+    {
+      name: "a command that ran",
+      status: "completed",
+      result: { status: "success", value: { exitCode: 0, signal: "", stdout: "hello-daex\r\n", stderr: "", executionTime: 1529 } },
+      expected: { output: "hello-daex", status: "completed", exitCode: 0, durationMs: 1529 },
+    },
+    {
+      name: "a non-zero exit",
+      status: "completed",
+      result: { status: "success", value: { exitCode: 3, signal: "", stdout: "", stderr: "", executionTime: 1207 } },
+      expected: { output: "", status: "failed", exitCode: 3, durationMs: 1207 },
+    },
+    {
+      name: "output on stderr",
+      status: "completed",
+      result: { status: "success", value: { exitCode: 0, signal: "", stdout: "", stderr: "to-stderr\n", executionTime: 1237 } },
+      expected: { output: "to-stderr", status: "completed", exitCode: 0, durationMs: 1237 },
+    },
+    {
+      name: "a command DAEX's hook refused",
+      status: "completed",
+      result: {
+        status: "error",
+        error: {
+          message: "Denied by the test gate.\n\nAgent note: Do not suggest workarounds to the blocked tool.",
+          command: "echo DENYME",
+          workingDirectory: "",
+        },
+      },
+      expected: { output: "Denied by the test gate.", status: "failed", exitCode: null },
+    },
+    {
+      name: "the older flat shape",
+      status: "completed",
+      result: { exitCode: 0, output: "ok" },
+      expected: { output: "ok", status: "completed", exitCode: 0 },
+    },
+  ])("maps a shell call's result to a command row: $name", ({ status, result, expected }) => {
     const events = mapCursorSdkMessageToChatEvents({
       type: "tool_call",
       call_id: "call-1",
       name: "shell",
-      status: "completed",
-      args: { command: "npm test", cwd: "/repo" },
-      result: { exitCode: 0, output: "ok" },
+      status,
+      args: { command: "echo hello-daex", cwd: "/repo", timeout: 30000 },
+      result,
     }, mapperMeta({ cwd: "/fallback" }));
 
     expect(events).toEqual([{
       type: "command",
-      command: "npm test",
+      command: "echo hello-daex",
       cwd: "/repo",
-      output: JSON.stringify({ exitCode: 0, output: "ok" }, null, 2),
       itemId: "call-1",
       turnId: "turn-1",
-      status: "completed",
-      exitCode: 0,
+      ...expected,
     }]);
+  });
+
+  // Real 1.5.2 read results: a failed read is also `completed` on the outside.
+  it.each([
+    {
+      name: "read",
+      result: { status: "success", value: { content: "scratch lane\nalpha line\n", totalLines: 3, fileSize: 24 } },
+      expected: { status: "completed", result: "scratch lane\nalpha line\n" },
+    },
+    {
+      name: "read",
+      result: { status: "error", error: { message: "error" } },
+      expected: { status: "failed", result: { status: "error", error: { message: "error" } } },
+    },
+    {
+      name: "edit",
+      result: { status: "success", value: { linesAdded: 1, linesRemoved: 0, diffString: "--- /dev/null\n+++ b/note.txt\n@@ -1,0 +1 @@\n+hi" } },
+      expected: { status: "completed", result: "--- /dev/null\n+++ b/note.txt\n@@ -1,0 +1 @@\n+hi" },
+    },
+  ])("maps a finished $name call by its result ($expected.status)", ({ name, result, expected }) => {
+    expect(mapCursorSdkMessageToChatEvents({
+      type: "tool_call",
+      call_id: "call-2",
+      name,
+      status: "completed",
+      args: { path: "/repo/README.md" },
+      result,
+    }, mapperMeta())).toEqual([{ type: "tool_result", tool: name, itemId: "call-2", turnId: "turn-1", ...expected }]);
   });
 
   it("maps unknown tool calls defensively", () => {

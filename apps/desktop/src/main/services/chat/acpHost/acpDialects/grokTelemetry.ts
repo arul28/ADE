@@ -10,7 +10,7 @@
  *   its `input_tokens` EXCLUDES the cache read (18962 + 3456 cached = 22418
  *   in the capture).
  * - `turn_completed` — the turn totals, camelCase, where `inputTokens`
- *   INCLUDES the cache read. `costUsdTicks` are nano-dollars (1e9 = $1), and
+ *   INCLUDES the cache read. `costUsdTicks` are xAI ticks (1e10 = $1), and
  *   `modelUsage` is keyed by the model that SERVED the turn (`grok-4.5-build`
  *   for a `grok-4.5` request). The `session/prompt` result `_meta` repeats it.
  * - `subagent_spawned` / `subagent_finished` — the task tool's children, with

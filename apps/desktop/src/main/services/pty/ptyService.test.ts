@@ -3305,7 +3305,7 @@ describe("ptyService", () => {
         await vi.advanceTimersByTimeAsync(1_000);
         expect(mockPty.write).not.toHaveBeenCalled();
 
-        mockPty._emitter.emit("data", "\x1b[2J\x1b[Hmodel: gpt-5.4 medium\nMCP startup incomplete (failed: linear)\n› ");
+        mockPty._emitter.emit("data", "\x1b[2J\x1b[Hmodel: gpt-5.4 medium\nMCP startup incomplete (failed: linear)\n› \x1b]7501;state=idle:app=codex\x07");
         await vi.advanceTimersByTimeAsync(599);
         expect(mockPty.write).not.toHaveBeenCalled();
 
@@ -3324,6 +3324,50 @@ describe("ptyService", () => {
         await vi.advanceTimersByTimeAsync(180);
         expect(mockPty.write).toHaveBeenCalledTimes(4);
         expect(mockPty.write).toHaveBeenLastCalledWith("\r");
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    // Codex on Windows reads a paste key by key; an Enter sent before the
+    // paste lands joins the paste, and the first prompt sits unsent.
+    it("sends a long Codex first prompt's Enter only once Codex shows the paste, and again until it clears", async () => {
+      vi.useFakeTimers();
+      try {
+        const { service, mockPty, logger } = createHarness();
+        const prompt = `DAEX session guidance.\n${"keep changes small. ".repeat(60)}\nUser prompt:\nprint cwd`;
+        const screen = (composer: string) => `\x1b[2J\x1b[HOpenAI Codex\nmodel: gpt-5.4 medium\n› ${composer}`;
+        const enters = () => vi.mocked(mockPty.write).mock.calls.filter(([data]) => data === "\r").length;
+
+        await service.create({
+          laneId: "lane-1",
+          title: "Codex CLI",
+          cols: 80,
+          rows: 24,
+          toolType: "codex",
+          command: "codex",
+          args: ["--no-alt-screen"],
+          startupCommand: "codex --no-alt-screen",
+          initialInput: prompt,
+        });
+        mockPty._emitter.emit("data", `${screen("Ask Codex to do anything")}\x1b]7501;state=idle:app=codex\x07`);
+        await vi.advanceTimersByTimeAsync(650);
+        expect(mockPty.write).toHaveBeenLastCalledWith(`\x1b[200~${prompt}\x1b[201~`);
+
+        await vi.advanceTimersByTimeAsync(3_000);
+        expect(enters(), "no Enter while Codex is still reading the paste").toBe(0);
+
+        mockPty._emitter.emit("data", screen("[Pasted Content 1250 chars]"));
+        await vi.advanceTimersByTimeAsync(50);
+        expect(enters()).toBe(1);
+
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect(enters(), "the composer still holds the paste: Enter again").toBe(2);
+
+        mockPty._emitter.emit("data", screen("Ask Codex to do anything"));
+        await vi.advanceTimersByTimeAsync(10_000);
+        expect(enters()).toBe(2);
+        expect(logger.warn).not.toHaveBeenCalledWith("pty.initial_input_failed", expect.anything());
       } finally {
         vi.useRealTimers();
       }
@@ -3359,7 +3403,7 @@ describe("ptyService", () => {
         const createdSessionId = (sessionService.create as ReturnType<typeof vi.fn>).mock.calls[0]?.[0]?.sessionId;
         expect(createdSessionId).toBeTruthy();
 
-        mockPty._emitter.emit("data", "\x1b[2J\x1b[Hmodel: gpt-5.4 medium\nMCP startup incomplete (failed: linear)\n› ");
+        mockPty._emitter.emit("data", "\x1b[2J\x1b[Hmodel: gpt-5.4 medium\nMCP startup incomplete (failed: linear)\n› \x1b]7501;state=idle:app=codex\x07");
         await vi.advanceTimersByTimeAsync(600);
         // The early CLI title pass is deferred so it can read a slice of output
         // (seed + transcript); advance past that delay before asserting.
@@ -3562,7 +3606,7 @@ describe("ptyService", () => {
 
         mockPty._emitter.emit(
           "data",
-          "\x1b[2J\x1b[HOpenAI Codex\nmodel: gpt-5.6-terra\nMCP startup incomplete (failed: unityMCP)\n› ",
+          "\x1b[2J\x1b[HOpenAI Codex\nmodel: gpt-5.6-terra\nMCP startup incomplete (failed: unityMCP)\n› \x1b]7501;state=idle:app=codex\x07",
         );
         await vi.advanceTimersByTimeAsync(600);
         await vi.advanceTimersByTimeAsync(25);
@@ -3599,7 +3643,7 @@ describe("ptyService", () => {
         service.write({ ptyId: created.ptyId, data: "user draft" });
         mockPty._emitter.emit(
           "data",
-          "\x1b[2J\x1b[HOpenAI Codex\nmodel: gpt-5.6-terra\nMCP startup incomplete (failed: unityMCP)\n› user draft",
+          "\x1b[2J\x1b[HOpenAI Codex\nmodel: gpt-5.6-terra\nMCP startup incomplete (failed: unityMCP)\n› user draft\x1b]7501;state=idle:app=codex\x07",
         );
         await vi.advanceTimersByTimeAsync(700);
 
@@ -3636,7 +3680,7 @@ describe("ptyService", () => {
         service.write({ ptyId: created.ptyId, data: "user draft" });
         mockPty._emitter.emit(
           "data",
-          "\x1b[2J\x1b[HOpenAI Codex\nmodel: gpt-5.6-terra\nMCP startup incomplete (failed: unityMCP)\n› user draft",
+          "\x1b[2J\x1b[HOpenAI Codex\nmodel: gpt-5.6-terra\nMCP startup incomplete (failed: unityMCP)\n› user draft\x1b]7501;state=idle:app=codex\x07",
         );
         await vi.advanceTimersByTimeAsync(1_500);
 
@@ -3671,7 +3715,7 @@ describe("ptyService", () => {
 
         mockPty._emitter.emit(
           "data",
-          "\x1b[2J\x1b[HOpenAI Codex\nmodel: gpt-5.6-terra\nMCP startup incomplete (failed: unityMCP)\n› ",
+          "\x1b[2J\x1b[HOpenAI Codex\nmodel: gpt-5.6-terra\nMCP startup incomplete (failed: unityMCP)\n› \x1b]7501;state=idle:app=codex\x07",
         );
         for (let elapsed = 0; elapsed < 700; elapsed += 100) {
           mockPty._emitter.emit("data", `\x1b]0;Codex startup ${elapsed}\x07`);
@@ -3825,6 +3869,42 @@ describe("ptyService", () => {
       }
     });
 
+    // Copilot 1.0.117 on Windows: folder trust, then up to a minute of MCP
+    // loading, then its composer. The trust answer must not cancel the first
+    // message, and the message must not go in before the composer is there.
+    it("sends a typed first message after the person answers a launch dialog and the CLI's prompt shows", async () => {
+      vi.useFakeTimers();
+      try {
+        const { service, mockPty } = createHarness();
+
+        const created = await service.create({
+          laneId: "lane-1",
+          title: "Copilot CLI",
+          cols: 80,
+          rows: 24,
+          toolType: "copilot",
+          command: "copilot",
+          args: [],
+          startupCommand: "copilot",
+          initialInput: "print cwd",
+          initialInputDelayMs: 750,
+        });
+
+        mockPty._emitter.emit("data", "Confirm folder trust\nDo you trust the files in this folder?\n❯ 1. Yes\n");
+        await vi.advanceTimersByTimeAsync(2_000);
+        service.write({ ptyId: created.ptyId, data: "1\r" });
+        mockPty._emitter.emit("data", "\x1b[2J\x1b[HLoading: still waiting on mcp: higgsfield\n");
+        await vi.advanceTimersByTimeAsync(60_000);
+        expect(mockPty.write).toHaveBeenCalledTimes(1);
+
+        mockPty._emitter.emit("data", "\x1b[2J\x1b[H❯ \n← open sidebar · Interactive · Manual Approval · / commands · ? help\n");
+        await vi.advanceTimersByTimeAsync(2_000);
+        expect(mockPty.write).toHaveBeenCalledWith("print cwd");
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
     it("skips Cursor initialInput when the workspace trust prompt never reaches a composer", async () => {
       vi.useFakeTimers();
       try {
@@ -3848,7 +3928,8 @@ describe("ptyService", () => {
           "Do you trust the content of this directory?\n",
           "[a] Trust this workspace\n",
         ].join(""));
-        await vi.advanceTimersByTimeAsync(20_500);
+        // A launch waits up to AGENT_CLI_LAUNCH_READY_TIMEOUT_MS for the first prompt.
+        await vi.advanceTimersByTimeAsync(180_500);
 
         expect(mockPty.write).not.toHaveBeenCalled();
         expect(logger.warn).toHaveBeenCalledWith(
@@ -3890,7 +3971,7 @@ describe("ptyService", () => {
         });
 
         mockPty._emitter.emit("data", "Cursor Agent\nv2026.05.24\n");
-        await vi.advanceTimersByTimeAsync(20_500);
+        await vi.advanceTimersByTimeAsync(180_500);
 
         expect(mockPty.write).not.toHaveBeenCalled();
         expect(logger.warn).toHaveBeenCalledWith(
@@ -5037,17 +5118,22 @@ describe("ptyService", () => {
       );
     });
 
-    it("sendToSession writes to a live PTY without spawning another runtime", async () => {
+    // Copilot 1.0.117 opens its "Where should this session run?" picker on
+    // Ctrl-E in an empty pre-conversation composer and drops the typed text.
+    it.each([
+      ["codex", "\x05", "\x1b[200~keep going\x1b[201~"],
+      ["copilot", "\x1b[F", "keep going"],
+    ] as const)("sendToSession writes to a live %s PTY without spawning another runtime", async (toolType, endKey, typed) => {
       const { service, mockPty, loadPty } = createHarness();
       const created = await service.create({
         sessionId: "session-live-send",
         allowNewSessionId: true,
         laneId: "lane-1",
-        title: "Codex CLI",
+        title: `${toolType} CLI`,
         cols: 80,
         rows: 24,
-        toolType: "codex",
-        startupCommand: "codex",
+        toolType,
+        startupCommand: toolType,
       });
       (mockPty.write as unknown as { mockClear(): void }).mockClear();
       loadPty.mockClear();
@@ -5063,9 +5149,9 @@ describe("ptyService", () => {
         resumed: false,
         reusedExistingRuntime: true,
       }));
-      expect(mockPty.write).toHaveBeenNthCalledWith(1, "\x05");
+      expect(mockPty.write).toHaveBeenNthCalledWith(1, endKey);
       expect(mockPty.write).toHaveBeenNthCalledWith(2, "\x15");
-      expect(mockPty.write).toHaveBeenNthCalledWith(3, "\x1b[200~keep going\x1b[201~");
+      expect(mockPty.write).toHaveBeenNthCalledWith(3, typed);
       expect(mockPty.write).toHaveBeenNthCalledWith(4, "\r");
       expect(loadPty).not.toHaveBeenCalled();
     });
@@ -5729,7 +5815,7 @@ describe("ptyService", () => {
           text: prompt,
         });
         await vi.advanceTimersByTimeAsync(0);
-        mockPty._emitter.emit("data", "› \ngpt-5.5 xhigh fast · C:\\Projects\\ADE\n");
+        mockPty._emitter.emit("data", "› \ngpt-5.5 xhigh fast · C:\\Projects\\ADE\n\x1b]7501;state=idle:app=codex\x07");
         await vi.advanceTimersByTimeAsync(2_000);
         await pending;
 
@@ -6100,7 +6186,7 @@ describe("ptyService", () => {
         await new Promise((resolve) => setImmediate(resolve));
       }
       await Promise.resolve();
-      mockPty._emitter.emit("data", "OpenAI Codex\n› ");
+      mockPty._emitter.emit("data", "OpenAI Codex\n› \x1b]7501;state=idle:app=codex\x07");
       const [first, second] = await pending;
 
       expect(first.ptyId).toBe(second.ptyId);

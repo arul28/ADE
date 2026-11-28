@@ -218,7 +218,11 @@ describe("grok telemetry (live capture, CLI 1.0.40)", () => {
         contextTokens: 22_418,
         requestCount: 1,
       },
-      costUsd: 132_956_320 / 1_000_000_000,
+      // 10^10 ticks to the dollar (docs.x.ai cost tracking). On Grok 1.0.92
+      // a grok-4.6 turn of 18333 uncached + 640 cached + 192 output tokens
+      // cost 381_380_000 ticks: exactly $2.00 / $0.50 / $6.00 per million,
+      // xAI's published grok-4.6 rate, at this scale and 10x it at 10^9.
+      costUsd: 0.013_295_632,
       costSource: "provider",
       // Asked for grok-4.5, served by grok-4.5-build.
       servedModel: "grok-4.5-build",

@@ -29,9 +29,10 @@ const SELF_UPDATE_ENV: Readonly<Record<string, Readonly<Record<string, string>>>
   // sets `general.enableAutoUpdate: false` (qwenSkillDefaults.ts).
   qwen: { QWEN_CODE_SKIP_UPDATE_CHECK_ONCE: "true" },
   pi: { PI_SKIP_VERSION_CHECK: "1" },
-  // The agy CLI's background updater reads this before it asks the release
-  // server; it covers `agy acp` chats and the terminal TUI.
-  antigravity: { AGY_CLI_DISABLE_AUTO_UPDATE: "1" },
+  // The agy TUI's background updater stops on exactly "true" ("1" is ignored,
+  // 1.5.6 and 1.5.19); left running, it replaces the running binary in its own
+  // folder. `agy acp` never starts the updater.
+  antigravity: { AGY_CLI_DISABLE_AUTO_UPDATE: "true" },
 };
 
 export type PinnedProviderToolSpec = {

@@ -3080,7 +3080,9 @@ describe("adeRpcServer", () => {
       laneId: "lane-1",
       ptyId: "pty-1",
       sessionId: "session-1",
-      initialInputWritten: true,
+      // Typed once Codex's prompt shows, so not landed when the call returns.
+      initialInputWritten: false,
+      initialInputPending: true,
     });
   });
 

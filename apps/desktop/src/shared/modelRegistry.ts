@@ -3049,8 +3049,8 @@ function normalizeDroidEffortLabel(value: string): string {
 }
 
 const KNOWN_DROID_COMPACT_DISPLAY_NAMES: Record<string, string> = {
-  "claude-fable-5-2": "Fable 5.2",
-  "claude-fable-5-1": "Fable 5.1",
+  "claude-fable-5.2": "Fable 5.2",
+  "claude-fable-5.1": "Fable 5.1",
   "claude-fable-5": "Fable 5",
   "claude-opus-5-5": "Opus 5.5",
   "claude-opus-5": "Opus 5",
@@ -3135,9 +3135,16 @@ export function createDynamicDroidCliModelDescriptor(
     capabilities?: Partial<ModelCapabilities>;
   },
 ): ModelDescriptor {
-  const rawProviderModelId = providerModelId.trim();
-  const canonicalDroid = normalizeAnthropicRuntimeAlias(rawProviderModelId);
-  const trimmedProviderModelId = canonicalDroid?.modelId ?? rawProviderModelId;
+  // Droid runs Fable 5 and Fable 5.1 as two models and spells the point
+  // (`claude-fable-5.1`). Anthropic's `claude-fable-5-1` is no Droid id:
+  // 1.23.0 starts its default model on it. So a Fable id takes Droid's
+  // spelling and borrows only the Anthropic row's limits, never its id.
+  const rawProviderModelId = providerModelId.trim().replace(/^(claude-fable-\d+)-(\d+)$/i, "$1.$2");
+  const droidFable = /^claude-fable-\d/i.test(rawProviderModelId);
+  const canonicalDroid = normalizeAnthropicRuntimeAlias(
+    droidFable ? rawProviderModelId.replace(".", "-") : rawProviderModelId,
+  );
+  const trimmedProviderModelId = droidFable ? rawProviderModelId : canonicalDroid?.modelId ?? rawProviderModelId;
   const id = `droid/${trimmedProviderModelId}`;
   const knownCompact = KNOWN_DROID_COMPACT_DISPLAY_NAMES[trimmedProviderModelId.toLowerCase()];
   const display =

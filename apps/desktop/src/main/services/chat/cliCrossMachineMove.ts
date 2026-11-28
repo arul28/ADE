@@ -108,6 +108,7 @@ export function cliMoveLaunch(metadata: TerminalResumeMetadata | null | undefine
     ...(launch.codexSandbox ? { codexSandbox: launch.codexSandbox } : {}),
     ...(launch.droidPermissionMode ? { droidPermissionMode: launch.droidPermissionMode } : {}),
     ...(launch.musePermissionMode ? { musePermissionMode: launch.musePermissionMode } : {}),
+    ...(launch.devinPermissionMode ? { devinPermissionMode: launch.devinPermissionMode } : {}),
     ...(presetId ? { presetId } : {}),
   };
 }

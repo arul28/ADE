@@ -1693,7 +1693,7 @@ describe("usage", () => {
       result: {
         stopReason: "end_turn",
         _meta: {
-          costUsdTicks: 2_500_000_000,
+          costUsdTicks: 25_000_000_000,
           cachedReadTokens: 40,
           modelUsage: { "grok-4": { inputTokens: 100, outputTokens: 20, reasoningTokens: 5 } },
         },

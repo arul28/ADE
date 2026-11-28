@@ -52,7 +52,12 @@ the `agy` TUI. ACP lives in the CLI since 1.5.0 (the old standalone
   `ANTIGRAVITY_ACP_EXECUTABLE`), then current pin, then previous pin; a miss
   downloads. Status and Download/Retry use `ai.pinnedToolStatus` /
   `ai.pinnedToolDownload`.
-- Every spawn gets `AGY_CLI_DISABLE_AUTO_UPDATE=1` (`pinnedToolSpawnEnv.ts`).
+- Every spawn gets `AGY_CLI_DISABLE_AUTO_UPDATE=true` (`pinnedToolSpawnEnv.ts`).
+  Only the exact value `true` stops the updater; `1` is ignored (1.5.6 and
+  1.5.19). Only the TUI runs it (`agy acp` never does). Left running, it
+  replaces the running binary in its own folder, which is DAEX's tools cache,
+  and keeps the old one as `antigravity.exe.<n>.old` (seen live: a 1.5.6 copy
+  became 1.5.19).
 - Chat command: `acp --disable-telemetry`. `TMPDIR`/`TEMP`/`TMP` point at a
   per-launch dir removed on exit. `BROWSER` is a no-op command.
 - DAEX's background tasks on Antigravity (a chat title, a summary) start
@@ -72,6 +77,13 @@ the `agy` TUI. ACP lives in the CLI since 1.5.0 (the old standalone
 - Models are the `model` config option; `thought_level` (1.5.19: low, medium,
   high, xhigh) carries effort. A chat
   started without a model takes agy's current one from `session/new`.
+- `thought_level` lists only the current model's levels and is absent for a
+  model with none (Claude, GPT-OSS). The model list's levels come from the
+  full ids `session/new` also lists under `models` (`gemini-3.8-flash-low`;
+  `antigravityModelEfforts`, read by the discovery probe). A chat's report
+  keeps the list's age so the probe still comes due, and a model the probe
+  never saw gets no levels (`acpModelDiscovery.ts`; lists saved before this
+  were dropped once).
 - `session/new` returns `_meta.antigravity.tier` (`{ name, id, upgradeUri }`);
   its name is the turn account's plan.
 - Usage arrives on the prompt result. agy's `inputTokens` excludes cached
@@ -112,7 +124,10 @@ before each prompt and reads only the newest new step after it
 - `write_file`: new-file text comes from the `Content` argument (the diff had an
   extra newline until 1.5.9).
 - `run_command`: agy's header is stripped (a command that went to the
-  background has no time lines); `rawOutput.exit_code` goes on the row.
+  background has no time lines); `rawOutput.exit_code` goes on the row. Its
+  input names the command `CommandLine`, copied to `command` so the row opens
+  while it runs; a command that outlives the turn completes on that row when
+  agy reports it.
 - Since 1.5.19 file reads and MCP tools put their output in the finished
   update. agy bounds both itself: a read returns at most 800 lines, and MCP
   output past about 10 KB becomes a note naming the file that holds all of it.
@@ -154,7 +169,9 @@ So DAEX reads the logs for subagent cards only (`dialect.backgroundWork`,
 
 - At turn end, each launch in the new steps becomes a subagent card (child id in
   the launch's result), and a child that already reported settles its card. A
-  subagent the turn waited for shows its card already finished.
+  subagent the turn waited for shows its card already finished. The card is
+  titled with the launch's `Role` ("Secret Word Reader"); its prompt stays on
+  the parent's `invoke_subagent` row.
 - While a child is open (and for 90 s after one settles), a 2 s poll reads the
   child's log for progress and the parent's for its result and any later
   launch, skipping unchanged files. agy's own replies and tool calls are never
@@ -192,10 +209,23 @@ command (without it, the same command runs and the status line says "auto");
 edits inside the workspace go through, as in 1.5.6's Default; the overlay
 merges over the user's own `settings.json` (their `toolPermission` stays); and
 it holds on a resumed conversation that was in Auto. Model and effort →
-`--model`, `--effort`; prompt → `-i`. Resume is `--conversation <id>`
+`--model <id>` (the model option's id, `gemini-3.8-flash`) and `--effort`,
+which is sent only when the model's row lists that level: agy drops a model
+given an effort it does not take (any effort on Claude or GPT-OSS, `xhigh` on
+Flash) and runs the account's default instead (1.5.6 and 1.5.19). With no row
+for the model yet, the effort goes as chosen. Every start logs "failed to apply
+model override: … not recognized" for any id, full ids included: agy tries
+before its model list has loaded, then applies the model (the status line and
+the later "Propagating selected model override" line show it); the line is
+harmless. Prompt → `-i`. Resume is `--conversation <id>`
 when known (read from the TUI's exit line by `terminalSessionSignals.ts`), else
 `--continue`. There is no default resume line (`agy -c` may pick a chat's
-conversation). The TUI rejects `--disable-telemetry`. In a plain shell only
+conversation). The TUI rejects `--disable-telemetry`. On a machine where
+agy's onboarding never finished (`~/.gemini/antigravity-cli/cache/onboarding.json`,
+not `settings.json`), the TUI opens on its wizard (theme, then terms with the
+data-use consent, which agy saves with the account) before DAEX's first
+prompt. DAEX leaves it: no flag, `--settings` key or variable skips it, and
+the consent is the person's (agy 1.0.1 onward). In a plain shell only
 `agy` is swapped for the pinned binary (`antigravity` is also the editor's
 launcher).
 

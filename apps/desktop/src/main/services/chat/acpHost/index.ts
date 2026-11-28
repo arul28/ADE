@@ -46,6 +46,7 @@ export {
   ACP_DEFAULT_REQUEST_TIMEOUT_MS,
   ACP_HANDSHAKE_TIMEOUT_MS,
   ACP_TERMINATE_GRACE_MS,
+  acpAgentErrorText,
   AcpConnectionClosedError,
   AcpRequestTimeoutError,
   AcpRpcError,

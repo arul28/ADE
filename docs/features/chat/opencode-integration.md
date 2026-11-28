@@ -95,6 +95,9 @@ path.
   launch, orphan recovery). OpenCode hot-reloads it. It layers over the user's
   global config; an isolated profile points `XDG_CONFIG_HOME` at an empty dir and
   sets `OPENCODE_DISABLE_PROJECT_CONFIG=1`.
+- The config sets `automations: false`: DAEX has its own automations and stops
+  its OpenCode servers when idle, so OpenCode's own (2.4+) would miss their
+  runs. 2.0.29 ignores the key.
 - One `/api/event` subscription per server fans out to every session. 2.0
   streams do not replay, so the loop resubscribes with backoff and tells
   listeners about the gap; a chat reconciles with `session.active` /

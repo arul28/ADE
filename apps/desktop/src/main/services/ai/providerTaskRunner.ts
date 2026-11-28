@@ -522,7 +522,9 @@ async function runMuseTask(args: ProviderTaskRunnerArgs): Promise<ProviderTaskRu
     ]);
     if (timer) clearTimeout(timer);
     if (outcome.terminal !== "completed") throw new Error(outcome.message ?? `Muse turn ${outcome.terminal}.`);
-    const text = [...(texts.size ? texts : commentary).values()].join("\n").trim();
+    // Narration stands in only when the answer items hold no text at all.
+    const joined = (items: Map<string, string>) => [...items.values()].join("\n").trim();
+    const text = joined(texts) || joined(commentary);
     const counted = tally.usage;
     return {
       text,

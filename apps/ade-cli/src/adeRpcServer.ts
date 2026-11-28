@@ -1,6 +1,7 @@
 import {
   clampGenericPermissionMode,
   permissionFieldsForLevel,
+  permissionLevelForDevin,
   permissionLevelForDroid,
   permissionLevelForMuse,
   permissionLevelRank,
@@ -179,7 +180,7 @@ import {
   type LaunchProfile,
   type TrackedCliLaunchCommand,
 } from "../../desktop/src/shared/cliLaunch";
-import type { AgentChatDroidPermissionMode, AgentChatMusePermissionMode, AgentChatPermissionMode, AgentChatRuntimeActor, AgentChatSpawnKind, AgentSpawnLineage, TerminalResumeMetadata, TerminalSessionSummary } from "../../desktop/src/shared/types";
+import type { AgentChatDevinPermissionMode, AgentChatDroidPermissionMode, AgentChatMusePermissionMode, AgentChatPermissionMode, AgentChatRuntimeActor, AgentChatSpawnKind, AgentSpawnLineage, TerminalResumeMetadata, TerminalSessionSummary } from "../../desktop/src/shared/types";
 import type { AdeRuntime } from "./bootstrap";
 import {
   recordUsageInteraction,
@@ -226,6 +227,7 @@ import { APP_CONTROL_CODE_SYNC_ACTIONS, APP_CONTROL_LANE_FREE_ACTIONS } from "..
 import { trackBrainLoopWatchdogCommand, brainPingReply } from "./services/runtime/brainLoopWatchdog";
 import { passesPtyDataFilter, readPtyDataIds } from "./runtimeEventVolume";
 import {
+  AGENT_CHAT_DEVIN_CLI_PERMISSION_MODE_VALUES,
   AGENT_CHAT_DROID_PERMISSION_MODE_VALUES,
   AGENT_CHAT_MUSE_PERMISSION_MODE_VALUES,
   AGENT_CHAT_PERMISSION_MODE_VALUES,
@@ -583,6 +585,7 @@ const TOOL_SPECS: ToolSpec[] = [
         permissionMode: { type: "string", enum: [...AGENT_CHAT_PERMISSION_MODE_VALUES], default: "default" },
         droidPermissionMode: { type: "string", enum: [...AGENT_CHAT_DROID_PERMISSION_MODE_VALUES] },
         musePermissionMode: { type: "string", enum: [...AGENT_CHAT_MUSE_PERMISSION_MODE_VALUES] },
+        devinPermissionMode: { type: "string", enum: [...AGENT_CHAT_DEVIN_CLI_PERMISSION_MODE_VALUES], description: "Devin's own terminal mode (Devin CLI sessions only); wins over permissionMode." },
         copilotPermissionMode: { type: "string", enum: ["plan", "ask", "assisted", "auto-edit", "full-auto"] },
         copilotContextTier: { type: "string", enum: ["default", "long_context"] },
         copilotAutoTier: { type: "string", enum: ["efficiency", "balance", "intelligence"] },
@@ -2397,6 +2400,16 @@ function parseCliSessionMusePermissionMode(value: unknown): AgentChatMusePermiss
   throw new JsonRpcError(
     JsonRpcErrorCode.invalidParams,
     `musePermissionMode must be one of ${AGENT_CHAT_MUSE_PERMISSION_MODE_VALUES.join(", ")}`,
+  );
+}
+
+function parseCliSessionDevinPermissionMode(value: unknown): AgentChatDevinPermissionMode | undefined {
+  const mode = asTrimmedString(value).toLowerCase();
+  if (!mode) return undefined;
+  if ((AGENT_CHAT_DEVIN_CLI_PERMISSION_MODE_VALUES as readonly string[]).includes(mode)) return mode as AgentChatDevinPermissionMode;
+  throw new JsonRpcError(
+    JsonRpcErrorCode.invalidParams,
+    `devinPermissionMode must be one of ${AGENT_CHAT_DEVIN_CLI_PERMISSION_MODE_VALUES.join(", ")}`,
   );
 }
 
@@ -8065,6 +8078,13 @@ async function runTool(args: {
         "musePermissionMode is only supported for Muse CLI sessions.",
       );
     }
+    const requestedDevinPermissionMode = parseCliSessionDevinPermissionMode(toolArgs.devinPermissionMode);
+    if (requestedDevinPermissionMode && provider !== "devin") {
+      throw new JsonRpcError(
+        JsonRpcErrorCode.invalidParams,
+        "devinPermissionMode is only supported for Devin CLI sessions.",
+      );
+    }
     const orchestrationParentSessionId = toolArgs.orchestrationParentSessionId == null
       ? null
       : assertNonEmptyString(toolArgs.orchestrationParentSessionId, "orchestrationParentSessionId");
@@ -8110,7 +8130,8 @@ async function runTool(args: {
       : null;
     const permissionNamed = Boolean(asOptionalTrimmedString(toolArgs.permissionMode))
       || Boolean(requestedDroidPermissionMode)
-      || Boolean(requestedMusePermissionMode);
+      || Boolean(requestedMusePermissionMode)
+      || Boolean(requestedDevinPermissionMode);
     // Nothing named: the CLI starts where a chat launched the same way would
     // (a full-auto parent's subagent follows it; otherwise the project's
     // default, full access when unconfigured). The ceiling below still caps it.
@@ -8131,6 +8152,11 @@ async function runTool(args: {
       && permissionLevelRank(permissionLevelForMuse(requestedMusePermissionMode)) > permissionLevelRank(cliCeiling)
       ? permissionFieldsForLevel("muse", cliCeiling).musePermissionMode
       : requestedMusePermissionMode;
+    // Same ceiling rule for Devin's own terminal mode.
+    const devinPermissionMode = cliCeiling && requestedDevinPermissionMode
+      && permissionLevelRank(permissionLevelForDevin(requestedDevinPermissionMode)) > permissionLevelRank(cliCeiling)
+      ? permissionFieldsForLevel("devin", cliCeiling).devinPermissionMode
+      : requestedDevinPermissionMode;
     // A parentless CLI launched by a bound agent records who launched it. This
     // is a passive fact: it does not nest the session or wake the launcher.
     // The CTO is not an agent launcher, so it records nothing here.
@@ -8242,6 +8268,7 @@ async function runTool(args: {
         ...(spawnLineage ? { spawnLineage } : {}),
         ...(droidPermissionMode ? { droidPermissionMode } : {}),
         ...(musePermissionMode ? { musePermissionMode } : {}),
+        ...(devinPermissionMode ? { devinPermissionMode } : {}),
         sessionId: preassignedSessionId,
         model,
         reasoningEffort,
@@ -8304,7 +8331,13 @@ async function runTool(args: {
       ...launchFields,
     });
 
-    const initialInputWritten = Boolean(initialInput && isCliProvider(provider));
+    // True only when the prompt rode the launch's command line. A prompt the
+    // terminal types once the CLI's prompt shows has not landed yet when this
+    // returns, and may never (a dialog nobody answers): `initialInputPending`.
+    const initialInputPending = Boolean(
+      initialInput && isCliProvider(provider) && launchFields.initialInput !== undefined,
+    );
+    const initialInputWritten = Boolean(initialInput && isCliProvider(provider)) && !initialInputPending;
 
     const autoTitleApplied = Boolean(initialInputMeta.promptTitle) && title === initialInputMeta.promptTitle;
     if (initialInputMeta.goal || autoTitleApplied) {
@@ -8344,11 +8377,13 @@ async function runTool(args: {
       permissionMode,
       droidPermissionMode: droidPermissionMode ?? null,
       musePermissionMode: musePermissionMode ?? null,
+      ...(provider === "devin" ? { devinPermissionMode: devinPermissionMode ?? null } : {}),
       model: provider === "claude" ? model ?? null : null,
       ptyId: created.ptyId,
       sessionId: created.sessionId,
       startupCommand: launchFields.startupCommand ?? null,
       initialInputWritten,
+      initialInputPending,
       session: enrichedSession ?? null,
     };
   }

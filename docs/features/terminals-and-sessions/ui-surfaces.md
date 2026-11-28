@@ -274,6 +274,7 @@ uses it too.
 - `buildTrackedCliLaunchCommand` returns explicit argv, so `ptyService.create` never types a launch line into a shell. Each provider maps the permission mode in its own `permissionModeTo*Flags`; `auto` is Claude only, `config-toml` Codex and OpenCode only.
 - Guidance: Claude through `--append-system-prompt`, others as a leading prompt or initial input; OpenCode gets the slim chat base prompt on its session.
 - An initial prompt goes into argv for Claude, Droid and OpenCode; Codex interactive and Cursor use `initialInput` after the PTY is ready.
+- Grok takes its first prompt as `grok [PROMPT]` on every platform, fresh and resume; it waits behind Grok's own folder-trust dialog. Grok writes any `-m` model into `$GROK_HOME/config.toml` as the new default, so every launch also sets a `GROK_CONFIG` overlay (`grokSessionConfigEnv`) naming the same model and effort, which keeps the person's default unchanged.
 - OpenCode launches attach to DAEX's shared server (`attachOpenCodeTerminal`); see [OpenCode CLI](README.md#opencode-cli-attach-to-ades-server).
 - Resume rebuilds a structured descriptor from `TerminalResumeMetadata` (`buildTrackedCliResumeLaunchCommand`), so Windows argv never passes through PowerShell quoting.
 - Plain shells are login shells on macOS, interactive non-login on Linux. Windows accepts PowerShell 5.1/7, cmd or an absolute Git Bash path, never WSL. Clean shells skip rc files.

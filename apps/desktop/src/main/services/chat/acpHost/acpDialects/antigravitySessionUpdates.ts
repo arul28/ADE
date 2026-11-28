@@ -20,6 +20,8 @@
  *   background has no time lines), then "Command output:" and the output, or
  *   "No output from the command.". The row shows the output; the exit code
  *   is in `rawOutput.exit_code` and goes on the row.
+ * - `run_command`'s input names the command `CommandLine` (1.5.19), copied to
+ *   `command` so the row opens while the command runs.
  * - File reads (800 lines at most) and MCP output (cut at about 10 KB) come
  *   in the finished update since 1.5.19, with no header; they are left as is.
  */
@@ -86,8 +88,24 @@ function fixContent(item: AcpToolCallContent, writtenContent: string | null, fin
   return item;
 }
 
-export function normalizeAntigravitySessionUpdate(update: AcpSessionUpdate): AcpSessionUpdate {
-  if (update.sessionUpdate !== "tool_call" && update.sessionUpdate !== "tool_call_update") return update;
+/**
+ * agy names a command's text `CommandLine` (and its folder `Cwd`); ADE's
+ * reader looks for `command`, and with none opens the row only once the call
+ * finishes, so a running command (one sent to the background above all)
+ * first showed up already finished. Both are copied to the names it reads.
+ */
+function withCommandInput(update: Extract<AcpSessionUpdate, { sessionUpdate: "tool_call" | "tool_call_update" }>): typeof update {
+  if (update.kind !== "execute") return update;
+  const input = record(update.rawInput);
+  const line = typeof input?.CommandLine === "string" ? input.CommandLine.trim() : "";
+  if (!input || !line || typeof input.command === "string") return update;
+  const cwd = typeof input.Cwd === "string" && input.Cwd.trim() ? { cwd: input.Cwd.trim() } : {};
+  return { ...update, rawInput: { ...input, command: line, ...cwd } };
+}
+
+export function normalizeAntigravitySessionUpdate(raw: AcpSessionUpdate): AcpSessionUpdate {
+  if (raw.sessionUpdate !== "tool_call" && raw.sessionUpdate !== "tool_call_update") return raw;
+  const update = withCommandInput(raw);
   if (!update.content?.length) return update;
   const input = record(update.rawInput);
   const writtenContent = update.name === "write_file" && typeof input?.Content === "string" ? input.Content : null;

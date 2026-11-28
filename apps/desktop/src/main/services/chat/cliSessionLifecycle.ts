@@ -361,6 +361,7 @@ export function createCliSessionLifecycle(deps: CliSessionLifecycleDeps) {
         ...(launch.fastMode === true && launch.fastTier === "ultrafast" ? { fastTier: "ultrafast" as const } : {}),
         ...(launch.droidPermissionMode ? { droidPermissionMode: launch.droidPermissionMode } : {}),
         ...(launch.musePermissionMode ? { musePermissionMode: launch.musePermissionMode } : {}),
+        ...(launch.devinPermissionMode ? { devinPermissionMode: launch.devinPermissionMode } : {}),
         ...(text(launch.model) ? { model: text(launch.model) } : {}),
         ...(text(launch.reasoningEffort) ? { reasoningEffort: text(launch.reasoningEffort) } : {}),
         ...(typeof launch.fastMode === "boolean" ? { fastMode: launch.fastMode } : {}),

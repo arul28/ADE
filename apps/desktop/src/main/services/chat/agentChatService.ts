@@ -927,6 +927,8 @@ import {
   AGENT_CHAT_COPILOT_PERMISSION_MODE_VALUES,
   AGENT_CHAT_PERMISSION_MODE_VALUES,
   AGENT_CHAT_MUSE_PERMISSION_MODE_VALUES,
+  isAgentChatDevinPermissionMode,
+  AGENT_CHAT_DEVIN_PERMISSION_MODE_VALUES,
   CHAT_STOP_REASON_BRAIN_RESTARTED,
   CHAT_STOP_REASON_CHAT_HANDED_OFF,
   CHAT_STOP_REASON_FOREIGN_BRAIN,
@@ -962,6 +964,7 @@ import {
   type AcpChatProvider,
   type AgentChatAcpConfigSnapshot,
   type AgentChatAcpPermissionMode,
+  type AgentChatDevinPermissionMode,
   type AgentChatCodexCollaborationMode,
   type AgentChatResourceLink,
   type AgentChatWorkflowProgress,
@@ -1573,6 +1576,7 @@ import {
   createOpenCodeTurnMapper,
   mapOpenCodeMessagesToTranscript,
   openCodeEventSessionId,
+  openCodeUsageLimit,
   type OpenCodeTurnMapper,
 } from "./openCodeEventMapper";
 import { lastOpenCodeDiscoveredLocalModels, openCodeInventoryGeneration, peekOpenCodeInventoryCache, probeOpenCodeProviderInventory } from "../opencode/openCodeInventory";
@@ -1584,6 +1588,7 @@ import { checkKimiWindowsPrerequisites, resolveAcpExecutable } from "../ai/acpEx
 import { checkGrokPermissionNeutralization } from "../ai/grokPermissionPreflight";
 import { isAcpAuthError, recordAcpAuthProbeResult } from "../ai/acpAuthProbe";
 import {
+  acpAgentErrorText,
   acpDialectFor,
   acpHasTranscript,
   acpInvocationKey,
@@ -1687,7 +1692,7 @@ import {
   releasePiSdkConnection,
   type PiSdkPooled,
 } from "./piSdkPool";
-import { piSdkMcpServersFromCaller, type PiSdkMcpInit, type PiSdkUiRequestPayload } from "./piSdkProtocol";
+import { piSdkMcpServersFromCaller, piSdkSignInRefusalFromDetail, type PiSdkMcpInit, type PiSdkUiRequestPayload } from "./piSdkProtocol";
 import { acquirePiSessionLease, PiSessionLeaseConflictError, type PiSessionLease } from "./piSessionLease";
 import { recordPiSessionOwner } from "./piSessionOwnership";
 import { classifyPiSessionFile, piSessionStoreForEnvironment, resolvePiSessionFile } from "./piSessionStore";
@@ -1717,6 +1722,7 @@ import {
   mapPiSdkEventToChatEvents,
   mapPiSdkRunResultToDoneEvent,
   piExtensionLoadNotice,
+  piSignInRefusedError,
   piUiNoticeToChatEvents,
   piUiRequestToPendingInput,
   piUiResponseFromAnswer,
@@ -1828,6 +1834,10 @@ import type {
   ViewPageResult,
 } from "@muse-code/sdk/dist/src/msp.js";
 import {
+  devinChatPermissionMode,
+  devinPermissionModeFromAcpPermissionMode,
+  devinPermissionModeFromLegacyPermissionMode,
+  legacyPermissionModeFromDevinPermissionMode,
   legacyPermissionModeFromMusePermissionMode,
   modelPermissionLabel,
   musePermissionModeFromLegacyPermissionMode,
@@ -1854,6 +1864,7 @@ import {
   isCursorSdkBusyErrorText,
   cursorSdkRateLimitResetText,
   presentCursorSdkInlineMcpBlocked,
+  presentCursorSdkWorkerExit,
   readCursorSdkCompactSkipped,
   type CursorSdkCompactSkipped,
   type CursorSdkErrorDetail,
@@ -2660,6 +2671,8 @@ type PersistedChatState = {
   acpSessionId?: string;
   /** Abstract permission posture the ACP session was opened with. */
   acpPermissionMode?: AgentChatAcpPermissionMode;
+  /** A Devin chat's own mode (`AgentChatDevinPermissionMode`). */
+  devinPermissionMode?: AgentChatDevinPermissionMode;
   /** Last config-option snapshot the agent reported, for the settings page. */
   acpConfigSnapshot?: AgentChatAcpConfigSnapshot;
   /** Degradation notes already shown for this chat, so each is emitted once. */
@@ -8444,12 +8457,23 @@ function classifyProviderHostError(
     };
   }
 
+  // A dead Cursor worker: its exit code can hold "429" ("exited (4294967295)").
+  if (cursorErrorKind === "worker_exit") {
+    const presented = presentCursorSdkWorkerExit({ message: rawMessage, detail: rawDetail });
+    return {
+      message: presented.body,
+      ...(presented.technicalDetail ? { detail: presented.technicalDetail } : {}),
+      errorInfo: { category: "unknown", provider: providerLabel, model: modelDisplayName, presentation: presented },
+    };
+  }
+
   if (
     statusCode === 429
     || cursorErrorKind === "rate_limit"
     || combinedLower.includes("rate limit")
     || combinedLower.includes("rate_limited")
-    || combinedLower.includes("429")
+    // A whole token: "429" inside another number is not a status.
+    || /\b429\b/.test(combinedLower)
     || combinedLower.includes("too many requests")
     || combinedLower.includes("enhance_your_calm")
     || combinedLower.includes("enhance your calm")
@@ -10932,7 +10956,10 @@ function normalizeCopilotContextTier(value: unknown): AgentChatCopilotContextTie
 }
 
 function normalizeCopilotAutoTier(value: unknown): AgentChatCopilotAutoTier | null {
-  return value === "efficiency" || value === "balance" || value === "intelligence" ? value : null;
+  // Copilot retired Efficiency (runtime 1.0.112: "no longer available, so
+  // Auto now uses its default preference, Standard"); a saved one moves there.
+  if (value === "efficiency") return "balance";
+  return value === "balance" || value === "intelligence" ? value : null;
 }
 
 function legacyPermissionModeToClaudePermissionMode(
@@ -11036,7 +11063,7 @@ function legacyOpenCodePermissionModeToDroidPermissionMode(
 
 function syncLegacyPermissionMode(session: Pick<
   AgentChatSession,
-  "provider" | "permissionMode" | "interactionMode" | "claudePermissionMode" | "codexApprovalPolicy" | "codexSandbox" | "codexConfigSource" | "opencodePermissionMode" | "droidPermissionMode" | "copilotPermissionMode" | "musePermissionMode" | "cursorModeId"
+  "provider" | "permissionMode" | "interactionMode" | "claudePermissionMode" | "codexApprovalPolicy" | "codexSandbox" | "codexConfigSource" | "opencodePermissionMode" | "droidPermissionMode" | "copilotPermissionMode" | "musePermissionMode" | "devinPermissionMode" | "cursorModeId"
 >): AgentChatSession["permissionMode"] | undefined {
   if (session.provider === "claude") {
     if (session.interactionMode === "plan") {
@@ -11123,6 +11150,11 @@ function syncLegacyPermissionMode(session: Pick<
     }
   }
 
+  // Devin's own mode, once picked, is what the shared level reads.
+  if (session.provider === "devin" && session.devinPermissionMode) {
+    return legacyPermissionModeFromDevinPermissionMode(session.devinPermissionMode);
+  }
+
   switch (session.opencodePermissionMode) {
     case "plan":
     case "edit":
@@ -11171,7 +11203,7 @@ function reassertIdentityPermissionMode(session: AgentChatSession): void {
 function applyLegacyPermissionModeToNativeControls(
   session: Pick<
     AgentChatSession,
-    "provider" | "permissionMode" | "interactionMode" | "claudePermissionMode" | "codexApprovalPolicy" | "codexSandbox" | "codexConfigSource" | "opencodePermissionMode" | "droidPermissionMode" | "copilotPermissionMode" | "musePermissionMode" | "cursorModeId"
+    "provider" | "permissionMode" | "interactionMode" | "claudePermissionMode" | "codexApprovalPolicy" | "codexSandbox" | "codexConfigSource" | "opencodePermissionMode" | "droidPermissionMode" | "copilotPermissionMode" | "musePermissionMode" | "devinPermissionMode" | "cursorModeId"
   >,
   mode: AgentChatSession["permissionMode"] | undefined,
 ): void {
@@ -11228,6 +11260,11 @@ function applyLegacyPermissionModeToNativeControls(
     session.cursorModeId = legacyPermissionModeToCursorModeId(mode);
     return;
   }
+  if (session.provider === "devin") {
+    // A generic choice is explicit too, so it replaces the Devin mode.
+    const devinMode = devinPermissionModeFromLegacyPermissionMode(mode, "chat");
+    if (devinMode) session.devinPermissionMode = devinMode;
+  }
   session.opencodePermissionMode = legacyPermissionModeToOpenCodePermissionMode(mode);
 }
 
@@ -11280,7 +11317,7 @@ function applyCursorModeIdFromLegacyPermissionMode(
 function hydrateNativePermissionControls(
   session: Pick<
     AgentChatSession,
-    "provider" | "permissionMode" | "interactionMode" | "claudePermissionMode" | "codexApprovalPolicy" | "codexSandbox" | "codexConfigSource" | "opencodePermissionMode" | "droidPermissionMode" | "copilotPermissionMode" | "musePermissionMode" | "cursorModeId"
+    "provider" | "permissionMode" | "interactionMode" | "claudePermissionMode" | "codexApprovalPolicy" | "codexSandbox" | "codexConfigSource" | "opencodePermissionMode" | "droidPermissionMode" | "copilotPermissionMode" | "musePermissionMode" | "devinPermissionMode" | "cursorModeId"
   >,
 ): void {
   if (session.provider === "claude") {
@@ -11385,7 +11422,7 @@ function codexGetsCloudFullAccess(
 function applyCodexCloudFullAccess(
   session: Parameters<typeof codexGetsCloudFullAccess>[0] & Pick<
     AgentChatSession,
-    "interactionMode" | "claudePermissionMode" | "codexApprovalPolicy" | "opencodePermissionMode" | "droidPermissionMode" | "copilotPermissionMode" | "musePermissionMode" | "cursorModeId"
+    "interactionMode" | "claudePermissionMode" | "codexApprovalPolicy" | "opencodePermissionMode" | "droidPermissionMode" | "copilotPermissionMode" | "musePermissionMode" | "devinPermissionMode" | "cursorModeId"
   >,
 ): void {
   if (!codexGetsCloudFullAccess(session)) return;
@@ -12132,7 +12169,7 @@ function normalizeDroidReportedModelId(
 function normalizeSessionNativePermissionControls(
   session: Pick<
     AgentChatSession,
-    "provider" | "permissionMode" | "interactionMode" | "claudePermissionMode" | "codexApprovalPolicy" | "codexSandbox" | "codexConfigSource" | "opencodePermissionMode" | "droidPermissionMode" | "copilotPermissionMode" | "musePermissionMode" | "cursorModeId"
+    "provider" | "permissionMode" | "interactionMode" | "claudePermissionMode" | "codexApprovalPolicy" | "codexSandbox" | "codexConfigSource" | "opencodePermissionMode" | "droidPermissionMode" | "copilotPermissionMode" | "musePermissionMode" | "devinPermissionMode" | "cursorModeId"
   >,
   config: ResolvedChatConfig,
 ): void {
@@ -15827,45 +15864,13 @@ export function createAgentChatService(args: {
         };
       }
 
-      // Legacy-session safety net only.
-      //
-      // A session that is genuinely in plan mode reads as "plan" here, not
-      // "bypassPermissions" or "full-auto" — `applyClaudePlanModeTransition`
-      // moves the access mode when entering plan mode, so this branch can no
-      // longer swallow the approval card the way it used to. It stays for
-      // sessions persisted *before* that fix, which can still be resumed with
-      // `interactionMode: "plan"` and a stale access mode; without it, such a
-      // session would block forever on an approval nobody expects.
-      //
-      // Entering plan mode is a request for review. Do not widen this branch
-      // to skip the gate for full-auto sessions again.
-      const effectiveAccess = managed.session.claudePermissionMode ?? managed.session.permissionMode;
-      if (effectiveAccess === "bypassPermissions" || managed.session.permissionMode === "full-auto") {
-        logger.warn("agent_chat.plan_auto_approved_stale_session", {
-          sessionId: managed.session.id,
-          claudePermissionMode: managed.session.claudePermissionMode ?? null,
-          permissionMode: managed.session.permissionMode ?? null,
-        });
-        // Transition out of plan mode so the UI reflects the change,
-        // matching the state update performed after manual approval.
-        if (isSessionInPlanMode(managed.session)) {
-          exitPlanModeForSession(managed.session);
-          persistChatState(managed);
-          emitSessionModeMeta(managed);
-          // Surface the transition so the composer's mode chip updates — parity
-          // with the manual-approval branch below. Without this, full-auto plan
-          // sessions exit plan mode on the backend but the UI stays on "plan".
-          emitChatEvent(managed, {
-            type: "system_notice",
-            noticeKind: "info",
-            message: "Session exited plan mode",
-            detail: buildClaudePlanModeNoticeDetail("exited_plan_mode", managed.session.claudePermissionMode),
-            turnId: runtime.activeTurnId ?? undefined,
-          });
-        }
-        return { behavior: "allow", updatedInput: input };
-      }
-
+      // A chat in plan mode always gets the plan card, whatever access mode
+      // sits under plan. Do not skip it for Bypass or full-auto: every turn
+      // start (`resolveClaudeTurnPermissionMode`) keeps the access mode under
+      // plan (`interactionMode: "plan"` + `claudePermissionMode: "bypassPermissions"`
+      // is the normal shape of a plan chat over a Bypass default), so a skip
+      // keyed on it approves the plan of every such chat. An automation run
+      // with nobody to answer is refused by `parkClaudeCard` below.
       const inputRecord = (input && typeof input === "object" && !Array.isArray(input)) ? input as Record<string, unknown> : {};
       const planContent = typeof inputRecord.planDescription === "string"
         ? inputRecord.planDescription
@@ -22264,6 +22269,7 @@ export function createAgentChatService(args: {
       ...(managed.session.acpPermissionMode
         ? { acpPermissionMode: managed.session.acpPermissionMode }
         : prevPersisted?.acpPermissionMode ? { acpPermissionMode: prevPersisted.acpPermissionMode } : {}),
+      ...(managed.session.devinPermissionMode ? { devinPermissionMode: managed.session.devinPermissionMode } : {}),
       ...(managed.session.acpConfigSnapshot
         ? { acpConfigSnapshot: managed.session.acpConfigSnapshot }
         : prevPersisted?.acpConfigSnapshot ? { acpConfigSnapshot: prevPersisted.acpConfigSnapshot } : {}),
@@ -22733,6 +22739,9 @@ export function createAgentChatService(args: {
       const acpPermissionMode = ACP_PERMISSION_MODES.includes(record.acpPermissionMode as AgentChatAcpPermissionMode)
         ? record.acpPermissionMode as AgentChatAcpPermissionMode
         : null;
+      const devinPermissionMode = isAgentChatDevinPermissionMode(record.devinPermissionMode)
+        ? record.devinPermissionMode
+        : null;
       const acpConfigSnapshotRecord = asRecord(record.acpConfigSnapshot);
       const acpConfigSnapshot = acpConfigSnapshotRecord
         ? acpConfigSnapshotRecord as AgentChatAcpConfigSnapshot
@@ -22984,6 +22993,7 @@ export function createAgentChatService(args: {
         ...(providerSessionId ? { providerSessionId } : {}),
         ...(acpSessionId ? { acpSessionId } : {}),
         ...(acpPermissionMode ? { acpPermissionMode } : {}),
+        ...(devinPermissionMode ? { devinPermissionMode } : {}),
         ...(acpConfigSnapshot ? { acpConfigSnapshot } : {}),
         ...(acpDegradationNotesShown.length ? { acpDegradationNotesShown } : {}),
         ...(devinCloudAttentionRaised ? { devinCloudAttentionRaised } : {}),
@@ -24833,6 +24843,10 @@ export function createAgentChatService(args: {
       ...event,
       // The card under it carries Download/Retry, so a failed download names those.
       ...(match.category === "missing" ? { message: pinnedToolChatErrorMessage(event.message) } : {}),
+      // A signed-out ACP agent says why in its own sentence; the card shows that, not the RPC lead-in.
+      ...(match.category === "unauthenticated" && isAcpChatProvider(managed.session.provider)
+        ? { message: acpAgentErrorText(event.message) }
+        : {}),
       errorInfo: {
         category: match.category === "missing" ? "agent_cli_missing" : "agent_cli_auth",
         ...(existingInfo?.provider ? { provider: existingInfo.provider } : { provider: match.displayName }),
@@ -25585,6 +25599,7 @@ export function createAgentChatService(args: {
         ...(managed.session.provider === "copilot" ? { copilotAutoTier: managed.session.copilotAutoTier ?? null } : {}),
         ...(managed.session.provider === "copilot" && managed.session.claudeGoal ? { claudeGoal: managed.session.claudeGoal } : {}),
         ...(managed.session.musePermissionMode ? { musePermissionMode: managed.session.musePermissionMode } : {}),
+        ...(managed.session.devinPermissionMode ? { devinPermissionMode: managed.session.devinPermissionMode } : {}),
       });
       createdId = created.id;
       usageLimitHandoffSessionIds.add(created.id);
@@ -26610,6 +26625,7 @@ export function createAgentChatService(args: {
       ...(managed.runtime?.kind === "copilot" ? { copilotAutoTierPending: managed.runtime.pendingAutoTier != null } : {}),
       ...(session.claudeGoal !== undefined ? { claudeGoal: session.claudeGoal } : {}),
       ...(session.musePermissionMode !== undefined ? { musePermissionMode: session.musePermissionMode } : {}),
+      ...(session.devinPermissionMode !== undefined ? { devinPermissionMode: session.devinPermissionMode } : {}),
       ...(session.cursorModeId != null ? { cursorModeId: session.cursorModeId } : {}),
       ...(session.cursorModeSnapshot ? { cursorModeSnapshot: session.cursorModeSnapshot } : {}),
     });
@@ -33456,6 +33472,18 @@ export function createAgentChatService(args: {
 
     const statusCode = readStatusCode(error);
 
+    // OpenCode types its usage limits; they come as 429 too, but no retry
+    // lifts them, so they never get the rate-limit sentence below.
+    const usageLimit = openCodeUsageLimit(error);
+    if (usageLimit) {
+      return {
+        message: usageLimit.kind === "free-allowance"
+          ? `The free allowance for ${modelDisplayName} on OpenCode is used up. Pick another model, connect your own provider, or subscribe to OpenCode Go (https://opencode.ai/go) to keep going.`
+          : usageLimit.message || `${modelDisplayName} reached its usage limit on OpenCode. Pick another model or check your OpenCode plan.`,
+        errorInfo: { category: "rate_limit", provider: providerFamily, model: modelDisplayName },
+      };
+    }
+
     if (statusCode === 429 || lower.includes("rate limit") || lower.includes("429") || lower.includes("too many requests")) {
       return {
         message: `Rate limited by ${providerFamily}. The middleware will retry automatically. If this persists, try a different model.`,
@@ -38827,6 +38855,19 @@ export function createAgentChatService(args: {
     ?? acpPermissionModeFromLegacyPermissionMode(session.permissionMode, session.provider);
 
   /**
+   * The Devin mode a Devin chat sets. Its own `devinPermissionMode` wins; a chat
+   * saved before Devin had its own modes reads its ladder word as the mode it
+   * ran as (`default` was Code).
+   */
+  const resolveDevinChatPermissionMode = (session: AgentChatSession): AgentChatDevinPermissionMode =>
+    devinChatPermissionMode(
+      session.devinPermissionMode
+      ?? devinPermissionModeFromAcpPermissionMode(session.acpPermissionMode)
+      ?? devinPermissionModeFromLegacyPermissionMode(session.permissionMode, "chat")
+      ?? "accept-edits",
+    );
+
+  /**
    * True when ADE should answer a permission card itself rather than show it.
    *
    * Only the top of the ladder auto-approves, and only where the dialect could
@@ -39256,7 +39297,9 @@ export function createAgentChatService(args: {
       runtimeInvalidated: managed.runtimeInvalidated,
       hasExistingRuntime: existing !== null,
       teardownExistingRuntime: () => teardownRuntime(managed, "handle_close"),
-      nativeModeValue: acpNativeModeValue(permissionMode),
+      nativeModeValue: provider === "devin"
+        ? resolveDevinChatPermissionMode(managed.session)
+        : acpNativeModeValue(permissionMode),
       setResumeCommand: (command) => sessionService.setResumeCommand(managed.session.id, command),
       ...(devinCloud
         ? {
@@ -39354,6 +39397,11 @@ export function createAgentChatService(args: {
             refreshReconstructionContext(managed);
           }
           managed.session.acpPermissionMode = permissionMode;
+          // Latch the Devin mode this session runs, so a chat saved before
+          // Devin had its own modes shows the one it really runs in.
+          if (provider === "devin" && !managed.session.devinPermissionMode) {
+            managed.session.devinPermissionMode = resolveDevinChatPermissionMode(managed.session);
+          }
           if (runtime.session.systemPromptAppended) {
             markLaneGuidanceDelivered(managed, runtime.session.sessionId, runtime.session.systemPromptAppended);
           }
@@ -39389,7 +39437,8 @@ export function createAgentChatService(args: {
             provider,
             managed.laneWorktreePath,
             isAcpAuthError(error)
-              ? { state: "auth-failed", message }
+              // Settings shows this as the sign-in reason: the agent's sentence, not the RPC lead-in.
+              ? { state: "auth-failed", message: acpAgentErrorText(error) }
               : { state: "runtime-failed", message },
           );
         },
@@ -41680,8 +41729,15 @@ export function createAgentChatService(args: {
         emitChatEvent(managed, { type: "status", turnStatus: "interrupted", turnId });
         emitChatEvent(managed, doneEvent);
       } else {
-        reportProviderRuntimeFailure("pi", message);
-        emitChatEvent(managed, { type: "error", message, turnId });
+        // A provider inside Pi refused its saved sign-in: that provider's
+        // sign-in card, not a broken Pi (the pool already told the status).
+        const signInRefused = piSdkSignInRefusalFromDetail((error as { piSdkDetail?: unknown } | null)?.piSdkDetail);
+        if (signInRefused) {
+          emitChatEvent(managed, { type: "error", ...piSignInRefusedError(signInRefused, message), turnId });
+        } else {
+          reportProviderRuntimeFailure("pi", message);
+          emitChatEvent(managed, { type: "error", message, turnId });
+        }
         emitChatEvent(managed, { type: "status", turnStatus: "failed", turnId });
         emitChatEvent(managed, doneEvent);
       }
@@ -54392,6 +54448,7 @@ export function createAgentChatService(args: {
     copilotContextTier: requestedCopilotContextTierArg,
     copilotAutoTier: requestedCopilotAutoTierArg,
     musePermissionMode: requestedMusePermissionModeArg,
+    devinPermissionMode: requestedDevinPermissionModeArg,
     museSessionId: requestedMuseSessionId,
     cursorModeId: requestedCursorModeId,
     cursorConfigValues: requestedCursorConfigValues,
@@ -54946,11 +55003,19 @@ export function createAgentChatService(args: {
         && ACP_PERMISSION_MODES.includes(requestedAcpPermissionModeArg)
         ? requestedAcpPermissionModeArg
         : undefined;
+      // Devin's own mode outranks both; a caller that named none gets the
+      // generic word read as the mode it has always run as.
+      const requestedDevinPermissionMode = !permissionsPinned
+        && effectiveProvider === "devin"
+        && isAgentChatDevinPermissionMode(requestedDevinPermissionModeArg)
+        ? devinChatPermissionMode(requestedDevinPermissionModeArg)
+        : undefined;
       return {
         opencodePermissionMode: requestedOpenCodePermissionMode
           ?? legacyPermissionModeToOpenCodePermissionMode(effectivePermissionMode)
           ?? chatConfig.opencodePermissionMode,
         ...(requestedAcpPermissionMode ? { acpPermissionMode: requestedAcpPermissionMode } : {}),
+        ...(requestedDevinPermissionMode ? { devinPermissionMode: requestedDevinPermissionMode } : {}),
       };
       })();
       // Codex on an ADE Cloud computer starts with full access (see
@@ -54986,6 +55051,7 @@ export function createAgentChatService(args: {
         || requestedCodexConfigSource != null
         || requestedOpenCodePermissionModeArg != null
         || requestedAcpPermissionModeArg != null
+        || requestedDevinPermissionModeArg != null
         || requestedDroidPermissionModeArg != null
         || requestedCopilotPermissionModeArg != null
         || requestedMusePermissionModeArg != null
@@ -55944,6 +56010,9 @@ export function createAgentChatService(args: {
       copilotPermissionMode: args.copilotPermissionMode ?? managed.session.copilotPermissionMode,
       copilotContextTier: args.copilotContextTier ?? managed.session.copilotContextTier,
       copilotAutoTier: args.copilotAutoTier !== undefined ? args.copilotAutoTier : managed.session.copilotAutoTier,
+      // Devin's own mode carries only when the caller named no generic one.
+      devinPermissionMode: args.devinPermissionMode
+        ?? (args.permissionMode ? undefined : managed.session.devinPermissionMode),
       permissionMode: args.permissionMode ?? managed.session.permissionMode,
       cursorModeId: args.cursorModeId !== undefined ? args.cursorModeId : managed.session.cursorModeId,
       cursorConfigValues: args.cursorConfigValues !== undefined
@@ -56345,6 +56414,12 @@ export function createAgentChatService(args: {
     if (
       capsule.target.acpPermissionMode != null
       && !ACP_PERMISSION_MODES.includes(capsule.target.acpPermissionMode)
+    ) {
+      throw new Error("The handoff capsule has an invalid target permission mode.");
+    }
+    if (
+      capsule.target.devinPermissionMode != null
+      && !isAgentChatDevinPermissionMode(capsule.target.devinPermissionMode)
     ) {
       throw new Error("The handoff capsule has an invalid target permission mode.");
     }
@@ -57092,6 +57167,8 @@ export function createAgentChatService(args: {
     // latched mode only travels when the caller didn't choose a generic one.
     const targetAcpPermissionMode = args.acpPermissionMode
       || (args.permissionMode ? undefined : managed.session.acpPermissionMode);
+    const targetDevinPermissionMode = args.devinPermissionMode
+      || (args.permissionMode ? undefined : managed.session.devinPermissionMode);
     const targetCursorModeId = args.cursorModeId !== undefined
       ? args.cursorModeId
       : managed.session.cursorModeId;
@@ -57161,6 +57238,7 @@ export function createAgentChatService(args: {
         ...(targetCopilotAutoTier !== undefined ? { copilotAutoTier: targetCopilotAutoTier } : {}),
         ...(targetPermissionMode ? { permissionMode: targetPermissionMode } : {}),
         ...(targetAcpPermissionMode ? { acpPermissionMode: targetAcpPermissionMode } : {}),
+        ...(targetDevinPermissionMode ? { devinPermissionMode: targetDevinPermissionMode } : {}),
         ...(targetCursorModeId !== undefined ? { cursorModeId: targetCursorModeId } : {}),
         // Cursor config values are machine-local and may contain private
         // runtime configuration. The destination resolves its own settings.
@@ -59018,6 +59096,7 @@ export function createAgentChatService(args: {
         droidPermissionMode: capsule.target.droidPermissionMode,
         permissionMode: capsule.target.permissionMode,
         acpPermissionMode: capsule.target.acpPermissionMode,
+        devinPermissionMode: capsule.target.devinPermissionMode,
         cursorModeId: capsule.target.cursorModeId,
         cursorConfigValues: capsule.target.cursorConfigValues,
         ...(route?.presetId
@@ -62938,6 +63017,23 @@ export function createAgentChatService(args: {
     turnId: turnId ?? null,
   });
 
+  /**
+   * What a Droid chat proved about this computer's Droid sign-in, for the
+   * status read (Droid's saved login is encrypted, so the disk alone cannot
+   * tell a dead one). Only a chat on Droid's own sign-in counts: a routed
+   * chat runs in its preset's home, on another login.
+   */
+  const noteDroidChatSignIn = (managed: ManagedChatSession, outcome: { failureText: string } | "ready"): void => {
+    if (resolveSessionLaunchPlan(managed)) return;
+    if (outcome === "ready") {
+      reportProviderRuntimeReady("droid");
+      return;
+    }
+    if (classifyAgentCliError(outcome.failureText, "droid")?.category === "unauthenticated") {
+      reportProviderRuntimeAuthFailure("droid", "Droid's saved sign-in no longer works. Sign in to Droid again.");
+    }
+  };
+
   const wireDroidSdkBridgeHandlers = (managed: ManagedChatSession, runtime: DroidRuntime): void => {
     runtime.sdk.bridge.onReady = (ready) => {
       if (managed.runtime !== runtime) return;
@@ -62983,7 +63079,10 @@ export function createAgentChatService(args: {
         cwd: managed.laneWorktreePath,
         state: runtime.eventMapperState,
       });
-      for (const ev of events) emitChatEvent(managed, ev);
+      for (const ev of events) {
+        if (ev.type === "error") noteDroidChatSignIn(managed, { failureText: ev.message });
+        emitChatEvent(managed, ev);
+      }
     };
     runtime.sdk.bridge.onPermissionRequest = async (req) => {
       if (!managed.runtime || managed.runtime !== runtime) {
@@ -67665,6 +67764,7 @@ export function createAgentChatService(args: {
         emitChatEvent(managed, doneEvent);
       } else {
         markSessionIdleWithFreshCache(managed);
+        noteDroidChatSignIn(managed, "ready");
         emitChatEvent(managed, { type: "status", turnStatus: "completed", turnId });
         emitChatEvent(managed, doneEvent);
         shouldDeliverQueuedSteer = runtime.pendingSteers.length > 0;
@@ -67709,6 +67809,7 @@ export function createAgentChatService(args: {
           emitChatEvent(managed, ev);
         }
       } else {
+        noteDroidChatSignIn(managed, { failureText: `${msg}\n${classified.detail ?? ""}` });
         emitChatEvent(managed, {
           type: "error",
           message: msg,
@@ -73214,6 +73315,7 @@ export function createAgentChatService(args: {
       managed.seededAcpSessionId = persisted?.acpSessionId ?? managed.seededAcpSessionId;
       managed.session.acpPermissionMode = persisted?.acpPermissionMode ?? managed.session.acpPermissionMode;
       managed.session.acpConfigSnapshot = persisted?.acpConfigSnapshot ?? managed.session.acpConfigSnapshot;
+      managed.session.devinPermissionMode = persisted?.devinPermissionMode ?? managed.session.devinPermissionMode;
       assertDevinCloudChatHasRelay(managed.session);
       const acpRuntime = await ensureAcpSessionRuntime(managed);
       managed.session.permissionMode = syncLegacyPermissionMode(managed.session) ?? managed.session.permissionMode;
@@ -73424,6 +73526,7 @@ export function createAgentChatService(args: {
         opencodePermissionMode: managed.session.opencodePermissionMode,
         droidPermissionMode: managed.session.droidPermissionMode,
       copilotPermissionMode: managed.session.copilotPermissionMode,
+        devinPermissionMode: managed.session.devinPermissionMode,
         cursorModeId: managed.session.cursorModeId,
         cursorConfigValues: managed.session.cursorConfigValues,
         surface: managed.session.surface,
@@ -74455,6 +74558,9 @@ export function createAgentChatService(args: {
         copilotAutoTier: liveSession?.copilotAutoTier ?? persisted?.copilotAutoTier ?? null,
         copilotAutoTierPending: liveManaged?.runtime?.kind === "copilot" && liveManaged.runtime.pendingAutoTier != null,
       } : {}),
+      ...(provider === "devin" && (liveSession?.devinPermissionMode || persisted?.devinPermissionMode)
+        ? { devinPermissionMode: liveSession?.devinPermissionMode ?? persisted?.devinPermissionMode }
+        : {}),
       ...(summaryCursorModeSnapshot
         ? { cursorModeSnapshot: summaryCursorModeSnapshot }
         : {}),
@@ -81422,6 +81528,7 @@ export function createAgentChatService(args: {
     cursorModeId,
     cursorConfigValues: requestedCursorConfigValuesArg,
     acpPermissionMode: requestedAcpPermissionMode,
+    devinPermissionMode: requestedDevinPermissionModeArg,
     permissionMode,
     spawnKind: requestedSpawnKind,
     subagentTakeoverPromptShown,
@@ -81466,6 +81573,9 @@ export function createAgentChatService(args: {
       musePermissionMode: requestedMusePermissionModeArg,
       cursorModeId,
       acpPermissionMode: requestedAcpPermissionMode,
+      devinPermissionMode: isAgentChatDevinPermissionMode(requestedDevinPermissionModeArg)
+        ? requestedDevinPermissionModeArg
+        : undefined,
     }).filter(([, value]) => value !== undefined));
     const touchesPermissions = permissionMode !== undefined
       || interactionMode !== undefined
@@ -81480,6 +81590,19 @@ export function createAgentChatService(args: {
       const movesModel = (modelId !== undefined && modelId !== managed.session.modelId)
         || (requestedPresetIdArg !== undefined && (requestedPresetIdArg ?? null) !== (managed.session.presetId ?? null));
       if (raisesAccess || movesModel) throw new Error(SIDE_CHAT_READ_ONLY_MESSAGE);
+    }
+    // Devin's own mode means nothing to another provider's chat; say so rather
+    // than drop it. A model switch onto Devin may carry it.
+    if (
+      requestedDevinPermissionModeArg != null
+      && managed.session.provider !== "devin"
+      && modelId === undefined
+      && requestedPresetIdArg === undefined
+    ) {
+      throw new Error("invalid_argument: devinPermissionMode applies to Devin chats only.");
+    }
+    if (requestedDevinPermissionModeArg != null && !isAgentChatDevinPermissionMode(requestedDevinPermissionModeArg)) {
+      throw new Error(`invalid_argument: devinPermissionMode must be one of ${AGENT_CHAT_DEVIN_PERMISSION_MODE_VALUES.join(", ")}.`);
     }
     // Identity-pinned sessions ignore permission changes, so there is nothing
     // an agent could raise there.
@@ -81541,6 +81664,9 @@ export function createAgentChatService(args: {
     const previousAcpPermissionMode = isAcpChatProvider(managed.session.provider)
       ? resolveAcpPermissionMode(managed.session)
       : null;
+    const previousDevinChatPermissionMode = managed.session.provider === "devin"
+      ? resolveDevinChatPermissionMode(managed.session)
+      : null;
     const prevCodexApprovalPolicy = managed.session.codexApprovalPolicy;
     const prevCodexSandbox = managed.session.codexSandbox;
     const prevCodexConfigSource = managed.session.codexConfigSource;
@@ -81566,7 +81692,8 @@ export function createAgentChatService(args: {
       || requestedMusePermissionModeArg !== undefined
       || cursorModeId !== undefined
       || cursorConfigValues !== undefined
-      || requestedAcpPermissionMode !== undefined;
+      || requestedAcpPermissionMode !== undefined
+      || requestedDevinPermissionModeArg !== undefined;
     let modelHandoff: AgentChatModelHandoff | null = null;
     let modelSwitched = false;
     /** The model changed while a usage limit held the chat (ADE-289). */
@@ -82327,6 +82454,25 @@ export function createAgentChatService(args: {
       managed.session.musePermissionMode = requestedMusePermissionMode;
     }
 
+    // After the generic word, so Devin's own mode wins when both arrive.
+    // A chat has no Normal, so one sent here is stored as the Ask it runs as.
+    const requestedDevinPermissionMode = managed.session.provider === "devin"
+      && isAgentChatDevinPermissionMode(requestedDevinPermissionModeArg)
+      ? devinChatPermissionMode(requestedDevinPermissionModeArg)
+      : null;
+    if (requestedDevinPermissionMode && !permissionsPinned) {
+      managed.session.devinPermissionMode = requestedDevinPermissionMode;
+    } else if (
+      managed.session.provider === "devin"
+      && !permissionsPinned
+      && permissionMode === undefined
+      && requestedAcpPermissionMode !== undefined
+    ) {
+      // An older client that sends only the ACP ladder value.
+      const fromAcp = devinPermissionModeFromAcpPermissionMode(requestedAcpPermissionMode);
+      if (fromAcp) managed.session.devinPermissionMode = fromAcp;
+    }
+
     if (cursorModeId !== undefined && !permissionsPinned) {
       managed.session.cursorModeId = typeof cursorModeId === "string"
         ? (cursorModeId.trim() || null)
@@ -82435,7 +82581,7 @@ export function createAgentChatService(args: {
     if (isAcpChatProvider(managed.session.provider) && !permissionsPinned) {
       if (requestedAcpPermissionMode !== undefined) {
         managed.session.acpPermissionMode = requestedAcpPermissionMode;
-      } else if (permissionMode !== undefined) {
+      } else if (permissionMode !== undefined || requestedDevinPermissionMode) {
         // `acpPermissionMode` is a latched native value. A generic composer
         // update is an explicit user choice, so it must replace any value
         // captured when the current ACP runtime was opened.
@@ -82446,8 +82592,13 @@ export function createAgentChatService(args: {
       }
     }
 
+    // Devin's Plan and Ask share one ladder value, so its own mode is compared too.
     const acpPermissionModeChanged = isAcpChatProvider(managed.session.provider)
-      && previousAcpPermissionMode !== resolveAcpPermissionMode(managed.session);
+      && (
+        previousAcpPermissionMode !== resolveAcpPermissionMode(managed.session)
+        || (managed.session.provider === "devin"
+          && previousDevinChatPermissionMode !== resolveDevinChatPermissionMode(managed.session))
+      );
     if (acpPermissionModeChanged && managed.runtime?.kind === "acp") {
       if (managed.runtime.busy) {
         // Let the current turn finish under the mode it was opened with. The
@@ -82476,6 +82627,7 @@ export function createAgentChatService(args: {
         ...(managed.session.opencodePermissionMode !== undefined ? { opencodePermissionMode: managed.session.opencodePermissionMode } : {}),
         ...(managed.session.droidPermissionMode !== undefined ? { droidPermissionMode: managed.session.droidPermissionMode } : {}),
         ...(managed.session.musePermissionMode !== undefined ? { musePermissionMode: managed.session.musePermissionMode } : {}),
+        ...(managed.session.devinPermissionMode !== undefined ? { devinPermissionMode: managed.session.devinPermissionMode } : {}),
         ...(cursorModeId !== undefined || permissionMode !== undefined || managed.session.cursorModeId != null
           ? { cursorModeId: managed.session.cursorModeId ?? null }
           : {}),
@@ -82597,7 +82749,7 @@ export function createAgentChatService(args: {
   const LAUNCH_DEFAULT_UPDATE_FIELDS: ReadonlyArray<keyof AgentChatUpdateSessionArgs> = [
     "modelId", "reasoningEffort", "fastMode", "codexFastMode", "interactionMode", "permissionMode",
     "claudePermissionMode", "codexApprovalPolicy", "codexSandbox", "codexConfigSource",
-    "opencodePermissionMode", "droidPermissionMode", "copilotPermissionMode", "musePermissionMode", "cursorModeId", "cursorConfigValues", "acpPermissionMode",
+    "opencodePermissionMode", "droidPermissionMode", "copilotPermissionMode", "musePermissionMode", "cursorModeId", "cursorConfigValues", "acpPermissionMode", "devinPermissionMode",
   ] as const;
 
   /** The public update: a person changing a chat's settings also moves the machine defaults. */

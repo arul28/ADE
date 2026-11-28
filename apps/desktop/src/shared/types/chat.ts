@@ -419,6 +419,7 @@ export const AGENT_CHAT_COPILOT_PERMISSION_MODE_VALUES = [
   "plan", "ask", "assisted", "auto-edit", "full-auto",
 ] as const satisfies readonly AgentChatCopilotPermissionMode[];
 export type AgentChatCopilotContextTier = "default" | "long_context";
+/** `balance` is Copilot's "Standard". `efficiency` is retired: kept only so saved values parse, then moved to `balance`. */
 export type AgentChatCopilotAutoTier = "efficiency" | "balance" | "intelligence";
 /**
  * Muse Code's own approval modes (MSP `ApprovalMode`), most cautious first. The
@@ -444,6 +445,60 @@ export const AGENT_CHAT_MUSE_PERMISSION_MODE_DETAILS: Record<
   onRequest: { label: "Auto", detail: "Muse's default: sandboxed work runs, and Muse asks when it needs more." },
   allowAll: { label: "Full access", detail: "Muse runs every tool call without asking." },
 };
+
+/**
+ * Devin's own modes, sent verbatim. A chat sets Devin's ACP session mode (the
+ * five `session/new` advertises); a terminal passes `--permission-mode` for
+ * normal / accept-edits / smart / bypass and starts with `/ask` or `/plan` for
+ * those two. `normal` (ask before edits) exists only in the terminal.
+ */
+export type AgentChatDevinPermissionMode = "normal" | "accept-edits" | "smart" | "ask" | "plan" | "bypass";
+export const AGENT_CHAT_DEVIN_PERMISSION_MODE_VALUES = [
+  "normal",
+  "accept-edits",
+  "smart",
+  "ask",
+  "plan",
+  "bypass",
+] as const satisfies readonly AgentChatDevinPermissionMode[];
+/** The chat's modes, in the order Devin's `session/new` lists them (3000.15.14). */
+export const AGENT_CHAT_DEVIN_CHAT_PERMISSION_MODE_VALUES = [
+  "accept-edits",
+  "smart",
+  "ask",
+  "plan",
+  "bypass",
+] as const satisfies readonly AgentChatDevinPermissionMode[];
+/** The terminal's modes: its `--permission-mode` values, then `/ask` and `/plan`. */
+export const AGENT_CHAT_DEVIN_CLI_PERMISSION_MODE_VALUES = [
+  "normal",
+  "accept-edits",
+  "smart",
+  "bypass",
+  "ask",
+  "plan",
+] as const satisfies readonly AgentChatDevinPermissionMode[];
+
+/**
+ * Devin's names for each mode. Its chat calls accept-edits "Code" and bypass
+ * "Bypass Permissions"; its terminal says "accept edits" and "bypass".
+ */
+export const AGENT_CHAT_DEVIN_PERMISSION_MODE_DETAILS: Record<
+  AgentChatDevinPermissionMode,
+  { label: string; cliLabel: string; detail: string }
+> = {
+  normal: { label: "Normal", cliLabel: "Normal", detail: "Devin asks before it edits files or runs commands." },
+  "accept-edits": { label: "Code", cliLabel: "Accept edits", detail: "Devin edits files in the workspace without asking." },
+  smart: { label: "Smart", cliLabel: "Smart", detail: "Devin runs what a fast model judges safe and asks for the rest." },
+  ask: { label: "Ask", cliLabel: "Ask", detail: "Devin answers questions and does not change code." },
+  plan: { label: "Plan", cliLabel: "Plan", detail: "Devin plans changes before it implements them." },
+  bypass: { label: "Bypass Permissions", cliLabel: "Bypass", detail: "Devin runs every tool without asking, unless your organization requires approval." },
+};
+
+export function isAgentChatDevinPermissionMode(value: unknown): value is AgentChatDevinPermissionMode {
+  return typeof value === "string"
+    && (AGENT_CHAT_DEVIN_PERMISSION_MODE_VALUES as readonly string[]).includes(value);
+}
 
 /** Muse's CLI only knows three approval words; the two cautious wire modes share `untrusted`. */
 export function museCliApprovalFlag(mode: AgentChatMusePermissionMode): "untrusted" | "on-request" | "never" {
@@ -1936,6 +1991,11 @@ export type AgentChatEvent =
           /** `missing`: ADE's pinned copy is not on the chat's machine (the card offers Download/Retry). */
           category: "missing" | "unauthenticated";
           authCommand: string;
+          /**
+           * The provider inside the agent whose sign-in needs doing again, when
+           * it is not the agent's own (Pi's xAI after its refresh was refused).
+           */
+          signInTarget?: string;
         };
       };
       runtime?: AgentChatRuntime;
@@ -2713,6 +2773,7 @@ export type AgentChatEvent =
       copilotAutoTierPending?: boolean;
       claudeGoal?: ClaudeActiveGoal | null;
       musePermissionMode?: AgentChatMusePermissionMode;
+      devinPermissionMode?: AgentChatDevinPermissionMode;
       cursorModeId?: string | null;
       cursorModeSnapshot?: AgentChatCursorModeSnapshot;
       cursorConfigValues?: Record<string, AgentChatCursorConfigValue> | null;
@@ -3384,6 +3445,7 @@ export type AgentChatSession = PersonalAttachmentRootsField & {
   copilotAutoTier?: AgentChatCopilotAutoTier | null;
   copilotAutoTierPending?: boolean;
   musePermissionMode?: AgentChatMusePermissionMode;
+  devinPermissionMode?: AgentChatDevinPermissionMode;
   cursorModeSnapshot?: AgentChatCursorModeSnapshot;
   cursorModeId?: string | null;
   cursorConfigValues?: Record<string, AgentChatCursorConfigValue>;
@@ -3633,6 +3695,7 @@ export type AgentChatSessionSummary = PersonalAttachmentRootsField & {
   copilotAutoTier?: AgentChatCopilotAutoTier | null;
   copilotAutoTierPending?: boolean;
   musePermissionMode?: AgentChatMusePermissionMode;
+  devinPermissionMode?: AgentChatDevinPermissionMode;
   cursorModeSnapshot?: AgentChatCursorModeSnapshot;
   cursorModeId?: string | null;
   /** True when the host explicitly cleared Cursor's mode with `null`. */
@@ -4617,6 +4680,7 @@ export type AgentChatCreateArgs = PersonalAttachmentRootsField & {
   copilotContextTier?: AgentChatCopilotContextTier;
   copilotAutoTier?: AgentChatCopilotAutoTier | null;
   musePermissionMode?: AgentChatMusePermissionMode;
+  devinPermissionMode?: AgentChatDevinPermissionMode;
   cursorModeId?: string | null;
   cursorConfigValues?: Record<string, AgentChatCursorConfigValue> | null;
   acpPermissionMode?: AgentChatAcpPermissionMode;
@@ -4971,6 +5035,7 @@ export type AgentChatHandoffArgs = {
   copilotContextTier?: AgentChatCopilotContextTier;
   copilotAutoTier?: AgentChatCopilotAutoTier | null;
   musePermissionMode?: AgentChatMusePermissionMode;
+  devinPermissionMode?: AgentChatDevinPermissionMode;
   permissionMode?: AgentChatPermissionMode;
   cursorModeId?: string | null;
   cursorConfigValues?: Record<string, AgentChatCursorConfigValue> | null;
@@ -5056,6 +5121,7 @@ export type AgentChatCrossMachineTargetConfig = {
   copilotContextTier?: AgentChatCopilotContextTier;
   copilotAutoTier?: AgentChatCopilotAutoTier | null;
   musePermissionMode?: AgentChatMusePermissionMode;
+  devinPermissionMode?: AgentChatDevinPermissionMode;
   permissionMode?: AgentChatPermissionMode;
   cursorModeId?: string | null;
   cursorConfigValues?: Record<string, AgentChatCursorConfigValue> | null;
@@ -5201,6 +5267,7 @@ export type AgentChatCrossMachineCliMove = {
     codexSandbox?: AgentChatCodexSandbox | null;
     droidPermissionMode?: AgentChatDroidPermissionMode | null;
     musePermissionMode?: AgentChatMusePermissionMode | null;
+    devinPermissionMode?: AgentChatDevinPermissionMode | null;
     /** A saved harness preset (synced with the account; a missing one falls back to the CLI's own sign-in). */
     presetId?: string | null;
   };
@@ -6798,6 +6865,7 @@ export type AgentChatLaunchDefaults = {
   copilotContextTier?: AgentChatCopilotContextTier | null;
   copilotAutoTier?: AgentChatCopilotAutoTier | null;
   musePermissionMode?: AgentChatMusePermissionMode | null;
+  devinPermissionMode?: AgentChatDevinPermissionMode | null;
   acpPermissionMode?: AgentChatAcpPermissionMode | null;
   cursorModeId?: string | null;
   cursorConfigValues?: Record<string, AgentChatCursorConfigValue> | null;
@@ -7291,6 +7359,7 @@ export type AgentChatUpdateSessionArgs = {
   copilotContextTier?: AgentChatCopilotContextTier;
   copilotAutoTier?: AgentChatCopilotAutoTier | null;
   musePermissionMode?: AgentChatMusePermissionMode;
+  devinPermissionMode?: AgentChatDevinPermissionMode;
   cursorModeId?: string | null;
   cursorConfigValues?: Record<string, AgentChatCursorConfigValue> | null;
   acpPermissionMode?: AgentChatAcpPermissionMode;

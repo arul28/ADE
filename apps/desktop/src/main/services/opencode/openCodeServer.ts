@@ -981,7 +981,7 @@ export async function acquireOpenCodeServer(args: {
       const download = pinnedToolDownload("opencode");
       pending = (download ?? Promise.resolve()).then(() => startEntry({
         profile,
-        config: args.config ?? { share: "disabled", update: "disable" },
+        config: args.config ?? { share: "disabled", update: "disable", automations: false },
         logger: args.logger,
       })).finally(() => {
         inFlightEntries.delete(profile.key);

@@ -44,23 +44,10 @@ describe("captured initialize fixtures", () => {
     const meta = loadFixture<Record<string, unknown>>("grok.promptResult.meta.json");
     const usage = readGrokPromptUsage(meta);
 
-    // Sanity-check dollars against token counts and published rates, not against
-    // GROK_COST_TICKS_PER_USD. The fixture is 29805 input (5888 cached) + 32
-    // output. docs.x.ai/developers/pricing (2026-08-31): grok-4.6 <200k is
-    // $2.00/M input, $0.50/M cached, $6.00/M output → about $0.051. A ~$3/$15
-    // public band on the same tokens is about $0.09. $86.65 is a 1000x
-    // mis-scale of 86_649_000 ticks, not a real bill.
-    const uncachedInput = 29_805 - 5_888;
-    const publishedGrok46Usd = (uncachedInput * 2 + 5_888 * 0.5 + 32 * 6) / 1_000_000;
-    const threeDollarBandUsd = (29_805 * 3 + 32 * 15) / 1_000_000;
-    expect(publishedGrok46Usd).toBeGreaterThan(0.04);
-    expect(publishedGrok46Usd).toBeLessThan(0.07);
-    expect(threeDollarBandUsd).toBeGreaterThan(0.08);
-    expect(threeDollarBandUsd).toBeLessThan(0.10);
-
-    expect(usage?.costUsd).toBeCloseTo(0.086649, 5);
-    expect(usage?.costUsd).toBeGreaterThan(0.04);
-    expect(usage?.costUsd).toBeLessThan(0.12);
+    // 86_649_000 ticks at 10^10 ticks to the dollar (docs.x.ai cost
+    // tracking). Grok 1.0.92 turns match xAI's published per-token rates to
+    // the tick at that scale; 10^9 billed every Grok turn at ten times its cost.
+    expect(usage?.costUsd).toBeCloseTo(0.008_664_9, 9);
     // `inputTokens` on the wire counts the cache; ADE reports the uncached
     // share, with the cache in its own field.
     expect(usage).toMatchObject({
