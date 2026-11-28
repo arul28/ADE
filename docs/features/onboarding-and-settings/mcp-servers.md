@@ -55,7 +55,11 @@ Three plain JSON rows in the account settings store:
   `moveClaudeMcpConfigOffArgv` in `chat/claudeMcpConfigFile.ts`) moves the SDK's inline `--mcp-config <json>`
   into an owner-only file under `<ade home>/mcp-launch/chat/` and passes its
   path. The file is deleted on exit; a starting brain removes files no running
-  process names (on Windows, files older than seven days).
+  process names (on Windows, files older than seven days). DAEX's own Claude
+  binaries (bundled or tools cache) take the servers over stdin instead
+  (`mcpServersDelivery: "initialize"`, SDK 0.3.326+,
+  `claudeMcpServersDeliveryForSource`), so there is nothing to move; a binary
+  from `CLAUDE_CODE_EXECUTABLE_PATH` keeps argv delivery and the private file.
 - **The name is the key** for vault items, off lists and tool names, so it is
   not editable; renaming is remove and add.
 

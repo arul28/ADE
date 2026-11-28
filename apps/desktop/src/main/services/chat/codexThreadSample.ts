@@ -5,13 +5,17 @@
 // fork inherits the thread's model, config and whole history, so the model
 // already knows the conversation and ADE does not resend a transcript
 // excerpt. The source thread is never changed. Codex's rules
-// (app-server/src/thread_sample.rs at rust-v0.167.0):
+// (app-server/src/thread_sample.rs at rust-v0.167.0, re-checked live on
+// 0.172.0):
 //
 // - the source must be an idle, persistent, root thread, and `expectedTurnId`
 //   its latest finished turn; a turn that starts while the sample runs makes
 //   Codex discard the answer ("sample source changed");
-// - the prompt is at most 4,000 bytes, the answer at most 64 KiB, and Codex
-//   gives up after 30 s;
+// - before 0.172 the prompt is at most 4,000 bytes (a longer one is refused:
+//   "a prompt of at most 4000 bytes"); 0.172 dropped that cap (openai/codex
+//   #62378; an 8,000-byte prompt was accepted and billed in full), so ADE
+//   keeps its own, larger budget there;
+// - the answer is at most 64 KiB, and Codex gives up after 30 s;
 // - the answer is text only: a reply that tries a tool call comes back null;
 // - `effort` applies only where the model supports cache-preserving effort
 //   updates; elsewhere the chat's own effort is used;
@@ -23,9 +27,20 @@
 // ---------------------------------------------------------------------------
 
 import type { Logger } from "../logging/logger";
+import { codexServerSupportsLongThreadSamplePrompt, type CodexAppServerVersion } from "./codexAppServerFeatures";
 
-/** Codex's own cap on `thread/sample` prompts, in UTF-8 bytes. */
+/** Codex's own cap on `thread/sample` prompts before 0.172, in UTF-8 bytes. */
 const CODEX_SAMPLE_MAX_PROMPT_BYTES = 4_000;
+/**
+ * ADE's own budget once Codex has no cap (0.172+). The sample already carries
+ * the chat's whole context, so this only bounds the extra context ADE adds.
+ */
+const CODEX_SAMPLE_PROMPT_BUDGET_BYTES = 16_000;
+
+/** The longest prompt a `thread/sample` on this app-server may carry, in UTF-8 bytes. */
+export function codexSampleMaxPromptBytes(version: CodexAppServerVersion | null): number {
+  return codexServerSupportsLongThreadSamplePrompt(version) ? CODEX_SAMPLE_PROMPT_BUDGET_BYTES : CODEX_SAMPLE_MAX_PROMPT_BYTES;
+}
 
 export type CodexSamplePurpose = "prompt_suggestion" | "session_title" | "session_metadata";
 
@@ -49,14 +64,17 @@ type CodexSampleTarget = {
   request: CodexSampleRequest;
   /** The chat model's lowest effort tier, or null to leave the chat's own. */
   effort: string | null;
+  /** This app-server's prompt limit (`codexSampleMaxPromptBytes`). */
+  maxPromptBytes: number;
   /** False once the chat's runtime was replaced: a cancel then goes nowhere. */
   isCurrent: () => boolean;
 };
 
 /**
  * The sample prompt: a line that keeps the fork from treating it as the
- * user's next task, the request, and optional extra context, cut to Codex's
- * byte cap. The context is cut first, at its end; the request is kept whole.
+ * user's next task, the request, and optional extra context, cut to ADE's
+ * largest budget. The context is cut first, at its end; the request is kept
+ * whole. The sampler cuts it again, the same way, to the app-server's limit.
  */
 export function buildCodexSamplePrompt(request: string, context?: string | null): string {
   const head = [
@@ -66,7 +84,7 @@ export function buildCodexSamplePrompt(request: string, context?: string | null)
     request.trim(),
   ].join("\n");
   const extra = context?.trim() ? `\n\n${context.trim()}` : "";
-  return clipUtf8(`${head}${extra}`, CODEX_SAMPLE_MAX_PROMPT_BYTES);
+  return clipUtf8(`${head}${extra}`, CODEX_SAMPLE_PROMPT_BUDGET_BYTES);
 }
 
 function clipUtf8(text: string, maxBytes: number): string {
@@ -184,7 +202,7 @@ export function createCodexThreadSampler(deps: {
       const response = await target.request("thread/sample", {
         threadId: target.threadId,
         expectedTurnId: args.turnId,
-        prompt: args.prompt,
+        prompt: clipUtf8(args.prompt, target.maxPromptBytes),
         ...(target.effort ? { effort: target.effort } : {}),
         turnTrigger: `ade_${args.purpose}`,
       }, {

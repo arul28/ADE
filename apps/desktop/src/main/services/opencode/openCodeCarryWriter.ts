@@ -8,7 +8,8 @@
  * - `renewOpenCodeLogin`: the owner computer's renewal ahead of expiry.
  *
  * What OpenCode 2.0.29 does, checked against the pinned binary on 2026-11-17
- * with a local stand-in for opencode.ai (never a real account):
+ * with a local stand-in for opencode.ai (never a real account), and checked
+ * again on 2.4.2 on 2026-11-28 with the same results:
  * - It renews an opencode.ai login only when it resolves it with 5 minutes or
  *   less left (280 s renewed, 320 s did not). The renewal posts the refresh
  *   token to `<server>/auth/device/token` and stores the refresh token the

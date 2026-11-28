@@ -2,7 +2,11 @@
  * Where Meta Muse Code keeps its sign-in, read for presence and shape only.
  *
  * Verified against muse 1.4.7-R6101.1 (strings of the macOS, Linux and Windows
- * builds, and running it with a scratch HOME):
+ * builds, and running it with a scratch HOME), and rechecked on the
+ * 1.4.25-R9361.1 Windows build (same config-root error string; `muse login
+ * --help` still says META_API_KEY wins).
+ * Since 1.4.21 Muse creates `auth.json` on Windows readable only by the user,
+ * SYSTEM and Administrators:
  *
  * - Config root, on every platform: `$XDG_CONFIG_HOME/muse`, else
  *   `$HOME/.config/muse`, else `%USERPROFILE%\.config\muse` (the binary's own

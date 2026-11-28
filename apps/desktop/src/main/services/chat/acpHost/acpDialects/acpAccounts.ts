@@ -91,9 +91,15 @@ export function readDevinAccount({ env }: { env: NodeJS.ProcessEnv }): AgentChat
 /** Qwen's auth type for a signed-in Qwen account, as opposed to an API key. */
 export const QWEN_OAUTH_AUTH_TYPE = "qwen-oauth";
 
+/** Qwen's paid plan sign-in (0.26.8+, `api.qwen.ai`). */
+export const QWEN_SUBSCRIPTION_AUTH_TYPE = "qwen-subscription";
+
+/** Qwen auth types that sign in to a Qwen account rather than use a key. */
+export const QWEN_ACCOUNT_AUTH_TYPES: ReadonlySet<string> = new Set([QWEN_OAUTH_AUTH_TYPE, QWEN_SUBSCRIPTION_AUTH_TYPE]);
+
 /**
  * Qwen: the auth type names the upstream (`openai`, `anthropic`, `gemini`,
- * `qwen-oauth`, ...). `qwen-oauth` is a Qwen account. Any other type talking
+ * `qwen-oauth`, ...). `qwen-oauth` and `qwen-subscription` are a Qwen account. Any other type talking
  * to a loopback `model.baseUrl` (or `OPENAI_BASE_URL`) is a `local` account,
  * because the base URL names a server or proxy on this machine rather than a
  * vendor, and its origin is reported as the endpoint. Every other type is an
@@ -110,7 +116,7 @@ export function readQwenAccount({
   const settings = parseQwenUserSettings(readText(path.join(qwenConfigHome({ env }), "settings.json")));
   const type = toOptionalString(authType) ?? settings.selectedType ?? null;
   if (!type || type === "unknown") return { provider: "qwen", kind: "unknown" };
-  if (type === QWEN_OAUTH_AUTH_TYPE) return { provider: "qwen", kind: "subscription", upstream: type };
+  if (QWEN_ACCOUNT_AUTH_TYPES.has(type)) return { provider: "qwen", kind: "subscription", upstream: type };
   const endpoint = loopbackOrigin(settings.baseUrlOrigin ?? env.OPENAI_BASE_URL);
   return endpoint
     ? { provider: "qwen", kind: "local", upstream: type, endpoint }

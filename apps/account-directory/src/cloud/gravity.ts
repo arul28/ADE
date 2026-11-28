@@ -2,8 +2,6 @@ import { gravityAds, type ModelUsage } from "@gravity-ai/api";
 import { sha256Hex } from "../sinkUtils";
 import {
   CLOUD_PATHS,
-  CLOUD_PRICING_HEADER,
-  CLOUD_PRICING_VERSION,
   CLOUD_SPONSORED_CHOICES,
   CLOUD_SPONSORED_DEVICE_TYPES,
   CLOUD_SPONSORED_FORMATS,
@@ -26,7 +24,7 @@ import {
 import { readClerkUser } from "./email";
 import { adOfGravity, inlineFavicon, modelUsageOf, pickOfIndex } from "./gravityAd";
 import { TURN_TTL_MS, claimTurn, readTurn, releaseTurn, saveTurn } from "./sponsoredTurns";
-import { ROW_ID, UNREADABLE_REQUEST_MESSAGE, badRequest, fail, json, readJson, shortString } from "./http";
+import { ROW_ID, UNREADABLE_REQUEST_MESSAGE, badRequest, fail, json, knowsPricingV3, readJson, shortString } from "./http";
 import { utcDay } from "./plans";
 import { readCloudSettings, type CloudSettings } from "./settings";
 import {
@@ -517,7 +515,7 @@ async function handleConsent(request: Request, env: GravityEnv, userId: string, 
   // email was read); a no keeps neither.
   // Old apps, until the minimum version blocks them: a yes from the US with no `X-ADE-Pricing: 3`
   // frees Small from now, like a look, with its network, as before Pricing v3.
-  const legacy = request.headers.get(CLOUD_PRICING_HEADER)?.trim() !== CLOUD_PRICING_VERSION;
+  const legacy = !knowsPricingV3(request);
   const lookedAt = consent === "granted" && legacy && smallFreeFrom(who.country) ? now : null;
   const lookedAsn = lookedAt == null ? null : smallLookNetwork(account, requestNetwork(request));
   const heldYes = "cloud_sponsored_consent.consent = 'granted' and excluded.consent = 'granted'";
@@ -678,7 +676,7 @@ async function handleAd(request: Request, env: GravityEnv, userId: string, now: 
   // Pricing v3 (`adPrice.ts`): every plan, the notice first, a chat that holds the cloud iPhone, and the request is a proof.
   const v3 = await v3For(env, userId, settings);
   // An app that doesn't send `X-ADE-Pricing: 3` (an older build): on Free its old ads question counts as the notice.
-  const legacy = request.headers.get(CLOUD_PRICING_HEADER)?.trim() !== CLOUD_PRICING_VERSION;
+  const legacy = !knowsPricingV3(request);
   const phoneId = v3 ? await ownLivePhone(env, userId, body.phoneId) : null;
   // A chat ADE Free Models served lately, on any machine and plan, has its own rules.
   const free = await freeModelAdGate(env, userId, chatId, who, now);

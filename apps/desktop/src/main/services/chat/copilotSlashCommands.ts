@@ -30,7 +30,8 @@ const COPILOT_ADE_OWNED_COMMANDS: Record<string, string> = {
 
 /**
  * What the `/` menu offers before a chat's runtime has listed its own
- * commands: Copilot's built-ins (runtime 1.0.105), minus the ones ADE owns.
+ * commands: Copilot's built-ins (runtime 1.0.112), minus the ones ADE owns and
+ * the experimental `/index`.
  */
 const COPILOT_BUILT_IN_COMMANDS: AgentChatSlashCommand[] = [
   { name: "/compact", description: "Summarize conversation history to reduce context window usage.", source: "sdk", argumentHint: "[focus instructions]" },
@@ -38,6 +39,7 @@ const COPILOT_BUILT_IN_COMMANDS: AgentChatSlashCommand[] = [
   { name: "/usage", description: "Display session usage metrics and statistics.", source: "sdk" },
   { name: "/env", description: "Show loaded instructions, MCP servers, skills, agents, hooks and plugins.", source: "sdk" },
   { name: "/review", description: "Run the code review agent on your changes.", source: "sdk", argumentHint: "[instructions]" },
+  { name: "/rubber-duck", description: "Get an independent critique of your current work from the rubber duck agent.", source: "sdk", argumentHint: "[additional instructions]" },
   { name: "/security-review", description: "Analyze staged and unstaged changes for security vulnerabilities.", source: "sdk", argumentHint: "[instructions]" },
   { name: "/plan", description: "Create an implementation plan before coding.", source: "sdk", argumentHint: "<prompt>" },
   { name: "/init", description: "Initialize Copilot instructions for this repository.", source: "sdk" },

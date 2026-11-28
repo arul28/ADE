@@ -187,6 +187,26 @@ export function createAcpPermissionBridge(args: CreateAcpPermissionBridgeArgs): 
 }
 
 /**
+ * What a permission request with no title asks about: its command or file.
+ * Devin 3000.15.14 sends a command's request with only an id and
+ * `_meta["cognition.ai/editableCommand"]` (`git init probe-repo .`).
+ */
+function permissionSubject(toolCall: AcpPendingPermission["toolCall"]): string | null {
+  const text = (value: unknown): string | null => (typeof value === "string" && value.trim() ? value.trim() : null);
+  const meta = toolCall._meta && typeof toolCall._meta === "object" ? toolCall._meta as Record<string, unknown> : null;
+  const input = toolCall.rawInput && typeof toolCall.rawInput === "object" && !Array.isArray(toolCall.rawInput)
+    ? toolCall.rawInput as Record<string, unknown>
+    : null;
+  const command = text(meta?.["cognition.ai/editableCommand"]) ?? text(input?.command);
+  if (command) return `Run \`${command}\``;
+  const file = text(input?.file_path) ?? text(input?.path);
+  if (!file) return null;
+  const kind = toolCall.kind ?? null;
+  if (kind === "read") return `Read \`${file}\``;
+  return kind === "edit" || kind === "write" || kind === "delete" || kind === "move" ? `Change \`${file}\`` : `\`${file}\``;
+}
+
+/**
  * Shape a pending permission as an ADE `PendingInputRequest`.
  *
  * `source` stays a parameter because W1 adds the `"acp"` member to
@@ -199,7 +219,7 @@ export function pendingPermissionToInputRequest(args: {
   providerLabel: string;
 }): PendingInputRequest {
   const { pending, providerLabel } = args;
-  const title = pending.toolCall.title ?? pending.toolCall.name ?? "Tool call";
+  const title = pending.toolCall.title ?? pending.toolCall.name ?? permissionSubject(pending.toolCall) ?? "Tool call";
   const options: PendingInputOption[] = pending.options.map((option) => ({
     label: option.name,
     value: option.optionId,

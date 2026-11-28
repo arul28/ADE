@@ -45,8 +45,23 @@ export type ClaudeCliScheduleEvent =
     recurring: boolean;
     /** Epoch ms of the provider's next run, when it sent one. */
     nextFireAt: number | null;
+    /** How long the recurring job lives; null when it never ends (see `claudeCronMaxAgeMs`). */
+    maxAgeMs: number | null;
   }
   | { kind: "cron_delete"; toolUseId: string; at: string; cronId: string };
+
+/** A recurring Claude cron's lifetime when CronCreate's result names none (Claude Code 2.1.330+; 7 days before). */
+export const CLAUDE_RECURRING_CRON_DEFAULT_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1_000;
+
+/**
+ * How long a recurring cron lives, from CronCreate's result: its `maxAgeMs`
+ * (2.1.332+), where 0 means it never ends (null here), else the default.
+ */
+export function claudeCronMaxAgeMs(result: Record<string, unknown> | null | undefined): number | null {
+  const value = result?.maxAgeMs;
+  if (typeof value === "number" && Number.isFinite(value) && value >= 0) return value === 0 ? null : value;
+  return CLAUDE_RECURRING_CRON_DEFAULT_MAX_AGE_MS;
+}
 
 function asRecord(value: unknown): Record<string, unknown> | null {
   return value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
@@ -130,6 +145,7 @@ export function extractClaudeCliScheduleEvents(
           prompt,
           recurring: typeof result.recurring === "boolean" ? result.recurring : use.input.recurring !== false,
           nextFireAt: typeof result.nextFireAt === "number" && Number.isFinite(result.nextFireAt) ? result.nextFireAt : null,
+          maxAgeMs: claudeCronMaxAgeMs(result),
         });
         continue;
       }
@@ -271,6 +287,8 @@ export function createClaudeCliScheduleMirror(deps: {
     createdAt?: number;
     recurring: boolean;
     expiresAtBase?: number;
+    /** A recurring job's lifetime from `expiresAtBase`; null: it never ends; absent: the default. */
+    maxAgeMs?: number | null;
     providerScheduleId?: string;
   }) => ChatScheduledWorkUpsert;
   isLoopPrompt: (prompt: string | undefined) => boolean;
@@ -364,6 +382,7 @@ export function createClaudeCliScheduleMirror(deps: {
           createdAt,
           recurring: event.recurring,
           expiresAtBase: createdAt,
+          maxAgeMs: event.maxAgeMs,
           providerScheduleId: event.cronId,
         }));
       } else {

@@ -8,6 +8,7 @@ import type { BatchLaunchItemState } from "../../lib/linearBatchLaunch";
 import { defaultNativeControls } from "../../lib/nativeLaunchControls";
 import { buildLinearLaunchIssue } from "../../lib/linearBatchLaunch";
 import { SessionLaunchModelControls } from "../shared/SessionLaunchModelControls";
+import { DEVIN_CLI_PERMISSION_OPTIONS } from "../shared/permissionModePickerOptions";
 import { BatchLaunchStatusToast } from "./BatchLaunchStatusToast";
 import { ToastStack } from "./toast/ToastStack";
 import { dismissToast, getToasts, READABLE_TOAST_DURATION_MS } from "./toast/toastStore";
@@ -138,6 +139,36 @@ describe("LinearQuickViewButton batch-launch UI", () => {
       modelId: "openai/gpt-5.5",
       fastMode: true,
       presetId: null,
+    });
+  });
+
+  // A live Devin model (from `devin models list`, 3000.15.14) that no catalog
+  // row describes yet still launches a Devin terminal with Devin's modes.
+  it("offers Devin's terminal modes for a live Devin model in a CLI launch", () => {
+    const onChange = vi.fn();
+    render(
+      <SessionLaunchModelControls
+        config={{
+          modelId: "devin/swe-2-flash-medium",
+          reasoningEffort: null,
+          fastMode: false,
+          sessionType: "cli",
+          nativeControls: defaultNativeControls(),
+        }}
+        onChange={onChange}
+        showSessionType={false}
+      />,
+    );
+
+    fireEvent.click(screen.getByRole("button", { name: "Devin mode" }));
+    const listbox = screen.getByRole("listbox", { name: "Devin mode" });
+    const options = Array.from(listbox.querySelectorAll<HTMLElement>('[role="option"]'));
+    expect(options.map((option) => option.getAttribute("aria-label"))).toEqual(
+      DEVIN_CLI_PERMISSION_OPTIONS.filter((option) => option.value !== "ask").map((option) => expect.stringContaining(option.label)),
+    );
+    fireEvent.click(options.at(-1)!);
+    expect(onChange).toHaveBeenCalledWith({
+      nativeControls: expect.objectContaining({ devinPermissionMode: "plan" }),
     });
   });
 

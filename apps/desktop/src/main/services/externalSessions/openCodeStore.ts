@@ -166,6 +166,31 @@ export function listOpenCodeStoreSessions(
 }
 
 /**
+ * An assistant message's JSON with its `session_part` rows as its content, in
+ * ordinal order and ahead of any inline content (an older build that wrote
+ * inline after the split), as OpenCode itself reads it. No rows: unchanged.
+ */
+function withPartRows(data: string, parts: ReadonlyArray<Record<string, unknown>>): string {
+  const blocks = parts.flatMap((part) => {
+    if (typeof part.data !== "string") return [];
+    try {
+      return [JSON.parse(part.data) as unknown];
+    } catch {
+      return [];
+    }
+  });
+  if (!blocks.length) return data;
+  try {
+    const message = JSON.parse(data) as unknown;
+    if (!message || typeof message !== "object" || Array.isArray(message)) return data;
+    const inline = (message as { content?: unknown }).content;
+    return JSON.stringify({ ...message, content: [...blocks, ...(Array.isArray(inline) ? inline : [])] });
+  } catch {
+    return data;
+  }
+}
+
+/**
  * A session's messages, oldest first, newest kept when the byte budget runs
  * out: a long session with screenshots stores tens of MB, and the recent end is
  * what an import continues from.
@@ -186,6 +211,16 @@ export function readOpenCodeStoreMessages(
        ORDER BY seq DESC
        LIMIT ${V2_PAGE_ROWS}
     `);
+    // 2.4+ keeps each assistant part in its own `session_part` row and leaves
+    // the message's `content` empty. 2.0 stores have no such table.
+    const partsOf = hasTable(store.db, "session_part")
+      ? store.db.prepare(`
+          SELECT data AS data
+            FROM session_part
+           WHERE message_id = ?
+           ORDER BY ordinal ASC
+        `)
+      : null;
     let beforeSeq = Number.MAX_SAFE_INTEGER;
     pages: for (;;) {
       const startSeq = beforeSeq;
@@ -194,14 +229,16 @@ export function readOpenCodeStoreMessages(
         const seq = numberOrNull(row.seq);
         if (seq != null) beforeSeq = Math.min(beforeSeq, seq);
         const id = textOrNull(row.id);
-        const data = typeof row.data === "string" ? row.data : null;
-        if (!id || data == null) continue;
+        const type = textOrNull(row.type) ?? "unknown";
+        const stored = typeof row.data === "string" ? row.data : null;
+        if (!id || stored == null) continue;
+        const data = partsOf && type === "assistant" ? withPartRows(stored, partsOf.all(id) as Array<Record<string, unknown>>) : stored;
         bytes += data.length;
         if (bytes > args.maxBytes && messages.length) {
           truncated = true;
           break pages;
         }
-        messages.push({ id, type: textOrNull(row.type) ?? "unknown", createdAt: numberOrNull(row.createdAt), data });
+        messages.push({ id, type, createdAt: numberOrNull(row.createdAt), data });
       }
       // A page whose rows carry no usable `seq` cannot move the cursor; the same
       // query would return it forever and block the main process.

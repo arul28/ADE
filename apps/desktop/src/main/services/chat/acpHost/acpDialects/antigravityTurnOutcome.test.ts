@@ -125,6 +125,34 @@ describe("antigravityTurnOutcome", () => {
     expect(failure?.resumeWith).toBeUndefined();
   });
 
+  it.each([
+    {
+      name: "an empty prepaid wallet",
+      error: "Agent execution terminated due to error.\nYour organization's prepaid balance is insufficient. Contact your administrator to add funds.",
+      message: "Your organization's prepaid balance is insufficient. Contact your administrator to add funds.",
+      code: null,
+    },
+    {
+      name: "a Gemini API spend cap",
+      error: "Error 429, Message: Your project has exceeded its monthly spend cap., Status: RESOURCE_EXHAUSTED",
+      message: "Your project has exceeded its monthly spend cap.",
+      code: "RESOURCE_EXHAUSTED",
+    },
+  ])("fails $name as a usage limit no wait fixes", async ({ error, message, code }) => {
+    const failure = await outcomeFor([[PLANNER, "Working."], [ERROR, error]]);
+
+    expect(failure).toMatchObject({ kind: "usage_limit", message, code, retryable: false, resetAt: null });
+  });
+
+  it.each([
+    ["agy's own quota sentence", "Agent execution terminated due to error.\nYou have exhausted your quota on this model."],
+    ["a Gemini Enterprise quota reason", "RESOURCE_EXHAUSTED (code 429): quota exceeded [reason:GEMINI_ENTERPRISE_USER_QUOTA_EXHAUSTED]"],
+  ])("fails %s as a quota", async (_name, error) => {
+    const failure = await outcomeFor([[PLANNER, "Working."], [ERROR, error]]);
+
+    expect(failure).toMatchObject({ kind: "usage_limit", message: "You have reached your Antigravity quota for this period.", retryable: true });
+  });
+
   it("keeps an unparseable error generic and non-retryable", async () => {
     const failure = await outcomeFor([[ERROR, "something went wrong"]]);
 

@@ -244,7 +244,7 @@ function grokProjectPathFromFile(filePath: string): string | undefined {
  * `response_completed` — so only `turn_completed` is read to avoid double
  * counting. Within a turn the per-model `modelUsage` rows are preferred over the
  * aggregate `usage` (which they sum to). `costUsdTicks` is a real xAI figure in
- * nano-dollars, so it is copied into `costOverrideUsd`.
+ * ticks (10^10 to the dollar), so it is copied into `costOverrideUsd`.
  */
 export function parseGrokTurnEntries(raw: string, sourcePath: string, projectPath?: string): TokenEntry[] {
   const entries: TokenEntry[] = [];

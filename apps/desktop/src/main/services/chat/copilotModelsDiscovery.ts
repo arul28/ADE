@@ -16,15 +16,15 @@ type CopilotModel = {
   supportedContextTiers?: unknown;
 };
 
-/** One context tier's prompt budget. `contextMax` is the deprecated name for `maxPromptTokens`. */
-type CopilotTierPrices = { maxPromptTokens?: unknown; contextMax?: unknown };
+/** One context tier's prompt budget (SDK 2 removed its old name, `contextMax`). */
+type CopilotTierPrices = { maxPromptTokens?: unknown };
 
 function positiveTokens(value: unknown): number | undefined {
   return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : undefined;
 }
 
 function tierPromptBudget(tier: CopilotTierPrices | undefined): number | undefined {
-  return positiveTokens(tier?.maxPromptTokens) ?? positiveTokens(tier?.contextMax);
+  return positiveTokens(tier?.maxPromptTokens);
 }
 
 /**

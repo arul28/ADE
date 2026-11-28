@@ -3,7 +3,7 @@
   "agentCapabilities": {
     "loadSession": true,
     "promptCapabilities": {
-      "image": false,
+      "image": true,
       "audio": false,
       "embeddedContext": true
     },
@@ -58,17 +58,18 @@
     }
   ],
   "_meta": {
+    "currentWorkingDirectory": "/lane/worktree",
+    "agentVersion": "1.0.92",
+    "agentId": "3d41fd5f-8cfa-5711-9ba3-615cb8465a5c",
+    "agentInstanceId": "0fa3a619-47e8-49b1-859f-137698b97358",
+    "hostname": "Mac.lan",
+    "metadata": null,
     "grokShell": true,
     "defaultAuthMethodId": "cached_token",
     "x.ai/mcp/sdk": true,
     "x.ai/pluginDirs": true,
-    "currentWorkingDirectory": "/lane/worktree",
-    "agentVersion": "1.0.46",
-    "agentId": "3d41fd5f-8cfa-5711-9ba3-615cb8465a5c",
-    "agentInstanceId": "0fa3a619-47e8-49b1-859f-137698b97358",
-    "hostname": "Mac.lan",
     "modelState": {
-      "currentModelId": "grok-4.7",
+      "currentModelId": "grok-4.5",
       "availableModels": [
         {
           "modelId": "grok-4.7",
@@ -78,7 +79,7 @@
             "totalContextTokens": 256000,
             "agentType": "grok-build-plan",
             "supportsReasoningEffort": true,
-            "reasoningEffort": "medium",
+            "reasoningEffort": "high",
             "reasoningEfforts": [
               {
                 "id": "xhigh",
@@ -245,7 +246,6 @@
     },
     "mcpServers": [],
     "mcpApps": false,
-    "metadata": null,
     "availableCommands": [
       {
         "name": "compact",

@@ -829,7 +829,8 @@ A blocked account (`POST /cloud/owner/block`) is read-only: GET routes in
   come down.
 - **OpenCode** (`providerLoginCarry.ts`, `openCodeCarryWriter.ts`): only the
   opencode.ai credential travels, written through OpenCode's own API as an
-  access-only copy; the computer that signed in renews ahead of expiry.
+  access-only copy; the computer that signed in renews ahead of expiry (it
+  makes OpenCode renew by loading an empty folder; checked on 2.0.29 and 2.4.2).
 - A card per account picks the freshest usable copy (`cloudPlacePicks`).
 
 ### Git on a cloud computer

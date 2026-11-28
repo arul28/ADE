@@ -183,7 +183,7 @@ function isCopilotRuntime(candidate: string, platform: NodeJS.Platform): boolean
   return isExecutableFile(candidate, platform) && fs.existsSync(path.join(path.dirname(candidate), "runtime.node"));
 }
 
-/** The SDK's platform package names for this host, as `@github/copilot-sdk` picks them. */
+/** The SDK's platform package names for this host, as `@microsoft/copilot-sdk` picks them. */
 function copilotSdkRuntimePlatforms(platform: NodeJS.Platform, arch: string): string[] {
   if (platform === "darwin" || platform === "win32") return [`${platform}-${arch}`];
   if (platform === "linux") return [`linux-${arch}`, `linuxmusl-${arch}`];
@@ -207,14 +207,14 @@ function bundledCopilotSdkRuntime(args?: {
     const roots: string[] = [];
     if (resourcesPath) {
       for (const unpacked of ["app.asar.unpacked", `app-${arch}.asar.unpacked`]) {
-        roots.push(path.join(resourcesPath, unpacked, "node_modules", "@github", packageName));
+        roots.push(path.join(resourcesPath, unpacked, "node_modules", "@microsoft", packageName));
       }
     }
     // ADE's own install; `require.resolve` also searches the brain's NODE_PATH,
     // which points at the packaged app's unpacked node_modules.
     if (fromFile) {
       try {
-        const packageJson = createRequire(fromFile).resolve(`@github/${packageName}/package.json`);
+        const packageJson = createRequire(fromFile).resolve(`@microsoft/${packageName}/package.json`);
         // A copy inside an asar cannot be spawned; its unpacked twin can.
         roots.push(path.dirname(packageJson).replace(/([\\/]app(?:-[a-z0-9]+)?\.asar)(?=[\\/])/, "$1.unpacked"));
       } catch {
@@ -255,10 +255,21 @@ export function checkKimiWindowsPrerequisites(args?: {
     }
   });
 
+  // Windows variable names are case-insensitive, but only on `process.env`
+  // itself: a spread copy (a chat's runtime env) keeps the real spelling,
+  // `ProgramFiles`, and `env.PROGRAMFILES` reads undefined there.
+  const windowsVar = (name: string): string | undefined => {
+    const direct = env[name];
+    if (direct !== undefined) return direct;
+    const upper = name.toUpperCase();
+    const key = Object.keys(env).find((candidate) => candidate.toUpperCase() === upper);
+    return key === undefined ? undefined : env[key];
+  };
+  const localAppData = windowsVar("LOCALAPPDATA");
   const roots = [
-    env.PROGRAMFILES,
-    env["PROGRAMFILES(X86)"],
-    env.LOCALAPPDATA ? `${env.LOCALAPPDATA}\\Programs` : undefined,
+    windowsVar("PROGRAMFILES"),
+    windowsVar("PROGRAMFILES(X86)"),
+    localAppData ? `${localAppData}\\Programs` : undefined,
   ].filter((root): root is string => Boolean(root?.trim().length));
 
   const candidates = roots.map((root) => `${root}\\Git\\bin\\bash.exe`);

@@ -13,7 +13,11 @@ import {
   legacyPermissionModeFromDroidPermissionMode,
   type AgentChatMusePermissionMode,
 } from "../../shared/types/chat";
+import type { AgentChatDevinPermissionMode } from "../../shared/types/chat";
 import {
+  devinChatPermissionMode,
+  devinPermissionModeFromLegacyPermissionMode,
+  legacyPermissionModeFromDevinPermissionMode,
   legacyPermissionModeFromMusePermissionMode,
   musePermissionModeFromLegacyPermissionMode,
 } from "../../shared/modelPermissions";
@@ -115,6 +119,7 @@ export function summarizeNativeControls(
   | "copilotContextTier"
   | "copilotAutoTier"
   | "musePermissionMode"
+  | "devinPermissionMode"
   | "permissionMode"
   | "cursorModeId"
 > {
@@ -201,6 +206,14 @@ export function summarizeNativeControls(
       copilotAutoTier: controls.copilotAutoTier ?? null,
     };
   }
+  if (provider === "devin") {
+    const devinMode = devinChatPermissionMode(devinModeFromControls(controls, "chat"));
+    return {
+      devinPermissionMode: devinMode,
+      opencodePermissionMode: openCodePermissionModeForDevin(devinMode),
+      permissionMode: legacyPermissionModeFromDevinPermissionMode(devinMode),
+    };
+  }
   // Pi's native permission field IS `permissionMode` — it has no provider
   // sibling, and the main process deletes `opencodePermissionMode` from a Pi
   // session. Falling through to the OpenCode tail therefore reported whatever
@@ -231,6 +244,10 @@ export function cliPermissionModeFromNativeControls(
   controls: NativeControlState,
 ): AgentChatPermissionMode {
   const provider = resolveChatRuntimeProvider(modelId) as CliProvider;
+  // A Devin terminal has Normal, which a chat reads as Ask.
+  if (provider === "devin") {
+    return legacyPermissionModeFromDevinPermissionMode(devinModeFromControls(controls, "cli")) ?? "default";
+  }
   return summarizeNativeControls(provider, controls).permissionMode ?? "default";
 }
 
@@ -312,6 +329,11 @@ export function applyUnifiedPermissionToNativeControls(
     return { ...next, interactionMode: mode === "plan" ? "plan" : "default", musePermissionMode };
   }
 
+  if (provider === "devin") {
+    const devinPermissionMode = devinPermissionModeFromLegacyPermissionMode(mode, "chat") ?? "accept-edits";
+    return { ...next, devinPermissionMode, opencodePermissionMode: openCodePermissionModeForDevin(devinPermissionMode) };
+  }
+
   const opencodePermissionMode: AgentChatOpenCodePermissionMode =
     mode === "plan"
       ? "plan"
@@ -321,6 +343,30 @@ export function applyUnifiedPermissionToNativeControls(
           ? "config-toml"
           : "edit";
   return { ...next, opencodePermissionMode };
+}
+
+/**
+ * The Devin mode a control set holds. One saved before Devin had its own
+ * modes holds only the OpenCode word, read as the mode it ran as (the default
+ * full-auto is Bypass). A terminal reads the plain default as Normal.
+ */
+export function devinModeFromControls(
+  controls: Pick<NativeControlState, "devinPermissionMode" | "opencodePermissionMode">,
+  surface: "chat" | "cli",
+): AgentChatDevinPermissionMode {
+  return controls.devinPermissionMode
+    ?? devinPermissionModeFromLegacyPermissionMode(controls.opencodePermissionMode, surface)
+    ?? (surface === "chat" ? "accept-edits" : "normal");
+}
+
+/**
+ * The OpenCode word that matches a Devin mode, kept beside it so every reader
+ * of the shared ACP control (the ladder, handoff, older clients) agrees.
+ */
+export function openCodePermissionModeForDevin(mode: AgentChatDevinPermissionMode): AgentChatOpenCodePermissionMode {
+  if (mode === "plan" || mode === "ask") return "plan";
+  if (mode === "bypass") return "full-auto";
+  return "edit";
 }
 
 export function readUnifiedPermissionFromNativeControls(
