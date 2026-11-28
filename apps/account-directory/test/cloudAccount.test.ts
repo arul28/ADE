@@ -8596,7 +8596,6 @@ describe("Pricing v3's ad price", () => {
     // A Mac's idle "sleep" is a stop with a drive save, and NoMac has no sleep of its own to fall back on:
     // a launch under way holds it twice at most, and the third ask stops it.
     it("a Mac's idle sleep waits for a launch under way at most twice, then stops it", async () => {
-      seedAccount(harness, OWNER);
       seedMac();
       harness.insert("cloud_launches", { launch_id: "l-mac", user_id: OWNER, state: "joined", kind: "chat", instance_id: MAC, created_at: clock - MINUTE, updated_at: clock - MINUTE, expires_at: clock + DAY });
       const answers: number[] = [];
