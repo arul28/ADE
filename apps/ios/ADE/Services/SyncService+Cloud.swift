@@ -1445,6 +1445,14 @@ extension SyncService {
     return cloudMachineFleetKeys.contains(fleetKey) || fleetKey.hasPrefix(ADECloudMachine.savedFleetKeyPrefix)
   }
 
+  /// The computer a message to this account machine key's chat goes to: its
+  /// own row, else (it was deleted) the live computer that took its lane.
+  func cloudFollowedInstance(accountMachineKey: String) -> CloudServerInstance? {
+    let key = accountMachineKey.lowercased()
+    return cloudServerInstances.first { $0.machineKey?.lowercased() == key && !$0.isGone }
+      ?? cloudLaneReplacementInstance(savedAccountKey: key, chats: cloudSavedChats, instances: cloudServerInstances)
+  }
+
   /// The account server's row for the computer behind a fleet key.
   func cloudServerInstance(fleetKey: String?) -> CloudServerInstance? {
     guard let fleetKey, let accountKey = cloudAccountMachineKey(fleetKey: fleetKey) else { return nil }

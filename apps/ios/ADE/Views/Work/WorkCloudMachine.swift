@@ -338,6 +338,16 @@ func cloudLaneReplacementInstance(savedAccountKey: String, chats: [CloudSavedCha
   }
 }
 
+/// A follow can stop reading the computer list: the computer that takes the
+/// chat is on, or its start ended without it (deleted, unavailable, a lost
+/// drive, or at rest again after it was seen coming up). No computer yet
+/// (the queue hasn't made it): not settled.
+func cloudFollowSettled(_ box: CloudServerInstance?, sawComingUp: Bool) -> Bool {
+  guard let box else { return false }
+  if box.isAwake || box.isGone || box.unavailable != nil || box.macDriveLost { return true }
+  return sawComingUp && box.isResting
+}
+
 @MainActor
 func cloudLaneState(fleetKey: String?, sync: SyncService, store: AccountCloudStore) -> CloudLaneState? {
   guard let fleetKey, sync.isCloudFleetKey(fleetKey) else { return nil }

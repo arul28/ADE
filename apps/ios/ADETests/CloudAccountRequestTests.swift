@@ -371,6 +371,22 @@ extension CloudAccountRequestTests {
       XCTAssertEqual(cloudLaneReplacementInstance(savedAccountKey: "old-key", chats: chats, instances: c.instances)?.id, c.expected, c.name)
     }
 
+    // A follow stops reading the computer list once the start settled: on, or ended without it.
+    func state(_ status: String) -> CloudServerInstance {
+      CloudServerInstance(id: "c", name: nil, status: status, pastDue: false, metadata: [:])
+    }
+    let settledCases: [(name: String, box: CloudServerInstance?, sawComingUp: Bool, expected: Bool)] = [
+      ("no computer yet", nil, false, false),
+      ("asleep, before the wake starts", state("sleeping"), false, false),
+      ("starting (a Mac's minutes)", state("starting"), true, false),
+      ("on", state("running"), true, true),
+      ("asleep again after starting: the start failed", state("sleeping"), true, true),
+      ("deleted", state("deleted"), false, true),
+    ]
+    for c in settledCases {
+      XCTAssertEqual(cloudFollowSettled(c.box, sawComingUp: c.sawComingUp), c.expected, c.name)
+    }
+
     func lane(_ id: String, _ type: String = "worktree") -> LaneSummary {
       RemoteRosterLane(id: id, name: id, color: nil, icon: nil, laneType: type, branchRef: "ade/\(id)").asLaneSummary()
     }
