@@ -4,7 +4,8 @@ import type { CloudAccountState } from "../../../../shared/adeCloud";
 import { CLOUD_ADS_WORDS, cloudAdsSentence, cloudAdsViewOf } from "../../../../shared/cloudAdPriceWords";
 import { openExternalUrl } from "../../../lib/openExternal";
 import { SettingsToggle } from "../primitives/SettingsControls";
-import { setCloudAdsOn, showCloudAdsAnswerFailure } from "../../chat/sponsored/cloudAdsAnswer";
+import { keepCloudAds, setCloudAdsOn, showCloudAdsAnswerFailure } from "../../chat/sponsored/cloudAdsAnswer";
+import { Button } from "../../ui/Button";
 
 /**
  * Settings › DAEX Cloud's one ads switch (Pricing v3), across the hero under
@@ -16,26 +17,43 @@ import { setCloudAdsOn, showCloudAdsAnswerFailure } from "../../chat/sponsored/c
  * Shows only while the account has `pricing` and the person's country has
  * ads (`pricing.ads.available`); elsewhere nothing about ads shows. Account
  * level, no pin. DAEX Free Models keeps its own switch.
+ *
+ * Where ads start on and the person hasn't answered yet, the band gives the
+ * first-chat notice's answer (Keep ads / Turn off ads) in place of the
+ * switch, so one person never reads two answers; both save `noticeSeen`.
  */
 export function CloudAdsBand({ account }: { account: CloudAccountState }) {
   const view = cloudAdsViewOf(account);
   const [busy, setBusy] = useState(false);
   if (!view || !view.available) return null;
-  const flip = (on: boolean) => {
+  // Not answered yet where ads start on: the notice's answer, as the first chat shows it.
+  const unanswered = view.startsOn && !view.noticeSeen;
+  const shownOn = view.noticeSeen ? view.on : view.startsOn;
+  const run = (answer: () => Promise<void>) => {
     setBusy(true);
-    void setCloudAdsOn(on, account)
+    void answer()
       .catch((error: unknown) => showCloudAdsAnswerFailure(error, "Couldn't change ads"))
       .finally(() => setBusy(false));
   };
   return (
-    <div className="adecd-ads" data-on={view.on || undefined} role="group" aria-label={CLOUD_ADS_WORDS.label}>
+    <div className="adecd-ads" data-on={shownOn || undefined} role="group" aria-label={CLOUD_ADS_WORDS.label}>
       <div className="adecd-ads-switch">
         <span className="adecd-ads-icon" aria-hidden><Megaphone size={15} weight="duotone" /></span>
         <b>{CLOUD_ADS_WORDS.label}</b>
-        <SettingsToggle checked={view.on} disabled={busy} label={CLOUD_ADS_WORDS.label} onChange={flip} />
+        {unanswered ? null : <SettingsToggle checked={view.on} disabled={busy} label={CLOUD_ADS_WORDS.label} onChange={(on) => run(() => setCloudAdsOn(on, account))} />}
       </div>
       <div className="adecd-ads-body">
-        <p className="adecd-ads-sentence">{cloudAdsSentence(view, view.on ? "on" : "ask")}</p>
+        <p className="adecd-ads-sentence">{cloudAdsSentence(view, shownOn ? "on" : "ask")}</p>
+        {unanswered ? (
+          <div className="flex flex-wrap gap-2">
+            <Button size="sm" casing="sentence" variant="primary" disabled={busy} onClick={() => run(() => keepCloudAds(account))}>
+              {CLOUD_ADS_WORDS.keep}
+            </Button>
+            <Button size="sm" casing="sentence" variant="outline" disabled={busy} onClick={() => run(() => setCloudAdsOn(false, account))}>
+              {CLOUD_ADS_WORDS.turnOff}
+            </Button>
+          </div>
+        ) : null}
         <small className="adecd-ads-fine">{CLOUD_ADS_WORDS.whereShown}</small>
         <small className="adecd-ads-fine" data-quiet="">
           {CLOUD_ADS_WORDS.sends}{" "}
