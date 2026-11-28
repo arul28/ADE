@@ -212,6 +212,24 @@ export function refreshCloudMachines(): void {
   );
 }
 
+/**
+ * Whether the last list read shows the computer with this account machine key
+ * on, or done trying (a Mac whose start failed or whose drive is lost, a
+ * computer in error): a wake has nothing more for the list to follow.
+ */
+export function cloudMachineWakeSettled(machineKey: string): boolean {
+  const result = (listeners.size > 0 ? snapshot.result : null) ?? retained;
+  if (result?.state !== "ok") return false;
+  const key = machineKey.toLowerCase();
+  const machine = result.machines.find((candidate) => candidate.machineKey?.toLowerCase() === key);
+  if (!machine) return false;
+  if (machine.mac) {
+    const phase = cloudMacPhaseOf(machine.mac, machine.status);
+    return phase === "running" || phase === "start_failed" || phase === "drive_lost";
+  }
+  return machine.state === "running" || machine.state === "error";
+}
+
 /** The least time between two reads that `refreshCloudMachinesIfStale` starts. */
 const STALE_REFRESH_GAP_MS = 60_000;
 let staleRefreshAt = 0;

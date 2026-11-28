@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const originalAde = globalThis.window.ade;
 const chatMessages = vi.fn();
+const listMachines = vi.fn();
 const MACHINE = "mk-mac";
 const CHAT = "chat-1";
 
@@ -32,9 +33,11 @@ async function openChatWithQueuedSend() {
 beforeEach(() => {
   vi.useFakeTimers();
   chatMessages.mockReset();
+  listMachines.mockReset();
+  listMachines.mockResolvedValue({ state: "ok", machines: [] });
   globalThis.window.ade = {
     adeCloud: { chatMessages },
-    cloud: { onStatusChanged: () => () => undefined },
+    cloud: { listMachines, onStatusChanged: () => () => undefined },
   } as unknown as typeof window.ade;
 });
 
@@ -65,6 +68,32 @@ describe("useAdeCloudChatQueue re-reads while a message waits for its computer",
     expect(chatMessages.mock.calls.length).toBe(base + 11);
     await vi.advanceTimersByTimeAsync(30 * 60_000);
     expect(chatMessages.mock.calls.length).toBe(base + 11);
+    view.unmount();
+  });
+
+  it("reads the account's computer list with them until it shows the computer on", async () => {
+    chatMessages.mockResolvedValue([message("queued")]);
+    const list = (mac: string, status: string) => ({
+      state: "ok",
+      account: { plan: "pro" },
+      machines: [{ instanceId: "i-1", machineKey: MACHINE, status, state: status === "running" ? "running" : "stopped", mac: { state: mac } }],
+    });
+    // The send's own read saw the Mac before the wake moved it.
+    listMachines.mockResolvedValue(list("queued", "stopped"));
+    const view = await openChatWithQueuedSend();
+    const base = listMachines.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(listMachines.mock.calls.length).toBe(base + 1);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(listMachines.mock.calls.length).toBe(base + 2);
+    listMachines.mockResolvedValue(list("running", "running"));
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(listMachines.mock.calls.length).toBe(base + 3);
+    // On now: the queue still reads while its message waits, the list no more.
+    const queueReads = chatMessages.mock.calls.length;
+    await vi.advanceTimersByTimeAsync(5 * 60_000);
+    expect(chatMessages.mock.calls.length).toBeGreaterThan(queueReads);
+    expect(listMachines.mock.calls.length).toBe(base + 3);
     view.unmount();
   });
 
