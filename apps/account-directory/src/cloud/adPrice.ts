@@ -849,7 +849,7 @@ async function releaseFirstProofRows(env: GravityEnv, userId: string, instanceId
       `).bind(utcDay(row.at), `${row.kind === "reply" ? "proof" : "sent"}:${productOf({ instanceId, phoneId: row.phone_id }, false)}`, userId, row.chat_id, row.turn_id),
       env.DB.prepare("delete from cloud_ad_proofs where user_id = ? and chat_id = ? and turn_id = ?").bind(userId, row.chat_id, row.turn_id),
     ]),
-    // From the rows left, each at its own window start (`proofTargetAt`): an unsaved chat's proof keeps its short window.
+    // From the rows left, each at its own window start (`proofTargetAt`, the same rule in SQL): an unsaved chat's proof keeps its short window.
     env.DB.prepare(`
       update cloud_ad_targets set proof_at = (
         select max(coalesce(target_at, case when turn_id like 'new:%' then min(at, at - ? + ?) else at end)) from cloud_ad_proofs where user_id = ? and instance_id = ?

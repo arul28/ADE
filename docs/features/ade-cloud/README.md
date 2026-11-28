@@ -555,8 +555,15 @@ settings (`scripts/cloud-owner.mjs set ...`). The shared contract is the
   that price: the message counts once, at the create, at a replay of it (with
   its other last steps: a block, an outside agent's work), or in the next
   minute tick, whichever comes first, and only ever the message the create
-  checked. A Retry of a failed launch deletes its computer, and with it that
-  message's proof row and its day count (`releaseFirstProof`), so the Retry's
+  checked. A proof's row and its window are written in one batch, so a request
+  cut short keeps both or neither; each row keeps its own window start
+  (`cloud_ad_proofs.target_at`), and a repeat (a replay, the tick, or the
+  app's retry of a cut `/sent`) sets a window a row from an older Worker never
+  wrote back to that start, never later. Until the message counts, the price
+  sync holds it as the read does. A Retry of a failed launch deletes its computer, and with it that
+  message's proof row and its day count (`releaseFirstProof`; a computer kept
+  for its use falls back to its other rows, each at its own window start, so a
+  chat no computer saved keeps its 10 minutes), so the Retry's
   new computer gets the price with ads from its first minute (a Free Small at
   0 credits starts), the message still counts once, and one live computer
   holds it at a time. On desktop, a wake for a message sent from the app's own window
