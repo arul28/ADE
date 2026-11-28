@@ -224,7 +224,8 @@ func cloudDeletedComputerFacts(
       branch: kept?.branchName,
       sizeLabel: mac ? CloudMacWords.name : cloudQueueSizeLabel(account: store.account),
       viaQueue: true,
-      blocked: store.doingRefusal,
+      // The queue's computer: the server picks its size (Small, or bigger if the project needs it).
+      blocked: store.startRefusal(mac ? .usesCredits : .unknown),
       words: CloudBalanceWords(store.account),
       mac: mac
     )
@@ -259,6 +260,7 @@ func cloudDeletedComputerFacts(fleetKey: String?, sync: SyncService, store: Acco
   if !facts.mac, let picked = store.newComputerSizes[accountKey],
      let tier = cloudPhoneTiers(store.account?.catalog).first(where: { $0.id == picked }) {
     facts.sizeLabel = tier.label
+    facts.blocked = store.startRefusal(cloudStartSize(tierId: tier.id))
   }
   return facts
 }
@@ -279,7 +281,11 @@ func cloudKeptLaneRestartProblem(_ lane: CloudLaneWithoutComputer) -> String? {
   if lane.projectOrigin.flatMap({ nonEmptyTrimmed($0) }) == nil {
     return "\(Brand.name) doesn't know this lane's repository, so it can't make a computer for it."
   }
-  return AccountCloudStore.shared.doingRefusal
+  let store = AccountCloudStore.shared
+  let size = cloudKeptLaneIsMac(lane, account: store.account)
+    ? CloudStartSize.usesCredits
+    : cloudStartSize(tierId: cloudKeptLaneRestartSizeId(lane, account: store.account))
+  return store.startRefusal(size)
 }
 
 /// The size the old computer had, as one of today's sizes; nil (ADE Cloud's default) when none matches.

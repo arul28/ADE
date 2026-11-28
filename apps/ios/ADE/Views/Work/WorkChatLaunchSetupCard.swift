@@ -58,7 +58,7 @@ struct WorkChatLaunchSetupCard: View {
       }
       Button("Keep", role: .cancel) {}
     } message: {
-      Text("The lane's branch, worktree, and this chat are removed.")
+      Text(workChatLaunchDeleteMessage(launch))
     }
     .accessibilityElement(children: .contain)
   }
@@ -358,4 +358,12 @@ struct WorkChatLaunchDetailItem {
   let label: String
   let value: String
   let style: Style
+}
+
+/// What deleting a launch removes. A DAEX Cloud launch deletes its computer
+/// too, and the work someone did on it (`computerInUse`).
+func workChatLaunchDeleteMessage(_ launch: ChatLaunchSnapshot) -> String {
+  guard launch.cloud?.instanceId != nil else { return "The lane's branch, worktree, and this chat are removed." }
+  let base = "The lane's branch, worktree, this chat and its \(Brand.cloudName) computer are removed."
+  return launch.cloud?.computerInUse == true ? "\(base) \(workCloudLaunchInUseCancelNote)" : base
 }

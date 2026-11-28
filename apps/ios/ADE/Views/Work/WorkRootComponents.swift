@@ -1905,7 +1905,10 @@ struct WorkRootHeader: View {
   @Binding var filterOpen: Bool
   /// Lane + status filters applied (search excluded — the field shows it).
   let activeFilterCount: Int
-  let isLive: Bool
+  /// New chat opens: the project's computer is live, or DAEX Cloud can take
+  /// it (`WorkRootScreen.canStartNewChat`). A sleeping cloud computer still
+  /// opens the page; its Send says what happens to that computer.
+  let canStartChat: Bool
   let showsLinear: Bool
   let showsCursorCloud: Bool
   var showsGitHubIssues = false
@@ -1943,14 +1946,14 @@ struct WorkRootHeader: View {
       Button(action: actions.onNewChat) {
         Image(systemName: "square.and.pencil")
           .font(.system(size: 18, weight: .medium))
-          .foregroundStyle(isLive ? ADEColor.textPrimary : ADEColor.textMuted)
+          .foregroundStyle(canStartChat ? ADEColor.textPrimary : ADEColor.textMuted)
           .frame(width: 32, height: 44)
           .contentShape(Rectangle())
       }
       .buttonStyle(.plain)
-      .disabled(!isLive)
+      .disabled(!canStartChat)
       .accessibilityLabel("New chat")
-      .accessibilityHint(isLive ? "Opens a new chat" : "Reconnect to the machine to start a chat")
+      .accessibilityHint(canStartChat ? "Opens a new chat" : "Sign in to \(Brand.name) or reconnect to the machine to start a chat")
       WorkHeaderOverflowMenu(
         showsLinear: showsLinear,
         showsCursorCloud: showsCursorCloud,

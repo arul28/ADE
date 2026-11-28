@@ -917,34 +917,50 @@ struct WorkNewChatScreen: View {
     cloudLaunches.catalog?.providers.first { $0.provider == provider }
   }
 
+  /// What this start runs on: a Mac always uses credits; otherwise the
+  /// server picks the size (a new lane's default, or the lane's computer).
+  private var cloudStartSize: CloudStartSize {
+    cloudMac && cloudMacOffer != nil ? .usesCredits : .unknown
+  }
+
   /// The footnote under the composer while ADE Cloud is picked: why it
-  /// can't start work now, or what a model that signs in on the desktop needs.
-  private var cloudFootnote: String? {
+  /// can't start work now, what a model that signs in on the desktop needs,
+  /// or that only a Small still runs at 0 credits. `warns` draws it orange.
+  private var cloudFootnote: (text: String, warns: Bool)? {
     guard isCloudSelected else { return nil }
-    if let refusal = cloudStore.doingRefusal { return refusal }
+    if let refusal = cloudStore.startRefusal(cloudStartSize) { return (refusal, true) }
     if let entry = cloudProviderEntry, entry.remoteSignIn == "desktop" {
       // The desktop's sign-in already reached ADE Cloud: nothing to do.
       if cloudLaunches.carriedSignIns[entry.provider] == true {
-        return "Uses your \(entry.label) sign-in from \(Brand.name) desktop."
+        return ("Uses your \(entry.label) sign-in from \(Brand.name) desktop.", false)
       }
-      return cloudDesktopSignInSentence(label: entry.label)
+      return (cloudDesktopSignInSentence(label: entry.label), false)
     }
     if cloudLaunches.catalog != nil, cloudProviderEntry?.models.contains(where: { $0.id == modelId }) != true {
-      return "Pick a model \(Brand.cloudName) runs."
+      return ("Pick a model \(Brand.cloudName) runs.", false)
     }
+    if let line = cloudStore.account.flatMap(cloudSmallStillRunsLine) { return (line, true) }
     return nil
   }
 
-  /// The lanes of the chosen machine.
+  /// The lanes of the chosen machine. A focused cloud lane computer exists
+  /// for its one lane: its main checkout is only the clone that lane came
+  /// from, so it is left out (the desktop's rule, `crossMachineLanes.ts`).
   private var visibleLanes: [LaneSummary] {
-    selectedMachineKey == nil ? lanes : remoteLanes
+    guard selectedMachineKey == nil else { return remoteLanes }
+    return focusedIsCloudComputer ? lanes.filter { $0.laneType != "primary" } : lanes
+  }
+
+  private var focusedIsCloudComputer: Bool {
+    syncService.isCloudFleetKey(syncService.focusedMachineKey)
   }
 
   private var defaultNewSessionLane: LaneSummary? {
     if let preferredLaneId, let lane = visibleLanes.first(where: { $0.id == preferredLaneId }) {
       return lane
     }
-    return workNewChatPrimaryLane(visibleLanes)
+    // A cloud lane computer has no main checkout listed: its own lane.
+    return workNewChatPrimaryLane(visibleLanes) ?? (focusedIsCloudComputer && selectedMachineKey == nil ? visibleLanes.first : nil)
   }
 
   private var selectedConcreteLane: LaneSummary? {
@@ -1089,9 +1105,9 @@ struct WorkNewChatScreen: View {
         }
 
         if let cloudFootnote {
-          Text(cloudFootnote)
+          Text(cloudFootnote.text)
             .font(.caption)
-            .foregroundStyle(cloudStore.doingRefusal != nil ? ADEColor.warning : ADEColor.textSecondary)
+            .foregroundStyle(cloudFootnote.warns ? ADEColor.warning : ADEColor.textSecondary)
             .fixedSize(horizontal: false, vertical: true)
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(.horizontal, 14)
@@ -2268,7 +2284,7 @@ struct WorkNewChatScreen: View {
   /// opens at once, as a launch on a computer of your own does: the message,
   /// the setup steps (with Retry when the start fails), then the chat.
   private func submitOnCloud(opener: String, rawText: String, attachments: [WorkChatInputAttachment]) async -> Bool {
-    if let refusal = cloudStore.doingRefusal {
+    if let refusal = cloudStore.startRefusal(cloudStartSize) {
       errorMessage = refusal
       return false
     }

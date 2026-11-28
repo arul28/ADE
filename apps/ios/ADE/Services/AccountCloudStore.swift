@@ -320,18 +320,14 @@ final class AccountCloudStore: ObservableObject {
     return nil
   }
 
-  /// Why ADE Cloud can't do anything for this account now (blocked, out of
-  /// hours), in a sentence. Reading still works. Nil when it can.
-  var doingRefusal: String? {
+  /// Why ADE Cloud can't start or wake `size` for this account now (blocked,
+  /// out of credits), in a sentence. Reading still works. Nil when it can, or
+  /// when only the server knows (it then answers with its own sentence).
+  func startRefusal(_ size: CloudStartSize) -> String? {
     if let access, access.readOnly || !access.enabled {
       return access.reason ?? "\(Brand.cloudName) is read-only for this account. Your lanes and chats stay readable."
     }
-    if let account, account.outOfHours {
-      // Free credits held by the GitHub rule: say that, never "out of credits".
-      if let hold = cloudFreeGithubHoldLine(account) { return "\(hold) Your lanes and chats stay readable." }
-      return "This account has no \(CloudBalanceWords(account).cloudUnit) left this period. Your lanes and chats stay readable."
-    }
-    return nil
+    return account.flatMap { cloudOutOfCreditsRefusal($0, size: size) }
   }
 
   /// The idle cleanup's warning for one computer, unless the person kept it.
@@ -350,6 +346,22 @@ final class AccountCloudStore: ObservableObject {
       try await client.keep(instanceId: instanceId)
       keptInstanceIds.insert(instanceId)
       accountCloudLog.notice("cloud_store keep=done")
+      return nil
+    } catch {
+      return cloudServerFailureMessage(error)
+    }
+  }
+
+  /// "Delete anyway" for a computer the idle cleanup kept after a failed save:
+  /// deleted (its lane kept when it has one), then the computer lists read
+  /// again. Nil when it worked, else the sentence to show.
+  func deleteHeld(instanceId: String, keepLane: Bool, using sync: SyncService) async -> String? {
+    guard let client = await sync.cloudServerClient() else { return "Sign in to \(Brand.name) to delete this computer." }
+    do {
+      guard try await client.deleteInstanceConfirmed(instanceId, keepLane: keepLane) else { return "Try again in a moment." }
+      accountCloudLog.notice("cloud_store delete_held=done")
+      CloudLaneActions.shared.deleted(instanceId: instanceId)
+      await sync.refreshCloudServerInstances()
       return nil
     } catch {
       return cloudServerFailureMessage(error)
