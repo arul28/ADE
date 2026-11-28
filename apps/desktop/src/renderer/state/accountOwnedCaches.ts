@@ -48,9 +48,17 @@ export function isReadStillOwned(copyKey: string | null | undefined, stamp: Acco
   return !isAccountOwnedCopyKey(copyKey) || isAccountReadCurrent(stamp);
 }
 
-/** Deletes every key of `map` that names another machine's copy. */
-export function deleteAccountOwnedKeys(map: Map<string, unknown>): void {
-  for (const key of [...map.keys()]) if (isAccountOwnedCopyKey(key)) map.delete(key);
+/**
+ * Deletes every key of `map` that names another machine's copy. `copyKeyOf`
+ * reads the copy back out of a composite key; give the one function that sits
+ * beside the key's builder, so a change to the key's format cannot quietly
+ * stop the drop from matching. Without it the key is the copy key itself.
+ */
+export function deleteAccountOwnedKeys<K>(map: Map<K, unknown>, copyKeyOf?: (key: K) => string | null): void {
+  for (const key of [...map.keys()]) {
+    const copyKey = copyKeyOf ? copyKeyOf(key) : (key as unknown as string);
+    if (isAccountOwnedCopyKey(copyKey)) map.delete(key);
+  }
 }
 
 const drops = new Map<string, () => void>();
@@ -64,6 +72,12 @@ export function registerAccountOwnedCache(name: string, drop: () => void): () =>
     if (drops.get(name) === drop) drops.delete(name);
   };
 }
+
+// The preload keeps reads per copy (`stableReadCacheStamp` in `preload.ts`):
+// another account that reaches the same machine reaches the same copy key, so
+// they go with the account's other machine reads. The hosted web client has
+// no such caches.
+registerAccountOwnedCache("preloadReadCaches", () => window.ade?.app?.dropAccountOwnedReads?.());
 
 onAccountScopeChange(() => {
   for (const drop of drops.values()) {

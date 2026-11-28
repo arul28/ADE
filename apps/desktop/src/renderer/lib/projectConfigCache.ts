@@ -92,5 +92,5 @@ export function invalidateProjectConfigCache(projectRoot?: string | null): void 
   }
 }
 
-/** A sign-out or another account: project config read through other machines' copies goes. A read on its way writes only into its own entry. */
+/** A sign-out or another account: every project config goes; this computer's own entries go too (the keys mix folders and pins), which costs one extra read. A read on its way writes only into its own entry, so it cannot refill one. */
 registerAccountOwnedCache("projectConfigCache", () => configCache.clear());

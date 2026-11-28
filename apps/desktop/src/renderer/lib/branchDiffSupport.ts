@@ -58,5 +58,5 @@ export function hostSupportsBranchDiff(laneId: string, pin: OpenProjectBinding |
   return pending;
 }
 
-/** A sign-out or another account: what other machines' copies said they support goes, and is asked again. */
+/** A sign-out or another account: every answer about support goes (this computer's too, one extra ask) and is asked again. */
 registerAccountOwnedCache("branchDiffSupport", () => supportByLane.clear());

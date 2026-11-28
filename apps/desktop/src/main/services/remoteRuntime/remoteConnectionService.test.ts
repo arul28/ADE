@@ -1061,6 +1061,55 @@ describe("RemoteConnectionService", () => {
     } finally {
       vi.useRealTimers();
     }
+
+    // A redial of a machine the maintenance brings back ("reconnecting") keeps saying so past the deadline.
+    vi.useFakeTimers();
+    const saved = target("redialed-machine", 1_700_000_000);
+    const savedRegistry = {
+      list: vi.fn(() => [saved]),
+      get: vi.fn((id: string) => (id === saved.id ? saved : null)),
+    } as unknown as RemoteTargetRegistry;
+    let answer: ((result: RemoteRuntimeConnectResult) => void) | null = null;
+    const redialPool = {
+      connect: vi.fn(async (t: RemoteRuntimeTarget) => {
+        if (vi.mocked(redialPool.connect).mock.calls.length === 1) {
+          throw new RemoteRuntimeConnectError({ kind: "unreachable", failure: "unreachable", message: "Nothing answered." });
+        }
+        return await new Promise<RemoteRuntimeConnectResult>((resolve) => {
+          answer = resolve;
+        }).then(() => connectResult(t));
+      }),
+      disconnect: vi.fn(),
+      onHostStorageWait: vi.fn(() => () => {}),
+      onEntryConnected: vi.fn(() => () => {}),
+      onDialFailed: vi.fn(() => () => {}),
+      onEntryEvicted: vi.fn(() => () => {}),
+      ...poolConnectStateStubs(),
+    } as unknown as RemoteConnectionPool;
+    const redialService = new RemoteConnectionService(savedRegistry, redialPool);
+    const redialStatus = () => redialService.snapshot().connections[0];
+    try {
+      redialService.startAutoconnect();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(redialStatus()?.recovery).toBe("reconnecting");
+      // The maintenance redials once its backoff is due, and that dial hangs.
+      for (let pass = 0; pass < 40 && vi.mocked(redialPool.connect).mock.calls.length < 2; pass += 1) {
+        await vi.advanceTimersByTimeAsync(30_000);
+      }
+      expect(redialStatus()?.state).toBe("connecting");
+      await vi.advanceTimersByTimeAsync(200_000);
+      expect(redialStatus()?.state).toBe("error");
+      expect(redialStatus()?.lastError).toMatch(/still trying/i);
+      expect(redialStatus()?.recovery).toBe("reconnecting");
+      expect(redialPool.connect).toHaveBeenCalledTimes(2);
+      answer!(connectResult(saved));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(redialStatus()?.state).toBe("connected");
+    } finally {
+      redialService.stopAutoconnect();
+      redialService.stopHostReturnWatches();
+      vi.useRealTimers();
+    }
   });
 
   it("redials a machine whose sign-in failed once the signed-in account changes, through the call after the pass too", async () => {

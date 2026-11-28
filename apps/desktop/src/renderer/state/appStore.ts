@@ -48,7 +48,7 @@ import {
   type WarmLaneCache,
 } from "./persistedLaneCache";
 import { isAccountOwnedCopyKey, isReadStillOwned, registerAccountOwnedCache } from "./accountOwnedCaches";
-import { accountReadStamp, type AccountReadStamp } from "./accountScopedStorage";
+import { accountReadStamp, sameReadStamp } from "./accountScopedStorage";
 import { getAiStatusCached, invalidateAiDiscoveryCache } from "../lib/aiDiscoveryCache";
 import { hasConfiguredAiProvider } from "../lib/aiProviderStatus";
 import { getKeybindingsCoalesced, listLaneSnapshotsCoalesced, listLanesCoalesced } from "../lib/laneReadCache";
@@ -1180,11 +1180,6 @@ function applyPendingLaneCacheRestore(projectKey: string, cache: WarmLaneCache):
 }
 
 onPendingLaneCacheRestore(applyPendingLaneCacheRestore);
-
-/** Two read stamps of the same account and generation. */
-function sameReadStamp(a: AccountReadStamp | null | undefined, b: AccountReadStamp | null | undefined): boolean {
-  return a?.generation === b?.generation && a?.scope === b?.scope;
-}
 
 /**
  * Another account signed in here, or the account signed out: the lane lists

@@ -211,6 +211,11 @@ export function isAccountReadCurrent(stamp: AccountReadStamp): boolean {
   return stamp.scope === undefined && firstAnswerGeneration === generation;
 }
 
+/** Two read stamps of the same account and generation. */
+export function sameReadStamp(a: AccountReadStamp | null | undefined, b: AccountReadStamp | null | undefined): boolean {
+  return a?.generation === b?.generation && a?.scope === b?.scope;
+}
+
 function subscribeAccountScope(onChange: () => void): () => void {
   return onAccountScope(() => onChange());
 }

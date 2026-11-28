@@ -317,7 +317,7 @@ export function invalidateAiDiscoveryCache(
   });
 }
 
-/** A sign-out or another account: AI status and models read through other machines' copies go. A read on its way writes only into its own entry. */
+/** A sign-out or another account: every AI status and model list goes; this computer's own entries go too (the keys mix folders and pins), which costs one extra read. A read on its way writes only into its own entry, so it cannot refill one. */
 registerAccountOwnedCache("aiDiscoveryCache", () => {
   aiStatusCache.clear();
   providerModelsCache.clear();

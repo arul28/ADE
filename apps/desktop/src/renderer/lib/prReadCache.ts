@@ -163,6 +163,8 @@ function readPrListConditional(
   const generation = prListGeneration.get(key) ?? 0;
   const flightKey = `${generation}:${key}`;
   // A read started under one account never writes its rows for the next.
+  // The account check, not `isReadStillOwned`: the whole cache goes on a
+  // change (this computer's own entries too), so no key is exempt.
   const accountStamp = accountReadStamp();
   if (typeof listAllConditional !== "function") {
     return coalesceInFlight(prListInFlight, flightKey, () => prs.listAll(pin));

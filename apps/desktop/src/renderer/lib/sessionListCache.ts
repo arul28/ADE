@@ -4,7 +4,7 @@ import {
   selectActiveProjectStateKey,
   useAppStore,
 } from "../state/appStore";
-import { isAccountOwnedCopyKey, registerAccountOwnedCache } from "../state/accountOwnedCaches";
+import { deleteAccountOwnedKeys, registerAccountOwnedCache } from "../state/accountOwnedCaches";
 
 type SessionToolType = NonNullable<ListSessionsArgs["toolTypes"]>[number];
 
@@ -54,6 +54,15 @@ function cacheKey(args: ListSessionsArgs | undefined, pin: OpenProjectBinding): 
     status: normalized.status ?? null,
     toolTypes: normalized.toolTypes ?? null,
   });
+}
+
+/** The machine copy a `cacheKey` names (its `machine`), read back for the account drop. */
+function copyKeyOf(key: string): string | null {
+  try {
+    return (JSON.parse(key) as { machine?: string | null }).machine ?? null;
+  } catch {
+    return null;
+  }
 }
 
 function requestedLimit(args?: ListSessionsArgs): number | null {
@@ -167,15 +176,4 @@ export function invalidateSessionListCache(scope?: SessionListCacheScope): void 
  * go. A read on its way writes only into its own entry (`inFlight === request`
  * above), so one that started before the change cannot refill it.
  */
-registerAccountOwnedCache("sessionListCache", () => {
-  for (const key of [...cache.keys()]) {
-    let machine: string | null = null;
-    try {
-      machine = (JSON.parse(key) as { machine?: string | null }).machine ?? null;
-    } catch {
-      cache.delete(key);
-      continue;
-    }
-    if (isAccountOwnedCopyKey(machine)) cache.delete(key);
-  }
-});
+registerAccountOwnedCache("sessionListCache", () => deleteAccountOwnedKeys(cache, copyKeyOf));

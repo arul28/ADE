@@ -184,8 +184,19 @@ export function useNewLaneDefaultsState(args: {
   };
 }
 
-/** A sign-out or another account: new-lane defaults read through other machines' copies go. A read on its way writes only while its own entry stands. */
+/**
+ * A sign-out or another account: every entry goes, this computer's own too
+ * (the keys mix folders and pins; one extra read is all that costs). A view
+ * still watching a key shows it as not read yet and reads it again at once,
+ * under the new account; a read on its way writes only while its own entry
+ * stands, so it cannot refill one.
+ */
 registerAccountOwnedCache("newLaneDefaultsCache", () => {
+  const readAgain: ReadArgs[] = [];
+  for (const [key, entry] of cache) {
+    if ((watchedKeys.get(key) ?? 0) > 0 && entry.args) readAgain.push(entry.args);
+  }
   cache.clear();
   notify();
+  for (const args of readAgain) void getNewLaneDefaultsCached({ ...args, force: true });
 });

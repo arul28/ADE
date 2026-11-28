@@ -2,7 +2,7 @@
 
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import type { GitHubAppUserAuthStatus } from "../../shared/types";
+import type { AdeAccountStatus, GitHubAppUserAuthStatus } from "../../shared/types";
 import {
   refreshGithubAppUserAuth,
   resetGithubAppUserAuthForTests,
@@ -178,5 +178,94 @@ describe("useGithubAppUserAuth after a failed read", () => {
     });
     expect(getAppUserAuthStatus).toHaveBeenCalledTimes(2);
     expect(second.result.current.appAuth?.userLogin).toBe("back-online");
+  });
+});
+
+/**
+ * A sign-out or another account drops what other machines said under the last
+ * one. A dropped slot is unread, not "no token": its page shows loading and
+ * reads again, a page that mounts later reads, and a read started before the
+ * change never publishes the last account's answer.
+ */
+describe("useGithubAppUserAuth after an account change", () => {
+  const studioPin = {
+    kind: "remote" as const,
+    key: "remote:studio:project-1",
+    targetId: "studio",
+    runtimeName: "Mac Studio",
+    projectId: "project-1",
+    rootPath: "/srv/ade/ADE",
+    displayName: "ADE",
+  };
+
+  function accountStatus(userId: string): AdeAccountStatus {
+    return { signedIn: true, userId, email: null, name: null, expiresAt: null, provider: null, imageUrl: null } as AdeAccountStatus;
+  }
+
+  async function signIn(userId: string): Promise<void> {
+    const { publishAccountStatus } = await import("./account");
+    // The window follows the account status from load.
+    (await import("../state/accountScopedStorage")).accountScope();
+    act(() => publishAccountStatus(accountStatus(userId)));
+  }
+
+  it("shows a mounted page loading, reads again, and drops the read started before", async () => {
+    await signIn("account-before-a");
+    const first = deferred();
+    const older = deferred();
+    const again = deferred();
+    setReads([first, older, again]);
+    await signIn("account-a");
+    const page = renderHook(() => useGithubAppUserAuth(studioPin));
+    await act(async () => {
+      first.resolve(makeAppAuth({ userLogin: "authorized-for-a" }));
+      await first.promise;
+    });
+    expect(page.result.current).toMatchObject({ loaded: true, appAuth: { userLogin: "authorized-for-a" } });
+
+    // A read under account A is still on its way when account B signs in.
+    let olderRead: Promise<unknown> | null = null;
+    act(() => {
+      olderRead = refreshGithubAppUserAuth({ pin: studioPin, force: true });
+    });
+    await signIn("account-b");
+    expect(page.result.current).toMatchObject({ loaded: false, appAuth: null });
+    expect(window.ade.github.getAppUserAuthStatus).toHaveBeenCalledTimes(3);
+
+    await act(async () => {
+      older.resolve(makeAppAuth({ userLogin: "authorized-for-a-late" }));
+      await olderRead;
+    });
+    expect(page.result.current).toMatchObject({ loaded: false, appAuth: null });
+
+    await act(async () => {
+      again.resolve(makeAppAuth({ userLogin: "authorized-for-b" }));
+      await again.promise;
+    });
+    expect(page.result.current).toMatchObject({ loaded: true, appAuth: { userLogin: "authorized-for-b" } });
+  });
+
+  it("reads on the next mount after the change instead of showing an empty answer", async () => {
+    await signIn("account-before-c");
+    const first = deferred();
+    const later = deferred();
+    setReads([first, later]);
+    await signIn("account-c");
+    const page = renderHook(() => useGithubAppUserAuth(studioPin));
+    await act(async () => {
+      first.resolve(makeAppAuth({ userLogin: "authorized-for-c" }));
+      await first.promise;
+    });
+    page.unmount();
+
+    await signIn("account-d");
+    const next = renderHook(() => useGithubAppUserAuth(studioPin));
+    expect(next.result.current.loaded).toBe(false);
+    expect(window.ade.github.getAppUserAuthStatus).toHaveBeenCalledTimes(2);
+    await act(async () => {
+      later.resolve(makeAppAuth({ userLogin: "authorized-for-d" }));
+      await later.promise;
+    });
+    expect(next.result.current).toMatchObject({ loaded: true, appAuth: { userLogin: "authorized-for-d" } });
   });
 });

@@ -22,7 +22,6 @@ import { selectActiveProjectRoot, useAppStore } from "../../state/appStore";
 import { accountScopedKey, onAccountScopeChange, useAccountScope } from "../../state/accountScopedStorage";
 import { useActiveRepositoryReader, useTabCopyPin } from "../../state/repositoryScope";
 import { useRemoteOpenFailureBanner } from "./useRemoteOpenFailureBanner";
-import { registerAccountOwnedCache } from "../../state/accountOwnedCaches";
 import { APP_BANNER_PRIORITY, AppBannerHost, useAppBanner } from "../ui/notice";
 import { ProjectMoveHost } from "../projectMove/ProjectMoveHost";
 import type {
@@ -247,11 +246,6 @@ const GITHUB_STATUS_RECONNECT_DELAY_MS = 750;
 const GITHUB_STATUS_REVALIDATE_DELAY_MS = 750;
 /** Tab scopes whose last GitHub status the shell keeps for a switch back. */
 const GITHUB_STATUS_KEPT_SCOPES = 16;
-
-// The preload keeps reads per copy (`stableReadCacheStamp`): a new account
-// that reaches the same machine reaches the same copy key, so they go with
-// the account's other machine reads.
-registerAccountOwnedCache("preloadReadCaches", () => window.ade?.app?.dropAccountOwnedReads?.());
 
 /**
  * What names the GitHub status on screen: its key, and whether it may be kept

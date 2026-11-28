@@ -1459,9 +1459,10 @@ export class RemoteConnectionService {
       if (this.latestConnectAttemptById.get(target.id) !== attempt) return;
       if (this.statusById.get(target.id)?.state !== "connecting") return;
       if (!this.isDisconnectGenerationCurrent(target.id, disconnectGeneration)) return;
+      // `recovery` stays as it was: a dropped link's redial still reads as redialing (inside its fast window,
+      // `connectionPhase`), and a person's Connect, which has none, reads offline, the bound.
       this.mergeStatus(target.id, {
         state: "error",
-        recovery: null,
         ...errorStatusPatch(new Error(`${target.name} is taking longer than expected to connect. ${BRAND.NAME} is still trying.`)),
       });
     }, CONNECTING_STATUS_DEADLINE_MS);
