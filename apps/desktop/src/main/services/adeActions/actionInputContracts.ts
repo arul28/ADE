@@ -371,7 +371,7 @@ const ADE_ACTION_INPUT_CONTRACTS: AdeActionInputContractTable = {
       example: "daex cloud lanes --stale --text",
     },
     lane_show: {
-      description: "One DAEX Cloud lane (as in lanes) and its saved chats [{chatId, machineKey, title, provider, model, updatedAt}]. No wake.",
+      description: "One DAEX Cloud lane (as in lanes) and its saved chats [{chatId, machineKey, title, provider, model, updatedAt}], with creditScale (Pricing v3: the computer's hoursRate times it is its credits an hour). No wake.",
       input: "object { lane: string (its name, id, branch or DAEX link; a name two lanes share is refused with their ids) }",
       example: "daex cloud lanes show fix-login --text",
     },
