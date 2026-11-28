@@ -38479,6 +38479,18 @@ function formatSheetTime(value: unknown): string {
   return `${minutes}:${(seconds - minutes * 60).toFixed(1).padStart(4, "0")}`;
 }
 
+/**
+ * The clear-the-screen check, printed where an agent files and reviews proof:
+ * a capture takes whatever is on screen, and many agents never open the proof
+ * skill (or see it cut short), so the steps travel with the command output.
+ * Generic on purpose: it names kinds of clutter, never one app's notices.
+ */
+const PROOF_CLEAR_SCREEN_CHECK =
+  "Anything in it besides the subject (a banner, toast, popup, cookie bar, promo or trial card, chat popup, open menu)? "
+  + "Unless that is what the proof is about, close it with the control that only hides it "
+  + "(×, Not now, Got it, Escape; a cookie bar on a page you are testing: \"Necessary only\"; never Accept, Upgrade or Delete), "
+  + "capture again, and `daex proof rm` this one.";
+
 /** `ade proof review --text`: the file, its size and length, the contact sheet, then one finding per line. */
 function formatProofReview(value: unknown): string {
   const record = (unwrapActionEnvelope(value) ?? {}) as Record<string, unknown>;
@@ -38510,7 +38522,7 @@ function formatProofReview(value: unknown): string {
   if (otherProof.length) {
     lines.push(`also  ${otherProof.map((entry) => `${String(entry.id)} (${String(entry.kind)})`).join(", ")}: \`daex proof review <id>\``);
   }
-  lines.push("look  Open the image. Only the subject on screen (no banners, toasts, dev overlays, other windows)? Subject fills the frame (no big empty areas) and reads at phone size? Captions short? No secrets? If not: fix the stage, record again, `daex proof rm` this one.");
+  lines.push(`look  Open the image. ${PROOF_CLEAR_SCREEN_CHECK} Also check: no dev overlays or other windows, the subject fills the frame (no big empty areas) and reads at phone size, captions are short, no secrets.`);
   return lines.join("\n");
 }
 
@@ -43994,7 +44006,10 @@ function proofReviewNudgeLines(value: unknown, formatter?: FormatterId): string[
     if (isRecord(artifact) && (filedByScreen || asString(artifact.citation))) add(artifact.id);
   }
   if (!ids.size) return [];
-  return [`next: for proof a person will see, run ${[...ids].map((id) => `\`daex proof review ${id} --text\``).join(", ")} and fix what it shows (skill: ade-proof-artifacts)`];
+  const reviews = [...ids].map((id) => `\`daex proof review ${id} --text\``).join(", ");
+  return [
+    `next: before you show it, look at it. ${PROOF_CLEAR_SCREEN_CHECK} Then run ${reviews} and fix what it shows (skill: daex-proof-artifacts)`,
+  ];
 }
 
 /** The first line of a browser command's text output: which browser it ran in, when that needs saying. */
