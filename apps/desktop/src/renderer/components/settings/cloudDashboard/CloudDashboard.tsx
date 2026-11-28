@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from "react";
-import { AppleLogo, ArrowLeft, Broom, Cpu, Desktop, MagnifyingGlass, Trash } from "@phosphor-icons/react";
-import { CLOUD_COMPUTER_UNAVAILABLE_LABEL, CLOUD_MAC_NAME, cloudMachineAllows, type CloudComputerAction } from "../../../../shared/cloudMac";
+import { AppleLogo, ArrowLeft, Broom, Cpu, Desktop, MagnifyingGlass, Stop, Trash } from "@phosphor-icons/react";
+import { CLOUD_COMPUTER_UNAVAILABLE_LABEL, CLOUD_MAC_NAME, cloudMacIdlePriceText, cloudMachineAllows, type CloudComputerAction } from "../../../../shared/cloudMac";
 import {
   CLOUD_FREE_GITHUB_BANNER_ID,
   CLOUD_FREE_REFUSED_BANNER_ID,
@@ -82,6 +82,9 @@ import { cloudLaneJobIsLive, type CloudLaneJobSnapshot } from "../../../../share
 import { CloudLaneWithoutComputerNotice } from "../../cloudLane/CloudLaneWithoutComputer";
 import { CloudSavedLaneWorkCard } from "../../cloudLane/CloudLaneSavedWork";
 import { CloudTierChangeDialog } from "../../cloudLane/CloudTierChangeDialog";
+import { sleepLaneComputer } from "../../cloudLane/CloudLaneHeaderButton";
+import { laneRunningChatCountNow } from "../../cloudLane/CloudLaneComputerPanel";
+import { cloudLanePendingPower, useCloudLanePendingVersion } from "../../cloudLane/cloudLanePendingPower";
 import { BRAND } from "../../../../shared/brand";
 
 /** The dashboard's element id. */
@@ -169,14 +172,19 @@ export function CloudDashboard({ account, machines }: { account: CloudAccountSta
     () => dashLanes({ machines: list, account, without, now }).filter((lane) => !lane.instanceId || deletes.get(lane.instanceId) !== "deleted"),
     [list, account, without, now, deletes],
   );
-  /** A lane's row says where its size change or its delete is, in place. */
+  // A Stop now or Start asked for here or in a lane's header reads from the click.
+  const pendingVersion = useCloudLanePendingVersion();
+  /** A lane's row says where its size change, its delete, or a stop or start just asked for is, in place. */
   const rowStatus = useCallback((lane: DashLane): RowStatus | null => {
     const deleting = lane.instanceId ? deletes.get(lane.instanceId) : undefined;
     if (deleting) return deleteRowStatus(deleting);
     if (!lane.instanceId) return null;
     const job = cloudLaneJobFor(jobs, { instanceId: lane.instanceId, laneId: lane.machine?.lane?.laneId ?? null });
-    return job ? jobRowStatus(job, account) : null;
-  }, [account, deletes, jobs]);
+    if (job) return jobRowStatus(job, account);
+    const pending = cloudLanePendingPower(lane.instanceId);
+    return pending ? { state: "starting", label: pending === "stopping" ? "Stopping" : "Starting", title: null } : null;
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- `pendingVersion` re-reads the pending marks.
+  }, [account, deletes, jobs, pendingVersion]);
   const selected = lanes.find((lane) => lane.key === selectedKey) ?? null;
   // The lanes the table lists show their own saved work; the saved-work card shows the rest.
   const shownLaneIds = useMemo(
@@ -340,6 +348,10 @@ export function CloudDashboard({ account, machines }: { account: CloudAccountSta
                   onSize: () => setSizing(lane),
                   onFree: () => void freeLane(lane),
                   onDelete: () => void deleteLane(lane),
+                  onStop: () => {
+                    const laneId = lane.machine?.lane?.laneId ?? null;
+                    if (lane.instanceId) void sleepLaneComputer(lane.instanceId, lane.name, laneId ? laneRunningChatCountNow(laneId) : 0, "chats", true);
+                  },
                 });
               }}
             />
@@ -724,10 +736,8 @@ function LaneTable({
  */
 function PriceCell({ lane }: { lane: DashLane }) {
   if (!lane.price) return <span className="adecd-price" data-quiet="">—</span>;
-  if (lane.mac && lane.mac.phase !== "running") {
-    const idle = lane.mac.phase === "queued" ? "Nothing while it waits" : lane.mac.phase === "starting" ? "Nothing until it's on" : "Nothing while stopped";
-    return <span className="adecd-price" data-quiet="" title={lane.price.text}>{idle}</span>;
-  }
+  const macIdle = lane.mac ? cloudMacIdlePriceText(lane.mac.phase) : null;
+  if (macIdle) return <span className="adecd-price" data-quiet="" title={lane.price.text}>{macIdle}</span>;
   if (lane.state === "asleep" || lane.state === "none") {
     return <span className="adecd-price" data-quiet="" title={lane.price.text}>Nothing while asleep</span>;
   }
@@ -767,12 +777,18 @@ function laneMenuActions(lane: DashLane, args: {
   onSize: () => void;
   onFree: () => void;
   onDelete: () => void;
+  /** A running Mac's Stop now, as its lane header offers it. */
+  onStop: () => void;
 }): MachineAction[] {
   if (!lane.instanceId) return [];
   const life = cloudLaneChangesAvailable();
   // What the server refuses on this computer (`unsupported`) is not offered at all.
   const allows = (action: CloudComputerAction) => cloudMachineAllows(lane.machine, action);
   const actions: MachineAction[] = [];
+  // A running Mac stops from here too; one already stopping (or starting) offers no second one.
+  if (lane.mac?.phase === "running" && !cloudLanePendingPower(lane.instanceId)) {
+    actions.push({ key: "stop", label: "Stop now", icon: <Stop size={13} />, onSelect: args.onStop, disabled: args.busy });
+  }
   // A Mac's drive is measured only when it reports one.
   if (!lane.mac || lane.usage) {
     actions.push({ key: "disk", label: lane.mac ? "What uses the drive" : "What uses the disk", icon: <MagnifyingGlass size={13} />, onSelect: args.onLookInside });

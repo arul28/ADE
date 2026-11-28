@@ -413,7 +413,7 @@ export function LaneCloudSizeChip({
     <ComposerPopover
       {...popover}
       trigger={(
-        <button type="button" className="cl-field" aria-label={mac ? "Computer, Mac" : `Computer, ${linuxLabel}`}>
+        <button type="button" className="cl-field" data-mac={mac ? "" : undefined} aria-label={mac ? "Computer, Mac" : `Computer, ${linuxLabel}`}>
           <span className="cl-tile" data-tone="cloud">{mac ? <AppleLogo size={15} weight="fill" /> : <CloudSizeIcon tier={tierId} size={16} />}</span>
           <span className="cl-field-text">{mac ? "Mac" : linuxLabel}</span>
           {mac ? <span className="cl-field-meta">{macDetail}</span> : current ? <span className="cl-field-meta">{cloudTierDetail(current, words)}</span> : null}
