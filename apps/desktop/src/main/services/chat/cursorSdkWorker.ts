@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { createHash, randomUUID } from "node:crypto";
 import type * as CursorSdkModuleTypes from "@cursor/sdk";
-import type { AgentOptions, ModelSelection, SDKModel, SendOptions } from "@cursor/sdk";
+import type { AgentOptions, ModelSelection, SDKConnectionState, SDKModel, SendOptions } from "@cursor/sdk";
 import type {
   CursorSdkAgentMode,
   CursorSdkCloudArtifactDescriptor,
@@ -33,6 +33,7 @@ import {
   CURSOR_SDK_USAGE_UNAVAILABLE,
   isCursorSdkBackoffErrorText,
   isCursorSdkFeatureUnavailableText,
+  isCursorSdkInlineMcpBlockedText,
   isCursorSdkTransportErrorText,
 } from "./cursorSdkProtocol";
 import { materializeWorkerImages, withOmittedImageHints } from "./workerAttachmentImages";
@@ -239,6 +240,11 @@ async function summarizeOrSkip(target: SdkAgent): Promise<CursorSdkCompactSkippe
  * nothing, a run the SDK's store still lists as active was left by a worker
  * that died, and no send gets past it until it is expired. The rejected send
  * recorded nothing, so retrying cannot duplicate the message.
+ *
+ * Since @cursor/sdk 1.5.2 the SDK closes such a run itself on `resume` and on
+ * `send`, but only when it can tell the owner is gone. On Windows and macOS it
+ * checks no more than whether the recorded pid exists, so a reused pid still
+ * reads as busy here and this force retry is still what unblocks the chat.
  */
 async function sendExpiringDeadRun(
   target: SdkAgent,
@@ -270,6 +276,15 @@ function classifyWorkerError(error: unknown): {
   errorDetail?: CursorSdkErrorDetail;
 } {
   const detailForResponse = sdkErrorDetail(error);
+  // Before the text matchers below: the policy's reason is quoted in this
+  // error and can read like a busy, rate-limit or network failure.
+  if (isCursorSdkInlineMcpBlockedText(errorMessage(error), detailForResponse?.name)) {
+    return {
+      error: errorMessage(error),
+      errorCode: "mcp_policy",
+      ...(detailForResponse ? { errorDetail: detailForResponse } : {}),
+    };
+  }
   if (isAgentBusyError(error)) {
     const detail = errorMessage(error);
     const busyMessage = "Cursor agent is already running another task. Wait for that run to finish or cancel it before sending a follow-up.";
@@ -343,6 +358,18 @@ function localPermissionFingerprint(policy: CursorSdkPermissionPolicy): string {
   });
 }
 
+/** The SDK's transport retry state, for ADE's quiet watchdog and activity row. */
+function postConnectionState(state: SDKConnectionState): void {
+  const run = currentRun;
+  post({
+    type: "connection_state",
+    runtime: "local",
+    state: state.state,
+    ...(state.state === "reconnecting" ? { attempt: state.attempt } : {}),
+    ...(run ? { runId: run.id, agentId: run.agentId } : {}),
+  });
+}
+
 function buildLocalAgentOptions(init: CursorSdkWorkerInit): AgentOptionsWithAdeMode {
   const local = buildCursorSdkLocalRunOptions(init.policy);
   return {
@@ -368,6 +395,8 @@ function buildLocalAgentOptions(init: CursorSdkWorkerInit): AgentOptionsWithAdeM
       sandboxOptions: { enabled: false },
       autoReview: local.autoReview,
       enableAgentRetries: true,
+      // Not saved by the SDK; this builder serves create and resume alike.
+      onConnectionStateChange: postConnectionState,
     },
     ...(init.mcpServers ? { mcpServers: init.mcpServers as AgentOptions["mcpServers"] } : {}),
   };

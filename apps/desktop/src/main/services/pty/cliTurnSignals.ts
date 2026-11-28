@@ -13,7 +13,8 @@
  *   elicitation Notification mean it waits on the person.
  * - Codex 0.167+ prints `ESC ] 7501 ; state=<s>:app=codex ST` on every change:
  *   working, done, idle, and blocked (`kind=permission`) while it waits for an
- *   approval.
+ *   approval. Re-checked in 0.172.0: the same four states; the `error` state
+ *   0.169 also had (never mapped here) is gone.
  *
  * Every other CLI keeps the old guesses; they feed the same tracker as
  * `heuristic`, so a turn's start and end are announced the same way for all.

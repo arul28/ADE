@@ -533,9 +533,10 @@ export const ReasoningEffortPicker = memo(function ReasoningEffortPicker({
 
   const copilotAuto = descriptor?.family === "github-copilot" && descriptor.providerModelId === "auto";
   if (copilotAuto && onCopilotAutoTierChange) {
-    const options = [["efficiency", "Efficiency"], ["balance", "Balance"], ["intelligence", "Intelligence"]] as const;
+    // Copilot retired Efficiency; `balance` is what Copilot now calls Standard.
+    const options = [["balance", "Standard"], ["intelligence", "Intelligence"]] as const;
     const selected = copilotAutoTier ?? "balance";
-    const selectedLabel = options.find(([value]) => value === selected)?.[1] ?? "Balance";
+    const selectedLabel = options.find(([value]) => value === selected)?.[1] ?? "Standard";
     const handleOptionKeyDown = (event: React.KeyboardEvent<HTMLButtonElement>, index: number) => {
       let nextIndex: number | null = null;
       if (event.key === "ArrowDown" || event.key === "ArrowRight") {

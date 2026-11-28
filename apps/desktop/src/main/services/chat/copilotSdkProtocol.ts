@@ -5,8 +5,8 @@ import type {
   ExitPlanModeResult,
   PermissionRequest,
   PermissionRequestResult,
-  SessionConfig,
-} from "@github/copilot-sdk";
+  SessionMcpOptions,
+} from "@microsoft/copilot-sdk";
 import type { AgentChatCopilotAutoTier, AgentChatCopilotContextTier } from "../../../shared/types/chat";
 
 export type CopilotSdkWorkerInit = {
@@ -30,7 +30,7 @@ export type CopilotSdkSessionConfig = {
   autoTier?: AgentChatCopilotAutoTier | null;
   systemMessage?: string;
   skillDirectories?: string[];
-  mcpServers?: SessionConfig["mcpServers"];
+  mcpServers?: SessionMcpOptions["servers"];
   disabledMcpServers?: string[];
   permissionMode?: string;
   /** Context use (0–1) at which Copilot starts compacting in the background; its default otherwise. */
@@ -79,12 +79,12 @@ export type CopilotSdkWorkerRequest =
   | { type: "rewind"; requestId: string; payload: { chatId: string; action: "list" | "preview" | "apply"; eventId?: string } }
   | { type: "usage_metrics"; requestId: string; payload: { chatId: string } }
   | { type: "abort" | "disconnect"; requestId: string; payload: { chatId: string } }
-  | { type: "respond_permission"; requestId: string; payload: { waiterId: string; result: PermissionRequestResult } }
-  | { type: "respond_exit_plan"; requestId: string; payload: { waiterId: string; result: ExitPlanModeResult } }
-  | { type: "respond_user_input"; requestId: string; payload: { waiterId: string; response: { answer: string; wasFreeform: boolean } } }
+  | { type: "respond_permission"; requestId: string; payload: { waiterId: string; result: PermissionRequestResult; byPerson?: boolean } }
+  | { type: "respond_exit_plan"; requestId: string; payload: { waiterId: string; result: ExitPlanModeResult; byPerson?: boolean } }
+  | { type: "respond_user_input"; requestId: string; payload: { waiterId: string; response: { answer: string; wasFreeform: boolean }; byPerson?: boolean } }
   | { type: "respond_mcp_auth"; requestId: string; payload: { waiterId: string; result: { kind: "cancelled" } | { kind: "token"; accessToken: string; expiresIn: number } } }
   | { type: "respond_auto_mode_switch"; requestId: string; payload: { waiterId: string; result: AutoModeSwitchResponse } }
-  | { type: "respond_elicitation"; requestId: string; payload: { waiterId: string; result: ElicitationResult } }
+  | { type: "respond_elicitation"; requestId: string; payload: { waiterId: string; result: ElicitationResult; byPerson?: boolean } }
   | { type: "utility"; requestId: string; payload: { cwd: string; prompt: string; model?: string; systemMessage?: string } };
 
 export type CopilotSdkWorkerResponse =
@@ -117,6 +117,30 @@ export const COPILOT_SDK_WAITERS = {
   CopilotSdkWaiterType,
   { respondType: CopilotSdkWorkerRequest["type"]; payloadKey: "result" | "response"; fallback: unknown }
 >;
+
+/**
+ * A bridge answer that a person gave on ADE's card. The pool sends it with
+ * `byPerson`, and the worker labels it with the SDK's createAttributedResult
+ * so Copilot counts it as the person's own decision (Assisted reads that as
+ * their authority). Automatic answers and fallbacks are sent bare.
+ */
+export type CopilotPersonAnswer = { copilotPersonAnswer: true; answer: unknown };
+
+export function copilotPersonAnswer(answer: unknown): CopilotPersonAnswer {
+  return { copilotPersonAnswer: true, answer };
+}
+
+export function isCopilotPersonAnswer(value: unknown): value is CopilotPersonAnswer {
+  return Boolean(value) && typeof value === "object" && (value as { copilotPersonAnswer?: unknown }).copilotPersonAnswer === true;
+}
+
+/** The waiters whose answer Copilot can attribute to a person. */
+export const COPILOT_PERSON_ATTRIBUTED_WAITERS: ReadonlySet<CopilotSdkWaiterType> = new Set([
+  "permission_request",
+  "exit_plan_request",
+  "user_input_request",
+  "elicitation_request",
+]);
 
 /** Worker answers to the `rewind` request, one per action. */
 export type CopilotRewindListing = {

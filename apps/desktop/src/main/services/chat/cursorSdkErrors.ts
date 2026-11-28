@@ -67,6 +67,9 @@ export function sdkErrorDetail(error: unknown): CursorSdkErrorDetail | undefined
   const requestId = readStringField(record, "requestId") ?? readStringField(json, "requestId");
   const operation = readStringField(record, "operation") ?? readStringField(json, "operation");
   const endpoint = readStringField(record, "endpoint") ?? readStringField(json, "endpoint");
+  const retryAfterMs = readNumberField(record, "retryAfterMs") ?? readNumberField(json, "retryAfterMs");
+  const rateLimitReset = readNumberField(asRecord(record?.rateLimit), "reset")
+    ?? readNumberField(asRecord(json?.rateLimit), "reset");
   const detail: CursorSdkErrorDetail = {
     ...(rawMessage?.trim() ? { message: rawMessage.trim() } : {}),
     ...(code ? { code } : {}),
@@ -76,6 +79,8 @@ export function sdkErrorDetail(error: unknown): CursorSdkErrorDetail | undefined
     ...(operation ? { operation } : {}),
     ...(endpoint ? { endpoint } : {}),
     ...(error instanceof Error && error.name && error.name !== "Error" ? { name: error.name } : {}),
+    ...(retryAfterMs != null ? { retryAfterMs } : {}),
+    ...(rateLimitReset != null ? { rateLimitReset } : {}),
   };
   return Object.keys(detail).length ? detail : undefined;
 }
@@ -101,6 +106,8 @@ function mergeErrorDetail(
     if (!merged.operation && detail.operation) merged.operation = detail.operation;
     if (!merged.endpoint && detail.endpoint) merged.endpoint = detail.endpoint;
     if (!merged.name && detail.name) merged.name = detail.name;
+    if (merged.retryAfterMs == null && detail.retryAfterMs != null) merged.retryAfterMs = detail.retryAfterMs;
+    if (merged.rateLimitReset == null && detail.rateLimitReset != null) merged.rateLimitReset = detail.rateLimitReset;
   }
   return Object.keys(merged).length ? merged : undefined;
 }

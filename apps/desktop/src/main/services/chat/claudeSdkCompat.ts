@@ -27,6 +27,21 @@ export function claudePluginDeliveryForSource(
   return source === "bundled" || source === "tools-cache" ? "initialize" : null;
 }
 
+/**
+ * How the stdio, SSE and HTTP MCP servers reach the Claude Code process.
+ * `initialize` sends them over stdin, so their `env` and `headers` (keys and
+ * tokens) never sit on the command line; needs the Claude Code bundled with
+ * the SDK or newer (0.3.326+), so only ADE-managed binaries get it, as for
+ * plugins. `argv` keeps `--mcp-config`, which the subprocess reaper moves into
+ * a private file (`claudeMcpConfigFile.ts`). Naming one either way also stops
+ * the SDK's `CLAUDE_SDK_MCP_SERVERS_ARGV_DEPRECATED` warning (0.3.332).
+ */
+export function claudeMcpServersDeliveryForSource(
+  source: ClaudeCodeExecutableResolution["source"],
+): "initialize" | "argv" {
+  return claudePluginDeliveryForSource(source) ?? "argv";
+}
+
 function asRecord(value: unknown): Record<string, unknown> | null {
   return value && typeof value === "object" && !Array.isArray(value)
     ? value as Record<string, unknown>
@@ -66,6 +81,23 @@ export function normalizeClaudeRewindSkippedLinks(value: unknown): number | null
     : null;
 }
 
+/**
+ * The activity line for a `tool_progress` heartbeat. Since 0.3.323 a hook
+ * that runs long sends one too: `tool_name` is the hook event and
+ * `tool_use_id` starts with `hook-`.
+ */
+export function claudeToolProgressDetail(value: unknown): string {
+  const record = asRecord(value);
+  const elapsed = typeof record?.elapsed_time_seconds === "number" && Number.isFinite(record.elapsed_time_seconds)
+    ? Math.round(record.elapsed_time_seconds)
+    : 0;
+  const name = stringOrNull(record?.tool_name);
+  const isHook = typeof record?.tool_use_id === "string" && record.tool_use_id.startsWith("hook-");
+  return isHook
+    ? `Hook ${name ?? "hook"} running (${elapsed}s)`
+    : `Tool '${name ?? "tool"}' running (${elapsed}s)`;
+}
+
 /** Read the model from the SDK's historical and current session-message shapes. */
 export function normalizeClaudeSdkSessionMessageModel(value: unknown): string | null {
   const record = asRecord(value);
@@ -79,7 +111,7 @@ export function normalizeClaudeSdkSessionMessageModel(value: unknown): string | 
 
 /**
  * Send a control request the SDK types but gives no method for (`get_usage`,
- * `mcp_call` as of 0.3.321) over `request`, the channel its typed methods
+ * `mcp_call` as of 0.3.332) over `request`, the channel its typed methods
  * use. Recheck on an SDK bump: null means this build has no such channel, and
  * the caller says what is unavailable.
  */

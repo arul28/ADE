@@ -72,7 +72,7 @@ jobs:
           - { item: opencode-client, kind: sdk, package: "@opencode/client" }
           - { item: cursor-sdk, kind: sdk, package: "@cursor/sdk" }
           - { item: droid-sdk, kind: sdk, package: "@factory/droid-sdk" }
-          - { item: copilot-sdk, kind: sdk, package: "@github/copilot-sdk" }
+          - { item: copilot-sdk, kind: sdk, package: "@microsoft/copilot-sdk" }
           - { item: muse-sdk, kind: sdk, package: "@muse-code/sdk" }
     env:
       ITEM: ${{ matrix.item }}
@@ -242,7 +242,8 @@ jobs:
     # its version PRs from then are stale. A workflow cannot tell a security
     # update from a version update, so only PRs opened before the cutoff (when
     # it still opened version PRs) are closed; any later one is a security
-    # update and stays open.
+    # update and stays open. `@github/copilot-sdk` stays listed after the move
+    # to `@microsoft/copilot-sdk`: its old PRs are the stale ones.
     name: close old Dependabot SDK PRs
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -253,7 +254,7 @@ jobs:
       - name: Close them
         run: |
           set -euo pipefail
-          sdks='@anthropic-ai/claude-agent-sdk @openai/codex @opencode/cli @opencode/client @cursor/sdk @factory/droid-sdk @github/copilot-sdk @muse-code/sdk'
+          sdks='@anthropic-ai/claude-agent-sdk @openai/codex @opencode/cli @opencode/client @cursor/sdk @factory/droid-sdk @github/copilot-sdk @microsoft/copilot-sdk @muse-code/sdk'
           gh pr list --repo "${GITHUB_REPOSITORY}" --app dependabot --state open --limit 100 --json number,title,createdAt \
             --jq '.[] | select(.createdAt < env.CUTOFF) | "\(.number)\t\(.title)"' | while IFS=$'\t' read -r number title; do
             for sdk in ${sdks}; do

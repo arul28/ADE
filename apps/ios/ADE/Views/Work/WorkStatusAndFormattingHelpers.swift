@@ -1627,12 +1627,12 @@ func workCopilotContextTier(_ raw: String?) -> String {
 }
 
 /// Copilot's Auto routing profiles, in the order the effort slot lists them.
-let workCopilotAutoTiers = ["efficiency", "balance", "intelligence"]
+/// Copilot retired Efficiency; the brain moves a saved one to `balance`.
+let workCopilotAutoTiers = ["balance", "intelligence"]
 
 func workCopilotAutoTierLabel(_ tier: String) -> String {
   switch tier {
-  case "efficiency": return "Efficiency"
-  case "balance": return "Balance"
+  case "efficiency", "balance": return "Standard"
   case "intelligence": return "Intelligence"
   default: return tier.capitalized
   }

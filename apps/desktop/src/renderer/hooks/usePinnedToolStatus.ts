@@ -147,9 +147,15 @@ export function pinnedToolLine(
     // ADE moved past its pin because the vendor refused it; say so loudly.
     if (status.notice) return { tone: "error", text: status.notice, action: null };
     const running = status.runningVersion ?? status.version;
-    const ready = running ? `Ready (pinned v${running})` : "Ready";
+    // Copilot's and Claude Code's pin is their SDK's version: name the runtime's
+    // own version, and the SDK's only as the SDK's.
+    const sdk = status.pinIsSdk ? "SDK " : "";
+    const pinned = status.pinIsSdk && status.runtimeVersion
+      ? `v${status.runtimeVersion}${running ? `, SDK v${running}` : ""}`
+      : running ? `${sdk}v${running}` : null;
+    const ready = pinned ? `Ready (pinned ${pinned})` : "Ready";
     const upgrading = status.downloading && status.version && status.version !== running
-      ? `. Downloading v${status.version}…`
+      ? `. Downloading ${sdk}v${status.version}…`
       : "";
     return { tone: "ready", text: `${ready}${upgrading}`, action: null };
   }

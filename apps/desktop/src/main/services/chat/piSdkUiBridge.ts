@@ -192,6 +192,12 @@ export type PiExtensionUiContextOptions = {
  * and the TUI-only surface (widgets, footers, editor hooks, themes) no-ops —
  * warning once for anything whose absence the user could actually notice.
  */
+/** What an extension dialog waits for (`opts.blockedKind`, Pi 1.6.1+), or Pi's default for that dialog. */
+function piDialogBlockedKind(opts: unknown, fallback: "permission" | "question"): string {
+  const kind = opts && typeof opts === "object" ? (opts as Record<string, unknown>).blockedKind : undefined;
+  return typeof kind === "string" && kind ? kind : fallback;
+}
+
 export function createPiExtensionUiContext(options: PiExtensionUiContextOptions): Record<string, unknown> {
   const { bridge } = options;
   const warned = new Set<string>();
@@ -248,18 +254,28 @@ export function createPiExtensionUiContext(options: PiExtensionUiContextOptions)
       return chosen?.original;
     },
     async confirm(title: string, message?: string, opts?: unknown): Promise<boolean> {
+      // Pi 1.6.1+: a confirm is a permission request unless the extension says
+      // otherwise (`blockedKind`), so it gets ADE's approval card. Its own
+      // accept/decline controls answer it, so no yes/no options ride along.
+      const approval = piDialogBlockedKind(opts, "permission") === "permission";
       const answer = await bridge.request({
         origin: "extension",
         kind: "confirm",
         title: trimmed(title) ?? "Pi extension",
         message: trimmed(message) ?? trimmed(title) ?? "Confirm this action?",
-        options: [
-          { value: "yes", label: "Yes" },
-          { value: "no", label: "No" },
-        ],
+        ...(approval
+          ? { approval: true }
+          : {
+              options: [
+                { value: "yes", label: "Yes" },
+                { value: "no", label: "No" },
+              ],
+            }),
       }, promptOptions(opts));
-      // Dismissal, timeout, and abort all land here as `null` — deny.
-      return answer === "yes";
+      // Dismissal, timeout, and abort all land here as `null` — deny. An
+      // approval card's "allow for this chat" allows this one call: Pi asks
+      // the extension again next time either way.
+      return answer === "yes" || answer === PI_APPROVAL_ALLOW || answer === PI_APPROVAL_ALLOW_SESSION;
     },
     async input(title: string, placeholder?: string, opts?: unknown): Promise<string | undefined> {
       const answer = await bridge.request({

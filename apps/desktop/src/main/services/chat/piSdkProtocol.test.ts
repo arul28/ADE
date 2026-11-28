@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   PI_SDK_PROTOCOL_VERSION,
   normalizePiSdkModelRef,
+  piOAuthRefreshRefusal,
   piSupportedThinkingLevels,
   validatePiSdkWorkerResponse,
   validatePiSdkWorkerResult,
@@ -139,6 +140,23 @@ describe("Pi SDK protocol", () => {
     };
     expect(validatePiSdkWorkerResponse(notice)).toBeNull();
     expect(validatePiSdkWorkerResponse({ ...notice, payload: { ...notice.payload, level: "fatal" } })).toMatch(/level/u);
+  });
+
+  // A refusal shows the provider's sign-in card; a refresh that never got an
+  // answer must not, since signing in again would not fix it.
+  it.each([
+    ["xAI invalid_grant", "OAuth refresh failed for xai: xAI OAuth token refresh failed (HTTP 400): invalid_grant: The refresh token is invalid", "xai"],
+    ["Kimi unauthorized", "Pi SDK send failed: OAuth refresh failed for kimi-coding: Kimi Code token refresh unauthorized (status 401)", "kimi-coding"],
+    ["Anthropic status=400", "OAuth refresh failed for anthropic: HTTP request failed. status=400; url=https://x; body={}", "anthropic"],
+    ["OpenAI failed (403)", "OAuth refresh failed for openai-codex: OpenAI Codex token refresh failed (403): Forbidden", "openai-codex"],
+    ["a revoked token, no status", "OAuth refresh failed for anthropic: refresh_token_reused", "anthropic"],
+    ["a 503", "OAuth refresh failed for xai: xAI OAuth token refresh failed (HTTP 503): server_error", null],
+    ["a timeout", "OAuth refresh failed for anthropic: Anthropic token refresh request failed. details=The operation timed out", null],
+    ["a 429", "OAuth refresh failed for xai: xAI OAuth token refresh failed (HTTP 429): slow down", null],
+    ["no network", "OAuth refresh failed for openai-codex: OpenAI Codex token refresh error: fetch failed", null],
+    ["another failure", "Model refresh failed for xai: invalid_grant", null],
+  ])("reads an OAuth refresh refusal from Pi's words: %s", (_label, text, providerId) => {
+    expect(piOAuthRefreshRefusal(text)).toEqual(providerId ? { providerId } : null);
   });
 });
 

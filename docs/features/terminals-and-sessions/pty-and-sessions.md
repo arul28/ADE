@@ -47,7 +47,7 @@ preview` get a real buffer.
 5. **Swap in DAEX's pinned CLI** (`pty/pinnedProviderCli.ts`): every provider terminal runs DAEX's pinned copy by absolute path, never the one on PATH. It is one late swap, so every parser sees bare words, and the swapped line is never persisted. Self-update switches are disabled. While the pin downloads, the PTY shows a clean shell with a message, holds initial input and types the launch when ready. A plain shell with no command is untouched.
 6. Launch: explicit argv from `buildTrackedCliLaunchCommand` spawns directly (shell fallback on failure); otherwise shell candidates. Command-backed and provider shells use `resolveShellCandidates("clean")` (no rc files). Windows continuations use the structured descriptor, never the stored display string.
 7. A shell gets `args.startupCommand` typed after `startupDelayMs` (clamped 0–1000 ms; Work uses 180 ms).
-8. `initialInput` goes through the [agent CLI input protocol](#agent-cli-input-protocol) after the provider's composer is visible and stable for 600 ms (deadline 60 s for Codex, 20 s for others). A user write cancels a deferred prompt. With `awaitInitialInput`, a readiness failure kills the tree and ends the row `failed`.
+8. `initialInput` goes through the [agent CLI input protocol](#agent-cli-input-protocol) after the provider's composer is visible and stable for 600 ms (deadline 60 s for Codex, 180 s for others, `AGENT_CLI_LAUNCH_READY_TIMEOUT_MS`). CLIs whose free prompt DAEX does not read (Copilot, Kimi, Qwen) use launch-only markers (`providerLaunchReadyMarkerVisible`) read from their real trust, loading and sign-in screens. Any user write cancels a deferred prompt, except a key pressed while a known launch dialog is up (folder trust, Qwen's "Connect a Provider"; `LAUNCH_DIALOG_SCREENS`) before the person typed anything else. A message sent to a CLI a resume just started waits on the same launch markers, up to 60 s for those CLIs and Codex. A prompt that is not sent says so in the terminal, and `start_cli_session` reports a typed prompt as `initialInputPending`, never `initialInputWritten`. Grok takes its first prompt on the command line instead. With `awaitInitialInput`, a readiness failure kills the tree and ends the row `failed`.
 
 **Claude plugin dir.** `withBundledClaudePlugin` adds `--plugin-dir` right
 after the `claude` token (in argv for a direct spawn, inside the `-c` line for
@@ -152,6 +152,17 @@ Never a raw `pty.write(text + "\r")`:
 2. Bracketed paste (`ESC[200~…ESC[201~`).
 3. 64-byte chunks, 5 ms apart.
 4. `\r` after the provider delay (25 ms default, Codex 180 ms, Cursor 500 ms).
+
+Codex is the exception to step 4 (`submitCodexPaste`, `pty/codexPasteSubmit.ts`).
+On Windows it reads a paste key by key, about 1.5 s for 3 KB, and an Enter
+sent before the paste lands joins it: the prompt stays unsent. So the Enter
+waits until the composer shows the paste (its `[Pasted Content N chars]` chip
+or the text's end). For a paste over 1,000 characters (every first prompt,
+which carries DAEX's preamble) the Enter must also clear the composer. It is
+sent once more if not, and after 15 s without the paste the prompt counts as
+not sent. A first prompt also waits for Codex's first OSC 7501 report (up to
+20 s after its composer shows): the composer drawn while Codex starts is
+replaced when its session is up, and an Enter typed into it can be lost.
 
 `typeLineIntoAgentCli` (`chat.typeIntoCli` with `when: "now"`) is kept for
 older clients: no line clear, no readiness wait; it joins the same

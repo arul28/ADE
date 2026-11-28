@@ -2683,8 +2683,17 @@ describe("chatTranscriptRows edge cases", () => {
     expect(rows[0]!.event.entry.query).toBe("typescript patterns");
   });
 
-  it("draws no row for a data-only sources event and lists a web tool's sources as results", () => {
+  it("draws no row for a data-only sources or stored session-meta event and lists a web tool's sources as results", () => {
     const rows = collapseChatTranscriptEvents([
+      {
+        // Every ACP chat stores its config snapshot in the transcript.
+        sessionId: "session-1",
+        timestamp: "2026-09-23T09:59:59.000Z",
+        event: {
+          type: "session_meta_updated",
+          acpConfigSnapshot: { currentModeId: "default", availableModeIds: ["default"], currentModelId: null, availableModelIds: [], configOptions: [] },
+        },
+      },
       {
         sessionId: "session-1",
         timestamp: "2026-09-23T10:00:00.000Z",

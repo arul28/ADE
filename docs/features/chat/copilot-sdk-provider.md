@@ -1,9 +1,15 @@
 # GitHub Copilot SDK provider
 
-Copilot chats run on the official `@github/copilot-sdk`, driving the Copilot
-runtime that SDK ships (pinned and downloaded by DAEX). It is an SDK provider
+Copilot chats run on the official `@microsoft/copilot-sdk` (the 2.x line that
+replaced the deprecated `@github/copilot-sdk`), driving the Copilot runtime
+that SDK ships (pinned and downloaded by DAEX). It is an SDK provider
 like Droid and Cursor, not an ACP provider: DAEX never starts `copilot --acp`.
 The provider id is `copilot`. Terminals run the separate pinned `copilot-cli`.
+A new terminal passes its first prompt as `-i <prompt>` on every platform
+(`shared/cliLaunch.ts`); Copilot holds it until its MCP servers connect. Text
+DAEX types later starts with End, not Ctrl+E (`writeAgentCliInput`): in 1.0.117
+Ctrl+E in an empty composer before the first message opens the "Where should
+this session run?" picker, which swallows what follows.
 
 Read before changing the Copilot branch of `agentChatService.ts`,
 `services/chat/copilotSdk*`, or Copilot permission/model mappings in the
@@ -54,16 +60,29 @@ renderer or iOS.
   standalone runtime's build installs only that package, and the CLI bundle
   inlines the SDK from there. Bump both together; `verify-built-cli.mjs`
   fails a build whose bundles name a package `apps/ade-cli` does not install.
-- `@github/copilot-sdk` 1.0.28 (`apps/desktop/package.json`) ships runtime
-  1.0.105 in `@github/copilot-sdk-<platform>`. DAEX pins it as tool `copilot`
-  (from `package-lock.json`) and downloads it to `~/.ade/tools`; the installer
-  does not carry it. The worker starts it via `RuntimeConnection.forStdio`.
+- `@microsoft/copilot-sdk` 2.0.4 (`apps/desktop/package.json`) ships runtime
+  1.0.117 (SDK protocol 4) in `@microsoft/copilot-sdk-<platform>`. DAEX pins
+  it as tool `copilot` (from `package-lock.json`) and downloads it to
+  `~/.ade/tools`; the installer does not carry it.
+- The worker starts it as a child process with
+  `RuntimeConnection.forSpawnedStdio` (`--headless --no-auto-update
+  --log-level error --stdio`) and client `mode: "coding-agent"`. SDK 2's own
+  default is to load the runtime into the worker process; DAEX never does,
+  since it runs its own pinned runtime with its own env and home.
 - The terminal pin `copilot-cli` (`apps/ade-cli/scripts/pins/copilot-cli.json`)
-  is the same 1.0.105, so chat and terminal run the same Copilot. A bump moves
-  all three: `npm install @github/copilot-sdk@<v>` in `apps/desktop` and in
-  `apps/ade-cli`, then
-  `npm run tools:manifest` and `npm run tools:pin -- copilot-cli <runtime>` in
-  `apps/ade-cli` (the SDK's `package.json` names `copilotCliVersion`).
+  is 1.0.117 too, so a chat and a terminal run the same Copilot. The runtime
+  must stay the version its SDK names (the SDK's `package.json`
+  `copilotCliVersion`); move `copilot-cli` to that version with a chat bump.
+  Both share `~/.copilot`, so a session one wrote can be continued in the
+  other; that is the pairing to check after a bump.
+- A chat bump is `npm install @microsoft/copilot-sdk@<v>` in `apps/desktop` and
+  in `apps/ade-cli`, then `npm run tools:manifest` in `apps/ade-cli`; a terminal
+  bump is `npm run tools:pin -- copilot-cli <v>`.
+- SDK 2 groups session options (`inference`, `permissions`, `interaction`,
+  `mcp`, `events`, `tools`, `state`, `filesystem`, `instructions`, `skills`,
+  `github`); the worker's `sessionConfig` is the one place that builds them.
+  Upstream's migration guide is `docs/v2-breaking-changes.md` in
+  `microsoft/copilot-sdk`.
 - Download happens at launch / `daex serve` when the machine shows signs of
   Copilot (CLI, token env, `~/.copilot`, `gh auth`), else on first status hit or
   first chat/task. See
@@ -109,15 +128,27 @@ renderer or iOS.
   hidden.
 - Window = prompt budget per tier from `billing.tokenPrices` (long tier from
   `longContext`), else `capabilities.limits`.
-- Effort comes only from the model's `supportedReasoningEfforts`. Model, effort
-  and context tier change live via `session.setModel(...)`; no restart.
+- Effort comes only from the model's `supportedReasoningEfforts`. Since SDK
+  1.0.34 these are the model's own strings (low through max, and `none` or
+  `minimal` where a model lists them), and the worker passes on whatever level
+  the chat holds; the chat only holds a level its model lists. The terminal
+  passes the same level as `--reasoning-effort` (Claude's `ultracode` becomes
+  `xhigh`). Model, effort and context tier change live via
+  `session.setModel(...)`; no restart.
 - **Served-model notice.** When the reply's model differs from the picked one,
   one notice per served model ("Copilot used <served>, not <picked>…"), or the
   switch reason from `session.model_change.cause`. Never for Auto.
 - **Context tier** (`copilotContextTier`: `default` | `long_context`) is kept
   only on rows listing `long_context`. The chip toggles it.
-- **Auto profile** (`copilotAutoTier`: Efficiency, Balance, Intelligence)
-  replaces the effort picker on Auto. Sent as `capi: { autoTier }` on
+- **Auto profile** (`copilotAutoTier`: Standard, which is `balance`, and
+  Intelligence) replaces the effort picker on Auto. Copilot retired Efficiency:
+  runtime 1.0.112 answers a saved one with "The Auto preference "Efficiency" is
+  no longer available, so Auto now uses its default preference, "Standard"",
+  and refuses it live; 1.0.117 accepts it at open and moves the session back
+  to its default at once. DAEX moves a saved `efficiency` to `balance`
+  (`normalizeCopilotAutoTier`). Fusion High and Max (`hydrafusion`,
+  `hydrafusion-max`, or SDK 2's `fusionTier`) are plan-gated and not offered.
+  Sent as `github.capi.autoTier` on
   create/resume; live via `session.setAutoTier`. A `pending` answer shows
   "Applies from the next message"; `session.auto_tier_switch_failed` restores
   the last confirmed profile.
@@ -128,23 +159,60 @@ renderer or iOS.
 |---|---|
 | Plan | Session mode `plan`, approvals manual. Leaving plan shows DAEX's plan-approval card; approving picks Copilot's recommended action (never Autopilot) and moves the chat to Ask. |
 | Ask (default) | Every request → approval card: Allow once / Allow for this session / Deny. |
-| Assisted | Copilot's safety model attaches a recommendation; DAEX auto-approves only `approve`, everything else goes to the card. Unavailable plan → Ask, with a notice. |
+| Assisted | Copilot's safety model attaches a recommendation; DAEX auto-approves only `approve`, everything else goes to the card. Unavailable plan → Ask, with a notice. When the reviewer itself fails (`recommendation: "error"`; intermittent on runtime 1.0.117, the next session's reviewer answered), the request goes to the card and the chat says so once per session. |
 | Auto-edit | Reads and writes inside the lane worktree approved; everything else asks. |
 | Full-auto | Approved once each; `managedApprovalRequired` still asks. |
 
 Shared ladder: Plan → `plan`, Ask → `default`, Assisted and Auto-edit → `edit`,
 Full-auto → `full-auto`.
 
+The level's Copilot permission mode (manual, assisted or allow-all) goes out
+with session create and resume (`permissionMode`), so a resumed session never
+starts a turn in the mode it was saved with. Plan's session mode, and the check
+of what Copilot accepted, still follow once the session is open.
+
+**Read-only commands still ask in Ask.** Copilot says it runs commands it
+recognizes as read-only without asking, but on Windows (PowerShell) `git
+status`, `git log`, `ls`, `Get-ChildItem` and `Get-Content` all reached DAEX's
+card in live checks on runtimes 1.0.112 and 1.0.117; Copilot marked each one
+`readOnly: false`. macOS and Linux shells were not checked.
+
 - **Allow for this session** appears only when Copilot can remember it
   (`canOfferSessionApproval` plus a `promptRequest` to scope the rule). The
   label names the scope, since `read`/`write`/`memory` rules cover the whole
   kind.
+- A URL prompt can also offer the whole site when Copilot sends a
+  `parentDomainPattern` (`copilotParentDomainApproval`): one more button, "Allow
+  *.example.com for this session", which approves the registrable domain and its
+  subdomains for this session only. Copilot leaves it out for IP addresses,
+  private names, public suffixes and sandbox bypass, and so does DAEX. From the
+  CLI, `daex chat pending --text` lists the card's choices and `daex chat
+  respond <chat> --option <number or label>` picks one (accept plus the pick, as
+  the phone sends it).
+- **A person's answer is labeled as theirs.** When a person answers a
+  permission, question, plan or MCP form card through `chat.respondToInput` (the
+  desktop card, a phone's question answer, a reply on Linear), the worker sends
+  it with the SDK's `createAttributedResult` (`source: "human_response"`), and
+  Copilot records `permission.completed` `decisionSource: "human_response"`;
+  Assisted treats that as the person's own authority. DAEX's automatic
+  approvals (Auto-edit, Full-auto, an Assisted `approve`), cancels, timeouts and
+  fallbacks go back unlabeled, and so does any answer an agent gives: a stamped
+  agent or CTO caller of `chat.respondToInput`, and every answer through
+  `approveToolUse`, which agents reach unstamped. The phone's approve buttons
+  use `chat.approve`, which is that path, so they are unlabeled too.
 - Questions → `onUserInputRequest` → question card. MCP elicitation →
   `onElicitationRequest` → question card (form fields, or URL with
   Accept/Decline).
 - **Rate limits.** `onAutoModeSwitchRequest` asks "Switch to Auto", "Always
   switch to Auto" or "Wait for the limit"; the error (and usage-limit resume)
   shows only if the user waits.
+- **"Copilot can't use <model> on this account."** The chat's model is not in
+  the account's model list. Runtime 1.0.117 opens the session and fails the
+  first send with `Execution failed: Model "…" is not available.`, with or
+  without an effort; 1.0.112 refused at open with "does not support reasoning
+  effort configuration" when the chat had an effort. DAEX shows this line for
+  both
+  (`copilotModelUnavailableMessage`) and does not report it to Sentry.
 - A live setting change Copilot refuses closes the session (conversation kept);
   the next message reopens it. A change to a stricter level stops a running turn
   at once.
@@ -155,7 +223,11 @@ Shared goal state with Claude's `/goal`. `/goal <objective>` sends the turn in
 Autopilot (`agentMode: "autopilot"`); `/goal` shows it; `/goal clear` clears it
 and interrupts. Plan and Ask refuse ("Copilot goals need Auto-edit or
 higher…"). `session.task_complete` posts "Goal reached" or "Goal blocked" (also
-on abort `autopilot_credit_limit`), with an OS notification and phone push.
+on abort `autopilot_credit_limit`), with an OS notification and phone push. A
+blocked goal gets a second line from the event's `blocker` and
+`blockedActions` when Copilot sends them (`copilotGoalBlockedDetail`), such as
+"Copilot stopped because a permission it asked for was denied. Blocked: shell
+commands."
 
 ## Turns and events
 
@@ -167,6 +239,10 @@ on abort `autopilot_credit_limit`), with an OS notification and phone push.
   - A full `assistant.message` is skipped when its deltas streamed.
   - `tool.execution_complete` `fileEdits` → file-change rows with diffs from
     `result.detailedContent`; write approvals also carry a `diff`.
+  - A running shell call's `tool.shell_output` chunks (append-only; runtime
+    1.0.117 no longer sends the cumulative `tool.execution_partial_result`)
+    are joined per call, so the live row shows the output so far (its last
+    64,000 characters); the finished call's result replaces it.
   - `session.todos_changed` → re-read via `rpc.plan.readSqlTodos()`.
   - `session.usage_info` drives the context meter.
   - `session.error` is classed by `errorType`, then `errorCode`, then HTTP
@@ -212,8 +288,8 @@ server in the user's Copilot config (fail closed if unlistable),
   message they would spend a request). The menu lists `commands.list`; before
   the runtime opens, a built-in list plus project prompt/skill files stand in.
   Output commands (`/context`, `/usage`, …) show as the reply with no model
-  request; prompt-building commands (`/review`, `/plan`, a skill) send that
-  prompt.
+  request; prompt-building commands (`/review`, `/rubber-duck`, `/plan`, a
+  skill) send that prompt.
 - DAEX-owned commands answer with where DAEX does it and are not in the menu:
   `/model`, `/permissions`, `/allow-all`, `/autopilot`, `/cwd`, `/rename`,
   `/every`, `/loop`, `/after`, `/remote`. Mid-turn, only commands Copilot
@@ -241,13 +317,22 @@ server in the user's Copilot config (fail closed if unlistable),
 - **Fork** (Copilot → Copilot) uses the SDK's session fork, cut at the next
   top-level user message after the chosen turn; refused mid-turn. Same-machine
   handoff fork is offered; cross-machine fork is not.
+- **Journal checkpoints.** Runtime 1.0.112 and later can split a long session's event log
+  into numbered archives and a replay head whose records carry `checkpoint:
+  true` (copies, not new turns). Fork boundaries and the turn-to-event mapping
+  skip those copies, so a turn that lives only in an archive is refused with
+  "fork the full chat instead" rather than forked at a copy. Session import
+  reads `events.jsonl` with its checkpoint copies kept: that file is the replay
+  head, which Copilot says is the view for previews, and the archives
+  (`session.journal_link` `previousFile`) are not followed.
 
 ## CLI
 
 `daex chat create` / `daex new chat`: `--copilot-permission-mode`
 (`plan|ask|assisted|auto-edit|full-auto`), `--copilot-context-tier`
 (`default|long_context`), `--copilot-auto-tier`
-(`efficiency|balance|intelligence`). Errors with another provider.
+(`balance|intelligence`; a retired `efficiency` is still accepted and moved to
+`balance`). Errors with another provider.
 
 ## Session import
 

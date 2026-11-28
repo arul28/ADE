@@ -109,7 +109,7 @@ export function latestChatSignInFailure({
   provider: string | null | undefined;
   events: AgentChatEventEnvelope[];
   turnActive?: boolean;
-}): { provider: string; eventKey: string } | null {
+}): { provider: string; eventKey: string; signInTarget?: string } | null {
   if (!provider || turnActive) return null;
   let sawFailedTurnBoundary = false;
   for (let index = events.length - 1; index >= 0 && index >= events.length - 80; index -= 1) {
@@ -124,7 +124,15 @@ export function latestChatSignInFailure({
     if (agent) {
       // A tool's own CLI being signed out is not the chat's provider.
       if (agent !== provider) return null;
-      return { provider, eventKey: `${envelope.sequence ?? index}:${envelope.timestamp ?? ""}` };
+      // The provider inside the agent that needs the sign-in (Pi's xAI).
+      const signInTarget = event.type === "error" && typeof event.errorInfo === "object"
+        ? event.errorInfo?.agentCli?.signInTarget?.trim()
+        : undefined;
+      return {
+        provider,
+        eventKey: `${envelope.sequence ?? index}:${envelope.timestamp ?? ""}`,
+        ...(signInTarget ? { signInTarget } : {}),
+      };
     }
     if (isSuccessfulConversationBoundary(event)) return null;
     if (event.type === "status" && event.turnStatus === "started") return null;
