@@ -1451,6 +1451,10 @@ async function handleStages(request: Request, env: CloudEnv, row: LaunchRow, now
   if (state === undefined || (body.stages !== undefined && !stages) || signIn === undefined && body.signIn !== undefined) return badRequest(UNREADABLE_REQUEST_MESSAGE);
   // A launch waits on a sign-in only while it names one; any other state clears it.
   if (state === "waiting_for_sign_in" && !signIn) return badRequest("A launch waiting for a sign-in names the sign-in.");
+  // One wait per try: a brain that restarts mid-wait starts its own clock again, but the end
+  // already stored holds (a Retry clears it). The step's charge and its sweep read this end.
+  const storedEnd = state === "waiting_for_sign_in" ? signInOfRow(row)?.expiresAt : undefined;
+  if (signIn && typeof storedEnd === "number" && Number.isFinite(storedEnd) && (typeof signIn.expiresAt !== "number" || signIn.expiresAt > storedEnd)) signIn.expiresAt = storedEnd;
   const signInJson = state === "waiting_for_sign_in" ? JSON.stringify(signIn) : null;
   // A finished launch stays finished: a report that left the computer before the last one can land after it.
   if (row.state === "done" && state !== "done") return fail("launch_closed", "This launch already finished.", 409);
