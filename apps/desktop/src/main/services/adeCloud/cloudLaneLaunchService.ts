@@ -31,6 +31,7 @@ import type {
 import { AdeExpectedError } from "../../../shared/expectedError";
 import { getErrorMessage } from "../shared/utils";
 import { CloudCreateCancelled, normalizeCloudMachineName } from "./cloudMachineCreator";
+import { lookUpCloudInstance } from "./cloudPendingCreates";
 import { createCloudLaneComputerStages } from "./cloudLaneComputerStages";
 import { CLOUD_AUTO_SIZE, cloudAutoSizeSentence } from "../../../../../account-directory/src/cloud/contract";
 import { launchFileName } from "./cloudLaunchFileCopies";
@@ -466,11 +467,16 @@ export function createCloudLaneLaunchService(deps: CloudLaneLaunchDeps) {
     const now = Date.now();
     if (now - (computerGoneCheckedAt.get(launchId) ?? 0) < COMPUTER_GONE_CHECK_MS) return;
     computerGoneCheckedAt.set(launchId, now);
-    // The account's list, not a read of the one computer: a 404 also comes
-    // when the account has lost ADE Cloud, while a list that answers and
-    // leaves it out means it is gone. A list that fails proves nothing.
-    const instances = await (await providerClient()).listInstances();
-    const gone = !instances.some((instance) => instance.id === instanceId && instance.status !== "deleted");
+    // The account's list first: a 404 alone also comes when the account has
+    // lost ADE Cloud, so a list that answers must leave it out. One list
+    // proves nothing on its own either (a kept or partial answer), so the
+    // computer's own read must agree: not found or deleted. A read that fails
+    // proves nothing.
+    const client = await providerClient();
+    const instances = await client.listInstances();
+    if (instances.some((instance) => instance.id === instanceId && instance.status !== "deleted")) return;
+    const found = await lookUpCloudInstance(client, instanceId, logger);
+    const gone = found === null || found?.status === "deleted";
     if (!gone || records.get(launchId) !== record || isSettled(record)) return;
     record.snapshot.cloud.computerGone = true;
     stopFollowing(launchId);

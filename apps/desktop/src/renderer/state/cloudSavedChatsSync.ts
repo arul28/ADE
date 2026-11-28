@@ -321,9 +321,11 @@ export async function refreshCloudSavedChats(context: SavedChatsContext): Promis
       // computer exists, or a live entry in the computer list, outweighs a delete.
       const answers = rows.flatMap((row) => (!row.savedOnMachineKey && row.computer ? [row.computer] : []));
       const told = answers.find((answer) => answer.state === "exists") ?? answers[0] ?? null;
+      // A row that says the computer exists outweighs a computer list that lacks it: one short or
+      // kept list read must never send a stopped computer's next message to a new computer.
       const gone = goneMachineKeys.has(machineKey.toLowerCase())
         || (told?.state === "deleted" && !box)
-        || (cloudBoxes != null ? !box : !told && !connection && cloudLaneIndexFresh() && !laneComputer);
+        || (told?.state !== "exists" && (cloudBoxes != null ? !box : !told && !connection && cloudLaneIndexFresh() && !laneComputer));
       // A lane's own computer reads as ADE Cloud, asleep or awake, as the live
       // list names it; its connection keeps the lane name it was made with.
       machineFacts.set(machineKey, { connection, gone, name: laneComputer ? ADE_CLOUD_NAME : box?.name ?? null, laneComputer: laneComputer != null });

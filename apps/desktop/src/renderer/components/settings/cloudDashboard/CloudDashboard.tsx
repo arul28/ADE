@@ -183,6 +183,12 @@ export function CloudDashboard({ account, machines }: { account: CloudAccountSta
     () => new Set(lanes.flatMap((lane) => [lane.machine?.lane?.laneId, lane.without?.laneId]).filter((id): id is string => Boolean(id))),
     [lanes],
   );
+  // Computers that still exist hold their own work (a Mac's drive, a Linux disk): their saves at rest are not
+  // lost work, so the card leaves them out. Unread computers (the web with none online) leave nothing out.
+  const liveMachineKeys = useMemo(
+    () => (computersUnread ? null : new Set(list.flatMap((machine) => (machine.machineKey ? [machine.machineKey.toLowerCase()] : [])))),
+    [computersUnread, list],
+  );
   const selectedJob = selected?.instanceId ? cloudLaneJobFor(jobs, { instanceId: selected.instanceId, laneId: selected.machine?.lane?.laneId ?? null }) : null;
   const otherJobs = useMemo(() => [...jobs.values()].filter((job) => cloudLaneJobVisible(job) && job.phase !== "online"
     && job.jobId !== selectedJob?.jobId), [jobs, selectedJob?.jobId]);
@@ -358,7 +364,7 @@ export function CloudDashboard({ account, machines }: { account: CloudAccountSta
           "Providers on ADE Cloud" below this page instead. The web app reads
           the agent limits from the account; on a server without that route
           they need a connected computer (an ADE Cloud one will do). */}
-      <CloudSavedLaneWorkCard shownLaneIds={shownLaneIds} />
+      <CloudSavedLaneWorkCard shownLaneIds={shownLaneIds} liveMachineKeys={liveMachineKeys} />
       {ownComputer ? (
         <div className="adecd-pair">
           <div className="adecd-stack">

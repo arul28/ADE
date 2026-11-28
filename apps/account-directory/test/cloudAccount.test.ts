@@ -355,6 +355,21 @@ function provide(data: Harness, id = INSTANCE, status = "running", metadata: Rec
   return instance;
 }
 
+/** The Workers Cache API, one store per cache name: what every Worker on one subdomain may share. */
+function shareCaches(): void {
+  const stores = new Map<string, Map<string, string>>();
+  vi.stubGlobal("caches", {
+    open: async (name: string) => {
+      const store = stores.get(name) ?? new Map<string, string>();
+      stores.set(name, store);
+      return {
+        match: async (url: string) => (store.has(url) ? new Response(store.get(url)) : undefined),
+        put: async (url: string, response: Response) => { store.set(url, await response.text()); },
+      };
+    },
+  });
+}
+
 const usedMilli = (data: Harness, user = OWNER): number => data.row("select used_milli from cloud_accounts where user_id = ?", user).used_milli as number;
 const meteredMilli = (data: Harness, id = INSTANCE): number => Number(data.row("select coalesce(sum(metered_milli), 0) as total from cloud_computer_days where instance_id = ?", id).total);
 const computer = (data: Harness, id = INSTANCE): Row => data.row("select * from cloud_computers where instance_id = ?", id);
@@ -691,6 +706,56 @@ describe("ADE Cloud account", () => {
       expect(list.data).toEqual([]);
       expect(harness.rows("select user_id from cloud_computers where instance_id like 'pending:%'")).toEqual([{ user_id: OWNER }]);
     }],
+    // The computer list's few-second copy (`instanceListCache.ts`) never answers a list this server didn't read.
+    ...([
+      ["another environment's server wrote the list first", () => {
+        harness.env.CLOUD_ENVIRONMENT = "production";
+        harness.net.instances.delete(INSTANCE);
+      }, () => {
+        provide(harness);
+        harness.env.CLOUD_ENVIRONMENT = "development";
+      }, [INSTANCE]],
+      ["a Mac was adopted after the list was kept", () => {
+        Object.assign(harness.env, { NOMAC_API_KEY: "nmk_test", MAC_COMPUTERS: "all" });
+      }, () => {
+        // An adoption keeps the row's old times, so the read after it is not a fresh one.
+        seedComputer(harness, {
+          instance_id: "mac0123456789abcdef0123456789abcdef", provider: "nomac", os: "mac", type: "mac", status: "stopped", status_changed_at: NOW - HOUR,
+          awake_since: null, mac_state: "stopped", mac_session_id: "ses_mac", machine_key: "mk-mac",
+        });
+      }, [INSTANCE, "mac0123456789abcdef0123456789abcdef"]],
+      ["the provider answered a list without its data", () => {
+        harness.net.once.push({ match: /GET .*\/instances$/, reply: harness.net.reply({}) });
+      }, () => {}, [INSTANCE]],
+      // A provider whose key is missing while the account has computers of its kind: a failed read, never an empty part.
+      ["the Linux provider's key is missing while the account has a Linux computer", () => {
+        Object.assign(harness.env, { NOMAC_API_KEY: "nmk_test", MAC_COMPUTERS: "all", AGENT37_API_KEY: undefined });
+      }, () => {}, 503],
+      ["the Mac provider's key is missing while the account has a Mac", () => {
+        seedComputer(harness, {
+          instance_id: "mac0123456789abcdef0123456789abcdef", provider: "nomac", os: "mac", type: "mac", status: "stopped", status_changed_at: NOW - HOUR,
+          awake_since: null, mac_state: "stopped", machine_key: "mk-mac",
+        });
+      }, async () => {
+        // The tick neither takes the Mac for gone (Agent 37 answers 404 for its id) nor closes its row.
+        await harness.tick();
+        expect(computer(harness, "mac0123456789abcdef0123456789abcdef").deleted_at).toBeNull();
+      }, 503],
+    ] as Array<[string, () => void, () => void | Promise<void>, string[] | number]>).map(([label, before, between, listed]): [string, () => Promise<void>] => [
+      `the computer list is never an earlier answer this server can't stand by: ${label}`, async () => {
+        shareCaches();
+        seedComputer(harness, { status_changed_at: NOW - HOUR });
+        provide(harness);
+        before();
+        const ids = async () => {
+          const answer = await harness.send(OWNER, "GET", "/cloud/instances");
+          return answer.ok ? ((await answer.json()) as { data: Array<{ id: string }> }).data.map((entry) => entry.id).sort() : answer.status;
+        };
+        await ids();
+        await between();
+        expect(await ids()).toEqual(listed);
+      },
+    ]),
     ["a copy the provider timed out on keeps its slot", async () => {
       seedComputer(harness);
       provide(harness);

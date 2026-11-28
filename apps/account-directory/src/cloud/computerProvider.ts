@@ -12,8 +12,10 @@ import {
   createMac,
   deleteMac,
   execMac,
+  isMacRow,
   listMacInstances,
   macInstanceOf,
+  macInstancesOf,
   macMetadataOf,
   macRowOf,
   macUnavailableError,
@@ -40,12 +42,24 @@ export function createComputerProvider(env: CloudEnv, fetcher: typeof fetch = fe
     throw new CloudProviderError("DAEX Cloud can't do that right now. Try again in a moment.", "no_provider_key", 503);
   };
   const L = (): CloudProvider => linux ?? noLinux();
+  /**
+   * Whether live computers of one kind exist (`rows`, one account's; else every account's): a kind whose key is
+   * missing then can't be read, and its part of a list is a failed read, never an empty one.
+   */
+  const hasLive = async (mac: boolean, rows?: readonly ComputerRow[]): Promise<boolean> => {
+    if (rows) return rows.some((row) => row.deleted_at == null && isMacRow(row) === mac);
+    const found = await env.DB.prepare(`select 1 as n from cloud_computers where deleted_at is null and ${mac ? "provider = 'nomac'" : "coalesce(provider, '') <> 'nomac'"} limit 1`)
+      .first<{ n: number }>();
+    return found != null;
+  };
   const rows = new Map<string, Promise<ComputerRow | null>>();
   const macOf = (id: string): Promise<ComputerRow | null> => {
-    if (!hasMac || !looksLikeMacId(id)) return Promise.resolve(null);
+    if (!looksLikeMacId(id)) return Promise.resolve(null);
     let found = rows.get(id);
     if (!found) {
-      found = macRowOf(env, id);
+      // With no NoMac key a Mac's row still claims its id: every call on it is refused (503), never sent to
+      // Agent 37, whose 404 would read as the Mac gone (a read's `markGone`, the tick's `confirmGone`).
+      found = macRowOf(env, id).then((row) => (row && !hasMac ? noLinux() : row));
       rows.set(id, found);
     }
     return found;
@@ -61,9 +75,15 @@ export function createComputerProvider(env: CloudEnv, fetcher: typeof fetch = fe
   };
 
   const router: CloudProvider = {
-    async listInstances() {
-      const [linuxList, macs] = await Promise.all([linux ? linux.listInstances() : Promise.resolve([]), hasMac ? listMacInstances(env) : Promise.resolve([])]);
-      return [...linuxList, ...macs];
+    // Only Agent 37's list is ever kept (`keep`): a Mac is read from this Worker's rows each time, so one just adopted is never missing.
+    // `scope`: the caller's own rows hold its account's Macs, so none is read again (every poll comes here).
+    async listInstances(keep, scope) {
+      // A missing key with live computers of its kind is a failed read: an empty part would hide them, and a client
+      // or the tick would take them for gone.
+      if ((!linux && await hasLive(false, scope?.rows)) || (!hasMac && await hasLive(true, scope?.rows))) noLinux();
+      const macs = !hasMac ? Promise.resolve([]) : scope ? Promise.resolve(macInstancesOf(scope.rows)) : listMacInstances(env);
+      const [linuxList, macList] = await Promise.all([linux ? linux.listInstances(keep) : Promise.resolve([]), macs]);
+      return [...linuxList, ...macList];
     },
     async getInstance(id) {
       const row = await fresh(id);
@@ -159,7 +179,12 @@ export function createComputerProvider(env: CloudEnv, fetcher: typeof fetch = fe
       if (policy === "deny-all") await stopMac(env, row, Date.now(), "blocked");
       rows.delete(id);
     },
-    usage: (window) => (linux ? linux.usage(window) : Promise.resolve({ instances: [] })),
+    // No Agent 37 key: no Linux minutes to read, unless Linux computers exist (then the read failed, and says so).
+    usage: async (window) => {
+      if (linux) return linux.usage(window);
+      if (await hasLive(false)) noLinux();
+      return { instances: [] };
+    },
     async instanceEvents(id) {
       if (await macOf(id)) return [];
       return L().instanceEvents(id);
