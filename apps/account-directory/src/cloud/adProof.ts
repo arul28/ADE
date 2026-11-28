@@ -1,5 +1,5 @@
 import type { CloudWaitUntil } from "./analytics";
-import { adContextFor, cloudNetworkOf, computerRatesMilli, countAdProof, noteCloudNetworkProof, noteUnverified } from "./adPrice";
+import { adContextFor, adsOnOf, cloudNetworkOf, computerRatesMilli, countAdProof, noteCloudNetworkProof, noteUnverified } from "./adPrice";
 import type { CloudAdProofAnswer } from "./contract";
 import { blockedReason, freeModelAdGate, honorGpc, ownCloudComputer, ownLivePhone, type GravityEnv } from "./gravity";
 import { ROW_ID, UNREADABLE_REQUEST_MESSAGE, badRequest, fail, json, readJson, shortString } from "./http";
@@ -85,7 +85,7 @@ async function proveSent(
     if (blocked === "country") return refused("no_ads_here");
     if (blocked) return refused("ads_off");
     const consent = await honorGpc(env, account, await readConsent(env, userId), who, now);
-    if (!yesHolds(env, consent, who) || consent.notice_seen_at == null) return refused("ads_off");
+    if (!yesHolds(env, consent, who) || !adsOnOf(consent, account)) return refused("ads_off");
   }
   const computer = await ownCloudComputer(env, userId, input.instanceId);
   const place = computer ? await chatPlace(env, userId, input.chatId, computer.instance_id) : null;
@@ -159,7 +159,7 @@ export async function firstMessageRate(env: GravityEnv, account: AccountRow, siz
     const who = sponsoredRequester(proof.request);
     if (await blockedReason(env, account, who.country, undefined, true)) return null;
     const consent = await honorGpc(env, account, await readConsent(env, account.user_id), who, now);
-    if (!yesHolds(env, consent, who) || consent.notice_seen_at == null) return null;
+    if (!yesHolds(env, consent, who) || !adsOnOf(consent, account)) return null;
     if (await messageCounted(env, account.user_id, proof.messageId)) return null;
     const asn = requestNetwork(proof.request);
     const network = await cloudNetworkOf(env, account.user_id, asn, now);

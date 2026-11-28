@@ -4510,7 +4510,8 @@ export type CloudFullPriceWork = (typeof CLOUD_FULL_PRICE_WORK)[number];
 /**
  * Why a computer or the iPhone has the full price now, one line in the price
  * row ("Full price: a CLI session runs here"):
- * - `ads_off`: ads are off for the account (or it hasn't seen the notice).
+ * - `ads_off`: ads are off for the account (or it hasn't seen the notice; on
+ *   Free a yes from before Pricing v3 counts as seen).
  * - `no_ads_here`: the person's country (this request's) has no ads.
  * - `not_in_use`: no message sent and no finished reply in its chats within
  *   the window (`CloudAdsState.windowMinutes`).
@@ -4546,11 +4547,16 @@ export type CloudComputerPrice = CloudPrice & { instanceId: string };
 export type CloudAdsState = {
   /** This request's country has ads (US, Canada, the UK, Australia). False: show no second price and nothing about ads. */
   available: boolean;
-  /** Ads are on for the account now: a yes that holds here and the notice seen. */
+  /**
+   * Ads are on for the account now: a yes that holds here and the notice
+   * seen. On Free a yes given before Pricing v3 counts as the notice seen
+   * (`adsOnOf`), for the price, its proofs and its ads alike; `noticeSeen`
+   * stays false until the person answers the notice.
+   */
   on: boolean;
   /** This region starts with ads on (the US outside California): the notice tells, instead of asking. */
   startsOn: boolean;
-  /** The account saw the ads notice (one answer on every device). No ad shows before it. */
+  /** The account saw the ads notice (one answer on every device). No ad shows before it, except under `on`'s Free rule; the apps still show it once. */
   noticeSeen: boolean;
   /** The ad price's discount, in percent (`ad_discount_pct`). */
   discountPct: number;

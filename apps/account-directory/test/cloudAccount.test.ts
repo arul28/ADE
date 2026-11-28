@@ -7440,10 +7440,10 @@ describe("Pricing v3's ad price", () => {
   const HOME = 7922;
   const CLOUD_NET = 24940;
   const setting = (key: string, value: string) => harness.exec("insert or replace into cloud_settings (key, value, updated_at) values (?, ?, ?)", key, value, NOW - DAY);
-  const from = (asn: number) => (method: string, path: string, body?: Row) => {
+  const from = (asn: number) => (method: string, path: string, body?: Row, headers: Record<string, string> = {}) => {
     const request = new Request(`https://directory.test${path}`, {
       method,
-      headers: { authorization: `Bearer ${tokens[OWNER]}`, "content-type": "application/json", "cf-connecting-ip": "203.0.113.7" },
+      headers: { authorization: `Bearer ${tokens[OWNER]}`, "content-type": "application/json", "cf-connecting-ip": "203.0.113.7", ...headers },
       ...(body ? { body: JSON.stringify(body) } : {}),
     });
     Object.defineProperty(request, "cf", { value: { country: "US", regionCode: "TX", asn } });
@@ -7622,6 +7622,50 @@ describe("Pricing v3's ad price", () => {
     expect(onAd()).toBe(true);
   });
 
+  it("on Free a yes from before Pricing v3 counts as the notice seen for every proof, the notice still shows once and its no turns ads off at once; on a paid plan the yes waits for the notice", async () => {
+    const V3 = { [CLOUD_PRICING_HEADER]: CLOUD_PRICING_VERSION };
+    const inner = globalThis.fetch;
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input instanceof Request ? input.url : input);
+      if (!/trygravity\./.test(url)) return inner(input as RequestInfo, init);
+      const ad = { adText: "Serverless Postgres.", title: "Neon", brandName: "Neon", cta: "Try Neon", url: "https://neon.tech", clickUrl: "https://api.trygravity.ai/track/click?p=1", impUrl: "https://api.trygravity.ai/ack?p=1" };
+      return new Response(JSON.stringify([ad]), { status: 200, headers: { "content-type": "application/json" } });
+    });
+    harness.exec("update cloud_sponsored_consent set notice_seen_at = null where user_id = ?", OWNER);
+    seedComputer(harness, { multiplier_milli: 500 });
+    provide(harness);
+    saveChat("chat-1");
+    const ads = async () => ((await (await fromHome("GET", "/cloud/account", undefined, V3)).json()) as CloudAccountState).pricing?.ads;
+    const card = async (turnId: string) => (await fromHome("POST", "/cloud/sponsored/ad", {
+      instanceId: INSTANCE, chatId: "chat-1", turnId, device: { type: "desktop", os: "macos", osVersion: "15.1", ua: "ADE/1.2.133" },
+      messages: [{ role: "user", content: "set up a database" }, { role: "assistant", content: "Use Postgres." }],
+    }, V3)).json() as Promise<{ ad: Row | null; reason?: string }>;
+    const proofs = () => harness.rows("select turn_id from cloud_ad_proofs order by turn_id").map((row) => row.turn_id);
+
+    // The read says ads are on, and the notice is still due (the app shows it once in the chat).
+    expect(await ads()).toMatchObject({ on: true, noticeSeen: false });
+    // The person's message and the reply's ad are proofs: the Small runs at the price with ads.
+    expect(await sent({ messageId: "m-1" })).toEqual({ counted: true });
+    expect(priced()).toEqual({ rate: 0, adFull: 500 });
+    expect((await card("turn-1")).ad).toMatchObject({ brand: "Neon" });
+    expect(proofs()).toEqual(["msg:m-1", "turn-1"]);
+
+    // "Turn off ads" on the notice: off at once, the notice seen, the full price.
+    expect((await fromHome("PUT", "/cloud/sponsored/consent", { consent: "declined", noticeSeen: true }, V3)).status).toBe(200);
+    expect(await ads()).toMatchObject({ on: false, noticeSeen: true });
+    expect(priced()).toEqual({ rate: 500, adFull: null });
+    expect(await sent({ messageId: "m-2" })).toEqual({ counted: false, reason: "ads_off" });
+    expect(await card("turn-2")).toEqual({ ad: null, reason: "consent" });
+
+    // On a paid plan the same yes waits for the notice: no proof, no ad.
+    harness.exec("update cloud_sponsored_consent set consent = 'granted', notice_seen_at = null where user_id = ?", OWNER);
+    harness.exec("update cloud_accounts set plan = 'paid', paid_plan = 'pro', stripe_customer_id = 'cus_1', stripe_subscription_id = 'sub_1', stripe_status = 'active' where user_id = ?", OWNER);
+    expect(await ads()).toMatchObject({ on: false, noticeSeen: false });
+    expect(await sent({ messageId: "m-3" })).toEqual({ counted: false, reason: "ads_off" });
+    expect(await card("turn-3")).toEqual({ ad: null, reason: "notice" });
+    expect(proofs()).toEqual(["msg:m-1", "turn-1"]);
+  });
+
   it("a window's end moved in the tick is charged once: the rest of the tick reads the rate and stretch it wrote", async () => {
     // A Medium at the price with ads for 6 hours; its window ended a minute ago.
     seedComputer(harness, { cpu: 4, memory_gb: 8, awake_since: clock - 6 * HOUR, status_changed_at: clock - 6 * HOUR, last_awake_at: clock - 6 * HOUR });
@@ -7651,7 +7695,8 @@ describe("Pricing v3's ad price", () => {
 
   // A new lane's first message, from a person, is its new computer's proof: before the hours check, and for the price from the first minute.
   const LAUNCH_ID = "0b7c2f4e-9a51-4d0e-8c1a-3f6b2d9e7a10";
-  type FirstCase = { path: "launch" | "create" | "create-old" | "resting"; plan?: "pro"; size?: "medium"; zero?: boolean; madeBy?: Row; adsOff?: boolean; v3Off?: boolean };
+  // `consent`: "v2", a yes from before Pricing v3 with no notice seen yet; "none", never asked.
+  type FirstCase = { path: "launch" | "create" | "create-old" | "resting"; plan?: "pro"; size?: "medium"; zero?: boolean; madeBy?: Row; adsOff?: boolean; v3Off?: boolean; consent?: "v2" | "none" };
   it.each<[string, FirstCase, number, { rate: number; adFull: number | null } | null, boolean]>([
     ["a launch, Free with ads on, credits left", { path: "launch" }, 201, { rate: 0, adFull: 500 }, true],
     ["a launch, Free with ads on, 0 credits", { path: "launch", zero: true }, 201, { rate: 0, adFull: 500 }, true],
@@ -7665,6 +7710,11 @@ describe("Pricing v3's ad price", () => {
     ["a launch, Free with ads off, 0 credits", { path: "launch", zero: true, adsOff: true }, 402, null, false],
     ["a launch, Free with ads on, a Medium at 0 credits (its ad price uses credits)", { path: "launch", size: "medium", zero: true }, 402, null, false],
     ["a launch with Pricing v3 off, Free with cards on and a US look this week, 0 credits (today's Small)", { path: "launch", zero: true, v3Off: true }, 201, { rate: 0, adFull: null }, false],
+    // On Free a yes from before Pricing v3 counts as the notice seen (`adsOnOf`); on a paid plan it never does.
+    ["a launch, Free with a yes from before Pricing v3 and no notice yet, 0 credits", { path: "launch", zero: true, consent: "v2" }, 201, { rate: 0, adFull: 500 }, true],
+    ["a launch, Free with a yes from before Pricing v3 and no notice yet, a Medium", { path: "launch", size: "medium", consent: "v2" }, 201, { rate: 800, adFull: 1000 }, true],
+    ["a launch, Pro with a yes from before Pricing v3 and no notice yet, a Medium (off until the notice)", { path: "launch", plan: "pro", size: "medium", consent: "v2" }, 201, { rate: 1000, adFull: null }, false],
+    ["a launch, Free never asked, 0 credits", { path: "launch", zero: true, consent: "none" }, 402, null, false],
   ])("%s", async (_label, c, status, price, proved) => {
     harness.env.CLOUD_LAUNCH_JOIN_KEY = "join-key-test";
     harness.insert("cloud_settings", { key: "template_version", value: "ade@3", updated_at: NOW });
@@ -7675,6 +7725,8 @@ describe("Pricing v3's ad price", () => {
     if (c.plan === "pro") harness.exec("update cloud_accounts set plan = 'paid', paid_plan = 'pro', stripe_customer_id = 'cus_1', stripe_subscription_id = 'sub_1', stripe_status = 'active' where user_id = ?", OWNER);
     if (c.zero) harness.exec("update cloud_accounts set used_milli = included_milli where user_id = ?", OWNER);
     if (c.adsOff) harness.exec("update cloud_sponsored_consent set consent = 'declined' where user_id = ?", OWNER);
+    if (c.consent === "v2") harness.exec("update cloud_sponsored_consent set notice_seen_at = null where user_id = ?", OWNER);
+    if (c.consent === "none") harness.exec("delete from cloud_sponsored_consent where user_id = ?", OWNER);
     const resources = c.size === "medium" ? { cpu: 4, memory: 8 } : { cpu: 2, memory: 4 };
     if (c.path === "resting") {
       // A chat whose computer idle cleanup deleted: its saved copy names the lane, the agent and the repository.

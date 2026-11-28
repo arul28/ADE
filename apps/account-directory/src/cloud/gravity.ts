@@ -48,7 +48,7 @@ import { noteSmallLook, smallStateOf, syncSmallRates } from "./sponsoredSmall";
 import { resetFreeModelMeter } from "./freeModelsMeter";
 import type { CloudWaitUntil } from "./analytics";
 import { gravitySwitches, inferenceReaches, inferenceSwitch, isTester, pricingV3Mode, pricingV3Reaches, switchReaches, type Switches } from "./sponsoredSwitch";
-import { cloudNetworkOf, countAdProof, noteCloudNetworkProof, noteUnverified, syncAccountPrices, type ProofTargets } from "./adPrice";
+import { adsOnOf, cloudNetworkOf, countAdProof, noteCloudNetworkProof, noteUnverified, syncAccountPrices, type ProofTargets } from "./adPrice";
 import { handleSent } from "./adProof";
 import { freeYesHolds, honorFreeGpc, outsideInferenceCountries, readFreeConsent, readFreeModelChat } from "./freeModelsConsent";
 import {
@@ -697,8 +697,9 @@ async function handleAd(request: Request, env: GravityEnv, userId: string, now: 
     // A browser's Global Privacy Control from the US opts the whole account out, not just this card.
     const consent = await honorGpc(env, account, await readConsent(env, userId), who, now);
     if (!yesHolds(env, consent, who)) return none("consent");
-    // Pricing v3: never an ad before the account saw the notice.
-    if (v3 && consent.notice_seen_at == null && !(legacy && shownPlanIdOf(account) === "free")) return none("notice");
+    // Pricing v3: never an ad before the account saw the notice. On Free a yes
+    // given before Pricing v3 counts as seen (`adsOnOf`), for any app.
+    if (v3 && !adsOnOf(consent, account)) return none("notice");
     // Only a chat on one of the account's own DAEX Cloud computers (or, under Pricing v3, one
     // that holds its cloud iPhone): never one on the person's own machine otherwise.
     const computer = await ownCloudComputer(env, userId, body.instanceId);

@@ -481,7 +481,12 @@ settings (`scripts/cloud-owner.mjs set ...`). The shared contract is the
 - **Where ads are**: on to start in the US outside California; asked first in
   California, Canada, the UK and Australia; nowhere else. No ad before the
   account saw the notice (`notice_seen_at`, sent as `noticeSeen` on
-  `PUT /cloud/sponsored/consent`; one answer on every device). Answers have
+  `PUT /cloud/sponsored/consent`; one answer on every device). On Free a yes
+  given before Pricing v3 counts as the notice seen (`adsOnOf`): the account
+  read, the price, a message's or a first message's proof and a reply's ad all
+  follow it, on every app. `noticeSeen` stays false until the person answers,
+  so the apps still show the notice once; a paid plan's yes waits for the
+  notice. Answers have
   their own rate bucket (`sponsored_consent`, 20 an hour per account), since
   each one moves the account's prices.
 - **What makes a minute cost the ad price** (`decidePrice`, in this order):
@@ -511,7 +516,8 @@ settings (`scripts/cloud-owner.mjs set ...`). The shared contract is the
 - **A message that wakes a computer at 0 credits**: the computer wakes at the
   price it has now (`wakeRateMilli`): a paid plan's Small at 0, a Small on Free
   with a live proof at 0. A person's message that wakes it is that message's
-  proof first, so a Small on Free with ads on (country with ads, notice seen)
+  proof first, so a Small on Free with ads on (country with ads, and the notice
+  seen or a yes from before Pricing v3)
   wakes at 0 credits at the price with ads: through the chat queue
   (`POST /cloud/chats/.../messages`, a person's send), or
   `POST /cloud/instances/:id/start` with `adProof: { chatId, messageId }`. A
