@@ -107,8 +107,12 @@ export function usePersonalChatPaneScope(
     machineName,
   }), [machineId, machineName, personalCatalogScopeKey]);
 
+  /** The request id of the pane's own load while it runs; null once it settled. */
+  const ownLoadInFlightRef = useRef<number | null>(null);
+
   const loadModelCatalog = useCallback(async (generation: number) => {
     const requestId = ++requestSeqRef.current;
+    ownLoadInFlightRef.current = requestId;
     const scopeKey = personalCatalogScopeKeyRef.current;
     const current = () => (
       generation === generationRef.current
@@ -131,6 +135,8 @@ export function usePersonalChatPaneScope(
       // A load another answer replaced (a newer load, a Refresh the pane
       // took) reports nothing: its failure is not the pane's state.
       if (current()) throw error;
+    } finally {
+      if (ownLoadInFlightRef.current === requestId) ownLoadInFlightRef.current = null;
     }
   }, []);
 
@@ -171,10 +177,15 @@ export function usePersonalChatPaneScope(
     // An invalidated or stale bucket is not a refreshed list: keep the pane's
     // own load, which may be the newer answer.
     if (runtimeCatalogScopeNeedsRefresh(personalCatalogScopeKey)) return;
-    // A list with no usable model is no answer either: the pane's own load
-    // forces a read for exactly that case, so it must not be cancelled by one.
     const shared = getSharedRuntimeCatalog(personalCatalogScopeKey);
-    if (!shared || !agentChatModelCatalogHasAvailableModels(shared)) return;
+    if (!shared) return;
+    // A list with no usable model must not cancel the pane's own load still
+    // running: that load forces a read for exactly that case. Once nothing is
+    // loading, an empty fresh list is the current answer (the last provider
+    // signed out) and is taken, so the pane stops offering those models.
+    const ownLoadRunning = ownLoadInFlightRef.current !== null
+      && ownLoadInFlightRef.current === requestSeqRef.current;
+    if (ownLoadRunning && !agentChatModelCatalogHasAvailableModels(shared)) return;
     requestSeqRef.current += 1;
     setCatalog(shared);
   }, [enabled, personalCatalogScopeKey, sharedCatalogVersion]);
