@@ -6,7 +6,7 @@ import { MENU_CONTENT_CLASS, MENU_ITEM_CLASS, MENU_SEPARATOR_CLASS } from "../..
 import type { LaneMachineFilterEntry } from "../../../state/laneMachineRouting";
 import { formatUpdatedAgo } from "../../../lib/format";
 import { LANES_MACHINE_FILTER_ALL } from "../../../state/laneMachineFilterIds";
-import { useProjectPageShown } from "../../app/projectPageShown";
+import { useProjectPageShown } from "../../../lib/projectPageShown";
 
 /**
  * The Lanes sidebar's filter panel, opened by the funnel in the search row.
@@ -49,12 +49,9 @@ export function LaneFilterPanel({ entries, value, onChange, className }: LaneFil
   // built; this only keeps the trigger readable if it ever arrives stale.
   const current = entries.find((entry) => entry.id === value) ?? entries[0] ?? null;
   const filtered = value !== LANES_MACHINE_FILTER_ALL;
-  // The menu portals over the window: it closes when the page goes to the back.
+  // The menu portals over the window: hidden while the page is at the back.
   const pageShown = useProjectPageShown();
   const [menuOpen, setMenuOpen] = React.useState(false);
-  React.useEffect(() => {
-    if (!pageShown) setMenuOpen(false);
-  }, [pageShown]);
   return (
     <div
       id={LANE_FILTER_PANEL_ID}

@@ -4,7 +4,7 @@ import { createPortal } from "react-dom";
 import { useMacDesktopFrame } from "../chat/macDesktopFrameStore";
 import { ViewportOverlayHost } from "../ui/ViewportOverlayHost";
 import { fixedFrameOf, fixedRect } from "../../lib/webZoom";
-import { useProjectPageShown } from "../app/projectPageShown";
+import { useProjectPageShown } from "../../lib/projectPageShown";
 
 /**
  * The lane row's hover peek at that lane's macOS screen.

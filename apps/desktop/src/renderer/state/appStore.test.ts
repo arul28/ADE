@@ -586,6 +586,58 @@ describe("appStore", () => {
       expect(useAppStore.getState().laneCacheByProject[remoteBinding.rootPath]).toBeUndefined();
     });
 
+    it("refreshLanes drops a remote lane read that lands after another account signed in", async () => {
+      // Another machine's lane list is account data: a read asked for account A
+      // that answers once B is signed in is neither shown nor saved for B, and
+      // the lists A left in memory go too.
+      const remoteBinding = {
+        kind: "remote" as const,
+        key: "remote:target-late:project-late",
+        targetId: "target-late",
+        runtimeName: "Studio",
+        projectId: "project-late",
+        rootPath: "/remote/late",
+        displayName: "Late",
+      };
+      const otherRemoteKey = "remote:target-other:project-other";
+      useAppStore.getState().setProjectBinding(remoteBinding);
+      useAppStore.getState().setProject({
+        id: "p-late",
+        name: "Late",
+        rootPath: remoteBinding.rootPath,
+        gitRemoteUrl: null,
+        gitDefaultBranch: "main",
+        createdAt: "",
+      } as any);
+      // Opening the tab started following the account; A is signed in.
+      publishAccountStatus({ signedIn: true, userId: "user-a" } as any);
+      useAppStore.setState((prev) => ({
+        laneCacheByProject: {
+          ...prev.laneCacheByProject,
+          [otherRemoteKey]: { lanes: [{ id: "lane-a-other", name: "A's other lane" }] as any[], laneSnapshots: [] },
+        },
+      }));
+      const read: { answer: ((rows: unknown[]) => void) | null } = { answer: null };
+      (window.ade.lanes.listSnapshots as any).mockImplementationOnce(
+        () => new Promise((resolve) => { read.answer = resolve; }),
+      );
+      const refresh = useAppStore.getState().refreshLanes();
+      await vi.waitFor(() => expect(read.answer).not.toBeNull());
+
+      publishAccountStatus({ signedIn: true, userId: "user-b" } as any);
+      read.answer?.([{
+        lane: { id: "lane-of-a", name: "A's lane" },
+        runtime: { bucket: "idle", runningCount: 0, awaitingInputCount: 0, endedCount: 0, sessionCount: 0 },
+        conflictStatus: null,
+        stateSnapshot: null,
+      }]);
+      await refresh;
+
+      expect(useAppStore.getState().lanes).toEqual([]);
+      expect(mockStorage.has(laneCacheKey(remoteBinding.key))).toBe(false);
+      expect(useAppStore.getState().laneCacheByProject[otherRemoteKey]).toBeUndefined();
+    });
+
     it("setProjectHydrated tracks whether startup project hydration finished", () => {
       useAppStore.getState().setProjectHydrated(true);
       expect(useAppStore.getState().projectHydrated).toBe(true);

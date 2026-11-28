@@ -20,7 +20,7 @@ import type { LaneSummary, OpenProjectBinding, RemoteRuntimeConnectionSnapshot }
 import { isRemoteMachineAwayError } from "../../shared/runtimeErrors";
 import { isProjectHostTransportDrop } from "../../shared/syncHostRecoveryUi";
 import { isPersonFixConnectionFailure, type RemoteRuntimeConnectionStatus } from "../../shared/types/remoteRuntime";
-import { connectionPhase, type RemoteConnectionPhase } from "../../shared/remoteConnectionPhase";
+import { connectionPhaseKind, type RemoteConnectionPhase } from "../../shared/remoteConnectionPhase";
 import { connectionLinkSlow, machineReadTimeoutForConnection } from "./machineReadTimeout";
 import { FAR_RTT_ON_MS } from "../../shared/slowLinkMode";
 import { THIS_MACHINE_ID } from "../../shared/machineIdentity";
@@ -269,7 +269,8 @@ export function useReadRetryOnReconnect(pin: OpenProjectBinding | null | undefin
 /**
  * The phase of the connection to this machine (`shared/remoteConnectionPhase.ts`):
  * `live`, `held` (declared down, shown connected while main redials and holds
- * calls), `redialing` (dropped, this app dialling it again on its own) or
+ * calls), `redialing` (dropped, and dialled again: by this app on its own or
+ * by a Reconnect the person pressed) or
  * `offline` (a first connect and a deliberate Disconnect included). Each caller
  * says which phases it means. Same shared feed; null target: `offline`, no feed.
  */
@@ -283,16 +284,15 @@ export function useRemoteTargetPhase(targetId: string | null): RemoteConnectionP
     () => {
       if (!targetId) return "offline";
       const connection = sharedSnapshot?.connections.find((entry) => entry.target.id === targetId);
-      // The phase itself does not read the clock; only its window does.
-      return connectionPhase(connection, 0).phase;
+      return connectionPhaseKind(connection);
     },
     () => "offline",
   );
 }
 
 /**
- * ADE is bringing a dropped link to this machine back on its own: the
- * `redialing` phase only. A call made while the link is `held` still goes out
+ * A dropped link to this machine is being dialled again (by ADE on its own,
+ * or by a Reconnect the person pressed): the `redialing` phase only. A call made while the link is `held` still goes out
  * (main holds it for the redial), so a caller that gates an action or a read
  * (the draft's "Run on" default, the Work list's read) means this, not `held`.
  */
@@ -563,7 +563,6 @@ export function useProjectMachines(active = true, options: { ownOnly?: boolean }
   };
 }
 
-export { MACHINE_READ_TIMEOUT_MS, machineReadTimeoutForConnection } from "./machineReadTimeout";
 
 /**
  * The read timeout of a machine named by its target id, or by its name when a

@@ -49,7 +49,7 @@
 // Bytes: per message type, wire bytes (what crossed the socket, frames as sent) and decoded bytes (JSON
 // the client parses). Proxy totals cover everything on the TCP connection, WebSocket framing included.
 import { execSync } from "node:child_process";
-import { median as benchMedian } from "../service/bench-kit.mts";
+import { medianOrNull as median } from "../service/bench-kit.mts";
 import { randomUUID } from "node:crypto";
 import fs from "node:fs";
 import { createRequire } from "node:module";
@@ -212,11 +212,6 @@ function peerMetadata(state: PhoneState, dbVersion: number, serverDbSiteId: stri
   };
 }
 
-/** The median of the runs that produced a number (a run that noticed nothing has none), or null. */
-const median = (values: number[]): number | null => {
-  const finite = values.filter(Number.isFinite);
-  return finite.length ? benchMedian(finite) : null;
-};
 const r0 = (value: number) => Math.round(value);
 
 /** One live connection with request/response plumbing and byte accounting. */
@@ -1097,8 +1092,13 @@ async function slowCommand(argv: string[], opts: Options): Promise<void> {
         if (neighbourIndex % 2) sendCommand("neighbour-read", "lanes.list", {});
         else sendCommand("neighbour-write", "lanes.presence.announce", { laneId });
       }
-      // Let the last neighbours run out their own wait.
-      await new Promise((resolve) => setTimeout(resolve, Math.min(neighbourTimeoutMs, 5_000)));
+      // No more sends after observeMs. Every neighbour still out gets its own full wait: until it is answered, its
+      // deadline passes, or the socket closes, so a late but in-time answer is not counted as a timeout.
+      const outstanding = () => [...outcomes.values()].filter((entry) => entry.kind !== "slow"
+        && entry.at == null
+        && socket.elapsed() < entry.sentAt + neighbourTimeoutMs
+        && !closedRef.value);
+      while (outstanding().length) await new Promise((resolve) => setTimeout(resolve, 100));
       const neighbours = [...outcomes.values()].filter((entry) => entry.kind !== "slow");
       const verdict = (entry: { sentAt: number; at: number | null; ok: boolean | null }) => {
         if (entry.at != null && entry.at - entry.sentAt <= neighbourTimeoutMs) return entry.ok ? "ok" : "failed";

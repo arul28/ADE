@@ -68,8 +68,7 @@ import { preloadRoute, registerRoutePreload, scheduleQuietRoutePreload } from ".
 import { hydrateFastModeEnabled } from "../../lib/fastModePolicy";
 import { cn } from "../ui/cn";
 import { parkedSurfaceProps, useParkedSurfaceFocus } from "../../lib/parkedSurface";
-import { ProjectPageScope } from "./pageReadGate";
-import { isFreshSince } from "../../lib/parkedFreshness";
+import { ProjectPageScope, usePageReadGateOwner } from "./pageReadGate";
 import { AppearanceRoot } from "./AppearanceRoot";
 import { AppearanceScheduleHost } from "./AppearanceScheduleHost";
 import { fgTint } from "../lanes/laneDesignTokens";
@@ -821,11 +820,6 @@ const ProjectSurface = React.memo(function ProjectSurface({
 }) {
   const surfaceRef = React.useRef<HTMLDivElement | null>(null);
   const remoteTargetId = projectBinding.kind === "remote" ? projectBinding.targetId : null;
-  // When this surface last went to the back. A return inside the freshness
-  // window repeats none of the reads below: nothing they answer has had time
-  // to change, and a quick flip between tabs would otherwise cost them each time.
-  const parkedAtRef = React.useRef<number | null>(null);
-  const shownOnceRef = React.useRef(false);
 
   React.useEffect(() => {
     hydrateProjectAppStore(store, {
@@ -850,29 +844,30 @@ const ProjectSurface = React.memo(function ProjectSurface({
     };
   }, [active, route]);
 
+  // A surface whose lanes were never read reads them on every show, retrying
+  // a first read that fails.
   React.useEffect(() => {
-    if (!active) {
-      if (parkedAtRef.current == null) parkedAtRef.current = Date.now();
-      return;
-    }
-    const parkedAt = parkedAtRef.current;
-    parkedAtRef.current = null;
-    // Run again while the surface stayed in front (a new store, the tab's
-    // machine named again): that is no show, so it reads nothing again.
-    const shownBefore = shownOnceRef.current;
-    shownOnceRef.current = true;
-    const state = store.getState();
-    let cancelLaneRetry: (() => void) | undefined;
-    if (state.lanes.length === 0) {
-      cancelLaneRetry = runFirstLoadWithRetry({
-        surface: "lanes",
-        targetId: remoteTargetId,
-        load: () => store.getState().refreshLanes({ includeStatus: false }),
-      });
-    }
-    const backWithinFreshWindow = parkedAt != null ? isFreshSince(parkedAt) : shownBefore;
-    if (backWithinFreshWindow) return cancelLaneRetry;
-    if (state.lanes.length > 0 && projectBinding.kind === "remote") {
+    if (!active || store.getState().lanes.length > 0) return undefined;
+    return runFirstLoadWithRetry({
+      surface: "lanes",
+      targetId: remoteTargetId,
+      load: () => store.getState().refreshLanes({ includeStatus: false }),
+    });
+  }, [active, remoteTargetId, store]);
+
+  // The surface's own reads on a show follow the kept-page rules
+  // (`usePageReadGateOwner`): its first show reads; a show back inside the
+  // fresh window reads nothing; a later one revalidates behind the view. A
+  // re-run while it stays in front (a new store, the tab's machine named
+  // again) is no show, so the effect keys on the gate's epoch alone.
+  const readGate = usePageReadGateOwner(active);
+  const showReadsRef = React.useRef({ store, remote: projectBinding.kind === "remote" });
+  showReadsRef.current = { store, remote: projectBinding.kind === "remote" };
+  React.useEffect(() => {
+    if (!readGate.shownRef.current) return;
+    const { store: surfaceStore, remote } = showReadsRef.current;
+    const state = surfaceStore.getState();
+    if (state.lanes.length > 0 && remote) {
       void state.refreshLanes({ includeStatus: false }).catch(() => {});
     }
     // A surface seeded from the lane cache shows whatever status that cache
@@ -881,8 +876,7 @@ const ProjectSurface = React.memo(function ProjectSurface({
     // Cheap (a local read); keeps a surface created before a save in step.
     void state.refreshKeybindings().catch(() => {});
     void state.refreshProviderMode().catch(() => {});
-    return cancelLaneRetry;
-  }, [active, projectBinding.kind, remoteTargetId, store]);
+  }, [readGate.epoch, readGate.shownRef]);
 
   useParkedSurfaceFocus(surfaceRef, !active);
 

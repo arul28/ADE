@@ -1834,6 +1834,10 @@ declare global {
           /** `frontOnFailure`: the tab that stays in front, and the window's binding, if the open fails. */
           options?: { frontOnFailure?: OpenProjectBinding | null },
         ) => Promise<OpenProjectBinding>;
+        /** The tab in front whose own open failed (the preload owns it); null when none. Desktop only. */
+        failedFront?: () => { bindingKey: string; message: string } | null;
+        /** Hears the failed front change; answers the unsubscribe. Desktop only. */
+        onFailedFrontChanged?: (cb: (front: { bindingKey: string; message: string } | null) => void) => () => void;
         callAction: (
           id: string,
           projectId: string,

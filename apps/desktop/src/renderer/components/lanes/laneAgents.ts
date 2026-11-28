@@ -310,6 +310,7 @@ export function useLaneAgents(laneIds: string[], pin: OpenProjectBinding | null,
   const refreshTimerRef = useRef<number | null>(null);
   const refreshInFlightRef = useRef(false);
   const refreshQueuedRef = useRef(false);
+  const latestRefreshRef = useRef<() => Promise<void>>(async () => {});
   /** The next refresh re-reads every chat (true), or only `staleChatIdsRef`. */
   const fullRefreshDueRef = useRef(true);
   const staleChatIdsRef = useRef(new Set<string>());
@@ -341,6 +342,8 @@ export function useLaneAgents(laneIds: string[], pin: OpenProjectBinding | null,
       return;
     }
     refreshInFlightRef.current = true;
+    // The page moved to another copy while a read was on its way.
+    let movedToAnotherCopy = false;
     try {
       do {
         refreshQueuedRef.current = false;
@@ -370,6 +373,13 @@ export function useLaneAgents(laneIds: string[], pin: OpenProjectBinding | null,
             : listSessionsCached({ limit: 500 }, undefined, listPin)
           ).catch(() => []),
         ]);
+        // Another copy's lanes are on screen now: this answer is the last
+        // copy's, and is not written into this one's roster.
+        if (pinRef.current?.key !== listPin.key) {
+          movedToAnotherCopy = true;
+          fullRefreshDueRef.current = true;
+          break;
+        }
         if (full) {
           const chatsById = new Map<string, AgentChatSessionSummary>();
           for (const session of chat ?? []) {
@@ -421,9 +431,15 @@ export function useLaneAgents(laneIds: string[], pin: OpenProjectBinding | null,
     } finally {
       refreshInFlightRef.current = false;
     }
+    // A read asked for meanwhile is the new copy's: it runs with that copy's lanes.
+    if (movedToAnotherCopy && refreshQueuedRef.current) {
+      refreshQueuedRef.current = false;
+      void latestRefreshRef.current();
+    }
     // `pinKey` carries the pin's identity.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [commit, laneKey, pinKey]);
+  latestRefreshRef.current = refresh;
 
   useEffect(() => {
     // Re-run when the active project changes; listSessionsCached keys by active project.

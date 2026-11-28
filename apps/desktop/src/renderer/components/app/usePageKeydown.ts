@@ -1,5 +1,5 @@
 import { useEffect, useRef } from "react";
-import { useProjectPageShown } from "./projectPageShown";
+import { useProjectPageShown } from "../../lib/projectPageShown";
 
 export type PageKeydownOptions = {
   /** Where to listen. Default `window`. */

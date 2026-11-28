@@ -13,7 +13,7 @@ import { Banner, InlineErrorNotice } from "../../ui/notice";
 import { ToolLogo } from "../../terminals/ToolLogos";
 import { COLORS, SANS_FONT } from "../laneDesignTokens";
 import { BRAND } from "../../../../shared/brand";
-import { useProjectPageShown } from "../../app/projectPageShown";
+import { useProjectPageShown } from "../../../lib/projectPageShown";
 
 /** What one open session in the lane is doing, for the dialog. */
 export type LaneActiveWorkRow = {
@@ -131,6 +131,8 @@ export function LaneActiveWorkDialog({
   const [mode, setMode] = useState<"choose" | "waiting" | "stopping">("choose");
   const [stopErrors, setStopErrors] = useState<Map<string, string>>(() => new Map());
   const unconfirmedTerminals = useRef(new Map<string, string>());
+  /** Moves on a real open and on another lane or copy, never on a park. */
+  const targetGeneration = useRef(0);
   // Read through refs so a rebuilt pin or callback with the same meaning
   // restarts nothing.
   const pinRef = useRef(pin);
@@ -172,15 +174,25 @@ export function LaneActiveWorkDialog({
   // Read the lane while open, and again whenever a session on its machine
   // changes, so "Waiting" sees work finish without polling.
   const pinKey = pin.key;
+  // A real open, or another lane or copy: a fresh start. A park and a show of
+  // the same dialog are not: a stop ADE could not confirm keeps its warning
+  // (the roster can forget a live process), and so does what was read.
   useEffect(() => {
-    if (!live) return undefined;
-    aliveRef.current = true;
+    if (!openRequested) return;
+    targetGeneration.current++;
     continuedRef.current = false;
     setRows(null);
     setLoadError(null);
     setMode("choose");
     setStopErrors(new Map());
     unconfirmedTerminals.current.clear();
+  }, [laneId, openRequested, pinKey]);
+
+  useEffect(() => {
+    if (!live) return undefined;
+    aliveRef.current = true;
+    // A stop cut short by a park never reported back: the choice is offered again.
+    setMode((current) => (current === "stopping" ? "choose" : current));
     void load();
     let timer: number | null = null;
     const unsubscribe = window.ade.sessions.onChanged(() => {
@@ -222,6 +234,7 @@ export function LaneActiveWorkDialog({
     setStopErrors(new Map());
     const stopPin = pinRef.current;
     const generation = openGeneration.current;
+    const target = targetGeneration.current;
     const isCurrent = () => aliveRef.current && openGeneration.current === generation;
     const errors = new Map(unconfirmedTerminals.current);
     await Promise.all(running.map(async ({ id, kind, ptyId, toolType }) => {
@@ -244,12 +257,19 @@ export function LaneActiveWorkDialog({
         errors.set(id, extractError(error));
       }
     }));
-    if (!isCurrent()) return;
+    // Dismissed, or another lane since: these receipts are not this dialog's.
+    if (targetGeneration.current !== target) return;
     for (const { id, kind } of running) {
       if (kind === "chat") continue;
       const failure = errors.get(id);
       if (failure) unconfirmedTerminals.current.set(id, failure);
       else unconfirmedTerminals.current.delete(id);
+    }
+    if (!isCurrent()) {
+      // Parked mid-stop: what could not be confirmed is shown when the page is back.
+      if (errors.size > 0) setStopErrors(errors);
+      setMode("choose");
+      return;
     }
     // Check the whole lane, including sessions that began working after Stop.
     // Terminal disposal has a separate exit receipt because the roster can forget a live process.

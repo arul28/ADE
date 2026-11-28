@@ -18,6 +18,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { processIdentity, stillTheSameProcess } from "./process-identity.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, "../../..");
@@ -159,7 +160,9 @@ async function start() {
     windowsHide: true,
   });
   child.unref();
-  const record = { pid: child.pid, socket, syncPort: null, log: logPath, home, startedAt: new Date().toISOString() };
+  // Its identity (start time, command line) beside the pid: `stop` ends only this process, never one that reused the pid.
+  const identity = processIdentity(child.pid);
+  const record = { pid: child.pid, start: identity?.start ?? null, command: identity?.command ?? null, socket, syncPort: null, log: logPath, home, startedAt: new Date().toISOString() };
   fs.writeFileSync(recordPath, `${JSON.stringify(record, null, 2)}\n`);
   for (let i = 0; i < 60; i += 1) {
     await new Promise((resolve) => setTimeout(resolve, 1_000));
@@ -178,11 +181,16 @@ async function start() {
 async function stop() {
   if (!fs.existsSync(recordPath)) return console.log(JSON.stringify({ stopped: false, reason: "no record" }));
   const record = JSON.parse(fs.readFileSync(recordPath, "utf8"));
-  // Only the pid this script started, and only while it still serves this script's socket.
+  // Only the process this script started: the same start time and command line as recorded. A pid the OS gave to
+  // something else, or a record without an identity (from before it was recorded), is left alone and reported.
+  if (alive(record.pid) && !stillTheSameProcess(record.pid, record)) {
+    fs.rmSync(recordPath, { force: true });
+    return console.log(JSON.stringify({ stopped: false, pid: record.pid, cleanupSkipped: true, reason: record.start ? "the pid is now another process" : "no identity was recorded for it" }));
+  }
   if (alive(record.pid)) {
     process.kill(record.pid, "SIGTERM");
     for (let i = 0; i < 30 && alive(record.pid); i += 1) await new Promise((resolve) => setTimeout(resolve, 1_000));
-    if (alive(record.pid)) process.kill(record.pid, "SIGKILL");
+    if (alive(record.pid) && stillTheSameProcess(record.pid, record)) process.kill(record.pid, "SIGKILL");
   }
   fs.rmSync(recordPath, { force: true });
   console.log(JSON.stringify({ stopped: true, pid: record.pid, stillAlive: alive(record.pid) }));

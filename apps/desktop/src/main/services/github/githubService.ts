@@ -1704,21 +1704,21 @@ export function createGithubService({
     // The user whose quota GitHub reported spent. Another credential of the
     // same user would only be refused again, so only one known to be someone
     // else is tried after it.
-    // Set inside `noteSpentQuota`, so the declared type is spelled out for the loop above it.
-    let spentQuota = null as { of: GithubCredentialIdentity; answer: GithubCooldown } | null;
+    const spentQuota: { value: { of: GithubCredentialIdentity; answer: GithubCooldown } | null } = { value: null };
     const noteSpentQuota = (candidate: GitHubTokenCandidate, answer: GithubCooldown): void => {
-      if (spentQuota || !isSpentUserQuota(answer) || !githubCredentialUsesUserQuota(candidate)) return;
-      spentQuota = { of: githubCredentialIdentity(candidate), answer };
+      if (spentQuota.value || !isSpentUserQuota(answer) || !githubCredentialUsesUserQuota(candidate)) return;
+      spentQuota.value = { of: githubCredentialIdentity(candidate), answer };
     };
 
     for (let candidateIndex = 0; candidateIndex < candidates.length; candidateIndex += 1) {
       const candidate = candidates[candidateIndex]!;
+      const spent = spentQuota.value;
       if (
-        spentQuota
+        spent
         && githubCredentialUsesUserQuota(candidate)
-        && !githubCredentialsAreDifferentUsers(githubCredentialIdentity(candidate), spentQuota.of)
+        && !githubCredentialsAreDifferentUsers(githubCredentialIdentity(candidate), spent.of)
       ) {
-        firstUnavailable ??= spentQuota.answer;
+        firstUnavailable ??= spent.answer;
         continue;
       }
       if (

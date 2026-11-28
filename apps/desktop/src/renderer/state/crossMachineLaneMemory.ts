@@ -1,7 +1,7 @@
 import { create } from "zustand";
 import type { LaneSummary, OpenProjectBinding } from "../../shared/types";
 import type { CrossMachineMachineLanes } from "./appStore";
-import { accountScope, accountScopedCopy, onAccountScope, onAccountScopeChange } from "./accountScopedStorage";
+import { accountScope, accountScopedCopy, onAccountScope } from "./accountScopedStorage";
 import { isWebClientMode } from "../lib/webClientMode";
 import { formatUpdatedAgo } from "../lib/format";
 import { setBounded } from "../../shared/boundedMap";
@@ -167,9 +167,6 @@ export function forgetKeptSlices(): void {
   for (const listener of forgetListeners) listener();
 }
 
-// A sign-out or another account: the in-memory slices of the last one go too
-// (the saved copy is dropped by `accountScopedCopy` itself).
-onAccountScopeChange(() => forgetKeptSlices());
 
 /** An issue as the saved copy keeps it: what a row shows, without its text. */
 function stripIssue<T>(issue: T): T {
@@ -198,10 +195,16 @@ function savedLane(lane: LaneSummary): LaneSummary {
 /** A save that came due before the account was known: written once it is (`onAccountScope`). */
 let saveWaitsForAccount = false;
 
-// The account is known: the saved copy has been read back by now (copies
-// settle before this runs), so a save that waited is written over it.
 onAccountScope((_next, previous) => {
-  if (previous !== undefined || !saveWaitsForAccount) return;
+  // A sign-out or another account: the in-memory slices of the last one go
+  // too (the saved copy is dropped by `accountScopedCopy` itself).
+  if (previous !== undefined) {
+    forgetKeptSlices();
+    return;
+  }
+  // The account is known: the saved copy has been read back by now (copies
+  // settle before this runs), so a save that waited is written over it.
+  if (!saveWaitsForAccount) return;
   saveWaitsForAccount = false;
   writeSaved();
 });

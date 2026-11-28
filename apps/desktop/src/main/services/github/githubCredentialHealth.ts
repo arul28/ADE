@@ -10,7 +10,10 @@ import type {
 } from "../../../shared/types";
 import {
   githubRateLimitRetryAtMs,
+  noteGithubCredentialAnswered,
+  noteGithubCredentialRefused,
   readGitHubRateLimitState,
+  type GithubCredentialKeys,
 } from "./githubRateLimit";
 import {
   GITHUB_OPERATION_CREDENTIAL_PRECEDENCE,
@@ -138,6 +141,16 @@ export function githubCredentialIdentity(candidate: GithubCredentialCandidate): 
   };
 }
 
+/** The keys a watched read records for a credential (see `GithubCredentialKeys`). */
+function githubCredentialKeys(candidate: GithubCredentialCandidate): GithubCredentialKeys {
+  const { login, userId } = githubCredentialIdentity(candidate);
+  return [
+    `token:${githubCredentialTokenDigest(candidate.token)}`,
+    ...(login ? [`login:${login}`] : []),
+    ...(userId ? [`id:${userId}`] : []),
+  ];
+}
+
 /**
  * True only when the two are known to be different GitHub users. A spent
  * quota belongs to the user, so another credential is worth trying only when
@@ -208,6 +221,7 @@ export function recordGithubCredentialSuccess(
     userLogin: normalizedLogin(userLogin ?? candidate.userLogin ?? existing?.userLogin),
     userId: existing?.userId ?? null,
   });
+  noteGithubCredentialAnswered(githubCredentialKeys(candidate));
   return rateLimit;
 }
 
@@ -292,6 +306,7 @@ function recordGithubFailure(
     userId,
   };
   healthByTokenDigest.set(digest, next);
+  if (failure.kind === "rate_limited") noteGithubCredentialRefused(githubCredentialKeys(candidate));
 
   // GitHub App user tokens, OAuth tokens, and PATs used on behalf of the same
   // account share the user's primary quota. Once GitHub reports that quota as
@@ -380,6 +395,8 @@ function githubCredentialCooldownMatching(
     ))
     .sort((left, right) => right.cooldownUntilMs - left.cooldownUntilMs)[0];
   if (!cooling?.failure) return null;
+  // Skipped for a spent quota: the read was refused for this credential.
+  if (cooling.failure.kind === "rate_limited") noteGithubCredentialRefused(githubCredentialKeys(candidate));
   return { failure: cooling.failure, rateLimit: cooling.rateLimit };
 }
 

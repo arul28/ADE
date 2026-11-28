@@ -2,6 +2,7 @@ import React from "react";
 import type { Location, NavigateFunction } from "react-router-dom";
 import { isMachineScopedSettingsRoute } from "../settings/settingsManifest";
 import { readStoredProjectRoute, writeStoredProjectRoute } from "./projectRouteStorage";
+import { setBounded } from "../../../shared/boundedMap";
 
 /** The project route of a location (`/lanes/<id>`, `/prs?pr=…`, a file, a chat), or null for a page that is not a project's. */
 export function serializeProjectRoute(location: Pick<Location, "pathname" | "search" | "hash">): string | null {
@@ -84,6 +85,8 @@ export function useProjectRouteOwnership(args: {
 }): ProjectRouteOwnership {
   const { location, navigate, activeSurfaceKey, openSurfaceKeys, restorePaused } = args;
   const [routesBySurfaceKey, setRoutesBySurfaceKey] = React.useState<Record<string, string>>({});
+  const routesBySurfaceKeyRef = React.useRef(routesBySurfaceKey);
+  routesBySurfaceKeyRef.current = routesBySurfaceKey;
   const previousActiveSurfaceKeyRef = React.useRef<string | null>(null);
   const pendingRestoreRef = React.useRef<PendingRestore | null>(null);
   const locationOwnerRef = React.useRef(new Map<string, string>());
@@ -127,15 +130,22 @@ export function useProjectRouteOwnership(args: {
     // The restore landed, or the router moved on (a deep link, a page that
     // redirected the stored route): this URL is the project's own.
     if (pendingRestoreRef.current?.surfaceKey === activeSurfaceKey) pendingRestoreRef.current = null;
-    if (locationOwner != null && locationOwner !== activeSurfaceKey) return;
+    if (locationOwner != null && locationOwner !== activeSurfaceKey) {
+      // Back or Forward onto another project's entry: the entry becomes the
+      // front project's own route, so the URL, the shell around the page and
+      // the page all describe the page on screen. Going back does not switch
+      // projects (that would open, perhaps on another machine, a tab from a
+      // mouse button); a tab switch is the way to the other project.
+      if (!restorePaused) {
+        navigate(routesBySurfaceKeyRef.current[activeSurfaceKey] ?? readStoredProjectRoute(activeSurfaceKey) ?? "/work", { replace: true });
+      }
+      return;
+    }
     if (location.key && location.key !== "default") {
-      const owners = locationOwnerRef.current;
-      owners.delete(location.key);
-      owners.set(location.key, activeSurfaceKey);
-      if (owners.size > MAX_OWNED_ENTRIES) owners.delete(owners.keys().next().value as string);
+      setBounded(locationOwnerRef.current, location.key, activeSurfaceKey, MAX_OWNED_ENTRIES);
     }
     rememberRoute(activeSurfaceKey, route);
-  }, [activeSurfaceKey, location, locationOwner, rememberRoute]);
+  }, [activeSurfaceKey, location, locationOwner, navigate, rememberRoute, restorePaused]);
 
   // A closed tab's remembered route goes with it.
   const openKeysSignature = openSurfaceKeys.join("\n");

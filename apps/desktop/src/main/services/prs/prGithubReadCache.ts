@@ -1,7 +1,16 @@
 import type { GitHubRepoRef, PrActionJob } from "../../../shared/types";
 import { setBounded } from "../../../shared/boundedMap";
 import { createKeyedPromiseCache } from "../../../shared/expiringPromiseCache";
-import { githubAuthFailureKindOf } from "../github/githubRateLimit";
+import {
+  GitHubRateLimitError,
+  githubAuthFailureKindOf,
+  passGithubReadSeen,
+  passGithubRefusal,
+  sameGithubUser,
+  watchGithubRead,
+  type GithubCredentialKeys,
+  type GithubWatchedRead,
+} from "../github/githubRateLimit";
 import type { Logger } from "../logging/logger";
 
 /**
@@ -68,15 +77,46 @@ function copyJobs(jobs: PrActionJob[]): PrActionJob[] {
 }
 
 /**
- * The last answer of each PR read, served only while GitHub refuses for a
- * spent quota, so a PR on screen keeps its data instead of failing. Keyed by
- * repo and read, inside one cache: `clearLive` (a new token or account) drops
- * them all and `forgetRepo` (a write through ADE, an explicit Refresh) drops
- * the repo's, so a refusal is never answered with data read under another
- * credential or from before a write, and a Refresh that GitHub refuses fails
- * where the caller can see it.
+ * The last good answer of each PR read, served only while GitHub refuses for
+ * a spent quota, so a PR on screen keeps its data instead of failing.
+ *
+ * - Every PR read kept here (files, commits, action runs, status) depends on
+ *   the PR's version, so each answer carries the version (head and base sha)
+ *   it was read at, and is replayed only while the PR's last known version
+ *   (`notePull`) is still that one. A pull read that succeeds at a new head
+ *   while the files read is refused gets no files from the old head: the read
+ *   fails as it did before, and no caller ever mixes two versions.
+ * - An answer a refusal degraded (a best-effort step inside it read checks as
+ *   empty or a status as unknown) is never kept; the caller gets the last good
+ *   answer when one matches, else the degraded one.
+ * - An answer belongs to the GitHub users who read it: each carries the
+ *   credentials GitHub answered it for, and is replayed only when GitHub is
+ *   refusing the same users now (`sameGithubUser`: same token, login or user
+ *   id). After a switch to another user (`gh auth switch`, a new token, another
+ *   DAEX account) whose quota is spent, the read fails; nothing read by the
+ *   first user is shown. This holds for every caller of this brain, pinned
+ *   from another machine or not: they all read with this brain's credentials.
+ * - At most an hour old, GitHub's quota window: an older answer predates the
+ *   whole refusal, and the read fails with the rate-limit notice instead of
+ *   showing it as the PR's last known state.
+ * - `forgetRepo` (a write through ADE, an explicit Refresh) drops the repo's,
+ *   so a refusal is never answered with data from before a write, and a
+ *   Refresh that GitHub refuses fails where the caller can see it.
+ *
+ * A refused read still asks the GitHub layer every time: a credential cooling
+ * from a spent quota sends nothing there, and that is where the cache learns
+ * who is asking.
  */
 const LAST_ANSWERS_MAX_ENTRIES = 256;
+const LAST_ANSWER_MAX_AGE_MS = 60 * 60_000;
+const PULL_VERSIONS_MAX_ENTRIES = 512;
+
+/** A pull's version: its head and base sha, or null when the record names neither. */
+function pullVersion(pull: any): string | null {
+  const head = typeof pull?.head?.sha === "string" ? pull.head.sha : "";
+  const base = typeof pull?.base?.sha === "string" ? pull.base.sha : "";
+  return head ? `${head}|${base}` : null;
+}
 /** One warning per read and minute: a refused quota repeats every read. */
 const WARN_EVERY_MS = 60_000;
 const WARNED_MAX_ENTRIES = 256;
@@ -90,12 +130,23 @@ export function createPrGithubReadCache(
     maxEntries: SHARED_READ_MAX_ENTRIES,
     now,
   });
-  const quietReuse = new Map<string, { fingerprint: string; at: number; value: unknown }>();
+  const quietReuse = new Map<string, {
+    fingerprint: string;
+    at: number;
+    value: unknown;
+    answeredBy: GithubCredentialKeys[];
+  }>();
   // In flight only: a settled read is kept by `quietReuse`, not here.
   const quietInFlight = createKeyedPromiseCache<unknown>({ ttlMs: 0, maxEntries: QUIET_REUSE_MAX_ENTRIES, now });
   const settledCommitChecks = new Map<string, { status: SettledCommitCheck; at: number }>();
   const finishedRunJobs = new Map<string, PrActionJob[]>();
-  const lastAnswers = new Map<string, unknown>();
+  const lastAnswers = new Map<string, {
+    version: string | null;
+    at: number;
+    answeredBy: GithubCredentialKeys[];
+    value: unknown;
+  }>();
+  const pullVersions = new Map<string, string>();
   const warnedAt = new Map<string, number>();
   /**
    * Bumped by every forget, so a read that started before a write cannot
@@ -116,30 +167,82 @@ export function createPrGithubReadCache(
     });
   };
 
+  /**
+   * Runs one PR read and keeps its answer when it was good; answers a refused
+   * (or refusal-degraded) read with the saved one when it is of the PR's
+   * current version, under an hour old, and was read by the GitHub users
+   * GitHub is refusing now.
+   */
   const answerFromSavedOnRefusal = async <T>(
     repo: GitHubRepoRef,
+    prNumber: number,
     what: string,
     read: () => Promise<T>,
   ): Promise<T> => {
     const repoKey = githubRepoKey(repo);
     const key = `${repoKey}|${what}`;
+    const versionKey = `${repoKey}#${prNumber}`;
     const startedAt = generationOf(repoKey);
+    const replayable = (refusedBy: readonly GithubCredentialKeys[]): { value: unknown } | null => {
+      const saved = lastAnswers.get(key);
+      if (!saved || saved.version == null || saved.version !== pullVersions.get(versionKey)) return null;
+      if (now() - saved.at > LAST_ANSWER_MAX_AGE_MS) return null;
+      const readBySameUsers = saved.answeredBy.length > 0
+        && saved.answeredBy.every((reader) => refusedBy.some((asker) => sameGithubUser(reader, asker)));
+      return readBySameUsers ? saved : null;
+    };
+    let outcome: GithubWatchedRead<T>;
     try {
-      const value = await read();
-      if (generationOf(repoKey) === startedAt) {
-        setBounded(lastAnswers, key, structuredClone(value), LAST_ANSWERS_MAX_ENTRIES);
+      outcome = await watchGithubRead(read);
+    } catch (error) {
+      if (githubAuthFailureKindOf(error) !== "rate_limited") throw error;
+      const saved = replayable(error instanceof GitHubRateLimitError ? error.refusedBy : []);
+      if (!saved) throw error;
+      warnOnce(`saved|${key}`, "prs.github_read_answered_from_saved", repo, what, error);
+      return structuredClone(saved.value) as T;
+    }
+    const { value, seen } = outcome;
+    if (seen.refusals.length > 0) {
+      // Resolved, but a refusal degraded it inside: never kept.
+      const saved = replayable(seen.refusedBy);
+      if (saved) {
+        warnOnce(`saved|${key}`, "prs.github_read_answered_from_saved", repo, what, seen.refusals[0]);
+        return structuredClone(saved.value) as T;
       }
       return value;
-    } catch (error) {
-      if (githubAuthFailureKindOf(error) !== "rate_limited" || !lastAnswers.has(key)) throw error;
-      warnOnce(`saved|${key}`, "prs.github_read_answered_from_saved", repo, what, error);
-      return structuredClone(lastAnswers.get(key)) as T;
     }
+    if (generationOf(repoKey) === startedAt) {
+      setBounded(lastAnswers, key, {
+        version: pullVersions.get(versionKey) ?? null,
+        at: now(),
+        answeredBy: seen.answeredBy,
+        value: structuredClone(value),
+      }, LAST_ANSWERS_MAX_ENTRIES);
+    }
+    return value;
   };
 
-  /** Joins or reuses a read of `what` (for example `status:<sha>`) in `repo`. */
-  const shared = <T>(repo: GitHubRepoRef, what: string, load: () => Promise<T>): Promise<T> =>
-    sharedReads.read(`${githubRepoKey(repo)}|${what}`, load) as Promise<T>;
+  /**
+   * Joins or reuses a read of `what` (for example `status:<sha>`) in `repo`.
+   * A joiner gets what the read saw (its refusals and credentials) as if it
+   * had run it; a read a refusal degraded is not reused.
+   */
+  const shared = async <T>(repo: GitHubRepoRef, what: string, load: () => Promise<T>): Promise<T> => {
+    const key = `${githubRepoKey(repo)}|${what}`;
+    try {
+      const { value, seen } = await sharedReads.read(key, async () => {
+        const watched = await watchGithubRead(load);
+        // Callers already waiting still get it, with its refusals.
+        if (watched.seen.refusals.length > 0) sharedReads.delete(key);
+        return watched;
+      }) as GithubWatchedRead<T>;
+      passGithubReadSeen(seen);
+      return value;
+    } catch (error) {
+      passGithubRefusal(error);
+      throw error;
+    }
+  };
 
   /**
    * Reuses a GraphQL answer while `pull` is unchanged. `settled` says
@@ -159,55 +262,81 @@ export function createPrGithubReadCache(
     const fingerprint = quietFingerprint(pull);
     const known = quietReuse.get(key);
     if (fingerprint && known && known.fingerprint === fingerprint && now() - known.at < maxAgeMs) {
+      // Still the answer of the users who read it: an answer saved from this one names them.
+      passGithubReadSeen({ refusals: [], answeredBy: known.answeredBy, refusedBy: [] });
       return structuredClone(known.value) as T;
     }
     const startedAt = generationOf(repoKey);
     // Callers that ask for the same answer about the same pull while it is
     // being read join that read instead of starting their own.
-    const value = await quietInFlight.read(`${key}|${fingerprint ?? ""}|${startedAt}`, async () => {
-      const loaded = await load();
-      if (generationOf(repoKey) !== startedAt) return loaded;
-      if (fingerprint && loaded != null && settled(loaded as T)) {
-        setBounded(quietReuse, key, { fingerprint, at: now(), value: structuredClone(loaded) }, QUIET_REUSE_MAX_ENTRIES);
-      } else {
-        quietReuse.delete(key);
-      }
-      return loaded;
-    });
-    return structuredClone(value) as T;
+    let outcome: GithubWatchedRead<T>;
+    try {
+      outcome = await quietInFlight.read(`${key}|${fingerprint ?? ""}|${startedAt}`, async () => {
+        const watched = await watchGithubRead(load);
+        if (generationOf(repoKey) !== startedAt) return watched;
+        const { value: loaded, seen } = watched;
+        if (fingerprint && loaded != null && seen.refusals.length === 0 && settled(loaded)) {
+          setBounded(quietReuse, key, {
+            fingerprint,
+            at: now(),
+            value: structuredClone(loaded),
+            answeredBy: seen.answeredBy,
+          }, QUIET_REUSE_MAX_ENTRIES);
+        } else {
+          quietReuse.delete(key);
+        }
+        return watched;
+      }) as GithubWatchedRead<T>;
+    } catch (error) {
+      passGithubRefusal(error);
+      throw error;
+    }
+    passGithubReadSeen(outcome.seen);
+    return structuredClone(outcome.value) as T;
   };
 
   return {
     shared,
     whileQuiet,
 
+    /** The PR's current version, from every pull record the service reads. */
+    notePull(repo: GitHubRepoRef, prNumber: number, pull: unknown): void {
+      const version = pullVersion(pull);
+      if (version) setBounded(pullVersions, `${githubRepoKey(repo)}#${prNumber}`, version, PULL_VERSIONS_MAX_ENTRIES);
+    },
+
     /**
      * One PR read shared by every caller (any window, pin or the web client):
      * joined while in flight, reused for 5 s. Each caller gets its own copy.
      */
-    async readShared<T>(repo: GitHubRepoRef, what: string, load: () => Promise<T>): Promise<T> {
-      return structuredClone(await answerFromSavedOnRefusal(repo, what, () => shared(repo, what, load)));
+    async readShared<T>(repo: GitHubRepoRef, prNumber: number, what: string, load: () => Promise<T>): Promise<T> {
+      const key = `${what}:${prNumber}`;
+      return structuredClone(await answerFromSavedOnRefusal(repo, prNumber, key, () => shared(repo, key, load)));
     },
 
     /**
      * A PR read that moves only when the pull's record does (its files, its
      * commit list): kept while `readPull` returns an unchanged record, shared
-     * for 5 s when the record cannot be read.
+     * for 5 s when the record cannot be read for another reason. A refused
+     * pull read sends nothing more: the saved answer answers, or the refusal.
      */
     async readWhilePullQuiet<T>(
       repo: GitHubRepoRef,
+      prNumber: number,
       what: string,
       readPull: () => Promise<unknown>,
       load: () => Promise<T>,
     ): Promise<T> {
-      return await answerFromSavedOnRefusal(repo, what, async () => {
+      const key = `${what}:${prNumber}`;
+      return await answerFromSavedOnRefusal(repo, prNumber, key, async () => {
         const pull = await readPull().catch((error: unknown) => {
-          warnOnce(`pull|${githubRepoKey(repo)}|${what}`, "prs.github_read_pull_unavailable", repo, what, error);
+          if (githubAuthFailureKindOf(error) === "rate_limited") throw error;
+          warnOnce(`pull|${githubRepoKey(repo)}|${key}`, "prs.github_read_pull_unavailable", repo, key, error);
           return null;
         });
         return pull
-          ? await whileQuiet(repo, what, pull, load)
-          : await shared(repo, what, load);
+          ? await whileQuiet(repo, key, pull, load)
+          : await shared(repo, key, load);
       });
     },
 
@@ -250,7 +379,11 @@ export function createPrGithubReadCache(
       }
     },
 
-    /** Drops every shared, quiet and saved answer (a new token or account). */
+    /**
+     * Drops every shared, quiet and saved answer: a PR write or a snapshot
+     * invalidation. A GitHub sign-in change needs no call: answers are bound
+     * to the users who read them (see the saved answers above).
+     */
     clearLive(): void {
       generation += 1;
       sharedReads.clear();

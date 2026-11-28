@@ -1,6 +1,6 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type DependencyList } from "react";
 import { isFreshSince } from "../../lib/parkedFreshness";
-import { ProjectPageShownContext } from "./projectPageShown";
+import { ProjectPageShownContext } from "../../lib/projectPageShown";
 
 /**
  * When a kept page's reads run again after it was parked (kept mounted behind
@@ -93,11 +93,16 @@ export function usePageReadGate(): PageReadGate | null {
  * Outside a kept page there is no gate: `active` (the component's own) decides
  * instead, so the effect runs when `active` turns true and while it is.
  * Inside a page, `active` is the page's shown state and is not needed.
+ *
+ * `when`: false while there is nothing to read (no lane, no pin). Then the
+ * effect neither runs nor counts as a read that stood down, so a quick return
+ * to the page does not read once more for it. It runs when `when` turns true.
  */
 export function useGatedReadEffect(
   effect: () => void | (() => void),
   deps: DependencyList,
   active: boolean = true,
+  when: boolean = true,
 ): void {
   const gate = useContext(PageReadGateContext);
   const effectRef = useRef(effect);
@@ -108,6 +113,8 @@ export function useGatedReadEffect(
   const pageEpoch = gate ? gate.epoch : null;
   const fallbackActive = gate ? null : active;
   useEffect(() => {
+    // Nothing to read: no read ran, and none stood down.
+    if (!when) return undefined;
     const shown = gate ? gate.shownRef.current && activeRef.current : activeRef.current;
     if (!shown) {
       gate?.noteSkipped();
@@ -116,5 +123,5 @@ export function useGatedReadEffect(
     return effectRef.current();
     // The caller's `deps` decide when the read runs; `effect` is read from its ref.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [...deps, pageEpoch, fallbackActive, gate]);
+  }, [...deps, pageEpoch, fallbackActive, gate, when]);
 }

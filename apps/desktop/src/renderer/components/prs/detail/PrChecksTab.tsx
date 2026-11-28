@@ -91,7 +91,7 @@ import { PrChecksGraphSkeleton } from "./PrChecksGraphSkeleton";
 import { OpenOnGitHubButton, STATE_COLOR, STATE_LABEL, StateIcon, fmtMs, tint } from "./prChecksVisuals";
 import { plainErrorText } from "../../../lib/plainError";
 import { BRAND } from "../../../../shared/brand";
-import { useProjectPageShown } from "../../app/projectPageShown";
+import { useProjectPageShown } from "../../../lib/projectPageShown";
 import { usePageKeydown } from "../../app/usePageKeydown";
 
 /**

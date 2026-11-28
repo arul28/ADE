@@ -65,6 +65,7 @@ import type { MuseSettingsRequest, MuseSettingsResult, MuseSettingsRunArgs } fro
 import { SENTRY_ENABLED_ARGV } from "../shared/sentry/config";
 import { setBounded } from "../shared/boundedMap";
 import { createKeyedPromiseCache } from "../shared/expiringPromiseCache";
+import { createWindowBindingChanges } from "./windowBindingChanges";
 import type { GitHubIssueTemplateSet } from "../shared/githubIssueTemplates";
 import type { JevAnswers, JevDecideRequest, JevQuestions, JevStatus } from "../shared/types/jev";
 import type {
@@ -1475,8 +1476,8 @@ function readCacheScopeKey(): string {
  * with every change, so a read can tell whether one happened while it ran.
  */
 function stableReadCacheStamp(): string | null {
-  if (projectRuntimeTransitionDepth > 0 || windowBindingChangesInFlight > 0) return null;
-  return `${projectBindingGeneration}:${windowBindingRequestSeq}`;
+  if (projectRuntimeTransitionDepth > 0 || windowBindingChanges.changesInFlight() > 0) return null;
+  return `${projectBindingGeneration}:${windowBindingChanges.requestSeq()}`;
 }
 
 function createShortIpcCache<T>(
@@ -1952,93 +1953,129 @@ let projectRuntimeTransitionSettled: { promise: Promise<void>; release: () => vo
 let activeRemoteProjectOpenPromise: Promise<OpenProjectBinding> | null = null;
 
 /**
- * The window's binding changes (a tab switch to a folder here, an open of a
- * copy on another machine), in the order the user asked for them.
+ * Which tab this window has in front: the queue of binding changes, the
+ * superseded-push rules and the failed front (`windowBindingChanges.ts`).
+ */
+const windowBindingChanges = createWindowBindingChanges({
+  invoke: (channel, payload) => (payload === undefined ? ipcRenderer.invoke(channel) : ipcRenderer.invoke(channel, payload)),
+  currentBinding: () => currentProjectBinding,
+  rememberBinding: (binding) => rememberProjectBinding(binding),
+  localBindingForRoot: (rootPath) => localProjectBindingForRoot(rootPath),
+  isRemoteOpenActive: () => activeRemoteProjectOpenGeneration !== null,
+});
+
+/**
+ * Opens a copy on another machine for this window.
  *
- * A tab that is already open comes to the front at once, from its warm view,
- * and its binding change runs behind it. A press during a change still on its
- * way (a remote open over a slow network) is a newer request, and main binds
- * one window to one copy with the last bind winning. Remote opens already
- * settle that among themselves in main (only the newest open binds), but a
- * folder switch and a remote open do not know of each other there. So a folder
- * switch starts after every change before it settled, a remote open after the
- * folder switches before it, and main ends on the copy in front. Until the
- * last change settles, main's pushes for an earlier request are not this
- * window's binding (`isSupersededBindingPush`), and a superseded request's own
- * answer is not adopted either.
+ * `frontOnFailure`: a warm tab shown at the press. It is the window's binding
+ * from the press, so no call goes to the copy before it, and the open's own
+ * answer confirms it without publishing anything new. If the open fails, that
+ * tab stays the window's binding as the failed front (never main's copy from
+ * before) and the renderer hears it (`onFailedFrontChanged`).
+ *
+ * A first open (no tab of it in front) can replace a tab on screen whose
+ * binding main has not confirmed: a warm tab whose own open was still on its
+ * way, or the failed front. If the first open fails, that tab is still the one
+ * on screen, so it stays the window's binding: a warm tab opens again here, a
+ * failed front stays failed. Otherwise a failure leaves exactly what main holds.
+ *
+ * Its transition ends with the open, or earlier when a folder press or a close
+ * abandons it: writes and chat reads then stop waiting for an open nobody wants.
  */
-let localBindingChangeTail: Promise<void> = Promise.resolve();
-let remoteBindingChangeTail: Promise<void> = Promise.resolve();
-let windowBindingChangesInFlight = 0;
-let windowBindingRequestSeq = 0;
-let latestWindowBindingRequest: ((binding: OpenProjectBinding) => boolean) | null = null;
-
-/**
- * The key of the tab in front whose open failed (`openProject` with
- * `frontOnFailure`): the window shows that tab, from its cached view with the
- * "Can't reach" banner, while main is still bound to the copy before it. Until
- * the next binding change (Try again, the automatic retry, any switch) or a
- * close, that tab is this window's binding: unpinned calls go to its machine,
- * which refuses them while it is down exactly as it refuses a pinned call, and
- * never to the copy main still has. Main's binding and project pushes, which
- * are that other copy's, are not this window's (`isSupersededBindingPush`).
- */
-let failedFrontOpenKey: string | null = null;
-
-function queueWindowBindingChange<T>(
-  kind: OpenProjectBinding["kind"],
-  matches: (binding: OpenProjectBinding) => boolean,
-  run: (isLatest: () => boolean) => Promise<T>,
-): Promise<T> {
-  const seq = ++windowBindingRequestSeq;
-  latestWindowBindingRequest = matches;
-  // A new request decides the front now; a failed open's front ends here.
-  failedFrontOpenKey = null;
-  const isLatest = () => seq === windowBindingRequestSeq;
-  windowBindingChangesInFlight += 1;
-  const previous = kind === "local"
-    ? Promise.all([localBindingChangeTail, remoteBindingChangeTail])
-    : localBindingChangeTail;
-  const result = previous.then(() => run(isLatest));
-  const settled = result.then(() => undefined, () => undefined);
-  // Folder switches run one after another, so the last one stands for all of
-  // them; remote opens run side by side, so a folder switch waits for each.
-  if (kind === "local") localBindingChangeTail = settled;
-  else remoteBindingChangeTail = Promise.all([remoteBindingChangeTail, settled]).then(() => undefined);
-  return result.finally(() => {
-    windowBindingChangesInFlight = Math.max(0, windowBindingChangesInFlight - 1);
-    if (windowBindingChangesInFlight === 0) latestWindowBindingRequest = null;
-  });
+async function openRemoteProject(
+  id: string,
+  projectId: string,
+  adeCloud?: OpenProjectBinding | null,
+  options?: { frontOnFailure?: OpenProjectBinding | null },
+): Promise<OpenProjectBinding> {
+  const endTransition = beginProjectRuntimeTransition();
+  try {
+    const generation = ++openRemoteProjectGeneration;
+    activeRemoteProjectOpenGeneration = generation;
+    const ownFront = options?.frontOnFailure ?? null;
+    const replaced = ownFront ? null : windowBindingChanges.unconfirmedFront();
+    const front = ownFront ?? replaced?.binding ?? null;
+    if (front) {
+      rememberProjectBinding(front);
+    } else {
+      // In-flight, not settled — see `detachProjectBindingForTransition`.
+      // The success and failure paths below both publish the settled answer.
+      rememberProjectBinding(null, { publish: false });
+    }
+    // A tab bound to ADE Cloud opens with no connection (`adeCloudReadIpc.ts`).
+    const adeCloudOpen = isAdeCloudTargetId(id)
+      ? adeCloudBinding({
+          accountProjectId: projectId,
+          displayName: (isAdeCloudBinding(adeCloud) ? adeCloud.displayName : null) ?? projectId,
+          gitOriginUrl: isAdeCloudBinding(adeCloud) ? adeCloud.gitOriginUrl ?? null : null,
+          iconDataUrl: isAdeCloudBinding(adeCloud) ? adeCloud.iconDataUrl ?? null : null,
+        })
+      : null;
+    if (adeCloudOpen) rememberAdeCloudPin(adeCloudOpen);
+    const openTargetId = adeCloudOpen?.kind === "remote" ? adeCloudOpen.targetId : id;
+    const openProjectId = adeCloudOpen?.kind === "remote" ? adeCloudOpen.projectId : projectId;
+    const record = windowBindingChanges.beginRemoteOpen(openTargetId, openProjectId, endTransition, ownFront);
+    // The same calls as before, in order behind a folder switch still on its
+    // way. ADE Cloud's open is a read of the account and wakes nothing; a
+    // remote open never wakes either.
+    const openPromise = windowBindingChanges.queue(
+      "remote",
+      (binding) => binding.kind === "remote" && binding.targetId === openTargetId && binding.projectId === openProjectId,
+      () => (adeCloudOpen
+        ? ipcRenderer.invoke(IPC.adeCloudOpenProject, { binding: adeCloudOpen })
+        : ipcRenderer.invoke(IPC.remoteRuntimeOpenProject, {
+            id,
+            projectId,
+          })) as Promise<OpenProjectBinding>,
+    );
+    activeRemoteProjectOpenPromise = openPromise;
+    try {
+      const binding = await openPromise;
+      const latest = generation === openRemoteProjectGeneration;
+      if (latest) {
+        rememberProjectBinding(binding);
+        activeRemoteProjectOpenGeneration = null;
+      }
+      // A stale answer of an open the window abandoned, which main bound
+      // anyway: the window is taken back from it (`windowBindingChanges`).
+      record.settledWithBinding(latest);
+      return binding;
+    } catch (error) {
+      if (generation === openRemoteProjectGeneration) {
+        activeRemoteProjectOpenGeneration = null;
+        if (ownFront) {
+          rememberProjectBinding(ownFront);
+          windowBindingChanges.setFailedFront({ binding: ownFront, message: error instanceof Error ? error.message : String(error) });
+        } else if (replaced) {
+          rememberProjectBinding(replaced.binding);
+          if (replaced.failed) {
+            windowBindingChanges.setFailedFront(replaced.failed);
+          } else if (replaced.binding.kind === "remote") {
+            const tab = replaced.binding;
+            void openRemoteProject(tab.targetId, tab.projectId, tab, { frontOnFailure: tab }).catch(() => undefined);
+          }
+        } else {
+          // Exactly what main holds, unless a newer switch owns the window by now.
+          await windowBindingChanges.adoptMainBinding(() => generation === openRemoteProjectGeneration, null);
+        }
+      }
+      throw error;
+    } finally {
+      record.settle();
+      if (generation === openRemoteProjectGeneration) {
+        activeRemoteProjectOpenPromise = null;
+      }
+    }
+  } finally {
+    endTransition();
+  }
 }
 
-/**
- * Main's binding push that is not this window's front: one for a change the
- * user has since replaced with another, or, while the front tab's open has
- * failed, any push but that tab's (main is still bound to the copy before).
- */
-function isSupersededBindingPush(binding: OpenProjectBinding | null): boolean {
-  if (failedFrontOpenKey != null) return binding?.key !== failedFrontOpenKey;
-  if (!binding || windowBindingChangesInFlight === 0 || !latestWindowBindingRequest) return false;
-  return !latestWindowBindingRequest(binding);
-}
-
-/**
- * Main's project report that is not this window's front: the same rule for a
- * project (a report names a folder). While a change is on its way only the
- * latest request's folder is the front's (a remote open's own project arrives
- * with its binding, so no report counts then), and none while a failed open
- * holds the front.
- */
-function isSupersededProjectPush(project: ProjectInfo | null): boolean {
-  if (failedFrontOpenKey != null) return true;
-  if (windowBindingChangesInFlight === 0 || !latestWindowBindingRequest) return false;
-  const rootPath = project?.rootPath?.trim();
-  return !rootPath || !latestWindowBindingRequest(localProjectBindingForRoot(rootPath));
-}
 
 /**
  * A folder switch pressed while a remote open is still on its way replaces
- * it: the open's answer is not adopted, and calls stop waiting for it.
+ * it: the open's answer is not adopted, and calls stop waiting for it (its
+ * transition and queue entry end in `abandonPendingRemoteChanges`).
  */
 function supersedePendingRemoteOpen(): void {
   if (activeRemoteProjectOpenGeneration === null) return;
@@ -2237,8 +2274,9 @@ async function refreshProjectBinding(): Promise<OpenProjectBinding | null> {
       const binding = session?.binding ?? null;
       if (projectBindingVersion !== refreshVersion) return currentProjectBinding;
       // The front tab's open failed: main still names the copy before it,
-      // which is not this window's (`failedFrontOpenKey`).
-      if (failedFrontOpenKey != null) return currentProjectBinding;
+      // which is not this window's (the failed front, `windowBindingChanges`),
+      // nor is a copy main bound for an open the window abandoned.
+      if (windowBindingChanges.failedFrontKey() != null || windowBindingChanges.isAbandonedBinding(binding)) return currentProjectBinding;
       // A switch to a folder on this computer names its target here before
       // main binds the window, and main's answer until then is the binding
       // from before the switch (none, at launch). Adopting it would publish
@@ -5569,9 +5607,8 @@ async function clearAiStatusOnSignIn<T>(action: Promise<T>, succeeded: (result: 
 const loginSucceeded = (status: { state: string }): boolean => status.state === "succeeded";
 const antigravitySignInSucceeded = (state: AntigravitySignInState): boolean => state.phase === "succeeded";
 
-async function runProjectRuntimeTransition<T>(
-  action: () => Promise<T>,
-): Promise<T> {
+/** Starts a project transition; the answer ends it, once (a second call does nothing). */
+function beginProjectRuntimeTransition(): () => void {
   if (projectRuntimeTransitionDepth === 0) {
     let release = () => {};
     const promise = new Promise<void>((resolve) => {
@@ -5580,15 +5617,27 @@ async function runProjectRuntimeTransition<T>(
     projectRuntimeTransitionSettled = { promise, release };
   }
   projectRuntimeTransitionDepth += 1;
-  try {
-    return await action();
-  } finally {
+  let ended = false;
+  return () => {
+    if (ended) return;
+    ended = true;
     projectRuntimeTransitionDepth = Math.max(0, projectRuntimeTransitionDepth - 1);
     if (projectRuntimeTransitionDepth === 0 && projectRuntimeTransitionSettled) {
       const settled = projectRuntimeTransitionSettled;
       projectRuntimeTransitionSettled = null;
       settled.release();
     }
+  };
+}
+
+async function runProjectRuntimeTransition<T>(
+  action: () => Promise<T>,
+): Promise<T> {
+  const end = beginProjectRuntimeTransition();
+  try {
+    return await action();
+  } finally {
+    end();
   }
 }
 
@@ -5720,7 +5769,7 @@ const projectChangedFanout = createIpcEventFanout<ProjectInfo | null>(
     // that copy are still that copy's (nothing was kept while it was on its
     // way). A report outside a switch is a change to the bound project itself
     // (a reopen, a move): drop its reads, keep the other copies'.
-    if (windowBindingChangesInFlight > 0 || projectRuntimeTransitionDepth > 0) return;
+    if (windowBindingChanges.changesInFlight() > 0 || projectRuntimeTransitionDepth > 0) return;
     if (currentProjectBinding?.kind === "local" && currentProjectBinding.rootPath !== project.rootPath) {
       clearProjectScopedReadCaches();
       return;
@@ -5729,7 +5778,7 @@ const projectChangedFanout = createIpcEventFanout<ProjectInfo | null>(
   },
   // A report for a tab the user has left is not this window's project: the
   // renderer never hears it (`isSupersededProjectPush`).
-  (project) => !isSupersededProjectPush(project),
+  (project) => !windowBindingChanges.isSupersededProjectPush(project),
 );
 // Main's binding push. Subscribers hear it through `rememberProjectBinding`,
 // which publishes to `projectBindingChangedCallbacks`; this fan-out only keeps
@@ -5739,7 +5788,7 @@ const projectBindingPushFanout = createIpcEventFanout<OpenProjectBinding | null>
   (payload) => {
     // A bind for a tab the user has already left (a remote open that a later
     // press replaced): main moves on to the newer request right after it.
-    if (isSupersededBindingPush(payload)) return;
+    if (windowBindingChanges.isSupersededBindingPush(payload)) return;
     const previousScopeKey = readCacheScopeKey();
     rememberProjectBinding(payload);
     if (!payload) {
@@ -5752,7 +5801,7 @@ const projectBindingPushFanout = createIpcEventFanout<OpenProjectBinding | null>
     // (reopening the project it already had), which still invalidates that
     // copy's reads. Inside a switch it is the bind that was asked for.
     const keptBinding = previousScopeKey === readCacheScopeKey();
-    if (keptBinding && windowBindingChangesInFlight === 0 && projectRuntimeTransitionDepth === 0) {
+    if (keptBinding && windowBindingChanges.changesInFlight() === 0 && projectRuntimeTransitionDepth === 0) {
       clearProjectScopedReadCachesForScope(previousScopeKey);
     }
   },
@@ -6293,7 +6342,8 @@ const adeBridge = {
           // A close ends a remote open still on its way and a failed open's front:
           // neither may bind the window after it.
           supersedePendingRemoteOpen();
-          failedFrontOpenKey = null;
+          windowBindingChanges.abandonPendingRemoteChanges();
+          windowBindingChanges.clearFailedFront();
           detachProjectBindingForTransition();
           clearProjectScopedReadCaches();
         },
@@ -6309,12 +6359,14 @@ const adeBridge = {
       return runProjectRuntimeTransition(async () => {
         const previousBinding = currentProjectBinding;
         const nextBinding = localProjectBindingForRoot(normalizedRootPath);
-        // This press replaces a remote open still on its way.
+        // This press replaces every remote open still on its way, and does
+        // not wait for them (`abandonPendingRemoteChanges`).
         supersedePendingRemoteOpen();
+        windowBindingChanges.abandonPendingRemoteChanges();
         // Binding listeners run synchronously. Guard mutations before
         // publishing the optimistic target, through success or rollback.
         rememberProjectBinding(nextBinding);
-        return queueWindowBindingChange(
+        return windowBindingChanges.queue(
           "local",
           (binding) => binding.kind === "local" && binding.rootPath === normalizedRootPath,
           async (isLatest) => {
@@ -6332,7 +6384,9 @@ const adeBridge = {
               }
               return project;
             } catch (error) {
-              if (isLatest()) rememberProjectBinding(previousBinding);
+              // Exactly what main holds, never this switch's optimistic binding
+              // (or an earlier one's that nobody confirmed).
+              if (isLatest()) await windowBindingChanges.adoptMainBinding(isLatest, previousBinding);
               throw error;
             }
           },
@@ -6630,85 +6684,16 @@ const adeBridge = {
       input: ListMyGitHubReposInput = {},
     ): Promise<ListMyGitHubReposResult> =>
       ipcRenderer.invoke(IPC.remoteRuntimeListMyGitHubRepos, { id, input }),
-    openProject: async (
+    openProject: (
       id: string,
       projectId: string,
       adeCloud?: OpenProjectBinding | null,
-      options?: {
-        /**
-         * The tab that stays in front if this open fails (a warm tab shown at
-         * the press): it stays the window's binding (`failedFrontOpenKey`)
-         * instead of main's copy from before.
-         */
-        frontOnFailure?: OpenProjectBinding | null;
-      },
-    ): Promise<OpenProjectBinding> => {
-      return runProjectRuntimeTransition(async () => {
-        const generation = ++openRemoteProjectGeneration;
-        activeRemoteProjectOpenGeneration = generation;
-        const front = options?.frontOnFailure ?? null;
-        if (front) {
-          // A warm tab is in front from the press: it is the window's binding
-          // from now on, so no call goes to the copy before it, and the open's
-          // own answer confirms it without publishing anything new.
-          rememberProjectBinding(front);
-        } else {
-          // In-flight, not settled — see `detachProjectBindingForTransition`.
-          // The success and failure paths below both publish the settled answer.
-          rememberProjectBinding(null, { publish: false });
-        }
-        // A tab bound to ADE Cloud opens with no connection (`adeCloudReadIpc.ts`).
-        const adeCloudOpen = isAdeCloudTargetId(id)
-          ? adeCloudBinding({
-              accountProjectId: projectId,
-              displayName: (isAdeCloudBinding(adeCloud) ? adeCloud.displayName : null) ?? projectId,
-              gitOriginUrl: isAdeCloudBinding(adeCloud) ? adeCloud.gitOriginUrl ?? null : null,
-              iconDataUrl: isAdeCloudBinding(adeCloud) ? adeCloud.iconDataUrl ?? null : null,
-            })
-          : null;
-        if (adeCloudOpen) rememberAdeCloudPin(adeCloudOpen);
-        const openTargetId = adeCloudOpen?.kind === "remote" ? adeCloudOpen.targetId : id;
-        const openProjectId = adeCloudOpen?.kind === "remote" ? adeCloudOpen.projectId : projectId;
-        // The same calls as before, in order behind a folder switch still on
-        // its way (see `queueWindowBindingChange`). ADE Cloud's open is a read
-        // of the account and wakes nothing; a remote open never wakes either.
-        const openPromise = queueWindowBindingChange(
-          "remote",
-          (binding) => binding.kind === "remote" && binding.targetId === openTargetId && binding.projectId === openProjectId,
-          () => (adeCloudOpen
-            ? ipcRenderer.invoke(IPC.adeCloudOpenProject, { binding: adeCloudOpen })
-            : ipcRenderer.invoke(IPC.remoteRuntimeOpenProject, {
-                id,
-                projectId,
-              })) as Promise<OpenProjectBinding>,
-        );
-        activeRemoteProjectOpenPromise = openPromise;
-        try {
-          const binding = await openPromise;
-          if (generation === openRemoteProjectGeneration) {
-            rememberProjectBinding(binding);
-            activeRemoteProjectOpenGeneration = null;
-          }
-          return binding;
-        } catch (error) {
-          if (generation === openRemoteProjectGeneration) {
-            if (front) {
-              // The tab stays in front, and so does its binding: never the copy main still has.
-              rememberProjectBinding(front);
-              failedFrontOpenKey = front.key;
-            } else {
-              await refreshProjectBinding().catch(() => {});
-            }
-            activeRemoteProjectOpenGeneration = null;
-          }
-          throw error;
-        } finally {
-          if (generation === openRemoteProjectGeneration) {
-            activeRemoteProjectOpenPromise = null;
-          }
-        }
-      });
-    },
+      options?: { frontOnFailure?: OpenProjectBinding | null },
+    ): Promise<OpenProjectBinding> => openRemoteProject(id, projectId, adeCloud, options),
+    /** The tab in front whose own open failed, for its "Can't reach" banner; null when none. */
+    failedFront: () => windowBindingChanges.failedFrontSummary(),
+    onFailedFrontChanged: (cb: (front: { bindingKey: string; message: string } | null) => void): (() => void) =>
+      windowBindingChanges.onFailedFrontChanged(cb),
     callAction: async (
       id: string,
       projectId: string,

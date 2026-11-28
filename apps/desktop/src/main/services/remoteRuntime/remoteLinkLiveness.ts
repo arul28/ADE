@@ -57,13 +57,6 @@ export class SharedLinkChecks {
   }
 }
 
-/**
- * The client shape both liveness checks read. This module and shared/rpcLiveness.ts are different checks on
- * purpose: this one is two short pings that count only frames received during them; that one answers a
- * timed-out call for every RPC client (the CLI's included), with a recent-traffic shortcut.
- */
-export type LinkLivenessClient = RpcLivenessClient;
-
 export type LinkCheck =
   /** `reply` is the answer to a ping that came back, `rttMs` its round trip; both null when only other traffic proved the link. */
   | { alive: true; reply: unknown; rttMs: number | null; pings: number }
@@ -83,9 +76,13 @@ export class RemoteLinkSilentError extends Error {
  * closing: down, with that error, so the caller handles it exactly as before
  * (an over-budget channel close, say, is one it keeps). Only a timeout with
  * nothing received, twice, is a silent link.
+ *
+ * It reads the same client shape as shared/rpcLiveness.ts, and is a different check on purpose: two short pings
+ * that count only frames received during them, where that one answers a timed-out call for every RPC client (the
+ * CLI's included), with a recent-traffic shortcut.
  */
 export async function checkLinkAlive(
-  client: LinkLivenessClient,
+  client: RpcLivenessClient,
   params: Record<string, unknown> = {},
   options: { timeoutMs?: number; retryTimeoutMs?: number; now?: () => number } = {},
 ): Promise<LinkCheck> {

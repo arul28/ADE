@@ -4628,6 +4628,7 @@ export function createPrService({
   };
 
   const rememberRawPull = (repo: GitHubRepoRef, prNumber: number, pull: any): void => {
+    readCache.notePull(repo, prNumber, pull);
     rawPullMemo.set(rawPullMemoKey(repo, prNumber), {
       fetchedAt: Date.now(),
       pull: Promise.resolve(pull),
@@ -4644,7 +4645,12 @@ export function createPrService({
         method: "GET",
         path: `/repos/${repo.owner}/${repo.name}/pulls/${prNumber}`,
       })
-      .then(({ data }) => data);
+      .then(({ data }) => {
+        // Every pull record read names the PR's current version, which decides
+        // whether a saved answer may stand in for a refused read.
+        readCache.notePull(repo, prNumber, data);
+        return data;
+      });
     // A failed read must never be replayed to the next caller.
     void pull.catch(() => {
       if (rawPullMemo.get(key)?.pull === pull) rawPullMemo.delete(key);
@@ -6581,7 +6587,7 @@ export function createPrService({
     const repo: GitHubRepoRef = { owner: coords.repoOwner, name: coords.repoName };
     // Shared for 5 s, not kept while the pull is quiet: the status carries the
     // head's checks. Its pull-bound parts (compare, merge box) are kept inside.
-    return await readCache.readShared(repo, `statusByCoords:${Number(coords.githubPrNumber)}`, async () => {
+    return await readCache.readShared(repo, Number(coords.githubPrNumber), "statusByCoords", async () => {
       const { status } = await computeMergeStatus(repo, Number(coords.githubPrNumber), syntheticGithubPrId(coords));
       return status;
     });
@@ -7034,11 +7040,11 @@ export function createPrService({
    * GitHub refuses for a spent quota.
    */
   const readWhilePullQuiet = <T>(repo: GitHubRepoRef, prNumber: number, what: string, load: () => Promise<T>): Promise<T> =>
-    readCache.readWhilePullQuiet(repo, `${what}:${prNumber}`, () => fetchPr(repo, prNumber), load);
+    readCache.readWhilePullQuiet(repo, prNumber, what, () => fetchPr(repo, prNumber), load);
 
   const getCommitsSnapshotByCoords = async (coords: PrGithubCoords): Promise<PrCommit[]> => {
     const repo: GitHubRepoRef = { owner: coords.repoOwner, name: coords.repoName };
-    return await readCache.readShared(repo, `commits:${Number(coords.githubPrNumber)}`, () => getCommitsSnapshotByCoordsUncached(coords));
+    return await readCache.readShared(repo, Number(coords.githubPrNumber), "commits", () => getCommitsSnapshotByCoordsUncached(coords));
   };
 
   const getCommitsSnapshotByCoordsUncached = async (coords: PrGithubCoords): Promise<PrCommit[]> => {
@@ -7161,7 +7167,7 @@ export function createPrService({
   // joined and shared for 5 s, never kept while the pull is quiet.
   const getActionRunsByCoords = async (coords: PrGithubCoords): Promise<PrActionRun[]> => {
     const repo: GitHubRepoRef = { owner: coords.repoOwner, name: coords.repoName };
-    return await readCache.readShared(repo, `actionRuns:${Number(coords.githubPrNumber)}`, () => getActionRunsByCoordsUncached(coords));
+    return await readCache.readShared(repo, Number(coords.githubPrNumber), "actionRuns", () => getActionRunsByCoordsUncached(coords));
   };
 
   const getActionRunsByCoordsUncached = async (coords: PrGithubCoords): Promise<PrActionRun[]> => {

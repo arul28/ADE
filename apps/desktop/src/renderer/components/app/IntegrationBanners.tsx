@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { issueWriteSourceLabel } from "../../../shared/githubOperationCredential";
 import { setBounded } from "../../../shared/boundedMap";
 import { CloudSlash, Gift, GithubLogo, Robot, WifiSlash } from "@phosphor-icons/react";
@@ -38,7 +38,7 @@ import { isAdeCloudTargetId } from "../../../shared/adeCloud/binding";
 import { settingsRouteFor } from "../settings/settingsManifest";
 import { showToast } from "./toast/toastStore";
 import { useActiveRepositoryReader } from "../../state/repositoryScope";
-import { accountScopedKey, onAccountScopeChange } from "../../state/accountScopedStorage";
+import { accountScope, accountScopedKey, onAccountScope, onAccountScopeChange } from "../../state/accountScopedStorage";
 import { githubReminderKey, clearGithubAlarms, migrateGithubReminder, githubAccessWasWorking, rememberGithubWorkingAccess, useBannerDismissals } from "../../lib/bannerDismiss";
 import {
   APP_BANNER_PRIORITY,
@@ -108,22 +108,18 @@ type KnownAppStatus = {
   at: number;
 };
 
-/**
- * The memo key of a scope for the account signed in here (`accountScopedKey`):
- * never read for another account or after a sign-out. Null while the account
- * is not known: nothing is kept or shown then.
- */
-function appStatusMemoKey(scope: string): string | null {
-  return accountScopedKey(scope);
+/** For `useSyncExternalStore`: the banners render again when the account becomes known or changes. */
+function subscribeAccountScope(onChange: () => void): () => void {
+  return onAccountScope(() => onChange());
 }
 
+/** Keeps an answer under the memo key it was read for (null: the account was not known, nothing is kept). */
 function rememberAppStatusIn(
   kept: Map<string, KnownAppStatus>,
-  scope: string,
+  key: string | null,
   install: GitHubAppInstallationStatus | null,
   auth: GitHubAppUserAuthStatus | null,
 ): void {
-  const key = appStatusMemoKey(scope);
   if (key == null) return;
   setBounded(kept, key, { install, auth, at: Date.now() }, APP_STATUS_KEPT_SCOPES);
 }
@@ -182,6 +178,9 @@ export function IntegrationBanners({
     knownAppStatusRef.current.clear();
     scopeLeftAtRef.current.clear();
   }), []);
+  // The account is part of the scope's identity: a change reads the App
+  // status again instead of showing the last account's.
+  const accountScopeNow = useSyncExternalStore(subscribeAccountScope, accountScope, accountScope);
 
   // Fetch the two independent GitHub App axes (per-repo install + account token).
   // Mirrors GitHubAppInstallPanel.loadStatus: read auth AFTER the install check,
@@ -193,7 +192,14 @@ export function IntegrationBanners({
     const seq = seqRef.current + 1;
     seqRef.current = seq;
     const requestedScope = currentScopeRef.current;
-    const isCurrent = () => mountedRef.current && seqRef.current === seq && currentScopeRef.current === requestedScope;
+    // The account that started the read is part of what it answers for: a
+    // change of account while it runs drops the answer, and it is kept under
+    // the key it was read for, never one built after.
+    const requestedKey = accountScopedKey(requestedScope);
+    const isCurrent = () => mountedRef.current
+      && seqRef.current === seq
+      && currentScopeRef.current === requestedScope
+      && accountScopedKey(currentScopeRef.current) === requestedKey;
     let install: GitHubAppInstallationStatus | null = null;
     let auth: GitHubAppUserAuthStatus | null = null;
     try {
@@ -213,7 +219,7 @@ export function IntegrationBanners({
       setAppAuth(null);
     }
     if (isCurrent()) {
-      rememberAppStatusIn(knownAppStatusRef.current, requestedScope, install, auth);
+      rememberAppStatusIn(knownAppStatusRef.current, requestedKey, install, auth);
       setLoadedScope(currentScopeRef.current);
       setAppStatusLoaded(true);
     }
@@ -239,7 +245,7 @@ export function IntegrationBanners({
     }
     // Null while the account is not known: nothing remembered is shown, and
     // the scope reads as a first visit.
-    const memoKey = appStatusMemoKey(appStatusScope);
+    const memoKey = accountScopedKey(appStatusScope);
     const known = memoKey != null ? knownAppStatusRef.current.get(memoKey) ?? null : null;
     // When this scope goes to the back (a tab switch), note it: a return
     // within the fresh window of leaving reads nothing again.
@@ -261,7 +267,9 @@ export function IntegrationBanners({
     }
     void loadAppStatus(false);
     return noteLeft;
-  }, [appStatusScope, githubCliOnly, loadAppStatus]);
+    // accountScopeNow: `accountScopedKey` reads the account.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [accountScopeNow, appStatusScope, githubCliOnly, loadAppStatus]);
 
   // Coalesced refresh on PR/GitHub activity — cheap, and seq-guarded against stale
   // responses. Both subscriptions are optional (browser-mock / tests may omit them).

@@ -43,6 +43,7 @@ import {
   laneShareScrubOwnerOnlyCards,
 } from "./laneShareGuestScrub";
 import { createLaneShareGuestCommandPrep } from "./laneShareGuestCommandPrep";
+import { bindCommandAnswer, type CommandBudget } from "./syncCommandBudget";
 import { LaneShareMoveError, type LaneShareMoveService } from "./laneShareMoveService";
 import type { ParsedSyncEnvelope } from "./syncProtocol";
 import type { ChatScopeRequest, LaneShareGuestPeer, LaneShareGuestSyncHostDeps, LaneShareTurnOwner, LaneShareWorktreeLookup } from "./laneShareGuestTypes";
@@ -58,14 +59,6 @@ import {
  * the queued and unqueued inbound gates, and the guest command path. Every
  * gate is default refuse.
  */
-
-/** A guest command's budget, set by the sync host's envelope timer (`handleCommandEnvelope`). */
-export type LaneShareGuestCommandBudget = {
-  read: boolean;
-  budgetMs: number;
-  /** Set here: answers a read that ran out of budget. */
-  onExpired: (() => void) | null;
-};
 
 export type LaneShareGuestGatesDeps = LaneShareGuestSyncHostDeps & {
   args: {
@@ -247,26 +240,15 @@ export function createLaneShareGuestGates(deps: LaneShareGuestGatesDeps) {
     requestId: string | null,
     payload: SyncCommandPayload,
     signal: AbortSignal,
-    budget: LaneShareGuestCommandBudget | null,
+    budget: CommandBudget | null,
   ): Promise<void> {
     const commandId = toOptionalString(payload.commandId) ?? requestId ?? `cmd-${Date.now()}`;
     const action = typeof payload.action === "string" ? payload.action : "";
-    let answered = false;
-    const sendResult = (result: SyncCommandResultPayload): void => {
-      if (answered) return;
-      answered = true;
-      sendRequired(peer, "command_result", result, requestId, { action });
-    };
-    if (budget?.read) {
-      budget.onExpired = () => sendResult({
-        commandId,
-        ok: false,
-        error: {
-          code: "command_timeout",
-          message: `${action} took longer than ${Math.round(budget.budgetMs / 1000)} s on this computer. Try again.`,
-        },
-      });
-    }
+    const sendResult = bindCommandAnswer(budget, {
+      commandId,
+      action,
+      send: (result) => sendRequired(peer, "command_result", result, requestId, { action }),
+    });
     try {
       await runLaneShareGuestCommand(peer, role, requestId, payload, signal, commandId, action, sendResult);
     } catch (error) {

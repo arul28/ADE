@@ -99,7 +99,8 @@ export function CommitTimeline({
   const scrollRef = React.useRef<HTMLDivElement | null>(null);
   const didInitialScrollRef = React.useRef(false);
 
-  const load = React.useCallback(async () => {
+  /** `isCurrent` is false once the lane, its copy or the page moved on: the answer then only fills the shared cache. */
+  const load = React.useCallback(async (isCurrent: () => boolean) => {
     if (!laneId) return;
     setLoading(true);
     setError(null);
@@ -108,12 +109,14 @@ export function CommitTimeline({
       const rows = await window.ade.git.listRecentCommits({ laneId, limit }, pin);
       const next = [...rows].reverse();
       writeLaneGitListCache(cacheScope, epochAtStart, cacheBranchRef, { commits: next });
+      if (!isCurrent()) return;
       setCommits((prev) => (isSameListResult(prev, next) ? prev : next));
     } catch (err) {
+      if (!isCurrent()) return;
       setError(formatTimelineError(err));
       setCommits([]);
     } finally {
-      setLoading(false);
+      if (isCurrent()) setLoading(false);
     }
   }, [cacheBranchRef, cacheScope, laneId, limit, pin]);
 
@@ -135,8 +138,12 @@ export function CommitTimeline({
   // Parked: no read. Shown again, the history is read only when the page's
   // read gate says so (`pageReadGate.tsx`), not on every show.
   useGatedReadEffect(() => {
-    void load();
-  }, [load, refreshTrigger], active);
+    let current = true;
+    void load(() => current);
+    return () => {
+      current = false;
+    };
+  }, [load, refreshTrigger], active, Boolean(laneId));
 
   // `commits` stays oldest-first (the shared list cache's shape); the pane
   // shows newest first so it opens on the head instead of a clipped old row.

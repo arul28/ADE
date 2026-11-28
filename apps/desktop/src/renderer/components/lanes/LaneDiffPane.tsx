@@ -3,6 +3,7 @@ import { FloppyDisk, FolderOpen, GitCommit } from "@phosphor-icons/react";
 import { useNavigate } from "react-router-dom";
 import { Group, Panel } from "react-resizable-panels";
 import { EmptyState } from "../ui/EmptyState";
+import { useGatedReadEffect } from "../app/pageReadGate";
 import { ResizeGutter } from "../ui/ResizeGutter";
 import { AdeDiffViewer, type AdeDiffViewerHandle } from "../shared/AdeDiffViewer";
 import type { FileDiff, FilePatch, GitCommitSummary, LaneDiffMode, OpenProjectBinding } from "../../../shared/types";
@@ -179,7 +180,9 @@ function LaneDiffPaneOnMachine({
       });
   }, [laneId, pin, selectedPath, selectedFileMode]);
 
-  useEffect(() => {
+  // Inside a kept page (Lanes), a selection that changed while it was parked
+  // is read on the next show (`pageReadGate.tsx`).
+  useGatedReadEffect(() => {
     void refreshWorkingDiff();
   }, [refreshWorkingDiff]);
 
@@ -243,7 +246,7 @@ function LaneDiffPaneOnMachine({
     };
   }, [liveSync, files, laneId, selectedPath, selectedFileMode, selectedCommit, refreshWorkingDiff]);
 
-  useEffect(() => {
+  useGatedReadEffect(() => {
     const requestId = ++commitFilesRequestSeq.current;
     commitDiffRequestSeq.current += 1;
     setCommitFiles([]);
@@ -272,7 +275,6 @@ function LaneDiffPaneOnMachine({
       cancelled = true;
     };
     // The initial file only matters when the commit's file list is read.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [laneId, pin, selectedCommit]);
 
   const refreshCommitDiff = React.useCallback(() => {
@@ -321,7 +323,7 @@ function LaneDiffPaneOnMachine({
       });
   }, [laneId, pin, selectedCommit, selectedCommitFilePath]);
 
-  useEffect(() => {
+  useGatedReadEffect(() => {
     refreshCommitDiff();
   }, [refreshCommitDiff]);
 

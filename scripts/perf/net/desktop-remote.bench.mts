@@ -48,7 +48,7 @@
 // bootstrap + one lane.list. The desktop's automatic reconnect also waits its backoff first
 // (remoteConnectionService); that wait is policy, reported in the docs, not timed here.
 import { generateKeyPairSync, randomUUID } from "node:crypto";
-import { median as benchMedian } from "../service/bench-kit.mts";
+import { medianOrNull as median } from "../service/bench-kit.mts";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -76,11 +76,6 @@ if (!targetText) throw new Error("--target host:port is required");
 const target = { host: targetText.slice(0, targetText.lastIndexOf(":")) || "127.0.0.1", port: Number(targetText.slice(targetText.lastIndexOf(":") + 1)) };
 if (target.port === 8787) throw new Error("Refusing to measure 8787: that is the machine brain.");
 const statePath = read("--state") ?? path.join(os.tmpdir(), "ade-desktop-remote-state.json");
-/** The median of the runs that produced a number (a run that noticed nothing has none), or null. */
-const median = (values: number[]): number | null => {
-  const finite = values.filter(Number.isFinite);
-  return finite.length ? benchMedian(finite) : null;
-};
 
 async function pair(): Promise<void> {
   const pin = read("--pin");
@@ -247,7 +242,8 @@ async function legacyCheck(client: RuntimeRpcClient): Promise<{ alive: boolean }
   }
 }
 
-type DeadLinkRow = { scenario: "deadlink"; fault: string; profile: string; run: number; liveness: string; noticed: boolean; noticeMs: number | null; pings: number | null; capped: boolean };
+/** `valid`: false for a `busy` sample whose page had finished before the check began (it tested nothing). */
+type DeadLinkRow = { scenario: "deadlink"; fault: string; profile: string; run: number; liveness: string; valid: boolean; noticed: boolean; noticeMs: number | null; pings: number | null; capped: boolean };
 
 /**
  * A read waiting on the link when the fault hits (the 256 KiB page itself for `busy`). `pending`: the
@@ -309,10 +305,19 @@ async function deadLinkOnce(credentials: DesktopPairedMachineCredentials, profil
         return { alive: verdict.alive, pings: verdict.pings };
       };
     let busy: Promise<unknown> | null = null;
+    let busySettled = false;
     if (fault === "busy") {
-      busy = action(client, projectId, "chat", "getChatEventHistory", { sessionId: chatId, maxEvents: 1000, maxBytes: 256 * 1024 }).catch(() => null);
-      await sleep(50);
+      // The check must run while the page is arriving: wait for its first bytes, not a fixed time. A page that
+      // finished before that (a fast LAN) tests nothing, and the sample is marked invalid below.
+      const inboundBefore = client.lastInboundAt();
+      busy = action(client, projectId, "chat", "getChatEventHistory", { sessionId: chatId, maxEvents: 1000, maxBytes: 256 * 1024 })
+        .catch(() => null)
+        .finally(() => { busySettled = true; });
+      const giveUpAt = performance.now() + 10_000;
+      while (!busySettled && client.lastInboundAt() === inboundBefore && performance.now() < giveUpAt) await sleep(1);
     }
+    // The busy fault is a test only while its page is still in flight when the check starts.
+    const valid = fault !== "busy" || !busySettled;
     const t0 = performance.now();
     if (fault === "blackhole" || fault === "stall10") proxy.setMode("blackhole");
     if (fault === "close") proxy.dropAll();
@@ -320,12 +325,12 @@ async function deadLinkOnce(credentials: DesktopPairedMachineCredentials, profil
     if (liveness === "pending" || liveness === "pending-legacy") {
       const outcome = await Promise.race([pendingReadOutcome(client, liveness, projectId, busy), sleep(capMs).then(() => null)]);
       const elapsed = Math.round(performance.now() - t0);
-      return { scenario: "deadlink", fault, profile, run, liveness, noticed: outcome?.noticed ?? false, noticeMs: outcome?.noticed ? elapsed : null, pings: outcome?.pings ?? null, capped: outcome == null };
+      return { scenario: "deadlink", fault, profile, run, liveness, valid, noticed: outcome?.noticed ?? false, noticeMs: outcome?.noticed ? elapsed : null, pings: outcome?.pings ?? null, capped: outcome == null };
     }
     const verdict = await Promise.race([check(client), sleep(capMs).then(() => null)]);
     const elapsed = Math.round(performance.now() - t0);
     await busy;
-    return { scenario: "deadlink", fault, profile, run, liveness, noticed: verdict ? !verdict.alive : false, noticeMs: verdict && !verdict.alive ? elapsed : null, pings: verdict?.pings ?? null, capped: verdict == null };
+    return { scenario: "deadlink", fault, profile, run, liveness, valid, noticed: verdict ? !verdict.alive : false, noticeMs: verdict && !verdict.alive ? elapsed : null, pings: verdict?.pings ?? null, capped: verdict == null };
   } finally {
     proxy.setMode("pass");
     client?.close();
@@ -492,9 +497,11 @@ if (command === "pair") {
   }
   for (const [key, group] of groups) {
     if (group[0]!.scenario === "deadlink") {
-      const dl = group as DeadLinkRow[];
+      const all = group as DeadLinkRow[];
+      // Invalid samples are counted, never summarised.
+      const dl = all.filter((row) => row.valid);
       const times = dl.map((row) => row.noticeMs ?? Number.NaN);
-      emit({ summary: key, runs: dl.length, noticed: dl.filter((row) => row.noticed).length, capped: dl.filter((row) => row.capped).length, noticeMsMedian: median(times), noticeMsSlowest: slowest(times) });
+      emit({ summary: key, runs: dl.length, invalid: all.length - dl.length, noticed: dl.filter((row) => row.noticed).length, capped: dl.filter((row) => row.capped).length, noticeMsMedian: median(times), noticeMsSlowest: slowest(times) });
     } else {
       const rr = group as ReadsRow[];
       emit({ summary: key, runs: rr.length, msMedian: median(rr.map((row) => row.ms)), msSlowest: slowest(rr.map((row) => row.ms)), downKBMedian: median(rr.map((row) => row.downKB)), downKBSlowest: slowest(rr.map((row) => row.downKB)), notModifiedMedian: median(rr.map((row) => row.notModified)) });

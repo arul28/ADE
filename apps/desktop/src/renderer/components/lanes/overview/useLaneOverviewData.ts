@@ -135,19 +135,19 @@ export function useLaneOverviewPrs(
     let cancelled = false;
     void revalidateLanePrRows({ projectRoot, pin: tabPin, bindingKey: projectBindingKey })
       .then((list) => {
-        if (!cancelled) setPrs(list);
+        if (!cancelled) setPrs(list, tabPin.key);
       })
       .catch(() => {});
     void getGitHubSnapshotCoalesced({}, { projectRoot, bindingKey: projectBindingKey, pin: tabPin })
       .then((snapshot) => {
-        if (!cancelled) setGithubPrs(snapshot?.repoPullRequests ?? []);
+        if (!cancelled) setGithubPrs(snapshot?.repoPullRequests ?? [], tabPin.key);
       })
       .catch(() => {});
     return () => {
       cancelled = true;
     };
     // `pinKey` carries the pin's identity.
-  }, [isForeign, projectRoot, projectBindingKey, pinKey], active);
+  }, [isForeign, projectRoot, projectBindingKey, pinKey], active, !isForeign && pinKey != null);
 
   // The PR feed: while the page is shown only (no listener while parked).
   useEffect(() => {
@@ -156,10 +156,10 @@ export function useLaneOverviewPrs(
     let cancelled = false;
     const unsubscribe = window.ade.prs.onEvent((event) => {
       if (event.type !== "prs-updated") return;
-      setPrs(event.prs);
+      setPrs(event.prs, tabPin.key);
       void getGitHubSnapshotCoalesced({}, { projectRoot, bindingKey: projectBindingKey, pin: tabPin })
         .then((snapshot) => {
-          if (!cancelled) setGithubPrs(snapshot?.repoPullRequests ?? []);
+          if (!cancelled) setGithubPrs(snapshot?.repoPullRequests ?? [], tabPin.key);
         })
         .catch(() => {});
     }, tabPin);
@@ -328,7 +328,7 @@ export function useLaneCommits(
       cancelled = true;
     };
     // branchKey carries every lane field this read depends on.
-  }, [branchKey], active);
+  }, [branchKey], active, Boolean(laneId && pin));
 
   // Commits whose trailers named no agent (or a host that predates trailers in
   // the commit list): read the full message of only the newest few, one at a
@@ -354,7 +354,7 @@ export function useLaneCommits(
       cancelled = true;
     };
     // `lane` is read only for its type and ahead count, both part of `commits`' key.
-  }, [commits, laneId, pinKey], active);
+  }, [commits, laneId, pinKey], active, Boolean(laneId && lane && pin));
 
   const trailerProviderBySha = useMemo(() => {
     void trailerVersion;
@@ -458,7 +458,7 @@ export function useLaneSessions(
       setState({ laneId, pinKey, chats, terminals });
     });
     // `pinKey` carries the pin's identity.
-  }, [laneId, pinKey, refreshKey], active);
+  }, [laneId, pinKey, refreshKey], active, Boolean(laneId && pin));
 
   // Rows of the lane shown before are never shown for the next one: until its
   // read lands, this lane's last-known rows, or none.
@@ -507,7 +507,7 @@ export function useLaneUpstream(
     return () => { cancelled = true; };
     // `statusKey` re-reads after a commit, pull or push changed the lane;
     // `laneKey` carries the pin's identity.
-  }, [laneKey, statusKey], active);
+  }, [laneKey, statusKey], active, Boolean(laneId && pin));
 
   // Until this lane's read lands: its last-known state on the same branch, or none.
   return state.laneKey === laneKey ? state.status : upstreamCache.read(laneKey, branchToken) ?? null;
@@ -682,7 +682,7 @@ export function useLaneOperations(
       cancelled = true;
     };
     // `pinKey` carries the pin's identity.
-  }, [laneId, pinKey, refreshKey], active);
+  }, [laneId, pinKey, refreshKey], active, Boolean(laneId && pin));
   // Until this lane's read lands: its last-known records, or none (never the
   // lane shown before).
   if (operations.key !== detailKey) return operationsCache.read(detailKey, "") ?? EMPTY_OPERATIONS;

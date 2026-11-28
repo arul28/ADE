@@ -17,6 +17,7 @@ import {
 } from "./MenuSubmenu";
 import { OpenInSubmenu } from "./OpenInSubmenu";
 import { Z_LAYERS } from "./zLayers";
+import { useProjectPageShown } from "../../lib/projectPageShown";
 
 /**
  * One row of a right-click menu. Callers build a list of rows from what their
@@ -305,6 +306,15 @@ export function ContextMenuSurface({
 }) {
   // The overlay host is click-through; the menu's own layers opt back in.
   const pointerEvents = portal ? ("auto" as const) : undefined;
+  // A portaled menu floats over the whole window: when its project page goes
+  // to the back (another project in front), the menu closes, the way `Dialog`
+  // hides. Outside a project page the page reads shown, so nothing changes.
+  const pageShown = useProjectPageShown();
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+  useEffect(() => {
+    if (portal && !pageShown) onCloseRef.current();
+  }, [pageShown, portal]);
   const panelRef = useRef<HTMLDivElement | null>(null);
   const setPanelRef = useCallback((node: HTMLDivElement | null) => {
     panelRef.current = node;

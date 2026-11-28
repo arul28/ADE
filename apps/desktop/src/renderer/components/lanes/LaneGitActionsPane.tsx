@@ -666,7 +666,9 @@ function LaneGitActionsPaneOnMachine({
     [changes],
   );
   const changesReady = changesReadyForLane != null && changesReadyForLane === laneId;
-  useEffect(() => {
+  // Parked (a change read that landed after the park moved the paths): no
+  // read; it runs on the next show (`pageReadGate.tsx`).
+  useGatedReadEffect(() => {
     if (!branchSupported || !laneId || !changesReady || branchReadNonce === 0) return;
     const getBranchChanges = window.ade?.diff?.getBranchChanges;
     if (!getBranchChanges) return;
@@ -698,7 +700,7 @@ function LaneGitActionsPaneOnMachine({
     return () => {
       cancelled = true;
     };
-  }, [branchReadNonce, branchSupported, changedPathsSignature, changesReady, commitTimelineKey, laneId, pin]);
+  }, [branchReadNonce, branchSupported, changedPathsSignature, changesReady, commitTimelineKey, laneId, pin], active, Boolean(branchSupported && laneId && changesReady && branchReadNonce !== 0));
 
 
   // Only git's own `[rejected] … (non-fast-forward)` / `(fetch first)` refusal
@@ -866,7 +868,7 @@ function LaneGitActionsPaneOnMachine({
       });
     });
     // `refreshChanges` and `refreshGitMeta` are rebuilt each render and read the lane they are given.
-  }, [laneGitActionScopeKey, laneId, listBranchRef, listScope, pin, projectStateKey], active);
+  }, [laneGitActionScopeKey, laneId, listBranchRef, listScope, pin, projectStateKey], active, Boolean(laneId));
 
   useEffect(() => {
     if (!active || !laneId) return;
@@ -1279,7 +1281,11 @@ function LaneGitActionsPaneOnMachine({
   const pinKey = pin?.key ?? null;
   useEffect(() => {
     setMergedPrNumber(null);
-    if (!laneId || !upstreamMissing) return;
+  }, [laneId, pinKey, upstreamMissing]);
+  // Parked: no read and no retry timer; an answer it had stays for the show,
+  // and a merged PR, once read, is not asked again.
+  useEffect(() => {
+    if (!active || !laneId || !upstreamMissing || mergedPrNumber != null) return;
     let cancelled = false;
     let retry: ReturnType<typeof setTimeout> | null = null;
     const read = (attempt: number): void => {
@@ -1297,7 +1303,7 @@ function LaneGitActionsPaneOnMachine({
     };
     // Keyed on the stable pin key: a rebuilt pin is the same machine.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [laneId, pinKey, upstreamMissing]);
+  }, [active, laneId, mergedPrNumber, pinKey, upstreamMissing]);
   const laneMerged = upstreamMissing && mergedPrNumber != null;
 
   const nextActionHint = useMemo<NextActionHint | null>(() => {

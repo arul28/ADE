@@ -41,6 +41,7 @@ import {
   startCrossMachineLaneSync,
   useCrossMachineLaneUnion,
 } from "./crossMachineLanes";
+import { forgetKeptSlices } from "./crossMachineLaneMemory";
 
 const originalAde = globalThis.window.ade;
 
@@ -1736,6 +1737,60 @@ describe("cross-machine refresh scheduling", () => {
 
     await vi.advanceTimersByTimeAsync(8_500);
     expect(machineRead.mock.calls.length).toBeGreaterThan(initialCallCount);
+
+    stop();
+  });
+
+  it("drops a read still on its way when the last account's slices are forgotten", async () => {
+    vi.useFakeTimers();
+    const firstRead: { answer: (() => void) | null } = { answer: null };
+    let laneReads = 0;
+    const machineRead = vi.fn(async (request: MachineReadRequest): Promise<unknown> => {
+      if (request.domain !== "lane") return [];
+      laneReads += 1;
+      // The first read was asked for the last account; the next one never answers here.
+      if (laneReads > 1) return new Promise(() => {});
+      await new Promise<void>((resolve) => { firstRead.answer = resolve; });
+      return [{ id: "lane-of-last-account", name: "Theirs", branchRef: "feature/theirs" }];
+    });
+    window.ade = {
+      ...pinnedMachineReads(machineRead),
+      remoteRuntime: {
+        getConnectionSnapshot: vi.fn(async () => ({
+          connections: [{
+            state: "connected",
+            target: { id: "target-studio", name: "Mac Studio (12)", hostname: "studio" },
+            projects: [{
+              projectId: "project-a",
+              rootPath: "/repo-a",
+              displayName: "Repo A",
+              gitOriginUrl: "git@github.com:acme/repo-a.git",
+            }],
+          }],
+          connectedCount: 1,
+        })),
+        onConnectionSnapshotChanged: vi.fn(() => () => {}),
+      },
+    } as unknown as typeof window.ade;
+
+    const stop = startCrossMachineLaneSync({
+      scopeKey: "local:/repo-a",
+      repoDisplayName: "Repo A",
+      repoOriginUrl: "git@github.com:acme/repo-a.git",
+      boundTargetId: null,
+      boundProjectId: null,
+    });
+    await Promise.resolve();
+    await vi.advanceTimersByTimeAsync(400);
+    expect(firstRead.answer).not.toBeNull();
+
+    // A sign-out or another account, while that read is out.
+    forgetKeptSlices();
+    firstRead.answer?.();
+    await vi.advanceTimersByTimeAsync(400);
+
+    const slice = useAppStore.getState().crossMachineLanesByMachineId["target-studio"];
+    expect(slice?.lanes.map((lane) => lane.id) ?? []).not.toContain("lane-of-last-account");
 
     stop();
   });

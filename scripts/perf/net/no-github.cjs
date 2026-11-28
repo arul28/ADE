@@ -16,7 +16,7 @@ const https = require("node:https");
 const net = require("node:net");
 const path = require("node:path");
 const tls = require("node:tls");
-const { wrapFileCalls, wrapShellCalls, blockElectronUrls } = require("./rig-guard-kit.cjs");
+const { wrapFileCalls, wrapShellCalls, blockElectronUrls, launchesOf, launchesOfExecLine, standInOptions } = require("./rig-guard-kit.cjs");
 
 const GITHUB_HOST = /(^|\.)(github\.com|githubusercontent\.com|githubcopilot\.com|githubassets\.com|ghcr\.io)$/i;
 const logFile = process.env.ADE_PERF_NO_GITHUB_LOG || "";
@@ -34,20 +34,30 @@ if (!String(process.env.NODE_OPTIONS || "").includes(self)) {
   process.env.NODE_OPTIONS = `${process.env.NODE_OPTIONS ? `${process.env.NODE_OPTIONS} ` : ""}${requireFlag}`;
 }
 
-function isGh(file) {
-  const name = String(file ?? "").split(/[\\/]/).pop().toLowerCase().replace(/^"|"$/g, "");
-  return name === "gh" || name === "gh.exe";
+/**
+ * True when a launch would start `gh`: directly, or through a shell's command line read as that shell reads it
+ * (`cmd /d /s /c "gh api user"`, `sh -c …`, `powershell -Command` / `-EncodedCommand`, `shell: true`).
+ */
+function startsGh(file, args, options) {
+  return launchesOf(file, args, options).programs.has("gh");
 }
-wrapFileCalls((label, file, args) => {
-  if (!isGh(file)) return null;
-  report("spawn", `${label} ${file} ${args.join(" ")}`);
-  return { file: process.execPath, args: ["-e", "process.exit(1)"] };
+function startsGhLine(line, options) {
+  return launchesOfExecLine(line, options).programs.has("gh");
+}
+/** What runs instead of a launch that would start `gh` (a Node that exits 1, gh's "not signed in"), or null. */
+function ghStandIn(file, args, options) {
+  if (!startsGh(file, args, options)) return null;
+  return { file: process.execPath, args: ["-e", "process.exit(1)"], options: standInOptions(options) };
+}
+wrapFileCalls((label, file, args, options) => {
+  const standIn = ghStandIn(file, args, options);
+  if (standIn) report("spawn", `${label} ${file} ${args.join(" ")}`);
+  return standIn;
 });
-// A shell command line that starts with gh.
-wrapShellCalls((label, command) => {
-  if (!/^\s*"?([^"\s]*[\\/])?gh(\.exe)?"?(\s|$)/i.test(command)) return null;
+wrapShellCalls((label, command, options) => {
+  if (!startsGhLine(command, options)) return null;
   report(label, command);
-  return { command: `"${process.execPath}" -e "process.exit(1)"` };
+  return { command: `"${process.execPath}" -e "process.exit(1)"`, options: standInOptions(options) };
 });
 
 function hostOf(input) {
@@ -100,5 +110,7 @@ for (const [label, mod] of [["net", net], ["tls", tls]]) {
 }
 
 blockElectronUrls("no-github", (host) => GITHUB_HOST.test(host), report);
+
+module.exports = { startsGh, startsGhLine, ghStandIn };
 
 if (process.env.ADE_PERF_NO_GITHUB_VERBOSE === "1") report("loaded", path.basename(process.argv[1] || process.execPath));

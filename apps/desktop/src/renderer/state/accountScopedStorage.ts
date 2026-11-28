@@ -22,7 +22,6 @@ import { isWebClientMode } from "../lib/webClientMode";
 
 /** The account signed in here: its user id, null while signed out, undefined until a status says. */
 export type AccountScope = string | null | undefined;
-type Scope = AccountScope;
 
 type Copy = {
   key: string;
@@ -40,14 +39,13 @@ type AccountScopedCopy = {
 };
 
 const copies: Copy[] = [];
-let scope: Scope = undefined;
+let scope: AccountScope = undefined;
 let watching = false;
 /** Moves on when the account is first known and at each sign-out or change of account (see `accountScopeGeneration`). */
 let generation = 0;
-const changeListeners = new Set<() => void>();
 const scopeListeners = new Set<(next: AccountScope, previous: AccountScope) => void>();
 
-function scopeOf(status: AdeAccountStatus): Scope {
+function scopeOf(status: AdeAccountStatus): AccountScope {
   if (status.signedIn) return status.userId?.trim() || undefined;
   // A session that could not be read is no answer: the same account may still be signed in.
   return accountSessionState(status) === "unreadable" ? undefined : null;
@@ -107,7 +105,7 @@ function settle(copy: Copy): void {
   }
 }
 
-function noteScope(next: Scope): void {
+function noteScope(next: AccountScope): void {
   if (next === undefined || next === scope) return;
   const previous = scope;
   scope = next;
@@ -122,9 +120,6 @@ function noteScope(next: Scope): void {
     copy.unsaved = null;
     remove(copy.key);
     copy.forget();
-  }
-  if (previous !== undefined) {
-    for (const listener of changeListeners) listener();
   }
   // After every copy has settled (a first answer restores them first).
   for (const listener of scopeListeners) listener(next, previous);
@@ -194,9 +189,9 @@ export function accountScopeGeneration(): number {
  * store that holds account data in memory only. Answers the unsubscribe.
  */
 export function onAccountScopeChange(listener: () => void): () => void {
-  changeListeners.add(listener);
-  watch();
-  return () => changeListeners.delete(listener);
+  return onAccountScope((_next, previous) => {
+    if (previous !== undefined) listener();
+  });
 }
 
 /**

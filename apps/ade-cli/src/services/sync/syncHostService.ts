@@ -253,7 +253,7 @@ import type { LaneShareGuestRole } from "./laneShareGuestPolicy";
 import { type LaneShareRightsStore } from "../../../../desktop/src/main/services/lanes/laneShareRightsStore";
 import type { LaneShareMoveService } from "./laneShareMoveService";
 import { createLaneShareGuestHost, type LaneShareGuestHandoff } from "./laneShareGuestHost";
-import type { LaneShareGuestCommandBudget } from "./laneShareGuestGates";
+import { bindCommandAnswer, type CommandBudget } from "./syncCommandBudget";
 import type { LaneShareGrantSource } from "./laneShareGrantService";
 import {
   createRelayAuthorizationLifecycle,
@@ -683,8 +683,6 @@ const SLOW_REQUIRED_SEND_MS = 1_000;
 export const REQUIRED_SEND_MAX_BUFFERED_BYTES = 16 * 1024 * 1024;
 const SEND_AND_WAIT_TIMEOUT_MS = 15_000;
 const DEFAULT_SYNC_MESSAGE_TIMEOUT_MS = 60_000;
-/** One command's budget: set by its envelope's timer (`handleCommandEnvelope`), read by `handleCommand`. */
-type CommandBudget = LaneShareGuestCommandBudget;
 const DEFAULT_SYNC_SLOW_COMMAND_MS = 5_000;
 export const SYNC_HOST_CHAT_ACTIVE_BACKGROUND_BACKPRESSURE_BYTES = 512 * 1024;
 export const SYNC_HOST_CHAT_ACTIVE_CHANGESET_BATCH_BYTES = 64 * 1024;
@@ -7475,32 +7473,18 @@ export function createSyncHostService(args: SyncHostServiceArgs) {
       message: `Executing ${payload.action}.`,
     });
 
-    // One answer per command: a read that ran out of budget was answered with
-    // its timeout, and its late result (a handler that ignored the abort) is
-    // not sent after it.
-    let answered = false;
-    const answer = (result: SyncCommandResultPayload): void => {
-      if (answered) return;
-      answered = true;
-      sendResult(acceptedRecord, result);
-    };
-    if (budget?.read) {
-      budget.onExpired = () => {
-        if (answered) return;
-        // A resend of this id runs the read again instead of replaying the timeout.
+    // One answer per command (`bindCommandAnswer`).
+    const answer = bindCommandAnswer(budget, {
+      commandId,
+      action: payload.action,
+      send: (result) => sendResult(acceptedRecord, result),
+      // A resend of this id runs the read again instead of replaying the timeout.
+      beforeTimeout: () => {
         if (commandCacheKey && mobileCommandResultCache.get(commandCacheKey) === acceptedRecord) {
           mobileCommandResultCache.delete(commandCacheKey);
         }
-        answer({
-          commandId,
-          ok: false,
-          error: {
-            code: "command_timeout",
-            message: `${payload.action} took longer than ${Math.round(budget.budgetMs / 1000)} s on this computer. Try again.`,
-          },
-        });
-      };
-    }
+      },
+    });
 
     const execute = async (): Promise<void> => {
       try {

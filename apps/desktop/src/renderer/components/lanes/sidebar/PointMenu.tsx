@@ -1,7 +1,6 @@
 import React from "react";
 import { useClampedFixedPosition } from "../../../hooks/useClampedFixedPosition";
 import { ContextMenuSurface } from "../../ui/ContextMenu";
-import { useProjectPageShown } from "../../app/projectPageShown";
 import { usePageKeydown } from "../../app/usePageKeydown";
 
 /**
@@ -30,14 +29,6 @@ export function PointMenu({
   children: React.ReactNode;
 }) {
   const { ref: menuRef, position } = useClampedFixedPosition(point, remeasureKey);
-  // The page went to the back (another project, or a keyboard switch with the
-  // menu open): a menu is a moment, so it closes instead of floating over the
-  // project in front.
-  const pageShown = useProjectPageShown();
-  React.useEffect(() => {
-    if (!pageShown) onClose();
-  }, [onClose, pageShown]);
-
   usePageKeydown((event) => {
     if (event.key !== "Escape") return;
     event.preventDefault();

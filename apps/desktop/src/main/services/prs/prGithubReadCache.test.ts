@@ -1,6 +1,8 @@
 import { describe, expect, it, vi } from "vitest";
 import type { GitHubRepoRef } from "../../../shared/types";
 import { createPrGithubReadCache } from "./prGithubReadCache";
+import { GitHubRateLimitError } from "../github/githubRateLimit";
+import { recordGithubCredentialSuccess, recordGithubOperationFailure } from "../github/githubCredentialHealth";
 
 const REPO: GitHubRepoRef = { owner: "acme", name: "app" };
 
@@ -38,28 +40,80 @@ describe("createPrGithubReadCache quiet reuse", () => {
     expect(fresh).toEqual({ mergeStateStatus: "FRESH" });
   });
 
+  /** Two GitHub users signed in on this brain, one after the other. */
+  type User = { source: "pat" | "gh"; token: string; capabilities: ["read"]; userLogin: string; id: number };
+  const ALICE: User = { source: "pat", token: "read-cache-alice", capabilities: ["read"], userLogin: "alice", id: 1 };
+  const BOB: User = { source: "gh", token: "read-cache-bob", capabilities: ["read"], userLogin: "bob", id: 2 };
+  /** A read GitHub answers for `user`, as the GitHub service records it. */
+  const answeredAs = <T,>(user: User, value: T) => async () => {
+    recordGithubCredentialSuccess(user, new Headers());
+    return value;
+  };
+  /** A read GitHub refuses for `user`'s spent quota, as the GitHub service records and throws it. */
+  const refusal = (user: User) => {
+    const message = `API rate limit exceeded for user ID ${user.id}.`;
+    recordGithubOperationFailure(user, { kind: "rate_limited", message, retryAt: null }, null);
+    return new GitHubRateLimitError(message, null);
+  };
+  /** A pull record at `head`: its head and base are the PR's version. */
+  const pullAt = (head: string) => ({ ...PULL, head: { sha: head }, base: { sha: "base-sha" } });
+  type Cache = ReturnType<typeof createPrGithubReadCache>;
+
   it.each([
-    { name: "keeps the last answer", forget: () => {}, answered: true },
-    { name: "never across a new token or account", forget: (cache: ReturnType<typeof createPrGithubReadCache>) => cache.clearLive(), answered: false },
-    { name: "never across a write or a Refresh of the repo", forget: (cache: ReturnType<typeof createPrGithubReadCache>) => cache.forgetRepo(REPO), answered: false },
-  ])("answers a refused read from saved state: $name", async ({ forget, answered }) => {
+    { name: "keeps the last answer", forget: () => {}, laterMs: 60_000, answered: true },
+    { name: "never across a PR write or snapshot invalidation", forget: (cache: Cache) => cache.clearLive(), laterMs: 60_000, answered: false },
+    { name: "never across a write or a Refresh of the repo", forget: (cache: Cache) => cache.forgetRepo(REPO), laterMs: 60_000, answered: false },
+    { name: "never once the PR has a new head", forget: (cache: Cache) => cache.notePull(REPO, 42, pullAt("head-2")), laterMs: 60_000, answered: false },
+    { name: "never once it is over an hour old", forget: () => {}, laterMs: 61 * 60_000, answered: false },
+  ])("answers a refused read from saved state: $name", async ({ forget, laterMs, answered }) => {
     let nowMs = 1_000;
     const warn = vi.fn();
     const cache = createPrGithubReadCache(() => nowMs, { logger: { warn } });
-    await cache.readShared(REPO, "files:42", async () => ["a.ts"]);
+    cache.notePull(REPO, 42, pullAt("head-1"));
+    await cache.readShared(REPO, 42, "files", answeredAs(ALICE, ["a.ts"]));
     forget(cache);
-    nowMs += 60_000;
-    const refused = Object.assign(new Error("API rate limit exceeded for user ID 7."), {
-      authFailure: { kind: "rate_limited", message: "API rate limit exceeded for user ID 7.", retryAt: null },
-    });
+    nowMs += laterMs;
 
-    const read = cache.readShared(REPO, "files:42", async () => { throw refused; });
+    const read = cache.readShared(REPO, 42, "files", async () => { throw refusal(ALICE); });
     if (answered) {
       await expect(read).resolves.toEqual(["a.ts"]);
       expect(warn).toHaveBeenCalledWith("prs.github_read_answered_from_saved", expect.objectContaining({ read: "files:42" }));
     } else {
-      await expect(read).rejects.toBe(refused);
+      await expect(read).rejects.toThrow(/rate limit/);
     }
+  });
+
+  it("never replays one GitHub user's answer to another", async () => {
+    let nowMs = 1_000;
+    const cache = createPrGithubReadCache(() => nowMs);
+    cache.notePull(REPO, 42, pullAt("head-1"));
+    await cache.readShared(REPO, 42, "files", answeredAs(ALICE, ["private.ts"]));
+    nowMs += 60_000;
+
+    // The person switched to Bob, whose quota is spent: Alice's answer stays hers.
+    await expect(cache.readShared(REPO, 42, "files", async () => { throw refusal(BOB); })).rejects.toThrow(/user ID 2/);
+    // Back on Alice, refused again: her own last answer stands.
+    await expect(cache.readShared(REPO, 42, "files", async () => { throw refusal(ALICE); })).resolves.toEqual(["private.ts"]);
+  });
+
+  it("never keeps an answer a refusal degraded", async () => {
+    let nowMs = 1_000;
+    const cache = createPrGithubReadCache(() => nowMs);
+    cache.notePull(REPO, 42, pullAt("head-1"));
+    await cache.readShared(REPO, 42, "commits", answeredAs(ALICE, [{ sha: "c1", checkStatus: "success" }]));
+    nowMs += 60_000;
+
+    // Resolves, but a best-effort step inside it was refused and read the checks as "none".
+    const degraded = await cache.readShared(REPO, 42, "commits", async () => {
+      void refusal(ALICE);
+      return [{ sha: "c1", checkStatus: "none" }];
+    });
+    expect(degraded).toEqual([{ sha: "c1", checkStatus: "success" }]);
+
+    // Refused outright later: the last good answer stands, not the degraded one.
+    nowMs += 6_000;
+    const later = await cache.readShared(REPO, 42, "commits", async () => { throw refusal(ALICE); });
+    expect(later).toEqual([{ sha: "c1", checkStatus: "success" }]);
   });
 
   it("sends one read for callers that ask about the same pull while it is in flight", async () => {

@@ -25,19 +25,26 @@ function remember<T>(cache: PinKeyedCache<T>, key: string, value: T): void {
  * `useState`, scoped to `pinKey` and backed by `cache`. A write lands under the
  * pin key current at the time of the write. A null pin key (no copy online)
  * holds `empty` and keeps nothing.
+ *
+ * A read's answer passes `forPinKey`, the copy the read started for: when the
+ * page has moved to another copy since, the answer is dropped, so one copy's
+ * rows never land under another's key (functional updates included).
  */
+export type PinKeyedSetter<T> = (next: T | ((previous: T) => T), forPinKey?: string | null) => void;
+
 export function usePinKeyedCachedState<T>(
   cache: PinKeyedCache<T>,
   pinKey: string | null,
   empty: T,
-): [T, (next: T | ((previous: T) => T)) => void] {
+): [T, PinKeyedSetter<T>] {
   const kept = (key: string | null): T => (key ? cache.entries.get(key) ?? empty : empty);
   const [state, setState] = useState<{ pinKey: string | null; value: T }>(() => ({ pinKey, value: kept(pinKey) }));
   const pinKeyRef = useRef(pinKey);
   pinKeyRef.current = pinKey;
   const value = state.pinKey === pinKey ? state.value : kept(pinKey);
-  const set = useCallback((next: T | ((previous: T) => T)) => {
+  const set = useCallback<PinKeyedSetter<T>>((next, forPinKey) => {
     const key = pinKeyRef.current;
+    if (forPinKey !== undefined && forPinKey !== key) return;
     setState((previous) => {
       const base = previous.pinKey === key ? previous.value : (key ? cache.entries.get(key) ?? empty : empty);
       const resolved = typeof next === "function" ? (next as (previous: T) => T)(base) : next;

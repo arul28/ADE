@@ -29,7 +29,7 @@ import type { CrossMachineMachineLanes } from "./appStore";
  * poll stays as the safety net.
  */
 
-/** What the feeds need of the union; given once by `crossMachineLanes.ts`. */
+/** What the feeds need of the union (`crossMachineLanes.ts`). */
 type SessionFeedDeps = {
   /** Whether any surface lists other machines (the union is attached). */
   attached: () => boolean;
@@ -49,14 +49,6 @@ type SessionFeedDeps = {
   readSlot: (slotId: string, generation: number) => void;
   coalesceMs: number;
 };
-
-let deps: SessionFeedDeps | null = null;
-
-export function configureSessionFeeds(next: SessionFeedDeps): void {
-  deps = next;
-}
-
-/* ---- Health ---- */
 
 /**
  * Whether a machine's session events can be trusted to carry its session
@@ -81,7 +73,6 @@ type SessionFeedHealth = {
   missedAtMs: number | null;
   lastEventAtMs: number | null;
 };
-const healthByMachineId = new Map<string, SessionFeedHealth>();
 /**
  * The whole session page, while the feed is healthy: once a minute, as the
  * Work list's own safety read of a remote machine
@@ -96,82 +87,6 @@ const SESSION_EVENT_GRACE_MS = 5_000;
 const MAX_RUNNING_SESSION_READS = 4;
 /** More sessions than this changed at once: one list read costs less than as many single reads. */
 const MAX_SESSION_READS_PER_WINDOW = 6;
-const runningRowReadAtMs = new Map<string, number>();
-
-function noteFeedEvent(machineId: string): void {
-  const health = healthByMachineId.get(machineId);
-  if (health) health.lastEventAtMs = Date.now();
-}
-
-function feedHealthy(machineId: string, targetId: string): boolean {
-  const health = healthByMachineId.get(machineId);
-  if (!deps || !health || health.verifiedAtMs == null) return false;
-  if (!isSameLiveConnection(deps.connection(targetId), health.connectedAt)) return false;
-  if (health.missedAtMs != null && (health.lastEventAtMs ?? 0) <= health.missedAtMs) return false;
-  return true;
-}
-
-/** Whether this cadence tick must read the machine's whole session page. */
-export function fullSessionListDue(machineId: string, targetId: string): boolean {
-  if (!feedHealthy(machineId, targetId)) return true;
-  const verifiedAtMs = healthByMachineId.get(machineId)?.verifiedAtMs ?? 0;
-  return Date.now() - verifiedAtMs >= HEALTHY_FULL_SESSION_LIST_MS;
-}
-
-/** A full page came back: it re-verifies the feed, or shows it missed a change. */
-export function noteFullSessionList(
-  machineId: string,
-  targetId: string,
-  previous: readonly TerminalSessionSummary[] | undefined,
-  next: readonly TerminalSessionSummary[],
-): void {
-  const health = healthByMachineId.get(machineId);
-  if (!health) return;
-  const nowMs = Date.now();
-  if (health.verifiedAtMs != null && previous) {
-    const olderThanGrace = (iso: string | null | undefined) => {
-      const ms = iso ? Date.parse(iso) : Number.NaN;
-      return Number.isFinite(ms) && nowMs - ms > SESSION_EVENT_GRACE_MS;
-    };
-    const nextById = new Map(next.map((session) => [session.id, session] as const));
-    const previousIds = new Set(previous.map((session) => session.id));
-    const missed = previous.some((session) => {
-      if (session.status !== "running") return false;
-      const now = nextById.get(session.id);
-      // A running row that ended without an event (ends announce themselves).
-      return now != null && now.status !== "running" && olderThanGrace(now.endedAt);
-    }) || next.some((session) => !previousIds.has(session.id) && session.status === "running" && olderThanGrace(session.startedAt));
-    if (missed) health.missedAtMs = nowMs;
-  }
-  health.verifiedAtMs = nowMs;
-  health.connectedAt = String(deps?.connection(targetId)?.connectedAt ?? "");
-}
-
-/* ---- Narrow reads ---- */
-
-/**
- * `session.get` for each id (the same chat projection as `session.list`), on
- * the machine's own timeout: a session, or null for one that is gone. Rejects
- * when any read fails.
- */
-async function readSessionsById(
-  machineId: string,
-  binding: OpenProjectBinding,
-  sessionIds: readonly string[],
-  machineName: string,
-  track: <T>(promise: Promise<T>) => Promise<T>,
-): Promise<Map<string, TerminalSessionSummary | null>> {
-  const getSession = window.ade?.sessions?.get;
-  if (!deps || !isAdeAvailable(getSession)) throw new Error("session.get is not available");
-  const { withTimeout } = deps;
-  const timeoutMs = deps.readTimeoutMs(binding);
-  const fresh = await Promise.all(sessionIds.map((sessionId) => withTimeout(
-    track(getSession(sessionId, binding)),
-    timeoutMs,
-    `session.get on ${machineName}`,
-  ).then((session) => (session ?? null) as TerminalSessionSummary | null)));
-  return new Map(sessionIds.map((sessionId, index) => [sessionId, fresh[index] ?? null] as const));
-}
 
 /**
  * A slice's session list with the sessions read by id written into it: a
@@ -207,205 +122,308 @@ function patchSessions(
   return { sessions, laneUnknown };
 }
 
-/**
- * The volatile part of a machine's running rows (the preview line and the
- * activity time a card shows): those rows only, at most
- * `MAX_RUNNING_SESSION_READS`, oldest read first. Their lifecycle comes by
- * event. With no running row nothing is read. Null when a read failed: the
- * caller reads the whole page instead.
- */
-export async function readRunningSessions(
-  machineId: string,
-  binding: OpenProjectBinding,
-  track: <T>(promise: Promise<T>) => Promise<T>,
-): Promise<TerminalSessionSummary[] | null> {
-  const slice = deps?.slice(machineId);
-  // No `session.get` on this build: only the whole page can read sessions.
-  if (!deps || !slice || !isAdeAvailable(window.ade?.sessions?.get)) return null;
-  const running = slice.sessions.filter((session) => session.status === "running" && !session.archivedAt);
-  if (running.length === 0) return slice.sessions;
-  const rowKey = (sessionId: string) => `${machineId}\u0000${sessionId}`;
-  const picked = running
-    .map((session) => ({ id: session.id, readAtMs: runningRowReadAtMs.get(rowKey(session.id)) ?? 0 }))
-    .sort((a, b) => a.readAtMs - b.readAtMs)
-    .slice(0, MAX_RUNNING_SESSION_READS)
-    .map(({ id }) => id);
-  let read: Map<string, TerminalSessionSummary | null>;
-  try {
-    read = await readSessionsById(machineId, binding, picked, slice.machineName, track);
-  } catch {
-    return null;
+/** The feed API the union holds (`createSessionFeeds`). */
+export type SessionFeeds = {
+  /** Whether this cadence tick must read the machine's whole session page. */
+  fullSessionListDue: (machineId: string, targetId: string) => boolean;
+  /** A full page came back: it re-verifies the feed, or shows it missed a change. */
+  noteFullSessionList: (
+    machineId: string,
+    targetId: string,
+    previous: readonly TerminalSessionSummary[] | undefined,
+    next: readonly TerminalSessionSummary[],
+  ) => void;
+  /** The machine's running rows, read one by one; null when the whole page must be read instead. */
+  readRunningSessions: (
+    machineId: string,
+    binding: OpenProjectBinding,
+    track: <T>(promise: Promise<T>) => Promise<T>,
+  ) => Promise<TerminalSessionSummary[] | null>;
+  /** Holds one feed per wanted copy (pin key → its union slot) and drops the rest. */
+  syncSessionFeeds: (wanted: ReadonlyMap<string, { slotId: string; binding: OpenProjectBinding }>) => void;
+  /** Drops every feed, its health and its pending reads (the union detached). */
+  disposeSessionFeeds: () => void;
+};
+
+/** The feeds of one union, over what it gives them; the union holds the instance. */
+export function createSessionFeeds(deps: SessionFeedDeps): SessionFeeds {
+
+  const healthByMachineId = new Map<string, SessionFeedHealth>();
+  const runningRowReadAtMs = new Map<string, number>();
+
+  function noteFeedEvent(machineId: string): void {
+    const health = healthByMachineId.get(machineId);
+    if (health) health.lastEventAtMs = Date.now();
   }
-  const nowMs = Date.now();
-  if (runningRowReadAtMs.size > 1_000) runningRowReadAtMs.clear();
-  for (const sessionId of picked) runningRowReadAtMs.set(rowKey(sessionId), nowMs);
-  const current = deps.slice(machineId) ?? slice;
-  return patchSessions(current.sessions, current.lanes, read).sessions;
-}
 
-/**
- * The sessions a machine named in `terminal_session_changed`, read by id and
- * patched into its slice, instead of its whole session page. A read that
- * fails, or a session on a lane the slice does not know, falls back to the
- * machine's normal read.
- */
-async function readChangedSessions(
-  machineId: string,
-  binding: OpenProjectBinding,
-  changes: ReadonlyMap<string, TerminalSessionChangedEvent["reason"]>,
-  generation: number,
-): Promise<void> {
-  const slice = deps?.slice(machineId);
-  if (!deps || !slice) {
-    requestSlotRead(machineId);
-    return;
+  function feedHealthy(machineId: string, targetId: string): boolean {
+    const health = healthByMachineId.get(machineId);
+    if (!health || health.verifiedAtMs == null) return false;
+    if (!isSameLiveConnection(deps.connection(targetId), health.connectedAt)) return false;
+    if (health.missedAtMs != null && (health.lastEventAtMs ?? 0) <= health.missedAtMs) return false;
+    return true;
   }
-  const feedDeps = deps;
-  const toRead = [...changes].filter(([, reason]) => reason !== "deleted").map(([sessionId]) => sessionId);
-  let read: Map<string, TerminalSessionSummary | null>;
-  try {
-    read = await readSessionsById(machineId, binding, toRead, slice.machineName, (promise) => feedDeps.trackCall(machineId, promise));
-  } catch {
-    if (generation === feedDeps.generation()) requestSlotRead(machineId);
-    return;
+
+  function fullSessionListDue(machineId: string, targetId: string): boolean {
+    if (!feedHealthy(machineId, targetId)) return true;
+    const verifiedAtMs = healthByMachineId.get(machineId)?.verifiedAtMs ?? 0;
+    return Date.now() - verifiedAtMs >= HEALTHY_FULL_SESSION_LIST_MS;
   }
-  if (generation !== feedDeps.generation()) return;
-  for (const [sessionId, reason] of changes) if (reason === "deleted") read.set(sessionId, null);
-  const current = feedDeps.slice(machineId);
-  if (!current) return;
-  const { sessions, laneUnknown } = patchSessions(current.sessions, current.lanes, read);
-  feedDeps.mergeSessions(machineId, current.machineName, binding, sessions);
-  // A session on a lane this slice has never listed: its lane read names it.
-  if (laneUnknown) requestSlotRead(machineId);
-}
 
-/* ---- Feeds and event reads ---- */
+  function noteFullSessionList(
+    machineId: string,
+    targetId: string,
+    previous: readonly TerminalSessionSummary[] | undefined,
+    next: readonly TerminalSessionSummary[],
+  ): void {
+    const health = healthByMachineId.get(machineId);
+    if (!health) return;
+    const nowMs = Date.now();
+    if (health.verifiedAtMs != null && previous) {
+      const olderThanGrace = (iso: string | null | undefined) => {
+        const ms = iso ? Date.parse(iso) : Number.NaN;
+        return Number.isFinite(ms) && nowMs - ms > SESSION_EVENT_GRACE_MS;
+      };
+      const nextById = new Map(next.map((session) => [session.id, session] as const));
+      const previousIds = new Set(previous.map((session) => session.id));
+      const missed = previous.some((session) => {
+        if (session.status !== "running") return false;
+        const now = nextById.get(session.id);
+        // A running row that ended without an event (ends announce themselves).
+        return now != null && now.status !== "running" && olderThanGrace(now.endedAt);
+      }) || next.some((session) => !previousIds.has(session.id) && session.status === "running" && olderThanGrace(session.startedAt));
+      if (missed) health.missedAtMs = nowMs;
+    }
+    health.verifiedAtMs = nowMs;
+    health.connectedAt = String(deps.connection(targetId)?.connectedAt ?? "");
+  }
 
-const feeds = new Map<string, { slotId: string; dispose: () => void }>();
-const slotReadIds = new Set<string>();
-const sessionChangesByMachineId = new Map<string, Map<string, TerminalSessionChangedEvent["reason"]>>();
-let eventReadTimer: ReturnType<typeof setTimeout> | null = null;
+  /* ---- Narrow reads ---- */
 
-/** Holds one feed per wanted copy (pin key → its union slot) and drops the rest. */
-export function syncSessionFeeds(wanted: ReadonlyMap<string, { slotId: string; binding: OpenProjectBinding }>): void {
-  const subscribeChat = window.ade?.agentChat?.onEvent;
-  const subscribeSessions = window.ade?.sessions?.onChanged;
-  for (const [key, feed] of feeds) {
-    if (wanted.get(key)?.slotId === feed.slotId) continue;
+  /**
+   * `session.get` for each id (the same chat projection as `session.list`), on
+   * the machine's own timeout: a session, or null for one that is gone. Rejects
+   * when any read fails.
+   */
+  async function readSessionsById(
+    machineId: string,
+    binding: OpenProjectBinding,
+    sessionIds: readonly string[],
+    machineName: string,
+    track: <T>(promise: Promise<T>) => Promise<T>,
+  ): Promise<Map<string, TerminalSessionSummary | null>> {
+    const getSession = window.ade?.sessions?.get;
+    if (!isAdeAvailable(getSession)) throw new Error("session.get is not available");
+    const { withTimeout } = deps;
+    const timeoutMs = deps.readTimeoutMs(binding);
+    const fresh = await Promise.all(sessionIds.map((sessionId) => withTimeout(
+      track(getSession(sessionId, binding)),
+      timeoutMs,
+      `session.get on ${machineName}`,
+    ).then((session) => (session ?? null) as TerminalSessionSummary | null)));
+    return new Map(sessionIds.map((sessionId, index) => [sessionId, fresh[index] ?? null] as const));
+  }
+
+  /**
+   * The volatile part of a machine's running rows (the preview line and the
+   * activity time a card shows): those rows only, at most
+   * `MAX_RUNNING_SESSION_READS`, oldest read first. Their lifecycle comes by
+   * event. With no running row nothing is read. Null when a read failed: the
+   * caller reads the whole page instead.
+   */
+  async function readRunningSessions(
+    machineId: string,
+    binding: OpenProjectBinding,
+    track: <T>(promise: Promise<T>) => Promise<T>,
+  ): Promise<TerminalSessionSummary[] | null> {
+    const slice = deps.slice(machineId);
+    // No `session.get` on this build: only the whole page can read sessions.
+    if (!slice || !isAdeAvailable(window.ade?.sessions?.get)) return null;
+    const running = slice.sessions.filter((session) => session.status === "running" && !session.archivedAt);
+    if (running.length === 0) return slice.sessions;
+    const rowKey = (sessionId: string) => `${machineId}\u0000${sessionId}`;
+    const picked = running
+      .map((session) => ({ id: session.id, readAtMs: runningRowReadAtMs.get(rowKey(session.id)) ?? 0 }))
+      .sort((a, b) => a.readAtMs - b.readAtMs)
+      .slice(0, MAX_RUNNING_SESSION_READS)
+      .map(({ id }) => id);
+    let read: Map<string, TerminalSessionSummary | null>;
     try {
-      feed.dispose();
+      read = await readSessionsById(machineId, binding, picked, slice.machineName, track);
     } catch {
-      // A subscription that already tore itself down is not an error here.
+      return null;
     }
-    feeds.delete(key);
-    // No listener, no trust: the next tick reads that machine's whole page.
-    healthByMachineId.delete(feed.slotId);
+    const nowMs = Date.now();
+    if (runningRowReadAtMs.size > 1_000) runningRowReadAtMs.clear();
+    for (const sessionId of picked) runningRowReadAtMs.set(rowKey(sessionId), nowMs);
+    const current = deps.slice(machineId) ?? slice;
+    return patchSessions(current.sessions, current.lanes, read).sessions;
   }
-  for (const [key, { slotId, binding }] of wanted) {
-    if (feeds.has(key)) continue;
-    const disposers: Array<() => void> = [];
-    if (isAdeAvailable(subscribeChat)) {
-      disposers.push(subscribeChat((envelope) => {
-        if (!shouldRefreshSessionListForChatEvent(envelope)) return;
-        noteFeedEvent(slotId);
-        requestSlotRead(slotId);
-      }, binding, { forcePinned: true }));
-    }
-    if (isAdeAvailable(subscribeSessions)) {
-      disposers.push(subscribeSessions((event) => {
-        noteFeedEvent(slotId);
-        requestSessionChange(slotId, event);
-      }, binding));
-      // Not trusted until a whole page has been read with it listening.
-      healthByMachineId.set(slotId, { verifiedAtMs: null, connectedAt: "", missedAtMs: null, lastEventAtMs: null });
-    }
-    feeds.set(key, {
-      slotId,
-      dispose: () => {
-        for (const dispose of disposers) dispose();
-      },
-    });
-  }
-}
 
-export function disposeSessionFeeds(): void {
-  healthByMachineId.clear();
-  for (const feed of feeds.values()) {
+  /**
+   * The sessions a machine named in `terminal_session_changed`, read by id and
+   * patched into its slice, instead of its whole session page. A read that
+   * fails, or a session on a lane the slice does not know, falls back to the
+   * machine's normal read.
+   */
+  async function readChangedSessions(
+    machineId: string,
+    binding: OpenProjectBinding,
+    changes: ReadonlyMap<string, TerminalSessionChangedEvent["reason"]>,
+    generation: number,
+  ): Promise<void> {
+    const slice = deps.slice(machineId);
+    if (!slice) {
+      requestSlotRead(machineId);
+      return;
+    }
+    const feedDeps = deps;
+    const toRead = [...changes].filter(([, reason]) => reason !== "deleted").map(([sessionId]) => sessionId);
+    let read: Map<string, TerminalSessionSummary | null>;
     try {
-      feed.dispose();
+      read = await readSessionsById(machineId, binding, toRead, slice.machineName, (promise) => feedDeps.trackCall(machineId, promise));
     } catch {
-      // A subscription that already tore itself down is not an error here.
+      if (generation === feedDeps.generation()) requestSlotRead(machineId);
+      return;
+    }
+    if (generation !== feedDeps.generation()) return;
+    for (const [sessionId, reason] of changes) if (reason === "deleted") read.set(sessionId, null);
+    const current = feedDeps.slice(machineId);
+    if (!current) return;
+    const { sessions, laneUnknown } = patchSessions(current.sessions, current.lanes, read);
+    feedDeps.mergeSessions(machineId, current.machineName, binding, sessions);
+    // A session on a lane this slice has never listed: its lane read names it.
+    if (laneUnknown) requestSlotRead(machineId);
+  }
+
+  /* ---- Feeds and event reads ---- */
+
+  const feeds = new Map<string, { slotId: string; dispose: () => void }>();
+  const slotReadIds = new Set<string>();
+  const sessionChangesByMachineId = new Map<string, Map<string, TerminalSessionChangedEvent["reason"]>>();
+  let eventReadTimer: ReturnType<typeof setTimeout> | null = null;
+
+  function syncSessionFeeds(wanted: ReadonlyMap<string, { slotId: string; binding: OpenProjectBinding }>): void {
+    const subscribeChat = window.ade?.agentChat?.onEvent;
+    const subscribeSessions = window.ade?.sessions?.onChanged;
+    for (const [key, feed] of feeds) {
+      if (wanted.get(key)?.slotId === feed.slotId) continue;
+      try {
+        feed.dispose();
+      } catch {
+        // A subscription that already tore itself down is not an error here.
+      }
+      feeds.delete(key);
+      // No listener, no trust: the next tick reads that machine's whole page.
+      healthByMachineId.delete(feed.slotId);
+    }
+    for (const [key, { slotId, binding }] of wanted) {
+      if (feeds.has(key)) continue;
+      const disposers: Array<() => void> = [];
+      if (isAdeAvailable(subscribeChat)) {
+        disposers.push(subscribeChat((envelope) => {
+          if (!shouldRefreshSessionListForChatEvent(envelope)) return;
+          noteFeedEvent(slotId);
+          requestSlotRead(slotId);
+        }, binding, { forcePinned: true }));
+      }
+      if (isAdeAvailable(subscribeSessions)) {
+        disposers.push(subscribeSessions((event) => {
+          noteFeedEvent(slotId);
+          requestSessionChange(slotId, event);
+        }, binding));
+        // Not trusted until a whole page has been read with it listening.
+        healthByMachineId.set(slotId, { verifiedAtMs: null, connectedAt: "", missedAtMs: null, lastEventAtMs: null });
+      }
+      feeds.set(key, {
+        slotId,
+        dispose: () => {
+          for (const dispose of disposers) dispose();
+        },
+      });
     }
   }
-  feeds.clear();
-  if (eventReadTimer) {
-    clearTimeout(eventReadTimer);
-    eventReadTimer = null;
-  }
-  slotReadIds.clear();
-  sessionChangesByMachineId.clear();
-}
 
-/** Reads one machine's sessions (and its lanes, when its cadence says so) after an event there. */
-function requestSlotRead(slotId: string): void {
-  if (!deps?.attached()) return;
-  slotReadIds.add(slotId);
-  scheduleEventReads();
-}
-
-function requestSessionChange(slotId: string, event: TerminalSessionChangedEvent): void {
-  if (!deps?.attached() || !event?.sessionId) return;
-  const changes = sessionChangesByMachineId.get(slotId) ?? new Map<string, TerminalSessionChangedEvent["reason"]>();
-  // A delete is final; any other change of the same session is one re-read.
-  if (changes.get(event.sessionId) !== "deleted") changes.set(event.sessionId, event.reason);
-  sessionChangesByMachineId.set(slotId, changes);
-  scheduleEventReads();
-}
-
-function scheduleEventReads(): void {
-  if (eventReadTimer || !deps) return;
-  eventReadTimer = setTimeout(runEventReads, deps.coalesceMs);
-}
-
-function runEventReads(): void {
-  eventReadTimer = null;
-  if (!deps) return;
-  if (!deps.attached() || !deps.visible()) {
-    // Hidden: the visibility refresh reads every machine on the way back.
+  function disposeSessionFeeds(): void {
+    healthByMachineId.clear();
+    for (const feed of feeds.values()) {
+      try {
+        feed.dispose();
+      } catch {
+        // A subscription that already tore itself down is not an error here.
+      }
+    }
+    feeds.clear();
+    if (eventReadTimer) {
+      clearTimeout(eventReadTimer);
+      eventReadTimer = null;
+    }
     slotReadIds.clear();
     sessionChangesByMachineId.clear();
-    return;
   }
-  const generation = deps.generation();
-  // Session changes: a few named sessions are read by id; many, or a machine
-  // already due a normal read, take that read below.
-  for (const [machineId, changes] of [...sessionChangesByMachineId]) {
-    if (slotReadIds.has(machineId)) {
+
+  /** Reads one machine's sessions (and its lanes, when its cadence says so) after an event there. */
+  function requestSlotRead(slotId: string): void {
+    if (!deps.attached()) return;
+    slotReadIds.add(slotId);
+    scheduleEventReads();
+  }
+
+  function requestSessionChange(slotId: string, event: TerminalSessionChangedEvent): void {
+    if (!deps.attached() || !event?.sessionId) return;
+    const changes = sessionChangesByMachineId.get(slotId) ?? new Map<string, TerminalSessionChangedEvent["reason"]>();
+    // A delete is final; any other change of the same session is one re-read.
+    if (changes.get(event.sessionId) !== "deleted") changes.set(event.sessionId, event.reason);
+    sessionChangesByMachineId.set(slotId, changes);
+    scheduleEventReads();
+  }
+
+  function scheduleEventReads(): void {
+    if (eventReadTimer) return;
+    eventReadTimer = setTimeout(runEventReads, deps.coalesceMs);
+  }
+
+  function runEventReads(): void {
+    eventReadTimer = null;
+    if (!deps.attached() || !deps.visible()) {
+      // Hidden: the visibility refresh reads every machine on the way back.
+      slotReadIds.clear();
+      sessionChangesByMachineId.clear();
+      return;
+    }
+    const generation = deps.generation();
+    // Session changes: a few named sessions are read by id; many, or a machine
+    // already due a normal read, take that read below.
+    for (const [machineId, changes] of [...sessionChangesByMachineId]) {
+      if (slotReadIds.has(machineId)) {
+        sessionChangesByMachineId.delete(machineId);
+        continue;
+      }
+      // A read of this machine is out: these wait for it.
+      if (deps.callInFlight(machineId)) continue;
       sessionChangesByMachineId.delete(machineId);
-      continue;
+      const binding = deps.bindingForSlot(machineId);
+      if (!binding) continue;
+      if (changes.size > MAX_SESSION_READS_PER_WINDOW) {
+        slotReadIds.add(machineId);
+        continue;
+      }
+      void readChangedSessions(machineId, binding, changes, generation);
     }
-    // A read of this machine is out: these wait for it.
-    if (deps.callInFlight(machineId)) continue;
-    sessionChangesByMachineId.delete(machineId);
-    const binding = deps.bindingForSlot(machineId);
-    if (!binding) continue;
-    if (changes.size > MAX_SESSION_READS_PER_WINDOW) {
-      slotReadIds.add(machineId);
-      continue;
+    const machineIds = [...slotReadIds];
+    slotReadIds.clear();
+    for (const machineId of machineIds) {
+      // A read of this machine is already out; it may have started before the
+      // event, so the event waits for it and reads once more.
+      if (deps.callInFlight(machineId)) {
+        requestSlotRead(machineId);
+        continue;
+      }
+      deps.readSlot(machineId, generation);
     }
-    void readChangedSessions(machineId, binding, changes, generation);
+    // Session changes held back behind a read that was out: once more after it.
+    if (sessionChangesByMachineId.size > 0) scheduleEventReads();
   }
-  const machineIds = [...slotReadIds];
-  slotReadIds.clear();
-  for (const machineId of machineIds) {
-    // A read of this machine is already out; it may have started before the
-    // event, so the event waits for it and reads once more.
-    if (deps.callInFlight(machineId)) {
-      requestSlotRead(machineId);
-      continue;
-    }
-    deps.readSlot(machineId, generation);
-  }
-  // Session changes held back behind a read that was out: once more after it.
-  if (sessionChangesByMachineId.size > 0) scheduleEventReads();
+
+  return { fullSessionListDue, noteFullSessionList, readRunningSessions, syncSessionFeeds, disposeSessionFeeds };
 }

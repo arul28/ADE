@@ -42,6 +42,8 @@ vi.mock("../shared/remoteTrackingBranch", () => ({
 }));
 
 import { githubReadFailureBackoffMs } from "./githubReadBackoff";
+import { GitHubRateLimitError } from "../github/githubRateLimit";
+import { recordGithubCredentialSuccess, recordGithubOperationFailure } from "../github/githubCredentialHealth";
 import { fetchRemoteTrackingBranch } from "../shared/remoteTrackingBranch";
 import {
   createPrService,
@@ -5816,18 +5818,22 @@ describe("prService coordinate-based detail (unmapped PRs)", () => {
       const db = makeMockDb();
       db.get.mockImplementation(() => null);
       db.all.mockImplementation(() => []);
-      let refusing = false;
+      let refusing: (path: string) => boolean = () => false;
+      let pullHead = "head-sha";
       const calls = new Map<string, number>();
+      // Records each answer and refusal against one credential, as the GitHub service does.
+      const credential = { source: "pat" as const, token: "burst-read-token", capabilities: ["read" as const], userLogin: "octo" };
       const githubService = makeGithubService({
         apiRequest: vi.fn(async (args: { path: string }) => {
           calls.set(args.path, (calls.get(args.path) ?? 0) + 1);
-          if (refusing) {
-            throw Object.assign(new Error("API rate limit exceeded for user ID 7."), {
-              authFailure: { kind: "rate_limited", message: "API rate limit exceeded for user ID 7.", retryAt: null },
-            });
+          if (refusing(args.path)) {
+            const message = "API rate limit exceeded for user ID 7.";
+            recordGithubOperationFailure(credential, { kind: "rate_limited", message, retryAt: null }, null);
+            throw new GitHubRateLimitError(message, null);
           }
+          recordGithubCredentialSuccess(credential, new Headers());
           if (args.path === "/repos/up-owner/up-repo/pulls/77") {
-            return { data: makeGitHubPull({ number: 77, head: { ref: "f", sha: "head-sha" }, base: { ref: "main", sha: "base-sha" } }) };
+            return { data: makeGitHubPull({ number: 77, head: { ref: "f", sha: pullHead }, base: { ref: "main", sha: "base-sha" } }) };
           }
           if (args.path === "/repos/up-owner/up-repo/pulls/77/files") return { data: [{ filename: "a.ts", status: "modified" }] };
           if (args.path === "/repos/up-owner/up-repo/pulls/77/commits") return { data: [{ sha: "c1", commit: { message: "m" } }] };
@@ -5857,12 +5863,20 @@ describe("prService coordinate-based detail (unmapped PRs)", () => {
 
       // Later, GitHub refuses for a spent quota: the PR keeps its last answer.
       vi.setSystemTime(Date.now() + 10 * 60_000);
-      refusing = true;
+      refusing = () => true;
       const [files, commits] = await open();
       expect(files.map((file) => file.filename)).toEqual(["a.ts"]);
       expect(commits.map((commit) => commit.sha)).toEqual(["c1"]);
 
-      // ...but a Refresh GitHub refuses says so instead of looking current.
+      // The PR moves to a new head while its files read is still refused: the
+      // old head's files are never handed out as the new head's.
+      vi.setSystemTime(Date.now() + 10 * 60_000);
+      pullHead = "head-2";
+      refusing = (path) => path !== "/repos/up-owner/up-repo/pulls/77";
+      await expect(service.getFilesByGithub(coords)).rejects.toThrow(/rate limit/);
+      refusing = () => true;
+
+      // ...and a Refresh GitHub refuses says so instead of looking current.
       await service.refresh({ prId: "gh:up-owner/up-repo#77" });
       await expect(service.getFilesByGithub(coords)).rejects.toThrow(/rate limit/);
     } finally {

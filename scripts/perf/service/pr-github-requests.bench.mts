@@ -15,6 +15,10 @@
 //   d  GitHub refuses with a rate limit; three credentials of one user; one open,
 //      then 20 opens in one second
 //   e  a brain restart (every cache dropped), then (a)
+//   f  a PR read under one GitHub user, then refused for a spent quota: under
+//      the same user (answered from saved, then nothing sent while cooling),
+//      then under another user every credential switched to (never answered
+//      with the first user's data). The run fails if any of that does not hold.
 import fs from "node:fs";
 import net from "node:net";
 import os from "node:os";
@@ -130,6 +134,9 @@ function answerGraphql(query: string): unknown {
   return { data: { repository: { pullRequest, viewerPermission: "WRITE", autoMergeAllowed: false } } };
 }
 
+/** The GitHub user a token acts as: every `-b` token is a second user (scenario f). */
+const githubUserOf = (token: string) => (token.endsWith("-b") ? { login: "hubot", id: 2 } : { login: "octocat", id: 1 });
+
 const etagOf = (text: string) => `"${createHash("sha1").update(text).digest("hex").slice(0, 16)}"`;
 let resetAtSec = Math.floor(Date.now() / 1000) + 3600;
 
@@ -143,8 +150,9 @@ async function fakeFetch(input: string | URL | Request, init: RequestInit = {}):
   const token = (headers.get("authorization") ?? "").replace(/^Bearer\s+/i, "");
   sentByCredential.set(token, (sentByCredential.get(token) ?? 0) + 1);
   const rateHeaders = { "x-ratelimit-limit": "5000", "x-ratelimit-resource": url.pathname === "/graphql" ? "graphql" : "core", "x-ratelimit-reset": String(resetAtSec) };
+  const user = githubUserOf(token);
   if (fakeState.rateLimited) {
-    return new Response(JSON.stringify({ message: "API rate limit exceeded for user ID 1." }), {
+    return new Response(JSON.stringify({ message: `API rate limit exceeded for user ID ${user.id}.` }), {
       status: 403,
       headers: { "content-type": "application/json", ...rateHeaders, "x-ratelimit-remaining": "0" },
     });
@@ -154,7 +162,7 @@ async function fakeFetch(input: string | URL | Request, init: RequestInit = {}):
     const body = typeof init.body === "string" ? JSON.parse(init.body) : {};
     answer = { status: 200, body: answerGraphql(String(body.query ?? "")) };
   } else if (url.pathname === "/user") {
-    answer = { status: 200, body: { login: "octocat", id: 1 } };
+    answer = { status: 200, body: user };
   } else {
     answer = answerRest(url.pathname, url.searchParams);
   }
@@ -199,6 +207,9 @@ const quiet = { debug() {}, info() {}, warn() {}, error() {}, flushSync() {} } a
 const projectRoot = path.join(home, "project");
 fs.mkdirSync(projectRoot, { recursive: true });
 
+/** The `gh` CLI's token; scenario f switches it to another user. */
+let ghToken = "fake-gh-token";
+
 /** A brain: a fresh PR service over a fresh GitHub service (fresh ETag and read caches). */
 function startBrain() {
   const githubService = createGithubService({
@@ -206,8 +217,9 @@ function startBrain() {
     projectRoot,
     appDataDir: path.join(home, "appdata"),
     credentialStore: new MemoryStore() as never,
-    ghAuthTokenProvider: () => ({ token: "fake-gh-token", ghCliPath: "gh", ghAuthError: null }),
+    ghAuthTokenProvider: () => ({ token: ghToken, ghCliPath: "gh", ghAuthError: null }),
   });
+  lastGithubService = githubService;
   const db = {
     get: () => null, all: () => [], run: () => {}, getJson: () => null, setJson: () => {},
     sync: { getSiteId: () => "bench", getDbVersion: () => 0, exportChangesSince: () => [], applyChanges: () => {}, discardUnpublishedChangesForTables: () => {} },
@@ -228,12 +240,17 @@ function startBrain() {
 }
 
 type PrService = ReturnType<typeof startBrain>;
+let lastGithubService: ReturnType<typeof createGithubService> | null = null;
 const coords = (number: number) => ({ repoOwner: OWNER, repoName: NAME, githubPrNumber: number });
 
 /** What one detail-pane load asks the brain for (PrDetailPane.tsx loadDetail + refreshReviewThreads). */
-function openDetail(service: PrService, number: number): Promise<unknown> {
+const READS = ["detail", "files", "commits", "actionRuns", "status", "reviewThreads"] as const;
+/** How each read of the scenario being measured ended: a failed read must not pass for a cheap one. */
+let readOutcomes: Record<string, { ok: number; failed: number; reasons: Set<string> }> = {};
+
+async function openDetail(service: PrService, number: number): Promise<void> {
   const c = coords(number);
-  return Promise.allSettled([
+  const settled = await Promise.allSettled([
     service.getDetailByGithub(c),
     service.getFilesByGithub(c),
     service.getCommitsByGithub(c),
@@ -241,11 +258,29 @@ function openDetail(service: PrService, number: number): Promise<unknown> {
     service.getStatusByGithub(c),
     service.getReviewThreadsByGithub(c),
   ]);
+  settled.forEach((result, index) => {
+    const read = READS[index]!;
+    const outcome = (readOutcomes[read] ??= { ok: 0, failed: 0, reasons: new Set() });
+    if (result.status === "fulfilled") outcome.ok += 1;
+    else {
+      outcome.failed += 1;
+      outcome.reasons.add(String((result.reason as Error)?.message ?? result.reason).slice(0, 90));
+    }
+  });
 }
 
 const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
 
-type Count = { total: number; counted: number; notModified: number; refused: number; byBucket: Record<string, number>; ms: number };
+type Count = {
+  total: number;
+  counted: number;
+  notModified: number;
+  refused: number;
+  byBucket: Record<string, number>;
+  ms: number;
+  /** Reads that answered, and the ones that failed, by read. */
+  reads: Record<string, { ok: number; failed: number; reasons: string[] }>;
+};
 
 /** Runs `work` and returns what GitHub saw during it, via the brain's own accounting. */
 async function measure(work: () => Promise<unknown>): Promise<Count> {
@@ -254,11 +289,13 @@ async function measure(work: () => Promise<unknown>): Promise<Count> {
   accounting.configureGithubRequestAccounting(() => capture);
   accounting.emitGithubRequestUsageSummary("manual"); // drop what came before
   summary = {};
+  readOutcomes = {};
   const started = performance.now();
   await work();
   const ms = performance.now() - started;
   accounting.emitGithubRequestUsageSummary("manual");
-  const count: Count = { total: 0, counted: 0, notModified: 0, refused: 0, byBucket: {}, ms: Math.round(ms) };
+  const reads = Object.fromEntries(Object.entries(readOutcomes).map(([read, outcome]) => [read, { ok: outcome.ok, failed: outcome.failed, reasons: [...outcome.reasons] }]));
+  const count: Count = { total: 0, counted: 0, notModified: 0, refused: 0, byBucket: {}, ms: Math.round(ms), reads };
   for (const bucket of summary.buckets ?? []) {
     count.total += bucket.count;
     if (bucket.outcome === "304") count.notModified += bucket.count;
@@ -273,7 +310,7 @@ async function measure(work: () => Promise<unknown>): Promise<Count> {
 const results: Record<string, Count> = {};
 const notes: string[] = [];
 const openMs: number[] = [];
-const wanted = new Set((flag("--scenario") ?? "a,b,c,d,e").split(","));
+const wanted = new Set((flag("--scenario") ?? "a,b,c,d,e,f").split(","));
 const PR = OPEN_PR_NUMBERS[0]!;
 
 if (wanted.has("a")) {
@@ -340,6 +377,35 @@ if (wanted.has("e")) {
   results["e1: after a brain restart, one open"] = await measure(() => openDetail(restarted, PR));
 }
 
+/** The reads the PR read cache keeps a last answer of (prGithubReadCache.ts). */
+const KEPT_READS = ["files", "commits", "actionRuns", "status"] as const;
+const expectationFailures: string[] = [];
+
+if (wanted.has("f")) {
+  clearGithubCredentialHealth();
+  const brain = startBrain();
+  const githubService = lastGithubService!;
+  await measure(() => openDetail(brain, PR)); // read under user 1
+  await sleep(6_000); // past the 5 s shared window: an answer now is the saved one or none
+  fakeState.rateLimited = true;
+  const f1 = results["f1: refused, same user"] = await measure(() => openDetail(brain, PR));
+  const f2 = results["f2: refused again, same user"] = await measure(() => openDetail(brain, PR));
+  // Every credential switches to user 2 (env, `gh`, the pasted token), whose quota is spent too.
+  process.env.GITHUB_TOKEN = "fake-env-token-b";
+  ghToken = "fake-gh-token-b";
+  githubService.setToken("fake-pat-token-b");
+  const f3 = results["f3: refused, another user"] = await measure(() => openDetail(brain, PR));
+  fakeState.rateLimited = false;
+  process.env.GITHUB_TOKEN = "fake-env-token";
+  ghToken = "fake-gh-token";
+  for (const read of KEPT_READS) {
+    if (f1.reads[read]?.ok !== 1) expectationFailures.push(`f1: ${read} was not answered from saved`);
+    if (f2.reads[read]?.ok !== 1) expectationFailures.push(`f2: ${read} was not answered from saved`);
+    if (f3.reads[read]?.failed !== 1) expectationFailures.push(`f3: ${read} replayed user 1's answer to user 2`);
+  }
+  if (f2.total !== 0) expectationFailures.push(`f2: ${f2.total} requests went through a cooling credential`);
+}
+
 if (process.argv.includes("--json")) {
   console.log(JSON.stringify({ latencyMs: LATENCY_MS, results, notes, unknownPaths: Object.fromEntries(unknownPaths) }, null, 2));
 } else {
@@ -349,8 +415,21 @@ if (process.argv.includes("--json")) {
     console.log(`${name.padEnd(46)} total ${String(r.total).padStart(5)}  counted ${String(r.counted).padStart(5)}  304 ${String(r.notModified).padStart(5)}  refused ${String(r.refused).padStart(4)}  ${r.ms} ms`);
     const buckets = Object.entries(r.byBucket).sort((x, y) => y[1] - x[1]).map(([k, v]) => `${k}=${v}`).join("  ");
     console.log(`  ${buckets}`);
+    const reads = Object.entries(r.reads).map(([read, o]) => `${read} ${o.ok} ok${o.failed ? ` / ${o.failed} failed` : ""}`).join("  ");
+    console.log(`  reads: ${reads}`);
+    for (const [read, o] of Object.entries(r.reads)) {
+      for (const reason of o.reasons) console.log(`  ${read} failed: ${reason}`);
+    }
   }
   if (unknownPaths.size) console.log("fake GitHub 404ed:", JSON.stringify(Object.fromEntries(unknownPaths)));
 }
 fs.rmSync(home, { recursive: true, force: true });
+const unexpected = Object.entries(results)
+  .filter(([name]) => !name.startsWith("d") && !name.startsWith("f"))
+  .flatMap(([name, r]) => Object.entries(r.reads).filter(([, o]) => o.failed > 0).map(([read, o]) => `${name}: ${read} failed ${o.failed}x`))
+  .concat(expectationFailures);
+if (unexpected.length > 0) {
+  console.error(`FAILED: reads failed outside the rate-limited scenarios, or a saved answer was not where it belongs:\n  ${unexpected.join("\n  ")}`);
+  process.exit(1);
+}
 process.exit(0);

@@ -1,6 +1,6 @@
 import type { LaneListSnapshot, LaneSummary } from "../../shared/types";
 import { isWebClientMode } from "../lib/webClientMode";
-import { accountScope, onAccountScope } from "./accountScopedStorage";
+import { accountScope, accountScopeGeneration, onAccountScope, type AccountScope } from "./accountScopedStorage";
 
 /**
  * The lane list of each project tab, saved for the next launch so the tab's
@@ -55,6 +55,36 @@ function laneCacheOwnerFor(projectKey: string): { owner: string | null } | null 
   if (isThisComputerLaneCacheKey(projectKey)) return null;
   const scope = accountScope();
   return scope === undefined ? undefined : { owner: scope };
+}
+
+/** Whether a project key's lane list is account data (another machine's copy), not this disk's. */
+export function isAccountOwnedLaneCacheKey(projectKey: string | null | undefined): boolean {
+  const key = normalizeKey(projectKey);
+  return key.length > 0 && !isThisComputerLaneCacheKey(key);
+}
+
+/**
+ * The account a lane list read started under, taken when the read starts:
+ * null for this computer's own folders (anyone's), else the account signed in
+ * then (`scope` undefined while not known) and the account generation.
+ */
+export type LaneListReadAccount = { scope: AccountScope; generation: number } | null;
+
+export function laneListReadAccount(projectKey: string | null | undefined): LaneListReadAccount {
+  if (!isAccountOwnedLaneCacheKey(projectKey)) return null;
+  watchAccount();
+  return { scope: accountScope(), generation: accountScopeGeneration() };
+}
+
+/**
+ * Whether a read's answer may still be shown: false once another account (or
+ * none) signed in after a known account's read started, because the answer is
+ * that account's. A read that started before any account was known has no
+ * owner to lose; it is never saved (`persistLaneCache` stamps the start).
+ */
+export function laneListReadStillOwned(startedFor: LaneListReadAccount): boolean {
+  if (!startedFor || startedFor.scope === undefined) return true;
+  return accountScopeGeneration() === startedFor.generation;
 }
 
 let webLaneCacheSwept = false;
@@ -188,9 +218,16 @@ export function readPersistedLaneCache(projectRoot: string | null | undefined): 
 /**
  * Saves the lane list for the next launch. Writes nothing on the hosted web
  * client, and nothing for another machine's copy until the account it belongs
- * to is known; that list is stamped with its account. Answers whether it wrote.
+ * to is known; that list is stamped with its account. With `readFor` (the
+ * account the read started under, `laneListReadAccount`), it is stamped with
+ * that account and written only while it is still the one signed in, never
+ * with whichever account is current when the write runs. Answers whether it wrote.
  */
-export function persistLaneCache(projectRoot: string | null | undefined, lanes: LaneSummary[]): boolean {
+export function persistLaneCache(
+  projectRoot: string | null | undefined,
+  lanes: LaneSummary[],
+  readFor?: LaneListReadAccount,
+): boolean {
   const projectKey = normalizeKey(projectRoot);
   if (!projectKey || lanes.length === 0) return false;
   if (isWebClientMode()) {
@@ -198,7 +235,11 @@ export function persistLaneCache(projectRoot: string | null | undefined, lanes: 
     return false;
   }
   watchAccount();
-  const ownership = laneCacheOwnerFor(projectKey);
+  const ownership = readFor === undefined || !isAccountOwnedLaneCacheKey(projectKey)
+    ? laneCacheOwnerFor(projectKey)
+    : readFor === null || readFor.scope === undefined || !laneListReadStillOwned(readFor)
+      ? undefined
+      : { owner: readFor.scope };
   if (ownership === undefined) return false;
   try {
     window.localStorage.setItem(
@@ -217,7 +258,11 @@ export function persistLaneCache(projectRoot: string | null | undefined, lanes: 
  * A lane refresh runs on many events; most return the same lanes, and each
  * save serializes every lane into localStorage on the main thread.
  */
-export function persistLaneCacheIfChanged(projectRoot: string | null | undefined, lanes: LaneSummary[]): void {
+export function persistLaneCacheIfChanged(
+  projectRoot: string | null | undefined,
+  lanes: LaneSummary[],
+  readFor?: LaneListReadAccount,
+): void {
   const projectKey = normalizeKey(projectRoot);
   if (!projectKey) return;
   const last = persistedLaneCacheByProject.get(projectKey);
@@ -225,7 +270,7 @@ export function persistLaneCacheIfChanged(projectRoot: string | null | undefined
   if (last?.lanes === lanes && now - last.savedAt < LANE_CACHE_RESAVE_MS) return;
   // Only a list that was written counts as saved: one held back until the
   // account is known is written by the next refresh.
-  if (persistLaneCache(projectKey, lanes)) persistedLaneCacheByProject.set(projectKey, { lanes, savedAt: now });
+  if (persistLaneCache(projectKey, lanes, readFor)) persistedLaneCacheByProject.set(projectKey, { lanes, savedAt: now });
 }
 
 export function removePersistedLaneCache(projectRoot: string | null | undefined): void {

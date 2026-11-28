@@ -93,14 +93,7 @@ import {
 } from "./crossMachineLaneMemory";
 import { connectionPhase, isSameLiveConnection, REMOTE_FAST_REDIAL_WINDOW_MS } from "../../shared/remoteConnectionPhase";
 import { MACHINE_READ_TIMEOUT_MS, machineReadTimeoutForConnection } from "./machineReadTimeout";
-import {
-  configureSessionFeeds,
-  disposeSessionFeeds,
-  fullSessionListDue,
-  noteFullSessionList,
-  readRunningSessions,
-  syncSessionFeeds,
-} from "./crossMachineSessionFeeds";
+import { createSessionFeeds } from "./crossMachineSessionFeeds";
 import { isAdeAvailable } from "../lib/adeAvailability";
 import { isWebClientMode } from "../lib/webClientMode";
 import { subscribeAdeCloudAccess } from "./cloudAccess";
@@ -1540,6 +1533,9 @@ onKeptSlicesRestored(() => {
 
 // A sign-out or another account: no slice of the last one may stay on screen.
 onKeptSlicesForgotten(() => {
+  // A read still on its way started for the last account: its merge must find
+  // the generation moved, or it writes that account's lanes back after the clear.
+  runtime.generation += 1;
   const store = rootAppStoreApi.getState();
   const machineIds = Object.keys(store.crossMachineLanesByMachineId);
   if (machineIds.length > 0) store.dropCrossMachineLanes(machineIds);
@@ -1938,11 +1934,11 @@ async function readMachine(
     // While this machine's event feed is healthy, a cadence tick reads only
     // its running rows (the volatile part a card shows) instead of the whole
     // list; the list stays the safety net (`fullSessionListDue`).
-    const fullList = sessionRead === "full" || fullSessionListDue(machineId, targetId);
+    const fullList = sessionRead === "full" || sessionFeeds.fullSessionListDue(machineId, targetId);
     const previousSessions = store.crossMachineLanesByMachineId[machineId]?.sessions;
     const readSessions = async (): Promise<{ result: unknown; full: boolean }> => {
       if (!fullList) {
-        const narrow = await readRunningSessions(machineId, binding, track);
+        const narrow = await sessionFeeds.readRunningSessions(machineId, binding, track);
         if (narrow) return { result: narrow, full: false };
       }
       return { result: await readSessionList(), full: true };
@@ -1958,7 +1954,7 @@ async function readMachine(
     const sessions = decodeForeignSessions(sessionsAnswer.result);
     if (sessionsAnswer.full) {
       noteForeignSessionPage(machineId, sessions);
-      noteFullSessionList(machineId, targetId, previousSessions, sessions);
+      sessionFeeds.noteFullSessionList(machineId, targetId, previousSessions, sessions);
     }
     // A chat is rendered under its lane, so a chat launched on a lane this
     // machine has never reported would be invisible until the slow lane cadence
@@ -2200,7 +2196,7 @@ async function runRefresh(): Promise<void> {
 
   // The event feeds first: a page read with its feed already listening is
   // what verifies that feed (`noteFullSessionList`).
-  syncSessionFeeds(wantedSessionFeeds(targets));
+  sessionFeeds.syncSessionFeeds(wantedSessionFeeds(targets));
 
   // Bounded fan-out. Reads are independent, so a wedged machine costs one slot
   // for at most `MACHINE_READ_TIMEOUT_MS` and never blocks the others.
@@ -2300,7 +2296,8 @@ function wantedSessionFeeds(targets: readonly UnionReadTarget[]): Map<string, { 
   return wanted;
 }
 
-configureSessionFeeds({
+/** The union's event feeds of the other machines (`crossMachineSessionFeeds.ts`). */
+const sessionFeeds = createSessionFeeds({
   attached: () => runtime.refCount > 0,
   visible: isDocumentVisible,
   generation: () => runtime.generation,
@@ -3342,7 +3339,7 @@ function detach(): void {
   connectionSnapshotSeen = false;
   runtime.tabFeed?.dispose();
   runtime.tabFeed = null;
-  disposeSessionFeeds();
+  sessionFeeds.disposeSessionFeeds();
   // A re-attach of the same scope picks these up again (`keptReadClock`).
   keepReadClocks();
   runtime.generation += 1;

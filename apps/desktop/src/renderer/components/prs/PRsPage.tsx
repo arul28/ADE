@@ -221,11 +221,7 @@ function PRsPageInner({ active }: { active: boolean }) {
   }, []);
   const closeCreatePr = React.useCallback(() => setCreatePrOpen(false), []);
 
-  const createPrBusHandlers = React.useMemo(
-    () => ({ onOpen: openCreatePr, onClose: closeCreatePr }),
-    [closeCreatePr, openCreatePr],
-  );
-  useDialogBus("prs.create", createPrBusHandlers);
+  useDialogBus("prs.create", { onOpen: openCreatePr, onClose: closeCreatePr });
 
   const handlePrCreated = React.useCallback(async (created: PrSummary[]) => {
     await handleRefresh();
@@ -344,25 +340,32 @@ function PRsPageInner({ active }: { active: boolean }) {
     setSelectedPrId,
   ]);
 
-  // The URL follows the selection. This effect writes only when the selection
-  // changed, never in the pass where only the URL changed: that pass belongs
-  // to the reader above, whose state updates have not rendered yet, so a write
-  // here would put the previous PR's URL back over the new one, and the two
-  // effects would swap the URL on every render, reloading the PR each time.
-  const writerSawRef = React.useRef<{ locationKey: string; selection: unknown[] } | null>(null);
+  // The selected PR's row left the list (its lane was deleted, the list
+  // refreshed): the target keeps its coordinates, so the PR stays selected as
+  // the GitHub row it still is, but drops the id nothing can resolve now.
+  React.useEffect(() => {
+    if (!active || loading) return;
+    const staleId = selectedPrTarget?.prId;
+    if (!staleId || prs.some((pr) => pr.id === staleId)) return;
+    const hasCoordinates = selectedPrTarget.prNumber != null && Boolean(selectedPrTarget.repoOwner && selectedPrTarget.repoName);
+    setSelectedPrTarget(hasCoordinates ? { ...selectedPrTarget, prId: null } : null);
+  }, [active, loading, prs, selectedPrTarget]);
+
+  // The URL follows the selection, but never in a render where the URL moved:
+  // a moved URL is someone's navigation and wins. That pass belongs to the
+  // reader above, whose state updates have not rendered yet, so a write here
+  // would put the previous PR's URL back over the new one (and the two effects
+  // would swap the URL on every render, reloading the PR each time). This
+  // includes a selection that changed in the same render, such as the PR list
+  // dropping the selected row as a deep link lands: the reader applies the URL.
+  const writerLocationKeyRef = React.useRef<string | null>(null);
   React.useEffect(() => {
     const locationKey = `${location.pathname}${location.search}${location.hash}`;
-    const selection = [selectedPrId, selectedPrTarget, selectedDetailTab, githubSort];
-    const saw = writerSawRef.current;
-    writerSawRef.current = { locationKey, selection };
-    const locationMoved = saw?.locationKey !== locationKey;
-    // The first selection came from the URL the page mounted with: nothing to write.
-    const selectionChanged = saw != null && selection.some((value, index) => value !== saw.selection[index]);
+    // The first render's selection came from the URL the page mounted with.
+    const locationMoved = writerLocationKeyRef.current !== locationKey;
+    writerLocationKeyRef.current = locationKey;
     if (!active || location.pathname !== "/prs") return;
-    // A URL change with the selection as it was is the reader's pass. A new
-    // selection is written even when the URL moved in the same render: it is
-    // newer than that URL. A new PR list alone only enriches a settled URL.
-    if (locationMoved && !selectionChanged) return;
+    if (locationMoved) return;
     const nextSearch = canonicalPrsRouteSearch({
       search: location.search,
       hash: location.hash,

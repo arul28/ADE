@@ -22,6 +22,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { readPidRecord, stillTheSameProcess, writePidRecord } from "./process-identity.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, "../../..");
@@ -32,8 +33,6 @@ const flag = (name, fallback = null) => {
 };
 const rig = process.env.RIG_DIR ? path.resolve(process.env.RIG_DIR) : null;
 if (!rig) throw new Error("set RIG_DIR to a scratch directory");
-const realAde = path.join(os.homedir(), ".ade").toLowerCase();
-if (rig.toLowerCase() === os.homedir().toLowerCase() || rig.toLowerCase().startsWith(realAde)) throw new Error("RIG_DIR must not be the real home or ~/.ade");
 const cdpPort = Number(process.env.RIG_CDP ?? 9470);
 const PIN = "424242";
 const appWorktree = path.resolve(flag("--app-worktree", repo));
@@ -45,6 +44,60 @@ const win = process.platform === "win32";
 const appSocket = win ? "\\\\.\\pipe\\ade-rig-mac" : path.join(os.tmpdir(), "ade-rig-mac.sock");
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const file = (name) => path.join(rig, name);
+
+/**
+ * A path as the file system names it: symlinks and junctions resolved (for the part that exists), and, on Windows
+ * and macOS, case folded, so `C:\\Rig` and `c:\\rig` are one place.
+ */
+function canonical(target) {
+  let existing = path.resolve(target);
+  const missing = [];
+  while (!fs.existsSync(existing)) {
+    const parent = path.dirname(existing);
+    if (parent === existing) break;
+    missing.unshift(path.basename(existing));
+    existing = parent;
+  }
+  let real = existing;
+  try { real = fs.realpathSync.native(existing); } catch { /* keep the resolved path */ }
+  const full = path.join(real, ...missing);
+  return win || process.platform === "darwin" ? full.toLowerCase() : full;
+}
+/** One path is the other or inside it. */
+function overlaps(a, b) {
+  const inside = (child, parent) => child.startsWith(parent.endsWith(path.sep) ? parent : parent + path.sep);
+  return a === b || inside(a, b) || inside(b, a);
+}
+function registeredProjectRoots() {
+  try {
+    const registry = JSON.parse(fs.readFileSync(path.join(os.homedir(), ".ade", "projects.json"), "utf8"));
+    return (Array.isArray(registry?.projects) ? registry.projects : []).map((project) => project?.rootPath).filter((root) => typeof root === "string" && root);
+  } catch {
+    return [];
+  }
+}
+/**
+ * Before anything is deleted: RIG_DIR (every rig destination lives in it) must not be, contain or lie inside the
+ * real ~/.ade, the repo or app worktree, or a project the real ADE has registered, nor be or contain the real home;
+ * and no copy source may overlap RIG_DIR, or `reset` would delete it before the clone reads it.
+ */
+function assertRigPathsSafe() {
+  const rigPath = canonical(rig);
+  const home = canonical(os.homedir());
+  if (rigPath === home || overlaps(rigPath, home) && home.startsWith(rigPath)) throw new Error(`RIG_DIR ${rig} is or contains the real home`);
+  const forbidden = [
+    [path.join(os.homedir(), ".ade"), "the real ~/.ade"],
+    [repo, "the repo worktree"],
+    [appWorktree, "the app worktree"],
+    ...registeredProjectRoots().map((root) => [root, `the registered project ${root}`]),
+  ];
+  for (const [place, label] of forbidden) {
+    if (overlaps(rigPath, canonical(place))) throw new Error(`RIG_DIR ${rig} overlaps ${label}; refusing to delete anything`);
+  }
+  for (const [name, source] of [["RIG_STUDIO_SOURCE", process.env.RIG_STUDIO_SOURCE], ["RIG_WIN_SOURCE", process.env.RIG_WIN_SOURCE], ["RIG_LOCAL_SOURCE", process.env.RIG_LOCAL_SOURCE]]) {
+    if (source && overlaps(canonical(source), rigPath)) throw new Error(`${name} ${source} overlaps RIG_DIR ${rig}; reset would delete it before copying it`);
+  }
+}
 
 function node(args, options = {}) {
   return execFileSync(process.execPath, args, { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], ...options });
@@ -59,18 +112,21 @@ const tsx = (args, input) => execFileSync(process.execPath, [tsxCli, ...args], {
   stdio: [input == null ? "ignore" : "pipe", "pipe", "pipe"],
 });
 
-function alive(pid) {
-  try { process.kill(pid, 0); return true; } catch { return false; }
-}
-
 /**
- * Ends a process and everything it started. The repo's tree-kill helpers (`terminateProcessTree` in
- * services/shared/processExecution.ts) take a live child object and are TypeScript; this plain-Node script holds only
- * a pid written by an earlier `up`. So `taskkill /T /F` by its System32 path (a poisoned PATH cannot swap it),
- * hidden, and `alive` decides whether there is anything left to kill.
+ * Ends a recorded process and everything it started, only if it is still the process the rig started: the same
+ * start time and command line as recorded next to its pid (process-identity.mjs). A pid the OS gave to something
+ * else, or one whose identity cannot be read, is left alone, and the skip is reported. The repo's tree-kill helpers
+ * (`terminateProcessTree` in services/shared/processExecution.ts) take a live child object and are TypeScript; this
+ * plain-Node script holds only a pid record from an earlier `up`. So `taskkill /T /F` by its System32 path (a
+ * poisoned PATH cannot swap it), hidden.
  */
-function killTree(pid) {
-  if (!pid || !alive(pid)) return;
+function killTree(record, label) {
+  const pid = record?.pid;
+  if (!Number.isInteger(pid) || pid <= 0) return;
+  if (!stillTheSameProcess(pid, record)) {
+    console.log(JSON.stringify({ cleanupSkipped: label, pid, reason: record?.start ? "the pid is gone or is now another process" : "no identity was recorded for it" }));
+    return;
+  }
   if (win) {
     const taskkill = path.join(process.env.SystemRoot || "C:\\Windows", "System32", "taskkill.exe");
     try { execFileSync(taskkill, ["/PID", String(pid), "/T", "/F"], { stdio: "ignore", windowsHide: true }); } catch { /* already gone */ }
@@ -118,7 +174,7 @@ async function startProxy(machine, brainPort) {
     windowsHide: true,
   });
   child.unref();
-  fs.writeFileSync(file(`proxy-${machine}.pid`), String(child.pid));
+  writePidRecord(file(`proxy-${machine}.pid`), child.pid);
   for (let i = 0; i < 50; i += 1) {
     const first = fs.readFileSync(file(`proxy-${machine}.log`), "utf8").split("\n")[0];
     if (first?.includes("listening")) {
@@ -201,8 +257,8 @@ function startApp(logName) {
     encoding: "utf8",
   });
   const pid = Number(out.trim().split(/\s+/).pop());
-  fs.writeFileSync(file("app.pid"), String(pid));
-  return pid;
+  writePidRecord(file("app.pid"), pid);
+  return readPidRecord(file("app.pid"));
 }
 
 async function up() {
@@ -263,10 +319,10 @@ async function up() {
     // The first launch of a worktree builds main and warms Vite: once, then stopped, then the measured launch.
     const warmMark = path.join(appWorktree, "node_modules", ".rig-warm");
     if (!fs.existsSync(warmMark)) {
-      const warmPid = startApp("app-warm.log");
+      const warm = startApp("app-warm.log");
       await cdpReady(600_000);
       await sleep(20_000);
-      killTree(warmPid);
+      killTree(warm, "warm-up app");
       await sleep(5_000);
       fs.mkdirSync(path.dirname(warmMark), { recursive: true });
       fs.writeFileSync(warmMark, "");
@@ -299,19 +355,18 @@ async function up() {
     }
   }
   fs.writeFileSync(file("machines.json"), JSON.stringify(machines));
-  console.log(JSON.stringify({ rigUp: true, app: withApp ? Number(fs.readFileSync(file("app.pid"), "utf8")) : null, cdp: withApp ? cdpPort : null, machines: Object.fromEntries(Object.entries(machines).map(([key, value]) => [key, { chats: value.ids.length, proxyPort: value.proxyPort ?? null, proxyControl: value.proxyControl ?? null }])) }));
+  console.log(JSON.stringify({ rigUp: true, app: withApp ? readPidRecord(file("app.pid")).pid : null, cdp: withApp ? cdpPort : null, machines: Object.fromEntries(Object.entries(machines).map(([key, value]) => [key, { chats: value.ids.length, proxyPort: value.proxyPort ?? null, proxyControl: value.proxyControl ?? null }])) }));
 }
 
 function down() {
   if (fs.existsSync(file("app.pid"))) {
-    killTree(Number(fs.readFileSync(file("app.pid"), "utf8")));
+    killTree(readPidRecord(file("app.pid")), "app");
     fs.rmSync(file("app.pid"), { force: true });
   }
   for (const machine of remotes) {
     if (fs.existsSync(file(`proxy-${machine}.pid`))) {
-      const pid = Number(fs.readFileSync(file(`proxy-${machine}.pid`), "utf8"));
       // Only the rig's own proxy: a pid reused by another process is not ours to end.
-      if (alive(pid)) try { process.kill(pid, "SIGTERM"); } catch { /* gone */ }
+      killTree(readPidRecord(file(`proxy-${machine}.pid`)), `proxy ${machine}`);
       fs.rmSync(file(`proxy-${machine}.pid`), { force: true });
     }
     try { measureBrain(["stop", "--dir", file(`${machine}-brain`), "--n", machine]); } catch { /* not running */ }
@@ -324,6 +379,7 @@ function status() {
   for (const name of fs.existsSync(rig) ? fs.readdirSync(rig) : []) console.log(name);
 }
 
+assertRigPathsSafe();
 if (command === "up") await up();
 else if (command === "down") down();
 else if (command === "reset") reset();

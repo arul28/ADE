@@ -40,6 +40,11 @@ describe("connectionPhase", () => {
       status({ state: "error", recovery: "reconnecting", disconnectedAt: NOW - REMOTE_FAST_REDIAL_WINDOW_MS - 1 }),
       { phase: "redialing", sinceMs: NOW - REMOTE_FAST_REDIAL_WINDOW_MS - 1, inFastRedialWindow: false },
     ],
+    [
+      "a Reconnect the person pressed, of a link live in this session",
+      status({ state: "connecting", recovery: null, disconnectedAt: DROP }),
+      { phase: "redialing", sinceMs: DROP, inFastRedialWindow: true },
+    ],
     ["a first connect", status({ state: "connecting", connectedAt: null }), { phase: "offline", sinceMs: null, inFastRedialWindow: false }],
     [
       "a deliberate Disconnect",

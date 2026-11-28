@@ -776,6 +776,8 @@ export function LanesPage({ active = true }: { active?: boolean } = {}) {
       requestId === lanePrTagsRequestRef.current
       && getActiveProjectRoot() === startedRoot;
     const pin = tabLanePinRef.current;
+    // The copy this read is for: its answer is written under that copy only.
+    const pinKey = pin?.key ?? null;
     const listOptions = { projectRoot: startedRoot, pin, bindingKey: appStore.getState().projectBinding?.key ?? null };
     try {
       // The chips on screen are the last known ones; this read revalidates
@@ -786,7 +788,7 @@ export function LanesPage({ active = true }: { active?: boolean } = {}) {
       if (options?.refreshMapped === true) invalidatePrListCache(listOptions);
       const prs = await revalidateLanePrRows(listOptions);
       if (!stillCurrent()) return;
-      setLanePrTags(prs);
+      setLanePrTags(prs, pinKey);
       if (options?.refreshMapped !== true) return;
 
       // Refresh only rows that can render in a lane's PR chip. PR history
@@ -799,10 +801,10 @@ export function LanesPage({ active = true }: { active?: boolean } = {}) {
       if (matchedPrIds.length === 0) return;
 
       try {
-        const refreshed = await refreshPrsCoalesced({ prIds: matchedPrIds }, { projectRoot: startedRoot, pin: tabLanePinRef.current });
+        const refreshed = await refreshPrsCoalesced({ prIds: matchedPrIds }, { projectRoot: startedRoot, pin });
         if (!stillCurrent()) return;
         const refreshedById = new Map(refreshed.map((pr) => [pr.id, pr] as const));
-        setLanePrTags(prs.map((pr) => refreshedById.get(pr.id) ?? pr));
+        setLanePrTags(prs.map((pr) => refreshedById.get(pr.id) ?? pr), pinKey);
       } catch {
         // Keep the immediate local rows visible; the GitHub snapshot below
         // still has a chance to provide terminal state for branch-matched PRs.
@@ -820,6 +822,7 @@ export function LanesPage({ active = true }: { active?: boolean } = {}) {
     const startedRoot = getActiveProjectRoot();
     // The snapshot read names the tab's copy; the binding key keeps the old cache scope.
     const startedBindingKey = appStore.getState().projectBinding?.key ?? null;
+    const startedPin = tabLanePinRef.current;
     // The root alone does not identify the machine: two machines can show a
     // checkout at the same path, and this answer belongs to the one that was
     // bound when the read started.
@@ -833,10 +836,10 @@ export function LanesPage({ active = true }: { active?: boolean } = {}) {
           force: options?.force === true,
           ...(options?.automaticRefresh === true ? { automaticRefresh: true } : {}),
         },
-        { projectRoot: startedRoot, bindingKey: startedBindingKey, pin: tabLanePinRef.current },
+        { projectRoot: startedRoot, bindingKey: startedBindingKey, pin: startedPin },
       );
       if (!stillCurrent()) return false;
-      setLaneGithubPrTags(snapshot.repoPullRequests);
+      setLaneGithubPrTags(snapshot.repoPullRequests, startedPin?.key ?? null);
       return true;
     } catch {
       if (!stillCurrent()) return false;
@@ -995,7 +998,7 @@ export function LanesPage({ active = true }: { active?: boolean } = {}) {
     return window.ade.prs.onEvent((event) => {
       if (event.type === "prs-updated") {
         lanePrTagsRequestRef.current += 1;
-        setLanePrTags(event.prs);
+        setLanePrTags(event.prs, pin.key);
         // The shared 30 s list copy is older than this event: the next read asks again.
         invalidatePrListCache({
           projectRoot: getActiveProjectRoot(),
@@ -1062,7 +1065,7 @@ export function LanesPage({ active = true }: { active?: boolean } = {}) {
         .then((refreshed) => {
           if (getActiveProjectRoot() !== startedRoot) return;
           if (refreshed.length === 0) return;
-          setLanePrTags((current) => mergePrSummariesById(current, refreshed));
+          setLanePrTags((current) => mergePrSummariesById(current, refreshed), pin.key);
         })
         .catch(() => {
           // Background PR refresh is opportunistic; the normal PR poller remains the fallback.
@@ -1077,7 +1080,7 @@ export function LanesPage({ active = true }: { active?: boolean } = {}) {
     lanePrTagsByLaneId,
     lanePrTags,
     laneVisiblePrRefreshVisibilityToken,
-  ], active);
+  ], active, Boolean(activeProjectRoot));
 
   // Runtime buckets drive each row's status dot. Refresh them without Git
   // status when sessions start, stop or produce output.

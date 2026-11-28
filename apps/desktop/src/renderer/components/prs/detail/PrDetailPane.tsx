@@ -74,7 +74,7 @@ import { PrRuntimePinProvider, usePrRuntimePin } from "../state/prMachines";
 import { type MachineChipModel } from "../../../state/laneMachineRouting";
 import { forgetGitHubPrSearchResults } from "../tabs/useGitHubPrFilterSearch";
 import { BRAND } from "../../../../shared/brand";
-import { useProjectPageShown } from "../../app/projectPageShown";
+import { useProjectPageShown } from "../../../lib/projectPageShown";
 import { usePageKeydown } from "../../app/usePageKeydown";
 import { useGatedReadEffect } from "../../app/pageReadGate";
 
@@ -869,7 +869,15 @@ function PrDetailPaneOnMachine({
           }
         }
       }
-      const applyIfCurrent = <T,>(apply: (value: T) => void) => (value: T) => {
+      // What a read returns is kept for the PR whatever happens to this pane:
+      // another pane may be waiting on this load (`prDetailLiveLoad.ts`), and
+      // shows what it kept. Only showing it is for the pane that asked last.
+      const keepThenApplyIfCurrent = <T,>(
+        keep: (value: T) => PrDetailPaneWarmCachePatch | null,
+        apply: (value: T) => void,
+      ) => (value: T) => {
+        const patch = keep(value);
+        if (patch) updateDetailPaneWarmCache(patch);
         if (requestId === detailLoadSeqRef.current) apply(value);
         return value;
       };
@@ -881,31 +889,27 @@ function PrDetailPaneOnMachine({
         return fallback;
       };
       const detailPromise = fetchDetail()
-        .then(applyIfCurrent((value) => {
+        .then(keepThenApplyIfCurrent((value) => ({ detail: value }), (value) => {
           liveDetailLoadedForPrRef.current = pr.id;
           setDetail(value);
-          updateDetailPaneWarmCache({ detail: value });
         }))
         .catch(keepOnFailure(null));
       const filesPromise = fetchFiles()
-        .then(applyIfCurrent((value) => {
+        .then(keepThenApplyIfCurrent((value) => ({ files: value }), (value) => {
           liveFilesLoadedForPrRef.current = pr.id;
           setFiles(value);
-          updateDetailPaneWarmCache({ files: value });
           notePrChangeFiles(changeSplitKey, value);
         }))
         .catch(keepOnFailure([]));
       const commitsPromise = fetchCommits()
-        .then(applyIfCurrent((value) => {
+        .then(keepThenApplyIfCurrent((value) => ({ commits: value }), (value) => {
           liveCommitsLoadedForPrRef.current = pr.id;
           setCommits(value);
-          updateDetailPaneWarmCache({ commits: value });
         }))
         .catch(keepOnFailure([]));
       const actionRunsPromise = fetchActionRuns()
-        .then(applyIfCurrent((value) => {
+        .then(keepThenApplyIfCurrent((value) => ({ actionRuns: value }), (value) => {
           setActionRuns(value);
-          updateDetailPaneWarmCache({ actionRuns: value });
         }))
         .catch(keepOnFailure([]));
       // Unmapped GitHub-tab PRs have no DB row and no PrsContext live status, so
@@ -913,35 +917,30 @@ function PrDetailPaneOnMachine({
       // `status` falls back to). Mapped PRs get their live status from PrsContext.
       const statusPromise = (isUnmapped && coordsRef.current && typeof window.ade.prs.getStatusByGithub === "function")
         ? window.ade.prs.getStatusByGithub(coordsRef.current, ...onPin)
-            .then(applyIfCurrent((value) => {
-              if (value) {
-                setSnapshotStatus(value);
-                updateDetailPaneWarmCache({ status: value });
-              }
+            .then(keepThenApplyIfCurrent((value) => (value ? { status: value } : null), (value) => {
+              if (value) setSnapshotStatus(value);
             }))
             .catch(keepOnFailure(null))
         : foreignRuntimePin && runtimePin
           // Another machine's PR has no PrsContext live data here: its owner
           // answers status, checks, reviews and comments directly.
           ? Promise.allSettled([
-              window.ade.prs.getStatus(pr.id, runtimePin).then(applyIfCurrent((value) => {
-                if (value) {
-                  setSnapshotStatus(value);
-                  updateDetailPaneWarmCache({ status: value });
-                }
-              })),
-              window.ade.prs.getChecks(pr.id, runtimePin).then(applyIfCurrent((value) => {
-                setSnapshotChecks(value);
-                updateDetailPaneWarmCache({ checks: value });
-              })),
-              window.ade.prs.getReviews(pr.id, runtimePin).then(applyIfCurrent((value) => {
-                setSnapshotReviews(value);
-                updateDetailPaneWarmCache({ reviews: value });
-              })),
-              window.ade.prs.getComments(pr.id, runtimePin).then(applyIfCurrent((value) => {
-                setSnapshotComments(value);
-                updateDetailPaneWarmCache({ comments: value });
-              })),
+              window.ade.prs.getStatus(pr.id, runtimePin).then(keepThenApplyIfCurrent(
+                (value) => (value ? { status: value } : null),
+                (value) => { if (value) setSnapshotStatus(value); },
+              )),
+              window.ade.prs.getChecks(pr.id, runtimePin).then(keepThenApplyIfCurrent(
+                (value) => ({ checks: value }),
+                (value) => setSnapshotChecks(value),
+              )),
+              window.ade.prs.getReviews(pr.id, runtimePin).then(keepThenApplyIfCurrent(
+                (value) => ({ reviews: value }),
+                (value) => setSnapshotReviews(value),
+              )),
+              window.ade.prs.getComments(pr.id, runtimePin).then(keepThenApplyIfCurrent(
+                (value) => ({ comments: value }),
+                (value) => setSnapshotComments(value),
+              )),
             ])
           : Promise.resolve(null);
       await Promise.allSettled([detailPromise, filesPromise, commitsPromise, actionRunsPromise, statusPromise]);
@@ -959,10 +958,10 @@ function PrDetailPaneOnMachine({
   const refreshReviewThreads = React.useCallback(async () => {
     const requestId = detailLoadSeqRef.current;
     const threads = await fetchReviewThreadsApi().catch(() => null);
-    if (threads && requestId === detailLoadSeqRef.current) {
-      setReviewThreads(threads);
-      updateDetailPaneWarmCache({ reviewThreads: threads });
-    }
+    if (!threads) return threads;
+    // Kept for the PR even when this pane moved on (see `loadDetail`).
+    updateDetailPaneWarmCache({ reviewThreads: threads });
+    if (requestId === detailLoadSeqRef.current) setReviewThreads(threads);
     return threads;
   }, [fetchReviewThreadsApi, updateDetailPaneWarmCache]);
 

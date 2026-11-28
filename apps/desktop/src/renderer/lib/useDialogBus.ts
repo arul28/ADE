@@ -1,6 +1,6 @@
 import { useEffect } from "react";
 import { dialogBus, type DialogBusEvent } from "./dialogBus";
-import { useProjectPageShown } from "../components/app/projectPageShown";
+import { useProjectPageShown } from "./projectPageShown";
 
 export type UseDialogBusHandlers = {
   onOpen?: (props?: Record<string, unknown>) => void;

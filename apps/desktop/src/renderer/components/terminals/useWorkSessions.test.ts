@@ -3426,6 +3426,41 @@ describe("useWorkSessions — refresh-before-focus ordering", () => {
     );
   });
 
+  it("drops a session read of one copy that lands after the tab moved to another copy at the same path", async () => {
+    // One repository open at the same path on two machines: a read asked of
+    // the first copy must never fill the second copy's list.
+    const copyA = {
+      kind: "remote" as const,
+      key: "remote:target-a:project-a",
+      targetId: "target-a",
+      runtimeName: "Studio",
+      projectId: "project-a",
+      rootPath: "/fake/project",
+      displayName: "Repo",
+    };
+    const copyB = { ...copyA, key: "remote:target-b:project-b", targetId: "target-b", projectId: "project-b", runtimeName: "MacBook" };
+    fakeAppStoreState = { ...fakeAppStoreState, projectBinding: copyA };
+    const readOfA: { answer: ((rows: unknown[]) => void) | null } = { answer: null };
+    listSessionsCachedMock
+      .mockImplementationOnce(() => new Promise((resolve) => { readOfA.answer = resolve; }))
+      // Copy B's own read is still on its way.
+      .mockImplementationOnce(() => new Promise(() => {}));
+
+    const { result, rerender } = renderHook(() => useWorkSessions());
+    await waitFor(() => expect(readOfA.answer).not.toBeNull());
+
+    fakeAppStoreState = { ...fakeAppStoreState, projectBinding: copyB };
+    act(() => {
+      rerender();
+    });
+    await act(async () => {
+      readOfA.answer?.([makeSession("session-of-a", "lane-1")]);
+    });
+    await waitFor(() => expect(listSessionsCachedMock).toHaveBeenCalledTimes(2));
+
+    expect(result.current.sessions.map((session) => session.id)).not.toContain("session-of-a");
+  });
+
   it("does not prune warm-cached project tabs using the previous project's session list", async () => {
     const sessionA = {
       id: "session-a",

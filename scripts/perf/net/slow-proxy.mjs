@@ -68,6 +68,9 @@ function createLink(shape, deliver, onBytes, isHeld) {
 
   const pump = () => {
     timer = null;
+    // Blackhole: nothing arrives, not even bytes queued before it began (on a shaped link a slice can become due
+    // after the fault). `release()` resumes the queue, in order, ahead of what was held.
+    if (isHeld()) return;
     const now = performance.now();
     while (queue.length && queue[0].at <= now + 0.5) {
       const item = queue.shift();
@@ -120,6 +123,8 @@ function createLink(shape, deliver, onBytes, isHeld) {
     },
     /** The path is back: what waited goes out in order. */
     release() {
+      // What was queued before the blackhole goes first (its due times have passed), then what was held.
+      if (queue.length && !timer) timer = setTimeout(pump, 0);
       while (held.length) {
         pending -= 1;
         schedule(held.shift());

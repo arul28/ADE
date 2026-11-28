@@ -1945,6 +1945,10 @@ export function useWorkSessions({ active = true }: UseWorkSessionsOptions = {}) 
       setLoading(false);
       return;
     }
+    // The copy this read is for. Two bindings can share a root (one repository
+    // on two machines): only the state key and the pin tell their rows apart.
+    const requestedStateKey = projectStateKeyRef.current;
+    const requestedPinKey = hostPin.key;
     const showLoading = options.showLoading ?? true;
     if (refreshInFlightRef.current) {
       if (refreshQueuedRef.current) {
@@ -1985,7 +1989,11 @@ export function useWorkSessions({ active = true }: UseWorkSessionsOptions = {}) 
           hostPin,
         )
       ).filter((session) => !session.archivedAt);
-      if (projectRootRef.current !== requestedProjectRoot) {
+      if (
+        projectRootRef.current !== requestedProjectRoot
+        || projectStateKeyRef.current !== requestedStateKey
+        || (tabCopyPinRef.current?.key ?? null) !== requestedPinKey
+      ) {
         return;
       }
       // Counted before the optimistic rows below join `rows`: only what the host listed counts.

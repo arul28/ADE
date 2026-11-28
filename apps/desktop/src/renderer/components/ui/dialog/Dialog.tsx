@@ -5,7 +5,7 @@ import type { NoticeTone } from "../notice/noticeTones";
 import { PortalContainerContext } from "../portalContainer";
 import { Z_LAYERS } from "../zLayers";
 import { zoomCompensatedLength, zoomCompensatedSizeStyle } from "../../../lib/webZoom";
-import { useProjectPageShown } from "../../app/projectPageShown";
+import { useProjectPageShown } from "../../../lib/projectPageShown";
 import "./dialog.css";
 
 /**

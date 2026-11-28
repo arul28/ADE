@@ -26,7 +26,7 @@ const Module = require("node:module");
 const net = require("node:net");
 const path = require("node:path");
 const tls = require("node:tls");
-const { wrapFileCalls, wrapShellCalls, blockElectronUrls } = require("./rig-guard-kit.cjs");
+const { wrapFileCalls, wrapShellCalls, blockElectronUrls, launchesOf, launchesOfExecLine, programName, standInOptions } = require("./rig-guard-kit.cjs");
 
 const logFile = process.env.ADE_PERF_NO_AGENTS_LOG || "";
 const standIn = path.join(__dirname, "no-agents-stand-in.cjs");
@@ -51,65 +51,54 @@ const PROVIDER_PROGRAMS = new Set([
 ]);
 // Node children that are a provider: ADE's SDK workers (apps/ade-cli/dist/*SdkWorker.cjs) and the providers' npm packages.
 const PROVIDER_NODE_ENTRY = /(copilot|cursor|droid|pi)SdkWorker\.c?js|@anthropic-ai[\\/](claude-code|claude-agent-sdk)|claude-code[\\/]cli\.js|@openai[\\/]codex|opencode-ai|@github[\\/]copilot|@qwen-code|@google[\\/]gemini-cli/i;
-const SHELLS = new Set(["cmd", "powershell", "pwsh", "bash", "sh", "zsh", "fish", "dash", "wsl", "busybox"]);
-const NODE_HOSTS = new Set(["node", "electron", "bun", "deno"]);
-const PREFIXES = new Set(["exec", "env", "command", "call", "start", "nohup", "&", "npx", "pnpm", "bunx", "time", "sudo"]);
+// Programs whose arguments name what they run: a provider package after them is a provider launch.
+const NODE_HOSTS = new Set(["node", "electron", "bun", "deno", "npx", "bunx", "pnpx", "pnpm", "yarn"]);
 
-function programName(token) {
-  const bare = String(token ?? "").trim().replace(/^["'`]+|["'`]+$/g, "");
-  return bare.split(/[\\/]/).pop().toLowerCase().replace(/\.(exe|cmd|bat|ps1|sh|js|mjs|cjs)$/i, "");
-}
-
-/** The program each command of a shell line starts: after `;`, `&&`, `||`, `|`, a newline, and prefixes. */
-function shellLineProvider(line) {
-  let text = String(line ?? "");
-  const encoded = /-e(nc(odedcommand)?)?\s+([A-Za-z0-9+/=]{8,})/i.exec(text);
-  if (encoded) {
-    try { text += `\n${Buffer.from(encoded[3], "base64").toString("utf16le")}`; } catch { /* not base64 */ }
+/** The provider a set of launches starts, or null (`launches` from rig-guard-kit.cjs). */
+function providerOf(launches, directText) {
+  for (const name of launches.programs) if (PROVIDER_PROGRAMS.has(name)) return name;
+  for (const line of launches.lines) {
+    const entry = PROVIDER_NODE_ENTRY.exec(line);
+    if (entry) return entry[0];
   }
-  if (PROVIDER_NODE_ENTRY.test(text)) return text.match(PROVIDER_NODE_ENTRY)[0];
-  for (const segment of text.split(/\r?\n|;|&&|\|\||\|/)) {
-    const tokens = segment.match(/"[^"]*"|'[^']*'|\S+/g) ?? [];
-    for (const token of tokens.slice(0, 6)) {
-      if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(token) || /^\$env:/i.test(token)) continue;
-      const name = programName(token);
-      if (PREFIXES.has(name) || /^[-/]/.test(token)) continue;
-      if (PROVIDER_PROGRAMS.has(name)) return name;
-      break;
-    }
+  if (directText) {
+    const entry = PROVIDER_NODE_ENTRY.exec(directText);
+    if (entry) return entry[0];
   }
   return null;
 }
 
-/** What provider a launch would start, or null. `args` as passed (array, or a Windows command-line string). */
-function providerLaunch(file, args) {
-  const list = Array.isArray(args) ? args.map(String) : typeof args === "string" ? [args] : [];
-  const name = programName(file);
-  if (PROVIDER_PROGRAMS.has(name)) return name;
-  if (NODE_HOSTS.has(name) || String(file) === process.execPath) {
-    const entry = list.find((arg) => PROVIDER_NODE_ENTRY.test(arg));
-    if (entry) return entry;
-  }
-  if (SHELLS.has(name)) return shellLineProvider(list.join(" "));
-  return null;
+/**
+ * What provider a launch would start, or null. `args` as passed (an array, or node-pty's Windows command-line
+ * string); a shell's command line is read as that shell reads it (`launchesOf`).
+ */
+function providerLaunch(file, args, options) {
+  const launches = launchesOf(file, args, options);
+  const host = programName(file);
+  const argv = Array.isArray(args) ? args.map(String) : typeof args === "string" ? [args] : [];
+  const direct = NODE_HOSTS.has(host) || String(file) === process.execPath ? argv.join(" ") : "";
+  return providerOf(launches, direct);
+}
+
+/** What provider an `exec` line starts, or null. */
+function shellLineProvider(line, options) {
+  return providerOf(launchesOfExecLine(line, options), "");
 }
 
 function standInLaunch(what) {
   report("launch", what);
   return [process.execPath, [standIn, String(what).slice(0, 160)]];
 }
-function standInOptions(options) {
-  const base = options && typeof options === "object" ? options : {};
-  return { ...base, shell: false, env: { ...(base.env ?? process.env), ELECTRON_RUN_AS_NODE: "1" } };
-}
 
 // spawn / execFile / spawnSync / execFileSync: (file, [args], [options], [callback]).
-wrapFileCalls((label, file, args, options) => {
-  const what = options && options.shell ? shellLineProvider([file, ...args].join(" ")) : providerLaunch(file, args);
+/** What runs instead of a launch that would start a provider (the stand-in, which says so and exits 1), or null. */
+function agentStandIn(label, file, args, options) {
+  const what = providerLaunch(file, args, options);
   if (!what) return null;
   const [cmd, standInArgs] = standInLaunch(`${label} ${what}: ${file} ${args.join(" ")}`);
   return { file: cmd, args: standInArgs, options: standInOptions(options) };
-});
+}
+wrapFileCalls(agentStandIn);
 // fork(modulePath, [args], [options]): a Node child running a provider SDK.
 const originalFork = childProcess.fork;
 childProcess.fork = function fork(modulePath, ...rest) {
@@ -119,7 +108,7 @@ childProcess.fork = function fork(modulePath, ...rest) {
 };
 // exec / execSync: a whole shell line.
 wrapShellCalls((label, command, options) => {
-  const what = shellLineProvider(command);
+  const what = shellLineProvider(command, options);
   if (!what) return null;
   report(label, `${what}: ${command}`);
   return { command: `"${process.execPath}" "${standIn}" "${label} ${what}"`, options: standInOptions(options) };
@@ -209,4 +198,4 @@ for (const [label, mod] of [["net", net], ["tls", tls]]) {
 blockElectronUrls("no-agents", (host, port, url) => modelTarget(host, port || (String(url).startsWith("https:") ? 443 : 80)) != null, report);
 
 if (process.env.ADE_PERF_NO_AGENTS_VERBOSE === "1") report("loaded", path.basename(process.argv[1] || process.execPath));
-module.exports = { providerLaunch, shellLineProvider, modelTarget };
+module.exports = { providerLaunch, shellLineProvider, modelTarget, agentStandIn };
