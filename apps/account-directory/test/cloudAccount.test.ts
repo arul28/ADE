@@ -1662,8 +1662,9 @@ describe("ADE Cloud saved chats list", () => {
     const { chats } = await response.json() as { chats: Array<{ chatId: string; computer: unknown }> };
     expect(Object.fromEntries(chats.map((row) => [row.chatId, row.computer]))).toEqual({
       "chat-live": { state: "exists" },
-      "chat-mine": { state: "deleted", deletedAt: NOW - DAY, reason: "you" },
-      "chat-idle": { state: "deleted", deletedAt: NOW - 2 * DAY, reason: "idle" },
+      // No lane on these chats: no last size (`sizeId` null: Small, or bigger if the project needs it).
+      "chat-mine": { state: "deleted", deletedAt: NOW - DAY, reason: "you", sizeId: null },
+      "chat-idle": { state: "deleted", deletedAt: NOW - 2 * DAY, reason: "idle", sizeId: null },
       "chat-moved": { state: "exists" },
       "chat-unknown": null,
     });
