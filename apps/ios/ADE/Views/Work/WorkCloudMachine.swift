@@ -336,7 +336,8 @@ func cloudLaneState(fleetKey: String?, sync: SyncService, store: AccountCloudSto
   if fleetKey.hasPrefix(ADECloudMachine.savedFleetKeyPrefix) { return .deleted }
   let instance = sync.cloudServerInstance(fleetKey: fleetKey)
   if instance?.isComingUp == true { return .waking }
-  if let refusal = store.doingRefusal { return .refused(refusal) }
+  // A wake of a Small still runs at 0 credits under Pricing v3; a bigger size or a Mac does not.
+  if let refusal = store.startRefusal(cloudStartSize(of: instance, account: store.account)) { return .refused(refusal) }
   // Up with no link from this phone (a send through the account woke it): not asleep.
   if instance?.isAwake == true { return .awake }
   return .asleep

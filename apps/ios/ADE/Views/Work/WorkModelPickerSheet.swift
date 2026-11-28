@@ -222,7 +222,7 @@ struct WorkModelPickerSheet: View {
     let allowed = cursorAvailabilityMode != .cli
     return groups.compactMap { group -> WorkModelCatalogGroup? in
       let providers = group.providers.compactMap { provider -> WorkModelProvider? in
-        let models = provider.models.filter { !workIsAdeFreeModel($0.id) || (allowed && adeFree?.lists($0.id) == true) }
+        let models = provider.models.filter { !workIsAdeFreeModel($0.id) || (allowed && adeFree?.offers($0.id) == true) }
         guard !models.isEmpty else { return nil }
         guard models.count != provider.models.count else { return provider }
         return WorkModelProvider(key: provider.key, displayName: provider.displayName, models: models)

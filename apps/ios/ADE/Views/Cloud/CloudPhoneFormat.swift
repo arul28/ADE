@@ -506,9 +506,16 @@ func cloudPhoneTiers(_ catalog: CloudPhoneAccount.Catalog?) -> [CloudPhoneTier] 
 
 /// The size a computer runs at, from its CPU and memory; nil without them.
 func cloudPhoneTier(of machine: CloudPhoneMachine, in tiers: [CloudPhoneTier]) -> CloudPhoneTier? {
-  guard let resources = machine.resources, machine.type != "performance" else { return nil }
-  let type = machine.isVM ? "vm" : "default"
-  return tiers.first { $0.type == type && $0.cpu == resources.cpu && $0.memoryGb == resources.memoryGb }
+  guard let resources = machine.resources else { return nil }
+  return cloudPhoneTier(type: machine.type, cpu: resources.cpu, memoryGb: resources.memoryGb, in: tiers)
+}
+
+/// The size of a computer of this kind (`vm` full, anything else standard)
+/// and shape; nil for a `performance` computer or a shape no size has.
+func cloudPhoneTier(type: String?, cpu: Int, memoryGb: Double, in tiers: [CloudPhoneTier]) -> CloudPhoneTier? {
+  guard type != "performance" else { return nil }
+  let kind = type == "vm" ? "vm" : "default"
+  return tiers.first { $0.type == kind && $0.cpu == cpu && $0.memoryGb == memoryGb }
 }
 
 struct CloudShapeOption {

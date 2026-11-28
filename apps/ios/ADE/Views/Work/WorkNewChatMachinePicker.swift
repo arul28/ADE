@@ -25,7 +25,8 @@ func workNewChatCloudOption(store: AccountCloudStore = .shared) -> WorkNewChatMa
     name: ADECloudMachine.name,
     symbol: ADECloudMachine.symbol,
     isLive: true,
-    refusal: store.doingRefusal
+    // The size is not picked yet: only what stops every size turns the pick off.
+    refusal: store.startRefusal(.unknown)
   )
 }
 

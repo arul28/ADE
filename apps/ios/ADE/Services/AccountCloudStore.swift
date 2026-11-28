@@ -320,18 +320,14 @@ final class AccountCloudStore: ObservableObject {
     return nil
   }
 
-  /// Why ADE Cloud can't do anything for this account now (blocked, out of
-  /// hours), in a sentence. Reading still works. Nil when it can.
-  var doingRefusal: String? {
+  /// Why ADE Cloud can't start or wake `size` for this account now (blocked,
+  /// out of credits), in a sentence. Reading still works. Nil when it can, or
+  /// when only the server knows (it then answers with its own sentence).
+  func startRefusal(_ size: CloudStartSize) -> String? {
     if let access, access.readOnly || !access.enabled {
       return access.reason ?? "\(Brand.cloudName) is read-only for this account. Your lanes and chats stay readable."
     }
-    if let account, account.outOfHours {
-      // Free credits held by the GitHub rule: say that, never "out of credits".
-      if let hold = cloudFreeGithubHoldLine(account) { return "\(hold) Your lanes and chats stay readable." }
-      return "This account has no \(CloudBalanceWords(account).cloudUnit) left this period. Your lanes and chats stay readable."
-    }
-    return nil
+    return account.flatMap { cloudOutOfCreditsRefusal($0, size: size) }
   }
 
   /// The idle cleanup's warning for one computer, unless the person kept it.

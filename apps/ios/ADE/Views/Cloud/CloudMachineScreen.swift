@@ -489,6 +489,9 @@ struct CloudMachineSizeCard: View {
 /// lane's saved work. Its size and caches are the cards above.
 struct CloudMachineControls: View {
   @ObservedObject var store: CloudPaneStore
+  /// The phone's own account read: a connected machine's copy (`store.account`)
+  /// carries that machine's country, so ads are never read from it.
+  @ObservedObject private var accountStore = AccountCloudStore.shared
   let machine: CloudPhoneMachine
   /// False when this page was opened from the lane's own at-rest screen.
   var showsOpenWork = true
@@ -503,6 +506,10 @@ struct CloudMachineControls: View {
   }
   private var heldWords: CloudIdleHeldWords? {
     idle.flatMap { CloudIdleHeldWords($0, now: store.now.timeIntervalSince1970 * 1000) }
+  }
+  /// Why Wake can't run now (no credits for its full price); nil when it can.
+  private var wakeRefusal: String? {
+    cloudManualWakeRefusal(accountStore.account ?? store.account, tier: cloudPhoneTier(of: machine, in: store.tiers), isMac: machine.isMac)
   }
 
   var body: some View {
@@ -566,7 +573,7 @@ struct CloudMachineControls: View {
               Label(machine.isMac ? "Start" : "Wake", systemImage: machine.isMac ? "play.circle" : "sun.max")
             }
               .buttonStyle(ADEKitButtonStyle())
-              .disabled(busy || store.outOfHours)
+              .disabled(busy || wakeRefusal != nil)
           }
           if machine.allows("update"), store.serverInstance(machine.instanceId)?.updateBehind == true {
             Button { ADEHaptics.light(); Task { await store.update(machine) } } label: { Label("Update", systemImage: "arrow.triangle.2.circlepath") }
@@ -590,6 +597,12 @@ struct CloudMachineControls: View {
             .buttonStyle(ADEKitButtonStyle(tone: .crit))
             .disabled(busy)
         }
+      }
+      if store.canManage, machine.isAsleep, let wakeRefusal {
+        Text(wakeRefusal)
+          .font(.system(size: 12))
+          .foregroundStyle(ADEColor.warning)
+          .fixedSize(horizontal: false, vertical: true)
       }
       if working {
         HStack(spacing: 8) {

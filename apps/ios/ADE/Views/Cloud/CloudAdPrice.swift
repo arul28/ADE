@@ -441,3 +441,76 @@ func cloudAdWindowPhrase(_ minutes: Int) -> String? {
     }
   }
 }
+
+// MARK: - What still runs at 0 credits
+
+/// What a start or a wake on ADE Cloud runs on, as far as the phone knows.
+enum CloudStartSize: Equatable {
+  /// A Small Linux computer.
+  case small
+  /// A size that always uses credits: a bigger Linux size or a DAEX Cloud Mac.
+  case usesCredits
+  /// The server picks (a new lane at its default size, the queue's computer):
+  /// it refuses a size that needs credits with its own sentence.
+  case unknown
+}
+
+/// The size a computer of `tierId` runs at (`cloudPhoneTiers`); nil: the server picks.
+func cloudStartSize(tierId: String?) -> CloudStartSize {
+  guard let tierId else { return .unknown }
+  return tierId == "small" ? .small : .usesCredits
+}
+
+/// The size an account-server computer runs at, from its kind and shape.
+func cloudStartSize(of instance: CloudServerInstance?, account: CloudPhoneAccount?) -> CloudStartSize {
+  guard let instance else { return .unknown }
+  if instance.isMac { return .usesCredits }
+  guard let resources = instance.resources else { return .unknown }
+  let tier = cloudPhoneTier(type: instance.type, cpu: resources.cpu, memoryGb: resources.memory, in: cloudPhoneTiers(account?.catalog))
+  return cloudStartSize(tierId: tier?.id)
+}
+
+/// Pricing v3: a Small computer still runs at 0 credits. On a paid plan Small
+/// never uses credits; on Free it is free while ads are on here. With no
+/// `pricing` in the answer (the switch off, an older server): never, as before.
+func cloudSmallRunsAtZero(_ account: CloudPhoneAccount) -> Bool {
+  guard let pricing = account.pricing else { return false }
+  return account.currentPlanId != "free" || (pricing.ads.available && pricing.ads.on)
+}
+
+/// Why the account's credits stop a start or a wake of `size` now, in a
+/// sentence; nil when they don't. A Small (or a size the server picks) still
+/// goes out while `cloudSmallRunsAtZero`.
+func cloudOutOfCreditsRefusal(_ account: CloudPhoneAccount, size: CloudStartSize) -> String? {
+  guard account.outOfHours else { return nil }
+  // Free credits held by the GitHub rule stop every size: say that, never "out of credits".
+  if let hold = cloudFreeGithubHoldLine(account) { return "\(hold) Your lanes and chats stay readable." }
+  if size != .usesCredits, cloudSmallRunsAtZero(account) { return nil }
+  return "This account has no \(CloudBalanceWords(account).cloudUnit) left this period. Your lanes and chats stay readable."
+}
+
+/// The composer's line at 0 credits while a Small still runs: the desktop's
+/// out-of-credits sentence with its way out (`cloudLaneStartBlock`). Nil otherwise.
+func cloudSmallStillRunsLine(_ account: CloudPhoneAccount) -> String? {
+  guard account.outOfHours, cloudFreeGithubHoldLine(account) == nil, cloudSmallRunsAtZero(account) else { return nil }
+  let wayOut = account.currentPlanId == "free"
+    ? "Small computers keep working in chats with ads: send a message to start one."
+    : "Small computers keep working."
+  return "You're out of \(Brand.cloudName) credits for this period. \(wayOut)"
+}
+
+/// Why the Wake button can't wake a computer at 0 credits; nil when it can.
+/// A wake from the button carries no message, so it pays the full price: a
+/// size whose full price is 0 (a paid plan's Small) wakes, every other size
+/// and a Mac wait for the credits. On Free with ads on, a message in the
+/// computer's chat still wakes a Small free, and the line says so.
+func cloudManualWakeRefusal(_ account: CloudPhoneAccount?, tier: CloudPhoneTier?, isMac: Bool) -> String? {
+  guard let account, account.outOfHours else { return nil }
+  if let hold = cloudFreeGithubHoldLine(account) { return hold }
+  if !isMac, let tier, tier.multiplierMilli == 0 { return nil }
+  let words = CloudBalanceWords(account)
+  if !isMac, tier?.id == "small", cloudSmallRunsAtZero(account) {
+    return "No \(words.cloudUnit) left. Waking it here uses the full price; a message in its chat wakes it free with ads."
+  }
+  return "No \(words.cloudUnit) left this period, so it can't wake until they reset."
+}

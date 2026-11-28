@@ -532,7 +532,14 @@ settings (`scripts/cloud-owner.mjs set ...`). The shared contract is the
   (a send, or a new chat's first message) carries that message as its proof
   (`personMessageOf`, `remoteConnectionService.ts`), and the app's early
   refusal (`cloudLaneStartBlock`) lets a person's chat launch on a size free
-  with ads through at 0 credits, never a CLI's. An automation's or agent's launch has no such proof. Known
+  with ads through at 0 credits, never a CLI's. The phone's early refusal
+  (`cloudOutOfCreditsRefusal`, `CloudAdPrice.swift`) does the same for a new
+  chat, a wake by a message, the queue's new computer and the Hub composer:
+  at 0 credits it lets a Small (or a size the server picks) through on a paid
+  plan, and on Free with ads on, and refuses a Mac or a bigger size it knows;
+  its composer shows the desktop's sentence. Its Wake button carries no
+  message, so it stays off at 0 credits except for a paid plan's Small.
+  An automation's or agent's launch has no such proof. Known
   limit: a new lane in a DAEX Free Models chat with ads off gets none (its
   proof is the first reply's ad request), so at 0 credits such a new lane is
   refused. A

@@ -1418,7 +1418,8 @@ struct HubInlineComposer: View {
   /// shows in the project's Work tab, which opens.
   @MainActor
   private func submitOnCloud(opener: String, rawText: String, attachments: [WorkChatInputAttachment]) async -> Bool {
-    if let refusal = cloudStore.doingRefusal {
+    // A Mac always uses credits; otherwise the server picks the size and refuses one that needs credits itself.
+    if let refusal = cloudStore.startRefusal(cloudMac && cloudMacOffer != nil ? .usesCredits : .unknown) {
       errorMessage = refusal
       return false
     }

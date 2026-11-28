@@ -261,8 +261,6 @@ final class CloudPaneStore: ObservableObject {
 
   func machine(_ id: String) -> CloudPhoneMachine? { machines.first { $0.instanceId == id } }
 
-  var outOfHours: Bool { account?.outOfHours == true }
-
   var tiers: [CloudPhoneTier] { cloudPhoneTiers(account?.catalog) }
   /// The account's unit (`CloudBalanceWords`).
   var words: CloudBalanceWords { CloudBalanceWords(account) }
