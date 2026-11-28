@@ -4043,7 +4043,13 @@ function readLatestComposerDraftSnapshot(
  * that, so it takes the text from this event.
  */
 const UNSENT_TEXT_RESTORED_EVENT = "ade:chat-unsent-text-restored";
-type UnsentTextRestoredDetail = { storageKey: string; text: string };
+type UnsentTextRestoredDetail = {
+  storageKey: string;
+  text: string;
+  /** Merged into a composer open on that draft, so its next save keeps them. */
+  attachments?: AgentChatFileRef[];
+  contextAttachments?: AgentChatContextAttachment[];
+};
 /**
  * What a send put back in its chat's saved draft when the pane closed before
  * the send settled: its words and everything attached to them.
@@ -13169,11 +13175,15 @@ export function AgentChatPane({
     const onRestored = (event: Event) => {
       const detail = (event as CustomEvent<UnsentTextRestoredDetail>).detail;
       if (!paneMountedRef.current || detail?.storageKey !== composerDraftStorageKeyValue) return;
-      setDraft((current) => (current.trim().length ? current : detail.text));
+      if (detail.text) setDraft((current) => (current.trim().length ? current : detail.text));
+      if (detail.attachments?.length) setAttachments((current) => mergeAttachments(current, detail.attachments!));
+      if (detail.contextAttachments?.length) {
+        setContextAttachments((current) => mergeChatContextAttachments(current, detail.contextAttachments!));
+      }
     };
     window.addEventListener(UNSENT_TEXT_RESTORED_EVENT, onRestored);
     return () => window.removeEventListener(UNSENT_TEXT_RESTORED_EVENT, onRestored);
-  }, [composerDraftStorageKeyValue, setDraft]);
+  }, [composerDraftStorageKeyValue, setAttachments, setContextAttachments, setDraft]);
   useEffect(() => () => {
     const sendsInDoubt = sendsInDoubtRef.current;
     if (!sendsInDoubt.size) return;
@@ -17207,6 +17217,11 @@ export function AgentChatPane({
           contextAttachments: mergeChatContextAttachments(saved.contextAttachments, putBack.contextAttachments),
           updatedAt: new Date().toISOString(),
         });
+        // A pane opened on that chat since then already read its draft: it
+        // merges these in, so its next save does not write them away.
+        window.dispatchEvent(new CustomEvent<UnsentTextRestoredDetail>(UNSENT_TEXT_RESTORED_EVENT, {
+          detail: { storageKey: draftStorageKeyAtQueue, ...putBack, text: putBack.text ?? "" },
+        }));
       };
       setError(null);
       setDraft("");

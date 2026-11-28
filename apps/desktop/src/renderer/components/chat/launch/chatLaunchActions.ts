@@ -222,21 +222,16 @@ function whenHostAccepted(launchId: string): Promise<void> {
 }
 
 /**
- * Whether the host kept the issues a queued message carried. An older brain
- * drops `contextAttachments` from a queued message and still queues its text,
- * so the caller can put the issues back in the composer instead of losing
- * them. The host's copy is found by the id this window sent, else (a host
- * that makes its own ids) by its text, newest first. Not found means it went
- * straight to the chat, which carries the issues on a current host.
+ * Whether the host kept the issues a queued message carried. A current host
+ * says so on every snapshot (`keepsIssueContext`) and forwards them on every
+ * path, queued or sent straight to the chat. An older host drops them and
+ * still takes the words, so the caller keeps the issues in the composer.
  */
 export function hostKeptQueuedIssueContext(
-  snapshot: Pick<ChatLaunchSnapshot, "queuedMessages">,
-  sent: { clientSendId: string; text: string; contextAttachments?: AgentChatContextAttachment[] },
+  snapshot: Pick<ChatLaunchSnapshot, "keepsIssueContext">,
+  sent: { contextAttachments?: AgentChatContextAttachment[] },
 ): boolean {
-  if (!sent.contextAttachments?.length) return true;
-  const hostCopy = snapshot.queuedMessages.find((queued) => queued.id === sent.clientSendId)
-    ?? [...snapshot.queuedMessages].reverse().find((queued) => queued.text === sent.text);
-  return hostCopy ? Boolean(hostCopy.contextAttachments?.length) : true;
+  return !sent.contextAttachments?.length || snapshot.keepsIssueContext === true;
 }
 
 /**
@@ -268,7 +263,7 @@ export function queueChatLaunchMessage(
     // The host's copy (its own id) replaces the stand-in.
     removeOptimisticQueuedMessage(launchId, optimisticId);
     applyResult(launchId, snapshot);
-    return { issueContextKept: hostKeptQueuedIssueContext(snapshot, { clientSendId, ...message }) };
+    return { issueContextKept: hostKeptQueuedIssueContext(snapshot, message) };
   };
   const previous = queueChains.get(launchId) ?? Promise.resolve();
   // An earlier message failing must not stop this one from being tried.

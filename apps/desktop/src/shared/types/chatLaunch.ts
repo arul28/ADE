@@ -290,6 +290,13 @@ export type ChatLaunchSnapshot = {
   sequence: number;
   /** Present only for an ADE Cloud launch. */
   cloud?: ChatLaunchCloudState;
+  /**
+   * True on a snapshot from a host that keeps attached issues
+   * (`contextAttachments`) on the opening message and on every queued
+   * message, on every delivery path. Absent from an older host, which drops
+   * them: a client then keeps a queued message's issues in its composer.
+   */
+  keepsIssueContext?: true;
 };
 
 export type ChatLaunchEvent =

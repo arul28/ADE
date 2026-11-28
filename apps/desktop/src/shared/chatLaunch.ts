@@ -258,6 +258,7 @@ export function createChatLaunchSnapshot(args: {
     endedAt: null,
     updatedAt: args.nowIso,
     sequence: 0,
+    keepsIssueContext: true,
   };
 }
 
