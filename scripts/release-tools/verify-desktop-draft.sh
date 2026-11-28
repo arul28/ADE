@@ -5,7 +5,7 @@
 #   bash scripts/release-tools/verify-desktop-draft.sh 1.2.108
 set -uo pipefail
 V="${1:?usage: verify-desktop-draft.sh <version without v>}"
-REPO="${GH_REPO:-arul28/daex}"
+REPO="${GH_REPO:-arul28/DAEX}"
 DIR=".ade/tmp/release-v$V-verify"
 fail=0
 bad() { echo "FAIL: $*"; fail=1; }

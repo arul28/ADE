@@ -20,10 +20,10 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/arul28/daex/releases/latest"><img src="https://img.shields.io/github/v/release/arul28/daex?style=flat-square&label=release&labelColor=12101a&color=a78bfa" alt="Latest release" /></a>
-  <a href="https://github.com/arul28/daex/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/arul28/daex/ci.yml?branch=main&style=flat-square&label=CI&labelColor=12101a&color=7c3aed" alt="CI" /></a>
+  <a href="https://github.com/arul28/DAEX/releases/latest"><img src="https://img.shields.io/github/v/release/arul28/DAEX?style=flat-square&label=release&labelColor=12101a&color=a78bfa" alt="Latest release" /></a>
+  <a href="https://github.com/arul28/DAEX/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/arul28/DAEX/ci.yml?branch=main&style=flat-square&label=CI&labelColor=12101a&color=7c3aed" alt="CI" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-AGPL--3.0-7c3aed?style=flat-square&labelColor=12101a" alt="AGPL-3.0" /></a>
-  <a href="https://github.com/arul28/daex/stargazers"><img src="https://img.shields.io/github/stars/arul28/daex?style=flat-square&labelColor=12101a&color=a78bfa" alt="Stars" /></a>
+  <a href="https://github.com/arul28/DAEX/stargazers"><img src="https://img.shields.io/github/stars/arul28/DAEX?style=flat-square&labelColor=12101a&color=a78bfa" alt="Stars" /></a>
 </p>
 
 <p align="center">

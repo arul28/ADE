@@ -911,7 +911,7 @@ test("declares os and cpu so npm installs exactly one package", () => {
     // An exports map would gate `require.resolve("<name>/package.json")`, which
     // is exactly how the SDK finds the package.
     assert.equal(manifest.exports, undefined);
-    assert.ok(manifest.repository.url.includes("arul28/daex"));
+    assert.ok(manifest.repository.url.includes("arul28/DAEX"));
   }
 });
 

@@ -29,7 +29,7 @@ import { execFileSync } from "node:child_process";
 const ORG = "ade-app";
 const API = "https://us.sentry.io/api/0";
 const PROJECTS = ["ade-desktop", "ade-brain"];
-const REPO = process.env.GH_REPO || "arul28/daex";
+const REPO = process.env.GH_REPO || "arul28/DAEX";
 const NOISE_EVENTS = new Set(["window.console"]);
 
 const args = process.argv.slice(2);

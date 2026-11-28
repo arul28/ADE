@@ -41,8 +41,8 @@ The steps below are for the npm owner. Run them in this order.
    has never seen:
 
    ```bash
-   gh secret set NPM_TOKEN --repo arul28/daex          # paste the new token
-   gh variable delete SDK_TRUSTED_PUBLISHING --repo arul28/daex   # or set it to false
+   gh secret set NPM_TOKEN --repo arul28/DAEX          # paste the new token
+   gh variable delete SDK_TRUSTED_PUBLISHING --repo arul28/DAEX   # or set it to false
    ```
 
 You can do this before or after the rename merges. The merge touches
@@ -57,7 +57,7 @@ A merge never publishes a package for the first time. Once step 1 is done and
 the rename is on `main`, run the workflow by hand:
 
 ```bash
-gh workflow run publish-sdk-packages.yml --repo arul28/daex -f confirm=publish
+gh workflow run publish-sdk-packages.yml --repo arul28/DAEX -f confirm=publish
 ```
 
 That run publishes `@daex-dev/sdk@0.7.1` and `@daex-dev/chat-ui@0.7.1` with the
@@ -75,11 +75,11 @@ npm view @daex-dev/chat-ui version
 
 For each of `@daex-dev/sdk` and `@daex-dev/chat-ui`, on npmjs.com open the
 package, **Settings**, **Trusted Publisher**, GitHub Actions: repository
-`arul28/daex`, workflow `publish-sdk-packages.yml`. Then:
+`arul28/DAEX`, workflow `publish-sdk-packages.yml`. Then:
 
 ```bash
-gh variable set SDK_TRUSTED_PUBLISHING --repo arul28/daex --body true
-gh secret delete NPM_TOKEN --repo arul28/daex
+gh variable set SDK_TRUSTED_PUBLISHING --repo arul28/DAEX --body true
+gh secret delete NPM_TOKEN --repo arul28/DAEX
 ```
 
 ## 4. Publish a final `@ade-dev` version that re-exports `@daex-dev`

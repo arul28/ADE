@@ -53,12 +53,12 @@
   ],
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/arul28/daex.git",
+    "url": "git+https://github.com/arul28/DAEX.git",
     "directory": "packages/sdk"
   },
-  "homepage": "https://github.com/arul28/daex/tree/main/packages/sdk",
+  "homepage": "https://github.com/arul28/DAEX/tree/main/packages/sdk",
   "bugs": {
-    "url": "https://github.com/arul28/daex/issues"
+    "url": "https://github.com/arul28/DAEX/issues"
   },
   "keywords": [
     "daex",

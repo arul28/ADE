@@ -46,7 +46,7 @@ import { fileURLToPath } from "node:url";
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 const DIRECTORY_URL = "https://ade-account-directory-production.arulsharma1028.workers.dev";
 const D1_NAME = "ade-account-directory-production";
-const BETA_FEED_MANIFEST_URL = "https://github.com/arul28/daex/releases/download/beta-feed/beta.json";
+const BETA_FEED_MANIFEST_URL = "https://github.com/arul28/DAEX/releases/download/beta-feed/beta.json";
 const APP_IDS = { ios: "6762759870", betaApp: "6829373114" };
 const SENTRY_API = "https://us.sentry.io/api/0";
 const SENTRY_ORG = "ade-app";
@@ -190,7 +190,7 @@ async function readCurrent() {
 async function newestPublished() {
   const out = { stable: null, beta: null, appStore: null, testFlightBuilds: null, betaAppBuilds: null };
   try {
-    const raw = execFileSync("gh", ["api", "repos/arul28/daex/releases/latest", "--jq", ".tag_name"], { encoding: "utf8" }).trim();
+    const raw = execFileSync("gh", ["api", "repos/arul28/DAEX/releases/latest", "--jq", ".tag_name"], { encoding: "utf8" }).trim();
     out.stable = raw.replace(/^v/, "") || null;
   } catch { /* unknown */ }
   try {

@@ -320,7 +320,7 @@ The cron (`17,47 * * * *`) also starts ADE's Beta workflow
 workflow decides if a beta is due. The timer skips a tick while a Beta run (not
 a preview) is queued or building.
 
-`GITHUB_BETA_DISPATCH_TOKEN` is a fine-grained token for `arul28/daex` with
+`GITHUB_BETA_DISPATCH_TOKEN` is a fine-grained token for `arul28/DAEX` with
 **Actions: read and write** only. With no token, the timer does nothing; a
 refused token reaches Sentry on each tick.
 

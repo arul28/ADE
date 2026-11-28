@@ -150,11 +150,11 @@ describe("release asset resolution", () => {
   });
 
   it("builds latest and tagged asset URLs", () => {
-    expect(assetUrl("arul28/daex", "latest", "SHA256SUMS")).toBe(
-      "https://github.com/arul28/daex/releases/latest/download/SHA256SUMS",
+    expect(assetUrl("arul28/DAEX", "latest", "SHA256SUMS")).toBe(
+      "https://github.com/arul28/DAEX/releases/latest/download/SHA256SUMS",
     );
-    expect(assetUrl("arul28/daex", "v1.2.69", "ade-linux-x64")).toBe(
-      "https://github.com/arul28/daex/releases/download/v1.2.69/ade-linux-x64",
+    expect(assetUrl("arul28/DAEX", "v1.2.69", "ade-linux-x64")).toBe(
+      "https://github.com/arul28/DAEX/releases/download/v1.2.69/ade-linux-x64",
     );
   });
 

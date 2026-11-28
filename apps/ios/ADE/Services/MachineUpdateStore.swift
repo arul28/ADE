@@ -377,8 +377,8 @@ final class MachineUpdateStore: ObservableObject {
   private var clockTask: Task<Void, Never>?
   private let session: URLSession
 
-  static let stableManifestURL = URL(string: "https://github.com/arul28/daex/releases/latest/download/release-manifest.json")!
-  static let betaManifestURL = URL(string: "https://github.com/arul28/daex/releases/download/beta-feed/beta.json")!
+  static let stableManifestURL = URL(string: "https://github.com/arul28/DAEX/releases/latest/download/release-manifest.json")!
+  static let betaManifestURL = URL(string: "https://github.com/arul28/DAEX/releases/download/beta-feed/beta.json")!
   /// Settings opening again within this reuses the last read.
   private static let manifestReuseInterval: TimeInterval = 10 * 60
   /// Downloading and installing a build can take minutes (the desktop's

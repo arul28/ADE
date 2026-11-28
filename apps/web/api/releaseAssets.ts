@@ -15,7 +15,7 @@
  *                   so the latest release must be resolved through the API.
  */
 
-export const RELEASE_REPO = "arul28/daex";
+export const RELEASE_REPO = "arul28/DAEX";
 export const RELEASES_LATEST_PAGE = `https://github.com/${RELEASE_REPO}/releases/latest`;
 export const RELEASES_LATEST_API = `https://api.github.com/repos/${RELEASE_REPO}/releases/latest`;
 

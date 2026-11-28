@@ -20,7 +20,7 @@ import deviceHandler from "./device.js";
 import downloadHandler from "./download.js";
 import installHandler from "./install.js";
 
-const DOWNLOAD_PREFIX = "https://github.com/arul28/daex/releases/download/v1.2.52";
+const DOWNLOAD_PREFIX = "https://github.com/arul28/DAEX/releases/download/v1.2.52";
 
 /** Mirrors the real v1.2.52 asset list, blockmaps and zips included. */
 function releasePayload() {
@@ -134,7 +134,7 @@ test("all five brain targets and both install scripts are stable-named", () => {
   for (const { asset } of Object.values(BRAIN_TARGETS)) {
     assert.equal(
       stableAssetUrl(asset),
-      `https://github.com/arul28/daex/releases/latest/download/${asset}`,
+      `https://github.com/arul28/DAEX/releases/latest/download/${asset}`,
     );
   }
   assert.equal(INSTALL_SCRIPTS.sh!.asset, "install.sh");
@@ -145,7 +145,7 @@ test("resolveStableRedirect never touches the network", () => {
   const redirect = resolveStableRedirect("ade-linux-arm64", REDIRECT_CACHE_CONTROL);
   assert.equal(
     redirect.location,
-    "https://github.com/arul28/daex/releases/latest/download/ade-linux-arm64",
+    "https://github.com/arul28/DAEX/releases/latest/download/ade-linux-arm64",
   );
   assert.equal(redirect.resolved, true);
   assert.equal(redirect.cacheControl, REDIRECT_CACHE_CONTROL);

@@ -192,8 +192,8 @@ describe("buildReleaseNotesUrl", () => {
 
 describe("buildGithubReleaseUrl", () => {
   it("points at the upstream GitHub release tag by default and supports an override", () => {
-    expect(buildGithubReleaseUrl("1.2.18")).toBe("https://github.com/arul28/daex/releases/tag/v1.2.18");
-    expect(buildGithubReleaseUrl("v1.2.18")).toBe("https://github.com/arul28/daex/releases/tag/v1.2.18");
+    expect(buildGithubReleaseUrl("1.2.18")).toBe("https://github.com/arul28/DAEX/releases/tag/v1.2.18");
+    expect(buildGithubReleaseUrl("v1.2.18")).toBe("https://github.com/arul28/DAEX/releases/tag/v1.2.18");
     expect(buildGithubReleaseUrl("1.2.18", "acme/custom-ade")).toBe(
       "https://github.com/acme/custom-ade/releases/tag/v1.2.18",
     );
@@ -485,7 +485,7 @@ describe("createAutoUpdateService", () => {
       installedAt: "2026-04-06T15:21:00.000Z",
       fromVersion: "1.2.2",
       releaseNotesUrl: "https://ade-app.dev/docs/changelog/v1.2.3",
-      githubReleaseUrl: "https://github.com/arul28/daex/releases/tag/v1.2.3",
+      githubReleaseUrl: "https://github.com/arul28/DAEX/releases/tag/v1.2.3",
     });
 
     expect(JSON.parse(fs.readFileSync(globalStatePath, "utf8"))).toEqual({
@@ -494,7 +494,7 @@ describe("createAutoUpdateService", () => {
         installedAt: "2026-04-06T15:21:00.000Z",
         fromVersion: "1.2.2",
         releaseNotesUrl: "https://ade-app.dev/docs/changelog/v1.2.3",
-        githubReleaseUrl: "https://github.com/arul28/daex/releases/tag/v1.2.3",
+        githubReleaseUrl: "https://github.com/arul28/DAEX/releases/tag/v1.2.3",
       },
     });
     expectCacheEmpty(updaterCacheDir);
@@ -513,7 +513,7 @@ describe("createAutoUpdateService", () => {
         version: "1.2.3",
         installedAt: "2026-04-06T15:20:00.000Z",
         releaseNotesUrl: "https://ade-app.dev/docs/changelog/v1.2.3",
-        githubReleaseUrl: "https://github.com/arul28/daex/releases/tag/v1.2.3",
+        githubReleaseUrl: "https://github.com/arul28/DAEX/releases/tag/v1.2.3",
       },
     }), "utf8");
 
@@ -3216,7 +3216,7 @@ describe("createAutoUpdateService", () => {
       installedAt: "2026-04-06T15:21:00.000Z",
       fromVersion: "1.2.2",
       releaseNotesUrl: "https://ade-app.dev/docs/changelog/v1.2.4",
-      githubReleaseUrl: "https://github.com/arul28/daex/releases/tag/v1.2.4",
+      githubReleaseUrl: "https://github.com/arul28/DAEX/releases/tag/v1.2.4",
     });
     expectCacheEmpty(updaterCacheDir);
 
@@ -3342,7 +3342,7 @@ describe("the installed notice and the resume it still owes", () => {
     version: "1.2.3",
     installedAt: "2026-04-06T15:20:00.000Z",
     releaseNotesUrl: "https://ade-app.dev/docs/changelog/v1.2.3",
-    githubReleaseUrl: "https://github.com/arul28/daex/releases/tag/v1.2.3",
+    githubReleaseUrl: "https://github.com/arul28/DAEX/releases/tag/v1.2.3",
   };
 
   // No update checks: this block sits outside `createAutoUpdateService`'s
@@ -3728,7 +3728,7 @@ describe("update tracks", () => {
     await vi.waitFor(() => expect(first.service.getSnapshot()).toMatchObject({ status: "ready", version: "1.2.127" }));
     // Beta back to Stable is an older build: allowed only inside the switch.
     expect(first.updater.allowDowngrade).toBe(true);
-    expect(first.updater.setFeedURL).toHaveBeenLastCalledWith({ provider: "github", owner: "arul28", repo: "daex" });
+    expect(first.updater.setFeedURL).toHaveBeenLastCalledWith({ provider: "github", owner: "arul28", repo: "DAEX" });
     // A remote approval is for one version, even if the install refresh finds a newer one.
     first.setOffer("1.2.128");
     await expect(first.service.quitAndInstall()).resolves.toBe(false);
@@ -3858,7 +3858,7 @@ describe("update tracks", () => {
     await vi.waitFor(() => expect(updater.downloadUpdate).toHaveBeenCalledTimes(1));
     expect(service.getSnapshot().status).toBe("downloading");
 
-    const goBackUrl = "https://github.com/arul28/daex/releases/download/v1.2.1/";
+    const goBackUrl = "https://github.com/arul28/DAEX/releases/download/v1.2.1/";
     const goingBack = service.startGoBack("1.2.1");
     await vi.advanceTimersByTimeAsync(0);
     expect(updater.setFeedURL).not.toHaveBeenCalledWith({ provider: "generic", url: goBackUrl });

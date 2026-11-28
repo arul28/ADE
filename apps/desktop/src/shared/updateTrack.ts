@@ -21,7 +21,7 @@ export type UpdateTrack = "stable" | "beta";
  * `-beta.` build it takes the newest release of any kind, stable included.
  */
 export const BETA_FEED_TAG = "beta-feed";
-export const BETA_FEED_BASE_URL = `https://github.com/arul28/daex/releases/download/${BETA_FEED_TAG}/`;
+export const BETA_FEED_BASE_URL = `https://github.com/arul28/DAEX/releases/download/${BETA_FEED_TAG}/`;
 export const BETA_FEED_MANIFEST_URL = `${BETA_FEED_BASE_URL}beta.json`;
 
 /** Every release carries one: `release-manifest.json`. */
@@ -159,4 +159,4 @@ export function parseReleaseManifest(value: unknown): ReleaseManifest | null {
 }
 
 export const LATEST_STABLE_MANIFEST_URL =
-  `https://github.com/arul28/daex/releases/latest/download/${RELEASE_MANIFEST_ASSET}`;
+  `https://github.com/arul28/DAEX/releases/latest/download/${RELEASE_MANIFEST_ASSET}`;

@@ -23,12 +23,12 @@
   ],
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/arul28/daex.git",
+    "url": "git+https://github.com/arul28/DAEX.git",
     "directory": "packages/chat-ui"
   },
-  "homepage": "https://github.com/arul28/daex/tree/main/packages/chat-ui",
+  "homepage": "https://github.com/arul28/DAEX/tree/main/packages/chat-ui",
   "bugs": {
-    "url": "https://github.com/arul28/daex/issues"
+    "url": "https://github.com/arul28/DAEX/issues"
   },
   "keywords": [
     "daex",

@@ -1,5 +1,5 @@
 export const DEFAULT_RELEASE_NOTES_BASE_URL = "https://ade-app.dev";
-export const DEFAULT_RELEASE_REPOSITORY = "arul28/daex";
+export const DEFAULT_RELEASE_REPOSITORY = "arul28/DAEX";
 
 // The comparator itself lives in shared/ so the renderer's "is that machine
 // behind?" check and the main-process update state machine order versions the

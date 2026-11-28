@@ -173,7 +173,7 @@ them in PostHog and update this list in the same branch.
   before an id was on the list (the owner's accounts: before 2026-11-05 07:00
   UTC).
 - **Self-driving** (reports only, PR generation off, nothing starts on its
-  own): connected to `arul28/daex`. The destination "Self-driving reports →
+  own): connected to `arul28/DAEX`. The destination "Self-driving reports →
   Linear (ADE)" files each surfaced `$scout_report_emitted` of priority P0–P2
   as a Linear issue in team ADE with the `posthog` label and Linear priority
   (P0 Urgent, P1 High, P2 Medium); P3, P4 and unranked reports stay in the

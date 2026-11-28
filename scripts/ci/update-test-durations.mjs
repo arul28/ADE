@@ -13,9 +13,9 @@
 // Pass the reports of every shard of one run, so every file has a duration.
 // To refresh from the CI run of a recent push to main:
 //
-//   for id in $(gh api "repos/arul28/daex/actions/runs/<run id>/jobs?per_page=100" \
+//   for id in $(gh api "repos/arul28/DAEX/actions/runs/<run id>/jobs?per_page=100" \
 //       --jq '.jobs[] | select(.name | startswith("test-desktop")) | .id'); do
-//     gh api --allow-escape-sequences "repos/arul28/daex/actions/jobs/$id/logs" > "test-desktop-$id.log"
+//     gh api --allow-escape-sequences "repos/arul28/DAEX/actions/jobs/$id/logs" > "test-desktop-$id.log"
 //   done
 //   node scripts/ci/update-test-durations.mjs apps/desktop test-desktop-*.log
 //

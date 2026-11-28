@@ -80,7 +80,7 @@ fails with HTTP 403. The endpoint, account and profile are pinned in
 | `ADE_POSTHOG_PROJECT_TOKEN`, `ADE_POSTHOG_HOST` | Optional analytics baked into packaged builds. |
 
 ```bash
-gh secret set AZURE_TENANT_ID --repo arul28/daex   # prompts; never put the value in the command
+gh secret set AZURE_TENANT_ID --repo arul28/DAEX   # prompts; never put the value in the command
 ```
 
 The three `AZURE_*` names are what Azure.Identity's `EnvironmentCredential`
@@ -126,7 +126,7 @@ Windows bytes no human installed on a clean machine. Run one when the Windows
 install, service or signing paths changed:
 
 ```bash
-gh workflow run prepare-release.yml --repo arul28/daex --ref main \
+gh workflow run prepare-release.yml --repo arul28/DAEX --ref main \
   -f version="<VERSION>" -f target_sha="<40_CHARACTER_SHA>" -f windows_proof=true
 ```
 
@@ -165,7 +165,7 @@ RELEASE_SHA=$(git rev-list -n 1 v<VERSION>-beta.<N>)
 Do not promote a beta that the gate failed (exit 1) or could not check (exit 2).
 Confirm the commit is on `main` with a successful `ci-pass`, the tag does not
 exist, `ADE_WINDOWS_PUBLIC_RELEASE_ENABLED` is `1`
-(`gh variable list --repo arul28/daex | grep ADE_WINDOWS_`), and the
+(`gh variable list --repo arul28/DAEX | grep ADE_WINDOWS_`), and the
 `ade-signing-ci` client secret has not expired.
 
 The beta already built, signed and validated Windows from this commit, so a dry
@@ -192,7 +192,7 @@ overwrite assets on a published release.
 ### 3. Check the unpublished release
 
 ```bash
-gh release view "v<VERSION>" --repo arul28/daex --json tagName,isDraft,url,assets
+gh release view "v<VERSION>" --repo arul28/DAEX --json tagName,isDraft,url,assets
 ```
 
 Require:
@@ -201,7 +201,7 @@ Require:
 - All macOS and standalone runtime files are present, plus the Windows
   installer, `.blockmap` and `latest.yml`.
 - The downloaded installer and installed `ADE.exe` have valid signatures from
-  the approved publisher, and the installed app updates from `arul28/daex`.
+  the approved publisher, and the installed app updates from `arul28/DAEX`.
 - `SHA256SUMS` lists exactly `install.sh`, `install.ps1`, the four
   `ade-darwin-*` and four `ade-linux-*` files, and `ade-win32-x64.exe` with its
   native archive, and every digest matches the uploaded asset.
@@ -217,7 +217,7 @@ source, choose a higher version, and repeat.
 ### 4. Publish
 
 ```bash
-gh release edit "v<VERSION>" --repo arul28/daex --draft=false --latest
+gh release edit "v<VERSION>" --repo arul28/DAEX --draft=false --latest
 ```
 
 Run it only with explicit maintainer approval.
