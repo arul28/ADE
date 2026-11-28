@@ -8355,6 +8355,18 @@ describe("Pricing v3's ad price", () => {
       .toEqual({ status: "running", rate: 0, adFull: 500, stored: null, zeroStop: null });
   });
 
+  it("two creates naming one first message: one starts at the price with ads, the other at the full price", async () => {
+    harness.insert("cloud_settings", { key: "template_version", value: "ade@3", updated_at: NOW });
+    harness.exec("update cloud_accounts set plan = 'paid', paid_plan = 'pro', stripe_customer_id = 'cus_1', stripe_subscription_id = 'sub_1', stripe_status = 'active' where user_id = ?", OWNER);
+    const create = (requestId: string) => fromHome("POST", "/cloud/instances", { type: "default", resources: { cpu: 4, memory: 8 }, metadata: { ade_request_id: requestId }, adProof: { chatId: "chat-new", messageId: "first-1" } });
+    // The second lands after the first priced its Medium at the ad price, before the first's reservation.
+    landBefore(/insert into cloud_computers \(instance_id, user_id, request_id/, async () => expect((await create("req-two")).status).toBe(201));
+    expect((await create("req-one")).status).toBe(201);
+    expect(harness.rows("select instance_id as id, multiplier_milli as rate, ad_full_milli as adFull from cloud_computers where deleted_at is null order by instance_id"))
+      .toEqual([{ id: "madenew12345", rate: 800, adFull: 1000 }, { id: "madenew67890", rate: 1000, adFull: null }]);
+    expect(harness.rows("select turn_id, instance_id from cloud_ad_proofs")).toEqual([{ turn_id: "msg:first-1", instance_id: "madenew12345" }]);
+  });
+
   it("a blocked account's computer returned by a repeat of its create is stopped", async () => {
     harness.insert("cloud_settings", { key: "template_version", value: "ade@3", updated_at: NOW });
     const body = { type: "default", resources: { cpu: 2, memory: 4 }, metadata: { ade_request_id: "req-blocked" } };
