@@ -1766,10 +1766,11 @@ describe("ADE Cloud earned hours, referrals and the free plan per computer", () 
 
   // A person's stop (or a phone's settle) lands while the minute tick, or a period's roll, holds the row it
   // read with the use still open: it is charged once, and the tick never reads it twice into a false zero stop.
-  it.each<[string, "tick" | "roll" | "phone"]>([
+  it.each<[string, "tick" | "roll" | "phone" | "rolls"]>([
     ["the minute tick's zero check", "tick"],
     ["a period's roll", "roll"],
     ["the minute tick's re-read, after a phone's settle", "phone"],
+    ["two rolls of one period, the stop between them", "rolls"],
   ])("a stop that charged a stretch meanwhile is counted once: %s", async (_name, holder) => {
     const id = "medium0001";
     const pro = { plan: "paid", paid_plan: "pro", included_milli: 600_000, stripe_customer_id: "cus_1", stripe_subscription_id: "sub_1", stripe_status: "active" };
@@ -1800,6 +1801,18 @@ describe("ADE Cloud earned hours, referrals and the free plan per computer", () 
       expect(harness.row("select used_milli, warned_zero_at from cloud_accounts where user_id = ?", OWNER)).toEqual({ used_milli: 599_000, warned_zero_at: null });
       expect(providerCalls(harness, /POST .*\/stop$/)).toHaveLength(0);
       expect(computer(harness, id)).toMatchObject({ status: "running" });
+      return;
+    } else if (holder === "rolls") {
+      // Roll A has read the ended period; roll B starts the next one first, then a stop 2 hours in charges 2,000 to it.
+      landBefore(/insert into cloud_computer_days/, async () => {
+        await stateOf();
+        clock = NOW + 2 * HOUR;
+        await stop();
+      });
+      await stateOf();
+      // Roll A changes nothing: the new period keeps its 2,000.
+      expect(harness.row("select used_milli, period_end > ? as current from cloud_accounts where user_id = ?", NOW, OWNER)).toEqual({ used_milli: 2_000, current: 1 });
+      expect(meteredMilli(harness, id)).toBe(7_000);
       return;
     } else {
       // Between the roll's read of the computers and its batch.

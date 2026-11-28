@@ -1657,6 +1657,9 @@ type FreshPeriod = { plan: "free" | "paid"; start: number; end: number; included
  * settled in the same batch, once: the statement is held to the period it
  * read, so two rolls racing each other draw once. `stashEarnedDraw` keeps that
  * draw aside too, for a failed payment whose period may still be restored.
+ * `heldToPeriod` (a roll): the start itself is held to the period read too, so
+ * a second roll of the same period changes nothing (it would wipe what the new
+ * period used since), and the row is answered as it is after the batch.
  */
 async function startFreshPeriod(
   env: CloudEnv,
@@ -1664,7 +1667,7 @@ async function startFreshPeriod(
   next: FreshPeriod,
   now: number,
   alongside: D1PreparedStatement[] = [],
-  options: { stashEarnedDraw?: boolean } = {},
+  options: { stashEarnedDraw?: boolean; heldToPeriod?: boolean } = {},
 ): Promise<AccountRow> {
   const computers = await listComputers(env, account.user_id);
   const statements: D1PreparedStatement[] = [];
@@ -1712,10 +1715,17 @@ async function startFreshPeriod(
     update cloud_accounts set plan = ?, included_milli = ${included},
       used_milli = 0, period_start = ?, period_end = ?, old_plan_terms = 0,
       warned_80_at = null, warned_95_at = null, warned_zero_at = null, hours_restored_at = ?, updated_at = ?
-    where user_id = ?
-  `).bind(next.plan, ...(next.included === "free" ? [] : [next.included]), next.start, next.end, restored, now, account.user_id));
+    where user_id = ?${options.heldToPeriod ? " and period_start = ?" : ""}
+  `).bind(next.plan, ...(next.included === "free" ? [] : [next.included]), next.start, next.end, restored, now, account.user_id,
+    ...(options.heldToPeriod ? [account.period_start] : [])));
   // One batch: a retry decides from these columns, so half of a change could never be finished.
   await env.DB.batch([...statements, ...alongside]);
+  if (options.heldToPeriod) {
+    // This roll's start, or the one that started the next period first.
+    const current = await env.DB.prepare("select * from cloud_accounts where user_id = ?").bind(account.user_id).first<AccountRow>();
+    if (!current) throw new Error("cloud account row missing after a period start");
+    return current;
+  }
   const after = await env.DB.prepare("select earned_used_milli, past_due_earned_milli, included_milli from cloud_accounts where user_id = ?")
     .bind(account.user_id).first<Pick<AccountRow, "earned_used_milli" | "past_due_earned_milli" | "included_milli">>();
   // The batch just wrote this row.
@@ -1749,10 +1759,11 @@ export async function rollPeriodIfDue(env: CloudEnv, account: AccountRow, now: n
   const period = freePeriodFor(now);
   // `past_due` stays a paid account underneath: only a cancel ends the plan here.
   const nextPlan = cancelled ? "free" : account.plan === "paid" ? "paid" : "free";
-  const rolled = await startFreshPeriod(env, account, { plan: nextPlan, start: period.start, end: period.end, included: "free" }, now, cancelled ? [
-    env.DB.prepare("update cloud_accounts set cancel_at_period_end = 0, extra_enabled = 0, stripe_status = null, updated_at = ? where user_id = ?").bind(now, account.user_id),
-  ] : []);
-  return cancelled ? { ...rolled, cancel_at_period_end: 0, extra_enabled: 0, stripe_status: null } : rolled;
+  // The cancel ends only with this roll's free period: a roll that lost to another, or to a new plan, changes nothing.
+  return startFreshPeriod(env, account, { plan: nextPlan, start: period.start, end: period.end, included: "free" }, now, cancelled ? [
+    env.DB.prepare("update cloud_accounts set cancel_at_period_end = 0, extra_enabled = 0, stripe_status = null, updated_at = ? where user_id = ? and cancel_at_period_end = 1 and plan = 'free'")
+      .bind(now, account.user_id),
+  ] : [], { heldToPeriod: true });
 }
 
 export type CloudPlanChange = {
