@@ -1739,6 +1739,19 @@ describe("ADE Cloud earned hours, referrals and the free plan per computer", () 
     expect(refused.freePlan).toMatchObject({ state: "refused", sentence: "This computer already used another account's free credits. Plus gives you 100 credits a month." });
     expect([refused.hours.includedMilli, refused.hours.state]).toEqual([0, "zero"]);
     expect((await stateOf(OTHER)).freePlan?.state).toBe("claimed");
+
+    // Paid rules as the person sees them (the account test tool's plan, or a real paid plan): no free plan to refuse.
+    const freePlan = async () => (await stateOf(OWNER)).freePlan;
+    harness.exec("update cloud_accounts set test_plan = 'pro', test_until = ? where user_id = ?", NOW + DAY, OWNER);
+    expect(await freePlan()).toMatchObject({ state: "unclaimed", sentence: null });
+    harness.exec("update cloud_accounts set test_plan = null, test_until = null, plan = 'paid', paid_plan = 'pro', included_milli = 1600000, stripe_customer_id = 'cus_1', stripe_subscription_id = 'sub_1', stripe_status = 'active' where user_id = ?", OWNER);
+    expect(await freePlan()).toMatchObject({ state: "unclaimed", sentence: null });
+    // A paid plan is never refused by the free-plan rule.
+    harness.insert("cloud_settings", { key: "template_version", value: "ade@3", updated_at: NOW });
+    expect((await harness.send(OWNER, "POST", "/cloud/instances", create, from(COMPUTER))).status).toBe(201);
+    // Back on Free: refused again, read again on the next account read.
+    harness.exec("update cloud_accounts set plan = 'free', stripe_status = 'canceled' where user_id = ?", OWNER);
+    expect((await freePlan())?.state).toBe("refused");
   });
 
   it.each<[string, Array<[string, "GET" | "POST", Record<string, string>]>, Record<string, string>]>([
