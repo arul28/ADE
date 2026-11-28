@@ -250,7 +250,7 @@ import {
   ownershipOfTarget,
   parseDeeplink,
 } from "../../../shared/deeplinks";
-import { showToast } from "./toast/toastStore";
+import { dismissToast, showToast } from "./toast/toastStore";
 import { cloudKeptLaneSettingsPath, isCloudLaneKeptWithoutComputer } from "../cloudLane/cloudLaneActions";
 import { buildPrsRouteSearch } from "../prs/prsRouteState";
 import { CloudViewsShownContext, requestCloudSavedChatsRead, useCrossMachineLaneSync } from "../../state/crossMachineLanes";
@@ -1837,6 +1837,18 @@ function AppNavigationBridge() {
       void dispatchLatest(request.target);
     });
   }, [dispatchLatest]);
+
+  // A link whose open waits on the account for more than a second says so.
+  React.useEffect(() => {
+    const onPending = window.ade?.app?.onNavigationPending;
+    if (!onPending) return;
+    return onPending(({ id, pending }) => {
+      // Main takes it down when the read ends (each read is capped at 6 s); the
+      // timeout only keeps a lost "done" from leaving it up.
+      if (pending) showToast({ id, title: "Opening…", tone: "info", busy: true, durationMs: 20_000 });
+      else dismissToast(id);
+    });
+  }, []);
 
   // In-app `ade://` deeplinks (e.g. evidence artifact refs) dispatched from any
   // renderer surface route through the same internal navigation as inbound

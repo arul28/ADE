@@ -135,6 +135,61 @@ export async function dispatchOwnerAwareNavigation(
   return true;
 }
 
+/** A link's account reads show "Opening…" once they take this long; a fast read shows nothing extra. */
+export const DEEPLINK_OPENING_SIGN_AFTER_MS = 1_000;
+
+/**
+ * Runs `work` and, once it has run `afterMs`, shows the "Opening…" sign
+ * (`show` puts it up and answers how to take it down, or null when there is
+ * no window for it). The sign comes down when the work settles.
+ */
+export async function withOpeningSign<T>(
+  work: Promise<T>,
+  show: () => (() => void) | null,
+  afterMs = DEEPLINK_OPENING_SIGN_AFTER_MS,
+): Promise<T> {
+  const sign: { hide: (() => void) | null } = { hide: null };
+  const timer = setTimeout(() => {
+    // A sign that can't go up never stops the open.
+    try {
+      sign.hide = show();
+    } catch {
+      sign.hide = null;
+    }
+  }, afterMs);
+  try {
+    return await work;
+  } finally {
+    clearTimeout(timer);
+    sign.hide?.();
+  }
+}
+
+/** How long a link's open holds the link at most, so an open that never ends doesn't block it for good. */
+const DEEPLINK_OPEN_HOLD_MS = 30_000;
+
+/**
+ * One open per link at a time: the same link clicked again while its first
+ * open still runs does nothing new (`run` answers false and starts nothing).
+ */
+export function createDeeplinkOpenGuard(): { run(key: string, open: () => Promise<void>): Promise<boolean> } {
+  const running = new Map<string, { startedAt: number }>();
+  return {
+    async run(key, open) {
+      const held = running.get(key);
+      if (held && Date.now() - held.startedAt < DEEPLINK_OPEN_HOLD_MS) return false;
+      const mine = { startedAt: Date.now() };
+      running.set(key, mine);
+      try {
+        await open();
+      } finally {
+        if (running.get(key) === mine) running.delete(key);
+      }
+      return true;
+    },
+  };
+}
+
 /** A project copy on one machine, as an Activity item or a link names it. */
 export type AccountProjectCopyRef = {
   machineKey: string;

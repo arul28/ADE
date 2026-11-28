@@ -1456,6 +1456,8 @@ declare global {
         /** Route a link that names its computer and project through the owner (desktop only). */
         openOwnedDeeplink?: (url: string) => Promise<boolean>;
         onNavigate: (cb: (request: AppNavigationRequest) => void) => () => void;
+        /** A link's open waits on the account: show "Opening…" while `pending`. */
+        onNavigationPending: (cb: (event: { id: string; pending: boolean }) => void) => () => void;
         openExternal: (url: string) => Promise<void>;
         openSystemSettingsPane: (
           paneId: SystemSettingsPaneId,

@@ -90,9 +90,11 @@ import {
   adeCloudNavigationForCopy,
   appNavigationOwnership,
   type AccountProjectCopyRef,
+  createDeeplinkOpenGuard,
   dispatchOwnerAwareNavigation,
   resolveAccountProjectNavigation,
   ownerNavigationFailureCopy,
+  withOpeningSign,
 } from "./services/deeplinks/ownerAwareNavigation";
 import { resolveLocalProjectRoot } from "./services/deeplinks/localProjectResolution";
 import {
@@ -10625,11 +10627,38 @@ app.whenReady().then(async () => {
       : null;
   };
 
+  const deeplinkOpens = createDeeplinkOpenGuard();
+  let openingSignSeq = 0;
+  /**
+   * "Opening…" for a link whose account reads are slow, in the window that
+   * has focus, else the one that will take the chat (an empty window), else
+   * the one the person used last, brought forward when DAEX is behind
+   * another app. Answers how to take it down; null with no window.
+   */
+  const showOpeningSign = (id: string): (() => void) | null => {
+    const windows = adeWindows().filter((win) => !win.isDestroyed());
+    const focused = BrowserWindow.getFocusedWindow();
+    const win = (focused && windows.includes(focused) ? focused : null)
+      ?? emptyAttentionHostWindow()
+      ?? windows.find((candidate) => candidate.id === lastFocusedAdeWindowId)
+      ?? windows[0]
+      ?? null;
+    if (!win) return null;
+    if (win !== focused) foregroundAttentionWindow(win);
+    win.webContents.send(IPC.appNavigationPending, { id, pending: true });
+    return () => {
+      if (!win.isDestroyed()) win.webContents.send(IPC.appNavigationPending, { id, pending: false });
+    };
+  };
+
   dispatchAppNavigationRequest = (incoming) => {
-    void (async () => {
+    const signId = `deeplink-opening-${++openingSignSeq}`;
+    const whileSlow = <T,>(work: Promise<T>): Promise<T> => withOpeningSign(work, () => showOpeningSign(signId));
+    // The same link clicked again while its open still runs does nothing new.
+    void deeplinkOpens.run(JSON.stringify(incoming.target), async () => {
       // A link that names an account project goes to a reachable copy of it,
       // or opens its tab with no machine (L33). Old links pass unchanged.
-      const request = await keptCloudLaneNavigation(incoming) ?? await resolveAccountProjectNavigation(incoming, {
+      const request = await whileSlow(keptCloudLaneNavigation(incoming)) ?? await whileSlow(resolveAccountProjectNavigation(incoming, {
         readAccountList: async () => ipcBridge?.readAccountProjectList() ?? { state: "not_loaded", projects: [] },
         getLocalMachineKey: () => ipcBridge?.getLocalMachineIdentity().machineKey ?? "",
         connectedMachineKeys: () => ipcBridge?.connectedMachineKeys() ?? [],
@@ -10640,7 +10669,7 @@ app.whenReady().then(async () => {
           ]);
           return listed?.state === "ok" ? listed.machines.filter((machine) => machine.online).map((machine) => machine.machineKey) : [];
         },
-      });
+      }));
       const handledByOwner = await dispatchOwnerAwareNavigation(request, {
         getLocalMachineKey: () =>
           ipcBridge?.getLocalMachineIdentity().machineKey ?? "",
@@ -10721,8 +10750,8 @@ app.whenReady().then(async () => {
           rootPath: ownership.projectRoot ?? null,
         }, ownedRequest),
         isConnected: (accountMachineKey) => ipcBridge?.connectedMachineKeys().some((key) => sameMachineKey(key, accountMachineKey)) ?? false,
-        readSavedChatAccount: (machineKey, chatId) => readSavedChatAccount(machineKey, chatId),
-        cloudComputerGone: (machineKey, instanceId) => cloudComputerGone(machineKey, instanceId),
+        readSavedChatAccount: (machineKey, chatId) => whileSlow(readSavedChatAccount(machineKey, chatId)),
+        cloudComputerGone: (machineKey, instanceId) => whileSlow(cloudComputerGone(machineKey, instanceId)),
         openSavedChat: (copy, ownedRequest) => openSavedChatCopy(copy, ownedRequest, acquireRemoteAttentionHost),
       });
       if (handledByOwner) return;
@@ -10744,7 +10773,7 @@ app.whenReady().then(async () => {
       targetWindow.show();
       targetWindow.focus();
       targetWindow.webContents.send(IPC.appNavigate, request);
-    })().catch((error: unknown) => {
+    }).catch((error: unknown) => {
       const ownership = appNavigationOwnership(incoming.target);
       getActiveContext().logger.warn("deeplink.dispatch_window_failed", {
         ...(ownership

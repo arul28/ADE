@@ -60,6 +60,8 @@ export const IPC = {
   appAdoptProjectTab: "ade.app.adoptProjectTab",
   appCloseWindow: "ade.app.closeWindow",
   appNavigate: "ade.app.navigate",
+  /** main -> one window: a link's open is waiting on the account ("Opening…"), or no longer. */
+  appNavigationPending: "ade.app.navigationPending",
   appOpenOwnedDeeplink: "ade.app.openOwnedDeeplink",
   /**
    * Every native-menu command main offers the renderer, on one channel:
