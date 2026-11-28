@@ -1858,7 +1858,9 @@ async function routeInstance(request: Request, env: CloudEnv, provider: CloudPro
   const { now } = ctx;
   if (!CLOUD_INSTANCE_ID.test(instanceId)) return notFound();
   const computer = await ownedComputer(env, userId, instanceId);
-  if (!computer) return notFound();
+  // A launch's Mac that waits only for its delete (`deleteLaunchComputer`) is gone for the person: its own read
+  // answers as the list does, so a client holding it from an earlier list lets it go at once.
+  if (!computer || computer.mac_delete_after_save_at != null) return notFound();
   if (isMacRow(computer)) {
     // The switch doesn't reach this account: a plain stopped computer that can't wake (`hiddenMacInstance`); it can
     // still be deleted. Its drive stays under the cleanup clock.

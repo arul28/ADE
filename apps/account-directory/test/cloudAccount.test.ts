@@ -7997,6 +7997,8 @@ describe("Pricing v3's ad price", () => {
       // The person no longer sees it: not in the instance list, and the account read reports it with the deleted ids.
       const listed = (await (await fromHome("GET", "/cloud/instances")).json()) as { data: Array<{ id: string }> };
       expect(listed.data.map((instance) => instance.id)).not.toContain(MAC);
+      // Its own read agrees with the list, so a client that held it from an earlier list drops it.
+      expect((await fromHome("GET", `/cloud/instances/${MAC}`)).status).toBe(404);
       expect(((await (await fromHome("GET", "/cloud/account")).json()) as CloudAccountState).deletedInstanceIds).toContain(MAC);
       const settled = usedMilli(harness);
       expect(labelDeletes).toContain(true);
