@@ -8,6 +8,7 @@ import type {
   OpenProjectBinding,
 } from "../../../shared/types";
 import { createKeyedPromiseCache } from "../../../shared/expiringPromiseCache";
+import { deleteAccountOwnedKeys, registerAccountOwnedCache } from "../../state/accountOwnedCaches";
 
 /**
  * The last successful Branch diff and History read for each lane, kept across
@@ -179,6 +180,15 @@ export function readLaneSyncStatusShared(
   const key = `${invalidationEpoch}\u0000${pin.key}\u0000${laneId}`;
   return syncStatusReads.read(key, () => window.ade.git.getSyncStatus({ laneId }, pin));
 }
+
+// A sign-out or another account: other machines' lanes go, and a read still
+// on its way (it holds the old epoch) is never written back.
+registerAccountOwnedCache("lanes: Git pane lists and state by copy", () => {
+  invalidationEpoch += 1;
+  deleteAccountOwnedKeys(entries);
+  deleteAccountOwnedKeys(laneGitActionsStateByScope);
+  syncStatusReads.clear();
+});
 
 export function __resetLaneGitListCacheForTests(): void {
   entries.clear();

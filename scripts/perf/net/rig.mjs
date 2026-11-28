@@ -23,6 +23,9 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { readPidRecord, stillTheSameProcess, writePidRecord } from "./process-identity.mjs";
+import guardKit from "./rig-guard-kit.cjs";
+
+const { assertScratchPath, canonicalPath, pathsOverlap } = guardKit;
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, "../../..");
@@ -46,56 +49,19 @@ const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const file = (name) => path.join(rig, name);
 
 /**
- * A path as the file system names it: symlinks and junctions resolved (for the part that exists), and, on Windows
- * and macOS, case folded, so `C:\\Rig` and `c:\\rig` are one place.
- */
-function canonical(target) {
-  let existing = path.resolve(target);
-  const missing = [];
-  while (!fs.existsSync(existing)) {
-    const parent = path.dirname(existing);
-    if (parent === existing) break;
-    missing.unshift(path.basename(existing));
-    existing = parent;
-  }
-  let real = existing;
-  try { real = fs.realpathSync.native(existing); } catch { /* keep the resolved path */ }
-  const full = path.join(real, ...missing);
-  return win || process.platform === "darwin" ? full.toLowerCase() : full;
-}
-/** One path is the other or inside it. */
-function overlaps(a, b) {
-  const inside = (child, parent) => child.startsWith(parent.endsWith(path.sep) ? parent : parent + path.sep);
-  return a === b || inside(a, b) || inside(b, a);
-}
-function registeredProjectRoots() {
-  try {
-    const registry = JSON.parse(fs.readFileSync(path.join(os.homedir(), ".ade", "projects.json"), "utf8"));
-    return (Array.isArray(registry?.projects) ? registry.projects : []).map((project) => project?.rootPath).filter((root) => typeof root === "string" && root);
-  } catch {
-    return [];
-  }
-}
-/**
- * Before anything is deleted: RIG_DIR (every rig destination lives in it) must not be, contain or lie inside the
- * real ~/.ade, the repo or app worktree, or a project the real ADE has registered, nor be or contain the real home;
- * and no copy source may overlap RIG_DIR, or `reset` would delete it before the clone reads it.
+ * Before anything is deleted: RIG_DIR (every rig destination lives in it) must pass the kit's scratch-path guard
+ * (`assertScratchPath`: not the real home, no real ADE home of any channel or the caller's ADE_HOME, none of their
+ * registered projects) and stay clear of the repo and app worktrees; and no copy source may overlap RIG_DIR, or
+ * `reset` would delete it before the clone reads it.
  */
 function assertRigPathsSafe() {
-  const rigPath = canonical(rig);
-  const home = canonical(os.homedir());
-  if (rigPath === home || overlaps(rigPath, home) && home.startsWith(rigPath)) throw new Error(`RIG_DIR ${rig} is or contains the real home`);
-  const forbidden = [
-    [path.join(os.homedir(), ".ade"), "the real ~/.ade"],
-    [repo, "the repo worktree"],
-    [appWorktree, "the app worktree"],
-    ...registeredProjectRoots().map((root) => [root, `the registered project ${root}`]),
-  ];
-  for (const [place, label] of forbidden) {
-    if (overlaps(rigPath, canonical(place))) throw new Error(`RIG_DIR ${rig} overlaps ${label}; refusing to delete anything`);
-  }
+  assertScratchPath(rig, {
+    label: "RIG_DIR",
+    extra: [[repo, "the repo worktree"], [appWorktree, "the app worktree"]],
+  });
+  const rigPath = canonicalPath(rig);
   for (const [name, source] of [["RIG_STUDIO_SOURCE", process.env.RIG_STUDIO_SOURCE], ["RIG_WIN_SOURCE", process.env.RIG_WIN_SOURCE], ["RIG_LOCAL_SOURCE", process.env.RIG_LOCAL_SOURCE]]) {
-    if (source && overlaps(canonical(source), rigPath)) throw new Error(`${name} ${source} overlaps RIG_DIR ${rig}; reset would delete it before copying it`);
+    if (source && pathsOverlap(canonicalPath(source), rigPath)) throw new Error(`${name} ${source} overlaps RIG_DIR ${rig}; reset would delete it before copying it`);
   }
 }
 

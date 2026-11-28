@@ -1,5 +1,5 @@
 import { IPC } from "../shared/ipc";
-import type { OpenProjectBinding, ProjectInfo } from "../shared/types";
+import type { FailedFrontSummary, OpenProjectBinding, ProjectInfo } from "../shared/types";
 
 /**
  * Which tab this window has in front, as the preload is the one owner of it.
@@ -25,15 +25,10 @@ export type WindowBindingChangesDeps = {
   currentBinding: () => OpenProjectBinding | null;
   rememberBinding: (binding: OpenProjectBinding | null) => void;
   localBindingForRoot: (rootPath: string) => OpenProjectBinding;
-  /** A remote open of the latest press is on its way. */
-  isRemoteOpenActive: () => boolean;
 };
 
 /** The tab in front whose own open failed, and why (for its "Can't reach" banner). */
 export type FailedFront = { binding: OpenProjectBinding; message: string };
-
-/** The renderer's view of the failed front. */
-export type FailedFrontSummary = { bindingKey: string; message: string };
 
 export function createWindowBindingChanges(deps: WindowBindingChangesDeps) {
   let localTail: Promise<void> = Promise.resolve();
@@ -56,6 +51,16 @@ export function createWindowBindingChanges(deps: WindowBindingChangesDeps) {
   /** The warm tab in front whose own open has not landed yet. */
   let pendingFront: OpenProjectBinding | null = null;
 
+  /**
+   * Remote opens by generation: each open takes the next one, and the latest
+   * press's open is the active one until it settles or a folder press or a
+   * close replaces it (`supersedePendingRemoteOpen`). Only the latest open's
+   * answer is the window's.
+   */
+  let openGeneration = 0;
+  let activeOpenGeneration: number | null = null;
+  let activeOpenPromise: Promise<OpenProjectBinding> | null = null;
+
   /** The in-flight count releases of remote opens not settled yet. */
   const releasableRemoteChanges = new Set<() => void>();
   /** The remote opens on their way, by target and project. */
@@ -74,13 +79,15 @@ export function createWindowBindingChanges(deps: WindowBindingChangesDeps) {
   const keyOfBinding = (binding: OpenProjectBinding | null | undefined): string | null =>
     binding?.kind === "remote" ? remoteOpenKey(binding.targetId, binding.projectId) : null;
 
-  const summary = (): FailedFrontSummary | null =>
-    failedFront ? { bindingKey: failedFront.binding.key, message: failedFront.message } : null;
+  /** The renderer's view of the failed front: one object per failed front (a stable snapshot). */
+  let failedFrontView: FailedFrontSummary | null = null;
+  const summary = (): FailedFrontSummary | null => failedFrontView;
 
   const setFailedFront = (next: FailedFront | null): void => {
     if (failedFront === next) return;
     if (failedFront && next && failedFront.binding.key === next.binding.key && failedFront.message === next.message) return;
     failedFront = next;
+    failedFrontView = next ? { bindingKey: next.binding.key, message: next.message } : null;
     // A failed front is no longer an open on its way.
     if (next) pendingFront = null;
     const shown = summary();
@@ -156,7 +163,7 @@ export function createWindowBindingChanges(deps: WindowBindingChangesDeps) {
    */
   function takeWindowBackFrom(openKey: string): void {
     const front = deps.currentBinding();
-    if (front?.kind === "remote" || deps.isRemoteOpenActive() || failedFront) {
+    if (front?.kind === "remote" || activeOpenGeneration !== null || failedFront) {
       abandonedRemoteOpens.delete(openKey);
       return;
     }
@@ -244,12 +251,44 @@ export function createWindowBindingChanges(deps: WindowBindingChangesDeps) {
       pendingFront = null;
     },
 
-    /** A remote open starts: the record its end and an abandon read. */
+    /**
+     * A folder press or a close replaces the remote open still on its way:
+     * its answer is not adopted, and calls stop waiting for it.
+     */
+    supersedePendingRemoteOpen(): void {
+      if (activeOpenGeneration === null) return;
+      openGeneration += 1;
+      activeOpenGeneration = null;
+      activeOpenPromise = null;
+    },
+
+    /** The latest press's remote open on its way, for a read that waits for it; null when none. */
+    activeRemoteOpen(): { generation: number; promise: Promise<OpenProjectBinding> | null } | null {
+      return activeOpenGeneration === null ? null : { generation: activeOpenGeneration, promise: activeOpenPromise };
+    },
+
+    /** Whether the open `generation` names is still the active one. */
+    isActiveRemoteOpen: (generation: number): boolean => activeOpenGeneration === generation,
+
+    /**
+     * A remote open starts: it becomes the latest and active open, and the
+     * record of it answers for its end and for an abandon.
+     */
     beginRemoteOpen(targetId: string, projectId: string, endTransition: () => void, front: OpenProjectBinding | null): {
+      generation: number;
+      /** No newer open, folder press or close has replaced this one. */
+      isLatestOpen: () => boolean;
+      /** The open's own promise, which reads on their way wait for. */
+      setPromise: (promise: Promise<OpenProjectBinding>) => void;
+      /** The latest open answered: it is not on its way any more. */
+      endActive: () => void;
       /** Main answered with a binding: true when the open was abandoned and the window is taken back from it. */
       settledWithBinding: (isLatestOpen: boolean) => boolean;
       settle: () => void;
     } {
+      const generation = ++openGeneration;
+      activeOpenGeneration = generation;
+      const isLatestOpen = () => generation === openGeneration;
       const openKey = remoteOpenKey(targetId, projectId);
       // Opening this tab again is a new intent: an earlier abandoned open of it no longer is.
       abandonedRemoteOpens.delete(openKey);
@@ -258,6 +297,14 @@ export function createWindowBindingChanges(deps: WindowBindingChangesDeps) {
       if (front) pendingFront = front;
       let handedBack = false;
       return {
+        generation,
+        isLatestOpen,
+        setPromise(promise) {
+          activeOpenPromise = promise;
+        },
+        endActive() {
+          if (isLatestOpen()) activeOpenGeneration = null;
+        },
         settledWithBinding(isLatestOpen) {
           // The latest open landed: main holds the tab in front, nothing is unconfirmed.
           if (isLatestOpen) {
@@ -270,6 +317,7 @@ export function createWindowBindingChanges(deps: WindowBindingChangesDeps) {
           return true;
         },
         settle() {
+          if (isLatestOpen()) activeOpenPromise = null;
           pendingRemoteOpenKeys.delete(openKey);
           openTransitionEnds.delete(endTransition);
           if (!handedBack) abandonedRemoteOpens.delete(openKey);

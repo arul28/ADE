@@ -52,6 +52,8 @@ export function LaneBranchList({
   loading,
   emptyLabel,
   ariaLabel,
+  query: queryProp,
+  onQueryChange,
 }: {
   items: LaneBranchListItem[];
   pullRequests?: BranchPullRequest[];
@@ -63,8 +65,16 @@ export function LaneBranchList({
   loading?: boolean;
   emptyLabel: string;
   ariaLabel: string;
+  /**
+   * The search text, when the list's owner keeps it (a list inside a dialog's
+   * body is dropped while its page is parked; its owner sits outside it).
+   */
+  query?: string;
+  onQueryChange?: (query: string) => void;
 }) {
-  const [query, setQuery] = React.useState("");
+  const [ownQuery, setOwnQuery] = React.useState("");
+  const query = queryProp ?? ownQuery;
+  const setQuery = onQueryChange ?? setOwnQuery;
   const listRef = React.useRef<HTMLDivElement>(null);
   // Ages are read once per open; the list lives only while its popover does.
   const [now] = React.useState(() => Date.now());

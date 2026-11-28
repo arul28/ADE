@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { AccountSignedOutBanner } from "../account/AccountSignedOutBanner";
 import { IssueSheetHost } from "../issues/IssueSheetHost";
@@ -19,7 +19,7 @@ import { useProjectTabShortcuts } from "./useProjectTabShortcuts";
 import { ProjectTransitionErrorAlert } from "./ProjectTransitionErrorAlert";
 import { TabBackground } from "../ui/TabBackground";
 import { selectActiveProjectRoot, useAppStore } from "../../state/appStore";
-import { accountScope, accountScopedKey, onAccountScope, onAccountScopeChange } from "../../state/accountScopedStorage";
+import { accountScopedKey, onAccountScopeChange, useAccountScope } from "../../state/accountScopedStorage";
 import { useActiveRepositoryReader, useTabCopyPin } from "../../state/repositoryScope";
 import { useRemoteOpenFailureBanner } from "./useRemoteOpenFailureBanner";
 import { APP_BANNER_PRIORITY, AppBannerHost, useAppBanner } from "../ui/notice";
@@ -247,21 +247,15 @@ const GITHUB_STATUS_REVALIDATE_DELAY_MS = 750;
 /** Tab scopes whose last GitHub status the shell keeps for a switch back. */
 const GITHUB_STATUS_KEPT_SCOPES = 16;
 
-/** For `useSyncExternalStore`: the shell renders again when the account becomes known or changes. */
-function subscribeAccountScope(onChange: () => void): () => void {
-  return onAccountScope(() => onChange());
-}
+/**
+ * What names the GitHub status on screen: its key, and whether it may be kept
+ * for a switch back (false while the account is not known: shown, never kept).
+ */
+type GithubStatusIdentity = { key: string; keep: boolean };
 
-/** Leads the identity of a status read while the account is not known: shown, never kept. */
-const UNKEPT_GITHUB_STATUS_PREFIX = "\u0000unkept\n";
-
-function isKeptGithubStatusKey(key: string | null): key is string {
-  return key != null && !key.startsWith(UNKEPT_GITHUB_STATUS_PREFIX);
-}
-
-/** The status kept under `key`; none while the account is not known (a null or unkept key). */
-function readKeptGithubStatus(kept: ReadonlyMap<string, GitHubStatus>, key: string | null): GitHubStatus | null {
-  return isKeptGithubStatusKey(key) ? kept.get(key) ?? null : null;
+/** The status kept for `identity`; none for one that is never kept. */
+function readKeptGithubStatus(kept: ReadonlyMap<string, GitHubStatus>, identity: GithubStatusIdentity | null): GitHubStatus | null {
+  return identity?.keep ? kept.get(identity.key) ?? null : null;
 }
 
 function projectRouteStorageKey(projectRoot: string): string {
@@ -369,36 +363,37 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const githubStatusScope = `${projectBinding?.key ?? "bound"}:${currentProjectRoot ?? ""}`;
   // The account signed in here, so a sign-out or another account renders the
   // shell again with a new status identity.
-  const accountScopeNow = useSyncExternalStore(subscribeAccountScope, accountScope, accountScope);
+  const accountScopeNow = useAccountScope();
   // One identity for the GitHub status on screen: the account, the tab's copy
   // and folder, and the copy that reads GitHub for it. It names what is
   // rendered, what is kept and what a read's answer may replace, so a status
   // of one copy, reader or account is never shown for another. Null when no
   // status is read here. One key part joined by newlines: the scope and the
   // pin key contain ":", which `accountScopedKey` joins parts with.
-  const githubStatusIdentity = useMemo(
-    () => (githubReaderPin && currentProjectRoot && shouldLoadShellGithubStatus(location.pathname, isRemoteProject)
-      // The account not known yet: the live status still shows, under an
-      // identity that is never kept (`readKeptGithubStatus`, `rememberGithubStatus`).
-      ? accountScopedKey(`${githubStatusScope}\n${githubReaderPin.key}`)
-        ?? `${UNKEPT_GITHUB_STATUS_PREFIX}${githubStatusScope}\n${githubReaderPin.key}`
-      : null),
+  const githubStatusIdentity = useMemo((): GithubStatusIdentity | null => {
+    if (!githubReaderPin || !currentProjectRoot || !shouldLoadShellGithubStatus(location.pathname, isRemoteProject)) return null;
+    const scope = `${githubStatusScope}
+${githubReaderPin.key}`;
+    const accountKey = accountScopedKey(scope);
+    // The account not known yet: the live status still shows, never kept.
+    return accountKey ? { key: accountKey, keep: true } : { key: scope, keep: false };
+  },
     // accountScopeNow: `accountScopedKey` reads the account.
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [accountScopeNow, currentProjectRoot, githubReaderPin?.key, githubStatusScope, isRemoteProject, location.pathname],
   );
   /** The identity whose status `githubStatus` holds. */
-  const githubStatusIdentityRef = useRef<string | null>(null);
+  const githubStatusIdentityRef = useRef<GithubStatusIdentity | null>(null);
   const githubStatusByScopeRef = useRef(new Map<string, GitHubStatus>());
-  const rememberGithubStatus = useCallback((statusKey: string | null, status: GitHubStatus | null) => {
+  const rememberGithubStatus = useCallback((identity: GithubStatusIdentity | null, status: GitHubStatus | null) => {
     // The account is not known yet: nothing is kept.
-    if (!isKeptGithubStatusKey(statusKey)) return;
+    if (!identity?.keep) return;
     const kept = githubStatusByScopeRef.current;
     if (!status) {
-      kept.delete(statusKey);
+      kept.delete(identity.key);
       return;
     }
-    setBounded(kept, statusKey, status, GITHUB_STATUS_KEPT_SCOPES);
+    setBounded(kept, identity.key, status, GITHUB_STATUS_KEPT_SCOPES);
   }, []);
   // A sign-out or another account: the last account's statuses are never read
   // again (their keys name it); they leave memory too.
@@ -977,8 +972,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     let cancelled = false;
     const readerPin = githubReaderPinRef.current;
-    const statusKey = githubStatusIdentity;
-    if (!statusKey || !readerPin) {
+    const identity = githubStatusIdentity;
+    if (!identity || !readerPin) {
       githubStatusIdentityRef.current = null;
       setGithubStatus(null);
       return;
@@ -986,9 +981,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     // The last status this identity had, shown at once on a switch back; the
     // read below then revalidates it. One never read waits out the start-up
     // delay as before.
-    const known = readKeptGithubStatus(githubStatusByScopeRef.current, statusKey);
-    if (githubStatusIdentityRef.current !== statusKey) {
-      githubStatusIdentityRef.current = statusKey;
+    const known = readKeptGithubStatus(githubStatusByScopeRef.current, identity);
+    if (githubStatusIdentityRef.current?.key !== identity.key) {
+      githubStatusIdentityRef.current = identity;
       setGithubStatus(known);
     }
     const delayMs = known
@@ -1001,12 +996,12 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       void window.ade.github.getStatus({
         forceRefresh: false,
       }, readerPin).then((status) => {
-        if (cancelled || request !== githubStatusRequestRef.current || githubStatusIdentityRef.current !== statusKey) return;
-        rememberGithubStatus(statusKey, status);
+        if (cancelled || request !== githubStatusRequestRef.current || githubStatusIdentityRef.current?.key !== identity.key) return;
+        rememberGithubStatus(identity, status);
         setGithubStatus(status);
       }).catch(() => {
-        if (cancelled || request !== githubStatusRequestRef.current || githubStatusIdentityRef.current !== statusKey) return;
-        rememberGithubStatus(statusKey, null);
+        if (cancelled || request !== githubStatusRequestRef.current || githubStatusIdentityRef.current?.key !== identity.key) return;
+        rememberGithubStatus(identity, null);
         setGithubStatus(null);
       });
     }, delayMs);
@@ -1039,16 +1034,16 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     };
     const githubTimer = window.setTimeout(() => {
       const readerPin = githubReaderPinRef.current;
-      const statusKey = githubStatusIdentityRef.current;
-      if (!isCurrentContext() || !readerPin || !statusKey) return;
+      const identity = githubStatusIdentityRef.current;
+      if (!isCurrentContext() || !readerPin || !identity) return;
       const request = ++githubStatusRequestRef.current;
       void window.ade.github.getStatus({ forceRefresh: true }, readerPin).then((status) => {
-        if (!isCurrentContext() || request !== githubStatusRequestRef.current || githubStatusIdentityRef.current !== statusKey) return;
-        rememberGithubStatus(statusKey, status);
+        if (!isCurrentContext() || request !== githubStatusRequestRef.current || githubStatusIdentityRef.current?.key !== identity.key) return;
+        rememberGithubStatus(identity, status);
         setGithubStatus(status);
       }).catch(() => {
-        if (!isCurrentContext() || request !== githubStatusRequestRef.current || githubStatusIdentityRef.current !== statusKey) return;
-        rememberGithubStatus(statusKey, null);
+        if (!isCurrentContext() || request !== githubStatusRequestRef.current || githubStatusIdentityRef.current?.key !== identity.key) return;
+        rememberGithubStatus(identity, null);
         setGithubStatus(null);
       });
     }, GITHUB_STATUS_RECONNECT_DELAY_MS);
@@ -1066,19 +1061,18 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     const readerPin = githubReaderPinRef.current;
     if (!readerPin) return;
     const off = window.ade.github?.onStatusChanged?.((status) => {
-      // The identity on screen; none (no status read here, the account not
-      // known yet) means nothing to replace.
-      const statusKey = githubStatusIdentityRef.current;
-      if (!statusKey || !currentProjectRoot || !shouldLoadShellGithubStatus(location.pathname, isRemoteProject)) return;
+      // The identity on screen; none (no status read here) means nothing to replace.
+      const identity = githubStatusIdentityRef.current;
+      if (!identity || !currentProjectRoot || !shouldLoadShellGithubStatus(location.pathname, isRemoteProject)) return;
       const request = ++githubStatusRequestRef.current;
       if (!isRemoteProject) {
-        rememberGithubStatus(statusKey, status);
+        rememberGithubStatus(identity, status);
         setGithubStatus(status);
         return;
       }
       void window.ade.github.getStatus(undefined, readerPin).then((boundStatus) => {
-        if (cancelled || request !== githubStatusRequestRef.current || githubStatusIdentityRef.current !== statusKey) return;
-        rememberGithubStatus(statusKey, boundStatus);
+        if (cancelled || request !== githubStatusRequestRef.current || githubStatusIdentityRef.current?.key !== identity.key) return;
+        rememberGithubStatus(identity, boundStatus);
         setGithubStatus(boundStatus);
       }).catch((error: unknown) => {
         if (!cancelled && request === githubStatusRequestRef.current) captureError(error, { fingerprint: ["github", "bound-status-refresh"] });
@@ -1167,7 +1161,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   // the scope the window just left.
   const shownGithubStatus = githubStatusIdentity == null
     ? null
-    : githubStatusIdentityRef.current === githubStatusIdentity
+    : githubStatusIdentityRef.current?.key === githubStatusIdentity.key
       ? githubStatus
       : readKeptGithubStatus(githubStatusByScopeRef.current, githubStatusIdentity);
 

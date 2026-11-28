@@ -103,10 +103,12 @@ import {
   laneGithubPrRowsByPin,
   lanePrRowsByPin,
   revalidateLanePrRows,
+  pinReadTicket,
   usePinKeyedCachedState,
 } from "./lanePinKeyedState";
 import { useGatedReadEffect, usePageReadGate } from "../app/pageReadGate";
 import { usePageKeydown } from "../app/usePageKeydown";
+import { useAccountOwnedDropEpoch } from "../../state/accountOwnedCaches";
 import { logRendererDebugEvent } from "../../lib/debugLog";
 import { shouldRefreshSessionListForChatEvent } from "../../lib/chatSessionEvents";
 import { useLaneListInvalidation } from "../../hooks/useLaneListInvalidation";
@@ -229,6 +231,8 @@ export function LanesPage({ active = true }: { active?: boolean } = {}) {
   // no read; longer, its reads run again behind the view (`pageReadGate.tsx`,
   // provided by the kept-page wrapper in `App.tsx`).
   const pageReadGate = usePageReadGate();
+  // Moves when another machine's data was dropped on an account change: the reads run again.
+  const accountDropEpoch = useAccountOwnedDropEpoch();
   const activeRef = useRef(active);
   activeRef.current = active;
   const appStore = useAppStoreApi();
@@ -776,8 +780,8 @@ export function LanesPage({ active = true }: { active?: boolean } = {}) {
       requestId === lanePrTagsRequestRef.current
       && getActiveProjectRoot() === startedRoot;
     const pin = tabLanePinRef.current;
-    // The copy this read is for: its answer is written under that copy only.
-    const pinKey = pin?.key ?? null;
+    // The copy and account this read is for: its answer is written for them only.
+    const readFor = pinReadTicket(pin?.key ?? null);
     const listOptions = { projectRoot: startedRoot, pin, bindingKey: appStore.getState().projectBinding?.key ?? null };
     try {
       // The chips on screen are the last known ones; this read revalidates
@@ -788,7 +792,7 @@ export function LanesPage({ active = true }: { active?: boolean } = {}) {
       if (options?.refreshMapped === true) invalidatePrListCache(listOptions);
       const prs = await revalidateLanePrRows(listOptions);
       if (!stillCurrent()) return;
-      setLanePrTags(prs, pinKey);
+      setLanePrTags(prs, readFor);
       if (options?.refreshMapped !== true) return;
 
       // Refresh only rows that can render in a lane's PR chip. PR history
@@ -804,7 +808,7 @@ export function LanesPage({ active = true }: { active?: boolean } = {}) {
         const refreshed = await refreshPrsCoalesced({ prIds: matchedPrIds }, { projectRoot: startedRoot, pin });
         if (!stillCurrent()) return;
         const refreshedById = new Map(refreshed.map((pr) => [pr.id, pr] as const));
-        setLanePrTags(prs.map((pr) => refreshedById.get(pr.id) ?? pr), pinKey);
+        setLanePrTags(prs.map((pr) => refreshedById.get(pr.id) ?? pr), readFor);
       } catch {
         // Keep the immediate local rows visible; the GitHub snapshot below
         // still has a chance to provide terminal state for branch-matched PRs.
@@ -823,6 +827,7 @@ export function LanesPage({ active = true }: { active?: boolean } = {}) {
     // The snapshot read names the tab's copy; the binding key keeps the old cache scope.
     const startedBindingKey = appStore.getState().projectBinding?.key ?? null;
     const startedPin = tabLanePinRef.current;
+    const readFor = pinReadTicket(startedPin?.key ?? null);
     // The root alone does not identify the machine: two machines can show a
     // checkout at the same path, and this answer belongs to the one that was
     // bound when the read started.
@@ -839,7 +844,7 @@ export function LanesPage({ active = true }: { active?: boolean } = {}) {
         { projectRoot: startedRoot, bindingKey: startedBindingKey, pin: startedPin },
       );
       if (!stillCurrent()) return false;
-      setLaneGithubPrTags(snapshot.repoPullRequests, startedPin?.key ?? null);
+      setLaneGithubPrTags(snapshot.repoPullRequests, readFor);
       return true;
     } catch {
       if (!stillCurrent()) return false;
@@ -956,7 +961,7 @@ export function LanesPage({ active = true }: { active?: boolean } = {}) {
       lanePrTagsRequestRef.current += 1;
       laneGithubPrTagsRequestRef.current += 1;
     };
-  }, [refreshLanePrTags, refreshLaneGithubPrTags, activeProjectRoot, lanePrBranchSignature, tabLanePinKey], active);
+  }, [refreshLanePrTags, refreshLaneGithubPrTags, activeProjectRoot, lanePrBranchSignature, tabLanePinKey, accountDropEpoch], active);
 
   useEffect(() => {
     if (!active || !activeProjectRoot || document.visibilityState !== "visible") return;
@@ -998,7 +1003,7 @@ export function LanesPage({ active = true }: { active?: boolean } = {}) {
     return window.ade.prs.onEvent((event) => {
       if (event.type === "prs-updated") {
         lanePrTagsRequestRef.current += 1;
-        setLanePrTags(event.prs, pin.key);
+        setLanePrTags(event.prs, pinReadTicket(pin.key));
         // The shared 30 s list copy is older than this event: the next read asks again.
         invalidatePrListCache({
           projectRoot: getActiveProjectRoot(),
@@ -1061,11 +1066,12 @@ export function LanesPage({ active = true }: { active?: boolean } = {}) {
         pageReadGate?.noteSkipped();
         return;
       }
+      const readFor = pinReadTicket(pin.key);
       void window.ade.prs.refresh({ prIds }, pin)
         .then((refreshed) => {
           if (getActiveProjectRoot() !== startedRoot) return;
           if (refreshed.length === 0) return;
-          setLanePrTags((current) => mergePrSummariesById(current, refreshed), pin.key);
+          setLanePrTags((current) => mergePrSummariesById(current, refreshed), readFor);
         })
         .catch(() => {
           // Background PR refresh is opportunistic; the normal PR poller remains the fallback.

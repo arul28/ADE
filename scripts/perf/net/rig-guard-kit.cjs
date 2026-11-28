@@ -2,6 +2,9 @@
 // child process, and, in an Electron main process (the rig app), one request filter on its sessions.
 "use strict";
 const childProcess = require("node:child_process");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
 const util = require("node:util");
 
 /**
@@ -293,4 +296,87 @@ function installElectronFilter(electron) {
   void electron.app.whenReady().then(() => install(electron.session.defaultSession));
 }
 
-module.exports = { wrapFileCalls, wrapShellCalls, blockElectronUrls, launchesOf, launchesOfExecLine, programName, standInOptions };
+/**
+ * A guard's report: each blocked attempt as one JSON line on stderr (`[tag] {…}`) and, when `logPath` is set, in that
+ * file, so a run can prove nothing went out and see what tried. Never throws into the host.
+ */
+function createReporter(tag, logPath, detailMax = 200) {
+  return function report(kind, detail) {
+    const line = JSON.stringify({ at: new Date().toISOString(), pid: process.pid, blocked: kind, detail: String(detail).slice(0, detailMax) });
+    try { process.stderr.write(`[${tag}] ${line}\n`); } catch { /* closed */ }
+    if (logPath) try { fs.appendFileSync(logPath, `${line}\n`); } catch { /* never break the host */ }
+  };
+}
+
+/**
+ * A path as the file system names it: symlinks and junctions resolved (for the part that exists), and, on Windows
+ * and macOS, case folded, so `C:\Rig` and `c:\rig` are one place.
+ */
+function canonicalPath(target) {
+  let existing = path.resolve(target);
+  const missing = [];
+  while (!fs.existsSync(existing)) {
+    const parent = path.dirname(existing);
+    if (parent === existing) break;
+    missing.unshift(path.basename(existing));
+    existing = parent;
+  }
+  let real = existing;
+  try { real = fs.realpathSync.native(existing); } catch { /* keep the resolved path */ }
+  const full = path.join(real, ...missing);
+  return process.platform === "win32" || process.platform === "darwin" ? full.toLowerCase() : full;
+}
+
+/** One path is the other or inside it (both canonical). */
+function pathsOverlap(a, b) {
+  const inside = (child, parent) => child.startsWith(parent.endsWith(path.sep) ? parent : parent + path.sep);
+  return a === b || inside(a, b) || inside(b, a);
+}
+
+/**
+ * Every real ADE home on this computer, by the names the product gives them (machineLayout.ts `adeHomeForChannel`,
+ * syncHostSingleton.ts's old Beta channel): `~/.ade` (Stable, and Beta as an update track), `~/.ade-alpha`, the
+ * removed Beta package's `~/.ade-beta`, and the caller's own `ADE_HOME` (read before any script scrubs `ADE_*`).
+ */
+function realAdeHomes(env = process.env) {
+  const homes = [".ade", ".ade-alpha", ".ade-beta"].map((name) => [path.join(os.homedir(), name), `~/${name}`]);
+  if (env.ADE_HOME && env.ADE_HOME.trim()) homes.push([path.resolve(env.ADE_HOME.trim()), `ADE_HOME (${env.ADE_HOME.trim()})`]);
+  return homes;
+}
+
+function registeredProjectRoots(adeHome) {
+  try {
+    const registry = JSON.parse(fs.readFileSync(path.join(adeHome, "projects.json"), "utf8"));
+    return (Array.isArray(registry?.projects) ? registry.projects : []).map((project) => project?.rootPath).filter((root) => typeof root === "string" && root);
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Throws unless `target` is a path a measurement script may delete and write: it must not be or contain the real home,
+ * nor overlap (be, contain or lie inside) any real ADE home (`realAdeHomes`), any project registered in one of their
+ * `projects.json`, or any of `extra` (`[path, label]`: the repo worktree, a copy's source). Checked before the first
+ * removal, by canonical paths.
+ */
+function assertScratchPath(target, { label = "the scratch path", extra = [], env = process.env } = {}) {
+  const scratch = canonicalPath(target);
+  const home = canonicalPath(os.homedir());
+  if (scratch === home || home.startsWith(scratch.endsWith(path.sep) ? scratch : scratch + path.sep)) {
+    throw new Error(`${label} ${target} is or contains the real home; refusing to delete or write anything`);
+  }
+  const homes = realAdeHomes(env);
+  const forbidden = [
+    ...homes,
+    ...homes.flatMap(([adeHome, name]) => registeredProjectRoots(adeHome).map((root) => [root, `the project ${root} registered in ${name}`])),
+    ...extra,
+  ];
+  for (const [place, placeLabel] of forbidden) {
+    if (pathsOverlap(scratch, canonicalPath(place))) throw new Error(`${label} ${target} overlaps ${placeLabel}; refusing to delete or write anything`);
+  }
+}
+
+module.exports = {
+  wrapFileCalls, wrapShellCalls, blockElectronUrls, launchesOf, launchesOfExecLine, programName, standInOptions,
+  createReporter, canonicalPath, pathsOverlap, assertScratchPath,
+};

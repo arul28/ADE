@@ -1213,6 +1213,7 @@ import type {
   SearchQueryResult,
   SearchRebuildResult,
   AdeUsagePriceOverrides,
+  FailedFrontSummary,
 } from "../shared/types";
 import type {
   ApiCredentialGetArgs,
@@ -1835,9 +1836,9 @@ declare global {
           options?: { frontOnFailure?: OpenProjectBinding | null },
         ) => Promise<OpenProjectBinding>;
         /** The tab in front whose own open failed (the preload owns it); null when none. Desktop only. */
-        failedFront?: () => { bindingKey: string; message: string } | null;
+        failedFront?: () => FailedFrontSummary | null;
         /** Hears the failed front change; answers the unsubscribe. Desktop only. */
-        onFailedFrontChanged?: (cb: (front: { bindingKey: string; message: string } | null) => void) => () => void;
+        onFailedFrontChanged?: (cb: (front: FailedFrontSummary | null) => void) => () => void;
         callAction: (
           id: string,
           projectId: string,

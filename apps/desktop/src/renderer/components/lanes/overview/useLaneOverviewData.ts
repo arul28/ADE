@@ -24,11 +24,19 @@ import { readLaneSyncStatusShared } from "../laneGitListCache";
 import { setBounded } from "../../../../shared/boundedMap";
 import { useGatedReadEffect } from "../../app/pageReadGate";
 import {
+  deleteAccountOwnedKeys,
+  isAccountOwnedCopyKey,
+  registerAccountOwnedCache,
+  useAccountOwnedDropEpoch,
+} from "../../../state/accountOwnedCaches";
+import { accountReadStamp, isAccountReadCurrent, type AccountReadStamp } from "../../../state/accountScopedStorage";
+import {
   EMPTY_LANE_GITHUB_PR_ROWS,
   EMPTY_LANE_PR_ROWS,
   laneGithubPrRowsByPin,
   lanePrRowsByPin,
   revalidateLanePrRows,
+  pinReadTicket,
   usePinKeyedCachedState,
 } from "../lanePinKeyedState";
 import {
@@ -126,6 +134,7 @@ export function useLaneOverviewPrs(
   pinRef.current = pin;
   const prs = foreignPrs ?? boundPrs;
   const githubPrs = isForeign ? NO_GITHUB_PRS : boundGithubPrs;
+  const accountDropEpoch = useAccountOwnedDropEpoch();
 
   // The reads: on open, then again only when the page's read gate says so (a
   // show after more than the fresh window), not on every show.
@@ -133,21 +142,22 @@ export function useLaneOverviewPrs(
     const tabPin = pinRef.current;
     if (isForeign || !tabPin || !window.ade?.prs) return;
     let cancelled = false;
+    const readFor = pinReadTicket(tabPin.key);
     void revalidateLanePrRows({ projectRoot, pin: tabPin, bindingKey: projectBindingKey })
       .then((list) => {
-        if (!cancelled) setPrs(list, tabPin.key);
+        if (!cancelled) setPrs(list, readFor);
       })
       .catch(() => {});
     void getGitHubSnapshotCoalesced({}, { projectRoot, bindingKey: projectBindingKey, pin: tabPin })
       .then((snapshot) => {
-        if (!cancelled) setGithubPrs(snapshot?.repoPullRequests ?? [], tabPin.key);
+        if (!cancelled) setGithubPrs(snapshot?.repoPullRequests ?? [], readFor);
       })
       .catch(() => {});
     return () => {
       cancelled = true;
     };
-    // `pinKey` carries the pin's identity.
-  }, [isForeign, projectRoot, projectBindingKey, pinKey], active, !isForeign && pinKey != null);
+    // `pinKey` carries the pin's identity; an account change reads again.
+  }, [isForeign, projectRoot, projectBindingKey, pinKey, accountDropEpoch], active, !isForeign && pinKey != null);
 
   // The PR feed: while the page is shown only (no listener while parked).
   useEffect(() => {
@@ -156,10 +166,11 @@ export function useLaneOverviewPrs(
     let cancelled = false;
     const unsubscribe = window.ade.prs.onEvent((event) => {
       if (event.type !== "prs-updated") return;
-      setPrs(event.prs, tabPin.key);
+      const readFor = pinReadTicket(tabPin.key);
+      setPrs(event.prs, readFor);
       void getGitHubSnapshotCoalesced({}, { projectRoot, bindingKey: projectBindingKey, pin: tabPin })
         .then((snapshot) => {
-          if (!cancelled) setGithubPrs(snapshot?.repoPullRequests ?? [], tabPin.key);
+          if (!cancelled) setGithubPrs(snapshot?.repoPullRequests ?? [], readFor);
         })
         .catch(() => {});
     }, tabPin);
@@ -206,6 +217,15 @@ export function useLaneOverviewPrs(
 type DetailEntry<T> = { token: string; value: T };
 const MAX_DETAIL_ENTRIES = 24;
 
+/**
+ * Whether an answer read under `readFor` may still be kept for `key`: always
+ * for this computer's own copy; for another machine's, only while the account
+ * it was read under is still the one signed in.
+ */
+function answerStillOwned(key: string, readFor: AccountReadStamp): boolean {
+  return !isAccountOwnedCopyKey(key) || isAccountReadCurrent(readFor);
+}
+
 function createDetailCache<T>() {
   const entries = new Map<string, DetailEntry<T>>();
   return {
@@ -214,8 +234,14 @@ function createDetailCache<T>() {
       const entry = entries.get(key);
       return entry && entry.token === token ? entry.value : undefined;
     },
-    write(key: string, token: string, value: T): void {
+    /** `readFor`: the account stamp taken when the read started. */
+    write(key: string, token: string, value: T, readFor: AccountReadStamp): void {
+      if (!answerStillOwned(key, readFor)) return;
       setBounded(entries, key, { token, value }, MAX_DETAIL_ENTRIES);
+    },
+    /** Another machine's entries (a sign-out or another account). */
+    dropAccountOwned(): void {
+      deleteAccountOwnedKeys(entries);
     },
   };
 }
@@ -228,6 +254,18 @@ const commitsCache = createDetailCache<GitCommitSummary[]>();
 const sessionsCache = createDetailCache<{ chats: AgentChatSessionSummary[]; terminals: TerminalSessionSummary[] }>();
 const upstreamCache = createDetailCache<GitUpstreamSyncStatus | null>();
 const operationsCache = createDetailCache<OperationRecord[]>();
+
+// A sign-out or another account: what was read through another machine's
+// copy goes. The PR detail and the trailer providers are keyed by PR and by
+// commit, not always by copy, so they go whole.
+registerAccountOwnedCache("lanes: overview detail (commits, sessions, upstream, operations, PR detail, trailers)", () => {
+  commitsCache.dropAccountOwned();
+  sessionsCache.dropAccountOwned();
+  upstreamCache.dropAccountOwned();
+  operationsCache.dropAccountOwned();
+  prDetailCache.clear();
+  trailerProviderCache.clear();
+});
 
 /* ───────────────────────── Commits ───────────────────────── */
 
@@ -300,12 +338,13 @@ export function useLaneCommits(
       return;
     }
     let cancelled = false;
+    const account = accountReadStamp();
     // The rows carry each commit's Co-authored-by trailers from the same
     // `git log`, so the trailer pass below reads no message for a commit whose
     // trailers name an agent.
     void window.ade.git.listRecentCommits({ laneId, limit, includeCoAuthors: true }, pin)
       .then((rows) => {
-        if (cancelled) return;
+        if (cancelled || !answerStillOwned(pin.key, account)) return;
         for (const row of rows) {
           // Only a hit is final. git reads trailers from the message's last
           // block only, so a commit without one still gets the full-message
@@ -314,7 +353,7 @@ export function useLaneCommits(
           if (provider && !trailerProviderCache.has(row.sha)) trailerProviderCache.set(row.sha, provider);
         }
         const key = laneDetailKey(pin, laneId);
-        if (key) commitsCache.write(key, branchKey, rows);
+        if (key) commitsCache.write(key, branchKey, rows, account);
         setCommits(rows);
         setLoaded(true);
       })
@@ -340,12 +379,13 @@ export function useLaneCommits(
       .filter((commit) => !trailerProviderCache.has(commit.sha));
     if (pending.length === 0) return;
     let cancelled = false;
+    const account = accountReadStamp();
     void (async () => {
       for (const commit of pending) {
-        if (cancelled) return;
+        if (cancelled || !answerStillOwned(pin.key, account)) return;
         const message = await window.ade.git.getCommitMessage({ laneId, commitSha: commit.sha }, pin)
           .catch(() => null);
-        if (message == null) continue;
+        if (message == null || !answerStillOwned(pin.key, account)) continue;
         trailerProviderCache.set(commit.sha, parseCoAuthorProvider(message));
       }
       if (!cancelled) setTrailerVersion((value) => value + 1);
@@ -445,6 +485,7 @@ export function useLaneSessions(
     if (!laneId || !pin) return;
     const requestId = ++requestRef.current;
     const key = detailKey;
+    const account = accountReadStamp();
     void Promise.all([
       window.ade.agentChat.list({ laneId, includeArchived: true }, pin).catch(() => []),
       // The session cache is keyed for the tab's machine only.
@@ -454,7 +495,8 @@ export function useLaneSessions(
       ).catch(() => []),
     ]).then(([chats, terminals]) => {
       if (requestId !== requestRef.current) return;
-      if (key) sessionsCache.write(key, "", { chats, terminals });
+      if (!answerStillOwned(pin.key, account)) return;
+      if (key) sessionsCache.write(key, "", { chats, terminals }, account);
       setState({ laneId, pinKey, chats, terminals });
     });
     // `pinKey` carries the pin's identity.
@@ -496,11 +538,13 @@ export function useLaneUpstream(
   useGatedReadEffect(() => {
     if (!laneId || !pin) return;
     let cancelled = false;
+    const account = accountReadStamp();
     // Shared with the Git pane's read of the same lane at the same moment
     // (`readLaneSyncStatusShared`): opening a lane asked for it twice.
     readLaneSyncStatusShared(laneId, pin)
       .then((next) => {
-        if (laneKey) upstreamCache.write(laneKey, branchToken, next);
+        if (!answerStillOwned(pin.key, account)) return;
+        if (laneKey) upstreamCache.write(laneKey, branchToken, next, account);
         if (!cancelled) setState({ laneKey, status: next });
       })
       .catch(() => { if (!cancelled) setState({ laneKey, status: null }); });
@@ -626,8 +670,11 @@ export function useLanePrDetail(
     if (cached) setState({ key, detail: cached, loaded: true });
     if (cached && cached.token === token && Date.now() - cached.at < PR_DETAIL_FRESH_MS) return;
     let cancelled = false;
+    const account = accountReadStamp();
     // `key` already carries the pin, so the ref is current for this key.
     void readPrDetail(current, cached, pinRef.current, readerPinRef.current).then((detail) => {
+      // Read before an account change: not this account's.
+      if (!isAccountReadCurrent(account)) return;
       rememberPrDetail(key, { ...detail, token, at: Date.now() });
       if (!cancelled) setState({ key, detail, loaded: true });
     });
@@ -670,9 +717,11 @@ export function useLaneOperations(
     }
     let cancelled = false;
     const key = detailKey;
+    const account = accountReadStamp();
     void window.ade.history.listOperations({ laneId, limit: OPERATION_LIMIT }, pin)
       .then((rows) => {
-        if (key) operationsCache.write(key, "", rows);
+        if (!answerStillOwned(pin.key, account)) return;
+        if (key) operationsCache.write(key, "", rows, account);
         if (!cancelled) setOperations({ key, rows });
       })
       .catch(() => {

@@ -103,7 +103,7 @@ import { CloudAsleepChecks } from "./remoteCloudAsleepChecks";
 import type { RemoteTargetRegistry } from "./remoteTargetRegistry";
 import { DesktopPairedMachineStore } from "./syncPairedMachineStore";
 import { parseRemoteRuntimePairingInput } from "./pairingInput";
-import { classifyPairedRuntimeEndpoint } from "./pairedRuntimeRoutes";
+import { classifyPairedRuntimeEndpoint, PAIRED_RUNTIME_HANDSHAKE_TIMEOUT_MS } from "./pairedRuntimeRoutes";
 import {
   findDiscoveredRuntimeForTargetInput,
   sshRoutesForDiscoveredRuntime,
@@ -211,6 +211,14 @@ type RemoteConnectionServiceOptions = {
 };
 
 const WOKEN_MACHINE_RETRY_MS = 1_500;
+/**
+ * The longest a connect may show "connecting": a cloud computer's wake and its woken-machine wait
+ * (WOKEN_MACHINE_CONNECT_WAIT_MS), the last attempt's initialize and projects list
+ * (PAIRED_RUNTIME_HANDSHAKE_TIMEOUT_MS each), and 45 s for the account token, the socket and the hello.
+ * Every step has its own timer; this caps their sum, so no path (an account read, a wake, a route that opens and
+ * never answers) leaves a machine "connecting" for good. 150 s.
+ */
+const CONNECTING_STATUS_DEADLINE_MS = WOKEN_MACHINE_CONNECT_WAIT_MS + 2 * PAIRED_RUNTIME_HANDSHAKE_TIMEOUT_MS + 45_000;
 /**
  * How often a cloud computer found asleep is asked about again, so one that
  * something else woke (a timer, the phone) reconnects by itself. No dial goes
@@ -488,6 +496,8 @@ function isRetriableAfterSleep(
 
 export class RemoteConnectionService {
   private readonly statusById = new Map<string, StatusPatch>();
+  /** The newest connect per machine: only its CONNECTING_STATUS_DEADLINE_MS may end "connecting". */
+  private readonly latestConnectAttemptById = new Map<string, object>();
   /** Measured round trips and drops per machine, for slow-connection mode. */
   private readonly slowLinkMeasures = new Map<string, SlowLinkMeasure>();
   private readonly linkSummaries = new Map<string, LinkSummaryPeriod>();
@@ -1216,6 +1226,7 @@ export class RemoteConnectionService {
     this.personFixAccountByTargetId.delete(targetId);
     this.personFixReleasedFailureByTargetId.delete(targetId);
     this.statusById.delete(targetId);
+    this.latestConnectAttemptById.delete(targetId);
     this.slowLinkMeasures.delete(targetId);
     this.linkSummaries.delete(targetId);
     const removed = this.registry.remove(targetId);
@@ -1409,6 +1420,21 @@ export class RemoteConnectionService {
     this.mergeStatus(target.id, quietRedial || reusesOpenLink
       ? { lastAttemptedAt: Date.now() }
       : { state: "connecting", lastAttemptedAt: Date.now(), lastError: null });
+    // "connecting" ends by CONNECTING_STATUS_DEADLINE_MS whatever the dial is waiting on (a wake, an account
+    // token, a route): the windows read a machine in "connecting" as still coming back and keep its rows. The
+    // dial itself goes on; if it lands later, the status turns connected then.
+    const attempt = {};
+    this.latestConnectAttemptById.set(target.id, attempt);
+    const connectingDeadline = quietRedial || reusesOpenLink ? null : setTimeout(() => {
+      if (this.latestConnectAttemptById.get(target.id) !== attempt) return;
+      if (this.statusById.get(target.id)?.state !== "connecting") return;
+      if (!this.isDisconnectGenerationCurrent(target.id, disconnectGeneration)) return;
+      this.mergeStatus(target.id, {
+        state: "error",
+        ...errorStatusPatch(new Error(`${target.name} did not finish connecting within ${Math.round(CONNECTING_STATUS_DEADLINE_MS / 1000)} s.`)),
+      });
+    }, CONNECTING_STATUS_DEADLINE_MS);
+    connectingDeadline?.unref?.();
     try {
       // Asked even with a pool entry: a sleeping box's relay tunnel can look
       // open until a call times out. Only cloud boxes cost a lookup.
@@ -1476,8 +1502,10 @@ export class RemoteConnectionService {
       this.endDropRecovery(connectedResult.target.id);
       this.pairedFallbackSshTrustByTargetId.delete(connectedResult.target.id);
       if (explicit && !unattended) this.explicitlyConnectedTargetIds.add(connectedResult.target.id);
+      if (connectingDeadline) clearTimeout(connectingDeadline);
       return connectedResult;
     } catch (error) {
+      if (connectingDeadline) clearTimeout(connectingDeadline);
       if (!this.isDisconnectGenerationCurrent(target.id, disconnectGeneration)) {
         throw error;
       }

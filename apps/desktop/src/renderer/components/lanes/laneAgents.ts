@@ -21,6 +21,13 @@ import { selectActiveProjectRoot, useAppStore } from "../../state/appStore";
 import { cacheScopePin } from "../../lib/tabBindingKey";
 import { setBounded } from "../../../shared/boundedMap";
 import { isFreshSince } from "../../lib/parkedFreshness";
+import { accountReadStamp, isAccountReadCurrent } from "../../state/accountScopedStorage";
+import {
+  deleteAccountOwnedKeys,
+  isAccountOwnedCopyKey,
+  registerAccountOwnedCache,
+  useAccountOwnedDropEpoch,
+} from "../../state/accountOwnedCaches";
 
 /**
  * Unified live state for an agent row, glanceable at a list level.
@@ -248,6 +255,7 @@ type KeptRoster = {
 };
 const keptRosters = new Map<string, KeptRoster>();
 const MAX_KEPT_ROSTERS = 8;
+registerAccountOwnedCache("lanes: agent rosters by copy", () => deleteAccountOwnedKeys(keptRosters));
 
 function keptRoster(pinKey: string | null, laneKey: string): KeptRoster | null {
   if (!pinKey || !laneKey) return null;
@@ -365,6 +373,7 @@ export function useLaneAgents(laneIds: string[], pin: OpenProjectBinding | null,
         const staleIds = [...staleChatIdsRef.current];
         fullRefreshDueRef.current = false;
         staleChatIdsRef.current = new Set();
+        const account = accountReadStamp();
         const [chat, cli] = await Promise.all([
           window.ade.agentChat.list(full ? {} : { sessionIds: staleIds }, listPin).catch(() => null),
           // The session cache is keyed for the tab's machine only.
@@ -373,9 +382,13 @@ export function useLaneAgents(laneIds: string[], pin: OpenProjectBinding | null,
             : listSessionsCached({ limit: 500 }, undefined, listPin)
           ).catch(() => []),
         ]);
-        // Another copy's lanes are on screen now: this answer is the last
-        // copy's, and is not written into this one's roster.
-        if (pinRef.current?.key !== listPin.key) {
+        // Another copy's lanes are on screen now, or another account signed
+        // in: this answer is the last copy's (or account's), and is not
+        // written into this one's roster.
+        if (
+          pinRef.current?.key !== listPin.key
+          || (isAccountOwnedCopyKey(listPin.key) && !isAccountReadCurrent(account))
+        ) {
           movedToAnotherCopy = true;
           fullRefreshDueRef.current = true;
           break;
@@ -440,6 +453,22 @@ export function useLaneAgents(laneIds: string[], pin: OpenProjectBinding | null,
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [commit, laneKey, pinKey]);
   latestRefreshRef.current = refresh;
+
+  // A sign-out or another account: another machine's roster on screen goes
+  // (its kept copy went with `accountOwnedCaches.ts`), and is read again.
+  const dropEpoch = useAccountOwnedDropEpoch();
+  const seenDropEpochRef = useRef(dropEpoch);
+  useEffect(() => {
+    if (seenDropEpochRef.current === dropEpoch) return;
+    seenDropEpochRef.current = dropEpoch;
+    if (!isAccountOwnedCopyKey(pinKey)) return;
+    chatsByIdRef.current = new Map();
+    staleChatIdsRef.current = new Set();
+    fullRefreshDueRef.current = true;
+    byLaneRef.current = EMPTY_LANE_AGENTS;
+    setByLane(EMPTY_LANE_AGENTS);
+    if (activeRef.current) void refresh();
+  }, [dropEpoch, pinKey, refresh]);
 
   useEffect(() => {
     // Re-run when the active project changes; listSessionsCached keys by active project.

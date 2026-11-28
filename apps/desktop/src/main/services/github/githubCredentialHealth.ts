@@ -10,11 +10,9 @@ import type {
 } from "../../../shared/types";
 import {
   githubRateLimitRetryAtMs,
-  noteGithubCredentialAnswered,
-  noteGithubCredentialRefused,
   readGitHubRateLimitState,
-  type GithubCredentialKeys,
 } from "./githubRateLimit";
+import { noteGithubCredentialAnswered, noteGithubCredentialRefused } from "./githubReadWatch";
 import {
   GITHUB_OPERATION_CREDENTIAL_PRECEDENCE,
   githubOperationCredentialCapabilities,
@@ -130,20 +128,17 @@ export function githubUserIdFromMessage(message: string | null | undefined): str
   return /\buser ID (\d+)/i.exec(message ?? "")?.[1] ?? null;
 }
 
-/** Who a credential is known to act as on GitHub; either part may be unknown. */
-export type GithubCredentialIdentity = { login: string | null; userId: string | null };
+/**
+ * Who a credential acts as on GitHub, as far as ADE knows: `token:<digest>`
+ * always, `login:<login>` and `id:<user id>` once GitHub has named them.
+ * Compare two only with `knownSameGithubUser` / `knownDifferentGithubUsers`.
+ */
+export type GithubCredentialKeys = readonly string[];
 
-export function githubCredentialIdentity(candidate: GithubCredentialCandidate): GithubCredentialIdentity {
+export function githubCredentialKeys(candidate: GithubCredentialCandidate): GithubCredentialKeys {
   const health = healthFor(candidate);
-  return {
-    login: normalizedLogin(candidate.userLogin ?? health?.userLogin),
-    userId: health?.userId ?? null,
-  };
-}
-
-/** The keys a watched read records for a credential (see `GithubCredentialKeys`). */
-function githubCredentialKeys(candidate: GithubCredentialCandidate): GithubCredentialKeys {
-  const { login, userId } = githubCredentialIdentity(candidate);
+  const login = normalizedLogin(candidate.userLogin ?? health?.userLogin);
+  const userId = health?.userId ?? null;
   return [
     `token:${githubCredentialTokenDigest(candidate.token)}`,
     ...(login ? [`login:${login}`] : []),
@@ -151,19 +146,40 @@ function githubCredentialKeys(candidate: GithubCredentialCandidate): GithubCrede
   ];
 }
 
-/**
- * True only when the two are known to be different GitHub users. A spent
- * quota belongs to the user, so another credential is worth trying only when
- * it is known to be someone else: an unknown one on the same machine is, in
- * practice, the same person (gh, a pasted token, the environment).
+const keyOf = (keys: GithubCredentialKeys, kind: "token" | "login" | "id"): string | null =>
+  keys.find((key) => key.startsWith(`${kind}:`)) ?? null;
+
+/*
+ * The two questions below each answer true only when ADE is sure, so with
+ * too little known both answer false. The user id decides when both carry
+ * one, else the login.
  */
-export function githubCredentialsAreDifferentUsers(
-  left: GithubCredentialIdentity,
-  right: GithubCredentialIdentity,
-): boolean {
-  if (left.userId && right.userId) return left.userId !== right.userId;
-  if (left.login && right.login) return left.login !== right.login;
-  return false;
+
+/**
+ * Known to be the same GitHub user: the same token, or the same user id or
+ * login. A saved answer is replayed only to the same user, so an unknown one
+ * is never the same.
+ */
+export function knownSameGithubUser(left: GithubCredentialKeys, right: GithubCredentialKeys): boolean {
+  const token = keyOf(left, "token");
+  if (token && token === keyOf(right, "token")) return true;
+  const [leftId, rightId] = [keyOf(left, "id"), keyOf(right, "id")];
+  if (leftId && rightId) return leftId === rightId;
+  const [leftLogin, rightLogin] = [keyOf(left, "login"), keyOf(right, "login")];
+  return Boolean(leftLogin && rightLogin && leftLogin === rightLogin);
+}
+
+/**
+ * Known to be different GitHub users. A spent quota belongs to the user, so
+ * another credential is worth trying only when it is known to be someone
+ * else: an unknown one on the same machine is, in practice, the same person
+ * (gh, a pasted token, the environment).
+ */
+export function knownDifferentGithubUsers(left: GithubCredentialKeys, right: GithubCredentialKeys): boolean {
+  const [leftId, rightId] = [keyOf(left, "id"), keyOf(right, "id")];
+  if (leftId && rightId) return leftId !== rightId;
+  const [leftLogin, rightLogin] = [keyOf(left, "login"), keyOf(right, "login")];
+  return Boolean(leftLogin && rightLogin && leftLogin !== rightLogin);
 }
 
 function normalizedLogin(login: string | null | undefined): string | null {

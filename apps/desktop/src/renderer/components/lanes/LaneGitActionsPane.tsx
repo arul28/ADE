@@ -546,6 +546,7 @@ function LaneGitActionsPaneOnMachine({
 
   const refreshGitMeta = async (targetLaneId: string | null = laneId) => {
     if (!targetLaneId) return;
+    const epochAtStart = laneGitListEpoch();
     const [stashesResult, syncStatusResult, conflictResult] = await Promise.allSettled([
       window.ade.git.stashList({ laneId: targetLaneId }, pin),
       // Shared with the overview's status line when both ask at once (a lane open).
@@ -556,7 +557,8 @@ function LaneGitActionsPaneOnMachine({
     const stashes = stashesResult.status === "fulfilled" ? stashesResult.value : undefined;
     const nextSyncStatus = syncStatusResult.status === "fulfilled" ? syncStatusResult.value : null;
     const nextConflictState = conflictResult.status === "fulfilled" ? conflictResult.value : null;
-    patchLaneGitActionsCachedState(projectStateKey, targetLaneId, {
+    // A git mutation or an account change since the read began: not cached.
+    if (epochAtStart === laneGitListEpoch()) patchLaneGitActionsCachedState(projectStateKey, targetLaneId, {
       ...(stashes ? { stashes } : {}),
       syncStatus: nextSyncStatus,
       conflictState: nextConflictState,
@@ -875,10 +877,14 @@ function LaneGitActionsPaneOnMachine({
     let refreshTimer: number | null = null;
     const effectLaneId = laneId;
     const refreshSyncStatus = () => {
+      const epochAtStart = laneGitListEpoch();
       void window.ade.git
         .getSyncStatus({ laneId: effectLaneId }, pin)
         .then((nextStatus) => {
-          patchLaneGitActionsCachedState(projectStateKey, effectLaneId, { syncStatus: nextStatus });
+          // A git mutation or an account change since the read began: not cached.
+          if (epochAtStart === laneGitListEpoch()) {
+            patchLaneGitActionsCachedState(projectStateKey, effectLaneId, { syncStatus: nextStatus });
+          }
           if (isViewingLane(effectLaneId)) {
             setSyncStatus(nextStatus);
           }

@@ -1,3 +1,4 @@
+import { useSyncExternalStore } from "react";
 import type { AdeAccountStatus } from "../../shared/types";
 import { accountSessionState, fetchAccountStatus, subscribeAccountStatus } from "../lib/account";
 import { isWebClientMode } from "../lib/webClientMode";
@@ -182,6 +183,33 @@ export function accountScopedKey(...parts: string[]): string | null {
  */
 export function accountScopeGeneration(): number {
   return generation;
+}
+
+/** Which account a read started under: the account then, and its generation. */
+export type AccountReadStamp = { readonly scope: AccountScope; readonly generation: number };
+
+/** Taken when a read starts; `isAccountReadCurrent` says later whether its answer is still this account's. */
+export function accountReadStamp(): AccountReadStamp {
+  watch();
+  return { scope, generation };
+}
+
+/**
+ * False once the account changed after the stamp was taken: a sign-in, a
+ * sign-out, another account, or the first answer at launch (an answer to a
+ * read started before then belongs to no known account).
+ */
+export function isAccountReadCurrent(stamp: AccountReadStamp): boolean {
+  return stamp.generation === generation;
+}
+
+function subscribeAccountScope(onChange: () => void): () => void {
+  return onAccountScope(() => onChange());
+}
+
+/** The account signed in here (`accountScope`), as a React value that follows it. */
+export function useAccountScope(): AccountScope {
+  return useSyncExternalStore(subscribeAccountScope, accountScope, () => undefined);
 }
 
 /**

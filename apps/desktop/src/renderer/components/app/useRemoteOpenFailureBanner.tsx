@@ -1,17 +1,39 @@
-import { useCallback, useEffect, useRef } from "react";
+import { useCallback, useEffect, useRef, useSyncExternalStore } from "react";
 import { WifiSlash } from "@phosphor-icons/react";
 import { useAppStore } from "../../state/appStore";
 import { useRemoteTargetState } from "../../state/projectMachines";
 import { APP_BANNER_PRIORITY, useAppBanner } from "../ui/notice";
+import type { FailedFrontSummary } from "../../../shared/types";
+
+let lastFailedFront: FailedFrontSummary | null = null;
+
+/**
+ * The preload's failed front (desktop only; the hosted web client has no warm
+ * open, so none). The bridge hands back a copy on every read: the same fields
+ * keep the same object, as a snapshot must.
+ */
+function readFailedFront(): FailedFrontSummary | null {
+  const front = window.ade?.remoteRuntime?.failedFront?.() ?? null;
+  if (!front) {
+    lastFailedFront = null;
+  } else if (!lastFailedFront || lastFailedFront.bindingKey !== front.bindingKey || lastFailedFront.message !== front.message) {
+    lastFailedFront = front;
+  }
+  return lastFailedFront;
+}
+
+function subscribeFailedFront(onChange: () => void): () => void {
+  return window.ade?.remoteRuntime?.onFailedFrontChanged?.(() => onChange()) ?? (() => {});
+}
 
 /**
  * The "Can't reach" banner of a tab on another machine that came to the front
  * from its warm view and whose open then failed: the view stays readable from
  * what it had, and this says why it is not live. A state, so a banner.
  *
- * The preload owns the failed front (`windowBindingChanges.ts`); this mirrors
- * it into the store (`remoteOpenFailure`), so it clears with the next switch,
- * a close or a successful try again, all of which end it there.
+ * The preload owns the failed front (`windowBindingChanges.ts`) and this reads
+ * it there, so it clears with the next switch, a close or a successful try
+ * again, all of which end it in the preload.
  *
  * Shown only while that tab is the one on screen: not under Home or a New
  * Tab, not under the Chats, Browser or Music tabs (`machineTabInFront`).
@@ -19,17 +41,7 @@ import { APP_BANNER_PRIORITY, useAppBanner } from "../ui/notice";
  * forward over what is in front.
  */
 export function useRemoteOpenFailureBanner({ machineTabInFront }: { machineTabInFront: boolean }): void {
-  // The preload's failed front, mirrored into the store for every reader of it.
-  useEffect(() => {
-    const remoteRuntime = window.ade?.remoteRuntime;
-    const mirror = (front: { bindingKey: string; message: string } | null) => {
-      useAppStore.setState({ remoteOpenFailure: front ? { bindingKey: front.bindingKey, message: front.message } : null });
-    };
-    mirror(remoteRuntime?.failedFront?.() ?? null);
-    return remoteRuntime?.onFailedFrontChanged?.(mirror);
-  }, []);
-
-  const remoteOpenFailure = useAppStore((s) => s.remoteOpenFailure);
+  const remoteOpenFailure = useSyncExternalStore(subscribeFailedFront, readFailedFront, readFailedFront);
   const projectBinding = useAppStore((s) => s.projectBinding);
   const showWelcome = useAppStore((s) => s.showWelcome);
   const isNewTabOpen = useAppStore((s) => s.isNewTabOpen);

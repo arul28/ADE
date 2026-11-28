@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { issueWriteSourceLabel } from "../../../shared/githubOperationCredential";
 import { setBounded } from "../../../shared/boundedMap";
 import { CloudSlash, Gift, GithubLogo, Robot, WifiSlash } from "@phosphor-icons/react";
@@ -38,7 +38,7 @@ import { isAdeCloudTargetId } from "../../../shared/adeCloud/binding";
 import { settingsRouteFor } from "../settings/settingsManifest";
 import { showToast } from "./toast/toastStore";
 import { useActiveRepositoryReader } from "../../state/repositoryScope";
-import { accountScope, accountScopedKey, onAccountScope, onAccountScopeChange } from "../../state/accountScopedStorage";
+import { accountScopedKey, onAccountScopeChange, useAccountScope } from "../../state/accountScopedStorage";
 import { githubReminderKey, clearGithubAlarms, migrateGithubReminder, githubAccessWasWorking, rememberGithubWorkingAccess, useBannerDismissals } from "../../lib/bannerDismiss";
 import {
   APP_BANNER_PRIORITY,
@@ -108,11 +108,6 @@ type KnownAppStatus = {
   at: number;
 };
 
-/** For `useSyncExternalStore`: the banners render again when the account becomes known or changes. */
-function subscribeAccountScope(onChange: () => void): () => void {
-  return onAccountScope(() => onChange());
-}
-
 /** Keeps an answer under the memo key it was read for (null: the account was not known, nothing is kept). */
 function rememberAppStatusIn(
   kept: Map<string, KnownAppStatus>,
@@ -180,7 +175,7 @@ export function IntegrationBanners({
   }), []);
   // The account is part of the scope's identity: a change reads the App
   // status again instead of showing the last account's.
-  const accountScopeNow = useSyncExternalStore(subscribeAccountScope, accountScope, accountScope);
+  const accountScopeNow = useAccountScope();
 
   // Fetch the two independent GitHub App axes (per-repo install + account token).
   // Mirrors GitHubAppInstallPanel.loadStatus: read auth AFTER the install check,

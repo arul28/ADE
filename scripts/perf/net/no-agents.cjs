@@ -19,23 +19,16 @@
 // started by showing that file empty (or only `blocked` lines) and no provider process. Rig processes only.
 "use strict";
 const childProcess = require("node:child_process");
-const fs = require("node:fs");
 const http = require("node:http");
 const https = require("node:https");
 const Module = require("node:module");
 const net = require("node:net");
 const path = require("node:path");
 const tls = require("node:tls");
-const { wrapFileCalls, wrapShellCalls, blockElectronUrls, launchesOf, launchesOfExecLine, programName, standInOptions } = require("./rig-guard-kit.cjs");
+const { wrapFileCalls, wrapShellCalls, blockElectronUrls, launchesOf, launchesOfExecLine, programName, standInOptions, createReporter } = require("./rig-guard-kit.cjs");
 
-const logFile = process.env.ADE_PERF_NO_AGENTS_LOG || "";
+const report = createReporter("no-agents", process.env.ADE_PERF_NO_AGENTS_LOG || "", 240);
 const standIn = path.join(__dirname, "no-agents-stand-in.cjs");
-
-function report(kind, detail) {
-  const line = JSON.stringify({ at: new Date().toISOString(), pid: process.pid, blocked: kind, detail: String(detail).slice(0, 240) });
-  try { process.stderr.write(`[no-agents] ${line}\n`); } catch { /* closed */ }
-  if (logFile) try { fs.appendFileSync(logFile, `${line}\n`); } catch { /* never break the host */ }
-}
 
 const self = __filename;
 const requireFlag = `--require ${JSON.stringify(self)}`;

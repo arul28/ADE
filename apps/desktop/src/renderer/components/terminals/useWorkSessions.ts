@@ -263,6 +263,8 @@ export type WorkBoardBuckets = Record<WorkBoardColumn, TerminalSessionSummary[]>
 import type { WorkBoardWaitingReason } from "../../../shared/types/chat";
 import { lanePrWaitingReason } from "../../../shared/sessionCanonicalState";
 import { useTabCopyPin } from "../../state/repositoryScope";
+import { accountReadStamp, isAccountReadCurrent } from "../../state/accountScopedStorage";
+import { isAccountOwnedCopyKey, useAccountOwnedDropEpoch } from "../../state/accountOwnedCaches";
 import { useRemoteTargetPhase } from "../../state/projectMachines";
 import { noChatMachineError } from "../chat/chatMachinePin";
 import { laneDisplayName, sessionLaneDisplayName } from "../../../shared/laneDisplayName";
@@ -1949,6 +1951,8 @@ export function useWorkSessions({ active = true }: UseWorkSessionsOptions = {}) 
     // on two machines): only the state key and the pin tell their rows apart.
     const requestedStateKey = projectStateKeyRef.current;
     const requestedPinKey = hostPin.key;
+    // Another machine's rows belong to the account they were read under.
+    const requestedAccount = accountReadStamp();
     const showLoading = options.showLoading ?? true;
     if (refreshInFlightRef.current) {
       if (refreshQueuedRef.current) {
@@ -1993,6 +1997,7 @@ export function useWorkSessions({ active = true }: UseWorkSessionsOptions = {}) 
         projectRootRef.current !== requestedProjectRoot
         || projectStateKeyRef.current !== requestedStateKey
         || (tabCopyPinRef.current?.key ?? null) !== requestedPinKey
+        || (isAccountOwnedCopyKey(requestedPinKey) && !isAccountReadCurrent(requestedAccount))
       ) {
         return;
       }
@@ -2238,6 +2243,20 @@ export function useWorkSessions({ active = true }: UseWorkSessionsOptions = {}) 
     refreshLanes,
   ]);
 
+  // A sign-out or another account: another machine's rows on screen go (its
+  // cached rows went with `accountOwnedCaches.ts`), and the list below reads
+  // that copy again under the new account, as a first load.
+  const accountDropEpoch = useAccountOwnedDropEpoch();
+  const seenAccountDropEpochRef = useRef(accountDropEpoch);
+  useEffect(() => {
+    if (seenAccountDropEpochRef.current === accountDropEpoch) return;
+    seenAccountDropEpochRef.current = accountDropEpoch;
+    if (!isAccountOwnedCopyKey(projectStateKey)) return;
+    hasLoadedOnceRef.current = false;
+    hasAuthoritativeSessionsRef.current = false;
+    setHostSessions([]);
+  }, [accountDropEpoch, projectStateKey]);
+
   useEffect(() => {
     if (!projectRoot || !projectStateKey || !isWorkRoute) return;
     const isInitialLoad = !hasLoadedOnceRef.current;
@@ -2251,7 +2270,7 @@ export function useWorkSessions({ active = true }: UseWorkSessionsOptions = {}) 
       load: (attempt) => refresh({ showLoading: attempt === 1 && isInitialLoad, force: isInitialLoad || attempt > 1 }),
       onRetryingChange: setFirstLoadRetrying,
     });
-  }, [isWorkRoute, projectRoot, projectStateKey, refresh, remoteTargetId, tabCopyPinKey, tabMachineReconnecting]);
+  }, [accountDropEpoch, isWorkRoute, projectRoot, projectStateKey, refresh, remoteTargetId, tabCopyPinKey, tabMachineReconnecting]);
 
   // Held under CTO or History, the list is on screen in the sidebar even though
   // Work is not: load it once, or it reads "No sessions" when the app opens

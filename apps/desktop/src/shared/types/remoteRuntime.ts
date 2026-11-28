@@ -445,6 +445,12 @@ export type RemoteRuntimeConnectionStatus = {
 
 export type RemoteRuntimeConnectionRecovery = "reconnecting" | "waiting_for_user" | "held_elsewhere";
 
+/**
+ * The tab in front whose own open failed (the preload's failed front): its key
+ * and the open's error, for its "Can't reach" banner.
+ */
+export type FailedFrontSummary = { bindingKey: string; message: string };
+
 /** A call named a saved connection this computer doesn't have. Matched by clients that fall back to a saved chat copy. */
 export const REMOTE_TARGET_NOT_FOUND_MESSAGE = "Remote target was not found.";
 

@@ -37,9 +37,11 @@ const PageReadGateContext = createContext<PageReadGate | null>(null);
 export function usePageReadGateOwner(shown: boolean): PageReadGate {
   const shownRef = useRef(shown);
   shownRef.current = shown;
-  // Mounted parked: it has read nothing yet, so its first show reads.
   const parkedAtRef = useRef<number | null>(shown ? null : Date.now());
-  const skippedRef = useRef(false);
+  // Mounted parked: it has read nothing yet, so its first show reads whatever
+  // the time, for every reader of the gate (an effect keyed on `epoch` needs
+  // no `noteSkipped` call of its own for that).
+  const skippedRef = useRef(!shown);
   const [epoch, setEpoch] = useState(0);
 
   useEffect(() => {

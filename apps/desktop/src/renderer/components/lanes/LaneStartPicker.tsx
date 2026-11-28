@@ -30,6 +30,8 @@ export function LaneStartBranchField({
   disabled,
   open,
   onOpenChange,
+  query,
+  onQueryChange,
 }: {
   start: LaneStart;
   onChange: (start: LaneStart) => void;
@@ -42,6 +44,9 @@ export function LaneStartBranchField({
   disabled?: boolean;
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  /** The branch search text, kept by the dialog's owner (`LaneBranchList`). */
+  query?: string;
+  onQueryChange?: (query: string) => void;
 }) {
   const items = React.useMemo(() => startBranchItems({ branches, lanes, snapshot }), [branches, lanes, snapshot]);
   const source = startSourceBranch(start, snapshot);
@@ -78,6 +83,8 @@ export function LaneStartBranchField({
         loading={loading}
         emptyLabel="No branches found in this repo."
         ariaLabel="Start from"
+        query={query}
+        onQueryChange={onQueryChange}
         onSelect={(ref) => {
           onChange(startFromPickerRef(ref, start.on));
           onOpenChange(false);

@@ -1,6 +1,7 @@
 import type { GitHubRepoRef } from "../../../shared/types/git";
 import type { RequiredContextSource } from "../../../shared/prChecksRollup";
 import { createKeyedPromiseCache } from "../../../shared/expiringPromiseCache";
+import { joinGithubRead, type GithubWatchedRead } from "../github/githubReadWatch";
 
 /**
  * Resolve the required status-check contexts for a base branch (ADE-135).
@@ -120,7 +121,10 @@ export function createRequiredChecksResolver(args: {
   const now = args.now ?? (() => Date.now());
   // Every PR read on a branch asks this: one read in flight answers all of
   // them, and its answer ("no protection", a 404, included) is kept for the TTL.
-  const cache = createKeyedPromiseCache<RequiredChecksResult>({ ttlMs, maxEntries: CACHE_MAX_ENTRIES, now });
+  // Joined through `joinGithubRead`, so a PR read that joins it learns of a
+  // refusal inside it (and does not keep its own answer as a good one), and
+  // an answer a refusal degraded is not kept.
+  const cache = createKeyedPromiseCache<GithubWatchedRead<RequiredChecksResult>>({ ttlMs, maxEntries: CACHE_MAX_ENTRIES, now });
 
   const readRules = async (repo: GitHubRepoRef, baseBranch: string): Promise<string[] | null> => {
     try {
@@ -170,7 +174,12 @@ export function createRequiredChecksResolver(args: {
     const withMergeStateOverlay = (value: RequiredChecksResult): RequiredChecksResult =>
       value.contexts === null && mergeStateBlocked ? { contexts: null, source: "merge_state" } : value;
 
-    return withMergeStateOverlay(await cache.read(cacheKey(repo, branch), () => readBranch(repo, branch)));
+    const key = cacheKey(repo, branch);
+    return withMergeStateOverlay(await joinGithubRead((start) => cache.read(key, async () => {
+      const watched = await start();
+      if (watched.seen.refusals.length > 0) cache.delete(key);
+      return watched;
+    }), () => readBranch(repo, branch)));
   };
 
   const readBranch = async (repo: GitHubRepoRef, branch: string): Promise<RequiredChecksResult> => {

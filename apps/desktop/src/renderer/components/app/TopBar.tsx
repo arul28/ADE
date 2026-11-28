@@ -1499,7 +1499,7 @@ export function TopBar({
    * with no repository has no ADE Cloud tab, and a later choice (another
    * open, or Home) owns the front. Signed out, or for an origin that is a
    * folder rather than a hosted repository, a warm tab keeps its cached view
-   * and the "Can't reach" banner (`remoteOpenFailure`) instead.
+   * and the "Can't reach" banner (the preload's failed front) instead.
    * `frontBefore` is `frontOfWindow()` taken
    * just before the open started. An open refused because the computer is
    * asleep falls back even while its link still reads connected (a sleeping

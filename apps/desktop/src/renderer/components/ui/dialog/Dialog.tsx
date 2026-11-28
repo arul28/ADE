@@ -19,6 +19,12 @@ import "./dialog.css";
  * Anatomy: scrim · panel [ header (icon tile · title · description · ×) · body
  * · footer (actions, right-aligned) ]. Pass `hideHeader` for content that draws
  * its own header; the title still names the dialog for assistive tech.
+ *
+ * On a project page parked behind another project the dialog hides, and state
+ * held inside its body is dropped, because the dialog library keeps a dialog
+ * that is mounted but closed modal (scroll lock, blocked clicks, the rest of
+ * the window hidden from screen readers). Keep a draft, a search text or a
+ * step in the component that owns the open flag, so it comes back as it was.
  */
 
 export type DialogSize = "sm" | "md" | "lg";

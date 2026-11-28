@@ -1,7 +1,7 @@
-import { AsyncLocalStorage } from "node:async_hooks";
 import type { GitHubAuthFailure, GitHubRateLimitState } from "../../../shared/types";
 import { isGithubServiceUnavailable } from "../../../shared/githubServiceHealth";
 import { markExpected } from "../../../shared/expectedError";
+import { noteGithubRefusal } from "./githubReadWatch";
 
 /**
  * OAuth error codes that mean "this credential will never work again".
@@ -27,13 +27,6 @@ export function isDefinitiveGitHubOAuthError(oauthError: string | null | undefin
 }
 
 export class GitHubRateLimitError extends Error {
-  /**
-   * The credentials GitHub was refusing when this was thrown, inside a watched
-   * read (see {@link watchGithubRead}); empty outside one. Carried on the error
-   * so a caller that joined someone else's refused read still knows who asked.
-   */
-  readonly refusedBy: readonly GithubCredentialKeys[];
-
   constructor(
     message: string,
     readonly rateLimitResetAtMs: number | null,
@@ -43,83 +36,9 @@ export class GitHubRateLimitError extends Error {
     this.name = "GitHubRateLimitError";
     // The account's quota, not a defect: never a Sentry issue.
     markExpected(this, "environment");
-    const watch = readWatch.getStore();
-    this.refusedBy = watch ? [...watch.refusedBy] : [];
-    watch?.refusals.push(this);
+    // Tells the read in progress it was refused, and by whom (githubReadWatch.ts).
+    noteGithubRefusal(this);
   }
-}
-
-/**
- * Who a credential acts as on GitHub: its token digest (`token:`), and its
- * login (`login:`) and user id (`id:`) once known. Two credentials that share
- * a key are the same GitHub user.
- */
-export type GithubCredentialKeys = readonly string[];
-
-export function sameGithubUser(left: GithubCredentialKeys, right: GithubCredentialKeys): boolean {
-  return left.some((key) => right.includes(key));
-}
-
-/** What GitHub did during one watched read. */
-export type GithubReadSeen = {
-  /** Refusals, including the ones a best-effort step inside the read swallowed. */
-  refusals: GitHubRateLimitError[];
-  /** The credentials whose requests GitHub answered. */
-  answeredBy: GithubCredentialKeys[];
-  /** The credentials GitHub refused, or that were cooling from a refusal when asked. */
-  refusedBy: GithubCredentialKeys[];
-};
-
-/**
- * The refusals and credentials of one read. A read that met a refusal returned
- * a degraded answer, even when it resolved: the PR read cache must not keep it
- * as the last good one. And an answer is the answer of the GitHub user who
- * read it: the cache never replays it to another.
- */
-const readWatch = new AsyncLocalStorage<GithubReadSeen>();
-
-function addCredential(list: GithubCredentialKeys[], keys: GithubCredentialKeys): void {
-  if (keys.length > 0 && !list.some((known) => known.length === keys.length && known.every((key, index) => key === keys[index]))) {
-    list.push(keys);
-  }
-}
-
-/** Called by the credential health record for every answer of a watched read. */
-export function noteGithubCredentialAnswered(keys: GithubCredentialKeys): void {
-  const watch = readWatch.getStore();
-  if (watch) addCredential(watch.answeredBy, keys);
-}
-
-/** Called by the credential health record for every refusal (or refusal cooldown) of a watched read. */
-export function noteGithubCredentialRefused(keys: GithubCredentialKeys): void {
-  const watch = readWatch.getStore();
-  if (watch) addCredential(watch.refusedBy, keys);
-}
-
-export type GithubWatchedRead<T> = { value: T; seen: GithubReadSeen };
-
-export async function watchGithubRead<T>(read: () => Promise<T>): Promise<GithubWatchedRead<T>> {
-  const seen: GithubReadSeen = { refusals: [], answeredBy: [], refusedBy: [] };
-  const value = await readWatch.run(seen, read);
-  return { value, seen };
-}
-
-/**
- * Hands what another caller's read saw to the current watched read: a caller
- * that joins a read in flight, or reuses a kept answer, did not run it.
- */
-export function passGithubReadSeen(seen: GithubReadSeen): void {
-  const watch = readWatch.getStore();
-  if (!watch) return;
-  for (const refusal of seen.refusals) if (!watch.refusals.includes(refusal)) watch.refusals.push(refusal);
-  for (const keys of seen.answeredBy) addCredential(watch.answeredBy, keys);
-  for (const keys of seen.refusedBy) addCredential(watch.refusedBy, keys);
-}
-
-/** Hands a refusal another caller's read threw to the current watched read. */
-export function passGithubRefusal(error: unknown): void {
-  if (!(error instanceof GitHubRateLimitError)) return;
-  passGithubReadSeen({ refusals: [error], answeredBy: [], refusedBy: [...error.refusedBy] });
 }
 
 function parseHeaderInteger(value: string | null): number | null {

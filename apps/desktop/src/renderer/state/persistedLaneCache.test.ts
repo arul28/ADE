@@ -45,7 +45,7 @@ describe("persisted lane cache of another machine's copy", () => {
       run: async () => {
         const first = await launch();
         first.publish(signedIn("user-a"));
-        expect(first.persistLaneCache(REMOTE_KEY, LANES)).toBe(true);
+        expect(first.persistLaneCache(REMOTE_KEY, LANES, first.laneListReadAccount(REMOTE_KEY))).toBe(true);
         const next = await launch();
         next.publish(signedIn("user-a"));
         expect(next.readPersistedLaneCache(REMOTE_KEY)?.lanes).toEqual(LANES);
@@ -76,9 +76,9 @@ describe("persisted lane cache of another machine's copy", () => {
     {
       name: "is gone after a sign-out, even when the same account signs back in",
       run: async () => {
-        const { publish, persistLaneCache, readPersistedLaneCache } = await launch();
+        const { publish, persistLaneCache, readPersistedLaneCache, laneListReadAccount } = await launch();
         publish(signedIn("user-a"));
-        persistLaneCache(REMOTE_KEY, LANES);
+        persistLaneCache(REMOTE_KEY, LANES, laneListReadAccount(REMOTE_KEY));
         publish(SIGNED_OUT);
         publish(signedIn("user-a"));
         expect(readPersistedLaneCache(REMOTE_KEY)).toBeNull();
@@ -98,11 +98,11 @@ describe("persisted lane cache of another machine's copy", () => {
       name: "keeps nothing on the web client",
       run: async () => {
         stored({ owner: "user-a" });
-        const { publish, persistLaneCache, readPersistedLaneCache } = await launch({ web: true });
+        const { publish, persistLaneCache, readPersistedLaneCache, laneListReadAccount } = await launch({ web: true });
         publish(signedIn("user-a"));
         expect(readPersistedLaneCache(REMOTE_KEY)).toBeNull();
         expect(window.localStorage.getItem(STORAGE_KEY)).toBeNull();
-        expect(persistLaneCache(REMOTE_KEY, LANES)).toBe(false);
+        expect(persistLaneCache(REMOTE_KEY, LANES, laneListReadAccount(REMOTE_KEY))).toBe(false);
         expect(window.localStorage.length).toBe(0);
       },
     },

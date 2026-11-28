@@ -49,9 +49,12 @@ export function LaneFilterPanel({ entries, value, onChange, className }: LaneFil
   // built; this only keeps the trigger readable if it ever arrives stale.
   const current = entries.find((entry) => entry.id === value) ?? entries[0] ?? null;
   const filtered = value !== LANES_MACHINE_FILTER_ALL;
-  // The menu portals over the window: hidden while the page is at the back.
+  // The menu portals over the window, and a menu is a moment: when the page
+  // goes to the back it closes (as portaled context menus do), so it is not
+  // open again on the next show. Adjusted while rendering, so no effect.
   const pageShown = useProjectPageShown();
   const [menuOpen, setMenuOpen] = React.useState(false);
+  if (menuOpen && !pageShown) setMenuOpen(false);
   return (
     <div
       id={LANE_FILTER_PANEL_ID}
@@ -73,7 +76,7 @@ export function LaneFilterPanel({ entries, value, onChange, className }: LaneFil
       <div className="flex min-w-0 items-center gap-2">
         <span className={ROW_LABEL_CLASS}>Computer</span>
         <div className="flex min-w-0 flex-1">
-          <DropdownMenu.Root modal={false} open={menuOpen && pageShown} onOpenChange={setMenuOpen}>
+          <DropdownMenu.Root modal={false} open={menuOpen} onOpenChange={setMenuOpen}>
             <DropdownMenu.Trigger asChild>
               <button
                 type="button"

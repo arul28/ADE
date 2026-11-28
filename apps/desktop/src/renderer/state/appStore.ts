@@ -43,14 +43,16 @@ import {
   isAccountOwnedLaneCacheKey,
   laneListReadAccount,
   laneListReadStillOwned,
+  laneListStamp,
   onPendingLaneCacheRestore,
   persistLaneCache,
   persistLaneCacheIfChanged,
   readPersistedLaneCache,
   removePersistedLaneCache,
+  stampLaneList,
   type WarmLaneCache,
 } from "./persistedLaneCache";
-import { onAccountScope } from "./accountScopedStorage";
+import { registerAccountOwnedCache } from "./accountOwnedCaches";
 import { getAiStatusCached, invalidateAiDiscoveryCache } from "../lib/aiDiscoveryCache";
 import { hasConfiguredAiProvider } from "../lib/aiProviderStatus";
 import { getKeybindingsCoalesced, listLaneSnapshotsCoalesced, listLanesCoalesced } from "../lib/laneReadCache";
@@ -1185,26 +1187,44 @@ onPendingLaneCacheRestore(applyPendingLaneCacheRestore);
 
 /**
  * Another account signed in here, or the account signed out: the lane lists
- * of other machines' copies kept in memory were the last account's
- * (`persistedLaneCache.ts` drops the saved ones), so none is shown or saved
- * again for the next one. This computer's own folders stay.
+ * and Work session rows of other machines' copies were the last account's
+ * (`persistedLaneCache.ts` drops the saved lists), so none is shown or saved
+ * again for the next one. Each store drops them from its caches, and a store
+ * showing such a lane list clears it and reads its copy again under the new
+ * account (the list shows loading until that read answers; Work's own rows
+ * clear and read again in `useWorkSessions`). This computer's own folders stay.
  */
 function dropAccountOwnedLaneCaches(): void {
   const stores = new Set<AppStoreApi>([rootAppStore, ..._projectSurfaceStores.values()]);
+  const rereads: AppStoreApi[] = [];
   for (const store of stores) {
     store.setState((prev) => {
       const keys = Object.keys(prev.laneCacheByProject).filter(isAccountOwnedLaneCacheKey);
-      if (keys.length === 0) return prev;
+      const sessionKeys = Object.keys(prev.sessionsCacheByProject).filter(isAccountOwnedLaneCacheKey);
+      const showsAccountList = isAccountOwnedLaneCacheKey(selectActiveProjectStateKey(prev))
+        && (prev.lanes.length > 0 || prev.laneSnapshots.length > 0);
+      if (keys.length === 0 && sessionKeys.length === 0 && !showsAccountList) return prev;
       const laneCacheByProject = { ...prev.laneCacheByProject };
       for (const key of keys) delete laneCacheByProject[key];
-      return { laneCacheByProject };
+      const sessionsCacheByProject = { ...prev.sessionsCacheByProject };
+      for (const key of sessionKeys) delete sessionsCacheByProject[key];
+      if (!showsAccountList) return { laneCacheByProject, sessionsCacheByProject };
+      rereads.push(store);
+      return {
+        laneCacheByProject,
+        sessionsCacheByProject,
+        lanes: [],
+        laneSnapshots: [],
+        lanesLoading: true,
+        lanesLoadError: null,
+        laneStatusStale: true,
+      };
     });
   }
+  for (const store of rereads) void store.getState().refreshLanes().catch(() => {});
 }
 
-onAccountScope((_next, previous) => {
-  if (previous !== undefined) dropAccountOwnedLaneCaches();
-});
+registerAccountOwnedCache("project stores: lane lists and Work session rows", dropAccountOwnedLaneCaches);
 
 const laneSnapshotKey = (snapshot: LaneListSnapshot): string => snapshot.lane.id;
 
@@ -1829,13 +1849,6 @@ export type AppState = {
    * Nothing is veiled; the view's calls carry the tab's pin.
    */
   remoteOpenPendingKey: string | null;
-  /**
-   * The background open of the tab in front failed: its view stays readable
-   * from what it last had, and the tab says it cannot reach its machine. The
-   * preload owns this (the failed front); the shell mirrors it here from
-   * `remoteRuntime.onFailedFrontChanged`, and nothing else writes it.
-   */
-  remoteOpenFailure: { bindingKey: string; message: string } | null;
   /**
    * Set when an in-app open targets an EXTERNAL linked git worktree whose owning
    * repo is resolvable. Drives WorktreeOpenDialog; the open itself is deferred
@@ -2636,7 +2649,6 @@ const createAppState: StateCreator<AppState> = (set, get) => {
   projectTransition: null,
   projectTransitionError: null,
   remoteOpenPendingKey: null,
-  remoteOpenFailure: null,
   worktreeOpenPrompt: null,
   gitFolderTrustPrompt: null,
   isNewTabOpen: false,
@@ -3758,6 +3770,8 @@ const createAppState: StateCreator<AppState> = (set, get) => {
               [activeProjectKey]: { lanes: nextLanes, laneSnapshots: nextSnapshots },
             }
           : prev.laneCacheByProject;
+        // The list on screen and in the cache carries the account it was read under.
+        stampLaneList(nextLanes, readAccount);
         persistLaneCacheIfChanged(activeProjectKey, nextLanes, readAccount);
         const nextLaneStatusStale = currentRequest.includeStatus
           ? false
@@ -4914,7 +4928,10 @@ export function retainProjectAppStoreState(
         : {},
       upsertLaneScopes: retainedLaneScopes,
     });
-    persistLaneCache(projectKey, laneCacheByProject[projectKey]?.lanes ?? []);
+    // Saved for the account its read was stamped with (`laneListStamp`); a list
+    // without one, or read before an account change, is not saved.
+    const retainedLanes = laneCacheByProject[projectKey]?.lanes ?? [];
+    persistLaneCache(projectKey, retainedLanes, laneListStamp(retainedLanes));
     return {
       workViewByProject,
       laneWorkViewByScope,

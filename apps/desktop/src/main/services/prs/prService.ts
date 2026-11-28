@@ -161,6 +161,7 @@ import { isGithubServiceUnavailable } from "../../../shared/githubServiceHealth"
 import { AdeExpectedError, carryExpected, markExpected } from "../../../shared/expectedError";
 import { isOfflineFetchError } from "../../../shared/sentry/expectedFailure";
 import { githubAuthFailureKindOf, isTransientGithubProbeFailure } from "../github/githubRateLimit";
+import { joinGithubRead, type GithubWatchedRead } from "../github/githubReadWatch";
 import { formatMergeError as formatMergeErrorMessage, shouldAttemptAdminMergeForRestError } from "./resolverUtils";
 import { createPrHeadChangeDetector, formatHeadChangeMessage } from "./prHeadChange";
 import { deletePullRequestRowsByIds } from "./pullRequestRowCleanup";
@@ -4609,7 +4610,14 @@ export function createPrService({
    */
   const RAW_PULL_MEMO_TTL_MS = 5_000;
   const RAW_PULL_MEMO_MAX_ENTRIES = 64;
-  const rawPullMemo = new Map<string, { fetchedAt: number; pull: Promise<any> }>();
+  /**
+   * The pull read with what GitHub did for it (see `githubReadWatch.ts`), so
+   * every caller that joins it learns who GitHub answered or refused, as if
+   * it had sent the read itself. A record read elsewhere (the list) carries
+   * nothing: the memo did not send it. Keyed by PR, not by GitHub user, like
+   * the 5 s shared reads (`prGithubReadCache.ts` says why that is accepted).
+   */
+  const rawPullMemo = new Map<string, { fetchedAt: number; read: Promise<GithubWatchedRead<any>> }>();
 
   const rawPullMemoKey = (repo: GitHubRepoRef, prNumber: number): string =>
     `${repo.owner.toLowerCase()}/${repo.name.toLowerCase()}#${prNumber}`;
@@ -4631,33 +4639,33 @@ export function createPrService({
     readCache.notePull(repo, prNumber, pull);
     rawPullMemo.set(rawPullMemoKey(repo, prNumber), {
       fetchedAt: Date.now(),
-      pull: Promise.resolve(pull),
+      read: Promise.resolve({ value: pull, seen: { refusals: [], answeredBy: [], refusedBy: [] } }),
     });
     pruneRawPullMemo();
   };
 
   const fetchRawPullMemoized = (repo: GitHubRepoRef, prNumber: number): Promise<any> => {
     const key = rawPullMemoKey(repo, prNumber);
-    const cached = rawPullMemo.get(key);
-    if (cached && Date.now() - cached.fetchedAt < RAW_PULL_MEMO_TTL_MS) return cached.pull;
-    const pull = githubService
-      .apiRequest<any>({
-        method: "GET",
-        path: `/repos/${repo.owner}/${repo.name}/pulls/${prNumber}`,
-      })
-      .then(({ data }) => {
+    return joinGithubRead<any>((start) => {
+      const cached = rawPullMemo.get(key);
+      if (cached && Date.now() - cached.fetchedAt < RAW_PULL_MEMO_TTL_MS) return cached.read;
+      const read = start().then((watched) => {
         // Every pull record read names the PR's current version, which decides
         // whether a saved answer may stand in for a refused read.
-        readCache.notePull(repo, prNumber, data);
-        return data;
+        readCache.notePull(repo, prNumber, watched.value);
+        return watched;
       });
-    // A failed read must never be replayed to the next caller.
-    void pull.catch(() => {
-      if (rawPullMemo.get(key)?.pull === pull) rawPullMemo.delete(key);
-    });
-    rawPullMemo.set(key, { fetchedAt: Date.now(), pull });
-    pruneRawPullMemo();
-    return pull;
+      // A failed read must never be replayed to the next caller.
+      void read.catch(() => {
+        if (rawPullMemo.get(key)?.read === read) rawPullMemo.delete(key);
+      });
+      rawPullMemo.set(key, { fetchedAt: Date.now(), read });
+      pruneRawPullMemo();
+      return read;
+    }, async () => (await githubService.apiRequest<any>({
+      method: "GET",
+      path: `/repos/${repo.owner}/${repo.name}/pulls/${prNumber}`,
+    })).data);
   };
 
   /**

@@ -10,22 +10,15 @@
 // Each blocked attempt is one JSON line on stderr and in $ADE_PERF_NO_GITHUB_LOG (if set), so a rig can prove no
 // request went out and see what tried. Measurement brains and rig apps only; never the installed app.
 "use strict";
-const fs = require("node:fs");
 const http = require("node:http");
 const https = require("node:https");
 const net = require("node:net");
 const path = require("node:path");
 const tls = require("node:tls");
-const { wrapFileCalls, wrapShellCalls, blockElectronUrls, launchesOf, launchesOfExecLine, standInOptions } = require("./rig-guard-kit.cjs");
+const { wrapFileCalls, wrapShellCalls, blockElectronUrls, launchesOf, launchesOfExecLine, standInOptions, createReporter } = require("./rig-guard-kit.cjs");
 
 const GITHUB_HOST = /(^|\.)(github\.com|githubusercontent\.com|githubcopilot\.com|githubassets\.com|ghcr\.io)$/i;
-const logFile = process.env.ADE_PERF_NO_GITHUB_LOG || "";
-
-function report(kind, detail) {
-  const line = JSON.stringify({ at: new Date().toISOString(), pid: process.pid, blocked: kind, detail: String(detail).slice(0, 200) });
-  try { process.stderr.write(`[no-github] ${line}\n`); } catch { /* closed */ }
-  if (logFile) try { fs.appendFileSync(logFile, `${line}\n`); } catch { /* never break the host */ }
-}
+const report = createReporter("no-github", process.env.ADE_PERF_NO_GITHUB_LOG || "", 200);
 
 // Child Node processes (workers spawned with node, the brain's own children) load this file too.
 const self = __filename;

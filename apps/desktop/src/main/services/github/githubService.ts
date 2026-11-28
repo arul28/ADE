@@ -106,8 +106,8 @@ import {
   clearGithubCredentialHealth,
   githubBackgroundRequestPauseUntilMs,
   githubCredentialCooldown,
-  githubCredentialIdentity,
-  githubCredentialsAreDifferentUsers,
+  githubCredentialKeys,
+  knownDifferentGithubUsers,
   githubUserIdFromMessage,
   githubRequestBudget,
   githubCredentialNonRateLimitCooldown,
@@ -123,7 +123,7 @@ import {
   recordGithubCredentialSuccess,
   registerGithubCredentialIdentity,
   type GithubCredentialCandidate,
-  type GithubCredentialIdentity,
+  type GithubCredentialKeys,
 } from "./githubCredentialHealth";
 
 import { nowIso, asString } from "../shared/utils";
@@ -1704,10 +1704,10 @@ export function createGithubService({
     // The user whose quota GitHub reported spent. Another credential of the
     // same user would only be refused again, so only one known to be someone
     // else is tried after it.
-    const spentQuota: { value: { of: GithubCredentialIdentity; answer: GithubCooldown } | null } = { value: null };
+    const spentQuota: { value: { of: GithubCredentialKeys; answer: GithubCooldown } | null } = { value: null };
     const noteSpentQuota = (candidate: GitHubTokenCandidate, answer: GithubCooldown): void => {
       if (spentQuota.value || !isSpentUserQuota(answer) || !githubCredentialUsesUserQuota(candidate)) return;
-      spentQuota.value = { of: githubCredentialIdentity(candidate), answer };
+      spentQuota.value = { of: githubCredentialKeys(candidate), answer };
     };
 
     for (let candidateIndex = 0; candidateIndex < candidates.length; candidateIndex += 1) {
@@ -1716,7 +1716,7 @@ export function createGithubService({
       if (
         spent
         && githubCredentialUsesUserQuota(candidate)
-        && !githubCredentialsAreDifferentUsers(githubCredentialIdentity(candidate), spent.of)
+        && !knownDifferentGithubUsers(githubCredentialKeys(candidate), spent.of)
       ) {
         firstUnavailable ??= spent.answer;
         continue;

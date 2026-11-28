@@ -1,4 +1,4 @@
-// cd apps/ade-cli && npx tsx ../../scripts/perf/service/pr-github-requests.bench.mts [--json] [--scenario a,b,c,d,e] [--latency-ms 150]
+// cd apps/ade-cli && npx tsx ../../scripts/perf/service/pr-github-requests.bench.mts [--json] [--scenario a,b,c,d,e,f] [--latency-ms 150]
 // What the PR service sends to GitHub when the PRs page reads one PR's detail,
 // counted the way the brain counts it (`githubRequestAccounting`), against a
 // fake GitHub that answers ETags like GitHub does. It drives the real

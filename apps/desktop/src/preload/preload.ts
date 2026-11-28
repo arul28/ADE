@@ -332,6 +332,7 @@ import type {
   ProviderInstanceSettings,
   BuiltInBrowserRemoteInputEvent,
   BuiltInBrowserRemoteTabFrame,
+  FailedFrontSummary,
 } from "../shared/types";
 import { adeActionAccess, thisDesktopOnlyRefusal, thisDesktopOnlyRefusalFor } from "../shared/adeActionAccess";
 import type {
@@ -1950,7 +1951,6 @@ let projectBindingRefreshPromise: Promise<OpenProjectBinding | null> | null = nu
 let projectRuntimeTransitionDepth = 0;
 /** Released when the outermost project transition ends. */
 let projectRuntimeTransitionSettled: { promise: Promise<void>; release: () => void } | null = null;
-let activeRemoteProjectOpenPromise: Promise<OpenProjectBinding> | null = null;
 
 /**
  * Which tab this window has in front: the queue of binding changes, the
@@ -1961,7 +1961,6 @@ const windowBindingChanges = createWindowBindingChanges({
   currentBinding: () => currentProjectBinding,
   rememberBinding: (binding) => rememberProjectBinding(binding),
   localBindingForRoot: (rootPath) => localProjectBindingForRoot(rootPath),
-  isRemoteOpenActive: () => activeRemoteProjectOpenGeneration !== null,
 });
 
 /**
@@ -1990,18 +1989,9 @@ async function openRemoteProject(
 ): Promise<OpenProjectBinding> {
   const endTransition = beginProjectRuntimeTransition();
   try {
-    const generation = ++openRemoteProjectGeneration;
-    activeRemoteProjectOpenGeneration = generation;
     const ownFront = options?.frontOnFailure ?? null;
     const replaced = ownFront ? null : windowBindingChanges.unconfirmedFront();
     const front = ownFront ?? replaced?.binding ?? null;
-    if (front) {
-      rememberProjectBinding(front);
-    } else {
-      // In-flight, not settled — see `detachProjectBindingForTransition`.
-      // The success and failure paths below both publish the settled answer.
-      rememberProjectBinding(null, { publish: false });
-    }
     // A tab bound to ADE Cloud opens with no connection (`adeCloudReadIpc.ts`).
     const adeCloudOpen = isAdeCloudTargetId(id)
       ? adeCloudBinding({
@@ -2014,7 +2004,16 @@ async function openRemoteProject(
     if (adeCloudOpen) rememberAdeCloudPin(adeCloudOpen);
     const openTargetId = adeCloudOpen?.kind === "remote" ? adeCloudOpen.targetId : id;
     const openProjectId = adeCloudOpen?.kind === "remote" ? adeCloudOpen.projectId : projectId;
+    // The latest and active open from here, before the binding below is
+    // published: anything that reads while it is announced waits for it.
     const record = windowBindingChanges.beginRemoteOpen(openTargetId, openProjectId, endTransition, ownFront);
+    if (front) {
+      rememberProjectBinding(front);
+    } else {
+      // In-flight, not settled — see `detachProjectBindingForTransition`.
+      // The success and failure paths below both publish the settled answer.
+      rememberProjectBinding(null, { publish: false });
+    }
     // The same calls as before, in order behind a folder switch still on its
     // way. ADE Cloud's open is a read of the account and wakes nothing; a
     // remote open never wakes either.
@@ -2028,21 +2027,21 @@ async function openRemoteProject(
             projectId,
           })) as Promise<OpenProjectBinding>,
     );
-    activeRemoteProjectOpenPromise = openPromise;
+    record.setPromise(openPromise);
     try {
       const binding = await openPromise;
-      const latest = generation === openRemoteProjectGeneration;
+      const latest = record.isLatestOpen();
       if (latest) {
         rememberProjectBinding(binding);
-        activeRemoteProjectOpenGeneration = null;
+        record.endActive();
       }
       // A stale answer of an open the window abandoned, which main bound
       // anyway: the window is taken back from it (`windowBindingChanges`).
       record.settledWithBinding(latest);
       return binding;
     } catch (error) {
-      if (generation === openRemoteProjectGeneration) {
-        activeRemoteProjectOpenGeneration = null;
+      if (record.isLatestOpen()) {
+        record.endActive();
         if (ownFront) {
           rememberProjectBinding(ownFront);
           windowBindingChanges.setFailedFront({ binding: ownFront, message: error instanceof Error ? error.message : String(error) });
@@ -2056,15 +2055,12 @@ async function openRemoteProject(
           }
         } else {
           // Exactly what main holds, unless a newer switch owns the window by now.
-          await windowBindingChanges.adoptMainBinding(() => generation === openRemoteProjectGeneration, null);
+          await windowBindingChanges.adoptMainBinding(record.isLatestOpen, null);
         }
       }
       throw error;
     } finally {
       record.settle();
-      if (generation === openRemoteProjectGeneration) {
-        activeRemoteProjectOpenPromise = null;
-      }
     }
   } finally {
     endTransition();
@@ -2072,17 +2068,6 @@ async function openRemoteProject(
 }
 
 
-/**
- * A folder switch pressed while a remote open is still on its way replaces
- * it: the open's answer is not adopted, and calls stop waiting for it (its
- * transition and queue entry end in `abandonPendingRemoteChanges`).
- */
-function supersedePendingRemoteOpen(): void {
-  if (activeRemoteProjectOpenGeneration === null) return;
-  openRemoteProjectGeneration += 1;
-  activeRemoteProjectOpenGeneration = null;
-  activeRemoteProjectOpenPromise = null;
-}
 
 /**
  * Kind of the binding this window was attached to when the in-flight project
@@ -2332,7 +2317,7 @@ async function getProjectRuntimeBinding(options?: { fresh?: boolean }): Promise<
  */
 function isRemoteProjectRuntimeContext(): boolean {
   if (currentProjectBinding) return currentProjectBinding.kind === "remote";
-  if (activeRemoteProjectOpenGeneration !== null) return true;
+  if (windowBindingChanges.activeRemoteOpen() !== null) return true;
   return (
     projectRuntimeTransitionDepth > 0 &&
     lastProjectRuntimeBindingKind === "remote"
@@ -2754,8 +2739,6 @@ function captureProjectBinding(enabled = true): () => void {
   };
 }
 
-let openRemoteProjectGeneration = 0;
-let activeRemoteProjectOpenGeneration: number | null = null;
 const MAX_REMOTE_PROJECT_OPEN_REBIND_ATTEMPTS = 5;
 
 /**
@@ -2776,15 +2759,14 @@ function assertWritesAllowedDuringProjectSwitch(domain: string, action: string):
 }
 
 async function waitForRemoteProjectOpenIfActive(): Promise<boolean> {
-  const generation = activeRemoteProjectOpenGeneration;
-  const promise = activeRemoteProjectOpenPromise;
-  if (generation == null || !promise) return false;
+  const active = windowBindingChanges.activeRemoteOpen();
+  if (!active?.promise) return false;
   try {
-    await promise;
+    await active.promise;
   } catch {
     return false;
   }
-  return activeRemoteProjectOpenGeneration !== generation;
+  return !windowBindingChanges.isActiveRemoteOpen(active.generation);
 }
 
 async function callProjectRuntimeActionIfBound<T>(
@@ -2815,7 +2797,7 @@ async function callProjectRuntimeActionIfBound<T>(
   }
   let rebindAttempts = 0;
   while (
-    activeRemoteProjectOpenGeneration !== null &&
+    windowBindingChanges.activeRemoteOpen() !== null &&
     !mutating &&
     await waitForRemoteProjectOpenIfActive()
   ) {
@@ -6341,7 +6323,7 @@ const adeBridge = {
         () => {
           // A close ends a remote open still on its way and a failed open's front:
           // neither may bind the window after it.
-          supersedePendingRemoteOpen();
+          windowBindingChanges.supersedePendingRemoteOpen();
           windowBindingChanges.abandonPendingRemoteChanges();
           windowBindingChanges.clearFailedFront();
           detachProjectBindingForTransition();
@@ -6361,7 +6343,7 @@ const adeBridge = {
         const nextBinding = localProjectBindingForRoot(normalizedRootPath);
         // This press replaces every remote open still on its way, and does
         // not wait for them (`abandonPendingRemoteChanges`).
-        supersedePendingRemoteOpen();
+        windowBindingChanges.supersedePendingRemoteOpen();
         windowBindingChanges.abandonPendingRemoteChanges();
         // Binding listeners run synchronously. Guard mutations before
         // publishing the optimistic target, through success or rollback.
@@ -6692,7 +6674,7 @@ const adeBridge = {
     ): Promise<OpenProjectBinding> => openRemoteProject(id, projectId, adeCloud, options),
     /** The tab in front whose own open failed, for its "Can't reach" banner; null when none. */
     failedFront: () => windowBindingChanges.failedFrontSummary(),
-    onFailedFrontChanged: (cb: (front: { bindingKey: string; message: string } | null) => void): (() => void) =>
+    onFailedFrontChanged: (cb: (front: FailedFrontSummary | null) => void): (() => void) =>
       windowBindingChanges.onFailedFrontChanged(cb),
     callAction: async (
       id: string,

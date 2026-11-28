@@ -26,6 +26,7 @@ import zlib from "node:zlib";
 import { isPathInside } from "../../../apps/desktop/src/main/services/shared/pathCompare";
 import { openKvDb } from "../../../apps/desktop/src/main/services/state/kvDb";
 import { quietCopiedProject } from "./brain-rpc.mts";
+import guardKit from "./rig-guard-kit.cjs";
 
 const argv = process.argv.slice(2);
 const read = (name: string): string | null => {
@@ -38,6 +39,12 @@ if (!source || !out) throw new Error("--source <project root> and --out <empty d
 const sourceRoot = fs.realpathSync(source);
 const copyRoot = path.resolve(out);
 if (isPathInside(copyRoot, sourceRoot)) throw new Error("--out must be outside the source project");
+// The copy is deleted (--clone) and written: never the real home, a real ADE home (any channel's, the caller's
+// ADE_HOME), a project registered in one, this repo, or the source (rig-guard-kit.cjs).
+guardKit.assertScratchPath(copyRoot, {
+  label: "--out",
+  extra: [[path.resolve(import.meta.dirname, "../../.."), "the repo worktree"], [sourceRoot, "the source project"]],
+});
 if (fs.existsSync(copyRoot) && fs.readdirSync(copyRoot).length > 0) throw new Error(`${copyRoot} is not empty`);
 const withWorktrees = !argv.includes("--no-worktrees");
 // --clone: the source is a copy this script made (a "golden" copy no brain opens). The whole tree is

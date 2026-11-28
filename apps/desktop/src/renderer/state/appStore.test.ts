@@ -51,7 +51,7 @@ const mockLocalStorage = {
 };
 
 // Import after window is set up
-import { createProjectAppStore, effectiveThemeId, flushWorkViewStatePersistForTests, retainProjectAppStoreState, selectEffectiveThemeId, useAppStore, DEFAULT_TERMINAL_PREFERENCES, DEFAULT_CHAT_FONT_SIZE_PX } from "./appStore";
+import { createProjectAppStore, effectiveThemeId, flushWorkViewStatePersistForTests, registerProjectSurfaceStore, releaseProjectAppStore, retainProjectAppStoreState, selectEffectiveThemeId, useAppStore, DEFAULT_TERMINAL_PREFERENCES, DEFAULT_CHAT_FONT_SIZE_PX } from "./appStore";
 import { DEFAULT_APPLE_DEVICE_PREFERENCES } from "../../shared/appleDeviceSettings";
 import { rememberProjectOriginSummaries, resetProjectOriginMemory } from "../components/lanes/laneMachines";
 import { publishAccountStatus } from "../lib/account";
@@ -636,6 +636,49 @@ describe("appStore", () => {
       expect(useAppStore.getState().lanes).toEqual([]);
       expect(mockStorage.has(laneCacheKey(remoteBinding.key))).toBe(false);
       expect(useAppStore.getState().laneCacheByProject[otherRemoteKey]).toBeUndefined();
+    });
+
+    it("an account change clears another machine's lane list on screen, and retaining its surface saves none of it", async () => {
+      // Account A's remote tab shows A's lanes; B signs in; later the tab's
+      // surface leaves the warm set. Nothing of A's may stay on screen or be
+      // saved for B's next launch.
+      const binding = {
+        kind: "remote" as const,
+        key: "remote:target-acct:project-acct",
+        targetId: "target-acct",
+        runtimeName: "Studio",
+        projectId: "project-acct",
+        rootPath: "/remote/acct",
+        displayName: "Acct",
+      };
+      const project = { rootPath: binding.rootPath, displayName: binding.displayName, baseRef: "main" } as any;
+      const projectStore = createProjectAppStore(project, binding);
+      registerProjectSurfaceStore(binding.key, projectStore);
+      publishAccountStatus({ signedIn: true, userId: "user-a" } as any);
+      (window.ade.lanes.listSnapshots as any).mockResolvedValueOnce([{
+        lane: { id: "lane-of-a", name: "A's lane" },
+        runtime: { bucket: "idle", runningCount: 0, awaitingInputCount: 0, endedCount: 0, sessionCount: 0 },
+        conflictStatus: null,
+        stateSnapshot: null,
+      }]);
+      await projectStore.getState().refreshLanes();
+      expect(projectStore.getState().lanes.map((lane) => lane.id)).toEqual(["lane-of-a"]);
+      // A's own saved copy goes with the account change (persistedLaneCache.test.ts).
+      mockStorage.delete(laneCacheKey(binding.key));
+      // Work's rows of that copy, read under A, in the surface and the root store.
+      const rowsOfA = { [binding.key]: [{ id: "session-of-a", laneId: "lane-of-a" }] as any[] };
+      projectStore.setState({ sessionsCacheByProject: rowsOfA });
+      useAppStore.setState((prev) => ({ sessionsCacheByProject: { ...prev.sessionsCacheByProject, ...rowsOfA } }));
+
+      publishAccountStatus({ signedIn: true, userId: "user-b" } as any);
+      expect(projectStore.getState().lanes).toEqual([]);
+      expect(projectStore.getState().sessionsCacheByProject[binding.key]).toBeUndefined();
+      expect(useAppStore.getState().sessionsCacheByProject[binding.key]).toBeUndefined();
+
+      retainProjectAppStoreState(projectStore, binding);
+      expect(mockStorage.get(laneCacheKey(binding.key)) ?? "").not.toContain("lane-of-a");
+      expect(useAppStore.getState().laneCacheByProject[binding.key]?.lanes ?? []).toEqual([]);
+      releaseProjectAppStore(projectStore, binding);
     });
 
     it("setProjectHydrated tracks whether startup project hydration finished", () => {
