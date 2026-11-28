@@ -789,6 +789,30 @@ export async function syncComputerPrice(env: GravityEnv, computer: Pick<Computer
 }
 
 /**
+ * What a wake needs to go on its price in the wake's own batch: read before
+ * the batch (the account's terms, the computer's proofs and reports), then
+ * the statements for the computer as the wake left it (awake from `now`), so
+ * no minute after the wake runs at the rate it slept at. Null while Pricing v3
+ * doesn't reach the account and the computer is on no ad rate (one settings
+ * read), or when the read fails: the next tick puts it right.
+ */
+export async function readWakePrice(env: GravityEnv, computer: ComputerRow): Promise<((awake: ComputerRow, now: number) => D1PreparedStatement[]) | null> {
+  try {
+    const settings = await readCloudSettings(env);
+    if ((await pricingV3Mode(env, settings)) === "off" && computer.ad_full_milli == null) return null;
+    const account = await env.DB.prepare("select * from cloud_accounts where user_id = ?").bind(computer.user_id).first<AccountRow>();
+    if (!account) return null;
+    const { ctx } = await adContextFor(env, account, await pricingSwitches(env, settings));
+    if (!ctx.v3 && computer.ad_full_milli == null) return null;
+    const target = (await targetsOf(env, [computer.instance_id])).get(computer.instance_id) ?? null;
+    return (awake, now) => computerPriceStatements(env, awake, target, ctx, now);
+  } catch (error) {
+    reportCloudFailure("cloud.ad_price.wake_read_failed", { instanceId: computer.instance_id, message: error instanceof Error ? error.message : "unknown" });
+    return null;
+  }
+}
+
+/**
  * The rate `computer` would wake at now under Pricing v3 (asleep, so its
  * brain's work doesn't count), for the 0-credit check (`routes.ts`
  * `wakeBlocker`), or null while Pricing v3 doesn't reach the account.

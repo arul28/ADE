@@ -1,4 +1,4 @@
-import { countStoredFirstProof, freeSmallWayOut, noteActivityReport, noteOutsideAgentWork, syncComputerPrice, wakeRateMilli } from "./adPrice";
+import { countStoredFirstProof, freeSmallWayOut, noteActivityReport, noteOutsideAgentWork, readWakePrice, syncComputerPrice, wakeRateMilli } from "./adPrice";
 import { firstMessageRate, proofIds, proveWakeMessage } from "./adProof";
 import { authenticate } from "../callerToken";
 import { liveUsedWithPhones } from "./credits";
@@ -548,9 +548,17 @@ const MAC_REFUSED_ROUTES: Readonly<Record<string, CloudComputerAction>> = {
 /** The instance actions that start, restart or wake the computer. */
 const WAKING_ACTIONS: ReadonlySet<string> = new Set(["POST start", "POST update", "POST resize", "POST move", "POST free"]);
 
-/** Writes the status from a provider answer, on change only. */
+/**
+ * Writes the status from a provider answer, on change only. A wake (a person's
+ * start, an event wake, a chat message's, a read that sees it running) goes on
+ * the price `/cloud/account` answers now (Pricing v3) in the same batch, not
+ * at the rate it slept at until the next tick.
+ */
 async function recordStatus(env: CloudEnv, computer: ComputerRow, status: string, now: number, reason: string): Promise<void> {
+  if (computer.status === status) return;
+  const wakePrice = computer.awake_since == null && isMeteredStatus(status) ? await readWakePrice(env as GravityEnv, computer) : null;
   const statements = statusChangeStatements(env, computer, status, now, reason);
+  if (wakePrice && computer.awake_since != null) statements.push(...wakePrice(computer, now));
   if (statements.length) await env.DB.batch(statements);
 }
 
