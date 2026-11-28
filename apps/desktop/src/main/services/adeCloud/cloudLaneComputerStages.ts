@@ -1,6 +1,7 @@
 import fs from "node:fs/promises";
 import path from "node:path";
 import { CLOUD_COMPUTER_LIMIT_CODE, CLOUD_OUTSIDE_AGENT_FREE_CODE, cloudCatalogOf, readCloudComputerLimitDetail } from "../../../shared/adeCloud";
+import { isAdeFreeModelId } from "../../../shared/adeFreeModels";
 import { isChatLaunchCloudStageId } from "../../../shared/chatLaunch";
 import { cloudTier, type CloudTier } from "../../../shared/cloudTiers";
 import { normalizeGitRemoteIdentity } from "../../../shared/crossMachineHandoff";
@@ -341,6 +342,13 @@ export function createCloudLaneComputerStages(
       if (inUse) record.snapshot.cloud.computerInUse = true;
       else delete record.snapshot.cloud.computerInUse;
       publish(record, { persist: false });
+    }
+    // The person moved the chat to a free model in its sign-in step: the launch shows the model that answers.
+    // Only the shown model: a Retry still sends the first choice, and the server keeps the move.
+    const movedTo = server.request?.chat?.modelId;
+    if (movedTo && isAdeFreeModelId(movedTo) && record.snapshot.modelId !== movedTo) {
+      record.snapshot.modelId = movedTo;
+      publish(record);
     }
     const computerMade = Boolean(server.instanceId) && state !== "making";
     // A Mac waits in the server's queue, then starts: the row says the server's sentence while it does.
