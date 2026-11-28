@@ -245,8 +245,14 @@ tools pane (CloudIphonePanel)   CLI (daex apple …)   any provider's agent
   use." while the phone runs and under Start phone (no countdown or Keep on, unlike
   the desktop pane). A phone that ends while the sheet shows it leaves a line
   in the off state: its end reason when the status names one, else "The phone
-  stopped." Every read goes through the chat's machine, so the sheet needs that
-  computer awake.
+  stopped." Reads go through the chat's machine. When it can't answer (asleep,
+  offline, or too old to show the phone), the sheet reads `GET /cloud/phone` on
+  the account server; while that names a live phone (or, when that read fails
+  too, while the last read did) it shows "The DAEX Cloud iPhone is still on and
+  uses credits, but its computer isn't answering." with Stop, the desktop and
+  web panes' words. Stop then goes to `DELETE /cloud/phone?phoneId=` (only that
+  phone), as does a Stop the machine fails. A live, billing phone is never on
+  screen without Stop.
 
 ## CLI
 
