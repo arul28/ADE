@@ -409,3 +409,31 @@ extension CloudAccountRequestTests {
     }
   }
 }
+
+extension CloudAccountRequestTests {
+  /// A cancel deletes a used launch computer only with the person's confirm
+  /// (`?deleteComputer=1`); without it the server keeps the computer and the
+  /// answer names it (`keptComputerId`).
+  func testACancelDeletesAUsedComputerOnlyWithTheConfirm() async throws {
+    let configuration = URLSessionConfiguration.ephemeral
+    configuration.protocolClasses = [CloudAccountStubProtocol.self]
+    var client = CloudServerClient(baseURL: URL(string: "https://account.test")!, token: "token")
+    client.session = URLSession(configuration: configuration)
+    defer { CloudAccountStubProtocol.reset() }
+
+    let kept = "Cancelled. Someone used its computer, so DAEX kept it. Your computer is still there with your work."
+    let cases: [(name: String, confirm: Bool, answer: String, query: [URLQueryItem]?, keptId: String?)] = [
+      ("no confirm: the server keeps a used computer", false, #"{"launchId":"l-1","state":"cancelled","keptComputerId":"inst-9","error":"\#(kept)"}"#, nil, "inst-9"),
+      ("the person's yes: the computer goes", true, #"{"launchId":"l-1","state":"cancelled","keptComputerId":null,"error":null}"#, [URLQueryItem(name: "deleteComputer", value: "1")], nil),
+    ]
+    for c in cases {
+      CloudAccountStubProtocol.reset()
+      CloudAccountStubProtocol.answer = Data(c.answer.utf8)
+      let record = try await client.cancelLaunch("l-1", deleteComputer: c.confirm)
+      let request = try XCTUnwrap(CloudAccountStubProtocol.deleteRequest, c.name)
+      XCTAssertEqual(request.url?.path, "/cloud/launches/l-1", c.name)
+      XCTAssertEqual(URLComponents(url: try XCTUnwrap(request.url), resolvingAgainstBaseURL: false)?.queryItems, c.query, c.name)
+      XCTAssertEqual(record.keptComputerId, c.keptId, c.name)
+    }
+  }
+}
