@@ -3201,6 +3201,17 @@ describe("ADE Cloud server launcher", () => {
       expect(record.computerInUse).toBe(kept);
     });
 
+    it("a launch's own chat, once its agent stage started, is not other use: computerInUse stays false", async () => {
+      await startWaiting();
+      at(10);
+      expect((await stages({ state: "running", stages: [{ id: "computer", status: "done" }, { id: "clone", status: "done" }, { id: "sign_in", status: "done" }, { id: "agent", status: "running" }] })).status).toBe(200);
+      at(11);
+      expect((await harness.send(OWNER, "POST", `/cloud/instances/${MADE}/activity`, { busy: true, idleSince: null, sleepsAt: null, runningAgents: 1, reportedAt: clock, openTerminals: 0 })).status).toBe(200);
+      expect((await harness.send(OWNER, "POST", `/cloud/instances/${MADE}/use`, {})).status).toBe(200);
+      const record = await read() as unknown as { state: string; computerInUse: boolean };
+      expect([record.state, record.computerInUse]).toEqual(["running", false]);
+    });
+
     it("a Retry of a used computer keeps it and makes the new one beside it; at the computer limit it is refused and nothing changes", async () => {
       await startWaiting();
       at(12);
@@ -4495,9 +4506,10 @@ describe("ADE Cloud without a computer", () => {
   });
 
   it.each([
-    { name: "fails before its agent runs: its computer goes and the lane is kept without one", agent: false, kept: true },
-    { name: "fails after its agent ran: its computer stays", agent: true, kept: false },
-  ])("a continue launch that $name", async ({ agent, kept }) => {
+    { name: "fails before its agent runs: its computer goes and the lane is kept without one", agent: false, kept: true, used: false },
+    { name: "fails after its agent ran: its computer stays", agent: true, kept: false, used: false },
+    { name: "fails before its agent runs on a computer the person used: it stays, and the next send continues the chat on a new one", agent: false, kept: false, used: true },
+  ])("a continue launch that $name", async ({ agent, kept, used }) => {
     harness.env.CLERK_SECRET_KEY = "sk_test";
     harness.env.CLOUD_LAUNCH_JOIN_KEY = "join-key-test";
     harness.insert("cloud_settings", { key: "template_version", value: "ade@3", updated_at: NOW });
@@ -4515,12 +4527,23 @@ describe("ADE Cloud without a computer", () => {
       { id: "checkout", status: agent ? "done" : "failed", detail: null, error: agent ? null : "Branch 'ade/fix-login' not found" },
       ...(agent ? [{ id: "agent", status: "failed", detail: null, error: "The agent stopped." }] : []),
     ];
+    // A terminal the person opened on it while it set up (its brain joined; the setup runs).
+    if (used) {
+      harness.exec("update cloud_launches set state = 'running' where launch_id = ?", wake.launchId);
+      expect((await harness.send(OWNER, "POST", `/cloud/instances/${instanceId}/use`, {})).status).toBe(200);
+    }
     harness.exec("update cloud_launches set state = 'failed', error = 'It failed.', stages_json = ? where launch_id = ?", JSON.stringify(stages), wake.launchId);
     await failUnjoinedLaunches(harness.env, { provider: createCloudProvider("provider-key"), now: clock });
 
     const alive = harness.rows("select instance_id from cloud_computers where instance_id = ? and deleted_at is null", instanceId);
     const lanes = ((await (await harness.send(OWNER, "GET", "/cloud/lanes/without-computer")).json()) as { lanes?: Array<{ laneId: string; branchRef: string | null }> }).lanes ?? [];
     expect([alive.length, lanes.map((lane) => [lane.laneId, lane.branchRef])]).toEqual(kept ? [0, [[LANE, "ade/fix-login"]]] : [1, []]);
+    if (!used) return;
+    const next = await harness.send(OWNER, "POST", "/cloud/chats/key-gone/c1/messages", { messageId: "m2", text: "And this." });
+    const { wake: again } = (await next.json()) as { wake: { launchId: string } };
+    const continued = harness.row("select instance_id, continue_chat_id from cloud_launches where launch_id = ?", again.launchId) as { instance_id: string; continue_chat_id: string };
+    expect([next.status, again.launchId !== wake.launchId, continued.continue_chat_id, continued.instance_id !== instanceId]).toEqual([201, true, "c1", true]);
+    expect(harness.rows("select instance_id from cloud_computers where instance_id = ? and deleted_at is null", instanceId)).toHaveLength(1);
   });
 
   it("a message's file reaches the computer that runs it: read from its upload, kept as long as the message can wait, and brought to a new computer", async () => {
