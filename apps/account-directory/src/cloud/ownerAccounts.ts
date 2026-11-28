@@ -3,7 +3,7 @@ import { isSponsoredFormat, type GravityEnv } from "./gravity";
 import { sponsoredAbReport } from "./sponsoredReport";
 import { adPriceReport } from "./adPrice";
 import { smallUsesNoHours, syncAllSmallRates, syncSmallRates } from "./sponsoredSmall";
-import { pricingV3Mode, gravitySwitches, inferenceSwitch } from "./sponsoredSwitch";
+import { pricingV3Mode, pricingV3Reaches, gravitySwitches, inferenceSwitch } from "./sponsoredSwitch";
 import { freeModelsHoldOf } from "./freePlanGithub";
 import { PAUSE_AFTER_CALLS, SLOW_AFTER_CALLS, readFreeModelMeter, throttleOf } from "./freeModelsMeter";
 import { fail, json } from "./http";
@@ -11,7 +11,7 @@ import { CLOUD_SPONSORED_FORMATS, type CloudSponsoredFormat } from "./contract";
 import { accountWithUnsettledPhones } from "./credits";
 import { clerkUserIdsFor, handleOwnerPhoneBeta } from "./phoneBeta";
 import { enforcePhoneAllowance, periodPhones, phoneAccess, phoneCreditsFor, phoneUsageOf } from "./phones";
-import { CLOUD_PLANS, isPaidPlanId } from "./plans";
+import { CLOUD_PLANS, CREDIT_SCALE, isPaidPlanId } from "./plans";
 import {
   CLOUD_SETTINGS,
   isCloudSettingKey,
@@ -57,11 +57,14 @@ import {
  * test leaves the account out of credits its real plan still has. It ends by
  * itself at `test_until` (`expireAccountTests`).
  *
- * - `POST /cloud/owner/account` `{ email | userId, plan?, computers?, hours?, phone?, adFormat?, days?, note?, tester?, reset? }`:
+ * - `POST /cloud/owner/account` `{ email | userId, plan?, computers?, credits?, hours?, phone?, adFormat?, days?, note?, tester?, reset? }`:
  *   changes what is given, then answers the account as `show` does, with
  *   `warnings` when the test in force needs the owner's eye. Only an
- *   email or userId: just `show`. `plan: null` (and `computers`, `hours`)
- *   clears that one; `reset: true` clears every test field.
+ *   email or userId: just `show`. `plan: null` (and `computers`, `credits`,
+ *   `hours`) clears that one; `reset: true` clears every test field.
+ *   `credits` are what the account's DAEX app shows (`creditScale` in the
+ *   answer: 10 under Pricing v3, so Plus reads 1,000); `hours` are the old
+ *   units (one Medium-hour, 10 credits under Pricing v3).
  *   `phone` (`on` or `off`) puts the account on the ADE Cloud iPhone's beta
  *   list, or takes it off (`phoneBeta.ts`): not a test, it stays until
  *   changed. A tester picks their phones' provider in an ADE beta app. The
@@ -113,6 +116,8 @@ type TestChange = {
   plan?: string | null;
   computers?: number | null;
   hoursMilli?: number | null;
+  /** `credits` as given, in the scale the account's app shows: made `hoursMilli` once the account is read (`creditScaleOf`). */
+  credits?: number | null;
 };
 
 /** The account the body names: one Clerk user for an email, or the userId as given. */
@@ -151,10 +156,27 @@ function readChange(body: Record<string, unknown>): TestChange | string {
   const hours = readCount(body.hours, MAX_TEST_HOURS);
   if (hours === false) return `hours is a whole number from 0 to ${MAX_TEST_HOURS}, or null.`;
   if (hours !== undefined) change.hoursMilli = hours == null ? null : hours * 1000;
+  const credits = readCount(body.credits, MAX_TEST_HOURS * CREDIT_SCALE);
+  if (credits === false) return `credits is a whole number from 0 to ${MAX_TEST_HOURS * CREDIT_SCALE}, or null.`;
+  if (credits !== undefined && hours !== undefined) return "Give hours or credits, not both.";
+  if (credits !== undefined) change.credits = credits;
   return change;
 }
 
+/** The thousandths in old units: `hours` (one Medium-hour each, what an app before Pricing v3 shows as a credit). */
 const hoursOf = (milli: number): number => Math.round(milli / 100) / 10;
+
+/**
+ * How many shown credits one old unit is for this account: `CREDIT_SCALE` (10)
+ * once Pricing v3 reaches it (a DAEX app that knows it shows 1,000 credits for
+ * Plus), else 1. An app before Pricing v3 always shows the old units.
+ */
+async function creditScaleOf(env: CloudEnv, userId: string): Promise<number> {
+  return await pricingV3Reaches(env as GravityEnv, userId, await pricingV3Mode(env as GravityEnv)) ? CREDIT_SCALE : 1;
+}
+
+/** Thousandths as the credits the account's app shows, at `scale` (`creditScaleOf`). */
+const creditsOf = (milli: number, scale: number): number => Math.round((milli * scale) / 100) / 10;
 
 /** What the owner reads about an account: the real plan, the test, and what is in force. */
 async function describeAccount(env: CloudEnv, account: AccountRow, email: string | null, now: number) {
@@ -171,15 +193,19 @@ async function describeAccount(env: CloudEnv, account: AccountRow, email: string
   ]);
   const phoneUsage = phoneUsageOf(account, phoneUse, now, await phoneCreditsFor(env, account, now));
   const testing = hasAccountTest(account);
+  const scale = await creditScaleOf(env, account.user_id);
   return {
     userId: account.user_id,
     email,
+    // `credits` fields are in the scale the account's DAEX app shows (10 under Pricing v3); `hours` keep the old units.
+    creditScale: scale,
     real: {
       plan: boughtPlanIdOf(account),
       rules: accountRules(account),
       stripeStatus: account.stripe_status,
       periodEnd: account.period_end,
       hours: hoursOf(account.included_milli),
+      credits: creditsOf(account.included_milli, scale),
       computers: CLOUD_PLANS[boughtPlanIdOf(account)].computerLimit,
     },
     test: testing
@@ -187,6 +213,7 @@ async function describeAccount(env: CloudEnv, account: AccountRow, email: string
         plan: testPlanOf(account),
         computers: account.test_computers ?? null,
         hours: account.test_hours_milli == null ? null : hoursOf(account.test_hours_milli),
+        credits: account.test_hours_milli == null ? null : creditsOf(account.test_hours_milli, scale),
         until: account.test_until ?? null,
         note: account.test_note ?? null,
       }
@@ -196,6 +223,8 @@ async function describeAccount(env: CloudEnv, account: AccountRow, email: string
       computers: computerLimitOf(account),
       hours: hoursOf(includedMilliOf(account)),
       usedHours: hoursOf(account.used_milli),
+      credits: creditsOf(includedMilliOf(account), scale),
+      usedCredits: creditsOf(account.used_milli, scale),
       smallUsesHours: !(await smallUsesNoHours(env, account)),
     },
     // The iPhone draws from the credits (`credits.ts`): what they still run it for, and what it used.
@@ -248,7 +277,8 @@ async function testWarnings(env: CloudEnv, account: AccountRow, now: number): Pr
   const liveUsed = (await accountWithUnsettledPhones(env, account.user_id, now)).liveUsedMilli ?? account.used_milli;
   const real = { ...account, test_plan: null, test_computers: null, test_hours_milli: null };
   if (!isOutOfHours(account, liveUsed) || isOutOfHours(real, liveUsed)) return [];
-  return [`This test leaves the account out of credits (${hoursOf(liveUsed)} used of ${hoursOf(includedMilliOf(account))}) while its real plan still has some. At the next minute tick its computers that use credits stop, its timed wake-ups are cancelled, and it gets the out-of-credits email. Give the test more credits, or reset, to avoid it.`];
+  const scale = await creditScaleOf(env, account.user_id);
+  return [`This test leaves the account out of credits (${creditsOf(liveUsed, scale)} used of ${creditsOf(includedMilliOf(account), scale)}) while its real plan still has some. At the next minute tick its computers that use credits stop, its timed wake-ups are cancelled, and it gets the out-of-credits email. Give the test more credits, or reset, to avoid it.`];
 }
 
 /**
@@ -308,6 +338,16 @@ export async function handleOwnerAccount(env: CloudEnv, body: Record<string, unk
     return fail("not_found", "DAEX Cloud has no account with that userId.", 404);
   }
   let account = await loadAccount(env, who.userId, now);
+  if (change.credits !== undefined) {
+    // Credits as the account's app shows them: a tenth of an old unit each under Pricing v3.
+    const scale = await creditScaleOf(env, who.userId);
+    // The bound is in old units, so it holds at either scale.
+    if (change.credits != null && change.credits > MAX_TEST_HOURS * scale) {
+      return fail("bad_request", `credits is at most ${MAX_TEST_HOURS * scale} for this account.`, 400);
+    }
+    change.hoursMilli = change.credits == null ? null : Math.round((change.credits * 1000) / scale);
+    delete change.credits;
+  }
   const statements: D1PreparedStatement[] = [];
   if (reset) {
     statements.push(env.DB.prepare(`update cloud_accounts set test_plan = null, test_computers = null, test_hours_milli = null,

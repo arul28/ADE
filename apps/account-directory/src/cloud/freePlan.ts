@@ -256,14 +256,15 @@ async function settle(env: CloudEnv, account: AccountRow, signal: CloudComputerS
 }
 
 /**
- * The dashboard's free-plan state for an account; `hasClaim` from `cloud_free_plan_claims`.
- * Refused only while the person sees Free rules (`shownRulesOf`: the account test tool's plan
- * too): a paid plan has no free plan to refuse, and apps that draw their own line from
- * `refused` show none there. Read again on every account read, so a move back to Free shows it.
+ * The dashboard's free-plan state for an account; `hasClaim` from `cloud_free_plan_claims`;
+ * `creditScale`: the credits the reading app shows. Refused only while the person sees Free
+ * rules (`shownRulesOf`: the account test tool's plan too): a paid plan has no free plan to
+ * refuse, and apps that draw their own line from `refused` show none there. Read again on
+ * every account read, so a move back to Free shows it.
  */
-export function freePlanOf(account: Pick<AccountRow, "plan" | "stripe_status" | "free_refused_at" | "test_plan">, hasClaim: boolean): CloudFreePlan {
+export function freePlanOf(account: Pick<AccountRow, "plan" | "stripe_status" | "free_refused_at" | "test_plan">, hasClaim: boolean, creditScale: number): CloudFreePlan {
   if (account.free_refused_at != null && !hasClaim && shownRulesOf(account) === "free") {
-    return { state: "refused", sentence: cloudFreePlanRefusedSentence(CLOUD_PLANS.plus.includedMilli) };
+    return { state: "refused", sentence: cloudFreePlanRefusedSentence(CLOUD_PLANS.plus.includedMilli, creditScale) };
   }
   return { state: hasClaim ? "claimed" : "unclaimed", sentence: null };
 }
