@@ -1,4 +1,5 @@
 import type { CloudExecResult, CloudInstance } from "./contract";
+import type { ComputerRow } from "./store";
 
 /**
  * Agent 37's API (`api.agent37.com`) and exec (`sandbox.agent37.app`), for the
@@ -253,6 +254,17 @@ function lastPoint(series: unknown): { value: number; at: number } | null {
 
 export type CloudProvider = ReturnType<typeof createCloudProvider>;
 
+/** Keeps a provider's instance list (or reads it): `read` asks the provider. */
+export type InstanceListKeep = (read: () => Promise<CloudInstance[]>) => Promise<CloudInstance[]>;
+
+/**
+ * What a list read already holds: `rows`, the caller's own computer rows
+ * (one account's), from which the router joins that account's Macs with no
+ * read of its own (`computerProvider.ts`). Left out: every account's Macs are
+ * read (the tick). Agent 37's own list ignores it.
+ */
+export type InstanceListScope = { rows: readonly ComputerRow[] };
+
 export function createCloudProvider(apiKey: string, fetcher: typeof fetch = fetch) {
   const key = apiKey.trim();
 
@@ -307,10 +319,20 @@ export function createCloudProvider(apiKey: string, fetcher: typeof fetch = fetc
     str((body as Record<string, unknown> | null)?.status) ?? fallback;
 
   return {
-    async listInstances(): Promise<CloudInstance[]> {
-      const body = await api("GET", "/instances") as Record<string, unknown> | null;
-      const data = Array.isArray(body?.data) ? body.data : [];
-      return data.map(toInstance).filter((instance): instance is CloudInstance => instance != null);
+    /** `keep`: how the caller keeps the list a few seconds (`instanceListCache.ts`), handed the read itself. */
+    async listInstances(keep?: InstanceListKeep, _scope?: InstanceListScope): Promise<CloudInstance[]> {
+      const read = async (): Promise<CloudInstance[]> => {
+        const body = await api("GET", "/instances") as Record<string, unknown> | null;
+        // A list with no `data` is an answer DAEX can't read, never "no computers": nothing is kept of it.
+        // 502: a provider fault, so `providerCall` reports it (a 200 would reach the person unreported).
+        if (!Array.isArray(body?.data)) throw new CloudProviderError("DAEX Cloud answered with a list DAEX could not read.", "bad_response", 502);
+        const list = body.data.map(toInstance).filter((instance): instance is CloudInstance => instance != null);
+        if (list.length < body.data.length) {
+          console.warn(JSON.stringify({ ts: new Date().toISOString(), svc: "ade-account-directory", kind: "cloud.instance_list_unreadable_rows", level: "warn", count: body.data.length - list.length }));
+        }
+        return list;
+      };
+      return keep ? keep(read) : read();
     },
 
     async getInstance(id: string): Promise<CloudInstance> {

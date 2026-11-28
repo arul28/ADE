@@ -529,7 +529,7 @@ export function registerCloudIpc(args: {
     // A miss refreshes the known computers only on a known yes to access.
     knownClient: () => knownCloudProvider(credentials),
     removeAccountMachine: args.removeAccountMachine,
-    onInstancesRead: (instances) => laneFollower.note(instances),
+    onInstancesRead: (instances, unconfirmed) => laneFollower.note(instances, unconfirmed),
     accountId: () => credentials.accountId(),
     // A computer made or deleted elsewhere (another device, the server's own
     // cleanup): this computer's saved connections to one that is gone go, and

@@ -4,6 +4,7 @@ import path from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createCloudLaneLaunchService, type CloudLaneLaunchDeps, type CloudLaneLaunchService } from "./cloudLaneLaunchService";
 import { CANCEL_PIPELINE_WAIT_MS, COMPUTER_DELETED_SENTENCE } from "./cloudLaneLaunchSteps";
+import { CloudProviderError } from "./cloudProvider";
 import HANDED_OFF_RECORD from "./__fixtures__/handedOffCloudLaunch.json";
 import { encodeRoutePresetId } from "../../../shared/harnessRoutes";
 
@@ -21,7 +22,11 @@ afterEach(() => {
  * the environment stage was running when that computer was deleted), with the
  * brain unreachable from here and ADE Cloud's list as given.
  */
-function handedOffLaunch(listInstances: () => Promise<Array<{ id: string; status: string }>>, getLaunch: () => Promise<unknown>) {
+function handedOffLaunch(
+  listInstances: () => Promise<Array<{ id: string; status: string }>>,
+  getLaunch: () => Promise<unknown>,
+  getInstance: () => Promise<{ id: string; status: string }> = notFound,
+) {
   const recordsDir = fs.mkdtempSync(path.join(os.tmpdir(), "cloud-lane-launch-"));
   fs.writeFileSync(path.join(recordsDir, `${LAUNCH_ID}.json`), JSON.stringify(HANDED_OFF_RECORD));
   const callChatAction = vi.fn(async (_binding: unknown, action: string) => {
@@ -32,7 +37,7 @@ function handedOffLaunch(listInstances: () => Promise<Array<{ id: string; status
     recordsDir,
     logger: quiet,
     emit: () => undefined,
-    creator: { client: async () => ({ listInstances }), directoryBaseUrl: () => null },
+    creator: { client: async () => ({ listInstances, getInstance }), directoryBaseUrl: () => null },
     removeAccountMachine: async () => undefined,
     pairMachine: async (machineKey: string) => ({ targetId: machineKey }),
     connect: async () => true,
@@ -51,16 +56,24 @@ const unreachable = async () => {
   throw new Error("connect ECONNREFUSED");
 };
 
+/** The computer's own read (`GET /cloud/instances/<id>`) of a computer gone from the account. */
+async function notFound(): Promise<never> {
+  throw new CloudProviderError("That computer isn't on this account.", "not_found", 404);
+}
+
 describe("a cloud lane launch whose computer is gone", () => {
   it.each([
-    ["ADE Cloud no longer lists the computer", async () => [], "failed"],
-    ["ADE Cloud lists it deleted", async () => [{ id: INSTANCE_ID, status: "deleted" }], "failed"],
+    ["ADE Cloud no longer lists the computer and its own read finds none", async () => [], notFound, "failed"],
+    ["ADE Cloud lists it deleted", async () => [{ id: INSTANCE_ID, status: "deleted" }], async () => ({ id: INSTANCE_ID, status: "deleted" }), "failed"],
     // Unreachable but still there (restarting, a network blip): it keeps going.
-    ["ADE Cloud still lists it", async () => [{ id: INSTANCE_ID, status: "running" }], "running"],
+    ["ADE Cloud still lists it", async () => [{ id: INSTANCE_ID, status: "running" }], notFound, "running"],
+    // One list proves nothing alone (a kept or partial answer): the computer's own read finds it.
+    ["ADE Cloud's list leaves it out but its own read finds it", async () => [], async () => ({ id: INSTANCE_ID, status: "stopped" }), "running"],
+    ["ADE Cloud's list leaves it out and its own read fails", async () => [], unreachable, "running"],
     // A list that fails (the account lost ADE Cloud, the service is down) proves nothing.
-    ["ADE Cloud's list fails", async () => { throw new Error("404 not_found"); }, "running"],
-  ] as const)("%s → %s", async (_label, listInstances, phase) => {
-    const { service } = handedOffLaunch(listInstances, unreachable);
+    ["ADE Cloud's list fails", async () => { throw new Error("404 not_found"); }, notFound, "running"],
+  ] as const)("%s", async (_label, listInstances, getInstance, phase) => {
+    const { service } = handedOffLaunch(listInstances, unreachable, getInstance as () => Promise<{ id: string; status: string }>);
 
     const snapshot = await service.get({ launchId: LAUNCH_ID });
 

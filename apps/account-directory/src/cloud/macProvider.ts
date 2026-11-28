@@ -690,8 +690,14 @@ export async function createMac(env: CloudEnv, input: CloudCreateInput): Promise
  */
 export async function listMacInstances(env: CloudEnv): Promise<CloudInstance[]> {
   const rows = await env.DB.prepare("select * from cloud_computers where provider = 'nomac' and deleted_at is null").all<ComputerRow>();
+  return macInstancesOf(rows.results ?? []);
+}
+
+/** The Macs among rows the caller read already (one account's, for its list), as `listMacInstances` lists them. */
+export function macInstancesOf(rows: readonly ComputerRow[]): CloudInstance[] {
   const out: CloudInstance[] = [];
-  for (const row of rows.results ?? []) {
+  for (const row of rows) {
+    if (!isMacRow(row) || row.deleted_at != null) continue;
     if (row.instance_id.startsWith("pending:")) {
       const id = macMetadataOf(row).ade_mac_instance_id;
       if (id && looksLikeMacId(id) && row.mac_session_id) out.push({ ...macInstanceOf({ ...row, instance_id: id }), status: macStatusOf((row.mac_state as CloudMacStateName | null) ?? "starting") });

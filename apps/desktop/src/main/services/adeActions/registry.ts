@@ -4922,6 +4922,10 @@ function buildCloudDomainService(runtime: AccountDomainRuntime): OpaqueService {
   const machines = observeCloudComputerLists(createCloudMachines({
     client: () => getCloudProvider(credentials),
     whyNoClient: () => cloudNoProviderSentence(credentials),
+    // The account, so a list that leaves out a computer the last one listed keeps it until its own
+    // read says it is gone: a window that reads the list through this brain (ADE Web) never sees a
+    // kept empty answer delete a computer (`cloudMachines.ts` `held`).
+    accountId: () => runtime.accountAuthService?.getStatus().userId ?? null,
     removeAccountMachine: async (machineKey) => {
       if (!runtime.accountAuthService) throw new Error(`This ${BRAND.NAME} isn't signed in to your account.`);
       return await new AccountMachineDirectoryService(runtime.accountAuthService, {
