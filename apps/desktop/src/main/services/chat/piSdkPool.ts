@@ -9,6 +9,7 @@ import type { Logger } from "../logging/logger";
 import { pathKey } from "../shared/pathCompare";
 import { terminateChildProcessTree } from "../shared/utils";
 import {
+  PI_SDK_CREDENTIAL_SETTLE_MS,
   PI_SDK_PROTOCOL_VERSION,
   parsePiSdkWorkerResponse,
   parsePiSdkWorkerRequest,
@@ -187,6 +188,11 @@ const pendingInits = new Map<string, Promise<PiSdkPooled>>();
 const departingWorkers = new Map<string, Promise<void>>();
 const STALE_INIT_RETRY_LIMIT = 2;
 const DISPOSE_GRACE_MS = 1_500;
+/**
+ * The latest a stopped worker is killed: the grace, or, once it says Pi is
+ * saving credentials, that wait plus the grace. Waits on its exit use this.
+ */
+export const PI_SDK_WORKER_EXIT_BOUND_MS = PI_SDK_CREDENTIAL_SETTLE_MS + DISPOSE_GRACE_MS;
 /**
  * How long each request may take, and whether missing that deadline means the
  * worker is wedged (`fatal`: the connection is torn down) or only that this one
@@ -407,6 +413,28 @@ function createPiSdkConnection(args: AcquirePiSdkConnectionArgs): Promise<PiSdkP
   const removeFromPools = (): void => {
     for (const [key, entry] of pools) if (entry.pooled === pooled) pools.delete(key);
   };
+  const escalate = (): void => {
+    if (child.exitCode != null || child.killed) return;
+    killTimer = terminateChildProcessTree(child, killTimer);
+  };
+  let credentialGraceExtended = false;
+  let stopRequested = false;
+  /**
+   * Every stop (release, restart, quit, a wedged worker) asks the worker to
+   * dispose and kills it after the grace. One that reports Pi saving
+   * credentials gets the longer bound instead (`settling_credentials`). Only
+   * the first stop arms the kill, so a later one cannot shorten that bound.
+   */
+  const stopWorker = (): void => {
+    if (stopRequested) return;
+    stopRequested = true;
+    if (!send({ protocolVersion: PI_SDK_PROTOCOL_VERSION, type: "dispose", requestId: randomUUID() })) {
+      escalate();
+      return;
+    }
+    disposeTimer = setTimeout(escalate, DISPOSE_GRACE_MS);
+    disposeTimer.unref();
+  };
   const worker: PiSdkPooled = {
     process: child,
     bridge,
@@ -490,23 +518,12 @@ function createPiSdkConnection(args: AcquirePiSdkConnectionArgs): Promise<PiSdkP
     waitForExit: () => exitPromise,
     dispose: () => {
       disposing = true;
-      if (disposeTimer) clearTimeout(disposeTimer);
-      if (killTimer) clearTimeout(killTimer);
       for (const waiter of pending.values()) {
         clearPendingTimer(waiter);
         waiter.reject(new Error("Pi SDK worker disposed."));
       }
       pending.clear();
-      const escalate = (): void => {
-        if (child.exitCode != null || child.killed) return;
-        killTimer = terminateChildProcessTree(child, killTimer);
-      };
-      if (!send({ protocolVersion: PI_SDK_PROTOCOL_VERSION, type: "dispose", requestId: randomUUID() })) {
-        escalate();
-        return;
-      }
-      disposeTimer = setTimeout(escalate, DISPOSE_GRACE_MS);
-      disposeTimer.unref();
+      stopWorker();
     },
   };
 
@@ -582,6 +599,12 @@ function createPiSdkConnection(args: AcquirePiSdkConnectionArgs): Promise<PiSdkP
       return;
     }
     if (message.type === "lifecycle") {
+      if (message.event === "settling_credentials" && disposeTimer && !credentialGraceExtended) {
+        credentialGraceExtended = true;
+        clearTimeout(disposeTimer);
+        disposeTimer = setTimeout(escalate, PI_SDK_WORKER_EXIT_BOUND_MS);
+        disposeTimer.unref();
+      }
       bridge.onLifecycle?.(message.event, message.requestId, message.detail);
       return;
     }
@@ -620,7 +643,9 @@ function createPiSdkConnection(args: AcquirePiSdkConnectionArgs): Promise<PiSdkP
     rejectPending(error);
     removeFromPools();
     bridge.onError?.(error, "worker");
-    killTimer = terminateChildProcessTree(child, killTimer);
+    // Through the dispose: a timed-out `models` may be Pi waiting on a slow
+    // token refresh. A worker that does not answer is still killed at the grace.
+    stopWorker();
   };
   return (async () => {
     try {

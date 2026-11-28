@@ -22,12 +22,23 @@
  * - A chat with an open child counts as busy, so ADE does not close agy's
  *   process (which stops the child) for idling. A child that writes nothing
  *   for 30 minutes is let go.
+ * - A tool still running when a turn ends is a daemon command (agy writes it
+ *   as a `run_command` step left at RUNNING; it flips to DONE in place when
+ *   the command ends, verified 1.5.19). It counts as busy too: closing the
+ *   session would cancel it (`session/close` moves it to CANCELED) and its
+ *   wake-up would never come. While one runs, the poll re-reads only that
+ *   step's status, when the parent's log changed; its output and the reply
+ *   it wakes come over ACP, so nothing else is read for it. A command still
+ *   running after `SESSION_STALE_AFTER_MS` (3 h, the bar at which a chat
+ *   counts as stale) is let go, so a dev server left up does not hold the
+ *   process forever.
  *
  * Every read is read-only and bounded (`antigravitySessionLog.ts`).
  */
 
 import fs from "node:fs";
 
+import { SESSION_STALE_AFTER_MS } from "../../../../../shared/sessionCanonicalState";
 import type { AcpBackgroundEvent, AcpBackgroundWork } from "../acpHostTypes";
 import {
   antigravityConversationFile,
@@ -42,6 +53,8 @@ const POLL_MS = 2_000;
 const REPLY_GRACE_MS = 90_000;
 /** A child with no new step this long is let go. */
 const SILENCE_MS = 30 * 60_000;
+/** A command still running after the turn is let go this long after it was seen. */
+const COMMAND_MAX_MS = SESSION_STALE_AFTER_MS;
 const DESCRIPTION_LIMIT = 400;
 const SUMMARY_LIMIT = 8_000;
 /** Steps per log read, and how many reads one pass may take (a turn of 5,000 steps). */
@@ -108,6 +121,10 @@ export function createAntigravityBackgroundWork(args: {
   let parentSignature = logSignature(parentFile);
   const launches = new Map<string, Launch>();
   const children = new Map<string, Child>();
+  /** Tool steps still running after their turn, by step index: when each was first seen. */
+  const commands = new Map<number, number>();
+  /** The parent log's signature when the commands' statuses were last read. */
+  let commandSignature = "";
   let inTurn = false;
   /** The last time a child settled or the parent's log changed outside a turn. */
   let lastSettledAt = 0;
@@ -191,6 +208,8 @@ export function createAntigravityBackgroundWork(args: {
       }
       if (step.kind === "tool") {
         if (step.toolCall.name === "invoke_subagent") launch(step, events);
+        // Read outside a turn, a running tool is a daemon command (or work a wake-up started).
+        else if (step.status === "running" && !commands.has(step.idx)) commands.set(step.idx, now());
         continue;
       }
       if (step.kind === "message" && step.senderId && children.has(step.senderId)) {
@@ -227,12 +246,35 @@ export function createAntigravityBackgroundWork(args: {
     }
   };
 
+  /** Drops the commands that ended. False when a read failed: they are read again next tick. */
+  const readCommands = (): boolean => {
+    let ok = true;
+    for (const idx of [...commands.keys()]) {
+      const read = parentFile ? readAntigravitySteps(parentFile, idx - 1, 1) : [];
+      if (!read) {
+        ok = false;
+        continue;
+      }
+      const step = read[0];
+      if (!step || step.idx !== idx || step.kind !== "tool" || step.status !== "running") commands.delete(idx);
+    }
+    return ok;
+  };
+
   function tick(): void {
     if (disposed) return;
     const events: AcpBackgroundEvent[] = [];
     readChildren(events);
+    const signature = logSignature(parentFile);
+    if (commands.size) {
+      // A command's step changes status in place, so it is re-read, not found past the cursor.
+      if (signature !== commandSignature && readCommands()) commandSignature = signature;
+      const at = now();
+      for (const [idx, since] of commands) {
+        if (at - since > COMMAND_MAX_MS) commands.delete(idx);
+      }
+    }
     if (!inTurn) {
-      const signature = logSignature(parentFile);
       if (signature !== parentSignature) {
         // The parent is still working: keep watching.
         lastSettledAt = now();
@@ -241,7 +283,7 @@ export function createAntigravityBackgroundWork(args: {
       }
     }
     if (events.length) args.emit(events);
-    if (!children.size && now() - lastSettledAt > REPLY_GRACE_MS) stopTimer();
+    if (!children.size && !commands.size && now() - lastSettledAt > REPLY_GRACE_MS) stopTimer();
   }
 
   return {
@@ -263,17 +305,18 @@ export function createAntigravityBackgroundWork(args: {
       // A failed read leaves the signature stale, so the timer's tick reads again.
       if (read) parentSignature = signature;
       if (events.length) args.emit(events);
-      if (children.size || lastSettledAt !== settledBefore || !read) startTimer();
+      if (children.size || commands.size || lastSettledAt !== settledBefore || !read) startTimer();
     },
-    hasOpenWork: () => !disposed && children.size > 0,
-    runningCount: () => (disposed ? 0 : children.size),
+    hasOpenWork: () => !disposed && children.size + commands.size > 0,
+    runningCount: () => (disposed ? 0 : children.size + commands.size),
     dispose() {
       if (disposed) return;
-      // agy's process is going away, and its subagents with it.
+      // agy's process is going away, and its subagents and commands with it.
       const events: AcpBackgroundEvent[] = [];
       for (const childId of [...children.keys()]) {
         settle(childId, "stopped", "The chat's Antigravity process closed before the subagent reported back.", events);
       }
+      commands.clear();
       disposed = true;
       stopTimer();
       if (events.length) args.emit(events);

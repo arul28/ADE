@@ -3330,19 +3330,23 @@ describe("ptyService", () => {
     });
 
     // Codex on Windows reads a paste key by key; an Enter sent before the
-    // paste lands joins the paste, and the first prompt sits unsent.
-    it("sends a long Codex first prompt's Enter only once Codex shows the paste, and again until it clears", async () => {
+    // paste lands joins the paste, and the first prompt sits unsent. In a
+    // narrow pane Codex wraps its chip over two rows (0.172.0 at 20 columns).
+    it.each([
+      { cols: 80, chip: "[Pasted Content 1250 chars]" },
+      { cols: 20, chip: "[Pasted Content\r\n  1250 chars]" },
+    ])("sends a long Codex first prompt's Enter only once Codex shows the paste, and again until it clears ($cols columns)", async ({ cols, chip }) => {
       vi.useFakeTimers();
       try {
         const { service, mockPty, logger } = createHarness();
         const prompt = `DAEX session guidance.\n${"keep changes small. ".repeat(60)}\nUser prompt:\nprint cwd`;
-        const screen = (composer: string) => `\x1b[2J\x1b[HOpenAI Codex\nmodel: gpt-5.4 medium\n› ${composer}`;
+        const screen = (composer: string) => `\x1b[2J\x1b[HOpenAI Codex\r\nmodel: gpt-5.4 medium\r\n› ${composer}`;
         const enters = () => vi.mocked(mockPty.write).mock.calls.filter(([data]) => data === "\r").length;
 
         await service.create({
           laneId: "lane-1",
           title: "Codex CLI",
-          cols: 80,
+          cols,
           rows: 24,
           toolType: "codex",
           command: "codex",
@@ -3357,7 +3361,7 @@ describe("ptyService", () => {
         await vi.advanceTimersByTimeAsync(3_000);
         expect(enters(), "no Enter while Codex is still reading the paste").toBe(0);
 
-        mockPty._emitter.emit("data", screen("[Pasted Content 1250 chars]"));
+        mockPty._emitter.emit("data", screen(chip));
         await vi.advanceTimersByTimeAsync(50);
         expect(enters()).toBe(1);
 
@@ -3894,11 +3898,35 @@ describe("ptyService", () => {
           { data: "\x1b[2J\x1b[HOpenAI Codex\nmodel: gpt-5.6-terra\n› \x1b]7501;state=idle:app=codex\x07", advanceMs: 5_000 },
         ],
         sent: false,
+        userWrites: ["my own task\r"],
       },
-    ])("typed first message: $name", async ({ toolType, steps, sent }) => {
+      {
+        // Kimi 2.8.1 signed out, launched with `-m`: prints this and exits 0.
+        name: "says it was not sent when Kimi exits before its prompt opens",
+        toolType: "kimi" as const,
+        steps: [
+          { data: "\x1b[91merror: Model \"kimi-code/kimi-for-coding\" is not configured in config.toml.\x1b[39m\n", advanceMs: 1_000, exitCode: 0 },
+        ],
+        sent: false,
+        userWrites: [],
+        notice: "did not send your first message to Kimi",
+      },
+      {
+        // The same Kimi when its folder is trusted: a ready prompt naming the
+        // model, which then refuses the message.
+        name: "says Kimi did not take it when Kimi refuses it",
+        toolType: "kimi" as const,
+        steps: [
+          { data: "\x1b[2J\x1b[H│ > │\nkimi-code/kimi-for-coding\ncontext: 0%\n", advanceMs: 3_000 },
+          { data: "│ > ADE_FIRST_MESSAGE │\nError: Failed to start a session: Model \"kimi-code/kimi-for-coding\" is not configured in config.toml.\n", advanceMs: 1_000 },
+        ],
+        sent: true,
+        notice: "did not take it: Failed to start a session: Model \"kimi-code/kimi-for-coding\" is not configured in config.toml.",
+      },
+    ])("typed first message: $name", async ({ toolType, steps, sent, userWrites, notice }) => {
       vi.useFakeTimers();
       try {
-        const { service, mockPty } = createHarness();
+        const { service, mockPty, broadcastData } = createHarness();
         const created = await service.create({
           laneId: "lane-1",
           title: `${toolType} CLI`,
@@ -3915,15 +3943,19 @@ describe("ptyService", () => {
         const writes = () => vi.mocked(mockPty.write).mock.calls.map(([data]) => String(data));
         const firstMessageWritten = () => writes().some((data) => data.includes("ADE_FIRST_MESSAGE"));
 
-        for (const step of steps as Array<{ data: string; advanceMs: number; write?: string; sentYet?: boolean }>) {
+        for (const step of steps as Array<{ data: string; advanceMs: number; write?: string; sentYet?: boolean; exitCode?: number }>) {
           if (step.write) service.write({ ptyId: created.ptyId, data: step.write });
           mockPty._emitter.emit("data", step.data);
           await vi.advanceTimersByTimeAsync(step.advanceMs);
           if (step.sentYet === false) expect(firstMessageWritten()).toBe(false);
+          if (step.exitCode !== undefined) mockPty._emitter.emit("exit", { exitCode: step.exitCode });
         }
         expect(firstMessageWritten()).toBe(sent);
         // Nothing DAEX writes clears a line the person typed.
-        if (!sent) expect(writes()).toEqual(["my own task\r"]);
+        if (!sent) expect(writes()).toEqual(userWrites);
+        const shown = broadcastData.mock.calls.map(([event]) => String(event.data)).join("");
+        if (notice) expect(shown).toContain(notice);
+        else expect(shown).not.toContain("first message");
       } finally {
         vi.useRealTimers();
       }

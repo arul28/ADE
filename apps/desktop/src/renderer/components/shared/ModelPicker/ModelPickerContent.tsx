@@ -132,6 +132,7 @@ function providerAuthEstablishesModelAvailability(model: ModelDescriptor): boole
     || provider === "kimi"
     || provider === "grok"
     || provider === "copilot"
+    || provider === "devin"
     || provider === "antigravity";
 }
 

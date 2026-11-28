@@ -1433,6 +1433,14 @@ export type PinnedProviderToolStatus = {
   version: string | null;
   /** The version a ready tool runs: `version`, or the previous pin while the new one downloads. */
   runningVersion: string | null;
+  /**
+   * True when `version` is the SDK platform package's version, not the
+   * runtime's (Copilot: SDK 2.0.4 ships runtime 1.0.117; Claude Code likewise).
+   * Absent from older hosts and for every other tool.
+   */
+  pinIsSdk?: boolean;
+  /** With `pinIsSdk`: the version the runtime itself last reported, or null before it has run. */
+  runtimeVersion?: string | null;
   /** A download of the current pin is running, including under a ready previous pin. */
   downloading: boolean;
   receivedBytes: number | null;

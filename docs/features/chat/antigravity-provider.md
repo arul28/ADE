@@ -178,6 +178,14 @@ So DAEX reads the logs for subagent cards only (`dialect.backgroundWork`,
   read from the log, since ACP already carried them.
 - An open child keeps the chat from idling out. A child silent for 30 min, or
   every open child when agy exits, is reported stopped.
+- A daemon command still running when the turn ends (its `run_command` step
+  left at status 2, flipped to 3 in place when it ends, verified 1.5.19) also
+  keeps the chat from idling out: the idle close sends `session/close`, which
+  cancels the command (status 6) and loses its wake-up. While one runs, the
+  poll re-reads only that step's status when the parent's log changed; its
+  output and the reply it wakes still come only over ACP. One still running
+  after 3 h (`SESSION_STALE_AFTER_MS`, the stale bar) is let go, so a dev
+  server left up does not hold agy's process forever.
 - `steps.status`: 3 done, 6 cancelled (also a command stopped by
   `session/cancel`), 12 interrupted (read as cancelled), 7 failed/denied, 9
   awaiting approval, else running.

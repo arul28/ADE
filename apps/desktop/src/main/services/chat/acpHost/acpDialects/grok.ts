@@ -100,6 +100,7 @@ import {
 } from "./shared";
 import { grokReasoningEffortFlags, resolveGrokReasoningEffort } from "../../../../../shared/cliLaunch";
 import { readGrokAccount } from "./acpAccounts";
+import { normalizeGrokSessionUpdate } from "./grokSessionUpdates";
 import {
   GROK_MODELS_UPDATE_METHOD,
   GROK_SESSION_NOTIFICATION_METHOD,
@@ -242,6 +243,9 @@ export const grokDialect = defineAcpDialect({
     // A stored session token outranks the environment key.
     apiKeyEnvVars: ["XAI_API_KEY"],
   },
+
+  // Tool kinds from `_meta`, command output as text (`grokSessionUpdates.ts`).
+  normalizeSessionUpdate: normalizeGrokSessionUpdate,
 
   degradationNotes: ["Grok does not accept audio attachments."],
   // Only grok-4.5 drops images (rule 11); 4.6 and newer see them, so the note

@@ -385,7 +385,16 @@ export type PiSdkLifecycleName =
   | "prompt_finished"
   | "prompt_failed"
   | "aborted"
+  /** A disposing worker is waiting for Pi to save credentials (an OAuth refresh in flight). */
+  | "settling_credentials"
   | "disposed";
+
+/**
+ * Longest a disposing worker waits for Pi to save credentials already being
+ * written. An OAuth refresh may have spent the old single-use refresh token,
+ * so a worker killed before Pi saves the new one loses the sign-in.
+ */
+export const PI_SDK_CREDENTIAL_SETTLE_MS = 15_000;
 
 export type PiSdkWorkerResponse =
   | { protocolVersion: typeof PI_SDK_PROTOCOL_VERSION; type: "response"; requestId: string; ok: true; result?: JsonValue }
@@ -761,6 +770,7 @@ export function validatePiSdkWorkerResponse(raw: unknown): string | null {
       "prompt_finished",
       "prompt_failed",
       "aborted",
+      "settling_credentials",
       "disposed",
     ];
     if (!lifecycleNames.includes(raw.event as PiSdkLifecycleName)) return "Pi SDK lifecycle event is invalid.";

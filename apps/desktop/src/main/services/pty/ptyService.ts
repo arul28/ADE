@@ -942,6 +942,8 @@ type PtyEntry = {
    * does not count as taking over (`launchDialogVisible`).
    */
   initialInputUserKey: ((generationBefore: number) => void) | null;
+  /** While a typed first message is pending: says in the terminal that it was not sent, when the CLI exits first. */
+  initialInputExitNotice: (() => void) | null;
   cliUserTitleLineBuffer: string;
   cliUserTitleCommitted: boolean;
   /**
@@ -5565,6 +5567,11 @@ export function createPtyService({
     if (!entry) return;
     if (entry.disposed) return;
     flushPendingPtyOutput(entry);
+    // After the CLI's own last words (Kimi 2.8.1: `Model "…" is not configured
+    // in config.toml`), before the output closes.
+    const initialInputExitNotice = entry.initialInputExitNotice;
+    entry.initialInputExitNotice = null;
+    initialInputExitNotice?.();
     entry.processOutputData = null;
     if (entry.piSessionLeaseUpgradeTimer) {
       clearTimeout(entry.piSessionLeaseUpgradeTimer);
@@ -6755,6 +6762,16 @@ export function createPtyService({
     kimi: ["trust this folder?"],
     qwen: ["do you trust this folder", "connect a provider"],
     pi: ["trust project folder?"],
+  };
+
+  /**
+   * A CLI that takes a typed first message and then refuses it in its own
+   * words. Kimi 2.8.1 signed out but launched with `-m` shows its ready prompt
+   * with that model, then answers the message with `Error: Failed to start a
+   * session: Model "kimi-code/…" is not configured in config.toml.`
+   */
+  const FIRST_MESSAGE_REFUSALS: Partial<Record<TerminalResumeProvider, RegExp>> = {
+    kimi: /failed to (?:start a session|run prompt): [^\n]*/i,
   };
 
   /**
@@ -8771,6 +8788,7 @@ export function createPtyService({
         initialInputTimer: null,
         initialInputCancel: null,
         initialInputUserKey: null,
+        initialInputExitNotice: null,
         cliUserTitleLineBuffer: "",
         cliUserTitleCommitted: false,
         agentCliState: null,
@@ -9228,6 +9246,37 @@ export function createPtyService({
           const label = provider ? LAUNCH_PROFILE_TITLE[provider] ?? provider : "The CLI";
           entry.processOutputData?.(`\r\n${BRAND.NAME} did not send your first message to ${label}: ${reason}\r\n`);
         };
+        // A CLI that quits before its prompt opens (Kimi with no model set up)
+        // ends the wait with the terminal already closed: say so as it closes.
+        const armInitialInputExitNotice = (): void => {
+          entry.initialInputExitNotice = () => {
+            if (entry.userInputGeneration !== initialInputUserGeneration) return;
+            showInitialInputNotSent("it exited before its prompt opened.");
+          };
+        };
+        // The message went in, and the CLI may still refuse it (FIRST_MESSAGE_REFUSALS).
+        const watchFirstMessageRefusal = (cli: TerminalResumeProvider): void => {
+          const pattern = FIRST_MESSAGE_REFUSALS[cli];
+          if (!pattern) return;
+          let seen = "";
+          const stop = (): void => {
+            clearTimeout(timer);
+            unsubscribe();
+          };
+          const unsubscribe = service.onData((event) => {
+            if (event.ptyId !== ptyId) return;
+            seen = (seen + stripAnsi(event.data)).slice(-4_000);
+            const refusal = pattern.exec(seen)?.[0].replace(/[\s│─╮╯]+$/u, "");
+            if (!refusal) return;
+            stop();
+            logger.warn("pty.initial_input_refused", { ptyId, sessionId, provider: cli });
+            if (entry.disposed) return;
+            const label = LAUNCH_PROFILE_TITLE[cli] ?? cli;
+            entry.processOutputData?.(`\r\n${BRAND.NAME} sent your first message, but ${label} did not take it: ${refusal}\r\n`);
+          });
+          const timer = setTimeout(stop, 15_000);
+          timer.unref?.();
+        };
         const writeInitialInput = async (): Promise<void> => {
           entry.initialInputTimer = null;
           if (entry.disposed) throw new Error("Terminal session closed before initial input could be sent.");
@@ -9318,6 +9367,7 @@ export function createPtyService({
                 } else {
                   await delay(provider === "cursor" ? CURSOR_CLI_PASTE_SUBMIT_DELAY_MS : AGENT_CLI_SUBMIT_DELAY_MS);
                   if (entry.cliTurn) noteCliTurnSubmit(entry.cliTurn, entry.cliTurn.phase);
+                  watchFirstMessageRefusal(provider);
                   pty.write(AGENT_CLI_LINE_SUBMIT_KEY);
                 }
               }
@@ -9341,6 +9391,7 @@ export function createPtyService({
             throw err;
           } finally {
             entry.initialInputUserKey = null;
+            entry.initialInputExitNotice = null;
           }
         };
         const failInitialInputLaunch = (err: unknown): void => {
@@ -9396,6 +9447,7 @@ export function createPtyService({
             if (pinnedLaunchStarted && !await pinnedLaunchStarted) {
               throw new Error("The provider CLI did not start; initial input was not sent.");
             }
+            armInitialInputExitNotice();
             if (initialInputDelayMs > 0) await delay(initialInputDelayMs);
             await writeInitialInput();
           } catch (err) {
@@ -9412,6 +9464,7 @@ export function createPtyService({
           }
         } else {
           const scheduleInitialInput = () => {
+            armInitialInputExitNotice();
             if (toolTypeHint === "pi" && initialInputDelayMs > 0) {
               void (async () => {
                 const readiness = await waitForPtyQuiet(initialInputDelayMs, 15_000);

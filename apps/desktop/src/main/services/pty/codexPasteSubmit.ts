@@ -15,7 +15,14 @@
 /** Codex shows a paste longer than this as a `[Pasted Content N chars]` chip. */
 export const CODEX_LARGE_PASTE_CHARS = 1_000;
 
-const CODEX_PASTE_CHIP = /\[Pasted Content \d+ chars\]/;
+/**
+ * The chip, matched with all whitespace removed. A narrow composer wraps it
+ * itself: 0.172.0 at 20 columns draws `› [Pasted Content` and then
+ * `  1246 chars]` on the next row, indented. Terminal soft-wrap flags do not
+ * mark that break (Codex places its rows with cursor moves, and the flags it
+ * leaves are on unrelated rows), so joining wrapped rows would not catch it.
+ */
+const CODEX_PASTE_CHIP = /\[PastedContent\d+chars\]/;
 /** Letters and digits from the end of the text that must show in the composer. */
 const CODEX_PASTE_TAIL_CHARS = 16;
 /** Fewer letters and digits than this cannot tell this text from other text. */
@@ -40,7 +47,7 @@ export function codexComposerPasteState(
   const promptAt = screenText.lastIndexOf("›");
   if (promptAt < 0) return "unknown";
   const composer = screenText.slice(promptAt + 1);
-  if (CODEX_PASTE_CHIP.test(composer)) return "shown";
+  if (CODEX_PASTE_CHIP.test(composer.replace(/\s+/g, ""))) return "shown";
   const inputLetters = lettersAndDigits(inputText);
   if (inputLetters.length < CODEX_PASTE_MIN_TAIL_CHARS) return "unknown";
   return lettersAndDigits(composer).includes(inputLetters.slice(-CODEX_PASTE_TAIL_CHARS))

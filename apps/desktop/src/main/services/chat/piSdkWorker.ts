@@ -3,6 +3,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import {
+  PI_SDK_CREDENTIAL_SETTLE_MS,
   PI_SDK_MIN_NODE,
   PI_SDK_PROTOCOL_VERSION,
   PI_READ_ONLY_TOOLS,
@@ -927,9 +928,52 @@ async function contextUsage(): Promise<PiSdkContextUsage | null> {
   return normalizePiSdkContextUsage(await method(active, "getContextUsage").call(active));
 }
 
-async function disposeWorker(): Promise<void> {
-  if (disposed) return;
+let disposal: Promise<void> | null = null;
+/** When the pool was told credentials are settling; the worker's own wait ends by then. */
+let credentialSettleBy: number | null = null;
+
+/**
+ * One teardown however it is asked for: a `dispose` request and the parent's
+ * exit (a quit) wait on the same one, so the second cannot exit mid-write.
+ */
+function disposeWorker(): Promise<void> {
+  disposal ??= tearDown();
+  return disposal;
+}
+
+/**
+ * Pi's credential writes in flight (an OAuth refresh may already have spent
+ * the old single-use refresh token), or null when there are none. The first
+ * time some are found, the pool is told, and it waits up to
+ * PI_SDK_CREDENTIAL_SETTLE_MS longer before it kills this worker.
+ */
+async function credentialWritesInFlight(runtime: unknown): Promise<Promise<void> | null> {
+  try {
+    const settle = (runtime as Record<string, unknown> | null)?.settleCredentialWrites;
+    if (typeof settle !== "function") return null;
+    const settled = Promise.resolve((settle as Callable).call(runtime)).then(() => undefined, () => undefined);
+    // With nothing in flight, Pi's settle resolves within microtasks.
+    const inFlight = await Promise.race([
+      settled.then(() => false),
+      new Promise<boolean>((resolve) => setImmediate(() => resolve(true))),
+    ]);
+    if (!inFlight) return null;
+    if (credentialSettleBy === null) {
+      credentialSettleBy = Date.now() + PI_SDK_CREDENTIAL_SETTLE_MS;
+      post({ protocolVersion: PI_SDK_PROTOCOL_VERSION, type: "lifecycle", event: "settling_credentials" });
+    }
+    return settled;
+  } catch {
+    return null;
+  }
+}
+
+async function tearDown(): Promise<void> {
   disposed = true;
+  const runtime = modelRuntime;
+  // Checked first too: the pool's grace runs from the dispose request, and
+  // the abort below can take part of it.
+  await credentialWritesInFlight(runtime);
   piAuth.abort();
   // Every awaiting Pi callback resolves to "no answer" rather than hanging a
   // teardown that is already underway.
@@ -950,17 +994,14 @@ async function disposeWorker(): Promise<void> {
   }
   // An OAuth refresh in flight may already have spent the old single-use
   // refresh token; exiting before Pi saves the new one loses the sign-in.
-  try {
-    const settle = (modelRuntime as Record<string, unknown> | null)?.settleCredentialWrites;
-    if (typeof settle === "function") {
-      // Capped, so a token endpoint that never answers cannot keep the worker alive.
-      await Promise.race([
-        Promise.resolve((settle as Callable).call(modelRuntime)),
-        new Promise<void>((resolve) => setTimeout(resolve, 15_000).unref()),
-      ]);
-    }
-  } catch {
-    // A failed write is Pi's to report; disposal goes on.
+  const settled = await credentialWritesInFlight(runtime);
+  const settleBy = credentialSettleBy;
+  if (settled && settleBy !== null) {
+    // Capped, so a token endpoint that never answers cannot keep the worker alive.
+    await Promise.race([
+      settled,
+      new Promise<void>((resolve) => setTimeout(resolve, Math.max(0, settleBy - Date.now())).unref()),
+    ]);
   }
   session = null;
   sessionManager = null;

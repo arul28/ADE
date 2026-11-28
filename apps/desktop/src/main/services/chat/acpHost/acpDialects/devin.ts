@@ -81,6 +81,7 @@ import {
   type AcpSpawnContext,
   type AcpSpawnPlan,
 } from "../acpHostTypes";
+import type { AcpSessionUpdate } from "../acpProtocolTypes";
 import {
   ADE_CLIENT_INFO,
   inlineImagePrompt,
@@ -110,6 +111,38 @@ function storedDevinCliApiKey(baseEnv: NodeJS.ProcessEnv): string | null {
     // The store is Electron-main scoped; spawns elsewhere keep env-only auth.
     return null;
   }
+}
+
+/**
+ * A command's output arrives twice on 3000.15.14: a running update marked
+ * `_meta["cognition.ai/terminalPreview"]`, then one with the same text and
+ * `_meta.terminal_exit` (verified 2026-11-28, `echo probe-devin`). ADE appends
+ * each update's text, so the row printed it twice. The preview's text is
+ * dropped, and the exit code goes where the row reads it. The opening
+ * `tool_call` also carries the command itself as a resource marked
+ * `cognition.ai/preview_is_shell_command`; the row already shows the command,
+ * so that block is dropped too.
+ */
+function normalizeDevinSessionUpdate(update: AcpSessionUpdate): AcpSessionUpdate {
+  if (update.sessionUpdate === "tool_call" && update.content?.length) {
+    const content = update.content.filter((item) => {
+      if (item.type !== "content" || item.content.type !== "resource") return true;
+      const blockMeta = item.content._meta as Record<string, unknown> | null | undefined;
+      return blockMeta?.["cognition.ai/preview_is_shell_command"] !== true;
+    });
+    return content.length === update.content.length ? update : { ...update, content };
+  }
+  if (update.sessionUpdate !== "tool_call_update") return update;
+  const meta = update._meta && typeof update._meta === "object" ? update._meta as Record<string, unknown> : null;
+  if (!meta) return update;
+  if (meta["cognition.ai/terminalPreview"] === true && update.content?.length) {
+    return { ...update, content: [] };
+  }
+  const exit = meta.terminal_exit && typeof meta.terminal_exit === "object" ? meta.terminal_exit as Record<string, unknown> : null;
+  if (exit && typeof exit.exit_code === "number" && update.rawOutput === undefined) {
+    return { ...update, rawOutput: { exit_code: exit.exit_code } };
+  }
+  return update;
 }
 
 function buildSpawnPlan(context: AcpSpawnContext): AcpSpawnPlan {
@@ -173,6 +206,8 @@ export const devinDialect = defineAcpDialect({
     loginCommand: "devin auth login",
     apiKeyEnvVars: ["WINDSURF_API_KEY"],
   },
+
+  normalizeSessionUpdate: normalizeDevinSessionUpdate,
 
   degradationNotes: [
     "Devin CLI does not yet expose account Knowledge, Playbooks, or Secrets to local sessions.",

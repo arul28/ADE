@@ -647,6 +647,59 @@ describe("source translation", () => {
 });
 
 describe("tool call translation", () => {
+  // Captured from Grok 1.0.92 (Windows x64, 2026-11-28; 1.0.46 sends the same
+  // shapes). The kind is only in `_meta`, the output is a byte array beside
+  // its text, and each running update repeats the output so far.
+  const grokTool = (name: string, kind: string) => ({ "x.ai/tool": { version: 1, name, kind, namespace: "grok_build" } });
+  const grokBash = (bytes: number[], forPrompt: string) => ({
+    type: "Bash", output: bytes, output_for_prompt: forPrompt, exit_code: 0, command: "git rev-parse --short HEAD", truncated: false,
+  });
+  const hash = [98, 49, 57, 56, 50, 101, 55, 10];
+  it.each([
+    {
+      label: "a command",
+      frames: [
+        { sessionUpdate: "tool_call", toolCallId: "g1", title: "run_terminal_command", rawInput: { command: "git rev-parse --short HEAD", description: "Get short git HEAD hash" }, _meta: grokTool("run_terminal_command", "execute") },
+        { sessionUpdate: "tool_call_update", toolCallId: "g1", kind: "execute", title: "Execute `git rev-parse --short HEAD`", content: [{ type: "content", content: { type: "text", text: "Get short git HEAD hash" } }], rawInput: { variant: "Bash", command: "git rev-parse --short HEAD", description: "Get short git HEAD hash", is_background: false } },
+        { sessionUpdate: "tool_call_update", toolCallId: "g1", status: "in_progress", content: [{ type: "content", content: { type: "text", text: "" } }], rawOutput: grokBash([], "") },
+        { sessionUpdate: "tool_call_update", toolCallId: "g1", status: "in_progress", content: [{ type: "content", content: { type: "text", text: "b1982e7\n" } }], rawOutput: grokBash(hash, "b1982e7\n") },
+        { sessionUpdate: "tool_call_update", toolCallId: "g1", status: "completed", content: [{ type: "content", content: { type: "text", text: "b1982e7\n" } }], rawOutput: grokBash(hash, "exit: 0\nb1982e7\n") },
+      ],
+      expected: { type: "command", command: "git rev-parse --short HEAD", output: "b1982e7\n", exitCode: 0, status: "completed" },
+    },
+    {
+      label: "a file read",
+      frames: [
+        { sessionUpdate: "tool_call", toolCallId: "g2", title: "read_file", rawInput: { target_file: "C:\\lane\\README" }, _meta: grokTool("read_file", "read") },
+        { sessionUpdate: "tool_call_update", toolCallId: "g2", kind: "read", title: "Read `C:\\lane\\README`", locations: [{ path: "C:\\lane\\README" }], rawInput: { variant: "ReadFile", target_file: "C:\\lane\\README" } },
+        { sessionUpdate: "tool_call_update", toolCallId: "g2", status: "completed", content: [{ type: "content", content: { type: "text", text: "1→grok live probe\n" } }], rawOutput: { type: "ReadFile", FileContent: { content: "1→grok live probe\n", raw_output: "grok live probe\n", total_lines: 1 } } },
+      ],
+      expected: { type: "tool_call", tool: "Read", args: { target_file: "C:\\lane\\README", file_path: "C:\\lane\\README" } },
+    },
+    {
+      // Devin 3000.15.14: the output comes once as a preview, then again with the exit.
+      label: "a Devin command",
+      dialect: "devin",
+      frames: [
+        { sessionUpdate: "tool_call", toolCallId: "d1", title: "Ran echo", kind: "execute", content: [{ type: "content", content: { type: "resource", resource: { mimeType: "text/x-shellscript", text: "echo probe-devin .", uri: "tool://preview" }, _meta: { "cognition.ai/preview_is_shell_command": true } } }], rawInput: { command: "echo probe-devin ." }, _meta: { "cognition.ai/inferenceToolName": "exec" } },
+        { sessionUpdate: "tool_call_update", toolCallId: "d1", status: "in_progress", _meta: { "cognition.ai/inferenceToolName": "exec" } },
+        { sessionUpdate: "tool_call_update", toolCallId: "d1", status: "in_progress", content: [{ type: "content", content: { type: "text", text: "probe-devin ." } }], _meta: { "cognition.ai/inferenceToolName": "exec", "cognition.ai/terminalPreview": true } },
+        { sessionUpdate: "tool_call_update", toolCallId: "d1", status: "in_progress", content: [{ type: "content", content: { type: "text", text: "probe-devin ." } }], _meta: { "cognition.ai/inferenceToolName": "exec", terminal_exit: { terminal_id: "1e43bd", exit_code: 0, signal: null } } },
+        { sessionUpdate: "tool_call_update", toolCallId: "d1", status: "completed", _meta: { "cognition.ai/inferenceToolName": "exec" } },
+      ],
+      expected: { type: "command", command: "echo probe-devin .", output: "probe-devin .", exitCode: 0, status: "completed" },
+    },
+  ])("shows $label with its text", ({ frames, expected, ...row }) => {
+    const dialect = "dialect" in row && row.dialect === "devin" ? acpDialectFor("devin") : grokDialect;
+    const translator = createAcpEventTranslator();
+    translator.beginTurn("turn-grok");
+    const events = frames.flatMap((frame) =>
+      translator.translate(dialect.normalizeSessionUpdate!(frame as AcpSessionUpdate)));
+    const rows = events.filter((event) => event.type === expected.type);
+    expect(rows.at(expected.type === "command" ? -1 : 0)).toMatchObject(expected);
+    expect(events.some((event) => event.type === "tool_call" && event.tool === "run_terminal_command")).toBe(false);
+  });
+
   it("renders an execute tool as a command row, not a tool row", () => {
     const translator = createAcpEventTranslator();
     translator.beginTurn("turn-1");

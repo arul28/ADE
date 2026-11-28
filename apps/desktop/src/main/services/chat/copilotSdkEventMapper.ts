@@ -7,7 +7,8 @@ function text(value: unknown): string | null {
 }
 
 export type CopilotSdkEventMapperState = {
-  toolNames: Map<string, { name: string; args: unknown; mcp?: { server: string; tool: string } }>;
+  /** `command` is set for a shell call, which shows as a command row. */
+  toolNames: Map<string, { name: string; args: unknown; mcp?: { server: string; tool: string }; command?: string }>;
   /**
    * A running shell call's output so far. Runtime 1.0.117 sends only
    * append-only `tool.shell_output` chunks, while a running tool row shows
@@ -191,6 +192,51 @@ const ROOT_ONLY_EVENTS = new Set([
 /** How much of a running shell call's output each live update carries. */
 const COPILOT_LIVE_SHELL_OUTPUT_MAX_CHARS = 64_000;
 
+/**
+ * Copilot's shell tools (`powershell` on Windows, `bash` elsewhere; arguments
+ * `{ command, description }` in runtimes 1.0.112 and 1.0.117). They show as
+ * command rows, with the command line and exit code, as Codex's and Muse's do.
+ */
+const COPILOT_SHELL_TOOLS = new Set(["powershell", "bash"]);
+
+/**
+ * Copilot tools that are another provider's tool under a different name,
+ * shown as that tool so the row names its target: `view` takes `{ path }`.
+ */
+const COPILOT_TOOL_ALIASES: Record<string, string> = { view: "Read" };
+
+/** The line Copilot ends a shell result with: `<shellId: 0 completed with exit code 3>`. */
+const COPILOT_SHELL_TRAILER = /\r?\n?<shellId: [^>\n]*>\s*$/;
+
+/** A shell result without Copilot's trailer, and the exit code the trailer names. */
+function splitCopilotShellTrailer(output: string): { output: string; exitCode: number | null } {
+  const trailer = output.match(COPILOT_SHELL_TRAILER)?.[0];
+  if (!trailer) return { output, exitCode: null };
+  const code = trailer.match(/exit code (-?\d+)/)?.[1];
+  return { output: output.slice(0, -trailer.length), exitCode: code != null ? Number(code) : null };
+}
+
+/** The exit code of a finished shell call: `shellExecution`, then the result's `shell_exit` part. */
+function copilotShellExitCode(data: Record<string, unknown>, result: Record<string, unknown> | null): number | null {
+  const direct = number(record(data.shellExecution)?.exitCode);
+  if (direct != null) return direct;
+  const contents = Array.isArray(result?.contents) ? result.contents : [];
+  for (const part of contents) {
+    const entry = record(part);
+    if (entry?.type === "shell_exit" && number(entry.exitCode) != null) return number(entry.exitCode);
+  }
+  return null;
+}
+
+function copilotShellCwd(result: Record<string, unknown> | null): string {
+  const contents = Array.isArray(result?.contents) ? result.contents : [];
+  for (const part of contents) {
+    const cwd = text(record(part)?.cwd);
+    if (cwd) return cwd;
+  }
+  return "";
+}
+
 export function mapCopilotSdkEvent(event: unknown, args: { turnId: string; state: CopilotSdkEventMapperState }): AgentChatEvent[] {
   const root = record(event);
   const data = record(root?.data) ?? {};
@@ -238,8 +284,14 @@ export function mapCopilotSdkEvent(event: unknown, args: { turnId: string; state
       const server = text(data.mcpServerName);
       const tool = text(data.mcpToolName);
       if (!id) return [];
-      state.toolNames.set(id, { name: server && tool ? `${server}:${tool}` : name, args: data.arguments ?? {}, ...(server && tool ? { mcp: { server, tool } } : {}) });
-      return [{ type: "tool_call", tool: server && tool ? `${server}:${tool}` : name, args: data.arguments ?? {}, itemId: id, turnId, ...(server && tool ? { mcp: { server, tool } } : {}) }];
+      if (!server && COPILOT_SHELL_TOOLS.has(name)) {
+        const command = text(record(data.arguments)?.command) ?? "";
+        state.toolNames.set(id, { name, args: data.arguments ?? {}, command });
+        return [{ type: "command", command, cwd: "", output: "", itemId: id, turnId, status: "running" }];
+      }
+      const shown = server && tool ? `${server}:${tool}` : COPILOT_TOOL_ALIASES[name] ?? name;
+      state.toolNames.set(id, { name: shown, args: data.arguments ?? {}, ...(server && tool ? { mcp: { server, tool } } : {}) });
+      return [{ type: "tool_call", tool: shown, args: data.arguments ?? {}, itemId: id, turnId, ...(server && tool ? { mcp: { server, tool } } : {}) }];
     }
     case "tool.execution_complete": {
       const id = text(data.toolCallId);
@@ -250,7 +302,17 @@ export function mapCopilotSdkEvent(event: unknown, args: { turnId: string; state
       const failed = data.success === false || text(data.status) === "failed";
       const result = record(data.result);
       const error = record(data.error);
-      const resultText = text(result?.detailedContent) ?? text(result?.content) ?? text(error?.message) ?? text(data.textOutput) ?? "";
+      if (start?.command !== undefined) {
+        const shell = splitCopilotShellTrailer(text(result?.content) ?? text(result?.detailedContent) ?? text(error?.message) ?? "");
+        const exitCode = copilotShellExitCode(data, result) ?? shell.exitCode;
+        return [{
+          type: "command", command: start.command, cwd: copilotShellCwd(result), output: shell.output, itemId: id, turnId,
+          exitCode, status: failed || (exitCode != null && exitCode !== 0) ? "failed" : "completed",
+        }];
+      }
+      // `view`'s detailed content is a diff header around the file; its content is the file.
+      const resultText = (start?.name === "Read" ? text(result?.content) : null)
+        ?? text(result?.detailedContent) ?? text(result?.content) ?? text(error?.message) ?? text(data.textOutput) ?? "";
       const out: AgentChatEvent[] = [{ type: "tool_result", tool: start?.name ?? text(data.toolName) ?? "tool", result: resultText, itemId: id, turnId, status: failed ? "failed" : "completed", ...(start?.mcp ? { mcp: start.mcp } : {}) }];
       const edits = Array.isArray(data.fileEdits) ? data.fileEdits : [];
       for (const raw of edits) {
@@ -371,6 +433,8 @@ export function mapCopilotSdkEvent(event: unknown, args: { turnId: string; state
     case "tool.execution_progress": {
       const id = text(data.toolCallId); const start = id ? state.toolNames.get(id) : undefined;
       const progress = text(data.progressMessage);
+      // A command row shows its output, not progress lines.
+      if (start?.command !== undefined) return [];
       return id && progress ? [{ type: "tool_result", tool: start?.name ?? "tool", result: progress, itemId: id, turnId, status: "running", ...(start?.mcp ? { mcp: start.mcp } : {}) }] : [];
     }
     case "tool.shell_output": {
@@ -380,7 +444,12 @@ export function mapCopilotSdkEvent(event: unknown, args: { turnId: string; state
       // The tail a live row needs; the finished call's result replaces it.
       const output = `${state.shellOutput.get(id) ?? ""}${chunk}`.slice(-COPILOT_LIVE_SHELL_OUTPUT_MAX_CHARS);
       state.shellOutput.set(id, output);
-      return [{ type: "tool_result", tool: start?.name ?? "shell", result: output, itemId: id, turnId, status: "running", ...(start?.mcp ? { mcp: start.mcp } : {}) }];
+      // The trailer is the result's, but a chunk must never show it either.
+      const shown = splitCopilotShellTrailer(output).output;
+      if (start?.command !== undefined) {
+        return [{ type: "command", command: start.command, cwd: "", output: shown, itemId: id, turnId, status: "running" }];
+      }
+      return [{ type: "tool_result", tool: start?.name ?? "shell", result: shown, itemId: id, turnId, status: "running", ...(start?.mcp ? { mcp: start.mcp } : {}) }];
     }
     case "subagent.started": {
       const id = text(root.agentId) ?? text(data.agentId) ?? text(data.toolCallId);

@@ -8,7 +8,7 @@ import { captureWorkerFailure } from "../../sentry/workerFailures";
 import { reportCopilotProblem } from "./copilotSentry";
 import { markExpected } from "../../../shared/expectedError";
 import { resolveCopilotSdkRuntime } from "../ai/acpExecutables";
-import { pinnedToolNotReadyError } from "../ai/pinnedProviderTools";
+import { copilotRuntimeVersion, noteCopilotRuntimeStatus, pinnedToolNotReadyError } from "../ai/pinnedProviderTools";
 import { copilotVersionRejectionMessage, detectCopilotVersionRejection } from "../ai/providerVersionRejection";
 import { getPinnedToolStatus } from "../../../../../ade-cli/src/services/tools/pinnedTool";
 import { pinnedToolSelfUpdateEnv } from "../../../shared/pinnedToolSpawnEnv";
@@ -102,7 +102,8 @@ export function copilotUpdateRequiredMessage(text: unknown, logger?: Logger): st
     reportedVersion: rejection.reportedVersion,
     pinnedVersion: pinned.version,
   });
-  return copilotVersionRejectionMessage(rejection, pinned.runningVersion ?? pinned.version);
+  // The pin is the SDK's version (2.0.4); the message names the runtime's.
+  return copilotVersionRejectionMessage(rejection, copilotRuntimeVersion());
 }
 
 /**
@@ -251,7 +252,11 @@ async function create(init: CopilotSdkWorkerInit, logger?: Logger, initLimitMs?:
   // A caller with a limit (the sign-in check) must not leave a worker whose
   // runtime never answers running: past the limit it is disposed, and the
   // dispose kills it after its grace.
-  const initialized = pooled.request("init", init);
+  // The worker's init answers with the runtime's `getStatus` ({ version: "1.0.117", ... }).
+  const initialized = pooled.request("init", init).then((status) => {
+    noteCopilotRuntimeStatus(status);
+    return status;
+  });
   try {
     await (initLimitMs != null
       ? withinMs(initialized, initLimitMs, `The Copilot runtime did not start in ${Math.round(initLimitMs / 1000)} seconds.`)

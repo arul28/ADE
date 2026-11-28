@@ -1689,6 +1689,7 @@ import { holdToolInstallsWhileRunning } from "../../../../../ade-cli/src/service
 import {
   acquirePiSdkConnection,
   isPiSdkPooledAlive,
+  PI_SDK_WORKER_EXIT_BOUND_MS,
   releasePiSdkConnection,
   type PiSdkPooled,
 } from "./piSdkPool";
@@ -2145,8 +2146,11 @@ const CLAUDE_CARD_CLOSED_MESSAGE = "DAEX closed this approval before the user an
 const CLAUDE_REQUEST_WITHDRAWN_MESSAGE = "Claude withdrew this request.";
 /** Longer than a recurring Claude cron's default life (30 days), so a claim never lapses mid-schedule. */
 const SCHEDULED_WORK_CLAIM_RETENTION_MS = 31 * 24 * 60 * 60 * 1_000;
-/** Longest a Pi restart waits for the released worker (1.5s grace, then killed). */
-const PI_WORKER_EXIT_WAIT_MS = 5_000;
+/**
+ * Longest a Pi restart waits for the released worker: its kill bound (1.5s,
+ * or 16.5s while Pi saves refreshed credentials) plus time for the kill.
+ */
+const PI_WORKER_EXIT_WAIT_MS = PI_SDK_WORKER_EXIT_BOUND_MS + 3_500;
 /** How long a child report's wake waits for its proof to be linked or converted. */
 const CTO_CHILD_PROOF_WAKE_WAIT_MS = 45_000;
 const CLAUDE_INTERNAL_EDE_DIAGNOSTIC_PREFIX = "[ede_diagnostic]";
@@ -20591,7 +20595,8 @@ export function createAgentChatService(args: {
     // needs its creation lease: it has to discover which session Pi made.
     let piLease: PiSessionLease | null = null;
     // The worker a teardown just released still holds this file's lease until
-    // it exits (about 1.5s at most, then it is killed). Without the wait, the
+    // it exits (1.5s at most, 16.5s while Pi saves refreshed credentials,
+    // then it is killed). Without the wait, the
     // first send after a model switch failed with "already owned".
     await piWorkerExits.waitForExit(managed.session.id);
     const existingPiSessionFile = resolvePiSessionFile({

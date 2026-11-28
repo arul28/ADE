@@ -221,6 +221,55 @@ describe("copilot chat runtime", () => {
     expect(errors[0]).toMatchObject({ message: "You have hit the rate limit.", errorInfo: { category: "rate_limit" } });
   });
 
+  // Runtime 1.0.117's own payloads (SDK 2.0.4; 1.0.112 sends the same): a
+  // shell call is a command row with its line and exit code, never Copilot's
+  // `<shellId: …>` trailer; `view` is a read row of its file.
+  it("shows Copilot's shell and view calls as a command and a read of their target", async () => {
+    const events: AgentChatEventEnvelope[] = [];
+    const harness = createService({ onEvent: (event: AgentChatEventEnvelope) => events.push(event) });
+    const session = await harness.service.createSession({
+      laneId: "lane-1", provider: "copilot", model: "auto", modelId: "github-copilot/auto",
+    } as never);
+    const dones = () => events.filter((envelope) => envelope.event.type === "done");
+    await harness.service.sendMessage({ sessionId: session.id, text: "open the runtime" });
+    await waitFor(() => dones().length === 1);
+    const pooled = mockState.copilotPooled;
+    const shellId = "call_95d21bbf09d74873b6807d04c5e9cebb";
+    const viewId = "call_ac5ab7b16ed24ab8b45643f076a0eddf";
+    const file = "C:\\Users\\me\\lane\\notes.txt";
+    pooled.send.mockImplementation(async (chatId: string) => {
+      queueMicrotask(() => {
+        for (const event of [
+          { type: "tool.execution_start", data: { toolCallId: shellId, toolName: "powershell", arguments: { command: "echo hello-ade; exit 3", description: "Run requested shell command" }, toolTitle: "Running command", shellToolInfo: { possiblePaths: [], hasWriteFileRedirection: false } } },
+          { type: "tool.shell_output", data: { toolCallId: shellId, stream: "stdout", text: "hello-ad", sequence: 0 } },
+          { type: "tool.shell_output", data: { toolCallId: shellId, stream: "stdout", text: "e\r\n", sequence: 1 } },
+          { type: "tool.execution_complete", data: { toolCallId: shellId, shellExecution: { exitCode: 3 }, success: true, result: {
+            content: "hello-ade\n<shellId: 0 completed with exit code 3>", detailedContent: "hello-ade\n<shellId: 0 completed with exit code 3>",
+            contents: [{ type: "shell_exit", shellId: "0", exitCode: 3, cwd: "C:\\Users\\me\\lane", outputPreview: "hello-ade\n" }], structuredContent: { shellId: "0" },
+          } } },
+          { type: "tool.execution_start", data: { toolCallId: viewId, toolName: "view", arguments: { path: file }, toolTitle: "Viewing file" } },
+          { type: "tool.execution_complete", data: { toolCallId: viewId, success: true, result: {
+            content: "alpha\nbeta\r\n", detailedContent: "\ndiff --git a/C:/Users/me/lane/notes.txt b/C:/Users/me/lane/notes.txt\n@@ -1,3 +1,3 @@\n alpha\n beta\n",
+          } } },
+          { type: "session.idle", data: {} },
+        ]) pooled.bridge.onEvent?.(chatId, event);
+      });
+      return "copilot-message-2";
+    });
+
+    await harness.service.sendMessage({ sessionId: session.id, text: "run it and read it" });
+    await waitFor(() => dones().length === 2);
+
+    const rows = events.map((envelope) => envelope.event as Record<string, unknown>);
+    const commands = rows.filter((event) => event.type === "command" && event.itemId === shellId);
+    expect(commands.at(-1)).toMatchObject({ command: "echo hello-ade; exit 3", output: "hello-ade", exitCode: 3, status: "failed", cwd: "C:\\Users\\me\\lane" });
+    expect(commands.find((event) => event.status === "running" && event.output === "hello-ade\r\n")).toBeTruthy();
+    expect(commands.some((event) => String(event.output).includes("<shellId"))).toBe(false);
+    expect(rows.some((event) => event.itemId === shellId && (event.type === "tool_call" || event.type === "tool_result"))).toBe(false);
+    expect(rows.find((event) => event.type === "tool_call" && event.itemId === viewId)).toMatchObject({ tool: "Read", args: { path: file } });
+    expect(rows.find((event) => event.type === "tool_result" && event.itemId === viewId)).toMatchObject({ tool: "Read", result: "alpha\nbeta\r\n", status: "completed" });
+  });
+
   // Which Copilot failures reach Sentry as issues, and what they carry. The
   // SDK is the process boundary: `connectSentry` takes a fake one. A provider's
   // message can quote the request, so a session error's title is its kind alone.

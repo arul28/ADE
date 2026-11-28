@@ -101,6 +101,8 @@ export type OpenCodeServerLease = {
   /** The server password a separate client (the terminal app) authenticates with. */
   readonly password: string;
   readonly client: OpenCodeClient;
+  /** When the server began listening (ms); its catalog can still change for a few seconds after. */
+  readonly startedAt: number;
   /** False once the process exited or was shut down. */
   isAlive(): boolean;
   listen(listener: OpenCodeEventListener): () => void;
@@ -902,6 +904,7 @@ function buildLease(
     url: entry.server.url,
     password: entry.password,
     client: entry.client,
+    startedAt: entry.startedAt,
     isAlive: () => !entry.closed,
     listen(listener) {
       entry.listeners.add(listener);

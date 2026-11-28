@@ -42,8 +42,15 @@ import { acquireOpenCodeServer, waitForOpenCodeCatalog } from "./openCodeServer"
 /** A probe result stays good this long without a config or key change. */
 const TTL_MS = 6 * 60 * 60_000;
 const CATALOG_RETRY_DELAY_MS = 750;
-/** Re-lists after a cold start before a probe gives up on a settled catalog. */
-const CATALOG_STABLE_ROUNDS = 4;
+/**
+ * A server younger than this has not had its startup models.dev refresh land
+ * (measured on 2.4.2: about 0.6 s after the plugins, 1.3-1.5 s after start).
+ * OpenCode announces a refresh only when the catalog changed, so silence is no
+ * signal; the server's age is.
+ */
+const CATALOG_YOUNG_SERVER_MS = 3_000;
+/** How long a probe keeps re-listing a young catalog before it gives up on settling. */
+const CATALOG_SETTLE_BOUND_MS = 6_000;
 /** A failed probe is not retried sooner, so a broken binary is not relaunched per picker open. */
 const ERROR_TTL_MS = 60_000;
 // 3: sign-in methods include cloud logins (OpenCode `external` methods).
@@ -909,9 +916,11 @@ export async function probeOpenCodeProviderInventory(args: {
         const location = { directory: args.projectRoot };
         // A server that just started answers these lists with only what has
         // loaded (verified on 2.4.2: 10 of 88 models), so the probe waits for
-        // the location's plugins. When it had to wait, it lists again until two
-        // lists in a row agree: the first models.dev refresh lands about half a
-        // second after the plugins. A list that never settles is not persisted.
+        // the location's plugins. A young server's list is then read again
+        // until two lists in a row agree and the server is old enough for the
+        // first models.dev refresh to have landed. That holds whether this wait
+        // or the server's start saw the plugins arrive. A warm server is one
+        // read, and a list that never settles is not persisted.
         const catalog = await waitForOpenCodeCatalog(lease.client, location);
         settled = catalog.settled;
         const listCatalog = () => Promise.all([
@@ -920,13 +929,16 @@ export async function probeOpenCodeProviderInventory(args: {
           lease.client.provider.list({ location }),
         ]);
         let [integrations, models, providers] = await listCatalog();
-        if (catalog.waited) {
+        const serverAgeMs = () => Date.now() - lease.startedAt;
+        if (catalog.waited || serverAgeMs() < CATALOG_YOUNG_SERVER_MS) {
           settled = false;
-          for (let round = 0; round < CATALOG_STABLE_ROUNDS; round += 1) {
+          const deadline = Date.now() + CATALOG_SETTLE_BOUND_MS;
+          while (Date.now() < deadline) {
             await new Promise((resolve) => setTimeout(resolve, CATALOG_RETRY_DELAY_MS));
             const before = openCodeCatalogSignature(integrations.data, models.data, providers.data);
             [integrations, models, providers] = await listCatalog();
-            if (openCodeCatalogSignature(integrations.data, models.data, providers.data) === before) {
+            const same = openCodeCatalogSignature(integrations.data, models.data, providers.data) === before;
+            if (same && !(serverAgeMs() < CATALOG_YOUNG_SERVER_MS)) {
               settled = catalog.settled;
               break;
             }
