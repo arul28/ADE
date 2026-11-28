@@ -1,7 +1,7 @@
 import { PHONE_CREDIT_MILLI_PER_MINUTE, liveUsedWithPhones } from "./credits";
 import { sponsoredAccountState } from "./gravity";
 import { freeModelsAccountState } from "./freeModels";
-import { smallUsesNoHours } from "./sponsoredSmall";
+import { smallUsesNoHours, smallUsesNoHoursToday } from "./sponsoredSmall";
 import { pricingAccountState } from "./adPrice";
 import { adsCountryHas } from "./gravity";
 import { PHONE_MILLI_PER_MINUTE_V3 } from "./plans";
@@ -179,7 +179,7 @@ export async function buildAccountState(env: CloudEnv, userId: string, now: numb
     // Small's rate is the account's own: half a Medium-hour on Free with no sponsored cards (`gravity.ts` `smallUsesNoHours`).
     catalog: {
       ...(priced
-        ? cloudCatalog(offers, shownPlan, { v3: priced.catalog })
+        ? await legacySmallRate(cloudCatalog(offers, shownPlan, { v3: priced.catalog }), knowsV3 ? null : () => smallUsesNoHoursToday(env, account))
         : cloudCatalog(offers, shownPlan, { smallUsesHours: !(await smallUsesNoHours(env, account)) })),
       // The DAEX Cloud Mac: only while the switch reaches this account (`macSwitch.ts`); absent, no app shows anything of it.
       // Under Pricing v3 it carries its ad price too (`adCreditMilliPerMinute`).
@@ -197,4 +197,15 @@ export async function buildAccountState(env: CloudEnv, userId: string, now: numb
     ...planCleanupState(env, account, computers, now),
     timedWakesCancelled: timedWakesCancelledOf(account),
   };
+}
+
+/**
+ * Old apps, until the minimum version blocks them: under Pricing v3 an app
+ * with no `X-ADE-Pricing: 3` reads Small at 0 while its look keeps it free
+ * (`smallUsesNoHoursToday`), as it runs for it, not at its full price.
+ * `smallFreeToday` null: an app that knows Pricing v3, the catalog as it is.
+ */
+async function legacySmallRate<T extends { sizes: Array<{ tier?: string | null; multiplierMilli: number }> }>(catalog: T, smallFreeToday: (() => Promise<boolean>) | null): Promise<T> {
+  if (!smallFreeToday || !catalog.sizes.some((size) => size.tier === "small" && size.multiplierMilli > 0) || !(await smallFreeToday())) return catalog;
+  return { ...catalog, sizes: catalog.sizes.map((size) => (size.tier === "small" ? { ...size, multiplierMilli: 0 } : size)) };
 }

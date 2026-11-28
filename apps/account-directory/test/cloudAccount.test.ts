@@ -6851,10 +6851,10 @@ describe("sponsored cards", () => {
     expect((await harness.send(OWNER, "PUT", "/cloud/sponsored/consent", { consent: "declined" })).status).toBe(200);
     expect(computer(harness).multiplier_milli).toBe(500);
     // A yes from where Gravity shows no cards would be unlimited Small for nothing: refused.
-    const fromWhere = (cf: Row) => (method: string, path: string, body?: Row) => {
+    const fromWhere = (cf: Row) => (method: string, path: string, body?: Row, headers: Record<string, string> = {}) => {
       const request = new Request(`https://directory.test${path}`, {
         method,
-        headers: { authorization: `Bearer ${tokens[OWNER]}`, "content-type": "application/json", "cf-connecting-ip": "203.0.113.7" },
+        headers: { authorization: `Bearer ${tokens[OWNER]}`, "content-type": "application/json", "cf-connecting-ip": "203.0.113.7", ...headers },
         ...(body ? { body: JSON.stringify(body) } : {}),
       });
       Object.defineProperty(request, "cf", { value: cf });
@@ -6880,7 +6880,7 @@ describe("sponsored cards", () => {
     const declined = await accountState();
     expect([declined.sponsored?.smallNeedsCards, declined.catalog.sizes.find((size) => size.tier === "small")?.multiplierMilli]).toEqual([true, 500]);
     clock += HOUR;
-    expect((await harness.send(OWNER, "PUT", "/cloud/sponsored/consent", { consent: "granted", confirmed: true })).status).toBe(200);
+    expect((await harness.send(OWNER, "PUT", "/cloud/sponsored/consent", { consent: "granted", confirmed: true }, { [CLOUD_PRICING_HEADER]: CLOUD_PRICING_VERSION })).status).toBe(200);
     const fromUS = fromWhere({ country: "US", regionCode: "TX" });
     const fromCanada = fromWhere({ country: "CA" });
     // A look is a card asked for under a finished reply in a cloud chat, a new reply each time.
@@ -6959,7 +6959,7 @@ describe("sponsored cards", () => {
     expect(await smallCloudLookAlarms(harness.env as never, clock)).toEqual([]);
     // A yes from the computer's network is no look: nothing restarts and nothing trips. Its next card does (a new week, a new alert).
     clock += 7 * DAY;
-    expect((await fromComputer("PUT", "/cloud/sponsored/consent", { consent: "granted", confirmed: true })).status).toBe(200);
+    expect((await fromComputer("PUT", "/cloud/sponsored/consent", { consent: "granted", confirmed: true }, V3_HEADER)).status).toBe(200);
     expect(tripped()).toEqual([1, 1]);
     await looks(fromComputer);
     expect([computer(harness).multiplier_milli, ...tripped()]).toEqual([0, 2, 2]);
@@ -7031,7 +7031,7 @@ describe("sponsored cards", () => {
     harness.exec("delete from cloud_sponsored_consent");
     // Told in the US: the yes is saved as the notice's and cards go to Gravity from there. The notice is no
     // look: Small runs free from the first card asked for.
-    expect(await choose(US, "notice")).toBe(200);
+    expect(await choose(US, "notice", { [CLOUD_PRICING_HEADER]: CLOUD_PRICING_VERSION })).toBe(200);
     expect(saved()).toEqual({ consent: "granted", source: "notice", country: "US" });
     expect(computer(harness).multiplier_milli).toBe(500);
     expect(((await (await from(US, "POST", "/cloud/sponsored/ad", adBody())).json()) as { ad: Row | null }).ad).toMatchObject({ brand: "Neon" });
@@ -7124,6 +7124,57 @@ describe("sponsored cards", () => {
     });
     expect(await (await from(US, "PUT", "/cloud/sponsored/consent", { consent: "granted", confirmed: true })).json()).toMatchObject({ consent: "declined" });
     expect(saved()).toEqual({ consent: "declined", source: "answer", country: "US" });
+  });
+
+  // Old apps, until the minimum version blocks them: a request with no `X-ADE-Pricing: 3` gets the rule before Pricing v3.
+  const V3_HEADER = { [CLOUD_PRICING_HEADER]: CLOUD_PRICING_VERSION };
+  const pricingAll = () => {
+    Object.assign(harness.env, { PRICING_V3: "all" });
+    setting("pricing_v3", "all");
+  };
+  const resting = (usedAll: boolean) => {
+    if (usedAll) harness.exec("update cloud_accounts set used_milli = included_milli where user_id = ?", OWNER);
+    harness.exec("update cloud_computers set status = 'stopped', awake_since = null, multiplier_milli = 500 where instance_id = ?", INSTANCE);
+    provide(harness, INSTANCE, "stopped");
+  };
+  const SENTENCE = "You're out of DAEX Cloud credits for this period.";
+  it.each<[string, "old" | "new", unknown]>([
+    ["a yes from the US: the look and Small's rate", "old", [NOW, 0]],
+    ["a yes from the US: the look and Small's rate", "new", [null, 500]],
+    ["at 0 credits, a yes, then Small's start", "old", 200],
+    ["at 0 credits, a yes, then Small's start", "new", 402],
+    ["under Pricing v3 at 0 credits, a lapsed look: the refusal", "old", SENTENCE],
+    ["under Pricing v3 at 0 credits, a lapsed look: the refusal", "new", `${SENTENCE}${CLOUD_LAUNCH_OUT_OF_CREDITS_WAY_OUT.ads_on}`],
+    ["under Pricing v3, a live look: the catalog's Small", "old", 0],
+    ["under Pricing v3, a live look: the catalog's Small", "new", 500],
+  ])("an app with no pricing header keeps today's rule: %s (%s app)", async (scenario, app, expected) => {
+    const headers = app === "new" ? V3_HEADER : {};
+    const yes = async () => expect((await harness.send(OWNER, "PUT", "/cloud/sponsored/consent", { consent: "granted", confirmed: true }, headers)).status).toBe(200);
+    const declined = () => harness.exec("update cloud_sponsored_consent set consent = 'declined', email_hash = null, looked_at = null, decided_at = ? where user_id = ?", NOW - DAY, OWNER);
+    let got: unknown;
+    if (scenario.startsWith("a yes")) {
+      declined();
+      harness.exec("update cloud_computers set multiplier_milli = 500 where instance_id = ?", INSTANCE);
+      await yes();
+      got = [harness.row("select looked_at from cloud_sponsored_consent where user_id = ?", OWNER).looked_at, computer(harness).multiplier_milli];
+    } else if (scenario.startsWith("at 0 credits")) {
+      declined();
+      resting(true);
+      await yes();
+      got = (await harness.send(OWNER, "POST", `/cloud/instances/${INSTANCE}/start`, {}, headers)).status;
+    } else if (scenario.includes("refusal")) {
+      pricingAll();
+      harness.exec("update cloud_sponsored_consent set looked_at = ? where user_id = ?", NOW - 10 * DAY, OWNER);
+      resting(true);
+      const refused = await harness.send(OWNER, "POST", `/cloud/instances/${INSTANCE}/start`, {}, headers);
+      expect(refused.status).toBe(402);
+      got = ((await refused.json()) as { error: { message: string } }).error.message;
+    } else {
+      pricingAll();
+      const state = (await (await harness.send(OWNER, "GET", "/cloud/account", undefined, headers)).json()) as CloudAccountState;
+      got = state.catalog.sizes.find((size) => size.tier === "small")?.multiplierMilli;
+    }
+    expect(got).toEqual(expected);
   });
 
   it("forgets where people watched from a day after their last look, twice an hour, for every account", async () => {

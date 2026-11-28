@@ -16,7 +16,7 @@ import { routeSponsored, type GravityEnv } from "./gravity";
 import { freeModelsAccountState, routeFreeModels } from "./freeModels";
 import { endSignInFreeAt, reportNamesWork } from "./signInWait";
 import { ADE_FREE_MODELS } from "../../../desktop/src/shared/adeFreeModels";
-import { noteComputerNetwork, rateMilliFor, smallUsesNoHours } from "./sponsoredSmall";
+import { noteComputerNetwork, rateMilliFor, smallUsesNoHours, smallUsesNoHoursToday } from "./sponsoredSmall";
 import { requestNetwork, sponsoredRequester } from "./sponsoredConsent";
 import { trustedHttpsOrigin } from "../trustedOrigin";
 import { handleLaunchJoin, isLaunchJoinRequest, launchAutoSizeCheck, rememberLaunchSetupDisk, routeLaunches, startServerLaunch, type LaunchRouteDeps } from "./launches";
@@ -84,6 +84,8 @@ import {
   type CloudInstance,
   type CloudPlanId,
   CLOUD_INSTANCE_ID,
+  CLOUD_PRICING_HEADER,
+  CLOUD_PRICING_VERSION,
 } from "./contract";
 import { commandWith, overPlanInForce, readPlanCleanupChoiceIds, readPlanCleanupPick, readResult, restingBackupState, unfreezeComputer } from "./planCleanup";
 import { deleteBackupsForLane, deleteBackupsWithComputer, markRestedWithBackups, routeLaneBackups } from "./laneBackups";
@@ -211,12 +213,12 @@ const SMALL_WAY_OUT = {
   ads_on: " Small computers keep working in chats with ads: send a message to start one.",
   ads_off: " With ads on, Small computers keep working.",
 } as const;
+const outOfHoursSentence = (smallFree: boolean, wayOut: keyof typeof SMALL_WAY_OUT | null): string => (smallFree
+  ? "You're out of DAEX Cloud credits for this period. Small computers don't use credits, so they keep working."
+  : `You're out of DAEX Cloud credits for this period.${wayOut ? SMALL_WAY_OUT[wayOut] : ""}`);
 const outOfHours = (account?: Pick<AccountRow, "plan" | "free_refused_at" | "free_github_hold">, smallFree = true, freeGithub: CloudFreePlanGithub | null = null, wayOut: keyof typeof SMALL_WAY_OUT | null = null) => fail(
   "out_of_hours",
-  freeGithub?.sentence
-    ?? (account && smallFree && !hasNoFreePlan(account)
-      ? "You're out of DAEX Cloud credits for this period. Small computers don't use credits, so they keep working."
-      : `You're out of DAEX Cloud credits for this period.${wayOut ? SMALL_WAY_OUT[wayOut] : ""}`),
+  freeGithub?.sentence ?? outOfHoursSentence(Boolean(account && smallFree && !hasNoFreePlan(account)), wayOut),
   402,
   freeGithub?.sentence ? { freeGithub } satisfies CloudOutOfHoursDetail : undefined,
 );
@@ -2282,6 +2284,32 @@ async function routeCloudRequest(request: Request, env: CloudEnv, waitUntil?: Cl
       ? fail("unavailable", "DAEX Cloud can't check your sign-in right now. Try again soon.", 503)
       : fail("unauthorized", "Sign in to DAEX to use DAEX Cloud.", 401);
   }
+  const routed = await routeAccountRequest(request, env, url, path, caller.userId, waitUntil);
+  return request.headers.get(CLOUD_PRICING_HEADER)?.trim() === CLOUD_PRICING_VERSION ? routed : todaysOutOfHours(env, caller.userId, routed);
+}
+
+/** The sentences only `outOfHours` writes when it names no GitHub hold: the ones an old app reads as before Pricing v3. */
+const OUT_OF_HOURS_SENTENCES: ReadonlySet<string> = new Set(
+  [null, ...Object.keys(SMALL_WAY_OUT) as (keyof typeof SMALL_WAY_OUT)[]].map((wayOut) => (outOfHoursSentence(false, wayOut))),
+);
+
+/**
+ * Old apps, until the minimum version blocks them: an `out_of_hours` refusal
+ * to an app with no `X-ADE-Pricing: 3` reads as before Pricing v3. It can't
+ * prove a message (`/cloud/sponsored/sent`) to wake Small at the price with
+ * ads, so no such way out; Small is named free by its look, as it runs for it.
+ */
+async function todaysOutOfHours(env: CloudEnv, userId: string, response: Response): Promise<Response> {
+  if (response.status !== 402) return response;
+  const body = await response.clone().json().catch(() => null) as { error?: { code?: unknown; message?: unknown; freeGithub?: unknown } } | null;
+  const error = body?.error;
+  if (error?.code !== "out_of_hours" || error.freeGithub != null || typeof error.message !== "string" || !OUT_OF_HOURS_SENTENCES.has(error.message)) return response;
+  const account = await loadAccount(env, userId, Date.now());
+  return outOfHours(account, await smallUsesNoHoursToday(env as GravityEnv, account));
+}
+
+async function routeAccountRequest(request: Request, env: CloudEnv, url: URL, path: string, userId: string, waitUntil?: CloudWaitUntil): Promise<Response> {
+  const caller = { userId };
   // Every account may use ADE Cloud, except one the owner blocked (`safety.ts`).
   const blocked = await isCloudBlockedForRequest(env, caller.userId);
   if (path === CLOUD_PATHS.access) {
