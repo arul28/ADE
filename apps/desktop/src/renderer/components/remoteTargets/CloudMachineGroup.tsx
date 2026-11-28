@@ -13,6 +13,7 @@ import {
   type CloudMachine,
   type CloudMachinesResult,
 } from "../../../shared/adeCloud";
+import { isWebClientMode } from "../../lib/webClientMode";
 import { Banner } from "../ui/notice";
 import { refreshCloudAccount, useCloudAccount } from "../../state/cloudAccountStore";
 import {
@@ -103,7 +104,7 @@ export function CloudGroupBanners({
       <Banner key="unreachable" layout="inline" model={{ id: "cloud-unreachable", tone: "warning", icon: <CloudMark size={15} />, title: `${BRAND.NAME} couldn't reach ${ADE_CLOUD_NAME}`, detail: result.message ?? undefined, actions: [{ label: "Retry", icon: <ArrowClockwise size={12} />, onClick: onRetry }] }} />,
     );
   }
-  const accountBanner = result?.state === "ok" && result.account ? cloudAccountBanner(result.account) : null;
+  const accountBanner = result?.state === "ok" && result.account ? cloudAccountBanner(result.account, isWebClientMode() ? "browser" : "app") : null;
   if (accountBanner) {
     if (cloudOutOfHours(result?.account) && result?.machines.length) {
       banners.push(

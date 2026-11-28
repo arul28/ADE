@@ -12,6 +12,7 @@
 import { parseAgentChatTranscript } from "../../desktop/src/shared/chatTranscript";
 import { PRIMARY_LANE_DISPLAY_NAME } from "../../desktop/src/shared/laneDisplayName";
 import { formatCloudHoursRate } from "../../desktop/src/shared/adeCloud";
+import { cloudUnitWords } from "../../desktop/src/shared/cloudUnitWords";
 import { isRecord } from "./cli";
 import { BRAND } from "../../desktop/src/shared/brand";
 
@@ -116,7 +117,10 @@ export function formatCloudLane(value: unknown): string {
     ["Project", str(lane.projectOrigin) || "unknown"],
   ];
   if (computer) {
-    facts.push(["Computer", `${str(computer.name) || str(computer.instanceId)} · ${str(computer.sizeLabel)}${typeof computer.hoursRate === "number" ? ` · ${formatCloudHoursRate(computer.hoursRate)}` : ""}`]);
+    // Pricing v3: the rate in credits at the account's scale (an older brain sends none: 1).
+    const creditScale = isRecord(raw) && typeof raw.creditScale === "number" && raw.creditScale > 0 ? raw.creditScale : null;
+    const words = cloudUnitWords(creditScale ? { pricing: { creditScale } } : null);
+    facts.push(["Computer", `${str(computer.name) || str(computer.instanceId)} · ${str(computer.sizeLabel)}${typeof computer.hoursRate === "number" ? ` · ${formatCloudHoursRate(computer.hoursRate, words)}` : ""}`]);
     if (str(computer.lastUsedAt)) facts.push(["Last used", day(computer.lastUsedAt)]);
     if (str(computer.deletesAt)) facts.push(["Cleanup", `${BRAND.NAME} deletes the computer ${day(computer.deletesAt)} unless it is used or kept (daex cloud lanes keep <lane>)`]);
   }
