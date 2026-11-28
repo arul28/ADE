@@ -647,15 +647,25 @@ export function createCloudLaneComputerStages(
    * The server's cancel: before the agent starts it deletes the computer.
    * `started`: the server refused, because the computer's agent already runs
    * (it can start before this app has paired and read it), so nothing here
-   * may delete it. `unreached`: no answer, so nobody knows yet. Any other
-   * answer (no launch there, or one it closed but couldn't delete yet) leaves
-   * this app's own delete to follow.
+   * may delete it. `unreached`: no answer, so nobody knows yet. `kept`:
+   * someone used the computer and the cancel had no `deleteComputer` (the
+   * person never saw that warning), so the server ended the launch and kept
+   * the computer: nothing here may delete it either. Any other answer (no
+   * launch there, or one it closed but couldn't delete yet) leaves this app's
+   * own delete to follow.
    */
-  const cancelOnServer = async (record: CloudLaneLaunchRecord): Promise<"cancelled" | "started" | "unreached"> => {
+  const cancelOnServer = async (
+    record: CloudLaneLaunchRecord,
+    options: { deleteComputer?: boolean } = {},
+  ): Promise<"cancelled" | "kept" | "started" | "unreached"> => {
     try {
-      const answer = await launcher().cancelLaunch(record.snapshot.launchId);
+      const answer = await launcher().cancelLaunch(record.snapshot.launchId, { deleteComputer: options.deleteComputer === true });
       // A launch cancelled in its sign-in step: the card says what the wait cost (none from an earlier try).
       record.snapshot.cloud.endNote = answer?.endNote ?? null;
+      if (answer?.keptComputerId) {
+        logger.info("cloud_lane_launch.server_kept_computer", { launchId: record.snapshot.launchId, instanceId: answer.keptComputerId });
+        return "kept";
+      }
       return "cancelled";
     } catch (error) {
       logger.info("cloud_lane_launch.server_cancel_failed", { launchId: record.snapshot.launchId, error: getErrorMessage(error) });

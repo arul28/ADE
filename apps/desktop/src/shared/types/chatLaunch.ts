@@ -472,6 +472,14 @@ export type ChatLaunchCloudTarget = {
 
 export type ChatLaunchIdArgs = { launchId: string };
 
+/**
+ * A cancel. `deleteComputer`: a DAEX Cloud launch whose computer someone used
+ * (`ChatLaunchCloudState.computerInUse`), cancelled after the person saw that
+ * warning and chose to delete that work too. Without it, the server keeps
+ * such a computer and only the launch ends.
+ */
+export type ChatLaunchCancelArgs = ChatLaunchIdArgs & { deleteComputer?: boolean };
+
 export type ChatLaunchQueueMessageArgs = {
   launchId: string;
   text: string;

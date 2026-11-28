@@ -61,29 +61,33 @@ export async function noteLaunchComputerUse(env: CloudEnv, instanceId: string, n
  */
 export async function launchComputerInUse(env: CloudEnv, row: LaunchComputerRow, now: number): Promise<boolean> {
   if (!row.instance_id) return false;
-  if (row.computer_used_at != null || row.sign_in_used_at != null) return true;
+  if (row.computer_used_at != null) return true;
   // The launch's own chat: its first message's proof and any copy of it are not other use.
   const ownChats = JSON.stringify([row.launch_id, row.continue_chat_id, row.session_id].filter((id): id is string => Boolean(id)));
-  let used = true;
-  try {
-    const found = await env.DB.prepare(`
-      select (
-        exists (select 1 from cloud_chat_copies where user_id = ? and instance_id = ? and chat_id not in (select value from json_each(?)))
-        or exists (select 1 from cloud_ad_proofs where user_id = ? and instance_id = ? and chat_id not in (select value from json_each(?)))
-        or exists (select 1 from cloud_ad_targets where target = ? and user_id = ? and (outside_at is not null or full_work_at is not null))
-        or exists (select 1 from cloud_computer_activity where instance_id = ? and running_agents > 0)
-        or exists (select 1 from cloud_automation_runs where user_id = ? and instance_id = ? and run_id <> ? and created_at > ?)
-      ) as used
-    `).bind(
-      row.user_id, row.instance_id, ownChats,
-      row.user_id, row.instance_id, ownChats,
-      row.instance_id, row.user_id,
-      row.instance_id,
-      row.user_id, row.instance_id, row.launch_id, row.created_at,
-    ).first<{ used: number }>();
-    used = Boolean(found?.used);
-  } catch (error) {
-    reportCloudFailure("cloud.launch_computer_use_read_failed", { launchId: row.launch_id, message: error instanceof Error ? error.name : "unknown" });
+  // Use in the sign-in wait's free window is use too: noted below like any found use, so the sweeps agree.
+  let used = row.sign_in_used_at != null;
+  if (!used) {
+    try {
+      const found = await env.DB.prepare(`
+        select (
+          exists (select 1 from cloud_chat_copies where user_id = ? and instance_id = ? and chat_id not in (select value from json_each(?)))
+          or exists (select 1 from cloud_ad_proofs where user_id = ? and instance_id = ? and chat_id not in (select value from json_each(?)))
+          or exists (select 1 from cloud_ad_targets where target = ? and user_id = ? and (outside_at is not null or full_work_at is not null))
+          or exists (select 1 from cloud_computer_activity where instance_id = ? and running_agents > 0)
+          or exists (select 1 from cloud_automation_runs where user_id = ? and instance_id = ? and run_id <> ? and created_at > ?)
+        ) as used
+      `).bind(
+        row.user_id, row.instance_id, ownChats,
+        row.user_id, row.instance_id, ownChats,
+        row.instance_id, row.user_id,
+        row.instance_id,
+        row.user_id, row.instance_id, row.launch_id, row.created_at,
+      ).first<{ used: number }>();
+      used = Boolean(found?.used);
+    } catch (error) {
+      used = true;
+      reportCloudFailure("cloud.launch_computer_use_read_failed", { launchId: row.launch_id, message: error instanceof Error ? error.name : "unknown" });
+    }
   }
   if (!used) return false;
   try {

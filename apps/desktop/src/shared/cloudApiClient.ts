@@ -101,6 +101,7 @@ import type { CloudLaneMovedRequest, CloudLaneWithoutComputer } from "../../../a
 import type { CloudMentionSnapshot } from "./cloudMentionSnapshot";
 import {
   CLOUD_EDGE_PATHS,
+  CLOUD_LAUNCH_CANCEL_DELETE_COMPUTER,
   cloudInstanceEventWakesPath,
   type CloudAccountSecretKind,
   type CloudAccountSecrets,
@@ -339,7 +340,12 @@ export function createCloudApiClient(options: CloudApiClientOptions) {
     addLaunchMessage: (launchId: string, message: CloudLaunchMessageRequest) =>
       request<CloudLaunchMessage>("POST", `${launchPath(launchId)}/messages`, { body: message }),
     /** Before the agent starts it deletes the computer; after, the server refuses with `launch_started`. */
-    cancelLaunch: (launchId: string) => request<CloudLaunchRecord>("DELETE", launchPath(launchId)),
+    /**
+     * `deleteComputer`: the person saw that someone used its computer (`computerInUse`) and chose to delete
+     * that work too. Without it, a used computer is kept (`keptComputerId` on the answer).
+     */
+    cancelLaunch: (launchId: string, options: { deleteComputer?: boolean } = {}) =>
+      request<CloudLaunchRecord>("DELETE", options.deleteComputer ? `${launchPath(launchId)}?${CLOUD_LAUNCH_CANCEL_DELETE_COMPUTER}` : launchPath(launchId)),
     /** A chat waiting in its sign-in step starts on DAEX Free Models instead (409 `launch_not_waiting`, `free_models_unavailable`, `free_models_consent`). */
     launchFreeModel: (launchId: string) => request<CloudLaunchRecord>("POST", `${launchPath(launchId)}/free-model`, { body: {} }),
 

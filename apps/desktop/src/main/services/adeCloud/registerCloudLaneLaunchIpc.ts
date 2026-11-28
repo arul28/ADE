@@ -10,6 +10,7 @@ import type {
   ChatLaunchCompleteClientArgs,
   ChatLaunchEvent,
   ChatLaunchIdArgs,
+  ChatLaunchCancelArgs,
   ChatLaunchQueueMessageArgs,
   OpenProjectBinding,
 } from "../../../shared/types";
@@ -224,7 +225,7 @@ export function registerCloudLaneLaunchIpc(args: {
           case "get":
             return { owned: true, result: await service.get(idArgs) };
           case "cancel":
-            return { owned: true, result: await service.cancel(idArgs) };
+            return { owned: true, result: await service.cancel(request.args as ChatLaunchCancelArgs) };
           case "retry":
             return { owned: true, result: await service.retry(idArgs) };
           case "startNow":

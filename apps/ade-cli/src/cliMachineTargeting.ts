@@ -1802,9 +1802,9 @@ function cloudLaneRetryCommand(launchId: string, launch: JsonObject, laneName: s
 /** `--machine cloud` on an execute plan: `chat create`, or a launch's status or cancel. */
 async function executePlanOnCloudLane(plan: CliPlan & { kind: "execute" }, options: GlobalOptions): Promise<unknown> {
   if (plan.cloudLaneCall) {
-    const { action, launchId } = plan.cloudLaneCall;
+    const { action, launchId, deleteComputer } = plan.cloudLaneCall;
     const roots = resolveRoots(options);
-    const status = await withCloudActions(options, roots.projectRoot, (call) => call(action, { launchId }));
+    const status = await withCloudActions(options, roots.projectRoot, (call) => call(action, { launchId, ...(deleteComputer ? { deleteComputer: true } : {}) }));
     if (!isRecord(status)) throw new CliExecutionError(`This computer's ${BRAND.NAME} has no ${BRAND.CLOUD_NAME} lane launch with that id.`, { launchId });
     return cloudLaneResult(status);
   }

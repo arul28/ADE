@@ -1216,7 +1216,10 @@ export function buildCloudAgentActions(deps: CloudAgentActionDeps) {
       };
     },
 
-    /** Stops a launch before its chat starts and deletes the computer made for it. */
+    /**
+     * Stops a launch before its chat starts and deletes the computer made for it. A computer someone used
+     * meanwhile is kept unless the person passes `deleteComputer` (an agent never deletes that work).
+     */
     async lane_launch_cancel(rawArgs?: unknown): Promise<CloudLaneLaunchStatus | null> {
       const args = record(rawArgs);
       const launchId = text(args, "launchId")?.toLowerCase();
@@ -1231,7 +1234,11 @@ export function buildCloudAgentActions(deps: CloudAgentActionDeps) {
       if (approval.by === "agent" && (!approval.chatSessionId || existing.madeByChat !== approval.chatSessionId)) {
         throw new CloudDeclined(`This ${BRAND.CLOUD_NAME} lane was started from another chat, so only that chat or you can cancel it.`);
       }
-      return await host.cancel(launchId);
+      const deleteComputer = args.deleteComputer === true;
+      if (deleteComputer && approval.by === "agent") {
+        throw new CloudDeclined("Someone used this computer, so only the person can delete that work, in DAEX. Without --delete-computer, the cancel keeps the computer.");
+      }
+      return await host.cancel(launchId, { deleteComputer });
     },
 
     async delete(rawArgs?: unknown) {

@@ -447,7 +447,8 @@ export function CloudSetupCard({
   const signIn = record?.signIn ?? null;
   const cancel = async () => {
     // Someone used the computer meanwhile (a terminal, another chat): the cancel deletes that work too, so ask first.
-    if (record?.computerInUse && !await confirmDialog({
+    const warnedInUse = record?.computerInUse === true;
+    if (warnedInUse && !await confirmDialog({
       title: "Cancel this chat?",
       message: `${BRAND.NAME} deletes the ${BRAND.CLOUD_NAME} computer it made for this chat. ${CLOUD_LAUNCH_IN_USE_CANCEL_NOTE}`,
       confirmLabel: "Cancel and delete computer",
@@ -456,7 +457,7 @@ export function CloudSetupCard({
     setCancelling(true);
     setCancelError(null);
     try {
-      await cancelAccountCloudLaunch(entry.launchId);
+      await cancelAccountCloudLaunch(entry.launchId, { deleteComputer: warnedInUse });
     } catch (error) {
       // The server refuses once the agent started (`launch_started`); the card says so.
       setCancelError(extractError(error));

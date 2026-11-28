@@ -462,6 +462,8 @@ export function LaneSetupCard({
     const subject = snapshot.kind === "cli" ? "CLI session" : "chat";
     const launchId = snapshot.launchId;
     const laneExists = snapshot.laneCreated;
+    // The person sees that someone used the computer: their yes deletes that work too (without it the server keeps it).
+    const warnedInUse = cloudLaunch && snapshot.cloud?.computerInUse === true;
     const abort = new AbortController();
     confirmAbortRef.current = abort;
     setConfirmAbort(abort);
@@ -469,7 +471,7 @@ export function LaneSetupCard({
       title: name === "cancel" || cloudLaunch ? "Cancel this launch?" : "Delete this launch?",
       message: cloudLaunch
         // An ADE Cloud lane's computer was made for it alone: it goes too.
-        ? `${BRAND.NAME} stops the setup and deletes the ${BRAND.CLOUD_NAME} computer it made for this lane.${snapshot.cloud?.computerInUse ? ` ${CLOUD_LAUNCH_IN_USE_CANCEL_NOTE}` : ""} Your prompt goes back into the composer.`
+        ? `${BRAND.NAME} stops the setup and deletes the ${BRAND.CLOUD_NAME} computer it made for this lane.${warnedInUse ? ` ${CLOUD_LAUNCH_IN_USE_CANCEL_NOTE}` : ""} Your prompt goes back into the composer.`
         : laneExists
           ? `${BRAND.NAME} deletes the lane it created for this ${subject} — its worktree and its local and remote branch — and the ${subject} itself. Your prompt goes back into the composer.`
           : "Setup stops before a lane is created. Your prompt goes back into the composer.",
@@ -488,7 +490,7 @@ export function LaneSetupCard({
         setNotice(NOTHING_TO_CANCEL_NOTICE);
         return;
       }
-      run(name, () => cancelChatLaunch(launchId));
+      run(name, () => cancelChatLaunch(launchId, { deleteComputer: warnedInUse }));
     });
   };
 

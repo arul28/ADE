@@ -3008,6 +3008,13 @@ export type CloudLaunchRecord = {
    * says so first. False with no computer; absent from an older server.
    */
   computerInUse?: boolean;
+  /**
+   * A cancelled launch whose computer someone had used, cancelled without the
+   * person's confirm to delete that work (`CLOUD_LAUNCH_CANCEL_DELETE_COMPUTER`):
+   * the launch ended and its computer stays on the account, a plain computer,
+   * with this id. Null otherwise; absent from an older server (it deleted it).
+   */
+  keptComputerId?: string | null;
   /** What its computer runs. Absent from an older server: `linux`. */
   os?: CloudComputerOs;
   /**
@@ -3347,7 +3354,7 @@ export type CloudLaunchList = { launches: CloudLaunchSummary[] };
 export type CloudLaunchSummary = Pick<
   CloudLaunchRecord,
   "launchId" | "state" | "kind" | "projectOrigin" | "laneId" | "laneName" | "instanceId" | "approval" | "sessionId" | "error" | "createdAt" | "updatedAt"
-> & Pick<CloudLaunchRecord, "endNote"> & {
+> & Pick<CloudLaunchRecord, "endNote" | "computerInUse" | "keptComputerId"> & {
   /** The stage running now, or the last one (`CloudLaunchStage.id`). */
   stage: CloudLaunchStage | null;
   signIn: CloudLaunchSignIn | null;
@@ -3463,6 +3470,14 @@ export const CLOUD_LAUNCH_SIGN_IN_TIMED_OUT = "The sign-in wasn't done in time, 
  * the CLI say the same with no code of their own.
  */
 export const CLOUD_LAUNCH_COMPUTER_KEPT = "Your computer is still there with your work.";
+/** What a cancelled launch whose computer was kept (`keptComputerId`) says. */
+export const CLOUD_LAUNCH_CANCELLED_COMPUTER_KEPT = `Cancelled. Someone used its computer, so ${BRAND.NAME} kept it. ${CLOUD_LAUNCH_COMPUTER_KEPT}`;
+/**
+ * The query a cancel (`DELETE /cloud/launches/:launch`) sends only after the
+ * person saw that someone used the computer (`computerInUse`) and chose to
+ * delete it: without it, such a computer is kept (`keptComputerId`).
+ */
+export const CLOUD_LAUNCH_CANCEL_DELETE_COMPUTER = "deleteComputer=1";
 export const CLOUD_LAUNCH_SIGN_IN_TIMED_OUT_KEPT = `The sign-in wasn't done in time, so the chat didn't start. ${CLOUD_LAUNCH_COMPUTER_KEPT} Start the chat again to get a new sign-in page.`;
 /**
  * The same ending in its earlier words: a computer on a released DAEX still

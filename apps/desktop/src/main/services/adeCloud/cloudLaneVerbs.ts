@@ -31,6 +31,7 @@ import type { CloudLaneAccount } from "./cloudLaneAccount";
 import { captureCloudLaneAnalytics, type CloudLaneAnalyticsCapture } from "./cloudLaneAnalytics";
 import type { CloudInstance, CloudLogger, CloudProvider } from "./cloudProvider";
 import { BRAND } from "../../../shared/brand";
+import { CLOUD_LAUNCH_IN_USE_CANCEL_NOTE } from "../../../shared/chatLaunch";
 
 /**
  * The `cloud` actions for the account's lanes, saved chats, CLI copies,
@@ -829,15 +830,17 @@ export function buildCloudLaneVerbs(deps: CloudLaneVerbDeps) {
       }
       const what = launch ? `the launch of "${launch.laneName ?? "a lane"}"` : move ? `the move of "${move.sourceName}"` : `the copy of "${copy!.sourceName}"`;
       const approval = readApproval(args);
+      // Someone used the launch's computer: the approval says that work goes too, and the yes to it is the person's choice to delete it.
+      const warnedInUse = launch?.computerInUse === true;
       await deps.approve(approval, {
         action: "delete",
         title: `Cancel ${what}`,
-        body: launch ? `${BRAND.NAME} stops it and deletes the computer made for it.` : `${BRAND.NAME} stops it and deletes the new computer. The old one stays as it is.`,
+        body: launch ? `${BRAND.NAME} stops it and deletes the computer made for it.${warnedInUse ? ` ${CLOUD_LAUNCH_IN_USE_CANCEL_NOTE}` : ""}` : `${BRAND.NAME} stops it and deletes the new computer. The old one stays as it is.`,
         confirm: "Cancel it",
         personPlace: PERSON_PLACE,
       });
       return await shownInChat(approval, { running: `Cancelling ${what}…`, done: `Cancelled ${what}`, failed: `Couldn't cancel ${what}` }, async (): Promise<unknown> => {
-        if (launch) return await api.cancelLaunch(jobId);
+        if (launch) return await api.cancelLaunch(jobId, { deleteComputer: warnedInUse });
         if (move) return await api.cancelMove(jobId);
         return await api.cancelCopy(jobId);
       });
