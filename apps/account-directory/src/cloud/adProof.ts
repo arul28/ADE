@@ -60,8 +60,9 @@ async function unsavedProofsToday(env: GravityEnv, userId: string, column: "inst
 /**
  * One person's message as a proof for the computer its chat runs on and the
  * live phone it holds. Ads must hold here (`adsOnHere`: a yes with the notice
- * seen, or no answer yet where ads start on; a country with ads), except in an DAEX Free Models chat, whose ad shows with ads off:
- * its proof counts only for a computer that saved the chat. A chat no
+ * seen, or no answer yet where ads start on; a country with ads), except in
+ * a DAEX Free Models chat, whose ad shows with ads off: its proof counts only
+ * for a computer that saved the chat. A chat no
  * computer saved yet opens a short window, a few times a day.
  */
 async function proveSent(
