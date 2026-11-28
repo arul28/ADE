@@ -17187,6 +17187,27 @@ export function AgentChatPane({
       const queuedDisplayText = composed.displayText ?? (contextOnly ? ISSUE_CONTEXT_ONLY_DISPLAY_TEXT : text);
       const queuedAttachments = [...attachments];
       const draftBeforeQueue = draft;
+      // What comes back goes to the chat it was typed in: the open composer
+      // while that chat is still open here, else that chat's saved draft.
+      const draftStorageKeyAtQueue = composerDraftStorageKeyRef.current;
+      const putBackQueued = (putBack: { text?: string; attachments?: AgentChatFileRef[]; contextAttachments: AgentChatContextAttachment[] }) => {
+        if (paneMountedRef.current && composerDraftStorageKeyRef.current === draftStorageKeyAtQueue) {
+          if (putBack.text) setDraft((current) => (current.trim().length ? current : putBack.text!));
+          if (putBack.attachments?.length) setAttachments((current) => mergeAttachments(current, putBack.attachments!));
+          setContextAttachments((current) => mergeChatContextAttachments(current, putBack.contextAttachments));
+          return;
+        }
+        const saved = readComposerDraftSnapshot(draftStorageKeyAtQueue, initialNativeControls)
+          ?? normalizeStoredComposerDraft({ text: "" }, initialNativeControls);
+        if (!saved) return;
+        writeComposerDraftSnapshot(draftStorageKeyAtQueue, {
+          ...saved,
+          text: saved.text.trim().length || !putBack.text ? saved.text : putBack.text,
+          attachments: putBack.attachments?.length ? mergeAttachments(saved.attachments, putBack.attachments) : saved.attachments,
+          contextAttachments: mergeChatContextAttachments(saved.contextAttachments, putBack.contextAttachments),
+          updatedAt: new Date().toISOString(),
+        });
+      };
       setError(null);
       setDraft("");
       draftsPerSessionRef.current.delete(selectedSessionId);
@@ -17204,13 +17225,11 @@ export function AgentChatPane({
         });
         if (!issueContextKept) {
           // An older DAEX on the chat's computer queued the words but not the issues.
-          setContextAttachments((current) => mergeChatContextAttachments(current, queuedContextAttachments));
+          putBackQueued({ contextAttachments: queuedContextAttachments });
           setError({ message: QUEUED_ISSUES_NOT_KEPT_MESSAGE, kind: "status" });
         }
       } catch (queueError) {
-        setDraft((current) => (current.trim().length ? current : draftBeforeQueue));
-        setAttachments((current) => mergeAttachments(current, queuedAttachments));
-        setContextAttachments((current) => mergeChatContextAttachments(current, queuedContextAttachments));
+        putBackQueued({ text: draftBeforeQueue, attachments: queuedAttachments, contextAttachments: queuedContextAttachments });
         setError(errorMessage(queueError));
       }
       return;
@@ -18339,6 +18358,7 @@ export function AgentChatPane({
   }, [
     buildDeferredSessionUpdate,
     countSentMessages,
+    initialNativeControls,
     noteCloudQueuedSendBubble,
     putUnsentSendInSavedDraft,
     startFreedLaneChat,
