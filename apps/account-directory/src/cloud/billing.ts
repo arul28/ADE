@@ -1136,6 +1136,12 @@ export async function syncSubscription(env: CloudEnv, subscriptionId: string | n
     return;
   }
   const account = await loadAccount(env, userId, now);
+  // Paid on a subscription of this account that was cancelled (an old one, its payment still in flight at the cancel):
+  // the person was charged for nothing they keep, so the owner checks it, once per invoice.
+  if (paidInvoice && subscription.status === "canceled" && subscription.userId === userId && account.stripe_subscription_id !== subscription.id) {
+    await alertPaidOnCancelled(env, account, subscription.id, paidInvoice, now);
+    return;
+  }
   // Before Checkout is recorded, or a subscription this account has moved on from.
   if (account.stripe_subscription_id !== subscription.id) return;
 
@@ -1163,6 +1169,8 @@ export async function syncSubscription(env: CloudEnv, subscriptionId: string | n
     cancelAtPeriodEnd,
     ...(movesPeriod ? periodChange(subscription) : {}),
   }, now, waitUntil, { origin });
+  // A pending Checkout's plan starting: the account's other live subscriptions go (its old id was overwritten when this one was recorded).
+  if (starting) await cancelSubscriptionsBeside(env, account, subscription.id, now);
   // On every active event, so a threshold that failed after the plan was saved still gets set.
   if (starting || account.plan === "paid") await ensureThreshold(env, subscription);
   // A new period bills extra hours at the plan's price now: a downgrade's move happens here.
@@ -1216,7 +1224,7 @@ export async function applyCheckout(env: CloudEnv, userId: string, subscription:
         stripeStatus: "incomplete",
         ...(subscription.paidPlan ? { paidPlan: subscription.paidPlan } : {}),
       }, now, waitUntil, { origin });
-      await cancelReplacedSubscription(env, pending, subscription.id, now);
+      // Never the old subscription here: this payment isn't confirmed yet. The plan's start cancels it (`cancelSubscriptionsBeside`).
     }
     return;
   }
@@ -1240,64 +1248,118 @@ export async function applyCheckout(env: CloudEnv, userId: string, subscription:
       stripeStatus: subscription.status,
       cancelAtPeriodEnd: subscription.cancelAtPeriodEnd,
     }, now, waitUntil, { origin });
-    await cancelReplacedSubscription(env, account, subscription.id, now);
+    await cancelSubscriptionsBeside(env, account, subscription.id, now);
   }
   await ensureThreshold(env, subscription);
 }
 
+/** How long a failed cancel of a subscription left beside a new plan is tried again, from its first failure. */
+export const LEFT_SUBSCRIPTION_RETRY_MS = 3 * 24 * 60 * 60_000;
+
+/** Statuses of a subscription that can still bill (an unpaid one may be collected later). */
+const BILLING_STATUSES = new Set(["active", "trialing", "past_due", "unpaid"]);
+
 /**
- * The account now records `keptId`; the subscription it recorded before (an old one its free account still held, its
- * renewal unpaid) is cancelled now, when it is the account's own (`isOwnRecorded`) and still live: a renewal Stripe
- * retries later would bill the person twice, and nothing else would look at it again (the webhook and the backstop
- * read only the recorded one). No proration and no final invoice. Its period paid already: the owner is told to
- * refund it, as for a duplicate. A failed read or cancel tells the owner once and keeps the account's Checkout watched
- * (`stripeBackstop.ts`), whose next look cancels it. Never throws: the plan that started stays.
+ * A plan has just started on `keptId` (`applyCheckout`, or `syncSubscription` for a pending Checkout now paid): the
+ * account's other subscriptions that would bill the person twice are cancelled now. The one it recorded before, when
+ * it is its own (`isOwnRecorded`) and still live, whatever its period; and every other live plan subscription its
+ * customer holds for this account whose period isn't paid (its renewal unpaid, or past due). One whose period is paid
+ * is left to the duplicate rule (`applyCheckout`, the backstop's Checkout look), which cancels it and tells the owner.
+ * Never throws: the plan that started stays.
  */
-async function cancelReplacedSubscription(env: CloudEnv, account: Pick<AccountRow, "user_id" | "stripe_customer_id" | "stripe_subscription_id">, keptId: string, now: number): Promise<void> {
-  const replaced = account.stripe_subscription_id;
-  if (replaced && replaced !== keptId) await cancelLeftSubscription(env, account, replaced, now);
+async function cancelSubscriptionsBeside(env: CloudEnv, account: Pick<AccountRow, "user_id" | "stripe_customer_id" | "stripe_subscription_id">, keptId: string, now: number): Promise<void> {
+  const replaced = account.stripe_subscription_id && account.stripe_subscription_id !== keptId ? account.stripe_subscription_id : null;
+  if (replaced) await cancelLeftSubscription(env, account, replaced, now, true);
+  let others: StripeObject[];
+  try {
+    others = await customerSubscriptions(env, account.stripe_customer_id);
+  } catch (error) {
+    reportCloudFailure("cloud.left_subscriptions_unread", { userId: account.user_id, message: error instanceof Error ? error.message : "unknown" });
+    return;
+  }
+  for (const item of others) {
+    const id = textOf(item.id);
+    if (!id || id === keptId || id === replaced || !BILLING_STATUSES.has(textOf(item.status) ?? "")) continue;
+    const facts = subscriptionFactsOf(env, id, item);
+    if (facts.userId === account.user_id && facts.paidPlan != null) await cancelLeftSubscription(env, account, id, now, false);
+  }
 }
 
 /**
- * Cancels `id`, an old subscription of the account left live beside the one it records now (`cancelReplacedSubscription`;
- * the backstop's Checkout look tries again after a failure). Never throws.
+ * Cancels `id`, a subscription of the account left live beside the plan it runs now (`cancelSubscriptionsBeside`; the
+ * backstop's Checkout look after a failure), when it is the account's own (`isOwnRecorded`) and still live; with
+ * `paidToo` false, only when its latest invoice isn't paid. No proration and no final invoice. Its latest invoice
+ * paid, or open (a payment may still be on its way): the owner is told to check it. A failed read or cancel tells the
+ * owner once and keeps the account's Checkout watched (`stripeBackstop.ts`) for `LEFT_SUBSCRIPTION_RETRY_MS` from
+ * the first failure, never longer. Answers that first failure's time when it failed, else null. Never throws.
  */
-export async function cancelLeftSubscription(env: CloudEnv, account: Pick<AccountRow, "user_id" | "stripe_customer_id">, id: string, now: number): Promise<void> {
+export async function cancelLeftSubscription(env: CloudEnv, account: Pick<AccountRow, "user_id" | "stripe_customer_id">, id: string, now: number, paidToo: boolean): Promise<number | null> {
   try {
     const item = await subscriptionOrNull(env, id, true);
-    if (!item || ENDED_SUBSCRIPTION.has(textOf(item.status) ?? "")) return;
+    if (!item || ENDED_SUBSCRIPTION.has(textOf(item.status) ?? "")) return null;
     if (!isOwnRecorded(subscriptionFactsOf(env, id, item), account)) {
       reportCloudFailure("cloud.subscription_left_on_customer", { userId: account.user_id, reason: "replaced", subscriptionIds: id });
-      return;
+      return null;
     }
+    const invoice = textOf(objectOf(item.latest_invoice)?.status);
+    if (!paidToo && invoice === "paid") return null;
     try {
       await stripeRequest(env, "DELETE", `/subscriptions/${encodeURIComponent(id)}`, { prorate: "false", invoice_now: "false" });
     } catch (error) {
       if (!(error instanceof StripeRequestError && error.status === 404)) throw error;
     }
-    const paid = textOf(objectOf(item.latest_invoice)?.status) === "paid";
-    reportCloudFailure("cloud.replaced_subscription_cancelled", { userId: account.user_id, subscriptionId: id, paid });
-    if (paid) await sendCloudEmail(env, { owner: true, subject: "DAEX Cloud double purchase to refund", text: `Subscription ${id} was replaced by a new plan subscription and was cancelled. Refund its last paid invoice.` });
+    reportCloudFailure("cloud.replaced_subscription_cancelled", { userId: account.user_id, subscriptionId: id, invoice: invoice ?? "none" });
+    if (invoice === "paid") {
+      await sendCloudEmail(env, { owner: true, subject: "DAEX Cloud double purchase to refund", text: `Subscription ${id} was left beside a new plan subscription and was cancelled. Its last invoice was paid: check whether that period was used before you refund it.` });
+    } else if (invoice === "open") {
+      await sendCloudEmail(env, { owner: true, subject: "DAEX Cloud cancelled subscription may still be charged", text: `Subscription ${id} was left beside a new plan subscription and was cancelled while its last invoice was open: a payment may still be on its way. Check it, and refund it if it was charged.` });
+    }
+    return null;
   } catch (error) {
     const message = error instanceof Error ? error.message : "unknown";
     reportCloudFailure("cloud.replaced_subscription_cancel_failed", { userId: account.user_id, subscriptionId: id, message });
-    // Watched as a fresh Checkout: the backstop's next look cancels it (`stripeBackstop.ts`).
-    await env.DB.prepare(`
-      insert into cloud_stripe_backstop (user_id, checkout_at, failures)
-      select ?, ?, 0 where exists (select 1 from cloud_accounts where user_id = ? and deleted_at is null)
-      on conflict (user_id) do update set checkout_at = excluded.checkout_at
-    `).bind(account.user_id, now, account.user_id).run().catch((watchError: unknown) => {
+    const hash = (await sha256Hex(id)).slice(0, 32);
+    let firstFailedAt = now;
+    try {
+      // The first failure's time, kept once (a row that sends nothing), so the retries end three days after it.
+      await env.DB.prepare("insert into cloud_owner_alerts (alert_key, kind, user_id, created_at) values (?, 'left_subscription_first_failure', null, ?) on conflict (alert_key) do nothing")
+        .bind(`left_subscription_first_failure:${hash}`, now).run();
+      firstFailedAt = (await env.DB.prepare("select created_at from cloud_owner_alerts where alert_key = ?").bind(`left_subscription_first_failure:${hash}`).first<{ created_at: number }>())?.created_at ?? now;
+      // Watched as a Checkout from that first failure (a later Checkout keeps its own time): the backstop's looks cancel it.
+      if (now - firstFailedAt < LEFT_SUBSCRIPTION_RETRY_MS) {
+        await env.DB.prepare(`
+          insert into cloud_stripe_backstop (user_id, checkout_at, failures)
+          select ?, ?, 0 where exists (select 1 from cloud_accounts where user_id = ? and deleted_at is null)
+          on conflict (user_id) do update set checkout_at = max(coalesce(cloud_stripe_backstop.checkout_at, 0), excluded.checkout_at)
+        `).bind(account.user_id, firstFailedAt, account.user_id).run();
+      }
+    } catch (watchError) {
       reportCloudFailure("cloud.replaced_subscription_watch_failed", { userId: account.user_id, message: watchError instanceof Error ? watchError.message : "unknown" });
-    });
+    }
     await sendOwnerAlert(env, {
-      key: `replaced_subscription_left:${(await sha256Hex(id)).slice(0, 32)}`,
+      key: `replaced_subscription_left:${hash}`,
       kind: "replaced_subscription_left",
       userId: null,
       subject: "DAEX Cloud old subscription left live beside a new plan",
-      reason: `Account ${account.user_id} started a plan on a new subscription, and cancelling its old one failed (${message}). DAEX tries again with the next Stripe backstop look for three days. If it is still live after that, cancel it.`,
+      reason: `Account ${account.user_id} started a plan on a new subscription, and cancelling its old one failed (${message}). DAEX tries again with the Stripe backstop's looks for three days. If it is still live after that, cancel it.`,
       counts: { "Stripe customer": account.stripe_customer_id ?? "none", "Old subscription": id },
     }, now);
+    return firstFailedAt;
   }
+}
+
+/** A paid invoice on a cancelled subscription of the account: one owner alert per invoice, to check and refund. */
+async function alertPaidOnCancelled(env: CloudEnv, account: Pick<AccountRow, "user_id" | "stripe_customer_id">, subscriptionId: string, invoice: StripeObject, now: number): Promise<void> {
+  const invoiceId = textOf(invoice.id) ?? `${subscriptionId}:${String(invoice.period_end ?? "")}`;
+  reportCloudFailure("cloud.paid_on_cancelled_subscription", { userId: account.user_id, subscriptionId });
+  await sendOwnerAlert(env, {
+    key: `paid_on_cancelled:${(await sha256Hex(invoiceId)).slice(0, 32)}`,
+    kind: "paid_on_cancelled",
+    userId: null,
+    subject: "DAEX Cloud payment on a cancelled subscription to refund",
+    reason: `Account ${account.user_id} was charged on subscription ${subscriptionId} after DAEX cancelled it (a payment that was already on its way). Check whether that period was used before you refund it.`,
+    counts: { "Stripe customer": account.stripe_customer_id ?? "none", Invoice: invoiceId },
+  }, now);
 }
 
 const invoiceSubscriptionId = (invoice: StripeObject): string | null =>
