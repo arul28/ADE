@@ -970,6 +970,17 @@ export function markDeletedStatements(env: CloudDb, computer: ComputerRow, now: 
   return statements;
 }
 
+/** A delete's power log rows: `delete` once the computer is gone, `delete_failed` for each try the provider refused. */
+export const DELETE_POWER_ACTION = "delete";
+export const DELETE_FAILED_POWER_ACTION = "delete_failed";
+
+/**
+ * Who deleted a computer and why. `reason` is the delete log's (and what a
+ * kept lane reads); `powerReason`, when given, is the power log's finer one
+ * (the idle cleanup's day).
+ */
+export type DeleteArgs = { who: string | null; reason: string; powerReason?: string };
+
 /**
  * The log entry and the closed row for a computer that's gone. A row marked to
  * keep its lane (`lane_keep_reason`, set just before the delete) writes the
@@ -980,11 +991,16 @@ export function markDeletedStatements(env: CloudDb, computer: ComputerRow, now: 
 export function closedComputerStatements(
   env: CloudDb,
   computer: ComputerRow,
-  args: { who: string | null; reason: string; events: unknown[] | null },
+  args: DeleteArgs & { events: unknown[] | null },
   now: number,
 ): D1PreparedStatement[] {
   return [
     deleteLogStatement(env, computer, args, now),
+    // The power change, like every other one, so support and the guard read why it went. Once, like the log above.
+    env.DB.prepare(`
+      insert into cloud_power_log (instance_id, user_id, action, reason, created_at)
+      select ?, ?, '${DELETE_POWER_ACTION}', ?, ? where exists (select 1 from cloud_computers where instance_id = ? and deleted_at is null)
+    `).bind(computer.instance_id, computer.user_id, args.powerReason ?? args.reason, now, computer.instance_id),
     // Before the close below clears the lane's facts.
     ...(args.reason === "account_deleted" ? [] : [keepLaneStatement(env, computer.instance_id, now)]),
     ...markDeletedStatements(env, computer, now),
@@ -1059,7 +1075,7 @@ export async function deleteComputer(
   env: CloudDb,
   provider: Pick<CloudProvider, "instanceEvents" | "deleteInstance">,
   computer: ComputerRow,
-  args: { who: string | null; reason: string },
+  args: DeleteArgs,
   now: number,
 ): Promise<void> {
   const events = await provider.instanceEvents(computer.instance_id).catch((error: unknown) => {
@@ -1069,7 +1085,13 @@ export async function deleteComputer(
   try {
     await provider.deleteInstance(computer.instance_id);
   } catch (error) {
-    if (!(error instanceof CloudProviderError && error.status === 404)) throw error;
+    if (!(error instanceof CloudProviderError && error.status === 404)) {
+      // Each refused try is a row, so a retry's tries read in order before its `delete`. Never in place of the error.
+      await env.DB.prepare("insert into cloud_power_log (instance_id, user_id, action, reason, created_at) values (?, ?, ?, ?, ?)")
+        .bind(computer.instance_id, computer.user_id, DELETE_FAILED_POWER_ACTION, args.powerReason ?? args.reason, now).run()
+        .catch((logError: unknown) => reportCloudFailure("cloud.delete_failed_log_failed", { instanceId: computer.instance_id, message: logError instanceof Error ? logError.message : "unknown" }));
+      throw error;
+    }
   }
   try {
     await env.DB.batch(closedComputerStatements(env, computer, { ...args, events }, now));
