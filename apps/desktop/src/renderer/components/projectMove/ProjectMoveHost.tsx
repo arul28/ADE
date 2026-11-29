@@ -17,7 +17,7 @@ const MoveProjectDialog = lazy(() => import("./MoveProjectDialog").then((module)
  * move reopens the project from its new folder, which remounts the page that
  * opened the dialog, and the Done step has to survive that.
  */
-type DialogTarget = { projectRoot: string; projectName: string } | null;
+type DialogTarget = { projectRoot: string; projectName: string; mode?: "move" | "rename" } | null;
 
 let dialogTarget: DialogTarget = null;
 const listeners = new Set<() => void>();
@@ -116,6 +116,7 @@ export function ProjectMoveHost() {
         }}
         projectRoot={target.projectRoot}
         projectName={target.projectName}
+        mode={target.mode ?? "move"}
       />
     </Suspense>
   );

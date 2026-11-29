@@ -42,8 +42,25 @@ import "../settings/primitives/settingsModern.css";
 import "./projectMove.css";
 import { plainErrorText } from "../../lib/plainError";
 import { BRAND } from "../../../shared/brand";
+import { checkProjectFolderName } from "../../../shared/projectFolderName";
+import { isMacPlatform, isWindowsPlatform } from "../../lib/platform";
 
 type Stage = "setup" | "moving" | "done" | "failed";
+
+/**
+ * `move`: pick a drive and folder, and the folder's name. `rename`: the same
+ * engine with the parent fixed, so only the name changes. Both copy, check,
+ * then swap, and keep the original at a parked name until it is deleted.
+ */
+export type ProjectFolderDialogMode = "move" | "rename";
+
+function baseName(root: string): string {
+  return root.split(/[\\/]/u).filter(Boolean).pop() ?? root;
+}
+
+function namePlatform(): string {
+  return isMacPlatform() ? "darwin" : isWindowsPlatform() ? "win32" : "linux";
+}
 
 /** Wait this long after the destination changes before checking it. */
 const CHECK_DEBOUNCE_MS = 250;
@@ -84,14 +101,22 @@ export function MoveProjectDialog({
   onClose,
   projectRoot,
   projectName,
+  mode = "move",
 }: {
   open: boolean;
   onClose: () => void;
   projectRoot: string;
+  /** The name the project shows, for titles. The folder's name is edited separately. */
   projectName: string;
+  mode?: ProjectFolderDialogMode;
 }) {
   const api = window.ade?.projectMove;
+  const renaming = mode === "rename";
+  const currentFolderName = baseName(projectRoot);
   const [stage, setStage] = useState<Stage>("setup");
+  // The folder's own name, never the display name: a display name that
+  // differs from the folder must not turn a move into a rename.
+  const [folderName, setFolderName] = useState(currentFolderName);
   const [volumes, setVolumes] = useState<ProjectMoveVolume[] | null>(null);
   const [parentFolder, setParentFolder] = useState<string | null>(null);
   const [moveHistory, setMoveHistory] = useState(false);
@@ -127,7 +152,13 @@ export function MoveProjectDialog({
   const moveStarted = useRef(false);
 
   const sourceVolume = useMemo(() => (volumes ? volumeFor(projectRoot, volumes) : null), [projectRoot, volumes]);
-  const destinationRoot = parentFolder ? joinParentAndName(parentFolder, projectName) : null;
+  const sourceParent = parentOf(projectRoot);
+  const targetParent = renaming ? sourceParent : parentFolder;
+  const nameCheck = checkProjectFolderName(folderName, {
+    currentName: targetParent === sourceParent ? currentFolderName : null,
+    platform: namePlatform(),
+  });
+  const destinationRoot = targetParent && nameCheck.ok ? joinParentAndName(targetParent, nameCheck.name) : null;
   const selectedVolume = volumes && destinationRoot ? volumeFor(destinationRoot, volumes) : null;
 
   useEffect(() => {
@@ -137,6 +168,10 @@ export function MoveProjectDialog({
     setRecord(null);
     setProgress(null);
     setError(null);
+    setFolderName(baseName(projectRoot));
+    moveStarted.current = false;
+    // A rename stays in its folder: there is no drive to pick.
+    if (renaming) return undefined;
     let cancelled = false;
     void api.listVolumes().then((list) => {
       if (cancelled) return;
@@ -151,7 +186,7 @@ export function MoveProjectDialog({
     return () => {
       cancelled = true;
     };
-  }, [api, open, projectRoot]);
+  }, [api, open, projectRoot, renaming]);
 
   useEffect(() => {
     if (!open || !api) return undefined;
@@ -174,8 +209,9 @@ export function MoveProjectDialog({
   }, [api, destinationRoot, projectRoot]);
 
   useEffect(() => {
-    if (stage !== "setup" || !destinationRoot) return undefined;
+    if (stage !== "setup") return undefined;
     setPreflight(null);
+    if (!destinationRoot) return undefined;
     const timer = window.setTimeout(runChecks, CHECK_DEBOUNCE_MS);
     return () => window.clearTimeout(timer);
   }, [destinationRoot, runChecks, stage]);
@@ -282,22 +318,66 @@ export function MoveProjectDialog({
   const moving = stage === "moving";
   const canMove = stage === "setup" && !checking && Boolean(preflight) && !blocked && Boolean(destinationRoot);
   const problems = record?.problems ?? [];
+  const nameProblem = nameCheck.ok ? null : nameCheck.problem;
+  // Typing the folder's own name back is no change, not a mistake to flag.
+  const showNameProblem = nameProblem !== null && folderName !== currentFolderName;
 
-  const title: Record<Stage, string> = {
-    setup: `Move ${projectName}`,
-    moving: `Moving ${projectName}`,
-    done: `${projectName} moved`,
-    failed: "The move didn't finish",
-  };
+  const title: Record<Stage, string> = renaming
+    ? {
+        setup: "Rename folder",
+        moving: "Renaming folder",
+        done: "Folder renamed",
+        failed: "The rename didn't finish",
+      }
+    : {
+        setup: `Move ${projectName}`,
+        moving: `Moving ${projectName}`,
+        done: `${projectName} moved`,
+        failed: "The move didn't finish",
+      };
+
+  const nameField = (
+    <div className="ade-pm-name">
+      <div className="ade-pm-dest" data-invalid={showNameProblem ? "true" : undefined}>
+        {renaming ? (
+          <span className="ade-pm-dest-parent" title={sourceParent}><span>{displayPath(sourceParent)}/</span></span>
+        ) : (
+          <button type="button" className="ade-pm-dest-parent" data-pick="true" onClick={() => void chooseFolder()} title="Choose another folder">
+            <FolderSimple size={13} />
+            <span>{targetParent ? `${displayPath(targetParent)}/` : "Choose a folder"}</span>
+          </button>
+        )}
+        <input
+          className="ade-pm-dest-input"
+          aria-label="Folder name"
+          aria-invalid={showNameProblem}
+          spellCheck={false}
+          autoCapitalize="off"
+          autoCorrect="off"
+          // eslint-disable-next-line jsx-a11y/no-autofocus
+          autoFocus={renaming}
+          value={folderName}
+          onChange={(event) => setFolderName(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === "Enter" && canMove) {
+              event.preventDefault();
+              void startMove();
+            }
+          }}
+        />
+      </div>
+      {showNameProblem ? <span className="ade-pm-name-problem" role="alert">{nameProblem}</span> : null}
+    </div>
+  );
 
   const footers: Record<Stage, React.ReactNode> = {
     setup: (
       <>
         <button type="button" className="kit-btn kit-btn-ghost" onClick={onClose}>Cancel</button>
-        <button type="button" className="kit-btn kit-btn-primary" disabled={!canMove} onClick={() => void startMove()}>Move</button>
+        <button type="button" className="kit-btn kit-btn-primary" disabled={!canMove} onClick={() => void startMove()}>{renaming ? "Rename" : "Move"}</button>
       </>
     ),
-    moving: <span className="ade-pm-muted">Keep the drive connected.</span>,
+    moving: <span className="ade-pm-muted">{renaming ? "The project opens again when it's done." : "Keep the drive connected."}</span>,
     failed: (
       <>
         <button type="button" className="kit-btn kit-btn-ghost" onClick={onClose}>Close</button>
@@ -323,9 +403,21 @@ export function MoveProjectDialog({
       testId="move-project-dialog"
     >
       <div className="ade-pm">
-        {stage === "setup" ? (
+        {stage === "setup" && renaming ? (
           <>
-            <div className="ade-modern-choices" role="radiogroup" aria-label="Drive">
+            {nameField}
+            <ul className="ade-pm-plan">
+              <li>{projectName} closes, then opens again from the renamed folder. Its lanes, chats and settings come along.</li>
+              <li>Agents at work stop the rename until they finish; open terminals end.</li>
+              <li>
+                The old folder is kept as <span className="ade-pm-mono-inline">{`${currentFolderName} (renamed to ${nameCheck.ok ? nameCheck.name : "…"})`}</span> until you delete it. On the same drive it takes almost no space.
+              </li>
+            </ul>
+          </>
+        ) : null}
+
+        {stage === "setup" && !renaming ? (
+          <div className="ade-modern-choices" role="radiogroup" aria-label="Drive">
               {(volumes ?? []).map((volume) => {
                 const percentFree = volume.totalBytes ? (volume.freeBytes / volume.totalBytes) * 100 : 100;
                 const selected = selectedVolume?.mountPath === volume.mountPath;
@@ -354,23 +446,20 @@ export function MoveProjectDialog({
                 );
               })}
               {volumes === null ? <span className="ade-pm-muted"><CircleNotch size={12} className="animate-spin" /> Finding drives</span> : null}
-            </div>
+          </div>
+        ) : null}
 
-            {destinationRoot ? (
-              <button type="button" className="ade-pm-path" onClick={() => void chooseFolder()} title="Choose another folder">
-                <FolderSimple size={14} />
-                <span className="ade-pm-mono">{displayPath(destinationRoot)}</span>
-                <span className="ade-pm-path-action">Change</span>
-              </button>
-            ) : null}
+        {stage === "setup" && !renaming ? nameField : null}
 
+        {stage === "setup" ? (
+          <>
             <div className="ade-pm-status" aria-live="polite">
-              {checking || (!preflight && !error) ? (
+              {!destinationRoot ? null : checking || (!preflight && !error) ? (
                 <span className="ade-pm-muted"><CircleNotch size={12} className="animate-spin" /> Checking</span>
               ) : preflight && !blocked ? (
                 <span className="ade-pm-ready">
                   <span className="kit-dot" data-state="ok" />
-                  Ready
+                  {renaming ? "Ready to rename" : "Ready"}
                   <span className="ade-pm-muted kit-num">
                     {formatBytes(preflight.copyBytes)} · {preflight.laneCount} lane{preflight.laneCount === 1 ? "" : "s"}
                   </span>
@@ -380,7 +469,7 @@ export function MoveProjectDialog({
               {issues.map((check) => <Issue key={check.id} check={check} />)}
             </div>
 
-            {preflight && preflight.dependencyBytes > 0 ? (
+            {!renaming && preflight && preflight.dependencyBytes > 0 ? (
               preflight.sameDrive ? (
                 <div className="ade-pm-option">
                   <span>
@@ -420,7 +509,7 @@ export function MoveProjectDialog({
 
             {preflight && afterMove.length ? (
               <div className="ade-pm-after">
-                <span className="kit-eyebrow">After the move</span>
+                <span className="kit-eyebrow">{renaming ? "After the rename" : "After the move"}</span>
                 <ul>
                   {afterMove.map((note) => (
                     <li key={note.id}>
@@ -487,7 +576,11 @@ export function MoveProjectDialog({
             <div className="ade-pm-hero">
               <CheckCircle size={22} weight="fill" />
               <div>
-                <div className="ade-pm-hero-title">{projectName} is now on {record.destinationInternal ? "this Mac" : record.destinationVolumeName ?? "the new drive"}</div>
+                <div className="ade-pm-hero-title">
+                  {renaming
+                    ? `The folder is now ${baseName(record.destinationRoot)}`
+                    : `${projectName} is now on ${record.destinationInternal ? "this Mac" : record.destinationVolumeName ?? "the new drive"}`}
+                </div>
                 <div className="ade-pm-muted ade-pm-mono">{displayPath(record.destinationRoot)}</div>
               </div>
             </div>

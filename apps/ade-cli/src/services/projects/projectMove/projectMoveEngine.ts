@@ -121,8 +121,15 @@ function statusLines(output: string): string[] {
     .sort();
 }
 
-function uniqueParkedPath(sourceRoot: string, volumeName: string): string {
-  const base = `${sourceRoot} (moved to ${volumeName.replace(/[/:]/gu, "-")})`;
+/**
+ * Where the original waits until the person deletes it, beside itself:
+ * "Proj (moved to Dev)", or "Proj (renamed to Site)" for a rename in place.
+ */
+function uniqueParkedPath(sourceRoot: string, finalRoot: string, volumeName: string): string {
+  const label = path.dirname(sourceRoot) === path.dirname(finalRoot)
+    ? `renamed to ${path.basename(finalRoot)}`
+    : `moved to ${volumeName}`;
+  const base = `${sourceRoot} (${label.replace(/[/:]/gu, "-")})`;
   let candidate = base;
   for (let index = 2; fs.existsSync(candidate); index += 1) candidate = `${base} ${index}`;
   return candidate;
@@ -314,7 +321,7 @@ async function switchOver(run: MoveRun): Promise<string> {
   const { record } = run;
   enter(run, "switch", "Switching to the new location");
   await assertSameDrive(run, "was disconnected or replaced.");
-  const parked = uniqueParkedPath(run.sourceRoot, record.destinationInternal ? "This Mac" : record.destinationVolumeName ?? "new drive");
+  const parked = uniqueParkedPath(run.sourceRoot, run.finalRoot, record.destinationInternal ? "This Mac" : record.destinationVolumeName ?? "new drive");
   record.parkingAt = parked;
   writeMoveRecord(record);
   fs.renameSync(run.sourceRoot, parked);

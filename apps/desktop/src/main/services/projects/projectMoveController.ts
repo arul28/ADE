@@ -61,9 +61,17 @@ function movedRoot(root: string, record: ProjectMoveRecord, normalize: (root: st
 /** Recent projects, the last project and the update workspace, pointed at the moved project's new folder. */
 export function remapGlobalStateForMove(state: GlobalState, record: ProjectMoveRecord, normalize: (root: string) => string): GlobalState {
   const move = (root: string) => movedRoot(root, record, normalize);
+  const moveEntry = (entry: NonNullable<GlobalState["recentProjects"]>[number]) => {
+    if (entry.remote) return entry;
+    const rootPath = move(entry.rootPath);
+    if (rootPath === entry.rootPath) return entry;
+    // The folder's name follows a rename; a name of its own stays.
+    const displayName = entry.displayName === path.basename(entry.rootPath) ? path.basename(rootPath) : entry.displayName;
+    return { ...entry, rootPath, displayName };
+  };
   return {
     ...state,
-    recentProjects: (state.recentProjects ?? []).map((entry) => (entry.remote ? entry : { ...entry, rootPath: move(entry.rootPath) })),
+    recentProjects: (state.recentProjects ?? []).map(moveEntry),
     lastProjectRoot: state.lastProjectRoot ? move(state.lastProjectRoot) : state.lastProjectRoot,
     ...(state.updateWorkspace
       ? {

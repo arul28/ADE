@@ -608,7 +608,11 @@ export class ProjectRegistry {
       const relocated: ProjectRecord = {
         projectId: newId,
         rootPath: newNormalized,
-        displayName: existing?.displayName ?? path.basename(newNormalized),
+        // A name that was just the folder's follows the folder (a rename);
+        // a name the person chose stays.
+        displayName: existing && existing.displayName !== path.basename(existing.rootPath)
+          ? existing.displayName
+          : path.basename(newNormalized),
         addedAt: existing?.addedAt ?? Date.now(),
         lastOpenedAt: Date.now(),
         gitOriginUrl: existing?.gitOriginUrl ?? knownOrigin,

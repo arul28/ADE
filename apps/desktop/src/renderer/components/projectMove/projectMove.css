@@ -23,23 +23,71 @@
 .ade-pm-drive-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .ade-pm .ade-modern-choice-body { gap: 8px; }
 
-/* The destination folder: the whole row opens the folder picker. */
-.ade-pm-path {
+/* The new folder as one path: the parent (fixed for a rename, a folder
+   picker for a move) and the name, typed in place. */
+.ade-pm-name { display: flex; flex-direction: column; gap: 6px; }
+.ade-pm-dest {
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 7px 10px;
-  border: 0;
+  min-width: 0;
+  height: 34px;
+  padding: 0 4px 0 0;
   border-radius: var(--radius-md);
   background: var(--kit-track);
-  color: var(--kit-text-2);
-  font: inherit;
-  text-align: left;
-  cursor: pointer;
+  box-shadow: inset 0 0 0 1px transparent;
+  transition: box-shadow 120ms ease;
 }
-.ade-pm-path:hover { background: var(--kit-active); color: var(--color-fg); }
-.ade-pm-path > .ade-pm-mono { flex: 1; }
-.ade-pm-path-action { font-size: 11.5px; color: var(--kit-text-3); }
+.ade-pm-dest:focus-within { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--color-accent) 60%, transparent), 0 0 0 3px color-mix(in srgb, var(--color-accent) 16%, transparent); }
+.ade-pm-dest[data-invalid="true"] { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--kit-crit) 70%, transparent); }
+.ade-pm-dest-parent {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: 0 1 auto;
+  max-width: 58%;
+  height: 100%;
+  padding: 0 0 0 10px;
+  border: 0;
+  background: none;
+  color: var(--kit-text-3);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  /* The end of a long path is the part that tells folders apart. */
+  direction: rtl;
+  text-align: left;
+}
+.ade-pm-dest-parent > span { overflow: hidden; text-overflow: ellipsis; direction: ltr; unicode-bidi: plaintext; }
+.ade-pm-dest-parent > svg { flex: none; }
+.ade-pm-dest-parent[data-pick="true"] { cursor: pointer; direction: ltr; border-radius: var(--radius-md) 0 0 var(--radius-md); }
+.ade-pm-dest-parent[data-pick="true"]:hover { color: var(--color-fg); }
+.ade-pm-dest-parent:focus-visible { outline: 2px solid color-mix(in srgb, var(--color-accent) 60%, transparent); outline-offset: -2px; }
+.ade-pm-dest-input {
+  flex: 1 1 40%;
+  min-width: 80px;
+  height: 26px;
+  padding: 0 6px 0 2px;
+  border: 0;
+  border-radius: calc(var(--radius-md) - 2px);
+  background: transparent;
+  color: var(--color-fg);
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  font-weight: 600;
+  outline: none;
+}
+/* The whole path line shows focus (`.ade-pm-dest:focus-within`), not the field
+   inside it; `!important` beats the app-wide `input:not(…):focus` ring. */
+.ade-pm-dest-input:focus,
+.ade-pm-dest-input:focus-visible { box-shadow: none !important; }
+.ade-pm-name-problem { color: var(--kit-crit); font-size: 11.5px; }
+
+/* What a rename does, before it starts. */
+.ade-pm-plan { margin: 0; padding-left: 16px; list-style: disc; color: var(--kit-text-2); line-height: 1.55; display: flex; flex-direction: column; gap: 4px; }
+.ade-pm-plan li::marker { color: var(--kit-text-3); }
+.ade-pm-mono-inline { font-family: var(--font-mono); font-size: 11.5px; color: var(--color-fg); overflow-wrap: anywhere; }
 
 /* Check result: one "Ready" line, or the problems. */
 .ade-pm-status { display: flex; flex-direction: column; gap: 8px; min-height: 18px; }

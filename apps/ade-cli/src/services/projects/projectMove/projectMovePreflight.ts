@@ -18,6 +18,7 @@ import { listWorktreeLinks, rootSpellings, type WorktreeLink } from "./moveGitLi
 import { ownsLeftoverCopy } from "./moveJournal";
 import { nearestExistingDir, readMoveVolume } from "./moveVolumes";
 import { BRAND } from "../../../../../desktop/src/shared/brand";
+import { checkProjectFolderName } from "../../../../../desktop/src/shared/projectFolderName";
 
 const execFileAsync = promisify(execFile);
 
@@ -290,12 +291,38 @@ function isDirectory(target: string): boolean {
   }
 }
 
+/**
+ * A rename that changes only the case of the folder's name ("ade" to "ADE")
+ * on a drive that ignores case: the new name already "exists" (it is the
+ * project itself), so the usual checks would refuse it.
+ */
+export function isCaseOnlyRename(sourceRoot: string, destinationRoot: string): boolean {
+  if (sourceRoot === destinationRoot || path.dirname(sourceRoot) !== path.dirname(destinationRoot)) return false;
+  if (path.basename(sourceRoot).toLowerCase() !== path.basename(destinationRoot).toLowerCase()) return false;
+  try {
+    const a = fs.statSync(sourceRoot);
+    const b = fs.statSync(destinationRoot);
+    return a.dev === b.dev && a.ino === b.ino;
+  } catch {
+    return false;
+  }
+}
+
 function destinationCheck(sourceRoot: string, destinationRoot: string): ProjectMoveCheck {
+  const blocked = (problems: string[]): ProjectMoveCheck => ({ id: "destination", status: "blocked", title: "The new location can't be used", detail: problems.join(" ") });
   const problems: string[] = [];
-  if (process.platform !== "darwin") problems.push("Moving a project is only available on macOS for now.");
-  if (isPathInside(destinationRoot, sourceRoot)) problems.push("The new location is inside the project itself.");
-  else if (isPathInside(sourceRoot, destinationRoot)) problems.push("The project is inside the new location.");
-  if (fs.existsSync(destinationRoot)) problems.push(`There is already a folder at ${destinationRoot}. Pick another place or name.`);
+  if (process.platform !== "darwin") problems.push("Moving or renaming a project folder is only available on macOS for now.");
+  // The folder's own name, checked as the dialog checks it: a rename in place
+  // to the name it already has is no rename.
+  const sameParent = path.dirname(sourceRoot) === path.dirname(destinationRoot);
+  const name = checkProjectFolderName(path.basename(destinationRoot), { currentName: sameParent ? path.basename(sourceRoot) : null });
+  if (!name.ok) return blocked([...problems, name.problem]);
+  const caseOnly = isCaseOnlyRename(sourceRoot, destinationRoot);
+  if (!caseOnly) {
+    if (isPathInside(destinationRoot, sourceRoot)) problems.push("The new location is inside the project itself.");
+    else if (isPathInside(sourceRoot, destinationRoot)) problems.push("The project is inside the new location.");
+    if (fs.existsSync(destinationRoot)) problems.push(`There is already a folder at ${destinationRoot}. Pick another place or name.`);
+  }
   if (fs.existsSync(copyLocation(destinationRoot)) && !ownsLeftoverCopy(destinationRoot)) {
     problems.push(`A folder from an earlier attempt is at ${copyLocation(destinationRoot)}. Delete it, then try again.`);
   }
@@ -304,9 +331,8 @@ function destinationCheck(sourceRoot: string, destinationRoot: string): ProjectM
     problems.push(`That path is too long for ${BRAND.NAME}'s project connection. Pick a shorter folder.`);
   }
   if (detectCloudStorageProvider(destinationRoot)) problems.push(`That folder is synced by a cloud service, which can evict files ${BRAND.NAME} needs. Pick a local folder.`);
-  return problems.length
-    ? { id: "destination", status: "blocked", title: "The new location can't be used", detail: problems.join(" ") }
-    : { id: "destination", status: "ok", title: `New location: ${destinationRoot}` };
+  if (problems.length) return blocked(problems);
+  return { id: "destination", status: "ok", title: sameParent ? `New name: ${path.basename(destinationRoot)}` : `New location: ${destinationRoot}` };
 }
 
 /**
