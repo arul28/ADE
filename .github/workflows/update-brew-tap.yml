@@ -1,12 +1,12 @@
 name: Update brew tap
 
-# Bumps the arul28/homebrew-ade cask (version + sha256) whenever a release is
-# published, so `brew install --cask arul28/ade/ade` always serves the latest
+# Bumps the arul28/homebrew-daex cask (version + sha256) whenever a release is
+# published, so `brew install --cask arul28/daex/daex` always serves the latest
 # DMG. Fires on publish (not draft creation) because the cask download URL only
 # resolves for published releases.
 #
 # Auth: HOMEBREW_TAP_DEPLOY_KEY repo secret — an SSH deploy key with write
-# access on arul28/homebrew-ade. Manual fallback: scripts/update-brew-tap.sh.
+# access on arul28/homebrew-daex. Manual fallback: scripts/update-brew-tap.sh.
 
 on:
   release:
@@ -28,7 +28,7 @@ jobs:
         with:
           ref: ${{ github.event.release.tag_name }}
 
-      - name: Bump per-arch cask in arul28/homebrew-ade
+      - name: Bump per-arch cask in arul28/homebrew-daex
         env:
           GH_TOKEN: ${{ github.token }}
           DEPLOY_KEY: ${{ secrets.HOMEBREW_TAP_DEPLOY_KEY }}
@@ -36,7 +36,7 @@ jobs:
         run: |
           set -euo pipefail
           if [ -z "$DEPLOY_KEY" ]; then
-            echo "::error::Missing HOMEBREW_TAP_DEPLOY_KEY secret (write deploy key for arul28/homebrew-ade)."
+            echo "::error::Missing HOMEBREW_TAP_DEPLOY_KEY secret (write deploy key for arul28/homebrew-daex)."
             exit 1
           fi
           mkdir -p ~/.ssh
@@ -44,5 +44,5 @@ jobs:
           chmod 600 ~/.ssh/tap_deploy_key
           ssh-keyscan github.com >> ~/.ssh/known_hosts 2>/dev/null
           export GIT_SSH_COMMAND="ssh -i ~/.ssh/tap_deploy_key -o IdentitiesOnly=yes"
-          export ADE_TAP_GIT_URL="git@github.com:arul28/homebrew-ade.git"
+          export ADE_TAP_GIT_URL="git@github.com:arul28/homebrew-daex.git"
           bash scripts/update-brew-tap.sh "$TAG_NAME"

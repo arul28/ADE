@@ -77,7 +77,7 @@ curl -fsSL https://ade-app.dev/install.sh | sh
 irm https://ade-app.dev/install.ps1 | iex
 ```
 
-Or download the desktop app for [Apple Silicon](https://ade-app.dev/download/mac-arm64), [Intel](https://ade-app.dev/download/mac-x64), [Windows](https://ade-app.dev/download/windows), or [Linux](https://ade-app.dev/docs/getting-started/linux). It includes the Brain. On Homebrew: `brew install --cask arul28/ade/ade`.
+Or download the desktop app for [Apple Silicon](https://ade-app.dev/download/mac-arm64), [Intel](https://ade-app.dev/download/mac-x64), [Windows](https://ade-app.dev/download/windows), or [Linux](https://ade-app.dev/docs/getting-started/linux). It includes the Brain. On Homebrew: `brew install --cask arul28/daex/daex`.
 
 **2. Sign in.** The installer asks you to. If you skipped it, run:
 

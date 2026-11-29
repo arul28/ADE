@@ -63,7 +63,7 @@ export type InstallTarget = {
 export const MAC_INSTALL_COMMAND = "curl -fsSL https://ade-app.dev/install.sh | sh";
 export const WINDOWS_INSTALL_COMMAND = "irm https://ade-app.dev/install.ps1 | iex";
 export const LINUX_INSTALL_COMMAND = MAC_INSTALL_COMMAND;
-export const BREW_INSTALL_COMMAND = "brew install --cask arul28/ade/ade";
+export const BREW_INSTALL_COMMAND = "brew install --cask arul28/daex/daex";
 
 export const INSTALL_TARGETS: Readonly<Record<InstallPlatform, InstallTarget>> = Object.freeze({
   mac: {
