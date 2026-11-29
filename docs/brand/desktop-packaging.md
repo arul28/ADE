@@ -126,31 +126,38 @@ comes from an asset catalog: `Contents/Resources/Assets.car`, named by
   Composer packages with two layers: `background.png` (the full-bleed
   `assets/brand/daex/icon-ios-*.png` art with the glyph painted out) and
   `glyph.png` (white, alpha from `glyph-mask.png`, with Liquid Glass on).
-- `apps/desktop/scripts/mac-icon-composer.cjs` (afterPack, macOS) compiles the
-  `.icon` beside the configured `.icns` (`build/icon.icns` -> `build/icon.icon`,
-  `build/icon.beta.icns` -> `build/icon.beta.icon`, ...) with `actool` into
+- The catalogs are compiled once and checked in beside their source:
+  `build/icon.car`, `build/icon.beta.car`, `build/icon.alpha.car`, each with a
+  `<name>.car.source-sha256` holding the hash of the `.icon` it came from.
+  After changing an `.icon`, run `npm run build:mac-icons` in `apps/desktop`
+  on a Mac with Xcode 26 or newer (`scripts/build-mac-icons.mjs`) and commit
+  the `.car` and `.car.source-sha256` files. CI's "Mac icon catalogs" step
+  (`npm run check:mac-icons`, any OS) fails when an `.icon` changed without
+  its catalog, or a catalog has no `.icon`.
+- Why checked in: actool's asset catalog agent crashes at random on GitHub's
+  macos-15 runners with Xcode 26.3 ("The tool closed the connection
+  (AssetCatalogAgent-AssetRuntime)"), and some runners fail every compile
+  (probe, 2026-11-29: 4 of 32 compiles passed on two runners, with or without
+  Xcode 16.4's `ibtoold` running; one runner failed every compile). A catalog does not depend on the app's architecture,
+  so one compile serves every Mac build. The generator retries a crashed
+  compile (3 tries, a fresh temp dir each, 5 s apart) and logs which Xcode it
+  uses.
+- `apps/desktop/scripts/mac-icon-composer.cjs` (afterPack, macOS) copies the
+  catalog beside the configured `.icns` (`build/icon.icns` -> `build/icon.car`,
+  `build/icon.beta.icns` -> `build/icon.beta.car`, ...) into the app as
   `Assets.car` and sets `CFBundleIconName` = `AppIcon`. So every channel follows
   its `.icns` with no extra wiring: `build.mac.icon`, Beta's
-  `scripts/beta/apply-build-track.mjs` and `scripts/package-channel.mjs`.
+  `scripts/beta/apply-build-track.mjs` and `scripts/package-channel.mjs`. Mac
+  builds do not need Xcode 26.
 - `CFBundleIconFile` stays `icon.icns`, the committed art, so macOS 15 and older
   show exactly what they did. The catalog is compiled for macOS 26 only
   (`--minimum-deployment-target 26.0`), as electron-builder's own `.icon`
   support does.
 - electron-builder 26.15.3 accepts a `.icon` as `mac.icon`, but it then replaces
-  `icon.icns` with actool's rendering and fails any build whose selected Xcode
-  is older than 26. The hook keeps the `.icns` and finds an Xcode 26 or newer
-  by itself (the selected one, else the newest `/Applications/Xcode*.app`, via
-  `DEVELOPER_DIR`), so release runners whose default Xcode is older still work.
-  It logs which actool it uses before compiling. actool's asset catalog agent
-  can crash ("The tool closed the connection (AssetCatalogAgent-AssetRuntime)"),
-  so a failed compile is tried up to 3 times, each in a fresh temp dir, 5 s
-  apart. Each failed try logs its last output lines without the `dyld[pid]:`
-  noise, and the Xcode helpers alive then (`ibtoold`, the agents). Nothing is
-  killed: the agent is a child of Xcode's shared `ibtoold` daemon, not of the
-  build. After the third failed try, a required build still fails.
-- `ADE_MAC_ICON_COMPOSER`: unset, the icon is required when the build signs
-  (`CSC_LINK`/`CSC_NAME`, every release) and a warning otherwise (a local
-  `dist:mac:dir` without Xcode 26); `required` or `off` force either.
+  `icon.icns` with actool's rendering and runs actool in every Mac build.
+- `ADE_MAC_ICON_COMPOSER`: unset, the catalog is required when the build signs
+  (`CSC_LINK`/`CSC_NAME`, every release): a missing or stale catalog fails the
+  build. Otherwise it is a warning. `required` or `off` force either.
 - Written in afterPack, before signing, so it is sealed like any resource. In a
   universal build electron-builder copies the x64 `Assets.car` over the arm64
   one before merging, so both are identical.
