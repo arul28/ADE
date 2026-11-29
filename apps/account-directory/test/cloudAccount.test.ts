@@ -9544,8 +9544,9 @@ describe("Pricing v3's ad price", () => {
       expect(calls.filter((call) => call === "POST /mac/sessions")).toHaveLength(1);
       expect(calls.some((call) => call.includes("/jobs"))).toBe(false);
       expect(computer(harness, MAC)).toMatchObject({ status: "starting", mac_state: "queued" });
-      expect(harness.rows("select action, reason from cloud_power_log where instance_id = ? and action in ('stop', 'idle_sleep_rewoken') order by id", MAC)).toEqual([
-        { action: "stop", reason: "idle_request" }, { action: "idle_sleep_rewoken", reason: "m-mac" },
+      // The held start is logged when it is asked, with who asked (its `start` comes once the Mac runs).
+      expect(harness.rows("select action, reason from cloud_power_log where instance_id = ? and action in ('stop', 'idle_sleep_rewoken', 'starting') order by id", MAC)).toEqual([
+        { action: "stop", reason: "idle_request" }, { action: "idle_sleep_rewoken", reason: "m-mac" }, { action: "starting", reason: "idle_sleep_rewoken" },
       ]);
     });
 

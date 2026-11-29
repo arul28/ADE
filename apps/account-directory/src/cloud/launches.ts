@@ -472,11 +472,11 @@ const retryHoldStopped = (row: LaunchRow, now: number): boolean => now - row.upd
 
 /**
  * A failed launch whose computer the server kept for its use: the error says
- * the computer and its work are still there (unless the person deleted it
- * since). The stored error stays as it was, for the sweeps that match it.
+ * the computer and its work are still there. A launch whose computer was
+ * deleted with it unfinished has none in use (`recordOf`). The stored error
+ * stays as it was, for the sweeps that match it.
  */
 function keptComputerError(error: string | null, kind: string | null): string | null {
-  if (error === LAUNCH_COMPUTER_DELETED || error === LEGACY_LAUNCH_COMPUTER_DELETED) return error;
   if (isSignInNeverFinished(error)) return CLOUD_LAUNCH_SIGN_IN_TIMED_OUT_KEPT;
   return `${error?.trim() || (kind === "lane" ? "The lane didn't start." : "The chat didn't start.")} ${CLOUD_LAUNCH_COMPUTER_KEPT}`;
 }
@@ -489,7 +489,9 @@ export function recordOf(row: LaunchRow, now: number): CloudLaunchRecord {
   const retryStopped = retrying && retryHoldStopped(row, now);
   const ended = neverJoined || retryStopped || row.state === "failed" || row.state === "cancelled";
   const stages = parseJsonColumn<CloudLaunchStage[]>(row.stages_json, [], { launchId: row.launch_id, column: "stages_json" });
-  const computerInUse = !retrying && row.state !== "cancelled" && row.instance_id != null && (row.computer_used_at != null || row.sign_in_used_at != null);
+  // A launch whose computer was deleted (`LAUNCH_COMPUTER_DELETED`) has none in use, whoever used it before.
+  const computerDeleted = row.error === LAUNCH_COMPUTER_DELETED || row.error === LEGACY_LAUNCH_COMPUTER_DELETED;
+  const computerInUse = !retrying && row.state !== "cancelled" && !computerDeleted && row.instance_id != null && (row.computer_used_at != null || row.sign_in_used_at != null);
   const error = neverJoined ? JOIN_NEVER_FINISHED : retryStopped ? RETRY_STOPPED : row.error;
   return {
     launchId: row.launch_id,

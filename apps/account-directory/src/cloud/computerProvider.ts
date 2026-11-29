@@ -116,12 +116,12 @@ export function createComputerProvider(env: CloudEnv, fetcher: typeof fetch = fe
       rows.delete(id);
       return status;
     },
-    async startInstance(id) {
+    async startInstance(id, reason) {
       const row = await fresh(id);
       if (!row) return L().startInstance(id);
       // Every wake path ends here (a person's start, the queue, timed and event wakes): a hidden Mac never starts.
       if (!await macReaches(env, row.user_id)) throw macUnavailableError();
-      const status = await startMac(env, row, Date.now());
+      const status = await startMac(env, row, Date.now(), id, { reason });
       rows.delete(id);
       return status;
     },

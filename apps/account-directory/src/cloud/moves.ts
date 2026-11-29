@@ -555,7 +555,7 @@ async function wake(env: CloudEnv, job: JobRow, ctx: JobContext, params: MovePar
     if (!await takeFromDeletes(env, source.instance_id, ctx.now)) return { kind: "fail", error: "it's being deleted." };
     // Noted first: a tick that dies after the ask doesn't ask twice.
     await ctx.save({ facts_json: withFacts(job, { wakeAskedAt: ctx.now }) });
-    const status = await ctx.provider.startInstance(source.instance_id);
+    const status = await ctx.provider.startInstance(source.instance_id, "move");
     const statements = statusChangeStatements(env, source, status, ctx.now, "move");
     if (statements.length) await env.DB.batch(statements);
     return { kind: "wait", delayMs: WAKE_POLL_MS, patch: { facts_json: withFacts(job, { wakeAskedAt: ctx.now }), message: `Waking ${sourceNameOf(job)}…` } };
