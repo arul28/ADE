@@ -738,8 +738,23 @@ elif [ ! -e "$dest_dir/daex" ]; then
 fi
 if [ "$daex_is_ours" = 1 ]; then
   rm -f "$dest_dir/daex" 2>/dev/null || true
-  ln -s ade "$dest_dir/daex" 2>/dev/null \
-    || printf 'ade install: could not create %s; use %s instead.\n' "$dest_dir/daex" "$dest_dir/ade" >&2
+  if ln -s ade "$dest_dir/daex" 2>/dev/null; then
+    # A release from before the DAEX names reads the link's name as a command
+    # ("Unknown command '.../daex'"). Keep the link only when the binary
+    # answers under it with a version line.
+    # DAEX-OLD-RELEASES: drop this check once --version installs of releases
+    # older than 1.2.138 no longer matter.
+    daex_version="$("$dest_dir/daex" --version 2>/dev/null || true)"
+    case "$daex_version" in
+      "ade "[0-9]* | "daex "[0-9]*) ;;
+      *)
+        rm -f "$dest_dir/daex" 2>/dev/null || true
+        printf 'ade install: this release does not answer to `daex` yet; use `ade` (the `daex` command comes with the next release).\n' >&2
+        ;;
+    esac
+  else
+    printf 'ade install: could not create %s; use %s instead.\n' "$dest_dir/daex" "$dest_dir/ade" >&2
+  fi
 else
   printf 'ade install: left the existing %s alone (it is not ours); use %s instead.\n' "$dest_dir/daex" "$dest_dir/ade" >&2
 fi

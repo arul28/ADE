@@ -49,10 +49,15 @@ RUN curl -fsSL https://ade-app.dev/install.sh -o /tmp/install.sh \
       ADE_INSTALL_NO_PROMPT=1 ADE_INSTALL_NO_PATH=1 sh /tmp/install.sh \
  && chmod -R a+rX /opt/ade && rm /tmp/install.sh \
  && ln -s /opt/ade/bin/ade /usr/local/bin/ade \
- && ln -sf ade /opt/ade/bin/daex \
- && ln -s /opt/ade/bin/ade /usr/local/bin/daex \
  && DO_NOT_TRACK=1 ADE_SENTRY_DISABLED=1 ADE_TEMPLATE_CHECK=1 ade --version \
- && DO_NOT_TRACK=1 ADE_SENTRY_DISABLED=1 ADE_TEMPLATE_CHECK=1 daex --version
+ && ln -sf ade /opt/ade/bin/daex \
+ && ln -sf /opt/ade/bin/daex /usr/local/bin/daex \
+ && if DO_NOT_TRACK=1 ADE_SENTRY_DISABLED=1 ADE_TEMPLATE_CHECK=1 daex --version | grep -Eq '^(ade|daex) [0-9]'; then \
+      echo "daex answers"; \
+    else \
+      echo "This release does not answer to daex yet (built before the DAEX names); the image keeps ade only."; \
+      rm -f /opt/ade/bin/daex /usr/local/bin/daex; \
+    fi
 
 # The GitHub CLI. Agents run `gh` (PRs, issues, checks), and ADE's `gh` shim
 # (githubShellShim.ts) only adds the account's GitHub token and then runs the

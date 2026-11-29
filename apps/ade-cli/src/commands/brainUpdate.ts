@@ -27,7 +27,7 @@ import {
   type UpdateTrack,
 } from "../../../desktop/src/shared/updateTrack";
 import { resolveSelectedUpdateTrack } from "../services/runtime/updateTrackStore";
-import { ensureDaexCommandBesideBinary } from "../services/runtime/daexCommand";
+import { ensureDaexCommandBesideBinary, keepDaexLinkOnlyIfItAnswers } from "../services/runtime/daexCommand";
 import { applyWindowsDesktopUpdate } from "./windowsDesktopRescue";
 import { resolveMachineAdeLayout, resolveReachableMachineDesktopBridgeSocketPath } from "../services/projects/machineLayout";
 import { lastFailurePathForMachine } from "../../../desktop/src/main/services/runtime/lastFailureStore";
@@ -912,6 +912,15 @@ async function applyStagedBrainUpdate(
     const daexAlias = ensureDaexCommandBesideBinary(manifest.binaryPath);
     if (daexAlias.error) {
       process.stderr.write(`DAEX: cli.daex_alias_failed ${JSON.stringify({ binaryPath: manifest.binaryPath, error: daexAlias.error })}\n`);
+    }
+    // An update to a release from before the DAEX names (`--version 1.2.137`)
+    // would leave a `daex` link that answers "Unknown command": remove it.
+    try {
+      if (!keepDaexLinkOnlyIfItAnswers(manifest.binaryPath, runtimeSidecarEnv(process.env, manifest.runtimeTargetDir))) {
+        process.stderr.write(`DAEX: cli.daex_alias_unsupported ${JSON.stringify({ binaryPath: manifest.binaryPath, version: manifest.version })}\n`);
+      }
+    } catch (error) {
+      process.stderr.write(`DAEX: cli.daex_alias_check_failed ${JSON.stringify({ binaryPath: manifest.binaryPath, error: error instanceof Error ? error.message : String(error) })}\n`);
     }
 
     if (macAppOutcome != null) {
