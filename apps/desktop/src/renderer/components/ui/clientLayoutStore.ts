@@ -36,7 +36,12 @@ export function clientLayoutScope(binding: OpenProjectBinding | null): string | 
   return accountRepoScopeKey(binding.gitOriginUrl ?? null) ?? `path:${binding.rootPath}`;
 }
 
-/** The repository's other addresses in the account's list (a rename), for a `repo:` scope. */
+/**
+ * The repository's other addresses in the account's list (a rename), for a
+ * `repo:` scope. The list alone, with no proof: a new repository at an old
+ * address could carry that address's pane layout over once, and a layout of
+ * this client's panes is the only thing it can touch.
+ */
 function otherAddresses(scope: string): string[] {
   if (!scope.startsWith("repo:")) return [];
   const list = readAccountProjectList();

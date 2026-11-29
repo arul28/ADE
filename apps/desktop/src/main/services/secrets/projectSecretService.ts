@@ -184,10 +184,12 @@ function notFound(name: string, why: string | null = null): Error {
  * A count, never the names: that address may belong to another repository now,
  * and its secret names are not this checkout's to read.
  */
-function unconfirmedNote(names: readonly string[], addresses: readonly string[]): string | null {
+function unconfirmedNote(names: readonly string[], addresses: readonly string[], options: { count?: boolean } = {}): string | null {
   if (!names.length) return null;
   const where = addresses.map((address) => address.replace(/^repo:[^/]+\//, "")).join(", ");
-  const count = names.length === 1 ? "1 secret is" : `${names.length} secrets are`;
+  // Without a count (a read by name, a run): the note says "some", so it never
+  // tells whether the name asked for is one of them.
+  const count = options.count === false ? "Some secrets are" : names.length === 1 ? "1 secret is" : `${names.length} secrets are`;
   return `${count} saved under ${where}, an earlier name of this repository `
     + `that ${BRAND.NAME} can't confirm from this computer is still this repository, so ${names.length === 1 ? "it isn't" : "they aren't"} included.`;
 }
@@ -271,22 +273,26 @@ export function createProjectSecretService(projectRoot: string, options: Project
   const snapshot = () => passwords().secretsSnapshot({ ordered: scopes().read });
 
   /** Names saved under an address this computer has not proved that `present` lacks, and where. */
-  const unconfirmed = (present: ReadonlyMap<string, unknown>, only: readonly string[] | null = null): { names: string[]; addresses: string[] } => {
+  const unconfirmed = (present: ReadonlyMap<string, unknown>): { names: string[]; addresses: string[] } => {
     const { unproven } = scopes();
     if (!unproven.length) return { names: [], addresses: [] };
     const names = new Set<string>();
     const addresses = new Set<string>();
     for (const entry of passwords().entriesSnapshot()) {
       if (entry.projectScope === null || !unproven.includes(entry.projectScope) || present.has(entry.name)) continue;
-      if (only && !only.includes(entry.name)) continue;
       names.add(entry.name);
       addresses.add(entry.projectScope);
     }
     return { names: [...names].sort(), addresses: [...addresses].sort() };
   };
+  /**
+   * "No secret named X", with the note when names sit under an address this
+   * computer can't confirm: the same note whatever X is, so it never tells
+   * whether X is one of them (that address may be another repository's).
+   */
   const notFoundHere = (present: ReadonlyMap<string, unknown>, name: string): Error => {
-    const missing = unconfirmed(present, [name]);
-    return notFound(name, unconfirmedNote(missing.names, missing.addresses));
+    const missing = unconfirmed(present);
+    return notFound(name, unconfirmedNote(missing.names, missing.addresses, { count: false }));
   };
 
   const valueResult = (entries: Map<string, ProjectSecretEntry>, name: string): ProjectSecretValueResult => {
@@ -882,14 +888,14 @@ export function createProjectSecretService(projectRoot: string, options: Project
     },
 
     /**
-     * For `ade secrets exec`: what to say about names the run may lack
-     * (`only`: the names it asked for), or null.
+     * For `ade secrets exec`: what to say about names the run may lack, or
+     * null. Never tied to the names a run asks for (`unconfirmedNote`).
      */
-    missingNote(values: Record<string, string>, only: readonly string[] | null = null): string | null {
+    missingNote(values: Record<string, string>): string | null {
       const present = new Map(Object.entries(values));
       if (!scopes().aliasesKnown) return ALIASES_UNKNOWN_NOTE;
-      const missing = unconfirmed(present, only);
-      return unconfirmedNote(missing.names, missing.addresses);
+      const missing = unconfirmed(present);
+      return unconfirmedNote(missing.names, missing.addresses, { count: false });
     },
 
     migrateLegacy,

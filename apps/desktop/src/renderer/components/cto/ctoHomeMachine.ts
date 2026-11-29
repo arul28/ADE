@@ -24,8 +24,6 @@
  * a fallback join.
  */
 
-import type { AccountProjectView } from "../../../shared/accountProject";
-import { sameRepository } from "../../../shared/repositoryAliases";
 import type { AdeCloudIndexState } from "../../state/adeCloudLaneIndex";
 import { isAdeCloudProjectMachine, type ProjectMachine } from "../../state/projectMachines";
 import { accountRepoScopeKey } from "../../../shared/accountSettingsScope";
@@ -73,22 +71,12 @@ const LOCAL_STORAGE_KEY = "ade.cto.homeMachine.v1";
 export function ctoHomeStorageKeys(args: {
   gitOriginUrl: string | null | undefined;
   binding: OpenProjectBinding | null | undefined;
-  /** The account's project list: a renamed repository's addresses are read too (`sameRepository`). */
-  accountProjects?: readonly AccountProjectView[] | null;
-}): { accountScope: string | null; readScopes: string[]; localKey: string | null } {
-  const own = accountRepoScopeKey(args.gitOriginUrl);
-  // Written to the repository's current address; read from it, this
-  // origin's own address, then its other addresses, as the brain reads them.
-  const project = own
-    ? (args.accountProjects ?? []).find((row) => row.mergedInto === null && row.removedAt === null && row.repoId != null
-      && sameRepository(row.repoKey, own, [row]))
-    : undefined;
-  const accountScope = project?.repoKey ?? own;
-  const readScopes = own ? [...new Set([accountScope ?? own, own, ...(project?.aliases ?? []).filter((alias) => alias.startsWith("repo:")).sort()])] : [];
+}): { accountScope: string | null; localKey: string | null } {
+  const accountScope = accountRepoScopeKey(args.gitOriginUrl);
   const identity = normalizeGitRemoteIdentity(args.gitOriginUrl);
-  if (identity) return { accountScope, readScopes, localKey: `repo:${identity}` };
-  if (args.binding) return { accountScope, readScopes, localKey: `binding:${args.binding.key}` };
-  return { accountScope, readScopes, localKey: null };
+  if (identity) return { accountScope, localKey: `repo:${identity}` };
+  if (args.binding) return { accountScope, localKey: `binding:${args.binding.key}` };
+  return { accountScope, localKey: null };
 }
 
 function readLocalMap(): Record<string, unknown> {
@@ -127,21 +115,30 @@ export function writeLocalCtoHome(localKey: string | null, record: CtoHomeMachin
  * no origin), and the caller should fall back to the local copy.
  */
 export async function readAccountCtoHome(
-  scopes: string | null | readonly string[],
+  accountScope: string | null,
+  pin: OpenProjectBinding | null,
   options?: { syncFirst?: boolean },
 ): Promise<{ available: boolean; value: CtoHomeMachineRecord | null }> {
+  if (!accountScope) return { available: false, value: null };
+  const cto = typeof window === "undefined" ? null : window.ade?.cto;
+  // The machine that holds the checkout reads it: it proves the repository's
+  // addresses itself (a rename keeps the choice; an old address another
+  // repository took never answers). The renderer never joins addresses.
+  if (cto?.getHomeMachine && pin) {
+    try {
+      return await cto.getHomeMachine({ syncFirst: options?.syncFirst === true }, pin);
+    } catch {
+      return { available: false, value: null };
+    }
+  }
+  // A client without that call (the hosted web client): this address only.
   const api = typeof window === "undefined" ? null : window.ade?.accountSettings;
-  const list = typeof scopes === "string" ? [scopes] : scopes ?? [];
-  if (!list.length || !api?.get) return { available: false, value: null };
+  if (!api?.get) return { available: false, value: null };
   try {
     if (options?.syncFirst && api.sync) await api.sync().catch(() => null);
-    // The first address holding a choice wins: the repository's current one first.
-    for (const scope of list) {
-      const result = await api.get({ scope, key: CTO_HOME_SETTING_KEY });
-      if (!result.ok) return { available: false, value: null };
-      if (isCtoHomeMachineRecord(result.value)) return { available: true, value: result.value };
-    }
-    return { available: true, value: null };
+    const result = await api.get({ scope: accountScope, key: CTO_HOME_SETTING_KEY });
+    if (!result.ok) return { available: false, value: null };
+    return { available: true, value: isCtoHomeMachineRecord(result.value) ? result.value : null };
   } catch {
     return { available: false, value: null };
   }
@@ -150,12 +147,24 @@ export async function readAccountCtoHome(
 /** Write the choice everywhere it is kept. Local first, so it sticks offline. */
 export async function persistCtoHome(args: {
   accountScope: string | null;
+  /** The checkout's machine: it writes the choice under the repository's current address, as it proved it. */
+  pin: OpenProjectBinding | null;
   localKey: string | null;
   record: CtoHomeMachineRecord;
 }): Promise<{ synced: boolean }> {
   writeLocalCtoHome(args.localKey, args.record);
+  if (!args.accountScope) return { synced: false };
+  const cto = typeof window === "undefined" ? null : window.ade?.cto;
+  if (cto?.setHomeMachine && args.pin) {
+    try {
+      return await cto.setHomeMachine({ record: args.record }, args.pin);
+    } catch {
+      return { synced: false };
+    }
+  }
+  // A client without that call (the hosted web client): this address only.
   const api = typeof window === "undefined" ? null : window.ade?.accountSettings;
-  if (!args.accountScope || !api?.set) return { synced: false };
+  if (!api?.set) return { synced: false };
   try {
     const result = await api.set({
       scope: args.accountScope,

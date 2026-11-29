@@ -524,6 +524,11 @@ export function startAccountSettingsSync<State = AccountSyncedState>(
       return key ? { scope: ACCOUNT_SCOPE_ALL, key } : null;
     }
     if (entry.scope === "account") return { scope: ACCOUNT_SCOPE_ALL, key: entry.key };
+    // This remote's own address only. A renamed repository's other addresses
+    // are never joined here: the renderer can't prove an address still names
+    // this repository (`repositoryKeys` needs this machine's GitHub lookups),
+    // and a new repository can take an old name. A project-scoped preference
+    // that must follow a rename reads through its brain instead.
     const scope = accountRepoScopeKey(options.getProjectRemote?.() ?? null);
     return scope ? { scope, key: entry.key } : null;
   };

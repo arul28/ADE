@@ -1,4 +1,3 @@
-import { useAccountProjectList } from "../../state/useRepositoryCopies";
 import { adeCloudInstanceIdForMachine } from "../../state/adeCloudLaneIndex";
 import { ADE_CLOUD_NAME } from "../../../shared/adeCloudMachine";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -105,14 +104,14 @@ export function useCtoHome(active: boolean): CtoHomeState {
   const scopeKey = useAppStore(selectActiveProjectStateKey);
   const { machines, thisMachineDeviceName, settled } = useProjectMachines(active);
   const { loaded: originLoaded, origin } = useRepoOrigin(binding);
-  const accountList = useAccountProjectList();
-  const accountProjects = accountList.state === "ready" ? accountList.projects : null;
   const keys = useMemo(
-    () => ctoHomeStorageKeys({ gitOriginUrl: origin, binding, accountProjects }),
+    () => ctoHomeStorageKeys({ gitOriginUrl: origin, binding }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [origin, binding?.key, accountProjects],
+    [origin, binding?.key],
   );
-  const readScopesKey = keys.readScopes.join("\n");
+  // The checkout's machine reads and writes the account's choice (it proves
+  // the repository's addresses): the tab's own binding, never null.
+  const pin = binding ?? null;
   const storeKey = `${keys.accountScope ?? ""}|${keys.localKey ?? ""}`;
   const [storedRaw, setStored] = useState<StoredState>({ key: "", loaded: false, record: null, localOnly: false });
   const stored = useMemo<StoredState>(
@@ -137,18 +136,18 @@ export function useCtoHome(active: boolean): CtoHomeState {
       return { key: storeKey, loaded: Boolean(local), record: local, localOnly: false };
     });
     void (async () => {
-      let account = await readAccountCtoHome(keys.readScopes);
+      let account = await readAccountCtoHome(keys.accountScope, pin);
       // A machine that has not synced yet reads an empty cache. Ask the account
       // once before concluding that there is no choice at all.
       if (account.available && !account.value) {
-        account = await readAccountCtoHome(keys.readScopes, { syncFirst: true });
+        account = await readAccountCtoHome(keys.accountScope, pin, { syncFirst: true });
       }
       if (generation !== readGeneration.current) return;
       if (account.available && account.value) {
         const record = account.value;
         if (!local || local.chosenAt !== record.chosenAt) {
           // Keep the offline copy in step with the account.
-          await persistCtoHome({ accountScope: null, localKey: keys.localKey, record });
+          await persistCtoHome({ accountScope: null, pin: null, localKey: keys.localKey, record });
         }
         setStored({ key: storeKey, loaded: true, record, localOnly: false });
         return;
@@ -156,12 +155,13 @@ export function useCtoHome(active: boolean): CtoHomeState {
       if (account.available && local) {
         // The account has no choice but this machine does (made while signed
         // out). Share it, so other machines agree.
-        void persistCtoHome({ accountScope: keys.accountScope, localKey: keys.localKey, record: local });
+        void persistCtoHome({ accountScope: keys.accountScope, pin: pin, localKey: keys.localKey, record: local });
       }
       setStored({ key: storeKey, loaded: true, record: local, localOnly: !account.available });
     })();
+    // `pin` follows the binding's key (`keys`); its object can be rebuilt with the same key.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [active, keys.accountScope, readScopesKey, keys.localKey, originLoaded, storeKey]);
+  }, [active, keys.accountScope, keys.localKey, originLoaded, storeKey, binding?.key]);
 
   const home = useMemo(
     () => (stored.record ? resolveCtoHomeMachine(stored.record, machines) : null),
@@ -183,7 +183,7 @@ export function useCtoHome(active: boolean): CtoHomeState {
       || null;
     const record: CtoHomeMachineRecord = cloudInstanceId ? { ...base, cloudInstanceId } : base;
     readGeneration.current += 1;
-    const { synced } = await persistCtoHome({ accountScope: keys.accountScope, localKey: keys.localKey, record });
+    const { synced } = await persistCtoHome({ accountScope: keys.accountScope, pin: pin, localKey: keys.localKey, record });
     // The new home takes the CTO from the account copy: its notes, identity,
     // routines and last turns, even when the old home is asleep or gone. The
     // record goes with it so that machine agrees before its next sync.
@@ -194,7 +194,8 @@ export function useCtoHome(active: boolean): CtoHomeState {
     }
     setStored({ key: storeKey, loaded: true, record, localOnly: !synced });
     return adopted;
-  }, [keys.accountScope, keys.localKey, storeKey, thisMachineDeviceName]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [keys.accountScope, keys.localKey, storeKey, thisMachineDeviceName, binding?.key]);
 
   const state = useMemo<Omit<CtoHomeState, "choose">>(() => {
     const base = {

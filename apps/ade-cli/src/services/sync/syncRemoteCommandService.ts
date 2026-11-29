@@ -50,7 +50,7 @@ import {
 import { EXTERNAL_SESSION_PROVIDERS as EXTERNAL_SESSION_PROVIDER_LIST } from "../../../../desktop/src/shared/types/externalSessions";
 import { isAgentChatStopMode } from "../../../../desktop/src/shared/chatStopModes";
 import { ACCOUNT_SCOPE_ALL, accountRepoScopeKey } from "../../../../desktop/src/shared/accountSettingsScope";
-import { repositoryKeysOnThisComputer } from "../projects/accountProjectAliases";
+import { ctoHomeKeys, readCtoHomeAcross } from "../../../../desktop/src/main/services/cto/ctoHomeAcrossAddresses";
 import { resolveMachineAdeLayout } from "../projects/machineLayout";
 import { getSharedAccountAuthService } from "../account/sharedAccountAuthService";
 import {
@@ -7334,24 +7334,19 @@ function registerCtoRemoteCommands({ args, register }: RemoteCommandRegistration
   // (`ctoHomeMachine.ts`): scope `repo:<origin>`, key `cto.homeMachine`.
   // A renamed repository (`repositoryKeys`): read from every address this
   // computer proved, the current address first; written to the current one.
-  const ctoHomeKeys = (origin: string | null) => {
-    const own = accountRepoScopeKey(origin);
-    if (!own) return null;
+  const ctoHomeKeysFor = (origin: string | null) => {
     const status = getSharedAccountAuthService({ secretsDir: resolveMachineAdeLayout().secretsDir }).getStatus();
-    return repositoryKeysOnThisComputer(own, status.signedIn ? status.userId ?? null : null);
+    return ctoHomeKeys(origin, status.signedIn ? status.userId ?? null : null);
   };
   register("cto.getHomeMachine", { viewerAllowed: true }, async (payload) => {
-    const keys = ctoHomeKeys(asTrimmedString(payload.gitOriginUrl));
-    if (!keys || !args.accountSettingsStore) return { available: false, value: null };
-    for (const scope of keys.read) {
-      const value = args.accountSettingsStore.get(scope, CTO_HOME_SETTING_KEY);
-      if (isCtoHomeMachineRecord(value)) return { available: true, value };
-    }
-    return { available: true, value: null };
+    const keys = ctoHomeKeysFor(asTrimmedString(payload.gitOriginUrl));
+    const store = args.accountSettingsStore;
+    if (!keys || !store) return { available: false, value: null };
+    return { available: true, value: readCtoHomeAcross((scope, key) => store.get(scope, key), keys) };
   });
   // A phone write like `cto.updateIdentity`: paired devices may call it.
   register("cto.setHomeMachine", { viewerAllowed: true }, async (payload) => {
-    const scope = ctoHomeKeys(asTrimmedString(payload.gitOriginUrl))?.write ?? null;
+    const scope = ctoHomeKeysFor(asTrimmedString(payload.gitOriginUrl))?.write ?? null;
     if (!scope) throw new Error("cto.setHomeMachine requires the repository's git origin.");
     const store = requireService(args.accountSettingsStore, "Account settings are not available on this machine.");
     const record = payload.record as Record<string, unknown> | null | undefined;

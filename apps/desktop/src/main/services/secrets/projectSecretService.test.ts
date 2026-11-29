@@ -482,7 +482,10 @@ describe("a project's secrets across its repository's addresses", () => {
     const laptopNote = (await onComputer(onLaptop, () => renamedCheckout.listFresh())).note;
     expect(laptopNote).toMatch(/1 secret is saved under acme\/project/);
     expect(laptopNote).not.toMatch(/INJECTED/);
-    await expect(onComputer(onLaptop, () => renamedCheckout.getFresh({ name: "INJECTED" }))).rejects.toThrow(/acme\/project/);
+    // "No secret named X" carries the same note whether or not X sits there: it never confirms a name.
+    const refusal = async (name: string) => onComputer(onLaptop, () => renamedCheckout.getFresh({ name }).then(() => "", (error: Error) => error.message.replace(name, "X")));
+    expect(await refusal("INJECTED")).toMatch(/acme\/project/);
+    expect(await refusal("INJECTED")).toBe(await refusal("NEVER_SAVED"));
 
     // (c) A delete on the laptop leaves the new repository's rows alone, and says a copy was left.
     const removed = await onComputer(onLaptop, () => renamedCheckout.delete({ name: "DEPLOY_TOKEN", confirmName: "DEPLOY_TOKEN" }));
