@@ -5,7 +5,7 @@ import { accountScope, accountScopedCopy, onAccountScope } from "./accountScoped
 import { isWebClientMode } from "../lib/webClientMode";
 import { formatUpdatedAgo } from "../lib/format";
 import { setBounded } from "../../shared/boundedMap";
-import { checkoutSlotId, machineIdOfSlot, THIS_MACHINE_ID } from "../../shared/machineIdentity";
+import { machineIdOfSlot, THIS_MACHINE_ID } from "../../shared/machineIdentity";
 import type { CrossMachineLaneScope } from "./crossMachineLanes";
 
 /**
@@ -429,15 +429,16 @@ export function firstRowPerMachine<Row>(
 /**
  * Whether a kept slice belongs in this scope's union. Never the tab's own copy
  * (the tab lists those lanes itself), and this computer's slots only where the
- * scope reads them: its main slot while the tab is on another machine, its
- * other checkouts while the scope names them.
+ * scope reads them: its main slot while the tab is on another machine. Its
+ * other checkouts are never seeded: they are read from this disk.
  */
 function keptSliceFitsScope(slice: CrossMachineMachineLanes, scope: CrossMachineLaneScope): boolean {
   if (machineIdOfSlot(slice.machineId) === THIS_MACHINE_ID) {
     if (slice.machineId === THIS_MACHINE_ID) return Boolean(scope.boundTargetId && scope.thisMachineBinding);
-    return (scope.thisMachineOtherBindings ?? []).some(
-      (binding) => checkoutSlotId(THIS_MACHINE_ID, binding.rootPath) === slice.machineId,
-    );
+    // This computer's other checkouts are read from this disk right after the
+    // switch; seeding their kept rows re-rendered every mounted Work page in
+    // the switch's own commit (about +1 s with 1,000 chats per checkout).
+    return false;
   }
   if (scope.boundTargetId && slice.machineId === scope.boundTargetId) return false;
   if (scope.tabBinding && slice.binding?.key === scope.tabBinding.key) return false;
