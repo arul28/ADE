@@ -738,7 +738,21 @@ type ReconcileRow = {
   free_ms: number;
   reconciled_at: number | null;
   period_start: number | null;
+  /** The day's awake stretches DAEX knows of: its starts and wakes, and one carried over from the day before. */
+  sessions: number;
 };
+
+/**
+ * The awake minutes the provider bills for a computer-day that DAEX's own
+ * meter and the free time (a sign-in wait, an update) don't explain: a real
+ * gap, never rounding. The provider rounds awake time up to whole minutes, so
+ * the explained minutes are the meter plus the free time rounded up, and one
+ * more minute for each stretch past the first (each may round on its own).
+ * Rounding always goes the person's way.
+ */
+function unexplainedAwakeMinutes(awakeMinutes: number, meteredMs: number, freeMs: number, sessions: number): number {
+  return Math.max(0, awakeMinutes - Math.ceil((meteredMs + freeMs) / 60_000) - Math.max(0, sessions - 1));
+}
 
 /** One `GET /v1/usage` per day missed; corrects each computer-day to the provider's awake minutes. */
 async function reconcileDays(env: CloudEnv, provider: CloudProvider, last: string | null, today: string, now: number): Promise<Array<{ instanceId: string; day: string; minutes: number }>> {
@@ -760,13 +774,16 @@ async function reconcileDays(env: CloudEnv, provider: CloudProvider, last: strin
     const ids = usage.instances.map((entry) => entry.id);
     const rows = await env.DB.prepare(`
       select c.instance_id, c.user_id, c.multiplier_milli as computer_mult, c.type, c.cpu, c.memory_gb, c.disk_gb,
-        (select peak_gb from cloud_disk_days dd where dd.user_id = c.user_id and dd.day = ?) as day_disk_gb,
-        d.metered_ms, d.metered_milli, d.multiplier_milli, d.free_ms, d.reconciled_at, d.cost_micros, a.period_start
+        (select peak_gb from cloud_disk_days dd where dd.user_id = c.user_id and dd.day = ?1) as day_disk_gb,
+        d.metered_ms, d.metered_milli, d.multiplier_milli, d.free_ms, d.reconciled_at, d.cost_micros, a.period_start,
+        (select count(*) from cloud_power_log p where p.instance_id = c.instance_id and p.action in ('start', 'wake') and p.created_at >= ?3 and p.created_at < ?3 + 86400000)
+          + coalesce((select case when p.action in ('start', 'wake') then 1 else 0 end from cloud_power_log p
+              where p.instance_id = c.instance_id and p.action in ('start', 'wake', 'sleep', 'stop') and p.created_at < ?3 order by p.created_at desc, p.id desc limit 1), 0) as sessions
       from cloud_computers c
-      left join cloud_computer_days d on d.instance_id = c.instance_id and d.day = ?
+      left join cloud_computer_days d on d.instance_id = c.instance_id and d.day = ?1
       left join cloud_accounts a on a.user_id = c.user_id
-      where c.instance_id in (select value from json_each(?))
-    `).bind(day, day, JSON.stringify(ids)).all<ReconcileRow & { computer_mult: number; type: string; cpu: number; memory_gb: number; disk_gb: number; day_disk_gb: number | null; cost_micros: number | null }>();
+      where c.instance_id in (select value from json_each(?2))
+    `).bind(day, JSON.stringify(ids), Date.parse(`${day}T00:00:00Z`)).all<ReconcileRow & { computer_mult: number; type: string; cpu: number; memory_gb: number; disk_gb: number; day_disk_gb: number | null; cost_micros: number | null }>();
     const known = new Map((rows.results ?? []).map((row) => [row.instance_id, row]));
     const statements: D1PreparedStatement[] = [];
     for (const entry of usage.instances) {
@@ -776,13 +793,17 @@ async function reconcileDays(env: CloudEnv, provider: CloudProvider, last: strin
       const meteredMilli = row.metered_milli ?? 0;
       const multiplier = row.multiplier_milli ?? row.computer_mult;
       const freeMs = row.free_ms ?? 0;
-      const providerBillableMs = Math.max(0, entry.awakeMinutes * 60_000 - freeMs);
+      // Charged: only awake minutes nothing explains (`unexplainedAwakeMinutes`), never the provider's
+      // rounding and never free time. A day the provider bills less than the meter counted gives that back.
+      const gapMinutes = unexplainedAwakeMinutes(entry.awakeMinutes, meteredMs, freeMs, row.sessions ?? 0);
+      // Never below 0: free time the provider didn't bill (it counted no awake minute for it) gives back at most the meter.
+      const billedMs = Math.max(0, entry.awakeMinutes * 60_000 - freeMs);
+      const correctionMs = gapMinutes > 0 ? gapMinutes * 60_000 : Math.min(0, billedMs - meteredMs);
       // A resize changes the rate mid-day, so correct at the rate the day really ran at.
       // A day metered at 0 (Small without hours) stays 0, even if the rate changed late in it.
-      const providerMilli = meteredMs > 0
-        ? Math.round((providerBillableMs * meteredMilli) / meteredMs)
-        : hoursMilliFor(providerBillableMs, multiplier);
-      const delta = providerMilli - meteredMilli;
+      const delta = correctionMs === 0 ? 0 : meteredMs > 0
+        ? Math.round((correctionMs * meteredMilli) / meteredMs)
+        : hoursMilliFor(correctionMs, multiplier);
       // The provider charges every awake minute, an update's free time too, at the rate the day ran at.
       const providerAwakeMs = entry.awakeMinutes * 60_000;
       const meteredCost = row.cost_micros ?? 0;
@@ -813,8 +834,7 @@ async function reconcileDays(env: CloudEnv, provider: CloudProvider, last: strin
           corrected_milli = excluded.corrected_milli, reconciled_at = excluded.reconciled_at, cost_micros = excluded.cost_micros,
           free_cost_micros = case when cost_micros > 0 then cast(round(free_cost_micros * 1.0 * excluded.cost_micros / cost_micros) as integer) else excluded.free_cost_micros end
       `).bind(entry.id, day, row.user_id, multiplier, entry.awakeMinutes, inPeriod ? delta : 0, now, providerCost, row.user_id, providerCost));
-      const minutes = entry.awakeMinutes - Math.ceil((meteredMs + freeMs) / 60_000);
-      if (minutes > UNEXPLAINED_MINUTES) unexplained.push({ instanceId: entry.id, day, minutes });
+      if (gapMinutes > UNEXPLAINED_MINUTES) unexplained.push({ instanceId: entry.id, day, minutes: gapMinutes });
     }
     if (statements.length) await env.DB.batch(statements);
   }
