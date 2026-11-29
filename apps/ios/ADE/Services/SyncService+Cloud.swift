@@ -1502,6 +1502,11 @@ extension SyncService {
         look.chatListed = focused
           ? localSession(id: chatId) != nil
           : listedRemoteChat(sessionId: chatId)?.repo.machineKey == fleetKey
+        // A cloud computer with no live roster yet lists the account's saved
+        // rows (MachineFleet `cloudMachineProjects`); those never count.
+        look.chatInLiveRoster = focused
+          ? look.chatListed == true
+          : machineFleet?.connection(for: fleetKey)?.rosterProjects.contains { $0.chats.contains { $0.id == chatId } } == true
         look.tabsShowLaunchProject = launchProject.map { project in
           focused
             ? activeProjectId != nil && accountProjectForActiveProject()?.id == project.id
@@ -2055,6 +2060,10 @@ struct CloudLaunchGateLook: Equatable {
   /// Whether Work lists the chat in the tabs' project; nil for a lane launch
   /// (no chat to list). Read once the link reaches the computer.
   var chatListed: Bool?
+  /// The computer's live roster has the chat (not only the account's saved
+  /// rows that stand in before it arrives); the focused computer's open
+  /// project has it.
+  var chatInLiveRoster = false
   /// Whether the tabs show the chat's project; nil when the chat's project is not known.
   var tabsShowLaunchProject: Bool?
   var launchProject: CloudLaunchProjectRef?
@@ -2070,8 +2079,9 @@ enum CloudLaunchGateStep: Equatable {
 
 /// The launch gate's decision: what to do after one look. "Ready" needs a
 /// saved pairing, a pin, a live link that reaches the launch's computer and
-/// the chat listed in the tabs' project, in that order; live never counts
-/// while the pairing failed.
+/// the chat listed in the tabs' project from the computer's live roster, in
+/// that order; live never counts while the pairing failed, and the saved rows
+/// that stand in for a cloud computer's roster never count as listed.
 enum CloudLaunchGate {
   static func next(_ look: CloudLaunchGateLook, connectTimedOut: Bool, listTimedOut: Bool) -> CloudLaunchGateStep {
     if look.sharesFleetKey { return .done(.answersAsAnother) }
@@ -2082,7 +2092,8 @@ enum CloudLaunchGate {
     }
     if !look.live { return connectTimedOut ? .done(.notAnswering) : .waitForLink }
     if !look.reachesAccountKey { return .done(.answersAsAnother) }
-    guard let listed = look.chatListed, !listed else { return .done(.ready) }
+    guard let listed = look.chatListed else { return .done(.ready) }
+    if listed, look.chatInLiveRoster { return .done(.ready) }
     if look.tabsShowLaunchProject == false, let project = look.launchProject { return .done(.otherProject(project)) }
     return listTimedOut ? .done(.notListed) : .waitForList
   }

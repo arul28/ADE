@@ -207,7 +207,7 @@ extension CloudAccountRequestTests {
     let project = CloudLaunchProjectRef(accountProjectId: "proj-1", name: "web")
     func look(_ change: (inout CloudLaunchGateLook) -> Void) -> CloudLaunchGateLook {
       var look = CloudLaunchGateLook(paired: true, pinned: true, live: true, reachesAccountKey: true, chatListed: true,
-                                     tabsShowLaunchProject: true, launchProject: project)
+                                     chatInLiveRoster: true, tabsShowLaunchProject: true, launchProject: project)
       change(&look)
       return look
     }
@@ -223,7 +223,9 @@ extension CloudAccountRequestTests {
       ("pinned, link not live: wait", look { $0.live = false; $0.reachesAccountKey = false }, false, false, .waitForLink),
       ("link not live in time", look { $0.live = false; $0.reachesAccountKey = false }, true, false, .done(.notAnswering)),
       ("the link reached another computer", look { $0.reachesAccountKey = false }, false, false, .done(.answersAsAnother)),
-      ("not listed yet: wait", look { $0.chatListed = false }, false, false, .waitForList),
+      ("not listed yet: wait", look { $0.chatListed = false; $0.chatInLiveRoster = false }, false, false, .waitForList),
+      ("listed only in the saved rows, before the live roster: wait", look { $0.chatInLiveRoster = false }, false, false, .waitForList),
+      ("listed only in the saved rows in time: not listed", look { $0.chatInLiveRoster = false }, false, true, .done(.notListed)),
       ("not listed in time", look { $0.chatListed = false }, false, true, .done(.notListed)),
       ("the tabs show another project", look { $0.chatListed = false; $0.tabsShowLaunchProject = false }, false, false,
        .done(.otherProject(project))),
