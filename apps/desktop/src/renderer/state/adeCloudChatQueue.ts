@@ -410,7 +410,9 @@ function useLaunchFollow({ machineKey, chatId, state, onScreen, refreshRef }: {
   refreshRef: { readonly current: () => void };
 }): void {
   const visible = useDocumentVisible();
-  const launching = state.messages.find((message) => message.launchId) ?? null;
+  // Open rows only: a row the server delivered can stay on screen a while
+  // (held until the chat shows it); its launch is done, so the follow ends.
+  const launching = state.messages.find((message) => message.launchId && queuedMessageOpen(message)) ?? null;
   const launchId = launching?.launchId ?? null;
   const since = launching?.createdAt ?? null;
   const following = Boolean(launchId) && onScreen && visible && Boolean(machineKey && chatId);
