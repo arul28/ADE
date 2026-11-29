@@ -5263,6 +5263,14 @@ describe("ADE Cloud without a computer", () => {
     ["a Retry makes it a new computer, then the person cancels that", async (launchId) => {
       const stored = harness.row("select request_json from cloud_launches where launch_id = ?", launchId) as { request_json: string };
       harness.exec("update cloud_launches set state = 'failed', error = 'It failed.' where launch_id = ?", launchId);
+      // The provider never gives the Retry's computer the id of the one it deleted (the fake would reuse it).
+      const failedId = String(harness.row("select instance_id from cloud_launches where launch_id = ?", launchId).instance_id);
+      const inner = harness.net.fetchStub;
+      vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+        const answer = await inner(input, init);
+        if (init?.method === "DELETE" && String(input).endsWith(`/instances/${failedId}`)) harness.net.instances.set(failedId, { id: failedId, status: "deleted", type: "default", metadata: {} });
+        return answer;
+      });
       expect((await harness.send(OWNER, "POST", "/cloud/launches", { ...JSON.parse(stored.request_json), retry: true }, v3)).status).toBeLessThan(300);
       // The Retry's computer holds the lane: one row at most, none while it lives.
       expect(harness.rows("select lane_id from cloud_lanes_without_computer where user_id = ?", OWNER)).toEqual([]);
