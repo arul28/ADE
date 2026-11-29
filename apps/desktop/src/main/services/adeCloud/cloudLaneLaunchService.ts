@@ -119,6 +119,12 @@ function requireChatModel(launch: { chat?: ChatLaunchChatArgs }): void {
   throw new AdeExpectedError(launchModelRequiredMessage(create.provider ?? null, "model"), "user");
 }
 
+/** A cancel's end note (what the wait cost) with the kept sentence after it, once. */
+function withKeptSentence(endNote: string | null | undefined): string {
+  const note = endNote?.trim();
+  return note && !note.includes(CLOUD_LAUNCH_CANCELLED_COMPUTER_KEPT) ? `${note} ${CLOUD_LAUNCH_CANCELLED_COMPUTER_KEPT}` : note || CLOUD_LAUNCH_CANCELLED_COMPUTER_KEPT;
+}
+
 export function createCloudLaneLaunchService(deps: CloudLaneLaunchDeps) {
   const { logger } = deps;
   const now = () => deps.now?.() ?? new Date();
@@ -703,12 +709,14 @@ export function createCloudLaneLaunchService(deps: CloudLaneLaunchDeps) {
       if (error instanceof LaunchCancelled || error instanceof CloudCreateCancelled || record.snapshot.phase === "cancelled" || disposed) return;
       if (error instanceof LaunchCancelledOnServer) {
         // Cancelled from the web, the phone, the CLI or another desktop: a cancel here too, not a failure to retry.
-        record.snapshot.cloud.endNote = error.endNote;
+        // A computer that cancel kept (someone used it) stays, and the cancel's toast says so.
+        const kept = error.keptComputerId != null;
+        record.snapshot.cloud.endNote = kept ? withKeptSentence(error.endNote) : error.endNote;
         markCancelled(record);
         stopFollowing(record.snapshot.launchId);
         publish(record);
-        logger.info("cloud_lane_launch.cancelled_on_server", { launchId: record.snapshot.launchId, instanceId: record.snapshot.cloud.instanceId });
-        await cleanUp(record, { serverCancelled: true });
+        logger.info("cloud_lane_launch.cancelled_on_server", { launchId: record.snapshot.launchId, instanceId: record.snapshot.cloud.instanceId, kept });
+        await cleanUp(record, { serverCancelled: true, computerKept: kept });
         return;
       }
       fail(record, error instanceof LaunchStepError && error.onSignIn ? null : failingStage(record), error);
@@ -751,8 +759,7 @@ export function createCloudLaneLaunchService(deps: CloudLaneLaunchDeps) {
     const keep = () => {
       logger.info("cloud_lane_launch.cancelled_computer_kept", { launchId, instanceId: record.snapshot.cloud.instanceId });
       // Said where the cancel's end note shows (the cancel's toast), after what the wait cost.
-      const note = record.snapshot.cloud.endNote?.trim();
-      record.snapshot.cloud.endNote = note && !note.includes(CLOUD_LAUNCH_CANCELLED_COMPUTER_KEPT) ? `${note} ${CLOUD_LAUNCH_CANCELLED_COMPUTER_KEPT}` : CLOUD_LAUNCH_CANCELLED_COMPUTER_KEPT;
+      record.snapshot.cloud.endNote = withKeptSentence(record.snapshot.cloud.endNote);
       record.cleanupDone = true;
       publish(record);
     };
@@ -785,7 +792,13 @@ export function createCloudLaneLaunchService(deps: CloudLaneLaunchDeps) {
           return;
         }
       }
-      const { found, deleted, accountRowLeft } = await deleteOwnComputers(record);
+      const { found, deleted, kept, accountRowLeft } = await deleteOwnComputers(record);
+      if (kept > 0) {
+        // The server's answer to a cancel this app couldn't read (or an older answer) said nothing of a keep, but
+        // the computer's own delete was refused for it: someone's work is there, so it stays.
+        keep();
+        return;
+      }
       if (found > deleted) {
         record.snapshot.error = cantDeleteComputer(record.computerName);
         publish(record);
@@ -992,17 +1005,23 @@ export function createCloudLaneLaunchService(deps: CloudLaneLaunchDeps) {
     const computerGone = record.snapshot.cloud.computerGone === true;
     // A computer someone used, with no such choice: the launch ends, the computer stays.
     let computerKept = false;
+    // A handed-off launch the server cancelled too: its delete is the server's, as for a launch not handed off.
+    let serverAnswered = false;
     if (computerGone) {
       // No brain to ask: the server's launch row is closed too, as far as it answers.
       await cancelOnServer(record, { deleteComputer });
     } else if (isHandedOff(record)) {
-      // This app deletes a handed-off launch's computer itself: the server's word on its use is the last it read.
-      computerKept = !deleteComputer && record.snapshot.cloud.computerInUse === true;
       const binding = record.snapshot.cloud.binding!;
       // The brain refuses once the agent runs; then nothing here is deleted.
       const brain = await deps.callChatAction(binding, "cancelLaunch", { args: { launchId } }) as ChatLaunchSnapshot | null;
       if (!brain) throw new Error(chatLaunchAlreadyStartedMessage(record.snapshot.kind));
       adoptBrainSnapshot(record, brain);
+      // Then the server's word, as every other cancel: it reads the computer's use at this moment (someone may have
+      // used it since this app's last read), deletes it or keeps it, and this app deletes only what it allows.
+      const answer = record.via === "server" ? await cancelOnServer(record, { deleteComputer }) : "unreached";
+      serverAnswered = answer === "cancelled" || answer === "kept";
+      // No answer: the use this app read last decides, and the server still refuses to delete a computer it kept.
+      computerKept = answer === "kept" || answer === "started" || (!serverAnswered && !deleteComputer && record.snapshot.cloud.computerInUse === true);
     } else if (record.via === "server") {
       // The server's word first: the computer can start its agent before this
       // app has paired and read it, and then its work is never deleted here.
@@ -1021,7 +1040,7 @@ export function createCloudLaneLaunchService(deps: CloudLaneLaunchDeps) {
     if (pipeline) {
       await Promise.race([pipeline, sleep(CANCEL_PIPELINE_WAIT_MS)]);
     }
-    await cleanUp(record, { serverCancelled: computerGone || (!isHandedOff(record) && record.via === "server"), computerKept });
+    await cleanUp(record, { serverCancelled: computerGone || serverAnswered || (!isHandedOff(record) && record.via === "server"), computerKept });
     return served(record);
   };
 

@@ -147,7 +147,8 @@ export class LaunchCancelled extends Error {
  * `endNote`: what the sign-in wait cost, when it ended there.
  */
 export class LaunchCancelledOnServer extends Error {
-  constructor(readonly endNote: string | null) { super("Launch cancelled on the server."); }
+  /** `keptComputerId`: someone used the computer and the cancel kept it, so nothing here may delete it. */
+  constructor(readonly endNote: string | null, readonly keptComputerId: string | null = null) { super("Launch cancelled on the server."); }
 }
 
 /**

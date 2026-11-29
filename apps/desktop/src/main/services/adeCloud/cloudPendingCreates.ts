@@ -146,7 +146,7 @@ export async function lookUpCloudInstance(client: Pick<CloudProvider, "getInstan
 export async function deleteCloudInstanceConfirmed(
   client: CloudProvider,
   instanceId: string,
-  deps: { logger: Logger; sleep: (ms: number) => Promise<void>; reason?: string },
+  deps: { logger: Logger; sleep: (ms: number) => Promise<void>; reason?: string; onRefused?: (error: unknown) => void },
 ): Promise<boolean> {
   try {
     await client.deleteInstance(instanceId, { reason: deps.reason ?? "cleanup" });
@@ -154,6 +154,7 @@ export async function deleteCloudInstanceConfirmed(
     // A repeat delete answers 404; the read below says whether it is gone.
     if (!isNotFound(error)) {
       deps.logger.warn?.("cloud.instance_delete_failed", { instanceId, error: errorText(error) });
+      deps.onRefused?.(error);
       return false;
     }
   }
