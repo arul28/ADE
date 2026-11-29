@@ -837,6 +837,19 @@ describe("ADE Cloud account", () => {
       expect(plan()).toEqual(expect.objectContaining({ plan: "paid", stripe_subscription_id: "sub_1", used_milli: 0, period_start: NEXT_PERIOD_S * 1000 }));
       expect(harness.row("select cancel_at_period_end from cloud_accounts where user_id = ?", OWNER).cancel_at_period_end).toBe(0);
     }],
+    ["a Checkout whose payment was pending, paid with its event lost, starts the plan", async () => {
+      seedAccount(harness, OWNER, { stripe_customer_id: "cus_1", stripe_subscription_id: "sub_1", stripe_status: "incomplete" });
+      harness.insert("cloud_stripe_backstop", { user_id: OWNER, checkout_at: NOW - 2 * HOUR, next_check_at: NOW - HOUR, failures: 0 });
+      harness.net.subscriptions.set("sub_1", activeSubscription);
+      await backstop();
+      expect(plan()).toEqual(expect.objectContaining({ plan: "paid", stripe_subscription_id: "sub_1", stripe_status: "active", period_start: NEXT_PERIOD_S * 1000 }));
+    }],
+    ["a cancel carried out here that Stripe had undone gets the plan back", async () => {
+      seedAccount(harness, OWNER, { stripe_customer_id: "cus_1", stripe_subscription_id: "sub_1", stripe_status: null, period_start: NOW - 2 * HOUR });
+      harness.net.subscriptions.set("sub_1", activeSubscription);
+      await backstop();
+      expect(plan()).toEqual(expect.objectContaining({ plan: "paid", stripe_subscription_id: "sub_1", stripe_status: "active", period_start: NEXT_PERIOD_S * 1000 }));
+    }],
     ["an unpaid renewal turns nothing: the period waits for its paid invoice", async () => {
       overduePeriod({ ...activeSubscription, latest_invoice: { ...paidRenewal.latest_invoice, status: "open" } });
       await backstop();

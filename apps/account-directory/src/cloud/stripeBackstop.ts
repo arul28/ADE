@@ -60,7 +60,7 @@ const CANCEL_LOOK_AHEAD_MS = 2 * 60 * 60_000;
 const RETRY_MS = 60 * 60_000;
 const RETRY_MAX_MS = 24 * 60 * 60_000;
 
-type Kind = "checkout" | "period";
+type Kind = "checkout" | "period" | "pending";
 
 type Candidate = { user_id: string; kind: Kind; updated_at: number; next_check_at: number | null; failures: number; since: number; customer: string | null; subscription: string | null };
 
@@ -88,9 +88,16 @@ export async function runStripeBackstop(env: CloudEnv, now: number, waitUntil: C
        and (a.period_end <= ? or (a.cancel_at_period_end = 1 and a.period_end <= ?)) and coalesce(b.next_check_at, 0) <= ?
      order by a.period_end limit ?
   `).bind(now - STRIPE_BACKSTOP_FIRST_LOOK_MS, now + CANCEL_LOOK_AHEAD_MS, now, BACKSTOP_PER_RUN).all<Candidate>()).results ?? [];
-  // Oldest first across both kinds, one look per account a run.
+  const pending = (await env.DB.prepare(`
+    select a.user_id, 'pending' as kind, a.updated_at, b.next_check_at, coalesce(b.failures, 0) as failures, coalesce(b.checkout_at, a.period_start) as since, a.stripe_customer_id as customer, a.stripe_subscription_id as subscription
+      from cloud_accounts a left join cloud_stripe_backstop b on b.user_id = a.user_id
+     where a.plan <> 'paid' and a.stripe_subscription_id is not null and a.deleted_at is null and ${notTesting}
+       and coalesce(b.checkout_at, a.period_start) <= ? and coalesce(b.next_check_at, 0) <= ?
+     order by since limit ?
+  `).bind(now - STRIPE_BACKSTOP_FIRST_LOOK_MS, now, BACKSTOP_PER_RUN).all<Candidate>()).results ?? [];
+  // Oldest first across the kinds, one look per account a run.
   const seen = new Set<string>();
-  const due = [...checkouts, ...periods].sort((a, b) => a.since - b.since).filter((row) => !seen.has(row.user_id) && seen.add(row.user_id)).slice(0, BACKSTOP_PER_RUN);
+  const due = [...checkouts, ...periods, ...pending].sort((a, b) => a.since - b.since).filter((row) => !seen.has(row.user_id) && seen.add(row.user_id)).slice(0, BACKSTOP_PER_RUN);
   for (const row of due) {
     try {
       await lookAt(env, row, now, waitUntil);
@@ -133,6 +140,12 @@ async function inspect(env: CloudEnv, row: Candidate, now: number, waitUntil: Cl
   if (row.kind === "checkout") {
     const subscription = checkoutSubscriptionOf(env, read, row.user_id);
     if (subscription) await applyCheckout(env, row.user_id, await readSubscription(env, subscription.id), row.customer, now, waitUntil);
+  } else if (row.kind === "pending") {
+    // Live in Stripe: its plan starts, as a finished Checkout's does. Otherwise the webhook's rules (a cancelled one
+    // leaves the account).
+    const facts = subscriptionFactsOf(env, row.subscription!, read);
+    if (facts.status === "active" || facts.status === "trialing") await applyCheckout(env, row.user_id, await readSubscription(env, facts.id), row.customer, now, waitUntil);
+    else await syncSubscription(env, row.subscription, now, waitUntil);
   } else {
     // A cancel undone in Stripe whose event never came: undone here first, so the apply's load doesn't carry it out.
     const facts = subscriptionFactsOf(env, row.subscription!, read);
