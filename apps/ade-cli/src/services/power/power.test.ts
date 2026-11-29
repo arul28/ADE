@@ -1377,7 +1377,7 @@ describe("cloud idle sleep freeze", () => {
   it.each([
     ["a wake 5 s after the sleep", 5_000],
     ["a wake half an hour after it", 30 * minute],
-  ])("lifts the freeze at %s within a few seconds, once the server reads it running, and counts the wake once", async (_name, asleepMs) => {
+  ])("lifts the freeze at %s within seconds of the wake, once the server reads it running, and counts the wake once", async (_name, asleepMs) => {
     let state: "running" | "sleeping" = "sleeping";
     const computer = idleComputer({ readSleepState: async () => state });
     try {
@@ -1386,7 +1386,8 @@ describe("cloud idle sleep freeze", () => {
       // Asleep: the monotonic clock (the timers) stops, the wall clock moves on; woken, it runs.
       computer.sleepFor(asleepMs);
       state = "running";
-      await computer.passAwake(2_000);
+      // At most 10 s awake since the yes (a short sleep); a long one is asked about at once.
+      await computer.passAwake(asleepMs > 2 * minute ? 2_000 : 8_000);
       expect(computer.holds()).toBe(false);
       expect(computer.steps().slice(-2)).toEqual(["relay resume woke", "woke frozen=false"]);
       await computer.keepAwake.tick();
@@ -1407,7 +1408,8 @@ describe("cloud idle sleep freeze", () => {
       await computer.passAwake(4_000);
       computer.sleepFor(stepMs);
       await computer.keepAwake.tick();
-      await computer.passAwake(4_000);
+      // Past the 10 s settle after the yes: the server is asked.
+      await computer.passAwake(8_000);
       expect(computer.steps()).toContain("server read");
       expect(computer.events).toContain("cloud.idle_sleep_clock_step");
       expect(computer.holds()).toBe(true);
@@ -1431,6 +1433,20 @@ describe("cloud idle sleep freeze", () => {
       expect(computer.steps()).not.toContain("server read");
       expect(computer.holds()).toBe(true);
       answer();
+    } finally {
+      computer.keepAwake.dispose();
+    }
+  });
+
+  it("does not ask the server about a drift in the first seconds after the yes, while the provider may still read the computer running", async () => {
+    const computer = idleComputer({ readSleepState: async () => "running" });
+    try {
+      await computer.reachIdleStep();
+      await computer.passAwake(2_000);
+      computer.sleepFor(5_000);
+      await computer.passAwake(4_000);
+      expect(computer.steps()).not.toContain("server read");
+      expect(computer.holds()).toBe(true);
     } finally {
       computer.keepAwake.dispose();
     }

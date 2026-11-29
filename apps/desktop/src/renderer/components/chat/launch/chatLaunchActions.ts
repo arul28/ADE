@@ -137,12 +137,25 @@ async function startAfterCloudWake(
         continue;
       }
       if (!woken) throw firstError;
+      // Cancelled while the computer woke: nothing goes to it.
+      if (cancelled()) throw new Error("The launch was cancelled.");
+      let started: ChatLaunchSnapshot;
       try {
-        return await api.start(record.args, woken);
+        started = await api.start(record.args, woken);
       } catch (error) {
+        // A start that failed may still have landed (a timeout): a cancel meanwhile goes to the woken computer too.
+        if (cancelled()) await api.cancel({ launchId }, woken).catch(() => undefined);
         if (!refusedForSleep(error)) throw error;
         lastError = error;
+        continue;
       }
+      // Cancelled while the start was out: the card's cancel went to the sleeping computer,
+      // so the woken one, which took the start, gets it now (the same launch id).
+      if (cancelled()) {
+        await api.cancel({ launchId }, woken).catch(() => undefined);
+        throw new Error("The launch was cancelled.");
+      }
+      return started;
     }
   } finally {
     setChatLaunchWakeWait(launchId, null);

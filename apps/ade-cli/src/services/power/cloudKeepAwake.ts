@@ -91,6 +91,9 @@ export const CLOUD_MAC_IDLE_STOP_FREEZE_LIMIT_MS = 5 * 60_000;
  */
 const FREEZE_WATCH_MS = 2_000;
 const FREEZE_WAKE_DRIFT_MS = 2_000;
+/** After the server's yes, a drift is asked about only after this long awake, or {@link FREEZE_DRIFT_SETTLE_WALL_MS} by the wall clock. */
+const FREEZE_DRIFT_SETTLE_AWAKE_MS = 10_000;
+const FREEZE_DRIFT_SETTLE_WALL_MS = 2 * 60_000;
 /** Past the limit, the server is asked again this often while it says the sleep is under way. */
 const FREEZE_RECHECK_MS = 30_000;
 /** The freeze's wall-clock end, past its limit: a backstop the watch never needs. */
@@ -459,8 +462,10 @@ export function createCloudKeepAwake(options: CloudKeepAwakeOptions): CloudKeepA
   /** The idle sleep's freeze, while this brain holds it: when the ask went out (null before it), and its watch. */
   let freeze: {
     askedAt: number | null;
-    /** The server answered the ask with a yes. */
+    /** The server answered the ask with a yes; when (wall clock), and the time awake then. */
     answered: boolean;
+    answeredAt: number;
+    answeredAwakeMs: number;
     relayPaused: boolean;
     watch: ReturnType<typeof setInterval> | null;
     lastLookAt: number;
@@ -589,8 +594,17 @@ export function createCloudKeepAwake(options: CloudKeepAwakeOptions): CloudKeepA
       // A drift is asked about at every look until the server answers, once the ask was
       // answered: while it is open the server still reads the computer running, and a sleep
       // during it ends the ask itself (its answer lost to the sleep).
+      // Right after the yes the provider can still read running for a few seconds before
+      // the computer freezes: a drift is asked about only after
+      // {@link FREEZE_DRIFT_SETTLE_AWAKE_MS} awake since the yes (a short sleep, seen
+      // within seconds of its wake), or after {@link FREEZE_DRIFT_SETTLE_WALL_MS} by the
+      // wall clock (a long one, seen at once).
       if (current.driftSeen) {
-        if (current.answered) askServer(current, "drift");
+        const settled = current.answered && (
+          current.awakeMs - current.answeredAwakeMs >= FREEZE_DRIFT_SETTLE_AWAKE_MS
+          || at - current.answeredAt >= FREEZE_DRIFT_SETTLE_WALL_MS
+        );
+        if (settled) askServer(current, "drift");
         return;
       }
       if (!current.answered || current.awakeMs < freezeLimitMs) return;
@@ -757,7 +771,7 @@ export function createCloudKeepAwake(options: CloudKeepAwakeOptions): CloudKeepA
       // runs). Someone's work during the look ends the freeze at once
       // (`useEndsFreezeBeforeAsk`) and goes ahead; from the ask on, work is
       // refused at the door with `computer_sleeping`, before it changes anything.
-      freeze = { askedAt: null, answered: false, relayPaused: false, watch: null, lastLookAt: now(), lastLookMono: monotonicNow(), awakeMs: 0, nextReadAt: freezeLimitMs, reading: false, driftSeen: false };
+      freeze = { askedAt: null, answered: false, answeredAt: 0, answeredAwakeMs: 0, relayPaused: false, watch: null, lastLookAt: now(), lastLookMono: monotonicNow(), awakeMs: 0, nextReadAt: freezeLimitMs, reading: false, driftSeen: false };
       freezeCloudComputerForIdleSleep(now(), Math.max(freezeLimitMs, FREEZE_ASK_TIMEOUT_MS) + FREEZE_BACKSTOP_SLACK_MS);
       // Busy is read again too: work that started during the save may not be in it.
       // A timer that changed during the save (a project done opening) is
@@ -784,6 +798,8 @@ export function createCloudKeepAwake(options: CloudKeepAwakeOptions): CloudKeepA
       // Answered and still awake past the limit: the watch asks the server before it lifts.
       if (asked && freeze === asked) {
         asked.answered = true;
+        asked.answeredAt = now();
+        asked.answeredAwakeMs = asked.awakeMs;
       }
       options.logger?.info("cloud.idle_sleep_requested", { idleMs: at - lastBusyAt });
     } catch (error) {
