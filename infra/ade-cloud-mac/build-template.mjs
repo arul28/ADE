@@ -130,6 +130,26 @@ function putFile(name) {
 }
 
 const tag = version === "latest" ? "latest" : version.startsWith("v") ? version : `v${version}`;
+// The release must also answer under `daex` (its link). From 1.2.138 on,
+// prereleases included, one that does not is a regression (the build-static
+// argv bug, #2740) and fails the build, as the Linux template Dockerfile does.
+// An older release keeps `ade` only and says why. DAEX-OLD-RELEASES: drop the
+// old-release branch once templates are never built from a release older than
+// 1.2.138.
+const daexCheck = String.raw`
+daex_version="$(DO_NOT_TRACK=1 ADE_SENTRY_DISABLED=1 ADE_TEMPLATE_CHECK=1 "$daex_bin" --version | head -n 1)"
+daex_renamed="$(printf '%s\n' "$daex_version" | awk '{ split($2, v, /[.-]/); print ((v[1] > 1 || (v[1] == 1 && (v[2] > 2 || (v[2] == 2 && v[3] >= 138)))) ? 1 : 0) }')"
+ln -sf ade "$HOME/drive/.daex/ade/bin/daex"
+if DO_NOT_TRACK=1 ADE_SENTRY_DISABLED=1 ADE_TEMPLATE_CHECK=1 "$HOME/drive/.daex/ade/bin/daex" --version | grep -Eq '^(ade|daex) [0-9]'; then
+  echo "daex answers ($daex_version)"
+elif [ "$daex_renamed" = 1 ]; then
+  echo "FAIL: $daex_version is from the DAEX rename on, and daex does not answer through its link (see #2740)." >&2
+  exit 1
+else
+  echo "$daex_version is from before the DAEX names and does not answer to daex; the drive keeps ade only."
+  rm -f "$HOME/drive/.daex/ade/bin/daex"
+fi
+`;
 const install = String.raw`
 set -euo pipefail
 case "$(uname -m)" in arm64|aarch64) target=darwin-arm64 ;; *) target=darwin-x64 ;; esac
@@ -150,6 +170,7 @@ ln -sf ade "$HOME/drive/.daex/ade/bin/daex"
 cp -a "$stage/home/.ade/runtime/$target" "$HOME/drive/.daex/ade/runtime/$target"
 . "$HOME/drive/.daex/env.sh"
 DO_NOT_TRACK=1 ADE_SENTRY_DISABLED=1 ADE_TEMPLATE_CHECK=1 "$daex_bin" --version
+${daexCheck}
 rm -rf "$stage"
 `;
 // The branch's runtime in place of the release's, laid out as install.sh lays a release out.
@@ -157,7 +178,7 @@ const fromSource = String.raw`
 set -euo pipefail
 case "$(uname -m)" in arm64|aarch64) target=darwin-arm64 ;; *) target=darwin-x64 ;; esac
 src="$(mktemp -d /tmp/daex-src.XXXXXX)"
-git clone --quiet --depth 1 --branch "${source}" https://github.com/arul28/ADE.git "$src/ADE"
+git clone --quiet --depth 1 --branch "${source}" https://github.com/arul28/DAEX.git "$src/ADE"
 cd "$src/ADE/apps/ade-cli"
 npm ci --no-audit --no-fund --maxsockets=50 > "$src/npm.log" 2>&1 || { tail -n 40 "$src/npm.log"; exit 1; }
 # build:static needs an official Node binary (Homebrew's has no SEA fuse): the release of the Mac's own version.
@@ -174,6 +195,7 @@ tar -xzf "$native" -C "$HOME/drive/.daex/ade/runtime/$target"
 . "$HOME/drive/.daex/env.sh"
 echo "source ${source} at $(git -C "$src/ADE" rev-parse --short HEAD)"
 DO_NOT_TRACK=1 ADE_SENTRY_DISABLED=1 ADE_TEMPLATE_CHECK=1 "$daex_bin" --version
+${daexCheck}
 rm -rf "$src"
 `;
 const bake = String.raw`
