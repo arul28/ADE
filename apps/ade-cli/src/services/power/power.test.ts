@@ -1417,6 +1417,25 @@ describe("cloud idle sleep freeze", () => {
     }
   });
 
+  it("holds the freeze through a step of the wall clock while the ask is still open, though the server still reads the computer running", async () => {
+    let answer!: () => void;
+    const computer = idleComputer({
+      readSleepState: async () => "running",
+      ask: () => new Promise<void>((resolve) => { answer = resolve; }),
+    });
+    try {
+      void computer.reachIdleStep();
+      await computer.passAwake(4_000);
+      computer.sleepFor(10_000);
+      await computer.passAwake(6_000);
+      expect(computer.steps()).not.toContain("server read");
+      expect(computer.holds()).toBe(true);
+      answer();
+    } finally {
+      computer.keepAwake.dispose();
+    }
+  });
+
   it("is never carried into a new brain: a fresh start is unfrozen", async () => {
     const computer = idleComputer();
     try {

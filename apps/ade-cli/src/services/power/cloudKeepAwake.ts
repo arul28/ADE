@@ -586,9 +586,11 @@ export function createCloudKeepAwake(options: CloudKeepAwakeOptions): CloudKeepA
         }
         current.driftSeen = true;
       }
-      // A drift is asked about at every look until the server answers.
+      // A drift is asked about at every look until the server answers, once the ask was
+      // answered: while it is open the server still reads the computer running, and a sleep
+      // during it ends the ask itself (its answer lost to the sleep).
       if (current.driftSeen) {
-        askServer(current, "drift");
+        if (current.answered) askServer(current, "drift");
         return;
       }
       if (!current.answered || current.awakeMs < freezeLimitMs) return;
