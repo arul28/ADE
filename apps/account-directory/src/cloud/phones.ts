@@ -1239,12 +1239,14 @@ async function checkUnreadPhone(env: CloudEnv, row: CheckedPhone, now: number): 
 
 async function endAtLastKnown(env: CloudEnv, row: CheckedPhone, now: number, reason: EndedUnreadReason): Promise<void> {
   const lastKnown = row.updated_at;
+  // Only the row this check read: an answer that came while the provider was asked moved `updated_at`, and the next
+  // check reads it again.
+  const ended = await env.DB.prepare("update cloud_phones set state = 'ended', ended_at = coalesce(ended_at, ?), end_reason = coalesce(end_reason, ?), updated_at = ? where phone_id = ? and state = 'live' and updated_at = ?")
+    .bind(lastKnown, reason, now, row.phone_id, lastKnown).run();
+  if (!ended.meta.changes) return;
+  // The ad minutes settle before the charge reads them, as at any end.
   await settlePhoneAtEnd(env as GravityEnv, row.phone_id, lastKnown);
-  await env.DB.batch([
-    env.DB.prepare("update cloud_phones set state = 'ended', ended_at = coalesce(ended_at, ?), end_reason = coalesce(end_reason, ?), updated_at = ? where phone_id = ? and state = 'live'")
-      .bind(lastKnown, reason, now, row.phone_id),
-    ...phoneCreditStatements(env.DB, row.phone_id, now),
-  ]);
+  await env.DB.batch(phoneCreditStatements(env.DB, row.phone_id, now));
   reportCloudFailure("cloud.phone_ended_unread", { userId: row.user_id, phoneId: row.phone_id, provider: row.provider ?? "nomac", reason, unreadForMinutes: Math.round((now - lastKnown) / 60_000) }, "cloud-phone");
 }
 
