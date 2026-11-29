@@ -75,6 +75,19 @@ describe("migrateAdeDir", () => {
     expect(read(".git/worktrees/lane-b/gitdir").trim()).toBe("../../../.daex/worktrees/lane-b/.git");
   });
 
+  it("re-points git's lane records at the next start when a crash came between the rename and the link", async () => {
+    seedProjectWithLanes();
+    // What a process killed right after `rename(.ade, .daex)` leaves: no link, records still naming `.ade`.
+    fs.renameSync(path.join(root, ".ade"), path.join(root, ".daex"));
+
+    await expect(migrateAdeDir(project())).resolves.toEqual({ action: "current", linked: true });
+
+    expect(isLink(".ade")).toBe(true);
+    expect(read(".git/worktrees/lane-a/gitdir").trim()).toBe(path.join(root, ".daex", "worktrees", "lane-a", ".git").replace(/\\/g, "/"));
+    expect(read(".git/worktrees/lane-b/gitdir").trim()).toBe("../../../.daex/worktrees/lane-b/.git");
+    expect(read(".git/worktrees/outside/gitdir").trim()).toBe(path.join(os.tmpdir(), "elsewhere", ".git").replace(/\\/g, "/"));
+  });
+
   it("leaves both folders alone when both hold data, and the resolver keeps the one with the state", async () => {
     write(".ade/ade.db", "old");
     write(".daex/skills/x/SKILL.md", "from a teammate's commit");

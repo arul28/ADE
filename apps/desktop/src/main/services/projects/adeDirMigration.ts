@@ -234,26 +234,38 @@ function writeFileAtomically(file: string, content: string): void {
   fs.renameSync(temp, file);
 }
 
+/** `pointer` re-spelled for `nextTarget`: absolute stays absolute (keeping its separators), relative stays relative to `fromDir`. */
+function respellPointer(pointer: string, nextTarget: string, fromDir: string): string {
+  if (path.isAbsolute(pointer)) return pointer.includes("\\") ? nextTarget : nextTarget.replace(/\\/g, "/");
+  return path.relative(fromDir, nextTarget).replace(/\\/g, "/");
+}
+
 /**
  * Re-points git's record of every worktree that lived under `legacyDir` at the
- * same place under `currentDir`. Keeps each record's form: absolute stays
- * absolute (with git's own separators), relative stays relative. Returns how
- * many records changed. Worktrees elsewhere are not touched.
+ * same place under `currentDir`, and a lane's own `.git` file when it names
+ * the old folder. Keeps each pointer's form: absolute stays absolute (with
+ * git's own separators), relative stays relative. Only a lane that is now
+ * under `currentDir` is re-pointed; worktrees elsewhere are not touched.
+ * Reads and writes files only (no git process), so it is cheap enough to run
+ * at every start: a record a crash or a full disk left behind is fixed the
+ * next time. Returns how many pointers changed and how many could not be
+ * written.
  */
 function repointMovedWorktrees(args: {
   projectRoot: string;
   legacyDir: string;
   currentDir: string;
   logger?: MigrationLogger | null;
-}): number {
+}): { changed: number; failed: number } {
+  const none = { changed: 0, failed: 0 };
   const commonDir = resolveCommonGitDir(args.projectRoot);
-  if (!commonDir) return 0;
+  if (!commonDir) return none;
   const adminRoot = path.join(commonDir, "worktrees");
   let entries: string[];
   try {
     entries = fs.readdirSync(adminRoot);
   } catch {
-    return 0;
+    return none;
   }
   // Git may have recorded the project through another spelling of its path
   // (a symlinked root, 8.3 names): match the real path too.
@@ -263,9 +275,30 @@ function repointMovedWorktrees(args: {
   } catch {
     // the given spelling is enough
   }
+  const insideLegacy = (target: string): string | null => {
+    for (const base of legacyBases) {
+      const relative = relativeInside(base, target);
+      if (relative !== null && relative !== "") return relative;
+    }
+    return null;
+  };
   let changed = 0;
+  let failed = 0;
+  const write = (file: string, content: string, what: string) => {
+    try {
+      writeFileAtomically(file, content);
+      changed += 1;
+    } catch (error) {
+      // The `.ade` link still leads git to the worktree; only the pointer
+      // keeps the old spelling. Logged, not fatal, and tried again at the
+      // next start (nothing records it as done).
+      failed += 1;
+      args.logger?.warn?.("daex_dir.worktree_repoint_failed", { record: file, what, error: errorText(error) });
+    }
+  };
   for (const name of entries.sort()) {
-    const recordPath = path.join(adminRoot, name, "gitdir");
+    const adminEntry = path.join(adminRoot, name);
+    const recordPath = path.join(adminEntry, "gitdir");
     let pointer: string;
     try {
       pointer = fs.readFileSync(recordPath, "utf8").trim();
@@ -273,32 +306,60 @@ function repointMovedWorktrees(args: {
       continue;
     }
     if (!pointer) continue;
-    const adminEntry = path.join(adminRoot, name);
-    const laneGitFile = path.resolve(adminEntry, pointer);
-    let relative: string | null = null;
-    for (const base of legacyBases) {
-      relative = relativeInside(base, laneGitFile);
-      if (relative !== null) break;
+    const relative = insideLegacy(path.resolve(adminEntry, pointer));
+    const laneGitFile = relative === null ? path.resolve(adminEntry, pointer) : path.join(args.currentDir, relative);
+    if (relative !== null && fs.existsSync(path.dirname(laneGitFile))) {
+      const next = respellPointer(pointer, laneGitFile, adminEntry);
+      if (next !== pointer) write(recordPath, `${next}\n`, "gitdir");
     }
-    if (relative === null || relative === "") continue;
-    const nextGitFile = path.join(args.currentDir, relative);
-    let next: string;
-    if (path.isAbsolute(pointer)) {
-      next = pointer.includes("\\") ? nextGitFile : nextGitFile.replace(/\\/g, "/");
-    } else {
-      next = path.relative(adminEntry, nextGitFile).replace(/\\/g, "/");
-    }
-    if (next === pointer) continue;
+    // The lane's own `.git` file, when it names a git dir under the old folder.
+    if (!isPathInside(laneGitFile, args.currentDir)) continue;
+    let laneText: string;
     try {
-      writeFileAtomically(recordPath, `${next}\n`);
-      changed += 1;
-    } catch (error) {
-      // The `.ade` link still leads git to the worktree; only the listing
-      // keeps the old spelling. Logged, not fatal.
-      args.logger?.warn?.("daex_dir.worktree_repoint_failed", { record: recordPath, error: errorText(error) });
+      laneText = fs.readFileSync(laneGitFile, "utf8");
+    } catch {
+      continue;
     }
+    const match = /^gitdir:\s*(.+?)\s*$/im.exec(laneText);
+    if (!match?.[1]) continue;
+    const laneDir = path.dirname(laneGitFile);
+    const gitDirRelative = insideLegacy(path.resolve(laneDir, match[1]));
+    if (gitDirRelative === null) continue;
+    const nextGitDir = respellPointer(match[1], path.join(args.currentDir, gitDirRelative), laneDir);
+    if (nextGitDir !== match[1]) write(laneGitFile, laneText.replace(match[1], nextGitDir), "lane .git");
   }
-  return changed;
+  return { changed, failed };
+}
+
+/**
+ * DAEX-WINDOW: git records a crash or a full disk left naming the old folder.
+ * A move killed between the rename and the link, or one that could not write
+ * every record, leaves `.git/worktrees/<lane>/gitdir` naming `.ade/worktrees/...`;
+ * every later start sees the new folder already in place ("current"), so the
+ * move's own pass never runs again. They work only through the `.ade` link,
+ * which goes when the window ends. Runs whenever the new folder is the real
+ * one and the old name is a link or absent (a real `.ade` beside it may hold
+ * lanes of its own). Cheap: file reads, no git process.
+ */
+function repairLeftoverWorktreeRecords(args: {
+  parentDir: string;
+  legacyPath: string;
+  currentPath: string;
+  logger?: MigrationLogger | null;
+}): void {
+  try {
+    const { changed, failed } = repointMovedWorktrees({
+      projectRoot: args.parentDir,
+      legacyDir: args.legacyPath,
+      currentDir: args.currentPath,
+      logger: args.logger,
+    });
+    if (changed > 0 || failed > 0) {
+      args.logger?.info?.("daex_dir.worktree_records_repaired", { parentDir: args.parentDir, changed, failed });
+    }
+  } catch (error) {
+    args.logger?.warn?.("daex_dir.worktree_repair_failed", { parentDir: args.parentDir, error: errorText(error) });
+  }
 }
 
 /**
@@ -317,6 +378,9 @@ export async function migrateAdeDir(args: AdeDirMigrationArgs, attempt = 0): Pro
   const currentStat = lstatOrNull(currentPath);
 
   if (currentStat && isRealDirectory(currentPath)) {
+    if (!legacyStat || legacyStat.isSymbolicLink()) {
+      repairLeftoverWorktreeRecords({ parentDir: args.parentDir, legacyPath, currentPath, logger });
+    }
     if (!legacyStat) return { action: "current", linked: ensureLegacyLink(currentPath, legacyPath, logger) };
     if (legacyStat.isSymbolicLink()) {
       const linked = linkLeadsTo(legacyPath, currentPath);
@@ -401,18 +465,16 @@ export async function migrateAdeDir(args: AdeDirMigrationArgs, attempt = 0): Pro
       logger?.error?.("daex_dir.move_unlinked", { parentDir: args.parentDir, error: errorText(error) });
       forgetResolvedAdeDirs();
       forgetResolvedAdeLayouts();
-      const worktreesRepointed = args.kind === "project"
-        ? repointMovedWorktrees({ projectRoot: args.parentDir, legacyDir: legacyPath, currentDir: currentPath, logger })
-        : 0;
+      const worktreesRepointed = repointMovedWorktrees({ projectRoot: args.parentDir, legacyDir: legacyPath, currentDir: currentPath, logger }).changed;
       return { action: "moved", linked: false, worktreesRepointed };
     }
   }
 
   forgetResolvedAdeDirs();
   forgetResolvedAdeLayouts();
-  const worktreesRepointed = args.kind === "project"
-    ? repointMovedWorktrees({ projectRoot: args.parentDir, legacyDir: legacyPath, currentDir: currentPath, logger })
-    : 0;
+  // A home folder that is itself a checkout (lanes under `~/.ade/worktrees`)
+  // gets the same treatment as a project; anywhere else this finds no `.git`.
+  const worktreesRepointed = repointMovedWorktrees({ projectRoot: args.parentDir, legacyDir: legacyPath, currentDir: currentPath, logger }).changed;
   logger?.info?.("daex_dir.moved", { parentDir: args.parentDir, kind: args.kind, worktreesRepointed });
   return { action: "moved", linked: true, worktreesRepointed };
 }
