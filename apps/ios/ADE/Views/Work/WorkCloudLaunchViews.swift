@@ -287,8 +287,9 @@ struct WorkCloudLaunchPendingScreen: View {
   var navigationChrome: WorkSessionNavigationChrome = .pushedDetail
   /// The Duo's column: Back clears the column's selection.
   var onBack: (() -> Void)? = nil
-  /// Opens the running chat on its computer. False when it is not listed yet.
-  let onChatReady: @MainActor (String) async -> Bool
+  /// Opens the running chat on its computer (`wake`: the person tapped
+  /// Wake), and says how the open ended when it could not.
+  let onChatReady: @MainActor (_ chatId: String, _ wake: Bool) async -> CloudLaunchConnectOutcome
 
   @ObservedObject private var syncPublishes = SyncMenuSafePublisher.shared
   @ObservedObject private var launches = AccountCloudLaunchStore.shared
@@ -300,7 +301,8 @@ struct WorkCloudLaunchPendingScreen: View {
   @State private var composerFocused = false
   @State private var errorMessage: String?
   @State private var opening = false
-  @State private var openFailed = false
+  /// Why the last open did not open the chat; nil while it runs or after it opened.
+  @State private var openProblem: CloudLaunchConnectOutcome?
 
   private var entry: AccountCloudLaunchStore.Entry? { launches.entries.first { $0.launchId == launchId } }
   /// The chat to open: a chat launch the computer runs.
@@ -309,15 +311,6 @@ struct WorkCloudLaunchPendingScreen: View {
     return entry.record?.sessionId
   }
   private var laterMessages: [CloudLaunchMessage] { launches.laterMessages[launchId] ?? [] }
-  /// The open's connect read the account's computers again
-  /// (`readCloudForLaunchedChat`): a read that answered without the launch's
-  /// computer means it was deleted, not that it is out of reach.
-  private func launchComputerDeleted(_ entry: AccountCloudLaunchStore.Entry) -> Bool {
-    guard let instanceId = nonEmptyTrimmed(entry.record?.instanceId),
-          syncService.cloudServerReadFinished, !syncService.cloudServerLastReadFailed
-    else { return false }
-    return !syncService.cloudServerInstances.contains { $0.id == instanceId }
-  }
 
   var body: some View {
     Group {
@@ -387,17 +380,13 @@ struct WorkCloudLaunchPendingScreen: View {
               }
             }
           }
-          WorkCloudLaunchSetupCard(entry: entry, opening: opening) {
+          // A problem row carries its own buttons, so the card's Open chat steps aside.
+          WorkCloudLaunchSetupCard(entry: entry, opening: opening, showsOpen: openProblem == nil) {
             Task { await openChat() }
           }
           .id("cloud-launch-card")
-          if openFailed {
-            Text(launchComputerDeleted(entry)
-              ? "This chat's computer was deleted on \(Brand.cloudName), so the chat can't open here. Go back to Work: its lane and saved chats stay there."
-              : "The chat runs on \(Brand.cloudName), but this phone can't reach its computer yet. Tap Open chat to try again.")
-              .font(.caption)
-              .foregroundStyle(ADEColor.warning)
-              .fixedSize(horizontal: false, vertical: true)
+          if let openProblem {
+            openProblemRow(openProblem, entry: entry)
           }
           if let errorMessage {
             Text(errorMessage)
@@ -443,7 +432,15 @@ struct WorkCloudLaunchPendingScreen: View {
   private func composerHint(_ entry: AccountCloudLaunchStore.Entry) -> String {
     if entry.cancelled { return "This chat was cancelled." }
     if entry.failed { return "Setup failed. Retry it to send your messages." }
-    if entry.record?.sessionId != nil { return "The chat is running. It opens in a moment." }
+    if entry.record?.sessionId != nil {
+      switch launches.connectPhases[launchId] {
+      case .reading?: return "Finding the chat's computer…"
+      case .pairing?: return "Connecting this phone to the chat's computer…"
+      case .connecting?: return "Waiting for the chat's computer to answer…"
+      case .listing?: return "Connected. Waiting for the chat to list…"
+      case nil: return opening ? "Opening the chat…" : "The chat is running."
+      }
+    }
     return "Messages you send now are queued and go out once the agent starts. You can close the app."
   }
 
@@ -468,26 +465,82 @@ struct WorkCloudLaunchPendingScreen: View {
   }
 
   /// Opens the running chat. A message still in the composer goes with it:
-  /// the chat's composer starts with it, as its own saved draft.
+  /// the chat's composer starts with it, as its own saved draft. `wake`: the
+  /// person tapped Wake.
   @MainActor
-  private func openChat() async {
+  private func openChat(wake: Bool = false) async {
     // A send still out may hand its text back: the send opens the chat after it.
     guard let chatId = readyChatId, !opening, !sending else { return }
     opening = true
-    openFailed = false
+    openProblem = nil
     let unsent = draft.trimmingCharacters(in: .whitespacesAndNewlines)
     let chatDraftKey = WorkComposerDraftStore.chatKey(sessionId: chatId)
     if !unsent.isEmpty { WorkComposerDraftStore.save(draft, for: chatDraftKey) }
-    let opened = await onChatReady(chatId)
+    let outcome = await onChatReady(chatId, wake)
+    let opened = outcome == .ready
     if !unsent.isEmpty {
       if opened { draft = "" } else { WorkComposerDraftStore.clear(chatDraftKey) }
     }
-    guard !Task.isCancelled else {
-      opening = false
-      return
-    }
     opening = false
-    openFailed = !opened
+    // A cancelled open says so too: the page never sits waiting with no way on.
+    openProblem = opened ? nil : (Task.isCancelled ? .cancelled : outcome)
+  }
+
+  private func leavePage() {
+    if let onBack { onBack() } else { dismiss() }
+  }
+
+  /// Why the chat did not open, and the way on.
+  private func openProblemRow(_ problem: CloudLaunchConnectOutcome, entry: AccountCloudLaunchStore.Entry) -> some View {
+    VStack(alignment: .leading, spacing: 8) {
+      Text(openProblemMessage(problem))
+        .font(.caption)
+        .foregroundStyle(ADEColor.warning)
+        .fixedSize(horizontal: false, vertical: true)
+      HStack(spacing: 6) {
+        Spacer(minLength: 0)
+        switch problem {
+        case .computerGone:
+          WorkChatLaunchCapsuleButton(title: "Back to Work", symbol: "chevron.left", primary: true) { leavePage() }
+        case .otherProject(let project):
+          WorkChatLaunchCapsuleButton(title: "Open \(project.name)", symbol: "folder", primary: true) {
+            guard let instanceId = nonEmptyTrimmed(entry.record?.instanceId) else { return }
+            syncService.openProjectOfLaunchedChat(accountProjectId: project.accountProjectId, instanceId: instanceId)
+            Task { await openChat() }
+          }
+        case .notAnswering:
+          WorkChatLaunchCapsuleButton(title: "Wake", symbol: "power") { Task { await openChat(wake: true) } }
+          WorkChatLaunchCapsuleButton(title: "Try again", symbol: "arrow.clockwise", primary: true) { Task { await openChat() } }
+        case .notListed:
+          WorkChatLaunchCapsuleButton(title: "Show in Work", symbol: "list.bullet") { leavePage() }
+          WorkChatLaunchCapsuleButton(title: "Try again", symbol: "arrow.clockwise", primary: true) { Task { await openChat() } }
+        case .ready, .accountUnread, .answersAsAnother, .pairingFailed, .cancelled:
+          WorkChatLaunchCapsuleButton(title: "Try again", symbol: "arrow.clockwise", primary: true) { Task { await openChat() } }
+        }
+      }
+    }
+  }
+
+  private func openProblemMessage(_ problem: CloudLaunchConnectOutcome) -> String {
+    switch problem {
+    case .ready: return ""
+    case .accountUnread:
+      return "Couldn't read your \(Brand.cloudName) computers. Check your connection, then try again."
+    case .computerGone:
+      return "This chat's computer was deleted on \(Brand.cloudName), so the chat can't open here. Its lane and saved chats stay in Work."
+    case .answersAsAnother:
+      return "This chat's computer answers as another computer, so this phone can't open the chat on it."
+    case .pairingFailed(let reason):
+      return "Couldn't connect this phone to the chat's computer. \(reason)"
+    case .notAnswering:
+      return "The chat's computer isn't answering yet. If it's resting, wake it."
+    case .notListed:
+      return "Connected to the chat's computer, but the chat hasn't listed yet."
+    case .otherProject(let project):
+      return "This chat is in \(project.name). Open that project to see it."
+    case .cancelled:
+      return "The chat didn't open. Try again to open it."
+    }
   }
 }
 
@@ -502,6 +555,8 @@ struct WorkCloudLaunchPendingScreen: View {
 struct WorkCloudLaunchSetupCard: View {
   let entry: AccountCloudLaunchStore.Entry
   var opening = false
+  /// False while the launch page shows why the chat did not open, with its own buttons.
+  var showsOpen = true
   var onOpenChat: () -> Void = {}
 
   @ObservedObject private var syncPublishes = SyncMenuSafePublisher.shared
@@ -727,7 +782,7 @@ struct WorkCloudLaunchSetupCard: View {
   private var footer: some View {
     let canCancel = !entry.failed && !running && record != nil
     let canRetry = entry.failed && !entry.cancelled
-    let canOpen = running && !entry.isLane && record?.sessionId != nil
+    let canOpen = showsOpen && running && !entry.isLane && record?.sessionId != nil
     let canHide = entry.failed || (running && entry.isLane)
     if canCancel || canRetry || canOpen || canHide {
       VStack(alignment: .leading, spacing: 0) {

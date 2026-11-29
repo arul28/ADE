@@ -533,7 +533,7 @@ private struct CloudLaunchPageFixture: View {
 
   var body: some View {
     NavigationStack {
-      WorkCloudLaunchPendingScreen(launchId: state, onChatReady: { _ in false })
+      WorkCloudLaunchPendingScreen(launchId: state, onChatReady: { _, _ in .notListed })
     }
     .task {
       AccountCloudLaunchStore.shared.seedPreview(

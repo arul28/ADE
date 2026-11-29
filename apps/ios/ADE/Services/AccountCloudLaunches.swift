@@ -618,7 +618,10 @@ final class AccountCloudLaunchStore: ObservableObject {
   private var autoConnectedLaunchIds: Set<String> = []
   /// The connect of a launch's new computer still out: the automatic one and
   /// the launch page's share it (`connectComputer`).
-  private var connectTasks: [String: Task<Bool, Never>] = [:]
+  private var connectTasks: [String: Task<CloudLaunchConnectOutcome, Never>] = [:]
+  /// What each launch's connect waits on now (the page's progress line);
+  /// cleared when it ends.
+  @Published private(set) var connectPhases: [String: CloudLaunchConnectPhase] = [:]
   /// A message whose send got no clear answer, per launch: sending the same
   /// text again reuses its id, so a send that did reach ADE Cloud is not kept twice.
   private var unconfirmedMessages: [String: (text: String, messageId: String)] = [:]
@@ -1215,26 +1218,32 @@ final class AccountCloudLaunchStore: ObservableObject {
     "msg_" + UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased().prefix(24)
   }
 
-  /// Connects a launch's new computer, with no wake, so its chat or lane
-  /// lists in Work (`connectLaunchedCloudComputer`). One connect at a time
-  /// per launch: the automatic one and the page's Open chat share it. True
-  /// when the computer has a live link.
+  /// Connects a launch's new computer so its chat or lane lists in Work
+  /// (`connectLaunchedCloudComputer`). One connect at a time per launch: the
+  /// automatic one and the page's Open chat share it. `wake`: the person
+  /// tapped Wake on the page.
   @discardableResult
-  func connectComputer(_ launchId: String, using sync: SyncService) async -> Bool {
+  func connectComputer(_ launchId: String, wake: Bool = false, using sync: SyncService) async -> CloudLaunchConnectOutcome {
     if let running = connectTasks[launchId] { return await running.value }
     guard let entry = entries.first(where: { $0.launchId == launchId }),
-          let instanceId = entry.record?.instanceId.flatMap({ nonEmptyTrimmed($0) }) else { return false }
+          let instanceId = entry.record?.instanceId.flatMap({ nonEmptyTrimmed($0) }) else { return .computerGone }
     let origin = entry.origin ?? entry.record?.projectOrigin
+    let chatId = entry.isLane ? nil : entry.record?.sessionId.flatMap { nonEmptyTrimmed($0) }
     let generation = accountGeneration
-    let task = Task { @MainActor in await sync.connectLaunchedCloudComputer(instanceId: instanceId, origin: origin) }
-    connectTasks[launchId] = task
-    let live = await task.value
-    if generation == accountGeneration { connectTasks[launchId] = nil }
-    if !live {
-      cloudLaunchLog.notice("cloud_launch connect=launched_computer live=false")
-      CrashReporting.breadcrumb("cloud_launch", message: "connect_not_live", data: [:])
+    let task = Task { @MainActor [weak self] in
+      await sync.connectLaunchedCloudComputer(instanceId: instanceId, chatId: chatId, origin: origin, wake: wake) { phase in
+        guard let self, generation == self.accountGeneration else { return }
+        self.connectPhases[launchId] = phase
+      }
     }
-    return live
+    connectTasks[launchId] = task
+    // The page that started it owns it: leaving the page ends it.
+    let outcome = await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
+    if generation == accountGeneration {
+      connectTasks[launchId] = nil
+      connectPhases[launchId] = nil
+    }
+    return outcome
   }
 
   /// Once a launch this phone started runs (its chat exists, or a lane
@@ -1256,7 +1265,11 @@ final class AccountCloudLaunchStore: ObservableObject {
       Task { @MainActor [weak self] in
         for attempt in 0..<2 {
           guard let self, generation == self.accountGeneration else { return }
-          if await self.connectComputer(launchId, using: sync) { return }
+          switch await self.connectComputer(launchId, using: sync) {
+          // Final answers: a second try would say the same.
+          case .ready, .computerGone, .otherProject, .answersAsAnother: return
+          case .accountUnread, .pairingFailed, .notAnswering, .notListed, .cancelled: break
+          }
           if attempt == 0 { try? await Task.sleep(for: .seconds(10)) }
         }
       }
@@ -1353,6 +1366,7 @@ final class AccountCloudLaunchStore: ObservableObject {
     autoConnectedLaunchIds = []
     startsMaybeMade = []
     connectTasks = [:]
+    connectPhases = [:]
     unconfirmedMessages = [:]
     messageSends = [:]
     messageReadFailed = []

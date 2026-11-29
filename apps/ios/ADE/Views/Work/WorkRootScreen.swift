@@ -1745,7 +1745,7 @@ struct WorkRootListScreen: View, Equatable {
         launchId: launchId,
         navigationChrome: inColumn ? .column : .pushedDetail,
         onBack: inColumn ? { duoClearSelection() } : nil,
-        onChatReady: { chatId in await openLaunchedCloudChat(chatId, fromLaunch: launchId) }
+        onChatReady: { chatId, wake in await openLaunchedCloudChat(chatId, fromLaunch: launchId, wake: wake) }
       )
       .id(route.openId)
     } else if let remoteTerminal = route.remoteTerminal {
@@ -1919,13 +1919,15 @@ struct WorkRootListScreen: View, Equatable {
   }
 
   /// A chat a cloud launch just started lives on its lane's computer, not on
-  /// this tab's machine: open its Work row, which routes to that computer,
-  /// once the computer is connected and its roster lists it. A bare route
-  /// would look the chat up on the tab's machine and show "Session
-  /// unavailable", so this never opens one: it answers false and the
-  /// launch's page stays with a way to try again.
+  /// this tab's machine: open its Work row, which routes to that computer.
+  /// The launch gate (`connectComputer`) answers `ready` only once the
+  /// computer's link is live and its roster lists the chat in the tabs'
+  /// project; every other answer goes back to the launch's page, which says
+  /// why and offers the way on. A bare route would look the chat up on the
+  /// tab's machine and show "Session unavailable", so this never opens one.
+  /// `wake`: the person tapped Wake.
   @discardableResult
-  func openLaunchedCloudChat(_ chatId: String, fromLaunch launchId: String) async -> Bool {
+  func openLaunchedCloudChat(_ chatId: String, fromLaunch launchId: String, wake: Bool = false) async -> CloudLaunchConnectOutcome {
     func listedRow() -> TerminalSessionSummary? {
       mergedSessions.first { $0.id == chatId }
     }
@@ -1937,25 +1939,30 @@ struct WorkRootListScreen: View, Equatable {
         ? duoSelectedRoute?.sessionId == launchRouteId
         : cloudLaunchPageOpen && selectedSessionTransitionId == launchRouteId
     }
-    if listedRow() == nil {
-      await cloudLaunches.connectComputer(launchId, using: syncService)
+    func open(_ row: TerminalSessionSummary) {
+      // Off the new-chat page and the launch's page first, as `showNewChatRoute` does.
+      cloudLaunchPageOpen = false
+      path = NavigationPath()
+      duoComposeRoute = nil
+      openSession(row)
     }
-    // The roster lists the chat a moment after the link is live.
-    let listedBy = ContinuousClock.now + .seconds(15)
-    while ContinuousClock.now < listedBy {
-      if Task.isCancelled || !launchPageShows() { return false }
+    if !wake, let row = listedRow() {
+      open(row)
+      return .ready
+    }
+    let outcome = await cloudLaunches.connectComputer(launchId, wake: wake, using: syncService)
+    guard outcome == .ready else { return outcome }
+    // The gate saw the roster list it; this screen's list takes it on its next update.
+    let shownBy = ContinuousClock.now + .seconds(5)
+    while ContinuousClock.now < shownBy {
+      if Task.isCancelled || !launchPageShows() { return .cancelled }
       if let row = listedRow() {
-        // Off the new-chat page and the launch's page first, as `showNewChatRoute` does.
-        cloudLaunchPageOpen = false
-        path = NavigationPath()
-        duoComposeRoute = nil
-        openSession(row)
-        return true
+        open(row)
+        return .ready
       }
       try? await Task.sleep(for: .milliseconds(250))
     }
-    CrashReporting.breadcrumb("cloud_launch", message: "chat_not_listed", data: [:])
-    return false
+    return .notListed
   }
 
   /// Opens the page of a chat still starting on ADE Cloud: pushed on a phone,

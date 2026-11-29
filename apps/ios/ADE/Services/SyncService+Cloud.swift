@@ -1430,28 +1430,159 @@ extension SyncService {
     await machines
   }
 
-  /// The chat a cloud launch started now runs on its lane's new computer.
-  /// This phone never paired that computer, and its project copy is not in
-  /// the account list it read at the last foreground. So it reads the
-  /// account again (machines, ADE Cloud computers, project copies), each
-  /// read started after the launch ran, and connects the computer, with no
-  /// wake. Then the computer's roster lists the chat in Work at once, not
-  /// after the next app launch. True when the computer has a live link.
-  @discardableResult
-  func connectLaunchedCloudComputer(instanceId: String, origin: String?) async -> Bool {
+  /// The gate for a launch's new computer. The chat a cloud launch started
+  /// runs on its lane's new computer, which this phone never paired, and its
+  /// project copy is not in the account list read at the last foreground.
+  /// So the gate reads the account again (each read started after the launch
+  /// ran), pairs the computer once, keeps it in the connected set, and waits
+  /// for a live link that reaches that very computer and for its roster to
+  /// list the chat in the tabs' project. A launched computer is a fleet
+  /// machine: it never becomes the focused one (`loadProfile` skips cloud
+  /// pairings). Each end is a named outcome the launch page shows with a
+  /// button; no wait is silent. `wake`: the person tapped Wake, so an asleep
+  /// computer is woken and given the time it needs to start. `onPhase` says
+  /// what the gate waits on now.
+  func connectLaunchedCloudComputer(
+    instanceId: String,
+    chatId: String?,
+    origin: String?,
+    wake: Bool = false,
+    onPhase: @escaping @MainActor (CloudLaunchConnectPhase) -> Void = { _ in }
+  ) async -> CloudLaunchConnectOutcome {
+    onPhase(.reading)
     async let projects: Void = AccountProjectStore.shared.refresh()
-    await readCloudForLaunchedChat()
+    let readAnswered = await readCloudForPull()
     await projects
-    guard let accountKey = cloudServerInstances.first(where: { $0.id == instanceId })?.machineKey else { return false }
+    guard let accountKey = cloudServerInstances.first(where: { $0.id == instanceId })?.machineKey else {
+      let outcome: CloudLaunchConnectOutcome = readAnswered ? .computerGone : .accountUnread
+      cloudServerLog.notice("cloud_launch connect=launched_computer outcome=\(outcome.traceName, privacy: .public)")
+      return outcome
+    }
     resolveCloudMachineKeys()
     let fleetKey = cloudFleetKey(accountMachineKey: accountKey)
-    // A link by this fleet key could reach either of two live computers.
-    if Self.otherLiveMachineShares(fleetKey: fleetKey, accountMachineKey: accountKey) {
-      cloudServerLog.notice("cloud_launch connect=launched_computer refused=shared_fleet_key")
-      return false
+    let launchProject = accountProject(forLaunchOrigin: origin)
+    // The fleet never dials the focused machine. A launch's computer is not
+    // made the focused one by this build, so only a computer the person
+    // focused themselves (or that an older build promoted) gets here: its own
+    // link carries it, dialed once as the person's request, with no project
+    // switch and no change to the session's automatic reconnects.
+    let focused = fleetKey == focusedMachineKey
+    guard focused || machineFleet != nil else { return finishLaunchGate(.notAnswering, fleetKey: fleetKey, chatId: chatId) }
+    let shares = Self.otherLiveMachineShares(fleetKey: fleetKey, accountMachineKey: accountKey)
+    let name = machineFleet?.machine(for: fleetKey)?.name ?? "The cloud computer"
+    let waking = wake && !shares ? await beginCloudWakeIfAsleep(fleetKey: fleetKey) : false
+    defer { if waking { endCloudWake(fleetKey: fleetKey) } }
+    if focused, !shares {
+      await dialFocusedLinkForPerson()
+    } else if !shares, let machine = machineFleet?.machine(for: fleetKey) {
+      // A link that stopped retrying or asked for attention: Try again means now.
+      var stuck = machine.gaveUp
+      if case .needsAttention = machine.state { stuck = true }
+      if stuck { machineFleet?.retry(machineKey: fleetKey) }
     }
-    guard let fleet = machineFleet else { return false }
-    return await fleet.connect(machineKey: fleetKey, timeout: Self.launchedComputerConnectTimeout, wake: false)
+    var paired = focused || hasSavedFleetPairing(fleetKey)
+    var pairingFailure: String?
+    let clock = ContinuousClock()
+    var nextPair = clock.now
+    let connectBy = clock.now.advanced(by: waking ? Self.cloudWakeConnectTimeout : Self.launchedComputerConnectTimeout)
+    var listBy: ContinuousClock.Instant?
+    var lastPhase: CloudLaunchConnectPhase?
+    while true {
+      if Task.isCancelled { return finishLaunchGate(.cancelled, fleetKey: fleetKey, chatId: chatId) }
+      var look = CloudLaunchGateLook(sharesFleetKey: shares, focused: focused, paired: paired, pairingFailure: pairingFailure)
+      if focused {
+        look.live = connectionState == .connected && focusedMachineKey == fleetKey
+        look.reachesAccountKey = look.live && routeReaches(currentAddress, accountMachineKey: accountKey)
+      } else if let fleet = machineFleet {
+        look.pinned = fleet.isPinned(fleetKey)
+        look.live = fleet.isLive(fleetKey)
+        look.reachesAccountKey = look.live && routeReaches(fleet.connection(for: fleetKey)?.liveAddress, accountMachineKey: accountKey)
+      }
+      if look.live, look.reachesAccountKey, let chatId {
+        look.chatListed = focused
+          ? hasLocalSession(id: chatId)
+          : listedRemoteReposForActiveProject().contains { repo in
+            repo.machineKey == fleetKey && repo.chats.contains { $0.id == chatId }
+          }
+        look.tabsShowLaunchProject = launchProject.map { project in
+          focused
+            ? activeProjectId != nil && accountProjectForActiveProject()?.id == project.id
+            : activeAccountProjectForCloud?.id == project.id
+        }
+        look.launchProject = launchProject.map { CloudLaunchProjectRef(accountProjectId: $0.id, name: $0.name) }
+        if listBy == nil { listBy = clock.now.advanced(by: Self.launchedChatListTimeout) }
+      }
+      let step = CloudLaunchGate.next(
+        look,
+        connectTimedOut: clock.now >= connectBy,
+        listTimedOut: listBy.map { clock.now >= $0 } ?? false
+      )
+      let phase: CloudLaunchConnectPhase
+      switch step {
+      case .done(let outcome):
+        return finishLaunchGate(outcome, fleetKey: fleetKey, chatId: chatId)
+      case .pair:
+        phase = .pairing
+        if clock.now >= nextPair {
+          nextPair = clock.now.advanced(by: .seconds(3))
+          if lastPhase != phase { onPhase(phase); lastPhase = phase }
+          switch await pairRestingCloudMachine(fleetKey: fleetKey, name: name, waking: waking, waitsForStart: waking) {
+          case .started: paired = true
+          case .failed(let message): pairingFailure = message
+          case .skipped:
+            // Paired meanwhile (the project's auto-pairing), or not up yet.
+            paired = hasSavedFleetPairing(fleetKey)
+            if !paired { await AccountService.shared.loadMachines() }
+          }
+          continue
+        }
+      case .pin:
+        machineFleet?.markConnected(machineKey: fleetKey)
+        continue
+      case .waitForLink:
+        phase = .connecting
+      case .waitForList:
+        phase = .listing
+      }
+      if lastPhase != phase { onPhase(phase); lastPhase = phase }
+      try? await Task.sleep(for: .milliseconds(250))
+    }
+  }
+
+  /// The gate's last line: the outcome, and for a fleet computer what its
+  /// roster held (how many projects, whether one matched the tabs' project,
+  /// whether any project lists the chat).
+  private func finishLaunchGate(_ outcome: CloudLaunchConnectOutcome, fleetKey: String, chatId: String?) -> CloudLaunchConnectOutcome {
+    let roster = machineFleet?.connection(for: fleetKey)?.rosterProjects ?? []
+    let matched = listedRemoteReposForActiveProject().contains { $0.machineKey == fleetKey }
+    let anyProjectLists = chatId.map { id in roster.contains { $0.chats.contains { $0.id == id } } } ?? false
+    cloudServerLog.notice("cloud_launch connect=launched_computer outcome=\(outcome.traceName, privacy: .public) focused=\(fleetKey == self.focusedMachineKey, privacy: .public) roster_projects=\(roster.count, privacy: .public) tabs_project_matched=\(matched, privacy: .public) chat_in_roster=\(anyProjectLists, privacy: .public)")
+    if outcome != .ready {
+      CrashReporting.breadcrumb("cloud_launch", message: "connect_\(outcome.traceName)", data: [:])
+    }
+    return outcome
+  }
+
+  /// The account project a launch belongs to, by its origin (`host/owner/name`).
+  private func accountProject(forLaunchOrigin origin: String?) -> AccountProject? {
+    guard let origin = nonEmptyTrimmed(origin)?.lowercased() else { return nil }
+    return AccountProjectStore.shared.liveProjects.first { "\($0.host)/\($0.owner)/\($0.name)".lowercased() == origin }
+  }
+
+  /// The person tapped Open on a launch whose chat lists in another project:
+  /// the tabs open it. A computer the person focused lists its chats from its
+  /// own copy; a fleet computer's chats list in the account project's scope.
+  func openProjectOfLaunchedChat(accountProjectId: String, instanceId: String) {
+    guard let project = AccountProjectStore.shared.liveProjects.first(where: { $0.id == accountProjectId }) else { return }
+    if let accountKey = cloudServerInstances.first(where: { $0.id == instanceId })?.machineKey,
+       cloudFleetKey(accountMachineKey: accountKey) == focusedMachineKey {
+      let copyIds = Set(project.copies.filter { $0.machineKey == accountKey }.map(\.checkoutId))
+      if let copy = projects.first(where: { copyIds.contains($0.id) }) {
+        selectProject(copy, accountProjectId: project.id)
+        return
+      }
+    }
+    openAccountProjectScope(project.id)
   }
 
   /// Whether another online account machine maps to `fleetKey` (two
@@ -1464,11 +1595,11 @@ extension SyncService {
     }
   }
 
-  /// Whether the focused link's route is the computer `accountMachineKey`:
+  /// Whether a link's route `address` is the computer `accountMachineKey`:
   /// a relay route names its machine key; a direct route must be an address
   /// that computer published.
-  private func linkReaches(accountMachineKey: String) -> Bool {
-    guard let address = nonEmptyTrimmed(currentAddress) else { return false }
+  private func routeReaches(_ address: String?, accountMachineKey: String) -> Bool {
+    guard let address = nonEmptyTrimmed(address) else { return false }
     let key = accountMachineKey.lowercased()
     if syncIsFullWebSocketRoute(address) {
       return syncRelayMachineKey(from: address)?.split(separator: "/").last?.lowercased() == key
@@ -1483,6 +1614,8 @@ extension SyncService {
 
   /// How long a launch's new computer may take to answer its first connect.
   private static let launchedComputerConnectTimeout: Duration = .seconds(45)
+  /// How long its roster may take to list the chat once the link is live.
+  private static let launchedChatListTimeout: Duration = .seconds(15)
 
   /// A pull on Lanes or Work: the account's machines and ADE Cloud computers
   /// read again, so a computer made since the last look (from the web,
@@ -1850,5 +1983,109 @@ extension SyncService {
     var cloudKeys = Set(cloudServerInstances.compactMap { $0.machineKey?.lowercased() })
     for key in cloudAccountMachineKeys ?? [] { cloudKeys.insert(key.lowercased()) }
     return cloudKeys
+  }
+}
+
+// MARK: - Launch gate
+
+/// What the launch gate waits on now: the launch page's progress line.
+enum CloudLaunchConnectPhase: Equatable {
+  case reading
+  case pairing
+  case connecting
+  case listing
+}
+
+/// The account project a launch's chat belongs to, for the page's Open.
+struct CloudLaunchProjectRef: Equatable {
+  let accountProjectId: String
+  let name: String
+}
+
+/// How connecting a launch's new computer ended
+/// (`SyncService.connectLaunchedCloudComputer`). Each one but `ready` is a
+/// message and a button on the launch page.
+enum CloudLaunchConnectOutcome: Equatable {
+  /// The link reaches the computer and Work lists the chat (a lane launch:
+  /// the link reaches it).
+  case ready
+  /// The account's computers could not be read, and the last list does not have it.
+  case accountUnread
+  /// The account's computers were read without it: it was deleted.
+  case computerGone
+  /// Another live computer shares its id, or the link reached another computer.
+  case answersAsAnother
+  case pairingFailed(String)
+  /// No live link in time, or the computer rests.
+  case notAnswering
+  /// Live, and the chat did not list in time.
+  case notListed
+  /// Live, and the tabs show another project than the chat's.
+  case otherProject(CloudLaunchProjectRef)
+  /// The open was cancelled (the person left the page).
+  case cancelled
+
+  var traceName: String {
+    switch self {
+    case .ready: "ready"
+    case .accountUnread: "account_unread"
+    case .computerGone: "computer_gone"
+    case .answersAsAnother: "answers_as_another"
+    case .pairingFailed: "pairing_failed"
+    case .notAnswering: "not_answering"
+    case .notListed: "not_listed"
+    case .otherProject: "other_project"
+    case .cancelled: "cancelled"
+    }
+  }
+}
+
+/// One look at what the launch gate waits on.
+struct CloudLaunchGateLook: Equatable {
+  /// Another live account machine maps to the same fleet key.
+  var sharesFleetKey = false
+  /// The computer is the focused one: its own link carries it, with no pairing or pin.
+  var focused = false
+  /// A saved pairing for the fleet key.
+  var paired = false
+  var pairingFailure: String?
+  /// In the kept-connected set.
+  var pinned = false
+  var live = false
+  /// The live link's route is the launch's own computer.
+  var reachesAccountKey = false
+  /// Whether Work lists the chat in the tabs' project; nil for a lane launch
+  /// (no chat to list). Read once the link reaches the computer.
+  var chatListed: Bool?
+  /// Whether the tabs show the chat's project; nil when the chat's project is not known.
+  var tabsShowLaunchProject: Bool?
+  var launchProject: CloudLaunchProjectRef?
+}
+
+enum CloudLaunchGateStep: Equatable {
+  case pair
+  case pin
+  case waitForLink
+  case waitForList
+  case done(CloudLaunchConnectOutcome)
+}
+
+/// The launch gate's decision: what to do after one look. "Ready" needs a
+/// saved pairing, a pin, a live link that reaches the launch's computer and
+/// the chat listed in the tabs' project, in that order; live never counts
+/// while the pairing failed.
+enum CloudLaunchGate {
+  static func next(_ look: CloudLaunchGateLook, connectTimedOut: Bool, listTimedOut: Bool) -> CloudLaunchGateStep {
+    if look.sharesFleetKey { return .done(.answersAsAnother) }
+    if !look.focused {
+      if let failure = look.pairingFailure { return .done(.pairingFailed(failure)) }
+      if !look.paired { return connectTimedOut ? .done(.notAnswering) : .pair }
+      if !look.pinned { return .pin }
+    }
+    if !look.live { return connectTimedOut ? .done(.notAnswering) : .waitForLink }
+    if !look.reachesAccountKey { return .done(.answersAsAnother) }
+    guard let listed = look.chatListed, !listed else { return .done(.ready) }
+    if look.tabsShowLaunchProject == false, let project = look.launchProject { return .done(.otherProject(project)) }
+    return listTimedOut ? .done(.notListed) : .waitForList
   }
 }

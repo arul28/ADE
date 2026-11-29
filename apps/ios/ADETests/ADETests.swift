@@ -7725,6 +7725,59 @@ final class ADETests: XCTestCase {
     XCTAssertEqual(service.connectionState, .connected)
   }
 
+  /// A launch's ADE Cloud computer is a fleet machine. With no primary
+  /// saved, `loadProfile` never promotes its pairing (the fleet would drop
+  /// its link and its chats would list only from an open project); a
+  /// computer of the person's own is still picked, even when the cloud
+  /// pairing is newer.
+  @MainActor
+  func testLoadProfileNeverPromotesACloudPairingToPrimary() throws {
+    let profileKey = "ade.sync.hostProfile"
+    let profilesKey = "ade.sync.hostProfiles"
+    let seenKey = SyncService.seenCloudFleetKeysDefaultsKey
+    let seenBefore = UserDefaults.standard.stringArray(forKey: seenKey)
+    UserDefaults.standard.removeObject(forKey: profileKey)
+    UserDefaults.standard.removeObject(forKey: profilesKey)
+    // The phone saw this key as one of the account's cloud computers.
+    UserDefaults.standard.set(["machine:launch-cloud-host"], forKey: seenKey)
+    let database = makeDatabase(baseURL: makeTemporaryDirectory())
+    let service = SyncService(database: database)
+    func pairing(_ identity: String, updatedAt: String) -> HostConnectionProfile {
+      HostConnectionProfile(
+        hostIdentity: identity,
+        hostName: identity,
+        port: 8787,
+        authKind: "paired",
+        pairedDeviceId: "phone-1",
+        lastRemoteDbVersion: 0,
+        lastHostDeviceId: identity,
+        lastSuccessfulAddress: "127.0.0.1",
+        savedAddressCandidates: ["127.0.0.1"],
+        discoveredLanAddresses: [],
+        tailscaleAddress: nil,
+        updatedAt: updatedAt
+      )
+    }
+    let cloud = pairing("launch-cloud-host", updatedAt: "2026-11-29T10:00:00Z")
+    let own = pairing("own-mac", updatedAt: "2026-11-28T10:00:00Z")
+    defer {
+      service.clearReconnectProfileForTesting(cloud)
+      service.clearReconnectProfileForTesting(own)
+      database.close()
+      UserDefaults.standard.removeObject(forKey: profileKey)
+      UserDefaults.standard.removeObject(forKey: profilesKey)
+      UserDefaults.standard.set(seenBefore, forKey: seenKey)
+    }
+
+    service.configureReconnectProfileForTesting(cloud, token: "cloud-token")
+    UserDefaults.standard.removeObject(forKey: profileKey)
+    XCTAssertNil(service.loadProfile())
+
+    service.configureReconnectProfileForTesting(own, token: "own-token")
+    UserDefaults.standard.removeObject(forKey: profileKey)
+    XCTAssertEqual(service.loadProfile()?.hostIdentity, "own-mac")
+  }
+
   @MainActor
   func testSyncServiceHelloStampsWinningRouteSuccessState() throws {
     let profileKey = "ade.sync.hostProfile"
