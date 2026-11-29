@@ -74,3 +74,16 @@ export async function cloneOriginOf(db: D1Database, userId: string, stored: stri
 }
 
 const GITHUB_IDENTITY = /^github\.com\/[a-z0-9_.-]+\/[a-z0-9_.-]+$/;
+
+/**
+ * The vault scopes a repository's connections (Linear, Jira), its CTO copy and its secret names are read from, the
+ * first winning: the asked address first. Only an asker on the repository's current address (a live project with an
+ * id) also reads its older addresses: an old address may name a different repository now (GitHub gives an old name
+ * to whoever takes it), so it reads its own scope only. Null when `raw` names no repository.
+ */
+export async function connectionScopesOf(db: D1Database, userId: string, raw: string | null | undefined): Promise<string[] | null> {
+  const addresses = await repositoryAddresses(db, userId, raw);
+  if (!addresses) return null;
+  const [asked] = addresses.scopes;
+  return addresses.current && asked === `repo:${addresses.current}` ? addresses.scopes : [asked!];
+}
