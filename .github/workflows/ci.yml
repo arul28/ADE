@@ -977,6 +977,7 @@ jobs:
         if: matrix.group == 'desktop-platform'
         run: >-
           cd apps/desktop && npx vitest run
+          src/main/services/adeCloud/cloudPhonePack.test.ts
           src/main/services/appControl/appControlLaunchCommand.test.ts
           src/main/services/appControl/appControlService.test.ts
           src/main/services/shared/processExecution.test.ts
