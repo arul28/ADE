@@ -50,7 +50,8 @@ export const EXPECTED_OUTCOME_PATTERNS: readonly RegExp[] = [
   // Mac-only surfaces asked for before the runtime that owns them connected.
   /^(Mac Desktop is not available on this machine|iOS Simulator service is not available)\.$/,
   // A paired machine that is asleep, offline or stopped.
-  new RegExp(`Can't reach .+ it may be asleep or ${PRODUCT_NAME_PATTERN} may be stopped there`),
+  // "Can't reach X. It may be asleep, or …"; older builds wrote "Can't reach X — it may be asleep or …".
+  new RegExp(`Can't reach .+ [Ii]t may be asleep,? or ${PRODUCT_NAME_PATTERN} may be stopped there`),
   new RegExp(`${REMOTE_SERVICE_PATTERN} connection failed recently`),
   new RegExp(`${REMOTE_SERVICE_PATTERN} timed out waiting for method`),
   /Account Activity is reconnecting/,

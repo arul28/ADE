@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useState, type CSSProperties } from "react";
 import { CircleNotch } from "@phosphor-icons/react";
 import { SANS_FONT } from "../lanes/laneDesignTokens";
-import { extractError } from "../../lib/format";
+import { machineErrorText } from "../../lib/machineErrorText";
 import { isAdeAvailable } from "../../lib/adeAvailability";
 import type {
   RemoteRuntimeDoctorCheck,
@@ -113,7 +113,7 @@ export function ConnectionDoctorPanel({ machineId, machineName = null, connected
         setResult(next);
       } catch (err) {
         if (cancelled) return;
-        setError(extractError(err));
+        setError(machineErrorText(err));
       } finally {
         if (!cancelled) setLoading(false);
       }

@@ -20,7 +20,7 @@ import {
 import { openExternalUrl } from "../../lib/openExternal";
 import { rendererRuntimeTarget } from "../../lib/platform";
 import { showToast } from "../app/toast/toastStore";
-import { formatTime } from "../../lib/format";
+import { formatTime, ipcErrorMessage } from "../../lib/format";
 import { ModernRow, ModernRows, ModernSection, type SettingsTone } from "../settings/primitives";
 import { TailscaleMark } from "./MachineRoutes";
 import { Banner } from "../ui/notice";
@@ -95,7 +95,7 @@ async function runOpenTailscale(open: () => Promise<{ opened: boolean; message?:
     message = result.message ?? `${BRAND.NAME} couldn't open the Tailscale app.`;
   } catch (err) {
     failed = err;
-    message = err instanceof Error ? err.message : `${BRAND.NAME} couldn't open the Tailscale app.`;
+    message = ipcErrorMessage(err) || `${BRAND.NAME} couldn't open the Tailscale app.`;
   }
   showToast({
     tone: "error",

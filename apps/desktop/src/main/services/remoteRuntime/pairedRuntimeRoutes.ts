@@ -548,5 +548,5 @@ export function pairedRuntimeFailureMessage(
 }
 
 function pairedRuntimeUnreachableMessage(machine: string): string {
-  return `Can't reach ${machine} — it may be asleep or ${BRAND.NAME} may be stopped there.`;
+  return `Can't reach ${machine}. It may be asleep, or ${BRAND.NAME} may be stopped there.`;
 }

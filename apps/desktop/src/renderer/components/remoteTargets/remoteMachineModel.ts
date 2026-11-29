@@ -1,4 +1,5 @@
 import { extractError } from "../../lib/format";
+import { stripElectronErrorWrapper } from "../../../shared/codedError";
 import { updateTrackOfVersion, type UpdateTrack } from "../../../shared/updateTrack";
 import type {
   AdeAccountMachine,
@@ -553,10 +554,10 @@ export function formatRemoteTargetError(error: unknown): string {
   // `ade.remoteRuntime.getSshHostKeyTrust` first would leave a bare
   // `ECONNRESET` and incorrectly blame a paired ADE port.
   const raw = extractError(error).trim();
-  const message = raw
-    .replace(/^Error invoking remote method '[^']+':\s*/i, "")
-    .replace(/^Error:\s*/i, "")
-    .trim();
+  // The shared strip drops Electron's wrapper and the error's class name too
+  // ("PairedRuntimeTransportUnavailableError: Can't reach …"): every row,
+  // card and toast this feeds shows the sentence, never the class.
+  const message = stripElectronErrorWrapper(raw);
   // No word-boundary: camelCase IPC names embed `Ssh` without `\b` edges.
   const sshHint = /ssh|sshd|remote login/i.test(raw);
 
