@@ -27,6 +27,7 @@ import { deleteCloudLaneWithCheck } from "./deleteCloudLane";
 import { canDeleteIdleComputerAnyway, deleteIdleComputerAnyway, heldIdleEntry, heldIdleSentences } from "./cloudIdleHeld";
 import { forgetCloudComputerStatus, useCloudComputerStatus } from "./useCloudComputerStatus";
 import { cloudLanePendingPower, holdCloudLanePendingPower, useCloudLanePendingPower } from "./cloudLanePendingPower";
+import { useCloudLaneAwakeWatch } from "./cloudLaneAwakeWatch";
 import "../remoteTargets/cloudBrand.css";
 import "../remoteTargets/connections.css";
 import "./cloudLaneStatus.css";
@@ -136,6 +137,7 @@ export function CloudLaneHeaderButton({ laneId, turnRunning, runningKind = "chat
       ) : null}
       {sizing ? <CloudTierChangeDialog instanceId={computer.instanceId} laneName={name} onClose={() => setSizing(false)} /> : null}
       {settling ? <CloudLaneSettleWatch /> : null}
+      <CloudLaneAwakeWatch awake={power === "awake"} online={scope.isRemote && scope.online} />
     </>
   );
 }
@@ -148,6 +150,12 @@ export function CloudLaneHeaderButton({ laneId, turnRunning, runningKind = "chat
  */
 function CloudLaneSettleWatch() {
   useCloudMachines(true);
+  return null;
+}
+
+/** While the header shows its computer On: a stop by the server shows without a click (`cloudLaneAwakeWatch.ts`). */
+function CloudLaneAwakeWatch({ awake, online }: { awake: boolean; online: boolean }) {
+  useCloudLaneAwakeWatch(awake, online);
   return null;
 }
 
