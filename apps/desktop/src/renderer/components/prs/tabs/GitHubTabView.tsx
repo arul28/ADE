@@ -139,7 +139,8 @@ export type GitHubTabViewProps = {
 
 export function GitHubTabView({ chrome, list, detail }: GitHubTabViewProps) {
   const listHost = usePrsListHost();
-  const connectNeeded = Boolean(chrome.error && !list.hasSnapshot);
+  // A spent quota or an unreadable remote is no reason to connect GitHub again.
+  const connectNeeded = Boolean(chrome.error && chrome.error.kind === "failure" && !list.hasSnapshot);
 
   const detailContent = connectNeeded ? (
     <EmptyState title="GitHub" description={chrome.error?.text}>
@@ -422,7 +423,7 @@ function GitHubTabListColumn({
           layout="inline"
           style={{ margin: "6px 8px", flexShrink: 0 }}
           // A spent quota is a state, not a failure: the list keeps what it had.
-          model={{ id: "github-tab-error", tone: chrome.error.kind === "rate_limited" ? "warning" : "error", title: chrome.error.text }}
+          model={{ id: "github-tab-error", tone: chrome.error.kind === "failure" ? "error" : "warning", title: chrome.error.text }}
         />
       ) : null}
 

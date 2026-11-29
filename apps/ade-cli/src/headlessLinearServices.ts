@@ -11,7 +11,7 @@ import { createGithubAccountAppCredential } from "../../desktop/src/main/service
 import { ACCOUNT_SCOPE_ALL } from "../../desktop/src/shared/accountSettingsScope";
 import { GITHUB_CONNECT_MODE_SETTING_KEY } from "../../desktop/src/shared/githubConnectMode";
 import { createGithubSessionEnv, readOwnEnvironmentGithubToken } from "../../desktop/src/main/services/github/githubSessionEnv";
-import { peekGithubRepoOwnerFromGitConfig } from "../../desktop/src/main/services/github/gitConfigOrigin";
+import { peekGithubRepoOwnerFromGitConfig, readOriginUrlFromGitConfig } from "../../desktop/src/main/services/github/gitConfigOrigin";
 import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
@@ -665,7 +665,58 @@ const ghAuthTokenCache = createExpiringPromiseCache<GhAuthTokenResult>({
  * `git remote get-url` each time. Without a readable config file it keeps the
  * short window.
  */
-async function readGitOriginAsync(projectRoot: string): Promise<string | null> {
+async function readGitOriginAsync(projectRoot: string, logger?: Pick<Logger, "warn">): Promise<string | null> {
+  return (await readGitOriginStateAsync(projectRoot, logger)).url;
+}
+
+/**
+ * The origin git last named for each project folder. A git
+ * that failed or timed out says nothing about the remote, so this stands until
+ * git answers again.
+ */
+const lastKnownOriginByRepo = new Map<string, string>();
+const LAST_KNOWN_ORIGINS_MAX = 64;
+const originReadFailureWarned = new Set<string>();
+
+/**
+ * Where the origin URL came from:
+ * - `known`: the git config file named a GitHub URL, or git answered (with an
+ *   origin, or saying there is none).
+ * - not `known`: git failed or timed out and nothing was known before; `url` is
+ *   then whatever the config file says (it may be an `insteadOf` alias), or null.
+ */
+type GitOriginRead = { url: string | null; known: boolean };
+
+/** Git answered "no origin" (rather than failing): the repository really has none. */
+function gitSaysNoOrigin(result: { exitCode: number; stderr: string; timedOut?: boolean }): boolean {
+  return !result.timedOut && /no such remote|not a git repository/i.test(result.stderr);
+}
+
+/**
+ * 1. The git config file, with no process started (as the desktop's
+ *    `detectOrigin` does): a GitHub URL there is the answer.
+ * 2. Otherwise `git remote get-url origin`, which applies `insteadOf` rewrites
+ *    and includes the file cannot show.
+ * 3. A git that fails or times out (a loaded machine) keeps the last origin
+ *    known for the repository: "no origin" only when git says so.
+ */
+async function readGitOriginStateAsync(projectRoot: string, logger?: Pick<Logger, "warn">): Promise<GitOriginRead> {
+  const configUrl = readOriginUrlFromGitConfig(projectRoot);
+  // The project's own folder, not its common git dir: finding that can start
+  // git, which is what may be timing out.
+  const repoKey = path.resolve(projectRoot);
+  const remember = (url: string): void => {
+    lastKnownOriginByRepo.delete(repoKey);
+    lastKnownOriginByRepo.set(repoKey, url);
+    if (lastKnownOriginByRepo.size > LAST_KNOWN_ORIGINS_MAX) {
+      lastKnownOriginByRepo.delete(lastKnownOriginByRepo.keys().next().value!);
+    }
+  };
+  if (configUrl && githubRepoRefFromRemoteUrl(configUrl)) {
+    remember(configUrl);
+    originReadFailureWarned.delete(repoKey);
+    return { url: configUrl, known: true };
+  }
   const configKey = await repoConfigFileKey(projectRoot);
   const result = await runGitRepoCached(
     ["remote", "get-url", "origin"],
@@ -674,8 +725,24 @@ async function readGitOriginAsync(projectRoot: string): Promise<string | null> {
       ? { key: `remote-url:origin:${configKey}`, cacheClass: "stable" }
       : { key: "remote-url:origin", cacheClass: "volatile" },
   );
-  const remote = result.exitCode === 0 ? result.stdout.trim() : "";
-  return remote || null;
+  if (result.exitCode === 0 || gitSaysNoOrigin(result)) {
+    const remote = result.exitCode === 0 ? result.stdout.trim() : "";
+    if (remote) remember(remote);
+    else lastKnownOriginByRepo.delete(repoKey);
+    originReadFailureWarned.delete(repoKey);
+    return { url: remote || null, known: true };
+  }
+  const kept = lastKnownOriginByRepo.get(repoKey) ?? null;
+  if (!originReadFailureWarned.has(repoKey)) {
+    originReadFailureWarned.add(repoKey);
+    // No path or URL: only what happened to git.
+    logger?.warn("github.origin_read_failed", {
+      exitCode: result.exitCode,
+      timedOut: result.timedOut === true,
+      keptLastKnown: kept != null,
+    });
+  }
+  return kept ? { url: kept, known: true } : { url: configUrl, known: false };
 }
 
 async function repoConfigFileKey(projectRoot: string): Promise<string | null> {
@@ -2212,12 +2279,15 @@ export function createHeadlessGitHubService(
     forceRefresh: boolean,
     generation: number,
   ): Promise<HeadlessGitHubStatus> => {
-    const [origin, inventory] = await Promise.all([
-      readGitOriginAsync(projectRoot),
+    const [originRead, inventory] = await Promise.all([
+      readGitOriginStateAsync(projectRoot, logger),
       readCredentialInventoryAsync(),
     ]);
+    const origin = originRead.url;
     const repo = await resolveGithubRepoRef(origin ?? "");
     const hasOrigin = Boolean(origin);
+    // Git could not say just now: a PR list keeps what it read last.
+    const originUnknown = !originRead.known && !repo;
     const inventoryFailuresBySource = new Map(
       inventory.failures.map((failure) => [failure.source, failure] as const),
     );
@@ -2260,6 +2330,7 @@ export function createHeadlessGitHubService(
           ...cachedStatus,
           repo,
           hasOrigin,
+          originUnknown,
           patTokenStored: inventory.patTokenStored,
           credentialStoreUnreadable: inventory.credentialStoreUnreadable,
           ghCliPath: inventory.ghCliPath ?? cachedStatus.ghCliPath,
@@ -2311,6 +2382,7 @@ export function createHeadlessGitHubService(
           tokenType: "unknown",
           repo,
           hasOrigin,
+          originUnknown,
           userLogin: null,
           scopes: [],
           ghCliPath: inventory.ghCliPath,
@@ -2405,6 +2477,7 @@ export function createHeadlessGitHubService(
           tokenType: validated.tokenType,
           repo,
           hasOrigin,
+          originUnknown,
           userLogin: validated.userLogin,
           scopes: validated.scopes,
           ghCliPath: inventory.ghCliPath,
@@ -2455,6 +2528,7 @@ export function createHeadlessGitHubService(
         tokenType: getTokenType(primaryCandidate.token),
         repo,
         hasOrigin,
+        originUnknown,
         userLogin: null,
         scopes: [],
         ghCliPath: inventory.ghCliPath,

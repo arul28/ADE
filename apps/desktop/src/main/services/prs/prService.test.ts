@@ -1822,6 +1822,33 @@ describe("prService.getGithubSnapshot", () => {
     );
   });
 
+  it("keeps one row per PR when its repository was renamed since the projection was kept", async () => {
+    // The remote still names the old repository; GitHub answers under the new
+    // one. The PR's node id is the same under both names.
+    const githubService = makeGithubService({
+      getStatus: vi.fn(async () => makeGithubStatus()),
+      apiRequest: vi.fn(async () => ({
+        data: [makeGitHubPull({
+          number: 404,
+          node_id: "PR_node404",
+          title: "Live under the new name",
+          updated_at: "2026-05-03T00:00:00Z",
+          base: { ref: "main", repo: { owner: { login: REPO.owner }, name: "renamed-repo" } },
+        })],
+      })),
+    });
+    const db = makeMockDb();
+    db.all.mockImplementation((sql: string) =>
+      String(sql).includes("from github_pr_projections") ? [makeGithubProjectionRow({ title: "Kept under the old name" })] : []);
+    const { service } = buildService({ db, githubService, laneService: makeLaneService([]) });
+
+    const snapshot = await service.getGithubSnapshot({ force: true });
+
+    expect(snapshot.repoPullRequests.map((item) => [item.id, item.repoName, item.title])).toEqual([
+      ["PR_node404", "renamed-repo", "Live under the new name"],
+    ]);
+  });
+
   it("caps initial closed-history fetches and reports when more history may exist", async () => {
     const githubService = makeGithubService({
       getStatus: vi.fn(async () => makeGithubStatus()),

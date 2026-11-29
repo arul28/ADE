@@ -159,6 +159,7 @@ import { createMergeStateGraphqlBrake } from "./mergeStateGraphqlBrake";
 import { setBounded } from "../../../shared/boundedMap";
 import { isGithubServiceUnavailable } from "../../../shared/githubServiceHealth";
 import { AdeExpectedError, carryExpected, markExpected } from "../../../shared/expectedError";
+import { GITHUB_ORIGIN_UNKNOWN_MESSAGE } from "../../../shared/githubRemote";
 import { isOfflineFetchError } from "../../../shared/sentry/expectedFailure";
 import { githubAuthFailureKindOf, isTransientGithubProbeFailure } from "../github/githubRateLimit";
 import { joinGithubRead, type GithubWatchedRead } from "../github/githubReadWatch";
@@ -9689,7 +9690,20 @@ export function createPrService({
     for (const item of liveItems) {
       byKey.set(repoPrKey(item.repoOwner, item.repoName, item.githubPrNumber), item);
     }
-    return Array.from(byKey.values()).sort((left, right) => {
+    // One row per PR. A renamed repository (or a remote still on the old name)
+    // gives the same PR two coordinates: GitHub's live answer names the new
+    // repository, a projection kept from before the rename names the old one.
+    // The node id is the PR either way: a kept row gives way to a live row (or
+    // an earlier kept row) with the same id. A live row is never dropped.
+    const live = new Set(liveItems);
+    const liveNodeIds = new Set(liveItems.map((item) => item.id));
+    const keptIds = new Set<string>();
+    return Array.from(byKey.values()).filter((item) => {
+      if (live.has(item)) return true;
+      if (liveNodeIds.has(item.id) || keptIds.has(item.id)) return false;
+      keptIds.add(item.id);
+      return true;
+    }).sort((left, right) => {
       const diff = parseIsoMs(right.updatedAt) - parseIsoMs(left.updatedAt);
       return diff !== 0 ? diff : left.githubPrNumber - right.githubPrNumber;
     });
@@ -9915,6 +9929,13 @@ export function createPrService({
   const getGithubSnapshot = async (options: GithubSnapshotOptions = {}): Promise<GitHubPrSnapshot> => {
     const force = options?.force === true;
     const githubStatus = await requireGithubSnapshotAuth();
+    // Git could not read the origin just now (a timeout on a loaded machine):
+    // that is not "no repository". Nothing is dropped or replaced: the caller
+    // keeps the list it has and says why, as for a refused read. A repository
+    // whose origin really went away has `originUnknown` unset, and updates.
+    if (!githubStatus.repo && githubStatus.originUnknown) {
+      throw markExpected(new Error(GITHUB_ORIGIN_UNKNOWN_MESSAGE), "environment");
+    }
     if (cachedGithubSnapshot && !githubSnapshotMatchesStatus(cachedGithubSnapshot, githubStatus)) {
       invalidateGithubSnapshotCache();
     }

@@ -636,6 +636,13 @@ export type GitHubStatus = {
   // from `repo != null`, which is only true for GitHub origins. The Publish
   // CTA must hide for non-GitHub origins or it dead-ends in remote_already_exists.
   hasOrigin: boolean;
+  /**
+   * True when `repo` is null only because the origin could not be read just
+   * now (git failed or timed out, with nothing known before). The repository
+   * may well be on GitHub: a PR list must keep what it read last, not blank.
+   * Optional: older runtimes never send it.
+   */
+  originUnknown?: boolean;
   userLogin: string | null;
   scopes: string[];
   ghCliPath: string | null;
