@@ -11,6 +11,7 @@ import {
   prepareCursorAgentSkillShim,
   resolveCursorAgentSkillDirs,
 } from "./cursorAgentSkillShim";
+import { resolveDefaultAdeHome } from "../../../shared/adeDirNames";
 
 function writeSkill(root: string, name: string, body: string): void {
   const dir = path.join(root, name);
@@ -179,13 +180,13 @@ describe("cursorAgentSkillShimRoot", () => {
     expect(laneA).toBe(laneAAgain);
   });
 
-  it("falls back to <home>/.ade", () => {
+  it("falls back to the default home (<home>/.daex, or .ade until it moves)", () => {
     const root = cursorAgentSkillShimRoot({
       env: {} as NodeJS.ProcessEnv,
       laneWorktreePath: "/repo/.ade/worktrees/lane-1",
     });
     expect(path.dirname(root)).toBe(
-      path.join(os.homedir(), ".ade", "agent-skill-shims", "cursor"),
+      path.join(resolveDefaultAdeHome(null, os.homedir()), "agent-skill-shims", "cursor"),
     );
   });
 });

@@ -23,6 +23,7 @@ import {
 } from "./cursorSdkPool";
 import { CURSOR_SDK_ONESHOT_POLICY } from "./cursorSdkPolicy";
 import { buildPackagedRuntimeNodeModulePaths } from "../runtime/packagedNodePath";
+import { resolveProjectAdeDir } from "../../../shared/adeDirNames";
 
 const forkMock = vi.hoisted(() => vi.fn());
 
@@ -391,7 +392,7 @@ describe("Cursor SDK pool paths", () => {
     });
 
     expect(paths.userHomeDir).toBe(userHomeDir);
-    expect(paths.cacheRoot).toContain(path.join(projectRoot, ".ade", "cache", "cursor-sdk"));
+    expect(paths.cacheRoot).toContain(path.join(resolveProjectAdeDir(projectRoot), "cache", "cursor-sdk"));
     expect(paths.stateRoot).toBe(path.join(paths.cacheRoot, "state"));
   });
 

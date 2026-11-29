@@ -18,6 +18,7 @@ import { markExpected } from "../../../../desktop/src/shared/expectedError";
 import { BRAND } from "../../../../desktop/src/shared/brand";
 import { ADE_CLI_COMMAND_NAMES, ADE_CLI_NAME_SOURCE } from "../../../../desktop/src/shared/cliCommandNames";
 import { PRODUCT_NAME_PATTERN } from "../../../../desktop/src/shared/brandNames";
+import { ADE_ALPHA_HOME_NAME, ADE_DIR_NAME, LEGACY_ADE_ALPHA_HOME_NAME, LEGACY_ADE_DIR_NAME } from "../../../../desktop/src/shared/adeDirNames";
 const LOCK_VERSION = 1;
 
 export type SyncHostSingletonOwner = {
@@ -1035,7 +1036,16 @@ export function assertNoSyncHostSingletonConflict(deps: SyncHostSingletonDeps = 
  */
 function adeHomeComparisonKey(value: string, platform: NodeJS.Platform = process.platform): string {
   const resolved = path.resolve(value);
-  return platform === "win32" || platform === "darwin" ? resolved.toLowerCase() : resolved;
+  // DAEX-WINDOW: `~/.daex` and `~/.ade` (its link, or the home before it
+  // moved) are one home, so an owner recorded under either name is this
+  // channel's. Alpha stays apart. Drop the fold when the window ends.
+  const base = path.basename(resolved);
+  const folded = base === ADE_DIR_NAME
+    ? path.join(path.dirname(resolved), LEGACY_ADE_DIR_NAME)
+    : base === ADE_ALPHA_HOME_NAME
+      ? path.join(path.dirname(resolved), LEGACY_ADE_ALPHA_HOME_NAME)
+      : resolved;
+  return platform === "win32" || platform === "darwin" ? folded.toLowerCase() : folded;
 }
 
 export function isSameChannelSyncHostOwner(

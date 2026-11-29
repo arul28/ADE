@@ -525,7 +525,7 @@ describe("extra provider quota polls", () => {
 
   it("looks for OpenCode's auth.json where OpenCode keeps its data, ADE's owned store first", () => {
     const adeAuth = (home: string) =>
-      path.join(home, ".ade", "opencode-runtime", "xdg-v1", "data", "opencode", "auth.json");
+      path.join(home, ".daex", "opencode-runtime", "xdg-v1", "data", "opencode", "auth.json");
     expect(openCodeAuthPaths({ homeDir: "/home/ada", platform: "linux", env: {} })).toEqual([
       adeAuth("/home/ada"),
       path.join("/home/ada", ".local", "share", "opencode", "auth.json"),
