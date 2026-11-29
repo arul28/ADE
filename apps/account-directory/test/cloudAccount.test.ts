@@ -5234,6 +5234,78 @@ describe("ADE Cloud without a computer", () => {
     expect(harness.rows("select instance_id from cloud_computers where instance_id = ? and deleted_at is null", instanceId)).toHaveLength(alive);
   });
 
+  const v3 = { [CLOUD_PRICING_HEADER]: CLOUD_PRICING_VERSION };
+  // A continue's computer takes its lane off the lanes without a computer when it is made. Every delete of it by
+  // its launch (before the lane's chat reached it) puts the lane back, with what the next continue starts from.
+  it.each<[string, (launchId: string) => Promise<void>]>([
+    ["the person cancels the message that started it", async () => {
+      expect((await harness.send(OWNER, "DELETE", "/cloud/chats/key-gone/c1/messages/m1")).status).toBe(200);
+    }],
+    ["the person cancels the launch", async (launchId) => {
+      expect((await harness.send(OWNER, "DELETE", `/cloud/launches/${launchId}`)).status).toBe(200);
+    }],
+    ["its computer never signs in", async (launchId) => {
+      harness.exec("update cloud_launches set state = 'joining', join_expires_at = 0 where launch_id = ?", launchId);
+      await failUnjoinedLaunches(harness.env, { provider: createCloudProvider("provider-key"), now: clock });
+    }],
+    ["its provider sign-in wait stalls", async (launchId) => {
+      harness.exec("update cloud_launches set state = 'waiting_for_sign_in', updated_at = 0 where launch_id = ?", launchId);
+      await failUnjoinedLaunches(harness.env, { provider: createCloudProvider("provider-key"), now: clock });
+    }],
+    ["it failed with its computer left, and the tick deletes it", async (launchId) => {
+      harness.exec("update cloud_launches set state = 'failed', error = ? where launch_id = ?", CLOUD_LAUNCH_SIGN_IN_TIMED_OUT, launchId);
+      await failUnjoinedLaunches(harness.env, { provider: createCloudProvider("provider-key"), now: clock });
+    }],
+    ["it was cancelled with its computer left, and the tick deletes it", async (launchId) => {
+      harness.exec("update cloud_launches set state = 'cancelled' where launch_id = ?", launchId);
+      await failUnjoinedLaunches(harness.env, { provider: createCloudProvider("provider-key"), now: clock });
+    }],
+    ["a Retry makes it a new computer, then the person cancels that", async (launchId) => {
+      const stored = harness.row("select request_json from cloud_launches where launch_id = ?", launchId) as { request_json: string };
+      harness.exec("update cloud_launches set state = 'failed', error = 'It failed.' where launch_id = ?", launchId);
+      // The provider never gives the Retry's computer the id of the one it deleted (the fake would reuse it).
+      const failedId = String(harness.row("select instance_id from cloud_launches where launch_id = ?", launchId).instance_id);
+      const inner = harness.net.fetchStub;
+      vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+        const answer = await inner(input, init);
+        if (init?.method === "DELETE" && String(input).endsWith(`/instances/${failedId}`)) harness.net.instances.set(failedId, { id: failedId, status: "deleted", type: "default", metadata: {} });
+        return answer;
+      });
+      expect((await harness.send(OWNER, "POST", "/cloud/launches", { ...JSON.parse(stored.request_json), retry: true }, v3)).status).toBeLessThan(300);
+      // The Retry's computer holds the lane: one row at most, none while it lives.
+      expect(harness.rows("select lane_id from cloud_lanes_without_computer where user_id = ?", OWNER)).toEqual([]);
+      expect((await harness.send(OWNER, "DELETE", `/cloud/launches/${launchId}`)).status).toBe(200);
+    }],
+  ])("a continue launch whose computer its launch deletes keeps the lane for the next continue: %s", async (_name, end) => {
+    harness.env.CLERK_SECRET_KEY = "sk_test";
+    harness.env.CLOUD_LAUNCH_JOIN_KEY = "join-key-test";
+    harness.insert("cloud_settings", { key: "template_version", value: "ade@3", updated_at: NOW });
+    seedAccount(harness, OWNER);
+    // The lane's computer was freed: its row closed (its lane facts cleared), its lane kept at Medium on its pushed branch.
+    seedComputer(harness, { machine_key: "key-gone", lane_id: LANE, lane_name: "Fix the login page", lane_project_origin: "https://github.com/acme/widgets", lane_branch: "ade/fix-login" });
+    expect((await savePart(INSTANCE, "key-gone", 1, "{}\n")).status).toBe(200);
+    harness.exec(`update cloud_computers set deleted_at = ?, status = 'deleted', lane_id = null, lane_name = null, lane_project_origin = null, lane_branch = null
+      where instance_id = ?`, NOW, INSTANCE);
+    const kept = { lane_name: "Fix the login page", project_origin: "https://github.com/acme/widgets", branch_ref: "ade/fix-login", type: "default", cpu: 4, memory_gb: 8 };
+    harness.insert("cloud_lanes_without_computer", { user_id: OWNER, lane_id: LANE, ...kept, reason: "freed", former_instance_id: INSTANCE, former_machine_key: "key-gone", created_at: NOW });
+    const keptRow = () => harness.rows("select lane_name, project_origin, branch_ref, type, cpu, memory_gb, former_machine_key from cloud_lanes_without_computer where user_id = ? and lane_id = ?", OWNER, LANE);
+
+    const sent = await harness.send(OWNER, "POST", "/cloud/chats/key-gone/c1/messages", { messageId: "m1", text: "Go on." }, v3);
+    expect(sent.status).toBe(201);
+    const { wake } = (await sent.json()) as { wake: { launchId: string } };
+    expect([harness.row("select size_id from cloud_launches where launch_id = ?", wake.launchId).size_id, keptRow()]).toEqual(["medium", []]);
+
+    await end(wake.launchId);
+    expect(harness.rows("select instance_id from cloud_computers where user_id = ? and deleted_at is null", OWNER)).toEqual([]);
+    // The origin as the continue's computer holds it (normalized, as every computer's).
+    expect(keptRow()).toEqual([{ ...kept, project_origin: "github.com/acme/widgets", former_machine_key: "key-gone" }]);
+    // The next send continues on the lane's branch, at its size.
+    const next = await harness.send(OWNER, "POST", "/cloud/chats/key-gone/c1/messages", { messageId: "m2", text: "And this." }, v3);
+    const { wake: again } = (await next.json()) as { wake: { launchId: string } };
+    const launch = harness.row("select size_id, request_json from cloud_launches where launch_id = ?", again.launchId) as { size_id: string; request_json: string };
+    expect([next.status, launch.size_id, JSON.parse(launch.request_json).lane]).toEqual([201, "medium", expect.objectContaining({ id: LANE, name: "Fix the login page", existingBranch: "ade/fix-login" })]);
+  });
+
   it("a message's file reaches the computer that runs it: read from its upload, kept as long as the message can wait, and brought to a new computer", async () => {
     harness.env.CLERK_SECRET_KEY = "sk_test";
     harness.env.CLOUD_LAUNCH_JOIN_KEY = "join-key-test";

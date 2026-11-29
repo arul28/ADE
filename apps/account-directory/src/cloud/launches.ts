@@ -92,7 +92,7 @@ import { createAnswerOf, type CreateComputerExtras, type CreateComputerOutcome }
 import { launchChannel, readUpdateChannel, readUpdateTargets } from "./updates";
 import { MAC_SIZE, isMacRow, macStateForClient, macsStoppedByPerson } from "./macProvider";
 import { macReaches } from "./macSwitch";
-import { markKeepLaneStatement } from "./lanesWithoutComputer";
+import { markKeepLaneStatement, unmarkKeepLaneStatement } from "./lanesWithoutComputer";
 import type { ServerGitCheck } from "./accountVault";
 // A cycle (chatMessages imports this file); only called at request time.
 import { carryLaunchMessagesToChat } from "./chatMessages";
@@ -1636,6 +1636,7 @@ async function deleteLaunchComputer(
     logCloud("cloud.launch_delete_refused_kept", { launchId: row.launch_id, instanceId: computer.instance_id, reason: why.reason });
     return "not_its";
   }
+  const laneMarked = await markContinuedLaneKept(env, row, computer);
   try {
     await deleteComputer(env, provider, computer, why, now);
     return "deleted";
@@ -1651,10 +1652,35 @@ async function deleteLaunchComputer(
       // Gone for the person already, as a deleted one is.
       return "deleted";
     }
-    if (!owe) throw error;
+    if (!owe) {
+      // The computer stays: its lane is not kept for it (a later delete of it marks again).
+      if (laneMarked) await unmarkKeepLaneStatement(env, computer.instance_id).run();
+      throw error;
+    }
     await markDeleteOwed(env, provider, row, computer, why, now, error);
     return "owed";
   }
+}
+
+/**
+ * A continue launch's computer, about to be deleted by the launch (its cancel, a Retry, a join or sign-in that
+ * never finished, the failed-continue sweep): it took the lane from the lanes without a computer (its adoption
+ * ended that row, `adoptionStatements`) but never got the lane's chat. Marked to keep the lane again, so the
+ * delete's close writes the lane's row back (`keepLaneStatement`, in the same batch as the close) with the branch
+ * and shape the next continue starts from. Written before the provider's delete, as every keep is, so a close
+ * after a crash keeps it too. True when it marked.
+ */
+async function markContinuedLaneKept(env: CloudEnv, row: LaunchRow, computer: ComputerRow): Promise<boolean> {
+  if (!row.continue_chat_id || !row.lane_id) return false;
+  const facts = {
+    laneId: computer.lane_id ?? row.lane_id,
+    laneName: computer.lane_name ?? row.lane_name,
+    projectOrigin: computer.lane_project_origin ?? row.project_origin,
+    branch: computer.lane_branch ?? continuedBranchOf(row),
+  };
+  if (!facts.laneId || !facts.laneName) return false;
+  await markKeepLaneStatement(env, computer, facts, "freed").run();
+  return true;
 }
 
 /** How long an owed delete's free time may run before the meter would start again: never in practice (it is reported long before). */
@@ -2490,13 +2516,7 @@ export async function failUnjoinedLaunches(
       }
       const computer = await ownedComputer(env, row.user_id, row.instance_id!);
       if (!computer) continue;
-      const facts = {
-        laneId: computer.lane_id ?? row.lane_id,
-        laneName: computer.lane_name ?? row.lane_name,
-        projectOrigin: computer.lane_project_origin ?? row.project_origin,
-        branch: computer.lane_branch ?? continuedBranchOf(row),
-      };
-      if (facts.laneId && facts.laneName) await markKeepLaneStatement(env, computer, facts, "freed").run();
+      await markContinuedLaneKept(env, row, computer);
       await deleteComputer(env, provider, computer, { who: "launch_continue", reason: "launch_continue_failed" }, now);
       logCloud("cloud.launch_continue_failed_lane_kept", { userId: row.user_id, launchId: row.launch_id, instanceId: row.instance_id });
     } catch (error) {
