@@ -1,5 +1,9 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { CloudApiError } from "../../../../desktop/src/shared/cloudApiClient";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { repositoryKeysOnThisComputer } from "../projects/accountProjectAliases";
 import { createKeptLaneRestores, type KeptLaneRestoreProject } from "./keptLaneRestore";
 
 /**
@@ -30,7 +34,10 @@ describe("kept lane restore", () => {
    */
   type CliBox = "not found" | "deleted" | "still there" | "a failed read";
   const CLI_BOX = "boxid12345";
-  const setup = (options: { laneFails?: boolean; chatFailsOnce?: string; alsoOnAnotherMachine?: boolean; asleep?: Asleep; cliOn?: CliBox } = {}) => {
+  const setup = (options: {
+    laneFails?: boolean; chatFailsOnce?: string; alsoOnAnotherMachine?: boolean; asleep?: Asleep; cliOn?: CliBox;
+    originUrl?: string; keptOrigin?: string; provedRepositoryKeys?: (own: string) => readonly string[];
+  } = {}) => {
     const steps: string[] = [];
     const here = new Set<string>();
     const asleep = options.asleep ?? null;
@@ -71,7 +78,7 @@ describe("kept lane restore", () => {
         keptOnServer = true;
         return {};
       },
-      lanesWithoutComputer: async () => (keptOnServer ? [kept] : []),
+      lanesWithoutComputer: async () => (keptOnServer ? [{ ...kept, projectOrigin: options.keptOrigin ?? kept.projectOrigin }] : []),
       laneBackups: async () => [],
       savedChats: async () => ({ chats: [...copies.keys()].map(row), nextCursor: null }),
       savedSessions: async () => ({ sessions: options.cliOn ? [cliCopy] : [], nextCursor: null }),
@@ -94,7 +101,7 @@ describe("kept lane restore", () => {
     };
     const project: KeptLaneRestoreProject = {
       projectRoot: "/work/widgets",
-      originUrl: "git@github.com:acme/widgets.git",
+      originUrl: options.originUrl ?? "git@github.com:acme/widgets.git",
       restoreLane: async () => {
         steps.push("lane");
         if (options.laneFails) throw new Error("This computer can't get the commits the lane's saved work builds on from GitHub.");
@@ -123,6 +130,7 @@ describe("kept lane restore", () => {
       api: async () => api as never,
       machineKey: () => MINE,
       logger: { info: () => {}, warn: () => {} },
+      provedRepositoryKeys: options.provedRepositoryKeys,
     });
     // The job runs on after `start` answers; every fake answers at once, so a few turns of the loop end it.
     const finished = async (restoreId: string) => {
@@ -185,6 +193,38 @@ describe("kept lane restore", () => {
     expect(record.state).toBe("failed");
     expect(record.chats.map((chat) => [chat.chatId, chat.state])).toEqual([["c1", "restored"], ["c2", "restored"], ["c3", "failed"]]);
     expect([steps.filter((step) => step.startsWith("forget")), keptOnServer()]).toEqual([[], true]);
+  });
+
+  // acme/widgets became acme/gadgets (id 42): the account's list holds both
+  // addresses. Only this machine's own GitHub lookup of a checkout's address
+  // proves it; a new repository (id 77) can take the old name.
+  it.each([
+    { label: "a checkout of the renamed repository takes a lane kept under the old address", keptOrigin: "https://github.com/acme/widgets.git", originUrl: "git@github.com:acme/gadgets.git", lookups: { WIDGETS: 42, GADGETS: 42 }, comes: true },
+    { label: "a new repository that took the old address is refused a lane kept under the current one", keptOrigin: "https://github.com/acme/gadgets.git", originUrl: "git@github.com:acme/widgets.git", lookups: { WIDGETS: 77 }, comes: false },
+    { label: "a fork with the same name is refused", keptOrigin: "https://github.com/acme/widgets.git", originUrl: "git@github.com:someone/widgets.git", lookups: { FORK: 99 }, comes: false },
+  ])("$label", async ({ keptOrigin, originUrl, lookups, comes }) => {
+    const keyOf: Record<string, string> = { WIDGETS: "repo:github.com/acme/widgets", GADGETS: "repo:github.com/acme/gadgets", FORK: "repo:github.com/someone/widgets" };
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "ade-kept-lane-renamed-"));
+    const found = (repoId: number) => ({ status: "found", repoId, checkedAt: Date.now() - 60_000, foundAt: Date.now() - 60_000, failures: 0, nextAt: Date.now() + 3_600_000 });
+    fs.writeFileSync(path.join(home, "account-projects.json"), JSON.stringify({
+      version: 1, userId: "user-1", cursor: 1,
+      projects: { ap_1: {
+        id: "ap_1", host: "github.com", repoId: 42, repoKey: keyOf.GADGETS, owner: "acme", name: "gadgets", defaultBranch: null, addedAt: 0,
+        removedAt: null, mergedInto: null, aliases: [keyOf.WIDGETS, keyOf.GADGETS], copies: [],
+      } },
+      firstFill: null, fills: {}, published: null, publishFailures: null, mainCheckouts: [],
+      repoLookups: Object.fromEntries(Object.entries(lookups).map(([name, id]) => [keyOf[name]!, found(id)])),
+    }));
+    vi.stubEnv("ADE_HOME", home);
+    try {
+      const { store, project, finished } = setup({ originUrl, keptOrigin, provedRepositoryKeys: (own) => repositoryKeysOnThisComputer(own, "user-1").read });
+      expect((await store.preview(project, { laneId: LANE })).hasRepository).toBe(comes);
+      if (comes) expect((await finished((await store.start(project, { laneId: LANE })).restoreId)).state).toBe("completed");
+      else await expect(store.start(project, { laneId: LANE })).rejects.toThrow(/isn't the lane's repository/);
+    } finally {
+      vi.unstubAllEnvs();
+      fs.rmSync(home, { recursive: true, force: true });
+    }
   });
 
   it("restores no chat and forgets nothing when the lane can't come in", async () => {

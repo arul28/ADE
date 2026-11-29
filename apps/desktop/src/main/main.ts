@@ -474,6 +474,7 @@ import { createAutomationService } from "./services/automations/automationServic
 import { createAutomationPlannerService } from "./services/automations/automationPlannerService";
 import { createAutomationSecretService } from "./services/automations/automationSecretService";
 import { createProjectSecretService } from "./services/secrets/projectSecretService";
+import { sameRepository } from "../shared/repositoryAliases";
 import { initApiKeyStore, saveOfferedApiKey } from "./services/ai/apiKeyStore";
 import { createAutomationIngressService, createKvIngressCursorStore } from "./services/automations/automationIngressService";
 import { createLinearAccessTokenGetter, createLinearIngressService } from "./services/automations/linearIngressService";
@@ -11286,7 +11287,8 @@ app.whenReady().then(async () => {
       }
       const binding = windowProjectBindings.get(win.id);
       if (!binding || (savedTargetId != null && binding.targetId === savedTargetId)) return false;
-      if (projectKey && normalizeGitRemoteIdentity(binding.gitOriginUrl ?? null) === projectKey) return true;
+      // Its origin may be an earlier or later address of the same account project (a rename).
+      if (projectKey && sameRepository(normalizeGitRemoteIdentity(binding.gitOriginUrl ?? null), projectKey, project ? [project] : null)) return true;
       if (!project) return false;
       if (isAdeCloudBinding(binding)) return binding.projectId === project.id;
       return project.copies.some((copy) => {

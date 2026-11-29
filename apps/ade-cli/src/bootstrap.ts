@@ -148,6 +148,8 @@ import { createCtoAccountCopyService, type CtoAccountCopyService } from "../../d
 import { reportCtoHomeMove, reportCtoMessageReaction } from "../../desktop/src/main/services/analytics/ctoHomeProductAnalytics";
 import { reportCtoWorkAutoClosed } from "../../desktop/src/main/services/analytics/ctoLearningProductAnalytics";
 import { accountRepoScopeKey } from "../../desktop/src/shared/accountSettingsScope";
+import type { RepositoryKeys } from "../../desktop/src/shared/repositoryAliases";
+import { accountProjectsOnThisComputer, repositoryKeysOnThisComputer } from "./services/projects/accountProjectAliases";
 import type { createLinearCredentialService } from "../../desktop/src/main/services/cto/linearCredentialService";
 import { createLinearOAuthService } from "../../desktop/src/main/services/cto/linearOAuthService";
 import type { createLinearIssueTracker } from "../../desktop/src/main/services/cto/linearIssueTracker";
@@ -2394,6 +2396,7 @@ export async function createAdeRuntime(args: {
         getLocalActionCaller: getCtoLocalActionCaller,
         getAccess: () => ctoStateService.getCrossMachineAccess(),
         getLinkedRemoteChats: () => ctoMemoryService.listLinkedRemoteChats(),
+        accountProjects: () => accountProjectsOnThisComputer(accountAuthService.getStatus().userId ?? null),
       });
       return ctoCrossMachine;
     };
@@ -3669,8 +3672,11 @@ export async function createAdeRuntime(args: {
     }
     // The CTO's account copy: written here while this machine is the CTO's
     // home, and what a new home restores it from (ctoAccountCopyService.ts).
-    let ctoOriginCache: { at: number; scope: string | null } | null = null;
-    const ctoRepoScope = (): string | null => {
+    // The repository's keys (`repositoryKeys`): written to its current
+    // address, read from every address this computer proved, so a rename
+    // keeps the CTO's home and copy.
+    let ctoOriginCache: { at: number; keys: RepositoryKeys | null } | null = null;
+    const ctoRepoKeys = (): RepositoryKeys | null => {
       if (!ctoOriginCache || Date.now() - ctoOriginCache.at > 60_000) {
         let origin: string | null = null;
         try {
@@ -3678,15 +3684,18 @@ export async function createAdeRuntime(args: {
         } catch {
           origin = null;
         }
-        ctoOriginCache = { at: Date.now(), scope: accountRepoScopeKey(origin) };
+        const own = accountRepoScopeKey(origin);
+        ctoOriginCache = { at: Date.now(), keys: own ? repositoryKeysOnThisComputer(own, accountAuthService.getStatus().userId ?? null) : null };
       }
-      return ctoOriginCache.scope;
+      return ctoOriginCache.keys;
     };
+    const ctoRepoScope = (): string | null => ctoRepoKeys()?.write ?? null;
     const chatServiceForCtoCopy = agentChatService;
     const ctoAccountCopy: CtoAccountCopyService | null = chatServiceForCtoCopy && accountVaultStore
       ? createCtoAccountCopyService({
           adeDir: paths.adeDir,
           repoScope: ctoRepoScope,
+          readScopes: () => ctoRepoKeys()?.read ?? [],
           vault: accountVaultStore,
           settings: accountSettingsStore
             ? {

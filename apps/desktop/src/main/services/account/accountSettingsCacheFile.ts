@@ -39,6 +39,11 @@ function isRecord(value: unknown): value is Record<string, unknown> {
  * by a newer shape.
  */
 export function readAccountSettingsCacheRows(adeHome: string, accountUserId?: string): Record<string, unknown> | null {
+  return readAccountSettingsCache(adeHome, accountUserId)?.rows ?? null;
+}
+
+/** The cached rows and the account they belong to, or `null` when this machine cannot answer (see `readAccountSettingsCacheRows`). */
+export function readAccountSettingsCache(adeHome: string, accountUserId?: string): { accountUserId: string | null; rows: Record<string, unknown> } | null {
   let raw: string;
   try {
     raw = fs.readFileSync(path.join(adeHome, ACCOUNT_SETTINGS_CACHE_FILE), "utf8");
@@ -53,7 +58,8 @@ export function readAccountSettingsCacheRows(adeHome: string, accountUserId?: st
   }
   if (!isRecord(parsed) || (accountUserId !== undefined && parsed.accountUserId !== accountUserId)) return null;
   const rows = parsed[ACCOUNT_SETTINGS_ROWS_FIELD];
-  return isRecord(rows) ? rows : null;
+  if (!isRecord(rows)) return null;
+  return { accountUserId: typeof parsed.accountUserId === "string" ? parsed.accountUserId : null, rows };
 }
 
 /** One setting's value out of the rows, or `undefined` when there is no such row. */

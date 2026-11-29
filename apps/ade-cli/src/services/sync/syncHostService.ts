@@ -1358,6 +1358,8 @@ type SyncHostServiceArgs = {
    * project (the brain switched projects) is refused as "not hosted here".
    */
   getLaneShareRepoKey?: () => string | null;
+  /** Whether a grant's repository key is this project's (its current address or one this computer proved, a rename). */
+  isLaneShareRepoKey?: (key: string) => boolean;
   /** Moves of a chat to or from the other person of a share (`laneShare.move` guest command). */
   laneShareMoves?: LaneShareMoveService | null;
   /**

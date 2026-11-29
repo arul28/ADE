@@ -398,8 +398,9 @@ describe("a project's secrets across its repository's addresses", () => {
 
   it.each<{ label: string; list: ReturnType<typeof project>[]; lookups: Record<string, Lookup>; userId?: string; origin: string; sees: boolean; note: boolean }>([
     { label: "an old address this computer proved", list: renamed, lookups: { [NEW]: 42, [OLD]: 42 }, origin: "git@github.com:acme/renamed.git", sees: true, note: false },
-    { label: "an old address this computer never looked up", list: renamed, lookups: { [NEW]: 42 }, origin: "git@github.com:acme/renamed.git", sees: false, note: false },
-    { label: "an old address proved more than a day ago", list: renamed, lookups: { [NEW]: 42, [OLD]: { repoId: 42, foundHoursAgo: 25 } }, origin: "git@github.com:acme/renamed.git", sees: false, note: false },
+    { label: "an old address this computer never looked up", list: renamed, lookups: { [NEW]: 42 }, origin: "git@github.com:acme/renamed.git", sees: false, note: true },
+    { label: "an old address proved more than a day ago", list: renamed, lookups: { [NEW]: 42, [OLD]: { repoId: 42, foundHoursAgo: 25 } }, origin: "git@github.com:acme/renamed.git", sees: false, note: true },
+    { label: "an old address whose answer is stamped later than now (a clock moved back)", list: renamed, lookups: { [NEW]: 42, [OLD]: { repoId: 42, foundHoursAgo: -2 } }, origin: "git@github.com:acme/renamed.git", sees: false, note: true },
     { label: "a fork with the same name", list: [...renamed, project("ap_2", 99, FORK, [FORK])], lookups: { [FORK]: 99, [OLD]: 42 }, origin: "git@github.com:someone/project.git", sees: false, note: false },
     { label: "another repository", list: renamed, lookups: { [OTHER]: 55, [OLD]: 42 }, origin: "git@github.com:acme/other.git", sees: false, note: false },
     { label: "an address-only row (no repository id proves it)", list: [project("ap_1", null, NEW, [OLD, NEW])], lookups: { [NEW]: 42, [OLD]: 42 }, origin: "git@github.com:acme/renamed.git", sees: false, note: false },
@@ -475,6 +476,16 @@ describe("a project's secrets across its repository's addresses", () => {
     });
     await settle();
     expect(await onComputer(onLaptop, () => renamedCheckout.valuesForProcessFresh())).toEqual({ DEPLOY_TOKEN: "rotated" });
+
+    // The laptop says a name sits under an address it can't confirm, never silently leaving it out.
+    // A count, never the other repository's secret names.
+    const laptopNote = (await onComputer(onLaptop, () => renamedCheckout.listFresh())).note;
+    expect(laptopNote).toMatch(/1 secret is saved under acme\/project/);
+    expect(laptopNote).not.toMatch(/INJECTED/);
+    // "No secret named X" carries the same note whether or not X sits there: it never confirms a name.
+    const refusal = async (name: string) => onComputer(onLaptop, () => renamedCheckout.getFresh({ name }).then(() => "", (error: Error) => error.message.replace(name, "X")));
+    expect(await refusal("INJECTED")).toMatch(/acme\/project/);
+    expect(await refusal("INJECTED")).toBe(await refusal("NEVER_SAVED"));
 
     // (c) A delete on the laptop leaves the new repository's rows alone, and says a copy was left.
     const removed = await onComputer(onLaptop, () => renamedCheckout.delete({ name: "DEPLOY_TOKEN", confirmName: "DEPLOY_TOKEN" }));
@@ -558,6 +569,12 @@ describe("a project's secrets across its repository's addresses", () => {
     await settle();
     expect(await values(oldRemote)).toMatchObject({ DEPLOY_TOKEN: "from-old" });
     expect(await values(newRemote)).toMatchObject({ DEPLOY_TOKEN: "from-old" });
+
+    // A checkout on the old address that keeps this computer's own copy there:
+    // saving it again for this computer only changes what its reads return.
+    await mac.passwords.saveSecret({ name: "DEPLOY_TOKEN", value: "device-before", projectScope: OLD, deviceOnly: true });
+    await oldRemote.set({ name: "DEPLOY_TOKEN", value: "device-here", storage: "device" });
+    expect((await values(oldRemote)).DEPLOY_TOKEN).toBe("device-here");
 
     // A delete takes the name under every proved address, so no older copy comes back.
     expect(await oldRemote.delete({ name: "DEPLOY_TOKEN", confirmName: "DEPLOY_TOKEN" })).toEqual({ deleted: true, name: "DEPLOY_TOKEN" });

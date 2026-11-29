@@ -1,4 +1,5 @@
 import type { CtoAccountCopyStatus, CtoAdoptAccountCopyArgs, CtoAdoptAccountCopyResult } from "../shared/ctoAccountCopy";
+import type { CtoHomeMachineRecord } from "../shared/ctoHomeMachine";
 import type { RendererMemorySnapshot } from "../shared/types/rendererMemory";
 import type { ClientUpdateGateState } from "../shared/clientUpdateGate";
 import type { ChatDeviceSourcesResult, ChatSetDeviceSourceArgs } from "../shared/types/deviceSources";
@@ -5828,6 +5829,8 @@ declare global {
         /** The new home machine takes the CTO from its account copy (`ctoAccountCopyService.ts`). */
         adoptAccountCopy?: (args: CtoAdoptAccountCopyArgs, pin: OpenProjectBinding | null) => Promise<CtoAdoptAccountCopyResult>;
         getAccountCopyStatus?: (pin: OpenProjectBinding | null) => Promise<CtoAccountCopyStatus>;
+        getHomeMachine?: (args: { syncFirst?: boolean }, pin: OpenProjectBinding | null) => Promise<{ available: boolean; value: CtoHomeMachineRecord | null }>;
+        setHomeMachine?: (args: { record: CtoHomeMachineRecord }, pin: OpenProjectBinding | null) => Promise<{ synced: boolean }>;
         updateIdentity: (args: CtoUpdateIdentityArgs, pin: OpenProjectBinding) => Promise<CtoSnapshot>;
         getMemory: (pin: OpenProjectBinding) => Promise<CtoMemorySnapshot>;
         updateNotes: (args: CtoUpdateNotesArgs, pin: OpenProjectBinding) => Promise<CtoMemorySnapshot>;

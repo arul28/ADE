@@ -190,6 +190,8 @@ export function createLaneShareMoveService(options: {
   rightsStore: LaneShareRightsStore;
   share: () => LaneShareMoveSharePort | null;
   getRepoKey: () => string | null;
+  /** Whether a repository key is this project's (its current address or one this computer proved). Without it, `getRepoKey` only. */
+  isOwnRepoKey?: (key: string) => boolean;
   /** This machine's signed-in account email (the owner's, for a share back from the guest). */
   getAccountEmail: () => string | null;
   /** Tell the guests of a grant that their state changed (they read it again). */
@@ -198,6 +200,8 @@ export function createLaneShareMoveService(options: {
   now?: () => number;
   logger?: { info(event: string, fields?: Record<string, unknown>): void; warn(event: string, fields?: Record<string, unknown>): void };
 }) {
+  const ownsRepoKey = (key: unknown): boolean => typeof key === "string"
+    && (options.isOwnRepoKey ? options.isOwnRepoKey(key) : key === options.getRepoKey());
   const now = options.now ?? Date.now;
   /** Consents of this machine's own person, host side (one live move per grant, both directions). */
   const hostConsents = createLaneShareMoveConsents({ now });
@@ -502,7 +506,7 @@ export function createLaneShareMoveService(options: {
         accepted();
         if (record.payload) throw new LaneShareMoveError("lane_share_move_used", "This move already started.");
         const payload = parseLaneShareMovePayload(args.payload, record.moveId);
-        if (payload.repoKey !== options.getRepoKey()) {
+        if (!ownsRepoKey(payload.repoKey)) {
           throw new LaneShareMoveError("lane_share_move_wrong_repo", "That work belongs to a different repository than this shared lane.");
         }
         record.payload = payload;
@@ -783,7 +787,7 @@ export function createLaneShareMoveService(options: {
         const laneName = cleanLaneShareMoveLaneName(args.laneName);
         const branchName = cleanLaneShareMoveBranchName(args.branchName);
         if (!laneName || !branchName) throw new LaneShareMoveError("invalid_args", "That lane or branch name is not valid.");
-        if (typeof args.repoKey !== "string" || args.repoKey !== options.getRepoKey()) {
+        if (!ownsRepoKey(args.repoKey)) {
           throw new LaneShareMoveError("lane_share_move_wrong_repo", "That work belongs to a different repository than this shared lane.");
         }
         const offered = hostConsents.offer({ moveId, grantId: guest.grantId, laneId: guest.laneId, direction: "to_owner" });
@@ -801,7 +805,7 @@ export function createLaneShareMoveService(options: {
           starterName: guest.name,
           guestUserId: guest.userId,
           rights: guest.rights,
-          repoKey: args.repoKey,
+          repoKey: args.repoKey as string,
         });
         track(record);
         options.logger?.info("lane_share.move_offered", { moveId, grantId: guest.grantId, direction: "to_owner" });
@@ -872,7 +876,7 @@ export function createLaneShareMoveService(options: {
       const moveId = cleanMoveId(args.moveId);
       const grantId = cleanGrantId(args.grantId);
       const repoKey = typeof args.repoKey === "string" ? args.repoKey : "";
-      if (!repoKey || repoKey !== options.getRepoKey()) {
+      if (!repoKey || !ownsRepoKey(repoKey)) {
         throw new LaneShareMoveError("lane_share_move_wrong_repo", "This project is a different repository than the shared lane.");
       }
       const modelHint = typeof args.modelHint === "string" && args.modelHint.trim() ? args.modelHint.trim().slice(0, 200) : null;

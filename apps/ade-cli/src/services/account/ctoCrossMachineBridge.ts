@@ -38,6 +38,9 @@
 import os from "node:os";
 import { isPairedRuntimeSupersededError } from "../../../../desktop/src/main/services/remoteRuntime/pairedRuntimeErrors";
 import { normalizeGitRemoteIdentity, pickLiveCheckout } from "../../../../desktop/src/shared/crossMachineHandoff";
+import type { AccountProjectView } from "../../../../desktop/src/shared/accountProject";
+import { sameRepository } from "../../../../desktop/src/shared/repositoryAliases";
+import { EXPECTED_REPOSITORY_PARAM } from "../../../../desktop/src/shared/runtimeClientNames";
 import { accountMachinePresence } from "../../../../desktop/src/shared/machinePresence";
 import {
   CTO_REMOTE_CLIENT_NAME,
@@ -139,6 +142,12 @@ export type CtoCrossMachineBridgeOptions = {
    * or settled long ago), so the item still learns the chat is done.
    */
   getLinkedRemoteChats?: () => Array<{ machineId: string; sessionId: string }>;
+  /**
+   * The signed-in account's project list as this machine last read it: a
+   * checkout on another machine under an earlier address of this repository
+   * (a rename) is this project's copy there (`sameRepository`).
+   */
+  accountProjects?: () => readonly AccountProjectView[] | null;
   logger?: {
     info(event: string, meta?: Record<string, unknown>): void;
     warn(event: string, meta?: Record<string, unknown>): void;
@@ -209,9 +218,19 @@ export function createCtoCrossMachineBridge(
     const records = await pool.listProjects(entry);
     // The same repository can be registered several times on one machine
     // (checkouts, temp copies); route to the live one, as every caller does.
-    const matches = records.filter((record) => normalizeGitRemoteIdentity(record.gitOriginUrl) === origin);
+    // Another address of the repository (a rename) only on a machine that
+    // proves it itself before running a call (`EXPECTED_REPOSITORY_PARAM`).
+    const projects = entry.capabilities?.expectedRepositoryCheck === true ? options.accountProjects?.() ?? null : null;
+    const matches = records.filter((record) => sameRepository(normalizeGitRemoteIdentity(record.gitOriginUrl), origin, projects));
     hasProjectByMachine.set(machine.machineKey, matches.length > 0);
     return pickLiveCheckout(matches);
+  };
+
+  /** A checkout under another address of this repository: the machine there proves it before running the call. */
+  const expectedRepositoryFor = (project: RemoteProjectRecord): Record<string, string> => {
+    const origin = projectOrigin().identity;
+    const theirs = normalizeGitRemoteIdentity(project.gitOriginUrl);
+    return origin && theirs !== origin ? { [EXPECTED_REPOSITORY_PARAM]: `repo:${origin}` } : {};
   };
 
   const machineForTarget = async (target: CtoMachineTarget): Promise<AdeAccountMachine> => {
@@ -272,6 +291,7 @@ export function createCtoCrossMachineBridge(
     const { entry, project } = await connectToProject(machine);
     const value = await requestOnMachine(machine, entry, `${call.domain}.${call.action}`, {
       projectId: project.projectId,
+      ...expectedRepositoryFor(project),
       name: "run_ade_action",
       arguments: runActionArguments(call),
     }, clampMachineCallTimeout(call.timeoutMs));
@@ -285,6 +305,7 @@ export function createCtoCrossMachineBridge(
     const { entry, project } = await connectToProject(machine);
     const value = await requestOnMachine(machine, entry, "list_ade_actions", {
       projectId: project.projectId,
+      ...expectedRepositoryFor(project),
       name: "list_ade_actions",
       arguments: { domain: domain ?? "all" },
     }, MACHINE_BRIDGE_DEFAULT_CALL_TIMEOUT_MS);

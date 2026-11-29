@@ -2,6 +2,8 @@ import fs from "node:fs";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { accountRepoScopeKey } from "../../../shared/accountSettingsScope";
+import type { RepositoryKeys } from "../../../shared/repositoryAliases";
+import { repositoryKeysOnThisComputer } from "../../../../../ade-cli/src/services/projects/accountProjectAliases";
 import type { ProjectConfigAccountNotice, ProjectConfigFile } from "../../../shared/types";
 import {
   buildCollectionKeys,
@@ -100,10 +102,20 @@ type Logger = {
 
 type Target = {
   backend: ProjectConfigAccountBackend;
+  /** Where writes go: the repository's current address (`RepositoryKeys.write`). */
   scope: string;
+  /**
+   * The repository's keys (`shared/repositoryAliases.ts`): rows are read
+   * from every proved address, the first holding a row (or its deletion)
+   * winning, so a rename keeps the settings and an older copy under an old
+   * address never replaces a newer one.
+   */
+  keys: RepositoryKeys;
   account: string;
-  /** Deleted rows, read once per operation. */
+  /** Rows whose winning answer is a deletion, read once per operation. */
   deleted: Set<string>;
+  /** Each address's deleted rows, read once per operation. */
+  deletedAt: ReadonlyMap<string, ReadonlySet<string>>;
 };
 
 export function createProjectConfigAccountLayer(args: {
@@ -144,27 +156,65 @@ export function createProjectConfigAccountLayer(args: {
       readFailed("origin", error);
       return null;
     }
-    const scope = origin ? accountRepoScopeKey(origin) : null;
-    if (!scope) return null;
-    let deleted = new Set<string>();
-    try {
-      deleted = new Set(backend.deletedKeys(scope).map((entry) => entry.key));
-    } catch (error) {
-      // Without the list, nothing counts as deleted: values move as before.
-      readFailed("deleted", error);
+    const own = origin ? accountRepoScopeKey(origin) : null;
+    if (!own) return null;
+    const keys = repositoryKeysOnThisComputer(own, account);
+    const deletedAt = new Map<string, Set<string>>();
+    for (const scope of keys.read) {
+      try {
+        deletedAt.set(scope, new Set(backend.deletedKeys(scope).map((entry) => entry.key)));
+      } catch (error) {
+        // Without the list, nothing counts as deleted: values move as before.
+        readFailed("deleted", error);
+        deletedAt.set(scope, new Set());
+      }
     }
-    return { backend, scope, account, deleted };
+    const target: Target = { backend, scope: keys.write, keys, account, deleted: new Set(), deletedAt };
+    try {
+      for (const rows of deletedAt.values()) {
+        for (const row of rows) if (rowAnswer(target, row).deleted) target.deleted.add(row);
+      }
+    } catch (error) {
+      readFailed("get", error);
+    }
+    return target;
+  };
+
+  /**
+   * One row's answer across the repository's proved addresses, the first
+   * address that holds the row or its deletion winning.
+   */
+  const rowAnswer = (target: Target, row: string): { value: unknown; deleted: boolean; scope: string | null } => {
+    for (const scope of target.keys.read) {
+      if (target.deletedAt.get(scope)?.has(row)) return { value: undefined, deleted: true, scope };
+      const value = target.backend.get(scope, row);
+      if (value !== undefined) return { value, deleted: false, scope };
+    }
+    return { value: undefined, deleted: false, scope: null };
+  };
+
+  /** Delete a row under every proved address that holds it, or an older copy would come back. */
+  const removeRow = (target: Target, row: string): boolean => {
+    let ok = true;
+    for (const scope of target.keys.read) {
+      if (scope !== target.scope && target.backend.get(scope, row) === undefined) continue;
+      ok = attempt(() => target.backend.remove(scope, row)) && ok;
+    }
+    return ok;
   };
 
   /** Every key this operation touches: the static ones, and one per collection item. */
   const keysFor = (target: Target, files: readonly ProjectConfigFile[]): MovedKey[] => {
     let rows: string[] = [...target.deleted];
-    try {
-      rows = rows.concat(target.backend.list(target.scope).map((entry) => entry.key));
-    } catch (error) {
-      // A collection then shows the file's items only.
-      readFailed("list", error);
+    for (const scope of target.keys.read) {
+      try {
+        rows = rows.concat(target.backend.list(scope).map((entry) => entry.key).filter((row) => !rowAnswer(target, row).deleted));
+      } catch (error) {
+        // A collection then shows the file's items only.
+        readFailed("list", error);
+      }
     }
+    rows = [...new Set(rows)];
     rows = rows.filter((row) => PROJECT_CONFIG_ACCOUNT_COLLECTION_PREFIXES.some((prefix) => row.startsWith(prefix)));
     return [...staticKeys, ...buildCollectionKeys(rules, files, rows)];
   };
@@ -180,7 +230,7 @@ export function createProjectConfigAccountLayer(args: {
 
   const accountValue = (target: Target, key: MovedKey): unknown => {
     try {
-      return key.coerce(target.backend.get(target.scope, key.row));
+      return key.coerce(rowAnswer(target, key.row).value);
     } catch (error) {
       readFailed("get", error);
       return undefined;
@@ -193,7 +243,7 @@ export function createProjectConfigAccountLayer(args: {
   // every snapshot read asks for it.
   let state: LayerState | null = null;
 
-  const readState = ({ account, scope }: Target): LayerState => {
+  const readState = ({ account, scope, keys }: Target): LayerState => {
     if (!state) {
       state = { account: null, scope: null, moved: false, conflicts: [], mirrored: [], mirroredValues: {}, firstWrites: [] };
       try {
@@ -224,7 +274,8 @@ export function createProjectConfigAccountLayer(args: {
     // about this one. Its mirror marks stay: a value the file got from an
     // account is not this computer's own, so the next account's move must
     // not copy it there (another person's settings, or a stale repository's).
-    const current = state.account === account && state.scope === scope
+    // An earlier address of the same repository (a rename) is the same repository.
+    const current = state.account === account && state.scope !== null && (state.scope === scope || keys.read.includes(state.scope))
       ? state
       : { moved: false, conflicts: [], mirrored: state.mirrored, mirroredValues: state.mirroredValues, firstWrites: [] };
     return {
@@ -360,7 +411,7 @@ export function createProjectConfigAccountLayer(args: {
         const cleared = raw === undefined
           || (wanted === undefined && key.localParts !== undefined && isDeepStrictEqual(raw, key.localOnly(raw)));
         if (cleared && current !== undefined && before !== undefined) {
-          if (attempt(() => target.backend.remove(target.scope, key.row))) {
+          if (removeRow(target, key.row)) {
             written.push(key.row);
             previous.push({ row: key.row, value: current });
           } else {
@@ -389,9 +440,9 @@ export function createProjectConfigAccountLayer(args: {
         // The save fails as a whole: put back what it already wrote, so no
         // other computer sees half of it. The marks stay as they were.
         for (const entry of previous) {
-          const restored = attempt(() => entry.value === undefined
-            ? target.backend.remove(target.scope, entry.row)
-            : target.backend.set(target.scope, entry.row, entry.value));
+          const restored = entry.value === undefined
+            ? removeRow(target, entry.row)
+            : attempt(() => target.backend.set(target.scope, entry.row, entry.value));
           if (!restored) args.logger.warn("projectConfig.account_setting_restore_failed", { key: entry.row });
         }
         return { local: candidate, refused, commit: nothing };

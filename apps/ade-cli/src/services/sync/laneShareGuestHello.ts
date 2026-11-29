@@ -78,6 +78,9 @@ export function createLaneShareGuestHello(deps: LaneShareGuestHelloDeps) {
     compressionThresholdBytes,
     buildSyncHostHelloOkPayload,
   } = deps;
+  /** A grant under this project's repository: its current address, or one this computer proved for it (a rename). */
+  const ownsLaneShareRepoKey = (key: string): boolean =>
+    args.isLaneShareRepoKey ? args.isLaneShareRepoKey(key) : key === (args.getLaneShareRepoKey?.() ?? null);
   const {
     laneShareRights,
     laneShareGuestPeersBySocket,
@@ -214,7 +217,7 @@ export function createLaneShareGuestHello(deps: LaneShareGuestHelloDeps) {
     // another project is not in this host's database: the socket goes to that
     // project's host (`routeLaneShareGuest`), redeemed, never looked up here.
     const checkedHere = { dpopPublicKey, redemption, snapshot, redeemerUserId: before.userId };
-    if (redemption.repoKey && redemption.repoKey !== (args.getLaneShareRepoKey?.() ?? null)) {
+    if (redemption.repoKey && !ownsLaneShareRepoKey(redemption.repoKey)) {
       await handOffLaneShareGuest(peer, requestId, hello, auth, checkedHere);
       return;
     }
@@ -295,7 +298,7 @@ export function createLaneShareGuestHello(deps: LaneShareGuestHelloDeps) {
     }
     // A redeemed guest is not routed again: a project that does not match now
     // (its origin changed during the hop) refuses it.
-    if (handoff.redeemed.redemption.repoKey && handoff.redeemed.redemption.repoKey !== (args.getLaneShareRepoKey?.() ?? null)) {
+    if (handoff.redeemed.redemption.repoKey && !ownsLaneShareRepoKey(handoff.redeemed.redemption.repoKey)) {
       refuseLaneShareGuest(
         peer,
         handoff.requestId,
