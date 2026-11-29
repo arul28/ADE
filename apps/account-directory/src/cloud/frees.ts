@@ -13,6 +13,8 @@ import type { CloudFreeRecord, CloudFreeState } from "./contract";
 import { UNREADABLE_REQUEST_MESSAGE, UUID_PATTERN, badRequest, fail, json, readJson } from "./http";
 import { JOB_RECORD_TTL_MS, nudgeJob, readJob, registerJobKind, runJob, type CloudJobDeps, type JobContext, type JobRow, type StepResult } from "./jobs";
 import { laneFactsOf, laneFactsOfRow, markKeepLaneStatement, mergeLaneFacts, namesLane, unmarkKeepLaneStatement } from "./lanesWithoutComputer";
+import { IDLE_BUSY_RECENT_MS, type IdleBusyCause } from "./idleSleep";
+import { isMacRow } from "./macProvider";
 import { CloudProviderError } from "./provider";
 import { deleteComputer, logCloud, ownedComputer, statusChangeStatements, takeFromDeletes, type CloudEnv, type ComputerRow } from "./store";
 
@@ -319,11 +321,36 @@ async function confirmDelete(env: CloudEnv, job: JobRow, ctx: JobContext): Promi
 }
 
 /**
+ * Whether someone started to use the computer since this free woke it, the
+ * idle sleep's causes (`idleSleepBusy`) read from the wake on: a launch for
+ * it under way, a chat message queued for it and not delivered, or a
+ * person's act since the wake (a start or wake that isn't this free's, nor a
+ * read that saw it started: `seen*`, a provider's `webhook_*`; a sent
+ * message's proof, a chat message for it, real work its brain reported:
+ * `last_active_at`). Null when nobody did.
+ */
+async function usedSinceFreeWake(env: CloudEnv, computer: ComputerRow, wakeAskedAt: number, now: number): Promise<IdleBusyCause | null> {
+  const row = await env.DB.prepare(`
+    select
+      exists (select 1 from cloud_launches where instance_id = ?1 and state not in ('draft', 'done', 'failed', 'cancelled', 'retrying') and updated_at >= ?3) as launch,
+      exists (select 1 from cloud_chat_messages where instance_id = ?1 and state in ('queued', 'sending', 'waiting_for_sign_in') and updated_at >= ?3) as queued,
+      (exists (select 1 from cloud_power_log where instance_id = ?1 and action in ('start', 'wake') and created_at >= ?2
+          and coalesce(reason, '') <> 'free' and coalesce(reason, '') not like 'webhook%' and coalesce(reason, '') not like 'seen%')
+        or exists (select 1 from cloud_ad_proofs where instance_id = ?1 and kind = 'sent' and at >= ?2)
+        or exists (select 1 from cloud_chat_messages where instance_id = ?1 and created_at >= ?2)
+        or exists (select 1 from cloud_computers where instance_id = ?1 and coalesce(last_active_at, 0) >= ?2)) as used
+  `).bind(computer.instance_id, wakeAskedAt, now - IDLE_BUSY_RECENT_MS).first<{ launch: number; queued: number; used: number }>();
+  if (!row) return null;
+  return row.launch ? "launch" : row.queued ? "queued_message" : row.used ? "recent_use" : null;
+}
+
+/**
  * A free that woke a resting computer and then failed or was cancelled before
  * its delete: the computer goes back to how it rested (stopped or asleep), as
  * the person left it, unless the check found an agent or a setup working on
- * it. False while the provider refuses, so the runner tries again
- * (`UNDO_RETRY_MS`): a computer left on uses credits.
+ * it, or someone started to use it since the wake (`usedSinceFreeWake`). False
+ * while the provider refuses, so the runner tries again (`UNDO_RETRY_MS`): a
+ * computer left on uses credits.
  */
 async function putBackToRest(env: CloudEnv, job: JobRow, ctx: JobContext): Promise<boolean> {
   const facts = factsOf(job);
@@ -333,11 +360,19 @@ async function putBackToRest(env: CloudEnv, job: JobRow, ctx: JobContext): Promi
   try {
     const instance = await ctx.provider.getInstance(computer.instance_id);
     if (instance.status !== "running" && instance.status !== "starting" && instance.status !== "waking") return true;
+    const used = await usedSinceFreeWake(env, computer, facts.wakeAskedAt, ctx.now);
+    if (used) {
+      logCloud("cloud.free_put_back_skipped", { jobId: job.job_id, instanceId: computer.instance_id, cause: used });
+      return true;
+    }
     const status = facts.wokeFrom === "stopped"
       ? await ctx.provider.stopInstance(computer.instance_id, "free_undone")
       : await ctx.provider.sleepInstance(computer.instance_id, "free_undone");
-    const statements = statusChangeStatements(env, computer, status, ctx.now, "free_undone");
-    if (statements.length) await env.DB.batch(statements);
+    // A Mac's stop writes its own status and power log row with the reason (`stopMac`).
+    if (!isMacRow(computer)) {
+      const statements = statusChangeStatements(env, computer, status, ctx.now, "free_undone");
+      if (statements.length) await env.DB.batch(statements);
+    }
     logCloud("cloud.free_put_back", { jobId: job.job_id, instanceId: computer.instance_id, status });
     return true;
   } catch (error) {

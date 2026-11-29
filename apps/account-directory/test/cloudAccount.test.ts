@@ -6969,6 +6969,30 @@ describe("ADE Cloud server frees (the computer deleted, its lane kept)", () => {
     expect(computer(harness).deleted_at).not.toBeNull();
   });
 
+  // Someone started to use the computer between the free's wake and its failure: the put-back would end that work.
+  it.each<[string, () => void]>([
+    ["its brain reported real work on it", () => harness.exec("update cloud_computers set last_active_at = ? where instance_id = ?", clock, INSTANCE)],
+    ["a person sent a message on it", () => harness.insert("cloud_ad_proofs", { user_id: OWNER, chat_id: "chat-1", turn_id: "turn-1", kind: "sent", instance_id: INSTANCE, at: clock })],
+  ])("a free that woke a computer and then fails leaves it awake when %s since the wake", async (_name, use) => {
+    harness.net.instances.get(INSTANCE)!.status = "sleeping";
+    harness.exec("update cloud_computers set status = 'sleeping' where instance_id = ?", INSTANCE);
+    shell.keepAwake = "";
+    const read = harness.net.hooks.exec!;
+    let used = false;
+    harness.net.hooks.exec = (id, command) => {
+      if (!used && command.includes("keep-awake.json")) {
+        used = true;
+        use();
+      }
+      return read(id, command);
+    };
+    expect((await start()).status).toBe(201);
+    await drive();
+    expect(await record()).toEqual(expect.objectContaining({ state: "failed" }));
+    expect([computer(harness).status, providerCalls(harness, new RegExp(`POST .*/instances/${INSTANCE}/sleep$`))]).toEqual(["running", []]);
+    expect(harness.rows("select action, reason from cloud_power_log where instance_id = ? order by id", INSTANCE)).toEqual([{ action: "wake", reason: "free" }]);
+  });
+
   it("a free whose check finds the agent working leaves the computer it woke awake for it", async () => {
     harness.net.instances.get(INSTANCE)!.status = "sleeping";
     harness.exec("update cloud_computers set status = 'sleeping' where instance_id = ?", INSTANCE);
@@ -8836,6 +8860,29 @@ describe("Pricing v3's ad price", () => {
       expect(harness.rows("select action, reason from cloud_power_log where instance_id = ? order by id", MAC)).toEqual([
         { action: "idle_refused_busy", reason: "launch" }, { action: "idle_refused_busy", reason: "launch" }, { action: "stop", reason: "idle_request" },
       ]);
+    });
+
+    // The put-back of a stopped Mac a free woke: its stop (`stopMac`) writes the one status change and power row.
+    it("a free that woke a stopped Mac and then fails stops it again, with one stop row", async () => {
+      seedMac();
+      harness.insert("cloud_jobs", {
+        job_id: "free-mac", kind: "free", user_id: OWNER, source_instance_id: MAC, source_name: "Mac", source_machine_key: "mk-mac", params_json: "{}",
+        state: "checking", step: "check", facts_json: JSON.stringify({ wakeAskedAt: t0 - MINUTE, wokeFrom: "stopped" }),
+        next_at: t0, created_at: t0 - MINUTE, updated_at: t0, expires_at: t0 + DAY,
+      });
+      const run = () => runCloudMoves(harness.env, {
+        provider: createComputerProvider(harness.env)!,
+        createComputer: (userId, provider, extras) => createComputer(harness.env, userId, provider, extras, { now: clock, waitUntil: undefined }),
+      });
+      // NoMac refuses the free's command: what runs on it can't be read, and the free fails after its re-reads.
+      for (let tick = 0; tick < 10 && harness.row("select step from cloud_jobs where job_id = 'free-mac'").step !== "end"; tick += 1) {
+        clock = t0 + tick * 16_000;
+        await run();
+      }
+      expect(harness.row("select state, step from cloud_jobs where job_id = 'free-mac'")).toEqual({ state: "failed", step: "end" });
+      expect(session.state).toBe("ended");
+      expect(computer(harness, MAC)).toMatchObject({ status: "stopped", awake_since: null });
+      expect(harness.rows("select action, reason from cloud_power_log where instance_id = ? order by id", MAC)).toEqual([{ action: "stop", reason: "free_undone" }]);
     });
 
     // How it ends: NoMac ends it, the person stops it, or DAEX's zero stop. Each logs its own reason (the launch end
