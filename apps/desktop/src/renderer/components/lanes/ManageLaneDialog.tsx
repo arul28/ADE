@@ -85,12 +85,17 @@ const STEP_LABELS: Record<LaneDeleteStepName, string> = {
 
 const MANAGE_LANE_TITLE_CLASS = "truncate text-xl font-semibold tracking-tight sm:text-2xl";
 
+/** A rename being typed: which lane, and the name so far. Null: not renaming. */
+type RenameDraft = { laneId: string; name: string } | null;
+
 function ManageLaneRenameControls({
   lane,
   allLanes,
   onRenamed,
   runtimePin,
   nameColor,
+  draft,
+  onDraftChange,
 }: {
   lane: LaneSummary;
   allLanes: LaneSummary[];
@@ -98,18 +103,22 @@ function ManageLaneRenameControls({
   /** The managed lanes' machine. Null: nothing is sent. */
   runtimePin: OpenProjectBinding | null | undefined;
   nameColor: string;
+  /**
+   * Held by the dialog's owner, outside the dialog's body: the body is dropped
+   * while its page is parked, and a typed name must survive a project switch.
+   */
+  draft: RenameDraft;
+  onDraftChange: (next: RenameDraft) => void;
 }) {
-  const [editing, setEditing] = useState(false);
-  const [draftName, setDraftName] = useState(lane.name);
+  const editing = draft != null && draft.laneId === lane.id;
+  const draftName = editing ? draft.name : lane.name;
+  const setDraftName = (name: string) => onDraftChange({ laneId: lane.id, name });
   const [renameBusy, setRenameBusy] = useState(false);
   const [renameError, setRenameError] = useState<string | null>(null);
 
   useEffect(() => {
-    if (!editing) {
-      setDraftName(lane.name);
-      setRenameError(null);
-    }
-  }, [editing, lane.name]);
+    if (!editing) setRenameError(null);
+  }, [editing]);
 
   const trimmedDraft = draftName.trim();
   const unchanged = trimmedDraft === lane.name.trim();
@@ -136,8 +145,7 @@ function ManageLaneRenameControls({
   };
 
   const cancelEdit = () => {
-    setEditing(false);
-    setDraftName(lane.name);
+    onDraftChange(null);
     setRenameError(null);
   };
 
@@ -148,7 +156,7 @@ function ManageLaneRenameControls({
     try {
       const args = { laneId: lane.id, name: trimmedDraft };
       await window.ade.lanes.rename(args, requireLanePin(runtimePin));
-      setEditing(false);
+      onDraftChange(null);
       await onRenamed?.();
     } catch (error) {
       setRenameError(error instanceof Error ? error.message : "Failed to rename lane");
@@ -173,7 +181,7 @@ function ManageLaneRenameControls({
           title="Rename lane"
           data-tour="lanes.manageDialog.rename"
           className="inline-flex shrink-0 items-center justify-center rounded-md p-1 text-muted-fg/70 transition hover:bg-fg/[0.06] hover:text-fg"
-          onClick={() => setEditing(true)}
+          onClick={() => setDraftName(lane.name)}
         >
           <PencilSimple size={14} />
         </button>
@@ -528,6 +536,9 @@ export function ManageLaneDialog({
     ? singleLane.linearIssue
     : null;
   const [cancelLinearIssue, setCancelLinearIssue] = useState(false);
+  // The rename being typed (`ManageLaneRenameControls`), kept here so a
+  // project switch with the dialog open keeps it.
+  const [renameDraft, setRenameDraft] = useState<RenameDraft>(null);
   useEffect(() => {
     setCancelLinearIssue(false);
   }, [singleLaneId]);
@@ -572,6 +583,7 @@ export function ManageLaneDialog({
   // Reset transient state when dialog closes or active lane changes.
   useEffect(() => {
     if (!open) {
+      setRenameDraft(null);
       setDeleteRisk(null);
       setReclaimRisk(null);
       setReclaimConfirm("");
@@ -758,6 +770,8 @@ export function ManageLaneDialog({
             onRenamed={onAppearanceChanged}
             runtimePin={runtimePin}
             nameColor={laneAccent}
+            draft={renameDraft}
+            onDraftChange={setRenameDraft}
           />
         )
       : undefined;

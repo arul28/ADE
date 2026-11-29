@@ -38,7 +38,8 @@ import type { RemotePtyDataFilter } from "../pty/ptyDataSubscriptions";
 import { bootstrapRemoteRuntime, ensureRemoteProject } from "./remoteBootstrap";
 import type { RemoteTargetRegistry } from "./remoteTargetRegistry";
 import { actionWaitsWhileRunning, isReplaySafeAdeAction } from "../../../shared/adeActionAccess";
-import { probeRpcLiveness, type RpcLivenessClient } from "../../../shared/rpcLiveness";
+import { checkLinkAlive, SharedLinkChecks, type LinkCheck } from "./remoteLinkLiveness";
+import { REMOTE_PENDING_SILENCE_CHECK_MS } from "../../../shared/remoteConnectionPhase";
 import { RUNNING_REQUEST_MAX_EXTENSION_MS } from "../../../shared/runningRequests";
 import { FILE_DELETE_TIMEOUT_MS } from "../../../shared/removeTreeTimeouts";
 import {
@@ -427,6 +428,17 @@ const MACHINE_PROJECT_CAPABILITY_LABEL: Record<RemoteRuntimeMachineProjectCapabi
   accountList: "reading the account's project list",
 };
 
+/**
+ * Which machine and account a kept read result belongs to: the paired host's
+ * device id (an SSH target's address) and the target's account owner. A target
+ * id re-paired to another machine or account gets a new scope.
+ */
+function conditionalResultScope(target: RemoteRuntimeTarget): string {
+  const machine = target.pairedMachine?.hostIdentity
+    ?? `${target.hostname ?? ""}:${target.port ?? ""}`;
+  return `${machine}|${target.accountOwnerUserId ?? ""}`;
+}
+
 function shouldRetryRemoteRuntimeAction(
   request: RemoteRuntimeActionRequest,
 ): boolean {
@@ -695,9 +707,10 @@ export class RemoteConnectionPool {
   private linkRoundTripMs: ((targetId: string) => number | null) | null = null;
   /** Upload meter per machine, so a paste starts at the rate the last one measured. */
   private readonly uploadMeterByTargetId = new Map<string, LinkMeter>();
-  /** The live connection's client per machine, for the link summary log. */
-  private readonly clientByTargetId = new Map<string, { traffic: () => { bytesIn: number; bytesOut: number } }>();
-  private readonly livenessProbes = new WeakMap<RpcLivenessClient, Promise<boolean>>();
+  /** The live connection's client per machine: the link summary log, its liveness, a ping on it (`pingOpenLink`). */
+  private readonly clientByTargetId = new Map<string, RuntimeRpcClient>();
+  /** The link check out per machine: maintenance, a waiting call and a timed-out call share it. */
+  private readonly linkChecks = new SharedLinkChecks();
   private readonly evictionListeners = new Set<
     (targetId: string, error: Error) => void
   >();
@@ -769,6 +782,19 @@ export class RemoteConnectionPool {
     return () => {
       this.evictionListeners.delete(listener);
     };
+  }
+
+  /** Tells the eviction listeners a connection is gone that closed no socket (`withEntryForTarget`). */
+  private notifyEntryEvicted(targetId: string, error: Error): void {
+    for (const listener of [...this.evictionListeners]) {
+      try {
+        listener(targetId, error);
+      } catch (listenerError) {
+        // Best-effort for the other listeners, but a listener that throws is a
+        // defect: the machine may not show as reconnecting.
+        captureError(listenerError, { fingerprint: ["remote-connection-pool", "entry-evicted-listener"] });
+      }
+    }
   }
 
   /**
@@ -1504,7 +1530,7 @@ export class RemoteConnectionPool {
     // Only reads go conditional: the host runs the action before it answers
     // "not modified", and asking again in full must never run a write twice.
     const conditionalKey = !follow && isReplaySafeAdeAction(request.domain, request.action)
-      ? this.conditionalResults.key(entry.result.target.id, projectId, request)
+      ? this.conditionalResults.key(entry.result.target.id, projectId, request, conditionalResultScope(entry.result.target))
       : null;
     // A followed call answers "still running" by itself within FOLLOW_WAIT_MS.
     const callOptions = follow ? { timeoutMs: FOLLOW_CALL_RPC_TIMEOUT_MS } : remoteRuntimeActionCallOptions(request);
@@ -1747,9 +1773,17 @@ export class RemoteConnectionPool {
     );
   }
 
+  /**
+   * Forget the target's kept read results (`ConditionalActionCache`): it was
+   * removed, unpaired, or its account changed. A drop and redial keep them,
+   * since the host still decides whether a kept copy is right.
+   */
+  forgetResults(targetId: string): void {
+    this.conditionalResults.forgetTarget(targetId);
+  }
+
   async disconnect(targetId: string): Promise<void> {
     this.bumpDisconnectGeneration(targetId);
-    this.conditionalResults.forgetTarget(targetId);
     this.relayAccountOwnerByTargetId.delete(targetId);
     const forwardsClosed = this.closeLocalPortForwardsForTarget(targetId);
     const existing = this.entries.get(targetId);
@@ -1815,6 +1849,8 @@ export class RemoteConnectionPool {
     for (const [targetId, relayOwnerUserId] of this.relayAccountOwnerByTargetId) {
       if (relayOwnerUserId === currentOwnerUserId) continue;
       disconnectedTargetIds.push(targetId);
+      // Read through the old account's proof: not kept for the next one.
+      this.forgetResults(targetId);
       void this.disconnect(targetId);
     }
     return disconnectedTargetIds;
@@ -1909,9 +1945,20 @@ export class RemoteConnectionPool {
       // just be busy (a large folder being removed held a Windows brain's
       // file I/O for 30 s), and dropping the connection would fail every
       // other call on it, including actions that then finished there.
+      // Only stream reads ask (`isRemoteRuntimeStreamFailure`): an action's
+      // timeout is rethrown above, and its link is checked while it waits
+      // (`watchQuietLink`).
+      let silentDrop: Error | null = null;
       if (!droppedElsewhere() && isRuntimeTransportTimeoutError(error)) {
         notePhase("liveness_probe");
-        if (await this.connectionStillAnswers(entry)) throw error;
+        const verdict = await this.linkChecks.run(target.id, entry.client, () => checkLinkAlive(entry.client)).check;
+        if (verdict.alive) throw error;
+        // Nothing came back and the socket never closed: a link that went
+        // silent (the machine asleep, a Wi-Fi switch). The disconnect below
+        // tells no eviction listener, so this does, as a closed link would:
+        // the service holds the machine as reconnecting and redials it. A
+        // check that closed the connection itself already told them.
+        if (!droppedElsewhere() && !entry.client.isClosed()) silentDrop = verdict.error;
       }
       if (droppedElsewhere()) {
         // Another call dropped this connection, or the person disconnected.
@@ -1936,6 +1983,7 @@ export class RemoteConnectionPool {
         return await operation(nextEntry);
       }
       this.disconnect(target.id);
+      if (silentDrop) this.notifyEntryEvicted(target.id, silentDrop);
       const reconnectTarget = this.registry.get(target.id) ?? target;
       let nextEntry: PoolEntry;
       notePhase("reconnect");
@@ -1957,14 +2005,34 @@ export class RemoteConnectionPool {
   }
 
   /**
-   * Whether a connection whose reply timed out still carries traffic. Anything
-   * received in the last few seconds says so; otherwise one `ping`, shared by
-   * every call that timed out on this connection at the same time. A machine
-   * that went to sleep sends nothing and answers nothing, so it still reads as
-   * gone, one probe later.
+   * The 30 s maintenance's check of a machine's link joins one already out
+   * (a call waiting on it, a call that timed out) instead of pinging again.
+   * `started`: the maintenance's own check runs, and it acts on the verdict.
    */
-  private connectionStillAnswers(entry: PoolEntry): Promise<boolean> {
-    return probeRpcLiveness(entry.client, this.livenessProbes);
+  shareLinkCheck(targetId: string, start: () => Promise<LinkCheck>): { check: Promise<LinkCheck>; started: boolean } {
+    return this.linkChecks.run(targetId, this.clientByTargetId.get(targetId) ?? null, start);
+  }
+
+  /**
+   * A call has waited REMOTE_PENDING_SILENCE_CHECK_MS on this connection and nothing
+   * arrived meanwhile: check the link now rather than when the call's budget
+   * runs out. A link found down closes the way a closed socket does, with
+   * `RemoteLinkSilentError`: every waiting call fails at once (a replay-safe
+   * read goes out again after the redial, a write reports an unknown outcome)
+   * and the eviction listeners hear it, which is where a sleeping ADE Cloud
+   * computer is handed to the asleep check. The ping goes over this socket
+   * only: no dial, nothing that wakes a computer.
+   */
+  private watchQuietLink(targetId: string, entry: PoolEntry): void {
+    entry.client.onQuietWhileWaiting(REMOTE_PENDING_SILENCE_CHECK_MS, () => {
+      if (entry.client.isClosed()) return;
+      const { check, started } = this.linkChecks.run(targetId, entry.client, () => checkLinkAlive(entry.client));
+      // Joined another asker's check: that one acts on what it finds.
+      if (!started) return;
+      void check.then((verdict) => {
+        if (!verdict.alive && !entry.client.isClosed()) entry.client.close(verdict.error);
+      });
+    });
   }
 
   private attachEntryLifecycle(
@@ -2005,6 +2073,7 @@ export class RemoteConnectionPool {
     };
 
     entry.client.onDisconnect((error) => evict(entry.transport === "paired", true, error));
+    this.watchQuietLink(targetId, entry);
     if (entry.transport === "paired") {
       // The host pushes its health when it changes; an older host never does.
       // Seeded from the handshake, which already showed any wait, so the push
@@ -2037,6 +2106,28 @@ export class RemoteConnectionPool {
   /** True while a connection to this target is open or opening. */
   hasEntry(targetId: string): boolean {
     return this.entries.has(targetId);
+  }
+
+  /**
+   * When the machine's open connection last received anything (a reply, an
+   * event), or null with no open connection. The maintenance ping counts it as
+   * proof of life (`remoteLinkLiveness.ts`).
+   */
+  lastInboundAt(targetId: string): number | null {
+    if (!this.entries.has(targetId)) return null;
+    return this.clientByTargetId.get(targetId)?.lastInboundAt() ?? null;
+  }
+
+  /**
+   * A `ping` on the machine's open connection, and only on it: with none (it
+   * closed between a check's two pings, or never opened) it fails as a closed
+   * connection and dials nothing. A liveness check must never open a link: a
+   * dial to an ADE Cloud computer that went to sleep is a use of it.
+   */
+  pingOpenLink(targetId: string, params: Record<string, unknown>, options: { timeoutMs?: number }): Promise<unknown> {
+    const client = this.entries.has(targetId) ? this.clientByTargetId.get(targetId) : undefined;
+    if (!client || client.isClosed()) return Promise.reject(new Error(`Remote ${BRAND.NAME} service connection closed.`));
+    return client.call("ping", params, options);
   }
 
   /** Lets bulk transfers pick the slow-link path from the measured round trip. */

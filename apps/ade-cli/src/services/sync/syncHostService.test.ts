@@ -68,6 +68,7 @@ import {
   adoptedSyncHostCursorForPeer,
   initialSyncHostCursorForPeer,
   isRuntimeOnlySyncPeer,
+  MAX_CONCURRENT_PEER_READS,
   isRuntimeHostPairingRecord,
   planChatEventResume,
   recordChatEventInReplayBuffer,
@@ -5015,6 +5016,8 @@ describe("sync host account authentication", () => {
       projectScopes?: { getIfBooted: (projectId: string) => Promise<unknown> | null };
       /** Runs a file read in another open project (the routed file path). */
       executeFileRequest?: (...callArgs: unknown[]) => unknown;
+      /** One action's budget (`getBudgetMs`); null or absent: the host's message timeout. */
+      budgetMsFor?: (action: string) => number | null;
     } = {}) {
       const { projectRoot, cleanup } = createTempProjectRoot();
       const baseArgs = createHostArgs(projectRoot, []);
@@ -5189,6 +5192,7 @@ describe("sync host account authentication", () => {
             : null),
           getSupportedActions: () => actions,
           getDescriptors: () => actions.map((action) => ({ action, scope: "project", policy: { viewerAllowed: true } })),
+          getBudgetMs: (action: string) => options.budgetMsFor?.(action) ?? null,
           execute,
         },
       } as unknown as Parameters<typeof createSyncHostService>[0]);
@@ -5347,6 +5351,59 @@ describe("sync host account authentication", () => {
         )).toBe(false);
         expect(env.ownerVerifier).not.toHaveBeenCalled();
       } finally {
+        await env.close([guest?.client ?? null]);
+      }
+    });
+
+    // A guest has its own command path, with no command ledger behind it: a
+    // read past its budget is answered once, with the timeout, for that
+    // request alone; its late answer is never sent after it; the socket stays.
+    it("answers a guest's read past its budget exactly once and keeps its socket", async () => {
+      const directory = fakeDirectory(grantsBody([grant()]));
+      // Only the slow read has a budget of its own; every other command keeps the host's.
+      const env = await startGuestHost(directory, { budgetMsFor: (action) => (action === "work.listSessions" ? 30_000 : null) });
+      let guest: Awaited<ReturnType<typeof connectGuest>> | null = null;
+      const resultOf = (client: { ws: WebSocket; envelopes: ParsedSyncEnvelope[] }, requestId: string) =>
+        new Promise<ParsedSyncEnvelope>((resolve) => {
+          const find = (): boolean => {
+            const match = client.envelopes.find((entry) => entry.type === "command_result" && entry.requestId === requestId);
+            if (!match) return false;
+            client.ws.off("message", find);
+            resolve(match);
+            return true;
+          };
+          if (!find()) client.ws.on("message", find);
+        });
+      const send = (client: { ws: WebSocket }, requestId: string, action: string, args: Record<string, unknown>) => {
+        client.ws.send(encodeSyncEnvelope({ type: "command", requestId, projectId: "project-1", payload: { commandId: requestId, action, args } }));
+      };
+      try {
+        guest = await connectGuest(env.port, env.proof, directory, { mint: { repoKey: "repo:github.com/acme/widgets" } });
+        expect(guest.first.type).toBe("hello_ok");
+        // The host's timers on fake time; the client's messages still arrive as I/O.
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] });
+        let finishLate: (() => void) | null = null;
+        const reachedExecutor = new Promise<void>((reached) => {
+          env.execute.mockImplementationOnce(() => new Promise<Array<{ id: string; laneId: string }>>((resolve) => {
+            finishLate = () => resolve([{ id: "session-shared", laneId: sharedLane }]);
+            reached();
+          }));
+        });
+
+        const slow = resultOf(guest.client, "slow-list");
+        send(guest.client, "slow-list", "work.listSessions", { laneId: sharedLane });
+        await reachedExecutor;
+        await vi.advanceTimersByTimeAsync(30_001);
+        expect((await slow).payload).toMatchObject({ ok: false, error: { code: "command_timeout" } });
+        finishLate!();
+        // The barrier: a command after the late answer is answered on the same socket.
+        const after = resultOf(guest.client, "after-slow");
+        send(guest.client, "after-slow", "chat.getSummary", { sessionId: "session-shared" });
+        await after;
+        expect(guest.client.envelopes.filter((entry) => entry.type === "command_result" && entry.requestId === "slow-list")).toHaveLength(1);
+        expect(guest.client.ws.readyState).toBe(WebSocket.OPEN);
+      } finally {
+        vi.useRealTimers();
         await env.close([guest?.client ?? null]);
       }
     });
@@ -9287,6 +9344,7 @@ describe("Mac Desktop lease release on socket close", () => {
         getDescriptor: () => null,
         getSupportedActions: () => [],
         getDescriptors: () => [],
+        getBudgetMs: () => null,
         execute: vi.fn(),
         releaseMacDesktopConnection,
       },
@@ -11417,6 +11475,7 @@ describe("paired-client product analytics consent", () => {
       getDescriptor: (action: string) => descriptors.find((descriptor) => descriptor.action === action) ?? null,
       getDescriptors: () => descriptors,
       getSupportedActions: () => descriptors.map((descriptor) => descriptor.action),
+      getBudgetMs: () => null,
     };
     const host = createSyncHostService({
       ...base,
@@ -13390,7 +13449,12 @@ describe("sync host reliability guards", () => {
     }
   });
 
-  it("closes a timed-out command peer while preserving exactly-once completion for a replacement", async () => {
+  // ADE-123: a write past its budget used to close the socket (4002), failing
+  // every other request on it while the write went on. Now the socket stays,
+  // the requests behind it are answered, and the write's real outcome reaches
+  // the original request, a resend on the same socket and one from a
+  // replacement connection, exactly once.
+  it("keeps a slow write's socket open, answers its neighbours, and completes it exactly once", async () => {
     const { projectRoot, cleanup } = createTempProjectRoot();
     const logger = createDiscoveryLogger();
     let releaseSendMessage!: () => void;
@@ -13435,24 +13499,38 @@ describe("sync host reliability guards", () => {
         payload: {},
       }));
 
-      await waitForValue(() => peer?.closeEvents[0], "mutating message timeout close");
-      expect(peer.envelopes.some((envelope) => envelope.requestId === "catalog-after-timeout")).toBe(false);
+      // The request behind the slow write is answered once the write's queue hold ends.
       await waitForValue(
-        () => logger.warn.mock.calls.find(([event]) => event === "sync_host.message_failed") ?? null,
-        "message timeout warning",
+        () => peer?.envelopes.find((envelope) => envelope.requestId === "catalog-after-timeout"),
+        "catalog answered behind a slow write",
       );
-      expect(logger.warn).toHaveBeenCalledWith("sync_host.message_failed", expect.objectContaining({
-        error: expect.stringContaining("Timed out handling sync message command"),
-        messageType: "command",
-        peerDeviceId: "desktop-timeout",
-        requestId: "hung-command",
+      await waitForValue(
+        () => logger.info.mock.calls.find(([event]) => event === "sync_host.command_still_running") ?? null,
+        "command past its budget",
+      );
+      expect(logger.info).toHaveBeenCalledWith("sync_host.command_still_running", expect.objectContaining({
+        action: "chat.send",
       }));
+      expect(logger.warn).not.toHaveBeenCalledWith("sync_host.command_timed_out", expect.anything());
+      // A write past its budget is not failed: no error result, no close.
+      expect(peer.envelopes.some((envelope) => envelope.type === "command_result" && envelope.requestId === "hung-command")).toBe(false);
+      expect(peer.closeEvents).toEqual([]);
 
-      replacement = await connectPeer(port, host.getBootstrapToken(), "desktop-timeout");
-      sendCommand(replacement, "hung-command-retry");
-      await waitForEnvelope(replacement.envelopes, "command_ack", "hung-command-retry");
+      // A resend on the same socket joins the running write.
+      sendCommand(peer, "hung-command-same-socket");
+      await waitForEnvelope(peer.envelopes, "command_ack", "hung-command-same-socket");
       expect(sendMessage).toHaveBeenCalledTimes(1);
       releaseSendMessage();
+      for (const requestId of ["hung-command", "hung-command-same-socket"]) {
+        await expect(waitForEnvelope(peer.envelopes, "command_result", requestId)).resolves.toMatchObject({
+          payload: { commandId: "hung-command", ok: true, result: { ok: true } },
+        });
+      }
+      expect(peer.closeEvents).toEqual([]);
+
+      // A phone that reconnected (a replacement connection of the same device) gets the outcome replayed.
+      replacement = await connectPeer(port, host.getBootstrapToken(), "desktop-timeout");
+      sendCommand(replacement, "hung-command-retry");
       await expect(waitForEnvelope(
         replacement.envelopes,
         "command_result",
@@ -13486,22 +13564,28 @@ describe("sync host reliability guards", () => {
     }
   });
 
-  it("aborts an opt-in remote command executor when the message timeout fires", async () => {
+  // A read past its budget: aborted, answered with a timeout for that request
+  // alone, the socket kept, and a resend of the same id runs the read again
+  // (the first run, which ignored its abort, finishes late in between).
+  it("aborts a read past its budget and answers only that request, keeping the socket", async () => {
     const { projectRoot, cleanup } = createTempProjectRoot();
     const logger = createDiscoveryLogger();
     let markAborted!: () => void;
     const aborted = new Promise<void>((resolve) => { markAborted = resolve; });
+    // The first run ignores its abort and finishes late; later runs answer at once.
+    let finishLate!: () => void;
     const execute = vi.fn((
-      _payload: SyncCommandPayload,
+      payload: SyncCommandPayload,
       context?: { signal?: AbortSignal },
-    ): Promise<unknown> => new Promise((_resolve, reject) => {
-      const onAbort = () => {
-        markAborted();
-        reject(context?.signal?.reason ?? new Error("aborted"));
-      };
-      if (context?.signal?.aborted) onAbort();
-      else context?.signal?.addEventListener("abort", onAbort, { once: true });
-    }));
+    ): Promise<unknown> => {
+      if (payload.action === "lanes.list" && execute.mock.calls.length > 1) return Promise.resolve([]);
+      return new Promise((resolve) => {
+        finishLate = () => resolve([{ id: "late" }]);
+        const onAbort = () => markAborted();
+        if (context?.signal?.aborted) onAbort();
+        else context?.signal?.addEventListener("abort", onAbort, { once: true });
+      });
+    });
     const host = createReliabilityHost(projectRoot, {
       logger,
       messageTimeoutMs: 100,
@@ -13533,8 +13617,173 @@ describe("sync host reliability guards", () => {
         durationMs: expect.any(Number),
         peerKind: "mobile",
         timedOut: true,
+        stillRunning: false,
       });
+      await expect(waitForEnvelope(peer.envelopes, "command_result", "timeout-abort")).resolves.toMatchObject({
+        payload: { commandId: "timeout-abort", ok: false, error: { code: "command_timeout" } },
+      });
+      finishLate();
+      // The same id again runs the read again (a timeout is not replayed).
+      peer.ws.send(encodeSyncEnvelope({
+        type: "command",
+        requestId: "timeout-abort-again",
+        projectId: "project-2",
+        payload: { commandId: "timeout-abort", action: "lanes.list", projectId: "project-2", args: {} },
+      }));
+      await expect(waitForEnvelope(peer.envelopes, "command_result", "timeout-abort-again")).resolves.toMatchObject({
+        payload: { commandId: "timeout-abort", ok: true },
+      });
+      expect(execute).toHaveBeenCalledTimes(2);
+      expect(peer.closeEvents).toEqual([]);
     } finally {
+      peer?.ws.close();
+      await host.dispose();
+      cleanup();
+    }
+  });
+
+  // Real sockets with the host's timers on fake time: a client message still
+  // arrives as I/O, so it is waited for on the socket and the host is given a
+  // few real turns of the event loop to handle it.
+  const FAKE_HOST_TIMERS: Parameters<typeof vi.useFakeTimers>[0] = { toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] };
+  const hostTurns = async (): Promise<void> => {
+    for (let i = 0; i < 30; i += 1) await new Promise<void>((resolve) => setImmediate(resolve));
+  };
+  const envelopeOn = (
+    client: { ws: WebSocket; envelopes: ParsedSyncEnvelope[] },
+    type: string,
+    requestId: string,
+  ): Promise<ParsedSyncEnvelope> => new Promise((resolve) => {
+    const find = (): boolean => {
+      const match = client.envelopes.find((envelope) => envelope.type === type && envelope.requestId === requestId);
+      if (!match) return false;
+      client.ws.off("message", find);
+      resolve(match);
+      return true;
+    };
+    if (!find()) client.ws.on("message", find);
+  });
+  const sendChat = (client: { ws: WebSocket }, requestId: string, text: string): void => {
+    client.ws.send(encodeSyncEnvelope({
+      type: "command",
+      requestId,
+      projectId: "project-1",
+      payload: { commandId: requestId, action: "chat.send", projectId: "project-1", args: { sessionId: "session-1", text } },
+    }));
+  };
+
+  // A peer's writes run in order inside their budget: a write that takes 20 s
+  // (a commit with slow hooks) holds the next one (a push) until it lands. At
+  // its budget a write releases the queue and is still answered once, with its
+  // real outcome, when it lands.
+  it("runs one peer's writes in order inside their budget and releases the queue only at the budget", async () => {
+    const { projectRoot, cleanup } = createTempProjectRoot();
+    const logger = createDiscoveryLogger();
+    const gates = new Map<string, () => void>();
+    const started: string[] = [];
+    const sendMessage = vi.fn((args: { text?: string }) => {
+      const text = String(args?.text ?? "");
+      started.push(text);
+      if (text === "second") return Promise.resolve();
+      return new Promise<void>((resolve) => gates.set(text, resolve));
+    });
+    const host = createReliabilityHost(projectRoot, {
+      logger,
+      messageTimeoutMs: 60_000,
+      agentChatService: {
+        sendMessage,
+        subscribeToEvents: vi.fn(() => vi.fn()),
+      } as unknown as Parameters<typeof createSyncHostService>[0]["agentChatService"],
+    });
+    let peer: Awaited<ReturnType<typeof connectPeer>> | null = null;
+    try {
+      peer = await connectPeer(await host.waitUntilListening(), host.getBootstrapToken(), "desktop-write-order");
+      vi.useFakeTimers(FAKE_HOST_TIMERS);
+
+      sendChat(peer, "w1", "first");
+      await envelopeOn(peer, "command_ack", "w1");
+      sendChat(peer, "w2", "second");
+      await hostTurns();
+      await vi.advanceTimersByTimeAsync(20_000);
+      await hostTurns();
+      // Inside the first write's budget the second has not started.
+      expect(started).toEqual(["first"]);
+      gates.get("first")!();
+      await envelopeOn(peer, "command_result", "w1");
+      await envelopeOn(peer, "command_result", "w2");
+      expect(started).toEqual(["first", "second"]);
+      const resultOrder = peer.envelopes.filter((envelope) => envelope.type === "command_result").map((envelope) => envelope.requestId);
+      expect(resultOrder).toEqual(["w1", "w2"]);
+
+      // A write past its budget: the request behind it waits for the budget, then goes on.
+      sendChat(peer, "w3", "slow");
+      await envelopeOn(peer, "command_ack", "w3");
+      peer.ws.send(encodeSyncEnvelope({ type: "project_catalog_request", requestId: "catalog-behind-slow", payload: {} }));
+      await hostTurns();
+      await vi.advanceTimersByTimeAsync(30_000);
+      await hostTurns();
+      expect(peer.envelopes.some((envelope) => envelope.requestId === "catalog-behind-slow")).toBe(false);
+      await vi.advanceTimersByTimeAsync(31_000);
+      await envelopeOn(peer, "project_catalog", "catalog-behind-slow");
+      expect(logger.info).toHaveBeenCalledWith("sync_host.command_still_running", expect.objectContaining({ action: "chat.send" }));
+      expect(peer.envelopes.some((envelope) => envelope.type === "command_result" && envelope.requestId === "w3")).toBe(false);
+      gates.get("slow")!();
+      await expect(envelopeOn(peer, "command_result", "w3")).resolves.toMatchObject({ payload: { commandId: "w3", ok: true } });
+      await hostTurns();
+      expect(peer.envelopes.filter((envelope) => envelope.type === "command_result" && envelope.requestId === "w3")).toHaveLength(1);
+      expect(peer.closeEvents).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+      for (const release of gates.values()) release();
+      peer?.ws.close();
+      await host.dispose();
+      cleanup();
+    }
+  });
+
+  // A long read holds its read slot until it settles or is aborted at its
+  // budget, so MAX_CONCURRENT_PEER_READS long reads keep the next read waiting.
+  it("counts a long read toward the peer's read cap until it settles or is aborted at its budget", async () => {
+    const { projectRoot, cleanup } = createTempProjectRoot();
+    const logger = createDiscoveryLogger();
+    const execute = vi.fn((payload: SyncCommandPayload): Promise<unknown> => (
+      payload.commandId === "read-last" ? Promise.resolve([]) : new Promise(() => {})
+    ));
+    const host = createReliabilityHost(projectRoot, {
+      logger,
+      messageTimeoutMs: 60_000,
+      remoteCommandExecutor: { execute },
+    });
+    let peer: Awaited<ReturnType<typeof connectPeer>> | null = null;
+    const sendRead = (requestId: string): void => {
+      peer!.ws.send(encodeSyncEnvelope({
+        type: "command",
+        requestId,
+        projectId: "project-2",
+        payload: { commandId: requestId, action: "lanes.list", projectId: "project-2", args: {} },
+      }));
+    };
+    try {
+      peer = await connectPeer(await host.waitUntilListening(), host.getBootstrapToken(), "ios-read-cap");
+      vi.useFakeTimers(FAKE_HOST_TIMERS);
+      const longReads = Array.from({ length: MAX_CONCURRENT_PEER_READS }, (_, index) => `read-${index}`);
+      for (const requestId of longReads) sendRead(requestId);
+      for (const requestId of longReads) await envelopeOn(peer, "command_ack", requestId);
+      sendRead("read-last");
+      await hostTurns();
+      await vi.advanceTimersByTimeAsync(30_000);
+      await hostTurns();
+      expect(execute).toHaveBeenCalledTimes(MAX_CONCURRENT_PEER_READS);
+      await vi.advanceTimersByTimeAsync(31_000);
+      for (const requestId of longReads) {
+        await expect(envelopeOn(peer, "command_result", requestId)).resolves.toMatchObject({
+          payload: { ok: false, error: { code: "command_timeout" } },
+        });
+      }
+      await expect(envelopeOn(peer, "command_result", "read-last")).resolves.toMatchObject({ payload: { ok: true } });
+      expect(execute).toHaveBeenCalledTimes(MAX_CONCURRENT_PEER_READS + 1);
+    } finally {
+      vi.useRealTimers();
       peer?.ws.close();
       await host.dispose();
       cleanup();

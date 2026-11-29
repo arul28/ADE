@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useState } from "react";
 import type { GitHubAppUserAuthStatus, OpenProjectBinding } from "../../shared/types";
 import { cacheScopeKey } from "./tabBindingKey";
+import { isAccountOwnedCopyKey, registerAccountOwnedCache } from "../state/accountOwnedCaches";
 
 /**
  * The ADE GitHub App account status, shared by every surface that renders it.
@@ -29,7 +30,15 @@ type MachineAuthState = {
   readSeq: number;
   /** Zero until the first status lands, which is not the same as "no token". */
   publishedSeq: number;
-  listeners: Set<(status: GitHubAppUserAuthStatus | null) => void>;
+  /**
+   * The last read dropped by an account change: no read numbered at or below
+   * it may publish, so an answer read for the previous account never lands.
+   */
+  droppedSeq: number;
+  /** The machine this slot reads, for the read again after an account change. */
+  pin: OpenProjectBinding | null;
+  /** `loaded` false: the slot has no answer (yet, or any more), so show loading. */
+  listeners: Set<(status: GitHubAppUserAuthStatus | null, loaded: boolean) => void>;
 };
 
 /**
@@ -44,6 +53,11 @@ function machineKey(pin: OpenProjectBinding | null | undefined): string {
   return cacheScopeKey(pin) ?? UNPINNED_KEY;
 }
 
+/** The copy a slot key names: the key itself, or none for the unpinned slot with no tab copy. */
+function copyKeyOf(slotKey: string): string | null {
+  return slotKey === UNPINNED_KEY ? null : slotKey;
+}
+
 function machineState(key: string): MachineAuthState {
   let state = machines.get(key);
   if (!state) {
@@ -52,6 +66,8 @@ function machineState(key: string): MachineAuthState {
       inFlight: null,
       readSeq: 0,
       publishedSeq: 0,
+      droppedSeq: 0,
+      pin: null,
       listeners: new Set(),
     };
     machines.set(key, state);
@@ -60,10 +76,10 @@ function machineState(key: string): MachineAuthState {
 }
 
 function publish(state: MachineAuthState, status: GitHubAppUserAuthStatus | null, seq: number): void {
-  if (seq < state.publishedSeq) return;
+  if (seq < state.publishedSeq || seq <= state.droppedSeq) return;
   state.publishedSeq = seq;
   state.cachedStatus = status;
-  for (const listener of state.listeners) listener(status);
+  for (const listener of state.listeners) listener(status, true);
 }
 
 /**
@@ -72,9 +88,9 @@ function publish(state: MachineAuthState, status: GitHubAppUserAuthStatus | null
  * instead of showing a briefly unreachable machine as signed out. A machine
  * that has answered keeps its last status.
  */
-function publishFailedRead(state: MachineAuthState): void {
-  if (state.publishedSeq > 0) return;
-  for (const listener of state.listeners) listener(null);
+function publishFailedRead(state: MachineAuthState, seq: number): void {
+  if (state.publishedSeq > 0 || seq <= state.droppedSeq) return;
+  for (const listener of state.listeners) listener(null, true);
 }
 
 export type RefreshGithubAppUserAuthOptions = {
@@ -98,6 +114,7 @@ export function refreshGithubAppUserAuth(
 ): Promise<GitHubAppUserAuthStatus | null> {
   const pin = options.pin ?? null;
   const state = machineState(machineKey(pin));
+  state.pin = pin;
   if (state.inFlight && !options.force) return state.inFlight;
   const seq = ++state.readSeq;
   const read = window.ade?.github?.getAppUserAuthStatus;
@@ -112,7 +129,7 @@ export function refreshGithubAppUserAuth(
         return status ?? null;
       },
       () => {
-        publishFailedRead(state);
+        publishFailedRead(state, seq);
         return null;
       },
     )
@@ -148,9 +165,9 @@ export function useGithubAppUserAuth(pin: OpenProjectBinding | null = null): Use
 
   useEffect(() => {
     const state = machineState(key);
-    const listener = (status: GitHubAppUserAuthStatus | null): void => {
+    const listener = (status: GitHubAppUserAuthStatus | null, statusLoaded: boolean): void => {
       setAppAuth(status);
-      setLoaded(true);
+      setLoaded(statusLoaded);
     };
     state.listeners.add(listener);
     if (state.publishedSeq === 0) {
@@ -159,7 +176,7 @@ export function useGithubAppUserAuth(pin: OpenProjectBinding | null = null): Use
       setLoaded(false);
       void refreshGithubAppUserAuth({ pin });
     } else {
-      listener(state.cachedStatus);
+      listener(state.cachedStatus, true);
     }
     return () => {
       state.listeners.delete(listener);
@@ -184,3 +201,26 @@ export function useGithubAppUserAuth(pin: OpenProjectBinding | null = null): Use
 
   return { appAuth, loaded, refresh, set };
 }
+
+/**
+ * A sign-out or another account: each other machine's status is forgotten in
+ * place (its pages keep listening). A dropped slot is unread, not answered:
+ * its pages show loading, a page that mounts later reads, and a read started
+ * before the change cannot publish (`droppedSeq`). A slot a page still shows
+ * reads again at once, under the new account.
+ */
+registerAccountOwnedCache("githubAppUserAuth", () => {
+  const readAgain: Array<OpenProjectBinding | null> = [];
+  for (const [key, state] of machines) {
+    if (!isAccountOwnedCopyKey(copyKeyOf(key))) continue;
+    state.readSeq += 1;
+    state.droppedSeq = state.readSeq;
+    state.publishedSeq = 0;
+    state.cachedStatus = null;
+    state.inFlight = null;
+    for (const listener of state.listeners) listener(null, false);
+    if (state.listeners.size > 0) readAgain.push(state.pin);
+  }
+  // After the loop: a read can add a slot to the map being walked.
+  for (const pin of readAgain) void refreshGithubAppUserAuth({ pin });
+});

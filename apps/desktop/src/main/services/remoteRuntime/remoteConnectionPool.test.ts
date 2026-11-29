@@ -34,6 +34,7 @@ vi.mock("./sshTransport", () => ({
 
 import { RemoteConnectionPool } from "./remoteConnectionPool";
 import { REMOTE_RUNTIME_STREAM_EVENTS_TIMEOUT_MS } from "./pairedRuntimeRoutes";
+import { RemoteLinkSilentError } from "./remoteLinkLiveness";
 import { RemoteConnectionService } from "./remoteConnectionService";
 import { RemoteRuntimeConnectError } from "../../../shared/types/remoteRuntime";
 import {
@@ -60,6 +61,7 @@ type FakeRuntimeRpcClient = RuntimeRpcClient & {
   call: ReturnType<typeof vi.fn>;
   close: ReturnType<typeof vi.fn>;
   lastInboundAt: ReturnType<typeof vi.fn>;
+  onQuietWhileWaiting: ReturnType<typeof vi.fn>;
   emitDisconnect(error?: Error): void;
   emitNotification(method: string, params: unknown): void;
   onDisconnect: ReturnType<typeof vi.fn>;
@@ -136,6 +138,7 @@ function createClient(): FakeRuntimeRpcClient {
     call: vi.fn(),
     isClosed: vi.fn(() => false),
     lastInboundAt: vi.fn((): number | null => null),
+    onQuietWhileWaiting: vi.fn((_quietMs: number, _callback: () => void) => () => {}),
     close: vi.fn(() => {
       for (const listener of [...listeners]) {
         listener(new Error("closed"));
@@ -1080,20 +1083,27 @@ describe("RemoteConnectionPool", () => {
     expect(bootstrapRemoteRuntimeMock).toHaveBeenCalledTimes(2);
   });
 
+  // Only a frame that arrives while the check runs proves the link: one from
+  // before the fault (the old 12 s "recent traffic" shortcut) passed a link
+  // that had gone silent.
   it.each([
-    { name: "reconnects when the machine does not answer a ping", ping: "silent", recentTraffic: false, reconnects: true },
-    { name: "keeps the connection when the machine answers a ping", ping: "answers", recentTraffic: false, reconnects: false },
-    { name: "keeps the connection without a ping when data arrived recently", ping: "unused", recentTraffic: true, reconnects: false },
-  ] as const)("after a stream read times out, $name", async ({ ping, recentTraffic, reconnects }) => {
+    { name: "reconnects when the machine does not answer a ping", ping: "silent", trafficDuringCheck: false, reconnects: true },
+    { name: "keeps the connection when the machine answers a ping", ping: "answers", trafficDuringCheck: false, reconnects: false },
+    { name: "keeps the connection when data arrives while it checks", ping: "silent", trafficDuringCheck: true, reconnects: false },
+  ] as const)("after a stream read times out, $name", async ({ ping, trafficDuringCheck, reconnects }) => {
     const streamTimeout = new Error(
       `Remote ADE service timed out waiting for method ade/actions/call (${REMOTE_RUNTIME_STREAM_EVENTS_TIMEOUT_MS}ms).`,
     );
     const firstClient = createClient();
-    firstClient.lastInboundAt.mockReturnValue(recentTraffic ? Date.now() : null);
+    let pings = 0;
+    // A frame that came before the check: it must not count.
+    const before = Date.now() - 1_000;
+    firstClient.lastInboundAt.mockImplementation(() => (trafficDuringCheck && pings > 0 ? Date.now() : before));
     firstClient.call.mockImplementation(async (method: string) => {
       if (method !== "ping") throw streamTimeout;
+      pings += 1;
       if (ping === "answers") return { pong: true };
-      throw new Error("Remote ADE service timed out waiting for method ping (15000ms).");
+      throw new Error("Remote ADE service timed out waiting for method ping (8000ms).");
     });
     bootstrapRemoteRuntimeMock.mockResolvedValueOnce({
       client: firstClient,
@@ -1115,23 +1125,106 @@ describe("RemoteConnectionPool", () => {
     });
 
     const pool = new RemoteConnectionPool({ get: () => null } as unknown as RemoteTargetRegistry, "1.0.0");
+    const onEvicted = vi.fn();
+    pool.onEntryEvicted(onEvicted);
     const read = pool.streamEventsForTarget(target, "project-1", { cursor: 3 });
 
     if (reconnects) {
       await expect(read).resolves.toMatchObject({ nextCursor: 4, events: [] });
       expect(bootstrapRemoteRuntimeMock).toHaveBeenCalledTimes(2);
       expect(firstClient.close).toHaveBeenCalled();
+      // The pool's own disconnect closes no socket the service hears about:
+      // the silent link is reported, so the machine shows as reconnecting.
+      expect(onEvicted).toHaveBeenCalledTimes(1);
+      expect(onEvicted).toHaveBeenCalledWith(target.id, expect.any(RemoteLinkSilentError));
     } else {
       await expect(read).rejects.toBe(streamTimeout);
       expect(bootstrapRemoteRuntimeMock).toHaveBeenCalledTimes(1);
       expect(firstClient.close).not.toHaveBeenCalled();
+      expect(onEvicted).not.toHaveBeenCalled();
     }
     expect(firstClient.call).toHaveBeenCalledWith(
       "ade/actions/call",
       expect.objectContaining({ name: "stream_events" }),
       { timeoutMs: REMOTE_RUNTIME_STREAM_EVENTS_TIMEOUT_MS },
     );
-    expect(firstClient.call.mock.calls.some(([method]) => method === "ping")).toBe(ping !== "unused");
+  });
+
+  // A liveness ping uses the open connection only. With none (closed between a
+  // check's two pings, or never opened) it fails as a closed connection and
+  // dials nothing: a dial to a sleeping ADE Cloud computer would be a use of it.
+  it("pings only an open connection and never dials for it", async () => {
+    const client = createClient();
+    client.call.mockResolvedValue({ pong: true });
+    bootstrapRemoteRuntimeMock.mockResolvedValueOnce({ client, ssh: createSsh(), result: connectResult("1.0.0") });
+    const pool = new RemoteConnectionPool({ get: () => null } as unknown as RemoteTargetRegistry, "1.0.0");
+
+    await expect(pool.pingOpenLink(target.id, {}, { timeoutMs: 8_000 })).rejects.toThrow(/connection closed/);
+    await pool.connect(target, { initiatedBy: "user" });
+    await expect(pool.pingOpenLink(target.id, { link: {} }, { timeoutMs: 8_000 })).resolves.toEqual({ pong: true });
+    expect(client.call).toHaveBeenCalledWith("ping", { link: {} }, { timeoutMs: 8_000 });
+    client.emitDisconnect(new Error("Remote ADE service connection closed."));
+    await expect(pool.pingOpenLink(target.id, {}, { timeoutMs: 8_000 })).rejects.toThrow(/connection closed/);
+    expect(bootstrapRemoteRuntimeMock).toHaveBeenCalledTimes(1);
+  });
+
+  // A read waiting on a link where nothing arrives: the link is checked while
+  // it waits, not after its 25 s budget. Down: the connection closes as a
+  // closed socket does, the read goes out again on the redial, and the
+  // service hears of the silent link. Answered: the read keeps waiting.
+  it.each([
+    { name: "a machine that answers nothing", answers: false },
+    { name: "a machine that answers the ping", answers: true },
+  ])("a read waiting on a silent link, $name", async ({ answers }) => {
+    const firstClient = createClient();
+    const watch: { quiet?: () => void } = {};
+    firstClient.onQuietWhileWaiting.mockImplementation((_quietMs: number, callback: () => void) => {
+      watch.quiet = callback;
+      return () => {};
+    });
+    let failRead: (error: Error) => void = () => {};
+    firstClient.call.mockImplementation((method: string) => {
+      if (method === "ping") {
+        return answers
+          ? Promise.resolve({ pong: true })
+          : Promise.reject(new Error("Remote ADE service timed out waiting for method ping (8000ms)."));
+      }
+      return new Promise((_, reject) => {
+        failRead = reject;
+      });
+    });
+    firstClient.close.mockImplementation((error: Error = new Error("Remote ADE service connection closed.")) => {
+      failRead(error);
+      firstClient.emitDisconnect(error);
+    });
+    bootstrapRemoteRuntimeMock.mockResolvedValueOnce({ client: firstClient, ssh: createSsh(), result: connectResult("1.0.0") });
+    const secondClient = createClient();
+    secondClient.call.mockResolvedValue({ ok: true });
+    bootstrapRemoteRuntimeMock.mockResolvedValueOnce({ client: secondClient, ssh: createSsh(), result: connectResult("1.0.1") });
+    const pool = new RemoteConnectionPool({ get: () => null } as unknown as RemoteTargetRegistry, "1.0.0");
+    const onEvicted = vi.fn();
+    pool.onEntryEvicted(onEvicted);
+
+    const request = { domain: "computer_use_artifacts", action: "getOwnerSnapshot", args: {} };
+    let settled = false;
+    const read = pool.callActionForTarget(target, "project-1", request).finally(() => { settled = true; });
+    await vi.waitFor(() => expect(firstClient.call).toHaveBeenCalledWith("ade/actions/call", expect.anything(), expect.anything()));
+    expect(watch.quiet).toBeTypeOf("function");
+    watch.quiet!();
+
+    if (answers) {
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(settled).toBe(false);
+      expect(firstClient.close).not.toHaveBeenCalled();
+      expect(onEvicted).not.toHaveBeenCalled();
+      failRead(new Error("done"));
+      await read.catch(() => {});
+      return;
+    }
+    await expect(read).resolves.toMatchObject({ domain: request.domain, action: request.action });
+    expect(bootstrapRemoteRuntimeMock).toHaveBeenCalledTimes(2);
+    expect(onEvicted).toHaveBeenCalledTimes(1);
+    expect(onEvicted).toHaveBeenCalledWith(target.id, expect.any(RemoteLinkSilentError));
   });
 
   it.each([
@@ -1829,6 +1922,38 @@ describe("RemoteConnectionPool", () => {
       expect(reply.result).toEqual(payload);
       expect(client.call).toHaveBeenCalledTimes(2);
       expect(client.call.mock.calls[1]?.[1]).not.toHaveProperty("ifNoneMatch");
+    });
+
+    // A drop keeps the kept copies (the host still vouches for each one), so
+    // the first reads after a redial come back "not modified". A copy never
+    // answers for another machine or account: forgetting the target, or the
+    // same target id now naming another account, asks in full.
+    it.each([
+      { name: "kept across a drop and redial", between: (_pool: RemoteConnectionPool) => {}, owner: null, revalidates: true },
+      { name: "forgotten with the target", between: (pool: RemoteConnectionPool) => pool.forgetResults(target.id), owner: null, revalidates: false },
+      { name: "not used for another account under the same target id", between: (_pool: RemoteConnectionPool) => {}, owner: "another-account", revalidates: false },
+    ])("a kept read result is $name", async ({ between, owner, revalidates }) => {
+      const payload = bigList("v1");
+      const answer = async (_method: string, params: Record<string, unknown>) => hostReply(payload, params, { domain: "lane", action: "list" });
+      const first = createClient();
+      const second = createClient();
+      first.call.mockImplementation(answer);
+      second.call.mockImplementation(answer);
+      const nextTarget = owner ? { ...target, accountOwnerUserId: owner } : target;
+      bootstrapRemoteRuntimeMock
+        .mockResolvedValueOnce({ client: first, ssh: createSsh(), result: connectResult("1.0.0") })
+        .mockResolvedValueOnce({ client: second, ssh: createSsh(), result: { ...connectResult("1.0.0"), target: nextTarget } });
+      const pool = new RemoteConnectionPool({ get: () => null } as unknown as RemoteTargetRegistry, "1.0.0");
+
+      await pool.callActionForTarget(target, "project-1", { domain: "lane", action: "list" });
+      await pool.disconnect(target.id);
+      between(pool);
+      const reply = await pool.callActionForTarget(nextTarget, "project-1", { domain: "lane", action: "list" });
+
+      expect(reply.result).toEqual(payload);
+      const sent = second.call.mock.calls[0]?.[1] as Record<string, unknown>;
+      if (revalidates) expect(sent).toHaveProperty("ifNoneMatch");
+      else expect(sent).not.toHaveProperty("ifNoneMatch");
     });
 
     it("never makes a write conditional, so a write is never asked twice", async () => {

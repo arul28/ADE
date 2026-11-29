@@ -1,5 +1,6 @@
 import type { OpenProjectBinding } from "../../../../shared/types";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useGatedReadEffect } from "../../app/pageReadGate";
 import {
   applyGithubRequestBudget,
   githubPollPeriodMs,
@@ -117,12 +118,15 @@ export function useGithubPollGovernor(
   );
 
   const pinKey = pin?.key ?? null;
+  // The budget is read when the machine changes and on a show the page's read
+  // gate says is due (`pageReadGate.tsx`); between those, the timer below.
+  useGatedReadEffect(() => {
+    if (pinKey) void refreshBudget();
+  }, [pinKey], active);
+  // A timer is a subscription: it runs only while the page is shown.
   useEffect(() => {
     if (!active || !pinKey) return undefined;
-    void refreshBudget();
-    const id = window.setInterval(() => {
-      void refreshBudget();
-    }, GITHUB_REQUEST_BUDGET_REFRESH_MS);
+    const id = window.setInterval(() => void refreshBudget(), GITHUB_REQUEST_BUDGET_REFRESH_MS);
     return () => window.clearInterval(id);
   }, [active, pinKey, refreshBudget]);
 

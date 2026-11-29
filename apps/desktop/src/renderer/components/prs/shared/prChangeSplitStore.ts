@@ -2,6 +2,7 @@ import { useCallback, useSyncExternalStore } from "react";
 import type { PrFile } from "../../../../shared/types/prs";
 import { summarizePrChangeKinds, type PrChangeKindSummary } from "../../../../shared/prChangeKind";
 import { setBounded } from "../../../../shared/boundedMap";
+import { registerAccountOwnedCache } from "../../../state/accountOwnedCaches";
 
 /**
  * The code / tests / docs / generated split of PRs whose file lists this
@@ -14,7 +15,11 @@ import { setBounded } from "../../../../shared/boundedMap";
  * not while the PRs surface's GitHub brake is on.
  *
  * GitHub's answer is the same from every machine, so the key carries no
- * machine; the pin decides only which machine is asked.
+ * machine; the pin decides only which machine is asked. It was read under
+ * the signed-in account, though: a sign-out or a change of account empties
+ * the store, and a hover read that was out then keeps nothing. With no
+ * machine in the key, that empties this computer's projects' splits too: they
+ * are read again (on the next detail open, warm-up or hover), nothing is lost.
  */
 
 type Entry = {
@@ -133,6 +138,18 @@ export function usePrChangeSplit(key: string | null): PrChangeKindSummary | null
  * in flight across the window, so sweeping the pointer down a list cannot
  * become a burst of GitHub reads.
  */
+/** Moves when the account changes: a hover read that started before keeps nothing. */
+let accountGeneration = 0;
+
+registerAccountOwnedCache("prs: change split by PR", () => {
+  accountGeneration += 1;
+  const keys = [...entries.keys()];
+  entries.clear();
+  revisions.clear();
+  lastFetchAt.clear();
+  for (const key of keys) notify(key);
+});
+
 export function requestPrChangeSplit(key: string, load: () => Promise<readonly PrFile[]>): void {
   if (inFlight.has(key) || inFlight.size >= MAX_IN_FLIGHT) return;
   // Not counted against the retry window: the next hover after the brake lifts reads.
@@ -144,9 +161,11 @@ export function requestPrChangeSplit(key: string, load: () => Promise<readonly P
   // this read is out. Those are newer than the answer coming back, so the
   // hover result must not overwrite them.
   const revisionAtStart = revisions.get(key) ?? 0;
+  const generationAtStart = accountGeneration;
   inFlight.add(key);
   void load()
     .then((files) => {
+      if (generationAtStart !== accountGeneration) return;
       if (revisionAtStart !== (revisions.get(key) ?? 0)) return;
       // Summarize now and drop the files: a row needs only the counts, and a
       // large PR's patches are megabytes.

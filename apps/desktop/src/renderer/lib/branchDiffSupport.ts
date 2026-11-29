@@ -1,5 +1,6 @@
 import { isUnavailableOnConnectedHostMessage, isUnsupportedAdeActionError, parseCodedErrorMessage } from "../../shared/codedError";
 import type { OpenProjectBinding } from "../../shared/types";
+import { registerAccountOwnedCache } from "../state/accountOwnedCaches";
 
 /**
  * Whether a host's answer to `getBranchChanges` means "this host has no branch
@@ -56,3 +57,6 @@ export function hostSupportsBranchDiff(laneId: string, pin: OpenProjectBinding |
   }
   return pending;
 }
+
+/** A sign-out or another account: every answer about support goes (this computer's too, one extra ask) and is asked again. */
+registerAccountOwnedCache("branchDiffSupport", () => supportByLane.clear());

@@ -898,6 +898,7 @@ function withGuestAgentNote<T extends { text: string; displayText?: string }>(
 type RegisteredRemoteCommand = {
   descriptor: SyncRemoteCommandDescriptor;
   observesAbort: boolean;
+  budgetMs: number | null;
   handler: (
     args: Record<string, unknown>,
     context: SyncRemoteCommandExecutionContext,
@@ -905,6 +906,9 @@ type RegisteredRemoteCommand = {
 };
 
 export const AI_STATUS_REMOTE_COMMAND_TIMEOUT_MS = 30_000;
+
+/** A PR read that fans out to GitHub: under the phone's 120 s wait for it, above the host's 60 s default. */
+const PR_GITHUB_READ_COMMAND_BUDGET_MS = 110_000;
 
 async function runAiStatusWithTimeout<T>(
   run: () => Promise<T>,
@@ -4288,6 +4292,14 @@ async function buildLaneDetailPayload(
 
 type RemoteCommandRegistrationPolicy = SyncRemoteCommandPolicy & {
   observesAbort?: boolean;
+  /**
+   * How long the sync host lets this command run before a read gets an error
+   * reply (a write keeps running to its real outcome). Host-side only, never
+   * on the wire. Unset: the host's message budget (60 s). Set it for a read
+   * whose clients wait longer, at or above the read's own inner bound and
+   * under every client's wait (`syncHostService.ts` `handleCommandEnvelope`).
+   */
+  budgetMs?: number;
 };
 
 type RemoteCommandRegistrar = (
@@ -8567,7 +8579,9 @@ function registerPrAndDeeplinkRemoteCommands({ args, register }: RemoteCommandRe
     args.prService.syncLanePr(parseLaneIdArgs(payload, "prs.syncLanePr").laneId));
   register("prs.reconcileOnFocus", { viewerAllowed: true }, async (payload) =>
     args.prService.reconcileOnFocus({ force: payload?.force === true }));
-  register("prs.refresh", { viewerAllowed: true, observesAbort: true }, async (payload) =>
+  // The phone waits 120 s for these two (SyncRequestTimeout.commandTimeoutNanoseconds): they fan out
+  // to GitHub. The host answers inside that wait instead of at its 60 s default.
+  register("prs.refresh", { viewerAllowed: true, observesAbort: true, budgetMs: PR_GITHUB_READ_COMMAND_BUDGET_MS }, async (payload) =>
     refreshPullRequestsForSync(args, parsePrRefreshSyncArgs(payload)));
   // iOS "Send to your Mac" deeplink bounce. Mobile cannot natively open a
   // lane / repo-branch / cross-repo PR deeplink, so it forwards the URL to
@@ -8615,7 +8629,7 @@ function registerPrAndDeeplinkRemoteCommands({ args, register }: RemoteCommandRe
   register("prs.getReviews", { viewerAllowed: true, observesAbort: true }, async (payload) => args.prService.getReviews(requirePrId(payload, "prs.getReviews")));
   register("prs.getComments", { viewerAllowed: true, observesAbort: true }, async (payload) => args.prService.getComments(requirePrId(payload, "prs.getComments")));
   register("prs.getFiles", { viewerAllowed: true, observesAbort: true }, async (payload) => args.prService.getFiles(requirePrId(payload, "prs.getFiles")));
-  register("prs.getGitHubSnapshot", { viewerAllowed: true, observesAbort: true }, async (payload) =>
+  register("prs.getGitHubSnapshot", { viewerAllowed: true, observesAbort: true, budgetMs: PR_GITHUB_READ_COMMAND_BUDGET_MS }, async (payload) =>
     args.prService.getGithubSnapshot({
       force: payload.force === true,
       automaticRefresh: payload.automaticRefresh === true,
@@ -8853,10 +8867,11 @@ export function createSyncRemoteCommandService(args: SyncRemoteCommandServiceArg
     ) => Promise<unknown>,
     scope: SyncRemoteCommandDescriptor["scope"] = "project",
   ) => {
-    const { observesAbort = false, ...descriptorPolicy } = policy;
+    const { observesAbort = false, budgetMs, ...descriptorPolicy } = policy;
     registry.set(action, {
       descriptor: { action, scope, policy: descriptorPolicy },
       observesAbort,
+      budgetMs: typeof budgetMs === "number" && Number.isFinite(budgetMs) && budgetMs > 0 ? budgetMs : null,
       handler,
     });
   };
@@ -9217,6 +9232,11 @@ export function createSyncRemoteCommandService(args: SyncRemoteCommandServiceArg
 
     getDescriptor(action: string): SyncRemoteCommandDescriptor | null {
       return registry.get(action as SyncRemoteCommandAction)?.descriptor ?? null;
+    },
+
+    /** The command's own budget on the sync host, or null for the host's default. Never sent to clients. */
+    getBudgetMs(action: string): number | null {
+      return registry.get(action as SyncRemoteCommandAction)?.budgetMs ?? null;
     },
 
     /**

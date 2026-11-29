@@ -19,6 +19,15 @@ import { listSessionsCached } from "../../lib/sessionListCache";
 import { shouldRefreshSessionListForChatEvent } from "../../lib/chatSessionEvents";
 import { selectActiveProjectRoot, useAppStore } from "../../state/appStore";
 import { cacheScopePin } from "../../lib/tabBindingKey";
+import { setBounded } from "../../../shared/boundedMap";
+import { isFreshSince } from "../../lib/parkedFreshness";
+import { accountReadStamp } from "../../state/accountScopedStorage";
+import {
+  deleteAccountOwnedKeys,
+  isReadStillOwned,
+  registerAccountOwnedCache,
+  useOnAccountOwnedDrop,
+} from "../../state/accountOwnedCaches";
 
 /**
  * Unified live state for an agent row, glanceable at a list level.
@@ -189,7 +198,7 @@ function cliAgentFrom(summary: TerminalSessionSummary): LaneAgent {
  * shells) into a single agent list, dead/ended agents last. Live-refreshes on
  * chat + session change events so the activity pulse stays glanceable.
  */
-export function buildLaneAgents(
+function buildLaneAgents(
   chatSessions: AgentChatSessionSummary[],
   cliSessions: TerminalSessionSummary[],
 ): LaneAgent[] {
@@ -231,6 +240,33 @@ export function buildLaneAgents(
 
 const EMPTY_LANE_AGENTS: Map<string, LaneAgent[]> = new Map();
 
+/**
+ * The roster each machine's lanes last showed, by pin key and lane set, so a
+ * Lanes page that mounts again (a tab switch back) paints its agents at once
+ * instead of an empty list that fills in and moves rows between State groups.
+ * Kept in memory only; a few entries (one per machine copy the page showed).
+ */
+type KeptRoster = {
+  laneKey: string;
+  chatsById: ReadonlyMap<string, AgentChatSessionSummary>;
+  byLane: Map<string, LaneAgent[]>;
+  /** When the last full read landed; inside the shared fresh window (`PARKED_FRESH_MS`) a remount reads nothing. */
+  readAtMs: number;
+};
+const keptRosters = new Map<string, KeptRoster>();
+const MAX_KEPT_ROSTERS = 8;
+registerAccountOwnedCache("lanes: agent rosters by copy", () => deleteAccountOwnedKeys(keptRosters));
+
+function keptRoster(pinKey: string | null, laneKey: string): KeptRoster | null {
+  if (!pinKey || !laneKey) return null;
+  const kept = keptRosters.get(pinKey);
+  return kept && kept.laneKey === laneKey ? kept : null;
+}
+
+function keepRoster(pinKey: string, laneKey: string, roster: Omit<KeptRoster, "laneKey">): void {
+  setBounded(keptRosters, pinKey, { laneKey, ...roster }, MAX_KEPT_ROSTERS);
+}
+
 function sameLaneAgents(a: readonly LaneAgent[] | undefined, b: readonly LaneAgent[]): boolean {
   if (!a || a.length !== b.length) return false;
   for (let index = 0; index < a.length; index += 1) {
@@ -260,27 +296,34 @@ function sameLaneAgents(a: readonly LaneAgent[] | undefined, b: readonly LaneAge
  * re-reads every chat. Any other event of a chat already listed (streamed text
  * moves its preview) re-reads that chat's summary alone: a full list summarizes
  * up to 500 chats on the brain, and it ran about three times a second while any
- * chat streamed. Events of chats the page does not list are ignored, and with
- * no lanes (the page parked) nothing is read or subscribed.
+ * chat streamed. Events of chats the page does not list are ignored.
  *
  * `pin` is the machine of the listed lanes. Null (the machine is offline):
- * nothing is read or subscribed.
+ * nothing is read or subscribed. `active` false (the page is parked): nothing
+ * is read or subscribed, and the roster on screen stays as it was.
  */
-export function useLaneAgents(laneIds: string[], pin: OpenProjectBinding | null): Map<string, LaneAgent[]> {
-  const [byLane, setByLane] = useState<Map<string, LaneAgent[]>>(EMPTY_LANE_AGENTS);
+export function useLaneAgents(laneIds: string[], pin: OpenProjectBinding | null, active = true): Map<string, LaneAgent[]> {
+  const pinKey = pin?.key ?? null;
+  const laneKey = useMemo(() => [...laneIds].sort().join(","), [laneIds]);
+  // The roster the page last held for this machine and these lanes: a remount
+  // (a tab switch back) shows it at once, and the next read replaces it.
+  const [byLane, setByLane] = useState<Map<string, LaneAgent[]>>(
+    () => keptRoster(pinKey, laneKey)?.byLane ?? EMPTY_LANE_AGENTS,
+  );
   const pinRef = useRef(pin);
   pinRef.current = pin;
-  const pinKey = pin?.key ?? null;
+  const activeRef = useRef(active);
+  activeRef.current = active;
   const projectRoot = useAppStore(selectActiveProjectRoot);
-  const laneKey = useMemo(() => [...laneIds].sort().join(","), [laneIds]);
   const refreshTimerRef = useRef<number | null>(null);
   const refreshInFlightRef = useRef(false);
   const refreshQueuedRef = useRef(false);
+  const latestRefreshRef = useRef<() => Promise<void>>(async () => {});
   /** The next refresh re-reads every chat (true), or only `staleChatIdsRef`. */
   const fullRefreshDueRef = useRef(true);
   const staleChatIdsRef = useRef(new Set<string>());
   /** The chats of the listed lanes, by id, as the last read left them. */
-  const chatsByIdRef = useRef(new Map<string, AgentChatSessionSummary>());
+  const chatsByIdRef = useRef(new Map<string, AgentChatSessionSummary>(keptRoster(pinKey, laneKey)?.chatsById ?? []));
   const byLaneRef = useRef(byLane);
 
   const commit = useCallback((next: Map<string, LaneAgent[]>) => {
@@ -307,10 +350,16 @@ export function useLaneAgents(laneIds: string[], pin: OpenProjectBinding | null)
       return;
     }
     refreshInFlightRef.current = true;
+    // The page moved to another copy while a read was on its way.
+    let movedToAnotherCopy = false;
+    // Another account signed in while a read was on its way: read again.
+    let accountChanged = false;
     try {
       do {
         refreshQueuedRef.current = false;
 
+        // Parked: no read, and the roster on screen stays for the show.
+        if (!activeRef.current) return;
         const ids = laneKey ? laneKey.split(",") : [];
         const listPin = pinRef.current;
         if (!ids.length || !listPin) {
@@ -326,6 +375,7 @@ export function useLaneAgents(laneIds: string[], pin: OpenProjectBinding | null)
         const staleIds = [...staleChatIdsRef.current];
         fullRefreshDueRef.current = false;
         staleChatIdsRef.current = new Set();
+        const account = accountReadStamp();
         const [chat, cli] = await Promise.all([
           window.ade.agentChat.list(full ? {} : { sessionIds: staleIds }, listPin).catch(() => null),
           // The session cache is keyed for the tab's machine only.
@@ -334,6 +384,19 @@ export function useLaneAgents(laneIds: string[], pin: OpenProjectBinding | null)
             : listSessionsCached({ limit: 500 }, undefined, listPin)
           ).catch(() => []),
         ]);
+        // Another copy's lanes are on screen now, or another account signed
+        // in: this answer is the last copy's (or account's), and is not
+        // written into this one's roster.
+        if (pinRef.current?.key !== listPin.key) {
+          movedToAnotherCopy = true;
+          fullRefreshDueRef.current = true;
+          break;
+        }
+        if (!isReadStillOwned(listPin.key, account)) {
+          accountChanged = true;
+          fullRefreshDueRef.current = true;
+          break;
+        }
         if (full) {
           const chatsById = new Map<string, AgentChatSessionSummary>();
           for (const session of chat ?? []) {
@@ -372,24 +435,73 @@ export function useLaneAgents(laneIds: string[], pin: OpenProjectBinding | null)
           buildLaneAgents(chatByLane.get(laneId) ?? [], cliByLane.get(laneId) ?? []),
         ] as const);
         commit(new Map(entries));
+        // A read of another pin since (a tab switch) must not write under this one.
+        if (pinRef.current?.key === listPin.key) {
+          keepRoster(listPin.key, laneKey, {
+            chatsById: chatsByIdRef.current,
+            byLane: byLaneRef.current,
+            // Only a full read restarts the reuse window: a partial one saw only its chats.
+            readAtMs: full && chat ? Date.now() : keptRoster(listPin.key, laneKey)?.readAtMs ?? 0,
+          });
+        }
       } while (refreshQueuedRef.current);
     } finally {
       refreshInFlightRef.current = false;
     }
+    // A read asked for meanwhile is the new copy's: it runs with that copy's
+    // lanes. An answer the account change dropped is read again in any case,
+    // so the roster never stays empty for it.
+    if ((movedToAnotherCopy && refreshQueuedRef.current) || accountChanged) {
+      refreshQueuedRef.current = false;
+      void latestRefreshRef.current();
+    }
     // `pinKey` carries the pin's identity.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [commit, laneKey, pinKey]);
+  latestRefreshRef.current = refresh;
+
+  // A sign-out or another account: another machine's roster on screen goes
+  // (its kept copy went with `accountOwnedCaches.ts`), and is read again.
+  useOnAccountOwnedDrop(pinKey, () => {
+    chatsByIdRef.current = new Map();
+    staleChatIdsRef.current = new Set();
+    fullRefreshDueRef.current = true;
+    byLaneRef.current = EMPTY_LANE_AGENTS;
+    setByLane(EMPTY_LANE_AGENTS);
+    if (activeRef.current) void latestRefreshRef.current();
+  });
 
   useEffect(() => {
     // Re-run when the active project changes; listSessionsCached keys by active project.
     void projectRoot;
+    if (!active || !laneKey) return;
+    // The page is back within a few seconds of a full read for these lanes on
+    // this machine (a tab switch): the kept roster is that read, and the
+    // events below keep it current from here. Older, it is read again behind
+    // the kept rows.
+    const kept = keptRoster(pinKey, laneKey);
+    if (kept) {
+      if (byLaneRef.current !== kept.byLane) {
+        byLaneRef.current = kept.byLane;
+        chatsByIdRef.current = new Map(kept.chatsById);
+        setByLane(kept.byLane);
+      }
+      // The page hears every chat event while mounted; this covers only the
+      // time it was away (a quick tab switch), the shared fresh window.
+      if (isFreshSince(kept.readAtMs)) {
+        fullRefreshDueRef.current = false;
+        return;
+      }
+    }
     fullRefreshDueRef.current = true;
     void refresh();
-  }, [projectRoot, refresh]);
+    // `refresh` carries `laneKey` and `pinKey`.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [active, projectRoot, refresh]);
 
   useEffect(() => {
     const subscribedPin = pinRef.current;
-    if (!laneKey || !subscribedPin) return;
+    if (!active || !laneKey || !subscribedPin) return;
     const scheduleRefresh = () => {
       if (refreshTimerRef.current != null) return;
       refreshTimerRef.current = window.setTimeout(() => {
@@ -422,7 +534,7 @@ export function useLaneAgents(laneIds: string[], pin: OpenProjectBinding | null)
       offSession?.();
     };
     // `refresh` changes with `pinKey`, which carries the pin's identity.
-  }, [laneKey, refresh]);
+  }, [active, laneKey, refresh]);
 
   return byLane;
 }

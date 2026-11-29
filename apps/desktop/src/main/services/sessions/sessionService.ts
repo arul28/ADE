@@ -2580,7 +2580,7 @@ export function createSessionService({
       exitCode: number | null;
       status: TerminalSessionStatus;
     }): void {
-      db.run("update terminal_sessions set ended_at = ?, exit_code = ?, status = ?, pty_id = null where id = ?", [
+      const changed = db.runChanged("update terminal_sessions set ended_at = ?, exit_code = ?, status = ?, pty_id = null where id = ?", [
         endedAt,
         exitCode,
         status,
@@ -2594,9 +2594,13 @@ export function createSessionService({
       // dead session stays snoozed. A clean exit 0 does not wake because it is
       // neither a failure nor an explicit request for attention.
       if (isFailedSessionEnd(exitCode, status)) {
-        const woke = wakeSnoozedRow(sessionId, "error", { errorAt: endedAt });
-        if (woke) emitChanged({ sessionId, reason: "meta-updated" });
+        wakeSnoozedRow(sessionId, "error", { errorAt: endedAt });
       }
+      // Every end says so, once, after its row is written (and after the wake
+      // above, which it covers): a clean exit changed the row as much as a
+      // failed one, and another machine's lists only hear about a session's
+      // state through this event. No row, no event.
+      if (changed > 0) emitChanged({ sessionId, reason: "meta-updated" });
     },
 
     archiveSession,

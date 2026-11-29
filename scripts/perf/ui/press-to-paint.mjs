@@ -13,12 +13,37 @@
 //             reports the time from the last press to the last chat's content,
 //             which earlier chats painted on the way, and the main-thread work
 //             of the whole burst
+// node scripts/perf/ui/press-to-paint.mjs projects [rounds] --route <route>
+//   projects --route: first parks every open project on <route> (lanes, prs,
+//             files, settings, work...; the leading "/" is optional, so Git
+//             Bash leaves it alone), scrolls the page's biggest scroller to 40%,
+//             then presses the project tabs round-robin and, beside the usual
+//             numbers, watches the shown page for WATCH_MS: the time until the
+//             page is back to 90% of the elements and text it had when it was
+//             left, whether it is the same DOM node (a remount), whether its
+//             scroll was kept, and its last change. This is what a person sees
+//             as "the page reloaded"; the plain `projects` mode stops at the
+//             first frame that shows the project.
 // Env: CDP_PORT (9222), CDP_TARGET_URL, HOVER_MS (250), HOLD_MS (90),
-//      CHATS (6), INTERVAL_MS (120), RAPID_HOLD_MS (40), GAP_MS (700)
+//      CHATS (6), INTERVAL_MS (120), RAPID_HOLD_MS (40), GAP_MS (700),
+//      WATCH_MS (4000, --route only), PARK_MS (3500, --route only: wait after
+//      parking each project on the route)
 // --hash, or a file: page (the packaged app), navigates the hash routes; see target.mjs.
 // Round 1 is the cold visit; the summary reports the warm rounds.
 import os from "node:os";
 import { findPage, navigateStatement, positionalArgs, useHashRoutes } from "./target.mjs";
+
+// `--route <route>` is this script's own flag: taken out before the positionals.
+const routeFlagIndex = process.argv.indexOf("--route");
+const routeArg = routeFlagIndex >= 0 ? process.argv[routeFlagIndex + 1] ?? null : null;
+if (routeFlagIndex >= 0) process.argv.splice(routeFlagIndex, routeArg == null ? 1 : 2);
+// Git Bash rewrites an argument that starts with "/" into a Windows path under
+// its install folder ("/lanes" -> "C:/Program Files/Git/lanes"); take the route back.
+const msysMangled = routeArg ? /^[A-Za-z]:[\\/].*[\\/]Git[\\/](.+)$/.exec(routeArg) : null;
+const routeText = msysMangled ? msysMangled[1].replace(/\\/g, "/") : routeArg;
+const parkRoute = routeText ? (routeText.startsWith("/") ? routeText : `/${routeText}`) : null;
+const WATCH_MS = Number(process.env.WATCH_MS ?? 4000);
+const PARK_MS = Number(process.env.PARK_MS ?? 3500);
 
 const [mode = "chats", roundsArg] = positionalArgs();
 const rounds = Number(roundsArg ?? 4);
@@ -139,6 +164,89 @@ await ev(`(() => {
   return 1;
 })()`);
 
+// `projects --route`: what the page of a project shows after its first frame.
+// `__adeRouteSnap(key)` records the page a project shows (its node, element
+// and text count, and its biggest scroller's position); `__adeRouteWatch(key,
+// ms)` watches that project's page from the next press for `ms` and compares.
+// The page is the shown child of the project's main column (Work, Lanes, or
+// the shared wrapper of the other pages), so a parked page does not count.
+await ev(`(() => {
+  const P = window.__adeRoute = { snaps: {} };
+  P.surface = (key) => [...document.querySelectorAll("[data-project-binding-key]")].find((e) => e.getAttribute("data-project-binding-key") === key || e.getAttribute("data-project-root") === key) ?? null;
+  P.page = (surface) => {
+    const box = surface?.querySelector(".ade-project-main")?.children[1];
+    return box ? [...box.children].find((c) => !c.hasAttribute("data-ade-surface-hidden")) ?? null : null;
+  };
+  P.scroller = (root) => {
+    if (!root) return null;
+    let best = null;
+    for (const e of root.querySelectorAll("*")) {
+      if (e.scrollHeight <= e.clientHeight + 40) continue;
+      if (!/(auto|scroll)/.test(getComputedStyle(e).overflowY)) continue;
+      if (!best || e.scrollHeight > best.scrollHeight) best = e;
+    }
+    return best;
+  };
+  P.measure = (root) => (root ? { els: root.getElementsByTagName("*").length, text: root.textContent.length } : { els: 0, text: 0 });
+  P.scrollTo40 = (key) => {
+    const sc = P.scroller(P.page(P.surface(key)));
+    if (sc) sc.scrollTop = Math.round((sc.scrollHeight - sc.clientHeight) * 0.4);
+    return sc ? Math.round(sc.scrollTop) : null;
+  };
+  P.snap = (key) => {
+    const page = P.page(P.surface(key));
+    const sc = P.scroller(page);
+    P.snaps[key] = { page: page ? new WeakRef(page) : null, scroller: sc ? new WeakRef(sc) : null, scrollTop: sc ? sc.scrollTop : null, path: location.pathname, ...P.measure(page) };
+    return { path: location.pathname, els: P.snaps[key].els, text: P.snaps[key].text, scrollTop: sc ? Math.round(sc.scrollTop) : null };
+  };
+  P.watch = (key, watchMs) => {
+    const snap = P.snaps[key] ?? null;
+    let t0 = null, firstShownAt = null, readyAt = null, lastChangeAt = null, minRatio = 1;
+    const onDown = (e) => { if (t0 === null) t0 = e.timeStamp; };
+    addEventListener("pointerdown", onDown, true);
+    const mo = new MutationObserver((records) => {
+      const surface = P.surface(key);
+      if (t0 === null || !surface || surface.hasAttribute("data-ade-surface-hidden")) return;
+      for (const r of records) {
+        const el = r.target.nodeType === 1 ? r.target : r.target.parentElement;
+        if (!el || !surface.contains(el) || el.closest("[data-perf-ignore]")) continue;
+        lastChangeAt = performance.now();
+        break;
+      }
+    });
+    mo.observe(document.body, { subtree: true, childList: true, characterData: true });
+    const startedAt = performance.now();
+    return new Promise((resolve) => {
+      const tick = () => {
+        const now = performance.now();
+        const surface = P.surface(key);
+        if (t0 !== null && surface && !surface.hasAttribute("data-ade-surface-hidden")) {
+          const m = P.measure(P.page(surface));
+          if (firstShownAt === null) firstShownAt = now;
+          if (snap && snap.text > 0) minRatio = Math.min(minRatio, m.text / snap.text, m.els / Math.max(1, snap.els));
+          if (readyAt === null && (!snap || (m.text >= 0.9 * snap.text && m.els >= 0.9 * snap.els))) readyAt = now;
+        }
+        if (now - startedAt < watchMs) { requestAnimationFrame(tick); return; }
+        mo.disconnect();
+        removeEventListener("pointerdown", onDown, true);
+        const page = P.page(P.surface(key));
+        const kept = snap?.scroller?.deref() ?? null;
+        const scroller = kept && page?.contains(kept) ? kept : P.scroller(page);
+        const rel = (t) => (t === null || t0 === null ? null : t - t0);
+        resolve({
+          shownMs: rel(firstShownAt), backTo90Ms: rel(readyAt), lastChangeMs: rel(lastChangeAt),
+          samePageNode: snap?.page ? snap.page.deref() === page : null,
+          emptied: minRatio < 0.5, minRatio: Number(minRatio.toFixed(2)),
+          scrollKept: snap?.scrollTop == null ? null : Math.abs((scroller?.scrollTop ?? -1) - snap.scrollTop) <= 4,
+          routeKept: snap ? location.pathname === snap.path : null,
+        });
+      };
+      requestAnimationFrame(tick);
+    });
+  };
+  return 1;
+})()`);
+
 const navigate = (route) => ev(`(() => { ${navigateStatement(route, hash)} return 1 })()`);
 const chatRow = (sid) => `[...document.querySelectorAll('[data-session-row][data-session-id="${sid}"]')].find((e) => e.offsetParent && !e.closest("[data-ade-surface-hidden]"))`;
 const chatContent = (sid) => `() => window.__adeShownChat() === ${JSON.stringify(sid)}`;
@@ -219,6 +327,7 @@ if (mode === "chats") {
 } else if (mode === "projects") {
   const keys = JSON.parse(await ev(`JSON.stringify([...document.querySelectorAll("[data-project-tab-key]")].filter((e) => e.offsetParent).map((e) => [e.getAttribute("data-project-tab-key"), e.innerText.trim()]))`));
   targets = keys.map(([key, name]) => ({
+    key,
     name: name.slice(0, 13) || key.slice(-13),
     locate: `[...document.querySelectorAll("[data-project-tab-key]")].find((e) => e.getAttribute("data-project-tab-key") === ${JSON.stringify(key)})`,
     // The surface of this project, and only that one, is on screen.
@@ -229,13 +338,49 @@ if (mode === "chats") {
   process.exit(2);
 }
 if (targets.length < 2) { console.error(`need two or more targets, found ${targets.length}`); process.exit(1); }
+if (parkRoute && mode !== "projects") { console.error("--route goes with the projects mode"); process.exit(2); }
+
+// `projects --route`: park every project on the route first, settled and
+// scrolled, so each press shows a page the project had before it was left.
+const routeWatch = parkRoute != null;
+let frontKey = null;
+if (routeWatch) {
+  for (const target of targets) {
+    await press(target.locate, target.content);
+    await navigate(parkRoute);
+    await sleep(PARK_MS);
+    const scrolledTo = await ev(`window.__adeRoute.scrollTo40(${JSON.stringify(target.key)})`);
+    await sleep(400);
+    const snap = await ev(`window.__adeRoute.snap(${JSON.stringify(target.key)})`);
+    frontKey = target.key;
+    console.log(`parked ${target.name.padEnd(13)} on ${snap.path}: ${snap.els} elements, ${snap.text} chars, scroll ${scrolledTo ?? "-"}`);
+  }
+}
 
 const rows = [];
 for (let round = 0; round < rounds; round++) {
   for (const target of targets) {
+    let watching = null;
+    if (routeWatch) {
+      // The project being left is recorded as it is now; the watch of the one
+      // pressed is armed before the press (CDP keeps the order).
+      // Scrolled to 40% again first: a page that remounted came back at the
+      // top, and a snapshot of that would hide the lost scroll every round after.
+      if (frontKey) {
+        await ev(`window.__adeRoute.scrollTo40(${JSON.stringify(frontKey)})`);
+        await sleep(150);
+        await ev(`window.__adeRoute.snap(${JSON.stringify(frontKey)})`);
+      }
+      watching = ev(`window.__adeRoute.watch(${JSON.stringify(target.key)}, ${WATCH_MS})`);
+    }
     const r = await press(target.locate, target.content);
+    const page = watching ? await watching : null;
+    if (routeWatch) frontKey = target.key;
     // A target that could not be pressed counts as a miss, not as nothing.
-    rows.push({ round, name: target.name, load1: load1(), ...(r ?? { pressToContentMs: null }) });
+    rows.push({ round, name: target.name, load1: load1(), ...(r ?? { pressToContentMs: null }), ...(page ? { page } : {}) });
+    if (page && round > 0) {
+      console.log(`  ${target.name.padEnd(13)} round ${round}: page back to 90% ${fmt(page.backTo90Ms).padStart(5)} last change ${fmt(page.lastChangeMs).padStart(5)} same node ${page.samePageNode} emptied ${page.emptied} scroll kept ${page.scrollKept} route kept ${page.routeKept}`);
+    }
     await sleep(GAP_MS);
   }
 }
@@ -245,10 +390,37 @@ for (const target of targets) {
   const warm = mine.filter((r) => r.round > 0);
   const pick = (k) => med(warm.map((r) => r[k]));
   const row = { name: target.name, coldPressToContentMs: mine.find((r) => r.round === 0)?.pressToContentMs ?? null, pressToFirstFrameMs: pick("pressToFirstFrameMs"), pressToContentMs: pick("pressToContentMs"), pressToClickMs: pick("pressToClickMs"), clickToContentMs: pick("clickToContentMs"), settledMs: pick("settledMs"), longFrameMs: pick("longFrameMs"), inputDelayMs: pick("inputDelayMs"), missed: warm.filter((r) => r.pressToContentMs == null).length };
+  if (routeWatch) {
+    const pages = warm.map((r) => r.page).filter(Boolean);
+    const count = (k) => pages.filter((p) => p[k] === true).length;
+    Object.assign(row, {
+      pageBackTo90Ms: med(pages.map((p) => p.backTo90Ms)),
+      worstPageBackTo90Ms: pages.length ? Math.max(...pages.map((p) => p.backTo90Ms ?? WATCH_MS)) : null,
+      pageLastChangeMs: med(pages.map((p) => p.lastChangeMs)),
+      remounts: pages.filter((p) => p.samePageNode === false).length,
+      emptied: count("emptied"),
+      scrollLost: pages.filter((p) => p.scrollKept === false).length,
+      routeLost: pages.filter((p) => p.routeKept === false).length,
+      pageRuns: pages.length,
+    });
+  }
   summary.push(row);
   console.log(`${row.name.padEnd(13)} cold press->content ${fmt(row.coldPressToContentMs).padStart(5)} | warm press->first frame ${fmt(row.pressToFirstFrameMs).padStart(4)} press->content ${fmt(row.pressToContentMs).padStart(4)} (press->click ${fmt(row.pressToClickMs).padStart(3)}, click->content ${fmt(row.clickToContentMs).padStart(4)}) settled ${fmt(row.settledMs).padStart(5)} long ${fmt(row.longFrameMs).padStart(4)} input delay ${fmt(row.inputDelayMs).padStart(3)} missed ${row.missed}`);
+  if (routeWatch) {
+    console.log(`${"".padEnd(13)} page back to 90% ${fmt(row.pageBackTo90Ms).padStart(5)} (worst ${fmt(row.worstPageBackTo90Ms)}) last change ${fmt(row.pageLastChangeMs).padStart(5)} | remounts ${row.remounts}/${row.pageRuns} emptied ${row.emptied} scroll lost ${row.scrollLost} route lost ${row.routeLost}`);
+  }
 }
 const all = (k) => med(summary.map((r) => r[k]));
-console.log(JSON.stringify({ mode, rounds, holdMs: HOLD_MS, hoverMs: HOVER_MS, load1: load1(), medianPressToContentMs: all("pressToContentMs"), medianPressToFirstFrameMs: all("pressToFirstFrameMs"), medianClickToContentMs: all("clickToContentMs"), medianSettledMs: all("settledMs"), worstPressToContentMs: Math.max(...summary.map((r) => r.pressToContentMs ?? 0)), rows: summary }));
+const sum = (k) => summary.reduce((total, r) => total + (r[k] ?? 0), 0);
+console.log(JSON.stringify({
+  mode, rounds, holdMs: HOLD_MS, hoverMs: HOVER_MS, load1: load1(),
+  medianPressToContentMs: all("pressToContentMs"), medianPressToFirstFrameMs: all("pressToFirstFrameMs"), medianClickToContentMs: all("clickToContentMs"), medianSettledMs: all("settledMs"), worstPressToContentMs: Math.max(...summary.map((r) => r.pressToContentMs ?? 0)),
+  ...(routeWatch ? {
+    route: parkRoute, watchMs: WATCH_MS,
+    medianPageBackTo90Ms: all("pageBackTo90Ms"), worstPageBackTo90Ms: Math.max(...summary.map((r) => r.worstPageBackTo90Ms ?? 0)), medianPageLastChangeMs: all("pageLastChangeMs"),
+    remounts: sum("remounts"), emptied: sum("emptied"), scrollLost: sum("scrollLost"), routeLost: sum("routeLost"), pageRuns: sum("pageRuns"),
+  } : {}),
+  rows: summary,
+}));
 ws.close();
 process.exit(0);

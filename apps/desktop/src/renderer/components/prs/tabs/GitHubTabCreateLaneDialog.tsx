@@ -255,6 +255,8 @@ export function CreateLaneFromPrBranchDialog({
 
   return (
     <Dialog
+      // A page parked behind another project keeps the dialog's state but not
+      // its window-wide portal; it shows again with the page.
       open
       onOpenChange={(open) => { if (!open) onCancel(); }}
       title="Create lane from PR branch"

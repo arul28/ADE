@@ -1215,6 +1215,7 @@ import type {
   SearchQueryResult,
   SearchRebuildResult,
   AdeUsagePriceOverrides,
+  FailedFrontSummary,
 } from "../shared/types";
 import type {
   ApiCredentialGetArgs,
@@ -1391,6 +1392,8 @@ declare global {
         stopBackgroundServiceAndQuit?: (request: StopBackgroundServiceRequest) => Promise<StopBackgroundServiceResult>;
         getLatestRelease: () => Promise<LatestReleaseInfo | null>;
         getProject: () => Promise<ProjectInfo | null>;
+        /** Drops every per-copy read kept in the preload, on a sign-out or another account. */
+        dropAccountOwnedReads?: () => void;
         getWindowSession: () => Promise<{
           windowId: number | null;
           project: ProjectInfo | null;
@@ -1837,7 +1840,15 @@ declare global {
           id: string,
           projectId: string,
           adeCloud?: OpenProjectBinding | null,
+          /** `frontOnFailure`: the tab that stays in front, and the window's binding, if the open fails. */
+          options?: { frontOnFailure?: OpenProjectBinding | null },
         ) => Promise<OpenProjectBinding>;
+        /** Gives up the remote open still on its way: its late answer binds nothing. */
+        cancelOpen?: () => void;
+        /** The tab in front whose own open failed (the preload owns it); null when none. Desktop only. */
+        failedFront?: () => FailedFrontSummary | null;
+        /** Hears the failed front change; answers the unsubscribe. Desktop only. */
+        onFailedFrontChanged?: (cb: (front: FailedFrontSummary | null) => void) => () => void;
         callAction: (
           id: string,
           projectId: string,

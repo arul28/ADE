@@ -78,6 +78,7 @@ import {
   type ChecksView,
 } from "./prChecksModel";
 import {
+  checksGraphCacheGeneration,
   checksGraphCacheKey,
   fetchChecksGraphOnce,
   invalidateChecksGraphCache,
@@ -91,6 +92,8 @@ import { PrChecksGraphSkeleton } from "./PrChecksGraphSkeleton";
 import { OpenOnGitHubButton, STATE_COLOR, STATE_LABEL, StateIcon, fmtMs, tint } from "./prChecksVisuals";
 import { plainErrorText } from "../../../lib/plainError";
 import { BRAND } from "../../../../shared/brand";
+import { useProjectPageShown } from "../../../lib/projectPageShown";
+import { usePageKeydown } from "../../app/usePageKeydown";
 
 /**
  * React Flow is ~100 KB of JavaScript plus a stylesheet, and the PR detail pane
@@ -564,10 +567,14 @@ export function PrChecksTab({
     // one unlucky one would stand down loops that made no request at all.
     const recordsGovernorEvidence = !options.userInitiated;
 
+    const generation = checksGraphCacheGeneration();
     void fetchChecksGraphOnce(key, () => fetchWorkflowGraph({ prId: pr.id }))
       .then((value) => {
         if (requestTokenRef.current !== token) return;
-        writeChecksGraphCache(key, value);
+        // Read under an account that is no longer signed in: not kept. It is
+        // still shown: a tab that outlives the change is this computer's (a
+        // tab of another machine remounts on it), and its read must end.
+        if (generation === checksGraphCacheGeneration()) writeChecksGraphCache(key, value);
         if (recordsGovernorEvidence) noteGithubReadSuccess();
         setGraphState({ key, status: "resolved", serviceGraph: value });
       })
@@ -657,7 +664,10 @@ export function PrChecksTab({
 
   const buckets = React.useMemo(() => graphBuckets(graph), [graph]);
   const anythingRunning = buckets.running > 0 || buckets.queued > 0;
-  const now = useLiveNow(anythingRunning);
+  // A parked page (another project in front, or CTO over it) neither ticks nor
+  // answers keys.
+  const pageShown = useProjectPageShown();
+  const now = useLiveNow(anythingRunning && pageShown);
   const failures = React.useMemo(() => failingNodes(graph), [graph]);
 
   // ---- log drawer -------------------------------------------------------
@@ -764,53 +774,50 @@ export function PrChecksTab({
     if (paletteRequest > 0) setPaletteOpen(true);
   }, [paletteRequest]);
 
-  React.useEffect(() => {
+  // `g k` opens the palette; j / k / Enter walk the failures. Only while the
+  // page is on screen (`usePageKeydown`); the `g` chord is kept across presses.
+  const chordRef = React.useRef({ key: "", at: 0 });
+  usePageKeydown((event) => {
     const CHORD_WINDOW_MS = 800;
-    let lastKey = "";
-    let lastKeyAt = 0;
-    const handler = (event: KeyboardEvent) => {
-      if (event.defaultPrevented) return;
-      const target = event.target as HTMLElement | null;
-      if (target) {
-        const tag = target.tagName;
-        if (tag === "INPUT" || tag === "TEXTAREA" || target.isContentEditable) return;
-      }
-      if (event.metaKey || event.ctrlKey || event.altKey) return;
+    if (event.defaultPrevented) return;
+    const target = event.target as HTMLElement | null;
+    if (target) {
+      const tag = target.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA" || target.isContentEditable) return;
+    }
+    if (event.metaKey || event.ctrlKey || event.altKey) return;
 
-      const now2 = Date.now();
-      if (lastKey === "g" && now2 - lastKeyAt < CHORD_WINDOW_MS) {
-        lastKey = "";
-        if (event.key === "k") {
-          event.preventDefault();
-          setPaletteOpen(true);
-        }
-        return;
-      }
-      if (event.key === "g") {
-        lastKey = "g";
-        lastKeyAt = now2;
-        return;
-      }
-      if (failures.length === 0) return;
-      if (event.key === "j" || event.key === "k") {
+    const now2 = Date.now();
+    const chord = chordRef.current;
+    if (chord.key === "g" && now2 - chord.at < CHORD_WINDOW_MS) {
+      chordRef.current = { key: "", at: chord.at };
+      if (event.key === "k") {
         event.preventDefault();
-        setFocusedFailureIdx((prev) => {
-          const delta = event.key === "j" ? 1 : -1;
-          return (prev + delta + failures.length) % failures.length;
-        });
-      } else if (event.key === "Enter") {
-        const node = failures[focusedFailureIdx] ?? failures[0];
-        if (node) {
-          event.preventDefault();
-          // Keyboard activation toggles too, so the same key both opens and
-          // dismisses the job it is sitting on.
-          toggleDrawerFor(node);
-        }
+        setPaletteOpen(true);
       }
-    };
-    window.addEventListener("keydown", handler);
-    return () => window.removeEventListener("keydown", handler);
-  }, [failures, focusedFailureIdx, toggleDrawerFor]);
+      return;
+    }
+    if (event.key === "g") {
+      chordRef.current = { key: "g", at: now2 };
+      return;
+    }
+    if (failures.length === 0) return;
+    if (event.key === "j" || event.key === "k") {
+      event.preventDefault();
+      setFocusedFailureIdx((prev) => {
+        const delta = event.key === "j" ? 1 : -1;
+        return (prev + delta + failures.length) % failures.length;
+      });
+    } else if (event.key === "Enter") {
+      const node = failures[focusedFailureIdx] ?? failures[0];
+      if (node) {
+        event.preventDefault();
+        // Keyboard activation toggles too, so the same key both opens and
+        // dismisses the job it is sitting on.
+        toggleDrawerFor(node);
+      }
+    }
+  });
 
   const paletteChecks = React.useMemo<PaletteCheck[]>(
     () => graph.nodes.map((node) => ({

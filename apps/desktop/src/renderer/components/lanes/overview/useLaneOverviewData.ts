@@ -14,12 +14,31 @@ import type {
   PrSummary,
   TerminalSessionSummary,
 } from "../../../../shared/types";
-import { getGitHubSnapshotCoalesced, listPrsCoalesced } from "../../../lib/prReadCache";
+import { getGitHubSnapshotCoalesced } from "../../../lib/prReadCache";
 import { listSessionsCached } from "../../../lib/sessionListCache";
 import { selectActiveProjectRoot, useAppStore } from "../../../state/appStore";
 import { useActiveRepositoryReader } from "../../../state/repositoryScope";
 import { cacheScopePin } from "../../../lib/tabBindingKey";
 import { buildLanePrsByLaneId } from "../../terminals/useLanePrs";
+import { readLaneSyncStatusShared } from "../laneGitListCache";
+import { setBounded } from "../../../../shared/boundedMap";
+import { useGatedReadEffect } from "../../app/pageReadGate";
+import {
+  deleteAccountOwnedKeys,
+  isReadStillOwned,
+  registerAccountOwnedCache,
+  useAccountOwnedReadEpoch,
+} from "../../../state/accountOwnedCaches";
+import { accountReadStamp, type AccountReadStamp } from "../../../state/accountScopedStorage";
+import {
+  EMPTY_LANE_GITHUB_PR_ROWS,
+  EMPTY_LANE_PR_ROWS,
+  laneGithubPrRowsByPin,
+  lanePrRowsByPin,
+  revalidateLanePrRows,
+  pinReadTicket,
+  usePinKeyedCachedState,
+} from "../lanePinKeyedState";
 import {
   normalizeProvider,
   parseCoAuthorProvider,
@@ -99,38 +118,62 @@ export function useLaneOverviewPrs(
   lane: LaneSummary | null,
   foreignPrs: PrSummary[] | null = null,
   pin: OpenProjectBinding | null = null,
+  /** False while the page is parked: no read and no subscription. */
+  active = true,
 ): { current: LaneHistoryPr[]; all: LaneHistoryPr[] } {
   const projectRoot = useAppStore(selectActiveProjectRoot);
   // The snapshot read names the lane's copy; the key keeps the old cache scope.
   const projectBindingKey = useAppStore((state) => state.projectBinding?.key ?? null);
-  const [boundPrs, setPrs] = useState<PrSummary[]>([]);
-  const [boundGithubPrs, setGithubPrs] = useState<GitHubPrListItem[]>([]);
+  const pinKey = pin?.key ?? null;
+  // The same two lists the lane badges read, kept per copy: a lane opened
+  // again shows its PR card at once, and the reads below replace it.
+  const [boundPrs, setPrs] = usePinKeyedCachedState(lanePrRowsByPin, pinKey, EMPTY_LANE_PR_ROWS);
+  const [boundGithubPrs, setGithubPrs] = usePinKeyedCachedState(laneGithubPrRowsByPin, pinKey, EMPTY_LANE_GITHUB_PR_ROWS);
   const isForeign = foreignPrs != null;
   const pinRef = useRef(pin);
   pinRef.current = pin;
-  const pinKey = pin?.key ?? null;
   const prs = foreignPrs ?? boundPrs;
   const githubPrs = isForeign ? NO_GITHUB_PRS : boundGithubPrs;
+  // Moves when this copy's data was dropped on an account change: the reads run again.
+  const accountDropEpoch = useAccountOwnedReadEpoch(pinKey);
 
-  useEffect(() => {
+  // The reads: on open, then again only when the page's read gate says so (a
+  // show after more than the fresh window), not on every show.
+  useGatedReadEffect(() => {
     const tabPin = pinRef.current;
     if (isForeign || !tabPin || !window.ade?.prs) return;
     let cancelled = false;
-    const readSnapshot = () => getGitHubSnapshotCoalesced({}, { projectRoot, bindingKey: projectBindingKey, pin: tabPin })
-      .then((snapshot) => {
-        if (!cancelled) setGithubPrs(snapshot?.repoPullRequests ?? []);
-      })
-      .catch(() => {});
-    void listPrsCoalesced({ projectRoot, pin: tabPin })
+    const readFor = pinReadTicket(tabPin.key);
+    void revalidateLanePrRows({ projectRoot, pin: tabPin, bindingKey: projectBindingKey })
       .then((list) => {
-        if (!cancelled) setPrs(list);
+        if (!cancelled) setPrs(list, readFor);
       })
       .catch(() => {});
-    void readSnapshot();
+    void getGitHubSnapshotCoalesced({}, { projectRoot, bindingKey: projectBindingKey, pin: tabPin })
+      .then((snapshot) => {
+        if (!cancelled) setGithubPrs(snapshot?.repoPullRequests ?? [], readFor);
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+    // `pinKey` carries the pin's identity; an account change reads again.
+  }, [isForeign, projectRoot, projectBindingKey, pinKey, accountDropEpoch], active, !isForeign && pinKey != null);
+
+  // The PR feed: while the page is shown only (no listener while parked).
+  useEffect(() => {
+    const tabPin = pinRef.current;
+    if (!active || isForeign || !tabPin || !window.ade?.prs) return;
+    let cancelled = false;
     const unsubscribe = window.ade.prs.onEvent((event) => {
       if (event.type !== "prs-updated") return;
-      setPrs(event.prs);
-      void readSnapshot();
+      const readFor = pinReadTicket(tabPin.key);
+      setPrs(event.prs, readFor);
+      void getGitHubSnapshotCoalesced({}, { projectRoot, bindingKey: projectBindingKey, pin: tabPin })
+        .then((snapshot) => {
+          if (!cancelled) setGithubPrs(snapshot?.repoPullRequests ?? [], readFor);
+        })
+        .catch(() => {});
     }, tabPin);
     return () => {
       cancelled = true;
@@ -138,7 +181,7 @@ export function useLaneOverviewPrs(
     };
     // `pinKey` carries the pin's identity.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isForeign, projectRoot, projectBindingKey, pinKey]);
+  }, [active, isForeign, projectRoot, projectBindingKey, pinKey]);
 
   return useMemo(() => {
     if (!lane) return { current: [], all: [] };
@@ -159,6 +202,62 @@ export function useLaneOverviewPrs(
     return { current, all: [...byKey.values()] };
   }, [githubPrs, lane, prs]);
 }
+
+/* ───────────────────────── Last-known detail ───────────────────────── */
+
+/**
+ * The last commits, sessions, upstream state and operations each lane showed,
+ * kept across lane switches and page remounts so the overview paints them at
+ * once and the reads below replace them (the `prDetailCache` pattern).
+ *
+ * Keyed by `${pin.key}::${laneId}` (a lane id is unique only together with its
+ * machine), and each entry records what it was read for (`token`: the branch
+ * key, the refresh key or the status key), so a branch change never paints the
+ * old branch's rows. Memory only, a few dozen lanes.
+ */
+type DetailEntry<T> = { token: string; value: T };
+const MAX_DETAIL_ENTRIES = 24;
+
+function createDetailCache<T>() {
+  const entries = new Map<string, DetailEntry<T>>();
+  return {
+    read(key: string | null, token: string): T | undefined {
+      if (!key) return undefined;
+      const entry = entries.get(key);
+      return entry && entry.token === token ? entry.value : undefined;
+    },
+    /** `readFor`: the account stamp taken when the read started. */
+    write(key: string, token: string, value: T, readFor: AccountReadStamp): void {
+      if (!isReadStillOwned(key, readFor)) return;
+      setBounded(entries, key, { token, value }, MAX_DETAIL_ENTRIES);
+    },
+    /** Another machine's entries (a sign-out or another account). */
+    dropAccountOwned(): void {
+      deleteAccountOwnedKeys(entries);
+    },
+  };
+}
+
+function laneDetailKey(pin: OpenProjectBinding | null, laneId: string | null): string | null {
+  return pin && laneId ? `${pin.key}::${laneId}` : null;
+}
+
+const commitsCache = createDetailCache<GitCommitSummary[]>();
+const sessionsCache = createDetailCache<{ chats: AgentChatSessionSummary[]; terminals: TerminalSessionSummary[] }>();
+const upstreamCache = createDetailCache<GitUpstreamSyncStatus | null>();
+const operationsCache = createDetailCache<OperationRecord[]>();
+
+// A sign-out or another account: what was read through another machine's
+// copy goes. The PR detail and the trailer providers are keyed by PR and by
+// commit, not always by copy, so they go whole.
+registerAccountOwnedCache("lanes: overview detail (commits, sessions, upstream, operations, PR detail, trailers)", () => {
+  commitsCache.dropAccountOwned();
+  sessionsCache.dropAccountOwned();
+  upstreamCache.dropAccountOwned();
+  operationsCache.dropAccountOwned();
+  prDetailCache.clear();
+  trailerProviderCache.clear();
+});
 
 /* ───────────────────────── Commits ───────────────────────── */
 
@@ -187,10 +286,9 @@ export function useLaneCommits(
   primaryLimit: number,
   /** The lane's machine. Null: no machine online, so nothing is read. */
   pin: OpenProjectBinding | null,
+  /** False while the page is parked: nothing is read. */
+  active = true,
 ): { commits: GitCommitSummary[]; trailerProviderBySha: ReadonlyMap<string, string | null>; loaded: boolean } {
-  const [commits, setCommits] = useState<GitCommitSummary[]>([]);
-  const [loaded, setLoaded] = useState(false);
-  const [trailerVersion, setTrailerVersion] = useState(0);
   const laneId = lane?.id ?? null;
   const isPrimary = lane?.laneType === "primary";
   const ahead = Math.max(0, lane?.status?.ahead ?? 0);
@@ -206,15 +304,27 @@ export function useLaneCommits(
     ahead,
     limit,
   ].join("|");
+  const detailKey = laneDetailKey(pin, laneId);
+  // An account change dropped this copy's answers: the reads below run again.
+  const readEpoch = useAccountOwnedReadEpoch(pin?.key);
+  const keptCommits = commitsCache.read(detailKey, branchKey);
+  const [commits, setCommits] = useState<GitCommitSummary[]>(() => keptCommits ?? []);
+  const [loaded, setLoaded] = useState(keptCommits != null);
+  const [trailerVersion, setTrailerVersion] = useState(0);
 
-  // Declared first so a lane switch clears the old rows before the new read.
+  // Declared first so a lane switch replaces the old rows before the new read:
+  // with the new lane's last-known rows when it has some (same branch), else
+  // with nothing. The old lane's rows are never shown for the next one.
   const pinKey = pin?.key ?? null;
   useEffect(() => {
-    setLoaded(false);
-    setCommits([]);
+    const kept = commitsCache.read(detailKey, branchKey);
+    setLoaded(kept != null);
+    setCommits(kept ?? []);
+    // `detailKey` follows `laneId` and `pinKey`; `branchKey` is read at the switch only.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [laneId, pinKey]);
 
-  useEffect(() => {
+  useGatedReadEffect(() => {
     if (!laneId || !pin) return;
     if (limit <= 0) {
       setCommits([]);
@@ -222,12 +332,13 @@ export function useLaneCommits(
       return;
     }
     let cancelled = false;
+    const account = accountReadStamp();
     // The rows carry each commit's Co-authored-by trailers from the same
     // `git log`, so the trailer pass below reads no message for a commit whose
     // trailers name an agent.
     void window.ade.git.listRecentCommits({ laneId, limit, includeCoAuthors: true }, pin)
       .then((rows) => {
-        if (cancelled) return;
+        if (cancelled || !isReadStillOwned(pin.key, account)) return;
         for (const row of rows) {
           // Only a hit is final. git reads trailers from the message's last
           // block only, so a commit without one still gets the full-message
@@ -235,37 +346,41 @@ export function useLaneCommits(
           const provider = row.coAuthors ? providerFromCoAuthors(row.coAuthors) : null;
           if (provider && !trailerProviderCache.has(row.sha)) trailerProviderCache.set(row.sha, provider);
         }
+        const key = laneDetailKey(pin, laneId);
+        if (key) commitsCache.write(key, branchKey, rows, account);
         setCommits(rows);
         setLoaded(true);
       })
       .catch(() => {
         if (cancelled) return;
-        setCommits([]);
+        // A failed read shows this branch's last-known rows, or none.
+        setCommits(commitsCache.read(laneDetailKey(pin, laneId), branchKey) ?? []);
         setLoaded(true);
       });
     return () => {
       cancelled = true;
     };
     // branchKey carries every lane field this read depends on.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [branchKey]);
+  }, [branchKey, readEpoch], active, Boolean(laneId && pin));
 
   // Commits whose trailers named no agent (or a host that predates trailers in
   // the commit list): read the full message of only the newest few, one at a
   // time. Older commits fall back to other signals.
-  useEffect(() => {
+  useGatedReadEffect((read) => {
     if (!laneId || !lane || !pin) return;
     const pending = selectLaneCommits(commits, lane)
       .slice(0, TRAILER_LOOKUPS)
       .filter((commit) => !trailerProviderCache.has(commit.sha));
     if (pending.length === 0) return;
     let cancelled = false;
+    const account = accountReadStamp();
     void (async () => {
       for (const commit of pending) {
-        if (cancelled) return;
+        // Parked part way: stop; the next show reads only the commits still unknown.
+        if (cancelled || !isReadStillOwned(pin.key, account) || !read.stillShown()) return;
         const message = await window.ade.git.getCommitMessage({ laneId, commitSha: commit.sha }, pin)
           .catch(() => null);
-        if (message == null) continue;
+        if (message == null || !isReadStillOwned(pin.key, account)) continue;
         trailerProviderCache.set(commit.sha, parseCoAuthorProvider(message));
       }
       if (!cancelled) setTrailerVersion((value) => value + 1);
@@ -274,8 +389,7 @@ export function useLaneCommits(
       cancelled = true;
     };
     // `lane` is read only for its type and ahead count, both part of `commits`' key.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [commits, laneId, pinKey]);
+  }, [commits, laneId, pinKey, readEpoch], active, Boolean(laneId && lane && pin));
 
   const trailerProviderBySha = useMemo(() => {
     void trailerVersion;
@@ -349,6 +463,8 @@ export function useLaneSessions(
   refreshKey: string,
   /** The lane's machine. Null: no machine online, so nothing is read. */
   pin: OpenProjectBinding | null,
+  /** False while the page is parked: nothing is read. */
+  active = true,
 ): { chats: AgentChatSessionSummary[]; terminals: TerminalSessionSummary[]; loaded: boolean } {
   const [state, setState] = useState<{
     laneId: string | null;
@@ -358,10 +474,14 @@ export function useLaneSessions(
   }>({ laneId: null, pinKey: null, chats: [], terminals: [] });
   const requestRef = useRef(0);
   const pinKey = pin?.key ?? null;
+  const detailKey = laneDetailKey(pin, laneId);
+  const readEpoch = useAccountOwnedReadEpoch(pin?.key);
 
-  useEffect(() => {
+  useGatedReadEffect(() => {
     if (!laneId || !pin) return;
     const requestId = ++requestRef.current;
+    const key = detailKey;
+    const account = accountReadStamp();
     void Promise.all([
       window.ade.agentChat.list({ laneId, includeArchived: true }, pin).catch(() => []),
       // The session cache is keyed for the tab's machine only.
@@ -371,14 +491,19 @@ export function useLaneSessions(
       ).catch(() => []),
     ]).then(([chats, terminals]) => {
       if (requestId !== requestRef.current) return;
+      if (!isReadStillOwned(pin.key, account)) return;
+      if (key) sessionsCache.write(key, "", { chats, terminals }, account);
       setState({ laneId, pinKey, chats, terminals });
     });
     // `pinKey` carries the pin's identity.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [laneId, pinKey, refreshKey]);
+  }, [laneId, pinKey, refreshKey, readEpoch], active, Boolean(laneId && pin));
 
-  // Rows of the lane shown before are never shown for the next one.
-  if (state.laneId !== laneId || state.pinKey !== pinKey) return { chats: [], terminals: [], loaded: false };
+  // Rows of the lane shown before are never shown for the next one: until its
+  // read lands, this lane's last-known rows, or none.
+  if (state.laneId !== laneId || state.pinKey !== pinKey) {
+    const kept = sessionsCache.read(detailKey, "");
+    return kept ? { chats: kept.chats, terminals: kept.terminals, loaded: true } : { chats: [], terminals: [], loaded: false };
+  }
   return { chats: state.chats, terminals: state.terminals, loaded: true };
 }
 
@@ -397,25 +522,36 @@ export function useLaneUpstream(
 ): GitUpstreamSyncStatus | null {
   const [state, setState] = useState<{ laneKey: string | null; status: GitUpstreamSyncStatus | null }>({ laneKey: null, status: null });
   const laneId = lane?.id ?? null;
-  const pinKey = pin?.key ?? null;
-  const laneKey = laneId ? `${pinKey ?? ""}::${laneId}` : null;
+  // The same key as the other detail caches: null without a pin, so a lane
+  // with no machine online keeps nothing.
+  const laneKey = laneDetailKey(pin, laneId);
+  const readEpoch = useAccountOwnedReadEpoch(pin?.key);
   const statusKey = lane
     ? `${lane.id}:${lane.branchRef}:${lane.status.ahead}:${lane.status.behind}:${lane.status.remoteBehind}:${lane.status.dirty}:${lane.status.lastCommitAt ?? ""}`
     : "";
 
-  useEffect(() => {
-    if (!active || !laneId || !pin) return;
+  const branchToken = lane?.branchRef ?? "";
+
+  useGatedReadEffect(() => {
+    if (!laneId || !pin) return;
     let cancelled = false;
-    window.ade.git.getSyncStatus({ laneId }, pin)
-      .then((next) => { if (!cancelled) setState({ laneKey, status: next }); })
+    const account = accountReadStamp();
+    // Shared with the Git pane's read of the same lane at the same moment
+    // (`readLaneSyncStatusShared`): opening a lane asked for it twice.
+    readLaneSyncStatusShared(laneId, pin)
+      .then((next) => {
+        if (!isReadStillOwned(pin.key, account)) return;
+        if (laneKey) upstreamCache.write(laneKey, branchToken, next, account);
+        if (!cancelled) setState({ laneKey, status: next });
+      })
       .catch(() => { if (!cancelled) setState({ laneKey, status: null }); });
     return () => { cancelled = true; };
     // `statusKey` re-reads after a commit, pull or push changed the lane;
     // `laneKey` carries the pin's identity.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [active, laneKey, statusKey]);
+  }, [laneKey, statusKey, readEpoch], active, Boolean(laneId && pin));
 
-  return state.laneKey === laneKey ? state.status : null;
+  // Until this lane's read lands: its last-known state on the same branch, or none.
+  return state.laneKey === laneKey ? state.status : upstreamCache.read(laneKey, branchToken) ?? null;
 }
 
 /* ───────────────────────── PR detail ───────────────────────── */
@@ -522,6 +658,10 @@ export function useLanePrDetail(
   const readerPinRef = useRef(readerPin);
   readerPinRef.current = readerPin;
   const readerPinKey = readerPin?.key ?? null;
+  // The copy the detail is read through: the lane's machine for a linked PR,
+  // the repository's reader copy for a GitHub-only one.
+  const readPinKey = pr?.linkedPrId ? pin?.key ?? null : readerPinKey;
+  const readEpoch = useAccountOwnedReadEpoch(readPinKey);
 
   useEffect(() => {
     if (!key || !active || !window.ade?.prs) return;
@@ -531,8 +671,12 @@ export function useLanePrDetail(
     if (cached) setState({ key, detail: cached, loaded: true });
     if (cached && cached.token === token && Date.now() - cached.at < PR_DETAIL_FRESH_MS) return;
     let cancelled = false;
+    const account = accountReadStamp();
     // `key` already carries the pin, so the ref is current for this key.
     void readPrDetail(current, cached, pinRef.current, readerPinRef.current).then((detail) => {
+      // Read through another machine's copy before an account change: not this
+      // account's; the drop re-runs this read (`readEpoch`).
+      if (!isReadStillOwned(readPinKey, account)) return;
       rememberPrDetail(key, { ...detail, token, at: Date.now() });
       if (!cancelled) setState({ key, detail, loaded: true });
     });
@@ -540,7 +684,7 @@ export function useLanePrDetail(
       cancelled = true;
     };
     // `readerPinKey` re-reads a GitHub-only PR once a reader copy is online.
-  }, [active, key, token, readerPinKey]);
+  }, [active, key, token, readerPinKey, readEpoch]);
 
   if (state.key !== key) {
     const cached = key ? prDetailCache.get(key) ?? null : null;
@@ -559,27 +703,42 @@ export function useLaneOperations(
   refreshKey: string,
   /** The lane's machine. Null: the lane has no machine online, so nothing is read. */
   pin: OpenProjectBinding | null,
+  /** False while the page is parked: nothing is read. */
+  active = true,
 ): OperationRecord[] {
-  const [operations, setOperations] = useState<OperationRecord[]>([]);
   const pinKey = pin?.key ?? null;
-  useEffect(() => {
+  const detailKey = laneDetailKey(pin, laneId);
+  const readEpoch = useAccountOwnedReadEpoch(pin?.key);
+  const [operations, setOperations] = useState<{ key: string | null; rows: OperationRecord[] }>(() => ({
+    key: detailKey,
+    rows: operationsCache.read(detailKey, "") ?? [],
+  }));
+  useGatedReadEffect(() => {
     if (!laneId || !pin || !window.ade?.history?.listOperations) {
-      setOperations([]);
+      setOperations({ key: detailKey, rows: [] });
       return;
     }
     let cancelled = false;
+    const key = detailKey;
+    const account = accountReadStamp();
     void window.ade.history.listOperations({ laneId, limit: OPERATION_LIMIT }, pin)
       .then((rows) => {
-        if (!cancelled) setOperations(rows);
+        if (!isReadStillOwned(pin.key, account)) return;
+        if (key) operationsCache.write(key, "", rows, account);
+        if (!cancelled) setOperations({ key, rows });
       })
       .catch(() => {
-        if (!cancelled) setOperations([]);
+        if (!cancelled) setOperations({ key, rows: [] });
       });
     return () => {
       cancelled = true;
     };
     // `pinKey` carries the pin's identity.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [laneId, pinKey, refreshKey]);
-  return operations;
+  }, [laneId, pinKey, refreshKey, readEpoch], active, Boolean(laneId && pin));
+  // Until this lane's read lands: its last-known records, or none (never the
+  // lane shown before).
+  if (operations.key !== detailKey) return operationsCache.read(detailKey, "") ?? EMPTY_OPERATIONS;
+  return operations.rows;
 }
+
+const EMPTY_OPERATIONS: OperationRecord[] = [];

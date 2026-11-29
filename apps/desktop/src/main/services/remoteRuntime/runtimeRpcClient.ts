@@ -4,6 +4,7 @@ import { syntheticCallerId } from "../../../shared/syntheticCallerId";
 import { carryExpected, markExpectedFromWire } from "../../../shared/expectedError";
 import { armDeadline, type DeadlineTimer } from "../../../shared/deadlineTimer";
 import { forwardSignalToSentry } from "../../../shared/sentry/logBridge";
+import { captureError } from "../../../shared/sentry/capture";
 import { readBrainConnectionLossData, type BrainConnectionLossData } from "../../../shared/brainConnectionLoss";
 import { wireBrainFrames, type RuntimeActionReplyError } from "../../../shared/runtimeActionReplyError";
 import { RPC_LIVENESS_PROBE_TIMEOUT_MS } from "../../../shared/rpcLiveness";
@@ -159,6 +160,14 @@ export class RuntimeRpcClient {
   /** Characters sent and received on this connection, for the link summary log. */
   private bytesIn = 0;
   private bytesOut = 0;
+  /** Who hears that calls wait on a silent connection (`onQuietWhileWaiting`). */
+  private quietWatch: { quietMs: number; callback: () => void } | null = null;
+  private quietTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Since when at least one call has waited, without a moment with none; null with none waiting. */
+  private waitingSince: number | null = null;
+  private quietReportedAt = 0;
+  /** A quiet-watch listener failure is reported once per connection. */
+  private quietWatchFailureReported = false;
 
   constructor(
     private readonly transport: RuntimeRpcTransport,
@@ -259,6 +268,8 @@ export class RuntimeRpcClient {
         withoutCheckMs,
         seenRunning: false,
       });
+      if (this.waitingSince == null) this.waitingSince = sentAt;
+      this.armQuietWatch(sentAt);
       try {
         this.bytesOut += Buffer.byteLength(line);
         this.transport.write(line);
@@ -293,13 +304,75 @@ export class RuntimeRpcClient {
     };
   }
 
-  close(): void {
-    this.failConnection(new Error(`Remote ${BRAND.NAME} service connection closed.`));
+  /** Ends the connection. Every waiting call, and every disconnect listener, gets `error`. */
+  close(error: Error = new Error(`Remote ${BRAND.NAME} service connection closed.`)): void {
+    this.failConnection(error);
     try {
       this.transport.close();
     } catch {
       // Best-effort close. Pending callers have already been rejected.
     }
+  }
+
+  /**
+   * `callback` runs when at least one call has waited `quietMs` and nothing at
+   * all has arrived on the connection in that time: the moment to ask whether
+   * the link is still there, instead of when each call's own budget runs out.
+   * Any byte that arrives starts the wait again, and it runs again only after
+   * another `quietMs` of silence. No call waiting: no timer.
+   */
+  onQuietWhileWaiting(quietMs: number, callback: () => void): () => void {
+    const watch = { quietMs, callback };
+    this.quietWatch = watch;
+    this.armQuietWatch(Date.now());
+    return () => {
+      if (this.quietWatch !== watch) return;
+      this.quietWatch = null;
+      this.clearQuietTimer();
+    };
+  }
+
+  /**
+   * One timer per connection, armed only while a call waits. It is not moved
+   * on every arriving byte: when it fires it reads when the silence began and
+   * waits the rest, so a busy connection costs one timer callback per
+   * `quietMs`, not one per chunk.
+   */
+  private armQuietWatch(now: number): void {
+    const watch = this.quietWatch;
+    if (!watch || this.quietTimer || this.closedError || this.waitingSince == null) return;
+    const quietSince = Math.max(this.waitingSince, this.lastInboundAtMs ?? 0, this.quietReportedAt);
+    this.quietTimer = setTimeout(() => {
+      this.quietTimer = null;
+      this.checkQuiet();
+    }, Math.max(1, quietSince + watch.quietMs - now));
+    this.quietTimer.unref?.();
+  }
+
+  private checkQuiet(): void {
+    const watch = this.quietWatch;
+    if (!watch || this.closedError || this.waitingSince == null) return;
+    const now = Date.now();
+    const quietSince = Math.max(this.waitingSince, this.lastInboundAtMs ?? 0, this.quietReportedAt);
+    if (now - quietSince >= watch.quietMs) {
+      this.quietReportedAt = now;
+      try {
+        watch.callback();
+      } catch (error) {
+        // The listener's failure must not stop the connection's own work. It is
+        // a defect, reported once per connection (the watch fires every quietMs).
+        if (!this.quietWatchFailureReported) {
+          this.quietWatchFailureReported = true;
+          captureError(error, { fingerprint: ["runtime-rpc-client", "quiet-watch-listener"] });
+        }
+      }
+    }
+    this.armQuietWatch(now);
+  }
+
+  private clearQuietTimer(): void {
+    if (this.quietTimer) clearTimeout(this.quietTimer);
+    this.quietTimer = null;
   }
 
   isClosed(): boolean {
@@ -478,6 +551,7 @@ export class RuntimeRpcClient {
     if (!pending) return undefined;
     this.pending.delete(id);
     pending.deadline.cancel();
+    if (this.pending.size === 0) this.waitingSince = null;
     return pending;
   }
 
@@ -587,6 +661,8 @@ export class RuntimeRpcClient {
 
   private rejectAll(error: Error): void {
     this.overdue.clear();
+    this.waitingSince = null;
+    this.clearQuietTimer();
     for (const [id, pending] of this.pending) {
       this.pending.delete(id);
       pending.deadline.cancel();

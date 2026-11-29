@@ -301,6 +301,17 @@ export function normalizeGitRemoteIdentity(value: string | null | undefined): st
   }
 }
 
+/**
+ * True for a normalized origin (`normalizeGitRemoteIdentity`) that names a
+ * hosted repository (`github.com/owner/name`). A folder path normalizes too
+ * ("C:\x" reads as `c/\x`, "https://C:\x" as `c/x`), and nothing can clone it.
+ */
+export function isHostedRepositoryOrigin(origin: string | null | undefined): origin is string {
+  if (!origin || /[\\\s]/.test(origin)) return false;
+  const [host = "", ...path] = origin.split("/");
+  return /^[a-z0-9-]+(\.[a-z0-9-]+)+(:\d+)?$/i.test(host) && path.filter(Boolean).length >= 2;
+}
+
 /** The fields of a registered project that say which checkout is the one in use. */
 export type RegisteredCheckoutRank = {
   lastOpenedAt?: number | null;

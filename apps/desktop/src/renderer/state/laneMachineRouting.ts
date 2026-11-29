@@ -163,7 +163,7 @@ export type AllMachineLanes = {
  * computers (which the union already lists as machines) and the lanes kept
  * without a computer. Each lane computer holds one lane.
  */
-export type AdeCloudLaneGroup = {
+type AdeCloudLaneGroup = {
   /** Machines of the union that are a lane's own ADE Cloud computer. */
   machineIds: string[];
   /** Lanes on those machines, as the union lists them. */
@@ -181,7 +181,14 @@ export function shouldShowMachineChips(machineCount: number): boolean {
 }
 
 /** What a machine chip renders. */
-export type MachineChipModel = Pick<LaneMachine, "machineId" | "machineName" | "online" | "isThisMachine">;
+export type MachineChipModel = Pick<LaneMachine, "machineId" | "machineName" | "online" | "isThisMachine"> & {
+  /**
+   * Set while the machine's lane list is not confirmed (kept from before, or
+   * the machine is redialing): when that list was last read, or null when not
+   * known. Absent while the list is current.
+   */
+  staleUpdatedAtMs?: number | null;
+};
 
 /** The chip for a machine (a filter chip names every machine). */
 export function machineChipFor(machine: MachineChipModel): MachineChipModel {
@@ -218,6 +225,8 @@ export type LaneMachineFilterEntry = {
   laneCount: number;
   /** The tab's own computer: it leads the list, right after All. */
   isThisMachine: boolean;
+  /** Set while a list this entry shows is not confirmed: the oldest read of those lists (see `MachineChipModel`). */
+  staleUpdatedAtMs?: number | null;
 };
 
 /** A listed machine as the filter sees it: one per union slice (a computer may have two checkouts). */
@@ -229,6 +238,8 @@ export type LaneMachineFilterMachine = {
   isThisMachine: boolean;
   /** Lanes this slice contributes. */
   laneCount: number;
+  /** Set while the slice's list is not confirmed (see `MachineChipModel`). */
+  staleUpdatedAtMs?: number | null;
 };
 
 /**
@@ -245,6 +256,13 @@ export function laneFilterEntryId(machineId: string, isCloudMachine: boolean): s
  * Pure: names, counts and cloud-ness are decided by the caller, which holds the
  * cloud index and the lane labels.
  */
+/** The older of two "last read" times; an unknown one (null) is the oldest. */
+function oldestUpdate(a: number | null | undefined, b: number | null): number | null {
+  if (a === undefined) return b;
+  if (a === null || b === null) return null;
+  return Math.min(a, b);
+}
+
 export function buildLaneMachineFilterEntries(input: {
   machines: readonly LaneMachineFilterMachine[];
 }): LaneMachineFilterEntry[] {
@@ -257,6 +275,7 @@ export function buildLaneMachineFilterEntries(input: {
     if (known) {
       known.laneCount += machine.laneCount;
       known.isThisMachine ||= machine.isThisMachine;
+      if (machine.staleUpdatedAtMs !== undefined) known.staleUpdatedAtMs = oldestUpdate(known.staleUpdatedAtMs, machine.staleUpdatedAtMs);
       continue;
     }
     byEntryId.set(machine.entryId, {
@@ -265,6 +284,7 @@ export function buildLaneMachineFilterEntries(input: {
       kind: machine.isCloud ? "cloud" : "computer",
       laneCount: machine.laneCount,
       isThisMachine: machine.isThisMachine,
+      ...(machine.staleUpdatedAtMs !== undefined ? { staleUpdatedAtMs: machine.staleUpdatedAtMs } : {}),
     });
   }
   const computers = [...byEntryId.values()]
@@ -304,10 +324,13 @@ export function effectiveLaneMachineFilter(
  * One wording everywhere: "<Machine> is offline" / "<Machine> is unavailable".
  */
 export function machineBlockedReason(
-  machine: Pick<LaneMachine, "machineName" | "online" | "routable"> | null | undefined,
+  machine: (Pick<LaneMachine, "machineName" | "online" | "routable"> & {
+    /** Being redialled (`useCrossMachineFreshness`): not offline, its actions still wait. */
+    reconnecting?: boolean;
+  }) | null | undefined,
 ): string | null {
   if (!machine) return null;
-  if (!machine.online) return `${machine.machineName} is offline`;
+  if (!machine.online) return machine.reconnecting ? `Reconnecting to ${machine.machineName}…` : `${machine.machineName} is offline`;
   if (!machine.routable) return `${machine.machineName} is unavailable`;
   return null;
 }

@@ -1,3 +1,4 @@
+import { percentileMs } from "../../../shared/slowLinkMode";
 import type {
   DesktopPairedMachineCredentials,
 } from "../../../shared/types/pairedRuntime";
@@ -19,6 +20,7 @@ import { hostStallFromHello } from "../../../shared/connectionDiagnosis";
 import {
   openPairedSyncConnection,
   openSyncEnvelopeConnection,
+  waitForSyncEnvelope,
   type AuthenticatedSyncConnection,
 } from "./syncRuntimeTransport";
 import { resolveAccountRelayProof, type AccountRelayProof } from "./pairedRuntimeErrors";
@@ -29,9 +31,48 @@ import {
 import { BRAND } from "../../../shared/brand";
 
 const DEFAULT_DOCTOR_TIMEOUT_MS = 5_000;
+/**
+ * After a route's handshake, this many sync heartbeat pings measure its round
+ * trip. Only when the person runs a check, never on a timer. Every host since
+ * the sync protocol began answers a heartbeat ping with its request id.
+ */
+const DOCTOR_PING_COUNT = 5;
+const DOCTOR_PING_TIMEOUT_MS = 2_000;
+/** The ping phase never stretches a route's check by more than this. */
+const DOCTOR_PING_PHASE_MS = 4_000;
 
-/** What a successful paired probe learned from the machine's handshake. */
-type PairedProbeResult = { hostStall: RemoteRuntimeHostStall | null } | void;
+/** What a successful paired probe learned from the machine's handshake, and the pings after it. */
+type PairedProbeResult = { hostStall: RemoteRuntimeHostStall | null; pingRttMs?: number[]; handshakeMs?: number } | void;
+
+/** Sends heartbeat pings one after another on an open, helloed connection; the round trips that came back. */
+async function pingConnection(connection: AuthenticatedSyncConnection): Promise<number[]> {
+  const rtts: number[] = [];
+  const phaseEndsAt = Date.now() + DOCTOR_PING_PHASE_MS;
+  for (let index = 0; index < DOCTOR_PING_COUNT; index += 1) {
+    const remainingMs = phaseEndsAt - Date.now();
+    if (remainingMs <= 0) break;
+    const requestId = `doctor-ping-${index}-${Date.now()}`;
+    const sentAt = performance.now();
+    try {
+      await waitForPong(connection, requestId, Math.min(DOCTOR_PING_TIMEOUT_MS, remainingMs));
+      rtts.push(Math.round(performance.now() - sentAt));
+    } catch {
+      break;
+    }
+  }
+  return rtts;
+}
+
+function waitForPong(connection: AuthenticatedSyncConnection, requestId: string, timeoutMs: number): Promise<void> {
+  const reply = waitForSyncEnvelope(
+    connection,
+    (envelope) => envelope.type === "heartbeat" && envelope.requestId === requestId
+      && (envelope.payload as { kind?: string } | null)?.kind === "pong",
+    timeoutMs,
+  ).then(() => undefined);
+  connection.send("heartbeat", { kind: "ping", sentAt: new Date().toISOString(), dbVersion: 0 }, requestId);
+  return reply;
+}
 
 export type PairedProbeOptions = {
   /** The ADE account token a relay route needs, as on a real connect. */
@@ -91,6 +132,7 @@ async function defaultPairedProbe(
   options: PairedProbeOptions = {},
 ): Promise<PairedProbeResult> {
   let connection: AuthenticatedSyncConnection | null = null;
+  const startedAt = Date.now();
   try {
     connection = await openPairedSyncConnection({
       endpoint,
@@ -108,7 +150,9 @@ async function defaultPairedProbe(
     if (connection.hello.features?.portForward !== true) {
       throw new Error("The host does not advertise port-forward support.");
     }
-    return { hostStall: hostStallFromHello(connection.hello, Date.now()) };
+    const handshakeMs = Date.now() - startedAt;
+    const hostStall = hostStallFromHello(connection.hello, Date.now());
+    return { hostStall, handshakeMs, pingRttMs: await pingConnection(connection) };
   } finally {
     connection?.close(1000, "Connection doctor probe finished.");
   }
@@ -201,12 +245,18 @@ async function checkedProbe(args: {
 }): Promise<RemoteRuntimeDoctorCheck & { hostStall?: RemoteRuntimeHostStall | null }> {
   const startedAt = Date.now();
   try {
-    const result = await withTimeout(args.probe(), args.timeoutMs, `${args.route} probe`);
+    // The ping phase after a login comes on top of the handshake's own budget.
+    const result = await withTimeout(args.probe(), args.timeoutMs + DOCTOR_PING_PHASE_MS, `${args.route} probe`);
+    const rtts = result?.pingRttMs ?? [];
     return {
       route: args.route,
       endpoint: args.endpoint,
       ok: true,
-      latencyMs: Math.max(0, Date.now() - startedAt),
+      // The handshake (socket and hello), as before the pings were added.
+      latencyMs: Math.max(0, result?.handshakeMs ?? Date.now() - startedAt),
+      ...(rtts.length > 0
+        ? { pingCount: rtts.length, rttP50Ms: percentileMs(rtts, 50) ?? undefined, rttP95Ms: percentileMs(rtts, 95) ?? undefined }
+        : {}),
       ...(result?.hostStall ? { hostStall: result.hostStall } : {}),
     };
   } catch (error) {

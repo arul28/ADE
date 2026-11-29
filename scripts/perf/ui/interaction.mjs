@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// node scripts/perf/ui/interaction.mjs tabs|chats|projects [rounds]
+// node scripts/perf/ui/interaction.mjs tabs|chats|projects|pickers|lanes [rounds]
 // What a switch costs the reader: the time from the click to the first frame
 // that shows a change, the time until the page stops changing, and how long the
 // main thread was busy in between. Finer than long tasks alone, which miss
@@ -12,6 +12,10 @@
 //   tabs   round-robin over the app's tabs (history navigation)
 //   chats  round-robin over the visible Work chat cards
 //   projects  round-robin over the open project tabs in the top bar
+//   lanes     the Lanes list from the switch: first row, first other-machine row,
+//             last PR chip, rows that changed State group, and whether a loading or
+//             empty message showed; for Work→Lanes, project A→B→A and a reload
+//             (see `runLanesMode`). CAP_MS sets the longest watch (default 8000).
 //   pickers   the composer's model, effort and permission pickers: open each,
 //             and switch the model picker's provider rail (Work, a chat composer
 //             on screen). Each target closes its popover before the next.
@@ -120,6 +124,188 @@ await ev(`(() => {
 const measure = (actionSource) => ev(`window.__adeInteraction(() => { ${actionSource} })`);
 const navigate = (route) => navigateStatement(route, hash);
 
+if (mode === "lanes") {
+  await runLanesMode();
+  ws.close();
+  process.exit(0);
+}
+
+// lanes: what the Lanes list shows, and when, from the switch. Three cases:
+//   work→lanes   from the Work page to Lanes, same project
+//   project A→B→A  Lanes open in project A, switch to project B, then back to A
+//                (needs two project tabs; skipped with one)
+//   reload       Lanes open, then a renderer reload (the first paint after a launch)
+// Each round reports, in ms from the switch (from navigation start for a reload):
+//   firstRow       the first [data-testid=lane-sidebar-row] on screen
+//   firstForeign   the first row of another machine (its key is machineId:laneId)
+//   lastPrChip     the last change in the number of PR chips (when the chips settled)
+//   groupChanges   rows that moved to another State group after they first showed
+//   placeholder    whether "Loading lanes…" or an empty-list message showed at any frame
+// The watch ends after 1.5 s with no change in any of these, or at CAP_MS (8 s).
+async function runLanesMode() {
+  const capMs = Number(process.env.CAP_MS ?? 8000);
+  // Self-contained: sent into the page with Function#toString, and run there at
+  // document start for the reload case.
+  function lanesProbe(capMs, targetKey = null) {
+    const t0 = performance.now();
+    const rowSelector = '[data-testid="lane-sidebar-row"]';
+    const PLACEHOLDER = /Loading lanes…|No lanes yet|No lanes match|Couldn't load lanes/;
+    const result = { firstRowMs: null, firstForeignMs: null, lastPrChipMs: null, groupChanges: 0, placeholder: false, rows: 0, foreignRows: 0, prChips: 0 };
+    const firstGroupByLane = new Map();
+    const movedLanes = new Set();
+    let lastChangeAt = t0;
+    let prChips = -1;
+    // Only what is on screen: a project parked behind the one in front keeps its
+    // Lanes page (and its rows and chips) mounted, hidden.
+    // With a target (A→B→A), only the target project's own page counts: at the
+    // press, the project being left is still on screen with its own rows.
+    const inTarget = (el) => {
+      if (!targetKey) return true;
+      const surface = el.closest("[data-project-binding-key]");
+      return Boolean(surface) && (surface.getAttribute("data-project-binding-key") === targetKey || surface.getAttribute("data-project-root") === targetKey);
+    };
+    const onScreen = (el) => !el.closest("[data-ade-surface-hidden]") && el.getClientRects().length > 0 && inTarget(el);
+    const sample = () => {
+      const now = performance.now() - t0;
+      const rows = [...document.querySelectorAll(rowSelector)].filter(onScreen);
+      if (rows.length > 0 && result.firstRowMs === null) { result.firstRowMs = now; lastChangeAt = performance.now(); }
+      const foreign = rows.filter((row) => (row.getAttribute("data-lane-id") ?? "").includes(":"));
+      if (foreign.length > 0 && result.firstForeignMs === null) { result.firstForeignMs = now; lastChangeAt = performance.now(); }
+      if (rows.length !== result.rows || foreign.length !== result.foreignRows) lastChangeAt = performance.now();
+      result.rows = rows.length;
+      result.foreignRows = foreign.length;
+      const chips = [...document.querySelectorAll('[data-testid="lane-sidebar-pr-chip"]')].filter(onScreen).length;
+      if (chips !== prChips) {
+        if (prChips !== -1 || chips > 0) result.lastPrChipMs = now;
+        prChips = chips;
+        lastChangeAt = performance.now();
+      }
+      result.prChips = chips;
+      for (const row of rows) {
+        const laneId = row.getAttribute("data-lane-id");
+        if (!laneId) continue;
+        const group = row.closest('[data-testid="lane-sidebar-group"]')?.getAttribute("data-group-id") ?? "pinned-or-list";
+        const first = firstGroupByLane.get(laneId);
+        if (first === undefined) firstGroupByLane.set(laneId, group);
+        else if (first !== group && !movedLanes.has(laneId)) {
+          movedLanes.add(laneId);
+          result.groupChanges = movedLanes.size;
+          lastChangeAt = performance.now();
+        }
+      }
+      const list = [...document.querySelectorAll('[data-testid="lane-sidebar-list"]')].find(onScreen) ?? null;
+      if (list && PLACEHOLDER.test(list.textContent ?? "")) result.placeholder = true;
+    };
+    return new Promise((resolve) => {
+      let pending = false;
+      const mo = new MutationObserver(() => {
+        if (pending) return;
+        pending = true;
+        requestAnimationFrame(() => { pending = false; sample(); });
+      });
+      // `document`, not `documentElement`: at document start (the reload case)
+      // there is no root element yet.
+      mo.observe(document, { subtree: true, childList: true, attributes: true, characterData: true });
+      sample();
+      const poll = () => {
+        const now = performance.now();
+        if ((result.firstRowMs !== null && now - lastChangeAt >= 1500) || now - t0 >= capMs) {
+          mo.disconnect();
+          sample();
+          resolve(result);
+          return;
+        }
+        setTimeout(poll, 50);
+      };
+      setTimeout(poll, 50);
+    });
+  }
+  await ev(`(() => { window.__adeLanesProbe = (${lanesProbe.toString()}); return 1 })()`);
+  const probeThen = (actionSource, targetKey = null) => ev(`(() => { const done = window.__adeLanesProbe(${capMs}, ${JSON.stringify(targetKey)}); ${actionSource}; return done; })()`);
+  const results = [];
+  const record = (name, round, r) => {
+    results.push({ name, round, ...r });
+    const f = (x) => (x == null ? "-" : Math.round(x));
+    console.log(`${name.padEnd(14)} #${round} firstRow ${String(f(r.firstRowMs)).padStart(5)} firstForeign ${String(f(r.firstForeignMs)).padStart(5)} lastPrChip ${String(f(r.lastPrChipMs)).padStart(5)} groupChanges ${r.groupChanges} placeholder ${r.placeholder ? "yes" : "no"} | rows ${r.rows} foreign ${r.foreignRows} chips ${r.prChips}`);
+  };
+
+  // work→lanes
+  for (let round = 0; round < rounds; round++) {
+    await ev(`(() => { ${navigate("/work")} return 1 })()`);
+    await sleep(1500);
+    record("work→lanes", round, await probeThen(navigate("/lanes")));
+  }
+
+  // project A→B→A, with Lanes open in A
+  const tabs = JSON.parse(await ev(`JSON.stringify([...document.querySelectorAll("[data-project-tab-key]")].filter((e) => e.offsetParent).map((e) => e.getAttribute("data-project-tab-key")))`));
+  if (tabs.length >= 2) {
+    const clickTab = (key) => `(() => { const t = [...document.querySelectorAll("[data-project-tab-key]")].find((e) => e.getAttribute("data-project-tab-key") === ${JSON.stringify(key)}); if (t) t.click(); return Boolean(t); })()`;
+    const activeKey = JSON.parse(await ev(`JSON.stringify(document.querySelector("[data-project-tab-key][aria-current='true']")?.getAttribute("data-project-tab-key") ?? null)`));
+    const a = activeKey ?? tabs[0];
+    const b = tabs.find((key) => key !== a);
+    for (let round = 0; round < rounds; round++) {
+      await ev(clickTab(a));
+      await sleep(1500);
+      await ev(`(() => { ${navigate("/lanes")} return 1 })()`);
+      await sleep(2500);
+      await ev(clickTab(b));
+      await sleep(2000);
+      const keyA = JSON.stringify(a);
+      record("project A→B→A", round, await probeThen(`const t = [...document.querySelectorAll("[data-project-tab-key]")].find((e) => e.getAttribute("data-project-tab-key") === ${keyA}); if (t) t.click()`, a));
+    }
+  } else {
+    console.log("project A→B→A  skipped: needs two project tabs");
+  }
+
+  // reload, from Lanes: the probe runs from document start
+  for (let round = 0; round < rounds; round++) {
+    await ev(`(() => { ${navigate("/lanes")} return 1 })()`);
+    await sleep(2000);
+    await send("Page.enable");
+    const { identifier } = await send("Page.addScriptToEvaluateOnNewDocument", {
+      // The answer is kept as a plain value: a promise made at document start
+      // did not come back through Runtime.evaluate.
+      source: `window.__adeLanesReloadResult = null; try { (${lanesProbe.toString()})(${capMs}).then((r) => { window.__adeLanesReloadResult = r; }, (e) => { window.__adeLanesReloadResult = { error: String(e) }; }); } catch (e) { window.__adeLanesReloadResult = { error: String(e) }; }`,
+    });
+    await send("Page.reload", { ignoreCache: false });
+    let result = null;
+    const deadline = Date.now() + capMs + 30_000;
+    while (!result && Date.now() < deadline) {
+      await sleep(500);
+      try {
+        const r = await send("Runtime.evaluate", { expression: "window.__adeLanesReloadResult ?? null", returnByValue: true });
+        result = r.result?.value ?? null;
+      } catch {
+        // The new page's context is not up yet.
+      }
+    }
+    if (identifier) await send("Page.removeScriptToEvaluateOnNewDocument", { identifier });
+    if (!result) { console.log(`reload         #${round} no result within ${capMs + 30_000} ms`); continue; }
+    // The probe's clock starts at document start; the times read from navigation start.
+    record("reload", round, result);
+    // The reload dropped the probe and the interaction helper this script installed.
+    await ev(`(() => { window.__adeLanesProbe = (${lanesProbe.toString()}); return 1 })()`);
+  }
+
+  const med = (xs) => { const s = xs.filter((x) => x != null).sort((p, q) => p - q); return s.length ? s[Math.floor(s.length / 2)] : null; };
+  const summary = {};
+  for (const name of [...new Set(results.map((r) => r.name))]) {
+    const mine = results.filter((r) => r.name === name);
+    // Round 0 is the cold visit; the medians are of the warm rounds when there are any.
+    const warm = mine.length > 1 ? mine.filter((r) => r.round > 0) : mine;
+    summary[name] = {
+      firstRowMs: med(warm.map((r) => r.firstRowMs)),
+      firstForeignMs: med(warm.map((r) => r.firstForeignMs)),
+      lastPrChipMs: med(warm.map((r) => r.lastPrChipMs)),
+      groupChangesMax: Math.max(...warm.map((r) => r.groupChanges)),
+      placeholderRounds: warm.filter((r) => r.placeholder).length,
+      rounds: warm.length,
+    };
+  }
+  console.log(JSON.stringify({ mode: "lanes", capMs, summary, rounds: results }));
+}
+
+
 let targets;
 if (mode === "tabs") {
   targets = (process.env.ROUTES ?? "/work,/lanes,/files,/prs,/automations,/settings,/cto,/history").split(",").map((route) => ({ name: route, action: navigate(route) }));
@@ -151,7 +337,7 @@ if (mode === "tabs") {
     { name: "perm open", action: click(".ade-chat-composer-permission-trigger"), reset: close },
   ];
 } else {
-  console.error("mode must be tabs, chats, projects or pickers");
+  console.error("mode must be tabs, chats, projects, pickers or lanes");
   process.exit(2);
 }
 if (targets.length < 2) { console.error(`need two or more targets, found ${targets.length}`); process.exit(1); }

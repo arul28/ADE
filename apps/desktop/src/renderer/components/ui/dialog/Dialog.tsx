@@ -5,6 +5,7 @@ import type { NoticeTone } from "../notice/noticeTones";
 import { PortalContainerContext } from "../portalContainer";
 import { Z_LAYERS } from "../zLayers";
 import { zoomCompensatedLength, zoomCompensatedSizeStyle } from "../../../lib/webZoom";
+import { useProjectPageShown } from "../../../lib/projectPageShown";
 import "./dialog.css";
 
 /**
@@ -18,6 +19,12 @@ import "./dialog.css";
  * Anatomy: scrim · panel [ header (icon tile · title · description · ×) · body
  * · footer (actions, right-aligned) ]. Pass `hideHeader` for content that draws
  * its own header; the title still names the dialog for assistive tech.
+ *
+ * On a project page parked behind another project the dialog hides, and state
+ * held inside its body is dropped, because the dialog library keeps a dialog
+ * that is mounted but closed modal (scroll lock, blocked clicks, the rest of
+ * the window hidden from screen readers). Keep a draft, a search text or a
+ * step in the component that owns the open flag, so it comes back as it was.
  */
 
 export type DialogSize = "sm" | "md" | "lg";
@@ -196,7 +203,7 @@ function cssLength(value: number | string | undefined): string | undefined {
 }
 
 export function Dialog({
-  open,
+  open: openRequested,
   onOpenChange,
   title,
   description,
@@ -237,6 +244,13 @@ export function Dialog({
   material = "card",
   children,
 }: DialogProps): JSX.Element {
+  // A dialog of a project page kept mounted behind another project hides while
+  // that page is parked and comes back, still open, when it is shown again.
+  // Outside a project page the context reads shown, so nothing changes there.
+  const pageShown = useProjectPageShown();
+  const pageShownRef = useRef(pageShown);
+  pageShownRef.current = pageShown;
+  const open = openRequested && pageShown;
   const zIndex = Z_LAYERS[layer];
   const panelRef = useRef<HTMLDivElement | null>(null);
   // Popovers opened inside a modal dialog must portal into it: Radix blocks
@@ -291,6 +305,12 @@ export function Dialog({
 
   const handleCloseAutoFocus = useCallback(
     (event: Event) => {
+      // Hidden because its page was parked: focus stays with the page in
+      // front, and the opener is kept for when the dialog is really closed.
+      if (!pageShownRef.current) {
+        event.preventDefault();
+        return;
+      }
       const opener = openerRef.current;
       openerRef.current = null;
       onCloseAutoFocus?.(event);

@@ -24,6 +24,7 @@ export function PushDivergenceDialog({
   onCancel: () => void;
   onConfirm: () => void;
 }) {
+  // A parked Lanes page keeps the question; `Dialog` shows it again with the page.
   if (!warning) return null;
 
   // Cancel is the safe default: it takes focus, and Escape picks it.

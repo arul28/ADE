@@ -871,6 +871,217 @@ helper is missing or failing, the 15 s throttle stays.
 from 1 MB and paid a failed collection (about 9 ms) on every read, so the
 helper now starts at 4 MB.
 
+## Project switch, other machines and GitHub reads (commit `a21bcd1a5`)
+
+Same PC (Ryzen 9 7950X3D, 16 cores), dev build, Node 24. Before is `main` at
+`943776076` (or `origin/main` one commit later); after is commit `a21bcd1a5`
+plus four small fixes. Medians, with the slowest run in brackets. The UI rows
+come from two A/B pairs, A1/B1 and A2/B2: the main number is pair 2 (A2 → B2),
+and pair 1 (A1 → B1) is in square brackets where it was measured. No ceilings
+are set for these rows yet: the fixes after `a21bcd1a5` were not measured on
+the project-switch rows, and a final pass is planned. Nothing here was measured
+on macOS or Linux.
+
+### Project switch by route
+
+`press-to-paint.mjs projects 3 --route <r>`, four local project tabs, 2
+warm-ups and 5 runs of 8 warm switches. "Back to 90%": the time from the press
+until the page is back to 90% of the elements and text it had when it was
+left. "Last change": the last change to the page in the 4 s watch.
+"Remounts", "emptied" and "scroll lost" count switches out of 40.
+
+| Route | Row | Before | After | Pair 1 |
+|---|---|---|---|---|
+| Work | press to first frame | 77 ms (80) | 56 ms (59) | 75 → 67 ms |
+| Work | back to 90% | 55 ms | 46 ms | not measured |
+| Lanes | press to first frame | 87 ms (94) | 80 ms (86) | 85 → 107 ms |
+| Lanes | back to 90% | 324 ms (362) | 63 ms (66) | 306 → 75 ms |
+| Lanes | remounts / emptied / scroll lost | 40 / 40 / 30 | 0 / 0 / 0 | not measured |
+| PRs | press to first frame | 51 ms (56) | 43 ms (44) | not measured |
+| PRs | last change in 4 s | 124 ms (1691) | 49 ms (279) | not measured |
+| PRs | remounts / emptied | 40 / 18 | 0 / 0 | not measured |
+| Files | press to first frame | not measured | not measured | 49 → 42 ms (still remounts) |
+| Settings | back to 90% | not measured | not measured | 448 → 355 ms (still remounts) |
+| Any (plain `press-to-paint projects 3`) | press to first frame | 69 ms (73) | 51 ms (58) | 71 → 67 ms |
+| Any (`interaction.mjs projects 3`) | switch, from the click | 69 ms | 48 ms | 74 → 59 ms |
+
+Lanes press to first frame was slower in pair 1 (85 → 107 ms) and faster in
+pair 2 (87 → 80 ms). Files and Settings still remount by design (see
+[Kept project pages](../ARCHITECTURE.md#kept-project-pages)).
+
+### Lanes open
+
+`interaction.mjs lanes 6`.
+
+| Row | Before | After |
+|---|---|---|
+| Work → Lanes, first row | 27-30 ms | 27-30 ms |
+| Project A → B → A | 66-67 ms | 67-79 ms |
+| After a reload | 1.42 s | 1.38-1.42 s |
+| Placeholder shown, or a row changed group | none | none |
+| Tabs `/work,/lanes`, first frame / settled | 45 / 63 ms | 41 / 56 ms |
+
+The projects used had no PR chips, so "PR chips settled" was not measured.
+
+### IPC per switch
+
+From a perf run. Each count includes about 7 calls of the perf run itself.
+
+| Route | Switch: before → after | Back within 5 s: before → after |
+|---|---|---|
+| Work | 51 → 49 calls | 47 → 42 calls |
+| Lanes | 75 → 67 calls | 71 → 48 calls |
+| PRs | 67 → 51 calls | 68 → 44 calls |
+
+### Memory and idle
+
+| Row | Before | After |
+|---|---|---|
+| Renderer heap after GC, four projects, all on Work | 157-161 MB | 160-163 MB |
+| Same, all on Lanes | 163-166 MB | 177-179 MB |
+| Same, all on PRs | 142-156 MB | 147-153 MB |
+| Idle 60 s, three Lanes pages parked: renderer task time | 3.7 ms/s | 3.2 ms/s |
+| Same: renderer CPU | 1.6% | 1.6% |
+
+The parked Lanes pages made no timer or call during the idle minute.
+
+### Other machines (two-brain rig)
+
+An isolated two-brain rig on this PC through `slow-proxy.mjs`, loopback only.
+"Last run" is the later of three rig runs.
+
+| Row | Before | After |
+|---|---|---|
+| Warm switch to a tab on another machine, press to content | not measured | first run 282-312 ms (local tab 120-130 ms); last run 156-203 ms on LAN, 160-201 ms on 3G (local 110-115 ms) |
+| `SessionCard` mounts on that switch | 68 (before that fix) | 0 |
+| Bytes down per switch | not measured | 0.9-3.9 KB |
+| A session on another machine shows on the desktop: create / rename / clean exit | 9.8 s / 2.6 s / 6.0 s (the 10 s poll) | 0.33 s / 0.44-0.46 s / about 0.4 s after the shell exits |
+| Downlink, one printing shell on another machine, per 40 s | 85.3 KB (before the fallback-poll change) | 46-62 KB |
+| Idle per machine, down | not measured | 1.2-2.4 KB/min with the window visible, 1.4 KB/min minimized |
+| First reads after a reconnect | not measured | 25.4 KB (a cold connect and tab open: 92.6 KB) |
+| "Can't reach" banner clears after the link returns | not measured | on the same frame |
+| A brain restart inside the 3-minute window | not measured | reconnects by itself in 3.4 s |
+
+The rest of the printing-shell downlink is terminal output streamed to a window
+that shows no terminal: 21-24 KB per 40 s headless, 0.4 KB with an empty
+filter. That was not changed here (ADE-310).
+
+### Dead link
+
+`desktop-remote.bench.mts deadlink`, isolated brain, LAN and 3G, 2 warm-ups
+and 5 runs.
+
+| Row | Before | After |
+|---|---|---|
+| Maintenance check notices a silent link (from the check) | not within 45 s (0 of 5) | 14.0 s (5 of 5) |
+| A read waiting on a silent link fails | 46.0 s | 22.0 s (5 of 5, slowest 22.007 s) |
+| A 10 s host stall, declared dead | no (5 of 5 valid samples) | no (5 of 5 valid samples) |
+| A busy 3G link with a 256 KiB page in flight, declared dead | no (5 of 5 valid samples) | no (5 of 5 valid samples) |
+
+A closed connection is noticed in about 1 ms.
+
+### Reconnect reads
+
+`desktop-remote.bench.mts reconnect-reads`: time and bytes of the first Work
+reads after a redial.
+
+| Route | Before | After |
+|---|---|---|
+| LAN | 254 ms, 124 KB | 204 ms, 17.1 KB |
+| 3G | 5,267 ms, 124 KB | 3,032 ms, 17.1 KB |
+
+### Slow command on a phone connection
+
+`phone-sync.bench.mts slow-command`, with `git.pull` held 75 s by
+`slow-git.cjs`.
+
+| Row | Before | After |
+|---|---|---|
+| Socket | closed with `4002` at about 61 s, 5 of 5 | never closed |
+| 11 neighbouring requests on the same socket | 0 of 11 answered | sent before 60 s: answered at 60.2 s, in order; sent after 60 s: answered in 1-180 ms |
+| The pull's own result | not measured | arrived at 75.2 s |
+
+The first six neighbours had already passed the phone's own 30 s wait when
+they were answered.
+
+### GitHub requests
+
+`service/pr-github-requests.bench.mts`: the real PR service against a fake
+GitHub with 150 ms latency and three credentials of one user. "Total /
+counted" is all requests / requests counted against the quota.
+
+| Scenario | Before | After |
+|---|---|---|
+| One PR detail, cold | 16 / 16 | 16 / 16 |
+| One PR opened 190 times in 10 s | 898 / 120 | 22 / 17 |
+| 15 PRs, cold | 240 / 240 | 212 / 212 |
+| The same 15, one second later | 109 / 15 | 15 / 0 |
+| The same 15, seven seconds later | 135 / 0 | 90 / 15 |
+| Rate limited, one open: refusals | 12 | 2 |
+| Rate limited, 20 opens in 1 s: refusals | 119 | 9 |
+
+Refused as the same user, the four kept reads were answered from saved and a
+second refusal sent nothing. Refused as another user, nothing of the first
+user's was shown.
+
+PRs page in the renderer's browser mock, a deep link to a PR with no local
+row, for 20 s: 397 navigations and 198 detail loads before, 1 and 1 after.
+
+### Project switch at 1,000 chats per project (final head, 2026-11-29)
+
+Four local synthetic projects, 20 lanes each, dev build, a fresh app per arm,
+no profiler or hook during timing. `main` is `aef448efd` (1,000 chats) and
+`7527ea3e2` (20 and 200 chats); the branch is `8a68d68b1` plus the 60 s stamp
+change. `press-to-paint.mjs projects 3 --route <work|lanes|prs>`; medians of 12
+warm per-tab values at 1,000 chats (8 for PRs), one rep at 20 and 200. ms.
+
+| Row | Chats | `main` | Branch |
+|---|---|---|---|
+| Work: press to content | 20 | 107 | 88 |
+| Lanes: press to content | 20 | 100 | 84 |
+| PRs: press to content | 20 | 62 | 57 |
+| Work: press to content | 200 | 215 | 211 |
+| Lanes: press to content | 200 | 128 | 124 |
+| PRs: press to content | 200 | 113 | 108 |
+| Work: press to content | 1,000 | 440 (408-526) | 466 (432-557) |
+| Work: click to content | 1,000 | 78-85 | 81-86 |
+| Lanes: press to content | 1,000 | 186 (176-219) | 175 (168-231) |
+| Lanes: back to 90% | 1,000 | 456-464 | 152-164 |
+| PRs: press to content | 1,000 | 172 (165-223) | 170 (156-191) |
+| Lanes and PRs pages rebuilt, of 8 switches | all | 8 | 0 |
+| Chat rows rendered per Work switch | 1,000 | 837 | 837 |
+
+Lanes loop, 300 switches at 1,000 chats, per 100 switches: detached roots +18
+on `main`, +6 on the branch; nodes off the document +4,385 and +206; listeners
++359 and +24; heap after GC +2.4 MB and +1.6 MB. Idle renderer CPU for 60 s
+after the loop: 3.09% and 2.75%. One banner dock fragment stays detached about
+every 33 switches on both.
+
+**Several open tabs that are checkouts of one repository** (four checkouts
+sharing an origin, 1,000 chats each, built with `make-real-load-copy.mts`).
+This is the shape the plain projects above do not show:
+
+| Row | `main` | Branch before `f1ee00231` | Branch |
+|---|---|---|---|
+| Work: press to content | 1,297-1,348 | 2,250-2,396 | 1,376-1,418 |
+| Work: click to content | 105-112 | 1,038-1,107 | 207-212 |
+| Idle renderer CPU, 60 s | not measured | 15.5% | 3.7% |
+| Idle page work, ms/s | not measured | 53 | 15 |
+
+Click to content stays about 100 ms over `main` on this shape; the cause is
+not found. Memory on this shape, branch, 300 Lanes switches: heap flat (363 to
+346 MB), detached roots 2 to 21, listeners +75 per 100; `main` not measured.
+The macOS ceiling for press to content (70 ms) is a small-project number on
+another machine and is not comparable with these rows.
+
+### Not measured in this pass
+
+- macOS and Linux.
+- Real LAN, Tailscale and relay routes; any signed-in or DAEX Cloud path on
+  the rig.
+- The PRs page loop against real GitHub (a measurement never calls GitHub:
+  `scripts/perf/net/README.md`).
+
 ## How to measure on Windows
 
 Everything below ran in Git Bash or PowerShell 7 on this PC.

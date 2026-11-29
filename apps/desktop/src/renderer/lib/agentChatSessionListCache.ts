@@ -8,6 +8,7 @@ import {
   selectActiveProjectStateKey,
   useAppStore,
 } from "../state/appStore";
+import { registerAccountOwnedCache } from "../state/accountOwnedCaches";
 
 type CacheEntry = {
   value?: AgentChatSessionSummary[];
@@ -116,3 +117,6 @@ export function invalidateAgentChatSessionListCache(scope?: {
     chatSessionListCache.delete(key);
   }
 }
+
+/** A sign-out or another account: every chat list goes; this computer's own entries go too (the keys mix folders and pins), which costs one extra read. A read on its way writes only into its own entry, so it cannot refill one. */
+registerAccountOwnedCache("agentChatSessionListCache", () => chatSessionListCache.clear());
