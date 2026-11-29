@@ -2572,7 +2572,8 @@ async function routeAccountRequest(request: Request, env: CloudEnv, url: URL, pa
   if (path === CLOUD_PATHS.account) {
     return request.method === "GET" ? json(await buildAccountState(env, caller.userId, now, request)) : notFound();
   }
-  // The ADE Cloud iPhone: no computer, so no provider (`phones.ts`).
+  // The ADE Cloud iPhone: no computer, so no provider (`phones.ts`). A chat link is a write of its own bucket.
+  if (path === CLOUD_PATHS.phoneChat && request.method === "POST" && !await takeRequest(env, caller.userId, "phone_chat", now)) return tooManyRequests();
   const phone = await routePhone(request, path, env, caller.userId, now, waitUntil);
   if (phone) return phone;
   const referrals = await routeReferrals(request, path, env, caller.userId, ctx);

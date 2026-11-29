@@ -204,6 +204,9 @@ export function createCloudPhoneService(deps: CloudPhoneServiceDeps) {
   const lastBuilds = new Map<string, { fingerprint: string; version: string; job: string; at: number; account: string | null }>();
   /** The phones each chat's calls drove, so `stop` and `getStatus` say what that chat's phones used. */
   const chatPhones = new Map<string, Set<string>>();
+  /** Chat-and-phone pairs the account server took (`noteChatPhone`), and those on their way. */
+  const linkedPairs = new Set<string>();
+  const linking = new Set<string>();
   /** `keepsComputerAwake`'s last read of the live run's phone: one read a minute at most, however often the busy list asks. */
   let awakeRead: { phoneId: string; at: number; awake: boolean } | null = null;
 
@@ -472,16 +475,21 @@ export function createCloudPhoneService(deps: CloudPhoneServiceDeps) {
   function noteChatPhone(chatSessionId: string | null, phoneId: string): void {
     if (!chatSessionId) return;
     const phones = chatPhones.get(chatSessionId) ?? new Set<string>();
-    const fresh = !phones.has(phoneId);
     phones.add(phoneId);
     chatPhones.delete(chatSessionId);
     chatPhones.set(chatSessionId, phones);
     if (chatPhones.size > CHAT_PHONES_LIMIT) chatPhones.delete(chatPhones.keys().next().value as string);
-    if (!fresh) return;
-    void provider().then((client) => client.phoneChat?.({ phoneId, chatId: chatSessionId })).catch((error: unknown) => {
+    // Sent until one lands: a pair is marked only once the server took it, so a failed send goes again next call.
+    const pair = `${chatSessionId}\0${phoneId}`;
+    if (linkedPairs.has(pair) || linking.has(pair)) return;
+    linking.add(pair);
+    void provider().then((client) => client.phoneChat?.({ phoneId, chatId: chatSessionId })).then(() => {
+      linkedPairs.add(pair);
+      if (linkedPairs.size > CHAT_PHONES_LIMIT * 4) linkedPairs.delete(linkedPairs.values().next().value as string);
+    }, (error: unknown) => {
       // A missed link leaves this brain's own count for the chat; the command goes on.
       deps.logger?.warn?.("cloud_phone.chat_link_failed", { error: error instanceof Error ? error.message : String(error) });
-    });
+    }).finally(() => linking.delete(pair));
   }
 
   /**
@@ -492,12 +500,18 @@ export function createCloudPhoneService(deps: CloudPhoneServiceDeps) {
    */
   function chatUseOf(state: { recent?: Array<{ id?: string; minutes: number; seconds?: number }>; chatUse?: { minutes: number; seconds: number; phones: number } }, chatSessionId: string | null): { minutes: number; seconds: number; phones: number; partial: boolean } | null {
     if (!chatSessionId) return null;
-    if (state.chatUse) return state.chatUse.phones ? { ...state.chatUse, partial: false } : null;
+    // The server's count, once it holds any of this chat's phones; none yet (a link still on its way) reads this brain's own.
+    if (state.chatUse?.phones) return { ...state.chatUse, partial: false };
     const phones = chatPhones.get(chatSessionId);
     if (!phones?.size || !state.recent?.some((use) => typeof use.id === "string")) return null;
     const used = state.recent.filter((use) => use.id && phones.has(use.id));
     // The server lists only the period's newest phones: a chat phone older than those is missing from the sum.
-    return { minutes: used.reduce((sum, use) => sum + use.minutes, 0), seconds: used.reduce((sum, use) => sum + (use.seconds ?? use.minutes * 60), 0), phones: used.length, partial: used.length < phones.size };
+    const seconds = used.reduce((sum, use) => sum + (use.seconds ?? use.minutes * 60), 0);
+    // As the server's own `chatUse` reads them: down to the tenth, at least 0.1 (a server from before: whole minutes).
+    const minutes = used.every((use) => typeof use.seconds === "number")
+      ? (seconds > 0 ? Math.max(0.1, Math.floor(seconds / 6) / 10) : 0)
+      : used.reduce((sum, use) => sum + use.minutes, 0);
+    return { minutes, seconds, phones: used.length, partial: used.length < phones.size };
   }
 
   /** A status read's `chat` for the caller's chat, so the server answers its `chatUse`. */

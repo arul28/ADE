@@ -264,8 +264,10 @@ export const CLOUD_PATHS = {
   /**
    * `POST { phoneId, chatId }` (`CloudPhoneChatLink`): a chat's call drove this
    * phone of the account, so `GET /cloud/phone?chat=` counts it for that chat
-   * (`CloudPhoneState.chatUse`). Sent once a pair; a repeat, or a phone of
-   * another account, changes nothing. Answers `{ ok: true, linked }`.
+   * (`CloudPhoneState.chatUse`). Sent once a pair; a repeat, a phone of another
+   * account or of an earlier period, or past `CLOUD_PHONE_CHATS_PER_PHONE`
+   * chats on one phone, changes nothing. Answers `{ ok: true, linked }`; 429 on
+   * a burst (the `phone_chat` bucket).
    */
   phoneChat: "/cloud/phone/chat",
   /** `GET`: ADE's own page that shows a phone streamed over WebRTC (WHEP), for a view link's `#` part. Not an account route. */
@@ -4077,11 +4079,12 @@ export const isCloudPhoneDevice = (value: unknown): value is CloudPhoneDevice =>
 export type CloudPhoneAccess = "on" | "soon" | "off";
 
 /**
- * What the account's credits run the phone for this period: `left` the whole
- * minutes the credits left allow at the phone's rate (extra credits not
- * counted; never below 0), `used` the minutes the period's phones used (one
- * decimal, from the seconds their charge counts: `usedSeconds`), and
- * `included` used plus left (older clients show "left of included").
+ * What the account's credits run the phone for this period, all whole numbers
+ * (the iPhone app decodes them as integers): `left` the minutes the credits
+ * left allow at the phone's rate (extra credits not counted; never below 0),
+ * `used` the minutes the period's phones used (`usedSeconds` down to the
+ * minute, at least 1 for any time), and `included` used plus left (older
+ * clients show "left of included").
  */
 export type CloudPhoneMinutes = {
   included: number;
@@ -4143,12 +4146,16 @@ export type CloudPhoneState = {
 
 /**
  * `CloudPhoneState.chatUse`: its phones' `seconds` as their charge counts them
- * (a running one so far), `minutes` those as a person reads them (one decimal).
+ * (a running one so far), `minutes` those as a person reads them (one decimal,
+ * down to the tenth).
  */
 export type CloudPhoneChatUse = { minutes: number; seconds: number; phones: number };
 
 /** `POST /cloud/phone/chat`. */
 export type CloudPhoneChatLink = { phoneId: string; chatId: string };
+
+/** Chats one phone is linked to, at most: a phone is driven by a few chats, so this only stops a loop. */
+export const CLOUD_PHONE_CHATS_PER_PHONE = 50;
 
 /** A chat session's id as a link takes it: 1 to 128 letters, digits, `-`, `_`, `.` or `:`. */
 export const CLOUD_PHONE_CHAT_ID_PATTERN = /^[A-Za-z0-9_.:-]{1,128}$/;
@@ -4181,9 +4188,9 @@ export type CloudPhoneUse = {
   /** When it ended (ms), or null while it runs. */
   endedAt: number | null;
   /**
-   * The minutes it used, one decimal, from the seconds its charge counts
-   * (`seconds`), so far for one that runs. An older server sent whole
-   * minutes, up.
+   * The whole minutes it used: the seconds its charge counts (`seconds`) down
+   * to the minute, at least 1 for any time; so far for one that runs. An older
+   * server rounded up.
    */
   minutes: number;
   /** The seconds its charge counts, so far for one that runs. Absent from an older server. */

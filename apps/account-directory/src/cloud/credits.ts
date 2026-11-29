@@ -105,12 +105,21 @@ const phoneSecondsSql = (now: number): string => `max(${phoneBilledSecondsSql(no
   case when state = 'live' and ready_at is not null then min(${PHONE_MAX_SECONDS}, (max(0, ${sqlMs(now)} - ready_at) + 999) / 1000) else 0 end)`;
 
 /**
- * Charged seconds as the minutes a person reads: one decimal, to the nearest
- * tenth, and at least 0.1 for any time at all (85 s is 1.4). Every minutes
- * count the server shows for a phone (`recent`, `used`, a chat's) comes from
- * the seconds its charge counts (`phoneSeconds`), never a count of its own.
+ * Charged seconds as the minutes a person reads, in the fields new since the
+ * charge went by the second (`chatUse.minutes`): one decimal, down to the
+ * tenth (never more than was charged: 87 s is 1.4), and at least 0.1 for any
+ * time at all. Every minutes count the server shows for a phone comes from the
+ * seconds its charge counts (`phoneSeconds`), never a count of its own.
  */
-export const shownPhoneMinutes = (seconds: number): number => (seconds > 0 ? Math.max(0.1, Math.round(seconds / 6) / 10) : 0);
+export const shownPhoneMinutes = (seconds: number): number => (seconds > 0 ? Math.max(0.1, Math.floor(seconds / 6) / 10) : 0);
+
+/**
+ * Charged seconds as whole minutes, for the fields apps already decode as
+ * integers (`minutes.used`, `minutes.included`, `recent[].minutes`: the iPhone
+ * app's `Minutes` is `Int`): down to the minute, at least 1 for any time at
+ * all. The exact seconds go beside them (`usedSeconds`, `recent[].seconds`).
+ */
+export const wholePhoneMinutes = (seconds: number): number => (seconds > 0 ? Math.max(1, Math.floor(seconds / 60)) : 0);
 
 /** A credits phone's use so far (thousandths): its seconds so far (`phoneSeconds`) at its rate. */
 export function phoneCreditMilliOf(row: ChargedPhone, now: number): number {

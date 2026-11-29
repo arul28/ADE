@@ -6189,16 +6189,19 @@ describe("ADE Cloud iPhone", () => {
    * second brain), never another account's phone; a chat's use, the period's phones and the minutes used all read the
    * seconds the charge counts (`phoneSeconds`), shown to one decimal.
    */
-  it("a chat's phones are kept on the account: linked once, never another account's, read from the charged seconds", async () => {
+  it("a chat's phones are kept on the account: linked once, never another account's, capped, read from the charged seconds", async () => {
     seedPhoneAccount();
-    // A NoMac phone NoMac billed its whole minutes for, though it ran 85 s; then more phones than `recent` shows.
-    seedPhone("ses_chat_old", 0, PERIOD + HOUR, "ended", true, { ended_at: PERIOD + HOUR + 85_000, billed_seconds: 120, credited_milli: 1417 });
+    // A NoMac phone NoMac billed its whole minutes for, though it ran 87 s; then more phones than `recent` shows.
+    seedPhone("ses_chat_old", 0, PERIOD + HOUR, "ended", true, { ended_at: PERIOD + HOUR + 87_000, billed_seconds: 120, credited_milli: 1450 });
     for (let n = 0; n < 10; n += 1) seedPhone(`ses_newer_${n}`, 1, PERIOD + 2 * HOUR + n * 60_000);
     // A phone of this chat still running: 41 s so far.
     seedPhone("ses_chat_live", 0, clock - 41_000, "live", true, { credited_milli: 0 });
+    // A phone of the period before (its credits not this period's).
+    seedPhone("ses_last_period", 2, PERIOD - DAY, "ended", true);
     harness.insert("cloud_phones", { phone_id: "ses_theirs", user_id: OTHER, device: "iphone", state: "ended", created_at: PERIOD + HOUR, ready_at: PERIOD + HOUR, ended_at: PERIOD + HOUR + 60_000, billed_seconds: 60, cost_micros: 0, free: 0, updated_at: PERIOD + HOUR, credits: 1, credited_milli: 1000 });
-    const link = async (phoneId: string, chatId = "chat-1") => (await (await harness.send(OWNER, "POST", "/cloud/phone/chat", { phoneId, chatId })).json()) as { linked: boolean };
-    const links = () => harness.rows("select phone_id, user_id, chat_id from cloud_phone_chats order by phone_id");
+    const post = (phoneId: string, chatId = "chat-1") => harness.send(OWNER, "POST", "/cloud/phone/chat", { phoneId, chatId });
+    const link = async (phoneId: string, chatId = "chat-1") => (await (await post(phoneId, chatId)).json()) as { linked: boolean };
+    const links = () => harness.rows("select phone_id, user_id, chat_id from cloud_phone_chats where chat_id not like 'filler-%' order by phone_id");
 
     expect(await link("ses_chat_old")).toEqual({ ok: true, linked: true });
     expect(await link("ses_chat_live")).toEqual({ ok: true, linked: true });
@@ -6207,7 +6210,9 @@ describe("ADE Cloud iPhone", () => {
     // Another account's phone, by its id: never linked, under any chat.
     expect(await link("ses_theirs")).toEqual({ ok: true, linked: false });
     expect((await (await harness.send(OTHER, "POST", "/cloud/phone/chat", { phoneId: "ses_chat_old", chatId: "chat-1" })).json())).toEqual({ ok: true, linked: false });
-    expect((await harness.send(OWNER, "POST", "/cloud/phone/chat", { phoneId: "ses_chat_old", chatId: "not a chat id" })).status).toBe(400);
+    // A phone of an earlier period: not this period's use, never linked.
+    expect(await link("ses_last_period")).toEqual({ ok: true, linked: false });
+    expect((await post("ses_chat_old", "not a chat id")).status).toBe(400);
     expect(links()).toEqual([
       { phone_id: "ses_chat_live", user_id: OWNER, chat_id: "chat-1" },
       { phone_id: "ses_chat_old", user_id: OWNER, chat_id: "chat-1" },
@@ -6215,18 +6220,38 @@ describe("ADE Cloud iPhone", () => {
 
     const state = async (chat: string) => (await (await harness.send(OWNER, "GET", `/cloud/phone?chat=${chat}`)).json()) as CloudPhoneState;
     const chat1 = await state("chat-1");
-    // Its old phone is past the ten `recent` shows, and still counts: 85 s (its own time, not NoMac's 2 minutes) + 41 s.
+    // Its old phone is past the ten `recent` shows, and still counts: 87 s (its own time, not NoMac's 2 minutes) + 41 s.
     expect(chat1.recent?.some((use) => use.id === "ses_chat_old")).toBe(false);
-    expect(chat1.chatUse).toEqual({ minutes: 2.1, seconds: 126, phones: 2 });
-    // The running phone as its row reads in `recent`: the same seconds.
-    expect(chat1.recent?.find((use) => use.id === "ses_chat_live")).toMatchObject({ minutes: 0.7, seconds: 41 });
-    // Minutes used: every credits phone's charged seconds (85 + 10 x 60 + 41), to one decimal.
-    expect(chat1.minutes).toMatchObject({ used: 12.1, usedSeconds: 726 });
+    expect(chat1.chatUse).toEqual({ minutes: 2.1, seconds: 128, phones: 2 });
+    // The running phone as `recent` lists it: the same seconds, and whole minutes (at least 1) where apps read an integer.
+    expect(chat1.recent?.find((use) => use.id === "ses_chat_live")).toMatchObject({ minutes: 1, seconds: 41 });
+    // Minutes used: every credits phone's charged seconds (87 + 10 x 60 + 41 = 728), down to whole minutes on the wire.
+    expect(chat1.minutes).toMatchObject({ used: 12, usedSeconds: 728 });
+    expect(Number.isInteger(chat1.minutes!.used) && Number.isInteger(chat1.minutes!.included) && Number.isInteger(chat1.minutes!.left)).toBe(true);
     expect((await state("chat-2")).chatUse).toEqual({ minutes: 0, seconds: 0, phones: 0 });
-    // 85 s alone reads 1.4 minutes, to the nearest tenth (never rounded up to 1.5, nor to 2 whole minutes).
+    // 87 s alone reads 1.4 minutes: down to the tenth, never more than was charged (not 1.5, nor 2 whole minutes).
     expect(await link("ses_chat_old", "chat-old")).toEqual({ ok: true, linked: true });
-    expect((await state("chat-old")).chatUse).toEqual({ minutes: 1.4, seconds: 85, phones: 1 });
+    expect((await state("chat-old")).chatUse).toEqual({ minutes: 1.4, seconds: 87, phones: 1 });
+
+    // At most 50 chats a phone: the 51st links nothing.
+    for (let n = 0; n < 47; n += 1) harness.insert("cloud_phone_chats", { phone_id: "ses_chat_old", user_id: OWNER, chat_id: `filler-${n}`, created_at: clock });
+    expect(Number(harness.row("select count(*) as n from cloud_phone_chats where phone_id = 'ses_chat_old'").n)).toBe(49);
+    expect(await link("ses_chat_old", "chat-50")).toEqual({ ok: true, linked: true });
+    expect(await link("ses_chat_old", "chat-51")).toEqual({ ok: true, linked: false });
+    // A burst of reports is refused (the `phone_chat` bucket: 60 a minute).
+    const statuses: number[] = [];
+    for (let n = 0; n < 60; n += 1) statuses.push((await post("ses_chat_live", `burst-${n}`)).status);
+    expect(statuses).toContain(429);
+
+    // The period's turn removes the links of the phones before it (a free plan's next period starts with the next month).
+    const month = new Date(clock);
+    clock = Date.UTC(month.getUTCFullYear(), month.getUTCMonth() + 1, 1, 1);
+    harness.exec("update cloud_accounts set plan = 'free', stripe_status = null, stripe_subscription_id = null, period_end = ? where user_id = ?", clock - HOUR, OWNER);
+    expect((await harness.send(OWNER, "GET", "/cloud/account")).status).toBe(200);
+    expect(harness.rows("select phone_id from cloud_phone_chats where user_id = ?", OWNER)).toEqual([]);
+
     // The links go with the account (NoMac answers it holds nothing more for the label).
+    harness.insert("cloud_phone_chats", { phone_id: "ses_chat_live", user_id: OWNER, chat_id: "chat-after", created_at: clock });
     const inner = harness.net.fetchStub;
     vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input instanceof Request ? input.url : input);
@@ -6235,7 +6260,7 @@ describe("ADE Cloud iPhone", () => {
       return inner(input, init);
     });
     await deleteCloudAccount({ ...harness.env, PUSH_RELAY_URL: "https://relay.test", DIRECTORY_AUTH_SECRET: "directory-secret", ACTIVITY_RELAY: { fetch: async () => new Response(JSON.stringify({ ok: true }), { status: 200 }) } } as never, OWNER);
-    expect(links()).toEqual([]);
+    expect(harness.rows("select phone_id from cloud_phone_chats")).toEqual([]);
   });
 
   it("a phone found with no row (its start's answer was lost) is billed in credits", async () => {
