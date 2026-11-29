@@ -105,24 +105,37 @@ function repoScopeForRoot(projectRoot: string): string | null {
  * the account server decides it, so every computer gets one answer.
  */
 export type ProjectSecretScopes = {
-  /** Where a save goes: the repository's current address, else this folder's own key. */
+  /** Where a new name is saved: the repository's current address, else this folder's own key. */
   write: string;
   /** Every key a read takes this project's secrets from: `write`, this folder's own key, and the repository's other addresses. */
   read: readonly string[];
   /**
-   * False while this computer has never read the account's project list
-   * (signed out, a new computer, an old account server): only this folder's
-   * own key is read, as before, and `ade secrets list` says so.
+   * False while this computer can't confirm the repository on the signed-in
+   * account (signed out, the list not read yet, or this folder's repository
+   * id not looked up yet): only this folder's own key is read, as before,
+   * and `ade secrets list` says so.
    */
   aliasesKnown: boolean;
 };
 
-type AccountProjectList = { file: string; mtimeMs: number; size: number; projects: AccountProjectView[] | null };
+type AccountProjectFacts = {
+  /** The account the list belongs to. */
+  userId: string | null;
+  projects: AccountProjectView[] | null;
+  /** GitHub's repository id at each address, as this computer last looked it up. */
+  repoIds: ReadonlyMap<string, number>;
+};
+type AccountProjectFactsCache = { file: string; stamp: string; facts: AccountProjectFacts };
 /** The list as last parsed, until its file changes: a read of every process env would parse it again. */
-let accountProjectListCache: AccountProjectList | null = null;
+let accountProjectFactsCache: AccountProjectFactsCache | null = null;
 
-/** The account's project list as this computer's brain last read it from the account server, or null when it never did. */
-function accountProjectsOnThisComputer(): AccountProjectView[] | null {
+/**
+ * The account's project list as this computer's brain last read it from the
+ * account server, and the repository ids it looked up; null when there is no
+ * such file. The file is rewritten by rename, so a new inode or change time
+ * marks every write, whatever its size.
+ */
+function accountProjectFactsOnThisComputer(): AccountProjectFacts | null {
   const adeDir = resolveMachineAdeLayout().adeDir;
   const file = accountProjectStatePath(adeDir);
   let stat: fs.Stats;
@@ -131,39 +144,61 @@ function accountProjectsOnThisComputer(): AccountProjectView[] | null {
   } catch {
     return null;
   }
-  const cached = accountProjectListCache;
-  if (cached && cached.file === file && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) return cached.projects;
+  const stamp = `${stat.ino}:${stat.mtimeMs}:${stat.ctimeMs}:${stat.size}`;
+  const cached = accountProjectFactsCache;
+  if (cached && cached.file === file && cached.stamp === stamp) return cached.facts;
   const state = readAccountProjectState(adeDir);
-  const projects = state.cursor === null ? null : Object.values(state.projects);
-  accountProjectListCache = { file, mtimeMs: stat.mtimeMs, size: stat.size, projects };
-  return projects;
+  const repoIds = new Map<string, number>();
+  for (const [key, lookup] of Object.entries(state.repoLookups)) {
+    if (typeof lookup?.repoId === "number" && Number.isSafeInteger(lookup.repoId) && lookup.repoId > 0) repoIds.set(key, lookup.repoId);
+  }
+  const facts: AccountProjectFacts = { userId: state.userId, projects: state.cursor === null ? null : Object.values(state.projects), repoIds };
+  accountProjectFactsCache = { file, stamp, facts };
+  return facts;
 }
 
 /**
- * The keys of a project whose own key is `own`. A `path:` key never joins
- * anything. A `repo:` key joins the other addresses of the account project
- * that lists it, only when that project has a GitHub repository id (an
- * address-only row proves nothing) and was not merged away. A fork or another
- * repository is its own project with its own id, so it never shares a key.
+ * The keys of a project whose own key is `own`, for the signed-in account
+ * `accountUserId`. A `path:` key never joins anything. A `repo:` key joins
+ * the other addresses of an account project only when all of these hold:
+ *
+ * - the list is the signed-in account's (a list left by another account, or
+ *   from before a sign-out, is not used);
+ * - the project lists `own`, is on the account (not removed, not merged
+ *   away) and has a GitHub repository id;
+ * - this folder's own repository id, as this computer looked it up at its
+ *   address, is that id. An address can name another repository later (a
+ *   new repository made with a renamed one's old name); its checkout has
+ *   another id and never joins. No id looked up yet: no join.
+ *
+ * Of the project's addresses, one this computer looked up as another
+ * repository's is left out too.
  */
-export function projectSecretScopes(own: string): ProjectSecretScopes {
+export function projectSecretScopes(own: string, accountUserId: string | null): ProjectSecretScopes {
   if (!own.startsWith("repo:")) return { write: own, read: [own], aliasesKnown: true };
-  const projects = accountProjectsOnThisComputer();
-  if (!projects) return { write: own, read: [own], aliasesKnown: false };
-  const project = projects.find((row) => row.mergedInto === null && row.repoId != null && row.aliases.includes(own));
-  if (!project) return { write: own, read: [own], aliasesKnown: true };
-  const write = project.aliases.includes(project.repoKey) ? project.repoKey : own;
-  const read = [...new Set([write, own, ...project.aliases.filter((alias) => alias.startsWith("repo:"))])];
+  const alone = (aliasesKnown: boolean): ProjectSecretScopes => ({ write: own, read: [own], aliasesKnown });
+  const facts = accountUserId ? accountProjectFactsOnThisComputer() : null;
+  if (!facts?.projects || facts.userId !== accountUserId) return alone(false);
+  const ownRepoId = facts.repoIds.get(own);
+  if (ownRepoId === undefined) return alone(false);
+  const project = facts.projects.find((row) =>
+    row.mergedInto === null && row.removedAt === null && row.repoId === ownRepoId && row.aliases.includes(own));
+  if (!project) return alone(true);
+  // An address this computer looked up as another repository's (its old
+  // name, taken by a new repository) is that repository's now: left out.
+  const sameRepository = (alias: string) => alias.startsWith("repo:") && (facts.repoIds.get(alias) ?? ownRepoId) === ownRepoId;
+  const write = sameRepository(project.repoKey) && project.aliases.includes(project.repoKey) ? project.repoKey : own;
+  const read = [...new Set([write, own, ...project.aliases.filter(sameRepository)])];
   return { write, read, aliasesKnown: true };
 }
 
 /** `projectSecretScopes` for a folder: Settings groups a project's secrets by these keys. */
-export function projectSecretScopesForRoot(projectRoot: string): ProjectSecretScopes {
-  return projectSecretScopes(projectSecretScopeForRoot(projectRoot));
+export function projectSecretScopesForRoot(projectRoot: string, accountUserId: string | null): ProjectSecretScopes {
+  return projectSecretScopes(projectSecretScopeForRoot(projectRoot), accountUserId);
 }
 
-const ALIASES_UNKNOWN_NOTE = `${BRAND.NAME} hasn't read your account's project list on this computer yet, `
-  + "so secrets saved under this repository's earlier names (before a rename or transfer) aren't included.";
+const ALIASES_UNKNOWN_NOTE = `${BRAND.NAME} hasn't confirmed this repository on your account from this computer yet, `
+  + "so secrets saved under its earlier names (before a rename or transfer) aren't included.";
 
 /** The old store's files, under the project's `.ade/secrets`. */
 const LEGACY_STORE_FILE = "project-secrets.v1.enc";
@@ -233,17 +268,33 @@ export function createProjectSecretService(projectRoot: string, options: Project
   };
 
   let warnedAliasesUnknown = false;
-  /** This project's keys now (the origin and the account's list can change while it runs). */
+  /** This project's keys now, for the account signed in now (the origin and the account's list can change while it runs). */
   const scopes = (): ProjectSecretScopes => {
-    const found = projectSecretScopesForRoot(projectRoot);
+    const found = projectSecretScopesForRoot(projectRoot, passwords().accountUserId());
     if (!found.aliasesKnown && !warnedAliasesUnknown) {
       warnedAliasesUnknown = true;
-      logger?.info?.("project_secret.aliases_unknown", { reason: "account_project_list_not_read" });
+      logger?.info?.("project_secret.aliases_unknown", { reason: "repository_not_confirmed" });
     }
     return found;
   };
-  /** Where this project's saves go. */
+  /** Where this project's new names are saved. */
   const accountScope = (): string => scopes().write;
+
+  /**
+   * Where a save of `name` goes: the address its copy in the same place (the
+   * account, or this computer) already lives under, the newest when there
+   * are several, so a computer still reading that address (an older app, or
+   * one that can't confirm the repository yet) keeps seeing the update. A
+   * new name goes to the repository's current address.
+   */
+  const saveScopeFor = (name: string, deviceOnly: boolean, keys: ProjectSecretScopes): string => {
+    let found: ProjectSecretEntry | null = null;
+    for (const entry of passwords().entriesSnapshot()) {
+      if (entry.name !== name || entry.deviceOnly !== deviceOnly || entry.projectScope === null || !keys.read.includes(entry.projectScope)) continue;
+      if (!found || entry.updatedAt > found.updatedAt) found = entry;
+    }
+    return found?.projectScope ?? keys.write;
+  };
 
   let lastAccountCheckAt = 0;
   /**
@@ -659,7 +710,9 @@ export function createProjectSecretService(projectRoot: string, options: Project
      * signed in would read it again.
      */
     getSignInConfig(args: ProjectSecretGetArgs): ProjectSecretValueResult {
-      return valueOrLegacy(passwords().deviceSecretsSnapshot(scopes().read), normalizeSecretName(args?.name), true);
+      // This folder's own key only: joining its repository's other addresses
+      // needs the signed-in account, the question this read must not ask.
+      return valueOrLegacy(passwords().deviceSecretsSnapshot(projectSecretScopeForRoot(projectRoot)), normalizeSecretName(args?.name), true);
     },
 
     /** The same after asking the account what changed. */
@@ -673,7 +726,8 @@ export function createProjectSecretService(projectRoot: string, options: Project
     },
 
     /**
-     * Save for this project, under its repository's current address.
+     * Save for this project: a name it has is updated where it lives, a new
+     * name goes under its repository's current address (`saveScopeFor`).
      * `storage` picks the place; without it, a name this computer already
      * keeps for itself (under any address of the repository) stays there, and
      * anything else goes to the account (or this computer while nobody is
@@ -688,7 +742,7 @@ export function createProjectSecretService(projectRoot: string, options: Project
       if (!status.enabled) {
         throw new AdeExpectedError("Passwords & Secrets is off here. The person can turn it on in Settings › Passwords & Secrets.", "user");
       }
-      const { write, read } = scopes();
+      const keys = scopes();
       // This computer's own copy wins over the account's, so a name it keeps
       // for itself under an earlier address stays on this computer.
       const keptHere = (() => {
@@ -696,9 +750,10 @@ export function createProjectSecretService(projectRoot: string, options: Project
         return Boolean(current?.deviceOnly && current.projectScope !== null);
       })();
       const deviceOnly = args?.storage === "device" ? true : args?.storage === "account" ? false : !status.signedIn || keptHere ? true : undefined;
+      const target = saveScopeFor(name, deviceOnly === true, keys);
       // Saved to the account on purpose, this computer's own copies under the
-      // repository's earlier addresses go too: they would keep winning here.
-      await service.saveSecret({ name, value, projectScope: write, deviceOnly, aliasScopes: read.filter((key) => key !== write) });
+      // repository's other addresses go too: they would keep winning here.
+      await service.saveSecret({ name, value, projectScope: target, deviceOnly, aliasScopes: keys.read.filter((key) => key !== target) });
       // From what this computer holds: the save just put it there, and a read
       // that asks the account could fail after the save worked.
       const saved = snapshot().get(name);
@@ -735,9 +790,12 @@ export function createProjectSecretService(projectRoot: string, options: Project
             }
           }
         }
-        for (const entry of await service.allSecretEntries()) {
-          if (entry.name === name && entry.projectScope !== null && keys.has(entry.projectScope)) deleted = (await service.remove(entry.id)) || deleted;
-        }
+        // Oldest first: a delete that fails partway leaves only newer copies,
+        // so it never brings back an older value (a key since rotated).
+        const copies = (await service.allSecretEntries())
+          .filter((entry) => entry.name === name && entry.projectScope !== null && keys.has(entry.projectScope))
+          .sort((a, b) => (a.updatedAt < b.updatedAt ? -1 : a.updatedAt > b.updatedAt ? 1 : 0));
+        for (const entry of copies) deleted = (await service.remove(entry.id)) || deleted;
         return { deleted, name };
       });
     },
@@ -755,8 +813,9 @@ export function createProjectSecretService(projectRoot: string, options: Project
       const from = typeof args?.from === "string" ? args.from.trim() : "";
       if (!from) throw new AdeExpectedError("Name the project to copy from: its folder on this computer, or owner/repo.", "user");
       // Both projects by every address of their repositories.
-      const sourceKeys = projectSecretScopes(copySourceScope(from)).read;
-      const { write: scope, read: ownKeys } = scopes();
+      const ownScopes = scopes();
+      const sourceKeys = projectSecretScopes(copySourceScope(from), passwords().accountUserId()).read;
+      const ownKeys = ownScopes.read;
       if (sourceKeys.some((key) => ownKeys.includes(key))) throw new AdeExpectedError("That is this project, so there is nothing to copy.", "user");
       // A list that names nothing is a mistake, never "copy them all": only no list copies all.
       if (Array.isArray(args?.names) && !args.names.length) throw new AdeExpectedError("Name at least one secret to copy, or leave out names to copy them all.", "user");
@@ -810,13 +869,18 @@ export function createProjectSecretService(projectRoot: string, options: Project
               "user",
             );
           }
+          // Signed out, nothing can go to the account: this computer keeps it.
+          const deviceOnly = entry.deviceOnly || !current.signedIn;
+          const target = saveScopeFor(entry.name, deviceOnly, ownScopes);
           try {
             await service.saveSecret({
               name: entry.name,
               value: entry.value,
-              projectScope: scope,
-              // Signed out, nothing can go to the account: this computer keeps it.
-              deviceOnly: entry.deviceOnly || !current.signedIn,
+              projectScope: target,
+              deviceOnly,
+              // An account copy also clears this computer's own copies under
+              // the other addresses, which would keep winning over it.
+              aliasScopes: ownKeys.filter((key) => key !== target),
             });
           } catch (error) {
             const done = [...result.copied, ...result.replaced];

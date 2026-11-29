@@ -6560,11 +6560,13 @@ export function registerIpc({
   handle(IPC.passwordsProjects, async (): Promise<PasswordsProject[]> => {
     const out = new Map<string, PasswordsProject>();
     const refusalPool = localRuntimeConnectionPool ?? projectRecoveryConnectionPool;
+    const status = getSharedAccountAuthService().getStatus();
+    const accountUserId = status.signedIn ? status.userId?.trim() || null : null;
     for (const root of localRecentRoots()) {
       // A project the brain refused as too slow to open is left out: reading
       // its git config here could freeze this process's main thread.
       if (refusalPool?.isKnownRefused(root)) continue;
-      const { write: scope, read } = projectSecretScopesForRoot(root);
+      const { write: scope, read } = projectSecretScopesForRoot(root, accountUserId);
       const aliases = read.filter((key) => key !== scope);
       if (!out.has(scope)) out.set(scope, { scope, name: path.basename(root), rootPath: root, ...(aliases.length ? { aliases } : {}) });
     }

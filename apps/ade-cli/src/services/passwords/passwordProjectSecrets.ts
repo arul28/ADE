@@ -230,6 +230,17 @@ export function createProjectSecrets(ctx: ProjectSecretsContext) {
     },
 
     /**
+     * Every secret this computer holds now, unmerged, without waiting: what
+     * `secretsSnapshot` merges, for a caller that must see each copy of a
+     * name (which address one already lives under).
+     */
+    entriesSnapshot(): ProjectSecretEntry[] {
+      if (!ctx.isEnabled()) return [];
+      const opened = ctx.accountUserId() ? ctx.openedNow() : null;
+      return [...accountEntries(opened), ...deviceEntries(device.readSync())];
+    },
+
+    /**
      * Only this computer's own secrets, without waiting, without asking who is
      * signed in, and whatever the Passwords switch says: for sign-in's account
      * server (`SIGN_IN_CONFIG_SECRET_NAMES`), which is read before anyone is

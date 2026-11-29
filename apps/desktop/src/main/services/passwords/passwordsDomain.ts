@@ -209,7 +209,7 @@ export function buildPasswordsDomainService(runtime: Partial<Pick<AdeRuntime, "p
       const projectScope = typeof input.projectScope === "string" ? input.projectScope : null;
       // What that project's commands get: this computer's own copy over the
       // account's, under every address of its repository.
-      const entries = [...(await passwords.secretsForProject(projectScope === null ? null : projectSecretScopes(projectScope).read)).values()];
+      const entries = [...(await passwords.secretsForProject(projectScope === null ? null : projectSecretScopes(projectScope, passwords.accountUserId()).read)).values()];
       if (entries.length === 0) throw new AdeExpectedError("There are no secrets to export there.", "user");
       return writeSecretsEnvFile(entries.map((entry) => ({ name: entry.name, value: entry.value })));
     },
