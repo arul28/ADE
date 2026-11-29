@@ -1,0 +1,45 @@
+# Probe only, on branch ade/icon-probe; never merged. Finds which step of the
+# x64 Mac release job breaks the macOS 26 icon compile (actool).
+name: probe-icon
+on:
+  push:
+    branches: [ade/icon-probe]
+jobs:
+  probe:
+    strategy:
+      fail-fast: false
+      matrix:
+        arch: [x64, arm64]
+    runs-on: macos-15
+    timeout-minutes: 45
+    env:
+      ADE_RUNTIME_TARGET: darwin-${{ matrix.arch }}
+      P: .github/probe/icon-compile.sh
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: sw_vers; uname -m; xcode-select -p; ls -d /Applications/Xcode*.app; /usr/bin/arch -x86_64 /usr/bin/true && echo rosetta-present || echo rosetta-absent
+      - run: $P 01-fresh
+      - run: $P 02-fresh-again
+      - name: Install desktop dependencies
+        run: cd apps/desktop && npm ci --no-audit --no-fund --maxsockets=50
+      - run: $P 03-after-npm-ci
+      - name: Add darwin-x64 npm platform packages
+        if: ${{ matrix.arch == 'x64' }}
+        run: cd apps/desktop && node scripts/install-cross-arch-packages.mjs --cpu=x64
+      - run: $P 04-after-cross-arch
+      - name: Rosetta x86_64 process
+        run: /usr/bin/arch -x86_64 /bin/sh -c 'uname -m'
+      - run: $P 05-after-rosetta
+      - name: Whisper (from source)
+        continue-on-error: true
+        run: cd apps/desktop && npm run materialize:whisper-resources
+      - run: $P 06-after-whisper
+      - name: Native helpers
+        continue-on-error: true
+        run: cd apps/desktop && npm run build:mac-native
+      - run: $P 07-after-native
+      - run: $P 08-arch-arm64 /usr/bin/arch -arm64
+      - run: $P 09-arch-x86_64 /usr/bin/arch -x86_64
