@@ -12,7 +12,7 @@
  */
 
 import fs from "node:fs";
-import { CLOUD_PHONE_PROVIDERS, type CloudPhoneBuildNeed } from "../../../../../account-directory/src/cloud/contract";
+import { CLOUD_PHONE_PROVIDERS, withoutPhoneProviderNames, type CloudPhoneBuildNeed } from "../../../../../account-directory/src/cloud/contract";
 import {
   CloudPhoneError,
   CloudPhoneGoneError,
@@ -87,7 +87,7 @@ const parseJson = (raw: Raw): Record<string, unknown> | null => {
   }
 };
 
-/** The server's or Revyl's words for a refusal. */
+/** The server's or Revyl's words for a refusal, without Revyl's name. */
 function refusalOf(raw: Raw): { code: string; message: string } {
   const body = parseJson(raw);
   const error = body?.error as { code?: unknown; message?: unknown } | undefined;
@@ -97,7 +97,7 @@ function refusalOf(raw: Raw): { code: string; message: string } {
     : typeof detail === "string" ? detail
       : Array.isArray(detail) ? detail.map((item) => (item as { msg?: unknown })?.msg).filter((msg): msg is string => typeof msg === "string").join("; ")
         : typeof body?.error === "string" ? body.error : "";
-  return { code, message };
+  return { code, message: withoutPhoneProviderNames(message) };
 }
 
 /** A refusal from the server or Revyl, as the error a command answers with. */
@@ -110,7 +110,7 @@ function refusedError(raw: Raw): CloudPhoneError {
 function actionFailure(raw: Raw): string | null {
   if (raw.status >= 400) return refusalOf(raw).message || `the phone answered ${raw.status}`;
   const body = parseJson(raw);
-  if (body && body.success === false) return typeof body.error === "string" && body.error ? body.error : "the phone refused it";
+  if (body && body.success === false) return typeof body.error === "string" && body.error ? withoutPhoneProviderNames(body.error) : "the phone refused it";
   return null;
 }
 
@@ -365,7 +365,7 @@ export function createRevylDriver(ctx: CloudPhoneDriverContext): CloudPhoneDrive
         if (screen.elements.length || read >= LAUNCH_SETTLE_READS) return screenText(screen);
       } catch (error) {
         if (error instanceof CloudPhoneGoneError) return "The cloud iPhone stopped right after the launch.";
-        return `The screen couldn't be read just now (${error instanceof Error ? error.message : "no answer"}). Run ade apple snapshot to look again.`;
+        return `The screen couldn't be read just now (${error instanceof Error ? withoutPhoneProviderNames(error.message) : "no answer"}). Run ade apple snapshot to look again.`;
       }
     }
   }
@@ -503,7 +503,7 @@ export function createRevylDriver(ctx: CloudPhoneDriverContext): CloudPhoneDrive
       .filter((value): value is string => typeof value === "string" && value.trim().length > 0)
       .map((value) => {
         const exit = /failed with exit code (\d+)\s*$/.exec(value.trim());
-        return exit ? `Its build step failed with exit code ${exit[1]}.` : value.trim().split("\n").pop()!.trim().slice(0, 300);
+        return exit ? `Its build step failed with exit code ${exit[1]}.` : withoutPhoneProviderNames(value.trim().split("\n").pop()!.trim().slice(0, 300));
       });
     // Always named, so the whole log (warnings, the lines around an error) stays one command away.
     const more = ["", `The whole log: ${BRAND.CLI} apple build-log ${job} --out <file>.`];
@@ -802,7 +802,7 @@ export function createRevylDriver(ctx: CloudPhoneDriverContext): CloudPhoneDrive
       if (action === "start") {
         const body = await callJson(phone, "proxy.start_screen_recording", {}, { cmd: command() });
         if (body.success === false || typeof body.recording_id !== "string") {
-          return { answer: textAnswer(`Starting a recording failed: ${typeof body.error === "string" ? body.error : "the phone refused it"}.`, true), video: null };
+          return { answer: textAnswer(`Starting a recording failed: ${typeof body.error === "string" ? withoutPhoneProviderNames(body.error) : "the phone refused it"}.`, true), video: null };
         }
         return { answer: textAnswer("Recording. Stop it with ade apple record stop."), video: null };
       }

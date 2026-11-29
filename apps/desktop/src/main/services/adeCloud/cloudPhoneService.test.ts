@@ -99,6 +99,48 @@ describe("ADE Cloud iPhone: a phone started for a build that fails", () => {
 });
 
 /**
+ * The phone's provider is never named to the person or the agent, but what the
+ * phone read from the person's own app is theirs and reaches the agent as it
+ * is, even a label that is a provider's name. The account server is faked at
+ * its network boundary.
+ */
+describe("ADE Cloud iPhone: the person's app text is never rewritten", () => {
+  it("a screen label of the person's app keeps the provider's word; the provider's own refusal loses its name", async () => {
+    const phone: CloudPhoneStart["phone"] = { id: "phone-1", state: "ready", device: "iphone", readyAt: Date.now(), queueUntil: null, endReason: null, stopNotice: null, provider: "revyl" };
+    let refuse = false;
+    const json = (status: number, body: unknown) => ({ status, type: "application/json", body: Buffer.from(JSON.stringify(body)) });
+    const client = {
+      account: "account-1",
+      async phoneState(): Promise<CloudPhoneState> {
+        return { access: "on", minutes: { included: 100, used: 0, left: 100 }, phone };
+      },
+      async phoneStart(): Promise<CloudPhoneStart> {
+        return { phone, reused: true, token: { token: "", expiresAt: Date.now() + 3_600_000 }, minutes: { included: 100, used: 0, left: 100 }, apiBase: "", provider: "revyl" };
+      },
+      async phoneCall(input: CloudPhoneCallRequest) {
+        if (input.action !== "proxy.hierarchy") return json(404, {});
+        if (refuse) return json(409, { error: { code: "busy", message: "Revyl's device is busy with another session" } });
+        return json(200, {
+          AXLabel: "Probe", type: "Application", frame: { x: 0, y: 0, width: 390, height: 844 },
+          children: [{ type: "StaticText", AXLabel: "Provider", AXValue: "nomac", frame: { x: 20, y: 100, width: 200, height: 40 } }],
+        });
+      },
+    } as unknown as CloudProvider;
+    const service = createCloudPhoneService({
+      provider: async () => client,
+      whyNoProvider: async () => null,
+      fetch: (async () => new Response(null, { status: 204 })) as unknown as typeof fetch,
+    });
+
+    expect((await service.look({})).text).toContain("nomac");
+    refuse = true;
+    const refused = await service.look({}).then(() => null, (error: unknown) => error as Error);
+    expect(refused?.message).toMatch(/busy/);
+    expect(refused?.message).not.toMatch(/revyl/i);
+  });
+});
+
+/**
  * Pricing v3: a chat's messages give the account's cloud iPhone the ad price
  * only while the brain names that chat as the phone's holder
  * (`getStatus.chatSessionId`). The chat whose agent started the phone holds it
