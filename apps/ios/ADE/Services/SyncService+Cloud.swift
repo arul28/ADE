@@ -1500,10 +1500,8 @@ extension SyncService {
       }
       if look.live, look.reachesAccountKey, let chatId {
         look.chatListed = focused
-          ? hasLocalSession(id: chatId)
-          : listedRemoteReposForActiveProject().contains { repo in
-            repo.machineKey == fleetKey && repo.chats.contains { $0.id == chatId }
-          }
+          ? localSession(id: chatId) != nil
+          : listedRemoteChat(sessionId: chatId)?.repo.machineKey == fleetKey
         look.tabsShowLaunchProject = launchProject.map { project in
           focused
             ? activeProjectId != nil && accountProjectForActiveProject()?.id == project.id

@@ -134,6 +134,16 @@ extension SyncService {
     remoteReposForActiveProject(machines: machineFleet?.listedMachines ?? [])
   }
 
+  /// A chat another connected computer's roster lists in the tabs' project,
+  /// with the checkout that lists it: what the Work list would show, read
+  /// from the rosters rather than from the list.
+  func listedRemoteChat(sessionId: String) -> (repo: WorkRemoteMachineRepo, chat: RemoteRosterChat)? {
+    for repo in listedRemoteReposForActiveProject() {
+      if let chat = repo.chats.first(where: { $0.id == sessionId }) { return (repo, chat) }
+    }
+    return nil
+  }
+
   private func remoteReposForActiveProject(machines: [MachineFleet.Machine]) -> [WorkRemoteMachineRepo] {
     guard !machines.isEmpty, let activeProject else { return [] }
     let identity = workRepoIdentity(owner: activeProject.repoOwner, name: activeProject.repoName)

@@ -107,6 +107,21 @@ func workSessionMachineName(laneId: String, options: [WorkMachineFilterOption]) 
   return options.first { $0.id == workPrimaryMachineFilterId }?.name
 }
 
+/// The Work row of a chat on another machine: its lane's own name, as desktop
+/// shows it (a machine name is not part of a title; the chat header and the
+/// Machine filter say where it is), under that machine's lane id, so opening
+/// it routes to that machine.
+func workRemoteChatRow(
+  _ chat: RemoteRosterChat,
+  in repo: WorkRemoteMachineRepo,
+  laneById: [String: RemoteRosterLane]? = nil
+) -> TerminalSessionSummary {
+  let laneName = (laneById?[chat.laneId] ?? repo.lanes.first { $0.id == chat.laneId })?.name ?? "Lane"
+  var session = chat.asTerminalSessionSummary(laneName: laneName)
+  session.laneId = workRemoteLaneId(machineKey: repo.machineKey, laneId: chat.laneId)
+  return session
+}
+
 /// The other machines' checkouts of the repository `identity`, one per machine.
 ///
 /// A machine can register the same repository more than once (a second clone,
@@ -248,13 +263,7 @@ func workMergeRemoteMachineRows(
     var usedLaneIdSet = Set<String>()
     for chat in repo.chats {
       guard seenSessionIds.insert(chat.id).inserted else { continue }
-      let lane = laneById[chat.laneId]
-      // The lane's own name, as desktop shows it: a machine name is not part
-      // of a title (the chat header and the Machine filter say where it is).
-      let laneName = lane?.name ?? "Lane"
-      var session = chat.asTerminalSessionSummary(laneName: laneName)
-      session.laneId = workRemoteLaneId(machineKey: repo.machineKey, laneId: chat.laneId)
-      mergedSessions.append(session)
+      mergedSessions.append(workRemoteChatRow(chat, in: repo, laneById: laneById))
       if usedLaneIdSet.insert(chat.laneId).inserted { usedLaneIds.append(chat.laneId) }
       remoteChats[chat.id] = SyncRemoteMachineChat(
         machineKey: repo.machineKey,

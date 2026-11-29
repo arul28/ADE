@@ -13702,7 +13702,8 @@ final class SyncService: ObservableObject {
     return pendingAttentionClearStates.apply(to: pendingSessionSettleStates.apply(to: sessions))
   }
 
-  private func localSession(id sessionId: String) -> TerminalSessionSummary? {
+  /// The session in the focused computer's open project (the local database).
+  func localSession(id sessionId: String) -> TerminalSessionSummary? {
     guard let row = database.fetchSession(id: sessionId) else { return nil }
     let session = applySessionParentIdentityKey(to: row)
     guard !pendingSessionOverlaysAreEmpty else { return session }
@@ -30688,11 +30689,6 @@ extension SyncService {
     loadSavedProfilesRaw().values.contains { profile in
       profile.authKind == "paired" && profileStorageKey(profile) == fleetKey && tokenForProfile(profile) != nil
     }
-  }
-
-  /// The focused computer's open project has this session in the local database.
-  func hasLocalSession(id sessionId: String) -> Bool {
-    database.fetchSession(id: sessionId) != nil
   }
 
   func fleetToken(for profile: HostConnectionProfile) -> String? {

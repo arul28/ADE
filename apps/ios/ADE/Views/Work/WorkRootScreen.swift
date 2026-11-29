@@ -1952,15 +1952,25 @@ struct WorkRootListScreen: View, Equatable {
     }
     let outcome = await cloudLaunches.connectComputer(launchId, wake: wake, using: syncService)
     guard outcome == .ready else { return outcome }
-    // The gate saw the roster list it; this screen's list takes it on its next update.
-    let shownBy = ContinuousClock.now + .seconds(5)
-    while ContinuousClock.now < shownBy {
-      if Task.isCancelled || !launchPageShows() { return .cancelled }
-      if let row = listedRow() {
-        open(row)
-        return .ready
-      }
-      try? await Task.sleep(for: .milliseconds(250))
+    if Task.isCancelled || !launchPageShows() { return .cancelled }
+    // The gate read the chat from its computer's roster. Open that chat, not
+    // a row of this screen's list: the list builds other computers' rows only
+    // while it is on screen, and this page covers it. The chat's own machine
+    // is registered first, as its chat screen does, so the open routes there.
+    if let found = syncService.listedRemoteChat(sessionId: chatId) {
+      syncService.setRemoteMachineChatScope(
+        sessionId: chatId,
+        machineKey: found.repo.machineKey,
+        projectId: found.repo.projectId,
+        projectRootPath: found.repo.rootPath
+      )
+      open(workRemoteChatRow(found.chat, in: found.repo))
+      return .ready
+    }
+    // A computer the person focused: the chat is in its open project.
+    if let local = syncService.localSession(id: chatId) {
+      open(local)
+      return .ready
     }
     return .notListed
   }
