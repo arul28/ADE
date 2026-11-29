@@ -21,7 +21,7 @@ import {
   type CloudComputerType,
   type CloudPaidPlanId,
 } from "./plans";
-import { CloudProviderError, type CloudProvider } from "./provider";
+import { CloudProviderError, TRY_AGAIN_CODE, type CloudProvider } from "./provider";
 import { keepLaneStatement, laneFactsOf } from "./lanesWithoutComputer";
 import { machineCopiesGoneStatements } from "../accountProjects/store";
 
@@ -970,9 +970,32 @@ export function markDeletedStatements(env: CloudDb, computer: ComputerRow, now: 
   return statements;
 }
 
-/** A delete's power log rows: `delete` once the computer is gone, `delete_failed` for each try the provider refused. */
+/**
+ * A delete's power log rows: `delete` once the computer is gone, and
+ * `delete_failed` for each try the provider refused. A provider's expected
+ * "not yet" (`try_again`: a Mac whose drive still saves) is no failure: it
+ * writes one `delete_waiting` when the wait starts, and nothing more until the
+ * delete, a real failure or a start or wake.
+ */
 export const DELETE_POWER_ACTION = "delete";
 export const DELETE_FAILED_POWER_ACTION = "delete_failed";
+export const DELETE_WAITING_POWER_ACTION = "delete_waiting";
+
+/** The power row for a refused delete try: each failure, but a wait only when it starts. */
+function refusedDeleteStatement(env: CloudDb, computer: Pick<ComputerRow, "instance_id" | "user_id">, error: unknown, reason: string, now: number): D1PreparedStatement {
+  if (!(error instanceof CloudProviderError && error.code === TRY_AGAIN_CODE)) {
+    return env.DB.prepare("insert into cloud_power_log (instance_id, user_id, action, reason, created_at) values (?, ?, ?, ?, ?)")
+      .bind(computer.instance_id, computer.user_id, DELETE_FAILED_POWER_ACTION, reason, now);
+  }
+  return env.DB.prepare(`
+    insert into cloud_power_log (instance_id, user_id, action, reason, created_at)
+    select ?1, ?2, '${DELETE_WAITING_POWER_ACTION}', ?3, ?4
+    where coalesce((
+      select action from cloud_power_log where instance_id = ?1 and action in ('${DELETE_WAITING_POWER_ACTION}', '${DELETE_FAILED_POWER_ACTION}', 'start', 'wake')
+      order by id desc limit 1
+    ), '') <> '${DELETE_WAITING_POWER_ACTION}'
+  `).bind(computer.instance_id, computer.user_id, reason, now);
+}
 
 /**
  * Who deleted a computer and why. `reason` is the delete log's (and what a
@@ -1086,9 +1109,8 @@ export async function deleteComputer(
     await provider.deleteInstance(computer.instance_id);
   } catch (error) {
     if (!(error instanceof CloudProviderError && error.status === 404)) {
-      // Each refused try is a row, so a retry's tries read in order before its `delete`. Never in place of the error.
-      await env.DB.prepare("insert into cloud_power_log (instance_id, user_id, action, reason, created_at) values (?, ?, ?, ?, ?)")
-        .bind(computer.instance_id, computer.user_id, DELETE_FAILED_POWER_ACTION, args.powerReason ?? args.reason, now).run()
+      // A retry's refused tries read in order before its `delete`. Never in place of the error.
+      await refusedDeleteStatement(env, computer, error, args.powerReason ?? args.reason, now).run()
         .catch((logError: unknown) => reportCloudFailure("cloud.delete_failed_log_failed", { instanceId: computer.instance_id, message: logError instanceof Error ? logError.message : "unknown" }));
       throw error;
     }

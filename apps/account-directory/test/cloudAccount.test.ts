@@ -8941,6 +8941,11 @@ describe("Pricing v3's ad price", () => {
       expect(labelDeletes.at(-1)).toBe(false);
       expect(await total()).toBe(othersAfter);
       expect(usedMilli(harness)).toBe(settled);
+      // Its power log: one row when the wait for the save started, however many tries met it, then the delete.
+      const deleteRows = harness.rows("select action, reason from cloud_power_log where instance_id = ? and action like 'delete%' order by id", MAC) as Array<{ action: string; reason: string }>;
+      expect(labelDeletes.filter(Boolean).length).toBeGreaterThan(1);
+      expect(deleteRows.map((row) => row.action)).toEqual(["delete_waiting", "delete"]);
+      expect(deleteRows[0]!.reason).toBe(deleteRows[1]!.reason);
     });
 
     it("a Mac the webhook moves to running is on its price at once: with ads on and a proof in its window, minute one costs 4, not 5", async () => {
