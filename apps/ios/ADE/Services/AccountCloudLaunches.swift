@@ -1222,10 +1222,11 @@ final class AccountCloudLaunchStore: ObservableObject {
   @discardableResult
   func connectComputer(_ launchId: String, using sync: SyncService) async -> Bool {
     if let running = connectTasks[launchId] { return await running.value }
-    guard let instanceId = entries.first(where: { $0.launchId == launchId })?.record?.instanceId
-      .flatMap({ nonEmptyTrimmed($0) }) else { return false }
+    guard let entry = entries.first(where: { $0.launchId == launchId }),
+          let instanceId = entry.record?.instanceId.flatMap({ nonEmptyTrimmed($0) }) else { return false }
+    let origin = entry.origin ?? entry.record?.projectOrigin
     let generation = accountGeneration
-    let task = Task { @MainActor in await sync.connectLaunchedCloudComputer(instanceId: instanceId) }
+    let task = Task { @MainActor in await sync.connectLaunchedCloudComputer(instanceId: instanceId, origin: origin) }
     connectTasks[launchId] = task
     let live = await task.value
     if generation == accountGeneration { connectTasks[launchId] = nil }

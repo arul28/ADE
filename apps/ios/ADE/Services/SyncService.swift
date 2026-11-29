@@ -4745,6 +4745,7 @@ final class SyncService: ObservableObject {
   @Published var projectHubPresented = true {
     didSet {
       guard projectHubPresented != oldValue else { return }
+      syncConnectLog.info("project_hub presented=\(self.projectHubPresented, privacy: .public)")
       persistProjectRouteMarker()
     }
   }
@@ -5253,7 +5254,14 @@ final class SyncService: ObservableObject {
   private var projectSwitchTimingStartedAt: TimeInterval?
   private var projectSwitchTimingLastPhaseAt: TimeInterval?
   private var lastInboundMessageAt: TimeInterval?
-  private var allowAutoReconnect = true
+  private var allowAutoReconnect = true {
+    // Each change starts or ends an attempt: an earlier refusal no longer says what is in flight.
+    didSet { automaticReconnectRefused = false }
+  }
+  /// An automatic reconnect was refused (`allowAutoReconnect` off) since the
+  /// last change of it: the state may read "connecting", but nothing is
+  /// dialing. A person's request then dials (`dialFocusedLinkForPerson`).
+  private(set) var automaticReconnectRefused = false
   /// User-initiated disconnects should stay disconnected until the user explicitly reconnects or pairs again.
   private var autoReconnectPausedByUser = false
   /// When a saved pairing exists but discovery has not resolved the host yet, wait
@@ -7385,7 +7393,11 @@ final class SyncService: ObservableObject {
     return false
   }
 
-  private func beginProjectSelection() -> UInt64 {
+  private func beginProjectSelection(file: StaticString = #fileID, line: UInt = #line) -> UInt64 {
+    if projectSelectionTask != nil {
+      // A newer selection cancels the switch in flight: name who asked.
+      syncConnectLog.notice("ADE_SYNC_TRACE project_switch superseded from=\(String(describing: file), privacy: .public):\(line, privacy: .public)")
+    }
     projectSelectionTask?.cancel()
     projectSelectionTask = nil
     projectSwitchInFlightRootPath = nil
@@ -10593,6 +10605,7 @@ final class SyncService: ObservableObject {
     }
     guard userInitiated || allowAutoReconnect else {
       syncConnectLog.info("reconnect skipped: automatic reconnect disabled")
+      automaticReconnectRefused = true
       return
     }
     guard userInitiated || !autoReconnectPausedByUser else {
@@ -11458,7 +11471,14 @@ final class SyncService: ObservableObject {
   /// - Parameter suspendAutoReconnect: pass `true` only when the USER asked to
   ///   stop connecting. It persists across relaunches, so it must never be used
   ///   to mean "this attempt failed".
-  func disconnect(clearCredentials: Bool = false, suspendAutoReconnect: Bool = true) {
+  func disconnect(
+    clearCredentials: Bool = false,
+    suspendAutoReconnect: Bool = true,
+    file: StaticString = #fileID,
+    line: UInt = #line
+  ) {
+    // Turns automatic reconnects off until the next connect: name who asked.
+    syncConnectLog.notice("ADE_SYNC_TRACE disconnect from=\(String(describing: file), privacy: .public):\(line, privacy: .public) suspend=\(suspendAutoReconnect, privacy: .public) clear=\(clearCredentials, privacy: .public) state=\(self.connectionState.rawValue, privacy: .public)")
     beginConnectAttempt()
     clearConnectTimingMetrics()
     // The attempt is over. Leaving its target set would let a later background
@@ -26015,6 +26035,7 @@ final class SyncService: ObservableObject {
     completedWhileOpening: Bool = false,
     closeCodeRawValue: Int? = nil
   ) {
+    syncConnectLog.notice("ADE_SYNC_TRACE socket_closed code=\(closeCodeRawValue ?? -1, privacy: .public) whileOpening=\(completedWhileOpening, privacy: .public) reason=\(task.closeReason.flatMap { String(data: $0, encoding: .utf8) } ?? "", privacy: .public) error=\(syncLogErrorSummary(error), privacy: .public)")
     ScrollDiagnostics.shared.event("sync.socketFailure", [
       "error": String(String(describing: error).prefix(400)),
       "closeCode": closeCodeRawValue ?? -1,
@@ -26091,7 +26112,14 @@ final class SyncService: ObservableObject {
     )
   }
 
-  private func teardownSocket(closeCode: URLSessionWebSocketTask.CloseCode = .goingAway, reason: String? = nil) {
+  private func teardownSocket(
+    closeCode: URLSessionWebSocketTask.CloseCode = .goingAway,
+    reason: String? = nil,
+    caller: StaticString = #function
+  ) {
+    if socket != nil {
+      syncConnectLog.info("ADE_SYNC_TRACE socket_teardown by=\(String(describing: caller), privacy: .public) code=\(closeCode.rawValue, privacy: .public) reason=\(reason ?? "", privacy: .public)")
+    }
     ScrollDiagnostics.shared.event("sync.teardown", [
       "reason": reason ?? "",
       "hadSocket": socket != nil,
@@ -31847,6 +31875,17 @@ extension SyncService {
     routedRemoteMachineChat(sessionId.trimmingCharacters(in: .whitespacesAndNewlines))?.machineKey
   }
 
+  /// The person asked for the focused computer (a launch, a send, a wake):
+  /// dial it unless a connect is really out. A link that reads "connecting"
+  /// while its automatic retries are refused (automatic reconnects off for
+  /// this session, after a pairing or a deleted computer) is not one. A
+  /// user-initiated dial turns automatic retries back on.
+  func dialFocusedLinkForPerson() async {
+    guard connectionState != .connected,
+          connectionState != .connecting || automaticReconnectRefused else { return }
+    await reconnectIfPossible(userInitiated: true)
+  }
+
   /// The focused computer is an ADE Cloud computer that is asleep: wake it
   /// through another connected computer, then wait for the focused link to
   /// answer. False when it is not one, the wake could not be sent, the user
@@ -31862,7 +31901,10 @@ extension SyncService {
     // not start a reconnect that would supersede that pick.
     guard choiceBefore == userConnectionChoiceGeneration, focusedMachineKey == key,
           !Task.isCancelled else { return false }
-    await reconnectIfPossible()
+    // Every wake is the person's (Retry, Wake, a send, a move): an automatic
+    // reconnect turned off for this session would leave the computer awake
+    // and the phone never dialing it.
+    await dialFocusedLinkForPerson()
     let clock = ContinuousClock()
     let deadline = clock.now.advanced(by: Self.cloudWakeConnectTimeout)
     var nextAccountRead = clock.now.advanced(by: .seconds(3))

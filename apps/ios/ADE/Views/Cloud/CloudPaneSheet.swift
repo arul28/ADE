@@ -545,16 +545,20 @@ final class CloudPaneStore: ObservableObject {
   /// goes, the lane and its chats stay. It takes minutes.
   func freeComputer(_ machine: CloudPhoneMachine) async {
     let name = machine.displayName
+    var reason: String?
     let worked = await act(on: machine, title: "Freed \(name)'s computer", failureTitle: "Kept \(name)'s computer", gone: true) { client in
-      await client.freeLane(instanceId: machine.instanceId)
+      let outcome = await client.freeLane(instanceId: machine.instanceId)
+      if !outcome.ok { reason = cloudPhoneWords(outcome.message) }
+      return outcome
     }
-    if worked { freeFailed.remove(machine.instanceId) } else { freeFailed.insert(machine.instanceId) }
+    freeFailures[machine.instanceId] = worked ? nil : (reason ?? "")
   }
 
-  /// Computers whose free (push the work, then delete) failed this run: their
-  /// page offers the plain delete, so a computer that can't push (a Mac that
-  /// can't tell whether its agent works) can still go.
-  @Published private(set) var freeFailed: Set<String> = []
+  /// Computers whose free (push the work, then delete) failed this run, with
+  /// the free's own reason ("" when it gave none): their page offers the
+  /// plain delete, so a computer that can't push (a Mac that can't tell
+  /// whether its agent works) can still go.
+  @Published private(set) var freeFailures: [String: String] = [:]
 
   /// "Delete anyway" after a failed free: an account delete by the
   /// computer's id. It never wakes the computer and pushes nothing; the lane
@@ -568,7 +572,7 @@ final class CloudPaneStore: ObservableObject {
       }
       return CloudComputerOutcome(ok: true, message: machine.lane != nil ? "The lane and its chats stay. \(next)" : "")
     }
-    if worked { freeFailed.remove(machine.instanceId) }
+    if worked { freeFailures[machine.instanceId] = nil }
   }
 
   /// A size of the same kind, now: the computer restarts on it.

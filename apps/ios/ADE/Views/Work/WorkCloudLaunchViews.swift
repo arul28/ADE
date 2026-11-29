@@ -309,6 +309,15 @@ struct WorkCloudLaunchPendingScreen: View {
     return entry.record?.sessionId
   }
   private var laterMessages: [CloudLaunchMessage] { launches.laterMessages[launchId] ?? [] }
+  /// The open's connect read the account's computers again
+  /// (`readCloudForLaunchedChat`): a read that answered without the launch's
+  /// computer means it was deleted, not that it is out of reach.
+  private func launchComputerDeleted(_ entry: AccountCloudLaunchStore.Entry) -> Bool {
+    guard let instanceId = nonEmptyTrimmed(entry.record?.instanceId),
+          syncService.cloudServerReadFinished, !syncService.cloudServerLastReadFailed
+    else { return false }
+    return !syncService.cloudServerInstances.contains { $0.id == instanceId }
+  }
 
   var body: some View {
     Group {
@@ -383,7 +392,9 @@ struct WorkCloudLaunchPendingScreen: View {
           }
           .id("cloud-launch-card")
           if openFailed {
-            Text("The chat runs on \(Brand.cloudName), but this phone can't reach its computer yet. Tap Open chat to try again.")
+            Text(launchComputerDeleted(entry)
+              ? "This chat's computer was deleted on \(Brand.cloudName), so the chat can't open here. Go back to Work: its lane and saved chats stay there."
+              : "The chat runs on \(Brand.cloudName), but this phone can't reach its computer yet. Tap Open chat to try again.")
               .font(.caption)
               .foregroundStyle(ADEColor.warning)
               .fixedSize(horizontal: false, vertical: true)

@@ -611,7 +611,7 @@ struct CloudMachineControls: View {
           }
           // Its free failed (the work couldn't be pushed): the plain delete,
           // behind one confirm that says the work not on GitHub is lost.
-          if heldWords == nil, store.freeFailed.contains(machine.instanceId) {
+          if heldWords == nil, store.freeFailures[machine.instanceId] != nil {
             Button(role: .destructive) { confirmDeleteUnsaved = true } label: { Label("Delete anyway", systemImage: "trash") }
               .buttonStyle(ADEKitButtonStyle(tone: .crit))
               .disabled(busy)
@@ -671,7 +671,10 @@ struct CloudMachineControls: View {
       Button(machine.isMac ? "Delete the Mac" : "Delete computer", role: .destructive) { Task { await store.deleteWithoutSaving(machine) } }
       Button("Cancel", role: .cancel) {}
     } message: {
-      Text("\(Brand.name) couldn't push the lane's work to GitHub. The lane and its chats stay, with the work already on GitHub; anything else on the \(machine.isMac ? "drive" : "disk") is gone for good. \(machine.isMac ? "Your next message starts a new Mac." : "Your next message makes a new computer.")")
+      // The free's own reason first, when it gave one.
+      let reason = nonEmptyTrimmed(store.freeFailures[machine.instanceId]).map { $0.last.map(".!?".contains) == true ? $0 : $0 + "." }
+        ?? "\(Brand.name) couldn't push the lane's work to GitHub."
+      Text("\(reason) The lane and its chats stay, with the work already on GitHub; anything else on the \(machine.isMac ? "drive" : "disk") is gone for good. \(machine.isMac ? "Your next message starts a new Mac." : "Your next message makes a new computer.")")
     }
     .alert(heldWords?.confirmTitle ?? "", isPresented: $confirmDeleteHeld) {
       Button(CloudIdleHeldWords.confirmLabel, role: .destructive) {

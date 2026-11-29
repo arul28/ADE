@@ -1430,8 +1430,10 @@ private struct CloudQueueFollowModifier: ViewModifier {
           await sync.cloudServerReadTask?.value
           if sync.cloudServerInstance(fleetKey: fleetKey)?.isAwake == true {
             if fleetKey == sync.focusedMachineKey {
-              // The phone's own link: the fleet never dials it.
-              await sync.reconnectIfPossible()
+              // The phone's own link: the fleet never dials it. The person's
+              // send asked for it, so an automatic reconnect turned off for
+              // this session (after a pairing or a disconnect) doesn't refuse it.
+              await sync.dialFocusedLinkForPerson()
             } else {
               _ = await sync.machineFleet?.connect(machineKey: fleetKey, timeout: .seconds(20), wake: false)
             }
