@@ -214,7 +214,7 @@ import {
   brainActionFailureFrame,
   createMachineRegisterRefusalObserver,
 } from "../analytics/reliabilityTelemetry";
-import { projectSecretScopeForRoot, type createProjectSecretService } from "../secrets/projectSecretService";
+import { projectSecretScopesForRoot, type createProjectSecretService } from "../secrets/projectSecretService";
 import { purgeAccountApiKeys } from "../ai/apiKeyStore";
 import { parseProjectSecretEnv, PROJECT_SECRET_ENV_MAX_BYTES } from "../secrets/projectSecretEnv";
 import { PASSWORDS_PERSON_CHECK_DECLINED, type PasswordEnvFile, type PasswordsProject } from "../../../shared/types/passwords";
@@ -6555,7 +6555,8 @@ export function registerIpc({
 
   // Passwords & Secrets: the projects on this computer a secret can be for,
   // each by the key its secrets are saved under (its repository, so every
-  // clone on every computer shares them).
+  // clone on every computer shares them), with the earlier addresses of that
+  // repository its secrets are also read from.
   handle(IPC.passwordsProjects, async (): Promise<PasswordsProject[]> => {
     const out = new Map<string, PasswordsProject>();
     const refusalPool = localRuntimeConnectionPool ?? projectRecoveryConnectionPool;
@@ -6563,8 +6564,9 @@ export function registerIpc({
       // A project the brain refused as too slow to open is left out: reading
       // its git config here could freeze this process's main thread.
       if (refusalPool?.isKnownRefused(root)) continue;
-      const scope = projectSecretScopeForRoot(root);
-      if (!out.has(scope)) out.set(scope, { scope, name: path.basename(root), rootPath: root });
+      const { write: scope, read } = projectSecretScopesForRoot(root);
+      const aliases = read.filter((key) => key !== scope);
+      if (!out.has(scope)) out.set(scope, { scope, name: path.basename(root), rootPath: root, ...(aliases.length ? { aliases } : {}) });
     }
     return [...out.values()];
   });

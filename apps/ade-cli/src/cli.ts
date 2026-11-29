@@ -40706,7 +40706,8 @@ function formatProjectSecrets(value: unknown): string {
     rows,
     "This project's secrets\n(none yet: add one in Settings › Passwords & Secrets, or daex secrets request)",
   );
-  return `${header}\n\nIn Passwords & Secrets: those for every project, then this project's own.`;
+  const note = typeof record.note === "string" && record.note ? `\n${record.note}` : "";
+  return `${header}\n\nIn Passwords & Secrets: those for every project, then this project's own.${note}`;
 }
 
 /**

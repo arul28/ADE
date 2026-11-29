@@ -49,7 +49,7 @@ import {
   NewSecretDialog,
   ResetPasswordsDialog,
 } from "./PasswordDialogs";
-import { errorText, loginHint, personCheckDeclined, plural, scopeLabel } from "./passwordsFormat";
+import { errorText, groupScope, loginHint, personCheckDeclined, plural, projectForScope, scopeLabel } from "./passwordsFormat";
 import { subscribeLaneEnvImport, takeLaneEnvImport, type LaneEnvImportRequest } from "./laneEnvImport";
 import "./passwords.css";
 import { BRAND } from "../../../../shared/brand";
@@ -267,7 +267,7 @@ function PasswordsSectionBody() {
   const knownProjects = useMemo(() => {
     const out = [...projects];
     for (const secret of secrets) {
-      if (secret.projectScope && !out.some((project) => project.scope === secret.projectScope)) {
+      if (secret.projectScope && !projectForScope(secret.projectScope, out)) {
         out.push({ scope: secret.projectScope, name: scopeLabel(secret.projectScope, []), rootPath: "" });
       }
     }
@@ -399,12 +399,13 @@ function PasswordsSectionBody() {
   const existingByScope = useMemo(() => {
     const out = new Map<string | null, Set<string>>();
     for (const secret of secrets) {
-      const names = out.get(secret.projectScope) ?? new Set<string>();
+      const scope = groupScope(secret.projectScope, projects);
+      const names = out.get(scope) ?? new Set<string>();
       names.add(secret.title);
-      out.set(secret.projectScope, names);
+      out.set(scope, names);
     }
     return out;
-  }, [secrets]);
+  }, [secrets, projects]);
 
   const statusText = !status
     ? (loaded ? "Couldn't read this computer's vault" : "Opening…")
@@ -763,9 +764,10 @@ function SecretsView({
     const byScope = new Map<string | null, PasswordItemSummary[]>();
     for (const secret of secrets) {
       if (query && !`${secret.title} ${scopeLabel(secret.projectScope, projects)}`.toLowerCase().includes(query)) continue;
-      const list = byScope.get(secret.projectScope) ?? [];
+      const scope = groupScope(secret.projectScope, projects);
+      const list = byScope.get(scope) ?? [];
       list.push(secret);
-      byScope.set(secret.projectScope, list);
+      byScope.set(scope, list);
     }
     return [...byScope.entries()].sort(([a], [b]) => (a === null ? -1 : b === null ? 1 : scopeLabel(a, projects).localeCompare(scopeLabel(b, projects))));
   }, [secrets, projects, query]);

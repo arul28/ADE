@@ -2,10 +2,23 @@
 import { PASSWORDS_PERSON_CHECK_DECLINED, type PasswordItemSummary, type PasswordsProject } from "../../../../shared/types/passwords";
 import { ipcErrorMessage } from "../../../lib/format";
 
+/** The project a secret's key belongs to: its own key, or one of its repository's earlier addresses. */
+export function projectForScope(scope: string | null, projects: readonly PasswordsProject[]): PasswordsProject | null {
+  if (scope === null) return null;
+  return projects.find((project) => project.scope === scope)
+    ?? projects.find((project) => project.aliases?.includes(scope))
+    ?? null;
+}
+
+/** The key a secret is grouped under: its project's, so a renamed repository's secrets stay in one group. */
+export function groupScope(scope: string | null, projects: readonly PasswordsProject[]): string | null {
+  return projectForScope(scope, projects)?.scope ?? scope;
+}
+
 /** "Every project", or one project, as the person reads it. */
 export function scopeLabel(scope: string | null, projects: readonly PasswordsProject[]): string {
   if (scope === null) return "Every project";
-  const known = projects.find((project) => project.scope === scope);
+  const known = projectForScope(scope, projects);
   if (known) return known.name;
   if (scope.startsWith("repo:")) return scope.slice("repo:".length).replace(/^[^/]+\//, "");
   if (scope.startsWith("path:")) return scope.split(/[\\/]/).filter(Boolean).pop() ?? scope;

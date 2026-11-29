@@ -4,6 +4,7 @@ import fs from "node:fs/promises";
 import path from "node:path";
 import type { PasswordLaneEnvPreview, PasswordSecretsImportResult } from "../../../shared/types/passwords";
 import { listIgnoredDotenvFiles } from "../projects/projectRemovalState";
+import { projectSecretScopes } from "../secrets/projectSecretService";
 import { capturePasswordsAnalytics } from "../analytics/featureProductAnalytics";
 import { createDomainArgReaders } from "../adeActions/domainArgs";
 import {
@@ -206,8 +207,9 @@ export function buildPasswordsDomainService(runtime: Partial<Pick<AdeRuntime, "p
     exportSecrets: async (args?: unknown) => {
       const input = objectArg(args);
       const projectScope = typeof input.projectScope === "string" ? input.projectScope : null;
-      // What that project's commands get: this computer's own copy over the account's.
-      const entries = [...(await passwords.secretsForProject(projectScope)).values()];
+      // What that project's commands get: this computer's own copy over the
+      // account's, under every address of its repository.
+      const entries = [...(await passwords.secretsForProject(projectScope === null ? null : projectSecretScopes(projectScope).read)).values()];
       if (entries.length === 0) throw new AdeExpectedError("There are no secrets to export there.", "user");
       return writeSecretsEnvFile(entries.map((entry) => ({ name: entry.name, value: entry.value })));
     },

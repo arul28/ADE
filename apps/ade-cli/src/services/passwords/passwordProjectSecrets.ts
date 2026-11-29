@@ -45,15 +45,27 @@ export type LegacySecretAdoption = {
 const LEGACY_ACCOUNT_VALUE_MAX_BYTES = 40_000;
 
 /**
+ * The keys one project's own secrets sit under: one key, or every address of
+ * its repository (a rename keeps the old one; see `projectSecretScopes`).
+ * Null is "every project" only.
+ */
+export type ProjectScopeKeys = string | null | readonly string[];
+
+/**
  * The secrets one project's processes get, by name: those for every project,
  * then the project's own over them; within each, this computer's own over the
- * account's (a this-computer-only value is the deliberate one here).
+ * account's (a this-computer-only value is the deliberate one here). Within
+ * one of those, the newest wins: a name saved under two addresses of one
+ * repository reads the last save, on every computer.
  */
-export function secretsForScope(entries: readonly ProjectSecretEntry[], projectScope: string | null): Map<string, ProjectSecretEntry> {
+export function secretsForScope(entries: readonly ProjectSecretEntry[], projectScope: ProjectScopeKeys): Map<string, ProjectSecretEntry> {
+  const scopes = new Set<string>(typeof projectScope === "string" ? [projectScope] : projectScope ?? []);
   const rank = (entry: ProjectSecretEntry) => (entry.projectScope === null ? 0 : 2) + (entry.deviceOnly ? 1 : 0);
+  const byRankThenAge = (a: ProjectSecretEntry, b: ProjectSecretEntry) =>
+    rank(a) - rank(b) || (a.updatedAt < b.updatedAt ? -1 : a.updatedAt > b.updatedAt ? 1 : 0);
   const out = new Map<string, ProjectSecretEntry>();
-  for (const entry of [...entries].sort((a, b) => rank(a) - rank(b))) {
-    if (entry.projectScope !== null && entry.projectScope !== projectScope) continue;
+  for (const entry of [...entries].sort(byRankThenAge)) {
+    if (entry.projectScope !== null && !scopes.has(entry.projectScope)) continue;
     out.set(entry.name, entry);
   }
   return out;
@@ -90,6 +102,12 @@ export type ProjectSecretSaveInput = {
    * otherwise saves to the account.
    */
   deviceOnly?: boolean;
+  /**
+   * The project's other keys (its repository's earlier addresses). A save to
+   * the account on purpose (`deviceOnly: false`) also clears this computer's
+   * own copies of the name under them, which would keep winning over it.
+   */
+  aliasScopes?: readonly string[];
 };
 
 export function createProjectSecrets(ctx: ProjectSecretsContext) {
@@ -193,7 +211,7 @@ export function createProjectSecrets(ctx: ProjectSecretsContext) {
 
   return {
     /** The secrets one project sees, by name (see `secretsForScope` for which wins). */
-    async secretsForProject(projectScope: string | null): Promise<Map<string, ProjectSecretEntry>> {
+    async secretsForProject(projectScope: ProjectScopeKeys): Promise<Map<string, ProjectSecretEntry>> {
       return secretsForScope(await allEntries(), projectScope);
     },
 
@@ -205,7 +223,7 @@ export function createProjectSecrets(ctx: ProjectSecretsContext) {
      * sync keeps it current; before the first open it holds only this
      * computer's secrets.
      */
-    secretsSnapshot(projectScope: string | null): Map<string, ProjectSecretEntry> {
+    secretsSnapshot(projectScope: ProjectScopeKeys): Map<string, ProjectSecretEntry> {
       if (!ctx.isEnabled()) return new Map();
       const opened = ctx.accountUserId() ? ctx.openedNow() : null;
       return secretsForScope([...accountEntries(opened), ...deviceEntries(device.readSync())], projectScope);
@@ -217,7 +235,7 @@ export function createProjectSecrets(ctx: ProjectSecretsContext) {
      * server (`SIGN_IN_CONFIG_SECRET_NAMES`), which is read before anyone is
      * signed in and must not lock a person out of signing in.
      */
-    deviceSecretsSnapshot(projectScope: string | null): Map<string, ProjectSecretEntry> {
+    deviceSecretsSnapshot(projectScope: ProjectScopeKeys): Map<string, ProjectSecretEntry> {
       return secretsForScope(deviceEntries(device.readSync()), projectScope);
     },
 
@@ -258,8 +276,9 @@ export function createProjectSecrets(ctx: ProjectSecretsContext) {
       // would keep winning over it here, so it goes, once the account copy is
       // written (a failed write keeps it).
       if (!input.id && input.deviceOnly === false) {
+        const scopes = new Set([input.projectScope, ...(input.aliasScopes ?? [])]);
         await device.update((items) => {
-          const kept = items.filter((item) => !(item.name === name && item.projectScope === input.projectScope));
+          const kept = items.filter((item) => !(item.name === name && scopes.has(item.projectScope)));
           return kept.length === items.length ? undefined : kept;
         });
       }
