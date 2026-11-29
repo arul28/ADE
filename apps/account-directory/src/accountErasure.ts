@@ -92,10 +92,13 @@ export async function eraseAccountData(env: AccountErasureEnv, userId: string): 
   return failure;
 }
 
-/** The webhook's record of a deletion, before its first run. A repeat delivery keeps the first. */
-export async function recordAccountErasure(db: D1Database, userId: string, now: number): Promise<void> {
+/**
+ * The record of a deletion. The webhook runs the deletion itself, so its record is due at the first repeat; the app's
+ * own delete route (`accountSelfDelete.ts`) makes it due now, for the minute cron. A later record keeps the first.
+ */
+export async function recordAccountErasure(db: D1Database, userId: string, now: number, firstRunAt = now + ACCOUNT_ERASURE_REPEATS_MS[0]): Promise<void> {
   await db.prepare("insert or ignore into account_erasures (user_id, deleted_at, runs, next_run_at) values (?, ?, 0, ?)")
-    .bind(userId, now, now + ACCOUNT_ERASURE_REPEATS_MS[0]).run();
+    .bind(userId, now, firstRunAt).run();
 }
 
 type ErasureRow = { user_id: string; deleted_at: number; runs: number; next_run_at: number; failures: number };
@@ -129,7 +132,8 @@ export async function runAccountErasureRepeats(env: AccountErasureEnv, now: numb
         .bind(now + wait, row.user_id).run();
       continue;
     }
-    const runs = row.runs + 1;
+    // A run before the first repeat (a deletion recorded due now) is the deletion itself, not a repeat: the repeats keep their times.
+    const runs = now - row.deleted_at < ACCOUNT_ERASURE_REPEATS_MS[0] ? row.runs : row.runs + 1;
     const next = ACCOUNT_ERASURE_REPEATS_MS[runs];
     if (next === undefined) {
       await env.DB.prepare("delete from account_erasures where user_id = ?").bind(row.user_id).run();

@@ -24,7 +24,6 @@ import {
   type CloudPhoneToolAnswer,
 } from "./cloudPhoneDriver";
 import type { CloudPhoneRunEnd } from "./cloudPhoneRun";
-import { withoutPhoneProviderNames } from "../../../../../account-directory/src/cloud/contract";
 import { BRAND } from "../../../shared/brand";
 
 /**
@@ -116,11 +115,15 @@ const NOMAC_TOOL_WORDS: ReadonlyArray<readonly [RegExp, string]> = [
   [/\bPass path:/g, "Pass --path <folder>:"],
 ];
 
-/** A NoMac answer's text in ADE's words, without NoMac's name. */
-function inAdeWords(text: string): string {
+/**
+ * A tool's answer with NoMac's tool names as DAEX commands. Its text is what the phone read from the person's app
+ * (screen text, labels, logs, build output), so NoMac's name is never taken out of it: a value of the person's own
+ * may be that word. NoMac's refusals are made nameless where they come in (`failureOf`, `CloudPhoneError`).
+ */
+function withAdeToolNames(text: string): string {
   let out = text;
   for (const [pattern, words] of NOMAC_TOOL_WORDS) out = out.replace(pattern, words);
-  return withoutPhoneProviderNames(out);
+  return out;
 }
 
 function answerOf(body: Record<string, unknown> | null): CloudPhoneToolAnswer {
@@ -223,7 +226,7 @@ export function createNomacDriver(ctx: CloudPhoneDriverContext): CloudPhoneDrive
       result = answerOf(next.body);
       job = STILL_RUNNING.test(result.text) ? job : null;
     }
-    return { ...result, text: inAdeWords(result.text) };
+    return { ...result, text: withAdeToolNames(result.text) };
   }
 
   /** Uploads a packed archive with the closed link, then has the phone unpack it under `name`. */
