@@ -41,6 +41,7 @@ Name an account by its verified email or its Clerk user id (`user_…`).
 | `free-models-meter <account> slowed\|paused\|reset` | Puts the account's DAEX Free Models no-ads meter at that line (`freeModelsMeter.ts`), to see the slowed and paused notices and refusals. Not a test: the account's next ad request in one of those chats resets it. `show` prints the meter, the throttle and whether the GitHub rule locks them |
 | `ab [--days N]` | The format A/B scoreboard (default 14 days): per format its weight, accounts held to it, how many said yes or no, cards asked and filled, hides per card, and Gravity's views, clicks, CTR and revenue for that format's placements |
 | `reset <account>` | Back to the real plan |
+| `ads-reset <account> [free-models]` | Its ads choice as a new account's, to see the ads notice again: no answer saved, the notice not delivered, no first proof (so the 24 hours start over), no open ads windows; its computers move to the price that leaves. `free-models`: its DAEX Free Models answer, windows and counted proofs too. Not a test: it does not end by itself. `reset` does not touch any of this |
 
 `act-as` and `limits` take `--days N` (default 7, at most 90) and
 `--note "why"`. A test ends by itself when its days are up; the minute tick

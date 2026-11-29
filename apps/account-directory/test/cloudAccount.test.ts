@@ -8886,6 +8886,41 @@ describe("Pricing v3's ad price", () => {
     return async (send: (method: string, path: string, body?: Row) => Promise<Response>) => ((await (await send("POST", "/cloud/instances/sleepsmall1/start", {})).json()) as { error: { code: string; message: string } }).error;
   };
 
+  it("the owner tool's ads reset gives an account a new account's ads read and price, only with the owner token, and keeps the Free Models answer unless named", async () => {
+    harness.env.CLOUD_OWNER_TOKEN = "owner-token-test";
+    const { texas, ads, card, shownAt } = startsOnSetup();
+    const owner = (body: Row, bearer = "owner-token-test") => handleCloudRequest(new Request("https://directory.test/cloud/owner/account", {
+      method: "POST", headers: { authorization: `Bearer ${bearer}`, "content-type": "application/json" }, body: JSON.stringify({ userId: OWNER, ...body }),
+    }), harness.env);
+    const answers = () => [
+      harness.rows("select consent from cloud_sponsored_consent where user_id = ?", OWNER).length,
+      harness.rows("select consent from cloud_free_model_consent where user_id = ?", OWNER).length,
+    ];
+    harness.insert("cloud_free_model_consent", { user_id: OWNER, consent: "granted", email_hash: "f".repeat(64), decided_at: NOW, country: "US", terms_version: 1 });
+    const fresh = await ads();
+    expect(fresh).toMatchObject({ on: true, noticeSeen: false, noticeDue: true });
+
+    // Used: a counted message, the notice delivered, a yes in Settings; a day later a message holds the price with ads.
+    expect(await sent({ messageId: "m-1" }, texas)).toEqual({ counted: true });
+    expect(await card("turn-1")).toEqual({ ad: null, reason: "notice" });
+    expect((await texas("PUT", "/cloud/sponsored/consent", { consent: "granted", confirmed: true, noticeSeen: true })).status).toBe(200);
+    clock += DAY + HOUR;
+    expect(await sent({ messageId: "m-2" }, texas)).toEqual({ counted: true });
+    expect([await ads(), priced()]).toEqual([expect.objectContaining({ on: true, noticeSeen: true, noticeDue: false }), { rate: 0, adFull: 500 }]);
+
+    // Not the owner: refused, nothing moves.
+    expect([(await owner({ adsReset: "ads" }, tokens[OWNER]!)).status, (await owner({ adsReset: "ads" }, "wrong")).status]).toEqual([401, 401]);
+    expect([(await ads())?.noticeSeen, answers(), priced().rate]).toEqual([true, [1, 1], 0]);
+
+    // The owner: the read a never-asked account gets, the full price until a new proof, the Free Models answer kept.
+    expect((await owner({ adsReset: "ads" })).status).toBe(200);
+    expect(await ads()).toEqual(fresh);
+    expect([shownAt(), answers(), priced()]).toEqual([null, [0, 1], { rate: 500, adFull: null }]);
+    expect(harness.rows("select action from cloud_owner_log where user_id = ?", OWNER).map((row) => row.action)).toEqual(["ads_reset"]);
+    expect((await owner({ adsReset: "ads_and_free_models" })).status).toBe(200);
+    expect(answers()).toEqual([0, 0]);
+  });
+
   it("a notice delivered where ads start on: at 0 credits, a Pricing v3 app's refusal names the way out that works where it asks from", async () => {
     const { texas, at, card, shownAt } = startsOnSetup();
     const california = at("CA");
