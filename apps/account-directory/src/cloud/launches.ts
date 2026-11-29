@@ -2464,11 +2464,12 @@ export async function failUnjoinedLaunches(
   // to delete): an adoption linked that computer since
   // (`lostStartLinkStatement`), and it goes now. Never one that joined: only a
   // computer with no machine key whose launch's join code was never used, and
-  // never one the cancel kept for its use (`keptComputerId`).
+  // never one the cancel kept for its use (`keptComputerId`) or a keep took
+  // (`request_id` cleared; the link above matched it by `request_id`).
   const leftByCancel = (await env.DB.prepare(`
     select l.* from cloud_launches l join cloud_computers c on c.instance_id = l.instance_id and c.user_id = l.user_id
     where l.state = 'cancelled' and l.kind in ('chat', 'lane') and l.join_used_at is null and coalesce(l.error, '') <> ?
-      and c.deleted_at is null and c.machine_key is null and c.mac_delete_after_save_at is null
+      and c.deleted_at is null and c.machine_key is null and c.mac_delete_after_save_at is null and c.request_id = l.launch_id
     limit ?
   `).bind(CLOUD_LAUNCH_CANCELLED_COMPUTER_KEPT, UNJOINED_PER_TICK).all<LaunchRow>()).results ?? [];
   for (const row of leftByCancel) {
