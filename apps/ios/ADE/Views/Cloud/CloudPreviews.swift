@@ -195,7 +195,8 @@ enum CloudPreviews {
   /// - state: `on` (US, ads on), `off` (asked region, answered no), `noads`
   ///   (a country with no ads), `zero` (discount 0), `new` (US, notice not seen),
   ///   `asked` (asked region, notice not seen), and a reason for the awake
-  ///   Medium while ads are on: `cli`, `automation`, `outside`, `idle`, `unverified`
+  ///   Medium while ads are on: `cli`, `automation`, `outside`, `idle`, `unverified`;
+  ///   `adtime`: ads off, yet the awake Medium keeps the ad price (an ad window still open)
   /// - surface: none (the page), `plans`, `sizes`, `machine`, `notice`
   /// - `-mac` anywhere after the state: the DAEX Cloud Mac offered at both
   ///   prices, with a Mac lane in each state (the On one priced by the server);
@@ -239,15 +240,16 @@ enum CloudPreviews {
     guard let list = try? JSONDecoder().decode(CloudPhoneList.self, from: Data(json.utf8)), var account = list.account else { return nil }
     let available = state != "noads"
     let noticeSeen = !(state == "new" || state == "asked")
-    let on = available && noticeSeen && state != "off"
+    let adsOffAnswer = state == "off" || state == "adtime"
+    let on = available && noticeSeen && !adsOffAnswer
     let pct = state == "zero" ? 0 : 20
     let reasons = ["cli": "cli_session", "automation": "automation", "outside": "outside_agent", "idle": "not_in_use", "unverified": "unverified"]
-    let reason: String? = !available ? "no_ads_here" : !on ? "ads_off" : reasons[state]
+    let reason: String? = !available ? "no_ads_here" : state == "adtime" ? nil : !on ? "ads_off" : reasons[state]
     let ad = reason == nil
     let medium = CloudPricingState.Price(now: ad ? "ad" : "full", reason: reason, rateMilli: ad ? (pct == 0 ? 1000 : 800) : 1000, otherRateMilli: !available ? 1000 : (pct == 0 ? 1000 : (ad ? 1000 : 800)), instanceId: "zodqsue74s")
     account.pricing = CloudPricingState(
       creditScale: 10,
-      ads: .init(available: available, on: on, startsOn: state != "asked" && state != "off", noticeSeen: noticeSeen, discountPct: pct, windowMinutes: 60),
+      ads: .init(available: available, on: on, startsOn: state != "asked" && !adsOffAnswer, noticeSeen: noticeSeen, discountPct: pct, windowMinutes: 60),
       // The On Mac's row, an hour (its minute rate times 60), as the server sends it.
       computers: [medium] + (withMac ? [CloudPricingState.Price(now: medium.now, reason: medium.reason, rateMilli: medium.rateMilli * 30, otherRateMilli: medium.otherRateMilli * 30, instanceId: "mac0running")] : []),
       phone: nil

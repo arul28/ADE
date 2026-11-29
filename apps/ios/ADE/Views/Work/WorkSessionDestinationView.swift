@@ -1901,6 +1901,11 @@ struct WorkSessionDestinationView: View {
       .onChange(of: syncService.cloudMovedChatContext(sessionId: sessionId, from: chatContext)?.machineKey, initial: true) { _, _ in
         Task { await followMovedCloudChat() }
       }
+      // Its computer deleted while this screen shows: the next read moves it
+      // to the saved copy (no restart).
+      .onChange(of: syncService.cloudDeletedChatContext(sessionId: sessionId, fleetKey: sessionCloudMachineKey, from: chatContext)?.machineKey) { _, _ in
+        Task { await followMovedCloudChat() }
+      }
       .onChange(of: chatDestinationVisible) { _, _ in
         Task { await followMovedCloudChat() }
       }
