@@ -97,18 +97,23 @@ export async function runStripeBackstop(env: CloudEnv, now: number, waitUntil: C
 
 async function lookAt(env: CloudEnv, row: Candidate, now: number, waitUntil: CloudWaitUntil): Promise<void> {
   if (!await claim(env, row, now)) return;
-  let read: StripeObject;
+  const stage = { now: "read" as "read" | "apply" };
   try {
-    read = row.kind === "checkout"
-      ? await stripeRequest(env, "GET", `/subscriptions?customer=${encodeURIComponent(row.customer!)}&status=all&limit=10`)
-      : await stripeRequest(env, "GET", `/subscriptions/${encodeURIComponent(row.subscription!)}?expand[]=latest_invoice`);
+    await inspect(env, row, now, waitUntil, stage);
   } catch (error) {
-    // Nothing changes on a failed read: the account waits, longer for each failure in a row.
+    // A failure anywhere, its read or its apply: the account waits, longer for each failure in a row. A failed read
+    // changed nothing; a failed apply is retried whole later, as Stripe retries a failed webhook.
     const wait = Math.min(RETRY_MS * 2 ** Math.min(row.failures, 10), RETRY_MAX_MS);
     await env.DB.prepare("update cloud_stripe_backstop set failures = failures + 1, next_check_at = ? where user_id = ?").bind(now + wait, row.user_id).run();
-    reportCloudFailure("cloud.stripe_backstop_read_failed", { userId: row.user_id, kind: row.kind, status: error instanceof StripeRequestError ? error.status : 0 });
-    return;
+    reportCloudFailure(`cloud.stripe_backstop_${stage.now}_failed`, { userId: row.user_id, kind: row.kind, status: error instanceof StripeRequestError ? error.status : 0, message: error instanceof Error ? error.message : "unknown" });
   }
+}
+
+async function inspect(env: CloudEnv, row: Candidate, now: number, waitUntil: CloudWaitUntil, stage: { now: "read" | "apply" }): Promise<void> {
+  const read = row.kind === "checkout"
+    ? await stripeRequest(env, "GET", `/subscriptions?customer=${encodeURIComponent(row.customer!)}&status=all&limit=10`)
+    : await stripeRequest(env, "GET", `/subscriptions/${encodeURIComponent(row.subscription!)}?expand[]=latest_invoice`);
+  stage.now = "apply";
   const before = await loadAccount(env, row.user_id, now);
   // Something wrote the account since it was picked (the webhook, most likely): the next run looks again.
   if (before.updated_at !== row.updated_at || hasAccountTest(before)) return release(env, row.user_id, now + RETRY_MS);

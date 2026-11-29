@@ -857,6 +857,17 @@ describe("ADE Cloud account", () => {
       await backstop(NOW);
       expect(harness.row("select paid_plan from cloud_accounts where user_id = ?", OWNER).paid_plan).toBe("pro");
     }],
+    ["a failure after the read backs off too, and the account is read again only then", async () => {
+      lostCheckout();
+      harness.net.once.push({ match: /GET .*\/subscriptions\/sub_1$/, reply: harness.net.reply({ error: { message: "boom" } }, 500) });
+      await backstop();
+      expect(plan().plan).toBe("free");
+      expect(harness.row("select failures, next_check_at from cloud_stripe_backstop where user_id = ?", OWNER)).toEqual({ failures: 1, next_check_at: clock + HOUR });
+      await backstop(clock + 45 * MINUTE);
+      expect(stripeReads()).toBe(1);
+      await backstop(clock + HOUR);
+      expect(plan()).toEqual(expect.objectContaining({ plan: "paid", stripe_subscription_id: "sub_1" }));
+    }],
     ["a change in Stripe after the run's check is what it applies, never the run's older read", async () => {
       Object.assign(harness.env, { STRIPE_PRO_PRICE_ID: "price_pro" });
       overduePeriod(paidRenewal);
