@@ -781,7 +781,33 @@ struct HubScreen: View {
       return
     }
     // Lives only on another machine: focus that machine, then open it there.
-    openFleetCopy(owner.project, onMachine: owner.machineKey, cardId: project.id)
+    switch hubCardOpenAvoidingGoneComputers(
+      preferred: owner,
+      locations: fleetMerge.projectLocations[project.id] ?? [],
+      accountProjectId: accountJoin.accountIdByCardId[project.id],
+      isGone: computerLeftAccount,
+      isLive: { machineFleet.machine(for: $0)?.state == .live }
+    ) {
+    case .copy(let copy):
+      openFleetCopy(copy.project, onMachine: copy.machineKey, cardId: project.id)
+    case .accountProject(let accountId):
+      syncService.openAccountProjectScope(accountId)
+    case .unavailable:
+      projectOpenFailureToast = ADEToastMessage(
+        text: "Couldn’t open \(project.displayName)",
+        kind: .failure,
+        detail: "Its \(Brand.cloudName) computers were deleted, and this account doesn't list the project. Its chats are still in Activity, saved."
+      )
+    }
+  }
+
+  /// A computer the account no longer has: a deleted ADE Cloud computer (its
+  /// saved copies' key, or a cloud key the server lists gone or not at all).
+  private func computerLeftAccount(_ machineKey: String) -> Bool {
+    if machineKey.hasPrefix(ADECloudMachine.savedFleetKeyPrefix) { return true }
+    guard syncService.isCloudFleetKey(machineKey) else { return false }
+    return syncService.cloudServerReadFinished
+      && (syncService.cloudServerInstance(fleetKey: machineKey)?.isGone ?? true)
   }
 
   /// The copy a card opens on when the focused computer has none: a

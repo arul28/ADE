@@ -364,6 +364,35 @@ final class HubProjectPresentationTests: XCTestCase {
         )
     }
 
+    // MARK: - Opening a card
+
+    /// A card whose computers were deleted (by the person, or the idle cleanup
+    /// on day 3) must still open: never by focusing a computer that left the
+    /// account, which fails with nothing on screen.
+    func testACardNeverOpensOnAComputerThatLeftTheAccount() {
+        let gone = HubRemoteOwner(machineKey: "cloud-saved:aaa", project: project(), lane: nil)
+        let goneToo = HubRemoteOwner(machineKey: "cloud-saved:bbb", project: project(), lane: nil)
+        let asleep = HubRemoteOwner(machineKey: "mac-asleep", project: project(), lane: nil)
+        let live = HubRemoteOwner(machineKey: "mac-live", project: project(), lane: nil)
+        let rows: [(String, HubRemoteOwner, [HubRemoteOwner], String?, HubCardOpen)] = [
+            ("its picked computer is on the account", asleep, [asleep, live], "acct-1", .copy(asleep)),
+            ("every computer deleted, the account lists it: its account view", gone, [gone, goneToo], "acct-1", .accountProject("acct-1")),
+            ("every computer deleted, not on the account: says why", gone, [gone, goneToo], nil, .unavailable),
+            ("the picked one deleted, another connected: that one", gone, [gone, asleep, live], "acct-1", .copy(live)),
+            ("the picked one deleted, another asleep, no account project: that one", gone, [gone, asleep], nil, .copy(asleep)),
+        ]
+        for (name, preferred, locations, accountProjectId, expected) in rows {
+            let open = hubCardOpenAvoidingGoneComputers(
+                preferred: preferred,
+                locations: locations,
+                accountProjectId: accountProjectId,
+                isGone: { $0.hasPrefix("cloud-saved:") },
+                isLive: { $0 == "mac-live" }
+            )
+            XCTAssertEqual(open, expected, name)
+        }
+    }
+
     // MARK: - Fixtures
 
     private func project() -> MobileProjectSummary {
