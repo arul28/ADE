@@ -214,6 +214,7 @@ export function onForgetResolvedAdeDirs(listener: () => void): void {
 export function forgetResolvedAdeDirs(): void {
   projectDirCache.clear();
   homeDirCache.clear();
+  laneOwnerCache.clear();
   for (const listener of forgetListeners) listener();
 }
 
@@ -264,17 +265,70 @@ function projectRootOfManagedLane(laneRoot: string): string | null {
   return segments.slice(0, -3).join(path.sep) || path.sep;
 }
 
+/** A `.git` entry's text, trimmed, or null. */
+function readTextOrNull(filePath: string): string | null {
+  try {
+    return fs.readFileSync(filePath, "utf8").trim();
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * The main working tree a checkout belongs to, read from git's files only (no
+ * git process): the nearest `.git` at or above `dir`. A `.git` folder is the
+ * main checkout itself; a `.git` file (a linked worktree, an attached lane)
+ * names its gitdir, whose `commondir` names the repository's `.git`, whose
+ * parent is the main checkout. `"none"` when no `.git` is above `dir`;
+ * `"unknown"` when a `.git` file cannot be followed (a bare repository, a
+ * submodule, a gitdir that is gone).
+ */
+function mainWorkingTreeOf(dir: string): string | "none" | "unknown" {
+  let current = path.resolve(dir);
+  for (;;) {
+    const dotGit = path.join(current, ".git");
+    const stat = lstatOrNull(dotGit);
+    if (stat?.isDirectory()) return current;
+    if (stat?.isFile()) {
+      const match = /^gitdir:\s*(.+)$/m.exec(readTextOrNull(dotGit) ?? "");
+      if (!match?.[1]) return "unknown";
+      const gitDir = path.resolve(current, match[1].trim());
+      const commonDirText = readTextOrNull(path.join(gitDir, "commondir"));
+      const commonDir = commonDirText ? path.resolve(gitDir, commonDirText) : gitDir;
+      if (path.basename(commonDir) !== ".git" || !isRealDirectory(commonDir)) return "unknown";
+      return path.dirname(commonDir);
+    }
+    const parent = path.dirname(current);
+    if (parent === current) return "none";
+    current = parent;
+  }
+}
+
+/** The project root that owns each lane root asked about: a path, `"none"` or `"unknown"`. */
+const laneOwnerCache = new Map<string, string>();
+
+function ownerOfLane(laneRoot: string): string {
+  const cached = laneOwnerCache.get(laneRoot);
+  if (cached) return cached;
+  const owner = projectRootOfManagedLane(laneRoot) ?? mainWorkingTreeOf(laneRoot);
+  laneOwnerCache.set(laneRoot, owner);
+  return owner;
+}
+
 /**
  * The data folder inside a checkout that DAEX writes caches and scratch files
  * into for itself (a lane's, or the main checkout's): under the name the
  * PROJECT uses, so the project's own ignore rules cover it (`.daex/` in the
  * local exclude of a project that moved, the repository's `.ade/.gitignore`
  * or `.ade/` in the exclude of one that keeps `.ade`; DAEX-TRACKED-ADE).
- * A lane under `<project>/<data folder>/worktrees/` takes its project's name;
- * the main checkout, or a lane kept elsewhere, resolves like a project.
+ * The project is found from the lane's path (`<project>/<data folder>/worktrees/`)
+ * or from git's files (an attached lane elsewhere). Outside any repository the
+ * folder resolves like a project. A lane whose project cannot be found gets
+ * `.ade`, the name every DAEX build has always ignored there.
  */
 export function resolveLaneAdeDir(laneRoot: string): string {
-  const owner = projectRootOfManagedLane(laneRoot);
-  const name = path.basename(resolveProjectAdeDir(owner ?? laneRoot));
+  const owner = ownerOfLane(laneRoot);
+  if (owner === "unknown") return path.join(laneRoot, LEGACY_ADE_DIR_NAME);
+  const name = path.basename(resolveProjectAdeDir(owner === "none" ? laneRoot : owner));
   return path.join(laneRoot, name);
 }

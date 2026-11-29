@@ -30,7 +30,9 @@ import {
  *    working folder, and the relative proof URIs (`.ade/artifacts/...`,
  *    `ade-artifact://project/.ade/...`). Ids never change, so chats, PRs and
  *    synced rows stay attached. Rows sync to the person's devices as edits.
- * 2. Each agent's history for the moved lanes, which most providers file
+ * 2. This machine's `local.yaml`: an imported project icon stored as
+ *    `iconPath: .ade/project-icons/...` now says `.daex/project-icons/...`.
+ * 3. Each agent's history for the moved lanes, which most providers file
  *    under a folder named after the working folder: the same renames the
  *    project move does (`moveAgentHistory.ts`). Claude (DAEX's homes and
  *    `~/.claude`), Cursor, Droid, Qwen, Grok, Pi and OpenCode snapshots get
@@ -280,6 +282,28 @@ function carryAgentHistory(pairs: RepointPair[], movedPaths: string[]): { moved:
 }
 
 /**
+ * Points an imported icon stored under the old folder name in the project's
+ * `local.yaml` at the new one (`.ade/project-icons/x.png` →
+ * `.daex/project-icons/x.png`). Edits only that line, so the rest of the file
+ * keeps its formatting. Whether the file changed.
+ */
+function repointLocalIconPath(dataDir: string): boolean {
+  const file = path.join(dataDir, "local.yaml");
+  let text: string;
+  try {
+    text = fs.readFileSync(file, "utf8");
+  } catch {
+    return false;
+  }
+  const next = text.replace(/^(\s*iconPath:\s*["']?)\.ade[\\/]project-icons[\\/]/mu, `$1${ADE_DIR_NAME}/project-icons/`);
+  if (next === text) return false;
+  const temp = `${file}.daex-repoint-${process.pid}`;
+  fs.writeFileSync(temp, next, { mode: 0o600 });
+  fs.renameSync(temp, file);
+  return true;
+}
+
+/**
  * Where this pass keeps its two records: the project's data folder as it is
  * now (`.daex`, or `.ade` for a project that did not move), never a `.daex`
  * it would have to create.
@@ -339,6 +363,14 @@ export function repointMovedDataFolders(args: {
     } catch (error) {
       args.db.run("rollback");
       throw error;
+    }
+    if (pairs.some((pair) => pair.to === path.join(args.projectRoot, ADE_DIR_NAME))) {
+      try {
+        if (repointLocalIconPath(dataDir)) args.logger?.info?.("daex_dir.icon_path_repointed", { projectRoot: args.projectRoot });
+      } catch (error) {
+        // Not fatal: the icon still loads from the new folder (`projectIconResolver.ts`).
+        args.logger?.warn?.("daex_dir.icon_path_repoint_failed", { projectRoot: args.projectRoot, error: error instanceof Error ? error.message : String(error) });
+      }
     }
     try {
       if (isRealDirectory(dataDir)) fs.writeFileSync(donePath, JSON.stringify({ done: [...new Set([...done, ...pairs.map((pair) => doneKey(pair.to))])] }));

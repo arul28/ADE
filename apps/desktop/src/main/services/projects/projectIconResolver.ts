@@ -32,6 +32,22 @@ function isImportedProjectIconPath(relativePath: string): boolean {
   return ADE_DIR_NAMES.some((name) => relativePath.startsWith(`${name}/${IMPORTED_PROJECT_ICON_FOLDER}/`));
 }
 
+/**
+ * DAEX-WINDOW: an imported icon stored under the other data folder name,
+ * spelled under the name the project's folder has now (`.ade/project-icons/x`
+ * in a moved project → `.daex/project-icons/x`), or null when it already
+ * matches or is not an imported icon. Only stored paths written before the
+ * move need it, and the repoint pass rewrites those (`dataFolderRepoint.ts`);
+ * delete with that pass.
+ */
+function importedIconPathInCurrentFolder(root: string, relativePath: string): string | null {
+  const normalized = relativePath.replace(/\\/g, "/");
+  if (!isImportedProjectIconPath(normalized)) return null;
+  const current = path.basename(resolveProjectAdeDir(root));
+  const [folder, ...rest] = normalized.split("/");
+  return folder === current ? null : [current, ...rest].join("/");
+}
+
 const IGNORED_ICON_DIRS = new Set([
   ...ADE_DIR_NAMES,
   ".git",
@@ -221,7 +237,8 @@ function readProjectIconOverride(scan: ProjectTreeScan): ProjectIconOverride {
 
 function resolveConfiguredProjectIconPath(projectRoot: string, configured: ProjectIconOverride): string | null {
   if (!configured || !isSupportedIconPath(configured)) return null;
-  const match = findExistingFile(projectRoot, [configured]);
+  const moved = importedIconPathInCurrentFolder(projectRoot, configured);
+  const match = findExistingFile(projectRoot, moved ? [configured, moved] : [configured]);
   return match && isSupportedIconPath(match) ? match : null;
 }
 
@@ -910,10 +927,14 @@ function removeReplacedImportedIcon(
   if (!previousIconPath || previousIconPath === nextIconPath) return;
   const normalized = previousIconPath.replace(/\\/g, "/");
   if (!isImportedProjectIconPath(normalized)) return;
-  try {
-    fs.unlinkSync(resolvePathWithinRoot(projectRoot, normalized, { allowMissing: false }));
-  } catch {
-    // Already gone, or outside the root after all: nothing to clean up.
+  for (const candidate of [normalized, importedIconPathInCurrentFolder(projectRoot, normalized)]) {
+    if (!candidate) continue;
+    try {
+      fs.unlinkSync(resolvePathWithinRoot(projectRoot, candidate, { allowMissing: false }));
+      return;
+    } catch {
+      // Already gone, or outside the root after all: nothing to clean up.
+    }
   }
 }
 

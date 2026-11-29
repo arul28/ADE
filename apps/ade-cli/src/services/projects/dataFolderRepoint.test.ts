@@ -67,6 +67,8 @@ describe("repointMovedDataFolders", () => {
     const claudeProjects = path.join(home, ".claude", "projects");
     fs.mkdirSync(path.join(claudeProjects, slug(oldLane)), { recursive: true });
     fs.writeFileSync(path.join(claudeProjects, slug(oldLane), "session-1.jsonl"), `${JSON.stringify({ cwd: oldLane })}\n`);
+    const localYaml = path.join(projectRoot, ".daex", "local.yaml");
+    fs.writeFileSync(localYaml, "version: 1\nproject:\n  iconPath: .ade/project-icons/brand-0123456789ab.png\n# .ade/project-icons/ in a comment stays\n");
 
     const result = repointMovedDataFolders({ db: runner, projectRoot, homeDir: home });
 
@@ -81,6 +83,7 @@ describe("repointMovedDataFolders", () => {
     });
     expect(fs.existsSync(path.join(claudeProjects, slug(oldLane)))).toBe(false);
     expect(fs.readdirSync(path.join(claudeProjects, slug(newLane)))).toEqual(["session-1.jsonl"]);
+    expect(fs.readFileSync(localYaml, "utf8")).toBe("version: 1\nproject:\n  iconPath: .daex/project-icons/brand-0123456789ab.png\n# .ade/project-icons/ in a comment stays\n");
 
     // Done once: a row written under the old name later is not rescanned.
     db.prepare("insert into lanes values (?, ?, null)").run("late", oldLane);
