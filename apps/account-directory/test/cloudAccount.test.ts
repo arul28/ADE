@@ -850,6 +850,13 @@ describe("ADE Cloud account", () => {
       await backstop();
       expect(plan()).toEqual(expect.objectContaining({ plan: "paid", stripe_subscription_id: "sub_1", stripe_status: "active", period_start: NEXT_PERIOD_S * 1000 }));
     }],
+    ["a lost renewal whose latest invoice is a later one turns the period from the period's paid invoices", async () => {
+      const threshold = { status: "paid", billing_reason: "subscription_threshold", period_end: NEXT_PERIOD_S + 3600 };
+      overduePeriod({ ...activeSubscription, latest_invoice: threshold });
+      harness.net.once.push({ match: /GET .*\/invoices\?subscription=sub_1/, reply: harness.net.reply({ data: [threshold, { status: "paid", ...renewalInvoice.data.object }] }) });
+      await backstop();
+      expect(plan()).toEqual(expect.objectContaining({ plan: "paid", used_milli: 0, period_start: NEXT_PERIOD_S * 1000 }));
+    }],
     ["an unpaid renewal turns nothing: the period waits for its paid invoice", async () => {
       overduePeriod({ ...activeSubscription, latest_invoice: { ...paidRenewal.latest_invoice, status: "open" } });
       await backstop();

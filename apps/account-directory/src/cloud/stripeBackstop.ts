@@ -62,7 +62,7 @@ const RETRY_MAX_MS = 24 * 60 * 60_000;
 
 type Kind = "checkout" | "period" | "pending";
 
-type Candidate = { user_id: string; kind: Kind; updated_at: number; next_check_at: number | null; failures: number; since: number; customer: string | null; subscription: string | null };
+type Candidate = { user_id: string; kind: Kind; updated_at: number; next_check_at: number | null; failures: number; since: number; customer: string | null; subscription: string | null; period_start: number };
 
 /** The minute cron's share: at minute `BACKSTOP_MINUTE` of each hour, one run. Nothing on other ticks. */
 export async function runStripeBackstopCron(env: CloudEnv, scheduledTime: number, waitUntil: CloudWaitUntil): Promise<void> {
@@ -75,21 +75,21 @@ export async function runStripeBackstop(env: CloudEnv, now: number, waitUntil: C
   if (!env.STRIPE_SECRET_KEY?.trim()) return;
   const notTesting = "a.test_plan is null and a.test_computers is null and a.test_hours_milli is null";
   const checkouts = (await env.DB.prepare(`
-    select a.user_id, 'checkout' as kind, a.updated_at, b.next_check_at, b.failures, b.checkout_at as since, a.stripe_customer_id as customer, null as subscription
+    select a.user_id, 'checkout' as kind, a.updated_at, b.next_check_at, b.failures, b.checkout_at as since, a.stripe_customer_id as customer, null as subscription, a.period_start
       from cloud_stripe_backstop b join cloud_accounts a on a.user_id = b.user_id
      where b.checkout_at >= ? and coalesce(b.next_check_at, 0) <= ?
        and a.deleted_at is null and a.plan <> 'paid' and a.stripe_customer_id is not null and a.stripe_subscription_id is null and ${notTesting}
      order by b.checkout_at limit ?
   `).bind(now - CHECKOUT_WATCH_MS, now, BACKSTOP_PER_RUN).all<Candidate>()).results ?? [];
   const periods = (await env.DB.prepare(`
-    select a.user_id, 'period' as kind, a.updated_at, b.next_check_at, coalesce(b.failures, 0) as failures, a.period_end as since, a.stripe_customer_id as customer, a.stripe_subscription_id as subscription
+    select a.user_id, 'period' as kind, a.updated_at, b.next_check_at, coalesce(b.failures, 0) as failures, a.period_end as since, a.stripe_customer_id as customer, a.stripe_subscription_id as subscription, a.period_start
       from cloud_accounts a left join cloud_stripe_backstop b on b.user_id = a.user_id
      where a.plan = 'paid' and a.stripe_subscription_id is not null and a.deleted_at is null and ${notTesting}
        and (a.period_end <= ? or (a.cancel_at_period_end = 1 and a.period_end <= ?)) and coalesce(b.next_check_at, 0) <= ?
      order by a.period_end limit ?
   `).bind(now - STRIPE_BACKSTOP_FIRST_LOOK_MS, now + CANCEL_LOOK_AHEAD_MS, now, BACKSTOP_PER_RUN).all<Candidate>()).results ?? [];
   const pending = (await env.DB.prepare(`
-    select a.user_id, 'pending' as kind, a.updated_at, b.next_check_at, coalesce(b.failures, 0) as failures, coalesce(b.checkout_at, a.period_start) as since, a.stripe_customer_id as customer, a.stripe_subscription_id as subscription
+    select a.user_id, 'pending' as kind, a.updated_at, b.next_check_at, coalesce(b.failures, 0) as failures, coalesce(b.checkout_at, a.period_start) as since, a.stripe_customer_id as customer, a.stripe_subscription_id as subscription, a.period_start
       from cloud_accounts a left join cloud_stripe_backstop b on b.user_id = a.user_id
      where a.plan <> 'paid' and a.stripe_subscription_id is not null and a.deleted_at is null and ${notTesting}
        and coalesce(b.checkout_at, a.period_start) <= ? and coalesce(b.next_check_at, 0) <= ?
@@ -125,6 +125,7 @@ async function inspect(env: CloudEnv, row: Candidate, now: number, waitUntil: Cl
   const read = row.kind === "checkout"
     ? await stripeRequest(env, "GET", `/subscriptions?customer=${encodeURIComponent(row.customer!)}&status=all&limit=10`)
     : await stripeRequest(env, "GET", `/subscriptions/${encodeURIComponent(row.subscription!)}?expand[]=latest_invoice`);
+  const renewal = row.kind === "period" ? await renewalInvoiceOf(env, row, read) : undefined;
   stage.now = "apply";
   // The row as stored, before any local roll: a load would carry out a stale cancel or turn a past-due account's
   // period (`rollPeriodIfDue`), moving `updated_at` so the account looked written by someone else.
@@ -153,9 +154,8 @@ async function inspect(env: CloudEnv, row: Candidate, now: number, waitUntil: Cl
       await env.DB.prepare("update cloud_accounts set cancel_at_period_end = 0, updated_at = ? where user_id = ? and updated_at = ? and cancel_at_period_end = 1")
         .bind(now, row.user_id, before.updated_at).run();
     }
-    // The webhook's renewal rule reads the paid invoice it came with; here, the subscription's latest one when paid.
-    const invoice = objectOf(read.latest_invoice);
-    await syncSubscription(env, row.subscription, now, waitUntil, invoice && textOf(invoice.status) === "paid" ? invoice : undefined);
+    // The webhook's renewal rule reads the paid invoice it came with; here, the renewal found above.
+    await syncSubscription(env, row.subscription, now, waitUntil, renewal);
   }
 
   const after = await storedAccount(env, row.user_id);
@@ -201,6 +201,22 @@ function checkoutSubscriptionOf(env: CloudEnv, list: StripeObject, userId: strin
     if (facts.userId === userId && (facts.status === "active" || facts.status === "trialing" || facts.status === "incomplete")) return facts;
   }
   return null;
+}
+
+/**
+ * The paid renewal invoice of the subscription's current period, for the webhook's renewal rule (`syncSubscription`):
+ * its latest invoice when that is it, else, when Stripe's period moved past the account's, the period's paid
+ * invoices (an extra-hours or a proration invoice can come after the renewal). Undefined when it isn't paid yet.
+ */
+async function renewalInvoiceOf(env: CloudEnv, row: Candidate, read: StripeObject): Promise<StripeObject | undefined> {
+  const facts = subscriptionFactsOf(env, row.subscription!, read);
+  const isRenewal = (invoice: StripeObject | null): invoice is StripeObject => invoice != null && textOf(invoice.status) === "paid"
+    && invoice.billing_reason === "subscription_cycle" && facts.periodStart != null && invoice.period_end === facts.periodStart;
+  const latest = objectOf(read.latest_invoice);
+  if (isRenewal(latest)) return latest;
+  if (facts.periodStart == null || facts.periodStart * 1000 <= row.period_start) return undefined;
+  const paid = await stripeRequest(env, "GET", `/invoices?subscription=${encodeURIComponent(facts.id)}&status=paid&limit=10`);
+  return ((Array.isArray(paid.data) ? paid.data : []) as StripeObject[]).find(isRenewal);
 }
 
 /** What the run changed on the account, for its log line: the plan's own fields, never a card or an email. */
