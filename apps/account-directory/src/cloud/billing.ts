@@ -1136,9 +1136,12 @@ export async function syncSubscription(env: CloudEnv, subscriptionId: string | n
     return;
   }
   const account = await loadAccount(env, userId, now);
-  // Paid on a subscription of this account that was cancelled (an old one, its payment still in flight at the cancel):
-  // the person was charged for nothing they keep, so the owner checks it, once per invoice.
-  if (paidInvoice && subscription.status === "canceled" && subscription.userId === userId && account.stripe_subscription_id !== subscription.id) {
+  // Paid on an old subscription of this account that DAEX cancelled as left beside a new plan (its payment still in
+  // flight at the cancel): the person was charged for nothing they keep, so the owner checks it, once per invoice.
+  // Never for a cancel of any other kind: the final invoice of a plan the person cancelled, or of a deleted account,
+  // bills usage that is owed.
+  if (paidInvoice && subscription.status === "canceled" && subscription.userId === userId && account.stripe_subscription_id !== subscription.id
+    && await cancelledAsLeft(env, subscription.id)) {
     await alertPaidOnCancelled(env, account, subscription.id, paidInvoice, now);
     return;
   }
@@ -1308,6 +1311,11 @@ export async function cancelLeftSubscription(env: CloudEnv, account: Pick<Accoun
     } catch (error) {
       if (!(error instanceof StripeRequestError && error.status === 404)) throw error;
     }
+    // Kept once (a row that sends nothing): a payment that lands on it later is a refund to check (`syncSubscription`).
+    await env.DB.prepare("insert into cloud_owner_alerts (alert_key, kind, user_id, created_at) values (?, 'left_subscription_cancelled', null, ?) on conflict (alert_key) do nothing")
+      .bind(await leftCancelKey(id), now).run().catch((recordError: unknown) => {
+        reportCloudFailure("cloud.replaced_subscription_record_failed", { userId: account.user_id, message: recordError instanceof Error ? recordError.message : "unknown" });
+      });
     reportCloudFailure("cloud.replaced_subscription_cancelled", { userId: account.user_id, subscriptionId: id, invoice: invoice ?? "none" });
     if (invoice === "paid") {
       await sendCloudEmail(env, { owner: true, subject: "DAEX Cloud double purchase to refund", text: `Subscription ${id} was left beside a new plan subscription and was cancelled. Its last invoice was paid: check whether that period was used before you refund it.` });
@@ -1348,7 +1356,14 @@ export async function cancelLeftSubscription(env: CloudEnv, account: Pick<Accoun
   }
 }
 
-/** A paid invoice on a cancelled subscription of the account: one owner alert per invoice, to check and refund. */
+const leftCancelKey = async (subscriptionId: string): Promise<string> => `left_subscription_cancelled:${(await sha256Hex(subscriptionId)).slice(0, 32)}`;
+
+/** Whether DAEX cancelled this subscription as one left beside a new plan (`cancelLeftSubscription`). */
+async function cancelledAsLeft(env: CloudEnv, subscriptionId: string): Promise<boolean> {
+  return (await env.DB.prepare("select 1 as one from cloud_owner_alerts where alert_key = ?").bind(await leftCancelKey(subscriptionId)).first<{ one: number }>()) != null;
+}
+
+/** A paid invoice on a subscription DAEX cancelled as left beside a new plan: one owner alert per invoice, to check and refund. */
 async function alertPaidOnCancelled(env: CloudEnv, account: Pick<AccountRow, "user_id" | "stripe_customer_id">, subscriptionId: string, invoice: StripeObject, now: number): Promise<void> {
   const invoiceId = textOf(invoice.id) ?? `${subscriptionId}:${String(invoice.period_end ?? "")}`;
   reportCloudFailure("cloud.paid_on_cancelled_subscription", { userId: account.user_id, subscriptionId });

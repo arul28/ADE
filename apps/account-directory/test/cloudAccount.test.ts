@@ -1021,6 +1021,17 @@ describe("ADE Cloud account", () => {
       expect(emails("DAEX Cloud payment on a cancelled subscription to refund")).toHaveLength(1);
       expect(plan()).toEqual(expect.objectContaining({ plan: "paid", stripe_subscription_id: "sub_1" }));
     }],
+    ["a paid final invoice after the person's own cancel is owed usage: no refund alert", async () => {
+      Object.assign(harness.env, { RESEND_API_KEY: "re_test", CLOUD_ALERT_EMAIL: "owner@example.test" });
+      seedAccount(harness, OWNER, paidAccount);
+      harness.net.subscriptions.set("sub_1", { ...activeSubscription, status: "canceled" });
+      expect((await webhook({ id: "evt_ended", type: "customer.subscription.deleted", data: { object: { id: "sub_1" } } })).status).toBe(200);
+      expect(plan()).toEqual(expect.objectContaining({ plan: "free", stripe_subscription_id: null }));
+      // Stripe collects the last period's extra hours on the final invoice.
+      const finalInvoice = { id: "evt_final", type: "invoice.paid", data: { object: { id: "in_final", status: "paid", billing_reason: "subscription_cycle", period_end: NEXT_PERIOD_S, parent: { subscription_details: { subscription: "sub_1" } } } } };
+      expect((await webhook(finalInvoice)).status).toBe(200);
+      expect(harness.net.calls.filter((call) => call.url.includes("resend"))).toEqual([]);
+    }],
     ["the Checkout look never cancels the plan's own subscription while its renewal invoice is still a draft", async () => {
       seedAccount(harness, OWNER, paidAccount);
       harness.insert("cloud_stripe_backstop", { user_id: OWNER, checkout_at: NOW - 2 * HOUR, next_check_at: NOW - HOUR, failures: 0 });
