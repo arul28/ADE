@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { createLaneTemplateService } from "./laneTemplateService";
-import { createProjectNewLaneSettings } from "./newLaneSettingsStore";
+import { createNewLaneSettingsStore, createProjectNewLaneSettings, type NewLaneAccountStore } from "./newLaneSettingsStore";
 import { resolveSetupScriptConfig, unsupportedWindowsScriptPathError } from "./setupScriptConfig";
 import type {
   LaneTemplate,
@@ -476,5 +476,72 @@ describe("laneTemplateService", () => {
       expect(unsupportedWindowsScriptPathError("scripts/setup.sh", "darwin")).toBeNull();
       expect(unsupportedWindowsScriptPathError("scripts/setup", "linux")).toBeNull();
     });
+  });
+});
+
+// The branch pattern is an account setting every machine reads. Before the
+// rename every save wrote the then-default `ade/{slug}`, so a stored one is
+// the old default until a person picks a pattern on a version that knows `daex/`.
+describe("new-lane branch pattern after the daex/ default", () => {
+  const PATTERN_KEY = "lanes.newLaneBranchPattern";
+  const start = { from: "default", on: "remote" } as const;
+
+  /** One account's rows (by setting name), a machine on this version, and an older app's save. */
+  function account() {
+    const rows = new Map<string, unknown>();
+    // A project without a remote files its rows under a per-checkout suffix.
+    const name = (key: string) => key.replace(/\.local\.[0-9a-f]+$/u, "");
+    const store: NewLaneAccountStore = {
+      get: (_scope, key) => rows.get(name(key)),
+      set: (_scope, key, value) => rows.set(name(key), value),
+    };
+    // An older app writes the pattern it had, its default `ade/{slug}` when none, with any save.
+    const olderAppSave = (templateId: string | null) => {
+      rows.set("lanes.newLaneDefaults", { start, templateId, branchPattern: "ade/{slug}" });
+      rows.set(PATTERN_KEY, "ade/{slug}");
+    };
+    const machine = () => createNewLaneSettingsStore({
+      projectRoot: "/repo",
+      store,
+      readOriginUrl: () => null,
+      legacy: () => ({}),
+    });
+    return { machine, olderAppSave, patternRow: () => rows.get(PATTERN_KEY) };
+  }
+
+  it("reads an old app's saved ade/{slug} as the default, and keeps it unsaved through other saves", () => {
+    const { machine, olderAppSave, patternRow } = account();
+    olderAppSave(null);
+    const settings = machine();
+    expect(settings.getDefaults().branchPattern).toBe("daex/{slug}");
+    // A template save on this version carries the pattern it was shown.
+    settings.setDefaults({ start, templateId: "tpl", branchPattern: "daex/{slug}" });
+    expect(patternRow()).toBe("ade/{slug}");
+    expect(machine().getDefaults()).toMatchObject({ templateId: "tpl", branchPattern: "daex/{slug}" });
+  });
+
+  it("stores no pattern when a person who never picked one saves another setting", () => {
+    const { machine, patternRow } = account();
+    machine().setDefaults({ start, templateId: "tpl", branchPattern: "daex/{slug}" });
+    expect(patternRow()).toBeUndefined();
+    expect(machine().getDefaults()).toMatchObject({ templateId: "tpl", branchPattern: "daex/{slug}" });
+  });
+
+  it("keeps an ade/{slug} picked after the change, on every machine and through later saves", () => {
+    const { machine, olderAppSave } = account();
+    olderAppSave(null);
+    const laptop = machine();
+    expect(laptop.getDefaults().branchPattern).toBe("daex/{slug}");
+    laptop.setDefaults({ start, templateId: null, branchPattern: "ade/{slug}" });
+    const desktop = machine();
+    expect(desktop.getDefaults().branchPattern).toBe("ade/{slug}");
+    desktop.setDefaults({ start, templateId: "tpl", branchPattern: "ade/{slug}" });
+    expect(machine().getDefaults()).toMatchObject({ templateId: "tpl", branchPattern: "ade/{slug}" });
+  });
+
+  it.each(["{user}/{slug}", "ade/{user}/{slug}", "feature/{slug}", "{slug}"])("never changes another saved pattern: %s", (pattern) => {
+    const { machine } = account();
+    machine().setDefaults({ start, templateId: null, branchPattern: pattern });
+    expect(machine().getDefaults().branchPattern).toBe(pattern);
   });
 });

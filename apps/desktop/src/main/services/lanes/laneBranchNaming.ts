@@ -13,6 +13,7 @@ import {
   type NewLaneDefaults,
 } from "../../../shared/laneStart";
 import {
+  DEFAULT_LANE_BRANCH_PREFIX,
   LANE_BRANCH_NAME_MAX_CHARS,
   branchNameClash,
   branchNameClashMessage,
@@ -191,7 +192,7 @@ export function createLaneBranchNaming(deps: {
       });
     });
   };
-  /** An auto-create placeholder: the legacy `ade/<8 hex>`, or the current pattern's with ADE's marker. */
+  /** An auto-create placeholder: the built-in `daex/<8 hex>` or legacy `ade/<8 hex>`, or the current pattern's with ADE's marker. */
   const isTemporaryLaneBranch = async (branch: string, cwd = projectRoot): Promise<boolean> => {
     if (isAutoLaneTemporaryBranch(branch)) return true;
     if (!looksLikeTemporaryLaneBranch(branch)) return false;
@@ -231,13 +232,13 @@ export function createLaneBranchNaming(deps: {
       // A prefix that can't make a valid ref (a stale pattern) must not fail the launch.
       const result = await placeholder(prefix);
       const valid = await runGit(["check-ref-format", "--branch", result.branchRef], { cwd: projectRoot, timeoutMs: 8_000 });
-      return valid.exitCode === 0 ? result : placeholder("ade/");
+      return valid.exitCode === 0 ? result : placeholder(DEFAULT_LANE_BRANCH_PREFIX);
     }
 
     if (explicitBranch) {
       const legacy = sanitizeBranchName(explicitBranch);
       if (isAutoLaneTemporaryBranch(legacy)) {
-        return branchNameClash(legacy, existing) ? placeholder("ade/") : { branchRef: legacy, temporary: true };
+        return branchNameClash(legacy, existing) ? placeholder(DEFAULT_LANE_BRANCH_PREFIX) : { branchRef: legacy, temporary: true };
       }
       // The user named it: say exactly what is in the way rather than renaming it.
       const check = await checkTypedBranch(explicitBranch);
@@ -257,7 +258,7 @@ export function createLaneBranchNaming(deps: {
       if (!branchNameClash(candidate, existing)) return { branchRef: candidate, temporary: false };
     }
     // Astronomically unlikely: the whole lane id is unique.
-    return { branchRef: `ade/${slugify(args.name)}-${compactId}`, temporary: false };
+    return { branchRef: `${DEFAULT_LANE_BRANCH_PREFIX}${slugify(args.name)}-${compactId}`, temporary: false };
   };
 
   /**

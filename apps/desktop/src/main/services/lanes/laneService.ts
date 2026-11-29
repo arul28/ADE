@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import { AdeExpectedError, carryExpected } from "../../../shared/expectedError";
 import { DELETED_LANE_KEEP_DAYS } from "../../../shared/laneCleanup";
+import { stripDefaultLaneBranchPrefix } from "../../../shared/laneBranchName";
 import path from "node:path";
 import { execFile as execFileCallback } from "node:child_process";
 import { promisify } from "node:util";
@@ -626,7 +627,7 @@ function worktreeDirSuffix(worktreePath: string): string {
 
 function inferLaneNameFromWorktree(candidate: { path: string; branch: string }): string {
   const basename = path.basename(candidate.path).trim();
-  const branchSlug = candidate.branch.trim().replace(/^ade\//, "");
+  const branchSlug = stripDefaultLaneBranchPrefix(candidate.branch.trim());
   const slug = (branchSlug || basename).replace(/-[0-9a-f]{8}$/i, "");
   const name = slug.replace(/[-_]+/g, " ").trim();
   return name || basename || "Recovered lane";

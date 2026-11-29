@@ -8,6 +8,7 @@ import { Banner } from "../ui/notice";
 import { laneStartSentence, sameLaneStart, type LaneStart } from "../../../shared/laneStart";
 import {
   DEFAULT_LANE_BRANCH_PATTERN,
+  LEGACY_LANE_BRANCH_PATTERN,
   laneBranchPatternProblem,
   renderLaneBranchName,
   renderLaneBranchPrefix,
@@ -23,8 +24,9 @@ import { plainErrorText } from "../../lib/plainError";
 import { BRAND } from "../../../shared/brand";
 
 /** Which kind of pattern a project chose, for analytics: never its text. */
-function patternKind(pattern: string): "pattern_ade" | "pattern_user" | "pattern_none" | "pattern_custom" {
-  if (pattern === DEFAULT_LANE_BRANCH_PATTERN) return "pattern_ade";
+function patternKind(pattern: string): "pattern_daex" | "pattern_ade" | "pattern_user" | "pattern_none" | "pattern_custom" {
+  if (pattern === DEFAULT_LANE_BRANCH_PATTERN) return "pattern_daex";
+  if (pattern === LEGACY_LANE_BRANCH_PATTERN) return "pattern_ade";
   if (pattern === "{user}/{slug}") return "pattern_user";
   if (pattern === "{slug}") return "pattern_none";
   return "pattern_custom";
@@ -33,7 +35,9 @@ function patternKind(pattern: string): "pattern_ade" | "pattern_user" | "pattern
 /** The patterns most projects want; anything else is "Custom". `{user}` needs a git user name to show. */
 function patternPresets(user: string | null): Array<{ value: string; label: string }> {
   return [
-    { value: DEFAULT_LANE_BRANCH_PATTERN, label: "ade/ prefix" },
+    { value: DEFAULT_LANE_BRANCH_PATTERN, label: "daex/ prefix" },
+    // The default before the rename: projects that saved it keep it.
+    { value: LEGACY_LANE_BRANCH_PATTERN, label: "ade/ prefix" },
     ...(user ? [{ value: "{user}/{slug}", label: "Your name" }] : []),
     { value: "{slug}", label: "No prefix" },
   ];
@@ -182,7 +186,8 @@ function BranchPatternRow({
   const { pin } = useSettingsMachineScope();
   const projectRoot = useAppStore(selectActiveProjectRoot);
   const user = snapshot.branchUser ?? null;
-  const saved = snapshot.defaults.branchPattern ?? DEFAULT_LANE_BRANCH_PATTERN;
+  // A brain from before patterns sends none; it names branches `ade/`.
+  const saved = snapshot.defaults.branchPattern ?? LEGACY_LANE_BRANCH_PATTERN;
   const presets = patternPresets(user);
   // An older brain answers without `branchPrefix` and ignores a saved
   // pattern while reporting success, so the row can't be edited there.

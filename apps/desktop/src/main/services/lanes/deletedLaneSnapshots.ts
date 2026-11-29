@@ -6,7 +6,7 @@ import { GIT_TREE_WRITE_TIMEOUT_MS } from "../git/gitTimeouts";
 import { describeUnsavedNestedRepoWork, describeWorkInOtherRepos } from "../git/worktreeState";
 import type { Logger } from "../logging/logger";
 import { DELETED_LANE_KEEP_DAYS } from "../../../shared/laneCleanup";
-import { laneBranchSlug } from "../../../shared/laneBranchName";
+import { DEFAULT_LANE_BRANCH_PREFIX, laneBranchSlug } from "../../../shared/laneBranchName";
 import type { DeletedLaneSnapshot, DeletedLaneTip, RestoredLaneFiles } from "../../../shared/types/lanes";
 import { BRAND } from "../../../shared/brand";
 
@@ -479,7 +479,7 @@ export async function createRestoredLaneBranches(
   snapshot: DeletedLaneSnapshot,
 ): Promise<{ branchName: string; extraBranches: string[] }> {
   const startCommit = snapshot.baseCommit ?? snapshot.commit;
-  const branchName = await freeBranchName(projectRoot, snapshot.branchName ?? `ade/${laneBranchSlug(snapshot.laneName) || "restored-lane"}`);
+  const branchName = await freeBranchName(projectRoot, snapshot.branchName ?? `${DEFAULT_LANE_BRANCH_PREFIX}${laneBranchSlug(snapshot.laneName) || "restored-lane"}`);
   const made: string[] = [];
   try {
     await runGitOrThrow(["branch", branchName, startCommit], { cwd: projectRoot, timeoutMs: READ_TIMEOUT_MS });

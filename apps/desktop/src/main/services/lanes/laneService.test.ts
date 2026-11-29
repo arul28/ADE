@@ -66,7 +66,7 @@ function createLogger() {
   } as any;
 }
 
-/** Default stubs for `resolveCreateBranchRef` git probes. Limits `show-ref` to `ade/*` lane branches so tests can still mock specific feature/upstream refs. */
+/** Default stubs for `resolveCreateBranchRef` git probes. Limits `show-ref` to `daex/*` and `ade/*` lane branches so tests can still mock specific feature/upstream refs. */
 function defaultLaneBranchGitStub(args: string[]): { exitCode: number; stdout: string; stderr: string } | null {
   if (args[0] === "check-ref-format" && args[1] === "--branch") {
     return { exitCode: 0, stdout: "", stderr: "" };
@@ -76,7 +76,7 @@ function defaultLaneBranchGitStub(args: string[]): { exitCode: number; stdout: s
   if (args[0] === "config") return { exitCode: 1, stdout: "", stderr: "" };
   if (args[0] === "show-ref" && args[1] === "--verify" && args[2] === "--quiet") {
     const ref = args[3] ?? "";
-    if (ref.startsWith("refs/heads/ade/") || ref.startsWith("refs/remotes/origin/ade/")) {
+    if (/^refs\/(?:heads|remotes\/origin)\/(?:daex|ade)\//.test(ref)) {
       return { exitCode: 1, stdout: "", stderr: "fatal: not a valid ref" };
     }
   }
@@ -245,13 +245,13 @@ describe("laneService automatic lane identity", () => {
       });
       expect(completed).toMatchObject({
         branchRenameOutcome: "renamed",
-        branchRef: "ade/naming-auto-created-lanes",
+        branchRef: "daex/naming-auto-created-lanes",
       });
       expect(vi.mocked(runGit).mock.calls.filter(([args]) => args[0] === "branch" && args[1] === "-m")).toHaveLength(1);
       expect(db.get("select branch_ref from lanes where id = ?", ["lane-child"])).toMatchObject({
-        branch_ref: "ade/naming-auto-created-lanes",
+        branch_ref: "daex/naming-auto-created-lanes",
       });
-      expect(identityUpdateBranchRefs).toEqual(["ade/naming-auto-created-lanes"]);
+      expect(identityUpdateBranchRefs).toEqual(["daex/naming-auto-created-lanes"]);
     } finally {
       db.close();
       fs.rmSync(repoRoot, { recursive: true, force: true });
@@ -271,7 +271,7 @@ describe("laneService automatic lane identity", () => {
       // git moves the ref and HEAD first, then fails to rewrite branch.<name>
       // behind a held .git/config.lock. The worktree is on the new name already.
       let moved = false;
-      const newBranch = "ade/naming-auto-created-lanes";
+      const newBranch = "daex/naming-auto-created-lanes";
       vi.mocked(runGit).mockImplementation(async (args: string[]) => {
         if (args[0] === "branch" && args[1] === "--show-current") {
           return { exitCode: 0, stdout: `${moved ? newBranch : "ade/1a2b3c4d"}\n`, stderr: "" };
@@ -359,7 +359,7 @@ describe("laneService automatic lane identity", () => {
           "Chat Mention Tags",
           "merged",
           "main",
-          "ade/chat-mention-tags",
+          "daex/chat-mention-tags",
           "2026-08-10T12:55:38.000Z",
           "2026-08-10T12:55:38.000Z",
           "2026-08-10T13:00:00.000Z",
@@ -385,10 +385,10 @@ describe("laneService automatic lane identity", () => {
 
       expect(completed).toMatchObject({
         branchRenameOutcome: "renamed",
-        branchRef: "ade/ok-something-super-weird-happened",
+        branchRef: "daex/ok-something-super-weird-happened",
       });
       expect(vi.mocked(runGit).mock.calls.some(([gitArgs]) => (
-        gitArgs[0] === "branch" && gitArgs[1] === "-m" && gitArgs.at(-1) === "ade/ok-something-super-weird-happened"
+        gitArgs[0] === "branch" && gitArgs[1] === "-m" && gitArgs.at(-1) === "daex/ok-something-super-weird-happened"
       ))).toBe(true);
     } finally {
       db.close();
@@ -426,7 +426,7 @@ describe("laneService automatic lane identity", () => {
           "2026-08-10T12:55:38.000Z",
           "2026-08-10T12:55:38.000Z",
           "2026-08-10T12:55:38.000Z",
-          "ade/chat-mention-tags",
+          "daex/chat-mention-tags",
         ],
       );
 
@@ -449,7 +449,7 @@ describe("laneService automatic lane identity", () => {
 
       expect(completed).toMatchObject({
         branchRenameOutcome: "renamed",
-        branchRef: "ade/ok-something-super-weird-happened",
+        branchRef: "daex/ok-something-super-weird-happened",
       });
     } finally {
       db.close();
@@ -464,7 +464,7 @@ describe("laneService automatic lane identity", () => {
       await seedProjectAndStack(db, { projectId: "proj-auto-identity-dup", repoRoot });
       db.run("update lanes set name = ?, branch_ref = ? where id = ?", [
         "Chat Mention Tags",
-        "ade/chat-mention-tags",
+        "daex/chat-mention-tags",
         "lane-parent",
       ]);
       db.run("update lanes set name = ?, branch_ref = ? where id = ?", [
@@ -493,14 +493,14 @@ describe("laneService automatic lane identity", () => {
       expect(completed).toMatchObject({
         laneRenameOutcome: "failed",
         branchRenameOutcome: "renamed",
-        branchRef: "ade/ok-something-super-weird-happened",
+        branchRef: "daex/ok-something-super-weird-happened",
       });
       expect(db.get("select name, branch_ref from lanes where id = ?", ["lane-child"])).toMatchObject({
         name: "Ok Something Super Weird Happened",
-        branch_ref: "ade/ok-something-super-weird-happened",
+        branch_ref: "daex/ok-something-super-weird-happened",
       });
       expect(vi.mocked(runGit).mock.calls.some(([gitArgs]) => (
-        gitArgs[0] === "branch" && gitArgs[1] === "-m" && gitArgs[2] === "ade/chat-mention-tags-2"
+        gitArgs[0] === "branch" && gitArgs[1] === "-m" && gitArgs[2] === "daex/chat-mention-tags-2"
       ))).toBe(false);
     } finally {
       db.close();
