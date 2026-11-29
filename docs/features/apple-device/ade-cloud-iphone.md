@@ -76,8 +76,11 @@ the account sign-in.
 
 The phone draws from the account's one credit balance at its rate a minute
 (`PHONE_CREDIT_MILLI_PER_MINUTE`, or the Pricing v3 rate fixed on its row at
-its start, `rate_milli`), charged by the second on both providers: a 41-second
-visit costs 41/60 of a minute, never a whole one. Plan credits go first, then earned ones, then extra
+its start, `rate_milli`), charged by the second on both providers: a phone
+that was ready for 41 seconds costs 41/60 of a minute, never a whole one.
+Revyl bills the second; NoMac bills whole minutes, so a NoMac phone counts its
+own time from ready to its end, never more than NoMac billed. A NoMac phone
+that never got ready costs nothing (DAEX pays NoMac's minute). Plan credits go first, then earned ones, then extra
 credits when that switch is on. Out of credits with extra off, a start answers
 402 `phone_credits_out`. A phone start runs the free-plan checks itself.
 
@@ -88,8 +91,9 @@ credits when that switch is on. Out of credits with extra off, a start answers
   The ten-minute check re-reads every live phone.
 - **Charging:** billed seconds go into `used_milli` in the same write as the
   row (`phoneCreditStatements`), at the rate a second, a part thousandth up
-  (`phoneChargeMilli` / `phoneChargeSql` in `credits.ts`, one formula for the
-  charge, the balance's unsettled time and the period's turn). `credited_milli`
+  (`phoneBilledSeconds`, `phoneChargeMilli` and their SQL twins in
+  `credits.ts`, one formula for the charge, the balance's unsettled time and
+  the period's turn). `credited_milli`
   makes repeats add nothing and never goes down. A phone charged before
   2026-11-29 was rounded up to whole minutes; it keeps that charge, and one
   running across the change only pays what its seconds add past it. A running
