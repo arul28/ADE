@@ -14,6 +14,7 @@ import {
   adeCloudAccountProjectId,
   adeCloudBinding,
   isAdeCloudBinding,
+  oneAdeCloudTabPerRepository,
   type AdeCloudBindingProject,
 } from "../../shared/adeCloud/binding";
 import { captureError } from "../../shared/sentry/capture";
@@ -106,6 +107,27 @@ export function useAdeCloudTabsTakeTheirOrigin(): void {
       };
     });
   }, [list, needed]);
+}
+
+/**
+ * One DAEX Cloud tab per repository. A tab saved as `repo:<address>` before
+ * the account knew the repository and its account project's tab are the
+ * same repository: whenever both are open (a window restored with both, or
+ * an older build opened the second), the one in front stays and the other
+ * closes. Runs only when the open tabs change.
+ */
+export function useOneAdeCloudTabPerRepository(): void {
+  const tabs = useAppStore((state) => state.openRemoteProjectTabs);
+  const frontKey = useAppStore((state) => state.projectBinding?.key ?? null);
+  useEffect(() => {
+    const kept = oneAdeCloudTabPerRepository(tabs, frontKey);
+    if (kept.length === tabs.length) return;
+    const store = useAppStore.getState();
+    const keptKeys = new Set(kept.map((entry) => entry.key));
+    const dropped = tabs.filter((entry) => !keptKeys.has(entry.key)).map((entry) => entry.key);
+    store.setOpenRemoteProjectTabs((current) => current.filter((entry) => !dropped.includes(entry.key)));
+    for (const key of dropped) store.evictProjectState(key);
+  }, [frontKey, tabs]);
 }
 
 /**

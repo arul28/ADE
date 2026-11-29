@@ -218,7 +218,7 @@ import {
   type AppStoreApi,
 } from "../../state/appStore";
 import { adeCloudProjectForTabId } from "../../state/adeCloudTabs";
-import { adeCloudBinding, isAdeCloudBinding } from "../../../shared/adeCloud/binding";
+import { adeCloudBinding, isAdeCloudBinding, openAdeCloudTabFor } from "../../../shared/adeCloud/binding";
 import { normalizeGitRemoteIdentity } from "../../../shared/crossMachineHandoff";
 import { getDirtyFileTextForWindow } from "../../lib/dirtyWorkspaceBuffers";
 import { filesProjectCacheKey, releaseFilesProjectCaches } from "../files/v2/filesTreeCache";
@@ -1680,7 +1680,11 @@ function AppNavigationBridge() {
       if (target.reason === "no-copy") {
         // The route names the repository, so the tab lists its saved chats
         // before this window has read the account list.
-        const tab = adeCloudProjectForTabId(target.accountProjectId, target.name?.trim() || "Project", target.projectKey);
+        // The repository's DAEX Cloud tab when one is open, under whichever id it has.
+        const tab = openAdeCloudTabFor(
+          useAppStore.getState().openRemoteProjectTabs,
+          adeCloudProjectForTabId(target.accountProjectId, target.name?.trim() || "Project", target.projectKey),
+        );
         const sessionId = target.sessionId?.trim();
         if (!sessionId || !target.savedCopy) {
           void useAppStore.getState().openAdeCloudProject(tab).catch(() => undefined);

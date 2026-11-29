@@ -15,6 +15,7 @@
 import type { OpenProjectBinding, RemoteOpenProjectBinding } from "../types/core";
 import { ADE_CLOUD_MACHINE_ID, ADE_CLOUD_NAME } from "../adeCloudMachine";
 import { savedChatsMachineKey } from "../cloudSavedChats";
+import { normalizeGitRemoteIdentity } from "../crossMachineHandoff";
 import { remoteProjectBindingKey } from "../projectIdentity";
 
 export { ADE_CLOUD_MACHINE_ID, ADE_CLOUD_NAME };
@@ -85,4 +86,58 @@ export function isAdeCloudTargetId(targetId: string | null | undefined): boolean
  */
 export function isAccountAnsweredPin(pin: OpenProjectBinding | null | undefined): boolean {
   return pin?.kind === "remote" && (pin.targetId === ADE_CLOUD_MACHINE_ID || savedChatsMachineKey(pin.targetId) != null);
+}
+
+/**
+ * The repository a DAEX Cloud tab shows: its origin, or the address in a
+ * `repo:<host>/<owner>/<name>` id. Null for any other tab.
+ */
+function adeCloudTabRepository(binding: OpenProjectBinding): string | null {
+  if (!isAdeCloudBinding(binding)) return null;
+  const id = adeCloudAccountProjectId(binding.projectId);
+  return normalizeGitRemoteIdentity(binding.gitOriginUrl ?? null)
+    ?? (id.startsWith("repo:") ? normalizeGitRemoteIdentity(id.slice("repo:".length)) : null);
+}
+
+/**
+ * The project of the DAEX Cloud tab already open for `project`'s repository,
+ * so one repository has one DAEX Cloud tab: a tab keyed `repo:<address>`
+ * before the account knew the repository and one keyed by its account
+ * project id are the same repository. `project` itself when none is open.
+ */
+export function openAdeCloudTabFor(
+  tabs: readonly RemoteOpenProjectBinding[],
+  project: AdeCloudBindingProject,
+): AdeCloudBindingProject {
+  const key = adeCloudBinding(project).key;
+  if (tabs.some((entry) => entry.key === key)) return project;
+  const repository = adeCloudTabRepository(adeCloudBinding(project));
+  const open = repository ? tabs.find((entry) => adeCloudTabRepository(entry) === repository) : undefined;
+  if (!open) return project;
+  return {
+    accountProjectId: open.projectId,
+    displayName: open.displayName,
+    gitOriginUrl: open.gitOriginUrl?.trim() || project.gitOriginUrl || null,
+    iconDataUrl: open.iconDataUrl ?? project.iconDataUrl ?? null,
+  };
+}
+
+/**
+ * Saved tabs with one DAEX Cloud tab per repository: a window that saved two
+ * (a `repo:` tab and an account project's) restores one. The tab in front
+ * stays, else the account project's, else the first. Other tabs are kept.
+ */
+export function oneAdeCloudTabPerRepository<T extends OpenProjectBinding>(tabs: readonly T[], frontKey: string | null): T[] {
+  const keep = new Map<string, T>();
+  for (const entry of tabs) {
+    const repository = adeCloudTabRepository(entry);
+    if (!repository) continue;
+    const kept = keep.get(repository);
+    const rank = (binding: T) => (binding.key === frontKey ? 2 : isAdeCloudBinding(binding) && adeCloudAccountProjectId(binding.projectId).startsWith("ap_") ? 1 : 0);
+    if (!kept || rank(entry) > rank(kept)) keep.set(repository, entry);
+  }
+  return tabs.filter((entry) => {
+    const repository = adeCloudTabRepository(entry);
+    return !repository || keep.get(repository) === entry;
+  });
 }
