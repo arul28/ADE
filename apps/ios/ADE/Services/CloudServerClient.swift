@@ -515,10 +515,12 @@ struct CloudServerClient {
   }
 
   /// The saved chats, newest first, one page at a time. `project` narrows
-  /// them to one repository (`github.com/owner/repo`).
-  func savedChatsPage(project: String? = nil, cursor: String? = nil, limit: Int = 200) async throws -> (chats: [CloudSavedChatRow], nextCursor: String?) {
+  /// them to one repository (`github.com/owner/repo`), `machine` to one
+  /// machine key.
+  func savedChatsPage(project: String? = nil, machine: String? = nil, cursor: String? = nil, limit: Int = 200) async throws -> (chats: [CloudSavedChatRow], nextCursor: String?) {
     var query = [URLQueryItem(name: "limit", value: String(limit))]
     if let project { query.append(URLQueryItem(name: "project", value: project)) }
+    if let machine { query.append(URLQueryItem(name: "machine", value: machine)) }
     if let cursor { query.append(URLQueryItem(name: "cursor", value: cursor)) }
     let page = try decode(ChatList.self, from: try await send("GET", "cloud/chats", query: query))
     return (page.chats, page.nextCursor.flatMap { nonEmptyTrimmed($0) })

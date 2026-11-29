@@ -5046,6 +5046,9 @@ final class SyncService: ObservableObject {
   /// The saved copies of the ADE Cloud computers' chats, from the account
   /// server: the rows a sleeping computer shows (`restingCloudMachines`).
   var cloudSavedChats: [CloudSavedChatRow] = []
+  /// Machine keys of computers that joined since the account's machine list
+  /// was read, for which that list was read again once (`readCloudServer`).
+  var cloudJoinedKeysAsked: Set<String> = []
   /// Lanes this phone deleted, each with the tick of its delete
   /// (`noteCloudLaneDeleted`): a saved-chats read that started before a
   /// delete leaves that lane out, and one that started after it decides.
@@ -10195,6 +10198,16 @@ final class SyncService: ObservableObject {
       accountNavigationInFlight = nil
     }
     return result
+  }
+
+  /// True when the phone is attached to this account machine now (the check
+  /// a navigation makes before it pairs).
+  func isAccountMachineCurrent(_ machine: AccountMachine) -> Bool {
+    syncAccountMachineNavigationIsCurrent(
+      targetDeviceId: syncNonEmpty(machine.deviceId),
+      activeHostIdentity: syncNonEmpty(activeHostProfile?.hostIdentity ?? activeHostProfile?.lastHostDeviceId),
+      connectionState: connectionState
+    )
   }
 
   private func performAccountMachineNavigation(
@@ -17594,7 +17607,8 @@ final class SyncService: ObservableObject {
     targetProjectRootPath: String? = nil,
     includeThreadComments: Bool = false,
     compactFirst: Bool? = nil,
-    cloudFiles: [CloudQueuedFile] = []
+    cloudFiles: [CloudQueuedFile] = [],
+    clientSendId: String? = nil
   ) async throws -> SyncChatMessageDelivery {
     // Auto-route to the session's foreign project (cross-project "quick look")
     // unless the caller already named a target explicitly (e.g. the hub
@@ -17602,8 +17616,11 @@ final class SyncService: ObservableObject {
     let scope = chatCommandScope(for: sessionId)
     // One id per send (`AgentChatSendArgs.clientSendId`): if this command is
     // delivered twice (the offline queue replaying it after a reconnect), the
-    // host writes the message once. Older hosts ignore the key.
-    var args: [String: Any] = ["sessionId": sessionId, "text": text, "clientSendId": UUID().uuidString]
+    // host writes the message once. Older hosts ignore the key. The composer
+    // passes its own: the account queue and Pricing v3's proof of the same
+    // message (`cloudNoteMessageSent`) must name it alike, or the server
+    // counts it twice.
+    var args: [String: Any] = ["sessionId": sessionId, "text": text, "clientSendId": clientSendId ?? UUID().uuidString]
     // The Chats page is one of ADE's own surfaces: a personal chat written
     // before profiles existed becomes an assistant chat when used from here
     // (`PersonalChatAssistantClaim` on the host). Project chats never carry it.

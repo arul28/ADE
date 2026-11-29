@@ -190,7 +190,8 @@ extension WorkSessionDestinationView {
             attachments: attachmentRefs.isEmpty ? nil : attachmentRefs,
             includeThreadComments: includeThreadComments,
             compactFirst: compactFirst,
-            cloudFiles: cloudFiles
+            cloudFiles: cloudFiles,
+            clientSendId: echoId
           )
         } catch is CloudChatFilesNeedLiveLink {
           // A sleeping ADE Cloud chat with files whose computer runs an older
@@ -208,7 +209,8 @@ extension WorkSessionDestinationView {
               text: text,
               attachments: liveRefs.isEmpty ? nil : liveRefs,
               includeThreadComments: includeThreadComments,
-              compactFirst: compactFirst
+              compactFirst: compactFirst,
+              clientSendId: echoId
             )
           } catch where workChatErrorIndicatesActiveTurn(error) {
             // The woken computer is mid-turn: steer, as below.
@@ -341,6 +343,21 @@ extension WorkSessionDestinationView {
       errorMessage = error.localizedDescription
       return false
     }
+  }
+
+  /// The chat's deleted ADE Cloud computer was replaced, and the new one
+  /// joined the account holding this chat: route reads and sends to it and
+  /// read its copy, in place. Waits for a send in flight to settle (the
+  /// `sending` change runs it again).
+  @MainActor
+  func followMovedCloudChat() async {
+    guard !sending, chatDestinationVisible,
+          let moved = syncService.cloudMovedChatContext(sessionId: sessionId, from: chatContext) else { return }
+    followedCloudChat = moved
+    registerChatCommandScope()
+    syncService.retainChatEventSubscription(sessionId: sessionId)
+    rebindThreadModelIfNeeded()
+    _ = try? await syncService.subscribeToChatEvents(sessionId: sessionId, requestSnapshot: true)
   }
 
   /// Pricing v3: a person sent this message from the chat's composer, so the
@@ -1581,8 +1598,8 @@ extension WorkSessionDestinationView {
     let ownership = personalChat
       ? nil
       : syncService.deeplinkOwnership(
-        fleetMachineKey: crossProjectContext?.machineKey,
-        projectId: crossProjectContext?.projectId
+        fleetMachineKey: chatContext?.machineKey,
+        projectId: chatContext?.projectId
       )
     // Another machine's lane is listed under a namespaced id. A link that
     // names its machine names the plain lane, as that machine knows it; one

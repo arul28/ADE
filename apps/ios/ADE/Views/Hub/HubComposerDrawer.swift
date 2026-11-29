@@ -1173,6 +1173,10 @@ struct HubInlineComposer: View {
       }
       WorkComposerPreferences.save(composerSelection)
       saveLastDestination(projectId: targetProjectId, laneId: workAutoCreateLaneSentinelId)
+      // Pricing v3: the opener is that chat's proof on a DAEX Cloud computer, as on Work's new chat.
+      if sessionMode == .chat {
+        cloudNoteOpeningMessageSent(machineKey: pickedMachineKey ?? syncService.focusedMachineKey, chatId: snapshot.chatSessionId, sync: syncService)
+      }
       ADEHaptics.success()
       busy = false
       collapse()
@@ -1302,6 +1306,7 @@ struct HubInlineComposer: View {
           targetProjectId: targetProjectId,
           targetProjectRootPath: targetProjectRootPath
         )
+        cloudNoteOpeningMessageSent(machineKey: pickedMachineKey ?? syncService.focusedMachineKey, chatId: summary.sessionId, sync: syncService)
       }
 
       // Persist the composer + destination so the next New Chat restores both.

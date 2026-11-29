@@ -1392,6 +1392,31 @@ final class ADETests: XCTestCase {
     XCTAssertNil(service.requestedPrNavigation)
   }
 
+  /// A chat link to a machine that isn't connected: the shared rule
+  /// (desktop and web `openOnMachineOrSavedCopy`) for its saved chats.
+  func testOwnedChatLinkUsesTheMachinesSavedChats() throws {
+    let copy = try JSONDecoder().decode(CloudSavedChatRow.self, from: Data(#"{"machineKey":"m","chatId":"c","laneId":"l"}"#.utf8))
+    func read(_ copy: CloudSavedChatRow?, deleted: Bool?, failed: Bool = false) -> CloudSavedChatLookup {
+      CloudSavedChatLookup(copy: copy, computerDeleted: deleted, failed: failed)
+    }
+    let cases: [(String, CloudSavedChatLookup, String?, OwnedLinkMachineStage, OwnedLinkSavedChatAnswer)] = [
+      ("deleted, saved: opens the copy before a pair", read(copy, deleted: true), "l", .notConnected, .openCopy),
+      ("deleted, not saved: gone, no pair", read(nil, deleted: true), nil, .notConnected, .gone),
+      ("deleted, saved with no lane: gone", read(copy, deleted: true), nil, .notListed, .gone),
+      ("live computer, saved: pairs first", read(copy, deleted: false), "l", .notConnected, .carryOn),
+      ("no row says, saved: pairs first", read(copy, deleted: nil), "l", .notConnected, .carryOn),
+      ("pair failed, saved: opens the copy", read(copy, deleted: false), "l", .pairFailed, .openCopy),
+      ("pair failed, not saved: today's sentence", read(nil, deleted: false), nil, .pairFailed, .carryOn),
+      ("pair failed, read failed: today's sentence", read(nil, deleted: nil, failed: true), nil, .pairFailed, .carryOn),
+      ("not listed, saved: opens the copy", read(copy, deleted: nil), "l", .notListed, .openCopy),
+      ("not listed, read failed: couldn't check", read(nil, deleted: nil, failed: true), nil, .notListed, .couldNotCheck),
+      ("not listed, nothing saved: today's sentence", read(nil, deleted: nil), nil, .notListed, .carryOn),
+    ]
+    for (name, lookup, laneId, stage, expected) in cases {
+      XCTAssertEqual(ownedLinkSavedChatAnswer(lookup, copyLaneId: laneId, stage: stage), expected, name)
+    }
+  }
+
   @MainActor
   func testDeepLinkRouterRequestsPrNavigationByNumberWhenSnapshotMisses() throws {
     let previousShared = SyncService.shared

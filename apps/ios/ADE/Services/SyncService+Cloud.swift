@@ -957,12 +957,42 @@ extension SyncService {
     })
   }
 
+  /// What one machine's saved chats say about a chat a link names (reads
+  /// only, no wake): the chat's saved copy, and the server's own answer about
+  /// the machine's computer from the first row that names one. Up to 3 pages
+  /// of 200, stopping at the chat. The cached `cloudSavedChats` may not be
+  /// read yet on a cold start from a link, so this asks the server itself.
+  func cloudSavedChatLookup(machineKey: String, chatId: String) async -> CloudSavedChatLookup {
+    guard let client = await cloudServerClient() else { return CloudSavedChatLookup(copy: nil, computerDeleted: nil, failed: true) }
+    var copy: CloudSavedChatRow?
+    var computerDeleted: Bool?
+    var cursor: String?
+    do {
+      for _ in 0..<3 {
+        let page = try await client.savedChatsPage(machine: machineKey, cursor: cursor)
+        for row in page.chats {
+          if computerDeleted == nil, let computer = row.computer { computerDeleted = computer.isDeleted }
+          if copy == nil, row.chatId == chatId { copy = row }
+        }
+        guard copy == nil, let next = page.nextCursor, next != cursor else { break }
+        cursor = next
+      }
+    } catch CloudServerClient.Failure.noAccess {
+      return CloudSavedChatLookup(copy: nil, computerDeleted: nil, failed: false)
+    } catch {
+      cloudServerLog.error("cloud_server read=chats machine failed error=\(String(describing: error), privacy: .public)")
+      return CloudSavedChatLookup(copy: nil, computerDeleted: nil, failed: true)
+    }
+    return CloudSavedChatLookup(copy: copy, computerDeleted: computerDeleted, failed: false)
+  }
+
   /// Forgets the last account's ADE Cloud computers and saved chats (an
   /// account change), so the next account reads its own at once.
   func clearCloudServerCache() {
     cloudServerReadTask?.cancel()
     cloudServerReadTask = nil
     cloudServerReadAt = nil
+    cloudJoinedKeysAsked = []
     cloudServerReadFinished = false
     cloudServerLastReadFailed = false
     cloudServerInstances = []
@@ -1102,6 +1132,17 @@ extension SyncService {
          cloudServerInstance(fleetKey: focusedKey) == nil,
          AccountService.shared.machine(forFleetKey: focusedKey) != nil {
         Task { await AccountService.shared.loadMachines() }
+      }
+      // A computer joined the account since its machine list was read (a
+      // queue's new computer for a deleted one's lane): without that list its
+      // chats read as a deleted computer's. Read it again, once per computer.
+      let account = AccountService.shared
+      if account.machinesState == .loaded {
+        let joined = cloudJoinedMachineKeys(kept, accountMachineKeys: account.machines.map(\.machineKey)).subtracting(cloudJoinedKeysAsked)
+        if !joined.isEmpty {
+          cloudJoinedKeysAsked.formUnion(joined)
+          Task { await AccountService.shared.loadMachines() }
+        }
       }
     }
     if let chats {
@@ -1443,6 +1484,21 @@ extension SyncService {
   func isCloudFleetKey(_ fleetKey: String?) -> Bool {
     guard let fleetKey else { return false }
     return cloudMachineFleetKeys.contains(fleetKey) || fleetKey.hasPrefix(ADECloudMachine.savedFleetKeyPrefix)
+  }
+
+  /// An open chat of a deleted computer, once the computer that took its lane
+  /// joined the account: the same chat on that computer (`cloudMovedSavedChat`).
+  /// Nil for any other chat.
+  func cloudMovedChatContext(sessionId: String, from context: WorkChatCrossProjectContext?) -> WorkChatCrossProjectContext? {
+    guard let context, let fleetKey = context.machineKey,
+          fleetKey.hasPrefix(ADECloudMachine.savedFleetKeyPrefix),
+          let savedKey = cloudAccountMachineKey(fleetKey: fleetKey) else { return nil }
+    var deviceIds: [String: String] = [:]
+    for machine in AccountService.shared.machines {
+      if let deviceId = nonEmptyTrimmed(machine.deviceId) { deviceIds[machine.machineKey.lowercased()] = deviceId }
+    }
+    guard let moved = cloudMovedSavedChat(chatId: sessionId, savedAccountKey: savedKey, chats: cloudSavedChats, deviceIdByMachineKey: deviceIds) else { return nil }
+    return WorkChatCrossProjectContext(projectId: moved.projectId, projectRootPath: moved.projectRoot, displayName: context.displayName, machineKey: HiddenMachineStore.fleetKey(deviceId: moved.deviceId))
   }
 
   /// The computer a message to this account machine key's chat goes to: its

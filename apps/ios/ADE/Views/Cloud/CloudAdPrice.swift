@@ -471,6 +471,15 @@ func cloudHeldPhoneId(sessionId: String, named: String?, phoneOn: Bool, status: 
   }
 }
 
+/// A new chat's opening message a person sent from a new-chat screen (Work's
+/// or the Hub's) that sends it itself: that chat's proof when it runs on a
+/// DAEX Cloud computer (`machineKey`, the picked machine). An opener left for
+/// the chat screen counts there; a DAEX Cloud launch counts on the server.
+@MainActor func cloudNoteOpeningMessageSent(machineKey: String?, chatId: String, sync: SyncService) {
+  guard sync.isCloudFleetKey(machineKey), let instanceId = sync.cloudServerInstance(fleetKey: machineKey)?.id else { return }
+  cloudNoteMessageSent(instanceId: instanceId, sessionId: chatId, messageId: "\(chatId):opening")
+}
+
 // MARK: - What still runs at 0 credits
 
 /// What a start or a wake on ADE Cloud runs on, as far as the phone knows.

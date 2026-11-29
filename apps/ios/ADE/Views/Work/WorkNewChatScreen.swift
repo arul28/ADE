@@ -1041,9 +1041,7 @@ struct WorkNewChatScreen: View {
   /// chat runs on a DAEX Cloud computer. Only where this screen sends the
   /// opener itself: an opener left for the chat screen counts there.
   private func noteOpeningMessageSent(chatId: String) {
-    let machineKey = selectedMachineKey ?? syncService.focusedMachineKey
-    guard syncService.isCloudFleetKey(machineKey), let instanceId = syncService.cloudServerInstance(fleetKey: machineKey)?.id else { return }
-    cloudNoteMessageSent(instanceId: instanceId, sessionId: chatId, messageId: "\(chatId):opening")
+    cloudNoteOpeningMessageSent(machineKey: selectedMachineKey ?? syncService.focusedMachineKey, chatId: chatId, sync: syncService)
   }
 
   private var screenBody: some View {
