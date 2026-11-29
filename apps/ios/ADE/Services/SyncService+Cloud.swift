@@ -957,6 +957,35 @@ extension SyncService {
     })
   }
 
+  /// What one machine's saved chats say about a chat a link names (reads
+  /// only, no wake): the chat's saved copy, and the server's own answer about
+  /// the machine's computer from the first row that names one. Up to 3 pages
+  /// of 200, stopping at the chat. The cached `cloudSavedChats` may not be
+  /// read yet on a cold start from a link, so this asks the server itself.
+  func cloudSavedChatLookup(machineKey: String, chatId: String) async -> CloudSavedChatLookup {
+    guard let client = await cloudServerClient() else { return CloudSavedChatLookup(copy: nil, computerDeleted: nil, failed: true) }
+    var copy: CloudSavedChatRow?
+    var computerDeleted: Bool?
+    var cursor: String?
+    do {
+      for _ in 0..<3 {
+        let page = try await client.savedChatsPage(machine: machineKey, cursor: cursor)
+        for row in page.chats {
+          if computerDeleted == nil, let computer = row.computer { computerDeleted = computer.isDeleted }
+          if copy == nil, row.chatId == chatId { copy = row }
+        }
+        guard copy == nil, let next = page.nextCursor, next != cursor else { break }
+        cursor = next
+      }
+    } catch CloudServerClient.Failure.noAccess {
+      return CloudSavedChatLookup(copy: nil, computerDeleted: nil, failed: false)
+    } catch {
+      cloudServerLog.error("cloud_server read=chats machine failed error=\(String(describing: error), privacy: .public)")
+      return CloudSavedChatLookup(copy: nil, computerDeleted: nil, failed: true)
+    }
+    return CloudSavedChatLookup(copy: copy, computerDeleted: computerDeleted, failed: false)
+  }
+
   /// Forgets the last account's ADE Cloud computers and saved chats (an
   /// account change), so the next account reads its own at once.
   func clearCloudServerCache() {

@@ -10200,6 +10200,16 @@ final class SyncService: ObservableObject {
     return result
   }
 
+  /// True when the phone is attached to this account machine now (the check
+  /// a navigation makes before it pairs).
+  func isAccountMachineCurrent(_ machine: AccountMachine) -> Bool {
+    syncAccountMachineNavigationIsCurrent(
+      targetDeviceId: syncNonEmpty(machine.deviceId),
+      activeHostIdentity: syncNonEmpty(activeHostProfile?.hostIdentity ?? activeHostProfile?.lastHostDeviceId),
+      connectionState: connectionState
+    )
+  }
+
   private func performAccountMachineNavigation(
     _ machineKey: String,
     promptToWake: Bool

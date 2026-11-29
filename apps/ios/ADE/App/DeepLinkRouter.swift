@@ -9,6 +9,63 @@ import Foundation
 /// because push notifications use them to disambiguate duplicate PR numbers.
 ///
 /// Kept intentionally tiny — the heavy lifting lives in the individual tabs.
+/// What one machine's saved chats say about a chat a link names
+/// (`SyncService.cloudSavedChatLookup`).
+struct CloudSavedChatLookup {
+  let copy: CloudSavedChatRow?
+  /// The server's own answer about the machine's computer: true deleted,
+  /// false when it exists or no DAEX Cloud computer saved the chats, nil when
+  /// no row says.
+  let computerDeleted: Bool?
+  /// The read itself failed (the network, the server).
+  let failed: Bool
+}
+
+/// Where a chat link stands with its machine, for `ownedLinkSavedChatAnswer`.
+enum OwnedLinkMachineStage {
+  /// In the account list but not the machine the phone is on: before the pair.
+  case notConnected
+  /// Not in the account list.
+  case notListed
+  /// The pair failed (offline, unreachable, Not now).
+  case pairFailed
+}
+
+enum OwnedLinkSavedChatAnswer: Equatable {
+  /// Open the chat from its saved copy (its resting or deleted banner).
+  case openCopy
+  /// "The computer this ran on is no longer on your DAEX account…"
+  case gone
+  /// "DAEX couldn't check the computer this link is from…"
+  case couldNotCheck
+  /// Pair, or say today's sentence after a failed pair.
+  case carryOn
+}
+
+/// The rule the desktop and the web share (`savedChatRoute.ts`,
+/// `openOnMachineOrSavedCopy`) for a chat link whose machine isn't connected:
+/// a computer the saved chats name deleted opens the saved copy or says it is
+/// gone, and nothing pairs; a machine missing from the account list, or a
+/// failed pair, opens a saved copy when there is one. `copyLaneId` is the
+/// copy's lane (or the link's); a copy with no lane can't open.
+func ownedLinkSavedChatAnswer(_ read: CloudSavedChatLookup, copyLaneId: String?, stage: OwnedLinkMachineStage) -> OwnedLinkSavedChatAnswer {
+  let canOpen = read.copy != nil && copyLaneId != nil
+  if read.computerDeleted == true { return canOpen ? .openCopy : .gone }
+  if stage == .notConnected { return .carryOn }
+  if canOpen { return .openCopy }
+  // Never "isn't in your account" when the read failed: it may be the person's own deleted computer.
+  if stage == .notListed, read.failed { return .couldNotCheck }
+  return .carryOn
+}
+
+/// The account project a saved chat belongs to: its `projectKey`
+/// (`github.com/owner/name`) is the project's `repoKey` (`repo:github.com/owner/name`) or one of its aliases.
+func savedChatAccountProject(_ projectKey: String?, in projects: [AccountProject]) -> AccountProject? {
+  guard let key = projectKey?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), !key.isEmpty else { return nil }
+  let repoKey = "repo:\(key)"
+  return projects.first { $0.repoKey.lowercased() == repoKey || $0.aliases.contains { $0.lowercased() == repoKey } }
+}
+
 @MainActor
 final class DeepLinkRouter {
   static let shared = DeepLinkRouter()
@@ -587,7 +644,7 @@ final class DeepLinkRouter {
         postSession(owner.accountMachineKey, nil)
         return
       }
-      routeOwned(owner) { project in
+      routeOwned(owner, savedChat: (sessionId: sessionId, laneId: scope.laneId)) { project in
         postSession(owner.accountMachineKey, project.displayName)
       }
     }
@@ -686,15 +743,18 @@ final class DeepLinkRouter {
   /// for the item itself. Reuses the Activity path for the machine: the same
   /// connect, the same Wake & open card for a sleeping Mac. Every failure lands
   /// on the Hub with one line saying why, in desktop's words.
+  /// `savedChat`: the chat a session link opens, so a machine that is gone
+  /// can still open its saved copy. Lane and PR links pass none.
   private func routeOwned(
     _ ownership: ADEDeeplinkOwnership,
+    savedChat: (sessionId: String, laneId: String?)? = nil,
     open: @escaping @MainActor (MobileProjectSummary) -> Void
   ) {
     routedCount += 1
     ownedLinkTask?.cancel()
     ownedLinkTask = Task { @MainActor [weak self] in
       guard let self else { return }
-      await self.performOwnedRoute(ownership, open: open)
+      await self.performOwnedRoute(ownership, savedChat: savedChat, open: open)
     }
   }
 
@@ -792,8 +852,44 @@ final class DeepLinkRouter {
     }
   }
 
+  /// Opens a chat's saved copy, from the Hub or any tab, with its resting or
+  /// deleted banner. The fleet lists the saved rows as a resting DAEX Cloud
+  /// machine: once it does (at most 5 s), the chat opens there the way an
+  /// outside link to another machine's chat does. Otherwise Work opens it on
+  /// the chat's account project, as Activity's kept-lane open does.
+  private func openSavedChatCopy(_ copy: CloudSavedChatRow, laneId: String, sync: SyncService) async {
+    let request = WorkSessionNavigationRequest(
+      sessionId: copy.chatId,
+      laneId: workRemoteLaneId(machineKey: sync.cloudFleetKey(accountMachineKey: copy.machineKey), laneId: laneId),
+      origin: .external
+    )
+    let listedBy = Date().addingTimeInterval(5)
+    while sync.fleetChatTarget(for: request) == nil, Date() < listedBy {
+      try? await Task.sleep(nanoseconds: 250_000_000)
+      guard !Task.isCancelled else { return }
+    }
+    if sync.fleetChatTarget(for: request) != nil {
+      sync.requestedWorkSessionNavigation = request
+      return
+    }
+    if sync.activeProjectId == nil {
+      // No computer's project is open, so the Hub can't hand over to Work:
+      // open the chat's account project first, as its Hub card does.
+      let store = AccountProjectStore.shared
+      if !store.hasList { await store.refresh() }
+      guard !Task.isCancelled else { return }
+      guard let accountProject = savedChatAccountProject(copy.projectKey, in: store.liveProjects) else {
+        sync.landOnHub(notice: "\(Brand.name) couldn't find this chat's repository in your account, so it can't show the saved chat.")
+        return
+      }
+      sync.openAccountProjectScope(accountProject.id)
+    }
+    KeptCloudLane.openChat(copy, laneId: laneId, sync: sync)
+  }
+
   private func performOwnedRoute(
     _ ownership: ADEDeeplinkOwnership,
+    savedChat: (sessionId: String, laneId: String?)? = nil,
     open: @MainActor (MobileProjectSummary) -> Void
   ) async {
     guard let sync = SyncService.shared else { return }
@@ -816,17 +912,45 @@ final class DeepLinkRouter {
       guard !Task.isCancelled else { return }
       owner = machine()
     }
+    // A chat link to a machine that isn't connected reads that machine's saved
+    // chats first (one read, reused after a failed pair): a deleted DAEX Cloud
+    // computer's chat opens from its saved copy, and nothing pairs.
+    var savedRead: CloudSavedChatLookup?
+    /// True when the saved chats answered the link (opened the copy or said why not).
+    func answeredFromSavedChats(_ stage: OwnedLinkMachineStage) async -> Bool {
+      guard let savedChat, account.isSignedIn else { return false }
+      if savedRead == nil {
+        savedRead = await sync.cloudSavedChatLookup(machineKey: ownership.accountMachineKey, chatId: savedChat.sessionId)
+      }
+      guard !Task.isCancelled, let read = savedRead else { return true }
+      let laneId = read.copy?.laneId ?? savedChat.laneId
+      switch ownedLinkSavedChatAnswer(read, copyLaneId: laneId, stage: stage) {
+      case .openCopy:
+        guard let copy = read.copy, let laneId else { return false }
+        await openSavedChatCopy(copy, laneId: laneId, sync: sync)
+      case .gone:
+        sync.landOnHub(notice: "The computer this ran on is no longer on your \(Brand.name) account, so it can't be opened.")
+      case .couldNotCheck:
+        sync.landOnHub(notice: "\(Brand.name) couldn't check the computer this link is from. Try again in a moment.")
+      case .carryOn:
+        return false
+      }
+      return true
+    }
     guard let owner else {
+      if await answeredFromSavedChats(.notListed) { return }
       sync.landOnHub(notice: account.isSignedIn
         ? "This link is from a computer that isn't in your \(Brand.name) account."
         : "Sign in to \(Brand.name) to open this link.")
       return
     }
     let machineName = owner.displayName
+    if !sync.isAccountMachineCurrent(owner), await answeredFromSavedChats(.notConnected) { return }
 
     let reached = await sync.ensureAccountMachineForNavigation(ownership.accountMachineKey)
     guard !Task.isCancelled else { return }
     guard reached else {
+      if await answeredFromSavedChats(.pairFailed) { return }
       let online = machine()?.online ?? owner.online
       sync.landOnHub(notice: online
         ? "\(Brand.name) could not reach \(machineName)."
