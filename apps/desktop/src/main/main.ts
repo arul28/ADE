@@ -7779,11 +7779,45 @@ app.whenReady().then(async () => {
       return;
     }
     if (!alert.sessionId) return;
+    // This computer's brain announced it, so the chat is in one of this
+    // computer's projects: open it there, not in whatever project the front
+    // window shows (whose copy does not have it).
+    const projectRoot = localDesktopAlertProjectRoot(alert);
     handleDeeplinkUrl(
       buildDeeplink({ kind: "session", sessionId: alert.sessionId }, { form: "ade" }),
       "notification:attention",
-      dispatchOrQueueAppNavigationRequest,
+      (request) => {
+        if (!projectRoot) {
+          dispatchOrQueueAppNavigationRequest(request);
+          return;
+        }
+        const inFrontWindow = (error: unknown) => {
+          logMachineEvent("warn", "attention.desktop_alert_project_open_failed", {
+            error: error instanceof Error ? error.message : String(error),
+          });
+          dispatchOrQueueAppNavigationRequest(request);
+        };
+        void deliverAppNavigationToProject(projectRoot, request)
+          .then((delivered) => { if (!delivered.ok) inFrontWindow(delivered.message); }, inFrontWindow);
+      },
+      // One line per click: the link names only the chat id.
+      (event, fields) => logMachineEvent(event.endsWith("_failed") ? "warn" : "info", event, { ...fields, projectFound: projectRoot !== null }),
     );
+  };
+  /**
+   * The project folder of a chat this computer's brain announced: the folder
+   * the alert names when it is on disk, else (an older brain) the project its
+   * id names here. Null when neither is one of this computer's projects.
+   */
+  const localDesktopAlertProjectRoot = (alert: DesktopAlert): string | null => {
+    const named = alert.projectRoot?.trim();
+    if (named && fs.existsSync(named)) return named;
+    for (const projectId of [alert.projectId, alert.canonicalProjectId]) {
+      const id = projectId?.trim();
+      const root = id ? resolveLinkProjectRoot(id, named ?? null) : null;
+      if (root) return root;
+    }
+    return null;
   };
   const desktopAlertPresenter = createDesktopAlertPresenter({
     isSupported: () => Notification.isSupported(),
@@ -10611,6 +10645,29 @@ app.whenReady().then(async () => {
     }
   };
 
+  /** One of this computer's projects for a link's project id or folder, or null when it has none. */
+  const resolveLinkProjectRoot = (projectId: string, projectRoot: string | null): string | null =>
+    resolveLocalProjectRoot(projectId, projectRoot, {
+      candidates: () => [
+        ...[...projectContexts.entries()]
+          .map(([root, context]) => ({ root, projectId: context.projectId })),
+        ...readLocalRecentProjects()
+          .map(inspectRecentProject)
+          // A remote recent has no local project id, and its root path
+          // names a directory on the OTHER machine — resolving a local
+          // destination against it would be a wrong answer, not a match.
+          .filter((entry): entry is typeof entry & { projectId: string } =>
+            typeof entry.projectId === "string" && entry.projectId.length > 0)
+          .map((entry) => ({
+            root: entry.summary.rootPath,
+            projectId: entry.projectId,
+          })),
+        ...registeredLinkProjects(),
+      ],
+      pathsEqual,
+      deriveProjectId,
+    });
+
   /**
    * A lane link that names a computer this desktop isn't connected to, for a
    * lane the account keeps without a computer (an ADE Cloud lane that was
@@ -10687,27 +10744,7 @@ app.whenReady().then(async () => {
       const handledByOwner = await dispatchOwnerAwareNavigation(request, {
         getLocalMachineKey: () =>
           ipcBridge?.getLocalMachineIdentity().machineKey ?? "",
-        resolveLocalProjectRoot: (projectId, projectRoot) =>
-          resolveLocalProjectRoot(projectId, projectRoot, {
-            candidates: () => [
-              ...[...projectContexts.entries()]
-                .map(([root, context]) => ({ root, projectId: context.projectId })),
-              ...readLocalRecentProjects()
-                .map(inspectRecentProject)
-                // A remote recent has no local project id, and its root path
-                // names a directory on the OTHER machine — resolving a local
-                // destination against it would be a wrong answer, not a match.
-                .filter((entry): entry is typeof entry & { projectId: string } =>
-                  typeof entry.projectId === "string" && entry.projectId.length > 0)
-                .map((entry) => ({
-                  root: entry.summary.rootPath,
-                  projectId: entry.projectId,
-                })),
-              ...registeredLinkProjects(),
-            ],
-            pathsEqual,
-            deriveProjectId,
-          }),
+        resolveLocalProjectRoot: resolveLinkProjectRoot,
         deliverLocal: async (projectRoot, ownedRequest) => {
           const delivered = await deliverAppNavigationToProject(
             projectRoot,
