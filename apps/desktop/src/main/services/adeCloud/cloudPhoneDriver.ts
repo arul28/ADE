@@ -171,6 +171,19 @@ export type CloudPhoneDriver = {
   buildLog?(account: string | null, job: string): Promise<CloudPhoneBuildLog>;
 };
 
+/**
+ * Env values for a launch: `KEY=VALUE`, several split by spaces, commas or
+ * lines (a value may hold them too, until the next `KEY=`).
+ */
+export function envValues(text: string | undefined): Record<string, string> {
+  const values: Record<string, string> = {};
+  for (const part of (text ?? "").trim().split(/[\s,]+(?=[A-Za-z_][A-Za-z0-9_]*=)/)) {
+    const eq = part.indexOf("=");
+    if (eq > 0) values[part.slice(0, eq).trim()] = part.slice(eq + 1).trim();
+  }
+  return values;
+}
+
 export const textAnswer = (text: string, failed = false): CloudPhoneToolAnswer => ({ text: withoutPhoneProviderNames(text), failed, links: [], images: [], stopNotice: null });
 
 /** Answers one after another as one: their text in order, failed when any failed, the latest stop notice. */

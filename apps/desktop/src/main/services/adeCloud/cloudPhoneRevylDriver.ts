@@ -16,6 +16,7 @@ import { CLOUD_PHONE_PROVIDERS, type CloudPhoneBuildNeed } from "../../../../../
 import {
   CloudPhoneError,
   CloudPhoneGoneError,
+  envValues,
   sleep,
   textAnswer,
   type CloudPhoneBuilt,
@@ -119,19 +120,6 @@ const CONTENT_SIZE_CODES: Readonly<Record<string, string>> = {
   "accessibility-medium": "ax-m", "accessibility-large": "ax-l", "accessibility-extra-large": "ax-xl",
   "accessibility-extra-extra-large": "ax-xxl", "accessibility-extra-extra-extra-large": "ax-xxxl",
 };
-
-/**
- * Env values for a launch: `KEY=VALUE`, several split by spaces, commas or
- * lines (a value may hold them too, until the next `KEY=`).
- */
-function envValues(text: string | undefined): Record<string, string> {
-  const values: Record<string, string> = {};
-  for (const part of (text ?? "").trim().split(/[\s,]+(?=[A-Za-z_][A-Za-z0-9_]*=)/)) {
-    const eq = part.indexOf("=");
-    if (eq > 0) values[part.slice(0, eq).trim()] = part.slice(eq + 1).trim();
-  }
-  return values;
-}
 
 const videoExtension = (bytes: Buffer): "mp4" | "mov" => (bytes.toString("latin1", 4, 10) === "ftypqt" ? "mov" : "mp4");
 
