@@ -359,6 +359,11 @@ type CrossMachineFreshness = {
   reconnectingMachineIds: readonly string[];
 };
 
+/** When a machine's slice was last filled from a kept copy, or null. For the store's own publish rule. */
+export function sliceRestoredAt(machineId: string): number | null {
+  return useCrossMachineFreshnessStore.getState().restoredAtByMachineId[machineId] ?? null;
+}
+
 /** The union's freshness marks, for a list that shows other machines' rows. */
 export function useCrossMachineFreshness(): CrossMachineFreshness {
   const restoredAtByMachineId = useCrossMachineFreshnessStore((state) => state.restoredAtByMachineId);

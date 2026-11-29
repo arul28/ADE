@@ -41,7 +41,7 @@ import {
   startCrossMachineLaneSync,
   useCrossMachineLaneUnion,
 } from "./crossMachineLanes";
-import { forgetKeptSlices } from "./crossMachineLaneMemory";
+import { forgetKeptSlices, markSlicesRestored, resetSliceFreshness } from "./crossMachineLaneMemory";
 
 const originalAde = globalThis.window.ade;
 
@@ -310,6 +310,35 @@ describe("offline machines stay in the sidebar, dimmed", () => {
     const entry = useAppStore.getState().crossMachineLanesByMachineId["target-studio"];
     expect(entry.error).toContain("timed out");
     expect(entry.lanes.map((lane) => lane.id)).toEqual(["lane-foreign"]);
+  });
+
+  it("a held stamp still confirms a restored slice at once, and reaches the next publish", () => {
+    vi.useFakeTimers();
+    const read = { machineId: "target-studio", machineName: "Mac Studio (12)", online: true, lanes: [makeLane()] };
+    vi.setSystemTime(new Date("2026-07-27T10:00:00Z"));
+    useAppStore.getState().mergeCrossMachineLanes(read);
+    const lanes = useAppStore.getState().crossMachineLanesByMachineId["target-studio"].lanes;
+
+    // Filled from a kept copy two seconds later: the next lane read confirms
+    // it, though it brings no other news and its stamp is seconds old.
+    const restoredAt = new Date("2026-07-27T10:00:02Z").getTime();
+    markSlicesRestored(["target-studio"], restoredAt);
+    try {
+      vi.setSystemTime(new Date("2026-07-27T10:00:05Z"));
+      useAppStore.getState().mergeCrossMachineLanes({ ...read, lanes });
+      expect(useAppStore.getState().crossMachineLanesByMachineId["target-studio"].lanesSyncedAtMs).toBeGreaterThanOrEqual(restoredAt);
+    } finally {
+      resetSliceFreshness();
+    }
+
+    // A later read publishes nothing; when the machine then drops, its slice
+    // says when it was really last read, not when it last published.
+    const lastRead = new Date("2026-07-27T10:00:40Z");
+    vi.setSystemTime(lastRead);
+    useAppStore.getState().mergeCrossMachineLanes({ ...read, lanes });
+    vi.setSystemTime(new Date("2026-07-27T10:00:41Z"));
+    useAppStore.getState().mergeCrossMachineLanes({ machineId: "target-studio", machineName: "Mac Studio (12)", online: false });
+    expect(useAppStore.getState().crossMachineLanesByMachineId["target-studio"].lastSyncedAtMs).toBe(lastRead.getTime());
   });
 
   it("keeps identity stable when nothing changed, so selectors don't re-render", () => {

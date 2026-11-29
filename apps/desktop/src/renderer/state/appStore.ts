@@ -49,6 +49,7 @@ import {
 } from "./persistedLaneCache";
 import { isAccountOwnedCopyKey, isReadStillOwned, registerAccountOwnedCache } from "./accountOwnedCaches";
 import { accountReadStamp, sameReadStamp, type AccountReadStamp } from "./accountScopedStorage";
+import { sliceRestoredAt } from "./crossMachineLaneMemory";
 import { getAiStatusCached, invalidateAiDiscoveryCache } from "../lib/aiDiscoveryCache";
 import { hasConfiguredAiProvider } from "../lib/aiProviderStatus";
 import { getKeybindingsCoalesced, listLaneSnapshotsCoalesced, listLanesCoalesced } from "../lib/laneReadCache";
@@ -2551,6 +2552,9 @@ function transitionFailureState(
 const CROSS_MACHINE_SYNC_STAMP_PUBLISH_MS = 60_000;
 
 const createAppState: StateCreator<AppState> = (set, get) => {
+  // The sync stamps of reads that published nothing (`CROSS_MACHINE_SYNC_STAMP_PUBLISH_MS`),
+  // so the next publish of that machine's slice carries when it was really last read.
+  const unpublishedSyncStamps = new Map<string, { lastSyncedAtMs: number | null; lanesSyncedAtMs: number | null }>();
   let warmupTimer: number | null = null;
   /** Monotonic counter incremented before each lane refresh request.
    *  Slower responses whose token doesn't match the latest value are discarded. */
@@ -3238,6 +3242,7 @@ const createAppState: StateCreator<AppState> = (set, get) => {
       const priorError = reconnected ? null : previous?.error ?? null;
       const priorFailedReads = reconnected ? 0 : previous?.failedReads ?? 0;
       const computerGone = entry.computerGone !== undefined ? entry.computerGone : previous?.computerGone === true;
+      const heldStamps = previous ? unpublishedSyncStamps.get(machineId) : undefined;
       const next: CrossMachineMachineLanes = {
         machineId,
         machineName: entry.machineName.trim() || previous?.machineName || machineId,
@@ -3254,10 +3259,10 @@ const createAppState: StateCreator<AppState> = (set, get) => {
         lastSyncedAtMs:
           entry.lanes || entry.sessions || entry.prs
             ? Date.now()
-            : previous?.lastSyncedAtMs ?? null,
+            : heldStamps?.lastSyncedAtMs ?? previous?.lastSyncedAtMs ?? null,
         // Lane-specific on purpose: only an actual lane read advances this, so a
         // sessions-only or PR-only merge cannot pass itself off as a lane read.
-        lanesSyncedAtMs: entry.lanes ? Date.now() : previous?.lanesSyncedAtMs ?? null,
+        lanesSyncedAtMs: entry.lanes ? Date.now() : heldStamps?.lanesSyncedAtMs ?? previous?.lanesSyncedAtMs ?? null,
         error: entry.error !== undefined ? entry.error : priorError,
         failedReads: entry.error === undefined
           ? priorFailedReads
@@ -3285,9 +3290,21 @@ const createAppState: StateCreator<AppState> = (set, get) => {
         && previous.error === next.error
         && (previous.failedReads ?? 0) === next.failedReads
       );
-      if (sliceUnchanged && !intendedChanged) return prev;
+      // The first lane read after a slice was filled from a kept copy confirms
+      // it (`sliceUnconfirmed`): that stamp publishes at once, whatever its age.
+      const restoredAt = sliceRestoredAt(machineId);
+      const confirmsRestored = restoredAt != null
+        && (previous?.lanesSyncedAtMs ?? 0) < restoredAt
+        && (next.lanesSyncedAtMs ?? 0) >= restoredAt;
+      const sliceHeld = Boolean(sliceUnchanged) && !confirmsRestored;
+      if (sliceHeld) {
+        unpublishedSyncStamps.set(machineId, { lastSyncedAtMs: next.lastSyncedAtMs, lanesSyncedAtMs: next.lanesSyncedAtMs });
+      } else {
+        unpublishedSyncStamps.delete(machineId);
+      }
+      if (sliceHeld && !intendedChanged) return prev;
       return {
-        ...(sliceUnchanged
+        ...(sliceHeld
           ? {}
           : {
               crossMachineLanesByMachineId: {
