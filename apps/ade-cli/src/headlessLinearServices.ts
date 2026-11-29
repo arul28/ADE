@@ -670,9 +670,9 @@ async function readGitOriginAsync(projectRoot: string, logger?: Pick<Logger, "wa
 }
 
 /**
- * The origin git last named for each project folder. A git
- * that failed or timed out says nothing about the remote, so this stands until
- * git answers again.
+ * The origin git last named for each project folder. A git that failed or
+ * timed out says nothing about the remote, so this stands until git answers
+ * again.
  */
 const lastKnownOriginByRepo = new Map<string, string>();
 const LAST_KNOWN_ORIGINS_MAX = 64;
@@ -680,10 +680,10 @@ const originReadFailureWarned = new Set<string>();
 
 /**
  * Where the origin URL came from:
- * - `known`: the git config file named a GitHub URL, or git answered (with an
- *   origin, or saying there is none).
- * - not `known`: git failed or timed out and nothing was known before; `url` is
- *   then whatever the config file says (it may be an `insteadOf` alias), or null.
+ * - `known`: git answered (with an origin, or saying there is none), or it
+ *   could not and the config file or the last answer named a GitHub URL.
+ * - not `known`: git could not answer and neither names one; `url` is then
+ *   whatever the config file says (an `insteadOf` alias, say), or null.
  */
 type GitOriginRead = { url: string | null; known: boolean };
 
@@ -693,67 +693,20 @@ function gitSaysNoOrigin(result: { exitCode: number; stderr: string; timedOut?: 
 }
 
 /**
- * True when one of the repository's config files pulls in another
- * (`[include]`, `[includeIf "…"]`). `readOriginUrlFromGitConfig` reads the
- * files alone, so an included file that sets the origin would go unseen there.
- */
-function gitConfigHasIncludes(projectRoot: string): boolean {
-  const files: string[] = [];
-  try {
-    const dotGit = path.join(projectRoot, ".git");
-    const stat = fs.statSync(dotGit, { throwIfNoEntry: false });
-    let gitDir: string | null = null;
-    if (stat?.isDirectory()) gitDir = dotGit;
-    else if (stat?.isFile()) {
-      const pointer = /^gitdir:\s*(.+)$/im.exec(fs.readFileSync(dotGit, "utf8"))?.[1]?.trim();
-      if (pointer) gitDir = path.resolve(projectRoot, pointer);
-    }
-    if (!gitDir) return false;
-    const commonDirFile = path.join(gitDir, "commondir");
-    const commonDir = fs.statSync(commonDirFile, { throwIfNoEntry: false })?.isFile()
-      ? path.resolve(gitDir, fs.readFileSync(commonDirFile, "utf8").trim() || ".")
-      : gitDir;
-    files.push(path.join(commonDir, "config"), path.join(gitDir, "config"), path.join(gitDir, "config.worktree"));
-  } catch {
-    return false;
-  }
-  return files.some((file) => {
-    try {
-      // Reading a FIFO here would freeze the whole process.
-      if (!fs.statSync(file, { throwIfNoEntry: false })?.isFile()) return false;
-      return /^\s*\[\s*include(?:if\s+"[^"]*")?\s*\]/im.test(fs.readFileSync(file, "utf8"));
-    } catch {
-      return false;
-    }
-  });
-}
-
-/**
- * 1. The git config file, with no process started (as the desktop's
- *    `detectOrigin` does): a GitHub URL there is the answer, unless the config
- *    includes another file, which may set a different origin.
- * 2. Otherwise `git remote get-url origin`, which applies `insteadOf` rewrites
- *    and includes the file cannot show.
- * 3. A git that fails or times out (a loaded machine) keeps the last origin
- *    known for the repository: "no origin" only when git says so.
+ * 1. `git remote get-url origin`, through the repo-scoped git cache (keyed on
+ *    the config file, so a status read does not start git each time). Git's
+ *    answer is the authority: it applies `url.*.insteadOf` rules, includes and
+ *    the user's global config, which the config file alone cannot show (a
+ *    rule mapping `upstream/` to `my-fork/` makes git use the fork).
+ * 2. When git cannot answer (a timeout on a loaded machine, any failure other
+ *    than "no such remote"): the GitHub URL the config file names, then the
+ *    last origin git named for the project, then "unknown". A timeout never
+ *    turns into "no repository".
  */
 async function readGitOriginStateAsync(projectRoot: string, logger?: Pick<Logger, "warn">): Promise<GitOriginRead> {
-  const configUrl = readOriginUrlFromGitConfig(projectRoot);
   // The project's own folder, not its common git dir: finding that can start
   // git, which is what may be timing out.
   const repoKey = path.resolve(projectRoot);
-  const remember = (url: string): void => {
-    lastKnownOriginByRepo.delete(repoKey);
-    lastKnownOriginByRepo.set(repoKey, url);
-    if (lastKnownOriginByRepo.size > LAST_KNOWN_ORIGINS_MAX) {
-      lastKnownOriginByRepo.delete(lastKnownOriginByRepo.keys().next().value!);
-    }
-  };
-  if (configUrl && githubRepoRefFromRemoteUrl(configUrl) && !gitConfigHasIncludes(projectRoot)) {
-    remember(configUrl);
-    originReadFailureWarned.delete(repoKey);
-    return { url: configUrl, known: true };
-  }
   const configKey = await repoConfigFileKey(projectRoot);
   const result = await runGitRepoCached(
     ["remote", "get-url", "origin"],
@@ -764,19 +717,28 @@ async function readGitOriginStateAsync(projectRoot: string, logger?: Pick<Logger
   );
   if (result.exitCode === 0 || gitSaysNoOrigin(result)) {
     const remote = result.exitCode === 0 ? result.stdout.trim() : "";
-    if (remote) remember(remote);
-    else lastKnownOriginByRepo.delete(repoKey);
+    if (remote) {
+      lastKnownOriginByRepo.delete(repoKey);
+      lastKnownOriginByRepo.set(repoKey, remote);
+      if (lastKnownOriginByRepo.size > LAST_KNOWN_ORIGINS_MAX) {
+        lastKnownOriginByRepo.delete(lastKnownOriginByRepo.keys().next().value!);
+      }
+    } else {
+      lastKnownOriginByRepo.delete(repoKey);
+    }
     originReadFailureWarned.delete(repoKey);
     return { url: remote || null, known: true };
   }
-  const kept = lastKnownOriginByRepo.get(repoKey) ?? null;
+  const configUrl = readOriginUrlFromGitConfig(projectRoot);
+  const fromConfig = configUrl && githubRepoRefFromRemoteUrl(configUrl) ? configUrl : null;
+  const kept = fromConfig ?? lastKnownOriginByRepo.get(repoKey) ?? null;
   if (!originReadFailureWarned.has(repoKey)) {
     originReadFailureWarned.add(repoKey);
     // No path or URL: only what happened to git.
     logger?.warn("github.origin_read_failed", {
       exitCode: result.exitCode,
       timedOut: result.timedOut === true,
-      keptLastKnown: kept != null,
+      kept: fromConfig ? "config" : kept ? "last_known" : "none",
     });
   }
   return kept ? { url: kept, known: true } : { url: configUrl, known: false };

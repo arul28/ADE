@@ -59,18 +59,24 @@ describe("createPrGithubReadCache quiet reuse", () => {
   const pullAt = (head: string) => ({ ...PULL, head: { sha: head }, base: { sha: "base-sha" } });
   type Cache = ReturnType<typeof createPrGithubReadCache>;
 
-  it.each([
+  it.each<{ name: string; during?: (cache: Cache) => void; forget: (cache: Cache) => void; laterMs: number; answered: boolean }>([
     { name: "keeps the last answer", forget: () => {}, laterMs: 60_000, answered: true },
     { name: "never across a PR write or snapshot invalidation", forget: (cache: Cache) => cache.clearLive(), laterMs: 60_000, answered: false },
     { name: "never across a write or a Refresh of the repo", forget: (cache: Cache) => cache.forgetRepo(REPO), laterMs: 60_000, answered: false },
     { name: "never once the PR has a new head", forget: (cache: Cache) => cache.notePull(REPO, 42, pullAt("head-2")), laterMs: 60_000, answered: false },
     { name: "never once it is over an hour old", forget: () => {}, laterMs: 61 * 60_000, answered: false },
-  ])("answers a refused read from saved state: $name", async ({ forget, laterMs, answered }) => {
+    // Another read learns of a new head while this one is still reading the old one.
+    { name: "never under a head the read did not see", during: (cache: Cache) => cache.notePull(REPO, 42, pullAt("head-2")), forget: () => {}, laterMs: 60_000, answered: false },
+  ])("answers a refused read from saved state: $name", async ({ during, forget, laterMs, answered }) => {
     let nowMs = 1_000;
     const warn = vi.fn();
     const cache = createPrGithubReadCache(() => nowMs, { logger: { warn } });
     cache.notePull(REPO, 42, pullAt("head-1"));
-    await cache.readShared(REPO, 42, "files", answeredAs(ALICE, ["a.ts"]));
+    await cache.readShared(REPO, 42, "files", async () => {
+      const answer = await answeredAs(ALICE, ["a.ts"])();
+      during?.(cache);
+      return answer;
+    });
     forget(cache);
     nowMs += laterMs;
 

@@ -121,6 +121,9 @@ const LAST_ANSWERS_MAX_ENTRIES = 256;
 const LAST_ANSWER_MAX_AGE_MS = 60 * 60_000;
 const PULL_VERSIONS_MAX_ENTRIES = 512;
 
+/** A PR read's answer and the PR version it was read at (null when not known). */
+type VersionedAnswer<T> = { value: T; version: string | null };
+
 /** A pull's version: its head and base sha, or null when the record names neither. */
 function pullVersion(pull: unknown): string | null {
   const shaOf = (side: "head" | "base"): string => {
@@ -186,12 +189,18 @@ export function createPrGithubReadCache(
    * (or refusal-degraded) read with the saved one when it is of the PR's
    * current version, under an hour old, and was read by the GitHub users
    * GitHub is refusing now.
+   *
+   * `read` names the version its answer was read at: the one known when the
+   * underlying read started (carried through a shared read and its 5 s window),
+   * or the pull record it read. An answer is kept only while that is still the
+   * PR's current version: one read under an older head is never filed under a
+   * newer one.
    */
   const answerFromSavedOnRefusal = async <T>(
     repo: GitHubRepoRef,
     prNumber: number,
     what: string,
-    read: () => Promise<T>,
+    read: () => Promise<VersionedAnswer<T>>,
   ): Promise<T> => {
     const repoKey = githubRepoKey(repo);
     const key = `${repoKey}|${what}`;
@@ -205,7 +214,7 @@ export function createPrGithubReadCache(
         && saved.answeredBy.every((reader) => refusedBy.some((asker) => knownSameGithubUser(reader, asker)));
       return readBySameUsers ? saved : null;
     };
-    let outcome: GithubWatchedRead<T>;
+    let outcome: GithubWatchedRead<VersionedAnswer<T>>;
     try {
       outcome = await watchGithubRead(read);
     } catch (error) {
@@ -215,7 +224,7 @@ export function createPrGithubReadCache(
       warnOnce(`saved|${key}`, "prs.github_read_answered_from_saved", repo, what, error);
       return structuredClone(saved.value) as T;
     }
-    const { value, seen } = outcome;
+    const { value: { value, version }, seen } = outcome;
     if (seen.refusals.length > 0) {
       // Resolved, but a refusal degraded it inside: never kept.
       const saved = replayable(seen.refusedBy);
@@ -225,9 +234,9 @@ export function createPrGithubReadCache(
       }
       return value;
     }
-    if (generationOf(repoKey) === startedAt) {
+    if (generationOf(repoKey) === startedAt && version != null && version === pullVersions.get(versionKey)) {
       setBounded(lastAnswers, key, {
-        version: pullVersions.get(versionKey) ?? null,
+        version,
         at: now(),
         answeredBy: seen.answeredBy,
         value: structuredClone(value),
@@ -243,6 +252,26 @@ export function createPrGithubReadCache(
    */
   const shared = <T>(repo: GitHubRepoRef, what: string, load: () => Promise<T>): Promise<T> =>
     joinKeyedGithubRead<T>(sharedReads, `${githubRepoKey(repo)}|${what}`, load);
+
+  /**
+   * A shared PR read with the version known when it started: a caller that
+   * joins it, or reuses it within the 5 s, gets that version, not the one
+   * known by then. A PR's first read starts with none known and reads the
+   * pull itself (commits, runs and status need the head), so it takes the one
+   * known when it ended: a head that moves during that first read is the one
+   * case this cannot tell apart.
+   */
+  const sharedVersioned = <T>(
+    repo: GitHubRepoRef,
+    prNumber: number,
+    what: string,
+    load: () => Promise<T>,
+  ): Promise<VersionedAnswer<T>> => shared(repo, what, async () => {
+    const versionKey = `${githubRepoKey(repo)}#${prNumber}`;
+    const versionAtStart = pullVersions.get(versionKey) ?? null;
+    const value = await load();
+    return { value, version: versionAtStart ?? pullVersions.get(versionKey) ?? null };
+  });
 
   /**
    * Reuses a GraphQL answer while `pull` is unchanged. `settled` says
@@ -304,7 +333,7 @@ export function createPrGithubReadCache(
      */
     async readShared<T>(repo: GitHubRepoRef, prNumber: number, what: string, load: () => Promise<T>): Promise<T> {
       const key = `${what}:${prNumber}`;
-      return structuredClone(await answerFromSavedOnRefusal(repo, prNumber, key, () => shared(repo, key, load)));
+      return structuredClone(await answerFromSavedOnRefusal(repo, prNumber, key, () => sharedVersioned(repo, prNumber, key, load)));
     },
 
     /**
@@ -327,9 +356,10 @@ export function createPrGithubReadCache(
           warnOnce(`pull|${githubRepoKey(repo)}|${key}`, "prs.github_read_pull_unavailable", repo, key, error);
           return null;
         });
+        // Kept while the pull's record holds, so the answer is of that record's version.
         return pull
-          ? await whileQuiet(repo, key, pull, load)
-          : await shared(repo, key, load);
+          ? { value: await whileQuiet(repo, key, pull, load), version: pullVersion(pull) }
+          : await sharedVersioned(repo, prNumber, key, load);
       });
     },
 
