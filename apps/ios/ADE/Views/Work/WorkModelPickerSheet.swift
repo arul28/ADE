@@ -311,19 +311,18 @@ struct WorkModelPickerSheet: View {
     Dictionary(flattenedModels.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
   }
 
-  /// Rail entries, in the desktop rail's order: Custom first, then Favorites
-  /// and Recents, then one row per provider with models in the active catalog.
-  /// A saved setup is a whole launch configuration, so it is the first thing to
-  /// reach for when you have one.
+  /// Rail entries, in the desktop rail's order: Free first (so free models are
+  /// the first thing a person sees), then Custom, Favorites and Recents, then
+  /// one row per provider with models in the active catalog.
   private var railEntries: [ModelPickerRailEntry] {
     var entries: [ModelPickerRailEntry] = []
+    if showsFreeEntry {
+      entries.append(.free)
+    }
     if !harnessPresets.isEmpty, onSelectPreset != nil {
       entries.append(.custom)
     }
     entries.append(contentsOf: [.favorites, .recents])
-    if showsFreeEntry {
-      entries.append(.free)
-    }
     for group in catalog {
       entries.append(.providerGroup(key: group.key, label: groupLabel(group)))
     }
