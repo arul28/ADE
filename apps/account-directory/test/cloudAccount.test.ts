@@ -5925,8 +5925,8 @@ describe("ADE Cloud iPhone", () => {
     seedPhone("ses_old", 0, PERIOD + HOUR, "ended", false);
     const usedBefore = Number(harness.row("select used_milli from cloud_accounts where user_id = ?", OWNER).used_milli);
     const at = (ms: number) => new Date(ms).toISOString();
-    // NoMac has billed 2 minutes 5 seconds so far: 3 whole minutes, 3 credits.
-    const session = { id: "ses_c", state: "ready", label: `ade:${OWNER}`, device: "iphone", created_at: at(clock - 10 * 60_000), ready_at: at(clock - 10 * 60_000), cost: { billed_seconds: 125, accrued_microunits: "2000" } };
+    // NoMac has billed 3 whole minutes so far (it bills by the minute), and the phone has run 10: 3 credits.
+    const session = { id: "ses_c", state: "ready", label: `ade:${OWNER}`, device: "iphone", created_at: at(clock - 10 * 60_000), ready_at: at(clock - 10 * 60_000), cost: { billed_seconds: 180, accrued_microunits: "2000" } };
     const inner = harness.net.fetchStub;
     vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input instanceof Request ? input.url : input);
@@ -5978,6 +5978,72 @@ describe("ADE Cloud iPhone", () => {
     const v1 = createHmac("sha256", "whsec_test").update(`${t}.${raw}`).digest("hex");
     return handleNomacWebhook(new Request("https://directory.test/cloud/nomac/webhook", { method: "POST", headers: { "nomac-signature": `t=${t},v1=${v1}` }, body: raw }), harness.env, clock);
   }
+
+  /**
+   * Revyl answers the live phone `id` as running since `readyAt`, with `seconds` billed (Revyl's `duration_seconds`,
+   * by the second).
+   */
+  function liveRevylPhone(id: string, readyAt: number, seconds: number): void {
+    harness.env.REVYL_PARTNER_API_KEY = "rvl_test";
+    harness.insert("cloud_phone_revyl", { user_id: OWNER, external_id: `ade-${OWNER}`, app_id: null, created_at: PERIOD, updated_at: PERIOD });
+    const network = harness.net.fetchStub;
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input instanceof Request ? input.url : input);
+      if (!url.startsWith("https://backend.revyl.ai/")) return network(input, init);
+      if (url.includes("/session-credentials")) return new Response(JSON.stringify({ credential: { secret: "rvs_test" } }), { status: 201 });
+      const started = new Date(readyAt).toISOString();
+      return new Response(JSON.stringify({ id, status: "running", started_at: started, created_at: started, duration_seconds: seconds }), { status: 200 });
+    });
+  }
+
+  /*
+   * A phone is charged by the second at the rate fixed at its start (`rate_milli`; null is the old 1,000). Revyl bills
+   * the second. NoMac bills whole minutes (one at least), so a NoMac phone counts its own time from ready to its end,
+   * never more than NoMac billed. What the provider billed goes into the balance once (each answer comes twice), what
+   * it ran past that counts as unsettled, and a phone charged by the old whole-minute rule never gets credits back.
+   */
+  it.each([
+    { name: "NoMac, ready 1 s, billed its one minute, at the old rate", billed: 60, ranFor: 1, row: {}, added: 17, credited: 17, usedNow: 17 },
+    { name: "NoMac, running 41 s, billed a minute, at the rate fixed at its start (500, Pricing v3 off now)", billed: 60, ranFor: 41, added: 342, credited: 342, usedNow: 342 },
+    { name: "NoMac, ended after 41 s, billed a minute", ended: true, billed: 60, ranFor: 41, added: 342, credited: 342, usedNow: 342 },
+    { name: "NoMac, ended after 60 s, billed a minute", ended: true, billed: 60, ranFor: 60, added: 500, credited: 500, usedNow: 500 },
+    { name: "NoMac, ended after 61 s, billed 2 minutes", ended: true, billed: 120, ranFor: 61, added: 509, credited: 509, usedNow: 509 },
+    { name: "NoMac, running 90 s, billed 2 minutes, a minute at the ad rate taken off", billed: 120, ranFor: 90, row: { rate_milli: 500, ad_saved_milli: 100, ad_rate_milli: 400 }, added: 650, credited: 650, usedNow: 650 },
+    { name: "NoMac across the deploy: 2,000 charged by the old rule, ended after 130 s, billed 3 minutes", ended: true, billed: 180, ranFor: 130, row: { credited_milli: 2000 }, added: 167, credited: 2167, usedNow: 2167 },
+    { name: "NoMac charged by the old rule: 2,000 for 61 s stays 2,000", ended: true, billed: 120, ranFor: 61, row: { credited_milli: 2000 }, added: 0, credited: 2000, usedNow: 2000 },
+    { name: "NoMac, running 41 s, nothing billed yet: unsettled only", billed: 0, ranFor: 41, added: 0, credited: 0, usedNow: 342 },
+    { name: "NoMac, never ready, ended, billed its one minute: nothing", ended: true, billed: 60, ranFor: 41, row: { ready_at: null }, added: 0, credited: 0, usedNow: 0 },
+    { name: "Revyl, running 41 s, billed 41 s", revyl: true, billed: 41, ranFor: 41, added: 342, credited: 342, usedNow: 342 },
+    { name: "Revyl, running 61 s, billed 61 s", revyl: true, billed: 61, ranFor: 61, added: 509, credited: 509, usedNow: 509 },
+    { name: "Revyl, ready 41 s, billed 50 s by its own count: charged as Revyl bills", revyl: true, billed: 50, ranFor: 41, added: 417, credited: 417, usedNow: 417 },
+  ] as Array<{ name: string; billed: number; ranFor: number; row?: Row; ended?: boolean; revyl?: boolean; added: number; credited: number; usedNow: number }>)(
+    "a phone's charge by the second: $name",
+    async ({ billed, ranFor, row = { rate_milli: 500 }, ended = false, revyl = false, added, credited, usedNow }) => {
+      seedPhoneAccount();
+      const startedAt = clock - ranFor * 1000;
+      const readyAt = row.ready_at === null ? null : startedAt;
+      seedPhone("ses_s", 0, startedAt, "live", true, { credited_milli: 0, ...(revyl ? { provider: "revyl", cost_micros: 0 } : {}), ...row });
+      const used = () => Number(harness.row("select used_milli from cloud_accounts where user_id = ?", OWNER).used_milli);
+      const usedBefore = used();
+      const at = (ms: number | null) => (ms == null ? null : new Date(ms).toISOString());
+      const answer = async () => {
+        if (ended) {
+          const end = { state: "ended", ready_at: at(readyAt), ended_at: at(clock), cost: { billed_seconds: billed, accrued_microunits: "0" } };
+          expect((await nomacDelivery("ses_s", startedAt, "phone.ended", end)).status).toBe(200);
+        } else {
+          expect((await harness.send(OWNER, "GET", "/cloud/phone")).status).toBe(200);
+        }
+      };
+      if (revyl) liveRevylPhone("ses_s", startedAt, billed);
+      else if (!ended) liveNomacPhone("ses_s", startedAt, billed);
+      await answer();
+      await answer();
+      expect(used() - usedBefore).toBe(added);
+      expect(harness.row("select credited_milli from cloud_phones where phone_id = 'ses_s'").credited_milli).toBe(credited);
+      const state = await (await harness.send(OWNER, "GET", "/cloud/account")).json() as CloudAccountState;
+      expect(state.phone?.creditsUsedMilli).toBe(usedNow);
+    },
+  );
 
   it("a phone's charge is never below its billed minutes at its lowest ad rate, whatever its row says its ad minutes took off", async () => {
     seedPhoneAccount();
@@ -9283,7 +9349,8 @@ describe("Pricing v3's ad price", () => {
     await settlePhoneAtEnd(harness.env, "ses_ad", clock);
     expect(saved()).toBe(200);
     harness.exec("update cloud_phones set state = 'ended', ended_at = ?, billed_seconds = 120 where phone_id = 'ses_ad'", clock);
-    expect(phoneCreditMilliOf(harness.row("select * from cloud_phones where phone_id = 'ses_ad'") as never, clock)).toBe(800);
+    // Charged by the second: 90 s at 500 is 750, less the 200 taken off, never below 90 s at 400 (600).
+    expect(phoneCreditMilliOf(harness.row("select * from cloud_phones where phone_id = 'ses_ad'") as never, clock)).toBe(600);
   });
 
   it("answers about sponsored cards have their own hourly limit per account", async () => {

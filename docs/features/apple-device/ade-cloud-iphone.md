@@ -74,8 +74,13 @@ the account sign-in.
 
 ## Credits and the money guard
 
-The phone draws from the account's one credit balance at one credit a minute
-(`PHONE_CREDIT_MILLI_PER_MINUTE`): plan credits, then earned ones, then extra
+The phone draws from the account's one credit balance at its rate a minute
+(`PHONE_CREDIT_MILLI_PER_MINUTE`, or the Pricing v3 rate fixed on its row at
+its start, `rate_milli`), charged by the second on both providers: a phone
+that was ready for 41 seconds costs 41/60 of a minute, never a whole one.
+Revyl bills the second; NoMac bills whole minutes, so a NoMac phone counts its
+own time from ready to its end, never more than NoMac billed. A NoMac phone
+that never got ready costs nothing (DAEX pays NoMac's minute). Plan credits go first, then earned ones, then extra
 credits when that switch is on. Out of credits with extra off, a start answers
 402 `phone_credits_out`. A phone start runs the free-plan checks itself.
 
@@ -84,9 +89,17 @@ credits when that switch is on. Out of credits with extra off, a start answers
   (`POST /cloud/nomac/webhook`, `NOMAC_WEBHOOK_SECRET`) settles rows and
   recovers a phone whose start answer was lost (by its `ade:<userId>` label).
   The ten-minute check re-reads every live phone.
-- **Charging:** billed minutes go into `used_milli` in the same write as the row
-  (`phoneCreditStatements`); `credited_milli` makes repeats add nothing. A
-  running phone's unbilled time counts in the balance (`unsettledPhoneMilli`).
+- **Charging:** billed seconds go into `used_milli` in the same write as the
+  row (`phoneCreditStatements`), at the rate a second, a part thousandth up
+  (`phoneBilledSeconds`, `phoneChargeMilli` and their SQL twins in
+  `credits.ts`, one formula for the charge, the balance's unsettled time and
+  the period's turn). `credited_milli`
+  makes repeats add nothing and never goes down. A phone charged before
+  2026-11-29 was rounded up to whole minutes; it keeps that charge, and one
+  running across the change only pays what its seconds add past it. A running
+  phone's unbilled time counts in the balance (`unsettledPhoneMilli`). The
+  minutes a person reads (`recent`, `used`) stay whole minutes, up. The cloud
+  Mac stays charged by the whole minute (`stretchChargeEnd`).
 - **Period change:** a phone from the old period stops; its time is charged to
   the period that ends (`startFreshPeriod`).
 - **The guard:** every NoMac phone starts with a spend cap and time limit equal
