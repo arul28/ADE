@@ -1194,10 +1194,13 @@ One list, `decideCloudBusy` (`cloudKeepAwake.ts`); unknown is busy.
   the brain-level socket), terminal input (a failed `terminal_input_ack`:
   `computer_sleeping`, or `computer_deleting` under a delete's freeze), queue
   drains (held). The freeze ends when the server refuses or the ask fails (at
-  once), at the wake, and with the brain (memory only). A wake is the wall
-  clock running ahead of the monotonic one by over 2 s, confirmed by the
-  server's read: a step of the wall clock alone (a time correction) reads
-  `sleeping` and the freeze holds. Past the limit awake after the server's yes (Linux 90 s, a Mac's
+  once), at the wake, and with the brain (memory only). A wake is a late
+  look (the 2 s watch ran over 4 s late by the monotonic clock: the Linux
+  provider pauses the VM with both clocks counting, measured 33.964 s wall =
+  33.964 s monotonic over a 34 s sleep) or the wall clock running ahead of the
+  monotonic one by over 2 s, each confirmed by the server's read after 10 s
+  awake since its yes: a stalled event loop or a step of the wall clock alone
+  (a time correction) reads `sleeping` and the freeze holds. Past the limit awake after the server's yes (Linux 90 s, a Mac's
   stop 5 minutes) the brain reads the instance every 30 s and lifts only when
   it reads running (a Mac: `status` and `mac.state` both `running`, which
   only this session can be: NoMac holds the next start until this VM is

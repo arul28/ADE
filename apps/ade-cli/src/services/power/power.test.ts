@@ -1123,12 +1123,19 @@ describe("cloud idle sleep freeze", () => {
   const LINUX = "thisbox001";
   const MAC = `mac${"a".repeat(32)}`;
   let home: string;
+  /** Monotonic time that passed with no timer firing: the brain was paused or stalled. */
+  let monotonicGap = 0;
   beforeEach(() => {
-    // The monotonic clock (`performance.now`) moves with the timers; `sleepFor` moves only the wall clock.
+    // The monotonic clock (`performance.now`) moves with the timers; `sleepFor` moves only the wall clock,
+    // `pauseFor` both clocks with no timer firing (the Linux provider's pause, or a stalled event loop).
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "setImmediate", "clearImmediate", "Date", "performance"] });
+    monotonicGap = 0;
+    const fakeNow = performance.now.bind(performance);
+    vi.spyOn(performance, "now").mockImplementation(() => fakeNow() + monotonicGap);
     home = fs.mkdtempSync(path.join(os.tmpdir(), "ade-cloud-idle-freeze-"));
   });
   afterEach(() => {
+    vi.restoreAllMocks();
     vi.useRealTimers();
     liftCloudDeleteFreeze(Number.MAX_SAFE_INTEGER - 1);
     fs.rmSync(home, { recursive: true, force: true });
@@ -1200,6 +1207,7 @@ describe("cloud idle sleep freeze", () => {
       reachIdleStep,
       passAwake,
       sleepFor: (ms: number) => { clock += ms; },
+      pauseFor: (ms: number) => { clock += ms; monotonicGap += ms; },
       now: () => clock,
       looks: () => looks,
       steps: () => events.filter((event) => !event.startsWith("cloud.")),
@@ -1375,16 +1383,20 @@ describe("cloud idle sleep freeze", () => {
   });
 
   it.each([
-    ["a wake 5 s after the sleep", 5_000],
-    ["a wake half an hour after it", 30 * minute],
-  ])("lifts the freeze at %s within seconds of the wake, once the server reads it running, and counts the wake once", async (_name, asleepMs) => {
+    ["a wake 5 s after the sleep", 5_000, "wall"],
+    ["a wake half an hour after it", 30 * minute, "wall"],
+    // The Linux provider pauses the VM with both clocks counting (measured: 33.964 s wall = 33.964 s monotonic).
+    ["a wake 34 s after a pause that both clocks counted", 34_000, "both"],
+    ["a wake half an hour after a pause that both clocks counted", 30 * minute, "both"],
+  ] as const)("lifts the freeze at %s within seconds of the wake, once the server reads it running, and counts the wake once", async (_name, asleepMs, clocks) => {
     let state: "running" | "sleeping" = "sleeping";
     const computer = idleComputer({ readSleepState: async () => state });
     try {
       await computer.reachIdleStep();
       await computer.passAwake(4_000);
-      // Asleep: the monotonic clock (the timers) stops, the wall clock moves on; woken, it runs.
-      computer.sleepFor(asleepMs);
+      // Asleep: the timers stop; the wall clock moves on, and on the Linux provider the monotonic one too. Woken, they run.
+      if (clocks === "both") computer.pauseFor(asleepMs);
+      else computer.sleepFor(asleepMs);
       state = "running";
       // At most 10 s awake since the yes (a short sleep); a long one is asked about at once.
       await computer.passAwake(asleepMs > 2 * minute ? 2_000 : 8_000);
@@ -1398,15 +1410,18 @@ describe("cloud idle sleep freeze", () => {
   });
 
   it.each([
-    ["10 s", 10_000],
+    ["a 10 s step of the wall clock with no sleep (a time correction)", 10_000, "wall"],
     // Past the minute check's own gap rule, which then defers to the watch.
-    ["5 minutes", 5 * minute],
-  ])("holds the freeze through a %s step of the wall clock with no sleep (a time correction): the server still reads the sleep coming", async (_name, stepMs) => {
+    ["a 5 minute step of the wall clock with no sleep", 5 * minute, "wall"],
+    // A late look with no sleep: one server read, never a lift.
+    ["a 10 s stall of the event loop", 10_000, "both"],
+  ] as const)("holds the freeze through %s: the server still reads the sleep coming", async (_name, stepMs, clocks) => {
     const computer = idleComputer({ readSleepState: async () => "sleeping" });
     try {
       await computer.reachIdleStep();
       await computer.passAwake(4_000);
-      computer.sleepFor(stepMs);
+      if (clocks === "both") computer.pauseFor(stepMs);
+      else computer.sleepFor(stepMs);
       await computer.keepAwake.tick();
       // Past the 10 s settle after the yes: the server is asked.
       await computer.passAwake(8_000);
@@ -1438,12 +1453,17 @@ describe("cloud idle sleep freeze", () => {
     }
   });
 
-  it("does not ask the server about a drift in the first seconds after the yes, while the provider may still read the computer running", async () => {
+  it.each([
+    ["a drift", "wall"],
+    // A stall's time is not time awake: it does not count toward the settle.
+    ["a stall of the event loop", "both"],
+  ] as const)("does not ask the server about %s in the first seconds after the yes, while the provider may still read the computer running", async (_name, clocks) => {
     const computer = idleComputer({ readSleepState: async () => "running" });
     try {
       await computer.reachIdleStep();
       await computer.passAwake(2_000);
-      computer.sleepFor(5_000);
+      if (clocks === "both") computer.pauseFor(15_000);
+      else computer.sleepFor(5_000);
       await computer.passAwake(4_000);
       expect(computer.steps()).not.toContain("server read");
       expect(computer.holds()).toBe(true);

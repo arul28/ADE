@@ -82,12 +82,20 @@ export const CLOUD_IDLE_SLEEP_FREEZE_LIMIT_MS = 90_000;
  */
 export const CLOUD_MAC_IDLE_STOP_FREEZE_LIMIT_MS = 5 * 60_000;
 /**
- * While frozen, a look every few seconds. The monotonic clock stops while
- * the computer sleeps and the wall clock does not: the wall clock running
- * ahead of the monotonic one by more than {@link FREEZE_WAKE_DRIFT_MS} is
- * a wake, or a step of the wall clock (a time correction), so the server
- * says which (`readSleepState`). A long stall of the event loop moves both
- * clocks, so it is neither.
+ * While frozen, a look every few seconds. Two signs say the brain was not
+ * running between two looks, and either one makes the server say whether the
+ * computer slept (`readSleepState`):
+ * - a late look: the monotonic clock moved more than {@link FREEZE_WATCH_MS}
+ *   plus {@link FREEZE_WAKE_DRIFT_MS} since the last one. The DAEX Cloud Linux
+ *   provider pauses the VM with its clocks still counting: measured live
+ *   (2026-11-29, a dev computer), a 34 s sleep read wallStep 33.964 s and
+ *   monoStep 33.964 s, and a 92 s sleep wallStep 91.628 s and monoStep
+ *   91.628 s. So the wall clock never runs ahead of the monotonic one at a
+ *   real wake there; the late look is what shows it. A long stall of the
+ *   event loop is late too, and costs one server read, never a lift into a stop.
+ * - a drift: the wall clock ran ahead of the monotonic one by more than
+ *   {@link FREEZE_WAKE_DRIFT_MS}, as a sleep that stops the monotonic clock
+ *   or a step of the wall clock (a time correction) does.
  */
 const FREEZE_WATCH_MS = 2_000;
 const FREEZE_WAKE_DRIFT_MS = 2_000;
@@ -100,7 +108,7 @@ const FREEZE_RECHECK_MS = 30_000;
 const FREEZE_BACKSTOP_SLACK_MS = 60_000;
 /** The longest the ask may stay open (the account client's lifecycle timeout): the backstop waits for its answer. */
 const FREEZE_ASK_TIMEOUT_MS = 3 * 60_000;
-/** The monotonic clock, in milliseconds; it does not move while the computer sleeps. */
+/** The monotonic clock, in milliseconds. It moves while a DAEX Cloud Linux computer sleeps (see {@link FREEZE_WATCH_MS}). */
 const monotonicNow = (): number => performance.now();
 /** A busy Mac's use report goes this often (the server runs a command at most every 10 minutes; NoMac waits an hour). */
 export const CLOUD_MAC_BUSY_REPORT_MS = 5 * 60_000;
@@ -474,7 +482,7 @@ export function createCloudKeepAwake(options: CloudKeepAwakeOptions): CloudKeepA
     /** When the server may be asked again, and whether a read is in flight. */
     nextReadAt: number;
     reading: boolean;
-    /** The clocks drifted (a wake, or a step of the wall clock): the server confirms which before the freeze lifts. */
+    /** A late look or a drift of the clocks (a wake, a stall, or a step of the wall clock): the server confirms which before the freeze lifts. */
     driftSeen: boolean;
   } | null = null;
   const freezeLimitMs = onMac ? CLOUD_MAC_IDLE_STOP_FREEZE_LIMIT_MS : CLOUD_IDLE_SLEEP_FREEZE_LIMIT_MS;
@@ -528,9 +536,10 @@ export function createCloudKeepAwake(options: CloudKeepAwakeOptions): CloudKeepA
   /**
    * Asks the server whether this computer runs (`readSleepState`). Past the
    * limit after its yes: running means the sleep failed (lift), sleeping means
-   * it is still coming (hold, and ask again). After a drift of the clocks:
-   * running means it woke (lift), sleeping means the wall clock only stepped
-   * (a time correction) and the sleep is still coming (hold).
+   * it is still coming (hold, and ask again). After a late look or a drift of
+   * the clocks: running means it woke (lift), sleeping means the brain only
+   * stalled or the wall clock only stepped (a time correction) and the sleep
+   * is still coming (hold).
    */
   const askServer = (current: NonNullable<typeof freeze>, why: "limit" | "drift"): void => {
     if (current.reading) return;
@@ -562,9 +571,10 @@ export function createCloudKeepAwake(options: CloudKeepAwakeOptions): CloudKeepA
   };
 
   /**
-   * From the ask on: the wall clock running ahead of the monotonic one (which
-   * stops while the computer sleeps) is a wake, confirmed by the server, as a
-   * step of the wall clock alone would read the same. Time awake past the
+   * From the ask on: a late look or the wall clock running ahead of the
+   * monotonic one (see {@link FREEZE_WATCH_MS}) is a wake, confirmed by the
+   * server, as a stalled event loop or a step of the wall clock alone would
+   * read the same. Time awake past the
    * limit asks the server once the ask was answered: an open ask ends in its
    * own answer or timeout. Without a server read, each lifts at once.
    */
@@ -578,13 +588,18 @@ export function createCloudKeepAwake(options: CloudKeepAwakeOptions): CloudKeepA
       if (freeze !== current) return;
       const at = now();
       const mono = monotonicNow();
-      const awakeStep = Math.max(0, mono - current.lastLookMono);
-      const drift = (at - current.lastLookAt) - awakeStep;
+      const monoStep = Math.max(0, mono - current.lastLookMono);
+      const wallStep = at - current.lastLookAt;
+      const drift = wallStep - monoStep;
+      // A late look: the brain did not run for most of the step (a sleep with
+      // the clocks counting, or a stalled event loop), so only one look's worth
+      // counts as awake, and the settle rule below waits for real time awake.
+      const late = monoStep > FREEZE_WATCH_MS + FREEZE_WAKE_DRIFT_MS;
       current.lastLookAt = at;
       current.lastLookMono = mono;
-      current.awakeMs += awakeStep;
-      if (drift > FREEZE_WAKE_DRIFT_MS) {
-        options.logger?.info("cloud.idle_sleep_clock_drift", { wallStepMs: awakeStep + drift, monoStepMs: awakeStep });
+      current.awakeMs += late ? FREEZE_WATCH_MS : monoStep;
+      if (late || drift > FREEZE_WAKE_DRIFT_MS) {
+        options.logger?.info(late ? "cloud.idle_sleep_late_look" : "cloud.idle_sleep_clock_drift", { wallStepMs: wallStep, monoStepMs: monoStep });
         if (!options.readSleepState) {
           endFreeze("woke");
           return;
