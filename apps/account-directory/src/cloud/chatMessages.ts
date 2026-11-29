@@ -25,6 +25,7 @@ import {
 import { ROW_ID, UNREADABLE_REQUEST_MESSAGE, UUID_PATTERN, badRequest, clippedText, fail, json, knowsPricingV3, readJson, shortString } from "./http";
 import { addLaunchMessage, cancelLaunchMessageStatement, LAUNCH_MESSAGE_ID, launchMessageOf } from "./launchMessages";
 import { activeContinueLaunch, githubOriginOf, parseAttachments, parseSignIn, recordOf, type LaunchRow, type ParsedLaunchRequest } from "./launches";
+import { cloneOriginOf } from "./repositoryAddresses";
 import { draftsFull, insertDraft, r2KeyOf } from "./launchFiles";
 import { cloudSizeForTier, type CloudSize } from "./plans";
 import { macReaches } from "./macSwitch";
@@ -760,7 +761,7 @@ async function sendThroughLaunch(env: CloudEnv, keys: UserKeys, userId: string, 
   const provider = input.provider ?? facts.provider;
   // A CLI needs no model: the computer restores it from its capsule with its own settings, or starts it fresh.
   const modelId = input.modelId ?? facts.model ?? (chat.kind === "cli" ? "" : null);
-  const origin = githubOriginOf(lane.projectOrigin ?? chat.project_key);
+  const origin = await cloneOriginOf(env.DB, userId, githubOriginOf(lane.projectOrigin ?? chat.project_key));
   if (!provider || modelId == null || !origin) {
     return gone(chat.kind === "cli"
       ? "This CLI's computer is gone and DAEX can't tell which CLI or repository it used. Start a new CLI in the lane."

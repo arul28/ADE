@@ -28,11 +28,25 @@ export const REMOTE_RUNTIME_EVENT_CATCH_UP_POLL_MS = 50;
  * a minute at idle, each reading the window session.
  */
 export const LOCAL_RUNTIME_EVENT_KEEPALIVE_POLL_MS = 45_000;
+/**
+ * A remote pump's idle backstop while the window is hidden. Events still come
+ * at once by push (main's subscription), so a chat that finishes on another
+ * machine still notifies; the poll only finds what a push lost, and renews
+ * main's subscription (idle expiry 180 s). Each remote poll is a round trip to
+ * that machine (through ADE Relay, a paid frame), and the 5 s idle poll ran
+ * on in a hidden window until Chromium's own throttling (about one a minute
+ * after five hidden minutes). Showing the window polls at once.
+ */
+const REMOTE_RUNTIME_EVENT_HIDDEN_IDLE_POLL_MS = 30_000;
 const PINNED_RUNTIME_EVENT_FAILURE_BASE_POLL_MS = 2_000;
 const PINNED_RUNTIME_EVENT_FAILURE_MAX_POLL_MS = 30_000;
 
 export function normalizePinnedRuntimeEventEpoch(value: unknown): string | null {
   return typeof value === "string" && value.trim() ? value.trim() : null;
+}
+
+function windowHidden(): boolean {
+  return typeof document !== "undefined" && document.visibilityState === "hidden";
 }
 
 function pinnedRuntimeBatchDelayMs(
@@ -42,9 +56,8 @@ function pinnedRuntimeBatchDelayMs(
   if (batch.hasMore) return REMOTE_RUNTIME_EVENT_CATCH_UP_POLL_MS;
   // A remote poll can return events the push lost on the way; a local one never does.
   if (pin.kind === "local") return LOCAL_RUNTIME_EVENT_KEEPALIVE_POLL_MS;
-  return batch.events?.length
-    ? REMOTE_RUNTIME_EVENT_ACTIVE_POLL_MS
-    : REMOTE_RUNTIME_EVENT_IDLE_POLL_MS;
+  if (batch.events?.length) return REMOTE_RUNTIME_EVENT_ACTIVE_POLL_MS;
+  return windowHidden() ? REMOTE_RUNTIME_EVENT_HIDDEN_IDLE_POLL_MS : REMOTE_RUNTIME_EVENT_IDLE_POLL_MS;
 }
 
 function pinnedRuntimeFailureDelayMs(consecutiveFailures: number): number {
@@ -860,6 +873,23 @@ export function createPinnedRuntimeEvents(deps: PinnedRuntimeEventsDeps) {
     }
     repollPinnedPtyEventsNow(ptyState);
   };
+
+  // A remote pump idles at REMOTE_RUNTIME_EVENT_HIDDEN_IDLE_POLL_MS while the
+  // window is hidden; shown again, each one polls at once instead of finishing
+  // that wait. No timer of its own: one listener, called on a visibility change.
+  if (typeof document !== "undefined") {
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState !== "visible") return;
+      for (const state of [...pinnedRuntimeEventPumps.values()]) {
+        if (state.pin.kind === "remote") pollPinnedRuntimeEventsNow(state);
+      }
+      for (const ptyState of [...pinnedPtyEventStates.values()]) {
+        if (ptyState.pin.kind !== "remote" || ptyState.cancelled || ptyState.parked || !hasPinnedPtyEventListeners(ptyState)) continue;
+        if (ptyState.inFlight) ptyState.repollWhenDone = true;
+        else repollPinnedPtyEventsNow(ptyState);
+      }
+    });
+  }
 
   return {
     startPinnedRuntimeEventPump,

@@ -43,6 +43,7 @@ import type { PrNeedsAttentionItem } from "../../../../shared/prConversationDige
 import type { DigestTimelineModel } from "./prDigestTimelineModel";
 import { PrMarkdownEnvContext, PrQuoteSourceContext, type PrChatQuote } from "./prMarkdownContext";
 import { PrAddToChatButton } from "./PrProofMedia";
+import { usePageKeydown } from "../../app/usePageKeydown";
 import { PR_QUOTE_FROM_ATTRIBUTE, PrSelectionToolbar } from "./PrSelectionToolbar";
 
 /* ══════════════════ Types ══════════════════ */
@@ -250,27 +251,23 @@ export const PrTimeline = forwardRef<PrTimelineRef, PrTimelineProps>(function Pr
     [scrollToEventId, focusEvent, cycleUnresolved],
   );
 
-  // Keyboard: n / p for cycling unresolved
-  useEffect(() => {
-    const handler = (event: KeyboardEvent) => {
-      if (event.defaultPrevented) return;
-      const target = event.target as HTMLElement | null;
-      if (target) {
-        const tag = target.tagName;
-        if (tag === "INPUT" || tag === "TEXTAREA" || target.isContentEditable) return;
-      }
-      if (event.metaKey || event.ctrlKey || event.altKey) return;
-      if (event.key === "n") {
-        event.preventDefault();
-        cycleUnresolved(1);
-      } else if (event.key === "p") {
-        event.preventDefault();
-        cycleUnresolved(-1);
-      }
-    };
-    window.addEventListener("keydown", handler);
-    return () => window.removeEventListener("keydown", handler);
-  }, [cycleUnresolved]);
+  // Keyboard: n / p for cycling unresolved, on the page on screen only.
+  usePageKeydown((event) => {
+    if (event.defaultPrevented) return;
+    const target = event.target as HTMLElement | null;
+    if (target) {
+      const tag = target.tagName;
+      if (tag === "INPUT" || tag === "TEXTAREA" || target.isContentEditable) return;
+    }
+    if (event.metaKey || event.ctrlKey || event.altKey) return;
+    if (event.key === "n") {
+      event.preventDefault();
+      cycleUnresolved(1);
+    } else if (event.key === "p") {
+      event.preventDefault();
+      cycleUnresolved(-1);
+    }
+  });
 
   // Scroll → visible-event callback (debounced). Used for URL round-trip.
   const lastReportedVisibleIdRef = useRef<string | null>(null);
@@ -470,7 +467,6 @@ function TimelineRow(props: TimelineRowProps) {
       data-index={index}
       data-event-id={event.id}
       data-event-type={event.type}
-      id={`pr-timeline-${event.id}`}
       style={{
         position: "absolute",
         top: 0,

@@ -103,7 +103,7 @@ import { CloudAsleepChecks } from "./remoteCloudAsleepChecks";
 import type { RemoteTargetRegistry } from "./remoteTargetRegistry";
 import { DesktopPairedMachineStore } from "./syncPairedMachineStore";
 import { parseRemoteRuntimePairingInput } from "./pairingInput";
-import { classifyPairedRuntimeEndpoint } from "./pairedRuntimeRoutes";
+import { classifyPairedRuntimeEndpoint, PAIRED_RUNTIME_HANDSHAKE_TIMEOUT_MS } from "./pairedRuntimeRoutes";
 import {
   findDiscoveredRuntimeForTargetInput,
   sshRoutesForDiscoveredRuntime,
@@ -139,6 +139,8 @@ import { isMachineScopeOlderBrainError, MACHINE_SCOPE_PROJECT_ID, machineScopeDo
 import { WOKEN_MACHINE_CONNECT_WAIT_MS } from "../../../shared/wokenMachine";
 import { BRAND } from "../../../shared/brand";
 import { PRODUCT_NAME_PATTERN } from "../../../shared/brandNames";
+import { checkLinkAlive, LINK_PING_TIMEOUT_MS } from "./remoteLinkLiveness";
+import { REMOTE_FAST_REDIAL_WINDOW_MS } from "../../../shared/remoteConnectionPhase";
 
 type StatusPatch = Partial<Omit<RemoteRuntimeConnectionStatus, "target">>;
 
@@ -149,6 +151,8 @@ const LINK_SUMMARY_MAX_SAMPLES = 60;
 type LinkSummaryPeriod = {
   startedAt: number;
   rttMs: number[];
+  /** The route each round trip in rttMs went over (lan, tailnet, relay, ssh). */
+  rttRoutes: string[];
   drops: number;
   switches: number;
   /** The connection's byte counters at the start of the period. */
@@ -207,6 +211,14 @@ type RemoteConnectionServiceOptions = {
 };
 
 const WOKEN_MACHINE_RETRY_MS = 1_500;
+/**
+ * The longest a connect may show "connecting": a cloud computer's wake and its woken-machine wait
+ * (WOKEN_MACHINE_CONNECT_WAIT_MS), the last attempt's initialize and projects list
+ * (PAIRED_RUNTIME_HANDSHAKE_TIMEOUT_MS each), and 45 s for the account token, the socket and the hello.
+ * Every step has its own timer; this caps their sum, so no path (an account read, a wake, a route that opens and
+ * never answers) leaves a machine "connecting" for good. 150 s.
+ */
+const CONNECTING_STATUS_DEADLINE_MS = WOKEN_MACHINE_CONNECT_WAIT_MS + 2 * PAIRED_RUNTIME_HANDSHAKE_TIMEOUT_MS + 45_000;
 /**
  * How long a person's write to a DAEX Cloud computer in its idle sleep's
  * freeze waits for the freeze to end (`waitOutCloudFreeze`): a Mac's stop
@@ -287,7 +299,7 @@ const HOST_RETURN_WATCH_MS = 10 * 60_000;
  * the one before it failed, so a dead link costs one dial per interval, never
  * a tight loop; after the window the backoff above takes over.
  */
-const FAST_REDIAL_WINDOW_MS = 3 * 60_000;
+// The window is REMOTE_FAST_REDIAL_WINDOW_MS (shared/remoteConnectionPhase.ts): the renderer reads the same number.
 const FAST_REDIAL_INTERVAL_MS = 2_000;
 /**
  * While a dropped link redials, windows still see the machine as connected
@@ -300,6 +312,20 @@ const RECONNECT_CALL_WAIT_MS = 8_000;
 /** Network changes that come together (a Wi-Fi rejoin) redial once. */
 const NETWORK_CHANGE_DEBOUNCE_MS = 1_000;
 const DISCOVERED_ENDPOINT_REFRESH_INTERVAL_MS = 60_000;
+
+/** One link summary period's round trips, grouped by route. */
+function rttByRoute(summary: Pick<LinkSummaryPeriod, "rttMs" | "rttRoutes">): Record<string, { samples: number; p50Ms: number | null; p95Ms: number | null }> {
+  const byRoute = new Map<string, number[]>();
+  summary.rttMs.forEach((rtt, index) => {
+    const route = summary.rttRoutes[index] ?? "unknown";
+    byRoute.set(route, [...(byRoute.get(route) ?? []), rtt]);
+  });
+  return Object.fromEntries([...byRoute].map(([route, samples]) => [route, {
+    samples: samples.length,
+    p50Ms: percentileMs(samples, 50),
+    p95Ms: percentileMs(samples, 95),
+  }]));
+}
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -477,6 +503,13 @@ function isRetriableAfterSleep(
 
 export class RemoteConnectionService {
   private readonly statusById = new Map<string, StatusPatch>();
+  /** The newest connect per machine: only its CONNECTING_STATUS_DEADLINE_MS may end "connecting". */
+  private readonly latestConnectAttemptById = new Map<string, object>();
+  /** The connect in flight per machine, and the disconnect generation it started in (`connect`). */
+  private readonly connectsInFlightById = new Map<
+    string,
+    { generation: number; promise: Promise<RemoteRuntimeConnectResult> }
+  >();
   /** Measured round trips and drops per machine, for slow-connection mode. */
   private readonly slowLinkMeasures = new Map<string, SlowLinkMeasure>();
   private readonly linkSummaries = new Map<string, LinkSummaryPeriod>();
@@ -501,7 +534,7 @@ export class RemoteConnectionService {
   );
   private readonly disconnectGenerationByTargetId = new Map<string, number>();
   private readonly latencyProbeTargetIds = new Set<string>();
-  /** Until when a dropped link redials fast (FAST_REDIAL_WINDOW_MS), by target. */
+  /** Until when a dropped link redials fast (REMOTE_FAST_REDIAL_WINDOW_MS), by target. */
   private readonly fastRedialUntilByTargetId = new Map<string, number>();
   /** When a held link dropped (RECONNECT_HOLD_MS), by target. */
   private readonly reconnectHoldSinceByTargetId = new Map<string, number>();
@@ -539,6 +572,8 @@ export class RemoteConnectionService {
    * failure (a new `lastErrorInfo` object) or connects.
    */
   private readonly personFixReleasedFailureByTargetId = new Map<string, unknown>();
+  /** The connection whose phases were last logged, per machine (`logConnectPhases`). */
+  private readonly loggedConnectMarkByTargetId = new Map<string, string>();
   /** Strictly increasing, so a window can always tell the newer of two snapshots. */
   private lastSnapshotAt = 0;
   /** Machine and id pairs already logged by `noteUnroutedProjectId`. */
@@ -755,6 +790,7 @@ export class RemoteConnectionService {
     for (const targetId of removedTargetIds) {
       this.bumpDisconnectGeneration(targetId);
       this.pool.disconnect(targetId);
+      this.pool.forgetResults(targetId);
       this.statusById.delete(targetId);
       this.slowLinkMeasures.delete(targetId);
       this.linkSummaries.delete(targetId);
@@ -844,7 +880,11 @@ export class RemoteConnectionService {
     const summary = this.linkSummaryFor(targetId);
     if (typeof sample.rttMs === "number") {
       summary.rttMs.push(Math.round(sample.rttMs));
-      if (summary.rttMs.length > LINK_SUMMARY_MAX_SAMPLES) summary.rttMs.shift();
+      summary.rttRoutes.push(this.statusById.get(targetId)?.route?.kind ?? "unknown");
+      if (summary.rttMs.length > LINK_SUMMARY_MAX_SAMPLES) {
+        summary.rttMs.shift();
+        summary.rttRoutes.shift();
+      }
     }
     if (sample.drop) summary.drops += 1;
     const next = slowLinkStatus(measure, normalizeSlowLinkPreference(target.slowLinkMode));
@@ -873,10 +913,34 @@ export class RemoteConnectionService {
   private linkSummaryFor(targetId: string): LinkSummaryPeriod {
     let summary = this.linkSummaries.get(targetId);
     if (!summary) {
-      summary = { startedAt: Date.now(), rttMs: [], drops: 0, switches: 0, traffic: null };
+      summary = { startedAt: Date.now(), rttMs: [], rttRoutes: [], drops: 0, switches: 0, traffic: null };
       this.linkSummaries.set(targetId, summary);
     }
     return summary;
+  }
+
+  /**
+   * One line per connect that opened: which route, how long each route tried
+   * took, and the phases of the one that connected (socket, hello,
+   * `ade/initialize`). No addresses: route kinds and times only.
+   */
+  private logConnectPhases(result: RemoteRuntimeConnectResult): void {
+    const route = result.route;
+    if (!route) return;
+    // A connect that joined the open connection returns its result again: logged once.
+    const mark = route.correlationId ?? String(result.target.lastConnectedAt ?? "");
+    if (this.loggedConnectMarkByTargetId.get(result.target.id) === mark) return;
+    this.loggedConnectMarkByTargetId.set(result.target.id, mark);
+    const connected = [...(route.attempts ?? [])].reverse().find((attempt) => attempt.outcome === "connected");
+    this.options.logger?.info("remote.connect_phases", {
+      targetId: result.target.id,
+      route: route.kind,
+      latencyMs: route.latencyMs ?? null,
+      socketMs: connected?.phases?.socketMs ?? null,
+      helloMs: connected?.phases?.helloMs ?? null,
+      initializeMs: connected?.phases?.initializeMs ?? null,
+      tried: (route.attempts ?? []).map((attempt) => ({ kind: attempt.kind, outcome: attempt.outcome, durationMs: attempt.durationMs, ...(attempt.failure ? { failure: attempt.failure } : {}) })),
+    });
   }
 
   /** What this desktop tells the machine about the link on the maintenance ping. */
@@ -907,6 +971,8 @@ export class RemoteConnectionService {
       rttP50Ms: percentileMs(summary.rttMs, 50),
       rttP95Ms: percentileMs(summary.rttMs, 95),
       rttMaxMs: summary.rttMs.length ? Math.max(...summary.rttMs) : null,
+      // Each round trip by the route it went over: a link that moved (LAN to relay) shows both.
+      rttByRoute: rttByRoute(summary),
       drops: summary.drops,
       slow: this.statusById.get(targetId)?.slowLink?.active === true,
       slowReason: this.statusById.get(targetId)?.slowLink?.reason ?? null,
@@ -914,7 +980,7 @@ export class RemoteConnectionService {
       bytesIn: traffic ? traffic.bytesIn - (fresh ? 0 : previous!.bytesIn) : null,
       bytesOut: traffic ? traffic.bytesOut - (fresh ? 0 : previous!.bytesOut) : null,
     });
-    this.linkSummaries.set(targetId, { startedAt: now, rttMs: [], drops: 0, switches: 0, traffic });
+    this.linkSummaries.set(targetId, { startedAt: now, rttMs: [], rttRoutes: [], drops: 0, switches: 0, traffic });
   }
 
   setAutoConnect(targetId: string, enabled: boolean): RemoteRuntimeTarget {
@@ -1162,6 +1228,8 @@ export class RemoteConnectionService {
       ? this.pairedStore.getForReference(target.pairedMachine)
       : null;
     this.disconnect(targetId);
+    // Its kept read results go with it (a drop keeps them; a removal does not).
+    this.pool.forgetResults(targetId);
     this.manuallyDisconnectedTargetIds.delete(targetId);
     this.clearAutomaticReconnectState(targetId);
     this.endDropRecovery(targetId);
@@ -1170,6 +1238,7 @@ export class RemoteConnectionService {
     this.personFixAccountByTargetId.delete(targetId);
     this.personFixReleasedFailureByTargetId.delete(targetId);
     this.statusById.delete(targetId);
+    this.latestConnectAttemptById.delete(targetId);
     this.slowLinkMeasures.delete(targetId);
     this.linkSummaries.delete(targetId);
     const removed = this.registry.remove(targetId);
@@ -1315,9 +1384,33 @@ export class RemoteConnectionService {
     this.networkChangeTimer = null;
   }
 
+  /**
+   * One dial per machine at a time. A connect nobody asked for (the 30 s maintenance, a host-return redial, an
+   * autoconnect) joins the one in flight: past CONNECTING_STATUS_DEADLINE_MS a slow dial reads "error", which the
+   * maintenance does not skip, and while that dial waits on a wake or between its woken-machine attempts the pool
+   * holds no entry to join, so a second connect there would start a second dial and a second hello. A person's
+   * Connect still dials as theirs (it may wake the machine and start its brain).
+   */
   async connect(
     targetId: string,
     options: RemoteConnectionConnectOptions = {},
+  ): Promise<RemoteRuntimeConnectResult> {
+    const inFlight = this.connectsInFlightById.get(targetId);
+    if (options.explicit !== true && inFlight && this.isDisconnectGenerationCurrent(targetId, inFlight.generation)) {
+      return await inFlight.promise;
+    }
+    const record = { generation: this.getDisconnectGeneration(targetId), promise: this.connectOnce(targetId, options) };
+    this.connectsInFlightById.set(targetId, record);
+    try {
+      return await record.promise;
+    } finally {
+      if (this.connectsInFlightById.get(targetId) === record) this.connectsInFlightById.delete(targetId);
+    }
+  }
+
+  private async connectOnce(
+    targetId: string,
+    options: RemoteConnectionConnectOptions,
   ): Promise<RemoteRuntimeConnectResult> {
     const target = this.requireTarget(targetId);
     // Taken before the first await so a cancel (disconnect or remove) that
@@ -1354,9 +1447,33 @@ export class RemoteConnectionService {
     const quietRedial = (!explicit || unattended)
       && this.inFastRedial(target.id)
       && this.statusById.get(target.id)?.state === "error";
-    this.mergeStatus(target.id, quietRedial
+    // A connect that finds the link open (switching to a tab of a connected
+    // machine) dials nothing, so the windows keep seeing it connected. For
+    // that moment "connecting" read as offline: the tab's pin went null and a
+    // warm tab emptied its list until its next read.
+    const reusesOpenLink = this.statusById.get(target.id)?.state === "connected"
+      && this.pool.hasEntry(target.id);
+    this.mergeStatus(target.id, quietRedial || reusesOpenLink
       ? { lastAttemptedAt: Date.now() }
       : { state: "connecting", lastAttemptedAt: Date.now(), lastError: null });
+    // "connecting" ends by CONNECTING_STATUS_DEADLINE_MS whatever the dial is waiting on (a wake, an account
+    // token, a route): the windows read a machine in "connecting" as still coming back and keep its rows, and
+    // must not for ever. The dial itself goes on, so the status says so; it is not a failure (no backoff, no
+    // redial count). A late success turns it connected, a late failure shows that failure (below).
+    const attempt = {};
+    this.latestConnectAttemptById.set(target.id, attempt);
+    const connectingDeadline = quietRedial || reusesOpenLink ? null : setTimeout(() => {
+      if (this.latestConnectAttemptById.get(target.id) !== attempt) return;
+      if (this.statusById.get(target.id)?.state !== "connecting") return;
+      if (!this.isDisconnectGenerationCurrent(target.id, disconnectGeneration)) return;
+      // `recovery` stays as it was: a dropped link's redial still reads as redialing (inside its fast window,
+      // `connectionPhase`), and a person's Connect, which has none, reads offline, the bound.
+      this.mergeStatus(target.id, {
+        state: "error",
+        ...errorStatusPatch(new Error(`${target.name} is taking longer than expected to connect. ${BRAND.NAME} is still trying.`)),
+      });
+    }, CONNECTING_STATUS_DEADLINE_MS);
+    connectingDeadline?.unref?.();
     try {
       // Asked even with a pool entry: a sleeping box's relay tunnel can look
       // open until a call times out. Only cloud boxes cost a lookup.
@@ -1418,13 +1535,16 @@ export class RemoteConnectionService {
         lastAttemptedAt: Date.now(),
         lastError: null,
       });
+      this.logConnectPhases(connectedResult);
       this.clearAutomaticReconnectState(connectedResult.target.id);
       this.hostReturnWatches.stop(connectedResult.target.id);
       this.endDropRecovery(connectedResult.target.id);
       this.pairedFallbackSshTrustByTargetId.delete(connectedResult.target.id);
       if (explicit && !unattended) this.explicitlyConnectedTargetIds.add(connectedResult.target.id);
+      if (connectingDeadline) clearTimeout(connectingDeadline);
       return connectedResult;
     } catch (error) {
+      if (connectingDeadline) clearTimeout(connectingDeadline);
       if (!this.isDisconnectGenerationCurrent(target.id, disconnectGeneration)) {
         throw error;
       }
@@ -2406,22 +2526,39 @@ export class RemoteConnectionService {
       if (status?.state === "connected") {
         if (this.latencyProbeTargetIds.has(target.id)) continue;
         this.latencyProbeTargetIds.add(target.id);
-        const startedAt = Date.now();
         try {
-          const pong = await this.pool.callMachineForTarget(
-            target,
-            "ping",
+          // The ping has its own wait and one quick retry: a link that stays
+          // silent through both is down (`remoteLinkLiveness.ts`). Both pings
+          // go on the open connection only (`pingOpenLink`): a check never
+          // dials, so it can neither wake a sleeping ADE Cloud computer nor
+          // open a link the person closed.
+          const start = () => checkLinkAlive(
+            {
+              // A closed connection fails the ping with a connection error.
+              isClosed: () => false,
+              lastInboundAt: () => this.pool.lastInboundAt(target.id),
+              call: (method, params, callOptions) => this.pool.pingOpenLink(target.id, params, callOptions),
+            },
             // An older machine ignores the report; a newer one logs it.
             { link: this.clientLinkReport(target.id) },
-            {
-              timeoutMs: options.pingTimeoutMs,
-            },
+            { timeoutMs: options.pingTimeoutMs ?? LINK_PING_TIMEOUT_MS },
           );
+          // A call waiting on this link may have its check out already: join
+          // it. When that check finds the link down, it closes the connection
+          // and the eviction listener takes the drop from there; so does a
+          // close between this check's two pings.
+          const { check, started } = this.pool.shareLinkCheck(target.id, start);
+          const verdict = await check;
+          if (!verdict.alive && (!started || this.statusById.get(target.id)?.state !== "connected")) continue;
+          if (!verdict.alive) throw verdict.error;
+          // Only other traffic proved the link: no round trip to sample.
+          if (verdict.rttMs == null) continue;
+          const pong = verdict.reply;
           // A machine whose ADE froze answers late, and says so: that round
           // trip measured the freeze, not the network, so it is not a sample.
           const hostFrozenMs = Number((pong as Partial<RuntimePingReply> | null | undefined)?.hostFrozenMs);
           if (Number.isFinite(hostFrozenMs) && hostFrozenMs > 0) continue;
-          const latencyMs = Date.now() - startedAt;
+          const latencyMs = verdict.rttMs;
           const currentRoute = this.statusById.get(target.id)?.route;
           if (currentRoute) {
             this.mergeStatus(target.id, {
@@ -2587,7 +2724,7 @@ export class RemoteConnectionService {
    */
   private beginDropRecovery(targetId: string, options: { hold: boolean }): void {
     const now = Date.now();
-    this.fastRedialUntilByTargetId.set(targetId, now + FAST_REDIAL_WINDOW_MS);
+    this.fastRedialUntilByTargetId.set(targetId, now + REMOTE_FAST_REDIAL_WINDOW_MS);
     // A failed redial before the drop must not hold the first fast one back.
     this.automaticReconnectFailuresByTargetId.delete(targetId);
     this.automaticReconnectRetryAtByTargetId.delete(targetId);

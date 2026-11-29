@@ -133,46 +133,106 @@ const RESUME_ID_KEYS = [
 ];
 
 /**
- * A copy carries the source's running chats as running, and any brain that opens it (a dev app, a
- * measurement brain with its own HOME) resumes them: one relaunched a live chat on a shared ADE home and
- * appended to its Claude session, another resumed a chat inside its fake home. End them as a stopped
- * brain's reconcile does (running -> detached), and drop the provider resume ids from the chat records
- * in <copy>/.ade/cache/chat-sessions, so a chat reopened from the copy starts a new provider session.
- * Returns how many chats were ended and how many records changed.
+ * Chat-record fields that make a brain act on its own: queued and held sends, a usage-limit or Cursor
+ * cloud resume, a pending transcript replay, the restart notes and lost-work wake (`PersistedChatState` in
+ * apps/desktop/src/main/services/chat/agentChatService.ts). Keep this in step with that type.
  */
-export function retireCopiedChats(db: AdeDb, copyAde: string): { endedChats: number; records: number } {
+const SELF_ACTING_KEYS = [
+  "pendingSteers",
+  "usageLimitHeldSteers",
+  "usageLimitResume",
+  "usageLimitResumeAt",
+  "autoContinueAtUsageLimit",
+  "cursorCloudPendingRequest",
+  "pendingTranscriptReplay",
+  "ctoRefreshPending",
+  "pendingRestartNote",
+  "backgroundLossWakePending",
+  "reportedRestartLossIds",
+  "claudeFreshThreadPending",
+];
+
+/** kv rows of scheduled and waiting work: chat wake-ups and their claims, waiters, CTO nudges. */
+const SELF_ACTING_KV = ["agent-chat:scheduled-work:%", "agent-chat:waiters:%", "wakeup:%", "cto:stall-%", "cto:needs:%"];
+/** Tables of queued work: automation queues and schedules, Linear dispatch. Absent in older schemas. */
+const SELF_ACTING_TABLES = [
+  "automation_queue_items",
+  "automation_schedule_occurrences",
+  "automation_pending_publish",
+  "automation_scheduled_cleanups",
+  "automation_ingress_events",
+  "linear_dispatch_queue",
+];
+
+/** An end time this far back is outside every "just cut off" window (RESTART_RESUME_MAX_AGE_MS is 6 h). */
+const QUIET_ENDED_AGE_MS = 7 * 24 * 60 * 60_000;
+
+/**
+ * A copy must never make a brain act on its own: no agent turn, no wake-up, no automation, no reopened CLI.
+ * It carries the source's running chats as running, and any brain that opens it (a dev app, a measurement
+ * brain with its own HOME) resumes them: one relaunched a live chat on a shared ADE home and appended to its
+ * Claude session; a rig brain resumed 26 chats of a copy (17 Claude, 5 Codex, 4 OpenCode). So, in the copy:
+ *   - running chats end as a stopped brain's reconcile ends them (running -> detached), and every end time
+ *     inside the restart-resume window moves a week back, so no chat reads as just cut off;
+ *   - chat records in <copy>/.ade/cache/chat-sessions lose their provider resume ids (a reopened chat starts a
+ *     new provider session) and every queued, held or scheduled send (SELF_ACTING_KEYS);
+ *   - scheduled chat work, waiters and CTO nudges leave the kv table, queued automation and Linear work leave
+ *     their tables, and the planned CLI reopen lists leave .ade/cache.
+ * The brains also run with this off at the source (measure-brain.mjs: "continue after restart" and automations
+ * off, no-agents.cjs); this keeps a copy safe for any brain. Returns what changed.
+ */
+export function quietCopiedProject(db: AdeDb, copyAde: string): { endedChats: number; records: number; cleared: number } {
+  const nowMs = Date.now();
+  const old = new Date(nowMs - QUIET_ENDED_AGE_MS).toISOString();
   const endedChats = db.runChanged(
-    "update terminal_sessions set status = 'detached', ended_at = coalesce(ended_at, ?), pty_id = null where status = 'running'",
-    [new Date().toISOString()],
+    "update terminal_sessions set status = 'detached', ended_at = ?, pty_id = null where status = 'running'",
+    [old],
   );
-  const sessionsDir = path.join(copyAde, "cache", "chat-sessions");
+  db.run("update terminal_sessions set ended_at = ? where ended_at is not null and ended_at > ?", [old, old]);
+  let cleared = 0;
+  for (const pattern of SELF_ACTING_KV) cleared += db.runChanged("delete from kv where key like ?", [pattern]);
+  for (const table of SELF_ACTING_TABLES) {
+    try {
+      cleared += db.runChanged(`delete from ${table}`);
+    } catch {
+      // Not in this schema.
+    }
+  }
+  const cacheDir = path.join(copyAde, "cache");
+  fs.rmSync(path.join(cacheDir, "cli-reopen"), { recursive: true, force: true });
+  for (const name of fs.existsSync(cacheDir) ? fs.readdirSync(cacheDir) : []) {
+    if (name.startsWith("reopen-cli-after-restart")) fs.rmSync(path.join(cacheDir, name), { force: true });
+  }
+  const sessionsDir = path.join(cacheDir, "chat-sessions");
+  const keys = [...RESUME_ID_KEYS, ...SELF_ACTING_KEYS];
   let records = 0;
   for (const file of fs.existsSync(sessionsDir) ? fs.readdirSync(sessionsDir) : []) {
     const full = path.join(sessionsDir, file);
     if (!fs.statSync(full).isFile()) continue;
     const body = fs.readFileSync(full, "utf8");
-    if (!RESUME_ID_KEYS.some((key) => body.includes(`"${key}"`))) continue;
+    if (!keys.some((key) => body.includes(`"${key}"`))) continue;
     let record: Record<string, unknown>;
     try {
       record = JSON.parse(body);
     } catch {
       continue; // a partial write; its chat row is ended above either way
     }
-    for (const key of RESUME_ID_KEYS) delete record[key];
+    for (const key of keys) delete record[key];
     fs.rmSync(full); // a clone shares blocks with its source until written; write a new file
     fs.writeFileSync(full, JSON.stringify(record));
     records += 1;
   }
-  return { endedChats, records };
+  return { endedChats, records, cleared };
 }
 
 /**
  * Ready a make-real-load-copy copy for a new brain. A copy another measurement brain opened names that
  * brain as its sync host, and a new brain (a new device) then follows it and refuses to host, so the
- * record is cleared, as make-real-load-copy does; and chats left running (a copy made before
- * make-real-load-copy ended them, or a brain that stopped mid-chat) are ended. Copies only.
+ * record is cleared, as make-real-load-copy does; and everything that would make the new brain act on
+ * its own is stripped again (`quietCopiedProject`): a brain that ran on the copy before may have left
+ * chats running or work queued. Copies only. rig.mjs runs it before every brain start.
  */
-export async function prepareCopyForBrain(projectRoot: string): Promise<{ endedChats: number; records: number }> {
+export async function prepareCopyForBrain(projectRoot: string): Promise<{ endedChats: number; records: number; cleared: number }> {
   if (!fs.existsSync(path.join(projectRoot, ".ade", "real-load-copy.json"))) {
     throw new Error(`${projectRoot} is not a make-real-load-copy copy; refusing to write to it`);
   }
@@ -181,7 +241,7 @@ export async function prepareCopyForBrain(projectRoot: string): Promise<{ endedC
   const db = await openKvDb(path.join(projectRoot, ".ade", "ade.db"), silent);
   try {
     db.run("delete from sync_cluster_state");
-    const retired = retireCopiedChats(db, path.join(projectRoot, ".ade"));
+    const retired = quietCopiedProject(db, path.join(projectRoot, ".ade"));
     db.flushNow();
     return retired;
   } finally {

@@ -4,6 +4,7 @@ import { createPortal } from "react-dom";
 import { useMacDesktopFrame } from "../chat/macDesktopFrameStore";
 import { ViewportOverlayHost } from "../ui/ViewportOverlayHost";
 import { fixedFrameOf, fixedRect } from "../../lib/webZoom";
+import { useProjectPageShown } from "../../lib/projectPageShown";
 
 /**
  * The lane row's hover peek at that lane's macOS screen.
@@ -26,7 +27,10 @@ import { fixedFrameOf, fixedRect } from "../../lib/webZoom";
  * pointer crossing a row still cannot re-render the lane list.
  */
 export function LaneMacDesktopPeek({ laneId }: { laneId: string }) {
-  const frame = useMacDesktopFrame(laneId);
+  // A parked Lanes page follows no frames (each one would re-render it) and
+  // shows no peek; it reads the latest frame again when it is shown.
+  const pageShown = useProjectPageShown();
+  const frame = useMacDesktopFrame(pageShown ? laneId : null);
   const anchorRef = useRef<HTMLSpanElement | null>(null);
   const [at, setAt] = useState<{ left: number; top: number } | null>(null);
 

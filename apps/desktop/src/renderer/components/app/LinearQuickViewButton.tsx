@@ -44,6 +44,7 @@ import { settingsRouteFor } from "../settings/settingsManifest";
 import { LINEAR_CONNECTION_CHANGED_EVENT } from "../../lib/linearConnectionEvents";
 import { createBackoffPoller } from "../../lib/backoffPoller";
 import { isAdeCloudBinding } from "../../../shared/adeCloud/binding";
+import { deleteAccountOwnedKeys, registerAccountOwnedCache } from "../../state/accountOwnedCaches";
 
 const INITIAL_VISIBILITY_CHECK_DELAY_MS = 2_000;
 // A backstop for a connection made outside this window (the CLI, another
@@ -69,6 +70,20 @@ type LinearVisibilityCacheEntry = {
 };
 
 const linearVisibilityCacheByProject = new Map<string, LinearVisibilityCacheEntry>();
+/** The visibility cache key: the folder and the Linear reader copy's key. */
+function linearVisibilityKey(projectRoot: string, readerKey: string): string {
+  return `${projectRoot}\n${readerKey}`;
+}
+
+/** The reader copy a `linearVisibilityKey` names, read back for the account drop. */
+function copyKeyOf(key: string): string | null {
+  return key.slice(key.lastIndexOf("\n") + 1) || null;
+}
+
+// A sign-out or another account: the answers of other machines' Linear
+// readers go; an entry read before it is no longer in the map, so its late
+// answer refills nothing.
+registerAccountOwnedCache("linearVisibility", () => deleteAccountOwnedKeys(linearVisibilityCacheByProject, copyKeyOf));
 
 type LinearConnectionGetter = (pin: OpenProjectBinding) => Promise<{ connected?: boolean }>;
 const linearConnectionReaders = new WeakMap<LinearConnectionGetter, Map<string, () => Promise<{ connected?: boolean }>>>();
@@ -108,7 +123,7 @@ function readLinearVisibilityCached({
 }): Promise<boolean> {
   if (!projectRoot || !readerKey || !reader) return Promise.resolve(false);
   const now = Date.now();
-  const cacheKey = `${projectRoot}\n${readerKey}`;
+  const cacheKey = linearVisibilityKey(projectRoot, readerKey);
   const existing = linearVisibilityCacheByProject.get(cacheKey);
   const entry =
     existing && existing.reader === reader

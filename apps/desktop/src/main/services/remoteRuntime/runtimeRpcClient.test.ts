@@ -302,6 +302,38 @@ describe("RuntimeRpcClient", () => {
     }
   });
 
+  // A call waiting on a silent connection is when the link gets checked
+  // (remoteConnectionPool.watchQuietLink): the client says so once a call has
+  // waited 8 s with nothing at all received. Any frame starts the wait again;
+  // nothing waiting, nothing said.
+  it.each([
+    { name: "a call that waits with nothing received", event: null, firedAt: [8_000, 16_000] },
+    { name: "a frame arriving while it waits", event: { at: 5_000, kind: "frame" }, firedAt: [13_000] },
+    { name: "a call answered before the wait ran out", event: { at: 3_000, kind: "answer" }, firedAt: [] },
+  ] as const)("says a connection is quiet while a call waits: $name", async ({ event, firedAt }) => {
+    vi.useFakeTimers();
+    try {
+      const transport = new MockTransport();
+      const client = new RuntimeRpcClient(transport, 60_000);
+      const start = Date.now();
+      const fired: number[] = [];
+      client.onQuietWhileWaiting(8_000, () => fired.push(Date.now() - start));
+      const call = client.call("projects.list", {});
+      call.catch(() => {});
+      if (event) {
+        await vi.advanceTimersByTimeAsync(event.at);
+        transport.emitData(event.kind === "answer"
+          ? { jsonrpc: "2.0", id: requestId(transport.writes[0]!), result: [] }
+          : { jsonrpc: "2.0", method: "runtime/event", params: {} });
+      }
+      await vi.advanceTimersByTimeAsync(20_000 - (Date.now() - start));
+      expect(fired).toEqual(firedAt);
+      client.close();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("lets a reply waiting behind a timer that fired after a sleep land, and still fails a call nobody answers", async () => {
     vi.useFakeTimers();
     try {

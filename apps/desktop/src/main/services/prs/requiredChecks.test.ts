@@ -112,16 +112,34 @@ describe("createRequiredChecksResolver", () => {
     expect((await instance.resolve(repo, "main", false)).source).toBe("unavailable");
   });
 
-  it("caches per branch so a webhook storm does not re-ask GitHub", async () => {
-    const { apiRequest, instance } = resolver(async (path) =>
-      path.includes("/rules/branches/") ? { data: ADE_MAIN_RULES } : { data: {} },
-    );
+  // A webhook storm, or a PR pane that reopened 190 times while the first read
+  // was out, asks once per branch: a burst in flight joins one read, and a
+  // later ask reuses its answer, a "no protection" 404 included.
+  it.each([
+    {
+      name: "a ruleset answer",
+      handler: async (path: string) => (path.includes("/rules/branches/") ? { data: ADE_MAIN_RULES } : { data: {} }),
+      answer: { contexts: ["ci-pass"], source: "rulesets" },
+      reads: 1,
+    },
+    {
+      name: "no ruleset and a branch-protection 404",
+      handler: async (path: string) => {
+        if (path.includes("/rules/branches/")) return { data: [] };
+        throw Object.assign(new Error("Branch not protected"), { status: 404 });
+      },
+      answer: { contexts: [], source: "rulesets" },
+      reads: 2,
+    },
+  ])("caches per branch so a burst does not re-ask GitHub: $name", async ({ handler, answer, reads }) => {
+    const { apiRequest, instance } = resolver(handler);
 
-    await instance.resolve(repo, "main", false);
-    await instance.resolve(repo, "main", false);
-    await instance.resolve(repo, "main", false);
+    const burst = await Promise.all(Array.from({ length: 20 }, () => instance.resolve(repo, "main", false)));
+    const later = await instance.resolve(repo, "main", false);
 
-    expect(apiRequest).toHaveBeenCalledTimes(1);
+    expect(burst).toEqual(Array.from({ length: 20 }, () => answer));
+    expect(later).toEqual(answer);
+    expect(apiRequest).toHaveBeenCalledTimes(reads);
   });
 
   it("does not serve one branch's requirements to another", async () => {

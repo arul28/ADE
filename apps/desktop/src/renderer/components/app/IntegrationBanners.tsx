@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { issueWriteSourceLabel } from "../../../shared/githubOperationCredential";
+import { setBounded } from "../../../shared/boundedMap";
 import { CloudSlash, Gift, GithubLogo, Robot, WifiSlash } from "@phosphor-icons/react";
 import type { NavigateFunction } from "react-router-dom";
 import type {
@@ -16,6 +17,7 @@ import {
   type RelayRouteHealth,
 } from "../../lib/thisComputerOffline";
 import { openConnectionsPanel } from "../../lib/connectionsPanel";
+import { isFreshSince } from "../../lib/parkedFreshness";
 import {
   deriveGithubAccountAuthState,
   deriveGithubRealtimeBlock,
@@ -36,6 +38,7 @@ import { isAdeCloudTargetId } from "../../../shared/adeCloud/binding";
 import { settingsRouteFor } from "../settings/settingsManifest";
 import { showToast } from "./toast/toastStore";
 import { useActiveRepositoryReader } from "../../state/repositoryScope";
+import { accountScopedKey, onAccountScopeChange, useAccountScope } from "../../state/accountScopedStorage";
 import { githubReminderKey, clearGithubAlarms, migrateGithubReminder, githubAccessWasWorking, rememberGithubWorkingAccess, useBannerDismissals } from "../../lib/bannerDismiss";
 import {
   APP_BANNER_PRIORITY,
@@ -90,6 +93,32 @@ export type IntegrationBannersProps = {
 const GITHUB_CONNECTION_SETTINGS_ROUTE = settingsRouteFor("integrations.github");
 const AI_SETTINGS_ROUTE = settingsRouteFor("agents.providers");
 
+/**
+ * The last GitHub App answer per scope (folder + reader copy), kept by the
+ * mounted banners for a switch back to an open tab: shown at once, read again
+ * only once both the read and the scope's leaving are older than the fresh
+ * window (`isFreshSince`). Keyed by the signed-in account too, so after a
+ * sign-out or another account nothing of the last one is shown.
+ */
+const APP_STATUS_KEPT_SCOPES = 16;
+type KnownAppStatus = {
+  install: GitHubAppInstallationStatus | null;
+  auth: GitHubAppUserAuthStatus | null;
+  /** When it was read. */
+  at: number;
+};
+
+/** Keeps an answer under the memo key it was read for (null: the account was not known, nothing is kept). */
+function rememberAppStatusIn(
+  kept: Map<string, KnownAppStatus>,
+  key: string | null,
+  install: GitHubAppInstallationStatus | null,
+  auth: GitHubAppUserAuthStatus | null,
+): void {
+  if (key == null) return;
+  setBounded(kept, key, { install, auth, at: Date.now() }, APP_STATUS_KEPT_SCOPES);
+}
+
 const GITHUB_ICON = <GithubLogo size={13} weight="fill" />;
 const RELAY_ICON = <CloudSlash size={13} weight="fill" />;
 const AI_ICON = <Robot size={13} weight="fill" />;
@@ -118,19 +147,35 @@ export function IntegrationBanners({
   const [appStatusLoaded, setAppStatusLoaded] = useState(false);
   const mountedRef = useRef(true);
   const seqRef = useRef(0);
-  // Bind a completed App-status read to the project it was for. On a direct
-  // project switch the reset effect runs after React has already painted with
-  // the new `currentProjectRoot` but the previous project's appInstall/appAuth;
-  // gating on loadedRoot === currentProjectRoot prevents that stale one-frame flash.
-  const currentRootRef = useRef<string | null>(currentProjectRoot);
-  currentRootRef.current = currentProjectRoot;
-  const [loadedRoot, setLoadedRoot] = useState<string | null>(null);
   // The GitHub App state is the repository's: read it from the reader copy.
   // No copy online: nothing is read and the App block stays hidden.
   const readerPin = useActiveRepositoryReader();
   const readerPinRef = useRef(readerPin);
   readerPinRef.current = readerPin;
   const readerPinKey = readerPin?.key ?? null;
+  // Bind a completed App-status read to the scope it was for: the project
+  // folder and the copy that read it, so two copies of one folder path (here
+  // and on another machine) never share an answer. The banners stay mounted
+  // across tab switches; on a switch the reset effect runs after React has
+  // already painted with the new scope but the previous one's
+  // appInstall/appAuth, and gating on loadedScope === appStatusScope prevents
+  // that stale one-frame flash.
+  const appStatusScope = `${currentProjectRoot ?? ""}\n${readerPinKey ?? ""}`;
+  const currentScopeRef = useRef<string>(appStatusScope);
+  currentScopeRef.current = appStatusScope;
+  const [loadedScope, setLoadedScope] = useState<string | null>(null);
+  const knownAppStatusRef = useRef(new Map<string, KnownAppStatus>());
+  /** When each scope last went to the back, by memo key, until it is shown again. */
+  const scopeLeftAtRef = useRef(new Map<string, number>());
+  // A sign-out or another account: the last account's answers are never read
+  // again (their keys name it); they leave memory too.
+  useEffect(() => onAccountScopeChange(() => {
+    knownAppStatusRef.current.clear();
+    scopeLeftAtRef.current.clear();
+  }), []);
+  // The account is part of the scope's identity: a change reads the App
+  // status again instead of showing the last account's.
+  const accountScopeNow = useAccountScope();
 
   // Fetch the two independent GitHub App axes (per-repo install + account token).
   // Mirrors GitHubAppInstallPanel.loadStatus: read auth AFTER the install check,
@@ -141,10 +186,19 @@ export function IntegrationBanners({
     if (!api?.getAppInstallationStatus || !pin) return;
     const seq = seqRef.current + 1;
     seqRef.current = seq;
-    const requestedRoot = currentRootRef.current;
-    const isCurrent = () => mountedRef.current && seqRef.current === seq && currentRootRef.current === requestedRoot;
+    const requestedScope = currentScopeRef.current;
+    // The account that started the read is part of what it answers for: a
+    // change of account while it runs drops the answer, and it is kept under
+    // the key it was read for, never one built after.
+    const requestedKey = accountScopedKey(requestedScope);
+    const isCurrent = () => mountedRef.current
+      && seqRef.current === seq
+      && currentScopeRef.current === requestedScope
+      && accountScopedKey(currentScopeRef.current) === requestedKey;
+    let install: GitHubAppInstallationStatus | null = null;
+    let auth: GitHubAppUserAuthStatus | null = null;
     try {
-      const install = await api.getAppInstallationStatus({ forceRefresh }, pin);
+      install = await api.getAppInstallationStatus({ forceRefresh }, pin);
       if (!isCurrent()) return;
       setAppInstall(install);
     } catch {
@@ -152,7 +206,7 @@ export function IntegrationBanners({
       setAppInstall(null);
     }
     try {
-      const auth = (await api.getAppUserAuthStatus?.(pin)) ?? null;
+      auth = (await api.getAppUserAuthStatus?.(pin)) ?? null;
       if (!isCurrent()) return;
       setAppAuth(auth);
     } catch {
@@ -160,7 +214,8 @@ export function IntegrationBanners({
       setAppAuth(null);
     }
     if (isCurrent()) {
-      setLoadedRoot(currentRootRef.current);
+      rememberAppStatusIn(knownAppStatusRef.current, requestedKey, install, auth);
+      setLoadedScope(currentScopeRef.current);
       setAppStatusLoaded(true);
     }
   }, []);
@@ -173,14 +228,43 @@ export function IntegrationBanners({
     };
   }, []);
 
-  // Reload when the project changes; hide the App block until the fresh read lands
-  // so a previous repo's state can't leak across a switch.
+  // Reload when the scope changes. A scope read before shows what it had at
+  // once (a switch back to an open tab), and reads again only once that is a
+  // few seconds old; a new scope hides the App block until its read lands, so
+  // a previous repo's state can't leak across a switch.
   // "GitHub CLI only": the app's state is never shown, so it is not read.
   useEffect(() => {
-    setAppStatusLoaded(false);
-    if (githubCliOnly) return;
+    if (githubCliOnly) {
+      setAppStatusLoaded(false);
+      return;
+    }
+    // Null while the account is not known: nothing remembered is shown, and
+    // the scope reads as a first visit.
+    const memoKey = accountScopedKey(appStatusScope);
+    const known = memoKey != null ? knownAppStatusRef.current.get(memoKey) ?? null : null;
+    // When this scope goes to the back (a tab switch), note it: a return
+    // within the fresh window of leaving reads nothing again.
+    const leftAtByKey = scopeLeftAtRef.current;
+    const leftAt = memoKey != null ? leftAtByKey.get(memoKey) : undefined;
+    if (memoKey != null) leftAtByKey.delete(memoKey);
+    const noteLeft = () => {
+      if (memoKey != null) setBounded(leftAtByKey, memoKey, Date.now(), APP_STATUS_KEPT_SCOPES);
+    };
+    if (known) {
+      setAppInstall(known.install);
+      setAppAuth(known.auth);
+      setLoadedScope(appStatusScope);
+      setAppStatusLoaded(true);
+      const now = Date.now();
+      if (isFreshSince(known.at, now) || isFreshSince(leftAt, now)) return noteLeft;
+    } else {
+      setAppStatusLoaded(false);
+    }
     void loadAppStatus(false);
-  }, [currentProjectRoot, githubCliOnly, loadAppStatus, readerPinKey]);
+    return noteLeft;
+    // accountScopeNow: `accountScopedKey` reads the account.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [accountScopeNow, appStatusScope, githubCliOnly, loadAppStatus]);
 
   // Coalesced refresh on PR/GitHub activity — cheap, and seq-guarded against stale
   // responses. Both subscriptions are optional (browser-mock / tests may omit them).
@@ -235,7 +319,7 @@ export function IntegrationBanners({
   const { clear: clearDismissal } = dismissals;
   useEffect(() => {
     if (!currentProjectRoot) return;
-    const repo = githubStatus?.repo ?? (loadedRoot === currentProjectRoot ? appInstall?.repo : null);
+    const repo = githubStatus?.repo ?? (loadedScope === appStatusScope ? appInstall?.repo : null);
     const repoName = repo ? `${repo.owner}/${repo.name}`.toLowerCase() : null;
     if (repoName) migrateGithubReminder(repoName, currentProjectRoot, machineId);
     const alarmScopes = (repoName ? [repoName, currentProjectRoot] : [currentProjectRoot])
@@ -246,7 +330,7 @@ export function IntegrationBanners({
       if (repoName) rememberGithubWorkingAccess(`${machineId}:${repoName}`);
       for (const scope of alarmScopes) clearGithubAlarms(scope, "github-cli");
     }
-    if (appStatusLoaded && loadedRoot === currentProjectRoot && deriveGithubAccountAuthState(appAuth) === "valid") {
+    if (appStatusLoaded && loadedScope === appStatusScope && deriveGithubAccountAuthState(appAuth) === "valid") {
       for (const scope of alarmScopes) clearGithubAlarms(scope, "github-app-account");
     }
     if (githubStatus?.gitTransport?.state === "ok") {
@@ -270,7 +354,8 @@ export function IntegrationBanners({
     githubStatus,
     hasAnyAiProvider,
     clearDismissal,
-    loadedRoot,
+    loadedScope,
+    appStatusScope,
     issueAccess,
   ]);
 
@@ -334,7 +419,7 @@ export function IntegrationBanners({
     const githubSuppressed = currentProjectRoot != null && outage != null;
 
     // 1) GitHub App real-time block (NEW). Only once a real read has landed FOR
-    // the current project (loadedRoot === currentProjectRoot), so an unloaded/
+    // the current project (loadedScope === appStatusScope), so an unloaded/
     // absent API never masquerades as "not authorized" and a project switch
     // can't paint the previous repo's state. Also require the runtime App-status
     // DTOs: the standalone web-client adapter returns stubs, and treating a stub
@@ -351,7 +436,7 @@ export function IntegrationBanners({
       && authDtoIsReal;
     // "GitHub CLI only" (Settings › GitHub): the person can't use the app, so
     // nothing asks them to install or authorize it.
-    if (!githubSuppressed && !githubCliOnly && appStatusLoaded && currentProjectRoot && loadedRoot === currentProjectRoot && githubAppStatusSupported) {
+    if (!githubSuppressed && !githubCliOnly && appStatusLoaded && currentProjectRoot && loadedScope === appStatusScope && githubAppStatusSupported) {
       const account = deriveGithubAccountAuthState(appAuth);
       const repo = deriveGithubRepoConnectionState(appInstall, account);
       const block = deriveGithubRealtimeBlock(account, repo);
@@ -590,7 +675,7 @@ export function IntegrationBanners({
       });
     }
 
-    const repository = githubStatus?.repo ?? (loadedRoot === currentProjectRoot ? appInstall?.repo : null);
+    const repository = githubStatus?.repo ?? (loadedScope === appStatusScope ? appInstall?.repo : null);
     const repoName = repository ? `${repository.owner}/${repository.name}`.toLowerCase() : null;
     return list.flatMap((model) => {
       if (!model.id.startsWith("github-") || model.id === "github-outage") return [model];
@@ -626,7 +711,8 @@ export function IntegrationBanners({
     freeModelsReady,
     navigate,
     loadAppStatus,
-    loadedRoot,
+    loadedScope,
+    appStatusScope,
   ]);
 
   // The outage notice is deliberately `info` (nothing here is the user's to

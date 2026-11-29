@@ -3,7 +3,7 @@ import React from "react";
 import { CircleDashed, CircleNotch, DesktopTower, UsersThree } from "@phosphor-icons/react";
 import type { LaneListSnapshot, LaneSummary, OpenProjectBinding } from "../../../../shared/types";
 import { cn } from "../../ui/cn";
-import { relativeTimeCompact } from "../../../lib/format";
+import { formatUpdatedAgo, relativeTimeCompact } from "../../../lib/format";
 import { ToolLogo } from "../../terminals/ToolLogos";
 import { BranchIcon, LaneIcon } from "../../ui/vcsIcons";
 import { LinearMark, LinearStateIcon } from "../linearBrand";
@@ -80,6 +80,13 @@ export type LaneSidebarRowProps = {
    * page's own callbacks.
    */
   foreign?: boolean;
+  /**
+   * Another machine's lane from a list that is not confirmed yet (kept from
+   * before, or its machine is redialing). Its status shows quietly, the way
+   * this machine's unconfirmed status does, and the hover card says how old
+   * the list is (`machine.staleUpdatedAtMs`).
+   */
+  stale?: boolean;
   /**
    * Where the lane's share mark reads: the lane's own id on its machine and
    * that machine's pin. Omitted for a local row (its id, no pin). A foreign
@@ -184,7 +191,8 @@ function RebaseLineHint({
   resolveCatchUpTarget: (laneKey: string) => LaneCatchUpTarget;
 }) {
   // While this machine's lane status is unconfirmed (a read is out, or
-  // failed), the count shows quietly rather than as current.
+  // failed), the count shows quietly rather than as current. (Another
+  // machine's unconfirmed list dims the whole second line instead.)
   const statusStale = useAppStore((s) => s.laneStatusStale) && !foreign;
   return (
     <span
@@ -242,6 +250,7 @@ export const LaneSidebarRow = React.memo(function LaneSidebarRow(props: LaneSide
     showMachine = false,
     disabledReason = null,
     foreign = false,
+    stale = false,
     shareTarget = null,
     noteLabel = null,
     noteTitle = null,
@@ -272,12 +281,18 @@ export const LaneSidebarRow = React.memo(function LaneSidebarRow(props: LaneSide
     <div
       role="option"
       aria-selected={selected}
-      aria-disabled={deleting || unreachable || undefined}
+      // A row on an unreachable (or reconnecting) machine is still selectable,
+      // as it is with the pointer: its last-known detail opens. Only its
+      // actions are inert (no menu, no drag; each says why). A row being
+      // deleted is inert as a whole.
+      aria-disabled={deleting || undefined}
+      aria-description={!deleting && disabledReason ? `${disabledReason}. Its actions are unavailable.` : undefined}
       data-lane-id={lane.id}
       data-machine-id={machine?.machineId}
       {...hoverCard.triggerProps}
       title={disabledReason ?? undefined}
       data-testid="lane-sidebar-row"
+      data-stale={stale || undefined}
       data-tour={selected && lane.laneType !== "primary" && !deleting ? "lanes.laneTab" : undefined}
       tabIndex={-1}
       // Dragging a row out of ADE drops an "Open in ADE" link into chat apps.
@@ -376,7 +391,7 @@ export const LaneSidebarRow = React.memo(function LaneSidebarRow(props: LaneSide
                 extra is its PR keeps the same one-line height as its neighbours. */}
             {prs && prs.length > 0 ? <LaneSidebarPrChip prs={prs} onOpenPr={onOpenPr} /> : null}
             {lastActivityAt ? (
-              <span className="shrink-0 text-[11px] tabular-nums leading-4 text-muted-fg/60">
+              <span className={cn("shrink-0 text-[11px] tabular-nums leading-4 text-muted-fg/60", stale && "opacity-50")}>
                 {relativeTimeCompact(lastActivityAt)}
               </span>
             ) : null}
@@ -385,7 +400,15 @@ export const LaneSidebarRow = React.memo(function LaneSidebarRow(props: LaneSide
       </div>
 
       {secondLineEmpty ? null : (
-      <div className="flex h-4 min-w-0 items-center gap-1.5 text-[11px] leading-4 text-muted-fg/70">
+      <div
+        className={cn(
+          "flex h-4 min-w-0 items-center gap-1.5 text-[11px] leading-4 text-muted-fg/70 transition-opacity duration-150",
+          // The list is from before: its status line reads quietly, never as a
+          // spinner. A row already dimmed as unreachable is not dimmed twice
+          // (its "Reconnecting…" line must stay readable).
+          stale && !unreachable && "opacity-50",
+        )}
+      >
         {deleting ? (
           <>
             <span className="truncate">{deleteStatusLabel}</span>
@@ -445,7 +468,13 @@ export const LaneSidebarRow = React.memo(function LaneSidebarRow(props: LaneSide
             icon: <DesktopTower size={13} weight="duotone" className="text-amber-400/85" />,
             value: machine.online ? machine.machineName : `${machine.machineName}, offline`,
             testId: "lane-hover-machine",
-          }]}
+          }, ...(machine.staleUpdatedAtMs !== undefined ? [{
+            id: "updated",
+            icon: <CircleDashed size={13} className="text-muted-fg/70" />,
+            // Worked out when the card opens; nothing ticks.
+            value: formatUpdatedAgo(machine.staleUpdatedAtMs),
+            testId: "lane-hover-updated",
+          }] : [])]}
           cardProps={hoverCard.cardProps}
         />
       ) : null}

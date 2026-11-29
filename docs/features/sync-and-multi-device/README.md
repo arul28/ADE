@@ -40,6 +40,10 @@ the change.
   sealed adoption, codec and chunk framing, changeset export/ack, per-peer
   scheduling, chat/terminal streams, project catalog and switch, roster,
   foreign and personal chats. See *Sync protocol*.
+- `syncCommandBudget.ts` — one command's budget and its one answer
+  (`bindCommandAnswer`): a read past its budget gets `command_timeout`, a write
+  answers when it lands. See
+  [command budgets](remote-commands.md#command-budgets).
 - `sharedSyncListener.ts`, `syncListenerBind.ts`, `syncListenerPortController.ts`,
   `syncLoopbackProbe.ts`, `syncListenerPortInspect.ts`, `windowsPortHolders.ts` —
   the one brain-level listener all project hosts share: port choice, zombie
@@ -786,6 +790,12 @@ them.
 `cto.setLinearToken`, `cto.clearLinearToken`). `projectConfig.get` / `.save`
 stay viewer-allowed but drop `ai.apiKeys` and `providers` on read and keep the
 on-disk values on write. Full list: [remote-commands.md](remote-commands.md).
+
+A slow command never closes the connection. Each command has a budget (60 s,
+110 s for `prs.refresh` and `prs.getGitHubSnapshot`): a read past it is
+answered `command_timeout` for that request alone, and a write is never failed
+and answers when it lands. The other requests on the same socket keep being
+answered. Details: [command budgets](remote-commands.md#command-budgets).
 
 ## External session import commands
 

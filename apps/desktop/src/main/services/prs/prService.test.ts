@@ -42,6 +42,8 @@ vi.mock("../shared/remoteTrackingBranch", () => ({
 }));
 
 import { githubReadFailureBackoffMs } from "./githubReadBackoff";
+import { GitHubRateLimitError } from "../github/githubRateLimit";
+import { recordGithubCredentialSuccess, recordGithubOperationFailure } from "../github/githubCredentialHealth";
 import { fetchRemoteTrackingBranch } from "../shared/remoteTrackingBranch";
 import {
   createPrService,
@@ -1818,6 +1820,33 @@ describe("prService.getGithubSnapshot", () => {
         "Catalog persisted PR",
       ]),
     );
+  });
+
+  it("keeps one row per PR when its repository was renamed since the projection was kept", async () => {
+    // The remote still names the old repository; GitHub answers under the new
+    // one. The PR's node id is the same under both names.
+    const githubService = makeGithubService({
+      getStatus: vi.fn(async () => makeGithubStatus()),
+      apiRequest: vi.fn(async () => ({
+        data: [makeGitHubPull({
+          number: 404,
+          node_id: "PR_node404",
+          title: "Live under the new name",
+          updated_at: "2026-05-03T00:00:00Z",
+          base: { ref: "main", repo: { owner: { login: REPO.owner }, name: "renamed-repo" } },
+        })],
+      })),
+    });
+    const db = makeMockDb();
+    db.all.mockImplementation((sql: string) =>
+      String(sql).includes("from github_pr_projections") ? [makeGithubProjectionRow({ title: "Kept under the old name" })] : []);
+    const { service } = buildService({ db, githubService, laneService: makeLaneService([]) });
+
+    const snapshot = await service.getGithubSnapshot({ force: true });
+
+    expect(snapshot.repoPullRequests.map((item) => [item.id, item.repoName, item.title])).toEqual([
+      ["PR_node404", "renamed-repo", "Live under the new name"],
+    ]);
   });
 
   it("caps initial closed-history fetches and reports when more history may exist", async () => {
@@ -5808,6 +5837,78 @@ describe("prService coordinate-based detail (unmapped PRs)", () => {
       deletions: 28,
       patch: "@@ -1 +1 @@",
     });
+  });
+
+  it("sends one GitHub read per PR for a burst of detail reads, and answers a refusal with the last answer", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    try {
+      const db = makeMockDb();
+      db.get.mockImplementation(() => null);
+      db.all.mockImplementation(() => []);
+      let refusing: (path: string) => boolean = () => false;
+      let pullHead = "head-sha";
+      const calls = new Map<string, number>();
+      // Records each answer and refusal against one credential, as the GitHub service does.
+      const credential = { source: "pat" as const, token: "burst-read-token", capabilities: ["read" as const], userLogin: "octo" };
+      const githubService = makeGithubService({
+        apiRequest: vi.fn(async (args: { path: string }) => {
+          calls.set(args.path, (calls.get(args.path) ?? 0) + 1);
+          if (refusing(args.path)) {
+            const message = "API rate limit exceeded for user ID 7.";
+            recordGithubOperationFailure(credential, { kind: "rate_limited", message, retryAt: null }, null);
+            throw new GitHubRateLimitError(message, null);
+          }
+          recordGithubCredentialSuccess(credential, new Headers());
+          if (args.path === "/repos/up-owner/up-repo/pulls/77") {
+            return { data: makeGitHubPull({ number: 77, head: { ref: "f", sha: pullHead }, base: { ref: "main", sha: "base-sha" } }) };
+          }
+          if (args.path === "/repos/up-owner/up-repo/pulls/77/files") return { data: [{ filename: "a.ts", status: "modified" }] };
+          if (args.path === "/repos/up-owner/up-repo/pulls/77/commits") return { data: [{ sha: "c1", commit: { message: "m" } }] };
+          if (args.path === "/repos/up-owner/up-repo/actions/runs") return { data: { workflow_runs: [] } };
+          if (/\/commits\/.+\/check-runs/.test(args.path)) return { data: { check_runs: [] } };
+          throw new Error(`Unexpected GitHub API path: ${args.path}`);
+        }),
+      });
+      const { service } = buildService({ db, githubService });
+      const coords = { repoOwner: "up-owner", repoName: "up-repo", githubPrNumber: 77 };
+      const open = () => Promise.all([
+        service.getFilesByGithub(coords),
+        service.getCommitsByGithub(coords),
+        service.getActionRunsByGithub(coords),
+      ]);
+
+      // A pane that reopened twenty times while the first reads were answering.
+      await Promise.all(Array.from({ length: 20 }, open));
+      expect(calls.get("/repos/up-owner/up-repo/pulls/77/files")).toBe(1);
+      expect(calls.get("/repos/up-owner/up-repo/pulls/77/commits")).toBe(1);
+      expect(calls.get("/repos/up-owner/up-repo/actions/runs")).toBe(1);
+
+      // An explicit Refresh of the unmapped PR asks GitHub again at once.
+      await expect(service.refresh({ prId: "gh:up-owner/up-repo#77" })).resolves.toEqual([]);
+      await open();
+      expect(calls.get("/repos/up-owner/up-repo/pulls/77/files")).toBe(2);
+
+      // Later, GitHub refuses for a spent quota: the PR keeps its last answer.
+      vi.setSystemTime(Date.now() + 10 * 60_000);
+      refusing = () => true;
+      const [files, commits] = await open();
+      expect(files.map((file) => file.filename)).toEqual(["a.ts"]);
+      expect(commits.map((commit) => commit.sha)).toEqual(["c1"]);
+
+      // The PR moves to a new head while its files read is still refused: the
+      // old head's files are never handed out as the new head's.
+      vi.setSystemTime(Date.now() + 10 * 60_000);
+      pullHead = "head-2";
+      refusing = (path) => path !== "/repos/up-owner/up-repo/pulls/77";
+      await expect(service.getFilesByGithub(coords)).rejects.toThrow(/rate limit/);
+      refusing = () => true;
+
+      // ...and a Refresh GitHub refuses says so instead of looking current.
+      await service.refresh({ prId: "gh:up-owner/up-repo#77" });
+      await expect(service.getFilesByGithub(coords)).rejects.toThrow(/rate limit/);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("returns a complete unmapped header and marks failed sidecars as unavailable", async () => {

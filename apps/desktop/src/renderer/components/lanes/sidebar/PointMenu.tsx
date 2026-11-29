@@ -1,12 +1,13 @@
 import React from "react";
-import { createPortal } from "react-dom";
 import { useClampedFixedPosition } from "../../../hooks/useClampedFixedPosition";
-import { COLORS } from "../laneDesignTokens";
+import { ContextMenuSurface } from "../../ui/ContextMenu";
+import { usePageKeydown } from "../../app/usePageKeydown";
 
 /**
- * A right-click menu pinned to a point and portaled to `document.body`.
- * The sidebar and lane rows are containing blocks for `position: fixed`, so
- * an inline menu would land away from the pointer.
+ * A right-click menu pinned to a point, on the shared context-menu layer
+ * (`ContextMenuSurface`, portaled: the sidebar and lane rows are containing
+ * blocks for `position: fixed`, so an inline menu would land away from the
+ * pointer). Its rows are the caller's own (`LaneMenuGroups`).
  */
 export function PointMenu({
   point,
@@ -20,55 +21,36 @@ export function PointMenu({
   point: { x: number; y: number };
   remeasureKey: string;
   testId: string;
-  minWidth: number;
-  maxHeight?: string;
+  /** The panel's least width: the lane menus use 200, the group menu 180. */
+  minWidth: 180 | 200;
+  /** Set to keep a long menu inside the window (it scrolls then). */
+  maxHeight?: "calc(100vh - 20px)";
   onClose: () => void;
   children: React.ReactNode;
 }) {
   const { ref: menuRef, position } = useClampedFixedPosition(point, remeasureKey);
+  usePageKeydown((event) => {
+    if (event.key !== "Escape") return;
+    event.preventDefault();
+    onClose();
+  }, { target: "document" });
 
-  React.useEffect(() => {
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== "Escape") return;
-      event.preventDefault();
-      onClose();
-    };
-    const onPointerDown = () => onClose();
-    document.addEventListener("keydown", onKeyDown);
-    window.addEventListener("pointerdown", onPointerDown);
-    return () => {
-      document.removeEventListener("keydown", onKeyDown);
-      window.removeEventListener("pointerdown", onPointerDown);
-    };
-  }, [onClose]);
-
-  React.useEffect(() => {
-    menuRef.current?.focus();
-  }, [menuRef]);
-
-  return createPortal(
-    <div
-      ref={menuRef}
+  return (
+    <ContextMenuSurface
+      menuRef={menuRef}
       role="menu"
-      tabIndex={-1}
-      data-testid={testId}
-      className="ade-liquid-glass-menu"
-      style={{
-        position: "fixed",
-        zIndex: 40,
-        minWidth,
-        maxHeight,
-        overflowY: maxHeight ? "auto" : undefined,
-        border: `1px solid ${COLORS.outlineBorder}`,
-        padding: "4px 0",
-        left: position?.left ?? point.x,
-        top: position?.top ?? point.y,
-        visibility: position ? "visible" : "hidden",
-      }}
-      onPointerDown={(event) => event.stopPropagation()}
+      left={position?.left ?? point.x}
+      top={position?.top ?? point.y}
+      positioned={Boolean(position)}
+      onClose={onClose}
+      testId={testId}
+      portal
+      className={[
+        minWidth === 200 ? "min-w-[200px]" : "min-w-[180px]",
+        maxHeight ? "max-h-[calc(100vh-20px)] overflow-y-auto" : "",
+      ].join(" ")}
     >
       {children}
-    </div>,
-    document.body,
+    </ContextMenuSurface>
   );
 }

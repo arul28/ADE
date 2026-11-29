@@ -63,6 +63,12 @@ session, a lane, a terminal, a sign-in) has to be sent to **that** machine:
    new calls are scoped and how. When something can genuinely only run on this
    computer, guard it with a clear message (as Cursor Cloud launch does), never
    by letting the call misroute.
+5. **A cache of another machine's data belongs to the account.** Register it
+   with `registerAccountOwnedCache`
+   (`apps/desktop/src/renderer/state/accountOwnedCaches.ts`), so a sign-out or
+   a change of account drops it, on screen too. Keep a read's answer only
+   while `isReadStillOwned(copyKey, stamp)` holds for the stamp taken when the
+   read started. Never save one on the hosted web client.
 
 ## Account-wide features live on the account server
 
@@ -202,6 +208,16 @@ the app from unusable to smooth. Do not let them climb back.
 5. **Report it.** The PR body lists the rows you measured, with before and
    after numbers. If you could not measure (not on macOS, no display), say so
    and give what you did measure; the service benches run anywhere.
+6. **A measurement never calls GitHub and never runs an agent.** A dev app or
+   a brain on the shared home uses the owner's GitHub sign-in and spends the
+   owner's request budget, which every lane shares; a brain on a copy of a
+   project can resume that project's chats. Measure on isolated brains and rig
+   apps, which load `scripts/perf/net/no-github.cjs` and `no-agents.cjs`, and
+   count GitHub requests with
+   `scripts/perf/service/pr-github-requests.bench.mts` and its fake GitHub.
+   When a run does need the shared home, read `gh api rate_limit` (it is free)
+   before and between runs and stop when the budget drops. Rules:
+   `scripts/perf/net/README.md`.
 
 Numbers drift as DAEX grows, and that is expected. A spike is not.
 

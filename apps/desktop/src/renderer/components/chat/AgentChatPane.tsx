@@ -8944,8 +8944,9 @@ export function AgentChatPane({
     // launch carries that machine's pin). With shared sign-ins any computer can.
     const composerPin = selectedSessionIdRef.current
       ? (chatRuntimePinRef.current ?? projectBinding)
-      : (draftExecutionBindingRef.current ?? chatRuntimePinRef.current);
-    // The tab's own copy is named too; the status cache shares its entry with no pin.
+      : (draftExecutionBindingRef.current ?? chatRuntimePinRef.current ?? projectBinding);
+    // The tab's own copy is named too; the status cache shares its entry with
+    // no pin. Never no pin: that read is refused while the window switches.
     void getAiStatusCached({ projectRoot: composerPin?.rootPath ?? projectRoot ?? null, pin: composerPin ?? null })
       .then((status) => setDevinCloudAuthConfigured(status.providerConnections?.devin?.authAvailable === true))
       .catch((error: unknown) => {
@@ -9245,6 +9246,11 @@ export function AgentChatPane({
       runtimePin,
       // The composer's machine, also when it is the tab's: catalog reads name it.
       catalogPin: composerPin ?? null,
+      // The sign-in status read always names its machine. The tab's own copy
+      // shares the no-pin cache entry (`cacheScopeKey`), so this costs nothing,
+      // and a pinned read is not refused while the window switches projects
+      // (a parked pane's unpinned read also went to the new tab's machine).
+      statusPin: composerPin ?? projectBinding ?? null,
       runtimeProjectRoot: composerPin?.rootPath ?? projectRoot,
       boundRuntimeKey: projectBinding?.key ?? null,
     };
@@ -9319,7 +9325,7 @@ export function AgentChatPane({
     try {
       const status = await getAiStatusCached({
         projectRoot: runtimeProjectRoot,
-        pin: runtimePin,
+        pin: scope.statusPin,
         force: options?.force === true,
         revalidate: revalidateStatus,
         ...(shouldRefreshOpenCodeInventory ? { refreshOpenCodeInventory: true } : {}),
@@ -9405,7 +9411,7 @@ export function AgentChatPane({
     const applyFromPeek = () => {
       const scope = resolveAiStatusRuntimeScope();
       if (!scope) return false;
-      const updated = peekAiStatusCached(scope.runtimeProjectRoot, scope.runtimePin);
+      const updated = peekAiStatusCached(scope.runtimeProjectRoot, scope.statusPin);
       if (!updated) return false;
       applyAiStatusSnapshot(updated);
       stale = false;
@@ -9442,7 +9448,7 @@ export function AgentChatPane({
         const shouldRefreshOpenCodeInventory = shouldRefreshOpenCodeInventoryForStatus();
         void getAiStatusCached({
           projectRoot: settledScope.runtimeProjectRoot,
-          pin: settledScope.runtimePin,
+          pin: settledScope.statusPin,
           ...(shouldRefreshOpenCodeInventory ? { refreshOpenCodeInventory: true } : {}),
         }).then(() => {
           if (!active || !stale || generation !== settleGeneration) return;

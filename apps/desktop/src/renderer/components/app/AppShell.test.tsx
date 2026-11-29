@@ -346,7 +346,8 @@ describe("AppShell AI provider status", () => {
     getStatusMock
       .mockResolvedValueOnce(makeAiStatus(false))
       .mockResolvedValueOnce(makeAiStatus(true));
-    await getAiStatusCached({ projectRoot: project.rootPath });
+    // The read the tab's own copy made: the shell reads it back under that copy.
+    await getAiStatusCached({ projectRoot: project.rootPath, pin: localBinding(project.rootPath) });
 
     render(
       <MemoryRouter initialEntries={["/work"]}>
@@ -376,7 +377,8 @@ describe("AppShell AI provider status", () => {
     getStatusMock
       .mockResolvedValueOnce(makeAiStatus(true))
       .mockResolvedValueOnce(makeAiStatus(false));
-    await getAiStatusCached({ projectRoot: project.rootPath });
+    // The read the tab's own copy made: the shell reads it back under that copy.
+    await getAiStatusCached({ projectRoot: project.rootPath, pin: localBinding(project.rootPath) });
 
     render(
       <MemoryRouter initialEntries={["/work"]}>

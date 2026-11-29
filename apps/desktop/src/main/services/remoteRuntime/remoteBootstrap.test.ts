@@ -2425,6 +2425,7 @@ describe("starting a remote brain on connect", () => {
       close: vi.fn(),
       onDisconnect: vi.fn(() => () => {}),
       onNotification: vi.fn(() => () => {}),
+      onQuietWhileWaiting: vi.fn(() => () => {}),
       isClosed: () => false,
       lastInboundAt: () => null,
     }));

@@ -138,11 +138,13 @@ export type CloudPhoneStatusView = Omit<CloudPhoneState, "phone"> & {
    */
   chatSessionId?: string | null;
   /**
-   * For a chat's call: the minutes this period of the phones that chat's
-   * calls drove on this brain, in the server's own count (one phone two chats
-   * drove counts for each), among the period's newest phones the server lists
-   * (`CLOUD_PHONE_RECENT_SHOWN`): `partial` when some of its phones are older
-   * than those, so the minutes are a floor. Absent when the chat drove none here.
+   * For a chat's call: what the phones that chat drove used this period, the
+   * server's own answer (`CloudPhoneState.chatUse`: every phone, the charged
+   * seconds and those as minutes, one decimal; one phone two chats drove counts
+   * for each). From a server before that, this brain's own count among the
+   * period's newest phones the server lists (`CLOUD_PHONE_RECENT_SHOWN`):
+   * `partial` when some of its phones are older than those, so the minutes are
+   * a floor. Absent when the chat drove none.
    */
-  chatUse?: { minutes: number; phones: number; partial?: boolean };
+  chatUse?: { minutes: number; seconds: number; phones: number; partial?: boolean };
 };

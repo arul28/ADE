@@ -3,14 +3,28 @@ import { branchNameFromLaneRef } from "../../../shared/laneBaseResolution";
 import type { LaneSummary, OpenProjectBinding, RebaseNeed } from "../../../shared/types";
 import { foreignLaneKey } from "../../state/laneMachineRouting";
 import { callEachMachine, pinKeys, useEachMachineSubscription } from "../../state/repositoryScope";
+import { isFreshSince } from "../../lib/parkedFreshness";
+import { accountReadStamp } from "../../state/accountScopedStorage";
+import {
+  deleteAccountOwnedKeys,
+  isReadStillOwned,
+  registerAccountOwnedCache,
+  useAccountOwnedDropEpoch,
+} from "../../state/accountOwnedCaches";
 
 /** Wait this long after the Lanes tab shows before the first scan, so first paint stays local. */
 const FIRST_SCAN_DELAY_MS = 600;
 /** A finished rebase moves the lane; scan again once things settle. */
 const RESCAN_AFTER_REBASE_MS = 1_000;
 
-/** Coming back to the tab within this window reuses the last scan instead of starting one. */
-const RESCAN_AFTER_MS = 30_000;
+/**
+ * Coming back to the tab within this window reuses the last scan instead of
+ * starting one. Longer than the shared fresh window (`PARKED_FRESH_MS`) on
+ * purpose: a scan runs git on every machine, and the changes ADE makes itself
+ * (a rebase, a merge) ask for their own rescan, so only a change made outside
+ * ADE waits for it.
+ */
+const REBASE_SCAN_REUSE_MS = 30_000;
 
 const EMPTY_NEEDS: ReadonlyMap<string, RebaseNeed> = new Map();
 
@@ -29,6 +43,10 @@ export function requestLaneRebaseNeedsRescan(): void {
 }
 /** The last needs each machine copy reported (scan or pushed event), so a revisit paints at once. */
 const lastNeedsByPin = new Map<string, { needs: ReadonlyMap<string, RebaseNeed>; atMs: number }>();
+registerAccountOwnedCache("lanes: rebase needs by copy", () => {
+  deleteAccountOwnedKeys(lastNeedsByPin);
+  deleteAccountOwnedKeys(scanInFlight);
+});
 
 /**
  * One scan per copy at a time: a Lanes page that remounts while a scan is in
@@ -100,13 +118,20 @@ export function useLaneRebaseNeeds(
 
   const scan = (targets: readonly OpenProjectBinding[]) => {
     if (targets.length === 0) return;
+    const account = accountReadStamp();
     void callEachMachine(targets, scanRebaseNeedsCoalesced, { tabPinKey }).then((results) => {
       for (const result of results) {
+        // Another machine's scan from before an account change is not this
+        // account's; the drop re-runs the first scan below (`dropEpoch`).
+        if (!isReadStillOwned(result.pin.key, account)) continue;
         // A machine that cannot scan keeps its rows on each lane's behind count.
         if (result.ok) applyRef.current(result.pin.key, result.value);
       }
     });
   };
+  // An account change dropped other machines' needs: the merged map and the
+  // first scan run again.
+  const dropEpoch = useAccountOwnedDropEpoch();
   const scanRef = useRef(scan);
   scanRef.current = scan;
 
@@ -129,7 +154,7 @@ export function useLaneRebaseNeeds(
     const current = machinesRef.current.map((machine) => machine.pin);
     const stale = current.filter((pin) => {
       const last = lastNeedsByPin.get(pin.key);
-      return !last || Date.now() - last.atMs >= RESCAN_AFTER_MS;
+      return !isFreshSince(last?.atMs, Date.now(), REBASE_SCAN_REUSE_MS);
     });
     const firstScan = stale.length > 0
       ? window.setTimeout(() => {
@@ -145,7 +170,7 @@ export function useLaneRebaseNeeds(
       rescanRequests.delete(rescanAll);
       if (firstScan != null) window.clearTimeout(firstScan);
     };
-  }, [active, keys]);
+  }, [active, dropEpoch, keys]);
 
   useEffect(() => () => {
     for (const timer of rescanTimersRef.current.values()) window.clearTimeout(timer);
@@ -169,9 +194,9 @@ export function useLaneRebaseNeeds(
       for (const [laneId, need] of needs) merged.set(rowKeyFor(machine, laneId), need);
     }
     return merged.size > 0 ? merged : EMPTY_NEEDS;
-    // `shapeKey` carries the machines; `version` the cached needs.
+    // `shapeKey` carries the machines; `version` and `dropEpoch` the cached needs.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [shapeKey, version]);
+  }, [dropEpoch, shapeKey, version]);
 }
 
 const NO_PINS: readonly OpenProjectBinding[] = [];

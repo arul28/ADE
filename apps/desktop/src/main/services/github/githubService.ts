@@ -106,6 +106,9 @@ import {
   clearGithubCredentialHealth,
   githubBackgroundRequestPauseUntilMs,
   githubCredentialCooldown,
+  githubCredentialKeys,
+  knownDifferentGithubUsers,
+  githubUserIdFromMessage,
   githubRequestBudget,
   githubCredentialNonRateLimitCooldown,
   githubCredentialRateLimitCooldown,
@@ -120,6 +123,7 @@ import {
   recordGithubCredentialSuccess,
   registerGithubCredentialIdentity,
   type GithubCredentialCandidate,
+  type GithubCredentialKeys,
 } from "./githubCredentialHealth";
 
 import { nowIso, asString } from "../shared/utils";
@@ -489,6 +493,35 @@ function releaseGitHubResponse(response: Response): void {
   void response.body?.cancel().catch(() => {});
 }
 
+/** Why a credential is not being sent right now, and the quota GitHub reported with it. */
+type GithubCooldown = { failure: GitHubAuthFailure; rateLimit: GitHubRateLimitState | null };
+
+/** A queued request whose credential started cooling down while it waited for a slot. */
+class GithubCooledWhileQueuedError extends Error {
+  constructor(readonly cooldown: GithubCooldown) {
+    super(cooldown.failure.message);
+  }
+}
+
+/**
+ * GitHub refused for the user's spent primary quota (not a per-endpoint
+ * secondary limit), which every credential of that user shares.
+ */
+function isSpentUserQuota({ failure, rateLimit }: GithubCooldown): boolean {
+  if (failure.kind !== "rate_limited") return false;
+  return rateLimit?.remaining === 0 || githubUserIdFromMessage(failure.message) != null;
+}
+
+/**
+ * The credentials that spend their user's own primary quota: the gh CLI
+ * token, a pasted token, the environment's, and the gh token the account
+ * carries. A GitHub App user token counts against that App's own bucket for
+ * the user, so it stays worth trying when the user's quota is spent.
+ */
+function githubCredentialUsesUserQuota(candidate: { source: string }): boolean {
+  return candidate.source !== "app" && candidate.source !== "account_app";
+}
+
 /**
  * The single choke point for every GitHub HTTP call this service makes — the
  * credential-fallback helper, the raw helper, and the token probes all land
@@ -498,10 +531,24 @@ async function fetchGitHub(
   input: string | URL,
   init: RequestInit,
   accounting?: GithubRequestAccountingContext,
+  /**
+   * Runs once the request has its slot, right before it is sent. A request can
+   * wait in the queue while GitHub refuses the requests ahead of it; throwing
+   * here (the credential is now cooling down) sends nothing and frees the slot.
+   */
+  beforeSend?: () => void,
 ): Promise<Response> {
   // Waiting for a slot happens before the timeout starts: the timeout is for
   // GitHub's answer, not for ADE's own queue.
   const releaseSlot = await acquireGithubRequestSlot(init.signal);
+  if (beforeSend) {
+    try {
+      beforeSend();
+    } catch (error) {
+      releaseSlot();
+      throw error;
+    }
+  }
   const controller = new AbortController();
   const upstreamSignal = init.signal;
   const onUpstreamAbort = (): void => controller.abort(upstreamSignal?.reason);
@@ -1654,9 +1701,26 @@ export function createGithubService({
     } | null = null;
     let lastAttemptError: GithubCredentialAttemptError | null = null;
     let firstRateLimitError: GithubCredentialAttemptError | null = null;
+    // The user whose quota GitHub reported spent. Another credential of the
+    // same user would only be refused again, so only one known to be someone
+    // else is tried after it.
+    const spentQuota: { value: { of: GithubCredentialKeys; answer: GithubCooldown } | null } = { value: null };
+    const noteSpentQuota = (candidate: GitHubTokenCandidate, answer: GithubCooldown): void => {
+      if (spentQuota.value || !isSpentUserQuota(answer) || !githubCredentialUsesUserQuota(candidate)) return;
+      spentQuota.value = { of: githubCredentialKeys(candidate), answer };
+    };
 
     for (let candidateIndex = 0; candidateIndex < candidates.length; candidateIndex += 1) {
       const candidate = candidates[candidateIndex]!;
+      const spent = spentQuota.value;
+      if (
+        spent
+        && githubCredentialUsesUserQuota(candidate)
+        && !knownDifferentGithubUsers(githubCredentialKeys(candidate), spent.of)
+      ) {
+        firstUnavailable ??= spent.answer;
+        continue;
+      }
       if (
         !args.token
         && repositoryPath
@@ -1678,6 +1742,7 @@ export function createGithubService({
         : githubCredentialCooldown(candidate, Date.now(), { resource: rateLimitResource });
       if (cooldown) {
         firstUnavailable ??= cooldown;
+        noteSpentQuota(candidate, cooldown);
         continue;
       }
 
@@ -1728,12 +1793,22 @@ export function createGithubService({
             body: args.body != null ? JSON.stringify(args.body) : undefined,
           },
           { tokenSource: candidate.source },
+          // Checked again after the wait for a slot: requests queued behind
+          // ones GitHub refused must not be sent with the same credential.
+          args.token ? undefined : () => {
+            const cooling = githubCredentialCooldown(candidate, Date.now(), { resource: rateLimitResource });
+            if (cooling) throw new GithubCooledWhileQueuedError(cooling);
+          },
         );
       } catch (error) {
-        recordTransportFailure(error);
-      } finally {
         releaseConditionalRequest?.();
+        if (!(error instanceof GithubCooledWhileQueuedError)) return recordTransportFailure(error);
+        // Nothing was sent: the credential is cooling now, like the check above.
+        firstUnavailable ??= error.cooldown;
+        noteSpentQuota(candidate, error.cooldown);
+        continue;
       }
+      releaseConditionalRequest?.();
 
       if (response.status === 304) {
         const cached = conditionalRequestCache.get(cacheKey);
@@ -1795,6 +1870,7 @@ export function createGithubService({
         lastAttemptError = attemptError;
         if (attemptError.authFailure.kind === "rate_limited") {
           firstRateLimitError ??= attemptError;
+          noteSpentQuota(candidate, { failure: attemptError.authFailure, rateLimit: attemptError.rateLimit });
         }
         // account_app: GitHub refused the account's token. Ask the account
         // directory once for the current one and try it next.
@@ -1849,6 +1925,7 @@ export function createGithubService({
         lastAttemptError = attemptError;
         if (attemptError.authFailure.kind === "rate_limited") {
           firstRateLimitError ??= attemptError;
+          noteSpentQuota(candidate, { failure: attemptError.authFailure, rateLimit: attemptError.rateLimit });
         }
         const canTryNext = !args.token
           && (capability === "read" || !graphqlFailure.hasData);

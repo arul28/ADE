@@ -430,8 +430,32 @@ __adeSeaRequire.resolve = function __adeSeaRequireResolve(id, options) {
 };
 require = __adeSeaRequire;
 var __adeSeaArgv1 = process.argv[1] || "";
+// argv[1] is the name the runtime was started by: its own path, \`ade\`, or
+// the \`daex\` link install.sh and the cloud image put beside it. Any other
+// name that resolves to this executable counts too.
+function __adeSeaIsOwnName(value) {
+  if (value === process.execPath || /(^|[/\\\\])(?:ade|daex)(?:[-.]|$)/.test(value)) return true;
+  var self;
+  try {
+    self = __adeSeaFs.realpathSync(process.execPath);
+  } catch (_error) {
+    return false;
+  }
+  // A bare name (\`d\`, found through PATH) is looked up the way the shell did.
+  var candidates = /[/\\\\]/.test(value)
+    ? [value]
+    : (process.env.PATH || "").split(__adeSeaPath.delimiter).filter(Boolean).map(function (dir) { return __adeSeaPath.join(dir, value); });
+  for (var i = 0; i < candidates.length; i += 1) {
+    try {
+      if (__adeSeaFs.realpathSync(candidates[i]) === self) return true;
+    } catch (_error) {
+      // Not this one.
+    }
+  }
+  return false;
+}
 if (!/(^|[/\\\\])cli\\.(?:ts|js|cjs)$/.test(__adeSeaArgv1)) {
-  if (__adeSeaArgv1 === process.execPath || /(^|[/\\\\])ade(?:[-.]|$)/.test(__adeSeaArgv1)) {
+  if (__adeSeaIsOwnName(__adeSeaArgv1)) {
     process.argv[1] = "cli.cjs";
   } else {
     process.argv.splice(1, 0, "cli.cjs");

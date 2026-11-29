@@ -46,7 +46,7 @@ import {
  * binding. A local binding carries no origin, so `originUrl` gives the one the
  * recents know for its folder (`originUrlForBinding`).
  */
-export function repositoryTabForBinding(
+function repositoryTabForBinding(
   binding: OpenProjectBinding | null,
   list: AccountProjectListState,
   originUrl: string | null = binding?.gitOriginUrl ?? null,
@@ -111,8 +111,36 @@ export function useTabCopyPin(): MachineAddress | null {
   // ADE Cloud is never offline: the account answers its reads.
   const adeCloud = isAdeCloudBinding(binding);
   const targetState = useRemoteTargetState(binding?.kind === "remote" && !adeCloud ? binding.targetId : null);
-  return useStableBinding(targetState === "offline" && !adeCloud ? null : binding);
+  const offline = targetState === "offline" && !adeCloud;
+  const bindingKey = binding?.key ?? null;
+  // A copy that was reachable keeps its address through a short "not
+  // connected" (`TAB_PIN_OFFLINE_HOLD_MS`); one that was never seen online
+  // (a tab opened while its machine is off) has none at once.
+  const lastOnlineKeyRef = useRef<string | null>(null);
+  if (!offline) lastOnlineKeyRef.current = bindingKey;
+  const [holdEndedKey, setHoldEndedKey] = useState<string | null>(null);
+  const holding = offline && bindingKey != null && lastOnlineKeyRef.current === bindingKey && holdEndedKey !== bindingKey;
+  useEffect(() => {
+    if (!offline) {
+      if (holdEndedKey != null) setHoldEndedKey(null);
+      return undefined;
+    }
+    if (!holding) return undefined;
+    const timer = setTimeout(() => setHoldEndedKey(bindingKey), TAB_PIN_OFFLINE_HOLD_MS);
+    return () => clearTimeout(timer);
+  }, [bindingKey, holdEndedKey, holding, offline]);
+  return useStableBinding(offline && !holding ? null : binding);
 }
+
+/**
+ * How long the tab's copy keeps its address while its status reads not
+ * connected. `connect()` publishes "connecting" before every dial (also an
+ * explicit connect of a machine that is connected, about 60 ms) and one failed
+ * liveness ping publishes "error": a null pin for that long blanked or remounted
+ * every page that reads nothing without one. A drop that lasts still takes the
+ * address away, this much later.
+ */
+const TAB_PIN_OFFLINE_HOLD_MS = 1_500;
 
 export { NO_PROJECT_COMPUTER_ONLINE, requirePin } from "../lib/requirePin";
 
@@ -189,7 +217,7 @@ export function pinKeys(pins: readonly { key: string }[]): string {
 // ── One copy picked on a page (C-pick) ──────────────────────────────────────
 
 /** `{ ["<tab id>\n<scope>"]: "<address key>" }`: the copy this client picked on a page. */
-export const COPY_PICK_STORAGE_KEY = "ade.copyPick.v1";
+const COPY_PICK_STORAGE_KEY = "ade.copyPick.v1";
 
 function readCopyPick(slot: string): string | null {
   try {

@@ -26,6 +26,7 @@ import {
   RemoteConnectionService,
 } from "./remoteConnectionService";
 import type { RemoteTargetRegistry } from "./remoteTargetRegistry";
+import { RemoteLinkSilentError } from "./remoteLinkLiveness";
 import {
   PairedRuntimeRelayAuthRequiredError,
   PairedRuntimeRpcOverBudgetError,
@@ -71,6 +72,11 @@ function target(
 function poolConnectStateStubs() {
   return {
     hasEntry: () => false,
+    forgetResults: () => {},
+    lastInboundAt: () => null,
+    // The pool runs one link check at a time; a fake runs each one it is given.
+    shareLinkCheck: (_targetId: string, start: () => Promise<unknown>) => ({ check: start(), started: true }),
+    pingOpenLink: async () => ({ pong: true }),
     needsUserAction: () => false,
     isLastConnectFailure: () => false,
     clearConnectFailure: () => {},
@@ -745,6 +751,15 @@ describe("RemoteConnectionService", () => {
     expect(pool.connect).toHaveBeenCalledTimes(1);
     expect(snapshots).toHaveLength(0);
 
+    // Switching to a tab of this machine connects again (explicitly) on the open
+    // link. The windows read "connecting" as offline: the tab's pin went null
+    // and a warm tab's list went blank until its next read.
+    await service.connect(remote.id, { explicit: true });
+    const states = snapshots.map((snapshot) => (snapshot as { connections: Array<{ state: string }> }).connections[0]?.state);
+    expect(states).not.toContain("connecting");
+    expect(service.snapshot().connections[0]?.state).toBe("connected");
+    snapshots.length = 0;
+
     (pool.callActionForTarget as ReturnType<typeof vi.fn>).mockRejectedValueOnce(
       new Error("Remote runtime connection was interrupted."),
     );
@@ -992,6 +1007,107 @@ describe("RemoteConnectionService", () => {
     } finally {
       service.stopAutoconnect();
       service.stopHostReturnWatches();
+      vi.useRealTimers();
+    }
+  });
+
+  it("ends a slow connect's \"connecting\" as still trying, for the newest attempt only, with one dial and a late success", async () => {
+    vi.useFakeTimers();
+    const computer = target("slow-computer", 1_700_000_000);
+    const registry = {
+      list: vi.fn(() => [computer]),
+      get: vi.fn((id: string) => (id === computer.id ? computer : null)),
+    } as unknown as RemoteTargetRegistry;
+    const pool = {
+      connect: vi.fn(async (t: RemoteRuntimeTarget) => connectResult(t)),
+      disconnect: vi.fn(),
+      onHostStorageWait: vi.fn(() => () => {}),
+      onEntryConnected: vi.fn(() => () => {}),
+      onDialFailed: vi.fn(() => () => {}),
+      onEntryEvicted: vi.fn(() => () => {}),
+      ...poolConnectStateStubs(),
+    } as unknown as RemoteConnectionPool;
+    // Each person's Connect waits on a cloud wake that answers only when the test says so.
+    const wakes: Array<(woke: boolean) => void> = [];
+    const wakeForUse = vi.fn(() => new Promise<boolean>((resolve) => wakes.push(resolve)));
+    const service = new RemoteConnectionService(registry, pool, { wakeForUse });
+    const status = () => service.snapshot().connections[0];
+
+    try {
+      const first = service.connect(computer.id, { explicit: true });
+      await vi.advanceTimersByTimeAsync(100_000);
+      // Connect pressed again: this attempt supersedes the first, whose deadline must not end it.
+      const second = service.connect(computer.id, { explicit: true });
+      await vi.advanceTimersByTimeAsync(100_000);
+      expect(status()?.state).toBe("connecting");
+
+      // The newest attempt's deadline: the windows stop reading "connecting", told the dial goes on.
+      await vi.advanceTimersByTimeAsync(100_000);
+      expect(status()?.state).toBe("error");
+      expect(status()?.recovery ?? null).toBeNull();
+      expect(status()?.lastError).toMatch(/taking longer than expected.*still trying/i);
+
+      // The maintenance does not skip an errored machine: it joins the dial in flight.
+      service.probeSavedConnections();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(pool.connect).not.toHaveBeenCalled();
+      expect(status()?.state).toBe("error");
+
+      // The wakes land: the status turns connected with nobody pressing anything.
+      for (const wake of wakes) wake(true);
+      await Promise.all([first, second]);
+      expect(status()?.state).toBe("connected");
+      expect(status()?.lastError).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+
+    // A redial of a machine the maintenance brings back ("reconnecting") keeps saying so past the deadline.
+    vi.useFakeTimers();
+    const saved = target("redialed-machine", 1_700_000_000);
+    const savedRegistry = {
+      list: vi.fn(() => [saved]),
+      get: vi.fn((id: string) => (id === saved.id ? saved : null)),
+    } as unknown as RemoteTargetRegistry;
+    let answer: ((result: RemoteRuntimeConnectResult) => void) | null = null;
+    const redialPool = {
+      connect: vi.fn(async (t: RemoteRuntimeTarget) => {
+        if (vi.mocked(redialPool.connect).mock.calls.length === 1) {
+          throw new RemoteRuntimeConnectError({ kind: "unreachable", failure: "unreachable", message: "Nothing answered." });
+        }
+        return await new Promise<RemoteRuntimeConnectResult>((resolve) => {
+          answer = resolve;
+        }).then(() => connectResult(t));
+      }),
+      disconnect: vi.fn(),
+      onHostStorageWait: vi.fn(() => () => {}),
+      onEntryConnected: vi.fn(() => () => {}),
+      onDialFailed: vi.fn(() => () => {}),
+      onEntryEvicted: vi.fn(() => () => {}),
+      ...poolConnectStateStubs(),
+    } as unknown as RemoteConnectionPool;
+    const redialService = new RemoteConnectionService(savedRegistry, redialPool);
+    const redialStatus = () => redialService.snapshot().connections[0];
+    try {
+      redialService.startAutoconnect();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(redialStatus()?.recovery).toBe("reconnecting");
+      // The maintenance redials once its backoff is due, and that dial hangs.
+      for (let pass = 0; pass < 40 && vi.mocked(redialPool.connect).mock.calls.length < 2; pass += 1) {
+        await vi.advanceTimersByTimeAsync(30_000);
+      }
+      expect(redialStatus()?.state).toBe("connecting");
+      await vi.advanceTimersByTimeAsync(200_000);
+      expect(redialStatus()?.state).toBe("error");
+      expect(redialStatus()?.lastError).toMatch(/still trying/i);
+      expect(redialStatus()?.recovery).toBe("reconnecting");
+      expect(redialPool.connect).toHaveBeenCalledTimes(2);
+      answer!(connectResult(saved));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(redialStatus()?.state).toBe("connected");
+    } finally {
+      redialService.stopAutoconnect();
+      redialService.stopHostReturnWatches();
       vi.useRealTimers();
     }
   });
@@ -2314,10 +2430,11 @@ describe("RemoteConnectionService", () => {
     } as unknown as RemoteTargetRegistry;
     let pingMs = 700;
     const pool = {
+      ...poolConnectStateStubs(),
       connect: vi.fn(async (t: RemoteRuntimeTarget) => connectResult(t)),
       disconnect: vi.fn(),
       // The round trip is the time the ping takes.
-      callMachineForTarget: vi.fn(async () => {
+      pingOpenLink: vi.fn(async () => {
         vi.setSystemTime(Date.now() + pingMs);
         return { pong: true };
       }),
@@ -2326,16 +2443,15 @@ describe("RemoteConnectionService", () => {
       onEntryConnected: vi.fn(() => () => {}),
       onDialFailed: vi.fn(() => () => {}),
       onEntryEvicted: vi.fn(() => () => {}),
-      ...poolConnectStateStubs(),
     } as unknown as RemoteConnectionPool;
     vi.useFakeTimers({ toFake: ["Date"] });
     try {
       const service = new RemoteConnectionService(registry, pool, { pingTimeoutMs: 5_000 });
       await service.connect(saved.id, { explicit: true });
       const probe = async () => {
-        const calls = vi.mocked(pool.callMachineForTarget).mock.calls.length;
+        const calls = vi.mocked(pool.pingOpenLink).mock.calls.length;
         service.probeSavedConnections();
-        await vi.waitFor(() => expect(vi.mocked(pool.callMachineForTarget).mock.calls.length).toBe(calls + 1));
+        await vi.waitFor(() => expect(vi.mocked(pool.pingOpenLink).mock.calls.length).toBe(calls + 1));
         await new Promise((resolve) => setImmediate(resolve));
       };
       const slowLink = () => service.snapshot().connections[0]?.slowLink;
@@ -2345,7 +2461,7 @@ describe("RemoteConnectionService", () => {
       await probe();
       expect(slowLink()).toEqual({ active: true, reason: "latency", rttMs: 700, far: true });
       // The desktop tells the machine what it measured.
-      expect(vi.mocked(pool.callMachineForTarget).mock.calls[1]?.[2]).toMatchObject({ link: { rttP50Ms: 700 } });
+      expect(vi.mocked(pool.pingOpenLink).mock.calls[1]?.[1]).toMatchObject({ link: { rttP50Ms: 700 } });
 
       service.setSlowLinkMode(saved.id, "off");
       expect(slowLink()?.active).toBe(false);
@@ -2363,7 +2479,20 @@ describe("RemoteConnectionService", () => {
     }
   });
 
-  it("does not disconnect a healthy client when a resume probe request times out", async () => {
+  // The maintenance ping decides when a link that went silent (the other
+  // machine asleep, a Wi-Fi switch) is down: only when two pings in a row get
+  // nothing back and nothing else arrived meanwhile. One slow round trip, or a
+  // busy link whose ping waits behind other bytes, keeps the connection.
+  const pingTimeout = () => new Error("Remote ADE service timed out waiting for method ping (5000ms).");
+  // `joined`: a call waiting on the link already has its check out and found
+  // the link down. The maintenance sends no ping of its own and leaves the
+  // drop to that check (it closes the connection; the eviction listener takes it).
+  it.each([
+    { name: "a ping that times out, then one that answers", replies: ["timeout", "pong"], traffic: false, down: false, joined: false },
+    { name: "two timed-out pings on a link still receiving other bytes", replies: ["timeout", "timeout"], traffic: true, down: false, joined: false },
+    { name: "two timed-out pings on a silent link", replies: ["timeout", "timeout"], traffic: false, down: true, joined: false },
+    { name: "a waiting call's check already out on a silent link", replies: [], traffic: false, down: false, joined: true },
+  ])("maintenance ping: $name", async ({ replies, traffic, down, joined }) => {
     const previouslyConnected = target("previously-connected", 1_700_000_000);
     const registry = {
       list: vi.fn(() => [previouslyConnected]),
@@ -2371,21 +2500,29 @@ describe("RemoteConnectionService", () => {
         id === previouslyConnected.id ? previouslyConnected : null,
       ),
     } as unknown as RemoteTargetRegistry;
+    let calls = 0;
     const pool = {
+      ...poolConnectStateStubs(),
       connect: vi.fn(async (target: RemoteRuntimeTarget) =>
         connectResult(target),
       ),
       disconnect: vi.fn(),
-      callMachineForTarget: vi.fn(async () => {
-        throw new Error(
-          "Remote ADE service timed out waiting for method ping (5000ms).",
-        );
+      pingOpenLink: vi.fn(async () => {
+        const reply = replies[calls] ?? "timeout";
+        calls += 1;
+        if (reply === "timeout") throw pingTimeout();
+        return { pong: true };
       }),
+      // A busy link: something arrived after the first ping went out.
+      lastInboundAt: vi.fn(() => (traffic && calls > 0 ? Date.now() : null)),
+      // The pool's one check per link: the maintenance's own runs, or one already out.
+      shareLinkCheck: vi.fn((_targetId: string, start: () => Promise<unknown>) => (joined
+        ? { check: Promise.resolve({ alive: false, error: new RemoteLinkSilentError(14_000), pings: 2 }), started: false }
+        : { check: start(), started: true })),
       onHostStorageWait: vi.fn(() => () => {}),
       onEntryConnected: vi.fn(() => () => {}),
       onDialFailed: vi.fn(() => () => {}),
       onEntryEvicted: vi.fn(() => () => {}),
-      ...poolConnectStateStubs(),
     } as unknown as RemoteConnectionPool;
 
     const service = new RemoteConnectionService(registry, pool, {
@@ -2394,20 +2531,34 @@ describe("RemoteConnectionService", () => {
     await service.connect(previouslyConnected.id, { explicit: true });
 
     service.probeSavedConnections();
+    if (joined) {
+      await vi.waitFor(() => expect(pool.shareLinkCheck).toHaveBeenCalled());
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(pool.pingOpenLink).not.toHaveBeenCalled();
+      expect(pool.disconnect).not.toHaveBeenCalled();
+      service.stopHostReturnWatches();
+      return;
+    }
     await vi.waitFor(() => {
-      expect(pool.callMachineForTarget).toHaveBeenCalledWith(
-        previouslyConnected,
-        "ping",
+      expect(pool.pingOpenLink).toHaveBeenCalledWith(
+        previouslyConnected.id,
         expect.any(Object),
         { timeoutMs: 5_000 },
       );
     });
+    await vi.waitFor(() => expect(calls).toBeGreaterThanOrEqual(traffic ? 1 : 2));
     await new Promise((resolve) => setImmediate(resolve));
 
-    expect(pool.disconnect).not.toHaveBeenCalled();
-    expect(pool.connect).toHaveBeenCalledTimes(1);
-    expect(service.snapshot().connections[0]?.state).toBe("connected");
-    expect(service.snapshot().connections[0]?.lastError).toBeNull();
+    if (down) {
+      expect(pool.disconnect).toHaveBeenCalledWith(previouslyConnected.id);
+      // Windows keep it for the reconnect hold while it redials.
+      expect(typeof service.snapshot().connections[0]?.reconnectingSinceMs).toBe("number");
+    } else {
+      expect(pool.disconnect).not.toHaveBeenCalled();
+      expect(service.snapshot().connections[0]?.state).toBe("connected");
+      expect(service.snapshot().connections[0]?.lastError).toBeNull();
+    }
+    service.stopHostReturnWatches();
   });
 
   // The probe's ping shares the socket with every event pump. A host that
@@ -2421,11 +2572,12 @@ describe("RemoteConnectionService", () => {
       ),
     } as unknown as RemoteTargetRegistry;
     const pool = {
+      ...poolConnectStateStubs(),
       connect: vi.fn(async (target: RemoteRuntimeTarget) =>
         connectResult(target),
       ),
       disconnect: vi.fn(),
-      callMachineForTarget: vi.fn(async () => {
+      pingOpenLink: vi.fn(async () => {
         throw new Error(
           "Remote ADE service connection failed: Runtime RPC channel fell behind the sync connection.",
           { cause: new PairedRuntimeRpcOverBudgetError("Runtime RPC channel fell behind the sync connection.") },
@@ -2435,7 +2587,6 @@ describe("RemoteConnectionService", () => {
       onEntryConnected: vi.fn(() => () => {}),
       onDialFailed: vi.fn(() => () => {}),
       onEntryEvicted: vi.fn(() => () => {}),
-      ...poolConnectStateStubs(),
     } as unknown as RemoteConnectionPool;
 
     const service = new RemoteConnectionService(registry, pool, {
@@ -2445,7 +2596,7 @@ describe("RemoteConnectionService", () => {
 
     service.probeSavedConnections();
     await vi.waitFor(() => {
-      expect(pool.callMachineForTarget).toHaveBeenCalledTimes(1);
+      expect(pool.pingOpenLink).toHaveBeenCalledTimes(1);
     });
     await new Promise((resolve) => setImmediate(resolve));
 

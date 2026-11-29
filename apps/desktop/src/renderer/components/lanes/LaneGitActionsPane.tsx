@@ -66,9 +66,11 @@ import {
   patchLaneGitActionsCachedState,
   readLaneGitActionsCachedState,
   readLaneGitListCache,
+  readLaneSyncStatusShared,
   writeLaneGitListCache,
 } from "./laneGitListCache";
 import { LaneDiffPane } from "./LaneDiffPane";
+import { useGatedReadEffect } from "../app/pageReadGate";
 import { LaneGitStashSection } from "./LaneGitStashSection";
 import { PushDivergenceDialog } from "./PushDivergenceDialog";
 import {
@@ -544,16 +546,19 @@ function LaneGitActionsPaneOnMachine({
 
   const refreshGitMeta = async (targetLaneId: string | null = laneId) => {
     if (!targetLaneId) return;
+    const epochAtStart = laneGitListEpoch();
     const [stashesResult, syncStatusResult, conflictResult] = await Promise.allSettled([
       window.ade.git.stashList({ laneId: targetLaneId }, pin),
-      window.ade.git.getSyncStatus({ laneId: targetLaneId }, pin),
+      // Shared with the overview's status line when both ask at once (a lane open).
+      readLaneSyncStatusShared(targetLaneId, pin),
       window.ade.git.getConflictState(targetLaneId, pin)
     ]);
 
     const stashes = stashesResult.status === "fulfilled" ? stashesResult.value : undefined;
     const nextSyncStatus = syncStatusResult.status === "fulfilled" ? syncStatusResult.value : null;
     const nextConflictState = conflictResult.status === "fulfilled" ? conflictResult.value : null;
-    patchLaneGitActionsCachedState(projectStateKey, targetLaneId, {
+    // A git mutation or an account change since the read began: not cached.
+    if (epochAtStart === laneGitListEpoch()) patchLaneGitActionsCachedState(projectStateKey, targetLaneId, {
       ...(stashes ? { stashes } : {}),
       syncStatus: nextSyncStatus,
       conflictState: nextConflictState,
@@ -663,7 +668,9 @@ function LaneGitActionsPaneOnMachine({
     [changes],
   );
   const changesReady = changesReadyForLane != null && changesReadyForLane === laneId;
-  useEffect(() => {
+  // Parked (a change read that landed after the park moved the paths): no
+  // read; it runs on the next show (`pageReadGate.tsx`).
+  useGatedReadEffect(() => {
     if (!branchSupported || !laneId || !changesReady || branchReadNonce === 0) return;
     const getBranchChanges = window.ade?.diff?.getBranchChanges;
     if (!getBranchChanges) return;
@@ -695,7 +702,7 @@ function LaneGitActionsPaneOnMachine({
     return () => {
       cancelled = true;
     };
-  }, [branchReadNonce, branchSupported, changedPathsSignature, changesReady, commitTimelineKey, laneId, pin]);
+  }, [branchReadNonce, branchSupported, changedPathsSignature, changesReady, commitTimelineKey, laneId, pin], active, Boolean(branchSupported && laneId && changesReady && branchReadNonce !== 0));
 
 
   // Only git's own `[rejected] … (non-fast-forward)` / `(fetch first)` refusal
@@ -847,7 +854,14 @@ function LaneGitActionsPaneOnMachine({
     setAmendCommit(false);
     setConflictState(cached?.conflictState ?? null);
     setStuckRebase(cached?.stuckRebase ?? null);
-    if (!active || !laneId) return;
+    // A lane switch only: a show after a park keeps the view (folds, amend) as it was.
+  }, [laneGitActionScopeKey, laneId, listBranchRef, listScope, pin, projectStateKey]);
+
+  // The lane's reads: on open and lane switch, and after a park only when the
+  // page's read gate says the data may have moved (`pageReadGate.tsx`). In
+  // Work's tools pane there is no page gate: the pane's own `active` decides.
+  useGatedReadEffect(() => {
+    if (!laneId) return;
     setBranchReadNonce((value) => value + 1);
     Promise.all([refreshChanges(laneId), refreshGitMeta(laneId)]).catch((err) => {
       patchLaneGitActionRuntimeState(laneGitActionScopeKey, {
@@ -855,17 +869,22 @@ function LaneGitActionsPaneOnMachine({
         error: formatLaneGitError(err, pin),
       });
     });
-  }, [active, laneGitActionScopeKey, laneId, listBranchRef, listScope, pin, projectStateKey]);
+    // `refreshChanges` and `refreshGitMeta` are rebuilt each render and read the lane they are given.
+  }, [laneGitActionScopeKey, laneId, listBranchRef, listScope, pin, projectStateKey], active, Boolean(laneId));
 
   useEffect(() => {
     if (!active || !laneId) return;
     let refreshTimer: number | null = null;
     const effectLaneId = laneId;
     const refreshSyncStatus = () => {
+      const epochAtStart = laneGitListEpoch();
       void window.ade.git
         .getSyncStatus({ laneId: effectLaneId }, pin)
         .then((nextStatus) => {
-          patchLaneGitActionsCachedState(projectStateKey, effectLaneId, { syncStatus: nextStatus });
+          // A git mutation or an account change since the read began: not cached.
+          if (epochAtStart === laneGitListEpoch()) {
+            patchLaneGitActionsCachedState(projectStateKey, effectLaneId, { syncStatus: nextStatus });
+          }
           if (isViewingLane(effectLaneId)) {
             setSyncStatus(nextStatus);
           }
@@ -1268,7 +1287,11 @@ function LaneGitActionsPaneOnMachine({
   const pinKey = pin?.key ?? null;
   useEffect(() => {
     setMergedPrNumber(null);
-    if (!laneId || !upstreamMissing) return;
+  }, [laneId, pinKey, upstreamMissing]);
+  // Parked: no read and no retry timer; an answer it had stays for the show,
+  // and a merged PR, once read, is not asked again.
+  useEffect(() => {
+    if (!active || !laneId || !upstreamMissing || mergedPrNumber != null) return;
     let cancelled = false;
     let retry: ReturnType<typeof setTimeout> | null = null;
     const read = (attempt: number): void => {
@@ -1286,7 +1309,7 @@ function LaneGitActionsPaneOnMachine({
     };
     // Keyed on the stable pin key: a rebuilt pin is the same machine.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [laneId, pinKey, upstreamMissing]);
+  }, [active, laneId, mergedPrNumber, pinKey, upstreamMissing]);
   const laneMerged = upstreamMissing && mergedPrNumber != null;
 
   const nextActionHint = useMemo<NextActionHint | null>(() => {
@@ -1877,7 +1900,8 @@ function LaneGitActionsPaneOnMachine({
           selectedPath={selectedPath}
           selectedFileMode={selectedMode}
           selectedCommit={selectedCommit}
-          liveSync
+          // Parked: no file watch; it starts again when the page shows.
+          liveSync={active}
         />
       </div>
     </section>

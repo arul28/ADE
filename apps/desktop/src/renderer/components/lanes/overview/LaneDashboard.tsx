@@ -50,6 +50,7 @@ const OVERVIEW_MAX_WIDTH = 828;
 /** Activity rows shown before "Show all activity". */
 export const RECENT_ACTIVITY_COUNT = 8;
 const EMPTY_AGENTS: LaneAgent[] = [];
+const NO_TERMINALS: Parameters<typeof useTurnStallClock>[0] = [];
 const EMPTY_SECTION_IDS: string[] = [];
 
 /**
@@ -205,7 +206,7 @@ function LaneDashboardOnMachine({
     if (scrollRef.current) scrollRef.current.scrollTop = 0;
   }, [laneId]);
 
-  const prs = useLaneOverviewPrs(lane, machine?.prs ?? null, pin);
+  const prs = useLaneOverviewPrs(lane, machine?.prs ?? null, pin, active);
   const { current: currentPr, earlier: earlierPrs } = useMemo(() => {
     const prominent = splitLanePrs(prs.current).current;
     if (!prominent) return { current: null, earlier: prs.all };
@@ -214,15 +215,16 @@ function LaneDashboardOnMachine({
   const livePr = isLivePr(currentPr) ? currentPr : null;
   const { detail: prDetail } = useLanePrDetail(livePr, active, pin);
   const upstream = useLaneUpstream(lane, active, pin);
-  const { commits, trailerProviderBySha, loaded: commitsLoaded } = useLaneCommits(lane, commitLimit, pin);
-  const laneSessions = useLaneSessions(lane ? laneId : null, agentsKey, pin);
+  const { commits, trailerProviderBySha, loaded: commitsLoaded } = useLaneCommits(lane, commitLimit, pin, active);
+  const laneSessions = useLaneSessions(lane ? laneId : null, agentsKey, pin, active);
   const historySessions = useMemo(
     () => laneHistorySessionsFrom(laneId, laneSessions.chats, laneSessions.terminals),
     [laneId, laneSessions.chats, laneSessions.terminals],
   );
   // A subagent's wake can turn overdue with no new rows, so the row labels
   // follow a clock that ticks at stall and wake deadlines.
-  const chatClockMs = useTurnStallClock(laneSessions.terminals);
+  // Parked: no deadline timer; the clock starts again when the page shows.
+  const chatClockMs = useTurnStallClock(active ? laneSessions.terminals : NO_TERMINALS);
   const chatRows = useMemo(
     () => buildLaneChatRows({ laneId, chats: laneSessions.chats, terminals: laneSessions.terminals, nowMs: chatClockMs }),
     [chatClockMs, laneId, laneSessions.chats, laneSessions.terminals],
@@ -234,7 +236,7 @@ function LaneDashboardOnMachine({
     lane?.status?.lastCommitAt ?? lane?.lastCommitAt ?? "",
     lane?.branchRef ?? "",
   ].join("|");
-  const operations = useLaneOperations(lane ? laneId : null, operationsKey, pin);
+  const operations = useLaneOperations(lane ? laneId : null, operationsKey, pin, active);
 
   const history = useMemo(() => {
     if (!lane) return [];

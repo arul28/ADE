@@ -17,6 +17,12 @@ export function median(xs: number[]): number {
   return s.length % 2 ? s[mid]! : (s[mid - 1]! + s[mid]!) / 2;
 }
 
+/** The median of the runs that produced a number (a run that noticed nothing has none), or null when none did. */
+export function medianOrNull(values: number[]): number | null {
+  const finite = values.filter(Number.isFinite);
+  return finite.length ? median(finite) : null;
+}
+
 /**
  * The resolved root of a make-real-load-copy copy. Throws for anything else, so a bench never opens,
  * copies or measures a live project's database.

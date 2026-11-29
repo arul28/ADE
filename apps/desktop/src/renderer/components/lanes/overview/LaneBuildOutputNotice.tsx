@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Broom } from "@phosphor-icons/react";
 import type { OpenProjectBinding } from "../../../../shared/types";
 import type { StorageItem } from "../../../../shared/types/storage";
@@ -6,6 +6,7 @@ import { isAdeAvailable } from "../../../lib/adeAvailability";
 import { relativeWhen } from "../../../lib/format";
 import { Banner } from "../../ui/notice";
 import { formatMeasuredBytes } from "../../settings/storage/storageView";
+import { isFreshSince } from "../../../lib/parkedFreshness";
 
 type Removed = NonNullable<StorageItem["buildOutputRemoved"]>;
 
@@ -47,24 +48,39 @@ export function LaneBuildOutputNotice({
   const [, setDismissTick] = useState(0);
   const pinKey = pin?.key ?? null;
 
+  const shownLaneKeyRef = useRef<string | null>(null);
+  // The last read of this notice and what it showed; `at` moves to the park
+  // when the page goes to the back. A show of the same lane inside the fresh
+  // window of that (a quick tab flip) reads nothing again.
+  const lastReadRef = useRef<{ laneKey: string; at: number; showing: boolean } | null>(null);
+
   useEffect(() => {
-    setRemoved(null);
+    // Another lane (or machine): its notice is not this one's. Parked and shown
+    // again on the same lane, the notice stays while it is checked again.
+    const laneKey = `${pinKey ?? ""}\u0000${laneId}`;
+    if (shownLaneKeyRef.current !== laneKey) {
+      shownLaneKeyRef.current = laneKey;
+      setRemoved(null);
+    }
     if (!active || !pin || !isAdeAvailable(window.ade?.storage?.laneBuildOutputRemoved)) return;
     let cancelled = false;
-    let showing = false;
+    const lastRead = lastReadRef.current?.laneKey === laneKey ? lastReadRef.current : null;
+    let showing = lastRead?.showing ?? false;
     const refresh = () => {
       const read = window.ade?.storage?.laneBuildOutputRemoved;
       if (!isAdeAvailable(read)) return;
+      const readAt = Date.now();
       read(laneId, pin)
         .then((next) => {
           if (cancelled) return;
           showing = Boolean(next && next.folders.length > 0);
+          lastReadRef.current = { laneKey, at: readAt, showing };
           setRemoved(next ?? null);
         })
         // An older machine without the read, or a lane it no longer has: no notice.
         .catch(() => {});
     };
-    refresh();
+    if (!isFreshSince(lastRead?.at)) refresh();
     // A reinstall or build in a terminal or another app brings the folders
     // back; re-check when the window comes back and, only while the notice
     // shows, once a minute, so it goes away without reopening the lane.
@@ -78,6 +94,9 @@ export function LaneBuildOutputNotice({
     }, RECHECK_MS);
     return () => {
       cancelled = true;
+      // Parked (or another lane): the window runs from now, so a show
+      // within a few seconds of the park reads nothing.
+      if (lastReadRef.current?.laneKey === laneKey) lastReadRef.current = { ...lastReadRef.current, at: Date.now() };
       window.removeEventListener("focus", onFocus);
       document.removeEventListener("visibilitychange", onFocus);
       window.clearInterval(timer);
