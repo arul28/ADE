@@ -1,0 +1,166 @@
+import {
+  STRIPE_BACKSTOP_FIRST_LOOK_MS,
+  StripeRequestError,
+  applyCheckout,
+  objectOf,
+  stripeRequest,
+  subscriptionFactsOf,
+  syncSubscription,
+  textOf,
+  type StripeObject,
+} from "./billing";
+import type { CloudWaitUntil } from "./analytics";
+import { hasAccountTest, loadAccount, logCloud, reportCloudFailure, type AccountRow, type CloudEnv } from "./store";
+
+/**
+ * The Stripe backstop: once an hour, an account whose Stripe event never
+ * arrived is matched to Stripe by one read, with the webhook's own code
+ * (`applyCheckout`, `syncSubscription` in `billing.ts`), so there is one copy
+ * of the rules. Stripe retries a failed delivery for about three days; past
+ * that, nothing else would ever look again.
+ *
+ * Exactly two kinds of account, nothing else:
+ * - `checkout`: its plan's Checkout opened in the last three days
+ *   (`checkout_at`), it has a Stripe customer and no subscription yet. A
+ *   `checkout.session.completed` that never came: the person paid and the
+ *   plan never started. Read: the customer's subscriptions.
+ * - `period`: a paid plan with a Stripe subscription whose period ended more
+ *   than an hour ago. A renewal (`invoice.paid`), a cancel or a failed payment
+ *   that never came: the period never turns, or the plan never ends. Read: the
+ *   subscription with its latest invoice, which the webhook's renewal rule takes.
+ *
+ * Never touched: an account the test tool has acting as a plan (`test_plan`,
+ * `test_computers`, `test_hours_milli`: `hasAccountTest`), a paid plan with no
+ * Stripe subscription (one the owner gave), a deleted account.
+ *
+ * A read that fails, times out or is refused (a 429 too) changes nothing: the
+ * account is looked at again later, the wait doubling per failure. A read that
+ * names nothing new changes nothing either. Before it applies, the backstop
+ * checks the account is as it found it (`updated_at`): when something wrote it
+ * in between (the webhook, most likely), it leaves it for the next run, so an
+ * older read never overwrites a newer state. Each claim moves the account's
+ * next look first, so two runs at once never take the same account.
+ */
+
+/** The minute of each hour it runs (the minute cron calls it every minute). */
+const BACKSTOP_MINUTE = 41;
+/** Accounts one run reads, oldest first: at most this many Stripe reads an hour. */
+const BACKSTOP_PER_RUN = 20;
+/** How long a Checkout is looked after: Stripe's own retries last about three days. */
+const CHECKOUT_WATCH_MS = 3 * 24 * 60 * 60_000;
+/** A claimed account waits this long before another run may take it, if this one dies. */
+const CLAIM_LEASE_MS = 30 * 60_000;
+/** After a failed read: an hour, doubled for each failure in a row, at most a day. */
+const RETRY_MS = 60 * 60_000;
+const RETRY_MAX_MS = 24 * 60 * 60_000;
+
+type Kind = "checkout" | "period";
+
+type Candidate = { user_id: string; kind: Kind; updated_at: number; next_check_at: number | null; failures: number; since: number; customer: string | null; subscription: string | null };
+
+/** The minute cron's share: at minute `BACKSTOP_MINUTE` of each hour, one run. Nothing on other ticks. */
+export async function runStripeBackstopCron(env: CloudEnv, scheduledTime: number, waitUntil: CloudWaitUntil): Promise<void> {
+  if (new Date(scheduledTime).getUTCMinutes() !== BACKSTOP_MINUTE) return;
+  await runStripeBackstop(env, Date.now(), waitUntil);
+}
+
+/** One run: up to `BACKSTOP_PER_RUN` accounts, each read once from Stripe. */
+export async function runStripeBackstop(env: CloudEnv, now: number, waitUntil: CloudWaitUntil): Promise<void> {
+  if (!env.STRIPE_SECRET_KEY?.trim()) return;
+  const notTesting = "a.test_plan is null and a.test_computers is null and a.test_hours_milli is null";
+  const checkouts = (await env.DB.prepare(`
+    select a.user_id, 'checkout' as kind, a.updated_at, b.next_check_at, b.failures, b.checkout_at as since, a.stripe_customer_id as customer, null as subscription
+      from cloud_stripe_backstop b join cloud_accounts a on a.user_id = b.user_id
+     where b.checkout_at >= ? and coalesce(b.next_check_at, 0) <= ?
+       and a.deleted_at is null and a.plan <> 'paid' and a.stripe_customer_id is not null and a.stripe_subscription_id is null and ${notTesting}
+     order by b.checkout_at limit ?
+  `).bind(now - CHECKOUT_WATCH_MS, now, BACKSTOP_PER_RUN).all<Candidate>()).results ?? [];
+  const periods = (await env.DB.prepare(`
+    select a.user_id, 'period' as kind, a.updated_at, b.next_check_at, coalesce(b.failures, 0) as failures, a.period_end as since, a.stripe_customer_id as customer, a.stripe_subscription_id as subscription
+      from cloud_accounts a left join cloud_stripe_backstop b on b.user_id = a.user_id
+     where a.plan = 'paid' and a.stripe_subscription_id is not null and a.deleted_at is null and ${notTesting}
+       and a.period_end <= ? and coalesce(b.next_check_at, 0) <= ?
+     order by a.period_end limit ?
+  `).bind(now - STRIPE_BACKSTOP_FIRST_LOOK_MS, now, BACKSTOP_PER_RUN).all<Candidate>()).results ?? [];
+  // Oldest first across both kinds, one look per account a run.
+  const seen = new Set<string>();
+  const due = [...checkouts, ...periods].sort((a, b) => a.since - b.since).filter((row) => !seen.has(row.user_id) && seen.add(row.user_id)).slice(0, BACKSTOP_PER_RUN);
+  for (const row of due) {
+    try {
+      await lookAt(env, row, now, waitUntil);
+    } catch (error) {
+      reportCloudFailure("cloud.stripe_backstop_failed", { userId: row.user_id, kind: row.kind, message: error instanceof Error ? error.message : "unknown" });
+    }
+  }
+}
+
+async function lookAt(env: CloudEnv, row: Candidate, now: number, waitUntil: CloudWaitUntil): Promise<void> {
+  if (!await claim(env, row, now)) return;
+  let read: StripeObject;
+  try {
+    read = row.kind === "checkout"
+      ? await stripeRequest(env, "GET", `/subscriptions?customer=${encodeURIComponent(row.customer!)}&status=all&limit=10`)
+      : await stripeRequest(env, "GET", `/subscriptions/${encodeURIComponent(row.subscription!)}?expand[]=latest_invoice`);
+  } catch (error) {
+    // Nothing changes on a failed read: the account waits, longer for each failure in a row.
+    const wait = Math.min(RETRY_MS * 2 ** Math.min(row.failures, 10), RETRY_MAX_MS);
+    await env.DB.prepare("update cloud_stripe_backstop set failures = failures + 1, next_check_at = ? where user_id = ?").bind(now + wait, row.user_id).run();
+    reportCloudFailure("cloud.stripe_backstop_read_failed", { userId: row.user_id, kind: row.kind, status: error instanceof StripeRequestError ? error.status : 0 });
+    return;
+  }
+  const before = await loadAccount(env, row.user_id, now);
+  // Something wrote the account since it was picked (the webhook, most likely): the next run looks again.
+  if (before.updated_at !== row.updated_at || hasAccountTest(before)) return release(env, row.user_id, now + RETRY_MS);
+
+  if (row.kind === "checkout") {
+    const subscription = checkoutSubscriptionOf(env, read, row.user_id);
+    if (subscription) await applyCheckout(env, row.user_id, subscription, row.customer, now, waitUntil);
+  } else {
+    // The webhook's renewal rule reads the paid invoice it came with; here, the subscription's latest one when paid.
+    const invoice = objectOf(read.latest_invoice);
+    await syncSubscription(env, row.subscription, now, waitUntil, invoice && textOf(invoice.status) === "paid" ? invoice : undefined, subscriptionFactsOf(env, row.subscription!, read));
+  }
+
+  const after = await loadAccount(env, row.user_id, now);
+  const changed = changesOf(before, after);
+  if (changed) {
+    logCloud("cloud.stripe_backstop_applied", { userId: row.user_id, kind: row.kind, changed });
+    // A lost Stripe event, counted where the owner sees how often it happens.
+    reportCloudFailure("cloud.stripe_event_missed", { userId: row.user_id, kind: row.kind, fields: Object.keys(changed).join(",") });
+  }
+  // Looked at again later, less often the longer ago it started; out of scope once it holds.
+  await release(env, row.user_id, now + Math.max(RETRY_MS, now - row.since));
+}
+
+/** Takes the account for this run: its next look moves first, so another run at once finds it taken. */
+async function claim(env: CloudEnv, row: Candidate, now: number): Promise<boolean> {
+  await env.DB.prepare("insert into cloud_stripe_backstop (user_id, next_check_at, failures) values (?, null, 0) on conflict (user_id) do nothing").bind(row.user_id).run();
+  const taken = await env.DB.prepare("update cloud_stripe_backstop set next_check_at = ? where user_id = ? and coalesce(next_check_at, 0) = ?")
+    .bind(now + CLAIM_LEASE_MS, row.user_id, row.next_check_at ?? 0).run();
+  return (taken.meta?.changes ?? 0) > 0;
+}
+
+async function release(env: CloudEnv, userId: string, next: number): Promise<void> {
+  await env.DB.prepare("update cloud_stripe_backstop set failures = 0, next_check_at = ? where user_id = ?").bind(next, userId).run();
+}
+
+/**
+ * The subscription a lost Checkout made: the customer's newest that names this account (`ade_user_id`, set on every
+ * plan Checkout) and is live or waiting for its payment. A cancelled or expired one is never a Checkout to finish.
+ */
+function checkoutSubscriptionOf(env: CloudEnv, list: StripeObject, userId: string) {
+  for (const item of (Array.isArray(list.data) ? list.data : []) as StripeObject[]) {
+    const id = textOf(item.id);
+    if (!id) continue;
+    const facts = subscriptionFactsOf(env, id, item);
+    if (facts.userId === userId && (facts.status === "active" || facts.status === "trialing" || facts.status === "incomplete")) return facts;
+  }
+  return null;
+}
+
+/** What the run changed on the account, for its log line: the plan's own fields, never a card or an email. */
+function changesOf(before: AccountRow, after: AccountRow): Record<string, [unknown, unknown]> | null {
+  const fields = ["plan", "paid_plan", "stripe_status", "stripe_subscription_id", "cancel_at_period_end", "period_start", "period_end"] as const;
+  const changed = Object.fromEntries(fields.filter((field) => before[field] !== after[field]).map((field) => [field, [before[field], after[field]] as [unknown, unknown]]));
+  return Object.keys(changed).length ? changed : null;
+}

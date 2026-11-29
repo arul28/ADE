@@ -99,7 +99,7 @@ export class StripeRequestError extends Error {
   }
 }
 
-type StripeObject = Record<string, unknown>;
+export type StripeObject = Record<string, unknown>;
 
 export async function stripeRequest(
   env: Pick<CloudEnv, "STRIPE_SECRET_KEY">,
@@ -129,10 +129,10 @@ export async function stripeRequest(
   return body ?? {};
 }
 
-const textOf = (value: unknown): string | null => (typeof value === "string" && value ? value : null);
-const objectOf = (value: unknown): StripeObject | null =>
+export const textOf = (value: unknown): string | null => (typeof value === "string" && value ? value : null);
+export const objectOf = (value: unknown): StripeObject | null =>
   value && typeof value === "object" && !Array.isArray(value) ? value as StripeObject : null;
-const idOf = (value: unknown): string | null => textOf(value) ?? textOf(objectOf(value)?.id);
+export const idOf = (value: unknown): string | null => textOf(value) ?? textOf(objectOf(value)?.id);
 
 /* ---- Checkout, portal ---- */
 
@@ -276,6 +276,7 @@ export async function createCheckoutUrl(
     });
     const url = textOf(session.url);
     if (!url) throw unavailable();
+    await noteCheckoutOpened(env, userId, now);
     return { url };
   } catch (error) {
     if (error instanceof StripeRequestError) {
@@ -285,6 +286,24 @@ export async function createCheckoutUrl(
     throw error;
   }
 }
+
+/**
+ * When a plan's Checkout opened, so the backstop (`stripeBackstop.ts`) looks for its subscription for a few days in
+ * case `checkout.session.completed` never arrives; first looked at an hour later. Never fails the Checkout.
+ */
+async function noteCheckoutOpened(env: CloudEnv, userId: string, now: number): Promise<void> {
+  try {
+    await env.DB.prepare(`
+      insert into cloud_stripe_backstop (user_id, checkout_at, next_check_at, failures) values (?, ?, ?, 0)
+      on conflict (user_id) do update set checkout_at = excluded.checkout_at, next_check_at = excluded.next_check_at, failures = 0
+    `).bind(userId, now, now + STRIPE_BACKSTOP_FIRST_LOOK_MS).run();
+  } catch (error) {
+    reportCloudFailure("cloud.stripe_backstop_note_failed", { userId, message: error instanceof Error ? error.message : "unknown" });
+  }
+}
+
+/** The webhook's time to arrive before the backstop looks: a Checkout an hour old, a period an hour past its end. */
+export const STRIPE_BACKSTOP_FIRST_LOOK_MS = 60 * 60_000;
 
 /* ---- A card with no charge for the free plan ---- */
 
@@ -825,7 +844,7 @@ async function verifyStripeSignature(rawBody: string, header: string | null, sec
   return false;
 }
 
-type SubscriptionFacts = {
+export type SubscriptionFacts = {
   id: string;
   status: string;
   customer: string | null;
@@ -842,7 +861,11 @@ type SubscriptionFacts = {
 };
 
 async function readSubscription(env: CloudEnv, id: string): Promise<SubscriptionFacts> {
-  const subscription = await stripeRequest(env, "GET", `/subscriptions/${encodeURIComponent(id)}`);
+  return subscriptionFactsOf(env, id, await stripeRequest(env, "GET", `/subscriptions/${encodeURIComponent(id)}`));
+}
+
+/** What the webhook and the backstop (`stripeBackstop.ts`) read from a Stripe subscription object. */
+export function subscriptionFactsOf(env: CloudEnv, id: string, subscription: StripeObject): SubscriptionFacts {
   const items = (objectOf(subscription.items)?.data as StripeObject[] | undefined) ?? [];
   // Never `items[0]`: the metered items (extra hours, an old extra-disk item) carry their own periods.
   const planItem = items.find((item) => paidPlanOfPrice(env, idOf(item.price)) != null);
@@ -963,10 +986,13 @@ async function applyAndAnnounce(env: CloudEnv, before: AccountRow, change: Cloud
   }
 }
 
-/** Matches the account to what Stripe says about its subscription right now. */
-async function syncSubscription(env: CloudEnv, subscriptionId: string | null, now: number, waitUntil: CloudWaitUntil, paidInvoice?: StripeObject): Promise<void> {
+/**
+ * Matches the account to what Stripe says about its subscription right now. The webhook reads it here; the backstop
+ * (`stripeBackstop.ts`) passes the subscription it just read (`read`), so both run these same rules.
+ */
+export async function syncSubscription(env: CloudEnv, subscriptionId: string | null, now: number, waitUntil: CloudWaitUntil, paidInvoice?: StripeObject, read?: SubscriptionFacts): Promise<void> {
   if (!subscriptionId) return;
-  const subscription = await readSubscription(env, subscriptionId);
+  const subscription = read ?? await readSubscription(env, subscriptionId);
   const userId = await userForSubscription(env, subscription);
   if (!userId) {
     reportCloudFailure("cloud.stripe_unknown_subscription", { subscriptionId });
@@ -1026,7 +1052,15 @@ async function onCheckoutCompleted(env: CloudEnv, session: StripeObject, now: nu
   const metadata = objectOf(session.metadata);
   const userId = textOf(session.client_reference_id) ?? textOf(metadata?.ade_user_id);
   if (session.mode !== "subscription" || !subscriptionId || !userId) return;
-  const subscription = await readSubscription(env, subscriptionId);
+  await applyCheckout(env, userId, await readSubscription(env, subscriptionId), idOf(session.customer), now, waitUntil);
+}
+
+/**
+ * A finished Checkout's subscription on its account: the webhook's `checkout.session.completed`, and the backstop
+ * (`stripeBackstop.ts`) for one whose event never came, with the subscription it read.
+ */
+export async function applyCheckout(env: CloudEnv, userId: string, subscription: SubscriptionFacts, sessionCustomer: string | null, now: number, waitUntil: CloudWaitUntil): Promise<void> {
+  const subscriptionId = subscription.id;
   // A Checkout opened before the owner blocked the account: the block had no subscription to
   // cancel then, so this one is cancelled now (no proration) instead of joining a blocked account.
   if (await isCloudBlocked(env, userId)) {
@@ -1039,7 +1073,7 @@ async function onCheckoutCompleted(env: CloudEnv, session: StripeObject, now: nu
     const pending = await loadAccount(env, userId, now);
     if (pending.plan !== "paid") {
       await applyAndAnnounce(env, pending, {
-        stripeCustomerId: subscription.customer ?? idOf(session.customer),
+        stripeCustomerId: subscription.customer ?? sessionCustomer,
         stripeSubscriptionId: subscription.id,
         stripeStatus: "incomplete",
         ...(subscription.paidPlan ? { paidPlan: subscription.paidPlan } : {}),
@@ -1062,7 +1096,7 @@ async function onCheckoutCompleted(env: CloudEnv, session: StripeObject, now: nu
       plan: "paid",
       ...(subscription.paidPlan ? { paidPlan: subscription.paidPlan } : {}),
       ...periodChange(subscription),
-      stripeCustomerId: subscription.customer ?? idOf(session.customer),
+      stripeCustomerId: subscription.customer ?? sessionCustomer,
       stripeSubscriptionId: subscription.id,
       stripeStatus: subscription.status,
       cancelAtPeriodEnd: subscription.cancelAtPeriodEnd,
