@@ -335,7 +335,8 @@ failed step (`pair`, `connect`, `open`); `RemoteProjectNotFoundError` is a class
 because recovery branches on it.
 
 `openOnMachineOrSavedCopy` picks the route, for Activity, deeplinks and the
-web alike. For a machine that isn't connected (an offline Activity item, a link
+web alike (a web chat link too: `resolveChatLink` in
+`webclient/shell/ownedLinkResolution.ts`). For a machine that isn't connected (an offline Activity item, a link
 to a machine this desktop holds no connection to) it first reads the machine's
 saved chats (`readSavedChatAccount`, one account read that wakes nothing,
 capped at 6 s). A link whose account reads take over a second shows "Opening…"
@@ -373,7 +374,9 @@ header popover, the Activity pane or the detail sheet is open and shows an
 offline machine's rows (they unmount when closed), with one timer for the oldest
 ask: one `limit: 1` saved-chats read per machine every 5 minutes, "deleted" too. On the phone the Activity drawer opens a row whose saved chats name
 the computer deleted from its saved copy in Work (`KeptCloudLane.openChat`),
-and a row with no saved copy says the computer is gone, with no retry.
+and a row with no saved copy says the computer is gone, with no retry. A
+chat link on the phone still lands on the Hub with "isn't in your account" for
+a deleted computer; the phone's fix follows the same rule.
 
 - **Presence** (`lib/presenceReporter.ts`): foreground, ambient surface visible,
   visible item ids, `userActive`; every 30 s visible, 120 s hidden, plus on focus

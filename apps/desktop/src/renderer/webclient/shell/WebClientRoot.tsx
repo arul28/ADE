@@ -41,6 +41,7 @@ import {
   navigateMountedApp,
   ownedLinkStageText,
   ownershipOfTarget,
+  resolveChatLink,
   resolveOwnedLink,
   type OwnedLinkResult,
 } from "./ownedLinkResolution";
@@ -419,7 +420,10 @@ export function WebClientRoot({
         .map((machine) => machine.machineKey);
       const { accountProjectLinkStep } = await import("./accountProjectLink");
       const step = accountProjectLinkStep(target, list, online);
-      if (step.kind === "stop") {
+      // A chat link with no copy online goes on to its own route below: its
+      // saved copy, or why it can't open.
+      const chatLinkGoesOn = step.kind === "stop" && step.noCopy != null && linkTarget.kind === "session" && linkOwnership != null;
+      if (step.kind === "stop" && !chatLinkGoesOn) {
         if (step.noCopy) {
           const { useAppStore } = await import("../../state/appStore");
           const { adeCloudProjectForTabId } = await import("../../state/adeCloudTabs");
@@ -428,13 +432,14 @@ export function WebClientRoot({
         }
         return { ok: false, failure: step.failure };
       }
-      target = step.target;
+      if (step.kind === "go") target = step.target;
     }
     const ownership = ownershipOfTarget(target);
     if (!ownership) return null;
     // The binding the link opened; the existence checks ask that machine.
     let openedBinding: OpenProjectBinding | null = null;
-    return await resolveOwnedLink(target, ownership, {
+    const ownedTarget = target;
+    const openOwned = () => resolveOwnedLink(ownedTarget, ownership, {
       machines: currentMachines,
       directoryUnavailable: () => accountClient.getSnapshot().state === "directory_unavailable",
       connect: connectMachineEntry,
@@ -464,6 +469,17 @@ export function WebClientRoot({
         );
       },
       onStage: (stage) => onStage(ownedLinkStageText(stage)),
+    });
+    if (ownedTarget.kind !== "session") return await openOwned();
+    // A chat link takes the shared saved-chat route, as Activity rows do.
+    const { openSavedChatOnWeb, webSavedChatReads } = await import("../adapter/savedChatOnWeb");
+    let readFailed = false;
+    return await resolveChatLink(ownedTarget, ownership, {
+      ...webSavedChatReads(accountClient, () => { readFailed = true; }),
+      machineOnline: (findOwnerMachine(currentMachines(), ownership.accountMachineKey)?.status ?? "offline") !== "offline",
+      openOwned,
+      openSavedChat: (copy) => openSavedChatOnWeb(accountClient, copy, { laneId: ownedTarget.laneId ?? null, source: "deeplink" }),
+      readFailed: () => readFailed,
     });
   }, [accountClient, connectMachineEntry, currentMachines, sessionManager]);
 
