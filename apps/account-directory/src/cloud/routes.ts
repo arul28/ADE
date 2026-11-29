@@ -1,4 +1,4 @@
-import { countStoredFirstProof, freeSmallWayOut, noteActivityReport, noteOutsideAgentWork, readWakePrice, syncComputerPrice, wakeRateMilli } from "./adPrice";
+import { adsOnHere, countStoredFirstProof, freeSmallWayOut, noteActivityReport, noteOutsideAgentWork, readWakePrice, syncComputerPrice, wakeRateMilli } from "./adPrice";
 import { firstMessageRate, proofIds, proveWakeMessage } from "./adProof";
 import { authenticate } from "../callerToken";
 import { liveUsedWithPhones } from "./credits";
@@ -12,14 +12,14 @@ import { deleteSavedChatsForLaneEverywhere, routeSavedChats } from "./chats";
 import { readComputerSignal, settleFreePlanComputer } from "./freePlan";
 import { freePlanGithubOf, settleFreePlanGithub } from "./freePlanGithub";
 import { routeReferrals } from "./referrals";
-import { routeSponsored, type GravityEnv } from "./gravity";
+import { adsCountryHas, routeSponsored, type GravityEnv } from "./gravity";
 import { freeModelsAccountState, routeFreeModels } from "./freeModels";
 import { endSignInFreeAt, reportNamesWork } from "./signInWait";
 import { ADE_FREE_MODELS } from "../../../desktop/src/shared/adeFreeModels";
 import { noteComputerNetwork, rateMilliFor, smallUsesNoHours, smallUsesNoHoursToday } from "./sponsoredSmall";
-import { requestNetwork, sponsoredRequester } from "./sponsoredConsent";
+import { readConsent, requestNetwork, sponsoredRequester } from "./sponsoredConsent";
 import { trustedHttpsOrigin } from "../trustedOrigin";
-import { handleLaunchJoin, isLaunchJoinRequest, launchAutoSizeCheck, rememberLaunchSetupDisk, routeLaunches, startServerLaunch, type LaunchRouteDeps } from "./launches";
+import { cancelServerLaunch, handleLaunchJoin, isLaunchJoinRequest, launchAutoSizeCheck, rememberLaunchSetupDisk, routeLaunches, startServerLaunch, type LaunchRouteDeps } from "./launches";
 import { noteLaunchComputerUse } from "./launchComputerUse";
 import { createAnswerOf, createInProgress, type CreateComputerExtras, type CreateComputerOutcome, type ReplayOutcome } from "./createOutcome";
 import { handleMoveStart, routeMoves, type MoveRouteDeps } from "./moves";
@@ -58,7 +58,7 @@ import {
 import { parseDiskUsageReport, recordDiskUsage, withUseFacts } from "./diskUsage";
 import { handleAgent37Webhook, isAgent37WebhookRequest, parseActivityReport, readComputerStatus, recordActivity } from "./computerStatus";
 import { ignoredFilesStatement, keepIdleComputer, parseIgnoredFiles, recordIdleUse } from "./idleCleanup";
-import { idleSleepBusy, noteIdleRefused } from "./idleSleep";
+import { IDLE_REWOKEN_ACTION, idleSleepBusy, noteIdleRefused, queuedDuringIdleSleep } from "./idleSleep";
 import {
   CLOUD_BLOCKED_READ_ROUTES,
   CLOUD_COMPUTER_FEATURES,
@@ -89,6 +89,7 @@ import {
   CLOUD_NO_FREE_PLAN_WAY_OUT,
   CLOUD_COMPUTER_KEPT_CODE,
   CLOUD_LAUNCH_CANCELLED_COMPUTER_KEPT,
+  CLOUD_LAUNCH_FAILED_COMPUTER_KEPT,
   CLOUD_LAUNCH_CLEANUP_DELETE_REASON,
 } from "./contract";
 import { commandWith, overPlanInForce, readPlanCleanupChoiceIds, readPlanCleanupPick, readResult, restingBackupState, unfreezeComputer } from "./planCleanup";
@@ -493,6 +494,9 @@ const MAC_WAY_OUT = {
   ads_off: " A Mac runs on credits from a plan, or turn ads on and use a Small Linux computer.",
 } as const;
 
+/** A Mac's out-of-credits sentence with its way out (`MAC_WAY_OUT`). */
+const macOutOfHoursSentence = (way: string): string => `You're out of DAEX Cloud credits for this period.${way}`;
+
 function macOutOfHours(account: AccountRow, smallFree: boolean, freeGithub: CloudFreePlanGithub | null, wayOut: keyof typeof SMALL_WAY_OUT | null): Response {
   // A GitHub hold names itself, for a Mac too.
   if (freeGithub?.sentence) return outOfHours(account, smallFree, freeGithub, wayOut);
@@ -501,7 +505,7 @@ function macOutOfHours(account: AccountRow, smallFree: boolean, freeGithub: Clou
     : hasNoFreePlan(account) ? MAC_WAY_OUT.plan
       : smallFree ? MAC_WAY_OUT.small_free
         : MAC_WAY_OUT[wayOut ?? "plan"];
-  return fail("out_of_hours", `You're out of DAEX Cloud credits for this period.${way}`, 402);
+  return fail("out_of_hours", macOutOfHoursSentence(way), 402);
 }
 
 /**
@@ -668,7 +672,7 @@ async function reserveComputer(env: CloudEnv, account: AccountRow, args: {
     where (select count(*) from cloud_computers where user_id = ? and deleted_at is null and ${AWAKE_CAP_COUNT_SQL}) < ?
       and ${count.sql} < ?
       and not exists (select 1 from cloud_computers where request_id = ? and user_id <> ?)
-      and not exists (select 1 from cloud_computers where request_id = ? and user_id = ? and deleted_at is null)
+      and not exists (select 1 from cloud_computers where request_id = ? and user_id = ? and deleted_at is null and mac_delete_after_save_at is null)
       and not exists (select 1 from cloud_computers where deleted_at is null and moving_from is not null and (moving_from = ? or instance_id = ?))
       ${proofGuard.sql}
   `).bind(
@@ -685,8 +689,10 @@ async function reserveComputer(env: CloudEnv, account: AccountRow, args: {
   ).run();
   if (result.meta.changes === 1) return { ok: true, pendingId };
   // A twin request with this id got its row in first (D1 runs one write at a
-  // time, so only one insert can pass the check): answer as a repeat.
-  const ownTwin = await env.DB.prepare("select 1 as taken from cloud_computers where request_id = ? and user_id = ? and deleted_at is null limit 1")
+  // time, so only one insert can pass the check): answer as a repeat. A
+  // computer whose launch delete waits (a Mac's save, an owed delete) is gone
+  // for the person: a Retry's create makes a new one, never takes it back.
+  const ownTwin = await env.DB.prepare("select 1 as taken from cloud_computers where request_id = ? and user_id = ? and deleted_at is null and mac_delete_after_save_at is null limit 1")
     .bind(args.requestId, account.user_id).first<{ taken: number }>();
   if (ownTwin) return { ok: false, replay: true };
   // The tag finds a lost create in the shared provider list, so it can only ever be one account's.
@@ -759,7 +765,7 @@ async function replayAndFinish(env: CloudEnv, provider: CloudProvider, userId: s
  * flight: 409 `create_in_progress`, and the client asks again in a moment.
  */
 async function replayRequest(env: CloudEnv, provider: CloudProvider, userId: string, requestId: string, now: number): Promise<ReplayOutcome | null> {
-  const row = await env.DB.prepare("select * from cloud_computers where user_id = ? and request_id = ? and deleted_at is null order by created_at desc limit 1")
+  const row = await env.DB.prepare("select * from cloud_computers where user_id = ? and request_id = ? and deleted_at is null and mac_delete_after_save_at is null order by created_at desc limit 1")
     .bind(userId, requestId).first<ComputerRow>();
   if (!row) return null;
   if (!isPendingId(row.instance_id)) {
@@ -1373,6 +1379,55 @@ async function handleSleepLike(env: CloudEnv, computer: ComputerRow, provider: C
   }
 }
 
+/** How often, and how many times, an idle sleep's rewake reads whether the provider has the computer asleep yet. */
+const REWAKE_STATE_WAIT_MS = 2_000;
+const REWAKE_STATE_TRIES = 8;
+
+/**
+ * After the computer's own idle sleep: a message queued for it during the
+ * sleep (`queuedDuringIdleSleep`) found the computer still running, so the
+ * queue only asked it to drain, and its freeze before the sleep refused that.
+ * The server wakes it again, once for that message: a real wake (a `wake`
+ * row, the idle count starts over), and its brain drains the queue at the
+ * wake. On Linux the start waits until the provider has the computer asleep,
+ * so it never answers for a computer still on its way down; one that never
+ * gets there did not sleep, and its brain drains when its freeze lifts. A
+ * Mac's stop saves its drive first: the start is a new session, which
+ * `startMac` holds until the save is done (the tick starts it), and the new
+ * session's brain drains at its start.
+ */
+async function rewakeForQueuedMessage(env: CloudEnv, computer: ComputerRow, provider: CloudProvider, now: number): Promise<void> {
+  const messageId = await queuedDuringIdleSleep(env, computer, now);
+  if (!messageId) return;
+  const current = await ownedComputer(env, computer.user_id, computer.instance_id);
+  // Still running per the server (the provider refused the sleep), or deleted meanwhile: the brain drains it.
+  if (!current || isMeteredStatus(current.status)) return;
+  // Written first: a failure below never wakes it twice for the same message.
+  await powerLogStatement(env, current, IDLE_REWOKEN_ACTION, messageId, now).run();
+  logCloud("cloud.idle_sleep_rewoken", { instanceId: current.instance_id, messageId });
+  const { blocked } = await wakeBlocker(env, current, now);
+  if (blocked) {
+    logCloud("cloud.idle_sleep_rewake_refused", { instanceId: current.instance_id, refusal: blocked.refusal });
+    return;
+  }
+  const mac = isMacRow(current);
+  if (!mac) {
+    for (let tries = 1; ; tries += 1) {
+      const seen = await provider.getInstance(current.instance_id).then((instance) => instance.status, () => null);
+      if (seen !== "running") break;
+      if (tries >= REWAKE_STATE_TRIES) {
+        // It never went down: it did not sleep, and its brain drains the queue when its freeze lifts.
+        logCloud("cloud.idle_sleep_rewake_still_running", { instanceId: current.instance_id });
+        return;
+      }
+      await new Promise((resolve) => setTimeout(resolve, REWAKE_STATE_WAIT_MS));
+    }
+  }
+  await recordStatus(env, current, await provider.startInstance(current.instance_id), now, IDLE_REWOKEN_ACTION);
+  // The brain drains at the wake too; this covers an image whose brain doesn't.
+  if (!mac) await provider.exec(current.instance_id, CLOUD_COMPUTER_COMMANDS.drainMessages, DRAIN_EXEC_TIMEOUT_MS);
+}
+
 async function handleStart(request: Request, env: CloudEnv, computer: ComputerRow, provider: CloudProvider, { now, waitUntil }: CloudRequestContext): Promise<Response> {
   const body = await readJson(request);
   if (!body) return badRequest(UNREADABLE_REQUEST_MESSAGE);
@@ -1590,9 +1645,12 @@ async function handleDelete(request: Request, env: CloudEnv, computer: ComputerR
   // (`request_id` cleared there, and nowhere else) or a failed launch's used computer the sweeps keep. Apps already
   // out delete "their own computers" after a cancel made on the web or the phone, or one the server answered with a
   // keep. The person's own delete (Settings, the lane's Delete) still goes.
-  if (shortText(body.reason, 200) === CLOUD_LAUNCH_CLEANUP_DELETE_REASON && (computer.request_id == null || await keptByFailedLaunch(env, computer))) {
-    logCloud("cloud.kept_computer_cleanup_refused", { userId: computer.user_id, instanceId: computer.instance_id, who });
-    return fail(CLOUD_COMPUTER_KEPT_CODE, CLOUD_LAUNCH_CANCELLED_COMPUTER_KEPT, 409);
+  if (shortText(body.reason, 200) === CLOUD_LAUNCH_CLEANUP_DELETE_REASON) {
+    const keptBy = computer.request_id == null ? "keep" : await keptByFailedLaunch(env, computer) ? "failed_launch" : null;
+    if (keptBy) {
+      logCloud("cloud.kept_computer_cleanup_refused", { userId: computer.user_id, instanceId: computer.instance_id, who, keptBy });
+      return fail(CLOUD_COMPUTER_KEPT_CODE, keptBy === "failed_launch" ? CLOUD_LAUNCH_FAILED_COMPUTER_KEPT : CLOUD_LAUNCH_CANCELLED_COMPUTER_KEPT, 409);
+    }
   }
   // "Keep the lane on a fresh computer": the lane outlives its computer.
   const keepLane = body.keepLane && typeof body.keepLane === "object" && !Array.isArray(body.keepLane)
@@ -1810,7 +1868,7 @@ function copyDepsFor(env: CloudEnv, provider: CloudProvider | null, ctx: CloudRe
 const instanceRoutes: Record<string, (request: Request, env: CloudEnv, computer: ComputerRow, provider: CloudProvider, ctx: CloudRequestContext) => Promise<Response>> = {
   "POST sleep": (_request, env, computer, provider, { now }) => handleSleepLike(env, computer, provider, now, "user"),
   // The computer's own sleep. `backupReportId` names the backup report it made just before: it rests with those backups.
-  "POST idle": async (request, env, computer, provider, { now }) => {
+  "POST idle": async (request, env, computer, provider, { now, waitUntil }) => {
     const body = await readJson(request).catch(() => null);
     const reportId = typeof body?.backupReportId === "string" ? body.backupReportId : null;
     // A person just started something for it: it stays awake, and its brain asks again after its idle wait.
@@ -1819,7 +1877,14 @@ const instanceRoutes: Record<string, (request: Request, env: CloudEnv, computer:
       await noteIdleRefused(env, computer, busy, now);
       return fail("computer_busy", "This computer just got work, so it stays awake for now.", 409);
     }
-    return handleSleepLike(env, computer, provider, now, "idle_request", reportId);
+    const slept = await handleSleepLike(env, computer, provider, now, "idle_request", reportId);
+    // A message queued while the provider put it to sleep: its drain met the computer's freeze, so it wakes again.
+    const rewake = rewakeForQueuedMessage(env, computer, provider, now).catch((error: unknown) => {
+      reportCloudFailure("cloud.idle_sleep_rewake_failed", { instanceId: computer.instance_id, message: error instanceof Error ? error.message : "unknown" });
+    });
+    if (waitUntil) waitUntil(rewake);
+    else await rewake;
+    return slept;
   },
   "POST start": handleStart,
   "POST stop": (_request, env, computer, provider, { now }) => handleStop(env, computer, provider, now),
@@ -2324,6 +2389,7 @@ function chatWakeFor(request: Request, env: CloudEnv, userId: string, provider: 
     },
     // A person's message to a resting chat: its proof for the new computer (`startServerLaunch`).
     startLaunch: (parsed) => startServerLaunch(env, userId, parsed, launchDeps, { request }),
+    cancelLaunch: (launchId) => cancelServerLaunch(env, userId, launchId, launchDeps),
   };
 }
 
@@ -2400,7 +2466,42 @@ async function routeCloudRequest(request: Request, env: CloudEnv, waitUntil?: Cl
       : fail("unauthorized", "Sign in to DAEX to use DAEX Cloud.", 401);
   }
   const routed = await routeAccountRequest(request, env, url, path, caller.userId, waitUntil);
-  return knowsPricingV3(request) ? routed : todaysOutOfHours(env, caller.userId, routed);
+  return knowsPricingV3(request) ? wayOutHere(request, env, caller.userId, routed) : todaysOutOfHours(env, caller.userId, routed);
+}
+
+/**
+ * Free's ways out, `[ads off, ads on, no ads here]`, for Linux and for a Mac:
+ * the last is what a never-asked account hears where there are no ads (the
+ * paid ways only). Built with the same functions that write the refusal, so
+ * they can't drift apart.
+ */
+const WAY_OUT_SETS: readonly (readonly [off: string, on: string, none: string])[] = [
+  [outOfHoursSentence(false, "ads_off"), outOfHoursSentence(false, "ads_on"), outOfHoursSentence(false, null)],
+  [macOutOfHoursSentence(MAC_WAY_OUT.ads_off), macOutOfHoursSentence(MAC_WAY_OUT.ads_on), macOutOfHoursSentence(MAC_WAY_OUT.plan)],
+];
+
+/**
+ * An app that knows Pricing v3: the `out_of_hours` refusal is written with no
+ * request (`freeSmallWayOut`), so it can name the wrong way out for this
+ * request's place: "with ads on" where the person's next message already
+ * starts Small at the price with ads (ads start on, never answered), "send a
+ * message" where that message wouldn't count (a notice delivered in one state,
+ * asked from one where ads start off), or either where there are no ads at
+ * all. Worded for this request's place: ads on here (`adsOnHere`), ads
+ * offered here, or none here (the paid ways only, whatever was answered
+ * elsewhere).
+ */
+async function wayOutHere(request: Request, env: CloudEnv, userId: string, response: Response): Promise<Response> {
+  if (response.status !== 402) return response;
+  const body = await response.clone().json().catch(() => null) as { error?: { code?: unknown; message?: unknown } } | null;
+  const message = body?.error?.code === "out_of_hours" ? body.error.message : undefined;
+  const sentences = WAY_OUT_SETS.find((set) => set.slice(0, 2).includes(message as string));
+  if (!sentences) return response;
+  const who = sponsoredRequester(request);
+  const now = Date.now();
+  const here = !adsCountryHas(env as GravityEnv, who.country) ? sentences[2]
+    : sentences[adsOnHere(env as GravityEnv, await readConsent(env, userId), await loadAccount(env, userId, now), who, true, now) ? 1 : 0];
+  return here === message ? response : fail("out_of_hours", here, 402);
 }
 
 /** The sentences only `outOfHours` writes when it names no GitHub hold: the ones an old app reads as before Pricing v3. */

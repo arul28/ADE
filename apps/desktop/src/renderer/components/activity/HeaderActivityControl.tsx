@@ -40,7 +40,8 @@ import {
   type ActivityOfflineMachine,
 } from "./activityPriority";
 import { refreshActivitySnapshot } from "./useActivitySync";
-import { isDeletedCloudComputer, useDeletedCloudComputers } from "./useDeletedCloudComputers";
+import { cloudComputerMovedTo, isDeletedCloudComputer, useDeletedCloudComputers } from "./useDeletedCloudComputers";
+import { sameMachineKey } from "../../../shared/machineAddress";
 import "./HeaderActivityControl.css";
 import { BRAND } from "../../../shared/brand";
 
@@ -106,11 +107,15 @@ function ActivityOfflineDisclosure({
         <ul id="activity-hdr-offline-list" className="activity-hdr-offline-list" hidden={!open}>
           {machines.map((machine) => {
             const deleted = isDeletedCloudComputer(deletedComputers, machine.accountMachineKey);
+            const movedTo = deleted ? cloudComputerMovedTo(machine.accountMachineKey) : null;
+            const movedToName = movedTo ? machines.find((other) => sameMachineKey(other.accountMachineKey, movedTo))?.name ?? null : null;
             return (
               <li key={machine.machineKey}>
                 <span className="truncate">{deleted ? BRAND.CLOUD_NAME : machine.name}</span>
                 <span>
-                  {deleted
+                  {movedTo
+                    ? `replaced by ${movedToName ?? "a new computer"}, chats moved`
+                    : deleted
                     ? "computer deleted, chats saved"
                     : machine.lastSeenAt
                       ? `last seen ${relativeWhen(machine.lastSeenAt)}`

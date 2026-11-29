@@ -3219,7 +3219,13 @@ describe("adeRpcServer", () => {
     }
   });
 
-  it("preserves explicit Droid native autonomy in start_cli_session", async () => {
+  // The settings file is written by a POSIX shell (JSON inside an escaped
+  // double-quoted argument) or by PowerShell (JSON inside a literal string).
+  it.each([
+    { platform: "linux" as const, setting: (key: string, value: string) => `\\"${key}\\":\\"${value}\\"` },
+    { platform: "win32" as const, setting: (key: string, value: string) => `"${key}":"${value}"` },
+  ])("preserves explicit Droid native autonomy in start_cli_session ($platform)", async ({ platform, setting }) => {
+    setPlatform(platform);
     const fixture = createRuntime();
     fixture.runtime.sessionService.get.mockReturnValue({
       id: "session-1",
@@ -3247,8 +3253,8 @@ describe("adeRpcServer", () => {
     const createCall = fixture.runtime.ptyService.create.mock.calls.at(-1)?.[0] as {
       startupCommand?: string;
     };
-    expect(createCall.startupCommand).toContain('\\\"interactionMode\\\":\\\"agi\\\"');
-    expect(createCall.startupCommand).toContain('\\\"autonomyLevel\\\":\\\"off\\\"');
+    expect(createCall.startupCommand).toContain(setting("interactionMode", "agi"));
+    expect(createCall.startupCommand).toContain(setting("autonomyLevel", "off"));
     expect(response.structuredContent).toMatchObject({
       provider: "droid",
       droidPermissionMode: "agi",

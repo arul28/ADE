@@ -153,18 +153,26 @@ function windowWords(minutes: number): string | null {
   return null;
 }
 
+/** Why a computer has the ad price while ads read off here: an ad time that began earlier has not ended. */
+export const CLOUD_AD_TIME_HOLDS_LINE = "This computer keeps the price with ads until its current ad time ends.";
+
 /**
- * Why a computer has the full price while ads are on, in one line; null with
- * the ad price, with ads off, or where there are no ads (nothing about ads
- * shows there). A reason the app doesn't know reads "Full price".
+ * Why a computer's price is not the one the switch suggests, in one line: why
+ * it has the full price while ads are on, or why it has the ad price while
+ * ads are off. Null otherwise, and where there are no ads (nothing about ads
+ * shows there). A full-price reason the app doesn't know reads "Full price".
  */
 export function cloudFullPriceReasonLine(
   price: Pick<CloudPrice, "now" | "reason"> & Partial<Pick<CloudPrice, "rateMilli" | "otherRateMilli">>,
   view: CloudAdsView | null,
 ): string | null {
-  if (!view || !view.on || !view.available || price.now !== "full") return null;
-  // One price (a paid plan's Small, the iPhone started before Pricing v3): the full price costs nothing more, so no reason.
+  if (!view || !view.available) return null;
+  // One price (a paid plan's Small, the iPhone started before Pricing v3): the two prices are the same, so no reason.
   if (price.rateMilli != null && price.rateMilli === price.otherRateMilli) return null;
+  // Ads read off here, yet the ad price: an ad time that began earlier holds it (a Free Models chat, another place
+  // or app, a time that began before the 24 hours ran out, an older app's Small look). The line names no cause.
+  if (!view.on) return price.now === "ad" ? CLOUD_AD_TIME_HOLDS_LINE : null;
+  if (price.now !== "full") return null;
   const reason = price.reason as CloudFullPriceReason | null;
   if (reason === "ads_off" || reason === "no_ads_here") return null;
   switch (reason) {
@@ -211,6 +219,18 @@ export function cloudAdsSentence(view: Pick<CloudAdsView, "discountPct" | "freeP
   return state === "on" ? `Ads are on, so ${BRAND.CLOUD_NAME} costs ${pct}% less.` : `Turn on ads to pay ${pct}% less.`;
 }
 
+/**
+ * Whether the words may say ads are on. Once the person answered, or on a
+ * server that delivers the notice itself (`noticeDue` present), the server's
+ * `on`: past the first 24 hours with the notice still due it is false, and
+ * nothing may claim ads are on or show the price with ads. An older server
+ * leaves `noticeDue` out and holds `on` false until the answer: there the
+ * notice's own words, where ads start on.
+ */
+export function cloudAdsSaysOn(view: Pick<CloudAdsView, "on" | "startsOn" | "noticeSeen" | "noticeDue">): boolean {
+  return view.noticeSeen || view.noticeDue !== undefined ? view.on : view.startsOn;
+}
+
 /** The fixed words of the notice, the switch and the two full-price notices. */
 export const CLOUD_ADS_WORDS = {
   label: "Ads",
@@ -221,7 +241,7 @@ export const CLOUD_ADS_WORDS = {
   keepOff: "Keep ads off",
   confirmTitle: "Turn on ads?",
   howItWorks: "How it works",
-  fineLine: `One ad under a finished reply. Change this any time in Settings › ${BRAND.CLOUD_NAME}.`,
+  fineLine: `One ad under a finished reply. You can turn ads off any time in Settings › ${BRAND.CLOUD_NAME}.`,
   whereShown: `Ads show under replies in chats that use ${BRAND.CLOUD_NAME}. CLI sessions, automations and work an outside agent starts always use the full price.`,
   /** What Gravity gets: the same facts as the consent copy before Pricing v3 (`SponsoredReplySlot`). */
   sends: `To pick an ad, ${BRAND.NAME} sends Gravity, our ad partner, your last message and the reply (or the agent's search), your IP address, your device type and a hashed copy of your account email. Ads are for people 18 or older.`,

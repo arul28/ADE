@@ -777,11 +777,36 @@ struct HubScreen: View {
           return
         }
       }
-      syncService.selectProject(project)
+      syncService.selectProject(project, accountProjectId: accountJoin.accountIdByCardId[project.id])
       return
     }
     // Lives only on another machine: focus that machine, then open it there.
-    openFleetCopy(owner.project, onMachine: owner.machineKey, cardId: project.id)
+    switch hubCardOpenAvoidingGoneComputers(
+      preferred: owner,
+      locations: fleetMerge.projectLocations[project.id] ?? [],
+      accountProjectId: accountJoin.accountIdByCardId[project.id],
+      isGone: computerLeftAccount,
+      isLive: { machineFleet.machine(for: $0)?.state == .live }
+    ) {
+    case .copy(let copy):
+      openFleetCopy(copy.project, onMachine: copy.machineKey, cardId: project.id)
+    case .accountProject(let accountId):
+      syncService.openAccountProjectScope(accountId)
+    case .unavailable:
+      projectOpenFailureToast = ADEToastMessage(
+        text: "Couldn’t open \(project.displayName)",
+        kind: .failure,
+        detail: "Its \(Brand.cloudName) computers were deleted, and this account doesn't list the project. Its chats are still in Activity, saved."
+      )
+    }
+  }
+
+  /// A computer the account no longer has: a deleted ADE Cloud computer (its
+  /// saved copies' key, or a cloud key the server lists gone or not at all).
+  private func computerLeftAccount(_ machineKey: String) -> Bool {
+    if machineKey.hasPrefix(ADECloudMachine.savedFleetKeyPrefix) { return true }
+    guard syncService.isCloudFleetKey(machineKey) else { return false }
+    return syncService.cloudComputerLeftAccount(fleetKey: machineKey)
   }
 
   /// The copy a card opens on when the focused computer has none: a
@@ -795,14 +820,13 @@ struct HubScreen: View {
     let account = AccountService.shared
     guard fleetMerge.projectOwners[cardId] == nil,
           syncService.connectionState != .connected,
-          let focusedKey = syncService.focusedMachineKey,
-          account.machinesState == .loaded,
-          account.machine(forFleetKey: focusedKey) == nil
+          let focusedKey = syncService.focusedMachineKey
     else { return false }
-    // A sleeping ADE Cloud computer is still the account's.
-    guard syncService.isCloudFleetKey(focusedKey) else { return true }
-    return syncService.cloudServerReadFinished
-      && (syncService.cloudServerInstance(fleetKey: focusedKey)?.isGone ?? true)
+    // An ADE Cloud computer: the server's word decides (a sleeping one is
+    // still the account's), even while the account's machine list still
+    // names a deleted one.
+    if syncService.isCloudFleetKey(focusedKey) { return syncService.cloudComputerLeftAccount(fleetKey: focusedKey) }
+    return account.machinesState == .loaded && account.machine(forFleetKey: focusedKey) == nil
   }
 
   private func preferredFleetOwner(_ cardId: String) -> HubRemoteOwner? {

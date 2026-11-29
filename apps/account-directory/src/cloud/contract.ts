@@ -2102,6 +2102,17 @@ export type CloudWakeOutcome = { state: "awake" | "waking" | "launching" | "movi
 export const CLOUD_COMPUTER_MOVING_CODE = "computer_moving";
 export const CLOUD_COMPUTER_MOVING_SENTENCE = "This DAEX Cloud computer is moving to a new one, and a turn started now would be cut. Send again once the move is done.";
 
+/**
+ * A computer about to sleep (its own idle sleep, or the person's Sleep)
+ * refuses new work from its last save to the sleep (`cloudDeleteFreeze.ts`
+ * on the computer) with this code. The sender's DAEX treats it like
+ * `CLOUD_COMPUTER_MOVING_CODE`: a chat send goes to the account's queue with
+ * the same `clientSendId`, which wakes the computer for it; a new-lane launch
+ * wakes the computer through the account and starts again with the same
+ * launch id. An older sender shows the computer's sentence.
+ */
+export const CLOUD_COMPUTER_SLEEPING_CODE = "computer_sleeping";
+
 /* ---- The message queue for an existing cloud chat ---- */
 
 /** Characters of one queued message. */
@@ -3487,6 +3498,19 @@ export const CLOUD_LAUNCH_CANCEL_DELETE_COMPUTER = "deleteComputer=1";
 export const CLOUD_LAUNCH_CLEANUP_DELETE_REASON = "lane_launch_cancelled";
 /** The refusal's code (409): the computer was kept for the work someone did on it. */
 export const CLOUD_COMPUTER_KEPT_CODE = "computer_kept";
+/**
+ * What that refusal says for a failed launch's computer someone used (the
+ * sweeps keep it, `launchComputerInUse`): it isn't a cancel's keep.
+ */
+export const CLOUD_LAUNCH_FAILED_COMPUTER_KEPT = `This launch failed, but someone used its computer, so ${BRAND.NAME} kept it. ${CLOUD_LAUNCH_COMPUTER_KEPT} Retry starts it on a new computer beside it, or delete it in Settings › ${BRAND.CLOUD_NAME}.`;
+/**
+ * A cancel that closed the launch and should delete its computer, but the
+ * provider refused the delete (503, this code): the server keeps trying every
+ * minute and charges nothing for that computer from the cancel on. A cancel
+ * sent again tries the delete at once.
+ */
+export const CLOUD_COMPUTER_DELETE_OWED_CODE = "computer_delete_owed";
+export const CLOUD_LAUNCH_DELETE_OWED = `Cancelled, but ${BRAND.CLOUD_NAME} couldn't delete its computer yet. It tries again every minute and charges nothing for it from now on.`;
 export const CLOUD_LAUNCH_SIGN_IN_TIMED_OUT_KEPT = `The sign-in wasn't done in time, so the chat didn't start. ${CLOUD_LAUNCH_COMPUTER_KEPT} Start the chat again to get a new sign-in page.`;
 /**
  * The same ending in its earlier words: a computer on a released DAEX still
@@ -4655,16 +4679,35 @@ export type CloudAdsState = {
   /** This request's country has ads (US, Canada, the UK, Australia). False: show no second price and nothing about ads. */
   available: boolean;
   /**
-   * Ads are on for the account now: a yes that holds here and the notice
-   * seen. On Free a yes given before Pricing v3 counts as the notice seen
-   * (`adsOnOf`), for the price, its proofs and its ads alike; `noticeSeen`
-   * stays false until the person answers the notice.
+   * Ads are on for this request: its messages count for the price with ads.
+   * A yes that holds here and the notice seen; on Free a yes given before
+   * Pricing v3 counts as the notice seen (`adsOnOf`). Where ads start on
+   * (`startsOn`), also no answer yet, on every plan, unless the person said
+   * no: once a reply delivered the notice (`noticeDue` false), or before that
+   * for 24 hours from the account's first counted message. Past those 24
+   * hours with the notice still due, false: the price is the full one until
+   * the next finished reply delivers it. `noticeSeen` stays false until the
+   * person answers.
    */
   on: boolean;
-  /** This region starts with ads on (the US outside California): the notice tells, instead of asking. */
+  /**
+   * This request's region starts with ads on (the US outside California): the
+   * notice tells, instead of asking. With `noticeSeen` false the apps show the
+   * notice, and `on` is already true unless the person said no.
+   */
   startsOn: boolean;
   /** The account saw the ads notice (one answer on every device). No ad shows before it, except under `on`'s Free rule; the apps still show it once. */
   noticeSeen: boolean;
+  /**
+   * Where ads start on, the person never answered and no reply delivered the
+   * notice yet: the next finished reply's ad request (`POST /cloud/sponsored/ad`)
+   * delivers it. Its answer is `notice` (no ad, the reply's proof counted);
+   * the server marks it delivered, and from the next reply ads show as after
+   * a yes, with no answer saved. Ask that request while `on` or `noticeDue`,
+   * and show the notice on the reply whose answer is `notice`. Older servers
+   * leave it out.
+   */
+  noticeDue?: boolean;
   /** The ad price's discount, in percent (`ad_discount_pct`). */
   discountPct: number;
   /** How long a message or a finished reply keeps the ad price (`ad_window_minutes`). */

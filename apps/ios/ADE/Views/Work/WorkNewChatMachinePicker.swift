@@ -31,11 +31,14 @@ func workNewChatCloudOption(store: AccountCloudStore = .shared) -> WorkNewChatMa
 }
 
 /// Whether the page starts on ADE Cloud: the tabs show a project no
-/// computer of the person's own serves, or the account has no computer of
-/// its own.
+/// computer of the person's own serves, the open copy is on an ADE Cloud
+/// computer (it holds its one lane, so a new lane gets its own computer
+/// through the account, never a lane on that computer), or the account has
+/// no computer of its own.
 @MainActor
 func workNewChatPrefersCloud(syncService: SyncService) -> Bool {
   if syncService.isAccountProjectScope { return true }
+  if syncService.isCloudFleetKey(syncService.focusedMachineKey) { return true }
   return syncService.cloudServerReadFinished && !syncService.accountHasOwnComputer(AccountService.shared.machines)
     && syncService.activeProject != nil && syncService.connectionState != .connected
 }

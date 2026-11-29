@@ -1901,10 +1901,21 @@ struct WorkSessionDestinationView: View {
       .onChange(of: syncService.cloudMovedChatContext(sessionId: sessionId, from: chatContext)?.machineKey, initial: true) { _, _ in
         Task { await followMovedCloudChat() }
       }
+      // Its computer deleted while this screen shows: the next read moves it
+      // to the saved copy (no restart).
+      .onChange(of: syncService.cloudDeletedChatContext(sessionId: sessionId, fleetKey: sessionCloudMachineKey, from: chatContext)?.machineKey) { _, _ in
+        Task { await followMovedCloudChat() }
+      }
       .onChange(of: chatDestinationVisible) { _, _ in
         Task { await followMovedCloudChat() }
       }
       .onChange(of: sending) { _, _ in
+        Task { await followMovedCloudChat() }
+      }
+      // The new computer's machine row can land after the saved chats that
+      // name it (its own list read): the move needs both, and this screen
+      // does not otherwise redraw for the account's machines.
+      .onReceive(AccountService.shared.$machines.map { $0.map(\.machineKey) }.removeDuplicates().dropFirst()) { _ in
         Task { await followMovedCloudChat() }
       }
       // The phone can learn that this chat rests on an ADE Cloud computer

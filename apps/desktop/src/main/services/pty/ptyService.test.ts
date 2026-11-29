@@ -4955,6 +4955,17 @@ describe("ptyService", () => {
       const PI_SESSION_ID = "019fd86d-f40d-76c6-a194-d5ba030cbad3";
       const PI_ROOT = "/Users/ade-test/.pi/agent/sessions";
       const PI_FILE = `${PI_ROOT}/encoded/2026-01-01T00-00-00-000Z_${PI_SESSION_ID}.jsonl`;
+      // Pi's home is USERPROFILE before HOME, as on a real Windows machine. These
+      // tests fake a POSIX home through HOME, so a Windows runner's own profile
+      // must not win.
+      const originalUserProfile = process.env.USERPROFILE;
+      beforeEach(() => {
+        delete process.env.USERPROFILE;
+      });
+      afterEach(() => {
+        if (originalUserProfile == null) delete process.env.USERPROFILE;
+        else process.env.USERPROFILE = originalUserProfile;
+      });
 
       /** A native Pi session on disk whose header predates the terminal. */
       function seedOldPiSession(cwd: string) {
@@ -7271,12 +7282,19 @@ describe("ptyService", () => {
         if (signal !== 0 || (jobAlive && (pid === 56789 || pid === -56789))) return true;
         throw Object.assign(new Error("Process exited"), { code: "ESRCH" });
       });
-      let scans = 0;
+      // Each scan is answered by the fake clock, not by a call count: the async
+      // advances below let a real timer left by an earlier test run a scan of
+      // its own, which would move a counted "second scan" onto the wrong call.
+      const disposedAt = Date.now();
       mocks.execFile.mockImplementation((...args: unknown[]) => {
         const callback = args.at(-1);
-        const rows = scans++ ? "56789 1 56789 45678\n" : "12345 1 12345 45678\n45678 12345 45678 45678\n";
+        const sinceDispose = Date.now() - disposedAt;
+        // Before the 1.5 s force-kill scan: the shell and its job. From then on: a job in a new group.
+        const rows = sinceDispose < 1_500 ? "12345 1 12345 45678\n45678 12345 45678 45678\n" : "56789 1 56789 45678\n";
+        // The force-kill scan times out; the lane read 2 s later retries it.
+        const timedOut = scanTimeout && sinceDispose >= 1_500 && sinceDispose < 3_500;
         if (typeof callback === "function") {
-          callback(scanTimeout && scans === 2 ? new Error("ps timed out") : null, rows, "");
+          callback(timedOut ? new Error("ps timed out") : null, rows, "");
         }
         return { kill: vi.fn() };
       });

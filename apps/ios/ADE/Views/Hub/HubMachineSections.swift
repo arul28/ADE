@@ -18,6 +18,37 @@ struct HubRemoteOwner: Equatable {
   let lane: RemoteRosterLane?
 }
 
+/// Where a Hub card opens.
+enum HubCardOpen: Equatable {
+  /// Focus that computer and open its own copy.
+  case copy(HubRemoteOwner)
+  /// The project's account view: its DAEX Cloud tabs, saved chats and kept
+  /// lanes, with no computer.
+  case accountProject(String)
+  /// Nothing can open it; the Hub says why.
+  case unavailable
+}
+
+/// A card whose picked copy is on a computer that left the account (a DAEX
+/// Cloud computer deleted, by the person or the idle cleanup) never focuses
+/// that computer: the switch to it fails with nothing on screen. It opens a
+/// connected copy, else the project's account view, else any copy on a
+/// computer still on the account; with none of those, nothing.
+func hubCardOpenAvoidingGoneComputers(
+  preferred: HubRemoteOwner,
+  locations: [HubRemoteOwner],
+  accountProjectId: String?,
+  isGone: (String) -> Bool,
+  isLive: (String) -> Bool
+) -> HubCardOpen {
+  guard isGone(preferred.machineKey) else { return .copy(preferred) }
+  let onAccount = locations.filter { !isGone($0.machineKey) }
+  if let live = onAccount.first(where: { isLive($0.machineKey) }) { return .copy(live) }
+  if let accountProjectId { return .accountProject(accountProjectId) }
+  if let copy = onAccount.first { return .copy(copy) }
+  return .unavailable
+}
+
 struct HubFleetMerge: Equatable {
   /// Focused-machine project id -> its roster with the other machines' lanes
   /// and chats of the same repository added.

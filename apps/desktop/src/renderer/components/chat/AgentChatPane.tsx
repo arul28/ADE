@@ -537,7 +537,7 @@ import { chatNoticeReducer, noticeForChat, shownChatNotice, type ChatNotice } fr
 import { chatQueueMachineKey, isCloudPin, savedChatComputerGone, savedChatLocation } from "../../state/cloudSavedChats";
 import { releaseHeldAttachments, releaseSentHeldAttachments } from "./heldChatAttachments";
 import { prepareDeviceHeldForSend } from "./deviceHeldSend";
-import { newClientSendId } from "../../../shared/adeCloud/chatQueue";
+import { newClientSendId, queuedMessageOpen } from "../../../shared/adeCloud/chatQueue";
 import { adeCloudQueueHoldsMessage, markAdeCloudQueuedMessageDelivered, noteAdeCloudQueuedSend, peekNewComputerSize, pickNewComputerSize, useAdeCloudChatQueue, useNewComputerSize } from "../../state/adeCloudChatQueue";
 import { CloudQueuedBubbleContext, CloudQueuedMessages, draftWithPutBack } from "./CloudQueuedMessages";
 import { cloudQueueWaitLine, useCloudQueuedBubbles } from "./useCloudQueuedBubbles";
@@ -6702,8 +6702,8 @@ export function AgentChatPane({
   selectedSessionModelRef.current = { sessionId: selectedSessionId, modelId: selectedSessionModelId };
   // Messages the account's queue holds for this ADE Cloud chat while its
   // computer is asleep or a new one is set up. Account level, by the chat's
-  // machine key; read on open and focus only (`useAdeCloudChatQueue`).
-  const cloudQueue = useAdeCloudChatQueue({ pin: chatForeignPin, sessionId: selectedSessionId });
+  // machine key; read on open and focus, and while on screen a message waits for a new computer (`useAdeCloudChatQueue`).
+  const cloudQueue = useAdeCloudChatQueue({ pin: chatForeignPin, sessionId: selectedSessionId, onScreen: isTileVisible });
   // The send card follows this launch and shows its message; the queue list leaves that message out.
   const followedCloudLaunchId = cloudQueueSend?.chatId === selectedSessionId && cloudQueueSend.wake === "launching"
     ? cloudQueueSend.launchId
@@ -11306,6 +11306,18 @@ export function AgentChatPane({
     if (!isTileVisible || !readableSessionId) return;
     void loadHistory(readableSessionId, { force: true });
   }, [chatConnectionMark, isTileVisible, loadHistory, readableSessionId]);
+  // The chat on screen moved to another machine with the same chat selected (a
+  // new computer continued it after its own was deleted, and the account's
+  // lists now place its lane there): its transcript there is read once. The
+  // read above runs once per chat, whatever its machine.
+  const historyPinRef = useRef({ sessionId: readableSessionId, pinKey: chatRuntimePinKey });
+  useEffect(() => {
+    if (!isTileVisible || !readableSessionId) return;
+    const previous = historyPinRef.current;
+    historyPinRef.current = { sessionId: readableSessionId, pinKey: chatRuntimePinKey };
+    if (previous.sessionId !== readableSessionId || previous.pinKey === chatRuntimePinKey) return;
+    void loadHistory(readableSessionId, { force: true });
+  }, [chatRuntimePinKey, isTileVisible, loadHistory, readableSessionId]);
   // The visible pane reads the chat's provider status (models, sign-ins)
   // again when it shows, on a turn's start and end, on the chat's machine's
   // sign-in events, and on a new connection to that machine.
@@ -23452,6 +23464,7 @@ export function AgentChatPane({
         {cloudQueueSend && cloudQueueSend.chatId === selectedSessionId ? (
           <CloudQueueSendCard
             send={cloudQueueSend}
+            queued={cloudQueue.messages.some((message) => message.launchId != null && message.launchId === cloudQueueSend.launchId && queuedMessageOpen(message))}
             style={RUNTIME_BANNER_STYLE}
             onDone={() => setCloudQueueSend(null)}
             onRestore={(text) => setDraft((current) => draftWithPutBack(current, text))}

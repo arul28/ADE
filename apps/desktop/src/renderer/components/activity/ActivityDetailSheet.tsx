@@ -76,7 +76,10 @@ export function ActivityDetailSheet({
   const planPercent = planTotal > 0 ? Math.round((planCompleted / planTotal) * 100) : 0;
   const dismissActionId = `dismiss:${item.id}`;
   // A deleted ADE Cloud computer is not offline: it is gone, and its chat opens from the saved copy.
-  const deletedComputers = useDeletedCloudComputers(item.machine.online ? [] : [item.machine.accountMachineKey]);
+  const deletedComputers = useDeletedCloudComputers(item.machine.online ? [] : [{
+    machineKey: item.machine.accountMachineKey,
+    chatId: item.destination.kind === "session" ? item.destination.sessionId : null,
+  }]);
   const computerDeleted = !item.machine.online && isDeletedCloudComputer(deletedComputers, item.machine.accountMachineKey);
 
   // Focus lands in the sheet so Escape, Tab and a screen reader all agree that

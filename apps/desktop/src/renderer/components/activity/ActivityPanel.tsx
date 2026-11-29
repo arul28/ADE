@@ -23,7 +23,8 @@ import {
   type ActivitySection,
 } from "./activityPriority";
 import { useAllClearBeat } from "./useAllClearBeat";
-import { isDeletedCloudComputer, useDeletedCloudComputers } from "./useDeletedCloudComputers";
+import { cloudComputerMovedTo, isDeletedCloudComputer, useDeletedCloudComputers } from "./useDeletedCloudComputers";
+import { sameMachineKey } from "../../../shared/machineAddress";
 import { BRAND } from "../../../shared/brand";
 import { useProgressiveRows } from "./useProgressiveRows";
 
@@ -92,7 +93,14 @@ type RowHandlers = {
 
 function ColumnRows({ items, handlers }: { items: readonly AttentionItem[]; handlers: RowHandlers }) {
   const { online, offline } = useMemo(() => partitionByPresence(items), [items]);
-  const deletedComputers = useDeletedCloudComputers(offline.map((group) => group.accountMachineKey));
+  const deletedComputers = useDeletedCloudComputers(offline.map((group) => ({
+    machineKey: group.accountMachineKey,
+    chatId: group.items.map((item) => (item.destination.kind === "session" ? item.destination.sessionId : null)).find(Boolean) ?? null,
+  })));
+  // A replaced computer names the computer its chats moved to, when Activity knows it.
+  const nameOfMachine = (accountMachineKey: string) => (
+    items.find((item) => sameMachineKey(item.machine.accountMachineKey, accountMachineKey))?.machine.name ?? null
+  );
   const card = (item: AttentionItem) => (
     <ActivityCard
       key={item.id}
@@ -112,6 +120,7 @@ function ColumnRows({ items, handlers }: { items: readonly AttentionItem[]; hand
       {offline.map((group) => {
         // A deleted ADE Cloud computer is not offline: it is gone, and its chats are saved.
         const deleted = isDeletedCloudComputer(deletedComputers, group.accountMachineKey);
+        const movedTo = deleted ? cloudComputerMovedTo(group.accountMachineKey) : null;
         return (
           <div key={group.machineKey} className="activity-offline-group">
             <div
@@ -121,7 +130,9 @@ function ColumnRows({ items, handlers }: { items: readonly AttentionItem[]; hand
               <span className="truncate">{deleted ? BRAND.CLOUD_NAME : group.name}</span>
               <span aria-hidden>·</span>
               <span>
-                {deleted
+                {movedTo
+                  ? `replaced by ${nameOfMachine(movedTo) ?? "a new computer"}, chats moved`
+                  : deleted
                   ? "computer deleted, chats saved"
                   : group.lastSeenAt
                     ? `last seen ${relativeWhen(group.lastSeenAt)}`

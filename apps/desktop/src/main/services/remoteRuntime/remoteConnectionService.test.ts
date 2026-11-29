@@ -2131,6 +2131,73 @@ describe("RemoteConnectionService", () => {
     expect(service.snapshot().connections[0]?.state).toBe("connected");
   });
 
+  it.each([
+    ["waits until the server refuses the sleep and the link comes back, then goes out once", "refused"],
+    ["waits until the computer sleeps and the wake for use starts it, then goes out once", "slept"],
+    ["fails at once when the machine is not a cloud computer", "not_cloud"],
+  ] as const)("a person's write to a computer that stops answering as a cloud computer in its idle sleep's freeze does: %s", async (_name, ending) => {
+    // The freeze pauses the brain's relay link while the provider still reads the computer running.
+    const computer = target("cloud-computer", 1_700_000_000);
+    const registry = {
+      list: vi.fn(() => [computer]),
+      get: vi.fn((id: string) => (id === computer.id ? computer : null)),
+    } as unknown as RemoteTargetRegistry;
+    let frozen = false;
+    let woken = false;
+    const unreachable = () => new PairedRuntimeTransportUnavailableError("Can't reach cloud-computer — it may be asleep or ADE may be stopped there.");
+    const delivered: string[] = [];
+    const pool = {
+      connect: vi.fn(async (target: RemoteRuntimeTarget) => {
+        if (frozen) throw unreachable();
+        return connectResult(target);
+      }),
+      disconnect: vi.fn(),
+      callActionForTarget: vi.fn(async (_target: RemoteRuntimeTarget, _projectId: string, request: { domain: string; action: string }) => {
+        if (frozen) throw unreachable();
+        delivered.push(`${request.domain}.${request.action}`);
+        return { domain: request.domain, action: request.action, result: { ok: true }, statusHints: {} };
+      }),
+      onHostStorageWait: vi.fn(() => () => {}),
+      onEntryConnected: vi.fn(() => () => {}),
+      onDialFailed: vi.fn(() => () => {}),
+      onEntryEvicted: vi.fn(() => () => {}),
+      ...poolConnectStateStubs(),
+    } as unknown as RemoteConnectionPool;
+    const wakeForUse = vi.fn(async () => {
+      if (!woken) return false;
+      woken = false;
+      frozen = false;
+      return true;
+    });
+    const service = new RemoteConnectionService(registry, pool, {
+      asleepForUse: () => Promise.resolve(ending === "not_cloud" ? null : false),
+      wakeForUse,
+    });
+    await service.connect(computer.id, { explicit: true, wake: false });
+    frozen = true;
+    vi.useFakeTimers();
+    try {
+      const write = service.callAction(computer.id, "project-1", { domain: "lane", action: "create" });
+      const settled = write.then(() => "sent", (error: unknown) => (error instanceof Error ? error.message : String(error)));
+      if (ending === "not_cloud") {
+        await vi.advanceTimersByTimeAsync(0);
+        await expect(settled).resolves.toMatch(/Can't reach/);
+        expect(delivered).toEqual([]);
+        return;
+      }
+      // Half a minute frozen: the write waits, nothing is sent and nothing fails.
+      await vi.advanceTimersByTimeAsync(30_000);
+      expect(delivered).toEqual([]);
+      if (ending === "refused") frozen = false;
+      else woken = true;
+      await vi.advanceTimersByTimeAsync(10_000);
+      await expect(settled).resolves.toBe("sent");
+      expect(delivered).toEqual(["lane.create"]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("sends a call from a saved chat's pin to the project the machine lists", async () => {
     // A saved chat can name its project by an id the machine never routed by.
     const listed = { projectId: "project_registry", rootPath: "/home/node/Projects/ade", displayName: "ade" };

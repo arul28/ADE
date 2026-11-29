@@ -107,7 +107,7 @@ export type { InterfaceMonoFont, InterfacePreferences, InterfaceSansFont, ThemeI
 import { captureHomeTabOpened } from "../components/home/homeAnalytics";
 import { READABLE_TOAST_DURATION_MS, showToast } from "../components/app/toast/toastStore";
 import { temporaryFolderWarning } from "../../shared/temporaryFolder";
-import { adeCloudAccountProjectId, adeCloudBinding, isAdeCloudBinding, isAdeCloudTargetId, type AdeCloudBindingProject } from "../../shared/adeCloud/binding";
+import { adeCloudAccountProjectId, adeCloudBinding, isAdeCloudBinding, isAdeCloudTargetId, openAdeCloudTabFor, type AdeCloudBindingProject } from "../../shared/adeCloud/binding";
 import { applyInterfacePreferences } from "../theme/applyInterface";
 import { BRAND } from "../../shared/brand";
 
@@ -3515,7 +3515,9 @@ const createAppState: StateCreator<AppState> = (set, get) => {
     const hasProject = get().project != null;
     set({ isNewTabOpen: false, showWelcome: !hasProject });
   },
-  openAdeCloudProject: async (project, options) => {
+  openAdeCloudProject: async (requested, options) => {
+    // The repository's DAEX Cloud tab when one is open, under whichever id it has.
+    const project = openAdeCloudTabFor(get().openRemoteProjectTabs, requested);
     const binding = adeCloudBinding(project);
     if (options?.activate === false) {
       set((prev) => (prev.openRemoteProjectTabs.some((entry) => entry.key === binding.key)

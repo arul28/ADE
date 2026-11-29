@@ -719,7 +719,7 @@ async function saveAndDelete(env: CloudEnv, provider: CloudProvider, waitUntil: 
     const laneKept = namesLane(lane);
     if (laneKept) await markKeepLaneStatement(env, computer, lane, "idle_cleanup").run();
     try {
-      await deleteComputer(env, provider, computer, { who: "system", reason: "idle_cleanup" }, Date.now());
+      await deleteComputer(env, provider, computer, { who: "system", reason: "idle_cleanup", powerReason: `idle_cleanup_day_${fresh.state.rule.days}` }, Date.now());
     } catch (error) {
       await unclaimDelete(env, computer.instance_id, now);
       if (laneKept) await unmarkKeepLaneStatement(env, computer.instance_id).run();
