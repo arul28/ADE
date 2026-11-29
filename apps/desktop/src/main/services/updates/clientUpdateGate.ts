@@ -57,12 +57,16 @@ export function latestFromAutoUpdate(snapshot: AutoUpdateSnapshot | null | undef
   return latest;
 }
 
-/** `brew upgrade --cask ade` when the cask is installed (macOS only). */
+/**
+ * `brew upgrade --cask daex` when the cask is installed (macOS only). An
+ * install from before the rename sits under `ade`; the tap's
+ * `cask_renames.json` moves it to `daex` on that upgrade.
+ */
 function homebrewUpgradeCommand(platform: NodeJS.Platform): string | null {
   if (platform !== "darwin") return null;
-  for (const caskroom of ["/opt/homebrew/Caskroom/ade", "/usr/local/Caskroom/ade"]) {
+  for (const caskroom of ["/opt/homebrew/Caskroom/daex", "/usr/local/Caskroom/daex", "/opt/homebrew/Caskroom/ade", "/usr/local/Caskroom/ade"]) {
     try {
-      if (fs.existsSync(caskroom)) return "brew upgrade --cask ade";
+      if (fs.existsSync(caskroom)) return "brew upgrade --cask daex";
     } catch {
       // Unreadable: no command, the download link still shows.
     }

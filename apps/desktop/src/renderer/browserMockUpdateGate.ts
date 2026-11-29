@@ -49,7 +49,7 @@ export function applyBrowserMockUpdateGate(ade: AnyApi, deps: { lanes: any[]; se
     latest: LATEST,
     downloadUrl: "https://ade-app.dev/download",
     install: name === "self-download" ? "download" : "updater",
-    packageManagerCommand: flag("mockUpdateGateBrew") ? "brew upgrade --cask ade" : null,
+    packageManagerCommand: flag("mockUpdateGateBrew") ? "brew upgrade --cask daex" : null,
     answeredAt: Date.now(),
   };
   ade.clientUpdateGate = {
