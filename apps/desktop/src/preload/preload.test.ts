@@ -8585,53 +8585,114 @@ describe("per-chat runtime routing", () => {
     );
   });
 
-  it("delivers a pinned machine's file changes plus this computer's loose folders, and nothing else", async () => {
+  // One shared pinned pump per copy (`pinnedRuntimeEvents.ts`) feeds every domain below.
+  it.each([
+    {
+      domain: "file changes",
+      subscribe: (bridge: any, cb: (event: unknown) => void, pin?: unknown) => bridge.files.onChange(cb, pin),
+      wrappedType: "file_change",
+      ipcChannel: IPC.filesChange,
+      pinnedEvent: { workspaceId: "lane-on-a", type: "modified", path: "src/app.ts" },
+      // A lane id on local IPC is this computer's lane, not the pinned machine's.
+      boundIpcEvent: { workspaceId: "lane-on-a", type: "modified", path: "src/other.ts" },
+      boundRuntimeEvent: { workspaceId: "lane-on-b", type: "modified", path: "src/b.ts" },
+      // This process watches loose folders whatever the pin says, so their changes arrive on local IPC.
+      pinnedIpcEvent: { workspaceId: "external-local:abc123", type: "modified", path: "notes.md" } as unknown,
+    },
+    {
+      domain: "PR events",
+      subscribe: (bridge: any, cb: (event: unknown) => void, pin?: unknown) => bridge.prs.onEvent(cb, pin),
+      wrappedType: "pr_event",
+      ipcChannel: IPC.prsEvent,
+      pinnedEvent: { type: "pr-reconcile", state: "idle" },
+      boundIpcEvent: { type: "pr-notification", laneId: "lane-b", prId: "pr-b" },
+      boundRuntimeEvent: { type: "prs-updated", polledAt: "2026-07-28T12:00:02.000Z", prs: [] },
+      pinnedIpcEvent: null as unknown,
+    },
+  ])("delivers a pinned machine's $domain to a pinned listener and the bound machine's to an unpinned one", async ({
+    subscribe,
+    wrappedType,
+    ipcChannel,
+    pinnedEvent,
+    boundIpcEvent,
+    boundRuntimeEvent,
+    pinnedIpcEvent,
+  }) => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-07-28T12:00:00.500Z"));
     try {
       const { bridge, invoke, on } = await mountBridge(machineB);
       await bridge.app.getWindowSession();
-      const pinnedLaneEdit = { workspaceId: "lane-on-a", type: "modified", path: "src/app.ts" };
+      let pinnedPolls = 0;
       invoke.mockImplementation(async (channel: string, arg?: unknown) => {
         if (channel === IPC.localRuntimeStreamEvents) {
+          pinnedPolls += 1;
           return {
-            events: [{
-              id: 11,
-              timestamp: "2026-07-28T12:00:01.000Z",
-              category: "file",
-              payload: { type: "file_change", event: pinnedLaneEdit },
-            }],
+            events: pinnedPolls === 1
+              ? [{
+                  id: 11,
+                  timestamp: "2026-07-28T12:00:01.000Z",
+                  category: "runtime",
+                  payload: { type: wrappedType, event: pinnedEvent },
+                }]
+              : [],
             nextCursor: 11,
             hasMore: false,
             eventEpoch: "machine-a-epoch",
           };
         }
+        if (channel === IPC.remoteRuntimeStreamEvents) {
+          return { events: [], nextCursor: 0, hasMore: false };
+        }
+        if (channel === IPC.remoteRuntimeGetConnectionSnapshot) {
+          return { connections: [], connectedCount: 0, updatedAt: 1 };
+        }
         throw new Error(`unexpected IPC: ${channel} ${JSON.stringify(arg)}`);
       });
 
-      const onChange = vi.fn();
-      const remove = bridge.files.onChange(onChange, machineA);
+      const pinned = vi.fn();
+      const unpinned = vi.fn();
+      const boundCopyPinned = vi.fn();
+      const removePinned = subscribe(bridge, pinned, machineA);
+      const removeUnpinned = subscribe(bridge, unpinned);
+      // A pin naming the tab's own copy takes the unpinned path.
+      const removeBoundCopyPinned = subscribe(bridge, boundCopyPinned, machineB);
       await vi.advanceTimersByTimeAsync(0);
 
-      const localFilesListeners = on.mock.calls
-        .filter(([channel]) => channel === IPC.filesChange)
+      const ipcListeners = on.mock.calls
+        .filter(([channel]) => channel === ipcChannel)
         .map(([, listener]) => listener);
-      expect(localFilesListeners.length).toBeGreaterThan(0);
-      // This process watches loose folders whatever the pin says, so their
-      // changes arrive on local IPC; a lane id on local IPC is this computer's
-      // lane, not the pinned machine's, and must not leak into the pane.
-      const looseFolderEdit = { workspaceId: "external-local:abc123", type: "modified", path: "notes.md" };
-      const localLaneEdit = { workspaceId: "lane-on-a", type: "modified", path: "src/other.ts" };
-      for (const listener of localFilesListeners) {
-        listener({}, looseFolderEdit);
-        listener({}, localLaneEdit);
+      const runtimeListener = on.mock.calls.find(([channel]) => channel === IPC.runtimeEvent)?.[1];
+      expect(ipcListeners.length).toBeGreaterThan(0);
+      expect(runtimeListener).toBeTypeOf("function");
+      for (const listener of ipcListeners) {
+        if (pinnedIpcEvent) listener({}, pinnedIpcEvent);
+        listener({}, boundIpcEvent);
+      }
+      runtimeListener({}, {
+        bindingKey: machineB.key,
+        event: {
+          id: 21,
+          timestamp: "2026-07-28T12:00:02.000Z",
+          category: "runtime",
+          payload: { type: wrappedType, event: boundRuntimeEvent },
+        },
+      });
+
+      expect(pinned.mock.calls).toEqual(pinnedIpcEvent ? [[pinnedEvent], [pinnedIpcEvent]] : [[pinnedEvent]]);
+      for (const listener of [unpinned, boundCopyPinned]) {
+        expect(listener).toHaveBeenCalledWith(boundIpcEvent);
+        expect(listener).toHaveBeenCalledWith(boundRuntimeEvent);
+        expect(listener).not.toHaveBeenCalledWith(pinnedEvent);
       }
 
-      expect(onChange).toHaveBeenCalledWith(pinnedLaneEdit);
-      expect(onChange).toHaveBeenCalledWith(looseFolderEdit);
-      expect(onChange).not.toHaveBeenCalledWith(localLaneEdit);
-
-      remove();
+      // The pinned pump stops with its last listener: no more polls of that machine.
+      removePinned();
+      const pollsAtRemove = pinnedPolls;
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(pinnedPolls).toBe(pollsAtRemove);
+      removeUnpinned();
+      removeBoundCopyPinned();
     } finally {
       vi.useRealTimers();
     }
