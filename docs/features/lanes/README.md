@@ -111,7 +111,11 @@ The pattern (Settings › Lanes › New lanes › Branch names) defaults to
 rename: a project with a saved pattern keeps it (`ade/{slug}` stays a preset,
 `LEGACY_LANE_BRANCH_PATTERN`), and existing branches are never renamed. Code
 that recognises an ADE branch accepts both `daex/` and `ade/`. A brain or host
-from before patterns sends no pattern and names branches `ade/`. `{slug}` must
+from before patterns sends no pattern and names branches `ade/`. Until the rename every save
+wrote the then-default `ade/{slug}`, so a stored `ade/{slug}` counts as the old
+default (follows `daex/`) unless the account also holds
+`lanes.newLaneBranchPatternChosen`, which a pick on a current version writes.
+A save of only the start or template stores no pattern. `{slug}` must
 come last; `{user}` is git `user.name`, slugged.
 
 Auto-create lanes start on a placeholder `<prefix><8 hex>` marked with git
