@@ -772,6 +772,8 @@ struct CloudOsPick: View {
   @Binding var mac: Bool
   let words: CloudBalanceWords
   let refusal: String?
+  /// Both prices under Pricing v3, as the DAEX Cloud page and the Mac's page read them.
+  let ad: CloudAdPriceWords?
 
   var body: some View {
     VStack(alignment: .leading, spacing: 5) {
@@ -783,7 +785,7 @@ struct CloudOsPick: View {
       .frame(maxWidth: 200)
       .accessibilityLabel("Runs on")
       if mac {
-        Text(refusal ?? "\(CloudMacWords.shapeText(offer)) · \(CloudMacWords.rateText(offer, words: words)) · starts \(CloudMacWords.startWords)")
+        Text(refusal ?? "\(CloudMacWords.shapeText(offer)) · \(CloudMacWords.rateText(offer, words: words, ad: ad)) · starts \(CloudMacWords.startWords)")
           .font(.caption)
           .foregroundStyle(refusal == nil ? ADEColor.textSecondary : ADEColor.warning)
           .fixedSize(horizontal: false, vertical: true)

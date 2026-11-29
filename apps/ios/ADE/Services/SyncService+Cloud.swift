@@ -874,7 +874,10 @@ extension SyncService {
        let list = try? await cloudRead("list", as: CloudPhoneList.self),
        let box = list.machines.first(where: { $0.machineKey == machineKey }) {
       if box.isAwake { return .started }
-      if (try? await cloudWrite("wake", args: ["machine": box.instanceId], as: CloudPhoneAck.self)) != nil { return .started }
+      if (try? await cloudWrite("wake", args: ["machine": box.instanceId], as: CloudPhoneAck.self)) != nil {
+        noteCloudWakeRequested(accountMachineKey: machineKey)
+        return .started
+      }
     }
     if let fleet = machineFleet,
        let connection = fleet.liveMachineKeys.lazy
@@ -895,7 +898,10 @@ extension SyncService {
         projectId: nil,
         projectRootPath: nil,
         timeoutNanoseconds: 120 * 1_000_000_000
-      )) != nil { return .started }
+      )) != nil {
+        noteCloudWakeRequested(accountMachineKey: machineKey)
+        return .started
+      }
     }
     // No connected computer sent it: the phone asks the account server.
     return await wakeCloudMachineThroughServer(machineKey: machineKey, name: name)
@@ -1125,12 +1131,15 @@ extension SyncService {
       cloudServerInstances = kept
       // Note these computers as ADE Cloud: every machine row names them "ADE Cloud".
       CloudLaneComputerLabels.noteServerInstances(cloudServerInstances)
-      // The focused cloud computer is no longer on the account server: the
+      // The focused cloud computer is no longer on the account server (not
+      // listed, or kept as deleted after its own read): the
       // account's machine list still names it until it reads again, and that
       // read is how the phone leaves it (`resolveCloudMachineKeys`).
       if let focusedKey = focusedMachineKey, isCloudFleetKey(focusedKey),
-         cloudServerInstance(fleetKey: focusedKey) == nil,
-         AccountService.shared.machine(forFleetKey: focusedKey) != nil {
+         cloudServerInstance(fleetKey: focusedKey)?.isGone ?? true,
+         AccountService.shared.machine(forFleetKey: focusedKey) != nil,
+         // Once per gone computer: a list that still names it never loops the reads.
+         cloudJoinedKeysAsked.insert("gone:\(focusedKey)").inserted {
         Task { await AccountService.shared.loadMachines() }
       }
       // A computer joined the account since its machine list was read (a
@@ -1297,6 +1306,7 @@ extension SyncService {
       // The server refuses a suspended computer itself.
       if box.pastDue { return .failed("\(name) can't wake: the \(Brand.cloudName) bill is past due.") }
       try await client.start(instanceId: box.id)
+      noteCloudWakeRequested(accountMachineKey: machineKey)
       return .started
     } catch let failure as CloudServerClient.Failure {
       switch failure {
@@ -1513,6 +1523,15 @@ extension SyncService {
   func cloudServerInstance(fleetKey: String?) -> CloudServerInstance? {
     guard let fleetKey, let accountKey = cloudAccountMachineKey(fleetKey: fleetKey) else { return nil }
     return cloudServerInstances.first { $0.machineKey?.lowercased() == accountKey.lowercased() }
+  }
+
+  /// Whether an ADE Cloud computer has left the account: the server marks it
+  /// gone, or the last list (a good read) leaves it out. A failed read
+  /// (offline, 5xx) never makes an unlisted computer gone; it may be one made
+  /// since the last good read.
+  func cloudComputerLeftAccount(fleetKey: String) -> Bool {
+    if let instance = cloudServerInstance(fleetKey: fleetKey) { return instance.isGone }
+    return cloudServerReadFinished && !cloudServerLastReadFailed
   }
 
   /// The `@` menu's entity rows for a chat whose ADE Cloud computer has no live

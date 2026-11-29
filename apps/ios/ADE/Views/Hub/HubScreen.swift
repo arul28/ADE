@@ -777,7 +777,7 @@ struct HubScreen: View {
           return
         }
       }
-      syncService.selectProject(project)
+      syncService.selectProject(project, accountProjectId: accountJoin.accountIdByCardId[project.id])
       return
     }
     // Lives only on another machine: focus that machine, then open it there.
@@ -806,8 +806,7 @@ struct HubScreen: View {
   private func computerLeftAccount(_ machineKey: String) -> Bool {
     if machineKey.hasPrefix(ADECloudMachine.savedFleetKeyPrefix) { return true }
     guard syncService.isCloudFleetKey(machineKey) else { return false }
-    return syncService.cloudServerReadFinished
-      && (syncService.cloudServerInstance(fleetKey: machineKey)?.isGone ?? true)
+    return syncService.cloudComputerLeftAccount(fleetKey: machineKey)
   }
 
   /// The copy a card opens on when the focused computer has none: a
@@ -821,14 +820,13 @@ struct HubScreen: View {
     let account = AccountService.shared
     guard fleetMerge.projectOwners[cardId] == nil,
           syncService.connectionState != .connected,
-          let focusedKey = syncService.focusedMachineKey,
-          account.machinesState == .loaded,
-          account.machine(forFleetKey: focusedKey) == nil
+          let focusedKey = syncService.focusedMachineKey
     else { return false }
-    // A sleeping ADE Cloud computer is still the account's.
-    guard syncService.isCloudFleetKey(focusedKey) else { return true }
-    return syncService.cloudServerReadFinished
-      && (syncService.cloudServerInstance(fleetKey: focusedKey)?.isGone ?? true)
+    // An ADE Cloud computer: the server's word decides (a sleeping one is
+    // still the account's), even while the account's machine list still
+    // names a deleted one.
+    if syncService.isCloudFleetKey(focusedKey) { return syncService.cloudComputerLeftAccount(fleetKey: focusedKey) }
+    return account.machinesState == .loaded && account.machine(forFleetKey: focusedKey) == nil
   }
 
   private func preferredFleetOwner(_ cardId: String) -> HubRemoteOwner? {

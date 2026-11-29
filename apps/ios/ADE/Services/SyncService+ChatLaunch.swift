@@ -655,8 +655,9 @@ extension SyncService {
   static let cloudLaunchWakeRetryNanoseconds: UInt64 = 4_000_000_000
 
   /// Sends a launch command; if its ADE Cloud computer refuses it because it
-  /// is going to sleep, wakes the computer through the account and sends the
-  /// same command again
+  /// is going to sleep, or its link drops (a computer in its sleep freeze
+  /// pauses its relay link, so no coded refusal arrives), wakes the computer
+  /// through the account and sends the same command again
   /// every few seconds until it is taken, for up to `cloudLaunchWakeWait`.
   /// The launch is not marked failed while it waits
   /// (`syncLaunchCommandAfterCloudWake`). Other errors go to the caller as
@@ -668,7 +669,7 @@ extension SyncService {
   ) async throws -> Any? {
     do {
       return try await send()
-    } catch where isSyncCloudSleepRefusal(error) {
+    } catch where syncLaunchWaitsForCloudWake(error) {
       let fleetKey = syncFleetParseMarkedProjectId(projectId)?.machineKey ?? focusedMachineKey
       guard let fleetKey, isCloudFleetKey(fleetKey),
             let accountKey = cloudAccountMachineKey(fleetKey: fleetKey)
@@ -676,10 +677,14 @@ extension SyncService {
       let name = cloudServerInstance(fleetKey: fleetKey)?.name
       // A Delete during the wait marks the launch; the wait reads the mark
       // right before each send and right after one lands.
-      chatLaunchStore.updateLocal(launchId: launchId) { $0.wakeWaiting = true }
+      chatLaunchStore.updateLocal(launchId: launchId) {
+        $0.wakeWaiting = true
+        $0.wakingName = name ?? "the \(Brand.cloudName) computer"
+      }
       defer {
         chatLaunchStore.updateLocal(launchId: launchId) { state in
           state.wakeWaiting = false
+          state.wakingName = nil
           state.cancelledWhileWaking = false
         }
       }
@@ -696,7 +701,12 @@ extension SyncService {
           guard case .failed(let message) = await self.wakeCloudMachineThroughServer(
             machineKey: accountKey,
             name: name ?? "the \(Brand.cloudName) computer"
-          ) else { return nil }
+          ) else {
+            // Listed awake or coming up: a freeze that ended keeps no link of
+            // its own coming back on the backoff, so the round tries it now.
+            await self.retryCloudLinkDuringFreeze(fleetKey: fleetKey, accountMachineKey: accountKey)
+            return nil
+          }
           // A Mac still saving its drive refuses a start until that ends: it
           // is on its way, so keep waiting (the wake just re-read the list).
           return self.cloudServerInstance(fleetKey: fleetKey)?.macStopping == true ? nil : message

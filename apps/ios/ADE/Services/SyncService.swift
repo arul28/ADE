@@ -5605,6 +5605,29 @@ final class SyncService: ObservableObject {
     refreshCloudServerIfStale()
   }
 
+  /// The account project the Hub matched the last opened computer project to
+  /// (`selectProject`). A deleted computer's folder keeps no owner, name or
+  /// origin, so only the Hub's match through another machine's copy names its
+  /// account project; kept across launches for the restored project.
+  private static let hubAccountMatchKey = "ade.sync.hubAccountMatch"
+
+  func noteHubAccountProject(_ accountProjectId: String?, forCheckout checkoutId: String, onMachine machineKey: String?) {
+    // A match names one folder on one machine, so an open with none (a
+    // retry, another screen) keeps it.
+    guard let accountProjectId else { return }
+    UserDefaults.standard.set(
+      ["checkout": checkoutId, "machine": machineKey ?? "", "account": accountProjectId],
+      forKey: Self.hubAccountMatchKey
+    )
+  }
+
+  func hubAccountProjectId(forCheckout checkoutId: String, onMachine machineKey: String?) -> String? {
+    guard let match = UserDefaults.standard.dictionary(forKey: Self.hubAccountMatchKey) as? [String: String],
+          match["checkout"] == checkoutId, match["machine"] == (machineKey ?? "")
+    else { return nil }
+    return match["account"]
+  }
+
   /// Leaves the account project scope (a computer's project opened, sign-out).
   func clearAccountProjectScope() {
     guard activeAccountProjectId != nil else { return }
@@ -6102,9 +6125,12 @@ final class SyncService: ObservableObject {
     await reconnectIfPossible(userInitiated: true)
   }
 
-  func selectProject(_ project: MobileProjectSummary) {
+  /// `accountProjectId`: the account project the Hub matched this card to,
+  /// kept for a folder that cannot name it itself (`hubAccountProjectId`).
+  func selectProject(_ project: MobileProjectSummary, accountProjectId: String? = nil) {
     let selectionGeneration = beginProjectSelection()
     unhideProject(project)
+    noteHubAccountProject(accountProjectId, forCheckout: project.id, onMachine: focusedMachineKey)
 
     if isActiveProject(project) {
       projectHubPresented = false
@@ -22650,6 +22676,34 @@ final class SyncService: ObservableObject {
       scheduleReconnectIfNeeded(after: reconnectDelay())
     } else {
       resetAndCancelReconnectLoop()
+    }
+  }
+
+  /// A wake this app asked for: the ADE Cloud computer the phone is focused on
+  /// is on its way up, so the reconnect ladder starts again from its first
+  /// quick try instead of waiting out a backoff earned while it slept (up to
+  /// five minutes, during which the reply already came).
+  func noteCloudWakeRequested(accountMachineKey: String) {
+    guard connectionState != .connected,
+          let focused = focusedMachineKey, isCloudFleetKey(focused),
+          cloudAccountMachineKey(fleetKey: focused)?.lowercased() == accountMachineKey.lowercased()
+    else { return }
+    reconnectFlapTracker.reset()
+    Task { await reconnectIfPossible(replaceSuspendedSession: true) }
+  }
+
+  /// A write waiting out its ADE Cloud computer's sleep freeze (the brain
+  /// pauses its relay link while the computer still lists awake; the desktop's
+  /// `waitOutCloudFreeze`) tries the link again each round, without the
+  /// backoff and never on top of an attempt already out. A freeze that ends in
+  /// a refusal brings the link back; one that ends in the sleep is woken by
+  /// the round's wake through the account.
+  func retryCloudLinkDuringFreeze(fleetKey: String, accountMachineKey: String) async {
+    if fleetKey == focusedMachineKey {
+      guard !reconnectConnectInFlight else { return }
+      noteCloudWakeRequested(accountMachineKey: accountMachineKey)
+    } else if let fleet = machineFleet, !fleet.isLive(fleetKey) {
+      _ = await fleet.connect(machineKey: fleetKey, timeout: .seconds(4), wake: false)
     }
   }
 

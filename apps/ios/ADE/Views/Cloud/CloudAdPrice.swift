@@ -292,7 +292,8 @@ struct CloudAdPriceWords: Equatable {
   /// The notice shows: ads exist here and the account hasn't answered it.
   var noticeDue: Bool { ads.available && !ads.noticeSeen }
 
-  static let noticeFineLine = "One ad under a finished reply. Change this any time in Settings\u{00A0}›\u{00A0}\(Brand.cloudName)."
+  /// The notice and the question say, in plain words, that ads turn off any time (the desktop's line).
+  static let noticeFineLine = "One ad under a finished reply. You can turn ads off any time in Settings\u{00A0}›\u{00A0}\(Brand.cloudName)."
   /// The data line (today's consent facts). The phone sends the hashed email
   /// only with App Tracking Transparency allowed (`CloudSponsoredTracking`).
   static let dataLine = "To pick an ad, \(Brand.name) sends Gravity, our ad partner, your last message and the reply (or the agent's search), your IP address, your device type and a hashed copy of your account email. Ads are for people 18 or older."

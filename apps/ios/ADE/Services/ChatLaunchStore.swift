@@ -51,6 +51,8 @@ struct ChatLaunchLocalState {
   /// A command waits for its ADE Cloud computer to wake (it refused while
   /// going to sleep) and sends again until it is taken.
   var wakeWaiting = false
+  /// The computer's name while that wait runs, for the card's "Waking <name>…".
+  var wakingName: String?
   /// Deleted while that wait ran: it sends nothing more, and deletes the
   /// launch on the computer if a send landed.
   var cancelledWhileWaking = false
@@ -71,7 +73,7 @@ struct ChatLaunchLocalState {
 
   var isEmpty: Bool {
     request == nil && !startInFlight && startScope == nil && !cancelledWhileStarting
-      && !wakeWaiting && !cancelledWhileWaking
+      && !wakeWaiting && wakingName == nil && !cancelledWhileWaking
       && deferredMessages.isEmpty && inFlightMessages.isEmpty
   }
 }
@@ -131,7 +133,8 @@ final class ChatLaunchStore: ObservableObject {
 
   var onChange: (() -> Void)?
 
-  /// Per-launch local state, by launch id. Not published: no view reads it.
+  /// Per-launch local state, by launch id. Not published; a change of the
+  /// one field a view reads (`wakingName`) publishes on its own.
   private(set) var localStates: [String: ChatLaunchLocalState] = [:]
 
   func entry(launchId: String) -> ChatLaunchEntry? {
@@ -354,7 +357,9 @@ final class ChatLaunchStore: ObservableObject {
   func updateLocal(launchId: String, _ mutate: (inout ChatLaunchLocalState) -> Void) {
     var state = localState(launchId: launchId)
     let before = state.unacknowledgedMessages
+    let wakingBefore = state.wakingName
     mutate(&state)
+    if state.wakingName != wakingBefore { objectWillChange.send() }
     localStates[launchId] = state.isEmpty ? nil : state
     guard state.unacknowledgedMessages != before, var entry = entries[launchId] else { return }
     entry.snapshot = overlaid(entry.snapshot)

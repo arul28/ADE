@@ -309,7 +309,8 @@ struct WorkRootSyncInputs: Equatable {
       && sync.cursorCloudConnected
       && sync.supportsRemoteAction("ai.cursorCloudFleet")
     showsGitHubIssues = sync.activeProjectId.map { sync.githubIssuesMenuProjectIds.contains($0) } ?? false
-    showsCloud = sync.cloudAvailable && sync.cloudSupported
+    // Settings' rule: with no live brain (its computer asleep) the pane reads the account.
+    showsCloud = sync.cloudSettingsOffered
     laneColorAvailable = sync.canInvokeRemoteAction("lanes.updateAppearance")
     laneManageAvailable = sync.canInvokeRemoteAction("lanes.rename")
     lifecycleAvailable = sync.supportsSessionLifecycleActions
