@@ -313,6 +313,7 @@ export function readDesktopAlertEvent(payload: unknown): DesktopAlert | null {
     projectId: text(value.projectId),
     canonicalProjectId: text(value.canonicalProjectId),
     projectSettingsKey: text(value.projectSettingsKey),
+    projectRoot: text(value.projectRoot),
     alertFingerprint: text(value.alertFingerprint),
   };
 }
