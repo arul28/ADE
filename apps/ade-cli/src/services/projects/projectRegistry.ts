@@ -32,6 +32,7 @@ import {
 } from "./projectRegistryJournal";
 import { assertDevTestMachineMayOpenProject } from "../sync/devTestMachine";
 import { BRAND } from "../../../../desktop/src/shared/brand";
+import { currentProjectAdeDir, resolveProjectAdeDir } from "../../../../desktop/src/shared/adeDirNames";
 
 export type ProjectId = string;
 
@@ -172,7 +173,7 @@ function readGitOriginUrl(rootPath: string): string | null {
 
 function ensureProjectAdeDir(rootPath: string): void {
   try {
-    fs.mkdirSync(path.join(rootPath, ".ade"), { recursive: true });
+    fs.mkdirSync(resolveProjectAdeDir(rootPath), { recursive: true });
   } catch (error) {
     if (!isFsAccessRefusal(error)) throw error;
     const code = (error as NodeJS.ErrnoException).code;
@@ -180,7 +181,7 @@ function ensureProjectAdeDir(rootPath: string): void {
     // media): the machine's setup, not a defect, and the user can fix it.
     throw markExpected(
       new Error(
-        `${BRAND.NAME} can't create its .ade folder in ${rootPath}: this account can't write there (${code}). Give your user write access to the project folder, or open a copy of the project you own.`,
+        `${BRAND.NAME} can't create its data folder in ${rootPath}: this account can't write there (${code}). Give your user write access to the project folder, or open a copy of the project you own.`,
         { cause: error },
       ),
       "environment",
@@ -551,7 +552,7 @@ export class ProjectRegistry {
   private recordDatabaseIfPresent(projectId: ProjectId, rootPath: string): void {
     let stat: fs.BigIntStats;
     try {
-      stat = fs.statSync(path.join(rootPath, ".ade", "ade.db"), { bigint: true });
+      stat = fs.statSync(path.join(resolveProjectAdeDir(rootPath), "ade.db"), { bigint: true });
     } catch {
       return;
     }
@@ -712,7 +713,7 @@ export class ProjectRegistry {
    */
   isProjectDataMissing(record: ProjectRecord | null): boolean {
     if (!record) return false;
-    const adeDir = path.join(record.rootPath, ".ade");
+    const adeDir = currentProjectAdeDir(record.rootPath);
     return !fs.existsSync(adeDir)
       || (fs.existsSync(this.databaseIdentityPath(record.projectId)) && !fs.existsSync(path.join(adeDir, "ade.db")));
   }
@@ -723,13 +724,13 @@ export class ProjectRegistry {
    * the command-line way to start fresh, for a person at a terminal.
    */
   projectDataMissingMessage(record: ProjectRecord, options: { commandHints: boolean }): string {
-    const adeDir = path.join(record.rootPath, ".ade");
+    const adeDir = currentProjectAdeDir(record.rootPath);
     if (!fs.existsSync(record.rootPath)) {
       return `The project folder ${record.rootPath} isn't there. Plug its drive in or move it back; ${BRAND.NAME} has not created a replacement.`;
     }
     const restore = `${BRAND.NAME}'s data for this project is missing from ${adeDir}. Open the project in the ${BRAND.NAME} app to restore it or start fresh`;
     return options.commandHints
-      ? `${restore}, or put the .ade folder back from the Trash. To start fresh from the command line instead, run \`daex projects remove ${record.projectId}\` and then \`daex projects add ${JSON.stringify(record.rootPath)}\`. ${BRAND.NAME} has not created a replacement.`
+      ? `${restore}, or put the data folder back from the Trash. To start fresh from the command line instead, run \`daex projects remove ${record.projectId}\` and then \`daex projects add ${JSON.stringify(record.rootPath)}\`. ${BRAND.NAME} has not created a replacement.`
       : `${restore}.`;
   }
 

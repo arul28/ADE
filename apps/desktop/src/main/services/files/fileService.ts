@@ -55,6 +55,7 @@ import { nonAsarFs } from "../shared/nonAsarFs";
 import { removeTreeOffProcess } from "../shared/removeTreeOffProcess";
 import { AdeExpectedError, markExpected } from "../../../shared/expectedError";
 import { BRAND } from "../../../shared/brand";
+import { isAdeDirName, isUnderAdeDirRelative, withCurrentAdeDirName } from "../../../shared/adeDirNames";
 export { createExternalFilesWorkspaceRegistry, type ExternalFilesWorkspaceRegistry } from "./externalFilesWorkspaceRegistry";
 
 export type FileServiceLaneAdapter = Pick<
@@ -77,19 +78,21 @@ const GIT_STATUS_BACKGROUND_TIMEOUT_MS = 2_000;
 const GIT_STATUS_FOREGROUND_TIMEOUT_MS = 10_000;
 const PAGED_DIRECTORY_ENTRIES_CACHE_TTL_MS = 2_000;
 const PAGED_DIRECTORY_ENTRIES_CACHE_MAX = 32;
+// Written for `.daex/`; a path through `.ade` (the link, or a folder that has
+// not moved) is matched after `withCurrentAdeDirName`.
 const VOLATILE_ADE_PREFIXES = [
-  ".ade/artifacts/",
-  ".ade/cache/",
-  ".ade/secrets/",
-  ".ade/transcripts/",
-  ".ade/worktrees/",
+  ".daex/artifacts/",
+  ".daex/cache/",
+  ".daex/secrets/",
+  ".daex/transcripts/",
+  ".daex/worktrees/",
 ];
 const VOLATILE_ADE_FILES = new Set([
-  ".ade/ade.db",
-  ".ade/ade.db-shm",
-  ".ade/ade.db-wal",
-  ".ade/ade.sock",
-  ".ade/local.secret.yaml",
+  ".daex/ade.db",
+  ".daex/ade.db-shm",
+  ".daex/ade.db-wal",
+  ".daex/ade.sock",
+  ".daex/local.secret.yaml",
 ]);
 const TEXT_EXTENSIONS = new Set([
   ".bash",
@@ -333,12 +336,12 @@ function isAlwaysIgnoredPath(normalized: string): boolean {
     normalized.startsWith(".git/") ||
     normalized === ".git" ||
     normalized.startsWith("node_modules/") ||
-    normalized.startsWith(".ade/") ||
-    normalized === ".ade"
+    isUnderAdeDirRelative(normalized)
   );
 }
 
-function isVolatileAdeRuntimePath(normalized: string): boolean {
+function isVolatileAdeRuntimePath(rawNormalized: string): boolean {
+  const normalized = withCurrentAdeDirName(rawNormalized);
   return VOLATILE_ADE_FILES.has(normalized)
     || VOLATILE_ADE_PREFIXES.some((prefix) => normalized === prefix.slice(0, -1) || normalized.startsWith(prefix));
 }
@@ -951,7 +954,7 @@ export function createFileService({
       refuse();
     }
     for (const rel of candidates) {
-      if (rel.split("/")[0]?.toLowerCase() === ".ade") refuse();
+      if (isAdeDirName(rel.split("/")[0] ?? "")) refuse();
     }
     const ignored = await runGitCheckIgnoreBatch({ cwd: rootPath, paths: [...candidates] });
     if (!ignored || [...candidates].some((rel) => ignored.has(normalizeRelative(rel)))) refuse();

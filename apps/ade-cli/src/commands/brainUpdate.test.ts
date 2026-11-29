@@ -18,11 +18,17 @@ function sha256(value: string): string {
   return createHash("sha256").update(value).digest("hex");
 }
 
-function checksumFileFor(target: string, binaryContent: string, archiveContent = "archive"): string {
-  const binaryName = `ade-${target}${target.startsWith("win32-") ? ".exe" : ""}`;
+/** A release before the DAEX asset names (`prefix` "ade") or after them ("daex"). */
+function checksumFileFor(
+  target: string,
+  binaryContent: string,
+  archiveContent = "archive",
+  prefix: "ade" | "daex" = "ade",
+): string {
+  const binaryName = `${prefix}-${target}${target.startsWith("win32-") ? ".exe" : ""}`;
   return [
     `${sha256(binaryContent)}  ${binaryName}`,
-    `${sha256(archiveContent)}  ade-${target}.native.tar.gz`,
+    `${sha256(archiveContent)}  ${prefix}-${target}.native.tar.gz`,
     "",
   ].join("\n");
 }
@@ -115,10 +121,15 @@ describe("brain update command", () => {
       runtimePath: path.join(root, "runtime", "darwin-arm64"),
       restartService: true,
     });
-    expect(String(result.binaryUrl)).toContain("/releases/download/v1.2.13/ade-darwin-arm64");
+    expect(String(result.binaryUrl)).toContain("/releases/download/v1.2.13/daex-darwin-arm64");
   });
 
-  it("stages downloads and launches a detached staged helper by default", async () => {
+  // Released brains ask for ade-<target>; a release before the DAEX names has
+  // only that name, so the names come from the release's SHA256SUMS.
+  it.each([
+    { label: "a release with the DAEX asset names", prefix: "daex" as const },
+    { label: "a release before the DAEX asset names", prefix: "ade" as const },
+  ])("stages downloads and launches a detached staged helper by default ($label)", async ({ prefix }) => {
     const root = tempRoot();
     const downloads: string[] = [];
     const execEnvs: Array<NodeJS.ProcessEnv | undefined> = [];
@@ -138,7 +149,9 @@ describe("brain update command", () => {
               outPath,
               checksumFileFor(
                 "linux-x64",
-                "https://github.com/arul28/DAEX/releases/download/v1.2.13/ade-linux-x64",
+                `https://github.com/arul28/DAEX/releases/download/v1.2.13/${prefix}-linux-x64`,
+                "archive",
+                prefix,
               ),
             );
           } else {
@@ -163,9 +176,9 @@ describe("brain update command", () => {
     );
 
     expect(downloads).toEqual([
-      "https://github.com/arul28/DAEX/releases/download/v1.2.13/ade-linux-x64",
-      "https://github.com/arul28/DAEX/releases/download/v1.2.13/ade-linux-x64.native.tar.gz",
       "https://github.com/arul28/DAEX/releases/download/v1.2.13/SHA256SUMS",
+      `https://github.com/arul28/DAEX/releases/download/v1.2.13/${prefix}-linux-x64`,
+      `https://github.com/arul28/DAEX/releases/download/v1.2.13/${prefix}-linux-x64.native.tar.gz`,
     ]);
     const stagingDir = path.dirname(spawns[0]?.command ?? "");
     expect(stagingDir.startsWith(path.join(root, "runtime", "updates", "update-"))).toBe(true);

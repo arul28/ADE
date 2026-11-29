@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Asserts one built `@ade-dev/runtime-*` package directory still packs every
+ * Asserts one built `@daex-dev/runtime-*` package directory still packs every
  * file the runtime needs.
  *
  * `build-runtime-npm-packages.mjs` runs the same check as it writes each

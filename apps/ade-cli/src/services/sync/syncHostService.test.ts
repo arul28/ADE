@@ -7004,12 +7004,12 @@ describe("sync host account authentication", () => {
           write(path.join(".ade", "worktrees", sharedLane, "ignored", "hidden.png"));
           write(path.join(".ade", "worktrees", sharedLane, "ignored", "guest.png"));
           const files = {
-            attachment: write(path.join(".ade", "attachments", "named.png")),
-            adeFile: write(path.join(".ade", "ade.db")),
+            attachment: write(path.join(".daex", "attachments", "named.png")),
+            adeFile: write(path.join(".daex", "ade.db")),
             worktreeAde: write(path.join(".ade", "worktrees", sharedLane, ".ade", "cache.png")),
             otherLane: write(path.join(".ade", "worktrees", privateLane, "shot.png")),
           };
-          write(path.join(".ade", "attachments", "unnamed.png"));
+          write(path.join(".daex", "attachments", "unnamed.png"));
           const at = new Date(Date.now() - (options.namedBeforeShare ? 2 * sharedAgo : 60_000)).toISOString();
           // What this chat's transcript names: an attachment, `.ade` files, another lane's file, one turn's diff.
           (env.agentChatService.getChatEventHistory as ReturnType<typeof vi.fn>).mockResolvedValue({
@@ -13719,7 +13719,7 @@ describe("sync host reliability guards", () => {
     // inside that project's `.ade/artifacts` and nowhere else.
     const { projectRoot, cleanup } = createTempProjectRoot();
     try {
-      const artifactsDir = path.join(projectRoot, ".ade", "artifacts");
+      const artifactsDir = path.join(projectRoot, ".daex", "artifacts");
       fs.mkdirSync(path.join(artifactsDir, "computer-use"), { recursive: true });
       fs.writeFileSync(path.join(artifactsDir, "computer-use", "shot.png"), Buffer.from([0x89, 0x50, 0x4e, 0x47]));
       fs.writeFileSync(path.join(projectRoot, "secret.txt"), "not proof");
@@ -13727,7 +13727,7 @@ describe("sync host reliability guards", () => {
         projectRoot,
         artifactsDir,
         findArtifactUri: (artifactId) => artifactId === "proof-1"
-          ? "ade-artifact://project/.ade/artifacts/computer-use/shot.png"
+          ? "ade-artifact://project/.daex/artifacts/computer-use/shot.png"
           : null,
       });
       await expect(runSyncFileServiceRequest(localFileService as never, {
@@ -13744,8 +13744,8 @@ describe("sync host reliability guards", () => {
       }, { isMobile: true, artifacts })).resolves.toMatchObject({ totalSize: 4, rangeStart: 1 });
       await expect(runSyncFileServiceRequest(localFileService as never, {
         action: "readArtifact",
-        args: { uri: ".ade/artifacts/../secret.txt" },
-      }, { isMobile: true, artifacts })).rejects.toThrow(/must resolve within \.ade\/artifacts/);
+        args: { uri: ".daex/artifacts/../secret.txt" },
+      }, { isMobile: true, artifacts })).rejects.toThrow(/must resolve within \.daex\/artifacts/);
     } finally {
       cleanup();
     }
@@ -13756,7 +13756,7 @@ describe("sync host reliability guards", () => {
     // the scheme the phone resolved a path starting with "project/" and every
     // artifact read failed, even for captures that render fine on desktop.
     const { projectRoot, cleanup } = createTempProjectRoot();
-    const artifactPath = path.join(projectRoot, ".ade", "artifacts", "computer-use", "shot.png");
+    const artifactPath = path.join(projectRoot, ".daex", "artifacts", "computer-use", "shot.png");
     fs.mkdirSync(path.dirname(artifactPath), { recursive: true });
     fs.writeFileSync(artifactPath, Buffer.from([0x89, 0x50, 0x4e, 0x47]));
     const host = createReliabilityHost(projectRoot);
@@ -13769,7 +13769,7 @@ describe("sync host reliability guards", () => {
         requestId: "artifact-scheme",
         payload: {
           action: "readArtifact",
-          args: { uri: "ade-artifact://project/.ade/artifacts/computer-use/shot.png" },
+          args: { uri: "ade-artifact://project/.daex/artifacts/computer-use/shot.png" },
         },
       }));
 
@@ -13788,7 +13788,7 @@ describe("sync host reliability guards", () => {
 
   it("rejects oversized artifact reads with a clear file response", async () => {
     const { projectRoot, cleanup } = createTempProjectRoot();
-    const artifactPath = path.join(projectRoot, ".ade", "artifacts", "large.bin");
+    const artifactPath = path.join(projectRoot, ".daex", "artifacts", "large.bin");
     fs.mkdirSync(path.dirname(artifactPath), { recursive: true });
     fs.writeFileSync(artifactPath, Buffer.alloc(8 * 1024 * 1024 + 1));
     const host = createReliabilityHost(projectRoot);
@@ -13829,7 +13829,7 @@ describe("sync host reliability guards", () => {
     // The owner's 2026-09-23 report: a 41 MB recording could not reach the
     // phone at all, because `readArtifact` refuses anything over 8 MB.
     const { projectRoot, cleanup } = createTempProjectRoot();
-    const artifactPath = path.join(projectRoot, ".ade", "artifacts", "apple-recordings", "lane-1", "rec.mov");
+    const artifactPath = path.join(projectRoot, ".daex", "artifacts", "apple-recordings", "lane-1", "rec.mov");
     fs.mkdirSync(path.dirname(artifactPath), { recursive: true });
     const bytes = Buffer.alloc(8 * 1024 * 1024 + 11);
     for (let index = 0; index < bytes.length; index += 997) bytes[index] = index % 256;
@@ -13849,7 +13849,7 @@ describe("sync host reliability guards", () => {
           requestId,
           payload: {
             action: "readArtifactRange",
-            args: { uri: ".ade/artifacts/apple-recordings/lane-1/rec.mov", offset, length: 64 * 1024 * 1024 },
+            args: { uri: ".daex/artifacts/apple-recordings/lane-1/rec.mov", offset, length: 64 * 1024 * 1024 },
           },
         }));
         const response = await waitForEnvelope(peer.envelopes, "file_response", requestId);
@@ -13869,12 +13869,12 @@ describe("sync host reliability guards", () => {
       peer.ws.send(encodeSyncEnvelope({
         type: "file_request",
         requestId: "artifact-range-escape",
-        payload: { action: "readArtifactRange", args: { uri: ".ade/artifacts/../../secret.mov", offset: 0 } },
+        payload: { action: "readArtifactRange", args: { uri: ".daex/artifacts/../../secret.mov", offset: 0 } },
       }));
       const escape = await waitForEnvelope(peer.envelopes, "file_response", "artifact-range-escape");
       expect(escape.payload).toMatchObject({ ok: false, action: "readArtifactRange" });
       expect((escape.payload as { error?: { message?: string } }).error?.message)
-        .toMatch(/within \.ade\/artifacts/);
+        .toMatch(/within \.daex\/artifacts/);
     } finally {
       try {
         peer?.ws.close();

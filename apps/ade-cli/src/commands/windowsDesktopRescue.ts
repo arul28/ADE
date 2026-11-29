@@ -111,8 +111,13 @@ function appStillBehind(plan: WindowsDesktopRescuePlan, env: NodeJS.ProcessEnv):
   return `The ${BRAND.NAME} ${plan.targetVersion} installer finished, but ${app.path} is still on ${app.version}: the installer updates the copy it installed, not this one. Remove that copy or install ${BRAND.NAME} ${plan.targetVersion} over it by hand.`;
 }
 
-/** The installer's sha512 as the release's update feed publishes it. */
-function feedSha512(feedText: string, installerName: string, targetVersion: string): string {
+/**
+ * The installer the release's update feed names, and its sha512. Read from the
+ * feed rather than built from the version, the way electron-updater finds it:
+ * the file is `DAEX-<version>-win-x64.exe`, or `ADE-<version>-win-x64.exe` for
+ * a release before the DAEX names.
+ */
+function feedInstaller(feedText: string, targetVersion: string): { name: string; sha512: string } {
   const feed = YAML.parse(feedText) as {
     version?: unknown;
     files?: Array<{ url?: unknown; sha512?: unknown }>;
@@ -120,11 +125,12 @@ function feedSha512(feedText: string, installerName: string, targetVersion: stri
   if (!feed || String(feed.version ?? "").trim() !== targetVersion) {
     throw new Error(`The ${targetVersion} update feed names a different version (${String(feed?.version ?? "none")}).`);
   }
-  const entry = (feed.files ?? []).find((file) => file.url === installerName);
-  if (typeof entry?.sha512 !== "string" || !entry.sha512.trim()) {
-    throw new Error(`The ${targetVersion} update feed has no checksum for ${installerName}.`);
+  const installerNames = new Set([`DAEX-${targetVersion}-win-x64.exe`, `ADE-${targetVersion}-win-x64.exe`]);
+  const entry = (feed.files ?? []).find((file) => typeof file.url === "string" && installerNames.has(file.url));
+  if (typeof entry?.url !== "string" || typeof entry.sha512 !== "string" || !entry.sha512.trim()) {
+    throw new Error(`The ${targetVersion} update feed has no checksum for the ${BRAND.NAME} ${targetVersion} installer.`);
   }
-  return entry.sha512.trim();
+  return { name: entry.url, sha512: entry.sha512.trim() };
 }
 
 /**
@@ -205,14 +211,13 @@ export async function runWindowsDesktopRescue(
     onStep: (message: string) => Promise<void>;
   },
 ): Promise<{ ok: boolean; message: string }> {
-  const installerName = `ADE-${plan.targetVersion}-win-x64.exe`;
-  const installerPath = path.join(args.stagingDir, installerName);
   const feedPath = path.join(args.stagingDir, UPDATE_FEED_ASSET);
 
   await args.onStep(`Downloading the ${BRAND.NAME} ${plan.targetVersion} app installer.`);
-  await args.downloadFile(releaseAssetUrl(args.repo, plan.targetVersion, installerName), installerPath);
   await args.downloadFile(releaseAssetUrl(args.repo, plan.targetVersion, UPDATE_FEED_ASSET), feedPath);
-  const expected = feedSha512(await fsp.readFile(feedPath, "utf8"), installerName, plan.targetVersion);
+  const { name: installerName, sha512: expected } = feedInstaller(await fsp.readFile(feedPath, "utf8"), plan.targetVersion);
+  const installerPath = path.join(args.stagingDir, installerName);
+  await args.downloadFile(releaseAssetUrl(args.repo, plan.targetVersion, installerName), installerPath);
   const actual = await sha512Base64(installerPath);
   if (actual !== expected) {
     throw new Error(`The downloaded ${installerName} does not match the release checksum.`);

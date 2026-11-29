@@ -18,7 +18,7 @@ import { CloudPhoneError, type CloudPhonePacked as Packed } from "./cloudPhoneDr
 
 const UPLOAD_LIMIT_BYTES = 2 * 1024 ** 3;
 /** NoMac's own list of what never goes up (`simulator-use` sync): build output, dependencies, version control, keys. */
-const SKIP_DIRS = new Set([".git", ".hg", ".svn", "DerivedData", "build", ".build", "node_modules", "Pods", "xcuserdata", ".swiftpm", ".expo", ".gradle", ".ade"]);
+const SKIP_DIRS = new Set([".git", ".hg", ".svn", "DerivedData", "build", ".build", "node_modules", "Pods", "xcuserdata", ".swiftpm", ".expo", ".gradle", ".daex", ".ade"]);
 const isSecretFile = (name: string): boolean =>
   (/^\.env(\..+)?$/.test(name) && !/\.(example|sample|template)$/.test(name))
   || /\.(p8|p12|pfx|pem|key|mobileprovision|provisionprofile|keystore|jks)$/i.test(name)

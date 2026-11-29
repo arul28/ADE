@@ -4724,7 +4724,7 @@ describe("projects.setIcon / projects.removeIcon", () => {
     const importedFiles = fs.readdirSync(importedDir);
     expect(importedFiles).toHaveLength(1);
     expect(importedFiles[0]).toMatch(/^brand-[a-f0-9]{12}\.png$/);
-    expect(fs.readFileSync(path.join(projectRoot, ".ade", "local.yaml"), "utf8"))
+    expect(fs.readFileSync(path.join(projectRoot, ".daex", "local.yaml"), "utf8"))
       .toMatch(/iconPath: \.ade\/project-icons\/brand-[a-f0-9]{12}\.png/);
 
     await handler({
@@ -4733,7 +4733,7 @@ describe("projects.setIcon / projects.removeIcon", () => {
       method: "projects.removeIcon",
       params: { rootPath: projectRoot },
     });
-    expect(fs.readFileSync(path.join(projectRoot, ".ade", "local.yaml"), "utf8")).toContain(
+    expect(fs.readFileSync(path.join(projectRoot, ".daex", "local.yaml"), "utf8")).toContain(
       "iconPath: null",
     );
     expect(fs.existsSync(path.join(importedDir, importedFiles[0]!))).toBe(false);

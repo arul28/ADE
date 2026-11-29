@@ -214,7 +214,8 @@ export async function probeRuntimeSignature(binaryPath: string, options: ProbeRu
 
 ### `resolveBundledRuntime`
 
-Resolve the runtime from an installed `@ade-dev/runtime-*` package.
+Resolve the runtime from an installed `@daex-dev/runtime-*` package, or else
+an `@ade-dev/runtime-*` one.
 
 Returns `null` when no matching package is installed — the caller falls
 through to the cache, PATH, or a download. Throws `binary_not_found` only

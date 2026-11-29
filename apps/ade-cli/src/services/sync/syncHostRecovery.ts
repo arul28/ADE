@@ -106,7 +106,7 @@ export function classifySyncHostOwnerKind(owner: SyncHostSingletonOwner): SyncHo
   const command = raw.replace(/"/g, " ").replace(/\\/g, "/");
   if (
     /ade-cli\/(?:dist\/)?cli\.cjs\s+serve(?:\s|$)/i.test(command)
-    || /\.ade\/worktrees/i.test(command)
+    || /\.(?:daex|ade)\/worktrees/i.test(command)
     || /ade-remote-sim/i.test(command)
   ) {
     return "development";

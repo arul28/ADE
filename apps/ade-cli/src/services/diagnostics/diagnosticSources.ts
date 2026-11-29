@@ -37,6 +37,7 @@ import {
   windowsPowerShellCommand,
 } from "../../serviceManager/installWindows";
 import { BRAND } from "../../../../desktop/src/shared/brand";
+import { resolveProjectAdeDir } from "../../../../desktop/src/shared/adeDirNames";
 
 /**
  * Everything a diagnostic report reads off this machine.
@@ -300,7 +301,7 @@ export function resolveMostRecentProjectRoot(projectsPath: string): string | nul
 
   for (const candidate of candidates) {
     try {
-      if (fs.statSync(path.join(candidate.root, ".ade")).isDirectory()) return candidate.root;
+      if (fs.statSync(resolveProjectAdeDir(candidate.root)).isDirectory()) return candidate.root;
     } catch {
       // Deleted, unmounted, or unreadable: try the next one.
     }
@@ -363,7 +364,7 @@ const PROJECT_LOG_LIMITS = {
 
 /** The project's own `.ade/transcripts/logs`, per `resolveAdeLayout`. */
 function projectLogsDir(projectRoot: string): string {
-  return path.join(projectRoot, ".ade", "transcripts", "logs");
+  return path.join(resolveProjectAdeDir(projectRoot), "transcripts", "logs");
 }
 
 /**
@@ -867,7 +868,7 @@ export function collectMachineDiagnosticSources(
     state: {
       machineLastFailure: readDiagnosticJsonFile(path.join(layout.runtimeDir, "last-failure.json")),
       projectLastFailure: projectRoot
-        ? readDiagnosticJsonFile(path.join(projectRoot, ".ade", "runtime", "last-failure.json"))
+        ? readDiagnosticJsonFile(path.join(resolveProjectAdeDir(projectRoot), "runtime", "last-failure.json"))
         : null,
       lastWedge: readDiagnosticJsonFile(path.join(layout.runtimeDir, "last-wedge.json")),
     },

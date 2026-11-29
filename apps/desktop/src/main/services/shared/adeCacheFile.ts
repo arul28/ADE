@@ -1,5 +1,6 @@
 import os from "node:os";
 import path from "node:path";
+import { resolveDefaultAdeHome } from "../../../shared/adeDirNames";
 
 type ElectronLikeApp = { app?: { getPath(name: string): string } };
 
@@ -22,5 +23,5 @@ export function resolveAdeCacheFile(fileName: string): string {
   const adeHome = process.env.ADE_HOME?.trim();
   if (adeHome) return path.resolve(adeHome, fileName);
   const homeDir = os.homedir().trim();
-  return path.resolve(homeDir.length > 0 ? path.resolve(homeDir, ".ade") : os.tmpdir(), fileName);
+  return path.resolve(homeDir.length > 0 ? resolveDefaultAdeHome(null, homeDir) : os.tmpdir(), fileName);
 }

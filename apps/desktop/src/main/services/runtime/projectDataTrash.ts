@@ -6,6 +6,7 @@ import type { ProjectDatabaseIdentity } from "../../../../../ade-cli/src/service
 import { openReadonlyDatabase } from "../state/kvDb";
 import { pathsEqual } from "../shared/pathCompare";
 import { readRecycleBinRecordFile, recycleBinDataName, recycleBinRecordFor } from "./recycleBinRecord";
+import { ADE_DIR_NAMES } from "../../../shared/adeDirNames";
 
 /**
  * Finding a project's `.ade` folder in the Trash and putting it back. Plain
@@ -13,8 +14,11 @@ import { readRecycleBinRecordFile, recycleBinDataName, recycleBinRecordFor } fro
  * service that offers it.
  */
 
-/** Finder names a second `.ade` in the Trash ".ade 2", then ".ade 3", and so on. */
-const TRASHED_ADE_NAMES = [".ade", ...Array.from({ length: 49 }, (_, index) => `.ade ${index + 2}`)];
+/**
+ * Finder names a second `.daex` in the Trash ".daex 2", then ".daex 3", and so
+ * on. Both data folder names (DAEX-WINDOW: `.ade` only until the window ends).
+ */
+const TRASHED_ADE_NAMES = ADE_DIR_NAMES.flatMap((name) => [name, ...Array.from({ length: 49 }, (_, index) => `${name} ${index + 2}`)]);
 
 function listDir(dir: string): string[] | null {
   try {
@@ -33,7 +37,7 @@ function homeTrashCandidates(): string[] {
   const dir = process.platform === "darwin"
     ? path.join(os.homedir(), ".Trash")
     : path.join(process.env.XDG_DATA_HOME?.trim() || path.join(os.homedir(), ".local", "share"), "Trash", "files");
-  const names = listDir(dir)?.filter((name) => name.startsWith(".ade")) ?? TRASHED_ADE_NAMES;
+  const names = listDir(dir)?.filter((name) => ADE_DIR_NAMES.some((dataName) => name.startsWith(dataName))) ?? TRASHED_ADE_NAMES;
   return names.map((name) => path.join(dir, name));
 }
 
@@ -44,13 +48,14 @@ function homeTrashCandidates(): string[] {
  */
 function recycleBinCandidates(projectRoot: string): string[] {
   const recycleBin = path.join(path.parse(projectRoot).root, "$Recycle.Bin");
-  const original = path.join(projectRoot, ".ade");
+  const originals = ADE_DIR_NAMES.map((name) => path.join(projectRoot, name));
   const candidates: string[] = [];
   for (const sid of listDir(recycleBin) ?? []) {
     const sidDir = path.join(recycleBin, sid);
     for (const name of listDir(sidDir) ?? []) {
       const dataName = recycleBinDataName(name);
-      if (dataName && pathsEqual(readRecycleBinRecordFile(path.join(sidDir, name)), original)) {
+      const recorded = dataName ? readRecycleBinRecordFile(path.join(sidDir, name)) : null;
+      if (dataName && originals.some((original) => pathsEqual(recorded, original))) {
         candidates.push(path.join(sidDir, dataName));
       }
     }

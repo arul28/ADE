@@ -6,13 +6,17 @@
  *
  * Two shapes of release asset exist, and they need different handling:
  *
- *   Stable-named  — install.sh, install.ps1, SHA256SUMS, ade-<target>. Their
- *                   filenames never change, so GitHub's own
+ *   Stable-named  — install.sh, install.ps1, SHA256SUMS. Their filenames
+ *                   never change, so GitHub's own
  *                   /releases/latest/download/<name> URL always works and we
  *                   never touch the API.
- *   Versioned     — ADE-<version>-arm64.dmg, ADE-<version>-x64.dmg,
- *                   ADE-<version>-win-x64.exe. The version is in the filename,
- *                   so the latest release must be resolved through the API.
+ *   Versioned     — DAEX-<version>-arm64.dmg, DAEX-<version>-x64.dmg,
+ *                   DAEX-<version>-win-x64.exe (ADE-<version>-… before the
+ *                   DAEX names). The version is in the filename, so the latest
+ *                   release must be resolved through the API.
+ *   Brain         — daex-<target>, and ade-<target> under its old name. Read
+ *                   from the API so a release without the DAEX name still
+ *                   resolves; the old stable-named URL is the fallback.
  */
 
 export const RELEASE_REPO = "arul28/DAEX";
@@ -57,15 +61,23 @@ export const APP_TARGETS: Readonly<Record<string, AppTarget>> = Object.freeze({
   "linux-arm64-deb": { suffix: "-linux-arm64.deb", platform: "linux", arch: "arm64" },
 });
 
-/** Standalone brain binaries, keyed by the `<target>` in /download/brain/<target>. */
-export const BRAIN_TARGETS: Readonly<Record<string, { asset: string; platform: string; arch: string }>> =
-  Object.freeze({
-    "darwin-arm64": { asset: "ade-darwin-arm64", platform: "darwin", arch: "arm64" },
-    "darwin-x64": { asset: "ade-darwin-x64", platform: "darwin", arch: "x64" },
-    "linux-arm64": { asset: "ade-linux-arm64", platform: "linux", arch: "arm64" },
-    "linux-x64": { asset: "ade-linux-x64", platform: "linux", arch: "x64" },
-    "win32-x64": { asset: "ade-win32-x64.exe", platform: "win32", arch: "x64" },
-  });
+/**
+ * Standalone brain binaries, keyed by the `<target>` in /download/brain/<target>.
+ * `legacyAsset` is the same binary under the name releases used before DAEX.
+ *
+ * DAEX-WINDOW: releases publish both names during the window. When it ends,
+ * serve `asset` as a stable-named redirect (resolveStableRedirect) and drop
+ * `legacyAsset` and resolveBrainRedirect.
+ */
+export const BRAIN_TARGETS: Readonly<
+  Record<string, { asset: string; legacyAsset: string; platform: string; arch: string }>
+> = Object.freeze({
+  "darwin-arm64": { asset: "daex-darwin-arm64", legacyAsset: "ade-darwin-arm64", platform: "darwin", arch: "arm64" },
+  "darwin-x64": { asset: "daex-darwin-x64", legacyAsset: "ade-darwin-x64", platform: "darwin", arch: "x64" },
+  "linux-arm64": { asset: "daex-linux-arm64", legacyAsset: "ade-linux-arm64", platform: "linux", arch: "arm64" },
+  "linux-x64": { asset: "daex-linux-x64", legacyAsset: "ade-linux-x64", platform: "linux", arch: "x64" },
+  "win32-x64": { asset: "daex-win32-x64.exe", legacyAsset: "ade-win32-x64.exe", platform: "win32", arch: "x64" },
+});
 
 /** Install scripts, keyed by the `script` param the rewrite supplies. */
 export const INSTALL_SCRIPTS: Readonly<Record<string, { asset: string; platform: string }>> =
@@ -99,7 +111,7 @@ export function selectAssetUrl(assets: unknown, suffix: string): string | null {
 
 export type DownloadRequest =
   | { kind: "app"; slug: string; target: AppTarget }
-  | { kind: "brain"; target: string; asset: string; platform: string; arch: string }
+  | { kind: "brain"; target: string; asset: string; legacyAsset: string; platform: string; arch: string }
   | { kind: "script"; script: string; asset: string; platform: string };
 
 /**
@@ -128,7 +140,14 @@ export function parseDownloadRequest(query: Record<string, string | undefined>):
     const target = query.target;
     const entry = lookup(BRAIN_TARGETS, target);
     return entry && target
-      ? { kind: "brain", target, asset: entry.asset, platform: entry.platform, arch: entry.arch }
+      ? {
+          kind: "brain",
+          target,
+          asset: entry.asset,
+          legacyAsset: entry.legacyAsset,
+          platform: entry.platform,
+          arch: entry.arch,
+        }
       : null;
   }
   if (kind === "script") {
@@ -184,6 +203,41 @@ export async function resolveVersionedRedirect(
   const assets = (payload as { assets?: unknown } | null | undefined)?.assets;
   const url = selectAssetUrl(assets, target.suffix);
   if (!url) return fallbackRedirect();
+  return { location: url, resolved: true, cacheControl: REDIRECT_CACHE_CONTROL };
+}
+
+/** The asset named exactly `name` in a release payload, as a GitHub release URL. */
+function exactAssetUrl(assets: unknown, name: string): string | null {
+  if (!Array.isArray(assets)) return null;
+  for (const asset of assets as ReleaseAsset[]) {
+    if (!asset || typeof asset !== "object" || asset.name !== name) continue;
+    const url = asset.browser_download_url;
+    if (typeof url !== "string") continue;
+    if (!url.startsWith(`https://github.com/${RELEASE_REPO}/releases/download/`)) continue;
+    return url;
+  }
+  return null;
+}
+
+/**
+ * A brain binary from the latest release: `asset` (the DAEX name) when the
+ * release has it, else `legacyAsset`. Any failure falls back to the
+ * stable-named URL of `legacyAsset`, which every release publishes during the
+ * DAEX window, so a visitor still gets a binary.
+ */
+export async function resolveBrainRedirect(
+  brain: { asset: string; legacyAsset: string },
+  fetchRelease: () => Promise<unknown>,
+): Promise<ResolvedRedirect> {
+  let payload: unknown;
+  try {
+    payload = await fetchRelease();
+  } catch {
+    return resolveStableRedirect(brain.legacyAsset, FALLBACK_CACHE_CONTROL);
+  }
+  const assets = (payload as { assets?: unknown } | null | undefined)?.assets;
+  const url = exactAssetUrl(assets, brain.asset) ?? exactAssetUrl(assets, brain.legacyAsset);
+  if (!url) return resolveStableRedirect(brain.legacyAsset, FALLBACK_CACHE_CONTROL);
   return { location: url, resolved: true, cacheControl: REDIRECT_CACHE_CONTROL };
 }
 

@@ -10,6 +10,11 @@ import type {
 import { COPILOT_PERSON_ATTRIBUTED_WAITERS, COPILOT_SDK_WAITERS } from "./copilotSdkProtocol";
 import { loadCopilotSdk } from "../ai/copilotSdkLoader";
 import { BRAND } from "../../../shared/brand";
+import { withDaexEnvAliases } from "../../../shared/envAliases";
+
+// The SDK starts the agent from this process's env: it carries every ADE_X
+// also as DAEX_X (envAliases.ts).
+withDaexEnvAliases(process.env);
 
 type Client = InstanceType<typeof CopilotSdk.CopilotClient>;
 type Session = Awaited<ReturnType<Client["createSession"]>>;
@@ -299,7 +304,7 @@ async function initialize(payload: CopilotSdkWorkerInit): Promise<unknown> {
     // worker: ADE runs its own pinned runtime with its own env and home.
     runtime: sdk.RuntimeConnection.forSpawnedStdio({
       path: payload.cliPath,
-      env: Object.fromEntries(Object.entries(payload.baseEnv).filter((entry): entry is [string, string] => typeof entry[1] === "string")),
+      env: withDaexEnvAliases(Object.fromEntries(Object.entries(payload.baseEnv).filter((entry): entry is [string, string] => typeof entry[1] === "string"))),
       baseDirectory: payload.baseDirectory,
     }),
     github: { useLoggedInUser: true },

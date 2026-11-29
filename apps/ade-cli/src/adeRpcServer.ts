@@ -1,3 +1,5 @@
+// First: folds DAEX_* env vars into the ADE_* names the code reads (shared/envAliases.ts).
+import "../../desktop/src/shared/envAliasesInit";
 import {
   clampGenericPermissionMode,
   permissionFieldsForLevel,
@@ -235,6 +237,7 @@ import {
   CTO_REACT_TOOL_DESCRIPTION,
   isAgentChatDroidPermissionMode,
 } from "../../desktop/src/shared/types/chat";
+import { resolveProjectAdeDir } from "../../desktop/src/shared/adeDirNames";
 
 // Cross-surface (desktop + iOS) model picker favorites & recents.
 // Backed by the per-project cr-sqlite CRR DB (runtime.db) so the three surfaces
@@ -568,7 +571,7 @@ const TOOL_SPECS: ToolSpec[] = [
         argsList: { type: "array" },
         arg: {},
         callerRoot: { type: "string", description: "Absolute directory the calling daex process stands in. For a daex process with no chat identity, a mac_desktop call made from inside a lane worktree is bound to that lane." },
-        callerRootSource: { type: "string", description: "Where callerRoot came from (e.g. \"cwd\" or \"env ADE_WORKSPACE_ROOT\")." },
+        callerRootSource: { type: "string", description: "Where callerRoot came from (e.g. \"cwd\" or \"env DAEX_WORKSPACE_ROOT\")." },
       }
     }
   },
@@ -822,7 +825,7 @@ const TOOL_SPECS: ToolSpec[] = [
         toolName: { type: "string" },
         command: { type: "string" },
         callerRoot: { type: "string", description: "Absolute directory that relative input paths are resolved against. Defaults to the agent's workspace root." },
-        callerRootSource: { type: "string", description: "Where callerRoot came from (e.g. \"cwd\" or \"env ADE_WORKSPACE_ROOT\"). Reported back in the authorization error so a caller can see which path was used." },
+        callerRootSource: { type: "string", description: "Where callerRoot came from (e.g. \"cwd\" or \"env DAEX_WORKSPACE_ROOT\"). Reported back in the authorization error so a caller can see which path was used." },
         inputs: {
           type: "array",
           items: {
@@ -1831,7 +1834,7 @@ const SCENE_PREVIEW_KEEP = 20;
 
 /** Write a preview PNG under `.ade/cache/scene-previews/` and prune the oldest. */
 function writeScenePreviewImage(projectRoot: string, bytes: Buffer): string {
-  const dir = path.join(projectRoot, ".ade", "cache", "scene-previews");
+  const dir = path.join(resolveProjectAdeDir(projectRoot), "cache", "scene-previews");
   fs.mkdirSync(dir, { recursive: true });
   const file = path.join(dir, `scene-${new Date().toISOString().replace(/[:.]/g, "-")}-${randomUUID().slice(0, 8)}.png`);
   fs.writeFileSync(file, bytes);

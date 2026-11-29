@@ -47,7 +47,7 @@ const FINGERPRINT_STAT_CONCURRENCY = 32;
  * lanes, which are checkouts of their own.
  */
 const SKIPPED_IGNORED_DIRS = new Set([
-  "node_modules", ".git", ".ade", "dist", "build", "out", "target", "vendor", "coverage",
+  "node_modules", ".git", ".daex", ".ade", "dist", "build", "out", "target", "vendor", "coverage",
   ".next", ".nuxt", ".turbo", ".cache", ".parcel-cache", ".gradle", ".venv", "venv",
   "__pycache__", ".pytest_cache", ".mypy_cache", "Pods", "DerivedData", "bower_components",
 ]);

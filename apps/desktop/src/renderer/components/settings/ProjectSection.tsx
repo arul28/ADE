@@ -17,7 +17,9 @@ function basename(filePath: string): string {
 function relativeAdePath(absolutePath: string, adeDir: string): string {
   if (absolutePath.startsWith(adeDir)) {
     const suffix = absolutePath.slice(adeDir.length).replace(/^[/\\]/, "");
-    return suffix ? `.ade/${suffix}` : ".ade";
+    // The folder's own name: `.daex`, or `.ade` in a project that has not moved yet.
+    const folder = basename(adeDir) || ".daex";
+    return suffix ? `${folder}/${suffix}` : folder;
   }
   return basename(absolutePath);
 }
@@ -135,7 +137,7 @@ export function ProjectSection() {
 
   const hint = (
     <>
-      Team settings and local runtime data live in a <code className="ade-modern-code">.ade/</code> folder inside this repo.
+      Team settings and local runtime data live in a <code className="ade-modern-code">.daex/</code> folder inside this repo.
     </>
   );
 
@@ -182,14 +184,14 @@ export function ProjectSection() {
             disabled={busy != null}
             onClick={() => void runAction("repair", async () => window.ade.project.initializeOrRepair(requirePin(pin)))}
           >
-            {busy === "repair" ? "Repairing..." : "Fix .ade folder"}
+            {busy === "repair" ? "Repairing..." : "Fix .daex folder"}
           </button>
         </>
       )}
     >
       <div className="ade-modern-stats">
         <div className="ade-modern-stat">
-          <span className="kit-eyebrow">.ade folder</span>
+          <span className="kit-eyebrow">.daex folder</span>
           <span className="ade-modern-stat-value">
             <span className="kit-dot" data-state={healthy ? "ok" : "warn"} aria-hidden />
             <span className="kit-stat">{healthy ? "In good shape" : "Needs attention"}</span>
@@ -245,14 +247,14 @@ export function ProjectSection() {
         >
           <CollapsiblePanel
             title="Folder layout"
-            subtitle={`What ${BRAND.NAME} expects under .ade/`}
+            subtitle={`What ${BRAND.NAME} expects under .daex/`}
             expanded={folderOpen}
             onToggle={() => setFolderOpen((open) => !open)}
           >
             <div className="ade-pj-entries">
               {snapshot.entries.map((entry) => (
                 <div key={entry.relativePath} className="ade-pj-entry">
-                  <span className="ade-modern-path" style={{ color: "var(--color-fg)" }}>.ade/{entry.relativePath}</span>
+                  <span className="ade-modern-path" style={{ color: "var(--color-fg)" }}>.daex/{entry.relativePath}</span>
                   <span style={{ display: "flex", gap: 6, flex: "none" }}>
                     <span className="kit-tag">{entry.kind === "tracked" ? "In git" : "Local only"}</span>
                     <span className="kit-tag" data-tone={entry.exists ? "ok" : "warn"}>{entry.exists ? "Present" : "Missing"}</span>

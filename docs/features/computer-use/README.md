@@ -65,7 +65,7 @@ Capturing is not proof: only an explicit proof call files a record.
 ### Action rows in the transcript
 
 - `apps/desktop/src/shared/computerUseActionSummary.ts`: parses one shell
-  command (`daex screen|browser|apple …`, also via `"$ADE_CLI_PATH"`) into
+  command (`daex screen|browser|apple …`, also via `"$DAEX_CLI_PATH"` or `"$ADE_CLI_PATH"`) into
   verb, element, app, surface, effect; null when unsure. Splits unquoted
   redirections off words.
 - `computerUseActionOutput.ts`, `computerUseActionPresentation.ts`,

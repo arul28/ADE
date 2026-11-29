@@ -30,7 +30,7 @@ import { requireLaneId } from "./androidEmulatorErrors";
  */
 
 const SOURCE_EXTENSIONS = new Set([".kt", ".java", ".xml"]);
-const SKIP_DIRS = new Set([".git", ".gradle", ".idea", ".ade", "build", "node_modules", ".cxx", ".externalNativeBuild", "out", "intermediates"]);
+const SKIP_DIRS = new Set([".git", ".gradle", ".idea", ".daex", ".ade", "build", "node_modules", ".cxx", ".externalNativeBuild", "out", "intermediates"]);
 const SOURCE_SEARCH_BUDGET_MS = 1_500;
 const SOURCE_SEARCH_MAX_FILES = 4_000;
 const SOURCE_FILE_MAX_BYTES = 512 * 1024;

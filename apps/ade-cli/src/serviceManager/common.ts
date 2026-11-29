@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import { daexEnvCopies } from "../../../desktop/src/shared/envAliases";
 import os from "node:os";
 import { createHash } from "node:crypto";
 import path from "node:path";
@@ -311,7 +312,9 @@ function runtimeEnvironment(entry?: string): Record<string, string> | undefined 
     const merged = [...packagedPaths, ...inherited.filter((item) => !packagedPaths.includes(item))];
     env.NODE_PATH = merged.join(path.delimiter);
   }
-  return Object.keys(env).length > 0 ? env : undefined;
+  // Each ADE_X also as DAEX_X, for whoever reads the service definition
+  // (envAliases.ts). The brain folds them back; an older brain reads ADE_X.
+  return Object.keys(env).length > 0 ? daexEnvCopies(env) : undefined;
 }
 
 function fileSha256(filePath: string): string | null {
@@ -392,10 +395,10 @@ function withRuntimeBuildHash(command: AdeServiceCommand): AdeServiceCommand {
   if (!buildHash) return command;
   return {
     ...command,
-    env: {
+    env: daexEnvCopies({
       ...(command.env ?? {}),
       ADE_RUNTIME_BUILD_HASH: buildHash,
-    },
+    }),
   };
 }
 

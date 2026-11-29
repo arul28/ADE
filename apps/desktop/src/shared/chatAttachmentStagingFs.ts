@@ -31,6 +31,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 import { MAX_CHAT_ATTACHMENT_BYTES, attachmentTooLargeMessage } from "./chatAttachmentLimits";
+import { resolveProjectAdeDir } from "./adeDirNames";
 
 /** Extensions are the only client-controlled part of a staged attachment name. */
 const SAFE_ATTACHMENT_EXTENSION_PATTERN = /^\.[A-Za-z0-9]{1,16}$/;
@@ -56,7 +57,7 @@ export function pastedTextStagedName(filename: string | null | undefined): strin
  * a file just landed.
  */
 export function projectAttachmentsDir(projectRoot: string): string {
-  return path.join(projectRoot, ".ade", "attachments");
+  return path.join(resolveProjectAdeDir(projectRoot), "attachments");
 }
 
 /** `.PNG` → `.png`; anything with a separator, a dot, or excess length → "". */

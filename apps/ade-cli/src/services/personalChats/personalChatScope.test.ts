@@ -952,7 +952,7 @@ describe("PersonalChatScope", () => {
       result: { mimeType: "image/png", previewDataUrl: null },
     });
     const savedPath = (response.result as { path: string }).path;
-    expect(savedPath.startsWith(path.join(adeHome, "personal-chats", "state", ".ade", "attachments")))
+    expect(savedPath.startsWith(path.join(adeHome, "personal-chats", "state", ".daex", "attachments")))
       .toBe(true);
     expect(fs.existsSync(savedPath)).toBe(true);
 
@@ -980,7 +980,7 @@ describe("PersonalChatScope", () => {
   it("stages any non-image file as bytes under a fresh name in hidden state", async () => {
     const { createRuntime } = fixture();
     const scope = new PersonalChatScope({ createRuntime });
-    const attachmentsRoot = path.join(adeHome, "personal-chats", "state", ".ade", "attachments");
+    const attachmentsRoot = path.join(adeHome, "personal-chats", "state", ".daex", "attachments");
     const csv = "name,total\nada,3\n";
 
     const first = await scope.call("saveTempAttachment", {
@@ -1013,7 +1013,7 @@ describe("PersonalChatScope", () => {
     const { createRuntime } = fixture();
     const scope = new PersonalChatScope({ createRuntime });
     await expect(scope.call("saveTempAttachment", args)).rejects.toThrow(error);
-    const attachmentsRoot = path.join(adeHome, "personal-chats", "state", ".ade", "attachments");
+    const attachmentsRoot = path.join(adeHome, "personal-chats", "state", ".daex", "attachments");
     expect(fs.existsSync(attachmentsRoot) ? fs.readdirSync(attachmentsRoot) : []).toEqual([]);
   });
 

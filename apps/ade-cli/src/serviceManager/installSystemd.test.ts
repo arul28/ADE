@@ -124,7 +124,7 @@ describe("systemd service install", () => {
   const unitName = `${ADE_RUNTIME_SERVICE_NAME}.service`;
   /** The unit an install writes for `homeDir`: the default ADE home's runtime folder holds its output. */
   const installedUnit = (homeDir: string) =>
-    renderSystemdUnit(serviceCommand, { runtimeLogDir: path.join(homeDir, ".ade", "runtime") });
+    renderSystemdUnit(serviceCommand, { runtimeLogDir: path.join(homeDir, ".daex", "runtime") });
 
   function installDeps(homeDir: string, spawnSync: ServiceManagerSpawnSync, overrides: Record<string, unknown> = {}) {
     return {
@@ -164,7 +164,7 @@ describe("systemd service install", () => {
     expect(result.starting).toBeUndefined();
     expect(fs.readFileSync(targetPath, "utf8")).toBe(installedUnit(homeDir));
     // systemd cannot start the unit when its log folder is missing.
-    expect(fs.statSync(path.join(homeDir, ".ade", "runtime")).isDirectory()).toBe(true);
+    expect(fs.statSync(path.join(homeDir, ".daex", "runtime")).isDirectory()).toBe(true);
     expect(systemdCallArgs(calls)).toEqual([
       ["--user", "daemon-reload"],
       ["--user", "enable", "--now", unitName],
@@ -231,7 +231,7 @@ describe("systemd service install", () => {
   // and a second `ade brain start` must not kill the brain it is still booting.
   it.skipIf(process.platform === "win32")("waits for a young unresponsive brain under ADE's own supervisor too", async () => {
     const homeDir = makeTempHome("ade-detached-young-");
-    const runtimeDir = path.join(homeDir, ".ade", "runtime");
+    const runtimeDir = path.join(homeDir, ".daex", "runtime");
     const scriptPath = path.join(runtimeDir, "brain-supervisor.sh");
     const brainPidPath = path.join(runtimeDir, "brain-supervisor.brain.pid");
     fs.mkdirSync(runtimeDir, { recursive: true });

@@ -39,6 +39,7 @@ import {
 import { SIGN_IN_WAIT_MS, waitForSignIn, type SignInWaitDeps } from "../account/cloudLaunchSignInWait";
 import { saveCloudFiles, withAttachmentPaths, type SavedCloudFile } from "./cloudAttachmentFiles";
 import { BRAND } from "../../../../desktop/src/shared/brand";
+import { resolveProjectAdeDir } from "../../../../desktop/src/shared/adeDirNames";
 
 type Logger = {
   info: (event: string, meta?: Record<string, unknown>) => void;
@@ -121,7 +122,7 @@ async function downloadAttachments(
   if (!attachments.length) return [];
   if (!MESSAGE_ID.test(messageId)) throw new Error("The message has an id this computer can't keep files under.");
   return await saveCloudFiles(
-    path.join(rootPath, ".ade", "attachments", `chat-message-${messageId}`),
+    path.join(resolveProjectAdeDir(rootPath), "attachments", `chat-message-${messageId}`),
     attachments,
     (file) => api.readLaunchFile(file.launchId, file.fileId),
     "message",

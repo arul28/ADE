@@ -1,3 +1,7 @@
+// First: folds DAEX_* env vars into the ADE_* names the code reads
+// (shared/envAliases.ts). A no-op when cli.ts already did it.
+import "../../desktop/src/shared/envAliasesInit";
+import { describeDaexEnvAliasConflicts, takeDaexEnvAliasConflicts } from "../../desktop/src/shared/envAliases";
 import "./lib/packagedRuntimeFlag";
 import type { PasswordService } from "./services/passwords/passwordService";
 import { resolveSelectedUpdateTrack } from "./services/runtime/updateTrackStore";
@@ -335,10 +339,13 @@ import {
   brainLogPath,
   installedAdeHomes,
   isAdoptableAdeHome,
+  resolveMachineAdeDir,
   resolveMachineAdeLayout,
   resolveMachineEndpointNames,
   resolveReachableMachineDesktopBridgeSocketPath,
 } from "./services/projects/machineLayout";
+import { migrateProjectAdeDirAtOpen } from "./services/projects/adeDirMigrationGuards";
+import { resolveDefaultAdeHome, resolveProjectAdeDir } from "../../desktop/src/shared/adeDirNames";
 import { redactSecrets, sha256Hex } from "../../desktop/src/main/services/shared/utils";
 import { cloudChatStoppedForRest, createCloudChatUploader } from "./services/cloudChats/cloudChatUploader";
 import { cloudDeleteFreezeRefusal } from "./services/power/cloudDeleteFreeze";
@@ -963,12 +970,12 @@ let adeCodeHomeLeftoversRemoved = false;
 function removeAdeCodeLeftovers(projectRoot: string, logger: Logger): void {
   if (process.env.VITEST) return;
   const targets = [
-    path.join(projectRoot, ".ade", "cache", "ade-code"),
-    path.join(projectRoot, ".ade", "cache", "ade-code-clipboard"),
+    path.join(resolveProjectAdeDir(projectRoot), "cache", "ade-code"),
+    path.join(resolveProjectAdeDir(projectRoot), "cache", "ade-code-clipboard"),
   ];
   if (!adeCodeHomeLeftoversRemoved) {
     adeCodeHomeLeftoversRemoved = true;
-    const homeAde = path.join(os.homedir(), ".ade");
+    const homeAde = resolveDefaultAdeHome(null);
     targets.push(path.join(homeAde, "ade-code-state.json"), path.join(homeAde, "ade-code-state.json.lock"));
   }
   for (const target of targets) {
@@ -1196,8 +1203,19 @@ export async function createAdeRuntime(args: {
     throw error;
   }
   enterBootPhase("base_ref");
+  // DAEX-WINDOW: `.ade` becomes `.daex` here, before anything below opens a
+  // file in it, unless a brain on another home has the project open. An
+  // embedded runtime is a guest and never moves the host's folders.
+  const dataFolderMigration = embeddedRuntime
+    ? null
+    : await migrateProjectAdeDirAtOpen({ projectRoot, ownHome: resolveMachineAdeDir() }).catch((error: unknown) => ({
+        action: "kept-legacy" as const,
+        reason: "rename-failed" as const,
+        error: error instanceof Error ? error.message : String(error),
+      }));
   assertLocalProjectDataAvailable(projectRoot);
-  const hadAdeDb = fs.existsSync(path.join(projectRoot, ".ade", "ade.db"));
+  const projectAdeDir = resolveProjectAdeDir(projectRoot);
+  const hadAdeDb = fs.existsSync(path.join(projectAdeDir, "ade.db"));
   // On Windows each project's credential store is sealed with its own DPAPI
   // key, decrypted in a PowerShell child on first read. Linear's status checks
   // below read it synchronously, blocking the brain's event loop 440-690 ms
@@ -1207,7 +1225,7 @@ export async function createAdeRuntime(args: {
   const [baseRef] = await Promise.all([
     detectDefaultBaseRef(projectRoot),
     process.platform === "win32"
-      ? readExistingOsBoundKeyMaterialAsync(path.join(projectRoot, ".ade", "secrets")).catch(() => null)
+      ? readExistingOsBoundKeyMaterialAsync(path.join(projectAdeDir, "secrets")).catch(() => null)
       : null,
   ]);
   enterBootPhase("db_open");
@@ -1221,6 +1239,11 @@ export async function createAdeRuntime(args: {
   const servesMachineEndpoint = servesMachineRuntimeEndpoint(runtimeSocketPath, machineRuntimeEndpointNames);
   const sessionActivityReportingEnabled = !embeddedRuntime && Boolean(runtimeSocketPath);
   const logger = createFileLogger(path.join(paths.logsDir, "ade-cli.jsonl"));
+  const envAliasConflicts = describeDaexEnvAliasConflicts(takeDaexEnvAliasConflicts());
+  if (envAliasConflicts) logger.warn("env.daex_alias_conflict", { detail: envAliasConflicts });
+  if (dataFolderMigration && dataFolderMigration.action !== "fresh" && dataFolderMigration.action !== "current") {
+    logger.info("runtime.daex_dir_migration", { projectRoot, ...dataFolderMigration });
+  }
   if (!embeddedRuntime) removeAdeCodeLeftovers(projectRoot, logger);
   // On an ADE Cloud computer the guard follows the computer's own small,
   // growing disk and names it in its refusal (`cloudDiskGuard.ts`).

@@ -8,7 +8,7 @@ import { isDirectory, runtimeBinaryIn } from "./fsProbe.js";
  *
  * A signed, notarized app carries the runtime as `extraResources`, at
  * `<resourcesPath>/ade-runtime/{bin,native}` — the layout of an
- * `@ade-dev/runtime-<target>` package, copied whole. Every such host then
+ * `@daex-dev/runtime-<target>` package, copied whole. Every such host then
  * wrote the same three `path.join` calls by hand and reported
  * `doctor().runtime.source` as `"explicit"`, which says nothing about whether
  * the app ran the copy it signed. This helper owns the layout and the label.

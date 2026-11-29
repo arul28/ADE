@@ -1,3 +1,4 @@
+import { withDaexEnvNames } from "./envAliases";
 import { STATUS_NOTE_GUIDELINE_WORDS } from "./sessionStatusNote";
 import {
   adeWithheldAgentSkills,
@@ -115,7 +116,7 @@ export type AdeSessionActivityTarget =
 /**
  * Agent-set activity is emitted only by provider call sites that have verified
  * a shell/command tool path and the runtime-resolved ADE CLI executable. The
- * CLI path is injected into ADE-managed provider processes as ADE_CLI_PATH; the
+ * CLI path is injected into ADE-managed provider processes as DAEX_CLI_PATH; the
  * explicit session id keeps the report scoped even for shared provider hosts.
  */
 export function buildAdeSessionActivityGuidance(args: {
@@ -124,7 +125,7 @@ export function buildAdeSessionActivityGuidance(args: {
   shell: "posix" | "powershell";
   target?: AdeSessionActivityTarget;
   /**
-   * Name the session through `ADE_CHAT_SESSION_ID` instead of spelling its id.
+   * Name the session through `DAEX_CHAT_SESSION_ID` instead of spelling its id.
    * Only for an "environment" target whose provider process belongs to this
    * one session: the prompt then carries no per-chat value, so a new chat in
    * the same lane reuses the provider's prompt cache.
@@ -144,19 +145,21 @@ export function buildAdeSessionActivityGuidance(args: {
   const sessionIdFromEnvironment = args.sessionIdFromEnvironment === true && target.type === "environment";
   let safeSessionId = quoteShellValue(sessionId);
   if (sessionIdFromEnvironment) {
-    safeSessionId = args.shell === "powershell" ? "$env:ADE_CHAT_SESSION_ID" : '"$ADE_CHAT_SESSION_ID"';
+    safeSessionId = args.shell === "powershell" ? "$env:DAEX_CHAT_SESSION_ID" : '"$DAEX_CHAT_SESSION_ID"';
   }
   const safeCliPath = quoteShellValue(cliPath);
   let safeRuntimeSocketPath: string | null = null;
   if (runtimeSocketPath) {
     safeRuntimeSocketPath = quoteShellValue(runtimeSocketPath);
   }
+  // Written with the DAEX_* names: on input they outrank a stale ADE_* copy
+  // the shared server's shell may hold (envAliases.ts).
   const runtimeTargetEnv: Record<string, string> = target.type === "inline" && runtimeSocketPath
-    ? {
+    ? withDaexEnvNames({
       ADE_DEFAULT_ROLE: "agent",
       ADE_CHAT_SESSION_ID: sessionId,
       ...buildAdeRuntimeSocketEnv(runtimeSocketPath),
-    }
+    })
     : {};
   let runtimeTargetAssignments = "";
   if (target.type === "inline" && Object.keys(runtimeTargetEnv).length > 0) {
@@ -174,7 +177,7 @@ export function buildAdeSessionActivityGuidance(args: {
   if (target.type === "inline" || target.type === "personal") {
     cliCommand = args.shell === "powershell" ? `& ${safeCliPath}` : safeCliPath;
   } else {
-    cliCommand = args.shell === "powershell" ? '& "$env:ADE_CLI_PATH"' : '"$ADE_CLI_PATH"';
+    cliCommand = args.shell === "powershell" ? '& "$env:DAEX_CLI_PATH"' : '"$DAEX_CLI_PATH"';
   }
   const personal = target.type === "personal";
   const scopeFlag = personal ? " --personal" : "";
@@ -199,26 +202,26 @@ export function buildAdeSessionActivityGuidance(args: {
 }
 
 /**
- * Guidance for a tracked CLI PTY. ADE_ACTIVITY_SESSION_ID is the PTY row id;
- * ADE_CHAT_SESSION_ID continues to identify its owning chat for every other
- * ADE command. ADE_CLI_PATH is injected by ADE's runtime CLI resolver.
+ * Guidance for a tracked CLI PTY. DAEX_ACTIVITY_SESSION_ID is the PTY row id;
+ * DAEX_CHAT_SESSION_ID continues to identify its owning chat for every other
+ * DAEX command. DAEX_CLI_PATH is injected by DAEX's runtime CLI resolver.
  */
 export function buildAdeWindowsTrackedCliActivityGuidance(): string {
   return [
     "Activity detail for this tracked DAEX CLI session:",
-    "- When ADE_CLI_PATH and ADE_ACTIVITY_SESSION_ID are available, first identify your command shell. In PowerShell, report activity with `& \"$env:ADE_CLI_PATH\" chat activity testing` and clear it with `& \"$env:ADE_CLI_PATH\" chat activity clear`.",
-    "  In cmd.exe, use `\"%ADE_CLI_PATH%\" chat activity testing` and `\"%ADE_CLI_PATH%\" chat activity clear`. Replace testing with one value from "
+    "- When DAEX_CLI_PATH and DAEX_ACTIVITY_SESSION_ID are available, first identify your command shell. In PowerShell, report activity with `& \"$env:DAEX_CLI_PATH\" chat activity testing` and clear it with `& \"$env:DAEX_CLI_PATH\" chat activity clear`.",
+    "  In cmd.exe, use `\"%DAEX_CLI_PATH%\" chat activity testing` and `\"%DAEX_CLI_PATH%\" chat activity clear`. Replace testing with one value from "
       + `${SESSION_ACTIVITY_VALUES.join(", ")}.`,
-    "  In Git Bash, use `powershell.exe -NoProfile -Command '& \"$env:ADE_CLI_PATH\" chat activity testing'` and clear with `powershell.exe -NoProfile -Command '& \"$env:ADE_CLI_PATH\" chat activity clear'`.",
-    "  These commands use ADE_ACTIVITY_SESSION_ID to target this terminal row. Do not guess a shell or pass another session id; if none matches, leave activity unchanged.",
+    "  In Git Bash, use `powershell.exe -NoProfile -Command '& \"$env:DAEX_CLI_PATH\" chat activity testing'` and clear with `powershell.exe -NoProfile -Command '& \"$env:DAEX_CLI_PATH\" chat activity clear'`.",
+    "  These commands use DAEX_ACTIVITY_SESSION_ID to target this terminal row. Do not guess a shell or pass another session id; if none matches, leave activity unchanged.",
   ].join("\n");
 }
 
 export function buildAdePosixTrackedCliActivityGuidance(): string {
-  const command = '"$ADE_CLI_PATH"';
+  const command = '"$DAEX_CLI_PATH"';
   return [
     "Activity detail for this tracked DAEX CLI session:",
-    `- When your command shell exposes ADE_CLI_PATH and ADE_ACTIVITY_SESSION_ID, report activity with \`${command} chat activity testing\`; clear it with \`${command} chat activity clear\`. Replace testing with one value from ${SESSION_ACTIVITY_VALUES.join(", ")}.`,
+    `- When your command shell exposes DAEX_CLI_PATH and DAEX_ACTIVITY_SESSION_ID, report activity with \`${command} chat activity testing\`; clear it with \`${command} chat activity clear\`. Replace testing with one value from ${SESSION_ACTIVITY_VALUES.join(", ")}.`,
     "  DAEX scopes this command to the tracked terminal row; do not pass another session id.",
   ].join("\n");
 }

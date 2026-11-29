@@ -154,8 +154,18 @@ export function planAgentHistoryRenames(args: {
           // with only a backup file inside). ADE's lanes live at
           // `<root>/.ade/worktrees/<name>`, so a folder named after that is
           // this project's lane; the slug is lossy, so nothing looser counts.
-          const lanePrefix = rootSlugs.map((slug) => `${slug}--ade-worktrees-`).find((prefix) => name.startsWith(prefix));
-          newName = lanePrefix ? `${claudeSlug(path.join(args.newRoot, ".ade", "worktrees"))}-${name.slice(lanePrefix.length)}` : null;
+          // Either data folder name (`.daex/worktrees`, or `.ade/worktrees`).
+          let laneMatch: { prefix: string; dataFolder: string } | undefined;
+          for (const dataFolder of [".daex", ".ade"]) {
+            const prefix = rootSlugs.map((slug) => `${slug}--${dataFolder.slice(1)}-worktrees-`).find((candidate) => name.startsWith(candidate));
+            if (prefix) {
+              laneMatch = { prefix, dataFolder };
+              break;
+            }
+          }
+          newName = laneMatch
+            ? `${claudeSlug(path.join(args.newRoot, laneMatch.dataFolder, "worktrees"))}-${name.slice(laneMatch.prefix.length)}`
+            : null;
         }
       }
       if (!newName) continue;

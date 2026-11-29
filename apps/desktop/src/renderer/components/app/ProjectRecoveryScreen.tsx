@@ -65,15 +65,15 @@ const WATCHED_STATES: ReadonlySet<DiagnosisState> = new Set([
   "not_git_repository",
 ]);
 
-/** What a person does to put a deleted or moved .ade folder back by hand. */
+/** What a person does to put a deleted or moved .daex folder back by hand. */
 function putBackSteps(windows: boolean): readonly string[] {
   return windows
     ? [
-        "In the Recycle Bin, find the folder named .ade and choose Restore.",
+        "In the Recycle Bin, find the folder named .daex (.ade in a project from before the rename) and choose Restore.",
         "Or, if you moved it, move it back into the project folder.",
       ]
     : [
-        "In the Trash, press Command-Shift-Period to show hidden files, then Put Back the folder named .ade.",
+        "In the Trash, press Command-Shift-Period to show hidden files, then Put Back the folder named .daex (.ade in a project from before the rename).",
         "Or, if you moved it, move it back into the project folder.",
       ];
 }

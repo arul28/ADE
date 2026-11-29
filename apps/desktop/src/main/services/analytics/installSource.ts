@@ -76,7 +76,7 @@ export function detectInstallSource(args: DetectInstallSourceArgs): ProductAnaly
 
   // The brain installer (install.sh / install.ps1) puts a standalone binary in
   // <home>/.ade/bin (or .ade-beta/bin).
-  if (candidates.some((candidate) => /[/\\]\.ade(?:-[a-z]+)?[/\\]bin[/\\]ade(?:\.exe)?$/i.test(candidate))) {
+  if (candidates.some((candidate) => /[/\\]\.(?:daex|ade)(?:-[a-z]+)?[/\\]bin[/\\](?:daex|ade)(?:\.exe)?$/i.test(candidate))) {
     return "install_script";
   }
 

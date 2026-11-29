@@ -123,8 +123,8 @@ const SHELL_WRAPPERS: RegExp[] = [
 ];
 /** A heredoc body is data, not commands: `cat <<'EOF' … EOF`. */
 const HEREDOC_BODY = /<<-?\s*(['"]?)(\w+)\1[\s\S]*?\n\2\b/g;
-/** The ADE CLI named through its environment variable, in any shell's spelling. */
-const ADE_CLI_VARIABLE = /"\$(?:\{ADE_CLI_PATH\}|ADE_CLI_PATH|env:ADE_CLI_PATH)"|\$(?:\{ADE_CLI_PATH\}|ADE_CLI_PATH\b|env:ADE_CLI_PATH\b)/g;
+/** The DAEX CLI named through its environment variable, in any shell's spelling (DAEX-WINDOW: drop `ADE` when envAliases.ts goes). */
+const ADE_CLI_VARIABLE = /"\$(?:\{(?:DAEX|ADE)_CLI_PATH\}|(?:DAEX|ADE)_CLI_PATH|env:(?:DAEX|ADE)_CLI_PATH)"|\$(?:\{(?:DAEX|ADE)_CLI_PATH\}|(?:DAEX|ADE)_CLI_PATH\b|env:(?:DAEX|ADE)_CLI_PATH\b)/g;
 /** A quoted executable at command position keeps its name: `"C:\Program Files\nodejs\npm.cmd" test`. */
 const QUOTED_COMMAND = /(^|&&|\|\||[;|&(\n{])(\s*)"(?:[^"\n]*[\\/])?([^"\\/\s]+)"/g;
 /** A quoted span is an argument (a commit message, an `echo`), never a command. */

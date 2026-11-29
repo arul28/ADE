@@ -45,12 +45,12 @@ function nonEmptyLines(raw: string): string[] {
   return raw.split(/\r?\n/).filter((line) => line.trim().length > 0);
 }
 
-/** A `git status --porcelain=v1` line for an untracked path under `.ade/`. */
-const UNTRACKED_ADE_LINE = /^\?\? "?\.ade\//;
+/** A `git status --porcelain=v1` line for an untracked path under `.daex/` (or `.ade/` until it moves). */
+const UNTRACKED_ADE_LINE = /^\?\? "?\.(?:daex|ade)\//;
 
 /** Whether a file is exactly what ADE writes under `.ade/` (path and content). */
 async function isAdeScaffoldFile(checkoutPath: string, relativeToCheckout: string): Promise<boolean> {
-  const underAde = relativeToCheckout.replace(/^\.ade\//, "");
+  const underAde = relativeToCheckout.replace(/^\.(?:daex|ade)\//, "");
   const expected = adeScaffoldFileContents().get(underAde);
   if (expected === undefined) return false;
   try {
@@ -73,7 +73,8 @@ export async function countChangedFilesOutsideAdeScaffold(checkoutPath: string, 
   const lines = nonEmptyLines(statusStdout);
   const others = lines.filter((line) => !UNTRACKED_ADE_LINE.test(line));
   if (others.length === lines.length) return lines.length;
-  const untracked = await runGit(["ls-files", "--others", "--exclude-standard", "--", ".ade"], { cwd: checkoutPath, timeoutMs });
+  // Both names: DAEX-WINDOW, `.ade` until no checkout can hold it.
+  const untracked = await runGit(["ls-files", "--others", "--exclude-standard", "--", ".daex", ".ade"], { cwd: checkoutPath, timeoutMs });
   if (untracked.exitCode !== 0) return null;
   const files = nonEmptyLines(untracked.stdout).map((line) => line.trim());
   const scaffold = await Promise.all(files.map((file) => isAdeScaffoldFile(checkoutPath, file)));

@@ -4,6 +4,7 @@ import path from "node:path";
 import { resolveAdeLayout } from "../../../shared/adeLayout";
 import type { ComputerUseArtifactKind } from "../../../shared/types";
 import { commandExistsCached } from "../ai/utils";
+import { legacyAdeLinkLeadsToCurrent } from "../../../shared/adeDirNames";
 
 export type LocalComputerUseCapabilityState = "present" | "missing" | "blocked_by_capability";
 
@@ -196,7 +197,13 @@ export function createComputerUseScratchPath(projectRoot: string, stem: string, 
 export function toProjectArtifactUri(projectRoot: string, absolutePath: string): string {
   const relative = path.relative(projectRoot, absolutePath);
   if (!relative.startsWith("..") && !path.isAbsolute(relative)) {
-    return relative.replace(/\\/g, "/");
+    // DAEX-WINDOW: stored and synced URIs keep the `.ade/` spelling while
+    // `.ade` links to `.daex`, so every build resolves them (an older one
+    // through the link). When the window ends, write the relative path as it is.
+    const forward = relative.replace(/\\/g, "/");
+    return forward.startsWith(".daex/") && legacyAdeLinkLeadsToCurrent(projectRoot)
+      ? `.ade/${forward.slice(".daex/".length)}`
+      : forward;
   }
   return absolutePath;
 }

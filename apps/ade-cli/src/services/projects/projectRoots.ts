@@ -3,6 +3,7 @@ import path from "node:path";
 import { hasTable, openReadOnlyDatabase } from "../../../../desktop/src/main/services/projects/readOnlySqlite";
 import { pathsEqual } from "../../../../desktop/src/main/services/shared/pathCompare";
 import { resolveMachineAdeDir } from "./machineLayout";
+import { ADE_DIR_NAMES, isAdeDirName, resolveProjectAdeDir } from "../../../../desktop/src/shared/adeDirNames";
 
 export type ProjectRootResolution = {
   projectRoot: string;
@@ -79,12 +80,13 @@ export function findAdeManagedWorktreeRoot(startDir: string): ProjectRootResolut
   const resolved = realpathIfExists(startDir);
   const segments = resolved.split(path.sep);
   for (let index = segments.length - 2; index >= 0; index -= 1) {
-    if (segments[index] !== ".ade" || segments[index + 1] !== "worktrees") continue;
+    // Either name: a moved project's `.ade/worktrees/x` resolves to `.daex/worktrees/x`.
+    if (!isAdeDirName(segments[index] ?? "") || segments[index + 1] !== "worktrees") continue;
     const worktreeName = segments[index + 2];
     if (!worktreeName) continue;
     const projectRoot = segments.slice(0, index).join(path.sep) || path.sep;
     const workspaceRoot = segments.slice(0, index + 3).join(path.sep) || path.sep;
-    if (!fs.existsSync(path.join(projectRoot, ".ade"))) continue;
+    if (!ADE_DIR_NAMES.some((name) => fs.existsSync(path.join(projectRoot, name)))) continue;
     return {
       projectRoot: realpathIfExists(projectRoot),
       workspaceRoot: realpathIfExists(workspaceRoot),
@@ -186,14 +188,14 @@ function linkedWorktreeOf(startDir: string): { worktreeRoot: string; commonGitDi
 }
 
 function hasAdeDatabase(root: string): boolean {
-  return fs.existsSync(path.join(root, ".ade", "ade.db"));
+  return fs.existsSync(path.join(resolveProjectAdeDir(root), "ade.db"));
 }
 
 /** Whether the project database at `projectRoot` has a live lane rooted at `worktreeRoot`. */
 function projectHasLaneAt(projectRoot: string, worktreeRoot: string): boolean {
   let db: ReturnType<typeof openReadOnlyDatabase> | null = null;
   try {
-    db = openReadOnlyDatabase(path.join(projectRoot, ".ade", "ade.db"));
+    db = openReadOnlyDatabase(path.join(resolveProjectAdeDir(projectRoot), "ade.db"));
     if (!hasTable(db, "lanes")) return false;
     const rows = db.prepare(
       "select worktree_path, attached_root_path from lanes where archived_at is null",
@@ -299,7 +301,7 @@ function registeredLinkedLaneOwner(startDir: string): string | null {
  * no project lists keeps its own path: opening one standalone is allowed.
  */
 /**
- * True when `<rootPath>/.ade` is another ADE install's home, not a project's
+ * True when `<rootPath>/.daex` (or `.ade`) is another DAEX install's home, not a project's
  * folder: a Windows profile seen from WSL, or a real home seen from a dev
  * brain. Only a home has a project registry. Opening one as a project would
  * write this brain's state into that install's database.
@@ -308,8 +310,11 @@ export function isOtherAdeInstallHome(
   rootPath: string,
   ownAdeDir = resolveMachineAdeDir(),
 ): boolean {
-  const adeDir = realpathIfExists(path.join(rootPath, ".ade"));
-  return !pathsEqual(adeDir, realpathIfExists(ownAdeDir)) && fs.existsSync(path.join(adeDir, "projects.json"));
+  const ownReal = realpathIfExists(ownAdeDir);
+  return ADE_DIR_NAMES.some((name) => {
+    const adeDir = realpathIfExists(path.join(rootPath, name));
+    return !pathsEqual(adeDir, ownReal) && fs.existsSync(path.join(adeDir, "projects.json"));
+  });
 }
 
 export function normalizeProjectRootPath(rootPath: string): string {

@@ -22,6 +22,7 @@ import {
   serviceHandoverSleep,
 } from "./serviceHandover";
 import { BRAND } from "../../../desktop/src/shared/brand";
+import { resolveDefaultAdeHome } from "../../../desktop/src/shared/adeDirNames";
 
 /**
  * A brain whose supervisor is the machine's own entrypoint: ADE's cloud
@@ -203,7 +204,7 @@ export async function restartEntrypointSupervisedBrain(deps: EntrypointSuperviso
   const mac = platform === "darwin";
   const table = mac ? psTable(deps.spawnSync ?? spawnSync) : procTable("/proc");
   const homeDir = deps.homeDir ?? os.homedir();
-  const adeHome = deps.command.env?.ADE_HOME?.trim() || env.ADE_HOME?.trim() || path.join(homeDir, ".ade");
+  const adeHome = deps.command.env?.ADE_HOME?.trim() || env.ADE_HOME?.trim() || resolveDefaultAdeHome(null, homeDir);
   const socketPath = path.join(adeHome, "sock", "ade.sock");
   const self = new Set([process.pid]);
   const running = servePidsOnSocket(table, socketPath, self);

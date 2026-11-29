@@ -678,7 +678,7 @@ export function createLaneBuildOutputSweeper(options: LaneBuildOutputSweeperOpti
       const rel = entry.slice(0, -1);
       const segments = rel.split("/");
       if (segments.length === 0 || segments.length > BUILD_OUTPUT_MAX_DEPTH) continue;
-      if (segments.some((segment) => !segment || segment === "." || segment === ".." || segment === ".git" || segment === ".ade")) continue;
+      if (segments.some((segment) => !segment || segment === "." || segment === ".." || segment === ".git" || segment === ".daex" || segment === ".ade")) continue;
       const rule = BUILD_OUTPUT_FOLDER_RULES.find((candidate) => candidate.name === segments[segments.length - 1]);
       if (rule) {
         picks.push({ rel, ...(rule.requiresSibling ? { siblings: rule.requiresSibling } : {}) });

@@ -105,6 +105,7 @@ import { isMovedAwayChatError } from "../../../shared/crossMachineMoveLock";
 import { CROSS_MACHINE_CALLER_FIELDS } from "../../../shared/crossMachineHandoff";
 import { BRAND } from "../../../shared/brand";
 import { ADE_CLI_COMMAND_NAMES } from "../../../shared/cliCommandNames";
+import { isUnderAdeDirRelative } from "../../../shared/adeDirNames";
 
 const execFileAsync = promisify(execFile);
 
@@ -5428,12 +5429,12 @@ export function createAutomationService({
         ignored: [
           /(^|[/\\])\.git($|[/\\])/,
           /(^|[/\\])node_modules($|[/\\])/,
-          /(^|[/\\])\.ade($|[/\\])/,
+          /(^|[/\\])\.(?:daex|ade)($|[/\\])/,
         ],
       });
       const onFileEvent = (kind: "add" | "change" | "unlink" | "addDir" | "unlinkDir", absPath: string) => {
         const relPath = path.relative(root.rootPath, absPath).split(path.sep).join("/");
-        if (!relPath || relPath.startsWith(".git/") || relPath.startsWith("node_modules/") || relPath.startsWith(".ade/")) return;
+        if (!relPath || relPath.startsWith(".git/") || relPath.startsWith("node_modules/") || isUnderAdeDirRelative(relPath)) return;
         queueFileChange(root, kind, relPath);
       };
       watcher.on("error", () => {

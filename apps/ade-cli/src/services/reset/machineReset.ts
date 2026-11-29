@@ -31,6 +31,7 @@ import {
   type ServiceTarget,
 } from "./machineResetInventory";
 import { BRAND } from "../../../../desktop/src/shared/brand";
+import { ADE_DIR_NAMES, resolveDefaultAdeHome } from "../../../../desktop/src/shared/adeDirNames";
 
 export {
   defaultMachineResetDeps,
@@ -175,7 +176,9 @@ function stopServices(services: ServiceTarget[], deps: MachineResetDeps, receipt
         ...deps.env,
         ADE_PACKAGE_CHANNEL: service.channel,
         ADE_RUNTIME_SERVICE_NAME: `com.ade.runtime${suffix}`,
-        ADE_HOME: path.join(deps.homeDir, service.channel === "stable" ? ".ade" : `.ade-${service.channel}`),
+        ADE_HOME: service.channel === "stable" || service.channel === "alpha"
+          ? resolveDefaultAdeHome(service.channel === "alpha" ? "alpha" : null, deps.homeDir)
+          : path.join(deps.homeDir, `.ade-${service.channel}`),
       };
       // A packaged CLI is a script run by the app binary; a standalone one is
       // the binary itself.
@@ -311,7 +314,8 @@ function scrubExcludeRule(rootPath: string): boolean {
   } catch {
     return false;
   }
-  const isAdeRule = (line: string) => /^\/?\.ade(\/(\*\*?)?)?$/.test(line.trim());
+  // Either data folder name, and the rule that hides the `.ade` link (`/[.]ade`).
+  const isAdeRule = (line: string) => /^\/?\.(?:daex|ade)(\/(\*\*?)?)?$/.test(line.trim()) || line.trim() === "/[.]ade";
   const kept = raw.split(/\r?\n/).filter((line) => !isAdeRule(line));
   while (kept.length && kept[kept.length - 1]?.trim() === "") kept.pop();
   const next = kept.length ? `${kept.join("\n")}\n` : "";
@@ -389,10 +393,11 @@ function resetProject(
     }
   }
 
-  // Files the project committed under `.ade/` belong to the repository.
-  const tracked = project.isGitRepo
-    ? (gitLines(deps, project.rootPath, ["ls-files", "--", ".ade"]) ?? [])
-    : [];
+  // Files the project committed under `.daex/` or `.ade/` belong to the repository.
+  const trackedByFolder = ADE_DIR_NAMES.map((name) => ({
+    name,
+    files: project.isGitRepo ? (gitLines(deps, project.rootPath, ["ls-files", "--", name]) ?? []) : [],
+  }));
   // A lane the reset could not save is still inside `.ade/worktrees`.
   const unsavedLaneLeft = receipt.failed.some((failure) => isInside(realPath(failure.target), realPath(project.adeDir)));
   if (unsavedLaneLeft) {
@@ -402,14 +407,29 @@ function resetProject(
     }
   } else {
     removePath(project.adeDir, deps, receipt, [project.rootPath]);
+    // The other name: the `.ade` link to `.daex` (or a second folder). `rm`
+    // removes a link itself, never what it points at.
+    for (const name of ADE_DIR_NAMES) {
+      const other = path.join(project.rootPath, name);
+      if (path.resolve(other) === path.resolve(project.adeDir)) continue;
+      let present = false;
+      try {
+        fs.lstatSync(other);
+        present = true;
+      } catch {
+        present = false;
+      }
+      if (present) removePath(other, deps, receipt, [project.rootPath]);
+    }
   }
   if (project.isGitRepo) {
     deps.run("git", ["-C", project.rootPath, "worktree", "prune"]);
-    if (tracked.length) {
-      deps.run("git", ["-C", project.rootPath, "checkout", "HEAD", "--", ".ade"]);
-      receipt.notes.push(`Restored ${tracked.length} file${tracked.length === 1 ? "" : "s"} ${project.displayName} commits under .ade/.`);
+    for (const entry of trackedByFolder) {
+      if (!entry.files.length) continue;
+      deps.run("git", ["-C", project.rootPath, "checkout", "HEAD", "--", entry.name]);
+      receipt.notes.push(`Restored ${entry.files.length} file${entry.files.length === 1 ? "" : "s"} ${project.displayName} commits under ${entry.name}/.`);
     }
-    if (scrubExcludeRule(project.rootPath)) receipt.removed.push(`${project.rootPath} .git/info/exclude .ade rule`);
+    if (scrubExcludeRule(project.rootPath)) receipt.removed.push(`${project.rootPath} .git/info/exclude .daex rule`);
   }
 }
 
@@ -613,7 +633,7 @@ export async function executeMachineReset(
   receipt.finishedAt = deps.now().toISOString();
   receipt.ok = receipt.failed.length === 0;
 
-  const receiptPath = options.receiptPath ?? path.join(deps.env.ADE_HOME?.trim() || path.join(deps.homeDir, ".ade"), "reset-receipt.json");
+  const receiptPath = options.receiptPath ?? path.join(deps.env.ADE_HOME?.trim() || resolveDefaultAdeHome(null, deps.homeDir), "reset-receipt.json");
   try {
     fs.mkdirSync(path.dirname(receiptPath), { recursive: true });
     fs.writeFileSync(receiptPath, `${JSON.stringify(receipt, null, 2)}\n`, "utf8");

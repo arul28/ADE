@@ -8,6 +8,7 @@ import {
 } from "../../../shared/types/recovery";
 import { readValidJson, writeFileAtomic } from "../state/durableFile";
 import { BRAND } from "../../../shared/brand";
+import { resolveDefaultAdeHome } from "../../../shared/adeDirNames";
 
 const MESSAGE_MAX_BYTES = 2 * 1024;
 const DETAIL_MAX_BYTES = 8 * 1024;
@@ -30,7 +31,7 @@ export type LastFailureInput = {
 
 function machineAdeDir(env: NodeJS.ProcessEnv = process.env): string {
   const explicit = env.ADE_HOME?.trim();
-  return explicit ? path.resolve(explicit) : path.join(os.homedir(), ".ade");
+  return explicit ? path.resolve(explicit) : resolveDefaultAdeHome(null);
 }
 
 /** The report's file name inside a runtime folder. */

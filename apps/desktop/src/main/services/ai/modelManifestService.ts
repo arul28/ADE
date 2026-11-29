@@ -23,6 +23,7 @@ import {
   type ModelManifest,
 } from "../../../shared/modelManifest";
 import { applyModelManifest, BUNDLED_MODEL_MANIFEST, getActiveModelManifest } from "../../../shared/modelRegistry";
+import { resolveDefaultAdeHome } from "../../../shared/adeDirNames";
 
 const FETCH_TIMEOUT_MS = 10_000;
 /** Background poll. raw.githubusercontent.com caches for ~5 min anyway. */
@@ -31,7 +32,7 @@ const POLL_INTERVAL_MS = 10 * 60_000;
 const PICKER_STALE_MS = 3 * 60_000;
 /** After a failed fetch, wait this long before trying again. */
 const RETRY_BACKOFF_MS = 5 * 60_000;
-const cacheFilePath = (): string => join(homedir(), ".ade", "model-manifest.json");
+const cacheFilePath = (): string => join(resolveDefaultAdeHome(null, homedir()), "model-manifest.json");
 
 type CachedManifest = { fetchedAtMs: number; etag: string | null; manifest: unknown };
 
@@ -110,7 +111,7 @@ async function loadCachedManifest(): Promise<void> {
 async function persistManifest(manifest: unknown): Promise<void> {
   try {
     const cacheFile = cacheFilePath();
-    await mkdir(join(homedir(), ".ade"), { recursive: true });
+    await mkdir(resolveDefaultAdeHome(null, homedir()), { recursive: true });
     const tempFile = `${cacheFile}.${process.pid}.tmp`;
     const payload: CachedManifest = { fetchedAtMs: lastCheckedAtMs, etag, manifest };
     await writeFile(tempFile, JSON.stringify(payload), "utf-8");

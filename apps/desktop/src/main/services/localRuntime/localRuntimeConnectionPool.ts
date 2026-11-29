@@ -334,7 +334,8 @@ function defaultChannelRuntimeSocketPaths(): Set<string> {
   } = process.env;
   // Every name each channel's brain answers on: on Windows that includes the
   // pipe names an older ADE derived (`resolveMachineEndpointNames`).
-  return new Set([".ade", ".ade-alpha"].flatMap((homeName) =>
+  // Both home folder names (DAEX-WINDOW: `.ade*` only until the window ends).
+  return new Set([".daex", ".daex-alpha", ".ade", ".ade-alpha"].flatMap((homeName) =>
     resolveMachineEndpointNames({
       ...channelEnv,
       ADE_HOME: path.join(os.homedir(), homeName),

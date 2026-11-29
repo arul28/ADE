@@ -18,6 +18,7 @@
  * `--contributor-mode off`, because `muse serve` does not honour the saved
  * setting (muse-code-sdk issue, 1.4.6+).
  */
+import { withDaexEnvAliases } from "../../../shared/envAliases";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import {
   checkServedFingerprint,
@@ -379,7 +380,7 @@ export async function startMuseHost(options: MuseHostStartOptions): Promise<Muse
   const child: ChildProcessWithoutNullStreams = spawn(
     options.musePath,
     [...museServeBaseArgs(), ...(options.serveArgs ?? [])],
-    { cwd: options.cwd, env: options.env, detached: ownsProcessGroup, windowsHide: true, stdio: "pipe" },
+    { cwd: options.cwd, env: withDaexEnvAliases({ ...options.env }), detached: ownsProcessGroup, windowsHide: true, stdio: "pipe" },
   );
   // Mirrors the SDK's spawn (FM-001): a write or end after Muse exits must not
   // crash Electron's main process. The write and end callbacks still reject.

@@ -25,7 +25,10 @@ export function resolveWindowsPackageIdentity(rawChannel = "") {
     // uploads the on-disk file through `gh release upload`, where GitHub
     // normalizes disallowed characters again. A space-free artifact base name
     // keeps the built file, latest.yml, and the published asset identical.
-    artifactBaseName: channelLabel ? `ADE-${channelLabel}` : "ADE",
+    // It says DAEX (docs/brand/README.md) while productName stays "ADE": the
+    // updater finds the installer through the url latest.yml lists, never by a
+    // fixed file name, so a released ADE-named build updates to it.
+    artifactBaseName: channelLabel ? `DAEX-${channelLabel}` : "DAEX",
     appId,
     executableName: `${productName}.exe`,
     fileClass: `${appId}.files`,
@@ -45,7 +48,7 @@ export function windowsInstallerArtifactName(identity) {
 export function windowsInstallerPattern(identity) {
   const escapedBaseName = identity.artifactBaseName.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
   // The version segment always starts with a digit, so the Stable pattern can
-  // never also match a channel build such as ADE-Beta-1.2.3-win-x64.exe when a
+  // never also match a channel build such as DAEX-Beta-1.2.3-win-x64.exe when a
   // single release directory holds both installers.
   return new RegExp(`^${escapedBaseName}-\\d.*-win-x64\\.exe$`);
 }

@@ -21,6 +21,7 @@
 // this override; it loads the chat's real MCP config when it is resumed.
 // ---------------------------------------------------------------------------
 
+import { withDaexEnvAliases } from "../../../shared/envAliases";
 import { CODEX_APP_SERVER_STARTUP_ARGS } from "../../../shared/pinnedToolSpawnEnv";
 import { spawn } from "node:child_process";
 import readline from "node:readline";
@@ -52,7 +53,7 @@ export async function forkCodexThreadInEphemeralAppServer(args: {
   const invocation = resolveCliSpawnInvocation(args.executable, [...CODEX_APP_SERVER_STARTUP_ARGS, ...codexDisableConfiguredMcpArgs(args.env, args.cwd), "app-server"], args.env);
   const proc = spawn(invocation.command, invocation.args, {
     cwd: args.cwd,
-    env: args.env,
+    env: withDaexEnvAliases({ ...args.env }),
     stdio: ["pipe", "pipe", "pipe"],
     detached: process.platform !== "win32",
     windowsVerbatimArguments: invocation.windowsVerbatimArguments,

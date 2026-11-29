@@ -197,15 +197,15 @@ const GIT_EXECUTABLE_NOT_FOUND = "git executable not found";
 
 function gitExecutableNotFoundMessage(executable: string): string {
   if (process.platform === "darwin") {
-    return `${GIT_EXECUTABLE_NOT_FOUND} (tried ${executable}). Install Xcode Command Line Tools or set ADE_GIT_EXECUTABLE to git's absolute path.`;
+    return `${GIT_EXECUTABLE_NOT_FOUND} (tried ${executable}). Install Xcode Command Line Tools or set DAEX_GIT_EXECUTABLE to git's absolute path.`;
   }
   if (process.platform === "win32") {
-    return `${GIT_EXECUTABLE_NOT_FOUND} (tried ${executable}). Install Git for Windows or set ADE_GIT_EXECUTABLE to git's absolute path.`;
+    return `${GIT_EXECUTABLE_NOT_FOUND} (tried ${executable}). Install Git for Windows or set DAEX_GIT_EXECUTABLE to git's absolute path.`;
   }
   if (process.platform === "linux") {
-    return `${GIT_EXECUTABLE_NOT_FOUND} (tried ${executable}). Install git with your package manager or set ADE_GIT_EXECUTABLE to git's absolute path.`;
+    return `${GIT_EXECUTABLE_NOT_FOUND} (tried ${executable}). Install git with your package manager or set DAEX_GIT_EXECUTABLE to git's absolute path.`;
   }
-  return `${GIT_EXECUTABLE_NOT_FOUND} (tried ${executable}). Install git or set ADE_GIT_EXECUTABLE to git's absolute path.`;
+  return `${GIT_EXECUTABLE_NOT_FOUND} (tried ${executable}). Install git or set DAEX_GIT_EXECUTABLE to git's absolute path.`;
 }
 
 function gitSpawnErrorMessage(error: NodeJS.ErrnoException, opts: GitRunOptions, executable: string): string {

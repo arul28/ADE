@@ -9,6 +9,7 @@ import { pathKey } from "../shared/pathCompare";
 import { resolveGitExecutable, runGit } from "../git/git";
 import { GIT_READ_ENV } from "../git/gitReadEnv";
 import { nonAsarFs } from "../shared/nonAsarFs";
+import { isUnderAdeDirRelative, withCurrentAdeDirName } from "../../../shared/adeDirNames";
 
 const MAX_INDEXED_FILES = 25_000;
 const MAX_TEXT_FILE_BYTES = 1_000_000;
@@ -24,19 +25,21 @@ const GIT_GREP_TIMEOUT_MS = 10_000;
  * whole path exists to remove.
  */
 const MAX_GIT_GREP_RECORD_CHARS = 8_192;
+// Written for `.daex/`; a path through `.ade` (the link, or a folder that has
+// not moved) is matched after `withCurrentAdeDirName`.
 const VOLATILE_ADE_PREFIXES = [
-  ".ade/artifacts/",
-  ".ade/cache/",
-  ".ade/secrets/",
-  ".ade/transcripts/",
-  ".ade/worktrees/",
+  ".daex/artifacts/",
+  ".daex/cache/",
+  ".daex/secrets/",
+  ".daex/transcripts/",
+  ".daex/worktrees/",
 ];
 const VOLATILE_ADE_FILES = new Set([
-  ".ade/ade.db",
-  ".ade/ade.db-shm",
-  ".ade/ade.db-wal",
-  ".ade/ade.sock",
-  ".ade/local.secret.yaml",
+  ".daex/ade.db",
+  ".daex/ade.db-shm",
+  ".daex/ade.db-wal",
+  ".daex/ade.sock",
+  ".daex/local.secret.yaml",
 ]);
 const ALWAYS_SKIPPED_DIRECTORY_NAMES = new Set([
   ".git",
@@ -94,7 +97,8 @@ type IgnoreOptions = {
   listVisibleFiles?: () => Promise<string[] | null>;
 };
 
-function isVolatileAdeRuntimePath(relPath: string): boolean {
+function isVolatileAdeRuntimePath(rawRelPath: string): boolean {
+  const relPath = withCurrentAdeDirName(rawRelPath);
   return VOLATILE_ADE_FILES.has(relPath)
     || VOLATILE_ADE_PREFIXES.some((prefix) => relPath === prefix.slice(0, -1) || relPath.startsWith(prefix));
 }
@@ -102,7 +106,12 @@ function isVolatileAdeRuntimePath(relPath: string): boolean {
 function shouldSkipPathPrefix(relPath: string, includeIgnored: boolean): boolean {
   if (isVolatileAdeRuntimePath(relPath)) return true;
   if (includeIgnored) return false;
-  return relPath === ".ade" || relPath.startsWith(".ade/");
+  return isUnderAdeDirRelative(relPath);
+}
+
+/** DAEX-WINDOW: a `.daex/...` pathspec as it reads through the `.ade` link. */
+function legacyAdeDirSpelling(relPath: string): string {
+  return relPath.replace(/^\.daex\//, ".ade/");
 }
 
 async function cooperativeYield(): Promise<void> {
@@ -148,10 +157,13 @@ function gitGrepPathspecs(includeIgnored: boolean): string[] {
     specs.push(`:(exclude,glob)**/${name}/**`);
   }
   if (includeIgnored) {
-    for (const prefix of VOLATILE_ADE_PREFIXES) specs.push(`:(exclude,glob)${prefix}**`);
-    for (const file of VOLATILE_ADE_FILES) specs.push(`:(exclude)${file}`);
+    // Both names (DAEX-WINDOW: `.ade` only while the link can exist).
+    for (const prefix of VOLATILE_ADE_PREFIXES) {
+      specs.push(`:(exclude,glob)${prefix}**`, `:(exclude,glob)${legacyAdeDirSpelling(prefix)}**`);
+    }
+    for (const file of VOLATILE_ADE_FILES) specs.push(`:(exclude)${file}`, `:(exclude)${legacyAdeDirSpelling(file)}`);
   } else {
-    specs.push(":(exclude,glob).ade/**", ":(exclude).ade");
+    specs.push(":(exclude,glob).daex/**", ":(exclude).daex", ":(exclude,glob).ade/**", ":(exclude).ade");
   }
   return specs;
 }

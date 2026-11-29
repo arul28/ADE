@@ -16,6 +16,7 @@ import {
   packedPathsFromNpmPackJson,
   parseArgs,
   readLicenseFiles,
+  legacyRuntimeAssetNames,
   runtimeAssetNames,
   runtimePackageManifest,
   runtimePackageName,
@@ -51,8 +52,8 @@ function crsqliteName(target) {
  * one file. The layout is what the packaging must reproduce; the contents are
  * not.
  */
-function writeFakeArtifacts(dir, target) {
-  const { binaryAsset, archiveAsset } = runtimeAssetNames(target);
+function writeFakeArtifacts(dir, target, names = runtimeAssetNames(target)) {
+  const { binaryAsset, archiveAsset } = names;
   fs.mkdirSync(dir, { recursive: true });
   fs.writeFileSync(path.join(dir, binaryAsset), "#!/bin/sh\necho ade\n", { mode: 0o644 });
 
@@ -215,14 +216,35 @@ test("reads npm 12 pack --json objects keyed by package name", () => {
   );
 });
 
-test("Windows native archive is ade-win32-x64.native.tar.gz, not glued onto .exe", () => {
+test("Windows native archive is daex-win32-x64.native.tar.gz, not glued onto .exe", () => {
   assert.deepEqual(runtimeAssetNames("win32-x64"), {
+    binaryAsset: "daex-win32-x64.exe",
+    archiveAsset: "daex-win32-x64.native.tar.gz",
+  });
+  assert.deepEqual(runtimeAssetNames("linux-x64"), {
+    binaryAsset: "daex-linux-x64",
+    archiveAsset: "daex-linux-x64.native.tar.gz",
+  });
+  assert.deepEqual(legacyRuntimeAssetNames("win32-x64"), {
     binaryAsset: "ade-win32-x64.exe",
     archiveAsset: "ade-win32-x64.native.tar.gz",
   });
-  assert.deepEqual(runtimeAssetNames("linux-x64"), {
-    binaryAsset: "ade-linux-x64",
-    archiveAsset: "ade-linux-x64.native.tar.gz",
+});
+
+test("repackages a release published before the DAEX asset names", () => {
+  // A recovery run for an older tag downloads only ade-<target> assets.
+  withTempDirs(({ artifacts, out }) => {
+    writeFakeArtifacts(artifacts, "win32-x64", legacyRuntimeAssetNames("win32-x64"));
+    const packageDir = buildRuntimePackage({
+      target: "win32-x64",
+      artifactsDir: artifacts,
+      outDir: out,
+      version: "1.2.3",
+      license: "LICENSE TEXT",
+      exception: "EXCEPTION TEXT",
+    });
+    assert.ok(fs.existsSync(path.join(packageDir, "bin", "ade.exe")));
+    assert.equal(JSON.parse(fs.readFileSync(path.join(packageDir, "package.json"), "utf8")).name, "@daex-dev/runtime-win32-x64");
   });
 });
 
@@ -887,7 +909,7 @@ test("names the missing artifact rather than failing later", () => {
           license: "L",
           exception: "EXCEPTION TEXT",
         }),
-      /Missing runtime binary.*ade-darwin-x64/s,
+      /Missing runtime binary.*daex-darwin-x64/s,
     );
   });
 });

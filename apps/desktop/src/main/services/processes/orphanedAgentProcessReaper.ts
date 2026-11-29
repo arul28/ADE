@@ -12,7 +12,8 @@ export type OrphanedAdeAgentProcess = {
 };
 
 function isAdeSpawnedCodexExec(command: string): boolean {
-  return command.includes("/.ade/worktrees/")
+  return command.includes("/.daex/worktrees/")
+    || command.includes("/.ade/worktrees/")
     && (
       /node_modules\/\.bin\/codex\s+exec\b/.test(command)
       || /\/codex(?:\s+|\/codex\s+)exec\b/.test(command)

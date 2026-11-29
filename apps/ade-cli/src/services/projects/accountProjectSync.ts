@@ -81,7 +81,7 @@ const SCRATCH_SEGMENT = /^(tmp|temp|scratch)$/i;
 /** Folders a tool owns, by name. */
 const TOOL_SEGMENTS = new Set([".git", "node_modules"]);
 /** Folders whose `worktrees` folder a tool owns (ADE's and Claude's lane worktrees). */
-const TOOL_WORKTREE_PARENTS = new Set([".ade", ".claude"]);
+const TOOL_WORKTREE_PARENTS = new Set([".daex", ".ade", ".claude"]);
 /** How a project gets into the registry when a person opens or adds it on purpose. */
 const EXPLICIT_SOURCES = new Set<ProjectRecord["registrationSource"]>(["desktop", "mobile", "cli-explicit"]);
 

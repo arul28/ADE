@@ -1306,7 +1306,7 @@ export function ChatAppControlPanel({
     onInsertDraft?.(
       [
         `Set up this Electron app for ${BRAND.NAME} App Control.`,
-        `Wire ADE_APP_CONTROL_DEBUG_FLAGS or ADE_APP_CONTROL_CDP_PORT into the launch command, then verify with \`${BRAND.CLI} app-control launch --command "<command>" --text\` and \`${BRAND.CLI} app-control snapshot --text\`.`,
+        `Wire DAEX_APP_CONTROL_DEBUG_FLAGS or DAEX_APP_CONTROL_CDP_PORT into the launch command, then verify with \`${BRAND.CLI} app-control launch --command "<command>" --text\` and \`${BRAND.CLI} app-control snapshot --text\`.`,
       ].join("\n"),
     );
   }, [onInsertDraft]);
@@ -1430,7 +1430,7 @@ export function ChatAppControlPanel({
         tone: "notice",
         busy: true,
         sentence: `Starting ${appName ?? "the app"}. Waiting for its debug port on 127.0.0.1:${activeSession.cdpPort}.`,
-        detail: `${BRAND.NAME} adds the debug flags for common npm, pnpm, yarn, bun and direct Electron launches. If this does not end, quit any older copy of the app, or pass ADE_APP_CONTROL_DEBUG_FLAGS to the launcher.`,
+        detail: `${BRAND.NAME} adds the debug flags for common npm, pnpm, yarn, bun and direct Electron launches. If this does not end, quit any older copy of the app, or pass DAEX_APP_CONTROL_DEBUG_FLAGS to the launcher.`,
         actions: terminal ? [{ label: "Show terminal", onClick: () => onShowTerminal?.(terminal), muted: true }] : undefined,
         testId: "app-control-waiting",
       };

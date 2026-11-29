@@ -8,6 +8,7 @@
  * wedged brain is exactly when connecting hangs), it reads a file, and at most
  * it kills one pid and asks launchd to start its own job again.
  */
+import "../../desktop/src/shared/envAliasesInit";
 import { kickstartLaunchdServiceAfterExit } from "./serviceManager/installLaunchd";
 import { resolveMachineAdeLayout } from "./services/projects/machineLayout";
 import { runBrainWatchdogCheck } from "./services/runtime/brainWatchdogCheck";

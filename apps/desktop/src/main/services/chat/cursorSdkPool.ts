@@ -1,4 +1,5 @@
 import { captureWorkerFailure } from "../../sentry/workerFailures";
+import { adeEnvNameFor } from "../../../shared/envAliases";
 import type { ChildProcess } from "node:child_process";
 import { randomUUID, createHash } from "node:crypto";
 import fs from "node:fs";
@@ -30,6 +31,7 @@ import type {
   CursorSdkWorkerResponse,
 } from "./cursorSdkProtocol";
 import { BRAND } from "../../../shared/brand";
+import { resolveProjectAdeDir } from "../../../shared/adeDirNames";
 
 type PendingRpc = {
   resolve: (value: unknown) => void;
@@ -249,7 +251,10 @@ function socketPathFor(
 export function sanitizeCursorSdkWorkerBaseEnv(base: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const env = { ...base };
   for (const key of Object.keys(env)) {
-    if (CURSOR_SDK_WORKER_ENV_DENYSET.has(key.toUpperCase())) delete env[key];
+    // A DAEX_X spelling is denied with its ADE_X (envAliases.ts). DAEX-WINDOW:
+    // list DAEX_* names here instead when the ADE_* reads are renamed.
+    const upper = key.toUpperCase();
+    if (CURSOR_SDK_WORKER_ENV_DENYSET.has(adeEnvNameFor(upper) ?? upper)) delete env[key];
   }
   return env;
 }
@@ -510,7 +515,7 @@ export function buildCursorSdkPaths(args: {
   platform?: NodeJS.Platform;
 }): { userHomeDir: string; cacheRoot: string; stateRoot: string; socketPath: string } {
   const keyHash = hashKey(args.stateKey ?? args.poolKey);
-  const cacheRoot = path.join(args.projectRoot, ".ade", "cache", "cursor-sdk", keyHash);
+  const cacheRoot = path.join(resolveProjectAdeDir(args.projectRoot), "cache", "cursor-sdk", keyHash);
   return {
     userHomeDir: args.userHomeDir?.trim() || resolveCursorSdkUserHome(),
     cacheRoot,

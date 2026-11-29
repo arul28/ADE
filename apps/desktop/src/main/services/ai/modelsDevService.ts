@@ -8,6 +8,7 @@ import { homedir } from "node:os";
 import { updateModelPricing } from "../../../shared/modelProfiles";
 import { enrichModelRegistry } from "../../../shared/modelRegistry";
 import { MODELS_DEV_API_URL, pickModelsDevEntries } from "./modelsDevCatalog";
+import { resolveDefaultAdeHome } from "../../../shared/adeDirNames";
 
 // ---------------------------------------------------------------------------
 // Types
@@ -73,7 +74,7 @@ type ModelsDevApiResponse = {
 const API_URL = MODELS_DEV_API_URL;
 const FETCH_TIMEOUT_MS = 10_000;
 const REFRESH_INTERVAL_MS = 6 * 60 * 60 * 1000; // 6 hours
-const CACHE_DIR = join(homedir(), ".ade");
+const CACHE_DIR = resolveDefaultAdeHome(null, homedir());
 const CACHE_FILE = join(CACHE_DIR, "models-dev-cache.json");
 
 // ---------------------------------------------------------------------------

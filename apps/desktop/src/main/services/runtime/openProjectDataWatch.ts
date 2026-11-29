@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import type { ProjectDataProblem } from "../../../shared/types/recovery";
+import { resolveProjectAdeDir } from "../../../shared/adeDirNames";
 
 /** How often each open project's database file is checked. */
 const WATCH_INTERVAL_MS = 5_000;
@@ -39,7 +40,7 @@ export function createOpenProjectDataWatch(args: {
       for (const root of roots) {
         let current: fs.BigIntStats | null;
         try {
-          current = await fs.promises.stat(path.join(root, ".ade", "ade.db"), { bigint: true });
+          current = await fs.promises.stat(path.join(resolveProjectAdeDir(root), "ade.db"), { bigint: true });
         } catch (error) {
           const code = (error as NodeJS.ErrnoException)?.code;
           if (code !== "ENOENT" && code !== "ENOTDIR") continue;

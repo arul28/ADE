@@ -220,8 +220,8 @@ gh release edit v<V> --repo arul28/DAEX --draft=false --latest
 
 Undraft also starts `cloud-template.yml`, which builds the DAEX Cloud computer template from this tag; it changes nothing else and a failure there blocks nothing. Undraft starts `publish-runtime-packages.yml` and `update-brew-tap.yml`. Both
 must succeed. npm can take ~10 minutes to show new versions after a successful
-publish; the run log's `+ @ade-dev/runtime@<V>` lines are the proof. Done when
-`npm view @ade-dev/runtime@<V> version` answers `<V>`.
+publish; the run log's `+ @daex-dev/runtime@<V>` lines are the proof. Done when
+`npm view @daex-dev/runtime@<V> version` answers `<V>`.
 
 ### 5. Cloudflare
 

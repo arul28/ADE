@@ -191,7 +191,7 @@ describe("apiKeyStore", () => {
     expect(store.listStoredProviders()).toContain("cursor");
     expect(keychain.has("cursor")).toBe(false);
     expect(securityCommandCalls("add-generic-password")).toEqual([]);
-    expect(fs.existsSync(path.join(tempRoot, ".ade", "secrets", "api-keys.v1.bin"))).toBe(true);
+    expect(fs.existsSync(path.join(tempRoot, ".daex", "secrets", "api-keys.v1.bin"))).toBe(true);
   });
 
   it("migrates legacy Keychain keys into safeStorage without writing back to Keychain", async () => {
@@ -205,7 +205,7 @@ describe("apiKeyStore", () => {
     expect(store.getApiKey("cursor")).toBe("crsr_keychain_key");
     expect(store.listStoredProviders()).toContain("cursor");
     expect(securityCommandCalls("add-generic-password")).toEqual([]);
-    expect(fs.existsSync(path.join(tempRoot, ".ade", "secrets", "api-keys.v1.bin"))).toBe(true);
+    expect(fs.existsSync(path.join(tempRoot, ".daex", "secrets", "api-keys.v1.bin"))).toBe(true);
   });
 
   it("updates safeStorage and deletes any stale legacy Keychain copy", async () => {

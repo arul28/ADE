@@ -29,7 +29,7 @@ const REBUILDABLE = new Set([
 ]);
 
 /** ADE's own folder (its lanes' worktrees live there) and git's: never the person's files. */
-const NOT_THE_PERSONS = new Set([".ade", ".git"]);
+const NOT_THE_PERSONS = new Set([".daex", ".ade", ".git"]);
 
 /** Named first: what people most often lose and miss. */
 const LIKELY_PRECIOUS = /(^|\/|: )(\.env[^/]*|[^/]*\.(db|sqlite|sqlite3|pem|key|p12|keystore|jks)|secrets?[^/]*|credentials[^/]*|\.npmrc|\.netrc)\/?$/i;

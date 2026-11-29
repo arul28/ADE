@@ -11,6 +11,7 @@ import {
   detectRuntimeTargetResult,
   downloadReleaseAsset,
   fetchReleaseManifestJson,
+  pickRuntimeReleaseAssetNames,
   readSha256SumsFile,
   releaseAssetUrl,
   runtimeBinaryAssetName,
@@ -1044,10 +1045,10 @@ export async function runBrainUpdateCommand(
       `${BRAND.NAME} brain update --no-restart is not supported on Windows because replacing the running executable requires re-registering its per-user startup service.`,
     );
   }
-  const binaryName = runtimeBinaryAssetName(target);
-  const canonicalNativeArchiveName = runtimeNativeArchiveAssetName(target);
-  const binaryUrl = brainUpdateAssetUrl(options.repo, options.version, binaryName);
-  const nativeArchiveUrl = brainUpdateAssetUrl(options.repo, options.version, canonicalNativeArchiveName);
+  // The DAEX names. A release published before them carries only the ADE
+  // names; the download below reads which from the release's SHA256SUMS.
+  const binaryUrl = brainUpdateAssetUrl(options.repo, options.version, runtimeBinaryAssetName(target));
+  const nativeArchiveUrl = brainUpdateAssetUrl(options.repo, options.version, runtimeNativeArchiveAssetName(target));
   const checksumUrl = brainUpdateAssetUrl(options.repo, options.version, CHECKSUMS_ASSET);
   const installDir = path.resolve(options.installDir ?? layout.binDir);
   const binaryPath = path.join(installDir, installedRuntimeBinaryName(target));
@@ -1096,18 +1097,21 @@ export async function runBrainUpdateCommand(
   try {
     const tmpDir = await (deps.tmpDir ?? (() => defaultUpdateStagingDir(layout.runtimeDir)))();
     const stagedBinaryPath = path.join(tmpDir, installedRuntimeBinaryName(target));
-    const nativeArchivePath = path.join(tmpDir, canonicalNativeArchiveName);
     const checksumPath = path.join(tmpDir, CHECKSUMS_ASSET);
     const stagedRuntimeRoot = path.join(tmpDir, "runtime", target);
     const download = deps.downloadFile ?? defaultDownloadFile;
-    await download(binaryUrl, stagedBinaryPath);
-    await download(nativeArchiveUrl, nativeArchivePath);
+    // The checksums first: they name the assets this release published
+    // (`daex-<target>`, or `ade-<target>` for a release before the DAEX names).
     await download(checksumUrl, checksumPath);
+    const assetNames = pickRuntimeReleaseAssetNames(readSha256SumsFile(checksumPath), target);
+    const nativeArchivePath = path.join(tmpDir, assetNames.nativeArchive);
+    await download(brainUpdateAssetUrl(options.repo, options.version, assetNames.binary), stagedBinaryPath);
+    await download(brainUpdateAssetUrl(options.repo, options.version, assetNames.nativeArchive), nativeArchivePath);
     await verifyDownloadedAssetChecksums({
       checksumPath,
-      binaryName,
+      binaryName: assetNames.binary,
       binaryPath: stagedBinaryPath,
-      nativeArchiveName: canonicalNativeArchiveName,
+      nativeArchiveName: assetNames.nativeArchive,
       nativeArchivePath,
     });
     await fsp.chmod(stagedBinaryPath, 0o755);

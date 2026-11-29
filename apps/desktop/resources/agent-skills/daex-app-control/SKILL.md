@@ -18,8 +18,8 @@ between `daex apple`, `daex screen`, `daex app-control` and `daex browser`.
 
 ## Rules before your first command
 
-- **One session per lane.** `--lane` defaults to `ADE_LANE_ID` and the chat to
-  `ADE_CHAT_SESSION_ID`, so an agent never passes them. Every command acts on
+- **One session per lane.** `--lane` defaults to `DAEX_LANE_ID` and the chat to
+  `DAEX_CHAT_SESSION_ID`, so an agent never passes them. Every command acts on
   your lane's session. Another lane's session is not yours to drive.
 - **`launch` refuses when your lane already has a live session.** Check
   `status` first. Use the running app, or `stop` it, or pass `--force` to
@@ -33,12 +33,12 @@ between `daex apple`, `daex screen`, `daex app-control` and `daex browser`.
   means DAEX sent the input. Read the `hit:` and `effect:` lines and the new
   observation. Report only what you confirmed.
 - **`ade: Unknown command 'app-control'` means your shell found an older
-  `daex`.** Run the same command as `"$ADE_CLI_PATH" app-control ...`
-  (PowerShell: `& $env:ADE_CLI_PATH app-control ...`) and keep using it for
+  `daex`.** Run the same command as `"$DAEX_CLI_PATH" app-control ...`
+  (PowerShell: `& $env:DAEX_CLI_PATH app-control ...`) and keep using it for
   the rest of the task.
 - **App Control needs the running DAEX brain.** A session lives in the brain,
   so `--headless` is refused. If a command says no brain answered, you are
-  running the wrong `daex`: use `$ADE_CLI_PATH`. Never start, stop or install a
+  running the wrong `daex`: use `$DAEX_CLI_PATH`. Never start, stop or install a
   brain or service, and never `npm install` in the user's repo to fix DAEX.
   Report the error instead.
 
@@ -75,18 +75,18 @@ daex app-control connect --cdp-port 9222 --text             # an app that is alr
 ```
 
 `launch` runs the command in a visible terminal that belongs to your chat.
-DAEX sets `ADE_APP_CONTROL_CDP_PORT` and `ADE_APP_CONTROL_DEBUG_FLAGS` in its
+DAEX sets `DAEX_APP_CONTROL_CDP_PORT` and `DAEX_APP_CONTROL_DEBUG_FLAGS` in its
 environment. It forwards the debug flags on its own for npm, pnpm, yarn and bun
 scripts and for a direct `electron` command. `--cwd` resolves a relative path
 from the directory you run `daex` in.
 
 An installed Electron app (Slack, a packaged build of the app you work on) is
-launched the same way: name its binary and add `$ADE_APP_CONTROL_DEBUG_FLAGS`,
+launched the same way: name its binary and add `$DAEX_APP_CONTROL_DEBUG_FLAGS`,
 which DAEX fills in itself, so it works in zsh too. The app must not already be
 running; quit the user's copy only if they say so.
 
 ```bash
-daex app-control launch --command '/Applications/Slack.app/Contents/MacOS/Slack $ADE_APP_CONTROL_DEBUG_FLAGS' --text
+daex app-control launch --command '/Applications/Slack.app/Contents/MacOS/Slack $DAEX_APP_CONTROL_DEBUG_FLAGS' --text
 ```
 
 `connect` attaches to an app you did not launch. The app must already expose a
@@ -276,10 +276,10 @@ Control terminal is active.
 - **`Waiting for CDP on 127.0.0.1:<port>` never clears.** The app did not open
   the debug port. A custom launcher (a shell script, a wrapper, `concurrently`,
   a dev script that starts Electron itself) must pass
-  `ADE_APP_CONTROL_DEBUG_FLAGS` through to Electron, or read
-  `ADE_APP_CONTROL_CDP_PORT` and pass `--remote-debugging-port`. You can also
+  `DAEX_APP_CONTROL_DEBUG_FLAGS` through to Electron, or read
+  `DAEX_APP_CONTROL_CDP_PORT` and pass `--remote-debugging-port`. You can also
   put the placeholder in the command, and DAEX substitutes it:
-  `daex app-control launch --command "/path/script.sh {ADE_APP_CONTROL_DEBUG_FLAGS}" --text`.
+  `daex app-control launch --command "/path/script.sh {DAEX_APP_CONTROL_DEBUG_FLAGS}" --text`.
   Read `daex app-control logs --text` to see what the app printed.
 - **A browser (Chrome, Edge) never opens the port.** It needs its own profile
   folder, as an absolute path: `--user-data-dir=/tmp/ade-profile` (Windows:
@@ -307,14 +307,14 @@ Control, the dev launcher is isolated and safe:
 
 ```bash
 daex app-control launch --command "NO_DEVTOOLS=1 npm run dev" --text
-daex app-control launch --command "NO_DEVTOOLS=1 npm run dev:desktop -- --socket /tmp/ade-runtime-app.sock {ADE_APP_CONTROL_DEBUG_FLAGS}" --text
+daex app-control launch --command "NO_DEVTOOLS=1 npm run dev:desktop -- --socket /tmp/ade-runtime-app.sock {DAEX_APP_CONTROL_DEBUG_FLAGS}" --text
 ```
 
 On Windows the command runs in PowerShell, which has no `NAME=value cmd`
 form, and the socket is a named pipe:
 
 ```powershell
-daex app-control launch --command '$env:NO_DEVTOOLS="1"; npm run dev:desktop -- --socket //./pipe/ade-runtime-app {ADE_APP_CONTROL_DEBUG_FLAGS}' --text
+daex app-control launch --command '$env:NO_DEVTOOLS="1"; npm run dev:desktop -- --socket //./pipe/ade-runtime-app {DAEX_APP_CONTROL_DEBUG_FLAGS}' --text
 ```
 
 Put `NO_DEVTOOLS=1` in the launch command (`--command "NO_DEVTOOLS=1 npm run dev:desktop -- …"`):
@@ -326,7 +326,7 @@ while free memory is under ~30%, and `stop` it when you are done.
 `npm run dev` uses its own runtime socket (`/tmp/ade-runtime-dev.sock`) and its
 own Electron profile (`ade-desktop-dev`), so it does not collide with the DAEX
 that hosts you. `daex runtime status --text` tells you which socket the CLI uses.
-The `dev-desktop` launcher accepts App Control's `{ADE_APP_CONTROL_DEBUG_FLAGS}`
-placeholder (and the `ADE_APP_CONTROL_CDP_PORT` it exports) and passes the CDP
+The `dev-desktop` launcher accepts App Control's `{DAEX_APP_CONTROL_DEBUG_FLAGS}`
+placeholder (and the `DAEX_APP_CONTROL_CDP_PORT` it exports) and passes the CDP
 port and render flags through to Electron, so `launch` connects on the port
 App Control expects.

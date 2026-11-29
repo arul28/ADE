@@ -319,6 +319,7 @@ function excludedRoots(home: string): { exact: Set<string>; prefixes: string[] }
     path.join(home, "Downloads"),
     path.join(home, "Library"),
     path.join(home, "Documents", "Codex"),
+    path.join(home, ".daex"),
     path.join(home, ".ade"),
     path.join(home, ".claude"),
     path.join(home, ".codex"),

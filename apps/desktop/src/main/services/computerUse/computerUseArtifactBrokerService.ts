@@ -281,7 +281,7 @@ async function readArtifactRangeChunk(args: {
       { allowMissing: true },
     );
   } catch {
-    throw new Error("Artifact path must resolve within .ade/artifacts.");
+    throw new Error("Artifact path must resolve within .daex/artifacts.");
   }
   if (!isStreamableArtifactFile(resolved)) throw new Error("This artifact type cannot be streamed.");
   // A paired desktop asks for the display copy of a picture to show it in a

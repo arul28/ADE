@@ -14,6 +14,7 @@ import { readGlobalState } from "../state/globalState";
 import { toRecentProjectSummary } from "./recentProjectSummary";
 import { pathKey } from "../shared/pathCompare";
 import { listLinkedLaneWorktreeRoots, resolveWorktreeParentRef } from "./worktreeParent";
+import { resolveProjectAdeDir } from "../../../shared/adeDirNames";
 
 const README_CANDIDATES = ["README.md", "readme.md", "Readme.md", "README", "readme"];
 const README_EXCERPT_CHARS = 1600;
@@ -70,6 +71,7 @@ const EXCLUDED_DIRS = new Set([
   ".git",
   ".next",
   ".turbo",
+  ".daex",
   ".ade",
   "dist",
   "build",
@@ -267,7 +269,7 @@ async function readWorktreeSummary(args: {
 
 /** The lane folders of a project: `.ade/worktrees/*` and every lane worktree outside it. */
 export async function listLaneWorktreeRoots(rootPath: string): Promise<Array<{ rootPath: string; name: string }>> {
-  const worktreesPath = path.join(rootPath, ".ade", "worktrees");
+  const worktreesPath = path.join(resolveProjectAdeDir(rootPath), "worktrees");
   const byKey = new Map<string, { rootPath: string; name: string }>();
   try {
     const dirents = await fs.readdir(worktreesPath, { withFileTypes: true });

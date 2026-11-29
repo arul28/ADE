@@ -2290,7 +2290,7 @@ describe("Claude plan intent at query launch", () => {
         // Claude may use Git Bash or PowerShell on Windows, so keep its
         // session reference literal until the provider shell is known.
         ? `chat activity debugging --session '${session.id}'`
-        : `chat activity debugging --session "$ADE_CHAT_SESSION_ID"`);
+        : `chat activity debugging --session "$DAEX_CHAT_SESSION_ID"`);
     } else {
       expect(guidance).toBeNull();
     }

@@ -2,7 +2,7 @@
  * What a computer-use shell command did, in words a reader can follow.
  *
  * Agents drive screens through the ADE CLI from their own shell tool
- * (`ade screen click …`, `ade browser fill …`, `"$ADE_CLI_PATH" apple tap …`,
+ * (`ade screen click …`, `ade browser fill …`, `"$DAEX_CLI_PATH" apple tap …`,
  * `ade android tap-element …`).
  * The transcript used to show those as generic shell rows. This module reads
  * the command and its output and returns a small structured summary — the verb,
@@ -224,7 +224,7 @@ const REDIRECTION_PREFIX = /^(?:\d+|&|\*)?>?$/;
  * Split a shell command into simple commands. Quote-aware, with `&&`, `||`,
  * `;`, `|`, `&` and newlines as separators; each command notes whether a
  * `||` or `&&` makes it conditional. Tokens are unquoted but variables are
- * left as written (`$ADE_CLI_PATH`).
+ * left as written (`$DAEX_CLI_PATH`).
  */
 function splitShellCommands(source: string): ShellCommand[] {
   const commands: ShellCommand[] = [];
@@ -352,7 +352,8 @@ function basename(token: string): string {
   return (parts[parts.length - 1] ?? token).toLowerCase();
 }
 
-const ADE_CLI_VAR = /^(?:\$\{?(?:env:)?ADE_CLI_PATH\}?|%ADE_CLI_PATH%)$/i;
+// DAEX-WINDOW: drop the `ADE` alternatives when envAliases.ts goes.
+const ADE_CLI_VAR = /^(?:\$\{?(?:env:)?(?:DAEX|ADE)_CLI_PATH\}?|%(?:DAEX|ADE)_CLI_PATH%)$/i;
 
 function isAdeExecutable(token: string, aliasVars: ReadonlySet<string>): boolean {
   if (ADE_CLI_VAR.test(token)) return true;
@@ -568,10 +569,10 @@ export function computerUseCommandText(command: ComputerUseCommandInput["command
   return null;
 }
 
-/** Variables assigned the ADE CLI path in this command: `A="$ADE_CLI_PATH"`. */
+/** Variables assigned the DAEX CLI path in this command: `A="$DAEX_CLI_PATH"` (or `$ADE_CLI_PATH`). */
 function collectAliasVars(source: string): Set<string> {
   const vars = new Set<string>();
-  const pattern = /\b(\w+)=["']?\$\{?ADE_CLI_PATH\}?["']?/g;
+  const pattern = /\b(\w+)=["']?\$\{?(?:DAEX|ADE)_CLI_PATH\}?["']?/g;
   let match: RegExpExecArray | null;
   while ((match = pattern.exec(source))) vars.add(match[1]!);
   return vars;
@@ -632,7 +633,7 @@ function findInvocations(source: string, depth = 0): ParsedInvocation[] | null {
  * else is an ordinary shell command and is not parsed at all.
  */
 const ADE_COMMAND_HINT = new RegExp(
-  String.raw`(?:^|[\s"'\`/\\;&|(=])${ADE_CLI_NAME_SOURCE}(?:\.(?:exe|cmd|ps1))?(?=$|[\s"'\`;&|)])|ADE_CLI_PATH`,
+  String.raw`(?:^|[\s"'\`/\\;&|(=])${ADE_CLI_NAME_SOURCE}(?:\.(?:exe|cmd|ps1))?(?=$|[\s"'\`;&|)])|(?:DAEX|ADE)_CLI_PATH`,
   "i",
 );
 

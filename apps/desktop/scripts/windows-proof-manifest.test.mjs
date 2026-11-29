@@ -43,8 +43,8 @@ function createFixture() {
   const evidenceRoot = path.join(root, "evidence");
   fs.mkdirSync(releaseDir);
   fs.mkdirSync(evidenceRoot);
-  fs.writeFileSync(path.join(releaseDir, "ADE-1.2.3-win-x64.exe"), "signed installer fixture");
-  fs.writeFileSync(path.join(releaseDir, "ADE-1.2.3-win-x64.exe.blockmap"), "blockmap fixture");
+  fs.writeFileSync(path.join(releaseDir, "DAEX-1.2.3-win-x64.exe"), "signed installer fixture");
+  fs.writeFileSync(path.join(releaseDir, "DAEX-1.2.3-win-x64.exe.blockmap"), "blockmap fixture");
   fs.writeFileSync(path.join(releaseDir, "latest.yml"), "version: 1.2.3\n");
   for (const file of runtimeFiles) {
     fs.writeFileSync(path.join(releaseDir, file), `${file} fixture`);
@@ -211,7 +211,7 @@ test("build validation rejects a different approved SHA or changed artifact", (t
     provenancePath,
   });
   assert.ok(errors.some((error) => error.includes("must equal expected SHA")));
-  fs.appendFileSync(path.join(fixture.releaseDir, "ADE-1.2.3-win-x64.exe"), "changed");
+  fs.appendFileSync(path.join(fixture.releaseDir, "DAEX-1.2.3-win-x64.exe"), "changed");
   errors = validateManifest(fixture.manifest, {
     inventory,
     provenance,

@@ -190,7 +190,7 @@ export function serveHomeCommand(port: number): string {
   const script = `
 import glob, gzip, http.server, os, subprocess, tempfile, threading, zlib
 HOME = "/home/node"
-EXCLUDE = ["./.ade", "./.docker-data", "./.cache/ms-playwright", "*/.ade/secrets/sync-site-id", "*/.ade/sock"]
+EXCLUDE = ["./.ade", "./.daex", "./.docker-data", "./.cache/ms-playwright", "*/.ade/secrets/sync-site-id", "*/.ade/sock", "*/.daex/secrets/sync-site-id", "*/.daex/sock"]
 HISTORY_MAX_BYTES = ${MOVE_AGENT_HISTORY_MAX_BYTES}
 
 def real_dir(path):

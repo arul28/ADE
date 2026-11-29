@@ -11,6 +11,7 @@ import {
 import { ToolError } from "./errors";
 import { toolsLoggerInstalled, warnTools } from "./toolsLog";
 import { BRAND } from "../../../../desktop/src/shared/brand";
+import { resolveDefaultAdeHome } from "../../../../desktop/src/shared/adeDirNames";
 
 /**
  * The tools cache is only ever populated for a target the ADE runtime itself
@@ -86,13 +87,13 @@ export function resolveMachineToolsRoot(
   return resolveToolsRootLayout(env, platform).primary;
 }
 
-/** The per-user tools cache: `~/.ade/tools`, or `%LOCALAPPDATA%\ADE\tools` on Windows. */
+/** The per-user tools cache: `~/.daex/tools` (`~/.ade/tools` until it moves), or `%LOCALAPPDATA%\ADE\tools` on Windows. */
 function homeToolsRoot(env: NodeJS.ProcessEnv, platform: NodeJS.Platform): string {
   if (platform === "win32") {
     const localAppData = env.LOCALAPPDATA?.trim() || path.win32.join(homeDir(env, platform), "AppData", "Local");
     return path.win32.join(localAppData, "ADE", "tools");
   }
-  return path.join(homeDir(env, platform), ".ade", "tools");
+  return path.join(resolveDefaultAdeHome(null, homeDir(env, platform)), "tools");
 }
 
 /**

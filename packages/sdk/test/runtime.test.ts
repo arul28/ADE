@@ -45,6 +45,8 @@ function writeFakeRuntimePackage(options: {
   version?: string;
   withBinary?: boolean;
   withNodeModules?: boolean;
+  /** The package name; defaults to the `@daex-dev` one. */
+  packageName?: string;
 }): string {
   const {
     parentDir,
@@ -54,7 +56,7 @@ function writeFakeRuntimePackage(options: {
     withBinary = true,
     withNodeModules = true,
   } = options;
-  const packageName = bundledRuntimePackageName(target);
+  const packageName = options.packageName ?? bundledRuntimePackageName(target);
   const packageRoot = path.join(parentDir, "node_modules", packageName);
   fs.mkdirSync(packageRoot, { recursive: true });
   fs.writeFileSync(
@@ -100,9 +102,27 @@ describe("resolveBundledRuntime", () => {
       binaryPath: path.join(packageRoot, "bin", "ade"),
       runtimeRoot: path.join(packageRoot, "native"),
       nodeModulesPath: path.join(packageRoot, "native", "node_modules"),
-      packageName: "@ade-dev/runtime-darwin-arm64",
+      packageName: "@daex-dev/runtime-darwin-arm64",
       version: "9.9.9",
     });
+  });
+
+  // An app that still installs the package under its pre-DAEX name keeps working.
+  it.each([
+    { label: "only @ade-dev is installed", names: ["@ade-dev/runtime-darwin-arm64"], expected: "@ade-dev/runtime-darwin-arm64" },
+    {
+      label: "both are installed",
+      names: ["@ade-dev/runtime-darwin-arm64", "@daex-dev/runtime-darwin-arm64"],
+      expected: "@daex-dev/runtime-darwin-arm64",
+    },
+  ])("finds the runtime package when $label", ({ names, expected }) => {
+    const dir = makeTempDir();
+    for (const packageName of names) {
+      writeFakeRuntimePackage({ parentDir: dir, target: "darwin-arm64", packageName });
+    }
+    const resolved = resolveBundledRuntime({ resolveFrom: dir, platform: "darwin", arch: "arm64" });
+    expect(resolved?.packageName).toBe(expected);
+    expect(resolved?.binaryPath).toBe(path.join(dir, "node_modules", ...expected.split("/"), "bin", "ade"));
   });
 
   it("names ade.exe on Windows", () => {
@@ -320,10 +340,10 @@ describe("resolveBinary resolution order", () => {
     const error = await resolve({ allowDownload: false }).catch((caught: unknown) => caught);
     const message = (error as AdeError).message;
     expect(message).toContain("no binaryPath was supplied");
-    expect(message).toContain("no @ade-dev/runtime-* platform package is installed");
+    expect(message).toContain("no @daex-dev/runtime-* (or @ade-dev/runtime-*) platform package is installed");
     expect(message).toContain("no previous download is cached");
     expect(message).toContain("neither `daex` nor `ade` was found on PATH");
-    expect(message).toContain("@ade-dev/runtime-darwin-arm64");
+    expect(message).toContain("@daex-dev/runtime-darwin-arm64");
   });
 
   it("still downloads with allowDownload unset, preserving 0.1.x behavior", async () => {

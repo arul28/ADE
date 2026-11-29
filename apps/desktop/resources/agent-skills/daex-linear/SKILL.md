@@ -33,11 +33,11 @@ workspace, and it keeps the issue's DAEX links and sync state consistent.
 
 When DAEX attaches an issue to your session it injects two environment variables:
 
-- `ADE_LINEAR_ISSUE_IDS` — comma-separated identifiers of every attached issue,
+- `DAEX_LINEAR_ISSUE_IDS` — comma-separated identifiers of every attached issue,
   e.g. `ENG-431,ENG-440`. The first one is your primary issue.
-- `ADE_LINEAR_CONTEXT_FILE` — absolute path to a JSON file describing the
+- `DAEX_LINEAR_CONTEXT_FILE` — absolute path to a JSON file describing the
   attached issues. Read it for title, state, URL, and team before you act.
-- `ADE_CHAT_SESSION_ID` — your session id (used by the `--this-session` flag).
+- `DAEX_CHAT_SESSION_ID` — your session id (used by the `--this-session` flag).
 
 The context file looks like:
 
@@ -67,7 +67,7 @@ identifier (e.g. `ENG-431`) to the read/write commands below, or check
 
 The attached-issue commands default to your session's first attached issue when
 you omit the id (precedence: `--issue-id <id>` flag → leading positional →
-`$ADE_LINEAR_ISSUE_IDS`). So inside a tracked session you can drop the id.
+`$DAEX_LINEAR_ISSUE_IDS`). So inside a tracked session you can drop the id.
 
 ```bash
 daex linear issues --text                         # list issues attached to this session
@@ -178,4 +178,4 @@ Done/In Review convention.
 
 Run `daex help linear` for the full flag set, or `daex linear --help`. If `daex` is
 not on PATH, see the **daex-cli-control-plane** skill for the fallback resolution
-order (`$ADE_CLI_PATH`, `$ADE_CLI_BIN_DIR/ade`, or `node apps/ade-cli/dist/cli.cjs`).
+order (`$DAEX_CLI_PATH`, `$DAEX_CLI_BIN_DIR/ade`, or `node apps/ade-cli/dist/cli.cjs`).

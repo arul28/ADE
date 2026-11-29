@@ -8886,7 +8886,7 @@ describe("ptyService", () => {
       const { service } = createHarness();
       const snapshotPath = path.join(
         "/tmp/test-project",
-        ".ade",
+        ".daex",
         "cache",
         "terminal-snapshots",
         "ended-session.json",

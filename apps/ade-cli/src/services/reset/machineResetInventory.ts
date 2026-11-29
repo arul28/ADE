@@ -14,6 +14,7 @@ import {
 } from "../../../../desktop/src/shared/types/machineReset";
 import { BRAND } from "../../../../desktop/src/shared/brand";
 import { ADE_CLI_COMMAND_NAMES } from "../../../../desktop/src/shared/cliCommandNames";
+import { ADE_DIR_NAMES, currentProjectAdeDir } from "../../../../desktop/src/shared/adeDirNames";
 
 /**
  * What the hard reset finds on a machine, and the plan it shows: every ADE
@@ -238,7 +239,8 @@ export function uniquePaths(paths: Iterable<string>): string[] {
 }
 
 export function adeHomeCandidates(deps: MachineResetDeps): string[] {
-  const homes = CHANNEL_SUFFIXES.map((suffix) => path.join(deps.homeDir, `.ade${suffix}`));
+  // Both home folder names: a home that moved is `.daex`, with `.ade` a link to it.
+  const homes = CHANNEL_SUFFIXES.flatMap((suffix) => [path.join(deps.homeDir, `.daex${suffix}`), path.join(deps.homeDir, `.ade${suffix}`)]);
   const explicit = deps.env.ADE_HOME?.trim();
   if (explicit) homes.push(explicit);
   return uniquePaths(homes).filter(isDirectory);
@@ -390,10 +392,11 @@ export function inventoryLanes(deps: MachineResetDeps, rootPath: string, adeDir:
 
 function inventoryProjects(deps: MachineResetDeps, roots: string[], adeHomes: string[]): ProjectTarget[] {
   return roots.flatMap((rootPath) => {
-    const adeDir = path.join(rootPath, ".ade");
-    // The machine home lives at `<home>/.ade`; a project registered at the
-    // home folder must not turn the machine home into "project data".
-    if (adeHomes.includes(path.resolve(adeDir))) return [];
+    const adeDir = currentProjectAdeDir(rootPath);
+    // The machine home lives at `<home>/.daex` (or `.ade`); a project
+    // registered at the home folder must not turn the machine home into
+    // "project data", under either name.
+    if (ADE_DIR_NAMES.some((name) => adeHomes.includes(path.resolve(rootPath, name)))) return [];
     const projectExists = isDirectory(rootPath);
     const isGitRepo = projectExists && exists(path.join(rootPath, ".git"));
     return [{
@@ -743,7 +746,7 @@ export function findAdeAncestor(deps: MachineResetDeps, options: { allowPid?: nu
 function describeMachinePath(target: string, deps: MachineResetDeps): string {
   const name = path.basename(target);
   if (target.startsWith(deps.tmpDir)) return "Temporary file";
-  if (/^\.ade/.test(name) && path.dirname(target) === deps.homeDir) return `${BRAND.NAME}'s data folder`;
+  if (/^\.(?:daex|ade)/.test(name) && path.dirname(target) === deps.homeDir) return `${BRAND.NAME}'s data folder`;
   if (name.endsWith(".plist")) return "Settings file";
   if (target.includes(`${path.sep}.claude${path.sep}`) || target.includes(`${path.sep}.cursor${path.sep}`)) {
     return "Coding-agent data for a lane";

@@ -54,7 +54,7 @@ A new device has no sign-ins, so the app starts at its first-run state.
   off and loses only the apps DAEX installed. DAEX never deletes a simulator it
   did not create.
 - A DAEX device that nothing uses for 30 minutes is powered off, extras too
-  (`ADE_APPLE_IDLE_POWER_OFF_MINUTES` in DAEX's environment changes the
+  (`DAEX_APPLE_IDLE_POWER_OFF_MINUTES` in DAEX's environment changes the
   minutes; `0` turns it off). Every command that names a device counts as
   use, and so do a boot or an app install outside DAEX (a raw `simctl boot` or
   `simctl install`) and a device still booting. Prefer `apple install

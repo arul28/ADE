@@ -1,3 +1,7 @@
+// MUST stay the first import: folds DAEX_* env vars into the ADE_* names the
+// code reads, before any module reads one at load time (shared/envAliases.ts).
+import "../shared/envAliasesInit";
+import { describeDaexEnvAliasConflicts, takeDaexEnvAliasConflicts } from "../shared/envAliases";
 import { closeAllCloudPhoneViews } from "./services/adeCloud/registerCloudPhoneViewIpc";
 import { isCloudPhoneViewWindow } from "./services/adeCloud/cloudPhoneViewHost";
 import { stripInheritedProviderHomeEnv, stripParentClaudeSessionEnv } from "../shared/parentAgentEnv";
@@ -619,6 +623,7 @@ import { cleanupStaleTempArtifacts } from "./services/runtime/tempCleanupService
 import type { Logger } from "./services/logging/logger";
 import { resolveDesktopUserDataPath, resolveElectronAppDataPath } from "./desktopUserDataPath";
 import { createWebhookRemoteSource } from "./services/automations/webhookAutomationFactory";
+import { resolveDefaultAdeHome } from "../shared/adeDirNames";
 
 /**
  * ADE's own windows: every BrowserWindow but the hidden offscreen ones that
@@ -792,7 +797,7 @@ configureDesktopUserDataPath();
       channel: normalizeAdePackageChannel(process.env.ADE_PACKAGE_CHANNEL),
       platform: process.platform,
       userDataPath: app.getPath("userData"),
-      adeHome: process.env.ADE_HOME?.trim() || path.join(os.homedir(), ".ade"),
+      adeHome: process.env.ADE_HOME?.trim() || resolveDefaultAdeHome(null),
     })
     : null;
   if (safeStorageKeyName && safeStorageKeyName !== app.getName()) app.setName(safeStorageKeyName);
@@ -2796,6 +2801,8 @@ app.whenReady().then(async () => {
   const mobileSyncHandoffLeaseTimers = new Map<string, ReturnType<typeof setTimeout>>();
   const mobileSyncPreparationPromises = new Map<string, Promise<SyncProjectSwitchResultPayload>>();
   const localRuntimeLogger = createFileLogger(path.join(app.getPath("userData"), "local-runtime.jsonl"));
+  const envAliasConflicts = describeDaexEnvAliasConflicts(takeDaexEnvAliasConflicts());
+  if (envAliasConflicts) localRuntimeLogger.warn("env.daex_alias_conflict", { detail: envAliasConflicts });
   /**
    * The signed-in account owner, once there is an auth service to ask.
    *
@@ -6327,12 +6334,12 @@ app.whenReady().then(async () => {
       seat: process.platform === "win32"
         ? createWindowsDesktopSeatAdapter({
           logger: macDesktopLogger,
-          adeHome: process.env.ADE_HOME?.trim() || path.join(os.homedir(), ".ade"),
+          adeHome: process.env.ADE_HOME?.trim() || resolveDefaultAdeHome(null),
         })
         : process.platform === "linux"
           ? createLinuxDesktopSeatAdapter({
             logger: macDesktopLogger,
-            adeHome: process.env.ADE_HOME?.trim() || path.join(os.homedir(), ".ade"),
+            adeHome: process.env.ADE_HOME?.trim() || resolveDefaultAdeHome(null),
           })
           : null,
       adeHome: process.env.ADE_HOME?.trim() || null,

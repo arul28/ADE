@@ -821,7 +821,7 @@ describe("ADE CLI", () => {
       source: "refresh_token",
     }, { text: true } as any, "account-token");
     expect(tokenOutput.match(/refresh-token-once/g)).toHaveLength(1);
-    expect(tokenOutput).toContain("ADE_ACCOUNT_TOKEN");
+    expect(tokenOutput).toContain("DAEX_ACCOUNT_TOKEN");
     expect(tokenOutput).toContain("secret manager");
 
     const rejectedMachineDirectory = formatOutput({
@@ -7735,7 +7735,7 @@ describe("ADE CLI", () => {
         caught = error;
       }
       expect(caught).toBeInstanceOf(Error);
-      expect((caught as Error).message).toBe("ADE_ACCOUNT_TOKEN is expired or invalid.");
+      expect((caught as Error).message).toBe("DAEX_ACCOUNT_TOKEN is expired or invalid.");
       expect(JSON.stringify(caught)).not.toContain(expiredToken);
       expect(requests.filter((request) => request.method === "account.call")).toEqual([
         { method: "account.call", params: { action: "status", args: {} } },
@@ -7800,7 +7800,7 @@ describe("ADE CLI", () => {
         { method: "account.call", params: { action: "status", args: {} } },
       ]);
       expect(stderrWrite.mock.calls.flat().join("")).toContain(
-        "Using ADE_ACCOUNT_TOKEN; no interactive sign-in is required.",
+        "Using DAEX_ACCOUNT_TOKEN; no interactive sign-in is required.",
       );
     } finally {
       stderrWrite.mockRestore();
@@ -9952,7 +9952,7 @@ describe("ADE CLI", () => {
 
       const args = plan.steps[0]?.params?.arguments as Record<string, unknown>;
       expect(args.callerRoot).toBe(path.resolve("/repo/.ade/worktrees/lane-9"));
-      expect(args.callerRootSource).toBe("env ADE_WORKSPACE_ROOT");
+      expect(args.callerRootSource).toBe("env DAEX_WORKSPACE_ROOT");
     });
 
     it("lets the runtime resolve the worktree when only ADE_LANE_ID is set", () => {
@@ -9967,7 +9967,7 @@ describe("ADE CLI", () => {
       const args = plan.steps[0]?.params?.arguments as Record<string, unknown>;
       expect(args.callerRoot).toBeUndefined();
       expect(args.callerRootSource).toBe(
-        "env ADE_LANE_ID=lane-9 (runtime-resolved lane worktree)",
+        "env DAEX_LANE_ID=lane-9 (runtime-resolved lane worktree)",
       );
     });
   });
@@ -12036,7 +12036,7 @@ describe("ADE CLI", () => {
     try {
       expect(() =>
         buildCliPlan(["linear", "attach", "--this-session", "--issue-id", "ENG-1"]),
-      ).toThrow(/ADE_CHAT_SESSION_ID/);
+      ).toThrow(/DAEX_CHAT_SESSION_ID/);
     } finally {
       if (prev !== undefined) process.env.ADE_CHAT_SESSION_ID = prev;
     }

@@ -143,14 +143,53 @@ export async function fetchReleaseManifestJson(
   return await response.json();
 }
 
-/** Canonical published asset name for a runtime binary, e.g. `ade-linux-arm64`. */
-export function runtimeBinaryAssetName(target: string): string {
+/**
+ * The runtime binary's file name as the build makes it and as the desktop app
+ * bundles it (`resources/runtime/ade-<target>`), e.g. `ade-linux-arm64`. Not a
+ * download name: releases publish it as {@link runtimeBinaryAssetName}.
+ */
+export function bundledRuntimeBinaryFileName(target: string): string {
   return `ade-${target}${target.startsWith("win32-") ? ".exe" : ""}`;
 }
 
-/** Canonical published asset name for a runtime's native dependency bundle. */
-export function runtimeNativeArchiveAssetName(target: string): string {
+/** The native dependency bundle's file name beside {@link bundledRuntimeBinaryFileName}. */
+export function bundledRuntimeNativeArchiveFileName(target: string): string {
   return `ade-${target}.native.tar.gz`;
+}
+
+/** Published asset name for a runtime binary, e.g. `daex-linux-arm64`. */
+export function runtimeBinaryAssetName(target: string): string {
+  return `daex-${target}${target.startsWith("win32-") ? ".exe" : ""}`;
+}
+
+/** Published asset name for a runtime's native dependency bundle. */
+export function runtimeNativeArchiveAssetName(target: string): string {
+  return `daex-${target}.native.tar.gz`;
+}
+
+export type RuntimeReleaseAssetNames = { binary: string; nativeArchive: string };
+
+/**
+ * The runtime asset names to download from a release, read from the names its
+ * SHA256SUMS lists: the DAEX names, else the ADE names every release before
+ * them published (`ade-<target>`). A release with neither gets the DAEX names,
+ * so the checksum error that follows names what is missing.
+ *
+ * DAEX-WINDOW: releases publish both names during the window. When it ends,
+ * keep the ADE branch only for `--version` installs of an older release, or
+ * drop it with them.
+ */
+export function pickRuntimeReleaseAssetNames(
+  sums: ReadonlyMap<string, string>,
+  target: string,
+): RuntimeReleaseAssetNames {
+  const current = { binary: runtimeBinaryAssetName(target), nativeArchive: runtimeNativeArchiveAssetName(target) };
+  if (sums.has(current.binary)) return current;
+  const legacy = {
+    binary: bundledRuntimeBinaryFileName(target),
+    nativeArchive: bundledRuntimeNativeArchiveFileName(target),
+  };
+  return sums.has(legacy.binary) ? legacy : current;
 }
 
 function resolveDownloadModule(url: string): typeof https | typeof http {

@@ -251,6 +251,7 @@ import {
   type ClaudeResetCredits,
 } from "./claudeResetCredits";
 import { BRAND } from "../../../shared/brand";
+import { resolveDefaultAdeHome } from "../../../shared/adeDirNames";
 
 // ── Constants ────────────────────────────────────────────────────
 
@@ -328,7 +329,7 @@ const USAGE_SNAPSHOT_CACHE_VERSION = 7;
 const USAGE_SNAPSHOT_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 const machineAdeHome = process.env.ADE_HOME?.trim();
 const USAGE_SNAPSHOT_CACHE_PATH = path.join(
-  machineAdeHome ? path.resolve(machineAdeHome) : path.join(os.homedir(), ".ade"),
+  machineAdeHome ? path.resolve(machineAdeHome) : resolveDefaultAdeHome(null),
   "cache",
   "usage-snapshot.json",
 );
@@ -653,7 +654,7 @@ async function captureClaudeCliUsage(logger: Logger, configHome?: string): Promi
     ...(configHome ? { [PROVIDER_INSTANCE_ENV_KEY.claude]: configHome } : {}),
   };
   const invocation = resolveCliSpawnInvocation(resolved.path, [], env);
-  const cwd = path.join(os.homedir(), ".ade", "cache", "claude-usage-probe");
+  const cwd = path.join(resolveDefaultAdeHome(null), "cache", "claude-usage-probe");
   await fs.promises.mkdir(cwd, { recursive: true });
 
   return await new Promise<string>((resolve, reject) => {

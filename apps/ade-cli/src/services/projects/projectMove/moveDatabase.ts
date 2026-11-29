@@ -5,6 +5,7 @@ import { resolveCrsqliteExtensionPath } from "../../../../../desktop/src/main/se
 import { hasColumn, hasTable, loadNodeSqlite } from "../../../../../desktop/src/main/services/projects/readOnlySqlite";
 import { remapUnderRoot } from "./moveGitLinks";
 import { BRAND } from "../../../../../desktop/src/shared/brand";
+import { resolveProjectAdeDir } from "../../../../../desktop/src/shared/adeDirNames";
 
 /**
  * Every column that stores a path under the project. Synced tables first,
@@ -49,7 +50,7 @@ function escapeRegExp(value: string): string {
 }
 
 export function projectDatabasePath(root: string): string {
-  return path.join(root, ".ade", "ade.db");
+  return path.join(resolveProjectAdeDir(root), "ade.db");
 }
 
 /**

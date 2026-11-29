@@ -19,7 +19,7 @@ export function ProductionAutomationsComingSoon() {
           <div>
             <h1 className="text-[26px] font-semibold leading-tight text-fg">Automations are disabled on this build.</h1>
             <p className="mt-3 max-w-[58ch] text-[13px] leading-6 text-muted-fg/75">
-              This runtime was started with ADE_DISABLE_AUTOMATIONS set, so automation rules, webhook ingress, and agent
+              This runtime was started with DAEX_DISABLE_AUTOMATIONS set, so automation rules, webhook ingress, and agent
               automation commands are switched off. Unset the flag and restart {BRAND.NAME} to turn them back on.
             </p>
           </div>

@@ -1,4 +1,5 @@
 import path from "node:path";
+import { resolveProjectAdeDir } from "./adeDirNames";
 import { resolveAdeRuntimeIpcPath } from "./adeRuntimeIpc";
 
 export type AdePathEntryDefinition = {
@@ -75,7 +76,8 @@ const _layoutCache = new Map<string, AdeLayoutPaths>();
 export function resolveAdeLayout(projectRoot: string): AdeLayoutPaths {
   const cached = _layoutCache.get(projectRoot);
   if (cached) return cached;
-  const adeDir = path.join(projectRoot, ".ade");
+  // `.daex`, or `.ade` until the project's folder moves (adeDirNames.ts).
+  const adeDir = resolveProjectAdeDir(projectRoot);
   const cacheDir = path.join(adeDir, "cache");
   const tmpDir = path.join(cacheDir, "tmp");
   const artifactsDir = path.join(adeDir, "artifacts");
@@ -135,15 +137,20 @@ export function resolveAdeLayout(projectRoot: string): AdeLayoutPaths {
   return result;
 }
 
+/** Forget remembered layouts, after a project's data folder moved (`adeDirMigration.ts`). */
+export function forgetResolvedAdeLayouts(): void {
+  _layoutCache.clear();
+}
+
 /**
- * The empty placeholder files ADE writes under `.ade/` so git keeps the shared
- * folders, relative to `.ade/` with forward slashes.
+ * The empty placeholder files DAEX writes under `.daex/` so git keeps the shared
+ * folders, relative to `.daex/` with forward slashes.
  */
 export const ADE_TRACKED_PLACEHOLDER_PATHS = ["templates/.gitkeep", "skills/.gitkeep"] as const;
 
 /**
- * The files ADE itself writes under `.ade/` when it opens a project, that git
- * can show as untracked, with the exact content ADE writes. A file at one of
+ * The files DAEX itself writes under `.daex/` when it opens a project, that git
+ * can show as untracked, with the exact content DAEX writes. A file at one of
  * these paths with other content was changed by a person.
  */
 export function adeScaffoldFileContents(): ReadonlyMap<string, string> {
@@ -153,6 +160,13 @@ export function adeScaffoldFileContents(): ReadonlyMap<string, string> {
   ]);
 }
 
+/**
+ * The data folder's `.gitignore`. Its text stays byte for byte what every
+ * earlier build wrote (old brand name included): `adeScaffoldFileContents`
+ * compares it to tell DAEX's file from a person's edit, and older builds
+ * rewrite any other text, so a change would show as a modified file in every
+ * repository. The same file serves `.daex/` and `.ade/`.
+ */
 export function buildAdeGitignore(): string {
   return [
     "# ADE ignores local runtime state by default.",

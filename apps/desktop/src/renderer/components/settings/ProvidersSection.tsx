@@ -683,7 +683,7 @@ function MachineProvidersSection({
   const apiKeyStoreNotice = useMemo((): { tone: "warning" | "info"; message: string } | null => {
     const warning = (message: string) => ({ tone: "warning" as const, message });
     if (status?.apiKeyStore?.legacyPlaintextDetected) {
-      return warning(`Legacy plaintext API keys were detected in .ade/secrets/api-keys.json. ${BRAND.NAME} now uses encrypted safeStorage, and plaintext keys are no longer loaded. Re-enter any keys you still need.`);
+      return warning(`Legacy plaintext API keys were detected in .daex/secrets/api-keys.json. ${BRAND.NAME} now uses encrypted safeStorage, and plaintext keys are no longer loaded. Re-enter any keys you still need.`);
     }
     if (status?.apiKeyStore?.macosKeychainError) {
       return warning(status.apiKeyStore.macosKeychainError);

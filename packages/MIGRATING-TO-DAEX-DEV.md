@@ -13,8 +13,24 @@ The code is the same apart from the rename. Every `Ade*` export (`createAdeChat`
 alias of its `DAEX*` name, so code written against `@ade-dev` only has to change
 its import specifiers.
 
-The runtime platform packages (`@ade-dev/runtime`, `@ade-dev/runtime-*`) keep
-their names for now: the SDK resolves them by that name. Do not deprecate them.
+The runtime platform packages move too, from the first release built with the
+DAEX names on:
+
+| Old name (deprecated) | New name |
+| --- | --- |
+| `@ade-dev/runtime` | `@daex-dev/runtime` |
+| `@ade-dev/runtime-darwin-arm64` | `@daex-dev/runtime-darwin-arm64` |
+| `@ade-dev/runtime-darwin-x64` | `@daex-dev/runtime-darwin-x64` |
+| `@ade-dev/runtime-linux-x64` | `@daex-dev/runtime-linux-x64` |
+| `@ade-dev/runtime-linux-arm64` | `@daex-dev/runtime-linux-arm64` |
+| `@ade-dev/runtime-win32-x64` | `@daex-dev/runtime-win32-x64` |
+
+The SDK looks for `@daex-dev/runtime-<target>` first and then for
+`@ade-dev/runtime-<target>`, so an app that still installs the old package
+keeps working. Change `npm install @ade-dev/runtime` to
+`npm install @daex-dev/runtime`, and any `node_modules/@ade-dev/runtime-…`
+path in your bundler config. The package layout is the same (`bin/ade[.exe]`,
+`native/`, `signing/`). The npm owner steps are in **Runtime packages** below.
 
 The CTO's in-process MCP server is now `daex-cto` (Claude tools
 `mcp__daex-cto__<tool>`, Codex namespace `daex_cto`). A permission policy that
@@ -182,3 +198,94 @@ npm view @ade-dev/chat-ui deprecated
 ```
 
 To undo a deprecation, run the same command with an empty message (`""`).
+
+## Runtime packages: `@ade-dev/runtime*` to `@daex-dev/runtime*`
+
+`publish-runtime-packages.yml` builds the six `@daex-dev/runtime*` packages
+when a stable release goes public. npm adds a trusted publisher only to a
+package that already exists, and in trusted-publishing mode the workflow
+refuses a package npm has never seen. So the owner publishes the first version
+of each of the six names once, from a released build, then hands the rest to
+CI. Do these steps after the first stable release built with the DAEX names is
+public (its assets include `daex-darwin-arm64` and `SHA256SUMS` lists it).
+
+### 1. Publish the first `@daex-dev/runtime*` versions
+
+The `@daex-dev` scope and a token come from step 1 above. Run this on macOS or
+Linux, not Windows: npm records no execute bit from a Windows pack, and the
+build script refuses to make a darwin or linux package there.
+
+```bash
+set -euo pipefail
+TAG=v1.2.139          # the first stable release with daex-* runtime assets
+VERSION="${TAG#v}"
+cd "$(git rev-parse --show-toplevel)"
+git checkout --detach "$TAG"
+WORK="$(mktemp -d)"
+gh release download "$TAG" --repo arul28/DAEX --dir "$WORK/assets" \
+  --pattern 'daex-*' --pattern 'SHA256SUMS'
+(cd "$WORK/assets" && grep -E '  daex-' SHA256SUMS | sha256sum -c -)   # shasum -a 256 -c - on macOS
+node apps/ade-cli/scripts/build-runtime-npm-packages.mjs \
+  --artifacts-dir "$WORK/assets" --version "$VERSION" --out-dir "$WORK/packages"
+for DIR in "$WORK"/packages/runtime-*/; do
+  node apps/ade-cli/scripts/verify-runtime-package-contents.mjs "$DIR"
+done
+
+npm login                                  # an owner of the @daex-dev org
+# The platform packages first, the meta package last: it names the five as
+# optionalDependencies. npm asks for a one-time password on each publish;
+# pass it with --otp=<code>.
+for DIR in "$WORK"/packages/runtime-*/; do
+  (cd "$DIR" && npm publish --access public --otp=<code>)
+done
+(cd "$WORK/packages/runtime" && npm publish --access public --otp=<code>)
+git checkout -                             # back to your branch
+```
+
+Check all six are live:
+
+```bash
+for p in runtime runtime-darwin-arm64 runtime-darwin-x64 runtime-linux-x64 runtime-linux-arm64 runtime-win32-x64; do
+  npm view "@daex-dev/$p@$VERSION" version
+done
+```
+
+### 2. Switch the runtime workflow to trusted publishing
+
+For each of the six `@daex-dev/runtime*` packages, on npmjs.com open the
+package, **Settings**, **Trusted Publisher**, GitHub Actions: repository
+`arul28/DAEX`, workflow `publish-runtime-packages.yml`. Then:
+
+```bash
+gh variable set RUNTIME_TRUSTED_PUBLISHING --repo arul28/DAEX --body true
+```
+
+Every later stable release publishes the six packages from CI. If CI already
+ran for the first release and failed on the missing packages, re-run it for
+that tag after step 1; it skips versions that exist:
+
+```bash
+gh workflow run publish-runtime-packages.yml --repo arul28/DAEX -f tag="$TAG" -f confirm=publish
+```
+
+### 3. Deprecate `@ade-dev/runtime*`
+
+Only after step 1: the deprecation message points at packages that must
+already exist. Deprecate every version of all six (`@*` covers them all):
+
+```bash
+npm deprecate "@ade-dev/runtime@*" "Renamed to @daex-dev/runtime. Install @daex-dev/runtime; @daex-dev/sdk finds it automatically."
+for t in darwin-arm64 darwin-x64 linux-x64 linux-arm64 win32-x64; do
+  npm deprecate "@ade-dev/runtime-$t@*" "Renamed to @daex-dev/runtime-$t. Install @daex-dev/runtime instead."
+done
+```
+
+npm asks for a one-time password; add `--otp=<code>` to each command. Check:
+
+```bash
+npm view @ade-dev/runtime deprecated
+npm view @ade-dev/runtime-win32-x64 deprecated
+```
+
+Nothing is unpublished: apps with an `@ade-dev/runtime*` lockfile still
+install, print the notice, and the SDK still finds the package.

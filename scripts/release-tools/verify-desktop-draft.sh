@@ -16,9 +16,15 @@ assets="$(gh release view "v$V" --repo "$REPO" --json assets --jq '.assets[] | "
 has() { echo "$assets" | awk '{print $1}' | grep -qx "$1"; }
 
 gate="$(gh variable get ADE_WINDOWS_PUBLIC_RELEASE_ENABLED --repo "$REPO" 2>/dev/null || echo unset)"
-required="ADE-$V-arm64.dmg ADE-$V-arm64.zip ADE-$V-x64.dmg ADE-$V-x64.zip latest-mac.yml install.sh SHA256SUMS release-manifest.json"
-for t in darwin-arm64 darwin-x64 linux-arm64 linux-x64; do required="$required ade-$t ade-$t.native.tar.gz"; done
-win="ADE-$V-win-x64.exe ADE-$V-win-x64.exe.blockmap latest.yml install.ps1 ade-win32-x64.exe ade-win32-x64.native.tar.gz"
+required="DAEX-$V-arm64.dmg DAEX-$V-arm64.zip DAEX-$V-x64.dmg DAEX-$V-x64.zip latest-mac.yml install.sh SHA256SUMS release-manifest.json"
+# The runtime is published as daex-<target> and, for released brains, SDKs,
+# cloud images and install scripts that ask for the old name, as ade-<target>
+# (same bytes).
+# DAEX-WINDOW: drop the ade-* names here when release-publish.yml stops publishing them.
+for t in darwin-arm64 darwin-x64 linux-arm64 linux-x64; do
+  required="$required daex-$t daex-$t.native.tar.gz ade-$t ade-$t.native.tar.gz"
+done
+win="DAEX-$V-win-x64.exe DAEX-$V-win-x64.exe.blockmap latest.yml install.ps1 daex-win32-x64.exe daex-win32-x64.native.tar.gz ade-win32-x64.exe ade-win32-x64.native.tar.gz"
 [ "$gate" = 1 ] && required="$required $win"
 for a in $required; do has "$a" || bad "missing asset $a"; done
 
@@ -41,8 +47,8 @@ fi
 mac_refs="$(grep -E '^\s*(- )?(url|path):' "$DIR/latest-mac.yml" | awk '{print $NF}' | sort -u)"
 # A here-string, not a pipe: under pipefail, a SIGPIPE here would hide the fault.
 grep -q universal <<< "$mac_refs" && bad "latest-mac.yml references a universal ZIP"
-echo "$mac_refs" | grep -q "ADE-$V-arm64.zip" || bad "latest-mac.yml does not reference the arm64 ZIP"
-echo "$mac_refs" | grep -q "ADE-$V-x64.zip" || bad "latest-mac.yml does not reference the x64 ZIP"
+echo "$mac_refs" | grep -q "DAEX-$V-arm64.zip" || bad "latest-mac.yml does not reference the arm64 ZIP"
+echo "$mac_refs" | grep -q "DAEX-$V-x64.zip" || bad "latest-mac.yml does not reference the x64 ZIP"
 for r in $mac_refs; do has "$r" || bad "latest-mac.yml references missing $r"; done
 if [ "$gate" = 1 ]; then
   for r in $(grep -E '^\s*(- )?(url|path):' "$DIR/latest.yml" | awk '{print $NF}' | sort -u); do

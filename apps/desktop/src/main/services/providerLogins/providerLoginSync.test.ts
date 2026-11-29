@@ -493,7 +493,7 @@ describe("provider login renewal: the owner renews, nobody else overwrites", () 
     const { loadNodeSqlite } = await import("../projects/readOnlySqlite");
     const { setOpenCodeCredentialWriter } = await import("./providerLoginApply");
     const { DatabaseSync } = loadNodeSqlite();
-    const storeOf = (home: string) => path.join(home, ".ade", "opencode-runtime", "xdg-v1", "data", "opencode", "opencode.db");
+    const storeOf = (home: string) => path.join(home, ".daex", "opencode-runtime", "xdg-v1", "data", "opencode", "opencode.db");
     const openStore = (dbPath: string) => {
       fs.mkdirSync(path.dirname(dbPath), { recursive: true });
       const db = new DatabaseSync(dbPath);

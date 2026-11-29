@@ -476,7 +476,7 @@ restore" (fake per-key layout, both render paths).
 ### Chat thread scrolling and history (measured with `scripts/perf-chat-scroll.mjs`)
 
 Bench: launch the dev app with `daex app-control launch --command "NO_DEVTOOLS=1 node scripts/dev-desktop.mjs --auto"`
-(`dev.cjs` forwards `ADE_APP_CONTROL_DEBUG_FLAGS`; without them a window behind
+(`dev.cjs` forwards `DAEX_APP_CONTROL_DEBUG_FLAGS`; without them a window behind
 others stops painting and every frame metric reads 0), then
 `node scripts/perf-chat-scroll.mjs --port <cdp> --reload --park <small chat> --session <big chat> [--scenario wheel|top|idle]`.
 `--park` matters: Work reopens the last chat on reload, which pages its history

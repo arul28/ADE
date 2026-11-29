@@ -200,6 +200,7 @@ import {
   sqlAndroidLaneDeviceRepo,
 } from "../android/androidLaneRelease";
 import { BRAND } from "../../../shared/brand";
+import { resolveProjectAdeDir } from "../../../shared/adeDirNames";
 
 /** `simctl` for the Apple-device half of a lane delete. Nothing else shells out here. */
 const execFileAsync = promisify(execFileCallback);
@@ -4691,7 +4692,7 @@ export function createLaneService({
     token: string | null;
   };
   const leftoverWorktreeByLaneId = new Map<string, StoredLeftoverWorktree>();
-  const leftoverWorktreeFile = path.join(projectRoot, ".ade", "leftover-worktrees.json");
+  const leftoverWorktreeFile = path.join(resolveProjectAdeDir(projectRoot), "leftover-worktrees.json");
   const persistLeftoverWorktrees = () => {
     const payload: Record<string, StoredLeftoverWorktree> = {};
     for (const [laneId, leftover] of leftoverWorktreeByLaneId) payload[laneId] = leftover;

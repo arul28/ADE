@@ -4,6 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { BRAND } from "../../../../../desktop/src/shared/brand";
+import { currentProjectAdeDir } from "../../../../../desktop/src/shared/adeDirNames";
 
 const execFileAsync = promisify(execFile);
 
@@ -24,12 +25,16 @@ function findExclusions(keep: readonly string[], includeDependencies: boolean): 
     "(",
     ...(includeDependencies ? [] : ["(", "-name", "node_modules", "-type", "d", ...kept, ")", "-o"]),
     // The search index is a cache the brain may hold open; it is rebuilt.
-    "-path", "./.ade/cache/search-index.db",
-    "-o", "-path", "./.ade/cache/search-index.db-wal",
-    "-o", "-path", "./.ade/cache/search-index.db-shm",
-    "-o", "-path", "./.ade/ade.db",
-    "-o", "-path", "./.ade/ade.db-wal",
-    "-o", "-path", "./.ade/ade.db-shm",
+    // Both data folder names (the `.ade` link is copied as a link).
+    ...[".daex", ".ade"].flatMap((dataFolder, index) => [
+      ...(index === 0 ? [] : ["-o"]),
+      "-path", `./${dataFolder}/cache/search-index.db`,
+      "-o", "-path", `./${dataFolder}/cache/search-index.db-wal`,
+      "-o", "-path", `./${dataFolder}/cache/search-index.db-shm`,
+      "-o", "-path", `./${dataFolder}/ade.db`,
+      "-o", "-path", `./${dataFolder}/ade.db-wal`,
+      "-o", "-path", `./${dataFolder}/ade.db-shm`,
+    ]),
     "-o", "-type", "s",
     // Xcode's build folder for the Apple tools, in the main checkout and in
     // every lane: a rebuildable cache, and one that pins the old path
@@ -50,8 +55,9 @@ export const REBUILDABLE_DERIVED_DATA = ".ade/cache/ios-simulator/DerivedData";
 function rebuildableCacheDirs(root: string): string[] {
   const dirs = [path.join(root, REBUILDABLE_DERIVED_DATA)];
   try {
-    for (const lane of fs.readdirSync(path.join(root, ".ade", "worktrees"))) {
-      dirs.push(path.join(root, ".ade", "worktrees", lane, REBUILDABLE_DERIVED_DATA));
+    const worktreesDir = path.join(currentProjectAdeDir(root), "worktrees");
+    for (const lane of fs.readdirSync(worktreesDir)) {
+      dirs.push(path.join(worktreesDir, lane, REBUILDABLE_DERIVED_DATA));
     }
   } catch {
     // No lanes inside the project.

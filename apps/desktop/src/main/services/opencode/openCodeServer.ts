@@ -1,3 +1,4 @@
+import { withDaexEnvAliases } from "../../../shared/envAliases";
 import { markExpected } from "../../../shared/expectedError";
 import { spawn } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
@@ -537,7 +538,7 @@ function parseOpenCodeServerListenUrl(line: string): string | null {
 async function launchOpenCodeServer(args: OpenCodeServerLaunchArgs): Promise<OpenCodeServerInstance> {
   const launchSpec = buildOpenCodeServeLaunchSpec(args);
   const proc = spawn(launchSpec.executable, launchSpec.args, {
-    env: launchSpec.env,
+    env: withDaexEnvAliases({ ...launchSpec.env }),
     stdio: ["ignore", "pipe", "pipe"],
     windowsHide: true,
     windowsVerbatimArguments: launchSpec.windowsVerbatimArguments,

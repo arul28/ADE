@@ -131,7 +131,7 @@ function lastParagraph(text: string): string {
  * took ~600 ms per step on the main process at 50 KB).
  */
 function shortenWorktreePaths(text: string): string {
-  return text.replace(/(?<![^\s'"`])(?:[A-Za-z]:)?[^\s'"`]*?[\\/]\.ade[\\/]worktrees[\\/][^\\/\s'"`]+(?:[\\/]|(?=[\s'"`]|$))/g, "");
+  return text.replace(/(?<![^\s'"`])(?:[A-Za-z]:)?[^\s'"`]*?[\\/]\.(?:daex|ade)[\\/]worktrees[\\/][^\\/\s'"`]+(?:[\\/]|(?=[\s'"`]|$))/g, "");
 }
 
 /**
@@ -149,7 +149,7 @@ export function describeShellCommand(command: string, description = ""): string 
     if (!cd) break;
     // A cd into the lane is the agent's usual preamble; a cd into another checkout says which repository the command ran in.
     const target = cd[1]!.replace(/^["']|["']$/g, "");
-    if (/^(?:[\\/]|~|[A-Za-z]:|\.\.)/.test(target) && !/\.ade[\\/]worktrees[\\/]/.test(target)) break;
+    if (/^(?:[\\/]|~|[A-Za-z]:|\.\.)/.test(target) && !/\.(?:daex|ade)[\\/]worktrees[\\/]/.test(target)) break;
     text = text.slice(cd[0].length);
   }
   if (!text || /^cd(?:\s+(?:"[^"]*"|'[^']*'|\S+))?\s*$/.test(text)) {

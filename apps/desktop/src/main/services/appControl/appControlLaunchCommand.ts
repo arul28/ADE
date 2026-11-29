@@ -25,7 +25,8 @@ export function shellQuote(value: string): string {
 }
 
 export function commandForwardsAppControlDebug(command: string): boolean {
-  return /\{ADE_APP_CONTROL_DEBUG_FLAGS\}|\bADE_APP_CONTROL_(?:DEBUG_FLAGS|CDP_PORT|REMOTE_DEBUGGING_PORT)\b|--remote-debugging-port\b/.test(command);
+  // DAEX-WINDOW: drop the `ADE` spellings when envAliases.ts goes.
+  return /\{(?:DAEX|ADE)_APP_CONTROL_DEBUG_FLAGS\}|\b(?:DAEX|ADE)_APP_CONTROL_(?:DEBUG_FLAGS|CDP_PORT|REMOTE_DEBUGGING_PORT)\b|--remote-debugging-port\b/.test(command);
 }
 
 export function commandLooksLikePackageScriptLaunch(command: string): boolean {

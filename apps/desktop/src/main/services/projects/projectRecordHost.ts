@@ -12,6 +12,7 @@ import type { ProjectIcon } from "../../../shared/types";
 import { createFileNewLaneAccountStore, type NewLaneAccountStore } from "../lanes/newLaneSettingsStore";
 import { createFileVersionTracker } from "../state/durableFile";
 import { rasterizeProjectIconPngWithSips } from "./projectIconThumbnail";
+import { resolveProjectAdeDir } from "../../../shared/adeDirNames";
 
 /**
  * What the desktop main process and the brain share about the project record
@@ -39,7 +40,7 @@ const standInCache = new Map<string, StandInEntry>();
  * createFileVersionTracker tells such writes apart.
  */
 export function createProjectRecordStandInStore(projectRoot: string): ProjectRecordStore {
-  const filePath = path.join(projectRoot, ".ade", "project-record.json");
+  const filePath = path.join(resolveProjectAdeDir(projectRoot), "project-record.json");
   const fileStore = createFileNewLaneAccountStore(filePath);
   return {
     get(scope, key) {

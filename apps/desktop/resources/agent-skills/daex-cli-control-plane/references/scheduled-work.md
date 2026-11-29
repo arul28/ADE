@@ -16,7 +16,7 @@ and `chat.cancelScheduledWork` actions. Pause or resume that session with
 jobs for either a chat or tracked provider CLI session.
 
 Omitting the target in a DAEX-bound agent defaults create/list to
-`ADE_CHAT_SESSION_ID`; an agent cannot schedule another session, and an
+`DAEX_CHAT_SESSION_ID`; an agent cannot schedule another session, and an
 ordinary untracked shell fails instead of creating orphaned work. Chat delivery
 starts a new turn at the next safe turn boundary. Tracked provider CLI delivery
 waits for the provider's visible composer boundary, or resumes the same ended
@@ -40,7 +40,7 @@ daex chat scheduled-work create --at "2026-07-23T01:05:00-04:00" --prompt "Check
 daex chat scheduled-work create --cron "9,29,49 * * * *" --prompt "Check CI and report" --text
 daex chat scheduled-work list --all --text
 daex chat scheduled-work cancel <session> <id> --text   # session first; inside your own chat, 'cancel <id>' is enough
-daex chat scheduled-work pause "$ADE_CHAT_SESSION_ID" --text
+daex chat scheduled-work pause "$DAEX_CHAT_SESSION_ID" --text
 ```
 
 Composer drafts and their scheduled sends are a separate surface: `daex drafts

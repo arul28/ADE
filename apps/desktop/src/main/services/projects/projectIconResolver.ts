@@ -14,6 +14,7 @@ import type { RemoteRuntimeProjectIconUpload } from "../../../shared/types/remot
 import { isWithinDir, PATH_ESCAPES_ROOT_MESSAGE, resolvePathWithinRoot } from "../shared/utils";
 import { writeFileAtomic } from "../state/durableFile";
 import { ensureSharedAdeProjectScaffold } from "./adeProjectService";
+import { resolveProjectAdeDir } from "../../../shared/adeDirNames";
 
 const ICON_MAX_BYTES = 10 * 1024 * 1024;
 const ICON_MAX_LABEL = "10 MB";
@@ -21,6 +22,7 @@ const SUPPORTED_ICON_EXTENSIONS = new Set(PROJECT_ICON_EXTENSIONS);
 const IMPORTED_PROJECT_ICON_DIR = ".ade/project-icons";
 
 const IGNORED_ICON_DIRS = new Set([
+  ".daex",
   ".ade",
   ".git",
   ".next",
@@ -760,7 +762,7 @@ export function resolveProjectIconPath(
   const rootMtimeMs = dirMtimeMs(root);
   const appsMtimeMs = dirMtimeMs(path.join(root, "apps"));
   const packagesMtimeMs = dirMtimeMs(path.join(root, "packages"));
-  const configMtimeMs = dirMtimeMs(path.join(root, ".ade", "local.yaml"));
+  const configMtimeMs = dirMtimeMs(path.join(resolveProjectAdeDir(root), "local.yaml"));
   const cached = projectIconPathCache.get(cacheKey);
   if (
     cached
@@ -857,7 +859,7 @@ function mimeTypeForIconPath(filePath: string): string | null {
 /** `undefined` deletes the setting, so the project's icon is detected again. */
 function writeProjectIconPathOverride(projectRoot: string, iconPath: string | null | undefined): void {
   ensureSharedAdeProjectScaffold(projectRoot);
-  const localConfigPath = path.join(projectRoot, ".ade", "local.yaml");
+  const localConfigPath = path.join(resolveProjectAdeDir(projectRoot), "local.yaml");
   let config: Record<string, unknown> = {};
   try {
     const parsed = YAML.parse(fs.readFileSync(localConfigPath, "utf8"));
@@ -1100,7 +1102,7 @@ export function resolveProjectIcon(
   const rootMtimeMs = dirMtimeMs(root);
   const appsMtimeMs = dirMtimeMs(path.join(root, "apps"));
   const packagesMtimeMs = dirMtimeMs(path.join(root, "packages"));
-  const configMtimeMs = dirMtimeMs(path.join(root, ".ade", "local.yaml"));
+  const configMtimeMs = dirMtimeMs(path.join(resolveProjectAdeDir(root), "local.yaml"));
   const cached = projectIconResultCache.get(cacheKey);
   if (
     cached

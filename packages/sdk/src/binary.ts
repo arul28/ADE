@@ -126,7 +126,7 @@ const defaultDirectoryExists = isDirectory;
 /**
  * Resolution order, most explicit first:
  *   1. `binaryPath` — the caller pinned a build; never second-guessed.
- *   2. An installed `@ade-dev/runtime-<target>` platform package.
+ *   2. An installed `@daex-dev/runtime-<target>` (or older `@ade-dev/runtime-<target>`) platform package.
  *   3. A previous download cached under `<home>`.
  *   4. A `daex` (or, failing that, an `ade`) already installed on PATH.
  *   5. Download the platform runtime into `<home>/bin`.
@@ -198,7 +198,7 @@ export async function resolveBinary(options: ResolveBinaryOptions): Promise<Reso
       checksumVerified: false,
     };
   }
-  tried.push("no @ade-dev/runtime-* platform package is installed");
+  tried.push("no @daex-dev/runtime-* (or @ade-dev/runtime-*) platform package is installed");
 
   const target = resolveRuntimeTarget(platform, arch);
   const cached = runtimePaths(home, target, platform);
@@ -243,7 +243,7 @@ export async function resolveBinary(options: ResolveBinaryOptions): Promise<Reso
       "runtime_unavailable",
       `No DAEX runtime is available for ${target.target} and allowDownload is false, so none was ` +
         `fetched. Tried, in order: ${tried.join("; ")}. Install ` +
-        `@ade-dev/runtime-${target.target}, or pass binaryPath (with runtimeNodeModules when the ` +
+        `@daex-dev/runtime-${target.target}, or pass binaryPath (with runtimeNodeModules when the ` +
         `native modules are not beside the binary).`,
     );
   }

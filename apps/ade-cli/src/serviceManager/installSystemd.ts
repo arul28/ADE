@@ -38,6 +38,7 @@ import {
 } from "./detachedSupervisor";
 import { restartEntrypointSupervisedBrain } from "./entrypointSupervisor";
 import { BRAND } from "../../../desktop/src/shared/brand";
+import { resolveDefaultAdeHome } from "../../../desktop/src/shared/adeDirNames";
 
 type SystemdServiceManagerDeps = {
   command?: AdeServiceCommand;
@@ -266,7 +267,7 @@ export async function installSystemdService(
   const homeDir = deps.homeDir ?? os.homedir();
   const targetPath = servicePath(homeDir, ADE_RUNTIME_SERVICE_NAME, env);
   const command = deps.command ?? resolveAdeServeCommand();
-  const adeHome = command.env?.ADE_HOME?.trim() || env.ADE_HOME?.trim() || path.join(homeDir, ".ade");
+  const adeHome = command.env?.ADE_HOME?.trim() || env.ADE_HOME?.trim() || resolveDefaultAdeHome(null, homeDir);
   const socketPath = path.join(adeHome, "sock", "ade.sock");
   const unitName = serviceUnitName();
   const probeResponsiveness = deps.responsivenessProbe ?? defaultResponsivenessProbe;
@@ -517,9 +518,9 @@ export function readSystemdServiceHome(homeDir = os.homedir()): string | null {
     return null;
   }
   const match = /^Environment="ADE_HOME=((?:[^"\\]|\\.)*)"$/m.exec(unit);
-  if (!match) return path.join(homeDir, ".ade");
+  if (!match) return resolveDefaultAdeHome(null, homeDir);
   const value = match[1]!.replace(/%%/g, "%").replace(/\\(.)/g, "$1").trim();
-  return value || path.join(homeDir, ".ade");
+  return value || resolveDefaultAdeHome(null, homeDir);
 }
 
 export async function uninstallSystemdService(

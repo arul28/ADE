@@ -440,8 +440,6 @@ target="$(detect_target)"
 # `cpu` used to be re-derived here for the desktop-app upsell's manifest match.
 # That moved into `ade setup`, which reads the architecture from its own
 # process, so nothing in this script needs it any more.
-binary_name="ade-$target"
-archive_name="$binary_name.native.tar.gz"
 dest_dir="$(choose_install_dir)"
 runtime_dir="$ade_home/runtime/$target"
 tmp_dir="$(mktemp -d "${TMPDIR:-/tmp}/ade-install.XXXXXX")"
@@ -453,13 +451,27 @@ install_started_at="$(date +%s)"
 print_banner
 printf '  Installing DAEX to %s\n\n' "$ade_home" >&2
 
+# The checksums first: they name the assets this release published. Releases
+# publish the runtime as daex-<target>; one published before the DAEX names has
+# only ade-<target> (a --version install of an older release).
+# DAEX-WINDOW: releases publish both names. When the window ends, keep the
+# ade-* branch only while --version installs of older releases matter.
+if ! download "$(asset_url "SHA256SUMS")" "$tmp_dir/SHA256SUMS"; then
+  [ "$version" = "latest" ] && die "could not download the DAEX runtime."
+  die "could not download DAEX $version. Check that it is a published release: https://github.com/$repo/releases"
+fi
+binary_name="daex-$target"
+if ! checksum_for_asset "$binary_name" >/dev/null 2>&1 \
+  && checksum_for_asset "ade-$target" >/dev/null 2>&1; then
+  binary_name="ade-$target"
+fi
+archive_name="$binary_name.native.tar.gz"
 if ! download_with_progress "$(asset_url "$binary_name")" "$tmp_dir/ade" "DAEX runtime"; then
   [ "$version" = "latest" ] && die "could not download the DAEX runtime."
   die "could not download DAEX $version. Check that it is a published release: https://github.com/$repo/releases"
 fi
 download_with_progress "$(asset_url "$archive_name")" "$tmp_dir/native.tar.gz" \
   "Native dependencies"
-download "$(asset_url "SHA256SUMS")" "$tmp_dir/SHA256SUMS"
 verify_asset_checksum "$binary_name" "$tmp_dir/ade"
 verify_asset_checksum "$archive_name" "$tmp_dir/native.tar.gz"
 downloaded_bytes="$((

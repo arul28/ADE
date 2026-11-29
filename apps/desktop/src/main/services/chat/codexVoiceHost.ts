@@ -12,6 +12,7 @@
 // no use for the user's tools, and starting them costs time and can fail.
 // ---------------------------------------------------------------------------
 
+import { withDaexEnvAliases } from "../../../shared/envAliases";
 import { CODEX_APP_SERVER_STARTUP_ARGS } from "../../../shared/pinnedToolSpawnEnv";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import readline from "node:readline";
@@ -59,7 +60,7 @@ export async function startCodexVoiceHost(args: {
   const invocation = resolveCliSpawnInvocation(args.executable, appServerArgs, args.env);
   const proc: ChildProcessWithoutNullStreams = spawn(invocation.command, invocation.args, {
     cwd: args.cwd,
-    env: args.env,
+    env: withDaexEnvAliases({ ...args.env }),
     stdio: ["pipe", "pipe", "pipe"],
     detached: process.platform !== "win32",
     windowsVerbatimArguments: invocation.windowsVerbatimArguments,

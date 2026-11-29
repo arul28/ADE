@@ -41,6 +41,6 @@ Three more (`APPLE_DEVICE_NOT_LANE_OWNED`, the `--out` path rule, and
 - `APPLE_WINDOWING_UNAVAILABLE` — `window` found no resizable window; see
   `references/ipad-windows.md`.
 - `APPLE_TEST_RUN_BUSY` — another `apple test` is running. Wait and run again.
-- `IOS_SIMULATOR_TARGET_ROOT_MISMATCH` — re-run `"$ADE_CLI_PATH" apple apps --text`.
+- `IOS_SIMULATOR_TARGET_ROOT_MISMATCH` — re-run `"$DAEX_CLI_PATH" apple apps --text`.
 - `IOS_SIMULATOR_NO_BUILDABLE_TARGET` — pass `--target-id` or `--bundle-id`
   only when you deliberately want the installed app.

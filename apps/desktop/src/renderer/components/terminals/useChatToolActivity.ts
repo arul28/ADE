@@ -97,11 +97,12 @@ function unwrapShell(command: string): string {
 
 /**
  * A CLI call followed by `rest`: `daex …`, `ade …`, `ade.exe …`, a path to
- * it, or the path variable agents are told to use (`"$ADE_CLI_PATH" …`,
- * `& "$env:ADE_CLI_PATH" …`, `"%ADE_CLI_PATH%" …`).
+ * it, or the path variable agents are told to use (`"$DAEX_CLI_PATH" …`,
+ * `& "$env:DAEX_CLI_PATH" …`, `"%DAEX_CLI_PATH%" …`, and the `ADE_CLI_PATH` spellings).
+ * DAEX-WINDOW: drop the `ADE` alternative when envAliases.ts goes.
  */
 function adeCommand(rest: string): RegExp {
-  return new RegExp(String.raw`(?:\b${ADE_CLI_NAME_SOURCE}(?:\.exe|\.cmd|\.ps1)?|ADE_CLI_PATH\}?%?)["']?\s+` + rest, "i");
+  return new RegExp(String.raw`(?:\b${ADE_CLI_NAME_SOURCE}(?:\.exe|\.cmd|\.ps1)?|(?:DAEX|ADE)_CLI_PATH\}?%?)["']?\s+` + rest, "i");
 }
 
 const ADE_SHELL_START = adeCommand(String.raw`shell\s+start\b`);

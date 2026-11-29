@@ -2,6 +2,7 @@ import { homedir } from "node:os";
 import path from "node:path";
 import { resolveAdeOpenCodeStoreDir } from "../../../shared/opencodeDataHome";
 import { shouldIsolateEmbeddedProviderLogins } from "../../../shared/providerLoginIsolation";
+import { resolveDefaultAdeHome } from "../../../shared/adeDirNames";
 
 /**
  * Provider config: where it lives, and who owns each key.
@@ -191,7 +192,7 @@ export function openCodeDataDirs(args: HomeArg & { platform?: NodeJS.Platform } 
   // remote-profile resolver would read this machine's owned store.
   const adeEnv: NodeJS.ProcessEnv = trimmed(env.ADE_HOME)
     ? env
-    : { ...env, ADE_HOME: path.join(home, ".ade") };
+    : { ...env, ADE_HOME: resolveDefaultAdeHome(null, home) };
   dirs.push(resolveAdeOpenCodeStoreDir(adeEnv));
   if (shouldIsolateEmbeddedProviderLogins(env.ADE_RUNTIME_PROFILE, env)) return dirs;
   const xdgData = trimmed(env.XDG_DATA_HOME);

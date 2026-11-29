@@ -21,10 +21,10 @@ iOS never sees the home-indicator gesture, and a swipe from the bottom edge
 opens nothing. Use the App Switcher instead.
 
 ```bash
-"$ADE_CLI_PATH" apple button app-switcher --text
-"$ADE_CLI_PATH" apple screenshot --out switcher.png --text   # check it opened
-"$ADE_CLI_PATH" apple swipe 201 480 201 80 --duration-ms 150 --text
-"$ADE_CLI_PATH" apple button home --text
+"$DAEX_CLI_PATH" apple button app-switcher --text
+"$DAEX_CLI_PATH" apple screenshot --out switcher.png --text   # check it opened
+"$DAEX_CLI_PATH" apple swipe 201 480 201 80 --duration-ms 150 --text
+"$DAEX_CLI_PATH" apple button home --text
 ```
 
 - Coordinates are points. Read the screen size from `apple stream-status`

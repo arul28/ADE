@@ -3,10 +3,14 @@
 // pull in `node:sqlite`, whose experimental-feature warning would otherwise
 // print on every single `ade` invocation. See ./lib/nodeWarnings.
 import "./lib/nodeWarnings";
-// Second on purpose: hands this run to $ADE_CLI_PATH when a shell rc put an
+// Before anything reads an ADE_* variable (the delegation below reads
+// $ADE_CLI_PATH): folds each DAEX_* variable into its ADE_* name
+// (shared/envAliases.ts). Import-free, so it cannot pull in node:sqlite.
+import "../../desktop/src/shared/envAliasesInit";
+// Right after on purpose: hands this run to $ADE_CLI_PATH when a shell rc put an
 // older `ade` first on PATH, before the rest of the bundle loads.
 import { pendingCliDelegation } from "./lib/cliDelegationEntry";
-// Third: bootstrap is loaded only on demand, and this flag must not wait for it.
+// Then: bootstrap is loaded only on demand, and this flag must not wait for it.
 import "./lib/packagedRuntimeFlag";
 import { isCliMainArgv } from "./lib/cliDelegation";
 import type { CrossMachineHandoffTransport } from "../../desktop/src/main/services/chat/crossMachineHandoffOrchestrator";
@@ -834,6 +838,7 @@ import { createHelpCatalog, filterHelpTextForScope } from "./help/catalog";
 import { remoteCommandAvailability } from "./services/remoteMcp/remoteMcpCommandPolicy";
 import { isSyntheticCallerId, syntheticCallerId } from "../../desktop/src/shared/syntheticCallerId";
 import { formatProofDuration, hasDrawerOwner, proofIdleCutLabel } from "../../desktop/src/shared/proofProvenance";
+import { ADE_DIR_NAMES, resolveProjectAdeDir } from "../../desktop/src/shared/adeDirNames";
 
 /** The catalogue's names for the `mcp servers` help, wrapped to fit the terminal's usual width. */
 function catalogueNameLines(): string {
@@ -1555,7 +1560,7 @@ function internalFeatureUnavailableHelp(title: string, message: string, enableEn
 function assertAutomationsCliEnabled(): void {
   if (automationsCliEnabled()) return;
   throw new CliUsageError(
-    `${AUTOMATIONS_COMING_SOON_MESSAGE} Internal testing can opt in with ADE_ENABLE_AUTOMATIONS=1.`,
+    `${AUTOMATIONS_COMING_SOON_MESSAGE} Internal testing can opt in with DAEX_ENABLE_AUTOMATIONS=1.`,
   );
 }
 
@@ -2731,7 +2736,7 @@ ${LANES_CLOUD_HELP}  daex lanes defaults [--text|--json]
 
   The project is the shell's project (ADE_PROJECT_ROOT, else the checkout you
   stand in). --project-root <dir>, before or after the subcommand, names
-  another one; then the shell's ADE_LANE_ID and ADE_WORKSPACE_ROOT are ignored.
+  another one; then the shell's DAEX_LANE_ID and DAEX_WORKSPACE_ROOT are ignored.
 
   "lanes create" pushes the new branch to origin with upstream tracking right
   away (best effort; the lane still works locally if the push fails), so the
@@ -2925,7 +2930,7 @@ ${LANES_CLOUD_HELP}  daex lanes defaults [--text|--json]
     $ daex prs watch <pr> [--chat <id>]    Wake the chat on each PR change (failed check, checks passed, comments, conflict, merge)
     $ daex prs ship <pr> [--chat <id>]     Watch + standing instructions to take the PR to merged; waits for CI and review bots
     $ daex prs unwatch <pr> [--chat <id>]  Stop watching. <pr> is a ${BRAND.NAME} PR id, a PR number, or a PR URL
-    $ daex prs watch-status [--chat <id>]  The chat's live watches. --chat defaults to $ADE_CHAT_SESSION_ID
+    $ daex prs watch-status [--chat <id>]  The chat's live watches. --chat defaults to $DAEX_CHAT_SESSION_ID
                                                       --pr takes a ${BRAND.NAME} PR id (from 'daex prs list'), not a GitHub number or URL
     $ daex prs resolve-thread <pr> --thread <id>    Resolve a review thread
     $ daex prs labels set <pr> ready-to-merge       Replace labels
@@ -3624,8 +3629,8 @@ ${CHAT_CLOUD_HELP}    $ daex chat actions --personal --text            List mach
 
   Which directory the call claims
 
-  \`ADE_WORKSPACE_ROOT\` (the lane worktree) wins over the shell cwd, and with
-  only \`ADE_LANE_ID\` set the runtime resolves the lane's worktree itself — so
+  \`DAEX_WORKSPACE_ROOT\` (the lane worktree) wins over the shell cwd, and with
+  only \`DAEX_LANE_ID\` set the runtime resolves the lane's worktree itself — so
   a command spawned from outside the worktree still authorizes correctly. A
   rejection names the path used, where it came from, and the authorized root.
 
@@ -4324,7 +4329,7 @@ ${CHAT_CLOUD_HELP}    $ daex chat actions --personal --text            List mach
     $ daex app-control launch --command "npm run dev" --text
     $ daex app-control launch pnpm dev --text      The words after launch are the command
     $ daex app-control launch --command "pnpm dev" --cwd apps/desktop --text
-    $ daex app-control launch --command "/path/script.sh {ADE_APP_CONTROL_DEBUG_FLAGS}"
+    $ daex app-control launch --command "/path/script.sh {DAEX_APP_CONTROL_DEBUG_FLAGS}"
     $ daex app-control connect --cdp-port 9222     Attach to an app that is already running
     $ daex app-control claim --lane <lane-id>      Attribute the session to a lane
     $ daex app-control stop --text                 Quit the app ${BRAND.NAME} launched; detach an attached one
@@ -6998,7 +7003,7 @@ function readSessionId(args: string[], options: { thisSession?: boolean } = {}):
   const envSession = asString(process.env.ADE_CHAT_SESSION_ID);
   if (options.thisSession && !envSession) {
     throw new CliUsageError(
-      `--this-session requires ADE_CHAT_SESSION_ID, which ${BRAND.NAME} sets inside a tracked CLI session.`,
+      `--this-session requires DAEX_CHAT_SESSION_ID, which ${BRAND.NAME} sets inside a tracked CLI session.`,
     );
   }
   return envSession;
@@ -15568,7 +15573,7 @@ function warnInlineChatTextThroughCmd(args: string[], inlineFlags: readonly stri
     process.stderr.write(
       `${BRAND.CLI}: note: this ran through a .cmd launcher (daex.cmd or ade.cmd), and cmd.exe cuts a command at its first line break. `
       + `If ${inlineFlag} had more than one line, it was sent cut short: send it again with ${fileFlags[0]} <path|-> `
-      + `(stdin with -), or run "$ADE_CLI_PATH" (or "$env:ADE_CLI_PATH" in PowerShell), which keeps every line.\n`,
+      + `(stdin with -), or run "$DAEX_CLI_PATH" (or "$env:DAEX_CLI_PATH" in PowerShell), which keeps every line.\n`,
     );
   } catch {
     // Stderr may be gone; a note must never fail the command.
@@ -15976,11 +15981,11 @@ export function readProofOwnerBase(args: string[]): JsonObject {
 function proofCallerRoot(): { path: string | null; source: string } {
   const workspaceFromEnv = process.env.ADE_WORKSPACE_ROOT?.trim();
   if (workspaceFromEnv) {
-    return { path: path.resolve(workspaceFromEnv), source: "env ADE_WORKSPACE_ROOT" };
+    return { path: path.resolve(workspaceFromEnv), source: "env DAEX_WORKSPACE_ROOT" };
   }
   const laneFromEnv = process.env.ADE_LANE_ID?.trim();
   if (laneFromEnv) {
-    return { path: null, source: `env ADE_LANE_ID=${laneFromEnv} (runtime-resolved lane worktree)` };
+    return { path: null, source: `env DAEX_LANE_ID=${laneFromEnv} (runtime-resolved lane worktree)` };
   }
   return { path: process.cwd(), source: "cwd" };
 }
@@ -19444,7 +19449,7 @@ export function workToolShowPlan(scope: ToolClaimArgs, surface: WorkToolShowSurf
     // Some agent shells (OpenCode) carry no ADE_CHAT_SESSION_ID, so the daemon
     // cannot tell which chat to show. That case is a known gap, not a bug.
     throw new CliUsageError(
-      `ui show needs the chat to show it in, and this shell has no ${BRAND.NAME} chat identity (ADE_CHAT_SESSION_ID is not set, as in OpenCode agent shells). Ask the user to open the tool. From a terminal, pass --session <chat-session-id>.`,
+      `ui show needs the chat to show it in, and this shell has no ${BRAND.NAME} chat identity (DAEX_CHAT_SESSION_ID is not set, as in OpenCode agent shells). Ask the user to open the tool. From a terminal, pass --session <chat-session-id>.`,
     );
   }
   return {
@@ -24039,7 +24044,7 @@ function buildLinearPlan(args: string[]): CliPlan {
     }
     const sessionId = requireValue(
       targetSession,
-      thisSession ? "ADE_CHAT_SESSION_ID" : "session id (use --this-session, --session <id>, or --lane <id>)",
+      thisSession ? "DAEX_CHAT_SESSION_ID" : "session id (use --this-session, --session <id>, or --lane <id>)",
     );
     return {
       kind: "execute",
@@ -24058,7 +24063,7 @@ function buildLinearPlan(args: string[]): CliPlan {
     const thisSession = readFlag(args, ["--this-session", "--self", "--current-session"]);
     const chatSessionId = requireValue(
       readSessionId(args, { thisSession }),
-      thisSession ? "ADE_CHAT_SESSION_ID" : "session id (use --this-session or --session <id>)",
+      thisSession ? "DAEX_CHAT_SESSION_ID" : "session id (use --this-session or --session <id>)",
     );
     // Omitting an issue id detaches every issue from the session; default a
     // positional / the session's injected issue when one is available.
@@ -24086,7 +24091,7 @@ function buildLinearPlan(args: string[]): CliPlan {
     readFlag(args, ["--this-session", "--self", "--current-session"]);
     const chatSessionId = requireValue(
       readSessionId(args, { thisSession: true }),
-      "ADE_CHAT_SESSION_ID",
+      "DAEX_CHAT_SESSION_ID",
     );
     return {
       kind: "execute",
@@ -25563,7 +25568,7 @@ function findProjectRoots(startDir: string): {
   let cursor = canonicalStart;
   while (true) {
     // A repo under a Windows profile from WSL must not resolve to the profile.
-    if (fs.existsSync(path.join(cursor, ".ade")) && !isOtherAdeInstallHome(cursor)) {
+    if (ADE_DIR_NAMES.some((name) => fs.existsSync(path.join(cursor, name))) && !isOtherAdeInstallHome(cursor)) {
       return { projectRoot: cursor, workspaceRoot: cursor };
     }
     const parent = path.dirname(cursor);
@@ -25767,7 +25772,7 @@ function checkGitHubReadiness(projectRoot: string): ReadinessCheck {
     nextAction: ready
       ? undefined
       : hasGitHubRemote
-        ? "Run gh auth login or set ADE_GITHUB_TOKEN/GITHUB_TOKEN for headless PR workflows."
+        ? "Run gh auth login or set DAEX_GITHUB_TOKEN/GITHUB_TOKEN for headless PR workflows."
         : `Add a GitHub origin remote if this project should use ${BRAND.NAME} PR workflows.`,
     details: {
       ghInstalled,
@@ -25805,7 +25810,7 @@ function checkLinearReadiness(projectRoot: string): ReadinessCheck {
       : "No Linear token was detected in local stores or environment variables.",
     nextAction: ready
       ? undefined
-      : `Configure Linear in ${BRAND.NAME} desktop or set ADE_LINEAR_API/LINEAR_API_KEY for headless mode.`,
+      : `Configure Linear in ${BRAND.NAME} desktop or set DAEX_LINEAR_API/LINEAR_API_KEY for headless mode.`,
     details: {
       encryptedTokenPresent:
         legacyEncryptedTokenPresent || projectCredentialStoreTokenPresent,
@@ -26130,7 +26135,7 @@ function requireAdeLayout(): {
   // keeps readiness checks synchronous and local-only.
   return {
     resolveAdeLayout: (projectRoot: string) => ({
-      secretsDir: path.join(projectRoot, ".ade", "secrets"),
+      secretsDir: path.join(resolveProjectAdeDir(projectRoot), "secrets"),
     }),
   };
 }
@@ -26162,7 +26167,7 @@ function buildReadinessSnapshot(args: {
       ? values.actions.actions
       : [];
   const projectConfig = values.projectConfig;
-  const adeDir = path.join(connection.projectRoot, ".ade");
+  const adeDir = resolveProjectAdeDir(connection.projectRoot);
   const sharedConfigPath = path.join(adeDir, "ade.yaml");
   const localConfigPath = path.join(adeDir, "local.yaml");
   const attachedSocketAvailable =
@@ -27105,7 +27110,7 @@ function discoverHeadlessWorktreeSocketPaths(projectRoot: string): string[] {
   // permanent retry loop that re-mkdir'd every worktree `.ade` twice a second.
   // Give worktree mirrors real named pipes before re-enabling this on win32.
   if (process.platform === "win32") return [];
-  const worktreesDir = path.join(projectRoot, ".ade", "worktrees");
+  const worktreesDir = path.join(resolveProjectAdeDir(projectRoot), "worktrees");
   let entries: string[] = [];
   try {
     entries = fs.readdirSync(worktreesDir);
@@ -28689,7 +28694,7 @@ function runtimeSelfShutdownMessage(
   return (
     `Refusing to ${verb} ${BRAND.NAME} runtime from a command running inside that runtime ` +
     `(pid ${runtimePid}). Run this from an external terminal, or set ` +
-    `ADE_ALLOW_RUNTIME_SERVICE_SELF_MUTATION=1 if you intentionally want to tear down active ${BRAND.NAME} sessions.`
+    `DAEX_ALLOW_RUNTIME_SERVICE_SELF_MUTATION=1 if you intentionally want to tear down active ${BRAND.NAME} sessions.`
   );
 }
 
@@ -28863,7 +28868,7 @@ export function shouldBlockManualMachineRuntimeSpawn(
 
 function manualMachineRuntimeSpawnBlockedError(socketPath: string): Error {
   return new Error(
-    `${BRAND.NAME} runtime is unavailable at ${socketPath}, and ADE_DISABLE_RUNTIME_SERVICE_INSTALL=1 forbids starting a manual replacement for this service-managed socket.`,
+    `${BRAND.NAME} runtime is unavailable at ${socketPath}, and DAEX_DISABLE_RUNTIME_SERVICE_INSTALL=1 forbids starting a manual replacement for this service-managed socket.`,
   );
 }
 
@@ -30488,6 +30493,25 @@ async function runServe(
     process.env.ADE_TAILSCALE_SERVE = "0";
     process.env.ADE_SYNC_HOST_LOCK_PATH ||= path.join(adeDir, "sync-host-lock.json");
   }
+  // DAEX-WINDOW: the machine home moves from `~/.ade` to `~/.daex` here,
+  // before this brain opens anything in it or derives its endpoint names
+  // (a Windows pipe name hashes the home's real path). Only the default home,
+  // and only while no brain runs on it; otherwise the next start tries again.
+  if (!embedded) {
+    const { migrateMachineHomeAtStart } = await import("./services/projects/adeDirMigrationGuards");
+    const homeMigration = await migrateMachineHomeAtStart().catch((error: unknown) => {
+      process.stderr.write(`${BRAND.NAME}: couldn't check the data folder's new name: ${error instanceof Error ? error.message : String(error)}
+`);
+      return null;
+    });
+    if (homeMigration?.action === "moved") {
+      process.stderr.write(`${BRAND.NAME}: moved this machine's data folder to ${resolveMachineAdeLayout().adeDir}; the old name links to it.
+`);
+    } else if (homeMigration?.action === "both-exist") {
+      process.stderr.write(`${BRAND.NAME}: found both data folder names in your home folder; using ${homeMigration.using} and leaving the other as it is.
+`);
+    }
+  }
   if (process.platform === "darwin" || process.platform === "linux") {
     const runtimeDir = path.dirname(lastFailurePathForMachine());
     boundServiceOutputLogs(runtimeDir);
@@ -30898,7 +30922,7 @@ async function runServe(
   const syncCapableHome = isSyncCapableAdeHome(path.dirname(layout.secretsDir));
   const syncRequested = !readFlag(args, ["--no-sync"]);
   if (!syncCapableHome && syncRequested) {
-    process.stderr.write(`${BRAND.NAME}: sync disabled because ADE_HOME is neither the machine's default home nor a packaged channel's home.\n`);
+    process.stderr.write(`${BRAND.NAME}: sync disabled because DAEX_HOME is neither the machine's default home nor a packaged channel's home.\n`);
   }
   let serviceBrainPid: number | null = null;
   if (syncRequested && syncCapableHome) {
@@ -31005,7 +31029,7 @@ async function runServe(
       ).projectId;
     } catch (error) {
       process.stderr.write(
-        `${BRAND.NAME} brain could not register ADE_PROJECT_ROOT for phone sync: ${
+        `${BRAND.NAME} brain could not register DAEX_PROJECT_ROOT for phone sync: ${
           error instanceof Error ? error.message : String(error)
         }\n`,
       );
@@ -34962,7 +34986,7 @@ async function runServe(
     headlessProjectLogger.info("tools.fetch_skipped", {
       reason:
         "Running from a source checkout, where the lockfile-pinned agent tools resolve from the repo's node_modules; "
-        + "download-only tools still download on demand. Set ADE_FORCE_TOOLS_FETCH=1 to run the startup fetch anyway.",
+        + "download-only tools still download on demand. Set DAEX_FORCE_TOOLS_FETCH=1 to run the startup fetch anyway.",
     });
   } else {
     void import("./services/tools/backgroundFetch").then(({ startBackgroundAgentToolsFetch }) => {
@@ -40830,7 +40854,7 @@ function formatProviderAccounts(value: unknown): string {
 
 const ACCOUNT_SIGN_IN_NEXT_STEP =
   "Sign in with `daex login` (`daex login --headless` on a computer with no browser), "
-  + "or set ADE_ACCOUNT_TOKEN from `daex account token create` for CI and agents.";
+  + "or set DAEX_ACCOUNT_TOKEN from `daex account token create` for CI and agents.";
 
 /**
  * `ade projects list --account`: the account's projects with a computer name
@@ -41391,7 +41415,7 @@ function formatTextOutput(
     case "account-token": {
       const token = isRecord(value) ? asString(value.token) : null;
       if (!token) return `No durable ${BRAND.NAME} account token is available. Run \`daex login\` and retry.`;
-      return `${token}\n\nSet this secret as ADE_ACCOUNT_TOKEN in the agent or CI environment. ` +
+      return `${token}\n\nSet this secret as DAEX_ACCOUNT_TOKEN in the agent or CI environment. ` +
         `It grants ${BRAND.NAME} account access; store it in your secret manager and do not commit or log it.`;
     }
     case "account-machines":
@@ -42756,7 +42780,7 @@ async function runAccountLogin(
       let status = await runAccountAction("status");
       const source = asString(status.source);
       if (status.signedIn === true && source === "env-token") {
-        process.stderr.write("Using ADE_ACCOUNT_TOKEN; no interactive sign-in is required.\n");
+        process.stderr.write("Using DAEX_ACCOUNT_TOKEN; no interactive sign-in is required.\n");
         return { output: formatOutput(status, options, "account-auth"), exitCode: 0 };
       }
       if (source === "env-token") {
@@ -42766,7 +42790,7 @@ async function runAccountLogin(
           if (typeof token !== "string" || !token.trim()) throw new Error("empty account token");
           status = await runAccountAction("status");
           if (status.signedIn === true && asString(status.source) === "env-token") {
-            process.stderr.write("Using ADE_ACCOUNT_TOKEN; no interactive sign-in is required.\n");
+            process.stderr.write("Using DAEX_ACCOUNT_TOKEN; no interactive sign-in is required.\n");
             return { output: formatOutput(status, options, "account-auth"), exitCode: 0 };
           }
         } catch {
@@ -42774,14 +42798,14 @@ async function runAccountLogin(
           // must not cross the CLI boundary.
         }
         throw new CliExecutionError(
-          "ADE_ACCOUNT_TOKEN is expired or invalid.",
+          "DAEX_ACCOUNT_TOKEN is expired or invalid.",
           { nextAction: `Replace it with a current access token or durable refresh token, then restart the ${BRAND.NAME} brain.` },
         );
       }
     }
     if (mode === "env-token") {
       throw new CliExecutionError(
-        `ADE_ACCOUNT_TOKEN is set in this shell, but the running ${BRAND.NAME} brain did not inherit it.`,
+        `DAEX_ACCOUNT_TOKEN is set in this shell, but the running ${BRAND.NAME} brain did not inherit it.`,
         { nextAction: `Restart the ${BRAND.NAME} brain from this environment, then retry \`daex login\`.` },
       );
     }
@@ -43644,7 +43668,7 @@ async function executePlan(
   } catch (error) {
     if (error instanceof CliToolError) throw error;
     const roots = resolveRoots(options);
-    let socketPath = path.join(roots.projectRoot, ".ade", "ade.sock");
+    let socketPath = path.join(resolveProjectAdeDir(roots.projectRoot), "ade.sock");
     try {
       if (connectionOptions.requireSocket && !options.socketPath?.trim()) {
         // Bare --socket asked for this channel's brain; name its endpoint.
@@ -44481,7 +44505,7 @@ function withShellScopeFor<T>(options: GlobalOptions, fn: () => Promise<T>): Pro
   if (names.some((name) => name !== "ADE_PROJECT_ROOT" && process.env[name]?.trim())) {
     process.stderr.write(
       `daex: --project-root ${explicitRoot} is not this shell's project (${shellRoot}); `
-      + "ignoring the shell's ADE_LANE_ID and ADE_WORKSPACE_ROOT for this command.\n",
+      + "ignoring the shell's DAEX_LANE_ID and DAEX_WORKSPACE_ROOT for this command.\n",
     );
   }
   return withoutShellEnv(names, run);
@@ -44825,7 +44849,7 @@ async function runParsedCli(
       const { projectRoot } = resolveRoots(parsed.options);
       const built = buildCliDiagnosticReport({
         surface: "cli",
-        projectRoot: fs.existsSync(path.join(projectRoot, ".ade")) ? projectRoot : null,
+        projectRoot: ADE_DIR_NAMES.some((name) => fs.existsSync(path.join(projectRoot, name))) ? projectRoot : null,
         cliVersion: VERSION,
       });
       // Saved BEFORE the upload is attempted, so the path printed under a
@@ -44872,7 +44896,7 @@ async function runParsedCli(
         { agent: plan.agent, provider: plan.provider },
         {
           cliVersion: VERSION,
-          projectRoot: fs.existsSync(path.join(projectRoot, ".ade")) ? projectRoot : null,
+          projectRoot: ADE_DIR_NAMES.some((name) => fs.existsSync(path.join(projectRoot, name))) ? projectRoot : null,
           // The same probe `ade doctor` runs. It may fail outright — that is the
           // machine this command exists for — and `runTriageCommand` records the
           // failure in the context file instead of taking the handoff down.

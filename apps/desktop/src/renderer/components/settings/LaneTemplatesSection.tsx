@@ -980,7 +980,7 @@ function SetupScriptFields({
   );
 }
 
-/** Rarely-needed editor fields: docker, .ade files, extra variables. */
+/** Rarely-needed editor fields: docker, .daex files, extra variables. */
 function AdvancedFields({
   value,
   onChange,
@@ -1020,8 +1020,8 @@ function AdvancedFields({
       </Field>
 
       <Field
-        label="Files from the .ade folder"
-        hint="Copied out of this project's .ade folder into the new lane when it's created. Mostly for agent profiles."
+        label="Files from the .daex folder"
+        hint="Copied out of this project's .daex folder into the new lane when it's created. Mostly for agent profiles."
       >
         {mountPoints.map((mp, i) => (
           <div key={i} style={{ display: "flex", gap: 8, alignItems: "center", marginBottom: 8 }}>

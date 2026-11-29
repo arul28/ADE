@@ -46,14 +46,14 @@ export function buildLaneAppleDeviceLines(device: LaneAppleDeviceRef): string[] 
   if (!udid) return null;
   const name = cleanDeviceField(device.name, 80) || "Apple simulator";
   return [
-    `This lane's Apple device is ${name} (${udid}), shown live in the DAEX tools pane. Drive it with \`"$ADE_CLI_PATH" apple <command>\` (skill \`daex-apple\`; \`"$ADE_CLI_PATH" apple --help\`); \`$ADE_CLI_PATH\` is the DAEX that launched you.`,
-    "Video proof: `\"$ADE_CLI_PATH\" apple record-start --text`, then `\"$ADE_CLI_PATH\" apple record-stop --text` (files to this chat's proof drawer automatically). Screenshot: `\"$ADE_CLI_PATH\" apple screenshot --out shot.png --text`.",
+    `This lane's Apple device is ${name} (${udid}), shown live in the DAEX tools pane. Drive it with \`"$DAEX_CLI_PATH" apple <command>\` (skill \`daex-apple\`; \`"$DAEX_CLI_PATH" apple --help\`); \`$DAEX_CLI_PATH\` is the DAEX that launched you.`,
+    "Video proof: `\"$DAEX_CLI_PATH\" apple record-start --text`, then `\"$DAEX_CLI_PATH\" apple record-stop --text` (files to this chat's proof drawer automatically). Screenshot: `\"$DAEX_CLI_PATH\" apple screenshot --out shot.png --text`.",
     "Never run `open -a Simulator`, AppleScript/System Events, or `xcrun simctl io … recordVideo`/`screenshot` for this device.",
-    "Tests: `\"$ADE_CLI_PATH\" apple test --scheme <scheme> --text` runs xcodebuild test on this device. Never make a simulator with `simctl create`/`clone`; this lane has one. If you run `xcodebuild` yourself, pass `-derivedDataPath .ade/cache/ios-simulator/DerivedData` so the build stays in this lane.",
+    "Tests: `\"$DAEX_CLI_PATH\" apple test --scheme <scheme> --text` runs xcodebuild test on this device. Never make a simulator with `simctl create`/`clone`; this lane has one. If you run `xcodebuild` yourself, pass `-derivedDataPath .ade/cache/ios-simulator/DerivedData` so the build stays in this lane.",
     "If recording fails, say so. Never attach an older recording or a file you did not just record.",
-    "Check each step before you report it: an ok result only means the input was sent. Confirm with `\"$ADE_CLI_PATH\" apple foreground`, `snapshot` or `assert-visible`, and report only what you saw. If a step did not work, say which one.",
-    "Sharing this device with other agents (a coordinator and its subagents)? Take turns: `\"$ADE_CLI_PATH\" apple lease --wait 300 --holder <your name> --text` before a run of builds, folds and shots, then `\"$ADE_CLI_PATH\" apple lease release --token <t> --text`. The token is your turn: only it renews (`lease --token <t>`) or releases it.",
-    "To show the device to the user, run `\"$ADE_CLI_PATH\" apple show`.",
+    "Check each step before you report it: an ok result only means the input was sent. Confirm with `\"$DAEX_CLI_PATH\" apple foreground`, `snapshot` or `assert-visible`, and report only what you saw. If a step did not work, say which one.",
+    "Sharing this device with other agents (a coordinator and its subagents)? Take turns: `\"$DAEX_CLI_PATH\" apple lease --wait 300 --holder <your name> --text` before a run of builds, folds and shots, then `\"$DAEX_CLI_PATH\" apple lease release --token <t> --text`. The token is your turn: only it renews (`lease --token <t>`) or releases it.",
+    "To show the device to the user, run `\"$DAEX_CLI_PATH\" apple show`.",
   ];
 }
 

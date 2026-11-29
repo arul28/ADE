@@ -1176,12 +1176,14 @@ export function cursorSlugCwdCandidates(slug: string, cache: SlugDirCache = crea
   if (homeSlug && (slug === homeSlug || slug.startsWith(`${homeSlug}-`))) {
     const rest = slug.slice(homeSlug.length).replace(/^-+/u, "");
     if (rest) {
-      const worktreeMarker = "-ade-worktrees-";
-      const markerIdx = rest.indexOf(worktreeMarker);
-      if (markerIdx >= 0) {
+      // Either data folder name (`.daex/worktrees`, or `.ade/worktrees` until it moves).
+      for (const dataFolder of [".daex", ".ade"]) {
+        const worktreeMarker = `-${dataFolder.slice(1)}-worktrees-`;
+        const markerIdx = rest.indexOf(worktreeMarker);
+        if (markerIdx < 0) continue;
         const projectPart = rest.slice(0, markerIdx);
         const lanePart = rest.slice(markerIdx + worktreeMarker.length);
-        add(path.join(resolveHomeDir(), ...projectPart.split("-"), ".ade", "worktrees", lanePart));
+        add(path.join(resolveHomeDir(), ...projectPart.split("-"), dataFolder, "worktrees", lanePart));
       }
       add(path.join(resolveHomeDir(), ...rest.split("-")));
     }

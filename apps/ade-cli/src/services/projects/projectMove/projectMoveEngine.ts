@@ -51,6 +51,7 @@ import {
 import { copyLocation } from "./projectMovePreflight";
 import { readMoveVolume } from "./moveVolumes";
 import { BRAND } from "../../../../../desktop/src/shared/brand";
+import { resolveProjectAdeDir } from "../../../../../desktop/src/shared/adeDirNames";
 
 const execFileAsync = promisify(execFile);
 
@@ -129,7 +130,7 @@ function uniqueParkedPath(sourceRoot: string, volumeName: string): string {
 
 /** JSON files ADE keeps under `.ade` that name paths inside the project. */
 function adeJsonFilesWithPaths(copyRoot: string): string[] {
-  const files: string[] = [path.join(copyRoot, ".ade", "leftover-worktrees.json")];
+  const files: string[] = [path.join(resolveProjectAdeDir(copyRoot), "leftover-worktrees.json")];
   const walk = (current: string) => {
     let entries: fs.Dirent[];
     try {
@@ -144,7 +145,7 @@ function adeJsonFilesWithPaths(copyRoot: string): string[] {
     }
   };
   for (const dir of ["mac-desktop-observations", "app-control-observations", "browser-observations"]) {
-    walk(path.join(copyRoot, ".ade", "cache", dir));
+    walk(path.join(resolveProjectAdeDir(copyRoot), "cache", dir));
   }
   return files;
 }

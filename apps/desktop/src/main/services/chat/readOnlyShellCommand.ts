@@ -145,10 +145,15 @@ const NULL_TARGETS: Readonly<Record<ReadOnlyShellDialect, ReadonlySet<string>>> 
   // `NUL` is a file name on a POSIX host; only Windows makes it the null device.
   powershell: new Set(["$null", "nul", "NUL"]),
 };
-/** An argument naming ADE's `.ade` folder or a path through it (`./.ade`, `--path=.ade/x`). */
-const ADE_DIR_ARGUMENT = /(^|[\\/=])\.ade([\\/]|$)/i;
-/** A lane's own checkout under `.ade/worktrees/<lane>/`, which holds no ADE data. */
-const ADE_LANE_WORKTREE = /(^|[\\/=])\.ade[\\/]worktrees[\\/][^\\/]+([\\/]|$)/gi;
+/**
+ * An argument naming DAEX's data folder or a path through it (`./.daex`,
+ * `--path=.daex/x`). Both names: after the move `.ade` is a link to `.daex`,
+ * and either reaches the same secrets. Keep `.ade` here as long as any `.ade`
+ * link or folder can exist (DAEX-WINDOW: drop it only with the links).
+ */
+const ADE_DIR_ARGUMENT = /(^|[\\/=])\.(?:daex|ade)([\\/]|$)/i;
+/** A lane's own checkout under `.daex/worktrees/<lane>/` (or `.ade/...`), which holds no DAEX data. */
+const ADE_LANE_WORKTREE = /(^|[\\/=])\.(?:daex|ade)[\\/]worktrees[\\/][^\\/]+([\\/]|$)/gi;
 
 /**
  * Whether an argument reaches ADE's own data in `.ade` (secrets, the
@@ -265,7 +270,7 @@ function splitCommand(command: string, dialect: ReadOnlyShellDialect): Segment[]
         if (!endSegment()) return null;
         continue;
       }
-      // PowerShell's call operator, `& "$env:ADE_CLI_PATH" linear issue`.
+      // PowerShell's call operator, `& "$env:DAEX_CLI_PATH" linear issue`.
       if (dialect === "powershell" && words.length === 0 && !wordStarted) continue;
       return null; // a background job
     }
@@ -305,15 +310,16 @@ function splitCommand(command: string, dialect: ReadOnlyShellDialect): Segment[]
 /**
  * The program a command's first word names, or null when this check cannot
  * trust it. A bare name (`ls`, `ade.cmd`) and ADE's own CLI variables
- * (`$ADE_CLI_PATH`) are trusted; any other path is not, since `./scripts/ls`
+ * (`$DAEX_CLI_PATH`, `$ADE_CLI_PATH`) are trusted; any other path is not, since `./scripts/ls`
  * can do anything. `trustedDirs` admits absolute paths under those
  * directories (a provider's `/bin/zsh -lc` wrapper).
  */
 function programName(word: Word | undefined, trustedDirs?: RegExp): string | null {
   if (!word) return null;
   const raw = word.text;
-  if (/^\$(\{)?(env:)?ADE_CLI_PATH(\})?$/i.test(raw)) return "ade";
-  if (/^\$(\{)?(env:)?ADE_CLI_BIN_DIR(\})?[\\/](?:daex|ade)(\.cmd|\.exe|\.ps1)?$/i.test(raw)) return "ade";
+  // DAEX-WINDOW: drop the `ADE` alternatives when envAliases.ts goes.
+  if (/^\$(\{)?(env:)?(?:DAEX|ADE)_CLI_PATH(\})?$/i.test(raw)) return "ade";
+  if (/^\$(\{)?(env:)?(?:DAEX|ADE)_CLI_BIN_DIR(\})?[\\/](?:daex|ade)(\.cmd|\.exe|\.ps1)?$/i.test(raw)) return "ade";
   if (word.unsafe) return null;
   if (/[\\/]/.test(raw) && !(trustedDirs && trustedDirs.test(raw))) return null;
   const base = raw.split(/[\\/]/).pop() ?? raw;

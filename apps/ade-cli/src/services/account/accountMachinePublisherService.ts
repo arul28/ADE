@@ -627,7 +627,7 @@ export function describeAdeInstall(
   const explicit = normalizeAppPackageChannel(env.ADE_PACKAGE_CHANNEL);
   const channel: AdeInstallChannel | null = explicit !== "stable"
     ? explicit
-    : path.basename(adeDir) === ".ade"
+    : path.basename(adeDir) === ".daex" || path.basename(adeDir) === ".ade"
       ? "stable"
       : null;
   const relative = path.relative(homeDir, adeDir);

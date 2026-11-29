@@ -217,8 +217,8 @@ function validateNoSensitiveData(value, errors, field = "manifest") {
 
 function expectedReleaseArtifacts(version) {
   return [
-    ["installer", `ADE-${version}-win-x64.exe`],
-    ["blockmap", `ADE-${version}-win-x64.exe.blockmap`],
+    ["installer", `DAEX-${version}-win-x64.exe`],
+    ["blockmap", `DAEX-${version}-win-x64.exe.blockmap`],
     ["update-manifest", "latest.yml"],
     ["standalone-runtime", "ade-win32-x64.exe"],
     ["standalone-native-archive", "ade-win32-x64.native.tar.gz"],

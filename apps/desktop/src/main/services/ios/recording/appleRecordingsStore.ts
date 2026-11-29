@@ -2,15 +2,18 @@ import fs from "node:fs";
 import path from "node:path";
 import { APPLE_RECORDINGS_RELATIVE_DIR } from "../../../../shared/appleDeviceSettings";
 import type { SimRecording } from "./simRecordingService";
+import { resolveProjectAdeDir } from "../../../../shared/adeDirNames";
 
 /**
  * Where Apple device recordings live on disk:
- * `<projectRoot>/.ade/artifacts/apple-recordings/<laneId>/<id>.mp4`, each with
+ * `<projectRoot>/.daex/artifacts/apple-recordings/<laneId>/<id>.mp4` (`.ade`
+ * until the project's folder moves), each with
  * an `<id>.json` sidecar holding its `SimRecording`. Everything that walks
  * this layout goes through here.
  */
 export function appleRecordingsRoot(projectRoot: string): string {
-  return path.join(projectRoot, ...APPLE_RECORDINGS_RELATIVE_DIR.split("/"));
+  // The project's data folder, then the path under it (`artifacts/apple-recordings`).
+  return path.join(resolveProjectAdeDir(projectRoot), ...APPLE_RECORDINGS_RELATIVE_DIR.split("/").slice(1));
 }
 
 /** The directory a lane's recordings live in. Lane delete removes it whole. */

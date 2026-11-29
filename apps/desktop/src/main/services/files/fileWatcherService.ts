@@ -2,6 +2,7 @@ import path from "node:path";
 import type { FileChangeEvent } from "../../../shared/types";
 import { watchTree, type TreeWatcher, type TreeWatcherOptions } from "../shared/treeWatcher";
 import { normalizeRelative } from "../shared/utils";
+import { isUnderAdeDirRelative, withCurrentAdeDirName } from "../../../shared/adeDirNames";
 
 type WatchCallback = (event: FileChangeEvent) => void;
 
@@ -26,31 +27,35 @@ type ManagedWatcher = {
 
 const EVENT_DEBOUNCE_MS = 140;
 const IDLE_WATCHER_CLOSE_MS = 15_000;
+// Written for `.daex/`; paths through `.ade` (the link, or an unmoved folder)
+// are matched after `withCurrentAdeDirName`.
 const VOLATILE_ADE_PREFIXES = [
-  ".ade/artifacts/",
-  ".ade/cache/",
-  ".ade/agent-configs/",
-  ".ade/secrets/",
-  ".ade/transcripts/",
-  ".ade/logs/",
-  ".ade/tmp/",
-  ".ade/runtime/",
-  ".ade/worktrees/",
+  ".daex/artifacts/",
+  ".daex/cache/",
+  ".daex/agent-configs/",
+  ".daex/secrets/",
+  ".daex/transcripts/",
+  ".daex/logs/",
+  ".daex/tmp/",
+  ".daex/runtime/",
+  ".daex/worktrees/",
 ] as const;
 const VOLATILE_ADE_EXACT_PATHS = new Set([
-  ".ade/ade.db",
-  ".ade/ade.sock",
+  ".daex/ade.db",
+  ".daex/ade.sock",
 ]);
 
-function isVolatileAdePath(relPath: string): boolean {
+function isVolatileAdePath(rawRelPath: string): boolean {
+  const relPath = withCurrentAdeDirName(rawRelPath);
   if (VOLATILE_ADE_EXACT_PATHS.has(relPath)) return true;
-  if (relPath.startsWith(".ade/ade.db-")) return true;
+  if (relPath.startsWith(".daex/ade.db-")) return true;
   return VOLATILE_ADE_PREFIXES.some((prefix) => relPath === prefix.slice(0, -1) || relPath.startsWith(prefix));
 }
 
-function isVolatileAdePathAtAnyDepth(relPath: string): boolean {
+function isVolatileAdePathAtAnyDepth(rawRelPath: string): boolean {
+  const relPath = withCurrentAdeDirName(rawRelPath);
   if (isVolatileAdePath(relPath)) return true;
-  const marker = "/.ade/";
+  const marker = "/.daex/";
   let index = relPath.indexOf(marker);
   while (index >= 0) {
     const nestedRelPath = relPath.slice(index + 1);
@@ -130,13 +135,13 @@ export function createFileWatcherService() {
     /(^|[/\\])node_modules($|[/\\])/,
   ];
   const VOLATILE_ADE_IGNORED_PATTERNS: RegExp[] = [
-    /(^|[/\\])\.ade[/\\](artifacts|cache|agent-configs|secrets|transcripts|logs|tmp|runtime|worktrees)($|[/\\])/,
-    /(^|[/\\])\.ade[/\\]ade\.db($|-)/,
-    /(^|[/\\])\.ade[/\\]ade\.sock$/,
+    /(^|[/\\])\.(?:daex|ade)[/\\](artifacts|cache|agent-configs|secrets|transcripts|logs|tmp|runtime|worktrees)($|[/\\])/,
+    /(^|[/\\])\.(?:daex|ade)[/\\]ade\.db($|-)/,
+    /(^|[/\\])\.(?:daex|ade)[/\\]ade\.sock$/,
   ];
   const DEFAULT_IGNORED_PATTERNS: RegExp[] = [
     ...ALWAYS_IGNORED_PATTERNS,
-    /(^|[/\\])\.ade($|[/\\])/,
+    /(^|[/\\])\.(?:daex|ade)($|[/\\])/,
   ];
 
   const ignoredPatternsFor = (rootPath: string, includeIgnored: boolean): TreeWatcherOptions["ignored"] => [
@@ -177,7 +182,7 @@ export function createFileWatcherService() {
       const relRaw = path.relative(subscription.rootPath, absPath);
       const relPath = normalizeRelative(relRaw);
       if (!relPath || relPath.startsWith(".git/") || relPath === ".git") return;
-      if (!subscription.includeIgnored && (relPath.startsWith(".ade/") || relPath === ".ade")) return;
+      if (!subscription.includeIgnored && isUnderAdeDirRelative(relPath)) return;
       if (isVolatileAdePath(relPath)) return;
       const fileKey = `${kind}:${relPath}`;
       emitDebounced(key, fileKey, () => {

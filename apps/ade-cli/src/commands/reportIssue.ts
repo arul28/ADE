@@ -124,7 +124,8 @@ function readInstallId(secretsDir: string): string | null {
 function cliPackageChannel(env: NodeJS.ProcessEnv, adeDir: string): "stable" | "alpha" {
   const explicit = env.ADE_PACKAGE_CHANNEL?.trim().toLowerCase();
   if (explicit === "alpha" || explicit === "stable") return explicit;
-  if (path.basename(adeDir).toLowerCase() === ".ade-alpha") return "alpha";
+  const homeName = path.basename(adeDir).toLowerCase();
+  if (homeName === ".daex-alpha" || homeName === ".ade-alpha") return "alpha";
   return env.ADE_RUNTIME_SERVICE_NAME?.trim().toLowerCase().endsWith(".alpha") ? "alpha" : "stable";
 }
 

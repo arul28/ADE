@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { isPathInside, pathKey } from "../shared/pathCompare";
+import { resolveDefaultAdeHome } from "../../../shared/adeDirNames";
 
 /**
  * Cursor's own agent-skill discovery, fed from an ADE-owned private directory.
@@ -62,7 +63,7 @@ type DiscoveredSkill = { name: string; dir: string; root: string };
 type StampFile = { version?: number; hash?: string; names?: unknown };
 
 export function adeHomeDir(env: NodeJS.ProcessEnv = process.env): string {
-  return env.ADE_HOME?.trim() || path.join(os.homedir(), ".ade");
+  return env.ADE_HOME?.trim() || resolveDefaultAdeHome(null);
 }
 
 /**

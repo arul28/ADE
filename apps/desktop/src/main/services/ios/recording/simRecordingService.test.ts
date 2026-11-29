@@ -105,7 +105,7 @@ describe("simRecordingService", () => {
     const starts = transport.typed("record-start");
     expect(starts).toHaveLength(1);
     expect(starts[0]).toMatchObject({ udid, overlays: false, idleCompression: false, fps: 30 });
-    expect(String(starts[0]!.path)).toContain(path.join(".ade", "artifacts", "apple-recordings", lane));
+    expect(String(starts[0]!.path)).toContain(path.join(".daex", "artifacts", "apple-recordings", lane));
     expect(String(starts[0]!.path)).toMatch(/\.raw\.mp4$/);
     expect(transport.commands.some((command) => String(command.type).startsWith("overlay-"))).toBe(false);
 
@@ -589,7 +589,7 @@ describe("simRecordingService", () => {
 
   it("puts a lane's files exactly where the contract says", () => {
     expect(appleRecordingsDirectory("/p", "lane-x")).toBe(
-      path.join("/p", ".ade", "artifacts", "apple-recordings", "lane-x"),
+      path.join("/p", ".daex", "artifacts", "apple-recordings", "lane-x"),
     );
   });
 });

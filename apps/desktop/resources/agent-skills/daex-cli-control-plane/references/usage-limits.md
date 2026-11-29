@@ -44,7 +44,7 @@ daex usage limits --text                       # this machine, every account
 daex usage limits --provider claude --text     # one provider
 daex usage limits --machine "Mac mini" --text  # another machine (must be online)
 daex usage limits --all-machines --text        # every machine in one table
-daex chat status "$ADE_CHAT_SESSION_ID" --text # `account` row: the account you run on
+daex chat status "$DAEX_CHAT_SESSION_ID" --text # `account` row: the account you run on
 ```
 
 Each row is one window of one account: `account` is the id

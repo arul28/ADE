@@ -153,7 +153,7 @@ function dependencyLinksIntoProject(checkouts: string[], oldSpellings: string[])
         continue;
       }
       if (!entry.isDirectory() || depth >= 3) continue;
-      if (entry.name === "node_modules" || entry.name === ".git" || entry.name === ".ade" || entry.name.startsWith(".")) continue;
+      if (entry.name === "node_modules" || entry.name === ".git" || entry.name.startsWith(".")) continue;
       visit(full, depth + 1);
     }
   };
@@ -299,7 +299,8 @@ function destinationCheck(sourceRoot: string, destinationRoot: string): ProjectM
   if (fs.existsSync(copyLocation(destinationRoot)) && !ownsLeftoverCopy(destinationRoot)) {
     problems.push(`A folder from an earlier attempt is at ${copyLocation(destinationRoot)}. Delete it, then try again.`);
   }
-  if (Buffer.byteLength(path.join(destinationRoot, ".ade", "ade.sock")) > MAX_SOCKET_PATH_BYTES) {
+  // The longer of the two data folder names, so the check holds after the folder moves to `.daex`.
+  if (Buffer.byteLength(path.join(destinationRoot, ".daex", "ade.sock")) > MAX_SOCKET_PATH_BYTES) {
     problems.push(`That path is too long for ${BRAND.NAME}'s project connection. Pick a shorter folder.`);
   }
   if (detectCloudStorageProvider(destinationRoot)) problems.push(`That folder is synced by a cloud service, which can evict files ${BRAND.NAME} needs. Pick a local folder.`);

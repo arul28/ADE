@@ -61,12 +61,12 @@ async function verifyAppSignature(appPath, description) {
 
 const version = readFlag("--version") ?? (await readPackageVersion());
 const appPath = resolveAbsolute(readFlag("--app")) ?? defaultAppPath;
-// --arch names the dmg per-architecture (ADE-<version>-<arch>.dmg). Falls back to
+// --arch names the dmg per-architecture (DAEX-<version>-<arch>.dmg). Falls back to
 // the universal name for the legacy universal flow.
 const arch = readFlag("--arch");
 const dmgPath =
   resolveAbsolute(readFlag("--dmg")) ??
-  path.join(releaseDir, `ADE-${version}-${arch || "universal"}.dmg`);
+  path.join(releaseDir, `DAEX-${version}-${arch || "universal"}.dmg`);
 const stagingDir = await fs.mkdtemp(path.join(os.tmpdir(), "ade-dmg-stage-"));
 
 await assertPathExists(appPath, "universal ADE.app bundle");

@@ -1828,6 +1828,7 @@ const FRONTEND_COMPONENT_EXTENSIONS = new Set([
 ]);
 
 const FRONTEND_IGNORED_DIRECTORIES = new Set([
+  ".daex",
   ".ade",
   ".cache",
   ".git",

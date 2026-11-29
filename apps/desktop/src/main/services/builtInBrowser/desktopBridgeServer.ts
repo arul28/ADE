@@ -765,14 +765,15 @@ export function startBuiltInBrowserDesktopBridgeServer(args: {
 /** Whether a real directory is a project's `.ade/artifacts/computer-use`. */
 function isComputerUseArtifactsDir(realDir: string): boolean {
   const tail = realDir.split(/[\\/]+/).filter(Boolean).map((segment) => pathComparisonKey(segment)).slice(-3);
-  return tail.length === 3 && tail[0] === ".ade" && tail[1] === "artifacts" && tail[2] === "computer-use";
+  // Either data folder name: `.daex`, or `.ade` (the link to it, or a folder that has not moved).
+  return tail.length === 3 && (tail[0] === ".daex" || tail[0] === ".ade") && tail[1] === "artifacts" && tail[2] === "computer-use";
 }
 
 async function resolveRecorderTargetPath(filePath: string | null): Promise<string> {
   const refuse = (): never => {
     throw new JsonRpcError(
       JsonRpcErrorCode.invalidParams,
-      "App Control recorder start needs an absolute .mp4, .webm or .aderaw path under a project's .ade/artifacts/computer-use directory.",
+      "App Control recorder start needs an absolute .mp4, .webm or .aderaw path under a project's .daex/artifacts/computer-use directory.",
     );
   };
   if (!filePath || !path.isAbsolute(filePath) || !/\.(mp4|webm|aderaw)$/i.test(filePath)) return refuse();
@@ -794,7 +795,7 @@ async function resolveDemoEnginePath(filePath: string | null, extensions: readon
   const refuse = (): never => {
     throw new JsonRpcError(
       JsonRpcErrorCode.invalidParams,
-      `The demo engine needs an absolute ${extensions.join(" or ")} path under a project's .ade/artifacts/computer-use directory${mustExist ? ", of a file that exists" : ""}.`,
+      `The demo engine needs an absolute ${extensions.join(" or ")} path under a project's .daex/artifacts/computer-use directory${mustExist ? ", of a file that exists" : ""}.`,
     );
   };
   if (!filePath || !path.isAbsolute(filePath) || !extensions.includes(path.extname(filePath).toLowerCase())) return refuse();

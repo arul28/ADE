@@ -96,7 +96,8 @@ function renderShShim(args: {
   const lines = ["#!/bin/sh"];
   if (args.defaults.length) {
     lines.push(
-      'if [ -z "${ADE_HOME:-}" ] && [ -z "${ADE_RUNTIME_SOCKET_PATH:-}" ]; then',
+      // DAEX-WINDOW: the DAEX_* tests stay; drop the ADE_* ones when envAliases.ts goes.
+      'if [ -z "${ADE_HOME:-}" ] && [ -z "${ADE_RUNTIME_SOCKET_PATH:-}" ] && [ -z "${DAEX_HOME:-}" ] && [ -z "${DAEX_RUNTIME_SOCKET_PATH:-}" ]; then',
       ...args.defaults.map(([name, value]) => `  ${name}=${shellQuote(value)}; export ${name}`),
       "fi",
     );
@@ -150,8 +151,11 @@ export function renderAdeCliShim(args: {
     const lines = ["@echo off", "setlocal", `set "${ADE_CLI_VIA_CMD_ENV}=1"`];
     if (defaults.length) {
       lines.push(
+        // DAEX-WINDOW: the DAEX_* tests stay; drop the ADE_* ones when envAliases.ts goes.
         "if defined ADE_HOME goto ade_run",
         "if defined ADE_RUNTIME_SOCKET_PATH goto ade_run",
+        "if defined DAEX_HOME goto ade_run",
+        "if defined DAEX_RUNTIME_SOCKET_PATH goto ade_run",
         ...defaults.map(([name, value]) => `set "${name}=${cmdBatchLiteral(value)}"`),
         ":ade_run",
       );

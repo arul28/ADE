@@ -21,8 +21,8 @@ import type { DesktopPairedMachineCredentials } from "../../../shared/types/pair
 import { RemoteRuntimeConnectError } from "../../../shared/types/remoteRuntime";
 import { readUpdateBlockHolders } from "../../../shared/updateBlock";
 import {
-  runtimeBinaryAssetName,
-  runtimeNativeArchiveAssetName,
+  bundledRuntimeBinaryFileName,
+  bundledRuntimeNativeArchiveFileName,
 } from "../../../../../ade-cli/src/lib/releaseAssets";
 import { RuntimeRpcClient } from "./runtimeRpcClient";
 import {
@@ -492,7 +492,7 @@ function shellQuote(value: string): string {
 }
 
 function bundledRuntimePath(resourcesPath: string, archLabel: string): string | null {
-  const binaryName = runtimeBinaryAssetName(archLabel);
+  const binaryName = bundledRuntimeBinaryFileName(archLabel);
   const candidates = [
     path.join(resourcesPath, "runtime", binaryName),
     path.join(resourcesPath, "app.asar.unpacked", "runtime", binaryName),
@@ -508,7 +508,7 @@ function bundledRuntimePath(resourcesPath: string, archLabel: string): string | 
 }
 
 function bundledNativeDepsPath(resourcesPath: string, archLabel: string): string | null {
-  const archiveName = runtimeNativeArchiveAssetName(archLabel);
+  const archiveName = bundledRuntimeNativeArchiveFileName(archLabel);
   const candidates = [
     path.join(resourcesPath, "runtime", archiveName),
     path.join(resourcesPath, "app.asar.unpacked", "runtime", archiveName),

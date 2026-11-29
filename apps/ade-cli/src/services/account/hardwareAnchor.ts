@@ -5,6 +5,7 @@ import path from "node:path";
 import { CLOUD_COMPUTER_ID_DOMAIN, CLOUD_COMPUTER_UNREADABLE } from "../../../../account-directory/src/cloud/contract";
 import { resolveTrustedWindowsTool } from "../../lib/trustedWindowsTools";
 import { canonicalWindowsPath } from "../projects/machineLayout";
+import { ADE_ALPHA_HOME_NAME, ADE_DIR_NAME } from "../../../../desktop/src/shared/adeDirNames";
 
 /**
  * The one piece of machine identity a reinstall cannot destroy.
@@ -354,6 +355,27 @@ export function readHardwareAnchorUuid(): string | null {
  */
 const canonicalHomeByInput = new Map<string, string>();
 
+/**
+ * The home folder's name as it was before the folder rename: a home that moved
+ * from `~/.ade` to `~/.daex` is the same install and must keep its anchor, so
+ * the hash always folds the old name. Only the last segment changes; a custom
+ * `ADE_HOME` keeps its own name. Not a fallback: it stays after the rename
+ * window, because the anchor recipe must not change under machines already
+ * registered with it.
+ */
+function withPreRenameHomeName(home: string, platform: NodeJS.Platform): string {
+  const lib = platform === "win32" ? path.win32 : path.posix;
+  const base = lib.basename(home);
+  const lower = base.toLowerCase();
+  const legacy = lower === ADE_DIR_NAME
+    ? ".ade"
+    : lower === ADE_ALPHA_HOME_NAME
+      ? ".ade-alpha"
+      : null;
+  if (!legacy || (platform !== "win32" && base !== lower)) return home;
+  return lib.join(lib.dirname(home), legacy);
+}
+
 export function canonicalAdeHomePath(
   adeHomePath: string,
   platform: NodeJS.Platform = process.platform,
@@ -361,9 +383,10 @@ export function canonicalAdeHomePath(
   const cacheKey = `${platform}:${adeHomePath}`;
   const cached = canonicalHomeByInput.get(cacheKey);
   if (cached !== undefined) return cached;
-  const canonical = platform === "win32"
+  const resolved = platform === "win32"
     ? canonicalWindowsPath(adeHomePath).toLowerCase()
     : path.resolve(adeHomePath);
+  const canonical = withPreRenameHomeName(resolved, platform);
   canonicalHomeByInput.set(cacheKey, canonical);
   return canonical;
 }

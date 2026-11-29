@@ -698,7 +698,7 @@ describe("createAgentChatService", () => {
       const third = prompts.find((text) => text.includes("third")) ?? "";
       expect(first).toContain(HINT_OPEN);
       expect(first).toContain("iPhone 17 Pro (UDID-AAA)");
-      expect(first).toContain("\"$ADE_CLI_PATH\" apple record-start");
+      expect(first).toContain("\"$DAEX_CLI_PATH\" apple record-start");
       expect(second).not.toContain(HINT_OPEN);
       expect(third).toContain(HINT_OPEN);
       expect(third).toContain("iPad Air (UDID-BBB)");
@@ -2049,7 +2049,7 @@ describe("createAgentChatService", () => {
       expect(opts?.systemPrompt?.append).toContain("system prompt");
       // The session is named through its env var, so the prompt holds no
       // per-chat value and a second chat in the lane reuses the prompt cache.
-      expect(opts?.systemPrompt?.append).toContain("This DAEX chat session's id is in `$ADE_CHAT_SESSION_ID`");
+      expect(opts?.systemPrompt?.append).toContain("This DAEX chat session's id is in `$DAEX_CHAT_SESSION_ID`");
       expect(opts?.systemPrompt?.append).not.toContain(session.id);
     });
 

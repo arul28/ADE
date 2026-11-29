@@ -1782,8 +1782,8 @@ export function buildTrackedCliLaunchCommand(args: {
 /**
  * Expose agent-reported detail only when this CLI launch mode has an ADE
  * guidance channel and a command tool ADE can rely on. The PTY host supplies
- * ADE_CLI_PATH and ADE_CHAT_SESSION_ID for chat-scoped commands, plus
- * ADE_ACTIVITY_SESSION_ID for activity reports, after this prompt is built.
+ * DAEX_CLI_PATH and DAEX_CHAT_SESSION_ID for chat-scoped commands, plus
+ * DAEX_ACTIVITY_SESSION_ID for activity reports, after this prompt is built.
  */
 export function buildTrackedCliSessionActivityGuidance(args: {
   provider: CliProvider;

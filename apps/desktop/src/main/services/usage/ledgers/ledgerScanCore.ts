@@ -159,7 +159,8 @@ const EXTERNAL_LANE_PATH_MEMO_LIMIT = 4096;
  * its ADE project lists as a lane.
  */
 export function isAdeWorktreePath(value: string): boolean {
-  if (value.replace(/\\/g, "/").includes("/.ade/worktrees/")) return true;
+  const forward = value.replace(/\\/g, "/");
+  if (forward.includes("/.daex/worktrees/") || forward.includes("/.ade/worktrees/")) return true;
   const cached = externalLanePathMemo.get(value);
   if (cached !== undefined) return cached;
   const result = isRegisteredLinkedLanePath(value);

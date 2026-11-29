@@ -34,8 +34,9 @@ An unmodified DAEX runtime binary is:
    libraries that ship beside it, and
 2. taken byte for byte from an official DAEX distribution. The official
    distributions are the assets of a GitHub release of `arul28/DAEX` (formerly
-   `arul28/DAEX`) and the `@ade-dev/runtime` and `@ade-dev/runtime-*` npm
-   packages.
+   `arul28/DAEX`) and the `@daex-dev/runtime` and `@daex-dev/runtime-*` npm
+   packages (formerly `@ade-dev/runtime` and `@ade-dev/runtime-*`, which stay
+   official distributions).
 
 The following do not change the bytes and do not end this permission:
 
