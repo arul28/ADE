@@ -40,6 +40,8 @@ import { runDailyCostReport } from "../src/cloud/costReport";
 import { grantAad, seal, tokenKey } from "../src/githubApp/seal";
 import { ISSUER, jwksEndpoint, mintFreshAuthToken, mintToken, OAUTH_CLIENT_ID } from "./jwks";
 import { registerBody, request as directoryRequest } from "./helpers";
+import { replaceMachineCopies } from "../src/accountProjects/store";
+import { cloneOriginOf, projectKeysOf } from "../src/cloud/repositoryAddresses";
 
 /**
  * ADE Cloud's money and ownership contracts, through the real routes, cron and
@@ -342,9 +344,20 @@ function seedRenamedRepository(data: Harness): void {
     data.insert("account_projects", { id, user_id: OWNER, host: "github.com", repo_id: repoId, repo_key: `repo:${current}`, owner, name, added_at: NOW, change_seq: 1, updated_at: NOW });
     for (const alias of aliases) data.insert("account_project_aliases", { user_id: OWNER, repo_key: `repo:${alias}`, project_id: id, created_at: NOW });
   };
+  data.insert("account_project_state", { user_id: OWNER, seq: 1, floor_seq: 0, updated_at: NOW });
   project("ap_gadgets", 42, "github.com/acme/gadgets", ["github.com/acme/widgets", "github.com/acme/gadgets"]);
   project("ap_tools", 43, "github.com/acme/widgets-tools", ["github.com/acme/widgets-tools"]);
   project("ap_sprockets", null, "github.com/acme/sprockets", ["github.com/acme/sprockets", "github.com/acme/cogs"]);
+}
+
+/** A machine's checkout at `address` that GitHub says is repository `repoId` (`/account/projects/copies`), adding nothing. */
+async function reportCheckout(data: Harness, address: string, repoId: number): Promise<string> {
+  const [owner = "", name = ""] = address.split("/").slice(1);
+  const [result] = await replaceMachineCopies(data.env.DB, OWNER, "key-new-repo", [{
+    host: "github.com", owner, name, repoKey: `repo:${address}`, canonicalRepoKey: `repo:${address}`, repoId, defaultBranch: null,
+    checkoutId: `checkout-${repoId}`, rootPath: `/work/${name}`, isMain: true, add: "none",
+  }], clock);
+  return result!.status;
 }
 
 function seedComputer(data: Harness, overrides: Row = {}): void {
@@ -4160,6 +4173,15 @@ describe("ADE Cloud automations", () => {
     expect(await listed("https://github.com/acme/widgets")).toEqual([underNew]);
   });
 
+  it("a rule under an old name a new repository took is a different rule: the renamed repository's row stays", async () => {
+    seedRenamedRepository(harness);
+    const idUnder = (address: string) => `nightly.r${createHash("sha256").update(`repo:${address}`).digest("hex").slice(0, 12)}`;
+    expect((await harness.send(OWNER, "PUT", `/cloud/automations/${idUnder("github.com/acme/gadgets")}`, { ruleVersion: VERSION, enabled: true, spec: { ...spec([{ kind: "manual" }]), project: { origin: "https://github.com/acme/gadgets" } } })).status).toBe(200);
+    expect(await reportCheckout(harness, "github.com/acme/widgets", 99)).toBe("not_on_account");
+    expect((await harness.send(OWNER, "PUT", `/cloud/automations/${idUnder("github.com/acme/widgets")}`, { ruleVersion: "2026-11-10T12:00:00.000Z", enabled: true, spec: spec([{ kind: "manual" }]) })).status).toBe(200);
+    expect(harness.rows("select rule_id from cloud_automations order by rule_id").map((row) => row.rule_id)).toEqual([idUnder("github.com/acme/gadgets"), idUnder("github.com/acme/widgets")].sort());
+  });
+
   it("two rules started at once can't both take the day's last computer", async () => {
     for (const ruleId of ["first", "second"]) expect((await register(ruleId, { spec: spec([{ kind: "manual" }]) })).status).toBe(200);
     harness.exec("update cloud_automations set limits_json = ?", JSON.stringify({ unattendedSpend: true, machinesPerDay: 1, maxShape: "4x16" }));
@@ -4266,6 +4288,51 @@ describe("ADE Cloud account data and event wakes", () => {
       expect(text).not.toMatch(/secret-value|secret_value|login-secret|antigravity/);
     },
   );
+
+  // A repository renamed on GitHub: its current name also finds what the old name saved (names only, never a value),
+  // and an old name, which a new repository may have taken, reads only its own.
+  it("a renamed repository's current name lists and reads what its old name saved; the old name reads only its own", async () => {
+    seedAccount(harness, OWNER);
+    seedRenamedRepository(harness);
+    const at = "2026-11-01T00:00:00.000Z";
+    const rows = [
+      { scope: "repo:github.com/acme/widgets", kind: "secret", key: "API_TOKEN", value: "old-secret-value", updatedAt: at },
+      { scope: "repo:github.com/acme/gadgets", kind: "secret", key: "DB_URL", value: "new-secret-value", updatedAt: at },
+      { scope: "repo:github.com/acme/widgets", kind: "integration", key: "linear", value: JSON.stringify({ v: 1, token: "lin_api_old", authMode: "manual" }), updatedAt: at },
+    ];
+    Object.assign(harness.env, {
+      PUSH_RELAY_URL: RELAY,
+      ACTIVITY_RELAY: {
+        fetch: async (input: RequestInfo | URL) => {
+          const url = new URL(String(input));
+          const scope = url.searchParams.get("scope");
+          const reply = (body: unknown) => new Response(JSON.stringify(body), { status: 200 });
+          if (url.pathname === "/attention/account/vault/keys") return reply({ ok: true, items: rows.filter((row) => row.scope === scope && (!url.searchParams.get("kind") || row.kind === url.searchParams.get("kind"))).map(({ value: _value, ...row }) => row) });
+          if (url.pathname === "/attention/account/vault/item") {
+            return reply({ ok: true, item: rows.find((row) => row.scope === scope && row.kind === url.searchParams.get("kind") && row.key === url.searchParams.get("key")) ?? null });
+          }
+          return new Response("{}", { status: 404 });
+        },
+      },
+    });
+    const network = globalThis.fetch;
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => String(input instanceof Request ? input.url : input) === "https://api.linear.app/graphql"
+      ? new Response(JSON.stringify({ data: { viewer: { id: "u1", authorization: new Headers(init?.headers).get("authorization") } } }), { status: 200 })
+      : network(input, init));
+    const names = async (origin: string) => {
+      const text = await (await harness.send(OWNER, "GET", `/cloud/account-secrets?kind=secret&origin=${encodeURIComponent(origin)}`)).text();
+      expect(text).not.toMatch(/secret-value/);
+      return (JSON.parse(text) as { secrets: Array<{ scope: string; key: string }> }).secrets.map((row) => `${row.scope} ${row.key}`);
+    };
+    expect(await names("https://github.com/acme/gadgets")).toEqual(["repo:github.com/acme/gadgets DB_URL", "repo:github.com/acme/widgets API_TOKEN"]);
+    expect(await names("https://github.com/acme/widgets")).toEqual(["repo:github.com/acme/widgets API_TOKEN"]);
+    const linear = async (origin: string) => {
+      const body = await (await harness.send(OWNER, "POST", "/cloud/integrations/linear/query", { origin, op: "identity" })).json() as { error?: { code: string }; data?: { viewer?: { authorization?: string } } };
+      return body.error?.code ?? body.data?.viewer?.authorization;
+    };
+    expect(await linear("https://github.com/acme/gadgets")).toBe("lin_api_old");
+    expect(await linear("https://github.com/acme/widgets-tools")).toBe("linear_not_connected");
+  });
 
   it.each<[string, string | null]>([
     ["acme.atlassian.net", "https://acme.atlassian.net"],
@@ -10102,6 +10169,26 @@ describe("a repository renamed on GitHub", () => {
     // An address the list joins without a repository id stands alone.
     harness.exec("update cloud_computers set lane_project_origin = 'https://github.com/acme/cogs' where instance_id = ?", SECOND);
     expect(await preview("https://github.com/acme/sprockets")).toEqual([]);
+  });
+
+  // The old name taken by a new repository (another id, not on the account): once a checkout of it reports its id,
+  // the old name leaves the renamed project, so nothing of the new repository is taken for the renamed one.
+  it("an old name a new repository took leaves the renamed project once a checkout reports its id, never the current name", async () => {
+    const seqBefore = harness.row("select change_seq from account_projects where id = 'ap_gadgets'").change_seq as number;
+    expect(await projectKeysOf(harness.env.DB, OWNER, "github.com/acme/widgets")).toEqual(["github.com/acme/widgets", "github.com/acme/gadgets"]);
+    // The current name, reported as another repository, stays: only a report of the project's new address moves it.
+    expect(await reportCheckout(harness, "github.com/acme/gadgets", 99)).toBe("not_on_account");
+    expect(await reportCheckout(harness, "github.com/acme/widgets", 99)).toBe("not_on_account");
+    expect(harness.rows("select repo_key from account_project_aliases where project_id = 'ap_gadgets'")).toEqual([{ repo_key: "repo:github.com/acme/gadgets" }]);
+    // Machines read the list again.
+    expect(harness.row("select change_seq from account_projects where id = 'ap_gadgets'").change_seq as number).toBeGreaterThan(seqBefore);
+
+    expect(await projectKeysOf(harness.env.DB, OWNER, "github.com/acme/widgets")).toEqual(["github.com/acme/widgets"]);
+    expect(await cloneOriginOf(harness.env.DB, OWNER, "github.com/acme/widgets")).toBe("github.com/acme/widgets");
+    // Deleting the renamed project's computers no longer takes the computer on the old name.
+    const preview = async (origin: string) => ((await (await harness.send(OWNER, "POST", "/cloud/projects/computers/delete", { origin, dryRun: true })).json()) as { computers: Array<{ instanceId: string }> }).computers.map((row) => row.instanceId);
+    expect(await preview("https://github.com/acme/gadgets")).toEqual([]);
+    expect(await preview("https://github.com/acme/widgets")).toEqual([INSTANCE]);
   });
 
   it("a continue clones the repository's current name, and exactly the stored one when no project with an id names it", async () => {

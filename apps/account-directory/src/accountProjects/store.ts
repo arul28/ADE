@@ -269,6 +269,21 @@ class Plan {
     this.trimAliases(project);
   }
 
+  /**
+   * An address that names a different repository now (GitHub gave an old name to a new repository) leaves the
+   * project that still lists it, so nothing that goes by the account's addresses (the cloud's lists, its clones,
+   * its deletes of a project's computers) takes the new repository for the old one. Never the project's current
+   * address: that one moves only when a machine reports the project's new address.
+   */
+  detachAlias(repoKey: string, project: ProjectRow): void {
+    const existing = this.snapshot.aliases.get(repoKey);
+    if (existing?.project_id !== project.id || repoKey === project.repo_key) return;
+    this.snapshot.aliases.delete(repoKey);
+    this.touched.add(project.id);
+    this.statements.push(this.db.prepare("delete from account_project_aliases where user_id = ? and repo_key = ? and project_id = ?")
+      .bind(this.userId, repoKey, project.id));
+  }
+
   /** Keep at most the per-project number of addresses: the oldest that is not the current one goes. */
   private trimAliases(project: ProjectRow): void {
     const aliases = this.aliasesOf(project.id)
@@ -520,6 +535,14 @@ function resolveIdentity(plan: Plan, input: IdentityInput): Resolution {
   }
   if (!target && input.repoId == null) target = byKey[0]?.project ?? null;
   if (!target) {
+    // GitHub says this address is another repository (its id), and no project of the account has that id: the
+    // address leaves the project with a different id that still lists it. The project with the id, when there is
+    // one, takes the address below instead.
+    if (input.repoId != null) {
+      for (const { key, project } of byKey) {
+        if (project.repo_id != null && project.repo_id !== input.repoId) plan.detachAlias(key, project);
+      }
+    }
     return { kind: "missing" };
   }
   for (const { key, project } of byKey) {
