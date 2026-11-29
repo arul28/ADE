@@ -64,7 +64,7 @@ describe("modelManifestService", () => {
 
     expect(fetchMock).toHaveBeenCalledWith(MODEL_MANIFEST_REMOTE_URL, expect.anything());
     expect(getAppDefaultModelDescriptor()?.id).toBe("openai/gpt-6-sol");
-    const cached = JSON.parse(fs.readFileSync(path.join(home.dir, ".ade", "model-manifest.json"), "utf-8"));
+    const cached = JSON.parse(fs.readFileSync(path.join(home.dir, ".daex", "model-manifest.json"), "utf-8"));
     expect(cached).toMatchObject({ etag: "\"v2\"", manifest: { updatedAt: "2099-01-01T00:00:00Z" } });
 
     fetchMock.mockResolvedValueOnce(jsonResponse(null, { status: 304 }));
@@ -74,9 +74,9 @@ describe("modelManifestService", () => {
   });
 
   it("starts from the disk cache before the network answers", async () => {
-    fs.mkdirSync(path.join(home.dir, ".ade"), { recursive: true });
+    fs.mkdirSync(path.join(home.dir, ".daex"), { recursive: true });
     fs.writeFileSync(
-      path.join(home.dir, ".ade", "model-manifest.json"),
+      path.join(home.dir, ".daex", "model-manifest.json"),
       JSON.stringify({ fetchedAtMs: Date.now(), etag: "\"v2\"", manifest: NEWER_MANIFEST }),
     );
     fetchMock.mockReturnValue(new Promise(() => {}));
@@ -96,8 +96,8 @@ describe("modelManifestService", () => {
   });
 
   it("does not let an older remote copy evict the last good disk cache", async () => {
-    const cacheFile = path.join(home.dir, ".ade", "model-manifest.json");
-    fs.mkdirSync(path.join(home.dir, ".ade"), { recursive: true });
+    const cacheFile = path.join(home.dir, ".daex", "model-manifest.json");
+    fs.mkdirSync(path.join(home.dir, ".daex"), { recursive: true });
     fs.writeFileSync(cacheFile, JSON.stringify({ fetchedAtMs: 0, etag: "\"v2\"", manifest: NEWER_MANIFEST }));
     fetchMock.mockResolvedValue(jsonResponse({ ...NEWER_MANIFEST, updatedAt: "2098-01-01T00:00:00Z" }, { etag: "\"old\"" }));
     initializeModelManifestService({ adeVersion: "1.2.80" });
@@ -109,7 +109,7 @@ describe("modelManifestService", () => {
   });
 
   it("does not cache a same-timestamp copy with different content", async () => {
-    const cacheFile = path.join(home.dir, ".ade", "model-manifest.json");
+    const cacheFile = path.join(home.dir, ".daex", "model-manifest.json");
     fetchMock.mockResolvedValueOnce(jsonResponse(NEWER_MANIFEST, { etag: "\"v2\"" }));
     initializeModelManifestService({ adeVersion: "1.2.80" });
     await settle();

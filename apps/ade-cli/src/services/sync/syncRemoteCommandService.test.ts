@@ -2190,7 +2190,7 @@ describe("createSyncRemoteCommandService", () => {
 
       expect(result.mimeType).toBe("image/png");
       expect(result.previewDataUrl).toBeNull();
-      expect(result.path.startsWith(path.join(projectRoot, ".ade", "attachments"))).toBe(true);
+      expect(result.path.startsWith(path.join(projectRoot, ".daex", "attachments"))).toBe(true);
       await expect(fs.promises.readFile(result.path)).resolves.toEqual(png);
     } finally {
       await fs.promises.rm(projectRoot, { recursive: true, force: true });
@@ -2223,7 +2223,7 @@ describe("createSyncRemoteCommandService", () => {
         mime: "image/png",
         filename: "../../escape.png",
       })) as { path: string };
-      expect(path.dirname(traversal.path)).toBe(path.join(projectRoot, ".ade", "attachments"));
+      expect(path.dirname(traversal.path)).toBe(path.join(projectRoot, ".daex", "attachments"));
 
       // An extension the validator rejects outright falls back to the sniffed
       // MIME rather than reaching the destination raw.
@@ -2254,7 +2254,7 @@ describe("createSyncRemoteCommandService", () => {
         mime: "image/png",
         filename: "too-large.png",
       }))).rejects.toThrow(legacyAttachmentCapMessage("Temporary attachments"));
-      await expect(fs.promises.readdir(path.join(projectRoot, ".ade", "attachments"))).rejects.toThrow();
+      await expect(fs.promises.readdir(path.join(projectRoot, ".daex", "attachments"))).rejects.toThrow();
     } finally {
       await fs.promises.rm(projectRoot, { recursive: true, force: true });
     }

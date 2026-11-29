@@ -264,7 +264,8 @@ export function createSyncArtifactReads(deps: {
     try {
       resolvedArtifactPath = resolvePathWithinRoot(deps.artifactsDir, absolute);
     } catch {
-      throw new Error("Artifact path must resolve within .ade/artifacts.");
+      // Names the project's own data folder: `.daex`, or `.ade` until it moves.
+      throw new Error(`Artifact path must resolve within ${path.basename(path.dirname(deps.artifactsDir))}/artifacts.`);
     }
     return resolvedArtifactPath;
   }

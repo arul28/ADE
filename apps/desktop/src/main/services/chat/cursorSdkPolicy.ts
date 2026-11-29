@@ -14,6 +14,7 @@ import type {
   CursorSdkHookRequest,
   CursorSdkPermissionPolicy,
 } from "./cursorSdkProtocol";
+import { ADE_DIR_NAMES, resolveProjectAdeDir, withCurrentAdeDirName } from "../../../shared/adeDirNames";
 
 type CursorSessionModeInput = Pick<AgentChatSession, "cursorModeId" | "opencodePermissionMode" | "permissionMode">
   & Partial<Pick<AgentChatSession, "interactionMode" | "strictMcpConfig">>;
@@ -630,12 +631,12 @@ function isAllowedProjectAttachmentRead(args: {
   if (!explicit) return false;
   const resolvedProject = path.resolve(explicit);
   const projectReal = realPathWithNearestExistingAncestor(resolvedProject);
-  const adeReal = realPathWithNearestExistingAncestor(path.join(resolvedProject, ".ade"));
+  const adeReal = realPathWithNearestExistingAncestor(resolveProjectAdeDir(resolvedProject));
   const attachmentsReal = realPathWithNearestExistingAncestor(
     projectAttachmentsDir(resolvedProject),
   );
   const secretsReal = realPathWithNearestExistingAncestor(
-    path.join(resolvedProject, ".ade", "secrets"),
+    path.join(resolveProjectAdeDir(resolvedProject), "secrets"),
   );
   // Same shape as the Cursor projects symlink guard, plus a basename check
   // after realpath so a junction/symlink from `attachments` onto `.ade` or
@@ -690,8 +691,8 @@ function pathGuardReason(args: {
   const laneRoot = path.resolve(args.laneRoot);
   const laneRootReal = realPathWithNearestExistingAncestor(laneRoot);
   const cwd = path.resolve(args.cwd || laneRoot);
-  const secretsRoot = path.join(laneRoot, ".ade", "secrets");
-  const secretsRootReal = realPathWithNearestExistingAncestor(secretsRoot);
+  // Both data folder names: a lane may hold either, and `.ade` may link to `.daex`.
+  const secretsRootsReal = ADE_DIR_NAMES.map((name) => realPathWithNearestExistingAncestor(path.join(laneRoot, name, "secrets")));
   const candidates = collectPotentialPaths(args.value);
   // If the tool input is itself a non-empty string path (e.g. a Bash command's
   // `cd /etc`-style argument), include it as a candidate so the lane/protected
@@ -736,11 +737,14 @@ function pathGuardReason(args: {
       return `Path is outside the active lane: ${candidate}`;
     }
     const normalizedRel = relative.split(path.sep).join("/");
-    const realSecretsRelative = path.relative(secretsRootReal, realResolved);
-    const isSecretReal = realSecretsRelative === "" || (!realSecretsRelative.startsWith("..") && !path.isAbsolute(realSecretsRelative));
+    const isSecretReal = secretsRootsReal.some((secretsRootReal) => {
+      const realSecretsRelative = path.relative(secretsRootReal, realResolved);
+      return realSecretsRelative === "" || (!realSecretsRelative.startsWith("..") && !path.isAbsolute(realSecretsRelative));
+    });
+    const relUnderDataFolder = withCurrentAdeDirName(normalizedRel).toLowerCase();
     if (
-      normalizedRel === ".ade/secrets"
-      || normalizedRel.startsWith(".ade/secrets/")
+      relUnderDataFolder === ".daex/secrets"
+      || relUnderDataFolder.startsWith(".daex/secrets/")
       || isSecretReal
     ) {
       return `Path is protected by DAEX: ${candidate}`;

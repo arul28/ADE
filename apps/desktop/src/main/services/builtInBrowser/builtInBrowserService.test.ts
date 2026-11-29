@@ -4107,7 +4107,7 @@ describe("createBuiltInBrowserService — bounds and status dedupe", () => {
       }
 
       expect(fs.existsSync(observation.filePath!)).toBe(true);
-      expect(observation.relativePath).toMatch(/^\.ade\/cache\/browser-observations\//);
+      expect(observation.relativePath).toMatch(/^\.daex\/cache\/browser-observations\//);
       expect(observation.cleanup.keepCount).toBe(3);
       expect(observation.cleanup.keptCount).toBe(3);
       expect(observation.cleanup.deletedCount).toBe(1);

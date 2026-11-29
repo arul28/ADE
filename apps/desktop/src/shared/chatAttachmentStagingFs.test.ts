@@ -18,7 +18,7 @@ describe("projectAttachmentsDir", () => {
     // Six call sites across the desktop main process, the ADE action registry
     // and the CLI sync host used to spell this out by hand.
     expect(projectAttachmentsDir(path.join("/tmp", "proj")))
-      .toBe(path.join("/tmp", "proj", ".ade", "attachments"));
+      .toBe(path.join("/tmp", "proj", ".daex", "attachments"));
   });
 });
 
@@ -98,7 +98,7 @@ describe("stageAttachmentBytes", () => {
   beforeEach(async () => {
     attachmentsDir = path.join(
       await fs.promises.mkdtemp(path.join(os.tmpdir(), "ade-stage-bytes-")),
-      ".ade",
+      ".daex",
       "attachments",
     );
   });
@@ -199,7 +199,7 @@ describe("stageAttachmentCopy", () => {
   beforeEach(async () => {
     attachmentsDir = path.join(
       await fs.promises.mkdtemp(path.join(os.tmpdir(), "ade-stage-dest-")),
-      ".ade",
+      ".daex",
       "attachments",
     );
     sourceDir = await fs.promises.mkdtemp(path.join(os.tmpdir(), "ade-stage-src-"));
@@ -240,7 +240,7 @@ describe("stageAttachmentCopy", () => {
     );
     const projectRoot = path.dirname(path.dirname(attachmentsDir));
     expect(fs.existsSync(path.join(projectRoot, "evil.sh"))).toBe(false);
-    expect(fs.existsSync(path.join(projectRoot, ".ade", "evil.sh"))).toBe(false);
+    expect(fs.existsSync(path.join(projectRoot, ".daex", "evil.sh"))).toBe(false);
   });
 
   it("rejects a source above the file attachment ceiling before copying a byte", async () => {

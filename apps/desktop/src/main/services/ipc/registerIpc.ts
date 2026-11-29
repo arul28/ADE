@@ -1208,6 +1208,7 @@ import { buildPublicIssueUrl, osFamilyOf } from "../../../shared/publicIssueLink
 import { listWebhookAutomations } from "../automations/webhookAutomationFactory";
 import { rendererCspHookCounts } from "../../rendererCsp";
 import { BRAND } from "../../../shared/brand";
+import { ADE_DIR_NAME_PATTERN, resolveDefaultAdeHome } from "../../../shared/adeDirNames";
 
 const APP_RESOURCE_USAGE_CACHE_MS = 900;
 type AppResourceUsageMode = "fresh" | "calm-ok";
@@ -2067,7 +2068,7 @@ export function registerIpc({
   const projectRecoveryService = injectedProjectRecoveryService
     ?? (projectRecoveryConnectionPool
     ? createProjectRecoveryService({
-        adeHome: process.env.ADE_HOME?.trim() || path.join(app.getPath("home"), ".ade"),
+        adeHome: process.env.ADE_HOME?.trim() || resolveDefaultAdeHome(null, app.getPath("home")),
         logger: getCtx().logger,
         connectionPool: projectRecoveryConnectionPool,
       })
@@ -4244,7 +4245,7 @@ export function registerIpc({
             const allowed = path.resolve(dir).toLowerCase();
             return loweredRoot === allowed || loweredRoot.startsWith(`${allowed}${path.sep}`);
           }),
-          laneWorktreeShape: /[\\/]\.ade[\\/]worktrees[\\/]/.test(rootPath),
+          laneWorktreeShape: new RegExp(String.raw`[\\/]${ADE_DIR_NAME_PATTERN}[\\/]worktrees[\\/]`).test(rootPath),
         });
         throw new Error("rootPath is outside allowed directories.");
       }
@@ -4801,7 +4802,7 @@ export function registerIpc({
       const resolved = path.resolve(absPath);
       const allowedRoot = path.resolve(ctx.adeDir) + path.sep;
       if (!resolved.startsWith(allowedRoot)) {
-        throw new Error("Refusing to delete outside .ade directory");
+        throw new Error("Refusing to delete outside the project's data folder");
       }
       if (!fs.existsSync(resolved)) return;
       fs.rmSync(resolved, { recursive: true, force: true });
@@ -5241,7 +5242,7 @@ export function registerIpc({
     folderExists: (folderPath) => fs.existsSync(folderPath),
     protectedPaths: () => ({
       homeDir: app.getPath("home"),
-      adeHome: process.env.ADE_HOME?.trim() || path.join(app.getPath("home"), ".ade"),
+      adeHome: process.env.ADE_HOME?.trim() || resolveDefaultAdeHome(null, app.getPath("home")),
       runtimePaths: [process.cwd(), process.execPath, app.getAppPath(), app.getPath("userData")],
     }),
     logger: { warn: (event, fields) => getCtx().logger.warn(event, fields) },

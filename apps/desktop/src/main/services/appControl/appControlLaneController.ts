@@ -76,12 +76,18 @@ import {
   unquoteShellValue,
 } from "./appControlLaunchCommand";
 import { BRAND } from "../../../shared/brand";
+import { ADE_DIR_NAMES } from "../../../shared/adeDirNames";
+import { ENV_NAME_PREFIX_SOURCE } from "../../../shared/envAliases";
 
 const CDP_POLL_MS = 500;
 const CDP_HEALTH_POLL_MS = 2_000;
 const MAX_DOM_ELEMENTS = 450;
 const SOURCE_FILE_EXTENSIONS = new Set([".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".html", ".css"]);
-const SOURCE_SKIP_DIRS = new Set([".git", ".ade", "node_modules", "dist", "build", "out", "coverage", ".next", ".vite"]);
+/** The `{DAEX_APP_CONTROL_DEBUG_FLAGS}` placeholder (either variable name). */
+const DEBUG_FLAGS_PLACEHOLDER = new RegExp(String.raw`\{${ENV_NAME_PREFIX_SOURCE}_APP_CONTROL_DEBUG_FLAGS\}`);
+/** The debug-flags variable named anywhere in a command (either variable name). */
+const DEBUG_FLAGS_NAME = new RegExp(String.raw`\b${ENV_NAME_PREFIX_SOURCE}_APP_CONTROL_DEBUG_FLAGS\b`);
+const SOURCE_SKIP_DIRS = new Set([".git", ...ADE_DIR_NAMES, "node_modules", "dist", "build", "out", "coverage", ".next", ".vite"]);
 const SOURCE_FILE_CACHE_MAX = 200;
 const MAX_PENDING_NETWORK_REQUESTS = 500;
 /**
@@ -1220,7 +1226,7 @@ export const providersFor = (activeSession: AppControlSession | null): AppContro
     && !activeSession.cdpEndpoint;
   const cdpDetail = activeSession?.cdpEndpoint
     ?? (waitingForCdp && activeSession?.cdpPort
-      ? `Waiting for CDP on 127.0.0.1:${activeSession.cdpPort}. ${BRAND.NAME} forwards debug flags for common package-script and Electron launches; if this stays blank, quit old app instances or wire ADE_APP_CONTROL_DEBUG_FLAGS into the launcher.`
+      ? `Waiting for CDP on 127.0.0.1:${activeSession.cdpPort}. ${BRAND.NAME} forwards debug flags for common package-script and Electron launches; if this stays blank, quit old app instances or wire DAEX_APP_CONTROL_DEBUG_FLAGS into the launcher.`
       : "Launch Electron with --remote-debugging-port or connect to an existing CDP port.");
   return [
     {
@@ -1917,8 +1923,8 @@ export function createAppControlLaneController(context: AppControlLaneController
         }
       } else if (
         /(?:^|\s)--remote-debugging-port(?:=|\s)/.test(command)
-        && !command.includes("{ADE_APP_CONTROL_DEBUG_FLAGS}")
-        && !/\bADE_APP_CONTROL_DEBUG_FLAGS\b/.test(command)
+        && !DEBUG_FLAGS_PLACEHOLDER.test(command)
+        && !DEBUG_FLAGS_NAME.test(command)
       ) {
         command = insertDebugFlagsIntoDirectElectronCommand(command, [...APP_CONTROL_RENDER_FLAGS]);
       }
@@ -1934,12 +1940,12 @@ export function createAppControlLaneController(context: AppControlLaneController
         // A quote pair is dropped only when it wraps the variable alone:
         // `bash -c "… $ADE_APP_CONTROL_DEBUG_FLAGS"` keeps its closing quote.
         command = command.replace(
-          /("?)\$(?:\{ADE_APP_CONTROL_DEBUG_FLAGS\}|ADE_APP_CONTROL_DEBUG_FLAGS\b)\1/g,
+          new RegExp(String.raw`("?)\$(?:\{${ENV_NAME_PREFIX_SOURCE}_APP_CONTROL_DEBUG_FLAGS\}|${ENV_NAME_PREFIX_SOURCE}_APP_CONTROL_DEBUG_FLAGS\b)\1`, "g"),
           inlineDebugFlags,
         );
       }
-      if (command.includes("{ADE_APP_CONTROL_DEBUG_FLAGS}")) {
-        command = command.replace(/\{ADE_APP_CONTROL_DEBUG_FLAGS\}/g, inlineDebugFlags);
+      if (DEBUG_FLAGS_PLACEHOLDER.test(command)) {
+        command = command.replace(new RegExp(DEBUG_FLAGS_PLACEHOLDER.source, "g"), inlineDebugFlags);
       }
       return {
         label: launchArgs.label?.trim() || rawCommand,

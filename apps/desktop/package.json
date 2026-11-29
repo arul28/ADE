@@ -439,7 +439,7 @@
         }
       ],
       "icon": "build/icon.ico",
-      "artifactName": "ADE-${version}-win-${arch}.${ext}",
+      "artifactName": "DAEX-${version}-win-${arch}.${ext}",
       "extraResources": [
         {
           "from": "scripts/windows-install-setup.ps1",
@@ -547,7 +547,7 @@
         "/Contents/Resources/android/"
       ],
       "x64ArchFiles": "**/{*darwin-arm64*,*darwin-x64*,darwin-arm64,darwin-x64,transcribe-cli}{,/**}",
-      "artifactName": "ADE-${version}-${arch}.${ext}",
+      "artifactName": "DAEX-${version}-${arch}.${ext}",
       "extraResources": [
         {
           "from": "resources/runtime",
@@ -633,7 +633,7 @@
       ],
       "icon": "build/icons",
       "category": "Development",
-      "artifactName": "ADE-${version}-linux-${arch}.${ext}",
+      "artifactName": "DAEX-${version}-linux-${arch}.${ext}",
       "extraResources": [
         {
           "from": "resources/runtime",

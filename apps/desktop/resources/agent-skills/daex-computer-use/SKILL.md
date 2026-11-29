@@ -68,7 +68,7 @@ App Control acts through an Electron app's DOM, so labels, selectors, test ids
 and hover work, and it records and proves the app's own window without a lane
 screen. An installed app (Slack, a packaged build of the app you work on)
 launches the same way as your dev build, with its binary and
-`$ADE_APP_CONTROL_DEBUG_FLAGS` (see **daex-app-control**). Only when the app
+`$DAEX_APP_CONTROL_DEBUG_FLAGS` (see **daex-app-control**). Only when the app
 refuses a debug port does Mac Desktop drive an Electron window by point.
 
 DAEX's browser is the default for web work. Attach to the user's own browser
@@ -170,7 +170,7 @@ here only when the user names that app or asks for the Mac Desktop.
 
 On Windows and Linux the same `daex screen` verbs drive that machine's screen;
 read the short section for your system below first.
-`--lane` defaults to `ADE_LANE_ID`. In a chat, the command is pinned to that
+`--lane` defaults to `DAEX_LANE_ID`. In a chat, the command is pinned to that
 chat's lane: `--lane` naming a different lane is refused, not silently swapped.
 
 ## Windows Desktop
@@ -422,8 +422,8 @@ do not pipe the command into `tail` or `head` without `set -o pipefail`.
 - **`ade: Unknown command 'screen'` means your shell found an older
   `daex`,** not that the lane has no screen: a login shell can rebuild PATH and
   put an installed CLI ahead of the one this DAEX launched. Run the same command
-  through the launched CLI: `"$ADE_CLI_PATH" screen status --text`
-  (PowerShell: `& $env:ADE_CLI_PATH screen status --text`), and keep
+  through the launched CLI: `"$DAEX_CLI_PATH" screen status --text`
+  (PowerShell: `& $env:DAEX_CLI_PATH screen status --text`), and keep
   using it for the rest of the task.
 - **Never repair DAEX from a task.** Do not start, stop or install a brain or
   service (another channel may own it), and do not `npm install` in the user's

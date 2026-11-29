@@ -6,6 +6,7 @@ import type { AutomationRuleHome } from "../../../shared/types";
 import { AUTOMATION_HOME_LEASE_MS } from "../../../shared/automationHome";
 import type { Logger } from "../logging/logger";
 import { pathKey } from "../shared/pathCompare";
+import { pathKeyAcrossDataFolderMove } from "../../../shared/adeDirNames";
 
 /**
  * Automation rules that follow the account, per repository.
@@ -113,7 +114,7 @@ export function fitsInAccount(value: unknown): boolean {
 
 /** One checkout's id: a hash of its path as the platform compares paths. */
 export function checkoutKeyFor(projectRoot: string): string {
-  return createHash("sha256").update(pathKey(projectRoot)).digest("hex").slice(0, 16);
+  return createHash("sha256").update(pathKeyAcrossDataFolderMove(pathKey(projectRoot))).digest("hex").slice(0, 16);
 }
 
 /** JSON with keys in a fixed order, to compare two values for sameness. */

@@ -37,6 +37,7 @@ import { isRemoteWorkLaneId, REMOTE_WORK_LANE_PREFIX, REMOTE_WORK_MAX_PATCH_BYTE
 import { isAdeCloudComputer } from "../adeCloud/cloudComputerRules";
 import { readGitOriginUrlFromConfigOrGit } from "../projects/recentProjectSummary";
 import { gitRemoteIdentity } from "../github/githubSshAlias";
+import { resolveDefaultAdeHome, resolveProjectAdeDir } from "../../../shared/adeDirNames";
 
 /** What the calling chat sends with each command. */
 export type RemoteWorkSource = {
@@ -182,7 +183,7 @@ export { isRemoteWorkLaneId, REMOTE_WORK_LANE_PREFIX };
 type Registry = { version: 1; copies: RemoteWorkCopy[] };
 
 function registryPathFor(projectRoot: string): string {
-  return path.join(projectRoot, ".ade", "remote-work", REGISTRY_FILE);
+  return path.join(resolveProjectAdeDir(projectRoot), "remote-work", REGISTRY_FILE);
 }
 
 /**
@@ -336,7 +337,7 @@ type MachineIndex = { version: 1; projects: Array<{ projectRoot: string }>; rebu
 /** ADE's home on this machine: $ADE_HOME, else ~/.ade. */
 export function defaultAdeHome(): string {
   const fromEnv = process.env.ADE_HOME?.trim();
-  return path.resolve(fromEnv || path.join(os.homedir(), ".ade"));
+  return path.resolve(fromEnv || resolveDefaultAdeHome(null));
 }
 
 function machineIndexPath(adeHome: string): string {
@@ -446,7 +447,7 @@ export function createRemoteWorkCopyService(options: RemoteWorkCopyServiceOption
   const freeBytes = options.freeBytes ?? (() => defaultFreeBytes(projectRoot, logger));
   const minFreeBytes = (options.isCloudComputer ?? isAdeCloudComputer)() ? REMOTE_WORK_CLOUD_MIN_FREE_BYTES : REMOTE_WORK_MIN_FREE_BYTES;
   const adeHome = options.adeHome ?? defaultAdeHome();
-  const root = path.join(projectRoot, ".ade", "remote-work");
+  const root = path.join(resolveProjectAdeDir(projectRoot), "remote-work");
   const state = projectStateFor(projectRoot);
 
   const readRegistry = (): Registry => readRegistryAt(projectRoot);

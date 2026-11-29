@@ -72,6 +72,7 @@ import { createEpisodeAnalytics } from "./episodeAnalytics";
 import { readAccountHardwareId } from "./hardwareAnchor";
 import { isAdeCloudComputer } from "../../../../desktop/src/main/services/adeCloud/cloudComputerRules";
 import { BRAND } from "../../../../desktop/src/shared/brand";
+import { isAdeDirName } from "../../../../desktop/src/shared/adeDirNames";
 
 export const ACCOUNT_MACHINE_HEARTBEAT_MS = 60_000;
 /**
@@ -628,7 +629,7 @@ export function describeAdeInstall(
   const explicit = normalizeAppPackageChannel(env.ADE_PACKAGE_CHANNEL);
   const channel: AdeInstallChannel | null = explicit !== "stable"
     ? explicit
-    : path.basename(adeDir) === ".ade"
+    : isAdeDirName(path.basename(adeDir))
       ? "stable"
       : null;
   const relative = path.relative(homeDir, adeDir);

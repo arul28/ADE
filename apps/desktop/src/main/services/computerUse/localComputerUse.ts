@@ -196,6 +196,9 @@ export function createComputerUseScratchPath(projectRoot: string, stem: string, 
 export function toProjectArtifactUri(projectRoot: string, absolutePath: string): string {
   const relative = path.relative(projectRoot, absolutePath);
   if (!relative.startsWith("..") && !path.isAbsolute(relative)) {
+    // Relative to the project, so a `.daex/...` URI resolves on every build
+    // on this machine. URIs written under `.ade/` before the move are pointed
+    // at `.daex/` when the project opens (`dataFolderRepoint.ts`).
     return relative.replace(/\\/g, "/");
   }
   return absolutePath;

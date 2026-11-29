@@ -21,8 +21,8 @@ import type { DesktopPairedMachineCredentials } from "../../../shared/types/pair
 import { RemoteRuntimeConnectError } from "../../../shared/types/remoteRuntime";
 import { readUpdateBlockHolders } from "../../../shared/updateBlock";
 import {
-  runtimeBinaryAssetName,
-  runtimeNativeArchiveAssetName,
+  bundledRuntimeBinaryFileName,
+  bundledRuntimeNativeArchiveFileName,
 } from "../../../../../ade-cli/src/lib/releaseAssets";
 import { RuntimeRpcClient } from "./runtimeRpcClient";
 import {
@@ -401,7 +401,10 @@ function normalizeRemoteRuntimeChannel(value: unknown): RemoteRuntimeChannel {
 
 export function resolveRemoteRuntimeLayout(env: NodeJS.ProcessEnv = process.env): RemoteRuntimeLayout {
   const channel = normalizeRemoteRuntimeChannel(env.ADE_PACKAGE_CHANNEL);
-  // Beta is an update track of the normal install and lives in ~/.ade.
+  // Beta is an update track of the normal install and lives in the Stable home.
+  // DAEX-WINDOW: the old home name, because the remote machine may run a
+  // runtime from before the folder rename; on a new one it is the link to
+  // `~/.daex`. Switch to `.daex` / `.daex-alpha` when the window ends.
   const homeDirName = channel === "alpha" ? ".ade-alpha" : ".ade";
   const homeDirExpr = `$HOME/${homeDirName}`;
   const binDirExpr = `${homeDirExpr}/bin`;
@@ -492,7 +495,7 @@ function shellQuote(value: string): string {
 }
 
 function bundledRuntimePath(resourcesPath: string, archLabel: string): string | null {
-  const binaryName = runtimeBinaryAssetName(archLabel);
+  const binaryName = bundledRuntimeBinaryFileName(archLabel);
   const candidates = [
     path.join(resourcesPath, "runtime", binaryName),
     path.join(resourcesPath, "app.asar.unpacked", "runtime", binaryName),
@@ -508,7 +511,7 @@ function bundledRuntimePath(resourcesPath: string, archLabel: string): string | 
 }
 
 function bundledNativeDepsPath(resourcesPath: string, archLabel: string): string | null {
-  const archiveName = runtimeNativeArchiveAssetName(archLabel);
+  const archiveName = bundledRuntimeNativeArchiveFileName(archLabel);
   const candidates = [
     path.join(resourcesPath, "runtime", archiveName),
     path.join(resourcesPath, "app.asar.unpacked", "runtime", archiveName),

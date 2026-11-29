@@ -54,8 +54,8 @@ ${TRIAGE_PLAYBOOK_REMOTE_URL} when you have a network.
    \`daex runtime service-status --text\`, \`daex sync status --text\`,
    \`daex auth status --text\` and \`daex tools status --text\` all change nothing.
 2. Propose every mutation before running it, and say how to undo it.
-3. Never delete anything under \`~/.ade\` / \`$ADE_HOME\` or under a project's
-   \`.ade/\` — databases, secrets, artifacts, transcripts. Never delete
+3. Never delete anything under \`~/.daex\` / \`$ADE_HOME\` or under a project's
+   \`.daex/\` (or \`.ade/\`) — databases, secrets, artifacts, transcripts. Never delete
    \`ade.db\`, \`ade.db-wal\` or \`ade.db-shm\`.
 4. Never kill processes by name or pattern. Use \`daex brain stop\` /
    \`daex brain restart\`, or an exact PID whose command line you verified.

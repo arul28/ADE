@@ -836,7 +836,9 @@ describe.skipIf(process.platform === "win32")("ProjectRecoveryService project da
     // The faked pool removed nothing, so the record survives; the project
     // still opens with new data.
     expect(new ProjectRegistry().get(record.projectId)).not.toBeNull();
-    expect(fs.existsSync(adeDir)).toBe(true);
+    // New data goes in a folder under the new name; the old one stays gone.
+    expect(fs.existsSync(path.join(projectRoot, ".daex"))).toBe(true);
+    expect(fs.existsSync(adeDir)).toBe(false);
     expect(() => assertLocalProjectDataAvailable(projectRoot)).not.toThrow();
     expect((await service.diagnose(projectRoot)).state).not.toBe("data_missing");
   });

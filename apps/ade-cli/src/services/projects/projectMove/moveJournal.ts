@@ -4,6 +4,7 @@ import path from "node:path";
 import { writeFileAtomic } from "../../../../../desktop/src/main/services/state/durableFile";
 import type { ProjectMoveRecord } from "../../../../../desktop/src/shared/types/projectMove";
 import { resolveMachineAdeDir } from "../machineLayout";
+import { ADE_DIR_NAMES, currentProjectAdeDir } from "../../../../../desktop/src/shared/adeDirNames";
 
 /**
  * One file per move under `<ADE_HOME>/project-moves/`. It is written before
@@ -16,19 +17,20 @@ function projectMovesDir(): string {
 }
 
 /** Written into a project's old folder when it moves, so nothing opens the kept copy by mistake. */
-const PROJECT_MOVED_MARKER = path.join(".ade", "moved-to.json");
+const PROJECT_MOVED_MARKER_FILE = "moved-to.json";
 
-/** Where the moved marker of `root` lives. */
+/** Where the moved marker of `root` lives (in its data folder, `.daex` or `.ade`). */
 export function movedMarkerPath(root: string): string {
-  return path.join(root, PROJECT_MOVED_MARKER);
+  return path.join(currentProjectAdeDir(root), PROJECT_MOVED_MARKER_FILE);
 }
 
 export type MovedMarker = { movedTo: string | null; moveId: string | null };
 
 /** The moved marker in `root`, or null when `root` is not a kept copy. */
 export function readMovedMarker(root: string): MovedMarker | null {
-  const marker = movedMarkerPath(root);
-  if (!fs.existsSync(marker)) return null;
+  // Either data folder name (DAEX-TRACKED-ADE: a project whose `.ade/` files are committed keeps `.ade`).
+  const marker = ADE_DIR_NAMES.map((name) => path.join(root, name, PROJECT_MOVED_MARKER_FILE)).find((candidate) => fs.existsSync(candidate));
+  if (!marker) return null;
   try {
     const parsed = JSON.parse(fs.readFileSync(marker, "utf8")) as { movedTo?: unknown; moveId?: unknown };
     return {
@@ -42,9 +44,10 @@ export function readMovedMarker(root: string): MovedMarker | null {
 }
 
 export function writeMovedMarker(root: string, marker: { movedTo: string; moveId: string }): void {
-  fs.mkdirSync(path.join(root, ".ade"), { recursive: true });
+  const markerPath = movedMarkerPath(root);
+  fs.mkdirSync(path.dirname(markerPath), { recursive: true });
   writeFileAtomic(
-    path.join(root, PROJECT_MOVED_MARKER),
+    markerPath,
     `${JSON.stringify({ ...marker, movedAt: new Date().toISOString() }, null, 2)}\n`,
   );
 }

@@ -81,7 +81,7 @@ export function threadOpenWarnings(input: ThreadOpenWarningInput): string[] {
     // downstream as "no MCP was requested", which is the one wrong conclusion
     // available — so name it instead.
     lines.push(
-      `ade sdk: thread "${key}" requested MCP but the runtime reported no capability; treat the guarantee as unverified`,
+      `daex sdk: thread "${key}" requested MCP but the runtime reported no capability; treat the guarantee as unverified`,
     );
   }
   // Branch on `level`, never on `delivered`. `delivered` is false for a
@@ -95,43 +95,43 @@ export function threadOpenWarnings(input: ThreadOpenWarningInput): string[] {
   // nothing to warn about, whatever the runtime reports.
   if (suppliedServers && mcpCapability?.level === "unsupported") {
     lines.push(
-      `ade sdk: thread "${key}" opened WITHOUT the requested MCP servers (${mcpCapability.mechanism})`,
+      `daex sdk: thread "${key}" opened WITHOUT the requested MCP servers (${mcpCapability.mechanism})`,
     );
   }
   // Independent of the above, not chained to it: a best-effort residual must
   // still surface on a thread whose servers did land.
   if (mcpCapability?.residual) {
-    lines.push(`ade sdk: thread "${key}" MCP strict mode is best-effort: ${mcpCapability.residual}`);
+    lines.push(`daex sdk: thread "${key}" MCP strict mode is best-effort: ${mcpCapability.residual}`);
   }
 
   // Same rule as the MCP report above, for the same reason.
   if (instructions && !instructionsCapability) {
     lines.push(
-      `ade sdk: thread "${key}" sent instructions but the runtime reported no capability; ` +
+      `daex sdk: thread "${key}" sent instructions but the runtime reported no capability; ` +
         `treat the text as possibly not delivered`,
     );
   }
   if (settingSources && !settingSourcesCapability) {
     lines.push(
-      `ade sdk: thread "${key}" sent settingSources but the runtime reported no capability; ` +
+      `daex sdk: thread "${key}" sent settingSources but the runtime reported no capability; ` +
         `the provider's configuration layers are unknown`,
     );
   }
   if (permissionPolicy && !permissionCapability) {
     lines.push(
-      `ade sdk: thread "${key}" sent a permission policy but the runtime reported no capability; ` +
+      `daex sdk: thread "${key}" sent a permission policy but the runtime reported no capability; ` +
         `treat the policy as unenforced`,
     );
   }
   if (instructionsCapability && instructionsCapability.level !== "applied") {
     lines.push(
-      `ade sdk: thread "${key}" instructions are ${instructionsCapability.level}` +
+      `daex sdk: thread "${key}" instructions are ${instructionsCapability.level}` +
         `${instructionsCapability.detail ? `: ${instructionsCapability.detail}` : ""}`,
     );
   }
   if (settingSourcesCapability && settingSourcesCapability.level === "ignored") {
     lines.push(
-      `ade sdk: thread "${key}" settingSources was ignored by this provider` +
+      `daex sdk: thread "${key}" settingSources was ignored by this provider` +
         `${settingSourcesCapability.detail ? `: ${settingSourcesCapability.detail}` : ""}`,
     );
   }
@@ -146,21 +146,21 @@ export function threadOpenWarnings(input: ThreadOpenWarningInput): string[] {
         // tools are never called and the model just reports it could not do
         // the thing.
         lines.push(
-          `ade sdk: thread "${key}" fallback: deny blocks every tool of MCP servers not named by the policy: ${blocked.join(", ")}`,
+          `daex sdk: thread "${key}" fallback: deny blocks every tool of MCP servers not named by the policy: ${blocked.join(", ")}`,
         );
       }
     }
     const toolEntries = individualMcpToolEntries(permissionPolicy);
     if (toolEntries.length > 0) {
       lines.push(
-        `ade sdk: thread "${key}" names individual MCP tools (${toolEntries.join(", ")}); ` +
+        `daex sdk: thread "${key}" names individual MCP tools (${toolEntries.join(", ")}); ` +
           `on Claude an individual MCP tool entry admits the whole server; read permissionCapability.residual`,
       );
     }
   }
   if (permissionCapability && permissionCapability.level !== "enforced") {
     lines.push(
-      `ade sdk: thread "${key}" permission policy is ${permissionCapability.level}` +
+      `daex sdk: thread "${key}" permission policy is ${permissionCapability.level}` +
         `${permissionCapability.residual ? `: ${permissionCapability.residual}` : ""}`,
     );
   }
@@ -238,7 +238,7 @@ export function threadResumeMismatchWarnings(input: ThreadResumeMismatchInput): 
   const verb = input.verb ?? "resumed";
   const lines: string[] = [];
   const ignored = (field: string, storedValue: string): string =>
-    `ade sdk: thread "${key}" ${verb} with its stored ${field} (${storedValue}); the ${field} passed to open() was ignored`;
+    `daex sdk: thread "${key}" ${verb} with its stored ${field} (${storedValue}); the ${field} passed to open() was ignored`;
 
   // No `stored.cwd !== undefined` clause, deliberately, and unlike an earlier
   // version of this check. A thread created without a `cwd` is the common case,

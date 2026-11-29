@@ -78,7 +78,7 @@ describe("fileWatcherService", () => {
     expect(defaultIgnored.ignored.filter((pattern) => pattern instanceof RegExp).map((pattern) => String(pattern))).toEqual([
       "/(^|[/\\\\])\\.git($|[/\\\\])/",
       "/(^|[/\\\\])node_modules($|[/\\\\])/",
-      "/(^|[/\\\\])\\.ade($|[/\\\\])/",
+      "/(^|[/\\\\])\\.(?:daex|ade)($|[/\\\\])/",
     ]);
     expect(includeIgnored.ignored.filter((pattern) => pattern instanceof RegExp).map((pattern) => String(pattern))).toEqual([
       "/(^|[/\\\\])\\.git($|[/\\\\])/",

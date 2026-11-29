@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { BRAND } from "../../../shared/brand";
+import { resolveDefaultAdeHome } from "../../../shared/adeDirNames";
 
 /**
  * The Apple Music developer token: an ES256 JWT signed with ADE's MusicKit key.
@@ -78,7 +79,7 @@ export function resolveLocalMusicKitKey(args: {
 }): { keyPath: string; keyId: string; teamId: string } | null {
   if (args.isPackaged) return null;
   const explicit = args.env.ADE_MUSICKIT_KEY_PATH?.trim();
-  const fallback = path.join(args.homeDir ?? os.homedir(), ".ade", "secrets", "musickit", `AuthKey_${MUSICKIT_KEY_ID}.p8`);
+  const fallback = path.join(resolveDefaultAdeHome(null, args.homeDir ?? os.homedir()), "secrets", "musickit", `AuthKey_${MUSICKIT_KEY_ID}.p8`);
   const keyPath = explicit || fallback;
   if (!fs.existsSync(keyPath)) return null;
   const fromName = /AuthKey_([A-Z0-9]{10})\.p8$/i.exec(path.basename(keyPath))?.[1];

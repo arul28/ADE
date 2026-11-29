@@ -2,6 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { AdeDb } from "../../../desktop/src/main/services/state/kvDb";
+import { resolveDefaultAdeHome } from "../../../desktop/src/shared/adeDirNames";
 
 const MAX_RECENTS = 10;
 const LEGACY_IMPORT_MARKER_KEY = "model-picker:legacy-import:v1";
@@ -43,7 +44,7 @@ function sequencedNowStamp(): string {
 }
 
 function defaultLegacyFilePath(): string {
-  return path.join(os.homedir(), ".ade", "modelPicker.json");
+  return path.join(resolveDefaultAdeHome(null), "modelPicker.json");
 }
 
 function sanitizeIdList(values: unknown): string[] {

@@ -20,6 +20,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { writeTextAtomic } from "../shared/utils";
+import { resolveDefaultAdeHome } from "../../../shared/adeDirNames";
 
 const FILE_NAME = "agent-root-access.json";
 
@@ -31,7 +32,7 @@ export type RootFullAccessState = {
 };
 
 function adeHome(env: NodeJS.ProcessEnv): string {
-  return env.ADE_HOME?.trim() || path.join(os.homedir(), ".ade");
+  return env.ADE_HOME?.trim() || resolveDefaultAdeHome(null);
 }
 
 function accessFile(env: NodeJS.ProcessEnv): string {

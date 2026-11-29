@@ -3184,7 +3184,7 @@ describe("adeRpcServer", () => {
 
     expect(guidance !== null).toBe(available);
     if (available) {
-      expect(guidance).toContain("ADE_ACTIVITY_SESSION_ID");
+      expect(guidance).toContain("DAEX_ACTIVITY_SESSION_ID");
       expect(guidance).toContain("chat activity testing");
     }
   });

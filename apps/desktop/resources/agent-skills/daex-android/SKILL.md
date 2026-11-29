@@ -7,11 +7,11 @@ description: "Android app on an emulator via `daex android`: find or create the 
 
 DAEX was called ADE: the CLI is `daex`, and `ade …` still works the same (older transcripts and prompts use it).
 
-Drive the lane's Android emulator with `"$ADE_CLI_PATH" android <command>`.
-`$ADE_CLI_PATH` is the CLI of the DAEX that launched you, so your calls and the
+Drive the lane's Android emulator with `"$DAEX_CLI_PATH" android <command>`.
+`$DAEX_CLI_PATH` is the CLI of the DAEX that launched you, so your calls and the
 desktop's Android tool share one emulator. A bare `daex` goes through PATH and
 can reach a different DAEX. Commands below written as `daex …` mean
-`"$ADE_CLI_PATH" …` too.
+`"$DAEX_CLI_PATH" …` too.
 
 Each lane has one emulator, on the machine that runs the lane. It works on
 macOS, Windows and Linux. DAEX starts it without a window and shows it in the
@@ -19,8 +19,8 @@ Android tool of the Work pane.
 
 ## Five rules before your first command
 
-- **Always call `"$ADE_CLI_PATH"`, never a bare `daex`.** Do not add
-  `--socket`: `"$ADE_CLI_PATH"` already names the right brain.
+- **Always call `"$DAEX_CLI_PATH"`, never a bare `daex`.** Do not add
+  `--socket`: `"$DAEX_CLI_PATH"` already names the right brain.
 - **Start emulators only with `android start`, never with the raw
   `emulator` binary (`emulator -avd …`).** `android start` checks the
   machine's memory first and refuses (`ANDROID_LOW_MEMORY`) when another
@@ -48,7 +48,7 @@ Plain `adb shell …` reads (`dumpsys`, `getprop`, `pm list`) are fine, with
 ## Start here
 
 ```bash
-"$ADE_CLI_PATH" android status --text
+"$DAEX_CLI_PATH" android status --text
 ```
 
 - `sdk: not found`, or a tool that is not available: the SDK is not set up.
@@ -88,7 +88,7 @@ UI tree (and with which tool), read logcat and build with Gradle, and the
 
 ## Common tasks
 
-`A="$ADE_CLI_PATH"`. Points are device pixels, the same pixels as the
+`A="$DAEX_CLI_PATH"`. Points are device pixels, the same pixels as the
 screenshot and the snapshot.
 
 | Task | Command |
@@ -175,7 +175,7 @@ a tap is fresh. `--fresh` reads again anyway.
 
 - The 20-minute idle stop counts any call on the lane's emulator, input on
   the device itself, another viewer, a recording, a lease and a test run as use
-  (`ADE_ANDROID_IDLE_POWER_OFF_MINUTES`, 0 turns it off). The lane keeps its
+  (`DAEX_ANDROID_IDLE_POWER_OFF_MINUTES`, 0 turns it off). The lane keeps its
   device: `"$A" android start` boots it again, and `status` says when it was
   powered off. DAEX never powers off an emulator it did not start. Take a
   `lease`, or `keep-running on`, when you need it to stay up between turns.

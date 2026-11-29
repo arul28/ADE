@@ -13,6 +13,7 @@ import fs from "node:fs";
 import path from "node:path";
 
 import { prBodyProofIds, rewritePrBodyProofForGithub, type PrBodyProofFile } from "../../../shared/prBodyProof";
+import { resolveProjectAdeDir } from "../../../shared/adeDirNames";
 
 /** `gh pr comment --attach` and `gh pr edit --attach` shipped in 2.99.0. */
 export const GH_ATTACH_MIN_VERSION = [2, 99, 0] as const;
@@ -76,7 +77,7 @@ export function resolveStoredProofFile(projectRoot: string, uri: string): string
   let artifactsDir: string;
   let candidate: string;
   try {
-    artifactsDir = fs.realpathSync.native(path.resolve(projectRoot, ".ade", "artifacts"));
+    artifactsDir = fs.realpathSync.native(path.resolve(resolveProjectAdeDir(projectRoot), "artifacts"));
     candidate = fs.realpathSync.native(path.resolve(projectRoot, uri));
   } catch {
     return null;
@@ -104,7 +105,7 @@ export function stageProofFile(artifact: PublishableArtifact, projectRoot: strin
     // A brain on another machine keeps its proof there, so run the command
     // on that machine (where its agents run) to post it.
     return {
-      skip: `its stored file is not on this machine under ${path.join(projectRoot, ".ade", "artifacts")}; if the DAEX brain runs on another machine, run this command there`,
+      skip: `its stored file is not on this machine under ${path.join(resolveProjectAdeDir(projectRoot), "artifacts")}; if the DAEX brain runs on another machine, run this command there`,
     };
   }
   const video = isVideo(artifact);

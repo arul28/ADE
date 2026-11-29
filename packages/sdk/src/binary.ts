@@ -126,7 +126,7 @@ const defaultDirectoryExists = isDirectory;
 /**
  * Resolution order, most explicit first:
  *   1. `binaryPath` — the caller pinned a build; never second-guessed.
- *   2. An installed `@ade-dev/runtime-<target>` platform package.
+ *   2. An installed `@daex-dev/runtime-<target>` (or older `@ade-dev/runtime-<target>`) platform package.
  *   3. A previous download cached under `<home>`.
  *   4. A `daex` (or, failing that, an `ade`) already installed on PATH.
  *   5. Download the platform runtime into `<home>/bin`.
@@ -187,7 +187,7 @@ export async function resolveBinary(options: ResolveBinaryOptions): Promise<Reso
   const bundled = resolveBundled({ platform, arch });
   if (bundled) {
     logger(
-      `ade sdk: using the runtime bundled in ${bundled.packageName}` +
+      `daex sdk: using the runtime bundled in ${bundled.packageName}` +
         (bundled.version ? `@${bundled.version}` : ""),
     );
     return {
@@ -198,7 +198,7 @@ export async function resolveBinary(options: ResolveBinaryOptions): Promise<Reso
       checksumVerified: false,
     };
   }
-  tried.push("no @ade-dev/runtime-* platform package is installed");
+  tried.push("no @daex-dev/runtime-* (or @ade-dev/runtime-*) platform package is installed");
 
   const target = resolveRuntimeTarget(platform, arch);
   const cached = runtimePaths(home, target, platform);
@@ -223,7 +223,7 @@ export async function resolveBinary(options: ResolveBinaryOptions): Promise<Reso
     for (const command of RUNTIME_COMMANDS) {
       const onPath = discoverOnPath(command, env, platform);
       if (onPath) {
-        logger(`ade sdk: using the ${command} already installed at ${onPath}`);
+        logger(`daex sdk: using the ${command} already installed at ${onPath}`);
         return {
           binaryPath: onPath,
           runtimeRoot: null,
@@ -243,7 +243,7 @@ export async function resolveBinary(options: ResolveBinaryOptions): Promise<Reso
       "runtime_unavailable",
       `No DAEX runtime is available for ${target.target} and allowDownload is false, so none was ` +
         `fetched. Tried, in order: ${tried.join("; ")}. Install ` +
-        `@ade-dev/runtime-${target.target}, or pass binaryPath (with runtimeNodeModules when the ` +
+        `@daex-dev/runtime-${target.target}, or pass binaryPath (with runtimeNodeModules when the ` +
         `native modules are not beside the binary).`,
     );
   }
@@ -356,7 +356,7 @@ export async function readBinaryVersion(
     // terminal inherits `ADE_CLI_PATH`) hands most commands, `--version`
     // included on runtime 1.2.81 and older, to THAT CLI. The probe then
     // reported the desktop app's version, not this binary's.
-    const resolvedEnv = { ...spawnEnv, ADE_CLI_NO_DELEGATE: "1" };
+    const resolvedEnv = { ...spawnEnv, ADE_CLI_NO_DELEGATE: "1", DAEX_CLI_NO_DELEGATE: "1" };
     // A PATH-discovered `ade` can be a .cmd shim, which Node refuses to execute
     // directly (CVE-2024-27980). Without this, doctor() reported a null version
     // for a perfectly working install.

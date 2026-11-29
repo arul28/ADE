@@ -293,6 +293,7 @@ import { builtInBrowserAgentPresence } from "./builtInBrowserPresence";
 import type { BuiltInBrowserAgentPresenceTracker } from "./builtInBrowserPresence";
 import { createBuiltInBrowserPresenceRouter } from "./builtInBrowserPresenceRouter";
 import { BRAND } from "../../../shared/brand";
+import { pathKeyAcrossDataFolderMove, resolveProjectAdeDir } from "../../../shared/adeDirNames";
 
 const BROWSER_PARTITION = BUILT_IN_BROWSER_PARTITION;
 const SCREENSHOT_TIMEOUT_MS = 3_000;
@@ -335,7 +336,8 @@ const HIDDEN_TAB_AGENT_FULL_SPEED_MS = 2 * 60_000;
 const TAB_SLEEP_AFTER_MS = 30 * 60_000;
 const MAX_TAB_LEASE_TTL_MS = 60 * 60_000;
 const DEFAULT_OBSERVATION_MAX_AGE_MS = 30 * 60_000;
-const OBSERVATION_CACHE_DIR = path.join(".ade", "cache", "browser-observations");
+/** Relative to the project's data folder (`resolveProjectAdeDir`). */
+const OBSERVATION_CACHE_DIR = path.join("cache", "browser-observations");
 const INSPECT_BINDING_NAME = "__adeBuiltInBrowserInspectSelect";
 const DOWNLOAD_FILENAME_UNSAFE_RE = /[<>:"/\\|?*\x00-\x1F]/g;
 const RESERVED_BROWSER_DOWNLOAD_PATH_KEYS = new Set<string>();
@@ -888,7 +890,7 @@ function collectionForProjectRoot(
   // Hash the comparison key, not the raw spelling: two spellings of one
   // directory must land in one collection. Changing this input is why the
   // persisted STATE_VERSION moved to 3.
-  const key = createHash("sha256").update(projectRootKey(normalized) ?? normalized).digest("hex").slice(0, 16);
+  const key = createHash("sha256").update(pathKeyAcrossDataFolderMove(projectRootKey(normalized) ?? normalized)).digest("hex").slice(0, 16);
   return {
     key: `project-${key}`,
     projectRoot: normalized,
@@ -1274,7 +1276,7 @@ export function createBuiltInBrowserService(args: {
     observationRelativeBasePath?: string | null;
   } {
     if (collection.projectRoot && existsSync(collection.projectRoot)) {
-      return { observationRootPath: path.join(collection.projectRoot, OBSERVATION_CACHE_DIR) };
+      return { observationRootPath: path.join(resolveProjectAdeDir(collection.projectRoot), OBSERVATION_CACHE_DIR) };
     }
     return { observationRootPath: personalObservationRootPath, observationRelativeBasePath: personalObservationRootPath };
   }

@@ -359,7 +359,7 @@ the bridge serves a call. Refuse `threads.delete` or `threads.archive` in
 deny list.
 
 To ship the runtime inside a signed app instead of downloading it, install
-`@ade-dev/runtime`, copy it into your resources, and pass
+`@daex-dev/runtime`, copy it into your resources, and pass
 `...resolvePackagedRuntime(process.resourcesPath)` with `allowDownload: false`.
 `doctor().runtime.source` then reports `"packaged"`. See
 [Bundling](https://ade-app.dev/docs/sdk/bundling).

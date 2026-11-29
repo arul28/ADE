@@ -55,6 +55,8 @@ import { nonAsarFs } from "../shared/nonAsarFs";
 import { removeTreeOffProcess } from "../shared/removeTreeOffProcess";
 import { AdeExpectedError, markExpected } from "../../../shared/expectedError";
 import { BRAND } from "../../../shared/brand";
+import { isAdeDirName, isUnderAdeDirRelative } from "../../../shared/adeDirNames";
+import { isVolatileAdeRuntimePath } from "../../../shared/adeLayout";
 export { createExternalFilesWorkspaceRegistry, type ExternalFilesWorkspaceRegistry } from "./externalFilesWorkspaceRegistry";
 
 export type FileServiceLaneAdapter = Pick<
@@ -77,20 +79,6 @@ const GIT_STATUS_BACKGROUND_TIMEOUT_MS = 2_000;
 const GIT_STATUS_FOREGROUND_TIMEOUT_MS = 10_000;
 const PAGED_DIRECTORY_ENTRIES_CACHE_TTL_MS = 2_000;
 const PAGED_DIRECTORY_ENTRIES_CACHE_MAX = 32;
-const VOLATILE_ADE_PREFIXES = [
-  ".ade/artifacts/",
-  ".ade/cache/",
-  ".ade/secrets/",
-  ".ade/transcripts/",
-  ".ade/worktrees/",
-];
-const VOLATILE_ADE_FILES = new Set([
-  ".ade/ade.db",
-  ".ade/ade.db-shm",
-  ".ade/ade.db-wal",
-  ".ade/ade.sock",
-  ".ade/local.secret.yaml",
-]);
 const TEXT_EXTENSIONS = new Set([
   ".bash",
   ".c",
@@ -333,15 +321,10 @@ function isAlwaysIgnoredPath(normalized: string): boolean {
     normalized.startsWith(".git/") ||
     normalized === ".git" ||
     normalized.startsWith("node_modules/") ||
-    normalized.startsWith(".ade/") ||
-    normalized === ".ade"
+    isUnderAdeDirRelative(normalized)
   );
 }
 
-function isVolatileAdeRuntimePath(normalized: string): boolean {
-  return VOLATILE_ADE_FILES.has(normalized)
-    || VOLATILE_ADE_PREFIXES.some((prefix) => normalized === prefix.slice(0, -1) || normalized.startsWith(prefix));
-}
 
 /**
  * Largest prefix length of `buf` that ends on a complete UTF-8 sequence, so a
@@ -951,7 +934,7 @@ export function createFileService({
       refuse();
     }
     for (const rel of candidates) {
-      if (rel.split("/")[0]?.toLowerCase() === ".ade") refuse();
+      if (isAdeDirName(rel.split("/")[0] ?? "")) refuse();
     }
     const ignored = await runGitCheckIgnoreBatch({ cwd: rootPath, paths: [...candidates] });
     if (!ignored || [...candidates].some((rel) => ignored.has(normalizeRelative(rel)))) refuse();

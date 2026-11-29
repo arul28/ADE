@@ -18,8 +18,10 @@ export const DEFAULT_RELEASE_REPO = "arul28/DAEX";
  *   https://github.com/<repo>/releases/latest/download/<asset>
  *   https://github.com/<repo>/releases/download/<tag>/<asset>
  *
- * with `<asset>` one of `ade-<platform>-<arch>[.exe]`, the matching
- * `<binary>.native.tar.gz`, and `SHA256SUMS`.
+ * with `<asset>` one of `daex-<platform>-<arch>[.exe]`, the matching
+ * `daex-<platform>-<arch>.native.tar.gz`, and `SHA256SUMS`. Releases before
+ * the DAEX names published `ade-<platform>-<arch>…` instead; the download reads
+ * which from the release's SHA256SUMS.
  *
  * The runtime binary alone is NOT runnable: it dlopens native modules out of
  * the archive's `node_modules`, which is why both assets are fetched and why
@@ -28,8 +30,20 @@ export const DEFAULT_RELEASE_REPO = "arul28/DAEX";
 export type RuntimeTarget = {
   /** e.g. `darwin-arm64`, `linux-x64`, `win32-x64`. */
   target: string;
+  /** e.g. `daex-darwin-arm64`. */
   binaryAsset: string;
+  /** e.g. `daex-darwin-arm64.native.tar.gz`. */
   archiveAsset: string;
+  /**
+   * The same assets under the names releases used before DAEX
+   * (`ade-darwin-arm64`, `ade-darwin-arm64.native.tar.gz`). Downloaded when a
+   * release publishes only those.
+   *
+   * DAEX-OLD-RELEASES: keep these while downloads of releases from before the
+   * rename (an explicit `channel` tag) are supported; not a window-end deletion.
+   */
+  legacyBinaryAsset?: string;
+  legacyArchiveAsset?: string;
 };
 
 export type DownloadRequest = {
@@ -86,8 +100,37 @@ export function resolveRuntimeTarget(
     throw new DaexError("binary_not_found", "DAEX only publishes a Windows x64 runtime.");
   }
   const target = `${os}-${cpu}`;
-  const binaryAsset = os === "win32" ? `ade-${target}.exe` : `ade-${target}`;
-  return { target, binaryAsset, archiveAsset: `${binaryAsset}.native.tar.gz` };
+  const exe = os === "win32" ? ".exe" : "";
+  return {
+    target,
+    binaryAsset: `daex-${target}${exe}`,
+    archiveAsset: `daex-${target}.native.tar.gz`,
+    legacyBinaryAsset: `ade-${target}${exe}`,
+    legacyArchiveAsset: `ade-${target}.native.tar.gz`,
+  };
+}
+
+type AssetPair = { binary: string; archive: string };
+
+/**
+ * The asset names to download: the ones the release's SHA256SUMS lists (the
+ * DAEX names, else the ADE names of a release before them). With no checksums
+ * the DAEX names, and the download falls back to the ADE names on a 404.
+ */
+function assetNamesFor(target: RuntimeTarget, checksums: Map<string, string> | null): {
+  primary: AssetPair;
+  fallback: AssetPair | null;
+} {
+  const current = { binary: target.binaryAsset, archive: target.archiveAsset };
+  const legacy = target.legacyBinaryAsset && target.legacyArchiveAsset
+    ? { binary: target.legacyBinaryAsset, archive: target.legacyArchiveAsset }
+    : null;
+  if (!legacy) return { primary: current, fallback: null };
+  if (checksums) {
+    const useLegacy = !checksums.has(current.binary) && checksums.has(legacy.binary);
+    return { primary: useLegacy ? legacy : current, fallback: null };
+  }
+  return { primary: current, fallback: legacy };
 }
 
 export function assetUrl(repo: string, channel: string, asset: string): string {
@@ -138,8 +181,11 @@ export function runtimeSpawnEnv(
     ? path.resolve(nodeModulesPath.trim())
     : path.join(runtimeRoot, "node_modules");
   const previous = base.NODE_PATH?.trim();
+  // The runtime reads `DAEX_X` before `ADE_X`; a host's own copies of these
+  // two would replace the paths set here.
+  const { DAEX_RUNTIME_ROOT: _hostRoot, DAEX_RUNTIME_NODE_MODULES: _hostModules, ...rest } = base;
   return {
-    ...base,
+    ...rest,
     ADE_RUNTIME_ROOT: runtimeRoot,
     ADE_RUNTIME_NODE_MODULES: nodeModules,
     NODE_PATH: previous ? `${nodeModules}${path.delimiter}${previous}` : nodeModules,
@@ -172,7 +218,7 @@ export const downloadRuntime: RuntimeDownloader = async (request) => {
     cachedMarker != null &&
     cachedMarker.channel === channel.trim()
   ) {
-    logger(`ade sdk: reusing cached runtime at ${binaryPath}`);
+    logger(`daex sdk: reusing cached runtime at ${binaryPath}`);
     // The verification outcome is a property of the INSTALL, not of this call.
     // Reporting false for a reuse told doctor() that a checksum-verified
     // runtime was unverified, which is the same answer it gives for a genuinely
@@ -184,10 +230,6 @@ export const downloadRuntime: RuntimeDownloader = async (request) => {
   const staging = path.join(home, "cache", `download-${process.pid}-${Date.now()}`);
   await fs.promises.mkdir(staging, { recursive: true });
   try {
-    logger(`ade sdk: downloading ${target.binaryAsset} (${channel}) from ${repo}`);
-    const binaryBytes = await fetchAsset(assetUrl(repo, channel, target.binaryAsset), signal);
-    const archiveBytes = await fetchAsset(assetUrl(repo, channel, target.archiveAsset), signal);
-
     // FAIL CLOSED. This writes an executable that is then spawned, so a missing
     // SHA256SUMS is an integrity failure, not a reason to relax: the previous
     // behaviour let anything able to suppress that one file downgrade the whole
@@ -195,26 +237,44 @@ export const downloadRuntime: RuntimeDownloader = async (request) => {
     // The release does publish SHA256SUMS (install-runtime.sh verifies against
     // it), so the absent case is an anomaly, and `requireChecksum: false` is the
     // deliberate, caller-owned opt-out for a channel that genuinely lacks one.
-    let checksumVerified = false;
+    // Read first: it also names the assets this release published.
     const checksums = await fetchChecksums(assetUrl(repo, channel, "SHA256SUMS"), signal);
-    if (checksums) {
-      verifyChecksum(target.binaryAsset, binaryBytes, checksums);
-      verifyChecksum(target.archiveAsset, archiveBytes, checksums);
-      checksumVerified = true;
-    } else if (requireChecksum) {
+    if (!checksums && requireChecksum) {
       throw new DaexError(
         "checksum_mismatch",
         `The ${channel} channel published no SHA256SUMS, so the DAEX runtime download could not be verified. ` +
           `Pass requireChecksum: false to install it unverified.`,
       );
+    }
+    const names = assetNamesFor(target, checksums);
+    let assets = names.primary;
+    logger(`daex sdk: downloading ${assets.binary} (${channel}) from ${repo}`);
+    const firstUrl = assetUrl(repo, channel, assets.binary);
+    const firstTry = await fetchAssetIfPresent(firstUrl, signal);
+    if (!firstTry && !names.fallback) {
+      throw new DaexError("download_failed", `Downloading ${firstUrl} failed with HTTP 404.`);
+    }
+    if (!firstTry && names.fallback) {
+      // A release before the DAEX names, with no checksums to say so.
+      assets = names.fallback;
+      logger(`daex sdk: downloading ${assets.binary} (${channel}) from ${repo}`);
+    }
+    const binaryBytes = firstTry ?? (await fetchAsset(assetUrl(repo, channel, assets.binary), signal));
+    const archiveBytes = await fetchAsset(assetUrl(repo, channel, assets.archive), signal);
+
+    let checksumVerified = false;
+    if (checksums) {
+      verifyChecksum(assets.binary, binaryBytes, checksums);
+      verifyChecksum(assets.archive, archiveBytes, checksums);
+      checksumVerified = true;
     } else {
       // Opted out. A size floor catches a truncated download or an HTML error
       // page; it does NOT establish authenticity, and the flag on the result
       // carries that distinction to doctor() rather than hiding it.
-      assertPlausibleSize(target.binaryAsset, binaryBytes);
-      assertPlausibleSize(target.archiveAsset, archiveBytes);
+      assertPlausibleSize(assets.binary, binaryBytes);
+      assertPlausibleSize(assets.archive, archiveBytes);
       logger(
-        `ade sdk: ${channel} published no SHA256SUMS and requireChecksum is off; verified download size only`,
+        `daex sdk: ${channel} published no SHA256SUMS and requireChecksum is off; verified download size only`,
       );
     }
 
@@ -243,7 +303,7 @@ export const downloadRuntime: RuntimeDownloader = async (request) => {
 
     await writeChannelMarker(runtimeRoot, channel, checksumVerified);
 
-    logger(`ade sdk: installed ADE runtime at ${binaryPath}`);
+    logger(`daex sdk: installed DAEX runtime at ${binaryPath}`);
     return { binaryPath, runtimeRoot, checksumVerified };
   } finally {
     await fs.promises.rm(staging, { recursive: true, force: true }).catch(() => {});
@@ -257,7 +317,17 @@ function isUsableCachedRuntime(binaryPath: string, runtimeRoot: string): boolean
   );
 }
 
+/** The asset's bytes; a missing asset is a download failure. */
 async function fetchAsset(url: string, signal?: AbortSignal): Promise<Buffer> {
+  const bytes = await fetchAssetIfPresent(url, signal);
+  if (!bytes) {
+    throw new DaexError("download_failed", `Downloading ${url} failed with HTTP 404.`);
+  }
+  return bytes;
+}
+
+/** The asset's bytes, or null for a 404, so the caller can try another name. */
+async function fetchAssetIfPresent(url: string, signal: AbortSignal | undefined): Promise<Buffer | null> {
   let response: Response;
   try {
     response = await fetch(url, { redirect: "follow", ...(signal ? { signal } : {}) });
@@ -265,6 +335,10 @@ async function fetchAsset(url: string, signal?: AbortSignal): Promise<Buffer> {
     throw new DaexError("download_failed", `Could not reach ${url}: ${errorMessage(error)}`, {
       cause: error,
     });
+  }
+  if (response.status === 404) {
+    await response.body?.cancel().catch(() => {});
+    return null;
   }
   if (!response.ok) {
     throw new DaexError(

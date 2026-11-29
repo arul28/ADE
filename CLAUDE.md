@@ -1,10 +1,15 @@
 > **The product is DAEX (formerly ADE, renamed 2026-11-28).** Write "DAEX" in
 > all copy and docs (all caps; "a DAEX chat"), and "DAEX Cloud", "DAEX MCP" and
 > so on for feature names. The CLI is `daex`; `ade` still works as an alias.
-> Code identifiers (`AdeFoo`, `window.ade`), `ADE_*` env vars, `.ade/` folders
-> and `~/.ade`, file and folder names (`apps/ade-cli`, `docs/features/ade-cloud`),
-> bundle IDs and action/IPC names keep the old name on purpose: never rename
-> them. For copy in code, use `BRAND` from `apps/desktop/src/shared/brand.ts`
+> Env vars are `DAEX_*` (code still reads `ADE_*` through
+> `shared/envAliases.ts`), and the data folders are `.daex/` and `~/.daex`.
+> A project whose `.ade/` files are committed keeps `.ade` for good; only
+> local-only projects move (for those, `.ade` is read and linked only during
+> the one-week fallback window after the launch stable; remove each
+> `DAEX-WINDOW:` fallback then, but keep `DAEX-TRACKED-ADE:` code). Code identifiers
+> (`AdeFoo`, `window.ade`), file and folder names (`apps/ade-cli`,
+> `docs/features/ade-cloud`), bundle IDs and action/IPC names keep the old name
+> on purpose: never rename them. For copy in code, use `BRAND` from `apps/desktop/src/shared/brand.ts`
 > (Swift: `Brand` in `apps/ios/ADE/Shared/Brand.swift`). Rules and the frozen
 > list: `docs/brand/README.md`.
 

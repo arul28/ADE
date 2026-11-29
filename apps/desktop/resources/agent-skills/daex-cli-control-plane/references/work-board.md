@@ -10,8 +10,8 @@ background monitor. DAEX offers agent-reported activity only when the current
 provider can invoke the session's DAEX CLI; use it to correct or refine the
 detected state (Debugging, which looks like testing to the detector). When available, session-specific guidance gives the exact
 command and allowed values. For tracked terminals, `daex chat activity` targets
-`ADE_ACTIVITY_SESSION_ID`, while other DAEX commands continue to use the owning
-chat in `ADE_CHAT_SESSION_ID`. Use that guidance to report or clear a detail;
+`DAEX_ACTIVITY_SESSION_ID`, while other DAEX commands continue to use the owning
+chat in `DAEX_CHAT_SESSION_ID`. Use that guidance to report or clear a detail;
 when it is absent, do not try to set one.
 
 An activity report refines a Working card and never moves it to Needs you,

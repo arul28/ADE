@@ -3,6 +3,7 @@ import os from "node:os";
 import path from "node:path";
 import { pathsEqual } from "../shared/pathCompare";
 import { BRAND } from "../../../shared/brand";
+import { resolveDefaultAdeHome } from "../../../shared/adeDirNames";
 
 /**
  * Which brain instance owns a chat's provider runtime.
@@ -98,7 +99,7 @@ function trimmedOrNull(value: unknown): string | null {
 /** The ADE home this process runs against — the same rule `crsqliteExtension` uses. */
 export function resolveAdeHomeForOwnership(env: NodeJS.ProcessEnv = process.env): string {
   const fromEnv = trimmedOrNull(env.ADE_HOME);
-  return path.resolve(fromEnv ?? path.join(os.homedir(), ".ade"));
+  return path.resolve(fromEnv ?? resolveDefaultAdeHome(null));
 }
 
 /**

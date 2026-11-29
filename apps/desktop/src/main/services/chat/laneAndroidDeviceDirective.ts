@@ -16,8 +16,8 @@ import { resolveLaneAppleDeviceDirective, type LaneAppleDeviceLookup } from "./l
  * the lane has no emulator, so an Apple-only lane's hint and its delivery are
  * exactly what they were.
  *
- * The commands are written for the agent's shell: `"$ADE_CLI_PATH"` for a
- * POSIX shell, `& "$env:ADE_CLI_PATH"` for PowerShell (the shell the session
+ * The commands are written for the agent's shell: `"$DAEX_CLI_PATH"` for a
+ * POSIX shell, `& "$env:DAEX_CLI_PATH"` for PowerShell (the shell the session
  * guidance names on Windows).
  *
  * Unlike the Apple lookup, this one runs on every host: the emulator runs on
@@ -52,13 +52,13 @@ export type LaneDirectiveShell = "posix" | "powershell";
 /** `ade android` as the agent's shell runs it. */
 function androidCli(shell: LaneDirectiveShell): { cli: string; variable: string } {
   return shell === "powershell"
-    ? { cli: "& \"$env:ADE_CLI_PATH\" android", variable: "$env:ADE_CLI_PATH" }
-    : { cli: "\"$ADE_CLI_PATH\" android", variable: "$ADE_CLI_PATH" };
+    ? { cli: "& \"$env:DAEX_CLI_PATH\" android", variable: "$env:DAEX_CLI_PATH" }
+    : { cli: "\"$DAEX_CLI_PATH\" android", variable: "$DAEX_CLI_PATH" };
 }
 
 /**
  * The hint's lines, without the `<ade-lane-tools>` tags. `besideApple`: the
- * Apple lines above already say what `$ADE_CLI_PATH` is and how to check a
+ * Apple lines above already say what `$DAEX_CLI_PATH` is and how to check a
  * step and share a device, so those are said in fewer words (the two together
  * stay under Cursor's 3 KB).
  */

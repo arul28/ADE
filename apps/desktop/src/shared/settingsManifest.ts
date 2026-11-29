@@ -1650,7 +1650,8 @@ export const SETTINGS_ENTRIES: readonly SettingEntry[] = [
   {
     id: "storage.project-files",
     label: "Project files",
-    keywords: [".ade", ".ade folder", "ade folder", "fix .ade folder", "folder", "repair", "session logs", "config", "local.yaml", "icon", "name", "repository", "root"],
+    // DAEX-TRACKED-ADE: the `.ade` words find the page for a project that keeps `.ade/`.
+    keywords: [".daex", ".daex folder", "daex folder", "fix .daex folder", ".ade", ".ade folder", "ade folder", "fix .ade folder", "folder", "repair", "session logs", "config", "local.yaml", "icon", "name", "repository", "root"],
     tab: "storage",
     anchor: "project",
     scope: "machine-repo",

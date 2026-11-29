@@ -60,7 +60,7 @@ without burning a notarization, TestFlight upload, or build number.
   for a one-off manual recovery.
 - **No universal updater ZIPs.** `latest-mac.yml` must reference per-arch
   `arm64` and `x64` ZIPs. Never publish a `latest-mac.yml` that points to
-  `ADE-*-universal.zip`; v1.2.16 proved that giant universal updater ZIPs can
+  `DAEX-*-universal.zip`; v1.2.16 proved that giant universal updater ZIPs can
   crash Squirrel.Mac during in-app update.
 - **Do not publish broken updater metadata.** Before making a desktop release
   public/latest, verify `latest-mac.yml` references assets that exist and that
@@ -126,7 +126,7 @@ That is expected — do not stall undraft on them.
 
 Poll `publish-runtime-packages.yml` and `update-brew-tap.yml` together and
 join both. Keep polling iOS processing and Cloudflare if those legs are not
-done. Desktop is not done until `npm view @ade-dev/runtime version` equals
+done. Desktop is not done until `npm view @daex-dev/runtime version` equals
 the tag.
 
 ### Join before `phase=done`
@@ -154,8 +154,8 @@ Desktop updater correctness requires, on macOS:
 and, when `ADE_WINDOWS_PUBLIC_RELEASE_ENABLED` is `1`, additionally on Windows:
 
 - `latest.yml`
-- one `ADE-<VERSION>-win-x64.exe` installer referenced by that file
-- the matching `ADE-<VERSION>-win-x64.exe.blockmap`
+- one `DAEX-<VERSION>-win-x64.exe` installer referenced by that file
+- the matching `DAEX-<VERSION>-win-x64.exe.blockmap`
 
 Windows builds fresh on the tag alongside macOS. There is one repository
 variable, `ADE_WINDOWS_PUBLIC_RELEASE_ENABLED`; it decides whether the release
@@ -737,24 +737,28 @@ cat ".ade/tmp/release-v<VERSION>-verify/latest.yml"
 
 Required assets, always:
 
-- `ADE-<VERSION>-arm64.dmg`
-- `ADE-<VERSION>-arm64.zip`
-- `ADE-<VERSION>-x64.dmg`
-- `ADE-<VERSION>-x64.zip`
+- `DAEX-<VERSION>-arm64.dmg`
+- `DAEX-<VERSION>-arm64.zip`
+- `DAEX-<VERSION>-x64.dmg`
+- `DAEX-<VERSION>-x64.zip`
 - `latest-mac.yml`
 - `install.sh`
 - `SHA256SUMS`
-- `ade-darwin-arm64`, `ade-darwin-x64`, `ade-linux-arm64`, `ade-linux-x64`, and
+- `daex-darwin-arm64`, `daex-darwin-x64`, `daex-linux-arm64`, `daex-linux-x64`, and
   the matching `.native.tar.gz` for each
+- the same four under their old names (`ade-darwin-arm64` …, with their
+  `.native.tar.gz`), same bytes, for released brains and install scripts
+  (DAEX-WINDOW: drop when release-publish.yml stops publishing them)
 
 Required additionally when `platforms` includes `win`:
 
-- `ADE-<VERSION>-win-x64.exe`
-- `ADE-<VERSION>-win-x64.exe.blockmap`
+- `DAEX-<VERSION>-win-x64.exe`
+- `DAEX-<VERSION>-win-x64.exe.blockmap`
 - `latest.yml`
 - `install.ps1`
-- `ade-win32-x64.exe`
-- `ade-win32-x64.native.tar.gz`
+- `daex-win32-x64.exe`
+- `daex-win32-x64.native.tar.gz`
+- `ade-win32-x64.exe` and `ade-win32-x64.native.tar.gz` (DAEX-WINDOW, as above)
 
 Gate/asset agreement is a hard check, in both directions:
 
@@ -779,10 +783,10 @@ Also verify:
   review because Squirrel.Mac can crash while handling oversized updater ZIPs.
 - every `latest-mac.yml` referenced ZIP exists in the release assets.
 - when Windows is in scope, `latest.yml` references the uploaded
-  `ADE-<VERSION>-win-x64.exe`, and that installer and its `.blockmap` both
+  `DAEX-<VERSION>-win-x64.exe`, and that installer and its `.blockmap` both
   exist in the release assets.
 - `SHA256SUMS` lists every published standalone runtime asset, including the
-  `ade-win32-x64` entries when Windows is in scope, and lists nothing that is
+  `daex-win32-x64` and `ade-win32-x64` entries when Windows is in scope, and lists nothing that is
   not published.
 
 ### Publish public/latest
@@ -799,7 +803,7 @@ Undrafting publishes the GitHub release. That event starts
 `publish-runtime-packages.yml` and `update-brew-tap.yml`. Poll both. npm
 versions are immutable, which is why this waits for `--draft=false` instead of
 the tag push. Desktop is not done until the npm job succeeds and
-`npm view @ade-dev/runtime version` equals this tag.
+`npm view @daex-dev/runtime version` equals this tag.
 
 Do not exclusive-watch either run if iOS processing or Cloudflare is still
 in flight. Keep the run IDs and poll them between those legs. `gh run watch`
@@ -867,16 +871,21 @@ gh run view "$NPM_RUN_ID" --repo arul28/DAEX --json conclusion,url --exit-status
 if [ -n "${BREW_RUN_ID:-}" ] && [ "$BREW_RUN_ID" != "null" ]; then
   gh run view "$BREW_RUN_ID" --repo arul28/DAEX --json conclusion,url --exit-status
 fi
-RUNTIME_VERSION=$(npm view @ade-dev/runtime version)
-DARWIN_VERSION=$(npm view @ade-dev/runtime-darwin-arm64 version)
+RUNTIME_VERSION=$(npm view @daex-dev/runtime version)
+DARWIN_VERSION=$(npm view @daex-dev/runtime-darwin-arm64 version)
 if [ "$RUNTIME_VERSION" != "<VERSION>" ] || [ "$DARWIN_VERSION" != "<VERSION>" ]; then
-  echo "expected @ade-dev/runtime@<VERSION> and @ade-dev/runtime-darwin-arm64@<VERSION>, got $RUNTIME_VERSION / $DARWIN_VERSION"
+  echo "expected @daex-dev/runtime@<VERSION> and @daex-dev/runtime-darwin-arm64@<VERSION>, got $RUNTIME_VERSION / $DARWIN_VERSION"
   exit 1
 fi
 ```
 
 If the npm run fails because Trusted Publisher / `RUNTIME_TRUSTED_PUBLISHING` is
-not configured, that is a release blocker, not a skip. `workflow_dispatch` on
+not configured, that is a release blocker, not a skip. The first stable release
+with the DAEX names is the exception that needs the owner: the six
+`@daex-dev/runtime*` packages do not exist yet, so the run fails with "has never
+been published". Stop and hand the owner `packages/MIGRATING-TO-DAEX-DEV.md`,
+"Runtime packages" (first publish, trusted publisher, then deprecate
+`@ade-dev/runtime*`); desktop is done once that re-run succeeds. `workflow_dispatch` on
 the same workflow (tag + confirm `publish`) is recovery only.
 
 A missing brew run is not a skip when `HOMEBREW_TAP_DEPLOY_KEY` is configured;

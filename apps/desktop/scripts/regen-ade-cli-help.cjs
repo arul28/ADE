@@ -49,7 +49,7 @@ const outPath = path.join(outDir, "ade-cli-help.txt");
  */
 function isolatedEnv() {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "ade-cli-help-"));
-  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("ADE_")));
+  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !key.startsWith("ADE_") && !key.startsWith("DAEX_")));
   return { home, env: { ...env, HOME: home, USERPROFILE: home } };
 }
 

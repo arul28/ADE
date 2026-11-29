@@ -1,0 +1,237 @@
+import fs from "node:fs";
+import net from "node:net";
+import os from "node:os";
+import path from "node:path";
+import { defaultHomeSpellings, linkLeadsTo } from "../../../../desktop/src/shared/adeDirNames";
+import { pathsEqual } from "../../../../desktop/src/main/services/shared/pathCompare";
+import {
+  ensureLegacyAdeDirLink,
+  migrateAdeDir,
+  type AdeDirMigrationOutcome,
+} from "../../../../desktop/src/main/services/projects/adeDirMigration";
+import { normalizeProjectRootPath } from "./projectRoots";
+import { findListeningWindowsPipe, resolveMachineEndpointNames } from "./machineLayout";
+import { carryClaudeKeychainLogins } from "./claudeKeychainCarry";
+import { repointMovedHome } from "./dataFolderRepoint";
+import { isAdeCloudComputer } from "../../../../desktop/src/main/services/adeCloud/cloudComputerRules";
+
+/**
+ * When the `.ade` → `.daex` move (`adeDirMigration.ts`) may run: only when no
+ * other DAEX process is working in the folder. These checks look for one; any
+ * that cannot decide answers "busy", and the move waits for the next start.
+ *
+ * On Windows the move is also refused by the OS while any process has a file
+ * or a working directory open inside the folder, so these checks are the
+ * second guard there. On macOS and Linux a rename under an open file
+ * succeeds, and the `.ade` link keeps that process working, so they are
+ * what keeps the move to a quiet moment.
+ *
+ * DAEX Cloud computers never move: the account server's commands for them
+ * (the home copy that leaves `~/.ade` behind, the per-project site-id and
+ * socket exclusions in `computerCommands.ts`) and every released image
+ * (`ADE_HOME=/home/node/.ade`) name `.ade`, and a computer runs whatever
+ * runtime it was given. Their folders keep the old name until the cleanup.
+ *
+ * DAEX-WINDOW: delete this module with `adeDirMigration.ts`.
+ */
+
+type GuardLogger = {
+  info?: (event: string, data: Record<string, unknown>) => void;
+  warn?: (event: string, data: Record<string, unknown>) => void;
+  /** A problem worth an error report (the brain's logger forwards these). */
+  error?: (event: string, data: Record<string, unknown>) => void;
+};
+
+const SOCKET_PROBE_TIMEOUT_MS = 750;
+
+/** Whether something accepts connections on the Unix socket `socketPath`. */
+function unixSocketAnswers(socketPath: string): Promise<boolean> {
+  if (!fs.existsSync(socketPath)) return Promise.resolve(false);
+  return new Promise((resolve) => {
+    const socket = net.connect(socketPath);
+    const finish = (answer: boolean) => {
+      clearTimeout(timer);
+      socket.removeAllListeners();
+      socket.destroy();
+      resolve(answer);
+    };
+    const timer = setTimeout(() => finish(true), SOCKET_PROBE_TIMEOUT_MS);
+    socket.once("connect", () => finish(true));
+    socket.once("error", (error: NodeJS.ErrnoException) => {
+      // A socket file nobody listens on is what a brain that crashed leaves.
+      finish(!(error.code === "ECONNREFUSED" || error.code === "ENOENT"));
+    });
+  });
+}
+
+/** Every home folder a channel may use, both names, the current one first. */
+const channelHomes = (channel: "stable" | "alpha", homeDir = os.homedir()) => defaultHomeSpellings(channel === "alpha" ? "alpha" : null, homeDir);
+
+/**
+ * Whether a brain is running on the DAEX home `home` now: listening on its
+ * runtime or desktop-bridge endpoint, under any name this build or an older
+ * one gives it.
+ */
+async function isAdeHomeInUse(
+  home: string,
+  channel: string | null,
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<boolean> {
+  if (process.platform === "win32") {
+    const variants: NodeJS.ProcessEnv[] = [
+      { ...env, ADE_HOME: home, ADE_RUNTIME_SERVICE_NAME: undefined, ADE_PACKAGE_CHANNEL: channel ?? undefined },
+      {
+        ...env,
+        ADE_HOME: home,
+        ADE_RUNTIME_SERVICE_NAME: channel === "alpha" ? "com.ade.runtime.alpha" : "com.ade.runtime",
+        ADE_PACKAGE_CHANNEL: undefined,
+      },
+      { ...env, ADE_HOME: home, ADE_RUNTIME_SERVICE_NAME: undefined, ADE_PACKAGE_CHANNEL: undefined },
+    ];
+    for (const variant of variants) {
+      const names = resolveMachineEndpointNames(variant, "win32");
+      if (findListeningWindowsPipe([...names.runtime, ...names.desktopBridge])) return true;
+    }
+    return false;
+  }
+  for (const socket of [path.join(home, "sock", "ade.sock"), path.join(home, "sock", "desktop-bridge.sock")]) {
+    if (await unixSocketAnswers(socket)) return true;
+  }
+  return false;
+}
+
+function registryListsProject(home: string, projectRoot: string): boolean | null {
+  let raw: string;
+  try {
+    raw = fs.readFileSync(path.join(home, "projects.json"), "utf8");
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "ENOENT" ? false : null;
+  }
+  try {
+    const parsed = JSON.parse(raw) as { projects?: unknown };
+    const projects = Array.isArray(parsed.projects) ? parsed.projects : [];
+    const wanted = normalizeProjectRootPath(projectRoot);
+    return projects.some((entry) => {
+      const root = entry && typeof entry === "object" ? (entry as { rootPath?: unknown }).rootPath : null;
+      return typeof root === "string" && normalizeProjectRootPath(root) === wanted;
+    });
+  } catch {
+    return null;
+  }
+}
+
+/** Whether `a` and `b` are one folder (one may be the other's link). */
+const sameRealFolder = (a: string, b: string): boolean => pathsEqual(a, b) || linkLeadsTo(a, b);
+
+/**
+ * Whether a brain on another DAEX home on this computer (the other channel, or
+ * a home under its other name) has this project registered and is running.
+ */
+async function isProjectOpenInAnotherBrain(
+  projectRoot: string,
+  ownHome: string,
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<boolean> {
+  const checked: string[] = [];
+  for (const channel of ["stable", "alpha"] as const) {
+    for (const home of channelHomes(channel)) {
+      if (!fs.existsSync(home)) continue;
+      if (sameRealFolder(home, ownHome) || checked.some((done) => sameRealFolder(done, home))) continue;
+      checked.push(home);
+      const listed = registryListsProject(home, projectRoot);
+      if (listed === false) continue;
+      // Unreadable registry: assume it lists the project.
+      if (await isAdeHomeInUse(home, channel === "alpha" ? "alpha" : null, env)) return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * DAEX-WINDOW: moves this machine's default home from `~/.ade` to `~/.daex`
+ * (`~/.ade-alpha` to `~/.daex-alpha`) at a brain start, before the brain
+ * opens anything in it. Only a channel's default home: unset `ADE_HOME`, or
+ * one that names a default home under either name (services pass it
+ * explicitly). Any other `ADE_HOME` (a scratch home, a test, a dev machine)
+ * is the person's folder and stays as it is. Skipped while any brain runs on
+ * the home. A machine with no home yet gets `~/.daex` and its link now, so
+ * nothing in this first run starts a separate `~/.ade`.
+ */
+export async function migrateMachineHomeAtStart(args: {
+  env?: NodeJS.ProcessEnv;
+  logger?: GuardLogger | null;
+} = {}): Promise<AdeDirMigrationOutcome | null> {
+  const env = args.env ?? process.env;
+  if (isAdeCloudComputer(env)) return null;
+  const homeDir = os.homedir();
+  const explicit = env.ADE_HOME?.trim();
+  let channel: "alpha" | null = null;
+  if (explicit) {
+    const matches = (candidate: "stable" | "alpha") => channelHomes(candidate, homeDir).some((home) => pathsEqual(home, explicit));
+    if (matches("stable")) channel = null;
+    else if (matches("alpha")) channel = "alpha";
+    else return null;
+  }
+  const [currentHome, legacyHome] = channelHomes(channel === "alpha" ? "alpha" : "stable", homeDir);
+  const outcome = await migrateAdeDir({
+    parentDir: homeDir,
+    kind: "home",
+    channel,
+    logger: args.logger,
+    isBusy: async () => {
+      for (const home of [currentHome, legacyHome]) {
+        if (fs.existsSync(home) && await isAdeHomeInUse(home, channel, env)) return true;
+      }
+      return false;
+    },
+  });
+  if (outcome.action === "moved") {
+    // macOS keeps each DAEX Claude account's login under a name hashed from
+    // its folder path, which just changed (`claudeKeychainCarry.ts`).
+    try {
+      const carry = carryClaudeKeychainLogins(legacyHome, currentHome);
+      if (carry.carried) args.logger?.info?.("daex_dir.claude_keychain_carried", { carried: carry.carried });
+      if (carry.problems.length) args.logger?.error?.("daex_dir.claude_keychain_carry_failed", { problems: carry.problems });
+    } catch (error) {
+      args.logger?.error?.("daex_dir.claude_keychain_carry_failed", { error: error instanceof Error ? error.message : String(error) });
+    }
+  }
+  if (outcome.action === "moved" || outcome.action === "current") {
+    // Paths the home keeps about itself, and the history of chats whose
+    // working folder is inside it (`dataFolderRepoint.ts`).
+    try {
+      repointMovedHome({ legacyHome, currentHome, logger: args.logger });
+    } catch (error) {
+      args.logger?.warn?.("daex_dir.home_repoint_failed", { error: error instanceof Error ? error.message : String(error) });
+    }
+  }
+  if (outcome.action === "fresh" && !explicit) {
+    try {
+      fs.mkdirSync(currentHome, { recursive: true, mode: 0o700 });
+      return { action: "current", linked: ensureLegacyAdeDirLink({ parentDir: homeDir, kind: "home", channel, logger: args.logger }) };
+    } catch (error) {
+      args.logger?.warn?.("daex_dir.home_create_failed", { error: error instanceof Error ? error.message : String(error) });
+    }
+  }
+  return outcome;
+}
+
+/**
+ * DAEX-WINDOW: moves a project's `.ade` to `.daex` as its runtime starts,
+ * before anything opens files in it, unless a brain on another home has it
+ * open.
+ */
+export async function migrateProjectAdeDirAtOpen(args: {
+  projectRoot: string;
+  ownHome: string;
+  env?: NodeJS.ProcessEnv;
+  logger?: GuardLogger | null;
+}): Promise<AdeDirMigrationOutcome | null> {
+  if (isAdeCloudComputer(args.env ?? process.env)) return null;
+  return migrateAdeDir({
+    parentDir: args.projectRoot,
+    kind: "project",
+    logger: args.logger,
+    isBusy: () => isProjectOpenInAnotherBrain(args.projectRoot, args.ownHome, args.env),
+  });
+}

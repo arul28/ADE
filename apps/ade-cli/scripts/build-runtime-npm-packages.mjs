@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * Builds the `@ade-dev/runtime-*` npm platform packages from a set of released
+ * Builds the `@daex-dev/runtime-*` npm platform packages from a set of released
  * runtime artifacts.
  *
  * WHY THESE EXIST. The SDK downloads its runtime from a GitHub release on first
@@ -9,7 +9,8 @@
  * appears in `userData` afterwards is outside it. So the same bytes are also
  * published the way esbuild and swc publish theirs — one package per target,
  * each carrying `os` and `cpu`, listed as `optionalDependencies` of the
- * `@ade-dev/runtime` meta package so npm installs exactly one. The embedder
+ * `@daex-dev/runtime` meta package so npm installs exactly one. (Releases
+ * before the DAEX rename published them as `@ade-dev/runtime*`.) The embedder
  * copies that directory into their bundle and signs it with their own identity.
  *
  * THE BINARIES IN THE PACKAGES ARE DELIBERATELY THE PUBLISHED ONES. On macOS
@@ -23,8 +24,9 @@
  *   node apps/ade-cli/scripts/build-runtime-npm-packages.mjs \
  *     --artifacts-dir <dir> --version <x.y.z> --out-dir <dir> [--targets a,b]
  *
- * `--artifacts-dir` is the flat directory `release-publish.yml` assembles:
- * `ade-<target>[.exe]` and `ade-<target>.native.tar.gz` for every target.
+ * `--artifacts-dir` is a flat directory of the release's runtime assets:
+ * `daex-<target>[.exe]` and `daex-<target>.native.tar.gz` for every target, or
+ * the `ade-<target>…` names of a release before the DAEX names.
  */
 
 import { execFileSync } from "node:child_process";
@@ -50,7 +52,7 @@ export const RUNTIME_TARGETS = [
   { target: "win32-x64", os: "win32", cpu: "x64" },
 ];
 
-export const META_PACKAGE_NAME = "@ade-dev/runtime";
+export const META_PACKAGE_NAME = "@daex-dev/runtime";
 
 // The npm runtime packages are used only by SDK embedders, which always start
 // the binary with `--profile embedded`. ADE's CLI installer still consumes the
@@ -83,19 +85,43 @@ const EMBEDDED_EXCLUDED_NATIVE_PATHS = [
 ];
 
 export function runtimePackageName(target) {
-  return `@ade-dev/runtime-${target}`;
+  return `@daex-dev/runtime-${target}`;
+}
+
+function assetNamesWithPrefix(prefix, target) {
+  // The Windows launcher is `daex-win32-x64.exe`. The native archive next to it
+  // is `daex-win32-x64.native.tar.gz` — not `daex-win32-x64.exe.native.tar.gz`.
+  // `release-publish.yml` and SHA256SUMS spell it that way; gluing
+  // `.native.tar.gz` onto the binary name looks for a file the release never
+  // publishes.
+  if (target === "win32-x64") {
+    return { binaryAsset: `${prefix}-win32-x64.exe`, archiveAsset: `${prefix}-win32-x64.native.tar.gz` };
+  }
+  return { binaryAsset: `${prefix}-${target}`, archiveAsset: `${prefix}-${target}.native.tar.gz` };
 }
 
 /** The two release assets that make one platform package. */
 export function runtimeAssetNames(target) {
-  // The Windows launcher is `ade-win32-x64.exe`. The native archive next to it
-  // is `ade-win32-x64.native.tar.gz` — not `ade-win32-x64.exe.native.tar.gz`.
-  // `release-core.yml` and SHA256SUMS spell it that way; gluing `.native.tar.gz`
-  // onto the binary name looks for a file the release never publishes.
-  if (target === "win32-x64") {
-    return { binaryAsset: "ade-win32-x64.exe", archiveAsset: "ade-win32-x64.native.tar.gz" };
-  }
-  return { binaryAsset: `ade-${target}`, archiveAsset: `ade-${target}.native.tar.gz` };
+  return assetNamesWithPrefix("daex", target);
+}
+
+/**
+ * The same assets under the names releases published before the DAEX names.
+ * A recovery run (`workflow_dispatch`) for such a release has only these.
+ *
+ * DAEX-OLD-RELEASES: keep while a release from before the rename may still be
+ * repackaged; not a window-end deletion.
+ */
+export function legacyRuntimeAssetNames(target) {
+  return assetNamesWithPrefix("ade", target);
+}
+
+/** `runtimeAssetNames`, or `legacyRuntimeAssetNames` when only those are in `artifactsDir`. */
+export function resolveRuntimeAssetNames(target, artifactsDir) {
+  const current = runtimeAssetNames(target);
+  if (fs.existsSync(path.join(artifactsDir, current.binaryAsset))) return current;
+  const legacy = legacyRuntimeAssetNames(target);
+  return fs.existsSync(path.join(artifactsDir, legacy.binaryAsset)) ? legacy : current;
 }
 
 /**
@@ -283,7 +309,7 @@ export function runtimePackageManifest({ target, os: osName, cpu, version }) {
     bugs: { url: "https://github.com/arul28/DAEX/issues" },
     os: [osName],
     cpu: [cpu],
-    // No `exports` map: `@ade-dev/sdk` resolves this package by
+    // No `exports` map: `@daex-dev/sdk` resolves this package by
     // `require.resolve("<name>/package.json")`, which an exports map would gate.
     files: [
       "bin",
@@ -293,7 +319,7 @@ export function runtimePackageManifest({ target, os: osName, cpu, version }) {
       EXCEPTION_FILE_NAME,
       "README.md",
     ],
-    keywords: ["ade", "runtime", target],
+    keywords: ["daex", "runtime", target],
   };
 }
 
@@ -304,7 +330,7 @@ export function runtimePackageManifest({ target, os: osName, cpu, version }) {
  * describes the published family for `version`, not one machine's output: a run
  * limited to `--targets win32-x64` — the only run a Windows maintainer can make,
  * since building a POSIX package there is refused — used to publish a meta
- * package naming one platform, and `npm install @ade-dev/runtime` then resolved
+ * package naming one platform, and `npm install @daex-dev/runtime` then resolved
  * NO runtime at all on macOS and Linux. A silent no-runtime install, because
  * npm skips an optional dependency that does not match rather than failing.
  *
@@ -337,7 +363,7 @@ export function metaPackageManifest({ version }) {
     // manifest's statement of intent. The embedding exception is listed for the
     // same reason: it is the permission this package exists to deliver.
     files: ["README.md", "LICENSE", EXCEPTION_FILE_NAME],
-    keywords: ["ade", "runtime"],
+    keywords: ["daex", "runtime"],
   };
 }
 
@@ -357,7 +383,7 @@ This package carries the SDK's embedded runtime profile. It omits Linear's SDK
 and cr-sqlite; the CLI installer keeps those in its full runtime archive. The Droid SDK implementation is bundled into the executable,
 and its license notice is in \`native/third-party-notices/\`.
 
-Install \`@ade-dev/runtime\` rather than this package directly: it lists all five
+Install \`@daex-dev/runtime\` rather than this package directly: it lists all five
 platform packages as \`optionalDependencies\`, so npm installs exactly the one
 that matches the machine.
 
@@ -385,16 +411,16 @@ function metaPackageReadme(version) {
 
 Installs the DAEX runtime for the current platform.
 
-    npm install @ade-dev/runtime@${version}
+    npm install @daex-dev/runtime@${version}
 
 npm resolves exactly one of the five platform packages through
 \`optionalDependencies\`, \`os\` and \`cpu\`:
 
-  - @ade-dev/runtime-darwin-arm64
-  - @ade-dev/runtime-darwin-x64
-  - @ade-dev/runtime-linux-x64
-  - @ade-dev/runtime-linux-arm64
-  - @ade-dev/runtime-win32-x64
+  - @daex-dev/runtime-darwin-arm64
+  - @daex-dev/runtime-darwin-x64
+  - @daex-dev/runtime-linux-x64
+  - @daex-dev/runtime-linux-arm64
+  - @daex-dev/runtime-win32-x64
 
 \`@daex-dev/sdk\` then finds it with no configuration, and never reaches the
 network on first run. Pair it with \`allowDownload: false\` so a packaging
@@ -767,7 +793,7 @@ export function buildRuntimePackage({
         `build only the Windows package here.`,
     );
   }
-  const { binaryAsset, archiveAsset } = runtimeAssetNames(target);
+  const { binaryAsset, archiveAsset } = resolveRuntimeAssetNames(target, artifactsDir);
   const binarySource = path.join(artifactsDir, binaryAsset);
   const archiveSource = path.join(artifactsDir, archiveAsset);
   if (!fs.existsSync(binarySource)) throw new Error(`Missing runtime binary: ${binarySource}`);

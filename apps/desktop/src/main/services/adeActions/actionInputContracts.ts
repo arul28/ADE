@@ -47,13 +47,13 @@ const ADE_ACTION_INPUT_CONTRACTS: AdeActionInputContractTable = {
   cto_memory: {
     updateNotes: {
       description:
-        "Replace one notes file: scope \"project\" (.ade/cto/MEMORY.md, 4096 bytes, one note per line), \"user\" (the person, every project on this machine, 2048 bytes) or \"rules\" (.ade/cto/RULES.md, 4096 bytes, kept as written). Over the cap, the coldest of the project lines already in the file move to the archive, as with remember; lines this write adds never do. It is refused for the user notes (shared by every project, so they never move into one project's archive) and the rules, when there is no archive on this machine, or when the added lines alone are over the cap. Pass the snapshot's memoryHash/userNotesHash/rulesHash as baseHash to refuse the write when the file changed since it was read. Person-only: the CTO saves notes and rules with its own tools, so each shows in its Learned row with Undo.",
+        "Replace one notes file: scope \"project\" (cto/MEMORY.md in the data folder, .daex or .ade, 4096 bytes, one note per line), \"user\" (the person, every project on this machine, 2048 bytes) or \"rules\" (cto/RULES.md in the data folder, 4096 bytes, kept as written). Over the cap, the coldest of the project lines already in the file move to the archive, as with remember; lines this write adds never do. It is refused for the user notes (shared by every project, so they never move into one project's archive) and the rules, when there is no archive on this machine, or when the added lines alone are over the cap. Pass the snapshot's memoryHash/userNotesHash/rulesHash as baseHash to refuse the write when the file changed since it was read. Person-only: the CTO saves notes and rules with its own tools, so each shows in its Learned row with Undo.",
       input: "object { scope: \"project\" | \"user\" | \"rules\", text: string, baseHash?: string }",
       example: "daex actions run cto_memory.updateNotes --input-json '{\"scope\":\"project\",\"text\":\"- Deploys go through the release lane\"}' --json",
     },
     searchArchive: {
       description:
-        "Search the CTO's archive (.ade/cto/archive.db): notes that left the notes (moved out when full, replaced, forgotten), facts and decisions story folds pulled from past turns and tool results, worker discoveries, and every story version. "
+        "Search the CTO's archive (cto/archive.db in the data folder): notes that left the notes (moved out when full, replaced, forgotten), facts and decisions story folds pulled from past turns and tool results, worker discoveries, and every story version. "
         + "Keyword search (every word must match); without a query, newest first with `before` paging. `id` reads one entry in full. CTO-only.",
       input: "object { query?: string, kinds?: (\"note\" | \"fact\" | \"decision\" | \"discovery\" | \"story\")[], limit?: number, before?: number, id?: number }",
       example: "daex --role cto actions run cto_memory.searchArchive --input-json '{\"query\":\"release branch\"}' --json",
@@ -69,7 +69,7 @@ const ADE_ACTION_INPUT_CONTRACTS: AdeActionInputContractTable = {
       example: "daex --role cto actions run cto_memory.updateOpenWork --input-json '{\"op\":\"add\",\"text\":\"Land the login fix\"}' --json",
     },
     getSkill: {
-      description: "Read one CTO skill (.ade/cto/skills/<name>/SKILL.md) whole, with its hash for writeSkill. Null when there is none.",
+      description: "Read one CTO skill (cto/skills/<name>/SKILL.md in the data folder) whole, with its hash for writeSkill. Null when there is none.",
       input: "object { name: string }",
       example: "daex --role cto actions run cto_memory.getSkill --input-json '{\"name\":\"release-desktop\"}' --json",
     },
@@ -138,7 +138,7 @@ const ADE_ACTION_INPUT_CONTRACTS: AdeActionInputContractTable = {
       input: "no input",
     },
     createToken: {
-      description: "Return a self-contained durable account token once for ADE_ACCOUNT_TOKEN provisioning.",
+      description: "Return a self-contained durable account token once for DAEX_ACCOUNT_TOKEN provisioning.",
       input: "no input",
       example: "daex account token create",
     },
@@ -659,7 +659,7 @@ const ADE_ACTION_INPUT_CONTRACTS: AdeActionInputContractTable = {
       example: "daex lanes action acknowledgeDependencyStatus --input-json '{\"lockfiles\":[\"Gemfile.lock\"]}'",
     },
     listTemplates: {
-      description: "List this machine's lane templates for the project. Templates live in this machine's .ade/local.yaml and never sync; add --machine to read another machine's.",
+      description: "List this machine's lane templates for the project. Templates live in this machine's local.yaml (in the project's data folder) and never sync; add --machine to read another machine's.",
       input: "none",
       example: "daex lanes templates list --text",
     },
@@ -1766,9 +1766,9 @@ const ADE_ACTION_INPUT_CONTRACTS: AdeActionInputContractTable = {
     ingestSceneSnapshot: {
       description:
         "File a scene snapshot the desktop already wrote into this project's artifact store as proof. "
-        + "CTO-only, and the path must already be inside `.ade/artifacts/computer-use`.",
+        + "CTO-only, and the path must already be inside `artifacts/computer-use` in the data folder (`.daex`, or `.ade`).",
       input: "object { path: string, title?: string, sessionId?: string | null, sceneScopeKey?: string }",
-      example: "daex --role cto actions run computer_use_artifacts.ingestSceneSnapshot --input-json '{\"path\":\"/repo/.ade/artifacts/computer-use/scene.png\",\"title\":\"Merged pull requests\"}' --json",
+      example: "daex --role cto actions run computer_use_artifacts.ingestSceneSnapshot --input-json '{\"path\":\"/repo/.daex/artifacts/computer-use/scene.png\",\"title\":\"Merged pull requests\"}' --json",
     },
     readArtifactPreview: {
       description: "Read one artifact's bytes as a bounded preview, for artifacts small enough to inline.",
@@ -1776,9 +1776,9 @@ const ADE_ACTION_INPUT_CONTRACTS: AdeActionInputContractTable = {
       example: "daex actions run computer_use_artifacts.readArtifactPreview --input-json '{\"artifactId\":\"artifact-1\"}' --json",
     },
     readArtifactRange: {
-      description: "Read one bounded slice of a stored proof inside .ade/artifacts, base64-encoded, so a paired desktop can stream a video. With `variant: \"display\"` a PNG or JPEG answers from a smaller JPEG copy for showing, and the answer carries `variant`.",
+      description: "Read one bounded slice of a stored proof inside the data folder's artifacts, base64-encoded, so a paired desktop can stream a video. With `variant: \"display\"` a PNG or JPEG answers from a smaller JPEG copy for showing, and the answer carries `variant`.",
       input: "object { uri: string, offset?: number, length?: number, variant?: \"display\" }",
-      example: "daex --role cto actions run computer_use_artifacts.readArtifactRange --input-json '{\"uri\":\".ade/artifacts/apple-recordings/lane-1/rec.mp4\",\"offset\":0,\"length\":1048576}' --json",
+      example: "daex --role cto actions run computer_use_artifacts.readArtifactRange --input-json '{\"uri\":\".daex/artifacts/apple-recordings/lane-1/rec.mp4\",\"offset\":0,\"length\":1048576}' --json",
     },
     updateArtifactReview: {
       description: "Mark a proof artifact approved, rejected, or needing more evidence, with an optional note.",

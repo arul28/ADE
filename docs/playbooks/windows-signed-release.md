@@ -18,9 +18,11 @@ A normal release:
 The release skill (`.agents/skills/release/SKILL.md`) runs these steps. This
 guide holds the Windows-specific setup, checks and failure handling.
 
-Each Windows release adds `ADE-<VERSION>-win-x64.exe` (the file name keeps
-`ADE`), plus the updater's `.blockmap` and `latest.yml`, and the standalone
-`ade-win32-x64.exe`, its native archive and `install.ps1`.
+Each Windows release adds `DAEX-<VERSION>-win-x64.exe`, plus the updater's
+`.blockmap` and `latest.yml`, and the standalone `daex-win32-x64.exe`, its
+native archive and `install.ps1`. During the DAEX window the standalone runtime
+is also published as `ade-win32-x64.exe` (same bytes) for released brains and
+install scripts. The installed app keeps `ADE.exe` (`productName`).
 
 ## Signing setup
 
@@ -143,7 +145,7 @@ every scenario in the inventory), index redacted evidence, and run the `complete
 and `publication-readiness` phases.
 
 ```powershell
-Get-AuthenticodeSignature -LiteralPath ".\ADE-<VERSION>-win-x64.exe" |
+Get-AuthenticodeSignature -LiteralPath ".\DAEX-<VERSION>-win-x64.exe" |
   Format-List Status,SignerCertificate,TimeStamperCertificate
 ```
 
@@ -203,8 +205,9 @@ Require:
 - The downloaded installer and installed `ADE.exe` have valid signatures from
   the approved publisher, and the installed app updates from `arul28/DAEX`.
 - `SHA256SUMS` lists exactly `install.sh`, `install.ps1`, the four
-  `ade-darwin-*` and four `ade-linux-*` files, and `ade-win32-x64.exe` with its
-  native archive, and every digest matches the uploaded asset.
+  `daex-darwin-*` and four `daex-linux-*` files, and `daex-win32-x64.exe` with
+  its native archive, each also under its `ade-*` name during the DAEX window,
+  and every digest matches the uploaded asset.
 
 When a clean-host sweep runs for this release, add the draft-asset evidence, set
 `draft-assets-website-explicit` to `pass`, and run the `draft-readiness` phase

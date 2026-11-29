@@ -72,7 +72,7 @@ export function createProviderStatusPublisher(
       if (!warnedAboutDerived) {
         warnedAboutDerived = true;
         logger(
-          "ade sdk: this runtime has no providers.status RPC, so provider records are derived from " +
+          "daex sdk: this runtime has no providers.status RPC, so provider records are derived from " +
             'the model catalog (source "derived"): installed is modelCount > 0, and binaryPath, ' +
             "version and the remediation commands are null",
         );
@@ -89,7 +89,7 @@ export function createProviderStatusPublisher(
       if (!warnedAboutDerived) {
         warnedAboutDerived = true;
         logger(
-          `ade sdk: the runtime advertised providers.status but the call failed (${errorMessage(error)}); ` +
+          `daex sdk: the runtime advertised providers.status but the call failed (${errorMessage(error)}); ` +
             `provider records fall back to catalog derivation with source "derived"`,
         );
       }

@@ -4,6 +4,7 @@ import type { Document } from "yaml";
 import { YAML, isYamlMap as isMap, isYamlScalar as isScalar } from "../shared/lazyPackages";
 import type { PlaintextApiKeyOutcome } from "../ai/apiKeyStore";
 import { writeFileAtomic } from "../state/durableFile";
+import { resolveProjectAdeDir } from "../../../shared/adeDirNames";
 
 /**
  * Provider API keys out of `.ade/local.yaml` (slice Y1 of the account
@@ -239,7 +240,7 @@ export function moveLocalYamlApiKeysForProject(args: {
   const seen = new Set<string>();
   for (const root of [args.projectRoot, ...args.worktreePaths]) {
     if (!root) continue;
-    const localPath = path.resolve(root, ".ade", "local.yaml");
+    const localPath = path.resolve(resolveProjectAdeDir(root), "local.yaml");
     const key = process.platform === "win32" ? localPath.toLowerCase() : localPath;
     if (seen.has(key)) continue;
     seen.add(key);

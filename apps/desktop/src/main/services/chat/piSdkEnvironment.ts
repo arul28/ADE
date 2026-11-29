@@ -59,7 +59,10 @@ export type PiWorkerActivityScope = {
 };
 
 function isBlockedPiEnvironmentName(name: string): boolean {
-  return name.toUpperCase().startsWith("ADE_");
+  // DAEX_* is the same variable as ADE_* (envAliases.ts). DAEX-WINDOW: keep
+  // only the DAEX_ test when envAliases.ts goes.
+  const upper = name.toUpperCase();
+  return upper.startsWith("ADE_") || upper.startsWith("DAEX_");
 }
 
 function configEnvironmentNames(value: string): string[] {

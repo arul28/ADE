@@ -42,17 +42,32 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # masked by the persistent disk at runtime). ADE_VERSION pins a release;
 # "latest" takes the newest one at build time. `daex` is the command's name
 # and `ade` its permanent alias: both are on PATH, and both run the same binary
-# (the binary stays `ade`; `daex` links to it).
+# (the binary stays `ade`; `daex` links to it). A release older than 1.2.138
+# reads a `daex` link as a command, so for one of those the links are dropped
+# and the image keeps `ade` only. From 1.2.138 on (prereleases included) a
+# `daex` that does not answer fails the build: that is a real regression.
+# DAEX-OLD-RELEASES: drop the old-release branch once templates are never
+# built from a release older than 1.2.138.
 ARG ADE_VERSION=latest
 RUN curl -fsSL https://ade-app.dev/install.sh -o /tmp/install.sh \
  && HOME=/opt ADE_HOME=/opt/ade ADE_VERSION="$ADE_VERSION" \
       ADE_INSTALL_NO_PROMPT=1 ADE_INSTALL_NO_PATH=1 sh /tmp/install.sh \
  && chmod -R a+rX /opt/ade && rm /tmp/install.sh \
  && ln -s /opt/ade/bin/ade /usr/local/bin/ade \
- && ln -sf ade /opt/ade/bin/daex \
- && ln -s /opt/ade/bin/ade /usr/local/bin/daex \
  && DO_NOT_TRACK=1 ADE_SENTRY_DISABLED=1 ADE_TEMPLATE_CHECK=1 ade --version \
- && DO_NOT_TRACK=1 ADE_SENTRY_DISABLED=1 ADE_TEMPLATE_CHECK=1 daex --version
+ && ln -sf ade /opt/ade/bin/daex \
+ && ln -sf /opt/ade/bin/daex /usr/local/bin/daex \
+ && version="$(DO_NOT_TRACK=1 ADE_SENTRY_DISABLED=1 ADE_TEMPLATE_CHECK=1 ade --version | head -n 1)" \
+ && renamed="$(printf '%s\n' "$version" | awk '{ split($2, v, /[.-]/); print ((v[1] > 1 || (v[1] == 1 && (v[2] > 2 || (v[2] == 2 && v[3] >= 138)))) ? 1 : 0) }')" \
+ && if DO_NOT_TRACK=1 ADE_SENTRY_DISABLED=1 ADE_TEMPLATE_CHECK=1 daex --version | grep -Eq '^(ade|daex) [0-9]'; then \
+      echo "daex answers ($version)"; \
+    elif [ "$renamed" = 1 ]; then \
+      echo "FAIL: $version is from the DAEX rename on, and daex does not answer through its link (the build-static argv bug, see #2740)." >&2; \
+      exit 1; \
+    else \
+      echo "$version is from before the DAEX names and does not answer to daex; the image keeps ade only."; \
+      rm -f /opt/ade/bin/daex /usr/local/bin/daex; \
+    fi
 
 # The GitHub CLI. Agents run `gh` (PRs, issues, checks), and ADE's `gh` shim
 # (githubShellShim.ts) only adds the account's GitHub token and then runs the

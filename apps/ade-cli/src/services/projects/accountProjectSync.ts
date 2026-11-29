@@ -19,6 +19,7 @@ import type { ProjectAccountLink, ProjectRecord, ProjectRegistry } from "./proje
 import type { ProjectFolderState } from "./projectFolderPresence";
 import type { GithubRepoLookup, GithubRepoLookupResult } from "./githubRepoLookup";
 import { BRAND } from "../../../../desktop/src/shared/brand";
+import { ADE_DIR_NAMES } from "../../../../desktop/src/shared/adeDirNames";
 
 /**
  * The machine side of the account's project list.
@@ -90,7 +91,7 @@ const SCRATCH_SEGMENT = /^(tmp|temp|scratch)$/i;
 /** Folders a tool owns, by name. */
 const TOOL_SEGMENTS = new Set([".git", "node_modules"]);
 /** Folders whose `worktrees` folder a tool owns (ADE's and Claude's lane worktrees). */
-const TOOL_WORKTREE_PARENTS = new Set([".ade", ".claude"]);
+const TOOL_WORKTREE_PARENTS = new Set([...ADE_DIR_NAMES, ".claude"]);
 /** How a project gets into the registry when a person opens or adds it on purpose. */
 const EXPLICIT_SOURCES = new Set<ProjectRecord["registrationSource"]>(["desktop", "mobile", "cli-explicit"]);
 

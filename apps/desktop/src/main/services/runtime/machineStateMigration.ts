@@ -4,6 +4,7 @@ import path from "node:path";
 import type { MachineAdeLayout } from "../../../../../ade-cli/src/services/projects/machineLayout";
 import { ProjectRegistry, type ProjectRegistry as ProjectRegistryType } from "../../../../../ade-cli/src/services/projects/projectRegistry";
 import type { RecentProject } from "../state/globalState";
+import { defaultHomeSpellings, resolveDefaultAdeHome, resolveProjectAdeDir } from "../../../shared/adeDirNames";
 
 export const MACHINE_STATE_MIGRATION_MARKER = ".migrated-v2";
 
@@ -36,8 +37,8 @@ function buildMachineLayout(adeDir: string): MachineAdeLayout {
 
 function stableLayoutForChannelHome(layout: MachineAdeLayout): MachineAdeLayout | null {
   const homeName = path.basename(layout.adeDir);
-  if (homeName !== ".ade-alpha") return null;
-  const stableAdeDir = path.join(path.dirname(layout.adeDir), ".ade");
+  if (!defaultHomeSpellings("alpha", path.dirname(layout.adeDir)).some((home) => path.basename(home) === homeName)) return null;
+  const stableAdeDir = resolveDefaultAdeHome(null, path.dirname(layout.adeDir));
   if (path.resolve(stableAdeDir) === path.resolve(layout.adeDir)) return null;
   return buildMachineLayout(stableAdeDir);
 }
@@ -65,7 +66,7 @@ function copyFirstLegacySecret(args: {
   const target = path.join(args.layout.secretsDir, args.fileName);
   if (fs.existsSync(target)) return;
   for (const project of args.recentProjects) {
-    const source = path.join(project.rootPath, ".ade", "secrets", args.fileName);
+    const source = path.join(resolveProjectAdeDir(project.rootPath), "secrets", args.fileName);
     if (!fs.existsSync(source)) continue;
     try {
       fs.copyFileSync(source, target, fs.constants.COPYFILE_EXCL);
@@ -87,7 +88,7 @@ function mergePairedDevices(args: {
     : {};
   let pairedDevicesChanged = false;
   for (const project of args.recentProjects) {
-    const source = path.join(project.rootPath, ".ade", "secrets", "sync-paired-devices.json");
+    const source = path.join(resolveProjectAdeDir(project.rootPath), "secrets", "sync-paired-devices.json");
     if (!fs.existsSync(source)) continue;
     const legacy = readObjectFile(source);
     for (const [deviceId, record] of Object.entries(legacy)) {
@@ -199,7 +200,7 @@ export function runMachineStateMigration(args: MachineStateMigrationArgs): Machi
 
   const projectRegistry = args.projectRegistry ?? new ProjectRegistry(args.layout);
   for (const project of migrationProjects) {
-    if (!fs.existsSync(path.join(project.rootPath, ".ade"))) continue;
+    if (!fs.existsSync(resolveProjectAdeDir(project.rootPath))) continue;
     try {
       projectRegistry.add(project.rootPath, {
         catalogVisibility: "recent",

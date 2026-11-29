@@ -8,8 +8,8 @@ import {
   type MacDesktopHandedOffWindow,
 } from "../../../shared/types/macDesktop";
 
-/** Where an exiting helper writes the apps it handed off, under the project. */
-export const MAC_DESKTOP_HANDOFF_FILE = path.join(".ade", "cache", "mac-desktop-handoff.json");
+/** Where an exiting helper writes the apps it handed off, under the project's data folder (`resolveProjectAdeDir`). */
+export const MAC_DESKTOP_HANDOFF_FILE = path.join("cache", "mac-desktop-handoff.json");
 
 /** Keep in sync with handoffMaxAgeMs in native/ADEDesktopDriver/Sources/ADEDesktopDriver/main.swift. */
 const MAC_DESKTOP_HANDOFF_MAX_AGE_MS = 15 * 60_000;

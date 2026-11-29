@@ -12,6 +12,7 @@ import { execFileOffThread, offThreadSpawnEnabled } from "../shared/offThreadSpa
 import { killWindowsProcessTreeAsync, windowsPowerShellCommand } from "../shared/processExecution";
 import { parseProcessRows, terminateOrphanProcess as terminateProcessOrphan } from "../shared/processOrphans";
 import { signalProcessGroup } from "../shared/utils";
+import { resolveDefaultAdeHome } from "../../../shared/adeDirNames";
 
 /**
  * The OS side of ADE's OpenCode servers: finding their processes, stopping
@@ -487,7 +488,7 @@ function resolveLegacyManagedOpenCodeRoots(current: string): string[] {
   // so the registry scan must know the path. This is the only way they get
   // reaped after an upgrade.
   const homeDir = os.homedir().trim();
-  if (homeDir.length > 0) roots.push(path.resolve(homeDir, ".ade", "opencode-runtime"));
+  if (homeDir.length > 0) roots.push(path.resolve(resolveDefaultAdeHome(null, homeDir), "opencode-runtime"));
   return roots.filter((root) => path.resolve(root) !== path.resolve(current));
 }
 

@@ -204,8 +204,8 @@ it is refused too.
 
 ## Which directory the call claims
 
-You do not have to be standing in the lane worktree. `ADE_WORKSPACE_ROOT` (the
-lane worktree) beats the shell cwd, and with only `ADE_LANE_ID` set the runtime
+You do not have to be standing in the lane worktree. `DAEX_WORKSPACE_ROOT` (the
+lane worktree) beats the shell cwd, and with only `DAEX_LANE_ID` set the runtime
 resolves the worktree itself. If a call is still refused, the error names the
 path used, where it came from (`cwd` vs `env …`), and the authorized root — read
 those three before retrying.

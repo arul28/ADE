@@ -12,6 +12,7 @@ import {
   type ServiceManagerSpawnSync,
 } from "./common";
 import { BRAND } from "../../../desktop/src/shared/brand";
+import { resolveDefaultAdeHome } from "../../../desktop/src/shared/adeDirNames";
 
 /**
  * A second, tiny launch agent whose only job is to notice a wedged brain.
@@ -141,7 +142,7 @@ export function renderWatchdogLaunchdPlist(args: {
   const adeHome =
     command.env?.ADE_HOME?.trim()
     || process.env.ADE_HOME?.trim()
-    || path.join(homeDir, ".ade");
+    || resolveDefaultAdeHome(null, homeDir);
   const runtimeLogDir = path.join(adeHome, "runtime");
   const startInterval = Math.max(
     15,

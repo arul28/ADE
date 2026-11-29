@@ -328,7 +328,7 @@ export function createDaexServer(options: CreateDaexServerOptions): DaexServer {
         const result = await handler(params);
         send({ id, ok: true, result: result === undefined ? null : result });
       } catch (error) {
-        options.logger?.("ade sdk server: " + request.method + " failed: " + (error instanceof Error ? error.message : String(error)));
+        options.logger?.("daex sdk server: " + request.method + " failed: " + (error instanceof Error ? error.message : String(error)));
         send({ id, ok: false, error: serializeAdeError(error) });
       } finally {
         requestIds.delete(id);

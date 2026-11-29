@@ -10,6 +10,7 @@ import {
   RELEASES_LATEST_PAGE,
   SCRIPT_CACHE_CONTROL,
   parseDownloadRequest,
+  resolveBrainRedirect,
   resolveStableRedirect,
   resolveVersionedRedirect,
   selectAssetUrl,
@@ -99,7 +100,8 @@ test("parseDownloadRequest maps every rewrite the site can produce", () => {
   assert.deepEqual(parseDownloadRequest({ kind: "brain", target: "linux-x64" }), {
     kind: "brain",
     target: "linux-x64",
-    asset: "ade-linux-x64",
+    asset: "daex-linux-x64",
+    legacyAsset: "ade-linux-x64",
     platform: "linux",
     arch: "x64",
   });
@@ -131,10 +133,10 @@ test("all five brain targets and both install scripts are stable-named", () => {
     "linux-x64",
     "win32-x64",
   ]);
-  for (const { asset } of Object.values(BRAIN_TARGETS)) {
+  for (const { legacyAsset } of Object.values(BRAIN_TARGETS)) {
     assert.equal(
-      stableAssetUrl(asset),
-      `https://github.com/arul28/DAEX/releases/latest/download/${asset}`,
+      stableAssetUrl(legacyAsset),
+      `https://github.com/arul28/DAEX/releases/latest/download/${legacyAsset}`,
     );
   }
   assert.equal(INSTALL_SCRIPTS.sh!.asset, "install.sh");
@@ -149,6 +151,23 @@ test("resolveStableRedirect never touches the network", () => {
   );
   assert.equal(redirect.resolved, true);
   assert.equal(redirect.cacheControl, REDIRECT_CACHE_CONTROL);
+});
+
+test("resolveBrainRedirect prefers the DAEX name and falls back to the old one", async () => {
+  const brain = BRAIN_TARGETS["darwin-arm64"]!;
+  const withDaex = releasePayload();
+  withDaex.assets.push({ name: "daex-darwin-arm64", browser_download_url: `${DOWNLOAD_PREFIX}/daex-darwin-arm64` });
+  const cases: Array<[string, () => Promise<unknown>, string, string]> = [
+    ["a release with both names", async () => withDaex, `${DOWNLOAD_PREFIX}/daex-darwin-arm64`, REDIRECT_CACHE_CONTROL],
+    ["a release before the DAEX names", async () => releasePayload(), `${DOWNLOAD_PREFIX}/ade-darwin-arm64`, REDIRECT_CACHE_CONTROL],
+    ["an API failure", async () => { throw new Error("rate limited"); }, stableAssetUrl("ade-darwin-arm64"), FALLBACK_CACHE_CONTROL],
+    ["a release with neither", async () => ({ assets: [] }), stableAssetUrl("ade-darwin-arm64"), FALLBACK_CACHE_CONTROL],
+  ];
+  for (const [label, fetchRelease, location, cacheControl] of cases) {
+    const redirect = await resolveBrainRedirect(brain, fetchRelease);
+    assert.equal(redirect.location, location, label);
+    assert.equal(redirect.cacheControl, cacheControl, label);
+  }
 });
 
 test("resolveVersionedRedirect resolves the installer from a live payload", async () => {
@@ -224,7 +243,12 @@ async function withCountedCaptures(
   let captures = 0;
   process.env.ADE_POSTHOG_PROJECT_TOKEN = "phc_abcdefgh12345678";
   delete process.env.ADE_POSTHOG_HOST;
-  globalThis.fetch = (async () => {
+  globalThis.fetch = (async (input: Parameters<typeof fetch>[0]) => {
+    // The brain route reads the latest release from GitHub; that is not analytics.
+    if (String(input).startsWith("https://api.github.com/")) {
+      const name = "daex-linux-x64";
+      return Response.json({ assets: [{ name, browser_download_url: `${DOWNLOAD_PREFIX}/${name}` }] });
+    }
     captures += 1;
     return new Response(null, { status: 200 });
   }) as typeof fetch;
@@ -289,7 +313,7 @@ test("HEAD gets the same redirect as GET and neither reaches analytics", async (
   assert.deepEqual(headInstall.headers, getInstall.headers);
   assert.equal(headDownload.statusCode, 302);
   assert.equal(headInstall.statusCode, 302);
-  assert.equal(getDownload.headers.Location, stableAssetUrl("ade-linux-x64"));
+  assert.equal(getDownload.headers.Location, `${DOWNLOAD_PREFIX}/daex-linux-x64`);
   assert.equal(getDownload.headers["Cache-Control"], REDIRECT_CACHE_CONTROL);
   assert.equal(getDownload.headers["Referrer-Policy"], "no-referrer");
   assert.equal(getInstall.headers.Location, stableAssetUrl("install.sh"));

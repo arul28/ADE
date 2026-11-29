@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { resolveProjectAdeDir } from "../../../../desktop/src/shared/adeDirNames";
 
 /**
  * A copied ADE home must not come up as the machine it was copied from.
@@ -220,7 +221,7 @@ export function guardAgainstCopiedAdeHome(args: {
     failures.push({ path: registryPath, error: errorText(error) });
   }
   for (const rootPath of roots) {
-    const siteIdPath = path.join(rootPath, ".ade", "secrets", "sync-site-id");
+    const siteIdPath = path.join(resolveProjectAdeDir(rootPath), "secrets", "sync-site-id");
     // Named after this pass's folder, so only this same reset reads it as done.
     const retiredPath = `${siteIdPath}.retired-${path.basename(movedTo)}`;
     try {
@@ -283,5 +284,5 @@ export function guardAgainstCopiedAdeHome(args: {
 
 /** Left beside a copied project's retired site id: this machine now hosts the project (deviceRegistryService.ts). */
 export function copiedProjectHostMarkerPath(projectRoot: string): string {
-  return path.join(projectRoot, ".ade", "secrets", "sync-host-copied");
+  return path.join(resolveProjectAdeDir(projectRoot), "secrets", "sync-host-copied");
 }

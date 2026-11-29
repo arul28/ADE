@@ -1,3 +1,4 @@
+import { DAEX_ENV_MIRROR_KEY, applyDaexEnvAliases, daexEnvCopies, withDaexEnvAliases } from "../../../shared/envAliases";
 import { createCodexPlanDecisions, readCodexPlanHandoffs, type CodexPlanHandoffRecord, type PlanPresence } from "./codexPlanHandoff";
 import { cutTextAtCodePoint, tailTextAtCodePoint } from "../../../shared/codePointText";
 import { StringDecoder } from "node:string_decoder";
@@ -10662,6 +10663,7 @@ import {
   mapPermissionToCodex
 } from "./permissionMapping";
 import { BRAND } from "../../../shared/brand";
+import { resolveDefaultAdeHome, resolveLaneAdeDir } from "../../../shared/adeDirNames";
 
 /** The stale-run sweep's notes for a spawned chat that only went quiet: its card says done. */
 const SWEEP_STOP_SUMMARIES: ReadonlySet<string> = new Set([
@@ -11638,7 +11640,7 @@ function buildSpawnSelfReportGuidance(
   if (session.spawnKind === "peer") {
     return `Chat ${session.orchestrationParentSessionId.trim()} started you. Nobody waits for your result. If that chat needs it, report it with \`daex chat message\`. ${selfReportCommandGuidance}`;
   }
-  return "This chat has a parent chat but no spawn type. Report your result directly to `$ADE_PARENT_CHAT_SESSION_ID`.";
+  return "This chat has a parent chat but no spawn type. Report your result directly to `$DAEX_PARENT_CHAT_SESSION_ID`.";
 }
 
 function buildAdeSessionLineageGuidance(
@@ -11650,7 +11652,7 @@ function buildAdeSessionLineageGuidance(
   } = {},
 ): string | null {
   if (!session) return null;
-  const sessionEnvironmentReference = process.platform === "win32" ? "$env:ADE_CHAT_SESSION_ID" : "$ADE_CHAT_SESSION_ID";
+  const sessionEnvironmentReference = process.platform === "win32" ? "$env:DAEX_CHAT_SESSION_ID" : "$DAEX_CHAT_SESSION_ID";
   const sessionBinding = options.sessionIdFromEnvironment === true
     ? `This DAEX chat session's id is in \`${sessionEnvironmentReference}\`; pass it as \`--session\` to its status commands.`
     : `This DAEX chat session is \`${session.id}\`. Pass \`--session ${session.id}\` to its status commands.`;
@@ -13485,9 +13487,16 @@ export function createAgentChatService(args: {
    * a shared app-server's process env names no chat (`codexSharedProcessEnv`).
    * Forks send it too, or a forked thread would keep the source chat's.
    */
-  const codexThreadIdentityConfig = (managed: ManagedChatSession): { config: Record<string, unknown> } => ({
-    config: { shell_environment_policy: { set: codexThreadIdentityEnv(buildAgentRuntimeEnv(managed)) } },
-  });
+  const codexThreadIdentityConfig = (managed: ManagedChatSession): { config: Record<string, unknown> } => {
+    // The identity also as DAEX_*, with the mirror record of the whole env
+    // (the shared server's plus these), so a later inline ADE_* override
+    // still wins over the copy (envAliases.ts).
+    const env = withDaexEnvAliases({ ...buildAgentRuntimeEnv(managed) });
+    const set = daexEnvCopies(codexThreadIdentityEnv(env));
+    const mirror = env[DAEX_ENV_MIRROR_KEY];
+    if (mirror) set[DAEX_ENV_MIRROR_KEY] = mirror;
+    return { config: { shell_environment_policy: { set } } };
+  };
   const notifiedSettledTurns = new Set<string>();
   const cancelledQueueRecoveries = new Map<string, {
     sessionId: string;
@@ -14354,8 +14363,13 @@ export function createAgentChatService(args: {
 
   const buildAgentRuntimeEnv = (managed: ManagedChatSession): NodeJS.ProcessEnv => {
     const personalSession = isPersonalSession(managed.session);
+    // A `DAEX_X` in the base is folded into `ADE_X` first, as the PTY path
+    // does, so the chat's own `ADE_*` below (role, session id, lane) win over
+    // it; every spawn writes the `DAEX_*` copies back from the final values.
+    const baseEnv: NodeJS.ProcessEnv = { ...(getAdeCliAgentEnv?.(process.env) ?? process.env) };
+    applyDaexEnvAliases(baseEnv);
     const env: NodeJS.ProcessEnv = {
-      ...(getAdeCliAgentEnv?.(process.env) ?? process.env),
+      ...baseEnv,
       ADE_DEFAULT_ROLE: "agent",
       ADE_CHAT_SESSION_ID: managed.session.id,
       ...(personalSession
@@ -38429,7 +38443,7 @@ export function createAgentChatService(args: {
     return await new Promise<ClaudeBackgroundCliResult>((resolve, reject) => {
       const child = spawn(invocation.command, invocation.args, {
         cwd: managed.laneWorktreePath,
-        env,
+        env: withDaexEnvAliases({ ...env }),
         windowsHide: true,
         windowsVerbatimArguments: invocation.windowsVerbatimArguments,
         stdio: ["ignore", "pipe", "pipe"],
@@ -38505,7 +38519,7 @@ export function createAgentChatService(args: {
       ? [
           "",
           "## Project slash commands and skills",
-          "DAEX walks up from the lane worktree to discover `.claude/commands/*.md` plus `.claude/skills/<name>/SKILL.md`, `.agents/skills/<name>/SKILL.md`, `.ade/skills/<name>/SKILL.md`, user skill roots, and DAEX bundled skills. Claude Code already lists `<cwd>/.claude/`, `~/.claude/`, and DAEX's bundled `daex:*` plugin skills for you, so this section lists only the roots it cannot see.",
+          "DAEX walks up from the lane worktree to discover `.claude/commands/*.md` plus `.claude/skills/<name>/SKILL.md`, `.agents/skills/<name>/SKILL.md`, `.daex/skills/<name>/SKILL.md` (or `.ade/skills/...`), user skill roots, and DAEX bundled skills. Claude Code already lists `<cwd>/.claude/`, `~/.claude/`, and DAEX's bundled `daex:*` plugin skills for you, so this section lists only the roots it cannot see.",
           "**User-invoked (`/<name>`):** When the user sends a message that is exactly `/<name>` or `/<name> <args>`, DAEX may pre-expand the file's body and substitute `$ARGUMENTS` before it reaches you. You'll see the expanded instructions, not necessarily the literal `/<name>`.",
           "**Mid-sentence reference:** When the user mentions a command/skill mid-sentence, read the file at the path below and follow it.",
           "**Autonomous skill use:** If, while working on a task, you decide a discovered skill applies, read its SKILL.md file and follow it as if it had been invoked.",
@@ -48972,7 +48986,7 @@ export function createAgentChatService(args: {
         const invocation = resolveCliSpawnInvocation(codexExecutable, appServerArgs);
         const child = spawn(invocation.command, invocation.args, {
           cwd: processCwd,
-          env: processEnv,
+          env: withDaexEnvAliases({ ...processEnv }),
           stdio: ["pipe", "pipe", "pipe"],
           detached: process.platform !== "win32",
           windowsVerbatimArguments: invocation.windowsVerbatimArguments,
@@ -50381,7 +50395,7 @@ export function createAgentChatService(args: {
       ? [
         "",
         "## Project slash commands and skills",
-        "DAEX walks up from the lane worktree to discover `.claude/commands/*.md` plus `.claude/skills/<name>/SKILL.md`, `.agents/skills/<name>/SKILL.md`, `.ade/skills/<name>/SKILL.md`, user skill roots, and DAEX bundled skills. Claude Code already lists `<cwd>/.claude/`, `~/.claude/`, and DAEX's bundled `daex:*` plugin skills for you, so this section lists only the roots it cannot see — do not expect it to repeat your own listing.",
+        "DAEX walks up from the lane worktree to discover `.claude/commands/*.md` plus `.claude/skills/<name>/SKILL.md`, `.agents/skills/<name>/SKILL.md`, `.daex/skills/<name>/SKILL.md` (or `.ade/skills/...`), user skill roots, and DAEX bundled skills. Claude Code already lists `<cwd>/.claude/`, `~/.claude/`, and DAEX's bundled `daex:*` plugin skills for you, so this section lists only the roots it cannot see — do not expect it to repeat your own listing.",
         "**User-invoked (`/<name>`):** When the user sends a message that is exactly `/<name>` or `/<name> <args>`, DAEX pre-expands the file's body (commands take precedence over same-named skills) and substitutes `$ARGUMENTS` before it reaches you. You'll see the expanded instructions, not the literal `/<name>`.",
         "**Mid-sentence reference:** When the user mentions a command/skill mid-sentence (e.g. \"please /audit this\", \"can you do a /security-review\") the message is NOT auto-expanded. Read the file at the path below and follow it.",
         "**Autonomous skill use:** If, while working on a task, you decide a discovered skill applies (its description matches the situation), Read its SKILL.md file and follow it as if it had been invoked. Don't ask the user — just use the skill when warranted.",
@@ -50523,7 +50537,7 @@ export function createAgentChatService(args: {
     const claudeDescriptor = resolveSessionModelDescriptor(managed.session);
     const opts: ClaudeSDKOptions = {
       cwd: managed.laneWorktreePath,
-      env: claudeEnv,
+      env: withDaexEnvAliases({ ...claudeEnv }),
       pathToClaudeCodeExecutable: claudeExecutable.path,
       mcpServersDelivery: claudeMcpServersDeliveryForSource(claudeExecutable.source),
       // User-configured MCP servers (~/.claude.json, project .mcp.json) load via
@@ -60051,7 +60065,7 @@ export function createAgentChatService(args: {
     // there too — not just the default ~/.claude. Search all of them; otherwise
     // cross-machine forks and external imports can never find a transcript that
     // clearly exists on disk.
-    const providerHomesRoot = path.join(os.homedir(), ".ade", "provider-homes", "claude");
+    const providerHomesRoot = path.join(resolveDefaultAdeHome(null), "provider-homes", "claude");
     try {
       for (const entry of fs.readdirSync(providerHomesRoot, { withFileTypes: true })) {
         if (!entry.isDirectory()) continue;
@@ -64994,8 +65008,7 @@ export function createAgentChatService(args: {
 
   const cloudArtifactsDirFor = (managed: ManagedChatSession, agentId: string, runId: string): string =>
     path.join(
-      managed.laneWorktreePath,
-      ".ade",
+      resolveLaneAdeDir(managed.laneWorktreePath),
       "cache",
       CURSOR_CLOUD_ARTIFACT_DIR,
       agentId,

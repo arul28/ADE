@@ -14,6 +14,7 @@ import { canonicalGitOriginUrl } from "../github/githubSshAlias";
 import type { Logger } from "../logging/logger";
 import { readGitOriginUrlFromConfigOrGit } from "../projects/recentProjectSummary";
 import { pathKey } from "../shared/pathCompare";
+import { pathKeyAcrossDataFolderMove } from "../../../shared/adeDirNames";
 
 /** The slice of the brain's account settings store this module needs. */
 export type NewLaneAccountStore = {
@@ -143,7 +144,7 @@ export function createNewLaneSettingsStore(args: {
     }
     // Keyed on the path as the platform compares it, so `C:\Repo` and
     // `c:/repo` are the same project on Windows.
-    const hash = createHash("sha256").update(pathKey(args.projectRoot)).digest("hex").slice(0, 16);
+    const hash = createHash("sha256").update(pathKeyAcrossDataFolderMove(pathKey(args.projectRoot))).digest("hex").slice(0, 16);
     return { scope: ACCOUNT_SCOPE_ALL, suffix: `.local.${hash}`, kind: "this-computer", repo: null };
   };
 

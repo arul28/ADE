@@ -28,6 +28,7 @@
  * line here; it always travels over stdio.
  */
 
+import { withDaexEnvAliases } from "../../../../shared/envAliases";
 import { StringDecoder } from "node:string_decoder";
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import type { Logger } from "../../logging/logger";
@@ -318,7 +319,7 @@ export function createAcpConnection(args: CreateAcpConnectionArgs): AcpConnectio
     ? args.spawnOverride(spawnPlan)
     : (spawn(invocation.command, invocation.args, {
         cwd: spawnPlan.cwd,
-        env: spawnPlan.env,
+        env: withDaexEnvAliases({ ...spawnPlan.env }),
         stdio: ["pipe", "pipe", "pipe"],
         // A process group on POSIX so the whole tree takes the signal. Windows
         // uses `taskkill /T /F` inside terminateChildProcessTree instead.

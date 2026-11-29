@@ -3,10 +3,15 @@
 > **The product is DAEX (formerly ADE, renamed 2026-11-28).** Write "DAEX" in
 > all copy and docs (all caps; "a DAEX chat"), and "DAEX Cloud", "DAEX MCP" and
 > so on for feature names. The CLI is `daex`; `ade` still works as an alias.
-> Code identifiers (`AdeFoo`, `window.ade`), `ADE_*` env vars, `.ade/` folders
-> and `~/.ade`, file and folder names (`apps/ade-cli`, `docs/features/ade-cloud`),
-> bundle IDs and action/IPC names keep the old name on purpose: never rename
-> them. For copy in code, use `BRAND` from `apps/desktop/src/shared/brand.ts`
+> Env vars are `DAEX_*` (code still reads `ADE_*` through
+> `shared/envAliases.ts`), and the data folders are `.daex/` and `~/.daex`.
+> A project whose `.ade/` files are committed keeps `.ade` for good; only
+> local-only projects move (for those, `.ade` is read and linked only during
+> the one-week fallback window after the launch stable; remove each
+> `DAEX-WINDOW:` fallback then, but keep `DAEX-TRACKED-ADE:` code). Code identifiers
+> (`AdeFoo`, `window.ade`), file and folder names (`apps/ade-cli`,
+> `docs/features/ade-cloud`), bundle IDs and action/IPC names keep the old name
+> on purpose: never rename them. For copy in code, use `BRAND` from `apps/desktop/src/shared/brand.ts`
 > (Swift: `Brand` in `apps/ios/ADE/Shared/Brand.swift`). Rules and the frozen
 > list: `docs/brand/README.md`.
 
@@ -17,7 +22,7 @@
 - The account servers are Cloudflare Workers: `apps/account-directory` (machines, DAEX Cloud, saved cloud work), `apps/push-relay` (vault, settings, Activity), `apps/tunnel-relay`, `apps/webhook-relay`.
 - The main product lives in `apps/desktop` and is built with Electron, React, and TypeScript. The hosted web client is built from the same renderer; the iPhone app is `apps/ios`.
 - The DAEX CLI (`daex`) lives in `apps/ade-cli` and shares core services with the desktop app.
-- State is primarily stored under `.ade/` inside the active project, with runtime metadata in SQLite and machine-local files under `.ade/secrets`, `.ade/cache`, and `.ade/artifacts`.
+- State is primarily stored in the project's data folder (`.daex/`, or `.ade/` in a project whose `.ade/` files are committed, like this one), with runtime metadata in SQLite and machine-local files under its `secrets`, `cache`, and `artifacts` folders.
 
 ## Dev loop
 
@@ -485,7 +490,7 @@ iOS signing gotchas (don't repeat these):
 
 Desktop release:
 
-- Tag a commit on `main` with `vX.Y.Z` and push the tag. `.github/workflows/release.yml` triggers, runs the `release-core.yml` job, and publishes a draft GitHub Release. The workflow requires the tagged commit to be an ancestor of `origin/main`. Assets are the macOS `.dmg` and `.zip` plus `latest-mac.yml`, the Linux AppImage and `.deb` for x64 and arm64 plus `latest-linux.yml` and `latest-linux-arm64.yml`, and the standalone runtime set (`install.sh`, `SHA256SUMS`, and the `ade-darwin-*`/`ade-linux-*` binaries with their `.native.tar.gz` archives). When the repository variable `ADE_WINDOWS_PUBLIC_RELEASE_ENABLED` is `1`, Windows builds fresh on the same tag and adds `ADE-<VERSION>-win-x64.exe`, its `.blockmap`, `latest.yml`, `install.ps1`, and `ade-win32-x64.exe` with its `.native.tar.gz`. That variable is the only Windows switch; with it off the Windows jobs skip cleanly and do not block the macOS release.
+- Tag a commit on `main` with `vX.Y.Z` and push the tag. `.github/workflows/release.yml` triggers, runs the `release-core.yml` job, and publishes a draft GitHub Release. The workflow requires the tagged commit to be an ancestor of `origin/main`. Assets are the macOS `.dmg` and `.zip` plus `latest-mac.yml`, the Linux AppImage and `.deb` for x64 and arm64 plus `latest-linux.yml` and `latest-linux-arm64.yml`, and the standalone runtime set (`install.sh`, `SHA256SUMS`, and the `daex-darwin-*`/`daex-linux-*` binaries with their `.native.tar.gz` archives, plus the same bytes as `ade-darwin-*`/`ade-linux-*` during the DAEX window). When the repository variable `ADE_WINDOWS_PUBLIC_RELEASE_ENABLED` is `1`, Windows builds fresh on the same tag and adds `DAEX-<VERSION>-win-x64.exe`, its `.blockmap`, `latest.yml`, `install.ps1`, and `daex-win32-x64.exe` (and `ade-win32-x64.exe`) with its `.native.tar.gz`. That variable is the only Windows switch; with it off the Windows jobs skip cleanly and do not block the macOS release.
 - Draft releases stay unpublished until you flip them (`gh release edit vX.Y.Z --draft=false` or the UI). Don't publish silently.
 - Main is protected by a ruleset: admin bypass is required for direct pushes, and the "strict required status checks" rule makes GitHub's "Merge pull request" button reject merges that use a non-linear history (even when the branch already contains `main`). `gh pr merge --admin` hits the same block; merging locally and pushing (admin bypass) is the fallback.
 

@@ -414,7 +414,10 @@ function stripAdeLaneDirectiveForTitle(raw: string): string {
   const looksLikeLaneDirective =
     WORKING_IN_LANE_LINE.test(firstLine)
     && (
-      pathLine.includes(".ade/worktrees/")
+      // Either data folder name; this module runs in the renderer, so it spells
+      // them itself (DAEX-TRACKED-ADE: `.ade` for projects that keep it).
+      pathLine.includes(".daex/worktrees/")
+      || pathLine.includes(".ade/worktrees/")
       || pathLine.startsWith("/")
       || /^[A-Za-z]:[\\/]/u.test(pathLine)
   );
@@ -1782,8 +1785,8 @@ export function buildTrackedCliLaunchCommand(args: {
 /**
  * Expose agent-reported detail only when this CLI launch mode has an ADE
  * guidance channel and a command tool ADE can rely on. The PTY host supplies
- * ADE_CLI_PATH and ADE_CHAT_SESSION_ID for chat-scoped commands, plus
- * ADE_ACTIVITY_SESSION_ID for activity reports, after this prompt is built.
+ * DAEX_CLI_PATH and DAEX_CHAT_SESSION_ID for chat-scoped commands, plus
+ * DAEX_ACTIVITY_SESSION_ID for activity reports, after this prompt is built.
  */
 export function buildTrackedCliSessionActivityGuidance(args: {
   provider: CliProvider;

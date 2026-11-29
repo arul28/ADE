@@ -1055,7 +1055,7 @@ describe("iosDeviceHub proof bundle", () => {
       caption: "Continue is on screen after the tap",
     });
 
-    const proofRoot = path.join(BUILD_ROOT, ".ade", "proof");
+    const proofRoot = path.join(BUILD_ROOT, ".daex", "proof");
     expect(bundle.dir.startsWith(`${proofRoot}${path.sep}ios-sim-`)).toBe(true);
     expect(harness.mkdirs).toEqual([bundle.dir]);
     expect(bundle.screenshotPath).toBe(SCREENSHOT.filePath);

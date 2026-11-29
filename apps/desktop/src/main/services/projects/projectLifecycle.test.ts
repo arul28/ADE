@@ -210,7 +210,7 @@ describe("initializeOrRepairAdeProject", () => {
     expect(result.cleanup.changed).toBe(true);
     expect(fs.existsSync(layout.sharedConfigPath)).toBe(false);
     expect(fs.existsSync(path.join(layout.adeDir, ".gitignore"))).toBe(false);
-    expect(fs.readFileSync(path.join(root, ".git", "info", "exclude"), "utf8")).toContain(".ade/");
+    expect(fs.readFileSync(path.join(root, ".git", "info", "exclude"), "utf8")).toContain(".daex/");
     expect(git(root, ["status", "--porcelain=v1", "--untracked-files=all"]).trim()).toBe("");
   });
 
@@ -260,8 +260,8 @@ describe("initializeOrRepairAdeProject", () => {
     expect(fs.readFileSync(path.join(root, ".gitignore"), "utf8")).not.toContain("/.ade");
     expect(fs.existsSync(layout.sharedConfigPath)).toBe(false);
     const status = git(root, ["status", "--porcelain=v1", "--untracked-files=all"]);
-    expect(status).toContain("?? .ade/.gitignore");
-    expect(status).not.toContain(".ade/cto/identity.yaml");
+    expect(status).toContain("?? .daex/.gitignore");
+    expect(status).not.toContain(".daex/cto/identity.yaml");
   });
 
   // Retired with the committed file: `save` no longer has a shared scope to

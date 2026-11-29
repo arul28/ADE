@@ -75,6 +75,11 @@ import {
   startParentDeathWatchdog,
 } from "../../../../../ade-cli/src/services/runtime/parentDeathWatchdog";
 import { BRAND } from "../../../shared/brand";
+import { withDaexEnvAliases } from "../../../shared/envAliases";
+
+// The SDK starts the agent from this process's env: it carries every ADE_X
+// also as DAEX_X (envAliases.ts).
+withDaexEnvAliases(process.env);
 
 ensureCursorSdkWorkerCommandsAreWindowless();
 
@@ -712,6 +717,7 @@ async function initWorker(init: CursorSdkWorkerInit): Promise<{ agentId: string;
   } else {
     delete process.env.CURSOR_API_KEY;
   }
+  withDaexEnvAliases(process.env);
   fs.mkdirSync(init.userHomeDir, { recursive: true });
   fs.mkdirSync(init.stateRoot, { recursive: true });
   const hook = installCursorUserHook(init);

@@ -1,3 +1,4 @@
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { ADE_CLI_VIA_CMD_ENV } from "../../../../desktop/src/main/services/cli/windowsCliLauncher";
@@ -70,6 +71,38 @@ export function ensureDaexCommandBesideBinary(
     return { written, error: error instanceof Error ? error.message : String(error) };
   }
   return { written, error: null };
+}
+
+/**
+ * macOS/Linux only: whether the `ade` binary answers when run through its
+ * `daex` link. A release from before the DAEX names reads the link's name as a
+ * command ("Unknown command '.../daex'"), so a link beside one is removed and
+ * `ade` stays the command. Windows needs no check: `daex.cmd` runs `ade.exe`
+ * by its own name. Returns true when the link answers with a version line,
+ * or when there is no link of ours to check.
+ * DAEX-OLD-RELEASES: drop once installs of releases older than 1.2.138 no
+ * longer matter.
+ */
+export function keepDaexLinkOnlyIfItAnswers(
+  binaryPath: string,
+  env: NodeJS.ProcessEnv,
+  platform: NodeJS.Platform = process.platform,
+): boolean {
+  if (platform === "win32" || path.basename(binaryPath) !== "ade") return true;
+  const linkPath = path.join(path.dirname(binaryPath), "daex");
+  try {
+    if (!fs.lstatSync(linkPath).isSymbolicLink() || fs.readlinkSync(linkPath) !== "ade") return true;
+  } catch {
+    return true;
+  }
+  const result = spawnSync(linkPath, ["--version"], {
+    env: { ...env, ADE_CLI_VERSION: "", ADE_CLI_NO_DELEGATE: "1", DAEX_CLI_NO_DELEGATE: "1" },
+    encoding: "utf8",
+    timeout: 30_000,
+  });
+  if (/^(?:ade|daex) \d/.test(String(result.stdout ?? "").trim())) return true;
+  fs.rmSync(linkPath, { force: true });
+  return false;
 }
 
 /** Write `body` unless a different file that never names ade.exe is there. */

@@ -109,7 +109,7 @@ describe("resolveRemoteRuntimeSidecars", () => {
       expect(url).toContain("/releases/download/v1.2.33/");
     }
     expect(downloadFile.mock.calls.map(([url]) => String(url).split("/").at(-1)))
-      .toEqual([BINARY_ASSET, NATIVE_ASSET, "SHA256SUMS"]);
+      .toEqual(["SHA256SUMS", BINARY_ASSET, NATIVE_ASSET]);
     // The checksum manifest is not left behind next to the cached artifacts.
     expect(fs.readdirSync(path.dirname(resolved.binaryPath!)).sort()).toEqual([BINARY_ASSET, NATIVE_ASSET].sort());
   });
@@ -178,7 +178,8 @@ describe("resolveRemoteRuntimeSidecars", () => {
   });
 
   it("refuses when the release checksum manifest has no entry for the asset", async () => {
-    const downloadFile = releaseTransport({ checksums: `${sha256("x")}  ade-darwin-x64\n` });
+    // The binary is listed, so the release is read as publishing it; its native archive is not.
+    const downloadFile = releaseTransport({ checksums: `${sha256(BINARY_BYTES)}  ${BINARY_ASSET}\n` });
 
     const error = await resolveRemoteRuntimeSidecars(
       { archLabel: ARCH, appVersion: "1.2.33", bundledBinaryPath: null, bundledNativeDepsPath: null },
@@ -227,7 +228,7 @@ describe("resolveRemoteRuntimeSidecars", () => {
 
     expect((error as RemoteSidecarFetchError).kind).toBe("network");
     expect((error as Error).message).toContain(
-      `https://github.com/arul28/DAEX/releases/download/v1.2.33/${BINARY_ASSET}`,
+      "https://github.com/arul28/DAEX/releases/download/v1.2.33/SHA256SUMS",
     );
     expect((error as Error).message).toContain("getaddrinfo ENOTFOUND github.com");
     expect((error as Error).message).toContain('run "ade brain update" on the remote machine');

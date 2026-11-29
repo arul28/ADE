@@ -138,7 +138,7 @@ export class ChatEventStream {
         return;
       } catch (error) {
         this.logger(
-          `ade sdk: push events unavailable (${errorMessage(error)}); falling back to polling`,
+          `daex sdk: push events unavailable (${errorMessage(error)}); falling back to polling`,
         );
         this.mode = "drain";
       }
@@ -210,11 +210,11 @@ export class ChatEventStream {
       if (this.disposed) return;
       this.mode = "unavailable";
       this.subscriptionId = null;
-      this.logger("ade sdk: chat event stream lost its connection");
+      this.logger("daex sdk: chat event stream lost its connection");
     });
     this.applyBufferMetadata(result);
     for (const payload of pending.splice(0)) this.consumeNotification(payload);
-    this.logger(`ade sdk: chat events streaming (push, subscription ${result.subscriptionId})`);
+    this.logger(`daex sdk: chat events streaming (push, subscription ${result.subscriptionId})`);
   }
 
   private consumeNotification(payload: RuntimeEventNotification): void {
@@ -231,7 +231,7 @@ export class ChatEventStream {
   }
 
   private startDrain(): void {
-    this.logger("ade sdk: chat events streaming (drain fallback)");
+    this.logger("daex sdk: chat events streaming (drain fallback)");
     this.scheduleDrain(0);
   }
 
