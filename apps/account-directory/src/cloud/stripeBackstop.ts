@@ -139,8 +139,10 @@ async function inspect(env: CloudEnv, row: Candidate, now: number, waitUntil: Cl
   // The apply reads the subscription again just before it writes, as the webhook does: a change made in Stripe since
   // the read above (an upgrade whose event lands now) is what it applies, never the older read.
   if (row.kind === "checkout") {
-    const subscription = checkoutSubscriptionOf(env, read, row.user_id);
-    if (subscription) await applyCheckout(env, row.user_id, await readSubscription(env, subscription.id), row.customer, now, waitUntil);
+    const subscriptions = checkoutSubscriptionsOf(env, read, row.user_id);
+    if (subscriptions.length > 1) reportCloudFailure("cloud.stripe_backstop_several_subscriptions", { userId: row.user_id, count: subscriptions.length });
+    // The first starts the plan; each later one meets the webhook's duplicate rule (cancelled, the owner told to refund).
+    for (const id of subscriptions) await applyCheckout(env, row.user_id, await readSubscription(env, id), row.customer, now, waitUntil);
   } else if (row.kind === "pending") {
     // Live in Stripe: its plan starts, as a finished Checkout's does. Otherwise the webhook's rules (a cancelled one
     // leaves the account).
@@ -190,17 +192,19 @@ async function release(env: CloudEnv, userId: string, next: number): Promise<voi
 }
 
 /**
- * The subscription a lost Checkout made: the customer's newest that names this account (`ade_user_id`, set on every
- * plan Checkout) and is live or waiting for its payment. A cancelled or expired one is never a Checkout to finish.
+ * The subscriptions lost Checkouts made, among the customer's that name this account (`ade_user_id`, set on every
+ * plan Checkout): every live one, oldest first (Stripe lists newest first), or else the newest still waiting for its
+ * payment. A cancelled or expired one is never a Checkout to finish.
  */
-function checkoutSubscriptionOf(env: CloudEnv, list: StripeObject, userId: string) {
-  for (const item of (Array.isArray(list.data) ? list.data : []) as StripeObject[]) {
+function checkoutSubscriptionsOf(env: CloudEnv, list: StripeObject, userId: string): string[] {
+  const named = ((Array.isArray(list.data) ? list.data : []) as StripeObject[]).flatMap((item) => {
     const id = textOf(item.id);
-    if (!id) continue;
-    const facts = subscriptionFactsOf(env, id, item);
-    if (facts.userId === userId && (facts.status === "active" || facts.status === "trialing" || facts.status === "incomplete")) return facts;
-  }
-  return null;
+    const facts = id ? subscriptionFactsOf(env, id, item) : null;
+    return facts?.userId === userId ? [facts] : [];
+  });
+  const live = named.filter((facts) => facts.status === "active" || facts.status === "trialing").reverse();
+  const waiting = named.find((facts) => facts.status === "incomplete");
+  return (live.length ? live : waiting ? [waiting] : []).map((facts) => facts.id);
 }
 
 /**

@@ -897,6 +897,19 @@ describe("ADE Cloud account", () => {
       await backstop(NOW);
       expect(harness.row("select paid_plan from cloud_accounts where user_id = ?", OWNER).paid_plan).toBe("pro");
     }],
+    ["a lost Checkout beside a newer one still waiting for its payment starts the plan on the live one", async () => {
+      lostCheckout();
+      harness.net.subscriptions.set("sub_2", { ...activeSubscription, status: "incomplete" });
+      await backstop();
+      expect(plan()).toEqual(expect.objectContaining({ plan: "paid", stripe_subscription_id: "sub_1", stripe_status: "active" }));
+    }],
+    ["two lost Checkouts: the first starts the plan, the second is cancelled as a duplicate", async () => {
+      lostCheckout();
+      harness.net.subscriptions.set("sub_2", { ...activeSubscription });
+      await backstop();
+      expect(plan()).toEqual(expect.objectContaining({ plan: "paid", stripe_subscription_id: "sub_1" }));
+      expect(providerCalls(harness, /DELETE .*\/subscriptions\//).map((call) => call.url.split("/").pop())).toEqual(["sub_2"]);
+    }],
     ["a failure after the read backs off too, and the account is read again only then", async () => {
       lostCheckout();
       harness.net.once.push({ match: /GET .*\/subscriptions\/sub_1$/, reply: harness.net.reply({ error: { message: "boom" } }, 500) });
