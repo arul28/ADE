@@ -41,7 +41,7 @@ export const AdeFreeModelsComposerNote = memo(function AdeFreeModelsComposerNote
       ? { kind: "checking", long: `Checking your GitHub account… ${BRAND.NAME} Free Models unlock once that's done.`, short: "Checking your GitHub account…" }
       : { kind: "locked", long: `${BRAND.NAME} Free Models are locked on this account. Add a card (no charge) to unlock them.`, short: `${BRAND.NAME} Free Models are locked.` };
   } else if (freeModels.throttle === "paused") {
-    note = { kind: "paused", long: `Paused: ${THROTTLE_WHY} Keep this chat on screen and send your message again.`, short: "Paused. Send again with this chat on screen." };
+    note = { kind: "paused", long: `Paused: ${THROTTLE_WHY} Send a message with this chat on screen: the ad it asks for brings them back.`, short: "Paused. Send with this chat on screen to bring them back." };
   } else if (freeModels.throttle === "slowed") {
     note = { kind: "slowed", long: `Slowed: ${THROTTLE_WHY} Keep this chat on screen; your next message brings back full speed.`, short: "Slowed. Keep this chat on screen." };
   }

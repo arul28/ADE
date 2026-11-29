@@ -450,19 +450,22 @@ Chats on the person's own machines never get a card.
 
 - Formats (`gravity_format`: `below_reply`, `above_prompt`, `inline`, or `split`
   for an A/B test); placements `ade-<surface>-<format>`; at most one card per
-  person's message, claimed on the server before asking Gravity.
+  turn, claimed on the server before asking Gravity.
 - **When it is asked** (`gravity.ts` `handleAd`): desktop and web ask when the
-  person's message appears in a running turn (`phase: "send"`, keyed by the
-  message: its turn id when it starts the turn, else its own id), in parallel
+  turn's message appears (`phase: "send"`, under the turn's id as its first
+  message carries it; a message sent during the turn shares it), in parallel
   with the model, and only while the chat's card place is on screen in a
-  visible window. The card is held and shows at the reply's end, where the
-  client asks once more under the same key: that ask counts the ad price proof
-  and delivers the notice, and reads the held answer (no second Gravity
-  request). A message sent mid-turn is its own ask; the reply shows the newest
-  filled card of its messages, and a card never shown sends no view link. A
-  failed or stopped turn shows no card (a Free Models `no_cards` refusal still
-  does). The iPhone app and older desktop builds ask only at the reply's end,
-  keyed by the finished turn, as before.
+  visible window. The server asks Gravity then and keeps the answer; the
+  client draws nothing of it. At the reply's end the client asks once more
+  under the same id, as older apps do: every rule is checked again, that ask
+  counts the ad price proof and delivers the notice, and it reads the kept
+  answer (no second Gravity request). Only that answer draws. A turn whose
+  first message carries no id (Codex's first message of a turn, before the
+  app server names it) is asked for only at its end. A failed or stopped turn
+  asks nothing at its end: its send's request, if one went, is never shown
+  and proves nothing (a Free Models `no_cards` refusal still asks, and reads
+  the kept answer). The iPhone app and older desktop builds ask only at the
+  reply's end, as before.
 - Gravity's own renderer is used when the client names one (`web1`, `psp1`); DAEX
   keeps placement, hide and link rules.
 - **Index pick** (`daex cloud recommend --need "…"`): an agent on a DAEX Cloud
@@ -472,7 +475,7 @@ Chats on the person's own machines never get a card.
   day. iOS asks App Tracking Transparency once before the first card.
 - **Small on Free** (before Pricing v3) needs cards: without a recent US look and a yes, Small costs
   half a credit an hour (`sponsoredSmall.ts`, `SMALL_NO_CARDS_RATE_MILLI`). A
-  look is a message's first ad request in the account's own DAEX Cloud chat
+  look is a turn's first ad request in the account's own DAEX Cloud chat
   (`noteCardRequest`, any answer, a no-fill too); an open chat or terminal
   (`/seen`), the US notice and a yes in Settings never count. A tripwire
   alerts the owner when looks come from DAEX Cloud's own network.
@@ -783,8 +786,8 @@ the only caller of `inference.trygravity.ai`.
 - **No ads, no free tokens** (`freeModelsMeter.ts`, migration `0072`
   `cloud_free_model_meters`, one row per account, never per chat): model
   calls and input tokens since the account's last ad request in a chat
-  these models served (any answer, once per message, as for Small's look; a
-  current desktop or web app asks when the message is sent, so the meter
+  these models served (any answer, once per turn, as for Small's look; a
+  current desktop or web app asks when the turn's message is sent, so the meter
   starts over at the turn's start, the iPhone at the reply's end). At
   200 calls or 16M input tokens the account is `slowed`: 2 calls a minute
   across every one of these chats (`free_models_slowed` bucket), the rest
@@ -795,7 +798,7 @@ the only caller of `inference.trygravity.ai`.
   age out of the day its ads count in, so a pause never holds for good).
   The lines allow two of the longest replies (100-200 OpenCode steps each,
   50-100K input tokens a step) with no ad between them; a person in the app
-  asks for an ad with every message. The account state's `freeModels.throttle`
+  asks for an ad with every turn. The account state's `freeModels.throttle`
   says `slowed` or `paused`. The daily report counts accounts slowed and
   paused (`fm_slowed`, `fm_paused`, once a stretch).
 - **Errors** are OpenAI-shaped (`{error: {message, type, code}}`,

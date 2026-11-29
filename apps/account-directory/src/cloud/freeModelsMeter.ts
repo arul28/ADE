@@ -7,12 +7,12 @@ import type { CloudDb } from "./store";
 // never per chat: a script can make up a new chat id for every call.
 //
 // The card event is a card request (`gravity.ts` `handleAd`) in a chat these
-// models served, once per person's message, whatever Gravity answers (a card,
-// a test card, or none to show). A current app asks when the message is sent,
+// models served, once per turn, whatever Gravity answers (a card, a test
+// card, or none to show). A current app asks when the turn's message is sent,
 // so the meter starts over at the turn's start; an older one asks at the
 // reply's end. ADE's apps ask only while the chat's card place is on screen
 // in a window in front, so a person using them in the app resets the meter
-// with every message; the meter only fills where nobody asks for cards.
+// with every turn; the meter only fills where nobody asks for cards.
 //
 // The lines, by what a real reply costs: OpenCode makes one model call per
 // step (a tool call and its answer), plus a short title call for each

@@ -8486,19 +8486,19 @@ describe("sponsored cards", () => {
     expect(JSON.stringify(harness.rows("select * from cloud_sponsored_turns"))).not.toContain("database");
   });
 
-  it("a card asked for when the person's message is sent is that message's one request: the ask at its reply's end reads it, and an older app's ask at the reply's end works as before", async () => {
+  it("a card asked for when the turn's message is sent is the turn's one request: the ask at its reply's end checks every rule again and reads it, and an older app's ask at the reply's end works as before", async () => {
     const ask = async (body: Row) => (await send(OWNER, "/cloud/sponsored/ad", adBody(body))).json() as Promise<{ ad: Row | null; reason?: string }>;
     const atSend = { phase: "send", messages: [{ role: "assistant", content: "Use Postgres." }, { role: "user", content: "and a queue?" }] };
-    // Two screens send the message's ask at the same moment: Gravity is asked once, with the message last.
+    // Two screens (or a message and one sent during the turn) ask under the turn at the same moment: Gravity is asked once.
     const both = await Promise.all([ask({ turnId: "msg-key-1", ...atSend }), ask({ turnId: "msg-key-1", ...atSend })]);
     expect(gravityCalls).toHaveLength(1);
     expect(gravityCalls[0]!.body.messages).toEqual(atSend.messages);
     const held = both.find((answer) => answer.ad)!;
     expect(held.ad).toMatchObject({ brand: "Neon" });
-    // The reply's end, under the same key: the held card, and no second request.
+    // The reply's end, under the same turn: the held card, and no second request.
     expect(await ask({ turnId: "msg-key-1" })).toEqual(held);
     expect(gravityCalls).toHaveLength(1);
-    // A message whose card didn't fill: the reply's end gets none, and Gravity isn't asked again.
+    // A turn whose card didn't fill: the reply's end gets none, and Gravity isn't asked again.
     gravityAnswer = {};
     expect(await ask({ turnId: "msg-key-2", ...atSend })).toEqual({ ad: null, reason: "no_fill" });
     expect(await ask({ turnId: "msg-key-2" })).toEqual({ ad: null, reason: "no_fill" });
@@ -8512,6 +8512,12 @@ describe("sponsored cards", () => {
     harness.exec("update cloud_computers set user_id = ? where instance_id = ?", OTHER, INSTANCE);
     expect(await ask({ turnId: "msg-key-3", ...atSend })).toEqual({ ad: null, reason: "not_cloud" });
     expect(gravityCalls).toHaveLength(3);
+    // The send's ask filled, then the person said no during the reply: the reply's end is refused, the kept card never sent.
+    harness.exec("update cloud_computers set user_id = ? where instance_id = ?", OWNER, INSTANCE);
+    expect((await ask({ turnId: "msg-key-4", ...atSend })).ad).toMatchObject({ brand: "Neon" });
+    harness.exec("update cloud_sponsored_consent set consent = 'declined' where user_id = ?", OWNER);
+    expect(await ask({ turnId: "msg-key-4" })).toEqual({ ad: null, reason: "consent" });
+    expect(gravityCalls).toHaveLength(4);
   });
 
   // App Tracking Transparency: an iPhone sends the hashed email only once the person allowed tracking.
@@ -9217,16 +9223,20 @@ describe("ADE Free Models", () => {
   });
 
   // A 429 OpenCode waits out, so the turn goes on: `retry-after` is the seconds until the minute's window frees.
-  it.each<[string, string, string, number]>([
-    ["the account used its minute", OWNER, "free_models", 50],
-    ["every account together used ADE's minute", "*", "free_models_all", 550],
-  ])("waits, and sends nothing to Gravity until the next minute, when %s", async (_label, userId, bucket, count) => {
+  it.each<[string, string, string, number, number, number]>([
+    ["the account used its minute, at its first second", OWNER, "free_models", 50, 0, 60],
+    ["the account used its minute, 23 s in", OWNER, "free_models", 50, 23_000, 37],
+    ["the account used its minute, at its last second", OWNER, "free_models", 50, 59_000, 1],
+    ["every account together used ADE's minute, at its first second", "*", "free_models_all", 550, 0, 60],
+    ["every account together used ADE's minute, 23 s in", "*", "free_models_all", 550, 23_000, 37],
+    ["every account together used ADE's minute, at its last second", "*", "free_models_all", 550, 59_000, 1],
+  ])("waits, and sends nothing to Gravity until the next minute, when %s", async (_label, userId, bucket, count, into, wait) => {
     const minute = Math.floor(NOW / 60_000) * 60_000;
     harness.insert("cloud_request_windows", { user_id: userId, bucket, window_start: minute, count });
-    clock = minute + 23_000;
+    clock = minute + into;
     const waited = await chat();
     const error = ((await waited.json()) as { error: Row }).error;
-    expect([waited.status, waited.headers.get("retry-after"), waited.headers.get("retry-after-ms"), error.code]).toEqual([429, "37", "37000", "free_models_limit"]);
+    expect([waited.status, waited.headers.get("retry-after"), waited.headers.get("retry-after-ms"), error.code]).toEqual([429, String(wait), String(wait * 1000), "free_models_limit"]);
     expect(error.message).toMatch(/^DAEX Free Models are /);
     expect(inference).toEqual([]);
     // The window frees when it said: the call goes.
@@ -9370,7 +9380,7 @@ describe("ADE Free Models", () => {
     expect(meter()).toMatchObject({ calls: 1 });
   });
 
-  it("the card asked for when the person's message is sent starts the meter over at the turn's start, once per message; an ask the rules refuse there starts nothing", async () => {
+  it("the card asked for when the turn's message is sent starts the meter over at the turn's start, once per turn; an ask the rules refuse there starts nothing", async () => {
     const code = async (response: Response) => ((await response.json()) as { error: Row }).error.code;
     const meter = () => harness.row("select calls, input_tokens from cloud_free_model_meters where user_id = ?", OWNER);
     const ask = (body: Row = {}) => fromPerson("POST", "/cloud/sponsored/ad", {
@@ -9391,7 +9401,7 @@ describe("ADE Free Models", () => {
     expect((await ask()).ad).toMatchObject({ brand: "Neon" });
     expect(meter()).toEqual({ calls: 0, input_tokens: 0 });
     expect((await chat()).status).toBe(200);
-    // The reply's end, under the same key: the held card, with no second request and nothing started over again.
+    // The reply's end, under the same turn: the held card, with no second request and nothing started over again.
     harness.exec("update cloud_free_model_meters set calls = 400 where user_id = ?", OWNER);
     expect((await ask({ phase: undefined, messages: [{ role: "user", content: "hi" }, { role: "assistant", content: "Hi" }] })).ad).toMatchObject({ brand: "Neon" });
     expect([meter(), adRequests.length]).toEqual([paused, 1]);
@@ -9874,7 +9884,7 @@ describe("Pricing v3's ad price", () => {
     expect((await card("turn-2", undefined, body)).ad).toMatchObject({ brand: "Neon" });
   });
 
-  it("the card asked for when the person's message is sent is no proof and delivers no notice: the ask at the reply's end does both, reading the held card with no second request", async () => {
+  it("the card asked for when the turn's message is sent is no proof and delivers no notice: the ask at the reply's end does both, reading the held card with no second request", async () => {
     const { gravity, card, shownAt } = startsOnSetup();
     const proofs = () => harness.rows("select turn_id from cloud_ad_proofs order by turn_id").map((row) => row.turn_id);
     // Gravity's ad requests only: the ones that carry the conversation.
@@ -9886,7 +9896,7 @@ describe("Pricing v3's ad price", () => {
     // The reply's end delivers it, and is the reply's proof: the price with ads.
     expect(await card("key-1")).toEqual({ ad: null, reason: "notice" });
     expect([proofs(), shownAt(), asked(), priced()]).toEqual([["key-1"], clock, 0, { rate: 0, adFull: 500 }]);
-    // The next message: its send's ask is Gravity's one request, and no proof.
+    // The next turn: its send's ask is Gravity's one request, and no proof.
     clock += 2 * HOUR;
     await harness.tick();
     expect(priced()).toEqual({ rate: 500, adFull: null });

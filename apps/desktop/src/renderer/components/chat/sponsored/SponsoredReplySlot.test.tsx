@@ -1,7 +1,7 @@
 /* @vitest-environment jsdom */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render, waitFor } from "@testing-library/react";
+import { act, cleanup, render, waitFor } from "@testing-library/react";
 import type { AgentChatEventEnvelope } from "../../../../shared/types";
 import type { CloudAccountState, CloudMachinesResult } from "../../../../shared/adeCloud";
 import { noteCloudAccountRead } from "../../../state/cloudAccountStore";
@@ -84,38 +84,69 @@ describe("SponsoredReplySlot: a DAEX Free Models chat's ad request", () => {
   });
 });
 
-describe("SponsoredReplySlot: the card is asked for when the person's message is sent", () => {
-  // The send's ask is Gravity's request; the reply's end asks under the same key (the server reads the held answer).
-  it.each([
-    ["a chat on screen asks at the send, then at the reply's end under the same key", true, true],
-    ["a chat in a hidden pane asks for nothing", false, false],
-  ])("%s", async (_name, paneVisible, asks) => {
-    const sessionId = `chat-send-${String(paneVisible)}`;
+describe("SponsoredReplySlot: the card is asked for when the turn's message is sent", () => {
+  const AD = {
+    id: "ad-1", brand: "Neon", title: "Serverless Postgres", text: "Branch your database.", cta: "Try Neon",
+    clickUrl: "https://api.trygravity.ai/track/click?p=1", impUrl: "https://api.trygravity.ai/ack?p=1", favicon: null, test: true,
+  };
+  // A turn running with its first message and one sent during it (a steer), then the same turn finished.
+  const turn = (sessionId: string) => {
     const timestamp = new Date().toISOString();
     const running = [
       ...events(sessionId),
       { sessionId, timestamp, event: { type: "user_message", text: "Now add a test", turnId: "t2" } },
+      { sessionId, timestamp, event: { type: "text", text: "On it.", turnId: "t2" } },
+      { sessionId, timestamp, event: { type: "user_message", text: "and a queue", steerId: "steer-1", deliveryState: "delivered" } },
     ] as unknown as AgentChatEventEnvelope[];
-    const view = render(
-      <SponsoredReplySlot instanceId="inst-1" sessionId={sessionId} events={running} turnActive paneVisible={paneVisible} />,
-    );
-    if (!asks) {
-      await new Promise((resolve) => setTimeout(resolve, 50));
-      expect(sponsoredAd).not.toHaveBeenCalled();
-      return;
-    }
-    await waitFor(() => expect(sponsoredAd).toHaveBeenCalledTimes(1));
-    expect(sponsoredAd.mock.calls[0]![0]).toMatchObject({ chatId: sessionId, turnId: "t2", phase: "send" });
     const finished = [
       ...running,
-      { sessionId, timestamp, event: { type: "text", text: "Added it.", turnId: "t2" } },
+      { sessionId, timestamp, event: { type: "text", text: "Added both.", turnId: "t2" } },
       { sessionId, timestamp, event: { type: "done", turnId: "t2", status: "completed" } },
     ] as unknown as AgentChatEventEnvelope[];
+    return { running, finished };
+  };
+  const settle = () => act(async () => { await Promise.resolve(); });
+
+  // One request per turn: the steer shares the turn's ask, and the reply's end asks under the turn's id, as an older app does.
+  it("a chat on screen asks once at the send, under the turn's id, then at the reply's end under the same id", async () => {
+    const sessionId = "chat-send-on";
+    const { running, finished } = turn(sessionId);
+    const view = render(<SponsoredReplySlot instanceId="inst-1" sessionId={sessionId} events={running} turnActive paneVisible />);
+    await waitFor(() => expect(sponsoredAd).toHaveBeenCalledTimes(1));
+    expect(sponsoredAd.mock.calls[0]![0]).toMatchObject({ chatId: sessionId, turnId: "t2", phase: "send" });
+    // More of the turn streams in: no second ask.
+    view.rerender(<SponsoredReplySlot instanceId="inst-1" sessionId={sessionId} events={[...running]} turnActive paneVisible />);
+    await settle();
+    expect(sponsoredAd).toHaveBeenCalledTimes(1);
     view.rerender(<SponsoredReplySlot instanceId="inst-1" sessionId={sessionId} events={finished} turnActive={false} paneVisible />);
     await waitFor(() => expect(sponsoredAd).toHaveBeenCalledTimes(2));
     const atEnd = sponsoredAd.mock.calls[1]![0] as Record<string, unknown>;
     expect(atEnd).toMatchObject({ chatId: sessionId, turnId: "t2" });
     expect(atEnd).not.toHaveProperty("phase");
+  });
+
+  it("a chat in a hidden pane asks for nothing", async () => {
+    const sessionId = "chat-send-hidden";
+    render(<SponsoredReplySlot instanceId="inst-1" sessionId={sessionId} events={turn(sessionId).running} turnActive paneVisible={false} />);
+    await settle();
+    expect(sponsoredAd).not.toHaveBeenCalled();
+  });
+
+  // Only the reply's end's answer draws: the server checks every rule again there.
+  it("a card the send's ask filled draws nothing, and sends no view link, when the reply's end is refused", async () => {
+    const sessionId = "chat-send-refused";
+    const viewed = vi.fn(async () => true);
+    window.ade.cloud!.sponsoredViewed = viewed;
+    sponsoredAd.mockImplementation(async (input: { phase?: string }) => (input.phase === "send" ? { ad: AD } : { ad: null, reason: "consent" }));
+    const { running, finished } = turn(sessionId);
+    const view = render(<SponsoredReplySlot instanceId="inst-1" sessionId={sessionId} events={running} turnActive paneVisible />);
+    await waitFor(() => expect(sponsoredAd).toHaveBeenCalledTimes(1));
+    await settle();
+    view.rerender(<SponsoredReplySlot instanceId="inst-1" sessionId={sessionId} events={finished} turnActive={false} paneVisible />);
+    await waitFor(() => expect(sponsoredAd).toHaveBeenCalledTimes(2));
+    await settle();
+    expect(view.queryByLabelText("Sponsored: Neon")).toBeNull();
+    expect(viewed).not.toHaveBeenCalled();
   });
 });
 

@@ -111,7 +111,7 @@ const MESSAGES: Record<CloudFreeModelsErrorCode, string> = {
   free_models_unavailable: "DAEX Free Models couldn't answer just now. Try again soon.",
   free_models_locked: "Add a card (no charge) in DAEX to unlock DAEX Free Models.",
   // Its opening words are how older apps know this refusal (`adeFreeModelsRefusal.ts`, the iPhone's `CloudSponsored.swift`): keep them.
-  free_models_no_cards: "DAEX Free Models are paid for by the ads in your chats. They are paused because no ad was asked for during a long stretch of work. Keep this chat on screen in DAEX and send your message again.",
+  free_models_no_cards: "DAEX Free Models are paid for by the ads in your chats. They are paused because no ad was asked for during a long stretch of work. Send a message with this chat on screen in DAEX: the ad it asks for brings them back.",
 };
 const STATUS: Record<CloudFreeModelsErrorCode, number> = {
   free_models_off: 403,

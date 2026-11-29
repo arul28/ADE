@@ -46,7 +46,7 @@ export function adeFreeModelsRefusalPresentation(refusal: AdeFreeModelsRefusal, 
       }
     : {
         title: `${BRAND.NAME} Free Models are paused`,
-        body: `No ad was asked for during a long stretch of work, and ads pay for ${BRAND.NAME} Free Models. Keep this chat on screen and send your message again.`,
+        body: `No ad was asked for during a long stretch of work, and ads pay for ${BRAND.NAME} Free Models. Send a message with this chat on screen: the ad it asks for brings them back.`,
         technicalDetail,
       };
 }
