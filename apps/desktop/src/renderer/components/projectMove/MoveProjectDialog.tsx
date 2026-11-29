@@ -361,7 +361,6 @@ export function MoveProjectDialog({
           spellCheck={false}
           autoCapitalize="off"
           autoCorrect="off"
-          // eslint-disable-next-line jsx-a11y/no-autofocus
           autoFocus={renaming}
           value={folderName}
           onChange={(event) => setFolderName(event.target.value)}
