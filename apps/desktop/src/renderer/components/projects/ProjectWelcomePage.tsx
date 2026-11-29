@@ -66,7 +66,8 @@ import { RECENT_PROJECTS_CHANGED_EVENT } from "../../lib/recentProjectsEvents";
 import { useDesktopFirstAccountTab, useHomeAccountProjects } from "./useHomeAccountProjects";
 import { GetStartedCard, InstallAdeChip, useGetStartedState } from "./GetStartedCard";
 import { useHasOwnComputer, useOwnWebComputers } from "../../state/ownComputers";
-import type { HomeWebComputer } from "./homeProjectRows";
+import { homeRowRecordScope, withHomeDisplayNames, type HomeWebComputer } from "./homeProjectRows";
+import { useProjectRecords } from "../../lib/useProjectRecords";
 import { useHomeRowRemoval } from "./useHomeRowRemoval";
 import { plainErrorText } from "../../lib/plainError";
 import { BRAND } from "../../../shared/brand";
@@ -295,7 +296,7 @@ export function ProjectWelcomePage() {
   // every client; a project with no computer online opens as its repository
   // tab with no machine (0M). This computer's other folders follow.
   const { pendingForgetKeys, handleRemoveRow, handleShowAgain } = useHomeRowRemoval({ recentProjects, setRecentProjects, setRowError });
-  const { list: homeList, openNoMachineTab } = useHomeAccountProjects({
+  const { list: listedHomeRows, openNoMachineTab } = useHomeAccountProjects({
     webMode,
     recentProjects,
     recentsLoaded,
@@ -305,6 +306,16 @@ export function ProjectWelcomePage() {
     remoteSnapshot,
     pendingForgetKeys,
   });
+  // Each row named as its project tab is (the account's display name).
+  const { recordScopes: homeRecordScopes, localRoots: homeLocalRoots } = useMemo(() => {
+    const rows = [...listedHomeRows.accountRows, ...listedHomeRows.hiddenRows, ...listedHomeRows.localGroups.flatMap((group) => group.rows)];
+    return {
+      recordScopes: rows.flatMap((row) => homeRowRecordScope(row) ?? []),
+      localRoots: rows.flatMap((row) => (!homeRowRecordScope(row) && row.rp.kind !== "remote" ? [row.rp.rootPath] : [])),
+    };
+  }, [listedHomeRows]);
+  const homeRecordNames = useProjectRecords(homeRecordScopes, null, homeLocalRoots);
+  const homeList = useMemo(() => withHomeDisplayNames(listedHomeRows, homeRecordNames), [homeRecordNames, listedHomeRows]);
   const homeRows = useMemo(
     () => [...homeList.accountRows, ...homeList.localGroups.flatMap((group) => group.rows)],
     [homeList],
@@ -569,6 +580,7 @@ export function ProjectWelcomePage() {
           hasLocalCheckout: group.locations.some((location) => location.summary.kind !== "remote"),
           gitOriginUrl: rp.gitOriginUrl ?? rp.remote?.gitOriginUrl,
         }),
+        gitOriginUrl: rp.gitOriginUrl ?? rp.remote?.gitOriginUrl ?? null,
       },
       { webMode },
       {

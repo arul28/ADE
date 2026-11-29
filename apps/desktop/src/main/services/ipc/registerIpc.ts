@@ -1013,6 +1013,9 @@ import {
 } from "../account/accountMigrationRunner";
 import { createAccountSettingsSyncService } from "../account/accountSettingsSync";
 import { createDesktopProjectRecords } from "../projects/desktopProjectRecords";
+import { createDesktopProjectNames } from "../projects/desktopProjectNames";
+import { repositoryKeysOnThisComputer } from "../../../../../ade-cli/src/services/projects/accountProjectAliases";
+import type { ProjectDisplayNames, ProjectDisplayNameSetArgs, ProjectDisplayNameSetResult } from "../../../shared/types/projectDisplayName";
 import { pruneOrphanedPresetConfigHomesFromMachine } from "../chat/harnessPresetConfigHomes";
 import { readHarnessPresetsFromMachine } from "../chat/harnessPresetSettings";
 import { captureAutomationTestAnalytics, captureGhAccountSharingAnalytics, captureMcpServerSignInAnalytics, capturePresetAnalytics, captureProviderAccountSettingsChange, captureWebhookUrlCreatedAnalytics, providerAccountAnalyticsCapture } from "../analytics/featureProductAnalytics";
@@ -4685,6 +4688,28 @@ export function registerIpc({
     encoder: { nativeImage },
     logger: { warn: (event, data) => getCtx().logger.warn(event, data) },
   });
+  // Display names: the account's for a repository (through the addresses this
+  // computer proved), this computer's project list for a folder with none.
+  const desktopProjectNames = createDesktopProjectNames({
+    accountSettings: {
+      get: (scope, key) => accountSettingsSyncService.get(scope, key),
+      set: (scope, key, value) => accountSettingsSyncService.set(scope, key, value),
+    },
+    readOriginUrl: readGitOriginUrl,
+    accountUserId: resolveCurrentAttentionAccountOwnerId,
+    repositoryKeys: repositoryKeysOnThisComputer,
+    localNames: {
+      get: (rootPath) => new ProjectRegistry().findAtRootPath(rootPath)?.displayName ?? null,
+      set: (rootPath, name) => {
+        const registry = new ProjectRegistry();
+        const record = registry.findAtRootPath(rootPath);
+        if (!record) return false;
+        registry.setDisplayName(record.projectId, name ?? path.basename(record.rootPath));
+        return true;
+      },
+    },
+    logger: { warn: (event, data) => getCtx().logger.warn(event, data) },
+  });
   /** The icon from this machine's files, as the project tab shows it. */
   const resolveLocalProjectTabIcon = (root: string, options: { ignoreOverride: boolean }): ProjectIcon => {
     // `undefined` as the override skips this machine's own setting.
@@ -4781,6 +4806,42 @@ export function registerIpc({
         () => removeProjectIconOverride(validatedRoot),
         (options) => resolveLocalProjectTabIcon(validatedRoot, options),
       );
+    },
+  );
+
+  handle(
+    IPC.projectReadDisplayNames,
+    async (_event, args: { scopes?: unknown; roots?: unknown }): Promise<ProjectDisplayNames> => {
+      const texts = (value: unknown, max: number): string[] =>
+        (Array.isArray(value) ? value : []).filter((entry): entry is string => typeof entry === "string" && entry.length > 0).slice(0, max);
+      // Only folders this window may name: the project-root allowlist, as for icons.
+      const allowed = new Map<string, string>();
+      for (const root of texts(args?.roots, 200)) {
+        try {
+          allowed.set(root, resolveAllowedProjectRoot(root));
+        } catch {
+          // not a project folder this window may name
+        }
+      }
+      const names = await desktopProjectNames.read({ scopes: texts(args?.scopes, 200), roots: [...allowed.values()] });
+      // Answered under the spelling the window asked with.
+      const byRoot: Record<string, string> = {};
+      for (const [asked, resolved] of allowed) {
+        const name = names.byRoot[resolved];
+        if (name) byRoot[asked] = name;
+      }
+      return { byScope: names.byScope, byRoot };
+    },
+  );
+
+  handle(
+    IPC.projectSetDisplayName,
+    async (_event, args: ProjectDisplayNameSetArgs): Promise<ProjectDisplayNameSetResult> => {
+      const name = typeof args?.name === "string" ? args.name : "";
+      const given = typeof args?.rootPath === "string" ? args.rootPath.trim() : "";
+      const rootPath = given ? resolveAllowedProjectRoot(given) : null;
+      const gitOriginUrl = typeof args?.gitOriginUrl === "string" ? args.gitOriginUrl : null;
+      return await desktopProjectNames.set({ name, rootPath, gitOriginUrl });
     },
   );
 

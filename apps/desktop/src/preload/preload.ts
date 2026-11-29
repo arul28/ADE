@@ -7,6 +7,7 @@ import type { MessagesIntegrationSettings, MessagesIntegrationStatus } from "../
 import type { BuiltInBrowserSaveLoginOffer } from "../shared/types/builtInBrowserLoginCapture";
 import type { AccountProjectChangeResult, AccountProjectListResult } from "../shared/accountProject";
 import type { SavedWindowRepositoryTabs } from "../shared/windowRepositoryTabs";
+import type { ProjectDisplayNames, ProjectDisplayNameSetArgs, ProjectDisplayNameSetResult } from "../shared/types/projectDisplayName";
 import type { RemoteWorkCopyListing } from "../shared/types/remoteWork";
 import type { MachineAddress, MachineConnectOptions, MachineConnectResult } from "../shared/machineAddress";
 import type { LaneComputer, LaneFollowResult, LaneMovedEvent } from "../shared/laneComputer";
@@ -6326,6 +6327,10 @@ const adeBridge = {
         },
         () => ipcRenderer.invoke(IPC.projectRemoveIcon, { rootPath }),
       ),
+    readDisplayNames: async (args: { scopes: string[]; roots: string[] }): Promise<ProjectDisplayNames> =>
+      ipcRenderer.invoke(IPC.projectReadDisplayNames, args),
+    setDisplayName: async (args: ProjectDisplayNameSetArgs): Promise<ProjectDisplayNameSetResult> =>
+      ipcRenderer.invoke(IPC.projectSetDisplayName, args),
     getDroppedPath: (file: File): string => {
       try {
         return webUtils.getPathForFile(file);

@@ -138,6 +138,8 @@ export const IPC = {
   projectResolveIcon: "ade.project.resolveIcon",
   projectChooseIcon: "ade.project.chooseIcon",
   projectRemoveIcon: "ade.project.removeIcon",
+  projectReadDisplayNames: "ade.project.readDisplayNames",
+  projectSetDisplayName: "ade.project.setDisplayName",
   projectOpenAdeFolder: "ade.project.openAdeFolder",
   projectClearLocalData: "ade.project.clearLocalData",
   projectListRecent: "ade.project.listRecent",

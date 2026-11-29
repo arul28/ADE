@@ -1,4 +1,5 @@
 import { BRAND } from "../shared/brand";
+import { projectRecordScope } from "../shared/projectRecord";
 import { createBrowserMockMusic } from "./browserMockMusic";
 import { browserMockProviderContextInventory } from "./browserMockProviderContext";
 import type { GetProviderContextInventoryArgs } from "../shared/types/providerContext";
@@ -1359,6 +1360,9 @@ if (BROWSER_MOCK_DEMO && typeof ADE_DB_SNAPSHOT?.exportedAt === "string") {
   if (Number.isFinite(shiftMs) && shiftMs > 0) shift(ADE_DB_SNAPSHOT);
 }
 const USE_STATS_DASHBOARD_SNAPSHOT = USE_ADE_DB_SNAPSHOT && ADE_DB_SNAPSHOT?.statsDashboardVersion === 1;
+
+/** Display names chosen in this preview session, by `repo:` scope or folder. */
+const mockDisplayNames = new Map<string, string>();
 
 const MOCK_PROJECT =
   USE_ADE_DB_SNAPSHOT && ADE_DB_SNAPSHOT?.project
@@ -7540,6 +7544,20 @@ if (typeof window !== "undefined" && shouldInstallBrowserMock(window)) {
         sourcePath: null,
         mimeType: null,
       }),
+      // Names kept for the session, so a rename shows in the preview's tabs.
+      readDisplayNames: async (args: { scopes: string[]; roots: string[] }) => ({
+        byScope: Object.fromEntries(args.scopes.flatMap((scope) => (mockDisplayNames.has(scope) ? [[scope, mockDisplayNames.get(scope)!]] : []))),
+        byRoot: Object.fromEntries(args.roots.flatMap((root) => (mockDisplayNames.has(root) ? [[root, mockDisplayNames.get(root)!]] : []))),
+      }),
+      setDisplayName: async (args: { name: string; rootPath?: string | null; gitOriginUrl?: string | null }) => {
+        const key = projectRecordScope(args.gitOriginUrl ?? null) ?? args.rootPath ?? null;
+        const name = args.name.trim() || null;
+        if (key) {
+          if (name) mockDisplayNames.set(key, name);
+          else mockDisplayNames.delete(key);
+        }
+        return { saved: projectRecordScope(args.gitOriginUrl ?? null) ? "account" as const : "this-computer" as const, name };
+      },
       switchToPath: resolvedArg(MOCK_PROJECT),
       forgetRecent: resolvedArg([]),
       retryOpen: resolvedArg(true),

@@ -525,3 +525,34 @@ export function removeTargetForRow(
     },
   };
 }
+
+/** The scope a Home row's shared name is filed under, or null for a folder with no repository. */
+export function homeRowRecordScope(row: Pick<HomeProjectRow, "rp">): string | null {
+  return projectRecordScope(row.rp.gitOriginUrl ?? row.rp.remote?.gitOriginUrl ?? null);
+}
+
+/**
+ * The list with each row named as its project tab is: the account's display
+ * name for a repository, this computer's own name for a folder with no
+ * repository, else the row's own name.
+ */
+export function withHomeDisplayNames(
+  list: HomeProjectList,
+  names: { byScope: ReadonlyMap<string, string>; byRoot: ReadonlyMap<string, string> },
+): HomeProjectList {
+  if (names.byScope.size === 0 && names.byRoot.size === 0) return list;
+  const named = (row: HomeProjectRow): HomeProjectRow => {
+    const scope = homeRowRecordScope(row);
+    const name = scope
+      ? names.byScope.get(scope)
+      : row.rp.kind !== "remote" ? names.byRoot.get(row.rp.rootPath) : undefined;
+    if (!name || name === row.group.displayName) return row;
+    return { ...row, group: { ...row.group, displayName: name }, rp: { ...row.rp, displayName: name } };
+  };
+  return {
+    ...list,
+    accountRows: list.accountRows.map(named),
+    hiddenRows: list.hiddenRows.map(named),
+    localGroups: list.localGroups.map((group) => ({ ...group, rows: group.rows.map(named) })),
+  };
+}

@@ -97,11 +97,18 @@ function normalizeProjectRecordName(name: unknown): string | null {
     : trimmed;
 }
 
-/** A display name as the account stores it. */
-export type ProjectRecordNameValue = { v: typeof RECORD_VERSION; name: string };
+/**
+ * A display name as the account stores it, or "no name": someone cleared
+ * the name, so every machine shows the folder's name again. An older ADE
+ * reads "no name" as no name too.
+ */
+export type ProjectRecordNamedValue = { v: typeof RECORD_VERSION; name: string };
+export type ProjectRecordNameValue = ProjectRecordNamedValue | { v: typeof RECORD_VERSION; none: true };
+
+export const PROJECT_RECORD_NO_NAME: ProjectRecordNameValue = Object.freeze({ v: RECORD_VERSION, none: true as const });
 
 /** The value to store for a display name a person chose, or null when nothing is left after trimming. */
-export function projectRecordNameValue(name: string): ProjectRecordNameValue | null {
+export function projectRecordNameValue(name: string): ProjectRecordNamedValue | null {
   const normalized = normalizeProjectRecordName(name);
   return normalized ? { v: RECORD_VERSION, name: normalized } : null;
 }
@@ -110,6 +117,25 @@ export function projectRecordNameValue(name: string): ProjectRecordNameValue | n
 export function decodeProjectRecordName(raw: unknown): string | null {
   if (!isRecord(raw) || raw.v !== RECORD_VERSION) return null;
   return normalizeProjectRecordName(raw.name);
+}
+
+function isNoProjectRecordName(raw: unknown): boolean {
+  return isRecord(raw) && raw.v === RECORD_VERSION && raw.none === true;
+}
+
+/**
+ * The shared name across a repository's keys (`RepositoryKeys.read`, the
+ * current address first): the first key that holds any value decides, so a
+ * name or a "no name" saved under the current address beats an older name
+ * left under an old address. Null when that value is "no name" (or one this
+ * version cannot read), or no key holds one.
+ */
+export function firstProjectRecordName(scopes: readonly string[], read: (scope: string) => unknown): string | null {
+  for (const scope of scopes) {
+    const raw = read(scope);
+    if (raw !== undefined && raw !== null) return decodeProjectRecordName(raw);
+  }
+  return null;
 }
 
 /**
@@ -133,7 +159,7 @@ export function isSendableProjectRecordValue(key: string, value: unknown): boole
     if (icon.state === "none") return true;
     return icon.state === "custom" && projectRecordIconValue(icon.dataUrl) !== null;
   }
-  if (key === PROJECT_RECORD_NAME_KEY) return decodeProjectRecordName(value) !== null;
+  if (key === PROJECT_RECORD_NAME_KEY) return decodeProjectRecordName(value) !== null || isNoProjectRecordName(value);
   return false;
 }
 

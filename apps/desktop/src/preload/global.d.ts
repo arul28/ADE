@@ -1569,6 +1569,10 @@ declare global {
         resolveIcon: (rootPath: string) => Promise<ProjectIcon>;
         chooseIcon: (rootPath: string) => Promise<ProjectIcon | null>;
         removeIcon: (rootPath: string) => Promise<ProjectIcon>;
+        /** Display names: shared ones by repository scope, read through the scopes this computer proved; this computer's own by folder. */
+        readDisplayNames: (args: { scopes: string[]; roots: string[] }) => Promise<import("../shared/types/projectDisplayName").ProjectDisplayNames>;
+        /** Sets (or, empty, clears) a project's display name: the account's with a repository, else this computer's. Takes no pin. */
+        setDisplayName: (args: import("../shared/types/projectDisplayName").ProjectDisplayNameSetArgs) => Promise<import("../shared/types/projectDisplayName").ProjectDisplayNameSetResult>;
         getDroppedPath: (file: File) => string;
         openAdeFolder: () => Promise<void>;
         clearLocalData: (

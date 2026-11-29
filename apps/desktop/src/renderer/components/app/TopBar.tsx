@@ -1455,16 +1455,37 @@ export function TopBar({
       if (state === "connected") void window.ade.remoteRuntime.listProjects(targetId).catch(() => {});
     }
   }, []);
-  const recordNames = useProjectRecords(recordScopes, refreshRecordIcon);
+  // A folder with no repository keeps its display name on this computer.
+  const localNameRoots = useMemo(
+    () => tabGroups.flatMap((group) => (projectRecordScope(group.origin ?? null)
+      ? []
+      : group.machines.filter((machine) => machine.isLocal).map((machine) => machine.rootPath))),
+    [tabGroups],
+  );
+  const recordNames = useProjectRecords(recordScopes, refreshRecordIcon, localNameRoots);
   const recordNameFor = useCallback(
     (group: ProjectTabGroup): string | null => {
       const scope = projectRecordScope(group.origin ?? null);
-      return scope ? recordNames.get(scope) ?? null : null;
+      if (scope) return recordNames.byScope.get(scope) ?? null;
+      const local = group.machines.find((machine) => machine.isLocal && recordNames.byRoot.has(machine.rootPath));
+      return local ? recordNames.byRoot.get(local.rootPath) ?? null : null;
     },
     [recordNames],
   );
   const recordNameForRef = useRef(recordNameFor);
   recordNameForRef.current = recordNameFor;
+
+  // The window title names the project in front by the name its tab shows
+  // (the main process titles it by the folder when the project opens).
+  const frontTabName = useMemo(() => {
+    if (!activeTabBindingKey || showWelcome === true) return null;
+    const group = tabGroups.find((entry) => entry.machines.some((machine) => machine.bindingKey === activeTabBindingKey));
+    if (!group) return null;
+    return recordNameFor(group) ?? group.machines.find((machine) => machine.bindingKey === activeTabBindingKey)?.displayName ?? null;
+  }, [activeTabBindingKey, recordNameFor, showWelcome, tabGroups]);
+  useEffect(() => {
+    if (frontTabName) document.title = `${frontTabName} - ${BRAND.NAME}`;
+  }, [activeTabBindingKey, frontTabName]);
 
   useEffect(() => {
     remoteSnapshotRef.current = remoteSnapshot;
@@ -2658,6 +2679,7 @@ export function TopBar({
     if (!group || !machine) return [];
     const binding = machine.binding ?? null;
     const recent = recentForMachine(machine);
+    const shownName = recordNameFor(group) ?? machine.displayName;
     const sections = projectMenuSections(
       {
         rootPath: machine.rootPath,
@@ -2667,6 +2689,8 @@ export function TopBar({
         pinned: recent ? Boolean(recent.pinned) : null,
         hostIconDataUrl: binding?.kind === "remote" ? (hostIconByKey.get(binding.key) ?? null) : null,
         cloneTarget: cloneTargetForGroup(group),
+        shownName,
+        gitOriginUrl: binding?.gitOriginUrl ?? recent?.gitOriginUrl ?? recent?.remote?.gitOriginUrl ?? null,
       },
       { webMode },
       {
@@ -2714,7 +2738,7 @@ export function TopBar({
         key: "copy-name",
         label: "Copy name",
         icon: TextT,
-        onSelect: () => void window.ade.app.writeClipboardText(machine.displayName).catch(() => {}),
+        onSelect: () => void window.ade.app.writeClipboardText(shownName).catch(() => {}),
       },
       { kind: "separator", key: "sep-close" },
       ...(!webMode
@@ -2766,6 +2790,7 @@ export function TopBar({
     hostIconByKey,
     isProjectBusy,
     recentForMachine,
+    recordNameFor,
     tabGroups,
     tabMenu,
     webMode,
