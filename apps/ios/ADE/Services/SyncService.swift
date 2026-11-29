@@ -3253,6 +3253,11 @@ enum SyncUserFacingError {
     if isSyncResultTooLargeError(error) {
       return syncResultTooLargeMessage(for: error)
     }
+    // A read the computer gave up on (its own budget). The connection is fine
+    // and a retry runs the read again; the host's text names the action.
+    if (nsError.userInfo["ADEErrorCode"] as? String) == "command_timeout" {
+      return "This computer took too long to answer. Try again."
+    }
     if let friendly = syncHelloErrorFriendlyMessage(
       code: nsError.userInfo["ADEErrorCode"] as? String,
       respondingHostName: nsError.userInfo[syncRespondingHostNameKey] as? String

@@ -5248,6 +5248,16 @@ final class ADETests: XCTestCase {
     )
     XCTAssertEqual(SyncUserFacingError.message(for: invalidHelloError), "The machine replied with unexpected pairing data. Reconnect and try again.")
 
+    let commandTimeoutError = NSError(
+      domain: "ADE",
+      code: 17,
+      userInfo: [
+        NSLocalizedDescriptionKey: "prs.refresh took longer than 110 s on this computer. Try again.",
+        "ADEErrorCode": "command_timeout",
+      ]
+    )
+    XCTAssertEqual(SyncUserFacingError.message(for: commandTimeoutError), "This computer took too long to answer. Try again.")
+
     let queuedOperationError = NSError(
       domain: "ADE",
       code: 5,
