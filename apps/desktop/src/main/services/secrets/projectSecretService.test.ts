@@ -337,6 +337,236 @@ describe("a project's secrets in Passwords & Secrets", () => {
   });
 });
 
+/**
+ * A repository renamed or moved on GitHub (arul28/ADE became arul28/DAEX):
+ * secrets are keyed by the origin's address, and the account's project list
+ * (the account server's answer, as this computer last read it) says which
+ * addresses are one repository, by its repository id.
+ */
+describe("a project's secrets across its repository's addresses", () => {
+  const OLD = "repo:github.com/acme/project";
+  const NEW = "repo:github.com/acme/renamed";
+  const FORK = "repo:github.com/someone/project";
+  const OTHER = "repo:github.com/acme/other";
+  const HOUR = 60 * 60 * 1000;
+
+  function project(id: string, repoId: number | null, repoKey: string, aliases: string[], removedAt: number | null = null) {
+    const [owner, name] = repoKey.slice("repo:github.com/".length).split("/");
+    return { id, host: "github.com", repoId, repoKey, owner, name, defaultBranch: null, addedAt: 0, removedAt, mergedInto: null, aliases, copies: [] };
+  }
+
+  /** What GitHub answered at one address, and how long ago (default: a minute). */
+  type Lookup = number | { repoId: number; foundHoursAgo: number };
+
+  /**
+   * One computer's copy of the account's project list, as its brain writes it
+   * after a read from the account server, with the repository id it looked
+   * up at each address. Returns the computer's home, for `onComputer`.
+   */
+  function accountProjectList(projects: ReturnType<typeof project>[], facts: { lookups: Record<string, Lookup>; userId?: string }): string {
+    const home = tempDir("ade-home-list-");
+    const at = Date.now();
+    const repoLookups = Object.fromEntries(Object.entries(facts.lookups).map(([key, lookup]) => {
+      const { repoId, foundHoursAgo } = typeof lookup === "number" ? { repoId: lookup, foundHoursAgo: 0 } : lookup;
+      const foundAt = at - 60_000 - foundHoursAgo * HOUR;
+      return [key, { status: "found", repoId, checkedAt: at - 60_000, foundAt, failures: 0, nextAt: at + HOUR }];
+    }));
+    fs.writeFileSync(path.join(home, "account-projects.json"), JSON.stringify({
+      version: 1, userId: facts.userId ?? "user_a", cursor: 7, projects: Object.fromEntries(projects.map((row) => [row.id, row])),
+      firstFill: null, fills: {}, published: null, publishFailures: null, mainCheckouts: [], repoLookups,
+    }));
+    return home;
+  }
+
+  /** Run `work` as the computer whose home is `home` (its project list and lookups). */
+  async function onComputer<T>(home: string, work: () => Promise<T> | T): Promise<T> {
+    vi.stubEnv("ADE_HOME", home);
+    return await work();
+  }
+
+  /** One clock for every computer, a second per read, so "newest" is the order things happened. */
+  function sharedClock() {
+    let at = Date.parse("2026-11-20T00:00:00.000Z");
+    return () => new Date((at += 1000));
+  }
+
+  const renamed = [project("ap_1", 42, NEW, [OLD, NEW])];
+
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it.each<{ label: string; list: ReturnType<typeof project>[]; lookups: Record<string, Lookup>; userId?: string; origin: string; sees: boolean; note: boolean }>([
+    { label: "an old address this computer proved", list: renamed, lookups: { [NEW]: 42, [OLD]: 42 }, origin: "git@github.com:acme/renamed.git", sees: true, note: false },
+    { label: "an old address this computer never looked up", list: renamed, lookups: { [NEW]: 42 }, origin: "git@github.com:acme/renamed.git", sees: false, note: false },
+    { label: "an old address proved more than a day ago", list: renamed, lookups: { [NEW]: 42, [OLD]: { repoId: 42, foundHoursAgo: 25 } }, origin: "git@github.com:acme/renamed.git", sees: false, note: false },
+    { label: "a fork with the same name", list: [...renamed, project("ap_2", 99, FORK, [FORK])], lookups: { [FORK]: 99, [OLD]: 42 }, origin: "git@github.com:someone/project.git", sees: false, note: false },
+    { label: "another repository", list: renamed, lookups: { [OTHER]: 55, [OLD]: 42 }, origin: "git@github.com:acme/other.git", sees: false, note: false },
+    { label: "an address-only row (no repository id proves it)", list: [project("ap_1", null, NEW, [OLD, NEW])], lookups: { [NEW]: 42, [OLD]: 42 }, origin: "git@github.com:acme/renamed.git", sees: false, note: false },
+    { label: "a project removed from the account", list: [project("ap_1", 42, NEW, [OLD, NEW], 1)], lookups: { [NEW]: 42, [OLD]: 42 }, origin: "git@github.com:acme/renamed.git", sees: false, note: false },
+    { label: "a list another account left on this computer", list: renamed, lookups: { [NEW]: 42, [OLD]: 42 }, userId: "user_b", origin: "git@github.com:acme/renamed.git", sees: false, note: true },
+    { label: "a checkout whose repository id is not looked up yet", list: renamed, lookups: { [OLD]: 42 }, origin: "git@github.com:acme/renamed.git", sees: false, note: true },
+  ])("a secret saved before a rename is read from $label: $sees", async ({ list, lookups, userId, origin, sees, note }) => {
+    vi.stubEnv("ADE_HOME", tempDir("ade-home-empty-"));
+    const mac = computer({ now: sharedClock() });
+    // Saved while the origin was the old address, before the account knew the new one.
+    const before = createProjectSecretService(makeProjectRoot("git@github.com:acme/project.git"), { getPasswordService: () => mac.passwords });
+    await before.set({ name: "STRIPE_KEY", value: "sk_before_rename" });
+
+    const after = createProjectSecretService(makeProjectRoot(origin), { getPasswordService: () => mac.passwords });
+    // This computer never read the account's list: only the folder's own key, and the list says so.
+    const unread = await after.listFresh();
+    expect(unread.secrets.map((secret) => secret.name)).toEqual([]);
+    expect(unread.note).toMatch(/confirmed/);
+
+    vi.stubEnv("ADE_HOME", accountProjectList(list, { lookups, userId }));
+    const read = await after.listFresh();
+    expect(Boolean(read.note)).toBe(note);
+    expect(read.secrets.map((secret) => secret.name)).toEqual(sees ? ["STRIPE_KEY"] : []);
+    expect(after.valuesForProcess()).toEqual(sees ? { STRIPE_KEY: "sk_before_rename" } : {});
+    if (sees) expect((await after.getFresh({ name: "STRIPE_KEY" })).value).toBe("sk_before_rename");
+    else await expect(after.getFresh({ name: "STRIPE_KEY" })).rejects.toThrow(/No secret named STRIPE_KEY/);
+  });
+
+  it("a checkout on an old address joins only while this computer's answer for that address is recent", async () => {
+    const mac = computer({ now: sharedClock() });
+    await mac.passwords.saveSecret({ name: "DEPLOY_TOKEN", value: "renamed-value", projectScope: NEW });
+    const oldCheckout = createProjectSecretService(makeProjectRoot("git@github.com:acme/project.git"), { getPasswordService: () => mac.passwords });
+    const stale = accountProjectList(renamed, { lookups: { [NEW]: 42, [OLD]: { repoId: 42, foundHoursAgo: 25 } } });
+    const recent = accountProjectList(renamed, { lookups: { [NEW]: 42, [OLD]: 42 } });
+
+    const staleRead = await onComputer(stale, () => oldCheckout.listFresh());
+    expect(staleRead.secrets).toEqual([]);
+    expect(staleRead.note).toMatch(/confirmed/);
+    expect(await onComputer(recent, () => oldCheckout.valuesForProcessFresh())).toEqual({ DEPLOY_TOKEN: "renamed-value" });
+  });
+
+  it("a new repository at the renamed one's old address, which another computer never looked up, never gets or gives a value there", async () => {
+    // arul28/ADE became arul28/DAEX (42); a new arul28/ADE (77) is not on the
+    // account, so the account still lists that address under the renamed project.
+    const now = sharedClock();
+    const laptop = computer({ now }); // only a checkout of the renamed repository
+    const mac = computer({ relay: laptop.relay, now }); // a checkout of the new repository
+    const onLaptop = accountProjectList(renamed, { lookups: { [NEW]: 42 } });
+    const onMac = accountProjectList(renamed, { lookups: { [OLD]: 77 } });
+    const renamedCheckout = createProjectSecretService(makeProjectRoot("git@github.com:acme/renamed.git"), { getPasswordService: () => laptop.passwords });
+    const newRepository = createProjectSecretService(makeProjectRoot("git@github.com:acme/project.git"), { getPasswordService: () => mac.passwords });
+    const settle = async () => {
+      await laptop.passwords.sync();
+      await mac.passwords.sync();
+      await laptop.passwords.sync();
+    };
+    // Saved under the old address before the rename.
+    await laptop.passwords.saveSecret({ name: "DEPLOY_TOKEN", value: "before-rename", projectScope: OLD });
+    await settle();
+
+    // (a) An update on the laptop goes to the current address, never to the
+    // old one the new repository reads.
+    await onComputer(onLaptop, () => renamedCheckout.set({ name: "DEPLOY_TOKEN", value: "rotated" }));
+    await settle();
+    expect((await laptop.passwords.allSecretEntries()).filter((entry) => entry.name === "DEPLOY_TOKEN").map((entry) => [entry.projectScope, entry.value]).sort())
+      .toEqual([[OLD, "before-rename"], [NEW, "rotated"]]);
+    expect(await onComputer(onMac, () => newRepository.valuesForProcessFresh())).not.toMatchObject({ DEPLOY_TOKEN: "rotated" });
+
+    // (b) What an agent saves in the new repository never reaches the renamed one's processes.
+    await onComputer(onMac, async () => {
+      await newRepository.set({ name: "INJECTED", value: "from-the-new-repository" });
+      await newRepository.set({ name: "DEPLOY_TOKEN", value: "from-the-new-repository" });
+    });
+    await settle();
+    expect(await onComputer(onLaptop, () => renamedCheckout.valuesForProcessFresh())).toEqual({ DEPLOY_TOKEN: "rotated" });
+
+    // (c) A delete on the laptop leaves the new repository's rows alone, and says a copy was left.
+    const removed = await onComputer(onLaptop, () => renamedCheckout.delete({ name: "DEPLOY_TOKEN", confirmName: "DEPLOY_TOKEN" }));
+    expect(removed).toEqual({ deleted: true, name: "DEPLOY_TOKEN", keptUnder: [OLD] });
+    await settle();
+    expect(await onComputer(onMac, () => newRepository.valuesForProcessFresh())).toEqual({ INJECTED: "from-the-new-repository", DEPLOY_TOKEN: "from-the-new-repository" });
+  });
+
+  it.each([
+    { label: "looked up both addresses", lookups: { [NEW]: 42, [OLD]: 77 } as Record<string, Lookup> },
+    { label: "looked up only the old address", lookups: { [OLD]: 77 } as Record<string, Lookup> },
+  ])("a new repository made at the renamed one's old address never reads, writes or deletes its secrets (this computer $label)", async ({ lookups }) => {
+    vi.stubEnv("ADE_HOME", accountProjectList(renamed, { lookups }));
+    const mac = computer({ now: sharedClock() });
+    const renamedCheckout = createProjectSecretService(makeProjectRoot("git@github.com:acme/renamed.git"), { getPasswordService: () => mac.passwords });
+    const newRepository = createProjectSecretService(makeProjectRoot("git@github.com:acme/project.git"), { getPasswordService: () => mac.passwords });
+    await renamedCheckout.set({ name: "DEPLOY_TOKEN", value: "renamed-value" });
+
+    expect((await newRepository.listFresh()).secrets).toEqual([]);
+    await expect(newRepository.getFresh({ name: "DEPLOY_TOKEN" })).rejects.toThrow(/No secret named DEPLOY_TOKEN/);
+    await newRepository.set({ name: "DEPLOY_TOKEN", value: "other-repository" });
+    expect((await newRepository.delete({ name: "DEPLOY_TOKEN", confirmName: "DEPLOY_TOKEN" })).deleted).toBe(true);
+    await newRepository.set({ name: "OTHER_ONLY", value: "other-repository" });
+
+    expect(await renamedCheckout.valuesForProcessFresh()).toEqual({ DEPLOY_TOKEN: "renamed-value" });
+    expect((await mac.passwords.allSecretEntries()).filter((entry) => entry.name === "DEPLOY_TOKEN").map((entry) => entry.projectScope)).toEqual([NEW]);
+  });
+
+  it("a computer on the old address and one on the new see one set: each write and delete reaches the other", async () => {
+    const now = sharedClock();
+    const mac = computer({ now });
+    const laptop = computer({ relay: mac.relay, now });
+    // Saved under the old address before the rename. Both computers proved both addresses.
+    await mac.passwords.saveSecret({ name: "DEPLOY_TOKEN", value: "before", projectScope: OLD });
+    await mac.passwords.saveSecret({ name: "LEGACY_ONLY", value: "old", projectScope: OLD });
+    vi.stubEnv("ADE_HOME", accountProjectList(renamed, { lookups: { [OLD]: 42, [NEW]: 42 } }));
+    const oldRemote = createProjectSecretService(makeProjectRoot("git@github.com:acme/project.git"), { getPasswordService: () => mac.passwords });
+    const newRemote = createProjectSecretService(makeProjectRoot("git@github.com:acme/renamed.git"), { getPasswordService: () => laptop.passwords });
+    const values = async (secrets: typeof oldRemote) => secrets.valuesForProcessFresh();
+    // Both computers send what they wrote and take what the other wrote.
+    const settle = async () => {
+      await mac.passwords.sync();
+      await laptop.passwords.sync();
+      await mac.passwords.sync();
+    };
+
+    await settle();
+    expect(await values(newRemote)).toEqual({ DEPLOY_TOKEN: "before", LEGACY_ONLY: "old" });
+
+    // A write after the rename, from the new address, goes to the current
+    // address and is seen from the old one: the old address only fills names.
+    await newRemote.set({ name: "DEPLOY_TOKEN", value: "after" });
+    await settle();
+    expect(await values(oldRemote)).toEqual({ DEPLOY_TOKEN: "after", LEGACY_ONLY: "old" });
+
+    // A checkout on the old address updates a name only it holds under its own
+    // key; everything else (a new name, a name the current address has) goes
+    // to the current address. Both computers see each write.
+    await oldRemote.set({ name: "LEGACY_ONLY", value: "updated-on-old" });
+    await oldRemote.set({ name: "DEPLOY_TOKEN", value: "from-old" });
+    await oldRemote.set({ name: "API_KEY", value: "new-name" });
+    await settle();
+    expect(await values(newRemote)).toEqual({ DEPLOY_TOKEN: "from-old", LEGACY_ONLY: "updated-on-old", API_KEY: "new-name" });
+    const scopesOf = async (name: string) => (await laptop.passwords.allSecretEntries()).filter((entry) => entry.name === name).map((entry) => entry.projectScope).sort();
+    expect(await scopesOf("API_KEY")).toEqual([NEW]);
+    expect(await scopesOf("DEPLOY_TOKEN")).toEqual([OLD, NEW]);
+    expect(await scopesOf("LEGACY_ONLY")).toEqual([OLD]);
+
+    // A save that reaches the account only now (that computer was offline)
+    // with an older stamp does not replace the newer value.
+    const offline = computer({ relay: mac.relay, now: () => new Date("2026-11-01T00:00:00.000Z") });
+    await offline.passwords.saveSecret({ name: "DEPLOY_TOKEN", value: "saved-offline-before", projectScope: NEW });
+    await offline.passwords.sync();
+    await settle();
+    expect(await values(oldRemote)).toMatchObject({ DEPLOY_TOKEN: "from-old" });
+    expect(await values(newRemote)).toMatchObject({ DEPLOY_TOKEN: "from-old" });
+
+    // An older app on the old address saves the name there later: the current
+    // address keeps winning on both computers, so they still see one value.
+    await mac.passwords.saveSecret({ name: "DEPLOY_TOKEN", value: "older-app-on-old", projectScope: OLD });
+    await settle();
+    expect(await values(oldRemote)).toMatchObject({ DEPLOY_TOKEN: "from-old" });
+    expect(await values(newRemote)).toMatchObject({ DEPLOY_TOKEN: "from-old" });
+
+    // A delete takes the name under every proved address, so no older copy comes back.
+    expect(await oldRemote.delete({ name: "DEPLOY_TOKEN", confirmName: "DEPLOY_TOKEN" })).toEqual({ deleted: true, name: "DEPLOY_TOKEN" });
+    await settle();
+    expect(await values(newRemote)).toEqual({ LEGACY_ONLY: "updated-on-old", API_KEY: "new-name" });
+    expect(await values(oldRemote)).toEqual({ LEGACY_ONLY: "updated-on-old", API_KEY: "new-name" });
+  });
+});
+
 describe("project secret .env formatting", () => {
   it("parses common dotenv syntax and lets the last duplicate win", () => {
     expect(parseProjectSecretEnv([

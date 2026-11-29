@@ -2,10 +2,49 @@
 import { PASSWORDS_PERSON_CHECK_DECLINED, type PasswordItemSummary, type PasswordsProject } from "../../../../shared/types/passwords";
 import { ipcErrorMessage } from "../../../lib/format";
 
+/** The project a secret's key belongs to: its own key, or one of its repository's earlier addresses. */
+export function projectForScope(scope: string | null, projects: readonly PasswordsProject[]): PasswordsProject | null {
+  if (scope === null) return null;
+  return projects.find((project) => project.scope === scope)
+    ?? projects.find((project) => project.aliases?.includes(scope))
+    ?? null;
+}
+
+/** The key a secret is grouped under: its project's, so a renamed repository's secrets stay in one group. */
+export function groupScope(scope: string | null, projects: readonly PasswordsProject[]): string | null {
+  return projectForScope(scope, projects)?.scope ?? scope;
+}
+
+/**
+ * What a delete of `item` removes, oldest first. A project's group holds the
+ * addresses of its repository this computer proved (`PasswordsProject.aliases`);
+ * the same name in the same place (the account, or this computer) under
+ * another of them is a copy that would come back once this one is gone, so
+ * it goes too. Oldest first: a delete that stops partway never revives an
+ * older value. Anything else (a login, a secret for every project, another
+ * project, an address not proved here) is only itself.
+ */
+export function secretCopiesToDelete(
+  item: PasswordItemSummary,
+  items: readonly PasswordItemSummary[],
+  projects: readonly PasswordsProject[],
+): PasswordItemSummary[] {
+  if (item.kind !== "secret" || item.projectScope === null) return [item];
+  const group = groupScope(item.projectScope, projects);
+  return items
+    .filter((other) => other.id === item.id || (
+      other.kind === "secret"
+      && other.title === item.title
+      && other.deviceOnly === item.deviceOnly
+      && other.projectScope !== null
+      && groupScope(other.projectScope, projects) === group))
+    .sort((a, b) => (a.updatedAt < b.updatedAt ? -1 : a.updatedAt > b.updatedAt ? 1 : 0));
+}
+
 /** "Every project", or one project, as the person reads it. */
 export function scopeLabel(scope: string | null, projects: readonly PasswordsProject[]): string {
   if (scope === null) return "Every project";
-  const known = projects.find((project) => project.scope === scope);
+  const known = projectForScope(scope, projects);
   if (known) return known.name;
   if (scope.startsWith("repo:")) return scope.slice("repo:".length).replace(/^[^/]+\//, "");
   if (scope.startsWith("path:")) return scope.split(/[\\/]/).filter(Boolean).pop() ?? scope;
