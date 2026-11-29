@@ -8,13 +8,18 @@ import { refreshCloudMachines } from "../remoteTargets/useCloudMachines";
  *
  * Cheapest signal first:
  * - The chat's live link to the computer drops: one read of the account's
- *   computers. With the link up, that drop is the signal, so nothing else runs.
+ *   computers.
+ * - The link still reads up: a relay can hold it open well over a minute after
+ *   the computer stopped, so the cloud watch asks the account about a
+ *   connected computer with nothing running once a minute and names it asleep
+ *   (`crossMachineLanes.ts`, `CLOUD_IDLE_WATCH_MS`).
  * - A send the server queues because the computer is stopped: the chat queue's
  *   own re-read reads the list (`adeCloudChatQueue.ts`).
- * - Only an On computer with no live link (DAEX Web's saved chat, a desktop
- *   that never connected) has no signal at all: the list is read once a
- *   minute while the window shows the chat, and not while it is hidden. One
- *   timer for the window, however many headers show it.
+ * - An On computer with no link at all (a dropped one the list still calls
+ *   running, a chat whose computer this window never connected to): this
+ *   hook reads the list once a minute while the window shows the chat, and
+ *   not while it is hidden. One timer for the window, however many headers
+ *   show it.
  */
 export const CLOUD_AWAKE_REREAD_MS = 60_000;
 
