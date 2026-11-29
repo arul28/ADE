@@ -576,6 +576,8 @@ export type RuntimeBridgeRegistration = {
    * Returns the removed target ids.
    */
   removeTargetsForMachine(machine: { machineKey: string | null; hostname: string | null }): string[];
+  /** This app asked the account to wake the machine with this key: its connections redial as it comes up. */
+  noteCloudWakeRequested(machineKey: string): void;
   /** One chunk of a proof file on a paired computer, for the media server. */
   readRemoteArtifactRange: RemoteArtifactRangeReader;
   /** The last measured round trip to a connected machine, or null. */
@@ -883,6 +885,13 @@ export function registerRuntimeBridge({
     resolveTargetNameForMachineKey: (machineKey) => {
       const target = targetForMachineKey(machineKey);
       return target?.name?.trim() || target?.hostname?.trim() || null;
+    },
+    noteCloudWakeRequested: (machineKey) => {
+      const key = machineKey.trim();
+      if (!key) return;
+      for (const target of remoteConnectionService.listTargets()) {
+        if (sameMachineKey(target.pairedMachine?.machineKey, key)) remoteConnectionService.noteCloudWakeRequested(target.id);
+      }
     },
     removeTargetsForMachine: ({ machineKey, hostname }) => {
       const key = machineKey?.trim() || null;

@@ -2102,6 +2102,17 @@ export type CloudWakeOutcome = { state: "awake" | "waking" | "launching" | "movi
 export const CLOUD_COMPUTER_MOVING_CODE = "computer_moving";
 export const CLOUD_COMPUTER_MOVING_SENTENCE = "This DAEX Cloud computer is moving to a new one, and a turn started now would be cut. Send again once the move is done.";
 
+/**
+ * A computer about to sleep (its own idle sleep, or the person's Sleep)
+ * refuses new work from its last save to the sleep (`cloudDeleteFreeze.ts`
+ * on the computer) with this code. The sender's DAEX treats it like
+ * `CLOUD_COMPUTER_MOVING_CODE`: a chat send goes to the account's queue with
+ * the same `clientSendId`, which wakes the computer for it; a new-lane launch
+ * wakes the computer through the account and starts again with the same
+ * launch id. An older sender shows the computer's sentence.
+ */
+export const CLOUD_COMPUTER_SLEEPING_CODE = "computer_sleeping";
+
 /* ---- The message queue for an existing cloud chat ---- */
 
 /** Characters of one queued message. */

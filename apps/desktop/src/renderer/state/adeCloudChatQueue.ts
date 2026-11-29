@@ -101,9 +101,19 @@ function publish(key: string, next: AdeCloudChatQueueState): void {
   for (const listener of listeners) listener();
 }
 
-function openRows(messages: CloudChatQueuedMessage[]): CloudChatQueuedMessage[] {
+/**
+ * How long a message the server delivered keeps its row while the live chat
+ * does not show it yet: a window whose link to the woken computer is still
+ * coming back would otherwise drop the person's bubble until it reconnects.
+ */
+const DELIVERED_ROW_HOLD_MS = 10 * 60_000;
+
+function openRows(messages: CloudChatQueuedMessage[], now = Date.now()): CloudChatQueuedMessage[] {
   return messages
-    .filter((message) => queuedMessageOpen(message) && !delivered.has(message.messageId))
+    .filter((message) => !delivered.has(message.messageId) && (
+      queuedMessageOpen(message)
+      || (message.state === "delivered" && now - message.updatedAt < DELIVERED_ROW_HOLD_MS)
+    ))
     .sort((a, b) => a.seq - b.seq);
 }
 

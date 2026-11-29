@@ -114,7 +114,7 @@ export function cloudQueueWaitLine(
   if (state.laneChange === "move" || state.wake === "moving") label = "Moving to the new computer…";
   else if (state.laneChange === "resize") label = "Changing the computer's size…";
   else if (state.wake === "launching" || open.some((message) => message.launchId)) label = "Starting a new computer…";
-  else if (state.connected || open.some((message) => message.state === "sending")) label = `Starting ${state.agentLabel}…`;
+  else if (state.connected || open.some((message) => message.state === "sending" || message.state === "delivered")) label = `Starting ${state.agentLabel}…`;
   else label = state.waking ? null : "Waiting for the computer…";
   return { sinceMs, label };
 }
