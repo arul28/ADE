@@ -114,7 +114,8 @@ export function useAdeCloudTabsTakeTheirOrigin(): void {
  * the account knew the repository and its account project's tab are the
  * same repository: whenever both are open (a window restored with both, or
  * an older build opened the second), the one in front stays and the other
- * closes. Runs only when the open tabs change.
+ * closes. Two account projects' tabs never join (see
+ * `oneAdeCloudTabPerRepository`). Runs only when the open tabs change.
  */
 export function useOneAdeCloudTabPerRepository(): void {
   const tabs = useAppStore((state) => state.openRemoteProjectTabs);
