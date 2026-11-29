@@ -7770,6 +7770,12 @@ final class ADETests: XCTestCase {
     }
 
     service.configureReconnectProfileForTesting(cloud, token: "cloud-token")
+    // The fallback only picks a pairing whose token is stored. An unsigned
+    // build has no keychain: every pairing then looks token-less and the
+    // test would pass without proving anything.
+    guard service.hasCredentialForTesting(cloud) else {
+      throw XCTSkip("The keychain cannot store a token in this build (unsigned); run it on a signed build.")
+    }
     UserDefaults.standard.removeObject(forKey: profileKey)
     XCTAssertNil(service.loadProfile())
 
