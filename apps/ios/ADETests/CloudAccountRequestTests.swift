@@ -372,19 +372,42 @@ extension CloudAccountRequestTests {
     }
 
     // A follow stops reading the computer list once the start settled: on, or ended without it.
-    func state(_ status: String) -> CloudServerInstance {
-      CloudServerInstance(id: "c", name: nil, status: status, pastDue: false, metadata: [:])
+    func state(_ status: String, joined: Bool = true) -> CloudServerInstance {
+      CloudServerInstance(id: "c", name: nil, status: status, pastDue: false, metadata: joined ? ["ade_machine_key": "new-key"] : [:])
     }
     let settledCases: [(name: String, box: CloudServerInstance?, sawComingUp: Bool, expected: Bool)] = [
       ("no computer yet", nil, false, false),
       ("asleep, before the wake starts", state("sleeping"), false, false),
       ("starting (a Mac's minutes)", state("starting"), true, false),
-      ("on", state("running"), true, true),
+      ("on and joined", state("running"), true, true),
+      ("running but not joined yet: the chat hasn't moved", state("running", joined: false), false, false),
       ("asleep again after starting: the start failed", state("sleeping"), true, true),
       ("deleted", state("deleted"), false, true),
     ]
     for c in settledCases {
       XCTAssertEqual(cloudFollowSettled(c.box, sawComingUp: c.sawComingUp), c.expected, c.name)
+    }
+    // A computer that joined after the account's machine list was read makes the phone read that list again.
+    XCTAssertEqual(cloudJoinedMachineKeys([state("running"), state("deleted")], accountMachineKeys: []), ["new-key"])
+    XCTAssertEqual(cloudJoinedMachineKeys([state("running")], accountMachineKeys: ["NEW-KEY"]), [])
+
+    // The open chat moves to that computer once it lists the chat (same chat id, its own project).
+    func chat(_ machineKey: String, project: String? = "p-new") throws -> CloudSavedChatRow {
+      let projectField = project.map { #","projectId":"\#($0)","projectRoot":"/w/r""# } ?? ""
+      return try JSONDecoder().decode(CloudSavedChatRow.self, from: Data(#"{"machineKey":"\#(machineKey)","chatId":"c"\#(projectField)}"#.utf8))
+    }
+    let devices = ["new-key": "dev-new"]
+    let movedCases: [(name: String, chats: [CloudSavedChatRow], expected: String?)] = [
+      ("still under the deleted computer", [try chat("Old-Key")], nil),
+      ("under both while it moves: it stays until the old copy is gone", [try chat("Old-Key"), try chat("new-key")], nil),
+      ("listed under the joined computer", [try chat("New-Key")], "dev-new"),
+      ("listed under a computer the account doesn't name yet", [try chat("unknown-key")], nil),
+      ("no project on the new copy", [try chat("new-key", project: nil)], nil),
+    ]
+    for c in movedCases {
+      let moved = cloudMovedSavedChat(chatId: "c", savedAccountKey: "old-key", chats: c.chats, deviceIdByMachineKey: devices)
+      XCTAssertEqual(moved?.deviceId, c.expected, c.name)
+      if c.expected != nil { XCTAssertEqual(moved?.projectId, "p-new", c.name) }
     }
 
     func lane(_ id: String, _ type: String = "worktree") -> LaneSummary {

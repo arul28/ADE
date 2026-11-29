@@ -298,6 +298,11 @@ struct WorkSessionDestinationView: View {
   /// affordances (local DB row observation, lane presence, PR badges, proof
   /// artifacts) are gated off — the existing full-detail path is untouched.
   var crossProjectContext: WorkChatCrossProjectContext?
+  /// A deleted ADE Cloud computer's chat that the computer which took its
+  /// lane now holds (`followMovedCloudChat`): reads and sends go there.
+  @State var followedCloudChat: WorkChatCrossProjectContext?
+  /// Where this chat lives now: the computer it moved to, else the route's.
+  var chatContext: WorkChatCrossProjectContext? { followedCloudChat ?? crossProjectContext }
   /// Machine-scoped, projectless conversation. Uses the same transcript and
   /// composer as Work while routing every chat operation through
   /// `personalChats.*` and hiding project-only chrome.
@@ -442,8 +447,8 @@ struct WorkSessionDestinationView: View {
     // equal a project id on the focused machine (the id hashes the path).
     if isRemoteMachineChat { return true }
     return hubChatIsForeignProject(
-      context: crossProjectContext,
-      ownerIsActive: crossProjectContext.map {
+      context: chatContext,
+      ownerIsActive: chatContext.map {
         syncService.isActiveProject(id: $0.projectId, rootPath: $0.projectRootPath)
       } ?? false
     )
@@ -451,7 +456,7 @@ struct WorkSessionDestinationView: View {
   var isRemoteOnlyChat: Bool { isCrossProject || personalChat }
   /// The chat lives on another paired machine (see `WorkChatCrossProjectContext.machineKey`).
   var isRemoteMachineChat: Bool {
-    guard let machineKey = personalChat ? personalChatMachineKey : crossProjectContext?.machineKey else { return false }
+    guard let machineKey = personalChat ? personalChatMachineKey : chatContext?.machineKey else { return false }
     return machineKey != syncService.focusedMachineKey
   }
   /// The other machine the CTO tab's chat lives on. That tab registers the
@@ -774,7 +779,7 @@ struct WorkSessionDestinationView: View {
   }
 
   var sessionCloudMachineKey: String? {
-    crossProjectContext?.machineKey
+    chatContext?.machineKey
       ?? syncService.remoteChatMachineKey(sessionId: sessionId)
       ?? syncService.focusedMachineKey
   }
@@ -1890,6 +1895,18 @@ struct WorkSessionDestinationView: View {
       // Messages ADE Cloud holds for this chat until its computer is up:
       // the thread draws them (`cloudHeldThread`); this follows the queue.
       .followsCloudQueue(fleetKey: sessionCloudMachineKey, sessionId: sessionId)
+      // A deleted computer's chat continued on the computer that took its
+      // lane: once that one joins, this screen moves to it in place (the
+      // draft and the scroll place stay), never while a send is out.
+      .onChange(of: syncService.cloudMovedChatContext(sessionId: sessionId, from: chatContext)?.machineKey, initial: true) { _, _ in
+        Task { await followMovedCloudChat() }
+      }
+      .onChange(of: chatDestinationVisible) { _, _ in
+        Task { await followMovedCloudChat() }
+      }
+      .onChange(of: sending) { _, _ in
+        Task { await followMovedCloudChat() }
+      }
       // The phone can learn that this chat rests on an ADE Cloud computer
       // only after it opened (the account's computers still loading, a link
       // that just dropped): read the saved copy then, never wait for a wake.
@@ -2316,7 +2333,7 @@ struct WorkSessionDestinationView: View {
       sessionId: sessionId,
       personalChat: personalChat,
       personalChatMachineKey: personalChatMachineKey,
-      crossProjectContext: crossProjectContext
+      crossProjectContext: chatContext
     )
   }
 
@@ -3210,7 +3227,7 @@ struct WorkSessionDestinationView: View {
       await SyncFleetTaskRoute.$chat.withValue(remote) {
         await loadArtifactContent(artifact, intent)
       }
-    } else if isCrossProject, let projectId = crossProjectContext?.projectId {
+    } else if isCrossProject, let projectId = chatContext?.projectId {
       await SyncFleetTaskRoute.$project.withValue(projectId) {
         await loadArtifactContent(artifact, intent)
       }
@@ -3352,7 +3369,7 @@ struct WorkSessionDestinationView: View {
         delivery = try await syncService.steerChatSession(sessionId: sessionId, text: prompt)
       } else {
         do {
-          delivery = try await syncService.sendChatMessage(sessionId: sessionId, text: prompt)
+          delivery = try await syncService.sendChatMessage(sessionId: sessionId, text: prompt, clientSendId: echo.id)
         } catch where workChatErrorIndicatesActiveTurn(error) {
           updateLocalEchoDeliveryState(echoId: echo.id, deliveryState: "queued")
           delivery = try await syncService.steerChatSession(sessionId: sessionId, text: prompt)

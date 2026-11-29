@@ -338,14 +338,43 @@ func cloudLaneReplacementInstance(savedAccountKey: String, chats: [CloudSavedCha
   }
 }
 
+/// Where a deleted computer's chat went: the computer that took its lane
+/// joined the account and lists the chat now. Its device id (from the
+/// account's machine list, lower-cased key → device id) and that copy's
+/// project; nil while it still lists under the deleted computer.
+func cloudMovedSavedChat(
+  chatId: String,
+  savedAccountKey: String,
+  chats: [CloudSavedChatRow],
+  deviceIdByMachineKey: [String: String]
+) -> (deviceId: String, projectId: String, projectRoot: String?)? {
+  let key = savedAccountKey.lowercased()
+  guard !chats.contains(where: { $0.chatId == chatId && $0.machineKey.lowercased() == key }) else { return nil }
+  for row in chats where row.chatId == chatId {
+    guard let deviceId = deviceIdByMachineKey[row.machineKey.lowercased()],
+          let projectId = nonEmptyTrimmed(row.projectId) else { continue }
+    return (deviceId, projectId, nonEmptyTrimmed(row.projectRoot))
+  }
+  return nil
+}
+
 /// A follow can stop reading the computer list: the computer that takes the
-/// chat is on, or its start ended without it (deleted, unavailable, a lost
+/// chat is on and joined the account, or its start ended without it (deleted, unavailable, a lost
 /// drive, or at rest again after it was seen coming up). No computer yet
 /// (the queue hasn't made it): not settled.
 func cloudFollowSettled(_ box: CloudServerInstance?, sawComingUp: Bool) -> Bool {
   guard let box else { return false }
-  if box.isAwake || box.isGone || box.unavailable != nil || box.macDriveLost { return true }
+  // A new computer reads running before it joins the account; the chat moves to it at the join.
+  if box.isAwake { return box.machineKey != nil }
+  if box.isGone || box.unavailable != nil || box.macDriveLost { return true }
   return sawComingUp && box.isResting
+}
+
+/// The machine keys of live computers the account's machine list doesn't
+/// name yet: they joined after it was read.
+func cloudJoinedMachineKeys(_ instances: [CloudServerInstance], accountMachineKeys: [String]) -> Set<String> {
+  let known = Set(accountMachineKeys.map { $0.lowercased() })
+  return Set(instances.filter { !$0.isGone }.compactMap { $0.machineKey?.lowercased() }).subtracting(known)
 }
 
 @MainActor
@@ -934,6 +963,27 @@ private extension View {
   }
 }
 
+/// A queued message waits behind an earlier message of the chat that waits
+/// for a sign-in: the computer sends a chat's messages one at a time, so it
+/// waits for that sign-in, not for a wake (the desktop's `heldBySignIn`).
+func cloudQueuedHeldBySignIn(_ message: CloudChatQueuedMessage, in messages: [CloudChatQueuedMessage]) -> Bool {
+  guard message.state == "queued", let index = messages.firstIndex(where: { $0.messageId == message.messageId }) else { return false }
+  return messages[..<index].contains { $0.state == "waiting_for_sign_in" }
+}
+
+/// A failed held message's sentence. The server's ending for a new computer
+/// deleted before it finished names a launch's Retry, which a held message
+/// doesn't have: say what this row offers instead.
+func cloudHeldMessageFailure(_ error: String, canPutBack: Bool) -> String {
+  let launchDeleted = [
+    "This launch's \(Brand.cloudName) computer was deleted before it finished. Retry makes a new one.",
+    "This launch's ADE Cloud computer was deleted before it finished. Retry makes a new one.",
+  ]
+  guard launchDeleted.contains(error) else { return error }
+  let again = canPutBack ? "Put it back and send it again to make a new one." : "Send it again to make a new one."
+  return "The new \(Brand.cloudName) computer for this chat was deleted before it finished. \(again)"
+}
+
 /// The messages ADE Cloud holds for a CLI copy whose computer was deleted,
 /// above its composer, read from the server so a send from another device
 /// shows too. Each one says where it is; one waiting on a provider sign-in
@@ -957,7 +1007,7 @@ struct CloudQueuedMessagesView: View {
     if !messages.isEmpty {
       VStack(alignment: .trailing, spacing: 8) {
         ForEach(messages, id: \.messageId) { message in
-          row(message)
+          row(message, heldBySignIn: cloudQueuedHeldBySignIn(message, in: messages))
         }
       }
       .padding(.horizontal, 12)
@@ -968,7 +1018,7 @@ struct CloudQueuedMessagesView: View {
     }
   }
 
-  private func row(_ message: CloudChatQueuedMessage) -> some View {
+  private func row(_ message: CloudChatQueuedMessage, heldBySignIn: Bool) -> some View {
     VStack(alignment: .trailing, spacing: 6) {
       if let text = message.text, !text.isEmpty {
         Text(text)
@@ -983,7 +1033,7 @@ struct CloudQueuedMessagesView: View {
         if message.state == "queued" || message.state == "sending" {
           ProgressView().controlSize(.mini)
         }
-        Text(statusText(message))
+        Text(statusText(message, heldBySignIn: heldBySignIn))
           .font(.caption)
           .foregroundStyle(message.state == "failed" ? ADEColor.danger : ADEColor.textSecondary)
           .fixedSize(horizontal: false, vertical: true)
@@ -1039,12 +1089,15 @@ struct CloudQueuedMessagesView: View {
     }
   }
 
-  private func statusText(_ message: CloudChatQueuedMessage) -> String {
+  private func statusText(_ message: CloudChatQueuedMessage, heldBySignIn: Bool) -> String {
     switch message.state {
-    case "queued": return "Queued · waking your \(Brand.cloudName) computer…"
+    case "queued":
+      return heldBySignIn ? "Queued · waits for a sign-in on the computer" : "Queued · waking your \(Brand.cloudName) computer…"
     case "sending": return "Sending to the agent…"
     case "waiting_for_sign_in": return "Waiting for a sign-in"
-    case "failed": return message.error ?? "Not sent. \(Brand.cloudName) didn't say why."
+    case "failed":
+      guard let error = message.error else { return "Not sent. \(Brand.cloudName) didn't say why." }
+      return cloudHeldMessageFailure(error, canPutBack: onPutBack != nil && nonEmptyTrimmed(message.text) != nil)
     default: return "Waiting"
     }
   }
@@ -1180,6 +1233,13 @@ struct CloudHeldMessageRow: View {
   private var stateFooter: some View {
     switch message.state {
     case "queued":
+      if cloudQueuedHeldBySignIn(message, in: thread.messages) {
+        Text("Waits for a sign-in on the computer")
+          .font(.caption2.weight(.semibold))
+          .foregroundStyle(ADEColor.textMuted)
+          .padding(.horizontal, 2)
+          .padding(.top, 1)
+      }
       Button {
         cancel()
       } label: {
@@ -1197,7 +1257,8 @@ struct CloudHeldMessageRow: View {
       .adeInspectable("CloudLane.Queued.Cancel")
     case "failed":
       VStack(alignment: .trailing, spacing: 0) {
-        errorText(message.error ?? "\(Brand.cloudName) didn't say why.")
+        errorText(message.error.map { cloudHeldMessageFailure($0, canPutBack: thread.onPutBack != nil && nonEmptyTrimmed(message.text) != nil) }
+          ?? "\(Brand.cloudName) didn't say why.")
         HStack(spacing: 4) {
           if let onPutBack = thread.onPutBack, nonEmptyTrimmed(message.text) != nil {
             actionButton("Put back", hint: "Puts the text back in the message field.") { onPutBack(message) }
