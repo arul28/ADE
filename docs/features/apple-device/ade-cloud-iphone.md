@@ -78,9 +78,10 @@ The phone draws from the account's one credit balance at its rate a minute
 (`PHONE_CREDIT_MILLI_PER_MINUTE`, or the Pricing v3 rate fixed on its row at
 its start, `rate_milli`), charged by the second on both providers: a phone
 that was ready for 41 seconds costs 41/60 of a minute, never a whole one.
-Revyl bills the second; NoMac bills whole minutes, so a NoMac phone counts its
-own time from ready to its end, never more than NoMac billed. A NoMac phone
-that never got ready costs nothing (DAEX pays NoMac's minute). Plan credits go first, then earned ones, then extra
+A provider that reports billed seconds is charged those; NoMac reports whole
+minutes (its public pricing bills per minute), so a NoMac phone counts its own
+time from ready to its end, never more than NoMac reported. A NoMac phone
+that never got ready costs nothing. Plan credits go first, then earned ones, then extra
 credits when that switch is on. Out of credits with extra off, a start answers
 402 `phone_credits_out`. A phone start runs the free-plan checks itself.
 
@@ -141,8 +142,15 @@ credits when that switch is on. Out of credits with extra off, a start answers
   `uninstall`, `storekit`, `locale`, `timezone`, `statusBar`, `launchEnv`; Revyl
   has `perf` (`daex apple perf`), `shake`, `orientation`, `launchEnv`. Launch
   arguments and env values (`relaunch -- …`, `--env`, which repeats) are for
-  that launch only; NoMac takes env values only with a build, and none with a
-  space. Revyl takes them as `launch_env_vars` (the field its own CLI sends; a
+  that launch only. Each token after `--` is one argument on both phones: NoMac
+  reads its launch text as shell words, so the NoMac driver quotes a token that
+  needs it (`launchWord`); Revyl takes them as a list. Env values are
+  `KEY=VALUE` pairs (`envValues`, shared: split by spaces, commas or lines
+  before each `KEY=`, so a value may hold `=`, quotes and, on Revyl, spaces;
+  `KEY=` is an empty value). NoMac takes env values only with a build (its
+  later launches keep them), at most 20, and no value with a space: the
+  driver refuses such a value before anything goes up and names the launch
+  argument to use instead. Revyl takes them as `launch_env_vars` (a
   `launch_env` field is ignored without an error) and also passes each one as
   a `-KEY value` launch argument, so `UserDefaults` reads it too. A brain that sends no
   `launchValues` on its start never lands on a phone that would refuse them:
@@ -352,9 +360,28 @@ in points.
   (`Pods/`, `node_modules/`, `DerivedData/`, `build/`, `.build/`, `.swiftpm/`,
   `.ade/`, …) and key files: `.env*` (except `.example`, `.sample`,
   `.template`), `*.p8`, `*.p12`, `*.pfx`, `*.pem`, `*.key`, provisioning
-  profiles, keystores, SSH keys and `.netrc`. On Windows the archive is made
-  with System32's bsdtar by absolute path (`resolveTrustedWindowsTool`): Git's
-  GNU tar reads `C:\…` as a remote host.
+  profiles, keystores, SSH keys and `.netrc`.
+- **What goes up is what a Mac's checkout has.** On macOS and Linux the
+  system's tar reads the files by name, in one pass. A Windows checkout
+  shows less than a Mac's, so there the archive is made from an mtree list
+  (`packWithMtree`, System32's bsdtar by absolute path,
+  `resolveTrustedWindowsTool`; Git's GNU tar reads `C:\…` as a remote host):
+  - **line endings:** a text file git stores with LF but this checkout has
+    with CRLF (`core.autocrlf=true`, or `text=auto` with a CRLF `core.eol`),
+    whole or mixed, goes up with LF, as `git add` would store it; a file kept
+    with CRLF (`eol=crlf`, or stored so) and a binary go up byte for byte
+    (`checkedOutWithCrlf`, from `git ls-files --eol`);
+  - **the executable bit** from git's index (bsdtar alone records every file
+    `-rw-rw-rw-`, and a committed script then fails with "Permission
+    denied"), and **symlinks** as symlinks (git checks them out as text files
+    when `core.symlinks=false`);
+  - **any file name:** Windows' bsdtar opens files by the ANSI code page, so a
+    non-ASCII path goes up from a copy with a plain name, and the archive
+    keeps names as UTF-8 bytes (pax `hdrcharset=BINARY`).
+  Tar runs in an empty temp folder and reads the project through a junction,
+  removed on its own before the folder. macOS or Linux with CRLF text (rare)
+  appends LF copies to a plain tar, gzipped in Node. `install --app` on
+  Windows sends each Mach-O binary and `#!` script of the bundle executable.
 
 ## Limits
 
