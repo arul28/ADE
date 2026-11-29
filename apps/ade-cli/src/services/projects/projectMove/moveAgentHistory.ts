@@ -310,7 +310,10 @@ export function applyAgentHistoryRenames(plans: HistoryRename[]): { moved: numbe
   for (const plan of plans) {
     try {
       if (!fs.existsSync(plan.from)) continue;
-      if (!fs.existsSync(plan.to)) {
+      if (!fs.existsSync(plan.to) || sameEntry(plan.from, plan.to)) {
+        // `to` may be `from` itself under another case of its name (a
+        // case-only rename on a drive that ignores case): renaming it gives
+        // it the new case; moving its entries one by one would clash with themselves.
         fs.renameSync(plan.from, plan.to);
       } else {
         let clashes = 0;
@@ -333,6 +336,17 @@ export function applyAgentHistoryRenames(plans: HistoryRename[]): { moved: numbe
     }
   }
   return { moved, problems };
+}
+
+/** Whether two paths name the same folder on disk (one inode), as two cases of one name do on a drive that ignores case. */
+function sameEntry(a: string, b: string): boolean {
+  try {
+    const left = fs.lstatSync(a);
+    const right = fs.lstatSync(b);
+    return left.dev === right.dev && left.ino === right.ino;
+  } catch {
+    return false;
+  }
 }
 
 /** Pi refuses a session whose first-line `cwd` differs from where it runs; only that line is rewritten. */

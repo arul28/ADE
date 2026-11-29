@@ -13,7 +13,7 @@ import { carryCodexTrust } from "./moveAgentHistory";
 import { rewritePathsInDatabase } from "./moveDatabase";
 import { relativeToRoot } from "./moveGitLinks";
 import { previousProjectRoots } from "./movePreviousRoots";
-import { currentBootMinute, isMoveProcessAlive, listMoveRecords, markMoveActive, readMovedMarker, writeMovedMarker, writeMoveRecord } from "./moveJournal";
+import { currentBootMinute, isMoveProcessAlive, listMoveRecords, markMoveActive, movedMarkerPath, readMovedMarker, writeMovedMarker, writeMoveRecord } from "./moveJournal";
 import { deleteParkedOriginal, recoverInterruptedMoves, runProjectMove } from "./projectMoveEngine";
 import { copyLocation, preflightProjectMove, type ProjectActivity } from "./projectMovePreflight";
 
@@ -337,15 +337,26 @@ describe.skipIf(process.platform !== "darwin")("runProjectMove", () => {
     const source = path.join(tmp, "proj");
     await makeProject(source);
     const destination = path.join(tmp, "Proj");
+    // Claude Code's chats for the folder, in a folder named after its path. The
+    // config folder is named outright: a test thread's HOME doesn't reach `os.homedir()`.
+    vi.stubEnv("CLAUDE_CONFIG_DIR", path.join(tmp, "home", ".claude"));
+    const claudeProjects = path.join(tmp, "home", ".claude", "projects");
+    const slug = (cwd: string) => cwd.replace(/[^A-Za-z0-9]/gu, "-");
+    fs.mkdirSync(path.join(claudeProjects, slug(source)), { recursive: true });
+    fs.writeFileSync(path.join(claudeProjects, slug(source), "chat.jsonl"), `${JSON.stringify({ cwd: source })}\n`);
 
     const preflight = await preflightProjectMove({ sourceRoot: source, destinationRoot: destination, activity: { runningChats: [], openTerminals: [] } });
     expect(preflight.checks.find((check) => check.id === "destination")).toMatchObject({ status: "ok", title: "New name: Proj" });
 
-    const record = await runProjectMove({ sourceRoot: source, destinationRoot: destination, moveAgentHistory: false, hooks });
+    const record = await runProjectMove({ sourceRoot: source, destinationRoot: destination, moveAgentHistory: true, hooks });
 
     expect(record.state, record.error).toBe("done");
     expect(fs.readdirSync(tmp)).toContain("Proj");
     expect(fs.readdirSync(tmp)).not.toContain("proj");
+    // The chats' folder takes the new case: one folder, not a clash with itself.
+    expect(record.problems).toEqual([]);
+    expect(fs.readdirSync(claudeProjects)).toEqual([slug(destination)]);
+    expect(fs.existsSync(path.join(claudeProjects, slug(destination), "chat.jsonl"))).toBe(true);
     expect(commonDir(path.join(destination, ".ade", "worktrees", "alpha"))).toBe(path.join(destination, ".git"));
     expect(new ProjectRegistry().findByRootPath(destination)?.rootPath).toBe(destination);
   });
@@ -419,30 +430,63 @@ function cleanupRecord(parked: string, destination: string): ProjectMoveRecord {
 
 // DARWIN-GATE: project move is macOS-only; its Settings entry and engine are disabled elsewhere.
 describe.skipIf(process.platform !== "darwin")("deleteParkedOriginal", () => {
-  it.each(["parked project root", "parked .ade directory"])("refuses a symlinked %s without touching its target", async (kind) => {
+  it.each([
+    { kind: "parked project root", legacyDataFolder: false },
+    { kind: "parked data folder", legacyDataFolder: false },
+    // A project whose `.ade` files are committed keeps the old name for its data folder.
+    { kind: "parked legacy .ade data folder", legacyDataFolder: true },
+  ])("refuses a symlinked $kind without touching its target", async ({ kind, legacyDataFolder }) => {
     const destination = path.join(tmp, "drive", "new-project");
     const parked = path.join(tmp, "drive", "old-project");
     const outside = path.join(tmp, "outside-original");
     fs.mkdirSync(destination, { recursive: true });
     fs.mkdirSync(outside, { recursive: true });
+    if (legacyDataFolder) fs.mkdirSync(path.join(outside, ".ade"));
     writeMovedMarker(outside, { movedTo: destination, moveId: "move_cleanup" });
+    // The data folder the marker went into: `.daex`, or `.ade` where that one is already there.
+    const dataFolder = path.basename(path.dirname(movedMarkerPath(outside)));
+    expect(dataFolder).toBe(legacyDataFolder ? ".ade" : ".daex");
 
-    const protectedPath = kind === "parked project root"
-      ? path.join(outside, "keep.txt")
-      : path.join(outside, ".ade", "keep.txt");
+    const rootLinked = kind === "parked project root";
+    const protectedPath = rootLinked ? path.join(outside, "keep.txt") : path.join(outside, dataFolder, "keep.txt");
     fs.writeFileSync(protectedPath, "preserve this data\n");
     fs.mkdirSync(path.dirname(parked), { recursive: true });
-    if (kind === "parked project root") {
+    if (rootLinked) {
       fs.symlinkSync(outside, parked, "dir");
     } else {
       fs.mkdirSync(parked);
-      fs.symlinkSync(path.join(outside, ".ade"), path.join(parked, ".ade"), "dir");
+      fs.symlinkSync(path.join(outside, dataFolder), path.join(parked, dataFolder), "dir");
     }
 
-    await expect(deleteParkedOriginal(cleanupRecord(parked, destination))).rejects.toThrow();
+    await expect(deleteParkedOriginal(cleanupRecord(parked, destination))).rejects.toThrow(/isn't a directory it can safely remove/u);
     expect(fs.readFileSync(protectedPath, "utf8")).toBe("preserve this data\n");
     expect(readMovedMarker(parked)).toMatchObject({ movedTo: destination, moveId: "move_cleanup" });
-    expect(fs.lstatSync(kind === "parked project root" ? parked : path.join(parked, ".ade")).isSymbolicLink()).toBe(true);
+    expect(fs.lstatSync(rootLinked ? parked : path.join(parked, dataFolder)).isSymbolicLink()).toBe(true);
+  });
+
+  it("deletes files changed in the old copy after the move only once that many are confirmed", async () => {
+    const destination = path.join(tmp, "drive", "new-project");
+    const parked = path.join(tmp, "drive", "old-project (moved to drive)");
+    fs.mkdirSync(destination, { recursive: true });
+    fs.mkdirSync(path.join(parked, "src"), { recursive: true });
+    fs.writeFileSync(path.join(parked, "src", "before.ts"), "copied\n");
+    writeMovedMarker(parked, { movedTo: destination, moveId: "move_cleanup" });
+    const finishedAt = Date.now() - 60_000;
+    const old = new Date(finishedAt - 60_000);
+    fs.utimesSync(path.join(parked, "src", "before.ts"), old, old);
+    // An editor that still had the old folder open saved two files after the move.
+    fs.writeFileSync(path.join(parked, "src", "edited.ts"), "not in the moved project\n");
+    fs.writeFileSync(path.join(parked, "notes.md"), "also not\n");
+    fs.utimesSync(path.join(parked, "notes.md"), new Date(finishedAt + 1_000), new Date(finishedAt + 1_000));
+    const record = { ...cleanupRecord(parked, destination), finishedAt };
+
+    await expect(deleteParkedOriginal(record)).rejects.toThrow(/2 files in the old copy changed after the move.*The newest is src\/edited\.ts/u);
+    await expect(deleteParkedOriginal(record, { changedFilesConfirmed: 1 })).rejects.toThrow(/2 files/u);
+    expect(fs.readFileSync(path.join(parked, "src", "edited.ts"), "utf8")).toBe("not in the moved project\n");
+
+    await expect(deleteParkedOriginal(record, { changedFilesConfirmed: 2 })).resolves.toBeUndefined();
+    expect(fs.existsSync(parked)).toBe(false);
+    expect(fs.existsSync(destination)).toBe(true);
   });
 
   it("treats a missing folder as deleted only while its parent still exists", async () => {
@@ -704,6 +748,19 @@ describe("previousProjectRoots", () => {
     expect(previousProjectRoots(y!)).toEqual([b, x]);
     expect(previousProjectRoots(b!)).toEqual([z]);
     expect(previousProjectRoots(x!)).toEqual([]);
+  });
+
+  it("never lists the project's own folder after it moved away and back", () => {
+    const [c, a, b] = ["c", "a", "b"].map((name) => path.join(tmp, name));
+    fs.mkdirSync(a!);
+    const done = (moveId: string, sourceRoot: string, destinationRoot: string, finishedAt: number) =>
+      writeMoveRecord(moveRecord({ moveId, sourceRoot, destinationRoot, state: "done", finishedAt }));
+    // c → a, a → b, b → a: the paths under a are current again, b and c are old.
+    done("m1", c!, a!, 1_000);
+    done("m2", a!, b!, 2_000);
+    done("m3", b!, a!, 3_000);
+
+    expect(previousProjectRoots(a!)).toEqual([b, c]);
   });
 });
 

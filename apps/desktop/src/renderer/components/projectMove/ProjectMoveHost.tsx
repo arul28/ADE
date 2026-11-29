@@ -87,7 +87,8 @@ export function ProjectMoveHost() {
   const projectRoot = useAppStore((s) => (s.projectBinding?.kind === "remote" ? null : s.project?.rootPath ?? null));
   const record = target || !projectRoot
     ? null
-    : attention.find((entry) => arePathsEqual(entry.destinationRoot, projectRoot)) ?? null;
+    // Where the project is now: it may have moved on since (A → B → A).
+    : attention.find((entry) => arePathsEqual(entry.projectRootNow ?? entry.destinationRoot, projectRoot)) ?? null;
 
   useAppBanner(
     record && {

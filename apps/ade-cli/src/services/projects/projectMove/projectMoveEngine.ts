@@ -5,6 +5,7 @@ import path from "node:path";
 import { promisify } from "node:util";
 import type {
   ProjectMoveNote,
+  ProjectMoveOldCopyChanges,
   ProjectMoveProgress,
   ProjectMoveRecord,
   ProjectMoveStepId,
@@ -45,6 +46,7 @@ import {
   ownsLeftoverCopy,
   recordOriginalBytes,
   readMovedMarker,
+  resolveMovedProjectRoot,
   writeMovedMarker,
   writeMoveRecord,
 } from "./moveJournal";
@@ -632,12 +634,75 @@ async function verifyGit(args: {
   }
 }
 
+/** At most this many entries are looked at, so a huge old copy can't hold a delete up for long. */
+const CHANGE_SCAN_MAX_ENTRIES = 200_000;
+
+/**
+ * Files in the kept original written after the move finished: an editor, a dev
+ * server or a shell outside the app that still had the old folder open kept
+ * writing there, and those edits are not in the moved project. Installed
+ * dependencies (`node_modules`) are not looked at, nor the moved marker.
+ */
+export async function changesInParkedOriginal(record: ProjectMoveRecord): Promise<ProjectMoveOldCopyChanges> {
+  const parked = record.originalParkedAt;
+  const since = record.finishedAt;
+  const result: ProjectMoveOldCopyChanges = { count: 0, newest: null, complete: true };
+  if (!parked || since == null) return result;
+  // Only a real folder is looked into; the delete refuses anything else.
+  const rootStat = await nonAsarFs.promises.lstat(parked).catch(() => null);
+  if (!rootStat?.isDirectory()) return result;
+  const marker = movedMarkerPath(parked);
+  let entries = 0;
+  const walk = async (dir: string): Promise<void> => {
+    let items: fs.Dirent[];
+    try {
+      items = await nonAsarFs.promises.readdir(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    const files: string[] = [];
+    const dirs: string[] = [];
+    for (const item of items) {
+      entries += 1;
+      if (entries > CHANGE_SCAN_MAX_ENTRIES) {
+        result.complete = false;
+        return;
+      }
+      const full = path.join(dir, item.name);
+      if (item.isDirectory()) {
+        if (item.name !== "node_modules") dirs.push(full);
+      } else if (full !== marker) {
+        files.push(full);
+      }
+    }
+    const stats = await Promise.all(files.map((file) => nonAsarFs.promises.lstat(file).catch(() => null)));
+    stats.forEach((stat, index) => {
+      if (!stat || stat.mtimeMs <= since) return;
+      result.count += 1;
+      if (!result.newest || stat.mtimeMs > result.newest.modifiedAt) {
+        result.newest = { path: path.relative(parked, files[index]!), modifiedAt: stat.mtimeMs };
+      }
+    });
+    for (const child of dirs) {
+      if (!result.complete) return;
+      await walk(child);
+    }
+  };
+  await walk(parked);
+  return result;
+}
+
 /**
  * Deletes the parked original once the person confirms. Only the exact path
  * the move recorded, only while it still carries this move's marker, and never
- * while a lane outside the project still keeps its git data in it.
+ * while a lane outside the project still keeps its git data in it. When files
+ * in it changed after the move, only with `changedFilesConfirmed` at least
+ * that count: the person saw how many and the newest, and chose to lose them.
  */
-export async function deleteParkedOriginal(record: ProjectMoveRecord): Promise<void> {
+export async function deleteParkedOriginal(
+  record: ProjectMoveRecord,
+  options: { changedFilesConfirmed?: number } = {},
+): Promise<void> {
   const parked = record.originalParkedAt;
   if (!parked) throw new Error(`${BRAND.NAME} has no record of where the original was kept.`);
   try {
@@ -653,7 +718,8 @@ export async function deleteParkedOriginal(record: ProjectMoveRecord): Promise<v
   if (readMovedMarker(parked)?.moveId !== record.moveId) {
     throw new Error(`The folder at ${parked} isn't the original ${BRAND.NAME} kept, so ${BRAND.NAME} won't delete it.`);
   }
-  if (!fs.existsSync(record.destinationRoot)) {
+  // The project may have moved on since (A → B → A): it is wherever the later moves took it.
+  if (!fs.existsSync(resolveMovedProjectRoot(record.destinationRoot))) {
     throw new Error(`The moved project isn't at its new location right now, so ${BRAND.NAME} won't delete the original.`);
   }
   const parkedSpellings = rootSpellings(parked);
@@ -662,6 +728,12 @@ export async function deleteParkedOriginal(record: ProjectMoveRecord): Promise<v
     if (gitDir && relativeToRoot(gitDir, parkedSpellings) !== null) {
       throw new Error(`The lane at ${lane.lanePath} still keeps its git data in the old copy, so ${BRAND.NAME} won't delete it yet.`);
     }
+  }
+  const changes = await changesInParkedOriginal(record);
+  if (changes.count > (options.changedFilesConfirmed ?? 0)) {
+    const newest = changes.newest ? ` The newest is ${changes.newest.path}.` : "";
+    const one = changes.count === 1;
+    throw new Error(`${changes.count} file${one ? "" : "s"} in the old copy changed after the move, so ${one ? "it isn't" : "they aren't"} in the moved project.${newest} Confirm to delete ${one ? "it" : "them"} too.`);
   }
   await removeKeepingMarkerLast(parked, record.destinationRoot, record.moveId);
 }

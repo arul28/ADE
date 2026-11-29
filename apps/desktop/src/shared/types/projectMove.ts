@@ -155,6 +155,20 @@ export type ProjectMoveRecord = {
     moveAgentHistory: boolean;
     outsideLanes: Array<{ name: string; lanePath: string }>;
   };
+  /**
+   * In `attention` answers only: where the moved project is now, following
+   * the moves after this one (A → B → A puts it back at A). Never journaled.
+   */
+  projectRootNow?: string;
+};
+
+/** Files in a kept original written after the move (by programs that still had the old folder open). */
+export type ProjectMoveOldCopyChanges = {
+  count: number;
+  /** The most recently written one, relative to the old copy. */
+  newest: { path: string; modifiedAt: number } | null;
+  /** False when the old copy was too large to look at every file. */
+  complete: boolean;
 };
 
 export type ProjectMoveStartArgs = {
@@ -171,7 +185,8 @@ export type ProjectMoveResult =
   | { ok: false; record: ProjectMoveRecord | null; error: string };
 
 export type ProjectMoveCleanupArgs =
-  | { moveId: string; choice: "delete" }
+  /** `changedFilesConfirmed`: how many changed files the person agreed to lose (see `ProjectMoveOldCopyChanges`). */
+  | { moveId: string; choice: "delete"; changedFilesConfirmed?: number }
   | { moveId: string; choice: "remind"; remindInMs: number }
   | { moveId: string; choice: "keep" };
 

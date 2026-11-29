@@ -9,6 +9,7 @@
 }
 
 .ade-pm-muted { color: var(--kit-text-3); font-size: 11.5px; }
+.ade-pm-outside-note { margin: 0; line-height: 1.45; }
 .ade-pm-mono {
   font-family: var(--font-mono);
   font-size: 11.5px;

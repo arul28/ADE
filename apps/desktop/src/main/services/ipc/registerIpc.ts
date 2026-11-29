@@ -5553,7 +5553,20 @@ export function registerIpc({
       throw new Error("Pick when to be reminded.");
     }
     if (arg.choice !== "delete" && arg.choice !== "remind" && arg.choice !== "keep") throw new Error("Unknown choice.");
+    if (arg.choice === "delete") {
+      const confirmed = arg.changedFilesConfirmed;
+      return projectMoveController.cleanup({
+        moveId: arg.moveId,
+        choice: "delete",
+        ...(typeof confirmed === "number" && Number.isSafeInteger(confirmed) && confirmed > 0 ? { changedFilesConfirmed: confirmed } : {}),
+      });
+    }
     return projectMoveController.cleanup(arg);
+  });
+  handle(IPC.projectMoveOldCopyChanges, async (_event, arg: { moveId?: unknown }) => {
+    if (!projectMoveController) throw new Error("Moving projects isn't available here.");
+    if (typeof arg?.moveId !== "string") throw new Error("A move is required.");
+    return projectMoveController.oldCopyChanges(arg.moveId);
   });
   handle(IPC.projectMoveReveal, async (_event, arg: { moveId?: unknown; which?: unknown }) => {
     if (!projectMoveController || typeof arg?.moveId !== "string") return;

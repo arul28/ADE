@@ -300,8 +300,10 @@ export function isCaseOnlyRename(sourceRoot: string, destinationRoot: string): b
   if (sourceRoot === destinationRoot || path.dirname(sourceRoot) !== path.dirname(destinationRoot)) return false;
   if (path.basename(sourceRoot).toLowerCase() !== path.basename(destinationRoot).toLowerCase()) return false;
   try {
-    const a = fs.statSync(sourceRoot);
-    const b = fs.statSync(destinationRoot);
+    // The new name must reach the project itself, never through a link.
+    const b = fs.lstatSync(destinationRoot);
+    if (b.isSymbolicLink()) return false;
+    const a = fs.lstatSync(sourceRoot);
     return a.dev === b.dev && a.ino === b.ino;
   } catch {
     return false;
@@ -312,11 +314,15 @@ function destinationCheck(sourceRoot: string, destinationRoot: string): ProjectM
   const blocked = (problems: string[]): ProjectMoveCheck => ({ id: "destination", status: "blocked", title: "The new location can't be used", detail: problems.join(" ") });
   const problems: string[] = [];
   if (process.platform !== "darwin") problems.push("Moving or renaming a project folder is only available on macOS for now.");
-  // The folder's own name, checked as the dialog checks it: a rename in place
-  // to the name it already has is no rename.
+  // A new name is checked as the dialog checks it; a move that keeps the
+  // folder's present name is not (an existing folder may carry a name this
+  // rule refuses), and a rename in place to the name it has is no rename.
   const sameParent = path.dirname(sourceRoot) === path.dirname(destinationRoot);
-  const name = checkProjectFolderName(path.basename(destinationRoot), { currentName: sameParent ? path.basename(sourceRoot) : null });
-  if (!name.ok) return blocked([...problems, name.problem]);
+  const nameChanged = path.basename(destinationRoot) !== path.basename(sourceRoot);
+  if (nameChanged || sameParent) {
+    const name = checkProjectFolderName(path.basename(destinationRoot), { currentName: sameParent ? path.basename(sourceRoot) : null });
+    if (!name.ok) return blocked([...problems, name.problem]);
+  }
   const caseOnly = isCaseOnlyRename(sourceRoot, destinationRoot);
   if (!caseOnly) {
     if (isPathInside(destinationRoot, sourceRoot)) problems.push("The new location is inside the project itself.");

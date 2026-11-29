@@ -54,6 +54,9 @@ type Stage = "setup" | "moving" | "done" | "failed";
  */
 export type ProjectFolderDialogMode = "move" | "rename";
 
+/** Programs outside DAEX keep the folder they opened; what they write after the switch lands in the old copy. */
+const OUTSIDE_PROGRAMS_LINE = `Close editors and terminals outside ${BRAND.NAME} that have this folder open: they keep pointing at the old folder.`;
+
 function baseName(root: string): string {
   return root.split(/[\\/]/u).filter(Boolean).pop() ?? root;
 }
@@ -154,10 +157,14 @@ export function MoveProjectDialog({
   const sourceVolume = useMemo(() => (volumes ? volumeFor(projectRoot, volumes) : null), [projectRoot, volumes]);
   const sourceParent = parentOf(projectRoot);
   const targetParent = renaming ? sourceParent : parentFolder;
-  const nameCheck = checkProjectFolderName(folderName, {
-    currentName: targetParent === sourceParent ? currentFolderName : null,
-    platform: namePlatform(),
-  });
+  // A move that keeps the folder's present name is not name-checked: an
+  // existing folder may carry a name the rule refuses (the engine agrees).
+  const nameCheck = folderName === currentFolderName && targetParent !== sourceParent
+    ? { ok: true as const, name: folderName }
+    : checkProjectFolderName(folderName, {
+      currentName: targetParent === sourceParent ? currentFolderName : null,
+      platform: namePlatform(),
+    });
   const destinationRoot = targetParent && nameCheck.ok ? joinParentAndName(targetParent, nameCheck.name) : null;
   const selectedVolume = volumes && destinationRoot ? volumeFor(destinationRoot, volumes) : null;
 
@@ -409,6 +416,7 @@ export function MoveProjectDialog({
             <ul className="ade-pm-plan">
               <li>{projectName} closes, then opens again from the renamed folder. Its lanes, chats and settings come along.</li>
               <li>Agents at work stop the rename until they finish; open terminals end.</li>
+              <li>{OUTSIDE_PROGRAMS_LINE}</li>
               <li>
                 The old folder is kept as <span className="ade-pm-mono-inline">{`${currentFolderName} (renamed to ${nameCheck.ok ? nameCheck.name : "…"})`}</span> until you delete it. On the same drive it takes almost no space.
               </li>
@@ -450,6 +458,7 @@ export function MoveProjectDialog({
         ) : null}
 
         {stage === "setup" && !renaming ? nameField : null}
+        {stage === "setup" && !renaming ? <p className="ade-pm-muted ade-pm-outside-note">{OUTSIDE_PROGRAMS_LINE}</p> : null}
 
         {stage === "setup" ? (
           <>

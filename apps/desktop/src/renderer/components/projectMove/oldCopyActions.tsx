@@ -1,6 +1,6 @@
 import React, { useRef, useState } from "react";
 import { CaretDown } from "@phosphor-icons/react";
-import type { ProjectMoveRecord } from "../../../shared/types/projectMove";
+import type { ProjectMoveOldCopyChanges, ProjectMoveRecord } from "../../../shared/types/projectMove";
 import { AnchoredMenu } from "../ui/AnchoredMenu";
 import { MENU_ITEM_CLASS, MENU_SURFACE_CLASS } from "../ui/paneMenuTokens";
 import { Z_LAYERS } from "../ui/zLayers";
@@ -9,6 +9,7 @@ import { confirmDialog } from "../ui/dialog";
 import { showToast } from "../app/toast/toastStore";
 import { announceProjectMoveChanged, displayPath, formatBytes, formatReminder, REMINDER_CHOICES } from "./projectMoveModel";
 import { plainErrorText } from "../../lib/plainError";
+import { relativeWhen } from "../../lib/format";
 import { BRAND } from "../../../shared/brand";
 
 export type OldCopyChoice = "delete" | "keep" | { remindInMs: number };
@@ -22,6 +23,7 @@ export type OldCopyChoice = "delete" | "keep" | { remindInMs: number };
 export async function chooseOldCopy(record: ProjectMoveRecord, choice: OldCopyChoice): Promise<ProjectMoveRecord | null> {
   const api = window.ade?.projectMove;
   if (!api) return null;
+  let changedFilesConfirmed = 0;
   if (choice === "delete") {
     const confirmed = await confirmDialog({
       title: `Delete the old copy of ${record.projectName}?`,
@@ -34,10 +36,36 @@ export async function chooseOldCopy(record: ProjectMoveRecord, choice: OldCopyCh
       destructive: true,
     });
     if (!confirmed) return null;
+    // Programs outside the app may have kept writing into the old folder: those
+    // edits are not in the moved project, so they are named before they go.
+    let changes: ProjectMoveOldCopyChanges | null = null;
+    try {
+      changes = (await api.oldCopyChanges?.(record.moveId)) ?? null;
+    } catch {
+      changes = null;
+    }
+    if (changes && changes.count > 0) {
+      const sure = await confirmDialog({
+        title: `${changes.count} file${changes.count === 1 ? "" : "s"} changed in the old copy`,
+        message: (
+          <>
+            {changes.count === 1 ? "It was" : "They were"} written after the move, so {changes.count === 1 ? "it isn't" : "they aren't"} in the moved project.
+            {changes.newest ? (
+              <> The newest is <code>{changes.newest.path}</code>, {relativeWhen(new Date(changes.newest.modifiedAt).toISOString())}.</>
+            ) : null}
+            {" "}Deleting the old copy deletes {changes.count === 1 ? "it" : "them"} too.
+          </>
+        ),
+        confirmLabel: `Delete with ${changes.count} changed file${changes.count === 1 ? "" : "s"}`,
+        destructive: true,
+      });
+      if (!sure) return null;
+      changedFilesConfirmed = changes.count;
+    }
   }
   try {
     const next = await api.cleanup(
-      choice === "delete" ? { moveId: record.moveId, choice: "delete" }
+      choice === "delete" ? { moveId: record.moveId, choice: "delete", ...(changedFilesConfirmed ? { changedFilesConfirmed } : {}) }
         : choice === "keep" ? { moveId: record.moveId, choice: "keep" }
           : { moveId: record.moveId, choice: "remind", remindInMs: choice.remindInMs },
     );

@@ -1262,6 +1262,7 @@ import type { ProjectDataProblem, ProjectDataRestoreResult, ProjectDataStatus, P
 import type {
   ProjectMoveAttention,
   ProjectMoveCleanupArgs,
+  ProjectMoveOldCopyChanges,
   ProjectMovePreflight,
   ProjectMoveProgress,
   ProjectMoveRecord,
@@ -1684,6 +1685,8 @@ declare global {
         status: (projectRoot: string) => Promise<ProjectMoveRecord | null>;
         attention: () => Promise<ProjectMoveAttention>;
         cleanup: (args: ProjectMoveCleanupArgs) => Promise<ProjectMoveRecord>;
+        /** Files in a kept original written after the move. Optional: an older preload lacks it. */
+        oldCopyChanges?: (moveId: string) => Promise<ProjectMoveOldCopyChanges>;
         reveal: (args: { moveId: string; which: "original" | "moved" }) => Promise<void>;
         chooseFolder: (defaultPath?: string) => Promise<string | null>;
         onProgress: (cb: (progress: ProjectMoveProgress) => void) => () => void;

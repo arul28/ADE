@@ -54,6 +54,7 @@ import { resolveAppVersionFromArgv, resolveUpdateTrackFromArgv, type UpdateTrack
 import type {
   ProjectMoveAttention,
   ProjectMoveCleanupArgs,
+  ProjectMoveOldCopyChanges,
   ProjectMovePreflight,
   ProjectMoveProgress,
   ProjectMoveRecord,
@@ -6552,6 +6553,8 @@ const adeBridge = {
       ipcRenderer.invoke(IPC.projectMoveStatus, { projectRoot }),
     attention: (): Promise<ProjectMoveAttention> => ipcRenderer.invoke(IPC.projectMoveAttention),
     cleanup: (args: ProjectMoveCleanupArgs): Promise<ProjectMoveRecord> => ipcRenderer.invoke(IPC.projectMoveCleanup, args),
+    oldCopyChanges: (moveId: string): Promise<ProjectMoveOldCopyChanges> =>
+      ipcRenderer.invoke(IPC.projectMoveOldCopyChanges, { moveId }),
     reveal: (args: { moveId: string; which: "original" | "moved" }): Promise<void> =>
       ipcRenderer.invoke(IPC.projectMoveReveal, args),
     chooseFolder: (defaultPath?: string): Promise<string | null> =>
