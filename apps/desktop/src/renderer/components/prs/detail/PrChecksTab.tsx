@@ -571,9 +571,10 @@ export function PrChecksTab({
     void fetchChecksGraphOnce(key, () => fetchWorkflowGraph({ prId: pr.id }))
       .then((value) => {
         if (requestTokenRef.current !== token) return;
-        // Read under an account that is no longer signed in: not kept.
-        if (generation !== checksGraphCacheGeneration()) return;
-        writeChecksGraphCache(key, value);
+        // Read under an account that is no longer signed in: not kept. It is
+        // still shown: a tab that outlives the change is this computer's (a
+        // tab of another machine remounts on it), and its read must end.
+        if (generation === checksGraphCacheGeneration()) writeChecksGraphCache(key, value);
         if (recordsGovernorEvidence) noteGithubReadSuccess();
         setGraphState({ key, status: "resolved", serviceGraph: value });
       })
