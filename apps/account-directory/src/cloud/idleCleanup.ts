@@ -358,7 +358,7 @@ async function sendStepEmail(
     return "failed" as const;
   });
   if (result === "failed") {
-    reportCloudFailure("cloud.idle_cleanup_email_failed", { instanceId: computer.instance_id, kind });
+    reportCloudFailure("cloud.idle_cleanup_email_failed", { instanceId: computer.instance_id, email: kind });
     await logStep(env, computer, "failed", `email_${kind}`, now);
     captureCloudIdleCleanup(env, waitUntil, account.user_id, { step: "failed", plan: planIdOf(account), reason: "email_failed" }, computer.instance_id, now);
   }

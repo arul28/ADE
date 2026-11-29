@@ -387,13 +387,14 @@ export type AccountRow = {
   updated_at: number;
 };
 
+/** One JSON log line. `kind` is the event: written last, so a `kind` in `meta` never hides it (name such a field otherwise). */
 export function logCloud(event: string, meta: Record<string, unknown> = {}): void {
-  console.log(JSON.stringify({ ts: new Date().toISOString(), svc: "ade-account-directory", kind: event, ...meta }));
+  console.log(JSON.stringify({ ts: new Date().toISOString(), svc: "ade-account-directory", ...meta, kind: event }));
 }
 
 /** `logCloud` at warn: something an owner should see in the Worker's logs. */
 export function warnCloud(event: string, meta: Record<string, unknown> = {}): void {
-  console.warn(JSON.stringify({ ts: new Date().toISOString(), svc: "ade-account-directory", kind: event, level: "warn", ...meta }));
+  console.warn(JSON.stringify({ ts: new Date().toISOString(), svc: "ade-account-directory", level: "warn", ...meta, kind: event }));
 }
 
 /** Requests one account may make in a minute, per bucket (`takeRequest`). */
@@ -538,7 +539,7 @@ export async function reportCloudAbuse(env: CloudDb, kind: string, userId: strin
     await env.DB.prepare("insert into cloud_abuse_events (user_id, kind, detail_json, created_at) values (?, ?, ?, ?)")
       .bind(userId, kind, JSON.stringify(detail), now).run();
   } catch (error) {
-    reportCloudFailure("cloud.abuse_event_write_failed", { kind, message: error instanceof Error ? error.message : "unknown" });
+    reportCloudFailure("cloud.abuse_event_write_failed", { abuse: kind, message: error instanceof Error ? error.message : "unknown" });
   }
 }
 

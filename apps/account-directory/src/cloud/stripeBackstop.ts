@@ -165,7 +165,7 @@ export async function runStripeBackstop(env: CloudEnv, now: number, waitUntil: C
       break;
     }
     const look = lookAt(env, row, now, waitUntil).catch((error: unknown) => {
-      reportCloudFailure("cloud.stripe_backstop_failed", { userId: row.user_id, kind: row.kind, message: error instanceof Error ? error.message : "unknown" });
+      reportCloudFailure("cloud.stripe_backstop_failed", { userId: row.user_id, look: row.kind, message: error instanceof Error ? error.message : "unknown" });
     });
     if (!await settlesWithin(look, left)) {
       // Its Stripe calls are slow: it finishes on its own, never cut halfway through its apply, and the run ends here.
@@ -200,7 +200,7 @@ async function lookAt(env: CloudEnv, row: Candidate, now: number, waitUntil: Clo
     const wait = Math.min(RETRY_MS * 2 ** Math.min(row.failures, 10), RETRY_MAX_MS);
     await env.DB.prepare("update cloud_stripe_backstop set failures = failures + 1, next_check_at = ?, checkout_at = case when ? then ? else checkout_at end where user_id = ?")
       .bind(now + wait, row.kind === "checkout" ? 1 : 0, now, row.user_id).run();
-    reportCloudFailure(`cloud.stripe_backstop_${stage.now}_failed`, { userId: row.user_id, kind: row.kind, status: error instanceof StripeRequestError ? error.status : 0, message: error instanceof Error ? error.message : "unknown" });
+    reportCloudFailure(`cloud.stripe_backstop_${stage.now}_failed`, { userId: row.user_id, look: row.kind, status: error instanceof StripeRequestError ? error.status : 0, message: error instanceof Error ? error.message : "unknown" });
   }
 }
 
@@ -254,9 +254,9 @@ async function inspect(env: CloudEnv, row: Candidate, now: number, waitUntil: Cl
   const after = await storedAccount(env, row.user_id);
   const changed = after && changesOf(before, after);
   if (changed) {
-    logCloud("cloud.stripe_backstop_applied", { userId: row.user_id, kind: row.kind, changed });
+    logCloud("cloud.stripe_backstop_applied", { userId: row.user_id, look: row.kind, changed });
     // A lost Stripe event, counted where the owner sees how often it happens.
-    reportCloudFailure("cloud.stripe_event_missed", { userId: row.user_id, kind: row.kind, fields: Object.keys(changed).join(",") });
+    reportCloudFailure("cloud.stripe_event_missed", { userId: row.user_id, look: row.kind, fields: Object.keys(changed).join(",") });
   }
   // Looked at again later, less often the longer ago it started; out of scope once it holds.
   await release(env, row.user_id, now + (after?.stripe_status === "past_due" ? PAST_DUE_LOOK_MS : Math.max(RETRY_MS, now - row.since)));
