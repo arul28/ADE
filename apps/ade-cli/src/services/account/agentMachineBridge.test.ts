@@ -85,6 +85,8 @@ vi.mock("./pairedRemoteConnector", async () => {
       const toServer = new PassThrough();
       const toClient = new PassThrough();
       const studio = args.target.pairedMachine?.machineKey === "machine-studio";
+      // "Old brain" predates the check of `expectedRepository`; the others run a call only in a checkout they prove.
+      const olderBrain = args.target.pairedMachine?.machineKey === "machine-old";
       startJsonRpcServer(async (request) => {
         const method = String(request.method ?? "");
         const params = (request.params ?? {}) as Record<string, unknown>;
@@ -95,6 +97,7 @@ vi.mock("./pairedRemoteConnector", async () => {
               projects: true,
               agentRemoteCallers: true,
               ...(target.externalWakeNotices ? { externalWakeNotices: true } : {}),
+              ...(olderBrain ? {} : { expectedRepositoryCheck: true }),
             },
           };
         }
@@ -170,9 +173,10 @@ describe("agent machine bridge", () => {
   // `daex chat send <session> --machine "Mac mini"` from a checkout whose origin reads the
   // renamed address, while the Mac's checkout still reads the old one.
   it.each([
-    { label: "the renamed address finds the Mac's checkout of the old one", originUrl: "git@github.com:example/renamed.git", found: true },
-    { label: "a fork with the same name does not", originUrl: "git@github.com:someone/repo.git", found: false },
-  ])("finds a machine's copy of a renamed repository: $label", async ({ originUrl, found }) => {
+    { label: "the renamed address finds the Mac's checkout of the old one, and names the repository it means", machine: "Mac mini", originUrl: "git@github.com:example/renamed.git", found: true },
+    { label: "an older brain that can't prove it gets no checkout under another address", machine: "Old brain", originUrl: "git@github.com:example/renamed.git", found: false },
+    { label: "a fork with the same name does not", machine: "Mac mini", originUrl: "git@github.com:someone/repo.git", found: false },
+  ])("finds a machine's copy of a renamed repository: $label", async ({ machine, originUrl, found }) => {
     const { createAgentMachineBridge } = await import("./agentMachineBridge");
     const renamed: AccountProjectView = {
       id: "ap_1", host: "github.com", repoId: 42, repoKey: "repo:github.com/example/renamed", owner: "example", name: "renamed",
@@ -182,7 +186,7 @@ describe("agent machine bridge", () => {
     const bridge = createAgentMachineBridge({ appVersion: "test", projectRoots: () => [], accountProjects: () => [renamed] });
     target.received.length = 0;
     const call = bridge.call({
-      machine: "Mac mini",
+      machine,
       scope: { kind: "repo", originUrl },
       method: "ade/actions/call",
       params: { name: "run_ade_action", arguments: { domain: "chat", action: "sendMessage", args: {} } },
@@ -190,7 +194,10 @@ describe("agent machine bridge", () => {
     });
     if (found) {
       await call;
-      expect(target.received.find((entry) => entry.method === "ade/actions/call")?.params.projectId).toBe("project-b");
+      const sent = target.received.find((entry) => entry.method === "ade/actions/call")?.params;
+      expect(sent?.projectId).toBe("project-b");
+      // The Mac runs it only if its own proof says that checkout is this repository.
+      expect(sent?.expectedRepository).toBe("repo:github.com/example/renamed");
     } else {
       await expect(call).rejects.toThrow(/doesn't have this repository/);
       expect(target.received.some((entry) => entry.method === "ade/actions/call")).toBe(false);

@@ -33329,7 +33329,7 @@ async function runServe(
       api: accountCloudApi,
       machineKey: thisMachineKey,
       logger: headlessProjectLogger,
-      accountProjects: () => accountProjectsOnThisComputer(brainAccountUserId()),
+      provedRepositoryKeys: (own) => repositoryKeysOnThisComputer(own, brainAccountUserId()).read,
     }));
   }
   if (bootLaunchEnv) {
@@ -33648,6 +33648,7 @@ async function runServe(
   const createHandler = (context?: { peerDeviceId: string | null; peerDeviceName?: string | null }) =>
     withLinkSummary(withRemoteUseNoted(context?.peerDeviceId ?? null, createMultiProjectRpcRequestHandler({
       holdCloudWork,
+      getAccountUserId: brainAccountUserId,
       remoteProviderSignIn,
       pushCloudWork: holdCloudWork
         ? async ({ check, message }: { check: boolean; message?: string | null }) => {

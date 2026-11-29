@@ -4797,6 +4797,7 @@ describe("calls from another machine's agents", () => {
       peerDeviceId: options.peerDeviceId,
       agentMachineBridge: { call: vi.fn(), listMachines: vi.fn() },
       crossScopeChats: options.crossScopeChats ?? null,
+      getAccountUserId: () => "user-1",
     });
     const init = handler({
       jsonrpc: "2.0",
@@ -4817,6 +4818,54 @@ describe("calls from another machine's agents", () => {
     });
     return { handler, init, runtime, readTranscript, project };
   }
+
+  // acme/project became acme/renamed (id 42). A caller that picked this checkout
+  // under another address of its repository names the one it means; this
+  // machine runs the call only when its own GitHub lookup proves the checkout's
+  // address is that repository. A new repository (id 77) can take the old name.
+  it.each([
+    { label: "the checkout's own address", lookups: {}, expected: "repo:github.com/acme/project", runs: true },
+    { label: "an earlier address this machine proved for the repository", lookups: { OLD: 42, NEW: 42 }, expected: "repo:github.com/acme/renamed", runs: true },
+    { label: "an old address a new repository took", lookups: { OLD: 77 }, expected: "repo:github.com/acme/renamed", runs: false },
+  ])("runs a call naming the repository it means only in a checkout this machine proves is that repository: $label", async ({ lookups, expected, runs }) => {
+    const OLD = "repo:github.com/acme/project";
+    const NEW = "repo:github.com/acme/renamed";
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "ade-expected-repo-"));
+    const found = (repoId: number) => ({ status: "found", repoId, checkedAt: Date.now() - 60_000, foundAt: Date.now() - 60_000, failures: 0, nextAt: Date.now() + 3_600_000 });
+    const keyOf: Record<string, string> = { OLD, NEW };
+    fs.writeFileSync(path.join(home, "account-projects.json"), JSON.stringify({
+      version: 1, userId: "user-1", cursor: 1,
+      projects: { ap_1: { id: "ap_1", host: "github.com", repoId: 42, repoKey: NEW, owner: "acme", name: "renamed", defaultBranch: null, addedAt: 0, removedAt: null, mergedInto: null, aliases: [OLD, NEW], copies: [] } },
+      firstFill: null, fills: {}, published: null, publishFailures: null, mainCheckouts: [],
+      repoLookups: Object.fromEntries(Object.entries(lookups).map(([name, id]) => [keyOf[name]!, found(id)])),
+    }));
+    vi.stubEnv("ADE_HOME", home);
+    const remote = makeTarget({ peerDeviceId: "device-a" });
+    try {
+      fs.mkdirSync(path.join(remote.project.rootPath, ".git"), { recursive: true });
+      fs.writeFileSync(path.join(remote.project.rootPath, ".git", "config"), "[remote \"origin\"]\n\turl = https://github.com/acme/project.git\n");
+      await remote.init;
+      const call = remote.handler({
+        jsonrpc: "2.0",
+        id: 1,
+        method: "ade/actions/call",
+        params: {
+          projectId: remote.project.projectId,
+          remoteCaller: { chatSessionId: "chat-1" },
+          expectedRepository: expected,
+          name: "run_ade_action",
+          arguments: { domain: "chat", action: "readTranscript", args: { sessionId: "target-chat" } },
+        },
+      });
+      if (runs) await call;
+      else await expect(call).rejects.toMatchObject({ code: JsonRpcErrorCode.invalidParams });
+      expect(remote.runtime.agentChatService.getChatTranscript).toHaveBeenCalledTimes(runs ? 1 : 0);
+    } finally {
+      remote.handler.dispose();
+      vi.unstubAllEnvs();
+      fs.rmSync(home, { recursive: true, force: true });
+    }
+  });
 
   it("attributes each call to its own chat on the paired machine, and ignores the claim from anyone else", async () => {
     const remote = makeTarget({ peerDeviceId: "device-a" });

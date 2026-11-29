@@ -32,6 +32,7 @@ import {
 import type { ContainmentPlatform } from "../../../../desktop/src/shared/pathCase";
 import {
   REMOTE_CALLER_PARAM,
+  EXPECTED_REPOSITORY_PARAM,
   agentCallerInitializeParams,
   type RemoteCallerClaim,
 } from "../../../../desktop/src/shared/runtimeClientNames";
@@ -245,15 +246,25 @@ export function createAgentMachineBridge(options: AgentMachineBridgeOptions) {
     rootPath: record.rootPath,
   });
 
-  /** A checkout there of the repository `origin` names, under any of its addresses. */
-  const holdsRepository = (record: RemoteProjectRecord, origin: string): boolean =>
-    sameRepository(peerGitRemoteIdentity(record.gitOriginUrl), origin, options.accountProjects?.() ?? null);
+  /**
+   * A checkout there of the repository `origin` names: the same address, or,
+   * with `aliases` (a machine that checks `EXPECTED_REPOSITORY_PARAM` itself),
+   * another address of it in the account's list (a rename). The machine then
+   * runs the call only when its own proof agrees.
+   */
+  const holdsRepositoryVia = (record: RemoteProjectRecord, origin: string, aliases: boolean): boolean => {
+    const theirs = peerGitRemoteIdentity(record.gitOriginUrl);
+    if (theirs === origin) return true;
+    return aliases && sameRepository(theirs, origin, options.accountProjects?.() ?? null);
+  };
 
   const resolveProject = (
     machine: AdeAccountMachine,
     records: RemoteProjectRecord[],
     scope: MachineCallScope,
+    aliases = false,
   ): RemoteProjectRecord => {
+    const holdsRepository = (record: RemoteProjectRecord, origin: string) => holdsRepositoryVia(record, origin, aliases);
     if (scope.kind === "anyProject") {
       const origin = scope.originUrl ? peerGitRemoteIdentity(scope.originUrl) : null;
       const sameRepo = origin
@@ -390,10 +401,11 @@ export function createAgentMachineBridge(options: AgentMachineBridgeOptions) {
     picked: RemoteProjectRecord,
     origin: string | null,
     caller: RemoteCallerClaim,
+    aliases: boolean,
   ): Promise<RemoteProjectRecord> => {
     const chat = caller.chatSessionId;
     if (!origin || !chat) return picked;
-    const candidates = records.filter((record) => record.exists !== false && holdsRepository(record, origin));
+    const candidates = records.filter((record) => record.exists !== false && holdsRepositoryVia(record, origin, aliases));
     if (candidates.length < 2) return picked;
     const key = `${machine.machineKey}\u0000${origin}\u0000${chat}`;
     const kept = candidates.find((record) => record.projectId === checkoutPicks.get(key));
@@ -452,6 +464,9 @@ export function createAgentMachineBridge(options: AgentMachineBridgeOptions) {
     }
     let project: RemoteProjectRecord | null = null;
     let records: RemoteProjectRecord[] = [];
+    // A checkout under another address of the repository is picked only on a
+    // machine that proves it itself before running the call.
+    const aliases = entry.capabilities?.expectedRepositoryCheck === true;
     if (PROJECT_SCOPED_METHODS.has(method)) {
       if (input.scope.kind === "personal" || input.scope.kind === "machine") {
         throw new Error(`${method} runs in a project; pass --project, or use --personal commands.`);
@@ -466,7 +481,7 @@ export function createAgentMachineBridge(options: AgentMachineBridgeOptions) {
         MACHINE_CLONE_TIMEOUT_MS,
       );
       try {
-        project = resolveProject(machine, records, input.scope);
+        project = resolveProject(machine, records, input.scope, aliases);
         // An explicit --clone of a checkout an earlier agent clone left hidden
         // from the machine's project list: the same call lists it.
         if (input.clone && input.scope.kind === "repo" && project.catalogVisibility === "system") {
@@ -481,12 +496,12 @@ export function createAgentMachineBridge(options: AgentMachineBridgeOptions) {
         // A project opened there in the last minute is not in the cache yet.
         records = await pool.listProjects(entry, true);
         try {
-          project = resolveProject(machine, records, input.scope);
+          project = resolveProject(machine, records, input.scope, aliases);
         } catch {
           if (!input.clone || input.scope.kind !== "repo") throw error;
           await setUpThere();
           records = await pool.listProjects(entry, true);
-          project = resolveProject(machine, records, input.scope);
+          project = resolveProject(machine, records, input.scope, aliases);
         }
       }
     }
@@ -500,10 +515,20 @@ export function createAgentMachineBridge(options: AgentMachineBridgeOptions) {
       ...(input.caller.turnId ? { turnId: input.caller.turnId } : {}),
     } satisfies RemoteCallerClaim;
     if (project && input.scope.kind === "repo") {
-      project = await preferCheckoutWithCopy(machine, entry, records, project, peerGitRemoteIdentity(input.scope.originUrl), callerClaim);
+      project = await preferCheckoutWithCopy(machine, entry, records, project, peerGitRemoteIdentity(input.scope.originUrl), callerClaim, aliases);
     }
     if (project) params.projectId = project.projectId;
     else delete params.projectId;
+    // Picked under another address of the caller's repository: the machine
+    // there runs it only if its own proof says that checkout is that repository.
+    const callerOrigin = input.scope.kind === "repo" || input.scope.kind === "anyProject" ? input.scope.originUrl : null;
+    const callerIdentity = callerOrigin ? peerGitRemoteIdentity(callerOrigin) : null;
+    if (project && callerIdentity && peerGitRemoteIdentity(project.gitOriginUrl) !== callerIdentity
+      && sameRepository(peerGitRemoteIdentity(project.gitOriginUrl), callerIdentity, options.accountProjects?.() ?? null)) {
+      params[EXPECTED_REPOSITORY_PARAM] = `repo:${callerIdentity}`;
+    } else {
+      delete params[EXPECTED_REPOSITORY_PARAM];
+    }
     params[REMOTE_CALLER_PARAM] = {
       ...callerClaim,
       // Only on a request that starts the caller's own child: the target keeps
