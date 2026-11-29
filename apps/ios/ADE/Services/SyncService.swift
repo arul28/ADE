@@ -3042,11 +3042,19 @@ func syncShouldRestoreProjectRoute(
 /// Restore a work-chat pane only when it belongs to the same still-valid
 /// project route. Keeping this decision beside the project marker prevents a
 /// stale session id from being opened under a different active project.
+///
+/// The restore opens the chat on the machine the app reconnects to. A chat that
+/// lives on another machine (a DAEX Cloud computer's chat opened from another
+/// focused machine) would be read from the wrong one and show as deleted, so it
+/// is not restored. A marker from before the machine was saved has none and
+/// keeps the old behavior.
 func syncRestoredWorkSessionId(
   savedSessionId: String?,
   savedProjectId: String?,
   activeProjectId: String?,
   savedAt: Date?,
+  savedMachineKey: String? = nil,
+  launchMachineKey: String? = nil,
   now: Date = Date()
 ) -> String? {
   guard syncShouldRestoreProjectRoute(
@@ -3055,6 +3063,9 @@ func syncRestoredWorkSessionId(
     savedAt: savedAt,
     now: now
   ) else { return nil }
+  let trim = { (key: String?) in key?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "" }
+  let owner = trim(savedMachineKey)
+  if !owner.isEmpty, owner != trim(launchMachineKey) { return nil }
   let sessionId = savedSessionId?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
   return sessionId.isEmpty ? nil : sessionId
 }
@@ -4935,6 +4946,8 @@ final class SyncService: ObservableObject {
   private let lastProjectRouteIdKey = "ade.sync.lastProjectRoute.projectId"
   private let lastProjectRouteSavedAtKey = "ade.sync.lastProjectRoute.savedAt"
   private let lastProjectRouteWorkSessionIdKey = "ade.sync.lastProjectRoute.workSessionId"
+  /// The machine that open chat lives on, so a launch restores it only there.
+  private let lastProjectRouteWorkSessionMachineKey = "ade.sync.lastProjectRoute.workSessionMachine"
   private let activeProjectIdKey = "ade.sync.activeProjectId"
   private let activeProjectRootPathKey = "ade.sync.activeProjectRootPath"
   private let activeProjectHostIdentityKey = "ade.sync.activeProjectHostIdentity"
@@ -5626,6 +5639,7 @@ final class SyncService: ObservableObject {
       defaults.removeObject(forKey: lastProjectRouteIdKey)
       defaults.removeObject(forKey: lastProjectRouteSavedAtKey)
       defaults.removeObject(forKey: lastProjectRouteWorkSessionIdKey)
+      defaults.removeObject(forKey: lastProjectRouteWorkSessionMachineKey)
       return
     }
     defaults.set(activeProjectId, forKey: lastProjectRouteIdKey)
@@ -5640,11 +5654,19 @@ final class SyncService: ObservableObject {
 
   /// Persist the open Work chat as part of the recent project route. The
   /// session id is an opaque local navigation key; no transcript or prompt
-  /// content enters preferences.
-  func persistOpenWorkSessionRoute(sessionId: String) {
+  /// content enters preferences. `machineKey` is the chat's own machine when it
+  /// is not the focused one (another computer's chat); the launch restore
+  /// reopens the chat only when it reconnects to that machine.
+  func persistOpenWorkSessionRoute(sessionId: String, machineKey: String? = nil) {
     let trimmed = sessionId.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !trimmed.isEmpty, !projectHubPresented, activeProjectId != nil else { return }
-    UserDefaults.standard.set(trimmed, forKey: lastProjectRouteWorkSessionIdKey)
+    let defaults = UserDefaults.standard
+    defaults.set(trimmed, forKey: lastProjectRouteWorkSessionIdKey)
+    if let owner = syncNonEmpty(machineKey) ?? focusedMachineKey {
+      defaults.set(owner, forKey: lastProjectRouteWorkSessionMachineKey)
+    } else {
+      defaults.removeObject(forKey: lastProjectRouteWorkSessionMachineKey)
+    }
     persistProjectRouteMarker()
   }
 
@@ -5652,6 +5674,7 @@ final class SyncService: ObservableObject {
   /// process reclaim must not reopen a pane the user explicitly closed.
   func clearOpenWorkSessionRoute() {
     UserDefaults.standard.removeObject(forKey: lastProjectRouteWorkSessionIdKey)
+    UserDefaults.standard.removeObject(forKey: lastProjectRouteWorkSessionMachineKey)
     persistProjectRouteMarker()
   }
 
@@ -7364,6 +7387,7 @@ final class SyncService: ObservableObject {
       // A pane belongs to the old project. Callers that intentionally open a
       // chat after the switch record the new session once activation lands.
       UserDefaults.standard.removeObject(forKey: lastProjectRouteWorkSessionIdKey)
+      UserDefaults.standard.removeObject(forKey: lastProjectRouteWorkSessionMachineKey)
     }
     activeProjectId = projectId
     activeProjectRootPath = nextRootPath
@@ -7700,6 +7724,9 @@ final class SyncService: ObservableObject {
     let savedProjectRouteWorkSessionId = UserDefaults.standard.string(
       forKey: lastProjectRouteWorkSessionIdKey
     )
+    let savedProjectRouteWorkSessionMachine = UserDefaults.standard.string(
+      forKey: lastProjectRouteWorkSessionMachineKey
+    )
     activeProjectId = UserDefaults.standard.string(forKey: activeProjectIdKey)
     activeProjectRootPath = normalizedProjectRoot(UserDefaults.standard.string(forKey: activeProjectRootPathKey))
     activeProjectHostIdentity = UserDefaults.standard.string(forKey: activeProjectHostIdentityKey)
@@ -7739,12 +7766,19 @@ final class SyncService: ObservableObject {
         savedSessionId: savedProjectRouteWorkSessionId,
         savedProjectId: savedProjectRouteId,
         activeProjectId: activeProjectId,
-        savedAt: savedProjectRouteAt
+        savedAt: savedProjectRouteAt,
+        savedMachineKey: savedProjectRouteWorkSessionMachine,
+        launchMachineKey: focusedMachineKey
       ) {
         requestedWorkSessionNavigation = WorkSessionNavigationRequest(
           sessionId: restoredSessionId
         )
         persistOpenWorkSessionRoute(sessionId: restoredSessionId)
+      } else {
+        // A chat of another machine (or a stale one) is not reopened, so its
+        // marker goes too: the next launch must not try it again.
+        UserDefaults.standard.removeObject(forKey: lastProjectRouteWorkSessionIdKey)
+        UserDefaults.standard.removeObject(forKey: lastProjectRouteWorkSessionMachineKey)
       }
     }
     pendingOperationCount = loadPendingOperations().count
@@ -11822,6 +11856,7 @@ final class SyncService: ObservableObject {
     UserDefaults.standard.removeObject(forKey: lastProjectRouteIdKey)
     UserDefaults.standard.removeObject(forKey: lastProjectRouteSavedAtKey)
     UserDefaults.standard.removeObject(forKey: lastProjectRouteWorkSessionIdKey)
+    UserDefaults.standard.removeObject(forKey: lastProjectRouteWorkSessionMachineKey)
     refreshProjectCatalog()
     refreshActiveSessionsAndSnapshot()
     reloadRosterForActiveHost()
