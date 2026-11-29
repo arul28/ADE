@@ -140,7 +140,8 @@ struct WorkFreeModelGroup: Identifiable, Equatable {
   let models: [WorkModelOption]
 }
 
-/// Every free model in the catalog, grouped by source in first-seen order.
+/// Every free model in the catalog, grouped by source: DAEX Free Models
+/// first, the rest in first-seen order.
 ///
 /// The ADE Free Models come from the account, not from a machine: their rows
 /// show only while `adeFree` lists them, says they are available and was not
@@ -182,7 +183,9 @@ func workFreeModelGroups(
       add(option, WorkFreeModelEntry(source: workAdeFreeModelsSource, badge: .adSupported))
     }
   }
-  return order.map { WorkFreeModelGroup(source: $0, label: workFreeModelSourceLabel($0), models: bySource[$0] ?? []) }
+  // DAEX Free Models lead whenever the account offers them (the desktop's order).
+  let ordered = order.filter { $0 == workAdeFreeModelsSource } + order.filter { $0 != workAdeFreeModelsSource }
+  return ordered.map { WorkFreeModelGroup(source: $0, label: workFreeModelSourceLabel($0), models: bySource[$0] ?? []) }
 }
 
 /// ADE Cloud's own free marking of its models, by model id.

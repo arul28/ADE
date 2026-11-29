@@ -23,8 +23,10 @@ import {
   parseDynamicDroidModelRef,
   type ProviderFamily,
 } from "../../../shared/modelRegistry";
+import { ADE_FREE_OPENCODE_PROVIDER_ID } from "../../../shared/adeFreeModels";
 import { lobeProviderIconSrc } from "../../lib/lobeProviderIconSrc";
 import { cn } from "../ui/cn";
+import { adeWordmarkSrc } from "../ui/AdeWordmark";
 import droidMarkSrc from "../../assets/provider-logos/droid.svg";
 import piMarkSrc from "../../assets/provider-logos/pi.svg";
 import museMarkSrc from "@lobehub/icons-static-svg/icons/meta-color.svg";
@@ -147,6 +149,45 @@ export function DevinMark({ size = 15, className }: LogoProps) {
   );
 }
 
+/**
+ * The round DAEX mark: the white "æ" glyph on the app icon's violet, as a
+ * disc. The glyph is the dark-theme wordmark picture (`logo.png`, white with
+ * alpha) used as a mask, so no new asset; the violet is the icon's own and
+ * stays the same on every theme, as an app icon does. Stays a plain styled
+ * span so the composer chip's static markup carries it too.
+ */
+export function DaexRoundMark({ size = 16, className }: LogoProps) {
+  const mask = `url("${adeWordmarkSrc("dark")}")`;
+  return (
+    <span
+      aria-hidden
+      data-daex-mark
+      className={cn("relative inline-block shrink-0 rounded-full", className)}
+      style={{
+        width: size,
+        height: size,
+        background: "radial-gradient(circle at 30% 22%, #7c3aed 0%, #4c1d95 72%)",
+        boxShadow: "inset 0 0 0 0.5px rgba(255, 255, 255, 0.18)",
+      }}
+    >
+      <span
+        className="absolute inset-0"
+        style={{
+          backgroundColor: "#fff",
+          WebkitMaskImage: mask,
+          WebkitMaskSize: "64% auto",
+          WebkitMaskRepeat: "no-repeat",
+          WebkitMaskPosition: "50% 54%",
+          maskImage: mask,
+          maskSize: "64% auto",
+          maskRepeat: "no-repeat",
+          maskPosition: "50% 54%",
+        }}
+      />
+    </span>
+  );
+}
+
 function CursorSubscriptionModelMark({ providerModelId, size, className }: { providerModelId: string; size: number; className?: string }) {
   const s = providerModelId.trim().toLowerCase();
   const c = lobeMarkClass(className);
@@ -249,6 +290,9 @@ export function ProviderLogo({
     case "opencode":
     case "opencode-go":
       return <OpenCode.Avatar size={size} className={c} />;
+    // DAEX Free Models' OpenCode provider (`shared/adeFreeModels.ts`).
+    case ADE_FREE_OPENCODE_PROVIDER_ID:
+      return <DaexRoundMark size={size} className={className} />;
     case "xai":
       return <XAI.Avatar size={size} className={c} />;
     case "grok":

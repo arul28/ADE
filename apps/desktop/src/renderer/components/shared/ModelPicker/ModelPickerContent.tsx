@@ -61,7 +61,7 @@ import { CustomPickerPane } from "./CustomPickerPane";
 import { FreeModelsEmptyState } from "./FreeModelsEmptyState";
 import { useFreeModelsStatus } from "./useFreeModelsStatus";
 import { freeModelEntry, freeModelSourceLabel, isFreeModel } from "../../../../shared/freeModels";
-import { isAdeFreeModelId } from "../../../../shared/adeFreeModels";
+import { ADE_FREE_MODELS_SOURCE_ID, ADE_FREE_OPENCODE_PROVIDER_ID, isAdeFreeModelId } from "../../../../shared/adeFreeModels";
 import { useSmartBalanceProviders } from "../../settings/providers/accounts/useProviderInstances";
 import { isImeComposing } from "../../../lib/imeComposition";
 
@@ -709,7 +709,10 @@ export const ModelPickerContent = memo(function ModelPickerContent({
         if (existing) existing.models.push(model);
         else bySource.set(key, { key, label: freeModelSourceLabel(source), models: [model], hasAvailable: true });
       }
-      return [...bySource.values()];
+      // DAEX Free Models lead (and so open selected) whenever the account
+      // offers them; otherwise their tab is absent and the order is unchanged.
+      const adeFreeKey = `free:${ADE_FREE_MODELS_SOURCE_ID}`;
+      return [...bySource.values()].sort((a, b) => Number(b.key === adeFreeKey) - Number(a.key === adeFreeKey));
     }
     if (!activeProviderFamily) return [];
     const byKey = new Map<string, { key: string; label: string; models: ModelDescriptor[]; hasAvailable: boolean }>();
@@ -1506,7 +1509,9 @@ const ProviderTabLogo = memo(function ProviderTabLogo({
   tabKey: string;
   model: ModelDescriptor | undefined;
 }) {
-  // A free-model source mixes makers too.
+  // A free-model source mixes makers too, so it wears its host's mark.
+  if (tabKey === `free:${ADE_FREE_MODELS_SOURCE_ID}`) return <ProviderLogo family={ADE_FREE_OPENCODE_PROVIDER_ID} size={12} className="shrink-0" />;
+  if (tabKey === "free:opencode-zen") return <ProviderLogo family="opencode" size={12} className="shrink-0" />;
   if (!model || /(^|[:/])other$/i.test(tabKey) || tabKey.startsWith("free:")) return null;
   if (isPiRoutedModel(model) && model.piProviderId) {
     return <ProviderLogo family={model.piProviderId} size={12} className="shrink-0" />;

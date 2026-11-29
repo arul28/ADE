@@ -1,0 +1,120 @@
+/*
+ * The DAEX Free Models consent sheet (AdeFreeModelsConsentDialog.tsx).
+ * One bold moment: the round DAEX mark under a faint violet glow. The rest is
+ * a quiet list; each point's colour says what kind of fact it is, as the
+ * release notes' section marks do (ads in the DAEX violet, data in amber, the
+ * open-chat rule in blue, where in neutral).
+ */
+
+.ade-fmc {
+  position: relative;
+  padding: 22px 22px 8px;
+  isolation: isolate;
+}
+.ade-fmc::before {
+  content: "";
+  position: absolute;
+  inset: 0 0 auto 0;
+  height: 150px;
+  z-index: -1;
+  pointer-events: none;
+  background: radial-gradient(120% 100% at 12% 0%, color-mix(in srgb, #7c3aed 28%, transparent) 0%, transparent 64%);
+}
+[data-theme="light"] .ade-fmc::before {
+  background: radial-gradient(120% 100% at 12% 0%, color-mix(in srgb, #7c3aed 11%, transparent) 0%, transparent 62%);
+}
+
+.ade-fmc-head {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+.ade-fmc-mark {
+  box-shadow:
+    0 0 0 4px color-mix(in srgb, #7c3aed 14%, transparent),
+    0 6px 18px -6px color-mix(in srgb, #4c1d95 70%, transparent);
+}
+.ade-fmc-titles { flex: 1; min-width: 0; }
+.ade-fmc-title {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 600;
+  line-height: 1.2;
+  letter-spacing: -0.012em;
+  color: var(--color-fg);
+}
+.ade-fmc-lead {
+  margin: 4px 0 0;
+  font-size: 13px;
+  line-height: 1.45;
+  color: var(--kit-text-2, var(--color-muted-fg));
+}
+.ade-fmc-head > .ade-notice-close { align-self: flex-start; margin: -6px -8px 0 0; }
+
+.ade-fmc-facts {
+  margin: 20px 0 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.ade-fmc-fact {
+  display: flex;
+  gap: 12px;
+  align-items: flex-start;
+  --fmc-tone: var(--color-muted-fg);
+}
+/* The ads point wears the DAEX violet of the mark above, on every theme. */
+.ade-fmc-fact[data-tone="ads"] { --fmc-tone: #8b5cf6; }
+[data-theme="light"] .ade-fmc-fact[data-tone="ads"] { --fmc-tone: #6d28d9; }
+.ade-fmc-fact[data-tone="data"] { --fmc-tone: var(--color-warning, #f59e0b); }
+.ade-fmc-fact[data-tone="open"] { --fmc-tone: var(--color-info, #3b82f6); }
+
+.ade-fmc-icon {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 8px;
+  color: var(--fmc-tone);
+  background: color-mix(in srgb, var(--fmc-tone) 15%, transparent);
+}
+.ade-fmc-fact[data-tone="region"] .ade-fmc-icon {
+  color: var(--kit-text-2, var(--color-muted-fg));
+  background: color-mix(in srgb, var(--color-fg) 7%, transparent);
+}
+
+.ade-fmc-text { min-width: 0; padding-top: 1px; }
+.ade-fmc-fact-lead {
+  margin: 0;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.35;
+  color: var(--color-fg);
+  text-wrap: pretty;
+}
+.ade-fmc-fact-detail {
+  margin: 2px 0 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: var(--kit-text-2, var(--color-muted-fg));
+  text-wrap: pretty;
+}
+
+.ade-fmc-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin: 5px 0 6px;
+}
+.ade-fmc-chip {
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: 11px;
+  line-height: 18px;
+  color: var(--color-fg);
+  background: color-mix(in srgb, var(--color-warning, #f59e0b) 12%, transparent);
+}

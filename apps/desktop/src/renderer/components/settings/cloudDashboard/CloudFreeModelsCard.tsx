@@ -1,5 +1,4 @@
 import { useState } from "react";
-import { Sparkle } from "@phosphor-icons/react";
 import type { CloudAccountState } from "../../../../shared/adeCloud";
 import { cloudPricingOf } from "../../../../shared/cloudAdPriceWords";
 import { BRAND } from "../../../../shared/brand";
@@ -8,6 +7,7 @@ import { setCloudFreeModelsConsent } from "../../../state/cloudAccountStore";
 import { showToast } from "../../app/toast/toastStore";
 import { askAdeFreeModelsConsent } from "../../shared/ModelPicker/AdeFreeModelsConsentDialog";
 import { SettingsToggle } from "../primitives/SettingsControls";
+import { DaexRoundMark } from "../../shared/ProviderLogos";
 
 /**
  * DAEX Free Models' own card, in the page's last region: free models in the
@@ -33,7 +33,7 @@ export function CloudFreeModelsCard({ account, onChanged }: { account: CloudAcco
   return (
     <section className="kit-card adecd-card" aria-label={`${BRAND.NAME} Free Models`}>
       <header className="kit-card-head">
-        <Sparkle size={14} />
+        <DaexRoundMark size={14} />
         {BRAND.NAME} Free Models
         <span className="adecd-grow" />
         <SettingsToggle checked={on} disabled={busy} label={`${BRAND.NAME} Free Models`} onChange={flip} />
