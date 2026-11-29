@@ -23,6 +23,14 @@ export { ownershipOfTarget } from "../../../shared/deeplinks";
 import type { SyncMobileProjectSummary } from "../../../shared/types/sync";
 import type { WebMachineEntry } from "../workspace/webWorkspaceModel";
 import { BRAND } from "../../../shared/brand";
+import {
+  openOnMachineOrSavedCopy,
+  SAVED_CHAT_MACHINE_GONE_MESSAGE,
+  SAVED_CHAT_NO_REPOSITORY_MESSAGE,
+  SAVED_CHAT_OPEN_FAILED_MESSAGE,
+  type SavedChatCopy,
+  type SavedChatRouteDependencies,
+} from "../../../shared/savedChatRoute";
 
 /** The GitHub repo a target names, when it names one. */
 function targetRepo(target: DeeplinkTarget): { owner: string; name: string } | null {
@@ -154,7 +162,9 @@ export type OwnedLinkFailureKind =
   /** The account does not hold the link's account project. */
   | "project-unknown"
   /** No computer that is online has a copy; the repository opened with no machine. */
-  | "no-copy";
+  | "no-copy"
+  /** The chat's computer was deleted from the account, and it saved no copy of the chat. */
+  | "machine-deleted";
 
 export type OwnedLinkFailure = {
   kind: OwnedLinkFailureKind;
@@ -333,6 +343,91 @@ export async function resolveOwnedLink(
       projectPath: entity === "chat" ? "/work" : "/lanes",
     },
   };
+}
+
+/** A machine that couldn't be opened at all: the chat's saved copy is tried next. */
+const MACHINE_FAILURES: ReadonlySet<OwnedLinkFailureKind> = new Set<OwnedLinkFailureKind>([
+  "machine-unknown",
+  "directory-unavailable",
+  "machine-offline",
+  "connect-failed",
+]);
+
+class MachineNotOpened extends Error {
+  constructor(readonly result: Extract<OwnedLinkResult, { ok: false }>) {
+    super(result.failure.title);
+  }
+}
+
+export type ChatLinkDeps = Pick<SavedChatRouteDependencies, "readAccount" | "computerGone"> & {
+  /** The account lists the owning machine online, so the chat opens there first. */
+  machineOnline: boolean;
+  /** The owner-aware open (`resolveOwnedLink`). */
+  openOwned(): Promise<OwnedLinkResult>;
+  /** Hand the saved copy to the app's own route; rejects when it can't. */
+  openSavedChat(copy: SavedChatCopy): Promise<void>;
+  /** A saved chats read could not answer. */
+  readFailed(): boolean;
+};
+
+/**
+ * A chat link takes the shared saved-chat route (`openOnMachineOrSavedCopy`),
+ * as Activity rows do on the desktop and the web. A machine the account
+ * doesn't list online is asked of the account first: a deleted computer's
+ * chat opens from its saved copy, and with no copy the link says the computer
+ * is gone, never that it isn't in the account. A machine that can't be
+ * reached opens the saved copy too. Never throws.
+ */
+export async function resolveChatLink(
+  target: Extract<DeeplinkTarget, { kind: "session" }>,
+  ownership: DeeplinkOwnership,
+  deps: ChatLinkDeps,
+): Promise<OwnedLinkResult> {
+  let opened: OwnedLinkResult | null = null;
+  try {
+    await openOnMachineOrSavedCopy({
+      machineKey: ownership.accountMachineKey,
+      chatId: target.sessionId,
+      checkFirst: !deps.machineOnline,
+    }, {
+      readAccount: deps.readAccount,
+      computerGone: deps.computerGone,
+      openOnMachine: async () => {
+        const result = await deps.openOwned();
+        if (!result.ok && MACHINE_FAILURES.has(result.failure.kind)) throw new MachineNotOpened(result);
+        opened = result;
+      },
+      openSavedChat: deps.openSavedChat,
+    });
+  } catch (error) {
+    const notOpened = error instanceof MachineNotOpened ? error.result : null;
+    const message = notOpened ? "" : errorText(error) || SAVED_CHAT_OPEN_FAILED_MESSAGE;
+    // The account couldn't say what it saved: the machine may be the person's
+    // own computer, deleted, with this chat saved. Neither "not in your
+    // account" nor "can't be opened" is known then.
+    if (deps.readFailed() && (notOpened?.failure.kind === "machine-unknown" || message === SAVED_CHAT_MACHINE_GONE_MESSAGE)) {
+      return {
+        ok: false,
+        failure: {
+          kind: "directory-unavailable",
+          title: `${BRAND.NAME} couldn't check the computer this link is from. Try again in a moment.`,
+          retryable: true,
+          offerComputers: false,
+        },
+      };
+    }
+    if (notOpened) return notOpened;
+    if (message === SAVED_CHAT_MACHINE_GONE_MESSAGE) {
+      return { ok: false, failure: { kind: "machine-deleted", title: message, retryable: false, offerComputers: false } };
+    }
+    return {
+      ok: false,
+      failure: { kind: "open-failed", title: message, retryable: message !== SAVED_CHAT_NO_REPOSITORY_MESSAGE, offerComputers: false },
+    };
+  }
+  // From its saved copy, the app's route opens it on the repository's ADE
+  // Cloud tab: Work is where it lands.
+  return opened ?? { ok: true, path: "/work", targetId: "", projectId: "" };
 }
 
 /**

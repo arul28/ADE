@@ -1,6 +1,8 @@
 import { peekLocalSyncStatus } from "../../lib/localSyncStatusReader";
 import { SponsoredReplySlot } from "./sponsored/SponsoredReplySlot";
 import { SponsoredDockOutlet, SponsoredOutletsContext, useNewSponsoredOutlets } from "./sponsored/sponsoredOutlets";
+import { noteFreeModelChatSend, useFreeModelViewer } from "./sponsored/useSponsoredViewer";
+import { isAdeFreeModelId } from "../../../shared/adeFreeModels";
 import { msToNextBeat } from "../../lib/workBeat";
 import { sentenceCase } from "../../lib/format";
 import { useServeRemoteBrowserCalls } from "../../lib/remoteBrowserCallHost";
@@ -128,7 +130,7 @@ import {
   nativePermissionToCliMode,
   resolveModelPermissionValue,
 } from "../../../shared/modelPermissions";
-import { providerDisplayLabel } from "../../../shared/pendingInputLabels";
+import { providerDisplayLabel, providerDisplayName } from "../../../shared/pendingInputLabels";
 import {
   PENDING_INPUT_SEND_BLOCKED_MESSAGE,
   isDismissiblePendingRequest,
@@ -420,6 +422,7 @@ import {
 } from "../../../shared/codexComposerCommands";
 import { ChatActionsDrawerPanel } from "./ChatActionsDrawerPanel";
 import { ChatAccountNote } from "./ChatAccountNote";
+import { AdeFreeModelsComposerNote } from "./AdeFreeModelsComposerNote";
 import { ChatHandoffDialogs } from "./ChatHandoffDialogs";
 import { ChatSourcesPanel } from "./ChatSourcesPanel";
 import { deriveChatSources } from "../../../shared/chatSources";
@@ -487,7 +490,10 @@ import { readAccountProjectList } from "../../state/useRepositoryCopies";
 import { useAdeCloudSignInNeed } from "./useAdeCloudSignInNeed";
 import { CloudLaneChatStatus, CloudTierRequestsAboveComposer, useCloudTierRequestCards } from "../cloudLane/CloudLaneChatCards";
 import { CloudLaneComputerDeletedBanner, cloudLaneComputerDeletedFacts } from "../cloudLane/CloudLaneComputerDeletedBanner";
-import { useCloudAccount } from "../../state/cloudAccountStore";
+import { cloudAccountNow, useCloudAccount, useCloudAccountPhonePriced } from "../../state/cloudAccountStore";
+import { readCloudPhoneStatus, useCloudPhoneHeldBy } from "../../state/cloudPhoneLive";
+import { noteCloudAdsSent, noteCloudAdsSentInChat, type CloudAdsProofTarget } from "../../state/cloudAdsSent";
+import { askCloudCliStart } from "../cloudLane/cloudCliStartNotice";
 import { useFollowLaneMoves } from "../cloudLane/useFollowLaneMoves";
 import { useChatCloudLaneJob } from "../cloudLane/cloudLaneStores";
 import { chatAccountQueueRoute } from "./chatAccountQueueRoute";
@@ -496,7 +502,7 @@ import { CloudLaneDeletingSoonBand } from "../cloudLane/CloudLaneDeletingSoonBan
 import { newerLaunchDefaults, publishLaunchDefaults, readAccountLaunchDefaults } from "./accountLaunchDefaults";
 import { AdeCloudTray, CloudSizeButton, useCloudLaneWithoutComputerForChat } from "./AdeCloudComposerParts";
 import { useChatLaneMoveSource } from "../laneMove/useChatLaneMoveSource";
-import { cloudLaneRestartBranchRef, cloudLaneRestartProblem, cloudLaneRestartTier } from "../cloudLane/CloudLaneWithoutComputer";
+import { cloudLaneRestartBranchRef, cloudLaneRestartOs, cloudLaneRestartProblem, cloudLaneRestartTier } from "../cloudLane/CloudLaneWithoutComputer";
 import type { CloudAccountState } from "../../../shared/adeCloud";
 import type { CloudLaneJobSnapshot, CloudLaneWithoutComputer } from "../../../shared/cloudLaneLife";
 import { cloudLaneStartBlock, withCloudLaneColor } from "../../../shared/cloudLaneLaunch";
@@ -532,7 +538,7 @@ import { chatQueueMachineKey, isCloudPin, savedChatComputerGone, savedChatLocati
 import { releaseHeldAttachments, releaseSentHeldAttachments } from "./heldChatAttachments";
 import { prepareDeviceHeldForSend } from "./deviceHeldSend";
 import { newClientSendId } from "../../../shared/adeCloud/chatQueue";
-import { adeCloudQueueHoldsMessage, markAdeCloudQueuedMessageDelivered, noteAdeCloudQueuedSend, peekNewComputerSize, pickNewComputerSize, useAdeCloudChatQueue } from "../../state/adeCloudChatQueue";
+import { adeCloudQueueHoldsMessage, markAdeCloudQueuedMessageDelivered, noteAdeCloudQueuedSend, peekNewComputerSize, pickNewComputerSize, useAdeCloudChatQueue, useNewComputerSize } from "../../state/adeCloudChatQueue";
 import { CloudQueuedBubbleContext, CloudQueuedMessages, draftWithPutBack } from "./CloudQueuedMessages";
 import { cloudQueueWaitLine, useCloudQueuedBubbles } from "./useCloudQueuedBubbles";
 import { chatMentionMenu } from "./chatMentionClientRows";
@@ -4566,6 +4572,7 @@ export function AgentChatPane({
   onSessionCreated,
   workDraftKind = "chat",
   onLaunchCliSession,
+  onShowChatDraft,
   onOpenShellSession,
   onImportedSession,
   onOpenExistingImportedSession,
@@ -4666,6 +4673,8 @@ export function AgentChatPane({
   onSessionCreated?: (session: AgentChatSession, options?: AgentChatSessionCreatedOptions) => void | Promise<void>;
   workDraftKind?: "chat" | "cli";
   onLaunchCliSession?: (args: WorkPtyLaunchArgs) => Promise<WorkPtyLaunchResult>;
+  /** Work's draft: switch it to a chat, keeping the prompt (Pricing v3's CLI notice, "Open as a chat"). */
+  onShowChatDraft?: () => void;
   onOpenShellSession?: (
     laneId: string,
     pin?: OpenProjectBinding | null,
@@ -7577,6 +7586,44 @@ export function AgentChatPane({
   // A subagent's transcript, or a chat ADE started under another one: nobody's to show a card in.
   const isSubagentView = subagentView != null || Boolean(selectedSession?.orchestrationParentSessionId) || selectedSession?.spawnKind === "subagent";
   const chatCloudInstanceId = chatCloudLane?.instanceId ?? null;
+  // Pricing v3: the account's cloud iPhone when this chat holds it (the brain
+  // that drives it names the chat that started it or made its latest call).
+  // Ads and the proof below follow it, on any machine. A boolean and a string
+  // from the two stores, so the pane re-renders only when the answer changes.
+  const phonePriced = useCloudAccountPhonePriced(!isSubagentView && renderedSessionId != null);
+  const heldPhoneId = useCloudPhoneHeldBy(isSubagentView ? null : renderedSessionId, phonePriced);
+  // Only the brain that drives the phone names its chat. The chat reads the
+  // phone through its own machine when it opens and when each turn ends (its
+  // agent starts and drives the phone in turns), also on the tab's machine:
+  // the top bar's 30 s read is too late for the message sent right after. One
+  // read per turn end, only for an account with the phone; nothing while a
+  // turn runs, no timer.
+  const renderedChatPinRef = useRef(renderedChatRuntimePin);
+  renderedChatPinRef.current = renderedChatRuntimePin;
+  const phoneReadAtTurnEnd = phonePriced
+    && renderedSessionId != null
+    && !isSubagentView
+    && renderedChatPinKey != null
+    // ADE Cloud as a machine has no brain to ask (a computer's own pin does).
+    && !isAdeCloudBinding(renderedChatRuntimePin);
+  useEffect(() => {
+    if (!phoneReadAtTurnEnd || turnActive) return;
+    void readCloudPhoneStatus(renderedChatPinRef.current).catch(() => undefined);
+  }, [phoneReadAtTurnEnd, renderedSessionId, renderedChatPinKey, turnActive]);
+  const cloudAdsProofRef = useRef<CloudAdsProofTarget>({ sessionId: null, instanceId: null, phoneId: null });
+  cloudAdsProofRef.current = isSubagentView
+    ? { sessionId: null, instanceId: null, phoneId: null }
+    : { sessionId: renderedSessionId, instanceId: chatCloudInstanceId, phoneId: heldPhoneId };
+  // An ADE Free Models chat (`shared/adeFreeModels.ts`), on any machine: it
+  // runs only while someone has it open, so the open pane tells the account
+  // server (account level, by chat id), and its replies get sponsored cards.
+  const freeModelChatId = selectedSessionId
+    && renderedSessionId === selectedSessionId
+    && isAdeFreeModelId(selectedSessionModelId)
+    ? selectedSessionId
+    : null;
+  useFreeModelViewer(freeModelChatId, isTileVisible);
+  const freeModelChat = freeModelChatId != null;
   // The dock above the prompt box and the reply ends a sponsored card may draw into (`sponsoredOutlets.tsx`).
   const sponsoredOutlets = useNewSponsoredOutlets();
   const sponsoredSlot = useMemo(
@@ -7588,9 +7635,11 @@ export function AgentChatPane({
         events={selectedEventsForDisplay}
         turnActive={turnActive}
         paneVisible={isTileVisible}
+        freeModelChat={freeModelChat}
+        phoneId={heldPhoneId}
       />
     )),
-    [isSubagentView, chatCloudInstanceId, renderedSessionId, selectedEventsForDisplay, turnActive, isTileVisible],
+    [isSubagentView, chatCloudInstanceId, renderedSessionId, selectedEventsForDisplay, turnActive, isTileVisible, freeModelChat, heldPhoneId],
   );
   // A live turn that has gone quiet is worth saying out loud (see
   // `turnStallSilenceMs`). The tick runs only while a turn is active, so a
@@ -11275,6 +11324,8 @@ export function AgentChatPane({
   // (model, effort, Fast, permission mode), not the composer's defaults.
   const seedComposerFromLaunch = useCallback((launch: ChatLaunchSnapshot): boolean => {
     const picked = getChatLaunchLocalRecord(launch.launchId)?.draftSnapshot ?? null;
+    // Moved to a free model in its sign-in step: the model that answers, not the pick at Send.
+    if (picked?.modelId && launch.modelId && isAdeFreeModelId(launch.modelId) && !isAdeFreeModelId(picked.modelId)) return false;
     if (!picked?.modelId) {
       // Started in another window, on another computer, or before a reload:
       // the launch itself carries what was picked at Send.
@@ -12843,10 +12894,13 @@ export function AgentChatPane({
       // first: waiting for a re-probe of every agent CLI left the chat blank
       // for up to half a minute.
       if (options?.afterSignIn) await refreshAvailableModels({ force: true });
+      // A retry is the person's own send again: its own id, so it counts as one proof.
+      const clientSendId = newClientSendId();
       try {
         await sendWithCloudWakeMark(sessionId, chatRuntimePinRef.current, () => (
-          withChatPin(chatApiPin(chatRuntimePinRef.current, isBoundScopePaneRef.current), (chatPin) => agentChatApiRef.current.send({ sessionId, text, displayText, ...replayContext }, chatPin))
+          withChatPin(chatApiPin(chatRuntimePinRef.current, isBoundScopePaneRef.current), (chatPin) => agentChatApiRef.current.send({ sessionId, text, displayText, clientSendId, ...replayContext }, chatPin))
         ));
+        noteCloudAdsSent(cloudAdsProofRef.current, sessionId, clientSendId);
       } catch (sendError) {
         if (!isTurnAlreadyActiveError(sendError)) throw sendError;
         rejectAuthRetry(sessionId);
@@ -14676,6 +14730,9 @@ export function AgentChatPane({
     sendTiming?.mark("createCalled");
     sendTiming?.mark("sendCalled");
     let session: AgentChatSession | null;
+    // An ADE Free Models chat answers only while someone has it open: its
+    // first request finds the look this reports under the new chat's id.
+    if (isAdeFreeModelId(request.createArgs.modelId)) await noteFreeModelChatSend(sessionId);
     onOpeningMessageOut?.(true);
     try {
       session = await createAndSend(
@@ -14789,6 +14846,7 @@ export function AgentChatPane({
         };
         sendTiming?.attach(createdSession.id);
         sendTiming?.mark("sendCalled");
+        if (isAdeFreeModelId(createdSession.modelId)) await noteFreeModelChatSend(createdSession.id);
         await agentChatApiRef.current.send(sendArgs, requireChatPin(pin));
         sendTiming?.mark("sendResolved");
       }
@@ -14798,6 +14856,9 @@ export function AgentChatPane({
       // call went out.
       if (!sentInOneCall) assertActive?.();
       sentPromptHistory.record(prepared.text);
+      // The person's first message in a new chat on a DAEX Cloud computer: Pricing v3's proof. Its id is
+      // the chat's (a chat has one first message), as a new lane's launch names it, so it counts once.
+      noteCloudAdsSentInChat(pin, createdSession.id, createdSession.id);
       if (canRefreshPinnedProject(pin)) {
         // The brain accepted the first turn. The create response still says idle,
         // so report the chat in flight: the new row reads "Working", not "Done",
@@ -15003,7 +15064,7 @@ export function AgentChatPane({
    */
   const launchDraftIntoAccountCloud = useCallback((
     snapshot: DraftLaunchSnapshot,
-    cloud: { sizeId: string; sizeChoice: "default" | "picked"; originUrl: string | null },
+    cloud: { sizeId: string; sizeChoice: "default" | "picked"; os?: "linux" | "mac"; originUrl: string | null },
     configuredLane: NewLaneDraftConfig | null,
   ): boolean => {
     const origin = normalizeGitRemoteIdentity(cloud.originUrl);
@@ -15044,6 +15105,7 @@ export function AgentChatPane({
         laneConfig: withCloudLaneColor(configuredLane ? chatLaunchLaneConfigFromDraft(configuredLane) : null, listedProjectLanesNow(lanesRef.current)),
         sizeId: cloud.sizeId,
         sizeChoice: cloud.sizeChoice,
+        os: cloud.os,
       }),
       ...(files.length ? { files } : {}),
     })
@@ -15079,6 +15141,8 @@ export function AgentChatPane({
     cloud: {
       sizeId: string;
       sizeChoice?: "default" | "picked";
+      /** `mac`: the person picked a DAEX Cloud Mac for this start. */
+      os?: "linux" | "mac";
       originUrl: string | null;
       launchId?: string;
       lane?: { laneId: string; laneName: string; branchRef: string };
@@ -15155,6 +15219,7 @@ export function AgentChatPane({
         args: { ...cloudArgs, laneId: newLaneId, laneName, laneConfig: withCloudLaneColor(laneConfig, listedProjectLanesNow(lanesRef.current), existingLane?.laneId) },
         sizeId: cloud.sizeId,
         ...(cloud.sizeChoice ? { sizeChoice: cloud.sizeChoice } : {}),
+        ...(cloud.os === "mac" ? { os: "mac" as const } : {}),
         originUrl: cloud.originUrl,
         binding: launchBinding,
         draftSnapshot: snapshot,
@@ -15314,6 +15379,7 @@ export function AgentChatPane({
       () => setError({ message: `This ${BRAND.NAME} can't start a ${BRAND.CLOUD_NAME} lane. Update ${BRAND.NAME}, then send again.`, kind: "status" }),
       {
         sizeId: cloudLaneRestartTier(lane, account, rootAppStoreApi.getState().cloudDefaultTier),
+        os: cloudLaneRestartOs(lane, account),
         originUrl,
         lane: { laneId: lane.laneId, laneName: lane.laneName, branchRef: cloudLaneRestartBranchRef(lane.branchRef) },
       },
@@ -15405,6 +15471,19 @@ export function AgentChatPane({
     if (cloudSend) {
       // Send is off while the label above the box shows; this is the guard.
       if (cloudSend.notice) return;
+      // Pricing v3: a person's CLI on a cloud computer uses the full price while
+      // ads are on. Asked every time, before any computer is made; a chat
+      // keeps the prompt.
+      if (kind === "cli") {
+        const choice = await askCloudCliStart(cloudAccountNow());
+        if (choice !== "cli") {
+          if (choice === "chat") onShowChatDraft?.();
+          return;
+        }
+        if (!paneMountedRef.current) return;
+      }
+      // A send on a Mac counts as having read what its stop keeps (account-wide).
+      if (cloudSend.os === "mac") rootAppStoreApi.getState().setCloudMacStopExplained(true);
       const cloudLane = cloudSend.lane;
       const cloudRequestKey = `ade-cloud:${cloudLane?.laneId ?? "new"}:${draftLaunchRequestKey({
         kind,
@@ -15446,7 +15525,7 @@ export function AgentChatPane({
           // ADE Web: the account server starts the lane; its notice keeps a CLI draft off.
           const started = kind === "chat" && launchDraftIntoAccountCloud(
             snapshot,
-            { sizeId: cloudSend.tierId, sizeChoice: cloudSend.sizeChoice, originUrl: cloudSend.originUrl },
+            { sizeId: cloudSend.tierId, sizeChoice: cloudSend.sizeChoice, os: cloudSend.os, originUrl: cloudSend.originUrl },
             draftNewLaneConfig,
           );
           draftLaunchInFlightKeysRef.current.delete(cloudRequestKey);
@@ -15463,7 +15542,7 @@ export function AgentChatPane({
           draftNewLaneConfig,
           // Main owns every ADE Cloud launch; there is no older path to fall back to.
           () => setError({ message: `This ${BRAND.NAME} can't start a ${BRAND.CLOUD_NAME} lane. Update ${BRAND.NAME}, then send again.`, kind: "status" }),
-          { sizeId: cloudSend.tierId, sizeChoice: cloudSend.sizeChoice, originUrl: cloudSend.originUrl },
+          { sizeId: cloudSend.tierId, sizeChoice: cloudSend.sizeChoice, os: cloudSend.os, originUrl: cloudSend.originUrl },
           newDraftMarkAtSend,
         );
         draftLaunchInFlightKeysRef.current.delete(cloudRequestKey);
@@ -15635,6 +15714,7 @@ export function AgentChatPane({
     launchDraftIntoNewLane,
     modelId,
     onLaunchCliSession,
+    onShowChatDraft,
     openLaunchedDraftSession,
     patchDraftLaunchJob,
     parallelLaunchBusy,
@@ -16855,8 +16935,11 @@ export function AgentChatPane({
         await handOver();
         return true;
       }
+      // The person's message in the continued chat: on a DAEX Cloud computer it is Pricing v3's proof, under the send's own id.
+      const clientSendId = newClientSendId();
       try {
-        await sendWithCloudWakeMark(continuation.targetSessionId, pin, () => withChatPin(pin, (chatPin) => window.ade.agentChat.send({ sessionId: continuation.targetSessionId, text }, chatPin)));
+        await sendWithCloudWakeMark(continuation.targetSessionId, pin, () => withChatPin(pin, (chatPin) => window.ade.agentChat.send({ sessionId: continuation.targetSessionId, text, clientSendId }, chatPin)));
+        noteCloudAdsSentInChat(pin, continuation.targetSessionId, clientSendId);
       } catch (sendError) {
         // ADE Web reaches one machine; a chat elsewhere gets the hand-over.
         if (isWebRuntimePinUnroutableError(sendError)) {
@@ -18132,6 +18215,10 @@ export function AgentChatPane({
           }
           const sendInteractionMode: AgentChatInteractionMode | null =
             sessionProvider === "claude" ? interactionMode : null;
+          // An ADE Free Models chat whose last look is old (the window sat hidden): report it first.
+          if (isAdeFreeModelId(composerModelIdRef.current) || isAdeFreeModelId(selectedSessionModelRef.current.modelId)) {
+            await noteFreeModelChatSend(sessionId);
+          }
           sendTiming.attach(sessionId);
           sendTiming.mark("sendCalled");
           await withChatPin(chatApiPin(chatRuntimePinRef.current, isBoundScopePaneRef.current), (chatPin) => agentChatApiRef.current.send({
@@ -18191,6 +18278,12 @@ export function AgentChatPane({
         await sendMessageOrSteerIfBusy();
       }
       listPatch.flush();
+      // The person sent a message: Pricing v3's proof for this chat's computer or iPhone.
+      // A new chat's first message counts too: the pane drew the draft (no chat yet), and this send made the chat.
+      if (steerResult?.reason !== "queue_full") {
+        const proofTarget = justCreatedSession ? { ...cloudAdsProofRef.current, sessionId } : cloudAdsProofRef.current;
+        noteCloudAdsSent(proofTarget, sessionId, steerResult?.steerId ?? sendIdentity?.record.clientSendId ?? null);
+      }
       if (steerResult?.reason === "queue_full") {
         // The steer queue is full — the backend dropped the message (and emitted
         // its own notice). Restore the composer rather than clearing it as if the
@@ -19271,6 +19364,8 @@ export function AgentChatPane({
   const adeCloud = useAdeCloudDraft({
     enabled: showDraftLaunchControls,
     originUrl: originUrlForBinding(projectBinding),
+    // A CLI session pays the full price whatever the ads; a chat gets the price with ads.
+    fullPrice: isWorkCliLaunchDraft,
   });
   const chooseAdeCloudTier = adeCloud.chooseTier;
   // Every reader (the Run on value, the lane list, the create-lane dialog,
@@ -19475,6 +19570,7 @@ export function AgentChatPane({
     selectedLane: adeCloudSelectedLane,
     newLane: adeCloudNewLane,
     notice: adeCloudNotice,
+    info: adeCloudInfo,
     openSettings: openAdeCloudSettings,
     recheckSendBlock: recheckAdeCloudSendBlock,
   } = useAdeCloudComposer({
@@ -19486,6 +19582,7 @@ export function AgentChatPane({
     parallelChatMode,
     isCliDraft: isWorkCliLaunchDraft,
     provider: sessionProvider ?? null,
+    providerLabel: sessionProvider ? providerDisplayName(sessionProvider) : null,
     attachments,
     newLaneConfig: draftNewLaneConfig,
     laneConfigOf: chatLaunchLaneConfigFromDraft,
@@ -20072,6 +20169,8 @@ export function AgentChatPane({
   // The queue needs the old computer's key (the saved chat's, else the kept lane's), as Send does.
   const deletedComputerMachineKey = chatGoneLocation?.machineKey ?? freedChatLaneRef.current?.formerMachineKey ?? null;
   const deletedComputerViaQueue = Boolean(window.ade?.cloud?.sendChatMessage) && Boolean(deletedComputerMachineKey);
+  // The banner's chip pick: the facts (its words, its refusal) are for the size the send makes.
+  const deletedComputerPicked = useNewComputerSize(deletedComputerViaQueue ? deletedComputerMachineKey : null);
   const deletedComputerFacts = chatComputerDeleted && deletedComputerLaneId
     ? cloudLaneComputerDeletedFacts({
         laneId: deletedComputerLaneId,
@@ -20083,6 +20182,7 @@ export function AgentChatPane({
         doBlock: adeCloud.doBlock,
         defaultTier: rootAppStoreApi.getState().cloudDefaultTier,
         viaQueue: deletedComputerViaQueue,
+        picked: deletedComputerPicked,
         binding: projectBinding,
         originUrl: originUrlForBinding(projectBinding),
       })
@@ -20330,6 +20430,7 @@ export function AgentChatPane({
   } = useAdeCloudSignInNeed({
     enabled: !isWebClientMode() && !selectedSessionId && adeCloudMode && !turnActive && !subagentView && !chatScope && !parallelDraftActive,
     provider: signInLoginProvider,
+    modelId,
     navigate,
   });
   // One status read at a time for the sign-in checks below.
@@ -20640,23 +20741,28 @@ export function AgentChatPane({
     selectedSessionId && renderedSessionId === selectedSessionId ? selectedEvents : EMPTY_CHAT_EVENTS,
   );
   const composerAboveSlot = useMemo(() => {
-    const cloudTray = adeCloudNotice ? <AdeCloudTray notice={adeCloudNotice} onAction={openAdeCloudSettings} /> : null;
+    // A refusal holds Send; the Mac's one-time line (`adeCloudInfo`) never does.
+    const trayNotice = adeCloudNotice ?? adeCloudInfo;
+    const cloudTray = trayNotice ? <AdeCloudTray notice={trayNotice} onAction={openAdeCloudSettings} /> : null;
     // The chat's ADE Cloud lane job (`chatLaneJob`, from the chat's own binding and lane), the one its Send reads too.
     const laneStatus = selectedSessionId && chatLaneJob ? <CloudLaneChatStatus job={chatLaneJob} /> : null;
     const tierRequests = selectedSessionId && cloudTierRequestCards.length > 0
       ? <CloudTierRequestsAboveComposer cards={cloudTierRequestCards} sessionId={selectedSessionId} />
       : null;
-    if (!cloudTray && !laneStatus && !tierRequests && !aboveComposer) return providerSignInSlot;
+    // An ADE Free Models chat (or a draft on one) that the account locked, slowed or paused: one calm line (it renders nothing otherwise).
+    const freeModelsNote = freeModelChat || isAdeFreeModelId(modelId) ? <AdeFreeModelsComposerNote active={isTileVisible} /> : null;
+    if (!cloudTray && !laneStatus && !tierRequests && !aboveComposer && !freeModelsNote) return providerSignInSlot;
     return (
       <>
         {providerSignInSlot}
         {tierRequests}
         {cloudTray}
         {laneStatus}
+        {freeModelsNote}
         {aboveComposer}
       </>
     );
-  }, [aboveComposer, adeCloudNotice, chatLaneJob, cloudTierRequestCards, openAdeCloudSettings, providerSignInSlot, selectedSessionId]);
+  }, [aboveComposer, adeCloudInfo, adeCloudNotice, chatLaneJob, cloudTierRequestCards, freeModelChat, isTileVisible, modelId, openAdeCloudSettings, providerSignInSlot, selectedSessionId]);
   // Layout effect, not effect: this publishes the machine the model memos above
   // read from, so running it after paint would show one frame of the previous
   // machine's model list when the composer switches machines. Setting the same
@@ -22204,6 +22310,18 @@ export function AgentChatPane({
     : null;
 
   const composerMachineBinding = activeComposerRuntimeBinding;
+  // ADE Free Models (`shared/adeFreeModels.ts`) come from the account, on any
+  // machine: offered in a chat a person watches, never in CLI mode, a
+  // subagent's composer, a parallel set, Cursor Cloud or the CTO (which runs
+  // unattended, and these models answer only while someone has the chat open).
+  const offersAdeFreeModels = workDraftKind !== "cli"
+    && !subagentView
+    && !parallelChatMode
+    && !cursorCloudSessionActive
+    && !isPersistentIdentitySurface;
+  // A new chat on ADE Cloud runs OpenCode on its new computer, not on the
+  // tab's machine: the picker never says OpenCode is needed there.
+  const composerOpenCodeAssumed = adeCloudMode && !selectedSessionId;
 
   const compactionIdleMode = selectedSession?.compactionIdleMode;
   const selectedProvider = selectedSession?.provider ?? "";
@@ -22251,7 +22369,9 @@ export function AgentChatPane({
     // A Custom pick is validated by the picker against what its
     // harness can reach; its model is often not in this provider
     // list at all (a DeepSeek model run in Claude Code).
-    const modelAllowed = options?.presetId
+    // An ADE Free Model is the account's to offer, on any machine: the picker
+    // lists it only when the account does, after the one-time sheet.
+    const modelAllowed = options?.presetId || (offersAdeFreeModels && isAdeFreeModelId(nextModelId))
       ? true
       : composerConstrainModelSelection
       ? composerAvailableModelIds.includes(nextModelId)
@@ -22479,6 +22599,8 @@ export function AgentChatPane({
                 ...(modelPickerProviderRuntimeMissing && !restingModelPicker ? { providerRuntimeMissing: modelPickerProviderRuntimeMissing } : {}),
               })}
             allowCliOnlyModels={workDraftKind === "cli" && !cursorCloudSessionActive}
+            offersAdeFreeModels={offersAdeFreeModels}
+            openCodeAssumed={composerOpenCodeAssumed}
             reasoningEffort={subagentComposerModel ? subagentComposerModel.effort : reasoningEffort}
             effectiveReasoningEffort={subagentComposerModel ? subagentComposerModel.effort : effectiveReasoningEffort}
             fastMode={subagentComposerModel ? false : fastMode}
@@ -23801,6 +23923,11 @@ export function AgentChatPane({
                                   disabled={shellLaunchBusy}
                                   hoursLeftMilli={adeCloud.hoursLeftMilli}
                                   words={adeCloud.words}
+                                  priced={adeCloud.priced}
+                                  fullPrice={isWorkCliLaunchDraft}
+                                  macOffer={adeCloud.macOffer}
+                                  os={adeCloud.os}
+                                  onChooseOs={adeCloud.chooseOs}
                                 />
                               ) : null}
                               {cursorCloudMode && !parallelChatMode ? (

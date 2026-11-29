@@ -10,6 +10,7 @@ import {
 import { MemoryStorage } from "../sync/envStore";
 import { BrowserAccountClient, readBrowserAccountConfig } from "./client";
 import { BrowserAccountSessionStore } from "./sessionStore";
+import { CLOUD_PATHS, CLOUD_PRICING_HEADER, CLOUD_PRICING_VERSION } from "../../../../../account-directory/src/cloud/contract";
 
 class MemorySessionStorage {
   readonly values = new Map<string, string>();
@@ -880,5 +881,41 @@ describe("BrowserAccountClient", () => {
     });
     await completeSignIn(client, location, assigned);
     await expect(client.removeMachine("alpha")).rejects.toThrow("Removal timed out");
+  });
+
+  it("says it knows Pricing v3 on every cloud call, the account read and billing as the cloud client does", async () => {
+    // Without the header the server answers as to an older build: no `pricing`, no `sponsored` on a paid plan.
+    const assigned: string[] = [];
+    const location = browserLocation(assigned);
+    const token = accessToken();
+    const sent = new Map<string, Headers>();
+    const fetchImpl = vi.fn(async (input: string | URL | Request, init?: RequestInit) => {
+      const url = String(input);
+      if (url === "https://clerk.example/oauth/token") {
+        return new Response(JSON.stringify({ access_token: token, refresh_token: "refresh-secret", expires_in: 3600 }), { status: 200 });
+      }
+      if (url.startsWith("https://directory.example/cloud/")) {
+        sent.set(`${init?.method ?? "GET"} ${new URL(url).pathname} ${sent.size}`, new Headers(init?.headers));
+        return new Response(JSON.stringify({ plan: "paid", url: null }), { status: 200 });
+      }
+      return new Response(JSON.stringify({ machines: [] }), { status: 200 });
+    }) as typeof fetch;
+    const client = new BrowserAccountClient({
+      config: { issuer: "https://clerk.example", clientId: "client_ade", directoryBaseUrl: "https://directory.example", relayBaseUrls: ["wss://relay.example"] },
+      fetchImpl,
+      location,
+      history: { replaceState: () => {} },
+      storage: new MemorySessionStorage(),
+      sessionStore: new BrowserAccountSessionStore(new MemoryStorage()),
+    });
+    await completeSignIn(client, location, assigned);
+    await client.cloudRequest({ method: "GET", path: CLOUD_PATHS.account });
+    await client.cloudRequest({ method: "GET", path: CLOUD_PATHS.access });
+    await client.cloudRequest({ method: "POST", path: CLOUD_PATHS.billingPortal, body: {} });
+    await client.cloudApi()!.account();
+    expect([...sent.keys()].map((key) => key.split(" ").slice(0, 2).join(" "))).toEqual([
+      `GET ${CLOUD_PATHS.account}`, `GET ${CLOUD_PATHS.access}`, `POST ${CLOUD_PATHS.billingPortal}`, `GET ${CLOUD_PATHS.account}`,
+    ]);
+    for (const headers of sent.values()) expect(headers.get(CLOUD_PRICING_HEADER)).toBe(CLOUD_PRICING_VERSION);
   });
 });

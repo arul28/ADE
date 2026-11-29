@@ -64,6 +64,19 @@ export type ToolMachines = {
   cloudIphoneLinkLost: boolean;
 };
 
+/** The account's iPhone access from the account server (no pin), or null when that can't be read. */
+async function readAccountPhoneAccess(): Promise<"on" | "off" | null> {
+  const read = typeof window === "undefined" ? undefined : window.ade?.cloud?.phoneAccountState;
+  if (!read) return null;
+  try {
+    const state = await read();
+    return state ? (state.access === "on" ? "on" : "off") : null;
+  } catch (error) {
+    console.warn("[tools-pane] could not read the account's cloud iPhone", error);
+    return null;
+  }
+}
+
 let localKeyCache: string | null = null;
 let localKeyRead: Promise<string | null> | null = null;
 
@@ -160,6 +173,12 @@ export function useToolMachines(runtimePin: OpenProjectBinding | null, active: b
         const linkLost = failed(error);
         const access = isCloudPhoneMissingAnswer(error instanceof Error ? error.message : String(error ?? "")) ? "update" : null;
         if (!cancelled) setCloudIphoneRead({ pinKey, access, linkLost });
+        // The chat's machine can't answer (asleep, offline, or a stand-in host that reads as an
+        // older one): the account server says whether the account has the iPhone, so its pane
+        // (and a live phone's Stop) still opens. The pane's own read then says what is wrong.
+        void readAccountPhoneAccess().then((accountAccess) => {
+          if (!cancelled && accountAccess === "on") setCloudIphoneRead({ pinKey, access: "on", linkLost });
+        });
       },
     );
     return () => { cancelled = true; };

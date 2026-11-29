@@ -9,6 +9,38 @@ let cloudServerLog = Logger(subsystem: "com.ade.ios", category: "cloud")
 // ADE Cloud access, the hours and the limits are the account's, so every machine answers
 // the same. The phone is the person's own client, so nothing raises a card.
 
+/// What a computer's own read (`GET /cloud/instances/:id`) said of it.
+enum CloudInstanceOwnRead: Equatable {
+  /// Its answer; `deleted` is gone.
+  case found(CloudServerInstance)
+  /// 404.
+  case gone
+  /// No answer: nothing is known.
+  case unknown
+}
+
+/// The computers a new list leaves the phone with. The server's list can
+/// answer without a computer for a few seconds, so one list never forgets
+/// one: each earlier computer it leaves out stays until its own read answers
+/// 404 or deleted (a failed read keeps it). One the list names as deleted
+/// goes. The desktop, brain and web hold them the same way.
+func cloudInstancesAfterList(
+  previous: [CloudServerInstance],
+  listed: [CloudServerInstance],
+  ownRead: (String) async -> CloudInstanceOwnRead
+) async -> [CloudServerInstance] {
+  var kept = listed.filter { !$0.isGone }
+  let named = Set(listed.map(\.id))
+  for old in previous where !named.contains(old.id) {
+    switch await ownRead(old.id) {
+    case .found(let fresh): if !fresh.isGone { kept.append(fresh) }
+    case .gone: continue
+    case .unknown: kept.append(old)
+    }
+  }
+  return kept
+}
+
 struct CloudPhoneSleep: Decodable, Equatable {
   let state: String
   let afterMinutes: Int?
@@ -81,10 +113,19 @@ struct CloudPhoneMachine: Decodable, Identifiable, Equatable, Hashable {
   let diskUsage: DiskUsage?
   let laneWork: LaneWork?
   let diskFull: String?
+  /// `mac` on a DAEX Cloud Mac (`CloudInstance.os`); nil on Linux and from an older server.
+  let os: String?
+  /// A Mac's own state (queue, start, drive); nil on Linux.
+  let mac: CloudMacState?
+  /// What the server refuses on this computer (`CloudInstance.unsupported`); empty allows everything.
+  let unsupported: [String]
+  /// The server can't wake or send to it now (`statusReason` `computer_unavailable`): its sentence.
+  let unavailable: String?
 
   private enum CodingKeys: String, CodingKey {
     case instanceId, name, machineKey, state, type, size, shape, shapeId, hoursRate, sleep, pastDue
     case resources, lane, lastActiveAtMs, createdAtMs, diskUsage, laneWork, diskFull
+    case os, mac, unsupported, unavailable
   }
 
   init(from decoder: Decoder) throws {
@@ -108,9 +149,19 @@ struct CloudPhoneMachine: Decodable, Identifiable, Equatable, Hashable {
     diskUsage = c.lenient(DiskUsage.self, forKey: .diskUsage)
     laneWork = c.lenient(LaneWork.self, forKey: .laneWork)
     diskFull = c.lenient(String.self, forKey: .diskFull)
+    os = c.lenient(String.self, forKey: .os)
+    mac = os == "mac" ? c.lenient(CloudMacState.self, forKey: .mac) : nil
+    unsupported = c.lenient([String].self, forKey: .unsupported) ?? []
+    unavailable = c.lenient(String.self, forKey: .unavailable).flatMap { nonEmptyTrimmed($0) }
   }
 
   var id: String { instanceId }
+  /// A DAEX Cloud Mac: its words say start and stop, never wake and sleep.
+  var isMac: Bool { os == "mac" }
+  /// Where the Mac is, from the server's `mac` state; nil on Linux.
+  var macPhase: CloudMacPhase? { isMac ? CloudMacPhase(mac, state: state) : nil }
+  /// Whether the server lets this computer take `action` (the client never decides it).
+  func allows(_ action: String) -> Bool { !unsupported.contains(action) }
   var displayName: String {
     if let laneName = lane?.laneName, !laneName.isEmpty { return laneName }
     // The name DAEX gives a computer with no lane, under either product name, is no name.
@@ -126,6 +177,8 @@ struct CloudPhoneMachine: Decodable, Identifiable, Equatable, Hashable {
   var noLane: Bool { lane == nil && resources != nil }
 
   var stateLabel: String {
+    if unavailable != nil, !isAwake { return CloudMacWords.unavailableLabel }
+    if let macPhase { return macPhase.label }
     switch state {
     case "running": return "Awake"
     case "asleep", "stopped": return "Asleep"
@@ -139,9 +192,78 @@ struct CloudPhoneMachine: Decodable, Identifiable, Equatable, Hashable {
       && lhs.shape == rhs.shape && lhs.hoursRate == rhs.hoursRate && lhs.sleep == rhs.sleep
       && lhs.resources == rhs.resources && lhs.lane == rhs.lane && lhs.lastActiveAtMs == rhs.lastActiveAtMs
       && lhs.diskUsage == rhs.diskUsage && lhs.laneWork == rhs.laneWork
+      && lhs.os == rhs.os && lhs.mac == rhs.mac && lhs.unsupported == rhs.unsupported && lhs.unavailable == rhs.unavailable
   }
 
   func hash(into hasher: inout Hasher) { hasher.combine(instanceId) }
+}
+
+/// The DAEX Cloud Mac offer (`catalog.mac`, `CloudMacOffer`): sent only while
+/// the server's switch reaches the account. With no offer, nothing about a
+/// Mac shows. Every number here is the catalog's, never the phone's.
+struct CloudMacOffer: Decodable, Equatable {
+  /// A provider that doesn't run on a Mac in a chat, a CLI session or both, with the server's sentence.
+  struct Provider: Decodable, Equatable {
+    let provider: String
+    let chat: Bool
+    let cli: Bool
+    let sentence: String?
+  }
+  let label: String?
+  let cpu: Int
+  let memoryGb: Double
+  let driveGb: Double
+  /// What a running Mac uses each minute, in thousandths of a credit (full price).
+  let creditMilliPerMinute: Double
+  /// Pricing v3 only: what it uses each minute at the price with ads. Nil: one price.
+  let adCreditMilliPerMinute: Double?
+  let summary: String?
+  let keeps: String?
+  let providers: [Provider]
+
+  private enum CodingKeys: String, CodingKey { case label, cpu, memoryGb, driveGb, creditMilliPerMinute, adCreditMilliPerMinute, summary, keeps, providers }
+
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    label = c.lenient(String.self, forKey: .label).flatMap { nonEmptyTrimmed($0) }
+    cpu = try c.decode(Int.self, forKey: .cpu)
+    memoryGb = try c.decode(Double.self, forKey: .memoryGb)
+    driveGb = try c.decode(Double.self, forKey: .driveGb)
+    creditMilliPerMinute = try c.decode(Double.self, forKey: .creditMilliPerMinute)
+    adCreditMilliPerMinute = c.lenient(Double.self, forKey: .adCreditMilliPerMinute)
+    summary = c.lenient(String.self, forKey: .summary).flatMap { nonEmptyTrimmed($0) }
+    keeps = c.lenient(String.self, forKey: .keeps).flatMap { nonEmptyTrimmed($0) }
+    providers = c.lenient([Provider].self, forKey: .providers) ?? []
+  }
+}
+
+/// A Mac's state beside its status (`CloudMacState`): `queued`, `starting`,
+/// `running`, `stopping`, `stopped`, with why a start failed and its drive.
+struct CloudMacState: Codable, Equatable {
+  struct Drive: Codable, Equatable {
+    let sizeGb: Double
+    let usedGb: Double?
+    let savedAt: Double?
+  }
+  let state: String
+  let since: Double?
+  let message: String?
+  let startFailed: Bool?
+  /// `queue_expired`, `unavailable` or `drive_lost`, set exactly when `startFailed` is.
+  let failure: String?
+  let drive: Drive?
+
+  private enum CodingKeys: String, CodingKey { case state, since, message, startFailed, failure, drive }
+
+  init(from decoder: Decoder) throws {
+    let c = try decoder.container(keyedBy: CodingKeys.self)
+    state = try c.decode(String.self, forKey: .state)
+    since = c.lenient(Double.self, forKey: .since)
+    message = c.lenient(String.self, forKey: .message).flatMap { nonEmptyTrimmed($0) }
+    startFailed = c.lenient(Bool.self, forKey: .startFailed)
+    failure = c.lenient(String.self, forKey: .failure)
+    drive = c.lenient(Drive.self, forKey: .drive)
+  }
 }
 
 /// The account's plan, hours, disk, computers and catalog (`account` in
@@ -268,6 +390,8 @@ struct CloudPhoneAccount: Decodable, Equatable {
     let state: String?
     let oldEnoughAt: Double?
     let githubLogin: String?
+    /// A card saved with no charge starts the free credits now (`too_new` only).
+    let canUnlockWithCard: Bool?
   }
 
   /// What goes over a cheaper plan's limits (`CloudPlanCleanup`). ADE frees
@@ -329,6 +453,9 @@ struct CloudPhoneAccount: Decodable, Equatable {
       let reason: String
       /// When ADE tries again; an older server leaves it out (`deletesAt` then).
       let retryAt: Double?
+      /// What ends the hold (`CloudIdleHeldKind`): the server decides it. An
+      /// older server leaves it out; missing or unknown reads as `open_once`.
+      let kind: String?
     }
     let instanceId: String
     let name: String?
@@ -391,12 +518,44 @@ struct CloudPhoneAccount: Decodable, Equatable {
       let tier: String?
       let label: String?
       let diskMaxGb: Double?
+      /// Pricing v3: this size's ad price, in the unit of `multiplierMilli`
+      /// (the full price). Nil while Pricing v3 doesn't reach the account.
+      let adMultiplierMilli: Int?
+    }
+    /// Pricing v3: the iPhone's full and ad rate, in thousandths a minute.
+    struct PhoneRates: Decodable, Equatable {
+      let milliPerMinute: Int
+      let adMilliPerMinute: Int
     }
     let plans: Plans
     let sizes: [Size]
+    /// Pricing v3: shown credits = milli / 1000 x `creditScale`. Nil: the old unit.
+    let creditScale: Int?
+    let phone: PhoneRates?
+    /// Pricing v3: Free's Small full rate an hour for this account, whatever
+    /// the viewer's plan (the Free plan card's Small line); 0 while Small on
+    /// Free is free. Nil from older servers.
+    let freeSmallMilli: Int?
+    /// The DAEX Cloud Mac offer; nil (or a rate of 0) shows no Mac anywhere.
+    let mac: CloudMacOffer?
+
+    private enum CodingKeys: String, CodingKey { case plans, sizes, creditScale, phone, freeSmallMilli, mac }
+
+    init(from decoder: Decoder) throws {
+      let c = try decoder.container(keyedBy: CodingKeys.self)
+      plans = try c.decode(Plans.self, forKey: .plans)
+      sizes = try c.decode([Size].self, forKey: .sizes)
+      creditScale = try c.decodeIfPresent(Int.self, forKey: .creditScale)
+      phone = try c.decodeIfPresent(PhoneRates.self, forKey: .phone)
+      freeSmallMilli = try c.decodeIfPresent(Int.self, forKey: .freeSmallMilli)
+      mac = c.lenient(CloudMacOffer.self, forKey: .mac).flatMap { $0.creditMilliPerMinute > 0 ? $0 : nil }
+    }
   }
 
   let plan: String
+  /// The plan whose rules apply now (`rules`): a past_due account pays for a
+  /// plan but runs on Free's until a paid invoice. Nil from an older server.
+  let rules: String?
   let planId: String?
   let hours: Hours
   let extraHours: ExtraHours?
@@ -423,15 +582,26 @@ struct CloudPhoneAccount: Decodable, Equatable {
   /// Absent while the server's switch doesn't reach the account: nothing
   /// shows. A consent answer replaces it (`AccountCloudStore.noteSponsored`).
   var sponsored: CloudSponsoredState?
+  /// ADE Free Models (`CloudFreeModelsState`), on any plan and machine. Absent
+  /// while the server's switch or key is off: no ADE Free Model shows. A
+  /// consent answer replaces it (`AccountCloudStore.noteFreeModels`).
+  var freeModels: CloudFreeModelsState?
+  /// Pricing v3 (`CloudPricingState`): the ad price, what each computer and
+  /// the iPhone cost now, and the ads switch. Absent while Pricing v3 doesn't
+  /// reach the account (or the read came without the phone's header): every
+  /// screen is today's. Only the phone's own read has it for this phone's
+  /// country; a consent answer is followed by a new read.
+  var pricing: CloudPricingState?
 
   private enum CodingKeys: String, CodingKey {
-    case plan, planId, hours, extraHours, disk, computers, recentUse, billing, catalog
-    case earnedHours, freePlan, planCleanup, planCleanupDone, timedWakesCancelled, dueForDeletion, referral, phone, credits, sponsored
+    case plan, rules, planId, hours, extraHours, disk, computers, recentUse, billing, catalog
+    case earnedHours, freePlan, planCleanup, planCleanupDone, timedWakesCancelled, dueForDeletion, referral, phone, credits, sponsored, freeModels, pricing
   }
 
   init(from decoder: Decoder) throws {
     let c = try decoder.container(keyedBy: CodingKeys.self)
     plan = try c.decode(String.self, forKey: .plan)
+    rules = c.lenient(String.self, forKey: .rules)
     planId = c.lenient(String.self, forKey: .planId)
     hours = try c.decode(Hours.self, forKey: .hours)
     extraHours = c.lenient(ExtraHours.self, forKey: .extraHours)
@@ -451,7 +621,14 @@ struct CloudPhoneAccount: Decodable, Equatable {
     // A rate of 0 or less is no rate: read as absent (one credit a minute) rather than divide by it.
     credits = c.lenient(Credits.self, forKey: .credits).flatMap { $0.phoneMilliPerMinute > 0 ? $0 : nil }
     sponsored = c.lenient(CloudSponsoredState.self, forKey: .sponsored)
+    freeModels = c.lenient(CloudFreeModelsState.self, forKey: .freeModels)
+    pricing = c.lenient(CloudPricingState.self, forKey: .pricing)
   }
+
+  /// The free plan's rules apply now: its holds and its pause at run-out.
+  /// `rules`, else the stored plan on an older server. Not "pays nothing":
+  /// that is `plan`.
+  var freeRulesApply: Bool { (rules ?? plan) == "free" }
 
   /// The plan's computer limit (`docs/features/ade-cloud/README.md`, "Plans, credits and sizes").
   var computerLimit: Int? {
@@ -780,12 +957,42 @@ extension SyncService {
     })
   }
 
+  /// What one machine's saved chats say about a chat a link names (reads
+  /// only, no wake): the chat's saved copy, and the server's own answer about
+  /// the machine's computer from the first row that names one. Up to 3 pages
+  /// of 200, stopping at the chat. The cached `cloudSavedChats` may not be
+  /// read yet on a cold start from a link, so this asks the server itself.
+  func cloudSavedChatLookup(machineKey: String, chatId: String) async -> CloudSavedChatLookup {
+    guard let client = await cloudServerClient() else { return CloudSavedChatLookup(copy: nil, computerDeleted: nil, failed: true) }
+    var copy: CloudSavedChatRow?
+    var computerDeleted: Bool?
+    var cursor: String?
+    do {
+      for _ in 0..<3 {
+        let page = try await client.savedChatsPage(machine: machineKey, cursor: cursor)
+        for row in page.chats {
+          if computerDeleted == nil, let computer = row.computer { computerDeleted = computer.isDeleted }
+          if copy == nil, row.chatId == chatId { copy = row }
+        }
+        guard copy == nil, let next = page.nextCursor, next != cursor else { break }
+        cursor = next
+      }
+    } catch CloudServerClient.Failure.noAccess {
+      return CloudSavedChatLookup(copy: nil, computerDeleted: nil, failed: false)
+    } catch {
+      cloudServerLog.error("cloud_server read=chats machine failed error=\(String(describing: error), privacy: .public)")
+      return CloudSavedChatLookup(copy: nil, computerDeleted: nil, failed: true)
+    }
+    return CloudSavedChatLookup(copy: copy, computerDeleted: computerDeleted, failed: false)
+  }
+
   /// Forgets the last account's ADE Cloud computers and saved chats (an
   /// account change), so the next account reads its own at once.
   func clearCloudServerCache() {
     cloudServerReadTask?.cancel()
     cloudServerReadTask = nil
     cloudServerReadAt = nil
+    cloudJoinedKeysAsked = []
     cloudServerReadFinished = false
     cloudServerLastReadFailed = false
     cloudServerInstances = []
@@ -911,7 +1118,11 @@ extension SyncService {
       objectWillChange.send()
     }
     if let instances {
-      cloudServerInstances = instances.filter { !$0.isGone }
+      let kept = await cloudInstancesAfterList(previous: cloudServerInstances, listed: instances) { id in
+        await Self.cloudOwnRead(client, instanceId: id)
+      }
+      guard !Task.isCancelled, AccountService.shared.isPairingCommitAuthorized(owner) else { return }
+      cloudServerInstances = kept
       // Note these computers as ADE Cloud: every machine row names them "ADE Cloud".
       CloudLaneComputerLabels.noteServerInstances(cloudServerInstances)
       // The focused cloud computer is no longer on the account server: the
@@ -921,6 +1132,17 @@ extension SyncService {
          cloudServerInstance(fleetKey: focusedKey) == nil,
          AccountService.shared.machine(forFleetKey: focusedKey) != nil {
         Task { await AccountService.shared.loadMachines() }
+      }
+      // A computer joined the account since its machine list was read (a
+      // queue's new computer for a deleted one's lane): without that list its
+      // chats read as a deleted computer's. Read it again, once per computer.
+      let account = AccountService.shared
+      if account.machinesState == .loaded {
+        let joined = cloudJoinedMachineKeys(kept, accountMachineKeys: account.machines.map(\.machineKey)).subtracting(cloudJoinedKeysAsked)
+        if !joined.isEmpty {
+          cloudJoinedKeysAsked.formUnion(joined)
+          Task { await AccountService.shared.loadMachines() }
+        }
       }
     }
     if let chats {
@@ -1035,6 +1257,19 @@ extension SyncService {
     }
   }
 
+  /// One computer's own read (`GET /cloud/instances/:id`): 404 is gone; no
+  /// answer is unknown.
+  static func cloudOwnRead(_ client: CloudServerClient, instanceId: String) async -> CloudInstanceOwnRead {
+    do {
+      return .found(try await client.instance(instanceId))
+    } catch CloudServerClient.Failure.noAccess {
+      return .gone
+    } catch {
+      cloudServerLog.error("cloud_server read=instance failed error=\(String(describing: error), privacy: .public)")
+      return .unknown
+    }
+  }
+
   /// Wakes an ADE Cloud computer through the account server, with no other
   /// computer: finds it by its machine key and asks the server to start it.
   /// `name` is the computer's name for the failure message.
@@ -1043,13 +1278,19 @@ extension SyncService {
           let owner = AccountService.shared.currentPairingAuthorization
     else { return .failed("Sign in to \(Brand.name) to wake \(name).") }
     var listed = false
+    let previous = cloudServerInstances
     do {
       let instances = try await client.instances()
       listed = true
+      // A list without it is not its delete: the earlier list's copy stays
+      // until its own read answers 404 or deleted, and it wakes from there.
+      let kept = await cloudInstancesAfterList(previous: previous, listed: instances) { id in
+        await Self.cloudOwnRead(client, instanceId: id)
+      }
       // An account change while it read: the list is the old account's.
       guard AccountService.shared.isPairingCommitAuthorized(owner) else { return .skipped }
-      cloudServerInstances = instances.filter { !$0.isGone }
-      guard let box = instances.first(where: { !$0.isGone && $0.machineKey == machineKey }) else {
+      cloudServerInstances = kept
+      guard let box = kept.first(where: { $0.machineKey == machineKey }) else {
         return .failed("\(name) is no longer on this account's \(Brand.cloudName).")
       }
       if box.isAwake || box.isComingUp { return .started }
@@ -1243,6 +1484,29 @@ extension SyncService {
   func isCloudFleetKey(_ fleetKey: String?) -> Bool {
     guard let fleetKey else { return false }
     return cloudMachineFleetKeys.contains(fleetKey) || fleetKey.hasPrefix(ADECloudMachine.savedFleetKeyPrefix)
+  }
+
+  /// An open chat of a deleted computer, once the computer that took its lane
+  /// joined the account: the same chat on that computer (`cloudMovedSavedChat`).
+  /// Nil for any other chat.
+  func cloudMovedChatContext(sessionId: String, from context: WorkChatCrossProjectContext?) -> WorkChatCrossProjectContext? {
+    guard let context, let fleetKey = context.machineKey,
+          fleetKey.hasPrefix(ADECloudMachine.savedFleetKeyPrefix),
+          let savedKey = cloudAccountMachineKey(fleetKey: fleetKey) else { return nil }
+    var deviceIds: [String: String] = [:]
+    for machine in AccountService.shared.machines {
+      if let deviceId = nonEmptyTrimmed(machine.deviceId) { deviceIds[machine.machineKey.lowercased()] = deviceId }
+    }
+    guard let moved = cloudMovedSavedChat(chatId: sessionId, savedAccountKey: savedKey, chats: cloudSavedChats, deviceIdByMachineKey: deviceIds) else { return nil }
+    return WorkChatCrossProjectContext(projectId: moved.projectId, projectRootPath: moved.projectRoot, displayName: context.displayName, machineKey: HiddenMachineStore.fleetKey(deviceId: moved.deviceId))
+  }
+
+  /// The computer a message to this account machine key's chat goes to: its
+  /// own row, else (it was deleted) the live computer that took its lane.
+  func cloudFollowedInstance(accountMachineKey: String) -> CloudServerInstance? {
+    let key = accountMachineKey.lowercased()
+    return cloudServerInstances.first { $0.machineKey?.lowercased() == key && !$0.isGone }
+      ?? cloudLaneReplacementInstance(savedAccountKey: key, chats: cloudSavedChats, instances: cloudServerInstances)
   }
 
   /// The account server's row for the computer behind a fleet key.

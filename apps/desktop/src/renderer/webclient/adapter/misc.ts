@@ -1785,8 +1785,10 @@ function onboardingStatus(): Record<string, unknown> {
 /** How long readers share one plain `ai.getStatus` answer. A forced read never waits on it. */
 const AI_STATUS_SHARED_READ_MS = 5_000;
 
+/** The answer while no computer has given one (`AiSettingsStatus.placeholder`). */
 function aiStatus(): Record<string, unknown> {
   return {
+    placeholder: true,
     mode: "guest",
     availableProviders: {
       claude: {

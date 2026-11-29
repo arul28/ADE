@@ -719,6 +719,7 @@ describe("createBrainKeepAwakeService", () => {
     }
     spawnMock.mockReset();
     execFileOverride.current = null;
+    vi.unstubAllEnvs();
     vi.useRealTimers();
   });
 
@@ -758,10 +759,18 @@ describe("createBrainKeepAwakeService", () => {
 
   type ExecDone = (error: Error | null, stdout: string, stderr: string) => void;
 
+  /**
+   * The Linux lock check runs through `execSystemText`, which picks its path from the real host:
+   * on Windows it spawns off-thread (`offThreadSpawnEnabled`) and never reaches the mocked
+   * `execFile`. Its own switch keeps the check on `execFile` on every host (setup.ts clears ADE_*).
+   */
+  const lockCheckOnExecFile = () => vi.stubEnv("ADE_DISABLE_OFF_THREAD_SPAWN", "1");
+
   it.each([
     { name: "keeps the choice when Linux grants the lock", failure: null, level: "while-away", reportsError: false },
     { name: "reports a refused Linux lock as soon as the choice is saved", failure: new Error("Access denied"), level: "never", reportsError: true },
   ])("$name", async ({ failure, level, reportsError }) => {
+    lockCheckOnExecFile();
     execFileOverride.current = (_file, _args, _options, done: ExecDone) => done(failure, "", "");
     const service = makeService(async () => false, { platform: "linux", level: "never" });
 
@@ -774,6 +783,7 @@ describe("createBrainKeepAwakeService", () => {
 
   it("does not let a slow Linux lock check overwrite a newer choice", async () => {
     const checks: ExecDone[] = [];
+    lockCheckOnExecFile();
     execFileOverride.current = (_file, _args, _options, done: ExecDone) => checks.push(done);
     const service = makeService(async () => false, { platform: "linux", level: "never" });
 

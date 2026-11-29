@@ -7,8 +7,10 @@ import type { AccountProjectListResult, AccountProjectView } from "../../../shar
 import {
   adeCloudNavigationForCopy,
   appNavigationOwnership,
+  createDeeplinkOpenGuard,
   dispatchOwnerAwareNavigation,
   ownerNavigationFailureCopy,
+  withOpeningSign,
 } from "./ownerAwareNavigation";
 
 /** A canonical, machine-independent project id — what links carry today. */
@@ -51,6 +53,10 @@ function ownerNavigationDependencies() {
     ) => ({ windowId: 2 })),
     deliverRemote: vi.fn(async () => undefined),
     openAsleepOnAdeCloud: vi.fn(async (_error: unknown, _ownership: unknown, _request: AppNavigationRequest) => false),
+    isConnected: vi.fn((_machineKey: string) => false),
+    readSavedChatAccount: vi.fn(async (_machineKey: string, _chatId: string | null) => ({ copy: null, computerDeleted: null, instanceId: null })),
+    cloudComputerGone: vi.fn(async (_machineKey: string, _instanceId: string | null): Promise<boolean | null> => null),
+    openSavedChat: vi.fn(async () => undefined),
   };
 }
 
@@ -245,6 +251,50 @@ describe("dispatchOwnerAwareNavigation", () => {
       ownedRequest("machine-b", PROJECT_ROOT),
     );
     expect(deps.deliverRemote).not.toHaveBeenCalled();
+  });
+});
+
+/**
+ * A link whose open waits on the account: "Opening…" only once a read takes
+ * over a second, and a second click on the same link while it waits starts
+ * nothing (no second window, no second pair).
+ */
+describe("a link's wait", () => {
+  it.each([
+    { name: "a fast read shows nothing", readMs: 400, shownAt: [] as number[] },
+    { name: "a slow read shows the sign after a second, until it ends", readMs: 4_000, shownAt: [1_000] },
+  ])("$name", async ({ readMs, shownAt }) => {
+    vi.useFakeTimers();
+    try {
+      const events: string[] = [];
+      const started = Date.now();
+      const read = new Promise<string>((resolve) => setTimeout(() => resolve("answer"), readMs));
+      const answer = withOpeningSign(read, () => {
+        events.push(`up@${Date.now() - started}`);
+        return () => events.push(`down@${Date.now() - started}`);
+      });
+      await vi.advanceTimersByTimeAsync(readMs);
+      await expect(answer).resolves.toBe("answer");
+      expect(events).toEqual(shownAt.flatMap((at) => [`up@${at}`, `down@${readMs}`]));
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("starts one open per link at a time", async () => {
+    const guard = createDeeplinkOpenGuard();
+    let finish: () => void = () => undefined;
+    const opens: string[] = [];
+    const first = guard.run("link-a", () => new Promise<void>((resolve) => { opens.push("a"); finish = resolve; }));
+    await expect(guard.run("link-a", async () => { opens.push("a-again"); })).resolves.toBe(false);
+    await expect(guard.run("link-b", async () => { opens.push("b"); })).resolves.toBe(true);
+    finish();
+    await expect(first).resolves.toBe(true);
+    await expect(guard.run("link-a", async () => { opens.push("a-later"); })).resolves.toBe(true);
+    await expect(guard.run("link-a", async () => { throw new Error("pair failed"); })).rejects.toThrow("pair failed");
+    await expect(guard.run("link-a", async () => { opens.push("a-after-failure"); })).resolves.toBe(true);
+    expect(opens).toEqual(["a", "b", "a-later", "a-after-failure"]);
   });
 });
 

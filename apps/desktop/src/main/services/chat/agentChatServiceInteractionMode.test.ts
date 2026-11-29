@@ -652,7 +652,8 @@ describe("createAgentChatService", () => {
       const calls = vi.mocked(spawn).mock.calls;
       for (let index = calls.length - 1; index >= 0; index -= 1) {
         const args = calls[index]?.[1] as unknown;
-        if (!Array.isArray(args) || !args.includes("app-server")) continue;
+        // On Windows the spawn is `cmd.exe /d /s /c "codex … app-server …"`: the word sits inside the last argument.
+        if (!Array.isArray(args) || !args.some((arg) => String(arg).split(/[\s"]+/).includes("app-server"))) continue;
         const proc = vi.mocked(spawn).mock.results[index]?.value as { stdin: { writable: boolean } };
         proc.stdin.writable = false;
         return;

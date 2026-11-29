@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from "react";
-import { cloudMachineSettling, type CloudMachinesResult } from "../../../shared/adeCloud";
+import { cloudMachineSettling, type CloudMachine, type CloudMachinesResult } from "../../../shared/adeCloud";
+import { cloudMacPhaseOf, cloudMacPhaseSettling } from "../../../shared/cloudMac";
 import { captureError } from "../../../shared/sentry/capture";
 import { extractError } from "../../lib/format";
 import { accountScopeGeneration, onAccountScopeChange } from "../../state/accountScopedStorage";
@@ -10,6 +11,9 @@ import { isChatLaunchSucceeded } from "../../../shared/chatLaunch";
 
 /** While a box is waking, sleeping or resizing, how often its state is read again. */
 const SETTLING_POLL_MS = 4_000;
+/** After the first minute of settling (a Mac waiting in the queue, a long save), the re-reads slow down to this. */
+const SETTLING_POLL_SLOW_MS = 15_000;
+const SETTLING_POLL_FAST_FOR_MS = 60_000;
 /** A box that never settles stops the quick re-reads after this; focus reads again. */
 const SETTLING_POLL_LIMIT_MS = 5 * 60_000;
 /** A surface that opens this soon after a read shares it instead of asking again. */
@@ -29,6 +33,13 @@ type Snapshot = Omit<CloudMachinesState, "refresh">;
 const EMPTY: Snapshot = { result: null, loading: false, loadError: null };
 
 let snapshot = EMPTY;
+/**
+ * The last answer with an account, kept after the last surface closes, for
+ * Settings › DAEX Cloud to draw at once on its next open while its fresh
+ * read runs (`lastCloudMachinesResult`). In memory only, dropped on another
+ * account: never a copy anything decides from.
+ */
+let retained: CloudMachinesResult | null = null;
 const listeners = new Set<() => void>();
 /**
  * Surfaces that want the quick re-reads while a box settles (the machine
@@ -52,15 +63,25 @@ function clearSettlingTimer(): void {
   settlingTimer = null;
 }
 
+/**
+ * A box between two states. A Mac's `state` comes from the server's status,
+ * which reads "stopped" while the Mac still saves its drive (and "stopped"
+ * while it waits in the queue), so its own phase counts too.
+ */
+function cloudMachineSettlingNow(machine: Pick<CloudMachine, "state" | "mac">): boolean {
+  return cloudMachineSettling(machine.state) || (machine.mac != null && cloudMacPhaseSettling(cloudMacPhaseOf(machine.mac)));
+}
+
 function scheduleSettlingRead(result: CloudMachinesResult | null): void {
   clearSettlingTimer();
-  if (settlingSubscribers === 0 || !result?.machines.some((machine) => cloudMachineSettling(machine.state))) {
+  if (settlingSubscribers === 0 || !result?.machines.some(cloudMachineSettlingNow)) {
     settlingSince = null;
     return;
   }
   settlingSince ??= Date.now();
-  if (Date.now() - settlingSince > SETTLING_POLL_LIMIT_MS) return;
-  settlingTimer = window.setTimeout(load, SETTLING_POLL_MS);
+  const settlingFor = Date.now() - settlingSince;
+  if (settlingFor > SETTLING_POLL_LIMIT_MS) return;
+  settlingTimer = window.setTimeout(load, settlingFor < SETTLING_POLL_FAST_FOR_MS ? SETTLING_POLL_MS : SETTLING_POLL_SLOW_MS);
 }
 
 function load(): void {
@@ -84,6 +105,8 @@ function load(): void {
       if (result?.state === "ok" && !result.computersUnread) noteCloudLaneMachines(result.machines);
       // And the account, for the header, the invite pill and Settings › Account.
       noteCloudAccountRead(result);
+      if (result?.state === "ok" && result.account) retained = result;
+      else if (result?.state === "not_connected" || result?.state === "access_refused") retained = null;
       publish({ result, loadError: null });
       scheduleSettlingRead(result);
     },
@@ -98,6 +121,7 @@ function load(): void {
 // Another account, or none: the last account's computers leave the shared list
 // now, and a surface still open reads the new account's.
 onAccountScopeChange(() => {
+  retained = null;
   publish({ result: null, loadError: null });
   if (listeners.size > 0) load();
 });
@@ -120,6 +144,8 @@ function subscribeWith(listener: () => void, settle: boolean): () => void {
   if (settle) settlingSubscribers += 1;
   if (first) startWatching();
   if (first || Date.now() - lastReadAt > JOIN_LAST_READ_MS) load();
+  // Joined a fresh read that a quiet surface started: the settle re-reads start from it.
+  else if (settle && settlingTimer == null && !snapshot.loading) scheduleSettlingRead(snapshot.result);
   return () => {
     listeners.delete(listener);
     if (settle) {
@@ -136,6 +162,15 @@ function subscribeWith(listener: () => void, settle: boolean): () => void {
     generation += 1;
     snapshot = EMPTY;
   };
+}
+
+/**
+ * The last list with an account this window read, even with no surface open:
+ * only for drawing a page at once while its own fresh read runs. Null after
+ * a sign-out, another account, or lost access.
+ */
+export function lastCloudMachinesResult(): CloudMachinesResult | null {
+  return retained;
 }
 
 /**
@@ -170,9 +205,29 @@ export function refreshCloudMachines(): void {
       // An unread list (the web app with no computer online) is not "no computers": keep the last index.
       if (result?.state === "ok" && !result.computersUnread) noteCloudLaneMachines(result.machines);
       noteCloudAccountRead(result);
+      if (result?.state === "ok" && result.account) retained = result;
+      else if (result?.state === "not_connected" || result?.state === "access_refused") retained = null;
     },
     (error: unknown) => captureError(error, { fingerprint: ["cloud", "machines_refresh"], handled: true }),
   );
+}
+
+/**
+ * Whether the last list read shows the computer with this account machine key
+ * on, or done trying (a Mac whose start failed or whose drive is lost, a
+ * computer in error): a wake has nothing more for the list to follow.
+ */
+export function cloudMachineWakeSettled(machineKey: string): boolean {
+  const result = (listeners.size > 0 ? snapshot.result : null) ?? retained;
+  if (result?.state !== "ok") return false;
+  const key = machineKey.toLowerCase();
+  const machine = result.machines.find((candidate) => candidate.machineKey?.toLowerCase() === key);
+  if (!machine) return false;
+  if (machine.mac) {
+    const phase = cloudMacPhaseOf(machine.mac, machine.status);
+    return phase === "running" || phase === "start_failed" || phase === "drive_lost";
+  }
+  return machine.state === "running" || machine.state === "error";
 }
 
 /** The least time between two reads that `refreshCloudMachinesIfStale` starts. */

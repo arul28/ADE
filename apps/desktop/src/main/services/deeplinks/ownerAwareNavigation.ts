@@ -9,6 +9,14 @@ import {
 } from "../../../shared/accountProject";
 import { BRAND } from "../../../shared/brand";
 import { PRODUCT_NAME_PATTERN } from "../../../shared/brandNames";
+import {
+  openOnMachineOrSavedCopy,
+  SAVED_CHAT_MACHINE_GONE_MESSAGE,
+  SAVED_CHAT_NO_REPOSITORY_MESSAGE,
+  SAVED_CHAT_OPEN_FAILED_MESSAGE,
+  type SavedChatAccountRead,
+  type SavedChatCopy,
+} from "../../../shared/savedChatRoute";
 
 export type OwnerAwareNavigationDependencies = {
   getLocalMachineKey(): string;
@@ -31,6 +39,14 @@ export type OwnerAwareNavigationDependencies = {
    * instead and answer true; false leaves the failure to the caller.
    */
   openAsleepOnAdeCloud(error: unknown, ownership: DeeplinkOwnership, request: AppNavigationRequest): Promise<boolean>;
+  /** Whether this desktop holds a live connection to the machine now. */
+  isConnected(accountMachineKey: string): boolean;
+  /** What the machine's saved chats say about a chat whose computer may be gone (`openOnMachineOrSavedCopy`). */
+  readSavedChatAccount(machineKey: string, chatId: string | null): Promise<SavedChatAccountRead>;
+  /** After a failed pair: whether the computer's own read answers gone (`computerGoneByOwnRead`). */
+  cloudComputerGone(machineKey: string, instanceId: string | null): Promise<boolean | null>;
+  /** Open the chat from its saved copy, as the Work list shows it. */
+  openSavedChat(copy: SavedChatCopy, request: AppNavigationRequest): Promise<void>;
 };
 
 export function appNavigationOwnership(
@@ -93,21 +109,85 @@ export async function dispatchOwnerAwareNavigation(
     ownership.projectId,
     ownedProjectRoot,
   );
-  let handle = existing;
-  if (!handle) {
-    try {
-      handle = await deps.openRemote(
-        ownership.accountMachineKey,
-        ownership.projectId,
-        ownedProjectRoot,
-      );
-    } catch (error) {
-      if (await deps.openAsleepOnAdeCloud(error, ownership, request)) return true;
-      throw error;
-    }
+  if (existing) {
+    await deps.deliverRemote(existing, request);
+    return true;
   }
-  await deps.deliverRemote(handle, request);
+  // A machine this desktop isn't connected to may be gone: the Activity rule.
+  // A deleted ADE Cloud computer's chat opens from its saved copy and never
+  // pairs; a pair that fails opens the saved copy too (asleep, unreachable).
+  let handle: unknown = null;
+  const target = request.target;
+  await openOnMachineOrSavedCopy({
+    machineKey: ownership.accountMachineKey,
+    chatId: (target.kind === "work" || target.kind === "chat") ? target.sessionId?.trim() || null : null,
+    checkFirst: !deps.isConnected(ownership.accountMachineKey),
+  }, {
+    readAccount: (machineKey, chatId) => deps.readSavedChatAccount(machineKey, chatId),
+    computerGone: (machineKey, instanceId) => deps.cloudComputerGone(machineKey, instanceId),
+    openOnMachine: async () => {
+      handle = await deps.openRemote(ownership.accountMachineKey, ownership.projectId, ownedProjectRoot);
+    },
+    openSavedChat: (copy) => deps.openSavedChat(copy, request),
+    openAsleepOnAdeCloud: (error) => deps.openAsleepOnAdeCloud(error, ownership, request),
+  });
+  if (handle) await deps.deliverRemote(handle, request);
   return true;
+}
+
+/** A link's account reads show "Opening…" once they take this long; a fast read shows nothing extra. */
+export const DEEPLINK_OPENING_SIGN_AFTER_MS = 1_000;
+
+/**
+ * Runs `work` and, once it has run `afterMs`, shows the "Opening…" sign
+ * (`show` puts it up and answers how to take it down, or null when there is
+ * no window for it). The sign comes down when the work settles.
+ */
+export async function withOpeningSign<T>(
+  work: Promise<T>,
+  show: () => (() => void) | null,
+  afterMs = DEEPLINK_OPENING_SIGN_AFTER_MS,
+): Promise<T> {
+  const sign: { hide: (() => void) | null } = { hide: null };
+  const timer = setTimeout(() => {
+    // A sign that can't go up never stops the open.
+    try {
+      sign.hide = show();
+    } catch {
+      sign.hide = null;
+    }
+  }, afterMs);
+  try {
+    return await work;
+  } finally {
+    clearTimeout(timer);
+    sign.hide?.();
+  }
+}
+
+/** How long a link's open holds the link at most, so an open that never ends doesn't block it for good. */
+const DEEPLINK_OPEN_HOLD_MS = 30_000;
+
+/**
+ * One open per link at a time: the same link clicked again while its first
+ * open still runs does nothing new (`run` answers false and starts nothing).
+ */
+export function createDeeplinkOpenGuard(): { run(key: string, open: () => Promise<void>): Promise<boolean> } {
+  const running = new Map<string, { startedAt: number }>();
+  return {
+    async run(key, open) {
+      const held = running.get(key);
+      if (held && Date.now() - held.startedAt < DEEPLINK_OPEN_HOLD_MS) return false;
+      const mine = { startedAt: Date.now() };
+      running.set(key, mine);
+      try {
+        await open();
+      } finally {
+        if (running.get(key) === mine) running.delete(key);
+      }
+      return true;
+    },
+  };
 }
 
 /** A project copy on one machine, as an Activity item or a link names it. */
@@ -250,6 +330,20 @@ export function ownerNavigationFailureCopy(
   const detail = error instanceof Error && error.message.trim()
     ? error.message.trim()
     : `The owning ${BRAND.NAME} machine did not accept the destination.`;
+  if (detail === SAVED_CHAT_MACHINE_GONE_MESSAGE) {
+    return {
+      title: "Computer deleted",
+      message: detail,
+      detail: `Chats it saved to your account still open from Work.`,
+    };
+  }
+  if (detail === SAVED_CHAT_NO_REPOSITORY_MESSAGE || detail === SAVED_CHAT_OPEN_FAILED_MESSAGE) {
+    return {
+      title: "Couldn’t open the saved chat",
+      message: detail,
+      detail: `Its computer can’t answer, so ${BRAND.NAME} opens the copy your account saved.`,
+    };
+  }
   const incompatible = OLDER_PEER_ANSWER.test(detail);
   if (incompatible) {
     return {

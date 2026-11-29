@@ -1,15 +1,21 @@
 import { PHONE_CREDIT_MILLI_PER_MINUTE, liveUsedWithPhones } from "./credits";
 import { sponsoredAccountState } from "./gravity";
-import { smallUsesNoHours } from "./sponsoredSmall";
+import { freeModelsAccountState } from "./freeModels";
+import { smallUsesNoHours, smallUsesNoHoursToday } from "./sponsoredSmall";
+import { pricingAccountState } from "./adPrice";
+import { adsCountryHas } from "./gravity";
+import { CREDIT_SCALE, PHONE_MILLI_PER_MINUTE_V3 } from "./plans";
 import { sponsoredRequester } from "./sponsoredConsent";
 import { timedWakesCancelledOf } from "./accountNotices";
 import type { CloudAccountState } from "./contract";
+import { knowsPricingV3 } from "./http";
 import { RECENT_USE_DAYS, recentUsedMilli } from "./diskUsage";
 import { freePlanOf } from "./freePlan";
 import { freePlanGithubOf } from "./freePlanGithub";
 import { idleCleanupEntries } from "./idleCleanup";
 import { planCleanupState } from "./planCleanup";
-import { cloudCatalog, isMeteredStatus, nextPlanOffer } from "./plans";
+import { cloudCatalog, cloudMacOffer, isMeteredStatus, nextPlanOffer } from "./plans";
+import { macIdleStopMinutes, macReaches } from "./macSwitch";
 import { readSummaryRow, referralSummary } from "./referrals";
 import { phoneAccountState } from "./phones";
 import {
@@ -24,7 +30,7 @@ import {
   extraUsedMilli,
   hoursState,
   includedMilliOf,
-  listComputers,
+  listShownComputers,
   liveUsedMilli,
   loadAccount,
   percentUsed,
@@ -59,8 +65,8 @@ const DELETED_IDS_LIMIT = 200;
 async function recentlyDeletedInstanceIds(env: CloudEnv, userId: string, now: number): Promise<string[]> {
   const rows = await env.DB.prepare(`
     select c.instance_id from cloud_computers c
-    where c.user_id = ? and c.deleted_at is not null and c.deleted_at >= ?
-    order by c.deleted_at desc
+    where c.user_id = ? and ((c.deleted_at is not null and c.deleted_at >= ?) or (c.deleted_at is null and c.mac_delete_after_save_at is not null))
+    order by coalesce(c.deleted_at, c.mac_delete_after_save_at) desc
     limit ?
   `).bind(userId, now - DELETED_REPORTED_MS, DELETED_IDS_LIMIT).all<{ instance_id: string }>();
   return (rows.results ?? []).map((row) => row.instance_id);
@@ -69,7 +75,7 @@ async function recentlyDeletedInstanceIds(env: CloudEnv, userId: string, now: nu
 export async function buildAccountState(env: CloudEnv, userId: string, now: number, request?: Request): Promise<CloudAccountState> {
   const account = await loadAccount(env, userId, now);
   const [computers, deletedInstanceIds, recentMilli, growth] = await Promise.all([
-    listComputers(env, userId),
+    listShownComputers(env, userId),
     recentlyDeletedInstanceIds(env, userId, now),
     recentUsedMilli(env, userId, now),
     // A summary that can't be read or built (D1, Clerk, a code clash) never costs the account read its answer.
@@ -98,13 +104,40 @@ export async function buildAccountState(env: CloudEnv, userId: string, now: numb
   // The idle cleanup's warnings, and computers it kept because their work couldn't be saved.
   const due = idleCleanupEntries(account, computers, live, now);
   // Sponsored cards (`gravity.ts`): left out while the switch doesn't reach the account. A read that fails never costs the account read.
-  const sponsored = await sponsoredAccountState(env, account, sponsoredRequester(request ?? null), now).catch((error: unknown) => {
+  const who = sponsoredRequester(request ?? null);
+  // Read before Pricing v3's state below: an older app (no `X-ADE-Pricing: 3`) gets today's Free rule.
+  const knowsV3 = request ? knowsPricingV3(request) : false;
+  const sponsoredRead = await sponsoredAccountState(env, account, who, now, { legacy: !knowsV3 }).catch((error: unknown) => {
     reportCloudFailure("cloud.sponsored.state_failed", { userId, message: error instanceof Error ? error.message : "unknown" });
     return undefined;
   });
+  // Pricing v3 (`adPrice.ts`): left out while `pricing_v3` doesn't reach the account; then nothing below changes.
+  const priced = await pricingAccountState(env, account, computers, who, adsCountryHas(env, who.country), now).catch((error: unknown) => {
+    reportCloudFailure("cloud.ad_price.state_failed", { userId, message: error instanceof Error ? error.message : "unknown" });
+    return undefined;
+  });
+  const pricing = priced?.state;
+  // Credits in the dashboard's sentences, as this app shows them: Pricing v3's scale only where it reads `pricing` below.
+  const creditScale = pricing && knowsV3 ? CREDIT_SCALE : 1;
+  // An app that doesn't know Pricing v3 (no `X-ADE-Pricing: 3`) gets no `pricing` while Pricing v3 reaches the
+  // account, and `sponsored` only on Free, by today's Free rule: it keeps its ads there (its card requests are
+  // proofs, and keep Small as free as today), and never shows an ad on a paid plan. The catalog's numbers are real.
+  const sponsored = pricing && !knowsV3 && shownPlan !== "free" ? undefined : sponsoredRead;
+  // ADE Free Models (`freeModels.ts`), any plan: left out while their switch doesn't reach the account or a key is missing.
+  const freeModels = await freeModelsAccountState(env, account, who, now).catch((error: unknown) => {
+    reportCloudFailure("cloud.free_models.state_failed", { userId, message: error instanceof Error ? error.message : "unknown" });
+    return undefined;
+  });
+  const macShown = await macReaches(env, userId).catch((error: unknown) => {
+    reportCloudFailure("cloud.mac_switch_read_failed", { message: error instanceof Error ? error.message : "unknown" });
+    return false;
+  });
   return {
+    ...(pricing && knowsV3 ? { pricing } : {}),
     ...(sponsored ? { sponsored } : {}),
-    credits: { phoneMilliPerMinute: PHONE_CREDIT_MILLI_PER_MINUTE },
+    ...(freeModels ? { freeModels } : {}),
+    // Under Pricing v3 the iPhone is 500 a minute, so an older app's minutes left stay right.
+    credits: { phoneMilliPerMinute: pricing ? PHONE_MILLI_PER_MINUTE_V3 : PHONE_CREDIT_MILLI_PER_MINUTE },
     plan: shownPlan === "free" ? "free" : "paid",
     rules,
     planId: shownPlan,
@@ -125,10 +158,10 @@ export async function buildAccountState(env: CloudEnv, userId: string, now: numb
       usedThisPeriodMilli: earnedDrawMilli(account, live),
       grantedMilli: account.earned_granted_milli,
     },
-    freePlan: { ...freePlanOf(account, growth?.has_claim === 1), ...(freeGithub ? { github: freeGithub } : {}) },
+    freePlan: { ...freePlanOf(account, growth?.has_claim === 1, creditScale), ...(freeGithub ? { github: freeGithub } : {}) },
     ...(referral ? { referral } : {}),
     // D1 only: the account read is polled, and never asks NoMac.
-    phone: await phoneAccountState(env, account, now, { liveUsedMilli: live }).catch((error: unknown) => {
+    phone: await phoneAccountState(env, account, now, { liveUsedMilli: live, phoneRateMilli: pricing ? PHONE_MILLI_PER_MINUTE_V3 : PHONE_CREDIT_MILLI_PER_MINUTE }).catch((error: unknown) => {
       reportCloudFailure("cloud.phone_account_state_failed", { userId, message: error instanceof Error ? error.message : "unknown" });
       return undefined;
     }),
@@ -136,8 +169,9 @@ export async function buildAccountState(env: CloudEnv, userId: string, now: numb
     disk: { usedGb: diskUsed, limitGb: null },
     computers: {
       // What the computer limit counts (`accountComputerCountSql`), so the count and a refusal agree.
-      total: countedComputers(computers, now),
-      awake: computers.filter((computer) => isMeteredStatus(computer.status)).length,
+      total: countedComputers(computers, now, { hideMacs: !macShown }),
+      // The same Macs left out as `total`, so a hidden Mac never reads as "0 computers · 1 awake" (the tick stops it).
+      awake: computers.filter((computer) => isMeteredStatus(computer.status) && (macShown || computer.type !== "mac")).length,
       limit: computerLimitOf(account),
       // What the limit card offers: the same answer a `computer_limit` refusal carries.
       nextPlan: nextPlanOffer(computerLimitPlanOf(account), offers),
@@ -146,7 +180,14 @@ export async function buildAccountState(env: CloudEnv, userId: string, now: numb
     dueForDeletion: due,
     deletedInstanceIds,
     // Small's rate is the account's own: half a Medium-hour on Free with no sponsored cards (`gravity.ts` `smallUsesNoHours`).
-    catalog: cloudCatalog(offers, shownPlan, { smallUsesHours: !(await smallUsesNoHours(env, account)) }),
+    catalog: {
+      ...(priced
+        ? await legacySmallRate(cloudCatalog(offers, shownPlan, { v3: priced.catalog }), knowsV3 ? null : () => smallUsesNoHoursToday(env, account))
+        : cloudCatalog(offers, shownPlan, { smallUsesHours: !(await smallUsesNoHours(env, account)) })),
+      // The DAEX Cloud Mac: only while the switch reaches this account (`macSwitch.ts`); absent, no app shows anything of it.
+      // Under Pricing v3 it carries its ad price too (`adCreditMilliPerMinute`).
+      ...(macShown ? { mac: cloudMacOffer(await macIdleStopMinutes(env), priced ? priced.catalog.discountPct : null) } : {}),
+    },
     billing: {
       periodStart: account.period_start,
       periodEnd: account.period_end,
@@ -159,4 +200,15 @@ export async function buildAccountState(env: CloudEnv, userId: string, now: numb
     ...planCleanupState(env, account, computers, now),
     timedWakesCancelled: timedWakesCancelledOf(account),
   };
+}
+
+/**
+ * Old apps, until the minimum version blocks them: under Pricing v3 an app
+ * with no `X-ADE-Pricing: 3` reads Small at 0 while its look keeps it free
+ * (`smallUsesNoHoursToday`), as it runs for it, not at its full price.
+ * `smallFreeToday` null: an app that knows Pricing v3, the catalog as it is.
+ */
+async function legacySmallRate<T extends { sizes: Array<{ tier?: string | null; multiplierMilli: number }> }>(catalog: T, smallFreeToday: (() => Promise<boolean>) | null): Promise<T> {
+  if (!smallFreeToday || !catalog.sizes.some((size) => size.tier === "small" && size.multiplierMilli > 0) || !(await smallFreeToday())) return catalog;
+  return { ...catalog, sizes: catalog.sizes.map((size) => (size.tier === "small" ? { ...size, multiplierMilli: 0 } : size)) };
 }

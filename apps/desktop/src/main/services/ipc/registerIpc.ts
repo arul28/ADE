@@ -10,6 +10,7 @@ import { encodeClipboardImageWithinCap } from "../chat/clipboardImageEncoding";
 import { parseGitHubIssueCreateInput, parseGitHubIssueUpdate } from "../../../shared/laneGitHubIssue";
 import { parseGitHubIssueListState } from "../../../shared/githubIssueList";
 import { buildHistoryExport } from "../../../shared/historyExport";
+import { sameMachineKey } from "../../../shared/machineAddress";
 import { execFile } from "node:child_process";
 import type { MachineResetOptions, MachineResetPlan } from "../../../shared/types/machineReset";
 import { planMachineResetFromDesktop, startMachineResetFromDesktop } from "../runtime/machineResetLauncher";
@@ -234,6 +235,9 @@ import {
 } from "../projects/recentProjectSummary";
 import { authorizeRecentProjectRuntimeRoot } from "../projects/recentProjectRuntimeAuthorization";
 import { parseAttentionItem } from "../attention/attentionItemRouting";
+import { computerGoneByOwnRead, readSavedChatAccount, type SavedChatAccountRead } from "../../../shared/savedChatRoute";
+import { CLOUD_MACHINE_KEY_METADATA } from "../../../shared/cloudMachineOfInstance";
+import { lookUpCloudInstance } from "../adeCloud/cloudPendingCreates";
 import { createUserActivityProbe } from "../attention/userActivityProbe";
 import type { HostReachabilityReport } from "../../../shared/connectionDiagnosis";
 import { AttentionAccountCoordinator } from "../attention/attentionAccountCoordinator";
@@ -1153,7 +1157,7 @@ import type { ConfigReloadService } from "../projects/configReloadService";
 import type { createProjectScaffoldService } from "../projects/projectScaffoldService";
 import type { createAdeCliService } from "../cli/adeCliService";
 import { getErrorMessage, isPathEscapeError, isRecord, nowIso, resolvePathWithinRoot } from "../shared/utils";
-import { withTimeout } from "../shared/withTimeout";
+import { withDeadline, withTimeout } from "../shared/withTimeout";
 import { createComputerUseArtifactPath, toProjectArtifactUri } from "../computerUse/localComputerUse";
 import { prepareMcpAppDocument, prepareSceneDocument } from "../scenes/sceneDocumentStore";
 import {
@@ -1886,6 +1890,11 @@ function prChatLinkBoolean(raw: unknown, field: string): boolean | undefined {
   const value = prChatLinkRecord(raw)[field];
   return typeof value === "boolean" ? value : undefined;
 }
+
+/** How long an Activity open waits on one account read before it goes on without it. */
+const ATTENTION_ACCOUNT_READ_MS = 6_000;
+/** A live computer on a list read this recently wins over a missing saved-chat answer. */
+const SAVED_CHAT_LIVE_LIST_MS = 5 * 60_000;
 
 export function registerIpc({
   getCtx,
@@ -13106,7 +13115,7 @@ export function registerIpc({
   };
   const accountVaultBridge = createAccountVaultBridge(vaultBridgeOptions);
 
-  registerCloudSavedChatsIpc({ logger: getCtx().logger });
+  const cloudSavedChats = registerCloudSavedChatsIpc({ logger: getCtx().logger });
   // ADE with no computer: a tab bound to ADE Cloud, its account reads, and the chat message queue.
   registerAdeCloudReadIpc({ logger: getCtx().logger, bindRemoteProject });
 
@@ -15049,6 +15058,40 @@ export function registerIpc({
     async cloudLaneKeptWithoutComputer(laneId: string): Promise<boolean> {
       const lanes = await cloudLaneLife.lanesWithoutComputer().catch(() => []);
       return lanes.some((lane) => lane.laneId === laneId);
+    },
+    /**
+     * What a machine's saved chats say about a chat whose computer may be
+     * gone (an account read, no wake): its saved copy and the server's own
+     * answer about the computer (`readSavedChatAccount`). No machine list is
+     * asked. No answer within the deadline is "can't say", never "gone".
+     */
+    async readSavedChatAccount(machineKey: string, chatId: string | null): Promise<SavedChatAccountRead> {
+      const read = readSavedChatAccount(machineKey, chatId, { listSavedChats: (args) => cloudSavedChats.listSavedChats(args) });
+      return await withDeadline(read, ATTENTION_ACCOUNT_READ_MS).catch((error: unknown) => {
+        getCtx().logger.warn("attention.account_read_failed", { read: "saved_chat", error: getErrorMessage(error) });
+        return { copy: null, computerDeleted: null, instanceId: null };
+      });
+    },
+    /**
+     * After a failed pair: whether the computer's own read answers gone
+     * (`computerGoneByOwnRead`), for the sentence only. A live computer on a
+     * list read in the last 5 minutes answers "not gone".
+     */
+    async cloudComputerGone(machineKey: string, instanceId: string | null): Promise<boolean | null> {
+      const read = computerGoneByOwnRead(machineKey, instanceId, {
+        liveComputerListed: (key) => (cloudMachines.recentInstances(SAVED_CHAT_LIVE_LIST_MS) ?? []).some((instance) => (
+          instance.status !== "deleted" && sameMachineKey(instance.metadata[CLOUD_MACHINE_KEY_METADATA] ?? "", key)
+        )),
+        savedSessionInstanceId: (key) => cloudSavedChats.savedSessionInstanceId(key),
+        ownRead: async (id) => {
+          const client = await cloudClient().catch(() => null);
+          return client ? await lookUpCloudInstance(client, id, getCtx().logger) : undefined;
+        },
+      });
+      return await withDeadline(read, ATTENTION_ACCOUNT_READ_MS).catch((error: unknown) => {
+        getCtx().logger.warn("attention.account_read_failed", { read: "own_read", error: getErrorMessage(error) });
+        return null;
+      });
     },
     /** Account machine keys of the machines this desktop is connected to now. */
     connectedMachineKeys(): string[] {

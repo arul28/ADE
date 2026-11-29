@@ -7,6 +7,7 @@ import {
   getChatLaunchEntry,
   getChatLaunchLocalRecord,
   markChatLaunchStartFailed,
+  noteChatLaunchCancelHere,
   removeChatLaunch,
   removeOptimisticQueuedMessage,
   resetChatLaunchStartFailure,
@@ -19,6 +20,8 @@ import {
 } from "../../../../shared/codedError";
 import { toQueuedMessage } from "../../../../shared/chatLaunch";
 import { newClientSendId } from "../../../../shared/adeCloud/chatQueue";
+import { showToast } from "../../app/toast/toastStore";
+import { forgetCloudLaneComputer } from "../../../state/adeCloudLaneIndex";
 import { extractError } from "../../../lib/format";
 import {
   announceChatLaunchClosed,
@@ -150,7 +153,7 @@ function cancelWasRefused(error: unknown): boolean {
  * lane it made — worktree, local and remote branch — and the chat. The tab
  * closes, Work shows the draft again, and the prompt goes back into it.
  */
-export async function cancelChatLaunch(launchId: string, options: { restorePrompt?: boolean } = {}): Promise<void> {
+export async function cancelChatLaunch(launchId: string, options: { restorePrompt?: boolean; deleteComputer?: boolean } = {}): Promise<void> {
   const entry = getChatLaunchEntry(launchId);
   if (!entry) return;
   const snapshot = entry.snapshot;
@@ -171,9 +174,20 @@ export async function cancelChatLaunch(launchId: string, options: { restorePromp
       closeTab();
       return;
     }
-    applyResult(launchId, await window.ade.chatLaunch.cancel({ launchId }, requireChatPin(entry.binding)));
+    // The host's cancelled snapshot can land before this call answers: it is this window's cancel, not another device's.
+    noteChatLaunchCancelHere(launchId);
+    // `deleteComputer` only after the person saw that someone used its DAEX Cloud computer: without it, such a computer stays.
+    const cancelled = await window.ade.chatLaunch.cancel({ launchId, ...(options.deleteComputer ? { deleteComputer: true } : {}) }, requireChatPin(entry.binding));
+    applyResult(launchId, cancelled);
     closeTab();
+    // Its DAEX Cloud computer is deleted with it: the machine lists stop naming it now. One the cancel kept
+    // (someone used it) is still named on the answer, and stays listed.
+    if (snapshot.cloud?.instanceId && !cancelled?.cloud?.instanceId) forgetCloudLaneComputer(snapshot.cloud.instanceId, snapshot.cloud.machineKey ?? null);
+    // The card goes with the cancel: what a sign-in wait cost (the server's end note) shows here instead.
+    const endNote = cancelled?.cloud?.endNote?.trim();
+    if (endNote) showToast({ title: snapshot.kind === "lane" ? "Lane cancelled" : "Chat cancelled", message: endNote, tone: "info" });
   } catch (error) {
+    noteChatLaunchCancelHere(launchId, true);
     if (cancelWasRefused(error)) consumeChatLaunchDraftRestore(launchId);
     throw error;
   } finally {

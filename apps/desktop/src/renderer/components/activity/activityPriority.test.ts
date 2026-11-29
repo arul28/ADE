@@ -224,6 +224,7 @@ describe("activity header summary", () => {
     expect(machines).toEqual([
       {
         machineKey: "laptop",
+        accountMachineKey: null,
         name: "MacBook Pro",
         lastSeenAt: "2026-08-01T10:00:00.000Z",
         itemCount: 2,

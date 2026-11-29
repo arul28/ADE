@@ -1,7 +1,7 @@
 import { cloudCatalogOf, isCloudInstanceId, isGravityUrl } from "../../../shared/adeCloud";
 import { cloudMachineOfInstance } from "../../../shared/cloudMachineOfInstance";
 import { cloudMachineRefusal, runCloudMachineLifecycleAction } from "../../../shared/cloudMachineActions";
-import { CloudApiError, type CloudApiClient } from "../../../shared/cloudApiClient";
+import { CloudApiError, cloudSponsoredRefusalOf, type CloudApiClient } from "../../../shared/cloudApiClient";
 import type {
   CloudAgentLimits,
   CloudMachineActionArgs,
@@ -18,10 +18,10 @@ import { projectPinOnMachine } from "../../lib/machineConnect";
 import { savedChatProofResultOf, type CloudSavedChatList, type CloudSavedChatPage } from "../../../shared/cloudSavedChats";
 import type { AdapterInfra } from "./types";
 import { runAdeCloudAccountCall } from "../../../shared/adeCloud/accountCalls";
-import type { CloudAgentLimitsState } from "../../../../../account-directory/src/cloud/contract";
+import type { CloudAgentLimitsState, CloudInstance } from "../../../../../account-directory/src/cloud/contract";
 import { forwardSignalToSentry } from "../../../shared/sentry/logBridge";
 import { UnsupportedRemoteCommandError } from "./infra/commandCaller";
-import type { AccountCloudLaunchesBridge } from "../../../shared/accountCloudLaunches";
+import { launchFreeModelVia, type AccountCloudLaunchesBridge } from "../../../shared/accountCloudLaunches";
 import type { BrowserAccountClient } from "../account/client";
 import type { CloudAccessIpcAnswer } from "../../../shared/adeCloudMachine";
 import type { CloudKeptLaneRestorePreview, CloudKeptLaneRestoreRecord } from "../../../shared/cloudKeptLaneRestore";
@@ -231,6 +231,33 @@ export function createWebCloudNamespace(
 
   const access = async (): Promise<boolean> => (await readCloudAccess(infra, billing, () => accountClient.getSnapshot().userId ?? null)).enabled;
 
+  /** The computers the last account-only list showed, and for whom (`withUnconfirmed`). */
+  let shownComputers: { userId: string | null; byId: Map<string, CloudInstance> } | null = null;
+  /**
+   * One list that leaves out a computer the last one showed proves nothing (a
+   * kept answer, a server's partial read): it stays until its own read
+   * (`GET /cloud/instances/<id>`) answers not found or deleted. A check that
+   * fails keeps it, as the last list had it.
+   */
+  const withUnconfirmed = async (api: CloudApiClient, instances: CloudInstance[]): Promise<CloudInstance[]> => {
+    const userId = accountClient.getSnapshot().userId ?? null;
+    const previous = shownComputers?.userId === userId ? shownComputers.byId : new Map<string, CloudInstance>();
+    const listed = new Set(instances.map((instance) => instance.id));
+    const kept = await Promise.all([...previous.values()].filter((instance) => !listed.has(instance.id)).map(async (instance) => {
+      try {
+        const current = await api.computer(instance.id);
+        return current.status === "deleted" ? null : current;
+      } catch (error) {
+        if (error instanceof CloudApiError && error.status === 404) return null;
+        forwardSignalToSentry("web.cloud_computer_check_failed", { code: error instanceof CloudApiError ? error.code : null }, "cloud_computer_check_failed", "info");
+        return instance;
+      }
+    }));
+    const shown = [...instances, ...kept.filter((instance): instance is CloudInstance => instance != null)];
+    shownComputers = { userId, byId: new Map(shown.filter((instance) => instance.status !== "deleted").map((instance) => [instance.id, instance])) };
+    return shown;
+  };
+
   /**
    * No computer online: the plan, hours and the account's ADE Cloud computers
    * straight from the account server (`GET /cloud/instances`), so a person
@@ -241,7 +268,7 @@ export function createWebCloudNamespace(
     const account = await billing.readAccount();
     const api = accountClient.cloudApi();
     const instances = api
-      ? await api.listComputers().catch((error: unknown) => {
+      ? await api.listComputers().then((listed) => withUnconfirmed(api, listed)).catch((error: unknown) => {
         // The page still shows the plan and hours; the computers come on the next read.
         forwardSignalToSentry("web.cloud_computers_read_failed", { code: error instanceof CloudApiError ? error.code : null }, "cloud_computers_read_failed", "info");
         return null;
@@ -263,15 +290,19 @@ export function createWebCloudNamespace(
   };
 
   /**
-   * Sponsored cards follow where this browser is (its country, its Global
-   * Privacy Control), so the page reads them itself: a computer's answer
-   * says where that computer is, and would tell a person cards are on (or
-   * ask) by the wrong country. A failed read shows none.
+   * Ads follow where this browser is (its country, its Global Privacy
+   * Control), so the page reads them itself: a computer's answer says where
+   * that computer is, and would tell a person ads are on (or ask) by the
+   * wrong country. So `sponsored` and Pricing v3's `pricing` (its `ads` is
+   * that country's) are the browser's own. A failed read shows no ads: no
+   * `sponsored`, and the computer's prices with ads not offered.
    */
-  const withOwnSponsored = async (result: CloudMachinesResult): Promise<CloudMachinesResult> => {
-    if (!result.account?.sponsored) return result;
+  const withOwnAds = async (result: CloudMachinesResult): Promise<CloudMachinesResult> => {
+    const account = result.account;
+    if (!account?.sponsored && !account?.pricing) return result;
     const own = await billing.readAccount().catch(() => null);
-    return { ...result, account: { ...result.account, sponsored: own?.sponsored } };
+    const pricing = own ? own.pricing : account.pricing && { ...account.pricing, ads: { ...account.pricing.ads, available: false, on: false } };
+    return { ...result, account: { ...account, sponsored: own?.sponsored, pricing } };
   };
 
   const listMachines = async (): Promise<CloudMachinesResult | null> => {
@@ -291,7 +322,7 @@ export function createWebCloudNamespace(
     }
     // A brain too old to answer still leaves the plan and hours to the server.
     const fromComputer = machinesResultOf(answer);
-    return fromComputer ? await withOwnSponsored(fromComputer) : await accountOnly();
+    return fromComputer ? await withOwnAds(fromComputer) : await accountOnly();
   };
 
   const getStatus = async (): Promise<CloudStatus | null> => {
@@ -383,6 +414,12 @@ export function createWebCloudNamespace(
       if (!api) throw new Error("Account sign-in isn't configured for this web client.");
       return await api.sendSignInCode(instanceId, jobId, code);
     },
+    // "Start with a free model instead" on a waiting launch: an account call by the launch id.
+    launchFreeModel: async ({ launchId }) => {
+      const api = accountClient.cloudApi();
+      if (!api) throw new Error("Account sign-in isn't configured for this web client.");
+      return await launchFreeModelVia(api, launchId);
+    },
     // A lane's computer, all through the account server (no computer of the person's needed).
     laneLife: (async ({ method, args }: { method: string; args?: unknown }) => {
       const api = accountClient.cloudApi();
@@ -398,7 +435,7 @@ export function createWebCloudNamespace(
         case "workState":
           return await life.workState(needInstance());
         case "deleteLane":
-          return await life.deleteLane({ instanceId: needInstance(), skipCheck: record.skipCheck === true, keepChats: record.keepChats === true });
+          return await life.deleteLane({ instanceId: needInstance(), skipCheck: record.skipCheck === true, keepChats: record.keepChats === true, keepLane: record.keepLane === true });
         case "freeLane":
           return await life.freeLane({ instanceId: needInstance() });
         case "lanesWithoutComputer":
@@ -576,10 +613,31 @@ export function createWebCloudNamespace(
     setExtraHours: (enabled) => billing.setExtraHours(enabled),
     // Sponsored cards: straight from this browser to the account server, which
     // reads the browser's own address and user agent. Account level, no pin.
-    setSponsoredConsent: async (consent, confirmed) => (await accountClient.cloudApi()?.setSponsoredConsent(consent, confirmed === true)) ?? null,
+    setSponsoredConsent: async (consent, confirmed, noticeSeen) => {
+      try {
+        return (await accountClient.cloudApi()?.setSponsoredConsent(consent, confirmed === true, noticeSeen === true)) ?? null;
+      } catch (error) {
+        // The desktop's IPC answers a refusal the person reads as a value; the same here.
+        const refusal = cloudSponsoredRefusalOf(error);
+        if (refusal) return refusal;
+        throw error;
+      }
+    },
+    sponsoredSent: async (input) => {
+      const api = accountClient.cloudApi();
+      if (!api) return { counted: false };
+      return api.sponsoredSent(input).catch((error: unknown) => {
+        // A lost proof prices the computer without ads: Sentry sees it, rate-limited per event.
+        forwardSignalToSentry("web.cloud_sponsored_sent_failed", { message: error instanceof Error ? error.message : String(error) });
+        return { counted: false };
+      });
+    },
     sponsoredSeen: async (input) => {
       await accountClient.cloudApi()?.sponsoredSeen(input).catch(() => undefined);
     },
+    // Straight from this browser to the account server: the phone is the account's, so no pin.
+    phoneAccountState: async () => (await accountClient.cloudApi()?.phoneState()) ?? null,
+    phoneAccountStop: async (phoneId) => (await accountClient.cloudApi()?.phoneStop(phoneId)) ?? { stopped: false },
     sponsoredHide: async (input) => {
       await accountClient.cloudApi()?.sponsoredHide(input).catch(() => undefined);
     },
@@ -594,6 +652,13 @@ export function createWebCloudNamespace(
       if (!isGravityUrl(impUrl)) return false;
       // An opaque answer is all a page gets; only a network failure is worth sending again.
       return fetch(impUrl, { mode: "no-cors", credentials: "omit", keepalive: true }).then(() => true, () => false);
+    },
+    // ADE Free Models: account level, no pin, straight to the account server like the cards.
+    setFreeModelsConsent: async (consent) => (await accountClient.cloudApi()?.freeModelsConsent(consent)) ?? null,
+    freeModelsSeen: async (input) => {
+      const api = accountClient.cloudApi();
+      if (!api) return false;
+      return api.freeModelsSeen(input).then(() => true, () => false);
     },
     setPhoneProvider: (provider) => billing.setPhoneProvider(provider),
     pickPlanCleanup: (input) => billing.pickPlanCleanup(input),
@@ -619,7 +684,7 @@ export function createWebCloudLaunchesNamespace(
     uploadFile: (launchId, fileId, bytes, contentType) => api().uploadLaunchFile(launchId, fileId, bytes, contentType),
     status: (launchId) => api().launchStatus(launchId),
     active: () => api().activeLaunches(),
-    cancel: (launchId) => api().cancelLaunch(launchId),
+    cancel: (launchId, options) => api().cancelLaunch(launchId, options),
     messages: (launchId) => api().launchMessages(launchId),
     addMessage: (launchId, message) => api().addLaunchMessage(launchId, message),
     signIns: () => api().accountSignIns(),

@@ -2,7 +2,7 @@ import fs from "node:fs";
 import http from "node:http";
 import os from "node:os";
 import path from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createLinearClient } from "./linearClient";
 import { createLinearCredentialService } from "./linearCredentialService";
 import {
@@ -551,6 +551,35 @@ function httpGet(url: string): Promise<{ statusCode: number; body: string }> {
 
 const activeServices: Array<ReturnType<typeof createLinearOAuthService>> = [];
 
+// The service binds Linear's callback on one fixed port (19836, the redirect
+// URI Linear has on file). Another process on a shared CI runner can hold it,
+// so in this file a bind of 19836 lands on a port the OS hands out, picked at
+// the test's first bind; every later bind in the same test (another service's,
+// a restart's, the free-port probe's) asks for that same port, so they collide
+// exactly as two binds of 19836 would.
+const LINEAR_CALLBACK_PORT = 19836;
+let boundCallbackPort = 0;
+const realListen = http.Server.prototype.listen;
+beforeAll(() => {
+  http.Server.prototype.listen = function (this: http.Server, ...listenArgs: unknown[]) {
+    if (listenArgs[0] === LINEAR_CALLBACK_PORT) {
+      listenArgs[0] = boundCallbackPort;
+      if (boundCallbackPort === 0) {
+        this.once("listening", () => {
+          const address = this.address();
+          if (address && typeof address === "object" && boundCallbackPort === 0) boundCallbackPort = address.port;
+        });
+      }
+    }
+    return Reflect.apply(realListen, this, listenArgs) as http.Server;
+  } as typeof realListen;
+});
+afterAll(() => {
+  http.Server.prototype.listen = realListen;
+});
+/** The port this test's callback listener holds, as the redirect URI names it. */
+const callbackRedirect = (): string => `:${boundCallbackPort}/oauth/callback`;
+
 function waitMs(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
@@ -565,7 +594,7 @@ async function waitForCallbackPortFree(): Promise<void> {
         resolve(ok);
       };
       probe.once("error", () => finish(false));
-      probe.listen(19836, "127.0.0.1", () => {
+      probe.listen(LINEAR_CALLBACK_PORT, "127.0.0.1", () => {
         probe.closeAllConnections();
         probe.close(() => finish(true));
       });
@@ -596,6 +625,7 @@ afterEach(async () => {
   await Promise.all(activeServices.map((service) => service.dispose()));
   activeServices.length = 0;
   await waitForCallbackPortFree();
+  boundCallbackPort = 0;
 });
 
 describe("linearOAuthService", () => {
@@ -751,7 +781,7 @@ describe("linearOAuthService", () => {
     expect(session.error).toBeNull();
 
     await expect(service.startSession()).resolves.toMatchObject({
-      redirectUri: expect.stringContaining(":19836/oauth/callback"),
+      redirectUri: expect.stringContaining(callbackRedirect()),
     });
   });
 
@@ -821,7 +851,7 @@ describe("linearOAuthService", () => {
         statusCode: 0,
       });
       await expect(service.startSession()).resolves.toMatchObject({
-        redirectUri: expect.stringContaining(":19836/oauth/callback"),
+        redirectUri: expect.stringContaining(callbackRedirect()),
       });
     } finally {
       writeHeadSpy.mockRestore();
@@ -867,7 +897,7 @@ describe("linearOAuthService", () => {
       });
       activeServices.push(replacement);
       await expect(replacement.startSession()).resolves.toMatchObject({
-        redirectUri: expect.stringContaining(":19836/oauth/callback"),
+        redirectUri: expect.stringContaining(callbackRedirect()),
       });
     } finally {
       writeHeadSpy.mockRestore();
@@ -1191,7 +1221,7 @@ describe("linearOAuthService", () => {
     });
     activeServices.push(replacement);
     await expect(replacement.startSession()).resolves.toMatchObject({
-      redirectUri: expect.stringContaining(":19836/oauth/callback"),
+      redirectUri: expect.stringContaining(callbackRedirect()),
     });
   });
 

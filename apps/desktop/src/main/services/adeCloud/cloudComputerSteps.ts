@@ -4,6 +4,7 @@ import { CONNECT_RETRY_MS, LaunchStepError, type Logger } from "./cloudLaneLaunc
 import { deleteCloudInstanceConfirmed } from "./cloudPendingCreates";
 import { CloudProviderError, type CloudInstance, type CloudProvider } from "./cloudProvider";
 import { BRAND } from "../../../shared/brand";
+import { CLOUD_COMPUTER_KEPT_CODE } from "../../../../../account-directory/src/cloud/contract";
 
 /**
  * Steps a new ADE Cloud computer goes through on this machine, shared by a
@@ -73,7 +74,7 @@ export async function deleteComputersForRequest(args: {
   /** `cloud_lane_launch`, `cto_cloud_home`: the start of each log event. */
   logPrefix: string;
   logFields?: Record<string, unknown>;
-}): Promise<{ found: number; deleted: number; accountRowLeft: boolean; connectionsForgotten: boolean }> {
+}): Promise<{ found: number; deleted: number; kept: number; accountRowLeft: boolean; connectionsForgotten: boolean }> {
   const { client, requestId, knownInstanceId, machineKey, logger, logPrefix } = args;
   const own = new Map<string, CloudInstance>();
   if (knownInstanceId) {
@@ -88,8 +89,13 @@ export async function deleteComputersForRequest(args: {
     if (instance.metadata.ade_request_id === requestId && instance.status !== "deleted") own.set(instance.id, instance);
   }
   let deleted = 0;
+  // The server refuses a launch cleanup's delete of a computer a cancel or a Retry kept: it stays, and so does its account row.
+  let kept = 0;
+  const onRefused = (error: unknown) => {
+    if (error instanceof CloudProviderError && error.code === CLOUD_COMPUTER_KEPT_CODE) kept += 1;
+  };
   for (const instance of own.values()) {
-    if (await deleteCloudInstanceConfirmed(client, instance.id, { logger, sleep: args.sleep, reason: args.reason })) {
+    if (await deleteCloudInstanceConfirmed(client, instance.id, { logger, sleep: args.sleep, reason: args.reason, onRefused })) {
       deleted += 1;
       logger.info(`${logPrefix}.computer_deleted`, { ...args.logFields, instanceId: instance.id });
     }
@@ -118,5 +124,5 @@ export async function deleteComputersForRequest(args: {
     }
     connectionsForgotten = gone.size > 0;
   }
-  return { found: own.size, deleted, accountRowLeft, connectionsForgotten };
+  return { found: own.size, deleted, kept, accountRowLeft, connectionsForgotten };
 }

@@ -1,7 +1,8 @@
+import { readFullPriceWork } from "./adPrice";
 import { CLOUD_INSTANCE_ID, CLOUD_PATHS, type CloudComputerActivityReport, type CloudComputerStatus, type CloudResourcePressure } from "./contract";
 import { fail, json } from "./http";
 import type { CloudProvider, CloudInstanceHealth, CloudInstanceMetrics } from "./provider";
-import { logCloud, reportCloudFailure, type CloudEnv, type ComputerRow } from "./store";
+import { cloudEnvironmentOf, logCloud, reportCloudFailure, type CloudEnv, type ComputerRow } from "./store";
 import type { CloudWaitUntil } from "./analytics";
 import { readBoundedBody } from "../sinkUtils";
 import { verifyWebhookSignature, type WebhookSignatureCheck } from "../webhookSignature";
@@ -38,7 +39,9 @@ const REPORT_CLOCK_SKEW_MS = 2 * 60_000;
 const TICK_LAG_MS = 3 * 60_000;
 
 const CACHE_NAME = "ade-cloud-computer-status";
-const cacheUrl = (instanceId: string) => `https://ade-cloud-cache.invalid/computer-status/${encodeURIComponent(instanceId)}`;
+/** Per server (development, production) and computer: one subdomain's Workers may share a colo's cache. */
+const cacheUrl = (env: Pick<CloudEnv, "CLOUD_ENVIRONMENT">, instanceId: string) =>
+  `https://ade-cloud-cache.invalid/computer-status/${encodeURIComponent(cloudEnvironmentOf(env))}/${encodeURIComponent(instanceId)}`;
 
 /* ---- The provider's webhook ---- */
 
@@ -124,7 +127,7 @@ export async function handleAgent37Webhook(
     const kept = (inserted?.meta?.changes ?? 0) === 1;
     if (kept) {
       logCloud("cloud.instance_status_event", { instanceId: event.id, status: event.status, previous: event.previousStatus });
-      forgetStatus(event.id, deps.waitUntil);
+      forgetStatus(env, event.id, deps.waitUntil);
       // The count right after the change to running: restarts since then are what it grows by.
       if (event.status === "running" && deps.provider) {
         const provider = deps.provider;
@@ -165,21 +168,28 @@ export function parseActivityReport(body: Record<string, unknown> | null, now: n
   const sleepsAt = body.sleepsAt == null ? null
     : typeof body.sleepsAt === "number" && Number.isFinite(body.sleepsAt) && Math.abs(body.sleepsAt - now) < 24 * 60 * 60_000 ? Math.round(body.sleepsAt) : undefined;
   if (idleSince === undefined || reportedAt == null || sleepsAt === undefined) return null;
+  // Pricing v3: the full-price work running now; an older brain sends none (left out, not empty).
+  const work = Array.isArray(body.fullPriceWork) ? { fullPriceWork: readFullPriceWork(body.fullPriceWork) } : {};
+  // The terminals open now (a launch's free sign-in wait ends at the first); an older brain sends none.
+  const terminals = typeof body.openTerminals === "number" && Number.isInteger(body.openTerminals) && body.openTerminals >= 0 && body.openTerminals <= 10_000
+    ? { openTerminals: body.openTerminals }
+    : {};
   // Busy has no idle stretch; an idle one has no sleep while busy.
   return body.busy
-    ? { busy: true, idleSince: null, sleepsAt: null, runningAgents, reportedAt }
-    : { busy: false, idleSince, sleepsAt, runningAgents, reportedAt };
+    ? { busy: true, idleSince: null, sleepsAt: null, runningAgents, reportedAt, ...work, ...terminals }
+    : { busy: false, idleSince, sleepsAt, runningAgents, reportedAt, ...work, ...terminals };
 }
 
-/** Keeps the report; an older one (sent late) never replaces a newer one. */
-export async function recordActivity(env: Pick<CloudEnv, "DB">, instanceId: string, report: CloudComputerActivityReport, waitUntil?: CloudWaitUntil): Promise<void> {
-  await env.DB.prepare(`
+/** Keeps the report; an older one (sent late) never replaces a newer one. True when this one was kept. */
+export async function recordActivity(env: Pick<CloudEnv, "DB" | "CLOUD_ENVIRONMENT">, instanceId: string, report: CloudComputerActivityReport, waitUntil?: CloudWaitUntil): Promise<boolean> {
+  const saved = await env.DB.prepare(`
     insert into cloud_computer_activity (instance_id, busy, idle_since, sleeps_at, running_agents, reported_at) values (?, ?, ?, ?, ?, ?)
     on conflict(instance_id) do update set busy = excluded.busy, idle_since = excluded.idle_since, sleeps_at = excluded.sleeps_at,
       running_agents = excluded.running_agents, reported_at = excluded.reported_at
     where excluded.reported_at >= cloud_computer_activity.reported_at
   `).bind(instanceId, report.busy ? 1 : 0, report.idleSince, report.sleepsAt, report.runningAgents, report.reportedAt).run();
-  forgetStatus(instanceId, waitUntil);
+  forgetStatus(env, instanceId, waitUntil);
+  return (saved.meta?.changes ?? 0) > 0;
 }
 
 /* ---- The status read ---- */
@@ -199,8 +209,8 @@ async function openCache(): Promise<Cache | null> {
 }
 
 /** Drops this colo's kept read, so the next menu reads the change. Never throws. */
-function forgetStatus(instanceId: string, waitUntil?: CloudWaitUntil): void {
-  const drop = openCache().then((cache) => cache?.delete(cacheUrl(instanceId))).catch((error: unknown) => {
+function forgetStatus(env: Pick<CloudEnv, "CLOUD_ENVIRONMENT">, instanceId: string, waitUntil?: CloudWaitUntil): void {
+  const drop = openCache().then((cache) => cache?.delete(cacheUrl(env, instanceId))).catch((error: unknown) => {
     // The kept read then ages out on its own (`STATUS_CACHE_TTL_S`).
     logCloud("cloud.computer_status_cache_failed", { step: "forget", instanceId, message: errorMessage(error) });
   });
@@ -268,13 +278,13 @@ async function buildComputerStatus(env: Pick<CloudEnv, "DB">, provider: Pick<Clo
 
 /** `GET /cloud/instances/:id/status`, kept a few seconds in this colo so several open menus share one provider read. */
 export async function readComputerStatus(
-  env: Pick<CloudEnv, "DB">,
+  env: Pick<CloudEnv, "DB" | "CLOUD_ENVIRONMENT">,
   provider: Pick<CloudProvider, "instanceHealth" | "instanceMetrics">,
   computer: ComputerRow,
   now: number,
 ): Promise<CloudComputerStatus> {
   const cache = await openCache();
-  const url = cacheUrl(computer.instance_id);
+  const url = cacheUrl(env, computer.instance_id);
   if (cache) {
     const hit = await cache.match(url).catch((error: unknown) => {
       logCloud("cloud.computer_status_cache_failed", { step: "match", instanceId: computer.instance_id, message: errorMessage(error) });

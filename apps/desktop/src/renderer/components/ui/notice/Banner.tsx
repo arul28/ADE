@@ -278,7 +278,8 @@ function NoticeBanner({
           }}
         >
           {text}
-          <NoticeActions actions={actions} tone={model.tone} size="sm" style={{ flexShrink: 0 }} />
+          {/* Held to the row's width: in a narrow column the buttons wrap instead of running off the edge. */}
+          <NoticeActions actions={actions} tone={model.tone} size="sm" style={{ flexShrink: 0, maxWidth: "100%" }} />
         </div>
       ) : (
         <>

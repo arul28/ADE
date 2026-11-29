@@ -5,7 +5,7 @@ import type { OpenProjectBinding } from "../../../shared/types/core";
 import { adeCloudLaneComputersNow, useAdeCloudLaneComputers } from "../../state/adeCloudLaneIndex";
 import { requestCloudSavedChatsRead, requestCrossMachineLanesForMachine } from "../../state/crossMachineLanes";
 import { ipcErrorMessage } from "../../lib/format";
-import { READABLE_TOAST_DURATION_MS, dismissToast, getToasts, showToast } from "../app/toast/toastStore";
+import { dismissToast, getToasts, showToast } from "../app/toast/toastStore";
 import { CloudMark, ADE_CLOUD_NAME } from "../remoteTargets/cloudBrand";
 import { confirmDialog } from "../ui/dialog";
 import { CLOUD_LANE_LIFE_UNAVAILABLE, cloudLaneComputerOfLane, cloudLaneLifeAvailable, cloudLaneWorkState, deleteCloudLane, freeCloudLane, pushCloudLaneWork } from "./cloudLaneActions";
@@ -61,6 +61,14 @@ function dismissProgressToast(toastId: string): void {
 }
 
 /**
+ * How long a failure (or a "do this next") at the end of a lane's delete,
+ * free or push stays: until the person closes it. Those run for minutes, so
+ * the person has often looked away by the time it ends; a timed toast would
+ * go before anyone read it.
+ */
+export const CLOUD_LANE_JOB_RESULT_MS = 0;
+
+/**
  * Delete a cloud lane: the lane, its computer and its saved chats go
  * together. It is direct, with one exception: when the computer holds work
  * that isn't on GitHub (or ADE couldn't check), it warns first, with "Push all
@@ -98,7 +106,7 @@ export async function deleteCloudLaneWithCheck(input: CloudLaneDeleteOptions & {
       tone: "error",
       title: `Couldn't delete ${laneName}`,
       message: ipcErrorMessage(error) || `${ADE_CLOUD_NAME} didn't answer. Try again in a moment.`,
-      durationMs: READABLE_TOAST_DURATION_MS,
+      durationMs: CLOUD_LANE_JOB_RESULT_MS,
       replayMask: { title: true },
     });
     return false;
@@ -197,7 +205,7 @@ export async function deleteCloudLaneWithCheck(input: CloudLaneDeleteOptions & {
           tone: "error",
           title: `Kept ${laneName}`,
           message: `${ipcErrorMessage(error) || `${BRAND.NAME} couldn't push the work.`} The lane and its computer stay.`,
-          durationMs: READABLE_TOAST_DURATION_MS,
+          durationMs: CLOUD_LANE_JOB_RESULT_MS,
           replayMask: { title: true },
         });
         return false;
@@ -209,6 +217,11 @@ export async function deleteCloudLaneWithCheck(input: CloudLaneDeleteOptions & {
     setDeletePhase(instanceId, "deleting");
     progress("Deleting its computer…");
     const done = await deleteCloudLane(instanceId, { skipCheck: true, keepChats, ...(input.onlyChats ? { onlyChats: input.onlyChats } : {}) });
+    if (!done.ok && done.retryLater) {
+      // Nothing broke (a Mac still saving its drive): a plain notice to try again, no report.
+      showToast({ id: toastId, tone: "info", title: `${laneName} isn't deleted yet`, message: done.message, durationMs: CLOUD_LANE_JOB_RESULT_MS, replayMask: { title: true } });
+      return false;
+    }
     if (!done.ok) return fail(new Error(done.message));
     deleted = true;
     setDeletePhase(instanceId, "deleted");
@@ -224,7 +237,7 @@ export async function deleteCloudLaneWithCheck(input: CloudLaneDeleteOptions & {
         : input.onlyChats
           ? `Its computer is gone. The chats that moved are off ${BRAND.CLOUD_NAME}; any others stay in Work to read.`
           : "The lane, its computer and its chats are gone.",
-      durationMs: chatsKept && !keepChats ? READABLE_TOAST_DURATION_MS : undefined,
+      durationMs: chatsKept && !keepChats ? CLOUD_LANE_JOB_RESULT_MS : undefined,
       replayMask: { title: true },
     });
     // Its chats went, or move to the lanes without a computer: the list says so now, not after its 30 s wait.
@@ -247,15 +260,35 @@ export async function deleteCloudLaneWithCheck(input: CloudLaneDeleteOptions & {
  * makes a new computer. The ADE Cloud page and Manage lane both call this.
  * Resolves true when the computer was freed.
  */
-export async function freeCloudLaneWithConfirm(input: { instanceId: string; laneName: string; onDone?: () => void; /** The caller already said what happens and the person confirmed (the limit card). */ confirmed?: boolean }): Promise<boolean> {
-  const { instanceId, laneName } = input;
-  const ok = input.confirmed === true || await confirmDialog({
-    title: `Free the computer of ${laneName}?`,
-    message: `${BRAND.NAME} pushes its work to GitHub, then removes the computer. The lane and its chats stay. Your next message makes a new computer.`,
-    icon: <CloudMark size={16} brand />,
-    confirmLabel: "Free the computer",
-    cancelLabel: "Cancel",
-  });
+export async function freeCloudLaneWithConfirm(input: {
+  instanceId: string;
+  laneName: string;
+  onDone?: () => void;
+  /** The caller already said what happens and the person confirmed (the limit card). */
+  confirmed?: boolean;
+  /**
+   * A DAEX Cloud Mac: the free deletes the Mac and its drive. The server's job
+   * pushes the lane's work first (`frees.ts`), starting a stopped Mac to do it;
+   * it refuses a Mac whose drive is lost, so that one is never offered here.
+   */
+  mac?: { stopped: boolean } | null;
+}): Promise<boolean> {
+  const { instanceId, laneName, mac } = input;
+  const ok = input.confirmed === true || await confirmDialog(mac
+    ? {
+      title: `Delete the Mac of ${laneName} and its drive?`,
+      message: `${mac.stopped ? `${BRAND.NAME} starts the Mac (this uses credits for a few minutes), pushes` : `${BRAND.NAME} pushes`} the lane's work to its branch on GitHub, then deletes the Mac and its drive. The lane, its chats and the work it pushed stay; anything else on the drive is gone. Your next message starts a new Mac.`,
+      icon: <CloudMark size={16} brand />,
+      confirmLabel: "Delete the Mac",
+      cancelLabel: "Cancel",
+    }
+    : {
+      title: `Free the computer of ${laneName}?`,
+      message: `${BRAND.NAME} pushes its work to GitHub, then removes the computer. The lane and its chats stay. Your next message makes a new computer.`,
+      icon: <CloudMark size={16} brand />,
+      confirmLabel: "Free the computer",
+      cancelLabel: "Cancel",
+    });
   if (!ok) return false;
   // Waking it, pushing and removing it take minutes: say so until it ends, as a delete does.
   const toastId = `cloud-lane-free:${instanceId}`;
@@ -271,10 +304,10 @@ export async function freeCloudLaneWithConfirm(input: { instanceId: string; lane
   });
   try {
     const done = await freeCloudLane(instanceId);
-    showToast({ id: toastId, tone: done.ok ? "success" : "error", title: done.ok ? `Freed ${laneName}'s computer` : `Kept ${laneName}'s computer`, message: done.message, durationMs: done.ok ? undefined : READABLE_TOAST_DURATION_MS, replayMask: { title: true } });
+    showToast({ id: toastId, tone: done.ok ? "success" : "error", title: done.ok ? `Freed ${laneName}'s computer` : `Kept ${laneName}'s computer`, message: done.message, durationMs: done.ok ? undefined : CLOUD_LANE_JOB_RESULT_MS, replayMask: { title: true } });
     return done.ok;
   } catch (error) {
-    showToast({ id: toastId, tone: "error", title: `Couldn't free ${laneName}'s computer`, message: ipcErrorMessage(error) || "Try again in a moment.", durationMs: READABLE_TOAST_DURATION_MS, replayMask: { title: true } });
+    showToast({ id: toastId, tone: "error", title: `Couldn't free ${laneName}'s computer`, message: ipcErrorMessage(error) || "Try again in a moment.", durationMs: CLOUD_LANE_JOB_RESULT_MS, replayMask: { title: true } });
     return false;
   } finally {
     input.onDone?.();

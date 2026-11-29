@@ -60,10 +60,11 @@ export function useCloudQueuedBubbles(args: {
   const bubbleTimesRef = useRef(new Map<string, string>());
   const envelopes = useMemo(() => (
     sessionId && open.length
-      ? open.map((message) => cloudQueuedMessageEnvelope(
+      ? open.map((message, index) => cloudQueuedMessageEnvelope(
         message,
         sessionId,
         bubbleTimesRef.current.get(message.messageId) ?? new Date(message.createdAt).toISOString(),
+        heldBySignIn(open, index),
       ))
       : EMPTY_ENVELOPES
   ), [open, sessionId]);
@@ -79,10 +80,20 @@ export function useCloudQueuedBubbles(args: {
 }
 
 /**
+ * An earlier message of the chat waits for a sign-in: the computer sends a
+ * chat's messages one at a time, in order (`cloudChatMessageQueue.ts` on the
+ * brain), so this one waits for that sign-in too, awake computer or not.
+ */
+function heldBySignIn(open: readonly CloudChatQueuedMessage[], index: number): boolean {
+  return open[index]!.state === "queued" && open.slice(0, index).some((message) => message.state === "waiting_for_sign_in");
+}
+
+/**
  * What the working line says while queued messages wait, and since when (the
- * oldest). Null while none waits, or while each one waits for a sign-in: that
- * needs the person, and its bubble says so. A null label is the line's own
- * "Waking the computer…".
+ * oldest). Null while none waits, or while a sign-in holds the chat (one
+ * message waits for it, and every later one behind it): that needs the
+ * person, and the bubbles say so. A null label is the line's own "Waking the
+ * computer…".
  */
 export function cloudQueueWaitLine(
   open: readonly CloudChatQueuedMessage[],
@@ -97,14 +108,13 @@ export function cloudQueueWaitLine(
     agentLabel: string;
   },
 ): { sinceMs: number; label: string | null } | null {
-  const waiting = open.filter((message) => message.state !== "waiting_for_sign_in");
-  if (waiting.length === 0) return null;
-  const sinceMs = Math.min(...waiting.map((message) => message.createdAt));
+  if (open.length === 0 || open.some((message) => message.state === "waiting_for_sign_in")) return null;
+  const sinceMs = Math.min(...open.map((message) => message.createdAt));
   let label: string | null;
   if (state.laneChange === "move" || state.wake === "moving") label = "Moving to the new computer…";
   else if (state.laneChange === "resize") label = "Changing the computer's size…";
-  else if (state.wake === "launching" || waiting.some((message) => message.launchId)) label = "Starting a new computer…";
-  else if (state.connected || waiting.some((message) => message.state === "sending")) label = `Starting ${state.agentLabel}…`;
+  else if (state.wake === "launching" || open.some((message) => message.launchId)) label = "Starting a new computer…";
+  else if (state.connected || open.some((message) => message.state === "sending")) label = `Starting ${state.agentLabel}…`;
   else label = state.waking ? null : "Waiting for the computer…";
   return { sinceMs, label };
 }

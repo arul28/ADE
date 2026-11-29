@@ -87,6 +87,11 @@ const STAGE_IDS: ChatLaunchCloudStageId[] = ["computer", "join", "clone"];
 /** The smallest computer: the CTO coordinates; the real work goes to lanes. */
 const CTO_HOME_SHAPE: CloudShapeId = "2x4";
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+/** Waits before asking again for the account's computers after a failed read. */
+const LIST_RETRY_MS = [2_000, 5_000];
+/** The account server keeps its computer list 5 s: a read this much later is a new answer. */
+const CONFIRM_NONE_AFTER_MS = 6_000;
+const CTO_HOME_LIST_FAILED = `${BRAND.CLOUD_NAME} didn't answer with your computers, so ${BRAND.NAME} can't tell whether this repository already has a CTO computer. Nothing was made. Try again in a minute.`;
 
 function fileKey(identity: string): string {
   return crypto.createHash("sha256").update(identity).digest("hex").slice(0, 24);
@@ -220,13 +225,37 @@ export function createCtoCloudHomeService(deps: Deps) {
     && instance.metadata?.[CTO_CLOUD_HOME_METADATA] === "1"
     && instance.metadata?.[CLOUD_PROJECT_ORIGIN_METADATA]?.trim().toLowerCase() === identity;
 
+  /** One good read of the account's computers, asked again after a failed one; null when every try failed. */
+  const readComputers = async (client: CloudProvider): Promise<CloudInstance[] | null> => {
+    for (let attempt = 0; ; attempt += 1) {
+      try {
+        return await client.listInstances();
+      } catch (error) {
+        logger.warn("cto_cloud_home.list_failed", { attempt, error: error instanceof Error ? error.message : String(error) });
+        if (attempt >= LIST_RETRY_MS.length) return null;
+        await sleep(LIST_RETRY_MS[attempt]!);
+      }
+    }
+  };
+
+  /**
+   * The repository's earlier CTO computer, or null once two good reads, the
+   * second after the server's kept list ran out, both list none. A failed read
+   * makes nothing: a new computer costs credits and leaves two homes, so the
+   * start is refused and the next start asks again.
+   */
   const findEarlierHome = async (client: CloudProvider, identity: string): Promise<CloudInstance | null> => {
-    // Unlisted: a new computer is made, which is the safe side of a lookup that failed.
-    const listed = await client.listInstances().catch((error: unknown) => {
-      logger.warn("cto_cloud_home.list_failed", { error: error instanceof Error ? error.message : String(error) });
-      return [] as CloudInstance[];
-    });
-    return listed.find((instance) => isHomeFor(instance, identity) && UUID_RE.test(instance.metadata?.ade_request_id ?? "")) ?? null;
+    const homeIn = (listed: CloudInstance[]) =>
+      listed.find((instance) => isHomeFor(instance, identity) && UUID_RE.test(instance.metadata?.ade_request_id ?? "")) ?? null;
+    const first = await readComputers(client);
+    if (first == null) throw new AdeExpectedError(CTO_HOME_LIST_FAILED, "user");
+    const found = homeIn(first);
+    if (found) return found;
+    // One list that lacks it proves nothing (a kept or partial answer): a later one must agree.
+    await sleep(CONFIRM_NONE_AFTER_MS);
+    const second = await readComputers(client);
+    if (second == null) throw new AdeExpectedError(CTO_HOME_LIST_FAILED, "user");
+    return homeIn(second);
   };
 
   /** The job's computer, if ADE Cloud still has it. */
@@ -424,6 +453,9 @@ export function createCtoCloudHomeService(deps: Deps) {
     const raced = jobs.get(clone.identity);
     if (raced && raced.phase !== "cancelled") return snapshotOf(raced);
     const earlier = await findEarlierHome(client, clone.identity);
+    // A job that started while the reads ran (a Retry of a loaded record) is the one.
+    const racedSince = jobs.get(clone.identity);
+    if (racedSince && racedSince.phase !== "cancelled") return snapshotOf(racedSince);
     const job: JobRecord = {
       v: 1,
       jobId: earlier?.metadata?.ade_request_id ?? crypto.randomUUID(),

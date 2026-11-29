@@ -2,13 +2,13 @@ import { useContext, useEffect, useId, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { ArrowUpRight, Coins, Eye, Megaphone, ShareNetwork, X } from "@phosphor-icons/react";
 import type { AgentChatEventEnvelope } from "../../../../shared/types";
-import { isGravityUrl, type CloudSponsoredAd, type CloudSponsoredAdAnswer, type CloudSponsoredConsent, type CloudSponsoredFormat } from "../../../../shared/adeCloud";
-import { cloudAccountGeneration, noteSponsoredNoticeShown, setCloudSponsoredConsent, useCloudAccount } from "../../../state/cloudAccountStore";
-import { ipcErrorMessage } from "../../../lib/format";
-import { showToast } from "../../app/toast/toastStore";
+import { isGravityUrl, type CloudAccountState, type CloudSponsoredAd, type CloudSponsoredAdAnswer, type CloudSponsoredConsent, type CloudSponsoredFormat } from "../../../../shared/adeCloud";
+import { CLOUD_ADS_WORDS, cloudAdsSentence, cloudAdsViewOf, type CloudAdsView } from "../../../../shared/cloudAdPriceWords";
+import { cloudAccountGeneration, cloudAccountNow, noteSponsoredNoticeShown, refreshCloudAccount, setCloudSponsoredConsent, useCloudAccount } from "../../../state/cloudAccountStore";
 import { confirmDialog } from "../../ui/dialog";
 import { openExternalUrl } from "../../../lib/openExternal";
 import { Button } from "../../ui/Button";
+import { keepCloudAds, setCloudAdsOn, showCloudAdsAnswerFailure } from "./cloudAdsAnswer";
 import { holdSponsoredPlace, releaseSponsoredPlace, useOnScreen, useSponsoredPlaceHolder } from "./sponsoredOnScreen";
 import { SponsoredGravityCard, type SponsoredGravityPlace } from "./SponsoredGravityCard";
 import { SponsoredOutletsContext, useSponsoredOutlet } from "./sponsoredOutlets";
@@ -33,9 +33,26 @@ import { BRAND } from "../../../../shared/brand";
  * is on screen. Gravity's view link goes once half of the card is on screen.
  * Nothing here rewards a view or a click.
  *
- * Never mounted in a subagent view, a CLI terminal, the Work list, a
- * notification, or a chat on the person's own machine (no ADE Cloud lane for
- * its pin).
+ * An ADE Free Models chat (`shared/adeFreeModels.ts`) shows the same cards on
+ * any machine and any plan, once the account said yes to their sheet: those
+ * models are paid for by these cards. It asks in the free models' own format,
+ * and never shows the Free plan's question or notice (the sheet was the
+ * question). It names the chat's DAEX Cloud computer and the cloud iPhone it
+ * holds, as any chat does: under Pricing v3 the server counts the request as
+ * the proof that gives them the ad price. On the person's own computer both
+ * are null.
+ *
+ * Pricing v3 (the account state carries `pricing`): ads show in chats on a
+ * cloud computer on every plan, and in a chat on the person's own computer
+ * that holds the account's cloud iPhone (`phoneId`). The first finished reply
+ * shows the ads notice instead of an ad (`CloudAdsNoticeCard`); its answer is
+ * saved with `noticeSeen` on the account, so it never shows again on any
+ * device. After that, ads only while `pricing.ads.on`.
+ *
+ * Never mounted in a subagent view, a CLI terminal, the Work list, or a
+ * notification; on the person's own machine (no ADE Cloud lane for its pin)
+ * only for a DAEX Free Models chat, or under Pricing v3 a chat holding the
+ * cloud iPhone.
  */
 
 const ANSWER_CACHE_LIMIT = 50;
@@ -115,15 +132,70 @@ export type SponsoredReplySlotProps = {
   turnActive: boolean;
   /** The pane is on screen (its tile is visible): a hidden pane neither asks nor counts as watched. */
   paneVisible: boolean;
+  /** The chat runs on an ADE Free Model: its cards follow that answer, on any machine and plan. */
+  freeModelChat?: boolean;
+  /** Pricing v3: the account's live cloud iPhone, when this chat holds it (`useCloudPhoneHeldBy`); else null. */
+  phoneId?: string | null;
 };
 
-export function SponsoredReplySlot({ instanceId, sessionId, events, turnActive, paneVisible }: SponsoredReplySlotProps) {
-  const account = useCloudAccount(Boolean(instanceId && sessionId));
+export function SponsoredReplySlot({ instanceId, sessionId, events, turnActive, paneVisible, freeModelChat = false, phoneId = null }: SponsoredReplySlotProps) {
+  const account = useCloudAccount(Boolean((instanceId || freeModelChat || phoneId) && sessionId));
   const sponsored = account?.sponsored;
-  if (!instanceId || !sessionId || !sponsored?.ads || sponsored.consent === "declined") return null;
+  // The Free plan's cards on this ADE Cloud computer: the Index still hears that someone watches it.
+  const cloudCardsOn = Boolean(instanceId && sponsored?.ads && sponsored.consent !== "declined");
+  if (!sessionId) return null;
+  if (freeModelChat) {
+    const freeModels = account?.freeModels;
+    // No yes, no free-model chat to show a card in: the server refuses its requests.
+    if (freeModels?.consent !== "granted") return null;
+    return (
+      <SponsoredReplySlotOn
+        instanceId={instanceId}
+        phoneId={phoneId}
+        viewerInstanceId={cloudCardsOn ? instanceId : null}
+        sessionId={sessionId}
+        events={events}
+        turnActive={turnActive}
+        paneVisible={paneVisible}
+        consent="granted"
+        startsOn={false}
+        test={freeModels.test}
+        smallNeedsCards={false}
+        confirmYes={false}
+        format={freeModels.format ?? "below_reply"}
+        pausedRecovery
+      />
+    );
+  }
+  const view = cloudAdsViewOf(account);
+  if (view && account) {
+    // Pricing v3: one notice per account, then ads while the switch is on.
+    if ((!instanceId && !phoneId) || !view.available || (view.noticeSeen && !view.on)) return null;
+    return (
+      <SponsoredReplySlotOn
+        instanceId={instanceId}
+        phoneId={phoneId}
+        viewerInstanceId={instanceId}
+        sessionId={sessionId}
+        events={events}
+        turnActive={turnActive}
+        paneVisible={paneVisible}
+        consent={view.noticeSeen && view.on ? "granted" : null}
+        startsOn={false}
+        test={sponsored?.test === true}
+        smallNeedsCards={false}
+        confirmYes={false}
+        format={sponsored?.format ?? "below_reply"}
+        pricingV3
+        adsNotice={view.noticeSeen ? null : { view, account }}
+      />
+    );
+  }
+  if (!instanceId || !sponsored || !cloudCardsOn) return null;
   return (
     <SponsoredReplySlotOn
       instanceId={instanceId}
+      viewerInstanceId={instanceId}
       sessionId={sessionId}
       events={events}
       turnActive={turnActive}
@@ -140,6 +212,7 @@ export function SponsoredReplySlot({ instanceId, sessionId, events, turnActive, 
 
 function SponsoredReplySlotOn({
   instanceId,
+  viewerInstanceId,
   sessionId,
   events,
   turnActive,
@@ -150,8 +223,21 @@ function SponsoredReplySlotOn({
   smallNeedsCards,
   confirmYes,
   format,
-}: Omit<SponsoredReplySlotProps, "instanceId" | "sessionId"> & {
-  instanceId: string;
+  pausedRecovery = false,
+  phoneId = null,
+  pricingV3 = false,
+  adsNotice = null,
+}: Omit<SponsoredReplySlotProps, "instanceId" | "sessionId" | "freeModelChat"> & {
+  /** The account has Pricing v3: no old question or notice, only `adsNotice`. */
+  pricingV3?: boolean;
+  /** Pricing v3, before the account saw the ads notice: the notice shows under the reply instead of the old question. */
+  adsNotice?: { view: CloudAdsView; account: Pick<CloudAccountState, "sponsored"> } | null;
+  /** An ADE Free Models chat: a reply refused for no cards still gets its card (`lastFinishedTurn`). */
+  pausedRecovery?: boolean;
+  /** The ADE Cloud computer the chat runs on, which the card's request names (its ad price's proof); null on the person's own machine. */
+  instanceId: string | null;
+  /** The ADE Cloud computer whose Index hears that someone watches it, or null. */
+  viewerInstanceId: string | null;
   sessionId: string;
   consent: CloudSponsoredConsent | null;
   /** Cards start on for this person: the notice that they are on shows instead of the question. */
@@ -164,7 +250,7 @@ function SponsoredReplySlotOn({
 }) {
   const visible = useDocumentVisible() && paneVisible;
   // The scan runs only between turns; while one streams there is no card.
-  const turn = useMemo(() => (turnActive ? null : lastFinishedTurn(events)), [events, turnActive]);
+  const turn = useMemo(() => (turnActive ? null : lastFinishedTurn(events, { pausedRecovery })), [events, turnActive, pausedRecovery]);
   const fresh = turn != null && Date.now() - turn.finishedAt < SPONSORED_TURN_FRESH_MS;
   const turnKey = turn ? `${sessionId}:${turn.turnId}` : null;
   const [hidden, setHidden] = useState(() => (turnKey ? hiddenTurns.has(turnKey) : false));
@@ -213,7 +299,7 @@ function SponsoredReplySlotOn({
 
   // Someone is watching this computer's chat: the Index may answer its agents.
   // Shown only until a no (see `SponsoredReplySlot`), so it reports while unanswered too (`useSponsoredViewer`).
-  useSponsoredViewer(instanceId, visible);
+  useSponsoredViewer(viewerInstanceId, visible);
 
   // One sponsored card on screen in the whole window. A pane whose place
   // another card holds doesn't even ask: its card could never show.
@@ -234,9 +320,22 @@ function SponsoredReplySlotOn({
     let timer: number | null = null;
     noteAsked(turnKey, shownFormat);
     const askedFormat = askedFormats.get(turnKey) ?? shownFormat;
-    const input = { instanceId, chatId: sessionId, turnId: turn.turnId, messages: turn.messages, device: sponsoredDevice(), format: askedFormat, surface: "desktop" as const, renderer: "web1" as const };
+    const input = {
+      instanceId,
+      ...(phoneId ? { phoneId } : {}),
+      chatId: sessionId,
+      turnId: turn.turnId,
+      messages: turn.messages,
+      device: sponsoredDevice(),
+      format: askedFormat,
+      surface: "desktop" as const,
+      renderer: "web1" as const,
+    };
     void askOnce(turnKey, () => askAd(input))
       .then((answer) => {
+        // A free-model chat's ad request resets the account's no-ads meter on the server:
+        // read the account again so a slowed or paused note goes at once, not at the next refresh.
+        if (pausedRecovery && cloudAccountNow()?.freeModels?.throttle) refreshCloudAccount();
         if (!live) return;
         if (answer.ad && isGravityUrl(answer.ad.clickUrl)) setAd({ key: turnKey, turnId: turn.turnId, format: askedFormat, ad: answer.ad });
         else if (answer.reason === "not_cloud" && askAgain !== turnKey) {
@@ -250,14 +349,15 @@ function SponsoredReplySlotOn({
       live = false;
       if (timer != null) window.clearTimeout(timer);
     };
-  }, [consent, notice, wanted, seen, targetReady, placeFree, turn, turnKey, ad?.key, instanceId, sessionId, askAgain, shownFormat]);
+  }, [consent, notice, wanted, seen, targetReady, placeFree, turn, turnKey, ad?.key, instanceId, phoneId, sessionId, askAgain, shownFormat, pausedRecovery]);
 
   const adShown = ad !== null && ad.key === turnKey && ad.format === shownFormat;
   // Where cards start on, the person is told instead of asked; the notice stays on its reply
   // (after saving it made the answer a yes) until dismissed. A turned-off notice unmounts the slot.
-  const told = startsOn && consent === null;
-  const noticeShowing = notice === undefined ? told : notice === false && (told || consent === "granted");
-  const asking = consent === null && !startsOn && notice !== true;
+  // Pricing v3: the ads notice until the account saw it (on any device); its reply then asks no ad.
+  const told = pricingV3 ? adsNotice !== null : startsOn && consent === null;
+  const noticeShowing = pricingV3 ? told : notice === undefined ? told : notice === false && (told || consent === "granted");
+  const asking = !pricingV3 && consent === null && !startsOn && notice !== true;
   let showing: "consent" | "ad" | null = null;
   // The question and the notice are always under the reply.
   if (wanted && onScreen && (asking || noticeShowing)) showing = "consent";
@@ -280,8 +380,9 @@ function SponsoredReplySlotOn({
       if (noticeTurns.size > ANSWER_CACHE_LIMIT) noticeTurns.delete(noticeTurns.keys().next().value as string);
       setNotice(false);
     }
-    noteSponsoredNoticeShown();
-  }, [holds, showing, told, turnKey]);
+    // Pricing v3 saves only the person's answer (`noticeSeen`), never the showing.
+    if (!pricingV3) noteSponsoredNoticeShown();
+  }, [holds, showing, told, turnKey, pricingV3]);
   const dismissNotice = () => {
     if (!turnKey) return;
     noticeTurns.set(turnKey, true);
@@ -316,7 +417,9 @@ function SponsoredReplySlotOn({
   return (
     <div ref={regionRef} className="w-full max-w-[var(--chat-content-width,52rem)]">
       <div aria-hidden className="h-px w-full" />
-      {holds && showing === "consent" ? (
+      {holds && showing === "consent" && adsNotice ? (
+        <CloudAdsNoticeCard view={adsNotice.view} account={adsNotice.account} />
+      ) : holds && showing === "consent" ? (
         <SponsoredConsentCard smallNeedsCards={smallNeedsCards} confirmYes={confirmYes} format={shownFormat} notice={noticeShowing} onDismiss={dismissNotice} />
       ) : null}
       {card && place && target ? createPortal(card, target) : card}
@@ -355,7 +458,7 @@ function SponsoredConsentCard({ smallNeedsCards, confirmYes, format, notice, onD
   const answer = (consent: CloudSponsoredConsent) => {
     setBusy(true);
     void (consent === "granted" ? turnOnSponsoredCards(confirmYes) : setCloudSponsoredConsent(consent))
-      .catch((error: unknown) => showToast({ tone: "error", title: "Couldn't save your answer", message: ipcErrorMessage(error) || "Try again in a moment." }))
+      .catch((error: unknown) => showCloudAdsAnswerFailure(error, "Couldn't save your answer"))
       .finally(() => setBusy(false));
   };
   const title = notice ? "Sponsored cards are on" : smallNeedsCards ? "Keep Small computers free" : "Free cloud chats are ad-supported";
@@ -395,6 +498,66 @@ function SponsoredConsentCard({ smallNeedsCards, confirmYes, format, notice, onD
           </Button>
           <button type="button" className="ade-sponsored-link" onClick={() => openExternalUrl("https://ade-app.dev/privacy#sponsored")}>
             How it works
+            <ArrowUpRight size={11} weight="bold" aria-hidden />
+          </button>
+        </div>
+      </div>
+    </section>
+  );
+}
+
+/**
+ * Pricing v3's ads notice, once per account under the first finished reply in
+ * a chat that ads can show in. Where ads start on: "Keep ads" (primary) or
+ * "Turn off ads"; elsewhere "Turn on ads" or "No thanks", the same weight (a
+ * yes is consent). Each answer saves `noticeSeen` on the account; off is one
+ * click with no dialog. Words: `CLOUD_ADS_WORDS`, `cloudAdsSentence`.
+ *
+ * A consent card in the reply slot, drawn like the Free plan's question
+ * (`SponsoredConsentCard`) and the ad cards it sits among, not a status
+ * notice: a refused answer is a toast (`showCloudAdsAnswerFailure`).
+ */
+function CloudAdsNoticeCard({ view, account }: { view: CloudAdsView; account: Pick<CloudAccountState, "sponsored"> }) {
+  const [busy, setBusy] = useState(false);
+  // Before the notice is seen the server holds ads off everywhere; where they start on, the notice says they are on.
+  const startsOn = view.noticeSeen ? view.on : view.startsOn;
+  const run = (answer: () => Promise<void>) => {
+    setBusy(true);
+    void answer()
+      .catch((error: unknown) => showCloudAdsAnswerFailure(error, "Couldn't save your answer"))
+      .finally(() => setBusy(false));
+  };
+  return (
+    <section className="ade-sponsored ade-sponsored--consent" aria-label={`Ads in ${BRAND.CLOUD_NAME}`}>
+      <span className="ade-sponsored-consent-icon" aria-hidden><Megaphone size={16} weight="duotone" /></span>
+      <div className="ade-sponsored-consent-body">
+        <p className="ade-sponsored-title">{cloudAdsSentence(view, startsOn ? "on" : "ask")}</p>
+        <ul className="ade-sponsored-facts">
+          <li><Eye size={14} aria-hidden /><span>{CLOUD_ADS_WORDS.fineLine}</span></li>
+          <li data-fine=""><ShareNetwork size={14} aria-hidden /><span>{CLOUD_ADS_WORDS.sends}</span></li>
+        </ul>
+        <div className="ade-sponsored-actions">
+          {startsOn ? (
+            <>
+              <Button size="sm" casing="sentence" variant="primary" disabled={busy} onClick={() => run(() => keepCloudAds(account))}>
+                {CLOUD_ADS_WORDS.keep}
+              </Button>
+              <Button size="sm" casing="sentence" variant="outline" disabled={busy} onClick={() => run(() => setCloudAdsOn(false, account))}>
+                {CLOUD_ADS_WORDS.turnOff}
+              </Button>
+            </>
+          ) : (
+            <>
+              <Button size="sm" casing="sentence" variant="outline" disabled={busy} onClick={() => run(() => setCloudAdsOn(true, account))}>
+                {CLOUD_ADS_WORDS.turnOn}
+              </Button>
+              <Button size="sm" casing="sentence" variant="outline" disabled={busy} onClick={() => run(() => setCloudAdsOn(false, account))}>
+                {CLOUD_ADS_WORDS.noThanks}
+              </Button>
+            </>
+          )}
+          <button type="button" className="ade-sponsored-link" onClick={() => openExternalUrl("https://ade-app.dev/privacy#sponsored")}>
+            {CLOUD_ADS_WORDS.howItWorks}
             <ArrowUpRight size={11} weight="bold" aria-hidden />
           </button>
         </div>

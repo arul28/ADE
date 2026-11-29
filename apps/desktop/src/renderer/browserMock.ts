@@ -6,6 +6,7 @@ import type { TerminalShellSettings } from "../shared/types/terminalShells";
 import type { ProjectHealthIssue } from "../shared/types/projectHealth";
 import { playDemoReply, startManualDemoClock, type DemoChildChat } from "./browserMockDemoReplies";
 import { getAppearanceState } from "./state/appearanceStore";
+import { ADE_NAVIGATE_TARGET_EVENT } from "./lib/openExternal";
 import { DEFAULT_SCENE_PREFERENCES } from "./scene/scenePreferences";
 import type { CtoLinearRailData, CtoUpdateLinearViewPreferencesResult, LinearDisplayPreferences } from "../shared/types/cto";
 import {
@@ -2186,7 +2187,51 @@ function browserMockActivityItems(): any[] {
       });
     }
   }
+  // `&mockDeletedCloudActivity=1` (with `?mockCloud=idle`): a row from an ADE
+  // Cloud computer ADE deleted. Its chat is one of that scenario's saved chats.
+  if (browserMockFlag("mockDeletedCloudActivity")) {
+    items.push({
+      ...base,
+      id: BROWSER_MOCK_DELETED_CLOUD_ACTIVITY_ID,
+      kind: "agent",
+      eventKind: "agent_completed",
+      phase: "completed",
+      machine: {
+        machineKey: "mk-gone-pricing",
+        accountMachineKey: "mk-gone-pricing",
+        name: "cloud-7b24n8",
+        online: false,
+        lastSeenAt: new Date(Date.now() - 86_400_000).toISOString(),
+      },
+      project: { projectId: "browser-preview", name: "browser-preview", rootPath: "/home/ade/work/browser-preview" },
+      laneId: "lane-pricing-page",
+      laneName: "pricing-page",
+      title: "Pricing page copy",
+      destination: { kind: "session", sessionId: "saved-pricing-1" },
+    });
+  }
   return items;
+}
+
+const BROWSER_MOCK_DELETED_CLOUD_ACTIVITY_ID = "mock-deleted-cloud-pricing";
+
+/**
+ * The mock's `attention.openItem`. A deleted cloud computer's row gets what
+ * main sends for it: a Work target that opens the chat from its saved copy.
+ */
+function browserMockOpenActivityItem(item: { id?: string; laneId?: string | null; destination?: { kind?: string; sessionId?: string } }): void {
+  console.info(`[browser mock] attention.openItem ${item.id ?? ""}`);
+  if (item.id !== BROWSER_MOCK_DELETED_CLOUD_ACTIVITY_ID || item.destination?.kind !== "session") return;
+  window.dispatchEvent(new CustomEvent(ADE_NAVIGATE_TARGET_EVENT, {
+    detail: {
+      target: {
+        kind: "work",
+        sessionId: item.destination.sessionId,
+        laneId: item.laneId ?? null,
+        savedCopy: true,
+      },
+    },
+  }));
 }
 
 /**
@@ -3959,6 +4004,11 @@ function mockCloudLaneRows(): { lanes: any[]; sessions: any[] } {
     ? { ...template, id: "cloud-chat-1", chatSessionId: "cloud-chat-1", laneId: lane.id, laneName: lane.name, title: "Checkout redesign", status: "running", runtimeState: "idle", endedAt: null, currentTurnStartedAt: null }
     : null;
   return { lanes: [lane], sessions: session ? [session] : [] };
+}
+
+/** A read addressed to the `?mockCloudLaneMachine=1` lane computer (its pin), not to this machine. */
+function isMockCloudLaneBinding(binding: any): boolean {
+  return BROWSER_MOCK_CLOUD_LANE_MACHINE && binding?.kind === "remote" && binding.targetId === "mock-cloud-lane";
 }
 
 function mockCloudLaneTargets(): any[] {
@@ -6605,7 +6655,10 @@ if (typeof window !== "undefined" && shouldInstallBrowserMock(window)) {
             }),
             acknowledge: async (args: { itemIds: string[] }) => ({ acknowledged: args.itemIds }),
             reportPresence: async () => undefined,
-            openItem: async () => undefined,
+            // Null is "the account service is unreachable": the settings say so instead of crashing.
+            getPreferences: async () => null,
+            putPreferences: async () => null,
+            openItem: async (item: Parameters<typeof browserMockOpenActivityItem>[0]) => browserMockOpenActivityItem(item),
           },
         }
       : {}),
@@ -7191,6 +7244,8 @@ if (typeof window !== "undefined" && shouldInstallBrowserMock(window)) {
       onProjectChanged: () => () => {},
       onProjectBindingChanged: () => () => {},
       onNavigate: () => () => {},
+      onNavigationPending: () => () => {},
+      onNavigationFailed: () => () => {},
       openExternal: resolvedArg(undefined),
       revealPath: resolvedArg(undefined),
       writeClipboardText: async (text: string): Promise<void> => {
@@ -8574,7 +8629,7 @@ if (typeof window !== "undefined" && shouldInstallBrowserMock(window)) {
           checkedAt: new Date().toISOString(),
         };
       },
-      list: resolved(MOCK_LANES),
+      list: async (_args?: any, binding?: any) => (isMockCloudLaneBinding(binding) ? mockCloudLaneRows().lanes : MOCK_LANES),
       listSnapshots: async () =>
         MOCK_LANES.map((lane) => makeLaneSnapshot(lane)),
       create: resolvedArg({ id: "mock", name: "mock" }),
@@ -8850,8 +8905,9 @@ if (typeof window !== "undefined" && shouldInstallBrowserMock(window)) {
     sessions: {
       getLifecycleSettings: resolved({ autoSettleLaneSessionsOnPrMerge: true, releaseLaneResourcesOnSettle: false }),
       updateLifecycleSettings: resolvedArg({ autoSettleLaneSessionsOnPrMerge: true, releaseLaneResourcesOnSettle: false }),
-      list: async (args: any = {}) => {
-        let rows = MOCK_SESSIONS;
+      list: async (args: any = {}, binding?: any) => {
+        // `?mockCloudLaneMachine=1`: the cloud lane computer answers with its own chat, not this machine's.
+        let rows = isMockCloudLaneBinding(binding) ? mockCloudLaneRows().sessions : MOCK_SESSIONS;
         if (typeof args?.laneId === "string" && args.laneId.trim()) {
           rows = rows.filter(
             (session) => session.laneId === args.laneId.trim(),

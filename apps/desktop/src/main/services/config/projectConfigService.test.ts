@@ -620,7 +620,8 @@ describe("projectConfigService - committed ade.yaml carry-over", () => {
     );
   });
 
-  it("creates a first-write local config with owner-only permissions", () => {
+  // Windows has no POSIX mode bits: Node reports every writable file as 0o666 there.
+  it.skipIf(process.platform === "win32")("creates a first-write local config with owner-only permissions", () => {
     const { root, adeDir } = makeProjectFixture("config-carryover-first-write-mode-");
     writeLegacySharedConfig(adeDir, {
       version: 1,

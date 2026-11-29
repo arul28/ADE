@@ -38,6 +38,8 @@ import {
 } from "../../lib/draftLaunchJobs";
 import { invalidateProjectConfigCache } from "../../lib/projectConfigCache";
 import { useAppStore } from "../../state/appStore";
+import { noteCloudLaneMachines } from "../../state/adeCloudLaneIndex";
+import { noteCloudAccountRead } from "../../state/cloudAccountStore";
 import { MAX_SELECTED_CHAT_SESSION_RESIDENT_BYTES } from "./chatHistoryWindow";
 import { confirmDialog } from "../ui/dialog/confirm";
 
@@ -2056,6 +2058,8 @@ describe("AgentChatPane submit recovery", () => {
         sessionId: session.sessionId,
         text: "Retry this exact prompt\n\nUse docs/auth.md and the selected plan note.",
         displayText: "Retry this exact prompt",
+        // A retry is a send of its own: its own id.
+        clientSendId: expect.any(String),
         attachments: [{ path: "docs/auth.md", type: "file" }],
         contextAttachments: [{
           type: "github_issue",
@@ -8321,5 +8325,120 @@ describe("Cursor config values the pane sends", () => {
         { id: "thinking", name: "Thinking", category: "model", type: "boolean", currentValue: false },
       ],
     })).toEqual({ thinking: false });
+  });
+});
+
+describe("AgentChatPane Pricing v3: a person's send is the ad-price proof", () => {
+  // A chat on a DAEX Cloud lane computer (the tab's own machine here): its pin names the computer.
+  const cloudBinding = {
+    kind: "remote" as const,
+    key: "remote:target-c:project-c",
+    targetId: "target-c",
+    projectId: "project-c",
+    runtimeName: "inst-c",
+    hostname: "inst-c",
+    displayName: "cloud repo",
+    rootPath: "/home/ade/repo",
+  } as unknown as OpenProjectBinding;
+  const pricedAccount = { state: "ok", account: { plan: "free", pricing: { creditScale: 10 } }, machines: [] } as never;
+  let sponsoredSent: ReturnType<typeof vi.fn>;
+
+  function bindTo(where: "cloud" | "own") {
+    useAppStore.setState({
+      project: { rootPath: "/home/ade/repo", displayName: "cloud repo" } as any,
+      projectBinding: where === "cloud" ? cloudBinding : LOCAL_PROJECT_BINDING,
+      lanes: [{ id: "lane-1", name: "cloud lane", laneType: "worktree", branchRef: "refs/heads/cloud-lane", worktreePath: "/home/ade/repo/.ade/worktrees/cloud-lane" }] as any,
+      selectedLaneId: "lane-1",
+    });
+    noteCloudLaneMachines([
+      { instanceId: "inst-c", machineKey: "key-c", state: "running", lane: { laneId: "lane-1", laneName: "cloud lane", projectOrigin: "github.com/o/r" } },
+    ] as never);
+    noteCloudAccountRead(pricedAccount);
+  }
+
+  function installProofMocks(options: Parameters<typeof installAdeMocks>[0]) {
+    const mocks = installAdeMocks(options);
+    sponsoredSent = vi.fn(async () => ({}));
+    (window as any).ade.cloud = { ...(window as any).ade.cloud, sponsoredSent };
+    // The cloud computer is connected, so a draft starts there.
+    (window as any).ade.remoteRuntime = {
+      ...(window as any).ade.remoteRuntime,
+      listTargets: vi.fn(async () => []),
+      onConnectionSnapshotChanged: vi.fn().mockReturnValue(() => {}),
+      getConnectionSnapshot: vi.fn().mockResolvedValue({
+        connections: [{
+          state: "connected",
+          target: { id: "target-c", name: "inst-c" },
+          capabilities: { projects: true },
+          projects: [{ projectId: "project-c", rootPath: "/home/ade/repo", displayName: "cloud repo" }],
+        }],
+      }),
+    };
+    return mocks;
+  }
+
+  afterEach(() => {
+    noteCloudLaneMachines([]);
+    noteCloudAccountRead({ state: "not_connected" } as never);
+  });
+
+  it.each([
+    ["a message in a cloud lane's chat", "cloud", "send"],
+    ["a steer in a cloud lane's running turn", "cloud", "steer"],
+    ["a message in a chat on the person's own computer", "own", "send"],
+  ] as const)("%s", async (_name, where, how) => {
+    const session = how === "steer"
+      ? buildSession("session-1", { provider: "claude", model: "anthropic/claude-sonnet-5", modelId: "anthropic/claude-sonnet-5" })
+      : buildSession("session-1", { status: "idle" });
+    const { send, steer } = installProofMocks({
+      sessions: [session],
+      ...(how === "steer"
+        ? { transcript: buildStatusStartedTranscript(session.sessionId), includeClaudeModel: true, steerResult: { steerId: "steer-live", queued: false } }
+        : {}),
+    });
+    bindTo(where);
+
+    renderPane(session);
+
+    if (how === "steer") {
+      fireEvent.change(await screen.findByPlaceholderText("Steer the active turn..."), { target: { value: "Fold this in." } });
+      fireEvent.click(screen.getByRole("button", { name: "Send during turn" }));
+      await waitFor(() => expect(steer).toHaveBeenCalledTimes(1));
+    } else {
+      fireEvent.change(await screen.findByRole("textbox"), { target: { value: "Fix the login bug." } });
+      fireEvent.click(await screen.findByRole("button", { name: "Send" }));
+      await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+    }
+
+    if (where === "own") {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(sponsoredSent).not.toHaveBeenCalled();
+      return;
+    }
+    const messageId = how === "steer" ? "steer-live" : send.mock.calls[0]?.[0]?.clientSendId;
+    await waitFor(() => expect(sponsoredSent).toHaveBeenCalledTimes(1));
+    expect(sponsoredSent).toHaveBeenCalledWith({ instanceId: "inst-c", chatId: "session-1", messageId });
+    expect(typeof messageId, "the proof carries the send's own id").toBe("string");
+  });
+
+  it("the first message of a new chat in a cloud lane names the new chat", async () => {
+    const { create, send } = installProofMocks({ sessions: [] });
+    renderAutoCreateDraftPane({ projectBinding: cloudBinding, project: { rootPath: "/home/ade/repo" } });
+    noteCloudLaneMachines([
+      { instanceId: "inst-c", machineKey: "key-c", state: "running", lane: { laneId: "lane-1", laneName: "current-lane", projectOrigin: "github.com/o/r" } },
+    ] as never);
+    noteCloudAccountRead(pricedAccount);
+
+    const modelTrigger = await screen.findByRole("button", { name: /^Select model/ });
+    fireEvent.pointerDown(modelTrigger, { button: 0 });
+    fireEvent.click(modelTrigger);
+    fireEvent.click(await screen.findByRole("tab", { name: /^OpenAI$/i }));
+    await clickEnabledModelOption(new RegExp(escapeRegExp(getModelById("openai/gpt-5.5")?.displayName ?? "GPT-5.5"), "i"));
+    fireEvent.change(await screen.findByRole("textbox"), { target: { value: "Start the cloud task." } });
+    fireEvent.click(await screen.findByRole("button", { name: "Send" }));
+
+    await waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+    expect(create).toHaveBeenCalledTimes(1);
+    await waitFor(() => expect(sponsoredSent).toHaveBeenCalledWith({ instanceId: "inst-c", chatId: "created-session", messageId: "created-session" }));
   });
 });

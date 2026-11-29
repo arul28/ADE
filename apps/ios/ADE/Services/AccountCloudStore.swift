@@ -1,4 +1,5 @@
 import Foundation
+import os
 import OSLog
 import UIKit
 
@@ -59,7 +60,9 @@ final class AccountCloudStore: ObservableObject {
   }
 
   @Published private(set) var access: Access?
-  @Published private(set) var account: CloudPhoneAccount?
+  @Published private(set) var account: CloudPhoneAccount? {
+    didSet { CloudFreeGithubHoldSnapshot.remember(account) }
+  }
   @Published private(set) var lanesWithoutComputer: [CloudLaneWithoutComputer] = []
   /// The last read of `lanesWithoutComputer` failed: an empty list then
   /// means "unknown", never "none".
@@ -181,6 +184,8 @@ final class AccountCloudStore: ObservableObject {
   private func keepSavedAnswers(_ next: inout CloudPhoneAccount, sponsoredSavesAtStart: Int, providerSavesAtStart: Int) {
     if sponsoredSavesAtStart != sponsoredSaves {
       next.sponsored = savedSponsoredPending ? savedSponsored : account?.sponsored
+      // Pricing v3: the answer moved the prices too; a read begun before it keeps the newer ones.
+      next.pricing = account?.pricing
     } else {
       savedSponsoredPending = false
     }
@@ -202,6 +207,21 @@ final class AccountCloudStore: ObservableObject {
       accountCloudLog.notice("cloud_store read=access failed error=\(CrashReporting.redactedErrorDescription(error), privacy: .public)")
       return nil
     }
+  }
+
+  /// The DAEX Cloud page's own account read (`CloudPaneStore.reloadDirect`),
+  /// kept here too: the page's hero and the cards that read this store (the
+  /// Ads card, every price line) show the same answer. A consent or provider
+  /// saved while it was out keeps its answer, as `refresh` does.
+  func readAccountForPage(_ client: CloudServerClient) async -> CloudPhoneAccount? {
+    let generation = accountGeneration
+    let saves = sponsoredSaves
+    let pickSaves = providerSaves
+    guard var next = await readAccount(client) else { return nil }
+    guard generation == accountGeneration else { return next }
+    keepSavedAnswers(&next, sponsoredSavesAtStart: saves, providerSavesAtStart: pickSaves)
+    if next != account { account = next }
+    return next
   }
 
   private func readAccount(_ client: CloudServerClient) async -> CloudPhoneAccount? {
@@ -300,16 +320,14 @@ final class AccountCloudStore: ObservableObject {
     return nil
   }
 
-  /// Why ADE Cloud can't do anything for this account now (blocked, out of
-  /// hours), in a sentence. Reading still works. Nil when it can.
-  var doingRefusal: String? {
+  /// Why ADE Cloud can't start or wake `size` for this account now (blocked,
+  /// out of credits), in a sentence. Reading still works. Nil when it can, or
+  /// when only the server knows (it then answers with its own sentence).
+  func startRefusal(_ size: CloudStartSize) -> String? {
     if let access, access.readOnly || !access.enabled {
       return access.reason ?? "\(Brand.cloudName) is read-only for this account. Your lanes and chats stay readable."
     }
-    if let account, account.outOfHours {
-      return "This account has no \(CloudBalanceWords(account).cloudUnit) left this period. Your lanes and chats stay readable."
-    }
-    return nil
+    return account.flatMap { cloudOutOfCreditsRefusal($0, size: size) }
   }
 
   /// The idle cleanup's warning for one computer, unless the person kept it.
@@ -330,6 +348,23 @@ final class AccountCloudStore: ObservableObject {
       accountCloudLog.notice("cloud_store keep=done")
       return nil
     } catch {
+      return cloudServerFailureMessage(error)
+    }
+  }
+
+  /// "Delete anyway" for a computer the idle cleanup kept after a failed save:
+  /// deleted (its lane kept when it has one), then the computer lists read
+  /// again. Nil when it worked, else the sentence to show.
+  func deleteHeld(instanceId: String, keepLane: Bool, using sync: SyncService) async -> String? {
+    guard let client = await sync.cloudServerClient() else { return "Sign in to \(Brand.name) to delete this computer." }
+    do {
+      guard try await client.deleteInstanceConfirmed(instanceId, keepLane: keepLane) else { return "Try again in a moment." }
+      accountCloudLog.notice("cloud_store delete_held=done")
+      CloudLaneActions.shared.deleted(instanceId: instanceId)
+      await sync.refreshCloudServerInstances()
+      return nil
+    } catch {
+      accountCloudLog.error("cloud_store delete_held=failed error=\(CrashReporting.redactedErrorDescription(error), privacy: .public)")
       return cloudServerFailureMessage(error)
     }
   }
@@ -391,7 +426,7 @@ final class AccountCloudStore: ObservableObject {
     } catch CloudServerClient.Failure.refused(let code, let message) {
       // An older computer the server can't update on wake: today's path.
       if code == "update_needed" { return .routeMissing }
-      return .refused(message)
+      return .refused(cloudFreeGithubHoldRefusal(code: code) ?? message)
     } catch CloudServerClient.Failure.computerLimit(let limit) {
       // The lane needs a new computer and the plan's are all taken.
       CloudLaneActions.shared.showComputerLimit(limit)
@@ -435,13 +470,34 @@ final class AccountCloudStore: ObservableObject {
   func followQueue(machineKey: String, chatId: String, using sync: SyncService, onDelivered: @escaping @MainActor () async -> Void) async {
     let key = Self.chatKey(machineKey: machineKey, chatId: chatId)
     var delay: UInt64 = 3
+    // The computer list, read again while a message waits (every other queue
+    // read): the queue wakes or makes the computer, and the chat's header and
+    // its lane's row follow it (asleep → waking → on). The reads stop once
+    // that computer is on or its start ended without it, or after
+    // `followComputerWindow` (a Mac start or a provider's queue can take minutes).
+    let readsUntil = Date().addingTimeInterval(Self.followComputerWindow)
+    var sawComingUp = false
+    var computerSettled = false
+    var reads = 0
     // Read once at open: another device may have queued a message.
     await reconcile(machineKey: machineKey, chatId: chatId, using: sync)
     while !Task.isCancelled {
-      guard (queued[key] ?? []).contains(where: \.isMoving) else { return }
+      guard (queued[key] ?? []).contains(where: \.isMoving) else {
+        // The message ended (sent or failed) while the computer's start was unsettled: one last read.
+        if reads > 0, !computerSettled { await sync.refreshCloudServerInstances() }
+        return
+      }
       try? await Task.sleep(nanoseconds: delay * 1_000_000_000)
       if Task.isCancelled { return }
       guard UIApplication.shared.applicationState == .active else { delay = 10; continue }
+      reads += 1
+      if !computerSettled, reads % 2 == 1, Date() < readsUntil {
+        await sync.refreshCloudServerInstances()
+        if Task.isCancelled { return }
+        let box = sync.cloudFollowedInstance(accountMachineKey: machineKey)
+        sawComingUp = sawComingUp || box?.isComingUp == true
+        computerSettled = cloudFollowSettled(box, sawComingUp: sawComingUp)
+      }
       let openBefore = Set((queued[key] ?? []).filter(\.isOpen).map(\.messageId))
       await reconcile(machineKey: machineKey, chatId: chatId, using: sync)
       let openAfter = Set((queued[key] ?? []).filter(\.isOpen).map(\.messageId))
@@ -459,6 +515,10 @@ final class AccountCloudStore: ObservableObject {
       }
     }
   }
+
+  /// How long one follow reads the computer list again at most (the desktop's
+  /// 5 minutes): about 14 reads, never more.
+  static let followComputerWindow: TimeInterval = 5 * 60
 
   /// Reads one chat's held messages from the server.
   func reconcile(machineKey: String, chatId: String, using sync: SyncService) async {
@@ -789,6 +849,16 @@ final class AccountCloudStore: ObservableObject {
     account = next
   }
 
+  /// The account's ADE Free Models answer as the server just returned it
+  /// (`PUT /cloud/free-models/consent`): every chat and the picker read it at
+  /// once. Nil (the switch no longer reaches the account) hides them.
+  func noteFreeModels(_ state: CloudFreeModelsState?, generation: Int) {
+    guard generation == accountGeneration else { return }
+    guard var next = account, next.freeModels != state else { return }
+    next.freeModels = state
+    account = next
+  }
+
   /// A tester's pick of who runs their ADE Cloud iPhones (`auto`, `nomac`,
   /// `revyl`), saved on the account, then the account read again so every
   /// screen shows the server's answer. Nil when it worked, else the server's
@@ -959,4 +1029,26 @@ struct CloudChatFilesNeedLiveLink: LocalizedError {
   var errorDescription: String? {
     "This chat's computer didn't wake in time to take the files. Try again in a moment."
   }
+}
+
+/// The GitHub hold's sentence of the account as last read, for the refusals
+/// built off the main actor (`cloudServerFailureMessage`): a held Free account
+/// refused for credits hears why. Nil when nothing is held.
+enum CloudFreeGithubHoldSnapshot {
+  private static let line = OSAllocatedUnfairLock<String?>(initialState: nil)
+
+  static func remember(_ account: CloudPhoneAccount?) {
+    let next = account.flatMap(cloudFreeGithubHoldLine)
+    line.withLock { $0 = next }
+  }
+
+  static var current: String? { line.withLock { $0 } }
+}
+
+/// A refusal for credits (`out_of_hours`, or a hold code a newer server
+/// sends) of an account the GitHub rule holds: the hold in the phone's words,
+/// instead of the server's "out of credits". Nil for every other refusal.
+func cloudFreeGithubHoldRefusal(code: String) -> String? {
+  guard code == "out_of_hours" || code == "free_github_hold" else { return nil }
+  return CloudFreeGithubHoldSnapshot.current
 }

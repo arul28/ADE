@@ -377,6 +377,13 @@ func isSyncRequestTimeoutError(_ error: Error) -> Bool {
   return nsError.domain == "ADE" && nsError.code == 23
 }
 
+/// Whether a request failed because its connection was torn down before an
+/// answer came (`teardownSocket` fails every pending request with code 26).
+func isSyncConnectionRetiredError(_ error: Error) -> Bool {
+  let nsError = error as NSError
+  return nsError.domain == "ADE" && nsError.code == 26
+}
+
 /// Whether a failed project-host repair lost its transport instead of being
 /// answered. The repair restarts the machine, so the socket carrying the
 /// command usually dies before `command_result` comes back — that is the repair
@@ -5039,6 +5046,9 @@ final class SyncService: ObservableObject {
   /// The saved copies of the ADE Cloud computers' chats, from the account
   /// server: the rows a sleeping computer shows (`restingCloudMachines`).
   var cloudSavedChats: [CloudSavedChatRow] = []
+  /// Machine keys of computers that joined since the account's machine list
+  /// was read, for which that list was read again once (`readCloudServer`).
+  var cloudJoinedKeysAsked: Set<String> = []
   /// Lanes this phone deleted, each with the tick of its delete
   /// (`noteCloudLaneDeleted`): a saved-chats read that started before a
   /// delete leaves that lane out, and one that started after it decides.
@@ -7038,7 +7048,7 @@ final class SyncService: ObservableObject {
     let raw: Any
     do {
       raw = try await sendProjectSwitchRequest(project, rootPath: rootPath)
-    } catch let error as NSError where error.domain == "ADE" && error.code == 26 {
+    } catch let error where isSyncConnectionRetiredError(error) {
       // The socket closed under the request. A machine whose project host was
       // still starting closes the phone's socket once that host is ready, and
       // the phone reconnects to it by itself: ask once more on that connection,
@@ -10190,6 +10200,16 @@ final class SyncService: ObservableObject {
     return result
   }
 
+  /// True when the phone is attached to this account machine now (the check
+  /// a navigation makes before it pairs).
+  func isAccountMachineCurrent(_ machine: AccountMachine) -> Bool {
+    syncAccountMachineNavigationIsCurrent(
+      targetDeviceId: syncNonEmpty(machine.deviceId),
+      activeHostIdentity: syncNonEmpty(activeHostProfile?.hostIdentity ?? activeHostProfile?.lastHostDeviceId),
+      connectionState: connectionState
+    )
+  }
+
   private func performAccountMachineNavigation(
     _ machineKey: String,
     promptToWake: Bool
@@ -10987,9 +11007,7 @@ final class SyncService: ObservableObject {
       // but stop treating it as proven. The probe runs alongside the refreshes
       // and tears the session down if nothing answers.
       if resumeAction == .probeSession {
-        verifyTransportAliveAfterSilence(
-          syncTransportSilenceRecoveryError(),
-          trigger: "foreground_resume"
+        verifyTransportAliveAfterSilence(trigger: "foreground_resume"
         )
       }
       lastError = nil
@@ -11441,7 +11459,11 @@ final class SyncService: ObservableObject {
   /// rather than the active connection. If the removed row IS the active /
   /// last-used profile, this also tears down the live connection and clears the
   /// active pairing so the header drops to "no paired machine".
-  func removeSavedHost(_ host: DiscoveredSyncHost) {
+  /// - Parameter suspendAutoReconnect: `true` only for the user's own Forget.
+  ///   An automatic removal (a deleted cloud computer's pairing) must not leave
+  ///   the phone "disconnected by you": nothing would reconnect the next
+  ///   computer until the person pressed Reconnect.
+  func removeSavedHost(_ host: DiscoveredSyncHost, suspendAutoReconnect: Bool = true) {
     let profiles = loadSavedProfilesRaw()
     let matchedKey = profiles.first { _, profile in
       savedProfileMatchesDiscoveredHost(host, profile: profile)
@@ -11459,7 +11481,7 @@ final class SyncService: ObservableObject {
       // Tear down the live socket and clear the active pairing before pruning the
       // store entry so we don't leave a dangling active profile pointing at a
       // removed machine.
-      disconnect(clearCredentials: true)
+      disconnect(clearCredentials: true, suspendAutoReconnect: suspendAutoReconnect)
       remoteProjectCatalog = []
       refreshProjectCatalog()
       lastError = nil
@@ -17585,7 +17607,8 @@ final class SyncService: ObservableObject {
     targetProjectRootPath: String? = nil,
     includeThreadComments: Bool = false,
     compactFirst: Bool? = nil,
-    cloudFiles: [CloudQueuedFile] = []
+    cloudFiles: [CloudQueuedFile] = [],
+    clientSendId: String? = nil
   ) async throws -> SyncChatMessageDelivery {
     // Auto-route to the session's foreign project (cross-project "quick look")
     // unless the caller already named a target explicitly (e.g. the hub
@@ -17593,8 +17616,11 @@ final class SyncService: ObservableObject {
     let scope = chatCommandScope(for: sessionId)
     // One id per send (`AgentChatSendArgs.clientSendId`): if this command is
     // delivered twice (the offline queue replaying it after a reconnect), the
-    // host writes the message once. Older hosts ignore the key.
-    var args: [String: Any] = ["sessionId": sessionId, "text": text, "clientSendId": UUID().uuidString]
+    // host writes the message once. Older hosts ignore the key. The composer
+    // passes its own: the account queue and Pricing v3's proof of the same
+    // message (`cloudNoteMessageSent`) must name it alike, or the server
+    // counts it twice.
+    var args: [String: Any] = ["sessionId": sessionId, "text": text, "clientSendId": clientSendId ?? UUID().uuidString]
     // The Chats page is one of ADE's own surfaces: a personal chat written
     // before profiles existed becomes an assistant chat when used from here
     // (`PersonalChatAssistantClaim` on the host). Project chats never carry it.
@@ -24229,20 +24255,12 @@ final class SyncService: ObservableObject {
     return completed
   }
 
-  func completeTransportProbeForTesting(
-    heardInboundTraffic: Bool,
-    error: NSError = NSError(
-      domain: NSURLErrorDomain,
-      code: NSURLErrorTimedOut,
-      userInfo: [NSLocalizedDescriptionKey: "Transport probe timed out."]
-    )
-  ) {
+  func completeTransportProbeForTesting(heardInboundTraffic: Bool) {
     transportProbeTask?.cancel()
     transportProbeTask = nil
     let probeStartedAt = ProcessInfo.processInfo.systemUptime
     lastInboundMessageAt = heardInboundTraffic ? probeStartedAt + 1 : nil
     finishTransportProbe(
-      recoveryError: error,
       trigger: "test",
       generation: connectionGeneration,
       probeStartedAt: probeStartedAt
@@ -25321,9 +25339,7 @@ final class SyncService: ObservableObject {
           isExpensive: path?.isExpensive == true,
           isConstrained: path?.isConstrained == true
         ) {
-          self.verifyTransportAliveAfterSilence(
-            syncTransportSilenceRecoveryError(),
-            trigger: "heartbeat_silence"
+          self.verifyTransportAliveAfterSilence(trigger: "heartbeat_silence"
           )
           continue
         }
@@ -26128,7 +26144,7 @@ final class SyncService: ObservableObject {
       syncChatLog.notice(
         "request_timeout_probe_scheduled requestId=\(requestId, privacy: .public) state=\(self.connectionState.rawValue, privacy: .public) generation=\(self.connectionGeneration, privacy: .public) lastInbound=\(self.lastInboundMessageAt ?? -1, privacy: .public)"
       )
-      verifyTransportAliveAfterSilence(policy.error, trigger: "request_timeout")
+      verifyTransportAliveAfterSilence(trigger: "request_timeout")
     } else {
       // One slow request is local failure evidence, not socket failure
       // evidence. The neutral timeout copy stays honest whether recent inbound
@@ -26142,7 +26158,7 @@ final class SyncService: ObservableObject {
       // request times out. Probe the link, and read the account server for
       // the computer's state.
       if isCloudFleetKey(focusedMachineKey) {
-        verifyTransportAliveAfterSilence(policy.error, trigger: "cloud_request_timeout")
+        verifyTransportAliveAfterSilence(trigger: "cloud_request_timeout")
         refreshCloudServerIfStale()
       }
       resolve(requestId: requestId, result: .failure(policy.error))
@@ -26165,9 +26181,7 @@ final class SyncService: ObservableObject {
     guard connectionState == .connected, let focusedKey = focusedMachineKey else { return }
     let rests = cloudMachineFleetKeys.contains(focusedKey) && cloudServerInstance(fleetKey: focusedKey)?.isResting == true
     guard rests || focusedIsDeletedCloudComputer else { return }
-    verifyTransportAliveAfterSilence(
-      syncTransportSilenceRecoveryError(),
-      trigger: rests ? "cloud_computer_resting" : "cloud_computer_deleted"
+    verifyTransportAliveAfterSilence(trigger: rests ? "cloud_computer_resting" : "cloud_computer_deleted"
     )
   }
 
@@ -26175,7 +26189,7 @@ final class SyncService: ObservableObject {
   /// traffic (the pong, a changeset, a status ping) proves the transport works;
   /// total silence enters the single automatic recovery owner. One probe at a
   /// time, guarded by the connection generation.
-  private func verifyTransportAliveAfterSilence(_ recoveryError: NSError, trigger: String) {
+  private func verifyTransportAliveAfterSilence(trigger: String) {
     guard transportProbeTask == nil, canSendLiveRequests() else {
       syncChatLog.notice(
         "transport_probe_skipped trigger=\(trigger, privacy: .public) probeInFlight=\((self.transportProbeTask != nil), privacy: .public) liveRequests=\(self.canSendLiveRequests(), privacy: .public) state=\(self.connectionState.rawValue, privacy: .public) generation=\(self.connectionGeneration, privacy: .public)"
@@ -26202,7 +26216,6 @@ final class SyncService: ObservableObject {
       self.transportProbeTask = nil
       guard !Task.isCancelled else { return }
       self.finishTransportProbe(
-        recoveryError: recoveryError,
         trigger: trigger,
         generation: generation,
         probeStartedAt: probeStartedAt
@@ -26211,7 +26224,6 @@ final class SyncService: ObservableObject {
   }
 
   private func finishTransportProbe(
-    recoveryError: NSError,
     trigger: String,
     generation: UInt64,
     probeStartedAt: TimeInterval
@@ -26226,7 +26238,10 @@ final class SyncService: ObservableObject {
     syncChatLog.notice(
       "transport_probe_failed trigger=\(trigger, privacy: .public) generation=\(generation, privacy: .public) lastInbound=\(self.lastInboundMessageAt ?? -1, privacy: .public) probeStartedAt=\(probeStartedAt, privacy: .public)"
     )
-    beginAutomaticTransportRecovery(recoveryError)
+    // The link is dead, not one request: every pending request fails with the
+    // link's words, never with the words of whichever request timed out first
+    // (a relay re-authorization's timeout read as a chat launch's failure).
+    beginAutomaticTransportRecovery(syncTransportSilenceRecoveryError())
   }
 
   private func makeRequestId() -> String {
@@ -26736,7 +26751,7 @@ final class SyncService: ObservableObject {
           connectionState = .error
         }
         if isSyncRequestTimeoutError(error) {
-          verifyTransportAliveAfterSilence(error as NSError, trigger: "request_timeout")
+          verifyTransportAliveAfterSilence(trigger: "request_timeout")
           return stillLive
         }
         return false
@@ -26912,7 +26927,7 @@ final class SyncService: ObservableObject {
             fallbackToActiveProjectScope: fallbackToActiveProjectScope
           )
           if stillLive, isSyncRequestTimeoutError(error) {
-            verifyTransportAliveAfterSilence(error as NSError, trigger: "request_timeout")
+            verifyTransportAliveAfterSilence(trigger: "request_timeout")
           }
           // Carry the queue entry's id so a caller holding optimistic state can
           // bind it to this exact operation and resolve it on the replay.
@@ -27735,7 +27750,7 @@ extension SyncService {
         ) {
           try enqueueOperation(kind: "command", action: action, args: args, id: commandId)
           if stillLive, isSyncRequestTimeoutError(error) {
-            verifyTransportAliveAfterSilence(error as NSError, trigger: "request_timeout")
+            verifyTransportAliveAfterSilence(trigger: "request_timeout")
           }
           // `commandId` lets a caller tie local optimistic state to the exact
           // queued operation, so the replay's outcome resolves that state and
@@ -31110,7 +31125,7 @@ extension SyncService {
       guard knownCloud else { continue }
       cloudServerLog.notice("cloud_server deleted_computer_pairing=forgotten")
       machineFleet?.stopKeepingLive(machineKey: key)
-      if let host = discoveredHost(fromSavedProfile: profile) { removeSavedHost(host) }
+      if let host = discoveredHost(fromSavedProfile: profile) { removeSavedHost(host, suspendAutoReconnect: false) }
     }
   }
 

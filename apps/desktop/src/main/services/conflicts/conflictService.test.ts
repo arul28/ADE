@@ -402,6 +402,8 @@ describe("conflictService conflict context integrity", () => {
       git(repoRoot, ["init", "-b", "main"]);
       git(repoRoot, ["config", "user.email", "ade@test.local"]);
       git(repoRoot, ["config", "user.name", "ADE Test"]);
+      // Git for Windows turns core.autocrlf on system-wide; the rebase's checkout would write CRLF.
+      git(repoRoot, ["config", "core.autocrlf", "false"]);
       fs.writeFileSync(path.join(repoRoot, ".gitignore"), "kv.sqlite*\nsecrets/\n", "utf8");
       git(repoRoot, ["add", ".gitignore"]);
       commitFile("shared.txt", "base\n", "base");

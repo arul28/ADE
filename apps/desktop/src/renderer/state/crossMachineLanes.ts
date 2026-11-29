@@ -2561,7 +2561,9 @@ const restingCloud: {
   turnWatchReading: boolean;
   /** The resting computers the watch reads for alone, and since when, for its back-off. */
   restWatch: { ids: string; sinceMs: number; gapMs: number } | null;
-} = { machineIds: new Map(), probeTimer: null, probing: false, turnWatchTimer: null, turnWatchReading: false, restWatch: null };
+  /** The pending read waits `CLOUD_IDLE_WATCH_MS`: a turn that starts, or a computer that rests, cuts it short. */
+  turnWatchIdle: boolean;
+} = { machineIds: new Map(), probeTimer: null, probing: false, turnWatchTimer: null, turnWatchReading: false, restWatch: null, turnWatchIdle: false };
 /** How soon a dropped ADE Cloud computer is asked about again, while its floor runs. */
 const RESTING_CLOUD_PROBE_GAP_MS = 8_000;
 /** How often the account is asked about an ADE Cloud computer while a turn runs there, or while it rests. */
@@ -2574,6 +2576,14 @@ const CLOUD_TURN_WATCH_MS = 4_000;
  */
 const CLOUD_REST_WATCH_FAST_MS = 60_000;
 const CLOUD_REST_WATCH_MAX_MS = 30_000;
+/**
+ * How often the account is asked about a connected ADE Cloud computer with
+ * nothing running there. The server can stop one with no click here (no
+ * credits left, its own idle sleep, another device), and a relay can hold its
+ * connection open well over a minute after: without this read the chat says
+ * "Awake" all that time.
+ */
+const CLOUD_IDLE_WATCH_MS = 60_000;
 
 /** The wait before the next read of the account's cloud computers. */
 function nextCloudWatchGapMs(nowMs: number): number {
@@ -2582,6 +2592,10 @@ function nextCloudWatchGapMs(nowMs: number): number {
     return CLOUD_TURN_WATCH_MS;
   }
   const ids = restingDroppedCloudConnections().map((connection) => connection.target.id).sort().join("\n");
+  if (!ids) {
+    restingCloud.restWatch = null;
+    return CLOUD_IDLE_WATCH_MS;
+  }
   const watch = restingCloud.restWatch;
   if (!watch || watch.ids !== ids) {
     restingCloud.restWatch = { ids, sinceMs: nowMs, gapMs: CLOUD_TURN_WATCH_MS };
@@ -2753,12 +2767,16 @@ function probeRestingCloudComputers(): void {
  */
 function cloudConnectionsWithLiveTurns(): RemoteRuntimeConnectionStatus[] {
   const slices = rootAppStoreApi.getState().crossMachineLanesByMachineId;
-  return runtime.connections.filter((connection) => {
-    const machineId = connection.target.id;
-    if (connection.state !== "connected" || restingCloud.machineIds.has(machineId)) return false;
-    if (!isCloudConnectionTarget(machineId)) return false;
-    return slices[machineId]?.sessions.some((session) => sessionTurnLive(session)) === true;
-  });
+  return connectedCloudConnections().filter((connection) =>
+    slices[connection.target.id]?.sessions.some((session) => sessionTurnLive(session)) === true);
+}
+
+/** Connected ADE Cloud computers the account has not named asleep. */
+function connectedCloudConnections(): RemoteRuntimeConnectionStatus[] {
+  return runtime.connections.filter((connection) =>
+    connection.state === "connected"
+    && !restingCloud.machineIds.has(connection.target.id)
+    && isCloudConnectionTarget(connection.target.id));
 }
 
 /**
@@ -2778,29 +2796,40 @@ function restingDroppedCloudConnections(): RemoteRuntimeConnectionStatus[] {
  * the ADE Cloud computers that matter: one with a turn running (did it go to
  * sleep, so the turn stops reading as running within seconds), and one that
  * rests (did another device wake it, so this window connects within seconds).
- * Only while the window is visible; one read of the account's computers each time.
+ * A connected one with nothing running is asked once a minute (did the server
+ * stop it). Only while the window is visible; one read of the account's
+ * computers each time.
  */
 function syncCloudTurnWatch(): void {
+  const quick = cloudConnectionsWithLiveTurns().length > 0 || restingDroppedCloudConnections().length > 0;
   const watching = runtime.refCount > 0
     && cloudViewsOnScreen > 0
     && isDocumentVisible()
-    && (cloudConnectionsWithLiveTurns().length > 0 || restingDroppedCloudConnections().length > 0);
+    && (quick || connectedCloudConnections().length > 0);
   if (!watching) {
     if (restingCloud.turnWatchTimer) {
       clearTimeout(restingCloud.turnWatchTimer);
       restingCloud.turnWatchTimer = null;
     }
     restingCloud.restWatch = null;
+    restingCloud.turnWatchIdle = false;
     return;
   }
-  if (restingCloud.turnWatchTimer || restingCloud.turnWatchReading) return;
-  restingCloud.turnWatchTimer = setTimeout(readCloudTurnComputers, nextCloudWatchGapMs(Date.now()));
+  if (restingCloud.turnWatchReading) return;
+  if (restingCloud.turnWatchTimer) {
+    if (!restingCloud.turnWatchIdle || !quick) return;
+    clearTimeout(restingCloud.turnWatchTimer);
+  }
+  const gapMs = nextCloudWatchGapMs(Date.now());
+  restingCloud.turnWatchIdle = gapMs === CLOUD_IDLE_WATCH_MS;
+  restingCloud.turnWatchTimer = setTimeout(readCloudTurnComputers, gapMs);
 }
 
 function readCloudTurnComputers(): void {
   restingCloud.turnWatchTimer = null;
+  restingCloud.turnWatchIdle = false;
   const listMachines = window.ade?.cloud?.listMachines;
-  const watched = cloudConnectionsWithLiveTurns();
+  const watched = connectedCloudConnections();
   const resting = restingDroppedCloudConnections();
   if (!isAdeAvailable(listMachines) || (watched.length === 0 && resting.length === 0) || !isDocumentVisible() || cloudViewsOnScreen === 0) return;
   restingCloud.turnWatchReading = true;
@@ -2812,7 +2841,7 @@ function readCloudTurnComputers(): void {
     (result) => {
       if (result?.state !== "ok" || lifecycle !== runtime.lifecycle) return;
       let changed = false;
-      for (const connection of cloudConnectionsWithLiveTurns()) {
+      for (const connection of connectedCloudConnections()) {
         const mark = marks.get(connection.target.id);
         if (mark == null || mark !== connectedAtOf(connection.target.id)) continue;
         const box = cloudBoxForMachine(result.machines, {
@@ -3254,6 +3283,10 @@ export function useCrossMachineLaneSync(active = true): void {
   // Read by the identity effect below, which restarts only on the binding's ids.
   const tabBindingRef = useRef(tabBinding);
   tabBindingRef.current = tabBinding;
+  // The origin on the live binding: a DAEX Cloud tab built before the account
+  // list was read takes it later under the same key, and the identity effect
+  // must see it then, or the tab never lists its saved chats.
+  const tabOrigin = projectBinding?.gitOriginUrl?.trim() || null;
   const scopeKey = useAppStore((state) => selectActiveProjectStateKey(state));
   const projectRoot = useAppStore((state) => state.project?.rootPath ?? null);
   const projectDisplayName = useAppStore((state) => state.project?.displayName ?? null);
@@ -3379,7 +3412,7 @@ export function useCrossMachineLaneSync(active = true): void {
         // binding, or the one the recents and account copies remembered):
         // seed the identity from it, so this computer's copy and other
         // machines' copies stay listed while the tab's own copy is offline.
-        const knownOrigin = originUrlForBinding(tabBindingRef.current);
+        const knownOrigin = tabOrigin ?? originUrlForBinding(tabBindingRef.current);
         if (!knownOrigin) return;
         setLocalRepoIdentity((current) =>
           current && current.scopeKey === scopeKey && current.originUrl
@@ -3442,7 +3475,7 @@ export function useCrossMachineLaneSync(active = true): void {
       cancelled = true;
       unsubscribe?.();
     };
-  }, [boundProjectId, boundTargetId, projectRoot, scopeKey]);
+  }, [boundProjectId, boundTargetId, projectRoot, scopeKey, tabOrigin]);
 
   useEffect(
     () => {

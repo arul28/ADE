@@ -2175,6 +2175,13 @@ export type AiSettingsStatus = {
    * older than the Free page; read a missing block as "someone is signed in".
    */
   freeModels?: AiFreeModelsStatus;
+  /**
+   * No machine answered: a stand-in with nothing set up, sent while the AI
+   * service is unavailable (desktop) or before the web reaches the project's
+   * computer. It says nothing about this machine's providers or free models,
+   * so nothing may tell the person "no AI provider" from it.
+   */
+  placeholder?: true;
 };
 
 /** What the machine that answers the status knows about free models. */
