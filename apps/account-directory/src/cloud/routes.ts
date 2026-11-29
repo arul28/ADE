@@ -87,6 +87,9 @@ import {
   type CloudPlanId,
   CLOUD_INSTANCE_ID,
   CLOUD_NO_FREE_PLAN_WAY_OUT,
+  CLOUD_COMPUTER_KEPT_CODE,
+  CLOUD_LAUNCH_CANCELLED_COMPUTER_KEPT,
+  CLOUD_LAUNCH_CLEANUP_DELETE_REASON,
 } from "./contract";
 import { commandWith, overPlanInForce, readPlanCleanupChoiceIds, readPlanCleanupPick, readResult, restingBackupState, unfreezeComputer } from "./planCleanup";
 import { deleteBackupsForLane, deleteBackupsWithComputer, markRestedWithBackups, routeLaneBackups } from "./laneBackups";
@@ -1574,6 +1577,13 @@ async function handleDelete(request: Request, env: CloudEnv, computer: ComputerR
   const body = await readJson(request);
   if (!body) return badRequest(UNREADABLE_REQUEST_MESSAGE);
   const who = shortText(body.who, 200);
+  // A launch's own cleanup never deletes a computer a cancel or a Retry kept (`request_id` cleared there, and
+  // nowhere else): apps already out delete "their own computers" after a cancel made on the web or the phone,
+  // or one the server answered with a keep. The person's own delete (Settings, the lane's Delete) still goes.
+  if (shortText(body.reason, 200) === CLOUD_LAUNCH_CLEANUP_DELETE_REASON && computer.request_id == null) {
+    logCloud("cloud.kept_computer_cleanup_refused", { userId: computer.user_id, instanceId: computer.instance_id, who });
+    return fail(CLOUD_COMPUTER_KEPT_CODE, CLOUD_LAUNCH_CANCELLED_COMPUTER_KEPT, 409);
+  }
   // "Keep the lane on a fresh computer": the lane outlives its computer.
   const keepLane = body.keepLane && typeof body.keepLane === "object" && !Array.isArray(body.keepLane)
     ? body.keepLane as Record<string, unknown>

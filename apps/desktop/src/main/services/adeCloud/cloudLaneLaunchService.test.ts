@@ -7,7 +7,7 @@ import { CANCEL_PIPELINE_WAIT_MS, COMPUTER_DELETED_SENTENCE } from "./cloudLaneL
 import { CloudProviderError } from "./cloudProvider";
 import HANDED_OFF_RECORD from "./__fixtures__/handedOffCloudLaunch.json";
 import { encodeRoutePresetId } from "../../../shared/harnessRoutes";
-import { CLOUD_LAUNCH_CANCELLED_COMPUTER_KEPT } from "../../../../../account-directory/src/cloud/contract";
+import { CLOUD_COMPUTER_KEPT_CODE, CLOUD_LAUNCH_CANCELLED_COMPUTER_KEPT } from "../../../../../account-directory/src/cloud/contract";
 
 const LAUNCH_ID = HANDED_OFF_RECORD.snapshot.launchId;
 const INSTANCE_ID = HANDED_OFF_RECORD.snapshot.cloud.instanceId;
@@ -203,7 +203,11 @@ describe("a cloud lane launch whose computer still clones", () => {
 });
 
 describe("a cloud lane launch cancelled on another device", () => {
-  it("ends as a cancel with the server's end note, and the desktop sends no cancel of its own", async () => {
+  // `kept`: someone used the computer and that cancel (the web, the phone) had no confirm, so the server kept it.
+  it.each<[string, { kept: boolean }]>([
+    ["deletes the computer it made", { kept: false }],
+    ["keeps a computer the server kept, and its note says so", { kept: true }],
+  ])("ends as a cancel with the server's end note, sends no cancel of its own, and %s", async (_label, { kept }) => {
     const recordsDir = fs.mkdtempSync(path.join(os.tmpdir(), "cloud-lane-launch-"));
     const stages = HANDED_OFF_RECORD.snapshot.stages.map((stage) => ({
       ...stage,
@@ -225,20 +229,32 @@ describe("a cloud lane launch cancelled on another device", () => {
     let reads = 0;
     const fetch = vi.fn(async (_url: string, init: { method: string }) => {
       // The phone cancels after a few reads: the server answers the cancel from then on.
-      if (init.method === "GET" && ++reads === 3) Object.assign(server, { state: "cancelled", endNote: "Nothing was charged for the wait." });
+      if (init.method === "GET" && ++reads === 3) {
+        Object.assign(server, kept
+          ? { state: "cancelled", endNote: "This wait used credits.", error: CLOUD_LAUNCH_CANCELLED_COMPUTER_KEPT, keptComputerId: INSTANCE_ID }
+          : { state: "cancelled", endNote: "Nothing was charged for the wait." });
+      }
       return new Response(JSON.stringify(server), { status: 200 });
     });
     let ended: (phase: string) => void = () => undefined;
     const end = new Promise<string>((resolve) => { ended = resolve; });
-    const instance = { id: INSTANCE_ID, status: "running", metadata: { ade_request_id: LAUNCH_ID } };
+    let deleted = false;
+    const instance = () => ({ id: INSTANCE_ID, status: deleted ? "deleted" : "running", metadata: { ade_request_id: LAUNCH_ID } });
+    let cleaned: () => void = () => undefined;
+    const cleanup = new Promise<void>((resolve) => { cleaned = resolve; });
     const service = createCloudLaneLaunchService({
       recordsDir,
-      logger: quiet,
+      logger: {
+        ...quiet,
+        info: (event: string) => {
+          if (event === "cloud_lane_launch.cancelled_computer_kept" || event === "cloud_lane_launch.computer_deleted") cleaned();
+        },
+      },
       emit: (event: { launch?: { phase: string } }) => {
         if (event.launch?.phase === "cancelled" || event.launch?.phase === "failed") ended(event.launch.phase);
       },
       creator: {
-        client: async () => ({ getInstance: async () => instance, listInstances: async () => [instance], deleteInstance: async () => undefined }),
+        client: async () => ({ getInstance: async () => instance(), listInstances: async () => [instance()], deleteInstance: async () => { deleted = true; } }),
         directoryBaseUrl: () => "https://account.test",
         getAccountToken: async () => "token",
         fetch,
@@ -257,9 +273,91 @@ describe("a cloud lane launch cancelled on another device", () => {
     services.push(service);
 
     expect(await end).toBe("cancelled");
+    await cleanup;
     const snapshot = await service.get({ launchId: LAUNCH_ID });
-    expect(snapshot).toMatchObject({ phase: "cancelled", error: null, cloud: { endNote: "Nothing was charged for the wait." } });
+    expect(snapshot).toMatchObject({
+      phase: "cancelled",
+      error: null,
+      cloud: { endNote: kept ? `This wait used credits. ${CLOUD_LAUNCH_CANCELLED_COMPUTER_KEPT}` : "Nothing was charged for the wait." },
+    });
+    expect(deleted).toBe(!kept);
     expect(fetch.mock.calls.filter(([url, init]) => init.method === "DELETE" && String(url).includes(LAUNCH_ID))).toEqual([]);
+  });
+});
+
+describe("a cancel whose cleanup a quit left, when DAEX opens again", () => {
+  // The cancel's server answer, read again now; then, when that says nothing of a keep, the computer's own delete.
+  it.each<[string, { answer: "kept" | "cancelled" | "unavailable"; refusesDelete: boolean; deletes: boolean }]>([
+    ["deletes the computer when the server kept nothing", { answer: "cancelled", refusesDelete: false, deletes: true }],
+    ["keeps a computer the server kept meanwhile", { answer: "kept", refusesDelete: false, deletes: false }],
+    ["keeps a computer whose delete the server refuses as kept, when its cancel answer can't be read", { answer: "unavailable", refusesDelete: true, deletes: false }],
+  ])("%s", async (_label, { answer, refusesDelete, deletes }) => {
+    const recordsDir = fs.mkdtempSync(path.join(os.tmpdir(), "cloud-lane-launch-"));
+    fs.writeFileSync(path.join(recordsDir, `${LAUNCH_ID}.json`), JSON.stringify({
+      ...HANDED_OFF_RECORD,
+      targetId: null,
+      cleanupDone: false,
+      snapshot: {
+        ...HANDED_OFF_RECORD.snapshot,
+        phase: "cancelled",
+        cloud: { ...HANDED_OFF_RECORD.snapshot.cloud, binding: null, handedOff: false },
+      },
+    }));
+    const server = {
+      launchId: LAUNCH_ID, state: "cancelled", kind: "chat", sizeId: "medium", projectOrigin: "github.com/arul28/ade", laneId: null, laneName: null,
+      instanceId: INSTANCE_ID, request: null, approval: null, sessionId: null, createdAt: 1, updatedAt: 1, expiresAt: 0, stages: [],
+      ...(answer === "kept" ? { error: CLOUD_LAUNCH_CANCELLED_COMPUTER_KEPT, keptComputerId: INSTANCE_ID } : { error: null }),
+    };
+    const fetch = vi.fn(async () => answer === "unavailable"
+      ? new Response(JSON.stringify({ error: { code: "unavailable", message: "Try again." } }), { status: 503 })
+      : new Response(JSON.stringify(server), { status: 200 }));
+    let deleted = false;
+    const instance = () => ({ id: INSTANCE_ID, status: deleted ? "deleted" : "running", metadata: { ade_request_id: LAUNCH_ID } });
+    let settled: (event: string) => void = () => undefined;
+    const outcome = new Promise<string>((resolve) => { settled = resolve; });
+    const service = createCloudLaneLaunchService({
+      recordsDir,
+      logger: {
+        ...quiet,
+        info: (event: string) => {
+          if (event === "cloud_lane_launch.cancelled_computer_kept" || event === "cloud_lane_launch.computer_deleted") settled(event);
+        },
+        warn: (event: string) => {
+          if (event === "cloud_lane_launch.cleanup_failed") settled(event);
+        },
+      },
+      emit: () => undefined,
+      creator: {
+        client: async () => ({
+          getInstance: async () => instance(),
+          listInstances: async () => [instance()],
+          deleteInstance: async () => {
+            if (refusesDelete) throw new CloudProviderError(CLOUD_LAUNCH_CANCELLED_COMPUTER_KEPT, CLOUD_COMPUTER_KEPT_CODE, 409);
+            deleted = true;
+          },
+        }),
+        directoryBaseUrl: () => "https://account.test",
+        getAccountToken: async () => "token",
+        fetch,
+      },
+      removeAccountMachine: async () => undefined,
+      forgetMachineConnections: () => undefined,
+      pairMachine: async (machineKey: string) => ({ targetId: machineKey }),
+      connect: async () => true,
+      listProjects: async () => [],
+      resolveBinding: vi.fn(),
+      callChatAction: vi.fn(),
+      subscribeChatLaunchEvents: async () => () => undefined,
+      sleep: () => new Promise<void>((resolve) => { setTimeout(resolve, 1); }),
+      resumeDelayMs: 0,
+    } as unknown as CloudLaneLaunchDeps);
+    services.push(service);
+
+    expect(await outcome).toBe(deletes ? "cloud_lane_launch.computer_deleted" : "cloud_lane_launch.cancelled_computer_kept");
+    expect(deleted).toBe(deletes);
+    const snapshot = await service.get({ launchId: LAUNCH_ID });
+    expect(snapshot?.error ?? null).toBeNull();
+    if (!deletes) expect(snapshot?.cloud?.endNote).toContain(CLOUD_LAUNCH_CANCELLED_COMPUTER_KEPT);
   });
 });
 

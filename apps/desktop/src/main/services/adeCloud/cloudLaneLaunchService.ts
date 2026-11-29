@@ -119,6 +119,12 @@ function requireChatModel(launch: { chat?: ChatLaunchChatArgs }): void {
   throw new AdeExpectedError(launchModelRequiredMessage(create.provider ?? null, "model"), "user");
 }
 
+/** A cancel's end note (what the wait cost) with the kept sentence after it, once. */
+function withKeptSentence(endNote: string | null | undefined): string {
+  const note = endNote?.trim();
+  return note && !note.includes(CLOUD_LAUNCH_CANCELLED_COMPUTER_KEPT) ? `${note} ${CLOUD_LAUNCH_CANCELLED_COMPUTER_KEPT}` : note || CLOUD_LAUNCH_CANCELLED_COMPUTER_KEPT;
+}
+
 export function createCloudLaneLaunchService(deps: CloudLaneLaunchDeps) {
   const { logger } = deps;
   const now = () => deps.now?.() ?? new Date();
@@ -703,12 +709,14 @@ export function createCloudLaneLaunchService(deps: CloudLaneLaunchDeps) {
       if (error instanceof LaunchCancelled || error instanceof CloudCreateCancelled || record.snapshot.phase === "cancelled" || disposed) return;
       if (error instanceof LaunchCancelledOnServer) {
         // Cancelled from the web, the phone, the CLI or another desktop: a cancel here too, not a failure to retry.
-        record.snapshot.cloud.endNote = error.endNote;
+        // A computer that cancel kept (someone used it) stays, and the cancel's toast says so.
+        const kept = error.keptComputerId != null;
+        record.snapshot.cloud.endNote = kept ? withKeptSentence(error.endNote) : error.endNote;
         markCancelled(record);
         stopFollowing(record.snapshot.launchId);
         publish(record);
-        logger.info("cloud_lane_launch.cancelled_on_server", { launchId: record.snapshot.launchId, instanceId: record.snapshot.cloud.instanceId });
-        await cleanUp(record, { serverCancelled: true });
+        logger.info("cloud_lane_launch.cancelled_on_server", { launchId: record.snapshot.launchId, instanceId: record.snapshot.cloud.instanceId, kept });
+        await cleanUp(record, { serverCancelled: true, computerKept: kept });
         return;
       }
       fail(record, error instanceof LaunchStepError && error.onSignIn ? null : failingStage(record), error);
@@ -751,8 +759,7 @@ export function createCloudLaneLaunchService(deps: CloudLaneLaunchDeps) {
     const keep = () => {
       logger.info("cloud_lane_launch.cancelled_computer_kept", { launchId, instanceId: record.snapshot.cloud.instanceId });
       // Said where the cancel's end note shows (the cancel's toast), after what the wait cost.
-      const note = record.snapshot.cloud.endNote?.trim();
-      record.snapshot.cloud.endNote = note && !note.includes(CLOUD_LAUNCH_CANCELLED_COMPUTER_KEPT) ? `${note} ${CLOUD_LAUNCH_CANCELLED_COMPUTER_KEPT}` : CLOUD_LAUNCH_CANCELLED_COMPUTER_KEPT;
+      record.snapshot.cloud.endNote = withKeptSentence(record.snapshot.cloud.endNote);
       record.cleanupDone = true;
       publish(record);
     };
@@ -785,7 +792,13 @@ export function createCloudLaneLaunchService(deps: CloudLaneLaunchDeps) {
           return;
         }
       }
-      const { found, deleted, accountRowLeft } = await deleteOwnComputers(record);
+      const { found, deleted, kept, accountRowLeft } = await deleteOwnComputers(record);
+      if (kept > 0) {
+        // The server's answer to a cancel this app couldn't read (or an older answer) said nothing of a keep, but
+        // the computer's own delete was refused for it: someone's work is there, so it stays.
+        keep();
+        return;
+      }
       if (found > deleted) {
         record.snapshot.error = cantDeleteComputer(record.computerName);
         publish(record);

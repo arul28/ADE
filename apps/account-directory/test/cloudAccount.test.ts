@@ -6,7 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { handleCloudBillingPublicRequest, reportExtraHours } from "../src/cloud/billing";
 import { enforcePhoneAllowance, handleNomacWebhook } from "../src/cloud/phones";
 import { revylSpentMicros } from "../src/cloud/phoneRoute";
-import { CLOUD_BACKUP_MAX_ACCOUNT_BYTES, CLOUD_BACKUP_MAX_BYTES, CLOUD_BACKUP_MAX_PART_BYTES, CLOUD_BACKUP_NEVER_SAVED_SENTENCE, CLOUD_CAPSULE_MAX_PART_BYTES, CLOUD_CHAT_MAX_ACCOUNT_BYTES, CLOUD_CHAT_MAX_PART_BYTES, CLOUD_CHAT_MESSAGE_TTL_MS, CLOUD_CHAT_PROOF_MAX_BYTES, CLOUD_CHAT_PROOF_MAX_PER_CHAT, CLOUD_LAUNCH_MAX_DRAFT_BYTES_PER_ACCOUNT, CLOUD_LAUNCH_MAX_FILE_BYTES, CLOUD_LAUNCH_MAX_OPEN_DRAFTS, CLOUD_SESSION_MAX_BYTES, CLOUD_OUTSIDE_AGENT_FREE_MESSAGE, CLOUD_MAC_SHAPE, CLOUD_PRICING_HEADER, CLOUD_PRICING_VERSION, type CloudAccountState, type CloudCopyRecord, type CloudFreeRecord, type CloudMoveRecord, type CloudIdleHeldKind, CLOUD_LAUNCH_SIGN_IN_TIMED_OUT, CLOUD_LAUNCH_SIGN_IN_TIMED_OUT_KEPT, CLOUD_LAUNCH_CANCELLED_COMPUTER_KEPT, CLOUD_LAUNCH_CANCEL_DELETE_COMPUTER, LEGACY_CLOUD_LAUNCH_SIGN_IN_TIMED_OUT, CLOUD_SIGN_IN_CODE_REFUSED, CLOUD_SIGN_IN_MAX_CODES, CLOUD_SIGN_IN_TOO_MANY_CODES, CLOUD_LAUNCH_COMPUTER_STOPPED, CLOUD_LAUNCH_OUT_OF_CREDITS, CLOUD_LAUNCH_OUT_OF_CREDITS_WAY_OUT, CLOUD_MAC_START_FAILED_SENTENCES, type CloudModelCatalog } from "../src/cloud/contract";
+import { CLOUD_BACKUP_MAX_ACCOUNT_BYTES, CLOUD_BACKUP_MAX_BYTES, CLOUD_BACKUP_MAX_PART_BYTES, CLOUD_BACKUP_NEVER_SAVED_SENTENCE, CLOUD_CAPSULE_MAX_PART_BYTES, CLOUD_CHAT_MAX_ACCOUNT_BYTES, CLOUD_CHAT_MAX_PART_BYTES, CLOUD_CHAT_MESSAGE_TTL_MS, CLOUD_CHAT_PROOF_MAX_BYTES, CLOUD_CHAT_PROOF_MAX_PER_CHAT, CLOUD_LAUNCH_MAX_DRAFT_BYTES_PER_ACCOUNT, CLOUD_LAUNCH_MAX_FILE_BYTES, CLOUD_LAUNCH_MAX_OPEN_DRAFTS, CLOUD_SESSION_MAX_BYTES, CLOUD_OUTSIDE_AGENT_FREE_MESSAGE, CLOUD_MAC_SHAPE, CLOUD_PRICING_HEADER, CLOUD_PRICING_VERSION, type CloudAccountState, type CloudCopyRecord, type CloudFreeRecord, type CloudMoveRecord, type CloudIdleHeldKind, CLOUD_LAUNCH_SIGN_IN_TIMED_OUT, CLOUD_LAUNCH_SIGN_IN_TIMED_OUT_KEPT, CLOUD_LAUNCH_CANCELLED_COMPUTER_KEPT, CLOUD_LAUNCH_CANCEL_DELETE_COMPUTER, CLOUD_LAUNCH_CLEANUP_DELETE_REASON, CLOUD_COMPUTER_KEPT_CODE, LEGACY_CLOUD_LAUNCH_SIGN_IN_TIMED_OUT, CLOUD_SIGN_IN_CODE_REFUSED, CLOUD_SIGN_IN_MAX_CODES, CLOUD_SIGN_IN_TOO_MANY_CODES, CLOUD_LAUNCH_COMPUTER_STOPPED, CLOUD_LAUNCH_OUT_OF_CREDITS, CLOUD_LAUNCH_OUT_OF_CREDITS_WAY_OUT, CLOUD_MAC_START_FAILED_SENTENCES, type CloudModelCatalog } from "../src/cloud/contract";
 import { deleteAllAccountChats } from "../src/cloud/chats";
 import { CLOUD_MENTION_SNAPSHOT_MAX_BYTES } from "../../desktop/src/shared/cloudMentionSnapshot";
 import { pruneSponsored } from "../src/cloud/sponsoredReport";
@@ -3466,6 +3466,12 @@ describe("ADE Cloud server launcher", () => {
       expect([record.state, record.computerInUse]).toEqual(["running", false]);
     });
 
+    /** A launch's own cleanup delete, as every app since server launches sends it: its status and error code. */
+    const refusedCleanup = async (instanceId: string): Promise<[number, string | null]> => {
+      const answer = await harness.send(OWNER, "DELETE", `/cloud/instances/${instanceId}`, { who: "Mac.lan", reason: CLOUD_LAUNCH_CLEANUP_DELETE_REASON });
+      return [answer.status, answer.status === 200 ? null : ((await answer.json()) as { error: { code: string } }).error.code];
+    };
+
     it("a Retry of a used computer keeps it and makes the new one beside it; at the computer limit it is refused and nothing changes", async () => {
       await startWaiting();
       at(12);
@@ -3485,6 +3491,11 @@ describe("ADE Cloud server launcher", () => {
       expect(((await retried.json()) as { instanceId: string }).instanceId).toBe("madenew67890");
       expect(providerCalls(harness, /DELETE /)).toHaveLength(0);
       expect(computer(harness, MADE)).toMatchObject({ deleted_at: null, request_id: null });
+      // A launch cleanup's delete of the kept computer is refused too; the launch's own new computer still goes.
+      expect(await refusedCleanup(MADE)).toEqual([409, CLOUD_COMPUTER_KEPT_CODE]);
+      expect(providerCalls(harness, /DELETE /)).toHaveLength(0);
+      expect(await refusedCleanup("madenew67890")).toEqual([200, null]);
+      expect(computer(harness, "madenew67890").deleted_at).toBe(clock);
     });
 
     // A cancel never deletes work someone did on the computer without the person's confirm, given after the warning.
@@ -3507,6 +3518,14 @@ describe("ADE Cloud server launcher", () => {
       expect((await harness.send(OWNER, "DELETE", `/cloud/launches/${LAUNCH}`)).status).toBe(200);
       await sweep();
       expect(computer(harness, MADE).deleted_at != null).toBe(deleted);
+      if (deleted) return;
+      // The app that started the launch (one already out, too) then deletes "its own computers": refused for the kept one.
+      expect(await refusedCleanup(MADE)).toEqual([409, CLOUD_COMPUTER_KEPT_CODE]);
+      expect(computer(harness, MADE).deleted_at).toBeNull();
+      // The person's own delete (Settings, the lane's Delete) still goes.
+      at(15);
+      expect((await harness.send(OWNER, "DELETE", `/cloud/instances/${MADE}`, { reason: "user" })).status).toBe(200);
+      expect(computer(harness, MADE).deleted_at).toBe(clock);
     });
 
     it("the sweep skips a computer kept for its use in the sign-in wait, so it reaches an unused one behind a full tick of them", async () => {
