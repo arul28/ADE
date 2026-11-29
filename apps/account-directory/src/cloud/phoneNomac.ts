@@ -188,6 +188,11 @@ export const NOMAC_PHONE: PhoneProviderServer = {
 
   read: (env, _userId, phoneId) => readSession(env, phoneId),
 
+  async gone(env, _userId, phoneId) {
+    const answer = await nomac(env, "GET", `/api/v1/simulator/sessions/${encodeURIComponent(phoneId)}`).catch((): NomacAnswer => ({ status: 504, body: null }));
+    return answer.status === 404 || answer.status === 410;
+  },
+
   async stop(env, _userId, phoneId) {
     const answer = await nomac(env, "DELETE", `/api/v1/simulator/sessions/${encodeURIComponent(phoneId)}`).catch((): NomacAnswer => ({ status: 504, body: null }));
     if (stopRefused(answer.status)) return { ok: false, status: answer.status, code: errorOf(answer).code };

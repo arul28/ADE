@@ -6165,33 +6165,83 @@ describe("ADE Cloud iPhone", () => {
     expect(state.hours.leftMilli).toBe(Math.max(0, included - usedBefore - 10_000));
   });
 
-  it.each([
-    ["forgot it (404)", 404],
-    ["fails every read (503)", 503],
-  ])("a live phone whose provider %s ends at its last known time with the seconds known then; a short outage ends nothing", async (_label, status) => {
+  /**
+   * A live phone NoMac stopped answering for: last read 8 minutes ago with 20 minutes billed, ready an hour ago.
+   * `nomac.mode`: `gone` answers 404 to everything about it, `down` 503, `back` answers its stop with the phone ended.
+   */
+  function unreadPhone() {
     seedPhoneAccount();
-    const readyAt = clock - HOUR;
     const lastKnown = clock - 8 * 60_000;
-    // Last read 8 minutes ago with 20 minutes billed; NoMac now answers neither a read nor a stop for it.
-    seedPhone("ses_lost", 20, readyAt, "live", true, { updated_at: lastKnown });
+    seedPhone("ses_lost", 20, clock - HOUR, "live", true, { updated_at: lastKnown });
+    const nomac = { mode: "gone" as "gone" | "down" | "back", stops: 0 };
     const inner = harness.net.fetchStub;
+    const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
     vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
       const url = String(input instanceof Request ? input.url : input);
-      if (url.includes("/simulator/sessions/ses_lost")) return new Response(JSON.stringify({ error: { code: status === 404 ? "not_found" : "unavailable" } }), { status, headers: { "content-type": "application/json" } });
-      return inner(input, init);
+      if (!url.includes("/simulator/sessions/ses_lost")) return inner(input, init);
+      if (init?.method === "DELETE") nomac.stops += 1;
+      if (nomac.mode === "gone") return json(404, { error: { code: "not_found" } });
+      if (nomac.mode === "down") return json(503, { error: { code: "unavailable" } });
+      // Back: its stop answers it ended now, with all the time NoMac billed meanwhile.
+      return json(200, { session: { id: "ses_lost", state: "ended", label: `ade:${OWNER}`, device: "iphone", ended: { reason: "stopped", at: new Date(clock).toISOString() }, cost: { billed_seconds: 7200, accrued_microunits: "0" } } });
     });
     const usedBefore = Number(harness.row("select used_milli from cloud_accounts where user_id = ?", OWNER).used_milli);
+    const charged = async () => ({
+      seconds: ((await (await harness.send(OWNER, "GET", "/cloud/phone")).json()) as CloudPhoneState).recent?.find((use) => use.id === "ses_lost")?.seconds,
+      used: Number(harness.row("select used_milli from cloud_accounts where user_id = ?", OWNER).used_milli) - usedBefore,
+    });
+    const phone = () => harness.row("select state, ended_at, end_reason from cloud_phones where phone_id = 'ses_lost'");
+    const check = async (minutes: number) => { clock += minutes * 60_000; await runPhoneChecks(harness.env, clock); };
+    return { lastKnown, nomac, charged, phone, check };
+  }
 
-    await runPhoneChecks(harness.env, clock);
-    expect(harness.row("select state from cloud_phones where phone_id = 'ses_lost'").state).toBe("live");
+  it("a live phone NoMac says it has no more ends at its last known time, charged the seconds known then", async () => {
+    const { lastKnown, nomac, charged, phone, check } = unreadPhone();
+    await check(0);
+    expect(phone().state).toBe("live");
+    await check(15);
+    expect(phone()).toEqual({ state: "ended", ended_at: lastKnown, end_reason: "unread_gone" });
+    // The 20 minutes known, not the 75 it would have run to by now, nor one phone's longest.
+    expect(await charged()).toEqual({ seconds: 1200, used: 0 });
+    await check(10);
+    expect(nomac.stops).toBe(0);
+  });
 
-    clock += 15 * 60_000;
-    await runPhoneChecks(harness.env, clock);
-    expect(harness.row("select state, ended_at from cloud_phones where phone_id = 'ses_lost'")).toEqual({ state: "ended", ended_at: lastKnown });
-    // Charged the 20 minutes known, not the 75 it would have run to by now, nor one phone's longest.
-    const state = await (await harness.send(OWNER, "GET", "/cloud/phone")).json() as CloudPhoneState;
-    expect(state.recent?.find((use) => use.id === "ses_lost")?.seconds).toBe(1200);
-    expect(Number(harness.row("select used_milli from cloud_accounts where user_id = ?", OWNER).used_milli)).toBe(usedBefore);
+  it("a live phone whose reads only fail keeps running an hour; then it ends at its last known time, and its stop is asked again until NoMac answers, the charge never moving", async () => {
+    const { lastKnown, nomac, charged, phone, check } = unreadPhone();
+    nomac.mode = "down";
+    // 23 minutes unread: a phone someone may be using is not cut.
+    await check(15);
+    expect(phone().state).toBe("live");
+    // 63 minutes: a stop is asked (refused), and it ends at its last known time.
+    await check(40);
+    expect(phone()).toEqual({ state: "ended", ended_at: lastKnown, end_reason: "unreadable" });
+    expect(await charged()).toEqual({ seconds: 1200, used: 0 });
+    expect(nomac.stops).toBe(1);
+    // Still down: asked again each check.
+    await check(10);
+    expect(nomac.stops).toBe(2);
+    // Back: the stop lands; the 2 hours NoMac says it billed change nothing of the charge, and it is never asked again.
+    nomac.mode = "back";
+    await check(10);
+    expect(phone()).toEqual({ state: "ended", ended_at: lastKnown, end_reason: "unreadable_stopped" });
+    expect(await charged()).toEqual({ seconds: 1200, used: 0 });
+    await check(10);
+    expect(nomac.stops).toBe(3);
+    // Its late end webhook names the same 2 hours: the charge still doesn't move.
+    const end = { state: "ended", ended: { reason: "stopped", at: new Date(clock).toISOString() }, cost: { billed_seconds: 7200, accrued_microunits: "0" } };
+    expect((await nomacDelivery("ses_lost", lastKnown - 52 * 60_000, "phone.ended", end)).status).toBe(200);
+    expect(await charged()).toEqual({ seconds: 1200, used: 0 });
+  });
+
+  it("a phone ended unread is asked to stop for two hours at most", async () => {
+    const { nomac, phone, check } = unreadPhone();
+    nomac.mode = "down";
+    await check(55);
+    expect(phone().end_reason).toBe("unreadable");
+    for (let n = 0; n < 15; n += 1) await check(10);
+    // Its first stop, then one per check for the two hours after its end.
+    expect(nomac.stops).toBe(1 + 12);
   });
 
   /** NoMac answers the live phone `id` as running, ready at `readyAt`, with `billedSeconds` billed. */

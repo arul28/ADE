@@ -197,12 +197,21 @@ function phoneFacts(session: PhoneSession, now: number) {
 }
 
 /** How a known row takes a newer answer: an ended phone never goes back to live, billed time and cost only grow. */
+/**
+ * End reasons of a phone ended at its last known time because its provider stopped answering (`checkUnreadPhone`):
+ * the provider said it has no such phone, its reads only failed, or they failed and a later stop landed. Its charge
+ * stays the seconds known at that end: a later answer (a webhook, a stop) never adds billed seconds to it.
+ */
+type EndedUnreadReason = "unread_gone" | "unreadable" | "unreadable_stopped";
+const ENDED_UNREAD_SQL = "('unread_gone', 'unreadable', 'unreadable_stopped')";
+
 const PHONE_MERGE_SQL = `
   state = case when cloud_phones.state = 'ended' then 'ended' else excluded.state end,
   device = coalesce(excluded.device, cloud_phones.device),
   ready_at = coalesce(cloud_phones.ready_at, excluded.ready_at),
   ended_at = coalesce(cloud_phones.ended_at, excluded.ended_at),
-  billed_seconds = max(cloud_phones.billed_seconds, excluded.billed_seconds),
+  billed_seconds = case when cloud_phones.end_reason in ${ENDED_UNREAD_SQL} then cloud_phones.billed_seconds
+    else max(cloud_phones.billed_seconds, excluded.billed_seconds) end,
   cost_micros = max(cloud_phones.cost_micros, excluded.cost_micros),
   end_reason = coalesce(cloud_phones.end_reason, excluded.end_reason),
   free = max(cloud_phones.free, excluded.free),
@@ -1188,33 +1197,79 @@ export async function handleNomacWebhook(request: Request, env: CloudEnv, now: n
 /* ---- The ten-minute check (`cron.ts`) ---- */
 
 /**
- * A live phone its provider hasn't answered for this long (each read in the ten-minute checks fails or finds no such
- * phone) is ended. Two checks at least, so a short outage of the provider's API never ends a phone.
+ * A live phone its provider hasn't answered for (each read in the ten-minute checks fails) is ended after this long
+ * when the provider says it has no such phone (`gone`: nothing there to cut)...
  */
-const UNREADABLE_END_MS = 20 * 60_000;
+const GONE_END_MS = 20 * 60_000;
+/**
+ * ...and after this long when its reads only fail (a 5xx or a timeout): the phone may still run there, so a short
+ * outage of the provider's API never ends a phone someone is using.
+ */
+const UNREADABLE_END_MS = 60 * 60_000;
+/** A phone ended unread (`unreadable`) is asked to stop again on each check this long, until the provider answers. */
+const UNREADABLE_STOP_RETRY_MS = 2 * 60 * 60_000;
+
+type CheckedPhone = Pick<PhoneRow, "phone_id" | "user_id" | "updated_at" | "provider" | "provider_ref" | "device">;
 
 /**
- * Ends a live phone its provider no longer answers for, at its last known time: its row's `updated_at`, which moves
- * with the provider's answers (a read, a webhook, a start, a stop, and the credit limit written after a read that
- * found it live). A stop is asked first, so a phone that still
- * runs there stops; when it answers with the phone, that answer is the end. Otherwise the row ends at that time and
- * is charged its seconds as last known (`phoneBilledSeconds` with that end), never a running estimate.
+ * A live phone its provider didn't answer for in this check. Its last known time is its row's `updated_at`, which
+ * moves with the provider's answers (a read, a webhook, a start, a stop, and the credit limit written after a read
+ * that found it live). It ends at that time, charged the seconds known then (`phoneBilledSeconds` with that end,
+ * never the running estimate toward one phone's longest):
+ * - once the provider says it has no such phone (`gone`) and `GONE_END_MS` passed: end reason `unread_gone`;
+ * - once `UNREADABLE_END_MS` passed with reads that only fail: a stop is asked first, and its answer, when it names
+ *   the phone, is the end. Otherwise end reason `unreadable`, and the later checks ask the stop again
+ *   (`retryUnreadableStops`).
+ * Either way its charge stays the seconds known at that end (`EndedUnreadReason`).
  */
-async function endUnreadablePhone(env: CloudEnv, row: Pick<PhoneRow, "phone_id" | "user_id" | "updated_at" | "provider" | "provider_ref" | "device">, now: number): Promise<void> {
+async function checkUnreadPhone(env: CloudEnv, row: CheckedPhone, now: number): Promise<void> {
+  const unread = now - row.updated_at;
+  if (unread < GONE_END_MS) return;
   const where = whereOfRow(row);
-  const stopped = await PHONE_PROVIDERS[where.provider].stop(env, row.user_id, row.phone_id, where).catch(() => null);
+  const provider = PHONE_PROVIDERS[where.provider];
+  if (await provider.gone(env, row.user_id, row.phone_id, where)) return endAtLastKnown(env, row, now, "unread_gone");
+  if (unread < UNREADABLE_END_MS) return;
+  const stopped = await provider.stop(env, row.user_id, row.phone_id, where).catch(() => null);
   if (stopped?.ok && stopped.after) {
     await savePhone(env, row.user_id, stopped.after.session, now);
     return;
   }
+  await endAtLastKnown(env, row, now, stopped?.ok ? "unread_gone" : "unreadable");
+}
+
+async function endAtLastKnown(env: CloudEnv, row: CheckedPhone, now: number, reason: EndedUnreadReason): Promise<void> {
   const lastKnown = row.updated_at;
   await settlePhoneAtEnd(env as GravityEnv, row.phone_id, lastKnown);
   await env.DB.batch([
-    env.DB.prepare("update cloud_phones set state = 'ended', ended_at = coalesce(ended_at, ?), end_reason = coalesce(end_reason, 'gone'), updated_at = ? where phone_id = ? and state = 'live'")
-      .bind(lastKnown, now, row.phone_id),
+    env.DB.prepare("update cloud_phones set state = 'ended', ended_at = coalesce(ended_at, ?), end_reason = coalesce(end_reason, ?), updated_at = ? where phone_id = ? and state = 'live'")
+      .bind(lastKnown, reason, now, row.phone_id),
     ...phoneCreditStatements(env.DB, row.phone_id, now),
   ]);
-  reportCloudFailure("cloud.phone_ended_unreadable", { userId: row.user_id, phoneId: row.phone_id, provider: where.provider, stop: stopped ? stopped.status : 0, unreadForMinutes: Math.round((now - lastKnown) / 60_000) }, "cloud-phone");
+  reportCloudFailure("cloud.phone_ended_unread", { userId: row.user_id, phoneId: row.phone_id, provider: row.provider ?? "nomac", reason, unreadForMinutes: Math.round((now - lastKnown) / 60_000) }, "cloud-phone");
+}
+
+/**
+ * Phones ended unread (`unreadable`) in the last `UNREADABLE_STOP_RETRY_MS`: the provider may still run one, so each
+ * check asks its stop again until the provider answers (the phone stopped, or a 404: gone), then the end reason says
+ * which. The charge never changes here: the person was charged the seconds known at its end, and a later answer
+ * of the provider's is not read into it (DAEX pays the provider for any time past that).
+ */
+async function retryUnreadableStops(env: CloudEnv, now: number): Promise<void> {
+  const rows = await env.DB.prepare("select phone_id, user_id, updated_at, provider, provider_ref, device from cloud_phones where state = 'ended' and end_reason = 'unreadable' and updated_at >= ? limit ?")
+    .bind(now - UNREADABLE_STOP_RETRY_MS, CHECK_BATCH).all<CheckedPhone>();
+  for (const row of rows.results ?? []) {
+    if (isDeletedAccount(row.user_id)) continue;
+    try {
+      const where = whereOfRow(row);
+      const stopped = await PHONE_PROVIDERS[where.provider].stop(env, row.user_id, row.phone_id, where).catch(() => null);
+      if (!stopped?.ok) continue;
+      await env.DB.prepare("update cloud_phones set end_reason = ? where phone_id = ? and end_reason = 'unreadable'")
+        .bind(stopped.status === 404 ? "unread_gone" : "unreadable_stopped", row.phone_id).run();
+      logCloud("cloud.phone_unreadable_stopped", { userId: row.user_id, phoneId: row.phone_id, status: stopped.status });
+    } catch (error) {
+      reportCloudFailure("cloud.phone_unreadable_stop_failed", { message: error instanceof Error ? error.message : "unknown" });
+    }
+  }
 }
 
 /** A deleted account's rows keep its hash for the cost report; nothing acts for it. */
@@ -1228,6 +1283,8 @@ const isDeletedAccount = (userId: string): boolean => userId.startsWith(CLOUD_DE
  */
 export async function runPhoneChecks(env: CloudEnv, now: number): Promise<void> {
   if (!anyProviderKey(env)) return;
+  // Before the live phones, so a phone this check ends unread waits for the next one to be asked again.
+  await retryUnreadableStops(env, now);
   const live = await env.DB.prepare("select phone_id, user_id, created_at, updated_at, provider, provider_ref, device from cloud_phones where state = 'live' order by updated_at limit ?")
     .bind(CHECK_BATCH).all<Pick<PhoneRow, "phone_id" | "user_id" | "created_at" | "updated_at" | "provider" | "provider_ref" | "device">>();
   for (const row of live.results ?? []) {
@@ -1237,9 +1294,8 @@ export async function runPhoneChecks(env: CloudEnv, now: number): Promise<void> 
     try {
       const read = await readPhone(env, row.user_id, row.phone_id, whereOfRow(row));
       if (read) await savePhone(env, row.user_id, read.session, now);
-      // Its provider hasn't answered for it in a while (it forgot the phone, or every read fails): it ends at the
-      // last time it was known, never running on to one phone's longest.
-      else if (now - row.updated_at >= UNREADABLE_END_MS) await endUnreadablePhone(env, row, now);
+      // Its provider didn't answer for it: after a while it ends at the last time it was known (`checkUnreadPhone`).
+      else await checkUnreadPhone(env, row, now);
     } catch (error) {
       reportCloudFailure("cloud.phone_check_read_failed", { message: error instanceof Error ? error.message : "unknown" });
     }

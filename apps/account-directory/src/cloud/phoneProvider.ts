@@ -80,6 +80,11 @@ export type PhoneProviderServer = {
   start(env: CloudEnv, input: { userId: string; label: string; device: CloudPhoneDevice | undefined; minutes: number; lastPhoneId: string | null; now: number }): Promise<{ session: PhoneSession; reused: boolean } | Response>;
   /** One phone as the provider answers it now, or null when it can't be read. */
   read(env: CloudEnv, userId: string, phoneId: string, where: PhoneWhere): Promise<PhoneRead | null>;
+  /**
+   * True only when the provider answers that it has no such phone (a 404 or 410): a phone it forgot, never one it
+   * failed to read. A failure or a timeout answers false.
+   */
+  gone(env: CloudEnv, userId: string, phoneId: string, where: PhoneWhere): Promise<boolean>;
   /** Stops one phone, then reads it. */
   stop(env: CloudEnv, userId: string, phoneId: string, where: PhoneWhere): Promise<PhoneStopped>;
   /** What a brain drives the started phone with (`CloudPhoneStart`'s `token` and `apiBase`). */
