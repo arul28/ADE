@@ -255,13 +255,23 @@ export async function blockAccount(env: CloudEnv, provider: CloudProvider | null
 
   const account = await env.DB.prepare("select user_id, stripe_subscription_id, stripe_customer_id from cloud_accounts where user_id = ?")
     .bind(userId).first<Pick<AccountRow, "user_id" | "stripe_subscription_id" | "stripe_customer_id">>();
-  const subscriptionCancelled = Boolean(account?.stripe_subscription_id);
+  // Its plan subscriptions end (every one its customer holds for it). A Stripe failure is thrown after the report,
+  // and the block sent again only retries the cancel.
+  let cancelled = 0;
+  let billingFailure: unknown = null;
+  if (account) {
+    try {
+      cancelled = await cancelAccountSubscription(env, account, now, "blocked_account");
+    } catch (error) {
+      billingFailure = error;
+    }
+  }
+  const subscriptionCancelled = cancelled > 0;
   if (!alreadyBlocked) {
-    await reportCloudAbuse(env, "account_blocked", userId, { reason, computers: computers.length, stopped, failed, subscriptionCancelled }, now);
+    await reportCloudAbuse(env, "account_blocked", userId, { reason, computers: computers.length, stopped, failed, subscriptionCancelled, billingFailed: billingFailure != null }, now);
     captureCloudSafety(env, waitUntil, userId, "blocked", "block", now);
   }
-  // Last: a Stripe failure throws, and the block sent again only retries the cancel.
-  if (account) await cancelAccountSubscription(env, account, now, "blocked_account");
+  if (billingFailure) throw billingFailure;
   return { computers: computers.length, stopped, failed, subscriptionCancelled, alreadyBlocked };
 }
 

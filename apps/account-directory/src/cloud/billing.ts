@@ -796,25 +796,31 @@ export async function setExtraHours(env: CloudEnv, userId: string, enabled: bool
  * Ends the account's subscriptions now, for a deleted or blocked account:
  * no proration credit and no refund (`prorate=false`), and no final invoice
  * for usage not yet billed (`invoice_now=false`). Already gone counts as done.
- * Every live subscription of its Stripe customer goes, not only the one the
- * account knows: a Checkout whose event never came made one it never saw.
- * A failed list or cancel throws, so the caller's retry runs it again.
+ * The one the account knows goes, and so does every other live plan
+ * subscription its Stripe customer holds for this account (`ade_user_id` and a
+ * plan price): a Checkout whose event never came made one it never saw. Any
+ * other live subscription on that customer (another account's, another
+ * product's) is reported for the owner, never cancelled. A customer Stripe no
+ * longer has holds nothing. A failed list or cancel throws, so the caller's
+ * retry runs it again. Answers how many it cancelled.
  */
 export async function cancelAccountSubscription(
-  env: Pick<CloudEnv, "DB" | "STRIPE_SECRET_KEY">,
+  env: CloudEnv,
   account: Pick<AccountRow, "user_id" | "stripe_subscription_id" | "stripe_customer_id">,
   now: number,
   reason: "deleted_account" | "blocked_account" = "deleted_account",
-): Promise<void> {
+): Promise<number> {
   const ids = new Set(account.stripe_subscription_id ? [account.stripe_subscription_id] : []);
-  if (account.stripe_customer_id) {
-    const list = await stripeRequest(env, "GET", `/subscriptions?customer=${encodeURIComponent(account.stripe_customer_id)}&status=all&limit=100`);
-    for (const item of (Array.isArray(list.data) ? list.data : []) as StripeObject[]) {
-      const id = textOf(item.id);
-      if (id && !ENDED_SUBSCRIPTION.has(textOf(item.status) ?? "")) ids.add(id);
-    }
+  const others: string[] = [];
+  for (const item of await customerSubscriptions(env, account.stripe_customer_id)) {
+    const id = textOf(item.id);
+    if (!id || ENDED_SUBSCRIPTION.has(textOf(item.status) ?? "") || ids.has(id)) continue;
+    const facts = subscriptionFactsOf(env, id, item);
+    if (facts.userId === account.user_id && facts.paidPlan != null) ids.add(id);
+    else others.push(id);
   }
-  if (!ids.size) return;
+  if (others.length) reportCloudFailure("cloud.subscription_left_on_customer", { userId: account.user_id, reason, subscriptionIds: others.join(",") });
+  if (!ids.size) return 0;
   for (const id of ids) {
     try {
       await stripeRequest(env, "DELETE", `/subscriptions/${encodeURIComponent(id)}`, { prorate: "false", invoice_now: "false" });
@@ -824,7 +830,31 @@ export async function cancelAccountSubscription(
   }
   await env.DB.prepare("update cloud_accounts set plan = 'free', stripe_subscription_id = null, stripe_status = null, extra_enabled = 0, extra_owed_milli = 0, cancel_at_period_end = 0, updated_at = ? where user_id = ?")
     .bind(now, account.user_id).run();
-  logCloud(reason === "blocked_account" ? "cloud.subscription_cancelled_for_blocked_account" : "cloud.subscription_cancelled_for_deleted_account", { userId: account.user_id });
+  logCloud(reason === "blocked_account" ? "cloud.subscription_cancelled_for_blocked_account" : "cloud.subscription_cancelled_for_deleted_account", { userId: account.user_id, cancelled: ids.size });
+  return ids.size;
+}
+
+/** A Stripe customer's subscriptions, every status; none for no customer or one Stripe no longer has. */
+async function customerSubscriptions(env: CloudEnv, customer: string | null): Promise<StripeObject[]> {
+  if (!customer) return [];
+  try {
+    const list = await stripeRequest(env, "GET", `/subscriptions?customer=${encodeURIComponent(customer)}&status=all&limit=100`);
+    return (Array.isArray(list.data) ? list.data : []) as StripeObject[];
+  } catch (error) {
+    // Deleted in Stripe, or an id of the other mode: Stripe answers "No such customer".
+    if (error instanceof StripeRequestError && (error.status === 404 || (error.status === 400 && /no such customer/i.test(error.stripeMessage)))) return [];
+    throw error;
+  }
+}
+
+/**
+ * A deleted account's billing, its own erasure step (`accountErasure.ts`), after its data and computers: Stripe
+ * being down never keeps them, and this step's failure is reported and run again on the next repeat by itself.
+ */
+export async function cancelDeletedAccountBilling(env: CloudEnv, userId: string): Promise<void> {
+  const account = await env.DB.prepare("select user_id, stripe_subscription_id, stripe_customer_id from cloud_accounts where user_id = ? and deleted_at is not null")
+    .bind(userId).first<Pick<AccountRow, "user_id" | "stripe_subscription_id" | "stripe_customer_id">>();
+  if (account) await cancelAccountSubscription(env, account, Date.now());
 }
 
 /** A subscription that bills nothing more. */

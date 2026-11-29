@@ -2,10 +2,11 @@ import { closeLaneSharesForAccount } from "./laneShares/routes";
 import { deleteAccountProjects } from "./accountProjects/store";
 import { deleteGithubAppAccount, type GithubAppEnv } from "./githubApp/grants";
 import { deleteCloudAccount } from "./cloud/accountDeletion";
+import { cancelDeletedAccountBilling } from "./cloud/billing";
 import { CLOUD_EDGE_PATHS } from "./cloud/contract";
 import { presentsEventWakeSecret } from "./cloud/eventWakes";
 import { fail, json } from "./cloud/http";
-import { reportCloudFailure } from "./cloud/store";
+import { reportCloudFailure, type CloudEnv } from "./cloud/store";
 import { deleteWelcomeEmailRows } from "./welcomeEmail";
 import type { SignupAnalyticsEnv } from "./signupAnalytics";
 
@@ -71,6 +72,8 @@ const ERASURE_STEPS: readonly ErasureStep[] = [
   // The GitHub App grant: its token is deleted at GitHub where the secrets allow (best effort), then the rows go.
   { error: "github_app_delete_failed", event: "github_app.account_delete_failed", area: "github_app", namesUser: true, run: (env, userId) => deleteGithubAppAccount(env as GithubAppEnv, userId) },
   { error: "cloud_delete_failed", event: "cloud.account_delete_failed", namesUser: true, run: (env, userId) => deleteCloudAccount(env, userId) },
+  // Its Stripe subscriptions, after its data and computers: a Stripe failure never keeps those (`billing.ts`).
+  { error: "cloud_billing_cancel_failed", event: "cloud.account_billing_cancel_failed", namesUser: true, run: (env, userId) => cancelDeletedAccountBilling(env as unknown as CloudEnv, userId) },
 ];
 
 /**
