@@ -11,12 +11,91 @@ export type SponsoredTurn = {
   finishedAt: number;
   /** The person's request and the agent's reply, the only text an ad request sends. */
   messages: CloudSponsoredMessage[];
+  /** The card keys of the person's messages in this turn (`messageCardKey`), oldest first; empty when none has an id. */
+  messageKeys: string[];
 };
+
+/** A person's message as the card asked for when it was sent (`phase: "send"`): its key and where it is. */
+export type SponsoredSentMessage = { key: string; index: number };
+
+type UserMessageEvent = Extract<AgentChatEventEnvelope["event"], { type: "user_message" }>;
 
 const tail = (text: string): string => {
   const trimmed = text.trim();
   return trimmed.length > CLOUD_SPONSORED_MESSAGE_MAX_CHARS ? trimmed.slice(-CLOUD_SPONSORED_MESSAGE_MAX_CHARS) : trimmed;
 };
+
+/** The account server's id rule (`ROW_ID`): a key past it is never sent. */
+const CARD_KEY = /^[A-Za-z0-9._:-]{1,160}$/;
+
+/** A message the model got, or gets in this turn: not one still waiting in the queue, nor one that never went. */
+const reachesModel = (event: UserMessageEvent): boolean =>
+  event.deliveryState !== "queued" && event.deliveryState !== "failed" && event.deliveryState !== "unprocessed";
+
+/**
+ * A person's message's card key, the same when it is sent and at its reply's
+ * end, on every screen: the turn's own id for the message that starts the
+ * turn (the key an older app asks under, the finished turn's), else the
+ * message's own id (`send:`, a message sent during the turn). Null with no id.
+ */
+export function messageCardKey(event: UserMessageEvent, startsTurn: boolean): string | null {
+  const own = event.steerId ?? event.clientSendId ?? event.messageId;
+  const key = startsTurn && event.turnId && !event.steerId ? event.turnId : own ? `send:${own}` : null;
+  return key && CARD_KEY.test(key) ? key : null;
+}
+
+/** The person's messages after the last finished turn up to `endIndex`, oldest first, with their index. */
+function messagesInTurn(events: readonly AgentChatEventEnvelope[], endIndex: number): Array<{ index: number; event: UserMessageEvent }> {
+  const found: Array<{ index: number; event: UserMessageEvent }> = [];
+  for (let index = endIndex - 1; index >= 0; index -= 1) {
+    const event = events[index]!.event;
+    if (event.type === "done") break;
+    if (event.type === "user_message" && reachesModel(event)) found.unshift({ index, event });
+  }
+  return found;
+}
+
+function keysOf(found: ReadonlyArray<{ event: UserMessageEvent }>): string[] {
+  const keys: string[] = [];
+  found.forEach(({ event }, position) => {
+    const key = messageCardKey(event, position === 0);
+    if (key && !keys.includes(key)) keys.push(key);
+  });
+  return keys;
+}
+
+/**
+ * The newest person's message of the turn running now, for the card asked for
+ * when it was sent: its key and its place. Null with no running turn's
+ * message, one with no id or no text, or one older than a day.
+ */
+export function sentMessage(events: readonly AgentChatEventEnvelope[], now = Date.now()): SponsoredSentMessage | null {
+  const found = messagesInTurn(events, events.length);
+  const newest = found[found.length - 1];
+  if (!newest) return null;
+  const key = messageCardKey(newest.event, found.length === 1);
+  const sentAt = Date.parse(events[newest.index]!.timestamp);
+  if (!key || !Number.isFinite(sentAt) || now - sentAt > SPONSORED_TURN_FRESH_MS) return null;
+  if (!tail(newest.event.displayText ?? newest.event.text)) return null;
+  return { key, index: newest.index };
+}
+
+/**
+ * The text a card asked for at a send goes with: the reply before the
+ * message, then the message, as Gravity reads a conversation.
+ */
+export function sentMessageText(events: readonly AgentChatEventEnvelope[], sent: SponsoredSentMessage): CloudSponsoredMessage[] {
+  const message = events[sent.index]?.event;
+  const asked = message?.type === "user_message" ? tail(message.displayText ?? message.text) : "";
+  const before: string[] = [];
+  for (let index = sent.index - 1; index >= 0; index -= 1) {
+    const event = events[index]!.event;
+    if (event.type === "user_message") break;
+    if (event.type === "text") before.push(event.text);
+  }
+  const reply = tail(before.reverse().join(""));
+  return reply ? [{ role: "assistant", content: reply }, { role: "user", content: asked }] : [{ role: "user", content: asked }];
+}
 
 /**
  * The chat's last turn when it finished well and nothing came after it: its
@@ -73,6 +152,7 @@ export function lastFinishedTurn(
     messages: answer
       ? [{ role: "user", content: asked }, { role: "assistant", content: answer }]
       : [{ role: "user", content: asked }],
+    messageKeys: keysOf(messagesInTurn(events, doneIndex)),
   };
 }
 

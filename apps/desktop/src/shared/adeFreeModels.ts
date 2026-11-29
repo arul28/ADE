@@ -131,3 +131,17 @@ export function adeFreeModelsRefusalOfError(error: unknown): AdeFreeModelsServer
   }
   return code && message ? { code, message } : null;
 }
+
+/**
+ * The retry row for a model call the account server asked to wait (a 429
+ * with `retry-after`: the minute's limits, or a slowed account): its own
+ * sentence and the wait, "DAEX Free Models are busy. Next try in 37 s.".
+ * Null for any other retry, which keeps the provider's row.
+ */
+export function adeFreeModelsRetryDetail(error: unknown, retryDelayMs: number | null | undefined): string | null {
+  const refusal = adeFreeModelsRefusalOfError(error);
+  if (!refusal) return null;
+  const sentence = /[.!?]$/.test(refusal.message) ? refusal.message : `${refusal.message}.`;
+  const delay = typeof retryDelayMs === "number" && Number.isFinite(retryDelayMs) && retryDelayMs > 0 ? retryDelayMs : null;
+  return delay == null ? sentence : `${sentence} Next try in ${Math.max(1, Math.round(delay / 1_000))} s.`;
+}

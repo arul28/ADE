@@ -4509,8 +4509,22 @@ export type CloudSponsoredAdRequest = {
    */
   phoneId?: string | null;
   chatId: string;
-  /** The finished reply the card goes under. Asking again for it answers the same card, with no new request to Gravity. */
+  /**
+   * The key of the card: a person's message (from a current app, the same at
+   * its send and at its reply's end), or the finished reply (an older app).
+   * Asking again for it answers the same card, with no new request to Gravity.
+   */
   turnId: string;
+  /**
+   * `send`: asked with the person's message while the model works, only while
+   * the chat's card place is on screen in a window in front. Gravity is asked
+   * and the card kept for the reply's end; the request starts a DAEX Free
+   * Models chat's meter over, but it counts no ad price proof and delivers no
+   * notice. Absent: the ask at the reply's end (the proof, then the kept
+   * card, or a new request for a key nobody asked for yet), as older apps ask.
+   */
+  phase?: "send";
+  /** The latest request and reply; at the send, the person's message (after the previous reply, if any). */
   messages: CloudSponsoredMessage[];
   device: CloudSponsoredDevice;
   /** The format the client shows the card in (the state's `format`). Absent (an older client): `below_reply`. */

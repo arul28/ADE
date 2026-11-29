@@ -6,18 +6,19 @@ import type { CloudDb } from "./store";
 // them with no card asked for is slowed, then paused. Counted per account,
 // never per chat: a script can make up a new chat id for every call.
 //
-// The card event is a card request (`gravity.ts` `handleAd`) for a finished
-// reply in a chat these models served, once per reply, whatever Gravity
-// answers (a card, a test card, or none to show). ADE's apps ask only while
-// the card's spot is on screen in a window in front, so a person using them
-// in the app resets the meter after every reply; the meter only fills where
-// nobody asks for cards.
+// The card event is a card request (`gravity.ts` `handleAd`) in a chat these
+// models served, once per person's message, whatever Gravity answers (a card,
+// a test card, or none to show). A current app asks when the message is sent,
+// so the meter starts over at the turn's start; an older one asks at the
+// reply's end. ADE's apps ask only while the chat's card place is on screen
+// in a window in front, so a person using them in the app resets the meter
+// with every message; the meter only fills where nobody asks for cards.
 //
 // The lines, by what a real reply costs: OpenCode makes one model call per
 // step (a tool call and its answer), plus a short title call for each
 // message. A usual reply is 5 to 40 calls; a long autonomous one, with
-// OpenCode's own in-chat subagents, can reach 100 to 200 before it finishes
-// and asks for its card. Each call sends the whole context again, up to the
+// OpenCode's own in-chat subagents, can reach 100 to 200 before it finishes.
+// Each call sends the whole context again, up to the
 // 128K window (OpenCode compacts near it), so a long reply is around 50K to
 // 100K input tokens a call. Slowed at 200 calls or 16M input tokens: past
 // two of the longest replies with no card between them. Paused at twice that.

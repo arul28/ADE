@@ -1,6 +1,7 @@
 import { Component, Suspense, lazy, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { X } from "@phosphor-icons/react";
 import type { GravityAdData } from "@gravity-ai/ui";
+import type * as GravityUi from "@gravity-ai/ui";
 import { isGravityUrl, type CloudSponsoredGravityAd } from "../../../../shared/adeCloud";
 import { captureError } from "../../../../shared/sentry/capture";
 import { openExternalUrl } from "../../../lib/openExternal";
@@ -11,11 +12,28 @@ import { openExternalUrl } from "../../../lib/openExternal";
  * (`renderer_spec`), and the renderer sends the view link and its
  * measured/viewable beacons itself. ADE keeps what is ADE's: where the card
  * sits, the hide button, ADE's colors, and opening links in the browser
- * (Gravity's own links only). Loaded only when a card shows, so the renderer
- * never weighs on start-up.
+ * (Gravity's own links only). Loaded once a chat that can show a card opens
+ * (`preloadGravityRenderer`), or when a card shows, so the renderer never
+ * weighs on start-up and the first card doesn't wait for it.
  */
 
-const GravityAd = lazy(() => import("@gravity-ai/ui").then((module) => ({ default: module.GravityAd })));
+let gravityRenderer: Promise<typeof GravityUi> | null = null;
+
+/** Loads Gravity's renderer once; a failed load (offline) is tried again by the next caller. */
+function loadGravityRenderer(): Promise<typeof GravityUi> {
+  gravityRenderer ??= import("@gravity-ai/ui").catch((error: unknown) => {
+    gravityRenderer = null;
+    throw error;
+  });
+  return gravityRenderer;
+}
+
+/** Starts loading the renderer's code ahead of the first card. Never throws. */
+export function preloadGravityRenderer(): void {
+  void loadGravityRenderer().catch(() => undefined);
+}
+
+const GravityAd = lazy(() => loadGravityRenderer().then((module) => ({ default: module.GravityAd })));
 
 /** Gravity's placement type for each ADE format: the renderer only reads it for its own requests. */
 export type SponsoredGravityPlace = "below_response" | "bottom_page";

@@ -8486,6 +8486,34 @@ describe("sponsored cards", () => {
     expect(JSON.stringify(harness.rows("select * from cloud_sponsored_turns"))).not.toContain("database");
   });
 
+  it("a card asked for when the person's message is sent is that message's one request: the ask at its reply's end reads it, and an older app's ask at the reply's end works as before", async () => {
+    const ask = async (body: Row) => (await send(OWNER, "/cloud/sponsored/ad", adBody(body))).json() as Promise<{ ad: Row | null; reason?: string }>;
+    const atSend = { phase: "send", messages: [{ role: "assistant", content: "Use Postgres." }, { role: "user", content: "and a queue?" }] };
+    // Two screens send the message's ask at the same moment: Gravity is asked once, with the message last.
+    const both = await Promise.all([ask({ turnId: "msg-key-1", ...atSend }), ask({ turnId: "msg-key-1", ...atSend })]);
+    expect(gravityCalls).toHaveLength(1);
+    expect(gravityCalls[0]!.body.messages).toEqual(atSend.messages);
+    const held = both.find((answer) => answer.ad)!;
+    expect(held.ad).toMatchObject({ brand: "Neon" });
+    // The reply's end, under the same key: the held card, and no second request.
+    expect(await ask({ turnId: "msg-key-1" })).toEqual(held);
+    expect(gravityCalls).toHaveLength(1);
+    // A message whose card didn't fill: the reply's end gets none, and Gravity isn't asked again.
+    gravityAnswer = {};
+    expect(await ask({ turnId: "msg-key-2", ...atSend })).toEqual({ ad: null, reason: "no_fill" });
+    expect(await ask({ turnId: "msg-key-2" })).toEqual({ ad: null, reason: "no_fill" });
+    expect(gravityCalls).toHaveLength(2);
+    // An older app asks only at the reply's end, under the finished turn: one request, as before.
+    gravityAnswer = AD;
+    expect((await ask({ turnId: "turn-old" })).ad).toMatchObject({ brand: "Neon" });
+    expect(await ask({ turnId: "turn-old" })).toMatchObject({ ad: { brand: "Neon" } });
+    expect(gravityCalls).toHaveLength(3);
+    // The send's ask is refused by the same rules: another account's computer gets nothing, and nothing goes.
+    harness.exec("update cloud_computers set user_id = ? where instance_id = ?", OTHER, INSTANCE);
+    expect(await ask({ turnId: "msg-key-3", ...atSend })).toEqual({ ad: null, reason: "not_cloud" });
+    expect(gravityCalls).toHaveLength(3);
+  });
+
   // App Tracking Transparency: an iPhone sends the hashed email only once the person allowed tracking.
   const IPHONE = { type: "mobile", os: "ios", osVersion: "26.1", ua: "ADE-iOS/1.1.10" };
   it.each<[string, Row, boolean]>([
@@ -9177,8 +9205,7 @@ describe("ADE Free Models", () => {
       harness.insert("cloud_free_model_chats", { user_id: OWNER, chat_id: "chat-1", first_at: NOW - HOUR, last_at: NOW - 60_000, requests: 9 });
     }, {}, {}, 403, "free_models_not_watched"],
     ["the person watches from outside the US and Canada", () => { harness.exec("update cloud_free_model_viewers set country = 'BR'"); }, {}, {}, 403, "free_models_country"],
-    ["the account used its minute", () => { harness.insert("cloud_request_windows", { user_id: OWNER, bucket: "free_models", window_start: Math.floor(NOW / 60_000) * 60_000, count: 50 }); }, {}, {}, 403, "free_models_limit"],
-    ["every account together used ADE's minute", () => { harness.insert("cloud_request_windows", { user_id: "*", bucket: "free_models_all", window_start: Math.floor(NOW / 60_000) * 60_000, count: 550 }); }, {}, {}, 403, "free_models_limit"],
+    // The day's limit is a refusal; the minute's limits wait (below).
     ["the account used its day", () => { harness.insert("cloud_sponsored_days", { day: new Date(NOW).toISOString().slice(0, 10), user_id: OWNER, kind: "fm_request", count: 2900 }); }, {}, {}, 403, "free_models_limit"],
     ["the model isn't one of them", () => undefined, { model: "gpt-5.5" }, {}, 400, "free_models_unknown_model"],
     ["the request is past Gravity's size", () => undefined, { messages: [{ role: "user", content: "x".repeat(8 * 1024 * 1024) }] }, {}, 413, "free_models_too_large"],
@@ -9187,6 +9214,25 @@ describe("ADE Free Models", () => {
     const response = await chat(body, headers);
     expect([response.status, ((await response.json()) as { error: Row }).error.code]).toEqual([status, code]);
     expect(inference).toEqual([]);
+  });
+
+  // A 429 OpenCode waits out, so the turn goes on: `retry-after` is the seconds until the minute's window frees.
+  it.each<[string, string, string, number]>([
+    ["the account used its minute", OWNER, "free_models", 50],
+    ["every account together used ADE's minute", "*", "free_models_all", 550],
+  ])("waits, and sends nothing to Gravity until the next minute, when %s", async (_label, userId, bucket, count) => {
+    const minute = Math.floor(NOW / 60_000) * 60_000;
+    harness.insert("cloud_request_windows", { user_id: userId, bucket, window_start: minute, count });
+    clock = minute + 23_000;
+    const waited = await chat();
+    const error = ((await waited.json()) as { error: Row }).error;
+    expect([waited.status, waited.headers.get("retry-after"), waited.headers.get("retry-after-ms"), error.code]).toEqual([429, "37", "37000", "free_models_limit"]);
+    expect(error.message).toMatch(/^DAEX Free Models are /);
+    expect(inference).toEqual([]);
+    // The window frees when it said: the call goes.
+    clock = minute + 60_000;
+    expect((await chat()).status).toBe(200);
+    expect(inference).toHaveLength(1);
   });
 
   it("sends the call with the chat's ad session, the watching person's address and the usage asked for, and keeps the usage for the chat's next card", async () => {
@@ -9322,6 +9368,33 @@ describe("ADE Free Models", () => {
     harness.exec("update cloud_free_model_viewers set seen_at = ?", clock);
     expect((await chat()).status).toBe(200);
     expect(meter()).toMatchObject({ calls: 1 });
+  });
+
+  it("the card asked for when the person's message is sent starts the meter over at the turn's start, once per message; an ask the rules refuse there starts nothing", async () => {
+    const code = async (response: Response) => ((await response.json()) as { error: Row }).error.code;
+    const meter = () => harness.row("select calls, input_tokens from cloud_free_model_meters where user_id = ?", OWNER);
+    const ask = (body: Row = {}) => fromPerson("POST", "/cloud/sponsored/ad", {
+      instanceId: null, chatId: "chat-1", turnId: "msg-1", phase: "send", device: DEVICE, messages: [{ role: "user", content: "hi" }], ...body,
+    }).then((response) => response.json() as Promise<{ ad: Row | null; reason?: string }>);
+    harness.insert("cloud_free_model_chats", { user_id: OWNER, chat_id: "chat-1", first_at: NOW - HOUR, last_at: NOW - HOUR, requests: 3 });
+    harness.insert("cloud_free_model_meters", { user_id: OWNER, calls: 400, input_tokens: 0, since_at: NOW - HOUR, updated_at: NOW });
+    const paused = { calls: 400, input_tokens: 0 };
+    // No yes to the models, or a chat they never served (like any chat on the person's own machine): nothing is
+    // asked of Gravity and the meter stays, as for the same ask at a reply's end.
+    harness.exec("update cloud_free_model_consent set consent = 'declined' where user_id = ?", OWNER);
+    expect(await ask()).toEqual({ ad: null, reason: "consent" });
+    harness.exec("update cloud_free_model_consent set consent = 'granted' where user_id = ?", OWNER);
+    expect((await ask({ chatId: "chat-unknown" })).ad).toBeNull();
+    expect([meter(), adRequests]).toEqual([paused, []]);
+    expect(await code(await chat())).toBe("free_models_no_cards");
+    // The person sends: the card request goes with the message and the meter starts over before its model call.
+    expect((await ask()).ad).toMatchObject({ brand: "Neon" });
+    expect(meter()).toEqual({ calls: 0, input_tokens: 0 });
+    expect((await chat()).status).toBe(200);
+    // The reply's end, under the same key: the held card, with no second request and nothing started over again.
+    harness.exec("update cloud_free_model_meters set calls = 400 where user_id = ?", OWNER);
+    expect((await ask({ phase: undefined, messages: [{ role: "user", content: "hi" }, { role: "assistant", content: "Hi" }] })).ad).toMatchObject({ brand: "Neon" });
+    expect([meter(), adRequests.length]).toEqual([paused, 1]);
   });
 
   it.each<[string, number, Row, number, string]>([
@@ -9799,6 +9872,29 @@ describe("Pricing v3's ad price", () => {
     if (!delivers) return;
     expect(gravity).toHaveLength(0);
     expect((await card("turn-2", undefined, body)).ad).toMatchObject({ brand: "Neon" });
+  });
+
+  it("the card asked for when the person's message is sent is no proof and delivers no notice: the ask at the reply's end does both, reading the held card with no second request", async () => {
+    const { gravity, card, shownAt } = startsOnSetup();
+    const proofs = () => harness.rows("select turn_id from cloud_ad_proofs order by turn_id").map((row) => row.turn_id);
+    // Gravity's ad requests only: the ones that carry the conversation.
+    const asked = () => gravity.filter((row) => row.messages).length;
+    const atSend = { phase: "send", messages: [{ role: "user", content: "set up a database" }] };
+    // The notice is due: the send's ask gets none, proves nothing and marks nothing; Gravity isn't asked.
+    expect(await card("key-1", undefined, atSend)).toEqual({ ad: null, reason: "notice" });
+    expect([proofs(), shownAt(), asked(), priced()]).toEqual([[], null, 0, { rate: 500, adFull: null }]);
+    // The reply's end delivers it, and is the reply's proof: the price with ads.
+    expect(await card("key-1")).toEqual({ ad: null, reason: "notice" });
+    expect([proofs(), shownAt(), asked(), priced()]).toEqual([["key-1"], clock, 0, { rate: 0, adFull: 500 }]);
+    // The next message: its send's ask is Gravity's one request, and no proof.
+    clock += 2 * HOUR;
+    await harness.tick();
+    expect(priced()).toEqual({ rate: 500, adFull: null });
+    expect((await card("key-2", undefined, atSend)).ad).toMatchObject({ brand: "Neon" });
+    expect([proofs(), asked(), priced()]).toEqual([["key-1"], 1, { rate: 500, adFull: null }]);
+    // Its reply's end: the proof, and the held card with nothing more sent.
+    expect((await card("key-2")).ad).toMatchObject({ brand: "Neon" });
+    expect([proofs(), asked(), priced()]).toEqual([["key-1", "key-2"], 1, { rate: 0, adFull: 500 }]);
   });
 
   it("where ads start on, before a reply delivered the notice, proofs count for 24 hours from the first one; past that the price is full and the notice still due, until the next reply delivers it", async () => {

@@ -66,12 +66,13 @@ import { loadAccount, logCloud, reportCloudFailure, takeRequest, type AccountRow
  *   asked for in these chats is slowed to 2 calls a minute (a 429 with
  *   `retry-after`, which OpenCode waits out), then paused
  *   (`free_models_no_cards`) until its next card request;
- * - the account's minute, ADE's minute, and the account's day.
+ * - the account's minute, ADE's minute (both a 429 with `retry-after`, which
+ *   OpenCode waits out), and the account's day (a refusal).
  *
  * Refusals are OpenAI-shaped errors with ADE's words and a
- * `CloudFreeModelsErrorCode`. Only Gravity's own retry-safe 429 and a slowed
- * account's 429 are 429s: OpenCode's client retries 429 and 5xx answers, so
- * everything else is a 4xx it shows at once.
+ * `CloudFreeModelsErrorCode`. Only Gravity's own retry-safe 429, a slowed
+ * account's 429 and the two minute limits' 429s are 429s: OpenCode's client
+ * retries 429 and 5xx answers, so everything else is a 4xx it shows at once.
  */
 
 /** Gravity's own id for each ADE Free Model. A model can move here without an app release. */
@@ -109,7 +110,8 @@ const MESSAGES: Record<CloudFreeModelsErrorCode, string> = {
   free_models_too_large: "This request is too large for DAEX Free Models (8 MB at most).",
   free_models_unavailable: "DAEX Free Models couldn't answer just now. Try again soon.",
   free_models_locked: "Add a card (no charge) in DAEX to unlock DAEX Free Models.",
-  free_models_no_cards: "DAEX Free Models are paid for by the ads in your chats. Open this chat in DAEX and let an ad show to keep going.",
+  // Its opening words are how older apps know this refusal (`adeFreeModelsRefusal.ts`, the iPhone's `CloudSponsored.swift`): keep them.
+  free_models_no_cards: "DAEX Free Models are paid for by the ads in your chats. They are paused because no ad was asked for during a long stretch of work. Keep this chat on screen in DAEX and send your message again.",
 };
 const STATUS: Record<CloudFreeModelsErrorCode, number> = {
   free_models_off: 403,
@@ -125,8 +127,16 @@ const STATUS: Record<CloudFreeModelsErrorCode, number> = {
   free_models_no_cards: 403,
 };
 
-/** A slowed account's 429 (`free_models_no_cards`), which OpenCode shows while it waits. */
-const SLOWED_MESSAGE = "Ads pay for DAEX Free Models. Keep this chat on screen so an ad can show; until then they run slower.";
+/**
+ * The 429s OpenCode waits out. Short sentences: the desktop's retry row shows
+ * them with the wait after them ("… Next try in 37 s.").
+ */
+/** A slowed account's (`free_models_no_cards`). */
+const SLOWED_MESSAGE = "DAEX Free Models are slowed because no ad was asked for during a long stretch of work. Keep this chat on screen in DAEX; your next message there brings back full speed.";
+/** The account's minute (`free_models`). */
+const ACCOUNT_MINUTE_MESSAGE = "DAEX Free Models are at this account's limit for the minute.";
+/** Every account's minute together (`free_models_all`). */
+const BUSY_MESSAGE = "DAEX Free Models are busy.";
 
 /** `/cloud/free-models/*`, or null for any other path. */
 export async function routeFreeModels(request: Request, path: string, env: GravityEnv, userId: string, now: number, waitUntil?: CloudWaitUntil): Promise<Response | null> {
@@ -344,11 +354,13 @@ async function handleChat(request: Request, env: GravityEnv, userId: string, now
       `).bind(userId, chatId, now, now).run();
       return refuse("free_models_no_cards");
     }
-    if (!(await takeRequest(env, userId, "free_models_slowed", now))) return slowed(refuse("free_models_no_cards", SLOWED_MESSAGE, 429), now);
+    if (!(await takeRequest(env, userId, "free_models_slowed", now))) return untilNextMinute(refuse("free_models_no_cards", SLOWED_MESSAGE, 429), now);
   }
   const day = utcDay(now);
-  if (!(await takeRequest(env, userId, "free_models", now))) return refuse("free_models_limit");
-  if (!(await takeRequest(env, ALL, "free_models_all", now))) return refuse("free_models_limit", "DAEX Free Models are busy right now. Try again in a minute.");
+  // The minute's limits wait, they don't fail the turn: a 429 OpenCode waits out until the window frees.
+  if (!(await takeRequest(env, userId, "free_models", now))) return untilNextMinute(refuse("free_models_limit", ACCOUNT_MINUTE_MESSAGE, 429), now);
+  if (!(await takeRequest(env, ALL, "free_models_all", now))) return untilNextMinute(refuse("free_models_limit", BUSY_MESSAGE, 429), now);
+  // The day's limit is a refusal: waiting would hold the turn until midnight.
   if (!(await countUnder(env, day, userId, "fm_request", ACCOUNT_DAILY_REQUESTS))) {
     return refuse("free_models_limit", "You've used today's DAEX Free Models. They come back at midnight UTC.");
   }
@@ -420,10 +432,12 @@ async function handleChat(request: Request, env: GravityEnv, userId: string, now
 }
 
 /**
- * A slowed account's refusal as a 429 OpenCode waits out: `retry-after` is
- * the next minute, so the turn goes on, slowly, while the person watches.
+ * A refusal as a 429 OpenCode waits out: `retry-after` is the seconds until
+ * the next minute, when the minute's windows (`takeRequest`) start over, so
+ * the turn goes on, slowly, while the person watches. For a slowed account
+ * and the two minute limits.
  */
-function slowed(refusal: Response, now: number): Response {
+function untilNextMinute(refusal: Response, now: number): Response {
   const waitMs = Math.max(1_000, Math.floor(now / 60_000) * 60_000 + 60_000 - now);
   const headers = new Headers(refusal.headers);
   headers.set("retry-after", String(Math.ceil(waitMs / 1000)));

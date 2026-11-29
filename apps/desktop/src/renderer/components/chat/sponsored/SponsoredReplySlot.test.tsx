@@ -84,6 +84,41 @@ describe("SponsoredReplySlot: a DAEX Free Models chat's ad request", () => {
   });
 });
 
+describe("SponsoredReplySlot: the card is asked for when the person's message is sent", () => {
+  // The send's ask is Gravity's request; the reply's end asks under the same key (the server reads the held answer).
+  it.each([
+    ["a chat on screen asks at the send, then at the reply's end under the same key", true, true],
+    ["a chat in a hidden pane asks for nothing", false, false],
+  ])("%s", async (_name, paneVisible, asks) => {
+    const sessionId = `chat-send-${String(paneVisible)}`;
+    const timestamp = new Date().toISOString();
+    const running = [
+      ...events(sessionId),
+      { sessionId, timestamp, event: { type: "user_message", text: "Now add a test", turnId: "t2" } },
+    ] as unknown as AgentChatEventEnvelope[];
+    const view = render(
+      <SponsoredReplySlot instanceId="inst-1" sessionId={sessionId} events={running} turnActive paneVisible={paneVisible} />,
+    );
+    if (!asks) {
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(sponsoredAd).not.toHaveBeenCalled();
+      return;
+    }
+    await waitFor(() => expect(sponsoredAd).toHaveBeenCalledTimes(1));
+    expect(sponsoredAd.mock.calls[0]![0]).toMatchObject({ chatId: sessionId, turnId: "t2", phase: "send" });
+    const finished = [
+      ...running,
+      { sessionId, timestamp, event: { type: "text", text: "Added it.", turnId: "t2" } },
+      { sessionId, timestamp, event: { type: "done", turnId: "t2", status: "completed" } },
+    ] as unknown as AgentChatEventEnvelope[];
+    view.rerender(<SponsoredReplySlot instanceId="inst-1" sessionId={sessionId} events={finished} turnActive={false} paneVisible />);
+    await waitFor(() => expect(sponsoredAd).toHaveBeenCalledTimes(2));
+    const atEnd = sponsoredAd.mock.calls[1]![0] as Record<string, unknown>;
+    expect(atEnd).toMatchObject({ chatId: sessionId, turnId: "t2" });
+    expect(atEnd).not.toHaveProperty("phase");
+  });
+});
+
 describe("SponsoredReplySlot: a cloud chat's reply asks for its ad (Pricing v3)", () => {
   // The request is the reply's proof for the price with ads, and where ads start on it delivers the notice.
   const ads = { available: true, discountPct: 20, windowMinutes: 60 };

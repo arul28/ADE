@@ -450,7 +450,19 @@ Chats on the person's own machines never get a card.
 
 - Formats (`gravity_format`: `below_reply`, `above_prompt`, `inline`, or `split`
   for an A/B test); placements `ade-<surface>-<format>`; at most one card per
-  finished reply, claimed on the server before asking Gravity.
+  person's message, claimed on the server before asking Gravity.
+- **When it is asked** (`gravity.ts` `handleAd`): desktop and web ask when the
+  person's message appears in a running turn (`phase: "send"`, keyed by the
+  message: its turn id when it starts the turn, else its own id), in parallel
+  with the model, and only while the chat's card place is on screen in a
+  visible window. The card is held and shows at the reply's end, where the
+  client asks once more under the same key: that ask counts the ad price proof
+  and delivers the notice, and reads the held answer (no second Gravity
+  request). A message sent mid-turn is its own ask; the reply shows the newest
+  filled card of its messages, and a card never shown sends no view link. A
+  failed or stopped turn shows no card (a Free Models `no_cards` refusal still
+  does). The iPhone app and older desktop builds ask only at the reply's end,
+  keyed by the finished turn, as before.
 - Gravity's own renderer is used when the client names one (`web1`, `psp1`); DAEX
   keeps placement, hide and link rules.
 - **Index pick** (`daex cloud recommend --need "…"`): an agent on a DAEX Cloud
@@ -460,7 +472,7 @@ Chats on the person's own machines never get a card.
   day. iOS asks App Tracking Transparency once before the first card.
 - **Small on Free** (before Pricing v3) needs cards: without a recent US look and a yes, Small costs
   half a credit an hour (`sponsoredSmall.ts`, `SMALL_NO_CARDS_RATE_MILLI`). A
-  look is a reply's first ad request in the account's own DAEX Cloud chat
+  look is a message's first ad request in the account's own DAEX Cloud chat
   (`noteCardRequest`, any answer, a no-fill too); an open chat or terminal
   (`/seen`), the US notice and a yes in Settings never count. A tripwire
   alerts the owner when looks come from DAEX Cloud's own network.
@@ -526,8 +538,9 @@ settings (`scripts/cloud-owner.mjs set ...`). The shared contract is the
   full; otherwise a proof inside the window is the ad price, and no proof is
   full (`not_in_use`, or `unverified` after a request that did not count).
 - **Proofs** come from an app a person uses, never from the cloud computer: a
-  finished reply's ad request (`POST /cloud/sponsored/ad`, counted when no ad
-  fills too) and a sent message (`POST /cloud/sponsored/sent`). Each restarts
+  finished reply's ad request (`POST /cloud/sponsored/ad` at the reply's end,
+  counted when no ad fills too; the ask sent with the message, `phase: "send"`,
+  is never one) and a sent message (`POST /cloud/sponsored/sent`). Each restarts
   that computer's (or iPhone's, through `phoneId`) window. One (account, chat,
   turn or message) counts once on any number of devices (`cloud_ad_proofs`), and
   only for the caller's own computer. A DAEX Free Models chat's ad request
@@ -738,8 +751,11 @@ the only caller of `inference.trygravity.ai`.
   none), the viewer's
   country (`GRAVITY_INFERENCE_COUNTRIES`, default `US,CA`), the hashed email
   (an iPhone viewer without tracking allowed has none), then 50 a minute per
-  account, 550 a minute for every account together and 2,900 a UTC day per
-  account (`fm_request`), the no-ads meter (below), and Gravity's 8 MiB. The alias becomes Gravity's
+  account, 550 a minute for every account together (both answered 429
+  `free_models_limit` with `retry-after`, the seconds to the next minute, which
+  OpenCode waits out; the desktop's retry row shows the server's sentence and
+  the wait) and 2,900 a UTC day per account (`fm_request`, a 403), the no-ads
+  meter (below), and Gravity's 8 MiB. The alias becomes Gravity's
   model id, `n` and audio go, the output limit is held to 1-65,536, and the
   server adds `session_id` (the chat's ad session, the same hash the ads
   send), `email_hash`, `user_ip` (the viewer's address, never the chat
@@ -767,7 +783,9 @@ the only caller of `inference.trygravity.ai`.
 - **No ads, no free tokens** (`freeModelsMeter.ts`, migration `0072`
   `cloud_free_model_meters`, one row per account, never per chat): model
   calls and input tokens since the account's last ad request in a chat
-  these models served (any answer, once per reply, as for Small's look). At
+  these models served (any answer, once per message, as for Small's look; a
+  current desktop or web app asks when the message is sent, so the meter
+  starts over at the turn's start, the iPhone at the reply's end). At
   200 calls or 16M input tokens the account is `slowed`: 2 calls a minute
   across every one of these chats (`free_models_slowed` bucket), the rest
   answered 429 `free_models_no_cards` with `retry-after` (the next minute),
@@ -777,12 +795,13 @@ the only caller of `inference.trygravity.ai`.
   age out of the day its ads count in, so a pause never holds for good).
   The lines allow two of the longest replies (100-200 OpenCode steps each,
   50-100K input tokens a step) with no ad between them; a person in the app
-  asks for an ad after every reply. The account state's `freeModels.throttle`
+  asks for an ad with every message. The account state's `freeModels.throttle`
   says `slowed` or `paused`. The daily report counts accounts slowed and
   paused (`fm_slowed`, `fm_paused`, once a stretch).
 - **Errors** are OpenAI-shaped (`{error: {message, type, code}}`,
   `CloudFreeModelsErrorCode`). Only Gravity's retry-safe
-  `provider_rate_limited` and a slowed account's 429 are 429s; every other
+  `provider_rate_limited`, a slowed account's 429 and the two minute limits'
+  429s are 429s; every other
   refusal is a 4xx OpenCode doesn't retry (Gravity failing is 424). A context too long is OpenAI's
   `context_length_exceeded`, which OpenCode compacts on. A refused key or a
   suspended account reaches Sentry (`cloud.free_models.gravity_refused`)
