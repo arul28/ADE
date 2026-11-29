@@ -208,6 +208,13 @@ type RemoteConnectionServiceOptions = {
 
 const WOKEN_MACHINE_RETRY_MS = 1_500;
 /**
+ * How long a person's write to a DAEX Cloud computer in its idle sleep's
+ * freeze waits for the freeze to end (`waitOutCloudFreeze`): a Mac's stop
+ * holds it up to 5 minutes, a Linux sleep seconds. And how often it looks.
+ */
+const CLOUD_FREEZE_CALL_WAIT_MS = 5 * 60_000;
+const CLOUD_FREEZE_RETRY_MS = 4_000;
+/**
  * How often a cloud computer found asleep is asked about again, so one that
  * something else woke (a timer, the phone) reconnects by itself. No dial goes
  * out in between; a person's use wakes it at once.
@@ -2093,9 +2100,16 @@ export class RemoteConnectionService {
         // call is sent once more only when sending it twice is safe, or when
         // it never went out; otherwise its unknown outcome stands, and the
         // person's retry reaches the woken machine.
-        if (!wakes || !(await this.wakeForUse(target, { via: "action_retry", action: `${request.domain}.${request.action}` }, personMessageOf(request)))) throw error;
+        if (!wakes) throw error;
+        const cause = { via: "action_retry", action: `${request.domain}.${request.action}` } as const;
+        if (await this.wakeForUse(target, cause, personMessageOf(request))) {
+          wokenProjects = this.noteWokenProjects(targetId, await this.connectWokenMachine(target));
+        } else {
+          const reconnected = await this.waitOutCloudFreeze(target, cause, personMessageOf(request));
+          if (!reconnected) throw error;
+          if (reconnected !== "link") wokenProjects = this.noteWokenProjects(targetId, reconnected);
+        }
         this.clearAutomaticReconnectState(targetId);
-        wokenProjects = this.noteWokenProjects(targetId, await this.connectWokenMachine(target));
         if (error instanceof RemoteActionOutcomeUnknownError
           && !isRetriableAfterSleep(request, this.statusById.get(targetId)?.capabilities)) throw error;
         result = await this.pool.callActionForTarget(target, await routedProjectId(target), request);
@@ -2859,6 +2873,43 @@ export class RemoteConnectionService {
     const woke = await this.options.wakeForUse(target, adProof ? { adProof } : undefined);
     if (woke) this.options.logger?.info("remote.cloud_woken_for_use", { targetId: target.id, via: cause.via, action: cause.action ?? null });
     return woke;
+  }
+
+  /**
+   * A person's write could not reach a DAEX Cloud computer that the provider
+   * still reads running: it may be in its idle sleep's freeze, whose brain
+   * pauses its relay link from just before its ask until the server answers
+   * (a link closes up to a minute before the status says asleep). The freeze
+   * ends in a refusal (the link comes back) or in the sleep, which the same
+   * wake for use as a sleeping computer's then starts. Waits for either, up
+   * to {@link CLOUD_FREEZE_CALL_WAIT_MS} (a Mac's stop): "link" when the link
+   * came back, the woken machine's connect result after a wake, or null (not
+   * a cloud computer, disconnected or removed meanwhile, or out of time). The
+   * call is sent after it as after any wake, so it goes out once.
+   */
+  private async waitOutCloudFreeze(
+    target: RemoteRuntimeTarget,
+    cause: { via: "action_retry"; action: string },
+    adProof: { chatId: string; messageId: string } | null,
+  ): Promise<"link" | RemoteRuntimeConnectResult | null> {
+    // Not a cloud computer (null), or the check failed: the failure stands.
+    if ((await this.options.asleepForUse?.(target)) == null) return null;
+    const generation = this.getDisconnectGeneration(target.id);
+    const deadline = Date.now() + CLOUD_FREEZE_CALL_WAIT_MS;
+    this.options.logger?.info("remote.cloud_freeze_wait", { targetId: target.id, action: cause.action });
+    while (Date.now() + CLOUD_FREEZE_RETRY_MS <= deadline) {
+      await new Promise((resolve) => setTimeout(resolve, CLOUD_FREEZE_RETRY_MS));
+      if (!this.isDisconnectGenerationCurrent(target.id, generation) || this.isManuallyDisconnected(target) || !this.registry.get(target.id)) return null;
+      try {
+        await this.pool.connect(target, { bypassFailureBackoff: true, initiatedBy: "user" });
+        return "link";
+      } catch (error) {
+        if (error instanceof PairedRuntimeRelayAuthRequiredError || this.pool.needsUserAction(target.id)) throw error;
+      }
+      if (await this.wakeForUse(target, cause, adProof)) return await this.connectWokenMachine(target);
+    }
+    this.options.logger?.info("remote.cloud_freeze_wait_ran_out", { targetId: target.id, action: cause.action });
+    return null;
   }
 
   /** Connects a machine that is waking: its relay route comes back a few seconds after the wake. */
