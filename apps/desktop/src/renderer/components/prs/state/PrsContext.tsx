@@ -31,7 +31,13 @@ import { plainErrorText } from "../../../lib/plainError";
 import { BRAND } from "../../../../shared/brand";
 import { isFreshSince } from "../../../lib/parkedFreshness";
 import { useGatedReadEffect } from "../../app/pageReadGate";
-import { isReadStillOwned } from "../../../state/accountOwnedCaches";
+import {
+  deleteAccountOwnedKeys,
+  isReadStillOwned,
+  registerAccountOwnedCache,
+  useAccountOwnedDropEpoch,
+  useAccountOwnedReadEpoch,
+} from "../../../state/accountOwnedCaches";
 import { accountReadStamp } from "../../../state/accountScopedStorage";
 
 type PrRefreshArgs = { prId?: string; prIds?: string[] };
@@ -183,6 +189,15 @@ function prsContextCacheKey(projectRoot?: string | null, pinKey?: string | null)
   return normalized || PRS_CONTEXT_DEFAULT_CACHE_KEY;
 }
 
+/** The copy a `prsContextCacheKey` names, or null for a key without one (a folder of this computer). */
+function copyKeyOfPrsContextCacheKey(key: string): string | null {
+  return key.startsWith("pin:") ? key.slice("pin:".length) : null;
+}
+
+// Another machine's PR rows and details belong to the account they were read under.
+registerAccountOwnedCache("prs: PRs surface warm state by copy", () =>
+  deleteAccountOwnedKeys(prsContextWarmCacheByProject, copyKeyOfPrsContextCacheKey));
+
 function readPrsContextWarmCache(projectRoot?: string | null, pinKey?: string | null): PrsContextWarmCache | null {
   if (PRS_CONTEXT_CACHE_DISABLED || !pinKey) return null;
   return prsContextWarmCacheByProject.get(prsContextCacheKey(projectRoot, pinKey)) ?? null;
@@ -277,8 +292,15 @@ export function PrsProvider({
   );
   // PR ids, the selection and the detail caches belong to the machine that
   // read them. When another machine becomes the reader, start over with that
-  // machine's state, so no old id goes to the new machine.
-  const readerKey = `${reader.kind}:${readerPin(reader)?.key ?? ""}`;
+  // machine's state, so no old id goes to the new machine. The same after a
+  // sign-out or a change of account, for data read through another machine
+  // (or GitHub through the account): the provider and everything under it
+  // start empty and read again. This computer's own copy keeps its state.
+  const readerPinKey = readerPin(reader)?.key ?? null;
+  const machineDropEpoch = useAccountOwnedReadEpoch(readerPinKey);
+  const accountDropEpoch = useAccountOwnedDropEpoch();
+  const readerAccountEpoch = reader.kind === "direct" ? accountDropEpoch : machineDropEpoch;
+  const readerKey = `${reader.kind}:${readerPinKey ?? ""}:${readerAccountEpoch}`;
   return (
     <PrsReaderProvider key={readerKey} active={active} reader={reader} projectRoot={projectRoot} route={route}>
       {children}
@@ -305,6 +327,9 @@ function PrsReaderProvider({
   const pinKey = pin?.key ?? null;
   const cacheKey = prsContextCacheKey(projectRoot, pinKey);
   const warmCache = useMemo(() => readPrsContextWarmCache(projectRoot, pinKey), [pinKey, projectRoot]);
+  // The account this provider reads under: it is mounted again after a drop,
+  // so what it holds is never written back as the next account's.
+  const providerAccount = useMemo(() => accountReadStamp(), []);
   const warmCacheHydratedAtRef = React.useRef(warmCache?.dataLoadedAt ?? warmCache?.cachedAt ?? 0);
 
   // Read the route's PR exactly once per provider mount. The warm-cache
@@ -452,8 +477,9 @@ function PrsReaderProvider({
   const prsSnapshotWarmKey = prsSnapshotWarmIds.join("|");
   // Warmed again when the list or the machine changes, and on a show the
   // page's read gate says is due (see `pageReadGate.tsx`). Parked part way,
-  // the warm stops between batches and the next show carries on from there.
-  const snapshotWarmProgressRef = React.useRef<{ key: string; done: Set<string> } | null>(null);
+  // the warm stops between batches. A quick return carries on from there; a
+  // later one warms every batch again, so no batch stays old.
+  const snapshotWarmProgressRef = React.useRef<{ key: string; done: Set<string>; parkedAt: number | null } | null>(null);
   useGatedReadEffect((read) => {
     const warmPin = pinRef.current;
     if (!warmPin || prsSnapshotWarmIds.length === 0 || typeof window.ade.prs.listSnapshots !== "function") {
@@ -461,9 +487,11 @@ function PrsReaderProvider({
     }
     let cancelled = false;
     const progressKey = `${pinKey ?? ""}\u0000${prsSnapshotWarmKey}`;
-    const progress = snapshotWarmProgressRef.current?.key === progressKey
-      ? snapshotWarmProgressRef.current
-      : { key: progressKey, done: new Set<string>() };
+    const kept = snapshotWarmProgressRef.current;
+    const progress = kept?.key === progressKey && isFreshSince(kept.parkedAt)
+      ? kept
+      : { key: progressKey, done: new Set<string>(), parkedAt: null };
+    progress.parkedAt = null;
     snapshotWarmProgressRef.current = progress;
     const batches: string[][] = [];
     for (let index = 0; index < prsSnapshotWarmIds.length; index += PR_SNAPSHOT_WARM_BATCH) {
@@ -474,7 +502,10 @@ function PrsReaderProvider({
         if (cancelled) return;
         // Warmed before this page was parked: the resumed pass skips it.
         if (prIds.every((id) => progress.done.has(id))) continue;
-        if (!read.stillShown()) return;
+        if (!read.stillShown()) {
+          progress.parkedAt = Date.now();
+          return;
+        }
         // Another machine's snapshots belong to the account they were read under.
         const account = accountReadStamp();
         try {
@@ -1092,6 +1123,7 @@ function PrsReaderProvider({
 
   useEffect(() => {
     if (PRS_CONTEXT_CACHE_DISABLED || !pinKey) return;
+    if (!isReadStillOwned(pinKey, providerAccount)) return;
     if (!initialLoadDone.current && prs.length === 0 && lanes.length === 0) return;
     const cachedAt = Date.now();
     prsContextWarmCacheByProject.set(cacheKey, {

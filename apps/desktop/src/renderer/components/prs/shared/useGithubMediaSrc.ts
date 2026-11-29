@@ -5,6 +5,7 @@ import { githubAttachmentCanonicalUrl, githubRepoContext } from "../../../../sha
 import { setBounded } from "../../../../shared/boundedMap";
 import { useChatRuntimeScope } from "../../chat/ChatRuntimeScope";
 import { usePrRuntimePin } from "../state/prMachines";
+import { registerAccountOwnedCache } from "../../../state/accountOwnedCaches";
 
 /**
  * A PR picture or video that a private repository serves only to a signed-in
@@ -54,6 +55,17 @@ function writeCache(key: string, entry: CacheEntry): void {
   setBounded(cache, key, entry, MAX_CACHE_ENTRIES);
 }
 
+/** Moves when the account changes: a resolve that started before keeps nothing. */
+let accountGeneration = 0;
+
+// Signed copies of a private repository's media were resolved under the
+// signed-in account; a sign-out or a change of account drops them all.
+registerAccountOwnedCache("prs: GitHub media signed copies", () => {
+  accountGeneration += 1;
+  cache.clear();
+  inFlight.clear();
+});
+
 function resolveShared(
   key: string,
   args: { url: string; repoOwner: string; repoName: string },
@@ -66,6 +78,7 @@ function resolveShared(
   }
   const pending = inFlight.get(key);
   if (pending) return pending;
+  const generation = accountGeneration;
   const resolveMedia = window.ade?.prs?.resolveMedia;
   const work = (typeof resolveMedia === "function" && pin ? resolveMedia(args, pin) : Promise.reject(new Error(pin ? "unsupported" : "no computer online")))
     .then((result): CacheEntry => {
@@ -85,7 +98,7 @@ function resolveShared(
     // quiet fallback, and not asked again for a while.
     .catch((): CacheEntry => ({ unavailableUntilMs: Date.now() + UNAVAILABLE_TTL_MS }))
     .then((entry) => {
-      writeCache(key, entry);
+      if (generation === accountGeneration) writeCache(key, entry);
       return entry;
     })
     .finally(() => {

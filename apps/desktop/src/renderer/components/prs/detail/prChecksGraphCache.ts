@@ -33,6 +33,7 @@
  */
 
 import type { PrWorkflowGraph } from "../../../../shared/types";
+import { registerAccountOwnedCache } from "../../../state/accountOwnedCaches";
 
 /** A charted graph is a property of the head SHA; it is safe to hold. */
 export const CHECKS_GRAPH_CHARTED_TTL_MS = 5 * 60_000;
@@ -138,6 +139,22 @@ export function fetchChecksGraphOnce(
   inFlight.set(key, promise);
   return promise;
 }
+
+/** Moves when the account changes; a read that started before must not be cached (`checksGraphCacheGeneration`). */
+let accountGeneration = 0;
+
+/** Taken when a graph read starts: cache its answer only while this is still the generation. */
+export function checksGraphCacheGeneration(): number {
+  return accountGeneration;
+}
+
+// The graphs were read through a machine under the signed-in account. Their
+// keys carry no machine, so a sign-out or a change of account drops them all
+// (this computer's PRs read their graph again, nothing is lost).
+registerAccountOwnedCache("prs: checks graphs", () => {
+  accountGeneration += 1;
+  invalidateChecksGraphCache();
+});
 
 /** Test seam. Production code never needs this. */
 export function resetChecksGraphCacheForTests(): void {

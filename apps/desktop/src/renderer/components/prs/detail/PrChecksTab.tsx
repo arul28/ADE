@@ -78,6 +78,7 @@ import {
   type ChecksView,
 } from "./prChecksModel";
 import {
+  checksGraphCacheGeneration,
   checksGraphCacheKey,
   fetchChecksGraphOnce,
   invalidateChecksGraphCache,
@@ -566,9 +567,12 @@ export function PrChecksTab({
     // one unlucky one would stand down loops that made no request at all.
     const recordsGovernorEvidence = !options.userInitiated;
 
+    const generation = checksGraphCacheGeneration();
     void fetchChecksGraphOnce(key, () => fetchWorkflowGraph({ prId: pr.id }))
       .then((value) => {
         if (requestTokenRef.current !== token) return;
+        // Read under an account that is no longer signed in: not kept.
+        if (generation !== checksGraphCacheGeneration()) return;
         writeChecksGraphCache(key, value);
         if (recordsGovernorEvidence) noteGithubReadSuccess();
         setGraphState({ key, status: "resolved", serviceGraph: value });

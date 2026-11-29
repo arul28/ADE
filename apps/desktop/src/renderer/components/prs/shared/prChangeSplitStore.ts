@@ -17,7 +17,9 @@ import { registerAccountOwnedCache } from "../../../state/accountOwnedCaches";
  * GitHub's answer is the same from every machine, so the key carries no
  * machine; the pin decides only which machine is asked. It was read under
  * the signed-in account, though: a sign-out or a change of account empties
- * the store, and a hover read that was out then keeps nothing.
+ * the store, and a hover read that was out then keeps nothing. With no
+ * machine in the key, that empties this computer's projects' splits too: they
+ * are read again (on the next detail open, warm-up or hover), nothing is lost.
  */
 
 type Entry = {
