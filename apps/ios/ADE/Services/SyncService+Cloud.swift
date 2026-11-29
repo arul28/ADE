@@ -1518,7 +1518,7 @@ extension SyncService {
     }
   }
 
-  /// No project is shown (none is open, or the Hub covers one), and the focused computer now has a copy
+  /// The focused computer now has a copy
   /// of the launch's project: open it, as the Hub opens a computer's
   /// project, so its chats hydrate and the launch's chat lists. Waits a few
   /// seconds for the computer's project list. The tabs name the project
@@ -1526,13 +1526,11 @@ extension SyncService {
   /// (`launchOrigin`, `host/owner/name`): the new computer's first hello
   /// closes a deleted computer's project still open from an earlier launch.
   private func openFocusedCopyOfAccountProject(accountMachineKey: String, launchOrigin: String?) async {
-    // The Hub over a project still set (a deleted computer's, which the Hub
-    // replaced) shows the person no project: open the launch's.
-    func noProjectShown() -> Bool { activeProjectId == nil || projectHubPresented }
-    guard noProjectShown() else {
-      cloudServerLog.notice("cloud_launch open=focused_copy skipped=project_open")
-      return
-    }
+    // The person is on this launch's page, so the launch's project is the
+    // one they asked for. A project still set from before (a deleted
+    // computer's, under the Hub or restored at start) gives way; a project
+    // the person opens during the wait below wins.
+    let openBefore = activeProjectId
     let scopeId = activeAccountProjectId
     let live = AccountProjectStore.shared.liveProjects
     let project: AccountProject?
@@ -1559,7 +1557,7 @@ extension SyncService {
       try? await Task.sleep(for: .milliseconds(250))
     }
     // The person may have opened another project or computer meanwhile.
-    guard let match = copy(), noProjectShown(), activeAccountProjectId == scopeId,
+    guard let match = copy(), activeProjectId == nil || activeProjectId == openBefore, activeAccountProjectId == scopeId,
           focusedMachineKey == focused
     else {
       cloudServerLog.notice("cloud_launch open=focused_copy found=false")

@@ -485,6 +485,10 @@ final class MachineFleet: ObservableObject {
     if connections[machineKey] == nil {
       let paired = await syncService?.pairRestingCloudMachine(fleetKey: machineKey, name: name, waking: waking, waitsForStart: wake) ?? .skipped
       guard choiceBeforeWake == keepLiveChoices else { return false }
+      // The pairing's own check can lose to the fleet's link to the same
+      // computer ("a relay dial is already opening") and then time out while
+      // that link is live: the live link is the answer.
+      if isLive(machineKey) { return true }
       switch paired {
       case .started: break
       case .failed(let message):
