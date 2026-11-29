@@ -4457,6 +4457,75 @@ describe("ADE Cloud without a computer", () => {
     expect(harness.rows("select project_key from cloud_mention_snapshots")).toEqual([]);
   });
 
+  // The computer's own idle sleep: a message queued while the provider puts it to sleep finds it still running, so the
+  // queue only asks it to drain, and its freeze refuses that. The server wakes it again, once for that message: a real
+  // wake whose idle count starts over, so a message it never delivers holds it at most for two refusals, then it sleeps.
+  const queueDuringSleep = (during: () => Promise<void> | void) => harness.net.after.push({ match: /POST .*\/sleep$/, run: during });
+  const idleAsk = () => harness.send(OWNER, "POST", `/cloud/instances/${INSTANCE}/idle`);
+  const powerRows = () => harness.rows("select action, reason from cloud_power_log where instance_id = ? and action <> 'idle_refused_busy' order by id", INSTANCE);
+  const readyForMessages = async () => {
+    seedAccount(harness, OWNER);
+    seedComputer(harness, { machine_key: "key-a", awake_since: NOW - HOUR });
+    provide(harness);
+    expect((await savePart(INSTANCE, "key-a", 1, "{}\n")).status).toBe(200);
+    expect((await harness.send(OWNER, "POST", `/cloud/instances/${INSTANCE}/booted`, { adeVersion: "1.2.131", features: ["chat_queue"] })).status).toBe(200);
+  };
+
+  it("a message queued while its idle sleep goes through wakes the computer again once, and a message it never delivers holds it only twice more", async () => {
+    await readyForMessages();
+    queueDuringSleep(async () => {
+      expect((await harness.send(OWNER, "POST", "/cloud/chats/key-a/c1/messages", { messageId: "m1", text: "Fix the footer." })).status).toBe(201);
+    });
+    expect((await idleAsk()).status).toBe(200);
+    expect(computer(harness).status).toBe("running");
+    expect(powerRows()).toEqual([
+      { action: "sleep", reason: "idle_request" },
+      { action: "idle_sleep_rewoken", reason: "m1" },
+      { action: "wake", reason: "idle_sleep_rewoken" },
+    ]);
+    // The queue's own drain met the freeze; the rewake asks again once the computer is awake.
+    expect(providerCalls(harness, /POST .*\/exec$/).map((call) => call.body?.command)).toEqual(["ade cloud messages drain --json", "ade cloud messages drain --json"]);
+
+    // Never delivered (its chat isn't on the computer, say): it holds the computer twice, then the third ask sleeps it, for
+    // good, even with the message still under a minute old: it woke the computer once already.
+    const answers: number[] = [];
+    for (let ask = 0; ask < 3; ask += 1) {
+      clock += 15_000;
+      answers.push((await idleAsk()).status);
+    }
+    expect(answers).toEqual([409, 409, 200]);
+    expect(computer(harness).status).toBe("sleeping");
+    expect(providerCalls(harness, /POST .*\/start$/)).toHaveLength(1);
+  });
+
+  it("a message added to its launch while its idle sleep goes through wakes the computer again too", async () => {
+    await readyForMessages();
+    // The launch's chat runs on it (started 11 minutes ago, so it doesn't hold the sleep); the person adds a second message.
+    harness.insert("cloud_launches", { launch_id: "l-1", user_id: OWNER, state: "running", kind: "chat", instance_id: INSTANCE, created_at: clock - 11 * MINUTE, updated_at: clock - 11 * MINUTE, expires_at: clock + DAY });
+    harness.insert("cloud_launch_messages", { launch_id: "l-1", message_id: "lm1", user_id: OWNER, seq: 1, text: "Fix the footer.", state: "delivered", created_at: clock - 11 * MINUTE, updated_at: clock - 11 * MINUTE });
+    queueDuringSleep(() => harness.insert("cloud_launch_messages", { launch_id: "l-1", message_id: "lm2", user_id: OWNER, seq: 2, text: "And the header.", state: "queued", created_at: clock, updated_at: clock }));
+    expect((await idleAsk()).status).toBe(200);
+    expect(computer(harness).status).toBe("running");
+    expect(powerRows()).toEqual([
+      { action: "sleep", reason: "idle_request" },
+      { action: "idle_sleep_rewoken", reason: "lm2" },
+      { action: "wake", reason: "idle_sleep_rewoken" },
+    ]);
+  });
+
+  it.each<[string, () => void]>([
+    ["nothing queued", () => {}],
+    ["a message the computer claimed already (waiting for a sign-in)", () => harness.insert("cloud_chat_messages", { user_id: OWNER, machine_key: "key-a", chat_id: "c1", message_id: "m2", instance_id: INSTANCE, via_launch: 0, seq: 1, body_sealed: "sealed", state: "waiting_for_sign_in", claim_id: "claim-claim-claim-1", created_at: clock, updated_at: clock })],
+    ["a message queued 2 minutes ago that it never delivered", () => harness.insert("cloud_chat_messages", { user_id: OWNER, machine_key: "key-a", chat_id: "c1", message_id: "m3", instance_id: INSTANCE, via_launch: 0, seq: 1, body_sealed: "sealed", state: "queued", created_at: clock - 2 * MINUTE, updated_at: clock - 2 * MINUTE })],
+  ])("an idle sleep with %s stays asleep", async (_label, during) => {
+    await readyForMessages();
+    queueDuringSleep(during);
+    expect((await idleAsk()).status).toBe(200);
+    expect(computer(harness).status).toBe("sleeping");
+    expect(powerRows()).toEqual([{ action: "sleep", reason: "idle_request" }]);
+    expect(providerCalls(harness, /POST .*\/start$/)).toHaveLength(0);
+  });
+
   it("a computer with no boot report yet keeps a message (not known yet) and wakes; a report without chat_queue then fails it with the update's words", async () => {
     seedAccount(harness, OWNER);
     seedComputer(harness, { machine_key: "key-a", status: "sleeping", awake_since: null });
@@ -8769,6 +8838,35 @@ describe("Pricing v3's ad price", () => {
       expect(session.state).toBe("ended");
       expect(harness.rows("select action, reason from cloud_power_log where instance_id = ? order by id", MAC)).toEqual([
         { action: "idle_refused_busy", reason: "launch" }, { action: "idle_refused_busy", reason: "launch" }, { action: "stop", reason: "idle_request" },
+      ]);
+    });
+
+    // A message queued while a Mac's idle stop goes through: the stop saves its drive, so the server's start again is a
+    // new session NoMac holds until the save is done (the tick starts it then), and the new session's brain drains the
+    // queue at its start. Nothing is sent to the stopping Mac.
+    it("a message queued while a Mac's idle stop goes through starts it again once, held until its drive is saved", async () => {
+      seedMac();
+      harness.insert("cloud_settings", { key: "mac_template_drive", value: "adem:template", updated_at: t0 });
+      const nomac = globalThis.fetch;
+      const calls: string[] = [];
+      vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input instanceof Request ? input.url : input);
+        const call = `${init?.method ?? "GET"} ${url.replace("https://nomac.app/api/v1", "")}`;
+        if (url.startsWith("https://nomac.app/")) calls.push(call);
+        if (call === "POST /mac/sessions") return new Response(JSON.stringify({ error: { code: "drive_saving", message: "The drive is still saving." } }), { status: 409 });
+        const answer = await nomac(input, init);
+        if (call === "DELETE /mac/sessions/ses_mac?confirm=true") {
+          harness.insert("cloud_chat_messages", { user_id: OWNER, machine_key: "mk-mac", chat_id: "c1", message_id: "m-mac", instance_id: MAC, via_launch: 0, seq: 1, body_sealed: "sealed", state: "queued", created_at: clock, updated_at: clock });
+        }
+        return answer;
+      });
+      expect((await harness.send(OWNER, "POST", `/cloud/instances/${MAC}/idle`)).status).toBe(200);
+      expect(session.state).toBe("ended");
+      expect(calls.filter((call) => call === "POST /mac/sessions")).toHaveLength(1);
+      expect(calls.some((call) => call.includes("/jobs"))).toBe(false);
+      expect(computer(harness, MAC)).toMatchObject({ status: "starting", mac_state: "queued" });
+      expect(harness.rows("select action, reason from cloud_power_log where instance_id = ? and action in ('stop', 'idle_sleep_rewoken') order by id", MAC)).toEqual([
+        { action: "stop", reason: "idle_request" }, { action: "idle_sleep_rewoken", reason: "m-mac" },
       ]);
     });
 

@@ -1179,6 +1179,12 @@ One list, `decideCloudBusy` (`cloudKeepAwake.ts`); unknown is busy.
   wake, a message, a queued message) starts the count again; a launch's own
   stage reports never do. The brain reads the refusal as a wake and asks again
   after its whole idle wait.
+  A message queued while the provider puts the computer to sleep meets its
+  freeze, so the server wakes it again once that sleep is done
+  (`idle_sleep_rewoken` power log row with the message id, then a `wake`):
+  once a message, and only for one that came in the minute before the ask or
+  during it. A Mac's rewake is a new session that waits for the stop's drive
+  save; its brain drains the queue at its start.
   The person's Sleep, the server's own sleeps and stops, and a delete never
   wait.
 - **The person's Sleep** runs `prepare-stop --timeout 20 --for-sleep` (stop turns,
