@@ -25,6 +25,7 @@ import {
 import { ROW_ID, UNREADABLE_REQUEST_MESSAGE, UUID_PATTERN, badRequest, clippedText, fail, json, knowsPricingV3, readJson, shortString } from "./http";
 import { addLaunchMessage, cancelLaunchMessageStatement, LAUNCH_MESSAGE_ID, launchMessageOf } from "./launchMessages";
 import { activeContinueLaunch, githubOriginOf, parseAttachments, parseSignIn, recordOf, type LaunchRow, type ParsedLaunchRequest } from "./launches";
+import { cloneOriginOf } from "./repositoryAddresses";
 import { draftsFull, insertDraft, r2KeyOf } from "./launchFiles";
 import { cloudSizeForTier, type CloudSize } from "./plans";
 import { macReaches } from "./macSwitch";
@@ -263,6 +264,8 @@ export type ChatWake = {
   wakeAndDrain: (computer: ComputerRow) => Promise<void>;
   /** A launch that continues the chat on a new computer (`startServerLaunch` with the router's deps). */
   startLaunch: (parsed: ParsedLaunchRequest) => Promise<Response>;
+  /** The launch's own cancel (`cancelServerLaunch`): a cancel of the message that started it. */
+  cancelLaunch: (launchId: string) => Promise<Response>;
 };
 
 export type ChatMessageDeps = {
@@ -448,7 +451,7 @@ export async function routeChatMessages(
   }
   const messageId = rest[0]!;
   if (rest.length !== 1 || !LAUNCH_MESSAGE_ID.test(messageId)) return notFound();
-  if (request.method === "DELETE") return await handleCancel(env, userId, machineKey, chatId, messageId, deps.now);
+  if (request.method === "DELETE") return await handleCancel(env, userId, machineKey, chatId, messageId, deps);
   return notFound();
 }
 
@@ -758,7 +761,7 @@ async function sendThroughLaunch(env: CloudEnv, keys: UserKeys, userId: string, 
   const provider = input.provider ?? facts.provider;
   // A CLI needs no model: the computer restores it from its capsule with its own settings, or starts it fresh.
   const modelId = input.modelId ?? facts.model ?? (chat.kind === "cli" ? "" : null);
-  const origin = githubOriginOf(lane.projectOrigin ?? chat.project_key);
+  const origin = await cloneOriginOf(env.DB, userId, githubOriginOf(lane.projectOrigin ?? chat.project_key));
   if (!provider || modelId == null || !origin) {
     return gone(chat.kind === "cli"
       ? "This CLI's computer is gone and DAEX can't tell which CLI or repository it used. Start a new CLI in the lane."
@@ -847,7 +850,8 @@ async function laneFactsForChat(env: CloudEnv, userId: string, chat: QueueTarget
   return { laneName: former?.lane_name ?? null, projectOrigin: former?.lane_project_origin ?? null, branch: former?.lane_branch ?? null, mac: former?.type === "mac", size: former ?? null };
 }
 
-async function handleCancel(env: CloudEnv, userId: string, machineKey: string, chatId: string, messageId: string, now: number): Promise<Response> {
+async function handleCancel(env: CloudEnv, userId: string, machineKey: string, chatId: string, messageId: string, deps: ChatMessageDeps): Promise<Response> {
+  const { now } = deps;
   const chat = await resolveTarget(env, userId, machineKey, chatId);
   if (!chat) return notFound();
   const row = await readRow(env, userId, chat.machine_key, chat.chat_id, messageId);
@@ -856,7 +860,18 @@ async function handleCancel(env: CloudEnv, userId: string, machineKey: string, c
   if (!keys) return unavailable();
   if (row.via_launch && row.launch_id) {
     const result = await cancelLaunchMessageStatement(env, row.launch_id, messageId, now).run();
-    if ((result.meta?.changes ?? 0) !== 1) return fail("message_taken", "This message is already on its way to the chat.", 409);
+    if ((result.meta?.changes ?? 0) !== 1) {
+      // The message that started the launch (a continue on a new computer) is sent by the launch itself:
+      // until the agent starts, its cancel is the launch's cancel, and the launch's rules decide about its computer.
+      const first = await env.DB.prepare("select 1 as first from cloud_launch_messages where launch_id = ? and message_id = ? and seq = 1 and state = 'queued'")
+        .bind(row.launch_id, messageId).first();
+      if (!first || !deps.wake) return fail("message_taken", "This message is already on its way to the chat.", 409);
+      const cancelled = await deps.wake.cancelLaunch(row.launch_id);
+      if (cancelled.status === 409) return fail("message_taken", "This message is already on its way to the chat.", 409);
+      if (cancelled.status !== 200) return cancelled;
+      await env.DB.prepare("update cloud_launch_messages set state = 'failed', error = 'Cancelled.', updated_at = ? where launch_id = ? and message_id = ? and seq = 1 and state = 'queued'")
+        .bind(now, row.launch_id, messageId).run();
+    }
   } else {
     const result = await env.DB.prepare(`
       update cloud_chat_messages set state = 'cancelled', updated_at = ? where user_id = ? and machine_key = ? and chat_id = ? and message_id = ? and state = 'queued'

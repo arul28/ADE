@@ -545,9 +545,30 @@ final class CloudPaneStore: ObservableObject {
   /// goes, the lane and its chats stay. It takes minutes.
   func freeComputer(_ machine: CloudPhoneMachine) async {
     let name = machine.displayName
-    await act(on: machine, title: "Freed \(name)'s computer", failureTitle: "Kept \(name)'s computer", gone: true) { client in
+    let worked = await act(on: machine, title: "Freed \(name)'s computer", failureTitle: "Kept \(name)'s computer", gone: true) { client in
       await client.freeLane(instanceId: machine.instanceId)
     }
+    if worked { freeFailed.remove(machine.instanceId) } else { freeFailed.insert(machine.instanceId) }
+  }
+
+  /// Computers whose free (push the work, then delete) failed this run: their
+  /// page offers the plain delete, so a computer that can't push (a Mac that
+  /// can't tell whether its agent works) can still go.
+  @Published private(set) var freeFailed: Set<String> = []
+
+  /// "Delete anyway" after a failed free: an account delete by the
+  /// computer's id. It never wakes the computer and pushes nothing; the lane
+  /// and its chats stay (the server takes the lane's branch from its row).
+  func deleteWithoutSaving(_ machine: CloudPhoneMachine) async {
+    let what = machine.isMac ? "the Mac of \(machine.displayName)" : "\(machine.displayName)'s computer"
+    let next = machine.isMac ? "Your next message starts a new Mac." : "Your next message makes a new computer."
+    let worked = await act(on: machine, title: "Deleted \(what)", gone: true) { client in
+      guard try await client.deleteInstanceConfirmed(machine.instanceId, keepLane: machine.lane != nil) else {
+        return CloudComputerOutcome(ok: false, message: "\(Brand.cloudName) took the delete but hasn't finished it yet. Check again in a minute; if it is still there, delete it again.")
+      }
+      return CloudComputerOutcome(ok: true, message: machine.lane != nil ? "The lane and its chats stay. \(next)" : "")
+    }
+    if worked { freeFailed.remove(machine.instanceId) }
   }
 
   /// A size of the same kind, now: the computer restarts on it.
@@ -604,15 +625,16 @@ final class CloudPaneStore: ObservableObject {
   /// the server's sentence in `actionError` (and a toast with `failureTitle`).
   /// `gone`: the computer is deleted after it worked, so its pages close and
   /// the phone's own list reads again. The page reads again after.
+  @discardableResult
   private func act(
     on machine: CloudPhoneMachine,
     title: String? = nil,
     failureTitle: String? = nil,
     gone: Bool = false,
     _ body: (CloudServerClient) async throws -> CloudComputerOutcome?
-  ) async {
+  ) async -> Bool {
     let instanceId = machine.instanceId
-    guard !busy.contains(instanceId) else { return }
+    guard !busy.contains(instanceId) else { return false }
     busy.insert(instanceId)
     actionError = nil
     var background = UIBackgroundTaskIdentifier.invalid
@@ -649,6 +671,7 @@ final class CloudPaneStore: ObservableObject {
       UIApplication.shared.endBackgroundTask(background)
       background = .invalid
     }
+    return worked
   }
 
   // MARK: Moves to the other kind

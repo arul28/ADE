@@ -366,7 +366,8 @@ export function createCloudProvider(apiKey: string, fetcher: typeof fetch = fetc
       return statusOf(await api("POST", instancePath(id, "sleep"), undefined, LIFECYCLE_TIMEOUT_MS), "sleeping");
     },
 
-    async startInstance(id: string): Promise<string> {
+    /** `_reason`: why it starts, for a computer whose provider writes its own status (a Mac, `computerProvider.ts`). */
+    async startInstance(id: string, _reason?: string): Promise<string> {
       return statusOf(await api("POST", instancePath(id, "start"), undefined, LIFECYCLE_TIMEOUT_MS), "running");
     },
 

@@ -587,6 +587,35 @@ function prefixJoinsAtResentToolCall(
 }
 
 /**
+ * The snapshot shows a row the held list never had before the first row both
+ * share: the held prefix ends at a gap. A tool call or result counts as held
+ * when the held list has its logical item, since the live merge keeps one row
+ * for a call the provider sent twice.
+ */
+function snapshotShowsGapBeforeOverlap(
+  snapshot: readonly AgentChatEventEnvelope[],
+  existing: readonly AgentChatEventEnvelope[],
+  firstOverlapIndex: number,
+  identityKey: AgentChatEventIdentity,
+  existingIndexByKey: ReadonlyMap<string, number>,
+): boolean {
+  const overlapKey = identityKey(existing[firstOverlapIndex]!);
+  let heldToolKeys: Set<string> | null = null;
+  for (const entry of snapshot) {
+    const key = identityKey(entry);
+    if (key === overlapKey) return false;
+    if (existingIndexByKey.has(key)) continue;
+    const toolKey = logicalToolItemKey(entry);
+    if (toolKey !== null) {
+      heldToolKeys ??= new Set(existing.map(logicalToolItemKey).filter((value): value is string => value !== null));
+      if (heldToolKeys.has(toolKey)) continue;
+    }
+    return true;
+  }
+  return false;
+}
+
+/**
  * Reconcile an authoritative ordered history snapshot with an already-rendered
  * window without disturbing either side's physical row order.
  *
@@ -665,16 +694,30 @@ export function mergeAgentChatHistorySnapshot(
   // (a stale cached view that then took live events) ends at a hole. Keeping
   // it would pin that hole, and every agent whose result fell in it would
   // read "running" forever.
+  //
+  // "Reaches into the span" alone is not proof: after a stretch the pane
+  // missed, the first live row it took can be a tool call the live merge
+  // already folded with its resend, so it matches no snapshot row while its
+  // time sits inside the snapshot. The snapshot then shows rows the pane never
+  // had before the first row both share, and the prefix ends at that gap.
   const snapshotHead = snapshot[0]!;
   const prefixJoinsSnapshot = firstOverlapIndex > 0 && (
     existingIndexByKey.has(identityKey(snapshotHead))
-    || isAtOrAfter(existing[firstOverlapIndex - 1]!, snapshotHead)
+    || (
+      isAtOrAfter(existing[firstOverlapIndex - 1]!, snapshotHead)
+      && !snapshotShowsGapBeforeOverlap(snapshot, existing, firstOverlapIndex, identityKey, existingIndexByKey)
+    )
     || prefixJoinsAtResentToolCall(existing, firstOverlapIndex, snapshotHead)
   );
+  // Scrollback is what sorts at or before the snapshot head. A held row after
+  // the head sits in the range the snapshot owns: put ahead of the snapshot it
+  // would show a later turn above earlier ones (and a person's message under
+  // the reply to it). One that arrived during the read comes back through the
+  // arrival watermark below, in time order.
   const olderPrefix = prefixJoinsSnapshot
     ? existing
       .slice(0, firstOverlapIndex)
-      .filter((entry) => !snapshotKeys.has(identityKey(entry)))
+      .filter((entry) => !snapshotKeys.has(identityKey(entry)) && !isAfter(entry, snapshotHead))
     : [];
   const baseMerged = olderPrefix.length || liveTail.length
     ? [...olderPrefix, ...normalizedSnapshot, ...liveTail]

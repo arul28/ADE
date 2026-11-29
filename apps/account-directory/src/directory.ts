@@ -555,11 +555,11 @@ async function duplicateMachinesForDevice(
   return (await env.DB.prepare(`
     select machine_key, custom_name
       from machines
-     where user_id = ?
-       and machine_key <> ?
-       and (device_id = ? or hardware_id = ?)
+     where user_id = ?1
+       and machine_key <> ?2
+       and (device_id = ?3 or (hardware_id = ?4 and ${hardwareMatchNotCloudSql("?2")}))
      order by last_seen_at asc
-     limit ?
+     limit ?5
   `).bind(
     args.userId,
     args.machineKey,
@@ -568,6 +568,20 @@ async function duplicateMachinesForDevice(
     MAX_SUPERSEDED_MACHINES,
   ).all<{ machine_key: string; custom_name: string | null }>()).results ?? [];
 }
+
+/**
+ * A hardware anchor never folds a DAEX Cloud computer's row, nor lets one fold
+ * another row: cloud computers are copies of one image, so the platform id
+ * under the anchor can be the same on all of them (a Mac VM cloned with its
+ * machine identifier), and two live computers of one account would take turns
+ * deleting each other's row. A cloud computer's own brain sends no anchor; this
+ * covers the brains already out. Its device id still matches (a drive it kept).
+ * `registering`: the placeholder of the registering machine's key; reads `machines.machine_key`.
+ */
+const hardwareMatchNotCloudSql = (registering: string): string => `not exists (
+  select 1 from cloud_computers c
+   where c.user_id = machines.user_id and c.deleted_at is null and c.machine_key in (machines.machine_key, ${registering})
+)`;
 
 /**
  * The machine's revocation and the account's deletion in one read: the
@@ -1028,8 +1042,8 @@ async function supersedePhantomDuplicates(
     ...duplicates.map((row) =>
       env.DB.prepare(`
         delete from machines
-         where user_id = ? and machine_key = ? and (device_id = ? or hardware_id = ?)
-      `).bind(userId, row.machine_key, matchDeviceId, matchHardwareId)
+         where user_id = ?1 and machine_key = ?2 and (device_id = ?3 or (hardware_id = ?4 and ${hardwareMatchNotCloudSql("?5")}))
+      `).bind(userId, row.machine_key, matchDeviceId, matchHardwareId, input.machineKey)
     ),
   ]);
   return duplicates.map((row) => row.machine_key);

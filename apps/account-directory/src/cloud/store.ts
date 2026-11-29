@@ -1,5 +1,5 @@
 import * as Sentry from "@sentry/cloudflare";
-import { PHONE_CREDIT_MILLI_AT_SQL } from "./credits";
+import { phoneCreditMilliAtSql } from "./credits";
 import type { CallerTokenEnv } from "../callerToken";
 import { cloudflareTransientKindOfText } from "../cloudflareTransient";
 import { CLOUD_INTEGRATION_REQUESTS_PER_MINUTE, CLOUD_LAUNCH_JOIN_TTL_MS, type CloudExtraDiskState, type CloudHoursState, type CloudInstance, type CloudPlanId } from "./contract";
@@ -412,6 +412,8 @@ const REQUESTS_PER_MINUTE = {
   settings: 120,
   /** Sponsored cards and the Index (`gravity.ts`): a few per finished reply and open chat; this stops a loop. */
   sponsored: 30,
+  /** A brain's report of which chat drove a phone (`POST /cloud/phone/chat`): once per pair, so this only stops a loop. */
+  phone_chat: 60,
   /** Pricing v3's message proofs (`/cloud/sponsored/sent`, `adProof.ts`): one per message a person sends, on every device. */
   sponsored_sent: 60,
   /**
@@ -825,9 +827,12 @@ function liveMilli(computer: Pick<ComputerRow, "awake_since" | "multiplier_milli
 }
 
 /** The power action a status change reads as, or null when it is not one. */
-function powerAction(previous: string, next: string): "wake" | "sleep" | "stop" | "start" | null {
+function powerAction(previous: string, next: string): "wake" | "sleep" | "stop" | "start" | "starting" | null {
   if (next === "sleeping") return "sleep";
   if (next === "stopped") return "stop";
+  // A start that is on its way (a Mac in its provider's line or held by DAEX) is logged when it is asked, with who
+  // asked; its `start` (the one the counts and the idle clock read) comes when it runs.
+  if (next === "starting" && isRestingStatus(previous)) return "starting";
   if (isMeteredStatus(next) && !isMeteredStatus(previous)) {
     return previous === "sleeping" || previous === "waking" ? "wake" : "start";
   }
@@ -1770,18 +1775,19 @@ async function startFreshPeriod(
   // (`phoneCreditStatements` counts a phone only in the period it started). Held to the period read, so
   // two racing rolls add them once; the phones' marks only grow.
   const phonePeriod = [account.user_id, account.period_start] as const;
+  const phoneMilliAt = phoneCreditMilliAtSql(now);
   statements.push(env.DB.prepare(`
     update cloud_accounts set used_milli = used_milli + coalesce((
-      select sum(max(0, ${PHONE_CREDIT_MILLI_AT_SQL} - credited_milli)) from cloud_phones
+      select sum(max(0, ${phoneMilliAt} - credited_milli)) from cloud_phones
       where user_id = ? and state = 'live' and credits = 1 and created_at >= ?
     ), 0)
     where user_id = ? and period_start = ?
-  `).bind(now, now, ...phonePeriod, ...phonePeriod));
+  `).bind(...phonePeriod, ...phonePeriod));
   statements.push(env.DB.prepare(`
-    update cloud_phones set credited_milli = max(credited_milli, ${PHONE_CREDIT_MILLI_AT_SQL})
+    update cloud_phones set credited_milli = max(credited_milli, ${phoneMilliAt})
     where user_id = ? and state = 'live' and credits = 1 and created_at >= ?
       and exists (select 1 from cloud_accounts where user_id = ? and period_start = ?)
-  `).bind(now, now, ...phonePeriod, ...phonePeriod));
+  `).bind(...phonePeriod, ...phonePeriod));
   // After the settles above, before `used_milli` resets below; both columns read the row as it was.
   statements.push(env.DB.prepare(`
     update cloud_accounts set earned_used_milli = earned_used_milli + ${EARNED_DRAW_SQL}
@@ -1798,6 +1804,11 @@ async function startFreshPeriod(
     where user_id = ?${options.heldToPeriod ? " and period_start = ?" : ""}
   `).bind(next.plan, ...(next.included === "free" ? [] : [next.included]), next.start, next.end, restored, now, account.user_id,
     ...(options.heldToPeriod ? [account.period_start] : [])));
+  // The links of chats to phones before the new period (`cloud_phone_chats`): `chatUse` reads the current one only.
+  statements.push(env.DB.prepare(`
+    delete from cloud_phone_chats where user_id = ?
+      and phone_id in (select phone_id from cloud_phones where user_id = ? and created_at < ?)
+  `).bind(account.user_id, account.user_id, next.start));
   // One batch: a retry decides from these columns, so half of a change could never be finished.
   await env.DB.batch([...statements, ...alongside]);
   if (options.heldToPeriod) {

@@ -345,8 +345,8 @@ Medium-hour; the person sees credits.
 
 - **Sizes** (`catalog.sizes`): Small (2 vCPU / 4 GB, uses no credits, disk ≤12
   GB), Medium (4/8, 1×, 20 GB), Large (4/8 full, 2.5×, 50 GB), X-Large (4/16
-  full, 4×, 100 GB). The DAEX Cloud iPhone draws one credit a minute
-  (`credits.ts`, `phones.ts`). Pricing v3 changes the shown scale and these
+  full, 4×, 100 GB). The DAEX Cloud iPhone draws one credit a minute,
+  charged by the second (`credits.ts`, `phones.ts`); the Mac stays by the whole minute. Pricing v3 changes the shown scale and these
   rates: [the ad price](#the-ad-price-pricing-v3-behind-a-switch).
 - **Disk is per computer** up to its size's `diskMaxGb` (`disk_limit`,
   `tier_limit`); no extra disk is sold.

@@ -5,6 +5,7 @@ import {
 } from "../../../desktop/src/shared/cloudMentionSnapshot";
 import { CLOUD_PATHS } from "./contract";
 import { ROW_ID, UNREADABLE_REQUEST_MESSAGE, fail, json } from "./http";
+import { projectKeysOf } from "./repositoryAddresses";
 import { openText, sealText, userKeys } from "./seal";
 import { callingComputer, readCappedJson, segmentsAfter } from "./sessionCopies";
 import { logCloud, reportCloudFailure, type CloudEnv } from "./store";
@@ -119,14 +120,17 @@ async function handlePut(request: Request, env: CloudEnv, userId: string, namedM
 async function handleGet(url: URL, env: CloudEnv, userId: string, namedMachineKey: string, now: number): Promise<Response> {
   const projectKey = projectKeyOf(url.searchParams.get("project"));
   if (!projectKey) return notFound();
-  const row = await env.DB.prepare("select machine_key, sealed, saved_at from cloud_mention_snapshots where user_id = ? and machine_key = ? and project_key = ?")
-    .bind(userId, namedMachineKey, projectKey).first<SnapshotRow>();
+  // The computer saved its menu under the address it reads: any address of the repository finds it, the newest first.
+  const row = await env.DB.prepare(`
+    select machine_key, project_key, sealed, saved_at from cloud_mention_snapshots
+     where user_id = ? and machine_key = ? and project_key in (select value from json_each(?)) order by saved_at desc limit 1
+  `).bind(userId, namedMachineKey, JSON.stringify(await projectKeysOf(env.DB, userId, projectKey))).first<SnapshotRow & { project_key: string }>();
   if (!row) return notFound();
   const since = Number(url.searchParams.get("since"));
   if (Number.isFinite(since) && since === row.saved_at) return json({ unchanged: true, savedAt: row.saved_at });
   const keys = await userKeys(env, userId, now);
   if (!keys) return unavailable();
-  let snapshot = await openSnapshot(keys.aes, userId, row.machine_key, projectKey, row.sealed);
+  let snapshot = await openSnapshot(keys.aes, userId, row.machine_key, row.project_key, row.sealed);
   if (!snapshot) {
     logCloud("cloud.mention_snapshot_unreadable", { userId, machineKey: row.machine_key });
     return fail("snapshot_unreadable", "This saved menu can't be read right now.", 503);

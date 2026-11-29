@@ -69,7 +69,8 @@ export type DashLane = {
    * Null without Pricing v3 (the size's rate shows instead) and for a lane
    * with no computer.
    */
-  price: { text: string; reason: string | null } | null;
+  /** `full`: it has the full price now (its reason reads as a warning); false for the ad price or a size's two prices. */
+  price: { text: string; reason: string | null; full: boolean } | null;
   /** The disk it holds against the plan (its size), or 0 for a lane without a computer. */
   diskGb: number;
   state: DashLaneState;
@@ -161,11 +162,11 @@ export function dashLanes(input: {
     const listed = cloudComputerPriceOf(input.account, machine.instanceId);
     if (listed && mac) {
       const now = cloudMacPricePerMinute(listed);
-      return { text: cloudPriceNowText(now, view, words, "minute"), reason: cloudFullPriceReasonLine(now, view) };
+      return { text: cloudPriceNowText(now, view, words, "minute"), reason: cloudFullPriceReasonLine(now, view), full: now.now === "full" };
     }
-    if (listed) return { text: cloudPriceNowText(listed, view, words), reason: cloudFullPriceReasonLine(listed, view) };
-    if (mac) return macOffer ? { text: cloudMacRateText(macOffer, words, view), reason: null } : null;
-    return tier ? { text: cloudRateText(cloudTierRatePair(tier), view, words), reason: null } : null;
+    if (listed) return { text: cloudPriceNowText(listed, view, words), reason: cloudFullPriceReasonLine(listed, view), full: listed.now === "full" };
+    if (mac) return macOffer ? { text: cloudMacRateText(macOffer, words, view), reason: null, full: false } : null;
+    return tier ? { text: cloudRateText(cloudTierRatePair(tier), view, words), reason: null, full: false } : null;
   };
   // Every computer the account pays for: a lane's own, and one that holds no lane.
   const withComputer = input.machines

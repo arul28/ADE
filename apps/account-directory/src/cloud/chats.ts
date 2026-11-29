@@ -22,6 +22,7 @@ import {
   cloudLaneColorOf,
 } from "./contract";
 import { ROW_ID, UNREADABLE_REQUEST_MESSAGE, fail, json, pageCursorOf, pageCursorSql, readJson } from "./http";
+import { inList, projectKeysOf } from "./repositoryAddresses";
 import { lastLaneSizeIds } from "./lanesWithoutComputer";
 import { macReaches } from "./macSwitch";
 import { rewardAfterCloudChat } from "./referrals";
@@ -698,8 +699,10 @@ export async function listSavedChats(
     binds.push(filter.lane);
   }
   if (filter.project) {
-    where.push("project_key = ?");
-    binds.push(filter.project);
+    // Every address of the repository: chats saved before a rename, or on a machine that reads the other name.
+    const project = inList("project_key", await projectKeysOf(env.DB, userId, filter.project));
+    where.push(project.sql);
+    binds.push(project.bind);
   }
   if (cursor) {
     where.push(cursor.sql);

@@ -1,8 +1,8 @@
-import { accountRepoScopeKey } from "../../../desktop/src/shared/accountSettingsScope";
 import { CTO_ACCOUNT_COPY_VAULT_KEY, CTO_ACCOUNT_COPY_VAULT_KIND } from "../../../desktop/src/shared/ctoAccountCopy";
 import { CLOUD_CTO_TAIL_MAX_CHARS, type CloudCtoCopy, type CloudCtoCopySummary } from "./contract";
 import { readVaultItem, readVaultScope, relayFetch, type RelayEnv, type VaultRecord } from "./accountVault";
 import { fail, json } from "./http";
+import { connectionScopesOf } from "./repositoryAddresses";
 import { logCloud } from "./store";
 
 /**
@@ -114,25 +114,29 @@ export async function decodeCtoCopy(raw: string | null): Promise<CloudCtoCopy | 
   };
 }
 
-export async function routeCtoCopy(request: Request, url: URL, env: RelayEnv): Promise<Response> {
+export async function routeCtoCopy(request: Request, url: URL, env: RelayEnv, userId: string): Promise<Response> {
   if (request.method !== "GET") return fail("not_found", "DAEX Cloud has no such route.", 404);
   const authorization = request.headers.get("authorization");
   if (!authorization) return fail("unauthorized", "Sign in to DAEX to use DAEX Cloud.", 401);
   if (!relayFetch(env)) return fail("unavailable", "DAEX can't reach your CTO's copy right now. Try again soon.", 503);
-  const scope = accountRepoScopeKey(url.searchParams.get("origin"));
-  if (!scope) return fail("bad_request", "That isn't a repository DAEX can name.", 400);
+  // The repository's current address also reads the copy saved under an older one (`connectionScopesOf`).
+  const scopes = await connectionScopesOf(env.DB, userId, url.searchParams.get("origin"));
+  if (!scopes) return fail("bad_request", "That isn't a repository DAEX can name.", 400);
 
-  const ref = { scope, kind: CTO_ACCOUNT_COPY_VAULT_KIND, key: CTO_ACCOUNT_COPY_VAULT_KEY };
-  let stored: VaultRecord | null;
-  const read = await readVaultItem(env, authorization, ref);
-  if (read.ok) {
-    stored = read.value;
-  } else if (read.reason === "no_route") {
-    const rows = await readVaultScope(env, authorization, scope, LEGACY_PAGES, { partial: true });
-    if (!rows) return fail("unavailable", "DAEX can't reach your CTO's copy right now. Try again soon.", 503);
-    stored = rows.find((row) => row.kind === ref.kind && row.key === ref.key && !row.deleted) ?? null;
-  } else {
-    return fail("unavailable", "DAEX can't reach your CTO's copy right now. Try again soon.", 503);
+  let stored: VaultRecord | null = null;
+  for (const scope of scopes) {
+    const ref = { scope, kind: CTO_ACCOUNT_COPY_VAULT_KIND, key: CTO_ACCOUNT_COPY_VAULT_KEY };
+    const read = await readVaultItem(env, authorization, ref);
+    if (read.ok) {
+      stored = read.value;
+    } else if (read.reason === "no_route") {
+      const rows = await readVaultScope(env, authorization, scope, LEGACY_PAGES, { partial: true });
+      if (!rows) return fail("unavailable", "DAEX can't reach your CTO's copy right now. Try again soon.", 503);
+      stored = rows.find((row) => row.kind === ref.kind && row.key === ref.key && !row.deleted) ?? null;
+    } else {
+      return fail("unavailable", "DAEX can't reach your CTO's copy right now. Try again soon.", 503);
+    }
+    if (stored) break;
   }
   if (!stored) return json({ available: false, copy: null } satisfies CloudCtoCopySummary);
   const copy = await decodeCtoCopy(stored.value);
