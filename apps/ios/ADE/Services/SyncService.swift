@@ -6140,7 +6140,8 @@ final class SyncService: ObservableObject {
       // otherwise its chats render blank until a manual reconnect.
       if canSendLiveRequests() {
         let workPhase = domainStatuses[.work]?.phase
-        if workPhase == .failed || workPhase == .disconnected {
+        let waitingForData = SyncHydrationMessaging.isWait(domainStatuses[.work]?.lastError)
+        if workPhase == .failed || workPhase == .disconnected || waitingForData {
           startInitialHydrationTask(for: connectionGeneration)
         }
       }
@@ -27571,7 +27572,10 @@ final class SyncService: ObservableObject {
     basedOn current: SyncDomainStatus?
   ) -> SyncDomainStatus {
     var next = current ?? .disconnected
-    next.phase = phase
+    // "Waiting for the machine to sync project data" is a wait, not a
+    // failure: the project or its rows have not arrived yet. The tab shows
+    // its waiting state; "Couldn't load" is kept for a real failure.
+    next.phase = phase == .failed && SyncHydrationMessaging.isWait(error) ? .syncingInitialData : phase
     next.lastError = error
     if phase == .ready {
       next.lastHydratedAt = Date()
