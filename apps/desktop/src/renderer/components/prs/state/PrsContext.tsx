@@ -31,6 +31,8 @@ import { plainErrorText } from "../../../lib/plainError";
 import { BRAND } from "../../../../shared/brand";
 import { isFreshSince } from "../../../lib/parkedFreshness";
 import { useGatedReadEffect } from "../../app/pageReadGate";
+import { isReadStillOwned } from "../../../state/accountOwnedCaches";
+import { accountReadStamp } from "../../../state/accountScopedStorage";
 
 type PrRefreshArgs = { prId?: string; prIds?: string[] };
 
@@ -449,13 +451,20 @@ function PrsReaderProvider({
   );
   const prsSnapshotWarmKey = prsSnapshotWarmIds.join("|");
   // Warmed again when the list or the machine changes, and on a show the
-  // page's read gate says is due (see `pageReadGate.tsx`).
-  useGatedReadEffect(() => {
+  // page's read gate says is due (see `pageReadGate.tsx`). Parked part way,
+  // the warm stops between batches and the next show carries on from there.
+  const snapshotWarmProgressRef = React.useRef<{ key: string; done: Set<string> } | null>(null);
+  useGatedReadEffect((read) => {
     const warmPin = pinRef.current;
     if (!warmPin || prsSnapshotWarmIds.length === 0 || typeof window.ade.prs.listSnapshots !== "function") {
       return undefined;
     }
     let cancelled = false;
+    const progressKey = `${pinKey ?? ""}\u0000${prsSnapshotWarmKey}`;
+    const progress = snapshotWarmProgressRef.current?.key === progressKey
+      ? snapshotWarmProgressRef.current
+      : { key: progressKey, done: new Set<string>() };
+    snapshotWarmProgressRef.current = progress;
     const batches: string[][] = [];
     for (let index = 0; index < prsSnapshotWarmIds.length; index += PR_SNAPSHOT_WARM_BATCH) {
       batches.push(prsSnapshotWarmIds.slice(index, index + PR_SNAPSHOT_WARM_BATCH));
@@ -463,15 +472,23 @@ function PrsReaderProvider({
     void (async () => {
       for (const prIds of batches) {
         if (cancelled) return;
+        // Warmed before this page was parked: the resumed pass skips it.
+        if (prIds.every((id) => progress.done.has(id))) continue;
+        if (!read.stillShown()) return;
+        // Another machine's snapshots belong to the account they were read under.
+        const account = accountReadStamp();
         try {
           const snapshots = await window.ade.prs.listSnapshots({ prIds }, warmPin);
-          if (cancelled) return;
+          if (cancelled || !isReadStillOwned(warmPin.key, account)) return;
           const linkedPrIds = new Set(prsRef.current.map((pr) => pr.id));
           mergeDetailSnapshots(snapshots.filter((snapshot) => linkedPrIds.has(snapshot.prId)));
+          for (const id of prIds) progress.done.add(id);
         } catch {
           // A failed batch leaves those PRs to load on open.
         }
       }
+      // A whole pass: the next run (a later due show) warms every batch again.
+      if (!cancelled && snapshotWarmProgressRef.current === progress) snapshotWarmProgressRef.current = null;
     })();
     return () => {
       cancelled = true;

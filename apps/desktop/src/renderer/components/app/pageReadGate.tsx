@@ -17,9 +17,12 @@ import { ProjectPageShownContext } from "../../lib/projectPageShown";
  *   effect ran and stood down) runs on the next show whatever the time;
  * - mounted parked: nothing was read yet, so the first show reads.
  *
- * A read writes itself once with `useGatedReadEffect`. Subscriptions and
- * listeners key on the page's shown state as before: dropped while parked,
- * back on show, which reads nothing.
+ * A read writes itself once with `useGatedReadEffect`. A read of several
+ * steps (batches, one call per row) asks `stillShown()` between steps: parked,
+ * it stops there, and the page's next show runs that read again (only it,
+ * whatever the time), so it can carry on from where it stopped. Subscriptions
+ * and listeners key on the page's shown state as before: dropped while
+ * parked, back on show, which reads nothing.
  */
 export type PageReadGate = {
   /** Moves when the page is shown after the fresh window, or after a read stood down while it was parked. */
@@ -28,6 +31,18 @@ export type PageReadGate = {
   readonly shownRef: { readonly current: boolean };
   /** A read effect stood down because the page was parked: the next show runs it. */
   readonly noteSkipped: () => void;
+  /** Hears every show of the page; answers the unsubscribe. */
+  readonly onShown: (listener: () => void) => () => void;
+};
+
+/** What a gated read is handed: whether its page is still on screen, for a read of several steps. */
+export type GatedRead = {
+  /**
+   * Whether the page is on screen now. A read of several steps asks this
+   * between steps and stops when it says false: the read then counts as
+   * stood down, and the page's next show runs it again.
+   */
+  readonly stillShown: () => boolean;
 };
 
 /** Null outside a kept page (the Git pane in Work's tools pane, a test). */
@@ -43,12 +58,15 @@ export function usePageReadGateOwner(shown: boolean): PageReadGate {
   // no `noteSkipped` call of its own for that).
   const skippedRef = useRef(!shown);
   const [epoch, setEpoch] = useState(0);
+  const shownListenersRef = useRef(new Set<() => void>());
 
   useEffect(() => {
     if (!shown) {
       if (parkedAtRef.current == null) parkedAtRef.current = Date.now();
       return;
     }
+    // Reads that stood down part way run again on this show, fresh or not.
+    for (const listener of [...shownListenersRef.current]) listener();
     const parkedAt = parkedAtRef.current;
     parkedAtRef.current = null;
     // Shown with no park before it: the page's first show, whose reads run on mount.
@@ -63,7 +81,14 @@ export function usePageReadGateOwner(shown: boolean): PageReadGate {
     skippedRef.current = true;
   }, []);
 
-  return useMemo(() => ({ epoch, shownRef, noteSkipped }), [epoch, noteSkipped]);
+  const onShown = useCallback((listener: () => void) => {
+    shownListenersRef.current.add(listener);
+    return () => {
+      shownListenersRef.current.delete(listener);
+    };
+  }, []);
+
+  return useMemo(() => ({ epoch, shownRef, noteSkipped, onShown }), [epoch, noteSkipped, onShown]);
 }
 
 /**
@@ -99,9 +124,14 @@ export function usePageReadGate(): PageReadGate | null {
  * `when`: false while there is nothing to read (no lane, no pin). Then the
  * effect neither runs nor counts as a read that stood down, so a quick return
  * to the page does not read once more for it. It runs when `when` turns true.
+ *
+ * Parking does not stop a read already running: one call in flight lands, and
+ * its answer is kept. A read of several steps asks `read.stillShown()` between
+ * steps and stops when parked; the next show runs this effect again (only
+ * this one), and the read can skip the steps it already finished.
  */
 export function useGatedReadEffect(
-  effect: () => void | (() => void),
+  effect: (read: GatedRead) => void | (() => void),
   deps: DependencyList,
   active: boolean = true,
   when: boolean = true,
@@ -114,16 +144,36 @@ export function useGatedReadEffect(
   // Inside a page the gate's epoch is the trigger; outside, the component's `active`.
   const pageEpoch = gate ? gate.epoch : null;
   const fallbackActive = gate ? null : active;
+  // A read that stopped part way because the page was parked runs again on
+  // the next show; nothing else of the page reads for it.
+  const stoodDownRef = useRef(false);
+  const [resumeTick, setResumeTick] = useState(0);
+  const onShown = gate?.onShown ?? null;
+  useEffect(() => {
+    if (!onShown) return undefined;
+    return onShown(() => {
+      if (!stoodDownRef.current) return;
+      stoodDownRef.current = false;
+      setResumeTick((value) => value + 1);
+    });
+  }, [onShown]);
   useEffect(() => {
     // Nothing to read: no read ran, and none stood down.
     if (!when) return undefined;
-    const shown = gate ? gate.shownRef.current && activeRef.current : activeRef.current;
-    if (!shown) {
+    const isShown = () => (gate ? gate.shownRef.current && activeRef.current : activeRef.current);
+    if (!isShown()) {
       gate?.noteSkipped();
       return undefined;
     }
-    return effectRef.current();
+    stoodDownRef.current = false;
+    return effectRef.current({
+      stillShown: () => {
+        const shownNow = isShown();
+        if (!shownNow && gate) stoodDownRef.current = true;
+        return shownNow;
+      },
+    });
     // The caller's `deps` decide when the read runs; `effect` is read from its ref.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [...deps, pageEpoch, fallbackActive, gate, when]);
+  }, [...deps, pageEpoch, fallbackActive, gate, when, resumeTick]);
 }

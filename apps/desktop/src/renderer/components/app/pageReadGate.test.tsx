@@ -1,7 +1,7 @@
 /* @vitest-environment jsdom */
 
 import React from "react";
-import { cleanup, render } from "@testing-library/react";
+import { act, cleanup, render } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ProjectPageScope, useGatedReadEffect } from "./pageReadGate";
 import { PARKED_FRESH_MS } from "../../lib/parkedFreshness";
@@ -78,5 +78,52 @@ describe("kept page read gate", () => {
       if (!state.shown) expect(reads.length).toBe(before);
     }
     expect(reads).toEqual(expected);
+  });
+
+  it("a read of several steps stops when parked; the next show carries it on and reads nothing else", async () => {
+    vi.useFakeTimers({ toFake: ["Date"] });
+    vi.setSystemTime(1_000_000);
+    const steps: number[] = [];
+    const answers: Array<() => void> = [];
+    const reads: string[] = [];
+    function Batches() {
+      useGatedReadEffect((read) => {
+        let cancelled = false;
+        void (async () => {
+          // Carries on from the first step not asked yet.
+          for (let step = steps.length; step < 3; step += 1) {
+            if (cancelled || !read.stillShown()) return;
+            steps.push(step);
+            await new Promise<void>((resolve) => answers.push(resolve));
+          }
+        })();
+        return () => {
+          cancelled = true;
+        };
+      }, []);
+      return null;
+    }
+    let shown = true;
+    const page = () => (
+      <ProjectPageScope shown={shown}>
+        <Batches />
+        <Reader input="one" when reads={reads} />
+      </ProjectPageScope>
+    );
+    const view = render(page());
+    expect(steps).toEqual([0]);
+    shown = false;
+    view.rerender(page());
+    // The step in flight lands while parked; the next one is not asked.
+    await act(async () => answers.shift()!());
+    expect(steps).toEqual([0]);
+    // Back inside the fresh window: only the stopped read runs again.
+    vi.setSystemTime(Date.now() + 1_000);
+    shown = true;
+    await act(async () => {
+      view.rerender(page());
+    });
+    expect(steps).toEqual([0, 1]);
+    expect(reads).toEqual(["one"]);
   });
 });

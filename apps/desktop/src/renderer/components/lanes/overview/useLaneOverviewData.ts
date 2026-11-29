@@ -366,7 +366,7 @@ export function useLaneCommits(
   // Commits whose trailers named no agent (or a host that predates trailers in
   // the commit list): read the full message of only the newest few, one at a
   // time. Older commits fall back to other signals.
-  useGatedReadEffect(() => {
+  useGatedReadEffect((read) => {
     if (!laneId || !lane || !pin) return;
     const pending = selectLaneCommits(commits, lane)
       .slice(0, TRAILER_LOOKUPS)
@@ -376,7 +376,8 @@ export function useLaneCommits(
     const account = accountReadStamp();
     void (async () => {
       for (const commit of pending) {
-        if (cancelled || !isReadStillOwned(pin.key, account)) return;
+        // Parked part way: stop; the next show reads only the commits still unknown.
+        if (cancelled || !isReadStillOwned(pin.key, account) || !read.stillShown()) return;
         const message = await window.ade.git.getCommitMessage({ laneId, commitSha: commit.sha }, pin)
           .catch(() => null);
         if (message == null || !isReadStillOwned(pin.key, account)) continue;

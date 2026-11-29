@@ -106,7 +106,7 @@ import {
   pinReadTicket,
   usePinKeyedCachedState,
 } from "./lanePinKeyedState";
-import { useGatedReadEffect, usePageReadGate } from "../app/pageReadGate";
+import { useGatedReadEffect } from "../app/pageReadGate";
 import { usePageKeydown } from "../app/usePageKeydown";
 import { useAccountOwnedReadEpoch } from "../../state/accountOwnedCaches";
 import { logRendererDebugEvent } from "../../lib/debugLog";
@@ -230,9 +230,6 @@ export function LanesPage({ active = true }: { active?: boolean } = {}) {
   // Shown again inside the shared fresh window after a park, the page repeats
   // no read; longer, its reads run again behind the view (`pageReadGate.tsx`,
   // provided by the kept-page wrapper in `App.tsx`).
-  const pageReadGate = usePageReadGate();
-  const activeRef = useRef(active);
-  activeRef.current = active;
   const appStore = useAppStoreApi();
   const location = useLocation();
   const navigate = useNavigate();
@@ -1035,7 +1032,7 @@ export function LanesPage({ active = true }: { active?: boolean } = {}) {
   // Opportunistically refresh the selected lane's stale linked PRs. Rows in the
   // list only need PR state, which the list read already carries.
   // The fresh-window rule of the page's other reads (see the PR list above).
-  useGatedReadEffect(() => {
+  useGatedReadEffect((read) => {
     const projectRoot = activeProjectRoot;
     if (laneVisiblePrRefreshProjectRootRef.current !== projectRoot) {
       laneVisiblePrRefreshProjectRootRef.current = projectRoot;
@@ -1061,10 +1058,9 @@ export function LanesPage({ active = true }: { active?: boolean } = {}) {
     const pin = tabLanePinRef.current;
     if (!pin) return;
     const timer = window.setTimeout(() => {
-      // Parked inside the debounce: nothing is sent; the next show reads.
-      if (!activeRef.current) {
+      // Parked inside the debounce: nothing is sent; the next show runs this read again.
+      if (!read.stillShown()) {
         for (const prId of prIds) laneVisiblePrRefreshRequestedAtRef.current.delete(prId);
-        pageReadGate?.noteSkipped();
         return;
       }
       const readFor = pinReadTicket(pin.key);
