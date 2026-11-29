@@ -27722,6 +27722,7 @@ extension SyncService {
   func setProductAnalyticsClientEnabled(_ enabled: Bool) async -> Bool {
     let action = "analytics.setClientEnabled"
     guard canSendLiveRequests(), supportsRemoteAction(action) else { return true }
+    let sentOnGeneration = connectionGeneration
     do {
       _ = try await performCommandRequest(
         action: action,
@@ -27730,9 +27731,12 @@ extension SyncService {
       )
       return true
     } catch {
-      if !enabled {
-        // Removing the socket removes the host's peer-scoped consent. A later
-        // reconnect begins fail-closed and reasserts this phone preference.
+      // Removing the socket removes the host's peer-scoped consent. A later
+      // reconnect begins fail-closed and reasserts this phone preference. A
+      // socket already gone (a project switch replaces it right after its
+      // hello) took the consent with it: closing its replacement would cancel
+      // the switch and turn automatic reconnects off.
+      if !enabled, connectionGeneration == sentOnGeneration, canSendLiveRequests() {
         disconnect(clearCredentials: false, suspendAutoReconnect: false)
       }
       return false
