@@ -791,6 +791,30 @@ export function freeWakeStatements(env: CloudDb, computer: ComputerRow, closedAt
     `).bind(computer.instance_id, day, computer.user_id, ms, computer.multiplier_milli, ...guard.binds));
 }
 
+/**
+ * A computer whose delete the person asked for but the provider refused (a
+ * launch's owed delete, `markDeleteOwed` in launches.ts): charged up to `at`,
+ * the delete's moment, then free until its delete closes it, as an update's
+ * window is. A free window it already held (a sign-in wait) stays free. The
+ * free time lands in `free_ms` at the close, so the stretch, the day rows and
+ * the reconcile agree. Empty when nothing is metered.
+ */
+export function deleteOwedMeterStatements(env: CloudDb, computer: ComputerRow, at: number, until: number): D1PreparedStatement[] {
+  if (computer.awake_since == null) return [];
+  const guard = statusGuard(computer);
+  const statements = [
+    ...settleStatements(env, computer, at, guard),
+    ...freeWakeStatements(env, computer, at, guard),
+    // Last: the writes above read the row through the guard.
+    env.DB.prepare(`update cloud_computers set awake_since = ?, free_wake_started_at = ?, free_wake_until = ? where instance_id = ? and ${guard.sql}`)
+      .bind(until, at, until, computer.instance_id, ...guard.binds),
+  ];
+  computer.awake_since = until;
+  computer.free_wake_started_at = at;
+  computer.free_wake_until = until;
+  return statements;
+}
+
 function liveMilli(computer: Pick<ComputerRow, "awake_since" | "multiplier_milli" | "provider">, now: number): number {
   // A running Mac counts its minute so far as whole, as its stop will charge it.
   return computer.awake_since == null ? 0 : hoursMilliFor(stretchChargeEnd(computer, now, false) - computer.awake_since, computer.multiplier_milli);

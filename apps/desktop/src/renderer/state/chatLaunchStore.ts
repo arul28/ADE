@@ -13,7 +13,7 @@ import { chatLaunchErrorMessage, chatLaunchStatusLine, createChatLaunchSnapshot,
 import type { DraftLaunchSnapshot, NewDraftRequestMark } from "../lib/draftLaunchJobs";
 import type { WorkPtyLaunchArgs } from "../components/terminals/cliLaunch";
 import { announceChatLaunchClosed } from "../components/chat/launch/chatLaunchDraftRestore";
-import { showToast } from "../components/app/toast/toastStore";
+import { dismissToast, showToast, updateToast } from "../components/app/toast/toastStore";
 
 /**
  * Renderer mirror of the brain's new-lane launches (`shared/types/chatLaunch.ts`).
@@ -261,6 +261,59 @@ function announceCancelled(snapshots: readonly ChatLaunchSnapshot[]): void {
   }
 }
 
+/**
+ * Cancelled DAEX Cloud launches whose computer isn't deleted yet
+ * (`cloud.computerLeft`): the notice stays until closed, and "Delete it now"
+ * sends the cancel again, which tries the delete at once. `closed`: the person
+ * closed it; it isn't shown again for that launch.
+ */
+const leftNotices = new Map<string, "shown" | "closed">();
+
+const leftNoticeId = (launchId: string) => `cloud-computer-left:${launchId}`;
+
+async function deleteLeftComputerNow(binding: OpenProjectBinding | null, launchId: string): Promise<void> {
+  const id = leftNoticeId(launchId);
+  updateToast(id, { message: "Deleting…" });
+  try {
+    const result = await window.ade.chatLaunch.cancel({ launchId }, binding);
+    if (result?.cloud?.computerLeft) updateToast(id, { message: result.error ?? "It isn't deleted yet." });
+    if (result) applyChatLaunchSnapshot(binding, result);
+  } catch (error) {
+    updateToast(id, { message: error instanceof Error ? error.message : String(error) });
+  }
+}
+
+type LeftChange = { binding: OpenProjectBinding | null; previous: ChatLaunchSnapshot | undefined; next: ChatLaunchSnapshot };
+
+function noticeComputersLeft(changes: readonly LeftChange[]): void {
+  for (const { binding, previous, next } of changes) {
+    if (!next.cloud) continue;
+    const launchId = next.launchId;
+    const id = leftNoticeId(launchId);
+    const state = leftNotices.get(launchId);
+    if (next.phase === "cancelled" && next.cloud.computerLeft === true) {
+      if (state === "closed" || (state === "shown" && previous?.cloud?.computerLeft === true && previous.error === next.error)) continue;
+      leftNotices.set(launchId, "shown");
+      showToast({
+        id,
+        title: "Computer not deleted yet",
+        message: next.error ?? "Its computer isn't deleted yet.",
+        tone: "warning",
+        durationMs: 0,
+        onClose: () => leftNotices.set(launchId, "closed"),
+        actions: [{ label: "Delete it now", keepOpen: true, onClick: () => void deleteLeftComputerNow(binding, launchId) }],
+      });
+      continue;
+    }
+    if (state == null) continue;
+    leftNotices.delete(launchId);
+    if (state === "shown") {
+      dismissToast(id);
+      showToast({ title: "Computer deleted", message: "The cancelled launch's computer is gone.", tone: "success" });
+    }
+  }
+}
+
 /* ── Mutations ──────────────────────────────────────────────────────────── */
 
 function setEntries(mutate: (entries: Record<string, ChatLaunchEntry>) => Record<string, ChatLaunchEntry> | null): void {
@@ -333,11 +386,13 @@ function pendingEndedAtFor(current: ChatLaunchEntry | undefined, merged: ChatLau
 /** Host-authored snapshot (start/retry results, events, list hydration). */
 export function applyChatLaunchSnapshot(binding: OpenProjectBinding | null, snapshot: ChatLaunchSnapshot): void {
   const cancelled: ChatLaunchSnapshot[] = [];
+  const left: LeftChange[] = [];
   setEntries((entries) => {
     const current = entries[snapshot.launchId];
     const merged = mergeEntrySnapshot(current, snapshot);
     if (current?.hostSeen && merged === current.snapshot && current.startError == null) return null;
     if (becameCancelled(current, merged)) cancelled.push(merged);
+    left.push({ binding: current?.binding ?? binding, previous: current?.snapshot, next: merged });
     return {
       ...entries,
       [snapshot.launchId]: {
@@ -354,6 +409,7 @@ export function applyChatLaunchSnapshot(binding: OpenProjectBinding | null, snap
     };
   });
   announceCancelled(cancelled);
+  noticeComputersLeft(left);
 }
 
 export function applyChatLaunchEvent(binding: OpenProjectBinding | null, event: ChatLaunchEvent): void {
@@ -385,6 +441,7 @@ export function hydrateChatLaunches(
 ): void {
   const bindingKey = chatLaunchBindingKey(binding);
   const cancelled: ChatLaunchSnapshot[] = [];
+  const left: LeftChange[] = [];
   const listMayPredate = (entry: ChatLaunchEntry) => sentAtAckMark != null
     && (entry.hostSeenOrder == null || entry.hostSeenOrder > sentAtAckMark);
   setEntries((entries) => {
@@ -396,6 +453,7 @@ export function hydrateChatLaunches(
       const current = entries[snapshot.launchId];
       const merged = mergeEntrySnapshot(current, snapshot);
       if (becameCancelled(current, merged)) cancelled.push(merged);
+      left.push({ binding: current?.binding ?? binding, previous: current?.snapshot, next: merged });
       next[snapshot.launchId] = {
         launchId: snapshot.launchId,
         bindingKey: current?.bindingKey ?? bindingKey,
@@ -411,6 +469,7 @@ export function hydrateChatLaunches(
     return next;
   });
   announceCancelled(cancelled);
+  noticeComputersLeft(left);
 }
 
 /**

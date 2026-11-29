@@ -186,6 +186,12 @@ export type ChatLaunchCloudState = {
   /** The server's note on a launch cancelled in its sign-in step: what the wait cost (`CloudLaunchRecord.endNote`). */
   endNote?: string | null;
   /**
+   * A cancelled launch whose computer isn't deleted yet (the provider refused
+   * the delete): `error` says so and who keeps trying. A cancel sent again
+   * ("Delete it now") tries the delete at once; false again once it's gone.
+   */
+  computerLeft?: boolean;
+  /**
    * Someone used the launch's computer before its chat started (a terminal,
    * another chat): a cancel deletes that work too, so its confirm says so
    * (`CloudLaunchRecord.computerInUse`).

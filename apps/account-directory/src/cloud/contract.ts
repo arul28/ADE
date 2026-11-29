@@ -3487,6 +3487,19 @@ export const CLOUD_LAUNCH_CANCEL_DELETE_COMPUTER = "deleteComputer=1";
 export const CLOUD_LAUNCH_CLEANUP_DELETE_REASON = "lane_launch_cancelled";
 /** The refusal's code (409): the computer was kept for the work someone did on it. */
 export const CLOUD_COMPUTER_KEPT_CODE = "computer_kept";
+/**
+ * What that refusal says for a failed launch's computer someone used (the
+ * sweeps keep it, `launchComputerInUse`): it isn't a cancel's keep.
+ */
+export const CLOUD_LAUNCH_FAILED_COMPUTER_KEPT = `This launch failed, but someone used its computer, so ${BRAND.NAME} kept it. ${CLOUD_LAUNCH_COMPUTER_KEPT} Retry starts it on a new computer beside it, or delete it in Settings › ${BRAND.CLOUD_NAME}.`;
+/**
+ * A cancel that closed the launch and should delete its computer, but the
+ * provider refused the delete (503, this code): the server keeps trying every
+ * minute and charges nothing for that computer from the cancel on. A cancel
+ * sent again tries the delete at once.
+ */
+export const CLOUD_COMPUTER_DELETE_OWED_CODE = "computer_delete_owed";
+export const CLOUD_LAUNCH_DELETE_OWED = `Cancelled, but ${BRAND.CLOUD_NAME} couldn't delete its computer yet. It tries again every minute and charges nothing for it from now on.`;
 export const CLOUD_LAUNCH_SIGN_IN_TIMED_OUT_KEPT = `The sign-in wasn't done in time, so the chat didn't start. ${CLOUD_LAUNCH_COMPUTER_KEPT} Start the chat again to get a new sign-in page.`;
 /**
  * The same ending in its earlier words: a computer on a released DAEX still
