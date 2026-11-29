@@ -12,15 +12,16 @@ import "./providerSignInSlot.css";
  * - `locked`: the GitHub rule holds them (a card removed, a check pending):
  *   "Add a card" opens the unlock sheet. The next request is refused with
  *   the same reason (`adeFreeModelsRefusal.ts`); the chat itself is kept.
- * - `throttle` `slowed` / `paused`: used a long time with no card on screen.
- *   The cards pay for these models, so keep the chat on screen. Paused reads
- *   stronger (the server refuses until a card shows).
+ * - `throttle` `slowed` / `paused`: a long stretch of work with no ad asked
+ *   for. Ads pay for these models; a message sent with the chat on screen
+ *   asks for one. Paused reads stronger (the server refuses until then).
  * Account level, so no pin: the state is the account's on every machine. The
  * strip is the sign-in strip's tab (`providerSignInSlot.css`), so the box
  * doesn't move when it comes and goes.
  */
 
-const THROTTLE_LINE = `Ads pay for ${BRAND.NAME} Free Models. Keep this chat on screen so an ad can show.`;
+/** Why: ads pay for these models, and none was asked for during a long stretch of work. */
+const THROTTLE_WHY = `no ad was asked for during a long stretch of work, and ads pay for ${BRAND.NAME} Free Models.`;
 
 type Note = {
   kind: "locked" | "checking" | "paused" | "slowed";
@@ -40,9 +41,9 @@ export const AdeFreeModelsComposerNote = memo(function AdeFreeModelsComposerNote
       ? { kind: "checking", long: `Checking your GitHub account… ${BRAND.NAME} Free Models unlock once that's done.`, short: "Checking your GitHub account…" }
       : { kind: "locked", long: `${BRAND.NAME} Free Models are locked on this account. Add a card (no charge) to unlock them.`, short: `${BRAND.NAME} Free Models are locked.` };
   } else if (freeModels.throttle === "paused") {
-    note = { kind: "paused", long: `Paused. ${THROTTLE_LINE}`, short: "Paused until an ad shows." };
+    note = { kind: "paused", long: `Paused: ${THROTTLE_WHY} Send a message with this chat on screen: the ad it asks for brings them back.`, short: "Paused. Send with this chat on screen to bring them back." };
   } else if (freeModels.throttle === "slowed") {
-    note = { kind: "slowed", long: THROTTLE_LINE, short: "Keep this chat on screen for an ad." };
+    note = { kind: "slowed", long: `Slowed: ${THROTTLE_WHY} Keep this chat on screen; your next message brings back full speed.`, short: "Slowed. Keep this chat on screen." };
   }
   if (!note) return null;
   // Sky like the free models' badge; amber where the next request is refused.

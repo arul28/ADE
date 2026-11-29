@@ -9,8 +9,8 @@ import type { ChatErrorPresentation } from "../../../shared/chatErrorPresentatio
  * keeps it, its code), so both are read. Any machine, any chat: the words are
  * the server's.
  * - `locked`: the GitHub rule holds them; a card (no charge) unlocks them.
- * - `no_cards`: used a long time with no card on screen; a card showing
- *   lets them run again.
+ * - `no_cards`: a long stretch of work with no ad asked for; a message sent
+ *   with the chat on screen asks for one and lets them run again.
  * - `other`: any other `free_models_*` refusal (turned off, a country, the
  *   busy limit…): the server's own sentence is the line.
  */
@@ -46,7 +46,7 @@ export function adeFreeModelsRefusalPresentation(refusal: AdeFreeModelsRefusal, 
       }
     : {
         title: `${BRAND.NAME} Free Models are paused`,
-        body: `Ads pay for ${BRAND.NAME} Free Models. Keep this chat on screen so an ad can show, then retry.`,
+        body: `No ad was asked for during a long stretch of work, and ads pay for ${BRAND.NAME} Free Models. Send a message with this chat on screen: the ad it asks for brings them back.`,
         technicalDetail,
       };
 }
