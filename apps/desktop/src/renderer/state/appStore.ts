@@ -1756,6 +1756,16 @@ export type ProjectTransitionError = {
  * same test `App` uses to raise the screen. The project banner and the update
  * notice read it so exactly one surface speaks for a failure.
  */
+/**
+ * Errors of remote opens that a press, Home or Cancel replaced before they
+ * failed: the caller does nothing with them (no move to ADE Cloud, no banner).
+ */
+const supersededRemoteOpenErrors = new WeakSet<object>();
+
+export function isSupersededRemoteOpenError(error: unknown): boolean {
+  return typeof error === "object" && error !== null && supersededRemoteOpenErrors.has(error);
+}
+
 export function isRecoveryScreenError(error: ProjectTransitionError | null | undefined): boolean {
   return Boolean(error?.code && error.rootPath);
 }
@@ -4428,7 +4438,7 @@ const createAppState: StateCreator<AppState> = (set, get) => {
       : null;
     // For the cover of a first open that waits on that machine.
     const machineName = get().openRemoteProjectTabs.find((entry) => entry.targetId === targetId)?.runtimeName?.trim()
-      || (isAdeCloudTargetId(targetId) ? "ADE Cloud" : null);
+      || (isAdeCloudTargetId(targetId) ? BRAND.CLOUD_NAME : null);
     const transition: AppState["projectTransition"] = warmBinding
       ? null
       : {
@@ -4535,6 +4545,8 @@ const createAppState: StateCreator<AppState> = (set, get) => {
             projectTransitionError: formatProjectTransitionError("switching", error),
           });
         }
+      } else if (typeof error === "object" && error !== null) {
+        supersededRemoteOpenErrors.add(error);
       }
       throw error;
     }
@@ -4550,7 +4562,13 @@ const createAppState: StateCreator<AppState> = (set, get) => {
     // remote press), so its late answer is dropped.
     const front = state.projectBinding;
     if (state.isNewTabOpen || state.showWelcome || !front) {
-      state.openNewTab();
+      // Home or the new-project screen stays. Not a press of Home, whose open
+      // keeps going and lands as a tab behind it: Cancel abandons the open in
+      // the runtime layer, so a late success adds no tab and a late failure
+      // shows nothing.
+      window.ade.remoteRuntime.cancelOpen?.();
+      const ended = supersedeRemoteProjectSwitch(state, "switch");
+      if (ended) set(ended);
       return;
     }
     if (front.kind === "remote") {

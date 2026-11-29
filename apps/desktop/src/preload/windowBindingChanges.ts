@@ -1,4 +1,5 @@
 import { IPC } from "../shared/ipc";
+import { isAdeCloudTargetId } from "../shared/adeCloud/binding";
 import type { FailedFrontSummary, OpenProjectBinding, ProjectInfo } from "../shared/types";
 
 /**
@@ -24,6 +25,8 @@ import type { FailedFrontSummary, OpenProjectBinding, ProjectInfo } from "../sha
 export type WindowBindingChangesDeps = {
   invoke: (channel: string, payload?: unknown) => Promise<unknown>;
   currentBinding: () => OpenProjectBinding | null;
+  /** The binding the renderer was last told about: the tab it shows. */
+  shownBinding: () => OpenProjectBinding | null;
   rememberBinding: (binding: OpenProjectBinding | null) => void;
   localBindingForRoot: (rootPath: string) => OpenProjectBinding;
 };
@@ -75,6 +78,13 @@ export function createWindowBindingChanges(deps: WindowBindingChangesDeps) {
   const abandonedRemoteOpens = new Set<string>();
   /** The transition ends of remote opens still on their way. */
   const openTransitionEnds = new Set<() => void>();
+  /**
+   * Abandoned opens that answered while a newer open was on its way: main may
+   * hold one of them (it bound it before the newer request reached it), and
+   * if the newer open then fails main keeps it. They stay abandoned until the
+   * active open settles, and the window is taken back from them then.
+   */
+  const takeBackAfterActive = new Set<string>();
 
   const remoteOpenKey = (targetId: string, projectId: string): string => `${targetId}\u0000${projectId}`;
   const keyOfBinding = (binding: OpenProjectBinding | null | undefined): string | null =>
@@ -156,31 +166,45 @@ export function createWindowBindingChanges(deps: WindowBindingChangesDeps) {
 
   /**
    * An abandoned remote open that main bound anyway: the window goes back to
-   * what is in front, as one more change in order (it waits for any folder
-   * switch still on its way). A folder in front is switched to again; nothing
-   * in front (a close) is closed again. A remote tab in front needs nothing:
-   * main binds only its newest remote open. The open stays abandoned (its
-   * pushes and main's binding of it are not adopted) until this settles.
+   * what is in front, as one more change in order (it waits for any change
+   * still on its way). Main is asked first, so an open that answered but did
+   * not bind (a newer remote open bound instead) changes nothing. A folder in
+   * front is switched to again, a remote tab opened again, and nothing in
+   * front (a close) is closed again. While a newer open is on its way this
+   * waits for it to settle (`takeBackAfterActive`); then the front is the tab
+   * the renderer shows when that open left none. The open stays abandoned
+   * (its pushes and main's binding of it are not adopted) until this settles.
    */
-  function takeWindowBackFrom(openKey: string): void {
-    const front = deps.currentBinding();
-    if (front?.kind === "remote" || activeOpenGeneration !== null || failedFront) {
+  function takeWindowBackFrom(openKey: string, afterActive = false): void {
+    if (failedFront) {
       abandonedRemoteOpens.delete(openKey);
       return;
     }
-    const done = () => abandonedRemoteOpens.delete(openKey);
-    if (!front) {
-      void queue("local", () => false, async () => {
-        await deps.invoke(IPC.projectCloseCurrent);
-      }).catch(() => undefined).finally(done);
+    if (activeOpenGeneration !== null) {
+      takeBackAfterActive.add(openKey);
       return;
     }
-    const rootPath = front.rootPath;
+    const front = deps.currentBinding() ?? (afterActive ? deps.shownBinding() : null);
+    const done = () => abandonedRemoteOpens.delete(openKey);
     void queue(
       "local",
-      (binding) => binding.kind === "local" && binding.rootPath === rootPath,
+      (binding) => (front ? binding.key === front.key : false),
       async (isLatest) => {
+        const session = await deps.invoke(IPC.appGetWindowSession) as { binding?: OpenProjectBinding | null } | null;
+        if (keyOfBinding(session?.binding) !== openKey || !isLatest()) return;
         try {
+          if (!front) {
+            await deps.invoke(IPC.projectCloseCurrent);
+            return;
+          }
+          if (front.kind === "remote") {
+            await (isAdeCloudTargetId(front.targetId)
+              ? deps.invoke(IPC.adeCloudOpenProject, { binding: front })
+              : deps.invoke(IPC.remoteRuntimeOpenProject, { id: front.targetId, projectId: front.projectId }));
+            if (isLatest()) deps.rememberBinding(front);
+            return;
+          }
+          const rootPath = front.rootPath;
           const project = await deps.invoke(IPC.projectSwitchToPath, { rootPath }) as ProjectInfo | null;
           if (isLatest()) {
             deps.rememberBinding(project?.rootPath && project.rootPath !== rootPath ? deps.localBindingForRoot(project.rootPath) : front);
@@ -190,6 +214,14 @@ export function createWindowBindingChanges(deps: WindowBindingChangesDeps) {
         }
       },
     ).catch(() => undefined).finally(done);
+  }
+
+  /** The active open settled or was replaced: take the window back from the opens that waited for it. */
+  function takeBackAfterActiveOpen(): void {
+    if (activeOpenGeneration !== null || takeBackAfterActive.size === 0) return;
+    const keys = [...takeBackAfterActive];
+    takeBackAfterActive.clear();
+    for (const key of keys) takeWindowBackFrom(key, true);
   }
 
   return {
@@ -323,6 +355,8 @@ export function createWindowBindingChanges(deps: WindowBindingChangesDeps) {
           pendingRemoteOpenKeys.delete(openKey);
           openTransitionEnds.delete(endTransition);
           if (!handedBack) abandonedRemoteOpens.delete(openKey);
+          // After this open's own failure handling (`adoptMainBinding` included).
+          takeBackAfterActiveOpen();
         },
       };
     },

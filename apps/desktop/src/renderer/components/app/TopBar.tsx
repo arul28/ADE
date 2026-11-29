@@ -54,7 +54,7 @@ import {
   projectRecordScope,
 } from "../../../shared/projectRecord";
 
-import { takeLegacyNoMachineTabs, useAppStore } from "../../state/appStore";
+import { isSupersededRemoteOpenError, takeLegacyNoMachineTabs, useAppStore } from "../../state/appStore";
 import { useEscapeCancelsRemoteOpen, useRemoteOpenStillConnecting } from "./useRemoteOpenWait";
 import { adeCloudProjectForTabId, useAdeCloudTabFollowsCopy } from "../../state/adeCloudTabs";
 import { isHostedRepositoryOrigin, normalizeGitRemoteIdentity } from "../../../shared/crossMachineHandoff";
@@ -997,7 +997,8 @@ export function TopBar({
   // be stalled: a press on any tab or Home replaces it at once (the preload
   // drops its late answer). Closing, dragging and moving tabs still wait.
   const remoteOpenPending = projectTransition?.remoteOpen != null;
-  const isPressBlocked = relocatingPath != null || (projectTransition != null && !remoteOpenPending);
+  const pressReplacesOpen = remoteOpenPending && relocatingPath == null;
+  const isPressBlocked = isProjectBusy && !pressReplacesOpen;
   const cancelRemoteOpen = useAppStore((s) => s.cancelRemoteOpen);
   const remoteOpenStillConnecting = useRemoteOpenStillConnecting();
   useEscapeCancelsRemoteOpen();
@@ -1958,6 +1959,8 @@ export function TopBar({
       // way this is the front the open's own outcome may still change.
       const frontBefore = frontOfWindow();
       return switching.then(() => {}).catch((error: unknown) => {
+        // A press, Home or Cancel replaced this open: its failure is nobody's.
+        if (isSupersededRemoteOpenError(error)) return;
         moveFailedOpenToAdeCloud(binding, adeCloudTabFor(binding), frontBefore, error);
       });
     },

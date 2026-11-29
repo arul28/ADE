@@ -26,9 +26,20 @@ function subscribeFailedFront(onChange: () => void): () => void {
   return window.ade?.remoteRuntime?.onFailedFrontChanged?.(() => onChange()) ?? (() => {});
 }
 
-/** The open runs again on its own this long after the failure, then after each failed retry; then only Try again. */
+/**
+ * The open runs again on its own this long after the failure, then after each
+ * failed retry; then only Try again. 5 s catches a blip (a brain restart, a
+ * network hand-off) before the person reaches for Try again; each gap then
+ * triples, so the three cover about a minute of outage and a machine that
+ * stays down costs three opens, not a steady stream.
+ */
 const RETRY_DELAYS_MS = [5_000, 15_000, 45_000] as const;
-/** Retries on a sign the link is back, per failure: a link that keeps changing never loops. */
+/**
+ * Retries on a sign the link is back, per failure. A fresh round trip counts
+ * as a sign, so on a link that never dropped the 30 s maintenance ping alone
+ * can use all three within about 90 s: bounded on purpose, so a link that
+ * keeps changing never loops.
+ */
 const LINK_BACK_RETRIES = 3;
 
 /** One failure of one tab's open, from the banner showing until the failed front ends. */

@@ -2,7 +2,12 @@ import { useEffect, useState } from "react";
 import { useAppStore } from "../../state/appStore";
 import { useRemoteConnectionSnapshot } from "../../state/projectMachines";
 
-/** How long a first remote open waits before its cover says what it waits for. */
+/**
+ * How long a first remote open waits before its cover says what it waits
+ * for. A healthy open lands well under this, so the line and its Cancel
+ * appear only for an open that is stuck, and early enough that the person
+ * is not left watching a spinner they cannot leave.
+ */
 export const STILL_CONNECTING_AFTER_MS = 3_000;
 
 /**

@@ -1837,6 +1837,8 @@ declare global {
           /** `frontOnFailure`: the tab that stays in front, and the window's binding, if the open fails. */
           options?: { frontOnFailure?: OpenProjectBinding | null },
         ) => Promise<OpenProjectBinding>;
+        /** Gives up the remote open still on its way: its late answer binds nothing. */
+        cancelOpen?: () => void;
         /** The tab in front whose own open failed (the preload owns it); null when none. Desktop only. */
         failedFront?: () => FailedFrontSummary | null;
         /** Hears the failed front change; answers the unsubscribe. Desktop only. */

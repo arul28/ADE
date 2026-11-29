@@ -936,6 +936,10 @@ export function createFederatedWebAdapter({
   };
 
   const remoteRuntimeOverrides = {
+    // The cover's Cancel: the open on its way binds nothing when it lands.
+    cancelOpen() {
+      ++openSeq;
+    },
     async listTargets() {
       return getConnectionSnapshot().connections.map((entry) => entry.target);
     },

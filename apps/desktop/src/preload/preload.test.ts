@@ -7340,6 +7340,9 @@ describe("preload window binding interleavings", () => {
     | ["close"]
     | ["read"]
     | ["write"]
+    | ["cancel"]
+    // Main binds this open now; its answer is still on its way to the window.
+    | ["mainBinds", string]
     | ["answer", string, "ok" | "fail"];
 
   // `calls`: where each read and write made during the steps went, in order; a refused write goes nowhere.
@@ -7363,6 +7366,19 @@ describe("preload window binding interleavings", () => {
       name: "a press during a cold remote open supersedes it",
       steps: [["open", "x", "cold"], ["open", "y", "cold"], ["answer", "open:y", "ok"], ["write"], ["answer", "open:x", "fail"]],
       front: "y", failed: null, main: "remote:mac:y", calls: ["y"],
+    },
+    {
+      // Main bound x just before y's request reached it, then y failed: main
+      // keeps x, which the window abandoned, so the window takes main back to
+      // the tab it shows.
+      name: "an abandoned open main bound before a newer open that fails: the window takes main back",
+      steps: [["open", "x", "cold"], ["open", "y", "cold"], ["mainBinds", "x"], ["answer", "open:x", "ok"], ["answer", "open:y", "fail"], ["answer", "switch:/a", "ok"]],
+      front: "/a", failed: null, main: "local:/a",
+    },
+    {
+      name: "a cancelled open that main binds later: the window takes main back",
+      steps: [["open", "x", "cold"], ["cancel"], ["answer", "open:x", "ok"], ["answer", "switch:/a", "ok"]],
+      front: "/a", failed: null, main: "local:/a",
     },
     {
       name: "a late success of a superseded open leaves the newer open in front",
@@ -7471,6 +7487,10 @@ describe("preload window binding interleavings", () => {
       } else if (step[0] === "read") {
         // An unpinned read made now: it goes where the window's front is.
         presses.push(bridge.lanes.list().catch(() => undefined));
+      } else if (step[0] === "cancel") {
+        bridge.remoteRuntime.cancelOpen();
+      } else if (step[0] === "mainBinds") {
+        main.binding = remote(step[1]);
       } else if (step[0] === "write") {
         // An unpinned write made now: refused while a switch is on its way.
         await bridge.iosSimulator.shutdown({ laneId: "probe" }).catch(() => undefined);

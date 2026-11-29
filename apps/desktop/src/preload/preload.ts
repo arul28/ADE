@@ -1967,6 +1967,7 @@ let projectRuntimeTransitionSettled: { promise: Promise<void>; release: () => vo
 const windowBindingChanges = createWindowBindingChanges({
   invoke: (channel, payload) => (payload === undefined ? ipcRenderer.invoke(channel) : ipcRenderer.invoke(channel, payload)),
   currentBinding: () => currentProjectBinding,
+  shownBinding: () => publishedProjectBinding,
   rememberBinding: (binding) => rememberProjectBinding(binding),
   localBindingForRoot: (rootPath) => localProjectBindingForRoot(rootPath),
 });
@@ -2160,6 +2161,8 @@ async function waitForProjectRuntimeTransitionToSettle(): Promise<void> {
  * publishes, the second is a no-op.
  */
 let publishedProjectBindingKey: string | null = null;
+/** The binding last published: the tab the renderer shows. */
+let publishedProjectBinding: OpenProjectBinding | null = null;
 let publishingProjectBindingChange = false;
 
 function projectBindingPublishKey(binding: OpenProjectBinding | null): string | null {
@@ -2180,8 +2183,13 @@ function projectBindingPublishKey(binding: OpenProjectBinding | null): string | 
  */
 function publishProjectBindingChange(): void {
   const nextKey = projectBindingPublishKey(currentProjectBinding);
-  if (nextKey === publishedProjectBindingKey) return;
+  if (nextKey === publishedProjectBindingKey) {
+    // The same tab with fresher fields.
+    if (nextKey !== null) publishedProjectBinding = currentProjectBinding;
+    return;
+  }
   publishedProjectBindingKey = nextKey;
+  publishedProjectBinding = currentProjectBinding;
   // A listener that rebinds re-enters this; the loop below drains to the final
   // state rather than nesting fan-outs, so listeners see each binding once and
   // in order.
@@ -6694,6 +6702,18 @@ const adeBridge = {
       adeCloud?: OpenProjectBinding | null,
       options?: { frontOnFailure?: OpenProjectBinding | null },
     ): Promise<OpenProjectBinding> => openRemoteProject(id, projectId, adeCloud, options),
+    /**
+     * Gives up the remote open still on its way (the cover's Cancel, Escape):
+     * it is abandoned as a press abandons it, so its late answer binds
+     * nothing, and the window's binding is the tab the renderer shows, which
+     * main still holds.
+     */
+    cancelOpen: (): void => {
+      if (!windowBindingChanges.activeRemoteOpen()) return;
+      windowBindingChanges.supersedePendingRemoteOpen();
+      windowBindingChanges.abandonPendingRemoteChanges();
+      rememberProjectBinding(publishedProjectBinding);
+    },
     /** The tab in front whose own open failed, for its "Can't reach" banner; null when none. */
     failedFront: () => windowBindingChanges.failedFrontSummary(),
     onFailedFrontChanged: (cb: (front: FailedFrontSummary | null) => void): (() => void) =>
