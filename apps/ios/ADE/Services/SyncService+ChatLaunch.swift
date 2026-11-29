@@ -633,8 +633,10 @@ extension SyncService {
   }
 
   /// How long a launch waits for an ADE Cloud computer that refused it while
-  /// going to sleep (the desktop's `CLOUD_WAKE_WAIT_MS`), and how often it asks.
-  static let cloudLaunchWakeWait: TimeInterval = 120
+  /// going to sleep, and how often it asks. The desktop's limit, for every
+  /// computer: a Linux wake ends in seconds, while a Mac's stop saves its drive
+  /// and then needs a new session (minutes when Macs are scarce).
+  static let cloudLaunchWakeWait: TimeInterval = 300
   static let cloudLaunchWakeRetryNanoseconds: UInt64 = 4_000_000_000
 
   /// Sends a launch command; if its ADE Cloud computer refuses it because it
@@ -657,7 +659,7 @@ extension SyncService {
       guard let fleetKey, isCloudFleetKey(fleetKey),
             let accountKey = cloudAccountMachineKey(fleetKey: fleetKey)
       else { throw error }
-      let name = cloudServerInstance(fleetKey: fleetKey)?.name ?? "the \(Brand.cloudName) computer"
+      let name = cloudServerInstance(fleetKey: fleetKey)?.name
       // Through the account server, not the computer itself (it refuses
       // work now). While its sleep is still on the way the server lists it
       // awake and sends nothing; once it sleeps, the next ask starts it. The
@@ -666,7 +668,13 @@ extension SyncService {
       var lastError = error
       let deadline = Date().addingTimeInterval(Self.cloudLaunchWakeWait)
       while Date() < deadline {
-        if case .failed(let message) = await wakeCloudMachineThroughServer(machineKey: accountKey, name: name) {
+        if case .failed(let message) = await wakeCloudMachineThroughServer(
+          machineKey: accountKey,
+          name: name ?? "the \(Brand.cloudName) computer"
+        ),
+          // A Mac still saving its drive refuses a start until that ends: it
+          // is on its way, so keep waiting (the wake just re-read the list).
+          cloudServerInstance(fleetKey: fleetKey)?.macStopping != true {
           throw NSError(domain: "ADE", code: 46, userInfo: [NSLocalizedDescriptionKey: message])
         }
         try? await Task.sleep(nanoseconds: Self.cloudLaunchWakeRetryNanoseconds)
@@ -678,7 +686,12 @@ extension SyncService {
           lastError = error
         }
       }
-      throw lastError
+      // Never the sleeping sentence ("Send again in a moment") once the wait
+      // is over: say it is not awake yet and that Retry (same launch id) works.
+      // The desktop's words.
+      throw NSError(domain: "ADE", code: 46, userInfo: [
+        NSLocalizedDescriptionKey: "\(name ?? "The \(Brand.cloudName) computer") went to sleep before this launch could start, and it is not awake yet. Nothing was started. Retry once it is awake.",
+      ])
     }
   }
 
