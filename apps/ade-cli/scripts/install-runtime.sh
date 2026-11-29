@@ -749,7 +749,10 @@ if [ "$daex_is_ours" = 1 ]; then
       "ade "[0-9]* | "daex "[0-9]*) ;;
       *)
         rm -f "$dest_dir/daex" 2>/dev/null || true
-        printf 'ade install: this release does not answer to `daex` yet; use `ade` (the `daex` command comes with the next release).\n' >&2
+        # The version goes in the line: a 1.2.138+ install without `daex` is a
+        # regression, and a bug report must show it.
+        printf 'ade install: %s does not answer to `daex` yet; use `ade` (the `daex` command comes with the next release).\n' \
+          "$("$dest_dir/ade" --version 2>/dev/null | head -n 1)" >&2
         ;;
     esac
   else
