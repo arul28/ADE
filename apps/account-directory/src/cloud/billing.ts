@@ -860,7 +860,7 @@ export type SubscriptionFacts = {
   hoursItem: { id: string; price: string } | null;
 };
 
-async function readSubscription(env: CloudEnv, id: string): Promise<SubscriptionFacts> {
+export async function readSubscription(env: CloudEnv, id: string): Promise<SubscriptionFacts> {
   return subscriptionFactsOf(env, id, await stripeRequest(env, "GET", `/subscriptions/${encodeURIComponent(id)}`));
 }
 
@@ -987,12 +987,12 @@ async function applyAndAnnounce(env: CloudEnv, before: AccountRow, change: Cloud
 }
 
 /**
- * Matches the account to what Stripe says about its subscription right now. The webhook reads it here; the backstop
- * (`stripeBackstop.ts`) passes the subscription it just read (`read`), so both run these same rules.
+ * Matches the account to what Stripe says about its subscription right now, read here just before it applies: the
+ * webhook's rules, and the backstop's (`stripeBackstop.ts`).
  */
-export async function syncSubscription(env: CloudEnv, subscriptionId: string | null, now: number, waitUntil: CloudWaitUntil, paidInvoice?: StripeObject, read?: SubscriptionFacts): Promise<void> {
+export async function syncSubscription(env: CloudEnv, subscriptionId: string | null, now: number, waitUntil: CloudWaitUntil, paidInvoice?: StripeObject): Promise<void> {
   if (!subscriptionId) return;
-  const subscription = read ?? await readSubscription(env, subscriptionId);
+  const subscription = await readSubscription(env, subscriptionId);
   const userId = await userForSubscription(env, subscription);
   if (!userId) {
     reportCloudFailure("cloud.stripe_unknown_subscription", { subscriptionId });
@@ -1057,7 +1057,7 @@ async function onCheckoutCompleted(env: CloudEnv, session: StripeObject, now: nu
 
 /**
  * A finished Checkout's subscription on its account: the webhook's `checkout.session.completed`, and the backstop
- * (`stripeBackstop.ts`) for one whose event never came, with the subscription it read.
+ * (`stripeBackstop.ts`) for one whose event never came. `subscription` is read just before, as both do.
  */
 export async function applyCheckout(env: CloudEnv, userId: string, subscription: SubscriptionFacts, sessionCustomer: string | null, now: number, waitUntil: CloudWaitUntil): Promise<void> {
   const subscriptionId = subscription.id;

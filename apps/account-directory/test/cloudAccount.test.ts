@@ -857,6 +857,28 @@ describe("ADE Cloud account", () => {
       await backstop(NOW);
       expect(harness.row("select paid_plan from cloud_accounts where user_id = ?", OWNER).paid_plan).toBe("pro");
     }],
+    ["a change in Stripe after the run's check is what it applies, never the run's older read", async () => {
+      Object.assign(harness.env, { STRIPE_PRO_PRICE_ID: "price_pro" });
+      overduePeriod(paidRenewal);
+      // The person moves to Pro after the run checked the account, and that event lands before the run's next step.
+      let landed = false;
+      const upgrade = async () => {
+        if (landed) return;
+        landed = true;
+        harness.net.subscriptions.set("sub_1", { ...paidRenewal, items: { data: [{ ...activeSubscription.items.data[0]!, price: { id: "price_pro" } }] } });
+        clock += 1000;
+        expect((await webhook({ id: "evt_upgrade", type: "customer.subscription.updated", data: { object: { id: "sub_1" } } })).status).toBe(200);
+      };
+      // Its next step: a read of the subscription, or else its write.
+      vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+        if ((init?.method ?? "GET") === "GET" && /\/subscriptions\/sub_1$/.test(String(input))) await upgrade();
+        return harness.net.fetchStub(input, init);
+      });
+      landBefore(/update cloud_accounts set plan = \?, included_milli/, upgrade);
+      await backstop(NOW);
+      expect(landed).toBe(true);
+      expect(harness.row("select paid_plan, included_milli, used_milli, period_start from cloud_accounts where user_id = ?", OWNER)).toEqual({ paid_plan: "pro", included_milli: 600_000, used_milli: 0, period_start: NEXT_PERIOD_S * 1000 });
+    }],
     ["two runs at once read Stripe once", async () => {
       overduePeriod(paidRenewal);
       await Promise.all([backstop(), backstop()]);

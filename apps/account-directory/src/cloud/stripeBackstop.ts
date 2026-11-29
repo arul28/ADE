@@ -3,6 +3,7 @@ import {
   StripeRequestError,
   applyCheckout,
   objectOf,
+  readSubscription,
   stripeRequest,
   subscriptionFactsOf,
   syncSubscription,
@@ -112,13 +113,15 @@ async function lookAt(env: CloudEnv, row: Candidate, now: number, waitUntil: Clo
   // Something wrote the account since it was picked (the webhook, most likely): the next run looks again.
   if (before.updated_at !== row.updated_at || hasAccountTest(before)) return release(env, row.user_id, now + RETRY_MS);
 
+  // The apply reads the subscription again just before it writes, as the webhook does: a change made in Stripe since
+  // the read above (an upgrade whose event lands now) is what it applies, never the older read.
   if (row.kind === "checkout") {
     const subscription = checkoutSubscriptionOf(env, read, row.user_id);
-    if (subscription) await applyCheckout(env, row.user_id, subscription, row.customer, now, waitUntil);
+    if (subscription) await applyCheckout(env, row.user_id, await readSubscription(env, subscription.id), row.customer, now, waitUntil);
   } else {
     // The webhook's renewal rule reads the paid invoice it came with; here, the subscription's latest one when paid.
     const invoice = objectOf(read.latest_invoice);
-    await syncSubscription(env, row.subscription, now, waitUntil, invoice && textOf(invoice.status) === "paid" ? invoice : undefined, subscriptionFactsOf(env, row.subscription!, read));
+    await syncSubscription(env, row.subscription, now, waitUntil, invoice && textOf(invoice.status) === "paid" ? invoice : undefined);
   }
 
   const after = await loadAccount(env, row.user_id, now);
