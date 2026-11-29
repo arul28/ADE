@@ -1,7 +1,7 @@
 import { macMode } from "./macSwitch";
 import { isSponsoredFormat, type GravityEnv } from "./gravity";
 import { sponsoredAbReport } from "./sponsoredReport";
-import { adPriceReport } from "./adPrice";
+import { adPriceReport, syncAccountPrices } from "./adPrice";
 import { smallUsesNoHours, syncAllSmallRates, syncSmallRates } from "./sponsoredSmall";
 import { pricingV3Mode, pricingV3Reaches, gravitySwitches, inferenceSwitch } from "./sponsoredSwitch";
 import { freeModelsHoldOf } from "./freePlanGithub";
@@ -75,6 +75,9 @@ import {
  *   `freeModelsMeter` (`slowed`, `paused` or `reset`) puts the account's
  *   ADE Free Models no-cards meter (`freeModelsMeter.ts`) at that line, to
  *   see the notices; the account's next card request in those chats resets it.
+ *   `adsReset` (`ads`, or `ads_and_free_models`) puts the account's ads
+ *   choice back to a new account's (`resetAdsChoice`); the Free Models answer
+ *   stays unless named.
  * - `POST /cloud/owner/ab` `{ days? }`: the sponsored formats' A/B scoreboard.
  * - `POST /cloud/owner/settings` `{ key?, value?, note? }`: sets one switch,
  *   or with no key lists them all with their deploy ceilings.
@@ -306,6 +309,37 @@ async function restartPassedWarnings(env: CloudEnv, userId: string, now: number)
   }
 }
 
+/** `adsReset`: the ads choice alone, or with the DAEX Free Models answer. */
+const ADS_RESET_CHOICES = ["ads", "ads_and_free_models"] as const;
+type AdsResetChoice = (typeof ADS_RESET_CHOICES)[number];
+
+/**
+ * `adsReset`: the account's ads choice as a new account's, to test the notice
+ * again. The answer row (with its notice and look), the notice a reply
+ * delivered (`ad_notice_shown_at`), the first counted proof that starts the
+ * 24 hours (`ad_first_proof_at`) and the open windows of its ads proofs go;
+ * its computers then move to the price that leaves (`syncAccountPrices`).
+ * With `freeModels`, the DAEX Free Models answer, its windows and the counted
+ * proofs go too. Without it the proof rows stay, as Free Models proofs are
+ * among them: a message counted before stays a repeat.
+ */
+async function resetAdsChoice(env: CloudEnv, userId: string, freeModels: boolean, now: number): Promise<void> {
+  await env.DB.batch([
+    env.DB.prepare("delete from cloud_sponsored_consent where user_id = ?").bind(userId),
+    env.DB.prepare("update cloud_accounts set ad_notice_shown_at = null, ad_first_proof_at = null, updated_at = ? where user_id = ?").bind(now, userId),
+    env.DB.prepare(`update cloud_ad_targets set proof_at = null${freeModels ? ", fm_proof_at = null" : ""}, updated_at = ? where user_id = ?`).bind(now, userId),
+    ...(freeModels
+      ? [
+          env.DB.prepare("delete from cloud_free_model_consent where user_id = ?").bind(userId),
+          env.DB.prepare("delete from cloud_ad_proofs where user_id = ?").bind(userId),
+        ]
+      : []),
+    ownerLogStatement(env, now, "ads_reset", userId, { freeModels }),
+  ]);
+  await syncAccountPrices(env as GravityEnv, await loadAccount(env, userId, now), now);
+  logCloud("cloud.owner_ads_reset", { userId, freeModels });
+}
+
 /** `POST /cloud/owner/account`. The owner token was checked before this runs (`safety.ts`). */
 export async function handleOwnerAccount(env: CloudEnv, body: Record<string, unknown>, now: number): Promise<Response> {
   const who = await resolveUserId(env, body);
@@ -322,6 +356,10 @@ export async function handleOwnerAccount(env: CloudEnv, body: Record<string, unk
     return fail("bad_request", `phone is one of ${PHONE_CHOICES.join(", ")}.`, 400);
   }
   const phoneChoice = body.phone as PhoneChoice | undefined;
+  if (body.adsReset !== undefined && !(ADS_RESET_CHOICES as readonly unknown[]).includes(body.adsReset)) {
+    return fail("bad_request", `adsReset is one of ${ADS_RESET_CHOICES.join(", ")}.`, 400);
+  }
+  const adsReset = body.adsReset as AdsResetChoice | undefined;
   if (body.adFormat !== undefined && body.adFormat !== null && !isSponsoredFormat(body.adFormat)) {
     return fail("bad_request", `adFormat is one of ${CLOUD_SPONSORED_FORMATS.join(", ")}, or null.`, 400);
   }
@@ -415,7 +453,8 @@ export async function handleOwnerAccount(env: CloudEnv, body: Record<string, unk
     const listed = await handleOwnerPhoneBeta(env, phoneChoice === "off" ? { ...ref, enabled: false } : ref, now, logged);
     if (!listed.ok) return listed;
   }
-  if (testChanged || phoneChoice !== undefined) account = await loadAccount(env, who.userId, now);
+  if (adsReset) await resetAdsChoice(env, who.userId, adsReset === "ads_and_free_models", now);
+  if (testChanged || phoneChoice !== undefined || adsReset) account = await loadAccount(env, who.userId, now);
   const warnings = await testWarnings(env, account, now);
   return json({ ok: true, account: await describeAccount(env, account, who.email, now), ...(warnings.length ? { warnings } : {}) });
 }

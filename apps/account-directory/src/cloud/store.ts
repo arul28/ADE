@@ -1,5 +1,5 @@
 import * as Sentry from "@sentry/cloudflare";
-import { PHONE_CREDIT_MILLI_AT_SQL } from "./credits";
+import { phoneCreditMilliAtSql } from "./credits";
 import type { CallerTokenEnv } from "../callerToken";
 import { cloudflareTransientKindOfText } from "../cloudflareTransient";
 import { CLOUD_INTEGRATION_REQUESTS_PER_MINUTE, CLOUD_LAUNCH_JOIN_TTL_MS, type CloudExtraDiskState, type CloudHoursState, type CloudInstance, type CloudPlanId } from "./contract";
@@ -1770,18 +1770,19 @@ async function startFreshPeriod(
   // (`phoneCreditStatements` counts a phone only in the period it started). Held to the period read, so
   // two racing rolls add them once; the phones' marks only grow.
   const phonePeriod = [account.user_id, account.period_start] as const;
+  const phoneMilliAt = phoneCreditMilliAtSql(now);
   statements.push(env.DB.prepare(`
     update cloud_accounts set used_milli = used_milli + coalesce((
-      select sum(max(0, ${PHONE_CREDIT_MILLI_AT_SQL} - credited_milli)) from cloud_phones
+      select sum(max(0, ${phoneMilliAt} - credited_milli)) from cloud_phones
       where user_id = ? and state = 'live' and credits = 1 and created_at >= ?
     ), 0)
     where user_id = ? and period_start = ?
-  `).bind(now, now, ...phonePeriod, ...phonePeriod));
+  `).bind(...phonePeriod, ...phonePeriod));
   statements.push(env.DB.prepare(`
-    update cloud_phones set credited_milli = max(credited_milli, ${PHONE_CREDIT_MILLI_AT_SQL})
+    update cloud_phones set credited_milli = max(credited_milli, ${phoneMilliAt})
     where user_id = ? and state = 'live' and credits = 1 and created_at >= ?
       and exists (select 1 from cloud_accounts where user_id = ? and period_start = ?)
-  `).bind(now, now, ...phonePeriod, ...phonePeriod));
+  `).bind(...phonePeriod, ...phonePeriod));
   // After the settles above, before `used_milli` resets below; both columns read the row as it was.
   statements.push(env.DB.prepare(`
     update cloud_accounts set earned_used_milli = earned_used_milli + ${EARNED_DRAW_SQL}

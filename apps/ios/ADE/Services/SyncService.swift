@@ -5070,6 +5070,10 @@ final class SyncService: ObservableObject {
   /// The saved copies of the ADE Cloud computers' chats, from the account
   /// server: the rows a sleeping computer shows (`restingCloudMachines`).
   var cloudSavedChats: [CloudSavedChatRow] = []
+  /// Fleet key -> account machine key of the ADE Cloud computers seen this
+  /// run, so a computer that just left the account (deleted) still names its
+  /// saved chats until its screens move to them (`cloudAccountMachineKey`).
+  var cloudAccountKeyByFleetKey: [String: String] = [:]
   /// Machine keys of computers that joined since the account's machine list
   /// was read, for which that list was read again once (`readCloudServer`).
   var cloudJoinedKeysAsked: Set<String> = []
@@ -6140,7 +6144,8 @@ final class SyncService: ObservableObject {
       // otherwise its chats render blank until a manual reconnect.
       if canSendLiveRequests() {
         let workPhase = domainStatuses[.work]?.phase
-        if workPhase == .failed || workPhase == .disconnected {
+        let waitingForData = SyncHydrationMessaging.isWait(domainStatuses[.work]?.lastError)
+        if workPhase == .failed || workPhase == .disconnected || waitingForData {
           startInitialHydrationTask(for: connectionGeneration)
         }
       }
@@ -27571,7 +27576,10 @@ final class SyncService: ObservableObject {
     basedOn current: SyncDomainStatus?
   ) -> SyncDomainStatus {
     var next = current ?? .disconnected
-    next.phase = phase
+    // "Waiting for the machine to sync project data" is a wait, not a
+    // failure: the project or its rows have not arrived yet. The tab shows
+    // its waiting state; "Couldn't load" is kept for a real failure.
+    next.phase = phase == .failed && SyncHydrationMessaging.isWait(error) ? .syncingInitialData : phase
     next.lastError = error
     if phase == .ready {
       next.lastHydratedAt = Date()

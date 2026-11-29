@@ -39,7 +39,7 @@
 
 import { handleMacWebhook } from "./macProvider";
 import { isCloudBlocked, sendOwnerAlert } from "./blocks";
-import { PHONE_CREDIT_MILLI_PER_MINUTE, accountWithUnsettledPhones, phoneChargeSql, phoneCreditMilliOf, unsettledPhoneMilli } from "./credits";
+import { PHONE_CREDIT_MILLI_PER_MINUTE, accountWithUnsettledPhones, phoneBilledSecondsSql, phoneChargeSql, phoneCreditMilliOf, unsettledPhoneMilli } from "./credits";
 import { PHONE_MILLI_PER_MINUTE_V3 } from "./plans";
 import { settlePhoneAtEnd } from "./adPrice";
 import type { GravityEnv } from "./gravity";
@@ -206,27 +206,29 @@ const PHONE_MERGE_SQL = `
   provider_ref = coalesce(cloud_phones.provider_ref, excluded.provider_ref),
   updated_at = excluded.updated_at`;
 
-/** A credits phone's billed minutes in thousandths of a credit, as SQL on its `cloud_phones` row. */
-const BILLED_CREDIT_MILLI_SQL = phoneChargeSql("(billed_seconds + 59) / 60");
+/** A credits phone's billed seconds at `now` in thousandths of a credit, as SQL on its `cloud_phones` row (`phoneBilledSeconds`). */
+const billedCreditMilliSql = (now: number): string => phoneChargeSql(phoneBilledSecondsSql(now));
 
 /**
- * A credits phone's newly billed minutes into its account's credits
- * (`used_milli`): what its billed minutes add past what was already counted
- * (`credited_milli`), so a repeated answer adds nothing. Only for a phone
+ * A credits phone's newly billed seconds into its account's credits
+ * (`used_milli`): what its billed seconds add past what was already counted
+ * (`credited_milli`), so a repeated answer adds nothing, and a phone charged
+ * by the old whole-minute rule (`credits.ts`) never gets credits back. Only for a phone
  * started in the account's current period: one that ran across the turn had
  * its time so far charged to the ending period by the turn
  * (`startFreshPeriod`), and its later minutes are not charged to the new one.
  * Statements for the save's own batch, after its upsert.
  */
 function phoneCreditStatements(db: D1Database, phoneId: string, now: number): D1PreparedStatement[] {
-  const newMilli = `(select max(0, ${BILLED_CREDIT_MILLI_SQL} - credited_milli) from cloud_phones
+  const billed = billedCreditMilliSql(now);
+  const newMilli = `(select max(0, ${billed} - credited_milli) from cloud_phones
     where phone_id = ? and credits = 1 and created_at >= cloud_accounts.period_start)`;
   return [
     db.prepare(`update cloud_accounts set used_milli = used_milli + ${newMilli}, updated_at = ?
       where user_id = (select user_id from cloud_phones where phone_id = ? and credits = 1) and coalesce(${newMilli}, 0) > 0`)
       .bind(phoneId, now, phoneId, phoneId),
-    db.prepare(`update cloud_phones set credited_milli = ${BILLED_CREDIT_MILLI_SQL}
-      where phone_id = ? and credits = 1 and credited_milli < ${BILLED_CREDIT_MILLI_SQL}`).bind(phoneId),
+    db.prepare(`update cloud_phones set credited_milli = ${billed}
+      where phone_id = ? and credits = 1 and credited_milli < ${billed}`).bind(phoneId),
   ];
 }
 
@@ -297,9 +299,10 @@ export async function periodPhones(env: Pick<CloudEnv, "DB">, userId: string, si
 }
 
 /**
- * One phone's minutes: its provider's billed minutes, or for one running now
- * its time so far (whole minutes, up; never past one phone's longest, so a
- * row stuck as live can't grow without end).
+ * One phone's minutes, as a person reads them (whole minutes, up): its
+ * provider's billed time, or for one running now its time so far (never past
+ * one phone's longest, so a row stuck as live can't grow without end). Shown
+ * only; its credits are charged by the second (`phoneCreditMilliOf`).
  */
 function rowMinutes(row: PhoneRow, now: number): number {
   const billed = Math.ceil(row.billed_seconds / 60);

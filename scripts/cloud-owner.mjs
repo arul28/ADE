@@ -34,6 +34,8 @@ Accounts (an email, or a Clerk user id that starts with user_):
                                          puts its ADE Free Models no-cards meter at that line, to see the
                                          notices; its next card request in those chats resets it
   reset <account>                        back to the real plan: every test field cleared
+  ads-reset <account> [free-models]      its ads choice as a new account's: no answer, the notice not delivered,
+                                         no first proof, no open ads windows; free-models: its Free Models answer too
 
   Options for act-as and limits: --days N (how long the test lasts, default 7, at most 90),
   --note "why" (kept in the change log).
@@ -247,6 +249,11 @@ switch (command) {
   case "reset":
     printAccount(await call("account", { ...accountRef(rest[0]), reset: true }));
     break;
+  case "ads-reset": {
+    if (rest[1] !== undefined && rest[1] !== "free-models") fail(`ads-reset takes only free-models after the account.\n\n${USAGE}`);
+    printAccount(await call("account", { ...accountRef(rest[0]), adsReset: rest[1] === "free-models" ? "ads_and_free_models" : "ads" }));
+    break;
+  }
   case "settings":
     printSettings(await call("settings", {}));
     break;

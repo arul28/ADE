@@ -755,7 +755,7 @@ function PriceCell({ lane }: { lane: DashLane }) {
   return (
     <span className="adecd-price" title={[lane.price.text, lane.price.reason].filter(Boolean).join(". ")}>
       <span className="kit-num" data-face="ui">{lane.price.text}</span>
-      {lane.price.reason ? <small data-tone="full">{lane.price.reason}</small> : null}
+      {lane.price.reason ? <small data-tone={lane.price.full ? "full" : undefined}>{lane.price.reason}</small> : null}
     </span>
   );
 }

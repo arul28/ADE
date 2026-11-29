@@ -590,6 +590,11 @@ enum SyncHydrationMessaging {
   static let initialData = "Syncing initial data..."
   static let waitingForProjectData = "Waiting for the machine to sync project data..."
   static let projectDataTimeout = "Timed out waiting for the machine to sync project data. Try reconnecting."
+
+  /// A load that stopped only because the project's data has not arrived.
+  static func isWait(_ message: String?) -> Bool {
+    message?.trimmingCharacters(in: .whitespacesAndNewlines) == waitingForProjectData
+  }
 }
 
 enum SyncDomainPhase: String, Codable, Equatable {

@@ -521,6 +521,7 @@ struct CloudMachineControls: View {
   @State private var confirmDelete = false
   @State private var confirmFree = false
   @State private var confirmDeleteHeld = false
+  @State private var confirmDeleteUnsaved = false
 
   private var working: Bool { store.busy.contains(machine.instanceId) }
   private var busy: Bool { working || machine.isMoving || store.isMoving(machine.instanceId) }
@@ -608,6 +609,13 @@ struct CloudMachineControls: View {
               .buttonStyle(ADEKitButtonStyle())
               .disabled(busy)
           }
+          // Its free failed (the work couldn't be pushed): the plain delete,
+          // behind one confirm that says the work not on GitHub is lost.
+          if heldWords == nil, store.freeFailed.contains(machine.instanceId) {
+            Button(role: .destructive) { confirmDeleteUnsaved = true } label: { Label("Delete anyway", systemImage: "trash") }
+              .buttonStyle(ADEKitButtonStyle(tone: .crit))
+              .disabled(busy)
+          }
           if machine.noLane {
             Button(role: .destructive) { confirmDelete = true } label: { Label("Delete computer", systemImage: "trash") }
               .buttonStyle(ADEKitButtonStyle(tone: .crit))
@@ -658,6 +666,12 @@ struct CloudMachineControls: View {
       Button("Delete it", role: .destructive) { Task { await store.deleteComputer(machine) } }
     } message: {
       Text("Everything on its disk is gone for good: repos, lanes, and any work not pushed.")
+    }
+    .alert(machine.isMac ? "Delete the Mac and its drive without saving?" : "Delete the computer without saving?", isPresented: $confirmDeleteUnsaved) {
+      Button(machine.isMac ? "Delete the Mac" : "Delete computer", role: .destructive) { Task { await store.deleteWithoutSaving(machine) } }
+      Button("Cancel", role: .cancel) {}
+    } message: {
+      Text("\(Brand.name) couldn't push the lane's work to GitHub. The lane and its chats stay, with the work already on GitHub; anything else on the \(machine.isMac ? "drive" : "disk") is gone for good. \(machine.isMac ? "Your next message starts a new Mac." : "Your next message makes a new computer.")")
     }
     .alert(heldWords?.confirmTitle ?? "", isPresented: $confirmDeleteHeld) {
       Button(CloudIdleHeldWords.confirmLabel, role: .destructive) {
