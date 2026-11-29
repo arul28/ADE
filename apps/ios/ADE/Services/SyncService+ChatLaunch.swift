@@ -202,13 +202,15 @@ extension SyncService {
         createArgs: local.createArgs,
         attachments: attachments
       )
-      let response = try await performCommandRequest(
-        action: "chat.startLaunch",
-        args: args,
-        disconnectOnTimeout: false,
-        targetProjectId: scope.projectId,
-        targetProjectRootPath: scope.rootPath
-      )
+      let response = try await chatLaunchCommandWakingCloud(launchId: launchId, projectId: scope.projectId) {
+        try await self.performCommandRequest(
+          action: "chat.startLaunch",
+          args: args,
+          disconnectOnTimeout: false,
+          targetProjectId: scope.projectId,
+          targetProjectRootPath: scope.rootPath
+        )
+      }
       if let snapshot = decodeChatLaunchSnapshotIfPresent(response) {
         chatLaunchStore.apply(snapshot, projectId: scope.projectId, projectRootPath: scope.rootPath)
       }
@@ -611,15 +613,72 @@ extension SyncService {
   private func sendChatLaunchAction(_ action: String, launchId: String) async throws {
     try requireInvokableRemoteAction(action)
     let scope = chatLaunchScope(launchId: launchId)
-    let response = try await performCommandRequest(
-      action: action,
-      args: ["launchId": launchId],
-      disconnectOnTimeout: false,
-      targetProjectId: scope.projectId,
-      targetProjectRootPath: scope.rootPath
-    )
+    let send = {
+      try await self.performCommandRequest(
+        action: action,
+        args: ["launchId": launchId],
+        disconnectOnTimeout: false,
+        targetProjectId: scope.projectId,
+        targetProjectRootPath: scope.rootPath
+      )
+    }
+    // Only a Retry starts work again; the other launch actions keep the
+    // computer's sentence.
+    let response = action == "chat.retryLaunch"
+      ? try await chatLaunchCommandWakingCloud(launchId: launchId, projectId: scope.projectId, send: send)
+      : try await send()
     if let snapshot = decodeChatLaunchSnapshotIfPresent(response) {
       chatLaunchStore.apply(snapshot, projectId: scope.projectId, projectRootPath: scope.rootPath)
+    }
+  }
+
+  /// How long a launch waits for an ADE Cloud computer that refused it while
+  /// going to sleep (the desktop's `CLOUD_WAKE_WAIT_MS`), and how often it asks.
+  static let cloudLaunchWakeWait: TimeInterval = 120
+  static let cloudLaunchWakeRetryNanoseconds: UInt64 = 4_000_000_000
+
+  /// Sends a launch command; if its ADE Cloud computer refuses it because it
+  /// is going to sleep, wakes the computer through the account and sends the
+  /// same command again
+  /// every few seconds until it is taken, for up to `cloudLaunchWakeWait`.
+  /// The launch is not marked failed while it waits. The host keeps the launch
+  /// it already holds for a known launch id, so a repeat never makes a second
+  /// chat or lane. Other errors, and the last one after the wait, go to the
+  /// caller as before.
+  private func chatLaunchCommandWakingCloud(
+    launchId: String,
+    projectId: String?,
+    send: @escaping () async throws -> Any
+  ) async throws -> Any {
+    do {
+      return try await send()
+    } catch where isSyncCloudSleepRefusal(error) {
+      let fleetKey = syncFleetParseMarkedProjectId(projectId)?.machineKey ?? focusedMachineKey
+      guard let fleetKey, isCloudFleetKey(fleetKey),
+            let accountKey = cloudAccountMachineKey(fleetKey: fleetKey)
+      else { throw error }
+      let name = cloudServerInstance(fleetKey: fleetKey)?.name ?? "the \(Brand.cloudName) computer"
+      // Through the account server, not the computer itself (it refuses
+      // work now). While its sleep is still on the way the server lists it
+      // awake and sends nothing; once it sleeps, the next ask starts it. The
+      // server never starts one that is already coming up, so asking again
+      // each round costs one list read, not a second start.
+      var lastError = error
+      let deadline = Date().addingTimeInterval(Self.cloudLaunchWakeWait)
+      while Date() < deadline {
+        if case .failed(let message) = await wakeCloudMachineThroughServer(machineKey: accountKey, name: name) {
+          throw NSError(domain: "ADE", code: 46, userInfo: [NSLocalizedDescriptionKey: message])
+        }
+        try? await Task.sleep(nanoseconds: Self.cloudLaunchWakeRetryNanoseconds)
+        // Deleted while it waited: the caller's failure path cancels it.
+        guard chatLaunchStore.entry(launchId: launchId) != nil else { throw lastError }
+        do {
+          return try await send()
+        } catch where syncLaunchWaitsForCloudWake(error) {
+          lastError = error
+        }
+      }
+      throw lastError
     }
   }
 
@@ -641,4 +700,16 @@ extension SyncService {
     guard response is [String: Any] else { return nil }
     return try? decode(response, as: ChatLaunchSnapshot.self)
   }
+}
+
+/// While a launch waits for its ADE Cloud computer to wake: the computer still
+/// going to sleep, the link down (asleep, waking, the brain starting), or no
+/// answer yet. Anything else is a real answer and ends the wait.
+func syncLaunchWaitsForCloudWake(_ error: Error) -> Bool {
+  let nsError = error as NSError
+  return isSyncCloudSleepRefusal(error)
+    || isSyncHostUnavailableError(error)
+    || isSyncRequestTimeoutError(error)
+    || isSyncConnectionRetiredError(error)
+    || (nsError.domain == "ADE" && nsError.code == 14)
 }

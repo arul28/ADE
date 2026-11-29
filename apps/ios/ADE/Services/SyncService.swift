@@ -334,6 +334,17 @@ func isSyncCloudMoveRefusal(_ error: Error) -> Bool {
   (error as NSError).userInfo["ADEErrorCode"] as? String == syncCloudComputerMovingCode
 }
 
+/// An ADE Cloud computer that is going to sleep (its rest save is done)
+/// refuses new work with this code (`CLOUD_COMPUTER_SLEEPING_CODE`), before
+/// anything runs, and then drops its link. A send goes to the account's queue,
+/// which wakes it; a launch wakes it and starts again with the same launch id.
+/// The sentence travels as the message, so an older phone shows it as it is.
+let syncCloudComputerSleepingCode = "computer_sleeping"
+
+func isSyncCloudSleepRefusal(_ error: Error) -> Bool {
+  (error as NSError).userInfo["ADEErrorCode"] as? String == syncCloudComputerSleepingCode
+}
+
 /// A refused send with files or comments during a move: the account's queue
 /// can't take what is already on the old computer, so they stay in the
 /// composer. The desktop's line (`CHAT_MOVE_HOLDS_FILES_MESSAGE`).
@@ -17757,9 +17768,11 @@ final class SyncService: ObservableObject {
       } else {
         response = try await sendDirect()
       }
-    } catch where isSyncCloudMoveRefusal(error) && targetProjectId == nil && targetProjectRootPath == nil {
-      // A move holds the chat's ADE Cloud computer: the account's queue takes
-      // the message. A caller that named the project (a new chat's first
+    } catch where (isSyncCloudMoveRefusal(error) || isSyncCloudSleepRefusal(error))
+      && targetProjectId == nil && targetProjectRootPath == nil {
+      // A move holds the chat's ADE Cloud computer, or it is going to sleep:
+      // the account's queue takes the message (and wakes it). The same
+      // clientSendId goes, so the computer never sends it twice. A caller that named the project (a new chat's first
       // message from the Hub or New chat) keeps the computer's sentence, as
       // the desktop's new chat does: its chat may not be known here by its
       // machine yet, and the queue must go to that machine's account key.
@@ -17895,6 +17908,9 @@ final class SyncService: ObservableObject {
           let accountKey = cloudAccountMachineKey(fleetKey: key.machineKey)
     else { throw refusal }
     if carriesFilesOrComments {
+      // Going to sleep: the computer's own sentence ("Send again in a
+      // moment…"), and the text stays in the composer.
+      if isSyncCloudSleepRefusal(refusal) { throw refusal }
       throw NSError(domain: "ADE", code: 17, userInfo: [
         NSLocalizedDescriptionKey: syncChatMoveHoldsFilesMessage,
         "ADEErrorCode": syncCloudComputerMovingCode,
