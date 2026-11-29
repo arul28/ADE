@@ -1005,17 +1005,23 @@ export function createCloudLaneLaunchService(deps: CloudLaneLaunchDeps) {
     const computerGone = record.snapshot.cloud.computerGone === true;
     // A computer someone used, with no such choice: the launch ends, the computer stays.
     let computerKept = false;
+    // A handed-off launch the server cancelled too: its delete is the server's, as for a launch not handed off.
+    let serverAnswered = false;
     if (computerGone) {
       // No brain to ask: the server's launch row is closed too, as far as it answers.
       await cancelOnServer(record, { deleteComputer });
     } else if (isHandedOff(record)) {
-      // This app deletes a handed-off launch's computer itself: the server's word on its use is the last it read.
-      computerKept = !deleteComputer && record.snapshot.cloud.computerInUse === true;
       const binding = record.snapshot.cloud.binding!;
       // The brain refuses once the agent runs; then nothing here is deleted.
       const brain = await deps.callChatAction(binding, "cancelLaunch", { args: { launchId } }) as ChatLaunchSnapshot | null;
       if (!brain) throw new Error(chatLaunchAlreadyStartedMessage(record.snapshot.kind));
       adoptBrainSnapshot(record, brain);
+      // Then the server's word, as every other cancel: it reads the computer's use at this moment (someone may have
+      // used it since this app's last read), deletes it or keeps it, and this app deletes only what it allows.
+      const answer = record.via === "server" ? await cancelOnServer(record, { deleteComputer }) : "unreached";
+      serverAnswered = answer === "cancelled" || answer === "kept";
+      // No answer: the use this app read last decides, and the server still refuses to delete a computer it kept.
+      computerKept = answer === "kept" || answer === "started" || (!serverAnswered && !deleteComputer && record.snapshot.cloud.computerInUse === true);
     } else if (record.via === "server") {
       // The server's word first: the computer can start its agent before this
       // app has paired and read it, and then its work is never deleted here.
@@ -1034,7 +1040,7 @@ export function createCloudLaneLaunchService(deps: CloudLaneLaunchDeps) {
     if (pipeline) {
       await Promise.race([pipeline, sleep(CANCEL_PIPELINE_WAIT_MS)]);
     }
-    await cleanUp(record, { serverCancelled: computerGone || (!isHandedOff(record) && record.via === "server"), computerKept });
+    await cleanUp(record, { serverCancelled: computerGone || serverAnswered || (!isHandedOff(record) && record.via === "server"), computerKept });
     return served(record);
   };
 

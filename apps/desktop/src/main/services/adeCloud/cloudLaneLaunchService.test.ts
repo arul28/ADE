@@ -285,6 +285,62 @@ describe("a cloud lane launch cancelled on another device", () => {
   });
 });
 
+describe("a handed-off cloud lane launch cancelled here", () => {
+  // This app last read the computer as unused; the server's cancel reads its use at that moment.
+  it.each<[string, { kept: boolean }]>([
+    ["deletes the computer when the server kept nothing", { kept: false }],
+    ["keeps a computer someone used since this app's last read, as the server says", { kept: true }],
+  ])("asks the server after the brain, and %s", async (_label, { kept }) => {
+    const recordsDir = fs.mkdtempSync(path.join(os.tmpdir(), "cloud-lane-launch-"));
+    fs.writeFileSync(path.join(recordsDir, `${LAUNCH_ID}.json`), JSON.stringify({
+      ...HANDED_OFF_RECORD,
+      snapshot: { ...HANDED_OFF_RECORD.snapshot, cloud: { ...HANDED_OFF_RECORD.snapshot.cloud, computerInUse: false } },
+    }));
+    const server = {
+      launchId: LAUNCH_ID, state: "cancelled", kind: "chat", sizeId: "medium", projectOrigin: "github.com/arul28/ade", laneId: null, laneName: null,
+      instanceId: INSTANCE_ID, request: null, approval: null, sessionId: null, createdAt: 1, updatedAt: 1, expiresAt: 0, stages: [],
+      ...(kept ? { error: CLOUD_LAUNCH_CANCELLED_COMPUTER_KEPT, keptComputerId: INSTANCE_ID } : { error: null }),
+    };
+    const fetch = vi.fn(async (_url: string, _init: { method: string }) => new Response(JSON.stringify(server), { status: 200 }));
+    let deleted = false;
+    const instance = () => ({ id: INSTANCE_ID, status: deleted ? "deleted" : "running", metadata: { ade_request_id: LAUNCH_ID } });
+    const callChatAction = vi.fn(async (_binding: unknown, action: string) => {
+      if (action === "cancelLaunch") return { ...HANDED_OFF_RECORD.snapshot, phase: "cancelled" };
+      throw new Error(`not here (${action})`);
+    });
+    const service = createCloudLaneLaunchService({
+      recordsDir,
+      logger: quiet,
+      emit: () => undefined,
+      creator: {
+        client: async () => ({ getInstance: async () => instance(), listInstances: async () => [instance()], deleteInstance: async () => { deleted = true; } }),
+        directoryBaseUrl: () => "https://account.test",
+        getAccountToken: async () => "token",
+        fetch,
+      },
+      removeAccountMachine: async () => undefined,
+      forgetMachineConnections: () => undefined,
+      pairMachine: async (machineKey: string) => ({ targetId: machineKey }),
+      connect: async () => true,
+      listProjects: async () => [],
+      resolveBinding: async () => HANDED_OFF_RECORD.snapshot.cloud.binding,
+      callChatAction,
+      subscribeChatLaunchEvents: async () => () => undefined,
+      sleep: () => new Promise<void>((resolve) => { setTimeout(resolve, 1); }),
+      // Nothing resumes on its own here: the cancel below is the test's.
+      resumeDelayMs: 60 * 60_000,
+    } as unknown as CloudLaneLaunchDeps);
+    services.push(service);
+
+    const cancelled = await service.cancel({ launchId: LAUNCH_ID });
+
+    expect(cancelled?.phase).toBe("cancelled");
+    expect(fetch.mock.calls.filter(([url, init]) => init.method === "DELETE" && url.includes(LAUNCH_ID))).toHaveLength(1);
+    expect(deleted).toBe(!kept);
+    if (kept) expect(cancelled?.cloud?.endNote).toContain(CLOUD_LAUNCH_CANCELLED_COMPUTER_KEPT);
+  });
+});
+
 describe("a cancel whose cleanup a quit left, when DAEX opens again", () => {
   // The cancel's server answer, read again now; then, when that says nothing of a keep, the computer's own delete.
   it.each<[string, { answer: "kept" | "cancelled" | "unavailable"; refusesDelete: boolean; deletes: boolean }]>([
