@@ -48,6 +48,12 @@ struct ChatLaunchLocalState {
   var startScope: ChatLaunchProjectScope?
   /// Deleted locally while its start was still on the wire.
   var cancelledWhileStarting = false
+  /// A command waits for its ADE Cloud computer to wake (it refused while
+  /// going to sleep) and sends again until it is taken.
+  var wakeWaiting = false
+  /// Deleted while that wait ran: it sends nothing more, and deletes the
+  /// launch on the computer if a send landed.
+  var cancelledWhileWaking = false
   /// Messages typed before the host accepted the launch; sent in order once it does.
   var deferredMessages: [ChatLaunchQueuedMessage] = []
   /// Messages on the wire to `chat.queueLaunchMessage`, not yet answered.
@@ -65,6 +71,7 @@ struct ChatLaunchLocalState {
 
   var isEmpty: Bool {
     request == nil && !startInFlight && startScope == nil && !cancelledWhileStarting
+      && !wakeWaiting && !cancelledWhileWaking
       && deferredMessages.isEmpty && inFlightMessages.isEmpty
   }
 }
