@@ -1,7 +1,7 @@
 import { readBoundedBody } from "../sinkUtils";
 import { unsettledPhoneMilli } from "./credits";
 import { trustedHttpsOrigin } from "../trustedOrigin";
-import { captureCloudAction, captureCloudFreePlan, type CloudWaitUntil } from "./analytics";
+import { captureCloudAction, captureCloudFreePlan, type CloudActionOrigin, type CloudWaitUntil } from "./analytics";
 import { CLOUD_WEB_BILLING_RETURN_PARAM, type CloudBillingReturnOutcome, type CloudCheckoutResult, type CloudFreeUnlockResult, type CloudPlanCleanupPick } from "./contract";
 import { freeModelsHoldOf, unlockFreePlanWithCard } from "./freePlanGithub";
 import { claimCardForFreeUnlock, isCloudBlocked } from "./blocks";
@@ -99,7 +99,7 @@ export class StripeRequestError extends Error {
   }
 }
 
-type StripeObject = Record<string, unknown>;
+export type StripeObject = Record<string, unknown>;
 
 export async function stripeRequest(
   env: Pick<CloudEnv, "STRIPE_SECRET_KEY">,
@@ -129,10 +129,10 @@ export async function stripeRequest(
   return body ?? {};
 }
 
-const textOf = (value: unknown): string | null => (typeof value === "string" && value ? value : null);
-const objectOf = (value: unknown): StripeObject | null =>
+export const textOf = (value: unknown): string | null => (typeof value === "string" && value ? value : null);
+export const objectOf = (value: unknown): StripeObject | null =>
   value && typeof value === "object" && !Array.isArray(value) ? value as StripeObject : null;
-const idOf = (value: unknown): string | null => textOf(value) ?? textOf(objectOf(value)?.id);
+export const idOf = (value: unknown): string | null => textOf(value) ?? textOf(objectOf(value)?.id);
 
 /* ---- Checkout, portal ---- */
 
@@ -276,6 +276,7 @@ export async function createCheckoutUrl(
     });
     const url = textOf(session.url);
     if (!url) throw unavailable();
+    await noteCheckoutOpened(env, userId, now);
     return { url };
   } catch (error) {
     if (error instanceof StripeRequestError) {
@@ -285,6 +286,26 @@ export async function createCheckoutUrl(
     throw error;
   }
 }
+
+/**
+ * When a plan's Checkout opened, so the backstop (`stripeBackstop.ts`) looks for its subscription for a few days in
+ * case `checkout.session.completed` never arrives; first looked at an hour later. Never fails the Checkout.
+ */
+async function noteCheckoutOpened(env: CloudEnv, userId: string, now: number): Promise<void> {
+  try {
+    // Never for a deleted account: its deletion removed its row.
+    await env.DB.prepare(`
+      insert into cloud_stripe_backstop (user_id, checkout_at, next_check_at, failures)
+        select ?, ?, ?, 0 where exists (select 1 from cloud_accounts where user_id = ? and deleted_at is null)
+      on conflict (user_id) do update set checkout_at = excluded.checkout_at, next_check_at = excluded.next_check_at, failures = 0
+    `).bind(userId, now, now + STRIPE_BACKSTOP_FIRST_LOOK_MS, userId).run();
+  } catch (error) {
+    reportCloudFailure("cloud.stripe_backstop_note_failed", { userId, message: error instanceof Error ? error.message : "unknown" });
+  }
+}
+
+/** The webhook's time to arrive before the backstop looks: a Checkout an hour old, a period an hour past its end. */
+export const STRIPE_BACKSTOP_FIRST_LOOK_MS = 60 * 60_000;
 
 /* ---- A card with no charge for the free plan ---- */
 
@@ -772,26 +793,72 @@ export async function setExtraHours(env: CloudEnv, userId: string, enabled: bool
 }
 
 /**
- * Ends the account's subscription now, for a deleted or blocked account:
+ * Ends the account's subscriptions now, for a deleted or blocked account:
  * no proration credit and no refund (`prorate=false`), and no final invoice
  * for usage not yet billed (`invoice_now=false`). Already gone counts as done.
+ * The one the account knows goes, and so does every other live plan
+ * subscription its Stripe customer holds for this account (`ade_user_id` and a
+ * plan price): a Checkout whose event never came made one it never saw. Any
+ * other live subscription on that customer (another account's, another
+ * product's) is reported for the owner, never cancelled. A customer Stripe no
+ * longer has holds nothing. A failed list or cancel throws, so the caller's
+ * retry runs it again. Answers how many it cancelled.
  */
 export async function cancelAccountSubscription(
-  env: Pick<CloudEnv, "DB" | "STRIPE_SECRET_KEY">,
-  account: Pick<AccountRow, "user_id" | "stripe_subscription_id">,
+  env: CloudEnv,
+  account: Pick<AccountRow, "user_id" | "stripe_subscription_id" | "stripe_customer_id">,
   now: number,
   reason: "deleted_account" | "blocked_account" = "deleted_account",
-): Promise<void> {
-  if (!account.stripe_subscription_id) return;
-  try {
-    await stripeRequest(env, "DELETE", `/subscriptions/${encodeURIComponent(account.stripe_subscription_id)}`, { prorate: "false", invoice_now: "false" });
-  } catch (error) {
-    if (!(error instanceof StripeRequestError && error.status === 404)) throw error;
+): Promise<number> {
+  const ids = new Set(account.stripe_subscription_id ? [account.stripe_subscription_id] : []);
+  const others: string[] = [];
+  for (const item of await customerSubscriptions(env, account.stripe_customer_id)) {
+    const id = textOf(item.id);
+    if (!id || ENDED_SUBSCRIPTION.has(textOf(item.status) ?? "") || ids.has(id)) continue;
+    const facts = subscriptionFactsOf(env, id, item);
+    if (facts.userId === account.user_id && facts.paidPlan != null) ids.add(id);
+    else others.push(id);
+  }
+  if (others.length) reportCloudFailure("cloud.subscription_left_on_customer", { userId: account.user_id, reason, subscriptionIds: others.join(",") });
+  if (!ids.size) return 0;
+  for (const id of ids) {
+    try {
+      await stripeRequest(env, "DELETE", `/subscriptions/${encodeURIComponent(id)}`, { prorate: "false", invoice_now: "false" });
+    } catch (error) {
+      if (!(error instanceof StripeRequestError && error.status === 404)) throw error;
+    }
   }
   await env.DB.prepare("update cloud_accounts set plan = 'free', stripe_subscription_id = null, stripe_status = null, extra_enabled = 0, extra_owed_milli = 0, cancel_at_period_end = 0, updated_at = ? where user_id = ?")
     .bind(now, account.user_id).run();
-  logCloud(reason === "blocked_account" ? "cloud.subscription_cancelled_for_blocked_account" : "cloud.subscription_cancelled_for_deleted_account", { userId: account.user_id });
+  logCloud(reason === "blocked_account" ? "cloud.subscription_cancelled_for_blocked_account" : "cloud.subscription_cancelled_for_deleted_account", { userId: account.user_id, cancelled: ids.size });
+  return ids.size;
 }
+
+/** A Stripe customer's subscriptions, every status; none for no customer or one Stripe no longer has. */
+async function customerSubscriptions(env: CloudEnv, customer: string | null): Promise<StripeObject[]> {
+  if (!customer) return [];
+  try {
+    const list = await stripeRequest(env, "GET", `/subscriptions?customer=${encodeURIComponent(customer)}&status=all&limit=100`);
+    return (Array.isArray(list.data) ? list.data : []) as StripeObject[];
+  } catch (error) {
+    // Deleted in Stripe, or an id of the other mode: Stripe answers "No such customer".
+    if (error instanceof StripeRequestError && (error.status === 404 || (error.status === 400 && /no such customer/i.test(error.stripeMessage)))) return [];
+    throw error;
+  }
+}
+
+/**
+ * A deleted account's billing, its own erasure step (`accountErasure.ts`), after its data and computers: Stripe
+ * being down never keeps them, and this step's failure is reported and run again on the next repeat by itself.
+ */
+export async function cancelDeletedAccountBilling(env: CloudEnv, userId: string): Promise<void> {
+  const account = await env.DB.prepare("select user_id, stripe_subscription_id, stripe_customer_id from cloud_accounts where user_id = ? and deleted_at is not null")
+    .bind(userId).first<Pick<AccountRow, "user_id" | "stripe_subscription_id" | "stripe_customer_id">>();
+  if (account) await cancelAccountSubscription(env, account, Date.now());
+}
+
+/** A subscription that bills nothing more. */
+const ENDED_SUBSCRIPTION = new Set(["canceled", "incomplete_expired"]);
 
 /* ---- Webhook ---- */
 
@@ -825,7 +892,7 @@ async function verifyStripeSignature(rawBody: string, header: string | null, sec
   return false;
 }
 
-type SubscriptionFacts = {
+export type SubscriptionFacts = {
   id: string;
   status: string;
   customer: string | null;
@@ -841,8 +908,12 @@ type SubscriptionFacts = {
   hoursItem: { id: string; price: string } | null;
 };
 
-async function readSubscription(env: CloudEnv, id: string): Promise<SubscriptionFacts> {
-  const subscription = await stripeRequest(env, "GET", `/subscriptions/${encodeURIComponent(id)}`);
+export async function readSubscription(env: CloudEnv, id: string): Promise<SubscriptionFacts> {
+  return subscriptionFactsOf(env, id, await stripeRequest(env, "GET", `/subscriptions/${encodeURIComponent(id)}`));
+}
+
+/** What the webhook and the backstop (`stripeBackstop.ts`) read from a Stripe subscription object. */
+export function subscriptionFactsOf(env: CloudEnv, id: string, subscription: StripeObject): SubscriptionFacts {
   const items = (objectOf(subscription.items)?.data as StripeObject[] | undefined) ?? [];
   // Never `items[0]`: the metered items (extra hours, an old extra-disk item) carry their own periods.
   const planItem = items.find((item) => paidPlanOfPrice(env, idOf(item.price)) != null);
@@ -953,18 +1024,21 @@ async function announceChange(env: CloudEnv, before: AccountRow, after: AccountR
   }
 }
 
-async function applyAndAnnounce(env: CloudEnv, before: AccountRow, change: CloudPlanChange, now: number, waitUntil?: CloudWaitUntil, options: { pickMade?: boolean } = {}): Promise<void> {
+async function applyAndAnnounce(env: CloudEnv, before: AccountRow, change: CloudPlanChange, now: number, waitUntil?: CloudWaitUntil, options: { pickMade?: boolean; origin?: CloudActionOrigin } = {}): Promise<void> {
   const after = await applyCloudPlanChange(env, before.user_id, change, now);
   await announceChange(env, before, after, options);
   const plan = boughtPlanIdOf(after);
   if (plan !== boughtPlanIdOf(before)) {
     logCloud("cloud.plan_changed", { userId: after.user_id, from: boughtPlanIdOf(before), to: plan });
-    captureCloudAction(env, waitUntil, after.user_id, { action: "plan_change", plan, origin: "person" }, `plan:${plan}`, now);
+    captureCloudAction(env, waitUntil, after.user_id, { action: "plan_change", plan, origin: options.origin ?? "person" }, `plan:${plan}`, now);
   }
 }
 
-/** Matches the account to what Stripe says about its subscription right now. */
-async function syncSubscription(env: CloudEnv, subscriptionId: string | null, now: number, waitUntil: CloudWaitUntil, paidInvoice?: StripeObject): Promise<void> {
+/**
+ * Matches the account to what Stripe says about its subscription right now, read here just before it applies: the
+ * webhook's rules, and the backstop's (`stripeBackstop.ts`).
+ */
+export async function syncSubscription(env: CloudEnv, subscriptionId: string | null, now: number, waitUntil: CloudWaitUntil, paidInvoice?: StripeObject, origin: CloudActionOrigin = "person"): Promise<void> {
   if (!subscriptionId) return;
   const subscription = await readSubscription(env, subscriptionId);
   const userId = await userForSubscription(env, subscription);
@@ -978,11 +1052,11 @@ async function syncSubscription(env: CloudEnv, subscriptionId: string | null, no
 
   const { status, cancelAtPeriodEnd } = subscription;
   if (status === "canceled" || status === "incomplete_expired") {
-    await applyAndAnnounce(env, account, { plan: "free", stripeSubscriptionId: null, stripeStatus: null, cancelAtPeriodEnd: false }, now, waitUntil);
+    await applyAndAnnounce(env, account, { plan: "free", stripeSubscriptionId: null, stripeStatus: null, cancelAtPeriodEnd: false }, now, waitUntil, { origin });
     return;
   }
   if (status === "past_due" || status === "unpaid") {
-    await applyAndAnnounce(env, account, { stripeStatus: "past_due", cancelAtPeriodEnd }, now, waitUntil);
+    await applyAndAnnounce(env, account, { stripeStatus: "past_due", cancelAtPeriodEnd }, now, waitUntil, { origin });
     return;
   }
   if (status !== "active" && status !== "trialing") return;
@@ -999,7 +1073,7 @@ async function syncSubscription(env: CloudEnv, subscriptionId: string | null, no
     stripeStatus: status,
     cancelAtPeriodEnd,
     ...(movesPeriod ? periodChange(subscription) : {}),
-  }, now, waitUntil);
+  }, now, waitUntil, { origin });
   // On every active event, so a threshold that failed after the plan was saved still gets set.
   if (starting || account.plan === "paid") await ensureThreshold(env, subscription);
   // A new period bills extra hours at the plan's price now: a downgrade's move happens here.
@@ -1026,12 +1100,21 @@ async function onCheckoutCompleted(env: CloudEnv, session: StripeObject, now: nu
   const metadata = objectOf(session.metadata);
   const userId = textOf(session.client_reference_id) ?? textOf(metadata?.ade_user_id);
   if (session.mode !== "subscription" || !subscriptionId || !userId) return;
-  const subscription = await readSubscription(env, subscriptionId);
-  // A Checkout opened before the owner blocked the account: the block had no subscription to
-  // cancel then, so this one is cancelled now (no proration) instead of joining a blocked account.
-  if (await isCloudBlocked(env, userId)) {
+  await applyCheckout(env, userId, await readSubscription(env, subscriptionId), idOf(session.customer), now, waitUntil);
+}
+
+/**
+ * A finished Checkout's subscription on its account: the webhook's `checkout.session.completed`, and the backstop
+ * (`stripeBackstop.ts`) for one whose event never came. `subscription` is read just before, as both do.
+ */
+export async function applyCheckout(env: CloudEnv, userId: string, subscription: SubscriptionFacts, sessionCustomer: string | null, now: number, waitUntil: CloudWaitUntil, origin: CloudActionOrigin = "person"): Promise<void> {
+  const subscriptionId = subscription.id;
+  // A Checkout opened before the owner blocked the account, or before the account was deleted: the block or the
+  // deletion had no subscription to cancel then, so this one is cancelled now (no proration) instead of joining it.
+  const deleted = (await env.DB.prepare("select deleted_at from cloud_accounts where user_id = ?").bind(userId).first<{ deleted_at: number | null }>())?.deleted_at != null;
+  if (deleted || await isCloudBlocked(env, userId)) {
     await stripeRequest(env, "DELETE", `/subscriptions/${encodeURIComponent(subscription.id)}`, { prorate: "false", invoice_now: "false" });
-    logCloud("cloud.subscription_cancelled_for_blocked_account", { userId, via: "checkout" });
+    logCloud(deleted ? "cloud.subscription_cancelled_for_deleted_account" : "cloud.subscription_cancelled_for_blocked_account", { userId, via: "checkout" });
     return;
   }
   if (subscription.status === "incomplete") {
@@ -1039,11 +1122,11 @@ async function onCheckoutCompleted(env: CloudEnv, session: StripeObject, now: nu
     const pending = await loadAccount(env, userId, now);
     if (pending.plan !== "paid") {
       await applyAndAnnounce(env, pending, {
-        stripeCustomerId: subscription.customer ?? idOf(session.customer),
+        stripeCustomerId: subscription.customer ?? sessionCustomer,
         stripeSubscriptionId: subscription.id,
         stripeStatus: "incomplete",
         ...(subscription.paidPlan ? { paidPlan: subscription.paidPlan } : {}),
-      }, now, waitUntil);
+      }, now, waitUntil, { origin });
     }
     return;
   }
@@ -1062,11 +1145,11 @@ async function onCheckoutCompleted(env: CloudEnv, session: StripeObject, now: nu
       plan: "paid",
       ...(subscription.paidPlan ? { paidPlan: subscription.paidPlan } : {}),
       ...periodChange(subscription),
-      stripeCustomerId: subscription.customer ?? idOf(session.customer),
+      stripeCustomerId: subscription.customer ?? sessionCustomer,
       stripeSubscriptionId: subscription.id,
       stripeStatus: subscription.status,
       cancelAtPeriodEnd: subscription.cancelAtPeriodEnd,
-    }, now, waitUntil);
+    }, now, waitUntil, { origin });
   }
   await ensureThreshold(env, subscription);
 }
