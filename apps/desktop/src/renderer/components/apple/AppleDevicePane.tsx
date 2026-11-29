@@ -450,7 +450,8 @@ function AppleDevicePaneOnMachine({
       }
     }, runtimePinRef.current);
     return unsubscribe;
-  }, [clearOff, laneId, markInstalledState, refreshList, settleStart]);
+    // The pin's key re-subscribes on the new machine: the pane stays mounted when its machine changes.
+  }, [clearOff, laneId, markInstalledState, refreshList, settleStart, runtimePin.key]);
 
   /* ── recordings ────────────────────────────────────────────────────────── */
 
