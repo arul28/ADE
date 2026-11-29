@@ -452,6 +452,14 @@ export const REVYL_PHONE: PhoneProviderServer = {
 
   read: readKept,
 
+  async gone(env, userId, phoneId) {
+    const workspace = await knownWorkspace(env, userId);
+    // No workspace kept for the account: none of its phones can still run there.
+    if (!workspace) return true;
+    const answer = await workspaceJson(env, workspace, "GET", `/execution/device-sessions/${encodeURIComponent(phoneId)}`).catch(() => ({ status: 504 }));
+    return answer.status === 404 || answer.status === 410;
+  },
+
   async stop(env, userId, phoneId, where) {
     const status = await stopRevylPhone(env, userId, phoneId).catch(() => 504);
     if (stopRefused(status)) return { ok: false, status, code: `http_${status}` };

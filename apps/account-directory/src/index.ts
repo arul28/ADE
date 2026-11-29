@@ -110,8 +110,8 @@ function route(request: Request, env: WorkerEnv, ctx?: ExecutionContext): Promis
   // The oldest build each kind of install may run (the update gate). Public
   // and read-only: a signed-out app must still learn it has to update.
   if (isClientMinimumRequest(url)) return handleClientMinimumRequest(request, env);
-  // The person deletes their own account from the app; Clerk's `user.deleted`
-  // webhook then removes everything ADE holds for it.
+  // The person deletes their own account from the app: once Clerk confirms, the
+  // deletion is recorded for the minute cron (Clerk's webhook runs it too).
   if (isAccountSelfDeleteRequest(url)) return handleAccountSelfDeleteRequest(request, env);
   // ADE Cloud (src/cloud): account bearer, the directory's exact-origin CORS for
   // the web client (routes.ts). Timed wakes ride the same gate. Everything
