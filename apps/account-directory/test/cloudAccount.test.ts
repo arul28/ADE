@@ -2584,6 +2584,8 @@ describe("ADE Cloud idle cleanup", () => {
     expect(harness.rows("select action from cloud_power_log where instance_id = ? and action = 'start'", INSTANCE)).toEqual([]);
     expect(meteredMilli(harness)).toBe(0);
     expect(harness.row("select reason from cloud_delete_log where instance_id = ?", INSTANCE).reason).toBe("idle_cleanup");
+    // The power log says it went, and on which day's rule.
+    expect(harness.rows("select action, reason, created_at from cloud_power_log where instance_id = ?", INSTANCE)).toEqual([{ action: "delete", reason: "idle_cleanup_day_3", created_at: announced }]);
     expect(harness.row("select lane_name, branch_ref, reason from cloud_lanes_without_computer where lane_id = 'lane_pricing'"))
       .toEqual({ lane_name: "pricing-page", branch_ref: BRANCH, reason: "idle_cleanup" });
     expect(emails().at(-1)!.text).toContain("nothing was pushed");
@@ -2703,6 +2705,11 @@ describe("ADE Cloud idle cleanup", () => {
     clock = NOW + HOUR;
     await run();
     expect(computer(harness).deleted_at).toBe(clock);
+    // Each try is a power log row: the refused one, then the delete.
+    expect(harness.rows("select action, reason, created_at from cloud_power_log where instance_id = ? order by id", INSTANCE)).toEqual([
+      { action: "delete_failed", reason: "idle_cleanup_day_3", created_at: NOW },
+      { action: "delete", reason: "idle_cleanup_day_3", created_at: NOW + HOUR },
+    ]);
   });
 
   it("a used computer is warned again only 2 days after its last use", async () => {
@@ -9053,6 +9060,11 @@ describe("Pricing v3's ad price", () => {
       expect(labelDeletes.at(-1)).toBe(false);
       expect(await total()).toBe(othersAfter);
       expect(usedMilli(harness)).toBe(settled);
+      // Its power log: one row when the wait for the save started, however many tries met it, then the delete.
+      const deleteRows = harness.rows("select action, reason from cloud_power_log where instance_id = ? and action like 'delete%' order by id", MAC) as Array<{ action: string; reason: string }>;
+      expect(labelDeletes.filter(Boolean).length).toBeGreaterThan(1);
+      expect(deleteRows.map((row) => row.action)).toEqual(["delete_waiting", "delete"]);
+      expect(deleteRows[0]!.reason).toBe(deleteRows[1]!.reason);
     });
 
     it("a Mac the webhook moves to running is on its price at once: with ads on and a proof in its window, minute one costs 4, not 5", async () => {
