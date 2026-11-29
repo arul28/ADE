@@ -4813,20 +4813,35 @@ export function registerIpc({
     },
   );
 
+  /**
+   * The folders a window may name, by the spelling it asked with: the
+   * project-root allowlist (as for icons), and any folder in this computer's
+   * project list, which Home lists beyond the recents the allowlist holds.
+   */
+  const resolveNamedProjectRoots = (roots: readonly string[]): Map<string, string> => {
+    const resolved = new Map<string, string>();
+    const unlisted: string[] = [];
+    for (const root of roots) {
+      try {
+        resolved.set(root, resolveAllowedProjectRoot(root));
+      } catch {
+        if (path.isAbsolute(root)) unlisted.push(root);
+      }
+    }
+    if (unlisted.length) {
+      for (const [root, record] of new ProjectRegistry().findAtRootPaths(unlisted)) {
+        if (record) resolved.set(root, record.rootPath);
+      }
+    }
+    return resolved;
+  };
+
   handle(
     IPC.projectReadDisplayNames,
     async (_event, args: { scopes?: unknown; roots?: unknown }): Promise<ProjectDisplayNames> => {
       const texts = (value: unknown, max: number): string[] =>
         (Array.isArray(value) ? value : []).filter((entry): entry is string => typeof entry === "string" && entry.length > 0).slice(0, max);
-      // Only folders this window may name: the project-root allowlist, as for icons.
-      const allowed = new Map<string, string>();
-      for (const root of texts(args?.roots, 200)) {
-        try {
-          allowed.set(root, resolveAllowedProjectRoot(root));
-        } catch {
-          // not a project folder this window may name
-        }
-      }
+      const allowed = resolveNamedProjectRoots(texts(args?.roots, 200));
       const names = await desktopProjectNames.read({ scopes: texts(args?.scopes, 200), roots: [...allowed.values()] });
       // Answered under the spelling the window asked with.
       const byRoot: Record<string, string> = {};
@@ -4843,7 +4858,7 @@ export function registerIpc({
     async (_event, args: ProjectDisplayNameSetArgs): Promise<ProjectDisplayNameSetResult> => {
       const name = typeof args?.name === "string" ? args.name : "";
       const given = typeof args?.rootPath === "string" ? args.rootPath.trim() : "";
-      const rootPath = given ? resolveAllowedProjectRoot(given) : null;
+      const rootPath = given ? resolveNamedProjectRoots([given]).get(given) ?? resolveAllowedProjectRoot(given) : null;
       const gitOriginUrl = typeof args?.gitOriginUrl === "string" ? args.gitOriginUrl : null;
       const scope = typeof args?.scope === "string" ? args.scope : null;
       return await desktopProjectNames.set({ name, rootPath, gitOriginUrl, scope, forget: args?.forget === true });
