@@ -500,9 +500,34 @@ struct CloudServerClient {
   }
 
   var baseURL: URL
-  var token: String
+  /// The bearer. Every copy of this client shares it, so a token refreshed
+  /// after a 401 serves the requests that follow: a poll loop reuses one
+  /// client, and a stale token there made every poll a 401, a refresh and a
+  /// second send.
+  var token: String {
+    get { tokenStore.value }
+    nonmutating set { tokenStore.value = newValue }
+  }
   var refreshToken: (() async -> String?)?
   var session: URLSession = .adeAccount
+  private let tokenStore: TokenStore
+
+  init(baseURL: URL, token: String, refreshToken: (() async -> String?)? = nil, session: URLSession = .adeAccount) {
+    self.baseURL = baseURL
+    self.tokenStore = TokenStore(token)
+    self.refreshToken = refreshToken
+    self.session = session
+  }
+
+  private final class TokenStore: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stored: String
+    init(_ token: String) { stored = token }
+    var value: String {
+      get { lock.withLock { stored } }
+      set { lock.withLock { stored = newValue } }
+    }
+  }
 
   private struct InstanceList: Decodable { let data: [CloudServerInstance] }
   private struct ChatList: Decodable {
@@ -914,6 +939,8 @@ struct CloudServerClient {
     if http.statusCode == 401, let refreshToken,
        let fresh = await refreshToken().flatMap({ nonEmptyTrimmed($0) }) {
       (data, http) = try await once(fresh)
+      // The fresh token serves this client's next requests too.
+      if http.statusCode != 401 { tokenStore.value = fresh }
     }
     if (200..<300).contains(http.statusCode) { return (data, http) }
     throw cloudServerFailure(status: http.statusCode, body: data)
