@@ -773,7 +773,7 @@ async function reconcileDays(env: CloudEnv, provider: CloudProvider, last: strin
     if (usage.instances.length === 0) continue;
     const ids = usage.instances.map((entry) => entry.id);
     const rows = await env.DB.prepare(`
-      select c.instance_id, c.user_id, c.multiplier_milli as computer_mult, c.type, c.cpu, c.memory_gb, c.disk_gb,
+      select c.instance_id, c.user_id, c.multiplier_milli as computer_mult, c.type, c.cpu, c.memory_gb, c.disk_gb, c.mac_delete_after_save_at as delete_waits_at, c.deleted_at, c.awake_since,
         (select peak_gb from cloud_disk_days dd where dd.user_id = c.user_id and dd.day = ?1) as day_disk_gb,
         d.metered_ms, d.metered_milli, d.multiplier_milli, d.free_ms, d.reconciled_at, d.cost_micros, a.period_start,
         (select count(*) from cloud_power_log p where p.instance_id = c.instance_id and p.action in ('start', 'wake') and p.created_at >= ?3 and p.created_at < ?3 + 86400000)
@@ -783,12 +783,17 @@ async function reconcileDays(env: CloudEnv, provider: CloudProvider, last: strin
       left join cloud_computer_days d on d.instance_id = c.instance_id and d.day = ?1
       left join cloud_accounts a on a.user_id = c.user_id
       where c.instance_id in (select value from json_each(?2))
-    `).bind(day, JSON.stringify(ids), Date.parse(`${day}T00:00:00Z`)).all<ReconcileRow & { computer_mult: number; type: string; cpu: number; memory_gb: number; disk_gb: number; day_disk_gb: number | null; cost_micros: number | null }>();
+    `).bind(day, JSON.stringify(ids), Date.parse(`${day}T00:00:00Z`)).all<ReconcileRow & { computer_mult: number; type: string; cpu: number; memory_gb: number; disk_gb: number; day_disk_gb: number | null; cost_micros: number | null; delete_waits_at: number | null; deleted_at: number | null; awake_since: number | null }>();
     const known = new Map((rows.results ?? []).map((row) => [row.instance_id, row]));
     const statements: D1PreparedStatement[] = [];
     for (const entry of usage.instances) {
       const row = known.get(entry.id);
       if (!row || row.reconciled_at != null) continue;
+      // A computer whose delete waits (a cancel's owed delete, `markDeleteOwed`) is free from that delete on, and that
+      // free time reaches `free_ms` only when its stretch closes (the server's stop, a stop the tick sees, the delete).
+      // While that window is still open the day is passed over, and the daily pass never comes back to it: in the
+      // person's favour. Once stopped, it reconciles on its day like any computer.
+      if (row.delete_waits_at != null && row.deleted_at == null && row.awake_since != null) continue;
       const meteredMs = row.metered_ms ?? 0;
       const meteredMilli = row.metered_milli ?? 0;
       const multiplier = row.multiplier_milli ?? row.computer_mult;
