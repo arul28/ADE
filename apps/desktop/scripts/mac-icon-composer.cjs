@@ -52,6 +52,11 @@ function actoolMajorVersion(env) {
   return match ? Number(match[1]) : null;
 }
 
+function actoolPath(env) {
+  const result = spawnSync("/usr/bin/xcrun", ["--find", "actool"], { encoding: "utf8", env, timeout: 60_000 });
+  return result.status === 0 ? `${result.stdout || ""}`.trim() || null : null;
+}
+
 /**
  * The environment to run an actool 26 or newer with: the selected Xcode's
  * when it is new enough, else the newest `/Applications/Xcode*.app` that is,
@@ -79,8 +84,43 @@ function findActoolEnv(env = process.env, applicationsDir = "/Applications") {
   return null;
 }
 
-/** Compiles `iconPath` (a `.icon` package) and returns the `Assets.car` bytes. */
-function compileAssetCatalog(iconPath, toolEnv) {
+const COMPILE_ATTEMPTS = 3;
+const RETRY_PAUSE_MS = 5_000;
+const FAILURE_DETAIL_LINES = 25;
+
+/**
+ * The end of a failed actool run's output, for the build log. Leaves out the
+ * `dyld[pid]: symbol ... missing from root that overrides ...` lines: a crashed
+ * asset catalog agent prints dozens of them, and they bury the reason.
+ */
+function actoolFailureDetail(result) {
+  const lines = `${result.stderr || ""}${result.stdout || ""}`
+    .split(/\r?\n/)
+    .filter((line) => line.trim() && !/^dyld\[\d+\]: /.test(line));
+  const detail = lines.slice(-FAILURE_DETAIL_LINES).join("\n");
+  const reason = result.error ? `${result.error.message}` : `exit ${result.status}${result.signal ? `, ${result.signal}` : ""}`;
+  return { reason, detail };
+}
+
+/**
+ * Xcode's helper processes from `developerDir` that are alive now (`ibtoold`,
+ * the asset catalog agents), as `pid ppid elapsed path` lines, for the log.
+ */
+function xcodeHelperProcesses(developerDir) {
+  if (!developerDir) return [];
+  const result = spawnSync("/bin/ps", ["-axo", "pid=,ppid=,etime=,comm="], { encoding: "utf8", timeout: 10_000 });
+  if (result.status !== 0) return [];
+  return `${result.stdout || ""}`.split("\n")
+    .map((line) => line.trim())
+    .filter((line) => line.includes(developerDir) && /\/(ibtoold|AssetCatalogAgent[^/]*)$/.test(line));
+}
+
+function pause(ms) {
+  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+/** One actool run in a fresh temp dir: the `Assets.car` bytes, or the failure. */
+function compileAssetCatalogOnce(iconPath, toolEnv) {
   const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), "ade-icon-composer-"));
   try {
     // actool names the app icon after the package: `<ICON_NAME>.icon`.
@@ -103,14 +143,38 @@ function compileAssetCatalog(iconPath, toolEnv) {
       "--platform", "macosx",
     ], { encoding: "utf8", env: toolEnv, timeout: 5 * 60_000, maxBuffer: 16 * 1024 * 1024 });
     const catalog = path.join(output, "Assets.car");
-    if (result.status !== 0 || !fs.existsSync(catalog)) {
-      const detail = `${result.stderr || ""}${result.stdout || ""}`.trim();
-      throw new Error(`actool could not compile ${iconPath} (exit ${result.status}).${detail ? `\n${detail}` : ""}`);
-    }
-    return fs.readFileSync(catalog);
+    if (result.status === 0 && fs.existsSync(catalog)) return { catalog: fs.readFileSync(catalog) };
+    return { failure: actoolFailureDetail(result) };
   } finally {
     fs.rmSync(tempDir, { recursive: true, force: true });
   }
+}
+
+/**
+ * Compiles `iconPath` (a `.icon` package) and returns the `Assets.car` bytes.
+ * actool's asset catalog agent can crash ("The tool closed the connection
+ * (AssetCatalogAgent-AssetRuntime)"), so a failed run is tried again, up to
+ * COMPILE_ATTEMPTS runs, each in a fresh temp dir. Nothing is killed between
+ * runs: the agent is a child of Xcode's shared `ibtoold` daemon (its parent is
+ * launchd, and other builds on the Mac use it too), not of this process, so
+ * nothing proves it is this build's. Each failed run logs which helpers are
+ * alive. Throws after the last failed run.
+ */
+function compileAssetCatalog(iconPath, toolEnv, { developerDir = null, log = console.log } = {}) {
+  let failure = null;
+  for (let attempt = 1; attempt <= COMPILE_ATTEMPTS; attempt += 1) {
+    const outcome = compileAssetCatalogOnce(iconPath, toolEnv);
+    if (outcome.catalog) {
+      if (attempt > 1) log(`[afterPack] macOS 26 app icon: actool succeeded on try ${attempt} of ${COMPILE_ATTEMPTS}.`);
+      return outcome.catalog;
+    }
+    failure = outcome.failure;
+    log(`[afterPack] macOS 26 app icon: actool try ${attempt} of ${COMPILE_ATTEMPTS} failed (${failure.reason}).${failure.detail ? `\n${failure.detail}` : ""}`);
+    const helpers = xcodeHelperProcesses(developerDir);
+    log(`[afterPack] Xcode helpers alive now (pid ppid elapsed path): ${helpers.length ? `\n${helpers.join("\n")}` : "none"}`);
+    if (attempt < COMPILE_ATTEMPTS) pause(RETRY_PAUSE_MS);
+  }
+  throw new Error(`actool could not compile ${iconPath} in ${COMPILE_ATTEMPTS} tries (last: ${failure.reason}).${failure.detail ? `\n${failure.detail}` : ""}`);
 }
 
 /**
@@ -138,7 +202,11 @@ function applyMacIconComposerIcon(appBundlePath, {
   const tool = findActoolEnv(env);
   if (!tool) return skip(`no Xcode ${MIN_ACTOOL_MAJOR} or newer was found (actool)`);
 
-  const catalog = compileAssetCatalog(source, tool.env);
+  const xcode = tool.developerDir || "the selected Xcode";
+  const actool = actoolPath(tool.env);
+  log(`[afterPack] macOS 26 app icon: compiling ${path.basename(source)} with actool ${tool.version} (${xcode}, ${actool || "actool path unknown"}).`);
+  const developerDir = tool.developerDir || (actool ? actool.replace(/\/usr\/bin\/actool$/, "") : null);
+  const catalog = compileAssetCatalog(source, tool.env, { developerDir, log });
   const contents = path.join(appBundlePath, "Contents");
   fs.writeFileSync(path.join(contents, "Resources", "Assets.car"), catalog);
   const plist = spawnSync("/usr/bin/plutil", ["-replace", "CFBundleIconName", "-string", ICON_NAME, path.join(contents, "Info.plist")], { encoding: "utf8" });
