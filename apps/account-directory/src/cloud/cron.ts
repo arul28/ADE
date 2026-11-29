@@ -796,7 +796,8 @@ async function reconcileDays(env: CloudEnv, provider: CloudProvider, last: strin
       // Charged: only awake minutes nothing explains (`unexplainedAwakeMinutes`), never the provider's
       // rounding and never free time. A day the provider bills less than the meter counted gives that back.
       const gapMinutes = unexplainedAwakeMinutes(entry.awakeMinutes, meteredMs, freeMs, row.sessions ?? 0);
-      const billedMs = entry.awakeMinutes * 60_000 - freeMs;
+      // Never below 0: free time the provider didn't bill (it counted no awake minute for it) gives back at most the meter.
+      const billedMs = Math.max(0, entry.awakeMinutes * 60_000 - freeMs);
       const correctionMs = gapMinutes > 0 ? gapMinutes * 60_000 : Math.min(0, billedMs - meteredMs);
       // A resize changes the rate mid-day, so correct at the rate the day really ran at.
       // A day metered at 0 (Small without hours) stays 0, even if the rate changed late in it.

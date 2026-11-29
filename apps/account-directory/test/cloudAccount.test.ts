@@ -1553,10 +1553,14 @@ describe("ADE Cloud account", () => {
     ["a real gap of several minutes", { meteredMs: 330_000, meteredMilli: 550, freeMs: 0, wakesAt: [HOUR], providerMinutes: 12 }, 600],
     ["a day of two stretches, each rounded up", { meteredMs: 330_000, meteredMilli: 550, freeMs: 0, wakesAt: [HOUR, 3 * HOUR], providerMinutes: 7 }, 0],
     ["a stretch carried over from the day before, and one more", { meteredMs: 330_000, meteredMilli: 550, freeMs: 0, wakesAt: [-2 * HOUR, HOUR], providerMinutes: 7 }, 0],
+    // The provider billed less than the meter counted: the difference comes back, never more than the meter, even with
+    // free time the provider never billed (two hours free, 6 awake minutes).
+    ["a day the provider billed less than the meter", { meteredMs: 330_000, meteredMilli: 550, freeMs: 0, wakesAt: [HOUR], providerMinutes: 5 }, -50],
+    ["free time longer than the provider's awake minutes", { meteredMs: 330_000, meteredMilli: 550, freeMs: 2 * HOUR, wakesAt: [HOUR], providerMinutes: 6 }, -550],
     // The day ended as the period began: it was the last period's, and the new one's credits never pay for it.
     ["a real gap on the last period's last day", { meteredMs: 330_000, meteredMilli: 550, freeMs: 0, wakesAt: [HOUR], providerMinutes: 12, periodStart: DAY_START + DAY }, 0],
   ])("the daily reconcile: %s", async (_label, day, charged) => {
-    seedAccount(harness, OWNER, day.periodStart ? { period_start: day.periodStart } : {});
+    seedAccount(harness, OWNER, { used_milli: 1000, ...(day.periodStart ? { period_start: day.periodStart } : {}) });
     seedStopped([4]);
     harness.insert("cloud_computer_days", { instance_id: INSTANCE, day: "2026-11-09", user_id: OWNER, metered_ms: day.meteredMs, metered_milli: day.meteredMilli, multiplier_milli: 6000, free_ms: day.freeMs });
     for (const at of day.wakesAt) harness.insert("cloud_power_log", { instance_id: INSTANCE, user_id: OWNER, action: "wake", reason: "user", created_at: DAY_START + at });
