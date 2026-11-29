@@ -199,6 +199,55 @@ extension CloudAccountRequestTests {
 }
 
 extension CloudAccountRequestTests {
+  /// The launch gate: "ready" only with a saved pairing, a pin, a live link
+  /// that reaches the launch's own computer and the chat listed in the tabs'
+  /// project; each other end is a named outcome. A computer the person
+  /// focused rides its own link: no pairing or pin, the same outcomes.
+  func testTheLaunchGateOpensOnlyAListedChatOnItsOwnComputer() {
+    let project = CloudLaunchProjectRef(accountProjectId: "proj-1", name: "web")
+    func look(_ change: (inout CloudLaunchGateLook) -> Void) -> CloudLaunchGateLook {
+      var look = CloudLaunchGateLook(paired: true, pinned: true, live: true, reachesAccountKey: true, chatListed: true,
+                                     chatInLiveRoster: true, tabsShowLaunchProject: true, launchProject: project)
+      change(&look)
+      return look
+    }
+    let cases: [(name: String, look: CloudLaunchGateLook, connectTimedOut: Bool, listTimedOut: Bool, expected: CloudLaunchGateStep)] = [
+      ("listed on its own computer", look { _ in }, false, false, .done(.ready)),
+      ("a lane launch has no chat to list", look { $0.chatListed = nil }, false, false, .done(.ready)),
+      ("another live computer shares its id", look { $0.sharesFleetKey = true }, false, false, .done(.answersAsAnother)),
+      ("live never counts after a failed pairing", look { $0.pairingFailure = "Not reachable." }, false, false,
+       .done(.pairingFailed("Not reachable."))),
+      ("no pairing yet: pair", look { $0.paired = false; $0.pinned = false; $0.live = false }, false, false, .pair),
+      ("no pairing in time", look { $0.paired = false; $0.pinned = false; $0.live = false }, true, false, .done(.notAnswering)),
+      ("paired, not kept connected: pin", look { $0.pinned = false }, false, false, .pin),
+      ("pinned, link not live: wait", look { $0.live = false; $0.reachesAccountKey = false }, false, false, .waitForLink),
+      ("link not live in time", look { $0.live = false; $0.reachesAccountKey = false }, true, false, .done(.notAnswering)),
+      ("the link reached another computer", look { $0.reachesAccountKey = false }, false, false, .done(.answersAsAnother)),
+      ("not listed yet: wait", look { $0.chatListed = false; $0.chatInLiveRoster = false }, false, false, .waitForList),
+      ("listed only in the saved rows, before the live roster: wait", look { $0.chatInLiveRoster = false }, false, false, .waitForList),
+      ("listed only in the saved rows in time: not listed", look { $0.chatInLiveRoster = false }, false, true, .done(.notListed)),
+      ("not listed in time", look { $0.chatListed = false }, false, true, .done(.notListed)),
+      ("the tabs show another project", look { $0.chatListed = false; $0.tabsShowLaunchProject = false }, false, false,
+       .done(.otherProject(project))),
+      ("the chat's project is unknown: wait", look { $0.chatListed = false; $0.tabsShowLaunchProject = nil }, false, false, .waitForList),
+      ("focused: no pairing or pin, wait for its own link",
+       look { $0.focused = true; $0.paired = false; $0.pinned = false; $0.live = false; $0.reachesAccountKey = false }, false, false, .waitForLink),
+      ("focused: its own link not live in time",
+       look { $0.focused = true; $0.paired = false; $0.pinned = false; $0.live = false; $0.reachesAccountKey = false }, true, false,
+       .done(.notAnswering)),
+      ("focused: listed in its open project", look { $0.focused = true; $0.paired = false; $0.pinned = false }, false, false, .done(.ready)),
+      ("focused: its link reached another computer", look { $0.focused = true; $0.reachesAccountKey = false }, false, false,
+       .done(.answersAsAnother)),
+      ("focused: its open project is another one, never a silent switch",
+       look { $0.focused = true; $0.chatListed = false; $0.tabsShowLaunchProject = false }, false, false, .done(.otherProject(project))),
+    ]
+    for c in cases {
+      XCTAssertEqual(CloudLaunchGate.next(c.look, connectTimedOut: c.connectTimedOut, listTimedOut: c.listTimedOut), c.expected, c.name)
+    }
+  }
+}
+
+extension CloudAccountRequestTests {
   /// The setup card of a launch that ended: a cancel is the person's choice,
   /// never a failed step, and nothing still runs. A failure shows on its step.
   func testSetupStepsOfAnEndedLaunch() throws {

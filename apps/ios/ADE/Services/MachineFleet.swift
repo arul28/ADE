@@ -662,6 +662,11 @@ final class MachineFleet: ObservableObject {
     return connectedOthers + pending >= liveOtherMachineLimit
   }
 
+  /// The machine is in the user's connected set.
+  func isPinned(_ machineKey: String) -> Bool {
+    pinnedKeys.contains(machineKey)
+  }
+
   /// Adds `machineKey` to the connected set without dialing it, e.g. the
   /// machine that stops being primary stays connected.
   func markConnected(machineKey: String) {

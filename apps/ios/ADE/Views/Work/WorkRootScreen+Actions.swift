@@ -289,8 +289,8 @@ extension WorkRootListScreen {
     sessionPresentation = .empty
     selectedSessionIds = []
     isSelecting = false
-    selectedSessionTransitionId = nil
     if !keepOpenPage {
+      selectedSessionTransitionId = nil
       path = NavigationPath()
       cloudLaunchPageOpen = false
     }
