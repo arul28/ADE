@@ -4477,6 +4477,21 @@ describe("ADE Cloud without a computer", () => {
     expect(providerCalls(harness, /POST .*\/start$/)).toHaveLength(1);
   });
 
+  it("a message added to its launch while its idle sleep goes through wakes the computer again too", async () => {
+    await readyForMessages();
+    // The launch's chat runs on it (started 11 minutes ago, so it doesn't hold the sleep); the person adds a second message.
+    harness.insert("cloud_launches", { launch_id: "l-1", user_id: OWNER, state: "running", kind: "chat", instance_id: INSTANCE, created_at: clock - 11 * MINUTE, updated_at: clock - 11 * MINUTE, expires_at: clock + DAY });
+    harness.insert("cloud_launch_messages", { launch_id: "l-1", message_id: "lm1", user_id: OWNER, seq: 1, text: "Fix the footer.", state: "delivered", created_at: clock - 11 * MINUTE, updated_at: clock - 11 * MINUTE });
+    queueDuringSleep(() => harness.insert("cloud_launch_messages", { launch_id: "l-1", message_id: "lm2", user_id: OWNER, seq: 2, text: "And the header.", state: "queued", created_at: clock, updated_at: clock }));
+    expect((await idleAsk()).status).toBe(200);
+    expect(computer(harness).status).toBe("running");
+    expect(powerRows()).toEqual([
+      { action: "sleep", reason: "idle_request" },
+      { action: "idle_sleep_rewoken", reason: "lm2" },
+      { action: "wake", reason: "idle_sleep_rewoken" },
+    ]);
+  });
+
   it.each<[string, () => void]>([
     ["nothing queued", () => {}],
     ["a message the computer claimed already (waiting for a sign-in)", () => harness.insert("cloud_chat_messages", { user_id: OWNER, machine_key: "key-a", chat_id: "c1", message_id: "m2", instance_id: INSTANCE, via_launch: 0, seq: 1, body_sealed: "sealed", state: "waiting_for_sign_in", claim_id: "claim-claim-claim-1", created_at: clock, updated_at: clock })],
