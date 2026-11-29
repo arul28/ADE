@@ -38,6 +38,9 @@ enum CloudRefusalCode {
     "phone_busy", "phone_credits_out", "phone_not_on_account",
     // A held Free account's refusal, should a server send it apart from `out_of_hours`.
     "free_github_hold",
+    // A cancel that went through while its computer's delete waits: the
+    // server deletes it later (`CLOUD_LAUNCH_DELETE_OWED`).
+    "computer_delete_owed",
     "mac_unsupported", "mac_busy", "computer_unavailable",
   ]
 

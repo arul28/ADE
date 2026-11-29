@@ -163,8 +163,14 @@ struct WorkSponsoredReplySlot: View {
 
   private var turnKey: String { CloudSponsoredStore.turnKey(chatId: sessionId, turnId: turn.turnId) }
   private var sponsored: CloudSponsoredState? { accountStore.account?.sponsored }
-  /// The person said yes to the cards of this chat's kind.
-  private var cardsGranted: Bool { freeModels != nil ? freeModels?.granted == true : cloudChatAdsOn() }
+  /// The person said yes to the cards of this chat's kind (Pricing v3: or
+  /// this reply's ad request delivers the starts-on notice).
+  private var cardsGranted: Bool { freeModels != nil ? freeModels?.granted == true : cloudChatAdsAsk() }
+  /// This reply's ad request delivers the starts-on notice (Pricing v3).
+  private var deliversNotice: Bool {
+    guard freeModels == nil, let ads = pricing?.ads else { return false }
+    return ads.serverDeliversNotice && ads.noticeDue == true
+  }
   /// Pricing v3 (`CloudPricingState`), from the phone's own read; nil keeps today's Free-plan rules.
   private var pricing: CloudPricingState? { accountStore.account?.pricing }
 
@@ -211,7 +217,10 @@ struct WorkSponsoredReplySlot: View {
     // plan), then the ad. An answer hides it at once, before the account is read again.
     if let pricing {
       guard wanted else { return nil }
-      if !pricing.ads.noticeSeen, !store.adsNoticeAnswered { return .consent(notice: pricing.ads.startsOn) }
+      // Where the server delivers the notice, only the reply that delivered it shows it; ads follow.
+      if let told = pricing.ads.replyNotice(turnKey: turnKey, deliveryTurn: store.adsNoticeTurn, answeredHere: store.adsNoticeAnswered) {
+        return .consent(notice: told)
+      }
       if pricing.ads.on, shownFormat == .belowReply, slot.onScreen, let ad = store.ads[turnKey] { return .ad(ad) }
       return nil
     }
@@ -293,9 +302,17 @@ struct WorkSponsoredReplySlot: View {
   private func askIfWanted() async {
     // No ask while another sponsored unit holds the one place; the dock asks for its own.
     // The reply that showed the notice asks for no card.
-    guard cardsGranted, wanted, seen, !placeTaken, shownFormat != .abovePrompt, store.ads[turnKey] == nil,
+    // The request that delivers the starts-on notice goes from here in any format.
+    let delivers = deliversNotice
+    guard cardsGranted, wanted, seen, !placeTaken, shownFormat != .abovePrompt || delivers, store.ads[turnKey] == nil,
           store.noticeTurns[turnKey] == nil else { return }
-    await workSponsoredAsk(instanceId: instanceId, sessionId: sessionId, turn: turn, format: shownFormat, store: store)
+    if delivers { store.noteAdsNoticeTurn(turnKey) }
+    await workSponsoredAsk(instanceId: instanceId, sessionId: sessionId, turn: turn, format: delivers ? .belowReply : shownFormat, store: store)
+    // The notice went out with this request (or it failed): read the account so the
+    // price and the ads that follow it show.
+    if delivers, store.adsNoticeTurn == turnKey {
+      SyncMenuSafePublisher.shared.service.refreshCloudServerIfStale(force: true)
+    }
   }
 }
 
@@ -682,7 +699,7 @@ struct WorkSponsoredConsentCard: View {
   }
 
   private var title: String {
-    if let adWords { return adWords.offer(on: notice) }
+    if let adWords { return notice ? adWords.noticeTitle : adWords.offer(on: false) }
     return notice ? "Sponsored cards are on" : smallNeedsCards ? "Keep Small computers free" : "Free cloud chats are ad-supported"
   }
 
@@ -719,7 +736,7 @@ struct WorkSponsoredConsentCard: View {
     if adWords != nil {
       // Pricing v3: starts on → "Keep ads" (primary) · "Turn off ads"; asked → "Turn on ads" · "No thanks", same weight.
       if notice {
-        WorkSponsoredCTA(title: CloudAdPriceWords.keepAds, primary: true, fill: fill) { answer(CloudSponsoredState.notice) }
+        WorkSponsoredCTA(title: adWords?.noticeKeep ?? CloudAdPriceWords.keepAds, primary: true, fill: fill) { answer(CloudSponsoredState.notice) }
           .disabled(busy)
         WorkSponsoredCTA(title: CloudAdPriceWords.turnOffAds, fill: fill) { answer(CloudSponsoredState.declined) }
           .disabled(busy)

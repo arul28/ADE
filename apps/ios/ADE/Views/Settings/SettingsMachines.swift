@@ -1189,14 +1189,25 @@ struct SettingsCloudMachineRow: View {
     let count = max(computers.count, lanes)
     // Every account has ADE Cloud, also before its first lane.
     if account.isSignedIn {
-      let row = ADESettingsRow(ADECloudMachine.name, hint: hint(count: count, awake: computers.filter(\.isAwake).count), symbol: ADECloudMachine.symbol)
+      let rowHint = hint(count: count, awake: computers.filter(\.isAwake).count)
       if inSection {
         ADESettingsSection(ADECloudMachine.name, symbol: ADECloudMachine.symbol, tint: .slate) {
-          ADESettingsRows { row }
+          ADESettingsRows {
+            // The desktop's row opens the DAEX Cloud page (its computers by
+            // lane), account-wide: no project or computer of one's own needed.
+            if syncService.cloudSettingsOffered {
+              ADESettingsLink(title: ADECloudMachine.name, hint: rowHint, symbol: ADECloudMachine.symbol) {
+                CloudSettingsPage(syncService: syncService)
+              }
+            } else {
+              ADESettingsRow(ADECloudMachine.name, hint: rowHint, symbol: ADECloudMachine.symbol)
+            }
+          }
         }
         .adeInspectable("Settings.Machines.ADECloud")
       } else {
-        row.adeInspectable("Settings.Account.ADECloud")
+        ADESettingsRow(ADECloudMachine.name, hint: rowHint, symbol: ADECloudMachine.symbol)
+          .adeInspectable("Settings.Account.ADECloud")
       }
     }
   }

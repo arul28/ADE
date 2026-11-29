@@ -96,7 +96,8 @@ struct WorkChatLaunchPendingScreen: View {
               onRetry: { Task { await perform(.retry) } },
               onStartNow: { Task { await perform(.startNow) } }
             ),
-            busyAction: busyAction
+            busyAction: busyAction,
+            wakingName: store.localState(launchId: launchId).wakingName
           )
           .id("launch-card")
           if let errorMessage {

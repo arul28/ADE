@@ -22,6 +22,14 @@ import {
 } from "./chatLaunchDraftRestore";
 import { selectKnownLaunchSessionIds } from "./chatLaunchSynthetic";
 
+const projectPinOnMachine = vi.hoisted(() => vi.fn());
+vi.mock("../../../lib/machineConnect", async (importOriginal) => ({ ...(await importOriginal<object>()), projectPinOnMachine }));
+vi.mock("../../../state/cloudSavedChats", async (importOriginal) => ({
+  ...(await importOriginal<object>()),
+  isCloudPin: (pin: OpenProjectBinding | null | undefined) => pin?.kind === "remote",
+  cloudConnectionMachineKey: () => "cloud-machine-1",
+}));
+
 describe("isChatLaunchUnsupportedError", () => {
   it("recognises the rejections an older runtime actually sends", () => {
     for (const message of [
@@ -281,5 +289,63 @@ describe("cancelChatLaunch", () => {
       unsubscribe();
       restore.unmount();
     }
+  });
+});
+
+describe("a launch refused because its DAEX Cloud computer is going to sleep", () => {
+  // The start waits for the wake and goes again with the same launch id. A Cancel
+  // meanwhile must never leave a chat running on the computer that just woke.
+  const ASLEEP: OpenProjectBinding = { kind: "remote", key: "remote:cloud-1:p", targetId: "cloud-1", projectId: "p", rootPath: "/p", displayName: "p", runtimeName: "Cloud box" } as OpenProjectBinding;
+  const WOKEN: OpenProjectBinding = { ...ASLEEP, key: "remote:cloud-1b:p", targetId: "cloud-1b" } as OpenProjectBinding;
+  const ARGS = { kind: "chat" as const, mode: "foreground" as const, launchId: "launch-sleep", prompt: "Fix the login redirect" };
+  const refused = () => new Error("computer_sleeping: This DAEX Cloud computer is going to sleep.");
+
+  function deferred<T>() {
+    let resolve!: (value: T) => void;
+    const promise = new Promise<T>((r) => { resolve = r; });
+    return { promise, resolve };
+  }
+
+  let api: { start: ReturnType<typeof vi.fn>; cancel: ReturnType<typeof vi.fn> };
+  beforeEach(() => {
+    vi.useFakeTimers();
+    api = { start: vi.fn(), cancel: vi.fn(async () => null) };
+    (window as unknown as { ade: unknown }).ade = { chatLaunch: api };
+    registerChatLaunchLocalRecord("launch-sleep", { args: ARGS, pin: ASLEEP, draftSnapshot: null, cli: null });
+    insertOptimisticChatLaunch(ASLEEP, buildOptimisticChatLaunchSnapshot({ launch: { ...ARGS, laneId: "lane-s", laneName: "Fix Login" }, includeFetch: false }));
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    projectPinOnMachine.mockReset();
+    resetChatLaunchStoreForTests();
+    resetChatLaunchDraftRestoreForTests();
+    delete (window as unknown as { ade?: unknown }).ade;
+  });
+
+  it("starts nothing on the woken computer when the person cancels while it wakes", async () => {
+    const waking = deferred<{ address: unknown; pin: OpenProjectBinding }>();
+    api.start.mockRejectedValueOnce(refused());
+    projectPinOnMachine.mockReturnValueOnce(waking.promise);
+    const outcome = startChatLaunch("launch-sleep");
+    await vi.advanceTimersByTimeAsync(4_000);
+    expect(projectPinOnMachine).toHaveBeenCalledTimes(1);
+    await cancelChatLaunch("launch-sleep");
+    waking.resolve({ address: {}, pin: WOKEN });
+    await outcome;
+    expect(api.start).toHaveBeenCalledTimes(1);
+    expect(api.start).not.toHaveBeenCalledWith(ARGS, WOKEN);
+  });
+
+  it("cancels the launch on the woken computer when the person cancels while its start is out", async () => {
+    const starting = deferred<ChatLaunchSnapshot>();
+    api.start.mockRejectedValueOnce(refused()).mockReturnValueOnce(starting.promise);
+    projectPinOnMachine.mockResolvedValueOnce({ address: {}, pin: WOKEN });
+    const outcome = startChatLaunch("launch-sleep");
+    await vi.advanceTimersByTimeAsync(4_000);
+    expect(api.start).toHaveBeenLastCalledWith(ARGS, WOKEN);
+    await cancelChatLaunch("launch-sleep");
+    starting.resolve(buildOptimisticChatLaunchSnapshot({ launch: { ...ARGS, laneId: "lane-s", laneName: "Fix Login" }, includeFetch: false }));
+    await outcome;
+    expect(api.cancel).toHaveBeenCalledWith({ launchId: "launch-sleep" }, WOKEN);
   });
 });

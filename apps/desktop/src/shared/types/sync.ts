@@ -2424,6 +2424,10 @@ export type SyncTerminalInputAckErrorCode =
   | "project_mismatch"
   | "input_id_conflict"
   | "dedupe_capacity"
+  /** A DAEX Cloud computer is going to sleep: the keystroke was not typed; the computer takes it again after its wake. Older clients show its message. */
+  | "computer_sleeping"
+  /** A DAEX Cloud computer is being deleted: the keystroke was not typed, and a retry never lands. */
+  | "computer_deleting"
   | LaneShareTerminalInputRefusalCode;
 
 export type SyncTerminalInputAckPayload =

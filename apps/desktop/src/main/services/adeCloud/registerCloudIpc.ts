@@ -124,6 +124,8 @@ export function registerCloudIpc(args: {
   removeAccountMachine: (machineKey: string) => Promise<unknown>;
   /** Forgets this desktop's saved connections to a machine a move deleted (the remote connection service). */
   forgetMachineConnections?: (machine: { machineKey: string | null; instanceId: string }) => void;
+  /** The account's queue is waking this machine for a send from this app: its connections redial as it comes up. */
+  noteMachineWakeRequested?: (machineKey: string) => void;
   /** Contract C2: reaches any machine of the account by key (`machines/machineConnector.ts`). */
   machineConnector?: () => MachineConnector | null;
   /** One coarse product fact per finished create (analytics; never the box or the error). */
@@ -460,6 +462,10 @@ export function registerCloudIpc(args: {
         ...(sizeId ? { sizeId } : {}),
       });
       logger.info("cloud.chat_message_sent", { wake: result.wake.state });
+      // This computer wakes (or is up) for the message: the chat's link comes
+      // back as it does, not after the asleep recheck. A launch or a move goes
+      // to another computer.
+      if (result.wake.state === "waking" || result.wake.state === "awake") args.noteMachineWakeRequested?.(machineKey);
       if (result.wake.state !== "awake") sendToAllWindows(IPC.cloudStatusChanged);
       return { state: "sent", messageId: result.message.messageId, wake: { state: result.wake.state, launchId: result.wake.launchId ?? null } };
     } catch (error) {

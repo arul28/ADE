@@ -13299,6 +13299,7 @@ export function registerIpc({
     forgetMachineConnections: (machine) => {
       runtimeBridge.removeTargetsForMachine({ machineKey: machine.machineKey, hostname: machine.instanceId });
     },
+    noteMachineWakeRequested: (machineKey) => runtimeBridge.noteCloudWakeRequested(machineKey),
     // Where the create's outcome is known. Coarse outcome only; a six-hour
     // dedupe per outcome bounds it to 16 accepted events a day.
     recordMachineCreate: (outcome) => {
@@ -15066,7 +15067,10 @@ export function registerIpc({
      * asked. No answer within the deadline is "can't say", never "gone".
      */
     async readSavedChatAccount(machineKey: string, chatId: string | null): Promise<SavedChatAccountRead> {
-      const read = readSavedChatAccount(machineKey, chatId, { listSavedChats: (args) => cloudSavedChats.listSavedChats(args) });
+      const read = readSavedChatAccount(machineKey, chatId, {
+        listSavedChats: (args) => cloudSavedChats.listSavedChats(args),
+        readSavedChat: (key, id) => cloudSavedChats.readSavedChatRow(key, id),
+      });
       return await withDeadline(read, ATTENTION_ACCOUNT_READ_MS).catch((error: unknown) => {
         getCtx().logger.warn("attention.account_read_failed", { read: "saved_chat", error: getErrorMessage(error) });
         return { copy: null, computerDeleted: null, instanceId: null };

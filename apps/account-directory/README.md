@@ -505,8 +505,12 @@ account bearer. The plan rules, hours, disk and cleanups are in
   create of a size that uses hours is refused; no wake is free. Those
   computers' timed wakes are dropped; Small's stay.
 - It sleeps an awake computer with no check-in for 10 minutes.
-- Daily after 02:00 UTC, it corrects each computer-day to the provider's
-  `awake_minutes` and alerts the owner to unexplained minutes. Every 10
+- Daily after 02:00 UTC, it reads the provider's `awake_minutes` for each
+  computer-day and charges only the minutes that nothing explains: more than
+  the day's own meter plus its free time, rounded up to whole minutes, plus
+  one minute for each awake stretch past the first (the provider rounds up;
+  the rounding never goes on the bill). A day the provider bills less than the
+  meter counted is given back. It alerts the owner to unexplained minutes. Every 10
   minutes it checks the wallet (`$15` floor, top-up) and the provider's awake
   limit (80%).
 

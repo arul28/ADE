@@ -58,6 +58,7 @@ import { takeLegacyNoMachineTabs, useAppStore } from "../../state/appStore";
 import {
   adeCloudProjectForTabId,
   healedAdeCloudBinding,
+  useOneAdeCloudTabPerRepository,
   useAdeCloudTabFollowsCopy,
   useAdeCloudTabsTakeTheirOrigin,
 } from "../../state/adeCloudTabs";
@@ -2255,6 +2256,7 @@ export function TopBar({
   // A tab bound to ADE Cloud moves to an own computer's copy once one is online.
   useAdeCloudTabFollowsCopy();
   useAdeCloudTabsTakeTheirOrigin();
+  useOneAdeCloudTabPerRepository();
   // ADE Web: a computer that leaves this tab (forgotten, removed or stopped) never closes a tab.
   useWebTabsFollowComputers({
     webMode,

@@ -1,4 +1,6 @@
 import { randomUUID } from "node:crypto";
+import { CLOUD_COMPUTER_SLEEPING_CODE } from "../../account-directory/src/cloud/contract";
+import { CLOUD_COMPUTER_SLEEPING_SENTENCE } from "./services/power/cloudDeleteFreeze";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -1169,6 +1171,11 @@ export async function createMachineRemoteConnection(
  */
 function machineRefusal(error: unknown, machine: string): unknown {
   if (!(error instanceof JsonRpcError)) return error;
+  // A DAEX Cloud computer going to sleep (`cloudDeleteFreeze.ts`) refused the call before it ran: one line, not the wrapped code.
+  const data = isRecord(error.data) ? error.data : null;
+  if (data?.code === CLOUD_COMPUTER_SLEEPING_CODE || error.message.includes(`${CLOUD_COMPUTER_SLEEPING_CODE}: `)) {
+    return new CliToolError(CLOUD_COMPUTER_SLEEPING_SENTENCE, { machine, code: CLOUD_COMPUTER_SLEEPING_CODE });
+  }
   return new CliToolError(error.message, { machine, ...(error.data !== undefined ? { data: error.data as JsonObject } : {}) });
 }
 

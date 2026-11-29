@@ -21,7 +21,7 @@ import {
   type CloudComputerType,
   type CloudPaidPlanId,
 } from "./plans";
-import { CloudProviderError, type CloudProvider } from "./provider";
+import { CloudProviderError, TRY_AGAIN_CODE, type CloudProvider } from "./provider";
 import { keepLaneStatement, laneFactsOf } from "./lanesWithoutComputer";
 import { machineCopiesGoneStatements } from "../accountProjects/store";
 
@@ -378,6 +378,10 @@ export type AccountRow = {
   test_hours_milli?: number | null;
   test_until?: number | null;
   test_note?: string | null;
+  /** Pricing v3 (migration 0084): when a reply's ad request delivered the ads notice to an account that never answered it (`adPrice.ts` `adsOnHere`). */
+  ad_notice_shown_at?: number | null;
+  /** Pricing v3 (migration 0084): the account's first counted proof, not a Free Models one (`adPrice.ts` `UNANSWERED_PROOF_MS`). */
+  ad_first_proof_at?: number | null;
   deleted_at: number | null;
   created_at: number;
   updated_at: number;
@@ -791,6 +795,30 @@ export function freeWakeStatements(env: CloudDb, computer: ComputerRow, closedAt
     `).bind(computer.instance_id, day, computer.user_id, ms, computer.multiplier_milli, ...guard.binds));
 }
 
+/**
+ * A computer whose delete the person asked for but the provider refused (a
+ * launch's owed delete, `markDeleteOwed` in launches.ts): charged up to `at`,
+ * the delete's moment, then free until its delete closes it, as an update's
+ * window is. A free window it already held (a sign-in wait) stays free. The
+ * free time lands in `free_ms` at the close, so the stretch, the day rows and
+ * the reconcile agree. Empty when nothing is metered.
+ */
+export function deleteOwedMeterStatements(env: CloudDb, computer: ComputerRow, at: number, until: number): D1PreparedStatement[] {
+  if (computer.awake_since == null) return [];
+  const guard = statusGuard(computer);
+  const statements = [
+    ...settleStatements(env, computer, at, guard),
+    ...freeWakeStatements(env, computer, at, guard),
+    // Last: the writes above read the row through the guard.
+    env.DB.prepare(`update cloud_computers set awake_since = ?, free_wake_started_at = ?, free_wake_until = ? where instance_id = ? and ${guard.sql}`)
+      .bind(until, at, until, computer.instance_id, ...guard.binds),
+  ];
+  computer.awake_since = until;
+  computer.free_wake_started_at = at;
+  computer.free_wake_until = until;
+  return statements;
+}
+
 function liveMilli(computer: Pick<ComputerRow, "awake_since" | "multiplier_milli" | "provider">, now: number): number {
   // A running Mac counts its minute so far as whole, as its stop will charge it.
   return computer.awake_since == null ? 0 : hoursMilliFor(stretchChargeEnd(computer, now, false) - computer.awake_since, computer.multiplier_milli);
@@ -971,6 +999,40 @@ export function markDeletedStatements(env: CloudDb, computer: ComputerRow, now: 
 }
 
 /**
+ * A delete's power log rows: `delete` once the computer is gone, and
+ * `delete_failed` for each try the provider refused. A provider's expected
+ * "not yet" (`try_again`: a Mac whose drive still saves) is no failure: it
+ * writes one `delete_waiting` when the wait starts, and nothing more until the
+ * delete, a real failure or a start or wake.
+ */
+export const DELETE_POWER_ACTION = "delete";
+export const DELETE_FAILED_POWER_ACTION = "delete_failed";
+export const DELETE_WAITING_POWER_ACTION = "delete_waiting";
+
+/** The power row for a refused delete try: each failure, but a wait only when it starts. */
+function refusedDeleteStatement(env: CloudDb, computer: Pick<ComputerRow, "instance_id" | "user_id">, error: unknown, reason: string, now: number): D1PreparedStatement {
+  if (!(error instanceof CloudProviderError && error.code === TRY_AGAIN_CODE)) {
+    return env.DB.prepare("insert into cloud_power_log (instance_id, user_id, action, reason, created_at) values (?, ?, ?, ?, ?)")
+      .bind(computer.instance_id, computer.user_id, DELETE_FAILED_POWER_ACTION, reason, now);
+  }
+  return env.DB.prepare(`
+    insert into cloud_power_log (instance_id, user_id, action, reason, created_at)
+    select ?1, ?2, '${DELETE_WAITING_POWER_ACTION}', ?3, ?4
+    where coalesce((
+      select action from cloud_power_log where instance_id = ?1 and action in ('${DELETE_WAITING_POWER_ACTION}', '${DELETE_FAILED_POWER_ACTION}', 'start', 'wake')
+      order by id desc limit 1
+    ), '') <> '${DELETE_WAITING_POWER_ACTION}'
+  `).bind(computer.instance_id, computer.user_id, reason, now);
+}
+
+/**
+ * Who deleted a computer and why. `reason` is the delete log's (and what a
+ * kept lane reads); `powerReason`, when given, is the power log's finer one
+ * (the idle cleanup's day).
+ */
+export type DeleteArgs = { who: string | null; reason: string; powerReason?: string };
+
+/**
  * The log entry and the closed row for a computer that's gone. A row marked to
  * keep its lane (`lane_keep_reason`, set just before the delete) writes the
  * lane's row in the same batch, read from the row as stored, so a close after a
@@ -980,11 +1042,16 @@ export function markDeletedStatements(env: CloudDb, computer: ComputerRow, now: 
 export function closedComputerStatements(
   env: CloudDb,
   computer: ComputerRow,
-  args: { who: string | null; reason: string; events: unknown[] | null },
+  args: DeleteArgs & { events: unknown[] | null },
   now: number,
 ): D1PreparedStatement[] {
   return [
     deleteLogStatement(env, computer, args, now),
+    // The power change, like every other one, so support and the guard read why it went. Once, like the log above.
+    env.DB.prepare(`
+      insert into cloud_power_log (instance_id, user_id, action, reason, created_at)
+      select ?, ?, '${DELETE_POWER_ACTION}', ?, ? where exists (select 1 from cloud_computers where instance_id = ? and deleted_at is null)
+    `).bind(computer.instance_id, computer.user_id, args.powerReason ?? args.reason, now, computer.instance_id),
     // Before the close below clears the lane's facts.
     ...(args.reason === "account_deleted" ? [] : [keepLaneStatement(env, computer.instance_id, now)]),
     ...markDeletedStatements(env, computer, now),
@@ -1059,7 +1126,7 @@ export async function deleteComputer(
   env: CloudDb,
   provider: Pick<CloudProvider, "instanceEvents" | "deleteInstance">,
   computer: ComputerRow,
-  args: { who: string | null; reason: string },
+  args: DeleteArgs,
   now: number,
 ): Promise<void> {
   const events = await provider.instanceEvents(computer.instance_id).catch((error: unknown) => {
@@ -1069,7 +1136,12 @@ export async function deleteComputer(
   try {
     await provider.deleteInstance(computer.instance_id);
   } catch (error) {
-    if (!(error instanceof CloudProviderError && error.status === 404)) throw error;
+    if (!(error instanceof CloudProviderError && error.status === 404)) {
+      // A retry's refused tries read in order before its `delete`. Never in place of the error.
+      await refusedDeleteStatement(env, computer, error, args.powerReason ?? args.reason, now).run()
+        .catch((logError: unknown) => reportCloudFailure("cloud.delete_failed_log_failed", { instanceId: computer.instance_id, message: logError instanceof Error ? logError.message : "unknown" }));
+      throw error;
+    }
   }
   try {
     await env.DB.batch(closedComputerStatements(env, computer, { ...args, events }, now));

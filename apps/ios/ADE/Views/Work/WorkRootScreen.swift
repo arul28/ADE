@@ -309,7 +309,8 @@ struct WorkRootSyncInputs: Equatable {
       && sync.cursorCloudConnected
       && sync.supportsRemoteAction("ai.cursorCloudFleet")
     showsGitHubIssues = sync.activeProjectId.map { sync.githubIssuesMenuProjectIds.contains($0) } ?? false
-    showsCloud = sync.cloudAvailable && sync.cloudSupported
+    // Settings' rule: with no live brain (its computer asleep) the pane reads the account.
+    showsCloud = sync.cloudSettingsOffered
     laneColorAvailable = sync.canInvokeRemoteAction("lanes.updateAppearance")
     laneManageAvailable = sync.canInvokeRemoteAction("lanes.rename")
     lifecycleAvailable = sync.supportsSessionLifecycleActions
@@ -2001,9 +2002,13 @@ struct WorkRootListScreen: View, Equatable {
       path = fresh
     }
     // Another machine's terminal is not restored at launch: the restore path
-    // opens focused-machine sessions.
+    // opens focused-machine sessions. Another machine's chat saves its machine,
+    // so the launch restore skips it instead of reading it from the focused one.
     if route.remoteTerminal == nil {
-      syncService.persistOpenWorkSessionRoute(sessionId: route.sessionId)
+      syncService.persistOpenWorkSessionRoute(
+        sessionId: route.sessionId,
+        machineKey: route.remoteChat?.machineKey
+      )
     }
   }
 

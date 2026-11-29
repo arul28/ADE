@@ -280,7 +280,7 @@ struct HubInlineComposer: View {
         destinationControl
           .transition(.move(edge: .bottom).combined(with: .opacity))
         if let offer = cloudMacOffer {
-          CloudOsPick(offer: offer, mac: $cloudMac, words: CloudBalanceWords(cloudStore.account), refusal: cloudMacRefusal)
+          CloudOsPick(offer: offer, mac: $cloudMac, words: CloudBalanceWords(cloudStore.account), refusal: cloudMacRefusal, ad: CloudAdPriceWords(cloudStore.account))
             .padding(.horizontal, 4)
             .transition(.move(edge: .bottom).combined(with: .opacity))
         }

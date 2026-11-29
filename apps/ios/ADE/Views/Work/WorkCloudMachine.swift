@@ -527,6 +527,8 @@ struct CloudLaneHeaderStateButton: View {
   var inTerminal = false
   @ObservedObject private var syncPublishes = SyncMenuSafePublisher.shared
   @ObservedObject private var store = AccountCloudStore.shared
+  @State private var savingAds = false
+  @State private var adsError: String?
   private var syncService: SyncService { syncPublishes.service }
 
   private struct Shown {
@@ -603,6 +605,7 @@ struct CloudLaneHeaderStateButton: View {
             Label("Start now", systemImage: "play.circle")
           }
         }
+        Section { adsOff }
       } else if mac {
         Section("\(CloudMacWords.name): \(shown.word)") {
           Text(computer.macSentence ?? (shown.word == CloudMacPhase.running.label ? "The Mac is on." : shown.word))
@@ -612,7 +615,10 @@ struct CloudLaneHeaderStateButton: View {
           Section {
             Label(price.line, systemImage: "gauge.with.dots.needle.33percent")
             if let reason = price.reason { Text(reason) }
+            adsOff
           }
+        } else {
+          Section { adsOff }
         }
       } else if shown.asleep {
         Section(inTerminal ? "Asleep · wake it to use this terminal." : "Asleep · you're reading the saved copy. Sending a message wakes it too.") {
@@ -623,6 +629,7 @@ struct CloudLaneHeaderStateButton: View {
             Label("Wake now", systemImage: "sun.max")
           }
         }
+        Section { adsOff }
       } else {
         Section("\(shown.word) on \(Brand.cloudName)") {
           Label(shown.word == "Waking" ? "Waking this lane's computer…" : "This lane's computer is up", systemImage: shown.symbol)
@@ -632,7 +639,10 @@ struct CloudLaneHeaderStateButton: View {
           Section {
             Label(price.line, systemImage: "gauge.with.dots.needle.33percent")
             if let reason = price.reason { Text(reason) }
+            adsOff
           }
+        } else {
+          Section { adsOff }
         }
       }
     } label: {
@@ -645,6 +655,37 @@ struct CloudLaneHeaderStateButton: View {
     .accessibilityLabel("\(mac ? CloudMacWords.name : "\(Brand.cloudName) computer"), \(shown.word.lowercased())")
     .accessibilityHint(shown.asleep ? (mac ? "Shows Start now" : "Shows Wake now") : "Shows the computer's state")
     .accessibilityIdentifier("Work.Chat.Header.CloudState")
+  }
+
+  /// While ads are on, one tap turns them off from the chat, saved as the
+  /// Settings › DAEX Cloud switch saves it (the account's answer, every price read again).
+  @ViewBuilder private var adsOff: some View {
+    if store.account?.pricing?.ads.on == true {
+      Button {
+        ADEHaptics.light()
+        turnOffAds()
+      } label: {
+        Label(CloudAdPriceWords.turnOffAds, systemImage: "megaphone")
+      }
+      .disabled(savingAds)
+      .accessibilityIdentifier("Work.Chat.Header.TurnOffAds")
+    }
+    if let adsError { Text(adsError) }
+  }
+
+  private func turnOffAds() {
+    guard !savingAds else { return }
+    savingAds = true
+    adsError = nil
+    let generation = AccountCloudStore.shared.generation
+    Task { @MainActor in
+      switch await cloudSaveSponsoredConsent(CloudSponsoredState.declined, since: generation, noticeSeen: true) {
+      case .failure(let failure): adsError = failure.message
+      case .success:
+        if generation == AccountCloudStore.shared.generation { CloudSponsoredStore.shared.noteAdsNoticeAnswered() }
+      }
+      savingAds = false
+    }
   }
 
   /// What this chat's own computer costs now (its machine's instance, never the tab's).
@@ -1218,12 +1259,13 @@ struct CloudHeldMessageRow: View {
     .adeInspectable("Work.Chat.CloudHeldMessage", metadata: ["state": message.state])
   }
 
-  /// The state's line, then a failed Cancel's sentence whatever the state
-  /// is now (the message may have moved on while the Cancel was out).
+  /// The state's line, then a failed Cancel's sentence (the message may
+  /// have moved on while the Cancel was out), unless the message failed
+  /// since: its own sentence, Put back and Dismiss say what happened then.
   private var footer: some View {
     VStack(alignment: .trailing, spacing: 0) {
       stateFooter
-      if let cancelError {
+      if let cancelError, message.state != "failed" {
         errorText(cancelError)
       }
     }

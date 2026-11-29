@@ -17,7 +17,7 @@ import type {
   ChatLaunchStageStatus,
   RemoteRuntimeProjectRecord,
 } from "../../../shared/types";
-import { CLOUD_MAC_SHAPE, cloudAutoSizeSentence } from "../../../../../account-directory/src/cloud/contract";
+import { CLOUD_COMPUTER_DELETE_OWED_CODE, CLOUD_LAUNCH_DELETE_OWED, CLOUD_MAC_SHAPE, cloudAutoSizeSentence } from "../../../../../account-directory/src/cloud/contract";
 import type {
   CloudLaunchAttachment,
   CloudLaunchRecord,
@@ -652,12 +652,14 @@ export function createCloudLaneComputerStages(
    * person never saw that warning), so the server ended the launch and kept
    * the computer: nothing here may delete it either. Any other answer (no
    * launch there, or one it closed but couldn't delete yet) leaves this app's
-   * own delete to follow.
+   * own delete to follow. `owed`: the server closed the launch but the
+   * provider refused the computer's delete; the server keeps trying and
+   * charges nothing for it, and `snapshot.error` says so.
    */
   const cancelOnServer = async (
     record: CloudLaneLaunchRecord,
     options: { deleteComputer?: boolean } = {},
-  ): Promise<"cancelled" | "kept" | "started" | "unreached"> => {
+  ): Promise<"cancelled" | "kept" | "started" | "unreached" | "owed"> => {
     try {
       const answer = await launcher().cancelLaunch(record.snapshot.launchId, { deleteComputer: options.deleteComputer === true });
       // A launch cancelled in its sign-in step: the card says what the wait cost (none from an earlier try).
@@ -670,6 +672,10 @@ export function createCloudLaneComputerStages(
     } catch (error) {
       logger.info("cloud_lane_launch.server_cancel_failed", { launchId: record.snapshot.launchId, error: getErrorMessage(error) });
       if (!(error instanceof CloudApiError) || error.status === 0) return "unreached";
+      if (error.code === CLOUD_COMPUTER_DELETE_OWED_CODE) {
+        record.snapshot.error = error.message.trim() || CLOUD_LAUNCH_DELETE_OWED;
+        return "owed";
+      }
       return error.status === 409 && error.code === "launch_started" ? "started" : "cancelled";
     }
   };
