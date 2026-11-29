@@ -785,6 +785,42 @@ function ProjectRouteContent({ active, keepPage, route }: { active: boolean; kee
  * location and not the visible project's. It gets the live values again in
  * the render that shows it.
  */
+type HeldRouterValues = {
+  location: React.ContextType<typeof RouterLocationContext>;
+  route: React.ContextType<typeof RouterRouteContext>;
+  /** The values were the live ones in the last render. */
+  live: boolean;
+  /** The live location this scope read in its last render, shown or not. */
+  seenLiveLocation: React.ContextType<typeof RouterLocationContext>;
+};
+
+/** Same path, query and hash, and neither carries navigation `state`. */
+function sameRouterPlace(a: Location, b: Location): boolean {
+  return a.pathname === b.pathname && a.search === b.search && a.hash === b.hash && a.state == null && b.state == null;
+}
+
+/**
+ * The same route match for everything below a surface reads of it (params,
+ * matched paths and route ids: `useParams`, `useResolvedPath`, nested `<Routes>`).
+ * `outlet` is left out: nothing below a project surface renders an outlet.
+ */
+function sameRouteMatch(
+  a: React.ContextType<typeof RouterRouteContext>,
+  b: React.ContextType<typeof RouterRouteContext>,
+): boolean {
+  if (a === b) return true;
+  if (a.isDataRoute !== b.isDataRoute || a.matches.length !== b.matches.length) return false;
+  return a.matches.every((match, index) => {
+    const other = b.matches[index];
+    // `<Routes>` builds its route objects from its children on every render;
+    // their ids (the position in that tree) are what stays the same.
+    return match.route.id === other.route.id
+      && match.pathname === other.pathname
+      && match.pathnameBase === other.pathnameBase
+      && shallow(match.params, other.params);
+  });
+}
+
 function ProjectSurfaceRouterScope({ active, route, children }: {
   active: boolean;
   /**
@@ -798,13 +834,30 @@ function ProjectSurfaceRouterScope({ active, route, children }: {
 }) {
   const liveLocation = React.useContext(RouterLocationContext);
   const liveRoute = React.useContext(RouterRouteContext);
-  const held = React.useRef<{ location: typeof liveLocation; route: typeof liveRoute } | null>(null);
+  const held = React.useRef<HeldRouterValues | null>(null);
+  const prev = held.current;
   if (active) {
-    held.current = { location: liveLocation, route: liveRoute };
-  } else if (route != null && (!held.current || serializeRouterLocation(held.current.location.location) !== route)) {
-    held.current = { location: locationContextForRoute(liveLocation, route), route: held.current?.route ?? liveRoute };
-  } else if (!held.current) {
-    held.current = { location: liveLocation, route: liveRoute };
+    // Keep the location it holds when the router has not moved since the last
+    // render and the place is the same: while shown (no navigation), and in
+    // the render that confirms the live URL as this surface's own after a
+    // switch. A new object there re-rendered every row of the surface a second
+    // time. Any navigation (a new live value, even to the same URL) and any
+    // navigation `state` still reach the page.
+    const keepLocation = prev != null
+      && liveLocation === prev.seenLiveLocation
+      && (prev.live || sameRouterPlace(prev.location.location, liveLocation.location));
+    held.current = {
+      location: keepLocation ? prev.location : liveLocation,
+      route: prev != null && sameRouteMatch(prev.route, liveRoute) ? prev.route : liveRoute,
+      live: true,
+      seenLiveLocation: liveLocation,
+    };
+  } else if (route != null && (!prev || serializeRouterLocation(prev.location.location) !== route)) {
+    held.current = { location: locationContextForRoute(liveLocation, route), route: prev?.route ?? liveRoute, live: false, seenLiveLocation: liveLocation };
+  } else if (!prev) {
+    held.current = { location: liveLocation, route: liveRoute, live: false, seenLiveLocation: liveLocation };
+  } else {
+    held.current = { ...prev, live: false, seenLiveLocation: liveLocation };
   }
   const shown = held.current;
   return (

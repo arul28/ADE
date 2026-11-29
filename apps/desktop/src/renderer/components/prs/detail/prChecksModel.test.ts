@@ -2,7 +2,7 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
-import type { PrActionStep, PrWorkflowGraph, PrWorkflowGraphNode } from "../../../../shared/types";
+import type { OpenProjectBinding, PrActionStep, PrWorkflowGraph, PrWorkflowGraphNode } from "../../../../shared/types";
 import { buildCheckDetailPlan, buildLogExcerptMarkdown, graphBuckets, hydrateWorkflowGraph, matrixLegCaption, nodeElapsedMs, readStoredChecksView, resolveLogJobId, stepProgress, writeStoredChecksView } from "./prChecksModel";
 import type { UnifiedCheckItem } from "../shared/prUnifiedChecks";
 import { fetchCheckLogForState, isCheckLogFetchWorthwhile } from "./prChecksApi";
@@ -435,6 +435,9 @@ describe("prChecksModel — copy excerpt", () => {
 /* -- Folded in from `prChecksApi.test.ts` --
    The fetch policy the model feeds; both decide what a check state is worth reading. */
 
+/** Another machine's copy: the log read must go to it, with its own PR id. */
+const PIN = { kind: "remote", key: "remote:studio:proj-1", targetId: "studio", projectId: "proj-1", rootPath: "/repo", displayName: "repo" } as unknown as OpenProjectBinding;
+
 function installGetCheckLog(getCheckLog?: ReturnType<typeof vi.fn>) {
   Object.assign(window, { ade: { prs: getCheckLog ? { getCheckLog } : {} } });
 }
@@ -457,7 +460,7 @@ describe("prChecksApi — the automatic log fetch budget", () => {
       const getCheckLog = vi.fn();
       installGetCheckLog(getCheckLog);
 
-      const result = await fetchCheckLogForState({ prId: "pr-1", jobId: 42, state });
+      const result = await fetchCheckLogForState({ prId: "pr-1", jobId: 42, pin: PIN, state });
 
       expect(getCheckLog).not.toHaveBeenCalled();
       // "skipped" is not "the fetch came back empty" — the caller must be able
@@ -471,16 +474,16 @@ describe("prChecksApi — the automatic log fetch budget", () => {
     const getCheckLog = vi.fn().mockResolvedValue(null);
     installGetCheckLog(getCheckLog);
 
-    const result = await fetchCheckLogForState({ prId: "pr-1", jobId: 42, state: "failed" });
+    const result = await fetchCheckLogForState({ prId: "pr-1", jobId: 42, pin: PIN, state: "failed" });
 
-    expect(getCheckLog).toHaveBeenCalledWith({ prId: "pr-1", jobId: 42 });
+    expect(getCheckLog).toHaveBeenCalledWith({ prId: "pr-1", jobId: 42 }, PIN);
     expect(result.resolution).toBe("fetched");
   });
 
   it("fetches for an unknown job, because there is nothing local to render", async () => {
     const getCheckLog = vi.fn().mockResolvedValue(null);
     installGetCheckLog(getCheckLog);
-    await fetchCheckLogForState({ prId: "pr-1", jobId: 42, state: "unknown" });
+    await fetchCheckLogForState({ prId: "pr-1", jobId: 42, pin: PIN, state: "unknown" });
     expect(getCheckLog).toHaveBeenCalledTimes(1);
   });
 
@@ -489,14 +492,14 @@ describe("prChecksApi — the automatic log fetch budget", () => {
     const getCheckLog = vi.fn().mockResolvedValue(null);
     installGetCheckLog(getCheckLog);
 
-    await fetchCheckLogForState({ prId: "pr-1", jobId: 42, state: "passed", force: true });
+    await fetchCheckLogForState({ prId: "pr-1", jobId: 42, pin: PIN, state: "passed", force: true });
 
-    expect(getCheckLog).toHaveBeenCalledWith({ prId: "pr-1", jobId: 42, includeLog: true });
+    expect(getCheckLog).toHaveBeenCalledWith({ prId: "pr-1", jobId: 42, includeLog: true }, PIN);
   });
 
   it("reports a runtime with no log API distinctly from a skipped fetch", async () => {
     installGetCheckLog();
-    const result = await fetchCheckLogForState({ prId: "pr-1", jobId: 42, state: "failed" });
+    const result = await fetchCheckLogForState({ prId: "pr-1", jobId: 42, pin: PIN, state: "failed" });
     expect(result).toEqual({ resolution: "no-api", excerpt: null });
   });
 });

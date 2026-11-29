@@ -1925,6 +1925,7 @@ function PrDetailPaneOnMachine({
           <div data-tour="prs.checksPanel" style={{ display: "contents" }}>
           <PrChecksTab
             pr={pr}
+            pin={runtimePin}
             checks={checks}
             actionRuns={actionRuns}
             actionBusy={actionBusy}

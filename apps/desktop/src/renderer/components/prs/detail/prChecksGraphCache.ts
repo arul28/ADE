@@ -33,7 +33,7 @@
  */
 
 import type { PrWorkflowGraph } from "../../../../shared/types";
-import { registerAccountOwnedCache } from "../../../state/accountOwnedCaches";
+import { deleteAccountOwnedKeys, registerAccountOwnedCache } from "../../../state/accountOwnedCaches";
 
 /** A charted graph is a property of the head SHA; it is safe to hold. */
 export const CHECKS_GRAPH_CHARTED_TTL_MS = 5 * 60_000;
@@ -55,13 +55,23 @@ export type ChecksGraphCacheEntry = {
 
 const cache = new Map<string, ChecksGraphCacheEntry>();
 
+const COPY_KEY_SEPARATOR = "::";
+
 /**
- * Cache key. The head SHA is part of it because a push produces a genuinely
- * different pipeline; when the caller has no SHA yet the key degrades to the PR
- * id, and the entry is replaced once a SHA arrives.
+ * Cache key. The copy that read the PR (its pin key) comes first: a PR id is
+ * one machine's, so another machine's graph is never shown for it. The head
+ * SHA is part of it because a push produces a genuinely different pipeline;
+ * when the caller has no SHA yet the key degrades to the PR id, and the entry
+ * is replaced once a SHA arrives.
  */
-export function checksGraphCacheKey(prId: string, headSha: string | null | undefined): string {
-  return `${prId}@${headSha ?? ""}`;
+export function checksGraphCacheKey(copyKey: string, prId: string, headSha: string | null | undefined): string {
+  return `${copyKey}${COPY_KEY_SEPARATOR}${prId}@${headSha ?? ""}`;
+}
+
+/** The copy a `checksGraphCacheKey` key was read through. */
+export function copyKeyOfChecksGraphCacheKey(key: string): string | null {
+  const at = key.indexOf(COPY_KEY_SEPARATOR);
+  return at > 0 ? key.slice(0, at) : null;
 }
 
 /** True when a graph has real dependency structure to draw. */
@@ -140,20 +150,14 @@ export function fetchChecksGraphOnce(
   return promise;
 }
 
-/** Moves when the account changes; a read that started before must not be cached (`checksGraphCacheGeneration`). */
-let accountGeneration = 0;
-
-/** Taken when a graph read starts: cache its answer only while this is still the generation. */
-export function checksGraphCacheGeneration(): number {
-  return accountGeneration;
-}
-
-// The graphs were read through a machine under the signed-in account. Their
-// keys carry no machine, so a sign-out or a change of account drops them all
-// (this computer's PRs read their graph again, nothing is lost).
+// A graph read through another machine belongs to the account signed in when
+// it was read: a sign-out or a change of account drops those entries and their
+// reads in flight. This computer's own copies keep theirs. A read that started
+// before the change is cached only while `isReadStillOwned` holds (the caller
+// checks it with the stamp it took when the read started).
 registerAccountOwnedCache("prs: checks graphs", () => {
-  accountGeneration += 1;
-  invalidateChecksGraphCache();
+  deleteAccountOwnedKeys(cache, copyKeyOfChecksGraphCacheKey);
+  deleteAccountOwnedKeys(inFlight, copyKeyOfChecksGraphCacheKey);
 });
 
 /** Test seam. Production code never needs this. */
