@@ -11,7 +11,7 @@ import {
   type StripeObject,
 } from "./billing";
 import type { CloudWaitUntil } from "./analytics";
-import { hasAccountTest, loadAccount, logCloud, reportCloudFailure, type AccountRow, type CloudEnv } from "./store";
+import { hasAccountTest, logCloud, reportCloudFailure, type AccountRow, type CloudEnv } from "./store";
 
 /**
  * The Stripe backstop: once an hour, an account whose Stripe event never
@@ -51,6 +51,11 @@ const BACKSTOP_PER_RUN = 20;
 const CHECKOUT_WATCH_MS = 3 * 24 * 60 * 60_000;
 /** A claimed account waits this long before another run may take it, if this one dies. */
 const CLAIM_LEASE_MS = 30 * 60_000;
+/**
+ * A plan set to end with its period is looked at this long before that end, so a cancel undone in Stripe whose event
+ * never came is undone here before anything carries the cancel out (`rollPeriodIfDue`).
+ */
+const CANCEL_LOOK_AHEAD_MS = 2 * 60 * 60_000;
 /** After a failed read: an hour, doubled for each failure in a row, at most a day. */
 const RETRY_MS = 60 * 60_000;
 const RETRY_MAX_MS = 24 * 60 * 60_000;
@@ -80,9 +85,9 @@ export async function runStripeBackstop(env: CloudEnv, now: number, waitUntil: C
     select a.user_id, 'period' as kind, a.updated_at, b.next_check_at, coalesce(b.failures, 0) as failures, a.period_end as since, a.stripe_customer_id as customer, a.stripe_subscription_id as subscription
       from cloud_accounts a left join cloud_stripe_backstop b on b.user_id = a.user_id
      where a.plan = 'paid' and a.stripe_subscription_id is not null and a.deleted_at is null and ${notTesting}
-       and a.period_end <= ? and coalesce(b.next_check_at, 0) <= ?
+       and (a.period_end <= ? or (a.cancel_at_period_end = 1 and a.period_end <= ?)) and coalesce(b.next_check_at, 0) <= ?
      order by a.period_end limit ?
-  `).bind(now - STRIPE_BACKSTOP_FIRST_LOOK_MS, now, BACKSTOP_PER_RUN).all<Candidate>()).results ?? [];
+  `).bind(now - STRIPE_BACKSTOP_FIRST_LOOK_MS, now + CANCEL_LOOK_AHEAD_MS, now, BACKSTOP_PER_RUN).all<Candidate>()).results ?? [];
   // Oldest first across both kinds, one look per account a run.
   const seen = new Set<string>();
   const due = [...checkouts, ...periods].sort((a, b) => a.since - b.since).filter((row) => !seen.has(row.user_id) && seen.add(row.user_id)).slice(0, BACKSTOP_PER_RUN);
@@ -114,7 +119,10 @@ async function inspect(env: CloudEnv, row: Candidate, now: number, waitUntil: Cl
     ? await stripeRequest(env, "GET", `/subscriptions?customer=${encodeURIComponent(row.customer!)}&status=all&limit=10`)
     : await stripeRequest(env, "GET", `/subscriptions/${encodeURIComponent(row.subscription!)}?expand[]=latest_invoice`);
   stage.now = "apply";
-  const before = await loadAccount(env, row.user_id, now);
+  // The row as stored, before any local roll: a load would carry out a stale cancel or turn a past-due account's
+  // period (`rollPeriodIfDue`), moving `updated_at` so the account looked written by someone else.
+  const before = await storedAccount(env, row.user_id);
+  if (!before) return;
   // Something wrote the account since it was picked (the webhook, most likely): the next run looks again.
   // Deleted since it was picked: its row is gone or going (`accountDeletion.ts`), and nothing is applied to it.
   if (before.deleted_at != null) return;
@@ -126,13 +134,19 @@ async function inspect(env: CloudEnv, row: Candidate, now: number, waitUntil: Cl
     const subscription = checkoutSubscriptionOf(env, read, row.user_id);
     if (subscription) await applyCheckout(env, row.user_id, await readSubscription(env, subscription.id), row.customer, now, waitUntil);
   } else {
+    // A cancel undone in Stripe whose event never came: undone here first, so the apply's load doesn't carry it out.
+    const facts = subscriptionFactsOf(env, row.subscription!, read);
+    if (before.cancel_at_period_end === 1 && !facts.cancelAtPeriodEnd && (facts.status === "active" || facts.status === "trialing")) {
+      await env.DB.prepare("update cloud_accounts set cancel_at_period_end = 0, updated_at = ? where user_id = ? and updated_at = ? and cancel_at_period_end = 1")
+        .bind(now, row.user_id, before.updated_at).run();
+    }
     // The webhook's renewal rule reads the paid invoice it came with; here, the subscription's latest one when paid.
     const invoice = objectOf(read.latest_invoice);
     await syncSubscription(env, row.subscription, now, waitUntil, invoice && textOf(invoice.status) === "paid" ? invoice : undefined);
   }
 
-  const after = await loadAccount(env, row.user_id, now);
-  const changed = changesOf(before, after);
+  const after = await storedAccount(env, row.user_id);
+  const changed = after && changesOf(before, after);
   if (changed) {
     logCloud("cloud.stripe_backstop_applied", { userId: row.user_id, kind: row.kind, changed });
     // A lost Stripe event, counted where the owner sees how often it happens.
@@ -141,6 +155,9 @@ async function inspect(env: CloudEnv, row: Candidate, now: number, waitUntil: Cl
   // Looked at again later, less often the longer ago it started; out of scope once it holds.
   await release(env, row.user_id, now + Math.max(RETRY_MS, now - row.since));
 }
+
+const storedAccount = (env: CloudEnv, userId: string): Promise<AccountRow | null> =>
+  env.DB.prepare("select * from cloud_accounts where user_id = ?").bind(userId).first<AccountRow>();
 
 /**
  * Takes the account for this run: its next look moves first, so another run at once finds it taken. Never for an

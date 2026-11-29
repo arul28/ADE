@@ -817,6 +817,26 @@ describe("ADE Cloud account", () => {
       expect(plan()).toEqual(expect.objectContaining({ used_milli: 7000, period_start: NEXT_PERIOD_S * 1000 }));
       expect(stripeReads()).toBe(1);
     }],
+    ["a past-due account whose paid invoice never came gets its plan back on Stripe's period", async () => {
+      overduePeriod(paidRenewal, { stripe_status: "past_due" });
+      await backstop();
+      expect(plan()).toEqual(expect.objectContaining({ plan: "paid", stripe_status: "active", used_milli: 0, period_start: NEXT_PERIOD_S * 1000 }));
+    }],
+    ["a cancel undone in Stripe whose event never came is undone before the period ends", async () => {
+      overduePeriod(paidRenewal, { cancel_at_period_end: 1, period_end: NOW + 90 * MINUTE });
+      await backstop();
+      expect(harness.row("select cancel_at_period_end from cloud_accounts where user_id = ?", OWNER).cancel_at_period_end).toBe(0);
+      // Past its end, a load of the account no longer ends the plan.
+      clock = NOW + 2 * HOUR;
+      expect((await harness.send(OWNER, "GET", "/cloud/account")).status).toBe(200);
+      expect(plan()).toEqual(expect.objectContaining({ plan: "paid", stripe_subscription_id: "sub_1" }));
+    }],
+    ["a cancel undone in Stripe, looked at only after the period ended, keeps the plan and renews it", async () => {
+      overduePeriod(paidRenewal, { cancel_at_period_end: 1 });
+      await backstop();
+      expect(plan()).toEqual(expect.objectContaining({ plan: "paid", stripe_subscription_id: "sub_1", used_milli: 0, period_start: NEXT_PERIOD_S * 1000 }));
+      expect(harness.row("select cancel_at_period_end from cloud_accounts where user_id = ?", OWNER).cancel_at_period_end).toBe(0);
+    }],
     ["an unpaid renewal turns nothing: the period waits for its paid invoice", async () => {
       overduePeriod({ ...activeSubscription, latest_invoice: { ...paidRenewal.latest_invoice, status: "open" } });
       await backstop();
