@@ -1573,14 +1573,24 @@ const unclaimSavedDelete = (env: CloudEnv, instanceId: string, now: number): Pro
   env.DB.prepare("update cloud_computers set idle_deleting_at = null where instance_id = ? and idle_deleting_at = ?").bind(instanceId, now).run()
     .catch((error: unknown) => reportCloudFailure("cloud.saved_delete_unclaim_failed", { instanceId, message: error instanceof Error ? error.message : "unknown" }));
 
+/** A failed launch's computer someone used: the sweeps keep it (`launchComputerInUse`), with its `request_id`. */
+async function keptByFailedLaunch(env: CloudEnv, computer: ComputerRow): Promise<boolean> {
+  const row = await env.DB.prepare(`
+    select 1 as kept from cloud_launches where instance_id = ? and user_id = ? and state = 'failed'
+      and (computer_used_at is not null or sign_in_used_at is not null) limit 1
+  `).bind(computer.instance_id, computer.user_id).first<{ kept: number }>();
+  return row != null;
+}
+
 async function handleDelete(request: Request, env: CloudEnv, computer: ComputerRow, provider: CloudProvider, { now, waitUntil }: CloudRequestContext): Promise<Response> {
   const body = await readJson(request);
   if (!body) return badRequest(UNREADABLE_REQUEST_MESSAGE);
   const who = shortText(body.who, 200);
-  // A launch's own cleanup never deletes a computer a cancel or a Retry kept (`request_id` cleared there, and
-  // nowhere else): apps already out delete "their own computers" after a cancel made on the web or the phone,
-  // or one the server answered with a keep. The person's own delete (Settings, the lane's Delete) still goes.
-  if (shortText(body.reason, 200) === CLOUD_LAUNCH_CLEANUP_DELETE_REASON && computer.request_id == null) {
+  // A launch's own cleanup never deletes a computer kept for someone's work: a cancel's or a Retry's keep
+  // (`request_id` cleared there, and nowhere else) or a failed launch's used computer the sweeps keep. Apps already
+  // out delete "their own computers" after a cancel made on the web or the phone, or one the server answered with a
+  // keep. The person's own delete (Settings, the lane's Delete) still goes.
+  if (shortText(body.reason, 200) === CLOUD_LAUNCH_CLEANUP_DELETE_REASON && (computer.request_id == null || await keptByFailedLaunch(env, computer))) {
     logCloud("cloud.kept_computer_cleanup_refused", { userId: computer.user_id, instanceId: computer.instance_id, who });
     return fail(CLOUD_COMPUTER_KEPT_CODE, CLOUD_LAUNCH_CANCELLED_COMPUTER_KEPT, 409);
   }

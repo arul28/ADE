@@ -3453,6 +3453,8 @@ describe("ADE Cloud server launcher", () => {
       await sweep();
       expect(computer(harness, MADE).deleted_at != null).toBe(!kept);
       expect(record.computerInUse).toBe(kept);
+      // Nor does the launch cleanup of the app that started it: the kept computer keeps its request id, and is refused.
+      if (kept) expect(await refusedCleanup(MADE)).toEqual([409, CLOUD_COMPUTER_KEPT_CODE]);
     });
 
     it("a launch's own chat, once its agent stage started, is not other use: computerInUse stays false", async () => {
