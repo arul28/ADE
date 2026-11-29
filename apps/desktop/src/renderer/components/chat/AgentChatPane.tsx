@@ -492,6 +492,7 @@ import { CloudLaneChatStatus, CloudTierRequestsAboveComposer, useCloudTierReques
 import { CloudLaneComputerDeletedBanner, cloudLaneComputerDeletedFacts } from "../cloudLane/CloudLaneComputerDeletedBanner";
 import { cloudAccountNow, useCloudAccount, useCloudAccountPhonePriced } from "../../state/cloudAccountStore";
 import { readCloudPhoneStatus, useCloudPhoneHeldBy } from "../../state/cloudPhoneLive";
+import { noteCloudAdsSent, noteCloudAdsSentInChat, type CloudAdsProofTarget } from "../../state/cloudAdsSent";
 import { askCloudCliStart } from "../cloudLane/cloudCliStartNotice";
 import { useFollowLaneMoves } from "../cloudLane/useFollowLaneMoves";
 import { useChatCloudLaneJob } from "../cloudLane/cloudLaneStores";
@@ -544,7 +545,7 @@ import { chatMentionMenu } from "./chatMentionClientRows";
 import { restingMentionSnapshot } from "./cloudMentionSnapshotCache";
 import { cloudMentionSnapshotFiles } from "../../../shared/cloudMentionSnapshot";
 import { CloudQueueSendCard, type CloudQueueSend } from "./CloudQueueSendCard";
-import { adeCloudLaneForBinding, isAdeCloudComputer, useAdeCloudLaneComputers, useAdeCloudLaneForBinding } from "../../state/adeCloudLaneIndex";
+import { isAdeCloudComputer, useAdeCloudLaneComputers, useAdeCloudLaneForBinding } from "../../state/adeCloudLaneIndex";
 import {
   LAUNCH_PROFILE_TITLE,
   type CliProvider,
@@ -4528,30 +4529,6 @@ async function readMachineFile(filePath: string, pin: OpenProjectBinding | null)
  * spacing survives five missed pings.
  */
 const CLOUD_TYPING_PING_MS = 30_000;
-
-/** Where a person's message in this pane counts as Pricing v3's proof: the chat, its cloud computer, the iPhone it holds. */
-type CloudAdsProofTarget = { sessionId: string | null; instanceId: string | null; phoneId: string | null };
-
-/**
- * Pricing v3's proof that a person sent a message in a chat that uses DAEX
- * Cloud (`POST /cloud/sponsored/sent`): only from the person's own send in
- * this pane (never a CLI, an automation or an outside agent), only for the
- * pane's own chat on a cloud computer or holding the cloud iPhone, and only
- * while the account has `pricing` (read at the send, never remembered).
- * Account level, no pin: `instanceId` is the chat's own computer. Never
- * blocks or fails the send.
- */
-function noteCloudAdsSent(target: CloudAdsProofTarget, sessionId: string, messageId: string | null): void {
-  // No id of the send: nothing a wake's proof or a repeat could match, so no proof.
-  if (!messageId || target.sessionId !== sessionId || (!target.instanceId && !target.phoneId)) return;
-  if (!cloudAccountNow()?.pricing) return;
-  void window.ade?.cloud?.sponsoredSent?.({
-    instanceId: target.instanceId,
-    ...(target.phoneId ? { phoneId: target.phoneId } : {}),
-    chatId: sessionId,
-    messageId,
-  })?.catch(() => undefined);
-}
 
 export function AgentChatPane({
   laneId,
@@ -12917,10 +12894,13 @@ export function AgentChatPane({
       // first: waiting for a re-probe of every agent CLI left the chat blank
       // for up to half a minute.
       if (options?.afterSignIn) await refreshAvailableModels({ force: true });
+      // A retry is the person's own send again: its own id, so it counts as one proof.
+      const clientSendId = newClientSendId();
       try {
         await sendWithCloudWakeMark(sessionId, chatRuntimePinRef.current, () => (
-          withChatPin(chatApiPin(chatRuntimePinRef.current, isBoundScopePaneRef.current), (chatPin) => agentChatApiRef.current.send({ sessionId, text, displayText, ...replayContext }, chatPin))
+          withChatPin(chatApiPin(chatRuntimePinRef.current, isBoundScopePaneRef.current), (chatPin) => agentChatApiRef.current.send({ sessionId, text, displayText, clientSendId, ...replayContext }, chatPin))
         ));
+        noteCloudAdsSent(cloudAdsProofRef.current, sessionId, clientSendId);
       } catch (sendError) {
         if (!isTurnAlreadyActiveError(sendError)) throw sendError;
         rejectAuthRetry(sessionId);
@@ -14878,11 +14858,7 @@ export function AgentChatPane({
       sentPromptHistory.record(prepared.text);
       // The person's first message in a new chat on a DAEX Cloud computer: Pricing v3's proof. Its id is
       // the chat's (a chat has one first message), as a new lane's launch names it, so it counts once.
-      noteCloudAdsSent(
-        { sessionId: createdSession.id, instanceId: adeCloudLaneForBinding(pin)?.instanceId ?? null, phoneId: null },
-        createdSession.id,
-        createdSession.id,
-      );
+      noteCloudAdsSentInChat(pin, createdSession.id, createdSession.id);
       if (canRefreshPinnedProject(pin)) {
         // The brain accepted the first turn. The create response still says idle,
         // so report the chat in flight: the new row reads "Working", not "Done",
@@ -16963,11 +16939,7 @@ export function AgentChatPane({
       const clientSendId = newClientSendId();
       try {
         await sendWithCloudWakeMark(continuation.targetSessionId, pin, () => withChatPin(pin, (chatPin) => window.ade.agentChat.send({ sessionId: continuation.targetSessionId, text, clientSendId }, chatPin)));
-        noteCloudAdsSent(
-          { sessionId: continuation.targetSessionId, instanceId: adeCloudLaneForBinding(pin)?.instanceId ?? null, phoneId: null },
-          continuation.targetSessionId,
-          clientSendId,
-        );
+        noteCloudAdsSentInChat(pin, continuation.targetSessionId, clientSendId);
       } catch (sendError) {
         // ADE Web reaches one machine; a chat elsewhere gets the hand-over.
         if (isWebRuntimePinUnroutableError(sendError)) {

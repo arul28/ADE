@@ -356,6 +356,8 @@ import { drawsCtoChips, keepCtoChipRowsVisible } from "./cto/ctoToolWords";
 import { SponsoredInlineOutlet } from "./sponsored/sponsoredOutlets";
 import { plainErrorText } from "../../lib/plainError";
 import { BRAND } from "../../../shared/brand";
+import { newClientSendId } from "../../../shared/adeCloud/chatQueue";
+import { noteCloudAdsSentInChat } from "../../state/cloudAdsSent";
 
 /**
  * A line that opens a scene fence, as `chatScene.ts`'s scanner reads one: up to
@@ -559,7 +561,9 @@ function SubagentAnswerUnsentNoticeRow({
     if (!sessionId || !answerText || !isAdeAvailable(call)) return;
     setState("sending");
     try {
-      await withChatPin(pin, (chatPin) => call({ sessionId, text: answerText }, chatPin));
+      const clientSendId = newClientSendId();
+      await withChatPin(pin, (chatPin) => call({ sessionId, text: answerText, clientSendId }, chatPin));
+      noteCloudAdsSentInChat(pin, sessionId, clientSendId);
       setState("sent");
     } catch {
       setState("failed");

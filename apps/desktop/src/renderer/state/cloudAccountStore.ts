@@ -259,6 +259,8 @@ export function cloudAccountNow(): CloudAccountState | null {
 }
 
 const phonePriced = () => account?.pricing != null && account.phone?.access === "on";
+/** Whether Pricing v3 prices this account's cloud iPhone, as last read (`useCloudAccountPhonePriced` outside a render). */
+export const cloudAccountPhonePricedNow = phonePriced;
 const notPriced = () => false;
 
 /**
