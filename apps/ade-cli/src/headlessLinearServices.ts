@@ -711,9 +711,11 @@ async function readGitOriginStateAsync(projectRoot: string, logger?: Pick<Logger
   const result = await runGitRepoCached(
     ["remote", "get-url", "origin"],
     { cwd: projectRoot, timeoutMs: 2_000, maxOutputBytes: 64 * 1024 },
+    // The folder is in the key: linked worktrees share the common git dir, and
+    // with `extensions.worktreeConfig` each can name its own origin.
     configKey
-      ? { key: `remote-url:origin:${configKey}`, cacheClass: "stable" }
-      : { key: "remote-url:origin", cacheClass: "volatile" },
+      ? { key: `remote-url:origin:${repoKey}:${configKey}`, cacheClass: "stable" }
+      : { key: `remote-url:origin:${repoKey}`, cacheClass: "volatile" },
   );
   if (result.exitCode === 0 || gitSaysNoOrigin(result)) {
     const remote = result.exitCode === 0 ? result.stdout.trim() : "";
