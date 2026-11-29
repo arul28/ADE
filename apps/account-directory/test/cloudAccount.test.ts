@@ -5289,7 +5289,8 @@ describe("ADE Cloud without a computer", () => {
 
     await end(wake.launchId);
     expect(harness.rows("select instance_id from cloud_computers where user_id = ? and deleted_at is null", OWNER)).toEqual([]);
-    expect(keptRow()).toEqual([{ ...kept, former_machine_key: "key-gone" }]);
+    // The origin as the continue's computer holds it (normalized, as every computer's).
+    expect(keptRow()).toEqual([{ ...kept, project_origin: "github.com/acme/widgets", former_machine_key: "key-gone" }]);
     // The next send continues on the lane's branch, at its size.
     const next = await harness.send(OWNER, "POST", "/cloud/chats/key-gone/c1/messages", { messageId: "m2", text: "And this." }, v3);
     const { wake: again } = (await next.json()) as { wake: { launchId: string } };
