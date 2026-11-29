@@ -7,7 +7,7 @@ import {
   permissionLevelRank,
   type PermissionLevel,
 } from "../../desktop/src/shared/permissionLadder";
-import { READ_ONLY_ADE_TOOLS } from "./adeToolAccess";
+import { MUTATION_ADE_TOOLS, READ_ONLY_ADE_TOOLS } from "./adeToolAccess";
 import { BUILT_IN_BROWSER_MESSAGES_METHODS } from "../../desktop/src/shared/types/builtInBrowserRemote";
 import { CHAT_HAS_NO_PROOF_YET } from "../../desktop/src/shared/proofProvenance";
 import { resolveCurrentCliEntry } from "./lib/cliDelegation";
@@ -1856,64 +1856,7 @@ const ALL_TOOL_SPECS: ToolSpec[] = [
 ];
 const READ_ONLY_TOOLS = READ_ONLY_ADE_TOOLS;
 
-const MUTATION_TOOLS = new Set([
-  "remember",
-  "forget",
-  "recallNote",
-  "replyNow",
-  "noReply",
-  "react",
-  "setNeed",
-  // A chat on another machine deleting its own work copy here.
-  "release_remote_work_copy",
-  // A chat on another machine whose turn ended letting go of the devices it holds here.
-  "release_remote_work_devices",
-  // A chat on another machine copying a file into or out of its own work copy here.
-  "work_copy_file",
-  "create_lane",
-  "delete_computer_use_artifacts",
-  "link_computer_use_artifacts_to_pr",
-  "note_demo_step",
-  "prune_broken_computer_use_artifacts",
-  "recover_computer_use_artifact",
-  "run_ade_action",
-  "start_cli_session",
-  "send_to_session",
-  "import_lane",
-  "merge_lane",
-  "git_fetch",
-  "git_pull",
-  "git_push",
-  "git_undo_last_head_change",
-  "git_redo_last_head_change",
-  "git_checkout_branch",
-  "commit_changes",
-  "stash_push",
-  "stash_apply",
-  "stash_pop",
-  "stash_drop",
-  "stash_clear",
-  "run_tests",
-  "create_pr_from_lane",
-  "pr_update_title",
-  "pr_update_body",
-  "pr_add_comment",
-  "rebase_lane",
-  "rebase_continue",
-  "rebase_abort",
-  "pr_rerun_failed_checks",
-  "pr_reply_to_review_thread",
-  "pr_resolve_review_thread",
-  "spawnChat",
-  "sendChatMessage",
-  "interruptChat",
-  "launch_app",
-  "interact_gui",
-  "screenshot_environment",
-  "record_environment",
-  "ingest_computer_use_artifacts",
-  "spawn_agent"
-]);
+const MUTATION_TOOLS = MUTATION_ADE_TOOLS;
 
 function nowIso(): string {
   return new Date().toISOString();
