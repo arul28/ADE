@@ -202,13 +202,21 @@ extension SyncService {
         createArgs: local.createArgs,
         attachments: attachments
       )
-      let response = try await performCommandRequest(
-        action: "chat.startLaunch",
-        args: args,
-        disconnectOnTimeout: false,
-        targetProjectId: scope.projectId,
-        targetProjectRootPath: scope.rootPath
-      )
+      guard let response = try await chatLaunchCommandWakingCloud(launchId: launchId, projectId: scope.projectId, send: {
+        try await self.performCommandRequest(
+          action: "chat.startLaunch",
+          args: args,
+          disconnectOnTimeout: false,
+          targetProjectId: scope.projectId,
+          targetProjectRootPath: scope.rootPath
+        )
+      }) else {
+        // Deleted while it waited for the computer to wake; the wait already
+        // deleted it on the computer if a start landed there.
+        _ = chatLaunchTakeCancelledWhileStarting(launchId: launchId)
+        chatLaunchStore.forgetLocalRequest(launchId: launchId)
+        return
+      }
       if let snapshot = decodeChatLaunchSnapshotIfPresent(response) {
         chatLaunchStore.apply(snapshot, projectId: scope.projectId, projectRootPath: scope.rootPath)
       }
@@ -369,6 +377,13 @@ extension SyncService {
       }
       chatLaunchStore.remove(launchId: launchId)
       return
+    }
+    // A Retry waiting for its computer to wake reads this before it sends
+    // again, and deletes the launch where a Retry landed meanwhile: a cancel
+    // to a computer still going to sleep is refused, and must not let the
+    // Retry it was meant to stop run the turn.
+    if chatLaunchStore.localState(launchId: launchId).wakeWaiting {
+      chatLaunchStore.updateLocal(launchId: launchId) { $0.cancelledWhileWaking = true }
     }
     do {
       try await sendChatLaunchAction("chat.cancelLaunch", launchId: launchId)
@@ -611,15 +626,118 @@ extension SyncService {
   private func sendChatLaunchAction(_ action: String, launchId: String) async throws {
     try requireInvokableRemoteAction(action)
     let scope = chatLaunchScope(launchId: launchId)
-    let response = try await performCommandRequest(
-      action: action,
-      args: ["launchId": launchId],
-      disconnectOnTimeout: false,
-      targetProjectId: scope.projectId,
-      targetProjectRootPath: scope.rootPath
-    )
+    let send = {
+      try await self.performCommandRequest(
+        action: action,
+        args: ["launchId": launchId],
+        disconnectOnTimeout: false,
+        targetProjectId: scope.projectId,
+        targetProjectRootPath: scope.rootPath
+      )
+    }
+    // Only a Retry starts work again; the other launch actions keep the
+    // computer's sentence.
+    let response: Any? = action == "chat.retryLaunch"
+      ? try await chatLaunchCommandWakingCloud(launchId: launchId, projectId: scope.projectId, send: send)
+      : try await send()
+    // Deleted while a Retry waited for the computer to wake: nothing to apply.
+    guard let response else { return }
     if let snapshot = decodeChatLaunchSnapshotIfPresent(response) {
       chatLaunchStore.apply(snapshot, projectId: scope.projectId, projectRootPath: scope.rootPath)
+    }
+  }
+
+  /// How long a launch waits for an ADE Cloud computer that refused it while
+  /// going to sleep, and how often it asks. The desktop's limit, for every
+  /// computer: a Linux wake ends in seconds, while a Mac's stop saves its drive
+  /// and then needs a new session (minutes when Macs are scarce).
+  static let cloudLaunchWakeWait: TimeInterval = 300
+  static let cloudLaunchWakeRetryNanoseconds: UInt64 = 4_000_000_000
+
+  /// Sends a launch command; if its ADE Cloud computer refuses it because it
+  /// is going to sleep, or its link drops (a computer in its sleep freeze
+  /// pauses its relay link, so no coded refusal arrives), wakes the computer
+  /// through the account and sends the same command again
+  /// every few seconds until it is taken, for up to `cloudLaunchWakeWait`.
+  /// The launch is not marked failed while it waits
+  /// (`syncLaunchCommandAfterCloudWake`). Other errors go to the caller as
+  /// before. Nil when the launch was deleted during the wait.
+  private func chatLaunchCommandWakingCloud(
+    launchId: String,
+    projectId: String?,
+    send: @escaping () async throws -> Any
+  ) async throws -> Any? {
+    do {
+      return try await send()
+    } catch where syncLaunchWaitsForCloudWake(error) {
+      let fleetKey = syncFleetParseMarkedProjectId(projectId)?.machineKey ?? focusedMachineKey
+      guard let fleetKey, isCloudFleetKey(fleetKey),
+            let accountKey = cloudAccountMachineKey(fleetKey: fleetKey)
+      else { throw error }
+      let name = cloudServerInstance(fleetKey: fleetKey)?.name
+      // A Delete during the wait marks the launch; the wait reads the mark
+      // right before each send and right after one lands.
+      chatLaunchStore.updateLocal(launchId: launchId) {
+        $0.wakeWaiting = true
+        $0.wakingName = name ?? "the \(Brand.cloudName) computer"
+      }
+      defer {
+        chatLaunchStore.updateLocal(launchId: launchId) { state in
+          state.wakeWaiting = false
+          state.wakingName = nil
+          state.cancelledWhileWaking = false
+        }
+      }
+      let scope = chatLaunchScope(launchId: launchId)
+      return try await syncLaunchCommandAfterCloudWake(
+        refusal: error,
+        deadline: Date().addingTimeInterval(Self.cloudLaunchWakeWait),
+        wake: {
+          // Through the account server, not the computer itself (it refuses
+          // work now). While its sleep is still on the way the server lists it
+          // awake and sends nothing; once it sleeps, the next ask starts it. The
+          // server never starts one that is already coming up, so asking again
+          // each round costs one list read, not a second start.
+          guard case .failed(let message) = await self.wakeCloudMachineThroughServer(
+            machineKey: accountKey,
+            name: name ?? "the \(Brand.cloudName) computer"
+          ) else {
+            // Listed awake or coming up: a freeze that ended keeps no link of
+            // its own coming back on the backoff, so the round tries it now.
+            await self.retryCloudLinkDuringFreeze(fleetKey: fleetKey, accountMachineKey: accountKey)
+            return nil
+          }
+          // A Mac still saving its drive refuses a start until that ends: it
+          // is on its way, so keep waiting (the wake just re-read the list).
+          return self.cloudServerInstance(fleetKey: fleetKey)?.macStopping == true ? nil : message
+        },
+        pause: { try? await Task.sleep(nanoseconds: Self.cloudLaunchWakeRetryNanoseconds) },
+        cancelled: {
+          self.chatLaunchStore.entry(launchId: launchId) == nil
+            || self.chatLaunchStore.localState(launchId: launchId).cancelledWhileWaking
+        },
+        send: send,
+        cancelWhereItLanded: {
+          // The computer that woke may hold the launch now: delete it there,
+          // in the project the command went to (a start's entry is gone).
+          let target = self.chatLaunchStore.localState(launchId: launchId).startScope
+            .map { (projectId: $0.projectId, rootPath: $0.rootPath) } ?? scope
+          let cancelled = (try? await self.performCommandRequest(
+            action: "chat.cancelLaunch",
+            args: ["launchId": launchId],
+            disconnectOnTimeout: false,
+            targetProjectId: target.projectId,
+            targetProjectRootPath: target.rootPath
+          )) != nil
+          if cancelled, self.chatLaunchStore.entry(launchId: launchId) != nil {
+            self.chatLaunchStore.update(launchId: launchId) { $0.phase = .cancelled }
+          }
+        },
+        // Never the sleeping sentence ("Send again in a moment") once the wait
+        // is over: say it is not awake yet and that Retry (same launch id)
+        // works. The desktop's words.
+        notAwakeMessage: "\(name ?? "The \(Brand.cloudName) computer") went to sleep before this launch could start, and it is not awake yet. Nothing was started. Retry once it is awake."
+      )
     }
   }
 
@@ -641,4 +759,66 @@ extension SyncService {
     guard response is [String: Any] else { return nil }
     return try? decode(response, as: ChatLaunchSnapshot.self)
   }
+}
+
+/// While a launch waits for its ADE Cloud computer to wake: the computer still
+/// going to sleep, the link down (asleep, waking, the brain starting), or no
+/// answer yet. Anything else is a real answer and ends the wait.
+func syncLaunchWaitsForCloudWake(_ error: Error) -> Bool {
+  let nsError = error as NSError
+  return isSyncCloudSleepRefusal(error)
+    || isSyncHostUnavailableError(error)
+    || isSyncRequestTimeoutError(error)
+    || isSyncConnectionRetiredError(error)
+    || (nsError.domain == "ADE" && nsError.code == 14)
+}
+
+/// The wait of a launch command its ADE Cloud computer refused while going to
+/// sleep: wake it, pause, send the same command again (same launch id, so a
+/// repeat never makes a second chat or lane), until it is taken or `deadline`
+/// passes. Never marks the launch failed while it waits.
+///
+/// A Delete during the wait wins. It is read right before each send (nothing
+/// goes out after it), and right after a send lands (the computer that just
+/// woke made the chat the person deleted, so `cancelWhereItLanded` deletes it
+/// there). A Delete after a send that got no answer may have landed too, so it
+/// is cancelled the same way. Returns nil once deleted.
+@MainActor
+func syncLaunchCommandAfterCloudWake(
+  refusal: Error,
+  deadline: Date,
+  now: () -> Date = Date.init,
+  wake: () async -> String?,
+  pause: () async -> Void,
+  cancelled: () -> Bool,
+  send: () async throws -> Any,
+  cancelWhereItLanded: () async -> Void,
+  notAwakeMessage: String
+) async throws -> Any? {
+  var lastError = refusal
+  while now() < deadline {
+    if let failure = await wake() {
+      throw NSError(domain: "ADE", code: 46, userInfo: [NSLocalizedDescriptionKey: failure])
+    }
+    await pause()
+    if cancelled() {
+      if !isRemoteCommandApplicationError(lastError) { await cancelWhereItLanded() }
+      return nil
+    }
+    do {
+      let response = try await send()
+      if cancelled() {
+        await cancelWhereItLanded()
+        return nil
+      }
+      return response
+    } catch where syncLaunchWaitsForCloudWake(error) {
+      lastError = error
+    }
+  }
+  if cancelled() {
+    if !isRemoteCommandApplicationError(lastError) { await cancelWhereItLanded() }
+    return nil
+  }
+  throw NSError(domain: "ADE", code: 46, userInfo: [NSLocalizedDescriptionKey: notAwakeMessage])
 }

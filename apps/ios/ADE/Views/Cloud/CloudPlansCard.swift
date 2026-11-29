@@ -578,12 +578,12 @@ struct CloudAdsCard: View {
     VStack(alignment: .leading, spacing: 0) {
       ADESettingsRow(title: CloudAdPriceWords.switchLabel, symbol: "megaphone") { EmptyView() }
       VStack(alignment: .leading, spacing: 8) {
-        Text(words.offer(on: true))
+        Text(words.noticeTitle)
           .font(.system(size: 13.5, weight: .medium))
           .foregroundStyle(ADEColor.textPrimary)
           .fixedSize(horizontal: false, vertical: true)
         HStack(spacing: 8) {
-          Button(CloudAdPriceWords.keepAds) { answerNotice(CloudSponsoredState.notice) }
+          Button(words.noticeKeep) { answerNotice(CloudSponsoredState.notice) }
             .buttonStyle(ADEKitButtonStyle(prominent: true))
             .accessibilityIdentifier("Cloud.Ads.Keep")
           Button(CloudAdPriceWords.turnOffAds) { answerNotice(CloudSponsoredState.declined) }

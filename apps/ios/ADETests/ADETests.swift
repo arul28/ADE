@@ -28749,6 +28749,33 @@ final class SyncProjectRouteRestoreTests: XCTestCase {
     )
   }
 
+  /// The restore reconnects to the focused machine, so a chat saved with
+  /// another machine (a cloud computer's chat) must not be reopened there.
+  func testRestoresAWorkChatOnlyOnItsOwnMachine() {
+    let cases: [(saved: String?, launch: String?, expected: String?)] = [
+      ("machine:aaa", "machine:aaa", "chat-42"),
+      ("machine:cloud", "machine:aaa", nil),
+      ("machine:cloud", nil, nil),
+      (nil, "machine:aaa", "chat-42"),
+      ("  ", "machine:aaa", "chat-42"),
+    ]
+    for row in cases {
+      XCTAssertEqual(
+        syncRestoredWorkSessionId(
+          savedSessionId: "chat-42",
+          savedProjectId: "project-a",
+          activeProjectId: "project-a",
+          savedAt: now.addingTimeInterval(-120),
+          savedMachineKey: row.saved,
+          launchMachineKey: row.launch,
+          now: now
+        ),
+        row.expected,
+        "saved \(row.saved ?? "nil") launch \(row.launch ?? "nil")"
+      )
+    }
+  }
+
   func testDoesNotRestoreAnEmptyWorkChatRoute() {
     XCTAssertNil(
       syncRestoredWorkSessionId(

@@ -85,7 +85,10 @@ func workCloudLaunchSteps(_ entry: AccountCloudLaunchStore.Entry) -> CloudSetupS
 /// The step a launch is at, in the words of the row's status line.
 func workCloudLaunchStatusLine(_ entry: AccountCloudLaunchStore.Entry, providerLabel: String) -> String {
   let record = entry.record
-  if entry.cancelled { return entry.isLane ? "Stopped" : "Cancelled" }
+  if entry.cancelled {
+    let ended = entry.isLane ? "Stopped" : "Cancelled"
+    return entry.deleteOwed == nil ? ended : "\(ended) · \(Brand.cloudName) deletes its computer soon"
+  }
   if entry.failed { return "Couldn't start" }
   if record?.state == "needs_approval" { return "Confirm the computer's sign-in" }
   if record?.state == "waiting_for_sign_in" { return "Sign in to \(providerLabel)" }
@@ -555,6 +558,22 @@ struct WorkCloudLaunchSetupCard: View {
           .textSelection(.enabled)
           .padding(.top, 8)
       }
+      if entry.deleteOwed != nil {
+        // A cancel sent again tries the delete at once.
+        Button {
+          busy = "cancel"
+          cancelError = nil
+          Task {
+            cancelError = await launches.cancel(entry.launchId, deleteComputer: workCloudLaunchCancelDeletesUsedWork(entry), using: syncService)
+            busy = nil
+          }
+        } label: {
+          Label("Delete it now", systemImage: "trash")
+        }
+        .buttonStyle(ADEKitButtonStyle())
+        .disabled(busy != nil)
+        .padding(.top, 8)
+      }
       if let cancelError {
         Text("\(entry.isLane ? "The computer wasn't stopped." : "The chat wasn't cancelled.") \(cancelError)")
           .font(.caption)
@@ -601,6 +620,8 @@ struct WorkCloudLaunchSetupCard: View {
     // The server's note after a wait in the sign-in step ("Nothing was charged for the wait.").
     let endNote = record?.endNote.map { " \($0)" } ?? ""
     if entry.cancelled {
+      // Its computer's delete waits; the server tries again by itself.
+      if let owed = entry.deleteOwed { return owed + endNote }
       // Someone used its computer, so the cancel kept it: the server's sentence says so.
       if record?.keptComputerId != nil, let kept = record?.error.flatMap({ nonEmptyTrimmed($0) }) { return kept + endNote }
       return (entry.isLane ? "Making this computer was stopped." : "This chat was cancelled. Its messages were not sent.") + endNote
@@ -751,6 +772,8 @@ struct CloudOsPick: View {
   @Binding var mac: Bool
   let words: CloudBalanceWords
   let refusal: String?
+  /// Both prices under Pricing v3, as the DAEX Cloud page and the Mac's page read them.
+  let ad: CloudAdPriceWords?
 
   var body: some View {
     VStack(alignment: .leading, spacing: 5) {
@@ -762,7 +785,7 @@ struct CloudOsPick: View {
       .frame(maxWidth: 200)
       .accessibilityLabel("Runs on")
       if mac {
-        Text(refusal ?? "\(CloudMacWords.shapeText(offer)) · \(CloudMacWords.rateText(offer, words: words)) · starts \(CloudMacWords.startWords)")
+        Text(refusal ?? "\(CloudMacWords.shapeText(offer)) · \(CloudMacWords.rateText(offer, words: words, ad: ad)) · starts \(CloudMacWords.startWords)")
           .font(.caption)
           .foregroundStyle(refusal == nil ? ADEColor.textSecondary : ADEColor.warning)
           .fixedSize(horizontal: false, vertical: true)
