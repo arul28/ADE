@@ -20,11 +20,20 @@
  * server moves it on (sent, or waiting for a sign-in) with no event this
  * window hears. The account's computer list is read with them until it shows
  * the computer on (or done trying), so the chat header, the Lanes rows and
- * Settings follow the wake too. Nothing else polls.
+ * Settings follow the wake too.
+ *
+ * A message that waits for a new computer (it carries a `launchId`: the
+ * chat's computer was deleted) is read the same way while its chat is on
+ * screen in a visible window, up to the launch's own limit. No event tells a
+ * window that the launch ended (ADE Web hears only its own connection), and
+ * the read follows the chat to the new computer's key. When the message
+ * leaves the queue delivered, the account's computers and saved chats are
+ * read again: the chat's lane now lists on the new computer, so the pane
+ * moves there with the same chat selected. Nothing else polls.
  */
 
 import { useCallback, useEffect, useRef, useSyncExternalStore } from "react";
-import { CLOUD_CHAT_MESSAGE_MAX_CHARS, type CloudChatQueuedMessage, type CloudWakeOutcome } from "../../../../account-directory/src/cloud/contract";
+import { CLOUD_CHAT_MESSAGE_MAX_CHARS, CLOUD_LAUNCH_JOIN_TTL_MS, type CloudChatQueuedMessage, type CloudWakeOutcome } from "../../../../account-directory/src/cloud/contract";
 import { newClientSendId, queuedMessageOpen } from "../../shared/adeCloud/chatQueue";
 import type { CloudChatSendAnswer } from "../../shared/adeCloudMachine";
 import type { CloudTierId } from "../../shared/cloudTiers";
@@ -33,6 +42,7 @@ import type { OpenProjectBinding } from "../../shared/types/core";
 import { noteQueuedChatPicksSent, peekQueuedChatPicks, savedChatLocation, savedChatLocationForSession, type SavedChatQueueTarget } from "./cloudSavedChats";
 import { BRAND } from "../../shared/brand";
 import { cloudMachineWakeSettled, refreshCloudMachines } from "../components/remoteTargets/useCloudMachines";
+import { useDocumentVisible } from "../lib/useDocumentVisible";
 
 export type AdeCloudChatQueueState = {
   /** Messages the chat shows as its own rows: queued, sending, or waiting for a sign-in. Oldest first. */
@@ -54,6 +64,8 @@ const EMPTY: AdeCloudChatQueueState = { messages: [], failed: [], wake: null, re
 const QUEUE_REREAD_MS = [5_000, 10_000, 20_000, 30_000];
 /** Those reads stop this long after the wait began (the next focus or send reads again). */
 const QUEUE_REREAD_LIMIT_MS = 5 * 60_000;
+/** A message waiting for a new computer is read until its launch could still join. */
+const LAUNCH_REREAD_LIMIT_MS = CLOUD_LAUNCH_JOIN_TTL_MS;
 
 /** Failed messages the person put back or dismissed, by id. Per browser; the server prunes failed rows after 7 days. */
 const DISMISSED_STORAGE_KEY = "ade.cloudQueue.dismissedFailed.v1";
@@ -306,7 +318,12 @@ function subscribe(listener: () => void): () => void {
  * Reads the queue when the chat opens, when the window gets focus, and when
  * ADE Cloud's status changes (a launch that carries a message ended).
  */
-export function useAdeCloudChatQueue(args: { pin: OpenProjectBinding | null | undefined; sessionId: string | null | undefined }): AdeCloudChatQueueState & {
+export function useAdeCloudChatQueue(args: {
+  pin: OpenProjectBinding | null | undefined;
+  sessionId: string | null | undefined;
+  /** The chat is on screen (its pane is visible): only then a new computer's wait is read again. */
+  onScreen: boolean;
+}): AdeCloudChatQueueState & {
   address: { machineKey: string; chatId: string } | null;
   /** The computer is waking for a queued message. */
   waking: boolean;
@@ -315,7 +332,7 @@ export function useAdeCloudChatQueue(args: { pin: OpenProjectBinding | null | un
   /** Drops a failed row (after the person put its text back, or dismissed it). */
   dismiss: (messageId: string) => void;
 } {
-  const { pin, sessionId } = args;
+  const { pin, sessionId, onScreen } = args;
   const location = sessionId ? savedChatLocation(pin, sessionId, () => false) ?? savedChatLocationForSession(sessionId) : null;
   const machineKey = location?.machineKey ?? (sessionId ? queuedAddresses.get(sessionId) : undefined) ?? null;
   const chatId = location?.chatId ?? (machineKey ? sessionId ?? null : null);
@@ -373,5 +390,62 @@ export function useAdeCloudChatQueue(args: { pin: OpenProjectBinding | null | un
       if (timer != null) window.clearTimeout(timer);
     };
   }, [chatId, machineKey, waking]);
+  useLaunchFollow({ machineKey, chatId, state, onScreen, refreshRef });
   return { ...state, address: machineKey && chatId ? { machineKey, chatId } : null, waking, refresh, cancel, dismiss };
+}
+
+/**
+ * The reads of a message that waits for a new computer, for one chat on
+ * screen. One timer at a time, with the wake's growing gaps; it stops when
+ * the message leaves the queue (delivered, failed or cancelled), at the
+ * launch's limit, or when the chat leaves the screen or the window hides.
+ * Keyed on ids and numbers only, so a re-render never restarts it. A
+ * delivered message reads the account's lists again, once.
+ */
+function useLaunchFollow({ machineKey, chatId, state, onScreen, refreshRef }: {
+  machineKey: string | null;
+  chatId: string | null;
+  state: AdeCloudChatQueueState;
+  onScreen: boolean;
+  refreshRef: { readonly current: () => void };
+}): void {
+  const visible = useDocumentVisible();
+  const launching = state.messages.find((message) => message.launchId) ?? null;
+  const launchId = launching?.launchId ?? null;
+  const since = launching?.createdAt ?? null;
+  const following = Boolean(launchId) && onScreen && visible && Boolean(machineKey && chatId);
+  useEffect(() => {
+    if (!following || since == null) return;
+    let step = 0;
+    let timer: number | null = null;
+    const next = () => {
+      const delay = QUEUE_REREAD_MS[Math.min(step, QUEUE_REREAD_MS.length - 1)]!;
+      step += 1;
+      if (Date.now() + delay - since > LAUNCH_REREAD_LIMIT_MS) return;
+      timer = window.setTimeout(() => {
+        refreshRef.current();
+        next();
+      }, delay);
+    };
+    next();
+    return () => {
+      if (timer != null) window.clearTimeout(timer);
+    };
+  }, [chatId, following, launchId, machineKey, refreshRef, since]);
+  // The launch this chat's queue last held a message for, by address: when that message
+  // leaves the queue and did not fail, the chat lives on the new computer now.
+  const address = machineKey && chatId ? keyOf(machineKey, chatId) : null;
+  const heldRef = useRef<{ address: string | null; launchId: string | null }>({ address, launchId });
+  const failedRef = useRef(state.failed);
+  failedRef.current = state.failed;
+  useEffect(() => {
+    const held = heldRef.current;
+    heldRef.current = { address, launchId };
+    if (held.address !== address || !held.launchId || held.launchId === launchId) return;
+    const ended = held.launchId;
+    if (failedRef.current.some((message) => message.launchId === ended)) return;
+    refreshCloudMachines();
+    // Lazy: the lanes module reaches this one through the saved chats' sync.
+    void import("./crossMachineLanes").then(({ requestCloudSavedChatsRead }) => requestCloudSavedChatsRead());
+  }, [address, launchId]);
 }

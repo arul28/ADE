@@ -6702,8 +6702,8 @@ export function AgentChatPane({
   selectedSessionModelRef.current = { sessionId: selectedSessionId, modelId: selectedSessionModelId };
   // Messages the account's queue holds for this ADE Cloud chat while its
   // computer is asleep or a new one is set up. Account level, by the chat's
-  // machine key; read on open and focus only (`useAdeCloudChatQueue`).
-  const cloudQueue = useAdeCloudChatQueue({ pin: chatForeignPin, sessionId: selectedSessionId });
+  // machine key; read on open and focus, and while on screen a message waits for a new computer (`useAdeCloudChatQueue`).
+  const cloudQueue = useAdeCloudChatQueue({ pin: chatForeignPin, sessionId: selectedSessionId, onScreen: isTileVisible });
   // The send card follows this launch and shows its message; the queue list leaves that message out.
   const followedCloudLaunchId = cloudQueueSend?.chatId === selectedSessionId && cloudQueueSend.wake === "launching"
     ? cloudQueueSend.launchId
@@ -23452,6 +23452,7 @@ export function AgentChatPane({
         {cloudQueueSend && cloudQueueSend.chatId === selectedSessionId ? (
           <CloudQueueSendCard
             send={cloudQueueSend}
+            queued={cloudQueue.messages.some((message) => message.launchId != null && message.launchId === cloudQueueSend.launchId)}
             style={RUNTIME_BANNER_STYLE}
             onDone={() => setCloudQueueSend(null)}
             onRestore={(text) => setDraft((current) => draftWithPutBack(current, text))}
