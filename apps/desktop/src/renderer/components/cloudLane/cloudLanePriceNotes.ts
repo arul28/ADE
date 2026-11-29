@@ -48,7 +48,7 @@ export function useCloudLanePriceNotes(): ReadonlyMap<string, CloudLaneRowNote> 
       const compact = cloudPriceNowCompact(price, view, words, unit);
       next.set(computer.laneId, {
         // The short form of the reason: why the full price while ads are on, or why the ad price while they are off.
-        label: !reason ? compact : `${compact} · ${price.now === "full" ? "Full price" : "Free Models chat"}`,
+        label: !reason ? compact : `${compact} · ${price.now === "full" ? "Full price" : "until ad time ends"}`,
         title: [cloudPriceNowText(price, view, words, unit), reason].filter(Boolean).join(". "),
       });
     }

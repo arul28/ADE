@@ -153,8 +153,8 @@ function windowWords(minutes: number): string | null {
   return null;
 }
 
-/** Why a computer has the ad price while the account's ads are off. */
-export const CLOUD_FREE_MODELS_AD_PRICE_LINE = `A ${BRAND.NAME} Free Models chat keeps the ad price on this computer while it runs.`;
+/** Why a computer has the ad price while ads read off here: an ad time that began earlier has not ended. */
+export const CLOUD_AD_TIME_HOLDS_LINE = "This computer keeps the price with ads until its current ad time ends.";
 
 /**
  * Why a computer's price is not the one the switch suggests, in one line: why
@@ -169,8 +169,9 @@ export function cloudFullPriceReasonLine(
   if (!view || !view.available) return null;
   // One price (a paid plan's Small, the iPhone started before Pricing v3): the two prices are the same, so no reason.
   if (price.rateMilli != null && price.rateMilli === price.otherRateMilli) return null;
-  // Ads off, yet the ad price: with ads off the server counts only a Free Models chat's proof (`adWindow`, adPrice.ts).
-  if (!view.on) return price.now === "ad" ? CLOUD_FREE_MODELS_AD_PRICE_LINE : null;
+  // Ads read off here, yet the ad price: an ad time that began earlier holds it (a Free Models chat, another place
+  // or app, a time that began before the 24 hours ran out, an older app's Small look). The line names no cause.
+  if (!view.on) return price.now === "ad" ? CLOUD_AD_TIME_HOLDS_LINE : null;
   if (price.now !== "full") return null;
   const reason = price.reason as CloudFullPriceReason | null;
   if (reason === "ads_off" || reason === "no_ads_here") return null;
