@@ -66,7 +66,7 @@
   --fmc-tone: var(--color-muted-fg);
 }
 /* The ads point wears the DAEX violet of the mark above, on every theme. */
-.ade-fmc-fact[data-tone="ads"] { --fmc-tone: #8b5cf6; }
+.ade-fmc-fact[data-tone="ads"] { --fmc-tone: #a78bfa; }
 [data-theme="light"] .ade-fmc-fact[data-tone="ads"] { --fmc-tone: #6d28d9; }
 .ade-fmc-fact[data-tone="data"] { --fmc-tone: var(--color-warning, #f59e0b); }
 .ade-fmc-fact[data-tone="open"] { --fmc-tone: var(--color-info, #3b82f6); }
@@ -116,5 +116,7 @@
   font-size: 11px;
   line-height: 18px;
   color: var(--color-fg);
-  background: color-mix(in srgb, var(--color-warning, #f59e0b) 12%, transparent);
+  /* Neutral, so they read cleanly on the dark panel; the amber icon groups them. */
+  background: color-mix(in srgb, var(--color-fg) 7%, transparent);
+  border: 1px solid color-mix(in srgb, var(--color-fg) 9%, transparent);
 }
