@@ -1652,6 +1652,18 @@ async function deleteMacsAfterSave(env: CloudEnv, provider: CloudProvider, now: 
   }
 }
 
+/**
+ * The person's cancel of the queued message that started a continue launch
+ * (`chatMessages.ts`): the launch's own cancel, with its rules for the
+ * computer (deleted, or kept when someone used it; refused once the agent
+ * started). Another account's launch doesn't exist for it.
+ */
+export async function cancelServerLaunch(env: CloudEnv, userId: string, launchId: string, deps: LaunchRouteDeps): Promise<Response> {
+  const row = await readLaunch(env, launchId);
+  if (!row || row.user_id !== userId) return fail("not_found", "DAEX Cloud has no such launch.", 404);
+  return await handleCancel(env, row, deps);
+}
+
 async function handleCancel(env: CloudEnv, row: LaunchRow, deps: LaunchRouteDeps, request?: Request): Promise<Response> {
   const cannotDelete = () => fail("unavailable", "DAEX Cloud can't delete the computer right now. Delete it in Settings › DAEX Cloud.", 503);
   // Sent only after the person saw that someone used the computer and chose to delete that work too.

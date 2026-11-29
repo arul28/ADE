@@ -4900,6 +4900,36 @@ describe("ADE Cloud without a computer", () => {
     expect(harness.rows("select instance_id from cloud_computers where instance_id = ? and deleted_at is null", instanceId)).toHaveLength(1);
   });
 
+  it.each([
+    { name: "that never joined cancels the launch and deletes its computer", used: false, agent: false, status: 200, launch: "cancelled", alive: 0 },
+    { name: "on a computer the person used cancels the launch and keeps the computer", used: true, agent: false, status: 200, launch: "cancelled", alive: 1 },
+    { name: "whose agent started is refused: the message is on its way", used: false, agent: true, status: 409, launch: "running", alive: 1 },
+  ])("a cancel of the message that started a continue launch $name", async ({ used, agent, status, launch, alive }) => {
+    harness.env.CLERK_SECRET_KEY = "sk_test";
+    harness.env.CLOUD_LAUNCH_JOIN_KEY = "join-key-test";
+    harness.insert("cloud_settings", { key: "template_version", value: "ade@3", updated_at: NOW });
+    seedAccount(harness, OWNER);
+    seedComputer(harness, { machine_key: "key-gone", lane_id: LANE, lane_name: "Fix the login page", lane_project_origin: "https://github.com/acme/widgets", lane_branch: "ade/fix-login" });
+    expect((await savePart(INSTANCE, "key-gone", 1, "{}\n")).status).toBe(200);
+    harness.exec("update cloud_computers set deleted_at = ?, status = 'deleted' where instance_id = ?", NOW, INSTANCE);
+    const sent = await harness.send(OWNER, "POST", "/cloud/chats/key-gone/c1/messages", { messageId: "m1", text: "Go on." });
+    const { wake } = (await sent.json()) as { wake: { launchId: string } };
+    const { instance_id: instanceId } = harness.row("select instance_id from cloud_launches where launch_id = ?", wake.launchId) as { instance_id: string };
+    if (used) {
+      harness.exec("update cloud_launches set state = 'running' where launch_id = ?", wake.launchId);
+      expect((await harness.send(OWNER, "POST", `/cloud/instances/${instanceId}/use`, {})).status).toBe(200);
+    }
+    if (agent) {
+      harness.exec("update cloud_launches set state = 'running', stages_json = ? where launch_id = ?", JSON.stringify([{ id: "agent", status: "running", detail: null, error: null }]), wake.launchId);
+    }
+
+    const cancel = await harness.send(OWNER, "DELETE", "/cloud/chats/key-gone/c1/messages/m1");
+    expect(cancel.status).toBe(status);
+    if (status === 200) expect(((await cancel.json()) as { state?: string }).state).toBe("cancelled");
+    expect(harness.row("select state from cloud_launches where launch_id = ?", wake.launchId)).toEqual({ state: launch });
+    expect(harness.rows("select instance_id from cloud_computers where instance_id = ? and deleted_at is null", instanceId)).toHaveLength(alive);
+  });
+
   it("a message's file reaches the computer that runs it: read from its upload, kept as long as the message can wait, and brought to a new computer", async () => {
     harness.env.CLERK_SECRET_KEY = "sk_test";
     harness.env.CLOUD_LAUNCH_JOIN_KEY = "join-key-test";
@@ -6881,16 +6911,18 @@ describe("ADE Cloud server frees (the computer deleted, its lane kept)", () => {
     expect(harness.net.instances.has(INSTANCE)).toBe(false);
   });
 
-  it("reads a busy file from before the free again: a turn that just ended frees at the computer's next check", async () => {
-    // The computer writes the file once a minute: it still says busy right after the work ended.
+  // The computer writes the file once a minute: right after a turn ended it still says busy; right after a start there is none yet.
+  it.each<[string, (startedAt: number) => string]>([
+    ["a busy file from before the free: a turn that just ended", (startedAt) => JSON.stringify({ busy: true, reasons: ["terminal"], updatedAt: startedAt - 30_000 })],
+    ["no file yet: a computer that just started", () => ""],
+  ])("reads %s again, and frees at the computer's next check", async (_label, early) => {
     let reads = 0;
     const exec = harness.net.hooks.exec!;
     harness.net.hooks.exec = (id, command) => {
       if (!command.includes("keep-awake.json")) return exec(id, command);
       reads += 1;
-      const stale = reads <= 2;
       const startedAt = Number(job().created_at);
-      return { exit_code: 0, stdout: JSON.stringify(stale ? { busy: true, reasons: ["terminal"], updatedAt: startedAt - 30_000 } : { busy: false, reasons: [], updatedAt: startedAt + 60_000 }) };
+      return { exit_code: 0, stdout: reads <= 2 ? early(startedAt) : JSON.stringify({ busy: false, reasons: [], updatedAt: startedAt + 60_000 }) };
     };
     expect((await start()).status).toBe(201);
     await drive();
@@ -6911,6 +6943,40 @@ describe("ADE Cloud server frees (the computer deleted, its lane kept)", () => {
     await drive();
     expect(providerCalls(harness, new RegExp(`POST .*/instances/${INSTANCE}/start$`)).length > 0).toBe(!held);
     expect(await record()).toEqual(expect.objectContaining(held ? { state: "failed", laneKept: null } : { state: "done", laneKept: true }));
+  });
+
+  it.each([
+    { rested: "sleeping", woke: "wake", back: "sleep" },
+    { rested: "stopped", woke: "start", back: "stop" },
+  ])("a free that woke a $rested computer and then fails puts it back $rested, and its delete needs nothing from the computer", async ({ rested, woke, back }) => {
+    harness.net.instances.get(INSTANCE)!.status = rested;
+    harness.exec("update cloud_computers set status = ? where instance_id = ?", rested, INSTANCE);
+    // What runs on it never reads: the free fails after its re-reads, with the computer awake.
+    shell.keepAwake = "";
+    expect((await start()).status).toBe(201);
+    await drive();
+    expect(await record()).toEqual(expect.objectContaining({ state: "failed", error: "DAEX couldn't tell whether the agent is still working, so the computer stays. Try again in a moment." }));
+    expect(providerCalls(harness, new RegExp(`POST .*/instances/${INSTANCE}/${back}$`))).toHaveLength(1);
+    expect([harness.net.instances.get(INSTANCE)!.status, computer(harness).status, computer(harness).awake_since]).toEqual([rested, rested, null]);
+    expect(harness.rows("select action, reason from cloud_power_log where instance_id = ? order by id", INSTANCE)).toEqual([
+      { action: woke, reason: "free" },
+      { action: back, reason: "free_undone" },
+    ]);
+    // The person's delete of the resting computer: no wake, no command on it.
+    const commands = ran.length;
+    expect((await harness.send(OWNER, "DELETE", `/cloud/instances/${INSTANCE}`)).status).toBe(200);
+    expect([ran.length, providerCalls(harness, new RegExp(`POST .*/instances/${INSTANCE}/start$`))]).toEqual([commands, [expect.anything()]]);
+    expect(computer(harness).deleted_at).not.toBeNull();
+  });
+
+  it("a free whose check finds the agent working leaves the computer it woke awake for it", async () => {
+    harness.net.instances.get(INSTANCE)!.status = "sleeping";
+    harness.exec("update cloud_computers set status = 'sleeping' where instance_id = ?", INSTANCE);
+    shell.keepAwake = JSON.stringify({ busy: true, reasons: ["chat"], updatedAt: clock + DAY });
+    expect((await start()).status).toBe(201);
+    await drive();
+    expect(await record()).toEqual(expect.objectContaining({ state: "failed", error: "The agent is still working. Stop it or wait, then free the computer." }));
+    expect([computer(harness).status, providerCalls(harness, new RegExp(`POST .*/instances/${INSTANCE}/sleep$`))]).toEqual(["running", []]);
   });
 
   it.each<[string, () => void, string]>([
