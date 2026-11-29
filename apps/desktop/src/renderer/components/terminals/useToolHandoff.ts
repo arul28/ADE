@@ -6,6 +6,8 @@ import { cursorSessionRunsInCloud, supportsActiveTurnDispatchMode } from "../../
 import type { WorkSidebarTab } from "../../state/appStore";
 import { providerFromChatToolType } from "../../lib/sessions";
 import { sendWithCloudWakeMark } from "../../state/cloudSavedChatsSync";
+import { noteCloudAdsSentInChat } from "../../state/cloudAdsSent";
+import { newClientSendId } from "../../../shared/adeCloud/chatQueue";
 import { showToast } from "../app/toast/toastStore";
 import { withChatPin } from "../chat/chatMachinePin";
 import { deviceSourceErrorText } from "./chatDeviceSources";
@@ -133,6 +135,8 @@ export function useToolHandoff(args: {
     if (turnRunningRef.current) {
       const result = await noteToAgent(sessionId, chatPin, text, canTellRef.current ? "inline" : undefined, true);
       if (!result) return false;
+      // The person's own words: Pricing v3's proof, as the composer's steer.
+      noteCloudAdsSentInChat(chatPin, sessionId, result.steerId);
       showToast({
         id: "work-tools-agent-note",
         tone: result.queued ? "info" : "success",
@@ -141,10 +145,12 @@ export function useToolHandoff(args: {
       });
       return true;
     }
+    const clientSendId = newClientSendId();
     try {
       await sendWithCloudWakeMark(sessionId, chatPin, () => withChatPin(chatPin, (scopedPin) => (
-        window.ade.agentChat.send({ sessionId, text }, scopedPin)
+        window.ade.agentChat.send({ sessionId, text, clientSendId }, scopedPin)
       )));
+      noteCloudAdsSentInChat(chatPin, sessionId, clientSendId);
       return true;
     } catch (error) {
       showToast({ tone: "error", title: "Couldn't reach the agent", message: deviceSourceErrorText(error), report: false });

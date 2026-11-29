@@ -15,6 +15,8 @@ import { useChatMachineWake } from "./useChatMachineWake";
 import { WOKEN_MACHINE_CONNECT_WAIT_MS } from "../../../shared/wokenMachine";
 import { withChatPin } from "./chatMachinePin";
 import { BRAND } from "../../../shared/brand";
+import { newClientSendId } from "../../../shared/adeCloud/chatQueue";
+import { noteCloudAdsSentInChat } from "../../state/cloudAdsSent";
 import { PRODUCT_NAME_PATTERN } from "../../../shared/brandNames";
 
 type RevealTerminal = (terminal: { chatSessionId: string; terminalId: string; ptyId: string; label: string }) => void;
@@ -345,7 +347,9 @@ async function sendRunOutput(key: string): Promise<void> {
       exitCode: run.exitCode,
       output,
     });
-    await withChatPin(run.pin, (chatPin) => window.ade.agentChat.send({ sessionId: run.sessionId, text }, chatPin));
+    const clientSendId = newClientSendId();
+    await withChatPin(run.pin, (chatPin) => window.ade.agentChat.send({ sessionId: run.sessionId, text, clientSendId }, chatPin));
+    noteCloudAdsSentInChat(run.pin, run.sessionId, clientSendId);
     updateRun(key, run.id, { send: { kind: "sent" } });
     captureCodeBlockRunFact("code_block_output_sent");
   } catch (error) {
