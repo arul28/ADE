@@ -1502,6 +1502,17 @@ export class RemoteConnectionService {
     }
   }
 
+  /**
+   * This app asked the account to wake this cloud computer (a send through
+   * the account's queue): its rest and reconnect backoff end now, so the next
+   * call or event poll dials it as it comes up, not after the asleep recheck.
+   */
+  noteCloudWakeRequested(targetId: string): void {
+    if (!this.registry.get(targetId)) return;
+    this.clearAutomaticReconnectState(targetId);
+    this.options.logger?.info("remote.cloud_wake_requested", { targetId });
+  }
+
   probeSavedConnections(): void {
     void this.maintainSavedConnections({
       pingTimeoutMs: this.options.pingTimeoutMs ?? 5_000,

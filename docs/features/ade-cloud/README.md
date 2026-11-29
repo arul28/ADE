@@ -1200,7 +1200,14 @@ One list, `decideCloudBusy` (`cloudKeepAwake.ts`); unknown is busy.
   33.964 s monotonic over a 34 s sleep) or the wall clock running ahead of the
   monotonic one by over 2 s, each confirmed by the server's read after 10 s
   awake since its yes: a stalled event loop or a step of the wall clock alone
-  (a time correction) reads `sleeping` and the freeze holds. Past the limit awake after the server's yes (Linux 90 s, a Mac's
+  (a time correction) reads `sleeping` and the freeze holds. A desktop's
+  write that can't reach a computer the provider still reads running (its
+  relay is paused for the freeze) waits up to 5 minutes for a refusal to bring
+  the link back or for the sleep, which the same wake for use as a sleeping
+  computer's starts (`waitOutCloudFreeze`); it goes out once after. A send the
+  queue wakes a computer for ends that machine's asleep backoff
+  (`noteCloudWakeRequested`), and its bubble stays, as sent, until the live
+  chat shows it (at most 10 minutes). Past the limit awake after the server's yes (Linux 90 s, a Mac's
   stop 5 minutes) the brain reads the instance every 30 s and lifts only when
   it reads running (a Mac: `status` and `mac.state` both `running`, which
   only this session can be: NoMac holds the next start until this VM is
