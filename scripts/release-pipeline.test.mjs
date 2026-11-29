@@ -1,6 +1,6 @@
 // The release pipeline's own gates: what lets a tag build, which cached
 // binaries a release may sign, which Mach-O files an x64 app may carry, and
-// which Apple failures are worth a retry. `gh` is stubbed at the process
+// which Apple failures are worth a retry, and a beta's release notes. `gh` is stubbed at the process
 // boundary; everything else runs for real.
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
@@ -11,6 +11,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { isAppleNetworkError, retryTransient } from "../apps/desktop/scripts/release-retry.mjs";
+import { releaseNotes } from "./beta/beta-lib.mjs";
 import { assertMachOArchitectures } from "../apps/desktop/scripts/validate-macho-arch.mjs";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -229,4 +230,35 @@ test("Apple network drops are retried; notarization verdicts and other failures 
   } finally {
     console.warn = warn;
   }
+});
+
+test("a beta's notes list one line per merged PR, from squash subjects and merge commits", () => {
+  // [label, first-parent commits newest first, expected note lines]
+  const cases = [
+    ["squash subject", [{ subject: "fix(ios): pane follows the machine (#2752)" }], ["- fix(ios): pane follows the machine (#2752)"]],
+    ["merge commit: the PR title is the body's first line", [
+      { subject: "Merge pull request #2751 from arul28/ade/daex-repo-key-aliases", body: "\nfix(repo-keys): one alias resolver\n\nLonger text.\n" },
+    ], ["- fix(repo-keys): one alias resolver (#2751)"]],
+    ["merge commit with an empty body: the branch is the title", [
+      { subject: "Merge pull request #2750 from arul28/ade/cloud-start", body: "" },
+    ], ["- ade/cloud-start (#2750)"]],
+    ["a title stays one line", [
+      { subject: "Merge pull request #7 from o/b", body: "a\tb\u0007 c\r\nnext" },
+    ], ["- a b c (#7)"]],
+    ["release-notes PRs, repeats and plain commits are left out", [
+      { subject: "Merge pull request #9 from o/release-notes", body: "docs(release): v1.2.9 notes" },
+      { subject: "docs(release): v1.2.8 notes (#8)" },
+      { subject: "Merge pull request #5 from o/x", body: "second copy" },
+      { subject: "first copy (#5)" },
+      { subject: "Merge branch 'main' into x" },
+    ], ["- second copy (#5)"]],
+  ];
+  for (const [label, commits, expected] of cases) {
+    const notes = releaseNotes({ commits, previousTag: "v1.2.3-beta.1", sha: "abc" });
+    const lines = notes.split("\n").filter((line) => line.startsWith("- "));
+    assert.deepEqual(lines, expected, label);
+    // write-beta-changelog.mjs keeps only lines of this shape.
+    for (const line of lines) assert.match(line, /^- .*\(#\d+\)$/, label);
+  }
+  assert.match(releaseNotes({ commits: [], previousTag: null, sha: "abc" }), /^- No pull requests merged in this range\.$/m);
 });
