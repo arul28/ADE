@@ -62,6 +62,9 @@ const RETRY_MAX_MS = 24 * 60 * 60_000;
 
 type Kind = "checkout" | "period" | "pending";
 
+/** Its plan changes, in the analytics, apart from the person's own. */
+const ORIGIN = "stripe_backstop";
+
 type Candidate = { user_id: string; kind: Kind; updated_at: number; next_check_at: number | null; failures: number; since: number; customer: string | null; subscription: string | null; period_start: number };
 
 /** The minute cron's share: at minute `BACKSTOP_MINUTE` of each hour, one run. Nothing on other ticks. */
@@ -142,13 +145,13 @@ async function inspect(env: CloudEnv, row: Candidate, now: number, waitUntil: Cl
     const subscriptions = checkoutSubscriptionsOf(env, read, row.user_id);
     if (subscriptions.length > 1) reportCloudFailure("cloud.stripe_backstop_several_subscriptions", { userId: row.user_id, count: subscriptions.length });
     // The first starts the plan; each later one meets the webhook's duplicate rule (cancelled, the owner told to refund).
-    for (const id of subscriptions) await applyCheckout(env, row.user_id, await readSubscription(env, id), row.customer, now, waitUntil);
+    for (const id of subscriptions) await applyCheckout(env, row.user_id, await readSubscription(env, id), row.customer, now, waitUntil, ORIGIN);
   } else if (row.kind === "pending") {
     // Live in Stripe: its plan starts, as a finished Checkout's does. Otherwise the webhook's rules (a cancelled one
     // leaves the account).
     const facts = subscriptionFactsOf(env, row.subscription!, read);
-    if (facts.status === "active" || facts.status === "trialing") await applyCheckout(env, row.user_id, await readSubscription(env, facts.id), row.customer, now, waitUntil);
-    else await syncSubscription(env, row.subscription, now, waitUntil);
+    if (facts.status === "active" || facts.status === "trialing") await applyCheckout(env, row.user_id, await readSubscription(env, facts.id), row.customer, now, waitUntil, ORIGIN);
+    else await syncSubscription(env, row.subscription, now, waitUntil, undefined, ORIGIN);
   } else {
     // A cancel undone in Stripe whose event never came: undone here first, so the apply's load doesn't carry it out.
     const facts = subscriptionFactsOf(env, row.subscription!, read);
@@ -157,7 +160,7 @@ async function inspect(env: CloudEnv, row: Candidate, now: number, waitUntil: Cl
         .bind(now, row.user_id, before.updated_at).run();
     }
     // The webhook's renewal rule reads the paid invoice it came with; here, the renewal found above.
-    await syncSubscription(env, row.subscription, now, waitUntil, renewal);
+    await syncSubscription(env, row.subscription, now, waitUntil, renewal, ORIGIN);
   }
 
   const after = await storedAccount(env, row.user_id);

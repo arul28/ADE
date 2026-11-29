@@ -1,7 +1,7 @@
 import { readBoundedBody } from "../sinkUtils";
 import { unsettledPhoneMilli } from "./credits";
 import { trustedHttpsOrigin } from "../trustedOrigin";
-import { captureCloudAction, captureCloudFreePlan, type CloudWaitUntil } from "./analytics";
+import { captureCloudAction, captureCloudFreePlan, type CloudActionOrigin, type CloudWaitUntil } from "./analytics";
 import { CLOUD_WEB_BILLING_RETURN_PARAM, type CloudBillingReturnOutcome, type CloudCheckoutResult, type CloudFreeUnlockResult, type CloudPlanCleanupPick } from "./contract";
 import { freeModelsHoldOf, unlockFreePlanWithCard } from "./freePlanGithub";
 import { claimCardForFreeUnlock, isCloudBlocked } from "./blocks";
@@ -994,13 +994,13 @@ async function announceChange(env: CloudEnv, before: AccountRow, after: AccountR
   }
 }
 
-async function applyAndAnnounce(env: CloudEnv, before: AccountRow, change: CloudPlanChange, now: number, waitUntil?: CloudWaitUntil, options: { pickMade?: boolean } = {}): Promise<void> {
+async function applyAndAnnounce(env: CloudEnv, before: AccountRow, change: CloudPlanChange, now: number, waitUntil?: CloudWaitUntil, options: { pickMade?: boolean; origin?: CloudActionOrigin } = {}): Promise<void> {
   const after = await applyCloudPlanChange(env, before.user_id, change, now);
   await announceChange(env, before, after, options);
   const plan = boughtPlanIdOf(after);
   if (plan !== boughtPlanIdOf(before)) {
     logCloud("cloud.plan_changed", { userId: after.user_id, from: boughtPlanIdOf(before), to: plan });
-    captureCloudAction(env, waitUntil, after.user_id, { action: "plan_change", plan, origin: "person" }, `plan:${plan}`, now);
+    captureCloudAction(env, waitUntil, after.user_id, { action: "plan_change", plan, origin: options.origin ?? "person" }, `plan:${plan}`, now);
   }
 }
 
@@ -1008,7 +1008,7 @@ async function applyAndAnnounce(env: CloudEnv, before: AccountRow, change: Cloud
  * Matches the account to what Stripe says about its subscription right now, read here just before it applies: the
  * webhook's rules, and the backstop's (`stripeBackstop.ts`).
  */
-export async function syncSubscription(env: CloudEnv, subscriptionId: string | null, now: number, waitUntil: CloudWaitUntil, paidInvoice?: StripeObject): Promise<void> {
+export async function syncSubscription(env: CloudEnv, subscriptionId: string | null, now: number, waitUntil: CloudWaitUntil, paidInvoice?: StripeObject, origin: CloudActionOrigin = "person"): Promise<void> {
   if (!subscriptionId) return;
   const subscription = await readSubscription(env, subscriptionId);
   const userId = await userForSubscription(env, subscription);
@@ -1022,11 +1022,11 @@ export async function syncSubscription(env: CloudEnv, subscriptionId: string | n
 
   const { status, cancelAtPeriodEnd } = subscription;
   if (status === "canceled" || status === "incomplete_expired") {
-    await applyAndAnnounce(env, account, { plan: "free", stripeSubscriptionId: null, stripeStatus: null, cancelAtPeriodEnd: false }, now, waitUntil);
+    await applyAndAnnounce(env, account, { plan: "free", stripeSubscriptionId: null, stripeStatus: null, cancelAtPeriodEnd: false }, now, waitUntil, { origin });
     return;
   }
   if (status === "past_due" || status === "unpaid") {
-    await applyAndAnnounce(env, account, { stripeStatus: "past_due", cancelAtPeriodEnd }, now, waitUntil);
+    await applyAndAnnounce(env, account, { stripeStatus: "past_due", cancelAtPeriodEnd }, now, waitUntil, { origin });
     return;
   }
   if (status !== "active" && status !== "trialing") return;
@@ -1043,7 +1043,7 @@ export async function syncSubscription(env: CloudEnv, subscriptionId: string | n
     stripeStatus: status,
     cancelAtPeriodEnd,
     ...(movesPeriod ? periodChange(subscription) : {}),
-  }, now, waitUntil);
+  }, now, waitUntil, { origin });
   // On every active event, so a threshold that failed after the plan was saved still gets set.
   if (starting || account.plan === "paid") await ensureThreshold(env, subscription);
   // A new period bills extra hours at the plan's price now: a downgrade's move happens here.
@@ -1077,7 +1077,7 @@ async function onCheckoutCompleted(env: CloudEnv, session: StripeObject, now: nu
  * A finished Checkout's subscription on its account: the webhook's `checkout.session.completed`, and the backstop
  * (`stripeBackstop.ts`) for one whose event never came. `subscription` is read just before, as both do.
  */
-export async function applyCheckout(env: CloudEnv, userId: string, subscription: SubscriptionFacts, sessionCustomer: string | null, now: number, waitUntil: CloudWaitUntil): Promise<void> {
+export async function applyCheckout(env: CloudEnv, userId: string, subscription: SubscriptionFacts, sessionCustomer: string | null, now: number, waitUntil: CloudWaitUntil, origin: CloudActionOrigin = "person"): Promise<void> {
   const subscriptionId = subscription.id;
   // A Checkout opened before the owner blocked the account, or before the account was deleted: the block or the
   // deletion had no subscription to cancel then, so this one is cancelled now (no proration) instead of joining it.
@@ -1096,7 +1096,7 @@ export async function applyCheckout(env: CloudEnv, userId: string, subscription:
         stripeSubscriptionId: subscription.id,
         stripeStatus: "incomplete",
         ...(subscription.paidPlan ? { paidPlan: subscription.paidPlan } : {}),
-      }, now, waitUntil);
+      }, now, waitUntil, { origin });
     }
     return;
   }
@@ -1119,7 +1119,7 @@ export async function applyCheckout(env: CloudEnv, userId: string, subscription:
       stripeSubscriptionId: subscription.id,
       stripeStatus: subscription.status,
       cancelAtPeriodEnd: subscription.cancelAtPeriodEnd,
-    }, now, waitUntil);
+    }, now, waitUntil, { origin });
   }
   await ensureThreshold(env, subscription);
 }
