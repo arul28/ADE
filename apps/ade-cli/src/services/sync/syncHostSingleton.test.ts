@@ -16,6 +16,11 @@ import {
   type SyncHostSingletonOwner,
 } from "./syncHostSingleton";
 import { buildWindowsListeningPortHolderQueryArgs } from "./windowsPortHolders";
+import { windowsScaledTimeout } from "../../../vitest.timeouts";
+
+// The real birth-time read is a PowerShell start on Windows (seconds on a busy
+// machine). Only the test about that clock reads it; the others take this one.
+const readOwnProcessStartTimeMs = () => Date.parse("2026-06-09T00:00:00.000Z");
 
 const originalTestMode = process.env.ADE_SYNC_HOST_SINGLETON_TEST_MODE;
 const originalLockPath = process.env.ADE_SYNC_HOST_LOCK_PATH;
@@ -138,6 +143,7 @@ describe("sync host singleton", () => {
   // bootstrap time on the write, OS exec time on the read — so a live owner
   // could look like a recycled pid and have its lock unlinked. This pins the
   // round trip: whatever the lease records must still identify this process.
+  // The real birth-time read: a PowerShell start on Windows. Its ceiling is a guard, not a wait.
   it("records a birth time the identity check accepts for this process", () => {
     const lockPath = tempLockPath();
     const lease = acquireSyncHostSingleton({ port: 8787, projectRoot: null }, { lockPath });
@@ -151,7 +157,7 @@ describe("sync host singleton", () => {
     } finally {
       lease.dispose();
     }
-  });
+  }, windowsScaledTimeout(15_000));
 
   // The birth-time probe can fail or time out (a 2s PowerShell budget on a
   // Defender-contended Windows box did it routinely). Falling back to
@@ -224,6 +230,7 @@ describe("sync host singleton", () => {
         lockPath,
         pidAlive: () => false,
         scanListeners: () => [],
+        readOwnProcessStartTimeMs,
       },
     );
 
@@ -243,6 +250,7 @@ describe("sync host singleton", () => {
         lockPath,
         pidAlive: () => false,
         scanListeners: () => [],
+        readOwnProcessStartTimeMs,
       },
     );
 
@@ -261,7 +269,7 @@ describe("sync host authority", () => {
   const acquire = (lockPath: string) =>
     acquireSyncHostSingleton(
       { projectRoot: "/Users/admin/Projects/ADE" },
-      { lockPath, pidAlive: () => false, scanListeners: () => [] },
+      { lockPath, pidAlive: () => false, scanListeners: () => [], readOwnProcessStartTimeMs },
     );
 
   it("reports authority only while a lease is held", () => {
