@@ -39,7 +39,7 @@
 
 import { handleMacWebhook } from "./macProvider";
 import { isCloudBlocked, sendOwnerAlert } from "./blocks";
-import { PHONE_CREDIT_MILLI_PER_MINUTE, accountWithUnsettledPhones, phoneBilledSecondsSql, phoneChargeSql, phoneCreditMilliOf, unsettledPhoneMilli } from "./credits";
+import { PHONE_CREDIT_MILLI_PER_MINUTE, accountWithUnsettledPhones, phoneBilledSecondsSql, phoneChargeSql, phoneCreditMilliOf, phoneSeconds, shownPhoneMinutes, unsettledPhoneMilli, wholePhoneMinutes } from "./credits";
 import { PHONE_MILLI_PER_MINUTE_V3 } from "./plans";
 import { settlePhoneAtEnd } from "./adPrice";
 import type { GravityEnv } from "./gravity";
@@ -55,6 +55,8 @@ import {
   CLOUD_PHONE_DEVICES,
   CLOUD_PHONE_PROVIDER_ABILITIES,
   CLOUD_PHONE_PROVIDERS,
+  CLOUD_PHONE_CHAT_ID_PATTERN,
+  CLOUD_PHONE_CHATS_PER_PHONE,
   CLOUD_PHONE_RECENT_SHOWN,
   cloudPhoneAbilitiesOf,
   cloudPhoneBuildNeedsOf,
@@ -64,6 +66,7 @@ import {
   isCloudPhoneProvider,
   type CloudAccountPhone,
   type CloudPhoneAccess,
+  type CloudPhoneChatUse,
   type CloudPhoneDevice,
   type CloudPhoneMinutes,
   type CloudPhoneProvider,
@@ -298,18 +301,40 @@ export async function periodPhones(env: Pick<CloudEnv, "DB">, userId: string, si
   return rows.results ?? [];
 }
 
+
 /**
- * One phone's minutes, as a person reads them (whole minutes, up): its
- * provider's billed time, or for one running now its time so far (never past
- * one phone's longest, so a row stuck as live can't grow without end). Shown
- * only; its credits are charged by the second (`phoneCreditMilliOf`).
+ * What the period's phones that one chat drove used (`CloudPhoneState.chatUse`):
+ * every one, not only the newest shown in `recent`, by the account's links.
  */
-function rowMinutes(row: PhoneRow, now: number): number {
-  const billed = Math.ceil(row.billed_seconds / 60);
-  const running = row.state === "live" && row.ready_at != null
-    ? Math.min(CLOUD_PHONE_MAX_MINUTES, Math.ceil(Math.max(0, now - row.ready_at) / 60_000))
-    : 0;
-  return Math.max(billed, running);
+async function chatUseOf(env: Pick<CloudEnv, "DB">, userId: string, chatId: string, rows: readonly PhoneRow[], now: number): Promise<CloudPhoneChatUse> {
+  const linked = await env.DB.prepare("select phone_id from cloud_phone_chats where user_id = ? and chat_id = ?").bind(userId, chatId).all<{ phone_id: string }>();
+  const ids = new Set((linked.results ?? []).map((row) => row.phone_id));
+  const used = rows.filter((row) => ids.has(row.phone_id));
+  const seconds = used.reduce((sum, row) => sum + phoneSeconds(row, now), 0);
+  return { minutes: shownPhoneMinutes(seconds), seconds, phones: used.length };
+}
+
+/**
+ * `POST /cloud/phone/chat`: links a chat to a phone of this account, in one
+ * write that holds only for the account's own phone of its current period
+ * (another account's phone id, or an older phone, links nothing), and for at
+ * most `CLOUD_PHONE_CHATS_PER_PHONE` chats a phone. A repeat changes nothing.
+ * The period's turn removes the links of the phones before it
+ * (`startFreshPeriod`), so the table holds one period's phones at most.
+ */
+async function linkPhoneChat(request: Request, env: CloudEnv, userId: string, now: number): Promise<Response> {
+  const body = await readJson(request);
+  const phoneId = typeof body?.phoneId === "string" ? body.phoneId : "";
+  const chatId = typeof body?.chatId === "string" ? body.chatId : "";
+  if (!phoneId || phoneId.length > 200 || !CLOUD_PHONE_CHAT_ID_PATTERN.test(chatId)) return fail("bad_request", "phoneId and chatId are the phone's id and the chat's id.", 400);
+  const saved = await env.DB.prepare(`
+    insert into cloud_phone_chats (phone_id, user_id, chat_id, created_at)
+    select p.phone_id, p.user_id, ?, ? from cloud_phones p join cloud_accounts a on a.user_id = p.user_id
+    where p.phone_id = ? and p.user_id = ? and p.created_at >= a.period_start
+      and (select count(*) from cloud_phone_chats where phone_id = p.phone_id) < ?
+    on conflict (phone_id, chat_id) do nothing
+  `).bind(chatId, now, phoneId, userId, CLOUD_PHONE_CHATS_PER_PHONE).run();
+  return json({ ok: true, linked: (saved.meta?.changes ?? 0) > 0 });
 }
 
 /** The period's phones as a person reads where the minutes went (rows are newest first). */
@@ -318,7 +343,8 @@ function recentPhonesOf(rows: readonly PhoneRow[], now: number): CloudPhoneUse[]
     id: row.phone_id,
     startedAt: row.created_at,
     endedAt: row.state === "live" ? null : row.ended_at,
-    minutes: rowMinutes(row, now),
+    minutes: wholePhoneMinutes(phoneSeconds(row, now)),
+    seconds: phoneSeconds(row, now),
     device: row.device,
     ended: row.state === "live" ? null : row.end_reason ?? "on_its_own",
   }));
@@ -404,8 +430,10 @@ async function setProviderChoice(request: Request, env: CloudEnv, userId: string
 }
 
 type PhoneUsage = {
-  /** Minutes the period's phones used (credits phones only), a running one's time so far included. */
+  /** Whole minutes the period's phones used (credits phones only, `wholePhoneMinutes`), a running one's time so far included. */
   used: number;
+  /** The seconds `used` comes from, as their charge counts them (`phoneSeconds`). */
+  usedSeconds: number;
   /** Minutes the account's credits still run a phone for (the plan's, then earned ones), at one credit a minute. */
   left: number;
   /** Extra credits are on: a phone keeps going past `left`, each minute an extra credit. */
@@ -450,16 +478,16 @@ export function phoneUsageOf(account: AccountRow, rows: readonly PhoneRow[], now
   // The hours used now, the running phone's time its provider hasn't billed yet included.
   const live = credits.liveUsedMilli;
   const leftMilli = Math.max(0, includedMilliOf(account) - live) + Math.max(0, earnedLeftForLimits(account, live));
-  let used = 0;
-  for (const row of rows) if (row.credits === 1) used += rowMinutes(row, now);
-  return { used, left: Math.floor(leftMilli / (credits.phoneRateMilli ?? PHONE_CREDIT_MILLI_PER_MINUTE)), extraOn: extraActiveForLimits(account) };
+  let usedSeconds = 0;
+  for (const row of rows) if (row.credits === 1) usedSeconds += phoneSeconds(row, now);
+  return { used: wholePhoneMinutes(usedSeconds), usedSeconds, left: Math.floor(leftMilli / (credits.phoneRateMilli ?? PHONE_CREDIT_MILLI_PER_MINUTE)), extraOn: extraActiveForLimits(account) };
 }
 
 /** Minutes a phone may still run for the account: the credits left, then (extra credits on) one phone's longest. */
 const allowedMinutes = (usage: PhoneUsage): number => usage.left + (usage.extraOn ? CLOUD_PHONE_MAX_MINUTES : 0);
 
 /** The minutes the credits run the phone for. `included` is used plus left, so an older client's "left of included" reads right. */
-const minutesOf = (usage: PhoneUsage): CloudPhoneMinutes => ({ included: usage.used + usage.left, used: usage.used, left: usage.left });
+const minutesOf = (usage: PhoneUsage): CloudPhoneMinutes => ({ included: usage.used + usage.left, used: usage.used, left: usage.left, usedSeconds: usage.usedSeconds });
 
 /** Kept for desktop builds before 1.2.135, which read `phone.extra.available` unguarded; remove after. */
 const LEGACY_PHONE_EXTRA: CloudAccountPhone["extra"] = { available: false, enabled: false, centsPerMinute: null, monthlyLimitCents: null, usedMinutes: 0, usedCents: 0 };
@@ -668,17 +696,22 @@ async function newPhoneRefusal(env: CloudEnv, context: PhoneContext, now: number
  * caller (`routes.ts` checked the sign-in and the owner's block first).
  */
 export async function routePhone(request: Request, path: string, env: CloudEnv, userId: string, now: number, waitUntil?: CloudWaitUntil): Promise<Response | null> {
-  if (path !== CLOUD_PATHS.phone && path !== CLOUD_PATHS.phoneView && path !== CLOUD_PATHS.phoneCall && path !== CLOUD_PATHS.phoneProvider) return null;
+  if (path !== CLOUD_PATHS.phone && path !== CLOUD_PATHS.phoneView && path !== CLOUD_PATHS.phoneCall && path !== CLOUD_PATHS.phoneProvider && path !== CLOUD_PATHS.phoneChat) return null;
   const { access, choice } = await phoneAccess(env, userId);
   const picked = choice?.picked ?? null;
   if (path === CLOUD_PATHS.phoneProvider) {
     return request.method === "POST" ? setProviderChoice(request, env, userId) : fail("not_found", "DAEX Cloud has no such route.", 404);
+  }
+  // A link only names a phone the account already has, whatever the access says now (its minutes were counted).
+  if (path === CLOUD_PATHS.phoneChat) {
+    return request.method === "POST" ? linkPhoneChat(request, env, userId, now) : fail("not_found", "DAEX Cloud has no such route.", 404);
   }
 
   if (path === CLOUD_PATHS.phone && request.method === "GET") {
     if (access !== "on") return json({ access, minutes: null, phone: null } satisfies CloudPhoneState);
     const context = await phoneContext(env, userId, now);
     if (context instanceof Response) return context;
+    const chat = new URL(request.url).searchParams.get("chat");
     return json({
       access,
       minutes: minutesOf(context.usage),
@@ -686,6 +719,7 @@ export async function routePhone(request: Request, path: string, env: CloudEnv, 
       recent: recentPhonesOf(context.rows, now),
       abilities: context.live ? [...CLOUD_PHONE_PROVIDER_ABILITIES[context.live.where.provider]] : nextAbilities(env, picked),
       toolchains: await toolchainsOf(env, context, picked, now),
+      ...(chat && CLOUD_PHONE_CHAT_ID_PATTERN.test(chat) ? { chatUse: await chatUseOf(env, userId, chat, context.rows, now) } : {}),
     } satisfies CloudPhoneState);
   }
 

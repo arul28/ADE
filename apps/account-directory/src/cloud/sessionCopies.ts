@@ -14,6 +14,7 @@ import {
   cloudLaneColorOf,
 } from "./contract";
 import { ROW_ID, UNREADABLE_REQUEST_MESSAGE, fail, json, pageCursorOf, pageCursorSql } from "./http";
+import { inList, projectKeysOf } from "./repositoryAddresses";
 import { openBytes, openJson, sealBytes, sealJson, userKeys, type UserKeys } from "./seal";
 import { logCloud, moveQueuedMessagesStatement, ownMachineMoveTarget, ownedComputer, type CloudEnv, type ComputerRow } from "./store";
 import { publishedStatement, storageGeneration, sweep, sweepStatement, unclaimedUpload, type SweepTarget } from "./storageSweeps";
@@ -328,8 +329,9 @@ export async function listSessionRows(
     binds.push(filter.lane);
   }
   if (filter.project) {
-    where.push("project_key = ?");
-    binds.push(filter.project);
+    const project = inList("project_key", await projectKeysOf(env.DB, userId, filter.project));
+    where.push(project.sql);
+    binds.push(project.bind);
   }
   const cursor = pageCursorSql(filter.cursor, "session_id");
   if (cursor) {

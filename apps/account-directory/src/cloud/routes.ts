@@ -617,7 +617,7 @@ async function eventWakeComputer(env: CloudEnv, computer: ComputerRow, now: numb
   if (await awakeRoom(env, computer, now)) return "refused:too_many_awake";
   // A delete holds it (an idle cleanup's, or a move from its saved copy): a wake now would put work after the save.
   if (!await takeFromDeletes(env, computer.instance_id, now)) return "refused:computer_deleting";
-  const status = await provider.startInstance(computer.instance_id);
+  const status = await provider.startInstance(computer.instance_id, "event_wake");
   await recordStatus(env, computer, status, now, "event_wake");
   return "woken";
 }
@@ -1152,7 +1152,7 @@ async function resizeAwake(
     // As every wake: it is use, and a delete that holds the computer refuses it in the same write.
     const deleting = await idleUseRefusal(env, { ...computer, status: "sleeping" }, now);
     if (deleting) return { refused: deleting };
-    const status = await provider.startInstance(computer.instance_id);
+    const status = await provider.startInstance(computer.instance_id, "resize");
     await recordStatus(env, computer, status, now, "resize");
     return null;
   };
@@ -1423,7 +1423,7 @@ async function rewakeForQueuedMessage(env: CloudEnv, computer: ComputerRow, prov
       await new Promise((resolve) => setTimeout(resolve, REWAKE_STATE_WAIT_MS));
     }
   }
-  await recordStatus(env, current, await provider.startInstance(current.instance_id), now, IDLE_REWOKEN_ACTION);
+  await recordStatus(env, current, await provider.startInstance(current.instance_id, IDLE_REWOKEN_ACTION), now, IDLE_REWOKEN_ACTION);
   // The brain drains at the wake too; this covers an image whose brain doesn't.
   if (!mac) await provider.exec(current.instance_id, CLOUD_COMPUTER_COMMANDS.drainMessages, DRAIN_EXEC_TIMEOUT_MS);
 }
@@ -1457,7 +1457,7 @@ async function handleStart(request: Request, env: CloudEnv, computer: ComputerRo
   if (refused) return refused;
   let status: string;
   try {
-    status = await provider.startInstance(computer.instance_id);
+    status = await provider.startInstance(computer.instance_id, "user");
   } catch (error) {
     // The provider holds a computer whose plan payment failed: the server's sentence (CONTRACTS 5), not the provider's.
     if (error instanceof CloudProviderError && error.code === "instance_suspended") return fail("plan_past_due", CLOUD_PLAN_PAST_DUE_SENTENCE, 402);
@@ -1755,7 +1755,7 @@ async function handleExec(request: Request, env: CloudEnv, computer: ComputerRow
   if (refused) return refused;
   if (computer.status === "sleeping" || computer.status === "stopped") {
     // A command wakes a sleeping computer: woken here and its status saved, so the awake cap counts it.
-    await recordStatus(env, computer, await provider.startInstance(computer.instance_id), now, "exec");
+    await recordStatus(env, computer, await provider.startInstance(computer.instance_id, "exec"), now, "exec");
   }
   return json(await provider.exec(computer.instance_id, command, timeoutMs));
 }
@@ -2382,7 +2382,7 @@ function chatWakeFor(request: Request, env: CloudEnv, userId: string, provider: 
         return;
       }
       if (!isMeteredStatus(computer.status) || computer.idle_claimed_at != null) {
-        await recordStatus(env, computer, await provider.startInstance(computer.instance_id), now, "chat_message");
+        await recordStatus(env, computer, await provider.startInstance(computer.instance_id, "chat_message"), now, "chat_message");
       }
       // The exec wakes it too; a failure is harmless: its ADE drains the queue when it starts.
       await provider.exec(computer.instance_id, CLOUD_COMPUTER_COMMANDS.drainMessages, DRAIN_EXEC_TIMEOUT_MS);
@@ -2572,7 +2572,8 @@ async function routeAccountRequest(request: Request, env: CloudEnv, url: URL, pa
   if (path === CLOUD_PATHS.account) {
     return request.method === "GET" ? json(await buildAccountState(env, caller.userId, now, request)) : notFound();
   }
-  // The ADE Cloud iPhone: no computer, so no provider (`phones.ts`).
+  // The ADE Cloud iPhone: no computer, so no provider (`phones.ts`). A chat link is a write of its own bucket.
+  if (path === CLOUD_PATHS.phoneChat && request.method === "POST" && !await takeRequest(env, caller.userId, "phone_chat", now)) return tooManyRequests();
   const phone = await routePhone(request, path, env, caller.userId, now, waitUntil);
   if (phone) return phone;
   const referrals = await routeReferrals(request, path, env, caller.userId, ctx);
@@ -2643,8 +2644,8 @@ async function routeAccountRequest(request: Request, env: CloudEnv, url: URL, pa
   if (path === CLOUD_PATHS.signIns || path.startsWith(`${CLOUD_PATHS.signIns}/`)) return routeAccountSignIns(request, path, env, now);
   // Account data and integrations with no computer; no provider needed.
   if (path === CLOUD_EDGE_PATHS.limits) return routeCloudLimits(request, env);
-  if (path === CLOUD_EDGE_PATHS.accountSecrets) return routeAccountSecrets(request, url, env);
-  if (path === CLOUD_EDGE_PATHS.cto) return routeCtoCopy(request, url, env);
+  if (path === CLOUD_EDGE_PATHS.accountSecrets) return routeAccountSecrets(request, url, env, caller.userId);
+  if (path === CLOUD_EDGE_PATHS.cto) return routeCtoCopy(request, url, env, caller.userId);
   if (path === CLOUD_EDGE_PATHS.linearQuery) return routeLinearQuery(request, env, caller.userId, now, waitUntil);
   if (path === CLOUD_EDGE_PATHS.jiraSearch) return routeJiraSearch(request, env, caller.userId, now);
   if (path === CLOUD_EDGE_PATHS.jiraIssue) return routeJiraIssue(request, env, caller.userId, now);
@@ -2701,7 +2702,7 @@ async function routeAccountRequest(request: Request, env: CloudEnv, url: URL, pa
           provider,
           isAwake: isMeteredStatus(computer.status),
           isStopped: computer.status === "stopped",
-          startStopped: async () => recordStatus(env, computer, await provider.startInstance(computer.instance_id), now, "sign_in"),
+          startStopped: async () => recordStatus(env, computer, await provider.startInstance(computer.instance_id, "sign_in"), now, "sign_in"),
           env,
           waitUntil: ctx.waitUntil,
           now,

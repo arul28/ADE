@@ -412,6 +412,8 @@ const REQUESTS_PER_MINUTE = {
   settings: 120,
   /** Sponsored cards and the Index (`gravity.ts`): a few per finished reply and open chat; this stops a loop. */
   sponsored: 30,
+  /** A brain's report of which chat drove a phone (`POST /cloud/phone/chat`): once per pair, so this only stops a loop. */
+  phone_chat: 60,
   /** Pricing v3's message proofs (`/cloud/sponsored/sent`, `adProof.ts`): one per message a person sends, on every device. */
   sponsored_sent: 60,
   /**
@@ -825,9 +827,12 @@ function liveMilli(computer: Pick<ComputerRow, "awake_since" | "multiplier_milli
 }
 
 /** The power action a status change reads as, or null when it is not one. */
-function powerAction(previous: string, next: string): "wake" | "sleep" | "stop" | "start" | null {
+function powerAction(previous: string, next: string): "wake" | "sleep" | "stop" | "start" | "starting" | null {
   if (next === "sleeping") return "sleep";
   if (next === "stopped") return "stop";
+  // A start that is on its way (a Mac in its provider's line or held by DAEX) is logged when it is asked, with who
+  // asked; its `start` (the one the counts and the idle clock read) comes when it runs.
+  if (next === "starting" && isRestingStatus(previous)) return "starting";
   if (isMeteredStatus(next) && !isMeteredStatus(previous)) {
     return previous === "sleeping" || previous === "waking" ? "wake" : "start";
   }
@@ -1799,6 +1804,11 @@ async function startFreshPeriod(
     where user_id = ?${options.heldToPeriod ? " and period_start = ?" : ""}
   `).bind(next.plan, ...(next.included === "free" ? [] : [next.included]), next.start, next.end, restored, now, account.user_id,
     ...(options.heldToPeriod ? [account.period_start] : [])));
+  // The links of chats to phones before the new period (`cloud_phone_chats`): `chatUse` reads the current one only.
+  statements.push(env.DB.prepare(`
+    delete from cloud_phone_chats where user_id = ?
+      and phone_id in (select phone_id from cloud_phones where user_id = ? and created_at < ?)
+  `).bind(account.user_id, account.user_id, next.start));
   // One batch: a retry decides from these columns, so half of a change could never be finished.
   await env.DB.batch([...statements, ...alongside]);
   if (options.heldToPeriod) {

@@ -14,6 +14,8 @@ export type ProjectSecretSummary = {
 
 export type ProjectSecretsListResult = {
   secrets: ProjectSecretSummary[];
+  /** Set when some of the project's secrets may be missing from the list, in one sentence (see `ProjectSecretScopes.aliasesKnown`). */
+  note?: string;
 };
 
 export type ProjectSecretValueResult = ProjectSecretSummary & {

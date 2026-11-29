@@ -8,6 +8,7 @@ import {
   type CloudGitSummaryInput,
 } from "./contract";
 import { ROW_ID, UNREADABLE_REQUEST_MESSAGE, fail, json } from "./http";
+import { projectKeysOf } from "./repositoryAddresses";
 import { openJson, sealJson, userKeys, type UserKeys } from "./seal";
 import { callingComputer, readCappedJson, segmentsAfter } from "./sessionCopies";
 import { logCloud, type CloudEnv } from "./store";
@@ -97,7 +98,8 @@ export function countsOf(summary: CloudGitSummary): CloudGitSummaryCounts {
 /** One project's summaries (indexed by `cloud_git_summaries_project`), newest first. */
 export async function listGitSummaries(env: CloudEnv, keys: UserKeys, userId: string, projectKey: string | null): Promise<CloudGitSummary[]> {
   const rows = (projectKey
-    ? await env.DB.prepare("select * from cloud_git_summaries where user_id = ? and project_key = ? order by updated_at desc limit ?").bind(userId, projectKey, MAX_LIST).all<GitRow>()
+    ? await env.DB.prepare("select * from cloud_git_summaries where user_id = ? and project_key in (select value from json_each(?)) order by updated_at desc limit ?")
+      .bind(userId, JSON.stringify(await projectKeysOf(env.DB, userId, projectKey)), MAX_LIST).all<GitRow>()
     : await env.DB.prepare("select * from cloud_git_summaries where user_id = ? order by updated_at desc limit ?").bind(userId, MAX_LIST).all<GitRow>()).results ?? [];
   const opened = await Promise.all(rows.map((row) => summaryOf(keys, row)));
   return opened.filter((summary): summary is CloudGitSummary => summary != null);

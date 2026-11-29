@@ -11,6 +11,9 @@ import { createHash, randomUUID } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { Transform } from "node:stream";
+import { pipeline } from "node:stream/promises";
+import { createGzip } from "node:zlib";
 import { resolveTrustedWindowsTool } from "../../../../../ade-cli/src/lib/trustedWindowsTools";
 import { isPathInside } from "../shared/pathCompare";
 import { isPathEscapeError, resolvePathWithinRoot } from "../shared/utils";
@@ -47,19 +50,101 @@ function run(command: string, args: string[], options: { cwd: string; input?: Bu
   });
 }
 
+/** The system's tar: on Windows System32's bsdtar by its absolute path (a GNU tar earlier on PATH, Git's, reads `C:\…` as a remote host). */
+const systemTar = (): string => (process.platform === "win32" ? resolveTrustedWindowsTool("tar") : "tar");
+
+/** Runs tar with its archive on stdout (`-f -`), written to `out` as it comes; never held in memory. */
+function runTarTo(out: string, args: string[], options: { cwd: string; input: Buffer }): Promise<{ code: number; stderr: string }> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(systemTar(), args, { cwd: options.cwd, windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
+    let err = "";
+    child.stderr.on("data", (chunk: Buffer) => { err += chunk.toString("utf8"); });
+    child.on("error", reject);
+    const written = pipeline(child.stdout, fs.createWriteStream(out));
+    child.on("close", (code) => { written.then(() => resolve({ code: code ?? 1, stderr: err.slice(-2000) }), reject); });
+    // A tar that stops early closes its stdin: its own exit code says why, never an EPIPE thrown here.
+    child.stdin.on("error", () => undefined);
+    child.stdin.end(options.input);
+  });
+}
+
+/** Copies `from` to `to` with every CRLF as LF, as a stream (a CR at a chunk's end waits for the next chunk). */
+async function copyWithLf(from: string, to: string): Promise<void> {
+  let carry = false;
+  const toLf = new Transform({
+    transform(chunk: Buffer, _encoding, done) {
+      let bytes = carry ? Buffer.concat([Buffer.from([13]), chunk]) : chunk;
+      carry = bytes.length > 0 && bytes[bytes.length - 1] === 13;
+      if (carry) bytes = bytes.subarray(0, -1);
+      done(null, Buffer.from(bytes.toString("latin1").replace(/\r\n/g, "\n"), "latin1"));
+    },
+    flush(done) {
+      done(null, carry ? Buffer.from([13]) : Buffer.alloc(0));
+    },
+  });
+  await pipeline(fs.createReadStream(from), toLf, fs.createWriteStream(to));
+}
+
+/** One `git ls-files --eol` entry: its index and working-tree line endings, its attributes, its path. */
+const EOL_ENTRY = /^i\/(\S*)\s+w\/(\S*)\s+attr\/(.*?)\t(.*)$/s;
+
+/**
+ * Whether git would hand this file to a Mac with LF where this checkout has
+ * CRLF: a text file git stores with LF (or would, for one it doesn't track
+ * yet) that this machine has with CRLF (`core.autocrlf=true`, a Windows
+ * default), every line or some (`mixed`: `git add` stores those with LF too).
+ * A Mac's checkout has LF, so a build there must get LF: a shell script with
+ * CRLF fails (`/bin/bash^M`). A file the repository keeps with CRLF (stored
+ * so, or `eol=crlf`) and a binary stay as they are.
+ */
+function checkedOutWithCrlf(index: string, worktree: string, attr: string, autocrlf: boolean): boolean {
+  if ((worktree !== "crlf" && worktree !== "mixed") || /(^|\s)-text\b/.test(attr) || /\beol=crlf\b/.test(attr)) return false;
+  if (index === "lf") return true;
+  // Not tracked yet: what `git add` would store, its `text` attribute's or `core.autocrlf`'s.
+  return index === "" && (/(^|\s)text(=auto)?\b/.test(attr) || autocrlf);
+}
+
+/** `core.autocrlf` of the checkout at `cwd` normalizes text on add (`true` or `input`). */
+async function normalizesOnAdd(cwd: string): Promise<boolean> {
+  const read = await run("git", ["config", "--get", "core.autocrlf"], { cwd });
+  return /^(true|input)$/i.test(read.stdout.toString("utf8").trim());
+}
+
+type ProjectFiles = {
+  files: string[];
+  stats: Map<string, { size: number; mtimeMs: number }>;
+  /** Files that go up with LF where this checkout has CRLF (`checkedOutWithCrlf`). */
+  lf: Set<string>;
+  /** Each tracked file's mode in git's index: `100755` (executable) or `120000` (a symlink); the rest are plain. */
+  modes: Map<string, string>;
+};
+
 /**
  * The files a build needs: what git tracks or would track (its ignores kept),
- * minus NoMac's skip list. Only files go to tar, never a folder: git lists a
- * submodule as its folder, so its own files are listed the same way, under its
- * path, and each passes the same filter (a folder whole would carry its keys).
+ * minus NoMac's skip list, and those that go up with LF where this checkout
+ * has CRLF (`lf`, `checkedOutWithCrlf`). Only files go to tar, never a folder:
+ * git lists a submodule as its folder, so its own files are listed the same
+ * way, under its path, and each passes the same filter (a folder whole would
+ * carry its keys).
  */
-async function projectFiles(root: string, prefix = "", stats = new Map<string, { size: number; mtimeMs: number }>()): Promise<{ files: string[]; stats: Map<string, { size: number; mtimeMs: number }> }> {
-  const listed = await run("git", ["ls-files", "-co", "--exclude-standard", "-z"], { cwd: prefix ? path.join(root, prefix) : root });
+async function projectFiles(root: string, prefix = "", into: ProjectFiles = { files: [], stats: new Map(), lf: new Set(), modes: new Map() }): Promise<ProjectFiles> {
+  const cwd = prefix ? path.join(root, prefix) : root;
+  const [listed, staged, autocrlf] = await Promise.all([
+    run("git", ["ls-files", "--eol", "-co", "--exclude-standard", "-z"], { cwd }),
+    run("git", ["ls-files", "-s", "-z"], { cwd }),
+    normalizesOnAdd(cwd),
+  ]);
   if (listed.code !== 0) throw new CloudPhoneError(`Could not list the project's files: ${listed.stderr.trim() || "git failed"}.`, "pack_failed");
-  const files: string[] = [];
-  for (const entry of listed.stdout.toString("utf8").split("\0")) {
+  // `<mode> <object> <stage>\t<path>`: only the modes a Windows checkout can't show (an executable, a symlink).
+  for (const line of staged.stdout.toString("utf8").split("\0")) {
+    const entry = /^(100755|120000) \S+ \d\t(.*)$/s.exec(line);
+    if (entry) into.modes.set(prefix ? `${prefix}/${entry[2]}` : entry[2]!, entry[1]!);
+  }
+  for (const line of listed.stdout.toString("utf8").split("\0")) {
+    const entry = EOL_ENTRY.exec(line);
     if (!entry) continue;
-    const relative = prefix ? `${prefix}/${entry}` : entry;
+    const [, index = "", worktree = "", attr = "", name = ""] = entry;
+    const relative = prefix ? `${prefix}/${name}` : name;
     if (cloudPhoneSkipsPath(relative)) continue;
     let stat: fs.Stats;
     try {
@@ -68,26 +153,26 @@ async function projectFiles(root: string, prefix = "", stats = new Map<string, {
       continue; // Tracked but deleted here.
     }
     if (!stat.isDirectory()) {
-      files.push(relative);
-      stats.set(relative, { size: stat.size, mtimeMs: stat.mtimeMs });
+      into.files.push(relative);
+      into.stats.set(relative, { size: stat.size, mtimeMs: stat.mtimeMs });
+      if (stat.isFile() && checkedOutWithCrlf(index, worktree, attr.trim(), autocrlf)) into.lf.add(relative);
     }
     // A submodule that is checked out; one that isn't has no files to send.
-    else if (fs.existsSync(path.join(root, relative, ".git"))) files.push(...(await projectFiles(root, relative, stats)).files);
+    else if (fs.existsSync(path.join(root, relative, ".git"))) await projectFiles(root, relative, into);
   }
-  return { files, stats };
+  return into;
 }
 
 /**
- * Packs with the system's tar into a temp `.tar.gz`, then reads its size and
- * sha256 as a stream: an archive up to 2 GB is never held in memory. The file
- * is removed when packing fails or it is over the limit.
+ * Makes a temp `.tar.gz` with `make` (it writes the archive to the path it is
+ * given, or throws), then reads its size and sha256 as a stream: an archive up
+ * to 2 GB is never held in memory. The file is removed when packing fails or
+ * it is over the limit.
  */
-async function packWithTar(noun: "project" | "app", tarArgs: (out: string) => string[], options: { cwd: string; input?: Buffer }): Promise<Packed> {
+async function packWithTar(noun: "project" | "app", make: (out: string) => Promise<void>): Promise<Packed> {
   const out = path.join(os.tmpdir(), `ade-cloud-phone-${noun === "app" ? "app-" : ""}${randomUUID()}.tar.gz`);
   try {
-    // On Windows, System32's bsdtar by its absolute path: a GNU tar earlier on PATH (Git's) reads `C:\…` as a remote host.
-    const packed = await run(process.platform === "win32" ? resolveTrustedWindowsTool("tar") : "tar", tarArgs(out), options);
-    if (packed.code !== 0) throw new CloudPhoneError(`Could not pack the ${noun}: ${packed.stderr.trim() || "tar failed"}.`, "pack_failed");
+    await make(out);
     const { size } = await fs.promises.stat(out);
     if (size > UPLOAD_LIMIT_BYTES) throw new CloudPhoneError(`The ${noun} is over 2 GB packed, more than a cloud iPhone takes.`, "pack_too_large");
     const hash = createHash("sha256");
@@ -96,6 +181,85 @@ async function packWithTar(noun: "project" | "app", tarArgs: (out: string) => st
   } catch (error) {
     fs.rmSync(out, { force: true });
     throw error;
+  }
+}
+
+/** Runs the system's tar to make the `.tar.gz` at `out`, or throws a sentence. */
+async function tarInto(noun: "project" | "app", args: string[], options: { cwd: string; input?: Buffer }): Promise<void> {
+  const packed = await run(systemTar(), args, options);
+  if (packed.code !== 0) throw new CloudPhoneError(`Could not pack the ${noun}: ${packed.stderr.trim() || "tar failed"}.`, "pack_failed");
+}
+
+/** A name in an mtree file: every byte that isn't plain printable ASCII, and `#`, `\` and `=`, as `\ooo`. */
+function mtreeName(name: string): string {
+  let out = "";
+  for (const byte of Buffer.from(name, "utf8")) {
+    out += byte <= 0x20 || byte >= 0x7f || byte === 0x23 || byte === 0x5c || byte === 0x3d ? `\\${byte.toString(8).padStart(3, "0")}` : String.fromCharCode(byte);
+  }
+  return out;
+}
+
+/** A path Windows' tar can open: plain ASCII only (it opens files by the ANSI code page, so `Résumé/naïve.swift` fails). */
+const tarCanOpen = (name: string): boolean => /^[\x20-\x7e]*$/.test(name);
+
+/** One entry of a Windows archive (`packWithMtree`): a file read from `contents` (`MtreeFiles`), or a symlink. */
+type MtreeEntry = { name: string; mode: "0644" | "0755"; contents: string } | { name: string; link: string };
+
+/** Where an mtree entry's bytes come from: the source file by its path inside the folder, or a copy (LF, or a name tar can't open). */
+type MtreeFiles = { source: (relative: string) => string; stage: (from: string, lf: boolean) => Promise<string> };
+
+/**
+ * A `.tar.gz` on Windows from an mtree list (bsdtar's `@-`): each entry's name,
+ * type, mode and the file to read it from. Windows can't show what a Mac's
+ * checkout has, so the list says it: an executable's mode from git's index
+ * (bsdtar alone records `-rw-rw-rw-` for every file, and a script committed
+ * executable then fails with "Permission denied"), a symlink git checked out as
+ * a text file (`core.symlinks=false`) as the symlink, and files that need
+ * other bytes or that tar can't open by name (`stage`: a CRLF file as LF, a
+ * non-ASCII path, which Windows' tar opens by the ANSI code page) read from a
+ * copy with a plain name.
+ *
+ * Tar runs in an empty temp folder, so no entry's name is a file there (bsdtar
+ * refuses an entry whose type differs from a file at its name, as a symlink's
+ * placeholder is). It reads `folder` through a junction at `.ade/root` (no
+ * entry is ever under `.ade`: `cloudPhoneSkipsPath`), so a folder with any name
+ * is read by a plain one. The archive goes to stdout and onto disk as it comes.
+ * The junction is removed on its own before the temp folder, never followed.
+ */
+async function packWithMtree(noun: "project" | "app", folder: string, entries: (files: MtreeFiles) => Promise<MtreeEntry[]>): Promise<Packed> {
+  const work = await fs.promises.mkdtemp(path.join(os.tmpdir(), "ade-cloud-phone-pack-"));
+  const junction = path.join(work, ".ade", "root");
+  let linked = false;
+  try {
+    await fs.promises.mkdir(path.join(work, ".ade", "copies"), { recursive: true });
+    await fs.promises.symlink(folder, junction, "junction");
+    linked = true;
+    let copies = 0;
+    const files: MtreeFiles = {
+      source: (relative) => `.ade/root/${relative}`,
+      stage: async (from, lf) => {
+        const copy = `.ade/copies/f${copies++}`;
+        if (lf) await copyWithLf(from, path.join(work, copy));
+        else await fs.promises.copyFile(from, path.join(work, copy));
+        return copy;
+      },
+    };
+    const lines = ["#mtree"];
+    for (const entry of await entries(files)) {
+      lines.push("link" in entry
+        ? `./${mtreeName(entry.name)} type=link mode=0777 link=${mtreeName(entry.link)}`
+        : `./${mtreeName(entry.name)} type=file mode=${entry.mode} contents=${mtreeName(entry.contents)}`);
+    }
+    return await packWithTar(noun, async (out) => {
+      // pax with its names as bytes (`hdrcharset=BINARY`): bsdtar reads the list's names by the ANSI code page and
+      // would store `Résumé` re-encoded as `RÃ©sumÃ©`; as bytes, a Mac reads the UTF-8 the list has.
+      const made = await runTarTo(out, ["-czf", "-", "--format", "pax", "--options", "hdrcharset=BINARY", "@-"], { cwd: work, input: Buffer.from(`${lines.join("\n")}\n`, "utf8") });
+      if (made.code !== 0) throw new CloudPhoneError(`Could not pack the ${noun}: ${made.stderr.trim() || "tar failed"}.`, "pack_failed");
+    });
+  } finally {
+    // The junction first, as a link: the project behind it is never touched. If that fails, the temp folder stays.
+    const unlinked = !linked || await fs.promises.unlink(junction).then(() => true, () => fs.promises.rmdir(junction).then(() => true, () => false));
+    if (unlinked) await fs.promises.rm(work, { recursive: true, force: true });
   }
 }
 
@@ -176,14 +340,64 @@ function sourceFingerprint(files: readonly string[], stats: ReadonlyMap<string, 
   return hash.digest("hex");
 }
 
+/**
+ * A `.tar.gz` of the project's files as a Mac's checkout has them. On Windows
+ * from an mtree list (`packWithMtree`): LF where git stores LF, executables
+ * and symlinks from git's index, any path. On macOS and Linux the filesystem
+ * already shows modes and symlinks, so the system's tar reads the files by
+ * name, in one pass, as before; only a checkout with CRLF text (`lf`, rare
+ * there) appends those files as LF copies to a plain tar, which Node gzips.
+ */
+async function packProjectFiles(root: string, project: ProjectFiles): Promise<Packed> {
+  const { files, lf, modes } = project;
+  if (process.platform === "win32") {
+    return packWithMtree("project", root, async ({ source, stage }) => {
+      const entries: MtreeEntry[] = [];
+      for (const file of files) {
+        const full = path.join(root, ...file.split("/"));
+        if (modes.get(file) === "120000") {
+          // A symlink: a real one (`core.symlinks=true`), or the text file git checked out in its place.
+          const stat = await fs.promises.lstat(full);
+          const target = stat.isSymbolicLink() ? (await fs.promises.readlink(full)).replace(/\\/g, "/") : await fs.promises.readFile(full, "utf8");
+          entries.push({ name: file, link: target });
+          continue;
+        }
+        const contents = lf.has(file) || !tarCanOpen(file) ? await stage(full, lf.has(file)) : source(file);
+        entries.push({ name: file, mode: modes.get(file) === "100755" ? "0755" : "0644", contents });
+      }
+      return entries;
+    });
+  }
+  const list = (names: readonly string[]): Buffer => Buffer.from(`${names.join("\0")}\0`, "utf8");
+  if (!lf.size) return packWithTar("project", (out) => tarInto("project", ["--null", "-czf", out, "-T", "-"], { cwd: root, input: list(files) }));
+  const work = await fs.promises.mkdtemp(path.join(os.tmpdir(), "ade-cloud-phone-lf-"));
+  try {
+    const staged = path.join(work, "files");
+    for (const file of lf) {
+      const target = path.join(staged, ...file.split("/"));
+      await fs.promises.mkdir(path.dirname(target), { recursive: true });
+      await copyWithLf(path.join(root, file), target);
+      await fs.promises.chmod(target, (await fs.promises.stat(path.join(root, file))).mode);
+    }
+    const plain = path.join(work, "project.tar");
+    const rest = files.filter((file) => !lf.has(file));
+    if (rest.length) await tarInto("project", ["--null", "-cf", plain, "-T", "-"], { cwd: root, input: list(rest) });
+    await tarInto("project", ["--null", rest.length ? "-rf" : "-cf", plain, "-T", "-"], { cwd: staged, input: list([...lf]) });
+    return await packWithTar("project", (out) => pipeline(fs.createReadStream(plain), createGzip(), fs.createWriteStream(out)));
+  } finally {
+    await fs.promises.rm(work, { recursive: true, force: true });
+  }
+}
+
 /** A `.tar.gz` of those files, made with the system's tar (Windows 10+, macOS and Linux all ship one that reads `--null -T -`). */
 export async function packProject(root: string, requested?: string): Promise<Packed & { count: number; sub: string | undefined; metal: boolean; lockfiles: string[]; fingerprint: string }> {
-  const { files, stats } = await projectFiles(root);
+  const project = await projectFiles(root);
+  const { files, stats } = project;
   if (!files.length) throw new CloudPhoneError("The project has no files to send.", "pack_failed");
   // Before packing: a project that can't build spends no upload and starts no phone.
   const sub = cloudPhoneBuildFolder(files, requested, root);
   const fingerprint = sourceFingerprint(files, stats);
-  const packed = await packWithTar("project", (out) => ["--null", "-czf", out, "-T", "-"], { cwd: root, input: Buffer.from(`${files.join("\0")}\0`, "utf8") });
+  const packed = await packProjectFiles(root, project);
   // The project's own shaders (a Swift package's show only when it builds: `metalProjects` keeps those).
   const inside = sub ? `${sub.replace(/\\/g, "/").replace(/\/+$/, "").replace(/\/[^/]+\.(xcodeproj|xcworkspace)$/i, "")}/` : "";
   const metal = files.some((file) => file.startsWith(inside) && /\.metal$/i.test(file));
@@ -281,10 +495,45 @@ export function bundleIdOfApp(bundle: string): string | null {
   }
 }
 
-/** A `.tar.gz` of one `.app` folder, whole: a bundle's own folders and files are part of it. */
-export function packApp(appPath: string): Promise<Packed> {
+/** A Mach-O binary (thin or fat, either byte order): its first four bytes. */
+const MACH_O = new Set(["feedface", "cefaedfe", "feedfacf", "cffaedfe", "cafebabe", "bebafeca"]);
+
+/** Whether a file of a `.app` must stay executable: a Mach-O binary (the app's own, a framework's) or a `#!` script. */
+async function runsAsProgram(file: string): Promise<boolean> {
+  const handle = await fs.promises.open(file, "r");
+  try {
+    const head = Buffer.alloc(4);
+    const { bytesRead } = await handle.read(head, 0, 4, 0);
+    return bytesRead === 4 && (MACH_O.has(head.toString("hex")) || head.toString("latin1", 0, 2) === "#!");
+  } finally {
+    await handle.close();
+  }
+}
+
+/**
+ * A `.tar.gz` of one `.app` folder, whole: a bundle's own folders and files
+ * are part of it. On Windows from an mtree list (`packWithMtree`): a bundle
+ * unpacked there lost its executables' mode, so each Mach-O binary and script
+ * goes up executable (else the phone can't start the app), and its symlinks
+ * (a framework's `Versions/Current`) as symlinks.
+ */
+export async function packApp(appPath: string): Promise<Packed> {
   const parent = path.dirname(appPath);
-  return packWithTar("app", (out) => ["-czf", out, "-C", parent, path.basename(appPath)], { cwd: parent });
+  if (process.platform !== "win32") return packWithTar("app", (out) => tarInto("app", ["-czf", out, "-C", parent, path.basename(appPath)], { cwd: parent }));
+  return packWithMtree("app", parent, async ({ source, stage }) => {
+    const entries: MtreeEntry[] = [];
+    const walk = async (folder: string): Promise<void> => {
+      for (const item of await fs.promises.readdir(path.join(parent, folder), { withFileTypes: true })) {
+        const name = `${folder}/${item.name}`;
+        const full = path.join(parent, ...name.split("/"));
+        if (item.isSymbolicLink()) entries.push({ name, link: (await fs.promises.readlink(full)).replace(/\\/g, "/") });
+        else if (item.isDirectory()) await walk(name);
+        else if (item.isFile()) entries.push({ name, mode: (await runsAsProgram(full)) ? "0755" : "0644", contents: tarCanOpen(name) ? source(name) : await stage(full, false) });
+      }
+    };
+    await walk(path.basename(appPath));
+    return entries;
+  });
 }
 
 /** Create or truncate, never through a symlink (no `O_NOFOLLOW` on Windows, where `/tmp` isn't allowed). */

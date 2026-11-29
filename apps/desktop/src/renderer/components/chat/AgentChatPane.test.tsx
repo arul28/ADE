@@ -6237,7 +6237,11 @@ describe("mergeChatHistorySnapshot", () => {
     expect(merged[1]).toBe(firstTail);
   });
 
-  it("preserves already-paged older rows when only a later tail row overlaps", () => {
+  // The snapshot brings a row the view never had ahead of the first row both
+  // share, so the view's rows end at a gap: a later held row ("tail first")
+  // must not be drawn above the older recovered one, and the paged rows go
+  // (the next page reloads them) rather than pin the gap.
+  it("keeps time order when the snapshot recovers a row the view missed before the first overlap", () => {
     const older = envelope("2026-04-30T23:10:00.000Z", 1001, "already paged older");
     const firstTail = envelope("2026-04-30T23:14:47.751Z", 1002, "tail first");
     const secondTail = envelope("2026-04-30T23:19:57.083Z", 1003, "tail second");
@@ -6250,14 +6254,10 @@ describe("mergeChatHistorySnapshot", () => {
     );
 
     expect(merged.map((entry) => entry.event.type === "text" ? entry.event.text : "")).toEqual([
-      "already paged older",
-      "tail first",
       "recovered before overlap",
       "tail second",
     ]);
-    expect(merged[0]).toBe(older);
-    expect(merged[1]).toBe(firstTail);
-    expect(merged[3]).toBe(secondTail);
+    expect(merged[1]).toBe(secondTail);
   });
 
   // A stale cached view that then took live events: the stretch between the

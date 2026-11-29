@@ -1,4 +1,4 @@
-import { createHmac } from "node:crypto";
+import { createHash, createHmac } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { createRequire } from "node:module";
@@ -6,7 +6,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { handleCloudBillingPublicRequest, reportExtraHours } from "../src/cloud/billing";
 import { enforcePhoneAllowance, handleNomacWebhook } from "../src/cloud/phones";
 import { revylSpentMicros } from "../src/cloud/phoneRoute";
-import { CLOUD_BACKUP_MAX_ACCOUNT_BYTES, CLOUD_BACKUP_MAX_BYTES, CLOUD_BACKUP_MAX_PART_BYTES, CLOUD_BACKUP_NEVER_SAVED_SENTENCE, CLOUD_CAPSULE_MAX_PART_BYTES, CLOUD_CHAT_MAX_ACCOUNT_BYTES, CLOUD_CHAT_MAX_PART_BYTES, CLOUD_CHAT_MESSAGE_TTL_MS, CLOUD_CHAT_PROOF_MAX_BYTES, CLOUD_CHAT_PROOF_MAX_PER_CHAT, CLOUD_LAUNCH_MAX_DRAFT_BYTES_PER_ACCOUNT, CLOUD_LAUNCH_MAX_FILE_BYTES, CLOUD_LAUNCH_MAX_OPEN_DRAFTS, CLOUD_SESSION_MAX_BYTES, CLOUD_OUTSIDE_AGENT_FREE_MESSAGE, CLOUD_MAC_SHAPE, CLOUD_PRICING_HEADER, CLOUD_PRICING_VERSION, type CloudAccountState, type CloudCopyRecord, type CloudFreeRecord, type CloudMoveRecord, type CloudIdleHeldKind, CLOUD_LAUNCH_SIGN_IN_TIMED_OUT, CLOUD_LAUNCH_SIGN_IN_TIMED_OUT_KEPT, CLOUD_LAUNCH_CANCELLED_COMPUTER_KEPT, CLOUD_LAUNCH_CANCEL_DELETE_COMPUTER, CLOUD_LAUNCH_CLEANUP_DELETE_REASON, CLOUD_COMPUTER_KEPT_CODE, CLOUD_LAUNCH_FAILED_COMPUTER_KEPT, CLOUD_COMPUTER_DELETE_OWED_CODE, CLOUD_LAUNCH_DELETE_OWED, LEGACY_CLOUD_LAUNCH_SIGN_IN_TIMED_OUT, CLOUD_SIGN_IN_CODE_REFUSED, CLOUD_SIGN_IN_MAX_CODES, CLOUD_SIGN_IN_TOO_MANY_CODES, CLOUD_LAUNCH_COMPUTER_STOPPED, CLOUD_LAUNCH_OUT_OF_CREDITS, CLOUD_LAUNCH_OUT_OF_CREDITS_WAY_OUT, CLOUD_MAC_START_FAILED_SENTENCES, type CloudModelCatalog } from "../src/cloud/contract";
+import { deleteCloudAccount } from "../src/cloud/accountDeletion";
+import { CLOUD_BACKUP_MAX_ACCOUNT_BYTES, CLOUD_BACKUP_MAX_BYTES, CLOUD_BACKUP_MAX_PART_BYTES, CLOUD_BACKUP_NEVER_SAVED_SENTENCE, CLOUD_CAPSULE_MAX_PART_BYTES, CLOUD_CHAT_MAX_ACCOUNT_BYTES, CLOUD_CHAT_MAX_PART_BYTES, CLOUD_CHAT_MESSAGE_TTL_MS, CLOUD_CHAT_PROOF_MAX_BYTES, CLOUD_CHAT_PROOF_MAX_PER_CHAT, CLOUD_LAUNCH_MAX_DRAFT_BYTES_PER_ACCOUNT, CLOUD_LAUNCH_MAX_FILE_BYTES, CLOUD_LAUNCH_MAX_OPEN_DRAFTS, CLOUD_SESSION_MAX_BYTES, CLOUD_OUTSIDE_AGENT_FREE_MESSAGE, CLOUD_MAC_SHAPE, CLOUD_PRICING_HEADER, CLOUD_PRICING_VERSION, type CloudAccountState, type CloudPhoneState, type CloudCopyRecord, type CloudFreeRecord, type CloudMoveRecord, type CloudIdleHeldKind, CLOUD_LAUNCH_SIGN_IN_TIMED_OUT, CLOUD_LAUNCH_SIGN_IN_TIMED_OUT_KEPT, CLOUD_LAUNCH_CANCELLED_COMPUTER_KEPT, CLOUD_LAUNCH_CANCEL_DELETE_COMPUTER, CLOUD_LAUNCH_CLEANUP_DELETE_REASON, CLOUD_COMPUTER_KEPT_CODE, CLOUD_LAUNCH_FAILED_COMPUTER_KEPT, CLOUD_COMPUTER_DELETE_OWED_CODE, CLOUD_LAUNCH_DELETE_OWED, LEGACY_CLOUD_LAUNCH_SIGN_IN_TIMED_OUT, CLOUD_SIGN_IN_CODE_REFUSED, CLOUD_SIGN_IN_MAX_CODES, CLOUD_SIGN_IN_TOO_MANY_CODES, CLOUD_LAUNCH_COMPUTER_STOPPED, CLOUD_LAUNCH_OUT_OF_CREDITS, CLOUD_LAUNCH_OUT_OF_CREDITS_WAY_OUT, CLOUD_MAC_START_FAILED_SENTENCES, type CloudModelCatalog } from "../src/cloud/contract";
 import { deleteAllAccountChats } from "../src/cloud/chats";
 import { CLOUD_MENTION_SNAPSHOT_MAX_BYTES } from "../../desktop/src/shared/cloudMentionSnapshot";
 import { pruneSponsored } from "../src/cloud/sponsoredReport";
@@ -38,8 +39,10 @@ import { applyCloudPlanChange, liveUsedMilli, type CloudEnv, type ComputerRow } 
 import { MAC_MILLI_PER_MINUTE } from "../src/cloud/plans";
 import { runDailyCostReport } from "../src/cloud/costReport";
 import { grantAad, seal, tokenKey } from "../src/githubApp/seal";
-import { ISSUER, jwksEndpoint, mintToken, OAUTH_CLIENT_ID } from "./jwks";
+import { ISSUER, jwksEndpoint, mintFreshAuthToken, mintToken, OAUTH_CLIENT_ID } from "./jwks";
 import { registerBody, request as directoryRequest } from "./helpers";
+import { replaceMachineCopies } from "../src/accountProjects/store";
+import { cloneOriginOf, projectKeysOf } from "../src/cloud/repositoryAddresses";
 
 /**
  * ADE Cloud's money and ownership contracts, through the real routes, cron and
@@ -329,6 +332,33 @@ function landBefore(match: RegExp, run: () => Promise<unknown>): void {
       return db.batch(statements);
     },
   } as unknown as D1Database;
+}
+
+/**
+ * One repository renamed on GitHub (acme/widgets → acme/gadgets, id 42) on the account's project list, beside a
+ * different repository with a similar name (acme/widgets-tools, id 43) and two addresses only the list joins, with no
+ * repository id (acme/sprockets and acme/cogs): those never join.
+ */
+function seedRenamedRepository(data: Harness): void {
+  const project = (id: string, repoId: number | null, current: string, aliases: string[]) => {
+    const [owner, name] = current.split("/").slice(1);
+    data.insert("account_projects", { id, user_id: OWNER, host: "github.com", repo_id: repoId, repo_key: `repo:${current}`, owner, name, added_at: NOW, change_seq: 1, updated_at: NOW });
+    for (const alias of aliases) data.insert("account_project_aliases", { user_id: OWNER, repo_key: `repo:${alias}`, project_id: id, created_at: NOW });
+  };
+  data.insert("account_project_state", { user_id: OWNER, seq: 1, floor_seq: 0, updated_at: NOW });
+  project("ap_gadgets", 42, "github.com/acme/gadgets", ["github.com/acme/widgets", "github.com/acme/gadgets"]);
+  project("ap_tools", 43, "github.com/acme/widgets-tools", ["github.com/acme/widgets-tools"]);
+  project("ap_sprockets", null, "github.com/acme/sprockets", ["github.com/acme/sprockets", "github.com/acme/cogs"]);
+}
+
+/** A machine's checkout at `address` that GitHub says is repository `repoId` (`/account/projects/copies`), adding nothing. */
+async function reportCheckout(data: Harness, address: string, repoId: number): Promise<string> {
+  const [owner = "", name = ""] = address.split("/").slice(1);
+  const [result] = await replaceMachineCopies(data.env.DB, OWNER, "key-new-repo", [{
+    host: "github.com", owner, name, repoKey: `repo:${address}`, canonicalRepoKey: `repo:${address}`, repoId, defaultBranch: null,
+    checkoutId: `checkout-${repoId}`, rootPath: `/work/${name}`, isMain: true, add: "none",
+  }], clock);
+  return result!.status;
 }
 
 function seedComputer(data: Harness, overrides: Row = {}): void {
@@ -4115,6 +4145,44 @@ describe("ADE Cloud automations", () => {
     expect(runs("storm").map((run) => run.state)).toEqual(["running", "skipped"]);
   });
 
+  // A rule's server id carries its repository's address, so a rename (or two machines reading two names) registers
+  // one rule twice: the newest version keeps one row, so a trigger fires once. Money: two rows are two computers.
+  it("one rule under two addresses of a renamed repository keeps one row, and its run clones the current address", async () => {
+    seedRenamedRepository(harness);
+    const idUnder = (address: string) => `nightly.r${createHash("sha256").update(`repo:${address}`).digest("hex").slice(0, 12)}`;
+    const [underOld, underNew, underTools] = ["github.com/acme/widgets", "github.com/acme/gadgets", "github.com/acme/widgets-tools"].map(idUnder);
+    const later = "2026-11-10T12:00:00.000Z";
+    const rows = () => harness.rows("select rule_id from cloud_automations order by rule_id").map((row) => row.rule_id);
+    expect((await register(underOld, { spec: spec([{ kind: "manual" }]) })).status).toBe(200);
+    // Saved before the rename, it clones what the repository is called now.
+    expect((await harness.send(OWNER, "POST", `/cloud/automations/${underOld}/run`)).status).toBe(202);
+    const launched = JSON.parse(String(harness.row("select request_json from cloud_launches").request_json)) as { project: { origin: string } };
+    expect(launched.project.origin).toBe("github.com/acme/gadgets");
+
+    // The same rule from a machine on the new name, a newer save: it replaces the old row.
+    expect((await harness.send(OWNER, "PUT", `/cloud/automations/${underNew}`, { ruleVersion: later, enabled: true, spec: { ...spec([{ kind: "manual" }]), project: { origin: "https://github.com/acme/gadgets" } } })).status).toBe(200);
+    expect(rows()).toEqual([underNew]);
+    // The old machine's older version is not written back.
+    const stale = await register(underOld, { spec: spec([{ kind: "manual" }]) });
+    expect(await stale.json()).toMatchObject({ changed: false, current: false });
+    expect(rows()).toEqual([underNew]);
+    // A different repository with a similar name keeps its own rule.
+    expect((await register(underTools, { spec: { ...spec([{ kind: "manual" }]), project: { origin: "https://github.com/acme/widgets-tools" } } })).status).toBe(200);
+    expect(rows()).toEqual([underNew, underTools].sort());
+    // Listing by either name finds the repository's rule, and only it.
+    const listed = async (origin: string) => ((await (await harness.send(OWNER, "GET", `/cloud/automations?origin=${encodeURIComponent(origin)}`)).json()) as { automations: Array<{ ruleId: string }> }).automations.map((rule) => rule.ruleId);
+    expect(await listed("https://github.com/acme/widgets")).toEqual([underNew]);
+  });
+
+  it("a rule under an old name a new repository took is a different rule: the renamed repository's row stays", async () => {
+    seedRenamedRepository(harness);
+    const idUnder = (address: string) => `nightly.r${createHash("sha256").update(`repo:${address}`).digest("hex").slice(0, 12)}`;
+    expect((await harness.send(OWNER, "PUT", `/cloud/automations/${idUnder("github.com/acme/gadgets")}`, { ruleVersion: VERSION, enabled: true, spec: { ...spec([{ kind: "manual" }]), project: { origin: "https://github.com/acme/gadgets" } } })).status).toBe(200);
+    expect(await reportCheckout(harness, "github.com/acme/widgets", 99)).toBe("not_on_account");
+    expect((await harness.send(OWNER, "PUT", `/cloud/automations/${idUnder("github.com/acme/widgets")}`, { ruleVersion: "2026-11-10T12:00:00.000Z", enabled: true, spec: spec([{ kind: "manual" }]) })).status).toBe(200);
+    expect(harness.rows("select rule_id from cloud_automations order by rule_id").map((row) => row.rule_id)).toEqual([idUnder("github.com/acme/gadgets"), idUnder("github.com/acme/widgets")].sort());
+  });
+
   it("two rules started at once can't both take the day's last computer", async () => {
     for (const ruleId of ["first", "second"]) expect((await register(ruleId, { spec: spec([{ kind: "manual" }]) })).status).toBe(200);
     harness.exec("update cloud_automations set limits_json = ?", JSON.stringify({ unattendedSpend: true, machinesPerDay: 1, maxShape: "4x16" }));
@@ -4221,6 +4289,51 @@ describe("ADE Cloud account data and event wakes", () => {
       expect(text).not.toMatch(/secret-value|secret_value|login-secret|antigravity/);
     },
   );
+
+  // A repository renamed on GitHub: its current name also finds what the old name saved (names only, never a value),
+  // and an old name, which a new repository may have taken, reads only its own.
+  it("a renamed repository's current name lists and reads what its old name saved; the old name reads only its own", async () => {
+    seedAccount(harness, OWNER);
+    seedRenamedRepository(harness);
+    const at = "2026-11-01T00:00:00.000Z";
+    const rows = [
+      { scope: "repo:github.com/acme/widgets", kind: "secret", key: "API_TOKEN", value: "old-secret-value", updatedAt: at },
+      { scope: "repo:github.com/acme/gadgets", kind: "secret", key: "DB_URL", value: "new-secret-value", updatedAt: at },
+      { scope: "repo:github.com/acme/widgets", kind: "integration", key: "linear", value: JSON.stringify({ v: 1, token: "lin_api_old", authMode: "manual" }), updatedAt: at },
+    ];
+    Object.assign(harness.env, {
+      PUSH_RELAY_URL: RELAY,
+      ACTIVITY_RELAY: {
+        fetch: async (input: RequestInfo | URL) => {
+          const url = new URL(String(input));
+          const scope = url.searchParams.get("scope");
+          const reply = (body: unknown) => new Response(JSON.stringify(body), { status: 200 });
+          if (url.pathname === "/attention/account/vault/keys") return reply({ ok: true, items: rows.filter((row) => row.scope === scope && (!url.searchParams.get("kind") || row.kind === url.searchParams.get("kind"))).map(({ value: _value, ...row }) => row) });
+          if (url.pathname === "/attention/account/vault/item") {
+            return reply({ ok: true, item: rows.find((row) => row.scope === scope && row.kind === url.searchParams.get("kind") && row.key === url.searchParams.get("key")) ?? null });
+          }
+          return new Response("{}", { status: 404 });
+        },
+      },
+    });
+    const network = globalThis.fetch;
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => String(input instanceof Request ? input.url : input) === "https://api.linear.app/graphql"
+      ? new Response(JSON.stringify({ data: { viewer: { id: "u1", authorization: new Headers(init?.headers).get("authorization") } } }), { status: 200 })
+      : network(input, init));
+    const names = async (origin: string) => {
+      const text = await (await harness.send(OWNER, "GET", `/cloud/account-secrets?kind=secret&origin=${encodeURIComponent(origin)}`)).text();
+      expect(text).not.toMatch(/secret-value/);
+      return (JSON.parse(text) as { secrets: Array<{ scope: string; key: string }> }).secrets.map((row) => `${row.scope} ${row.key}`);
+    };
+    expect(await names("https://github.com/acme/gadgets")).toEqual(["repo:github.com/acme/gadgets DB_URL", "repo:github.com/acme/widgets API_TOKEN"]);
+    expect(await names("https://github.com/acme/widgets")).toEqual(["repo:github.com/acme/widgets API_TOKEN"]);
+    const linear = async (origin: string) => {
+      const body = await (await harness.send(OWNER, "POST", "/cloud/integrations/linear/query", { origin, op: "identity" })).json() as { error?: { code: string }; data?: { viewer?: { authorization?: string } } };
+      return body.error?.code ?? body.data?.viewer?.authorization;
+    };
+    expect(await linear("https://github.com/acme/gadgets")).toBe("lin_api_old");
+    expect(await linear("https://github.com/acme/widgets-tools")).toBe("linear_not_connected");
+  });
 
   it.each<[string, string | null]>([
     ["acme.atlassian.net", "https://acme.atlassian.net"],
@@ -5234,6 +5347,78 @@ describe("ADE Cloud without a computer", () => {
     expect(harness.rows("select instance_id from cloud_computers where instance_id = ? and deleted_at is null", instanceId)).toHaveLength(alive);
   });
 
+  const v3 = { [CLOUD_PRICING_HEADER]: CLOUD_PRICING_VERSION };
+  // A continue's computer takes its lane off the lanes without a computer when it is made. Every delete of it by
+  // its launch (before the lane's chat reached it) puts the lane back, with what the next continue starts from.
+  it.each<[string, (launchId: string) => Promise<void>]>([
+    ["the person cancels the message that started it", async () => {
+      expect((await harness.send(OWNER, "DELETE", "/cloud/chats/key-gone/c1/messages/m1")).status).toBe(200);
+    }],
+    ["the person cancels the launch", async (launchId) => {
+      expect((await harness.send(OWNER, "DELETE", `/cloud/launches/${launchId}`)).status).toBe(200);
+    }],
+    ["its computer never signs in", async (launchId) => {
+      harness.exec("update cloud_launches set state = 'joining', join_expires_at = 0 where launch_id = ?", launchId);
+      await failUnjoinedLaunches(harness.env, { provider: createCloudProvider("provider-key"), now: clock });
+    }],
+    ["its provider sign-in wait stalls", async (launchId) => {
+      harness.exec("update cloud_launches set state = 'waiting_for_sign_in', updated_at = 0 where launch_id = ?", launchId);
+      await failUnjoinedLaunches(harness.env, { provider: createCloudProvider("provider-key"), now: clock });
+    }],
+    ["it failed with its computer left, and the tick deletes it", async (launchId) => {
+      harness.exec("update cloud_launches set state = 'failed', error = ? where launch_id = ?", CLOUD_LAUNCH_SIGN_IN_TIMED_OUT, launchId);
+      await failUnjoinedLaunches(harness.env, { provider: createCloudProvider("provider-key"), now: clock });
+    }],
+    ["it was cancelled with its computer left, and the tick deletes it", async (launchId) => {
+      harness.exec("update cloud_launches set state = 'cancelled' where launch_id = ?", launchId);
+      await failUnjoinedLaunches(harness.env, { provider: createCloudProvider("provider-key"), now: clock });
+    }],
+    ["a Retry makes it a new computer, then the person cancels that", async (launchId) => {
+      const stored = harness.row("select request_json from cloud_launches where launch_id = ?", launchId) as { request_json: string };
+      harness.exec("update cloud_launches set state = 'failed', error = 'It failed.' where launch_id = ?", launchId);
+      // The provider never gives the Retry's computer the id of the one it deleted (the fake would reuse it).
+      const failedId = String(harness.row("select instance_id from cloud_launches where launch_id = ?", launchId).instance_id);
+      const inner = harness.net.fetchStub;
+      vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+        const answer = await inner(input, init);
+        if (init?.method === "DELETE" && String(input).endsWith(`/instances/${failedId}`)) harness.net.instances.set(failedId, { id: failedId, status: "deleted", type: "default", metadata: {} });
+        return answer;
+      });
+      expect((await harness.send(OWNER, "POST", "/cloud/launches", { ...JSON.parse(stored.request_json), retry: true }, v3)).status).toBeLessThan(300);
+      // The Retry's computer holds the lane: one row at most, none while it lives.
+      expect(harness.rows("select lane_id from cloud_lanes_without_computer where user_id = ?", OWNER)).toEqual([]);
+      expect((await harness.send(OWNER, "DELETE", `/cloud/launches/${launchId}`)).status).toBe(200);
+    }],
+  ])("a continue launch whose computer its launch deletes keeps the lane for the next continue: %s", async (_name, end) => {
+    harness.env.CLERK_SECRET_KEY = "sk_test";
+    harness.env.CLOUD_LAUNCH_JOIN_KEY = "join-key-test";
+    harness.insert("cloud_settings", { key: "template_version", value: "ade@3", updated_at: NOW });
+    seedAccount(harness, OWNER);
+    // The lane's computer was freed: its row closed (its lane facts cleared), its lane kept at Medium on its pushed branch.
+    seedComputer(harness, { machine_key: "key-gone", lane_id: LANE, lane_name: "Fix the login page", lane_project_origin: "https://github.com/acme/widgets", lane_branch: "ade/fix-login" });
+    expect((await savePart(INSTANCE, "key-gone", 1, "{}\n")).status).toBe(200);
+    harness.exec(`update cloud_computers set deleted_at = ?, status = 'deleted', lane_id = null, lane_name = null, lane_project_origin = null, lane_branch = null
+      where instance_id = ?`, NOW, INSTANCE);
+    const kept = { lane_name: "Fix the login page", project_origin: "https://github.com/acme/widgets", branch_ref: "ade/fix-login", type: "default", cpu: 4, memory_gb: 8 };
+    harness.insert("cloud_lanes_without_computer", { user_id: OWNER, lane_id: LANE, ...kept, reason: "freed", former_instance_id: INSTANCE, former_machine_key: "key-gone", created_at: NOW });
+    const keptRow = () => harness.rows("select lane_name, project_origin, branch_ref, type, cpu, memory_gb, former_machine_key from cloud_lanes_without_computer where user_id = ? and lane_id = ?", OWNER, LANE);
+
+    const sent = await harness.send(OWNER, "POST", "/cloud/chats/key-gone/c1/messages", { messageId: "m1", text: "Go on." }, v3);
+    expect(sent.status).toBe(201);
+    const { wake } = (await sent.json()) as { wake: { launchId: string } };
+    expect([harness.row("select size_id from cloud_launches where launch_id = ?", wake.launchId).size_id, keptRow()]).toEqual(["medium", []]);
+
+    await end(wake.launchId);
+    expect(harness.rows("select instance_id from cloud_computers where user_id = ? and deleted_at is null", OWNER)).toEqual([]);
+    // The origin as the continue's computer holds it (normalized, as every computer's).
+    expect(keptRow()).toEqual([{ ...kept, project_origin: "github.com/acme/widgets", former_machine_key: "key-gone" }]);
+    // The next send continues on the lane's branch, at its size.
+    const next = await harness.send(OWNER, "POST", "/cloud/chats/key-gone/c1/messages", { messageId: "m2", text: "And this." }, v3);
+    const { wake: again } = (await next.json()) as { wake: { launchId: string } };
+    const launch = harness.row("select size_id, request_json from cloud_launches where launch_id = ?", again.launchId) as { size_id: string; request_json: string };
+    expect([next.status, launch.size_id, JSON.parse(launch.request_json).lane]).toEqual([201, "medium", expect.objectContaining({ id: LANE, name: "Fix the login page", existingBranch: "ade/fix-login" })]);
+  });
+
   it("a message's file reaches the computer that runs it: read from its upload, kept as long as the message can wait, and brought to a new computer", async () => {
     harness.env.CLERK_SECRET_KEY = "sk_test";
     harness.env.CLOUD_LAUNCH_JOIN_KEY = "join-key-test";
@@ -6064,6 +6249,85 @@ describe("ADE Cloud iPhone", () => {
     const ended = { state: "stopped", shutdown_at: new Date(clock).toISOString(), cost: { billed_seconds: 300, accrued_microunits: "0" } };
     expect((await nomacDelivery("ses_idle", startedAt, "phone.ended", ended, { reason: "idle" })).status).toBe(200);
     expect(harness.row("select state, end_reason from cloud_phones where phone_id = 'ses_idle'")).toEqual({ state: "ended", end_reason: "idle" });
+  });
+
+  /*
+   * Which chat drove which phone lives on the account: a report links a pair once, whatever repeats it (a retry, a
+   * second brain), never another account's phone; a chat's use, the period's phones and the minutes used all read the
+   * seconds the charge counts (`phoneSeconds`), shown to one decimal.
+   */
+  it("a chat's phones are kept on the account: linked once, never another account's, capped, read from the charged seconds", async () => {
+    seedPhoneAccount();
+    // A NoMac phone NoMac billed its whole minutes for, though it ran 87 s; then more phones than `recent` shows.
+    seedPhone("ses_chat_old", 0, PERIOD + HOUR, "ended", true, { ended_at: PERIOD + HOUR + 87_000, billed_seconds: 120, credited_milli: 1450 });
+    for (let n = 0; n < 10; n += 1) seedPhone(`ses_newer_${n}`, 1, PERIOD + 2 * HOUR + n * 60_000);
+    // A phone of this chat still running: 41 s so far.
+    seedPhone("ses_chat_live", 0, clock - 41_000, "live", true, { credited_milli: 0 });
+    // A phone of the period before (its credits not this period's).
+    seedPhone("ses_last_period", 2, PERIOD - DAY, "ended", true);
+    harness.insert("cloud_phones", { phone_id: "ses_theirs", user_id: OTHER, device: "iphone", state: "ended", created_at: PERIOD + HOUR, ready_at: PERIOD + HOUR, ended_at: PERIOD + HOUR + 60_000, billed_seconds: 60, cost_micros: 0, free: 0, updated_at: PERIOD + HOUR, credits: 1, credited_milli: 1000 });
+    const post = (phoneId: string, chatId = "chat-1") => harness.send(OWNER, "POST", "/cloud/phone/chat", { phoneId, chatId });
+    const link = async (phoneId: string, chatId = "chat-1") => (await (await post(phoneId, chatId)).json()) as { linked: boolean };
+    const links = () => harness.rows("select phone_id, user_id, chat_id from cloud_phone_chats where chat_id not like 'filler-%' order by phone_id");
+
+    expect(await link("ses_chat_old")).toEqual({ ok: true, linked: true });
+    expect(await link("ses_chat_live")).toEqual({ ok: true, linked: true });
+    // The same pair again (a retry, another brain of the account): nothing new.
+    expect(await link("ses_chat_live")).toEqual({ ok: true, linked: false });
+    // Another account's phone, by its id: never linked, under any chat.
+    expect(await link("ses_theirs")).toEqual({ ok: true, linked: false });
+    expect((await (await harness.send(OTHER, "POST", "/cloud/phone/chat", { phoneId: "ses_chat_old", chatId: "chat-1" })).json())).toEqual({ ok: true, linked: false });
+    // A phone of an earlier period: not this period's use, never linked.
+    expect(await link("ses_last_period")).toEqual({ ok: true, linked: false });
+    expect((await post("ses_chat_old", "not a chat id")).status).toBe(400);
+    expect(links()).toEqual([
+      { phone_id: "ses_chat_live", user_id: OWNER, chat_id: "chat-1" },
+      { phone_id: "ses_chat_old", user_id: OWNER, chat_id: "chat-1" },
+    ]);
+
+    const state = async (chat: string) => (await (await harness.send(OWNER, "GET", `/cloud/phone?chat=${chat}`)).json()) as CloudPhoneState;
+    const chat1 = await state("chat-1");
+    // Its old phone is past the ten `recent` shows, and still counts: 87 s (its own time, not NoMac's 2 minutes) + 41 s.
+    expect(chat1.recent?.some((use) => use.id === "ses_chat_old")).toBe(false);
+    expect(chat1.chatUse).toEqual({ minutes: 2.1, seconds: 128, phones: 2 });
+    // The running phone as `recent` lists it: the same seconds, and whole minutes (at least 1) where apps read an integer.
+    expect(chat1.recent?.find((use) => use.id === "ses_chat_live")).toMatchObject({ minutes: 1, seconds: 41 });
+    // Minutes used: every credits phone's charged seconds (87 + 10 x 60 + 41 = 728), down to whole minutes on the wire.
+    expect(chat1.minutes).toMatchObject({ used: 12, usedSeconds: 728 });
+    expect(Number.isInteger(chat1.minutes!.used) && Number.isInteger(chat1.minutes!.included) && Number.isInteger(chat1.minutes!.left)).toBe(true);
+    expect((await state("chat-2")).chatUse).toEqual({ minutes: 0, seconds: 0, phones: 0 });
+    // 87 s alone reads 1.4 minutes: down to the tenth, never more than was charged (not 1.5, nor 2 whole minutes).
+    expect(await link("ses_chat_old", "chat-old")).toEqual({ ok: true, linked: true });
+    expect((await state("chat-old")).chatUse).toEqual({ minutes: 1.4, seconds: 87, phones: 1 });
+
+    // At most 50 chats a phone: the 51st links nothing.
+    for (let n = 0; n < 47; n += 1) harness.insert("cloud_phone_chats", { phone_id: "ses_chat_old", user_id: OWNER, chat_id: `filler-${n}`, created_at: clock });
+    expect(Number(harness.row("select count(*) as n from cloud_phone_chats where phone_id = 'ses_chat_old'").n)).toBe(49);
+    expect(await link("ses_chat_old", "chat-50")).toEqual({ ok: true, linked: true });
+    expect(await link("ses_chat_old", "chat-51")).toEqual({ ok: true, linked: false });
+    // A burst of reports is refused (the `phone_chat` bucket: 60 a minute).
+    const statuses: number[] = [];
+    for (let n = 0; n < 60; n += 1) statuses.push((await post("ses_chat_live", `burst-${n}`)).status);
+    expect(statuses).toContain(429);
+
+    // The period's turn removes the links of the phones before it (a free plan's next period starts with the next month).
+    const month = new Date(clock);
+    clock = Date.UTC(month.getUTCFullYear(), month.getUTCMonth() + 1, 1, 1);
+    harness.exec("update cloud_accounts set plan = 'free', stripe_status = null, stripe_subscription_id = null, period_end = ? where user_id = ?", clock - HOUR, OWNER);
+    expect((await harness.send(OWNER, "GET", "/cloud/account")).status).toBe(200);
+    expect(harness.rows("select phone_id from cloud_phone_chats where user_id = ?", OWNER)).toEqual([]);
+
+    // The links go with the account (NoMac answers it holds nothing more for the label).
+    harness.insert("cloud_phone_chats", { phone_id: "ses_chat_live", user_id: OWNER, chat_id: "chat-after", created_at: clock });
+    const inner = harness.net.fetchStub;
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input instanceof Request ? input.url : input);
+      if (url.includes("/api/v1/simulator/sessions")) return new Response(JSON.stringify({ sessions: [] }), { status: 200, headers: { "content-type": "application/json" } });
+      if (url.includes("/api/v1/simulator/labels/")) return new Response("{}", { status: 404, headers: { "content-type": "application/json" } });
+      return inner(input, init);
+    });
+    await deleteCloudAccount({ ...harness.env, PUSH_RELAY_URL: "https://relay.test", DIRECTORY_AUTH_SECRET: "directory-secret", ACTIVITY_RELAY: { fetch: async () => new Response(JSON.stringify({ ok: true }), { status: 200 }) } } as never, OWNER);
+    expect(harness.rows("select phone_id from cloud_phone_chats")).toEqual([]);
   });
 
   it("a phone found with no row (its start's answer was lost) is billed in credits", async () => {
@@ -8659,7 +8923,8 @@ describe("Pricing v3's ad price", () => {
     expect(proofOf("chat-fm-first")).toEqual([{ instance_id: INSTANCE }]);
     expect((await ad({ chatId: "chat-fm-local" })).reason).not.toBe("not_cloud");
     expect(proofOf("chat-fm-local")).toEqual([{ instance_id: null }]);
-  });
+    // About 30 requests in a row: a ceiling, not a wait, so a slow CI runner never times it out at the 5 s default.
+  }, 30_000);
 
   it("an old brain's report without fullPriceWork counts as none; unreadable values are none; a late report never undoes a newer one; at pricing_v3 off nothing is kept", async () => {
     seedComputer(harness, { multiplier_milli: 500 });
@@ -9472,8 +9737,9 @@ describe("Pricing v3's ad price", () => {
       expect(calls.filter((call) => call === "POST /mac/sessions")).toHaveLength(1);
       expect(calls.some((call) => call.includes("/jobs"))).toBe(false);
       expect(computer(harness, MAC)).toMatchObject({ status: "starting", mac_state: "queued" });
-      expect(harness.rows("select action, reason from cloud_power_log where instance_id = ? and action in ('stop', 'idle_sleep_rewoken') order by id", MAC)).toEqual([
-        { action: "stop", reason: "idle_request" }, { action: "idle_sleep_rewoken", reason: "m-mac" },
+      // The held start is logged when it is asked, with who asked (its `start` comes once the Mac runs).
+      expect(harness.rows("select action, reason from cloud_power_log where instance_id = ? and action in ('stop', 'idle_sleep_rewoken', 'starting') order by id", MAC)).toEqual([
+        { action: "stop", reason: "idle_request" }, { action: "idle_sleep_rewoken", reason: "m-mac" }, { action: "starting", reason: "idle_sleep_rewoken" },
       ]);
     });
 
@@ -9909,5 +10175,123 @@ describe("a DAEX Cloud Mac's reads", () => {
     harness.exec("update machines set last_seen_at = ? where machine_key = 'mk-mac'", clock);
     await harness.tick();
     expect(computer(harness, MAC)).toMatchObject({ status: "running", awake_since: NOW + MINUTE, mac_state: "running" });
+  });
+
+  // Macs are clones of one image, so two of them can send one hardware anchor. A fresh sign-in on a
+  // cloud computer (every launch join is one) folds nothing by the anchor, and a fresh sign-in elsewhere
+  // never folds a live cloud computer's row by it; a reinstall still folds, and the same device id still does.
+  it("a hardware anchor shared by two cloud Macs folds neither, while a device id still folds", async () => {
+    seedComputer(harness, { instance_id: "mac" + "f".repeat(32), provider: "nomac", os: "mac", type: "mac", machine_key: "mk-mac2" });
+    harness.exec("update machines set hardware_id = 'anchor-clone', device_id = 'dev-mac', custom_name = 'Build Mac' where machine_key = 'mk-mac'");
+    harness.insert("machines", { user_id: OWNER, machine_key: "key-reinstalled", hardware_id: "anchor-clone", device_id: "dev-old", last_seen_at: NOW - DAY });
+    // Minted against the real clock, like the other tokens: the token check reads it.
+    vi.mocked(Date.now).mockReturnValueOnce(performance.timeOrigin + performance.now());
+    const signedIn = await mintFreshAuthToken(OWNER);
+    const register = async (machineKey: string, deviceId: string) => {
+      const answer = await handleDirectoryRequest(directoryRequest("POST", "/account/machines/register", signedIn, { ...registerBody(machineKey), deviceId, hardwareId: "anchor-clone" }), harness.env as unknown as DirectoryEnv);
+      expect(answer.status).toBe(200);
+      return ((await answer.json()) as { supersededMachineKeys?: string[] }).supersededMachineKeys ?? [];
+    };
+    const keys = () => harness.rows("select machine_key, custom_name from machines where user_id = ? order by machine_key", OWNER);
+
+    expect(await register("mk-mac2", "dev-mac2")).toEqual([]);
+    expect(await register("key-laptop", "dev-laptop")).toEqual(["key-reinstalled"]);
+    expect(keys()).toEqual([
+      { machine_key: "key-laptop", custom_name: null },
+      { machine_key: "mk-mac", custom_name: "Build Mac" },
+      { machine_key: "mk-mac2", custom_name: null },
+    ]);
+    // The same device id is the same computer, whatever runs it.
+    expect(await register("mk-mac2", "dev-mac")).toEqual(["mk-mac"]);
+    expect(keys().map((row) => row.machine_key)).toEqual(["key-laptop", "mk-mac2"]);
+  });
+});
+
+/*
+ * A repository renamed on GitHub: the cloud keeps each row under the address its machine read, so the old and the
+ * new name must find the same rows, by the repository's id on the account's project list, and never a different
+ * repository's (a similar name, or an address the list names without an id).
+ */
+describe("a repository renamed on GitHub", () => {
+  const LANE_OLD = "0b1c2d3e-4f50-4a6b-8c7d-9e0f1a2b3c4d";
+  const LANE_TOOLS = "1c2d3e4f-5061-4b7c-9d8e-0f1a2b3c4d5e";
+  const LANE_KEPT = "2d3e4f50-6172-4c8d-8e9f-1a2b3c4d5e6f";
+
+  beforeEach(() => {
+    harness.env.CLERK_SECRET_KEY = "sk_test";
+    harness.env.CLOUD_LAUNCH_JOIN_KEY = "join-key-test";
+    harness.env.CLOUD_CHAT_MASTER_KEY = Buffer.alloc(32, 7).toString("base64");
+    harness.env.CLOUD_CHATS = memoryBucket();
+    harness.insert("cloud_settings", { key: "template_version", value: "ade@3", updated_at: NOW });
+    seedAccount(harness, OWNER);
+    seedRenamedRepository(harness);
+    // A computer whose lane reads the old name, one of the similar-named repository, and a lane kept under the old name.
+    seedComputer(harness, { machine_key: "key-old", ade_features: "chat_queue", lane_id: LANE_OLD, lane_name: "Old name", lane_project_origin: "https://github.com/acme/widgets", lane_branch: "ade/old" });
+    seedComputer(harness, { instance_id: SECOND, machine_key: "key-tools", lane_id: LANE_TOOLS, lane_name: "Tools", lane_project_origin: "https://github.com/acme/widgets-tools", lane_branch: "ade/tools" });
+    harness.insert("cloud_lanes_without_computer", { user_id: OWNER, lane_id: LANE_KEPT, lane_name: "Kept", project_origin: "https://github.com/acme/widgets", branch_ref: "ade/kept", reason: "freed", type: "default", cpu: 2, memory_gb: 4, former_instance_id: "formerbox1", former_machine_key: "key-former", created_at: NOW - DAY });
+  });
+
+  it("the project under its new name shows the lanes and copies kept under the old one, never a similar name's", async () => {
+    expect((await harness.send(OWNER, "PUT", `/cloud/sessions/key-old/cli-1`, {
+      instanceId: INSTANCE, format: "text", text: "$ ready\n", row: { kind: "cli", toolType: "codex-cli", laneId: LANE_OLD, projectKey: "github.com/acme/widgets" },
+    })).status).toBe(200);
+    const overview = async (origin: string) => (await (await harness.send(OWNER, "GET", `/cloud/projects/overview?origin=${encodeURIComponent(origin)}`)).json()) as { lanes: Array<{ laneId: string }>; sessions: Array<{ sessionId: string }> };
+    const renamed = await overview("https://github.com/acme/gadgets");
+    expect([renamed.lanes.map((lane) => lane.laneId).sort(), renamed.sessions.map((row) => row.sessionId)]).toEqual([[LANE_OLD, LANE_KEPT].sort(), ["cli-1"]]);
+    // The similar-named repository is its own project, both ways.
+    expect((await overview("https://github.com/acme/widgets-tools")).lanes.map((lane) => lane.laneId)).toEqual([LANE_TOOLS]);
+  });
+
+  // Money and data: this deletes computers that cost credits.
+  it("deleting a project's computers takes those under its other name, never a different repository's", async () => {
+    const preview = async (origin: string) => ((await (await harness.send(OWNER, "POST", "/cloud/projects/computers/delete", { origin, dryRun: true })).json()) as { computers: Array<{ instanceId: string }> }).computers.map((row) => row.instanceId);
+    expect(await preview("https://github.com/acme/gadgets")).toEqual([INSTANCE]);
+    expect(await preview("https://github.com/acme/widgets-tools")).toEqual([SECOND]);
+    // An address the list joins without a repository id stands alone.
+    harness.exec("update cloud_computers set lane_project_origin = 'https://github.com/acme/cogs' where instance_id = ?", SECOND);
+    expect(await preview("https://github.com/acme/sprockets")).toEqual([]);
+  });
+
+  // The old name taken by a new repository (another id, not on the account): once a checkout of it reports its id,
+  // the old name leaves the renamed project, so nothing of the new repository is taken for the renamed one.
+  it("an old name a new repository took leaves the renamed project once a checkout reports its id, never the current name", async () => {
+    const seqBefore = harness.row("select change_seq from account_projects where id = 'ap_gadgets'").change_seq as number;
+    expect(await projectKeysOf(harness.env.DB, OWNER, "github.com/acme/widgets")).toEqual(["github.com/acme/widgets", "github.com/acme/gadgets"]);
+    // The current name, reported as another repository, stays: only a report of the project's new address moves it.
+    expect(await reportCheckout(harness, "github.com/acme/gadgets", 99)).toBe("not_on_account");
+    expect(await reportCheckout(harness, "github.com/acme/widgets", 99)).toBe("not_on_account");
+    expect(harness.rows("select repo_key from account_project_aliases where project_id = 'ap_gadgets'")).toEqual([{ repo_key: "repo:github.com/acme/gadgets" }]);
+    // Machines read the list again.
+    expect(harness.row("select change_seq from account_projects where id = 'ap_gadgets'").change_seq as number).toBeGreaterThan(seqBefore);
+
+    expect(await projectKeysOf(harness.env.DB, OWNER, "github.com/acme/widgets")).toEqual(["github.com/acme/widgets"]);
+    expect(await cloneOriginOf(harness.env.DB, OWNER, "github.com/acme/widgets")).toBe("github.com/acme/widgets");
+    // Deleting the renamed project's computers no longer takes the computer on the old name.
+    const preview = async (origin: string) => ((await (await harness.send(OWNER, "POST", "/cloud/projects/computers/delete", { origin, dryRun: true })).json()) as { computers: Array<{ instanceId: string }> }).computers.map((row) => row.instanceId);
+    expect(await preview("https://github.com/acme/gadgets")).toEqual([]);
+    expect(await preview("https://github.com/acme/widgets")).toEqual([INSTANCE]);
+  });
+
+  it("a continue clones the repository's current name, and exactly the stored one when no project with an id names it", async () => {
+    const saved = (sessionId: string, laneId: string) => harness.send(OWNER, "PUT", `/cloud/sessions/key-old/${sessionId}`, {
+      instanceId: INSTANCE, format: "text", text: "$ ready\n", row: { kind: "cli", toolType: "codex-cli", laneId, projectKey: "github.com/acme/widgets" },
+    });
+    expect((await saved("cli-1", LANE_OLD)).status).toBe(200);
+    // Room on the plan for each continue's computer.
+    const freeTheComputers = () => harness.exec("update cloud_computers set deleted_at = ?, status = 'deleted' where deleted_at is null", NOW);
+    freeTheComputers();
+    const cloned = async (sessionId: string, messageId: string) => {
+      const sent = await harness.send(OWNER, "POST", `/cloud/chats/key-old/${sessionId}/messages`, { messageId, text: "Go on." });
+      expect([sent.status, sent.status === 201 ? null : await sent.clone().text()]).toEqual([201, null]);
+      const { wake } = (await sent.json()) as { wake: { launchId: string } };
+      return (JSON.parse(String(harness.row("select request_json from cloud_launches where launch_id = ?", wake.launchId).request_json)) as { project: { origin: string } }).project.origin;
+    };
+    expect(await cloned("cli-1", "m1")).toBe("github.com/acme/gadgets");
+
+    // A lane kept under an address only the list joins (no repository id) clones exactly that address.
+    harness.exec("update cloud_lanes_without_computer set lane_id = ?, project_origin = 'https://github.com/acme/cogs' where lane_id = ?", LANE_OLD, LANE_KEPT);
+    harness.exec("delete from cloud_launches");
+    freeTheComputers();
+    expect(await cloned("cli-1", "m2")).toBe("github.com/acme/cogs");
   });
 });
