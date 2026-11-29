@@ -273,6 +273,11 @@ const leftNoticeId = (launchId: string) => `cloud-computer-left:${launchId}`;
 
 async function deleteLeftComputerNow(binding: OpenProjectBinding | null, launchId: string): Promise<void> {
   const id = leftNoticeId(launchId);
+  // The launch's own machine, as the card's Cancel sends it (`requireChatPin`).
+  if (!binding) {
+    updateToast(id, { message: "Open this launch's project, then try again." });
+    return;
+  }
   updateToast(id, { message: "Deleting…" });
   try {
     const result = await window.ade.chatLaunch.cancel({ launchId }, binding);
