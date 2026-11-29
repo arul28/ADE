@@ -2056,6 +2056,8 @@ describe("AgentChatPane submit recovery", () => {
         sessionId: session.sessionId,
         text: "Retry this exact prompt\n\nUse docs/auth.md and the selected plan note.",
         displayText: "Retry this exact prompt",
+        // A retry is a send of its own: its own id.
+        clientSendId: expect.stringMatching(/^send_/),
         attachments: [{ path: "docs/auth.md", type: "file" }],
         contextAttachments: [{
           type: "github_issue",

@@ -64,12 +64,15 @@ export function publishCloudPhoneStatus(status: CloudPhoneStatusView, readAt = D
  */
 export function useCloudPhoneHeldBy(sessionId: string | null, priced: boolean): string | null {
   // A string, not the read: the chat pane re-renders only when the answer changes.
-  const heldBy = () => {
-    const phone = live.status?.phone;
-    if (!sessionId || !priced || !phone?.id || phone.state === "ended") return null;
-    return live.status?.chatSessionId === sessionId ? phone.id : null;
-  };
+  const heldBy = () => (priced ? cloudPhoneHeldBy(sessionId) : null);
   return useSyncExternalStore(subscribe, heldBy, heldBy);
+}
+
+/** `useCloudPhoneHeldBy` read once, outside a render: the phone's id when this chat holds it, as last read. */
+export function cloudPhoneHeldBy(sessionId: string | null): string | null {
+  const phone = live.status?.phone;
+  if (!sessionId || !phone?.id || phone.state === "ended") return null;
+  return live.status?.chatSessionId === sessionId ? phone.id : null;
 }
 
 /** The person touched the live phone in this window. Throttled: input arrives per pointer move. */
