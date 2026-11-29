@@ -70,6 +70,7 @@ import {
 import { trackBrainLoopWatchdogCommand } from "../runtime/brainLoopWatchdog";
 import { createEpisodeAnalytics } from "./episodeAnalytics";
 import { readAccountHardwareId } from "./hardwareAnchor";
+import { isAdeCloudComputer } from "../../../../desktop/src/main/services/adeCloud/cloudComputerRules";
 import { BRAND } from "../../../../desktop/src/shared/brand";
 
 export const ACCOUNT_MACHINE_HEARTBEAT_MS = 60_000;
@@ -2261,8 +2262,15 @@ export function createBrainAccountMachinePublisherService(options: {
     // parent of `secretsDir` by construction (`<adeHome>/secrets`), so the
     // publisher anchors the install it actually serves rather than whatever
     // `ADE_HOME` this process happened to launch with.
+    //
+    // A DAEX Cloud computer sends none: its machines are copies of one image,
+    // so the platform id under the anchor can be the same on every one (a Mac
+    // VM cloned with its machine identifier), and the directory would fold two
+    // live computers of one account into one row. Its identity is its own
+    // drive or disk, which no reinstall wipes (the Linux image deletes its
+    // machine-id for the same reason).
     readAccountHardwareId: (userId) =>
-      readAccountHardwareId(userId, path.dirname(options.secretsDir)),
+      isAdeCloudComputer() ? null : readAccountHardwareId(userId, path.dirname(options.secretsDir)),
     directoryBaseUrl: () => {
       const explicit = options.directoryBaseUrl?.();
       if (explicit?.trim()) {

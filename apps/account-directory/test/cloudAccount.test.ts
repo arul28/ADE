@@ -38,7 +38,7 @@ import { applyCloudPlanChange, liveUsedMilli, type CloudEnv, type ComputerRow } 
 import { MAC_MILLI_PER_MINUTE } from "../src/cloud/plans";
 import { runDailyCostReport } from "../src/cloud/costReport";
 import { grantAad, seal, tokenKey } from "../src/githubApp/seal";
-import { ISSUER, jwksEndpoint, mintToken, OAUTH_CLIENT_ID } from "./jwks";
+import { ISSUER, jwksEndpoint, mintFreshAuthToken, mintToken, OAUTH_CLIENT_ID } from "./jwks";
 import { registerBody, request as directoryRequest } from "./helpers";
 
 /**
@@ -9981,5 +9981,26 @@ describe("a DAEX Cloud Mac's reads", () => {
     harness.exec("update machines set last_seen_at = ? where machine_key = 'mk-mac'", clock);
     await harness.tick();
     expect(computer(harness, MAC)).toMatchObject({ status: "running", awake_since: NOW + MINUTE, mac_state: "running" });
+  });
+
+  // Macs are clones of one image, so two of them can send one hardware anchor. A fresh sign-in on the
+  // second (every launch join is one) must not fold the first live Mac's machine row into it; the same
+  // device id still folds, and the anchor still folds a row no live computer holds (a reinstall).
+  it("a fresh sign-in on a second Mac keeps the first Mac's machine row when they share a hardware anchor", async () => {
+    seedComputer(harness, { instance_id: "mac" + "f".repeat(32), provider: "nomac", os: "mac", type: "mac", machine_key: "mk-mac2" });
+    harness.exec("update machines set hardware_id = 'anchor-clone', device_id = 'dev-mac', custom_name = 'Build Mac' where machine_key = 'mk-mac'");
+    harness.insert("machines", { user_id: OWNER, machine_key: "key-reinstalled", hardware_id: "anchor-clone", device_id: "dev-old", last_seen_at: NOW - DAY });
+    const register = async (body: Record<string, unknown>) => {
+      const answer = await handleDirectoryRequest(directoryRequest("POST", "/account/machines/register", await mintFreshAuthToken(OWNER), body), harness.env as unknown as DirectoryEnv);
+      expect(answer.status).toBe(200);
+      return ((await answer.json()) as { supersededMachineKeys: string[] }).supersededMachineKeys;
+    };
+
+    expect(await register({ ...registerBody("mk-mac2"), deviceId: "dev-mac2", hardwareId: "anchor-clone" })).toEqual(["key-reinstalled"]);
+    expect(harness.rows("select machine_key, custom_name from machines where user_id = ? order by machine_key", OWNER))
+      .toEqual([{ machine_key: "mk-mac", custom_name: "Build Mac" }, { machine_key: "mk-mac2", custom_name: null }]);
+    // The same device id is the same computer, whatever runs it.
+    expect(await register({ ...registerBody("mk-mac2"), deviceId: "dev-mac", hardwareId: "anchor-clone" })).toEqual(["mk-mac"]);
+    expect(harness.rows("select machine_key from machines where user_id = ?", OWNER)).toEqual([{ machine_key: "mk-mac2" }]);
   });
 });
