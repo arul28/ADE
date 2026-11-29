@@ -1184,19 +1184,26 @@ One list, `decideCloudBusy` (`cloudKeepAwake.ts`); unknown is busy.
 - **The idle sleep's freeze** (`cloudKeepAwake.ts`, `cloudDeleteFreeze.ts`).
   After the rest save (which can take minutes and stops on use) the brain
   freezes, looks for work once more, closes its relay link
-  (`pauseForSleep`), then asks. Work noted before the freeze (a remote call
-  or sync command notes its use before it runs) cancels the sleep; work after
-  it is refused before its handler with `computer_sleeping`: the paired
-  channel's writes and write tools, sync's machine work
-  (`isSyncMachineWork`), terminal input (dropped), queue drains (held). The
-  freeze ends when the server refuses or the ask fails (at once), 90 s after
-  the ask with the computer still running (`cloud.idle_sleep_did_not_happen`;
-  a Mac's stop: 5 minutes), at the wake (a wall-clock jump), and with the
-  brain (memory only). Each end opens the relay link and counts as a wake
-  (queued messages drain). Clients: a refused chat send goes to the account
-  queue with the same `clientSendId`; a refused launch wakes the computer
-  through the account and sends the same launch id again; `--machine` prints
-  the sentence.
+  (`pauseForSleep`), then asks. A remote call or sync command notes its use
+  before its door runs: use before the freeze cancels the sleep, and use
+  during the look ends the freeze at once, so that work goes ahead. From the
+  ask on, work is refused before its handler with `computer_sleeping`: the
+  paired channel's writes, write tools and personal-chat turns, sync's machine
+  work (`isSyncMachineWork`, also on the brain-level socket), terminal input
+  (a failed `terminal_input_ack`), queue drains (held). The freeze ends when
+  the server refuses or the ask fails (at once), at the wake (the wall clock
+  running ahead of the monotonic one by over 2 s), and with the brain (memory
+  only). Past the limit awake after the server's yes (Linux 90 s, a Mac's
+  stop 5 minutes) the brain reads the instance every 30 s and lifts only when
+  it reads running (a Mac: `status` and `mac.state` both `running`, which
+  only this session can be: NoMac holds the next start until this VM is
+  gone); stopping, stopped or a failed read keeps it shut
+  (`cloud.idle_sleep_did_not_happen` when it lifts). Each end opens the relay
+  link and counts as a wake (queued messages drain). Clients: a refused chat
+  send goes to the account queue with the same `clientSendId`; a refused
+  launch waits up to 5 minutes for the wake (a Mac's stop and new start) and
+  sends the same launch id again, then fails with a sentence and keeps Retry;
+  `--machine` prints the sentence.
 - **The person's Sleep** runs `prepare-stop --timeout 20 --for-sleep` (stop turns,
   save chats and backups, freeze new work), then sleeps.
 - `prepare-stop` marks chats whose turn it interrupted, so their saved row reads

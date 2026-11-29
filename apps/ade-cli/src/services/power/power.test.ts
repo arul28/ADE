@@ -1124,7 +1124,8 @@ describe("cloud idle sleep freeze", () => {
   const MAC = `mac${"a".repeat(32)}`;
   let home: string;
   beforeEach(() => {
-    vi.useFakeTimers();
+    // The monotonic clock (`performance.now`) moves with the timers; `sleepFor` moves only the wall clock.
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "setImmediate", "clearImmediate", "Date", "performance"] });
     home = fs.mkdtempSync(path.join(os.tmpdir(), "ade-cloud-idle-freeze-"));
   });
   afterEach(() => {
@@ -1139,6 +1140,8 @@ describe("cloud idle sleep freeze", () => {
     ask?: () => Promise<void>;
     busyAtLastLook?: boolean;
     duringSave?: (keepAwake: ReturnType<typeof createCloudKeepAwake>) => void;
+    duringLastLook?: (keepAwake: ReturnType<typeof createCloudKeepAwake>) => void;
+    readSleepState?: () => Promise<"running" | "sleeping">;
   } = {}) {
     let clock = 1_000_000;
     const events: string[] = [];
@@ -1154,6 +1157,7 @@ describe("cloud idle sleep freeze", () => {
         // The tick's own read, then the last look after the save.
         const lastLook = events.includes("save");
         if (lastLook) events.push(`look frozen=${holds()}`);
+        if (lastLook) options.duringLastLook?.(keepAwake);
         return { busy: lastLook && options.busyAtLastLook === true, reasons: [] };
       },
       saveForRest: async () => {
@@ -1170,6 +1174,7 @@ describe("cloud idle sleep freeze", () => {
         resume: (reason) => events.push(`relay resume ${reason}`),
       },
       onWoke: () => events.push(`woke frozen=${holds()}`),
+      ...(options.readSleepState ? { readSleepState: async () => { events.push("server read"); return await options.readSleepState!(); } } : {}),
       logger: { info: (event) => events.push(event), warn: (event) => events.push(event) },
     });
     /** The minute checks until the idle wait is over and the ask (or the cancel) ran. */
@@ -1193,6 +1198,7 @@ describe("cloud idle sleep freeze", () => {
       reachIdleStep,
       passAwake,
       sleepFor: (ms: number) => { clock += ms; },
+      now: () => clock,
       looks: () => looks,
       steps: () => events.filter((event) => !event.startsWith("cloud.")),
     };
@@ -1236,6 +1242,47 @@ describe("cloud idle sleep freeze", () => {
     }
   });
 
+  it("lets in someone's work that comes during the last look, before the ask: the freeze ends at once and the computer stays awake", async () => {
+    let doorAfterUse: ReturnType<typeof cloudFreezeRefusal> | undefined;
+    const computer = idleComputer({
+      duringLastLook: (keepAwake) => {
+        // The look itself only (the check after it reads again).
+        if (doorAfterUse !== undefined) return;
+        // A command arrives: its use is noted, then its door runs (`syncHostService.ts`, `cli.ts`).
+        void keepAwake.noteUse();
+        doorAfterUse = cloudFreezeRefusal(computer.now());
+      },
+    });
+    try {
+      await computer.reachIdleStep();
+      expect(doorAfterUse).toBeNull();
+      // No ask and no relay pause; the check right after is for the use, with no freeze.
+      expect(computer.steps()).toEqual(["save", "look frozen=true", "look frozen=false"]);
+      expect(computer.holds()).toBe(false);
+    } finally {
+      computer.keepAwake.dispose();
+    }
+  });
+
+  it("keeps refusing work once the ask went out, even when its use is noted", async () => {
+    let doorAfterUse: ReturnType<typeof cloudFreezeRefusal> | undefined;
+    let keepAwakeRef: ReturnType<typeof createCloudKeepAwake> | null = null;
+    const computer = idleComputer({
+      ask: async () => {
+        void keepAwakeRef?.noteUse();
+        doorAfterUse = cloudFreezeRefusal(computer.now());
+      },
+    });
+    keepAwakeRef = computer.keepAwake;
+    try {
+      await computer.reachIdleStep();
+      expect(doorAfterUse).toEqual({ message: CLOUD_COMPUTER_SLEEPING_SENTENCE, code: CLOUD_COMPUTER_SLEEPING_CODE });
+      expect(computer.holds()).toBe(true);
+    } finally {
+      computer.keepAwake.dispose();
+    }
+  });
+
   it("lifts the freeze at once when the server refuses the ask, opens the relay link and counts a wake", async () => {
     const computer = idleComputer({
       ask: async () => {
@@ -1252,51 +1299,65 @@ describe("cloud idle sleep freeze", () => {
     }
   });
 
-  it("lifts the freeze 90 s after the ask when the computer is still running, as a sleep that did not happen", async () => {
-    const computer = idleComputer();
+  it.each([
+    ["Linux, no server read", LINUX, undefined, 90_000],
+    ["Linux, the server reads it running", LINUX, "running" as const, 90_000],
+    ["a Mac, the server reads it running (a stop that failed)", MAC, "running" as const, 5 * minute],
+  ])("%s: lifts the freeze at the limit, as a sleep that did not happen", async (_name, instanceId, state, limit) => {
+    const computer = idleComputer({ instanceId, ...(state ? { readSleepState: async () => state } : {}) });
     try {
       await computer.reachIdleStep();
-      await computer.passAwake(86_000);
+      await computer.passAwake(limit - 4_000);
       expect(computer.holds()).toBe(true);
       await computer.passAwake(6_000);
       expect(computer.holds()).toBe(false);
       expect(computer.events).toContain("cloud.idle_sleep_did_not_happen");
+      expect(computer.steps().slice(-2)).toEqual(["relay resume did_not_sleep", "woke frozen=false"]);
+      expect(computer.steps().filter((step) => step.startsWith("ask"))).toHaveLength(1);
+    } finally {
+      computer.keepAwake.dispose();
+    }
+  });
+
+  it.each([
+    ["Linux, its sleep still under way", LINUX, 90_000, async () => "sleeping" as const],
+    ["a Mac, its stop under way (NoMac saves the drive)", MAC, 5 * minute, async () => "sleeping" as const],
+    ["a Mac, the server read failed", MAC, 5 * minute, async (): Promise<"sleeping"> => { throw new Error("offline"); }],
+  ])("%s: past the limit the freeze holds, door shut, and lifts only once the server reads it running", async (_name, instanceId, limit, firstState) => {
+    let read: () => Promise<"running" | "sleeping"> = firstState;
+    const computer = idleComputer({ instanceId, readSleepState: () => read() });
+    try {
+      await computer.reachIdleStep();
+      // Long past the limit and the first wall-clock backstop: still shut.
+      await computer.passAwake(limit + 5 * minute);
+      expect(computer.holds()).toBe(true);
+      expect(cloudFreezeRefusal(computer.now())?.code).toBe(CLOUD_COMPUTER_SLEEPING_CODE);
+      expect(computer.steps().filter((step) => step === "server read").length).toBeGreaterThan(1);
+      // The stop failed after all: the server reads it running again.
+      read = async () => "running";
+      await computer.passAwake(32_000);
+      expect(computer.holds()).toBe(false);
       expect(computer.steps().slice(-2)).toEqual(["relay resume did_not_sleep", "woke frozen=false"]);
     } finally {
       computer.keepAwake.dispose();
     }
   });
 
-  it("lifts the freeze at the wake, long before the limit, and counts the wake once", async () => {
-    const computer = idleComputer();
+  it.each([
+    ["a wake 5 s after the sleep", 5_000],
+    ["a wake half an hour after it", 30 * minute],
+  ])("lifts the freeze at %s within a few seconds, and counts the wake once", async (_name, asleepMs) => {
+    const computer = idleComputer({ readSleepState: async () => "sleeping" });
     try {
       await computer.reachIdleStep();
       await computer.passAwake(4_000);
-      // Asleep half an hour: Linux's monotonic clock (the timers) stops, the wall clock jumps.
-      computer.sleepFor(30 * minute);
+      // Asleep: the monotonic clock (the timers) stops, the wall clock moves on.
+      computer.sleepFor(asleepMs);
       await computer.passAwake(2_000);
       expect(computer.holds()).toBe(false);
       expect(computer.steps().slice(-2)).toEqual(["relay resume woke", "woke frozen=false"]);
       await computer.keepAwake.tick();
       expect(computer.steps().filter((step) => step.startsWith("woke"))).toHaveLength(1);
-    } finally {
-      computer.keepAwake.dispose();
-    }
-  });
-
-  it("holds a Mac's freeze through its stop for up to 5 minutes, and asks once", async () => {
-    const computer = idleComputer({ instanceId: MAC });
-    try {
-      await computer.reachIdleStep();
-      // A Mac's brain answers, frozen, while NoMac ends its session; its minute check is no wake.
-      await computer.passAwake(minute);
-      await computer.keepAwake.tick();
-      await computer.passAwake(2 * minute);
-      expect(computer.holds()).toBe(true);
-      expect(computer.steps().filter((step) => step.startsWith("ask"))).toHaveLength(1);
-      await computer.passAwake(2 * minute + 2_000);
-      expect(computer.holds()).toBe(false);
-      expect(computer.events).toContain("cloud.idle_sleep_did_not_happen");
     } finally {
       computer.keepAwake.dispose();
     }

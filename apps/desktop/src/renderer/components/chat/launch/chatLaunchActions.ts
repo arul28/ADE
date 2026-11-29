@@ -80,12 +80,21 @@ function refusedForSleep(error: unknown): boolean {
 }
 
 const SLEEPING_LAUNCH_RETRY_MS = 4_000;
+/**
+ * How long a start refused for the sleep keeps trying. A Linux computer wakes
+ * in seconds once it slept; a DAEX Cloud Mac first saves its drive and ends its
+ * session, then starts a new one ("in a minute or two"), so the wait covers that.
+ */
+const SLEEPING_LAUNCH_WAIT_MS = Math.max(CLOUD_WAKE_WAIT_MS, 5 * 60_000);
 
 /**
- * A start a DAEX Cloud computer refused because it is going to sleep: wake it
- * through the account (contract C2, which also makes the server refuse the
- * sleep it was about to do) and send the same start again, until it lands or
- * `CLOUD_WAKE_WAIT_MS` runs out. The launch id is the same in every start,
+ * A start a DAEX Cloud computer refused because it is going to sleep: wait for
+ * the sleep (on a Mac, the stop) to end and the computer to wake through the
+ * account, which the reconnect asks for, then send the same start again,
+ * until it lands or `SLEEPING_LAUNCH_WAIT_MS` runs out. The wake does not stop
+ * the sleep that is under way: the server sleeps the computer, and the start
+ * lands after its wake. Out of time, the launch fails with a sentence that says
+ * so, and its card keeps Retry. The launch id is the same in every start,
  * and the computer answers a start whose launch it already holds with that
  * launch (`chatLaunchService.start`): a start that did land, a Retry, or
  * another window's start never makes a second chat or lane.
@@ -104,7 +113,7 @@ async function startAfterCloudWake(
   const machineKey = isCloudPin(pin) ? cloudConnectionMachineKey(pin.targetId) : null;
   if (!isCloudPin(pin) || !machineKey) throw firstError;
   showToast({ title: `Waking ${pin.runtimeName || BRAND.CLOUD_NAME}…`, message: "It was going to sleep. The launch starts once it is awake.", tone: "info" });
-  const deadline = Date.now() + CLOUD_WAKE_WAIT_MS;
+  const deadline = Date.now() + SLEEPING_LAUNCH_WAIT_MS;
   let lastError = firstError;
   while (Date.now() < deadline) {
     await new Promise((resolve) => setTimeout(resolve, SLEEPING_LAUNCH_RETRY_MS));
@@ -124,7 +133,9 @@ async function startAfterCloudWake(
       lastError = error;
     }
   }
-  throw lastError;
+  const name = pin.runtimeName || BRAND.CLOUD_NAME;
+  const reason = lastError instanceof Error && lastError.message && !refusedForSleep(lastError) ? ` (${lastError.message})` : "";
+  throw new Error(`${name} went to sleep before this launch could start, and it is not awake yet${reason}. Nothing was started. Retry once it is awake.`);
 }
 
 /**

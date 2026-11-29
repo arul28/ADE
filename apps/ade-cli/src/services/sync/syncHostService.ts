@@ -7626,14 +7626,17 @@ export function createSyncHostService(args: SyncHostServiceArgs) {
   }
 
   /**
-   * A DAEX Cloud computer about to sleep or be deleted (`cloudDeleteFreeze.ts`):
-   * a keystroke for a terminal is dropped, never typed after the save the
-   * computer rests with. The relay link closes a moment later; the phone
-   * reconnects after the wake.
+   * A DAEX Cloud computer about to sleep (its ask went out) or be deleted
+   * (`cloudDeleteFreeze.ts`): a keystroke for a terminal is never typed after
+   * the save the computer rests with. The client gets a failed ACK with the
+   * sentence; one that sent no input id takes no ACK, so it is only logged.
+   * The relay link closes a moment later; the phone reconnects after the wake.
    */
-  function terminalInputFrozen(): boolean {
-    if (!cloudFreezeRefusal()) return false;
-    args.logger.info("sync_host.terminal_input_frozen", {});
+  function terminalInputFrozen(peer: PeerState, envelope: ParsedSyncEnvelope): boolean {
+    const frozen = cloudFreezeRefusal();
+    if (!frozen) return false;
+    const answered = terminalStreams.refuseInput(peer, envelope, "computer_sleeping", frozen.message);
+    args.logger.info("sync_host.terminal_input_frozen", { answered });
     return true;
   }
 
@@ -7832,7 +7835,7 @@ export function createSyncHostService(args: SyncHostServiceArgs) {
         );
         // Typed into a terminal: work that keeps a cloud computer awake, like a desktop's pty write.
         args.onRemoteUse?.("terminal_input");
-        if (terminalInputFrozen()) return;
+        if (terminalInputFrozen(peer, envelope)) return;
         await terminalStreams.handleInput(peer, envelope, terminalTargetFor(peer, envelope, projectScope));
       });
       peer.terminalInputQueue = work.catch((error) => {
@@ -8882,7 +8885,7 @@ export function createSyncHostService(args: SyncHostServiceArgs) {
       if (terminalTarget) {
         if (envelope.type === "terminal_input") {
           args.onRemoteUse?.("terminal_input");
-          if (terminalInputFrozen()) return;
+          if (terminalInputFrozen(peer, envelope)) return;
           await terminalStreams.handleInput(peer, envelope, terminalTarget);
         } else {
           await terminalStreams.handleEnvelope(peer, envelope, terminalTarget, lifecycleGeneration, signal);
@@ -9073,7 +9076,7 @@ export function createSyncHostService(args: SyncHostServiceArgs) {
       }
       case "terminal_input": {
         args.onRemoteUse?.("terminal_input");
-        if (terminalInputFrozen()) break;
+        if (terminalInputFrozen(peer, envelope)) break;
         await terminalStreams.handleInput(peer, envelope, { kind: "hosted" });
         break;
       }

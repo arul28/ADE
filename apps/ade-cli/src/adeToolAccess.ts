@@ -28,6 +28,10 @@ export const READ_ONLY_ADE_TOOLS: ReadonlySet<string> = new Set([
   "get_cto_state",
   "readHistory",
   "searchMemory",
+  // Pins an archived note back into the CTO's notes: a small memory write the server runs
+  // like a read. Listed here so an agent on another machine that calls it again and again
+  // never keeps this computer awake, and the idle sleep's freeze does not refuse it.
+  "recallNote",
   "listChats",
   "getChatStatus",
   "readChatTranscript",
@@ -46,7 +50,6 @@ export const READ_ONLY_ADE_TOOLS: ReadonlySet<string> = new Set([
 export const MUTATION_ADE_TOOLS: ReadonlySet<string> = new Set([
   "remember",
   "forget",
-  "recallNote",
   "replyNow",
   "noReply",
   "react",

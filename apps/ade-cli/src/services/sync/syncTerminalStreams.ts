@@ -10,6 +10,7 @@ import type {
   SyncTerminalDataPayload,
   SyncTerminalExitPayload,
   SyncTerminalHistoryResponsePayload,
+  SyncTerminalInputAckErrorCode,
   SyncTerminalInputAckPayload,
   SyncTerminalInputPayload,
   SyncTerminalSnapshotPayload,
@@ -878,6 +879,29 @@ export function createSyncTerminalStreams<P extends SyncTerminalStreamPeer>(ctx:
         default:
           return;
       }
+    },
+
+    /**
+     * Refuses a `terminal_input` before it reaches the PTY (a DAEX Cloud
+     * computer going to sleep): a failed ACK the client shows. False when the
+     * client sent no input id, so it takes no ACK.
+     */
+    refuseInput(
+      peer: P,
+      envelope: ParsedSyncEnvelope,
+      code: Exclude<SyncTerminalInputAckErrorCode, "not_subscribed">,
+      message: string,
+    ): boolean {
+      const payload = envelope.payload as Partial<SyncTerminalInputPayload> | null;
+      const inputId = normalizeTerminalInputId(payload?.inputId);
+      if (!inputId) return false;
+      return ctx.sendRequired(peer, "terminal_input_ack", {
+        sessionId: toOptionalString(payload?.sessionId),
+        inputId,
+        ok: false,
+        duplicate: false,
+        error: { code, message, retryable: false },
+      } satisfies SyncTerminalInputAckPayload, envelope.requestId);
     },
 
     /**

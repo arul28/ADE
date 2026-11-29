@@ -1123,7 +1123,8 @@ export function createSyncTunnelClientService(args: SyncTunnelClientArgs): SyncT
         reconnectAfterAttempt = true;
         return;
       }
-      if (stopped || !accountSignedIn() || control) return;
+      // Paused for the idle sleep while the claim was out: no socket until the freeze lifts.
+      if (stopped || pausedForSleep != null || !accountSignedIn() || control) return;
 
       const negotiationKey = `${relayHttpUrl().replace(/\/+$/, "")}:${id.machineKey}`;
       if (transportNegotiationKey !== negotiationKey) {
@@ -1190,7 +1191,7 @@ export function createSyncTunnelClientService(args: SyncTunnelClientArgs): SyncT
       });
 
       socket.on("open", () => {
-        if (stopped || !accountSignedIn() || control !== socket) {
+        if (stopped || pausedForSleep != null || !accountSignedIn() || control !== socket) {
           try {
             socket.close(1000, "account lease unavailable");
           } catch {

@@ -31528,6 +31528,17 @@ async function runServe(
           if (!client) throw new Error(`no ${BRAND.CLOUD_NAME} access`);
           await client.requestIdleSleep(instanceId, { backupReportId: extras?.backupReportId ?? null });
         },
+        // Past the freeze's limit after the server's yes: the sleep failed only when the
+        // server reads this computer running again. A Mac reads "stopped" from the 200 on,
+        // whether NoMac still saves its drive (mac.state "stopping") or ended it; a failed
+        // stop reads status and mac.state "running" again, the same session.
+        readSleepState: async () => {
+          const client = await (await getCloudBrainAccess()).client();
+          if (!client || !cloudInstanceId) throw new Error(`no ${BRAND.CLOUD_NAME} access`);
+          const instance = await client.getInstance(cloudInstanceId) as { status?: unknown; mac?: { state?: unknown } | null };
+          const running = instance.status === "running" && (!isAdeCloudMac() || instance.mac?.state === "running");
+          return running ? "running" : "sleeping";
+        },
         // A DAEX Cloud Mac's drive has one size: it never grows.
         growDiskIfNeeded: async (stillIdle) => (isAdeCloudMac() ? false : await cloudDiskGrower?.growIfNeeded(stillIdle) ?? false),
         diskGrowDueNow: () => (isAdeCloudMac() ? false : cloudDiskGrower?.growDueNow() ?? false),
@@ -33538,23 +33549,30 @@ async function runServe(
     if (!peerDeviceId || !cloudKeepAwake) return handler;
     const keepAwake = cloudKeepAwake;
     return Object.assign(async (request: Parameters<JsonRpcHandler>[0]) => {
-      const useKind = request.method === "ade/actions/call" ? remoteUseKind(request.params) : null;
+      // A personal chat's turn or terminal (`personalChats.call`) is work by the same rule (`cloudRemoteUseKind`).
+      const useKind = request.method === "ade/actions/call"
+        ? remoteUseKind(request.params)
+        : request.method === "personalChats.call" && isRecord(request.params) && cloudKeepAwakeModule
+          ? cloudKeepAwakeModule.cloudRemoteUseKind("personalChats", asString(request.params.action), request.params.args)
+          : null;
       // Typing counts only within the keep-awake's guard (`noteTyping`); past
       // it, a keystroke is not work: no hold, no use reported to the server.
       const remoteWork = useKind === "work" || (useKind === "typing" && keepAwake.noteTyping());
       const toolWrite = !remoteWork && request.method === "ade/actions/call" ? toolWriteName(request.params) : null;
+      // Noted before the door below: during the idle sleep's last look, before its ask, the use
+      // ends the freeze at once (`cloudKeepAwake.ts`), so this work goes ahead and the computer
+      // stays awake. A chat's own cleanup at its turn's end is not use.
+      if (useKind === "work" || (toolWrite && !CLEANUP_ADE_TOOLS.has(toolWrite))) void keepAwake.noteUse();
       if (remoteWork || toolWrite) {
-        // The server deletes this computer next, or it goes to sleep (`cloudDeleteFreeze.ts`): work
-        // that came now would be lost with it, or land after the save it rests with. Refused before
-        // the handler and before `noteUse`. A sleep's refusal is coded (`computer_sleeping`), so the
-        // sender's DAEX queues a send on the account or wakes the computer for a launch.
+        // The server deletes this computer next, or it goes to sleep and asked for it already
+        // (`cloudDeleteFreeze.ts`): work that came now would be lost with it, or land after the
+        // save it rests with. Refused before the handler. A sleep's refusal is coded
+        // (`computer_sleeping`), so the sender's DAEX queues a send on the account or wakes the
+        // computer for a launch.
         const frozen = cloudFreezeRefusal();
         if (frozen?.code) throw new JsonRpcError(JsonRpcErrorCode.policyDenied, encodeCodedErrorMessage(frozen.code, frozen.message), { code: frozen.code });
         if (frozen) throw new JsonRpcError(JsonRpcErrorCode.policyDenied, frozen.message);
       }
-      // Noted before it runs, so the idle sleep's last look (`cloudKeepAwake.ts`) sees a write that came before its freeze.
-      // A chat's own cleanup at its turn's end is not use.
-      if (toolWrite && !CLEANUP_ADE_TOOLS.has(toolWrite)) void keepAwake.noteUse();
       if (remoteWork) {
         // A move of this computer holds it (`cloudMoveMark.ts`): the turn this send
         // would start is cut. Refused with its code, so the sender's ADE sends a
@@ -33563,7 +33581,6 @@ async function runServe(
         // shows the sentence and keeps the text.
         const moving = isRemoteTurnStart(request.params) ? cloudMoveSendRefusal(layout.adeDir) : null;
         if (moving) throw new JsonRpcError(JsonRpcErrorCode.policyDenied, encodeCodedErrorMessage(moving.code, moving.message), { code: moving.code });
-        if (useKind === "work") void keepAwake.noteUse();
         // The server's idle cleanup may be saving this computer for its delete
         // (`/use`, cloudComputerRest.ts): once the delete started, the work is refused.
         // Typing is refused then too, but never reported: it is not use.
