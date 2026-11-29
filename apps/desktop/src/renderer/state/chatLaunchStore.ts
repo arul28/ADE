@@ -61,6 +61,13 @@ export type ChatLaunchEntry = {
    * its chat (`noteChatLaunchSourceRead`). Two of them end the bridge.
    */
   unlistedReads: number;
+  /**
+   * Set while this window waits for a DAEX Cloud computer that refused the
+   * start because it was going to sleep (`startAfterCloudWake`): the card's
+   * status line ("Waking …"). Cancel then stops the wait here, without asking
+   * the sleeping computer.
+   */
+  waitingForWake?: string | null;
 };
 
 type ChatLaunchState = {
@@ -443,6 +450,15 @@ export function markChatLaunchStartFailed(launchId: string, error: unknown): voi
         },
       },
     };
+  });
+}
+
+/** Shows (or clears, with null) the wait for a sleeping DAEX Cloud computer on the launch's card. */
+export function setChatLaunchWakeWait(launchId: string, text: string | null): void {
+  setEntries((entries) => {
+    const current = entries[launchId];
+    if (!current || (current.waitingForWake ?? null) === text) return null;
+    return { ...entries, [launchId]: { ...current, waitingForWake: text } };
   });
 }
 
@@ -993,7 +1009,8 @@ export function useChatLaunchQueuedState(sessionId: string | null | undefined): 
 /** The launch's one-line status ("Checking out files · 62%"); re-renders only when the text changes. */
 export function useChatLaunchStatusLine(launchId: string | null | undefined): string | null {
   return useStore(chatLaunchStore, (state) => {
-    const snapshot = launchId ? state.entries[launchId]?.snapshot : undefined;
-    return snapshot ? chatLaunchStatusLine(snapshot) : null;
+    const entry = launchId ? state.entries[launchId] : undefined;
+    if (entry?.waitingForWake && entry.snapshot.phase === "running") return entry.waitingForWake;
+    return entry ? chatLaunchStatusLine(entry.snapshot) : null;
   });
 }

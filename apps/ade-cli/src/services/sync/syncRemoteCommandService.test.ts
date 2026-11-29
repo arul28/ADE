@@ -183,6 +183,7 @@ describe("createSyncRemoteCommandService", () => {
       laneEnvironmentService: recorder("laneEnvironment"),
       gitService: recorder("git"),
       ptyService: recorder("pty") as Record<string, unknown>,
+      personalChatScope: recorder("personalChats") as never,
     }).service;
 
     it.each([
@@ -198,6 +199,9 @@ describe("createSyncRemoteCommandService", () => {
       ["text for a terminal", "work.sendToSession", { sessionId: "pty-1", text: "ls\n" }],
       ["a file written", "files.writeTextAtomic", { path: "a.txt", text: "x" }],
       ["a commit", "git.commit", { laneId: "lane-1", message: "m" }],
+      ["a personal chat's turn", "personalChats.send", { sessionId: "personal-1", text: "hi" }],
+      ["a personal chat's delete", "personalChats.delete", { sessionId: "personal-1" }],
+      ["a personal chat's interrupt", "personalChats.interrupt", { sessionId: "personal-1" }],
     ])("refuses %s (%s) with computer_sleeping before it changes anything", async (_name, action, args) => {
       calls.length = 0;
       const service = frozenService();

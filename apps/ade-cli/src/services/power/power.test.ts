@@ -1142,6 +1142,7 @@ describe("cloud idle sleep freeze", () => {
     duringSave?: (keepAwake: ReturnType<typeof createCloudKeepAwake>) => void;
     duringLastLook?: (keepAwake: ReturnType<typeof createCloudKeepAwake>) => void;
     readSleepState?: () => Promise<"running" | "sleeping">;
+    reportUse?: (lastWorkAt: number | null) => void;
   } = {}) {
     let clock = 1_000_000;
     const events: string[] = [];
@@ -1174,6 +1175,7 @@ describe("cloud idle sleep freeze", () => {
         resume: (reason) => events.push(`relay resume ${reason}`),
       },
       onWoke: () => events.push(`woke frozen=${holds()}`),
+      ...(options.reportUse ? { reportUse: async (lastWorkAt: number | null) => options.reportUse!(lastWorkAt) } : {}),
       ...(options.readSleepState ? { readSleepState: async () => { events.push("server read"); return await options.readSleepState!(); } } : {}),
       logger: { info: (event) => events.push(event), warn: (event) => events.push(event) },
     });
@@ -1283,6 +1285,35 @@ describe("cloud idle sleep freeze", () => {
     }
   });
 
+  it("does not count work the door refuses after the ask as use: no follow-up check (no ping into the sleep), no work reported", async () => {
+    const reported: Array<number | null> = [];
+    let keepAwakeRef: ReturnType<typeof createCloudKeepAwake> | null = null;
+    const computer = idleComputer({
+      reportUse: (lastWorkAt) => reported.push(lastWorkAt),
+      ask: async () => {
+        // A keystroke from the phone, refused at the door, then the server says no.
+        void keepAwakeRef?.noteUse();
+        throw Object.assign(new Error("This computer just got work, so it stays awake for now."), { code: "computer_busy" });
+      },
+    });
+    keepAwakeRef = computer.keepAwake;
+    try {
+      await computer.reachIdleStep();
+      // The ask's check ran its last look once; nothing checked again for the refused keystroke.
+      expect(computer.steps().filter((step) => step.startsWith("look"))).toEqual(["look frozen=true"]);
+      // The next idle stretch reports no work since the brain started.
+      for (let i = 0; i < 4; i += 1) {
+        computer.sleepFor(0);
+        await computer.passAwake(minute);
+        await computer.keepAwake.tick();
+      }
+      expect(reported.length).toBeGreaterThan(1);
+      expect(reported.every((lastWorkAt) => lastWorkAt == null)).toBe(true);
+    } finally {
+      computer.keepAwake.dispose();
+    }
+  });
+
   it("lifts the freeze at once when the server refuses the ask, opens the relay link and counts a wake", async () => {
     const computer = idleComputer({
       ask: async () => {
@@ -1346,18 +1377,41 @@ describe("cloud idle sleep freeze", () => {
   it.each([
     ["a wake 5 s after the sleep", 5_000],
     ["a wake half an hour after it", 30 * minute],
-  ])("lifts the freeze at %s within a few seconds, and counts the wake once", async (_name, asleepMs) => {
-    const computer = idleComputer({ readSleepState: async () => "sleeping" });
+  ])("lifts the freeze at %s within a few seconds, once the server reads it running, and counts the wake once", async (_name, asleepMs) => {
+    let state: "running" | "sleeping" = "sleeping";
+    const computer = idleComputer({ readSleepState: async () => state });
     try {
       await computer.reachIdleStep();
       await computer.passAwake(4_000);
-      // Asleep: the monotonic clock (the timers) stops, the wall clock moves on.
+      // Asleep: the monotonic clock (the timers) stops, the wall clock moves on; woken, it runs.
       computer.sleepFor(asleepMs);
+      state = "running";
       await computer.passAwake(2_000);
       expect(computer.holds()).toBe(false);
       expect(computer.steps().slice(-2)).toEqual(["relay resume woke", "woke frozen=false"]);
       await computer.keepAwake.tick();
       expect(computer.steps().filter((step) => step.startsWith("woke"))).toHaveLength(1);
+    } finally {
+      computer.keepAwake.dispose();
+    }
+  });
+
+  it.each([
+    ["10 s", 10_000],
+    // Past the minute check's own gap rule, which then defers to the watch.
+    ["5 minutes", 5 * minute],
+  ])("holds the freeze through a %s step of the wall clock with no sleep (a time correction): the server still reads the sleep coming", async (_name, stepMs) => {
+    const computer = idleComputer({ readSleepState: async () => "sleeping" });
+    try {
+      await computer.reachIdleStep();
+      await computer.passAwake(4_000);
+      computer.sleepFor(stepMs);
+      await computer.keepAwake.tick();
+      await computer.passAwake(4_000);
+      expect(computer.steps()).toContain("server read");
+      expect(computer.events).toContain("cloud.idle_sleep_clock_step");
+      expect(computer.holds()).toBe(true);
+      expect(computer.steps().some((step) => step.startsWith("relay resume"))).toBe(false);
     } finally {
       computer.keepAwake.dispose();
     }

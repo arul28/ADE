@@ -28,7 +28,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { isAdeCloudComputer, isAdeCloudMac } from "../../../../desktop/src/main/services/adeCloud/cloudComputerRules";
 import { adeActionAccess, isBackgroundAdeWrite } from "../../../../desktop/src/shared/adeActionAccess";
-import { freezeCloudComputerForIdleSleep, liftCloudIdleSleepFreeze } from "./cloudDeleteFreeze";
+import { cloudFreezeRefusal, freezeCloudComputerForIdleSleep, liftCloudIdleSleepFreeze } from "./cloudDeleteFreeze";
 
 /** One ping a minute: a 5-minute timeout (the provider's shortest) survives four missed pings. */
 export const CLOUD_KEEP_AWAKE_INTERVAL_MS = 60_000;
@@ -85,7 +85,9 @@ export const CLOUD_MAC_IDLE_STOP_FREEZE_LIMIT_MS = 5 * 60_000;
  * While frozen, a look every few seconds. The monotonic clock stops while
  * the computer sleeps and the wall clock does not: the wall clock running
  * ahead of the monotonic one by more than {@link FREEZE_WAKE_DRIFT_MS} is
- * the wake. A long stall of the event loop moves both, so it is not.
+ * a wake, or a step of the wall clock (a time correction), so the server
+ * says which (`readSleepState`). A long stall of the event loop moves both
+ * clocks, so it is neither.
  */
 const FREEZE_WATCH_MS = 2_000;
 const FREEZE_WAKE_DRIFT_MS = 2_000;
@@ -137,7 +139,23 @@ export type CloudBusyFacts = {
   holds: string[];
 };
 
-/** A person's personal-chat actions that start, steer or answer a turn, or run its terminal. */
+/**
+ * Personal-chat actions that change nothing (reads, a terminal's size) or are
+ * the chat's own agent reporting its row: every other action is a write the
+ * idle sleep's freeze refuses (`isPersonalChatWrite`), as the chat domain's are.
+ */
+const PERSONAL_CHAT_PASS: ReadonlySet<string> = new Set([
+  "list", "getSummary", "read", "pendingInputs", "models", "modelCatalog", "slashCommands",
+  "getEventHistory", "getEventHistoryPage", "getImageDataUrl", "streamEvents", "terminalResize",
+  "setSessionActivity", "setSessionStatusNote", "requestSessionAttention", "clearAsk",
+]);
+
+/** A personal-chat action that changes something (a delete, a rename, an archive, an interrupt, a turn): behind the freeze's door. */
+export function isPersonalChatWrite(action: string | null | undefined): boolean {
+  return Boolean(action) && !PERSONAL_CHAT_PASS.has(action!);
+}
+
+/** Of those, a person's actions that start, steer or answer a turn, or run its terminal: use. */
 const PERSONAL_CHAT_WORK: ReadonlySet<string> = new Set([
   "create", "send", "steer", "editSteer", "moveSteer", "dispatchSteer", "respondToInput", "approve",
   "rerunLastTurn", "recoverTurn", "resumeUsageLimitNow", "continueUsageLimitOnAlternate",
@@ -451,6 +469,8 @@ export function createCloudKeepAwake(options: CloudKeepAwakeOptions): CloudKeepA
     /** When the server may be asked again, and whether a read is in flight. */
     nextReadAt: number;
     reading: boolean;
+    /** The clocks drifted (a wake, or a step of the wall clock): the server confirms which before the freeze lifts. */
+    driftSeen: boolean;
   } | null = null;
   const freezeLimitMs = onMac ? CLOUD_MAC_IDLE_STOP_FREEZE_LIMIT_MS : CLOUD_IDLE_SLEEP_FREEZE_LIMIT_MS;
 
@@ -501,31 +521,35 @@ export function createCloudKeepAwake(options: CloudKeepAwakeOptions): CloudKeepA
   };
 
   /**
-   * Past the limit after the server's yes, and still awake: the server says
-   * whether the sleep failed (lift) or is still under way (hold, and ask again).
+   * Asks the server whether this computer runs (`readSleepState`). Past the
+   * limit after its yes: running means the sleep failed (lift), sleeping means
+   * it is still coming (hold, and ask again). After a drift of the clocks:
+   * running means it woke (lift), sleeping means the wall clock only stepped
+   * (a time correction) and the sleep is still coming (hold).
    */
-  const askIfSleepFailed = (current: NonNullable<typeof freeze>): void => {
-    if (!options.readSleepState) {
-      endFreeze("did_not_sleep");
-      return;
-    }
-    if (current.reading || current.awakeMs < current.nextReadAt) return;
+  const askServer = (current: NonNullable<typeof freeze>, why: "limit" | "drift"): void => {
+    if (current.reading) return;
     current.reading = true;
-    current.nextReadAt = current.awakeMs + FREEZE_RECHECK_MS;
+    if (why === "limit") current.nextReadAt = current.awakeMs + FREEZE_RECHECK_MS;
     // The door's wall-clock backstop must not open it while the answer is out or the sleep is coming.
     freezeCloudComputerForIdleSleep(now(), FREEZE_RECHECK_MS + FREEZE_BACKSTOP_SLACK_MS);
-    void options.readSleepState().then(
+    void options.readSleepState!().then(
       (state) => {
         if (freeze !== current) return;
         if (state === "running") {
-          endFreeze("did_not_sleep");
+          endFreeze(why === "drift" ? "woke" : "did_not_sleep");
+          return;
+        }
+        if (why === "drift") {
+          current.driftSeen = false;
+          options.logger?.info("cloud.idle_sleep_clock_step", { awakeMs: current.awakeMs });
           return;
         }
         options.logger?.info("cloud.idle_sleep_still_coming", { awakeMs: current.awakeMs });
       },
       (error: unknown) => {
         if (freeze !== current) return;
-        options.logger?.warn("cloud.idle_sleep_state_read_failed", { error: error instanceof Error ? error.message : String(error) });
+        options.logger?.warn("cloud.idle_sleep_state_read_failed", { why, error: error instanceof Error ? error.message : String(error) });
       },
     ).finally(() => {
       current.reading = false;
@@ -533,9 +557,11 @@ export function createCloudKeepAwake(options: CloudKeepAwakeOptions): CloudKeepA
   };
 
   /**
-   * From the ask on: the wake (the wall clock running ahead of the monotonic
-   * one) ends the freeze. Time awake past the limit asks the server, once the
-   * ask was answered: an open ask ends in its own answer or timeout.
+   * From the ask on: the wall clock running ahead of the monotonic one (which
+   * stops while the computer sleeps) is a wake, confirmed by the server, as a
+   * step of the wall clock alone would read the same. Time awake past the
+   * limit asks the server once the ask was answered: an open ask ends in its
+   * own answer or timeout. Without a server read, each lifts at once.
    */
   const watchFreeze = (): void => {
     const current = freeze;
@@ -551,12 +577,26 @@ export function createCloudKeepAwake(options: CloudKeepAwakeOptions): CloudKeepA
       const drift = (at - current.lastLookAt) - awakeStep;
       current.lastLookAt = at;
       current.lastLookMono = mono;
+      current.awakeMs += awakeStep;
       if (drift > FREEZE_WAKE_DRIFT_MS) {
-        endFreeze("woke");
+        options.logger?.info("cloud.idle_sleep_clock_drift", { wallStepMs: awakeStep + drift, monoStepMs: awakeStep });
+        if (!options.readSleepState) {
+          endFreeze("woke");
+          return;
+        }
+        current.driftSeen = true;
+      }
+      // A drift is asked about at every look until the server answers.
+      if (current.driftSeen) {
+        askServer(current, "drift");
         return;
       }
-      current.awakeMs += awakeStep;
-      if (current.answered && current.awakeMs >= freezeLimitMs) askIfSleepFailed(current);
+      if (!current.answered || current.awakeMs < freezeLimitMs) return;
+      if (!options.readSleepState) {
+        endFreeze("did_not_sleep");
+        return;
+      }
+      if (current.awakeMs >= current.nextReadAt) askServer(current, "limit");
     }, FREEZE_WATCH_MS);
     current.watch.unref?.();
   };
@@ -715,7 +755,7 @@ export function createCloudKeepAwake(options: CloudKeepAwakeOptions): CloudKeepA
       // runs). Someone's work during the look ends the freeze at once
       // (`useEndsFreezeBeforeAsk`) and goes ahead; from the ask on, work is
       // refused at the door with `computer_sleeping`, before it changes anything.
-      freeze = { askedAt: null, answered: false, relayPaused: false, watch: null, lastLookAt: now(), lastLookMono: monotonicNow(), awakeMs: 0, nextReadAt: freezeLimitMs, reading: false };
+      freeze = { askedAt: null, answered: false, relayPaused: false, watch: null, lastLookAt: now(), lastLookMono: monotonicNow(), awakeMs: 0, nextReadAt: freezeLimitMs, reading: false, driftSeen: false };
       freezeCloudComputerForIdleSleep(now(), Math.max(freezeLimitMs, FREEZE_ASK_TIMEOUT_MS) + FREEZE_BACKSTOP_SLACK_MS);
       // Busy is read again too: work that started during the save may not be in it.
       // A timer that changed during the save (a project done opening) is
@@ -742,7 +782,6 @@ export function createCloudKeepAwake(options: CloudKeepAwakeOptions): CloudKeepA
       // Answered and still awake past the limit: the watch asks the server before it lifts.
       if (asked && freeze === asked) {
         asked.answered = true;
-        if (asked.awakeMs >= freezeLimitMs) askIfSleepFailed(asked);
       }
       options.logger?.info("cloud.idle_sleep_requested", { idleMs: at - lastBusyAt });
     } catch (error) {
@@ -850,7 +889,8 @@ export function createCloudKeepAwake(options: CloudKeepAwakeOptions): CloudKeepA
       // (on a Mac, the stop) is still coming: only a gap is a wake. It ends
       // the freeze, if its watch has not seen the wake yet.
       if (freeze) {
-        if (gapWake) endFreeze("woke");
+        // From the ask on, the freeze's watch reads the clocks and asks the server (a step of the wall clock reads the same).
+        if (gapWake && !(freeze.watch && options.readSleepState)) endFreeze("woke");
       } else if (askedToSleep || gapWake) {
         // A wake: messages queued while it slept go now (`cloudChatMessageQueue.ts`).
         woke(at);
@@ -915,9 +955,12 @@ export function createCloudKeepAwake(options: CloudKeepAwakeOptions): CloudKeepA
     },
     async noteUse() {
       if (!enabled) return;
-      usedSinceTick = true;
       // Synchronous, before the first await: the caller's door runs next.
       useEndsFreezeBeforeAsk();
+      // Past the ask (or under a delete's or the person's Sleep freeze) the door refuses this
+      // work: refused work is not use. No idle clock, no use report, no ping into the sleep.
+      if (freeze || cloudFreezeRefusal(now())) return;
+      usedSinceTick = true;
       workedSinceTick = true;
       lastBusyAt = now();
       lastWorkAt = lastBusyAt;
@@ -933,8 +976,10 @@ export function createCloudKeepAwake(options: CloudKeepAwakeOptions): CloudKeepA
       // `reportUse` (the server's idle cleanup) counts only real work.
       // The next check (at most a minute away) pings: a machine is never idle
       // past three minutes awake, well inside the provider's five.
-      usedSinceTick = true;
       useEndsFreezeBeforeAsk();
+      // Refused by the freeze: not use (see `noteUse`).
+      if (freeze || cloudFreezeRefusal(at)) return false;
+      usedSinceTick = true;
       lastBusyAt = at;
       lastUseAt = at;
       return true;

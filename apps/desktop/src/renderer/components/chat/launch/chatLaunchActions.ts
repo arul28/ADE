@@ -11,6 +11,7 @@ import {
   removeChatLaunch,
   removeOptimisticQueuedMessage,
   resetChatLaunchStartFailure,
+  setChatLaunchWakeWait,
 } from "../../../state/chatLaunchStore";
 import {
   isUnavailableOnConnectedHostMessage,
@@ -100,6 +101,7 @@ const SLEEPING_LAUNCH_WAIT_MS = Math.max(CLOUD_WAKE_WAIT_MS, 5 * 60_000);
  * another window's start never makes a second chat or lane.
  */
 async function startAfterCloudWake(
+  launchId: string,
   record: ChatLaunchLocalRecord,
   api: NonNullable<typeof window.ade.chatLaunch>,
   firstError: unknown,
@@ -112,28 +114,39 @@ async function startAfterCloudWake(
   const pin = record.pin;
   const machineKey = isCloudPin(pin) ? cloudConnectionMachineKey(pin.targetId) : null;
   if (!isCloudPin(pin) || !machineKey) throw firstError;
-  showToast({ title: `Waking ${pin.runtimeName || BRAND.CLOUD_NAME}…`, message: "It was going to sleep. The launch starts once it is awake.", tone: "info" });
+  const name = pin.runtimeName || BRAND.CLOUD_NAME;
+  showToast({ title: `Waking ${name}…`, message: "It was going to sleep. The launch starts once it is awake. Cancel the launch to stop waiting.", tone: "info" });
+  // The card says so too, and its Cancel stops this wait (`cancelChatLaunch`).
+  setChatLaunchWakeWait(launchId, `Waking ${name}…`);
+  const cancelled = (): boolean => {
+    const entry = getChatLaunchEntry(launchId);
+    return !entry || entry.snapshot.phase === "cancelled";
+  };
   const deadline = Date.now() + SLEEPING_LAUNCH_WAIT_MS;
   let lastError = firstError;
-  while (Date.now() < deadline) {
-    await new Promise((resolve) => setTimeout(resolve, SLEEPING_LAUNCH_RETRY_MS));
-    let woken: OpenProjectBinding | null;
-    try {
-      woken = (await projectPinOnMachine(machineKey, { projectId: pin.projectId, rootPath: pin.rootPath, originUrl: pin.gitOriginUrl ?? null })).pin;
-    } catch (error) {
-      // Still going to sleep, or waking: the link is closed meanwhile.
-      lastError = error;
-      continue;
+  try {
+    while (Date.now() < deadline) {
+      await new Promise((resolve) => setTimeout(resolve, SLEEPING_LAUNCH_RETRY_MS));
+      if (cancelled()) throw new Error("The launch was cancelled.");
+      let woken: OpenProjectBinding | null;
+      try {
+        woken = (await projectPinOnMachine(machineKey, { projectId: pin.projectId, rootPath: pin.rootPath, originUrl: pin.gitOriginUrl ?? null })).pin;
+      } catch (error) {
+        // Still going to sleep, or waking: the link is closed meanwhile.
+        lastError = error;
+        continue;
+      }
+      if (!woken) throw firstError;
+      try {
+        return await api.start(record.args, woken);
+      } catch (error) {
+        if (!refusedForSleep(error)) throw error;
+        lastError = error;
+      }
     }
-    if (!woken) throw firstError;
-    try {
-      return await api.start(record.args, woken);
-    } catch (error) {
-      if (!refusedForSleep(error)) throw error;
-      lastError = error;
-    }
+  } finally {
+    setChatLaunchWakeWait(launchId, null);
   }
-  const name = pin.runtimeName || BRAND.CLOUD_NAME;
   const reason = lastError instanceof Error && lastError.message && !refusedForSleep(lastError) ? ` (${lastError.message})` : "";
   throw new Error(`${name} went to sleep before this launch could start, and it is not awake yet${reason}. Nothing was started. Retry once it is awake.`);
 }
@@ -172,7 +185,7 @@ export function startChatLaunch(
   }
   return Promise.resolve(request)
     // Refused by a computer going to sleep: the launch waits for its wake, it does not fail.
-    .catch((error: unknown) => (refusedForSleep(error) ? startAfterCloudWake(record, api, error) : Promise.reject(error)))
+    .catch((error: unknown) => (refusedForSleep(error) ? startAfterCloudWake(launchId, record, api, error) : Promise.reject(error)))
     .then(
       (snapshot): StartChatLaunchOutcome => {
         applyResult(launchId, snapshot);
@@ -237,7 +250,8 @@ export async function cancelChatLaunch(launchId: string, options: { restorePromp
   if (restore) queueChatLaunchDraftRestore(restore);
   const closeTab = () => announceChatLaunchClosed(closedNoticeFor(snapshot), restore);
   try {
-    if (!entry.hostSeen && entry.startError != null) {
+    // Waiting here for a sleeping DAEX Cloud computer (`startAfterCloudWake`): the host never took it either.
+    if (!entry.hostSeen && (entry.startError != null || entry.waitingForWake)) {
       // The host never accepted it. Cancel anyway in case a timed-out start did
       // land, but never let that block removing the card.
       if (entry.binding) void window.ade?.chatLaunch?.cancel({ launchId }, entry.binding).catch(() => undefined);

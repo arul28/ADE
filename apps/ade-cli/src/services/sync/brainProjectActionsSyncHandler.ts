@@ -918,7 +918,7 @@ export function createBrainProjectActionsSyncHandler(
   const terminalInputFrozen = (peer: BrainPeerState, envelope: ReturnType<typeof parseSyncEnvelope>): boolean => {
     const frozen = cloudFreezeRefusal();
     if (!frozen) return false;
-    const answered = terminalStreams.refuseInput(peer, envelope, "computer_sleeping", frozen.message);
+    const answered = terminalStreams.refuseInput(peer, envelope, frozen.code ? "computer_sleeping" : "computer_deleting", frozen.message);
     args.logger.info("sync_brain.terminal_input_frozen", { answered });
     return true;
   };

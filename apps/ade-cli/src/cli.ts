@@ -33557,13 +33557,17 @@ async function runServe(
           : null;
       // Typing counts only within the keep-awake's guard (`noteTyping`); past
       // it, a keystroke is not work: no hold, no use reported to the server.
-      const remoteWork = useKind === "work" || (useKind === "typing" && keepAwake.noteTyping());
+      // Under a freeze `noteTyping` counts nothing (refused work is not use), and the keystroke still meets the door.
+      const remoteWork = useKind === "work" || (useKind === "typing" && (keepAwake.noteTyping() || cloudFreezeRefusal() != null));
       const toolWrite = !remoteWork && request.method === "ade/actions/call" ? toolWriteName(request.params) : null;
+      // A personal chat's other writes (a delete, a rename, an interrupt) are no use, and still meet the door.
+      const personalWrite = !remoteWork && request.method === "personalChats.call" && isRecord(request.params)
+        && cloudKeepAwakeModule?.isPersonalChatWrite(asString(request.params.action)) === true;
       // Noted before the door below: during the idle sleep's last look, before its ask, the use
       // ends the freeze at once (`cloudKeepAwake.ts`), so this work goes ahead and the computer
       // stays awake. A chat's own cleanup at its turn's end is not use.
       if (useKind === "work" || (toolWrite && !CLEANUP_ADE_TOOLS.has(toolWrite))) void keepAwake.noteUse();
-      if (remoteWork || toolWrite) {
+      if (remoteWork || toolWrite || personalWrite) {
         // The server deletes this computer next, or it goes to sleep and asked for it already
         // (`cloudDeleteFreeze.ts`): work that came now would be lost with it, or land after the
         // save it rests with. Refused before the handler. A sleep's refusal is coded

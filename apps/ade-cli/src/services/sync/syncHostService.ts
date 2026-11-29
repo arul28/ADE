@@ -7635,7 +7635,7 @@ export function createSyncHostService(args: SyncHostServiceArgs) {
   function terminalInputFrozen(peer: PeerState, envelope: ParsedSyncEnvelope): boolean {
     const frozen = cloudFreezeRefusal();
     if (!frozen) return false;
-    const answered = terminalStreams.refuseInput(peer, envelope, "computer_sleeping", frozen.message);
+    const answered = terminalStreams.refuseInput(peer, envelope, frozen.code ? "computer_sleeping" : "computer_deleting", frozen.message);
     args.logger.info("sync_host.terminal_input_frozen", { answered });
     return true;
   }

@@ -33,7 +33,7 @@ import { CLOUD_COMPUTER_MOVING_CODE, CLOUD_COMPUTER_MOVING_SENTENCE } from "../.
 import { isAdeCloudComputer } from "../../../../desktop/src/main/services/adeCloud/cloudComputerRules";
 import { codedError, isCodedError } from "../../../../desktop/src/shared/codedError";
 import { markExpected } from "../../../../desktop/src/shared/expectedError";
-import { cloudRemoteUseKind } from "./cloudKeepAwake";
+import { cloudRemoteUseKind, isPersonalChatWrite } from "./cloudKeepAwake";
 
 const isObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
@@ -115,6 +115,8 @@ const SYNC_MACHINE_WORK: ReadonlySet<string> = new Set([
  */
 export function isSyncMachineWork(action: string, args: unknown): boolean {
   if (isSyncTurnStart(action, args) || SYNC_MACHINE_WORK.has(action)) return true;
+  // Every personal-chat write, not only the ones that count as use.
+  if (action.startsWith("personalChats.")) return isPersonalChatWrite(action.slice("personalChats.".length));
   const dot = action.indexOf(".");
   return dot > 0 && cloudRemoteUseKind(action.slice(0, dot), action.slice(dot + 1), args) === "work";
 }
