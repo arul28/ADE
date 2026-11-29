@@ -1,6 +1,7 @@
 import { BRAND } from "./brand";
-import type { CloudSavedChatList, CloudSavedChatsListArgs } from "./cloudSavedChats";
+import type { CloudSavedChatList, CloudSavedChatRow, CloudSavedChatsListArgs } from "./cloudSavedChats";
 import { AdeExpectedError } from "./expectedError";
+import { sameMachineKey } from "./machineAddress";
 
 /** A chat's saved copy on the account, enough to open it with its resting banner. */
 export type SavedChatCopy = {
@@ -27,6 +28,12 @@ export type SavedChatAccountRead = {
 
 export type SavedChatAccountReadDependencies = {
   listSavedChats(args: CloudSavedChatsListArgs): Promise<CloudSavedChatList | null>;
+  /**
+   * The chat itself (one part of its transcript), which follows a move: a
+   * chat continued on a new computer answers under its new machine key.
+   * Null when it isn't saved or couldn't be read.
+   */
+  readSavedChat?(machineKey: string, chatId: string): Promise<CloudSavedChatRow | null>;
 };
 
 export type ComputerOwnReadDependencies = {
@@ -69,6 +76,12 @@ export async function readSavedChatAccount(
     }
     if (copy || !chatId || !list?.nextCursor) break;
     cursor = list.nextCursor;
+  }
+  // A chat continued on a new computer moved its saved copy to that
+  // computer's machine key, and the list under the old key no longer has it.
+  if (chatId && !copy && deps.readSavedChat) {
+    const row = await deps.readSavedChat(machineKey, chatId).catch(() => null);
+    if (row) copy = { machineKey: row.machineKey, chatId: row.chatId, laneId: row.laneId ?? null, projectKey: row.projectKey ?? null };
   }
   return { copy, computerDeleted: state === undefined ? null : state === "deleted", instanceId: newest?.instanceId ?? null };
 }
@@ -134,6 +147,9 @@ export async function openOnMachineOrSavedCopy(
   let read: SavedChatAccountRead | undefined;
   if (target.checkFirst && machineKey) {
     read = await readAccount();
+    // The chat moved to a new computer: it opens where it lives now, and
+    // nothing pairs with the computer it left.
+    if (read.copy && !sameMachineKey(read.copy.machineKey, machineKey)) return deps.openSavedChat(read.copy);
     if (read.computerDeleted === true) {
       if (read.copy) return deps.openSavedChat(read.copy);
       throw machineGone();
@@ -149,5 +165,54 @@ export async function openOnMachineOrSavedCopy(
     if (read.computerDeleted === null && machineKey
       && await deps.computerGone(machineKey, read.instanceId).catch(() => null) === true) throw machineGone();
     throw error;
+  }
+}
+
+/** A window an open takes to show its result in; `opened` when the open made it. */
+export type AttentionHostRef = { opened: boolean };
+
+export type AttentionHostDependencies<H extends AttentionHostRef> = {
+  /** An empty window to reuse, else a new one; null when none could be had. */
+  acquire(): Promise<H | null>;
+  alive(host: H): boolean;
+  /** Closes a window this open made and never used. */
+  close(host: H): void;
+  /** The failure, in the window the open took: its sentence and a Retry that stay until closed. */
+  showFailure(host: H, error: unknown): void;
+};
+
+/**
+ * Runs one open of another machine's chat with the windows it takes. A
+ * window it made and never used closes. When the open fails after it took a
+ * window, that window stays and says why, with a Retry: no window closes by
+ * itself on a failure, and the open resolves (the window has the sentence).
+ * With no window taken, the failure goes back to the caller.
+ */
+export async function openInAttentionHost<H extends AttentionHostRef>(
+  deps: AttentionHostDependencies<H>,
+  run: (hosts: { take(): Promise<H | null>; keepSpare(host: H): void }) => Promise<void>,
+): Promise<void> {
+  let spare: H | null = null;
+  let taken: H | null = null;
+  const take = async (): Promise<H | null> => {
+    const host = spare ?? await deps.acquire();
+    spare = null;
+    if (host) taken = host;
+    return host;
+  };
+  // A window the open made but could not use waits for the next step.
+  const keepSpare = (host: H) => {
+    if (host.opened) spare = host;
+  };
+  try {
+    await run({ take, keepSpare });
+  } catch (error) {
+    const host: H | null = taken;
+    if (!host || !deps.alive(host)) throw error;
+    if (spare === host) spare = null;
+    deps.showFailure(host, error);
+  } finally {
+    const unused: H | null = spare;
+    if (unused && deps.alive(unused)) deps.close(unused);
   }
 }

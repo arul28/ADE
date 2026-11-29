@@ -3,6 +3,7 @@ import { describe, expect, it } from "vitest";
 import type { CloudSavedChatList, CloudSavedChatsListArgs } from "./cloudSavedChats";
 import {
   computerGoneByOwnRead,
+  openInAttentionHost,
   openOnMachineOrSavedCopy,
   readSavedChatAccount,
   SAVED_CHAT_MACHINE_GONE_MESSAGE,
@@ -11,6 +12,8 @@ import {
 } from "./savedChatRoute";
 
 const CLOUD_KEY = "a".repeat(32);
+/** The machine key of the new computer a chat was continued on. */
+const NEW_KEY = "b".repeat(32);
 const COPY: SavedChatCopy = { machineKey: CLOUD_KEY, chatId: "chat-1", laneId: "lane-1", projectKey: "github.com/acme/ade" };
 const read = (copy: SavedChatCopy | null, computerDeleted: boolean | null): SavedChatAccountRead => ({ copy, computerDeleted, instanceId: null });
 
@@ -50,6 +53,18 @@ describe("openOnMachineOrSavedCopy", () => {
     expect(calls).toEqual(expected);
   });
 
+  it("a chat continued on a new computer opens under its new key, and nothing pairs with the old one", async () => {
+    const calls: string[] = [];
+    const moved = { ...COPY, machineKey: NEW_KEY };
+    await openOnMachineOrSavedCopy({ machineKey: CLOUD_KEY, chatId: "chat-1", checkFirst: true }, {
+      readAccount: async () => { calls.push("read"); return read(moved, null); },
+      computerGone: async () => { calls.push("own-read"); return null; },
+      openOnMachine: async () => { calls.push("pair"); throw new Error("DAEX could not pair with the old computer."); },
+      openSavedChat: async (copy) => { calls.push(`saved:${copy.machineKey === NEW_KEY ? "new" : "old"}`); },
+    });
+    expect(calls).toEqual(["read", "saved:new"]);
+  });
+
   it.each([
     { name: "the saved chats say deleted", account: read(null, true), gone: null, calls: ["read"] },
     { name: "a failed pair, then the computer's own read answers gone", account: read(null, null), gone: true, calls: ["read", "pair", "own-read"] },
@@ -85,6 +100,20 @@ describe("readSavedChatAccount", () => {
     expect(answer).toEqual({ copy: COPY, computerDeleted: deleted, instanceId: "i-1" });
   });
 
+  it("finds a chat continued on a new computer through the chat itself, under its new key", async () => {
+    const reads: string[] = [];
+    const answer = await readSavedChatAccount(CLOUD_KEY, "chat-1", {
+      // The move re-keyed the copy: the old key's list no longer has it.
+      listSavedChats: async () => ({ chats: [], nextCursor: null }),
+      readSavedChat: async (machineKey, chatId) => {
+        reads.push(`${machineKey === CLOUD_KEY ? "old" : "other"}:${chatId}`);
+        return { ...row(undefined), machineKey: NEW_KEY };
+      },
+    });
+    expect(reads).toEqual(["old:chat-1"]);
+    expect(answer.copy).toEqual({ ...COPY, machineKey: NEW_KEY });
+  });
+
   it("names the newest computer a lane's saved chats came from", async () => {
     const answer = await readSavedChatAccount(CLOUD_KEY, null, {
       listSavedChats: async () => ({ chats: [row(undefined, "i-old", 1), row(undefined, "i-new", 9), row(undefined, "i-mid", 5)], nextCursor: null }),
@@ -106,5 +135,55 @@ describe("computerGoneByOwnRead", () => {
       savedSessionInstanceId: async () => "i-2",
       ownRead: async () => own,
     })).toBe(deleted);
+  });
+});
+
+/** The windows an Activity open takes: none closes by itself on a failure. */
+describe("openInAttentionHost", () => {
+  type Host = { id: string; opened: boolean };
+  const setup = () => {
+    const events: string[] = [];
+    const deps = {
+      acquire: async (): Promise<Host> => ({ id: "made", opened: true }),
+      alive: () => true,
+      close: (host: Host) => { events.push(`close:${host.id}`); },
+      showFailure: (host: Host, error: unknown) => { events.push(`failure:${host.id}:${(error as Error).message}`); },
+    };
+    return { events, deps };
+  };
+
+  it.each([
+    {
+      name: "a failed open keeps the window it made, with the sentence",
+      run: async ({ take }: { take(): Promise<Host | null> }) => { await take(); throw new Error("could not pair"); },
+      events: ["failure:made:could not pair"],
+    },
+    {
+      name: "a window kept for the next step and then failed in stays",
+      run: async ({ take, keepSpare }: { take(): Promise<Host | null>; keepSpare(host: Host): void }) => {
+        const host = await take();
+        if (host) keepSpare(host);
+        throw new Error("no saved copy");
+      },
+      events: ["failure:made:no saved copy"],
+    },
+    {
+      name: "a window made but left unused by an open that worked elsewhere closes",
+      run: async ({ take, keepSpare }: { take(): Promise<Host | null>; keepSpare(host: Host): void }) => {
+        const host = await take();
+        if (host) keepSpare(host);
+      },
+      events: ["close:made"],
+    },
+  ])("$name", async ({ run, events: expected }) => {
+    const { events, deps } = setup();
+    await openInAttentionHost(deps, run);
+    expect(events).toEqual(expected);
+  });
+
+  it("a failure before any window was taken goes back to the caller", async () => {
+    const { events, deps } = setup();
+    await expect(openInAttentionHost(deps, async () => { throw new Error("no window"); })).rejects.toThrow("no window");
+    expect(events).toEqual([]);
   });
 });

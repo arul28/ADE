@@ -38,6 +38,11 @@ export function webSavedChatReads(
             onReadFailed?.();
             return null;
           }),
+          // The chat itself follows a move to a new computer; one part is enough.
+          readSavedChat: async (key, id) => (await api.savedChat({ machineKey: key, chatId: id, limit: 1 }).catch(() => {
+            onReadFailed?.();
+            return null;
+          }))?.chat ?? null,
         })
         : Promise.resolve({ copy: null, computerDeleted: null, instanceId: null });
     },

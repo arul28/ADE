@@ -259,6 +259,7 @@ import { BootSplashReveal, useBootSplashHold } from "./BootSplashReveal";
 import { findOnOtherMachines, readOtherMachines, waitForSavedCopyListing, type OtherMachines } from "../../lib/otherMachineNavigation";
 import { SAVED_CHAT_OPEN_FAILED_MESSAGE } from "../../../shared/savedChatRoute";
 import type {
+  AppNavigationFailure,
   AppNavigationRequest,
   AppNavigationTarget,
   OpenProjectBinding,
@@ -1863,16 +1864,33 @@ function AppNavigationBridge() {
   React.useEffect(() => {
     const onFailed = window.ade?.app?.onNavigationFailed;
     if (!onFailed) return;
-    return onFailed((copy) => {
+    const showFailure = (copy: AppNavigationFailure): void => {
       const step = copy.detail.split("\n\n").pop()?.trim();
+      const item = copy.retryAttentionItem;
+      const id = item ? `attention-open-failed:${item.id}` : undefined;
       showToast({
+        ...(id ? { id } : {}),
         tone: "error",
         title: copy.title,
         message: step && step !== copy.message ? `${copy.message} ${step}` : copy.message,
-        durationMs: READABLE_TOAST_DURATION_MS,
+        // An Activity open that failed in this window: the sentence stays, with a Retry of the same open.
+        durationMs: item ? 0 : READABLE_TOAST_DURATION_MS,
+        ...(item && id ? {
+          actions: [{
+            label: "Retry",
+            onClick: () => {
+              dismissToast(id);
+              // A retry that fails in this window sends its notice here again; one that couldn't start says so.
+              void window.ade?.attention?.openItem?.(item).catch((error: unknown) => {
+                showFailure({ ...copy, message: error instanceof Error && error.message ? error.message : copy.message, detail: "" });
+              });
+            },
+          }],
+        } : {}),
         ...(copy.expected ? { report: false as const } : {}),
       });
-    });
+    };
+    return onFailed(showFailure);
   }, []);
 
   // In-app `ade://` deeplinks (e.g. evidence artifact refs) dispatched from any
