@@ -7,6 +7,7 @@ import {
   type CloudProjectComputersPreview,
 } from "./contract";
 import { UNREADABLE_REQUEST_MESSAGE, UUID_PATTERN, fail, json, readJson } from "./http";
+import { projectKeysOf } from "./repositoryAddresses";
 import { githubOriginOf } from "./launches";
 import { laneWorkOfRow } from "./diskUsage";
 import { laneFactsOfRow } from "./lanesWithoutComputer";
@@ -61,9 +62,16 @@ type JobRow = {
 
 const notFound = () => fail("not_found", "DAEX Cloud has no such job.", 404);
 
-/** The computers of `origin` on this account, oldest first. */
+/**
+ * The computers of `origin` on this account, oldest first: also those whose lane reads another address of the
+ * same repository (by its id, `repositoryAddresses`). Never one of a different repository with a similar name.
+ */
 async function computersOf(env: CloudEnv, userId: string, origin: string): Promise<ComputerRow[]> {
-  return (await listComputers(env, userId)).filter((computer) => githubOriginOf(laneFactsOfRow(computer).projectOrigin) === origin);
+  const addresses = new Set(await projectKeysOf(env.DB, userId, origin));
+  return (await listComputers(env, userId)).filter((computer) => {
+    const own = githubOriginOf(laneFactsOfRow(computer).projectOrigin);
+    return own != null && addresses.has(own);
+  });
 }
 
 export async function routeProjectComputersDelete(request: Request, path: string, env: CloudEnv, userId: string, now: number): Promise<Response> {

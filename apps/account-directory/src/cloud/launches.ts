@@ -55,6 +55,7 @@ import {
   cloudRemoteSignInOf,
 } from "./contract";
 import { ROW_ID, UNREADABLE_REQUEST_MESSAGE, UUID_PATTERN, badRequest, clippedText, fail, json, readJson, shortString } from "./http";
+import { projectKeysOf } from "./repositoryAddresses";
 import { WAKE_PORT, cloudSizeFor, cloudSizeForTier, isMeteredStatus, type CloudSize } from "./plans";
 import { CloudProviderError, TRY_AGAIN_CODE, type CloudProvider } from "./provider";
 import { requestNetwork } from "./sponsoredConsent";
@@ -705,8 +706,9 @@ async function startSizeOf(env: CloudEnv, userId: string, parsed: CloudServerLau
   if (parsed.sizeChoice !== "default" || parsed.sizeId !== CLOUD_AUTO_SIZE.from) return { sizeId: parsed.sizeId, remembered: false };
   try {
     const row = await env.DB.prepare(`
-      select size_id from cloud_repo_sizes where user_id = ? and project_origin = ? and setup_key = ? and recorded_at > ?
-    `).bind(userId, parsed.project.origin, setupKeyOf(parsed), now - CLOUD_AUTO_SIZE_MEMORY_MS).first<{ size_id: string }>();
+      select size_id from cloud_repo_sizes where user_id = ? and project_origin in (select value from json_each(?)) and setup_key = ? and recorded_at > ?
+      order by recorded_at desc limit 1
+    `).bind(userId, JSON.stringify(await projectKeysOf(env.DB, userId, parsed.project.origin)), setupKeyOf(parsed), now - CLOUD_AUTO_SIZE_MEMORY_MS).first<{ size_id: string }>();
     if (row?.size_id === CLOUD_AUTO_SIZE.to) {
       const medium = cloudSizeForTier(CLOUD_AUTO_SIZE.to)!;
       const account = await loadAccount(env, userId, now);
@@ -727,8 +729,8 @@ async function startSizeOf(env: CloudEnv, userId: string, parsed: CloudServerLau
 async function rememberedSetupDiskGb(env: CloudEnv, userId: string, parsed: CloudServerLaunchRequest, now: number): Promise<number | null> {
   try {
     const row = await env.DB.prepare(`
-      select disk_gb from cloud_repo_disks where user_id = ? and project_origin = ? and setup_key = ? and recorded_at > ?
-    `).bind(userId, parsed.project.origin, setupKeyOf(parsed), now - CLOUD_AUTO_SIZE_MEMORY_MS).first<{ disk_gb: number }>();
+      select max(disk_gb) as disk_gb from cloud_repo_disks where user_id = ? and project_origin in (select value from json_each(?)) and setup_key = ? and recorded_at > ?
+    `).bind(userId, JSON.stringify(await projectKeysOf(env.DB, userId, parsed.project.origin)), setupKeyOf(parsed), now - CLOUD_AUTO_SIZE_MEMORY_MS).first<{ disk_gb: number | null }>();
     return typeof row?.disk_gb === "number" ? row.disk_gb : null;
   } catch (error) {
     reportCloudFailure("cloud.launch_repo_disk_read_failed", { message: error instanceof Error ? error.message : "unknown" });

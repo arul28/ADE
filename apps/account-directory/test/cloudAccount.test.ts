@@ -1,4 +1,4 @@
-import { createHmac } from "node:crypto";
+import { createHash, createHmac } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { createRequire } from "node:module";
@@ -329,6 +329,22 @@ function landBefore(match: RegExp, run: () => Promise<unknown>): void {
       return db.batch(statements);
     },
   } as unknown as D1Database;
+}
+
+/**
+ * One repository renamed on GitHub (acme/widgets → acme/gadgets, id 42) on the account's project list, beside a
+ * different repository with a similar name (acme/widgets-tools, id 43) and two addresses only the list joins, with no
+ * repository id (acme/sprockets and acme/cogs): those never join.
+ */
+function seedRenamedRepository(data: Harness): void {
+  const project = (id: string, repoId: number | null, current: string, aliases: string[]) => {
+    const [owner, name] = current.split("/").slice(1);
+    data.insert("account_projects", { id, user_id: OWNER, host: "github.com", repo_id: repoId, repo_key: `repo:${current}`, owner, name, added_at: NOW, change_seq: 1, updated_at: NOW });
+    for (const alias of aliases) data.insert("account_project_aliases", { user_id: OWNER, repo_key: `repo:${alias}`, project_id: id, created_at: NOW });
+  };
+  project("ap_gadgets", 42, "github.com/acme/gadgets", ["github.com/acme/widgets", "github.com/acme/gadgets"]);
+  project("ap_tools", 43, "github.com/acme/widgets-tools", ["github.com/acme/widgets-tools"]);
+  project("ap_sprockets", null, "github.com/acme/sprockets", ["github.com/acme/sprockets", "github.com/acme/cogs"]);
 }
 
 function seedComputer(data: Harness, overrides: Row = {}): void {
@@ -4113,6 +4129,35 @@ describe("ADE Cloud automations", () => {
     expect(stopped.state).toBe("skipped");
     expect(harness.row("select enabled, paused_reason from cloud_automations where rule_id = 'storm'")).toEqual({ enabled: 0, paused_reason: "storm" });
     expect(runs("storm").map((run) => run.state)).toEqual(["running", "skipped"]);
+  });
+
+  // A rule's server id carries its repository's address, so a rename (or two machines reading two names) registers
+  // one rule twice: the newest version keeps one row, so a trigger fires once. Money: two rows are two computers.
+  it("one rule under two addresses of a renamed repository keeps one row, and its run clones the current address", async () => {
+    seedRenamedRepository(harness);
+    const idUnder = (address: string) => `nightly.r${createHash("sha256").update(`repo:${address}`).digest("hex").slice(0, 12)}`;
+    const [underOld, underNew, underTools] = ["github.com/acme/widgets", "github.com/acme/gadgets", "github.com/acme/widgets-tools"].map(idUnder);
+    const later = "2026-11-10T12:00:00.000Z";
+    const rows = () => harness.rows("select rule_id from cloud_automations order by rule_id").map((row) => row.rule_id);
+    expect((await register(underOld, { spec: spec([{ kind: "manual" }]) })).status).toBe(200);
+    // Saved before the rename, it clones what the repository is called now.
+    expect((await harness.send(OWNER, "POST", `/cloud/automations/${underOld}/run`)).status).toBe(202);
+    const launched = JSON.parse(String(harness.row("select request_json from cloud_launches").request_json)) as { project: { origin: string } };
+    expect(launched.project.origin).toBe("github.com/acme/gadgets");
+
+    // The same rule from a machine on the new name, a newer save: it replaces the old row.
+    expect((await harness.send(OWNER, "PUT", `/cloud/automations/${underNew}`, { ruleVersion: later, enabled: true, spec: { ...spec([{ kind: "manual" }]), project: { origin: "https://github.com/acme/gadgets" } } })).status).toBe(200);
+    expect(rows()).toEqual([underNew]);
+    // The old machine's older version is not written back.
+    const stale = await register(underOld, { spec: spec([{ kind: "manual" }]) });
+    expect(await stale.json()).toMatchObject({ changed: false, current: false });
+    expect(rows()).toEqual([underNew]);
+    // A different repository with a similar name keeps its own rule.
+    expect((await register(underTools, { spec: { ...spec([{ kind: "manual" }]), project: { origin: "https://github.com/acme/widgets-tools" } } })).status).toBe(200);
+    expect(rows()).toEqual([underNew, underTools].sort());
+    // Listing by either name finds the repository's rule, and only it.
+    const listed = async (origin: string) => ((await (await harness.send(OWNER, "GET", `/cloud/automations?origin=${encodeURIComponent(origin)}`)).json()) as { automations: Array<{ ruleId: string }> }).automations.map((rule) => rule.ruleId);
+    expect(await listed("https://github.com/acme/widgets")).toEqual([underNew]);
   });
 
   it("two rules started at once can't both take the day's last computer", async () => {
@@ -10011,5 +10056,74 @@ describe("a DAEX Cloud Mac's reads", () => {
     // The same device id is the same computer, whatever runs it.
     expect(await register("mk-mac2", "dev-mac")).toEqual(["mk-mac"]);
     expect(keys().map((row) => row.machine_key)).toEqual(["key-laptop", "mk-mac2"]);
+  });
+});
+
+/*
+ * A repository renamed on GitHub: the cloud keeps each row under the address its machine read, so the old and the
+ * new name must find the same rows, by the repository's id on the account's project list, and never a different
+ * repository's (a similar name, or an address the list names without an id).
+ */
+describe("a repository renamed on GitHub", () => {
+  const LANE_OLD = "0b1c2d3e-4f50-4a6b-8c7d-9e0f1a2b3c4d";
+  const LANE_TOOLS = "1c2d3e4f-5061-4b7c-9d8e-0f1a2b3c4d5e";
+  const LANE_KEPT = "2d3e4f50-6172-4c8d-8e9f-1a2b3c4d5e6f";
+
+  beforeEach(() => {
+    harness.env.CLERK_SECRET_KEY = "sk_test";
+    harness.env.CLOUD_LAUNCH_JOIN_KEY = "join-key-test";
+    harness.env.CLOUD_CHAT_MASTER_KEY = Buffer.alloc(32, 7).toString("base64");
+    harness.env.CLOUD_CHATS = memoryBucket();
+    harness.insert("cloud_settings", { key: "template_version", value: "ade@3", updated_at: NOW });
+    seedAccount(harness, OWNER);
+    seedRenamedRepository(harness);
+    // A computer whose lane reads the old name, one of the similar-named repository, and a lane kept under the old name.
+    seedComputer(harness, { machine_key: "key-old", ade_features: "chat_queue", lane_id: LANE_OLD, lane_name: "Old name", lane_project_origin: "https://github.com/acme/widgets", lane_branch: "ade/old" });
+    seedComputer(harness, { instance_id: SECOND, machine_key: "key-tools", lane_id: LANE_TOOLS, lane_name: "Tools", lane_project_origin: "https://github.com/acme/widgets-tools", lane_branch: "ade/tools" });
+    harness.insert("cloud_lanes_without_computer", { user_id: OWNER, lane_id: LANE_KEPT, lane_name: "Kept", project_origin: "https://github.com/acme/widgets", branch_ref: "ade/kept", reason: "freed", type: "default", cpu: 2, memory_gb: 4, former_instance_id: "formerbox1", former_machine_key: "key-former", created_at: NOW - DAY });
+  });
+
+  it("the project under its new name shows the lanes and copies kept under the old one, never a similar name's", async () => {
+    expect((await harness.send(OWNER, "PUT", `/cloud/sessions/key-old/cli-1`, {
+      instanceId: INSTANCE, format: "text", text: "$ ready\n", row: { kind: "cli", toolType: "codex-cli", laneId: LANE_OLD, projectKey: "github.com/acme/widgets" },
+    })).status).toBe(200);
+    const overview = async (origin: string) => (await (await harness.send(OWNER, "GET", `/cloud/projects/overview?origin=${encodeURIComponent(origin)}`)).json()) as { lanes: Array<{ laneId: string }>; sessions: Array<{ sessionId: string }> };
+    const renamed = await overview("https://github.com/acme/gadgets");
+    expect([renamed.lanes.map((lane) => lane.laneId).sort(), renamed.sessions.map((row) => row.sessionId)]).toEqual([[LANE_OLD, LANE_KEPT].sort(), ["cli-1"]]);
+    // The similar-named repository is its own project, both ways.
+    expect((await overview("https://github.com/acme/widgets-tools")).lanes.map((lane) => lane.laneId)).toEqual([LANE_TOOLS]);
+  });
+
+  // Money and data: this deletes computers that cost credits.
+  it("deleting a project's computers takes those under its other name, never a different repository's", async () => {
+    const preview = async (origin: string) => ((await (await harness.send(OWNER, "POST", "/cloud/projects/computers/delete", { origin, dryRun: true })).json()) as { computers: Array<{ instanceId: string }> }).computers.map((row) => row.instanceId);
+    expect(await preview("https://github.com/acme/gadgets")).toEqual([INSTANCE]);
+    expect(await preview("https://github.com/acme/widgets-tools")).toEqual([SECOND]);
+    // An address the list joins without a repository id stands alone.
+    harness.exec("update cloud_computers set lane_project_origin = 'https://github.com/acme/cogs' where instance_id = ?", SECOND);
+    expect(await preview("https://github.com/acme/sprockets")).toEqual([]);
+  });
+
+  it("a continue clones the repository's current name, and exactly the stored one when no project with an id names it", async () => {
+    const saved = (sessionId: string, laneId: string) => harness.send(OWNER, "PUT", `/cloud/sessions/key-old/${sessionId}`, {
+      instanceId: INSTANCE, format: "text", text: "$ ready\n", row: { kind: "cli", toolType: "codex-cli", laneId, projectKey: "github.com/acme/widgets" },
+    });
+    expect((await saved("cli-1", LANE_OLD)).status).toBe(200);
+    // Room on the plan for each continue's computer.
+    const freeTheComputers = () => harness.exec("update cloud_computers set deleted_at = ?, status = 'deleted' where deleted_at is null", NOW);
+    freeTheComputers();
+    const cloned = async (sessionId: string, messageId: string) => {
+      const sent = await harness.send(OWNER, "POST", `/cloud/chats/key-old/${sessionId}/messages`, { messageId, text: "Go on." });
+      expect([sent.status, sent.status === 201 ? null : await sent.clone().text()]).toEqual([201, null]);
+      const { wake } = (await sent.json()) as { wake: { launchId: string } };
+      return (JSON.parse(String(harness.row("select request_json from cloud_launches where launch_id = ?", wake.launchId).request_json)) as { project: { origin: string } }).project.origin;
+    };
+    expect(await cloned("cli-1", "m1")).toBe("github.com/acme/gadgets");
+
+    // A lane kept under an address only the list joins (no repository id) clones exactly that address.
+    harness.exec("update cloud_lanes_without_computer set lane_id = ?, project_origin = 'https://github.com/acme/cogs' where lane_id = ?", LANE_OLD, LANE_KEPT);
+    harness.exec("delete from cloud_launches");
+    freeTheComputers();
+    expect(await cloned("cli-1", "m2")).toBe("github.com/acme/cogs");
   });
 });
