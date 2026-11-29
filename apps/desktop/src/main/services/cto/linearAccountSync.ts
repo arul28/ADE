@@ -157,6 +157,17 @@ export function createLinearAccountSync(args: LinearAccountSyncArgs) {
   );
 
   /**
+   * Where a connection is published: every address of the repository this
+   * computer proved, the current one first. An OAuth refresh token rotates on
+   * every exchange, and the renewal claim is made on the item that was read
+   * (which can sit under an earlier address): publishing the new turn to
+   * every proved address keeps the claimed item and every copy another
+   * computer reads on the same turn, so nobody renews again with a spent
+   * token. A computer that proved only one address sees it there too.
+   */
+  const publishScopes = (accountScope: string): readonly string[] => keys()?.read ?? [accountScope];
+
+  /**
    * Put this machine's connection in the vault (or remove it). An OAuth
    * connection names this machine as the one that renews it: it is published
    * only on a sign-in here or by the owner after it renews.
@@ -173,13 +184,15 @@ export function createLinearAccountSync(args: LinearAccountSyncArgs) {
       return;
     }
     const owner = record.authMode === "oauth" ? deviceId() : null;
-    fireAndForgetVaultWrite(options, "set", (vault) => vault.set(
-      accountScope,
-      LINEAR_ACCOUNT_VAULT_KIND,
-      LINEAR_ACCOUNT_VAULT_KEY,
-      encodeLinearAccountCredential(record),
-      owner ? { refreshOwner: owner } : { refreshOwner: null },
-    ));
+    for (const target of publishScopes(accountScope)) {
+      fireAndForgetVaultWrite(options, "set", (vault) => vault.set(
+        target,
+        LINEAR_ACCOUNT_VAULT_KIND,
+        LINEAR_ACCOUNT_VAULT_KEY,
+        encodeLinearAccountCredential(record),
+        owner ? { refreshOwner: owner } : { refreshOwner: null },
+      ));
+    }
   };
 
   /**
@@ -363,14 +376,19 @@ export function createLinearAccountSync(args: LinearAccountSyncArgs) {
     const owner = deviceId();
     if (accountScope && accountUserId() && vault) {
       try {
-        const written = await vault.set(
-          accountScope,
-          LINEAR_ACCOUNT_VAULT_KIND,
-          LINEAR_ACCOUNT_VAULT_KEY,
-          encodeLinearAccountCredential(record),
-          { refreshOwner: owner },
-        );
-        if (written.ok) return;
+        // The renewed turn, under every proved address (`publishScopes`).
+        let allWritten = true;
+        for (const target of publishScopes(accountScope)) {
+          const written = await vault.set(
+            target,
+            LINEAR_ACCOUNT_VAULT_KIND,
+            LINEAR_ACCOUNT_VAULT_KEY,
+            encodeLinearAccountCredential(record),
+            { refreshOwner: owner },
+          );
+          allWritten = allWritten && written.ok;
+        }
+        if (allWritten) return;
       } catch {
         // Retried below.
       }
