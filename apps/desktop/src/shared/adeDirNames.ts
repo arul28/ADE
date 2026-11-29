@@ -191,3 +191,16 @@ export function legacyAdeLinkLeadsToCurrent(projectRoot: string): boolean {
     return false;
   }
 }
+
+/**
+ * A path with each data folder segment written under its pre-rename name
+ * (`.daex` → `.ade`, `.daex-alpha` → `.ade-alpha`), for ids and keys hashed
+ * from a path. A project, a transcript root or a settings file under a moved
+ * folder must keep the id it had before the move, or its data is orphaned.
+ * Not a fallback: it stays after the window, because ids already handed out
+ * were hashed from the old name.
+ */
+export function pathKeyAcrossDataFolderMove(value: string): string {
+  return value.replace(/(^|[\\/])\.daex(-alpha)?(?=[\\/]|$)/gi, (_match, sep: string, alpha: string | undefined) =>
+    `${sep}.ade${alpha ? "-alpha" : ""}`);
+}

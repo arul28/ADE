@@ -431,11 +431,22 @@ function projectsHeaderKey(line: string): string | null {
  * entry stays (the old copy still exists), and an existing entry for the new
  * path is never touched. Returns whether it wrote anything.
  */
-export function carryCodexTrust(args: { oldSpellings: string[]; newRoot: string; dryRun?: boolean }): boolean {
+export function carryCodexTrust(args: {
+  oldSpellings: string[];
+  newRoot: string;
+  dryRun?: boolean;
+  /**
+   * Also carry entries for folders under the old root (each lane's own
+   * folder), not only the root's. The data folder move uses it: its "root"
+   * is `.ade`, and every entry under it is a lane.
+   */
+  includeNested?: boolean;
+}): boolean {
   const file = path.join(codexConfigHome(), "config.toml");
   if (!fs.existsSync(file)) return false;
   const content = fs.readFileSync(file, "utf8");
   const lines = content.split(/\r?\n/u);
+  if (args.includeNested) return carryNestedCodexTrust(file, content, lines, args);
   const headerIndex = (root: string) => lines.findIndex((line) => projectsHeaderKey(line) === root);
   if (headerIndex(args.newRoot) >= 0) return false;
   let trustLevel: string | null = null;
@@ -458,6 +469,36 @@ export function carryCodexTrust(args: { oldSpellings: string[]; newRoot: string;
   const temp = `${file}.ade-move-${process.pid}`;
   fs.writeFileSync(temp, next, { mode: fs.statSync(file).mode & 0o777 });
   fs.renameSync(temp, file);
+  return true;
+}
+
+/** `carryCodexTrust` for every `[projects."<path>"]` under the old root: adds the moved path's entry when it has none. */
+function carryNestedCodexTrust(
+  file: string,
+  content: string,
+  lines: string[],
+  args: { oldSpellings: string[]; newRoot: string; dryRun?: boolean },
+): boolean {
+  const keys = new Set(lines.map(projectsHeaderKey).filter((key): key is string => key !== null));
+  const additions: Array<{ key: string; trustLevel: string }> = [];
+  lines.forEach((line, index) => {
+    const key = projectsHeaderKey(line);
+    if (key === null) return;
+    const next = remapUnderRoot(key, args.oldSpellings, args.newRoot);
+    if (next === null || keys.has(next) || additions.some((entry) => entry.key === next)) return;
+    for (let cursor = index + 1; cursor < lines.length && !lines[cursor]!.trim().startsWith("["); cursor += 1) {
+      const match = lines[cursor]!.match(/^\s*trust_level\s*=\s*(?:"([^"\\]*)"|'([^']*)')\s*(?:#.*)?$/u);
+      if (match) {
+        additions.push({ key: next, trustLevel: match[1] ?? match[2]! });
+        break;
+      }
+    }
+  });
+  if (!additions.length) return false;
+  if (args.dryRun) return true;
+  const separator = content.endsWith("\n") ? "\n" : "\n\n";
+  const appended = additions.map((entry) => `[projects.${tomlQuoted(entry.key)}]\ntrust_level = "${entry.trustLevel}"\n`).join("\n");
+  replaceFileAtomically(file, `${content}${separator}${appended}`);
   return true;
 }
 

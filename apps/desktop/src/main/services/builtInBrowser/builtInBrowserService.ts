@@ -293,6 +293,7 @@ import { builtInBrowserAgentPresence } from "./builtInBrowserPresence";
 import type { BuiltInBrowserAgentPresenceTracker } from "./builtInBrowserPresence";
 import { createBuiltInBrowserPresenceRouter } from "./builtInBrowserPresenceRouter";
 import { BRAND } from "../../../shared/brand";
+import { pathKeyAcrossDataFolderMove } from "../../../shared/adeDirNames";
 
 const BROWSER_PARTITION = BUILT_IN_BROWSER_PARTITION;
 const SCREENSHOT_TIMEOUT_MS = 3_000;
@@ -888,7 +889,7 @@ function collectionForProjectRoot(
   // Hash the comparison key, not the raw spelling: two spellings of one
   // directory must land in one collection. Changing this input is why the
   // persisted STATE_VERSION moved to 3.
-  const key = createHash("sha256").update(projectRootKey(normalized) ?? normalized).digest("hex").slice(0, 16);
+  const key = createHash("sha256").update(pathKeyAcrossDataFolderMove(projectRootKey(normalized) ?? normalized)).digest("hex").slice(0, 16);
   return {
     key: `project-${key}`,
     projectRoot: normalized,

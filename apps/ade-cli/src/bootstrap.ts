@@ -345,6 +345,7 @@ import {
   resolveReachableMachineDesktopBridgeSocketPath,
 } from "./services/projects/machineLayout";
 import { migrateProjectAdeDirAtOpen } from "./services/projects/adeDirMigrationGuards";
+import { repointMovedDataFolders } from "./services/projects/dataFolderRepoint";
 import { resolveDefaultAdeHome, resolveProjectAdeDir } from "../../desktop/src/shared/adeDirNames";
 import { redactSecrets, sha256Hex } from "../../desktop/src/main/services/shared/utils";
 import { cloudChatStoppedForRest, createCloudChatUploader } from "./services/cloudChats/cloudChatUploader";
@@ -1283,6 +1284,22 @@ export async function createAdeRuntime(args: {
     // The app and the brain's project scope record it too, so a project used
     // only from the CLI is protected the same way as one opened in the app.
     recordLocalProjectDatabaseIdentity(projectRoot, logger);
+    // DAEX-WINDOW: stored paths under a moved data folder (lane worktrees,
+    // transcripts, a moved home's paths) now name `.daex`, and each agent's
+    // per-folder history follows the lanes (`dataFolderRepoint.ts`). Before
+    // any service reads a lane. A failure is logged and retried next open.
+    if (!embeddedRuntime) {
+      const openDb = db;
+      try {
+        repointMovedDataFolders({
+          db: { all: (sql, params) => openDb.all(sql, params), run: (sql, params) => openDb.runChanged(sql, params) },
+          projectRoot,
+          logger,
+        });
+      } catch (error) {
+        logger.warn("daex_dir.paths_repoint_failed", { projectRoot, error: error instanceof Error ? error.message : String(error) });
+      }
+    }
     enterBootPhase("services");
   } catch (error) {
     // The path corroborates a bare errno: SQLite failures often carry no

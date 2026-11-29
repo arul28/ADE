@@ -15,6 +15,8 @@ import {
 } from "../../../../desktop/src/main/services/projects/adeDirMigration";
 import { normalizeProjectRootPath } from "./projectRoots";
 import { findListeningWindowsPipe, resolveMachineEndpointNames } from "./machineLayout";
+import { carryClaudeKeychainLogins } from "./claudeKeychainCarry";
+import { repointMovedHome } from "./dataFolderRepoint";
 import { isAdeCloudComputer } from "../../../../desktop/src/main/services/adeCloud/cloudComputerRules";
 
 /**
@@ -201,6 +203,27 @@ export async function migrateMachineHomeAtStart(args: {
       return false;
     },
   });
+  if (outcome.action === "moved") {
+    // macOS keeps each DAEX Claude account's login under a name hashed from
+    // its folder path, which just changed (`claudeKeychainCarry.ts`).
+    const [legacyHome, currentHome] = channelHomes(channel === "alpha" ? "alpha" : "stable", homeDir).reverse() as [string, string];
+    try {
+      const carry = carryClaudeKeychainLogins(legacyHome, currentHome);
+      if (carry.carried || carry.problems.length) args.logger?.info?.("daex_dir.claude_keychain_carried", { ...carry });
+    } catch (error) {
+      args.logger?.warn?.("daex_dir.claude_keychain_carry_failed", { error: error instanceof Error ? error.message : String(error) });
+    }
+  }
+  if (outcome.action === "moved" || outcome.action === "current") {
+    // Paths the home keeps about itself, and the history of chats whose
+    // working folder is inside it (`dataFolderRepoint.ts`).
+    const [legacyHome, currentHome] = channelHomes(channel === "alpha" ? "alpha" : "stable", homeDir).reverse() as [string, string];
+    try {
+      repointMovedHome({ legacyHome, currentHome, logger: args.logger });
+    } catch (error) {
+      args.logger?.warn?.("daex_dir.home_repoint_failed", { error: error instanceof Error ? error.message : String(error) });
+    }
+  }
   if (outcome.action === "fresh" && !explicit) {
     try {
       fs.mkdirSync(channelHomes(channel === "alpha" ? "alpha" : "stable", homeDir)[0]!, { recursive: true, mode: 0o700 });

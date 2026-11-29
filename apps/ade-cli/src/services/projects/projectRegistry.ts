@@ -32,7 +32,7 @@ import {
 } from "./projectRegistryJournal";
 import { assertDevTestMachineMayOpenProject } from "../sync/devTestMachine";
 import { BRAND } from "../../../../desktop/src/shared/brand";
-import { currentProjectAdeDir, resolveProjectAdeDir } from "../../../../desktop/src/shared/adeDirNames";
+import { currentProjectAdeDir, pathKeyAcrossDataFolderMove, resolveProjectAdeDir } from "../../../../desktop/src/shared/adeDirNames";
 
 export type ProjectId = string;
 
@@ -159,8 +159,11 @@ export function isDisallowedProjectRoot(
 
 export function deriveProjectId(rootPath: string): ProjectId {
   const normalized = normalizeRoot(rootPath);
+  // Hashed under the pre-rename folder names, so a project under a moved
+  // folder (`~/.ade/personal-chats/...` → `~/.daex/...`, a project inside
+  // another one's `.ade`) keeps its id and its data.
   const digest = createHash("sha256")
-    .update(normalized)
+    .update(pathKeyAcrossDataFolderMove(normalized))
     .digest("hex")
     .slice(0, 24);
   return `project_${digest}`;

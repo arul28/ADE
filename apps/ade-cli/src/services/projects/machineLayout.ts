@@ -3,13 +3,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { pathsEqual } from "../../../../desktop/src/main/services/shared/pathCompare";
-import {
-  ADE_ALPHA_HOME_NAME,
-  ADE_DIR_NAME,
-  LEGACY_ADE_ALPHA_HOME_NAME,
-  LEGACY_ADE_DIR_NAME,
-  resolveDefaultAdeHome,
-} from "../../../../desktop/src/shared/adeDirNames";
+import { ADE_ALPHA_HOME_NAME, ADE_DIR_NAME, isRealDirectory, LEGACY_ADE_ALPHA_HOME_NAME, LEGACY_ADE_DIR_NAME, resolveDefaultAdeHome } from "../../../../desktop/src/shared/adeDirNames";
 
 export type MachineAdeLayout = {
   adeDir: string;
@@ -54,8 +48,41 @@ export function resolvePersonalChatsStateRoot(layout: Pick<MachineAdeLayout, "ad
  */
 export function resolveMachineAdeDir(env: NodeJS.ProcessEnv = process.env): string {
   const explicit = env.ADE_HOME?.trim();
-  if (explicit) return path.resolve(explicit);
+  if (explicit) return currentSpellingOfDefaultHome(path.resolve(explicit));
   return resolveDefaultAdeHome(null);
+}
+
+/**
+ * DAEX-WINDOW: an explicit home that names a default home under its old name
+ * (`~/.ade`, `~/.ade-alpha`, as service definitions written before the move
+ * say) is that home under its current name once it has moved. Every process
+ * then spells the home one way, so paths derived from it (provider config
+ * folders, which some providers hash into a key) agree. Delete when the
+ * window ends.
+ */
+const currentSpellingMemo = new Map<string, string>();
+
+function currentSpellingOfDefaultHome(explicit: string): string {
+  const home = os.homedir();
+  const memoKey = `${home}\0${explicit}`;
+  const remembered = currentSpellingMemo.get(memoKey);
+  if (remembered) return remembered;
+  const answer = currentSpellingOfDefaultHomeUncached(explicit, home);
+  currentSpellingMemo.set(memoKey, answer);
+  return answer;
+}
+
+function currentSpellingOfDefaultHomeUncached(explicit: string, home: string): string {
+  const pairs: Array<[string, string]> = [
+    [LEGACY_ADE_DIR_NAME, ADE_DIR_NAME],
+    [LEGACY_ADE_ALPHA_HOME_NAME, ADE_ALPHA_HOME_NAME],
+  ];
+  for (const [legacy, current] of pairs) {
+    if (!sameHomePath(explicit, path.join(home, legacy))) continue;
+    const currentPath = path.join(home, current);
+    return isRealDirectory(currentPath) ? currentPath : explicit;
+  }
+  return explicit;
 }
 
 /**
