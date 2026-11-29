@@ -669,7 +669,7 @@ async function reserveComputer(env: CloudEnv, account: AccountRow, args: {
     where (select count(*) from cloud_computers where user_id = ? and deleted_at is null and ${AWAKE_CAP_COUNT_SQL}) < ?
       and ${count.sql} < ?
       and not exists (select 1 from cloud_computers where request_id = ? and user_id <> ?)
-      and not exists (select 1 from cloud_computers where request_id = ? and user_id = ? and deleted_at is null)
+      and not exists (select 1 from cloud_computers where request_id = ? and user_id = ? and deleted_at is null and mac_delete_after_save_at is null)
       and not exists (select 1 from cloud_computers where deleted_at is null and moving_from is not null and (moving_from = ? or instance_id = ?))
       ${proofGuard.sql}
   `).bind(
@@ -686,8 +686,10 @@ async function reserveComputer(env: CloudEnv, account: AccountRow, args: {
   ).run();
   if (result.meta.changes === 1) return { ok: true, pendingId };
   // A twin request with this id got its row in first (D1 runs one write at a
-  // time, so only one insert can pass the check): answer as a repeat.
-  const ownTwin = await env.DB.prepare("select 1 as taken from cloud_computers where request_id = ? and user_id = ? and deleted_at is null limit 1")
+  // time, so only one insert can pass the check): answer as a repeat. A
+  // computer whose launch delete waits (a Mac's save, an owed delete) is gone
+  // for the person: a Retry's create makes a new one, never takes it back.
+  const ownTwin = await env.DB.prepare("select 1 as taken from cloud_computers where request_id = ? and user_id = ? and deleted_at is null and mac_delete_after_save_at is null limit 1")
     .bind(args.requestId, account.user_id).first<{ taken: number }>();
   if (ownTwin) return { ok: false, replay: true };
   // The tag finds a lost create in the shared provider list, so it can only ever be one account's.
@@ -760,7 +762,7 @@ async function replayAndFinish(env: CloudEnv, provider: CloudProvider, userId: s
  * flight: 409 `create_in_progress`, and the client asks again in a moment.
  */
 async function replayRequest(env: CloudEnv, provider: CloudProvider, userId: string, requestId: string, now: number): Promise<ReplayOutcome | null> {
-  const row = await env.DB.prepare("select * from cloud_computers where user_id = ? and request_id = ? and deleted_at is null order by created_at desc limit 1")
+  const row = await env.DB.prepare("select * from cloud_computers where user_id = ? and request_id = ? and deleted_at is null and mac_delete_after_save_at is null order by created_at desc limit 1")
     .bind(userId, requestId).first<ComputerRow>();
   if (!row) return null;
   if (!isPendingId(row.instance_id)) {
