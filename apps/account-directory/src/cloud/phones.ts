@@ -206,13 +206,14 @@ const PHONE_MERGE_SQL = `
   provider_ref = coalesce(cloud_phones.provider_ref, excluded.provider_ref),
   updated_at = excluded.updated_at`;
 
-/** A credits phone's billed minutes in thousandths of a credit, as SQL on its `cloud_phones` row. */
-const BILLED_CREDIT_MILLI_SQL = phoneChargeSql("(billed_seconds + 59) / 60");
+/** A credits phone's billed seconds in thousandths of a credit, as SQL on its `cloud_phones` row (by the second, `credits.ts`). */
+const BILLED_CREDIT_MILLI_SQL = phoneChargeSql("billed_seconds");
 
 /**
- * A credits phone's newly billed minutes into its account's credits
- * (`used_milli`): what its billed minutes add past what was already counted
- * (`credited_milli`), so a repeated answer adds nothing. Only for a phone
+ * A credits phone's newly billed seconds into its account's credits
+ * (`used_milli`): what its billed seconds add past what was already counted
+ * (`credited_milli`), so a repeated answer adds nothing, and a phone charged
+ * by the old whole-minute rule (`credits.ts`) never gets credits back. Only for a phone
  * started in the account's current period: one that ran across the turn had
  * its time so far charged to the ending period by the turn
  * (`startFreshPeriod`), and its later minutes are not charged to the new one.
@@ -297,9 +298,10 @@ export async function periodPhones(env: Pick<CloudEnv, "DB">, userId: string, si
 }
 
 /**
- * One phone's minutes: its provider's billed minutes, or for one running now
- * its time so far (whole minutes, up; never past one phone's longest, so a
- * row stuck as live can't grow without end).
+ * One phone's minutes, as a person reads them (whole minutes, up): its
+ * provider's billed time, or for one running now its time so far (never past
+ * one phone's longest, so a row stuck as live can't grow without end). Shown
+ * only; its credits are charged by the second (`phoneCreditMilliOf`).
  */
 function rowMinutes(row: PhoneRow, now: number): number {
   const billed = Math.ceil(row.billed_seconds / 60);

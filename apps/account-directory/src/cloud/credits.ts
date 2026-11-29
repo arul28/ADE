@@ -4,13 +4,14 @@
  * A credit is the old hour renamed: the plan's hours (`includedMilli`), the
  * earned ones and the extra ones keep every number, and a Medium computer
  * still uses one an hour. The ADE Cloud iPhone draws from the same balance
- * at one credit a minute: there is no separate iPhone balance, and an extra
- * iPhone minute is one extra credit, on the extra-hours switch.
+ * at its rate a minute, charged by the second (`phoneChargeMilli`): there is
+ * no separate iPhone balance, and extra iPhone time is extra credits, on the
+ * extra-hours switch.
  *
  * A phone counts in credits when its row says so (`cloud_phones.credits`,
  * migration 0059): every phone saved since does. Rows from before credits
  * (`credits = 0`) are history only and charge nothing. A phone's credits go
- * into `used_milli` as its provider settles its billed minutes
+ * into `used_milli` as its provider settles its billed seconds
  * (`phoneCreditStatements` in `phones.ts`), so every rule that reads hours
  * (the limits, extra hours, earned hours, the period's end) counts them.
  */
@@ -35,31 +36,39 @@ const LIVE_CREDIT_PHONES_SQL = "select user_id, billed_seconds, ready_at, credit
 export const phoneRateOf = (row: Partial<Pick<PhoneRow, "rate_milli">>): number => row.rate_milli ?? PHONE_CREDIT_MILLI_PER_MINUTE;
 export const PHONE_RATE_SQL = `coalesce(rate_milli, ${PHONE_CREDIT_MILLI_PER_MINUTE})`;
 
+/** `seconds` at `rateMilli` a minute, in thousandths: by the second, a part thousandth up. */
+const bySecond = (seconds: number, rateMilli: number): number => Math.ceil((seconds * rateMilli) / 60);
+
 /**
- * A phone's charge for `minutes`: its rate less what its ad minutes took off
- * (Pricing v3, `adPrice.ts`), never below the minutes at the lowest ad rate
- * any was taken off at. SQL twin: `phoneChargeSql`.
+ * A phone's charge for `seconds`: by the second at its rate (the rate is a
+ * minute's), less what its ad minutes took off (Pricing v3, `adPrice.ts`),
+ * never below the seconds at the lowest ad rate any was taken off at. Both
+ * providers, since 2026-11-29: a phone's time was rounded up to whole minutes
+ * before, and a phone charged then keeps that charge (`credited_milli` only
+ * grows). SQL twin: `phoneChargeSql`.
  */
-function phoneChargeMilli(minutes: number, row: Partial<Pick<PhoneRow, "rate_milli" | "ad_saved_milli" | "ad_rate_milli">>): number {
+function phoneChargeMilli(seconds: number, row: Partial<Pick<PhoneRow, "rate_milli" | "ad_saved_milli" | "ad_rate_milli">>): number {
   const rate = phoneRateOf(row);
-  return Math.max(0, minutes * rate - (row.ad_saved_milli ?? 0), minutes * Math.min(rate, row.ad_rate_milli ?? rate));
+  return Math.max(0, bySecond(seconds, rate) - (row.ad_saved_milli ?? 0), bySecond(seconds, Math.min(rate, row.ad_rate_milli ?? rate)));
 }
 
-/** `phoneChargeMilli` as SQL on a `cloud_phones` row, for `minutes` (an SQL expression, read twice: bind its parameters twice). */
-export const phoneChargeSql = (minutes: string): string =>
-  `max(0, (${minutes}) * ${PHONE_RATE_SQL} - ad_saved_milli, (${minutes}) * min(${PHONE_RATE_SQL}, coalesce(ad_rate_milli, ${PHONE_RATE_SQL})))`;
+/** `phoneChargeMilli` as SQL on a `cloud_phones` row, for `seconds` (an integer SQL expression, read twice: bind its parameters twice). */
+export const phoneChargeSql = (seconds: string): string =>
+  `max(0, ((${seconds}) * ${PHONE_RATE_SQL} + 59) / 60 - ad_saved_milli, ((${seconds}) * min(${PHONE_RATE_SQL}, coalesce(ad_rate_milli, ${PHONE_RATE_SQL})) + 59) / 60)`;
+
+/** A phone's longest time, in seconds: a row stuck as live never charges past it. */
+const PHONE_MAX_SECONDS = CLOUD_PHONE_MAX_MINUTES * 60;
 
 /**
- * A credits phone's use so far (thousandths): its provider's billed minutes,
- * or while it runs its time so far (whole minutes, up; never past one phone's
+ * A credits phone's use so far (thousandths): its provider's billed seconds,
+ * or while it runs its time so far (whole seconds, up; never past one phone's
  * longest), whichever is more.
  */
 export function phoneCreditMilliOf(row: Pick<PhoneRow, "billed_seconds" | "ready_at" | "state"> & Partial<Pick<PhoneRow, "rate_milli" | "ad_saved_milli" | "ad_rate_milli">>, now: number): number {
-  const billed = Math.ceil(row.billed_seconds / 60);
   const running = row.state === "live" && row.ready_at != null
-    ? Math.min(CLOUD_PHONE_MAX_MINUTES, Math.ceil(Math.max(0, now - row.ready_at) / 60_000))
+    ? Math.min(PHONE_MAX_SECONDS, Math.ceil(Math.max(0, now - row.ready_at) / 1000))
     : 0;
-  return phoneChargeMilli(Math.max(billed, running), row);
+  return phoneChargeMilli(Math.max(row.billed_seconds, running), row);
 }
 
 /**
@@ -141,5 +150,5 @@ export function unsettledPhoneMilliOfRead(read: D1Result | undefined, account: P
  * twice, `?, ?`): `phoneCreditMilliOf` in SQL, for the period's turn
  * (`startFreshPeriod`).
  */
-export const PHONE_CREDIT_MILLI_AT_SQL = phoneChargeSql(`max((billed_seconds + 59) / 60,
-  case when state = 'live' and ready_at is not null then min(${CLOUD_PHONE_MAX_MINUTES}, (max(0, cast(? as integer) - ready_at) + 59999) / 60000) else 0 end)`);
+export const PHONE_CREDIT_MILLI_AT_SQL = phoneChargeSql(`max(billed_seconds,
+  case when state = 'live' and ready_at is not null then min(${PHONE_MAX_SECONDS}, (max(0, cast(? as integer) - ready_at) + 999) / 1000) else 0 end)`);

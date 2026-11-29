@@ -5591,7 +5591,7 @@ describe("ADE Cloud iPhone", () => {
     seedPhone("ses_old", 0, PERIOD + HOUR, "ended", false);
     const usedBefore = Number(harness.row("select used_milli from cloud_accounts where user_id = ?", OWNER).used_milli);
     const at = (ms: number) => new Date(ms).toISOString();
-    // NoMac has billed 2 minutes 5 seconds so far: 3 whole minutes, 3 credits.
+    // NoMac has billed 2 minutes 5 seconds so far: by the second, 2,084 thousandths.
     const session = { id: "ses_c", state: "ready", label: `ade:${OWNER}`, device: "iphone", created_at: at(clock - 10 * 60_000), ready_at: at(clock - 10 * 60_000), cost: { billed_seconds: 125, accrued_microunits: "2000" } };
     const inner = harness.net.fetchStub;
     vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -5602,12 +5602,12 @@ describe("ADE Cloud iPhone", () => {
     // Read twice: the second answer is the same, and adds nothing.
     expect((await harness.send(OWNER, "GET", "/cloud/phone")).status).toBe(200);
     expect((await harness.send(OWNER, "GET", "/cloud/phone")).status).toBe(200);
-    expect(Number(harness.row("select used_milli from cloud_accounts where user_id = ?", OWNER).used_milli)).toBe(usedBefore + 3000);
-    expect(harness.row("select credited_milli from cloud_phones where phone_id = 'ses_c'").credited_milli).toBe(3000);
+    expect(Number(harness.row("select used_milli from cloud_accounts where user_id = ?", OWNER).used_milli)).toBe(usedBefore + 2084);
+    expect(harness.row("select credited_milli from cloud_phones where phone_id = 'ses_c'").credited_milli).toBe(2084);
     // Its end with 50 billed minutes charges nothing.
     expect((await nomacDelivery("ses_old", PERIOD + HOUR, "phone.ended", { state: "ended", ended_at: new Date(PERIOD + 2 * HOUR).toISOString(), cost: { billed_seconds: 3000, accrued_microunits: "0" } })).status).toBe(200);
     expect(harness.row("select state, credits, credited_milli from cloud_phones where phone_id = 'ses_old'")).toEqual({ state: "ended", credits: 0, credited_milli: 0 });
-    expect(Number(harness.row("select used_milli from cloud_accounts where user_id = ?", OWNER).used_milli)).toBe(usedBefore + 3000);
+    expect(Number(harness.row("select used_milli from cloud_accounts where user_id = ?", OWNER).used_milli)).toBe(usedBefore + 2084);
     const state = await (await harness.send(OWNER, "GET", "/cloud/account")).json() as CloudAccountState;
     expect(state.credits).toEqual({ phoneMilliPerMinute: 1000 });
     // Its time so far counts (10 minutes running), past what NoMac has billed; the old phone's 50 minutes never.
@@ -5644,6 +5644,35 @@ describe("ADE Cloud iPhone", () => {
     const v1 = createHmac("sha256", "whsec_test").update(`${t}.${raw}`).digest("hex");
     return handleNomacWebhook(new Request("https://directory.test/cloud/nomac/webhook", { method: "POST", headers: { "nomac-signature": `t=${t},v1=${v1}` }, body: raw }), harness.env, clock);
   }
+
+  /*
+   * A phone is charged by the second at the rate fixed at its start (`rate_milli`; null is the old 1,000), for both
+   * providers: what its provider billed goes into the balance once (each row reads twice), what it ran past that counts
+   * as unsettled, and a phone charged by the old whole-minute rule never gets credits back.
+   */
+  it.each([
+    { name: "1 s at the old rate", row: {}, billed: 1, ranFor: 1, added: 17, credited: 17, usedNow: 17 },
+    { name: "41 s at the rate fixed at its start (500, with Pricing v3 off now)", row: { rate_milli: 500 }, billed: 41, ranFor: 41, added: 342, credited: 342, usedNow: 342 },
+    { name: "60 s: one minute, nothing more", row: { rate_milli: 500 }, billed: 60, ranFor: 60, added: 500, credited: 500, usedNow: 500 },
+    { name: "61 s: a minute and a second", row: { rate_milli: 500 }, billed: 61, ranFor: 61, added: 509, credited: 509, usedNow: 509 },
+    { name: "90 s with a minute at the ad rate taken off", row: { rate_milli: 500, ad_saved_milli: 100, ad_rate_milli: 400 }, billed: 90, ranFor: 90, added: 650, credited: 650, usedNow: 650 },
+    { name: "across the deploy: 2 whole minutes charged at 61 s, now 130 s", row: { credited_milli: 2000 }, billed: 130, ranFor: 130, added: 167, credited: 2167, usedNow: 2167 },
+    { name: "charged by the old rule: 2,000 for 61 s stays 2,000", row: { credited_milli: 2000 }, billed: 61, ranFor: 61, added: 0, credited: 2000, usedNow: 2000 },
+    { name: "running 41 s with nothing billed yet: unsettled only", row: { rate_milli: 500 }, billed: 0, ranFor: 41, added: 0, credited: 0, usedNow: 342 },
+  ])("a phone's charge by the second: $name", async ({ row, billed, ranFor, added, credited, usedNow }) => {
+    seedPhoneAccount();
+    const readyAt = clock - ranFor * 1000;
+    seedPhone("ses_s", 0, readyAt, "live", true, { credited_milli: 0, ...row });
+    const used = () => Number(harness.row("select used_milli from cloud_accounts where user_id = ?", OWNER).used_milli);
+    const usedBefore = used();
+    liveNomacPhone("ses_s", readyAt, billed);
+    expect((await harness.send(OWNER, "GET", "/cloud/phone")).status).toBe(200);
+    expect((await harness.send(OWNER, "GET", "/cloud/phone")).status).toBe(200);
+    expect(used() - usedBefore).toBe(added);
+    expect(harness.row("select credited_milli from cloud_phones where phone_id = 'ses_s'").credited_milli).toBe(credited);
+    const state = await (await harness.send(OWNER, "GET", "/cloud/account")).json() as CloudAccountState;
+    expect(state.phone?.creditsUsedMilli).toBe(usedNow);
+  });
 
   it("a phone's charge is never below its billed minutes at its lowest ad rate, whatever its row says its ad minutes took off", async () => {
     seedPhoneAccount();
