@@ -1,4 +1,5 @@
 import type { LaneShareEvent } from "../../../../desktop/src/shared/types/laneShare";
+import { cloudFreezeRefusal } from "../power/cloudDeleteFreeze";
 import { REMOTE_PROJECT_ICON_UPLOAD_MAX_BYTES } from "../../../../desktop/src/shared/projectIcons";
 import { readRecentHostStall } from "../runtime/hostStallRecord";
 import {
@@ -7557,6 +7558,10 @@ export function createSyncHostService(args: SyncHostServiceArgs) {
               }
             : undefined;
         let created: unknown;
+        // Noted before it runs: a DAEX Cloud computer's idle sleep looks for
+        // work once more after its freeze (`cloudKeepAwake.ts`), and a command
+        // that came before the freeze must be in what it reads.
+        args.onRemoteUse?.({ action: payload.action, args: payload.args });
         try {
           created = preparedAnalytics.captureDisabled
             ? { accepted: false, reason: "disabled" }
@@ -7571,7 +7576,6 @@ export function createSyncHostService(args: SyncHostServiceArgs) {
                 ...(isInteractiveControllerPeer(peer) ? { controller: true } : {}),
               });
           if (payload.action === "files.writeTextAtomic") args.onRemoteFileWrite?.();
-          args.onRemoteUse?.({ action: payload.action, args: payload.args });
         } finally {
           stopTrackingCommand();
           const durationMs = Math.max(0, Date.now() - executionStartedAtMs);
@@ -7634,6 +7638,21 @@ export function createSyncHostService(args: SyncHostServiceArgs) {
       return;
     }
     await execute();
+  }
+
+  /**
+   * A DAEX Cloud computer about to sleep (its ask went out) or be deleted
+   * (`cloudDeleteFreeze.ts`): a keystroke for a terminal is never typed after
+   * the save the computer rests with. The client gets a failed ACK with the
+   * sentence; one that sent no input id takes no ACK, so it is only logged.
+   * The relay link closes a moment later; the phone reconnects after the wake.
+   */
+  function terminalInputFrozen(peer: PeerState, envelope: ParsedSyncEnvelope): boolean {
+    const frozen = cloudFreezeRefusal();
+    if (!frozen) return false;
+    const answered = terminalStreams.refuseInput(peer, envelope, frozen.code ? "computer_sleeping" : "computer_deleting", frozen.message);
+    args.logger.info("sync_host.terminal_input_frozen", { answered });
+    return true;
   }
 
   function rejectProjectScopedEnvelope(
@@ -7831,6 +7850,7 @@ export function createSyncHostService(args: SyncHostServiceArgs) {
         );
         // Typed into a terminal: work that keeps a cloud computer awake, like a desktop's pty write.
         args.onRemoteUse?.("terminal_input");
+        if (terminalInputFrozen(peer, envelope)) return;
         await terminalStreams.handleInput(peer, envelope, terminalTargetFor(peer, envelope, projectScope));
       });
       peer.terminalInputQueue = work.catch((error) => {
@@ -8940,6 +8960,7 @@ export function createSyncHostService(args: SyncHostServiceArgs) {
       if (terminalTarget) {
         if (envelope.type === "terminal_input") {
           args.onRemoteUse?.("terminal_input");
+          if (terminalInputFrozen(peer, envelope)) return;
           await terminalStreams.handleInput(peer, envelope, terminalTarget);
         } else {
           await terminalStreams.handleEnvelope(peer, envelope, terminalTarget, lifecycleGeneration, signal);
@@ -9130,6 +9151,7 @@ export function createSyncHostService(args: SyncHostServiceArgs) {
       }
       case "terminal_input": {
         args.onRemoteUse?.("terminal_input");
+        if (terminalInputFrozen(peer, envelope)) break;
         await terminalStreams.handleInput(peer, envelope, { kind: "hosted" });
         break;
       }

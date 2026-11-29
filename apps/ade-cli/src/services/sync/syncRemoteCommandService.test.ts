@@ -22,6 +22,7 @@ import {
   type AttachmentUploadRegistry,
 } from "./attachmentUploadService";
 import { resetSharedProviderInstanceStoresForTests } from "../providerInstances/providerInstanceStore";
+import { freezeCloudComputerForIdleSleep, liftCloudDeleteFreeze } from "../power/cloudDeleteFreeze";
 
 function makePayload(
   action: string,
@@ -162,6 +163,69 @@ function makePairingConnectInfo(
 }
 
 describe("createSyncRemoteCommandService", () => {
+
+  // From a DAEX Cloud computer's last save to its sleep, work from ADE Web or
+  // the phone is refused before its handler, coded so the sender queues a send
+  // on the account or wakes the computer for a launch; reads go on.
+  describe("while the computer goes to sleep", () => {
+    const calls: string[] = [];
+    const recorder = (name: string) => new Proxy({}, {
+      get: (_target, method) => (typeof method === "string" && method !== "then" ? (...args: unknown[]) => {
+        calls.push(`${name}.${method}`);
+        void args;
+        return undefined;
+      } : undefined),
+    });
+    const frozenService = () => createService({
+      agentChatService: recorder("agentChat"),
+      chatLaunchService: recorder("chatLaunch"),
+      laneService: recorder("lane"),
+      laneEnvironmentService: recorder("laneEnvironment"),
+      gitService: recorder("git"),
+      ptyService: recorder("pty") as Record<string, unknown>,
+      personalChatScope: recorder("personalChats") as never,
+    }).service;
+
+    it.each([
+      ["a chat turn", "chat.send", { sessionId: "chat-1", text: "hi" }],
+      ["a steer", "chat.steer", { sessionId: "chat-1", text: "and this" }],
+      ["a new chat", "chat.create", { laneId: "lane-1", provider: "codex" }],
+      ["a new-lane launch", "chat.startLaunch", { launchId: "launch-1" }],
+      ["a launch's retry", "chat.retryLaunch", { launchId: "launch-1" }],
+      ["a lane", "lanes.create", { name: "new" }],
+      ["a lane's setup", "lanes.initEnv", { laneId: "lane-1" }],
+      ["a terminal", "work.startCliSession", { laneId: "lane-1" }],
+      ["a quick command", "work.runQuickCommand", { laneId: "lane-1", command: "ls" }],
+      ["text for a terminal", "work.sendToSession", { sessionId: "pty-1", text: "ls\n" }],
+      ["a file written", "files.writeTextAtomic", { path: "a.txt", text: "x" }],
+      ["a commit", "git.commit", { laneId: "lane-1", message: "m" }],
+      ["a personal chat's turn", "personalChats.send", { sessionId: "personal-1", text: "hi" }],
+      ["a personal chat's delete", "personalChats.delete", { sessionId: "personal-1" }],
+      ["a personal chat's interrupt", "personalChats.interrupt", { sessionId: "personal-1" }],
+    ])("refuses %s (%s) with computer_sleeping before it changes anything", async (_name, action, args) => {
+      calls.length = 0;
+      const service = frozenService();
+      freezeCloudComputerForIdleSleep(Date.now(), 60_000);
+      try {
+        await expect(service.execute(makePayload(action, args))).rejects.toMatchObject({ code: "computer_sleeping" });
+        expect(calls).toEqual([]);
+      } finally {
+        liftCloudDeleteFreeze();
+      }
+    });
+
+    it("lets a read through", async () => {
+      calls.length = 0;
+      const service = frozenService();
+      freezeCloudComputerForIdleSleep(Date.now(), 60_000);
+      try {
+        await service.execute(makePayload("lanes.list", {})).catch(() => undefined);
+        expect(calls.some((call) => call.startsWith("lane."))).toBe(true);
+      } finally {
+        liftCloudDeleteFreeze();
+      }
+    });
+  });
   it("requires an explicit batch approval decision instead of turning malformed input into a denial", async () => {
     const resolveCrossMachineBatchMoveApproval = vi.fn();
     const { service } = createService({ agentChatService: { resolveCrossMachineBatchMoveApproval } });

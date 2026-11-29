@@ -301,6 +301,7 @@ import {
   remoteBindingMatchesProject,
 } from "./services/attention/attentionItemRouting";
 import {
+  openInAttentionHost,
   openOnMachineOrSavedCopy,
   SAVED_CHAT_NO_REPOSITORY_MESSAGE,
   SAVED_CHAT_OPEN_FAILED_MESSAGE,
@@ -351,6 +352,7 @@ import { mobileProjectRepositoryIdentityFromGitOrigin } from "../shared/syncMobi
 import type {
   OpenProjectBinding,
   RemoteOpenProjectBinding,
+  AppNavigationFailure,
   AppNavigationRequest,
   AgentChatArmUpdateResumeResult,
   AgentChatInterruptedChatRef,
@@ -11415,37 +11417,38 @@ app.whenReady().then(async () => {
     );
 
     if (requiresRemoteMachine) {
-      // A window this open opened and has not used yet: the next route takes
-      // it, and it closes when none does, so a failed open leaves the person
-      // where they were instead of on an empty window.
-      const spare: { host: AttentionHost | null } = { host: null };
-      const takeHost = async (): Promise<AttentionHost | null> => {
-        const host = spare.host ?? await acquireRemoteAttentionHost();
-        spare.host = null;
-        return host;
-      };
-      try {
+      // A window this open made and did not use closes; one it took for an
+      // open that failed stays and says why, with a Retry of this same open.
+      await openInAttentionHost<AttentionHost>({
+        acquire: acquireRemoteAttentionHost,
+        alive: (host) => !host.win.isDestroyed(),
+        close: (host) => closeWindowWithoutPrompt(host.win),
+        showFailure: (host, error) => {
+          logMachineEvent("warn", "attention.open_failed", { error: error instanceof Error ? error.message : String(error) });
+          foregroundAttentionWindow(host.win);
+          host.win.webContents.send(IPC.appNavigationFailed, {
+            ...ownerNavigationFailureCopy(error),
+            // A cause the person settles (a computer they deleted) is not DAEX's to hear about.
+            expected: expectedErrorKind(error) === "user",
+            retryAttentionItem: item,
+          } satisfies AppNavigationFailure);
+        },
+      }, ({ take, keepSpare }) => openOnMachineOrSavedCopy({
+        machineKey: accountMachineKey,
+        chatId: item.destination.kind === "session" ? item.destination.sessionId : null,
         // An offline machine may be gone: the account is asked before any pair.
-        await openOnMachineOrSavedCopy({
+        checkFirst: !item.machine.online,
+      }, {
+        readAccount: readSavedChatAccount,
+        computerGone: cloudComputerGone,
+        openOnMachine: () => openAttentionItemOnMachine(item, request, accountMachineKey, targetId, take, keepSpare),
+        openSavedChat: (saved) => openSavedChatCopy(saved, request, take),
+        openAsleepOnAdeCloud: (error) => openAsleepCopyOnAdeCloud(error, {
           machineKey: accountMachineKey,
-          chatId: item.destination.kind === "session" ? item.destination.sessionId : null,
-          checkFirst: !item.machine.online,
-        }, {
-          readAccount: readSavedChatAccount,
-          computerGone: cloudComputerGone,
-          openOnMachine: () => openAttentionItemOnMachine(item, request, accountMachineKey, targetId, takeHost, (host) => {
-            if (host.opened) spare.host = host;
-          }),
-          openSavedChat: (saved) => openSavedChatCopy(saved, request, takeHost),
-          openAsleepOnAdeCloud: (error) => openAsleepCopyOnAdeCloud(error, {
-            machineKey: accountMachineKey,
-            projectId: item.project.canonicalId ?? null,
-            rootPath: item.project.rootPath ?? null,
-          }, request, takeHost),
-        });
-      } finally {
-        if (spare.host && !spare.host.win.isDestroyed()) closeWindowWithoutPrompt(spare.host.win);
-      }
+          projectId: item.project.canonicalId ?? null,
+          rootPath: item.project.rootPath ?? null,
+        }, request, take),
+      }));
       return;
     }
 

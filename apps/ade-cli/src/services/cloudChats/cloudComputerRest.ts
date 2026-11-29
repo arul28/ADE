@@ -21,6 +21,7 @@ import { CloudApiError, type CloudApiClient } from "../../../../desktop/src/shar
 import type { CloudChatMessageQueue, CloudChatQueueDrainResult } from "./cloudChatMessageQueue";
 import type { CloudRestSave } from "./cloudRestSave";
 import { BRAND } from "../../../../desktop/src/shared/brand";
+import { cloudFreezeHolds } from "../power/cloudDeleteFreeze";
 
 type Logger = {
   info: (event: string, meta?: Record<string, unknown>) => void;
@@ -109,6 +110,14 @@ export function createCloudComputerRest(deps: CloudComputerRestDeps): CloudCompu
   let signInUseReported = false;
 
   const startDrain = (reason: string): Promise<CloudChatQueueDrainResult> | null => {
+    // Going to sleep (`cloudDeleteFreeze.ts`): a message sent now would be
+    // refused and fail. It stays queued on the server, which wakes the
+    // computer for it; the drain runs when the freeze lifts (the wake, or
+    // the sleep that did not happen: `cloudKeepAwake.ts`).
+    if (cloudFreezeHolds("idle")) {
+      logger.info("cloud.chat_queue_drain_held_for_sleep", { reason });
+      return null;
+    }
     const round = queue?.drain(reason) ?? null;
     // A round that throws (a journal write, the hold) is logged here, never left unhandled.
     void round?.catch((error: unknown) => logger.warn("cloud.chat_queue_drain_failed", { reason, error: errorText(error) }));
@@ -167,7 +176,7 @@ export function createCloudComputerRest(deps: CloudComputerRestDeps): CloudCompu
     },
     async drainAnswer() {
       const round = startDrain("command");
-      if (!round) return { ok: false, started: false };
+      if (!round) return { ok: false, started: false, ...(cloudFreezeHolds("idle") ? { sleeping: true } : {}) };
       return await Promise.race([
         round.then((result) => ({ ok: true, started: true, ...result }), (error: unknown) => ({ ok: false, started: true, error: errorText(error).slice(0, 200) })),
         new Promise<Record<string, unknown>>((resolve) => {

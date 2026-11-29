@@ -1,4 +1,4 @@
-import { CLOUD_COMPUTER_MOVING_CODE } from "../../../account-directory/src/cloud/contract";
+import { CLOUD_COMPUTER_MOVING_CODE, CLOUD_COMPUTER_SLEEPING_CODE } from "../../../account-directory/src/cloud/contract";
 import { PRODUCT_NAME_PATTERN } from "./brandNames";
 import { REMOTE_SERVICE_PATTERN } from "./runtimeErrors";
 
@@ -133,7 +133,7 @@ export const MACHINE_NEEDS_UPDATE_CODE = "machine_needs_update";
  * wire as a `code: message` prefix (`encodeCodedErrorMessage`) so the sender
  * can act on it, and is not for reading.
  */
-const SENTENCE_REFUSAL_CODES: ReadonlySet<string> = new Set([CLOUD_COMPUTER_MOVING_CODE, MACHINE_NEEDS_UPDATE_CODE]);
+const SENTENCE_REFUSAL_CODES: ReadonlySet<string> = new Set([CLOUD_COMPUTER_MOVING_CODE, CLOUD_COMPUTER_SLEEPING_CODE, MACHINE_NEEDS_UPDATE_CODE]);
 
 /**
  * Error text as a person reads it: a refusal written for the person

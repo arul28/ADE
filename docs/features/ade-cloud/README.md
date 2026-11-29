@@ -495,7 +495,30 @@ settings (`scripts/cloud-owner.mjs set ...`). The shared contract is the
   read, the price, a message's or a first message's proof and a reply's ad all
   follow it, on every app. `noticeSeen` stays false until the person answers,
   so the apps still show the notice once; a paid plan's yes waits for the
-  notice. Answers have
+  notice. Where ads start on, ads are on from the first minute, before the
+  notice is answered, on every plan (`adsOnHere`): only a no on record (even
+  one run out) keeps them off. The account read's `ads.on`, a message's or a
+  first message's proof and the price follow it. The first reply's ad request
+  delivers the notice: it counts as its proof and gets no ad (`notice`), with
+  nothing sent to Gravity and no card request kept, and the server marks the
+  notice delivered (`ad_notice_shown_at`, migration `0084_ad_notice_shown`;
+  the read's `noticeDue` turns false). From the next reply ads show, as after
+  a yes, with no hashed email; the agent Index and `/seen` still wait for a
+  real yes. Before the notice is delivered, proofs count for 24 hours from the
+  account's first counted one (`ad_first_proof_at`, `UNANSWERED_PROOF_MS`),
+  so an app that never asks for an ad can't keep the price with ads; past
+  that, `ads.on` is false and the price full until a reply delivers it. A
+  reply on the account's cloud computer, or in a chat on the person's own
+  computer that holds the cloud iPhone, delivers it (a DAEX Free Models
+  chat's ad request does not). "Turn off ads" is the full price at once. Each request is judged where it comes from: from California
+  or another ask-first place, or with Global Privacy Control, no proof counts
+  without a yes and the notice seen, while a window opened elsewhere runs to
+  its end, as for a notice's yes. Only an app that sends `X-ADE-Pricing: 3`
+  gets this; an older app keeps `adsOnOf`. The credits emails and a
+  launch's stop sentence have no request: "ads on" for them is a yes with the
+  notice seen, or a delivered notice with no no since. An `out_of_hours`
+  refusal to a header app is worded for its request's place, both ways, and where there are no ads it names only the paid ways (`wayOutHere`).
+  Answers have
   their own rate bucket (`sponsored_consent`, 20 an hour per account), since
   each one moves the account's prices.
 - **What makes a minute cost the ad price** (`decidePrice`, in this order):
@@ -536,7 +559,7 @@ settings (`scripts/cloud-owner.mjs set ...`). The shared contract is the
   price it has now (`wakeRateMilli`): a paid plan's Small at 0, a Small on Free
   with a live proof at 0. A person's message that wakes it is that message's
   proof first, so a Small on Free with ads on (country with ads, and the notice
-  seen or a yes from before Pricing v3)
+  seen, a yes from before Pricing v3, or no answer yet where ads start on)
   wakes at 0 credits at the price with ads: through the chat queue
   (`POST /cloud/chats/.../messages`, a person's send), or
   `POST /cloud/instances/:id/start` with `adProof: { chatId, messageId }`. A
@@ -1179,8 +1202,53 @@ One list, `decideCloudBusy` (`cloudKeepAwake.ts`); unknown is busy.
   wake, a message, a queued message) starts the count again; a launch's own
   stage reports never do. The brain reads the refusal as a wake and asks again
   after its whole idle wait.
+  A message queued while the provider puts the computer to sleep meets its
+  freeze, so the server wakes it again once that sleep is done
+  (`idle_sleep_rewoken` power log row with the message id, then a `wake`):
+  once a message, and only for one that came in the minute before the ask or
+  during it. A Mac's rewake is a new session that waits for the stop's drive
+  save; its brain drains the queue at its start.
   The person's Sleep, the server's own sleeps and stops, and a delete never
   wait.
+- **The idle sleep's freeze** (`cloudKeepAwake.ts`, `cloudDeleteFreeze.ts`).
+  After the rest save (which can take minutes and stops on use) the brain
+  freezes, looks for work once more, closes its relay link
+  (`pauseForSleep`), then asks. A remote call or sync command notes its use
+  before its door runs: use before the freeze cancels the sleep, and use
+  during the look ends the freeze at once, so that work goes ahead. From the
+  ask on, work is refused before its handler with `computer_sleeping`, and
+  refused work is not use (no idle clock, no use report, no ping): the paired
+  channel's writes, write tools and every personal-chat write
+  (`isPersonalChatWrite`), sync's machine work (`isSyncMachineWork`, also on
+  the brain-level socket), terminal input (a failed `terminal_input_ack`:
+  `computer_sleeping`, or `computer_deleting` under a delete's freeze), queue
+  drains (held). The freeze ends when the server refuses or the ask fails (at
+  once), at the wake, and with the brain (memory only). A wake is a late
+  look (the 2 s watch ran over 4 s late by the monotonic clock: the Linux
+  provider pauses the VM with both clocks counting, measured 33.964 s wall =
+  33.964 s monotonic over a 34 s sleep) or the wall clock running ahead of the
+  monotonic one by over 2 s, each confirmed by the server's read after 10 s
+  awake since its yes: a stalled event loop or a step of the wall clock alone
+  (a time correction) reads `sleeping` and the freeze holds. A desktop's
+  write that can't reach a computer the provider still reads running (its
+  relay is paused for the freeze) waits up to 5 minutes for a refusal to bring
+  the link back or for the sleep, which the same wake for use as a sleeping
+  computer's starts (`waitOutCloudFreeze`); it goes out once after. A send the
+  queue wakes a computer for ends that machine's asleep backoff
+  (`noteCloudWakeRequested`), and its bubble stays, as sent, until the live
+  chat shows it (at most 10 minutes). Past the limit awake after the server's yes (Linux 90 s, a Mac's
+  stop 5 minutes) the brain reads the instance every 30 s and lifts only when
+  it reads running (a Mac: `status` and `mac.state` both `running`, which
+  only this session can be: NoMac holds the next start until this VM is
+  gone); stopping, stopped or a failed read keeps it shut
+  (`cloud.idle_sleep_did_not_happen` when it lifts). Each end opens the relay
+  link and counts as a wake (queued messages drain). Clients: a refused chat
+  send goes to the account queue with the same `clientSendId`; a refused
+  launch shows "Waking …" on its card, waits up to 5 minutes for the wake (a
+  Linux wake takes seconds; a Mac's stop and new start longer) and sends the
+  same launch id again; its Cancel stops the wait; out of time it fails with
+  a sentence and keeps Retry;
+  `--machine` prints the sentence.
 - **The person's Sleep** runs `prepare-stop --timeout 20 --for-sleep` (stop turns,
   save chats and backups, freeze new work), then sleeps.
 - `prepare-stop` marks chats whose turn it interrupted, so their saved row reads

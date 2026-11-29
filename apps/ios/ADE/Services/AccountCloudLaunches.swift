@@ -125,7 +125,7 @@ struct CloudLaunchSignIn: Decodable, Equatable {
 /// One launch (`CloudLaunchRecord`, or the summary `GET /cloud/launches?active=1` lists).
 struct CloudLaunchRecord: Decodable, Equatable {
   let launchId: String
-  let state: String
+  var state: String
   /// `chat`, `lane` or `machine`; nil from an older server.
   let kind: String?
   let projectOrigin: String?
@@ -537,6 +537,9 @@ final class AccountCloudLaunchStore: ObservableObject {
     var record: CloudLaunchRecord?
     /// The start itself failed: the server refused, or it never got the start.
     var startError: String?
+    /// Cancelled, but its computer's delete is owed: the server's sentence
+    /// (it deletes it later, every minute, and charges nothing from the cancel).
+    var deleteOwed: String?
     /// The start got no clear answer (a timeout, a gateway error, a dropped
     /// connection), so the launch is followed by its id: the server may have
     /// kept it and made the computer anyway. The message is the one to show if
@@ -1038,12 +1041,30 @@ final class AccountCloudLaunchStore: ObservableObject {
     guard let client = await sync.cloudServerClient() else { return "Sign in to \(Brand.name) to cancel this chat." }
     do {
       let record = try await client.cancelLaunch(launchId, deleteComputer: deleteComputer)
-      if generation == accountGeneration { patch(launchId) { Self.take(record, into: &$0) } }
+      if generation == accountGeneration {
+        patch(launchId) { entry in
+          Self.take(record, into: &entry)
+          entry.deleteOwed = nil
+        }
+      }
+      return nil
+    } catch CloudServerClient.Failure.refused(code: Self.deleteOwedCode, let message) {
+      // The cancel went through; only its computer's delete waits, and the
+      // server keeps trying. Say so on the launch until a cancel sent again
+      // finds the computer gone.
+      if generation == accountGeneration {
+        patch(launchId) { entry in
+          entry.record?.state = "cancelled"
+          entry.deleteOwed = message
+        }
+      }
       return nil
     } catch {
       return cloudServerFailureMessage(error)
     }
   }
+
+  static let deleteOwedCode = "computer_delete_owed"
 
   /// What came of "Start with … instead".
   enum FreeModelAnswer: Equatable {

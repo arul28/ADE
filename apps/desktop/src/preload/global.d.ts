@@ -264,6 +264,7 @@ import type {
   OnboardingProjectDiscovery,
   AppResourceUsageSnapshot,
   LatestReleaseInfo,
+  AppNavigationFailure,
   AppNavigationRequest,
   AppMenuCommand,
   AppZoomCommand,
@@ -1463,7 +1464,7 @@ declare global {
         /** A link's open waits on the account: show "Opening…" while `pending`. */
         onNavigationPending: (cb: (event: { id: string; pending: boolean }) => void) => () => void;
         /** A link could not open: why, to show as a notice. */
-        onNavigationFailed?: (cb: (copy: { title: string; message: string; detail: string; expected?: boolean }) => void) => () => void;
+        onNavigationFailed?: (cb: (copy: AppNavigationFailure) => void) => () => void;
         openExternal: (url: string) => Promise<void>;
         openSystemSettingsPane: (
           paneId: SystemSettingsPaneId,

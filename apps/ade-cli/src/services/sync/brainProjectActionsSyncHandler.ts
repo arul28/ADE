@@ -180,11 +180,13 @@ import {
 } from "../account/accountAttestationVerifier";
 import { hostUpdateFacts } from "../../lib/hostUpdateFacts";
 import { BRAND } from "../../../../desktop/src/shared/brand";
+import { cloudFreezeRefusal } from "../power/cloudDeleteFreeze";
+import { isSyncMachineWork } from "../power/cloudMoveMark";
 
 type BrainProjectActionsSyncHandlerArgs = {
   logger: Logger;
   /** A phone typed into a terminal here: use that keeps an ADE Cloud computer awake. */
-  onRemoteUse?: (use: "terminal_input") => void;
+  onRemoteUse?: (use: { action: string; args: unknown } | "terminal_input") => void;
   /**
    * Lane sharing: gives a guest's socket to an open project's host (the
    * shared listener's router). Absent: a guest is refused here, as before.
@@ -912,6 +914,14 @@ export function createBrainProjectActionsSyncHandler(
   /** The project a `terminal_*` envelope names, or null when this ingress has no resolver. */
   const terminalTargetFor = (envelope: ReturnType<typeof parseSyncEnvelope>): SyncTerminalTarget | null =>
     terminalCapable ? syncTerminalProjectTarget(envelope) : null;
+  /** As on the project host (`syncHostService.ts`): a keystroke refused while a DAEX Cloud computer goes to sleep. */
+  const terminalInputFrozen = (peer: BrainPeerState, envelope: ReturnType<typeof parseSyncEnvelope>): boolean => {
+    const frozen = cloudFreezeRefusal();
+    if (!frozen) return false;
+    const answered = terminalStreams.refuseInput(peer, envelope, frozen.code ? "computer_sleeping" : "computer_deleting", frozen.message);
+    args.logger.info("sync_brain.terminal_input_frozen", { answered });
+    return true;
+  };
   const routedCommands = createBrainRoutedCommandHandler<BrainPeerState>({
     router: args.projectCommandRouter,
     send,
@@ -1389,6 +1399,16 @@ export function createBrainProjectActionsSyncHandler(
           : undefined;
         const personalChatScope = args.personalChatScope;
         if (action.startsWith("personalChats.") && personalChatScope && descriptor) {
+          // Noted before the door, as on the project host: during a DAEX Cloud computer's
+          // idle-sleep look the use ends the freeze, so the turn goes ahead.
+          args.onRemoteUse?.({ action, args: commandArgs });
+          // From the idle sleep's ask on (or a delete), a turn or a terminal is refused before it
+          // starts (`cloudDeleteFreeze.ts`); a sleep's code lets the phone queue the send.
+          const frozen = isSyncMachineWork(action, commandArgs) ? cloudFreezeRefusal() : null;
+          if (frozen) {
+            rejectCommand(frozen.code ?? "command_failed", frozen.message);
+            break;
+          }
           await runAcceptedCommand(async () => action === "personalChats.streamEvents"
             ? await personalChatScope.streamEvents(commandArgs)
             : (await personalChatScope.call(action.slice("personalChats.".length), commandArgs)).result);
@@ -1396,6 +1416,8 @@ export function createBrainProjectActionsSyncHandler(
         }
         const envelopeProjectId = optionalString(envelope.projectId);
         if (routedCommands.wantsCommand(payload, envelopeProjectId)) {
+          // Noted before the project's own door (`syncRemoteCommandService.ts`), as on the project host.
+          args.onRemoteUse?.({ action, args: commandArgs });
           const routedPayload = payload ?? { commandId, action, args: commandArgs };
           const requestId = envelope.requestId;
           const runRouted = async (): Promise<void> => {
@@ -1473,6 +1495,7 @@ export function createBrainProjectActionsSyncHandler(
       }
       case "terminal_input": {
         args.onRemoteUse?.("terminal_input");
+        if (terminalInputFrozen(peer, envelope)) break;
         // A null target answers a missing project with a `project_mismatch` ack.
         await terminalStreams.handleInput(peer, envelope, terminalTargetFor(envelope));
         break;
@@ -2267,6 +2290,7 @@ export function createBrainProjectActionsSyncHandler(
         if (!isPeerCurrent(lifecycleGeneration) || !peer.authenticated) return;
         // Typed into a terminal: work that keeps a cloud computer awake, like a desktop's pty write.
         args.onRemoteUse?.("terminal_input");
+        if (terminalInputFrozen(peer, envelope)) return;
         await terminalStreams.handleInput(peer, envelope, terminalTargetFor(envelope));
       });
       peer.terminalInputQueue = work.catch((error) => {

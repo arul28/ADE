@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import { CLOUD_COMPUTER_SLEEPING_SENTENCE, freezeCloudComputerForDelete, freezeCloudComputerForIdleSleep, liftCloudDeleteFreeze } from "../power/cloudDeleteFreeze";
 import { execFileSync } from "node:child_process";
 import { createSign, generateKeyPairSync } from "node:crypto";
 import { createServer, type Server } from "node:http";
@@ -17293,6 +17294,36 @@ describe("terminal byte-offset streaming, history paging, and resize ownership",
       await nextResponse(client.envelopes, "terminal_history", "slow-history");
     } finally {
       releaseHistory();
+      try { client?.ws.close(); } catch { /* ignore */ }
+      await host.dispose();
+      cleanup();
+    }
+  });
+
+  it.each([
+    ["asked to sleep", () => freezeCloudComputerForIdleSleep(Date.now(), 60_000), "computer_sleeping", CLOUD_COMPUTER_SLEEPING_SENTENCE],
+    ["is being deleted", () => freezeCloudComputerForDelete(Date.now(), 60_000), "computer_deleting", undefined],
+  ])("refuses a keystroke once a DAEX Cloud computer %s, with a failed ACK in its own code and no PTY write; the same input types after the lift", async (_name, freeze, code, sentence) => {
+    const { projectRoot, cleanup } = createTempProjectRoot();
+    const { host, writeBySessionId } = createTerminalHost(projectRoot);
+    let client: Awaited<ReturnType<typeof connectTerminalPeer>> | null = null;
+    const input = { sessionId: "session-1", inputId: "sleeping-input", data: "x" };
+    try {
+      client = await connectTerminalPeer(await host.waitUntilListening(), host.getBootstrapToken(), "ios-sleeping-input");
+      client.ws.send(encodeSyncEnvelope({ type: "terminal_subscribe", requestId: "sleeping-sub", payload: { sessionId: "session-1" } }));
+      await nextResponse(client.envelopes, "terminal_snapshot", "sleeping-sub");
+      freeze();
+      client.ws.send(encodeSyncEnvelope({ type: "terminal_input", requestId: "sleeping-typed", payload: input }));
+      await expect(waitForEnvelope(client.envelopes, "terminal_input_ack", "sleeping-typed")).resolves.toMatchObject({
+        payload: { ok: false, inputId: "sleeping-input", error: { code, ...(sentence ? { message: sentence } : {}), retryable: false } },
+      });
+      expect(writeBySessionId).not.toHaveBeenCalled();
+      liftCloudDeleteFreeze(Date.now());
+      client.ws.send(encodeSyncEnvelope({ type: "terminal_input", requestId: "awake-typed", payload: input }));
+      await expect(waitForEnvelope(client.envelopes, "terminal_input_ack", "awake-typed")).resolves.toMatchObject({ payload: { ok: true, duplicate: false } });
+      expect(writeBySessionId).toHaveBeenCalledWith("session-1", "x");
+    } finally {
+      liftCloudDeleteFreeze(Date.now());
       try { client?.ws.close(); } catch { /* ignore */ }
       await host.dispose();
       cleanup();

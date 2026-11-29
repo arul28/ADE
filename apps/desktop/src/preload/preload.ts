@@ -378,6 +378,7 @@ import type {
   OnboardingProjectDiscovery,
   AppResourceUsageSnapshot,
   LatestReleaseInfo,
+  AppNavigationFailure,
   AppNavigationRequest,
   AppCommandPayload,
   AppMenuCommand,
@@ -2119,7 +2120,6 @@ ipcRenderer.on(IPC.appNavigate, (_event: Electron.IpcRendererEvent, payload: App
   for (const callback of [...appNavigateCallbacks]) callback(payload);
 });
 /** A link's failure that arrives before the app subscribes (a window opened to say it) waits for it. */
-type AppNavigationFailure = { title: string; message: string; detail: string; expected?: boolean };
 const earlyNavigationFailures: AppNavigationFailure[] = [];
 const navigationFailureCallbacks = new Set<(copy: AppNavigationFailure) => void>();
 ipcRenderer.on(IPC.appNavigationFailed, (_event: Electron.IpcRendererEvent, payload: AppNavigationFailure) => {

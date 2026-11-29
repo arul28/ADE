@@ -84,7 +84,8 @@ import { assertCursorCloudRenameAllowed } from "../../../../desktop/src/shared/c
 import type { AttachmentUploadRegistry, AttachmentUploadTicket } from "./attachmentUploadService";
 import type { SyncPairingRecord } from "./syncPairingStore";
 import { parseCodedErrorMessage } from "../../../../desktop/src/shared/codedError";
-import { cloudMoveSendRefusal, isSyncTurnStart } from "../power/cloudMoveMark";
+import { cloudMoveSendRefusal, isSyncMachineWork, isSyncTurnStart } from "../power/cloudMoveMark";
+import { cloudFreezeRefusalError } from "../power/cloudDeleteFreeze";
 import { resolveMachineAdeDir } from "../projects/machineLayout";
 import {
   decodeCrossMachineDestinationPreflightArgs,
@@ -9269,6 +9270,15 @@ export function createSyncRemoteCommandService(args: SyncRemoteCommandServiceArg
       const handler = registry.get(payload.action as SyncRemoteCommandAction);
       if (!handler) {
         throw new Error(`Unsupported remote command: ${payload.action}`);
+      }
+      // This DAEX Cloud computer goes to sleep or is deleted next
+      // (`cloudDeleteFreeze.ts`): work would land after the save it rests
+      // with. Refused before the handler; a sleep's refusal carries
+      // `computer_sleeping`, so ADE Web queues a chat send on the account or
+      // wakes the computer for a launch.
+      if (isSyncMachineWork(payload.action, payload.args)) {
+        const frozen = cloudFreezeRefusalError();
+        if (frozen) throw frozen;
       }
       // A move of this ADE Cloud computer holds it (`cloudMoveMark.ts`): a
       // command that starts a turn (a send, a launch, text for a CLI) would

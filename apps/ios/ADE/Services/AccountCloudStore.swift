@@ -420,6 +420,8 @@ final class AccountCloudStore: ObservableObject {
       // A size picked while the send was out stays for the next send.
       if let sizeId, newComputerSizes[machineKey.lowercased()] == sizeId { newComputerSizes[machineKey.lowercased()] = nil }
       accountCloudLog.notice("cloud_store queue=sent wake=\(result.wake?.state ?? "none", privacy: .public)")
+      // The account wakes the computer for this send: a wake this app asked for.
+      if result.wake != nil { SyncService.shared?.noteCloudWakeRequested(accountMachineKey: machineKey) }
       return .queued(result.message, wakeState: result.wake?.state ?? "waking")
     } catch CloudServerClient.Failure.noAccess {
       return .routeMissing

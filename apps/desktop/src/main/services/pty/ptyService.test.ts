@@ -7271,12 +7271,19 @@ describe("ptyService", () => {
         if (signal !== 0 || (jobAlive && (pid === 56789 || pid === -56789))) return true;
         throw Object.assign(new Error("Process exited"), { code: "ESRCH" });
       });
-      let scans = 0;
+      // Each scan is answered by the fake clock, not by a call count: the async
+      // advances below let a real timer left by an earlier test run a scan of
+      // its own, which would move a counted "second scan" onto the wrong call.
+      const disposedAt = Date.now();
       mocks.execFile.mockImplementation((...args: unknown[]) => {
         const callback = args.at(-1);
-        const rows = scans++ ? "56789 1 56789 45678\n" : "12345 1 12345 45678\n45678 12345 45678 45678\n";
+        const sinceDispose = Date.now() - disposedAt;
+        // Before the 1.5 s force-kill scan: the shell and its job. From then on: a job in a new group.
+        const rows = sinceDispose < 1_500 ? "12345 1 12345 45678\n45678 12345 45678 45678\n" : "56789 1 56789 45678\n";
+        // The force-kill scan times out; the lane read 2 s later retries it.
+        const timedOut = scanTimeout && sinceDispose >= 1_500 && sinceDispose < 3_500;
         if (typeof callback === "function") {
-          callback(scanTimeout && scans === 2 ? new Error("ps timed out") : null, rows, "");
+          callback(timedOut ? new Error("ps timed out") : null, rows, "");
         }
         return { kill: vi.fn() };
       });

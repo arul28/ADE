@@ -360,11 +360,13 @@ async function resolveTarget(env: CloudEnv, userId: string, machineKey: string, 
 /** The live computer that holds a saved chat now: the one with its machine key, else the one that saved it. */
 async function liveComputerOf(env: CloudEnv, userId: string, chat: QueueTarget): Promise<ComputerRow | null> {
   const byKey = await env.DB.prepare(`
-    select * from cloud_computers where user_id = ? and lower(machine_key) = lower(?) and deleted_at is null order by created_at desc limit 1
+    select * from cloud_computers where user_id = ? and lower(machine_key) = lower(?) and deleted_at is null and mac_delete_after_save_at is null order by created_at desc limit 1
   `).bind(userId, chat.machine_key).first<ComputerRow>();
   if (byKey) return byKey;
   if (!chat.instance_id) return null;
-  return await env.DB.prepare("select * from cloud_computers where user_id = ? and instance_id = ? and deleted_at is null")
+  // A computer whose launch delete waits (a Mac's save, an owed delete) is gone for the person, as the saved chats
+  // say (`savedChatComputers`): a message never wakes it.
+  return await env.DB.prepare("select * from cloud_computers where user_id = ? and instance_id = ? and deleted_at is null and mac_delete_after_save_at is null")
     .bind(userId, chat.instance_id).first<ComputerRow>();
 }
 

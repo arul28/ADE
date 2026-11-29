@@ -1907,6 +1907,12 @@ struct WorkSessionDestinationView: View {
       .onChange(of: sending) { _, _ in
         Task { await followMovedCloudChat() }
       }
+      // The new computer's machine row can land after the saved chats that
+      // name it (its own list read): the move needs both, and this screen
+      // does not otherwise redraw for the account's machines.
+      .onReceive(AccountService.shared.$machines.map { $0.map(\.machineKey) }.removeDuplicates().dropFirst()) { _ in
+        Task { await followMovedCloudChat() }
+      }
       // The phone can learn that this chat rests on an ADE Cloud computer
       // only after it opened (the account's computers still loading, a link
       // that just dropped): read the saved copy then, never wait for a wake.

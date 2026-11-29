@@ -169,11 +169,17 @@ enum StartOnMemory {
 
 extension SyncService {
   /// The account project of the open project: the id its machine sent, then
-  /// the copy table, then its GitHub address. Nil signed out, on an older
-  /// server, or for a folder that is not on the account.
+  /// the copy table, then its GitHub address, then the Hub's match through
+  /// another machine's copy (a deleted computer's folder names none itself).
+  /// Nil signed out, on an older server, or for a folder not on the account.
   func accountProjectForActiveProject() -> AccountProject? {
     guard let activeProject else { return nil }
-    return accountProject(forCheckout: activeProject, onMachine: focusedMachineKey)
+    if let project = accountProject(forCheckout: activeProject, onMachine: focusedMachineKey) { return project }
+    let store = AccountProjectStore.shared
+    guard store.governsHub,
+          let id = hubAccountProjectId(forCheckout: activeProject.id, onMachine: focusedMachineKey)
+    else { return nil }
+    return store.liveProjects.first { $0.id == id }
   }
 
   /// The resolver of the account list, built once for a pass over many
@@ -201,7 +207,10 @@ extension SyncService {
     resolver: HubAccountResolver? = nil
   ) -> AccountProject? {
     let store = AccountProjectStore.shared
+    // The folder's own owner/name, else its origin as the machine last listed
+    // it (as the Hub joins cards): a deleted computer's folder keeps only that.
     let identity = workRepoIdentity(owner: project.repoOwner, name: project.repoName)
+      ?? hubGitHubRepoIdentity(originUrl: rosterProject(for: project)?.repoOriginUrl)
     if let resolver {
       guard let id = accountProjectId(forCheckout: project, onMachine: machineKey, resolver: resolver),
             resolver.liveIds.contains(id) else { return nil }

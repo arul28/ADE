@@ -221,7 +221,7 @@ import {
   type AppStoreApi,
 } from "../../state/appStore";
 import { adeCloudProjectForTabId } from "../../state/adeCloudTabs";
-import { adeCloudBinding, isAdeCloudBinding } from "../../../shared/adeCloud/binding";
+import { adeCloudBinding, isAdeCloudBinding, openAdeCloudTabFor } from "../../../shared/adeCloud/binding";
 import { normalizeGitRemoteIdentity } from "../../../shared/crossMachineHandoff";
 import { getDirtyFileTextForWindow } from "../../lib/dirtyWorkspaceBuffers";
 import { filesProjectCacheKey, releaseFilesProjectCaches } from "../files/v2/filesTreeCache";
@@ -262,6 +262,7 @@ import { BootSplashReveal, useBootSplashHold } from "./BootSplashReveal";
 import { findOnOtherMachines, readOtherMachines, waitForSavedCopyListing, type OtherMachines } from "../../lib/otherMachineNavigation";
 import { SAVED_CHAT_OPEN_FAILED_MESSAGE } from "../../../shared/savedChatRoute";
 import type {
+  AppNavigationFailure,
   AppNavigationRequest,
   AppNavigationTarget,
   OpenProjectBinding,
@@ -1742,7 +1743,11 @@ function AppNavigationBridge() {
       if (target.reason === "no-copy") {
         // The route names the repository, so the tab lists its saved chats
         // before this window has read the account list.
-        const tab = adeCloudProjectForTabId(target.accountProjectId, target.name?.trim() || "Project", target.projectKey);
+        // The repository's DAEX Cloud tab when one is open, under whichever id it has.
+        const tab = openAdeCloudTabFor(
+          useAppStore.getState().openRemoteProjectTabs,
+          adeCloudProjectForTabId(target.accountProjectId, target.name?.trim() || "Project", target.projectKey),
+        );
         const sessionId = target.sessionId?.trim();
         if (!sessionId || !target.savedCopy) {
           void useAppStore.getState().openAdeCloudProject(tab).catch(() => undefined);
@@ -1926,16 +1931,33 @@ function AppNavigationBridge() {
   React.useEffect(() => {
     const onFailed = window.ade?.app?.onNavigationFailed;
     if (!onFailed) return;
-    return onFailed((copy) => {
+    const showFailure = (copy: AppNavigationFailure): void => {
       const step = copy.detail.split("\n\n").pop()?.trim();
+      const item = copy.retryAttentionItem;
+      const id = item ? `attention-open-failed:${item.id}` : undefined;
       showToast({
+        ...(id ? { id } : {}),
         tone: "error",
         title: copy.title,
         message: step && step !== copy.message ? `${copy.message} ${step}` : copy.message,
-        durationMs: READABLE_TOAST_DURATION_MS,
+        // An Activity open that failed in this window: the sentence stays, with a Retry of the same open.
+        durationMs: item ? 0 : READABLE_TOAST_DURATION_MS,
+        ...(item && id ? {
+          actions: [{
+            label: "Retry",
+            onClick: () => {
+              dismissToast(id);
+              // A retry that fails in this window sends its notice here again; one that couldn't start says so.
+              void window.ade?.attention?.openItem?.(item).catch((error: unknown) => {
+                showFailure({ ...copy, message: error instanceof Error && error.message ? error.message : copy.message, detail: "" });
+              });
+            },
+          }],
+        } : {}),
         ...(copy.expected ? { report: false as const } : {}),
       });
-    });
+    };
+    return onFailed(showFailure);
   }, []);
 
   // In-app `ade://` deeplinks (e.g. evidence artifact refs) dispatched from any
