@@ -293,10 +293,12 @@ export async function createCheckoutUrl(
  */
 async function noteCheckoutOpened(env: CloudEnv, userId: string, now: number): Promise<void> {
   try {
+    // Never for a deleted account: its deletion removed its row.
     await env.DB.prepare(`
-      insert into cloud_stripe_backstop (user_id, checkout_at, next_check_at, failures) values (?, ?, ?, 0)
+      insert into cloud_stripe_backstop (user_id, checkout_at, next_check_at, failures)
+        select ?, ?, ?, 0 where exists (select 1 from cloud_accounts where user_id = ? and deleted_at is null)
       on conflict (user_id) do update set checkout_at = excluded.checkout_at, next_check_at = excluded.next_check_at, failures = 0
-    `).bind(userId, now, now + STRIPE_BACKSTOP_FIRST_LOOK_MS).run();
+    `).bind(userId, now, now + STRIPE_BACKSTOP_FIRST_LOOK_MS, userId).run();
   } catch (error) {
     reportCloudFailure("cloud.stripe_backstop_note_failed", { userId, message: error instanceof Error ? error.message : "unknown" });
   }
@@ -791,26 +793,42 @@ export async function setExtraHours(env: CloudEnv, userId: string, enabled: bool
 }
 
 /**
- * Ends the account's subscription now, for a deleted or blocked account:
+ * Ends the account's subscriptions now, for a deleted or blocked account:
  * no proration credit and no refund (`prorate=false`), and no final invoice
  * for usage not yet billed (`invoice_now=false`). Already gone counts as done.
+ * Every live subscription of its Stripe customer goes, not only the one the
+ * account knows: a Checkout whose event never came made one it never saw.
+ * A failed list or cancel throws, so the caller's retry runs it again.
  */
 export async function cancelAccountSubscription(
   env: Pick<CloudEnv, "DB" | "STRIPE_SECRET_KEY">,
-  account: Pick<AccountRow, "user_id" | "stripe_subscription_id">,
+  account: Pick<AccountRow, "user_id" | "stripe_subscription_id" | "stripe_customer_id">,
   now: number,
   reason: "deleted_account" | "blocked_account" = "deleted_account",
 ): Promise<void> {
-  if (!account.stripe_subscription_id) return;
-  try {
-    await stripeRequest(env, "DELETE", `/subscriptions/${encodeURIComponent(account.stripe_subscription_id)}`, { prorate: "false", invoice_now: "false" });
-  } catch (error) {
-    if (!(error instanceof StripeRequestError && error.status === 404)) throw error;
+  const ids = new Set(account.stripe_subscription_id ? [account.stripe_subscription_id] : []);
+  if (account.stripe_customer_id) {
+    const list = await stripeRequest(env, "GET", `/subscriptions?customer=${encodeURIComponent(account.stripe_customer_id)}&status=all&limit=100`);
+    for (const item of (Array.isArray(list.data) ? list.data : []) as StripeObject[]) {
+      const id = textOf(item.id);
+      if (id && !ENDED_SUBSCRIPTION.has(textOf(item.status) ?? "")) ids.add(id);
+    }
+  }
+  if (!ids.size) return;
+  for (const id of ids) {
+    try {
+      await stripeRequest(env, "DELETE", `/subscriptions/${encodeURIComponent(id)}`, { prorate: "false", invoice_now: "false" });
+    } catch (error) {
+      if (!(error instanceof StripeRequestError && error.status === 404)) throw error;
+    }
   }
   await env.DB.prepare("update cloud_accounts set plan = 'free', stripe_subscription_id = null, stripe_status = null, extra_enabled = 0, extra_owed_milli = 0, cancel_at_period_end = 0, updated_at = ? where user_id = ?")
     .bind(now, account.user_id).run();
   logCloud(reason === "blocked_account" ? "cloud.subscription_cancelled_for_blocked_account" : "cloud.subscription_cancelled_for_deleted_account", { userId: account.user_id });
 }
+
+/** A subscription that bills nothing more. */
+const ENDED_SUBSCRIPTION = new Set(["canceled", "incomplete_expired"]);
 
 /* ---- Webhook ---- */
 
@@ -1061,11 +1079,12 @@ async function onCheckoutCompleted(env: CloudEnv, session: StripeObject, now: nu
  */
 export async function applyCheckout(env: CloudEnv, userId: string, subscription: SubscriptionFacts, sessionCustomer: string | null, now: number, waitUntil: CloudWaitUntil): Promise<void> {
   const subscriptionId = subscription.id;
-  // A Checkout opened before the owner blocked the account: the block had no subscription to
-  // cancel then, so this one is cancelled now (no proration) instead of joining a blocked account.
-  if (await isCloudBlocked(env, userId)) {
+  // A Checkout opened before the owner blocked the account, or before the account was deleted: the block or the
+  // deletion had no subscription to cancel then, so this one is cancelled now (no proration) instead of joining it.
+  const deleted = (await env.DB.prepare("select deleted_at from cloud_accounts where user_id = ?").bind(userId).first<{ deleted_at: number | null }>())?.deleted_at != null;
+  if (deleted || await isCloudBlocked(env, userId)) {
     await stripeRequest(env, "DELETE", `/subscriptions/${encodeURIComponent(subscription.id)}`, { prorate: "false", invoice_now: "false" });
-    logCloud("cloud.subscription_cancelled_for_blocked_account", { userId, via: "checkout" });
+    logCloud(deleted ? "cloud.subscription_cancelled_for_deleted_account" : "cloud.subscription_cancelled_for_blocked_account", { userId, via: "checkout" });
     return;
   }
   if (subscription.status === "incomplete") {

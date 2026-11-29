@@ -116,6 +116,8 @@ async function inspect(env: CloudEnv, row: Candidate, now: number, waitUntil: Cl
   stage.now = "apply";
   const before = await loadAccount(env, row.user_id, now);
   // Something wrote the account since it was picked (the webhook, most likely): the next run looks again.
+  // Deleted since it was picked: its row is gone or going (`accountDeletion.ts`), and nothing is applied to it.
+  if (before.deleted_at != null) return;
   if (before.updated_at !== row.updated_at || hasAccountTest(before)) return release(env, row.user_id, now + RETRY_MS);
 
   // The apply reads the subscription again just before it writes, as the webhook does: a change made in Stripe since
@@ -140,11 +142,16 @@ async function inspect(env: CloudEnv, row: Candidate, now: number, waitUntil: Cl
   await release(env, row.user_id, now + Math.max(RETRY_MS, now - row.since));
 }
 
-/** Takes the account for this run: its next look moves first, so another run at once finds it taken. */
+/**
+ * Takes the account for this run: its next look moves first, so another run at once finds it taken. Never for an
+ * account deleted since it was picked: its deletion removed its row, and no row comes back for it.
+ */
 async function claim(env: CloudEnv, row: Candidate, now: number): Promise<boolean> {
-  await env.DB.prepare("insert into cloud_stripe_backstop (user_id, next_check_at, failures) values (?, null, 0) on conflict (user_id) do nothing").bind(row.user_id).run();
-  const taken = await env.DB.prepare("update cloud_stripe_backstop set next_check_at = ? where user_id = ? and coalesce(next_check_at, 0) = ?")
-    .bind(now + CLAIM_LEASE_MS, row.user_id, row.next_check_at ?? 0).run();
+  const live = "exists (select 1 from cloud_accounts where user_id = ? and deleted_at is null)";
+  await env.DB.prepare(`insert into cloud_stripe_backstop (user_id, next_check_at, failures) select ?, null, 0 where ${live} on conflict (user_id) do nothing`)
+    .bind(row.user_id, row.user_id).run();
+  const taken = await env.DB.prepare(`update cloud_stripe_backstop set next_check_at = ? where user_id = ? and coalesce(next_check_at, 0) = ? and ${live}`)
+    .bind(now + CLAIM_LEASE_MS, row.user_id, row.next_check_at ?? 0, row.user_id).run();
   return (taken.meta?.changes ?? 0) > 0;
 }
 

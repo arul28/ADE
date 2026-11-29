@@ -253,8 +253,8 @@ export async function blockAccount(env: CloudEnv, provider: CloudProvider | null
     reportCloudFailure("cloud.block_phone_stop_failed", { userId, message: error instanceof Error ? error.message : "unknown" });
   });
 
-  const account = await env.DB.prepare("select user_id, stripe_subscription_id from cloud_accounts where user_id = ?")
-    .bind(userId).first<Pick<AccountRow, "user_id" | "stripe_subscription_id">>();
+  const account = await env.DB.prepare("select user_id, stripe_subscription_id, stripe_customer_id from cloud_accounts where user_id = ?")
+    .bind(userId).first<Pick<AccountRow, "user_id" | "stripe_subscription_id" | "stripe_customer_id">>();
   const subscriptionCancelled = Boolean(account?.stripe_subscription_id);
   if (!alreadyBlocked) {
     await reportCloudAbuse(env, "account_blocked", userId, { reason, computers: computers.length, stopped, failed, subscriptionCancelled }, now);

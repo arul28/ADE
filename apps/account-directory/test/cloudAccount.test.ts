@@ -868,6 +868,29 @@ describe("ADE Cloud account", () => {
       await backstop(clock + HOUR);
       expect(plan()).toEqual(expect.objectContaining({ plan: "paid", stripe_subscription_id: "sub_1" }));
     }],
+    ["an account deleted as the run takes it gets no row back and is never read", async () => {
+      lostCheckout();
+      landBefore(/insert into cloud_stripe_backstop/, async () => {
+        harness.exec("update cloud_accounts set deleted_at = ? where user_id = ?", NOW, OWNER);
+        harness.exec("delete from cloud_stripe_backstop where user_id = ?", OWNER);
+      });
+      await backstop();
+      expect(harness.rows("select user_id from cloud_stripe_backstop")).toEqual([]);
+      expect(stripeReads()).toBe(0);
+    }],
+    ["an account deleted after the run's read gets nothing applied", async () => {
+      lostCheckout();
+      harness.net.after.push({ match: /GET .*\/subscriptions\?customer=/, run: () => { harness.exec("update cloud_accounts set deleted_at = ? where user_id = ?", NOW, OWNER); } });
+      await backstop();
+      expect(plan()).toEqual(expect.objectContaining({ plan: "free", stripe_subscription_id: null }));
+    }],
+    ["a Checkout that finishes after the account was deleted is cancelled and starts nothing", async () => {
+      lostCheckout();
+      harness.exec("update cloud_accounts set deleted_at = ? where user_id = ?", NOW, OWNER);
+      expect((await webhook(checkoutEvent)).status).toBe(200);
+      expect(providerCalls(harness, /DELETE .*\/subscriptions\/sub_1$/)).toHaveLength(1);
+      expect(plan()).toEqual(expect.objectContaining({ plan: "free", stripe_subscription_id: null }));
+    }],
     ["a change in Stripe after the run's check is what it applies, never the run's older read", async () => {
       Object.assign(harness.env, { STRIPE_PRO_PRICE_ID: "price_pro" });
       overduePeriod(paidRenewal);
@@ -1067,7 +1090,7 @@ describe("ADE Cloud account", () => {
       expect(computer(harness).awake_since).toBe(NOW);
     }],
     ["a deleted account loses its plan, computers, machine list and saved chats even with analytics off", async () => {
-      harness.exec("update cloud_accounts set plan = 'paid', stripe_subscription_id = 'sub_1', stripe_status = 'active' where user_id = ?", OWNER);
+      harness.exec("update cloud_accounts set plan = 'paid', stripe_customer_id = 'cus_1', stripe_subscription_id = 'sub_1', stripe_status = 'active' where user_id = ?", OWNER);
       seedComputer(harness);
       // The account's own desktop, a removed one, and the computer's logs and daily usage.
       harness.insert("machines", { user_id: OWNER, machine_key: "key-desk", name: "Studio", reachable_endpoints: "[\"10.0.0.2\"]", last_seen_at: NOW - DAY });
@@ -1083,10 +1106,13 @@ describe("ADE Cloud account", () => {
       harness.insert("cloud_instance_events", { delivery_id: "evt_1", instance_id: INSTANCE, status: "running", at: NOW - DAY, received_at: NOW - DAY });
       harness.insert("cloud_computer_activity", { instance_id: INSTANCE, busy: 0, running_agents: 0, reported_at: NOW - DAY });
       harness.net.subscriptions.set("sub_1", activeSubscription);
+      // One its Checkout made and the account never heard of, and one that ended long ago.
+      harness.net.subscriptions.set("sub_unseen", { ...activeSubscription });
+      harness.net.subscriptions.set("sub_ended", { ...activeSubscription, status: "canceled" });
       const response = await deleteAccountOverClerk();
 
       expect(response.status).toBe(200);
-      expect(providerCalls(harness, /DELETE .*\/subscriptions\/sub_1$/)).toHaveLength(1);
+      expect(providerCalls(harness, /DELETE .*\/subscriptions\//).map((call) => call.url.split("/").pop()).sort()).toEqual(["sub_1", "sub_unseen"]);
       expect(providerCalls(harness, new RegExp(`DELETE .*/instances/${INSTANCE}$`))).toHaveLength(1);
       expect(harness.row("select plan, stripe_subscription_id from cloud_accounts where user_id = ?", OWNER)).toEqual(expect.objectContaining({ plan: "free", stripe_subscription_id: null }));
       expect(computer(harness).deleted_at).toBe(NOW);
