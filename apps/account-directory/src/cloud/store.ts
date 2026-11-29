@@ -512,15 +512,23 @@ export function reportCloudFailure(event: string, meta: Record<string, unknown> 
   Sentry.captureMessage(event, { level: "warning", fingerprint: [event], tags: { area, ...failureCodeTags(meta) } });
 }
 
-/** `meta` fields that hold a closed code (`provider_timeout`, `push`, `free`), never an id or a sentence. */
-const FAILURE_CODE_TAG_KEYS = ["code", "kind", "step", "reason"] as const;
+/**
+ * `meta` fields that hold a closed code (`provider_timeout`, `push`, `free`), never an id or a sentence, and the
+ * Sentry tag each one sets. What a failure is about is named for itself in the log line (`kind` there is the event,
+ * `logCloud`): a Stripe backstop look, a job, an owner alert, an abuse signal or kind, an idle-cleanup email. Each
+ * still sets `failure_kind`, the tag Sentry searches and alerts already use.
+ */
+const FAILURE_CODE_TAGS: ReadonlyArray<readonly [string, string]> = [
+  ["code", "failure_code"], ["kind", "failure_kind"], ["step", "failure_step"], ["reason", "failure_reason"],
+  ["look", "failure_kind"], ["job", "failure_kind"], ["alert", "failure_kind"], ["signal", "failure_kind"], ["abuse", "failure_kind"], ["emailKind", "failure_kind"],
+];
 const FAILURE_CODE_VALUE = /^[A-Za-z][A-Za-z0-9_.:-]{0,47}$/;
 
 function failureCodeTags(meta: Record<string, unknown>): Record<string, string> {
   const tags: Record<string, string> = {};
-  for (const key of FAILURE_CODE_TAG_KEYS) {
+  for (const [key, tag] of FAILURE_CODE_TAGS) {
     const value = meta[key];
-    if (typeof value === "string" && FAILURE_CODE_VALUE.test(value)) tags[`failure_${key}`] = value;
+    if (typeof value === "string" && FAILURE_CODE_VALUE.test(value)) tags[tag] ??= value;
   }
   return tags;
 }
