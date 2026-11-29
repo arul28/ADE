@@ -1450,45 +1450,8 @@ extension SyncService {
       cloudServerLog.notice("cloud_launch connect=launched_computer refused=shared_fleet_key")
       return false
     }
-    let live: Bool
-    if fleetKey == focusedMachineKey {
-      live = await connectFocusedLaunchedComputer(fleetKey, accountMachineKey: accountKey)
-    } else {
-      guard let fleet = machineFleet else { return false }
-      live = await fleet.connect(machineKey: fleetKey, timeout: Self.launchedComputerConnectTimeout, wake: false, asPerson: true)
-    }
-    // On a phone with no computer of its own, the new computer is (or, by its
-    // first pairing, becomes) the focused one. The fleet's rosters leave the
-    // focused computer out, so its chats list only from its open project.
-    if live, focusedMachineKey == fleetKey {
-      await openFocusedCopyOfAccountProject(accountMachineKey: accountKey, launchOrigin: origin)
-    }
-    return live
-  }
-
-  /// The focused computer has its own link (the fleet's connect does not
-  /// cover it). A connect really in flight is waited for, not restarted.
-  /// Otherwise the dial counts as the person's (they just launched on this
-  /// computer): an automatic one is refused while the session's automatic
-  /// reconnects are off, as after a pairing or a deleted computer. A pairing
-  /// that fails during the wait leaves the link "connecting" with each retry
-  /// refused, so that dials too. The link counts only when it reaches the
-  /// launch's own computer.
-  private func connectFocusedLaunchedComputer(_ fleetKey: String, accountMachineKey: String) async -> Bool {
-    await dialFocusedLinkForPerson()
-    let deadline = ContinuousClock.now + Self.launchedComputerConnectTimeout
-    while connectionState == .connecting, focusedMachineKey == fleetKey,
-          ContinuousClock.now < deadline, !Task.isCancelled {
-      if automaticReconnectRefused { await dialFocusedLinkForPerson() }
-      try? await Task.sleep(for: .milliseconds(250))
-    }
-    // The person may have picked another computer meanwhile: only this one counts.
-    guard focusedMachineKey == fleetKey, connectionState == .connected else { return false }
-    guard linkReaches(accountMachineKey: accountMachineKey) else {
-      cloudServerLog.notice("cloud_launch connect=launched_computer refused=other_computer_route")
-      return false
-    }
-    return true
+    guard let fleet = machineFleet else { return false }
+    return await fleet.connect(machineKey: fleetKey, timeout: Self.launchedComputerConnectTimeout, wake: false)
   }
 
   /// Whether another online account machine maps to `fleetKey` (two
@@ -1518,59 +1481,8 @@ extension SyncService {
     }
   }
 
-  /// The focused computer now has a copy
-  /// of the launch's project: open it, as the Hub opens a computer's
-  /// project, so its chats hydrate and the launch's chat lists. Waits a few
-  /// seconds for the computer's project list. The tabs name the project
-  /// (the account scope), or, when they show none, the launch does
-  /// (`launchOrigin`, `host/owner/name`): the new computer's first hello
-  /// closes a deleted computer's project still open from an earlier launch.
-  private func openFocusedCopyOfAccountProject(accountMachineKey: String, launchOrigin: String?) async {
-    // The person is on this launch's page, so the launch's project is the
-    // one they asked for. A project still set from before (a deleted
-    // computer's, under the Hub or restored at start) gives way; a project
-    // the person opens during the wait below wins.
-    let openBefore = activeProjectId
-    let scopeId = activeAccountProjectId
-    let live = AccountProjectStore.shared.liveProjects
-    let project: AccountProject?
-    if let scopeId {
-      project = live.first { $0.id == scopeId }
-    } else {
-      let origin = nonEmptyTrimmed(launchOrigin)?.lowercased()
-      project = origin.flatMap { origin in live.first { "\($0.host)/\($0.owner)/\($0.name)".lowercased() == origin } }
-    }
-    guard let project else {
-      cloudServerLog.notice("cloud_launch open=focused_copy skipped=no_account_project scope=\(scopeId != nil, privacy: .public)")
-      return
-    }
-    let accountId = project.id
-    let focused = focusedMachineKey
-    let copyIds = Set(project.copies.filter { $0.machineKey == accountMachineKey }.map(\.checkoutId))
-    let identity = workRepoIdentity(owner: project.owner, name: project.name)
-    func copy() -> MobileProjectSummary? {
-      projects.first { copyIds.contains($0.id) }
-        ?? identity.flatMap { id in projects.first { workRepoIdentity(owner: $0.repoOwner, name: $0.repoName) == id } }
-    }
-    let deadline = ContinuousClock.now + Self.focusedCopyListTimeout
-    while copy() == nil, ContinuousClock.now < deadline, !Task.isCancelled {
-      try? await Task.sleep(for: .milliseconds(250))
-    }
-    // The person may have opened another project or computer meanwhile.
-    guard let match = copy(), activeProjectId == nil || activeProjectId == openBefore, activeAccountProjectId == scopeId,
-          focusedMachineKey == focused
-    else {
-      cloudServerLog.notice("cloud_launch open=focused_copy found=false")
-      return
-    }
-    cloudServerLog.notice("cloud_launch open=focused_copy found=true")
-    selectProject(match, accountProjectId: accountId)
-  }
-
   /// How long a launch's new computer may take to answer its first connect.
   private static let launchedComputerConnectTimeout: Duration = .seconds(45)
-  /// How long the focused computer's project list may take to name its copy.
-  private static let focusedCopyListTimeout: Duration = .seconds(10)
 
   /// A pull on Lanes or Work: the account's machines and ADE Cloud computers
   /// read again, so a computer made since the last look (from the web,

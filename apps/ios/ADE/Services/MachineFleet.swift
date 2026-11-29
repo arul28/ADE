@@ -462,11 +462,8 @@ final class MachineFleet: ObservableObject {
   /// runs out of retries, or is not live in time. A machine that this call
   /// pushed out of a full connected set comes back when the link fails.
   /// `wake: false` connects a computer that is up and never wakes an asleep
-  /// one (reading never wakes). `asPerson`: the person just asked for this
-  /// computer (a launch on it), so when it becomes the primary its link is
-  /// dialed as their request, even while the session's automatic reconnects
-  /// are off (as right after the pairing that made it the primary).
-  func connect(machineKey: String, timeout: Duration = .seconds(10), wake: Bool = true, asPerson: Bool = false) async -> Bool {
+  /// one (reading never wakes).
+  func connect(machineKey: String, timeout: Duration = .seconds(10), wake: Bool = true) async -> Bool {
     if isLive(machineKey) { return true }
     // An asleep ADE Cloud computer is woken first and given the time it
     // needs to start. A Connect or Disconnect the user chose meanwhile wins:
@@ -485,10 +482,6 @@ final class MachineFleet: ObservableObject {
     if connections[machineKey] == nil {
       let paired = await syncService?.pairRestingCloudMachine(fleetKey: machineKey, name: name, waking: waking, waitsForStart: wake) ?? .skipped
       guard choiceBeforeWake == keepLiveChoices else { return false }
-      // The pairing's own check can lose to the fleet's link to the same
-      // computer ("a relay dial is already opening") and then time out while
-      // that link is live: the live link is the answer.
-      if isLive(machineKey) { return true }
       switch paired {
       case .started: break
       case .failed(let message):
@@ -517,11 +510,7 @@ final class MachineFleet: ObservableObject {
         if syncService.connectionState == .connected { return true }
         if clock.now >= nextFocusedDial {
           nextFocusedDial = clock.now.advanced(by: .seconds(5))
-          if asPerson {
-            await syncService.dialFocusedLinkForPerson()
-          } else {
-            syncService.focusedMachineMayAnswer()
-          }
+          syncService.focusedMachineMayAnswer()
         }
         try? await Task.sleep(for: .milliseconds(250))
         continue
