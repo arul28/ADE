@@ -28,7 +28,7 @@ export type MovedMarker = { movedTo: string | null; moveId: string | null };
 
 /** The moved marker in `root`, or null when `root` is not a kept copy. */
 export function readMovedMarker(root: string): MovedMarker | null {
-  // Either data folder name (DAEX-WINDOW: `.ade` only until the window ends).
+  // Either data folder name (DAEX-TRACKED-ADE: a project whose `.ade/` files are committed keeps `.ade`).
   const marker = ADE_DIR_NAMES.map((name) => path.join(root, name, PROJECT_MOVED_MARKER_FILE)).find((candidate) => fs.existsSync(candidate));
   if (!marker) return null;
   try {

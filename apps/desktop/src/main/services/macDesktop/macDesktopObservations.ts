@@ -36,7 +36,8 @@ import {
 import { resolveProjectAdeDir } from "../../../shared/adeDirNames";
 
 /**
- * Where observation frames are written, relative to the project root.
+ * Where observation frames are written, relative to the project's data folder
+ * (`resolveProjectAdeDir`).
  *
  * Not the computer-use scratch directory: `workToolsStateService` serves a
  * lane-desktop frame to the phone and the hosted web client through

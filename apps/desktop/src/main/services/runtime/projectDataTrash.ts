@@ -16,7 +16,8 @@ import { ADE_DIR_NAMES } from "../../../shared/adeDirNames";
 
 /**
  * Finder names a second `.daex` in the Trash ".daex 2", then ".daex 3", and so
- * on. Both data folder names (DAEX-WINDOW: `.ade` only until the window ends).
+ * on. Both data folder names (DAEX-TRACKED-ADE: a project whose `.ade/`
+ * files are committed keeps `.ade`).
  */
 const TRASHED_ADE_NAMES = ADE_DIR_NAMES.flatMap((name) => [name, ...Array.from({ length: 49 }, (_, index) => `${name} ${index + 2}`)]);
 

@@ -70,8 +70,7 @@ export type AppleDuoServiceDeps<Runtime extends { key: string | null }> = {
   captureAnalytics: (outcome: "duo_folded" | "duo_app_store_shots" | "device_rendered" | "duo_skill_added") => void;
   readPngSize: (filePath: string) => { width: number; height: number } | null;
   nowIso: () => string;
-  /** Where screenshots are cached under a lane root. */
-  /** Relative to the build root's data folder (`resolveLaneAdeDir`). */
+  /** Where screenshots are cached, relative to the build root's data folder (`resolveLaneAdeDir`). */
   screenshotSegments: readonly string[];
   /**
    * Whether the device's CoreSimulator type folds (`appleDeviceTypeSupportsDuo`

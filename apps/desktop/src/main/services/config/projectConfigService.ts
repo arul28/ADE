@@ -3166,7 +3166,7 @@ function changedOnDiskError(): Error {
     codedError(
       encodeCodedErrorMessage(
         PROJECT_CONFIG_CHANGED_ON_DISK,
-        ".ade/local.yaml changed on disk since these settings were read. Reload and try again.",
+        "local.yaml changed on disk since these settings were read. Reload and try again.",
       ),
       PROJECT_CONFIG_CHANGED_ON_DISK,
     ),
@@ -3617,7 +3617,7 @@ export function createProjectConfigService({
     }
     if (offered.length > 0) {
       if (!storeOfferedApiKey) {
-        throw new Error(`Provider API keys are not saved in .daex/local.yaml any more. Add the key in ${BRAND.NAME} Settings.`);
+        throw new Error(`Provider API keys are not saved in local.yaml any more. Add the key in ${BRAND.NAME} Settings.`);
       }
       for (const [provider, value] of offered) storeOfferedApiKey(provider, value);
       logger.info("projectConfig.api_key_saved_to_store", { providers: offered.map(([provider]) => provider) });

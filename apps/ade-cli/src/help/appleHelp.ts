@@ -956,7 +956,8 @@ export const IOS_SIMULATOR_SUBCOMMAND_HELP: Record<string, string> = {
   Apple device: test
 
   Runs "xcodebuild test" on this lane's own device. DerivedData goes to the
-  lane's cache (<worktree>/.ade/cache/ios-simulator/DerivedData), which ${BRAND.NAME}
+  lane's cache (<worktree>/.daex/cache/ios-simulator/DerivedData, or .ade in a
+  project that keeps it), which ${BRAND.NAME}
   deletes with the lane. Parallel testing is off, and one test run goes at a
   time on this Mac (APPLE_TEST_RUN_BUSY). A failing test is a result, not an
   error: the output says passed: false with the failures and the log path.

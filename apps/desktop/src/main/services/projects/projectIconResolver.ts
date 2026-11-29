@@ -19,7 +19,18 @@ import { ADE_DIR_NAMES, resolveProjectAdeDir } from "../../../shared/adeDirNames
 const ICON_MAX_BYTES = 10 * 1024 * 1024;
 const ICON_MAX_LABEL = "10 MB";
 const SUPPORTED_ICON_EXTENSIONS = new Set(PROJECT_ICON_EXTENSIONS);
-const IMPORTED_PROJECT_ICON_DIR = ".ade/project-icons";
+/** Imported icons live in `<data folder>/project-icons`, relative to the project root. */
+const IMPORTED_PROJECT_ICON_FOLDER = "project-icons";
+
+/** The imported-icon folder relative to `root`: under the name the project's data folder has (`.daex`, or `.ade`). */
+function importedProjectIconDir(root: string): string {
+  return `${path.basename(resolveProjectAdeDir(root))}/${IMPORTED_PROJECT_ICON_FOLDER}`;
+}
+
+/** Whether a stored icon path is one DAEX imported, under either data folder name (DAEX-TRACKED-ADE: old overrides say `.ade/`). */
+function isImportedProjectIconPath(relativePath: string): boolean {
+  return ADE_DIR_NAMES.some((name) => relativePath.startsWith(`${name}/${IMPORTED_PROJECT_ICON_FOLDER}/`));
+}
 
 const IGNORED_ICON_DIRS = new Set([
   ...ADE_DIR_NAMES,
@@ -188,7 +199,7 @@ function toProjectRelative(projectRoot: string, filePath: string): string {
 function readProjectIconOverride(scan: ProjectTreeScan): ProjectIconOverride {
   let filePath: string;
   try {
-    filePath = resolveWithinScan(scan, ".ade/local.yaml");
+    filePath = resolveWithinScan(scan, `${path.basename(resolveProjectAdeDir(scan.root))}/local.yaml`);
   } catch {
     return undefined;
   }
@@ -898,7 +909,7 @@ function removeReplacedImportedIcon(
 ): void {
   if (!previousIconPath || previousIconPath === nextIconPath) return;
   const normalized = previousIconPath.replace(/\\/g, "/");
-  if (!normalized.startsWith(`${IMPORTED_PROJECT_ICON_DIR}/`)) return;
+  if (!isImportedProjectIconPath(normalized)) return;
   try {
     fs.unlinkSync(resolvePathWithinRoot(projectRoot, normalized, { allowMissing: false }));
   } catch {
@@ -928,7 +939,7 @@ function assertUsableProjectIconFile(iconPath: string): void {
   }
 }
 
-function importedProjectIconRelativePath(sourcePath: string, data: Buffer): string {
+function importedProjectIconRelativePath(root: string, sourcePath: string, data: Buffer): string {
   // Split on both separators so a Windows-style name uploaded to a POSIX host
   // (or the reverse) still reduces to its last segment.
   const fileName = sourcePath.split(/[\\/]/).pop() ?? "";
@@ -941,7 +952,7 @@ function importedProjectIconRelativePath(sourcePath: string, data: Buffer): stri
     .slice(0, 48)
     || "icon";
   const hash = createHash("sha256").update(data).digest("hex").slice(0, 12);
-  return path.posix.join(IMPORTED_PROJECT_ICON_DIR, `${safeBase}-${hash}${ext}`);
+  return path.posix.join(importedProjectIconDir(root), `${safeBase}-${hash}${ext}`);
 }
 
 export function setProjectIconOverrideFromSelection(projectRoot: string, iconPath: string): ProjectIcon {
@@ -962,7 +973,7 @@ export function setProjectIconOverrideFromSelection(projectRoot: string, iconPat
 /**
  * Store icon bytes that came from outside the project (a file picked elsewhere
  * on this machine, or bytes a remote desktop uploaded) under the project's
- * `.ade/project-icons` folder with a content-hash name, then point the
+ * `<data folder>/project-icons` folder with a content-hash name, then point the
  * project's icon override at that copy.
  *
  * `fileName` only supplies the extension and a readable base name; any
@@ -982,8 +993,8 @@ export function importProjectIconBytes(projectRoot: string, fileName: string, da
   if (data.length > ICON_MAX_BYTES) {
     throw new Error(`Project icon must be ${ICON_MAX_LABEL} or smaller.`);
   }
-  const relativeImportPath = importedProjectIconRelativePath(fileName, data);
-  const importDir = resolvePathWithinRoot(root, IMPORTED_PROJECT_ICON_DIR, { allowMissing: true });
+  const relativeImportPath = importedProjectIconRelativePath(root, fileName, data);
+  const importDir = resolvePathWithinRoot(root, importedProjectIconDir(root), { allowMissing: true });
   fs.mkdirSync(importDir, { recursive: true });
   const importPath = resolvePathWithinRoot(root, relativeImportPath, { allowMissing: true });
   try {

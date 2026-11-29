@@ -21,10 +21,9 @@ import { pathsEqual } from "../main/services/shared/pathCompare";
  * Two tags mark the old name's code:
  * - `DAEX-WINDOW:` exists only for the one-week fallback window (the link, the
  *   move, the repoint pass) and is deleted when it ends.
- * - `DAEX-TRACKED-ADE:` serves projects whose repository tracks files in
- *   `.ade/`. Those never move (`adeDirMigration.ts`, reason `tracked-files`),
- *   so the reads and matchers that accept `.ade` stay until such projects are
- *   moved some other way.
+ * - `DAEX-TRACKED-ADE:` serves projects whose `.ade/` files are committed.
+ *   Those keep `.ade` for good (`adeDirMigration.ts`, reason `tracked-files`;
+ *   no guided move), so the reads and matchers that accept `.ade` stay.
  */
 export const ADE_DIR_NAME = ".daex";
 /** The machine home of the Alpha channel. */
@@ -127,8 +126,11 @@ export function machineAdeHomeHoldsState(dir: string): boolean {
  *   teammate's commit brought `.daex/skills` into a checkout whose state is
  *   still in `.ade`), the legacy one is used. Nothing is moved or merged here.
  * - A `.daex` that is a link (a repository can commit one) is used only when
- *   it leads to the `.ade` beside it; one leading anywhere else is never
- *   written through, and `.ade` is used instead.
+ *   it leads to the `.ade` beside it, or when there is no real `.ade` beside
+ *   it (a person who moved their home or data folder to another disk and
+ *   linked it back). When a real `.ade` sits beside a `.daex` link that
+ *   leads elsewhere (a link a repository committed), `.ade` is used and a
+ *   warning names the ignored link.
  */
 export function chooseAdeDirName(
   parent: string,
@@ -142,12 +144,25 @@ export function chooseAdeDirName(
     return names.current;
   }
   const current = lstatOrNull(currentPath);
-  if (current?.isSymbolicLink()) return linkLeadsTo(currentPath, legacyPath) ? names.current : names.legacy;
+  if (current?.isSymbolicLink()) {
+    if (linkLeadsTo(currentPath, legacyPath) || !isRealDirectory(legacyPath)) return names.current;
+    warnIgnoredDataFolderLink(currentPath, legacyPath);
+    return names.legacy;
+  }
   const legacy = lstatOrNull(legacyPath);
   // A dangling `.ade` link (its `.daex` was deleted or trashed) leads nowhere:
   // the next folder made is `.daex`, which brings the link back to life.
   if (legacy && !(legacy.isSymbolicLink() && !fs.existsSync(legacyPath))) return names.legacy;
   return names.current;
+}
+
+const warnedIgnoredLinks = new Set<string>();
+
+/** Once per link per process, on stderr (the brain's service output): a `.daex` link passed over for the real `.ade` beside it. */
+function warnIgnoredDataFolderLink(linkPath: string, usedPath: string): void {
+  if (warnedIgnoredLinks.has(linkPath)) return;
+  warnedIgnoredLinks.add(linkPath);
+  process.emitWarning(`${linkPath} is a link that does not lead to ${usedPath}; using ${usedPath}.`, { code: "DAEX_DATA_FOLDER_LINK_IGNORED" });
 }
 
 /** `resolveProjectAdeDir` without the memo, for code that must see a folder that just moved or vanished. */
@@ -240,14 +255,26 @@ export function isSameHomeAcrossRename(left: string, right: string, homeDir: str
 }
 
 
+/** The project a lane folder `<project>/<.daex|.ade>/worktrees/<lane>` belongs to, from its path alone, or null. */
+function projectRootOfManagedLane(laneRoot: string): string | null {
+  const segments = path.resolve(laneRoot).split(path.sep);
+  if (segments.length < 4) return null;
+  const dataFolder = segments[segments.length - 3] ?? "";
+  if (!isAdeDirName(dataFolder) || segments[segments.length - 2] !== "worktrees") return null;
+  return segments.slice(0, -3).join(path.sep) || path.sep;
+}
+
 /**
- * DAEX-TRACKED-ADE: the data folder inside a lane's own checkout (caches,
- * scratch files a lane writes for itself). A lane uses the folder it already
- * has; one with none uses `.ade`, which every project's ignore rules cover
- * (the repository's own `.ade/.gitignore`, `.ade/` in the local exclude, or
- * the `/[.]ade` rule a moved project's exclude gets), so a lane never shows
- * an untracked `.daex/` as unsaved work.
+ * The data folder inside a checkout that DAEX writes caches and scratch files
+ * into for itself (a lane's, or the main checkout's): under the name the
+ * PROJECT uses, so the project's own ignore rules cover it (`.daex/` in the
+ * local exclude of a project that moved, the repository's `.ade/.gitignore`
+ * or `.ade/` in the exclude of one that keeps `.ade`; DAEX-TRACKED-ADE).
+ * A lane under `<project>/<data folder>/worktrees/` takes its project's name;
+ * the main checkout, or a lane kept elsewhere, resolves like a project.
  */
 export function resolveLaneAdeDir(laneRoot: string): string {
-  return path.join(laneRoot, isRealDirectory(path.join(laneRoot, ADE_DIR_NAME)) ? ADE_DIR_NAME : LEGACY_ADE_DIR_NAME);
+  const owner = projectRootOfManagedLane(laneRoot);
+  const name = path.basename(resolveProjectAdeDir(owner ?? laneRoot));
+  return path.join(laneRoot, name);
 }

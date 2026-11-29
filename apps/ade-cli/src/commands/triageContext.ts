@@ -217,7 +217,7 @@ export function buildTriagePrompt(args: { contextPath: string; playbookPath: str
     "",
     "Follow the playbook's safety rules exactly. In short: diagnose with the",
     "read-only commands first; never delete anything under ~/.daex, $ADE_HOME, or a",
-    "project's .daex/ directory; never kill processes by name or pattern; prefer the",
+    "project's .daex/ (or .ade/) directory; never kill processes by name or pattern; prefer the",
     "`daex` command over the raw OS command; and tell me what you are about to run and",
     "what it changes before you run anything that mutates state.",
     "",

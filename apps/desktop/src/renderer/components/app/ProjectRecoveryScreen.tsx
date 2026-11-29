@@ -69,11 +69,11 @@ const WATCHED_STATES: ReadonlySet<DiagnosisState> = new Set([
 function putBackSteps(windows: boolean): readonly string[] {
   return windows
     ? [
-        "In the Recycle Bin, find the folder named .daex (.ade in a project from before the rename) and choose Restore.",
+        "In the Recycle Bin, find the folder named .daex (or .ade, in a project that keeps it) and choose Restore.",
         "Or, if you moved it, move it back into the project folder.",
       ]
     : [
-        "In the Trash, press Command-Shift-Period to show hidden files, then Put Back the folder named .daex (.ade in a project from before the rename).",
+        "In the Trash, press Command-Shift-Period to show hidden files, then Put Back the folder named .daex (or .ade, in a project that keeps it).",
         "Or, if you moved it, move it back into the project folder.",
       ];
 }

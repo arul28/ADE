@@ -4802,7 +4802,7 @@ export function registerIpc({
       const resolved = path.resolve(absPath);
       const allowedRoot = path.resolve(ctx.adeDir) + path.sep;
       if (!resolved.startsWith(allowedRoot)) {
-        throw new Error("Refusing to delete outside .daex directory");
+        throw new Error("Refusing to delete outside the project's data folder");
       }
       if (!fs.existsSync(resolved)) return;
       fs.rmSync(resolved, { recursive: true, force: true });

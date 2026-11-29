@@ -104,7 +104,7 @@ function isDataFolderIgnoreRule(line: string, name: string): boolean {
     || trimmed === `/${name}/**`;
 }
 
-/** An ignore rule for either data folder name. DAEX-WINDOW: only `.daex` after the window. */
+/** An ignore rule for either data folder name (DAEX-TRACKED-ADE: a project that keeps `.ade` has `.ade` rules). */
 function isAdeRootIgnoreRule(line: string): boolean {
   return isDataFolderIgnoreRule(line, ADE_DIR_NAME) || isDataFolderIgnoreRule(line, LEGACY_ADE_DIR_NAME);
 }

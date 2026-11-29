@@ -1,4 +1,4 @@
-import { DAEX_ENV_MIRROR_KEY, daexEnvCopies, withDaexEnvAliases } from "../../../shared/envAliases";
+import { DAEX_ENV_MIRROR_KEY, applyDaexEnvAliases, daexEnvCopies, withDaexEnvAliases } from "../../../shared/envAliases";
 import { createCodexPlanDecisions, readCodexPlanHandoffs, type CodexPlanHandoffRecord, type PlanPresence } from "./codexPlanHandoff";
 import { cutTextAtCodePoint, tailTextAtCodePoint } from "../../../shared/codePointText";
 import { StringDecoder } from "node:string_decoder";
@@ -14363,8 +14363,13 @@ export function createAgentChatService(args: {
 
   const buildAgentRuntimeEnv = (managed: ManagedChatSession): NodeJS.ProcessEnv => {
     const personalSession = isPersonalSession(managed.session);
+    // A `DAEX_X` in the base is folded into `ADE_X` first, as the PTY path
+    // does, so the chat's own `ADE_*` below (role, session id, lane) win over
+    // it; every spawn writes the `DAEX_*` copies back from the final values.
+    const baseEnv: NodeJS.ProcessEnv = { ...(getAdeCliAgentEnv?.(process.env) ?? process.env) };
+    applyDaexEnvAliases(baseEnv);
     const env: NodeJS.ProcessEnv = {
-      ...(getAdeCliAgentEnv?.(process.env) ?? process.env),
+      ...baseEnv,
       ADE_DEFAULT_ROLE: "agent",
       ADE_CHAT_SESSION_ID: managed.session.id,
       ...(personalSession
@@ -38514,7 +38519,7 @@ export function createAgentChatService(args: {
       ? [
           "",
           "## Project slash commands and skills",
-          "DAEX walks up from the lane worktree to discover `.claude/commands/*.md` plus `.claude/skills/<name>/SKILL.md`, `.agents/skills/<name>/SKILL.md`, `.daex/skills/<name>/SKILL.md`, user skill roots, and DAEX bundled skills. Claude Code already lists `<cwd>/.claude/`, `~/.claude/`, and DAEX's bundled `daex:*` plugin skills for you, so this section lists only the roots it cannot see.",
+          "DAEX walks up from the lane worktree to discover `.claude/commands/*.md` plus `.claude/skills/<name>/SKILL.md`, `.agents/skills/<name>/SKILL.md`, `.daex/skills/<name>/SKILL.md` (or `.ade/skills/...`), user skill roots, and DAEX bundled skills. Claude Code already lists `<cwd>/.claude/`, `~/.claude/`, and DAEX's bundled `daex:*` plugin skills for you, so this section lists only the roots it cannot see.",
           "**User-invoked (`/<name>`):** When the user sends a message that is exactly `/<name>` or `/<name> <args>`, DAEX may pre-expand the file's body and substitute `$ARGUMENTS` before it reaches you. You'll see the expanded instructions, not necessarily the literal `/<name>`.",
           "**Mid-sentence reference:** When the user mentions a command/skill mid-sentence, read the file at the path below and follow it.",
           "**Autonomous skill use:** If, while working on a task, you decide a discovered skill applies, read its SKILL.md file and follow it as if it had been invoked.",
@@ -50390,7 +50395,7 @@ export function createAgentChatService(args: {
       ? [
         "",
         "## Project slash commands and skills",
-        "DAEX walks up from the lane worktree to discover `.claude/commands/*.md` plus `.claude/skills/<name>/SKILL.md`, `.agents/skills/<name>/SKILL.md`, `.daex/skills/<name>/SKILL.md`, user skill roots, and DAEX bundled skills. Claude Code already lists `<cwd>/.claude/`, `~/.claude/`, and DAEX's bundled `daex:*` plugin skills for you, so this section lists only the roots it cannot see — do not expect it to repeat your own listing.",
+        "DAEX walks up from the lane worktree to discover `.claude/commands/*.md` plus `.claude/skills/<name>/SKILL.md`, `.agents/skills/<name>/SKILL.md`, `.daex/skills/<name>/SKILL.md` (or `.ade/skills/...`), user skill roots, and DAEX bundled skills. Claude Code already lists `<cwd>/.claude/`, `~/.claude/`, and DAEX's bundled `daex:*` plugin skills for you, so this section lists only the roots it cannot see — do not expect it to repeat your own listing.",
         "**User-invoked (`/<name>`):** When the user sends a message that is exactly `/<name>` or `/<name> <args>`, DAEX pre-expands the file's body (commands take precedence over same-named skills) and substitutes `$ARGUMENTS` before it reaches you. You'll see the expanded instructions, not the literal `/<name>`.",
         "**Mid-sentence reference:** When the user mentions a command/skill mid-sentence (e.g. \"please /audit this\", \"can you do a /security-review\") the message is NOT auto-expanded. Read the file at the path below and follow it.",
         "**Autonomous skill use:** If, while working on a task, you decide a discovered skill applies (its description matches the situation), Read its SKILL.md file and follow it as if it had been invoked. Don't ask the user — just use the skill when warranted.",

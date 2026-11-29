@@ -78,10 +78,16 @@ export const FORWARDED_ADE_ENV_VARS = new Set([
   "ADE_RUNTIME_NODE_MODULES",
 ]);
 
-/** Pure and exported so the scrub list is testable without spawning. */
+/**
+ * Pure and exported so the scrub list is testable without spawning. The
+ * host's `DAEX_*` names go too, the mirror record included: the runtime reads
+ * `DAEX_X` before `ADE_X`, so a host's `DAEX_HOME` or `DAEX_DEFAULT_ROLE` would
+ * otherwise replace the home and role pinned below.
+ */
 export function scrubAdeEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const result: NodeJS.ProcessEnv = {};
   for (const [key, value] of Object.entries(env)) {
+    if (key.startsWith("DAEX_")) continue;
     if (key.startsWith("ADE_") && !FORWARDED_ADE_ENV_VARS.has(key)) continue;
     result[key] = value;
   }

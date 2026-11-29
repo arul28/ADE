@@ -414,7 +414,10 @@ function stripAdeLaneDirectiveForTitle(raw: string): string {
   const looksLikeLaneDirective =
     WORKING_IN_LANE_LINE.test(firstLine)
     && (
-      pathLine.includes(".ade/worktrees/")
+      // Either data folder name; this module runs in the renderer, so it spells
+      // them itself (DAEX-TRACKED-ADE: `.ade` for projects that keep it).
+      pathLine.includes(".daex/worktrees/")
+      || pathLine.includes(".ade/worktrees/")
       || pathLine.startsWith("/")
       || /^[A-Za-z]:[\\/]/u.test(pathLine)
   );

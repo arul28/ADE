@@ -1,4 +1,3 @@
-import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import {
@@ -12,6 +11,7 @@ import {
   projectAdeDirHoldsState,
 } from "../../../shared/adeDirNames";
 import { isPathInside } from "../shared/pathCompare";
+import { runGit } from "../git/git";
 import { forgetResolvedAdeLayouts } from "../../../shared/adeLayout";
 
 /**
@@ -116,23 +116,24 @@ const knownTrackedProjects = new Set<string>();
 
 /**
  * DAEX-TRACKED-ADE: whether the repository at `projectRoot` tracks any file
- * in its `.ade/` (rule 6). Null when git cannot say (a timeout, a broken
- * index): the move waits rather than guess. A folder that is not a git
- * checkout tracks nothing.
+ * in its `.ade/` (rule 6). A folder with no `.git` tracks nothing. With a
+ * `.git`, any failure (a timeout, git missing, a dubious-ownership refusal, a
+ * corrupt or unreadable index) is null: the move waits rather than guess.
+ * Runs through DAEX's own git runner (the resolved git, read-only env), off
+ * the event loop.
  */
-function legacyFolderHasTrackedFiles(projectRoot: string, legacyName: string): boolean | null {
+async function legacyFolderHasTrackedFiles(projectRoot: string, legacyName: string): Promise<boolean | null> {
   if (!lstatOrNull(path.join(projectRoot, ".git"))) return false;
-  const result = spawnSync("git", ["-c", "core.quotepath=off", "ls-files", "-z", "--", legacyName], {
-    cwd: projectRoot,
-    encoding: "utf8",
-    timeout: 10_000,
-    windowsHide: true,
-    env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" },
-  });
-  if (result.error || result.status === null) return null;
-  // Exit 128: not a git checkout after all (a stray `.git` file or folder).
-  if (result.status !== 0) return result.status === 128 ? false : null;
-  return result.stdout.length > 0;
+  try {
+    const result = await runGit(["-c", "core.quotepath=off", "ls-files", "-z", "--", legacyName], {
+      cwd: projectRoot,
+      timeoutMs: 10_000,
+    });
+    if (result.timedOut || result.exitCode !== 0) return null;
+    return result.stdout.length > 0;
+  } catch {
+    return null;
+  }
 }
 
 /**
@@ -352,7 +353,7 @@ export async function migrateAdeDir(args: AdeDirMigrationArgs, attempt = 0): Pro
 
   if (args.kind === "project") {
     // Asked once per process: a tracked folder stays tracked for this run.
-    const tracked = knownTrackedProjects.has(args.parentDir) ? true : legacyFolderHasTrackedFiles(args.parentDir, legacy);
+    const tracked = knownTrackedProjects.has(args.parentDir) ? true : await legacyFolderHasTrackedFiles(args.parentDir, legacy);
     if (tracked !== false) {
       if (tracked === null) {
         logger?.info?.("daex_dir.move_deferred", { parentDir: args.parentDir, kind: args.kind, reason: "git-unreadable" });

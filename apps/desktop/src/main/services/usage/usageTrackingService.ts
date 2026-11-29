@@ -251,7 +251,7 @@ import {
   type ClaudeResetCredits,
 } from "./claudeResetCredits";
 import { BRAND } from "../../../shared/brand";
-import { resolveDefaultAdeHome } from "../../../shared/adeDirNames";
+import { ADE_DIR_NAMES, resolveDefaultAdeHome } from "../../../shared/adeDirNames";
 
 // ── Constants ────────────────────────────────────────────────────
 
@@ -2646,8 +2646,8 @@ export type ProviderTokenEntries = Map<string, TokenEntry[]>;
 function canonicalProjectRoot(projectRoot: string): string {
   const resolved = path.resolve(projectRoot);
   const normalized = resolved.replace(/\\/g, "/");
-  const worktreeMarker = "/.ade/worktrees/";
-  const markerIndex = normalized.indexOf(worktreeMarker);
+  // A lane under either data folder name counts as its project.
+  const markerIndex = Math.max(...ADE_DIR_NAMES.map((name) => normalized.indexOf(`/${name}/worktrees/`)));
   return markerIndex >= 0 ? path.resolve(normalized.slice(0, markerIndex)) : resolved;
 }
 

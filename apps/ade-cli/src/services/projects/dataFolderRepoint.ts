@@ -38,9 +38,10 @@ import {
  *    from its new working folder; folder trust carries over for Claude, Codex
  *    and Copilot. Codex, Copilot, Muse and OpenCode sessions resume by id.
  *
- * A marker file (`cache/daex-repoint.json` in the new folder) is written
- * with the database change and removed after the history pass, so a crash
- * between them reruns the history pass at the next open.
+ * A marker file (`daex-repoint.json` in the project's data folder) is
+ * written with the database change and removed after the history pass, so a
+ * crash between them reruns the history pass at the next open;
+ * `daex-repointed.json` beside it records the moves already done.
  *
  * DAEX-WINDOW: delete this module and its call in `bootstrap.ts` when the
  * window ends (after a last open of every project has run it).
@@ -458,11 +459,17 @@ export function repointMovedHome(args: { legacyHome: string; currentHome: string
   }
   const history = carryAgentHistory([pair], []);
   problems.push(...history.problems);
-  try {
-    fs.mkdirSync(path.dirname(marker), { recursive: true });
-    fs.writeFileSync(marker, JSON.stringify({ at: new Date().toISOString(), from: pair.from, to: pair.to }));
-  } catch (error) {
-    problems.push(`marker: ${error instanceof Error ? error.message : String(error)}`);
+  // Done only when nothing failed that a later start could finish (a file
+  // another process held, a rename that errored). A name that already existed
+  // at the new location stays where it is and is not retried.
+  const retryable = problems.filter((problem) => !problem.includes("already existed at the new location"));
+  if (retryable.length === 0) {
+    try {
+      fs.mkdirSync(path.dirname(marker), { recursive: true });
+      fs.writeFileSync(marker, JSON.stringify({ at: new Date().toISOString(), from: pair.from, to: pair.to }));
+    } catch (error) {
+      problems.push(`marker: ${error instanceof Error ? error.message : String(error)}`);
+    }
   }
   const historyMoved = history.moved;
   const trustCarried = history.trust;

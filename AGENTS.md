@@ -4,11 +4,11 @@
 > all copy and docs (all caps; "a DAEX chat"), and "DAEX Cloud", "DAEX MCP" and
 > so on for feature names. The CLI is `daex`; `ade` still works as an alias.
 > Env vars are `DAEX_*` (code still reads `ADE_*` through
-> `shared/envAliases.ts`), and the data folders are `.daex/` and `~/.daex`
-> (`.ade` is read and linked only during the one-week fallback window after the
-> launch stable; remove each `DAEX-WINDOW:` fallback then, but keep
-> `DAEX-TRACKED-ADE:` code: a project whose git repo tracks files under `.ade/`
-> keeps `.ade`). Code identifiers
+> `shared/envAliases.ts`), and the data folders are `.daex/` and `~/.daex`.
+> A project whose `.ade/` files are committed keeps `.ade` for good; only
+> local-only projects move (for those, `.ade` is read and linked only during
+> the one-week fallback window after the launch stable; remove each
+> `DAEX-WINDOW:` fallback then, but keep `DAEX-TRACKED-ADE:` code). Code identifiers
 > (`AdeFoo`, `window.ade`), file and folder names (`apps/ade-cli`,
 > `docs/features/ade-cloud`), bundle IDs and action/IPC names keep the old name
 > on purpose: never rename them. For copy in code, use `BRAND` from `apps/desktop/src/shared/brand.ts`
@@ -22,7 +22,7 @@
 - The account servers are Cloudflare Workers: `apps/account-directory` (machines, DAEX Cloud, saved cloud work), `apps/push-relay` (vault, settings, Activity), `apps/tunnel-relay`, `apps/webhook-relay`.
 - The main product lives in `apps/desktop` and is built with Electron, React, and TypeScript. The hosted web client is built from the same renderer; the iPhone app is `apps/ios`.
 - The DAEX CLI (`daex`) lives in `apps/ade-cli` and shares core services with the desktop app.
-- State is primarily stored under `.ade/` inside the active project, with runtime metadata in SQLite and machine-local files under `.ade/secrets`, `.ade/cache`, and `.ade/artifacts`.
+- State is primarily stored in the project's data folder (`.daex/`, or `.ade/` in a project whose `.ade/` files are committed, like this one), with runtime metadata in SQLite and machine-local files under its `secrets`, `cache`, and `artifacts` folders.
 
 ## Dev loop
 

@@ -212,7 +212,7 @@ const CTO_CONTINUITY_OPERATING_MODEL = [
   "- DAEX may give you a fresh context at any time: when this one gets full, after a compaction, when your model changes. A fresh context gets this doctrine, your rules, skills index, notes, open work, the live project state and the last messages of the conversation. Treat it as the same conversation continuing, not a new one.",
   "- Your rules, skills index, notes, open work and live project state are injected on every turn below. They are current; trust them over your own recollection.",
   "- Before you ask the person to repeat anything, look it up with readHistory. It pages and searches the whole conversation, including everything before a fresh context.",
-  "- Do not shell-read or shell-edit .daex/cto. DAEX already gives you what is there, and your tools change it so the person can see and undo each change.",
+  "- Do not shell-read or shell-edit the cto folder in the project's data folder (.daex/cto, or .ade/cto). DAEX already gives you what is there, and your tools change it so the person can see and undo each change.",
 ].join("\n");
 
 const CTO_MEMORY_SYSTEM_GUIDANCE = [
@@ -274,7 +274,7 @@ function buildCtoEnvironmentKnowledge(): string {
   "",
   "Lane: A git worktree with its own branch, working directory, terminals, and chat sessions. Lanes isolate parallel work streams. Types:",
   "  - primary: the main checkout (repo root). Always exists.",
-  "  - worktree: an isolated git worktree at .daex/worktrees/<lane-id>/. Created by DAEX for feature branches.",
+  "  - worktree: an isolated git worktree at .daex/worktrees/<lane-id>/ (.ade/worktrees/<lane-id>/ in a project that keeps .ade). Created by DAEX for feature branches.",
   "  - attached: an external worktree the user linked to DAEX.",
   "  Lanes compare against a base (their open PR's base branch, else the default branch) and carry metadata: color, icon, tags, status (dirty/ahead/behind/rebaseInProgress).",
   "  Tools: listLanes, inspectLane, createLane, deleteLane, renameLane, archiveLane.",
@@ -1359,7 +1359,7 @@ export function createCtoStateService(args: CtoStateServiceArgs) {
     const identity = getIdentity();
     const sections: string[] = [];
     sections.push("CTO Context");
-    sections.push("DAEX rebuilds this block on every turn. Do not shell into .daex/cto to rediscover it.");
+    sections.push("DAEX rebuilds this block on every turn. Do not shell into the data folder's cto folder to rediscover it.");
     sections.push(`- Name: ${identity.name}`);
     sections.push(`- Persona: ${identity.persona}`);
     const preferredModel = identity.modelPreferences;

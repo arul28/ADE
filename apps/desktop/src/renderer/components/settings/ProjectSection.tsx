@@ -17,7 +17,7 @@ function basename(filePath: string): string {
 function relativeAdePath(absolutePath: string, adeDir: string): string {
   if (absolutePath.startsWith(adeDir)) {
     const suffix = absolutePath.slice(adeDir.length).replace(/^[/\\]/, "");
-    // The folder's own name: `.daex`, or `.ade` in a project that has not moved yet.
+    // The folder's own name: `.daex`, or `.ade` in a project that keeps it.
     const folder = basename(adeDir) || ".daex";
     return suffix ? `${folder}/${suffix}` : folder;
   }
@@ -134,13 +134,17 @@ export function ProjectSection() {
 
   const actionableIssues = snapshot ? countActionableIssues(snapshot) : 0;
   // The folder's real name: `.daex`, or `.ade` in a project that keeps it.
-  const folderName = (snapshot && basename(snapshot.adeDir)) || ".daex";
+  // Unknown until the snapshot arrives; the loading hint names no folder then.
+  const knownFolderName = snapshot ? basename(snapshot.adeDir) : "";
+  const folderName = knownFolderName || ".daex";
   const healthy = snapshot ? actionableIssues === 0 : false;
 
-  const hint = (
+  const hint = knownFolderName ? (
     <>
-      Team settings and local runtime data live in a <code className="ade-modern-code">{folderName}/</code> folder inside this repo.
+      Team settings and local runtime data live in a <code className="ade-modern-code">{knownFolderName}/</code> folder inside this repo.
     </>
+  ) : (
+    <>Team settings and local runtime data live in {BRAND.NAME}'s data folder inside this repo.</>
   );
 
   if (!snapshot) {

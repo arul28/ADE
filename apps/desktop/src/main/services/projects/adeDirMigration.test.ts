@@ -38,11 +38,11 @@ function isLink(relativePath: string): boolean {
 
 /** A project with state in `.ade` and git's records of two lanes under `.ade/worktrees`: one absolute, one relative. */
 function seedProjectWithLanes(): void {
+  execFileSync("git", ["init", "-q"], { cwd: root, stdio: "ignore" });
   write(".ade/ade.db", "database");
   write(".ade/secrets/key", "secret");
   write(".ade/worktrees/lane-a/.git", `gitdir: ${path.join(root, ".git", "worktrees", "lane-a")}\n`);
   write(".ade/worktrees/lane-b/.git", "gitdir: ../../../.git/worktrees/lane-b\n");
-  write(".git/HEAD", "ref: refs/heads/main\n");
   write(".git/worktrees/lane-a/gitdir", `${path.join(root, ".ade", "worktrees", "lane-a", ".git").replace(/\\/g, "/")}\n`);
   write(".git/worktrees/lane-b/gitdir", "../../../.ade/worktrees/lane-b/.git\n");
   write(".git/worktrees/outside/gitdir", `${path.join(os.tmpdir(), "elsewhere", ".git").replace(/\\/g, "/")}\n`);
@@ -129,6 +129,15 @@ describe("migrateAdeDir", () => {
     await expect(migrateAdeDir({ ...project(), isBusy: () => { throw new Error("cannot tell"); } }))
       .resolves.toEqual({ action: "kept-legacy", reason: "busy" });
     expect(read(".ade/ade.db")).toBe("database");
+    expect(fs.existsSync(path.join(root, ".daex"))).toBe(false);
+  });
+
+  it("defers the move when git cannot read the repository", async () => {
+    write(".git/HEAD", "not a ref\n");
+    write(".ade/ade.db", "database");
+
+    await expect(migrateAdeDir(project())).resolves.toEqual({ action: "kept-legacy", reason: "busy" });
+    expect(isLink(".ade")).toBe(false);
     expect(fs.existsSync(path.join(root, ".daex"))).toBe(false);
   });
 

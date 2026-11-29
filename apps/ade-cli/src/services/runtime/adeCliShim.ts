@@ -105,6 +105,9 @@ function renderShShim(args: {
   if (isJsEntry) {
     // Node's compile cache, as bin/ade does: re-parsing the ~27 MB cli.cjs is
     // most of a cold agent `ade` call. A bad path only loses the speedup.
+    // DAEX-WINDOW: the no-`ADE_HOME` fallback names the old home (a moved one
+    // is reached through its `.ade` link; `cliDelegation.ts` reads this exact
+    // text). Write `.daex` here, and accept both there, when the window ends.
     lines.push(
       'if [ -z "${NODE_COMPILE_CACHE:-}" ] && [ -z "${NODE_DISABLE_COMPILE_CACHE:-}" ]; then',
       '  NODE_COMPILE_CACHE="${ADE_HOME:-${USERPROFILE:-$HOME}/.ade}/cache/node-compile"; export NODE_COMPILE_CACHE',

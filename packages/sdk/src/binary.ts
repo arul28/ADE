@@ -356,7 +356,7 @@ export async function readBinaryVersion(
     // terminal inherits `ADE_CLI_PATH`) hands most commands, `--version`
     // included on runtime 1.2.81 and older, to THAT CLI. The probe then
     // reported the desktop app's version, not this binary's.
-    const resolvedEnv = { ...spawnEnv, ADE_CLI_NO_DELEGATE: "1" };
+    const resolvedEnv = { ...spawnEnv, ADE_CLI_NO_DELEGATE: "1", DAEX_CLI_NO_DELEGATE: "1" };
     // A PATH-discovered `ade` can be a .cmd shim, which Node refuses to execute
     // directly (CVE-2024-27980). Without this, doctor() reported a null version
     // for a perfectly working install.

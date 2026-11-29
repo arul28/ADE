@@ -4725,7 +4725,7 @@ describe("projects.setIcon / projects.removeIcon", () => {
     expect(importedFiles).toHaveLength(1);
     expect(importedFiles[0]).toMatch(/^brand-[a-f0-9]{12}\.png$/);
     expect(fs.readFileSync(path.join(projectRoot, ".daex", "local.yaml"), "utf8"))
-      .toMatch(/iconPath: \.ade\/project-icons\/brand-[a-f0-9]{12}\.png/);
+      .toMatch(/iconPath: \.daex\/project-icons\/brand-[a-f0-9]{12}\.png/);
 
     await handler({
       jsonrpc: "2.0",

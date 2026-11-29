@@ -178,6 +178,7 @@ function stopServices(services: ServiceTarget[], deps: MachineResetDeps, receipt
         ADE_RUNTIME_SERVICE_NAME: `com.ade.runtime${suffix}`,
         ADE_HOME: service.channel === "stable" || service.channel === "alpha"
           ? resolveDefaultAdeHome(service.channel === "alpha" ? "alpha" : null, deps.homeDir)
+          // A retired channel (Beta) kept its own old-name home; it was never renamed.
           : path.join(deps.homeDir, `.ade-${service.channel}`),
       };
       // A packaged CLI is a script run by the app binary; a standalone one is

@@ -181,8 +181,11 @@ export function runtimeSpawnEnv(
     ? path.resolve(nodeModulesPath.trim())
     : path.join(runtimeRoot, "node_modules");
   const previous = base.NODE_PATH?.trim();
+  // The runtime reads `DAEX_X` before `ADE_X`; a host's own copies of these
+  // two would replace the paths set here.
+  const { DAEX_RUNTIME_ROOT: _hostRoot, DAEX_RUNTIME_NODE_MODULES: _hostModules, ...rest } = base;
   return {
-    ...base,
+    ...rest,
     ADE_RUNTIME_ROOT: runtimeRoot,
     ADE_RUNTIME_NODE_MODULES: nodeModules,
     NODE_PATH: previous ? `${nodeModules}${path.delimiter}${previous}` : nodeModules,
@@ -246,7 +249,11 @@ export const downloadRuntime: RuntimeDownloader = async (request) => {
     const names = assetNamesFor(target, checksums);
     let assets = names.primary;
     logger(`daex sdk: downloading ${assets.binary} (${channel}) from ${repo}`);
-    const firstTry = await fetchAssetIfPresent(assetUrl(repo, channel, assets.binary), signal);
+    const firstUrl = assetUrl(repo, channel, assets.binary);
+    const firstTry = await fetchAssetIfPresent(firstUrl, signal);
+    if (!firstTry && !names.fallback) {
+      throw new DaexError("download_failed", `Downloading ${firstUrl} failed with HTTP 404.`);
+    }
     if (!firstTry && names.fallback) {
       // A release before the DAEX names, with no checksums to say so.
       assets = names.fallback;
