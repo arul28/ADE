@@ -99,8 +99,27 @@ credits when that switch is on. Out of credits with extra off, a start answers
   2026-11-29 was rounded up to whole minutes; it keeps that charge, and one
   running across the change only pays what its seconds add past it. A running
   phone's unbilled time counts in the balance (`unsettledPhoneMilli`). The
-  minutes a person reads (`recent`, `used`) stay whole minutes, up. The cloud
-  Mac stays charged by the whole minute (`stretchChargeEnd`).
+  cloud Mac stays charged by the whole minute (`stretchChargeEnd`).
+- **What a person reads comes from the same seconds.** Every phone minutes
+  count the server answers (`recent[].minutes`, `minutes.used`, a chat's
+  `chatUse.minutes`) is the charged seconds (`phoneSeconds`, a running phone's
+  so far) as minutes with one decimal, to the nearest tenth and at least 0.1
+  (`shownPhoneMinutes`: 85 s reads 1.4), with the seconds beside it
+  (`recent[].seconds`, `minutes.usedSeconds`, `chatUse.seconds`). `minutes.left`
+  stays the whole minutes the credits allow at the phone's rate. The CLI
+  prints those minutes (`daex apple status`, `stop`); the desktop and web
+  show credits left, not minutes used; the iPhone app shows the phones'
+  credits (`phone.creditsUsedMilli`, an integer of thousandths from the same
+  charge) and reads no minutes field. An older server sent whole minutes, up.
+- **A chat's phones** (`cloud_phone_chats`, migration 0086): a brain sends
+  `POST /cloud/phone/chat { phoneId, chatId }` the first time a chat's call
+  drives a phone. One write holds it to the caller's own phone (another
+  account's id links nothing), and a repeat (a retry, a second brain) adds
+  nothing. `GET /cloud/phone?chat=<id>` answers `chatUse`: every phone of the
+  period that chat drove, not only those `recent` lists, so it is the same on
+  every machine and after a brain restarts. The rows go with the account
+  (`accountDeletion.ts`). A brain on a server from before keeps its own count
+  from `recent`.
 - **Period change:** a phone from the old period stops; its time is charged to
   the period that ends (`startFreshPeriod`).
 - **The guard:** every NoMac phone starts with a spend cap and time limit equal
@@ -148,9 +167,9 @@ credits when that switch is on. Out of credits with extra off, a start answers
   `KEY=VALUE` pairs (`envValues`, shared: split by spaces, commas or lines
   before each `KEY=`, so a value may hold `=`, quotes and, on Revyl, spaces;
   `KEY=` is an empty value). NoMac takes env values only with a build (its
-  later launches keep them), at most 20, and no value with a space: the
-  driver refuses such a value before anything goes up and names the launch
-  argument to use instead. Revyl takes them as `launch_env_vars` (a
+  later launches keep them), at most 20 (`NOMAC_ENV_MAX`, from its published
+  `simulator-use`), and no value with a space: the driver refuses either
+  before anything goes up and names the launch arguments to use instead. Revyl takes them as `launch_env_vars` (a
   `launch_env` field is ignored without an error) and also passes each one as
   a `-KEY value` launch argument, so `UserDefaults` reads it too. A brain that sends no
   `launchValues` on its start never lands on a phone that would refuse them:

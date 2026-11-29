@@ -463,28 +463,48 @@ export function createCloudPhoneService(deps: CloudPhoneServiceDeps) {
     }
   }
 
-  /** A chat's call drove this phone: its minutes are the chat's to read (`chatUse`). */
+  /**
+   * A chat's call drove this phone: its minutes are the chat's to read
+   * (`chatUse`). The account server keeps the pair (the first time this brain
+   * sees it), so every machine, and this one after a restart, answers the
+   * same; this brain's own set answers a server from before that.
+   */
   function noteChatPhone(chatSessionId: string | null, phoneId: string): void {
     if (!chatSessionId) return;
     const phones = chatPhones.get(chatSessionId) ?? new Set<string>();
+    const fresh = !phones.has(phoneId);
     phones.add(phoneId);
     chatPhones.delete(chatSessionId);
     chatPhones.set(chatSessionId, phones);
     if (chatPhones.size > CHAT_PHONES_LIMIT) chatPhones.delete(chatPhones.keys().next().value as string);
+    if (!fresh) return;
+    void provider().then((client) => client.phoneChat?.({ phoneId, chatId: chatSessionId })).catch((error: unknown) => {
+      // A missed link leaves this brain's own count for the chat; the command goes on.
+      deps.logger?.warn?.("cloud_phone.chat_link_failed", { error: error instanceof Error ? error.message : String(error) });
+    });
   }
 
   /**
-   * What the phones a chat drove used this period, in the server's own
-   * minutes (`recent`, billed minutes or so far), or null when this brain saw
-   * the chat drive none or the server names no phones (an older one).
+   * What the phones a chat drove used this period: the server's answer for
+   * the chat (`chatUse`, every one of them), else from this brain's own set
+   * and the server's `recent` (an older server; partial when a phone is
+   * older than those shown), else null (this brain saw it drive none).
    */
-  function chatUseOf(state: { recent?: Array<{ id?: string; minutes: number }> }, chatSessionId: string | null): { minutes: number; phones: number; partial: boolean } | null {
-    const phones = chatSessionId ? chatPhones.get(chatSessionId) : null;
+  function chatUseOf(state: { recent?: Array<{ id?: string; minutes: number; seconds?: number }>; chatUse?: { minutes: number; seconds: number; phones: number } }, chatSessionId: string | null): { minutes: number; seconds: number; phones: number; partial: boolean } | null {
+    if (!chatSessionId) return null;
+    if (state.chatUse) return state.chatUse.phones ? { ...state.chatUse, partial: false } : null;
+    const phones = chatPhones.get(chatSessionId);
     if (!phones?.size || !state.recent?.some((use) => typeof use.id === "string")) return null;
     const used = state.recent.filter((use) => use.id && phones.has(use.id));
     // The server lists only the period's newest phones: a chat phone older than those is missing from the sum.
-    return { minutes: used.reduce((sum, use) => sum + use.minutes, 0), phones: used.length, partial: used.length < phones.size };
+    return { minutes: used.reduce((sum, use) => sum + use.minutes, 0), seconds: used.reduce((sum, use) => sum + (use.seconds ?? use.minutes * 60), 0), phones: used.length, partial: used.length < phones.size };
   }
+
+  /** A status read's `chat` for the caller's chat, so the server answers its `chatUse`. */
+  const chatOf = (args: unknown): { chat?: string } => {
+    const chat = cloudPhoneCallerChat(args);
+    return chat ? { chat } : {};
+  };
 
   /** The driver whose builds run on build runners before any phone (Revyl's), when a provider has them. */
   const runnerDriver = (): CloudPhoneDriver | null => Object.values(drivers).find((driver) => driver.buildOnRunner) ?? null;
@@ -720,7 +740,7 @@ export function createCloudPhoneService(deps: CloudPhoneServiceDeps) {
         return { access: "off", minutes: null, phone: null, capabilities: [], supported: false, reason: await deps.whyNoProvider() ?? `Sign in to ${BRAND.NAME} to use the ${BRAND.CLOUD_NAME} iPhone.` };
       }
       const askedAt = Date.now();
-      const state = await client.phoneState();
+      const state = await client.phoneState(chatOf(args));
       if (!state.phone) held = null;
       const tracked = liveRun;
       if (tracked && tracked.account !== accountOf(client)) liveRun = null;
@@ -769,7 +789,7 @@ export function createCloudPhoneService(deps: CloudPhoneServiceDeps) {
     },
 
     /** Stops the account's phone; for a chat's call, what that chat's phones used this period (`chatUse`). */
-    async stop(args?: unknown): Promise<{ stopped: boolean; chatUse?: { minutes: number; phones: number; partial: boolean } | null }> {
+    async stop(args?: unknown): Promise<{ stopped: boolean; chatUse?: { minutes: number; seconds: number; phones: number; partial: boolean } | null }> {
       held = null;
       const stopping = liveRun;
       const client = await provider();
@@ -781,9 +801,9 @@ export function createCloudPhoneService(deps: CloudPhoneServiceDeps) {
         else await settleEnd(stopping, false);
       }
       const chatSessionId = cloudPhoneCallerChat(args);
-      if (!chatSessionId || !chatPhones.has(chatSessionId)) return result;
+      if (!chatSessionId) return result;
       // The server's own minutes for this chat's phones, the one just stopped included: never this brain's count.
-      const state = await client.phoneState!().catch(() => null);
+      const state = await client.phoneState!({ chat: chatSessionId }).catch(() => null);
       return { ...result, chatUse: state ? chatUseOf(state, chatSessionId) : null };
     },
 

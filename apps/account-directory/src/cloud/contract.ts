@@ -261,6 +261,13 @@ export const CLOUD_PATHS = {
   phoneCall: "/cloud/phone/call",
   /** `POST { provider }` (`CloudPhoneProviderChoice`): a tester picks the provider of their phones. 403 `phone_not_on_account` for anyone else. */
   phoneProvider: "/cloud/phone/provider",
+  /**
+   * `POST { phoneId, chatId }` (`CloudPhoneChatLink`): a chat's call drove this
+   * phone of the account, so `GET /cloud/phone?chat=` counts it for that chat
+   * (`CloudPhoneState.chatUse`). Sent once a pair; a repeat, or a phone of
+   * another account, changes nothing. Answers `{ ok: true, linked }`.
+   */
+  phoneChat: "/cloud/phone/chat",
   /** `GET`: ADE's own page that shows a phone streamed over WebRTC (WHEP), for a view link's `#` part. Not an account route. */
   phoneViewer: "/cloud/phone/viewer",
   /** NoMac's signed webhook (`phones.ts`): phone ready and ended, credit low. Not an account route. */
@@ -4070,12 +4077,19 @@ export const isCloudPhoneDevice = (value: unknown): value is CloudPhoneDevice =>
 export type CloudPhoneAccess = "on" | "soon" | "off";
 
 /**
- * What the account's credits run the phone for this period, one credit a
- * minute: `left` the minutes the credits left allow (extra credits not
- * counted; never below 0), `used` the minutes the period's phones used, and
+ * What the account's credits run the phone for this period: `left` the whole
+ * minutes the credits left allow at the phone's rate (extra credits not
+ * counted; never below 0), `used` the minutes the period's phones used (one
+ * decimal, from the seconds their charge counts: `usedSeconds`), and
  * `included` used plus left (older clients show "left of included").
  */
-export type CloudPhoneMinutes = { included: number; used: number; left: number };
+export type CloudPhoneMinutes = {
+  included: number;
+  used: number;
+  left: number;
+  /** The seconds `used` comes from, as the phones' charge counts them. Absent from an older server. */
+  usedSeconds?: number;
+};
 
 /** A cloud iPhone as ADE shows it: never a NoMac credential. */
 export type CloudPhoneSummary = {
@@ -4118,7 +4132,26 @@ export type CloudPhoneState = {
    * that `lacks` it, on a paid plan). Absent from an older server.
    */
   toolchains?: CloudPhoneToolchain[];
+  /**
+   * With `?chat=<chat id>`: what the phones that chat drove used this period
+   * (their minutes, as `recent` counts them), every one of them, from the
+   * account's own links (`CLOUD_PATHS.phoneChat`). Absent without `chat`, or
+   * from an older server.
+   */
+  chatUse?: CloudPhoneChatUse;
 };
+
+/**
+ * `CloudPhoneState.chatUse`: its phones' `seconds` as their charge counts them
+ * (a running one so far), `minutes` those as a person reads them (one decimal).
+ */
+export type CloudPhoneChatUse = { minutes: number; seconds: number; phones: number };
+
+/** `POST /cloud/phone/chat`. */
+export type CloudPhoneChatLink = { phoneId: string; chatId: string };
+
+/** A chat session's id as a link takes it: 1 to 128 letters, digits, `-`, `_`, `.` or `:`. */
+export const CLOUD_PHONE_CHAT_ID_PATTERN = /^[A-Za-z0-9_.:-]{1,128}$/;
 
 /** One cloud iPhone's builds, without who runs them. */
 export type CloudPhoneToolchain = {
@@ -4147,8 +4180,14 @@ export type CloudPhoneUse = {
   startedAt: number;
   /** When it ended (ms), or null while it runs. */
   endedAt: number | null;
-  /** The minutes it counted (whole minutes, up), so far for one that runs. */
+  /**
+   * The minutes it used, one decimal, from the seconds its charge counts
+   * (`seconds`), so far for one that runs. An older server sent whole
+   * minutes, up.
+   */
   minutes: number;
+  /** The seconds its charge counts, so far for one that runs. Absent from an older server. */
+  seconds?: number;
   device: string | null;
   /**
    * How it ended: `stopped` (a stop), `stop_at` (the credits ran out), a

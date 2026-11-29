@@ -6,7 +6,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { handleCloudBillingPublicRequest, reportExtraHours } from "../src/cloud/billing";
 import { enforcePhoneAllowance, handleNomacWebhook } from "../src/cloud/phones";
 import { revylSpentMicros } from "../src/cloud/phoneRoute";
-import { CLOUD_BACKUP_MAX_ACCOUNT_BYTES, CLOUD_BACKUP_MAX_BYTES, CLOUD_BACKUP_MAX_PART_BYTES, CLOUD_BACKUP_NEVER_SAVED_SENTENCE, CLOUD_CAPSULE_MAX_PART_BYTES, CLOUD_CHAT_MAX_ACCOUNT_BYTES, CLOUD_CHAT_MAX_PART_BYTES, CLOUD_CHAT_MESSAGE_TTL_MS, CLOUD_CHAT_PROOF_MAX_BYTES, CLOUD_CHAT_PROOF_MAX_PER_CHAT, CLOUD_LAUNCH_MAX_DRAFT_BYTES_PER_ACCOUNT, CLOUD_LAUNCH_MAX_FILE_BYTES, CLOUD_LAUNCH_MAX_OPEN_DRAFTS, CLOUD_SESSION_MAX_BYTES, CLOUD_OUTSIDE_AGENT_FREE_MESSAGE, CLOUD_MAC_SHAPE, CLOUD_PRICING_HEADER, CLOUD_PRICING_VERSION, type CloudAccountState, type CloudCopyRecord, type CloudFreeRecord, type CloudMoveRecord, type CloudIdleHeldKind, CLOUD_LAUNCH_SIGN_IN_TIMED_OUT, CLOUD_LAUNCH_SIGN_IN_TIMED_OUT_KEPT, CLOUD_LAUNCH_CANCELLED_COMPUTER_KEPT, CLOUD_LAUNCH_CANCEL_DELETE_COMPUTER, CLOUD_LAUNCH_CLEANUP_DELETE_REASON, CLOUD_COMPUTER_KEPT_CODE, CLOUD_LAUNCH_FAILED_COMPUTER_KEPT, CLOUD_COMPUTER_DELETE_OWED_CODE, CLOUD_LAUNCH_DELETE_OWED, LEGACY_CLOUD_LAUNCH_SIGN_IN_TIMED_OUT, CLOUD_SIGN_IN_CODE_REFUSED, CLOUD_SIGN_IN_MAX_CODES, CLOUD_SIGN_IN_TOO_MANY_CODES, CLOUD_LAUNCH_COMPUTER_STOPPED, CLOUD_LAUNCH_OUT_OF_CREDITS, CLOUD_LAUNCH_OUT_OF_CREDITS_WAY_OUT, CLOUD_MAC_START_FAILED_SENTENCES, type CloudModelCatalog } from "../src/cloud/contract";
+import { deleteCloudAccount } from "../src/cloud/accountDeletion";
+import { CLOUD_BACKUP_MAX_ACCOUNT_BYTES, CLOUD_BACKUP_MAX_BYTES, CLOUD_BACKUP_MAX_PART_BYTES, CLOUD_BACKUP_NEVER_SAVED_SENTENCE, CLOUD_CAPSULE_MAX_PART_BYTES, CLOUD_CHAT_MAX_ACCOUNT_BYTES, CLOUD_CHAT_MAX_PART_BYTES, CLOUD_CHAT_MESSAGE_TTL_MS, CLOUD_CHAT_PROOF_MAX_BYTES, CLOUD_CHAT_PROOF_MAX_PER_CHAT, CLOUD_LAUNCH_MAX_DRAFT_BYTES_PER_ACCOUNT, CLOUD_LAUNCH_MAX_FILE_BYTES, CLOUD_LAUNCH_MAX_OPEN_DRAFTS, CLOUD_SESSION_MAX_BYTES, CLOUD_OUTSIDE_AGENT_FREE_MESSAGE, CLOUD_MAC_SHAPE, CLOUD_PRICING_HEADER, CLOUD_PRICING_VERSION, type CloudAccountState, type CloudPhoneState, type CloudCopyRecord, type CloudFreeRecord, type CloudMoveRecord, type CloudIdleHeldKind, CLOUD_LAUNCH_SIGN_IN_TIMED_OUT, CLOUD_LAUNCH_SIGN_IN_TIMED_OUT_KEPT, CLOUD_LAUNCH_CANCELLED_COMPUTER_KEPT, CLOUD_LAUNCH_CANCEL_DELETE_COMPUTER, CLOUD_LAUNCH_CLEANUP_DELETE_REASON, CLOUD_COMPUTER_KEPT_CODE, CLOUD_LAUNCH_FAILED_COMPUTER_KEPT, CLOUD_COMPUTER_DELETE_OWED_CODE, CLOUD_LAUNCH_DELETE_OWED, LEGACY_CLOUD_LAUNCH_SIGN_IN_TIMED_OUT, CLOUD_SIGN_IN_CODE_REFUSED, CLOUD_SIGN_IN_MAX_CODES, CLOUD_SIGN_IN_TOO_MANY_CODES, CLOUD_LAUNCH_COMPUTER_STOPPED, CLOUD_LAUNCH_OUT_OF_CREDITS, CLOUD_LAUNCH_OUT_OF_CREDITS_WAY_OUT, CLOUD_MAC_START_FAILED_SENTENCES, type CloudModelCatalog } from "../src/cloud/contract";
 import { deleteAllAccountChats } from "../src/cloud/chats";
 import { CLOUD_MENTION_SNAPSHOT_MAX_BYTES } from "../../desktop/src/shared/cloudMentionSnapshot";
 import { pruneSponsored } from "../src/cloud/sponsoredReport";
@@ -6181,6 +6182,60 @@ describe("ADE Cloud iPhone", () => {
     const ended = { state: "stopped", shutdown_at: new Date(clock).toISOString(), cost: { billed_seconds: 300, accrued_microunits: "0" } };
     expect((await nomacDelivery("ses_idle", startedAt, "phone.ended", ended, { reason: "idle" })).status).toBe(200);
     expect(harness.row("select state, end_reason from cloud_phones where phone_id = 'ses_idle'")).toEqual({ state: "ended", end_reason: "idle" });
+  });
+
+  /*
+   * Which chat drove which phone lives on the account: a report links a pair once, whatever repeats it (a retry, a
+   * second brain), never another account's phone; a chat's use, the period's phones and the minutes used all read the
+   * seconds the charge counts (`phoneSeconds`), shown to one decimal.
+   */
+  it("a chat's phones are kept on the account: linked once, never another account's, read from the charged seconds", async () => {
+    seedPhoneAccount();
+    // A NoMac phone NoMac billed its whole minutes for, though it ran 85 s; then more phones than `recent` shows.
+    seedPhone("ses_chat_old", 0, PERIOD + HOUR, "ended", true, { ended_at: PERIOD + HOUR + 85_000, billed_seconds: 120, credited_milli: 1417 });
+    for (let n = 0; n < 10; n += 1) seedPhone(`ses_newer_${n}`, 1, PERIOD + 2 * HOUR + n * 60_000);
+    // A phone of this chat still running: 41 s so far.
+    seedPhone("ses_chat_live", 0, clock - 41_000, "live", true, { credited_milli: 0 });
+    harness.insert("cloud_phones", { phone_id: "ses_theirs", user_id: OTHER, device: "iphone", state: "ended", created_at: PERIOD + HOUR, ready_at: PERIOD + HOUR, ended_at: PERIOD + HOUR + 60_000, billed_seconds: 60, cost_micros: 0, free: 0, updated_at: PERIOD + HOUR, credits: 1, credited_milli: 1000 });
+    const link = async (phoneId: string, chatId = "chat-1") => (await (await harness.send(OWNER, "POST", "/cloud/phone/chat", { phoneId, chatId })).json()) as { linked: boolean };
+    const links = () => harness.rows("select phone_id, user_id, chat_id from cloud_phone_chats order by phone_id");
+
+    expect(await link("ses_chat_old")).toEqual({ ok: true, linked: true });
+    expect(await link("ses_chat_live")).toEqual({ ok: true, linked: true });
+    // The same pair again (a retry, another brain of the account): nothing new.
+    expect(await link("ses_chat_live")).toEqual({ ok: true, linked: false });
+    // Another account's phone, by its id: never linked, under any chat.
+    expect(await link("ses_theirs")).toEqual({ ok: true, linked: false });
+    expect((await (await harness.send(OTHER, "POST", "/cloud/phone/chat", { phoneId: "ses_chat_old", chatId: "chat-1" })).json())).toEqual({ ok: true, linked: false });
+    expect((await harness.send(OWNER, "POST", "/cloud/phone/chat", { phoneId: "ses_chat_old", chatId: "not a chat id" })).status).toBe(400);
+    expect(links()).toEqual([
+      { phone_id: "ses_chat_live", user_id: OWNER, chat_id: "chat-1" },
+      { phone_id: "ses_chat_old", user_id: OWNER, chat_id: "chat-1" },
+    ]);
+
+    const state = async (chat: string) => (await (await harness.send(OWNER, "GET", `/cloud/phone?chat=${chat}`)).json()) as CloudPhoneState;
+    const chat1 = await state("chat-1");
+    // Its old phone is past the ten `recent` shows, and still counts: 85 s (its own time, not NoMac's 2 minutes) + 41 s.
+    expect(chat1.recent?.some((use) => use.id === "ses_chat_old")).toBe(false);
+    expect(chat1.chatUse).toEqual({ minutes: 2.1, seconds: 126, phones: 2 });
+    // The running phone as its row reads in `recent`: the same seconds.
+    expect(chat1.recent?.find((use) => use.id === "ses_chat_live")).toMatchObject({ minutes: 0.7, seconds: 41 });
+    // Minutes used: every credits phone's charged seconds (85 + 10 x 60 + 41), to one decimal.
+    expect(chat1.minutes).toMatchObject({ used: 12.1, usedSeconds: 726 });
+    expect((await state("chat-2")).chatUse).toEqual({ minutes: 0, seconds: 0, phones: 0 });
+    // 85 s alone reads 1.4 minutes, to the nearest tenth (never rounded up to 1.5, nor to 2 whole minutes).
+    expect(await link("ses_chat_old", "chat-old")).toEqual({ ok: true, linked: true });
+    expect((await state("chat-old")).chatUse).toEqual({ minutes: 1.4, seconds: 85, phones: 1 });
+    // The links go with the account (NoMac answers it holds nothing more for the label).
+    const inner = harness.net.fetchStub;
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input instanceof Request ? input.url : input);
+      if (url.includes("/api/v1/simulator/sessions")) return new Response(JSON.stringify({ sessions: [] }), { status: 200, headers: { "content-type": "application/json" } });
+      if (url.includes("/api/v1/simulator/labels/")) return new Response("{}", { status: 404, headers: { "content-type": "application/json" } });
+      return inner(input, init);
+    });
+    await deleteCloudAccount({ ...harness.env, PUSH_RELAY_URL: "https://relay.test", DIRECTORY_AUTH_SECRET: "directory-secret", ACTIVITY_RELAY: { fetch: async () => new Response(JSON.stringify({ ok: true }), { status: 200 }) } } as never, OWNER);
+    expect(links()).toEqual([]);
   });
 
   it("a phone found with no row (its start's answer was lost) is billed in credits", async () => {
