@@ -9990,8 +9990,11 @@ describe("a DAEX Cloud Mac's reads", () => {
     seedComputer(harness, { instance_id: "mac" + "f".repeat(32), provider: "nomac", os: "mac", type: "mac", machine_key: "mk-mac2" });
     harness.exec("update machines set hardware_id = 'anchor-clone', device_id = 'dev-mac', custom_name = 'Build Mac' where machine_key = 'mk-mac'");
     harness.insert("machines", { user_id: OWNER, machine_key: "key-reinstalled", hardware_id: "anchor-clone", device_id: "dev-old", last_seen_at: NOW - DAY });
+    // Minted against the real clock, like the other tokens: the token check reads it.
+    vi.mocked(Date.now).mockReturnValueOnce(performance.timeOrigin + performance.now());
+    const signedIn = await mintFreshAuthToken(OWNER);
     const register = async (body: Record<string, unknown>) => {
-      const answer = await handleDirectoryRequest(directoryRequest("POST", "/account/machines/register", await mintFreshAuthToken(OWNER), body), harness.env as unknown as DirectoryEnv);
+      const answer = await handleDirectoryRequest(directoryRequest("POST", "/account/machines/register", signedIn, body), harness.env as unknown as DirectoryEnv);
       expect(answer.status).toBe(200);
       return ((await answer.json()) as { supersededMachineKeys: string[] }).supersededMachineKeys;
     };
