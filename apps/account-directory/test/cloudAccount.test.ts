@@ -3810,17 +3810,20 @@ describe("ADE Cloud server launcher", () => {
       expect(computer(harness, MADE)).toMatchObject({ deleted_at: null, mac_delete_after_save_at: clock });
     };
     it.each<[string, boolean, number, { metered: number; free: number }]>([
-      // Used at 12: the wait was free until then, the minute up to the cancel is charged, nothing after it.
-      ["a confirmed cancel of a used computer", true, milliFor(1), { metered: 1 * MIN, free: 15 * MIN }],
-      ["a cancel of a computer nobody used", false, 0, { metered: 0, free: 16 * MIN }],
+      // Used at 12: the wait was free until then, the minute up to the cancel is charged, nothing after it. The
+      // server's stop at the cancel closes the free time there.
+      ["a confirmed cancel of a used computer", true, milliFor(1), { metered: 1 * MIN, free: 12 * MIN }],
+      ["a cancel of a computer nobody used", false, 0, { metered: 0, free: 13 * MIN }],
     ])("an owed delete (%s) is tried every tick until the provider deletes it, and charges nothing from the cancel", async (_label, used, charged, day) => {
       await startWaiting();
       at(12);
       if (used) expect((await harness.send(OWNER, "POST", `/cloud/instances/${MADE}/use`, {})).status).toBe(200);
       failDeletes(3);
       await cancelOwed(used);
-      // It is stopped while it waits, and gone for the person: no place, no read.
-      expect(providerCalls(harness, new RegExp(`POST .*/instances/${MADE}/stop$`)).length).toBeGreaterThan(0);
+      // It is stopped while it waits, written as the server's own stop, and gone for the person: no place, no read.
+      expect(providerCalls(harness, new RegExp(`POST .*/instances/${MADE}/stop$`))).toHaveLength(1);
+      expect(computer(harness, MADE)).toMatchObject({ status: "stopped", awake_since: null });
+      expect(harness.rows("select action, reason from cloud_power_log where instance_id = ? and action = 'stop'", MADE)).toEqual([{ action: "stop", reason: "delete_owed" }]);
       expect((await harness.send(OWNER, "GET", `/cloud/instances/${MADE}`)).status).toBe(404);
       at(14);
       await sweep();
@@ -3839,6 +3842,51 @@ describe("ADE Cloud server launcher", () => {
       at(17);
       await sweep();
       expect(deletes()).toBe(4);
+    });
+
+    /*
+     * A Retry keeps a used computer (`request_id` cleared) and holds the launch `retrying`, still naming that computer,
+     * until its new one is made. A cancel in that window (with the confirm too), after a hold whose Worker went away,
+     * or sent again later, never deletes the kept computer: the launch ends as a cancel's keep.
+     */
+    it.each<[string, () => void]>([
+      ["while the Retry's hold stands", () => at(14)],
+      ["after the Retry's hold stopped (its Worker went away)", () => at(25)],
+    ])("a cancel with the confirm never deletes the computer a Retry kept: %s", async (_label, when) => {
+      await startWaiting();
+      at(12);
+      expect((await harness.send(OWNER, "POST", `/cloud/instances/${MADE}/use`, {})).status).toBe(200);
+      at(13);
+      expect((await stages({ state: "failed", error: "The clone failed." })).status).toBe(200);
+      // The Retry's claim and keep (`restartFailedLaunch`), before its release names the new computer.
+      harness.exec("update cloud_launches set state = 'retrying', updated_at = ? where launch_id = ?", clock, LAUNCH);
+      harness.exec("update cloud_computers set request_id = null where instance_id = ?", MADE);
+      when();
+      const answer = await harness.send(OWNER, "DELETE", `/cloud/launches/${LAUNCH}?${CLOUD_LAUNCH_CANCEL_DELETE_COMPUTER}`);
+      expect(answer.status).toBe(200);
+      const record = (await answer.json()) as { state: string; keptComputerId: string | null; error: string | null };
+      expect([record.state, record.keptComputerId, record.error]).toEqual(["cancelled", MADE, CLOUD_LAUNCH_CANCELLED_COMPUTER_KEPT]);
+      // Sent again, and the sweeps a tick later: still nothing deleted.
+      at(30);
+      expect((await harness.send(OWNER, "DELETE", `/cloud/launches/${LAUNCH}?${CLOUD_LAUNCH_CANCEL_DELETE_COMPUTER}`)).status).toBe(200);
+      await sweep();
+      expect(deletes()).toBe(0);
+      expect(computer(harness, MADE)).toMatchObject({ deleted_at: null, mac_delete_after_save_at: null });
+    });
+
+    it("a cancel sent again never deletes a computer a keep took after the first cancel", async () => {
+      await startWaiting();
+      at(12);
+      expect((await harness.send(OWNER, "POST", `/cloud/instances/${MADE}/use`, {})).status).toBe(200);
+      // A cancel closed the launch, then a keep cleared the computer's request id (a cancel that landed mid-Retry).
+      harness.exec("update cloud_launches set state = 'cancelled' where launch_id = ?", LAUNCH);
+      harness.exec("update cloud_computers set request_id = null where instance_id = ?", MADE);
+      at(14);
+      const answer = await harness.send(OWNER, "DELETE", `/cloud/launches/${LAUNCH}`);
+      expect(answer.status).toBe(200);
+      expect(((await answer.json()) as { keptComputerId: string | null }).keptComputerId).toBe(MADE);
+      expect(deletes()).toBe(0);
+      expect(computer(harness, MADE).deleted_at).toBeNull();
     });
 
     it("a cancel sent again tries an owed delete at once", async () => {
@@ -3869,6 +3917,35 @@ describe("ADE Cloud server launcher", () => {
       at(17);
       await sweep();
       expect(deletes()).toBe(1);
+    });
+
+    it("an owed computer the stop reached reconciles on its day with no correction, then is deleted the next day", async () => {
+      await startWaiting();
+      failDeletes(1);
+      await cancelOwed(false);
+      expect(computer(harness, MADE)).toMatchObject({ status: "stopped", awake_since: null });
+      harness.insert("cloud_settings", { key: "last_daily_day", value: "2026-11-08", updated_at: NOW });
+      const network = harness.net.fetchStub;
+      let refusing = true;
+      vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input instanceof Request ? input.url : input);
+        // The provider bills the day's awake minutes: the wait up to the stop at the cancel.
+        if (url.startsWith(`${PROVIDER}/usage?`)) return new Response(JSON.stringify({ instances: url.includes("from=2026-11-09") ? [{ id: MADE, awake_minutes: 13, total_micros: 100_000 }] : [] }), { status: 200 });
+        const method = init?.method ?? (input instanceof Request ? input.method : "GET");
+        if (refusing && new RegExp(`/instances/${MADE}$`).test(url) && method === "DELETE") return new Response(JSON.stringify({ error: { code: "upstream" } }), { status: 500 });
+        return network(input, init);
+      });
+      clock = NOW + DAY;
+      await harness.tick();
+      expect(harness.row("select value from cloud_settings where key = 'last_daily_day'").value).toBe("2026-11-10");
+      expect(harness.row("select provider_minutes, corrected_milli, reconciled_at from cloud_computer_days where instance_id = ? and day = '2026-11-09'", MADE))
+        .toEqual({ provider_minutes: 13, corrected_milli: 0, reconciled_at: clock });
+      expect(usedMilli(harness)).toBe(0);
+      refusing = false;
+      clock += MIN;
+      await sweep();
+      expect(computer(harness, MADE).deleted_at).toBe(clock);
+      expect(usedMilli(harness)).toBe(0);
     });
 
     it("the next day's reconcile charges nothing of a computer whose delete is owed, even one its stop didn't reach", async () => {
