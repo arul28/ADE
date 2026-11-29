@@ -1,4 +1,4 @@
-import { countStoredFirstProof, freeSmallWayOut, noteActivityReport, noteOutsideAgentWork, readWakePrice, syncComputerPrice, wakeRateMilli } from "./adPrice";
+import { adsOnHere, countStoredFirstProof, freeSmallWayOut, noteActivityReport, noteOutsideAgentWork, readWakePrice, syncComputerPrice, wakeRateMilli } from "./adPrice";
 import { firstMessageRate, proofIds, proveWakeMessage } from "./adProof";
 import { authenticate } from "../callerToken";
 import { liveUsedWithPhones } from "./credits";
@@ -12,12 +12,12 @@ import { deleteSavedChatsForLaneEverywhere, routeSavedChats } from "./chats";
 import { readComputerSignal, settleFreePlanComputer } from "./freePlan";
 import { freePlanGithubOf, settleFreePlanGithub } from "./freePlanGithub";
 import { routeReferrals } from "./referrals";
-import { routeSponsored, type GravityEnv } from "./gravity";
+import { adsCountryHas, routeSponsored, type GravityEnv } from "./gravity";
 import { freeModelsAccountState, routeFreeModels } from "./freeModels";
 import { endSignInFreeAt, reportNamesWork } from "./signInWait";
 import { ADE_FREE_MODELS } from "../../../desktop/src/shared/adeFreeModels";
 import { noteComputerNetwork, rateMilliFor, smallUsesNoHours, smallUsesNoHoursToday } from "./sponsoredSmall";
-import { requestNetwork, sponsoredRequester } from "./sponsoredConsent";
+import { readConsent, requestNetwork, sponsoredRequester } from "./sponsoredConsent";
 import { trustedHttpsOrigin } from "../trustedOrigin";
 import { handleLaunchJoin, isLaunchJoinRequest, launchAutoSizeCheck, rememberLaunchSetupDisk, routeLaunches, startServerLaunch, type LaunchRouteDeps } from "./launches";
 import { noteLaunchComputerUse } from "./launchComputerUse";
@@ -493,6 +493,9 @@ const MAC_WAY_OUT = {
   ads_off: " A Mac runs on credits from a plan, or turn ads on and use a Small Linux computer.",
 } as const;
 
+/** A Mac's out-of-credits sentence with its way out (`MAC_WAY_OUT`). */
+const macOutOfHoursSentence = (way: string): string => `You're out of DAEX Cloud credits for this period.${way}`;
+
 function macOutOfHours(account: AccountRow, smallFree: boolean, freeGithub: CloudFreePlanGithub | null, wayOut: keyof typeof SMALL_WAY_OUT | null): Response {
   // A GitHub hold names itself, for a Mac too.
   if (freeGithub?.sentence) return outOfHours(account, smallFree, freeGithub, wayOut);
@@ -501,7 +504,7 @@ function macOutOfHours(account: AccountRow, smallFree: boolean, freeGithub: Clou
     : hasNoFreePlan(account) ? MAC_WAY_OUT.plan
       : smallFree ? MAC_WAY_OUT.small_free
         : MAC_WAY_OUT[wayOut ?? "plan"];
-  return fail("out_of_hours", `You're out of DAEX Cloud credits for this period.${way}`, 402);
+  return fail("out_of_hours", macOutOfHoursSentence(way), 402);
 }
 
 /**
@@ -2456,7 +2459,42 @@ async function routeCloudRequest(request: Request, env: CloudEnv, waitUntil?: Cl
       : fail("unauthorized", "Sign in to DAEX to use DAEX Cloud.", 401);
   }
   const routed = await routeAccountRequest(request, env, url, path, caller.userId, waitUntil);
-  return knowsPricingV3(request) ? routed : todaysOutOfHours(env, caller.userId, routed);
+  return knowsPricingV3(request) ? wayOutHere(request, env, caller.userId, routed) : todaysOutOfHours(env, caller.userId, routed);
+}
+
+/**
+ * Free's ways out, `[ads off, ads on, no ads here]`, for Linux and for a Mac:
+ * the last is what a never-asked account hears where there are no ads (the
+ * paid ways only). Built with the same functions that write the refusal, so
+ * they can't drift apart.
+ */
+const WAY_OUT_SETS: readonly (readonly [off: string, on: string, none: string])[] = [
+  [outOfHoursSentence(false, "ads_off"), outOfHoursSentence(false, "ads_on"), outOfHoursSentence(false, null)],
+  [macOutOfHoursSentence(MAC_WAY_OUT.ads_off), macOutOfHoursSentence(MAC_WAY_OUT.ads_on), macOutOfHoursSentence(MAC_WAY_OUT.plan)],
+];
+
+/**
+ * An app that knows Pricing v3: the `out_of_hours` refusal is written with no
+ * request (`freeSmallWayOut`), so it can name the wrong way out for this
+ * request's place: "with ads on" where the person's next message already
+ * starts Small at the price with ads (ads start on, never answered), "send a
+ * message" where that message wouldn't count (a notice delivered in one state,
+ * asked from one where ads start off), or either where there are no ads at
+ * all. Worded for this request's place: ads on here (`adsOnHere`), ads
+ * offered here, or none here (the paid ways only, whatever was answered
+ * elsewhere).
+ */
+async function wayOutHere(request: Request, env: CloudEnv, userId: string, response: Response): Promise<Response> {
+  if (response.status !== 402) return response;
+  const body = await response.clone().json().catch(() => null) as { error?: { code?: unknown; message?: unknown } } | null;
+  const message = body?.error?.code === "out_of_hours" ? body.error.message : undefined;
+  const sentences = WAY_OUT_SETS.find((set) => set.slice(0, 2).includes(message as string));
+  if (!sentences) return response;
+  const who = sponsoredRequester(request);
+  const now = Date.now();
+  const here = !adsCountryHas(env as GravityEnv, who.country) ? sentences[2]
+    : sentences[adsOnHere(env as GravityEnv, await readConsent(env, userId), await loadAccount(env, userId, now), who, true, now) ? 1 : 0];
+  return here === message ? response : fail("out_of_hours", here, 402);
 }
 
 /** The sentences only `outOfHours` writes when it names no GitHub hold: the ones an old app reads as before Pricing v3. */
