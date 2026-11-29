@@ -141,6 +141,13 @@ comes from an asset catalog: `Contents/Resources/Assets.car`, named by
   is older than 26. The hook keeps the `.icns` and finds an Xcode 26 or newer
   by itself (the selected one, else the newest `/Applications/Xcode*.app`, via
   `DEVELOPER_DIR`), so release runners whose default Xcode is older still work.
+  It logs which actool it uses before compiling. actool's asset catalog agent
+  can crash ("The tool closed the connection (AssetCatalogAgent-AssetRuntime)"),
+  so a failed compile is tried up to 3 times, each in a fresh temp dir, 5 s
+  apart. Each failed try logs its last output lines without the `dyld[pid]:`
+  noise, and the Xcode helpers alive then (`ibtoold`, the agents). Nothing is
+  killed: the agent is a child of Xcode's shared `ibtoold` daemon, not of the
+  build. After the third failed try, a required build still fails.
 - `ADE_MAC_ICON_COMPOSER`: unset, the icon is required when the build signs
   (`CSC_LINK`/`CSC_NAME`, every release) and a warning otherwise (a local
   `dist:mac:dir` without Xcode 26); `required` or `off` force either.
