@@ -1445,9 +1445,14 @@ extension SyncService {
     guard let accountKey = cloudServerInstances.first(where: { $0.id == instanceId })?.machineKey else { return false }
     resolveCloudMachineKeys()
     let fleetKey = cloudFleetKey(accountMachineKey: accountKey)
+    // A link by this fleet key could reach either of two live computers.
+    if Self.otherLiveMachineShares(fleetKey: fleetKey, accountMachineKey: accountKey) {
+      cloudServerLog.notice("cloud_launch connect=launched_computer refused=shared_fleet_key")
+      return false
+    }
     let live: Bool
     if fleetKey == focusedMachineKey {
-      live = await connectFocusedLaunchedComputer(fleetKey)
+      live = await connectFocusedLaunchedComputer(fleetKey, accountMachineKey: accountKey)
     } else {
       guard let fleet = machineFleet else { return false }
       live = await fleet.connect(machineKey: fleetKey, timeout: Self.launchedComputerConnectTimeout, wake: false)
@@ -1463,10 +1468,11 @@ extension SyncService {
 
   /// The focused computer has its own link (the fleet's connect does not
   /// cover it). A connect already in flight is waited for, not restarted.
-  /// Otherwise the reconnect counts as the person's: a computer that shares
-  /// the fleet key of one deleted before it (an account's Mac drive keeps
-  /// its device id) finds automatic reconnects turned off.
-  private func connectFocusedLaunchedComputer(_ fleetKey: String) async -> Bool {
+  /// Otherwise the reconnect counts as the person's (they just launched on
+  /// this computer): an automatic one is refused while the session's
+  /// automatic reconnects are off, as after a pairing or a deleted computer.
+  /// The link counts only when it reaches the launch's own computer.
+  private func connectFocusedLaunchedComputer(_ fleetKey: String, accountMachineKey: String) async -> Bool {
     if connectionState != .connected, connectionState != .connecting {
       await reconnectIfPossible(userInitiated: true)
     }
@@ -1476,7 +1482,39 @@ extension SyncService {
       try? await Task.sleep(for: .milliseconds(250))
     }
     // The person may have picked another computer meanwhile: only this one counts.
-    return focusedMachineKey == fleetKey && connectionState == .connected
+    guard focusedMachineKey == fleetKey, connectionState == .connected else { return false }
+    guard linkReaches(accountMachineKey: accountMachineKey) else {
+      cloudServerLog.notice("cloud_launch connect=launched_computer refused=other_computer_route")
+      return false
+    }
+    return true
+  }
+
+  /// Whether another online account machine maps to `fleetKey` (two
+  /// computers that report one device id).
+  private static func otherLiveMachineShares(fleetKey: String, accountMachineKey: String) -> Bool {
+    AccountService.shared.machines.contains { machine in
+      guard machine.online, machine.machineKey.lowercased() != accountMachineKey.lowercased(),
+            let deviceId = nonEmptyTrimmed(machine.deviceId) else { return false }
+      return HiddenMachineStore.fleetKey(deviceId: deviceId) == fleetKey
+    }
+  }
+
+  /// Whether the focused link's route is the computer `accountMachineKey`:
+  /// a relay route names its machine key; a direct route must be an address
+  /// that computer published.
+  private func linkReaches(accountMachineKey: String) -> Bool {
+    guard let address = nonEmptyTrimmed(currentAddress) else { return false }
+    let key = accountMachineKey.lowercased()
+    if syncIsFullWebSocketRoute(address) {
+      return syncRelayMachineKey(from: address)?.split(separator: "/").last?.lowercased() == key
+    }
+    guard let machine = AccountService.shared.machines.first(where: { $0.machineKey.lowercased() == key }),
+          let host = syncEndpointHost(address)?.lowercased() else { return false }
+    return machine.reachableEndpoints.contains { endpoint in
+      guard endpoint.kind != .relay else { return false }
+      return (nonEmptyTrimmed(endpoint.host) ?? endpoint.url.flatMap(syncEndpointHost))?.lowercased() == host
+    }
   }
 
   /// The tabs show an account project with no computer's copy, and the
