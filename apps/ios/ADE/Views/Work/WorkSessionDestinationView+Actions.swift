@@ -351,8 +351,15 @@ extension WorkSessionDestinationView {
   /// `sending` change runs it again).
   @MainActor
   func followMovedCloudChat() async {
-    guard !sending, chatDestinationVisible,
-          let moved = syncService.cloudMovedChatContext(sessionId: sessionId, from: chatContext) else { return }
+    guard !sending, chatDestinationVisible else { return }
+    // Its computer was deleted while this screen showed: the saved copy, as
+    // after a restart (the deleted line, and a send that continues the chat).
+    if let deleted = syncService.cloudDeletedChatContext(sessionId: sessionId, fleetKey: sessionCloudMachineKey, from: chatContext) {
+      followedCloudChat = deleted
+      registerChatCommandScope()
+      rebindThreadModelIfNeeded()
+    }
+    guard let moved = syncService.cloudMovedChatContext(sessionId: sessionId, from: chatContext) else { return }
     followedCloudChat = moved
     registerChatCommandScope()
     syncService.retainChatEventSubscription(sessionId: sessionId)

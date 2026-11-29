@@ -5070,6 +5070,10 @@ final class SyncService: ObservableObject {
   /// The saved copies of the ADE Cloud computers' chats, from the account
   /// server: the rows a sleeping computer shows (`restingCloudMachines`).
   var cloudSavedChats: [CloudSavedChatRow] = []
+  /// Fleet key -> account machine key of the ADE Cloud computers seen this
+  /// run, so a computer that just left the account (deleted) still names its
+  /// saved chats until its screens move to them (`cloudAccountMachineKey`).
+  var cloudAccountKeyByFleetKey: [String: String] = [:]
   /// Machine keys of computers that joined since the account's machine list
   /// was read, for which that list was read again once (`readCloudServer`).
   var cloudJoinedKeysAsked: Set<String> = []

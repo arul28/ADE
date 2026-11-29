@@ -1487,7 +1487,13 @@ extension SyncService {
     if fleetKey.hasPrefix(ADECloudMachine.savedFleetKeyPrefix) {
       return String(fleetKey.dropFirst(ADECloudMachine.savedFleetKeyPrefix.count))
     }
-    return AccountService.shared.machine(forFleetKey: fleetKey)?.machineKey
+    if let machineKey = AccountService.shared.machine(forFleetKey: fleetKey)?.machineKey {
+      if cloudMachineFleetKeys.contains(fleetKey), cloudAccountKeyByFleetKey[fleetKey] != machineKey {
+        cloudAccountKeyByFleetKey[fleetKey] = machineKey
+      }
+      return machineKey
+    }
+    return cloudAccountKeyByFleetKey[fleetKey]
   }
 
   /// Whether a fleet key names an ADE Cloud computer (asleep, awake or deleted).
@@ -1509,6 +1515,25 @@ extension SyncService {
     }
     guard let moved = cloudMovedSavedChat(chatId: sessionId, savedAccountKey: savedKey, chats: cloudSavedChats, deviceIdByMachineKey: deviceIds) else { return nil }
     return WorkChatCrossProjectContext(projectId: moved.projectId, projectRootPath: moved.projectRoot, displayName: context.displayName, machineKey: HiddenMachineStore.fleetKey(deviceId: moved.deviceId))
+  }
+
+  /// An open chat whose ADE Cloud computer was deleted while it showed: the
+  /// same chat as Work lists it after the next read, under the computer's
+  /// saved key, so the screen shows the deleted line and a send continues the
+  /// chat on a new computer (then `cloudMovedChatContext` follows it there).
+  func cloudDeletedChatContext(sessionId: String, fleetKey: String?, from context: WorkChatCrossProjectContext?) -> WorkChatCrossProjectContext? {
+    guard let fleetKey, !fleetKey.hasPrefix(ADECloudMachine.savedFleetKeyPrefix),
+          let accountKey = cloudAccountMachineKey(fleetKey: fleetKey)?.lowercased(),
+          cloudAccountKeyByFleetKey[fleetKey] != nil,
+          cloudComputerLeftAccount(fleetKey: fleetKey),
+          let row = cloudSavedChats.first(where: { $0.chatId == sessionId && $0.machineKey.lowercased() == accountKey })
+    else { return nil }
+    return WorkChatCrossProjectContext(
+      projectId: nonEmptyTrimmed(row.projectId) ?? context?.projectId ?? activeProjectId ?? "",
+      projectRootPath: nonEmptyTrimmed(row.projectRoot) ?? context?.projectRootPath,
+      displayName: context?.displayName ?? activeProject?.displayName ?? "",
+      machineKey: cloudSavedFleetKey(accountMachineKey: accountKey)
+    )
   }
 
   /// The computer a message to this account machine key's chat goes to: its
