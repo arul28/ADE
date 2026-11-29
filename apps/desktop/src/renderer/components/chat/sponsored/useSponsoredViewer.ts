@@ -1,4 +1,5 @@
-import { useEffect, useSyncExternalStore } from "react";
+import { useEffect } from "react";
+import { useDocumentVisible } from "../../../lib/useDocumentVisible";
 import type { CloudSponsoredConsent } from "../../../../shared/adeCloud";
 import { refreshCloudAccount, useCloudAccount } from "../../../state/cloudAccountStore";
 import { sponsoredDevice } from "./sponsoredTurn";
@@ -21,14 +22,7 @@ let lastConsent: CloudSponsoredConsent | null | undefined;
 /** The account was read again after a look that may have ended a lapse (`smallNeedsLook`): once per lapse. */
 let lookRefreshed = false;
 
-function subscribeVisibility(listener: () => void): () => void {
-  document.addEventListener("visibilitychange", listener);
-  return () => document.removeEventListener("visibilitychange", listener);
-}
-
-export function useDocumentVisible(): boolean {
-  return useSyncExternalStore(subscribeVisibility, () => document.visibilityState === "visible", () => false);
-}
+export { useDocumentVisible };
 
 export function useSponsoredViewer(instanceId: string | null, enabled: boolean): void {
   const visible = useDocumentVisible();
