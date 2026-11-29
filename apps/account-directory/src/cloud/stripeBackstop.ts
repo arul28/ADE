@@ -26,10 +26,13 @@ import { hasAccountTest, logCloud, reportCloudFailure, type AccountRow, type Clo
  *   (`checkout_at`) and it has a Stripe customer, whatever its plan now. A
  *   `checkout.session.completed` that never came (the person paid and the
  *   plan never started), or a second Checkout that made a duplicate. Read:
- *   the customer's subscriptions. Every live one that names the account is
- *   applied, oldest first: the first starts the plan, a later one meets the
- *   webhook's duplicate rule (cancelled, the owner told once). With none live,
- *   the newest waiting for its payment is kept as pending. A look that fails
+ *   the customer's subscriptions. Every live one that names the account and
+ *   has its current period paid (the `pending` rule below) is applied, oldest
+ *   first: the first starts the plan, a later one meets the webhook's
+ *   duplicate rule (cancelled, the owner told once). A live one whose period
+ *   isn't paid (an old subscription the account still records, its renewal
+ *   unpaid) waits for a later look. With none of those, the newest waiting for
+ *   its payment is kept as pending. A look that fails
  *   (a duplicate whose cancel failed) keeps the Checkout watched from then,
  *   so it is looked at until one succeeds.
  * - `period`: a paid plan with a Stripe subscription whose period ended more
@@ -43,9 +46,12 @@ import { hasAccountTest, logCloud, reportCloudFailure, type AccountRow, type Clo
  * - `pending`: not on a paid plan but with a subscription (a Checkout whose
  *   payment was pending; a cancel carried out here), an hour after the later
  *   of its Checkout and its period start. Live in Stripe with its current
- *   period's invoice paid (the first one, or the renewal: what the webhook's
- *   renewal rule needs before fresh hours): its plan starts, as a finished
- *   Checkout's does. Live with that invoice unpaid: nothing yet. Otherwise the
+ *   period's invoice paid (the first one, or the renewal): its plan starts, as
+ *   a finished Checkout's does. That invoice is found by its line items'
+ *   periods, which Stripe documents as the service period: an invoice's own
+ *   `period_end` is only when items could be added to it (a first invoice's
+ *   need not be the period's start, with a billing anchor or a trial), so it
+ *   counts only for the webhook's renewal rule. Live with that invoice unpaid: nothing yet. Otherwise the
  *   webhook's rules (a cancelled one leaves it).
  *
  * Not repaired: a change in the middle of a period whose event never came (an
@@ -71,13 +77,15 @@ import { hasAccountTest, logCloud, reportCloudFailure, type AccountRow, type Clo
  * between that read and its write. Each claim moves the account's next look
  * first, so two runs at once never take the same account.
  *
- * Bounded by count and by time: at most 20 accounts a run, and none taken
- * after 30 seconds (`RUN_BUDGET_MS`; a run killed meanwhile leaves only its
- * claimed account, which waits out its claim). Stripe calls per account: its
- * read, the period's paid invoices, the apply's own read, and the webhook's
- * own calls in the apply (a missing threshold, a renewal's item move, a
- * duplicate's cancel), so about 6 and about 120 a run at the worst; most
- * looks make one or two.
+ * Bounded by count and by time: at most 20 accounts a run, and the run ends
+ * 30 seconds in (`RUN_BUDGET_MS`), also in the middle of a look: a look still
+ * running then (each Stripe call may take 15 seconds) finishes on its own
+ * (`waitUntil`), never cut halfway through its apply, and no other account is
+ * taken. A run killed meanwhile leaves only its claimed account, which waits
+ * out its claim. Stripe calls per account: its read, the period's paid
+ * invoices (one list per live subscription for a Checkout), the apply's own
+ * read, and the webhook's own calls in the apply (a missing threshold, a
+ * renewal's item move, a duplicate's cancel); most looks make one or two.
  */
 
 /** The minute of each hour it runs (the minute cron calls it every minute). */
@@ -99,8 +107,9 @@ const CANCEL_LOOK_AHEAD_MS = 2 * 60 * 60_000;
  */
 const PAST_DUE_LOOK_MS = 6 * 60 * 60_000;
 /**
- * A run stops taking accounts once it has run this long, so it never outlasts the minute cron's tick; the accounts
- * left wait for the next run (an account a killed run had claimed waits out its claim, `CLAIM_LEASE_MS`).
+ * A run ends once it has run this long, so it never outlasts the minute cron's tick: a look still running finishes on
+ * its own, and the accounts left wait for the next run (an account a killed run had claimed waits out its claim,
+ * `CLAIM_LEASE_MS`).
  */
 const RUN_BUDGET_MS = 30_000;
 /** After a failed read: an hour, doubled for each failure in a row, at most a day. */
@@ -148,17 +157,33 @@ export async function runStripeBackstop(env: CloudEnv, now: number, waitUntil: C
   // Oldest first across the kinds, one look per account a run.
   const seen = new Set<string>();
   const due = [...checkouts, ...periods, ...pending].sort((a, b) => a.since - b.since).filter((row) => !seen.has(row.user_id) && seen.add(row.user_id)).slice(0, BACKSTOP_PER_RUN);
-  const started = Date.now();
+  const deadline = Date.now() + RUN_BUDGET_MS;
   for (const [index, row] of due.entries()) {
-    if (Date.now() - started >= RUN_BUDGET_MS) {
+    const left = deadline - Date.now();
+    if (left <= 0) {
       reportCloudFailure("cloud.stripe_backstop_out_of_time", { looked: index, left: due.length - index });
       break;
     }
-    try {
-      await lookAt(env, row, now, waitUntil);
-    } catch (error) {
+    const look = lookAt(env, row, now, waitUntil).catch((error: unknown) => {
       reportCloudFailure("cloud.stripe_backstop_failed", { userId: row.user_id, kind: row.kind, message: error instanceof Error ? error.message : "unknown" });
+    });
+    if (!await settlesWithin(look, left)) {
+      // Its Stripe calls are slow: it finishes on its own, never cut halfway through its apply, and the run ends here.
+      waitUntil?.(look);
+      reportCloudFailure("cloud.stripe_backstop_out_of_time", { looked: index + 1, left: due.length - index - 1, slow: row.kind });
+      break;
     }
+  }
+}
+
+/** Whether `promise` settles within `ms`; it keeps running either way. */
+async function settlesWithin(promise: Promise<void>, ms: number): Promise<boolean> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const late = new Promise<false>((resolve) => { timer = setTimeout(() => resolve(false), ms); });
+  try {
+    return await Promise.race([promise.then(() => true as const), late]);
+  } finally {
+    clearTimeout(timer);
   }
 }
 
@@ -185,13 +210,14 @@ async function inspect(env: CloudEnv, row: Candidate, now: number, waitUntil: Cl
   const found = await storedAccount(env, row.user_id);
   if (!found || found.deleted_at != null) return;
   const read = row.kind === "checkout"
-    ? await stripeRequest(env, "GET", `/subscriptions?customer=${encodeURIComponent(row.customer!)}&status=all&limit=10`)
+    ? await stripeRequest(env, "GET", `/subscriptions?customer=${encodeURIComponent(row.customer!)}&status=all&limit=10&expand[]=data.latest_invoice`)
     : await stripeRequest(env, "GET", `/subscriptions/${encodeURIComponent(row.subscription!)}?expand[]=latest_invoice`);
+  const checkouts = row.kind === "checkout" ? await checkoutSubscriptionsOf(env, read, row.user_id) : [];
   // The paid invoice of Stripe's current period, which fresh hours need: a renewal's, or a pending Checkout's first.
   const facts = row.kind === "checkout" ? null : subscriptionFactsOf(env, row.subscription!, read);
   const paidInvoice = facts == null ? undefined
-    : row.kind === "period" ? await paidPeriodInvoiceOf(env, facts, read, ["subscription_cycle"], facts.periodStart != null && facts.periodStart * 1000 > row.period_start)
-    : facts.status === "active" || facts.status === "trialing" ? await paidPeriodInvoiceOf(env, facts, read, ["subscription_create", "subscription_cycle"], true)
+    : row.kind === "period" ? await paidPeriodInvoiceOf(env, facts, read, isRenewalOf, facts.periodStart != null && facts.periodStart * 1000 > row.period_start)
+    : isLive(facts) ? await paidPeriodInvoiceOf(env, facts, read, paysPeriodOf, true)
     : undefined;
   stage.now = "apply";
   const before = await storedAccount(env, row.user_id);
@@ -204,21 +230,20 @@ async function inspect(env: CloudEnv, row: Candidate, now: number, waitUntil: Cl
   // The apply reads the subscription again just before it writes, as the webhook does: a change made in Stripe since
   // the read above (an upgrade whose event lands now) is what it applies, never the older read.
   if (row.kind === "checkout") {
-    const subscriptions = checkoutSubscriptionsOf(env, read, row.user_id);
-    if (subscriptions.length > 1) reportCloudFailure("cloud.stripe_backstop_several_subscriptions", { userId: row.user_id, count: subscriptions.length });
+    if (checkouts.length > 1) reportCloudFailure("cloud.stripe_backstop_several_subscriptions", { userId: row.user_id, count: checkouts.length });
     // The first starts the plan; each later one meets the webhook's duplicate rule (cancelled, the owner told to refund).
-    for (const id of subscriptions) await applyCheckout(env, row.user_id, await readSubscription(env, id), row.customer, now, waitUntil, ORIGIN);
+    for (const id of checkouts) await applyCheckout(env, row.user_id, await readSubscription(env, id), row.customer, now, waitUntil, ORIGIN);
   } else if (row.kind === "pending") {
     // Live in Stripe with its current period paid: its plan starts, as a finished Checkout's does. Live but that
     // invoice not paid yet: nothing, until a later look. Otherwise the webhook's rules (a cancelled one leaves it).
-    if (facts!.status === "active" || facts!.status === "trialing") {
+    if (isLive(facts!)) {
       if (paidInvoice) await applyCheckout(env, row.user_id, await readSubscription(env, facts!.id), row.customer, now, waitUntil, ORIGIN);
     } else {
       await syncSubscription(env, row.subscription, now, waitUntil, undefined, ORIGIN);
     }
   } else {
     // A cancel undone in Stripe whose event never came: undone here first, so the apply's load doesn't carry it out.
-    if (before.cancel_at_period_end === 1 && !facts!.cancelAtPeriodEnd && (facts!.status === "active" || facts!.status === "trialing")) {
+    if (before.cancel_at_period_end === 1 && !facts!.cancelAtPeriodEnd && isLive(facts!)) {
       await env.DB.prepare("update cloud_accounts set cancel_at_period_end = 0, updated_at = ? where user_id = ? and plan = 'paid' and cancel_at_period_end = 1 and period_end = ?")
         .bind(now, row.user_id, before.period_end).run();
     }
@@ -261,33 +286,59 @@ async function release(env: CloudEnv, userId: string, next: number): Promise<voi
   await env.DB.prepare("update cloud_stripe_backstop set failures = 0, next_check_at = ? where user_id = ?").bind(next, userId).run();
 }
 
+const isLive = (facts: SubscriptionFacts): boolean => facts.status === "active" || facts.status === "trialing";
+
 /**
  * The subscriptions lost Checkouts made, among the customer's that name this account (`ade_user_id`, set on every
- * plan Checkout): every live one, oldest first (Stripe lists newest first), or else the newest still waiting for its
- * payment. A cancelled or expired one is never a Checkout to finish.
+ * plan Checkout): every live one whose current period is paid, oldest first (Stripe lists newest first), or else the
+ * newest still waiting for its payment. A live one whose period isn't paid (a subscription the account still records,
+ * its renewal unpaid) starts nothing yet, as in the `pending` kind. A cancelled or expired one is never a Checkout to
+ * finish.
  */
-function checkoutSubscriptionsOf(env: CloudEnv, list: StripeObject, userId: string): string[] {
+async function checkoutSubscriptionsOf(env: CloudEnv, list: StripeObject, userId: string): Promise<string[]> {
   const named = ((Array.isArray(list.data) ? list.data : []) as StripeObject[]).flatMap((item) => {
     const id = textOf(item.id);
     const facts = id ? subscriptionFactsOf(env, id, item) : null;
-    return facts?.userId === userId ? [facts] : [];
+    return facts?.userId === userId ? [{ facts, item }] : [];
   });
-  const live = named.filter((facts) => facts.status === "active" || facts.status === "trialing").reverse();
-  const waiting = named.find((facts) => facts.status === "incomplete");
-  return (live.length ? live : waiting ? [waiting] : []).map((facts) => facts.id);
+  const paid: string[] = [];
+  for (const { facts, item } of named.filter(({ facts }) => isLive(facts)).reverse()) {
+    if (await paidPeriodInvoiceOf(env, facts, item, paysPeriodOf, true)) paid.push(facts.id);
+  }
+  const waiting = named.find(({ facts }) => facts.status === "incomplete");
+  return paid.length ? paid : waiting ? [waiting.facts.id] : [];
 }
 
+type PeriodInvoiceRule = (invoice: StripeObject, periodStart: number) => boolean;
+
+/** The webhook's renewal rule (`syncSubscription`): the cycle's invoice, its items' window ending where the period starts. */
+const isRenewalOf: PeriodInvoiceRule = (invoice, periodStart) =>
+  textOf(invoice.billing_reason) === "subscription_cycle" && invoice.period_end === periodStart;
+
 /**
- * The paid invoice of the subscription's current period (one of `reasons`, ending where the period starts: the
- * webhook's renewal rule in `syncSubscription`): its latest invoice when that is it, else, when `list`, the paid
- * invoices made since the period started (an extra-hours or a proration invoice can come after it). Undefined when
- * it isn't paid yet.
+ * The invoice that pays the current period, the first one or a renewal: a line item whose period (Stripe's service
+ * period for it) holds the period's start. A first invoice's own `period_end` is only the last moment items could be
+ * added to it, so it is not the test (a billing anchor or a trial moves it), but the renewal rule's still counts.
  */
-async function paidPeriodInvoiceOf(env: CloudEnv, facts: SubscriptionFacts, read: StripeObject, reasons: string[], list: boolean): Promise<StripeObject | undefined> {
+const paysPeriodOf: PeriodInvoiceRule = (invoice, periodStart) => {
+  if (!["subscription_create", "subscription_cycle"].includes(textOf(invoice.billing_reason) ?? "")) return false;
+  if (invoice.period_end === periodStart) return true;
+  const lines = (objectOf(invoice.lines)?.data as StripeObject[] | undefined) ?? [];
+  return lines.some((line) => {
+    const period = objectOf(line.period);
+    return typeof period?.start === "number" && typeof period.end === "number" && period.start <= periodStart && periodStart < period.end;
+  });
+};
+
+/**
+ * The paid invoice of the subscription's current period (`rule`): its latest invoice when that is it, else, when
+ * `list`, the paid invoices made since the period started (an extra-hours or a proration invoice can come after it).
+ * Undefined when it isn't paid yet.
+ */
+async function paidPeriodInvoiceOf(env: CloudEnv, facts: SubscriptionFacts, read: StripeObject, rule: PeriodInvoiceRule, list: boolean): Promise<StripeObject | undefined> {
   const periodStart = facts.periodStart;
   if (periodStart == null) return undefined;
-  const isIt = (invoice: StripeObject | null): invoice is StripeObject => invoice != null && textOf(invoice.status) === "paid"
-    && reasons.includes(textOf(invoice.billing_reason) ?? "") && invoice.period_end === periodStart;
+  const isIt = (invoice: StripeObject | null): invoice is StripeObject => invoice != null && textOf(invoice.status) === "paid" && rule(invoice, periodStart);
   const latest = objectOf(read.latest_invoice);
   if (isIt(latest)) return latest;
   if (!list) return undefined;

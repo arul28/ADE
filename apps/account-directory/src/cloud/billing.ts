@@ -1,10 +1,10 @@
-import { readBoundedBody } from "../sinkUtils";
+import { readBoundedBody, sha256Hex } from "../sinkUtils";
 import { unsettledPhoneMilli } from "./credits";
 import { trustedHttpsOrigin } from "../trustedOrigin";
 import { captureCloudAction, captureCloudFreePlan, type CloudActionOrigin, type CloudWaitUntil } from "./analytics";
 import { CLOUD_WEB_BILLING_RETURN_PARAM, type CloudBillingReturnOutcome, type CloudCheckoutResult, type CloudFreeUnlockResult, type CloudPlanCleanupPick } from "./contract";
 import { freeModelsHoldOf, unlockFreePlanWithCard } from "./freePlanGithub";
-import { claimCardForFreeUnlock, isCloudBlocked } from "./blocks";
+import { claimCardForFreeUnlock, isCloudBlocked, sendOwnerAlert } from "./blocks";
 import { accountEmail, sendCloudEmail } from "./email";
 import { json } from "./http";
 import { cloudReturnPageHtml } from "./returnPage";
@@ -796,13 +796,16 @@ export async function setExtraHours(env: CloudEnv, userId: string, enabled: bool
  * Ends the account's subscriptions now, for a deleted or blocked account:
  * no proration credit and no refund (`prorate=false`), and no final invoice
  * for usage not yet billed (`invoice_now=false`). Already gone counts as done.
- * The one the account knows goes, and so does every other live plan
- * subscription its Stripe customer holds for this account (`ade_user_id` and a
- * plan price): a Checkout whose event never came made one it never saw. Any
- * other live subscription on that customer (another account's, another
- * product's) is reported for the owner, never cancelled. A customer Stripe no
- * longer has holds nothing. A failed list or cancel throws, so the caller's
- * retry runs it again. Answers how many it cancelled.
+ * The one the account recorded goes when it is this account's: it names the
+ * account (`ade_user_id`), or names none and is on the account's own
+ * customer. So does every other live plan subscription its Stripe customer
+ * holds for this account (`ade_user_id` and a plan price): a Checkout whose
+ * event never came made one it never saw. Anything else (a recorded id that
+ * names another account or sits on another customer, another account's or
+ * another product's subscription on the customer) is reported for the owner,
+ * never cancelled. A customer Stripe no longer has holds nothing. A failed
+ * read or cancel throws, so the caller's retry runs it again. The account's
+ * own plan fields are cleared either way. Answers how many it cancelled.
  */
 export async function cancelAccountSubscription(
   env: CloudEnv,
@@ -810,17 +813,32 @@ export async function cancelAccountSubscription(
   now: number,
   reason: "deleted_account" | "blocked_account" = "deleted_account",
 ): Promise<number> {
-  const ids = new Set(account.stripe_subscription_id ? [account.stripe_subscription_id] : []);
+  const recorded = account.stripe_subscription_id;
+  const ids = new Set<string>();
   const others: string[] = [];
+  const sort = (id: string, item: StripeObject): void => {
+    if (ENDED_SUBSCRIPTION.has(textOf(item.status) ?? "")) return;
+    const facts = subscriptionFactsOf(env, id, item);
+    const own = id === recorded
+      ? facts.userId === account.user_id || (facts.userId == null && facts.customer != null && facts.customer === account.stripe_customer_id)
+      : facts.userId === account.user_id && facts.paidPlan != null;
+    if (own) ids.add(id);
+    else others.push(id);
+  };
+  let recordedListed = false;
   for (const item of await customerSubscriptions(env, account.stripe_customer_id)) {
     const id = textOf(item.id);
-    if (!id || ENDED_SUBSCRIPTION.has(textOf(item.status) ?? "") || ids.has(id)) continue;
-    const facts = subscriptionFactsOf(env, id, item);
-    if (facts.userId === account.user_id && facts.paidPlan != null) ids.add(id);
-    else others.push(id);
+    if (!id) continue;
+    recordedListed ||= id === recorded;
+    sort(id, item);
+  }
+  // Recorded but not on the account's customer: read it, so another account's plan is never cancelled for this one.
+  if (recorded && !recordedListed) {
+    const item = await subscriptionOrNull(env, recorded);
+    if (item) sort(recorded, item);
   }
   if (others.length) reportCloudFailure("cloud.subscription_left_on_customer", { userId: account.user_id, reason, subscriptionIds: others.join(",") });
-  if (!ids.size) return 0;
+  if (!ids.size && !recorded) return 0;
   for (const id of ids) {
     try {
       await stripeRequest(env, "DELETE", `/subscriptions/${encodeURIComponent(id)}`, { prorate: "false", invoice_now: "false" });
@@ -847,14 +865,64 @@ async function customerSubscriptions(env: CloudEnv, customer: string | null): Pr
   }
 }
 
+/** One subscription, or null when Stripe no longer has it. */
+async function subscriptionOrNull(env: CloudEnv, id: string): Promise<StripeObject | null> {
+  try {
+    return await stripeRequest(env, "GET", `/subscriptions/${encodeURIComponent(id)}`);
+  } catch (error) {
+    if (error instanceof StripeRequestError && (error.status === 404 || (error.status === 400 && /no such subscription/i.test(error.stripeMessage)))) return null;
+    throw error;
+  }
+}
+
+type DeletedBilling = Pick<AccountRow, "user_id" | "stripe_subscription_id" | "stripe_customer_id">;
+
+const deletedBillingOf = (env: CloudEnv, userId: string): Promise<DeletedBilling | null> =>
+  env.DB.prepare("select user_id, stripe_subscription_id, stripe_customer_id from cloud_accounts where user_id = ? and deleted_at is not null")
+    .bind(userId).first<DeletedBilling>();
+
 /**
  * A deleted account's billing, its own erasure step (`accountErasure.ts`), after its data and computers: Stripe
- * being down never keeps them, and this step's failure is reported and run again on the next repeat by itself.
+ * being down never keeps them, and this step's failure is reported and run again on the next repeat by itself. Its
+ * first failure also tells the owner, once per account: the person may still be billed.
  */
 export async function cancelDeletedAccountBilling(env: CloudEnv, userId: string): Promise<void> {
-  const account = await env.DB.prepare("select user_id, stripe_subscription_id, stripe_customer_id from cloud_accounts where user_id = ? and deleted_at is not null")
-    .bind(userId).first<Pick<AccountRow, "user_id" | "stripe_subscription_id" | "stripe_customer_id">>();
-  if (account) await cancelAccountSubscription(env, account, Date.now());
+  const account = await deletedBillingOf(env, userId);
+  if (!account) return;
+  try {
+    await cancelAccountSubscription(env, account, Date.now());
+  } catch (error) {
+    await alertDeletedAccountBilled(env, account, "failed", error instanceof Error ? error.message : "unknown");
+    throw error;
+  }
+}
+
+/**
+ * The deletion gave up (`accountErasure.ts`) with its billing step still failing: the owner is told the account may
+ * still be billed and nothing will try again.
+ */
+export async function alertDeletedAccountBillingGaveUp(env: CloudEnv, userId: string): Promise<void> {
+  const account = await deletedBillingOf(env, userId);
+  if (account) await alertDeletedAccountBilled(env, account, "gave_up", "the deletion stopped trying");
+}
+
+/**
+ * One owner email per account and stage (`cloud_owner_alerts`, keyed by a hash of the account, never its id): a
+ * deleted account whose Stripe subscriptions could not be cancelled. Never throws (`sendOwnerAlert`).
+ */
+async function alertDeletedAccountBilled(env: CloudEnv, account: DeletedBilling, stage: "failed" | "gave_up", message: string): Promise<void> {
+  const key = `deleted_account_billed:${stage}:${(await sha256Hex(account.user_id)).slice(0, 32)}`;
+  const reason = stage === "failed"
+    ? `Account ${account.user_id} was deleted, and cancelling its Stripe subscriptions failed (${message}). DAEX tries again with each repeat of the deletion. If the customer below still has a live plan subscription, cancel it.`
+    : `Account ${account.user_id} was deleted, and cancelling its Stripe subscriptions still failed after 7 days (${message}). DAEX no longer tries: cancel any live plan subscription of the customer below and refund what it billed after the deletion.`;
+  await sendOwnerAlert(env, {
+    key,
+    kind: "deleted_account_billed",
+    userId: null,
+    subject: stage === "failed" ? "DAEX Cloud deleted account may still be billed" : "DAEX Cloud deleted account still billed",
+    reason,
+    counts: { "Stripe customer": account.stripe_customer_id ?? "none", "Recorded subscription": account.stripe_subscription_id ?? "none" },
+  }, Date.now());
 }
 
 /** A subscription that bills nothing more. */

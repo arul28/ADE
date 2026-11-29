@@ -2,7 +2,7 @@ import { closeLaneSharesForAccount } from "./laneShares/routes";
 import { deleteAccountProjects } from "./accountProjects/store";
 import { deleteGithubAppAccount, type GithubAppEnv } from "./githubApp/grants";
 import { deleteCloudAccount } from "./cloud/accountDeletion";
-import { cancelDeletedAccountBilling } from "./cloud/billing";
+import { alertDeletedAccountBillingGaveUp, cancelDeletedAccountBilling } from "./cloud/billing";
 import { CLOUD_EDGE_PATHS } from "./cloud/contract";
 import { presentsEventWakeSecret } from "./cloud/eventWakes";
 import { fail, json } from "./cloud/http";
@@ -46,8 +46,10 @@ const ERASURES_PER_TICK = 2;
 /** The most accounts one list answers, newest first; a day of deletions is far below it. */
 const DELETED_ACCOUNTS_LIST_MAX = 1_000;
 
-/** The step that failed, as the webhook answers it, so Clerk delivers again. */
-export type AccountErasureFailure = { error: string };
+/** The first step that failed, as the webhook answers it, so Clerk delivers again; `failed` names every one. */
+export type AccountErasureFailure = { error: string; failed: string[] };
+
+const BILLING_CANCEL_FAILED = "cloud_billing_cancel_failed";
 
 type ErasureStep = {
   error: string;
@@ -73,26 +75,26 @@ const ERASURE_STEPS: readonly ErasureStep[] = [
   { error: "github_app_delete_failed", event: "github_app.account_delete_failed", area: "github_app", namesUser: true, run: (env, userId) => deleteGithubAppAccount(env as GithubAppEnv, userId) },
   { error: "cloud_delete_failed", event: "cloud.account_delete_failed", namesUser: true, run: (env, userId) => deleteCloudAccount(env, userId) },
   // Its Stripe subscriptions, after its data and computers: a Stripe failure never keeps those (`billing.ts`).
-  { error: "cloud_billing_cancel_failed", event: "cloud.account_billing_cancel_failed", namesUser: true, run: (env, userId) => cancelDeletedAccountBilling(env as unknown as CloudEnv, userId) },
+  { error: BILLING_CANCEL_FAILED, event: "cloud.account_billing_cancel_failed", namesUser: true, run: (env, userId) => cancelDeletedAccountBilling(env as unknown as CloudEnv, userId) },
 ];
 
 /**
  * Every step, in order. A step that throws is reported, and the rest still
  * run: no step needs an earlier one, and a failure that lasts in one must not
- * keep the others from deleting. The answer names the first failure.
+ * keep the others from deleting. The answer names the first failure and lists every one.
  */
 export async function eraseAccountData(env: AccountErasureEnv, userId: string): Promise<AccountErasureFailure | null> {
-  let failure: AccountErasureFailure | null = null;
+  const failed: string[] = [];
   for (const step of ERASURE_STEPS) {
     try {
       await step.run(env, userId);
     } catch (error) {
       const message = error instanceof Error ? error.message : "unknown";
       reportCloudFailure(step.event, step.namesUser ? { userId, message } : { message }, step.area);
-      failure ??= { error: step.error };
+      failed.push(step.error);
     }
   }
-  return failure;
+  return failed.length ? { error: failed[0], failed } : null;
 }
 
 /**
@@ -126,7 +128,9 @@ export async function runAccountErasureRepeats(env: AccountErasureEnv, now: numb
     const failure = await eraseAccountData(env, row.user_id);
     if (failure) {
       if (now - row.deleted_at >= ERASURE_GIVE_UP_MS) {
-        reportCloudFailure("account.erasure_gave_up", { userId: row.user_id, error: failure.error, failures: row.failures + 1 });
+        reportCloudFailure("account.erasure_gave_up", { userId: row.user_id, error: failure.failed.join(","), failures: row.failures + 1 });
+        // Still billed, maybe, with nothing left to try: the owner hears of it by email too, not only in Sentry.
+        if (failure.failed.includes(BILLING_CANCEL_FAILED)) await alertDeletedAccountBillingGaveUp(env as unknown as CloudEnv, row.user_id);
         await env.DB.prepare("delete from account_erasures where user_id = ?").bind(row.user_id).run();
         continue;
       }
