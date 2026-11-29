@@ -160,6 +160,13 @@ struct WorkRootSessionPresentationTaskKey: Equatable {
   let foldBusyLanes: Bool
 }
 
+/// A launch page asked from outside Work, with the scope it waits for.
+struct WorkCloudLaunchPageRequestScope: Equatable {
+  let request: CloudLaunchPageRequest?
+  let accountScopeId: String?
+  let projectId: String?
+}
+
 /// The project the Work tab shows: a computer's copy, or the account
 /// project while no computer shows it.
 struct WorkProjectScope: Equatable {
@@ -2325,6 +2332,24 @@ struct WorkRootListScreen: View, Equatable {
         })
         // A live stream belongs to a lane of the project just left.
         LiveStage.shared.end()
+      }
+      // A launch sent from the Hub: its page opens once its account project
+      // shows here, after the scope change above has reset the open page.
+      .onChange(of: WorkCloudLaunchPageRequestScope(
+        request: cloudLaunches.pageRequest,
+        accountScopeId: inputs.accountScopeProjectId,
+        projectId: inputs.activeProjectId
+      ), initial: true) { _, scope in
+        guard let request = scope.request,
+              scope.projectId == nil,
+              scope.accountScopeId == request.accountProjectId
+        else { return }
+        cloudLaunches.clearPageRequest(request)
+        Task { @MainActor in
+          await Task.yield()
+          guard cloudLaunches.entries.contains(where: { $0.launchId == request.launchId }) else { return }
+          openCloudLaunch(request.launchId)
+        }
       }
       .modifier(WorkSearchOutputRevisionModifier(
         publisher: syncService.terminalBufferRevisionPublisher,

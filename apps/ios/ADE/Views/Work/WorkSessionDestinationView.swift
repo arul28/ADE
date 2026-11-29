@@ -2215,6 +2215,10 @@ struct WorkSessionDestinationView: View {
       .onReceive(remoteRosterTitlePublisher) { title in
         followRemoteRosterTitle(title)
       }
+      // One subscription while the chat has no row; it ends with the first row.
+      .task(id: RemoteRosterRowWait(sessionId: sessionId, machineKey: remoteRosterRowMachineKey, waiting: session == nil)) {
+        await adoptRemoteRosterRowWhenListed()
+      }
       .onDisappear {
         chatDestinationVisible = false
         syncService.noteChatDestinationDisappeared(sessionId: sessionId)
@@ -3117,6 +3121,38 @@ struct WorkSessionDestinationView: View {
       }
       .removeDuplicates()
       .eraseToAnyPublisher()
+  }
+
+  /// The computer whose roster can name this chat's row: the route's, when
+  /// it is not the focused one. Nil for a chat on the focused computer.
+  private var remoteRosterRowMachineKey: String? {
+    let routedKey = (personalChat ? personalChatMachineKey : chatContext?.machineKey) ?? registeredRemoteMachineKey
+    guard let routedKey, routedKey != syncService.focusedMachineKey else { return nil }
+    return routedKey
+  }
+
+  /// A chat on another computer opened before any row named it (a link, a
+  /// notification, a computer still coming up) takes its row from that
+  /// computer's roster when it lists the chat, then opens its stream. Runs
+  /// only while the chat has no row, and reads that one computer's roster.
+  @MainActor
+  private func adoptRemoteRosterRowWhenListed() async {
+    guard session == nil, let routedKey = remoteRosterRowMachineKey,
+          let fleet = syncService.machineFleet else { return }
+    let sessionId = sessionId
+    for await machines in fleet.$machines.values {
+      guard session == nil else { return }
+      guard let machine = machines.first(where: { $0.machineKey == routedKey }) else { continue }
+      for project in machine.projects {
+        guard let chat = project.chats.first(where: { $0.id == sessionId }) else { continue }
+        let laneName = project.lanes.first { $0.id == chat.laneId }?.name ?? "Lane"
+        var row = chat.asTerminalSessionSummary(laneName: laneName)
+        row.laneId = workRemoteLaneId(machineKey: machine.machineKey, laneId: chat.laneId)
+        session = row
+        openThreadSubscriptionIfNeeded()
+        return
+      }
+    }
   }
 
   @MainActor
@@ -4448,4 +4484,12 @@ struct WorkChatGlassHeader<TrailingControls: View>: View {
     .accessibilityElement(children: .combine)
     .accessibilityAddTraits(.isHeader)
   }
+}
+
+/// What the roster wait of a chat with no row is keyed on: a new chat, a new
+/// computer, or a row that arrived restarts or ends it.
+private struct RemoteRosterRowWait: Equatable {
+  let sessionId: String
+  let machineKey: String?
+  let waiting: Bool
 }

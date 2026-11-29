@@ -329,8 +329,9 @@ struct WorkCloudLaunchPendingScreen: View {
     )
     .task(id: readyChatId) { await openChat() }
     // The messages again when the launch moves on (the computer claims them).
+    // Not before the start returns: the server has no launch to read yet.
     .task(id: "\(launchId)|\(entry?.record?.state ?? "")|\(entry?.record?.stages.count ?? 0)") {
-      guard entry?.isLane == false else { return }
+      guard entry?.isLane == false, entry?.record != nil else { return }
       await launches.loadMessages(launchId, using: syncService)
     }
     // Hide, here or on the launch's row: the page goes with it.
@@ -829,12 +830,16 @@ struct WorkCloudLaunchSetupCard: View {
   }
 }
 
-/// Linux or a DAEX Cloud Mac for a new cloud lane, as the desktop's pick.
-/// Shown only while the catalog offers a Mac; a person picks it each time
-/// (Linux first). `refusal`: why the picked model can't run on a Mac, said
-/// before the start.
+/// What a send on DAEX Cloud starts, before it starts: the Linux / Mac pick
+/// while the account is offered a Mac, and one line with where it runs, its
+/// size and its price. Every number is the server's catalog's: the Mac offer,
+/// and for Linux the size a new lane gets when the phone names none
+/// (`cloudDefaultStartSizeId`). Nothing shows before the catalog is read.
 struct CloudOsPick: View {
-  let offer: CloudMacOffer
+  /// Nil: the account is offered no Mac, so no pick shows, only the Linux line.
+  let offer: CloudMacOffer?
+  /// The catalog's size for a Linux start.
+  let linux: CloudPhoneTier?
   @Binding var mac: Bool
   let words: CloudBalanceWords
   let refusal: String?
@@ -843,21 +848,50 @@ struct CloudOsPick: View {
 
   var body: some View {
     VStack(alignment: .leading, spacing: 5) {
-      Picker("Runs on", selection: $mac) {
-        Text("Linux").tag(false)
-        Text("Mac").tag(true)
+      if offer != nil {
+        Picker("Runs on", selection: $mac) {
+          Text("Linux").tag(false)
+          Text("Mac").tag(true)
+        }
+        .pickerStyle(.segmented)
+        .frame(maxWidth: 200)
+        .accessibilityLabel("Runs on")
       }
-      .pickerStyle(.segmented)
-      .frame(maxWidth: 200)
-      .accessibilityLabel("Runs on")
-      if mac {
-        Text(refusal ?? "\(CloudMacWords.shapeText(offer)) · \(CloudMacWords.rateText(offer, words: words, ad: ad)) · starts \(CloudMacWords.startWords)")
+      if let line {
+        Text(line)
           .font(.caption)
-          .foregroundStyle(refusal == nil ? ADEColor.textSecondary : ADEColor.warning)
+          .foregroundStyle(showsRefusal ? ADEColor.warning : ADEColor.textSecondary)
           .fixedSize(horizontal: false, vertical: true)
           .frame(maxWidth: .infinity, alignment: .leading)
+          .adeInspectable("Cloud.StartLine")
       }
     }
     .adeInspectable("Cloud.OsPick")
+  }
+
+  private var onMac: CloudMacOffer? { mac ? offer : nil }
+  private var showsRefusal: Bool { onMac != nil && refusal != nil }
+
+  private var line: String? {
+    if let offer = onMac {
+      return refusal ?? CloudStartWords.mac(offer, words: words, ad: ad)
+    }
+    return linux.map { CloudStartWords.linux($0, words: words, ad: ad) }
+  }
+}
+
+/// The start line's words (`CloudOsPick`): where the computer runs, its size,
+/// its price as every price on the phone reads it, the Mac's by the minute and
+/// a size's by the hour (the catalog's units).
+enum CloudStartWords {
+  /// "DAEX Cloud Mac · 6 CPU · 8 GB · 20 GB drive · 4 credits a minute with ads · 5 with no ads · starts in a minute or two".
+  static func mac(_ offer: CloudMacOffer, words: CloudBalanceWords, ad: CloudAdPriceWords?) -> String {
+    "\(CloudMacWords.name) · \(CloudMacWords.shapeText(offer)) · \(CloudMacWords.rateText(offer, words: words, ad: ad)) · starts \(CloudMacWords.startWords)"
+  }
+
+  /// "DAEX Cloud Linux · Small · 2 CPU · 4 GB · Free with ads · 1 credit an hour with no ads".
+  static func linux(_ tier: CloudPhoneTier, words: CloudBalanceWords, ad: CloudAdPriceWords?) -> String {
+    let price = ad?.rate(tier.ratePair) ?? (tier.usesHours ? words.hourly(milli: tier.multiplierMilli) : "Free")
+    return "\(Brand.cloudName) Linux · \(tier.label) · \(tier.cpu) CPU · \(cloudGbText(tier.memoryGb)) GB · \(price)"
   }
 }
