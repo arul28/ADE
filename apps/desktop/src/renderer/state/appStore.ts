@@ -2543,8 +2543,12 @@ function transitionFailureState(
   };
 }
 
-/** How stale a cross-machine slice's sync stamps may get before a read with no other news republishes it. */
-const CROSS_MACHINE_SYNC_STAMP_PUBLISH_MS = 10_000;
+/**
+ * How stale a cross-machine slice's sync stamps may get before a read with no
+ * other news republishes it. Above the 10 s read cadence (`FOREIGN_MACHINE_REFRESH_MS`):
+ * at 10 s every read republished, re-rendering every kept Work page's rows.
+ */
+const CROSS_MACHINE_SYNC_STAMP_PUBLISH_MS = 60_000;
 
 const createAppState: StateCreator<AppState> = (set, get) => {
   let warmupTimer: number | null = null;

@@ -1027,12 +1027,58 @@ user's was shown.
 PRs page in the renderer's browser mock, a deep link to a PR with no local
 row, for 20 s: 397 navigations and 198 detail loads before, 1 and 1 after.
 
+### Project switch at 1,000 chats per project (final head, 2026-11-29)
+
+Four local synthetic projects, 20 lanes each, dev build, a fresh app per arm,
+no profiler or hook during timing. `main` is `aef448efd` (1,000 chats) and
+`7527ea3e2` (20 and 200 chats); the branch is `8a68d68b1` plus the 60 s stamp
+change. `press-to-paint.mjs projects 3 --route <work|lanes|prs>`; medians of 12
+warm per-tab values at 1,000 chats (8 for PRs), one rep at 20 and 200. ms.
+
+| Row | Chats | `main` | Branch |
+|---|---|---|---|
+| Work: press to content | 20 | 107 | 88 |
+| Lanes: press to content | 20 | 100 | 84 |
+| PRs: press to content | 20 | 62 | 57 |
+| Work: press to content | 200 | 215 | 211 |
+| Lanes: press to content | 200 | 128 | 124 |
+| PRs: press to content | 200 | 113 | 108 |
+| Work: press to content | 1,000 | 440 (408-526) | 466 (432-557) |
+| Work: click to content | 1,000 | 78-85 | 81-86 |
+| Lanes: press to content | 1,000 | 186 (176-219) | 175 (168-231) |
+| Lanes: back to 90% | 1,000 | 456-464 | 152-164 |
+| PRs: press to content | 1,000 | 172 (165-223) | 170 (156-191) |
+| Lanes and PRs pages rebuilt, of 8 switches | all | 8 | 0 |
+| Chat rows rendered per Work switch | 1,000 | 837 | 837 |
+
+Lanes loop, 300 switches at 1,000 chats, per 100 switches: detached roots +18
+on `main`, +6 on the branch; nodes off the document +4,385 and +206; listeners
++359 and +24; heap after GC +2.4 MB and +1.6 MB. Idle renderer CPU for 60 s
+after the loop: 3.09% and 2.75%. One banner dock fragment stays detached about
+every 33 switches on both.
+
+**Several open tabs that are checkouts of one repository** (four checkouts
+sharing an origin, 1,000 chats each, built with `make-real-load-copy.mts`).
+This is the shape the plain projects above do not show:
+
+| Row | `main` | Branch before `f1ee00231` | Branch |
+|---|---|---|---|
+| Work: press to content | 1,297-1,348 | 2,250-2,396 | 1,376-1,418 |
+| Work: click to content | 105-112 | 1,038-1,107 | 207-212 |
+| Idle renderer CPU, 60 s | not measured | 15.5% | 3.7% |
+| Idle page work, ms/s | not measured | 53 | 15 |
+
+Click to content stays about 100 ms over `main` on this shape; the cause is
+not found. Memory on this shape, branch, 300 Lanes switches: heap flat (363 to
+346 MB), detached roots 2 to 21, listeners +75 per 100; `main` not measured.
+The macOS ceiling for press to content (70 ms) is a small-project number on
+another machine and is not comparable with these rows.
+
 ### Not measured in this pass
 
 - macOS and Linux.
 - Real LAN, Tailscale and relay routes; any signed-in or DAEX Cloud path on
   the rig.
-- The project-switch rows after the fixes that followed `a21bcd1a5`.
 - The PRs page loop against real GitHub (a measurement never calls GitHub:
   `scripts/perf/net/README.md`).
 
