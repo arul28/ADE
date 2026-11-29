@@ -13299,6 +13299,7 @@ export function registerIpc({
     forgetMachineConnections: (machine) => {
       runtimeBridge.removeTargetsForMachine({ machineKey: machine.machineKey, hostname: machine.instanceId });
     },
+    noteMachineWakeRequested: (machineKey) => runtimeBridge.noteCloudWakeRequested(machineKey),
     // Where the create's outcome is known. Coarse outcome only; a six-hour
     // dedupe per outcome bounds it to 16 accepted events a day.
     recordMachineCreate: (outcome) => {

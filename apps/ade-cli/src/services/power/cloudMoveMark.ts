@@ -33,6 +33,7 @@ import { CLOUD_COMPUTER_MOVING_CODE, CLOUD_COMPUTER_MOVING_SENTENCE } from "../.
 import { isAdeCloudComputer } from "../../../../desktop/src/main/services/adeCloud/cloudComputerRules";
 import { codedError, isCodedError } from "../../../../desktop/src/shared/codedError";
 import { markExpected } from "../../../../desktop/src/shared/expectedError";
+import { cloudRemoteUseKind, isPersonalChatWrite } from "./cloudKeepAwake";
 
 const isObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
@@ -90,6 +91,34 @@ export function isRemoteTurnStart(params: unknown): boolean {
 /** Whether a sync command (its action and args) starts a turn (`REMOTE_TURN_STARTS`). */
 export function isSyncTurnStart(action: string, args: unknown): boolean {
   return startsTurn(REMOTE_TURN_STARTS.find((candidate) => candidate.sync === action), args);
+}
+
+/**
+ * Sync commands (ADE Web, the phone) that do work on this computer whose
+ * name is not an ADE action's, so `cloudRemoteUseKind` can't read them: a
+ * chat made or restarted, a lane made or set up, a terminal or command
+ * started, text for a terminal, a file written.
+ */
+const SYNC_MACHINE_WORK: ReadonlySet<string> = new Set([
+  "chat.create", "chat.launch", "chat.approve", "chat.restart", "chat.handoff",
+  "lanes.create", "lanes.importBranch", "lanes.attach", "lanes.adoptAttached", "lanes.initEnv", "lanes.applyTemplate", "lanes.rebaseStart",
+  "prs.createLaneFromPrBranch",
+  "work.startCliSession", "work.resumeCliSession", "work.runQuickCommand", "work.runShellBlock", "work.sendToSession",
+  "files.writeTextAtomic",
+]);
+
+/**
+ * Whether a sync command does work on this computer, which a freeze before a
+ * sleep or a delete refuses (`cloudDeleteFreeze.ts`): a turn start, a write
+ * by the paired channel's own rule (`cloudRemoteUseKind`), or one of
+ * `SYNC_MACHINE_WORK`. Reads go on.
+ */
+export function isSyncMachineWork(action: string, args: unknown): boolean {
+  if (isSyncTurnStart(action, args) || SYNC_MACHINE_WORK.has(action)) return true;
+  // Every personal-chat write, not only the ones that count as use.
+  if (action.startsWith("personalChats.")) return isPersonalChatWrite(action.slice("personalChats.".length));
+  const dot = action.indexOf(".");
+  return dot > 0 && cloudRemoteUseKind(action.slice(0, dot), action.slice(dot + 1), args) === "work";
 }
 
 /** Whether a move holds this computer now. A stale mark is removed. */

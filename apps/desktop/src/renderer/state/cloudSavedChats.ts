@@ -7,7 +7,7 @@
  * wakes it; a saved copy never wakes anything.
  */
 
-import { CLOUD_COMPUTER_MOVING_CODE } from "../../../../account-directory/src/cloud/contract";
+import { CLOUD_COMPUTER_MOVING_CODE, CLOUD_COMPUTER_SLEEPING_CODE } from "../../../../account-directory/src/cloud/contract";
 import { parseAgentChatTranscript } from "../../shared/chatTranscript";
 import { codedError, parseCodedErrorMessage } from "../../shared/codedError";
 import type {
@@ -506,6 +506,16 @@ function refusedForMove(error: unknown): boolean {
 }
 
 /**
+ * The chat's computer refused the send because it is going to sleep
+ * (`computer_sleeping`, from its last save to the sleep): nothing ran there.
+ * The account's queue takes the message with the same `clientSendId` and
+ * wakes the computer for it.
+ */
+function refusedForSleep(error: unknown): boolean {
+  return parseCodedErrorMessage(error).code === CLOUD_COMPUTER_SLEEPING_CODE;
+}
+
+/**
  * A move refusal as the person reads it, for callers that show a send's
  * `error.message` as it is (the chat pane): `message` (the computer's
  * sentence from `personErrorText`, or a line of ADE's own), with its code
@@ -573,7 +583,7 @@ export function withSavedChatReads(
    * runs twice; the direct call then ends on its own. What the queue can't
    * take (`unsupported`: an older server or image, files) goes as before.
    * A send the computer refused because a move holds it (`refusedForMove`)
-   * goes to the queue too; what the queue can't take stays with the person,
+   * or it is going to sleep (`refusedForSleep`) goes to the queue too; what the queue can't take stays with the person,
    * with the computer's sentence.
    */
   const sendToCloudComputer = async (
@@ -597,7 +607,7 @@ export function withSavedChatReads(
     clearTimeout(timer);
     if (first?.ok) return first.value;
     // Refused for a reason of its own (a turn already running, a bad argument): the queue changes nothing.
-    if (first && !refusedBeforeSend(first.error) && !isRemoteMachineAwayError(first.error) && !refusedForMove(first.error)) throw first.error;
+    if (first && !refusedBeforeSend(first.error) && !isRemoteMachineAwayError(first.error) && !refusedForMove(first.error) && !refusedForSleep(first.error)) throw first.error;
     let queued: "sent" | "unsupported";
     try {
       queued = await queueSend(target, args);
@@ -618,6 +628,9 @@ export function withSavedChatReads(
     if (refusedForMove(settled.error)) {
       throw moveRefusal(sendCarriesFiles(args) ? CHAT_MOVE_HOLDS_FILES_MESSAGE : personErrorText(settled.error));
     }
+    // Going to sleep, and the queue can't take this send (files, an older server): the
+    // computer's sentence ("Send again in a moment"), with its code on the error.
+    if (refusedForSleep(settled.error)) throw codedError(personErrorText(settled.error), CLOUD_COMPUTER_SLEEPING_CODE);
     let refused = true;
     return wakeOnRefusal(pin, args.sessionId, (callPin) => {
       if (!refused) return api.send(args, callPin);
@@ -633,6 +646,7 @@ export function withSavedChatReads(
     try {
       return await send();
     } catch (error) {
+      if (refusedForSleep(error)) throw codedError(personErrorText(error), CLOUD_COMPUTER_SLEEPING_CODE);
       throw refusedForMove(error) ? moveRefusal(personErrorText(error)) : error;
     }
   };
