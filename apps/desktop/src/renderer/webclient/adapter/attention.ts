@@ -39,18 +39,8 @@ import type { AdapterInfra } from "./types";
 import type { AccountLaneIndexRow } from "../../../../../account-directory/src/cloud/contract";
 import { PRIMARY_LANE_DISPLAY_NAME } from "../../../shared/laneDisplayName";
 import { BRAND } from "../../../shared/brand";
-import { accountProjectOrigins } from "../../../shared/accountProject";
-import { CloudApiError } from "../../../shared/cloudApiClient";
-import { normalizeGitRemoteIdentity } from "../../../shared/crossMachineHandoff";
-import { AdeExpectedError } from "../../../shared/expectedError";
-import {
-  computerGoneByOwnRead,
-  openOnMachineOrSavedCopy,
-  readSavedChatAccount,
-  SAVED_CHAT_NO_REPOSITORY_MESSAGE,
-  SAVED_CHAT_OPEN_FAILED_MESSAGE,
-  type SavedChatCopy,
-} from "../../../shared/savedChatRoute";
+import { openOnMachineOrSavedCopy } from "../../../shared/savedChatRoute";
+import { openSavedChatOnWeb, webSavedChatReads } from "./savedChatOnWeb";
 
 /** How long one read of the account lane index names the lanes of later snapshots. */
 const LANE_INDEX_REUSE_MS = 60_000;
@@ -707,38 +697,6 @@ export function createAttentionNamespace(
     infra.events.emit("navigate", { target, source: "attention" });
   };
 
-  /**
-   * Open a chat from its saved copy on the account, with its resting banner:
-   * on its repository's ADE Cloud tab (the tab in place when it already
-   * shows the repository). Nothing pairs or wakes.
-   */
-  const openSavedChatOnWeb = async (copy: SavedChatCopy, item: AttentionItem): Promise<void> => {
-    const projectKey = normalizeGitRemoteIdentity(copy.projectKey);
-    const list = await accountClient.readAccountProjects().catch(() => null);
-    const project = list?.state === "ready" && projectKey
-      ? list.projects.find((entry) => accountProjectOrigins(entry).includes(projectKey)) ?? null
-      : null;
-    if (!project) {
-      // Only a list the account answered can say the repository isn't there.
-      throw list?.state === "ready"
-        ? new AdeExpectedError(SAVED_CHAT_NO_REPOSITORY_MESSAGE, "user")
-        : new Error(SAVED_CHAT_OPEN_FAILED_MESSAGE);
-    }
-    infra.events.emit("navigate", {
-      target: {
-        kind: "account-project",
-        accountProjectId: project.id,
-        name: project.name,
-        reason: "no-copy",
-        sessionId: copy.chatId,
-        laneId: copy.laneId ?? item.laneId ?? null,
-        savedCopy: true,
-        projectKey,
-      },
-      source: "attention",
-    });
-  };
-
   return {
     async getSnapshot(since = 0, streamId?: string | null) {
       if (!browserAccountIsSignedIn(accountClient.getSnapshot().state)) {
@@ -1053,34 +1011,9 @@ export function createAttentionNamespace(
         chatId: item.destination.kind === "session" ? item.destination.sessionId : null,
         checkFirst: !item.machine.online,
       }, {
-        // The account client only when a read runs: an online machine that pairs needs none.
-        readAccount: (machineKey, chatId) => {
-          const api = accountClient.cloudApi();
-          return api
-            ? readSavedChatAccount(machineKey, chatId, { listSavedChats: (args) => api.savedChats(args).catch(() => null) })
-            : Promise.resolve({ copy: null, computerDeleted: null, instanceId: null });
-        },
-        computerGone: (machineKey, instanceId) => {
-          const api = accountClient.cloudApi();
-          return api ? computerGoneByOwnRead(machineKey, instanceId, {
-            // The web keeps no computer list: the computer's own read answers.
-            liveComputerListed: () => false,
-            savedSessionInstanceId: async (key) => {
-              const named = ((await api.savedSessions({ machineKey: key }).catch(() => null))?.sessions ?? []).filter((row) => row.instanceId);
-              named.sort((a, b) => b.updatedAt - a.updatedAt);
-              return named[0]?.instanceId ?? null;
-            },
-            ownRead: async (instanceId) => {
-              try {
-                return await api.computer(instanceId);
-              } catch (error) {
-                return error instanceof CloudApiError && error.status === 404 ? null : undefined;
-              }
-            },
-          }) : Promise.resolve(null);
-        },
+        ...webSavedChatReads(accountClient),
         openOnMachine: () => openOnOwnerMachine(item),
-        openSavedChat: (copy) => openSavedChatOnWeb(copy, item),
+        openSavedChat: (copy) => openSavedChatOnWeb(accountClient, copy, { laneId: item.laneId, source: "attention" }),
       });
     },
   };
