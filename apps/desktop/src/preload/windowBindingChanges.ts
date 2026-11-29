@@ -172,8 +172,11 @@ export function createWindowBindingChanges(deps: WindowBindingChangesDeps) {
    * front is switched to again, a remote tab opened again, and nothing in
    * front (a close) is closed again. While a newer open is on its way this
    * waits for it to settle (`takeBackAfterActive`); then the front is the tab
-   * the renderer shows when that open left none. The open stays abandoned
-   * (its pushes and main's binding of it are not adopted) until this settles.
+   * the renderer shows when that open left none. A tab the window has in
+   * front again (pressed again, and its newer open landed) needs nothing.
+   * The open stays abandoned (its pushes and main's binding of it are not
+   * adopted) until this settles; a remote front's reopen counts
+   * (`reopenRemoteFront`).
    */
   function takeWindowBackFrom(openKey: string, afterActive = false): void {
     if (failedFront) {
@@ -186,6 +189,11 @@ export function createWindowBindingChanges(deps: WindowBindingChangesDeps) {
     }
     const front = deps.currentBinding() ?? (afterActive ? deps.shownBinding() : null);
     const done = () => abandonedRemoteOpens.delete(openKey);
+    if (keyOfBinding(front) === openKey) {
+      done();
+      return;
+    }
+    let handedToReopen = false;
     void queue(
       "local",
       (binding) => (front ? binding.key === front.key : false),
@@ -198,10 +206,10 @@ export function createWindowBindingChanges(deps: WindowBindingChangesDeps) {
             return;
           }
           if (front.kind === "remote") {
-            await (isAdeCloudTargetId(front.targetId)
-              ? deps.invoke(IPC.adeCloudOpenProject, { binding: front })
-              : deps.invoke(IPC.remoteRuntimeOpenProject, { id: front.targetId, projectId: front.projectId }));
-            if (isLatest()) deps.rememberBinding(front);
+            // Started, not awaited: this entry must not hold the queue for an
+            // open that can hang (the tab's machine may be the stalled one).
+            handedToReopen = true;
+            reopenRemoteFront(front, openKey);
             return;
           }
           const rootPath = front.rootPath;
@@ -213,7 +221,115 @@ export function createWindowBindingChanges(deps: WindowBindingChangesDeps) {
           if (isLatest()) await adoptMainBinding(isLatest, front);
         }
       },
-    ).catch(() => undefined).finally(done);
+    ).catch(() => undefined).finally(() => {
+      if (!handedToReopen) done();
+    });
+  }
+
+  /**
+   * The take-back's reopen of the remote tab in front, after main bound the
+   * abandoned open `fromKey`: a remote open like a press's
+   * (`beginRemoteOpen`), so a later press supersedes it at once instead of
+   * waiting behind it, and its answer is handled as any open's; when it
+   * fails, the tab in front is the failed front. `fromKey`
+   * stays abandoned until it settles; when a newer open is then on its way,
+   * the take-back from `fromKey` waits for that one (main may still hold
+   * `fromKey` if the newer open fails).
+   */
+  function reopenRemoteFront(front: Extract<OpenProjectBinding, { kind: "remote" }>, fromKey: string): void {
+    const record = beginRemoteOpen(front.targetId, front.projectId, () => {}, null);
+    const promise = queue(
+      "remote",
+      (binding) => binding.key === front.key,
+      async () => {
+        // Superseded before it reached main: nothing to dial.
+        if (!record.isLatestOpen()) throw new Error("Superseded before it started.");
+        return (await (isAdeCloudTargetId(front.targetId)
+          ? deps.invoke(IPC.adeCloudOpenProject, { binding: front })
+          : deps.invoke(IPC.remoteRuntimeOpenProject, { id: front.targetId, projectId: front.projectId }))) as OpenProjectBinding;
+      },
+    );
+    record.setPromise(promise);
+    void promise.then(
+      () => {
+        const latest = record.isLatestOpen();
+        if (latest) {
+          deps.rememberBinding(front);
+          record.endActive();
+        }
+        record.settledWithBinding(latest);
+      },
+      (error: unknown) => {
+        if (!record.isLatestOpen()) return;
+        record.endActive();
+        // As a warm tab's failed open: the tab in front stays the window's
+        // binding, as the failed front with its "Can't reach" banner, and
+        // main's pushes for the copy it still holds are not this window's.
+        deps.rememberBinding(front);
+        setFailedFront({ binding: front, message: error instanceof Error ? error.message : String(error) });
+      },
+    ).catch(() => undefined).finally(() => {
+      if (activeOpenGeneration !== null) takeBackAfterActive.add(fromKey);
+      else abandonedRemoteOpens.delete(fromKey);
+      record.settle();
+    });
+  }
+
+  /**
+   * A remote open starts: it becomes the latest and active open, and the
+   * record of it answers for its end and for an abandon.
+   */
+  function beginRemoteOpen(targetId: string, projectId: string, endTransition: () => void, front: OpenProjectBinding | null): {
+    generation: number;
+    /** No newer open, folder press or close has replaced this one. */
+    isLatestOpen: () => boolean;
+    /** The open's own promise, which reads on their way wait for. */
+    setPromise: (promise: Promise<OpenProjectBinding>) => void;
+    /** The latest open answered: it is not on its way any more. */
+    endActive: () => void;
+    /** Main answered with a binding: true when the open was abandoned and the window is taken back from it. */
+    settledWithBinding: (isLatestOpen: boolean) => boolean;
+    settle: () => void;
+  } {
+    const generation = ++openGeneration;
+    activeOpenGeneration = generation;
+    const isLatestOpen = () => generation === openGeneration;
+    const openKey = remoteOpenKey(targetId, projectId);
+    // Opening this tab again is a new intent: an earlier abandoned open of it no longer is.
+    abandonedRemoteOpens.delete(openKey);
+    pendingRemoteOpenKeys.add(openKey);
+    openTransitionEnds.add(endTransition);
+    if (front) pendingFront = front;
+    let handedBack = false;
+    return {
+      generation,
+      isLatestOpen,
+      setPromise(promise) {
+        activeOpenPromise = promise;
+      },
+      endActive() {
+        if (isLatestOpen()) activeOpenGeneration = null;
+      },
+      settledWithBinding(isLatestOpen) {
+        // The latest open landed: main holds the tab in front, nothing is unconfirmed.
+        if (isLatestOpen) {
+          pendingFront = null;
+          return false;
+        }
+        if (!abandonedRemoteOpens.has(openKey)) return false;
+        handedBack = true;
+        takeWindowBackFrom(openKey);
+        return true;
+      },
+      settle() {
+        if (isLatestOpen()) activeOpenPromise = null;
+        pendingRemoteOpenKeys.delete(openKey);
+        openTransitionEnds.delete(endTransition);
+        if (!handedBack) abandonedRemoteOpens.delete(openKey);
+        // After this open's own failure handling (`adoptMainBinding` included).
+        takeBackAfterActiveOpen();
+      },
+    };
   }
 
   /** The active open settled or was replaced: take the window back from the opens that waited for it. */
@@ -304,62 +420,7 @@ export function createWindowBindingChanges(deps: WindowBindingChangesDeps) {
     /** Whether the open `generation` names is still the active one. */
     isActiveRemoteOpen: (generation: number): boolean => activeOpenGeneration === generation,
 
-    /**
-     * A remote open starts: it becomes the latest and active open, and the
-     * record of it answers for its end and for an abandon.
-     */
-    beginRemoteOpen(targetId: string, projectId: string, endTransition: () => void, front: OpenProjectBinding | null): {
-      generation: number;
-      /** No newer open, folder press or close has replaced this one. */
-      isLatestOpen: () => boolean;
-      /** The open's own promise, which reads on their way wait for. */
-      setPromise: (promise: Promise<OpenProjectBinding>) => void;
-      /** The latest open answered: it is not on its way any more. */
-      endActive: () => void;
-      /** Main answered with a binding: true when the open was abandoned and the window is taken back from it. */
-      settledWithBinding: (isLatestOpen: boolean) => boolean;
-      settle: () => void;
-    } {
-      const generation = ++openGeneration;
-      activeOpenGeneration = generation;
-      const isLatestOpen = () => generation === openGeneration;
-      const openKey = remoteOpenKey(targetId, projectId);
-      // Opening this tab again is a new intent: an earlier abandoned open of it no longer is.
-      abandonedRemoteOpens.delete(openKey);
-      pendingRemoteOpenKeys.add(openKey);
-      openTransitionEnds.add(endTransition);
-      if (front) pendingFront = front;
-      let handedBack = false;
-      return {
-        generation,
-        isLatestOpen,
-        setPromise(promise) {
-          activeOpenPromise = promise;
-        },
-        endActive() {
-          if (isLatestOpen()) activeOpenGeneration = null;
-        },
-        settledWithBinding(isLatestOpen) {
-          // The latest open landed: main holds the tab in front, nothing is unconfirmed.
-          if (isLatestOpen) {
-            pendingFront = null;
-            return false;
-          }
-          if (!abandonedRemoteOpens.has(openKey)) return false;
-          handedBack = true;
-          takeWindowBackFrom(openKey);
-          return true;
-        },
-        settle() {
-          if (isLatestOpen()) activeOpenPromise = null;
-          pendingRemoteOpenKeys.delete(openKey);
-          openTransitionEnds.delete(endTransition);
-          if (!handedBack) abandonedRemoteOpens.delete(openKey);
-          // After this open's own failure handling (`adoptMainBinding` included).
-          takeBackAfterActiveOpen();
-        },
-      };
-    },
+    beginRemoteOpen,
 
     /**
      * The tab on screen whose binding main has not confirmed, for an open that

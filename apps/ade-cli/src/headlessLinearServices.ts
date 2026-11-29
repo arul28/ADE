@@ -693,8 +693,45 @@ function gitSaysNoOrigin(result: { exitCode: number; stderr: string; timedOut?: 
 }
 
 /**
+ * True when one of the repository's config files pulls in another
+ * (`[include]`, `[includeIf "…"]`). `readOriginUrlFromGitConfig` reads the
+ * files alone, so an included file that sets the origin would go unseen there.
+ */
+function gitConfigHasIncludes(projectRoot: string): boolean {
+  const files: string[] = [];
+  try {
+    const dotGit = path.join(projectRoot, ".git");
+    const stat = fs.statSync(dotGit, { throwIfNoEntry: false });
+    let gitDir: string | null = null;
+    if (stat?.isDirectory()) gitDir = dotGit;
+    else if (stat?.isFile()) {
+      const pointer = /^gitdir:\s*(.+)$/im.exec(fs.readFileSync(dotGit, "utf8"))?.[1]?.trim();
+      if (pointer) gitDir = path.resolve(projectRoot, pointer);
+    }
+    if (!gitDir) return false;
+    const commonDirFile = path.join(gitDir, "commondir");
+    const commonDir = fs.statSync(commonDirFile, { throwIfNoEntry: false })?.isFile()
+      ? path.resolve(gitDir, fs.readFileSync(commonDirFile, "utf8").trim() || ".")
+      : gitDir;
+    files.push(path.join(commonDir, "config"), path.join(gitDir, "config"), path.join(gitDir, "config.worktree"));
+  } catch {
+    return false;
+  }
+  return files.some((file) => {
+    try {
+      // Reading a FIFO here would freeze the whole process.
+      if (!fs.statSync(file, { throwIfNoEntry: false })?.isFile()) return false;
+      return /^\s*\[\s*include(?:if\s+"[^"]*")?\s*\]/im.test(fs.readFileSync(file, "utf8"));
+    } catch {
+      return false;
+    }
+  });
+}
+
+/**
  * 1. The git config file, with no process started (as the desktop's
- *    `detectOrigin` does): a GitHub URL there is the answer.
+ *    `detectOrigin` does): a GitHub URL there is the answer, unless the config
+ *    includes another file, which may set a different origin.
  * 2. Otherwise `git remote get-url origin`, which applies `insteadOf` rewrites
  *    and includes the file cannot show.
  * 3. A git that fails or times out (a loaded machine) keeps the last origin
@@ -712,7 +749,7 @@ async function readGitOriginStateAsync(projectRoot: string, logger?: Pick<Logger
       lastKnownOriginByRepo.delete(lastKnownOriginByRepo.keys().next().value!);
     }
   };
-  if (configUrl && githubRepoRefFromRemoteUrl(configUrl)) {
+  if (configUrl && githubRepoRefFromRemoteUrl(configUrl) && !gitConfigHasIncludes(projectRoot)) {
     remember(configUrl);
     originReadFailureWarned.delete(repoKey);
     return { url: configUrl, known: true };

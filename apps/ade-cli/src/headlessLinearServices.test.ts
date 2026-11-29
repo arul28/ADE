@@ -2159,12 +2159,13 @@ describe("headlessLinearServices", () => {
   // the status must not flip to "no repository", or the PR list blanks.
   describe("reads the project's origin when git cannot answer", () => {
     const timedOut = { code: 124, stderr: "git timed out" };
-    const writeRepo = (root: string, origin: string | null): string => {
+    const writeRepo = (root: string, origin: string | null, extraLines: string[] = []): string => {
       fs.mkdirSync(path.join(root, ".git"), { recursive: true });
       fs.writeFileSync(path.join(root, ".git", "config"), [
         "[core]",
         "\tbare = false",
         ...(origin ? ["[remote \"origin\"]", `\turl = ${origin}`, "\tfetch = +refs/heads/*:refs/remotes/origin/*"] : []),
+        ...extraLines,
         "",
       ].join("\n"));
       return root;
@@ -2205,6 +2206,13 @@ describe("headlessLinearServices", () => {
         setup: (root: string) => writeRepo(root, "https://git.example.com/acme/widgets.git"),
         git: [timedOut],
         expected: { hasOrigin: true, repo: null, originUnknown: true },
+      },
+      {
+        // An included file sets the origin git uses; the file alone names an older one.
+        name: "a config that includes another file: git's answer, not the file's",
+        setup: (root: string) => writeRepo(root, "https://github.com/acme/stale.git", ["[includeIf \"gitdir:~/work/\"]", "\tpath = origin.config"]),
+        git: [{ code: 0, stdout: "https://github.com/acme/widgets.git\n" }],
+        expected: { hasOrigin: true, repo: widgets, originUnknown: false },
       },
       {
         name: "no origin, and git says so",

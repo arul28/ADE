@@ -7376,6 +7376,27 @@ describe("preload window binding interleavings", () => {
       front: "/a", failed: null, main: "local:/a",
     },
     {
+      // The take-back from x waits for y; x pressed again lands before y
+      // settles, so main holding x is what the window wants: no second open.
+      name: "an abandoned open pressed again before the newer open settles: no extra open",
+      steps: [["open", "x", "cold"], ["open", "y", "cold"], ["mainBinds", "x"], ["answer", "open:x", "ok"], ["open", "x", "cold"], ["answer", "open:x", "ok"], ["answer", "open:y", "fail"]],
+      front: "x", failed: null, main: "remote:mac:x",
+    },
+    {
+      // The take-back reopens the remote tab in front (a); a press of y during
+      // that reopen supersedes it instead of waiting behind it.
+      name: "a press during a take-back's reopen of a remote front is not held behind it",
+      steps: [["open", "a", "cold"], ["answer", "open:a", "ok"], ["open", "x", "cold"], ["cancel"], ["answer", "open:x", "ok"], ["open", "y", "cold"], ["answer", "open:y", "ok"], ["answer", "open:a", "ok"]],
+      front: "y", failed: null, main: "remote:mac:y",
+    },
+    {
+      // Main keeps x after y fails; the take-back reopens a, whose machine is
+      // down too: a stays the window's binding, as the failed front.
+      name: "a take-back's reopen of a remote front that fails leaves that tab as the failed front",
+      steps: [["open", "a", "cold"], ["answer", "open:a", "ok"], ["open", "x", "cold"], ["open", "y", "cold"], ["mainBinds", "x"], ["answer", "open:x", "ok"], ["answer", "open:y", "fail"], ["answer", "open:a", "fail"]],
+      front: "a", failed: "remote:mac:a", main: "remote:mac:x",
+    },
+    {
       name: "a cancelled open that main binds later: the window takes main back",
       steps: [["open", "x", "cold"], ["cancel"], ["answer", "open:x", "ok"], ["answer", "switch:/a", "ok"]],
       front: "/a", failed: null, main: "local:/a",
