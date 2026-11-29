@@ -1068,8 +1068,18 @@ This is the shape the plain projects above do not show:
 | Idle renderer CPU, 60 s | not measured | 15.5% | 3.7% |
 | Idle page work, ms/s | not measured | 53 | 15 |
 
-Click to content stays about 100 ms over `main` on this shape; the cause is
-not found. Memory on this shape, branch, 300 Lanes switches: heap flat (363 to
+That 100 ms was found and removed in the next change (2026-11-29): a surface
+turning live swapped in a new router location and route about 1.5 s after the
+switch and re-drew its rows once more. Same shape, 3 rep medians, ms:
+
+| Row | `aef448efd` | `926c6603d` | After |
+|---|---|---|---|
+| Work: click to content | 100-104 | 202-214 | 107-108 |
+| Work: press to content | 1,238-1,295 | 1,388-1,430 | 1,303-1,343 |
+| Chat rows rendered on the incoming surface | 3,417 | 4,216 | 3,410 |
+
+Plain 1,000-chat projects after it, one rep: Work 414 press / 75 click, Lanes
+171 / 27, 0 pages rebuilt. Memory on this shape, branch, 300 Lanes switches: heap flat (363 to
 346 MB), detached roots 2 to 21, listeners +75 per 100; `main` not measured.
 The macOS ceiling for press to content (70 ms) is a small-project number on
 another machine and is not comparable with these rows.

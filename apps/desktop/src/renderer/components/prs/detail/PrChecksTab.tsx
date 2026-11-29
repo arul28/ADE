@@ -39,6 +39,7 @@ import {
 import type { Icon } from "@phosphor-icons/react";
 
 import type {
+  OpenProjectBinding,
   PrActionRun,
   PrCheck,
   PrChecksStatus,
@@ -78,7 +79,6 @@ import {
   type ChecksView,
 } from "./prChecksModel";
 import {
-  checksGraphCacheGeneration,
   checksGraphCacheKey,
   fetchChecksGraphOnce,
   invalidateChecksGraphCache,
@@ -94,6 +94,8 @@ import { plainErrorText } from "../../../lib/plainError";
 import { BRAND } from "../../../../shared/brand";
 import { useProjectPageShown } from "../../../lib/projectPageShown";
 import { usePageKeydown } from "../../app/usePageKeydown";
+import { isReadStillOwned, useAccountOwnedReadEpoch, useOnAccountOwnedDrop } from "../../../state/accountOwnedCaches";
+import { accountReadStamp } from "../../../state/accountScopedStorage";
 
 /**
  * React Flow is ~100 KB of JavaScript plus a stylesheet, and the PR detail pane
@@ -418,6 +420,11 @@ export type PrChecksTabProps = {
     githubPrNumber: number;
     headSha?: string | null;
   };
+  /**
+   * The copy that reads this PR (the pane's `PrRuntimePinProvider` value). The
+   * graph and log reads go to it: `pr.id` is that machine's PR id.
+   */
+  pin: OpenProjectBinding;
   checks: PrCheck[];
   actionRuns: PrActionRun[];
   actionBusy: boolean;
@@ -438,6 +445,7 @@ export type PrChecksTabProps = {
 
 export function PrChecksTab({
   pr,
+  pin,
   checks,
   actionRuns,
   actionBusy,
@@ -505,7 +513,12 @@ export function PrChecksTab({
   // ---- graph shape resolution -------------------------------------------
   // One fetch per (PR, head SHA), cached across mounts, plus at most one bounded
   // retry when CI reports its first run. No timer, ever.
-  const graphKey = checksGraphCacheKey(pr.id, pr.headSha);
+  const pinKey = pin.key;
+  const graphKey = checksGraphCacheKey(pinKey, pr.id, pr.headSha);
+  // Moves on a sign-out or a change of account while this PR is read through
+  // another machine (stays 0 for this computer's own copy): the graph is read
+  // again under the new account.
+  const accountReadEpoch = useAccountOwnedReadEpoch(pinKey);
   const [graphState, setGraphState] = React.useState<ChecksGraphState>(() => {
     const cached = readChecksGraphCache(graphKey);
     return cached
@@ -522,6 +535,10 @@ export function PrChecksTab({
   // path would issue a fresh full read roughly every 30s for as long as the tab
   // stays open. Pressing Retry is exempt and resets the count.
   const autoAttemptsRef = React.useRef<{ key: string; failures: number }>({ key: graphKey, failures: 0 });
+
+  // Reads key on `pinKey`: a pin rebuilt with the same key is the same copy.
+  const pinRef = React.useRef(pin);
+  pinRef.current = pin;
 
   const loadGraph = React.useCallback((
     key: string,
@@ -567,19 +584,23 @@ export function PrChecksTab({
     // one unlucky one would stand down loops that made no request at all.
     const recordsGovernorEvidence = !options.userInitiated;
 
-    const generation = checksGraphCacheGeneration();
-    void fetchChecksGraphOnce(key, () => fetchWorkflowGraph({ prId: pr.id }))
+    const stamp = accountReadStamp();
+    void fetchChecksGraphOnce(key, () => fetchWorkflowGraph({ prId: pr.id }, pinRef.current))
       .then((value) => {
         if (requestTokenRef.current !== token) return;
-        // Read under an account that is no longer signed in: not kept. It is
-        // still shown: a tab that outlives the change is this computer's (a
-        // tab of another machine remounts on it), and its read must end.
-        if (generation === checksGraphCacheGeneration()) writeChecksGraphCache(key, value);
+        // Read through another machine under an account that is no longer
+        // signed in: neither kept nor shown (any tab can show a PR of another
+        // machine, a chat's PR pane among them). The drop moved
+        // `accountReadEpoch`, which reads it again. This computer's own read
+        // still finishes.
+        if (!isReadStillOwned(pinKey, stamp)) return;
+        writeChecksGraphCache(key, value);
         if (recordsGovernorEvidence) noteGithubReadSuccess();
         setGraphState({ key, status: "resolved", serviceGraph: value });
       })
       .catch(() => {
         if (requestTokenRef.current !== token) return;
+        if (!isReadStillOwned(pinKey, stamp)) return;
         // Deliberately NOT cached. Storing a rejection as "no graph here" is the
         // failed-read-that-looks-empty bug that let a 5s loop run for an hour.
         if (recordsGovernorEvidence) noteGithubReadFailure();
@@ -593,18 +614,32 @@ export function PrChecksTab({
           serviceGraph: prev.key === key ? prev.serviceGraph : null,
         }));
       });
-  }, [isGithubPollStoodDown, noteGithubReadFailure, noteGithubReadSuccess, pr.id]);
+  }, [isGithubPollStoodDown, noteGithubReadFailure, noteGithubReadSuccess, pr.id, pinKey]);
 
   React.useEffect(() => {
     actionRunRetryRef.current = null;
     autoAttemptsRef.current = { key: graphKey, failures: 0 };
   }, [graphKey]);
 
-  // Runs on mount, on head-SHA change, and when the governor's stand-down
-  // changes state (so a recovered GitHub is picked up without a timer).
+  // A sign-out or another account while this PR is read through another
+  // machine: what it showed of that machine goes, and any answer still coming
+  // is ignored (the token moves).
+  useOnAccountOwnedDrop(pinKey, () => {
+    requestTokenRef.current += 1;
+    // The next account gets its own attempts: the last one's failures say nothing about it.
+    actionRunRetryRef.current = null;
+    autoAttemptsRef.current = { key: graphKey, failures: 0 };
+    setGraphState({ key: graphKey, status: "resolving", serviceGraph: null });
+    setForceLog(false);
+    setDrawer(null);
+  });
+
+  // Runs on mount, on head-SHA change, when the governor's stand-down changes
+  // state (so a recovered GitHub is picked up without a timer), and after an
+  // account drop of another machine's graph.
   React.useEffect(() => {
     loadGraph(graphKey);
-  }, [graphKey, loadGraph, githubPollGeneration]);
+  }, [graphKey, loadGraph, githubPollGeneration, accountReadEpoch]);
 
   // CI had not started when we first asked, and now it has. Exactly one extra
   // attempt per head SHA — the ref is what stops an uncharted answer from
@@ -718,14 +753,16 @@ export function PrChecksTab({
     setExcerpt(null);
     setLogLoading(true);
     setLogError(null);
+    const stamp = accountReadStamp();
     void fetchCheckLogForState({
       prId: pr.id,
       jobId: drawer.jobId,
       state: drawer.node.state,
       force: forceLog,
+      pin: pinRef.current,
     })
       .then((result) => {
-        if (cancelled) return;
+        if (cancelled || !isReadStillOwned(pinKey, stamp)) return;
         // "skipped" is not a failure: this job's state does not warrant pulling
         // a multi-megabyte log, and the drawer renders its step breakdown from
         // data the checks poll already holds.
@@ -738,13 +775,13 @@ export function PrChecksTab({
         if (!result.excerpt) setLogError("No log excerpt came back for this job.");
       })
       .catch((err: unknown) => {
-        if (cancelled) return;
+        if (cancelled || !isReadStillOwned(pinKey, stamp)) return;
         setExcerpt(null);
         setLogError(plainErrorText(err, `${BRAND.NAME} couldn't load that log.`));
       })
       .finally(() => { if (!cancelled) setLogLoading(false); });
     return () => { cancelled = true; };
-  }, [drawer, forceLog, pr.id]);
+  }, [drawer, forceLog, pr.id, pinKey]);
 
   React.useEffect(() => {
     autoOpenedForPrRef.current = null;
