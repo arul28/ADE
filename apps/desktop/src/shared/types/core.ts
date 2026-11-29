@@ -5,6 +5,7 @@
 import type { DeeplinkEnvelope, DeeplinkOwnership } from "../deeplinks";
 import type { AppPackageChannel } from "../packageChannel";
 import type { UpdateTrack } from "../updateTrack";
+import type { AttentionItem } from "./attention";
 import type { ExternalSessionProvider } from "./externalSessions";
 import type {
   SyncAccountDirectoryFailedLeg,
@@ -829,6 +830,19 @@ export type AppNavigationTarget =
       /** Absolute local path requested by Finder/Open With or a native OS drop. */
       path: string;
     };
+
+/**
+ * Why an open from a link or Activity did not happen, as a notice in a
+ * window. `retryAttentionItem`: the Activity row whose open failed after it
+ * took this window; the notice stays, with a Retry that opens the row again.
+ */
+export type AppNavigationFailure = {
+  title: string;
+  message: string;
+  detail: string;
+  expected?: boolean;
+  retryAttentionItem?: AttentionItem;
+};
 
 export type AppNavigationRequest = {
   target: AppNavigationTarget;

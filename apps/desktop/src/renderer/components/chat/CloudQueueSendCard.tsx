@@ -52,16 +52,21 @@ function launchTitle(record: CloudLaunchRecord | null): string {
  * The chat's own card after a message went to the account's queue: the
  * computer wakes, or (its computer gone) a new one continues this same chat
  * and the card follows that launch. The launch is read when the card opens,
- * when ADE Cloud's status changes, and when the window takes focus: no timer.
- * Account level, by the launch id: no pin.
+ * when ADE Cloud's status changes, when the window takes focus, and when its
+ * message leaves the account's queue (`queued`: the pane's queue reads follow
+ * the wait, `useAdeCloudChatQueue`), delivered, failed or cancelled. No timer
+ * of its own. Account level, by the launch id: no pin.
  */
 export function CloudQueueSendCard({
   send,
+  queued,
   style,
   onDone,
   onRestore,
 }: {
   send: CloudQueueSend;
+  /** The account's queue still holds the launch's message; its change reads the launch again. */
+  queued: boolean;
   style?: CSSProperties;
   onDone: () => void;
   /** Puts a message that wasn't sent back in the box. */
@@ -94,6 +99,13 @@ export function CloudQueueSendCard({
       off?.();
     };
   }, [launchId, read]);
+  // The message left the queue: the launch ended (or failed, or was cancelled), so its step is read now.
+  const queuedBefore = useRef(queued);
+  useEffect(() => {
+    if (queuedBefore.current === queued) return;
+    queuedBefore.current = queued;
+    if (!queued) read();
+  }, [queued, read]);
 
   if (!launchId) {
     return (
