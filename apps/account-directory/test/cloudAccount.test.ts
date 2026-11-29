@@ -4,7 +4,7 @@ import path from "node:path";
 import { createRequire } from "node:module";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { handleCloudBillingPublicRequest, reportExtraHours } from "../src/cloud/billing";
-import { enforcePhoneAllowance, handleNomacWebhook } from "../src/cloud/phones";
+import { enforcePhoneAllowance, handleNomacWebhook, runPhoneChecks } from "../src/cloud/phones";
 import { revylSpentMicros } from "../src/cloud/phoneRoute";
 import { deleteCloudAccount } from "../src/cloud/accountDeletion";
 import { CLOUD_BACKUP_MAX_ACCOUNT_BYTES, CLOUD_BACKUP_MAX_BYTES, CLOUD_BACKUP_MAX_PART_BYTES, CLOUD_BACKUP_NEVER_SAVED_SENTENCE, CLOUD_CAPSULE_MAX_PART_BYTES, CLOUD_CHAT_MAX_ACCOUNT_BYTES, CLOUD_CHAT_MAX_PART_BYTES, CLOUD_CHAT_MESSAGE_TTL_MS, CLOUD_CHAT_PROOF_MAX_BYTES, CLOUD_CHAT_PROOF_MAX_PER_CHAT, CLOUD_LAUNCH_MAX_DRAFT_BYTES_PER_ACCOUNT, CLOUD_LAUNCH_MAX_FILE_BYTES, CLOUD_LAUNCH_MAX_OPEN_DRAFTS, CLOUD_SESSION_MAX_BYTES, CLOUD_OUTSIDE_AGENT_FREE_MESSAGE, CLOUD_MAC_SHAPE, CLOUD_PRICING_HEADER, CLOUD_PRICING_VERSION, type CloudAccountState, type CloudPhoneState, type CloudCopyRecord, type CloudFreeRecord, type CloudMoveRecord, type CloudIdleHeldKind, CLOUD_LAUNCH_SIGN_IN_TIMED_OUT, CLOUD_LAUNCH_SIGN_IN_TIMED_OUT_KEPT, CLOUD_LAUNCH_CANCELLED_COMPUTER_KEPT, CLOUD_LAUNCH_CANCEL_DELETE_COMPUTER, CLOUD_LAUNCH_CLEANUP_DELETE_REASON, CLOUD_COMPUTER_KEPT_CODE, CLOUD_LAUNCH_FAILED_COMPUTER_KEPT, CLOUD_COMPUTER_DELETE_OWED_CODE, CLOUD_LAUNCH_DELETE_OWED, LEGACY_CLOUD_LAUNCH_SIGN_IN_TIMED_OUT, CLOUD_SIGN_IN_CODE_REFUSED, CLOUD_SIGN_IN_MAX_CODES, CLOUD_SIGN_IN_TOO_MANY_CODES, CLOUD_LAUNCH_COMPUTER_STOPPED, CLOUD_LAUNCH_OUT_OF_CREDITS, CLOUD_LAUNCH_OUT_OF_CREDITS_WAY_OUT, CLOUD_MAC_START_FAILED_SENTENCES, type CloudModelCatalog } from "../src/cloud/contract";
@@ -6163,6 +6163,35 @@ describe("ADE Cloud iPhone", () => {
     // The balance counts the 7 minutes NoMac hasn't billed yet too, so a computer can't spend them.
     const included = Number(harness.row("select included_milli from cloud_accounts where user_id = ?", OWNER).included_milli);
     expect(state.hours.leftMilli).toBe(Math.max(0, included - usedBefore - 10_000));
+  });
+
+  it.each([
+    ["forgot it (404)", 404],
+    ["fails every read (503)", 503],
+  ])("a live phone whose provider %s ends at its last known time with the seconds known then; a short outage ends nothing", async (_label, status) => {
+    seedPhoneAccount();
+    const readyAt = clock - HOUR;
+    const lastKnown = clock - 8 * 60_000;
+    // Last read 8 minutes ago with 20 minutes billed; NoMac now answers neither a read nor a stop for it.
+    seedPhone("ses_lost", 20, readyAt, "live", true, { updated_at: lastKnown });
+    const inner = harness.net.fetchStub;
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input instanceof Request ? input.url : input);
+      if (url.includes("/simulator/sessions/ses_lost")) return new Response(JSON.stringify({ error: { code: status === 404 ? "not_found" : "unavailable" } }), { status, headers: { "content-type": "application/json" } });
+      return inner(input, init);
+    });
+    const usedBefore = Number(harness.row("select used_milli from cloud_accounts where user_id = ?", OWNER).used_milli);
+
+    await runPhoneChecks(harness.env, clock);
+    expect(harness.row("select state from cloud_phones where phone_id = 'ses_lost'").state).toBe("live");
+
+    clock += 15 * 60_000;
+    await runPhoneChecks(harness.env, clock);
+    expect(harness.row("select state, ended_at from cloud_phones where phone_id = 'ses_lost'")).toEqual({ state: "ended", ended_at: lastKnown });
+    // Charged the 20 minutes known, not the 75 it would have run to by now, nor one phone's longest.
+    const state = await (await harness.send(OWNER, "GET", "/cloud/phone")).json() as CloudPhoneState;
+    expect(state.recent?.find((use) => use.id === "ses_lost")?.seconds).toBe(1200);
+    expect(Number(harness.row("select used_milli from cloud_accounts where user_id = ?", OWNER).used_milli)).toBe(usedBefore);
   });
 
   /** NoMac answers the live phone `id` as running, ready at `readyAt`, with `billedSeconds` billed. */

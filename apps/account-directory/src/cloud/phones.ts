@@ -1187,6 +1187,36 @@ export async function handleNomacWebhook(request: Request, env: CloudEnv, now: n
 
 /* ---- The ten-minute check (`cron.ts`) ---- */
 
+/**
+ * A live phone its provider hasn't answered for this long (each read in the ten-minute checks fails or finds no such
+ * phone) is ended. Two checks at least, so a short outage of the provider's API never ends a phone.
+ */
+const UNREADABLE_END_MS = 20 * 60_000;
+
+/**
+ * Ends a live phone its provider no longer answers for, at its last known time: its row's `updated_at`, which moves
+ * with the provider's answers (a read, a webhook, a start, a stop, and the credit limit written after a read that
+ * found it live). A stop is asked first, so a phone that still
+ * runs there stops; when it answers with the phone, that answer is the end. Otherwise the row ends at that time and
+ * is charged its seconds as last known (`phoneBilledSeconds` with that end), never a running estimate.
+ */
+async function endUnreadablePhone(env: CloudEnv, row: Pick<PhoneRow, "phone_id" | "user_id" | "updated_at" | "provider" | "provider_ref" | "device">, now: number): Promise<void> {
+  const where = whereOfRow(row);
+  const stopped = await PHONE_PROVIDERS[where.provider].stop(env, row.user_id, row.phone_id, where).catch(() => null);
+  if (stopped?.ok && stopped.after) {
+    await savePhone(env, row.user_id, stopped.after.session, now);
+    return;
+  }
+  const lastKnown = row.updated_at;
+  await settlePhoneAtEnd(env as GravityEnv, row.phone_id, lastKnown);
+  await env.DB.batch([
+    env.DB.prepare("update cloud_phones set state = 'ended', ended_at = coalesce(ended_at, ?), end_reason = coalesce(end_reason, 'gone'), updated_at = ? where phone_id = ? and state = 'live'")
+      .bind(lastKnown, now, row.phone_id),
+    ...phoneCreditStatements(env.DB, row.phone_id, now),
+  ]);
+  reportCloudFailure("cloud.phone_ended_unreadable", { userId: row.user_id, phoneId: row.phone_id, provider: where.provider, stop: stopped ? stopped.status : 0, unreadForMinutes: Math.round((now - lastKnown) / 60_000) }, "cloud-phone");
+}
+
 /** A deleted account's rows keep its hash for the cost report; nothing acts for it. */
 const isDeletedAccount = (userId: string): boolean => userId.startsWith(CLOUD_DELETED_ACCOUNT_PREFIX);
 
@@ -1207,6 +1237,9 @@ export async function runPhoneChecks(env: CloudEnv, now: number): Promise<void> 
     try {
       const read = await readPhone(env, row.user_id, row.phone_id, whereOfRow(row));
       if (read) await savePhone(env, row.user_id, read.session, now);
+      // Its provider hasn't answered for it in a while (it forgot the phone, or every read fails): it ends at the
+      // last time it was known, never running on to one phone's longest.
+      else if (now - row.updated_at >= UNREADABLE_END_MS) await endUnreadablePhone(env, row, now);
     } catch (error) {
       reportCloudFailure("cloud.phone_check_read_failed", { message: error instanceof Error ? error.message : "unknown" });
     }
