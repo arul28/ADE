@@ -1772,6 +1772,18 @@ struct WorkRootListScreen: View, Equatable {
     }
   }
 
+  /// Another computer's chat, read from that computer's roster. The list's
+  /// own rows exist only while the list is built, and a launch's page opens
+  /// its chat from under it. Only the computer the route names counts, so
+  /// the chat's reads and sends stay with its own computer.
+  private func liveRemoteRosterChat(_ route: WorkSessionRoute) -> (repo: WorkRemoteMachineRepo, chat: RemoteRosterChat)? {
+    guard let machineKey = route.remoteChat?.machineKey,
+          let found = syncService.listedRemoteChat(sessionId: route.sessionId),
+          found.repo.machineKey == machineKey
+    else { return nil }
+    return found
+  }
+
   @ViewBuilder
   private func focusedSessionDestinationView(_ route: WorkSessionRoute, inColumn: Bool) -> some View {
     let routeTransitionNamespace = route.openingPrompt == nil && selectedSessionTransitionId == route.sessionId
@@ -1779,8 +1791,11 @@ struct WorkRootListScreen: View, Equatable {
       : nil
     // Never another machine's terminal row: it is a roster stub with no PTY,
     // and its terminal cannot stream from the focused machine.
-    let initialSession = optimisticSessions[route.sessionId]
+    let listedSession = optimisticSessions[route.sessionId]
       ?? mergedSessions.first(where: { $0.id == route.sessionId && !workIsRemoteMachineTerminalRow($0) })
+    let liveRemote = listedSession == nil ? liveRemoteRosterChat(route) : nil
+    let initialSession = listedSession
+      ?? liveRemote.map { workRemoteChatRow($0.chat, in: $0.repo) }
       ?? syncService.chatLaunchEntry(sessionId: route.sessionId).map(workChatLaunchOptimisticSession)
     // A chat still being launched into a new lane shows its setup first;
     // the same session id then hands over to the ordinary destination.
@@ -1793,7 +1808,8 @@ struct WorkRootListScreen: View, Equatable {
         initialOpeningAttachments: route.openingAttachments,
         initialSession: initialSession,
         initialChatSummary: chatSummaries[route.sessionId]
-          ?? workRemoteMachineRosterChat(sessionId: route.sessionId, in: inputs.remoteMachineRepos)?.rosterChatSummary,
+          ?? workRemoteMachineRosterChat(sessionId: route.sessionId, in: inputs.remoteMachineRepos)?.rosterChatSummary
+          ?? liveRemote?.chat.rosterChatSummary,
         transitionNamespace: routeTransitionNamespace,
         isLive: workDestinationIsLive(sessionId: route.sessionId, remoteChat: route.remoteChat),
         navigationChrome: inColumn ? .column : .pushedDetail,
