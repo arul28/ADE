@@ -201,7 +201,7 @@ export async function handleSignupAnalyticsRequest(
       return json(502, { error: "erasure_record_failed" });
     }
     const failure = await eraseAccountData(erasureEnv, userId);
-    if (failure) return json(502, failure);
+    if (failure) return json(502, { error: failure.error });
   }
   // The sign-up's address, hashed, for the daily report's burst alarm (`cloud/abuseSignals.ts`). Never fails the webhook.
   if (payload.type === "user.created" && env.DB) {

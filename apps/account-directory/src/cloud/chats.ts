@@ -456,7 +456,7 @@ async function handlePutProof(request: Request, env: CloudEnv, userId: string, m
     await bucket.delete(key);
     return conflict();
   }
-  logCloud("cloud.chat_proof_saved", { userId, machineKey, chatId, kind, source, bytes: plain.byteLength });
+  logCloud("cloud.chat_proof_saved", { userId, machineKey, chatId, proof: kind, source, bytes: plain.byteLength });
   return json({ ok: true, bytes: sealed.byteLength });
 }
 

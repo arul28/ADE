@@ -338,7 +338,7 @@ async function handleReadPart(request: Request, env: CloudEnv, userId: string, m
   const object = await bucket.get(partKey(row.r2_prefix, kind, part));
   const opened = object ? await openBytes(keys.aes, backupPartAad(userId, machineKey, laneId, row.upload_id, kind, part), new Uint8Array(await object.arrayBuffer())) : null;
   if (!opened) {
-    logCloud("cloud.backup_part_unreadable", { userId, kind, part });
+    logCloud("cloud.backup_part_unreadable", { userId, partKind: kind, part });
     return fail("backup_unreadable", "This lane's saved work can't be read right now.", 503);
   }
   return new Response(opened as Uint8Array<ArrayBuffer>, { status: 200, headers: { "content-type": "application/octet-stream", "cache-control": "no-store" } });

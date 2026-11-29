@@ -781,17 +781,21 @@ describe("ADE Cloud account", () => {
   const backstop = (at = clock) => runStripeBackstop(harness.env, at, () => undefined);
   const plan = () => harness.row("select plan, stripe_subscription_id, stripe_status, used_milli, period_start, period_end from cloud_accounts where user_id = ?", OWNER);
   // The backstop's own reads: a customer's list, or one subscription with its latest invoice.
-  const stripeReads = () => harness.net.calls.filter((call) => call.method === "GET" && /\/subscriptions(\?customer=|\/[^?]+\?expand)/.test(call.url)).length;
+  const stripeReads = () => harness.net.calls.filter((call) => call.method === "GET" && /\/subscriptions(\?customer=[^&]+&status=all&limit=10&|\/[^?]+\?expand)/.test(call.url)).length;
   const lostCheckout = () => {
     seedAccount(harness, OWNER, { stripe_customer_id: "cus_1", used_milli: 40_000 });
     harness.insert("cloud_stripe_backstop", { user_id: OWNER, checkout_at: NOW - 2 * HOUR, next_check_at: NOW - HOUR, failures: 0 });
-    harness.net.subscriptions.set("sub_1", activeSubscription);
+    harness.net.subscriptions.set("sub_1", paidCheckout);
   };
   const overduePeriod = (subscription: Row, account: Row = {}) => {
     seedAccount(harness, OWNER, { ...paidAccount, period_end: NOW - 2 * HOUR, ...account });
     harness.net.subscriptions.set("sub_1", subscription);
   };
   const paidRenewal = { ...activeSubscription, latest_invoice: { status: "paid", ...renewalInvoice.data.object } };
+  // A first invoice: its line item's period is the period it pays (Stripe's service period); its own window is only
+  // when items could join it, and need not end at the period's start (a billing anchor, a trial).
+  const firstInvoice = { status: "paid", billing_reason: "subscription_create", period_start: PERIOD_START_S, period_end: PERIOD_START_S, lines: { data: [{ period: { start: NEXT_PERIOD_S, end: NEXT_PERIOD_S + 30 * 86_400 } }] } };
+  const paidCheckout = { ...activeSubscription, latest_invoice: firstInvoice };
   const checkoutEvent = { id: "evt_checkout", type: "checkout.session.completed", data: { object: { mode: "subscription", subscription: "sub_1", customer: "cus_1", client_reference_id: OWNER } } };
 
   it.each<[string, () => Promise<void>]>([
@@ -843,9 +847,17 @@ describe("ADE Cloud account", () => {
     ["a Checkout whose payment was pending, paid with its event lost, starts the plan", async () => {
       seedAccount(harness, OWNER, { stripe_customer_id: "cus_1", stripe_subscription_id: "sub_1", stripe_status: "incomplete", period_start: NOW - 5 * DAY });
       harness.insert("cloud_stripe_backstop", { user_id: OWNER, checkout_at: NOW - 4 * DAY, next_check_at: NOW - HOUR, failures: 0 });
-      harness.net.subscriptions.set("sub_1", { ...activeSubscription, latest_invoice: { status: "paid", billing_reason: "subscription_create", period_end: NEXT_PERIOD_S } });
+      harness.net.subscriptions.set("sub_1", paidCheckout);
       await backstop();
       expect(plan()).toEqual(expect.objectContaining({ plan: "paid", stripe_subscription_id: "sub_1", stripe_status: "active", period_start: NEXT_PERIOD_S * 1000 }));
+    }],
+    ["a paid first invoice whose line ends exactly where the period starts doesn't pay that period", async () => {
+      seedAccount(harness, OWNER, { stripe_customer_id: "cus_1", stripe_subscription_id: "sub_1", stripe_status: "incomplete", period_start: NOW - 5 * DAY });
+      harness.insert("cloud_stripe_backstop", { user_id: OWNER, checkout_at: NOW - 4 * DAY, next_check_at: NOW - HOUR, failures: 0 });
+      const proration = { ...firstInvoice, lines: { data: [{ period: { start: NEXT_PERIOD_S - 10 * 86_400, end: NEXT_PERIOD_S } }] } };
+      harness.net.subscriptions.set("sub_1", { ...activeSubscription, latest_invoice: proration });
+      await backstop();
+      expect(plan()).toEqual(expect.objectContaining({ plan: "free", stripe_subscription_id: "sub_1" }));
     }],
     ["a cancel carried out here that Stripe had undone gets the plan back once its renewal is paid, not before", async () => {
       seedAccount(harness, OWNER, { stripe_customer_id: "cus_1", stripe_subscription_id: "sub_1", stripe_status: null, period_start: NOW - 2 * HOUR });
@@ -879,7 +891,7 @@ describe("ADE Cloud account", () => {
       lostCheckout();
       // Its Checkout's three days end half an hour from now.
       harness.exec("update cloud_stripe_backstop set checkout_at = ? where user_id = ?", NOW - 3 * DAY + 30 * MINUTE, OWNER);
-      harness.net.subscriptions.set("sub_2", { ...activeSubscription });
+      harness.net.subscriptions.set("sub_2", { ...paidCheckout });
       harness.net.once.push({ match: /DELETE .*\/subscriptions\/sub_2$/, reply: harness.net.reply({ error: { message: "boom" } }, 500) });
       await backstop();
       expect(plan()).toEqual(expect.objectContaining({ plan: "paid", stripe_subscription_id: "sub_1" }));
@@ -891,18 +903,26 @@ describe("ADE Cloud account", () => {
       expect(refunds).toHaveLength(1);
       expect(providerCalls(harness, /DELETE .*\/subscriptions\/sub_2$/)).toHaveLength(2);
     }],
-    ["a run stops taking accounts when its time is nearly used", async () => {
+    ["a look whose Stripe calls hang ends the run on time: it finishes on its own, and no other account is taken", async () => {
       overduePeriod(paidRenewal);
       seedAccount(harness, OTHER, { ...paidAccount, stripe_customer_id: "cus_2", stripe_subscription_id: "sub_9", period_end: NOW - HOUR - MINUTE });
       harness.net.subscriptions.set("sub_9", { ...paidRenewal, customer: "cus_2", metadata: { ade_user_id: OTHER } });
-      vi.useFakeTimers({ toFake: ["Date"], now: NOW });
-      harness.net.after.push({ match: /GET .*\/subscriptions\/sub_1\?expand/, run: () => { vi.setSystemTime(Date.now() + 40_000); } });
+      let answer: () => void = () => undefined;
+      harness.net.after.push({ match: /GET .*\/subscriptions\/sub_1\?expand/, run: () => new Promise<void>((resolve) => { answer = resolve; }) });
+      const finishing: Array<Promise<unknown>> = [];
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
       try {
-        await backstop();
+        const run = runStripeBackstop(harness.env, clock, (promise) => { finishing.push(promise); });
+        await vi.advanceTimersByTimeAsync(30_000);
+        await run;
       } finally {
         vi.useRealTimers();
       }
       expect(stripeReads()).toBe(1);
+      expect(finishing).toHaveLength(1);
+      answer();
+      await Promise.all(finishing);
+      expect(plan()).toEqual(expect.objectContaining({ used_milli: 0, period_start: NEXT_PERIOD_S * 1000 }));
       expect(harness.row("select period_start from cloud_accounts where user_id = ?", OTHER).period_start).toBe(PERIOD_START_S * 1000);
     }],
     ["a lost renewal whose latest invoice is a later one turns the period from the period's paid invoices", async () => {
@@ -969,9 +989,127 @@ describe("ADE Cloud account", () => {
       await backstop();
       expect(plan()).toEqual(expect.objectContaining({ plan: "paid", stripe_subscription_id: "sub_1", stripe_status: "active" }));
     }],
+    ["a new Checkout beside an old subscription whose renewal isn't paid starts the plan on the new one and cancels the old one, which never bills later", async () => {
+      Object.assign(harness.env, { RESEND_API_KEY: "re_test", CLOUD_ALERT_EMAIL: "owner@example.test" });
+      seedAccount(harness, OWNER, { stripe_customer_id: "cus_1", stripe_subscription_id: "sub_old", stripe_status: null });
+      harness.insert("cloud_stripe_backstop", { user_id: OWNER, checkout_at: NOW - 2 * HOUR, next_check_at: NOW - HOUR, failures: 0 });
+      harness.net.subscriptions.set("sub_old", { ...paidRenewal, latest_invoice: { ...paidRenewal.latest_invoice, status: "draft" } });
+      harness.net.subscriptions.set("sub_1", paidCheckout);
+      await backstop();
+      expect(plan()).toEqual(expect.objectContaining({ plan: "paid", stripe_subscription_id: "sub_1" }));
+      // Cancelled with the plan's start: its renewal was unpaid, so nothing to refund.
+      expect(providerCalls(harness, /DELETE .*\/subscriptions\//).map((call) => [call.url.split("/").pop(), call.body])).toEqual([["sub_old", { prorate: "false", invoice_now: "false" }]]);
+      // Stripe retries the old renewal later, inside the Checkout's three days; a live subscription would pay it.
+      if (harness.net.subscriptions.get("sub_old")?.status !== "canceled") harness.net.subscriptions.set("sub_old", paidRenewal);
+      await backstop(clock + 2 * HOUR);
+      expect(harness.net.subscriptions.get("sub_old")?.status).toBe("canceled");
+      expect(harness.net.calls.filter((call) => call.url.includes("resend"))).toEqual([]);
+    }],
+    ["an old subscription cancelled while its payment was on its way: the owner checks it then, and its late payment is one refund alert", async () => {
+      Object.assign(harness.env, { RESEND_API_KEY: "re_test", CLOUD_ALERT_EMAIL: "owner@example.test" });
+      seedAccount(harness, OWNER, { stripe_customer_id: "cus_1", stripe_subscription_id: "sub_old", stripe_status: null });
+      harness.insert("cloud_stripe_backstop", { user_id: OWNER, checkout_at: NOW - 2 * HOUR, next_check_at: NOW - HOUR, failures: 0 });
+      harness.net.subscriptions.set("sub_old", { ...paidRenewal, latest_invoice: { ...paidRenewal.latest_invoice, status: "open" } });
+      harness.net.subscriptions.set("sub_1", paidCheckout);
+      await backstop();
+      const emails = (subject: string) => harness.net.calls.filter((call) => call.url.includes("resend") && call.body?.subject === subject);
+      expect(emails("DAEX Cloud cancelled subscription may still be charged")).toHaveLength(1);
+      // Four days on, the debit settles: Stripe sends invoice.paid for the cancelled subscription, and again.
+      clock = NOW + 4 * DAY;
+      const latePaid = (id: string) => ({ id, type: "invoice.paid", data: { object: { id: "in_old_renewal", status: "paid", billing_reason: "subscription_cycle", period_end: NEXT_PERIOD_S, parent: { subscription_details: { subscription: "sub_old" } } } } });
+      for (const id of ["evt_late", "evt_late_again"]) expect((await webhook(latePaid(id))).status).toBe(200);
+      expect(emails("DAEX Cloud payment on a cancelled subscription to refund")).toHaveLength(1);
+      expect(plan()).toEqual(expect.objectContaining({ plan: "paid", stripe_subscription_id: "sub_1" }));
+    }],
+    ["a paid final invoice after the person's own cancel is owed usage: no refund alert", async () => {
+      Object.assign(harness.env, { RESEND_API_KEY: "re_test", CLOUD_ALERT_EMAIL: "owner@example.test" });
+      seedAccount(harness, OWNER, paidAccount);
+      harness.net.subscriptions.set("sub_1", { ...activeSubscription, status: "canceled" });
+      expect((await webhook({ id: "evt_ended", type: "customer.subscription.deleted", data: { object: { id: "sub_1" } } })).status).toBe(200);
+      expect(plan()).toEqual(expect.objectContaining({ plan: "free", stripe_subscription_id: null }));
+      // Stripe collects the last period's extra hours on the final invoice.
+      const finalInvoice = { id: "evt_final", type: "invoice.paid", data: { object: { id: "in_final", status: "paid", billing_reason: "subscription_cycle", period_end: NEXT_PERIOD_S, parent: { subscription_details: { subscription: "sub_1" } } } } };
+      expect((await webhook(finalInvoice)).status).toBe(200);
+      expect(harness.net.calls.filter((call) => call.url.includes("resend"))).toEqual([]);
+    }],
+    ["the Checkout look never cancels the plan's own subscription while its renewal invoice is still a draft", async () => {
+      seedAccount(harness, OWNER, paidAccount);
+      harness.insert("cloud_stripe_backstop", { user_id: OWNER, checkout_at: NOW - 2 * HOUR, next_check_at: NOW - HOUR, failures: 0 });
+      harness.net.subscriptions.set("sub_1", { ...paidRenewal, latest_invoice: { ...paidRenewal.latest_invoice, status: "draft" } });
+      await backstop();
+      expect(harness.net.calls.filter((call) => call.method === "DELETE")).toEqual([]);
+      expect(plan()).toEqual(expect.objectContaining({ plan: "paid", stripe_subscription_id: "sub_1" }));
+    }],
+    ["a Checkout still waiting for its payment cancels nothing; once paid, its plan's start cancels the old one it replaced", async () => {
+      seedAccount(harness, OWNER, { stripe_customer_id: "cus_1", stripe_subscription_id: "sub_old", stripe_status: null });
+      harness.net.subscriptions.set("sub_old", { ...paidRenewal, latest_invoice: { ...paidRenewal.latest_invoice, status: "open" } });
+      harness.net.subscriptions.set("sub_new", { ...activeSubscription, status: "incomplete" });
+      expect((await webhook({ ...checkoutEvent, data: { object: { ...checkoutEvent.data.object, subscription: "sub_new" } } })).status).toBe(200);
+      expect(harness.net.calls.filter((call) => call.method === "DELETE")).toEqual([]);
+      expect(plan()).toEqual(expect.objectContaining({ plan: "free", stripe_subscription_id: "sub_new", stripe_status: "incomplete" }));
+      // Paid: the plan starts on its own event, and the old id, overwritten, is found on the customer.
+      harness.net.subscriptions.set("sub_new", paidCheckout);
+      expect((await webhook({ id: "evt_active", type: "customer.subscription.updated", data: { object: { id: "sub_new" } } })).status).toBe(200);
+      expect(plan()).toEqual(expect.objectContaining({ plan: "paid", stripe_subscription_id: "sub_new" }));
+      expect(providerCalls(harness, /DELETE .*\/subscriptions\//).map((call) => call.url.split("/").pop())).toEqual(["sub_old"]);
+    }],
+    ["two Checkouts waiting for their payment whose events come out of order cancel neither; the one paid first starts the plan", async () => {
+      seedAccount(harness, OWNER, { stripe_customer_id: "cus_1", used_milli: 40_000 });
+      harness.insert("cloud_stripe_backstop", { user_id: OWNER, checkout_at: NOW - 2 * HOUR, next_check_at: NOW - HOUR, failures: 0 });
+      harness.net.subscriptions.set("sub_a", { ...activeSubscription, status: "incomplete" });
+      harness.net.subscriptions.set("sub_b", { ...activeSubscription, status: "incomplete" });
+      const completed = (id: string, subscription: string) => ({ ...checkoutEvent, id, data: { object: { ...checkoutEvent.data.object, subscription } } });
+      for (const [event, subscription] of [["evt_b", "sub_b"], ["evt_a", "sub_a"]]) expect((await webhook(completed(event!, subscription!))).status).toBe(200);
+      expect(harness.net.calls.filter((call) => call.method === "DELETE")).toEqual([]);
+      expect(plan()).toEqual(expect.objectContaining({ plan: "free", stripe_subscription_id: "sub_a" }));
+      // B is paid, its own event lost: the backstop starts the plan on it, and A, still unpaid, goes.
+      harness.net.subscriptions.set("sub_b", paidCheckout);
+      await backstop();
+      expect(plan()).toEqual(expect.objectContaining({ plan: "paid", stripe_subscription_id: "sub_b" }));
+      expect(providerCalls(harness, /DELETE .*\/subscriptions\//).map((call) => call.url.split("/").pop())).toEqual(["sub_a"]);
+    }],
+    ["a Checkout's webhook beside an old subscription cancels it; a failed cancel tells the owner once and the backstop's next look cancels it", async () => {
+      Object.assign(harness.env, { RESEND_API_KEY: "re_test", CLOUD_ALERT_EMAIL: "owner@example.test" });
+      seedAccount(harness, OWNER, { stripe_customer_id: "cus_1", stripe_subscription_id: "sub_old", stripe_status: null });
+      harness.net.subscriptions.set("sub_old", { ...paidRenewal, latest_invoice: { ...paidRenewal.latest_invoice, status: "open" } });
+      harness.net.subscriptions.set("sub_1", paidCheckout);
+      harness.net.once.push({ match: /DELETE .*\/subscriptions\/sub_old$/, reply: harness.net.reply({ error: { message: "boom" } }, 500) });
+      expect((await webhook(checkoutEvent)).status).toBe(200);
+      expect(plan()).toEqual(expect.objectContaining({ plan: "paid", stripe_subscription_id: "sub_1" }));
+      const alerts = () => harness.net.calls.filter((call) => call.url.includes("resend") && call.body?.subject === "DAEX Cloud old subscription left live beside a new plan");
+      expect(alerts()).toHaveLength(1);
+      expect(harness.row("select checkout_at from cloud_stripe_backstop where user_id = ?", OWNER).checkout_at).toBe(NOW);
+      await backstop(clock + HOUR);
+      expect(harness.net.subscriptions.get("sub_old")?.status).toBe("canceled");
+      expect(alerts()).toHaveLength(1);
+    }],
+    ["an old subscription whose cancel keeps failing is tried for three days from the first failure, then given up with one report", async () => {
+      seedAccount(harness, OWNER, { stripe_customer_id: "cus_1", stripe_subscription_id: "sub_old", stripe_status: null });
+      harness.net.subscriptions.set("sub_old", { ...paidRenewal, status: "past_due", latest_invoice: { ...paidRenewal.latest_invoice, status: "open" } });
+      harness.net.subscriptions.set("sub_1", paidCheckout);
+      let tried = 0;
+      vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+        if (init?.method !== "DELETE" || !/\/subscriptions\/sub_old$/.test(String(input))) return harness.net.fetchStub(input, init);
+        tried += 1;
+        return new Response(JSON.stringify({ error: { message: "boom" } }), { status: 500 });
+      });
+      const logged = vi.spyOn(console, "log");
+      expect((await webhook(checkoutEvent)).status).toBe(200);
+      const tries = () => tried;
+      const triedBy = new Map<number, number>();
+      for (let hour = 1; hour <= 6 * 24; hour += 1) {
+        await backstop(NOW + hour * HOUR);
+        triedBy.set(hour, tries());
+      }
+      // Tried again within the three days (past due: a dunning retry could still bill it), never after them.
+      expect(triedBy.get(72)!).toBeGreaterThan(2);
+      expect(triedBy.get(6 * 24)).toBe(triedBy.get(72));
+      const gaveUp = logged.mock.calls.map(([line]) => JSON.parse(String(line)) as Row).filter((line) => line.kind === "cloud.replaced_subscription_gave_up");
+      expect(gaveUp).toHaveLength(1);
+    }],
     ["two lost Checkouts: the first starts the plan, the second is cancelled as a duplicate", async () => {
       lostCheckout();
-      harness.net.subscriptions.set("sub_2", { ...activeSubscription });
+      harness.net.subscriptions.set("sub_2", { ...paidCheckout });
       await backstop();
       expect(plan()).toEqual(expect.objectContaining({ plan: "paid", stripe_subscription_id: "sub_1" }));
       expect(providerCalls(harness, /DELETE .*\/subscriptions\//).map((call) => call.url.split("/").pop())).toEqual(["sub_2"]);
@@ -1228,13 +1366,17 @@ describe("ADE Cloud account", () => {
       // One its Checkout made and the account never heard of, and one that ended long ago.
       harness.net.subscriptions.set("sub_unseen", { ...activeSubscription });
       harness.net.subscriptions.set("sub_ended", { ...activeSubscription, status: "canceled" });
-      // Never this account's plan: another account's on the same customer, and another product's.
+      // Its own on a price no plan uses now (an old plan's) goes too.
+      harness.net.subscriptions.set("sub_old_price", { ...activeSubscription, items: { data: [{ price: { id: "price_old" } }] } });
+      // Never cancelled: another account's on the same customer; one that names nobody goes to the owner by email.
       harness.net.subscriptions.set("sub_other_account", { ...activeSubscription, metadata: { ade_user_id: OTHER } });
-      harness.net.subscriptions.set("sub_other_product", { ...activeSubscription, items: { data: [{ price: { id: "price_other" } }] } });
+      harness.net.subscriptions.set("sub_unnamed", { ...activeSubscription, metadata: {}, items: { data: [{ price: { id: "price_other" } }] } });
       const response = await deleteAccountOverClerk();
 
       expect(response.status).toBe(200);
-      expect(providerCalls(harness, /DELETE .*\/subscriptions\//).map((call) => call.url.split("/").pop()).sort()).toEqual(["sub_1", "sub_unseen"]);
+      expect(providerCalls(harness, /DELETE .*\/subscriptions\//).map((call) => call.url.split("/").pop()).sort()).toEqual(["sub_1", "sub_old_price", "sub_unseen"]);
+      const unnamed = harness.net.calls.filter((call) => call.url.includes("resend") && call.body?.subject === "DAEX Cloud deleted account's customer holds an unknown subscription");
+      expect(unnamed.map((call) => String(call.body?.text).includes("sub_unnamed"))).toEqual([true]);
       expect(providerCalls(harness, new RegExp(`DELETE .*/instances/${INSTANCE}$`))).toHaveLength(1);
       expect(harness.row("select plan, stripe_subscription_id from cloud_accounts where user_id = ?", OWNER)).toEqual(expect.objectContaining({ plan: "free", stripe_subscription_id: null }));
       expect(computer(harness).deleted_at).toBe(NOW);
@@ -1261,13 +1403,31 @@ describe("ADE Cloud account", () => {
       provide(harness);
       harness.net.subscriptions.set("sub_1", { ...activeSubscription, customer: "cus_gone" });
       // Stripe down: everything else goes, and only the billing step fails, to run again.
-      harness.net.once.push({ match: /GET .*\/subscriptions\?customer=cus_gone/, reply: harness.net.reply({ error: { message: "boom" } }, 500) });
+      const stripeDown = () => harness.net.once.push({ match: /GET .*\/subscriptions\?customer=cus_gone/, reply: harness.net.reply({ error: { message: "boom" } }, 500) });
+      stripeDown();
       const first = await deleteAccountOverClerk();
       expect(first.status).toBe(502);
       expect(await first.json()).toEqual({ error: "cloud_billing_cancel_failed" });
       expect(providerCalls(harness, new RegExp(`DELETE .*/instances/${INSTANCE}$`))).toHaveLength(1);
       expect(harness.relayCalls).toHaveLength(1);
       expect(harness.row("select stripe_subscription_id from cloud_accounts where user_id = ?", OWNER).stripe_subscription_id).toBe("sub_1");
+      // The owner hears of it by email at the first failure, once for the account however many runs fail.
+      const ownerEmails = (subject: string) => harness.net.calls.filter((call) => call.url.includes("resend") && call.body?.subject === subject);
+      stripeDown();
+      expect((await deleteAccountOverClerk()).status).toBe(502);
+      expect(ownerEmails("DAEX Cloud deleted account may still be billed")).toHaveLength(1);
+      // Still failing when the deletion gives up, the relay too: the report names both steps, and the owner is told again.
+      const logged = vi.spyOn(console, "log");
+      stripeDown();
+      const relayDown = { fetch: async () => new Response("down", { status: 503 }) };
+      clock = NOW + 8 * DAY;
+      harness.exec("update account_erasures set next_run_at = ? where user_id = ?", clock, OWNER);
+      await runAccountErasureRepeats({ ...clerkDeletionEnv(), ACTIVITY_RELAY: relayDown }, clock);
+      const gaveUp = logged.mock.calls.map(([line]) => JSON.parse(String(line)) as Row).find((line) => line.kind === "account.erasure_gave_up");
+      expect(gaveUp?.error).toBe("cloud_delete_failed,cloud_billing_cancel_failed");
+      expect(ownerEmails("DAEX Cloud deleted account still billed")).toHaveLength(1);
+      expect(harness.rows("select user_id from account_erasures")).toEqual([]);
+      clock = NOW;
       // A customer Stripe no longer has holds nothing more: its known subscription still ends.
       harness.net.once.push({ match: /GET .*\/subscriptions\?customer=cus_gone/, reply: harness.net.reply({ error: { message: "No such customer: 'cus_gone'" } }, 400) });
       expect((await deleteAccountOverClerk()).status).toBe(200);
@@ -1281,6 +1441,18 @@ describe("ADE Cloud account", () => {
       const summary = await blockAccount(harness.env, null, OWNER, "test", NOW);
       expect(summary.subscriptionCancelled).toBe(true);
       expect(providerCalls(harness, /DELETE .*\/subscriptions\//).map((call) => call.url.split("/").pop())).toEqual(["sub_unseen"]);
+    }],
+    ["a recorded subscription that isn't the account's own is never cancelled for it, by a block or a deletion", async () => {
+      // Recorded, on the account's customer, but it names another account.
+      harness.exec("update cloud_accounts set plan = 'paid', stripe_customer_id = 'cus_1', stripe_subscription_id = 'sub_theirs', stripe_status = 'active' where user_id = ?", OWNER);
+      harness.net.subscriptions.set("sub_theirs", { ...activeSubscription, metadata: { ade_user_id: OTHER } });
+      expect((await blockAccount(harness.env, null, OWNER, "test", NOW)).subscriptionCancelled).toBe(false);
+      // Recorded, naming no account, on another customer.
+      harness.exec("update cloud_accounts set stripe_subscription_id = 'sub_elsewhere' where user_id = ?", OWNER);
+      harness.net.subscriptions.set("sub_elsewhere", { ...activeSubscription, customer: "cus_2", metadata: {} });
+      expect((await deleteAccountOverClerk()).status).toBe(200);
+      expect(providerCalls(harness, /DELETE .*\/subscriptions\//)).toEqual([]);
+      expect(harness.row("select stripe_subscription_id from cloud_accounts where user_id = ?", OWNER).stripe_subscription_id).toBeNull();
     }],
     ["what a computer still signed in writes after the deletion goes on the next run, and the account leaves the list after the last", async () => {
       expect((await deleteAccountOverClerk()).status).toBe(200);
@@ -2084,6 +2256,8 @@ describe("ADE Cloud account", () => {
       AGENT37_API_KEY: "provider-key",
       STRIPE_SECRET_KEY: "stripe-key",
       STRIPE_PLAN_PRICE_ID: "price_plan",
+      RESEND_API_KEY: "re_test",
+      CLOUD_ALERT_EMAIL: "owner@example.test",
       PUSH_RELAY_URL: "https://relay.test",
       DIRECTORY_AUTH_SECRET: "directory-secret",
       ACTIVITY_RELAY: {
