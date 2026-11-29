@@ -277,10 +277,15 @@ struct CloudAdPriceWords: Equatable {
     return "\(number(price.rateMilli))\(unit.short)\(withAds ? " with ads" : "")"
   }
 
-  /// Line 2: why it has the full price while ads are on, or nil.
+  /// Line 2: why its price is not the one the switch suggests: the full
+  /// price while ads are on, or the ad price while ads are off. Nil otherwise.
   func reasonLine(_ price: CloudPricingState.Price) -> String? {
     // Two equal rates (a paid plan's Small, an iPhone started before Pricing v3): one price, no reason.
-    guard ads.on, ads.available, !price.isAd, price.rateMilli != price.otherRateMilli else { return nil }
+    guard ads.available, price.rateMilli != price.otherRateMilli else { return nil }
+    // Ads off, yet the ad price: an ad window still open (another place or
+    // app, a Free Models chat, an older app's Small) really charges it.
+    guard ads.on else { return price.isAd ? Self.adTimeLine : nil }
+    guard !price.isAd else { return nil }
     switch price.reason {
     case "ads_off", "no_ads_here": return nil
     case "cli_session": return "Full price: a CLI session runs here"
@@ -297,6 +302,7 @@ struct CloudAdPriceWords: Equatable {
   /// The reason short enough for a row beside a compact price: "CLI session".
   func shortReason(_ price: CloudPricingState.Price) -> String? {
     guard reasonLine(price) != nil else { return nil }
+    if !ads.on { return "until ad time ends" }
     switch price.reason {
     case "cli_session": return "CLI session"
     case "automation": return "automation"
@@ -331,6 +337,9 @@ struct CloudAdPriceWords: Equatable {
   var noticeKeep: String { ads.saysOn ? Self.keepAds : Self.turnOnAds }
 
   /// The notice and the question say, in plain words, that ads turn off any time (the desktop's line).
+  /// Why a computer has the ad price while the account's ads are off (the
+  /// desktop's line): it names no cause, as several open an ad window.
+  static let adTimeLine = "This computer keeps the price with ads until its current ad time ends."
   static let noticeFineLine = "One ad under a finished reply. You can turn ads off any time in Settings\u{00A0}›\u{00A0}\(Brand.cloudName)."
   /// The data line (today's consent facts). The phone sends the hashed email
   /// only with App Tracking Transparency allowed (`CloudSponsoredTracking`).
