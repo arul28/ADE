@@ -626,6 +626,9 @@ export function PrChecksTab({
   // is ignored (the token moves).
   useOnAccountOwnedDrop(pinKey, () => {
     requestTokenRef.current += 1;
+    // The next account gets its own attempts: the last one's failures say nothing about it.
+    actionRunRetryRef.current = null;
+    autoAttemptsRef.current = { key: graphKey, failures: 0 };
     setGraphState({ key: graphKey, status: "resolving", serviceGraph: null });
     setForceLog(false);
     setDrawer(null);
