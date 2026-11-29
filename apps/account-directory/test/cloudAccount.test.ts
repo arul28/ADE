@@ -4465,10 +4465,11 @@ describe("ADE Cloud without a computer", () => {
     // The queue's own drain met the freeze; the rewake asks again once the computer is awake.
     expect(providerCalls(harness, /POST .*\/exec$/).map((call) => call.body?.command)).toEqual(["ade cloud messages drain --json", "ade cloud messages drain --json"]);
 
-    // Never delivered (its chat isn't on the computer, say): it holds the computer twice, then the third ask sleeps it, for good.
+    // Never delivered (its chat isn't on the computer, say): it holds the computer twice, then the third ask sleeps it, for
+    // good, even with the message still under a minute old: it woke the computer once already.
     const answers: number[] = [];
     for (let ask = 0; ask < 3; ask += 1) {
-      clock += 3 * MINUTE;
+      clock += 15_000;
       answers.push((await idleAsk()).status);
     }
     expect(answers).toEqual([409, 409, 200]);
@@ -4479,7 +4480,7 @@ describe("ADE Cloud without a computer", () => {
   it.each<[string, () => void]>([
     ["nothing queued", () => {}],
     ["a message the computer claimed already (waiting for a sign-in)", () => harness.insert("cloud_chat_messages", { user_id: OWNER, machine_key: "key-a", chat_id: "c1", message_id: "m2", instance_id: INSTANCE, via_launch: 0, seq: 1, body_sealed: "sealed", state: "waiting_for_sign_in", claim_id: "claim-claim-claim-1", created_at: clock, updated_at: clock })],
-    ["a message queued 11 minutes ago that it never delivered", () => harness.insert("cloud_chat_messages", { user_id: OWNER, machine_key: "key-a", chat_id: "c1", message_id: "m3", instance_id: INSTANCE, via_launch: 0, seq: 1, body_sealed: "sealed", state: "queued", created_at: clock - 11 * MINUTE, updated_at: clock - 11 * MINUTE })],
+    ["a message queued 2 minutes ago that it never delivered", () => harness.insert("cloud_chat_messages", { user_id: OWNER, machine_key: "key-a", chat_id: "c1", message_id: "m3", instance_id: INSTANCE, via_launch: 0, seq: 1, body_sealed: "sealed", state: "queued", created_at: clock - 2 * MINUTE, updated_at: clock - 2 * MINUTE })],
   ])("an idle sleep with %s stays asleep", async (_label, during) => {
     await readyForMessages();
     queueDuringSleep(during);
