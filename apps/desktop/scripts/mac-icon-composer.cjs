@@ -3,25 +3,34 @@
 // Finder and the About panel. An app gets a full-size icon from an asset
 // catalog (`Contents/Resources/Assets.car`) named by `CFBundleIconName`.
 //
-// afterPack compiles the Icon Composer icon beside the configured `.icns`
-// (`build/icon.icns` -> `build/icon.icon`, `build/icon.beta.icns` ->
-// `build/icon.beta.icon`, ...) with Xcode's `actool` into `Assets.car` and sets
-// `CFBundleIconName`. `CFBundleIconFile` (`icon.icns`) stays as it is, so
-// macOS 15 and older keep showing the curated `.icns`. The catalog targets
-// macOS 26 only, like electron-builder's own `.icon` support.
+// The catalogs are compiled once, on a Mac with Xcode 26 or newer, by
+// `npm run build:mac-icons` (scripts/build-mac-icons.mjs), and checked in
+// beside their Icon Composer source: `build/icon.icon` -> `build/icon.car`,
+// `build/icon.beta.icon` -> `build/icon.beta.car`, ... Each `.car` has a
+// `<name>.car.source-sha256` holding the hash of the `.icon` it came from.
+// actool does not run in the release build: its asset catalog agent crashes
+// at random on GitHub's macos-15 runners ("The tool closed the connection
+// (AssetCatalogAgent-AssetRuntime)"), and some runners fail every time.
+//
+// afterPack copies the catalog beside the configured `.icns` (`build/icon.icns`
+// -> `build/icon.car`, `build/icon.beta.icns` -> `build/icon.beta.car`, ...)
+// into the app as `Assets.car` and sets `CFBundleIconName`. `CFBundleIconFile`
+// (`icon.icns`) stays as it is, so macOS 15 and older keep showing the curated
+// `.icns`. The catalog targets macOS 26 only, like electron-builder's own
+// `.icon` support. A catalog whose source hash no longer matches its `.icon`
+// is stale; `npm run check:mac-icons` (CI, any OS) fails on it.
 //
 // Why not electron-builder's `mac.icon: "*.icon"` (26.15.3)? It replaces
 // `icon.icns` with actool's rendering of the `.icon`, and it fails every Mac
-// build whose selected Xcode is older than 26. This finds an Xcode 26 or newer
-// by itself (CI images keep one beside an older default) and keeps the `.icns`.
+// build whose selected Xcode is older than 26.
 //
-// ADE_MAC_ICON_COMPOSER: `required` fails the build when the icon cannot be
-// compiled, `off` skips it. Unset, it is required when the build signs
-// (CSC_LINK or CSC_NAME, every release build) and a warning otherwise, so a
-// local `dist:mac:dir` on a Mac without Xcode 26 still builds.
+// ADE_MAC_ICON_COMPOSER: `required` fails the build when the catalog is
+// missing or stale, `off` skips it. Unset, it is required when the build signs
+// (CSC_LINK or CSC_NAME, every release build) and a warning otherwise.
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
+const crypto = require("node:crypto");
 const { spawnSync } = require("node:child_process");
 
 const ICON_NAME = "AppIcon";
@@ -42,6 +51,48 @@ function iconComposerSourceFor(configuredIcon, searchDirs) {
     const candidate = path.resolve(dir, relative);
     if (fs.existsSync(path.join(candidate, "icon.json"))) return candidate;
   }
+  return null;
+}
+
+/**
+ * The hash of a `.icon` package: every file (but `.DS_Store`) by its relative
+ * path, sorted, with JSON line endings as LF so a CRLF checkout hashes the same.
+ */
+function iconSourceHash(iconDir) {
+  const files = [];
+  const walk = (dir) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      if (entry.name === ".DS_Store") continue;
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) walk(full);
+      else if (entry.isFile()) files.push(path.relative(iconDir, full).split(path.sep).join("/"));
+    }
+  };
+  walk(iconDir);
+  files.sort();
+  const hash = crypto.createHash("sha256");
+  for (const relative of files) {
+    let bytes = fs.readFileSync(path.join(iconDir, ...relative.split("/")));
+    if (/\.json$/i.test(relative)) bytes = Buffer.from(bytes.toString("utf8").replace(/\r\n/g, "\n"), "utf8");
+    hash.update(relative).update("\0").update(String(bytes.length)).update("\0").update(bytes);
+  }
+  return hash.digest("hex");
+}
+
+/** The checked-in catalog of a `.icon` package and the file with its source hash. */
+function catalogPathsFor(iconDir) {
+  const base = iconDir.replace(/\.icon$/i, "");
+  return { catalog: `${base}.car`, sourceHash: `${base}.car.source-sha256` };
+}
+
+/** Why the catalog of `iconDir` cannot be used, or null when it is current. */
+function catalogProblem(iconDir) {
+  const { catalog, sourceHash } = catalogPathsFor(iconDir);
+  const name = path.basename(catalog);
+  if (!fs.existsSync(catalog)) return `${name} is missing`;
+  if (!fs.existsSync(sourceHash)) return `${path.basename(sourceHash)} is missing`;
+  const recorded = fs.readFileSync(sourceHash, "utf8").trim();
+  if (recorded !== iconSourceHash(iconDir)) return `${name} is stale: ${path.basename(iconDir)} changed after it was compiled`;
   return null;
 }
 
@@ -108,11 +159,14 @@ function actoolFailureDetail(result) {
  */
 function xcodeHelperProcesses(developerDir) {
   if (!developerDir) return [];
+  // `/Applications/Xcode_26.3.0.app` can be a link to `Xcode_26.3.app`, the path the processes show.
+  let realDir = developerDir;
+  try { realDir = fs.realpathSync(developerDir); } catch { /* keep the given path */ }
   const result = spawnSync("/bin/ps", ["-axo", "pid=,ppid=,etime=,comm="], { encoding: "utf8", timeout: 10_000 });
   if (result.status !== 0) return [];
   return `${result.stdout || ""}`.split("\n")
     .map((line) => line.trim())
-    .filter((line) => line.includes(developerDir) && /\/(ibtoold|AssetCatalogAgent[^/]*)$/.test(line));
+    .filter((line) => (line.includes(developerDir) || line.includes(realDir)) && /\/(ibtoold|AssetCatalogAgent[^/]*)$/.test(line));
 }
 
 function pause(ms) {
@@ -196,28 +250,29 @@ function applyMacIconComposerIcon(appBundlePath, {
     log(`[afterPack] Warning: no macOS 26 app icon (${reason}); macOS 26 shows the .icns in a grey frame.`);
     return { applied: false, reason };
   };
-  if (process.platform !== "darwin") return skip("actool runs only on macOS");
+  if (process.platform !== "darwin") return skip("plutil runs only on macOS");
   const source = iconComposerSourceFor(configuredIcon, searchDirs);
   if (!source) return skip(`there is no .icon package beside ${configuredIcon || "build/icon.icns"}`);
-  const tool = findActoolEnv(env);
-  if (!tool) return skip(`no Xcode ${MIN_ACTOOL_MAJOR} or newer was found (actool)`);
-
-  const xcode = tool.developerDir || "the selected Xcode";
-  const actool = actoolPath(tool.env);
-  log(`[afterPack] macOS 26 app icon: compiling ${path.basename(source)} with actool ${tool.version} (${xcode}, ${actool || "actool path unknown"}).`);
-  const developerDir = tool.developerDir || (actool ? actool.replace(/\/usr\/bin\/actool$/, "") : null);
-  const catalog = compileAssetCatalog(source, tool.env, { developerDir, log });
+  const problem = catalogProblem(source);
+  if (problem) return skip(`${problem}; run \`npm run build:mac-icons\` on a Mac with Xcode ${MIN_ACTOOL_MAJOR} or newer`);
+  const catalog = fs.readFileSync(catalogPathsFor(source).catalog);
   const contents = path.join(appBundlePath, "Contents");
   fs.writeFileSync(path.join(contents, "Resources", "Assets.car"), catalog);
   const plist = spawnSync("/usr/bin/plutil", ["-replace", "CFBundleIconName", "-string", ICON_NAME, path.join(contents, "Info.plist")], { encoding: "utf8" });
   if (plist.status !== 0) {
     throw new Error(`[afterPack] Could not set CFBundleIconName in ${contents}/Info.plist: ${`${plist.stderr || ""}`.trim()}`);
   }
-  log(`[afterPack] macOS 26 app icon: ${path.basename(source)} -> Assets.car (actool ${tool.version}${tool.developerDir ? `, ${tool.developerDir}` : ""})`);
+  log(`[afterPack] macOS 26 app icon: ${path.basename(catalogPathsFor(source).catalog)} -> Assets.car`);
   return { applied: true, source };
 }
 
 module.exports = {
   applyMacIconComposerIcon,
+  catalogPathsFor,
+  catalogProblem,
+  compileAssetCatalog,
+  findActoolEnv,
   iconComposerSourceFor,
+  iconSourceHash,
+  xcodeActoolPath: actoolPath,
 };

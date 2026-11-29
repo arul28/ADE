@@ -1,26 +1,41 @@
-# Probe only, on branch ade/icon-probe; never merged. Why actool 26's .icon
-# compile fails on macos-15 runners: with or without Xcode 16.4's ibtoold alive.
+# Probe only, on branch ade/icon-probe; never merged. Compiles the three
+# macOS 26 icon catalogs with Xcode 26.3 (looping past actool's random agent
+# crash) and uploads them.
 name: probe-icon
 on:
   push:
     branches: [ade/icon-probe]
 jobs:
-  probe:
-    strategy:
-      fail-fast: false
-      matrix:
-        order: [no16-first, with16-first]
+  catalogs:
     runs-on: macos-15
-    timeout-minutes: 40
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
         with:
           sparse-checkout: |
             apps/desktop/build
-            .github/probe
-      - run: sw_vers; xcode-select -p; ls -d /Applications/Xcode*.app
-      - if: ${{ matrix.order == 'no16-first' }}
-        run: .github/probe/actool-loop.sh A no16
-      - run: .github/probe/actool-loop.sh B with16
-      - if: ${{ matrix.order == 'with16-first' }}
-        run: .github/probe/actool-loop.sh A no16
+            apps/desktop/scripts
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Compile with Xcode 26.3 until it passes
+        run: |
+          export DEVELOPER_DIR="$(ls -d /Applications/Xcode_26*.app | sort -V | tail -1)/Contents/Developer"
+          echo "DEVELOPER_DIR=$DEVELOPER_DIR"; xcrun actool --version | grep -A1 short-bundle
+          cd apps/desktop
+          for i in $(seq 1 12); do
+            echo "=== run $i"
+            if node scripts/build-mac-icons.mjs > /tmp/run.log 2>&1; then grep -v '^dyld\[' /tmp/run.log | grep -E "mac-icons|succeeded on try"; ok=1; break; fi
+            grep -E "^\[mac-icons\]|try [0-9] of 3 failed" /tmp/run.log | head -6
+            pkill -f /usr/bin/ibtoold || true; sleep 5
+          done
+          [ "${ok:-}" = 1 ] || exit 1
+          node scripts/build-mac-icons.mjs --check
+          for c in build/*.car; do assetutil --info "$c" | python3 -c 'import json,sys; h=json.load(sys.stdin)[0]; print(sys.argv[1], h["AssetStorageVersion"], h["PlatformVersion"])' "$c"; done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mac-icon-catalogs
+          path: |
+            apps/desktop/build/*.car
+            apps/desktop/build/*.car.source-sha256
+          retention-days: 3
