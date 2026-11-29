@@ -99,8 +99,39 @@ credits when that switch is on. Out of credits with extra off, a start answers
   2026-11-29 was rounded up to whole minutes; it keeps that charge, and one
   running across the change only pays what its seconds add past it. A running
   phone's unbilled time counts in the balance (`unsettledPhoneMilli`). The
-  minutes a person reads (`recent`, `used`) stay whole minutes, up. The cloud
-  Mac stays charged by the whole minute (`stretchChargeEnd`).
+  cloud Mac stays charged by the whole minute (`stretchChargeEnd`).
+- **What a person reads comes from the same seconds.** Every phone minutes
+  count the server answers comes from the charged seconds (`phoneSeconds`, a
+  running phone's so far), never a count of its own:
+  - the fields apps already decode as integers stay whole numbers:
+    `minutes.used` and `recent[].minutes` are those seconds down to the
+    minute, at least 1 for any time (`wholePhoneMinutes`); `minutes.included`
+    is used plus left; `minutes.left` is the whole minutes the credits allow
+    at the phone's rate. The iPhone app decodes `minutes` as `Int`
+    (`SyncService+CloudPhone.swift`) for its "minutes left" line, so a
+    decimal there would drop the line;
+  - the exact value goes in the fields new since the charge went by the
+    second: `minutes.usedSeconds`, `recent[].seconds`, and `chatUse`
+    (`seconds`, and `minutes` with one decimal, down to the tenth and at
+    least 0.1: `shownPhoneMinutes`, 87 s reads 1.4, never more than charged).
+  The CLI prints minutes from `seconds` the same way (`daex apple status`,
+  `stop`); the desktop and web show credits left; the iPhone app shows
+  `minutes.left` and the phones' credits (`phone.creditsUsedMilli`). An
+  older server rounded each phone up to whole minutes.
+- **A chat's phones** (`cloud_phone_chats`, migration 0086): a brain sends
+  `POST /cloud/phone/chat { phoneId, chatId }` the first time a chat's call
+  drives a phone, and again with the chat's next call until the server took
+  it. One write holds the link to the caller's own phone of its current
+  period (another account's id, or an older phone, links nothing), to at most
+  `CLOUD_PHONE_CHATS_PER_PHONE` (50) chats a phone, and a repeat (a retry, a
+  second brain) adds nothing. The route has its own write bucket
+  (`phone_chat`, 60 a minute; 429 past it). `GET /cloud/phone?chat=<id>`
+  answers `chatUse`: every phone of the period that chat drove, not only
+  those `recent` lists, so it is the same on every machine and after a brain
+  restarts. The period's turn removes the links of the phones before it
+  (`startFreshPeriod`), and deletion removes them all (`accountDeletion.ts`).
+  A brain reads its own count from `recent` while the server holds none of
+  the chat's phones (a link on its way, or a server from before).
 - **Period change:** a phone from the old period stops; its time is charged to
   the period that ends (`startFreshPeriod`).
 - **The guard:** every NoMac phone starts with a spend cap and time limit equal
@@ -148,9 +179,9 @@ credits when that switch is on. Out of credits with extra off, a start answers
   `KEY=VALUE` pairs (`envValues`, shared: split by spaces, commas or lines
   before each `KEY=`, so a value may hold `=`, quotes and, on Revyl, spaces;
   `KEY=` is an empty value). NoMac takes env values only with a build (its
-  later launches keep them), at most 20, and no value with a space: the
-  driver refuses such a value before anything goes up and names the launch
-  argument to use instead. Revyl takes them as `launch_env_vars` (a
+  later launches keep them), at most 20 (`NOMAC_ENV_MAX`, from its published
+  `simulator-use`), and no value with a space: the driver refuses either
+  before anything goes up and names the launch arguments to use instead. Revyl takes them as `launch_env_vars` (a
   `launch_env` field is ignored without an error) and also passes each one as
   a `-KEY value` launch argument, so `UserDefaults` reads it too. A brain that sends no
   `launchValues` on its start never lands on a phone that would refuse them:

@@ -131,6 +131,60 @@ describe("ADE Cloud iPhone: the chat that holds the phone", () => {
 });
 
 /**
+ * The account server keeps which chat drove which phone: the brain reports a
+ * pair until the server took it (a failed report goes again with the chat's
+ * next call, a taken one never again), and reads the server's count, its own
+ * only while the server holds none of the chat's phones (a report still on
+ * its way). The account server is faked at its network boundary.
+ */
+describe("ADE Cloud iPhone: a chat's phones on the account server", () => {
+  it("a report goes again until the server takes it, and a chat the server knows nothing of yet reads this brain's count", async () => {
+    const phone: CloudPhoneStart["phone"] = { id: "phone-1", state: "ready", device: "iphone", readyAt: Date.now(), queueUntil: null, endReason: null, stopNotice: null, provider: "revyl" };
+    const reports: string[] = [];
+    let refuse = true;
+    const client = {
+      account: "account-1",
+      async phoneState(input?: { chat?: string }): Promise<CloudPhoneState> {
+        return {
+          access: "on",
+          minutes: { included: 100, used: 1, left: 99 },
+          phone,
+          recent: [{ id: "phone-1", startedAt: Date.now() - 41_000, endedAt: null, minutes: 1, seconds: 41, device: "iphone", ended: null }],
+          // The server holds none of this chat's phones yet.
+          ...(input?.chat ? { chatUse: { minutes: 0, seconds: 0, phones: 0 } } : {}),
+        } as CloudPhoneState;
+      },
+      async phoneStart(): Promise<CloudPhoneStart> {
+        return { phone, reused: true, token: { token: "", expiresAt: Date.now() + 3_600_000 }, minutes: { included: 100, used: 1, left: 99 }, apiBase: "", provider: "revyl" };
+      },
+      async phoneChat(input: { phoneId: string; chatId: string }): Promise<void> {
+        reports.push(`${input.chatId}:${input.phoneId}`);
+        if (refuse) throw new Error("the account server is busy");
+      },
+    } as unknown as CloudProvider;
+    const service = createCloudPhoneService({
+      provider: async () => client,
+      whyNoProvider: async () => null,
+      fetch: (async () => new Response(null, { status: 204 })) as unknown as typeof fetch,
+    });
+    const fromChat = { approval: { chatSessionId: "chat-a" } };
+
+    await service.start(fromChat as Parameters<typeof service.start>[0]);
+    await vi.waitFor(() => expect(reports).toEqual(["chat-a:phone-1"]));
+    // The server took none of it: this brain's own count, from the seconds the server lists.
+    expect((await service.getStatus(fromChat as Parameters<typeof service.getStatus>[0])).chatUse).toEqual({ minutes: 0.6, seconds: 41, phones: 1, partial: false });
+
+    // The chat's next call reports it again; once taken, never again.
+    refuse = false;
+    await service.start(fromChat as Parameters<typeof service.start>[0]);
+    await vi.waitFor(() => expect(reports).toHaveLength(2));
+    await service.start(fromChat as Parameters<typeof service.start>[0]);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(reports).toHaveLength(2);
+  });
+});
+
+/**
  * A person's taps go straight to the phone's provider, so the cloud
  * computer's brain sees no use while someone works its phone. The brain's
  * keep-awake check (once a minute) asks the phone service, which holds the

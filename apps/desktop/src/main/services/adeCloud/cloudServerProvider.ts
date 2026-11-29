@@ -588,8 +588,12 @@ export function createCloudServerProvider(deps: CloudServerProviderDeps): CloudP
       await request("DELETE", cloudSavedChatUrl("", args.machineKey, args.chatId));
     },
 
-    async phoneState(): Promise<CloudPhoneState> {
-      return await request("GET", CLOUD_PATHS.phone) as CloudPhoneState;
+    async phoneState(input?: { chat?: string }): Promise<CloudPhoneState> {
+      return await request("GET", input?.chat ? `${CLOUD_PATHS.phone}?chat=${encodeURIComponent(input.chat)}` : CLOUD_PATHS.phone) as CloudPhoneState;
+    },
+
+    async phoneChat(input: { phoneId: string; chatId: string }): Promise<void> {
+      await request("POST", CLOUD_PATHS.phoneChat, { body: { phoneId: input.phoneId, chatId: input.chatId } });
     },
 
     async phoneStart(input): Promise<CloudPhoneStart> {

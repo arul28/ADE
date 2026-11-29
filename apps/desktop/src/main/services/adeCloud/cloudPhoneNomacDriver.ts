@@ -35,17 +35,23 @@ import { BRAND } from "../../../shared/brand";
  */
 const launchWord = (word: string): string => (/^[\w@%+=:,./-]+$/.test(word) ? word : `'${word.replace(/'/g, "'\\''")}'`);
 
+/** The env values one build takes (`launchEnv` in NoMac's published `simulator-use`: "env takes up to 20 variables"). */
+const NOMAC_ENV_MAX = 20;
+
 /**
  * A build's env values as this phone's build takes them: `KEY=VALUE` pairs
  * split by spaces, so no value can hold a space (its own limit; a launch
- * argument can, in quotes). Values with one are refused with a sentence
- * before anything goes up; text that isn't `KEY=VALUE` at all goes as it is,
- * for the phone's own answer.
+ * argument can, in quotes), and at most `NOMAC_ENV_MAX` of them. Either is
+ * refused with a sentence before anything goes up; text that isn't
+ * `KEY=VALUE` at all goes as it is, for the phone's own answer.
  */
 function phoneEnv(text: string): { env: string } | { refused: CloudPhoneToolAnswer } {
   const values = envValues(text);
   const names = Object.keys(values);
   if (!names.length) return { env: text };
+  if (names.length > NOMAC_ENV_MAX) {
+    return { refused: textAnswer(`This cloud iPhone takes at most ${NOMAC_ENV_MAX} env values with a build, and this launch has ${names.length}. Pass the rest as launch arguments (the app reads them from UserDefaults).`, true) };
+  }
   const spaced = names.filter((name) => /\s/.test(values[name] ?? ""));
   if (spaced.length) {
     return {
