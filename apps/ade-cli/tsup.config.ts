@@ -102,7 +102,7 @@ export default defineConfig([
     // small ones, which costs most of a second on Windows (Defender scans each).
     noExternal: [
       "@factory/droid-sdk",
-      "@github/copilot-sdk",
+      "@microsoft/copilot-sdk",
       /^@opencode\/client(?:\/.*)?$/,
       /^@muse-code\/sdk(?:\/.*)?$/,
       "yaml",

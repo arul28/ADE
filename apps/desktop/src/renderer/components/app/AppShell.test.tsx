@@ -7,6 +7,7 @@ import { MemoryRouter, useNavigate } from "react-router-dom";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentChatEventEnvelope, AiSettingsStatus, GitHubStatus } from "../../../shared/types";
 import { getAiStatusCached, invalidateAiDiscoveryCache } from "../../lib/aiDiscoveryCache";
+import { markPrivacyPolicyNoticeSeen } from "../../lib/privacyPolicyNotice";
 import {
   invalidateSessionListCache,
   listSessionsCached,
@@ -122,6 +123,9 @@ describe("AppShell AI provider status", () => {
     cleanup();
     resetStore();
     invalidateAiDiscoveryCache();
+    // A person who already answered this policy version's notice: it docks ahead of the integration
+    // banners (so the "N more" fold would hold the AI banner), which these tests don't read.
+    markPrivacyPolicyNoticeSeen();
     getStatusMock.mockReset();
     githubGetStatusMock.mockReset();
     syncGetStatusMock.mockReset();

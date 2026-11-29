@@ -349,7 +349,7 @@ struct FilesOutlineTree<Header: View, Footer: View>: View {
           }
         }
       )
-      .contextMenu { contextMenu(for: node) }
+      .adeContextMenu { contextMenu(for: node) }
       .swipeActions(edge: .trailing, allowsFullSwipe: false) {
         Button("Copy Path") { copyRelativePath(node.path) }
           .tint(ADEColor.accent)

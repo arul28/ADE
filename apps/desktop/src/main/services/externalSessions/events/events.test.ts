@@ -11,7 +11,7 @@ import type { ExternalSessionDiscoveryRecord } from "../discoveryUtils";
 import { CURSOR_STORE_MAX_MESSAGE_BYTES } from "../discoverCursor";
 import { loadCursorStorePage } from "./cursor";
 import { decodeEventsCursor, loadExternalSessionEvents } from "./index";
-import { openCodeV1MessagesToEvents } from "./opencode";
+import { loadOpenCodeStoreEvents, openCodeV1MessagesToEvents } from "./opencode";
 import { readJsonlWindow } from "./paging";
 
 // Loaded at run time: Vite cannot resolve a static `node:sqlite` import.
@@ -478,6 +478,46 @@ describe("loadExternalSessionEvents — other providers", () => {
     expect(openCodeV1MessagesToEvents([
       { id: "bad", data: "{", parts: [] },
     ], { sessionId: "p", provider: "opencode", externalSessionId: "x" }, 0)).toEqual([]);
+  });
+
+  it("reads a 2.4 OpenCode store's assistant parts from session_part rows", () => {
+    const homeDir = fs.mkdtempSync(path.join(os.tmpdir(), "ade-ext-events-opencode-"));
+    tempDirs.push(homeDir);
+    const storePath = path.join(homeDir, ".local", "share", "opencode", "opencode.db");
+    fs.mkdirSync(path.dirname(storePath), { recursive: true });
+    const db = new DatabaseSync(storePath);
+    try {
+      db.exec(`
+        CREATE TABLE session_v2 (id TEXT PRIMARY KEY, parent_id TEXT, directory TEXT, title TEXT, time_created INTEGER, time_updated INTEGER, time_archived INTEGER);
+        CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT, type TEXT, seq INTEGER, time_created INTEGER, data TEXT);
+        CREATE TABLE session_part (message_id TEXT, session_id TEXT, ordinal INTEGER, type TEXT, call_id TEXT, time_created INTEGER, time_updated INTEGER, data TEXT);
+      `);
+      const message = db.prepare("INSERT INTO session_message (id, session_id, type, seq, time_created, data) VALUES (?, 'ses_1', ?, ?, 1, ?)");
+      const part = db.prepare("INSERT INTO session_part (message_id, session_id, ordinal, type, call_id, time_created, time_updated, data) VALUES (?, 'ses_1', ?, ?, ?, 1, 1, ?)");
+      message.run("msg_u", "user", 1, JSON.stringify({ time: { created: 1 }, text: "Fix the build" }));
+      // Split: the row's content is empty and the parts are rows, inserted out of order.
+      message.run("msg_a", "assistant", 2, JSON.stringify({ time: { created: 2 }, content: [] }));
+      part.run("msg_a", 1, "tool", "call_1", JSON.stringify({ type: "tool", id: "call_1", name: "shell", state: { status: "completed", input: { command: "npm test" }, content: [{ type: "text", text: "ok" }] } }));
+      part.run("msg_a", 0, "text", null, JSON.stringify({ type: "text", text: "Running the tests." }));
+      // Never split (written before 2.4): the content stays inline.
+      message.run("msg_b", "assistant", 3, JSON.stringify({ time: { created: 3 }, content: [{ type: "text", text: "All green." }] }));
+    } finally {
+      db.close();
+    }
+    const loaded = loadOpenCodeStoreEvents({
+      sessionId: "ses_1",
+      options: { sessionId: "p", provider: "opencode", externalSessionId: "ses_1" },
+      fallbackBaseMs: 0,
+      homeDir,
+      env: { HOME: homeDir, PATH: "" },
+    });
+    expect(shape(loaded?.events ?? [])).toEqual([
+      "user_message:Fix the build",
+      "text:Running the tests.",
+      "tool_call:shell#call_1",
+      "tool_result:completed#call_1",
+      "text:All green.",
+    ]);
   });
 
   it("falls back to the sampled messages when the store yields nothing", async () => {

@@ -1587,6 +1587,47 @@ export type CliSignInLiveCheck = {
   reason: string | null;
 };
 
+/**
+ * Droid's own sign-in check, `droid doctor --checks auth --json` (1.0.0 and
+ * 1.23.0): it loads the saved login, tries Factory's token refresh and asks
+ * Factory who it is. No model call, and it writes no credential (measured on
+ * a dead login, 2026-11-28: about 0.5 s, `auth.v2.file` untouched). It needs
+ * the network, so only the one-provider check runs it, never a status read.
+ * Null when it gave no answer this can read.
+ */
+async function droidDoctorSignIn(pinned: PinnedCliCommand): Promise<CliSignInLiveCheck | null> {
+  const result = await spawnAsync(
+    pinned.command,
+    [...pinned.leadingArgs, "doctor", "--checks", "auth", "--json"],
+    { timeout: 15_000, maxOutputBytes: 200_000, env: probeEnv("droid") },
+  );
+  let report: unknown;
+  try {
+    report = JSON.parse(result.stdout);
+  } catch {
+    return null;
+  }
+  const rawResults = (report as { results?: unknown } | null)?.results;
+  const checks = (Array.isArray(rawResults) ? rawResults : [])
+    .filter((entry): entry is Record<string, unknown> => Boolean(entry) && typeof entry === "object");
+  const verify = checks.find((entry) => entry.id === "auth.verify");
+  if (!verify) return null;
+  const detailOf = (entry: Record<string, unknown>) => (typeof entry.detail === "string" ? entry.detail.trim() : "");
+  if (verify.status === "pass") return { state: "signed-in", reason: null };
+  // A step before it failed (the credential store did not open, the refresh
+  // never reached Factory): that is the machine, not the login.
+  const brokenStep = checks.find((entry) => entry !== verify && entry.category === "auth" && entry.status === "fail");
+  if (brokenStep) {
+    return { state: "unknown", reason: detailOf(brokenStep) || "Droid could not finish its sign-in check." };
+  }
+  // `fail` is a FACTORY_API_KEY Factory turned down; its own words say so.
+  if (verify.status === "fail") return { state: "signed-out", reason: detailOf(verify) || null };
+  if (/\bnot logged in\b|\bno usable credentials\b/i.test(detailOf(verify))) {
+    return { state: "signed-out", reason: "Droid's saved sign-in no longer works. Sign in to Droid again." };
+  }
+  return { state: "unknown", reason: detailOf(verify) || "Droid could not check its sign-in." };
+}
+
 const LIVE_CHECK_LABEL: Record<"claude" | "codex" | "droid", string> = {
   claude: "Claude Code",
   codex: "Codex",
@@ -1606,14 +1647,16 @@ export async function checkCliSignInLive(cli: "claude" | "codex" | "droid"): Pro
     return { state: "unknown", reason: `${BRAND.NAME}'s copy of ${label} is not on this computer yet, so it could not check.` };
   }
   if (cli === "droid") {
-    // Droid has no sign-in command that does not spend a model call, so the
-    // check is that ADE's copy runs and its saved sign-in is there.
+    const doctor = await droidDoctorSignIn(pinned);
+    if (doctor) return doctor;
+    // A copy whose doctor gave no answer this can read: the check is that it
+    // runs and its saved sign-in is there.
     const presence = await inspectDroidCliPresence(pinned, { deep: true });
     if (!presence.installed) return { state: "unknown", reason: `${BRAND.NAME}'s copy of ${label} did not start.` };
     const seen = await droidCredentialSeen();
     if (seen === "key") return { state: "signed-in", reason: null };
     if (seen === "sign_in") {
-      return { state: "signed-in", reason: "Droid's saved sign-in is on this computer. Droid has no separate check for it." };
+      return { state: "unknown", reason: "Droid's saved sign-in is on this computer, but Droid could not check it." };
     }
     return { state: "signed-out", reason: null };
   }

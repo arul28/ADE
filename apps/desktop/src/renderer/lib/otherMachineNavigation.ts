@@ -113,6 +113,47 @@ function unionListsSession(machines: CrossMachineLanes, sessionId: string): bool
   return Object.values(machines ?? {}).some((machine) => machine.sessions.some((session) => session.id === sessionId));
 }
 
+/** How long a chat opened from its saved copy waits for that copy to list before it says so. */
+export const SAVED_COPY_LOOKUP_MS = 15_000;
+/** The union sync a wait mounts starts after a render: the account is asked once more then. */
+const SAVED_COPY_READ_NUDGE_MS = 750;
+
+/**
+ * Resolves true once the union lists the chat, false after
+ * {@link SAVED_COPY_LOOKUP_MS}. For a chat whose computer can't answer
+ * (deleted, asleep or unreachable): only the account's saved copy lists it, so
+ * the wait needs no online machine, and `requestRead` asks the account for its
+ * saved chats again, past their 30 s wait. `onWaitChange` brackets the wait so
+ * the caller keeps the union sync running for it.
+ */
+export async function waitForSavedCopyListing(
+  sessionId: string,
+  requestRead: () => void,
+  onWaitChange: (waiting: boolean) => void,
+): Promise<boolean> {
+  if (unionListsSession(rootAppStoreApi.getState().crossMachineLanesByMachineId, sessionId)) return true;
+  onWaitChange(true);
+  requestRead();
+  try {
+    return await new Promise<boolean>((resolve) => {
+      let unsubscribe: (() => void) | null = null;
+      const finish = (found: boolean) => {
+        window.clearTimeout(timer);
+        window.clearTimeout(nudge);
+        unsubscribe?.();
+        resolve(found);
+      };
+      const timer = window.setTimeout(() => finish(false), SAVED_COPY_LOOKUP_MS);
+      const nudge = window.setTimeout(requestRead, SAVED_COPY_READ_NUDGE_MS);
+      unsubscribe = rootAppStoreApi.subscribe((state) => {
+        if (unionListsSession(state.crossMachineLanesByMachineId, sessionId)) finish(true);
+      });
+    });
+  } finally {
+    onWaitChange(false);
+  }
+}
+
 /**
  * Whether the machine `machineKey` lists the chat: through a connection to it
  * (`targetIds`, this window's saved connections to that machine), or, with

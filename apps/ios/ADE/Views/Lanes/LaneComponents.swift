@@ -673,7 +673,7 @@ struct LaneDuoDetailLayout<Dashboard: View, Git: View>: View {
       }
       Spacer(minLength: 0)
       if isShort {
-        Menu {
+        ADEMenu {
           pullRequestButton
           Button("Open in Files", systemImage: "folder", action: onOpenFiles)
           Button("Manage lane", systemImage: "slider.horizontal.3", action: onManage)
@@ -748,7 +748,7 @@ struct LaneDuoDetailLayout<Dashboard: View, Git: View>: View {
           ToolbarItem(placement: .topBarTrailing) { pullRequestButton }
           commonItems
           ToolbarItem(placement: .topBarTrailing) {
-            Menu { overflowItems } label: { Image(systemName: "ellipsis") }
+            ADEMenu { overflowItems } label: { Image(systemName: "ellipsis") }
               .accessibilityLabel("Lane options")
           }
         }
@@ -759,7 +759,7 @@ struct LaneDuoDetailLayout<Dashboard: View, Git: View>: View {
         ToolbarItem(placement: .topBarTrailing) { pullRequestButton }
         commonItems
         ToolbarItem(placement: .topBarTrailing) {
-          Menu { overflowItems } label: { Image(systemName: "ellipsis") }
+          ADEMenu { overflowItems } label: { Image(systemName: "ellipsis") }
             .accessibilityLabel("Lane options")
         }
       }

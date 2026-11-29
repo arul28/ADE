@@ -241,6 +241,7 @@ struct WorkDraftScheduleSheet: View {
           Text("New chat…").tag(false)
         }
         .pickerStyle(.menu)
+        .adeMenuHold()
       }
       if !canTargetExistingChat || !targetsExistingChat {
         lanePicker
@@ -281,6 +282,7 @@ struct WorkDraftScheduleSheet: View {
         }
       }
       .pickerStyle(.menu)
+      .adeMenuHold()
     }
   }
 
@@ -317,6 +319,7 @@ struct WorkDraftScheduleSheet: View {
           }
         }
         .pickerStyle(.menu)
+        .adeMenuHold()
       }
     } header: {
       Text("If late")

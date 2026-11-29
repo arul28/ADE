@@ -38,6 +38,9 @@ func workChatLaunchOptimisticSession(_ entry: ChatLaunchEntry) -> TerminalSessio
   session.statusNote = chatLaunchStatusLine(snapshot)
   session.launchRail = chatLaunchRailSegments(snapshot.stages)
   if failed {
+    // A failed setup has no live turn: "running" would read as a turn in
+    // flight and hold the row under Working while it says "Setup failed".
+    session.runtimeState = "idle"
     session.lastTurnFailedAt = activity
   }
   return session
@@ -78,6 +81,8 @@ func workOverlayChatLaunches(
       nextSessions[index].statusNote = chatLaunchStatusLine(snapshot)
       nextSessions[index].launchRail = chatLaunchRailSegments(snapshot.stages)
       if snapshot.phase == .failed {
+        // The agent never started (the launch is still pending), so no turn is live.
+        nextSessions[index].runtimeState = "idle"
         nextSessions[index].lastTurnFailedAt = snapshot.updatedAt.isEmpty ? snapshot.startedAt : snapshot.updatedAt
       }
     } else {

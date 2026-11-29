@@ -142,12 +142,27 @@ export class LaunchCancelled extends Error {
 }
 
 /**
+ * The server says the launch is cancelled (from the web, the phone, the CLI
+ * or another desktop): the card shows a cancel, never a failure with a Retry.
+ * `endNote`: what the sign-in wait cost, when it ended there.
+ */
+export class LaunchCancelledOnServer extends Error {
+  /** `keptComputerId`: someone used the computer and the cancel kept it, so nothing here may delete it. */
+  constructor(readonly endNote: string | null, readonly keptComputerId: string | null = null) { super("Launch cancelled on the server."); }
+}
+
+/**
  * A failure whose message is already the plain sentence to show. `refusal`:
  * the server's refusal code when the card offers a way out of its own (the
  * computer limit card).
  */
 export class LaunchStepError extends Error {
-  constructor(message: string, readonly refusal: ChatLaunchCloudRefusal | null = null) {
+  /**
+   * `onSignIn`: the launch ended in its provider sign-in step, which has no
+   * row of its own on the card, so no row is marked failed (the first row not
+   * done would be the brain's "Fetch base branch", which never ran).
+   */
+  constructor(message: string, readonly refusal: ChatLaunchCloudRefusal | null = null, readonly onSignIn = false) {
     super(message);
   }
 }

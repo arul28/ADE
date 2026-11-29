@@ -163,7 +163,7 @@ struct CtoBrainPage: View {
   }
 
   private func backupMenu(index: Int) -> some View {
-    Menu {
+    ADEMenu {
       if index > 0 {
         Button { moveBackup(from: index, to: index - 1) } label: { Label("Move up", systemImage: "arrow.up") }
       }
@@ -185,7 +185,7 @@ struct CtoBrainPage: View {
   /// the host moves the thread, it does not start a new one.
   private var accountRow: some View {
     let current = usableAccounts.first { $0.id == currentAccountId }
-    return Menu {
+    return ADEMenu {
       ForEach(usableAccounts) { account in
         Button {
           Task { await setAccount(account) }

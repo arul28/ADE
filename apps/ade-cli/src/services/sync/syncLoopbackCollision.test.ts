@@ -24,6 +24,20 @@ vi.mock("../../../../desktop/src/main/services/state/crsqliteExtension", async (
     : original;
 });
 
+// On Windows the sync host lock reads this process's start time through a
+// synchronous PowerShell start (a test process takes the synchronous acquire).
+// Under CPU load that start alone takes 5-9 s, inside the test's timed wait.
+// Answer that one read as PowerShell would; every other command still runs.
+vi.mock("node:child_process", async (importOriginal) => {
+  const original = await importOriginal<typeof import("node:child_process")>();
+  const readsOwnStartTime = (args: unknown): boolean => Array.isArray(args)
+    && args.some((arg) => typeof arg === "string" && arg.includes(`Get-Process -Id ${process.pid} `) && arg.includes("StartTime"));
+  const execFileSync = ((file: string, args?: readonly string[], options?: object) => readsOwnStartTime(args)
+    ? new Date(Date.now() - process.uptime() * 1000).toISOString()
+    : original.execFileSync(file, args, options)) as typeof original.execFileSync;
+  return { ...original, execFileSync };
+});
+
 const ORIGINAL_BIND_HOST = vi.hoisted(() => process.env.ADE_SYNC_BIND_HOST);
 vi.hoisted(() => {
   process.env.ADE_SYNC_BIND_HOST = "0.0.0.0";

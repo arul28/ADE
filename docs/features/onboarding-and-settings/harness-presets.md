@@ -194,7 +194,7 @@ from an agent, script or DAEX MCP names its model (`launchModelRule.ts`,
 | Qwen | `OPENAI_API_KEY`, `OPENAI_BASE_URL`, `OPENAI_MODEL` | — | — |
 | Kimi | `KIMI_CODE_HOME` with `[providers.ade]` and an `ade/<model>` alias | — | — |
 | Grok | `GROK_HOME` with `[model."<id>"]` and the session header | `[subagents.models]` | — |
-| Copilot | `COPILOT_PROVIDER_*` BYOK variables; the Copilot worker passes the same endpoint per session | — | — |
+| Copilot | `COPILOT_PROVIDER_*` BYOK variables; the Copilot worker passes the same endpoint per session as a named provider (`ade-route`, with GitHub's models off) | — | — |
 | Pi | `PI_CODING_AGENT_DIR` with an `ade` provider in `models.json` | — | — |
 | Cursor | not supported (single-slot key store shared by every session) | — | — |
 

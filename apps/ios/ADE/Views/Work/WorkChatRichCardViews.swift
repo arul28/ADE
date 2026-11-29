@@ -1932,7 +1932,7 @@ struct WorkCodexRecoveryCardView: View {
       }
 
       if !moreOptions.isEmpty {
-        Menu {
+        ADEMenu {
           ForEach(moreOptions, id: \.self) { option in
             Button(workQuietTurnActionLabel(for: option, providerName: recoveryProviderName) ?? option) {
               Task { await recover(option) }

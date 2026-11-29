@@ -1,7 +1,8 @@
 import { useEffect, useSyncExternalStore } from "react";
-import type { CloudAccountState, CloudMachinesResult, CloudSponsoredChoice, CloudSponsoredState } from "../../shared/adeCloud";
+import type { CloudAccountState, CloudFreeModelsState, CloudMachinesResult, CloudSponsoredChoice, CloudSponsoredConsent, CloudSponsoredState } from "../../shared/adeCloud";
 import { useAdeCloudEnabled } from "./cloudAccess";
 import { BRAND } from "../../shared/brand";
+import { AdeExpectedError } from "../../shared/expectedError";
 
 /**
  * The ADE Cloud account (plan, hours, disk, referral) for the always-on
@@ -83,7 +84,7 @@ export function refreshCloudAccount(): void {
   void import("../components/remoteTargets/useCloudMachines").then(({ refreshCloudMachines }) => refreshCloudMachines());
 }
 
-export async function setCloudSponsoredConsent(consent: CloudSponsoredChoice, confirmed = false, since = generation): Promise<void> {
+export async function setCloudSponsoredConsent(consent: CloudSponsoredChoice, confirmed = false, since = generation, noticeSeen = false): Promise<void> {
   const set = window.ade?.cloud?.setSponsoredConsent;
   if (!set) throw new Error(`${BRAND.NAME} can't save that here.`);
   // Asked of an account signed out since (a confirm stayed open meanwhile): not this account's answer.
@@ -91,7 +92,7 @@ export async function setCloudSponsoredConsent(consent: CloudSponsoredChoice, co
   const current = generation;
   let next: Awaited<ReturnType<typeof set>>;
   try {
-    next = await set(consent, confirmed);
+    next = await set(consent, confirmed, noticeSeen);
   } catch (error) {
     // A refusal often means this copy is stale (the answer changed on another device, or a yes
     // now needs the second confirm): read the account again so the next try asks right.
@@ -99,13 +100,59 @@ export async function setCloudSponsoredConsent(consent: CloudSponsoredChoice, co
     throw error;
   }
   if (!next) throw new Error(`${BRAND.NAME} couldn't reach your account. Try again in a moment.`);
+  if ("refused" in next) {
+    // The server's reason (its hourly limit, a country without ads, a yes that needs a second confirm):
+    // the person's to read, not a failure. The account is read again, as for a refusal above.
+    if (current === generation) refreshCloudAccount();
+    throw new AdeExpectedError(next.message, "user");
+  }
   // Another account signed in meanwhile: this answer was the old account's.
   if (current !== generation) return;
   noteCloudSponsoredState(next);
+  // Pricing v3: the server holds the ads switch and every price in `pricing`.
+  // The answer it just took shows at once (the switch, which price leads),
+  // then the account is read again for the computers' prices the server moved.
+  if (account?.pricing) {
+    const ads = account.pricing.ads;
+    publish({
+      ...account,
+      pricing: {
+        ...account.pricing,
+        ads: { ...ads, on: consent === "granted" || (consent === "notice" && ads.startsOn) ? ads.available : consent === "declined" ? false : ads.on, noticeSeen: ads.noticeSeen || noticeSeen },
+      },
+    });
+    refreshCloudAccount();
+    return;
+  }
   // Where Free's Small rule reaches the account, the answer may also have moved
   // Small's rate in the account's catalog (here, or abroad within a week of a
   // US look): read the account again so Small's hours show it.
   if (next.smallNeedsCards || next.smallOutsideUS) refreshCloudAccount();
+}
+
+/**
+ * Saves the account's answer to the ADE Free Models sheet on the server, then
+ * every surface here sees it. Throws when it couldn't save. Account level: the
+ * answer holds on every machine, the phone and the web.
+ */
+export async function setCloudFreeModelsConsent(consent: CloudSponsoredConsent): Promise<CloudFreeModelsState> {
+  const set = window.ade?.cloud?.setFreeModelsConsent;
+  if (!set) throw new Error(`${BRAND.NAME} can't save that here.`);
+  const current = generation;
+  let next: CloudFreeModelsState | null;
+  try {
+    next = await set(consent);
+  } catch (error) {
+    if (current === generation) refreshCloudAccount();
+    throw error;
+  }
+  if (!next) throw new Error(`${BRAND.NAME} couldn't reach your account. Try again in a moment.`);
+  // Another account signed in meanwhile: this answer was the old account's.
+  if (current === generation) {
+    if (account) publish({ ...account, freeModels: next });
+    else refreshCloudAccount();
+  }
+  return next;
 }
 
 let noticeSave: Promise<void> | null = null;
@@ -206,12 +253,35 @@ const none = () => null;
  * answers. `active` false reads nothing and listens to nothing (a surface that
  * needs the account only in one state, such as a chat whose computer was deleted).
  */
+/** The account as last read, outside React (null while off or unread). For a one-off check at an event, never to render. */
+export function cloudAccountNow(): CloudAccountState | null {
+  return account;
+}
+
+const phonePriced = () => account?.pricing != null && account.phone?.access === "on";
+/** Whether Pricing v3 prices this account's cloud iPhone, as last read (`useCloudAccountPhonePriced` outside a render). */
+export const cloudAccountPhonePricedNow = phonePriced;
+const notPriced = () => false;
+
+/**
+ * Whether Pricing v3 prices this account's cloud iPhone: the account has the
+ * phone and the v3 prices. It changes with the plan, not when a phone starts,
+ * so a stale read never hides a phone that just started. A boolean, so a big
+ * surface (the chat pane) re-renders only when it changes.
+ */
+export function useCloudAccountPhonePriced(active = true): boolean {
+  const enabled = useAdeCloudEnabled() && active;
+  return useSyncExternalStore(enabled ? subscribe : noop, enabled ? phonePriced : notPriced, notPriced);
+}
+
 export function useCloudAccount(active = true): CloudAccountState | null {
-  const cloudOn = useAdeCloudEnabled();
+  // Inactive, it watches nothing: a picker that may never offer DAEX Free Models costs no subscription.
+  const cloudOn = useAdeCloudEnabled(active);
   const enabled = cloudOn && active;
   const value = useSyncExternalStore(enabled ? subscribe : noop, enabled ? snapshot : none, none);
   useEffect(() => {
-    if (!cloudOn) forget();
-  }, [cloudOn]);
+    // Only a watching reader may drop the account: an idle one reads a stale answer.
+    if (active && !cloudOn) forget();
+  }, [active, cloudOn]);
   return enabled ? value : null;
 }

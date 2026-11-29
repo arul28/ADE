@@ -24,6 +24,21 @@ inputs:
 runs:
   using: composite
   steps:
+    - name: Menus are held while open
+      shell: bash
+      run: |
+        set -euo pipefail
+        # A plain Menu or contextMenu flickers and snaps back to its top while
+        # open whenever its screen re-renders. ADEMenu / adeContextMenu /
+        # adeMenuHold() hold it still (apps/ios/ADE/Views/Components/ADEMenu.swift).
+        hits=$(grep -rnE '(^|[^A-Za-z0-9_.])Menu ?(\{|\(")|(^|[^A-Za-z0-9_])\.?contextMenu ?(\{|\(menuItems)' \
+          --include='*.swift' apps/ios/ADE | grep -v 'Views/Components/ADEMenu.swift' \
+          | grep -vE '^[^:]+:[0-9]+:\s*//' || true)
+        if [[ -n "$hits" ]]; then
+          echo "$hits"
+          echo "::error::Use ADEMenu / adeContextMenu instead of a plain Menu or contextMenu (see ADEMenu.swift)."
+          exit 1
+        fi
     - name: Select Xcode 27
       id: xcode
       shell: bash

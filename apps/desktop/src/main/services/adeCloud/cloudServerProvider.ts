@@ -8,6 +8,7 @@
  * already one plain sentence; that sentence is the error the person sees.
  */
 
+import { cloudClientHeaders } from "../../../shared/cloudClientHeaders";
 import { CLOUD_COMPUTER_LIMIT_CODE, readCloudComputerLimitDetail, readCloudPlanCleanup, readCloudReferralSummary, type CloudAccountState, type CloudComputerLimitDetail, type CloudComputerStatus, type CloudFreeUnlockResult } from "../../../shared/adeCloud";
 import {
   CLOUD_COMPUTER_FEATURES,
@@ -42,6 +43,7 @@ import {
   type CloudProvider,
   type CloudUpdateChannel,
   type CloudUpdateCheck,
+  type CloudWakeAdProof,
 } from "./cloudProvider";
 import { cloudSavedChatUrl, cloudSavedChatsUrl, type CloudSavedChatList, type CloudSavedChatPage } from "../../../shared/cloudSavedChats";
 import { markExpected } from "../../../shared/expectedError";
@@ -209,6 +211,8 @@ export function createCloudServerProvider(deps: CloudServerProviderDeps): CloudP
           headers: {
             accept: "application/json",
             authorization: `Bearer ${token}`,
+            // This build knows Pricing v3: without it the server answers as to an older build.
+            ...cloudClientHeaders(),
             ...(computer ? { [CLOUD_COMPUTER_HEADER]: computer.id, [CLOUD_COMPUTER_PLATFORM_HEADER]: computer.platform } : {}),
             ...(init.body !== undefined ? { "content-type": "application/json" } : {}),
           },
@@ -352,8 +356,9 @@ export function createCloudServerProvider(deps: CloudServerProviderDeps): CloudP
       return statusOf(await request("POST", instancePath(id, "idle"), { body, timeoutMs: LIFECYCLE_TIMEOUT_MS }), "sleeping");
     },
 
-    async startInstance(id: string, options?: { origin?: "mcp" }): Promise<string> {
-      const body = options?.origin === "mcp" ? { origin: "mcp" } : {};
+    async startInstance(id: string, options?: { origin?: "mcp"; adProof?: CloudWakeAdProof }): Promise<string> {
+      // An outside agent's wake never carries a person's message.
+      const body = options?.origin === "mcp" ? { origin: "mcp" } : options?.adProof ? { adProof: options.adProof } : {};
       return statusOf(await request("POST", instancePath(id, "start"), { body, timeoutMs: LIFECYCLE_TIMEOUT_MS }), "running");
     },
 
@@ -378,10 +383,11 @@ export function createCloudServerProvider(deps: CloudServerProviderDeps): CloudP
       };
     },
 
-    async reportBooted(id: string, adeVersion: string | null): Promise<{ sleepWhenIdle: boolean }> {
+    async reportBooted(id: string, adeVersion: string | null): Promise<{ sleepWhenIdle: boolean; idleMinutes?: number }> {
       // Only the computer's own brain sends it, and that brain has every feature this build lists.
       const body = record(await request("POST", instancePath(id, "booted"), { body: { adeVersion, features: CLOUD_COMPUTER_FEATURES } }));
-      return { sleepWhenIdle: body?.sleepWhenIdle === true };
+      // `idleMinutes`: a DAEX Cloud Mac's own idle wait (CloudBootReportResult); a Linux computer gets none.
+      return { sleepWhenIdle: body?.sleepWhenIdle === true, ...(typeof body?.idleMinutes === "number" ? { idleMinutes: body.idleMinutes } : {}) };
     },
 
     async reportDiskUsage(id, report): Promise<void> {
@@ -390,6 +396,10 @@ export function createCloudServerProvider(deps: CloudServerProviderDeps): CloudP
 
     async reportSustainedCpu(id, report): Promise<void> {
       await request("POST", instancePath(id, "cpu-report"), { body: report });
+    },
+
+    async reportComputerUse(id): Promise<void> {
+      await request("POST", instancePath(id, "use"), { body: {} });
     },
 
     async resizeInstance(id, resources, options): Promise<string> {

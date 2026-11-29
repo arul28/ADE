@@ -26,6 +26,7 @@
 import { boundedAgentReason } from "../../../shared/chatErrorPresentation";
 import type { AcpChatProvider } from "../../../shared/types/chat";
 import {
+  acpAgentErrorText,
   AcpRequestTimeoutError,
   AcpRpcError,
   createAcpConnection,
@@ -383,7 +384,7 @@ export async function probeAcpProviderAuth(
         if (isAcpAuthError(error) || error instanceof AcpRequestTimeoutError) {
           // The agent's own reason (not entitled, key expired) beats a generic hint.
           const reason = !(error instanceof AcpRequestTimeoutError) && error instanceof Error
-            ? boundedAgentReason(error.message)
+            ? boundedAgentReason(acpAgentErrorText(error))
             : "";
           return { state: "auth-failed", message: reason ? `${loginBlocker(provider)} The agent said: ${reason}` : loginBlocker(provider) };
         }

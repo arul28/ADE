@@ -18,6 +18,7 @@ const WARNING_KINDS: ReadonlySet<OwnedLinkFailureKind> = new Set<OwnedLinkFailur
   "project-removed",
   "project-unknown",
   "no-copy",
+  "machine-deleted",
 ]);
 
 export function WebOwnedLinkBanner(): null {
@@ -49,8 +50,8 @@ export function WebOwnedLinkBanner(): null {
     }
     model = {
       id: "web-owned-link",
-      // A missing item, a removed project or no copy online is a state of
-      // the account, not a fault.
+      // A missing item, a removed project, no copy online or a deleted
+      // computer is a state of the account, not a fault.
       tone: WARNING_KINDS.has(failure.kind) ? "warning" : "error",
       title: failure.title,
       ...(failure.detail ? { detail: failure.detail } : {}),

@@ -221,6 +221,8 @@ import {
   type AppStoreApi,
 } from "../../state/appStore";
 import { adeCloudProjectForTabId } from "../../state/adeCloudTabs";
+import { adeCloudBinding, isAdeCloudBinding } from "../../../shared/adeCloud/binding";
+import { normalizeGitRemoteIdentity } from "../../../shared/crossMachineHandoff";
 import { getDirtyFileTextForWindow } from "../../lib/dirtyWorkspaceBuffers";
 import { filesProjectCacheKey, releaseFilesProjectCaches } from "../files/v2/filesTreeCache";
 import { getAiStatusCached } from "../../lib/aiDiscoveryCache";
@@ -249,15 +251,16 @@ import {
   ownershipOfTarget,
   parseDeeplink,
 } from "../../../shared/deeplinks";
-import { showToast } from "./toast/toastStore";
+import { dismissToast, READABLE_TOAST_DURATION_MS, showToast } from "./toast/toastStore";
 import { cloudKeptLaneSettingsPath, isCloudLaneKeptWithoutComputer } from "../cloudLane/cloudLaneActions";
 import { buildPrsRouteSearch } from "../prs/prsRouteState";
-import { CloudViewsShownContext, useCrossMachineLaneSync } from "../../state/crossMachineLanes";
+import { CloudViewsShownContext, requestCloudSavedChatsRead, useCrossMachineLaneSync } from "../../state/crossMachineLanes";
 import { useTabCopyPin } from "../../state/repositoryScope";
 import { runFirstLoadWithRetry } from "../../lib/firstLoadRetry";
 import { useHomeAppEffects } from "../home/useHomeAppEffects";
 import { BootSplashReveal, useBootSplashHold } from "./BootSplashReveal";
-import { findOnOtherMachines, readOtherMachines, type OtherMachines } from "../../lib/otherMachineNavigation";
+import { findOnOtherMachines, readOtherMachines, waitForSavedCopyListing, type OtherMachines } from "../../lib/otherMachineNavigation";
+import { SAVED_CHAT_OPEN_FAILED_MESSAGE } from "../../../shared/savedChatRoute";
 import type {
   AppNavigationRequest,
   AppNavigationTarget,
@@ -1557,8 +1560,42 @@ function AppNavigationBridge() {
         : Promise.resolve(find(readOtherMachinesNow()));
     const otherMachineIdForLane = (laneId: string | null | undefined, machineId: string | null | undefined) =>
       laneId ? onOtherMachines((other) => other.machineIdForLane(laneId, machineId)) : Promise.resolve(null);
+    // A saved chat that did not open: one sentence that stays until it is
+    // closed, and a Retry that runs this same open again.
+    const showSavedCopyFailure = (sessionId: string) => {
+      showToast({
+        id: `saved-chat-open-failed:${sessionId}`,
+        tone: "error",
+        title: SAVED_CHAT_OPEN_FAILED_MESSAGE,
+        durationMs: 0,
+        actions: [{ label: "Retry", onClick: () => { void dispatchTargetRef.current(target, options); } }],
+      });
+    };
+    // From Activity: a chat whose computer can't answer (deleted, asleep or
+    // unreachable) lists only from the account's saved copy, so Work opens it
+    // once that copy lists, as its row there does. When it never lists, the
+    // sentence and its Retry say so and the page stays as it was.
+    const openFromSavedCopy = async (
+      sessionId: string,
+      laneId: string | null | undefined,
+      openOptions: { toastOnFailure?: boolean } = {},
+    ): Promise<boolean> => {
+      if (!(await waitForSavedCopyListing(sessionId, requestCloudSavedChatsRead, onOtherMachineWait))) {
+        if (openOptions.toastOnFailure === false) return false;
+        showSavedCopyFailure(sessionId);
+        return true;
+      }
+      dismissToast(`saved-chat-open-failed:${sessionId}`);
+      const params = new URLSearchParams({ sessionId });
+      if (laneId) params.set("laneId", laneId);
+      navigate(`/work?${params.toString()}`);
+      return true;
+    };
 
     if (target.kind === "chat" || target.kind === "work") {
+      if (target.sessionId && target.savedCopy && !options.forceLocal) {
+        return await openFromSavedCopy(target.sessionId, target.laneId);
+      }
       if (target.sessionId && !options.forceLocal) {
         const tabPin = tabCopyPinRef.current;
         const localSession = tabPin
@@ -1703,9 +1740,45 @@ function AppNavigationBridge() {
       // opening never wakes one): the repository opens on ADE Cloud, as a
       // Home row does.
       if (target.reason === "no-copy") {
-        void useAppStore.getState().openAdeCloudProject(
-          adeCloudProjectForTabId(target.accountProjectId, target.name?.trim() || "Project"),
-        ).catch(() => undefined);
+        // The route names the repository, so the tab lists its saved chats
+        // before this window has read the account list.
+        const tab = adeCloudProjectForTabId(target.accountProjectId, target.name?.trim() || "Project", target.projectKey);
+        const sessionId = target.sessionId?.trim();
+        if (!sessionId || !target.savedCopy) {
+          void useAppStore.getState().openAdeCloudProject(tab).catch(() => undefined);
+          return true;
+        }
+        // From Activity: the chat opens from its saved copy on its
+        // repository's tab. A tab that already shows the repository opens it
+        // in place; else the repository's ADE Cloud tab opens first.
+        const previous = useAppStore.getState().projectBinding;
+        const projectKey = normalizeGitRemoteIdentity(target.projectKey ?? null);
+        const showsRepository = previous != null && (
+          (isAdeCloudBinding(previous) && previous.projectId === tab.accountProjectId)
+          || (projectKey != null && normalizeGitRemoteIdentity(previous.gitOriginUrl ?? null) === projectKey)
+        );
+        if (showsRepository) return await openFromSavedCopy(sessionId, target.laneId);
+        const cloudTabKey = adeCloudBinding(tab).key;
+        const cloudTabWasOpen = useAppStore.getState().openRemoteProjectTabs.some((entry) => entry.key === cloudTabKey);
+        const opened = await useAppStore.getState().openAdeCloudProject(tab).then(() => true, () => false)
+          && await openFromSavedCopy(sessionId, target.laneId, { toastOnFailure: false });
+        if (opened) return true;
+        // A failed open says so, with a Retry. A window that had no project
+        // (one opened for this chat, or an empty one) stays on the
+        // repository's DAEX Cloud tab; one that showed a project shows it
+        // again, without the DAEX Cloud tab this open added.
+        showSavedCopyFailure(sessionId);
+        const store = useAppStore.getState();
+        const dropAddedTab = () => {
+          if (cloudTabWasOpen) return;
+          store.setOpenRemoteProjectTabs((tabs) => tabs.filter((entry) => entry.key !== cloudTabKey));
+          store.evictProjectState(cloudTabKey);
+        };
+        if (previous?.kind === "local") {
+          void store.switchProjectToPath(previous.rootPath).then(dropAddedTab, () => undefined);
+        } else if (previous) {
+          void store.switchRemoteProject(previous.targetId, previous.projectId).then(dropAddedTab, () => undefined);
+        }
         return true;
       }
       showToast(target.reason === "removed"
@@ -1834,6 +1907,36 @@ function AppNavigationBridge() {
       void dispatchLatest(request.target);
     });
   }, [dispatchLatest]);
+
+  // A link whose open waits on the account for more than a second says so.
+  React.useEffect(() => {
+    const onPending = window.ade?.app?.onNavigationPending;
+    if (!onPending) return;
+    return onPending(({ id, pending }) => {
+      // Main takes it down when the read ends (each read is capped at 6 s); the
+      // timeout only keeps a lost "done" from leaving it up.
+      if (pending) showToast({ id, title: "Opening…", tone: "info", busy: true, durationMs: 20_000 });
+      else dismissToast(id);
+    });
+  }, []);
+
+  // A link from outside that could not open says why here, with the step
+  // that fixes it (the raw cause goes in the error's report, unless the
+  // person settled it, as with a computer they deleted).
+  React.useEffect(() => {
+    const onFailed = window.ade?.app?.onNavigationFailed;
+    if (!onFailed) return;
+    return onFailed((copy) => {
+      const step = copy.detail.split("\n\n").pop()?.trim();
+      showToast({
+        tone: "error",
+        title: copy.title,
+        message: step && step !== copy.message ? `${copy.message} ${step}` : copy.message,
+        durationMs: READABLE_TOAST_DURATION_MS,
+        ...(copy.expected ? { report: false as const } : {}),
+      });
+    });
+  }, []);
 
   // In-app `ade://` deeplinks (e.g. evidence artifact refs) dispatched from any
   // renderer surface route through the same internal navigation as inbound

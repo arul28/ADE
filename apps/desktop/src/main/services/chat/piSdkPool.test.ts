@@ -14,7 +14,19 @@ vi.mock("node:child_process", () => ({
   fork: (...args: unknown[]) => forkMock(...args),
 }));
 
-/** A Pi worker that answers `init`; it exits on `dispose` only when asked to, else when told. */
+// The kill is the process boundary: the fake's pid must never reach a real process.
+vi.mock("../shared/utils", async (importOriginal) => ({
+  ...await importOriginal<typeof import("../shared/utils")>(),
+  terminateChildProcessTree: (child: { kill: () => boolean }) => {
+    child.kill();
+    return setTimeout(() => {}, 0);
+  },
+}));
+
+/**
+ * A Pi worker that answers `init`; it exits on `dispose` only when asked to,
+ * else when told or killed. One that settles credentials says so on `dispose`.
+ */
 class FakePiChild extends EventEmitter {
   stdout = new EventEmitter();
   stderr = new EventEmitter();
@@ -24,7 +36,7 @@ class FakePiChild extends EventEmitter {
   connected = true;
   disposeRequests = 0;
 
-  constructor(private readonly exitOnDispose = false) {
+  constructor(private readonly exitOnDispose = false, private readonly settlesCredentials = false) {
     super();
   }
 
@@ -51,6 +63,9 @@ class FakePiChild extends EventEmitter {
     }
     if (message.type === "dispose") {
       this.disposeRequests += 1;
+      if (this.settlesCredentials) {
+        queueMicrotask(() => this.emit("message", { protocolVersion: PI_SDK_PROTOCOL_VERSION, type: "lifecycle", event: "settling_credentials" }));
+      }
       if (this.exitOnDispose) queueMicrotask(() => this.exit());
     }
     return true;
@@ -181,5 +196,27 @@ describe("Pi SDK pool release", () => {
     expect(replacement.disposeRequests).toBe(0);
     releasePiSdkConnection(poolKey, next.generation);
     replacement.exit();
+  });
+
+  // A close can land mid OAuth refresh, after Pi spent the old single-use
+  // refresh token: a kill before Pi saves the new one signs the person out.
+  // A worker with nothing to save still goes at the old 1.5 s grace.
+  it.each([
+    ["has nothing to save", false, 1_500],
+    ["is saving refreshed credentials", true, 16_500],
+  ])("kills a released worker that %s only at its bound", async (_label, settlesCredentials, killAtMs) => {
+    vi.useFakeTimers();
+    try {
+      const child = new FakePiChild(false, settlesCredentials);
+      const poolKey = `pi-test:${Math.random()}`;
+      const acquired = await acquire(poolKey, child);
+      releasePiSdkConnection(poolKey, acquired.generation);
+      await vi.advanceTimersByTimeAsync(killAtMs - 1);
+      expect(child.killed).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(child.killed).toBe(true);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

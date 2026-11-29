@@ -652,7 +652,8 @@ describe("createAgentChatService", () => {
       const calls = vi.mocked(spawn).mock.calls;
       for (let index = calls.length - 1; index >= 0; index -= 1) {
         const args = calls[index]?.[1] as unknown;
-        if (!Array.isArray(args) || !args.includes("app-server")) continue;
+        // On Windows the spawn is `cmd.exe /d /s /c "codex … app-server …"`: the word sits inside the last argument.
+        if (!Array.isArray(args) || !args.some((arg) => String(arg).split(/[\s"]+/).includes("app-server"))) continue;
         const proc = vi.mocked(spawn).mock.results[index]?.value as { stdin: { writable: boolean } };
         proc.stdin.writable = false;
         return;
@@ -1784,6 +1785,77 @@ describe("createAgentChatService", () => {
       const summary = await service.getSessionSummary(session.id);
       expect(summary?.claudePermissionMode).toBe("bypassPermissions");
       expect(summary?.permissionMode).toBe("full-auto");
+    });
+
+    it("shows a plan approval card for a chat created in plan mode when the saved default is Bypass", async () => {
+      // `daex new chat --permissions plan` (or the composer's Plan) on an
+      // account whose Claude default is Bypass: the chat starts in plan with
+      // Bypass as the access mode underneath. ExitPlanMode used to read that
+      // access mode, approve the plan by itself and leave the chat on Bypass.
+      const events: AgentChatEventEnvelope[] = [];
+      let streamCall = 0;
+      let exitResult: Record<string, unknown> | undefined;
+      let sawApprovalCard = false;
+      let service: ReturnType<typeof createService>["service"];
+      let sessionId = "";
+      const stream = vi.fn(() => (async function* () {
+        streamCall += 1;
+        if (streamCall === 1) {
+          yield { type: "system", subtype: "init", session_id: "sdk-session-plan-default-bypass", slash_commands: [] };
+          return;
+        }
+        const sessionOpts = vi.mocked(claudeSdkCreateSessionCompat).mock.calls.at(-1)?.[0] as any;
+        const exitPromise = sessionOpts.canUseTool("ExitPlanMode", { plan: "Write plan.txt." }, {
+          signal: new AbortController().signal,
+          toolUseID: "tool-exit-plan-default-bypass",
+        });
+        const approvalEvent = await Promise.race([
+          waitForEvent(
+            events,
+            (event): event is AgentChatEventEnvelope & {
+              event: Extract<AgentChatEventEnvelope["event"], { type: "approval_request" }>;
+            } =>
+              event.event.type === "approval_request"
+              && ((event.event.detail as { request?: { kind?: string } } | undefined)?.request?.kind === "plan_approval"),
+          ).catch(() => null),
+          exitPromise.then(() => null),
+        ]);
+        if (approvalEvent) {
+          sawApprovalCard = true;
+          await service.approveToolUse({ sessionId, itemId: approvalEvent.event.itemId, decision: "decline" });
+        }
+        exitResult = await exitPromise;
+        yield { type: "result", usage: { input_tokens: 1, output_tokens: 1 } };
+      })());
+      vi.mocked(claudeSdkCreateSessionCompat).mockReturnValue({
+        send: vi.fn().mockResolvedValue(undefined),
+        stream,
+        close: vi.fn(),
+        sessionId: "sdk-session-plan-default-bypass",
+        setPermissionMode: vi.fn().mockResolvedValue(undefined),
+      } as any);
+
+      const created = createService({ onEvent: (event: AgentChatEventEnvelope) => events.push(event) });
+      service = created.service;
+      created.projectConfigService.get.mockReturnValue({
+        effective: { ai: { permissions: { providers: { claude: "full-auto" } }, chat: {}, sessionIntelligence: {} } },
+      });
+      const session = await service.createSession({
+        laneId: "lane-1",
+        provider: "claude",
+        model: "sonnet",
+        modelId: "anthropic/claude-sonnet-5",
+        permissionMode: "plan",
+      });
+      sessionId = session.id;
+
+      await service.runSessionTurn({ sessionId, text: "Plan writing plan.txt, then exit plan mode." });
+
+      expect(sawApprovalCard).toBe(true);
+      expect(exitResult).toMatchObject({ behavior: "deny" });
+      const summary = await service.getSessionSummary(sessionId);
+      expect(summary?.interactionMode).toBe("plan");
+      expect(summary?.permissionMode).toBe("plan");
     });
 
     it("fences a mutating tool call in plan mode even when bypass sits underneath", async () => {

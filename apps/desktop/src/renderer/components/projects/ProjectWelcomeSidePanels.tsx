@@ -11,7 +11,7 @@ import {
   type UsageProvider,
   type UsageWindowType,
 } from "../../../shared/types";
-import { formatBytes } from "../../lib/format";
+import { formatBytes, ipcErrorMessage } from "../../lib/format";
 import { navigateToAppTarget, openAdeDeeplink } from "../../lib/openExternal";
 import { FitList } from "../home/HomeFitList";
 import { openConnectionsPanel } from "../../lib/connectionsPanel";
@@ -85,9 +85,9 @@ export function WelcomeCardHead({
 
 const RUNNING_GROUPS = new Set(["needs_you", "working"]);
 
+/** The sentence an open failed with, without the IPC wrapper ("Error invoking remote method …"). */
 function navigationErrorMessage(error: unknown): string {
-  if (error instanceof Error && error.message.trim()) return error.message.trim();
-  return `${BRAND.NAME} couldn’t open the exact machine and project for this chat.`;
+  return ipcErrorMessage(error).trim() || `${BRAND.NAME} couldn’t open the exact machine and project for this chat.`;
 }
 
 /** Agent chats that are working or waiting on you, on every machine. */

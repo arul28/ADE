@@ -97,6 +97,7 @@ const ACP_MODEL_PREFIX_BY_CLI: Partial<Record<string, string>> = {
   kimi: "moonshot/",
   grok: "xai/",
   copilot: "github-copilot/",
+  devin: "devin/",
 };
 
 function hasDynamicLocalModelIdsForProvider(

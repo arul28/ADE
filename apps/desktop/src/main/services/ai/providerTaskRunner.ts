@@ -472,6 +472,7 @@ async function runMuseTask(args: ProviderTaskRunnerArgs): Promise<ProviderTaskRu
     });
     const sessionId = started.session.sessionId;
     const texts = new Map<string, string>();
+    const commentary = new Map<string, string>();
     // Filled in by the subscription callback below.
     const tally: { usage: MuseTurnUsage | null } = { usage: null };
     const turnId = host.mintCommandId();
@@ -482,7 +483,9 @@ async function runMuseTask(args: ProviderTaskRunnerArgs): Promise<ProviderTaskRu
           case "item/completed": {
             const item: Item | undefined = notification.params.item;
             if (item?.kind === "agentMessage" && item.itemId && item.turnId === turnId) {
-              texts.set(item.itemId, item.text ?? "");
+              // Muse marks narration between tool calls as commentary; it is not the answer.
+              if (item.messagePhase === "commentary") commentary.set(item.itemId, item.text ?? "");
+              else texts.set(item.itemId, item.text ?? "");
             }
             return;
           }
@@ -519,7 +522,9 @@ async function runMuseTask(args: ProviderTaskRunnerArgs): Promise<ProviderTaskRu
     ]);
     if (timer) clearTimeout(timer);
     if (outcome.terminal !== "completed") throw new Error(outcome.message ?? `Muse turn ${outcome.terminal}.`);
-    const text = [...texts.values()].join("\n").trim();
+    // Narration stands in only when the answer items hold no text at all.
+    const joined = (items: Map<string, string>) => [...items.values()].join("\n").trim();
+    const text = joined(texts) || joined(commentary);
     const counted = tally.usage;
     return {
       text,

@@ -182,7 +182,7 @@ struct FilesSearchScreen: View {
               )
             }
             .buttonStyle(.plain)
-            .contextMenu {
+            .adeContextMenu {
               Button("Copy Full Path") {
                 UIPasteboard.general.string = filesFullPath(rootPath: workspace.rootPath, relativePath: item.path)
               }
@@ -405,7 +405,7 @@ private struct FilesSearchContentGroupView: View {
         .contentShape(Rectangle())
       }
       .buttonStyle(.plain)
-      .contextMenu {
+      .adeContextMenu {
         Button("Copy Full Path") {
           UIPasteboard.general.string = filesFullPath(rootPath: workspaceRootPath, relativePath: group.path)
         }

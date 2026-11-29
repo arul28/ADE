@@ -16,6 +16,7 @@ import {
 } from "../../../shared/types/keepAwake";
 import type { AdapterInfra, AdeNamespace } from "./types";
 import { requestDataUrl } from "./infra/fileBlob";
+import { onWebAppNavigation } from "./appNavigation";
 
 const WELCOME_VIDEO_ID = "ade-welcome";
 const WELCOME_VIDEO_VERSION = 1;
@@ -232,7 +233,12 @@ export function createAppNamespace(infra: AdapterInfra): AdeNamespace<"app"> {
       return events.on("projectBindingChanged", listener as never);
     },
     onNavigate(listener: (request: unknown) => void) {
-      return events.on("navigate", listener as never);
+      const offMachine = events.on("navigate", listener as never);
+      const offPage = onWebAppNavigation(listener as never);
+      return () => {
+        offMachine();
+        offPage();
+      };
     },
   };
   return app as AdeNamespace<"app">;

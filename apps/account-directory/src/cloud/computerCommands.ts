@@ -72,8 +72,8 @@ export function cloudReleaseHoldCommand(reason: string): string {
 
 /** The computer's own note of what keeps it busy (`cloudKeepAwake.ts`). */
 export const KEEP_AWAKE_STATE_COMMAND = 'cat "$ADE_HOME/cloud/keep-awake.json" 2>/dev/null';
-/** Busy reasons that are not the agent's work: a person watching a tool, a timer due soon. */
-const NOT_AGENT_WORK = new Set(["in_use", "schedule"]);
+/** Busy reasons that are not the agent's work: a person watching a tool, a timer due soon, a live cloud iPhone (a person's taps reach the phone, not the brain). */
+const NOT_AGENT_WORK = new Set(["in_use", "schedule", "cloud_phone"]);
 
 /** `KEEP_AWAKE_STATE_COMMAND`'s output read: idle, busy, or unknown when it can't be read. */
 export function agentWorkOf(stdout: string): "idle" | "busy" | "unknown" {

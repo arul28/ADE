@@ -2,11 +2,12 @@ import { useMemo, useState } from "react";
 import { Check, Question, X } from "@phosphor-icons/react";
 import { cloudAccountComputers, formatCloudGb, type CloudAccountState } from "../../../../shared/adeCloud";
 import { ipcErrorMessage } from "../../../lib/format";
-import { READABLE_TOAST_DURATION_MS, showToast } from "../../app/toast/toastStore";
+import { showToast } from "../../app/toast/toastStore";
 import { CloudMark, CloudSizeIcon } from "../../remoteTargets/cloudBrand";
 import { Dialog, confirmDialog } from "../../ui/dialog";
 import { cleanupOrder, lastRunText, type DashLane } from "./cloudDashboardModel";
 import { CLOUD_LANE_LIFE_UNAVAILABLE, cloudLaneLifeAvailable, cloudLaneWorkState, deleteCloudLane, freeCloudLane } from "../../cloudLane/cloudLaneActions";
+import { CLOUD_LANE_JOB_RESULT_MS } from "../../cloudLane/deleteCloudLane";
 import { refreshCloudLanesWithoutComputer } from "../../cloudLane/cloudLaneStores";
 import { BRAND } from "../../../../shared/brand";
 
@@ -88,11 +89,11 @@ export function CloudFreeUpSpace({
     onDone();
     refreshCloudLanesWithoutComputer();
     if (failed.length) {
-      showToast({ tone: "error", title: "Some lanes kept their computer", message: failed.join(" "), durationMs: READABLE_TOAST_DURATION_MS });
+      showToast({ tone: "error", title: "Some lanes kept their computer", message: failed.join(" "), durationMs: CLOUD_LANE_JOB_RESULT_MS });
       return;
     }
     showToast(chatsLeft.length
-      ? { tone: "warning", title: `Freed ${formatCloudGb(freedGb)}`, message: `${BRAND.NAME} couldn't delete all the chats of ${chatsLeft.join(", ")}. Remove the rest in Work.`, durationMs: READABLE_TOAST_DURATION_MS }
+      ? { tone: "warning", title: `Freed ${formatCloudGb(freedGb)}`, message: `${BRAND.NAME} couldn't delete all the chats of ${chatsLeft.join(", ")}. Remove the rest in Work.`, durationMs: CLOUD_LANE_JOB_RESULT_MS }
       : { tone: "success", title: `Freed ${formatCloudGb(freedGb)}`, message: "The dashboard shows what's left." });
     onClose();
   };

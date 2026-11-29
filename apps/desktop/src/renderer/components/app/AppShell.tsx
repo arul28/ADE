@@ -239,6 +239,8 @@ function shouldLoadShellAiStatus(pathname: string, isRemoteProject: boolean): bo
 const PROJECT_ROUTE_STORAGE_PREFIX = "ade:project-route:";
 const AI_STATUS_STARTUP_DELAY_MS = 1_000;
 const AI_STATUS_CHAT_EVENT_REFRESH_MIN_GAP_MS = 30_000;
+/** Re-reads after a stand-in status (no machine answered yet), then the usual triggers take over. */
+const AI_STATUS_PLACEHOLDER_RETRY_MS = [2_000, 5_000, 15_000] as const;
 const GITHUB_STATUS_STARTUP_DELAY_MS = 12_000;
 const GITHUB_STATUS_DISMISSED_BANNER_DELAY_MS = 30_000;
 const GITHUB_STATUS_RECONNECT_DELAY_MS = 750;
@@ -895,6 +897,8 @@ ${githubReaderPin.key}`;
     setAiStatusLoaded(Boolean(cachedStatus));
 
     let refreshSerial = 0;
+    let placeholderRetries = 0;
+    let placeholderRetryTimer: number | null = null;
     let lastChatEventRefreshAt = 0;
     let lastKnownHasProvider = hasConfiguredAiProvider(cachedStatus);
     let lastKnownOpenCodeInstalled = cachedStatus?.opencodeBinaryInstalled === true;
@@ -905,6 +909,22 @@ ${githubReaderPin.key}`;
       void getAiStatusCached({ projectRoot: aiStatusProjectRoot, force: options.force === true }).then((status) => {
         if (cancelled) return;
         if (serial !== refreshSerial) return;
+        if (status.placeholder === true) {
+          // No machine answered yet (the web before it reaches the project's
+          // computer, a desktop AI service still starting): keep what we
+          // knew, and ask again a few times.
+          setAiStatus((previous) => (previous && previous.placeholder !== true ? previous : status));
+          const delay = AI_STATUS_PLACEHOLDER_RETRY_MS[placeholderRetries];
+          if (delay !== undefined && placeholderRetryTimer === null) {
+            placeholderRetries += 1;
+            placeholderRetryTimer = window.setTimeout(() => {
+              placeholderRetryTimer = null;
+              refreshAiStatus();
+            }, delay);
+          }
+          return;
+        }
+        placeholderRetries = 0;
         lastKnownHasProvider = hasConfiguredAiProvider(status);
         lastKnownOpenCodeInstalled = status.opencodeBinaryInstalled === true;
         setAiStatus(status);
@@ -961,6 +981,7 @@ ${githubReaderPin.key}`;
     return () => {
       cancelled = true;
       window.clearTimeout(aiTimer);
+      if (placeholderRetryTimer !== null) window.clearTimeout(placeholderRetryTimer);
       window.removeEventListener("focus", onFocus);
       document.removeEventListener("visibilitychange", onVisibilityChange);
       window.removeEventListener(AI_STATUS_CACHE_INVALIDATED_EVENT, onAiStatusCacheInvalidated);
@@ -1321,7 +1342,7 @@ ${githubReaderPin.key}`;
           githubStatus={shownGithubStatus}
           hasAnyAiProvider={hasAnyAiProvider}
           freeModelsReady={freeModelsReady}
-          aiStatusLoaded={aiStatusLoaded && aiStatus !== null}
+          aiStatusLoaded={aiStatusLoaded && aiStatus !== null && aiStatus.placeholder !== true}
           relayHealth={syncRelayHealth}
           accountDirectoryNoReply={accountDirectoryNoReply}
           navigate={navigate}

@@ -4671,6 +4671,15 @@ function cloudPhoneServiceFor(runtime: AccountDomainRuntime): CloudPhoneService 
 }
 
 /**
+ * Whether this brain's live cloud iPhone keeps its cloud computer awake
+ * (`CloudPhoneService.keepsComputerAwake`): the computer's keep-awake asks
+ * once a minute. False with no read at all until a phone call made the service.
+ */
+export function cloudPhoneKeepsComputerAwake(): Promise<boolean> {
+  return cloudPhoneServiceSingleton ? cloudPhoneServiceSingleton.keepsComputerAwake() : Promise.resolve(false);
+}
+
+/**
  * Refusals that are the account's or the caller's state, not a failure: out
  * of credits, not on the list, paused by the owner, signed out, an agent the
  * person's settings hold back, a bad argument. They reach the person as their
@@ -4922,6 +4931,10 @@ function buildCloudDomainService(runtime: AccountDomainRuntime): OpaqueService {
   const machines = observeCloudComputerLists(createCloudMachines({
     client: () => getCloudProvider(credentials),
     whyNoClient: () => cloudNoProviderSentence(credentials),
+    // The account, so a list that leaves out a computer the last one listed keeps it until its own
+    // read says it is gone: a window that reads the list through this brain (ADE Web) never sees a
+    // kept empty answer delete a computer (`cloudMachines.ts` `held`).
+    accountId: () => runtime.accountAuthService?.getStatus().userId ?? null,
     removeAccountMachine: async (machineKey) => {
       if (!runtime.accountAuthService) throw new Error(`This ${BRAND.NAME} isn't signed in to your account.`);
       return await new AccountMachineDirectoryService(runtime.accountAuthService, {

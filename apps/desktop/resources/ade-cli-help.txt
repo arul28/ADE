@@ -644,6 +644,8 @@ Work chats
     $ daex chat launches --text                     List new-lane launches running or recently finished on the brain
     $ daex chat launch-status <launch>              One launch's stages (exit 1 when unknown or expired)
     $ daex chat launch-cancel <launch>              Cancel a launch before its agent starts; deletes its chat, lane, and branch
+                                                    (a cloud launch: its computer too; one someone else used is kept unless you
+                                                    pass --delete-computer, which deletes that work too; launch-status says so)
     $ daex chat send <session> --text "next step"   Send a message; steers automatically if the turn is active
     $ daex chat show <session>                      Session summary (title, provider, model, activity report)
     $ daex chat status <session>                    Live turn status: RUNNING / BLOCKED / WAITING / IDLE

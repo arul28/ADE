@@ -177,6 +177,12 @@ import {
   resetRemoteTunnelOrigins,
 } from "../builtInBrowser/remoteTunnelOrigins";
 
+/**
+ * A local runtime root as the bridge passes it on: it resolves the path first
+ * (`normalizeLocalRuntimeRootPath`), so "/repo" is "C:\repo" on Windows.
+ */
+const localRoot = (rootPath: string): string => path.resolve(rootPath);
+
 const target: RemoteRuntimeTarget = {
   id: "target-1",
   name: "Remote",
@@ -424,7 +430,7 @@ describe("registerRuntimeBridge", () => {
     ).resolves.toMatchObject({ result: { ok: true } });
 
     expect(localRuntimeConnectionPool.callActionForRoot).toHaveBeenCalledWith(
-      "/repo",
+      localRoot("/repo"),
       {
         domain: "file",
         action: "watchWorkspace",
@@ -476,7 +482,7 @@ describe("registerRuntimeBridge", () => {
     ).resolves.toMatchObject({ result: [] });
 
     expect(localRuntimeConnectionPool.callActionForRoot).toHaveBeenCalledWith(
-      "/new-repo",
+      localRoot("/new-repo"),
       expect.objectContaining({
         domain: "lane",
         action: "list",
@@ -495,7 +501,7 @@ describe("registerRuntimeBridge", () => {
       })),
     };
     const authorizeLocalRuntimeRoot = vi.fn((_session, requestedRootPath: string) =>
-      requestedRootPath === "/same-repo" ? requestedRootPath : null
+      requestedRootPath === localRoot("/same-repo") ? requestedRootPath : null
     );
     registerRuntimeBridge({
       appVersion: "1.0.0",
@@ -530,10 +536,10 @@ describe("registerRuntimeBridge", () => {
 
     expect(authorizeLocalRuntimeRoot).toHaveBeenCalledWith(
       expect.objectContaining({ windowId: 7 }),
-      "/same-repo",
+      localRoot("/same-repo"),
     );
     expect(localRuntimeConnectionPool.callActionForRoot).toHaveBeenCalledWith(
-      "/same-repo",
+      localRoot("/same-repo"),
       expect.objectContaining({ domain: "lane", action: "list" }),
     );
 
@@ -666,7 +672,7 @@ describe("registerRuntimeBridge", () => {
 
     expect(localRuntimeConnectionPool.callActionForRoot).toHaveBeenCalledTimes(1);
     expect(localRuntimeConnectionPool.callActionForRoot).toHaveBeenCalledWith(
-      "/opened-earlier",
+      localRoot("/opened-earlier"),
       expect.objectContaining({ domain: "lane", action: "list" }),
     );
   });
@@ -717,11 +723,11 @@ describe("registerRuntimeBridge", () => {
     ).resolves.toEqual({ events: [], nextCursor: 3, hasMore: false });
 
     expect(localRuntimeConnectionPool.callActionForRoot).toHaveBeenCalledWith(
-      "/new-repo",
+      localRoot("/new-repo"),
       expect.objectContaining({ domain: "lane", action: "list" }),
     );
     expect(localRuntimeConnectionPool.subscribeEventsForRoot).toHaveBeenCalledWith(
-      "/new-repo",
+      localRoot("/new-repo"),
       expect.objectContaining({ cursor: 3, limit: 10 }),
       expect.any(Function),
       expect.any(Function),
@@ -759,7 +765,7 @@ describe("registerRuntimeBridge", () => {
     ).resolves.toEqual(registry);
 
     expect(localRuntimeConnectionPool.listActionRegistryForRoot).toHaveBeenCalledWith(
-      "/other-repo",
+      localRoot("/other-repo"),
     );
   });
 
@@ -801,12 +807,12 @@ describe("registerRuntimeBridge", () => {
     ).resolves.toEqual({ events: [], nextCursor: 2, hasMore: false });
 
     expect(localRuntimeConnectionPool.callSyncForRoot).toHaveBeenCalledWith(
-      "/other-repo",
+      localRoot("/other-repo"),
       "sync.getStatus",
       { includeTransferReadiness: true },
     );
     expect(localRuntimeConnectionPool.subscribeEventsForRoot).toHaveBeenCalledWith(
-      "/other-repo",
+      localRoot("/other-repo"),
       { cursor: 2, limit: 10, category: "pty", replay: undefined },
       expect.any(Function),
       expect.any(Function),

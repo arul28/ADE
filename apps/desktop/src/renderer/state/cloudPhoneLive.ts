@@ -47,7 +47,32 @@ export function publishCloudPhoneStatus(status: CloudPhoneStatusView, readAt = D
   const lastActivityAt = samePhone
     ? Math.max(live.status?.lastActivityAt ?? 0, status.lastActivityAt ?? 0) || null
     : status.lastActivityAt ?? null;
-  emit({ status: { ...status, lastActivityAt }, readAt, inputAt: samePhone ? live.inputAt : null });
+  // The same for the chat that holds it (Pricing v3): another brain's read (null) or an older brain's (missing) keeps it.
+  const chatSessionId = (samePhone ? status.chatSessionId || live.status?.chatSessionId : status.chatSessionId) ?? null;
+  emit({ status: { ...status, lastActivityAt, chatSessionId }, readAt, inputAt: samePhone ? live.inputAt : null });
+}
+
+/**
+ * The account's live cloud iPhone's id when this chat holds it (Pricing v3,
+ * `priced`): the newest phone read says the phone is up and the brain that
+ * drives it says this chat started it or made its latest call. Null otherwise
+ * (then the chat gives no phone proof and asks no ad for it). The phone read
+ * is the account's own phone, and the server takes a proof only for the
+ * account's live phone, so no account read has to name it first: one taken
+ * before the phone started would hide it. Follows the reads the phone
+ * surfaces and the chat's turn ends make; no read of its own.
+ */
+export function useCloudPhoneHeldBy(sessionId: string | null, priced: boolean): string | null {
+  // A string, not the read: the chat pane re-renders only when the answer changes.
+  const heldBy = () => (priced ? cloudPhoneHeldBy(sessionId) : null);
+  return useSyncExternalStore(subscribe, heldBy, heldBy);
+}
+
+/** `useCloudPhoneHeldBy` read once, outside a render: the phone's id when this chat holds it, as last read. */
+export function cloudPhoneHeldBy(sessionId: string | null): string | null {
+  const phone = live.status?.phone;
+  if (!sessionId || !phone?.id || phone.state === "ended") return null;
+  return live.status?.chatSessionId === sessionId ? phone.id : null;
 }
 
 /** The person touched the live phone in this window. Throttled: input arrives per pointer move. */

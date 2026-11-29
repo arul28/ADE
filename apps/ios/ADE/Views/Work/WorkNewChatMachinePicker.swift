@@ -25,7 +25,8 @@ func workNewChatCloudOption(store: AccountCloudStore = .shared) -> WorkNewChatMa
     name: ADECloudMachine.name,
     symbol: ADECloudMachine.symbol,
     isLive: true,
-    refusal: store.doingRefusal
+    // The size is not picked yet: only what stops every size turns the pick off.
+    refusal: store.startRefusal(.unknown)
   )
 }
 
@@ -76,6 +77,23 @@ func workNewChatMachineOptions(syncService: SyncService, fleet: MachineFleet) ->
     return WorkNewChatMachineOption(machineKey: option.machineKey, name: name, symbol: option.symbol, isLive: option.isLive)
   }
   return named + [workNewChatCloudOption()]
+}
+
+/// The lanes the DAEX Cloud option lists: each cloud computer's that
+/// the fleet lists, then the focused cloud computer's own. The fleet never
+/// lists the focused machine, so without them its lanes left the picker (and
+/// a lane vanished once its computer slept). Each id names its computer.
+func workNewChatCloudLanes(listed: [LaneSummary], focusedCloudKey: String?, focusedLanes: [LaneSummary]) -> [LaneSummary] {
+  guard let focusedCloudKey else { return listed }
+  var out = listed
+  var seen = Set(listed.map { workParseRemoteLaneId($0.id)?.laneId ?? $0.id })
+  for lane in focusedLanes where lane.laneType != "primary" {
+    guard seen.insert(lane.id).inserted else { continue }
+    var summary = lane
+    summary.id = workRemoteLaneId(machineKey: focusedCloudKey, laneId: lane.id)
+    out.append(summary)
+  }
+  return out
 }
 
 /// The name each machine shows in a picker, told apart when two share one.
@@ -165,7 +183,7 @@ struct WorkNewChatMachineDropdown: View {
   let onSelect: (WorkNewChatMachineOption) -> Void
 
   var body: some View {
-    Menu {
+    ADEMenu {
       let connected = options.filter { !$0.isCloud && ($0.isPrimary || $0.isLive) }
       if !connected.isEmpty {
         Section("Connected") {

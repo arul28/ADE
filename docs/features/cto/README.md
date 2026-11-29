@@ -336,8 +336,11 @@ creates a session) drives the sidebar dot, dock badge and the phone's
 
 The CTO lives on one machine per project (`cto.homeMachine`). The page asks for
 one (`CtoHomeChooser.tsx`); a DAEX Cloud home is offered on paid plans, on the
-smallest computer (`ctoCloudHomeService.ts`). Turns and routines run only on the
-home.
+smallest computer (`ctoCloudHomeService.ts`). It reuses the repository's earlier
+CTO computer, and makes a new one only when two good reads of the account's
+computers (the second after the server's 5-second kept list) both lack it; a
+failed read makes nothing and the start says to try again. Turns and routines
+run only on the home.
 
 The home writes a copy to the account vault after every change (debounced, and at
 shutdown), naming the revision it read. A new home adopts it once per move

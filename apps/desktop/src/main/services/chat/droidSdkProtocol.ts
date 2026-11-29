@@ -248,7 +248,7 @@ export function droidMcpToolsToDisable(
 }
 
 /**
- * 0.9.x requires `editedSpecContent` alongside the `proceed_edit` permission
+ * 0.9.x through 0.11 require `editedSpecContent` alongside the `proceed_edit` permission
  * outcome and rejects the result outright when it is missing (verified against
  * the SDK's `RequestPermissionResultSchema`). ADE has no plan editor, so it
  * passes the ExitSpecMode plan through unchanged — the same plan the user is
@@ -366,13 +366,12 @@ export type DroidSdkPermissionDecision = {
   comment?: string;
 };
 
-// Mirrors the Droid SDK `AskUserQuestion` shape (@factory/droid-sdk
-// `AskUserRequestParamsSchema`). The SDK exposes exactly `topic`, `question`,
-// and `options: string[]` per question — there is no per-option description,
-// no multiSelect/allowMultiple flag, and no default-value field, so options are
-// surfaced as bare choices and the topic becomes the question header. Display
-// labels may be trimmed, but values preserve Droid's original option strings.
-// This is the full ceiling of the Droid ask-user contract.
+// Mirrors the Droid SDK `AskUserQuestion` shape (@factory/droid-sdk 0.11
+// `AskUserRequestParamsSchema`). Each question has `topic`, `question`,
+// `options: string[]` and, since 0.11, optional `optionDescriptions: string[]`
+// index-aligned with `options`. There is no multiSelect/allowMultiple flag and
+// no default-value field. The topic becomes the question header. Display labels
+// may be trimmed, but values preserve Droid's original option strings.
 export type DroidSdkAskUserRequest = {
   id: string;
   toolCallId: string;
@@ -383,7 +382,7 @@ export type DroidSdkAskUserRequest = {
     header?: string;
     question: string;
     /** Droid options are plain strings; value preserves the exact SDK string. */
-    options?: Array<{ label: string; value: string }>;
+    options?: Array<{ label: string; value: string; description?: string }>;
   }>;
   raw: unknown;
 };

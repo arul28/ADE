@@ -927,7 +927,7 @@ struct WorkChatPrWatchChip: View {
   }
 
   var body: some View {
-    Menu {
+    ADEMenu {
       // Written bottom-up: the menu opens upward from the composer row.
       if !opensDownward {
         statusSections

@@ -249,6 +249,7 @@ clicks ×. It does not run on auto-dismiss.
 | Ordinary event | omit it: the 6 s default |
 | Worth reading: PR checks failed, review requested, a multi-line message | `READABLE_TOAST_DURATION_MS` (18 s, from `toastStore`) |
 | Represents live state or needs an answer: a progress list, "N sessions idle" | `0` (sticky; dismiss or update it yourself) |
+| A failure at the end of a job that ran for minutes (a cloud lane's delete, free or push): the person has often looked away by then | `0` (sticky, closed by the person) |
 
 Hovering a toast pauses its timer. Pass a stable `id` to replace a toast in
 place instead of stacking a new one, and use `updateToast(id, patch)` for

@@ -13,6 +13,7 @@ import type {
   AgentChatCrossMachineBatchMoveApproval,
   AgentChatDroidPermissionMode,
   AgentChatMusePermissionMode,
+  AgentChatDevinPermissionMode,
   AgentChatModelHandoff,
   AgentChatSpawnKind,
   AgentChatUsageLimitResume,
@@ -254,6 +255,8 @@ export type TerminalResumeLaunchConfig = {
   permissionMode?: AgentChatPermissionMode | null;
   droidPermissionMode?: AgentChatDroidPermissionMode | null;
   musePermissionMode?: AgentChatMusePermissionMode | null;
+
+  devinPermissionMode?: AgentChatDevinPermissionMode | null;
   model?: string | null;
   reasoningEffort?: string | null;
   fastMode?: boolean | null;
@@ -750,6 +753,8 @@ export type PtyCreateArgs = {
     permissionMode: AgentChatPermissionMode;
     droidPermissionMode?: AgentChatDroidPermissionMode | null;
     musePermissionMode?: AgentChatMusePermissionMode | null;
+
+    devinPermissionMode?: AgentChatDevinPermissionMode | null;
     sessionId?: string;
     model?: string | null;
     reasoningEffort?: string | null;

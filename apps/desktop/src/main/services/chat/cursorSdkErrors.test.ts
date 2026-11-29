@@ -78,6 +78,20 @@ describe("classifyCursorSdkErrorText", () => {
       "[internal] Stream closed with error code NGHTTP2_ENHANCE_YOUR_CALM",
     )).toBe("rate_limit");
   });
+
+  // 429 counts only as a status. A Windows worker exit code (-1 as unsigned)
+  // holds the digits and was shown as "Rate limited by Cursor".
+  it.each([
+    ["Cursor SDK worker exited (4294967295).", "worker_exit"],
+    ["Cursor SDK worker IPC channel is closed.", "worker_exit"],
+    ["Cursor SDK worker exited (1). Error: [internal] Stream closed with error code NGHTTP2_ENHANCE_YOUR_CALM", "rate_limit"],
+    ["Request failed with status code 429", "rate_limit"],
+    ["HTTP/1.1 429", "rate_limit"],
+    ["error 429: slow", "rate_limit"],
+    ["exit code 4294967295", "unknown"],
+  ])("classifies %s as %s", (text, kind) => {
+    expect(classifyCursorSdkErrorText(text)).toBe(kind);
+  });
 });
 
 describe("isCursorSdkStaleAccessTokenText", () => {

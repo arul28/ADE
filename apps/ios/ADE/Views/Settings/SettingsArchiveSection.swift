@@ -388,7 +388,7 @@ struct ArchiveEverywhereSections: View {
       }
       .disabled(disabled)
     }
-    .contextMenu {
+    .adeContextMenu {
       Button {
         Task { await store.restore(entry, sync: syncService, onChanged: onChanged) }
       } label: {

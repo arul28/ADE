@@ -43,6 +43,7 @@ import { CloudProviderError } from "./cloudProvider";
 import {
   CLOUD_PHONE_AGENT_ACTIONS,
   CLOUD_PHONE_DEVICES,
+  CLOUD_PHONE_MAX_MINUTES,
   cloudPhoneActionAbility,
   cloudPhoneControlAbility,
   isCloudPhoneDevice,
@@ -186,6 +187,9 @@ const withoutProvider = (phone: CloudPhoneSummary | null): CloudPhoneStatusView[
 
 
 
+/** A live phone is read for the computer's keep-awake at most this often (its checks run once a minute). */
+const KEEP_AWAKE_READ_MS = 50_000;
+
 export function createCloudPhoneService(deps: CloudPhoneServiceDeps) {
   const fetcher = deps.fetch ?? ((input: RequestInfo | URL, init?: RequestInit) => fetch(input, init));
   let held: Held | null = null;
@@ -200,6 +204,8 @@ export function createCloudPhoneService(deps: CloudPhoneServiceDeps) {
   const lastBuilds = new Map<string, { fingerprint: string; version: string; job: string; at: number; account: string | null }>();
   /** The phones each chat's calls drove, so `stop` and `getStatus` say what that chat's phones used. */
   const chatPhones = new Map<string, Set<string>>();
+  /** `keepsComputerAwake`'s last read of the live run's phone: one read a minute at most, however often the busy list asks. */
+  let awakeRead: { phoneId: string; at: number; awake: boolean } | null = null;
 
   const accountOf = (client: CloudProvider | null): string | null => client?.account ?? null;
 
@@ -207,6 +213,11 @@ export function createCloudPhoneService(deps: CloudPhoneServiceDeps) {
     const client = await deps.provider();
     if (!client?.phoneState) throw new CloudPhoneError(await deps.whyNoProvider() ?? `Sign in to ${BRAND.NAME} to use the ${BRAND.CLOUD_NAME} iPhone.`, "no_account");
     return client;
+  }
+
+  /** A chat's call reached the phone: that chat holds it now (Pricing v3's ad and proof follow it). */
+  function noteHolder(phone: Held, chatSessionId: string | null): void {
+    if (chatSessionId && liveRun?.phoneId === phone.phoneId && liveRun.account === phone.account) liveRun.holderChatSessionId = chatSessionId;
   }
 
   /** A call reached the run's phone: the provider's idle clock starts again. */
@@ -436,6 +447,7 @@ export function createCloudPhoneService(deps: CloudPhoneServiceDeps) {
   ): Promise<T> {
     const needs = need ? [need] : [];
     const phone = await ensure({ chatSessionId, needs, ...build });
+    noteHolder(phone, chatSessionId);
     noteChatPhone(chatSessionId, phone.phoneId);
     try {
       return await run(phone, driverOf(phone));
@@ -445,6 +457,7 @@ export function createCloudPhoneService(deps: CloudPhoneServiceDeps) {
       // Only for the account the command began under: after a switch, never on the new account's phone.
       // The report went with the first start: never twice.
       const fresh = await ensure({ chatSessionId, needs, builds: build.builds ?? [], account: phone.account });
+      noteHolder(fresh, chatSessionId);
       noteChatPhone(chatSessionId, fresh.phoneId);
       return await run(fresh, driverOf(fresh));
     }
@@ -721,7 +734,10 @@ export function createCloudPhoneService(deps: CloudPhoneServiceDeps) {
       }
       // Access is on or off (an older server's `soon` reads as off).
       const reason = state.access === "on" ? null : `The ${BRAND.CLOUD_NAME} iPhone isn't available right now.`;
-      const lastActivityAt = liveRun && state.phone?.id === liveRun.phoneId && state.phone.state !== "ended" ? liveRun.lastActivityAt : null;
+      const ownRun = liveRun && state.phone?.id === liveRun.phoneId && state.phone.state !== "ended" ? liveRun : null;
+      const lastActivityAt = ownRun ? ownRun.lastActivityAt : null;
+      // Pricing v3: the chat of this brain's latest call holds the phone (another brain's read answers null).
+      const chatSessionId = ownRun?.holderChatSessionId ?? null;
       // What the phone can do: the server says, for the live phone or the next one (an
       // older server: the live phone's provider, or with none running, NoMac's).
       const abilities = state.abilities ? cloudPhoneAbilitiesOf(state.abilities) : [...CLOUD_PHONE_PROVIDER_ABILITIES[state.phone?.provider ?? "nomac"]];
@@ -732,7 +748,7 @@ export function createCloudPhoneService(deps: CloudPhoneServiceDeps) {
         return !needed || abilities.includes(needed);
       });
       const chatUse = chatUseOf(state, cloudPhoneCallerChat(args));
-      return { ...state, phone: withoutProvider(state.phone), abilities, lacks: state.access === "on" ? lacks : [], capabilities, supported: state.access === "on", reason, lastActivityAt, ...(chatUse ? { chatUse } : {}) };
+      return { ...state, phone: withoutProvider(state.phone), abilities, lacks: state.access === "on" ? lacks : [], capabilities, supported: state.access === "on", reason, lastActivityAt, chatSessionId, ...(chatUse ? { chatUse } : {}) };
     },
 
     /** Starts the account's phone (or answers the live one); `needs`: abilities it must have (`CLOUD_PHONE_ABILITIES`). */
@@ -745,6 +761,8 @@ export function createCloudPhoneService(deps: CloudPhoneServiceDeps) {
       if (!asked.every(isCloudPhoneAbility)) throw new CloudPhoneError(`needs is a list of ${CLOUD_PHONE_ABILITIES.join(", ")}.`, "bad_request");
       const chatSessionId = cloudPhoneCallerChat(args);
       const phone = await ensure({ device, chatSessionId, needs: cloudPhoneAbilitiesOf(asked) });
+      // Pricing v3: the chat that started the phone holds it from its start, like any chat whose call drove it.
+      noteHolder(phone, chatSessionId);
       noteChatPhone(chatSessionId, phone.phoneId);
       const state = await (await provider()).phoneState!();
       return { phone: withoutProvider(state.phone), minutes: state.minutes ?? phone.minutes, abilities: [...CLOUD_PHONE_PROVIDER_ABILITIES[phone.provider]] };
@@ -826,6 +844,34 @@ export function createCloudPhoneService(deps: CloudPhoneServiceDeps) {
         ...(!grep ? ["", "The end of the log:", ...log.lines.slice(-20)] : []),
       ].join("\n");
       return { ...textAnswer(text), path: target, lines: log.lines.length, complete: log.complete };
+    },
+
+    /**
+     * Whether this brain's live cloud iPhone keeps its cloud computer awake.
+     * A person's taps go straight to the phone's provider, so the computer's
+     * brain sees no use while someone works the phone; its keep-awake asks
+     * here once a minute. With no live run it answers false and reads
+     * nothing. With one, it reads the phone (at most once a minute): ended or
+     * gone settles the run (so the next ask reads nothing) and answers false;
+     * starting or ready answers true; a phone it can't read counts only until
+     * the phone's time limit after it was ready, so the computer is never held
+     * awake past the longest a phone can live.
+     */
+    async keepsComputerAwake(now = Date.now()): Promise<boolean> {
+      const run = liveRun;
+      if (!run) return false;
+      if (awakeRead?.phoneId === run.phoneId && now - awakeRead.at < KEEP_AWAKE_READ_MS) return awakeRead.awake;
+      const read = await driverOf(run.phone).read(run.phone).catch((error: unknown) => {
+        deps.logger?.warn?.("cloud_phone.keep_awake_read_failed", { error: error instanceof Error ? error.message : String(error) });
+        return null;
+      });
+      if (read?.state === "ended") announceEnd(run, read.end);
+      else if (read?.state === "gone") announceEnd(run, { why: null, at: null });
+      const live = read?.state === "starting" || read?.state === "ready";
+      const withinLimit = now - (run.readyAt ?? run.heldAt) < CLOUD_PHONE_MAX_MINUTES * 60_000;
+      const awake = live || ((read == null || read.state === "unreadable") && withinLimit);
+      awakeRead = { phoneId: run.phoneId, at: now, awake };
+      return awake;
     },
 
     /**

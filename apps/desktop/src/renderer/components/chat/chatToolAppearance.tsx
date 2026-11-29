@@ -97,6 +97,9 @@ const TOOL_META: Record<string, ToolMeta> = {
   ExitWorktree: { label: "Exit Worktree", icon: FolderOpen, badgeCls: "border-violet-400/25 bg-violet-400/12 text-violet-200", category: "meta", sourceTone: "accent" },
   ExitPlanMode: { label: "Plan Approval", icon: ListChecks, badgeCls: "border-violet-400/25 bg-violet-400/12 text-violet-200", category: "plan", sourceTone: "accent" },
   exitPlanMode: { label: "Plan Approval", icon: ListChecks, badgeCls: "border-violet-400/25 bg-violet-400/12 text-violet-200", category: "plan", sourceTone: "accent" },
+  // Claude's goal tool: SetGoal since Claude Code 2.1.332, ProposeGoal before.
+  SetGoal: { label: "Goal", icon: CheckCircle, badgeCls: "border-violet-400/25 bg-violet-400/12 text-violet-200", category: "plan", sourceTone: "accent", getTarget: a => String(a.condition ?? "") || null },
+  ProposeGoal: { label: "Goal", icon: CheckCircle, badgeCls: "border-violet-400/25 bg-violet-400/12 text-violet-200", category: "plan", sourceTone: "accent", getTarget: a => String(a.condition ?? "") || null },
   exec_command: { label: "Shell", icon: Terminal, badgeCls: "border-amber-400/25 bg-amber-400/12 text-amber-200", category: "codex", sourceTone: "warning", getTarget: a => String(a.command ?? a.cmd ?? "") || null },
   apply_patch: { label: "Patch", icon: Scissors, badgeCls: "border-emerald-400/25 bg-emerald-400/12 text-emerald-200", category: "codex", sourceTone: "success" },
   update_plan: { label: "Plan", icon: ListChecks, badgeCls: "border-violet-400/25 bg-violet-400/12 text-violet-200", category: "codex", sourceTone: "accent" },
@@ -151,6 +154,50 @@ for (const [alias, canonical] of [
   ["subagent", "Task"],
   ["question", "askUser"],
 ] as const) TOOL_META[alias] ??= TOOL_META[canonical]!;
+// OpenCode 2.4 tools with no entry above: Code Mode's `execute`, `patch`, the
+// opt-in `todowrite`, `skill`, and the image and video generation tools.
+for (const [alias, canonical, label] of [
+  ["execute", "REPL", "Run Code"],
+  ["patch", "Edit", "Patch"],
+  ["todowrite", "TodoWrite", null],
+  ["skill", "Task", "Skill"],
+  ["generate_image", "Artifact", "Generate Image"],
+  ["generate_video", "Artifact", "Generate Video"],
+] as const) {
+  const base = TOOL_META[canonical]!;
+  TOOL_META[alias] ??= label ? { ...base, label } : base;
+}
+// Droid (Factory) tool names, as `droid exec --list-tools` 1.23 lists them.
+// Each takes the look of the closest existing tool; a different label is set
+// only where the existing one would describe the call wrongly.
+for (const [alias, canonical, label] of [
+  ["Execute", "Bash", null],
+  ["Create", "Write", "Create"],
+  ["ApplyPatch", "apply_patch", null],
+  ["CreateTask", "TaskCreate", null],
+  ["ReadTask", "TaskGet", "Read Task"],
+  ["UpdateTask", "TaskUpdate", null],
+  ["ListTasks", "TaskList", null],
+  ["DeleteTask", "TaskUpdate", "Delete Task"],
+  ["SpawnAgent", "Task", "Spawn Agent"],
+  ["ListAgents", "Task", "List Agents"],
+  ["InterruptAgent", "Task", "Interrupt Agent"],
+  ["RenameAgent", "Task", "Rename Agent"],
+  ["ArchiveAgent", "Task", "Archive Agent"],
+  ["SendMessage", "send_message", null],
+  ["Script", "Bash", "Script"],
+  ["WaitForScript", "BashOutput", "Wait for Script"],
+  ["loop_create", "CronCreate", null],
+  ["loop_list", "CronList", null],
+  ["loop_cancel", "CronDelete", null],
+  ["loop_pause", "CronCreate", "Pause Schedule"],
+  ["loop_resume", "CronCreate", "Resume Schedule"],
+  ["ProposeMission", "revise_plan", "Propose Mission"],
+  ["StartMissionRun", "revise_plan", "Start Mission"],
+] as const) {
+  const base = TOOL_META[canonical]!;
+  TOOL_META[alias] ??= label ? { ...base, label } : base;
+}
 
 export function isCodeChangeTool(toolName: string): boolean {
   return getToolMeta(toolName).category === "write";

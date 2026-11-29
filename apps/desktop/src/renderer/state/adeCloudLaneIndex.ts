@@ -111,7 +111,7 @@ try {
 
 function signature(computers: readonly AdeCloudLaneComputer[], cloudComputers: readonly AdeCloudComputerId[]): string {
   return [
-    ...computers.map((computer) => [computer.instanceId, computer.laneId, computer.laneName, computer.projectOrigin ?? "", computer.machineKey ?? "", computer.state].join("\u0001")),
+    ...computers.map((computer) => [computer.instanceId, computer.laneId, computer.laneName, computer.projectOrigin ?? "", computer.machineKey ?? "", computer.state, computer.os ?? "", computer.macPhase ?? "", computer.unsupported?.join(",") ?? "", computer.unavailable ? 1 : 0].join("\u0001")),
     ...cloudComputers.map((computer) => `box\u0001${computer.instanceId}\u0001${computer.machineKey ?? ""}\u0001${computer.hasLane ? "lane" : ""}`),
   ].join("\u0002");
 }
@@ -151,10 +151,27 @@ function noteCloudLaneComputers(
 }
 
 /**
+ * DAEX Cloud computers this window deleted (`forgetCloudLaneComputer`), by id
+ * and machine key: the machine lists can still show one as online for a while
+ * after, under its own name, so a suggestion never offers it.
+ */
+const forgotten = new Set<string>();
+
+/** Whether a machine is a DAEX Cloud computer this window deleted (`forgetCloudLaneComputer`). */
+export function isForgottenAdeCloudComputer(machine: { hostname?: string | null; machineKey?: string | null }): boolean {
+  const host = machine.hostname?.trim().toLowerCase() ?? "";
+  const key = machine.machineKey?.trim() ?? "";
+  return (host !== "" && forgotten.has(host)) || (key !== "" && forgotten.has(key));
+}
+
+/**
  * Drops one lane computer at once, after this window freed or deleted it, so a
  * chat's chip and the machine lists stop naming it before the next read.
  */
-export function forgetCloudLaneComputer(instanceId: string): void {
+export function forgetCloudLaneComputer(instanceId: string, machineKey: string | null = null): void {
+  const gone = state.cloudComputers.find((computer) => computer.instanceId === instanceId);
+  forgotten.add(instanceId.toLowerCase());
+  for (const key of [gone?.machineKey, machineKey]) if (key?.trim()) forgotten.add(key.trim());
   const computers = state.computers.filter((computer) => computer.instanceId !== instanceId);
   const cloudComputers = state.cloudComputers.filter((computer) => computer.instanceId !== instanceId);
   if (computers.length === state.computers.length && cloudComputers.length === state.cloudComputers.length) return;
@@ -208,24 +225,40 @@ export function useCloudLaneComputer(laneId: string | null | undefined): AdeClou
 }
 
 /** A chat's ADE Cloud lane, and its computer's ADE Cloud id once known. */
-export type AdeCloudLaneOfBinding = { laneId: string; laneName: string; instanceId: string | null };
+export type AdeCloudLaneOfBinding = {
+  laneId: string;
+  laneName: string;
+  instanceId: string | null;
+  /** A DAEX Cloud Mac (the index's, or the launch's while it makes one). */
+  os?: "mac";
+  /** What the server refuses on the computer (`LaneComputer.unsupported`). */
+  unsupported?: LaneComputer["unsupported"];
+};
 
 /**
  * The ADE Cloud lane a chat's binding points at, or null for any other
  * machine. A lane computer's remote target carries the computer's id as its
  * host name; a launch made in this window also names its binding.
  */
-function adeCloudLaneForBinding(
+export function adeCloudLaneForBinding(
   binding: OpenProjectBinding | null | undefined,
   computers: readonly AdeCloudLaneComputer[] = state.computers,
 ): AdeCloudLaneOfBinding | null {
   if (!binding || binding.kind !== "remote") return null;
   const computer = adeCloudLaneComputerForMachine({ hostname: binding.hostname, targetId: binding.targetId }, computers);
-  if (computer) return { laneId: computer.laneId, laneName: computer.laneName, instanceId: computer.instanceId };
+  if (computer) {
+    return {
+      laneId: computer.laneId,
+      laneName: computer.laneName,
+      instanceId: computer.instanceId,
+      ...(computer.os ? { os: computer.os } : {}),
+      ...(computer.unsupported?.length ? { unsupported: computer.unsupported } : {}),
+    };
+  }
   for (const entry of Object.values(chatLaunchStore.getState().entries)) {
     const cloud = entry.snapshot.cloud;
     if (cloud?.binding && cloud.binding.targetId === binding.targetId) {
-      return { laneId: entry.snapshot.laneId, laneName: entry.snapshot.laneName, instanceId: cloud.instanceId ?? null };
+      return { laneId: entry.snapshot.laneId, laneName: entry.snapshot.laneName, instanceId: cloud.instanceId ?? null, ...(cloud.os === "mac" ? { os: "mac" as const } : {}) };
     }
   }
   return null;

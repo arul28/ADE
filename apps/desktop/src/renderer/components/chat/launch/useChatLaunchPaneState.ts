@@ -96,8 +96,10 @@ export function useChatLaunchPaneLifecycle({
   seedComposerRef.current = seedComposer;
   useEffect(() => {
     if (!chatLaunch || !launchAwaitingSession || !chatLaunch.modelId) return;
-    if (seededLaunchModelRef.current === chatLaunch.launchId) return;
-    seededLaunchModelRef.current = chatLaunch.launchId;
+    // Again when the launch's model changes (a move to a free model in its sign-in step).
+    const seedKey = `${chatLaunch.launchId}\n${chatLaunch.modelId}`;
+    if (seededLaunchModelRef.current === seedKey) return;
+    seededLaunchModelRef.current = seedKey;
     if (seedComposerRef.current?.(chatLaunch)) return;
     setModelId(chatLaunch.modelId);
   }, [chatLaunch, launchAwaitingSession, setModelId]);

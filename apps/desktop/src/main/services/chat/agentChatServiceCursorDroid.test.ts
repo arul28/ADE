@@ -929,7 +929,11 @@ describe("createAgentChatService", () => {
     expect(doneEvent.event.modelId).toBe("droid/custom:claude-sonnet-5-thinking-32000");
   });
 
-  it("lists and resolves a live Droid SDK permission card", async () => {
+  // A decline with an allow option beside it (`--deny --answers-json`) still cancels.
+  it.each([
+    ["an accept", { decision: "accept" }, "proceed_once"],
+    ["a decline with an allow pick", { decision: "decline", answers: { decision: ["proceed_once"] } }, "cancel"],
+  ] as const)("lists and resolves a live Droid SDK permission card on %s", async (_label, reply, selectedOption) => {
     let finishTurn = () => {};
     mockState.droidPromptGate = new Promise<void>((resolve) => { finishTurn = resolve; });
     const { service } = createService();
@@ -979,10 +983,10 @@ describe("createAgentChatService", () => {
       await service.respondToInput({
         sessionId: session.id,
         itemId: "droid-permission-card",
-        decision: "accept",
-      });
+        ...reply,
+      } as Parameters<typeof service.respondToInput>[0]);
 
-      await expect(permissionResponse).resolves.toEqual({ selectedOption: "proceed_once" });
+      await expect(permissionResponse).resolves.toEqual({ selectedOption });
       expect(service.listPendingInputs({ sessionId: session.id }).requests).toEqual([]);
       finishTurn();
       await expect(turnPromise).resolves.toBeUndefined();

@@ -23,9 +23,21 @@ export type MappedOpenCodeAuthMethod = {
   source: IntegrationMethod;
 };
 
+/**
+ * The `external` methods ADE offers as cloud logins: each names a machine
+ * login ADE can check (`openCodeCloudReadiness.ts`) and syncs account-wide.
+ * Any other external method (2.2.3's Claude Agent `claude-login`) is left out.
+ */
+const OPENCODE_CLOUD_LOGIN_METHOD_IDS: ReadonlySet<string> = new Set(["google-adc", "aws-profile", "azure-cli"]);
+
+/** Integrations ADE does not offer at all yet: not as a provider, not as a sign-in. */
+export const OPENCODE_UNOFFERED_INTEGRATION_IDS: ReadonlySet<string> = new Set(["claude-agent"]);
+
 export function mapOpenCodeIntegrationAuthMethods(integration: OpenCodeIntegrationInfo): MappedOpenCodeAuthMethod[] {
   const out: MappedOpenCodeAuthMethod[] = [];
+  if (OPENCODE_UNOFFERED_INTEGRATION_IDS.has(integration.id)) return out;
   for (const source of integration.methods) {
+    if (source.type === "external" && !OPENCODE_CLOUD_LOGIN_METHOD_IDS.has(source.id)) continue;
     if (source.type === "oauth" || source.type === "external") {
       const prompts = (source.form ?? []).flatMap((field) => {
         const prompt = openCodeFormPrompt(field);

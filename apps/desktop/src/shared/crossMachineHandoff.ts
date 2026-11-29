@@ -77,6 +77,7 @@ export const CROSS_MACHINE_PERMISSION_FIELDS = [
   "opencodePermissionMode",
   "droidPermissionMode",
   "acpPermissionMode",
+  "devinPermissionMode",
   "cursorModeId",
   "cursorConfigValues",
 ] as const satisfies ReadonlyArray<keyof AgentChatCrossMachineTargetConfig>;
@@ -101,6 +102,7 @@ const CROSS_MACHINE_TARGET_CONFIG_FIELDS: Record<keyof AgentChatCrossMachineTarg
   copilotContextTier: true,
   copilotAutoTier: true,
   musePermissionMode: true,
+  devinPermissionMode: true,
   permissionMode: true,
   cursorModeId: true,
   cursorConfigValues: true,

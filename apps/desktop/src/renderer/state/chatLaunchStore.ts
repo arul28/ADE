@@ -13,6 +13,7 @@ import { chatLaunchErrorMessage, chatLaunchStatusLine, createChatLaunchSnapshot,
 import type { DraftLaunchSnapshot, NewDraftRequestMark } from "../lib/draftLaunchJobs";
 import type { WorkPtyLaunchArgs } from "../components/terminals/cliLaunch";
 import { announceChatLaunchClosed } from "../components/chat/launch/chatLaunchDraftRestore";
+import { showToast } from "../components/app/toast/toastStore";
 
 /**
  * Renderer mirror of the brain's new-lane launches (`shared/types/chatLaunch.ts`).
@@ -229,14 +230,33 @@ function becameCancelled(current: ChatLaunchEntry | undefined, next: ChatLaunchS
   return Boolean(current && current.snapshot.phase !== "cancelled" && next.phase === "cancelled");
 }
 
+/** Launches this window is cancelling (`cancelChatLaunch`): their cancel says its own words. */
+const cancellingHere = new Set<string>();
+
+/** This window sends the cancel (`done: false`), or it ended without one (`done: true`). */
+export function noteChatLaunchCancelHere(launchId: string, done = false): void {
+  if (done) cancellingHere.delete(launchId);
+  else cancellingHere.add(launchId);
+}
+
 /**
  * Post the close notice for launches a host snapshot just cancelled, so Work
  * closes the tab wherever the cancel came from. The window that pressed
  * Cancel posts its own notice too (with the prompt to restore); a repeated
- * notice is harmless.
+ * notice is harmless. A DAEX Cloud launch cancelled on another device (the
+ * web, the phone, the CLI) says so here, with what its sign-in wait cost.
  */
 function announceCancelled(snapshots: readonly ChatLaunchSnapshot[]): void {
   for (const snapshot of snapshots) {
+    if (snapshot.cloud && !cancellingHere.has(snapshot.launchId)) {
+      const endNote = snapshot.cloud.endNote?.trim();
+      showToast({
+        title: snapshot.kind === "lane" ? "Lane cancelled on another device" : "Chat cancelled on another device",
+        ...(endNote ? { message: endNote } : {}),
+        tone: "info",
+      });
+    }
+    cancellingHere.delete(snapshot.launchId);
     announceChatLaunchClosed({ launchId: snapshot.launchId, sessionId: snapshot.sessionId, kind: snapshot.kind });
   }
 }

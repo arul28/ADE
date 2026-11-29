@@ -181,6 +181,10 @@
   font-size: 11.5px;
   color: var(--kit-text-3);
 }
+/* A Mac's title is one short word: its shape and both prices take the rest of the row, on two lines when they need them. */
+.cl-field[data-mac] { height: auto; min-height: 36px; }
+.cl-field[data-mac] .cl-field-text { flex: none; }
+.cl-field[data-mac] .cl-field-meta { flex: 1; max-width: none; padding: 3px 0; white-space: normal; line-height: 1.3; text-align: right; }
 .cl-field-caret { flex: none; color: var(--kit-text-3); }
 /* A required picker with no value yet: muted text, but a solid border like any
    live control. Dashed is kept for the optional add-ons below. */
