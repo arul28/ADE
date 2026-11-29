@@ -40686,9 +40686,15 @@ function formatProjectSecrets(value: unknown): string {
     return lines.join("\n");
   }
   if (typeof record.name === "string" && typeof record.deleted === "boolean") {
-    return record.deleted
+    const done = record.deleted
       ? `Deleted ${record.name}.`
       : `This project has no secret of its own named ${record.name}.`;
+    // Copies under an earlier address this computer could not confirm are left alone.
+    const kept = Array.isArray(record.keptUnder) ? record.keptUnder.filter((scope): scope is string => typeof scope === "string") : [];
+    return kept.length
+      ? `${done}
+A copy under ${kept.map((scope) => scope.replace(/^repo:/, "")).join(", ")} was left: ${BRAND.NAME} can't confirm from this computer that this address is still this repository. Delete it from a checkout of that address.`
+      : done;
   }
   // Where a secret lives, as the person reads it in Passwords & Secrets.
   const where = (storage: unknown) => (storage === "device" ? "this computer" : "every computer");

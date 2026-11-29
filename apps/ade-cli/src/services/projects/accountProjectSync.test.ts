@@ -229,4 +229,77 @@ describe("account project sync", () => {
     expect(published.at(-1) ?? {}).not.toMatchObject({ "project-1": true });
     expect(readAccountProjectState(adeDir).mainCheckouts).toEqual(["project-2"]);
   });
+
+  // Project secrets join a renamed repository's old address only on a recent
+  // found answer at it (`ACCOUNT_PROJECT_FRESH_PROOF_MS`): GitHub can give
+  // that name to a new repository at any time.
+  it("looks up the other addresses of a copy's project, and only a found answer counts as recent proof", async () => {
+    const OLD = "repo:github.com/acme/project";
+    const NEW = "repo:github.com/acme/renamed";
+    const record = {
+      projectId: "project-1",
+      rootPath: "/home/dev/renamed",
+      gitOriginUrl: "https://github.com/acme/renamed.git",
+      catalogVisibility: "recent",
+      registrationSource: "user",
+      lastOpenedAt: 1,
+      githubRepoId: null,
+    } as unknown as ProjectRecord;
+    const registry = {
+      path: path.join(adeDir, "projects.json"),
+      list: () => [record],
+      setAccountLinks: () => 0,
+      resolveMovedProjectId: () => null,
+    } as unknown as Pick<ProjectRegistry, "list" | "setAccountLinks" | "resolveMovedProjectId" | "path">;
+    const renamed = {
+      id: "ap_00000000000000000000000000000001", host: "github.com", repoId: 42, repoKey: NEW, owner: "acme", name: "renamed",
+      defaultBranch: "main", addedAt: 0, removedAt: null, mergedInto: null, aliases: [OLD, NEW], copies: [],
+    };
+    const fetchImpl = vi.fn(async (_url: URL | string, init?: RequestInit) => new Response(JSON.stringify(init?.method === "PUT"
+      ? { copies: [], cursor: 1 }
+      : { projects: [renamed], cursor: 1, reset: true }), { status: 200 }));
+    let oldAddress: "found" | "unavailable" = "found";
+    const asked: string[] = [];
+    const lookupRepo = vi.fn(async (repo: { name: string }) => {
+      asked.push(repo.name);
+      if (repo.name === "project" && oldAddress === "unavailable") return { kind: "unavailable" as const, reason: "offline" };
+      return { kind: "found" as const, repoId: 42, owner: "acme", name: "renamed", defaultBranch: "main" };
+    });
+    let now = 1_000_000;
+    const sync = createAccountProjectSync({
+      adeDir,
+      registry,
+      getAccountUserId: () => "account-a",
+      lookupRepo,
+      readFolderStates: vi.fn(async (list: readonly unknown[]) => list.map(() => "present" as const)),
+      isDevTestMachine: () => false,
+      fetchImpl: fetchImpl as unknown as typeof fetch,
+      now: () => now,
+    });
+    const heartbeat: AccountProjectHeartbeat = {
+      baseUrl: "https://directory.test",
+      accessToken: tokenFor("account-a"),
+      machineKey: "machine-1",
+      accountOwnerId: null,
+      accountProjectsCursor: 1,
+    };
+    const beat = async (advanceMs: number) => {
+      now += advanceMs;
+      sync.afterHeartbeat(heartbeat);
+      await sync.idle();
+    };
+
+    await beat(0);
+    await beat(31 * 60_000);
+    const proved = readAccountProjectState(adeDir).repoLookups[OLD];
+    expect(asked.filter((name) => name === "project")).toHaveLength(1);
+    expect(proved).toMatchObject({ repoId: 42, foundAt: now, checkedAt: now });
+
+    // A day later GitHub can't answer: the old address is asked again, and the
+    // failed answer does not count as a recent one.
+    oldAddress = "unavailable";
+    await beat(25 * 60 * 60_000);
+    expect(asked.filter((name) => name === "project")).toHaveLength(2);
+    expect(readAccountProjectState(adeDir).repoLookups[OLD]).toMatchObject({ repoId: 42, foundAt: proved!.foundAt, checkedAt: now });
+  });
 });

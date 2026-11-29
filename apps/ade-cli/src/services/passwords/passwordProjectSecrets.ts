@@ -45,27 +45,36 @@ export type LegacySecretAdoption = {
 const LEGACY_ACCOUNT_VALUE_MAX_BYTES = 40_000;
 
 /**
- * The keys one project's own secrets sit under: one key, or every address of
- * its repository (a rename keeps the old one; see `projectSecretScopes`).
- * Null is "every project" only.
+ * The keys one project's own secrets sit under: one key, a list of keys of
+ * equal standing, or `ordered` keys, the first winning (its repository's
+ * current address, then the folder's own, then other proved addresses; see
+ * `projectSecretScopes`). Null is "every project" only.
  */
-export type ProjectScopeKeys = string | null | readonly string[];
+export type ProjectScopeKeys = string | null | readonly string[] | { ordered: readonly string[] };
 
 /**
  * The secrets one project's processes get, by name: those for every project,
- * then the project's own over them; within each, this computer's own over the
- * account's (a this-computer-only value is the deliberate one here). Within
- * one of those, the newest wins: a name saved under two addresses of one
- * repository reads the last save, on every computer.
+ * then the project's own over them, and among `ordered` keys an earlier
+ * key's over a later one's (an old address fills a name, never replaces
+ * one); within each key, this computer's own over the account's (a
+ * this-computer-only value is the deliberate one here), then the newest.
  */
 export function secretsForScope(entries: readonly ProjectSecretEntry[], projectScope: ProjectScopeKeys): Map<string, ProjectSecretEntry> {
-  const scopes = new Set<string>(typeof projectScope === "string" ? [projectScope] : projectScope ?? []);
-  const rank = (entry: ProjectSecretEntry) => (entry.projectScope === null ? 0 : 2) + (entry.deviceOnly ? 1 : 0);
+  // Higher wins. Keys of equal standing share one tier.
+  const tierOf = new Map<string, number>();
+  if (projectScope !== null && typeof projectScope === "object" && "ordered" in projectScope) {
+    projectScope.ordered.forEach((key, index) => {
+      if (!tierOf.has(key)) tierOf.set(key, projectScope.ordered.length - index);
+    });
+  } else {
+    for (const key of typeof projectScope === "string" ? [projectScope] : projectScope ?? []) tierOf.set(key, 1);
+  }
+  const rank = (entry: ProjectSecretEntry) => (entry.projectScope === null ? 0 : 2 * (tierOf.get(entry.projectScope) ?? 0)) + (entry.deviceOnly ? 1 : 0);
   const byRankThenAge = (a: ProjectSecretEntry, b: ProjectSecretEntry) =>
     rank(a) - rank(b) || (a.updatedAt < b.updatedAt ? -1 : a.updatedAt > b.updatedAt ? 1 : 0);
   const out = new Map<string, ProjectSecretEntry>();
   for (const entry of [...entries].sort(byRankThenAge)) {
-    if (entry.projectScope !== null && !scopes.has(entry.projectScope)) continue;
+    if (entry.projectScope !== null && !tierOf.has(entry.projectScope)) continue;
     out.set(entry.name, entry);
   }
   return out;

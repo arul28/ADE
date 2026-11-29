@@ -49,7 +49,7 @@ import {
   NewSecretDialog,
   ResetPasswordsDialog,
 } from "./PasswordDialogs";
-import { errorText, groupScope, loginHint, personCheckDeclined, plural, projectForScope, scopeLabel } from "./passwordsFormat";
+import { errorText, groupScope, loginHint, personCheckDeclined, plural, projectForScope, scopeLabel, secretCopiesToDelete } from "./passwordsFormat";
 import { subscribeLaneEnvImport, takeLaneEnvImport, type LaneEnvImportRequest } from "./laneEnvImport";
 import "./passwords.css";
 import { BRAND } from "../../../../shared/brand";
@@ -330,19 +330,7 @@ function PasswordsSectionBody() {
       destructive: true,
     });
     if (!confirmed) return;
-    // A project's group holds its repository's earlier addresses too. The
-    // same name in the same place under another of them is a copy of this
-    // secret that would come back once this one is gone: it goes too,
-    // oldest first, so a delete that stops partway never revives an older value.
-    const copies = item.kind === "secret" && item.projectScope !== null
-      ? secrets
-        .filter((secret) => secret.id === item.id || (
-          secret.title === item.title
-          && secret.deviceOnly === item.deviceOnly
-          && secret.projectScope !== null
-          && groupScope(secret.projectScope, projects) === groupScope(item.projectScope, projects)))
-        .sort((a, b) => (a.updatedAt < b.updatedAt ? -1 : a.updatedAt > b.updatedAt ? 1 : 0))
-      : [item];
+    const copies = secretCopiesToDelete(item, secrets, projects);
     try {
       for (const copy of copies) await window.ade.passwords.remove({ id: copy.id });
       showToast({ tone: "success", title: `Deleted ${item.title}` });
