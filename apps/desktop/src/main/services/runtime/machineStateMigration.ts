@@ -4,7 +4,7 @@ import path from "node:path";
 import type { MachineAdeLayout } from "../../../../../ade-cli/src/services/projects/machineLayout";
 import { ProjectRegistry, type ProjectRegistry as ProjectRegistryType } from "../../../../../ade-cli/src/services/projects/projectRegistry";
 import type { RecentProject } from "../state/globalState";
-import { resolveDefaultAdeHome, resolveProjectAdeDir } from "../../../shared/adeDirNames";
+import { defaultHomeSpellings, resolveDefaultAdeHome, resolveProjectAdeDir } from "../../../shared/adeDirNames";
 
 export const MACHINE_STATE_MIGRATION_MARKER = ".migrated-v2";
 
@@ -37,7 +37,7 @@ function buildMachineLayout(adeDir: string): MachineAdeLayout {
 
 function stableLayoutForChannelHome(layout: MachineAdeLayout): MachineAdeLayout | null {
   const homeName = path.basename(layout.adeDir);
-  if (homeName !== ".ade-alpha" && homeName !== ".daex-alpha") return null;
+  if (!defaultHomeSpellings("alpha", path.dirname(layout.adeDir)).some((home) => path.basename(home) === homeName)) return null;
   const stableAdeDir = resolveDefaultAdeHome(null, path.dirname(layout.adeDir));
   if (path.resolve(stableAdeDir) === path.resolve(layout.adeDir)) return null;
   return buildMachineLayout(stableAdeDir);

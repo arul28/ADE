@@ -308,7 +308,7 @@ export function createThreadOpener(ctx: ThreadOpenerContext) {
       const needing = Object.values(source).filter(isRemoteWithHeaders).length;
       if (resolved.missing.length >= needing) {
         logger(
-          `ade sdk: thread "${key}" did not re-send its MCP servers: the mcpHeaders callback supplied no header ` +
+          `daex sdk: thread "${key}" did not re-send its MCP servers: the mcpHeaders callback supplied no header ` +
             `values for ${resolved.missing.map((entry) => entry.server).join(", ")}, and re-sending would replace ` +
             `the session's current credentials with none`,
         );
@@ -319,14 +319,14 @@ export function createThreadOpener(ctx: ThreadOpenerContext) {
     if (warning) logger(warning);
     if (!ctx.runtime.updateMcpServers()) {
       logger(
-        `ade sdk: thread "${key}" could not refresh its MCP servers: this runtime does not advertise ` +
+        `daex sdk: thread "${key}" could not refresh its MCP servers: this runtime does not advertise ` +
           `capabilities.personalChats.updateMcpServers, so it keeps the servers it already has`,
       );
       return null;
     }
     if (hasMcpToolFilters(resolved.servers) && !ctx.runtime.mcpToolFilters()) {
       logger(
-        `ade sdk: thread "${key}" could not refresh its MCP servers: they carry allowedTools / disallowedTools ` +
+        `daex sdk: thread "${key}" could not refresh its MCP servers: they carry allowedTools / disallowedTools ` +
           `and this runtime does not advertise capabilities.personalChats.mcpToolFilters, so it would drop them`,
       );
       return null;
@@ -355,7 +355,7 @@ export function createThreadOpener(ctx: ThreadOpenerContext) {
     const budget = validateThreadBudget(record.budget ?? opts.budget);
     if (!record.budget && budget) await persistThread(key)({ budget });
     else if (record.budget && opts.budget && !sameJson(record.budget, opts.budget)) {
-      logger(`ade sdk: thread "${key}" ignored a different budget on resume; the stored budget remains in force`);
+      logger(`daex sdk: thread "${key}" ignored a different budget on resume; the stored budget remains in force`);
     }
     await pushResolvedSecret(summary.sessionId, record.provider || summary.provider, record.credentialId);
     await persistThread(key)({ title: summary.title ?? record.title ?? null });
@@ -489,7 +489,7 @@ export function createThreadOpener(ctx: ThreadOpenerContext) {
         recordError("getSummary", error);
       }
       if (summary?.sessionId) return resumeThread(key, record, summary, opts, { supplied, stored });
-      logger(`ade sdk: thread "${key}" pointed at a session the runtime no longer has; creating a new one`);
+      logger(`daex sdk: thread "${key}" pointed at a session the runtime no longer has; creating a new one`);
       // The record stays until the create below succeeds and `store.put`
       // replaces it: a create that fails must not lose the key's
       // configuration, or the next open would rebuild it from whatever the
@@ -537,7 +537,7 @@ export function createThreadOpener(ctx: ThreadOpenerContext) {
       const value = stored ?? requested;
       if (value === undefined || !providerCapabilities || supported(value)) return value;
       if (stored === undefined) throw new DaexError("invalid_option", refusal(value));
-      logger(`ade sdk: thread "${key}" dropped a stored setting its provider no longer supports: ${refusal(value)}`);
+      logger(`daex sdk: thread "${key}" dropped a stored setting its provider no longer supports: ${refusal(value)}`);
       return undefined;
     };
     const permissionMode = fits(

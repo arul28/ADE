@@ -1,5 +1,5 @@
 import path from "node:path";
-import { resolveProjectAdeDir } from "./adeDirNames";
+import { ADE_DIR_NAME, LEGACY_ADE_DIR_NAME, resolveProjectAdeDir, withCurrentAdeDirName } from "./adeDirNames";
 import { resolveAdeRuntimeIpcPath } from "./adeRuntimeIpc";
 
 export type AdePathEntryDefinition = {
@@ -187,4 +187,45 @@ export function buildAdeGitignore(): string {
     "!project-icons/**",
     "",
   ].join("\n");
+}
+
+/**
+ * Runtime state under a project's data folder that the Files view, file
+ * search and file watchers never touch: databases, sockets, secrets, caches,
+ * transcripts, lanes. Relative to the project root, `/`-separated, in the
+ * `.daex/` spelling; `isVolatileAdeRuntimePath` also matches `.ade/`
+ * (DAEX-TRACKED-ADE). The watcher also skips its noisier folders.
+ */
+const VOLATILE_ADE_DIRS = ["artifacts", "cache", "secrets", "transcripts", "worktrees"] as const;
+const WATCHER_VOLATILE_ADE_DIRS = [...VOLATILE_ADE_DIRS, "agent-configs", "logs", "tmp", "runtime"] as const;
+const VOLATILE_ADE_FILES = ["ade.db", "ade.db-shm", "ade.db-wal", "ade.sock", "local.secret.yaml"] as const;
+
+export type VolatileAdePathScope = "files" | "watcher";
+
+/** The volatile folders and files, relative to the project root, under both data folder names (for git pathspecs). */
+export function volatileAdeRuntimePaths(scope: VolatileAdePathScope = "files"): { dirs: string[]; files: string[] } {
+  const dirs = scope === "watcher" ? WATCHER_VOLATILE_ADE_DIRS : VOLATILE_ADE_DIRS;
+  const names = [ADE_DIR_NAME, LEGACY_ADE_DIR_NAME];
+  return {
+    dirs: names.flatMap((name) => dirs.map((dir) => `${name}/${dir}`)),
+    files: names.flatMap((name) => VOLATILE_ADE_FILES.map((file) => `${name}/${file}`)),
+  };
+}
+
+/**
+ * Whether a project-relative path (`/`-separated) is one of those runtime
+ * paths, under either data folder name. `scope: "watcher"` adds the watcher's
+ * noisy folders and every `ade.db-*` file, and leaves `local.secret.yaml`
+ * watchable (its edits reload config).
+ */
+export function isVolatileAdeRuntimePath(relPath: string, scope: VolatileAdePathScope = "files"): boolean {
+  const canonical = withCurrentAdeDirName(relPath);
+  const prefix = `${ADE_DIR_NAME}/`;
+  if (!canonical.startsWith(prefix)) return false;
+  const inner = canonical.slice(prefix.length);
+  const first = inner.split("/")[0] ?? "";
+  const dirs: readonly string[] = scope === "watcher" ? WATCHER_VOLATILE_ADE_DIRS : VOLATILE_ADE_DIRS;
+  if (dirs.includes(first)) return true;
+  if (scope === "watcher") return inner === "ade.db" || inner === "ade.sock" || inner.startsWith("ade.db-");
+  return (VOLATILE_ADE_FILES as readonly string[]).includes(inner);
 }

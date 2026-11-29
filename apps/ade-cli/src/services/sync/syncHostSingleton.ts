@@ -18,7 +18,7 @@ import { markExpected } from "../../../../desktop/src/shared/expectedError";
 import { BRAND } from "../../../../desktop/src/shared/brand";
 import { ADE_CLI_COMMAND_NAMES, ADE_CLI_NAME_SOURCE } from "../../../../desktop/src/shared/cliCommandNames";
 import { PRODUCT_NAME_PATTERN } from "../../../../desktop/src/shared/brandNames";
-import { ADE_ALPHA_HOME_NAME, ADE_DIR_NAME, LEGACY_ADE_ALPHA_HOME_NAME, LEGACY_ADE_DIR_NAME } from "../../../../desktop/src/shared/adeDirNames";
+import { isSameHomeAcrossRename } from "../../../../desktop/src/shared/adeDirNames";
 const LOCK_VERSION = 1;
 
 export type SyncHostSingletonOwner = {
@@ -1034,20 +1034,6 @@ export function assertNoSyncHostSingletonConflict(deps: SyncHostSingletonDeps = 
  * may stop a runtime, so a false "different channel" hides the Fix button.
  * Never lowercase unconditionally: that would make two real Linux homes equal.
  */
-function adeHomeComparisonKey(value: string, platform: NodeJS.Platform = process.platform): string {
-  const resolved = path.resolve(value);
-  // DAEX-WINDOW: `~/.daex` and `~/.ade` (its link, or the home before it
-  // moved) are one home, so an owner recorded under either name is this
-  // channel's. Alpha stays apart. Drop the fold when the window ends.
-  const base = path.basename(resolved);
-  const folded = base === ADE_DIR_NAME
-    ? path.join(path.dirname(resolved), LEGACY_ADE_DIR_NAME)
-    : base === ADE_ALPHA_HOME_NAME
-      ? path.join(path.dirname(resolved), LEGACY_ADE_ALPHA_HOME_NAME)
-      : resolved;
-  return platform === "win32" || platform === "darwin" ? folded.toLowerCase() : folded;
-}
-
 export function isSameChannelSyncHostOwner(
   owner: SyncHostSingletonOwner,
   env: NodeJS.ProcessEnv = process.env,
@@ -1056,7 +1042,8 @@ export function isSameChannelSyncHostOwner(
   const currentChannel = liveChannelFromEnv(env.ADE_PACKAGE_CHANNEL);
   const currentAdeHome = env.ADE_HOME?.trim() || adeHomeForChannel(currentChannel);
   if (owner.adeHome) {
-    return adeHomeComparisonKey(owner.adeHome) === adeHomeComparisonKey(currentAdeHome);
+    // The same default home under its old or new name counts (DAEX-WINDOW).
+    return isSameHomeAcrossRename(owner.adeHome, currentAdeHome);
   }
   const currentServiceName = env.ADE_RUNTIME_SERVICE_NAME?.trim()
     || (currentChannel ? `com.ade.runtime.${currentChannel}` : "com.ade.runtime");

@@ -346,6 +346,7 @@ import {
 } from "./services/projects/machineLayout";
 import { migrateProjectAdeDirAtOpen } from "./services/projects/adeDirMigrationGuards";
 import { repointMovedDataFolders } from "./services/projects/dataFolderRepoint";
+import { captureProblem } from "../../desktop/src/shared/sentry/capture";
 import { resolveDefaultAdeHome, resolveProjectAdeDir } from "../../desktop/src/shared/adeDirNames";
 import { redactSecrets, sha256Hex } from "../../desktop/src/main/services/shared/utils";
 import { cloudChatStoppedForRest, createCloudChatUploader } from "./services/cloudChats/cloudChatUploader";
@@ -1207,13 +1208,26 @@ export async function createAdeRuntime(args: {
   // DAEX-WINDOW: `.ade` becomes `.daex` here, before anything below opens a
   // file in it, unless a brain on another home has the project open. An
   // embedded runtime is a guest and never moves the host's folders.
-  const dataFolderMigration = embeddedRuntime
-    ? null
-    : await migrateProjectAdeDirAtOpen({ projectRoot, ownHome: resolveMachineAdeDir() }).catch((error: unknown) => ({
-        action: "kept-legacy" as const,
-        reason: "rename-failed" as const,
-        error: error instanceof Error ? error.message : String(error),
-      }));
+  // The project's log file lives in the folder that may move, so lines are
+  // kept until the logger below opens; problems go to an error report now.
+  const migrationLines: Array<{ level: "info" | "warn" | "error"; event: string; data: Record<string, unknown> }> = [];
+  const migrationLogger = {
+    info: (event: string, data: Record<string, unknown>) => migrationLines.push({ level: "info", event, data }),
+    warn: (event: string, data: Record<string, unknown>) => migrationLines.push({ level: "warn", event, data }),
+    error: (event: string, data: Record<string, unknown>) => {
+      migrationLines.push({ level: "error", event, data });
+      captureProblem(event, { extra: { projectRoot, ...data }, tags: { component: "daex_dir_migration" } });
+    },
+  };
+  let dataFolderMigration: Awaited<ReturnType<typeof migrateProjectAdeDirAtOpen>> = null;
+  if (!embeddedRuntime) {
+    try {
+      dataFolderMigration = await migrateProjectAdeDirAtOpen({ projectRoot, ownHome: resolveMachineAdeDir(), logger: migrationLogger });
+    } catch (error) {
+      // A thrown error is a defect in the move itself, not a refused rename.
+      migrationLogger.error("daex_dir.migration_threw", { error: error instanceof Error ? error.message : String(error) });
+    }
+  }
   assertLocalProjectDataAvailable(projectRoot);
   const projectAdeDir = resolveProjectAdeDir(projectRoot);
   const hadAdeDb = fs.existsSync(path.join(projectAdeDir, "ade.db"));
@@ -1245,6 +1259,7 @@ export async function createAdeRuntime(args: {
   if (dataFolderMigration && dataFolderMigration.action !== "fresh" && dataFolderMigration.action !== "current") {
     logger.info("runtime.daex_dir_migration", { projectRoot, ...dataFolderMigration });
   }
+  for (const entry of migrationLines) logger[entry.level](entry.event, { projectRoot, ...entry.data });
   if (!embeddedRuntime) removeAdeCodeLeftovers(projectRoot, logger);
   // On an ADE Cloud computer the guard follows the computer's own small,
   // growing disk and names it in its refusal (`cloudDiskGuard.ts`).

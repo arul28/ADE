@@ -454,8 +454,8 @@ printf '  Installing DAEX to %s\n\n' "$ade_home" >&2
 # The checksums first: they name the assets this release published. Releases
 # publish the runtime as daex-<target>; one published before the DAEX names has
 # only ade-<target> (a --version install of an older release).
-# DAEX-WINDOW: releases publish both names. When the window ends, keep the
-# ade-* branch only while --version installs of older releases matter.
+# DAEX-OLD-RELEASES: keep the ade-* branch while --version installs of releases
+# from before the rename are supported; not a window-end deletion.
 if ! download "$(asset_url "SHA256SUMS")" "$tmp_dir/SHA256SUMS"; then
   [ "$version" = "latest" ] && die "could not download the DAEX runtime."
   die "could not download DAEX $version. Check that it is a published release: https://github.com/$repo/releases"

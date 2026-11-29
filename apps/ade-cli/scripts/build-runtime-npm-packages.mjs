@@ -109,8 +109,8 @@ export function runtimeAssetNames(target) {
  * The same assets under the names releases published before the DAEX names.
  * A recovery run (`workflow_dispatch`) for such a release has only these.
  *
- * DAEX-WINDOW: releases publish both names during the window. Keep this only
- * while older releases may still be repackaged.
+ * DAEX-OLD-RELEASES: keep while a release from before the rename may still be
+ * repackaged; not a window-end deletion.
  */
 export function legacyRuntimeAssetNames(target) {
   return assetNamesWithPrefix("ade", target);

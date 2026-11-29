@@ -224,26 +224,31 @@ function scrubAdeExcludeRule(projectRoot: string): AdeSyncAction | null {
  * folder in use (`.daex/`, or `.ade/` until it moves) goes in the local
  * exclude file, never the committed `.gitignore`.
  */
-function ensureAdeLocalExcludeRule(projectRoot: string, adeDir: string): AdeSyncAction | null {
+/**
+ * Appends to the checkout's `.git/info/exclude` each rule `missing` returns
+ * for its current lines. False when there is no git dir or nothing to add.
+ */
+function appendExcludeLines(projectRoot: string, missing: (lines: string[]) => string[]): boolean {
   const excludePath = resolveGitInfoExcludePath(projectRoot);
-  if (!excludePath) return null;
+  if (!excludePath) return false;
   const raw = fs.existsSync(excludePath) ? fs.readFileSync(excludePath, "utf8") : "";
-  const lines = raw.split(/\r?\n/);
-  const name = path.basename(adeDir);
-  const missing: string[] = [];
-  if (!lines.some((line) => isDataFolderIgnoreRule(line, name))) missing.push(`${name}/`);
-  if (!lines.some((line) => line.trim() === LEGACY_LINK_EXCLUDE_RULE) && isLegacyAdeLink(projectRoot)) {
-    missing.push(LEGACY_LINK_EXCLUDE_RULE);
-  }
-  if (missing.length === 0) return null;
+  const additions = missing(raw.split(/\r?\n/));
+  if (additions.length === 0) return false;
   fs.mkdirSync(path.dirname(excludePath), { recursive: true });
   const separator = raw.length > 0 && !raw.endsWith("\n") ? "\n" : "";
-  fs.writeFileSync(excludePath, `${raw}${separator}${missing.join("\n")}\n`, "utf8");
-  return {
-    kind: "reconcile",
-    relativePath: ".git/info/exclude",
-    detail: `Ignored local-only ${BRAND.NAME} runtime state.`,
-  };
+  fs.writeFileSync(excludePath, `${raw}${separator}${additions.join("\n")}\n`, "utf8");
+  return true;
+}
+
+function ensureAdeLocalExcludeRule(projectRoot: string, adeDir: string): AdeSyncAction | null {
+  const name = path.basename(adeDir);
+  const added = appendExcludeLines(projectRoot, (lines) => [
+    ...(lines.some((line) => isDataFolderIgnoreRule(line, name)) ? [] : [`${name}/`]),
+    ...(!lines.some((line) => line.trim() === LEGACY_LINK_EXCLUDE_RULE) && isLegacyAdeLink(projectRoot) ? [LEGACY_LINK_EXCLUDE_RULE] : []),
+  ]);
+  return added
+    ? { kind: "reconcile", relativePath: ".git/info/exclude", detail: `Ignored local-only ${BRAND.NAME} runtime state.` }
+    : null;
 }
 
 /**
@@ -253,14 +258,11 @@ function ensureAdeLocalExcludeRule(projectRoot: string, adeDir: string): AdeSync
  */
 function ensureLegacyLinkExcludeRule(projectRoot: string): AdeSyncAction | null {
   if (!isLegacyAdeLink(projectRoot)) return null;
-  const excludePath = resolveGitInfoExcludePath(projectRoot);
-  if (!excludePath) return null;
-  const raw = fs.existsSync(excludePath) ? fs.readFileSync(excludePath, "utf8") : "";
-  if (raw.split(/\r?\n/).some((line) => line.trim() === LEGACY_LINK_EXCLUDE_RULE)) return null;
-  fs.mkdirSync(path.dirname(excludePath), { recursive: true });
-  const separator = raw.length > 0 && !raw.endsWith("\n") ? "\n" : "";
-  fs.writeFileSync(excludePath, `${raw}${separator}${LEGACY_LINK_EXCLUDE_RULE}\n`, "utf8");
-  return { kind: "reconcile", relativePath: ".git/info/exclude", detail: `Ignored the ${LEGACY_ADE_DIR_NAME} link to ${ADE_DIR_NAME}.` };
+  const added = appendExcludeLines(projectRoot, (lines) =>
+    lines.some((line) => line.trim() === LEGACY_LINK_EXCLUDE_RULE) ? [] : [LEGACY_LINK_EXCLUDE_RULE]);
+  return added
+    ? { kind: "reconcile", relativePath: ".git/info/exclude", detail: `Ignored the ${LEGACY_ADE_DIR_NAME} link to ${ADE_DIR_NAME}.` }
+    : null;
 }
 
 function scrubAdeRootGitignoreRule(projectRoot: string): AdeSyncAction | null {

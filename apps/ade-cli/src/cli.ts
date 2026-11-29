@@ -161,7 +161,7 @@ import { settingAgentAccess } from "../../desktop/src/shared/settingsAgentAccess
 import { setAdeCloudSkillVisible, setAgentSkillAccessRefresh } from "../../desktop/src/shared/agentSkillRoots";
 import { cloudAccessKey, rememberedCloudAccess, useCloudAccessMemory } from "../../desktop/src/main/services/adeCloud/cloudAccessMemory";
 import { OPEN_PLACES } from "../../desktop/src/shared/openPlaces";
-import { captureError, flushSentry } from "../../desktop/src/shared/sentry/capture";
+import { captureError, captureProblem, flushSentry } from "../../desktop/src/shared/sentry/capture";
 import { canonicalGitOriginUrl } from "../../desktop/src/main/services/github/githubSshAlias";
 import { isMachineScopedAdeAction } from "../../desktop/src/main/services/adeActions/actionPolicy";
 import { parseGithubRemoteUrl } from "../../desktop/src/shared/githubRemote";
@@ -839,7 +839,7 @@ import { createHelpCatalog, filterHelpTextForScope } from "./help/catalog";
 import { remoteCommandAvailability } from "./services/remoteMcp/remoteMcpCommandPolicy";
 import { isSyntheticCallerId, syntheticCallerId } from "../../desktop/src/shared/syntheticCallerId";
 import { formatProofDuration, hasDrawerOwner, proofIdleCutLabel } from "../../desktop/src/shared/proofProvenance";
-import { ADE_DIR_NAMES, resolveProjectAdeDir } from "../../desktop/src/shared/adeDirNames";
+import { ADE_DIR_NAMES, hasAdeDirIn, resolveLaneAdeDir, resolveProjectAdeDir } from "../../desktop/src/shared/adeDirNames";
 
 /** The catalogue's names for the `mcp servers` help, wrapped to fit the terminal's usual width. */
 function catalogueNameLines(): string {
@@ -25571,7 +25571,7 @@ function findProjectRoots(startDir: string): {
   let cursor = canonicalStart;
   while (true) {
     // A repo under a Windows profile from WSL must not resolve to the profile.
-    if (ADE_DIR_NAMES.some((name) => fs.existsSync(path.join(cursor, name))) && !isOtherAdeInstallHome(cursor)) {
+    if (hasAdeDirIn(cursor) && !isOtherAdeInstallHome(cursor)) {
       return { projectRoot: cursor, workspaceRoot: cursor };
     }
     const parent = path.dirname(cursor);
@@ -27130,7 +27130,7 @@ function discoverHeadlessWorktreeSocketPaths(projectRoot: string): string[] {
       continue;
     }
     if (!stat.isDirectory()) continue;
-    const worktreeAdeDir = path.join(worktreePath, ".ade");
+    const worktreeAdeDir = resolveLaneAdeDir(worktreePath);
     try {
       fs.mkdirSync(worktreeAdeDir, { recursive: true });
     } catch {
@@ -30502,7 +30502,19 @@ async function runServe(
   // and only while no brain runs on it; otherwise the next start tries again.
   if (!embedded) {
     const { migrateMachineHomeAtStart } = await import("./services/projects/adeDirMigrationGuards");
-    const homeMigration = await migrateMachineHomeAtStart().catch((error: unknown) => {
+    // The brain's log file lives in the home that may move, so it is not open
+    // yet: lines go to the service output, and problems to an error report.
+    const line = (level: string, event: string, data: Record<string, unknown>) =>
+      process.stderr.write(`${BRAND.NAME}: ${level} ${event} ${JSON.stringify(data)}\n`);
+    const migrationLogger = {
+      info: (event: string, data: Record<string, unknown>) => line("info", event, data),
+      warn: (event: string, data: Record<string, unknown>) => line("warn", event, data),
+      error: (event: string, data: Record<string, unknown>) => {
+        line("error", event, data);
+        captureProblem(event, { extra: data, tags: { component: "daex_dir_migration" } });
+      },
+    };
+    const homeMigration = await migrateMachineHomeAtStart({ logger: migrationLogger }).catch((error: unknown) => {
       process.stderr.write(`${BRAND.NAME}: couldn't check the data folder's new name: ${error instanceof Error ? error.message : String(error)}
 `);
       return null;
@@ -44895,7 +44907,7 @@ async function runParsedCli(
       const { projectRoot } = resolveRoots(parsed.options);
       const built = buildCliDiagnosticReport({
         surface: "cli",
-        projectRoot: ADE_DIR_NAMES.some((name) => fs.existsSync(path.join(projectRoot, name))) ? projectRoot : null,
+        projectRoot: hasAdeDirIn(projectRoot) ? projectRoot : null,
         cliVersion: VERSION,
       });
       // Saved BEFORE the upload is attempted, so the path printed under a
@@ -44942,7 +44954,7 @@ async function runParsedCli(
         { agent: plan.agent, provider: plan.provider },
         {
           cliVersion: VERSION,
-          projectRoot: ADE_DIR_NAMES.some((name) => fs.existsSync(path.join(projectRoot, name))) ? projectRoot : null,
+          projectRoot: hasAdeDirIn(projectRoot) ? projectRoot : null,
           // The same probe `ade doctor` runs. It may fail outright — that is the
           // machine this command exists for — and `runTriageCommand` records the
           // failure in the context file instead of taking the handoff down.

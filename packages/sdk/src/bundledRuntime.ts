@@ -72,9 +72,9 @@ export function bundledRuntimePackageName(target: string): string {
  * Found when no `@daex-dev` package is installed, so an app that still lists
  * `@ade-dev/runtime` keeps working.
  *
- * DAEX-WINDOW: the `@ade-dev/runtime*` packages are deprecated once the first
- * `@daex-dev/runtime*` release exists. Drop this fallback in the next major
- * SDK version, not with the window: it reads what is already installed.
+ * DAEX-OLD-RELEASES: the `@ade-dev/runtime*` packages are deprecated once the
+ * first `@daex-dev/runtime*` release exists. Drop this fallback in the next
+ * major SDK version, not with the window: it reads what is already installed.
  */
 function legacyBundledRuntimePackageName(target: string): string {
   return `@ade-dev/runtime-${target}`;

@@ -8,7 +8,7 @@ import {
 } from "../../../shared/types/recovery";
 import { readValidJson, writeFileAtomic } from "../state/durableFile";
 import { BRAND } from "../../../shared/brand";
-import { resolveDefaultAdeHome } from "../../../shared/adeDirNames";
+import { resolveDefaultAdeHome, resolveProjectAdeDir } from "../../../shared/adeDirNames";
 
 const MESSAGE_MAX_BYTES = 2 * 1024;
 const DETAIL_MAX_BYTES = 8 * 1024;
@@ -42,7 +42,7 @@ export function lastFailurePathForMachine(env: NodeJS.ProcessEnv = process.env):
 }
 
 export function lastFailurePathForProject(projectRoot: string): string {
-  return path.join(path.resolve(projectRoot), ".ade", "runtime", LAST_FAILURE_FILE_NAME);
+  return path.join(resolveProjectAdeDir(path.resolve(projectRoot)), "runtime", LAST_FAILURE_FILE_NAME);
 }
 
 function pathForTarget(target: LastFailureTarget): string {

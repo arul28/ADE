@@ -65,9 +65,10 @@ export const APP_TARGETS: Readonly<Record<string, AppTarget>> = Object.freeze({
  * Standalone brain binaries, keyed by the `<target>` in /download/brain/<target>.
  * `legacyAsset` is the same binary under the name releases used before DAEX.
  *
- * DAEX-WINDOW: releases publish both names during the window. When it ends,
+ * DAEX-OLD-RELEASES: `legacyAsset` serves releases from before the rename that
+ * publish only the old name. Once no supported release lacks the new name,
  * serve `asset` as a stable-named redirect (resolveStableRedirect) and drop
- * `legacyAsset` and resolveBrainRedirect.
+ * `legacyAsset` and resolveBrainRedirect; not a window-end deletion.
  */
 export const BRAIN_TARGETS: Readonly<
   Record<string, { asset: string; legacyAsset: string; platform: string; arch: string }>

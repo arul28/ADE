@@ -451,8 +451,8 @@ try {
   # The checksums first: they name the assets this release published.
   # Releases publish the runtime as daex-<target>; one published before the
   # DAEX names has only ade-<target> (a -Version install of an older release).
-  # DAEX-WINDOW: releases publish both names. When the window ends, keep the
-  # ade-* branch only while -Version installs of older releases matter.
+  # DAEX-OLD-RELEASES: keep the ade-* branch while -Version installs of
+  # releases from before the rename are supported; not a window-end deletion.
   Download-Asset "SHA256SUMS" $checksumManifest
   $assetBase = "daex-$target"
   if (-not (Test-ChecksumListed $checksumManifest "$assetBase.exe") -and (Test-ChecksumListed $checksumManifest "ade-$target.exe")) {

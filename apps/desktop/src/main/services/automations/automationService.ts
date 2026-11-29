@@ -105,7 +105,7 @@ import { isMovedAwayChatError } from "../../../shared/crossMachineMoveLock";
 import { CROSS_MACHINE_CALLER_FIELDS } from "../../../shared/crossMachineHandoff";
 import { BRAND } from "../../../shared/brand";
 import { ADE_CLI_COMMAND_NAMES } from "../../../shared/cliCommandNames";
-import { isUnderAdeDirRelative } from "../../../shared/adeDirNames";
+import { ADE_DIR_NAME_PATTERN, isUnderAdeDirRelative } from "../../../shared/adeDirNames";
 
 const execFileAsync = promisify(execFile);
 
@@ -5429,7 +5429,7 @@ export function createAutomationService({
         ignored: [
           /(^|[/\\])\.git($|[/\\])/,
           /(^|[/\\])node_modules($|[/\\])/,
-          /(^|[/\\])\.(?:daex|ade)($|[/\\])/,
+          new RegExp(String.raw`(^|[/\\])${ADE_DIR_NAME_PATTERN}($|[/\\])`),
         ],
       });
       const onFileEvent = (kind: "add" | "change" | "unlink" | "addDir" | "unlinkDir", absPath: string) => {

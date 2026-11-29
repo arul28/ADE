@@ -401,7 +401,10 @@ function normalizeRemoteRuntimeChannel(value: unknown): RemoteRuntimeChannel {
 
 export function resolveRemoteRuntimeLayout(env: NodeJS.ProcessEnv = process.env): RemoteRuntimeLayout {
   const channel = normalizeRemoteRuntimeChannel(env.ADE_PACKAGE_CHANNEL);
-  // Beta is an update track of the normal install and lives in ~/.ade.
+  // Beta is an update track of the normal install and lives in the Stable home.
+  // DAEX-WINDOW: the old home name, because the remote machine may run a
+  // runtime from before the folder rename; on a new one it is the link to
+  // `~/.daex`. Switch to `.daex` / `.daex-alpha` when the window ends.
   const homeDirName = channel === "alpha" ? ".ade-alpha" : ".ade";
   const homeDirExpr = `$HOME/${homeDirName}`;
   const binDirExpr = `${homeDirExpr}/bin`;

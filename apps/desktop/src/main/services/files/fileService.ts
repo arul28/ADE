@@ -55,7 +55,8 @@ import { nonAsarFs } from "../shared/nonAsarFs";
 import { removeTreeOffProcess } from "../shared/removeTreeOffProcess";
 import { AdeExpectedError, markExpected } from "../../../shared/expectedError";
 import { BRAND } from "../../../shared/brand";
-import { isAdeDirName, isUnderAdeDirRelative, withCurrentAdeDirName } from "../../../shared/adeDirNames";
+import { isAdeDirName, isUnderAdeDirRelative } from "../../../shared/adeDirNames";
+import { isVolatileAdeRuntimePath } from "../../../shared/adeLayout";
 export { createExternalFilesWorkspaceRegistry, type ExternalFilesWorkspaceRegistry } from "./externalFilesWorkspaceRegistry";
 
 export type FileServiceLaneAdapter = Pick<
@@ -78,22 +79,6 @@ const GIT_STATUS_BACKGROUND_TIMEOUT_MS = 2_000;
 const GIT_STATUS_FOREGROUND_TIMEOUT_MS = 10_000;
 const PAGED_DIRECTORY_ENTRIES_CACHE_TTL_MS = 2_000;
 const PAGED_DIRECTORY_ENTRIES_CACHE_MAX = 32;
-// Written for `.daex/`; a path through `.ade` (the link, or a folder that has
-// not moved) is matched after `withCurrentAdeDirName`.
-const VOLATILE_ADE_PREFIXES = [
-  ".daex/artifacts/",
-  ".daex/cache/",
-  ".daex/secrets/",
-  ".daex/transcripts/",
-  ".daex/worktrees/",
-];
-const VOLATILE_ADE_FILES = new Set([
-  ".daex/ade.db",
-  ".daex/ade.db-shm",
-  ".daex/ade.db-wal",
-  ".daex/ade.sock",
-  ".daex/local.secret.yaml",
-]);
 const TEXT_EXTENSIONS = new Set([
   ".bash",
   ".c",
@@ -340,11 +325,6 @@ function isAlwaysIgnoredPath(normalized: string): boolean {
   );
 }
 
-function isVolatileAdeRuntimePath(rawNormalized: string): boolean {
-  const normalized = withCurrentAdeDirName(rawNormalized);
-  return VOLATILE_ADE_FILES.has(normalized)
-    || VOLATILE_ADE_PREFIXES.some((prefix) => normalized === prefix.slice(0, -1) || normalized.startsWith(prefix));
-}
 
 /**
  * Largest prefix length of `buf` that ends on a complete UTF-8 sequence, so a

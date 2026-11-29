@@ -28,6 +28,7 @@ import {
   type SyncHostSingletonOwner,
 } from "./syncHostSingleton";
 import { BRAND } from "../../../../desktop/src/shared/brand";
+import { ADE_DIR_NAME_PATTERN } from "../../../../desktop/src/shared/adeDirNames";
 
 export type SyncHostRecoveryDeps = {
   /**
@@ -106,7 +107,7 @@ export function classifySyncHostOwnerKind(owner: SyncHostSingletonOwner): SyncHo
   const command = raw.replace(/"/g, " ").replace(/\\/g, "/");
   if (
     /ade-cli\/(?:dist\/)?cli\.cjs\s+serve(?:\s|$)/i.test(command)
-    || /\.(?:daex|ade)\/worktrees/i.test(command)
+    || new RegExp(String.raw`${ADE_DIR_NAME_PATTERN}\/worktrees`, "i").test(command)
     || /ade-remote-sim/i.test(command)
   ) {
     return "development";

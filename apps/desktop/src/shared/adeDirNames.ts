@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { pathsEqual } from "../main/services/shared/pathCompare";
 
 /**
  * The names of DAEX's data folders: `.daex/` in each project and `~/.daex` for
@@ -16,43 +17,62 @@ import path from "node:path";
  * `.daex` and leaves `.ade` behind as a link to it, so older builds, a
  * side-by-side channel, a downgrade, open shells and paths already stored
  * (lane rows, service definitions, shims) keep working through the link.
+ *
+ * Two tags mark the old name's code:
+ * - `DAEX-WINDOW:` exists only for the one-week fallback window (the link, the
+ *   move, the repoint pass) and is deleted when it ends.
+ * - `DAEX-TRACKED-ADE:` serves projects whose repository tracks files in
+ *   `.ade/`. Those never move (`adeDirMigration.ts`, reason `tracked-files`),
+ *   so the reads and matchers that accept `.ade` stay until such projects are
+ *   moved some other way.
  */
 export const ADE_DIR_NAME = ".daex";
 /** The machine home of the Alpha channel. */
 export const ADE_ALPHA_HOME_NAME = ".daex-alpha";
 
 /**
- * DAEX-WINDOW: the folder names from before the rename. When the window ends,
- * delete these, every fallback read that uses them, and the `.ade` links
- * `adeDirMigration.ts` makes.
+ * DAEX-TRACKED-ADE: the folder names from before the rename. Projects whose
+ * repository tracks `.ade/` keep this name; homes and other projects keep it
+ * only until they move (DAEX-WINDOW).
  */
 export const LEGACY_ADE_DIR_NAME = ".ade";
-/** DAEX-WINDOW: see `LEGACY_ADE_DIR_NAME`. */
+/** DAEX-WINDOW: the Alpha home before the rename; only homes use it. */
 export const LEGACY_ADE_ALPHA_HOME_NAME = ".ade-alpha";
 
-/** Both project folder names, the current one first. */
+/** DAEX-TRACKED-ADE: both project folder names, the current one first. Every two-name matcher reads this. */
 export const ADE_DIR_NAMES: readonly string[] = [ADE_DIR_NAME, LEGACY_ADE_DIR_NAME];
 
 /**
- * A regular expression source matching either project folder name as one path
- * segment's text (`\.(?:daex|ade)`), for matchers that build their own
- * regex. DAEX-WINDOW: becomes `\.daex` when the old name is dropped.
+ * DAEX-TRACKED-ADE: a regular expression source matching either project
+ * folder name as one path segment's text (`\.(?:daex|ade)`), for matchers that
+ * build their own regex. Becomes `\.daex` when `.ade` projects are gone.
  */
 export const ADE_DIR_NAME_PATTERN = String.raw`\.(?:daex|ade)`;
+
+/** The folder names one kind of data folder has, current and legacy. */
+export function dataFolderNames(kind: "project" | "home", channel: string | null = null): { current: string; legacy: string } {
+  if (kind === "home" && channel === "alpha") return { current: ADE_ALPHA_HOME_NAME, legacy: LEGACY_ADE_ALPHA_HOME_NAME };
+  return { current: ADE_DIR_NAME, legacy: LEGACY_ADE_DIR_NAME };
+}
+
+/**
+ * DAEX-WINDOW: every spelling of a channel's default home, the current name
+ * first: `~/.daex` and `~/.ade` (Alpha: `~/.daex-alpha`, `~/.ade-alpha`).
+ */
+export function defaultHomeSpellings(channel: string | null = null, homeDir: string = os.homedir()): [string, string] {
+  const { current, legacy } = dataFolderNames("home", channel);
+  return [path.join(homeDir, current), path.join(homeDir, legacy)];
+}
 
 /** Whether `name` (one path segment) is a project data folder name, old or new. */
 export function isAdeDirName(name: string): boolean {
   const lower = name.toLowerCase();
-  return lower === ADE_DIR_NAME || lower === LEGACY_ADE_DIR_NAME;
+  return ADE_DIR_NAMES.includes(lower);
 }
 
-/** Whether `name` is any machine home folder name, old or new, any channel. */
-export function isAdeHomeDirName(name: string): boolean {
-  const lower = name.toLowerCase();
-  return lower === ADE_DIR_NAME
-    || lower === ADE_ALPHA_HOME_NAME
-    || lower === LEGACY_ADE_DIR_NAME
-    || lower === LEGACY_ADE_ALPHA_HOME_NAME;
+/** Whether `root` holds a data folder under either name. */
+export function hasAdeDirIn(root: string): boolean {
+  return ADE_DIR_NAMES.some((name) => fs.existsSync(path.join(root, name)));
 }
 
 /**
@@ -64,7 +84,7 @@ export function isUnderAdeDirRelative(relativePath: string): boolean {
   return isAdeDirName(first);
 }
 
-function lstatOrNull(target: string): fs.Stats | null {
+export function lstatOrNull(target: string): fs.Stats | null {
   try {
     return fs.lstatSync(target);
   } catch {
@@ -76,6 +96,15 @@ function lstatOrNull(target: string): fs.Stats | null {
 export function isRealDirectory(target: string): boolean {
   const stat = lstatOrNull(target);
   return Boolean(stat && stat.isDirectory() && !stat.isSymbolicLink());
+}
+
+/** Whether `linkPath` leads to the same folder as `targetPath`. */
+export function linkLeadsTo(linkPath: string, targetPath: string): boolean {
+  try {
+    return pathsEqual(fs.realpathSync.native(linkPath), fs.realpathSync.native(targetPath));
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -93,10 +122,13 @@ export function machineAdeHomeHoldsState(dir: string): boolean {
 
 /**
  * Which of `parent/<name>` and `parent/<legacyName>` is the data folder, by the
- * rule at the top of this file. One exception keeps a person's data in view:
- * when both are real folders and only the legacy one holds state (a teammate's
- * commit brought `.daex/skills` into a checkout whose state is still in
- * `.ade`), the legacy one is used. Nothing is moved or merged here.
+ * rule at the top of this file. Two exceptions:
+ * - When both are real folders and only the legacy one holds state (a
+ *   teammate's commit brought `.daex/skills` into a checkout whose state is
+ *   still in `.ade`), the legacy one is used. Nothing is moved or merged here.
+ * - A `.daex` that is a link (a repository can commit one) is used only when
+ *   it leads to the `.ade` beside it; one leading anywhere else is never
+ *   written through, and `.ade` is used instead.
  */
 export function chooseAdeDirName(
   parent: string,
@@ -109,6 +141,8 @@ export function chooseAdeDirName(
     if (isRealDirectory(legacyPath) && !holdsState(currentPath) && holdsState(legacyPath)) return names.legacy;
     return names.current;
   }
+  const current = lstatOrNull(currentPath);
+  if (current?.isSymbolicLink()) return linkLeadsTo(currentPath, legacyPath) ? names.current : names.legacy;
   const legacy = lstatOrNull(legacyPath);
   // A dangling `.ade` link (its `.daex` was deleted or trashed) leads nowhere:
   // the next folder made is `.daex`, which brings the link back to life.
@@ -118,11 +152,12 @@ export function chooseAdeDirName(
 
 /** `resolveProjectAdeDir` without the memo, for code that must see a folder that just moved or vanished. */
 export function currentProjectAdeDir(projectRoot: string): string {
-  return path.join(projectRoot, chooseAdeDirName(projectRoot, { current: ADE_DIR_NAME, legacy: LEGACY_ADE_DIR_NAME }, projectAdeDirHoldsState));
+  return path.join(projectRoot, chooseAdeDirName(projectRoot, dataFolderNames("project"), projectAdeDirHoldsState));
 }
 
 const projectDirCache = new Map<string, string>();
 const homeDirCache = new Map<string, string>();
+const forgetListeners: Array<() => void> = [];
 
 /**
  * The project's data folder (`<root>/.daex`, or `<root>/.ade` until it moves).
@@ -133,8 +168,7 @@ const homeDirCache = new Map<string, string>();
 export function resolveProjectAdeDir(projectRoot: string): string {
   const cached = projectDirCache.get(projectRoot);
   if (cached) return cached;
-  const name = chooseAdeDirName(projectRoot, { current: ADE_DIR_NAME, legacy: LEGACY_ADE_DIR_NAME }, projectAdeDirHoldsState);
-  const resolved = path.join(projectRoot, name);
+  const resolved = currentProjectAdeDir(projectRoot);
   projectDirCache.set(projectRoot, resolved);
   return resolved;
 }
@@ -145,16 +179,17 @@ export function resolveProjectAdeDir(projectRoot: string): string {
  * `resolveProjectAdeDir`. An explicit `ADE_HOME` is the caller's to honor.
  */
 export function resolveDefaultAdeHome(channel: string | null = null, homeDir: string = os.homedir()): string {
-  const alpha = channel === "alpha";
-  const key = `${alpha ? "alpha" : "stable"}\0${homeDir}`;
+  const key = `${channel === "alpha" ? "alpha" : "stable"}\0${homeDir}`;
   const cached = homeDirCache.get(key);
   if (cached) return cached;
-  const names = alpha
-    ? { current: ADE_ALPHA_HOME_NAME, legacy: LEGACY_ADE_ALPHA_HOME_NAME }
-    : { current: ADE_DIR_NAME, legacy: LEGACY_ADE_DIR_NAME };
-  const resolved = path.join(homeDir, chooseAdeDirName(homeDir, names, machineAdeHomeHoldsState));
+  const resolved = path.join(homeDir, chooseAdeDirName(homeDir, dataFolderNames("home", channel), machineAdeHomeHoldsState));
   homeDirCache.set(key, resolved);
   return resolved;
+}
+
+/** Run `listener` whenever the remembered folders are forgotten (a memo built on them). */
+export function onForgetResolvedAdeDirs(listener: () => void): void {
+  forgetListeners.push(listener);
 }
 
 /**
@@ -164,32 +199,17 @@ export function resolveDefaultAdeHome(channel: string | null = null, homeDir: st
 export function forgetResolvedAdeDirs(): void {
   projectDirCache.clear();
   homeDirCache.clear();
+  for (const listener of forgetListeners) listener();
 }
 
 /**
- * DAEX-WINDOW: a `/`-separated relative path with each `.ade` segment written
- * `.daex`, so a matcher written for `.daex/...` also covers a path through
- * the `.ade` link or a project whose folder has not moved. When the window
- * ends this returns its input; delete it and its calls.
+ * DAEX-TRACKED-ADE: a `/`-separated relative path with each `.ade` segment
+ * written `.daex`, so a matcher written for `.daex/...` also covers a path
+ * through the `.ade` link or a project still on `.ade`. Becomes the identity
+ * when `.ade` projects are gone.
  */
 export function withCurrentAdeDirName(relPath: string): string {
   return relPath.replace(/(^|\/)\.ade(?=\/|$)/gi, `$1${ADE_DIR_NAME}`);
-}
-
-/** DAEX-WINDOW: whether `<root>/.ade` is the link to `<root>/.daex` the move leaves. */
-export function legacyAdeLinkLeadsToCurrent(projectRoot: string): boolean {
-  const legacyPath = path.join(projectRoot, LEGACY_ADE_DIR_NAME);
-  const stat = lstatOrNull(legacyPath);
-  if (!stat?.isSymbolicLink()) return false;
-  try {
-    const target = fs.realpathSync.native(legacyPath);
-    const current = fs.realpathSync.native(path.join(projectRoot, ADE_DIR_NAME));
-    return process.platform === "win32" || process.platform === "darwin"
-      ? target.toLowerCase() === current.toLowerCase()
-      : target === current;
-  } catch {
-    return false;
-  }
 }
 
 /**
@@ -203,4 +223,31 @@ export function legacyAdeLinkLeadsToCurrent(projectRoot: string): boolean {
 export function pathKeyAcrossDataFolderMove(value: string): string {
   return value.replace(/(^|[\\/])\.daex(-alpha)?(?=[\\/]|$)/gi, (_match, sep: string, alpha: string | undefined) =>
     `${sep}.ade${alpha ? "-alpha" : ""}`);
+}
+
+/**
+ * DAEX-WINDOW: whether two home paths are the same default home under its
+ * old and new names (`~/.ade` and `~/.daex`, or the Alpha pair), or simply
+ * the same path. Alpha and Stable never match each other.
+ */
+export function isSameHomeAcrossRename(left: string, right: string, homeDir: string = os.homedir()): boolean {
+  if (pathsEqual(left, right)) return true;
+  for (const channel of [null, "alpha"] as const) {
+    const spellings = defaultHomeSpellings(channel, homeDir);
+    if (spellings.some((spelling) => pathsEqual(spelling, left)) && spellings.some((spelling) => pathsEqual(spelling, right))) return true;
+  }
+  return false;
+}
+
+
+/**
+ * DAEX-TRACKED-ADE: the data folder inside a lane's own checkout (caches,
+ * scratch files a lane writes for itself). A lane uses the folder it already
+ * has; one with none uses `.ade`, which every project's ignore rules cover
+ * (the repository's own `.ade/.gitignore`, `.ade/` in the local exclude, or
+ * the `/[.]ade` rule a moved project's exclude gets), so a lane never shows
+ * an untracked `.daex/` as unsaved work.
+ */
+export function resolveLaneAdeDir(laneRoot: string): string {
+  return path.join(laneRoot, isRealDirectory(path.join(laneRoot, ADE_DIR_NAME)) ? ADE_DIR_NAME : LEGACY_ADE_DIR_NAME);
 }

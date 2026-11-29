@@ -56,8 +56,10 @@ function homePath(env: NodeJS.ProcessEnv): string | null {
  * Folders whose `skills/` hold agent skills, nearest first. Both DAEX data
  * folder names: a project whose `.ade` moved to `.daex` keeps `.ade` as a link
  * (same skills, found once by name), and a checkout whose data has not moved
- * yet may already carry a teammate's committed `.daex/skills`. DAEX-WINDOW:
- * drop `.ade` when the window ends.
+ * yet may already carry a teammate's committed `.daex/skills`. This module
+ * runs in the renderer too, so it spells the names itself (`ADE_DIR_NAMES` in
+ * `adeDirNames.ts` is Node-only). DAEX-TRACKED-ADE: `.ade` stays while
+ * projects that track `.ade/` exist.
  */
 const ancestorSkillDirs = [".cursor", ".claude", ".agents", ".daex", ".ade", ".codex"] as const;
 const promptAgentSkillRootLimit = 4;

@@ -1,3 +1,4 @@
+import { execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -129,6 +130,19 @@ describe("migrateAdeDir", () => {
       .resolves.toEqual({ action: "kept-legacy", reason: "busy" });
     expect(read(".ade/ade.db")).toBe("database");
     expect(fs.existsSync(path.join(root, ".daex"))).toBe(false);
+  });
+
+  it("keeps .ade in a repository that tracks files in it", async () => {
+    const git = (...args: string[]) => execFileSync("git", args, { cwd: root, stdio: "ignore" });
+    git("init", "-q");
+    write(".ade/.gitignore", "*\n!.gitignore\n");
+    write(".ade/ade.db", "database");
+    git("add", ".ade/.gitignore");
+
+    await expect(migrateAdeDir(project())).resolves.toEqual({ action: "kept-legacy", reason: "tracked-files" });
+    expect(isLink(".ade")).toBe(false);
+    expect(fs.existsSync(path.join(root, ".daex"))).toBe(false);
+    expect(resolveProjectAdeDir(root)).toBe(path.join(root, ".ade"));
   });
 
   it("leaves an .ade the person linked somewhere else alone", async () => {

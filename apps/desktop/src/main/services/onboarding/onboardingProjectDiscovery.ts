@@ -38,6 +38,7 @@ import {
 import { listLinkedLaneWorktreeRoots } from "../projects/worktreeParent";
 import { readOriginRemoteUrlFromGitConfig } from "../projects/repoProjectResolver";
 import { pathKey } from "../shared/pathCompare";
+import { defaultHomeSpellings } from "../../../shared/adeDirNames";
 
 /**
  * First-run setup: the git projects on this computer that coding agents have
@@ -319,8 +320,7 @@ function excludedRoots(home: string): { exact: Set<string>; prefixes: string[] }
     path.join(home, "Downloads"),
     path.join(home, "Library"),
     path.join(home, "Documents", "Codex"),
-    path.join(home, ".daex"),
-    path.join(home, ".ade"),
+    ...defaultHomeSpellings(null, home),
     path.join(home, ".claude"),
     path.join(home, ".codex"),
   ].map((value) => pathKey(realpathIfExists(value)));

@@ -1,19 +1,15 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import {
-  ADE_ALPHA_HOME_NAME,
-  ADE_DIR_NAME,
-  LEGACY_ADE_ALPHA_HOME_NAME,
-  LEGACY_ADE_DIR_NAME,
-  isRealDirectory,
-} from "../../../../desktop/src/shared/adeDirNames";
+import { ADE_DIR_NAME, currentProjectAdeDir, dataFolderNames, isRealDirectory } from "../../../../desktop/src/shared/adeDirNames";
 import {
   ARTIFACT_METADATA_PATH_KEYS,
   KV_VALUE_PATH_KEYS,
   PATH_COLUMNS,
   type PathRewriteDb,
 } from "./projectMove/moveDatabase";
+import { foldsCase } from "../../../../desktop/src/shared/pathCase";
+import { pathKey } from "../../../../desktop/src/main/services/shared/pathCompare";
 import {
   applyAgentHistoryRenames,
   carryClaudeProjectSettings,
@@ -73,7 +69,7 @@ const EXTRA_PATH_COLUMNS: ReadonlyArray<readonly [string, string]> = [
   ["deleted_chats", "cwd"],
 ];
 
-const caseInsensitive = () => process.platform === "win32" || process.platform === "darwin";
+const caseInsensitive = () => foldsCase(process.platform);
 
 function realpathOrNull(value: string): string | null {
   try {
@@ -106,7 +102,7 @@ function spellingsOf(base: string): string[] {
  * machine home (and the Alpha home) when it moved. A pair applies only once
  * its new folder is a real folder and the old name is not.
  */
-export function dataFolderRepointPairs(projectRoot: string, homeDir: string = os.homedir()): RepointPair[] {
+function dataFolderRepointPairs(projectRoot: string, homeDir: string = os.homedir()): RepointPair[] {
   const pairs: RepointPair[] = [];
   const add = (parent: string, legacy: string, current: string) => {
     const legacyPath = path.join(parent, legacy);
@@ -114,14 +110,17 @@ export function dataFolderRepointPairs(projectRoot: string, homeDir: string = os
     if (!isRealDirectory(currentPath) || isRealDirectory(legacyPath)) return;
     pairs.push({ from: spellingsOf(legacyPath), to: currentPath });
   };
-  add(projectRoot, LEGACY_ADE_DIR_NAME, ADE_DIR_NAME);
-  add(homeDir, LEGACY_ADE_DIR_NAME, ADE_DIR_NAME);
-  add(homeDir, LEGACY_ADE_ALPHA_HOME_NAME, ADE_ALPHA_HOME_NAME);
+  const project = dataFolderNames("project");
+  const stableHome = dataFolderNames("home");
+  const alphaHome = dataFolderNames("home", "alpha");
+  add(projectRoot, project.legacy, project.current);
+  add(homeDir, stableHome.legacy, stableHome.current);
+  add(homeDir, alphaHome.legacy, alphaHome.current);
   return pairs;
 }
 
 /** `value` moved from under one of `from` to under `to`, keeping its own separator; null when it was not under them. */
-export function remapUnderPrefix(value: string, from: string[], to: string): string | null {
+function remapUnderPrefix(value: string, from: string[], to: string): string | null {
   for (const old of from) {
     const head = value.slice(0, old.length);
     const same = caseInsensitive() ? head.toLowerCase() === old.toLowerCase() : head === old;
@@ -140,6 +139,32 @@ function columnExists(db: PathRewriteDb, table: string, column: string): boolean
   return db.all(`pragma table_info("${table}")`).some((row) => row.name === column);
 }
 
+/**
+ * A parsed JSON value with its paths moved. `keys` limits the rewrite to the
+ * string values of those keys (a database blob, where other strings are free
+ * text); without it every string value and every key that is a path moves (a
+ * DAEX-owned settings file, where Claude's `projects["<path>"]` is a key).
+ */
+function remapJsonPaths(parsed: unknown, pairs: RepointPair[], keys?: readonly string[]): { value: unknown; changed: boolean } {
+  let changed = false;
+  const remap = (text: string): string => {
+    const next = remapAny(text, pairs);
+    if (next === null || next === text) return text;
+    changed = true;
+    return next;
+  };
+  const visit = (value: unknown, key: string | null): unknown => {
+    if (typeof value === "string") return !keys || (key !== null && keys.includes(key)) ? remap(value) : value;
+    if (Array.isArray(value)) return value.map((item) => visit(item, keys ? null : key));
+    if (!value || typeof value !== "object") return value;
+    const out: Record<string, unknown> = {};
+    for (const [innerKey, inner] of Object.entries(value)) out[keys ? innerKey : remap(innerKey)] = visit(inner, innerKey);
+    return out;
+  };
+  const value = visit(parsed, null);
+  return { value, changed };
+}
+
 function rewriteJsonValue(json: string, pairs: RepointPair[], keys: readonly string[]): string {
   let parsed: unknown;
   try {
@@ -147,26 +172,8 @@ function rewriteJsonValue(json: string, pairs: RepointPair[], keys: readonly str
   } catch {
     return json;
   }
-  let changed = false;
-  const visit = (value: unknown): unknown => {
-    if (Array.isArray(value)) return value.map(visit);
-    if (!value || typeof value !== "object") return value;
-    const out: Record<string, unknown> = {};
-    for (const [key, inner] of Object.entries(value)) {
-      if (keys.includes(key) && typeof inner === "string") {
-        const next = remapAny(inner, pairs);
-        if (next !== null) {
-          out[key] = next;
-          changed = true;
-          continue;
-        }
-      }
-      out[key] = visit(inner);
-    }
-    return out;
-  };
-  const next = visit(parsed);
-  return changed ? JSON.stringify(next) : json;
+  const result = remapJsonPaths(parsed, pairs, keys);
+  return result.changed ? JSON.stringify(result.value) : json;
 }
 
 /**
@@ -197,7 +204,7 @@ function remapAny(value: string, pairs: RepointPair[]): string | null {
  * owns the transaction. Returns the old lane paths that moved (for the
  * history pass) and how many values changed.
  */
-export function repointDatabasePaths(db: PathRewriteDb, pairs: RepointPair[], projectRoot: string): { rowsChanged: number; movedPaths: string[] } {
+function repointDatabasePaths(db: PathRewriteDb, pairs: RepointPair[], projectRoot: string): { rowsChanged: number; movedPaths: string[] } {
   let rowsChanged = 0;
   const movedPaths = new Set<string>();
   for (const [table, column] of [...PATH_COLUMNS, ...EXTRA_PATH_COLUMNS]) {
@@ -271,8 +278,13 @@ function carryAgentHistory(pairs: RepointPair[], movedPaths: string[]): { moved:
   return { moved, trust, problems };
 }
 
-function markerPath(projectRoot: string): string {
-  return path.join(projectRoot, ADE_DIR_NAME, "cache", MARKER_FILE);
+/**
+ * Where this pass keeps its two records: the project's data folder as it is
+ * now (`.daex`, or `.ade` for a project that did not move), never a `.daex`
+ * it would have to create.
+ */
+function recordsDir(projectRoot: string): string {
+  return currentProjectAdeDir(projectRoot);
 }
 
 /**
@@ -290,8 +302,9 @@ export function repointMovedDataFolders(args: {
   // Each move is repointed once per project: the pass scans whole tables, so
   // it must not run on every open. `daex-repointed.json` in the data folder
   // lists the moves already done.
-  const donePath = path.join(args.projectRoot, ADE_DIR_NAME, DONE_FILE);
-  const doneKey = (to: string) => (caseInsensitive() ? path.resolve(to).toLowerCase() : path.resolve(to));
+  const dataDir = recordsDir(args.projectRoot);
+  const donePath = path.join(dataDir, DONE_FILE);
+  const doneKey = (to: string) => pathKey(to);
   let done: string[] = [];
   try {
     const parsed = JSON.parse(fs.readFileSync(donePath, "utf8")) as { done?: unknown };
@@ -300,7 +313,7 @@ export function repointMovedDataFolders(args: {
     done = [];
   }
   const pairs = dataFolderRepointPairs(args.projectRoot, args.homeDir).filter((pair) => !done.includes(doneKey(pair.to)));
-  const marker = markerPath(args.projectRoot);
+  const marker = path.join(dataDir, MARKER_FILE);
   let pending: { movedPaths: string[]; pairs: RepointPair[] } | null = null;
   try {
     pending = JSON.parse(fs.readFileSync(marker, "utf8")) as { movedPaths: string[]; pairs: RepointPair[] };
@@ -318,8 +331,7 @@ export function repointMovedDataFolders(args: {
       const result = repointDatabasePaths(args.db, pairs, args.projectRoot);
       rowsChanged = result.rowsChanged;
       movedPaths = [...new Set([...movedPaths, ...result.movedPaths])];
-      if (result.movedPaths.length > 0 || pending) {
-        fs.mkdirSync(path.dirname(marker), { recursive: true });
+      if ((result.movedPaths.length > 0 || pending) && isRealDirectory(dataDir)) {
         fs.writeFileSync(marker, JSON.stringify({ movedPaths, pairs }));
       }
       args.db.run("commit");
@@ -328,7 +340,7 @@ export function repointMovedDataFolders(args: {
       throw error;
     }
     try {
-      fs.writeFileSync(donePath, JSON.stringify({ done: [...new Set([...done, ...pairs.map((pair) => doneKey(pair.to))])] }));
+      if (isRealDirectory(dataDir)) fs.writeFileSync(donePath, JSON.stringify({ done: [...new Set([...done, ...pairs.map((pair) => doneKey(pair.to))])] }));
     } catch (error) {
       // Not fatal: the next open repoints again and finds nothing to change.
       args.logger?.warn?.("daex_dir.repoint_record_failed", { projectRoot: args.projectRoot, error: error instanceof Error ? error.message : String(error) });
@@ -404,28 +416,7 @@ function rewriteJsonFile(file: string, pairs: RepointPair[]): boolean {
   } catch {
     return false;
   }
-  let changed = false;
-  const visit = (value: unknown): unknown => {
-    if (typeof value === "string") {
-      const next = remapAny(value, pairs);
-      if (next !== null && next !== value) {
-        changed = true;
-        return next;
-      }
-      return value;
-    }
-    if (Array.isArray(value)) return value.map(visit);
-    if (!value || typeof value !== "object") return value;
-    const out: Record<string, unknown> = {};
-    for (const [key, inner] of Object.entries(value)) {
-      // A key that is a path (Claude's `projects["<path>"]`) moves too.
-      const nextKey = remapAny(key, pairs) ?? key;
-      if (nextKey !== key) changed = true;
-      out[nextKey] = visit(inner);
-    }
-    return out;
-  };
-  const next = visit(parsed);
+  const { value: next, changed } = remapJsonPaths(parsed, pairs);
   if (!changed) return false;
   const indent = /^\{\s*\n(\s+)"/u.exec(text)?.[1]?.length ?? 0;
   const temp = `${file}.daex-repoint-${process.pid}`;
@@ -438,11 +429,11 @@ function rewriteJsonFile(file: string, pairs: RepointPair[]): boolean {
  * After the machine home moved (`~/.ade` → `~/.daex`): the absolute paths
  * DAEX keeps in the home's own JSON files (provider account homes in
  * `provider-instances.json`, report paths, helper hook files) are pointed at
- * the new name, every start (cheap, and it repairs a file an older build
- * wrote again). Once per home, each agent's history filed under a folder
- * inside the home (personal chats' working folders) is renamed to the new
- * path's name, the same renames a lane gets, so those chats keep resuming.
- * Project databases under the home are repointed when each opens.
+ * the new name, and each agent's history filed under a folder inside the home
+ * (personal chats' working folders) is renamed to the new path's name, the
+ * same renames a lane gets, so those chats keep resuming. Once per home: a
+ * marker in its cache folder records the pass. Project databases under the
+ * home are repointed when each opens.
  *
  * DAEX-WINDOW: delete with the rest of this module.
  */
@@ -453,6 +444,8 @@ export function repointMovedHome(args: { legacyHome: string; currentHome: string
   problems: string[];
 } | null {
   if (!isRealDirectory(args.currentHome) || isRealDirectory(args.legacyHome)) return null;
+  const marker = path.join(args.currentHome, "cache", HOME_MARKER_FILE);
+  if (fs.existsSync(marker)) return null;
   const pair: RepointPair = { from: spellingsOf(args.legacyHome), to: args.currentHome };
   const filesChanged: string[] = [];
   const problems: string[] = [];
@@ -463,21 +456,16 @@ export function repointMovedHome(args: { legacyHome: string; currentHome: string
       problems.push(`${file}: ${error instanceof Error ? error.message : String(error)}`);
     }
   }
-  let historyMoved = 0;
-  let trustCarried = 0;
-  const marker = path.join(args.currentHome, "cache", HOME_MARKER_FILE);
-  if (!fs.existsSync(marker)) {
-    const history = carryAgentHistory([pair], []);
-    historyMoved = history.moved;
-    trustCarried = history.trust;
-    problems.push(...history.problems);
-    try {
-      fs.mkdirSync(path.dirname(marker), { recursive: true });
-      fs.writeFileSync(marker, JSON.stringify({ at: new Date().toISOString(), from: pair.from, to: pair.to }));
-    } catch (error) {
-      problems.push(`marker: ${error instanceof Error ? error.message : String(error)}`);
-    }
+  const history = carryAgentHistory([pair], []);
+  problems.push(...history.problems);
+  try {
+    fs.mkdirSync(path.dirname(marker), { recursive: true });
+    fs.writeFileSync(marker, JSON.stringify({ at: new Date().toISOString(), from: pair.from, to: pair.to }));
+  } catch (error) {
+    problems.push(`marker: ${error instanceof Error ? error.message : String(error)}`);
   }
+  const historyMoved = history.moved;
+  const trustCarried = history.trust;
   if (filesChanged.length || historyMoved || trustCarried || problems.length) {
     args.logger?.info?.("daex_dir.home_repointed", { filesChanged, historyMoved, trustCarried, problems });
   }

@@ -255,7 +255,7 @@ export async function startSidecar(options: SidecarOptions): Promise<Sidecar> {
   // A PATH-discovered `ade` may be a .cmd/.bat shim, which Node refuses to
   // spawn directly (CVE-2024-27980). Identity on every other platform/target.
   const invocation = resolveSpawnInvocation(binaryPath, args, childEnv);
-  logger(`ade sdk: spawning ${binaryPath} ${args.join(" ")}`);
+  logger(`daex sdk: spawning ${binaryPath} ${args.join(" ")}`);
 
   let child: ChildProcess;
   try {
@@ -356,7 +356,7 @@ export async function startSidecar(options: SidecarOptions): Promise<Sidecar> {
         } catch (error) {
           // Diagnostics and reclaim are both best-effort; a home on a read-only
           // volume should still get a working chat client.
-          logger(`ade sdk: could not record the runtime pidfile: ${errorMessage(error)}`);
+          logger(`daex sdk: could not record the runtime pidfile: ${errorMessage(error)}`);
         }
       }
       return {

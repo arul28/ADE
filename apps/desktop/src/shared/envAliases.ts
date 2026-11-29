@@ -35,6 +35,13 @@
 
 export const DAEX_ENV_PREFIX = "DAEX_";
 export const ADE_ENV_PREFIX = "ADE_";
+/**
+ * DAEX-WINDOW: a regular expression source for the start of a DAEX variable
+ * name in either spelling (`(?:DAEX|ADE)`, then `_CLI_PATH` and so on), for
+ * matchers that read a command or prompt text. Every such matcher builds from
+ * this, so dropping `ADE` when this module goes is one edit.
+ */
+export const ENV_NAME_PREFIX_SOURCE = String.raw`(?:DAEX|ADE)`;
 /** Hashes of the values {@link withDaexEnvAliases} mirrored; see the module note. */
 export const DAEX_ENV_MIRROR_KEY = "DAEX_ENV_MIRROR";
 

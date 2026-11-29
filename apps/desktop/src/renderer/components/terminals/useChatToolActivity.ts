@@ -6,6 +6,7 @@ import { computerUseActionText } from "../../../shared/computerUseActionPresenta
 import { ADE_CLI_NAME_SOURCE } from "../../../shared/cliCommandNames";
 import { subscribeWhenChatApiReady } from "../chat/chatEventSubscription";
 import { useReadRetryOnReconnect } from "../../state/projectMachines";
+import { ENV_NAME_PREFIX_SOURCE } from "../../../shared/envAliases";
 
 /*
  * What the agent is doing with each tool right now, for the tools pane's
@@ -99,10 +100,9 @@ function unwrapShell(command: string): string {
  * A CLI call followed by `rest`: `daex …`, `ade …`, `ade.exe …`, a path to
  * it, or the path variable agents are told to use (`"$DAEX_CLI_PATH" …`,
  * `& "$env:DAEX_CLI_PATH" …`, `"%DAEX_CLI_PATH%" …`, and the `ADE_CLI_PATH` spellings).
- * DAEX-WINDOW: drop the `ADE` alternative when envAliases.ts goes.
  */
 function adeCommand(rest: string): RegExp {
-  return new RegExp(String.raw`(?:\b${ADE_CLI_NAME_SOURCE}(?:\.exe|\.cmd|\.ps1)?|(?:DAEX|ADE)_CLI_PATH\}?%?)["']?\s+` + rest, "i");
+  return new RegExp(String.raw`(?:\b${ADE_CLI_NAME_SOURCE}(?:\.exe|\.cmd|\.ps1)?|${ENV_NAME_PREFIX_SOURCE}_CLI_PATH\}?%?)["']?\s+` + rest, "i");
 }
 
 const ADE_SHELL_START = adeCommand(String.raw`shell\s+start\b`);

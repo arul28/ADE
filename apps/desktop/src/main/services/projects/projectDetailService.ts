@@ -14,7 +14,7 @@ import { readGlobalState } from "../state/globalState";
 import { toRecentProjectSummary } from "./recentProjectSummary";
 import { pathKey } from "../shared/pathCompare";
 import { listLinkedLaneWorktreeRoots, resolveWorktreeParentRef } from "./worktreeParent";
-import { resolveProjectAdeDir } from "../../../shared/adeDirNames";
+import { ADE_DIR_NAMES, resolveProjectAdeDir } from "../../../shared/adeDirNames";
 
 const README_CANDIDATES = ["README.md", "readme.md", "Readme.md", "README", "readme"];
 const README_EXCERPT_CHARS = 1600;
@@ -71,8 +71,7 @@ const EXCLUDED_DIRS = new Set([
   ".git",
   ".next",
   ".turbo",
-  ".daex",
-  ".ade",
+  ...ADE_DIR_NAMES,
   "dist",
   "build",
   "out",

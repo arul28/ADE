@@ -158,15 +158,14 @@ jobs:
           # release before the DAEX names lists the `ade-*` names instead.
           node --input-type=module <<'EOF'
           import fs from "node:fs";
-          import { RUNTIME_TARGETS, legacyRuntimeAssetNames, runtimeAssetNames } from "./apps/ade-cli/scripts/build-runtime-npm-packages.mjs";
+          import { RUNTIME_TARGETS, resolveRuntimeAssetNames } from "./apps/ade-cli/scripts/build-runtime-npm-packages.mjs";
 
           const sums = fs.readFileSync("release-artifacts/SHA256SUMS", "utf8").split(/\r?\n/);
-          const listed = (name) => sums.some((row) => row.endsWith(`  ${name}`));
           const expected = [];
           for (const { target } of RUNTIME_TARGETS) {
-            // DAEX-WINDOW: the legacy branch is for repackaging a release before the DAEX names.
-            const current = runtimeAssetNames(target);
-            const { binaryAsset, archiveAsset } = listed(current.binaryAsset) ? current : legacyRuntimeAssetNames(target);
+            // DAEX-OLD-RELEASES: resolveRuntimeAssetNames falls back to the ade-*
+            // names when repackaging a release from before the DAEX names.
+            const { binaryAsset, archiveAsset } = resolveRuntimeAssetNames(target, "release-artifacts");
             for (const name of [binaryAsset, archiveAsset]) {
               const line = sums.find((row) => row.endsWith(`  ${name}`));
               if (!line) {

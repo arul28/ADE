@@ -1208,7 +1208,7 @@ import { buildPublicIssueUrl, osFamilyOf } from "../../../shared/publicIssueLink
 import { listWebhookAutomations } from "../automations/webhookAutomationFactory";
 import { rendererCspHookCounts } from "../../rendererCsp";
 import { BRAND } from "../../../shared/brand";
-import { resolveDefaultAdeHome } from "../../../shared/adeDirNames";
+import { ADE_DIR_NAME_PATTERN, resolveDefaultAdeHome } from "../../../shared/adeDirNames";
 
 const APP_RESOURCE_USAGE_CACHE_MS = 900;
 type AppResourceUsageMode = "fresh" | "calm-ok";
@@ -4245,7 +4245,7 @@ export function registerIpc({
             const allowed = path.resolve(dir).toLowerCase();
             return loweredRoot === allowed || loweredRoot.startsWith(`${allowed}${path.sep}`);
           }),
-          laneWorktreeShape: /[\\/]\.(?:daex|ade)[\\/]worktrees[\\/]/.test(rootPath),
+          laneWorktreeShape: new RegExp(String.raw`[\\/]${ADE_DIR_NAME_PATTERN}[\\/]worktrees[\\/]`).test(rootPath),
         });
         throw new Error("rootPath is outside allowed directories.");
       }

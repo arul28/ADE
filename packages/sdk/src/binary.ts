@@ -187,7 +187,7 @@ export async function resolveBinary(options: ResolveBinaryOptions): Promise<Reso
   const bundled = resolveBundled({ platform, arch });
   if (bundled) {
     logger(
-      `ade sdk: using the runtime bundled in ${bundled.packageName}` +
+      `daex sdk: using the runtime bundled in ${bundled.packageName}` +
         (bundled.version ? `@${bundled.version}` : ""),
     );
     return {
@@ -223,7 +223,7 @@ export async function resolveBinary(options: ResolveBinaryOptions): Promise<Reso
     for (const command of RUNTIME_COMMANDS) {
       const onPath = discoverOnPath(command, env, platform);
       if (onPath) {
-        logger(`ade sdk: using the ${command} already installed at ${onPath}`);
+        logger(`daex sdk: using the ${command} already installed at ${onPath}`);
         return {
           binaryPath: onPath,
           runtimeRoot: null,

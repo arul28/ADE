@@ -16,6 +16,7 @@ import { ANDROID_CONTEXT_SURFACE } from "../../../shared/types/iosSimulator";
 import type { Logger } from "../logging/logger";
 import { getErrorMessage } from "../shared/utils";
 import { requireLaneId } from "./androidEmulatorErrors";
+import { ADE_DIR_NAMES } from "../../../shared/adeDirNames";
 
 /*
  * Parity with Apple's Inspect: the element under a point as the composer's
@@ -30,7 +31,7 @@ import { requireLaneId } from "./androidEmulatorErrors";
  */
 
 const SOURCE_EXTENSIONS = new Set([".kt", ".java", ".xml"]);
-const SKIP_DIRS = new Set([".git", ".gradle", ".idea", ".daex", ".ade", "build", "node_modules", ".cxx", ".externalNativeBuild", "out", "intermediates"]);
+const SKIP_DIRS = new Set([".git", ".gradle", ".idea", ...ADE_DIR_NAMES, "build", "node_modules", ".cxx", ".externalNativeBuild", "out", "intermediates"]);
 const SOURCE_SEARCH_BUDGET_MS = 1_500;
 const SOURCE_SEARCH_MAX_FILES = 4_000;
 const SOURCE_FILE_MAX_BYTES = 512 * 1024;

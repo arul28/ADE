@@ -133,11 +133,13 @@ export function ProjectSection() {
   }, [snapshot]);
 
   const actionableIssues = snapshot ? countActionableIssues(snapshot) : 0;
+  // The folder's real name: `.daex`, or `.ade` in a project that keeps it.
+  const folderName = (snapshot && basename(snapshot.adeDir)) || ".daex";
   const healthy = snapshot ? actionableIssues === 0 : false;
 
   const hint = (
     <>
-      Team settings and local runtime data live in a <code className="ade-modern-code">.daex/</code> folder inside this repo.
+      Team settings and local runtime data live in a <code className="ade-modern-code">{folderName}/</code> folder inside this repo.
     </>
   );
 
@@ -184,14 +186,14 @@ export function ProjectSection() {
             disabled={busy != null}
             onClick={() => void runAction("repair", async () => window.ade.project.initializeOrRepair(requirePin(pin)))}
           >
-            {busy === "repair" ? "Repairing..." : "Fix .daex folder"}
+            {busy === "repair" ? "Repairing..." : `Fix ${folderName} folder`}
           </button>
         </>
       )}
     >
       <div className="ade-modern-stats">
         <div className="ade-modern-stat">
-          <span className="kit-eyebrow">.daex folder</span>
+          <span className="kit-eyebrow">{folderName} folder</span>
           <span className="ade-modern-stat-value">
             <span className="kit-dot" data-state={healthy ? "ok" : "warn"} aria-hidden />
             <span className="kit-stat">{healthy ? "In good shape" : "Needs attention"}</span>
@@ -247,14 +249,14 @@ export function ProjectSection() {
         >
           <CollapsiblePanel
             title="Folder layout"
-            subtitle={`What ${BRAND.NAME} expects under .daex/`}
+            subtitle={`What ${BRAND.NAME} expects under ${folderName}/`}
             expanded={folderOpen}
             onToggle={() => setFolderOpen((open) => !open)}
           >
             <div className="ade-pj-entries">
               {snapshot.entries.map((entry) => (
                 <div key={entry.relativePath} className="ade-pj-entry">
-                  <span className="ade-modern-path" style={{ color: "var(--color-fg)" }}>.daex/{entry.relativePath}</span>
+                  <span className="ade-modern-path" style={{ color: "var(--color-fg)" }}>{folderName}/{entry.relativePath}</span>
                   <span style={{ display: "flex", gap: 6, flex: "none" }}>
                     <span className="kit-tag">{entry.kind === "tracked" ? "In git" : "Local only"}</span>
                     <span className="kit-tag" data-tone={entry.exists ? "ok" : "warn"}>{entry.exists ? "Present" : "Missing"}</span>

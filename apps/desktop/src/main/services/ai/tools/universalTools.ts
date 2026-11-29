@@ -26,6 +26,7 @@ import { terminateProcessTree } from "../../shared/processExecution";
 import { userProcessEnv } from "../../shared/hostRuntimeEnv";
 import { GIT_CONFIG_OVERRIDE_ARGS, GIT_NO_PROMPT_ENV, GIT_READ_ENV } from "../../git/gitReadEnv";
 import { branchNameFromHeadRef } from "../../git/gitRefs";
+import { ADE_DIR_NAMES } from "../../../../shared/adeDirNames";
 
 /** The env and leading options ADE's own git runner uses, for the tools that spawn git directly. */
 const toolGitEnv = (): NodeJS.ProcessEnv => ({ ...process.env, ...GIT_READ_ENV, ...GIT_NO_PROMPT_ENV });
@@ -1828,8 +1829,7 @@ const FRONTEND_COMPONENT_EXTENSIONS = new Set([
 ]);
 
 const FRONTEND_IGNORED_DIRECTORIES = new Set([
-  ".daex",
-  ".ade",
+  ...ADE_DIR_NAMES,
   ".cache",
   ".git",
   ".hg",

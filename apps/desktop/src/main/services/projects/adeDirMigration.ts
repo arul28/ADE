@@ -1,15 +1,17 @@
+import { spawnSync } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import {
-  ADE_ALPHA_HOME_NAME,
-  ADE_DIR_NAME,
-  LEGACY_ADE_ALPHA_HOME_NAME,
-  LEGACY_ADE_DIR_NAME,
+  chooseAdeDirName,
+  dataFolderNames,
   forgetResolvedAdeDirs,
   isRealDirectory,
+  linkLeadsTo,
+  lstatOrNull,
   machineAdeHomeHoldsState,
   projectAdeDirHoldsState,
 } from "../../../shared/adeDirNames";
+import { isPathInside } from "../shared/pathCompare";
 import { forgetResolvedAdeLayouts } from "../../../shared/adeLayout";
 
 /**
@@ -39,6 +41,12 @@ import { forgetResolvedAdeLayouts } from "../../../shared/adeLayout";
  *    `<common git dir>/worktrees/<name>/gitdir`, and those files are rewritten
  *    to the `.daex/worktrees/...` path. The worktree's own `.git` file names
  *    the main repository, which did not move, so it is left alone.
+ * 6. A project whose repository tracks files in `.ade/` (its `.gitignore`,
+ *    shared skills, templates or workflows) never moves: the rename would show
+ *    every tracked file as deleted on macOS and Linux, a commit-all would
+ *    commit the rename to the team's repository, and a `git stash` or
+ *    `checkout -- .` would put a real `.ade` back beside `.daex`. It keeps
+ *    `.ade` (reason `tracked-files`; DAEX-TRACKED-ADE).
  *
  * DAEX-WINDOW: when the window ends, delete this module and its callers, and
  * the `.ade` links it made (one cleanup pass that removes a link only when it
@@ -66,11 +74,18 @@ export type AdeDirKeepReason =
   /** `.ade` is itself a link (to somewhere the person chose). Left alone. */
   | "legacy-is-link"
   /** `.ade` is a file, or `.daex` is a link or a file: nothing safe to do. */
-  | "unexpected-entry";
+  | "unexpected-entry"
+  /**
+   * DAEX-TRACKED-ADE: the repository tracks files in `.ade/`, so the project
+   * keeps its folder (rule 6). Permanent until the person moves it.
+   */
+  | "tracked-files";
 
 type MigrationLogger = {
   info?: (event: string, data: Record<string, unknown>) => void;
   warn?: (event: string, data: Record<string, unknown>) => void;
+  /** A problem worth an error report (a move that left no link, a link that could not be made). */
+  error?: (event: string, data: Record<string, unknown>) => void;
 };
 
 export type AdeDirMigrationArgs = {
@@ -87,18 +102,7 @@ export type AdeDirMigrationArgs = {
   logger?: MigrationLogger | null;
 };
 
-function names(kind: AdeDirMigrationKind, channel: string | null | undefined): { current: string; legacy: string } {
-  if (kind === "home" && channel === "alpha") return { current: ADE_ALPHA_HOME_NAME, legacy: LEGACY_ADE_ALPHA_HOME_NAME };
-  return { current: ADE_DIR_NAME, legacy: LEGACY_ADE_DIR_NAME };
-}
-
-function lstatOrNull(target: string): fs.Stats | null {
-  try {
-    return fs.lstatSync(target);
-  } catch {
-    return null;
-  }
-}
+const names = (kind: AdeDirMigrationKind, channel: string | null | undefined) => dataFolderNames(kind, channel ?? null);
 
 function errorText(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
@@ -108,21 +112,27 @@ function errorCode(error: unknown): string | undefined {
   return (error as NodeJS.ErrnoException | null)?.code;
 }
 
-function samePath(a: string, b: string): boolean {
-  const left = path.resolve(a);
-  const right = path.resolve(b);
-  return process.platform === "win32" || process.platform === "darwin"
-    ? left.toLowerCase() === right.toLowerCase()
-    : left === right;
-}
+const knownTrackedProjects = new Set<string>();
 
-/** Whether `linkPath` is a link that leads to `targetPath`. */
-function linkLeadsTo(linkPath: string, targetPath: string): boolean {
-  try {
-    return samePath(fs.realpathSync.native(linkPath), fs.realpathSync.native(targetPath));
-  } catch {
-    return false;
-  }
+/**
+ * DAEX-TRACKED-ADE: whether the repository at `projectRoot` tracks any file
+ * in its `.ade/` (rule 6). Null when git cannot say (a timeout, a broken
+ * index): the move waits rather than guess. A folder that is not a git
+ * checkout tracks nothing.
+ */
+function legacyFolderHasTrackedFiles(projectRoot: string, legacyName: string): boolean | null {
+  if (!lstatOrNull(path.join(projectRoot, ".git"))) return false;
+  const result = spawnSync("git", ["-c", "core.quotepath=off", "ls-files", "-z", "--", legacyName], {
+    cwd: projectRoot,
+    encoding: "utf8",
+    timeout: 10_000,
+    windowsHide: true,
+    env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" },
+  });
+  if (result.error || result.status === null) return null;
+  // Exit 128: not a git checkout after all (a stray `.git` file or folder).
+  if (result.status !== 0) return result.status === 128 ? false : null;
+  return result.stdout.length > 0;
 }
 
 /**
@@ -130,7 +140,7 @@ function linkLeadsTo(linkPath: string, targetPath: string): boolean {
  * Windows (absolute, and no admin rights or developer mode needed); a relative
  * symlink elsewhere, so a project folder moved as a whole keeps a working link.
  */
-export function createLegacyAdeDirLink(currentPath: string, legacyPath: string): void {
+function createLegacyAdeDirLink(currentPath: string, legacyPath: string): void {
   if (process.platform === "win32") {
     fs.symlinkSync(path.resolve(currentPath), legacyPath, "junction");
     return;
@@ -151,7 +161,7 @@ function ensureLegacyLink(currentPath: string, legacyPath: string, logger: Migra
   } catch (error) {
     // Another process made it first: fine when it leads here.
     if (errorCode(error) === "EEXIST") return linkLeadsTo(legacyPath, currentPath);
-    logger?.warn?.("daex_dir.link_failed", { path: legacyPath, error: errorText(error) });
+    logger?.error?.("daex_dir.link_failed", { path: legacyPath, error: errorText(error) });
     return false;
   }
 }
@@ -205,17 +215,10 @@ function resolveCommonGitDir(root: string): string | null {
   return gitDir;
 }
 
-/** `candidate` relative to `base` when it is inside it (case-insensitive where the OS is), else null. */
+/** `candidate` relative to `base` when it is inside it (by the platform's case rules), else null. */
 function relativeInside(base: string, candidate: string): string | null {
-  const resolvedBase = path.resolve(base);
-  const resolvedCandidate = path.resolve(candidate);
-  const insensitive = process.platform === "win32" || process.platform === "darwin";
-  const head = resolvedCandidate.slice(0, resolvedBase.length);
-  if (insensitive ? head.toLowerCase() !== resolvedBase.toLowerCase() : head !== resolvedBase) return null;
-  if (resolvedCandidate.length === resolvedBase.length) return "";
-  const rest = resolvedCandidate.slice(resolvedBase.length);
-  if (rest[0] !== path.sep) return null;
-  return rest.slice(1);
+  if (!isPathInside(candidate, base)) return null;
+  return path.resolve(candidate).slice(path.resolve(base).length).replace(/^[\\/]/, "");
 }
 
 function writeFileAtomically(file: string, content: string): void {
@@ -236,7 +239,7 @@ function writeFileAtomically(file: string, content: string): void {
  * absolute (with git's own separators), relative stays relative. Returns how
  * many records changed. Worktrees elsewhere are not touched.
  */
-export function repointMovedWorktrees(args: {
+function repointMovedWorktrees(args: {
   projectRoot: string;
   legacyDir: string;
   currentDir: string;
@@ -331,7 +334,7 @@ export async function migrateAdeDir(args: AdeDirMigrationArgs, attempt = 0): Pro
       }
       return attempt < 2 ? migrateAdeDir(args, attempt + 1) : { action: "kept-legacy", reason: "rename-failed" };
     }
-    const using = legacyStat.isDirectory() && !holdsState(currentPath) && holdsState(legacyPath) ? legacy : current;
+    const using = chooseAdeDirName(args.parentDir, { current, legacy }, holdsState);
     logger?.warn?.("daex_dir.both_exist", { parentDir: args.parentDir, using });
     return { action: "both-exist", using };
   }
@@ -345,6 +348,22 @@ export async function migrateAdeDir(args: AdeDirMigrationArgs, attempt = 0): Pro
   if (!legacyStat.isDirectory()) {
     logger?.warn?.("daex_dir.unexpected_entry", { path: legacyPath });
     return { action: "kept-legacy", reason: "unexpected-entry" };
+  }
+
+  if (args.kind === "project") {
+    // Asked once per process: a tracked folder stays tracked for this run.
+    const tracked = knownTrackedProjects.has(args.parentDir) ? true : legacyFolderHasTrackedFiles(args.parentDir, legacy);
+    if (tracked !== false) {
+      if (tracked === null) {
+        logger?.info?.("daex_dir.move_deferred", { parentDir: args.parentDir, kind: args.kind, reason: "git-unreadable" });
+        return { action: "kept-legacy", reason: "busy" };
+      }
+      if (!knownTrackedProjects.has(args.parentDir)) {
+        knownTrackedProjects.add(args.parentDir);
+        logger?.info?.("daex_dir.move_skipped", { parentDir: args.parentDir, reason: "tracked-files" });
+      }
+      return { action: "kept-legacy", reason: "tracked-files" };
+    }
   }
 
   let busy = true;
@@ -376,10 +395,15 @@ export async function migrateAdeDir(args: AdeDirMigrationArgs, attempt = 0): Pro
     } catch (error) {
       // Someone created `.ade` in the gap. The data is whole in `.daex`, which
       // the resolver prefers; the stray `.ade` is left for a person to look at.
-      logger?.warn?.("daex_dir.move_unlinked", { parentDir: args.parentDir, error: errorText(error) });
+      // Git's worktree records are re-pointed all the same: they name the old
+      // path, and with no link a `git worktree prune` would drop every lane.
+      logger?.error?.("daex_dir.move_unlinked", { parentDir: args.parentDir, error: errorText(error) });
       forgetResolvedAdeDirs();
       forgetResolvedAdeLayouts();
-      return { action: "moved", linked: false, worktreesRepointed: 0 };
+      const worktreesRepointed = args.kind === "project"
+        ? repointMovedWorktrees({ projectRoot: args.parentDir, legacyDir: legacyPath, currentDir: currentPath, logger })
+        : 0;
+      return { action: "moved", linked: false, worktreesRepointed };
     }
   }
 

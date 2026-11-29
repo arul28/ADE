@@ -14,7 +14,7 @@ import type { RemoteRuntimeProjectIconUpload } from "../../../shared/types/remot
 import { isWithinDir, PATH_ESCAPES_ROOT_MESSAGE, resolvePathWithinRoot } from "../shared/utils";
 import { writeFileAtomic } from "../state/durableFile";
 import { ensureSharedAdeProjectScaffold } from "./adeProjectService";
-import { resolveProjectAdeDir } from "../../../shared/adeDirNames";
+import { ADE_DIR_NAMES, resolveProjectAdeDir } from "../../../shared/adeDirNames";
 
 const ICON_MAX_BYTES = 10 * 1024 * 1024;
 const ICON_MAX_LABEL = "10 MB";
@@ -22,8 +22,7 @@ const SUPPORTED_ICON_EXTENSIONS = new Set(PROJECT_ICON_EXTENSIONS);
 const IMPORTED_PROJECT_ICON_DIR = ".ade/project-icons";
 
 const IGNORED_ICON_DIRS = new Set([
-  ".daex",
-  ".ade",
+  ...ADE_DIR_NAMES,
   ".git",
   ".next",
   ".open-next",

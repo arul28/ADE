@@ -62,6 +62,7 @@ import {
   matchElements,
 } from "./iosSemanticActions";
 import { BRAND } from "../../../shared/brand";
+import { resolveLaneAdeDir } from "../../../shared/adeDirNames";
 
 /**
  * The device half of the iOS simulator surface.
@@ -1162,7 +1163,7 @@ export function createIosDeviceHub(deps: IosDeviceHubDeps) {
       const requested = args.outDir?.trim();
       const dir = requested
         ? path.resolve(buildRoot, requested)
-        : path.resolve(buildRoot, ".ade", "proof", `ios-sim-${stamp}`);
+        : path.join(resolveLaneAdeDir(path.resolve(buildRoot)), "proof", `ios-sim-${stamp}`);
       // `outDir` reaches here from an agent's tool call and from `ade ios-sim
       // proof-bundle --out`, exactly as `screenshot --out` does, so it gets the
       // same containment rule: an absolute path or a `../..` tail would

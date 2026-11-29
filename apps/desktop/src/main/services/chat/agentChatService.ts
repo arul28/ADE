@@ -10663,7 +10663,7 @@ import {
   mapPermissionToCodex
 } from "./permissionMapping";
 import { BRAND } from "../../../shared/brand";
-import { resolveDefaultAdeHome } from "../../../shared/adeDirNames";
+import { resolveDefaultAdeHome, resolveLaneAdeDir } from "../../../shared/adeDirNames";
 
 /** The stale-run sweep's notes for a spawned chat that only went quiet: its card says done. */
 const SWEEP_STOP_SUMMARIES: ReadonlySet<string> = new Set([
@@ -65003,9 +65003,7 @@ export function createAgentChatService(args: {
 
   const cloudArtifactsDirFor = (managed: ManagedChatSession, agentId: string, runId: string): string =>
     path.join(
-      managed.laneWorktreePath,
-      ".daex",
-      ".ade",
+      resolveLaneAdeDir(managed.laneWorktreePath),
       "cache",
       CURSOR_CLOUD_ARTIFACT_DIR,
       agentId,

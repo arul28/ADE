@@ -14,6 +14,7 @@ import {
   resolveCliScriptPath,
 } from "../localRuntime/localRuntimeConnectionPool";
 import { BRAND } from "../../../shared/brand";
+import { ADE_DIR_NAME_PATTERN } from "../../../shared/adeDirNames";
 
 /**
  * The desktop's half of the hard reset. The work itself is the CLI's
@@ -59,7 +60,8 @@ function resetLogPath(now: Date): string {
 /** The rescue folder sits inside something the reset removes. */
 function rescueDirIsRemovedByReset(rescueDir: string): boolean {
   const target = path.resolve(rescueDir);
-  if (target.split(path.sep).some((segment) => /^\.(?:daex|ade)(-beta|-alpha)?$/i.test(segment))) return true;
+  const homeSegment = new RegExp(String.raw`^${ADE_DIR_NAME_PATTERN}(-beta|-alpha)?$`, "i");
+  if (target.split(path.sep).some((segment) => homeSegment.test(segment))) return true;
   const inside = (root: string) => {
     const relative = path.relative(path.resolve(root), target);
     return relative === "" || (!relative.startsWith("..") && !path.isAbsolute(relative));

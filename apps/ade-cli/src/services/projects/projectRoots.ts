@@ -3,7 +3,7 @@ import path from "node:path";
 import { hasTable, openReadOnlyDatabase } from "../../../../desktop/src/main/services/projects/readOnlySqlite";
 import { pathsEqual } from "../../../../desktop/src/main/services/shared/pathCompare";
 import { resolveMachineAdeDir } from "./machineLayout";
-import { ADE_DIR_NAMES, isAdeDirName, resolveProjectAdeDir } from "../../../../desktop/src/shared/adeDirNames";
+import { ADE_DIR_NAMES, hasAdeDirIn, isAdeDirName, resolveProjectAdeDir } from "../../../../desktop/src/shared/adeDirNames";
 
 export type ProjectRootResolution = {
   projectRoot: string;
@@ -86,7 +86,7 @@ export function findAdeManagedWorktreeRoot(startDir: string): ProjectRootResolut
     if (!worktreeName) continue;
     const projectRoot = segments.slice(0, index).join(path.sep) || path.sep;
     const workspaceRoot = segments.slice(0, index + 3).join(path.sep) || path.sep;
-    if (!ADE_DIR_NAMES.some((name) => fs.existsSync(path.join(projectRoot, name)))) continue;
+    if (!hasAdeDirIn(projectRoot)) continue;
     return {
       projectRoot: realpathIfExists(projectRoot),
       workspaceRoot: realpathIfExists(workspaceRoot),

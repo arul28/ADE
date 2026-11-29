@@ -113,7 +113,7 @@ export class ApprovalTracker {
       if (!this.observed.has(observed.itemId)) return;
       const { key, chats, logger } = this.deps;
       logger(
-        `ade sdk: thread "${key}" approval "${observed.itemId}" was unanswered for ${timeoutMs}ms; declining it (approvalTimeoutMs)`,
+        `daex sdk: thread "${key}" approval "${observed.itemId}" was unanswered for ${timeoutMs}ms; declining it (approvalTimeoutMs)`,
       );
       void chats
         .approve({
@@ -127,7 +127,7 @@ export class ApprovalTracker {
         })
         .catch((error: unknown) => {
           logger(
-            `ade sdk: thread "${key}" could not decline timed-out approval "${observed.itemId}": ${errorMessage(error)}`,
+            `daex sdk: thread "${key}" could not decline timed-out approval "${observed.itemId}": ${errorMessage(error)}`,
           );
         });
     }, timeoutMs);

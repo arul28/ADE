@@ -5,6 +5,7 @@ import {
   claudeKeychainAccountName,
   claudeKeychainServiceName,
 } from "../../../../desktop/src/main/services/ai/providerCredentialSources";
+import { decodeKeychainSecret } from "../../../../desktop/src/main/services/providerLogins/providerLoginKeychain";
 
 /**
  * Claude Code on macOS keeps the login of a `CLAUDE_CONFIG_DIR` account in the
@@ -49,15 +50,14 @@ function candidateFolders(root: string): string[] {
   return out;
 }
 
-function readSecret(service: string, account: string): string | null {
+/** The login as Claude stored it (`-w` prints hex for bytes that are not text), or null. */
+function readSecret(service: string, account: string): Buffer | null {
   const result = spawnSync(SECURITY, ["find-generic-password", "-a", account, "-s", service, "-w"], {
-    encoding: "utf8",
     timeout: 5_000,
     maxBuffer: 256 * 1024,
   });
-  if (result.status !== 0) return null;
-  const secret = result.stdout.replace(/\r?\n$/u, "");
-  return secret.length ? secret : null;
+  if (result.status !== 0 || !result.stdout) return null;
+  return decodeKeychainSecret(Buffer.from(result.stdout));
 }
 
 function itemExists(service: string, account: string): boolean | null {
@@ -70,9 +70,9 @@ function itemExists(service: string, account: string): boolean | null {
   return null;
 }
 
-function writeSecret(service: string, account: string, secret: string): boolean {
+function writeSecret(service: string, account: string, secret: Buffer): boolean {
   const quote = (value: string) => `"${value.replace(/(["\\])/g, "\\$1")}"`;
-  const hex = Buffer.from(secret, "utf8").toString("hex");
+  const hex = secret.toString("hex");
   const command = `add-generic-password -a ${quote(account)} -s ${quote(service)} -X ${hex}\n`;
   const result = spawnSync(SECURITY, ["-i"], { input: command, encoding: "utf8", timeout: 10_000 });
   return result.status === 0;
@@ -95,10 +95,10 @@ export function carryClaudeKeychainLogins(oldHome: string, newHome: string): Cla
     const oldService = claudeKeychainServiceName(oldFolder);
     const newService = claudeKeychainServiceName(folder);
     if (oldService === newService) continue;
+    // Only a name with no item yet; the old item is read only then.
+    if (itemExists(newService, account) !== false) continue;
     const secret = readSecret(oldService, account);
     if (!secret) continue;
-    const exists = itemExists(newService, account);
-    if (exists !== false) continue;
     if (writeSecret(newService, account, secret)) result.carried += 1;
     else result.problems.push(`couldn't copy the Claude login for ${folder}`);
   }

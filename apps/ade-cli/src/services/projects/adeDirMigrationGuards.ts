@@ -2,12 +2,8 @@ import fs from "node:fs";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
-import {
-  ADE_ALPHA_HOME_NAME,
-  ADE_DIR_NAME,
-  LEGACY_ADE_ALPHA_HOME_NAME,
-  LEGACY_ADE_DIR_NAME,
-} from "../../../../desktop/src/shared/adeDirNames";
+import { defaultHomeSpellings, linkLeadsTo } from "../../../../desktop/src/shared/adeDirNames";
+import { pathsEqual } from "../../../../desktop/src/main/services/shared/pathCompare";
 import {
   ensureLegacyAdeDirLink,
   migrateAdeDir,
@@ -42,6 +38,8 @@ import { isAdeCloudComputer } from "../../../../desktop/src/main/services/adeClo
 type GuardLogger = {
   info?: (event: string, data: Record<string, unknown>) => void;
   warn?: (event: string, data: Record<string, unknown>) => void;
+  /** A problem worth an error report (the brain's logger forwards these). */
+  error?: (event: string, data: Record<string, unknown>) => void;
 };
 
 const SOCKET_PROBE_TIMEOUT_MS = 750;
@@ -66,19 +64,15 @@ function unixSocketAnswers(socketPath: string): Promise<boolean> {
   });
 }
 
-/** Every home folder a channel may use, both names. */
-function channelHomes(channel: "stable" | "alpha", homeDir = os.homedir()): string[] {
-  return channel === "alpha"
-    ? [path.join(homeDir, ADE_ALPHA_HOME_NAME), path.join(homeDir, LEGACY_ADE_ALPHA_HOME_NAME)]
-    : [path.join(homeDir, ADE_DIR_NAME), path.join(homeDir, LEGACY_ADE_DIR_NAME)];
-}
+/** Every home folder a channel may use, both names, the current one first. */
+const channelHomes = (channel: "stable" | "alpha", homeDir = os.homedir()) => defaultHomeSpellings(channel === "alpha" ? "alpha" : null, homeDir);
 
 /**
  * Whether a brain is running on the DAEX home `home` now: listening on its
  * runtime or desktop-bridge endpoint, under any name this build or an older
  * one gives it.
  */
-export async function isAdeHomeInUse(
+async function isAdeHomeInUse(
   home: string,
   channel: string | null,
   env: NodeJS.ProcessEnv = process.env,
@@ -126,27 +120,14 @@ function registryListsProject(home: string, projectRoot: string): boolean | null
   }
 }
 
-function sameFolder(left: string, right: string): boolean {
-  const a = path.resolve(left);
-  const b = path.resolve(right);
-  return process.platform === "win32" || process.platform === "darwin" ? a.toLowerCase() === b.toLowerCase() : a === b;
-}
-
 /** Whether `a` and `b` are one folder (one may be the other's link). */
-function sameRealFolder(a: string, b: string): boolean {
-  if (sameFolder(a, b)) return true;
-  try {
-    return sameFolder(fs.realpathSync.native(a), fs.realpathSync.native(b));
-  } catch {
-    return false;
-  }
-}
+const sameRealFolder = (a: string, b: string): boolean => pathsEqual(a, b) || linkLeadsTo(a, b);
 
 /**
  * Whether a brain on another DAEX home on this computer (the other channel, or
  * a home under its other name) has this project registered and is running.
  */
-export async function isProjectOpenInAnotherBrain(
+async function isProjectOpenInAnotherBrain(
   projectRoot: string,
   ownHome: string,
   env: NodeJS.ProcessEnv = process.env,
@@ -186,18 +167,19 @@ export async function migrateMachineHomeAtStart(args: {
   const explicit = env.ADE_HOME?.trim();
   let channel: "alpha" | null = null;
   if (explicit) {
-    const matches = (candidate: "stable" | "alpha") => channelHomes(candidate, homeDir).some((home) => sameFolder(home, explicit));
+    const matches = (candidate: "stable" | "alpha") => channelHomes(candidate, homeDir).some((home) => pathsEqual(home, explicit));
     if (matches("stable")) channel = null;
     else if (matches("alpha")) channel = "alpha";
     else return null;
   }
+  const [currentHome, legacyHome] = channelHomes(channel === "alpha" ? "alpha" : "stable", homeDir);
   const outcome = await migrateAdeDir({
     parentDir: homeDir,
     kind: "home",
     channel,
     logger: args.logger,
     isBusy: async () => {
-      for (const home of channelHomes(channel === "alpha" ? "alpha" : "stable", homeDir)) {
+      for (const home of [currentHome, legacyHome]) {
         if (fs.existsSync(home) && await isAdeHomeInUse(home, channel, env)) return true;
       }
       return false;
@@ -206,18 +188,17 @@ export async function migrateMachineHomeAtStart(args: {
   if (outcome.action === "moved") {
     // macOS keeps each DAEX Claude account's login under a name hashed from
     // its folder path, which just changed (`claudeKeychainCarry.ts`).
-    const [legacyHome, currentHome] = channelHomes(channel === "alpha" ? "alpha" : "stable", homeDir).reverse() as [string, string];
     try {
       const carry = carryClaudeKeychainLogins(legacyHome, currentHome);
-      if (carry.carried || carry.problems.length) args.logger?.info?.("daex_dir.claude_keychain_carried", { ...carry });
+      if (carry.carried) args.logger?.info?.("daex_dir.claude_keychain_carried", { carried: carry.carried });
+      if (carry.problems.length) args.logger?.error?.("daex_dir.claude_keychain_carry_failed", { problems: carry.problems });
     } catch (error) {
-      args.logger?.warn?.("daex_dir.claude_keychain_carry_failed", { error: error instanceof Error ? error.message : String(error) });
+      args.logger?.error?.("daex_dir.claude_keychain_carry_failed", { error: error instanceof Error ? error.message : String(error) });
     }
   }
   if (outcome.action === "moved" || outcome.action === "current") {
     // Paths the home keeps about itself, and the history of chats whose
     // working folder is inside it (`dataFolderRepoint.ts`).
-    const [legacyHome, currentHome] = channelHomes(channel === "alpha" ? "alpha" : "stable", homeDir).reverse() as [string, string];
     try {
       repointMovedHome({ legacyHome, currentHome, logger: args.logger });
     } catch (error) {
@@ -226,7 +207,7 @@ export async function migrateMachineHomeAtStart(args: {
   }
   if (outcome.action === "fresh" && !explicit) {
     try {
-      fs.mkdirSync(channelHomes(channel === "alpha" ? "alpha" : "stable", homeDir)[0]!, { recursive: true, mode: 0o700 });
+      fs.mkdirSync(currentHome, { recursive: true, mode: 0o700 });
       return { action: "current", linked: ensureLegacyAdeDirLink({ parentDir: homeDir, kind: "home", channel, logger: args.logger }) };
     } catch (error) {
       args.logger?.warn?.("daex_dir.home_create_failed", { error: error instanceof Error ? error.message : String(error) });

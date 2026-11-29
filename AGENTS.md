@@ -6,7 +6,9 @@
 > Env vars are `DAEX_*` (code still reads `ADE_*` through
 > `shared/envAliases.ts`), and the data folders are `.daex/` and `~/.daex`
 > (`.ade` is read and linked only during the one-week fallback window after the
-> launch stable; remove each `DAEX-WINDOW:` fallback then). Code identifiers
+> launch stable; remove each `DAEX-WINDOW:` fallback then, but keep
+> `DAEX-TRACKED-ADE:` code: a project whose git repo tracks files under `.ade/`
+> keeps `.ade`). Code identifiers
 > (`AdeFoo`, `window.ade`), file and folder names (`apps/ade-cli`,
 > `docs/features/ade-cloud`), bundle IDs and action/IPC names keep the old name
 > on purpose: never rename them. For copy in code, use `BRAND` from `apps/desktop/src/shared/brand.ts`

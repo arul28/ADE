@@ -18,6 +18,7 @@ import { resolveAdeOpenCodeStoreDir, resolveUserOpenCodeDataRoot } from "../../.
 import { resolveMachineAdeDir } from "../machineLayout";
 import { remapUnderRoot } from "./moveGitLinks";
 import { BRAND } from "../../../../../desktop/src/shared/brand";
+import { ADE_DIR_NAMES } from "../../../../../desktop/src/shared/adeDirNames";
 
 /**
  * Other agents' history for this project, which most tools file under a
@@ -156,7 +157,7 @@ export function planAgentHistoryRenames(args: {
           // this project's lane; the slug is lossy, so nothing looser counts.
           // Either data folder name (`.daex/worktrees`, or `.ade/worktrees`).
           let laneMatch: { prefix: string; dataFolder: string } | undefined;
-          for (const dataFolder of [".daex", ".ade"]) {
+          for (const dataFolder of ADE_DIR_NAMES) {
             const prefix = rootSlugs.map((slug) => `${slug}--${dataFolder.slice(1)}-worktrees-`).find((candidate) => name.startsWith(candidate));
             if (prefix) {
               laneMatch = { prefix, dataFolder };

@@ -39,9 +39,8 @@ export type RuntimeTarget = {
    * (`ade-darwin-arm64`, `ade-darwin-arm64.native.tar.gz`). Downloaded when a
    * release publishes only those.
    *
-   * DAEX-WINDOW: releases publish both names during the window. When it ends,
-   * keep these only while downloads of older releases (an explicit `channel`
-   * tag) matter.
+   * DAEX-OLD-RELEASES: keep these while downloads of releases from before the
+   * rename (an explicit `channel` tag) are supported; not a window-end deletion.
    */
   legacyBinaryAsset?: string;
   legacyArchiveAsset?: string;
@@ -216,7 +215,7 @@ export const downloadRuntime: RuntimeDownloader = async (request) => {
     cachedMarker != null &&
     cachedMarker.channel === channel.trim()
   ) {
-    logger(`ade sdk: reusing cached runtime at ${binaryPath}`);
+    logger(`daex sdk: reusing cached runtime at ${binaryPath}`);
     // The verification outcome is a property of the INSTALL, not of this call.
     // Reporting false for a reuse told doctor() that a checksum-verified
     // runtime was unverified, which is the same answer it gives for a genuinely
@@ -246,16 +245,12 @@ export const downloadRuntime: RuntimeDownloader = async (request) => {
     }
     const names = assetNamesFor(target, checksums);
     let assets = names.primary;
-    logger(`ade sdk: downloading ${assets.binary} (${channel}) from ${repo}`);
-    const firstTry = await fetchAssetUnlessMissing(
-      assetUrl(repo, channel, assets.binary),
-      signal,
-      names.fallback !== null,
-    );
+    logger(`daex sdk: downloading ${assets.binary} (${channel}) from ${repo}`);
+    const firstTry = await fetchAssetIfPresent(assetUrl(repo, channel, assets.binary), signal);
     if (!firstTry && names.fallback) {
       // A release before the DAEX names, with no checksums to say so.
       assets = names.fallback;
-      logger(`ade sdk: downloading ${assets.binary} (${channel}) from ${repo}`);
+      logger(`daex sdk: downloading ${assets.binary} (${channel}) from ${repo}`);
     }
     const binaryBytes = firstTry ?? (await fetchAsset(assetUrl(repo, channel, assets.binary), signal));
     const archiveBytes = await fetchAsset(assetUrl(repo, channel, assets.archive), signal);
@@ -272,7 +267,7 @@ export const downloadRuntime: RuntimeDownloader = async (request) => {
       assertPlausibleSize(assets.binary, binaryBytes);
       assertPlausibleSize(assets.archive, archiveBytes);
       logger(
-        `ade sdk: ${channel} published no SHA256SUMS and requireChecksum is off; verified download size only`,
+        `daex sdk: ${channel} published no SHA256SUMS and requireChecksum is off; verified download size only`,
       );
     }
 
@@ -301,7 +296,7 @@ export const downloadRuntime: RuntimeDownloader = async (request) => {
 
     await writeChannelMarker(runtimeRoot, channel, checksumVerified);
 
-    logger(`ade sdk: installed ADE runtime at ${binaryPath}`);
+    logger(`daex sdk: installed DAEX runtime at ${binaryPath}`);
     return { binaryPath, runtimeRoot, checksumVerified };
   } finally {
     await fs.promises.rm(staging, { recursive: true, force: true }).catch(() => {});
@@ -315,17 +310,17 @@ function isUsableCachedRuntime(binaryPath: string, runtimeRoot: string): boolean
   );
 }
 
+/** The asset's bytes; a missing asset is a download failure. */
 async function fetchAsset(url: string, signal?: AbortSignal): Promise<Buffer> {
-  const bytes = await fetchAssetUnlessMissing(url, signal, false);
-  return bytes as Buffer;
+  const bytes = await fetchAssetIfPresent(url, signal);
+  if (!bytes) {
+    throw new DaexError("download_failed", `Downloading ${url} failed with HTTP 404.`);
+  }
+  return bytes;
 }
 
-/** Null for a 404 when `allowMissing`, so the caller can try another name. */
-async function fetchAssetUnlessMissing(
-  url: string,
-  signal: AbortSignal | undefined,
-  allowMissing = true,
-): Promise<Buffer | null> {
+/** The asset's bytes, or null for a 404, so the caller can try another name. */
+async function fetchAssetIfPresent(url: string, signal: AbortSignal | undefined): Promise<Buffer | null> {
   let response: Response;
   try {
     response = await fetch(url, { redirect: "follow", ...(signal ? { signal } : {}) });
@@ -334,7 +329,7 @@ async function fetchAssetUnlessMissing(
       cause: error,
     });
   }
-  if (response.status === 404 && allowMissing) {
+  if (response.status === 404) {
     await response.body?.cancel().catch(() => {});
     return null;
   }

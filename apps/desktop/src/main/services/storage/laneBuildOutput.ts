@@ -19,6 +19,7 @@ import { deletingTrashName, isInUseError, removeTrashInBackground, sweepDeleting
 import { removeTreeOffProcess } from "../shared/removeTreeOffProcess";
 import { gitLongPathArgs } from "../git/gitLongPaths";
 import { BRAND } from "../../../shared/brand";
+import { isAdeDirName } from "../../../shared/adeDirNames";
 
 /**
  * Clean build output out of idle lanes.
@@ -678,7 +679,7 @@ export function createLaneBuildOutputSweeper(options: LaneBuildOutputSweeperOpti
       const rel = entry.slice(0, -1);
       const segments = rel.split("/");
       if (segments.length === 0 || segments.length > BUILD_OUTPUT_MAX_DEPTH) continue;
-      if (segments.some((segment) => !segment || segment === "." || segment === ".." || segment === ".git" || segment === ".daex" || segment === ".ade")) continue;
+      if (segments.some((segment) => !segment || segment === "." || segment === ".." || segment === ".git" || isAdeDirName(segment))) continue;
       const rule = BUILD_OUTPUT_FOLDER_RULES.find((candidate) => candidate.name === segments[segments.length - 1]);
       if (rule) {
         picks.push({ rel, ...(rule.requiresSibling ? { siblings: rule.requiresSibling } : {}) });

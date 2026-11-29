@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { commandArrayToLine, parseCommandLine } from "../../../shared/shell";
 import type { WindowsShellKind } from "../../../shared/types";
+import { ENV_NAME_PREFIX_SOURCE } from "../../../shared/envAliases";
 
 export type AppControlDirectLaunch = {
   command: string;
@@ -24,9 +25,12 @@ export function shellQuote(value: string): string {
   return `'${value.replace(/'/g, "'\\''")}'`;
 }
 
+const FORWARDS_DEBUG = new RegExp(
+  String.raw`\{${ENV_NAME_PREFIX_SOURCE}_APP_CONTROL_DEBUG_FLAGS\}|\b${ENV_NAME_PREFIX_SOURCE}_APP_CONTROL_(?:DEBUG_FLAGS|CDP_PORT|REMOTE_DEBUGGING_PORT)\b|--remote-debugging-port\b`,
+);
+
 export function commandForwardsAppControlDebug(command: string): boolean {
-  // DAEX-WINDOW: drop the `ADE` spellings when envAliases.ts goes.
-  return /\{(?:DAEX|ADE)_APP_CONTROL_DEBUG_FLAGS\}|\b(?:DAEX|ADE)_APP_CONTROL_(?:DEBUG_FLAGS|CDP_PORT|REMOTE_DEBUGGING_PORT)\b|--remote-debugging-port\b/.test(command);
+  return FORWARDS_DEBUG.test(command);
 }
 
 export function commandLooksLikePackageScriptLaunch(command: string): boolean {

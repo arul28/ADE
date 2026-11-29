@@ -14,7 +14,7 @@ import {
 } from "../../../../desktop/src/shared/types/machineReset";
 import { BRAND } from "../../../../desktop/src/shared/brand";
 import { ADE_CLI_COMMAND_NAMES } from "../../../../desktop/src/shared/cliCommandNames";
-import { ADE_DIR_NAMES, currentProjectAdeDir } from "../../../../desktop/src/shared/adeDirNames";
+import { ADE_DIR_NAME_PATTERN, ADE_DIR_NAMES, currentProjectAdeDir } from "../../../../desktop/src/shared/adeDirNames";
 
 /**
  * What the hard reset finds on a machine, and the plan it shows: every ADE
@@ -240,7 +240,7 @@ export function uniquePaths(paths: Iterable<string>): string[] {
 
 export function adeHomeCandidates(deps: MachineResetDeps): string[] {
   // Both home folder names: a home that moved is `.daex`, with `.ade` a link to it.
-  const homes = CHANNEL_SUFFIXES.flatMap((suffix) => [path.join(deps.homeDir, `.daex${suffix}`), path.join(deps.homeDir, `.ade${suffix}`)]);
+  const homes = CHANNEL_SUFFIXES.flatMap((suffix) => ADE_DIR_NAMES.map((name) => path.join(deps.homeDir, `${name}${suffix}`)));
   const explicit = deps.env.ADE_HOME?.trim();
   if (explicit) homes.push(explicit);
   return uniquePaths(homes).filter(isDirectory);
@@ -746,7 +746,7 @@ export function findAdeAncestor(deps: MachineResetDeps, options: { allowPid?: nu
 function describeMachinePath(target: string, deps: MachineResetDeps): string {
   const name = path.basename(target);
   if (target.startsWith(deps.tmpDir)) return "Temporary file";
-  if (/^\.(?:daex|ade)/.test(name) && path.dirname(target) === deps.homeDir) return `${BRAND.NAME}'s data folder`;
+  if (new RegExp(String.raw`^${ADE_DIR_NAME_PATTERN}`).test(name) && path.dirname(target) === deps.homeDir) return `${BRAND.NAME}'s data folder`;
   if (name.endsWith(".plist")) return "Settings file";
   if (target.includes(`${path.sep}.claude${path.sep}`) || target.includes(`${path.sep}.cursor${path.sep}`)) {
     return "Coding-agent data for a lane";

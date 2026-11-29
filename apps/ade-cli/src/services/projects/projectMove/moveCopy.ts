@@ -4,7 +4,7 @@ import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 import { BRAND } from "../../../../../desktop/src/shared/brand";
-import { currentProjectAdeDir } from "../../../../../desktop/src/shared/adeDirNames";
+import { ADE_DIR_NAMES, currentProjectAdeDir } from "../../../../../desktop/src/shared/adeDirNames";
 
 const execFileAsync = promisify(execFile);
 
@@ -26,7 +26,7 @@ function findExclusions(keep: readonly string[], includeDependencies: boolean): 
     ...(includeDependencies ? [] : ["(", "-name", "node_modules", "-type", "d", ...kept, ")", "-o"]),
     // The search index is a cache the brain may hold open; it is rebuilt.
     // Both data folder names (the `.ade` link is copied as a link).
-    ...[".daex", ".ade"].flatMap((dataFolder, index) => [
+    ...ADE_DIR_NAMES.flatMap((dataFolder, index) => [
       ...(index === 0 ? [] : ["-o"]),
       "-path", `./${dataFolder}/cache/search-index.db`,
       "-o", "-path", `./${dataFolder}/cache/search-index.db-wal`,
@@ -40,31 +40,40 @@ function findExclusions(keep: readonly string[], includeDependencies: boolean): 
     // every lane: a rebuildable cache, and one that pins the old path
     // (SwiftPM's workspace-state.json names absolute package paths, so a
     // copied one fails the next build with "no XCFramework found").
-    "-o", "(", "-path", `*/${REBUILDABLE_DERIVED_DATA}`, "-type", "d", ")",
+    // Under either data folder name (a moved main checkout's is `.daex`).
+    ...REBUILDABLE_DERIVED_DATA_PATHS.flatMap((relative) => ["-o", "(", "-path", `*/${relative}`, "-type", "d", ")"]),
     ")", "-prune",
   ];
 }
 
-/** The Apple tools' DerivedData, relative to a checkout (the main one or a lane's). Never copied by a move. */
-export const REBUILDABLE_DERIVED_DATA = ".ade/cache/ios-simulator/DerivedData";
+/** The Apple tools' DerivedData, relative to a checkout's data folder. Never copied by a move. */
+const DERIVED_DATA_UNDER_DATA_FOLDER = "cache/ios-simulator/DerivedData";
+/** The Apple tools' DerivedData, relative to a checkout (the main one or a lane's), under either data folder name. */
+export const REBUILDABLE_DERIVED_DATA_PATHS: readonly string[] = ADE_DIR_NAMES.map((name) => `${name}/${DERIVED_DATA_UNDER_DATA_FOLDER}`);
 
 /**
  * The DerivedData folders the copy leaves out: the main checkout's and each
  * lane's under `.ade/worktrees`. Lanes elsewhere do not move.
  */
 function rebuildableCacheDirs(root: string): string[] {
-  const dirs = [path.join(root, REBUILDABLE_DERIVED_DATA)];
+  const dirs = REBUILDABLE_DERIVED_DATA_PATHS.map((relative) => path.join(root, relative));
   try {
     const worktreesDir = path.join(currentProjectAdeDir(root), "worktrees");
     for (const lane of fs.readdirSync(worktreesDir)) {
-      dirs.push(path.join(worktreesDir, lane, REBUILDABLE_DERIVED_DATA));
+      dirs.push(...REBUILDABLE_DERIVED_DATA_PATHS.map((relative) => path.join(worktreesDir, lane, relative)));
     }
   } catch {
     // No lanes inside the project.
   }
+  // One folder reached under both names (through the `.ade` link) counts once.
+  const seen = new Set<string>();
   return dirs.filter((dir) => {
     try {
-      return fs.lstatSync(dir).isDirectory();
+      if (!fs.lstatSync(dir).isDirectory()) return false;
+      const real = fs.realpathSync(dir);
+      if (seen.has(real)) return false;
+      seen.add(real);
+      return true;
     } catch {
       return false;
     }

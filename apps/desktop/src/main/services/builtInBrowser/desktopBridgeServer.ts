@@ -66,6 +66,7 @@ import type { BuiltInBrowserService } from "./builtInBrowserService";
 import { localIpcListenOptions } from "../../../../../ade-cli/src/services/runtime/localIpcListenOptions";
 import { pathComparisonKey } from "../shared/pathCompare";
 import { BRAND } from "../../../shared/brand";
+import { isAdeDirName } from "../../../shared/adeDirNames";
 
 /**
  * Per connection: the App Control recordings it started and the demo jobs it
@@ -766,7 +767,7 @@ export function startBuiltInBrowserDesktopBridgeServer(args: {
 function isComputerUseArtifactsDir(realDir: string): boolean {
   const tail = realDir.split(/[\\/]+/).filter(Boolean).map((segment) => pathComparisonKey(segment)).slice(-3);
   // Either data folder name: `.daex`, or `.ade` (the link to it, or a folder that has not moved).
-  return tail.length === 3 && (tail[0] === ".daex" || tail[0] === ".ade") && tail[1] === "artifacts" && tail[2] === "computer-use";
+  return tail.length === 3 && isAdeDirName(tail[0] ?? "") && tail[1] === "artifacts" && tail[2] === "computer-use";
 }
 
 async function resolveRecorderTargetPath(filePath: string | null): Promise<string> {

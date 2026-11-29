@@ -356,12 +356,14 @@ export function readHardwareAnchorUuid(): string | null {
 const canonicalHomeByInput = new Map<string, string>();
 
 /**
- * The home folder's name as it was before the folder rename: a home that moved
- * from `~/.ade` to `~/.daex` is the same install and must keep its anchor, so
- * the hash always folds the old name. Only the last segment changes; a custom
- * `ADE_HOME` keeps its own name. Not a fallback: it stays after the rename
- * window, because the anchor recipe must not change under machines already
- * registered with it.
+ * The home path with its last segment written under the pre-rename name: a
+ * home that moved from `~/.ade` to `~/.daex` is the same install and must keep
+ * its anchor. Only a last segment named `.daex` or `.daex-alpha` changes
+ * (folded to `.ade`, `.ade-alpha`), whether the home is the default one or a
+ * custom `ADE_HOME`; every other path is hashed exactly as before. Kept apart
+ * from `pathKeyAcrossDataFolderMove` (which folds every segment) so the anchor
+ * recipe stays byte-identical for every home that was registered with it. Not
+ * a fallback: it stays after the rename window.
  */
 function withPreRenameHomeName(home: string, platform: NodeJS.Platform): string {
   const lib = platform === "win32" ? path.win32 : path.posix;

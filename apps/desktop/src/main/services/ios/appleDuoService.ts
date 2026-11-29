@@ -36,6 +36,7 @@ import {
   isAppleDeviceOrientation,
 } from "../../../shared/appleOrientation";
 import { BRAND } from "../../../shared/brand";
+import { resolveLaneAdeDir } from "../../../shared/adeDirNames";
 
 /**
  * The iPhone Duo's own surface: folding and reading its pose, the panel a
@@ -70,6 +71,7 @@ export type AppleDuoServiceDeps<Runtime extends { key: string | null }> = {
   readPngSize: (filePath: string) => { width: number; height: number } | null;
   nowIso: () => string;
   /** Where screenshots are cached under a lane root. */
+  /** Relative to the build root's data folder (`resolveLaneAdeDir`). */
   screenshotSegments: readonly string[];
   /**
    * Whether the device's CoreSimulator type folds (`appleDeviceTypeSupportsDuo`
@@ -555,7 +557,7 @@ export function createAppleDuoService<Runtime extends { key: string | null }>(de
     const before = await readPosture(deviceUdid);
     if (!before.supported) throw new Error("App Store Duo screenshots need an iPhone Duo simulator.");
     const root = await deps.resolveScopedRootForSession({ projectRoot: shotArgs.projectRoot, laneId: shotArgs.laneId }, runtime);
-    const directory = path.join(root, ...deps.screenshotSegments);
+    const directory = path.join(resolveLaneAdeDir(root), ...deps.screenshotSegments);
     await fs.promises.mkdir(directory, { recursive: true });
     const shots: AppleDuoAppStoreScreenshotsResult["shots"] = [];
     const take = async (display: "cover" | "inner", pose: AppleDevicePose) => {
@@ -699,7 +701,7 @@ export function createAppleDuoService<Runtime extends { key: string | null }>(de
     const bytes = png ?? webm;
     if (!bytes) throw new Error("A render proof must be a PNG or WebM data URL.");
     const root = await deps.resolveScopedRootForSession({ projectRoot: proofArgs.projectRoot, laneId: proofArgs.laneId }, runtime);
-    const directory = path.join(root, ...deps.screenshotSegments);
+    const directory = path.join(resolveLaneAdeDir(root), ...deps.screenshotSegments);
     await fs.promises.mkdir(directory, { recursive: true });
     const filePath = path.join(directory, `render-${randomUUID().slice(0, 8)}.${webm ? "webm" : "png"}`);
     await writeNoFollow(filePath, bytes);

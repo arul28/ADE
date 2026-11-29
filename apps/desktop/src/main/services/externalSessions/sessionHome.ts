@@ -2,6 +2,7 @@ import path from "node:path";
 import type { ExternalSessionHome, LaneSummary } from "../../../shared/types";
 import { pathContains, realishPath } from "./discoveryUtils";
 import { pathComparisonKey, pathsEqual } from "../shared/pathCompare";
+import { ADE_DIR_NAMES } from "../../../shared/adeDirNames";
 
 export type SessionHomeLane = Pick<LaneSummary, "id" | "name" | "branchRef" | "color" | "laneType" | "worktreePath"> & {
   attachedRootPath?: string | null;
@@ -11,14 +12,12 @@ type IndexedLane = { lane: SessionHomeLane; root: string };
 
 export type SessionHomeResolver = (cwd: string | null | undefined) => ExternalSessionHome | null;
 
-const WORKTREES_SEGMENTS = [".ade", "worktrees"];
-
+/** Whether `relative` starts with `.daex/worktrees` (or `.ade/worktrees`), by the case rule of the containment check that let it in. */
 function startsWithWorktreesSegment(relative: string): boolean {
   const segments = relative.split(/[\\/]+/u).filter(Boolean);
-  // Same case rule as the containment check that let this path in: on macOS
-  // and Windows `.ADE/WORKTREES` is the same folder as `.ade/worktrees`.
-  return WORKTREES_SEGMENTS.every((segment, index) =>
-    segments[index] != null && pathComparisonKey(segments[index]) === pathComparisonKey(segment));
+  return segments.length >= 2
+    && ADE_DIR_NAMES.some((name) => pathComparisonKey(segments[0]!) === pathComparisonKey(name))
+    && pathComparisonKey(segments[1]!) === pathComparisonKey("worktrees");
 }
 
 /**

@@ -175,9 +175,8 @@ export type RuntimeReleaseAssetNames = { binary: string; nativeArchive: string }
  * them published (`ade-<target>`). A release with neither gets the DAEX names,
  * so the checksum error that follows names what is missing.
  *
- * DAEX-WINDOW: releases publish both names during the window. When it ends,
- * keep the ADE branch only for `--version` installs of an older release, or
- * drop it with them.
+ * DAEX-OLD-RELEASES: keep the ADE branch while `--version` installs of releases
+ * from before the rename are supported; not a window-end deletion.
  */
 export function pickRuntimeReleaseAssetNames(
   sums: ReadonlyMap<string, string>,

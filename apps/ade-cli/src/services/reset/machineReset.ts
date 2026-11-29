@@ -31,7 +31,7 @@ import {
   type ServiceTarget,
 } from "./machineResetInventory";
 import { BRAND } from "../../../../desktop/src/shared/brand";
-import { ADE_DIR_NAMES, resolveDefaultAdeHome } from "../../../../desktop/src/shared/adeDirNames";
+import { ADE_DIR_NAME_PATTERN, ADE_DIR_NAMES, resolveDefaultAdeHome } from "../../../../desktop/src/shared/adeDirNames";
 
 export {
   defaultMachineResetDeps,
@@ -315,7 +315,8 @@ function scrubExcludeRule(rootPath: string): boolean {
     return false;
   }
   // Either data folder name, and the rule that hides the `.ade` link (`/[.]ade`).
-  const isAdeRule = (line: string) => /^\/?\.(?:daex|ade)(\/(\*\*?)?)?$/.test(line.trim()) || line.trim() === "/[.]ade";
+  const ruleForDataFolder = new RegExp(String.raw`^\/?${ADE_DIR_NAME_PATTERN}(\/(\*\*?)?)?$`);
+  const isAdeRule = (line: string) => ruleForDataFolder.test(line.trim()) || line.trim() === "/[.]ade";
   const kept = raw.split(/\r?\n/).filter((line) => !isAdeRule(line));
   while (kept.length && kept[kept.length - 1]?.trim() === "") kept.pop();
   const next = kept.length ? `${kept.join("\n")}\n` : "";

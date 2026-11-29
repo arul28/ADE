@@ -11,6 +11,7 @@ import { runGit, type GitRunResult } from "../git/git";
 import { countChangedFilesOutsideAdeScaffold } from "../git/worktreeState";
 import { isPathInside, pathKey } from "../shared/pathCompare";
 import { listLaneWorktreeRoots } from "./projectDetailService";
+import { ADE_DIR_NAMES } from "../../../shared/adeDirNames";
 
 /**
  * Reads what a delete of a project folder would lose, from git itself (never a
@@ -47,7 +48,7 @@ const FINGERPRINT_STAT_CONCURRENCY = 32;
  * lanes, which are checkouts of their own.
  */
 const SKIPPED_IGNORED_DIRS = new Set([
-  "node_modules", ".git", ".daex", ".ade", "dist", "build", "out", "target", "vendor", "coverage",
+  "node_modules", ".git", ...ADE_DIR_NAMES, "dist", "build", "out", "target", "vendor", "coverage",
   ".next", ".nuxt", ".turbo", ".cache", ".parcel-cache", ".gradle", ".venv", "venv",
   "__pycache__", ".pytest_cache", ".mypy_cache", "Pods", "DerivedData", "bower_components",
 ]);

@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { pathsEqual } from "../../../../desktop/src/main/services/shared/pathCompare";
-import { ADE_ALPHA_HOME_NAME, ADE_DIR_NAME, isRealDirectory, LEGACY_ADE_ALPHA_HOME_NAME, LEGACY_ADE_DIR_NAME, resolveDefaultAdeHome } from "../../../../desktop/src/shared/adeDirNames";
+import { ADE_ALPHA_HOME_NAME, ADE_DIR_NAME, defaultHomeSpellings, isRealDirectory, isSameHomeAcrossRename, LEGACY_ADE_ALPHA_HOME_NAME, LEGACY_ADE_DIR_NAME, onForgetResolvedAdeDirs, resolveDefaultAdeHome } from "../../../../desktop/src/shared/adeDirNames";
 
 export type MachineAdeLayout = {
   adeDir: string;
@@ -58,72 +58,34 @@ export function resolveMachineAdeDir(env: NodeJS.ProcessEnv = process.env): stri
  * say) is that home under its current name once it has moved. Every process
  * then spells the home one way, so paths derived from it (provider config
  * folders, which some providers hash into a key) agree. Delete when the
- * window ends.
+ * window ends. Remembered per path; forgotten with the resolved folders.
  */
 const currentSpellingMemo = new Map<string, string>();
+onForgetResolvedAdeDirs(() => currentSpellingMemo.clear());
 
 function currentSpellingOfDefaultHome(explicit: string): string {
   const home = os.homedir();
   const memoKey = `${home}\0${explicit}`;
   const remembered = currentSpellingMemo.get(memoKey);
   if (remembered) return remembered;
-  const answer = currentSpellingOfDefaultHomeUncached(explicit, home);
+  let answer = explicit;
+  for (const channel of [null, "alpha"] as const) {
+    const [current, legacy] = defaultHomeSpellings(channel, home);
+    if (pathsEqual(explicit, legacy)) {
+      answer = isRealDirectory(current) ? current : explicit;
+      break;
+    }
+  }
   currentSpellingMemo.set(memoKey, answer);
   return answer;
 }
 
-function currentSpellingOfDefaultHomeUncached(explicit: string, home: string): string {
-  const pairs: Array<[string, string]> = [
-    [LEGACY_ADE_DIR_NAME, ADE_DIR_NAME],
-    [LEGACY_ADE_ALPHA_HOME_NAME, ADE_ALPHA_HOME_NAME],
-  ];
-  for (const [legacy, current] of pairs) {
-    if (!sameHomePath(explicit, path.join(home, legacy))) continue;
-    const currentPath = path.join(home, current);
-    return isRealDirectory(currentPath) ? currentPath : explicit;
-  }
-  return explicit;
-}
-
-/**
- * Every spelling of a channel's default home: the current name and,
- * DAEX-WINDOW, the old one (`~/.ade`, `~/.ade-alpha`), which after the move is
- * a link to it. A brain whose service still says `ADE_HOME=~/.ade` is the
- * machine's brain all the same. Delete the old spelling when the window ends.
- */
-function defaultHomeSpellings(channel: string | null): string[] {
-  const home = os.homedir();
-  return channel === "alpha"
-    ? [path.join(home, ADE_ALPHA_HOME_NAME), path.join(home, LEGACY_ADE_ALPHA_HOME_NAME)]
-    : [path.join(home, ADE_DIR_NAME), path.join(home, LEGACY_ADE_DIR_NAME)];
-}
-
-function sameHomePath(left: string, right: string): boolean {
-  const actual = path.resolve(left);
-  const expected = path.resolve(right);
-  return process.platform === "darwin" || process.platform === "win32"
-    ? actual.toLowerCase() === expected.toLowerCase()
-    : actual === expected;
-}
-
 /**
  * True only when machine state resolves to the user's default DAEX home
- * (`machineHome`, or by default the Stable home under either of its names).
+ * (`machineHome`, or by default the Stable home), under either of its names.
  */
-export function isMachineAdeHome(adeDir: string, machineHome?: string): boolean {
-  if (machineHome !== undefined) {
-    if (sameHomePath(adeDir, machineHome)) return true;
-    // The other name of the same default home counts as the same home.
-    for (const channel of [null, "alpha"] as const) {
-      const spellings = defaultHomeSpellings(channel);
-      if (spellings.some((spelling) => sameHomePath(spelling, machineHome))) {
-        return spellings.some((spelling) => sameHomePath(adeDir, spelling));
-      }
-    }
-    return false;
-  }
-  return sameHomePath(adeDir, resolveMachineAdeDir({}))
-    || defaultHomeSpellings(null).some((spelling) => sameHomePath(adeDir, spelling));
+export function isMachineAdeHome(adeDir: string, machineHome: string = resolveDefaultAdeHome(null)): boolean {
+  return isSameHomeAcrossRename(adeDir, machineHome);
 }
 
 /**

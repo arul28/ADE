@@ -17,7 +17,9 @@
  * and, for PowerShell, script blocks and `(...)` expressions.
  */
 
-import { ADE_CLI_COMMAND_NAMES } from "../../../shared/cliCommandNames";
+import { ADE_CLI_COMMAND_NAMES, ADE_CLI_NAME_SOURCE } from "../../../shared/cliCommandNames";
+import { ENV_NAME_PREFIX_SOURCE } from "../../../shared/envAliases";
+import { ADE_DIR_NAME_PATTERN } from "../../../shared/adeDirNames";
 
 export type ReadOnlyShellDialect = "bash" | "powershell";
 
@@ -148,12 +150,12 @@ const NULL_TARGETS: Readonly<Record<ReadOnlyShellDialect, ReadonlySet<string>>> 
 /**
  * An argument naming DAEX's data folder or a path through it (`./.daex`,
  * `--path=.daex/x`). Both names: after the move `.ade` is a link to `.daex`,
- * and either reaches the same secrets. Keep `.ade` here as long as any `.ade`
- * link or folder can exist (DAEX-WINDOW: drop it only with the links).
+ * and either reaches the same secrets (DAEX-TRACKED-ADE: projects that track
+ * `.ade/` keep that folder, so `.ade` stays guarded).
  */
-const ADE_DIR_ARGUMENT = /(^|[\\/=])\.(?:daex|ade)([\\/]|$)/i;
+const ADE_DIR_ARGUMENT = new RegExp(String.raw`(^|[\\/=])${ADE_DIR_NAME_PATTERN}([\\/]|$)`, "i");
 /** A lane's own checkout under `.daex/worktrees/<lane>/` (or `.ade/...`), which holds no DAEX data. */
-const ADE_LANE_WORKTREE = /(^|[\\/=])\.(?:daex|ade)[\\/]worktrees[\\/][^\\/]+([\\/]|$)/gi;
+const ADE_LANE_WORKTREE = new RegExp(String.raw`(^|[\\/=])${ADE_DIR_NAME_PATTERN}[\\/]worktrees[\\/][^\\/]+([\\/]|$)`, "gi");
 
 /**
  * Whether an argument reaches ADE's own data in `.ade` (secrets, the
@@ -314,12 +316,16 @@ function splitCommand(command: string, dialect: ReadOnlyShellDialect): Segment[]
  * can do anything. `trustedDirs` admits absolute paths under those
  * directories (a provider's `/bin/zsh -lc` wrapper).
  */
+/** The CLI path variable in a shell's spelling: `$DAEX_CLI_PATH`, `${env:DAEX_CLI_PATH}` (and the `ADE_` names). */
+const CLI_PATH_VARIABLE = new RegExp(String.raw`^\$(\{)?(env:)?${ENV_NAME_PREFIX_SOURCE}_CLI_PATH(\})?$`, "i");
+/** The CLI under its bin-dir variable: `$DAEX_CLI_BIN_DIR/daex.cmd` (either variable name, either command name). */
+const CLI_BIN_DIR_COMMAND = new RegExp(String.raw`^\$(\{)?(env:)?${ENV_NAME_PREFIX_SOURCE}_CLI_BIN_DIR(\})?[\\/]${ADE_CLI_NAME_SOURCE}(\.cmd|\.exe|\.ps1)?$`, "i");
+
 function programName(word: Word | undefined, trustedDirs?: RegExp): string | null {
   if (!word) return null;
   const raw = word.text;
-  // DAEX-WINDOW: drop the `ADE` alternatives when envAliases.ts goes.
-  if (/^\$(\{)?(env:)?(?:DAEX|ADE)_CLI_PATH(\})?$/i.test(raw)) return "ade";
-  if (/^\$(\{)?(env:)?(?:DAEX|ADE)_CLI_BIN_DIR(\})?[\\/](?:daex|ade)(\.cmd|\.exe|\.ps1)?$/i.test(raw)) return "ade";
+  if (CLI_PATH_VARIABLE.test(raw)) return "ade";
+  if (CLI_BIN_DIR_COMMAND.test(raw)) return "ade";
   if (word.unsafe) return null;
   if (/[\\/]/.test(raw) && !(trustedDirs && trustedDirs.test(raw))) return null;
   const base = raw.split(/[\\/]/).pop() ?? raw;

@@ -16,6 +16,7 @@ import {
   resolveCanonicalCommandLineLaunch,
 } from "../../../shared/shell";
 import { PRODUCT_NAME_PATTERN } from "../../../shared/brandNames";
+import { ADE_DIR_NAMES } from "../../../shared/adeDirNames";
 
 /**
  * The provider config home a transcript was found in, and the ADE launch
@@ -1177,7 +1178,7 @@ export function cursorSlugCwdCandidates(slug: string, cache: SlugDirCache = crea
     const rest = slug.slice(homeSlug.length).replace(/^-+/u, "");
     if (rest) {
       // Either data folder name (`.daex/worktrees`, or `.ade/worktrees` until it moves).
-      for (const dataFolder of [".daex", ".ade"]) {
+      for (const dataFolder of ADE_DIR_NAMES) {
         const worktreeMarker = `-${dataFolder.slice(1)}-worktrees-`;
         const markerIdx = rest.indexOf(worktreeMarker);
         if (markerIdx < 0) continue;

@@ -1,5 +1,5 @@
 import fs from "node:fs";
-import { withDaexEnvAliases } from "../../../shared/envAliases";
+import { applyDaexEnvAliases, withDaexEnvAliases } from "../../../shared/envAliases";
 import { AdeExpectedError, markExpected } from "../../../shared/expectedError";
 import { isChatToolType } from "../../../shared/sessionSpawnNesting";
 import { summarizeBackgroundWork } from "../../../shared/sessionCanonicalState";
@@ -269,7 +269,7 @@ import {
   sanitizeResumeTargetId,
 } from "../../utils/terminalSessionSignals";
 import { BRAND } from "../../../shared/brand";
-import { resolveProjectAdeDir } from "../../../shared/adeDirNames";
+import { ADE_DIR_NAMES, resolveProjectAdeDir } from "../../../shared/adeDirNames";
 
 type HeadlessXtermModule = typeof HeadlessXterm;
 type XtermSerializeModule = typeof XtermSerialize;
@@ -2165,7 +2165,7 @@ function isPersistedChatToolType(toolType: TerminalToolType | null): boolean {
 function inferSessionCwdFromTranscriptPath(transcriptPath: string | null | undefined): string | null {
   if (!transcriptPath) return null;
   const normalized = transcriptPath.replace(/\\/g, "/");
-  const markerIndex = Math.max(normalized.indexOf("/.daex/transcripts/"), normalized.indexOf("/.ade/transcripts/"));
+  const markerIndex = Math.max(...ADE_DIR_NAMES.map((name) => normalized.indexOf(`/${name}/transcripts/`)));
   if (markerIndex < 0) return null;
   return transcriptPath.slice(0, markerIndex) || null;
 }
@@ -8112,12 +8112,18 @@ export function createPtyService({
       // lifecycle keys) never reach a terminal, even when a caller such as App
       // Control passes a copy of process.env. Tracked agent CLIs set their
       // role explicitly below.
-      const baseLaunchEnv = stripHostRuntimeEnv({
+      const mergedLaunchEnv: NodeJS.ProcessEnv = {
         ...process.env,
         ...laneRuntimeEnv,
         ...sessionLinearEnv,
         ...(effectiveArgs.env ?? {})
-      });
+      };
+      // A caller's `DAEX_X` is folded into `ADE_X` first, so the host's own
+      // values are stripped under either name and every `ADE_X` DAEX sets
+      // below (role, session id, socket) wins over a caller's `DAEX_X`; the
+      // spawn writes the `DAEX_*` copies back from the final values.
+      applyDaexEnvAliases(mergedLaunchEnv);
+      const baseLaunchEnv = stripHostRuntimeEnv(mergedLaunchEnv);
       if (explicitNoColor && !explicitForceColor) {
         delete baseLaunchEnv.FORCE_COLOR;
       }

@@ -43,6 +43,7 @@ import { appNameFromBundleId, flagValue, NUMBER, type TargetShape, type VerbSpec
 import { readRecord } from "./readRecord";
 import { BRAND } from "./brand";
 import { ADE_CLI_NAME_SOURCE, isAdeCliCommandWord } from "./cliCommandNames";
+import { ENV_NAME_PREFIX_SOURCE } from "./envAliases";
 
 export type ComputerUseSurfaceKind =
   | "lane_screen"
@@ -352,8 +353,7 @@ function basename(token: string): string {
   return (parts[parts.length - 1] ?? token).toLowerCase();
 }
 
-// DAEX-WINDOW: drop the `ADE` alternatives when envAliases.ts goes.
-const ADE_CLI_VAR = /^(?:\$\{?(?:env:)?(?:DAEX|ADE)_CLI_PATH\}?|%(?:DAEX|ADE)_CLI_PATH%)$/i;
+const ADE_CLI_VAR = new RegExp(String.raw`^(?:\$\{?(?:env:)?${ENV_NAME_PREFIX_SOURCE}_CLI_PATH\}?|%${ENV_NAME_PREFIX_SOURCE}_CLI_PATH%)$`, "i");
 
 function isAdeExecutable(token: string, aliasVars: ReadonlySet<string>): boolean {
   if (ADE_CLI_VAR.test(token)) return true;
@@ -572,7 +572,7 @@ export function computerUseCommandText(command: ComputerUseCommandInput["command
 /** Variables assigned the DAEX CLI path in this command: `A="$DAEX_CLI_PATH"` (or `$ADE_CLI_PATH`). */
 function collectAliasVars(source: string): Set<string> {
   const vars = new Set<string>();
-  const pattern = /\b(\w+)=["']?\$\{?(?:DAEX|ADE)_CLI_PATH\}?["']?/g;
+  const pattern = new RegExp(String.raw`\b(\w+)=["']?\$\{?${ENV_NAME_PREFIX_SOURCE}_CLI_PATH\}?["']?`, "g");
   let match: RegExpExecArray | null;
   while ((match = pattern.exec(source))) vars.add(match[1]!);
   return vars;
@@ -633,7 +633,7 @@ function findInvocations(source: string, depth = 0): ParsedInvocation[] | null {
  * else is an ordinary shell command and is not parsed at all.
  */
 const ADE_COMMAND_HINT = new RegExp(
-  String.raw`(?:^|[\s"'\`/\\;&|(=])${ADE_CLI_NAME_SOURCE}(?:\.(?:exe|cmd|ps1))?(?=$|[\s"'\`;&|)])|(?:DAEX|ADE)_CLI_PATH`,
+  String.raw`(?:^|[\s"'\`/\\;&|(=])${ADE_CLI_NAME_SOURCE}(?:\.(?:exe|cmd|ps1))?(?=$|[\s"'\`;&|)])|${ENV_NAME_PREFIX_SOURCE}_CLI_PATH`,
   "i",
 );
 

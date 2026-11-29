@@ -15,10 +15,11 @@ import { resolveTrustedWindowsTool } from "../../../../../ade-cli/src/lib/truste
 import { isPathInside } from "../shared/pathCompare";
 import { isPathEscapeError, resolvePathWithinRoot } from "../shared/utils";
 import { CloudPhoneError, type CloudPhonePacked as Packed } from "./cloudPhoneDriver";
+import { ADE_DIR_NAMES } from "../../../shared/adeDirNames";
 
 const UPLOAD_LIMIT_BYTES = 2 * 1024 ** 3;
 /** NoMac's own list of what never goes up (`simulator-use` sync): build output, dependencies, version control, keys. */
-const SKIP_DIRS = new Set([".git", ".hg", ".svn", "DerivedData", "build", ".build", "node_modules", "Pods", "xcuserdata", ".swiftpm", ".expo", ".gradle", ".daex", ".ade"]);
+const SKIP_DIRS = new Set([".git", ".hg", ".svn", "DerivedData", "build", ".build", "node_modules", "Pods", "xcuserdata", ".swiftpm", ".expo", ".gradle", ...ADE_DIR_NAMES]);
 const isSecretFile = (name: string): boolean =>
   (/^\.env(\..+)?$/.test(name) && !/\.(example|sample|template)$/.test(name))
   || /\.(p8|p12|pfx|pem|key|mobileprovision|provisionprofile|keystore|jks)$/i.test(name)

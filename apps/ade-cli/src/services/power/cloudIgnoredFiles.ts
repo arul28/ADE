@@ -12,6 +12,7 @@
 
 import { execFile } from "node:child_process";
 import { CLOUD_IGNORED_FILES_MAX_PATHS, type CloudIgnoredFiles } from "../../../../desktop/src/shared/adeCloud";
+import { ADE_DIR_NAMES } from "../../../../desktop/src/shared/adeDirNames";
 
 /** One lane's read gives up after this long: that lane is reported as unread (the summary says it may be incomplete), never held up. */
 const GIT_TIMEOUT_MS = 15_000;
@@ -29,7 +30,7 @@ const REBUILDABLE = new Set([
 ]);
 
 /** ADE's own folder (its lanes' worktrees live there) and git's: never the person's files. */
-const NOT_THE_PERSONS = new Set([".daex", ".ade", ".git"]);
+const NOT_THE_PERSONS = new Set([...ADE_DIR_NAMES, ".git"]);
 
 /** Named first: what people most often lose and miss. */
 const LIKELY_PRECIOUS = /(^|\/|: )(\.env[^/]*|[^/]*\.(db|sqlite|sqlite3|pem|key|p12|keystore|jks)|secrets?[^/]*|credentials[^/]*|\.npmrc|\.netrc)\/?$/i;

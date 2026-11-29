@@ -625,7 +625,7 @@ import { cleanupStaleTempArtifacts } from "./services/runtime/tempCleanupService
 import type { Logger } from "./services/logging/logger";
 import { resolveDesktopUserDataPath, resolveElectronAppDataPath } from "./desktopUserDataPath";
 import { createWebhookRemoteSource } from "./services/automations/webhookAutomationFactory";
-import { resolveDefaultAdeHome } from "../shared/adeDirNames";
+import { currentProjectAdeDir, resolveDefaultAdeHome, resolveProjectAdeDir } from "../shared/adeDirNames";
 
 /**
  * ADE's own windows: every BrowserWindow but the hidden offscreen ones that
@@ -4533,7 +4533,7 @@ app.whenReady().then(async () => {
     // but the db is gitignored and machine-local. A missing db, or a scaffold
     // first-open marker, means this machine has not finished a real bind yet.
     assertLocalProjectDataAvailable(projectRoot);
-    const hadAdeDir = fs.existsSync(path.join(projectRoot, ".ade", "ade.db"));
+    const hadAdeDir = fs.existsSync(path.join(resolveProjectAdeDir(projectRoot), "ade.db"));
     const scaffoldedFirstOpen = consumeFirstOpenStabilityMarker(projectRoot);
     const adePaths = ensureAdeDirs(projectRoot);
     const logger = createFileLogger(path.join(adePaths.logsDir, "main.jsonl"));
@@ -8889,8 +8889,8 @@ app.whenReady().then(async () => {
    */
   const projectNotGitRepositoryError = (root: string, error: unknown): unknown => {
     if (expectedErrorKind(error) !== "user") return error;
-    // The home folder's `.ade` (or a custom `ADE_HOME`) is ADE's own home, not a project's data.
-    const adeData = path.join(root, ".ade");
+    // The home folder's data folder (or a custom `ADE_HOME`) is DAEX's own home, not a project's data.
+    const adeData = currentProjectAdeDir(root);
     const customAdeHome = process.env.ADE_HOME?.trim();
     if (pathsEqual(root, os.homedir()) || (customAdeHome && pathsEqual(adeData, customAdeHome))) return error;
     if (!fs.existsSync(adeData) || hasGitEntryAbove(root)) return error;

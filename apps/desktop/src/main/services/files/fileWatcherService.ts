@@ -2,7 +2,8 @@ import path from "node:path";
 import type { FileChangeEvent } from "../../../shared/types";
 import { watchTree, type TreeWatcher, type TreeWatcherOptions } from "../shared/treeWatcher";
 import { normalizeRelative } from "../shared/utils";
-import { isUnderAdeDirRelative, withCurrentAdeDirName } from "../../../shared/adeDirNames";
+import { ADE_DIR_NAME_PATTERN, isUnderAdeDirRelative, withCurrentAdeDirName } from "../../../shared/adeDirNames";
+import { isVolatileAdeRuntimePath } from "../../../shared/adeLayout";
 
 type WatchCallback = (event: FileChangeEvent) => void;
 
@@ -27,39 +28,18 @@ type ManagedWatcher = {
 
 const EVENT_DEBOUNCE_MS = 140;
 const IDLE_WATCHER_CLOSE_MS = 15_000;
-// Written for `.daex/`; paths through `.ade` (the link, or an unmoved folder)
-// are matched after `withCurrentAdeDirName`.
-const VOLATILE_ADE_PREFIXES = [
-  ".daex/artifacts/",
-  ".daex/cache/",
-  ".daex/agent-configs/",
-  ".daex/secrets/",
-  ".daex/transcripts/",
-  ".daex/logs/",
-  ".daex/tmp/",
-  ".daex/runtime/",
-  ".daex/worktrees/",
-] as const;
-const VOLATILE_ADE_EXACT_PATHS = new Set([
-  ".daex/ade.db",
-  ".daex/ade.sock",
-]);
-
-function isVolatileAdePath(rawRelPath: string): boolean {
-  const relPath = withCurrentAdeDirName(rawRelPath);
-  if (VOLATILE_ADE_EXACT_PATHS.has(relPath)) return true;
-  if (relPath.startsWith(".daex/ade.db-")) return true;
-  return VOLATILE_ADE_PREFIXES.some((prefix) => relPath === prefix.slice(0, -1) || relPath.startsWith(prefix));
+function isVolatileAdePath(relPath: string): boolean {
+  return isVolatileAdeRuntimePath(relPath, "watcher");
 }
 
+/** `isVolatileAdePath` at any depth: a nested project's data folder counts too. */
 function isVolatileAdePathAtAnyDepth(rawRelPath: string): boolean {
   const relPath = withCurrentAdeDirName(rawRelPath);
   if (isVolatileAdePath(relPath)) return true;
   const marker = "/.daex/";
   let index = relPath.indexOf(marker);
   while (index >= 0) {
-    const nestedRelPath = relPath.slice(index + 1);
-    if (isVolatileAdePath(nestedRelPath)) return true;
+    if (isVolatileAdePath(relPath.slice(index + 1))) return true;
     index = relPath.indexOf(marker, index + marker.length);
   }
   return false;
@@ -135,13 +115,13 @@ export function createFileWatcherService() {
     /(^|[/\\])node_modules($|[/\\])/,
   ];
   const VOLATILE_ADE_IGNORED_PATTERNS: RegExp[] = [
-    /(^|[/\\])\.(?:daex|ade)[/\\](artifacts|cache|agent-configs|secrets|transcripts|logs|tmp|runtime|worktrees)($|[/\\])/,
-    /(^|[/\\])\.(?:daex|ade)[/\\]ade\.db($|-)/,
-    /(^|[/\\])\.(?:daex|ade)[/\\]ade\.sock$/,
+    new RegExp(String.raw`(^|[/\\])${ADE_DIR_NAME_PATTERN}[/\\](artifacts|cache|agent-configs|secrets|transcripts|logs|tmp|runtime|worktrees)($|[/\\])`),
+    new RegExp(String.raw`(^|[/\\])${ADE_DIR_NAME_PATTERN}[/\\]ade\.db($|-)`),
+    new RegExp(String.raw`(^|[/\\])${ADE_DIR_NAME_PATTERN}[/\\]ade\.sock$`),
   ];
   const DEFAULT_IGNORED_PATTERNS: RegExp[] = [
     ...ALWAYS_IGNORED_PATTERNS,
-    /(^|[/\\])\.(?:daex|ade)($|[/\\])/,
+    new RegExp(String.raw`(^|[/\\])${ADE_DIR_NAME_PATTERN}($|[/\\])`),
   ];
 
   const ignoredPatternsFor = (rootPath: string, includeIgnored: boolean): TreeWatcherOptions["ignored"] => [

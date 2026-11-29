@@ -2,6 +2,7 @@ import { hasNonEmptyRecord } from "../../../shared/agentObservationNormalizers";
 import type { AcpToolKind, AgentChatEvent } from "../../../shared/types/chat";
 import type { SessionActivityValue } from "../../../shared/types/sessions";
 import { ADE_CLI_NAME_SOURCE } from "../../../shared/cliCommandNames";
+import { ENV_NAME_PREFIX_SOURCE } from "../../../shared/envAliases";
 
 /**
  * Detects what a live chat turn is doing from the tool calls it makes, so the
@@ -123,8 +124,11 @@ const SHELL_WRAPPERS: RegExp[] = [
 ];
 /** A heredoc body is data, not commands: `cat <<'EOF' … EOF`. */
 const HEREDOC_BODY = /<<-?\s*(['"]?)(\w+)\1[\s\S]*?\n\2\b/g;
-/** The DAEX CLI named through its environment variable, in any shell's spelling (DAEX-WINDOW: drop `ADE` when envAliases.ts goes). */
-const ADE_CLI_VARIABLE = /"\$(?:\{(?:DAEX|ADE)_CLI_PATH\}|(?:DAEX|ADE)_CLI_PATH|env:(?:DAEX|ADE)_CLI_PATH)"|\$(?:\{(?:DAEX|ADE)_CLI_PATH\}|(?:DAEX|ADE)_CLI_PATH\b|env:(?:DAEX|ADE)_CLI_PATH\b)/g;
+/** The DAEX CLI named through its environment variable, in any shell's spelling. */
+const ADE_CLI_VARIABLE = new RegExp(
+  String.raw`"\$(?:\{${ENV_NAME_PREFIX_SOURCE}_CLI_PATH\}|${ENV_NAME_PREFIX_SOURCE}_CLI_PATH|env:${ENV_NAME_PREFIX_SOURCE}_CLI_PATH)"|\$(?:\{${ENV_NAME_PREFIX_SOURCE}_CLI_PATH\}|${ENV_NAME_PREFIX_SOURCE}_CLI_PATH\b|env:${ENV_NAME_PREFIX_SOURCE}_CLI_PATH\b)`,
+  "g",
+);
 /** A quoted executable at command position keeps its name: `"C:\Program Files\nodejs\npm.cmd" test`. */
 const QUOTED_COMMAND = /(^|&&|\|\||[;|&(\n{])(\s*)"(?:[^"\n]*[\\/])?([^"\\/\s]+)"/g;
 /** A quoted span is an argument (a commit message, an `echo`), never a command. */

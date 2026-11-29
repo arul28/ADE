@@ -33,6 +33,7 @@ import {
   createComputerUseArtifactPath,
   createComputerUseScratchPath,
 } from "../computerUse/localComputerUse";
+import { resolveProjectAdeDir } from "../../../shared/adeDirNames";
 
 /**
  * Where observation frames are written, relative to the project root.
@@ -206,7 +207,7 @@ export function createMacDesktopObservations(deps: MacDesktopObservationsDeps) {
     observationPath(laneId: string, stem: string, extension: string): string {
       const safeLane = laneId.replace(/[^A-Za-z0-9_.-]+/g, "-").replace(/^-+|-+$/g, "") || "lane";
       const safeStem = stem.replace(/[^A-Za-z0-9_.-]+/g, "-").replace(/^-+|-+$/g, "") || "frame";
-      const dir = path.join(deps.projectRoot, MAC_DESKTOP_OBSERVATION_CACHE_DIR, safeLane);
+      const dir = path.join(resolveProjectAdeDir(deps.projectRoot), MAC_DESKTOP_OBSERVATION_CACHE_DIR, safeLane);
       fs.mkdirSync(dir, { recursive: true });
       return path.join(dir, `${safeStem}.${extension.replace(/^\./, "")}`);
     },
