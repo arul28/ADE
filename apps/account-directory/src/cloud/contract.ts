@@ -3478,6 +3478,15 @@ export const CLOUD_LAUNCH_CANCELLED_COMPUTER_KEPT = `Cancelled. Someone used its
  * delete it: without it, such a computer is kept (`keptComputerId`).
  */
 export const CLOUD_LAUNCH_CANCEL_DELETE_COMPUTER = "deleteComputer=1";
+/**
+ * The reason a launch's own cleanup sends with its computer delete (every
+ * desktop and CLI brain since server launches). The server refuses that delete
+ * for a computer a cancel or a Retry kept (its `request_id` cleared): an app
+ * already released deletes "its own computers" after a cancel made elsewhere.
+ */
+export const CLOUD_LAUNCH_CLEANUP_DELETE_REASON = "lane_launch_cancelled";
+/** The refusal's code (409): the computer was kept for the work someone did on it. */
+export const CLOUD_COMPUTER_KEPT_CODE = "computer_kept";
 export const CLOUD_LAUNCH_SIGN_IN_TIMED_OUT_KEPT = `The sign-in wasn't done in time, so the chat didn't start. ${CLOUD_LAUNCH_COMPUTER_KEPT} Start the chat again to get a new sign-in page.`;
 /**
  * The same ending in its earlier words: a computer on a released DAEX still

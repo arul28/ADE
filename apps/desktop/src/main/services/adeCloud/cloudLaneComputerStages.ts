@@ -561,7 +561,7 @@ export function createCloudLaneComputerStages(
           assertActive(record, signal);
           if (snapshot) return snapshot;
         }
-        if (server.state === "cancelled") throw new LaunchCancelledOnServer(server.endNote ?? null);
+        if (server.state === "cancelled") throw new LaunchCancelledOnServer(server.endNote ?? null, server.keptComputerId ?? null);
         if (server.state === "failed") throw serverFailure(server, endedOnSignIn);
         // A provider sign-in waits on a person: the time to find the launch starts again after it.
         if (server.state === "waiting_for_sign_in") clonedAt = null;
@@ -676,11 +676,12 @@ export function createCloudLaneComputerStages(
 
   /**
    * Deletes only computers made for this launch (its request id), then takes a
-   * joined one off the account. `accountRowLeft`: every computer is gone but
+   * joined one off the account. `kept`: the server refused, because a cancel or
+   * a Retry kept that computer for someone's work. `accountRowLeft`: every computer is gone but
    * its account row couldn't be removed; the machine key stays on the record
    * for the next cleanup.
    */
-  const deleteOwnComputers = async (record: CloudLaneLaunchRecord): Promise<{ found: number; deleted: number; accountRowLeft: boolean }> => {
+  const deleteOwnComputers = async (record: CloudLaneLaunchRecord): Promise<{ found: number; deleted: number; kept: number; accountRowLeft: boolean }> => {
     const result = await deleteComputersForRequest({
       client: await providerClient(),
       requestId: record.snapshot.launchId,
@@ -698,7 +699,7 @@ export function createCloudLaneComputerStages(
       if (record.snapshot.cloud.machineKey && !result.accountRowLeft) record.snapshot.cloud.machineKey = null;
       if (result.connectionsForgotten) record.targetId = null;
     }
-    return { found: result.found, deleted: result.deleted, accountRowLeft: result.accountRowLeft };
+    return { found: result.found, deleted: result.deleted, kept: result.kept, accountRowLeft: result.accountRowLeft };
   };
 
   return { providerClient, runServerLaunch, cancelOnServer, deleteOwnComputers, refreshServerSize, computerWords };
