@@ -2733,7 +2733,7 @@ export const HELP_BY_COMMAND: Record<string, string> = lazyRecord(() => ({
                    [--linear-issues-json '[{...},{...}]'] [--text|--json]
 ${LANES_CLOUD_HELP}  daex lanes defaults [--text|--json]
   daex lanes defaults set [--from default|primary|<branch>] [--on remote|local] [--template <id>|--no-template]
-                         [--branch-pattern <pattern>]   (e.g. "ade/{slug}", "{user}/{slug}", "{slug}")
+                         [--branch-pattern <pattern>]   (e.g. "daex/{slug}", "{user}/{slug}", "{slug}")
   daex lanes list | show | archive | unarchive | delete | deleted | appearance | templates | actions
 
   The project is the shell's project (ADE_PROJECT_ROOT, else the checkout you

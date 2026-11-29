@@ -1,6 +1,7 @@
 import React from "react";
 import { adeCloudLaneForBinding } from "../../state/adeCloudLaneIndex";
 import { laneDisplayName, sessionLaneDisplayName } from "../../../shared/laneDisplayName";
+import { stripDefaultLaneBranchPrefix } from "../../../shared/laneBranchName";
 import { memoWithLatestHandlers } from "../../lib/stableIdentity";
 import {
   Alarm,
@@ -330,14 +331,14 @@ function LinkifiedPreviewLine({
 }
 
 /**
- * Display-only trim of the `ade/` prefix every lane branch in this product
- * carries. Repeated once per row it is pure noise — the rows differ after the
+ * Display-only trim of the default prefix (`daex/`, or `ade/` on older lanes)
+ * most lane branches in this product carry. Repeated once per row it is pure noise — the rows differ after the
  * slash, never before it. Only the rendered text is trimmed: the tooltip, the
  * `data-session-branch` anchor and every deep link keep the real branch name,
  * so nothing that has to match git ever sees the short form.
  */
 function branchDisplayLabel(branchName: string): string {
-  return branchName.startsWith("ade/") ? branchName.slice("ade/".length) : branchName;
+  return stripDefaultLaneBranchPrefix(branchName);
 }
 
 /** "Goal: <objective>", with the status when it is not plain active. */

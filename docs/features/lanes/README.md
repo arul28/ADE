@@ -107,12 +107,17 @@ in one folder at a time.
 ### Branch names
 
 The pattern (Settings › Lanes › New lanes › Branch names) defaults to
-`ade/{slug}` (`DEFAULT_LANE_BRANCH_PATTERN`); the `ade/` prefix is kept for
-compatibility with existing branches and PRs. `{slug}` must come last; `{user}`
-is git `user.name`, slugged.
+`daex/{slug}` (`DEFAULT_LANE_BRANCH_PATTERN`). Only the default changed at the
+rename: a project with a saved pattern keeps it (`ade/{slug}` stays a preset,
+`LEGACY_LANE_BRANCH_PATTERN`), and existing branches are never renamed. Code
+that recognises an ADE branch accepts both `daex/` and `ade/`. A brain or host
+from before patterns sends no pattern and names branches `ade/`. `{slug}` must
+come last; `{user}` is git `user.name`, slugged.
 
 Auto-create lanes start on a placeholder `<prefix><8 hex>` marked with git
-config `branch.<name>.adeautolane`, then the AI rename gives
+config `branch.<name>.adeautolane` (`daex/<8 hex>` and `ade/<8 hex>` count as
+placeholders without the marker; clients still send `ade/<8 hex>` for older
+brains, which rename by that exact name), then the AI rename gives
 `<prefix><title slug>` only while the branch is unpushed and has no PR.
 **Rename branch…** (`lane.renameBranch`) has the same limits.
 

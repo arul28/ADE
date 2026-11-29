@@ -233,7 +233,10 @@ export function createNewLaneSettingsStore(args: {
       try {
         const legacy = args.legacy();
         if ((legacy.baseSource || legacy.defaultTemplateId?.trim()) && read(DEFAULTS_KEY) == null) {
-          write(DEFAULTS_KEY, legacyDefaults());
+          // Without the pattern: nobody chose one, so the project keeps
+          // following the default (it moved from `ade/` to `daex/`).
+          const { branchPattern: _unchosen, ...legacyChoices } = legacyDefaults();
+          write(DEFAULTS_KEY, legacyChoices);
           adopted.defaults = true;
         }
         if (legacy.templates?.length && read(TEMPLATES_KEY) == null) {

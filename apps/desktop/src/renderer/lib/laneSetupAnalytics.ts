@@ -19,7 +19,7 @@ export type LaneSetupAnalyticsFact =
   | { action: "template_setup_started"; outcome: "from_banner" | "from_settings" }
   | { action: "template_suggestion_hidden"; outcome: "completed" }
   | { action: "deps_update_started"; outcome: "completed" | "failed" }
-  | { action: "branch_pattern_changed"; outcome: "pattern_ade" | "pattern_user" | "pattern_none" | "pattern_custom" }
+  | { action: "branch_pattern_changed"; outcome: "pattern_daex" | "pattern_ade" | "pattern_user" | "pattern_none" | "pattern_custom" }
   | { action: "start_default_changed"; outcome: "start_default" | "start_primary" | "start_branch" }
   | { action: "branch_renamed"; outcome: "completed" | "failed" }
   | { action: "auto_archive_changed" | "auto_free_up_changed" | "auto_delete_changed"; outcome: "enabled" | "disabled" }

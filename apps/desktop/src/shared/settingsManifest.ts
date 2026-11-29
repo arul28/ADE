@@ -1676,7 +1676,7 @@ export const SETTINGS_ENTRIES: readonly SettingEntry[] = [
     id: "lanes-git.new-lane-branch-pattern",
     label: "Branch names",
     keywords: [
-      "branch name", "branch naming", "branch prefix", "prefix", "ade/", "pattern", "naming scheme",
+      "branch name", "branch naming", "branch prefix", "prefix", "daex/", "ade/", "pattern", "naming scheme",
       "naming convention", "user", "username", "slug", "feature/", "rename branch",
     ],
     tab: "lanes-git",

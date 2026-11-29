@@ -897,7 +897,7 @@ const SAFE_STRING_VALUES: Partial<Record<string, ReadonlySet<string>>> = {
     "from_banner", "from_settings",
     // Which branch name pattern a project chose, and where its new lanes
     // start. Prefixed like the other renderer surfaces; never the text.
-    "pattern_ade", "pattern_user", "pattern_none", "pattern_custom",
+    "pattern_daex", "pattern_ade", "pattern_user", "pattern_none", "pattern_custom",
     "start_default", "start_primary", "start_branch",
     // What the user did with a model hint chip. A chip left alone is not sent.
     "hint_accepted", "hint_dismissed",
