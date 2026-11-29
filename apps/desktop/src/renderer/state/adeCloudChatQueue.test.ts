@@ -14,7 +14,7 @@ const LAUNCH = "launch-1";
 function message(state: string, launchId: string | null = null) {
   return {
     messageId: "m-1", machineKey: MACHINE, chatId: CHAT, seq: 1, state, text: "hi", attachments: [],
-    provider: null, modelId: null, signIn: null, error: null, launchId, createdAt: Date.now(), updatedAt: 0,
+    provider: null, modelId: null, signIn: null, error: null, launchId, createdAt: Date.now(), updatedAt: Date.now(),
   };
 }
 
