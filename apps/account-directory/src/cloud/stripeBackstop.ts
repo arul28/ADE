@@ -15,37 +15,60 @@ import { hasAccountTest, logCloud, reportCloudFailure, type AccountRow, type Clo
 
 /**
  * The Stripe backstop: once an hour, an account whose Stripe event never
- * arrived is matched to Stripe by one read, with the webhook's own code
- * (`applyCheckout`, `syncSubscription` in `billing.ts`), so there is one copy
- * of the rules. Stripe retries a failed delivery for about three days; past
- * that, nothing else would ever look again.
+ * arrived is matched to Stripe with the webhook's own code (`applyCheckout`,
+ * `syncSubscription` in `billing.ts`), so there is one copy of the rules.
+ * Stripe retries a failed delivery for about three days; past that, nothing
+ * else would ever look again.
  *
- * Exactly two kinds of account, nothing else:
+ * Three kinds of account, nothing else:
  * - `checkout`: its plan's Checkout opened in the last three days
  *   (`checkout_at`), it has a Stripe customer and no subscription yet. A
  *   `checkout.session.completed` that never came: the person paid and the
- *   plan never started. Read: the customer's subscriptions.
+ *   plan never started. Read: the customer's subscriptions. Every live one
+ *   that names the account is applied, oldest first: the first starts the
+ *   plan, a later one meets the webhook's duplicate rule. With none live, the
+ *   newest waiting for its payment is kept as pending.
  * - `period`: a paid plan with a Stripe subscription whose period ended more
- *   than an hour ago. A renewal (`invoice.paid`), a cancel or a failed payment
- *   that never came: the period never turns, or the plan never ends. Read: the
- *   subscription with its latest invoice, which the webhook's renewal rule takes.
+ *   than an hour ago, or that is set to end in the next two hours. A renewal
+ *   (`invoice.paid`), a cancel, a cancel undone, or a failed or recovered
+ *   payment that never came. Read: the subscription with its latest invoice,
+ *   plus the period's paid invoices when the latest isn't its renewal. A
+ *   cancel undone in Stripe is undone first, so the apply's load doesn't
+ *   carry it out (`rollPeriodIfDue`).
+ * - `pending`: not on a paid plan but with a subscription (a Checkout whose
+ *   payment was pending; a cancel carried out here), an hour after its
+ *   Checkout or period start. Live in Stripe: its plan starts, as a finished
+ *   Checkout's does. Otherwise the webhook's rules (a cancelled one leaves it).
+ *
+ * Not repaired: a change in the middle of a period whose event never came (an
+ * upgrade, a payment failure, a cancel set) waits for the period's end; a
+ * Checkout over three days old with no subscription recorded; the free plan's
+ * card Checkout (`FREE_UNLOCK_PURPOSE`).
  *
  * Never touched: an account the test tool has acting as a plan (`test_plan`,
  * `test_computers`, `test_hours_milli`: `hasAccountTest`), a paid plan with no
- * Stripe subscription (one the owner gave), a deleted account.
+ * Stripe subscription (one the owner gave), a deleted account (checked when
+ * picked, claimed and applied; its claim never puts its row back).
  *
- * A read that fails, times out or is refused (a 429 too) changes nothing: the
- * account is looked at again later, the wait doubling per failure. A read that
- * names nothing new changes nothing either. Before it applies, the backstop
- * checks the account is as it found it (`updated_at`): when something wrote it
- * in between (the webhook, most likely), it leaves it for the next run, so an
- * older read never overwrites a newer state. Each claim moves the account's
- * next look first, so two runs at once never take the same account.
+ * A failure anywhere (a read that fails, times out or is refused, a 429 too,
+ * or a failed apply) backs the account off, the wait doubling per failure; a
+ * failed read changed nothing. Before it applies, the backstop checks the
+ * stored account is as it found it (`updated_at`, before any local roll):
+ * when something wrote it in between (the webhook, most likely), it leaves it
+ * for the next run. The apply then reads the subscription again itself, just
+ * before it writes, as the webhook does, so a change made in Stripe since the
+ * first read is what it applies. What remains is the webhook's own window
+ * between that read and its write. Each claim moves the account's next look
+ * first, so two runs at once never take the same account.
+ *
+ * Stripe reads: at most 20 accounts a run, each with at most three reads (its
+ * read, the period's invoices, the apply's own read; a Checkout one more per
+ * live subscription), so about 60 an hour and 1,440 a day at the most.
  */
 
 /** The minute of each hour it runs (the minute cron calls it every minute). */
 const BACKSTOP_MINUTE = 41;
-/** Accounts one run reads, oldest first: at most this many Stripe reads an hour. */
+/** Accounts one run looks at, oldest first. */
 const BACKSTOP_PER_RUN = 20;
 /** How long a Checkout is looked after: Stripe's own retries last about three days. */
 const CHECKOUT_WATCH_MS = 3 * 24 * 60 * 60_000;
