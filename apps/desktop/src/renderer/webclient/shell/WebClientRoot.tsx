@@ -53,6 +53,7 @@ import { COLORS, SANS_FONT, primaryButton } from "./shellTokens";
 // Not from `state/repositoryScope`: that module pulls the app store into the
 // signed-out page.
 import { requirePin } from "../../lib/requirePin";
+import { clearWebAppNavigation } from "../adapter/appNavigation";
 import { showToast } from "../../components/app/toast/toastStore";
 import { claimWindowStripForAccount } from "../../components/app/windowStripStorage";
 import { BRAND } from "../../../shared/brand";
@@ -515,6 +516,9 @@ export function WebClientRoot({
     if (existing && federatedAccountKeyRef.current === accountKey) {
       return { adapter: existing, restored: null };
     }
+    // Another account's workspace: a saved chat the last one asked to open
+    // (its app never mounted to take it) is not this one's.
+    clearWebAppNavigation();
 
     const generation = ++federatedAdapterGenerationRef.current;
     federatedAdapterDisposeRef.current();

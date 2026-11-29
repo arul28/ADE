@@ -43,3 +43,13 @@ export function onWebAppNavigation(listener: Listener): () => void {
     listeners.delete(entry);
   };
 }
+
+/**
+ * A route belongs to the account that asked for it: a tab that changes
+ * account drops what the last one asked and its app never took.
+ */
+export function clearWebAppNavigation(): void {
+  waiting = [];
+  if (flush) clearTimeout(flush);
+  flush = null;
+}
