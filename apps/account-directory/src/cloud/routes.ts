@@ -19,7 +19,7 @@ import { ADE_FREE_MODELS } from "../../../desktop/src/shared/adeFreeModels";
 import { noteComputerNetwork, rateMilliFor, smallUsesNoHours, smallUsesNoHoursToday } from "./sponsoredSmall";
 import { readConsent, requestNetwork, sponsoredRequester } from "./sponsoredConsent";
 import { trustedHttpsOrigin } from "../trustedOrigin";
-import { handleLaunchJoin, isLaunchJoinRequest, launchAutoSizeCheck, rememberLaunchSetupDisk, routeLaunches, startServerLaunch, type LaunchRouteDeps } from "./launches";
+import { cancelServerLaunch, handleLaunchJoin, isLaunchJoinRequest, launchAutoSizeCheck, rememberLaunchSetupDisk, routeLaunches, startServerLaunch, type LaunchRouteDeps } from "./launches";
 import { noteLaunchComputerUse } from "./launchComputerUse";
 import { createAnswerOf, createInProgress, type CreateComputerExtras, type CreateComputerOutcome, type ReplayOutcome } from "./createOutcome";
 import { handleMoveStart, routeMoves, type MoveRouteDeps } from "./moves";
@@ -2389,6 +2389,7 @@ function chatWakeFor(request: Request, env: CloudEnv, userId: string, provider: 
     },
     // A person's message to a resting chat: its proof for the new computer (`startServerLaunch`).
     startLaunch: (parsed) => startServerLaunch(env, userId, parsed, launchDeps, { request }),
+    cancelLaunch: (launchId) => cancelServerLaunch(env, userId, launchId, launchDeps),
   };
 }
 
