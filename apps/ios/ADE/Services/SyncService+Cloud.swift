@@ -1455,7 +1455,7 @@ extension SyncService {
       live = await connectFocusedLaunchedComputer(fleetKey, accountMachineKey: accountKey)
     } else {
       guard let fleet = machineFleet else { return false }
-      live = await fleet.connect(machineKey: fleetKey, timeout: Self.launchedComputerConnectTimeout, wake: false)
+      live = await fleet.connect(machineKey: fleetKey, timeout: Self.launchedComputerConnectTimeout, wake: false, asPerson: true)
     }
     // On a phone with no computer of its own, the new computer is (or, by its
     // first pairing, becomes) the focused one. The fleet's rosters leave the
@@ -1518,7 +1518,7 @@ extension SyncService {
     }
   }
 
-  /// No computer's project is open, and the focused computer now has a copy
+  /// No project is shown (none is open, or the Hub covers one), and the focused computer now has a copy
   /// of the launch's project: open it, as the Hub opens a computer's
   /// project, so its chats hydrate and the launch's chat lists. Waits a few
   /// seconds for the computer's project list. The tabs name the project
@@ -1526,7 +1526,10 @@ extension SyncService {
   /// (`launchOrigin`, `host/owner/name`): the new computer's first hello
   /// closes a deleted computer's project still open from an earlier launch.
   private func openFocusedCopyOfAccountProject(accountMachineKey: String, launchOrigin: String?) async {
-    guard activeProjectId == nil else {
+    // The Hub over a project still set (a deleted computer's, which the Hub
+    // replaced) shows the person no project: open the launch's.
+    func noProjectShown() -> Bool { activeProjectId == nil || projectHubPresented }
+    guard noProjectShown() else {
       cloudServerLog.notice("cloud_launch open=focused_copy skipped=project_open")
       return
     }
@@ -1556,7 +1559,7 @@ extension SyncService {
       try? await Task.sleep(for: .milliseconds(250))
     }
     // The person may have opened another project or computer meanwhile.
-    guard let match = copy(), activeProjectId == nil, activeAccountProjectId == scopeId,
+    guard let match = copy(), noProjectShown(), activeAccountProjectId == scopeId,
           focusedMachineKey == focused
     else {
       cloudServerLog.notice("cloud_launch open=focused_copy found=false")
