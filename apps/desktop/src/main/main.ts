@@ -1207,6 +1207,13 @@ function isAllowedAdeBrowserWebviewNavigation(rawUrl: string): boolean {
   }
 }
 
+/**
+ * Windows whose page has titled itself (the project tab bar names the
+ * project in front by its display name). Main titles a window only until
+ * then: a late project event must not put the folder's name back.
+ */
+const pageTitledWindows = new WeakSet<BrowserWindow>();
+
 async function createWindow(args: {
   logger?: Logger;
   /**
@@ -1326,6 +1333,10 @@ async function createWindow(args: {
   args.onCreated?.(win);
   if (args.bounds) win.showInactive();
   installEditableContextMenu(win);
+  win.on("page-title-updated", (_event, title) => {
+    // The page's own <title> is the app's name; any other title is the page's choice.
+    if (title !== BRAND.NAME) pageTitledWindows.add(win);
+  });
 
   win.webContents.on("will-attach-webview", (event, webPreferences, params) => {
     const src = typeof params.src === "string" ? params.src : "";
@@ -3140,6 +3151,7 @@ app.whenReady().then(async () => {
   };
 
   const setWindowTitle = (win: BrowserWindow, title: string): void => {
+    if (pageTitledWindows.has(win)) return;
     try {
       win.setTitle(title);
     } catch {

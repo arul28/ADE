@@ -30968,6 +30968,8 @@ async function runServe(
     isSignedIn: () => machineAccountStoresForRecords().accountUserId() !== null,
     logger: headlessProjectLogger,
     folderRefused: (project) => Boolean(project.projectId && projectOpenStrikes.blocked(project.projectId)),
+    // The shared name follows a renamed repository through this computer's proof only.
+    repositoryKeys: (own) => repositoryKeysOnThisComputer(own, machineAccountStoresForRecords().accountUserId()),
   });
   const localDeviceIdPath = path.join(layout.secretsDir, "sync-device-id");
   // `--profile` was read at the top of the function, before the identity notes.

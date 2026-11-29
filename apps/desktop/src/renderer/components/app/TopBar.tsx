@@ -37,7 +37,8 @@ import { cloneTargetFor, projectMenuSections } from "../projects/projectMenuEntr
 import { ProjectCopiesMenu } from "../projects/ProjectCopiesMenu";
 import { RemoveProjectDialog, type RemoveProjectResult } from "../projects/RemoveProjectDialog";
 import { REQUEST_REMOVE_PROJECT_EVENT, notifyProjectCopiesChanged, type RemoveProjectRequest } from "../projects/removeProjectRequest";
-import { repoCopyMayRemain } from "../projects/projectCopies";
+import { remainingCopyOrigins, repoCopyMayRemain, repoKeyForUrl } from "../projects/projectCopies";
+import { basenameCrossPlatform } from "../../../shared/pathDisplay";
 import { subscribeCopyJobReady } from "../projects/projectCopyJobs";
 import { useProjectCopiesMenu } from "../projects/useProjectCopiesMenu";
 import { ProjectIconDialog, type ProjectIconDialogTarget } from "../projects/ProjectIconDialog";
@@ -1455,16 +1456,46 @@ export function TopBar({
       if (state === "connected") void window.ade.remoteRuntime.listProjects(targetId).catch(() => {});
     }
   }, []);
-  const recordNames = useProjectRecords(recordScopes, refreshRecordIcon);
+  // This computer's own names: a folder with no repository keeps its name
+  // here, and so does one whose name the account couldn't take.
+  const localNameRoots = useMemo(
+    () => tabGroups.flatMap((group) => group.machines.filter((machine) => machine.isLocal).map((machine) => machine.rootPath)),
+    [tabGroups],
+  );
+  const recordNames = useProjectRecords(recordScopes, refreshRecordIcon, localNameRoots);
   const recordNameFor = useCallback(
     (group: ProjectTabGroup): string | null => {
+      // The account's name wins; a cleared one is final (the folder's name);
+      // this computer's own shows only while the account holds no value.
       const scope = projectRecordScope(group.origin ?? null);
-      return scope ? recordNames.get(scope) ?? null : null;
+      const shared = scope ? recordNames.byScope.get(scope) : undefined;
+      if (shared) return shared;
+      if (scope && recordNames.cleared.has(scope)) {
+        const machine = group.machines.find((entry) => entry.isLocal) ?? group.machines[0];
+        return machine?.rootPath ? basenameCrossPlatform(machine.rootPath) || null : null;
+      }
+      const local = group.machines.find((machine) => machine.isLocal && recordNames.byRoot.has(machine.rootPath));
+      return local ? recordNames.byRoot.get(local.rootPath) ?? null : null;
     },
     [recordNames],
   );
   const recordNameForRef = useRef(recordNameFor);
   recordNameForRef.current = recordNameFor;
+
+  // The window title names the project in front by the name its tab shows
+  // (the main process titles it by the folder when the project opens).
+  const frontTabName = useMemo(() => {
+    if (!activeTabBindingKey || showWelcome === true) return null;
+    const group = tabGroups.find((entry) => entry.machines.some((machine) => machine.bindingKey === activeTabBindingKey));
+    if (!group) return null;
+    return recordNameFor(group) ?? group.machines.find((machine) => machine.bindingKey === activeTabBindingKey)?.displayName ?? null;
+  }, [activeTabBindingKey, recordNameFor, showWelcome, tabGroups]);
+  // Home and a window with no project are titled by the app alone. The main
+  // process leaves a title it didn't set alone (`setWindowTitle`), so a late
+  // project event can't put the folder's name back over this one.
+  useEffect(() => {
+    document.title = frontTabName ? `${frontTabName} - ${BRAND.NAME}` : BRAND.NAME;
+  }, [activeTabBindingKey, frontTabName]);
 
   useEffect(() => {
     remoteSnapshotRef.current = remoteSnapshot;
@@ -2447,17 +2478,33 @@ export function TopBar({
       const freshRecents = await listRecentProjectsCached({ force: true }).catch(() => null);
       if (freshRecents) setRecentProjects(freshRecents);
       notifyProjectCopiesChanged();
+      const copySources = { recents: freshRecents ?? [], snapshot: remoteSnapshotRef.current };
       const clearRecord = result.scope !== "this"
         && recordScope !== null
         && repoKey !== null
         && freshRecents !== null
         && result.unknownBindingKeys.length === 0
         && !result.cloneRunning
-        && !repoCopyMayRemain(repoKey, { recents: freshRecents, snapshot: remoteSnapshotRef.current }, removed);
+        && !repoCopyMayRemain(repoKey, copySources, removed);
       if (clearRecord) {
         const removeSetting = window.ade.accountSettings?.remove;
-        for (const key of [PROJECT_RECORD_NAME_KEY, PROJECT_RECORD_ICON_KEY]) {
-          void removeSetting?.({ scope: recordScope, key }).catch(() => undefined);
+        void removeSetting?.({ scope: recordScope, key: PROJECT_RECORD_ICON_KEY }).catch(() => undefined);
+        // The name is read from every address this computer proved for the
+        // repository, so it is deleted under each of them, except an address a
+        // copy left on another computer still names (a renamed repository
+        // whose copies name its old and new address).
+        // The hosted web client has no such call: there only the folder's own address.
+        const forgetName = window.ade.project?.setDisplayName;
+        if (isAdeAvailable(forgetName)) {
+          const keepScopes = [...new Set(remainingCopyOrigins(copySources, removed).origins
+            .flatMap((origin) => {
+              // Both spellings of the address: keeping one too many is safe.
+              const key = repoKeyForUrl(origin);
+              return [projectRecordScope(origin), key ? `repo:${key}` : null].filter((scope): scope is string => scope !== null);
+            }))];
+          void forgetName({ name: "", scope: recordScope, forget: true, keepScopes }).catch(() => undefined);
+        } else {
+          void removeSetting?.({ scope: recordScope, key: PROJECT_RECORD_NAME_KEY }).catch(() => undefined);
         }
       }
 
@@ -2658,6 +2705,7 @@ export function TopBar({
     if (!group || !machine) return [];
     const binding = machine.binding ?? null;
     const recent = recentForMachine(machine);
+    const shownName = recordNameFor(group) ?? machine.displayName;
     const sections = projectMenuSections(
       {
         rootPath: machine.rootPath,
@@ -2667,6 +2715,8 @@ export function TopBar({
         pinned: recent ? Boolean(recent.pinned) : null,
         hostIconDataUrl: binding?.kind === "remote" ? (hostIconByKey.get(binding.key) ?? null) : null,
         cloneTarget: cloneTargetForGroup(group),
+        shownName,
+        gitOriginUrl: binding?.gitOriginUrl ?? recent?.gitOriginUrl ?? recent?.remote?.gitOriginUrl ?? null,
       },
       { webMode },
       {
@@ -2714,7 +2764,7 @@ export function TopBar({
         key: "copy-name",
         label: "Copy name",
         icon: TextT,
-        onSelect: () => void window.ade.app.writeClipboardText(machine.displayName).catch(() => {}),
+        onSelect: () => void window.ade.app.writeClipboardText(shownName).catch(() => {}),
       },
       { kind: "separator", key: "sep-close" },
       ...(!webMode
@@ -2766,6 +2816,7 @@ export function TopBar({
     hostIconByKey,
     isProjectBusy,
     recentForMachine,
+    recordNameFor,
     tabGroups,
     tabMenu,
     webMode,

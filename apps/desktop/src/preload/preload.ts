@@ -7,6 +7,7 @@ import type { MessagesIntegrationSettings, MessagesIntegrationStatus } from "../
 import type { BuiltInBrowserSaveLoginOffer } from "../shared/types/builtInBrowserLoginCapture";
 import type { AccountProjectChangeResult, AccountProjectListResult } from "../shared/accountProject";
 import type { SavedWindowRepositoryTabs } from "../shared/windowRepositoryTabs";
+import type { ProjectDisplayNames, ProjectDisplayNameSetArgs, ProjectDisplayNameSetResult } from "../shared/types/projectDisplayName";
 import type { RemoteWorkCopyListing } from "../shared/types/remoteWork";
 import type { MachineAddress, MachineConnectOptions, MachineConnectResult } from "../shared/machineAddress";
 import type { LaneComputer, LaneFollowResult, LaneMovedEvent } from "../shared/laneComputer";
@@ -53,6 +54,7 @@ import { resolveAppVersionFromArgv, resolveUpdateTrackFromArgv, type UpdateTrack
 import type {
   ProjectMoveAttention,
   ProjectMoveCleanupArgs,
+  ProjectMoveOldCopyChanges,
   ProjectMovePreflight,
   ProjectMoveProgress,
   ProjectMoveRecord,
@@ -6326,6 +6328,10 @@ const adeBridge = {
         },
         () => ipcRenderer.invoke(IPC.projectRemoveIcon, { rootPath }),
       ),
+    readDisplayNames: async (args: { scopes: string[]; roots: string[] }): Promise<ProjectDisplayNames> =>
+      ipcRenderer.invoke(IPC.projectReadDisplayNames, args),
+    setDisplayName: async (args: ProjectDisplayNameSetArgs): Promise<ProjectDisplayNameSetResult> =>
+      ipcRenderer.invoke(IPC.projectSetDisplayName, args),
     getDroppedPath: (file: File): string => {
       try {
         return webUtils.getPathForFile(file);
@@ -6547,6 +6553,8 @@ const adeBridge = {
       ipcRenderer.invoke(IPC.projectMoveStatus, { projectRoot }),
     attention: (): Promise<ProjectMoveAttention> => ipcRenderer.invoke(IPC.projectMoveAttention),
     cleanup: (args: ProjectMoveCleanupArgs): Promise<ProjectMoveRecord> => ipcRenderer.invoke(IPC.projectMoveCleanup, args),
+    oldCopyChanges: (moveId: string): Promise<ProjectMoveOldCopyChanges> =>
+      ipcRenderer.invoke(IPC.projectMoveOldCopyChanges, { moveId }),
     reveal: (args: { moveId: string; which: "original" | "moved" }): Promise<void> =>
       ipcRenderer.invoke(IPC.projectMoveReveal, args),
     chooseFolder: (defaultPath?: string): Promise<string | null> =>

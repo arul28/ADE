@@ -1013,6 +1013,9 @@ import {
 } from "../account/accountMigrationRunner";
 import { createAccountSettingsSyncService } from "../account/accountSettingsSync";
 import { createDesktopProjectRecords } from "../projects/desktopProjectRecords";
+import { createDesktopProjectNames } from "../projects/desktopProjectNames";
+import { repositoryKeysOnThisComputer } from "../../../../../ade-cli/src/services/projects/accountProjectAliases";
+import type { ProjectDisplayNames, ProjectDisplayNameSetArgs, ProjectDisplayNameSetResult } from "../../../shared/types/projectDisplayName";
 import { pruneOrphanedPresetConfigHomesFromMachine } from "../chat/harnessPresetConfigHomes";
 import { readHarnessPresetsFromMachine } from "../chat/harnessPresetSettings";
 import { captureAutomationTestAnalytics, captureGhAccountSharingAnalytics, captureMcpServerSignInAnalytics, capturePresetAnalytics, captureProviderAccountSettingsChange, captureWebhookUrlCreatedAnalytics, providerAccountAnalyticsCapture } from "../analytics/featureProductAnalytics";
@@ -4685,6 +4688,32 @@ export function registerIpc({
     encoder: { nativeImage },
     logger: { warn: (event, data) => getCtx().logger.warn(event, data) },
   });
+  // Display names: the account's for a repository (through the addresses this
+  // computer proved), this computer's project list for a folder with none.
+  const desktopProjectNames = createDesktopProjectNames({
+    accountSettings: {
+      get: (scope, key) => accountSettingsSyncService.get(scope, key),
+      set: (scope, key, value) => accountSettingsSyncService.set(scope, key, value),
+      remove: (scope, key) => accountSettingsSyncService.remove(scope, key),
+    },
+    readOriginUrl: readGitOriginUrl,
+    accountUserId: resolveCurrentAttentionAccountOwnerId,
+    repositoryKeys: repositoryKeysOnThisComputer,
+    localNames: {
+      // One read of the project list for every folder a window asks about.
+      getMany: (rootPaths) => new Map(
+        [...new ProjectRegistry().findAtRootPaths(rootPaths)].map(([root, record]) => [root, record?.displayName ?? null]),
+      ),
+      set: (rootPath, name) => {
+        const registry = new ProjectRegistry();
+        const record = registry.findAtRootPath(rootPath);
+        if (!record) return false;
+        registry.setDisplayName(record.projectId, name ?? path.basename(record.rootPath));
+        return true;
+      },
+    },
+    logger: { warn: (event, data) => getCtx().logger.warn(event, data) },
+  });
   /** The icon from this machine's files, as the project tab shows it. */
   const resolveLocalProjectTabIcon = (root: string, options: { ignoreOverride: boolean }): ProjectIcon => {
     // `undefined` as the override skips this machine's own setting.
@@ -4781,6 +4810,66 @@ export function registerIpc({
         () => removeProjectIconOverride(validatedRoot),
         (options) => resolveLocalProjectTabIcon(validatedRoot, options),
       );
+    },
+  );
+
+  /**
+   * The folders a window may name, by the spelling it asked with: the
+   * project-root allowlist (as for icons), and any folder in this computer's
+   * project list, which Home lists beyond the recents the allowlist holds.
+   */
+  const resolveNamedProjectRoots = (roots: readonly string[]): Map<string, string> => {
+    const resolved = new Map<string, string>();
+    const unlisted: string[] = [];
+    for (const root of roots) {
+      try {
+        resolved.set(root, resolveAllowedProjectRoot(root));
+      } catch {
+        if (path.isAbsolute(root)) unlisted.push(root);
+      }
+    }
+    if (unlisted.length) {
+      for (const [root, record] of new ProjectRegistry().findAtRootPaths(unlisted)) {
+        if (record) resolved.set(root, record.rootPath);
+      }
+    }
+    return resolved;
+  };
+
+  handle(
+    IPC.projectReadDisplayNames,
+    async (_event, args: { scopes?: unknown; roots?: unknown }): Promise<ProjectDisplayNames> => {
+      const texts = (value: unknown, max: number): string[] =>
+        (Array.isArray(value) ? value : []).filter((entry): entry is string => typeof entry === "string" && entry.length > 0).slice(0, max);
+      const allowed = resolveNamedProjectRoots(texts(args?.roots, 200));
+      const names = await desktopProjectNames.read({ scopes: texts(args?.scopes, 200), roots: [...allowed.values()] });
+      // Answered under the spelling the window asked with.
+      const byRoot: Record<string, string> = {};
+      for (const [asked, resolved] of allowed) {
+        const name = names.byRoot[resolved];
+        if (name) byRoot[asked] = name;
+      }
+      return {
+        byScope: names.byScope,
+        byRoot,
+        ...(names.unreadScopes ? { unreadScopes: names.unreadScopes } : {}),
+        ...(names.clearedScopes ? { clearedScopes: names.clearedScopes } : {}),
+      };
+    },
+  );
+
+  handle(
+    IPC.projectSetDisplayName,
+    async (_event, args: ProjectDisplayNameSetArgs): Promise<ProjectDisplayNameSetResult> => {
+      const name = typeof args?.name === "string" ? args.name : "";
+      const given = typeof args?.rootPath === "string" ? args.rootPath.trim() : "";
+      const rootPath = given ? resolveNamedProjectRoots([given]).get(given) ?? resolveAllowedProjectRoot(given) : null;
+      const gitOriginUrl = typeof args?.gitOriginUrl === "string" ? args.gitOriginUrl : null;
+      const scope = typeof args?.scope === "string" ? args.scope : null;
+      const keepScopes = Array.isArray(args?.keepScopes)
+        ? args.keepScopes.filter((entry): entry is string => typeof entry === "string" && entry.startsWith("repo:")).slice(0, 200)
+        : [];
+      return await desktopProjectNames.set({ name, rootPath, gitOriginUrl, scope, forget: args?.forget === true, keepScopes });
     },
   );
 
@@ -5492,7 +5581,24 @@ export function registerIpc({
       throw new Error("Pick when to be reminded.");
     }
     if (arg.choice !== "delete" && arg.choice !== "remind" && arg.choice !== "keep") throw new Error("Unknown choice.");
+    if (arg.choice === "delete") {
+      // What the person saw of the old copy's changes; anything malformed counts as nothing seen.
+      const seen: unknown = arg.confirmedChanges;
+      const fields = seen && typeof seen === "object" ? seen as Record<string, unknown> : null;
+      const count = fields?.count;
+      const newestAt = fields?.newestAt;
+      const confirmedChanges = fields && typeof count === "number" && Number.isSafeInteger(count) && count >= 0
+        && (newestAt === null || (typeof newestAt === "number" && Number.isFinite(newestAt)))
+        ? { count, newestAt: newestAt as number | null, incomplete: fields.incomplete === true }
+        : undefined;
+      return projectMoveController.cleanup({ moveId: arg.moveId, choice: "delete", ...(confirmedChanges ? { confirmedChanges } : {}) });
+    }
     return projectMoveController.cleanup(arg);
+  });
+  handle(IPC.projectMoveOldCopyChanges, async (_event, arg: { moveId?: unknown }) => {
+    if (!projectMoveController) throw new Error("Moving projects isn't available here.");
+    if (typeof arg?.moveId !== "string") throw new Error("A move is required.");
+    return projectMoveController.oldCopyChanges(arg.moveId);
   });
   handle(IPC.projectMoveReveal, async (_event, arg: { moveId?: unknown; which?: unknown }) => {
     if (!projectMoveController || typeof arg?.moveId !== "string") return;

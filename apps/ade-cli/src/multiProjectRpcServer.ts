@@ -92,7 +92,7 @@ import {
   projectRecordIconValue,
   projectRecordNameValue,
   type ProjectRecordIconValue,
-  type ProjectRecordNameValue,
+  type ProjectRecordNamedValue,
 } from "../../desktop/src/shared/projectRecord";
 import {
   ProjectRegistry,
@@ -1708,7 +1708,7 @@ function readProjectId(params: Record<string, unknown>): ProjectId | null {
 }
 
 /** `params.displayName`, normalized, or null when not asked for. An empty or non-text name is refused. */
-function readRequestedProjectDisplayName(params: Record<string, unknown>): ProjectRecordNameValue | null {
+function readRequestedProjectDisplayName(params: Record<string, unknown>): ProjectRecordNamedValue | null {
   if (params.displayName === undefined || params.displayName === null) return null;
   const value = typeof params.displayName === "string" ? projectRecordNameValue(params.displayName) : null;
   if (!value) {
@@ -4530,7 +4530,7 @@ export function createMultiProjectRpcRequestHandler(
      * (`project.name` in the account settings store), so every machine of the
      * account shows it; with none, it is this machine's only.
      */
-    const withRequestedDisplayName = (record: ProjectRecord, name: ProjectRecordNameValue | null): ProjectRecord => {
+    const withRequestedDisplayName = (record: ProjectRecord, name: ProjectRecordNamedValue | null): ProjectRecord => {
       if (!name) return record;
       const renamed = projectRegistry.setDisplayName(record.projectId, name.name);
       projectRecords?.writeName(renamed ?? record, name);

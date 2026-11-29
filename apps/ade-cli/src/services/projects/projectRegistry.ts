@@ -351,16 +351,28 @@ export class ProjectRegistry {
    * into its project: a peer naming a root means that root.
    */
   findAtRootPath(rootPath: string): ProjectRecord | null {
+    return this.findAtRootPaths([rootPath]).get(rootPath) ?? null;
+  }
+
+  /** `findAtRootPath` for several roots, from one read of the list. */
+  findAtRootPaths(rootPaths: readonly string[]): Map<string, ProjectRecord | null> {
     const records = this.list();
-    // The registered root as given first: `realpath` reads the folder, which on
-    // a hung or slow mount blocks this thread.
-    const given = path.resolve(rootPath);
-    const exact = records.find((record) => pathsEqual(record.rootPath, given));
-    if (exact) return exact;
-    // Registered roots are real paths (`normalizeRoot`); a peer's may go
-    // through a symlink (`/tmp` → `/private/tmp`).
-    const resolved = realpathIfExists(given);
-    return records.find((record) => pathsEqual(record.rootPath, resolved)) ?? null;
+    const found = new Map<string, ProjectRecord | null>();
+    for (const rootPath of rootPaths) {
+      // The registered root as given first: `realpath` reads the folder, which on
+      // a hung or slow mount blocks this thread.
+      const given = path.resolve(rootPath);
+      const exact = records.find((record) => pathsEqual(record.rootPath, given));
+      if (exact) {
+        found.set(rootPath, exact);
+        continue;
+      }
+      // Registered roots are real paths (`normalizeRoot`); a peer's may go
+      // through a symlink (`/tmp` → `/private/tmp`).
+      const resolved = realpathIfExists(given);
+      found.set(rootPath, records.find((record) => pathsEqual(record.rootPath, resolved)) ?? null);
+    }
+    return found;
   }
 
   add(
@@ -608,7 +620,11 @@ export class ProjectRegistry {
       const relocated: ProjectRecord = {
         projectId: newId,
         rootPath: newNormalized,
-        displayName: existing?.displayName ?? path.basename(newNormalized),
+        // A name that was just the folder's follows the folder (a rename);
+        // a name the person chose stays.
+        displayName: existing && existing.displayName !== path.basename(existing.rootPath)
+          ? existing.displayName
+          : path.basename(newNormalized),
         addedAt: existing?.addedAt ?? Date.now(),
         lastOpenedAt: Date.now(),
         gitOriginUrl: existing?.gitOriginUrl ?? knownOrigin,

@@ -24,6 +24,7 @@ import { useActiveRepositoryReader, useTabCopyPin } from "../../state/repository
 import { useRemoteOpenFailureBanner } from "./useRemoteOpenFailureBanner";
 import { APP_BANNER_PRIORITY, AppBannerHost, useAppBanner } from "../ui/notice";
 import { ProjectMoveHost } from "../projectMove/ProjectMoveHost";
+import { ProjectNameDialogHost } from "../projects/ProjectNameDialog";
 import type {
   AiSettingsStatus,
   GitHubStatus,
@@ -1324,6 +1325,7 @@ ${githubReaderPin.key}`;
       */}
       <AppBannerHost />
       <ProjectMoveHost />
+      <ProjectNameDialogHost />
       <ProjectTransitionErrorAlert />
       <AccountSignedOutBanner navigate={navigate} />
       <AutoUpdateBanner />

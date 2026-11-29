@@ -5,6 +5,8 @@ import path from "node:path";
 import { promisify } from "node:util";
 import type {
   ProjectMoveNote,
+  ProjectMoveOldCopyChanges,
+  ProjectMoveOldCopyConfirmation,
   ProjectMoveProgress,
   ProjectMoveRecord,
   ProjectMoveStepId,
@@ -15,7 +17,7 @@ import { listAppleDeviceMarkers, writeAppleDeviceMarker } from "../../../../../d
 import { ProjectRegistry } from "../projectRegistry";
 import { readGitDirPointer } from "../projectRoots";
 import { applyAgentHistoryRenames, carryClaudeProjectSettings, carryCodexTrust, carryCopilotTrust, planAgentHistoryRenames } from "./moveAgentHistory";
-import { copyProjectTree, countCopiedEntries, diskUsageBytes, onSameVolume, trackedDependencyDirs } from "./moveCopy";
+import { copyProjectTree, countCopiedEntries, diskUsageBytes, onSameVolume, REBUILDABLE_DERIVED_DATA_PATHS, trackedDependencyDirs } from "./moveCopy";
 import {
   projectDatabasePath,
   readProjectDatabaseSummary,
@@ -45,13 +47,14 @@ import {
   ownsLeftoverCopy,
   recordOriginalBytes,
   readMovedMarker,
+  resolveMovedProjectRoot,
   writeMovedMarker,
   writeMoveRecord,
 } from "./moveJournal";
 import { copyLocation } from "./projectMovePreflight";
 import { readMoveVolume } from "./moveVolumes";
 import { BRAND } from "../../../../../desktop/src/shared/brand";
-import { resolveProjectAdeDir } from "../../../../../desktop/src/shared/adeDirNames";
+import { ADE_DIR_NAMES, resolveProjectAdeDir } from "../../../../../desktop/src/shared/adeDirNames";
 
 const execFileAsync = promisify(execFile);
 
@@ -121,8 +124,15 @@ function statusLines(output: string): string[] {
     .sort();
 }
 
-function uniqueParkedPath(sourceRoot: string, volumeName: string): string {
-  const base = `${sourceRoot} (moved to ${volumeName.replace(/[/:]/gu, "-")})`;
+/**
+ * Where the original waits until the person deletes it, beside itself:
+ * "Proj (moved to Dev)", or "Proj (renamed to Site)" for a rename in place.
+ */
+function uniqueParkedPath(sourceRoot: string, finalRoot: string, volumeName: string): string {
+  const label = path.dirname(sourceRoot) === path.dirname(finalRoot)
+    ? `renamed to ${path.basename(finalRoot)}`
+    : `moved to ${volumeName}`;
+  const base = `${sourceRoot} (${label.replace(/[/:]/gu, "-")})`;
   let candidate = base;
   for (let index = 2; fs.existsSync(candidate); index += 1) candidate = `${base} ${index}`;
   return candidate;
@@ -314,8 +324,10 @@ async function switchOver(run: MoveRun): Promise<string> {
   const { record } = run;
   enter(run, "switch", "Switching to the new location");
   await assertSameDrive(run, "was disconnected or replaced.");
-  const parked = uniqueParkedPath(run.sourceRoot, record.destinationInternal ? "This Mac" : record.destinationVolumeName ?? "new drive");
+  const parked = uniqueParkedPath(run.sourceRoot, run.finalRoot, record.destinationInternal ? "This Mac" : record.destinationVolumeName ?? "new drive");
   record.parkingAt = parked;
+  // Anything written to the original from here on isn't in the copy.
+  record.switchedAt = Date.now();
   writeMoveRecord(record);
   fs.renameSync(run.sourceRoot, parked);
   record.originalParkedAt = parked;
@@ -625,12 +637,158 @@ async function verifyGit(args: {
   }
 }
 
+/** At most this many entries are looked at, so a huge old copy can't hold a delete up for long. */
+const CHANGE_SCAN_MAX_ENTRIES = 200_000;
+
+/** Lanes inside a checkout, relative to it: `<data folder>/worktrees/<name>`, under either data folder name. */
+function insideLaneRelativePaths(root: string): string[] {
+  return ADE_DIR_NAMES.flatMap((dataFolder) => {
+    try {
+      return fs.readdirSync(path.join(root, dataFolder, "worktrees"), { withFileTypes: true })
+        .filter((entry) => entry.isDirectory())
+        .map((entry) => path.join(dataFolder, "worktrees", entry.name));
+    } catch {
+      return [];
+    }
+  });
+}
+
+/** The files git tracks in a checkout (no lock taken, nothing written), or none when git can't say quickly. */
+async function trackedFiles(root: string): Promise<string[]> {
+  try {
+    const { stdout } = await execFileAsync("git", ["-C", root, "ls-files", "-z"], {
+      timeout: 15_000,
+      maxBuffer: 256 * 1024 * 1024,
+      env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" },
+    });
+    return stdout.split("\0").filter(Boolean).map((file) => path.join(root, file));
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Files in the kept original written after the switch-over: an editor, a dev
+ * server or a shell outside the app that still had the old folder open kept
+ * writing there, and those edits are not in the moved project. A change is a
+ * newer content or inode time (`mtime` or `ctime`: a tool that keeps the
+ * modified time still moves `ctime`).
+ *
+ * The look is bounded, so it spends its budget where edits are: the files git
+ * tracks first, then the rest. Left out, as the move's copy treats them:
+ * installed dependencies (`node_modules`, except one git tracks), the Apple
+ * tools' DerivedData, git's object store (a commit also moves its refs and
+ * index, which are looked at), Finder's `.DS_Store` and the moved marker.
+ * `complete` is false when the budget ran out first.
+ */
+export async function changesInParkedOriginal(record: ProjectMoveRecord): Promise<ProjectMoveOldCopyChanges> {
+  const parked = record.originalParkedAt;
+  const since = record.switchedAt ?? record.finishedAt;
+  const result: ProjectMoveOldCopyChanges = { count: 0, newest: null, complete: true };
+  if (!parked || since == null) return result;
+  // Only a real folder is looked into; the delete refuses anything else.
+  const rootStat = await nonAsarFs.promises.lstat(parked).catch(() => null);
+  if (!rootStat?.isDirectory()) return result;
+  const marker = movedMarkerPath(parked);
+  const lanes = insideLaneRelativePaths(parked);
+  const keptDependencies = new Set((await trackedDependencyDirs(parked, lanes)).map((dir) => path.join(parked, dir)));
+  const derivedData = new Set(["", ...lanes].flatMap((lane) => REBUILDABLE_DERIVED_DATA_PATHS.map((relative) => path.join(parked, lane, relative))));
+  const skippedDir = (full: string, name: string): boolean =>
+    (name === "node_modules" && !keptDependencies.has(full))
+    || (name === "objects" && path.basename(path.dirname(full)) === ".git")
+    || derivedData.has(full);
+  const looked = new Set<string>();
+  let entries = 0;
+  /** Counts one entry against the budget; false once it is spent. */
+  const spend = (): boolean => {
+    entries += 1;
+    if (entries > CHANGE_SCAN_MAX_ENTRIES) result.complete = false;
+    return result.complete;
+  };
+  const check = async (files: readonly string[]): Promise<void> => {
+    const stats = await Promise.all(files.map((file) => nonAsarFs.promises.lstat(file).catch(() => null)));
+    stats.forEach((stat, index) => {
+      if (!stat) return;
+      const changedAt = Math.max(stat.mtimeMs, stat.ctimeMs);
+      if (changedAt <= since) return;
+      result.count += 1;
+      if (!result.newest || changedAt > result.newest.modifiedAt) {
+        result.newest = { path: path.relative(parked, files[index]!), modifiedAt: changedAt };
+      }
+    });
+  };
+  const lookable = (file: string): boolean => file !== marker && path.basename(file) !== ".DS_Store";
+
+  // 1. What git tracks, where a person's edits are, in batches.
+  const underSkippedDir = (file: string): boolean => {
+    const parts = path.relative(parked, file).split(path.sep).slice(0, -1);
+    return parts.some((part, index) => skippedDir(path.join(parked, ...parts.slice(0, index + 1)), part));
+  };
+  const tracked = (await trackedFiles(parked)).filter((file) => lookable(file) && !underSkippedDir(file));
+  for (let offset = 0; offset < tracked.length && result.complete; offset += 256) {
+    const batch: string[] = [];
+    for (const file of tracked.slice(offset, offset + 256)) {
+      if (!spend()) break;
+      looked.add(file);
+      batch.push(file);
+    }
+    await check(batch);
+  }
+
+  // 2. Everything else.
+  const walk = async (dir: string): Promise<void> => {
+    let items: fs.Dirent[];
+    try {
+      items = await nonAsarFs.promises.readdir(dir, { withFileTypes: true });
+    } catch {
+      return;
+    }
+    const files: string[] = [];
+    const dirs: string[] = [];
+    for (const item of items) {
+      const full = path.join(dir, item.name);
+      if (item.isDirectory()) {
+        if (!skippedDir(full, item.name)) dirs.push(full);
+        continue;
+      }
+      if (looked.has(full) || !lookable(full)) continue;
+      if (!spend()) break;
+      files.push(full);
+    }
+    await check(files);
+    for (const child of dirs) {
+      if (!result.complete) return;
+      await walk(child);
+    }
+  };
+  if (result.complete) await walk(parked);
+  return result;
+}
+
+/**
+ * Whether the person's confirmation still covers the old copy as it is now:
+ * no more changed files than they saw, none newer than the newest they saw,
+ * and an incomplete look only when they agreed to one.
+ */
+function confirmationCovers(changes: ProjectMoveOldCopyChanges, confirmed: ProjectMoveOldCopyConfirmation | undefined): boolean {
+  if (!changes.complete && !confirmed?.incomplete) return false;
+  if (changes.count === 0) return true;
+  if (!confirmed || changes.count > confirmed.count) return false;
+  return !changes.newest || (confirmed.newestAt !== null && changes.newest.modifiedAt <= confirmed.newestAt);
+}
+
 /**
  * Deletes the parked original once the person confirms. Only the exact path
  * the move recorded, only while it still carries this move's marker, and never
- * while a lane outside the project still keeps its git data in it.
+ * while a lane outside the project still keeps its git data in it. When files
+ * in it changed after the move, or not every file could be looked at, only
+ * while `confirmedChanges` (what the person saw and chose to lose) still
+ * covers what the look finds now.
  */
-export async function deleteParkedOriginal(record: ProjectMoveRecord): Promise<void> {
+export async function deleteParkedOriginal(
+  record: ProjectMoveRecord,
+  options: { confirmedChanges?: ProjectMoveOldCopyConfirmation } = {},
+): Promise<void> {
   const parked = record.originalParkedAt;
   if (!parked) throw new Error(`${BRAND.NAME} has no record of where the original was kept.`);
   try {
@@ -646,7 +804,8 @@ export async function deleteParkedOriginal(record: ProjectMoveRecord): Promise<v
   if (readMovedMarker(parked)?.moveId !== record.moveId) {
     throw new Error(`The folder at ${parked} isn't the original ${BRAND.NAME} kept, so ${BRAND.NAME} won't delete it.`);
   }
-  if (!fs.existsSync(record.destinationRoot)) {
+  // The project may have moved on since (A → B → A): it is wherever the later moves took it.
+  if (!fs.existsSync(resolveMovedProjectRoot(record.destinationRoot))) {
     throw new Error(`The moved project isn't at its new location right now, so ${BRAND.NAME} won't delete the original.`);
   }
   const parkedSpellings = rootSpellings(parked);
@@ -655,6 +814,15 @@ export async function deleteParkedOriginal(record: ProjectMoveRecord): Promise<v
     if (gitDir && relativeToRoot(gitDir, parkedSpellings) !== null) {
       throw new Error(`The lane at ${lane.lanePath} still keeps its git data in the old copy, so ${BRAND.NAME} won't delete it yet.`);
     }
+  }
+  const changes = await changesInParkedOriginal(record);
+  if (!confirmationCovers(changes, options.confirmedChanges)) {
+    if (changes.count === 0) {
+      throw new Error(`${BRAND.NAME} couldn't look at every file in the old copy, so some may have changed after the move. Confirm to delete it anyway.`);
+    }
+    const newest = changes.newest ? ` The newest is ${changes.newest.path}.` : "";
+    const one = changes.count === 1;
+    throw new Error(`${changes.count} file${one ? "" : "s"} in the old copy changed after the move, so ${one ? "it isn't" : "they aren't"} in the moved project.${newest} Confirm to delete ${one ? "it" : "them"} too.`);
   }
   await removeKeepingMarkerLast(parked, record.destinationRoot, record.moveId);
 }

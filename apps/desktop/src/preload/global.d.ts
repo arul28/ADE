@@ -1262,6 +1262,7 @@ import type { ProjectDataProblem, ProjectDataRestoreResult, ProjectDataStatus, P
 import type {
   ProjectMoveAttention,
   ProjectMoveCleanupArgs,
+  ProjectMoveOldCopyChanges,
   ProjectMovePreflight,
   ProjectMoveProgress,
   ProjectMoveRecord,
@@ -1569,6 +1570,10 @@ declare global {
         resolveIcon: (rootPath: string) => Promise<ProjectIcon>;
         chooseIcon: (rootPath: string) => Promise<ProjectIcon | null>;
         removeIcon: (rootPath: string) => Promise<ProjectIcon>;
+        /** Display names: shared ones by repository scope, read through the scopes this computer proved; this computer's own by folder. */
+        readDisplayNames: (args: { scopes: string[]; roots: string[] }) => Promise<import("../shared/types/projectDisplayName").ProjectDisplayNames>;
+        /** Sets (or, empty, clears) a project's display name: the account's with a repository, else this computer's. Takes no pin. */
+        setDisplayName: (args: import("../shared/types/projectDisplayName").ProjectDisplayNameSetArgs) => Promise<import("../shared/types/projectDisplayName").ProjectDisplayNameSetResult>;
         getDroppedPath: (file: File) => string;
         openAdeFolder: () => Promise<void>;
         clearLocalData: (
@@ -1680,6 +1685,8 @@ declare global {
         status: (projectRoot: string) => Promise<ProjectMoveRecord | null>;
         attention: () => Promise<ProjectMoveAttention>;
         cleanup: (args: ProjectMoveCleanupArgs) => Promise<ProjectMoveRecord>;
+        /** Files in a kept original written after the move. Optional: an older preload lacks it. */
+        oldCopyChanges?: (moveId: string) => Promise<ProjectMoveOldCopyChanges>;
         reveal: (args: { moveId: string; which: "original" | "moved" }) => Promise<void>;
         chooseFolder: (defaultPath?: string) => Promise<string | null>;
         onProgress: (cb: (progress: ProjectMoveProgress) => void) => () => void;

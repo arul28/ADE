@@ -2,6 +2,7 @@ import path from "node:path";
 import type {
   ProjectMoveAttention,
   ProjectMoveCleanupArgs,
+  ProjectMoveOldCopyChanges,
   ProjectMovePreflight,
   ProjectMoveProgress,
   ProjectMoveRecord,
@@ -12,6 +13,7 @@ import type {
 import type { Logger } from "../logging/logger";
 import type { GlobalState } from "../state/globalState";
 import {
+  changesInParkedOriginal,
   deleteParkedOriginal,
   recoverInterruptedMoves,
   runProjectMove,
@@ -20,6 +22,7 @@ import {
   findMoveInto,
   listMoveRecords,
   readMoveRecord,
+  resolveMovedProjectRoot,
   writeMoveRecord,
 } from "../../../../../ade-cli/src/services/projects/projectMove/moveJournal";
 import {
@@ -61,9 +64,17 @@ function movedRoot(root: string, record: ProjectMoveRecord, normalize: (root: st
 /** Recent projects, the last project and the update workspace, pointed at the moved project's new folder. */
 export function remapGlobalStateForMove(state: GlobalState, record: ProjectMoveRecord, normalize: (root: string) => string): GlobalState {
   const move = (root: string) => movedRoot(root, record, normalize);
+  const moveEntry = (entry: NonNullable<GlobalState["recentProjects"]>[number]) => {
+    if (entry.remote) return entry;
+    const rootPath = move(entry.rootPath);
+    if (rootPath === entry.rootPath) return entry;
+    // The folder's name follows a rename; a name of its own stays.
+    const displayName = entry.displayName === path.basename(entry.rootPath) ? path.basename(rootPath) : entry.displayName;
+    return { ...entry, rootPath, displayName };
+  };
   return {
     ...state,
-    recentProjects: (state.recentProjects ?? []).map((entry) => (entry.remote ? entry : { ...entry, rootPath: move(entry.rootPath) })),
+    recentProjects: (state.recentProjects ?? []).map(moveEntry),
     lastProjectRoot: state.lastProjectRoot ? move(state.lastProjectRoot) : state.lastProjectRoot,
     ...(state.updateWorkspace
       ? {
@@ -116,7 +127,7 @@ export function createProjectMoveController(deps: ProjectMoveControllerDeps) {
     if (!record || record.state !== "done") throw new Error(`${BRAND.NAME} has no finished move with that id.`);
     if (args.choice === "delete") {
       if (record.cleanup.choice === "deleted") return record;
-      await deleteParkedOriginal(record);
+      await deleteParkedOriginal(record, { confirmedChanges: args.confirmedChanges });
       record.cleanup = { choice: "deleted", deletedAt: Date.now() };
       record.originalParkedAt = null;
       deps.logger.info("project_move.original_deleted", { moveId: record.moveId, bytes: record.originalBytes });
@@ -220,13 +231,23 @@ export function createProjectMoveController(deps: ProjectMoveControllerDeps) {
      */
     attention(now = Date.now()): ProjectMoveAttention {
       const kept = listMoveRecords().filter((record) => record.state === "done" && Boolean(record.originalParkedAt));
-      const records = kept.filter((record) =>
-        record.cleanup.choice === "pending"
-        || (record.cleanup.choice === "remind" && (record.cleanup.remindAt ?? 0) <= now));
+      const records = kept
+        .filter((record) =>
+          record.cleanup.choice === "pending"
+          || (record.cleanup.choice === "remind" && (record.cleanup.remindAt ?? 0) <= now))
+        // A project that moved on since (A → B → A) still shows the copy this move kept.
+        .map((record) => ({ ...record, projectRootNow: resolveMovedProjectRoot(record.destinationRoot) }));
       const upcoming = kept
         .filter((record) => record.cleanup.choice === "remind" && (record.cleanup.remindAt ?? 0) > now)
         .map((record) => record.cleanup.remindAt ?? 0);
       return { records, nextReminderAt: upcoming.length ? Math.min(...upcoming) : null };
+    },
+
+    /** Files in a move's kept original written after the move, for the delete confirmation. */
+    async oldCopyChanges(moveId: string): Promise<ProjectMoveOldCopyChanges> {
+      const record = readMoveRecord(moveId);
+      if (!record || record.state !== "done") throw new Error(`${BRAND.NAME} has no finished move with that id.`);
+      return changesInParkedOriginal(record);
     },
 
     async cleanup(args: ProjectMoveCleanupArgs): Promise<ProjectMoveRecord> {
