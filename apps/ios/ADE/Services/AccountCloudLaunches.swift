@@ -622,6 +622,9 @@ final class AccountCloudLaunchStore: ObservableObject {
   /// What each launch's connect waits on now (the page's progress line);
   /// cleared when it ends.
   @Published private(set) var connectPhases: [String: CloudLaunchConnectPhase] = [:]
+  /// A launch whose page Work opens next, asked from outside Work (the Hub's
+  /// send). Work takes it once the account project it names shows.
+  @Published private(set) var pageRequest: CloudLaunchPageRequest?
   /// A message whose send got no clear answer, per launch: sending the same
   /// text again reuses its id, so a send that did reach ADE Cloud is not kept twice.
   private var unconfirmedMessages: [String: (text: String, messageId: String)] = [:]
@@ -791,7 +794,8 @@ final class AccountCloudLaunchStore: ObservableObject {
     existingLane: (id: String, name: String)? = nil,
     newLaneName: String? = nil,
     os: String? = nil,
-    using sync: SyncService
+    using sync: SyncService,
+    onCreated: (@MainActor (String) -> Void)? = nil
   ) async -> String {
     UserDefaults.standard.set(["provider": provider, "modelId": modelId], forKey: Self.lastModelKey)
     let launchId = UUID().uuidString.lowercased()
@@ -855,8 +859,20 @@ final class AccountCloudLaunchStore: ObservableObject {
       body: body,
       startedHere: true
     ), at: 0)
+    // The launch is listed from here on, so its page can show the start itself.
+    onCreated?(launchId)
     await runStart(launchId, body: body, using: sync)
     return launchId
+  }
+
+  /// Asks Work to open `launchId`'s page once `accountProjectId` shows there.
+  func requestPage(_ launchId: String, accountProjectId: String) {
+    pageRequest = CloudLaunchPageRequest(launchId: launchId, accountProjectId: accountProjectId)
+  }
+
+  /// Work took the request (or it no longer applies).
+  func clearPageRequest(_ request: CloudLaunchPageRequest) {
+    if pageRequest == request { pageRequest = nil }
   }
 
   /// "New computer" for a lane ADE kept without one, as the desktop's
@@ -1367,10 +1383,17 @@ final class AccountCloudLaunchStore: ObservableObject {
     startsMaybeMade = []
     connectTasks = [:]
     connectPhases = [:]
+    pageRequest = nil
     unconfirmedMessages = [:]
     messageSends = [:]
     messageReadFailed = []
     laterMessages = [:]
     activeReadAt = nil
   }
+}
+
+/// A launch page Work opens for a send made outside Work (`requestPage`).
+struct CloudLaunchPageRequest: Equatable {
+  let launchId: String
+  let accountProjectId: String
 }

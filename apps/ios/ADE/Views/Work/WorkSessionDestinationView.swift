@@ -2215,6 +2215,9 @@ struct WorkSessionDestinationView: View {
       .onReceive(remoteRosterTitlePublisher) { title in
         followRemoteRosterTitle(title)
       }
+      .onReceive(remoteRosterRowPublisher) { row in
+        adoptRemoteRosterRow(row)
+      }
       .onDisappear {
         chatDestinationVisible = false
         syncService.noteChatDestinationDisappeared(sessionId: sessionId)
@@ -3117,6 +3120,42 @@ struct WorkSessionDestinationView: View {
       }
       .removeDuplicates()
       .eraseToAnyPublisher()
+  }
+
+  /// This chat's row in the roster of the computer its route names, when
+  /// that is not the focused one. Nil for a chat on the focused computer.
+  private var remoteRosterRowPublisher: AnyPublisher<TerminalSessionSummary?, Never> {
+    let routedKey = (personalChat ? personalChatMachineKey : chatContext?.machineKey) ?? registeredRemoteMachineKey
+    guard let fleet = syncService.machineFleet,
+          let routedKey,
+          routedKey != syncService.focusedMachineKey
+    else { return Just(nil).eraseToAnyPublisher() }
+    let sessionId = sessionId
+    return fleet.$machines
+      .map { machines -> TerminalSessionSummary? in
+        for machine in machines where machine.machineKey == routedKey {
+          for project in machine.projects {
+            guard let chat = project.chats.first(where: { $0.id == sessionId }) else { continue }
+            let laneName = project.lanes.first { $0.id == chat.laneId }?.name ?? "Lane"
+            var row = chat.asTerminalSessionSummary(laneName: laneName)
+            row.laneId = workRemoteLaneId(machineKey: machine.machineKey, laneId: chat.laneId)
+            return row
+          }
+        }
+        return nil
+      }
+      .removeDuplicates()
+      .eraseToAnyPublisher()
+  }
+
+  /// A chat on another computer opened before any row named it (a link, a
+  /// notification, a computer still coming up) takes its row from that
+  /// computer's roster when it lists the chat, then opens its stream.
+  @MainActor
+  private func adoptRemoteRosterRow(_ row: TerminalSessionSummary?) {
+    guard session == nil, let row else { return }
+    session = row
+    openThreadSubscriptionIfNeeded()
   }
 
   @MainActor

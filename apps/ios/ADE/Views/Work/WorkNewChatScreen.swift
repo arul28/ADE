@@ -1097,8 +1097,15 @@ struct WorkNewChatScreen: View {
         laneSelector
           .padding(.horizontal, 10)
 
-        if let offer = cloudMacOffer {
-          CloudOsPick(offer: offer, mac: $cloudMac, words: CloudBalanceWords(cloudStore.account), refusal: cloudMacRefusal, ad: CloudAdPriceWords(cloudStore.account))
+        if isCloudSelected && isAutoCreateLane {
+          CloudOsPick(
+            offer: cloudMacOffer,
+            linux: cloudLinuxStartTier(cloudStore.account),
+            mac: $cloudMac,
+            words: CloudBalanceWords(cloudStore.account),
+            refusal: cloudMacRefusal,
+            ad: CloudAdPriceWords(cloudStore.account)
+          )
             .padding(.horizontal, 14)
         }
 
