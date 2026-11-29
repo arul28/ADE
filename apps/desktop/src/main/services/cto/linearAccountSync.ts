@@ -18,12 +18,12 @@
  */
 
 import type { AccountVaultBridge } from "../account/accountVaultBridge";
-import { readAccountVaultItem, safeVault } from "../account/accountVaultRead";
+import { readAccountVaultItemAcross, safeVault } from "../account/accountVaultRead";
 import { describeVaultFailure, fireAndForgetVaultWrite } from "../account/vaultWrite";
 import { decideRotatingRenewal } from "../account/rotatingCredentialOwner";
 import {
   describeIntegrationCredentialStorage,
-  projectCredentialAccountScope,
+  projectCredentialAccountKeys,
   type IntegrationCredentialStorage,
 } from "../account/integrationCredentialStorage";
 
@@ -135,17 +135,23 @@ export type LinearRefreshPlan = {
 export function createLinearAccountSync(args: LinearAccountSyncArgs) {
   const deviceId = (): string | null => args.getDeviceId?.()?.trim() || null;
   const accountUserId = (): string | null => args.getAccountUserId?.()?.trim() || null;
-  const scope = (): string | null => projectCredentialAccountScope(args.projectRoot);
+  /** The repository's keys: written to the current address, read from every proved one. */
+  const keys = () => projectCredentialAccountKeys(args.projectRoot, accountUserId());
+  const scope = (): string | null => keys()?.write ?? null;
   const logFailure = (operation: string, detail: unknown): void => {
     args.logger?.warn?.("linear_sync.account_vault_sync_failed", { operation, error: describeVaultFailure(detail) });
   };
   const resolveVault = (): AccountVaultBridge | null =>
     safeVault(args.getAccountVault, (error) => logFailure("resolve_vault", error));
 
-  /** The vault item and its decoded value for this project, or null when the vault cannot say. */
-  const readRemote = (vault: AccountVaultBridge, accountScope: string) => readAccountVaultItem(
+  /**
+   * The vault item and its decoded value for this project, the newest across
+   * its repository's proved addresses, or null when the vault cannot say.
+   */
+  const readRemote = (vault: AccountVaultBridge, _accountScope: string) => readAccountVaultItemAcross(
     vault,
-    { scope: accountScope, kind: LINEAR_ACCOUNT_VAULT_KIND, key: LINEAR_ACCOUNT_VAULT_KEY },
+    keys()?.read ?? [_accountScope],
+    { kind: LINEAR_ACCOUNT_VAULT_KIND, key: LINEAR_ACCOUNT_VAULT_KEY },
     decodeLinearAccountCredential,
     logFailure,
   );
@@ -160,7 +166,10 @@ export function createLinearAccountSync(args: LinearAccountSyncArgs) {
     if (!accountScope || !accountUserId()) return;
     const options = { getAccountVault: args.getAccountVault, logger: args.logger, logEvent: "linear_sync.account_vault_sync_failed" };
     if (!record) {
-      fireAndForgetVaultWrite(options, "remove", (vault) => vault.remove(accountScope, LINEAR_ACCOUNT_VAULT_KIND, LINEAR_ACCOUNT_VAULT_KEY));
+      // Under every proved address, or an older copy would come back.
+      for (const proved of keys()?.read ?? [accountScope]) {
+        fireAndForgetVaultWrite(options, "remove", (vault) => vault.remove(proved, LINEAR_ACCOUNT_VAULT_KIND, LINEAR_ACCOUNT_VAULT_KEY));
+      }
       return;
     }
     const owner = record.authMode === "oauth" ? deviceId() : null;
@@ -312,7 +321,8 @@ export function createLinearAccountSync(args: LinearAccountSyncArgs) {
     const verdict = await decideRotatingRenewal({
       vault,
       deviceId: deviceId(),
-      ref: { scope: accountScope, kind: LINEAR_ACCOUNT_VAULT_KIND, key: LINEAR_ACCOUNT_VAULT_KEY },
+      // The claim is made on the item that was read, wherever it lives.
+      ref: { scope: remote.scope, kind: LINEAR_ACCOUNT_VAULT_KIND, key: LINEAR_ACCOUNT_VAULT_KEY },
       expiresAtMs: expiryMs(remote.value),
       currentValue: remote.raw,
       logger: args.logger,

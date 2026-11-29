@@ -1,3 +1,4 @@
+import { useAccountProjectList } from "../../state/useRepositoryCopies";
 import { adeCloudInstanceIdForMachine } from "../../state/adeCloudLaneIndex";
 import { ADE_CLOUD_NAME } from "../../../shared/adeCloudMachine";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -104,11 +105,14 @@ export function useCtoHome(active: boolean): CtoHomeState {
   const scopeKey = useAppStore(selectActiveProjectStateKey);
   const { machines, thisMachineDeviceName, settled } = useProjectMachines(active);
   const { loaded: originLoaded, origin } = useRepoOrigin(binding);
+  const accountList = useAccountProjectList();
+  const accountProjects = accountList.state === "ready" ? accountList.projects : null;
   const keys = useMemo(
-    () => ctoHomeStorageKeys({ gitOriginUrl: origin, binding }),
+    () => ctoHomeStorageKeys({ gitOriginUrl: origin, binding, accountProjects }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [origin, binding?.key],
+    [origin, binding?.key, accountProjects],
   );
+  const readScopesKey = keys.readScopes.join("\n");
   const storeKey = `${keys.accountScope ?? ""}|${keys.localKey ?? ""}`;
   const [storedRaw, setStored] = useState<StoredState>({ key: "", loaded: false, record: null, localOnly: false });
   const stored = useMemo<StoredState>(
@@ -133,11 +137,11 @@ export function useCtoHome(active: boolean): CtoHomeState {
       return { key: storeKey, loaded: Boolean(local), record: local, localOnly: false };
     });
     void (async () => {
-      let account = await readAccountCtoHome(keys.accountScope);
+      let account = await readAccountCtoHome(keys.readScopes);
       // A machine that has not synced yet reads an empty cache. Ask the account
       // once before concluding that there is no choice at all.
       if (account.available && !account.value) {
-        account = await readAccountCtoHome(keys.accountScope, { syncFirst: true });
+        account = await readAccountCtoHome(keys.readScopes, { syncFirst: true });
       }
       if (generation !== readGeneration.current) return;
       if (account.available && account.value) {
@@ -156,7 +160,8 @@ export function useCtoHome(active: boolean): CtoHomeState {
       }
       setStored({ key: storeKey, loaded: true, record: local, localOnly: !account.available });
     })();
-  }, [active, keys.accountScope, keys.localKey, originLoaded, storeKey]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [active, keys.accountScope, readScopesKey, keys.localKey, originLoaded, storeKey]);
 
   const home = useMemo(
     () => (stored.record ? resolveCtoHomeMachine(stored.record, machines) : null),

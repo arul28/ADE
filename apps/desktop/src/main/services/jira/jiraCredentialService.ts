@@ -17,11 +17,11 @@
 import type { SyncCredentialStore } from "../../../../../ade-cli/src/services/credentials/credentialStore";
 import type { JiraConnectArgs } from "../../../shared/types/jira";
 import type { AccountVaultBridge } from "../account/accountVaultBridge";
-import { readAccountVaultItem, safeVault } from "../account/accountVaultRead";
+import { readAccountVaultItemAcross, safeVault } from "../account/accountVaultRead";
 import { describeVaultFailure, fireAndForgetVaultWrite } from "../account/vaultWrite";
 import {
   describeIntegrationCredentialStorage,
-  projectCredentialAccountScope,
+  projectCredentialAccountKeys,
   type IntegrationCredentialStorage,
 } from "../account/integrationCredentialStorage";
 
@@ -86,7 +86,9 @@ export function createJiraCredentialService(args: {
 }) {
   const store = args.credentialStore;
   const accountUserId = (): string | null => args.getAccountUserId?.()?.trim() || null;
-  const scope = (): string | null => (args.projectRoot ? projectCredentialAccountScope(args.projectRoot) : null);
+  /** The repository's keys: written to the current address, read from every proved one. */
+  const keys = () => (args.projectRoot ? projectCredentialAccountKeys(args.projectRoot, accountUserId()) : null);
+  const scope = (): string | null => keys()?.write ?? null;
   const logFailure = (operation: string, detail: unknown): void => {
     args.logger?.warn?.("jira.account_vault_sync_failed", { operation, error: describeVaultFailure(detail) });
   };
@@ -155,7 +157,10 @@ export function createJiraCredentialService(args: {
     const accountScope = scope();
     if (!accountScope || !accountUserId()) return;
     if (!credentials) {
-      fireAndForgetVaultWrite(vaultOptions, "remove", (vault) => vault.remove(accountScope, JIRA_ACCOUNT_VAULT_KIND, JIRA_ACCOUNT_VAULT_KEY));
+      // Under every proved address, or an older copy would come back.
+      for (const proved of keys()?.read ?? [accountScope]) {
+        fireAndForgetVaultWrite(vaultOptions, "remove", (vault) => vault.remove(proved, JIRA_ACCOUNT_VAULT_KIND, JIRA_ACCOUNT_VAULT_KEY));
+      }
       return;
     }
     fireAndForgetVaultWrite(vaultOptions, "set", (vault) => vault.set(
@@ -177,9 +182,11 @@ export function createJiraCredentialService(args: {
     const accountScope = scope();
     const vault = resolveVault();
     if (!userId || !accountScope || !vault) return;
-    const read = await readAccountVaultItem(
+    // The newest across the repository's proved addresses (a rename keeps the old one).
+    const read = await readAccountVaultItemAcross(
       vault,
-      { scope: accountScope, kind: JIRA_ACCOUNT_VAULT_KIND, key: JIRA_ACCOUNT_VAULT_KEY },
+      keys()?.read ?? [accountScope],
+      { kind: JIRA_ACCOUNT_VAULT_KIND, key: JIRA_ACCOUNT_VAULT_KEY },
       decodeJiraCredential,
       logFailure,
     );

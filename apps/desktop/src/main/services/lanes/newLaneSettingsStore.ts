@@ -14,6 +14,8 @@ import { canonicalGitOriginUrl } from "../github/githubSshAlias";
 import type { Logger } from "../logging/logger";
 import { readGitOriginUrlFromConfigOrGit } from "../projects/recentProjectSummary";
 import { pathKey } from "../shared/pathCompare";
+import { repositoryKeysOnThisComputer } from "../../../../../ade-cli/src/services/projects/accountProjectAliases";
+import { getSharedAccountAuthService } from "../../../../../ade-cli/src/services/account/sharedAccountAuthService";
 import { pathKeyAcrossDataFolderMove } from "../../../shared/adeDirNames";
 
 /** The slice of the brain's account settings store this module needs. */
@@ -123,7 +125,7 @@ export function createNewLaneSettingsStore(args: {
   };
   logger?: Pick<Logger, "warn"> | null;
 }) {
-  const location = (): { scope: string; suffix: string; kind: NewLaneSettingsScope["kind"]; repo: string | null } => {
+  const location = (): { scope: string; readScopes: readonly string[]; suffix: string; kind: NewLaneSettingsScope["kind"]; repo: string | null } => {
     let origin: string | null = null;
     try {
       origin = args.readOriginUrl();
@@ -133,10 +135,16 @@ export function createNewLaneSettingsStore(args: {
       });
       origin = null;
     }
-    const repoScope = accountRepoScopeKey(origin);
-    if (repoScope) {
+    const own = accountRepoScopeKey(origin);
+    if (own) {
+      // The repository's keys (`repositoryKeys`): saved to its current
+      // address, read from every address this computer proved (a rename).
+      const status = getSharedAccountAuthService().getStatus();
+      const keys = repositoryKeysOnThisComputer(own, status.signedIn ? status.userId ?? null : null);
+      const repoScope = keys.write;
       return {
         scope: repoScope,
+        readScopes: keys.read,
         suffix: "",
         kind: args.accountBacked === false ? "this-computer" : "account-repo",
         repo: repoScope.slice("repo:".length),
@@ -145,13 +153,18 @@ export function createNewLaneSettingsStore(args: {
     // Keyed on the path as the platform compares it, so `C:\Repo` and
     // `c:/repo` are the same project on Windows.
     const hash = createHash("sha256").update(pathKeyAcrossDataFolderMove(pathKey(args.projectRoot))).digest("hex").slice(0, 16);
-    return { scope: ACCOUNT_SCOPE_ALL, suffix: `.local.${hash}`, kind: "this-computer", repo: null };
+    return { scope: ACCOUNT_SCOPE_ALL, readScopes: [ACCOUNT_SCOPE_ALL], suffix: `.local.${hash}`, kind: "this-computer", repo: null };
   };
 
   const read = (key: string): unknown => {
     const where = location();
     try {
-      return args.store.get(where.scope, `${key}${where.suffix}`);
+      // The first address holding the setting wins: the current one first.
+      for (const scope of where.readScopes) {
+        const value = args.store.get(scope, `${key}${where.suffix}`);
+        if (value !== undefined) return value;
+      }
+      return undefined;
     } catch (error) {
       args.logger?.warn("lanes.new_lane_settings.read_failed", {
         key,

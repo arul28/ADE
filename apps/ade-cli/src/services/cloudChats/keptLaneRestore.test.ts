@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { CloudApiError } from "../../../../desktop/src/shared/cloudApiClient";
+import type { AccountProjectView } from "../../../../desktop/src/shared/accountProject";
 import { createKeptLaneRestores, type KeptLaneRestoreProject } from "./keptLaneRestore";
 
 /**
@@ -30,7 +31,10 @@ describe("kept lane restore", () => {
    */
   type CliBox = "not found" | "deleted" | "still there" | "a failed read";
   const CLI_BOX = "boxid12345";
-  const setup = (options: { laneFails?: boolean; chatFailsOnce?: string; alsoOnAnotherMachine?: boolean; asleep?: Asleep; cliOn?: CliBox } = {}) => {
+  const setup = (options: {
+    laneFails?: boolean; chatFailsOnce?: string; alsoOnAnotherMachine?: boolean; asleep?: Asleep; cliOn?: CliBox;
+    originUrl?: string; accountProjects?: AccountProjectView[];
+  } = {}) => {
     const steps: string[] = [];
     const here = new Set<string>();
     const asleep = options.asleep ?? null;
@@ -94,7 +98,7 @@ describe("kept lane restore", () => {
     };
     const project: KeptLaneRestoreProject = {
       projectRoot: "/work/widgets",
-      originUrl: "git@github.com:acme/widgets.git",
+      originUrl: options.originUrl ?? "git@github.com:acme/widgets.git",
       restoreLane: async () => {
         steps.push("lane");
         if (options.laneFails) throw new Error("This computer can't get the commits the lane's saved work builds on from GitHub.");
@@ -123,6 +127,7 @@ describe("kept lane restore", () => {
       api: async () => api as never,
       machineKey: () => MINE,
       logger: { info: () => {}, warn: () => {} },
+      accountProjects: () => options.accountProjects ?? null,
     });
     // The job runs on after `start` answers; every fake answers at once, so a few turns of the loop end it.
     const finished = async (restoreId: string) => {
@@ -185,6 +190,22 @@ describe("kept lane restore", () => {
     expect(record.state).toBe("failed");
     expect(record.chats.map((chat) => [chat.chatId, chat.state])).toEqual([["c1", "restored"], ["c2", "restored"], ["c3", "failed"]]);
     expect([steps.filter((step) => step.startsWith("forget")), keptOnServer()]).toEqual([[], true]);
+  });
+
+  // acme/widgets became acme/gadgets after the lane was kept: the account's list holds both addresses.
+  it.each([
+    { label: "a checkout of the renamed repository takes the lane", originUrl: "git@github.com:acme/gadgets.git", comes: true },
+    { label: "a fork with the same name is refused", originUrl: "git@github.com:someone/widgets.git", comes: false },
+  ])("$label", async ({ originUrl, comes }) => {
+    const accountProjects: AccountProjectView[] = [{
+      id: "ap_1", host: "github.com", repoId: 42, repoKey: "repo:github.com/acme/gadgets", owner: "acme", name: "gadgets",
+      defaultBranch: null, addedAt: 0, removedAt: null, mergedInto: null,
+      aliases: ["repo:github.com/acme/widgets", "repo:github.com/acme/gadgets"], copies: [],
+    }];
+    const { store, project, finished } = setup({ originUrl, accountProjects });
+    expect((await store.preview(project, { laneId: LANE })).hasRepository).toBe(comes);
+    if (comes) expect((await finished((await store.start(project, { laneId: LANE })).restoreId)).state).toBe("completed");
+    else await expect(store.start(project, { laneId: LANE })).rejects.toThrow(/isn't the lane's repository/);
   });
 
   it("restores no chat and forgets nothing when the lane can't come in", async () => {

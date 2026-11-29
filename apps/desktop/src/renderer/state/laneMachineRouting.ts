@@ -36,6 +36,8 @@ import type {
   TerminalSessionSummary,
 } from "../../shared/types";
 import type { CloudLaneWithoutComputer } from "../../shared/cloudLaneLaunch";
+import type { AccountProjectView } from "../../shared/accountProject";
+import { sameRepository } from "../../shared/repositoryAliases";
 import { distinctMachineNames, machineIdOfSlot, THIS_MACHINE_ID, THIS_MACHINE_NAME } from "../../shared/machineIdentity";
 import { formatMachineVersions } from "../../shared/machineVersions";
 import type { MachineAddress } from "../../shared/repositoryTab";
@@ -453,6 +455,12 @@ export function buildAllMachineLanes(input: {
     cloudComputers?: readonly AdeCloudComputerId[];
     withoutComputer?: readonly CloudLaneWithoutComputer[];
     repoOriginIdentity?: string | null;
+    /**
+     * The account's project list: a lane or computer recorded under an
+     * earlier address of this repository (a rename) is this project's too
+     * (`sameRepository`). Without it, the address must match exactly.
+     */
+    accountProjects?: readonly AccountProjectView[] | null;
   };
 }): AllMachineLanes {
   const activeBinding = input.activeBinding ?? null;
@@ -648,7 +656,8 @@ function buildAdeCloudLaneGroup(
   const origin = input.repoOriginIdentity?.trim().toLowerCase() || null;
   // A computer with no recorded origin is kept: the union only lists machines
   // matched on this repo, so a lane computer it carries is this project's.
-  const computers = input.computers.filter((computer) => !origin || !computer.projectOrigin || computer.projectOrigin === origin);
+  const sameRepo = (recorded: string | null | undefined) => sameRepository(recorded, origin, input.accountProjects);
+  const computers = input.computers.filter((computer) => !origin || !computer.projectOrigin || sameRepo(computer.projectOrigin));
   const machineIds = machines
     .filter((machine) => adeCloudLaneComputerForMachine({ hostname: machine.hostname, targetId: machine.machineId }, computers) != null)
     .map((machine) => machine.machineId);
@@ -658,7 +667,7 @@ function buildAdeCloudLaneGroup(
     lanes: lanes.filter((row) => cloudIds.has(row.machineId)),
     // A lane kept without a computer is matched on its origin only; with no
     // origin to match, none is this project's.
-    withoutComputer: origin ? input.withoutComputer.filter((lane) => lane.projectOrigin === origin) : [],
+    withoutComputer: origin ? input.withoutComputer.filter((lane) => sameRepo(lane.projectOrigin)) : [],
   };
 }
 

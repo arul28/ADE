@@ -120,6 +120,12 @@ export type CrossMachineHandoffTransport = {
    * this machine) and the destination's own refusals are not lost answers.
    */
   isLostAnswer?(error: unknown): boolean;
+  /**
+   * Whether two normalized origins name one repository: the same address, or
+   * two addresses of one account project (a rename; `sameRepository` with
+   * the signed-in account's list). Without it, the address must match.
+   */
+  sameRepository?(left: string | null, right: string | null): boolean;
 };
 
 /** What the orchestrator persists per chat. `request` stays on the brain. */
@@ -579,9 +585,14 @@ export function createCrossMachineHandoffOrchestrator(deps: CrossMachineHandoffO
     || isRuntimeTransportTimeoutError(error)
     || transport.isLostAnswer?.(error) === true;
 
+  /** The transport's answer to "one repository?" (a rename), else an exact match. */
+  const sameRepositoryVia = (transport: CrossMachineHandoffTransport) => (left: string | null, right: string | null): boolean =>
+    transport.sameRepository ? transport.sameRepository(left, right) : left != null && left === right;
+
   const machineOption = (
     machine: CrossMachineHandoffMachine,
     originUrl: string | null,
+    same: (left: string | null, right: string | null) => boolean,
   ): AgentChatCrossMachineHandoffMachineOption => ({
     machineKey: machine.machineKey,
     name: machine.name,
@@ -592,9 +603,9 @@ export function createCrossMachineHandoffOrchestrator(deps: CrossMachineHandoffO
     // identity the other machine already normalized; a machine on an ADE
     // older than SSH-alias resolution reports its alias host, so an alias
     // checkout there matches only after that machine updates.
+    // A checkout under an earlier address of the repository (a rename) holds it too.
     hasRepository: machine.projects && originUrl
-      ? machine.projects.some((project) =>
-        normalizeGitRemoteIdentity(project.origin) === gitRemoteIdentity(originUrl))
+      ? machine.projects.some((project) => same(normalizeGitRemoteIdentity(project.origin), gitRemoteIdentity(originUrl)))
       : null,
   });
 
@@ -604,7 +615,7 @@ export function createCrossMachineHandoffOrchestrator(deps: CrossMachineHandoffO
     const transport = deps.transport();
     if (!transport) return [];
     const machines = await transport.listMachines({ includeProjects: true });
-    return machines.filter((machine) => !machine.isThisMachine).map((machine) => machineOption(machine, originUrl));
+    return machines.filter((machine) => !machine.isThisMachine).map((machine) => machineOption(machine, originUrl, sameRepositoryVia(transport)));
   };
 
   const getOptions = async (sourceSessionId: string): Promise<AgentChatCrossMachineHandoffOptionsResult> => {
@@ -1461,7 +1472,7 @@ export function createCrossMachineHandoffOrchestrator(deps: CrossMachineHandoffO
     const inspection = await deps.inspectSource(sourceSessionId);
     if (!inspection.originUrl) throw new Error("This project has no origin remote, so no other machine can find it.");
     const base = { machineKey: machine.machineKey, machineName: machine.name };
-    if (machineOption(machine, inspection.originUrl).hasRepository === false) {
+    if (machineOption(machine, inspection.originUrl, sameRepositoryVia(transport)).hasRepository === false) {
       return { ...base, hasRepository: false, preflight: null };
     }
     if (!inspection.branchRef || !inspection.headSha) {

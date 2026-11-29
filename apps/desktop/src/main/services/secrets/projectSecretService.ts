@@ -22,9 +22,8 @@ import type {
 } from "../../../shared/types/projectSecrets";
 import { readGitConfigOriginUrl, readGitOriginUrl } from "../projects/recentProjectSummary";
 import { BRAND } from "../../../shared/brand";
-import type { AccountProjectView } from "../../../shared/accountProject";
-import { ACCOUNT_PROJECT_FRESH_PROOF_MS, accountProjectStatePath, readAccountProjectState } from "../../../../../ade-cli/src/services/projects/accountProjectSync";
-import { resolveMachineAdeLayout } from "../../../../../ade-cli/src/services/projects/machineLayout";
+import { repositoryKeysOnThisComputer } from "../../../../../ade-cli/src/services/projects/accountProjectAliases";
+import type { RepositoryKeys } from "../../../shared/repositoryAliases";
 
 /**
  * A project's secrets, as its processes and `ade secrets` see them.
@@ -99,125 +98,17 @@ function repoScopeForRoot(projectRoot: string): string | null {
 }
 
 /**
- * Where one project's own secrets are. A repository renamed or moved on
- * GitHub keeps its secrets: the account's project list (migration 0028)
- * holds every address of one repository, and this computer proves each
- * address it uses by GitHub's repository id at it (`projectSecretScopes`).
+ * Where one project's own secrets are: its repository's keys
+ * (`shared/repositoryAliases.ts`). A repository renamed or moved on GitHub
+ * keeps its secrets: the account's project list holds every address of one
+ * repository, and this computer proves each address it uses by GitHub's
+ * repository id at it.
  */
-export type ProjectSecretScopes = {
-  /** This folder's own key (its origin's address). */
-  own: string;
-  /**
-   * Where a new name is saved: the repository's current address when this
-   * computer proved it, else `own`. A save never targets another address.
-   */
-  write: string;
-  /**
-   * The keys a read takes this project's secrets from, the first winning:
-   * the repository's current address (when proved), this folder's own key,
-   * then the repository's other proved addresses. An old address can fill a
-   * name an earlier key lacks, never replace one, and every computer of the
-   * repository orders the same keys the same way. Every one is proved here,
-   * so a delete may clear them all.
-   */
-  read: readonly string[];
-  /** The project's addresses this computer has not proved: never read, written or deleted here. */
-  unproven: readonly string[];
-  /**
-   * False while this computer can't confirm the repository on the signed-in
-   * account (signed out, the list not read yet, or this folder's repository
-   * id not looked up, or too old for an old address): only this folder's own
-   * key is read, as before, and `ade secrets list` says so.
-   */
-  aliasesKnown: boolean;
-};
+export type ProjectSecretScopes = RepositoryKeys;
 
-type RepoLookupFact = { repoId: number; foundAt: number | null };
-type AccountProjectFacts = {
-  /** The account the list belongs to. */
-  userId: string | null;
-  projects: AccountProjectView[] | null;
-  /** GitHub's repository id at each address, and when GitHub last said so, as this computer looked it up. */
-  lookups: ReadonlyMap<string, RepoLookupFact>;
-};
-type AccountProjectFactsCache = { file: string; stamp: string; facts: AccountProjectFacts };
-/** The list as last parsed, until its file changes: a read of every process env would parse it again. */
-let accountProjectFactsCache: AccountProjectFactsCache | null = null;
-
-/**
- * The account's project list as this computer's brain last read it from the
- * account server, and the repository ids it looked up; null when there is no
- * such file. The file is rewritten by rename, so a new inode or change time
- * marks every write, whatever its size.
- */
-function accountProjectFactsOnThisComputer(): AccountProjectFacts | null {
-  const adeDir = resolveMachineAdeLayout().adeDir;
-  const file = accountProjectStatePath(adeDir);
-  let stat: fs.Stats;
-  try {
-    stat = fs.statSync(file);
-  } catch {
-    return null;
-  }
-  const stamp = `${stat.ino}:${stat.mtimeMs}:${stat.ctimeMs}:${stat.size}`;
-  const cached = accountProjectFactsCache;
-  if (cached && cached.file === file && cached.stamp === stamp) return cached.facts;
-  const state = readAccountProjectState(adeDir);
-  const lookups = new Map<string, RepoLookupFact>();
-  for (const [key, lookup] of Object.entries(state.repoLookups)) {
-    if (typeof lookup?.repoId !== "number" || !Number.isSafeInteger(lookup.repoId) || lookup.repoId <= 0) continue;
-    lookups.set(key, { repoId: lookup.repoId, foundAt: typeof lookup.foundAt === "number" ? lookup.foundAt : null });
-  }
-  const facts: AccountProjectFacts = { userId: state.userId, projects: state.cursor === null ? null : Object.values(state.projects), lookups };
-  accountProjectFactsCache = { file, stamp, facts };
-  return facts;
-}
-
-/**
- * The keys of a project whose own key is `own`, for the signed-in account
- * `accountUserId`. A `path:` key never joins anything. A `repo:` key joins
- * other addresses of an account project only when all of these hold:
- *
- * - the list is the signed-in account's (a list left by another account, or
- *   from before a sign-out, is not used);
- * - the project lists `own`, is on the account (not removed, not merged
- *   away) and has a GitHub repository id;
- * - this folder's own repository id, as this computer looked it up at its
- *   address, is that id; when `own` is not the project's current address,
- *   that answer is recent (`ACCOUNT_PROJECT_FRESH_PROOF_MS`), since GitHub
- *   can give an old name to a new repository at any time.
- *
- * Each other address joins only when this computer proved it the same way:
- * its own lookup of that address gives the project's id (recent, for an old
- * address). The account's list alone never admits an address: it can still
- * list an old name that a new repository took.
- */
+/** The keys of a project whose own key is `own`, for the signed-in account `accountUserId` (`repositoryKeys`). */
 export function projectSecretScopes(own: string, accountUserId: string | null): ProjectSecretScopes {
-  const alone = (aliasesKnown: boolean, unproven: readonly string[] = []): ProjectSecretScopes =>
-    ({ own, write: own, read: [own], unproven, aliasesKnown });
-  if (!own.startsWith("repo:")) return alone(true);
-  const facts = accountUserId ? accountProjectFactsOnThisComputer() : null;
-  if (!facts?.projects || facts.userId !== accountUserId) return alone(false);
-  const ownLookup = facts.lookups.get(own);
-  if (!ownLookup) return alone(false);
-  const project = facts.projects.find((row) =>
-    row.mergedInto === null && row.removedAt === null && row.repoId === ownLookup.repoId && row.aliases.includes(own));
-  if (!project) return alone(true);
-  const now = Date.now();
-  const fresh = (lookup: RepoLookupFact): boolean => lookup.foundAt !== null && lookup.foundAt > now - ACCOUNT_PROJECT_FRESH_PROOF_MS;
-  const others = project.aliases.filter((alias) => alias !== own);
-  // An old address whose answer is not recent proves nothing yet: the brain
-  // asks GitHub again (`accountProjectSync`); until then, the own key only.
-  if (own !== project.repoKey && !fresh(ownLookup)) return alone(false, others);
-  const proved = (key: string): boolean => {
-    const lookup = facts.lookups.get(key);
-    if (!key.startsWith("repo:") || !lookup || lookup.repoId !== project.repoId) return false;
-    return key === project.repoKey || fresh(lookup);
-  };
-  const write = project.aliases.includes(project.repoKey) && (project.repoKey === own || proved(project.repoKey)) ? project.repoKey : own;
-  const read = [...new Set([write, own, ...others.filter((alias) => alias !== write && proved(alias)).sort()])];
-  const unproven = others.filter((alias) => !read.includes(alias));
-  return { own, write, read, unproven, aliasesKnown: true };
+  return repositoryKeysOnThisComputer(own, accountUserId);
 }
 
 /** `projectSecretScopes` for a folder: Settings groups a project's secrets by these keys. */
@@ -283,8 +174,19 @@ function listResult(entries: Map<string, ProjectSecretEntry>): ProjectSecretsLis
   return { secrets: [...entries.values()].map(toSummary).sort((a, b) => a.name.localeCompare(b.name)) };
 }
 
-function notFound(name: string): Error {
-  return new AdeExpectedError(`No secret named ${name} for this project. \`ade secrets list\` shows the names.`, "user");
+function notFound(name: string, why: string | null = null): Error {
+  return new AdeExpectedError(`No secret named ${name} for this project.${why ? ` ${why}` : ""} \`ade secrets list\` shows the names.`, "user");
+}
+
+/**
+ * Why names the result lacks may still exist: saved under an earlier address
+ * of the repository that this computer has not proved (`RepositoryKeys.unproven`).
+ */
+function unconfirmedNote(names: readonly string[], addresses: readonly string[]): string | null {
+  if (!names.length) return null;
+  const where = addresses.map((address) => address.replace(/^repo:[^/]+\//, "")).join(", ");
+  return `${names.join(", ")} ${names.length === 1 ? "is" : "are"} saved under ${where}, an earlier name of this repository `
+    + `that ${BRAND.NAME} can't confirm from this computer is still this repository, so ${names.length === 1 ? "it isn't" : "they aren't"} included.`;
 }
 
 export function createProjectSecretService(projectRoot: string, options: ProjectSecretServiceOptions = {}) {
@@ -317,7 +219,9 @@ export function createProjectSecretService(projectRoot: string, options: Project
    * on that address read it. Anything else goes to the current address.
    */
   const saveScopeFor = (name: string, deviceOnly: boolean, keys: ProjectSecretScopes): string => {
-    if (keys.own === keys.write) return keys.write;
+    // This computer's own copy goes where reads find it first: under an old
+    // address it would lose to the account's copy at the current address.
+    if (keys.own === keys.write || deviceOnly) return keys.write;
     const entries = passwords().entriesSnapshot().filter((entry) => entry.name === name && entry.deviceOnly === deviceOnly);
     const atOwn = entries.some((entry) => entry.projectScope === keys.own);
     const atWrite = entries.some((entry) => entry.projectScope === keys.write);
@@ -363,9 +267,28 @@ export function createProjectSecretService(projectRoot: string, options: Project
   const fresh = () => freshFor(scopes().read);
   const snapshot = () => passwords().secretsSnapshot({ ordered: scopes().read });
 
+  /** Names saved under an address this computer has not proved that `present` lacks, and where. */
+  const unconfirmed = (present: ReadonlyMap<string, unknown>, only: readonly string[] | null = null): { names: string[]; addresses: string[] } => {
+    const { unproven } = scopes();
+    if (!unproven.length) return { names: [], addresses: [] };
+    const names = new Set<string>();
+    const addresses = new Set<string>();
+    for (const entry of passwords().entriesSnapshot()) {
+      if (entry.projectScope === null || !unproven.includes(entry.projectScope) || present.has(entry.name)) continue;
+      if (only && !only.includes(entry.name)) continue;
+      names.add(entry.name);
+      addresses.add(entry.projectScope);
+    }
+    return { names: [...names].sort(), addresses: [...addresses].sort() };
+  };
+  const notFoundHere = (present: ReadonlyMap<string, unknown>, name: string): Error => {
+    const missing = unconfirmed(present, [name]);
+    return notFound(name, unconfirmedNote(missing.names, missing.addresses));
+  };
+
   const valueResult = (entries: Map<string, ProjectSecretEntry>, name: string): ProjectSecretValueResult => {
     const entry = entries.get(name);
-    if (!entry) throw notFound(name);
+    if (!entry) throw notFoundHere(entries, name);
     return { ...toSummary(entry), value: entry.value };
   };
 
@@ -694,7 +617,7 @@ export function createProjectSecretService(projectRoot: string, options: Project
     const legacy = usableLegacy(accountFree)?.find((entry) => entry.name === name);
     if (!legacy) {
       if (known) return valueResult(current, name);
-      throw notFound(name);
+      throw notFoundHere(current, name);
     }
     return {
       name,
@@ -709,10 +632,23 @@ export function createProjectSecretService(projectRoot: string, options: Project
   const processValues = (entries: Map<string, ProjectSecretEntry>): Record<string, string> =>
     Object.fromEntries([...withLegacy(entries).values()].map((entry) => [entry.name, entry.value]));
 
-  /** A list, saying so when the repository's other addresses could not be read. */
+  /**
+   * What a list or a run says about names it may lack: the repository could
+   * not be confirmed at all, or names sit under an earlier address this
+   * computer has not proved.
+   */
+  const missingNote = (present: ReadonlyMap<string, unknown>): string | null => {
+    if (!scopes().aliasesKnown) return ALIASES_UNKNOWN_NOTE;
+    const missing = unconfirmed(present);
+    return unconfirmedNote(missing.names, missing.addresses);
+  };
+
+  /** A list, saying so when names may be missing from it. */
   const listWithNote = (entries: Map<string, ProjectSecretEntry>): ProjectSecretsListResult => {
-    const result = listResult(withLegacy(entries));
-    return scopes().aliasesKnown ? result : { ...result, note: ALIASES_UNKNOWN_NOTE };
+    const merged = withLegacy(entries);
+    const result = listResult(merged);
+    const note = missingNote(merged);
+    return note ? { ...result, note } : result;
   };
 
   return {
@@ -940,6 +876,17 @@ export function createProjectSecretService(projectRoot: string, options: Project
     /** The same after asking the account what changed (`ade secrets exec`). */
     async valuesForProcessFresh(): Promise<Record<string, string>> {
       return processValues(await fresh());
+    },
+
+    /**
+     * For `ade secrets exec`: what to say about names the run may lack
+     * (`only`: the names it asked for), or null.
+     */
+    missingNote(values: Record<string, string>, only: readonly string[] | null = null): string | null {
+      const present = new Map(Object.entries(values));
+      if (!scopes().aliasesKnown) return ALIASES_UNKNOWN_NOTE;
+      const missing = unconfirmed(present, only);
+      return unconfirmedNote(missing.names, missing.addresses);
     },
 
     migrateLegacy,

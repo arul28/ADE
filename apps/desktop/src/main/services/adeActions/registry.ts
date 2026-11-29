@@ -4490,7 +4490,9 @@ function buildProjectSecretDomainService(runtime: AdeRuntime): OpaqueService | n
       const only = Array.isArray(input.names) ? input.names.filter((name): name is string => typeof name === "string") : null;
       const chosen = only?.length ? Object.fromEntries(Object.entries(secrets).filter(([name]) => only.includes(name))) : secrets;
       const missing = only?.filter((name) => !(name in secrets)) ?? [];
-      if (missing.length) throw new AdeExpectedError(`No secret named ${missing.join(", ")} in this project. \`ade secrets list\` shows the names.`, "user");
+      // Names saved under an earlier address this computer can't confirm are said, never silently left out.
+      const note = projectSecretService.missingNote(secrets, only?.length ? only : null);
+      if (missing.length) throw new AdeExpectedError(`No secret named ${missing.join(", ")} in this project.${note ? ` ${note}` : ""} \`ade secrets list\` shows the names.`, "user");
       const result = await runWithSecrets({
         command,
         cwd,
@@ -4515,7 +4517,7 @@ function buildProjectSecretDomainService(runtime: AdeRuntime): OpaqueService | n
           chatSessionId,
         }).catch((error: unknown) => runtime.logger.warn("project_secret.exec_activity_failed", { error: getErrorMessage(error) }));
       }
-      return result;
+      return note ? { ...result, note } : result;
     },
     ...(agentChatService
       ? {

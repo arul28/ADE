@@ -12,6 +12,10 @@ import { runGit } from "../git/git";
 import { isTrustedAdeRendererSenderOrWarn } from "../ipc/trustedRendererSender";
 import { readGitOriginUrl } from "../projects/recentProjectSummary";
 import { BRAND } from "../../../shared/brand";
+import type { AccountProjectView } from "../../../shared/accountProject";
+import { sameRepository } from "../../../shared/repositoryAliases";
+import { accountProjectsOnThisComputer } from "../../../../../ade-cli/src/services/projects/accountProjectAliases";
+import { getSharedAccountAuthService } from "../../../../../ade-cli/src/services/account/sharedAccountAuthService";
 
 /**
  * "Get this lane's work" on the desktop (`laneBackups.ts`): the account's
@@ -63,7 +67,13 @@ async function freeBranchName(cwd: string, backup: CloudLaneBackup): Promise<str
   throw new Error(`${BRAND.NAME} couldn't find a free branch name for the saved work.`);
 }
 
-export async function laneBackupToBranch(api: CloudApiClient, args: { machineKey: string; laneId: string; projectRoot: string }): Promise<{ branch: string }> {
+export async function laneBackupToBranch(api: CloudApiClient, args: {
+  machineKey: string;
+  laneId: string;
+  projectRoot: string;
+  /** The signed-in account's project list: work saved under an earlier address of the repository (a rename) comes into a checkout of its current one. */
+  accountProjects?: readonly AccountProjectView[] | null;
+}): Promise<{ branch: string }> {
   const backup = await readBackup(api, args.machineKey, args.laneId);
   const head = backup.snapshotSha ?? backup.headSha;
   if (!SHA.test(head)) throw new Error("This lane's saved work names an invalid commit.");
@@ -72,7 +82,7 @@ export async function laneBackupToBranch(api: CloudApiClient, args: { machineKey
     throw new AdeExpectedError("Open a clone of this lane's repository on this computer, then get its work there.", "user");
   }
   const here = normalizeGitRemoteIdentity(readGitOriginUrl(root));
-  if (backup.projectKey && here !== backup.projectKey) {
+  if (backup.projectKey && !sameRepository(here, backup.projectKey, args.accountProjects ?? null)) {
     throw new AdeExpectedError(`This project isn't ${backup.projectKey}. Open a clone of it on this computer, then get the lane's work there.`, "user");
   }
   const bundle = await readAll(api, backup, "bundle");
@@ -127,7 +137,13 @@ export function registerCloudLaneBackupIpc(args: { accountApi: () => CloudApiCli
   ipcMain.handle(IPC.cloudLaneBackupToBranch, async (event, arg?: { machineKey?: unknown; laneId?: unknown; projectRoot?: unknown }): Promise<{ branch: string }> => {
     if (!isTrustedAdeRendererSenderOrWarn(event, logger, IPC.cloudLaneBackupToBranch)) throw new Error(`${BRAND.NAME} can't do that from here.`);
     const projectRoot = typeof arg?.projectRoot === "string" ? arg.projectRoot : "";
-    const made = await laneBackupToBranch(args.accountApi(), { machineKey: idArg(arg?.machineKey, "computer"), laneId: idArg(arg?.laneId, "lane"), projectRoot });
+    const status = getSharedAccountAuthService().getStatus();
+    const made = await laneBackupToBranch(args.accountApi(), {
+      machineKey: idArg(arg?.machineKey, "computer"),
+      laneId: idArg(arg?.laneId, "lane"),
+      projectRoot,
+      accountProjects: accountProjectsOnThisComputer(status.signedIn ? status.userId : null),
+    });
     logger.info("cloud.lane_backup_to_branch", {});
     return made;
   });

@@ -473,6 +473,7 @@ import {
 import { gitOwnershipMessage, parseGitOwnershipError } from "./services/projects/gitOwnership";
 import { createHeadlessGitHubService } from "./headlessLinearServices";
 import { createAccountProjectSync, readAccountProjectState, type AccountProjectSync } from "./services/projects/accountProjectSync";
+import { accountProjectsOnThisComputer, repositoryKeysOnThisComputer, sameRepositoryOnThisComputer } from "./services/projects/accountProjectAliases";
 import { noteAccountProjectListChanged } from "./services/projects/accountProjectListChanges";
 import { provideAccountProjectMainHandler } from "./services/projects/accountProjectMain";
 import {
@@ -32500,6 +32501,8 @@ async function runServe(
       return booted ? booted.then((scope) => scope.runtime.syncService ?? null) : null;
     },
     openSync: async (projectId) => (await scopeRegistry.get(projectId)).runtime.syncService ?? null,
+    // A grant made before a rename finds the renamed checkout: only this account's own proof decides.
+    holdsRepoKey: (checkoutKey, grantKey) => repositoryKeysOnThisComputer(checkoutKey, brainAccountUserId()).read.includes(grantKey),
     logger: headlessProjectLogger,
   }));
   keepAwakeService?.start();
@@ -32747,6 +32750,8 @@ async function runServe(
         appVersion: VERSION,
         projectRoots: () => projectRegistry.list().map((project) => project.rootPath),
         logger: headlessProjectLogger,
+        // A checkout there under an earlier address of the repository (a rename) is its copy.
+        accountProjects: () => accountProjectsOnThisComputer(brainAccountUserId()),
         // An account project id also matches a folder there by its origin.
         resolveAccountProjectId: (id) => {
           const resolved = resolveAccountProject({ kind: "id", id }, readAccountProjectState(path.dirname(projectRegistry.path)).projects);
@@ -32916,6 +32921,7 @@ async function runServe(
 
   if (!embedded) {
     crossMachineHandoffTransport = {
+      sameRepository: (left, right) => sameRepositoryOnThisComputer(left, right, brainAccountUserId()),
       listMachines: async (options) => {
         // Loaded on first use, not at startup: nothing on the brain's way to
         // answering `ade/initialize` should wait for a move nobody asked for.
@@ -33319,7 +33325,12 @@ async function runServe(
   // kept lane back through its own launch instead, so it has no store.
   if (!embedded && !cloudInstanceId) {
     const { createKeptLaneRestores, setKeptLaneRestores } = await import("./services/cloudChats/keptLaneRestore");
-    setKeptLaneRestores(createKeptLaneRestores({ api: accountCloudApi, machineKey: thisMachineKey, logger: headlessProjectLogger }));
+    setKeptLaneRestores(createKeptLaneRestores({
+      api: accountCloudApi,
+      machineKey: thisMachineKey,
+      logger: headlessProjectLogger,
+      accountProjects: () => accountProjectsOnThisComputer(brainAccountUserId()),
+    }));
   }
   if (bootLaunchEnv) {
     startCloudBootLaunch(bootLaunchEnv, {

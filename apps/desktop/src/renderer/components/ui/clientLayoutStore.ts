@@ -15,6 +15,8 @@
  */
 import { accountRepoScopeKey } from "../../../shared/accountSettingsScope";
 import type { OpenProjectBinding } from "../../../shared/types";
+import { sameRepository } from "../../../shared/repositoryAliases";
+import { readAccountProjectList } from "../../state/useRepositoryCopies";
 
 export type ClientLayoutKind = "dock" | "tiling";
 
@@ -32,6 +34,15 @@ const STORAGE_PREFIX: Record<ClientLayoutKind, string> = {
 export function clientLayoutScope(binding: OpenProjectBinding | null): string | null {
   if (!binding) return null;
   return accountRepoScopeKey(binding.gitOriginUrl ?? null) ?? `path:${binding.rootPath}`;
+}
+
+/** The repository's other addresses in the account's list (a rename), for a `repo:` scope. */
+function otherAddresses(scope: string): string[] {
+  if (!scope.startsWith("repo:")) return [];
+  const list = readAccountProjectList();
+  if (list.state !== "ready") return [];
+  const project = list.projects.find((row) => row.aliases.includes(scope) && sameRepository(scope, row.repoKey, [row]));
+  return project ? [...new Set([project.repoKey, ...project.aliases])].filter((alias) => alias !== scope && alias.startsWith("repo:")) : [];
 }
 
 function storageKey(kind: ClientLayoutKind, scope: string, layoutId: string): string {
@@ -92,6 +103,14 @@ export function readClientLayout(
   const key = storageKey(kind, scope, layoutId);
   const stored = readStored(key);
   if (stored.found) return Promise.resolve(stored.value);
+  // Saved under another address of the same repository (a rename): carried
+  // over once, here only.
+  for (const alias of otherAddresses(scope)) {
+    const earlier = readStored(storageKey(kind, alias, layoutId));
+    if (!earlier.found) continue;
+    writeStored(key, earlier.value);
+    return Promise.resolve(earlier.value);
+  }
   const existing = importsInFlight.get(key);
   if (existing) return existing;
   const request = importFromCopy(kind, layoutId, binding).then((answer) => {

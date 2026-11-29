@@ -12,16 +12,25 @@ import { accountRepoScopeKey } from "../../../shared/accountSettingsScope";
 import type { IntegrationCredentialStorage } from "../../../shared/types/integrationCredentialStorage";
 import { readGitOriginUrl } from "../projects/recentProjectSummary";
 import { BRAND } from "../../../shared/brand";
+import type { RepositoryKeys } from "../../../shared/repositoryAliases";
+import { repositoryKeysOnThisComputer } from "../../../../../ade-cli/src/services/projects/accountProjectAliases";
 
 export type { IntegrationCredentialStorage };
 
-/** The account scope a project's credentials sync under, or null without a usable remote. */
-export function projectCredentialAccountScope(projectRoot: string): string | null {
+/**
+ * Where a project's credentials sync: its repository's keys for the
+ * signed-in account (`repositoryKeys`: saved to the current address, read
+ * from every address this computer proved, so a rename keeps the
+ * connection and a fork never gets it), or null without a usable remote.
+ */
+export function projectCredentialAccountKeys(projectRoot: string, accountUserId: string | null): RepositoryKeys | null {
+  let own: string | null;
   try {
-    return accountRepoScopeKey(readGitOriginUrl(projectRoot));
+    own = accountRepoScopeKey(readGitOriginUrl(projectRoot));
   } catch {
-    return null;
+    own = null;
   }
+  return own ? repositoryKeysOnThisComputer(own, accountUserId) : null;
 }
 
 export function describeIntegrationCredentialStorage(args: {

@@ -55,6 +55,8 @@ import { withUnreadableHarnessPresets } from "./harnessPresetCarry";
 import { mergeStarPillPrefs } from "./starPill";
 import { isPageHidden, observePageVisibility } from "./pageVisibility";
 import { BRAND } from "../../shared/brand";
+import { sameRepository } from "../../shared/repositoryAliases";
+import { readAccountProjectList } from "../state/useRepositoryCopies";
 
 /** How often a signed-in machine reconciles with the account. */
 export const ACCOUNT_SETTINGS_POLL_MS = 30_000;
@@ -524,8 +526,24 @@ export function startAccountSettingsSync<State = AccountSyncedState>(
       return key ? { scope: ACCOUNT_SCOPE_ALL, key } : null;
     }
     if (entry.scope === "account") return { scope: ACCOUNT_SCOPE_ALL, key: entry.key };
-    const scope = accountRepoScopeKey(options.getProjectRemote?.() ?? null);
+    const scope = repoScopes()?.write ?? null;
     return scope ? { scope, key: entry.key } : null;
+  };
+
+  /**
+   * The open project's repository addresses: written to its current address,
+   * read from it, the remote's own address, then the repository's other
+   * addresses in the account's list (a rename; `sameRepository`).
+   */
+  const repoScopes = (): { write: string; read: string[] } | null => {
+    const own = accountRepoScopeKey(options.getProjectRemote?.() ?? null);
+    if (!own) return null;
+    const list = readAccountProjectList();
+    const project = list.state === "ready"
+      ? list.projects.find((row) => row.aliases.includes(own) && sameRepository(own, row.repoKey, [row])) ?? null
+      : null;
+    const write = project?.repoKey ?? own;
+    return { write, read: [...new Set([write, own, ...(project?.aliases ?? []).filter((alias) => alias.startsWith("repo:")).sort()])] };
   };
 
   const stampKey = (scopeKey: string, key: string): string => `${scopeKey} ${key}`;
@@ -559,20 +577,35 @@ export function startAccountSettingsSync<State = AccountSyncedState>(
     // scope and (for per-device settings) this computer's key.
     const byTarget = new Map<string, AccountSyncedSetting<State>>();
     const scopes = new Set<string>();
+    // A repository's earlier addresses (a rename), read after its current
+    // one: a row there fills a setting the current address lacks.
+    const aliasRows = new Map<string, AccountSyncedSetting<State>>();
+    const repo = repoScopes();
     for (const entry of settings) {
       const target = targetFor(entry);
       if (!target) continue;
       byTarget.set(stampKey(target.scope, target.key), entry);
       scopes.add(target.scope);
+      if (!entry.perDevice && entry.scope !== "account" && repo) {
+        for (const alias of repo.read) {
+          if (alias === target.scope) continue;
+          aliasRows.set(stampKey(alias, target.key), entry);
+          scopes.add(alias);
+        }
+      }
     }
     const seenRemoteKeys = new Set<string>();
+    const filled = new Set<AccountSyncedSetting<State>>();
     for (const scope of scopes) {
       const result = await api.list({ scope });
       if (!isCurrentIdentity() || !result.ok) return;
       const state = options.store.getState();
       for (const row of result.value) {
-        const entry = byTarget.get(stampKey(row.scope, row.key));
-        if (!entry) continue;
+        const current = byTarget.get(stampKey(row.scope, row.key));
+        const earlier = current ? undefined : aliasRows.get(stampKey(row.scope, row.key));
+        const entry = current ?? earlier;
+        if (!entry || (earlier && filled.has(earlier))) continue;
+        filled.add(entry);
         seenRemoteKeys.add(stampKey(row.scope, row.key));
         if (dirtyKeys.has(dirtyKey(userIdAtStart, entry.key)) || dirtyKeys.has(dirtyKey(null, entry.key))) continue;
         const stamp = stamps[stampKey(row.scope, row.key)];

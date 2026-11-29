@@ -614,6 +614,8 @@ export function createAccountProjectSync(options: AccountProjectSyncOptions): Ac
     const isDue = (repoKey: string): boolean => {
       const entry = state.repoLookups[repoKey];
       if (lookupDue(entry, at)) return true;
+      // A stamp later than now (a clock that moved back) proves nothing: ask again.
+      if (entry!.checkedAt > at || (entry!.foundAt ?? 0) > at) return true;
       return oldAddresses.has(repoKey) && entry!.repoId != null && (entry!.foundAt ?? 0) <= at - ACCOUNT_PROJECT_FRESH_PROOF_MS && entry!.checkedAt <= at - FRESH_PROOF_RETRY_MS;
     };
     const due = [...new Map([

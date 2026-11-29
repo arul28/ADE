@@ -19,6 +19,8 @@ import os from "node:os";
 import { isSecretBearingAdeAction } from "../../../../desktop/src/main/services/adeActions/actionPolicy";
 import { normalizeGitRemoteIdentity, pickLiveCheckout } from "../../../../desktop/src/shared/crossMachineHandoff";
 import { peerGitRemoteIdentity } from "../../../../desktop/src/main/services/github/githubSshAlias";
+import type { AccountProjectView } from "../../../../desktop/src/shared/accountProject";
+import { sameRepository } from "../../../../desktop/src/shared/repositoryAliases";
 import { accountMachinePresence } from "../../../../desktop/src/shared/machinePresence";
 import { samePathOnPlatform } from "../../../../desktop/src/shared/pathContainment";
 import { githubRepoIdentityFromOrigin } from "../../../../desktop/src/shared/accountProject";
@@ -190,6 +192,13 @@ export type AgentMachineBridgeOptions = {
    * a folder not linked, a copy still linked to a merged id), by its origin.
    */
   resolveAccountProjectId?: (id: string) => Extract<ResolvedAccountProject, { kind: "found" }> | null;
+  /**
+   * The signed-in account's project list as this machine last read it: a
+   * checkout there under an earlier address of this repository (a rename)
+   * is this repository's copy (`sameRepository`). Without it, the address
+   * must match exactly.
+   */
+  accountProjects?: () => readonly AccountProjectView[] | null;
 };
 
 /** How long a woken machine gets to show online in the account before the call fails as offline. */
@@ -236,6 +245,10 @@ export function createAgentMachineBridge(options: AgentMachineBridgeOptions) {
     rootPath: record.rootPath,
   });
 
+  /** A checkout there of the repository `origin` names, under any of its addresses. */
+  const holdsRepository = (record: RemoteProjectRecord, origin: string): boolean =>
+    sameRepository(peerGitRemoteIdentity(record.gitOriginUrl), origin, options.accountProjects?.() ?? null);
+
   const resolveProject = (
     machine: AdeAccountMachine,
     records: RemoteProjectRecord[],
@@ -244,7 +257,7 @@ export function createAgentMachineBridge(options: AgentMachineBridgeOptions) {
     if (scope.kind === "anyProject") {
       const origin = scope.originUrl ? peerGitRemoteIdentity(scope.originUrl) : null;
       const sameRepo = origin
-        ? pickLiveCheckout(records.filter((record) => peerGitRemoteIdentity(record.gitOriginUrl) === origin))
+        ? pickLiveCheckout(records.filter((record) => holdsRepository(record, origin)))
         : null;
       const match = sameRepo ?? pickLiveCheckout(records);
       if (match) return match;
@@ -258,9 +271,7 @@ export function createAgentMachineBridge(options: AgentMachineBridgeOptions) {
         );
       }
       // Several checkouts of one repository: the same pick as the desktop's.
-      const match = pickLiveCheckout(
-        records.filter((record) => peerGitRemoteIdentity(record.gitOriginUrl) === origin),
-      );
+      const match = pickLiveCheckout(records.filter((record) => holdsRepository(record, origin)));
       if (match) return match;
       throw new Error(
         `${machineName(machine)} doesn't have this repository (${origin}). Run the command again with --clone to clone it there, or pass --project <name|path|id>.`,
@@ -382,7 +393,7 @@ export function createAgentMachineBridge(options: AgentMachineBridgeOptions) {
   ): Promise<RemoteProjectRecord> => {
     const chat = caller.chatSessionId;
     if (!origin || !chat) return picked;
-    const candidates = records.filter((record) => record.exists !== false && peerGitRemoteIdentity(record.gitOriginUrl) === origin);
+    const candidates = records.filter((record) => record.exists !== false && holdsRepository(record, origin));
     if (candidates.length < 2) return picked;
     const key = `${machine.machineKey}\u0000${origin}\u0000${chat}`;
     const kept = candidates.find((record) => record.projectId === checkoutPicks.get(key));
