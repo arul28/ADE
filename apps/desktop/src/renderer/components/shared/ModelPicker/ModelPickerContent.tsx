@@ -483,11 +483,12 @@ export const ModelPickerContent = memo(function ModelPickerContent({
     [allowRegistryExpansion, expandedModels],
   );
   const railEntries = useMemo<RailEntry[]>(() => {
+    // Free models come first, so they are the first thing a person sees.
     const out: RailEntry[] = [
+      ...(showsFreeEntry ? [{ kind: "free" } as RailEntry] : []),
       ...(listsHarnessPresets ? [{ kind: "harnesses" } as RailEntry] : []),
       { kind: "favorites" },
       { kind: "recents" },
-      ...(showsFreeEntry ? [{ kind: "free" } as RailEntry] : []),
     ];
     for (const family of providersPresent) {
       out.push({ kind: "provider", family, label: providerLabel(family) });

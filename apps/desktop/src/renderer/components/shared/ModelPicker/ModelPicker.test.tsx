@@ -2413,13 +2413,12 @@ describe("ModelPicker", () => {
       const railKeys = Array.from(document.querySelectorAll("[data-rail-selection]"))
         .map((entry) => entry.getAttribute("data-rail-selection"));
       const expectedRailKeys = [
-        // Harnesses leads the rail: a saved preset is a whole launch
-        // configuration, so it sits above the model-level views.
+        // Free models lead the rail (`shared/freeModels.ts`), then Harnesses
+        // (a saved preset is a whole launch configuration) and the model views.
+        "free",
         "harnesses",
         "favorites",
         "recents",
-        // Every free model, under Recents (`shared/freeModels.ts`).
-        "free",
         "provider:anthropic",
         "provider:openai",
         "provider:muse",
@@ -2450,7 +2449,7 @@ describe("ModelPicker", () => {
       const railKeys = Array.from(document.querySelectorAll("[data-rail-selection]"))
         .map((entry) => entry.getAttribute("data-rail-selection"));
       expect(railKeys).not.toContain("harnesses");
-      expect(railKeys[0]).toBe("favorites");
+      expect(railKeys.slice(0, 2)).toEqual(["free", "favorites"]);
       expect(screen.queryByRole("tab", { name: /^Harnesses$/i })).toBeNull();
     });
 

@@ -15,6 +15,7 @@ import "./adeFreeModelsConsent.css";
  * (`shared/adeFreeModels.ts`): these models are free because their chats show
  * ads, and what Gravity, who hosts them, receives. The answer is saved on the
  * account server, so it holds on every machine, the web and the phone.
+ * The owner chose a filled Agree; "Not now" stays the same size and fully visible.
  *
  * Each point is a short lead and one plain detail. Every fact here is part of
  * what the person agrees to (`CLOUD_FREE_MODELS_TERMS_VERSION` on the
