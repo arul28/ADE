@@ -34,6 +34,7 @@ import { nextFireAt } from "../src/cloud/automationSchedule";
 import { createComputer, forkComputer, handleCloudRequest } from "../src/cloud/routes";
 import { handleSignupAnalyticsRequest } from "../src/signupAnalytics";
 import { runAccountErasureRepeats } from "../src/accountErasure";
+import { handleAccountSelfDeleteRequest, type AccountSelfDeleteEnv } from "../src/accountSelfDelete";
 import { handleRequest as handleDirectoryRequest, type Env as DirectoryEnv } from "../src/directory";
 import { applyCloudPlanChange, liveUsedMilli, type CloudEnv, type ComputerRow } from "../src/cloud/store";
 import { MAC_MILLI_PER_MINUTE } from "../src/cloud/plans";
@@ -991,6 +992,34 @@ describe("ADE Cloud account", () => {
       await run(DAY);
       expect(harness.rows("select user_id from account_erasures")).toEqual([]);
       expect(relayPurges()).toBe(5);
+    }],
+    ["deleting your own account in the app removes its data within a minute with no webhook from Clerk; a delete Clerk refuses records and removes nothing", async () => {
+      seedComputer(harness);
+      harness.insert("machines", { user_id: OWNER, machine_key: "key-desk", name: "Studio", last_seen_at: NOW - DAY });
+      const env = { ...(harness.env as unknown as AccountSelfDeleteEnv), CLERK_SECRET_KEY: "sk_test_clerk" };
+      const selfDelete = (clerkStatus: number) => handleAccountSelfDeleteRequest(
+        directoryRequest("POST", "/account/delete", tokens[OWNER], { confirm: "delete" }),
+        env,
+        (async () => new Response(null, { status: clerkStatus })) as unknown as typeof fetch,
+      );
+      const cron = async (at: number) => { clock = NOW + at; await runAccountErasureRepeats(clerkDeletionEnv(), clock); };
+
+      expect((await selfDelete(503)).status).toBe(502);
+      await cron(60_000);
+      expect(harness.rows("select user_id from account_erasures")).toEqual([]);
+      expect(harness.rows("select machine_key from machines")).toEqual([{ machine_key: "key-desk" }]);
+      expect(computer(harness).deleted_at).toBeNull();
+
+      clock = NOW;
+      expect((await selfDelete(200)).status).toBe(200);
+      await cron(60_000);
+      expect(harness.rows("select machine_key from machines")).toEqual([]);
+      expect(computer(harness).deleted_at).toBe(NOW + 60_000);
+      // That first run was the deletion itself: the repeats keep the webhook's times, the first 15 minutes after.
+      expect(harness.rows("select runs, next_run_at from account_erasures where user_id = ?", OWNER)).toEqual([{ runs: 0, next_run_at: NOW + 15 * 60_000 }]);
+      // A late webhook keeps that record and runs the same steps again.
+      expect((await deleteAccountOverClerk()).status).toBe(200);
+      expect(harness.rows("select runs, next_run_at from account_erasures where user_id = ?", OWNER)).toEqual([{ runs: 0, next_run_at: NOW + 15 * 60_000 }]);
     }],
     ["the webhook relay reads the deleted accounts with the shared secret and nothing else", async () => {
       expect((await deleteAccountOverClerk()).status).toBe(200);

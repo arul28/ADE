@@ -1,5 +1,7 @@
+import { recordAccountErasure } from "./accountErasure";
 import { authenticate, type CallerTokenEnv } from "./callerToken";
 import { fail, json } from "./cloud/http";
+import { reportCloudFailure } from "./cloud/store";
 import { ACCOUNT_DELETE_PATH, type AccountDeleteResponse } from "./clientMinimumContract";
 import { readBoundedBody } from "./sinkUtils";
 import { trustedHttpsOrigin } from "./trustedOrigin";
@@ -8,14 +10,18 @@ import { trustedHttpsOrigin } from "./trustedOrigin";
  * `POST /account/delete` (`clientMinimumContract.ts`): the signed-in person
  * deletes their own account from the app (App Store guideline 5.1.1(v)).
  *
- * This route only asks Clerk to delete the user. Clerk's `user.deleted`
- * webhook (`signupAnalytics.ts`) then removes everything ADE holds for the
- * account, step by step and safe to repeat, the same path a deletion from
- * Clerk's dashboard takes. A 404 from Clerk means the user is already gone,
- * which is the outcome asked for.
+ * This route asks Clerk to delete the user. Once Clerk confirms (a 404 means
+ * the user is already gone, the outcome asked for), it records the deletion in
+ * `account_erasures`, due now: the minute cron removes everything DAEX holds
+ * for the account within a minute, then repeats it on its schedule
+ * (`accountErasure.ts`), even if Clerk's `user.deleted` webhook
+ * (`signupAnalytics.ts`) never arrives. A webhook that does arrive keeps this
+ * record and runs the same steps, each safe to repeat. Nothing is recorded
+ * unless Clerk confirmed, so a refused delete never erases a live account.
  */
 
 export type AccountSelfDeleteEnv = CallerTokenEnv & {
+  DB: D1Database;
   CLERK_SECRET_KEY?: string;
   WEB_CLIENT_ORIGIN?: string;
 };
@@ -92,6 +98,14 @@ export async function handleAccountSelfDeleteRequest(
   if (status !== 200 && status !== 404) {
     console.warn("account.self_delete_failed", JSON.stringify({ status }));
     return withCors(fail("unavailable", "DAEX couldn't delete your account. Try again in a minute.", 502));
+  }
+  try {
+    const now = Date.now();
+    await recordAccountErasure(env.DB, caller.userId, now, now);
+  } catch (error) {
+    // Clerk deleted the user; a retry gets its 404 and records the deletion then.
+    reportCloudFailure("account.erasure_record_failed", { userId: caller.userId, message: error instanceof Error ? error.message : "unknown" });
+    return withCors(fail("unavailable", "DAEX couldn't finish deleting your account. Try again in a minute.", 502));
   }
   console.info("account.self_deleted", JSON.stringify({ alreadyGone: status === 404 }));
   return withCors(json({ deleted: true } satisfies AccountDeleteResponse));
