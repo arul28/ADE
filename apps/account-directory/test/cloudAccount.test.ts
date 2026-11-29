@@ -1543,6 +1543,40 @@ describe("ADE Cloud account", () => {
     expect(Number(harness.row("select value from cloud_settings where key = 'free_cost_mtd_micros'").value)).toBe(488_000 + 100_000 + diskMicros);
   });
 
+  // The daily reconcile charges awake minutes nothing explains, never the provider's rounding (it rounds awake time up
+  // to whole minutes) and never free time. 6000 thousandths an hour: 100 a minute.
+  const DAY_START = Date.UTC(2026, 10, 9);
+  it.each<[string, { meteredMs: number; meteredMilli: number; freeMs: number; wakesAt: number[]; providerMinutes: number; periodStart?: number }, number]>([
+    ["a free sign-in wait alone", { meteredMs: 0, meteredMilli: 0, freeMs: 185_167, wakesAt: [HOUR], providerMinutes: 4 }, 0],
+    ["metered and free time the provider rounded up", { meteredMs: 102_000, meteredMilli: 170, freeMs: 452_103, wakesAt: [HOUR], providerMinutes: 10 }, 0],
+    // 5.5 metered minutes explain 6 of the provider's 12: the 6 others are charged, at the day's rate.
+    ["a real gap of several minutes", { meteredMs: 330_000, meteredMilli: 550, freeMs: 0, wakesAt: [HOUR], providerMinutes: 12 }, 600],
+    ["a day of two stretches, each rounded up", { meteredMs: 330_000, meteredMilli: 550, freeMs: 0, wakesAt: [HOUR, 3 * HOUR], providerMinutes: 7 }, 0],
+    ["a stretch carried over from the day before, and one more", { meteredMs: 330_000, meteredMilli: 550, freeMs: 0, wakesAt: [-2 * HOUR, HOUR], providerMinutes: 7 }, 0],
+    // The day ended as the period began: it was the last period's, and the new one's credits never pay for it.
+    ["a real gap on the last period's last day", { meteredMs: 330_000, meteredMilli: 550, freeMs: 0, wakesAt: [HOUR], providerMinutes: 12, periodStart: DAY_START + DAY }, 0],
+  ])("the daily reconcile: %s", async (_label, day, charged) => {
+    seedAccount(harness, OWNER, day.periodStart ? { period_start: day.periodStart } : {});
+    seedStopped([4]);
+    harness.insert("cloud_computer_days", { instance_id: INSTANCE, day: "2026-11-09", user_id: OWNER, metered_ms: day.meteredMs, metered_milli: day.meteredMilli, multiplier_milli: 6000, free_ms: day.freeMs });
+    for (const at of day.wakesAt) harness.insert("cloud_power_log", { instance_id: INSTANCE, user_id: OWNER, action: "wake", reason: "user", created_at: DAY_START + at });
+    harness.insert("cloud_settings", { key: "last_daily_day", value: "2026-11-09", updated_at: NOW });
+    const network = harness.net.fetchStub;
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input instanceof Request ? input.url : input);
+      if (url.startsWith(`${PROVIDER}/usage?`)) return new Response(JSON.stringify({ instances: url.includes("from=2026-11-09") ? [{ id: INSTANCE, awake_minutes: day.providerMinutes, total_micros: 10_000 }] : [] }), { status: 200 });
+      return network(input, init);
+    });
+    const before = usedMilli(harness);
+
+    clock = NOW + DAY;
+    await harness.tick();
+
+    expect(harness.row("select provider_minutes, corrected_milli from cloud_computer_days where instance_id = ? and day = '2026-11-09'", INSTANCE))
+      .toEqual({ provider_minutes: day.providerMinutes, corrected_milli: charged });
+    expect(usedMilli(harness) - before).toBe(charged);
+  });
+
   it.each<[string, Error | null, number, string]>([
     // The row names no lane and the provider's metadata names none either: nothing to keep.
     ["the provider's metadata names no lane", null, 409, "no_lane"],
