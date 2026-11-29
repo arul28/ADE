@@ -11306,6 +11306,18 @@ export function AgentChatPane({
     if (!isTileVisible || !readableSessionId) return;
     void loadHistory(readableSessionId, { force: true });
   }, [chatConnectionMark, isTileVisible, loadHistory, readableSessionId]);
+  // The chat on screen moved to another machine with the same chat selected (a
+  // new computer continued it after its own was deleted, and the account's
+  // lists now place its lane there): its transcript there is read once. The
+  // read above runs once per chat, whatever its machine.
+  const historyPinRef = useRef({ sessionId: readableSessionId, pinKey: chatRuntimePinKey });
+  useEffect(() => {
+    if (!isTileVisible || !readableSessionId) return;
+    const previous = historyPinRef.current;
+    historyPinRef.current = { sessionId: readableSessionId, pinKey: chatRuntimePinKey };
+    if (previous.sessionId !== readableSessionId || previous.pinKey === chatRuntimePinKey) return;
+    void loadHistory(readableSessionId, { force: true });
+  }, [chatRuntimePinKey, isTileVisible, loadHistory, readableSessionId]);
   // The visible pane reads the chat's provider status (models, sign-ins)
   // again when it shows, on a turn's start and end, on the chat's machine's
   // sign-in events, and on a new connection to that machine.
