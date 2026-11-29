@@ -119,6 +119,15 @@ export type SyncTunnelClientService = {
    * (a miss reconnects), or dial now if a reconnect was waiting on backoff.
    */
   notifyHostResumed(): void;
+  /**
+   * A DAEX Cloud computer about to sleep (`cloudKeepAwake.ts`, the idle
+   * sleep's freeze): closes the control socket and its pipes, and dials no
+   * more until `resumeAfterSleep`. Other devices then reach the computer
+   * through the account (its queue, its wake), never this link.
+   */
+  pauseForSleep(reason: string): void;
+  /** The sleep was refused, did not happen, or the computer woke: dial again now. */
+  resumeAfterSleep(reason: string): void;
   getStatus(): SyncTunnelClientStatus;
   dispose(): Promise<void>;
 };
@@ -584,6 +593,8 @@ export function createSyncTunnelClientService(args: SyncTunnelClientArgs): SyncT
   let controlFailingSinceMs: number | null = null;
   let started = false;
   let stopped = false;
+  /** Paused for a DAEX Cloud computer's sleep (`pauseForSleep`): no dial until it resumes. */
+  let pausedForSleep: string | null = null;
   let connected = false;
   let hostListener: TunnelHostListener | null = null;
   let detachHostListener: (() => void) | null = null;
@@ -867,6 +878,7 @@ export function createSyncTunnelClientService(args: SyncTunnelClientArgs): SyncT
   const scheduleReconnect = (options: { delayMs?: number } = {}): void => {
     if (
       stopped
+      || pausedForSleep != null
       || controlReplacedStopped
       || reconnectTimer
       || control
@@ -1075,7 +1087,7 @@ export function createSyncTunnelClientService(args: SyncTunnelClientArgs): SyncT
   };
 
   const connectControl = async (): Promise<void> => {
-    if (stopped || control || connectingControl || reconnectTimer) return;
+    if (stopped || pausedForSleep != null || control || connectingControl || reconnectTimer) return;
     // Suppression has to hold at the dial itself, not just in the reconnect
     // scheduler: the account-lease poll and its events call this directly,
     // which would redial straight back into the eviction war.
@@ -2393,8 +2405,27 @@ export function createSyncTunnelClientService(args: SyncTunnelClientArgs): SyncT
     eligibilityEventTimer.unref?.();
   };
 
+  const pauseForSleep = (reason: string): void => {
+    if (pausedForSleep != null || stopped) return;
+    pausedForSleep = reason;
+    clearReconnect();
+    log.info?.("sync_tunnel.paused_for_sleep", { reason });
+    closeRelayConnections("computer going to sleep");
+  };
+
+  const resumeAfterSleep = (reason: string): void => {
+    if (pausedForSleep == null) return;
+    pausedForSleep = null;
+    log.info?.("sync_tunnel.resumed_after_sleep", { reason });
+    if (!started || stopped || controlReplacedStopped) return;
+    clearReconnect();
+    attempt = 0;
+    lastBackoffDelayMs = 0;
+    scheduleReconnect({ delayMs: 0 });
+  };
+
   const notifyHostResumed = (): void => {
-    if (!started || stopped) return;
+    if (!started || stopped || pausedForSleep != null) return;
     if (probeControl) {
       log.info?.("sync_tunnel.resume_probe", { deadlineMs: CONTROL_RESUME_PONG_DEADLINE_MS });
       probeControl(CONTROL_RESUME_PONG_DEADLINE_MS);
@@ -2485,6 +2516,8 @@ export function createSyncTunnelClientService(args: SyncTunnelClientArgs): SyncT
     },
 
     notifyHostResumed,
+    pauseForSleep,
+    resumeAfterSleep,
 
     async stop(): Promise<void> {
       stopped = true;

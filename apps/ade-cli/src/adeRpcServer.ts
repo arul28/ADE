@@ -7,6 +7,7 @@ import {
   permissionLevelRank,
   type PermissionLevel,
 } from "../../desktop/src/shared/permissionLadder";
+import { READ_ONLY_ADE_TOOLS } from "./adeToolAccess";
 import { BUILT_IN_BROWSER_MESSAGES_METHODS } from "../../desktop/src/shared/types/builtInBrowserRemote";
 import { CHAT_HAS_NO_PROOF_YET } from "../../desktop/src/shared/proofProvenance";
 import { resolveCurrentCliEntry } from "./lib/cliDelegation";
@@ -1853,43 +1854,7 @@ const ALL_TOOL_SPECS: ToolSpec[] = [
   ...CTO_OPERATOR_TOOL_SPECS,
   ...CTO_LINEAR_SYNC_TOOL_SPECS,
 ];
-const READ_ONLY_TOOLS = new Set([
-  "check_conflicts",
-  "preview_scene",
-  "read_remote_caller_capture",
-  // A chat on another machine asking which checkout here holds its work copy.
-  "find_remote_work_copy",
-  "list_ade_actions",
-  "get_ade_action_status",
-  "stream_events",
-  "get_lane_status",
-  "get_lane_conflict_state",
-  "list_lanes",
-  "get_link_ownership",
-  "git_get_sync_status",
-  "git_list_branches",
-  "git_get_user_identity",
-  "prs_list_open",
-  "list_stashes",
-  "get_pr_health",
-  "pr_get_checks",
-  "pr_get_review_comments",
-  "get_cto_state",
-  "readHistory",
-  "searchMemory",
-  "listChats",
-  "getChatStatus",
-  "readChatTranscript",
-  "getLinearQuickView",
-  "getLinearIssuePickerData",
-  "searchLinearIssues",
-  "getLinearIssueComments",
-  "get_environment_info",
-  "list_computer_use_artifacts",
-  "list_broken_computer_use_artifacts",
-  "review_computer_use_artifact",
-  "get_computer_use_backend_status",
-]);
+const READ_ONLY_TOOLS = READ_ONLY_ADE_TOOLS;
 
 const MUTATION_TOOLS = new Set([
   "remember",

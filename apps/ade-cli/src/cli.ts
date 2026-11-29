@@ -769,7 +769,8 @@ import {
 import type { AdeLastFailureReport, AdeRecoveryErrorCode } from "../../desktop/src/shared/types/recovery";
 import { createDiskPressureMonitor } from "../../desktop/src/main/services/storage/diskPressure";
 import { cloudDiskGrowStatePath, cloudDiskGuardOptions, readCloudDiskGrowState } from "./services/power/cloudDiskGuard";
-import { cloudDeleteFreezeRefusal, liftCloudDeleteFreeze, liftCloudSleepFreeze } from "./services/power/cloudDeleteFreeze";
+import { cloudFreezeRefusal, liftCloudDeleteFreeze, liftCloudSleepFreeze } from "./services/power/cloudDeleteFreeze";
+import { READ_ONLY_ADE_TOOLS } from "./adeToolAccess";
 import { cloudMoveSendRefusal, isCloudMoveRefusal, isRemoteTurnStart } from "./services/power/cloudMoveMark";
 import { REMOTE_WORK_HOLD_REASON, createCloudRemoteWorkHold } from "./services/power/cloudRemoteWorkHold";
 import { CLOUD_COMPUTER_MOVING_CODE, CLOUD_COMPUTER_MOVING_SENTENCE } from "../../account-directory/src/cloud/contract";
@@ -31516,6 +31517,8 @@ async function runServe(
         holdFor: () => holdCloudWork ?? null,
       })
     : null;
+  // Loaded already once the relay runs; read by the idle sleep's freeze, long after this start.
+  const syncTunnelModule = cloudKeepAwakeModule && readCloudBusy ? await import("./services/sync/syncTunnelClientService") : null;
   const cloudKeepAwake = cloudKeepAwakeModule && readCloudBusy
     ? cloudKeepAwakeModule.createCloudKeepAwake({
         adeHome: layout.adeDir,
@@ -31531,6 +31534,12 @@ async function runServe(
         reportUse: async (lastWorkAt, stillIdle) => await cloudDiskUsageReporter?.report(lastWorkAt, stillIdle),
         // Copies and Git summaries before the sleep: the lane reads the same with no computer awake.
         saveForRest: async (stillIdle: () => boolean): Promise<string | null> => (cloudRest ? await cloudRest.saveAtIdle(stillIdle) : null),
+        // The relay link closes for the idle sleep's freeze, and opens again when it lifts (`syncTunnelClientService.ts`).
+        // The machine-wide link, whichever runtime made it (keyed by its config path, as at shutdown).
+        relayLink: {
+          pause: (reason) => (brainSyncTunnelClient ?? syncTunnelModule?.peekSharedSyncTunnelClientService(machineCloudRelayFilePath))?.pauseForSleep(reason),
+          resume: (reason) => (brainSyncTunnelClient ?? syncTunnelModule?.peekSharedSyncTunnelClientService(machineCloudRelayFilePath))?.resumeAfterSleep(reason),
+        },
         // Messages queued for its chats while it slept go now. The freeze of the person's Sleep ends first.
         // Its chats' timers stopped with the machine: armed again, a check due after the timed wake fires on time.
         onWoke: () => {
@@ -33521,6 +33530,12 @@ async function runServe(
     if (params.name !== "run_ade_action" || !cloudKeepAwakeModule) return null;
     return cloudKeepAwakeModule.cloudRemoteUseKind(asString(params.arguments.domain), asString(params.arguments.action), params.arguments.args);
   };
+  // A tool called by its name (`adeRpcServer.ts`: `create_lane`, `start_cli_session`, `commit_changes`, …)
+  // that is not a read: work on this computer for the freeze below, as `run_ade_action` writes are.
+  const isToolWrite = (params: unknown): boolean => {
+    if (!isRecord(params) || typeof params.name !== "string") return false;
+    return params.name !== "run_ade_action" && params.name !== "work_copy_file" && !READ_ONLY_ADE_TOOLS.has(params.name);
+  };
   const withRemoteUseNoted = <H extends JsonRpcHandler>(peerDeviceId: string | null, handler: H): H => {
     if (!peerDeviceId || !cloudKeepAwake) return handler;
     const keepAwake = cloudKeepAwake;
@@ -33529,10 +33544,19 @@ async function runServe(
       // Typing counts only within the keep-awake's guard (`noteTyping`); past
       // it, a keystroke is not work: no hold, no use reported to the server.
       const remoteWork = useKind === "work" || (useKind === "typing" && keepAwake.noteTyping());
+      const toolWrite = !remoteWork && request.method === "ade/actions/call" && isToolWrite(request.params);
+      if (remoteWork || toolWrite) {
+        // The server deletes this computer next, or it goes to sleep (`cloudDeleteFreeze.ts`): work
+        // that came now would be lost with it, or land after the save it rests with. Refused before
+        // the handler and before `noteUse`. A sleep's refusal is coded (`computer_sleeping`), so the
+        // sender's DAEX queues a send on the account or wakes the computer for a launch.
+        const frozen = cloudFreezeRefusal();
+        if (frozen?.code) throw new JsonRpcError(JsonRpcErrorCode.policyDenied, encodeCodedErrorMessage(frozen.code, frozen.message), { code: frozen.code });
+        if (frozen) throw new JsonRpcError(JsonRpcErrorCode.policyDenied, frozen.message);
+      }
+      // Noted before it runs, so the idle sleep's last look (`cloudKeepAwake.ts`) sees a write that came before its freeze.
+      if (toolWrite) void keepAwake.noteUse();
       if (remoteWork) {
-        // The server deletes this computer next (`cloudDeleteFreeze.ts`): work that came now would be lost with it.
-        const frozen = cloudDeleteFreezeRefusal();
-        if (frozen) throw new JsonRpcError(JsonRpcErrorCode.policyDenied, frozen);
         // A move of this computer holds it (`cloudMoveMark.ts`): the turn this send
         // would start is cut. Refused with its code, so the sender's ADE sends a
         // message to a chat it has to the account's queue, which the move holds

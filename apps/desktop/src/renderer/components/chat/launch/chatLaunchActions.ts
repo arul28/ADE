@@ -31,6 +31,10 @@ import {
   type ChatLaunchDraftRestoreRequest,
 } from "./chatLaunchDraftRestore";
 import { requireChatPin } from "../chatMachinePin";
+import { CLOUD_COMPUTER_SLEEPING_CODE } from "../../../../../../account-directory/src/cloud/contract";
+import { CLOUD_WAKE_WAIT_MS } from "../../../../shared/adeCloud";
+import { BRAND } from "../../../../shared/brand";
+import type { ChatLaunchLocalRecord } from "../../../state/chatLaunchStore";
 
 /**
  * Every button a launch surface offers (thread card, slide-out, sidebar) goes
@@ -70,6 +74,59 @@ export function isChatLaunchUnsupportedError(error: unknown): boolean {
 
 export type StartChatLaunchOutcome = "started" | "failed" | "unsupported";
 
+/** The computer refused the start because it is going to sleep (`computer_sleeping`): nothing was made there. */
+function refusedForSleep(error: unknown): boolean {
+  return parseCodedErrorMessage(error).code === CLOUD_COMPUTER_SLEEPING_CODE;
+}
+
+const SLEEPING_LAUNCH_RETRY_MS = 4_000;
+
+/**
+ * A start a DAEX Cloud computer refused because it is going to sleep: wake it
+ * through the account (contract C2, which also makes the server refuse the
+ * sleep it was about to do) and send the same start again, until it lands or
+ * `CLOUD_WAKE_WAIT_MS` runs out. The launch id is the same in every start,
+ * and the computer answers a start whose launch it already holds with that
+ * launch (`chatLaunchService.start`): a start that did land, a Retry, or
+ * another window's start never makes a second chat or lane.
+ */
+async function startAfterCloudWake(
+  record: ChatLaunchLocalRecord,
+  api: NonNullable<typeof window.ade.chatLaunch>,
+  firstError: unknown,
+): Promise<ChatLaunchSnapshot> {
+  // Loaded on use: a static import closes an import cycle through the saved chats.
+  const [{ isCloudPin, cloudConnectionMachineKey }, { projectPinOnMachine }] = await Promise.all([
+    import("../../../state/cloudSavedChats"),
+    import("../../../lib/machineConnect"),
+  ]);
+  const pin = record.pin;
+  const machineKey = isCloudPin(pin) ? cloudConnectionMachineKey(pin.targetId) : null;
+  if (!isCloudPin(pin) || !machineKey) throw firstError;
+  showToast({ title: `Waking ${pin.runtimeName || BRAND.CLOUD_NAME}…`, message: "It was going to sleep. The launch starts once it is awake.", tone: "info" });
+  const deadline = Date.now() + CLOUD_WAKE_WAIT_MS;
+  let lastError = firstError;
+  while (Date.now() < deadline) {
+    await new Promise((resolve) => setTimeout(resolve, SLEEPING_LAUNCH_RETRY_MS));
+    let woken: OpenProjectBinding | null;
+    try {
+      woken = (await projectPinOnMachine(machineKey, { projectId: pin.projectId, rootPath: pin.rootPath, originUrl: pin.gitOriginUrl ?? null })).pin;
+    } catch (error) {
+      // Still going to sleep, or waking: the link is closed meanwhile.
+      lastError = error;
+      continue;
+    }
+    if (!woken) throw firstError;
+    try {
+      return await api.start(record.args, woken);
+    } catch (error) {
+      if (!refusedForSleep(error)) throw error;
+      lastError = error;
+    }
+  }
+  throw lastError;
+}
+
 /**
  * Send (or re-send) this window's `start` for a launch it registered. Never
  * awaited by the launching composer: the UI has already moved on. With
@@ -102,13 +159,16 @@ export function startChatLaunch(
   } catch (error) {
     return Promise.resolve(fail(error));
   }
-  return Promise.resolve(request).then(
-    (snapshot): StartChatLaunchOutcome => {
-      applyResult(launchId, snapshot);
-      return "started";
-    },
-    fail,
-  );
+  return Promise.resolve(request)
+    // Refused by a computer going to sleep: the launch waits for its wake, it does not fail.
+    .catch((error: unknown) => (refusedForSleep(error) ? startAfterCloudWake(record, api, error) : Promise.reject(error)))
+    .then(
+      (snapshot): StartChatLaunchOutcome => {
+        applyResult(launchId, snapshot);
+        return "started";
+      },
+      fail,
+    );
 }
 
 export async function retryChatLaunch(launchId: string): Promise<void> {

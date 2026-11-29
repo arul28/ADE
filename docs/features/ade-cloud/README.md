@@ -1181,6 +1181,22 @@ One list, `decideCloudBusy` (`cloudKeepAwake.ts`); unknown is busy.
   after its whole idle wait.
   The person's Sleep, the server's own sleeps and stops, and a delete never
   wait.
+- **The idle sleep's freeze** (`cloudKeepAwake.ts`, `cloudDeleteFreeze.ts`).
+  After the rest save (which can take minutes and stops on use) the brain
+  freezes, looks for work once more, closes its relay link
+  (`pauseForSleep`), then asks. Work noted before the freeze (a remote call
+  or sync command notes its use before it runs) cancels the sleep; work after
+  it is refused before its handler with `computer_sleeping`: the paired
+  channel's writes and write tools, sync's machine work
+  (`isSyncMachineWork`), terminal input (dropped), queue drains (held). The
+  freeze ends when the server refuses or the ask fails (at once), 90 s after
+  the ask with the computer still running (`cloud.idle_sleep_did_not_happen`;
+  a Mac's stop: 5 minutes), at the wake (a wall-clock jump), and with the
+  brain (memory only). Each end opens the relay link and counts as a wake
+  (queued messages drain). Clients: a refused chat send goes to the account
+  queue with the same `clientSendId`; a refused launch wakes the computer
+  through the account and sends the same launch id again; `--machine` prints
+  the sentence.
 - **The person's Sleep** runs `prepare-stop --timeout 20 --for-sleep` (stop turns,
   save chats and backups, freeze new work), then sleeps.
 - `prepare-stop` marks chats whose turn it interrupted, so their saved row reads
