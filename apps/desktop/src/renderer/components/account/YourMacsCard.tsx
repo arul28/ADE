@@ -833,7 +833,7 @@ export function YourMacsCard({
         setRenamingKey(null);
       } catch (err) {
         setRenameError(
-          err instanceof Error ? err.message : "Couldn't rename this computer.",
+          ipcErrorMessage(err) || "Couldn't rename this computer.",
         );
       } finally {
         setRenameBusy(false);
@@ -887,7 +887,7 @@ export function YourMacsCard({
       }
       setPendingRemoval(null);
     } catch (err) {
-      setRemoveError(err instanceof Error ? err.message : "Couldn't remove that computer from your account.");
+      setRemoveError(ipcErrorMessage(err) || "Couldn't remove that computer from your account.");
     } finally {
       setRemoving(false);
     }
@@ -908,7 +908,7 @@ export function YourMacsCard({
       workspace.forgetMachineCatalog(target.catalogKeys);
       setPendingForget(null);
     } catch (err) {
-      setRemoveError(err instanceof Error ? err.message : "Couldn't forget that computer on this browser.");
+      setRemoveError(ipcErrorMessage(err) || "Couldn't forget that computer on this browser.");
     } finally {
       setRemoving(false);
     }

@@ -1,6 +1,6 @@
 /**
  * A failed call to another machine, as a person reads it: the machine's own
- * sentence ("Can't reach … — it may be asleep or ADE may be stopped there."),
+ * sentence ("Can't reach …. It may be asleep, or ADE may be stopped there."),
  * without Electron's "Error invoking remote method …" wrapper, and with an
  * ADE Cloud computer named the way the rest of ADE names it ("ADE Cloud"),
  * never by the id its provider generated ("gfuzrbefvm").

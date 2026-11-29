@@ -36,6 +36,7 @@ import {
   type AdeAccountStatus,
 } from "../../lib/account";
 import { openExternalUrl } from "../../lib/openExternal";
+import { ipcErrorMessage } from "../../lib/format";
 import { docs } from "../../onboarding/docsLinks";
 import { BrainRepairButton } from "../settings/BrainRepairButton";
 import { ConfirmSheet, YourMacsCard } from "./YourMacsCard";
@@ -547,7 +548,7 @@ export function AccountPage({ embedded = false }: { embedded?: boolean } = {}) {
       const next = await api.signOut();
       publishAccountStatus(next);
     } catch (err) {
-      setSignOutError(err instanceof Error ? err.message : `Couldn't sign out of your ${BRAND.NAME} account.`);
+      setSignOutError(ipcErrorMessage(err) || `Couldn't sign out of your ${BRAND.NAME} account.`);
     } finally {
       setSigningOut(false);
     }
@@ -571,7 +572,7 @@ export function AccountPage({ embedded = false }: { embedded?: boolean } = {}) {
       showToast({
         tone: "error",
         title: "Your account was not deleted",
-        message: err instanceof Error ? err.message : "Try again.",
+        message: ipcErrorMessage(err) || "Try again.",
         report: { surface: "account_delete", code: "account_delete_failed" },
       });
     } finally {

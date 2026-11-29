@@ -14,6 +14,7 @@ import {
 } from "./remoteMachineModel";
 import { isAdeAvailable } from "../../lib/adeAvailability";
 import { BRAND } from "../../../shared/brand";
+import { machineErrorText } from "../../lib/machineErrorText";
 
 type CardOutcome = { tone: "success" | "warning" | "danger"; message: string };
 
@@ -122,7 +123,7 @@ export function ThisComputerStatus({
       onAccountMachinesChanged?.();
       refresh();
     } catch (error) {
-      setOutcome({ tone: "danger", message: error instanceof Error ? error.message : String(error) });
+      setOutcome({ tone: "danger", message: machineErrorText(error) });
     } finally {
       setStartingSync(false);
     }

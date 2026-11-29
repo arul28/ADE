@@ -25,7 +25,7 @@ import type { AttentionItem } from "../../../shared/types/attention";
 import { showToast } from "../app/toast/toastStore";
 import { confirmDialog, Dialog } from "../ui/dialog";
 import { Banner } from "../ui/notice";
-import { extractError } from "../../lib/format";
+import { machineErrorText } from "../../lib/machineErrorText";
 import { cloudBoxWork, type CloudBoxWork } from "./cloudMachineModel";
 import type { MachineAction } from "./MachineActionsMenu";
 import { useCloudMachines, watchedCloudMachines } from "./useCloudMachines";
@@ -144,7 +144,7 @@ export async function callCloudMachineAction(input: CloudMachineActionArgs): Pro
     return await machineAction(input);
   } catch (error) {
     captureError(error, { fingerprint: ["cloud", "machine_action_ipc"], handled: true });
-    return { ok: false, blocker: null, message: extractError(error) };
+    return { ok: false, blocker: null, message: machineErrorText(error) };
   }
 }
 
@@ -324,7 +324,7 @@ export function useCloudBoxActions(args: {
         });
       } catch (error) {
         captureError(error, { fingerprint: ["cloud", "remove_from_ade"], handled: true });
-        input.onError(extractError(error));
+        input.onError(machineErrorText(error));
       } finally {
         if (input.box) setPending(input.box.instanceId, null);
         onAccountChanged?.();
@@ -372,7 +372,7 @@ export function useCloudBoxActions(args: {
       off();
       setPending(instanceId, null);
       setApproval(instanceId, null);
-      setError(instanceId, { message: extractError(error), blocker: null });
+      setError(instanceId, { message: machineErrorText(error), blocker: null });
     }
   }, [onAccountChanged, refresh, setApproval, setError, setPending]);
 

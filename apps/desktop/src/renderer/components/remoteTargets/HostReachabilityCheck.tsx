@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
 import { CircleNotch } from "@phosphor-icons/react";
 import { outlineButton } from "../lanes/laneDesignTokens";
 import { Banner } from "../ui/notice";
-import { extractError } from "../../lib/format";
+import { machineErrorText } from "../../lib/machineErrorText";
 import type { HostReachabilityReport } from "../../../shared/connectionDiagnosis";
 import { DiagnosisList, DiagnosisRow, DiagnosisSectionHead } from "./DiagnosisRows";
 import { helperTextStyle } from "./remoteTargetListStyles";
@@ -35,7 +35,7 @@ function useReachabilityRun(check: ReachabilityCheck | undefined) {
       const next = await check();
       if (mountedRef.current) setReport(next);
     } catch (err) {
-      if (mountedRef.current) setError(extractError(err));
+      if (mountedRef.current) setError(machineErrorText(err));
     } finally {
       if (mountedRef.current) setRunning(false);
     }

@@ -1711,7 +1711,7 @@ function browserMockOfflineMacTarget(mac: (typeof BROWSER_MOCK_OFFLINE_MACS)[num
 function browserMockOfflineMacConnections(): any[] {
   if (!browserMockFlag("mockOfflineMacs")) return [];
   return BROWSER_MOCK_OFFLINE_MACS.filter((mac) => mac.saved).map((mac) => {
-    const message = `Can't reach ${mac.name} — it may be asleep or ${BRAND.NAME} may be stopped there.`;
+    const message = `Can't reach ${mac.name}. It may be asleep, or ${BRAND.NAME} may be stopped there.`;
     return {
       target: browserMockOfflineMacTarget(mac),
       state: "error",
@@ -1764,7 +1764,7 @@ function withOfflineMacsConnect(connect: (id: string) => Promise<any>): (id: str
       : undefined;
     if (!mac) return connect(id);
     await new Promise((resolve) => window.setTimeout(resolve, 1_200));
-    throw new Error(`Can't reach ${mac.name} — it may be asleep or ${BRAND.NAME} may be stopped there.`);
+    throw new Error(`Can't reach ${mac.name}. It may be asleep, or ${BRAND.NAME} may be stopped there.`);
   };
 }
 

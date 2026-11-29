@@ -50,6 +50,7 @@ import {
 } from "./remoteTargetListStyles";
 import { adeCloudMachineLabel, useAdeCloudLaneComputers } from "../../state/adeCloudLaneIndex";
 import { BRAND } from "../../../shared/brand";
+import { ipcErrorMessage } from "../../lib/format";
 
 type AccountMachineRowProps = {
   row: AccountMachineRowModel;
@@ -223,7 +224,7 @@ export function AccountMachineRow({
       setRenaming(false);
       onRenamed?.();
     } catch (error) {
-      setRenameError(error instanceof Error ? error.message : "Couldn't rename this computer.");
+      setRenameError(ipcErrorMessage(error) || "Couldn't rename this computer.");
     } finally {
       setRenameBusy(false);
     }

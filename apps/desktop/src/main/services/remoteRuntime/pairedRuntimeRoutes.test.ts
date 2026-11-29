@@ -252,7 +252,7 @@ describe("paired runtime endpoint routes", () => {
       { kind: "relay", host: "b", startedAt: 2, durationMs: 1, outcome: "failed", failure: "timeout" },
     ])).toBe("timeout");
     expect(pairedRuntimeFailureMessage("timeout", "Mac Studio")).toBe(
-      "Can't reach Mac Studio — it may be asleep or DAEX may be stopped there.",
+      "Can't reach Mac Studio. It may be asleep, or DAEX may be stopped there.",
     );
     expect(pairedRuntimeFailureMessage("authentication", "Mac Studio")).toBe(
       "Sign in to DAEX to connect through the relay.",

@@ -116,7 +116,7 @@ export async function renameSession(
 }
 
 /**
- * A failed write, said as the machine's own sentence ("Can't reach … — it may
+ * A failed write, said as the machine's own sentence ("Can't reach …. It may
  * be asleep …"), never Electron's "Error invoking remote method …" wrapper.
  * `retry` adds Try again: a chat's computer that was waking is often back a
  * few seconds later.
