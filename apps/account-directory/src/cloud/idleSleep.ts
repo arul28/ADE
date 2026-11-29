@@ -1,3 +1,4 @@
+import { MOVE_HOLDS_MESSAGES_SQL } from "./moves";
 import { logCloud, powerLogStatement, type CloudEnv, type ComputerRow } from "./store";
 
 /**
@@ -78,3 +79,34 @@ export async function noteIdleRefused(env: CloudEnv, computer: Pick<ComputerRow,
   logCloud("cloud.idle_sleep_refused_busy", { instanceId: computer.instance_id, cause });
   await powerLogStatement(env, computer, IDLE_REFUSED_ACTION, cause, now).run();
 }
+
+/** The power log action of an idle sleep the server woke again for a message; its reason is the message id. */
+export const IDLE_REWOKEN_ACTION = "idle_sleep_rewoken";
+
+/**
+ * A message queued for the computer while the server was putting it to sleep
+ * for its idle ask, which nothing would deliver until a later wake: its id,
+ * else null. Only a message that came in the minute before the ask or during
+ * it (one from before the busy read would have refused the sleep), still
+ * queued (a claimed one is the computer's own to finish), and never one that
+ * woke this computer already: each message wakes it again at most once, and
+ * then follows the queue's own rules. A chat's queued message
+ * (`cloud_chat_messages`, not one a move holds), or a message the person added
+ * to a launch for this computer (`cloud_launch_messages` after its first).
+ */
+export async function queuedDuringIdleSleep(env: CloudEnv, computer: Pick<ComputerRow, "instance_id" | "user_id">, now: number): Promise<string | null> {
+  const row = await env.DB.prepare(`
+    select message_id from (
+      select message_id, created_at from cloud_chat_messages
+      where instance_id = ?1 and user_id = ?2 and via_launch = 0 and state = 'queued' and created_at >= ?3
+        and not ${MOVE_HOLDS_MESSAGES_SQL}
+      union all
+      select lm.message_id, lm.created_at from cloud_launch_messages lm join cloud_launches l on l.launch_id = lm.launch_id
+      where l.instance_id = ?1 and lm.user_id = ?2 and lm.seq > 1 and lm.state = 'queued' and lm.created_at >= ?3
+    ) as m
+    where not exists (select 1 from cloud_power_log p where p.instance_id = ?1 and p.action = '${IDLE_REWOKEN_ACTION}' and p.reason = m.message_id and p.created_at >= ?3)
+    order by created_at limit 1
+  `).bind(computer.instance_id, computer.user_id, now - IDLE_RECENT_USE_MS).first<{ message_id: string }>();
+  return row?.message_id ?? null;
+}
+
