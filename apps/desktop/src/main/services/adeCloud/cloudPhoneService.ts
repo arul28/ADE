@@ -28,7 +28,6 @@ import {
   cloudPhoneAbilitiesOf,
   cloudPhoneLacks,
   isCloudPhoneAbility,
-  withoutPhoneProviderNames,
   type CloudPhoneAbility,
   type CloudPhoneBuildNeed,
   type CloudPhoneDevice,
@@ -863,9 +862,8 @@ export function createCloudPhoneService(deps: CloudPhoneServiceDeps) {
       const target = outputTarget(requested, projectRoot, `ade-cloud-iphone-build-${job.slice(0, 8)}.log`);
       const driver = runnerDriver();
       if (!driver?.buildLog) throw new CloudPhoneError("This account's cloud iPhones keep no build logs here.", "bad_request");
-      const read = await driver.buildLog(await currentAccount(), job);
-      // The file an agent reads names no provider, as the answer doesn't.
-      const log = { ...read, lines: read.lines.map(withoutPhoneProviderNames) };
+      // The build output of the person's own code, as it is: never rewritten.
+      const log = await driver.buildLog(await currentAccount(), job);
       writeOutput(target, requested, projectRoot, `${log.lines.join("\n")}\n`);
       const matched = grep ? log.lines.filter((line) => (pattern ? pattern.test(line) : line.toLowerCase().includes(grep.toLowerCase()))).slice(0, 80) : [];
       const errors = [...new Set(log.lines.filter((line) => /:\d+(:\d+)?: (fatal )?error:/.test(line)))].slice(0, 40);
