@@ -450,6 +450,12 @@ jobs:
       - name: Analytics tracking plan
         if: ${{ !cancelled() }}
         run: node scripts/check-analytics-tracking-plan.mjs
+      # The macOS 26 icon catalogs (apps/desktop/build/*.car) are compiled
+      # once on a Mac and checked in; the release build no longer runs actool.
+      # Fails when an .icon changed without its catalog.
+      - name: Mac icon catalogs
+        if: ${{ !cancelled() }}
+        run: node apps/desktop/scripts/build-mac-icons.mjs --check
 
   # The publishable packages and the web app's checks, in one job with one
   # step per check. Every check runs even when an earlier step failed.
