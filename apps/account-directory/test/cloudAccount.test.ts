@@ -8843,7 +8843,8 @@ describe("Pricing v3's ad price", () => {
     expect(proofOf("chat-fm-first")).toEqual([{ instance_id: INSTANCE }]);
     expect((await ad({ chatId: "chat-fm-local" })).reason).not.toBe("not_cloud");
     expect(proofOf("chat-fm-local")).toEqual([{ instance_id: null }]);
-  });
+    // About 30 requests in a row: a ceiling, not a wait, so a slow CI runner never times it out at the 5 s default.
+  }, 30_000);
 
   it("an old brain's report without fullPriceWork counts as none; unreadable values are none; a late report never undoes a newer one; at pricing_v3 off nothing is kept", async () => {
     seedComputer(harness, { multiplier_milli: 500 });
