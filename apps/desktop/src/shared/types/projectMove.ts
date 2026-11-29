@@ -116,6 +116,12 @@ export type ProjectMoveRecord = {
   originalParkedAt: string | null;
   /** Where the original is about to be parked: journaled before the rename, so a crash in between can put it back. */
   parkingAt?: string | null;
+  /**
+   * When the original stopped being the project (journaled with `parkingAt`,
+   * just before it was parked). A file in the old copy written after this
+   * isn't in the moved project. Absent on older records: `finishedAt` then.
+   */
+  switchedAt?: number;
   /** The move created `<destination>.ade-moving`; only then may a failure or a restart remove it. */
   copyCreated?: boolean;
   /** The copy is in place at the destination: from here the move only ever finishes, never rolls back. */
@@ -171,6 +177,18 @@ export type ProjectMoveOldCopyChanges = {
   complete: boolean;
 };
 
+/**
+ * What the person saw before agreeing to delete an old copy with changes.
+ * The delete goes ahead only while the old copy still matches it: no more
+ * changed files, none newer than `newestAt`, and an incomplete look only when
+ * they agreed to that too.
+ */
+export type ProjectMoveOldCopyConfirmation = {
+  count: number;
+  newestAt: number | null;
+  incomplete: boolean;
+};
+
 export type ProjectMoveStartArgs = {
   projectRoot: string;
   destinationRoot: string;
@@ -185,8 +203,8 @@ export type ProjectMoveResult =
   | { ok: false; record: ProjectMoveRecord | null; error: string };
 
 export type ProjectMoveCleanupArgs =
-  /** `changedFilesConfirmed`: how many changed files the person agreed to lose (see `ProjectMoveOldCopyChanges`). */
-  | { moveId: string; choice: "delete"; changedFilesConfirmed?: number }
+  /** `confirmedChanges`: what the person saw of the old copy's changed files and agreed to lose. */
+  | { moveId: string; choice: "delete"; confirmedChanges?: ProjectMoveOldCopyConfirmation }
   | { moveId: string; choice: "remind"; remindInMs: number }
   | { moveId: string; choice: "keep" };
 

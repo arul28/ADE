@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { AccountProjectView } from "../../../shared/accountProject";
 import type { RecentProjectSummary } from "../../../shared/types";
-import { buildHomeProjectList } from "./homeProjectRows";
+import { buildHomeProjectList, withHomeDisplayNames } from "./homeProjectRows";
 
 const THIS_MACHINE = "machine-this";
 
@@ -62,5 +62,35 @@ describe("buildHomeProjectList", () => {
         ? { joined: true, localPaths: [] }
         : { joined: false, localPaths: [recent.rootPath] },
     );
+  });
+});
+
+describe("withHomeDisplayNames", () => {
+  const root = "/Users/me/code/app";
+  const recent = { ...folder(root, "https://github.com/acme/app.git"), displayName: "Kept here" };
+  const list = buildHomeProjectList({
+    projects: [{ ...appProject, name: "Kept here" }],
+    sources: { connections: [], thisMachine: { machineKey: THIS_MACHINE, localProjects: [recent] } },
+    recents: [recent],
+    remoteSnapshot: null,
+    webMode: false,
+    hidden: new Map(),
+    foreignPaths: new Set(),
+    thisMachineName: "This Mac",
+    rememberedIcons: new Map(),
+  });
+  const scope = "repo:github.com/acme/app";
+
+  it.each([
+    ["the account's name wins over this computer's", { byScope: [[scope, "Acme"]], cleared: [] }, "Acme"],
+    ["this computer's name shows while the account holds no value", { byScope: [], cleared: [] }, "Kept here"],
+    ["a cleared name is final: the folder's, not this computer's", { byScope: [], cleared: [scope] }, "app"],
+  ] as const)("%s", (_label, account, shown) => {
+    const named = withHomeDisplayNames(list, {
+      byScope: new Map(account.byScope),
+      byRoot: new Map([[root, "Kept here"]]),
+      cleared: new Set(account.cleared),
+    });
+    expect(named.accountRows.map((row) => row.group.displayName)).toEqual([shown]);
   });
 });

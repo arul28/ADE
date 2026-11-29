@@ -3,7 +3,7 @@ import { logRendererDebugEvent } from "./debugLog";
 import { isAdeAvailable } from "./adeAvailability";
 
 import {
-  decodeProjectRecordName,
+  decideProjectRecordName,
   PROJECT_RECORD_ICON_KEY,
   PROJECT_RECORD_NAME_KEY,
 } from "../../shared/projectRecord";
@@ -19,11 +19,17 @@ export function announceProjectDisplayNameChanged(): void {
 export type ProjectRecordNames = {
   /** Shared names by repository scope (`repo:…`). */
   byScope: ReadonlyMap<string, string>;
-  /** This computer's own names, by folder: shown while the account has none. */
+  /** This computer's own names, by folder: shown while the account holds no value. */
   byRoot: ReadonlyMap<string, string>;
+  /** Repository scopes whose name someone cleared: final, so the folder's name shows, not this computer's. */
+  cleared: ReadonlySet<string>;
 };
 
-const EMPTY: ProjectRecordNames = { byScope: new Map(), byRoot: new Map() };
+const EMPTY: ProjectRecordNames = { byScope: new Map(), byRoot: new Map(), cleared: new Set() };
+
+function sameSet(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
+  return a.size === b.size && [...a].every((entry) => b.has(entry));
+}
 
 function sameMap(a: ReadonlyMap<string, string>, b: ReadonlyMap<string, string>): boolean {
   return a.size === b.size && [...a].every(([key, value]) => b.get(key) === value);
@@ -70,7 +76,7 @@ export function useProjectRecords(
     const readDisplayNames = isAdeAvailable(readNames) ? readNames : null;
     const canRead = Boolean(scopesKey && (readDisplayNames || api?.get)) || Boolean(rootsKey && readDisplayNames);
     if (!canRead) {
-      setNames((current) => (current.byScope.size === 0 && current.byRoot.size === 0 ? current : EMPTY));
+      setNames((current) => (current.byScope.size === 0 && current.byRoot.size === 0 && current.cleared.size === 0 ? current : EMPTY));
       return;
     }
     const list = scopesKey ? scopesKey.split("\n") : [];
@@ -86,11 +92,12 @@ export function useProjectRecords(
           : api?.get
             ? Promise.all(list.map(async (scope) => {
               const name = await api.get({ scope, key: PROJECT_RECORD_NAME_KEY });
-              return { scope, ok: name.ok, name: name.ok ? decodeProjectRecordName(name.value) : null };
+              return { scope, ok: name.ok, decision: name.ok ? decideProjectRecordName([scope], () => name.value) : null };
             })).then((rows): ProjectDisplayNames => ({
-              byScope: Object.fromEntries(rows.flatMap((row) => (row.name ? [[row.scope, row.name] as const] : []))),
+              byScope: Object.fromEntries(rows.flatMap((row) => (row.decision?.state === "name" ? [[row.scope, row.decision.name] as const] : []))),
               byRoot: {},
               unreadScopes: rows.filter((row) => !row.ok).map((row) => row.scope),
+              clearedScopes: rows.filter((row) => row.decision?.state === "none").map((row) => row.scope),
             }))
             : Promise.resolve<ProjectDisplayNames>({ byScope: {}, byRoot: {} }),
       ]);
@@ -104,13 +111,17 @@ export function useProjectRecords(
       }
       setNames((current) => {
         const byScope = new Map(Object.entries(read.byScope));
+        const cleared = new Set(read.clearedScopes ?? []);
         // A repository whose name couldn't be read now keeps the name it shows.
         for (const scope of read.unreadScopes ?? []) {
           const shown = current.byScope.get(scope);
           if (shown !== undefined) byScope.set(scope, shown);
+          if (current.cleared.has(scope)) cleared.add(scope);
         }
-        const next: ProjectRecordNames = { byScope, byRoot: new Map(Object.entries(read.byRoot)) };
-        return sameMap(current.byScope, next.byScope) && sameMap(current.byRoot, next.byRoot) ? current : next;
+        const next: ProjectRecordNames = { byScope, byRoot: new Map(Object.entries(read.byRoot)), cleared };
+        return sameMap(current.byScope, next.byScope) && sameMap(current.byRoot, next.byRoot) && sameSet(current.cleared, next.cleared)
+          ? current
+          : next;
       });
     };
     // A failed read keeps the names shown now; the next change reads again.

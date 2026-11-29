@@ -91,8 +91,9 @@ describe("project record names across a repository's addresses", () => {
     const names = records(store);
 
     expect(names.clearName(oldCopy())).toBe(true);
-    expect(names.name(oldCopy())).toBeNull();
-    expect(names.name({ rootPath: root, gitOriginUrl: "https://github.com/acme/renamed.git" })).toBeNull();
+    // A clear is final: the folder's name, not a name this machine keeps for it.
+    expect(names.name(oldCopy())).toBe(path.basename(root));
+    expect(names.name({ rootPath: root, gitOriginUrl: "https://github.com/acme/renamed.git" })).toBe(path.basename(root));
     // A computer that proved only the old address reads that one: it holds "no name" too.
     expect(store.get(OLD, PROJECT_RECORD_NAME_KEY)).toEqual(PROJECT_RECORD_NO_NAME);
   });
@@ -155,14 +156,21 @@ describe("desktop project names", () => {
 
   it("clears under every proved address, and forgets them all, never the one the list alone names", async () => {
     const theirs = projectRecordNameValue("Someone else's");
-    const { store, names } = setup({ [NEW]: projectRecordNameValue("Acme app"), [OLD]: projectRecordNameValue("Before the rename"), [TAKEN]: theirs });
+    const { store, local, names } = setup({ [NEW]: projectRecordNameValue("Acme app"), [OLD]: projectRecordNameValue("Before the rename"), [TAKEN]: theirs });
 
     await expect(names.set({ name: "", rootPath: copy.rootPath })).resolves.toMatchObject({ saved: "account", name: null });
     expect(store.get(NEW, PROJECT_RECORD_NAME_KEY)).toEqual(PROJECT_RECORD_NO_NAME);
     expect(store.get(OLD, PROJECT_RECORD_NAME_KEY)).toEqual(PROJECT_RECORD_NO_NAME);
+    // A clear is final, even on a computer that keeps a name of its own for the folder.
+    local.set(copy.rootPath, "Kept here");
+    await expect(names.read({ scopes: [OLD], roots: [copy.rootPath] }))
+      .resolves.toEqual({ byScope: {}, byRoot: { [copy.rootPath]: "Kept here" }, clearedScopes: [OLD] });
 
     await names.set({ name: "Acme app", rootPath: copy.rootPath });
-    // "Remove from all my machines": only the record scope is known there.
+    // "Remove from all my machines": only the record scope is known there. A
+    // copy left on another computer that names the new address keeps its row.
+    await expect(names.set({ name: "", scope: OLD, forget: true, keepScopes: [NEW] })).resolves.toMatchObject({ saved: "account", name: null });
+    expect(store.get(NEW, PROJECT_RECORD_NAME_KEY)).toEqual(projectRecordNameValue("Acme app"));
     await expect(names.set({ name: "", scope: OLD, forget: true })).resolves.toMatchObject({ saved: "account", name: null });
     expect(store.get(NEW, PROJECT_RECORD_NAME_KEY)).toBeUndefined();
     expect(store.get(OLD, PROJECT_RECORD_NAME_KEY)).toBeUndefined();

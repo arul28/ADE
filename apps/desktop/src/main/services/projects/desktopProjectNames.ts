@@ -1,10 +1,11 @@
 import path from "node:path";
 import { accountRepoScopeKey } from "../../../shared/accountSettingsScope";
 import {
-  firstProjectRecordName,
+  decideProjectRecordName,
   PROJECT_RECORD_NAME_KEY,
   PROJECT_RECORD_NO_NAME,
   projectRecordNameValue,
+  type ProjectRecordNameDecision,
 } from "../../../shared/projectRecord";
 import type { RepositoryKeys } from "../../../shared/repositoryAliases";
 import type { AccountSettingsResult } from "../../../shared/types/accountSettings";
@@ -26,7 +27,9 @@ import { BRAND } from "../../../shared/brand";
  * - Without one, or while the account can't take a name (signed out, a
  *   failed write): this computer's project list (`projects.json`) holds it,
  *   for a folder on this computer. A window shows it only while the account
- *   has no name, so the account's name, once written, wins everywhere.
+ *   holds no value at all: the account's name, once written, wins everywhere,
+ *   and so does an explicit "no name" (the folder's name shows). A later
+ *   account write of a name replaces the "no name".
  *
  * The account call takes no pin: the account store is the account's, and
  * this computer's brain reaches it. Folder renames are a different action.
@@ -57,8 +60,8 @@ export function createDesktopProjectNames(args: {
 }) {
   const errorText = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 
-  /** The shared name; throws when a row it needs couldn't be read, so the window keeps what it shows. */
-  const sharedName = async (keys: RepositoryKeys): Promise<string | null> => {
+  /** What the account says about the name; throws when a row it needs couldn't be read, so the window keeps what it shows. */
+  const sharedName = async (keys: RepositoryKeys): Promise<ProjectRecordNameDecision> => {
     // Every proved address at once: usually one or two.
     const results = await Promise.all(keys.read.map((scope) => args.accountSettings.get(scope, PROJECT_RECORD_NAME_KEY)));
     const values = new Map<string, unknown>();
@@ -67,7 +70,7 @@ export function createDesktopProjectNames(args: {
       if (!result.ok) throw new Error(result.message || "The account's settings couldn't be read.");
       values.set(scope, result.value);
     }
-    return firstProjectRecordName(keys.read, (scope) => values.get(scope));
+    return decideProjectRecordName(keys.read, (scope) => values.get(scope));
   };
 
   const ownKeyFor = (target: { rootPath?: string | null; gitOriginUrl?: string | null; scope?: string | null }): string | null => {
@@ -106,12 +109,14 @@ export function createDesktopProjectNames(args: {
       const byScope: Record<string, string> = {};
       const byRoot: Record<string, string> = {};
       const unreadScopes: string[] = [];
+      const clearedScopes: string[] = [];
       const accountUserId = args.accountUserId();
       const scopes = [...new Set(request.scopes)].filter((scope) => scope.startsWith("repo:"));
       await Promise.all(scopes.map(async (scope) => {
         try {
-          const name = await sharedName(args.repositoryKeys(scope, accountUserId));
-          if (name) byScope[scope] = name;
+          const decision = await sharedName(args.repositoryKeys(scope, accountUserId));
+          if (decision.state === "name") byScope[scope] = decision.name;
+          else if (decision.state === "none") clearedScopes.push(scope);
         } catch (error) {
           unreadScopes.push(scope);
           args.logger.warn("project.display_name_read_failed", { error: errorText(error) });
@@ -129,7 +134,12 @@ export function createDesktopProjectNames(args: {
           args.logger.warn("project.display_name_local_read_failed", { error: errorText(error) });
         }
       }
-      return { byScope, byRoot, ...(unreadScopes.length ? { unreadScopes } : {}) };
+      return {
+        byScope,
+        byRoot,
+        ...(unreadScopes.length ? { unreadScopes } : {}),
+        ...(clearedScopes.length ? { clearedScopes } : {}),
+      };
     },
 
     /**
@@ -146,7 +156,10 @@ export function createDesktopProjectNames(args: {
         const accountUserId = args.accountUserId();
         if (accountUserId === null) throw new Error("You're signed out.");
         const keys = args.repositoryKeys(own, accountUserId);
-        const problem = await writeAll([...new Set([own, keys.write, ...keys.read])], (scope) => args.accountSettings.remove(scope, PROJECT_RECORD_NAME_KEY));
+        // An address a copy left on another computer still names keeps its row.
+        const keep = new Set(request.keepScopes ?? []);
+        const scopes = [...new Set([own, keys.write, ...keys.read])].filter((scope) => !keep.has(scope));
+        const problem = await writeAll(scopes, (scope) => args.accountSettings.remove(scope, PROJECT_RECORD_NAME_KEY));
         if (problem) throw new Error(problem);
         return { saved: "account", name: null };
       }

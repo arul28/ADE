@@ -4849,7 +4849,12 @@ export function registerIpc({
         const name = names.byRoot[resolved];
         if (name) byRoot[asked] = name;
       }
-      return { byScope: names.byScope, byRoot, ...(names.unreadScopes ? { unreadScopes: names.unreadScopes } : {}) };
+      return {
+        byScope: names.byScope,
+        byRoot,
+        ...(names.unreadScopes ? { unreadScopes: names.unreadScopes } : {}),
+        ...(names.clearedScopes ? { clearedScopes: names.clearedScopes } : {}),
+      };
     },
   );
 
@@ -4861,7 +4866,10 @@ export function registerIpc({
       const rootPath = given ? resolveNamedProjectRoots([given]).get(given) ?? resolveAllowedProjectRoot(given) : null;
       const gitOriginUrl = typeof args?.gitOriginUrl === "string" ? args.gitOriginUrl : null;
       const scope = typeof args?.scope === "string" ? args.scope : null;
-      return await desktopProjectNames.set({ name, rootPath, gitOriginUrl, scope, forget: args?.forget === true });
+      const keepScopes = Array.isArray(args?.keepScopes)
+        ? args.keepScopes.filter((entry): entry is string => typeof entry === "string" && entry.startsWith("repo:")).slice(0, 200)
+        : [];
+      return await desktopProjectNames.set({ name, rootPath, gitOriginUrl, scope, forget: args?.forget === true, keepScopes });
     },
   );
 
@@ -5574,12 +5582,16 @@ export function registerIpc({
     }
     if (arg.choice !== "delete" && arg.choice !== "remind" && arg.choice !== "keep") throw new Error("Unknown choice.");
     if (arg.choice === "delete") {
-      const confirmed = arg.changedFilesConfirmed;
-      return projectMoveController.cleanup({
-        moveId: arg.moveId,
-        choice: "delete",
-        ...(typeof confirmed === "number" && Number.isSafeInteger(confirmed) && confirmed > 0 ? { changedFilesConfirmed: confirmed } : {}),
-      });
+      // What the person saw of the old copy's changes; anything malformed counts as nothing seen.
+      const seen: unknown = arg.confirmedChanges;
+      const fields = seen && typeof seen === "object" ? seen as Record<string, unknown> : null;
+      const count = fields?.count;
+      const newestAt = fields?.newestAt;
+      const confirmedChanges = fields && typeof count === "number" && Number.isSafeInteger(count) && count >= 0
+        && (newestAt === null || (typeof newestAt === "number" && Number.isFinite(newestAt)))
+        ? { count, newestAt: newestAt as number | null, incomplete: fields.incomplete === true }
+        : undefined;
+      return projectMoveController.cleanup({ moveId: arg.moveId, choice: "delete", ...(confirmedChanges ? { confirmedChanges } : {}) });
     }
     return projectMoveController.cleanup(arg);
   });

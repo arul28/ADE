@@ -239,34 +239,39 @@ export function unconnectedMachinesLabel(count: number): string {
   return `${count} ${count === 1 ? "computer" : "computers"} not connected`;
 }
 
+type CopySources = {
+  recents: readonly RecentProjectSummary[];
+  snapshot: RemoteRuntimeConnectionSnapshot | null | undefined;
+};
+
 /**
- * Whether any copy of `repoKey` may still exist on any machine once the
- * entries in `gone` are removed. Every copy counts, not one per machine: a
+ * The origins of every copy that may still exist once the entries in `gone`
+ * are removed, of any repository. Every copy counts, not one per machine: a
  * second copy on the same machine, a copy whose folder is missing, a copy on a
- * machine that is offline or runs an older ADE. A machine that is not
- * connected and whose project list ADE does not know may hold one.
+ * machine that is offline or runs an older ADE. `unknown`: a machine that is
+ * not connected and whose project list ADE does not know may hold more.
  */
-export function repoCopyMayRemain(
-  repoKey: string,
-  sources: {
-    recents: readonly RecentProjectSummary[];
-    snapshot: RemoteRuntimeConnectionSnapshot | null | undefined;
-  },
-  gone: ReadonlySet<string>,
-): boolean {
+export function remainingCopyOrigins(sources: CopySources, gone: ReadonlySet<string>): { origins: string[]; unknown: boolean } {
+  const origins: string[] = [];
+  let unknown = false;
   for (const recent of sources.recents) {
     if (recent.kind === "remote" || recent.worktreeOf) continue;
-    if (repoKeyForUrl(recent.gitOriginUrl) === repoKey && !gone.has(recent.rootPath)) return true;
+    if (recent.gitOriginUrl && !gone.has(recent.rootPath)) origins.push(recent.gitOriginUrl);
   }
   for (const connection of sources.snapshot?.connections ?? []) {
     const projects = connection.projects ?? [];
-    if (connection.state !== "connected" && projects.length === 0) return true;
-    const remains = projects.some((project) =>
-      repoKeyForUrl(project.gitOriginUrl) === repoKey
-      && !gone.has(`remote:${connection.target.id}:${project.projectId}`));
-    if (remains) return true;
+    if (connection.state !== "connected" && projects.length === 0) unknown = true;
+    for (const project of projects) {
+      if (project.gitOriginUrl && !gone.has(`remote:${connection.target.id}:${project.projectId}`)) origins.push(project.gitOriginUrl);
+    }
   }
-  return false;
+  return { origins, unknown };
+}
+
+/** Whether any copy of `repoKey` may still exist on any machine once the entries in `gone` are removed (`remainingCopyOrigins`). */
+export function repoCopyMayRemain(repoKey: string, sources: CopySources, gone: ReadonlySet<string>): boolean {
+  const remaining = remainingCopyOrigins(sources, gone);
+  return remaining.unknown || remaining.origins.some((origin) => repoKeyForUrl(origin) === repoKey);
 }
 
 export type CopyFailureKind =

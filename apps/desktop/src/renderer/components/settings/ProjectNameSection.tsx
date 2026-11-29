@@ -31,7 +31,9 @@ export function ProjectNameSection() {
   const roots = useMemo(() => (root && !remote ? [root] : []), [remote, root]);
   const names = useProjectRecords(scopes, null, roots);
   const folderName = root ? folderNameOf(root) : "";
-  const current = (scope ? names.byScope.get(scope) : undefined) ?? (root && !remote ? names.byRoot.get(root) : undefined) ?? "";
+  // A cleared name is final: the folder's shows, not this computer's own.
+  const cleared = scope !== null && names.cleared.has(scope);
+  const current = (scope ? names.byScope.get(scope) : undefined) ?? (root && !remote && !cleared ? names.byRoot.get(root) : undefined) ?? "";
   const [draft, setDraft] = useState(current);
   const [saving, setSaving] = useState(false);
 

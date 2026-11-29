@@ -1,6 +1,7 @@
+import path from "node:path";
 import {
   decodeProjectRecordIcon,
-  firstProjectRecordName,
+  decideProjectRecordName,
   isSendableProjectRecordValue,
   PROJECT_RECORD_ICON_KEY,
   PROJECT_RECORD_NAME_KEY,
@@ -230,10 +231,17 @@ export function createMachineProjectRecords(args: {
       return decideProjectRecordIcon(scope, scope ? read(project, scope, PROJECT_RECORD_ICON_KEY) : undefined);
     },
 
-    /** The shared display name, or null to keep the local one. */
+    /**
+     * The name to show: the shared display name; the folder's name when the
+     * account cleared it (a clear is final, so a name this machine keeps for
+     * the folder doesn't come back); null to keep the local one.
+     */
     name(project: ProjectRecordTarget): string | null {
       const keys = nameKeysOf(project);
-      return keys ? firstProjectRecordName(keys.read, (scope) => read(project, scope, PROJECT_RECORD_NAME_KEY)) : null;
+      if (!keys) return null;
+      const decision = decideProjectRecordName(keys.read, (scope) => read(project, scope, PROJECT_RECORD_NAME_KEY));
+      if (decision.state === "name") return decision.name;
+      return decision.state === "none" ? path.basename(project.rootPath) : null;
     },
 
     /**

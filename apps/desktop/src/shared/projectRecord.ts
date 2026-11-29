@@ -134,18 +134,33 @@ function isNoProjectRecordName(raw: unknown): boolean {
 }
 
 /**
- * The shared name across a repository's keys (`RepositoryKeys.read`, the
- * current address first): the first key that holds any value decides, so a
- * name or a "no name" saved under the current address beats an older name
- * left under an old address. Null when that value is "no name" (or one this
- * version cannot read), or no key holds one.
+ * What the account says about a repository's name across its keys
+ * (`RepositoryKeys.read`, the current address first): the first key that
+ * holds any value decides, so a name or a "no name" saved under the current
+ * address beats an older name left under an old address.
+ * - `name`: every machine shows it.
+ * - `none`: someone cleared it. Final: every machine shows the folder's name,
+ *   even one that keeps a name of its own for the folder.
+ * - `absent`: no value (or one this version cannot read): a machine may show
+ *   its own name for the folder.
  */
-export function firstProjectRecordName(scopes: readonly string[], read: (scope: string) => unknown): string | null {
+export type ProjectRecordNameDecision = { state: "name"; name: string } | { state: "none" } | { state: "absent" };
+
+export function decideProjectRecordName(scopes: readonly string[], read: (scope: string) => unknown): ProjectRecordNameDecision {
   for (const scope of scopes) {
     const raw = read(scope);
-    if (raw !== undefined && raw !== null) return decodeProjectRecordName(raw);
+    if (raw === undefined || raw === null) continue;
+    if (isRecord(raw) && raw.v === RECORD_VERSION && raw.none === true) return { state: "none" };
+    const name = decodeProjectRecordName(raw);
+    return name ? { state: "name", name } : { state: "absent" };
   }
-  return null;
+  return { state: "absent" };
+}
+
+/** The shared name (`decideProjectRecordName`), or null when the account holds none. */
+export function firstProjectRecordName(scopes: readonly string[], read: (scope: string) => unknown): string | null {
+  const decision = decideProjectRecordName(scopes, read);
+  return decision.state === "name" ? decision.name : null;
 }
 
 /**

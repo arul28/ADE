@@ -1,4 +1,5 @@
 import type { AccountProjectView } from "../../../shared/accountProject";
+import { basenameCrossPlatform } from "../../../shared/pathDisplay";
 import {
   buildRepositoryCopies,
   copyComputers,
@@ -533,17 +534,21 @@ export function homeRowRecordScope(row: Pick<HomeProjectRow, "rp">): string | nu
 
 /**
  * The list with each row named as its project tab is: the account's display
- * name for a repository, else this computer's own name for its folder here,
- * else the row's own name.
+ * name for a repository (the folder's name when it was cleared), else this
+ * computer's own name for its folder here, else the row's own name.
  */
 export function withHomeDisplayNames(
   list: HomeProjectList,
-  names: { byScope: ReadonlyMap<string, string>; byRoot: ReadonlyMap<string, string> },
+  names: { byScope: ReadonlyMap<string, string>; byRoot: ReadonlyMap<string, string>; cleared?: ReadonlySet<string> },
 ): HomeProjectList {
-  if (names.byScope.size === 0 && names.byRoot.size === 0) return list;
+  const cleared = names.cleared ?? new Set<string>();
+  if (names.byScope.size === 0 && names.byRoot.size === 0 && cleared.size === 0) return list;
   const named = (row: HomeProjectRow): HomeProjectRow => {
     const scope = homeRowRecordScope(row);
+    // A cleared name is final: the folder's, never this computer's own.
+    const folder = row.rp.rootPath ? basenameCrossPlatform(row.rp.rootPath) || undefined : undefined;
     const name = (scope ? names.byScope.get(scope) : undefined)
+      ?? (scope && cleared.has(scope) ? folder : undefined)
       ?? (row.rp.kind !== "remote" ? names.byRoot.get(row.rp.rootPath) : undefined);
     if (!name || name === row.group.displayName) return row;
     return { ...row, group: { ...row.group, displayName: name }, rp: { ...row.rp, displayName: name } };

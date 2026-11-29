@@ -5,15 +5,17 @@
 
 /**
  * Shared names by repository scope (`repo:<host>/<owner>/<name>`), and this
- * computer's own names by folder. A window shows the shared name, else this
- * computer's (a name saved here while the account couldn't take it), else
- * the folder's.
+ * computer's own names by folder. A window shows the shared name; for a
+ * cleared one the folder's; else this computer's (a name saved here while the
+ * account couldn't take it), else the folder's.
  */
 export type ProjectDisplayNames = {
   byScope: Record<string, string>;
   byRoot: Record<string, string>;
   /** Scopes whose rows couldn't be read now: the window keeps the name it shows. */
   unreadScopes?: string[];
+  /** Scopes whose name someone cleared: final, so the window shows the folder's name, not this computer's. */
+  clearedScopes?: string[];
 };
 
 export type ProjectDisplayNameSetArgs = {
@@ -31,6 +33,8 @@ export type ProjectDisplayNameSetArgs = {
    * "no name". `name` is ignored.
    */
   forget?: boolean;
+  /** With `forget`: addresses a copy that remains elsewhere still names; their rows stay. */
+  keepScopes?: string[];
 };
 
 export type ProjectDisplayNameSetResult = {

@@ -37,7 +37,8 @@ import { cloneTargetFor, projectMenuSections } from "../projects/projectMenuEntr
 import { ProjectCopiesMenu } from "../projects/ProjectCopiesMenu";
 import { RemoveProjectDialog, type RemoveProjectResult } from "../projects/RemoveProjectDialog";
 import { REQUEST_REMOVE_PROJECT_EVENT, notifyProjectCopiesChanged, type RemoveProjectRequest } from "../projects/removeProjectRequest";
-import { repoCopyMayRemain } from "../projects/projectCopies";
+import { remainingCopyOrigins, repoCopyMayRemain, repoKeyForUrl } from "../projects/projectCopies";
+import { basenameCrossPlatform } from "../../../shared/pathDisplay";
 import { subscribeCopyJobReady } from "../projects/projectCopyJobs";
 import { useProjectCopiesMenu } from "../projects/useProjectCopiesMenu";
 import { ProjectIconDialog, type ProjectIconDialogTarget } from "../projects/ProjectIconDialog";
@@ -1464,10 +1465,15 @@ export function TopBar({
   const recordNames = useProjectRecords(recordScopes, refreshRecordIcon, localNameRoots);
   const recordNameFor = useCallback(
     (group: ProjectTabGroup): string | null => {
-      // The account's name wins; this computer's shows only while it has none.
+      // The account's name wins; a cleared one is final (the folder's name);
+      // this computer's own shows only while the account holds no value.
       const scope = projectRecordScope(group.origin ?? null);
       const shared = scope ? recordNames.byScope.get(scope) : undefined;
       if (shared) return shared;
+      if (scope && recordNames.cleared.has(scope)) {
+        const machine = group.machines.find((entry) => entry.isLocal) ?? group.machines[0];
+        return machine?.rootPath ? basenameCrossPlatform(machine.rootPath) || null : null;
+      }
       const local = group.machines.find((machine) => machine.isLocal && recordNames.byRoot.has(machine.rootPath));
       return local ? recordNames.byRoot.get(local.rootPath) ?? null : null;
     },
@@ -2472,22 +2478,31 @@ export function TopBar({
       const freshRecents = await listRecentProjectsCached({ force: true }).catch(() => null);
       if (freshRecents) setRecentProjects(freshRecents);
       notifyProjectCopiesChanged();
+      const copySources = { recents: freshRecents ?? [], snapshot: remoteSnapshotRef.current };
       const clearRecord = result.scope !== "this"
         && recordScope !== null
         && repoKey !== null
         && freshRecents !== null
         && result.unknownBindingKeys.length === 0
         && !result.cloneRunning
-        && !repoCopyMayRemain(repoKey, { recents: freshRecents, snapshot: remoteSnapshotRef.current }, removed);
+        && !repoCopyMayRemain(repoKey, copySources, removed);
       if (clearRecord) {
         const removeSetting = window.ade.accountSettings?.remove;
         void removeSetting?.({ scope: recordScope, key: PROJECT_RECORD_ICON_KEY }).catch(() => undefined);
         // The name is read from every address this computer proved for the
-        // repository, so it is deleted under each of them.
+        // repository, so it is deleted under each of them, except an address a
+        // copy left on another computer still names (a renamed repository
+        // whose copies name its old and new address).
         // The hosted web client has no such call: there only the folder's own address.
         const forgetName = window.ade.project?.setDisplayName;
         if (isAdeAvailable(forgetName)) {
-          void forgetName({ name: "", scope: recordScope, forget: true }).catch(() => undefined);
+          const keepScopes = [...new Set(remainingCopyOrigins(copySources, removed).origins
+            .flatMap((origin) => {
+              // Both spellings of the address: keeping one too many is safe.
+              const key = repoKeyForUrl(origin);
+              return [projectRecordScope(origin), key ? `repo:${key}` : null].filter((scope): scope is string => scope !== null);
+            }))];
+          void forgetName({ name: "", scope: recordScope, forget: true, keepScopes }).catch(() => undefined);
         } else {
           void removeSetting?.({ scope: recordScope, key: PROJECT_RECORD_NAME_KEY }).catch(() => undefined);
         }

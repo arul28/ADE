@@ -14,7 +14,7 @@ import { rewritePathsInDatabase } from "./moveDatabase";
 import { relativeToRoot } from "./moveGitLinks";
 import { previousProjectRoots } from "./movePreviousRoots";
 import { currentBootMinute, isMoveProcessAlive, listMoveRecords, markMoveActive, movedMarkerPath, readMovedMarker, writeMovedMarker, writeMoveRecord } from "./moveJournal";
-import { deleteParkedOriginal, recoverInterruptedMoves, runProjectMove } from "./projectMoveEngine";
+import { changesInParkedOriginal, deleteParkedOriginal, recoverInterruptedMoves, runProjectMove } from "./projectMoveEngine";
 import { copyLocation, preflightProjectMove, type ProjectActivity } from "./projectMovePreflight";
 
 const logger = { debug: () => {}, info: () => {}, warn: () => {}, error: () => {} } as never;
@@ -26,12 +26,22 @@ beforeEach(() => {
   // realpath: on macOS the temp dir is reached through /var → /private/var.
   tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "ade-project-move-")));
   fs.mkdirSync(path.join(tmp, "home"));
+  const home = path.join(tmp, "home");
   vi.stubEnv("ADE_HOME", path.join(tmp, "ade-home"));
-  vi.stubEnv("HOME", path.join(tmp, "home"));
-  // Never the developer's own Codex config, even when CODEX_HOME is set.
-  vi.stubEnv("CODEX_HOME", path.join(tmp, "home", ".codex"));
+  vi.stubEnv("HOME", home);
+  // A test thread's HOME doesn't reach `os.homedir()`, which the move reads
+  // for the agents' own files: never the developer's.
+  vi.spyOn(os, "homedir").mockReturnValue(home);
+  // Never the developer's own agent config, even when these are set.
+  vi.stubEnv("CODEX_HOME", path.join(home, ".codex"));
+  vi.stubEnv("CLAUDE_CONFIG_DIR", path.join(home, ".claude"));
+  vi.stubEnv("COPILOT_HOME", path.join(home, ".copilot"));
+  vi.stubEnv("FACTORY_HOME_OVERRIDE", home);
+  vi.stubEnv("QWEN_HOME", path.join(home, ".qwen"));
+  vi.stubEnv("PI_CODING_AGENT_DIR", path.join(home, ".pi", "agent"));
   vi.stubEnv("ADE_OPENCODE_XDG_ROOT", "");
-  vi.stubEnv("XDG_DATA_HOME", "");
+  vi.stubEnv("XDG_DATA_HOME", path.join(home, ".local", "share"));
+  vi.stubEnv("XDG_CONFIG_HOME", path.join(home, ".config"));
 });
 
 function writeCodexConfig(content: string): string {
@@ -43,6 +53,7 @@ function writeCodexConfig(content: string): string {
 
 afterEach(() => {
   vi.unstubAllEnvs();
+  vi.restoreAllMocks();
   fs.rmSync(tmp, { recursive: true, force: true });
 });
 
@@ -337,9 +348,7 @@ describe.skipIf(process.platform !== "darwin")("runProjectMove", () => {
     const source = path.join(tmp, "proj");
     await makeProject(source);
     const destination = path.join(tmp, "Proj");
-    // Claude Code's chats for the folder, in a folder named after its path. The
-    // config folder is named outright: a test thread's HOME doesn't reach `os.homedir()`.
-    vi.stubEnv("CLAUDE_CONFIG_DIR", path.join(tmp, "home", ".claude"));
+    // Claude Code's chats for the folder, in a folder named after its path.
     const claudeProjects = path.join(tmp, "home", ".claude", "projects");
     const slug = (cwd: string) => cwd.replace(/[^A-Za-z0-9]/gu, "-");
     fs.mkdirSync(path.join(claudeProjects, slug(source)), { recursive: true });
@@ -464,30 +473,64 @@ describe.skipIf(process.platform !== "darwin")("deleteParkedOriginal", () => {
     expect(fs.lstatSync(rootLinked ? parked : path.join(parked, dataFolder)).isSymbolicLink()).toBe(true);
   });
 
-  it("deletes files changed in the old copy after the move only once that many are confirmed", async () => {
+  it("deletes files changed in the old copy after the switch only while the confirmation covers them", async () => {
     const destination = path.join(tmp, "drive", "new-project");
     const parked = path.join(tmp, "drive", "old-project (moved to drive)");
     fs.mkdirSync(destination, { recursive: true });
     fs.mkdirSync(path.join(parked, "src"), { recursive: true });
     fs.writeFileSync(path.join(parked, "src", "before.ts"), "copied\n");
     writeMovedMarker(parked, { movedTo: destination, moveId: "move_cleanup" });
-    const finishedAt = Date.now() - 60_000;
-    const old = new Date(finishedAt - 60_000);
-    fs.utimesSync(path.join(parked, "src", "before.ts"), old, old);
-    // An editor that still had the old folder open saved two files after the move.
+    const switchedAt = fs.statSync(path.join(parked, "src", "before.ts")).ctimeMs;
+    // The move finished later (its post-switch work, or a recovery at the next start).
+    const record = { ...cleanupRecord(parked, destination), switchedAt, finishedAt: Date.now() + 60_000 };
+    // An editor that still had the old folder open saved two files after the switch,
+    // one by a tool that keeps the old modified time.
     fs.writeFileSync(path.join(parked, "src", "edited.ts"), "not in the moved project\n");
+    const old = new Date(switchedAt - 60_000);
+    fs.utimesSync(path.join(parked, "src", "edited.ts"), old, old);
+    fs.writeFileSync(path.join(parked, ".DS_Store"), "finder\n");
+    fs.mkdirSync(path.join(parked, "node_modules", "pkg"), { recursive: true });
+    fs.writeFileSync(path.join(parked, "node_modules", "pkg", "index.js"), "reinstalled\n");
     fs.writeFileSync(path.join(parked, "notes.md"), "also not\n");
-    fs.utimesSync(path.join(parked, "notes.md"), new Date(finishedAt + 1_000), new Date(finishedAt + 1_000));
-    const record = { ...cleanupRecord(parked, destination), finishedAt };
 
-    await expect(deleteParkedOriginal(record)).rejects.toThrow(/2 files in the old copy changed after the move.*The newest is src\/edited\.ts/u);
-    await expect(deleteParkedOriginal(record, { changedFilesConfirmed: 1 })).rejects.toThrow(/2 files/u);
-    expect(fs.readFileSync(path.join(parked, "src", "edited.ts"), "utf8")).toBe("not in the moved project\n");
+    await expect(deleteParkedOriginal(record)).rejects.toThrow(/2 files in the old copy changed after the move.*The newest is notes\.md/u);
+    const seen = await changesInParkedOriginal(record);
+    expect(seen).toMatchObject({ count: 2, complete: true, newest: { path: "notes.md" } });
+    const confirmed = { count: 2, newestAt: seen.newest!.modifiedAt, incomplete: false };
+    await expect(deleteParkedOriginal(record, { confirmedChanges: { ...confirmed, count: 1 } })).rejects.toThrow(/2 files/u);
+    // Written again after the person looked: newer than anything they agreed to lose.
+    fs.writeFileSync(path.join(parked, "notes.md"), "edited once more\n");
+    await expect(deleteParkedOriginal(record, { confirmedChanges: confirmed })).rejects.toThrow(/2 files/u);
+    expect(fs.readFileSync(path.join(parked, "notes.md"), "utf8")).toBe("edited once more\n");
 
-    await expect(deleteParkedOriginal(record, { changedFilesConfirmed: 2 })).resolves.toBeUndefined();
+    const now = await changesInParkedOriginal(record);
+    await expect(deleteParkedOriginal(record, { confirmedChanges: { count: now.count, newestAt: now.newest!.modifiedAt, incomplete: false } })).resolves.toBeUndefined();
     expect(fs.existsSync(parked)).toBe(false);
     expect(fs.existsSync(destination)).toBe(true);
   });
+
+  it("deletes an old copy too big to look at in full only once that is confirmed", async () => {
+    const destination = path.join(tmp, "drive", "new-project");
+    const parked = path.join(tmp, "drive", "old-project (moved to drive)");
+    fs.mkdirSync(destination, { recursive: true });
+    fs.mkdirSync(parked, { recursive: true });
+    git(parked, ["init", "-q", "-b", "main"]);
+    writeMovedMarker(parked, { movedTo: destination, moveId: "move_cleanup" });
+    const switchedAt = fs.statSync(path.join(parked, ".git", "HEAD")).ctimeMs;
+    // More tracked files than the look's budget (git's list only: the files needn't exist).
+    const emptyBlob = "e69de29bb2d1d6434b8b29ae775ad8c2e48c5391";
+    const entries = Array.from({ length: 200_001 }, (_, index) => `100644 ${emptyBlob} 0\tsrc/${index % 500}/f${index}.ts`).join("\n");
+    execFileSync("git", ["update-index", "--add", "--index-info"], { cwd: parked, input: `${entries}\n` });
+    fs.writeFileSync(path.join(parked, "edited-after.ts"), "past the budget\n");
+    const record = { ...cleanupRecord(parked, destination), switchedAt, finishedAt: switchedAt };
+
+    await expect(changesInParkedOriginal(record)).resolves.toMatchObject({ count: 0, complete: false });
+    await expect(deleteParkedOriginal(record)).rejects.toThrow(/couldn't look at every file in the old copy/u);
+    expect(fs.existsSync(path.join(parked, "edited-after.ts"))).toBe(true);
+
+    await expect(deleteParkedOriginal(record, { confirmedChanges: { count: 0, newestAt: null, incomplete: true } })).resolves.toBeUndefined();
+    expect(fs.existsSync(parked)).toBe(false);
+  }, 60_000);
 
   it("treats a missing folder as deleted only while its parent still exists", async () => {
     const destination = path.join(tmp, "drive", "new-project");

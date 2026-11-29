@@ -127,7 +127,7 @@ export function createProjectMoveController(deps: ProjectMoveControllerDeps) {
     if (!record || record.state !== "done") throw new Error(`${BRAND.NAME} has no finished move with that id.`);
     if (args.choice === "delete") {
       if (record.cleanup.choice === "deleted") return record;
-      await deleteParkedOriginal(record, { changedFilesConfirmed: args.changedFilesConfirmed });
+      await deleteParkedOriginal(record, { confirmedChanges: args.confirmedChanges });
       record.cleanup = { choice: "deleted", deletedAt: Date.now() };
       record.originalParkedAt = null;
       deps.logger.info("project_move.original_deleted", { moveId: record.moveId, bytes: record.originalBytes });
