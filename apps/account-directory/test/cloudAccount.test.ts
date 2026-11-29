@@ -857,6 +857,14 @@ describe("ADE Cloud account", () => {
       await backstop();
       expect(plan()).toEqual(expect.objectContaining({ plan: "paid", used_milli: 0, period_start: NEXT_PERIOD_S * 1000 }));
     }],
+    ["usage written during the run's read doesn't hold back its apply", async () => {
+      overduePeriod(paidRenewal);
+      harness.net.after.push({ match: /GET .*\/subscriptions\/sub_1\?expand/, run: () => {
+        harness.exec("update cloud_accounts set used_milli = used_milli + 1000, updated_at = ? where user_id = ?", NOW + 1, OWNER);
+      } });
+      await backstop();
+      expect(plan()).toEqual(expect.objectContaining({ used_milli: 0, period_start: NEXT_PERIOD_S * 1000 }));
+    }],
     ["an unpaid renewal turns nothing: the period waits for its paid invoice", async () => {
       overduePeriod({ ...activeSubscription, latest_invoice: { ...paidRenewal.latest_invoice, status: "open" } });
       await backstop();
@@ -895,7 +903,10 @@ describe("ADE Cloud account", () => {
         expect(harness.row("select paid_plan from cloud_accounts where user_id = ?", OWNER).paid_plan).toBe("pro");
       } });
       await backstop(NOW);
-      expect(harness.row("select paid_plan from cloud_accounts where user_id = ?", OWNER).paid_plan).toBe("pro");
+      // Left for the next run, which turns the period on Pro.
+      expect(harness.row("select paid_plan, period_start from cloud_accounts where user_id = ?", OWNER)).toEqual({ paid_plan: "pro", period_start: PERIOD_START_S * 1000 });
+      await backstop(NOW + 2 * HOUR);
+      expect(harness.row("select paid_plan, included_milli, period_start from cloud_accounts where user_id = ?", OWNER)).toEqual({ paid_plan: "pro", included_milli: 600_000, period_start: NEXT_PERIOD_S * 1000 });
     }],
     ["a lost Checkout beside a newer one still waiting for its payment starts the plan on the live one", async () => {
       lostCheckout();
