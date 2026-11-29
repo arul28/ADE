@@ -204,23 +204,45 @@ export function decide({ now, lastBeta, candidate, productChanged, force, waitin
   return { skip: false };
 }
 
+/** One line of outside text (a PR title): no line breaks or control characters. */
+function oneLine(value) {
+  return String(value ?? "").replace(/[\s\p{Cc}]+/gu, " ").trim();
+}
+
 /**
- * Release notes: one line per merged PR, from squash or merge subjects that end
- * in "(#NNNN)". Release-notes commits are skipped; they describe a stable
- * release, not a change in this beta.
+ * The merged PR a first-parent commit stands for, or null. A squash subject is
+ * "<title> (#N)"; a merge commit's subject is "Merge pull request #N from
+ * owner/branch" and GitHub puts the PR title in the first line of its body
+ * (the branch stands in when the body is empty).
  */
-export function releaseNotes({ subjects, previousTag, sha, preview }) {
+function mergedPullRequest({ subject, body }) {
+  const line = oneLine(subject);
+  const merge = /^Merge pull request #(\d+) from \S+?\/(\S+)$/.exec(line);
+  if (merge) {
+    const title = oneLine(String(body ?? "").split(/\r?\n/).find((entry) => entry.trim()) ?? "") || merge[2];
+    return { number: merge[1], title, line: `${title} (#${merge[1]})` };
+  }
+  const squash = /\(#(\d+)\)$/.exec(line);
+  return squash ? { number: squash[1], title: line, line } : null;
+}
+
+/**
+ * Release notes: one "- <PR title> (#N)" line per merged PR, from squash
+ * subjects and merge commits (see mergedPullRequest). `commits` are
+ * { subject, body } records, first parent only. Release-notes PRs are
+ * skipped; they describe a stable release, not a change in this beta.
+ */
+export function releaseNotes({ commits, previousTag, sha, preview }) {
   if (preview) {
     return `Preview build of ${preview} (${sha}) for one-time tests. It is never offered as an update.\n`;
   }
   const lines = [];
   const seen = new Set();
-  for (const raw of subjects) {
-    const subject = String(raw).trim();
-    const match = /\(#(\d+)\)\s*$/.exec(subject);
-    if (!match || /^docs\(release\)/i.test(subject) || seen.has(match[1])) continue;
-    seen.add(match[1]);
-    lines.push(`- ${subject}`);
+  for (const commit of commits) {
+    const pr = mergedPullRequest(commit);
+    if (!pr || /^docs\(release\)/i.test(pr.title) || seen.has(pr.number)) continue;
+    seen.add(pr.number);
+    lines.push(`- ${pr.line}`);
   }
   const header = `Beta build of main at ${sha}.`;
   const since = previousTag ? `Changes since ${previousTag}:` : "Changes:";
