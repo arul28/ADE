@@ -825,9 +825,12 @@ function liveMilli(computer: Pick<ComputerRow, "awake_since" | "multiplier_milli
 }
 
 /** The power action a status change reads as, or null when it is not one. */
-function powerAction(previous: string, next: string): "wake" | "sleep" | "stop" | "start" | null {
+function powerAction(previous: string, next: string): "wake" | "sleep" | "stop" | "start" | "starting" | null {
   if (next === "sleeping") return "sleep";
   if (next === "stopped") return "stop";
+  // A start that is on its way (a Mac in its provider's line or held by DAEX) is logged when it is asked, with who
+  // asked; its `start` (the one the counts and the idle clock read) comes when it runs.
+  if (next === "starting" && isRestingStatus(previous)) return "starting";
   if (isMeteredStatus(next) && !isMeteredStatus(previous)) {
     return previous === "sleeping" || previous === "waking" ? "wake" : "start";
   }

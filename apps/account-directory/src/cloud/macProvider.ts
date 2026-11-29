@@ -381,11 +381,12 @@ function limitsFor(minutes: number) {
  * start's idempotency key: a start after a stop is a new start at NoMac, even
  * while the old session is still shutting down.
  */
-export async function startMac(env: CloudEnv, row: ComputerRow, now: number, macId = row.instance_id, { retry = false }: { retry?: boolean } = {}): Promise<string> {
+/** `reason`: who asked (a person's start, an exec, a chat message), for the power log; without one, the action's own word. */
+export async function startMac(env: CloudEnv, row: ComputerRow, now: number, macId = row.instance_id, { retry = false, reason }: { retry?: boolean; reason?: string } = {}): Promise<string> {
   if (row.mac_session_id && !retry) {
     const current = await readSession(env, row.mac_session_id);
     if (current !== "unreadable" && current && isLiveSession(current) && current.state !== "stopping") {
-      await env.DB.batch(macObservedStatements(env, row, current, now, "start_reused", macId));
+      await env.DB.batch(macObservedStatements(env, row, current, now, reason ?? "start_reused", macId));
       return macStatusOf(macStateOfSession(current).state);
     }
   }
@@ -398,7 +399,7 @@ export async function startMac(env: CloudEnv, row: ComputerRow, now: number, mac
   if (minutes < 1) throw new CloudProviderError("You're out of DAEX Cloud credits for this period.", "out_of_hours", 402);
   // DAEX's own drive upkeep never makes a person wait: its session is stopped now, and NoMac starts the person's
   // Mac from its save. Only an upkeep start still in flight holds the start, for a minute (the tick tries again).
-  if (await clearUpkeepFor(env, row.instance_id, now) === "hold") return holdStart(env, row, now, "upkeep_starting");
+  if (await clearUpkeepFor(env, row.instance_id, now) === "hold") return holdStart(env, row, now, "upkeep_starting", reason);
   const template = await templateDriveFor(env, row);
   if (!template) {
     reportCloudFailure("cloud.mac_start_refused_no_template", { instanceId: macId }, "cloud-mac");
@@ -422,7 +423,7 @@ export async function startMac(env: CloudEnv, row: ComputerRow, now: number, mac
       const upkeep = await upkeepClaimOf(env, row.instance_id, session.id, now);
       if (upkeep) {
         if (upkeep === "session") await stopUpkeepSession(env, session.id);
-        return holdStart(env, row, now, "upkeep_reused");
+        return holdStart(env, row, now, "upkeep_reused", reason);
       }
     }
     const taken = await env.DB.prepare(`update cloud_computers set mac_session_id = ?, mac_label = ?, mac_start_failed = null,
@@ -444,13 +445,13 @@ export async function startMac(env: CloudEnv, row: ComputerRow, now: number, mac
     }
     row.mac_session_id = session.id;
     row.mac_label = label;
-    await env.DB.batch(macObservedStatements(env, row, session, now, "start", macId));
+    await env.DB.batch(macObservedStatements(env, row, session, now, reason ?? "start", macId));
     logCloud("cloud.mac_started", { instanceId: macId, state: session.state, reused: answer.body?.reused === true });
     return macStatusOf(macStateOfSession(session).state);
   }
   // NoMac's line is full, or the account runs its most Macs: DAEX holds the start and the person sees the queue.
   if (code === "queue_full" || code === "session_limit_reached" || code === "capacity_unavailable" || code === "drive_saving" || answer.status === 429) {
-    return holdStart(env, row, now, code ?? `http_${answer.status}`);
+    return holdStart(env, row, now, code ?? `http_${answer.status}`, reason);
   }
   if (code === "insufficient_credit" || answer.status === 402) {
     await sendOwnerAlert(env, {
@@ -465,13 +466,13 @@ export async function startMac(env: CloudEnv, row: ComputerRow, now: number, mac
 }
 
 /** A start DAEX holds (`mac_state = 'queued'`, status `starting`, unbilled) and the tick tries again; only while its start still holds the row. */
-async function holdStart(env: CloudEnv, row: ComputerRow, now: number, why: string): Promise<string> {
+async function holdStart(env: CloudEnv, row: ComputerRow, now: number, why: string, reason = "start_held"): Promise<string> {
   const [held] = await env.DB.batch([
     env.DB.prepare(`update cloud_computers set mac_state = 'queued', mac_state_at = case when mac_state = 'queued' then mac_state_at else ? end,
       mac_session_id = null, mac_start_failed = null where instance_id = ? and mac_start_token is ?`).bind(now, row.instance_id, row.mac_start_token ?? null),
   ]);
   if ((held?.meta?.changes ?? 0) !== 1) return "stopped";
-  await env.DB.batch(statusChangeStatements(env, row, "starting", now, "start_held"));
+  await env.DB.batch(statusChangeStatements(env, row, "starting", now, reason));
   row.mac_state = "queued";
   logCloud("cloud.mac_start_held", { instanceId: row.instance_id, code: why });
   return "starting";

@@ -580,7 +580,7 @@ async function duplicateMachinesForDevice(
  */
 const hardwareMatchNotCloudSql = (registering: string): string => `not exists (
   select 1 from cloud_computers c
-   where c.deleted_at is null and c.machine_key in (machines.machine_key, ${registering})
+   where c.user_id = machines.user_id and c.deleted_at is null and c.machine_key in (machines.machine_key, ${registering})
 )`;
 
 /**

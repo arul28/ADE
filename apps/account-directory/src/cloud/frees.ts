@@ -175,7 +175,7 @@ async function awake(env: CloudEnv, job: JobRow, ctx: JobContext, computer: Comp
     // Noted first: a tick that dies after the ask doesn't ask twice, and a failure after it puts the computer back.
     const woke = withFacts(job, { wakeAskedAt: ctx.now, wokeFrom: instance.status });
     await ctx.save({ facts_json: woke });
-    const status = await ctx.provider.startInstance(computer.instance_id);
+    const status = await ctx.provider.startInstance(computer.instance_id, "free");
     const statements = statusChangeStatements(env, computer, status, ctx.now, "free");
     if (statements.length) await env.DB.batch(statements);
     return { kind: "wait", delayMs: WAKE_POLL_MS, patch: { facts_json: woke, message: `Waking ${nameOf(job)} to push its work…` } };
