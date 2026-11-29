@@ -7,6 +7,7 @@ import {
   PROJECT_RECORD_ICON_KEY,
   PROJECT_RECORD_NAME_KEY,
 } from "../../shared/projectRecord";
+import type { ProjectDisplayNames } from "../../shared/types/projectDisplayName";
 
 /** Window event a display-name change fires, so every surface that shows names reads them again. */
 export const PROJECT_DISPLAY_NAME_CHANGED_EVENT = "ade:project-display-name-changed";
@@ -18,7 +19,7 @@ export function announceProjectDisplayNameChanged(): void {
 export type ProjectRecordNames = {
   /** Shared names by repository scope (`repo:…`). */
   byScope: ReadonlyMap<string, string>;
-  /** This computer's own names, by folder (a project with no repository). */
+  /** This computer's own names, by folder: shown while the account has none. */
   byRoot: ReadonlyMap<string, string>;
 };
 
@@ -85,12 +86,13 @@ export function useProjectRecords(
           : api?.get
             ? Promise.all(list.map(async (scope) => {
               const name = await api.get({ scope, key: PROJECT_RECORD_NAME_KEY });
-              return [scope, name.ok ? decodeProjectRecordName(name.value) : null] as const;
-            })).then((rows) => ({
-              byScope: Object.fromEntries(rows.filter((row): row is readonly [string, string] => Boolean(row[1]))),
+              return { scope, ok: name.ok, name: name.ok ? decodeProjectRecordName(name.value) : null };
+            })).then((rows): ProjectDisplayNames => ({
+              byScope: Object.fromEntries(rows.flatMap((row) => (row.name ? [[row.scope, row.name] as const] : []))),
               byRoot: {},
+              unreadScopes: rows.filter((row) => !row.ok).map((row) => row.scope),
             }))
-            : Promise.resolve({ byScope: {}, byRoot: {} }),
+            : Promise.resolve<ProjectDisplayNames>({ byScope: {}, byRoot: {} }),
       ]);
       if (cancelled || run !== generation) return;
       for (const { scope, icon } of icons) {
@@ -100,11 +102,16 @@ export function useProjectRecords(
         lastIconRef.current.set(scope, seen);
         if (fromChange && previous !== undefined && previous !== seen) onIconChangedRef.current?.(scope);
       }
-      const next: ProjectRecordNames = {
-        byScope: new Map(Object.entries(read.byScope)),
-        byRoot: new Map(Object.entries(read.byRoot)),
-      };
-      setNames((current) => (sameMap(current.byScope, next.byScope) && sameMap(current.byRoot, next.byRoot) ? current : next));
+      setNames((current) => {
+        const byScope = new Map(Object.entries(read.byScope));
+        // A repository whose name couldn't be read now keeps the name it shows.
+        for (const scope of read.unreadScopes ?? []) {
+          const shown = current.byScope.get(scope);
+          if (shown !== undefined) byScope.set(scope, shown);
+        }
+        const next: ProjectRecordNames = { byScope, byRoot: new Map(Object.entries(read.byRoot)) };
+        return sameMap(current.byScope, next.byScope) && sameMap(current.byRoot, next.byRoot) ? current : next;
+      });
     };
     // A failed read keeps the names shown now; the next change reads again.
     const logFailure = (error: unknown) => logRendererDebugEvent("project_records.read_failed", { error: error instanceof Error ? error.message : String(error) });

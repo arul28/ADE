@@ -20,10 +20,13 @@ import { BRAND } from "../../../shared/brand";
  *   repository's current address when this computer proved it, and read from
  *   every address this computer proved, the current one first
  *   (`repositoryKeys`): a machine whose remote still names the old address
- *   and one that names the new one show the same name. An address only the
- *   account list joins is never read or written here.
- * - Without one: this computer's project list (`projects.json`) holds it, for
- *   a folder on this computer only.
+ *   and one that names the new one show the same name. Clearing it writes
+ *   "no name" under every proved address, so no machine keeps an old one. An
+ *   address only the account list joins is never read or written here.
+ * - Without one, or while the account can't take a name (signed out, a
+ *   failed write): this computer's project list (`projects.json`) holds it,
+ *   for a folder on this computer. A window shows it only while the account
+ *   has no name, so the account's name, once written, wins everywhere.
  *
  * The account call takes no pin: the account store is the account's, and
  * this computer's brain reaches it. Folder renames are a different action.
@@ -32,11 +35,12 @@ import { BRAND } from "../../../shared/brand";
 type AccountSettingsPort = {
   get(scope: string, key: string): Promise<AccountSettingsResult<unknown>>;
   set(scope: string, key: string, value: unknown): Promise<AccountSettingsResult<null>>;
+  remove(scope: string, key: string): Promise<AccountSettingsResult<null>>;
 };
 
 type LocalNames = {
-  /** This computer's name for a project folder, or null when it has none of its own. */
-  get(rootPath: string): string | null;
+  /** This computer's names for project folders (one read of the project list), null for a folder it doesn't know. */
+  getMany(rootPaths: readonly string[]): Map<string, string | null>;
   /** Saves (or, with null, drops) this computer's name for a project folder. False when the folder isn't a project here. */
   set(rootPath: string, name: string | null): boolean;
 };
@@ -53,21 +57,20 @@ export function createDesktopProjectNames(args: {
 }) {
   const errorText = (error: unknown): string => (error instanceof Error ? error.message : String(error));
 
-  const keysFor = (own: string): RepositoryKeys => args.repositoryKeys(own, args.accountUserId());
-
-  const sharedName = async (own: string): Promise<string | null> => {
+  /** The shared name; throws when a row it needs couldn't be read, so the window keeps what it shows. */
+  const sharedName = async (keys: RepositoryKeys): Promise<string | null> => {
+    // Every proved address at once: usually one or two.
+    const results = await Promise.all(keys.read.map((scope) => args.accountSettings.get(scope, PROJECT_RECORD_NAME_KEY)));
     const values = new Map<string, unknown>();
-    // Read in order and stop at the first key that holds a value: usually one read.
-    for (const scope of keysFor(own).read) {
-      const result = await args.accountSettings.get(scope, PROJECT_RECORD_NAME_KEY);
-      if (!result.ok) return null;
+    for (const [index, scope] of keys.read.entries()) {
+      const result = results[index]!;
+      if (!result.ok) throw new Error(result.message || "The account's settings couldn't be read.");
       values.set(scope, result.value);
-      if (result.value !== undefined && result.value !== null) break;
     }
-    return firstProjectRecordName([...values.keys()], (scope) => values.get(scope));
+    return firstProjectRecordName(keys.read, (scope) => values.get(scope));
   };
 
-  const ownKeyFor = (target: { rootPath?: string | null; gitOriginUrl?: string | null }): string | null => {
+  const ownKeyFor = (target: { rootPath?: string | null; gitOriginUrl?: string | null; scope?: string | null }): string | null => {
     // This computer's folder: its origin as git says now, not as a window last saw it.
     if (target.rootPath) {
       try {
@@ -76,60 +79,95 @@ export function createDesktopProjectNames(args: {
         return null;
       }
     }
-    return accountRepoScopeKey(target.gitOriginUrl ?? null);
+    if (target.gitOriginUrl) return accountRepoScopeKey(target.gitOriginUrl);
+    return target.scope?.startsWith("repo:") ? target.scope : null;
+  };
+
+  /** One write per address; the first failure is the answer. */
+  const writeAll = async (scopes: readonly string[], write: (scope: string) => Promise<AccountSettingsResult<null>>): Promise<string | null> => {
+    const results = await Promise.all(scopes.map(async (scope) => {
+      try {
+        return await write(scope);
+      } catch (error) {
+        return { ok: false as const, unavailable: true as const, message: errorText(error) };
+      }
+    }));
+    const failed = results.find((result) => !result.ok);
+    return failed && !failed.ok ? failed.message || `${BRAND.NAME} couldn't reach your account.` : null;
   };
 
   return {
     /**
      * Shared names by repository scope (`repo:…`), and this computer's own
-     * names by folder. A scope whose rows can't be read now is left out; the
-     * window keeps what it shows.
+     * names by folder. A scope whose rows can't be read now is listed in
+     * `unreadScopes`; the window keeps what it shows for it.
      */
     async read(request: { scopes: readonly string[]; roots: readonly string[] }): Promise<ProjectDisplayNames> {
       const byScope: Record<string, string> = {};
       const byRoot: Record<string, string> = {};
-      for (const scope of new Set(request.scopes)) {
-        if (!scope.startsWith("repo:")) continue;
+      const unreadScopes: string[] = [];
+      const accountUserId = args.accountUserId();
+      const scopes = [...new Set(request.scopes)].filter((scope) => scope.startsWith("repo:"));
+      await Promise.all(scopes.map(async (scope) => {
         try {
-          const name = await sharedName(scope);
+          const name = await sharedName(args.repositoryKeys(scope, accountUserId));
           if (name) byScope[scope] = name;
         } catch (error) {
+          unreadScopes.push(scope);
           args.logger.warn("project.display_name_read_failed", { error: errorText(error) });
         }
-      }
-      for (const root of new Set(request.roots)) {
+      }));
+      const roots = [...new Set(request.roots)];
+      if (roots.length) {
         try {
-          const name = args.localNames.get(root);
-          if (name && name !== path.basename(root)) byRoot[root] = name;
+          for (const [root, stored] of args.localNames.getMany(roots)) {
+            // Read through the same rule as a write, so an old or hand-made entry can't carry control characters.
+            const name = stored ? projectRecordNameValue(stored)?.name ?? null : null;
+            if (name && name !== path.basename(root)) byRoot[root] = name;
+          }
         } catch (error) {
           args.logger.warn("project.display_name_local_read_failed", { error: errorText(error) });
         }
       }
-      return { byScope, byRoot };
+      return { byScope, byRoot, ...(unreadScopes.length ? { unreadScopes } : {}) };
     },
 
     /**
      * Sets or (an empty name) clears a project's display name. A project
      * with a repository saves it to the account; signed out, or when the
      * account store can't take it, a folder on this computer keeps it here.
+     * `forget` deletes the account's rows instead (the project left the account).
      */
     async set(request: ProjectDisplayNameSetArgs): Promise<ProjectDisplayNameSetResult> {
+      const rootPath = request.rootPath?.trim() || null;
+      const own = ownKeyFor({ rootPath, gitOriginUrl: request.gitOriginUrl, scope: request.scope });
+      if (request.forget) {
+        if (!own) return { saved: "this-computer", name: null };
+        const accountUserId = args.accountUserId();
+        if (accountUserId === null) throw new Error("You're signed out.");
+        const keys = args.repositoryKeys(own, accountUserId);
+        const problem = await writeAll([...new Set([own, keys.write, ...keys.read])], (scope) => args.accountSettings.remove(scope, PROJECT_RECORD_NAME_KEY));
+        if (problem) throw new Error(problem);
+        return { saved: "account", name: null };
+      }
       const value = request.name.trim() ? projectRecordNameValue(request.name) : null;
       if (request.name.trim() && !value) throw new Error("Type a name with at least one letter or number.");
-      const rootPath = request.rootPath?.trim() || null;
-      const own = ownKeyFor({ rootPath, gitOriginUrl: request.gitOriginUrl });
       let accountProblem: string | null = null;
       if (own) {
-        const signedIn = args.accountUserId() !== null;
-        if (signedIn) {
-          const result = await args.accountSettings.set(keysFor(own).write, PROJECT_RECORD_NAME_KEY, value ?? PROJECT_RECORD_NO_NAME);
-          if (result.ok) {
-            // A cleared name is the folder's again here too (a name the CLI
-            // saved on this computer must not come back).
-            if (rootPath && !value) args.localNames.set(rootPath, null);
+        const accountUserId = args.accountUserId();
+        if (accountUserId !== null) {
+          const keys = args.repositoryKeys(own, accountUserId);
+          // A name goes under the current address, which every read takes first.
+          // "No name" goes under every proved address, so a computer that
+          // proved only an older one doesn't keep showing the old name.
+          accountProblem = await writeAll(value ? [keys.write] : [...new Set([keys.write, ...keys.read])], (scope) =>
+            args.accountSettings.set(scope, PROJECT_RECORD_NAME_KEY, value ?? PROJECT_RECORD_NO_NAME));
+          if (!accountProblem) {
+            // The account holds the answer now: a name this computer kept
+            // while it couldn't reach the account must not come back.
+            if (rootPath) args.localNames.set(rootPath, null);
             return { saved: "account", name: value?.name ?? null };
           }
-          accountProblem = result.message || `${BRAND.NAME} couldn't reach your account.`;
           args.logger.warn("project.display_name_account_write_failed", { error: accountProblem });
         } else {
           accountProblem = "You're signed out.";

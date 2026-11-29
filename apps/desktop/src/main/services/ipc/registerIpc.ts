@@ -4694,12 +4694,16 @@ export function registerIpc({
     accountSettings: {
       get: (scope, key) => accountSettingsSyncService.get(scope, key),
       set: (scope, key, value) => accountSettingsSyncService.set(scope, key, value),
+      remove: (scope, key) => accountSettingsSyncService.remove(scope, key),
     },
     readOriginUrl: readGitOriginUrl,
     accountUserId: resolveCurrentAttentionAccountOwnerId,
     repositoryKeys: repositoryKeysOnThisComputer,
     localNames: {
-      get: (rootPath) => new ProjectRegistry().findAtRootPath(rootPath)?.displayName ?? null,
+      // One read of the project list for every folder a window asks about.
+      getMany: (rootPaths) => new Map(
+        [...new ProjectRegistry().findAtRootPaths(rootPaths)].map(([root, record]) => [root, record?.displayName ?? null]),
+      ),
       set: (rootPath, name) => {
         const registry = new ProjectRegistry();
         const record = registry.findAtRootPath(rootPath);
@@ -4830,7 +4834,7 @@ export function registerIpc({
         const name = names.byRoot[resolved];
         if (name) byRoot[asked] = name;
       }
-      return { byScope: names.byScope, byRoot };
+      return { byScope: names.byScope, byRoot, ...(names.unreadScopes ? { unreadScopes: names.unreadScopes } : {}) };
     },
   );
 
@@ -4841,7 +4845,8 @@ export function registerIpc({
       const given = typeof args?.rootPath === "string" ? args.rootPath.trim() : "";
       const rootPath = given ? resolveAllowedProjectRoot(given) : null;
       const gitOriginUrl = typeof args?.gitOriginUrl === "string" ? args.gitOriginUrl : null;
-      return await desktopProjectNames.set({ name, rootPath, gitOriginUrl });
+      const scope = typeof args?.scope === "string" ? args.scope : null;
+      return await desktopProjectNames.set({ name, rootPath, gitOriginUrl, scope, forget: args?.forget === true });
     },
   );
 

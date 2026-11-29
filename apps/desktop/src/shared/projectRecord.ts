@@ -86,10 +86,20 @@ export function projectRecordIconValue(dataUrl: string): ProjectRecordIconValue 
   return jsonBytes(value) < PROJECT_RECORD_ICON_MAX_VALUE_BYTES ? value : null;
 }
 
-/** Trims and limits a display name; null when nothing is left. */
+/**
+ * Marks that reorder text without showing: a name holding one could read
+ * as another name (or move the app's name after it) in a tab or a title.
+ */
+const BIDI_CONTROLS_RE = /[؜‎‏‪-‮⁦-⁩]/g;
+
+/**
+ * Trims and limits a display name; null when nothing is left. Control
+ * characters (C0, DEL and C1) become spaces and direction marks are dropped,
+ * on every write and every read.
+ */
 function normalizeProjectRecordName(name: unknown): string | null {
   if (typeof name !== "string") return null;
-  const trimmed = name.replace(/[\u0000-\u001f\u007f]+/g, " ").trim();
+  const trimmed = name.replace(BIDI_CONTROLS_RE, "").replace(/[\u0000-\u001f\u007f-\u009f]+/g, " ").trim();
   if (!trimmed) return null;
   const chars = Array.from(trimmed);
   return chars.length > PROJECT_RECORD_NAME_MAX_CHARS

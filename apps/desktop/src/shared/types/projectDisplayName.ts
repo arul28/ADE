@@ -3,10 +3,17 @@
  * See `main/services/projects/desktopProjectNames.ts`.
  */
 
-/** Shared names by repository scope (`repo:<host>/<owner>/<name>`), and this computer's own names by folder. */
+/**
+ * Shared names by repository scope (`repo:<host>/<owner>/<name>`), and this
+ * computer's own names by folder. A window shows the shared name, else this
+ * computer's (a name saved here while the account couldn't take it), else
+ * the folder's.
+ */
 export type ProjectDisplayNames = {
   byScope: Record<string, string>;
   byRoot: Record<string, string>;
+  /** Scopes whose rows couldn't be read now: the window keeps the name it shows. */
+  unreadScopes?: string[];
 };
 
 export type ProjectDisplayNameSetArgs = {
@@ -16,6 +23,14 @@ export type ProjectDisplayNameSetArgs = {
   rootPath?: string | null;
   /** The copy's origin, when it is on another computer. */
   gitOriginUrl?: string | null;
+  /** The project's record scope (`repo:…`), when neither a folder nor an origin is at hand. */
+  scope?: string | null;
+  /**
+   * The project left the account ("Remove from all my machines"): its name
+   * rows are deleted under every address this computer proved, not set to
+   * "no name". `name` is ignored.
+   */
+  forget?: boolean;
 };
 
 export type ProjectDisplayNameSetResult = {

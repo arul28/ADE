@@ -1455,18 +1455,19 @@ export function TopBar({
       if (state === "connected") void window.ade.remoteRuntime.listProjects(targetId).catch(() => {});
     }
   }, []);
-  // A folder with no repository keeps its display name on this computer.
+  // This computer's own names: a folder with no repository keeps its name
+  // here, and so does one whose name the account couldn't take.
   const localNameRoots = useMemo(
-    () => tabGroups.flatMap((group) => (projectRecordScope(group.origin ?? null)
-      ? []
-      : group.machines.filter((machine) => machine.isLocal).map((machine) => machine.rootPath))),
+    () => tabGroups.flatMap((group) => group.machines.filter((machine) => machine.isLocal).map((machine) => machine.rootPath)),
     [tabGroups],
   );
   const recordNames = useProjectRecords(recordScopes, refreshRecordIcon, localNameRoots);
   const recordNameFor = useCallback(
     (group: ProjectTabGroup): string | null => {
+      // The account's name wins; this computer's shows only while it has none.
       const scope = projectRecordScope(group.origin ?? null);
-      if (scope) return recordNames.byScope.get(scope) ?? null;
+      const shared = scope ? recordNames.byScope.get(scope) : undefined;
+      if (shared) return shared;
       const local = group.machines.find((machine) => machine.isLocal && recordNames.byRoot.has(machine.rootPath));
       return local ? recordNames.byRoot.get(local.rootPath) ?? null : null;
     },
@@ -1483,8 +1484,11 @@ export function TopBar({
     if (!group) return null;
     return recordNameFor(group) ?? group.machines.find((machine) => machine.bindingKey === activeTabBindingKey)?.displayName ?? null;
   }, [activeTabBindingKey, recordNameFor, showWelcome, tabGroups]);
+  // Home and a window with no project are titled by the app alone. The main
+  // process leaves a title it didn't set alone (`setWindowTitle`), so a late
+  // project event can't put the folder's name back over this one.
   useEffect(() => {
-    if (frontTabName) document.title = `${frontTabName} - ${BRAND.NAME}`;
+    document.title = frontTabName ? `${frontTabName} - ${BRAND.NAME}` : BRAND.NAME;
   }, [activeTabBindingKey, frontTabName]);
 
   useEffect(() => {
@@ -2477,8 +2481,15 @@ export function TopBar({
         && !repoCopyMayRemain(repoKey, { recents: freshRecents, snapshot: remoteSnapshotRef.current }, removed);
       if (clearRecord) {
         const removeSetting = window.ade.accountSettings?.remove;
-        for (const key of [PROJECT_RECORD_NAME_KEY, PROJECT_RECORD_ICON_KEY]) {
-          void removeSetting?.({ scope: recordScope, key }).catch(() => undefined);
+        void removeSetting?.({ scope: recordScope, key: PROJECT_RECORD_ICON_KEY }).catch(() => undefined);
+        // The name is read from every address this computer proved for the
+        // repository, so it is deleted under each of them.
+        // The hosted web client has no such call: there only the folder's own address.
+        const forgetName = window.ade.project?.setDisplayName;
+        if (isAdeAvailable(forgetName)) {
+          void forgetName({ name: "", scope: recordScope, forget: true }).catch(() => undefined);
+        } else {
+          void removeSetting?.({ scope: recordScope, key: PROJECT_RECORD_NAME_KEY }).catch(() => undefined);
         }
       }
 

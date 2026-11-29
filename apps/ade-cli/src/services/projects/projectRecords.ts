@@ -88,12 +88,20 @@ export function createMachineProjectRecords(args: {
   const migrationAttempts = new Map<string, number>();
   let snapshot: { at: number; rows: Map<string, unknown> } | null = null;
   const scopeOf = (project: ProjectRecordTarget): string | null => projectRecordScope(project.gitOriginUrl ?? null);
+  /** Keys by own address, kept a second like the snapshot: a project list asks for each project's. */
+  const keysMemo = new Map<string, { at: number; keys: Pick<RepositoryKeys, "write" | "read"> }>();
   /** Where the name is written, and read (the first key holding a value decides). */
   const nameKeysOf = (project: ProjectRecordTarget): Pick<RepositoryKeys, "write" | "read"> | null => {
     const own = scopeOf(project);
     if (!own) return null;
+    if (!args.repositoryKeys) return { write: own, read: [own] };
+    const memo = keysMemo.get(own);
+    if (memo && now() - memo.at <= SNAPSHOT_MS) return memo.keys;
     try {
-      return args.repositoryKeys?.(own) ?? { write: own, read: [own] };
+      const keys = args.repositoryKeys(own);
+      if (keysMemo.size >= MIGRATION_MEMO_MAX) keysMemo.clear();
+      keysMemo.set(own, { at: now(), keys });
+      return keys;
     } catch (error) {
       args.logger.warn("project.record_keys_failed", { error: error instanceof Error ? error.message : String(error) });
       return { write: own, read: [own] };
@@ -238,10 +246,20 @@ export function createMachineProjectRecords(args: {
       return keys ? write(project, keys.write, PROJECT_RECORD_NAME_KEY, value) : false;
     },
 
-    /** Clears the shared name: every machine shows its folder's name again. False as for `writeName`. */
+    /**
+     * Clears the shared name: every machine shows its folder's name again.
+     * "No name" goes under every address this computer proved, so a machine
+     * that reads only an older one doesn't keep its old name. False as for
+     * `writeName` (any address not stored).
+     */
     clearName(project: ProjectRecordTarget): boolean {
       const keys = nameKeysOf(project);
-      return keys ? write(project, keys.write, PROJECT_RECORD_NAME_KEY, PROJECT_RECORD_NO_NAME) : false;
+      if (!keys) return false;
+      let stored = true;
+      for (const scope of new Set([keys.write, ...keys.read])) {
+        if (!write(project, scope, PROJECT_RECORD_NAME_KEY, PROJECT_RECORD_NO_NAME)) stored = false;
+      }
+      return stored;
     },
 
     /** Stores the icon a user just chose here. False when it was not stored (logged). */

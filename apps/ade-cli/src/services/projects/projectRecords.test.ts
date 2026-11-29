@@ -3,7 +3,8 @@ import os from "node:os";
 import path from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import type { AccountProjectView } from "../../../../desktop/src/shared/accountProject";
-import { PROJECT_RECORD_NAME_KEY, projectRecordNameValue } from "../../../../desktop/src/shared/projectRecord";
+import { PROJECT_RECORD_NAME_KEY, PROJECT_RECORD_NO_NAME, projectRecordNameValue } from "../../../../desktop/src/shared/projectRecord";
+import { createDesktopProjectNames } from "../../../../desktop/src/main/services/projects/desktopProjectNames";
 import { repositoryKeys } from "../../../../desktop/src/shared/repositoryAliases";
 import { createMachineProjectRecords, type ProjectRecordAccountStore } from "./projectRecords";
 
@@ -92,5 +93,79 @@ describe("project record names across a repository's addresses", () => {
     expect(names.clearName(oldCopy())).toBe(true);
     expect(names.name(oldCopy())).toBeNull();
     expect(names.name({ rootPath: root, gitOriginUrl: "https://github.com/acme/renamed.git" })).toBeNull();
+    // A computer that proved only the old address reads that one: it holds "no name" too.
+    expect(store.get(OLD, PROJECT_RECORD_NAME_KEY)).toEqual(PROJECT_RECORD_NO_NAME);
+  });
+});
+
+/**
+ * The desktop's names (`project.readDisplayNames` / `project.setDisplayName`):
+ * a name this computer kept while the account couldn't take it, and clearing
+ * or forgetting a name under every address this computer proved.
+ */
+describe("desktop project names", () => {
+  const copy = { rootPath: "/projects/acme", gitOriginUrl: "https://github.com/acme/project.git" };
+  const setup = (rows: Record<string, unknown>, options: { signedIn?: boolean } = {}) => {
+    const store = accountStore(rows);
+    const local = new Map<string, string>();
+    const names = createDesktopProjectNames({
+      accountSettings: {
+        get: async (scope, key) => ({ ok: true, value: store.get(scope, key) }),
+        set: async (scope, key, value) => {
+          store.set(scope, key, value);
+          return { ok: true, value: null };
+        },
+        remove: async (scope, key) => {
+          store.rows.delete(`${scope}\u0000${key}`);
+          return { ok: true, value: null };
+        },
+      },
+      readOriginUrl: () => copy.gitOriginUrl,
+      accountUserId: () => (options.signedIn === false ? null : "user_1"),
+      repositoryKeys: (own) => repositoryKeys(own, [renamed], { lookups, now: NOW, freshProofMs: 60_000 }),
+      localNames: {
+        getMany: (rootPaths) => new Map(rootPaths.map((rootPath) => [rootPath, local.get(rootPath) ?? null])),
+        set: (rootPath, name) => {
+          if (name) local.set(rootPath, name);
+          else local.delete(rootPath);
+          return true;
+        },
+      },
+      logger: { warn: () => {} },
+    });
+    return { store, local, names };
+  };
+
+  it("keeps a name here while signed out, then hands it to the account", async () => {
+    const { names } = setup({}, { signedIn: false });
+
+    await expect(names.set({ name: "Acme here", rootPath: copy.rootPath })).resolves.toMatchObject({ saved: "this-computer", name: "Acme here" });
+    // A repository's copy answers for its folder too: the window shows this while the account has no name.
+    await expect(names.read({ scopes: [OLD], roots: [copy.rootPath] })).resolves.toEqual({ byScope: {}, byRoot: { [copy.rootPath]: "Acme here" } });
+
+    const signedIn = setup({});
+    // A hand-edited entry can't reorder or hide text in a tab or a title.
+    signedIn.local.set(copy.rootPath, "Acme‮ here\u0085");
+    await expect(signedIn.names.read({ scopes: [], roots: [copy.rootPath] })).resolves.toEqual({ byScope: {}, byRoot: { [copy.rootPath]: "Acme here" } });
+    await expect(signedIn.names.set({ name: "Acme", rootPath: copy.rootPath })).resolves.toMatchObject({ saved: "account", name: "Acme" });
+    // The account holds it now; this computer's old name can't come back.
+    await expect(signedIn.names.read({ scopes: [OLD], roots: [copy.rootPath] })).resolves.toEqual({ byScope: { [OLD]: "Acme" }, byRoot: {} });
+    expect(signedIn.local.has(copy.rootPath)).toBe(false);
+  });
+
+  it("clears under every proved address, and forgets them all, never the one the list alone names", async () => {
+    const theirs = projectRecordNameValue("Someone else's");
+    const { store, names } = setup({ [NEW]: projectRecordNameValue("Acme app"), [OLD]: projectRecordNameValue("Before the rename"), [TAKEN]: theirs });
+
+    await expect(names.set({ name: "", rootPath: copy.rootPath })).resolves.toMatchObject({ saved: "account", name: null });
+    expect(store.get(NEW, PROJECT_RECORD_NAME_KEY)).toEqual(PROJECT_RECORD_NO_NAME);
+    expect(store.get(OLD, PROJECT_RECORD_NAME_KEY)).toEqual(PROJECT_RECORD_NO_NAME);
+
+    await names.set({ name: "Acme app", rootPath: copy.rootPath });
+    // "Remove from all my machines": only the record scope is known there.
+    await expect(names.set({ name: "", scope: OLD, forget: true })).resolves.toMatchObject({ saved: "account", name: null });
+    expect(store.get(NEW, PROJECT_RECORD_NAME_KEY)).toBeUndefined();
+    expect(store.get(OLD, PROJECT_RECORD_NAME_KEY)).toBeUndefined();
+    expect(store.get(TAKEN, PROJECT_RECORD_NAME_KEY)).toEqual(theirs);
   });
 });

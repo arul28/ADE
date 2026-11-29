@@ -27,10 +27,11 @@ export function ProjectNameSection() {
   const origin = pin?.gitOriginUrl ?? null;
   const scope = projectRecordScope(origin);
   const scopes = useMemo(() => (scope ? [scope] : []), [scope]);
-  const roots = useMemo(() => (root && !remote && !scope ? [root] : []), [remote, root, scope]);
+  // This computer's own name too: it shows while the account has none.
+  const roots = useMemo(() => (root && !remote ? [root] : []), [remote, root]);
   const names = useProjectRecords(scopes, null, roots);
   const folderName = root ? folderNameOf(root) : "";
-  const current = (scope ? names.byScope.get(scope) : root ? names.byRoot.get(root) : undefined) ?? "";
+  const current = (scope ? names.byScope.get(scope) : undefined) ?? (root && !remote ? names.byRoot.get(root) : undefined) ?? "";
   const [draft, setDraft] = useState(current);
   const [saving, setSaving] = useState(false);
 

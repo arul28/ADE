@@ -533,8 +533,8 @@ export function homeRowRecordScope(row: Pick<HomeProjectRow, "rp">): string | nu
 
 /**
  * The list with each row named as its project tab is: the account's display
- * name for a repository, this computer's own name for a folder with no
- * repository, else the row's own name.
+ * name for a repository, else this computer's own name for its folder here,
+ * else the row's own name.
  */
 export function withHomeDisplayNames(
   list: HomeProjectList,
@@ -543,9 +543,8 @@ export function withHomeDisplayNames(
   if (names.byScope.size === 0 && names.byRoot.size === 0) return list;
   const named = (row: HomeProjectRow): HomeProjectRow => {
     const scope = homeRowRecordScope(row);
-    const name = scope
-      ? names.byScope.get(scope)
-      : row.rp.kind !== "remote" ? names.byRoot.get(row.rp.rootPath) : undefined;
+    const name = (scope ? names.byScope.get(scope) : undefined)
+      ?? (row.rp.kind !== "remote" ? names.byRoot.get(row.rp.rootPath) : undefined);
     if (!name || name === row.group.displayName) return row;
     return { ...row, group: { ...row.group, displayName: name }, rp: { ...row.rp, displayName: name } };
   };

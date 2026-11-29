@@ -306,12 +306,13 @@ export function ProjectWelcomePage() {
     remoteSnapshot,
     pendingForgetKeys,
   });
-  // Each row named as its project tab is (the account's display name).
+  // Each row named as its project tab is (the account's display name, else
+  // this computer's own name for its folder here).
   const { recordScopes: homeRecordScopes, localRoots: homeLocalRoots } = useMemo(() => {
     const rows = [...listedHomeRows.accountRows, ...listedHomeRows.hiddenRows, ...listedHomeRows.localGroups.flatMap((group) => group.rows)];
     return {
       recordScopes: rows.flatMap((row) => homeRowRecordScope(row) ?? []),
-      localRoots: rows.flatMap((row) => (!homeRowRecordScope(row) && row.rp.kind !== "remote" ? [row.rp.rootPath] : [])),
+      localRoots: rows.flatMap((row) => (row.rp.kind !== "remote" && row.rp.rootPath ? [row.rp.rootPath] : [])),
     };
   }, [listedHomeRows]);
   const homeRecordNames = useProjectRecords(homeRecordScopes, null, homeLocalRoots);
