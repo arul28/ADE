@@ -3912,7 +3912,8 @@ describe("ADE Cloud server launcher", () => {
       at(15);
       await sweep();
       expect(deletes()).toBe(1);
-      expect(computer(harness, MADE)).toMatchObject({ deleted_at: null, mac_delete_after_save_at: null, awake_since: clock, free_wake_until: null });
+      // Stopped at the cancel: the person's again, and it meters from its next wake.
+      expect(computer(harness, MADE)).toMatchObject({ deleted_at: null, mac_delete_after_save_at: null, status: "stopped", awake_since: null, free_wake_until: null });
       expect((await harness.send(OWNER, "GET", `/cloud/instances/${MADE}`)).status).toBe(200);
       at(17);
       await sweep();
@@ -9114,6 +9115,8 @@ describe("Pricing v3's ad price", () => {
         return nomac(input, init);
       });
       seedMac();
+      // A launch's Mac carries its launch's id, as its create made it (`createMac`'s `ade_request_id`).
+      harness.exec("update cloud_computers set request_id = ? where instance_id = ?", launch, MAC);
       harness.insert("cloud_launches", {
         launch_id: launch, user_id: OWNER, state: "waiting_for_sign_in", kind: "chat", instance_id: MAC, join_used_at: t0, join_salt: "salt",
         created_at: t0, updated_at: t0, expires_at: t0 + DAY,
