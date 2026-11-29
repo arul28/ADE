@@ -478,7 +478,10 @@ describe("a project's secrets across its repository's addresses", () => {
     expect(await onComputer(onLaptop, () => renamedCheckout.valuesForProcessFresh())).toEqual({ DEPLOY_TOKEN: "rotated" });
 
     // The laptop says a name sits under an address it can't confirm, never silently leaving it out.
-    expect((await onComputer(onLaptop, () => renamedCheckout.listFresh())).note).toMatch(/INJECTED.*acme\/project/);
+    // A count, never the other repository's secret names.
+    const laptopNote = (await onComputer(onLaptop, () => renamedCheckout.listFresh())).note;
+    expect(laptopNote).toMatch(/1 secret is saved under acme\/project/);
+    expect(laptopNote).not.toMatch(/INJECTED/);
     await expect(onComputer(onLaptop, () => renamedCheckout.getFresh({ name: "INJECTED" }))).rejects.toThrow(/acme\/project/);
 
     // (c) A delete on the laptop leaves the new repository's rows alone, and says a copy was left.

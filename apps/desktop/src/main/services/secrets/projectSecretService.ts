@@ -181,11 +181,14 @@ function notFound(name: string, why: string | null = null): Error {
 /**
  * Why names the result lacks may still exist: saved under an earlier address
  * of the repository that this computer has not proved (`RepositoryKeys.unproven`).
+ * A count, never the names: that address may belong to another repository now,
+ * and its secret names are not this checkout's to read.
  */
 function unconfirmedNote(names: readonly string[], addresses: readonly string[]): string | null {
   if (!names.length) return null;
   const where = addresses.map((address) => address.replace(/^repo:[^/]+\//, "")).join(", ");
-  return `${names.join(", ")} ${names.length === 1 ? "is" : "are"} saved under ${where}, an earlier name of this repository `
+  const count = names.length === 1 ? "1 secret is" : `${names.length} secrets are`;
+  return `${count} saved under ${where}, an earlier name of this repository `
     + `that ${BRAND.NAME} can't confirm from this computer is still this repository, so ${names.length === 1 ? "it isn't" : "they aren't"} included.`;
 }
 
