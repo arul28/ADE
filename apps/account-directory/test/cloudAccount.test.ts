@@ -818,7 +818,8 @@ describe("ADE Cloud account", () => {
       expect(stripeReads()).toBe(1);
     }],
     ["a past-due account whose paid invoice never came gets its plan back on Stripe's period", async () => {
-      overduePeriod(paidRenewal, { stripe_status: "past_due" });
+      // Past due, it is on a free period that ends weeks away.
+      overduePeriod(paidRenewal, { stripe_status: "past_due", period_start: NOW - DAY, period_end: NOW + 20 * DAY });
       await backstop();
       expect(plan()).toEqual(expect.objectContaining({ plan: "paid", stripe_status: "active", used_milli: 0, period_start: NEXT_PERIOD_S * 1000 }));
     }],

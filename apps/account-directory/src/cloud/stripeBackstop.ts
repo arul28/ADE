@@ -29,7 +29,8 @@ import { hasAccountTest, logCloud, reportCloudFailure, type AccountRow, type Clo
  *   plan, a later one meets the webhook's duplicate rule. With none live, the
  *   newest waiting for its payment is kept as pending.
  * - `period`: a paid plan with a Stripe subscription whose period ended more
- *   than an hour ago, or that is set to end in the next two hours. A renewal
+ *   than an hour ago, that is set to end in the next two hours, or that is
+ *   past due (every six hours: its free period ends weeks away). A renewal
  *   (`invoice.paid`), a cancel, a cancel undone, or a failed or recovered
  *   payment that never came. Read: the subscription with its latest invoice,
  *   plus the period's paid invoices when the latest isn't its renewal. A
@@ -82,6 +83,11 @@ const CLAIM_LEASE_MS = 30 * 60_000;
  * never came is undone here before anything carries the cancel out (`rollPeriodIfDue`).
  */
 const CANCEL_LOOK_AHEAD_MS = 2 * 60 * 60_000;
+/**
+ * A past-due account is on a free period (`planTransition`) whose end is weeks away, so it is looked at this often
+ * instead: a payment that brought it back, whose event never came, gives its plan back within hours.
+ */
+const PAST_DUE_LOOK_MS = 6 * 60 * 60_000;
 /** After a failed read: an hour, doubled for each failure in a row, at most a day. */
 const RETRY_MS = 60 * 60_000;
 const RETRY_MAX_MS = 24 * 60 * 60_000;
@@ -114,7 +120,7 @@ export async function runStripeBackstop(env: CloudEnv, now: number, waitUntil: C
     select a.user_id, 'period' as kind, b.next_check_at, coalesce(b.failures, 0) as failures, a.period_end as since, a.stripe_customer_id as customer, a.stripe_subscription_id as subscription, a.period_start
       from cloud_accounts a left join cloud_stripe_backstop b on b.user_id = a.user_id
      where a.plan = 'paid' and a.stripe_subscription_id is not null and a.deleted_at is null and ${notTesting}
-       and (a.period_end <= ? or (a.cancel_at_period_end = 1 and a.period_end <= ?)) and coalesce(b.next_check_at, 0) <= ?
+       and (a.period_end <= ? or (a.cancel_at_period_end = 1 and a.period_end <= ?) or a.stripe_status = 'past_due') and coalesce(b.next_check_at, 0) <= ?
      order by a.period_end limit ?
   `).bind(now - STRIPE_BACKSTOP_FIRST_LOOK_MS, now + CANCEL_LOOK_AHEAD_MS, now, BACKSTOP_PER_RUN).all<Candidate>()).results ?? [];
   const pending = (await env.DB.prepare(`
@@ -199,7 +205,7 @@ async function inspect(env: CloudEnv, row: Candidate, now: number, waitUntil: Cl
     reportCloudFailure("cloud.stripe_event_missed", { userId: row.user_id, kind: row.kind, fields: Object.keys(changed).join(",") });
   }
   // Looked at again later, less often the longer ago it started; out of scope once it holds.
-  await release(env, row.user_id, now + Math.max(RETRY_MS, now - row.since));
+  await release(env, row.user_id, now + (after?.stripe_status === "past_due" ? PAST_DUE_LOOK_MS : Math.max(RETRY_MS, now - row.since)));
 }
 
 const storedAccount = (env: CloudEnv, userId: string): Promise<AccountRow | null> =>
