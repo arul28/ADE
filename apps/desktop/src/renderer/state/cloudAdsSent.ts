@@ -2,6 +2,7 @@ import type { OpenProjectBinding } from "../../shared/types";
 import { adeCloudLaneForBinding } from "./adeCloudLaneIndex";
 import { cloudAccountNow, cloudAccountPhonePricedNow } from "./cloudAccountStore";
 import { cloudPhoneHeldBy } from "./cloudPhoneLive";
+import { noteChatCardAnchor, notePersonActive } from "./sponsoredPresence";
 
 /** Where a person's message counts as Pricing v3's proof: the chat, its cloud computer, the iPhone it holds. */
 export type CloudAdsProofTarget = { sessionId: string | null; instanceId: string | null; phoneId: string | null };
@@ -16,6 +17,13 @@ export type CloudAdsProofTarget = { sessionId: string | null; instanceId: string
  * fails the send.
  */
 export function noteCloudAdsSent(target: CloudAdsProofTarget, sessionId: string, messageId: string | null): void {
+  // A send is a person at this window, and it starts the chat's timed card's minutes again (`sponsoredPresence.ts`).
+  // Only while the account read names a timed or routed rule: otherwise no input listener is ever installed.
+  const cardRules = cloudAccountNow()?.sponsoredCards;
+  if (target.sessionId === sessionId && (cardRules?.timed || cardRules?.routed)) {
+    notePersonActive();
+    noteChatCardAnchor(sessionId);
+  }
   // No id of the send: nothing a wake's proof or a repeat could match, so no proof.
   if (!messageId || target.sessionId !== sessionId || (!target.instanceId && !target.phoneId)) return;
   if (!cloudAccountNow()?.pricing) return;

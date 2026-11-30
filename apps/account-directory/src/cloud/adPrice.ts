@@ -16,7 +16,7 @@ import {
   type CloudPricingState,
 } from "./contract";
 import { PLATFORM_URL, adsCountryHas, type GravityEnv } from "./gravity";
-import { CREDIT_SCALE, EXTRA_HOUR_MICROS, MAC_MILLI_PER_MINUTE, SMALL_NO_CARDS_RATE_MILLI, SMALL_SHAPE, adRateMilli, cloudSizeFor, isMeteredStatus, utcDay, v3FullRateMilli, type V3CatalogTerms, type V3Rate } from "./plans";
+import { CREDIT_SCALE, EXTRA_HOUR_MICROS, MAC_MILLI_PER_MINUTE, SMALL_NO_CARDS_RATE_MILLI, SMALL_SHAPE, adRateMilli, cloudSizeFor, isMeteredStatus, METERED_STATUS_SQL, utcDay, v3FullRateMilli, type V3CatalogTerms, type V3Rate } from "./plans";
 import { macMode } from "./macSwitch";
 import { readCloudSettings, settingChangedAt, type CloudSettings } from "./settings";
 import { readConsent, sponsoredRequester, startsOnFor, yesHolds, type ConsentRow, type SponsoredRequester } from "./sponsoredConsent";
@@ -759,6 +759,17 @@ const MARKER_PREFIXES = [REFUSED_PREFIX, ASK_PREFIX, RELEASED_PREFIX, METER_PREF
 const MARKER_LIST = MARKER_PREFIXES.map((prefix) => `'${prefix}'`).join(", ");
 /** SQL: the row (`table`: its alias's prefix) is no marker (`MARKER_PREFIXES`). */
 export const notMarkerSql = (table = ""): string => `substr(${table}turn_id, 1, 4) not in (${MARKER_LIST})`;
+/**
+ * Every prefix of a turn id this server writes itself in `cloud_ad_proofs`
+ * (a person's message's rows and the markers): a client's turn id that starts
+ * with one, in any letter case, is refused on every ask (`gravity.ts`), so a
+ * reply's proof is never read as a mark or a message's row.
+ */
+const ROW_PREFIXES = [SAVED_PREFIX, "new:", COVERED_PREFIX, ...MARKER_PREFIXES] as const;
+export const isServerRowId = (turnId: string): boolean => {
+  const lower = turnId.toLowerCase();
+  return ROW_PREFIXES.some((prefix) => lower.startsWith(prefix));
+};
 /** Every turn id one person's message may be counted under: a saved chat's, an unsaved chat's, a covered message's. */
 export const messageTurnIds = (messageId: string): [string, string, string] => [`${SAVED_PREFIX}${messageId}`, `new:${messageId}`, `${COVERED_PREFIX}${messageId}`];
 /** A row that holds a window and covers the next message: a reply's proof, or a message's counted proof that isn't a covered one. */
@@ -812,10 +823,17 @@ export async function proofDayFull(env: GravityEnv, userId: string, now: number)
 
 type TargetColumn = "instance_id" | "phone_id";
 
-/** The newest card request (kind `reply`: a reply's proof or a send's mark) on computer `id`, or on any of the account's phone sessions; 0 with none. */
+/**
+ * A routed card's proof (`sponsoredCards.ts`, its key `routed:<ms>`, matched case-exactly): one window for its
+ * lane's computer and nothing more. Nobody looked at that lane, so it is no card request there: it backs no
+ * message and clears no opening.
+ */
+const NOT_ROUTED = "substr(turn_id, 1, 7) <> 'routed:'";
+
+/** The newest card request (kind `reply`: a reply's proof, a timed card's, or a send's mark; never a routed card's) on computer `id`, or on any of the account's phone sessions; 0 with none. */
 const lastCardSql = (userId: string, column: TargetColumn, id: string | null): Sql => (column === "instance_id"
-  ? { sql: "coalesce((select max(at) from cloud_ad_proofs where user_id = ? and kind = 'reply' and instance_id = ?), 0)", binds: [userId, id] }
-  : { sql: "coalesce((select max(at) from cloud_ad_proofs where user_id = ? and kind = 'reply' and phone_id is not null), 0)", binds: [userId] });
+  ? { sql: `coalesce((select max(at) from cloud_ad_proofs where user_id = ? and kind = 'reply' and instance_id = ? and ${NOT_ROUTED}), 0)`, binds: [userId, id] }
+  : { sql: `coalesce((select max(at) from cloud_ad_proofs where user_id = ? and kind = 'reply' and phone_id is not null and ${NOT_ROUTED}), 0)`, binds: [userId] });
 
 /** Rule 1: a card request on this target in the last `CARD_BACKS_MS`. */
 function backedSql(userId: string, column: TargetColumn, id: string, now: number): Sql {
@@ -854,7 +872,7 @@ function accountOpeningTimesSql(userId: string, now: number): Sql {
   const first = "case when json_valid(m.ad_first_proof) then json_extract(m.ad_first_proof, '$[1]') end";
   return {
     sql: `select r.at as at from cloud_ad_proofs r
-        left join (select instance_id as target, max(at) as card_at from cloud_ad_proofs where user_id = ? and kind = 'reply' and instance_id is not null group by instance_id) c
+        left join (select instance_id as target, max(at) as card_at from cloud_ad_proofs where user_id = ? and kind = 'reply' and instance_id is not null and ${NOT_ROUTED} group by instance_id) c
           on c.target = r.instance_id
         where r.user_id = ? and ${openingRow("r.")} and r.at > ?
           and ((r.instance_id is not null and r.at > coalesce(c.card_at, 0) + ?) or (r.phone_id is not null and r.at > ${phone.sql} + ?))
@@ -1032,18 +1050,29 @@ async function keepRefusedMessage(env: GravityEnv, userId: string, row: { chatId
  * Answers the row, or null when none was written (the day, or the same proof
  * written first by another request).
  */
+/** A card's proof that needs its computer at its write: `kept` (not deleted) or `awake` (and awake). */
+export type LiveComputer = "kept" | "awake";
+
 async function insertProofRow(
   env: GravityEnv,
   userId: string,
-  row: { chatId: string; turnId: string; kind: "reply" | "sent"; at: number; targetAt: number; unless: Sql } & ProofTargets,
+  row: { chatId: string; turnId: string; kind: "reply" | "sent"; at: number; targetAt: number; unless: Sql; liveComputer?: LiveComputer } & ProofTargets,
 ): Promise<WrittenProof | null> {
   const day = underProofDaySql(userId, row.at);
+  // `liveComputer`, read in the insert itself, so a delete (or a sleep) that lands after the card was found owed
+  // leaves no proof: `kept`, its computer is still the account's and not deleted; `awake`, and awake too.
+  const live: Sql = row.liveComputer && row.instanceId
+    ? {
+      sql: ` and exists (select 1 from cloud_computers where instance_id = ? and user_id = ? and deleted_at is null${row.liveComputer === "awake" ? ` and awake_since is not null and ${METERED_STATUS_SQL}` : ""})`,
+      binds: [row.instanceId, userId],
+    }
+    : { sql: "", binds: [] };
   const written = await env.DB.prepare(`
     insert into cloud_ad_proofs (user_id, chat_id, turn_id, kind, instance_id, phone_id, at, target_at)
-    select ?, ?, ?, ?, ?, ?, ?, ? where not exists (select 1 from cloud_ad_proofs where user_id = ? and ${row.unless.sql}) and ${day.sql}
+    select ?, ?, ?, ?, ?, ?, ?, ? where not exists (select 1 from cloud_ad_proofs where user_id = ? and ${row.unless.sql}) and ${day.sql}${live.sql}
     on conflict (user_id, chat_id, turn_id) do nothing
     returning ${WRITTEN_COLUMNS}
-  `).bind(userId, row.chatId, row.turnId, row.kind, row.instanceId, row.phoneId, row.at, row.targetAt, userId, ...row.unless.binds, ...day.binds)
+  `).bind(userId, row.chatId, row.turnId, row.kind, row.instanceId, row.phoneId, row.at, row.targetAt, userId, ...row.unless.binds, ...day.binds, ...live.binds)
     .first<WrittenRow>();
   return written ? writtenProof(written) : null;
 }
@@ -1115,7 +1144,7 @@ export type ProofAnswer = CloudAdProofAnswer & { noRoom?: true };
 export async function countAdProof(
   env: GravityEnv,
   account: AccountRow,
-  proof: { chatId: string; turnId: string; kind: "reply" | "sent"; freeModel: boolean; targetAt?: number; cardAt?: number; messageId?: string; message?: { unsaved: boolean } } & ProofTargets,
+  proof: { chatId: string; turnId: string; kind: "reply" | "sent"; freeModel: boolean; targetAt?: number; cardAt?: number; messageId?: string; message?: { unsaved: boolean }; liveComputer?: LiveComputer } & ProofTargets,
   now: number,
 ): Promise<ProofAnswer> {
   const keys = targetKeys(proof);
@@ -1170,7 +1199,7 @@ export async function countAdProof(
     logCloud("cloud.ad_price.proof_not_counted", { userId, kind: proof.kind, message: true, noRoom: false });
     return { counted: false, reason: "not_cloud" };
   }
-  const written = await insertProofRow(env, userId, { chatId: proof.chatId, turnId: proof.turnId, kind: proof.kind, at: proof.cardAt ?? now, targetAt, unless: same(), instanceId: proof.instanceId, phoneId: proof.phoneId });
+  const written = await insertProofRow(env, userId, { chatId: proof.chatId, turnId: proof.turnId, kind: proof.kind, at: proof.cardAt ?? now, targetAt, unless: same(), instanceId: proof.instanceId, phoneId: proof.phoneId, liveComputer: proof.liveComputer });
   if (written) {
     await settleProof(env, userId, settled, [written], now);
     return done();
@@ -1555,6 +1584,26 @@ export async function noteOutsideAgentWork(env: GravityEnv, computer: Pick<Compu
   } catch (error) {
     reportCloudFailure("cloud.ad_price.outside_failed", { message: error instanceof Error ? error.message : "unknown" });
   }
+}
+
+/**
+ * Routed cards (`sponsoredCards.ts`): for each of these computers of the
+ * account, its price now (as the account read shows it, the brain's work while
+ * it is awake included), when its ad time ends (null: it has none), and
+ * whether it has two prices at all. Reads only; moves nothing.
+ */
+export async function adTimesOf(env: GravityEnv, account: AccountRow, computers: readonly ComputerRow[], now: number): Promise<Array<{ computer: ComputerRow; decision: PriceDecision; until: number | null; twoPrices: boolean }>> {
+  if (computers.length === 0) return [];
+  const { ctx } = await adContextFor(env, account);
+  if (!ctx.v3) return [];
+  const targets = await targetsOf(env, computers.map((computer) => computer.instance_id));
+  return computers.map((computer) => {
+    const rates = computerRatesMilli(computer, ctx);
+    const smallLook = isChargedSmall(rates);
+    const target = withStoredFirstProof(targets.get(computer.instance_id) ?? null, computer);
+    const awake = computer.awake_since != null && isMeteredStatus(computer.status) ? computer.awake_since : null;
+    return { computer, decision: decidePrice(target, ctx, awake, now, { smallLook }), until: adWindow(target, ctx, smallLook).until, twoPrices: rates.fullMilli !== rates.adMilli };
+  });
 }
 
 /** One computer on the price it has now, after its brain, an outside agent or a resize changed what decides it. */

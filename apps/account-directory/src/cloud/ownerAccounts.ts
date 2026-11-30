@@ -14,6 +14,7 @@ import { enforcePhoneAllowance, periodPhones, phoneAccess, phoneCreditsFor, phon
 import { CLOUD_PLANS, CREDIT_SCALE, isPaidPlanId } from "./plans";
 import {
   CLOUD_SETTINGS,
+  heldUnder,
   isCloudSettingKey,
   isCloudSettingValue,
   ownerLogStatement,
@@ -474,6 +475,8 @@ export async function handleOwnerSettings(env: GravityEnv, body: Record<string, 
   const settings = await readCloudSettings(env);
   const switches = await gravitySwitches(env, settings);
   const inference = await inferenceSwitch(env, settings);
+  // Timed and routed cards' one ceiling (`sponsoredCards.ts`).
+  const cardsCeiling = env.GRAVITY_CARDS?.trim().toLowerCase() || "off";
   return json({
     ok: true,
     settings,
@@ -484,8 +487,14 @@ export async function handleOwnerSettings(env: GravityEnv, body: Record<string, 
       gravity_inference: env.GRAVITY_INFERENCE_KEY?.trim() && env.GRAVITY_API_KEY?.trim() ? env.GRAVITY_INFERENCE?.trim() || "off" : "off (no key)",
       pricing_v3: env.PRICING_V3?.trim() || "off",
       mac_computers: env.MAC_COMPUTERS?.trim() || "off",
+      gravity_timed_cards: cardsCeiling,
+      gravity_routed_cards: cardsCeiling,
     },
-    inForce: { ...settings, gravity_ads: switches.mode, gravity_live: switches.live ? "on" : "off", gravity_inference: inference.mode, pricing_v3: await pricingV3Mode(env, settings), mac_computers: await macMode(env, settings) },
+    inForce: {
+      ...settings, gravity_ads: switches.mode, gravity_live: switches.live ? "on" : "off", gravity_inference: inference.mode, pricing_v3: await pricingV3Mode(env, settings), mac_computers: await macMode(env, settings),
+      gravity_timed_cards: heldUnder("gravity_timed_cards", settings.gravity_timed_cards, isCloudSettingValue("gravity_timed_cards", cardsCeiling) ? cardsCeiling : "off"),
+      gravity_routed_cards: heldUnder("gravity_routed_cards", settings.gravity_routed_cards, isCloudSettingValue("gravity_routed_cards", cardsCeiling) ? cardsCeiling : "off"),
+    },
   });
 }
 

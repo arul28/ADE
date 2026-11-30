@@ -148,7 +148,7 @@ export async function sponsoredReportLines(env: GravityEnv, day: string, freeCos
   const n = (kind: string) => counts.get(kind) ?? 0;
   const lines = [
     `Sponsored (${mode}${live ? ", live" : ", test ads"}): ${n("ad_request")} ad requests, ${n("ad_fill")} filled; `
-    + `${n("ad_retry") > 0 ? `${n("ad_retry")} second requests after a send's no card, ${n("ad_retry_fill")} filled; ` : ""}${n("index_request")} Index searches, ${n("index_pick")} picks.`,
+    + `${n("ad_retry") > 0 ? `${n("ad_retry")} second requests after a send's no card, ${n("ad_retry_fill")} filled; ` : ""}${n("card_request") + n("routed_request") > 0 ? `${n("card_request")} timed and ${n("routed_request")} routed card requests, ${n("card_fill")} filled, ${n("card_hide")} hidden; ` : ""}${n("index_request")} Index searches, ${n("index_pick")} picks.`,
   ];
   const byFormat = SPLIT_ARMS.filter((format) => n(`ad_request:${format}`) + n(`ad_fill:${format}`) + n(`ad_hide:${format}`) > 0)
     .map((format) => `${FORMAT_WORDS[format]} ${n(`ad_request:${format}`)} asked, ${n(`ad_fill:${format}`)} filled, ${n(`ad_hide:${format}`)} hidden`);

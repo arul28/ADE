@@ -1,5 +1,7 @@
 import { PHONE_CREDIT_MILLI_PER_MINUTE, liveUsedWithPhones } from "./credits";
 import { sponsoredAccountState } from "./gravity";
+import { cardRulesAccountState } from "./sponsoredCards";
+import { readCloudSettings } from "./settings";
 import { freeModelsAccountState } from "./freeModels";
 import { smallUsesNoHours, smallUsesNoHoursToday } from "./sponsoredSmall";
 import { pricingAccountState } from "./adPrice";
@@ -107,7 +109,9 @@ export async function buildAccountState(env: CloudEnv, userId: string, now: numb
   const who = sponsoredRequester(request ?? null);
   // Read before Pricing v3's state below: an older app (no `X-ADE-Pricing: 3`) gets today's Free rule.
   const knowsV3 = request ? knowsPricingV3(request) : false;
-  const sponsoredRead = await sponsoredAccountState(env, account, who, now, { legacy: !knowsV3 }).catch((error: unknown) => {
+  // One read of the settings for the sponsored state and the card rules below (no new read on main's path).
+  const settings = await readCloudSettings(env).catch(() => undefined);
+  const sponsoredRead = await sponsoredAccountState(env, account, who, now, { legacy: !knowsV3, settings }).catch((error: unknown) => {
     reportCloudFailure("cloud.sponsored.state_failed", { userId, message: error instanceof Error ? error.message : "unknown" });
     return undefined;
   });
@@ -123,19 +127,36 @@ export async function buildAccountState(env: CloudEnv, userId: string, now: numb
   // account, and `sponsored` only on Free, by today's Free rule: it keeps its ads there (its card requests are
   // proofs, and keep Small as free as today), and never shows an ad on a paid plan. The catalog's numbers are real.
   const sponsored = pricing && !knowsV3 && shownPlan !== "free" ? undefined : sponsoredRead;
-  // ADE Free Models (`freeModels.ts`), any plan: left out while their switch doesn't reach the account or a key is missing.
-  const freeModels = await freeModelsAccountState(env, account, who, now).catch((error: unknown) => {
-    reportCloudFailure("cloud.free_models.state_failed", { userId, message: error instanceof Error ? error.message : "unknown" });
-    return undefined;
-  });
-  const macShown = await macReaches(env, userId).catch((error: unknown) => {
-    reportCloudFailure("cloud.mac_switch_read_failed", { message: error instanceof Error ? error.message : "unknown" });
-    return false;
-  });
+  // Three independent reads at once. ADE Free Models (`freeModels.ts`), any plan: left out while their switch
+  // doesn't reach the account or a key is missing. Timed and routed cards (`sponsoredCards.ts`): left out while
+  // neither setting reaches the account. Routed cards only with the ad price, read by an app that knows it, and
+  // sponsored cards on (`handleRoutedAd` refuses them otherwise): only then are their chats read.
+  const routedAllowed = Boolean(pricing && knowsV3 && sponsored?.ads);
+  const [freeModels, cardRules, macShown] = await Promise.all([
+    freeModelsAccountState(env, account, who, now).catch((error: unknown) => {
+      reportCloudFailure("cloud.free_models.state_failed", { userId, message: error instanceof Error ? error.message : "unknown" });
+      return undefined;
+    }),
+    cardRulesAccountState(env, userId, { timed: true, routed: routedAllowed }, settings).catch((error: unknown) => {
+      reportCloudFailure("cloud.sponsored.card_rules_failed", { message: error instanceof Error ? error.message : "unknown" });
+      return undefined;
+    }),
+    macReaches(env, userId, settings).catch((error: unknown) => {
+      reportCloudFailure("cloud.mac_switch_read_failed", { message: error instanceof Error ? error.message : "unknown" });
+      return false;
+    }),
+  ]);
+  // Timed cards only under Pricing v3, read by an app that knows it (`handleAd` refuses them otherwise), where the
+  // account gets sponsored cards or DAEX Free Models.
+  const timedAllowed = Boolean(pricing && knowsV3 && (sponsored || freeModels));
+  const sponsoredCards = !cardRules ? undefined
+    : timedAllowed ? cardRules
+    : cardRules.routed ? { activeMinutes: cardRules.activeMinutes, routed: cardRules.routed } : undefined;
   return {
     ...(pricing && knowsV3 ? { pricing } : {}),
     ...(sponsored ? { sponsored } : {}),
     ...(freeModels ? { freeModels } : {}),
+    ...(sponsoredCards ? { sponsoredCards } : {}),
     // Under Pricing v3 the iPhone is 500 a minute, so an older app's minutes left stay right.
     credits: { phoneMilliPerMinute: pricing ? PHONE_MILLI_PER_MINUTE_V3 : PHONE_CREDIT_MILLI_PER_MINUTE },
     plan: shownPlan === "free" ? "free" : "paid",

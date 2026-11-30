@@ -114,6 +114,57 @@ export function sentMessageText(events: readonly AgentChatEventEnvelope[], sent:
 }
 
 /**
+ * When the running turn (`sentTurn`) began: its first message's time, from
+ * the chat's events, so a timed card counts its minutes from it wherever the
+ * chat was opened since (the newest message's time when it can't be read).
+ */
+export function turnStartedAt(events: readonly AgentChatEventEnvelope[], sent: SponsoredSentTurn): number {
+  let at = Date.parse(events[sent.index]?.timestamp ?? "");
+  for (let index = sent.index - 1; index >= 0; index -= 1) {
+    const event = events[index]!.event;
+    if (event.type === "done") break;
+    if (event.type !== "user_message" || !reachesModel(event)) continue;
+    const sentAt = Date.parse(events[index]!.timestamp);
+    if (Number.isFinite(sentAt)) at = sentAt;
+  }
+  return at;
+}
+
+/**
+ * The text a running turn's timed card goes with: the newest message, then
+ * the reply so far. Subagent reports are not messages here.
+ */
+export function runningTurnMessages(events: readonly AgentChatEventEnvelope[], sent: SponsoredSentTurn): CloudSponsoredMessage[] {
+  const message = events[sent.index]?.event;
+  const asked = message?.type === "user_message" ? tail(message.displayText ?? message.text) : "";
+  const after: string[] = [];
+  for (let index = sent.index + 1; index < events.length; index += 1) {
+    const event = events[index]!.event;
+    if (event.type === "text") after.push(event.text);
+  }
+  const reply = tail(after.join(""));
+  return reply ? [{ role: "user", content: asked }, { role: "assistant", content: reply }] : [{ role: "user", content: asked }];
+}
+
+/**
+ * The person's last message that reached the model, alone (a day at most):
+ * the text a routed card goes with after a turn that failed or was stopped,
+ * where `lastFinishedTurn` has none. Empty when there is none.
+ */
+export function lastUserMessage(events: readonly AgentChatEventEnvelope[], now = Date.now()): CloudSponsoredMessage[] {
+  for (let index = events.length - 1; index >= 0; index -= 1) {
+    const envelope = events[index]!;
+    const event = envelope.event;
+    if (event.type !== "user_message" || !reachesModel(event)) continue;
+    const asked = tail(event.displayText ?? event.text);
+    if (!asked) continue;
+    const at = Date.parse(envelope.timestamp);
+    return Number.isFinite(at) && now - at <= SPONSORED_TURN_FRESH_MS ? [{ role: "user", content: asked }] : [];
+  }
+  return [];
+}
+
+/**
  * The chat's last turn when it finished well and nothing came after it: its
  * id, when it ended, and its request and reply. Null while a turn runs, after
  * a failed or stopped turn, or when the person already wrote again.

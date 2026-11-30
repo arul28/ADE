@@ -291,8 +291,8 @@ can raise with no server-side bound behind it. Read **Ads invariants** in
 
 **Check:** For each change to `gravity.ts`, `gravityAd.ts`, `adPrice.ts`,
 `adProof.ts`, `sponsoredConsent.ts`, `sponsoredTurns.ts`,
-`sponsoredSmall.ts`, `sponsoredReport.ts` or `freeModelsMeter.ts`
-(`apps/account-directory/src/cloud/`), name in the review:
+`sponsoredSmall.ts`, `sponsoredCards.ts`, `sponsoredReport.ts` or
+`freeModelsMeter.ts` (`apps/account-directory/src/cloud/`), name in the review:
 
 - The card request behind each new or changed proof or meter reset (the
   turn's request, its kept answer, or the day's limit refusing it, which
@@ -301,9 +301,9 @@ can raise with no server-side bound behind it. Read **Ads invariants** in
   opens a window in). That an ask with no text is refused before any kept
   answer is read, and that a kept answer read again backs only from the
   turn's own request time and only the targets that request named.
-- That a Free Models meter starts over at most once per turn, whatever
-  Pricing v3 says, and never from a state no request went for (a takeover
-  the limits refused).
+- That a Free Models meter starts over at most once per turn and once per
+  timed slot, whatever Pricing v3 says, and never from a state no request
+  went for (a takeover the limits refused, a timed proof that failed).
 - That a card request backs and clears only its own computer or phone, and
   that window-opening room is a fixed number per target and per account,
   never one that grows with the number of computers.
@@ -319,6 +319,38 @@ can raise with no server-side bound behind it. Read **Ads invariants** in
   a proof or a person's act leaves the marker rows out (`notMarkerSql`); and
   that a refused proof syncs the price and its refusal says the true reason
   (`no_room` only when room is the cause, with its pool and `roomAt`).
+- For a timed or routed card: that it is held under `GRAVITY_CARDS` and its
+  setting, needs the Pricing v3 header and Pricing v3 on the account (else
+  `off`, nothing written, no timed rule in the account read), claims its
+  spacing in one statement (the account's gap; a timed card's chat and
+  per-computer or phone spacing, leaving marker rows out, and its turn's
+  conditions: the send request kept, no reply's-end proof, the turn's own
+  `ask:` mark at least the spacing old), reserves its own day's count
+  (`card_request`, `routed_request`) before any proof, mark or meter start
+  over, leaves no slot on a `limit`, and writes them tried twice, the proof
+  first, giving the slot back on failure. That the spacing and daily numbers
+  are owner settings (`gravity_timed_minutes`, `gravity_card_gap_minutes`,
+  `gravity_card_daily`, `gravity_routed_daily`, `gravity_active_minutes`),
+  never constants a client can move. That a timed card needs the turn's own
+  send request kept on the server (12 hours, no reply's-end proof yet; one
+  send ask, or one the limit refused, opens the turn for up to one card per
+  spacing) and backs only the targets it named, never what the timed ask
+  adds; that the turn id at the send, a presence report, a chat id, a
+  `madeBy` and a lane's chat saved by its own computer are treated as the
+  app's word, never as a check. That a routed card's lane comes only from
+  the server's launch record, never the parent's computer, the lane's
+  computer the account's, not deleted and awake in the proof's insert, the
+  proof written before the partner is asked, and that its proof buys one
+  window only (no backing, no cleared opening: routed rows left out of
+  `lastCardSql` and the openings, case-exact); that a no-text routed ask
+  answers `needs_text` only when the gap and the day's count allow a card
+  now. That a turn id under any prefix the server writes (`ref:`, `ask:`,
+  `rel:`, `fmr:`, `msg:`, `new:`, `cov:`) is refused in any letter case on
+  every ask path whatever the settings, and server keys while either switch
+  is on; that their fills and hides count as cards; that one counted request
+  holds one target about 5 hours at most, whatever the client sends; and
+  that with both settings off every answer, every row written and every
+  report number is main's, except the fixes the PR names.
 
 A proof or reset with no request behind it, a card request that backs or
 clears another target, room that grows with computers, a refund of a used

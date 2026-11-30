@@ -50,7 +50,11 @@ Switches:
                                          mac_computers off|testers|all, mac_idle_stop_minutes 5|3|10|15,
                                          gravity_format below_reply|above_prompt|inline|split,
                                          gravity_format_split 70-20-10|80-15-5|60-25-15|50-30-20|34-33-33
-                                         (under the reply - inline - above the prompt box)
+                                         (under the reply - inline - above the prompt box),
+                                         gravity_timed_cards off|testers|all, gravity_routed_cards off|testers|all,
+                                         gravity_timed_minutes 15|5|10|20|30|45|60, gravity_card_gap_minutes 5|2|3|10|15|30,
+                                         gravity_active_minutes 5|2|3|10|15|30, gravity_card_daily 60|20|30|40|90|120,
+                                         gravity_routed_daily 96|24|48|72|120|144|192
   ab [--days N]                          the sponsored formats' A/B scoreboard (default 14 days)
   ad-price [--days N]                    Pricing v3: ad income against what the ad price took off, by product (default 30 days)
 

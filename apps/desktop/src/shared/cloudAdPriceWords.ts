@@ -249,6 +249,31 @@ export const CLOUD_ADS_WORDS = {
   startCli: "Start CLI",
 } as const;
 
+/**
+ * Where ads show, with the timed and routed cards while the server turns them
+ * on for the account (`CloudAccountState.sponsoredCards`): without them,
+ * `CLOUD_ADS_WORDS.whereShown` as before.
+ */
+export function cloudAdsWhereShown(account: Pick<CloudAccountState, "sponsoredCards"> | null | undefined): string {
+  const rules = account?.sponsoredCards;
+  const more: string[] = [];
+  if (rules?.timed) more.push(`During a long reply, one ad above the prompt box at most every ${rules.timed.everyMinutes} minutes.`);
+  if (rules?.routed) more.push(`A chat that made a lane on ${BRAND.CLOUD_NAME}, on any of your computers, may show an ad for that lane, which keeps it at the price with ads.`);
+  return more.length ? `${CLOUD_ADS_WORDS.whereShown} ${more.join(" ")}` : CLOUD_ADS_WORDS.whereShown;
+}
+
+/** The notice's line on where an ad shows: `CLOUD_ADS_WORDS.fineLine` as before, unless the server turned timed or routed cards on for the account. */
+export function cloudAdsFineLine(account: Pick<CloudAccountState, "sponsoredCards"> | null | undefined): string {
+  return account?.sponsoredCards?.timed || account?.sponsoredCards?.routed
+    ? `One ad at a time, under a reply or above the prompt box. You can turn ads off any time in Settings › ${BRAND.CLOUD_NAME}.`
+    : CLOUD_ADS_WORDS.fineLine;
+}
+
+/** The line above a card shown for a lane this chat made (`phase: "routed"`); its name as `laneDisplayName` gives it. */
+export function cloudRoutedCardLabel(laneName: string | null): string {
+  return laneName ? `Keeps lane "${laneName}" at the price with ads` : "Keeps a lane this chat made at the price with ads";
+}
+
 /** The notice when a person starts an agent CLI on a cloud computer while ads are on. */
 export function cloudCliFullPriceSentence(view: Pick<CloudAdsView, "discountPct">): string {
   return view.discountPct > 0

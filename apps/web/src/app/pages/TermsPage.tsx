@@ -5,7 +5,7 @@ import { LINKS } from "../../lib/links";
 import { ANALYTICS_FEATURE_ATTRIBUTE, MARKETING_FEATURES } from "../../lib/marketingAnalytics";
 import { useDocumentTitle } from "../../lib/useDocumentTitle";
 
-const UPDATED_DATE = "November 28, 2026";
+const UPDATED_DATE = "November 30, 2026";
 
 /** The plain sections of the page, in order. The ads and project-docs cards follow them. */
 const sections: Array<{ title: string; body: string[] }> = [
@@ -89,7 +89,7 @@ export function TermsPage() {
                 <div className="text-sm font-semibold text-fg">DAEX Cloud: ads, age and fair use</div>
                 <div className="mt-2 space-y-3 text-sm leading-relaxed text-muted-fg">
                   <p>
-                    A chat uses DAEX Cloud when it runs on a DAEX Cloud computer (Linux or Mac), uses a DAEX Cloud iPhone, or uses a DAEX Free Model. Chats that use DAEX Cloud can show ads for accounts that have ads on: an ad from Gravity (IRIS
+                    A chat uses DAEX Cloud when it runs on a DAEX Cloud computer (Linux or Mac), uses a DAEX Cloud iPhone, uses a DAEX Free Model, or made a lane that runs on a DAEX Cloud computer. Chats that use DAEX Cloud can show ads for accounts that have ads on: an ad from Gravity (IRIS
                     Inc.), DAEX’s ad partner, labeled “Sponsored”, and an agent may suggest a sponsored tool. A chat that used a DAEX
                     Free Model in the last 24 hours shows ads while you have DAEX Free Models turned on, because the ads pay for the model. In the
                     United States, except California, ads start on and DAEX tells you so; in California and the other

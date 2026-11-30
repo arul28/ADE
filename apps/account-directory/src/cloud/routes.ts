@@ -260,6 +260,24 @@ const isSmallShape = (shape: { type: string; cpu: number; memoryGb: number }): b
 const outOfHoursSentence = (smallFree: boolean, wayOut: keyof typeof SMALL_WAY_OUT | null): string => (smallFree
   ? "You're out of DAEX Cloud credits for this period. Small computers don't use credits, so they keep working."
   : `You're out of DAEX Cloud credits for this period.${wayOut ? SMALL_WAY_OUT[wayOut] : ""}`);
+/**
+ * Free under Pricing v3 at 0 credits, a lane an agent or an automation starts (`ade_made_by_agent`): it has
+ * no message of the person's behind it, so it starts at the full price (a routed card may move it to the price
+ * with ads only once it runs). The way out of `SMALL_WAY_OUT` (a message) is not this lane's: the person's own
+ * start of it is, with ads on (`ads_on`; with ads off, `ads_off`, turning them on comes first). `null`: no ads
+ * where the person is, the paid ways only.
+ */
+const agentLaneOutOfHours = (wayOut: keyof typeof SMALL_WAY_OUT | null): string => `You're out of DAEX Cloud credits for this period. A lane an agent or an automation starts has no message of yours behind it, so it starts at the full price, which needs credits. ${
+  wayOut === "ads_on" ? "Start the lane yourself, or pick a plan in Settings › DAEX Cloud › Plans."
+  : wayOut === "ads_off" ? "Turn ads on and start the lane yourself, or pick a plan in Settings › DAEX Cloud › Plans."
+  : "Pick a plan in Settings › DAEX Cloud › Plans."}`;
+/** Free's Small ways out (`SMALL_WAY_OUT`) as a refusal says them, each with its agent lane's own words. */
+const agentLaneSentenceFor = (said: string): string | null => {
+  for (const wayOut of Object.keys(SMALL_WAY_OUT) as (keyof typeof SMALL_WAY_OUT)[]) {
+    if (said === outOfHoursSentence(false, wayOut)) return agentLaneOutOfHours(wayOut);
+  }
+  return null;
+};
 /** Free with no free plan on this computer (`free_refused_at`, one free plan per computer): every size stops, so the refusal says why. */
 const refusedFreePlan = (account?: Pick<AccountRow, "plan" | "free_refused_at">): boolean => account?.plan === "free" && account.free_refused_at != null;
 const outOfHours = (account?: Pick<AccountRow, "plan" | "free_refused_at" | "free_github_hold">, smallFree = true, freeGithub: CloudFreePlanGithub | null = null, wayOut: keyof typeof SMALL_WAY_OUT | null = null) => fail(
@@ -999,7 +1017,15 @@ export async function createComputer(env: CloudEnv, userId: string, provider: Cl
     if (!why || refusal.refusal !== "out_of_hours" || !isSmallShape(size)) return refusal;
     return why === "room" ? await noAdRoom("create", null) : adDayFull("create");
   };
-  if (empty) return refused(refuse(await adPriceRefusal(empty, first?.noRoom ? "room" : first?.dayFull ? "day" : null)));
+  if (empty) {
+    // A lane an agent or an automation starts: its own words (`agentLaneOutOfHours`), never "send a message".
+    if (clientMetadata.ade_made_by_agent && empty.refusal === "out_of_hours" && isSmallShape(size)) {
+      const said = await empty.response.clone().json().then((answer) => (answer as { error?: { message?: unknown } }).error?.message).catch(() => null);
+      const own = typeof said === "string" ? agentLaneSentenceFor(said) : null;
+      if (own) return refused(refuse({ response: fail("out_of_hours", own, 402), refusal: "out_of_hours" }));
+    }
+    return refused(refuse(await adPriceRefusal(empty, first?.noRoom ? "room" : first?.dayFull ? "day" : null)));
+  }
   // The owner's cap limits free use only: a paid account is never refused here.
   if (await freeCapRefuses(env, account, now, waitUntil)) return refused(refuse({ response: cantMakeComputer(), refusal: "owner_limit" }));
   // An account over its plan gets no new computer, a move's included: a move whose source outlives it would add one.
@@ -2566,6 +2592,7 @@ async function routeCloudRequest(request: Request, env: CloudEnv, waitUntil?: Cl
 const WAY_OUT_SETS: readonly (readonly [off: string, on: string, none: string])[] = [
   [outOfHoursSentence(false, "ads_off"), outOfHoursSentence(false, "ads_on"), outOfHoursSentence(false, null)],
   [macOutOfHoursSentence(MAC_WAY_OUT.ads_off), macOutOfHoursSentence(MAC_WAY_OUT.ads_on), macOutOfHoursSentence(MAC_WAY_OUT.plan)],
+  [agentLaneOutOfHours("ads_off"), agentLaneOutOfHours("ads_on"), agentLaneOutOfHours(null)],
 ];
 
 /**
@@ -2592,9 +2619,12 @@ async function wayOutHere(request: Request, env: CloudEnv, userId: string, respo
   return here === message ? response : fail("out_of_hours", here, 402);
 }
 
-/** The sentences only `outOfHours` writes when it names no GitHub hold: the ones an old app reads as before Pricing v3. */
+/**
+ * The sentences only `outOfHours` writes when it names no GitHub hold, and an agent's lane's words for them: the
+ * ones an old app reads as before Pricing v3.
+ */
 const OUT_OF_HOURS_SENTENCES: ReadonlySet<string> = new Set(
-  [null, ...Object.keys(SMALL_WAY_OUT) as (keyof typeof SMALL_WAY_OUT)[]].map((wayOut) => (outOfHoursSentence(false, wayOut))),
+  [null, ...Object.keys(SMALL_WAY_OUT) as (keyof typeof SMALL_WAY_OUT)[]].flatMap((wayOut) => [outOfHoursSentence(false, wayOut), agentLaneOutOfHours(wayOut)]),
 );
 
 /**

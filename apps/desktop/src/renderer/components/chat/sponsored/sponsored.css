@@ -193,6 +193,16 @@
 .ade-sponsored-dock-line:focus-visible { outline: 2px solid var(--adec-400); outline-offset: 1px; }
 .ade-sponsored-dock-title { font-weight: 600; color: var(--color-fg); }
 .ade-sponsored-dock-text { color: var(--kit-text-2); }
+/* A card for a lane this chat made: one quiet line above it names the lane it keeps at the ad price. */
+.ade-sponsored-routed { display: flex; flex-direction: column; gap: 3px; width: 100%; }
+.ade-sponsored-routed-label {
+  margin: 0 0 0 2px;
+  font-size: 11px;
+  color: var(--kit-text-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
 
 /* The reply's last sentence: same size as the reply, quieter, marked Sponsored. */
 /* Plain text flow, so a long ad wraps as one sentence (the tag, the link and

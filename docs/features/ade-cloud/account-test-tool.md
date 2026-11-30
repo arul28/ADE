@@ -103,6 +103,13 @@ real one, so:
 | `mac_idle_stop_minutes` | `5`, `3`, `10`, `15` | none | How long a Mac waits with no work before it stops (its drive stays) |
 | `gravity_format` | `below_reply`, `above_prompt`, `inline`, `split` | none | Where cards show for every account; `split` holds each account to one of the three by its id (the same on every machine). An account set with `ad-format` keeps its own |
 | `gravity_format_split` | `70-20-10`, `80-15-5`, `60-25-15`, `50-30-20`, `34-33-33` | none | Under `split`, the share of new accounts for under the reply, inline and above the prompt box, in that order. An account keeps the format it was first given (`cloud_sponsored_formats`), so a change moves only accounts ads reach for the first time |
+| `gravity_timed_cards` | `off`, `testers`, `all` | `GRAVITY_CARDS` | Timed cards: while a turn runs in a chat that shows cards and a person is there, one card docked above the prompt box every `gravity_timed_minutes`, only in a turn whose own ask at its send the server kept (12 hours, before its reply's end), with an ad price proof for the targets that ask named. The reply's card and its proof are unchanged. At `off` every answer and row is the same as before |
+| `gravity_routed_cards` | `off`, `testers`, `all` | `GRAVITY_CARDS` | Routed cards: a card in the chat whose agent started a lane on DAEX Cloud (on any of the person's computers), for that lane's computer, once the lane's own computer saved its chat, while ads are on. Its proof counts for that computer only, whatever the partner answers, and buys one ad window. At `off` every answer and row is the same as before |
+| `gravity_timed_minutes` | `15`, `5`, `10`, `20`, `30`, `45`, `60` | none | Minutes after a chat's last card request or sent message before its timed card is due, and between two timed cards on one computer or phone, by the server's clock |
+| `gravity_card_gap_minutes` | `5`, `2`, `3`, `10`, `15`, `30` | none | At most one timed or routed card per account in this many minutes, across its chats and devices (a routed ask a minute after one that showed no card) |
+| `gravity_card_daily` | `60`, `20`, `30`, `40`, `90`, `120` | none | Timed card requests one account may make a UTC day (`card_request`), apart from a reply's 120 |
+| `gravity_routed_daily` | `96`, `24`, `48`, `72`, `120`, `144`, `192` | none | Routed card requests one account may make a UTC day (`routed_request`) |
+| `gravity_active_minutes` | `5`, `2`, `3`, `10`, `15`, `30` | none | A timed or routed ask needs key or pointer input in the window within this many minutes (the app's word, like the card's place on screen). Never the reply's ask |
 
 ```bash
 node scripts/cloud-owner.mjs settings
@@ -202,3 +209,29 @@ Small keeps working to an account whose Small uses hours.
    on a real Free account.
 5. When done: `reset <you>`, `tester <you> off`, and `set gravity_ads off`
    unless the owner wants it left on.
+
+### Timed and routed cards
+
+Both need `GRAVITY_CARDS` in the deploy's vars (unset is a hard off) and ads
+on for the account (steps 1 to 3 above, the notice seen), from a desktop
+build that sends Pricing v3.
+
+1. `set gravity_timed_cards testers` and, for routed cards,
+   `set gravity_routed_cards testers`. For a quicker check, `set
+   gravity_timed_minutes 5` and `set gravity_card_gap_minutes 2`.
+2. Timed: send a message that starts a long turn in a chat on one of your
+   DAEX Cloud computers (or one holding the cloud iPhone) with the window in
+   front, and stay in the window (key or pointer input). After the minutes,
+   one card docks above the prompt box while the turn runs, then one every
+   few minutes. A turn whose message went with the window hidden gets none
+   (`no_turn`), and none comes after the reply's end.
+3. Routed: in a chat, have its agent start a lane on DAEX Cloud. Once the
+   lane's computer has saved its own chat (after its first turn), while that
+   lane works and its chat is not on a screen, the parent chat shows a card
+   naming the lane as its ad time is ending; the lane's computer moves to the
+   price with ads once the request went (`proved`), card or none.
+4. The owner's daily report (`sponsoredReport.ts`) counts them as timed and
+   routed card requests, fills and hides on its Sponsored line, apart from a
+   reply's.
+5. When done: `set gravity_timed_cards off`, `set gravity_routed_cards off`,
+   and put the minutes and gap back to `15` and `5`.
