@@ -6873,13 +6873,37 @@ async function retryAfterCodexUnarchive<T>(
   }
 }
 
+/** Codex refusing a thread another app-server process still has loaded ("thread … already has an active writer"). */
+function isCodexThreadWriterLockedMessage(message: string): boolean {
+  return /\balready has an active writer\b/i.test(message);
+}
+
+/**
+ * Waits between resumes Codex refused because another app-server still holds
+ * the thread's writer lock. A chat that just left a shared process unloads its
+ * thread within `CODEX_SHARED_RELEASE_TIMEOUT_MS`, and a stopped process drops
+ * the lock as it exits, so a few seconds usually clears it. Bounded: a holder
+ * that keeps the thread (the Codex app with it open) fails this resume as
+ * transient, and the chat's next message tries the same thread again.
+ */
+const CODEX_WRITER_LOCK_RETRY_DELAYS_MS = [1_000, 3_000, 6_000] as const;
+
 async function resumeCodexThread<T>(
   runtime: Pick<CodexRuntime, "request">,
   params: { threadId: string } & Record<string, unknown>,
   options?: CodexRequestOptions,
 ): Promise<T> {
-  return await retryAfterCodexUnarchive(runtime, params.threadId, () =>
+  const resume = () => retryAfterCodexUnarchive(runtime, params.threadId, () =>
     runtime.request<T>("thread/resume", params, options));
+  for (const delayMs of CODEX_WRITER_LOCK_RETRY_DELAYS_MS) {
+    try {
+      return await resume();
+    } catch (error) {
+      if (!isCodexThreadWriterLockedMessage(error instanceof Error ? error.message : String(error))) throw error;
+      await new Promise((resolve) => setTimeout(resolve, delayMs));
+    }
+  }
+  return await resume();
 }
 
 /** `thread/fork` that unarchives a thread Codex archived, then forks it. */
@@ -61284,7 +61308,15 @@ export function createAgentChatService(args: {
           ? "Use the attached issue context."
           : "";
     if (!trimmed.length) return null;
-    if (!allowContinuityRecovery) assertContinuityDispatchAllowed(managed);
+    if (!allowContinuityRecovery) {
+      // A CTO whose recovery already moved to a new chat (the older "Start a
+      // new chat") is still the project's CTO, and its card has no action
+      // left. A fresh provider thread is its answer: the message goes there.
+      if (managed.session.identityKey === "cto" && managed.session.continuityRecovery?.supersededBySessionId) {
+        refreshCtoProviderThread(managed, "manual");
+      }
+      assertContinuityDispatchAllowed(managed);
+    }
     // A guest's message is a plain prompt: no slash command of any kind.
     const plainPrompt = isPlainPromptMessage(metadata);
     const slashCommand = plainPrompt ? null : extractLeadingSlashCommand(trimmed);
@@ -61946,7 +61978,9 @@ export function createAgentChatService(args: {
         emitContinuityRecoveryNotice(managed, recovery);
       }
     }
-    const failure = new Error(`Could not resume the original Codex thread: ${classification.detail}`);
+    const failure = new Error(isCodexThreadWriterLockedMessage(classification.detail)
+      ? `Another Codex process still has this chat's thread open (${classification.detail}). Close it there, or wait a moment, then send again.`
+      : `Could not resume the original Codex thread: ${classification.detail}`);
     // A thread the user archived in Codex ("session … is archived. Run `codex
     // unarchive …`") is their choice; the message says how to undo it.
     if (isCodexThreadArchivedMessage(classification.detail)) markExpected(failure, "user");
@@ -73623,6 +73657,17 @@ export function createAgentChatService(args: {
     const recovery = managed.session.continuityRecovery;
     if (recovery?.state !== "required") {
       return { ok: false, mode: args.mode, reason: "not_required" };
+    }
+    // The CTO is one chat per project: a "(recovered)" copy would leave the
+    // CTO itself pinned here, still locked. It gets a fresh provider thread
+    // in this same chat instead, as its "Refresh context" does.
+    if (args.mode === "start_new_chat" && managed.session.identityKey === "cto") {
+      const refresh = refreshCtoProviderThread(managed, "manual");
+      if (refresh.refreshed) return { ok: true, mode: args.mode };
+      logger.warn("agent_chat.cto_continuity_refresh_refused", { sessionId, reason: refresh.reason ?? null });
+      if (!cursorSessionRunsInCloud(managed.session)) {
+        return { ok: false, mode: args.mode, reason: "recovery_failed" };
+      }
     }
     if (args.mode === "start_new_chat" && recovery.supersededBySessionId) {
       return {

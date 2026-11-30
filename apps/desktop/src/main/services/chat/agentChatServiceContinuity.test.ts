@@ -831,19 +831,33 @@ describe("explicit provider-thread continuity recovery", () => {
       && entry.event.detail?.kind === "continuity_recovery")).toBe(true);
   });
 
-  it("keeps MCP startup failures retryable without continuity recovery", async () => {
+  it.each([
+    { cause: "MCP startup failures", message: "MCP server startup failed", kind: "provider_environment" },
+    // Another app-server (the Codex app, a process still unloading it) holds
+    // the thread's writer lock. The thread is intact; the lock clears.
+    { cause: "a thread another process holds", message: "thread thread-1 already has an active writer", kind: "transient" },
+  ])("keeps $cause retryable without continuity recovery", async ({ message, kind }) => {
     const session = await createPersistedCodexThread();
-    mockState.codexResponseOverrides.set("thread/resume", { error: { code: -32000, message: "MCP server startup failed" } });
+    mockState.codexResponseOverrides.set("thread/resume", { error: { code: -32000, message } });
     const events: AgentChatEventEnvelope[] = [];
     const { service } = createService({ onEvent: (event: AgentChatEventEnvelope) => events.push(event) });
 
-    await expect(service.sendMessage({ sessionId: session.id, text: "Retry later." }, { awaitDispatch: true })).rejects.toThrow();
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const sent = service.sendMessage({ sessionId: session.id, text: "Retry later." }, { awaitDispatch: true });
+      const settled = expect(sent).rejects.toThrow();
+      // The writer-lock waits between resumes run on fake time.
+      await vi.advanceTimersByTimeAsync(30_000);
+      await settled;
+    } finally {
+      vi.useRealTimers();
+    }
     await vi.waitFor(() => expect(events.some((entry) => entry.event.type === "error")).toBe(true));
 
     expect(readPersistedChatState(session.id).continuityRecovery).toBeUndefined();
     expect(readPersistedChatState(session.id).threadId).toBe("thread-1");
     expect(events.find((entry) => entry.event.type === "error")?.event).toMatchObject({
-      errorInfo: { resumeFailure: { kind: "provider_environment" } },
+      errorInfo: { resumeFailure: { kind } },
     });
   });
 
@@ -1230,6 +1244,47 @@ describe("explicit provider-thread continuity recovery", () => {
       && entry.event.type === "system_notice"
       && typeof entry.event.detail === "object"
       && entry.event.detail?.spawnedSession?.sessionId === result.newSessionId)).toBe(true);
+  });
+
+  it.each([
+    { via: "the card's start-new-chat", superseded: false },
+    // A CTO an older build already moved to a "(recovered)" chat: its card has
+    // no action left, so the next message is what frees it.
+    { via: "the next message", superseded: true },
+  ])("gives a CTO in continuity recovery a fresh thread in the same chat via $via", async ({ via, superseded }) => {
+    const session = await createPersistedCodexThread();
+    writePersistedChatState(session.id, {
+      ...readPersistedChatState(session.id),
+      identityKey: "cto",
+      continuityRecovery: {
+        state: "required",
+        reason: "unknown",
+        provider: "codex",
+        originalThreadId: "thread-1",
+        at: new Date().toISOString(),
+        detail: "thread thread-1 already has an active writer",
+        ...(superseded ? { supersededBySessionId: "older-recovered-chat" } : {}),
+      },
+    });
+    const { service } = createService();
+    const sessionCount = mockState.sessions.size;
+
+    if (via === "the next message") {
+      await service.sendMessage({ sessionId: session.id, text: "Still there?" }, { awaitDispatch: true });
+      await vi.waitFor(() => expect(mockState.codexRequestPayloads.some((payload) => payload.method === "turn/start")).toBe(true));
+      // The old, locked thread is never asked for again.
+      expect(mockState.codexRequestPayloads.some((payload) => payload.method === "thread/resume")).toBe(false);
+      expect(mockState.codexRequestPayloads.some((payload) => payload.method === "thread/start")).toBe(true);
+    } else {
+      const result = await service.recoverContinuity({ sessionId: session.id, mode: "start_new_chat" });
+      expect(result).toMatchObject({ ok: true, mode: "start_new_chat" });
+      expect(result.newSessionId).toBeUndefined();
+      const persisted = readPersistedChatState(session.id);
+      expect(persisted.threadId).toBeUndefined();
+    }
+    expect(readPersistedChatState(session.id).continuityRecovery).toBeUndefined();
+    expect(mockState.sessions.size).toBe(sessionCount);
+    service.forceDisposeAll();
   });
 
   it.each([

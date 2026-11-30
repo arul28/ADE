@@ -39,6 +39,14 @@ export function classifyCodexResumeFailure(
   const detail = boundedErrorDetail(error);
   const text = detail.toLowerCase();
 
+  // Another app-server process still has the thread loaded and holds its
+  // writer lock (Codex's "thread … already has an active writer"). The thread
+  // is intact and the lock clears once that process unloads it, so this is a
+  // wait, never a lost thread: the next resume tries the same thread again.
+  if (/\balready has an active writer\b/u.test(text)) {
+    return { kind: "transient", rolloutFileFound, detail };
+  }
+
   const providerEnvironment = /\bmcp\b/u.test(text)
     || /\bserver\b[^\n]{0,120}\b(?:failed|timed out)\b/u.test(text)
     || /\b(?:tool|plugin)\b[^\n]{0,120}\b(?:start|startup|initialize|initialization)\b[^\n]{0,80}\b(?:failed|timed out|error)\b/u.test(text);
