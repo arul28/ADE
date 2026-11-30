@@ -260,6 +260,14 @@ const isSmallShape = (shape: { type: string; cpu: number; memoryGb: number }): b
 const outOfHoursSentence = (smallFree: boolean, wayOut: keyof typeof SMALL_WAY_OUT | null): string => (smallFree
   ? "You're out of DAEX Cloud credits for this period. Small computers don't use credits, so they keep working."
   : `You're out of DAEX Cloud credits for this period.${wayOut ? SMALL_WAY_OUT[wayOut] : ""}`);
+/**
+ * Free under Pricing v3 at 0 credits, a lane an agent or an automation starts (`ade_made_by_agent`): it has
+ * no message of the person's behind it, so it starts at the full price (a routed card may move it to the price
+ * with ads only once it runs). The way out of `SMALL_WAY_OUT` (a message) is not this lane's.
+ */
+const AGENT_LANE_OUT_OF_HOURS = "You're out of DAEX Cloud credits for this period. A lane an agent or an automation starts has no message of yours behind it, so it starts at the full price, which needs credits. Start the lane yourself, or pick a plan in Settings › DAEX Cloud › Plans.";
+/** Free's Small ways out (`SMALL_WAY_OUT`) as a refusal says them: the ones an agent's lane gets in its own words. */
+const smallWayOutSentences = (): ReadonlySet<string> => new Set((Object.keys(SMALL_WAY_OUT) as (keyof typeof SMALL_WAY_OUT)[]).map((wayOut) => outOfHoursSentence(false, wayOut)));
 /** Free with no free plan on this computer (`free_refused_at`, one free plan per computer): every size stops, so the refusal says why. */
 const refusedFreePlan = (account?: Pick<AccountRow, "plan" | "free_refused_at">): boolean => account?.plan === "free" && account.free_refused_at != null;
 const outOfHours = (account?: Pick<AccountRow, "plan" | "free_refused_at" | "free_github_hold">, smallFree = true, freeGithub: CloudFreePlanGithub | null = null, wayOut: keyof typeof SMALL_WAY_OUT | null = null) => fail(
@@ -999,7 +1007,14 @@ export async function createComputer(env: CloudEnv, userId: string, provider: Cl
     if (!why || refusal.refusal !== "out_of_hours" || !isSmallShape(size)) return refusal;
     return why === "room" ? await noAdRoom("create", null) : adDayFull("create");
   };
-  if (empty) return refused(refuse(await adPriceRefusal(empty, first?.noRoom ? "room" : first?.dayFull ? "day" : null)));
+  if (empty) {
+    // A lane an agent or an automation starts: its own words (`AGENT_LANE_OUT_OF_HOURS`), never "send a message".
+    if (clientMetadata.ade_made_by_agent && empty.refusal === "out_of_hours" && isSmallShape(size)) {
+      const said = await empty.response.clone().json().then((answer) => (answer as { error?: { message?: unknown } }).error?.message).catch(() => null);
+      if (typeof said === "string" && smallWayOutSentences().has(said)) return refused(refuse({ response: fail("out_of_hours", AGENT_LANE_OUT_OF_HOURS, 402), refusal: "out_of_hours" }));
+    }
+    return refused(refuse(await adPriceRefusal(empty, first?.noRoom ? "room" : first?.dayFull ? "day" : null)));
+  }
   // The owner's cap limits free use only: a paid account is never refused here.
   if (await freeCapRefuses(env, account, now, waitUntil)) return refused(refuse({ response: cantMakeComputer(), refusal: "owner_limit" }));
   // An account over its plan gets no new computer, a move's included: a move whose source outlives it would add one.

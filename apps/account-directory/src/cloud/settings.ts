@@ -51,10 +51,10 @@ export const CLOUD_SETTINGS = {
   ad_window_minutes: ["60", "5", "10", "15", "30", "45", "90", "120", "240", "480", "720", "1440"],
   /**
    * Timed cards (`sponsoredCards.ts`): a running turn's card, docked above the
-   * prompt box, every `gravity_timed_minutes` while a person is there; and a
-   * reply's card and its proof wait for the person's input
-   * (`gravity_active_minutes`). `testers` reaches the accounts in
-   * `cloud_sponsored_testers`. At `off` every answer is today's.
+   * prompt box, every `gravity_timed_minutes` while a person is there, only
+   * for a turn whose own card request was sent with its message. `testers`
+   * reaches the accounts in `cloud_sponsored_testers`. At `off` every answer
+   * is today's.
    */
   gravity_timed_cards: ["off", "testers", "all"],
   /**
@@ -62,16 +62,22 @@ export const CLOUD_SETTINGS = {
    * its own cloud computer, for that lane's computer. At `off` every answer is today's.
    */
   gravity_routed_cards: ["off", "testers", "all"],
-  /** Minutes between a chat's card requests before a timed card is due. The first value is the start (15). */
+  /** Minutes between a chat's (and a computer's) timed cards. The first value is the start (15). */
   gravity_timed_minutes: ["15", "5", "10", "20", "30", "45", "60"],
   /** Minutes between two timed or routed cards of one account, across its chats and devices. The first value is the start (5). */
   gravity_card_gap_minutes: ["5", "2", "3", "10", "15", "30"],
   /**
-   * Timed and routed card requests one account may make a UTC day, their own
-   * count (`card_request`), apart from a reply's. The first value is the start (60).
+   * Timed card requests one account may make a UTC day, their own count
+   * (`card_request`), apart from a reply's. The first value is the start (60).
    */
   gravity_card_daily: ["60", "20", "30", "40", "90", "120"],
-  /** Minutes since the person's last key or pointer input in the window for a timed or routed card, and the reply's proof under timed cards. The first value is the start (5). */
+  /**
+   * Routed card requests one account may make a UTC day, their own count
+   * (`routed_request`), apart from a reply's and a timed card's. The first
+   * value is the start (96).
+   */
+  gravity_routed_daily: ["96", "24", "48", "72", "120", "144", "192"],
+  /** Minutes since the person's last key or pointer input in the window for a timed or routed card (only those). The first value is the start (5). */
   gravity_active_minutes: ["5", "2", "3", "10", "15", "30"],
   /**
    * The DAEX Cloud Mac (`macSwitch.ts`): nobody, the owner's testers by email

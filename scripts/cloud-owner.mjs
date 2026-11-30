@@ -53,7 +53,8 @@ Switches:
                                          (under the reply - inline - above the prompt box),
                                          gravity_timed_cards off|testers|all, gravity_routed_cards off|testers|all,
                                          gravity_timed_minutes 15|5|10|20|30|45|60, gravity_card_gap_minutes 5|2|3|10|15|30,
-                                         gravity_active_minutes 5|2|3|10|15|30, gravity_card_daily 60|20|30|40|90|120
+                                         gravity_active_minutes 5|2|3|10|15|30, gravity_card_daily 60|20|30|40|90|120,
+                                         gravity_routed_daily 96|24|48|72|120|144|192
   ab [--days N]                          the sponsored formats' A/B scoreboard (default 14 days)
   ad-price [--days N]                    Pricing v3: ad income against what the ad price took off, by product (default 30 days)
 

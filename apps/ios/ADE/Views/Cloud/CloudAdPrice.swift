@@ -341,7 +341,7 @@ struct CloudAdPriceWords: Equatable {
   /// Why a computer has the ad price while the account's ads are off (the
   /// desktop's line): it names no cause, as several open an ad window.
   static let adTimeLine = "This computer keeps the price with ads until its current ad time ends."
-  static let noticeFineLine = "One ad at a time, under a reply or above the prompt box. You can turn ads off any time in Settings\u{00A0}›\u{00A0}\(Brand.cloudName)."
+  static let noticeFineLine = "One ad under a finished reply. You can turn ads off any time in Settings\u{00A0}›\u{00A0}\(Brand.cloudName)."
   /// The data line (today's consent facts). The phone sends the hashed email
   /// only with App Tracking Transparency allowed (`CloudSponsoredTracking`).
   static let dataLine = "To pick an ad, \(Brand.name) sends Gravity, our ad partner, your last message and the reply (or the agent's search), your IP address, your device type and a hashed copy of your account email. Ads are for people 18 or older."

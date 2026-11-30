@@ -1,5 +1,4 @@
-import { adTimesOf } from "./adPrice";
-import { REPORT_CLOCK_SKEW_MS } from "./computerStatus";
+import { adTimesOf, notMarkerSql, type ProofTargets } from "./adPrice";
 import type { CloudSponsoredCardRules } from "./contract";
 import type { GravityEnv } from "./gravity";
 import { isMeteredStatus } from "./plans";
@@ -15,17 +14,29 @@ import type { AccountRow, ComputerRow } from "./store";
  * At `off` the account state leaves `sponsoredCards` out, the phases are
  * refused, and every other answer is today's.
  *
- * - Timed: while a turn runs in a chat that shows cards, a card docked above
- *   the prompt box once `gravity_timed_minutes` passed since that chat's last
- *   card request or sent message, by this server's clock. Every rule of a
- *   reply's ask, its proof and its daily limits.
- * - Routed: a chat that made a lane on its own cloud computer (the launch the
- *   server kept, `cloud_launches`: the chat's id in `madeBy`, as the client
- *   sent it) asks whether a card for that computer is owed. The server picks at most one whose ad
- *   time ends soonest, and the card's proof counts for that computer only.
+ * What the server bounds, and what is only the app's word: a chat id, a turn
+ * id, a lane's parent (`madeBy` on a launch) and a computer's activity report
+ * are all the app's word. What the server bounds is how many requests go to
+ * the partner a day, per kind (`card_request`, `routed_request`), and what
+ * one request buys.
+ *
+ * - Timed: while a turn runs, a card docked above the prompt box, at most one
+ *   per chat and one per computer (or phone) every `gravity_timed_minutes`.
+ *   Only for a turn whose own card request this server kept (the ask sent
+ *   with the turn's message: its mark or its turn row) in the last
+ *   `TIMED_TURN_MS`, with no reply's-end proof yet; for only the targets that
+ *   request named. It buys what a reply's-end request buys: its window, and
+ *   the card request's backing of its own targets.
+ * - Routed: a chat that made a lane (the launch the server kept names the
+ *   chat in `madeBy`, as the client sent it) asks whether a card for that
+ *   lane's computer is owed. The server picks at most one, whose ad time ends
+ *   soonest. Its proof buys one window for that one computer: never a card
+ *   request's backing, never a clear of any opening (`adPrice.ts`), as nobody
+ *   looked at that lane.
  * - Both: at most one timed or routed card per account every
- *   `gravity_card_gap_minutes`, across its chats and devices. A slot is claimed
- *   in one statement with both spacings, so two screens asking at once get one.
+ *   `gravity_card_gap_minutes`, across its chats and devices (a routed ask one
+ *   minute after a request that showed no card). A slot is claimed in one
+ *   statement with every spacing, so two screens asking at once get one.
  *
  * The keys this server makes (`timed:<ms>`, `routed:<ms>`) are never a client's
  * turn id: `handleAd` answers no card for a turn id with these prefixes in any
@@ -36,12 +47,6 @@ import type { AccountRow, ComputerRow } from "./store";
  * Both settings are held under the deploy variable `GRAVITY_CARDS` (`off`, or
  * unset: a hard off; `testers`; `all`), as `gravity_ads` is under `GRAVITY_ADS`.
  */
-
-/**
- * A DAEX Free Models chat's turn runs, for a timed card, while its last model call (each goes through this
- * server, `freeModels.ts`) is this recent: a long reply calls the model every step.
- */
-export const TIMED_FREE_MODEL_CALL_MS = 10 * 60_000;
 
 export const TIMED_KEY_PREFIX = "timed:";
 export const ROUTED_KEY_PREFIX = "routed:";
@@ -56,7 +61,23 @@ export const isServerCardKey = (turnId: string): boolean => {
 export const serverKeySql = (table = ""): string =>
   `(substr(${table}turn_id, 1, ${TIMED_KEY_PREFIX.length}) = '${TIMED_KEY_PREFIX}' or substr(${table}turn_id, 1, ${ROUTED_KEY_PREFIX.length}) = '${ROUTED_KEY_PREFIX}')`;
 
+/** SQL: the row is a timed card's proof, by its key's exact prefix. */
+const timedKeySql = (table = ""): string => `substr(${table}turn_id, 1, ${TIMED_KEY_PREFIX.length}) = '${TIMED_KEY_PREFIX}'`;
+
 export type CardRules = { timed: boolean; routed: boolean; everyMs: number; gapMs: number; activeMinutes: number };
+
+/** Each setting held under `GRAVITY_CARDS` (unset or `off`: a hard off). */
+const cardModes = (env: GravityEnv, settings: CloudSettings) => {
+  const ceiling = env.GRAVITY_CARDS?.trim().toLowerCase();
+  const held = (key: "gravity_timed_cards" | "gravity_routed_cards") => heldUnder(key, settings[key], isCloudSettingValue(key, ceiling) ? ceiling : "off");
+  return [held("gravity_timed_cards"), held("gravity_routed_cards")] as const;
+};
+
+/** Whether the deploy variable holds both settings at a hard off: then nothing of these cards is read. */
+const cardsHardOff = (env: GravityEnv): boolean => {
+  const ceiling = env.GRAVITY_CARDS?.trim().toLowerCase();
+  return !ceiling || ceiling === "off" || !isCloudSettingValue("gravity_timed_cards", ceiling);
+};
 
 /**
  * The two settings and their numbers for one account. One tester read at most, none while both are `off`.
@@ -64,9 +85,7 @@ export type CardRules = { timed: boolean; routed: boolean; everyMs: number; gapM
  */
 export async function cardRulesOf(env: GravityEnv, userId: string, settings?: CloudSettings): Promise<CardRules> {
   const read = settings ?? (await readCloudSettings(env));
-  const ceiling = env.GRAVITY_CARDS?.trim().toLowerCase();
-  const held = (key: "gravity_timed_cards" | "gravity_routed_cards") => heldUnder(key, read[key], isCloudSettingValue(key, ceiling) ? ceiling : "off");
-  const modes = [held("gravity_timed_cards"), held("gravity_routed_cards")];
+  const modes = cardModes(env, read);
   const tester = modes.includes("testers") ? await isTester(env, userId) : false;
   const [timed, routed] = modes.map((mode) => mode === "all" || (mode === "testers" && tester));
   return {
@@ -83,6 +102,7 @@ export async function cardRulesOf(env: GravityEnv, userId: string, settings?: Cl
  * kind could get a card there. `allows`: what the rest of the account read says. Timed cards need
  * sponsored cards or DAEX Free Models in it; routed cards need the ad price, from an app that knows it,
  * and sponsored cards (`handleRoutedAd` refuses them otherwise), so their chats are read only then.
+ * `settings`: the account read's own, so a read with both settings off reads nothing more.
  */
 export async function cardRulesAccountState(
   env: GravityEnv,
@@ -90,7 +110,10 @@ export async function cardRulesAccountState(
   allows: { timed: boolean; routed: boolean },
   settings?: CloudSettings,
 ): Promise<CloudSponsoredCardRules | undefined> {
-  const rules = await cardRulesOf(env, userId, settings);
+  if (cardsHardOff(env)) return undefined;
+  const read = settings ?? (await readCloudSettings(env));
+  if (cardModes(env, read).every((mode) => mode === "off")) return undefined;
+  const rules = await cardRulesOf(env, userId, read);
   const timed = rules.timed && allows.timed;
   const routed = rules.routed && allows.routed;
   if (!timed && !routed) return undefined;
@@ -103,7 +126,7 @@ export async function cardRulesAccountState(
 
 /**
  * The launch rows a chat's own agent made: `madeBy` names a chat (`agent: "chat"`), never an automation
- * or an outside agent (DAEX MCP), whose work is the full price. `chat_id`: the chat it names.
+ * or an outside agent (DAEX MCP), whose work is the full price. `chat_id`: the chat it names (the app's word).
  */
 const madeByChatSql = (table: string): string => `case when json_valid(${table}.request_json)
   and json_extract(${table}.request_json, '$.madeBy.kind') = 'agent' and json_extract(${table}.request_json, '$.madeBy.agent') = 'chat'
@@ -131,57 +154,143 @@ async function routedParentChats(env: GravityEnv, userId: string): Promise<strin
 
 const SERVER_KEYS = serverKeySql();
 
+/* ---- Timed cards ---- */
+
+/** A turn's own card request backs its timed cards this long after it was made. */
+export const TIMED_TURN_MS = 12 * 60 * 60_000;
+
+/**
+ * The running turn `turnId` of this chat, as this server knows it: its own
+ * card request (the ask sent with its message: its mark `ask:<turn>`, or its
+ * turn row) in the last `TIMED_TURN_MS`, and no reply's-end proof of it yet.
+ * The targets that request named (its mark's; none when it left only a turn
+ * row: a chat on the person's own machine). Null when there is no such turn
+ * (an older app, the iPhone app or an agent's own continuation sends no ask
+ * with the message, and its turn gets no timed card).
+ */
+export async function timedTurnOf(env: GravityEnv, userId: string, chatId: string, turnId: string, now: number): Promise<{ named: ProofTargets[] } | null> {
+  const since = now - TIMED_TURN_MS;
+  const row = await env.DB.prepare(`
+    select
+      exists (select 1 from cloud_ad_proofs where user_id = ?1 and chat_id = ?2 and turn_id = ?3 and kind = 'reply') as ended,
+      exists (select 1 from cloud_sponsored_turns where user_id = ?1 and chat_id = ?2 and turn_id = ?3 and created_at >= ?5) as asked,
+      (select json_group_array(json_object('instanceId', instance_id, 'phoneId', phone_id)) from cloud_ad_proofs
+        where user_id = ?1 and chat_id = ?2 and turn_id = ?4 and kind = 'reply' and at >= ?5) as marks
+  `).bind(userId, chatId, turnId, `ask:${turnId}`, since).first<{ ended: number; asked: number; marks: string | null }>();
+  if (!row || row.ended) return null;
+  let named: ProofTargets[] = [];
+  try {
+    named = JSON.parse(row.marks ?? "[]") as ProofTargets[];
+  } catch {
+    named = [];
+  }
+  if (!row.asked && named.length === 0) return null;
+  return { named };
+}
+
+/** Of `targets` (what the ask names now, each checked), the ones the turn's own request named. */
+export const namedByTurn = (targets: ProofTargets, named: readonly ProofTargets[]): ProofTargets => ({
+  instanceId: targets.instanceId && named.some((row) => row.instanceId === targets.instanceId) ? targets.instanceId : null,
+  phoneId: targets.phoneId && named.some((row) => row.phoneId === targets.phoneId) ? targets.phoneId : null,
+});
+
+/* ---- The slot ---- */
+
+/** A routed ask after a request that showed no card (no fill, the partner down): the account's gap is this short. */
+export const ROUTED_AFTER_NO_CARD_MS = 60_000;
+
+/**
+ * One slot's spacings: `chatEveryMs` (timed), the chat's own; `targets`
+ * (timed), each computer's (or the account's phone's) own; `gapMs`, the
+ * account's; `afterNoCardMs` (routed), the account's gap after a request that
+ * showed no card.
+ */
+export type CardSlot = {
+  userId: string;
+  chatId: string;
+  key: string;
+  placementId: string;
+  chatEveryMs: number | null;
+  targets: ProofTargets | null;
+  gapMs: number;
+  afterNoCardMs: number | null;
+};
+
+/** SQL and binds: the account's latest timed or routed card's slot ends (`created_at` plus its gap). */
+const accountSlotEndSql = (slot: CardSlot): { sql: string; binds: unknown[] } => ({
+  sql: `created_at + case when ad_json is null and reason in ('no_fill', 'unavailable') then ? else ? end`,
+  binds: [slot.afterNoCardMs ?? slot.gapMs, slot.gapMs],
+});
+
+/** SQL and binds: a timed card's proof on one of the slot's targets (its computer, or the account's phone). */
+const targetCardSql = (targets: ProofTargets): { sql: string; binds: unknown[] } => ({
+  sql: `user_id = ? and ${timedKeySql()} and (instance_id = ? or (? = 1 and phone_id is not null))`,
+  binds: [targets.instanceId, targets.phoneId ? 1 : 0],
+});
+
 /**
  * Claims a timed or routed card's slot, in one statement: true when this
  * request holds it. `chatEveryMs` (timed): refused while the chat had a card
- * request or a counted proof (a sent message, a reply's ask) more recently.
- * The account's gap: refused while any of its timed or routed cards is more
- * recent. Never released: a slot whose request got no card (the daily limit,
- * the partner down) still spaces the next one.
+ * request or a counted proof (a sent message, a reply's ask; never a marker
+ * row, `notMarkerSql`) more recently. `targets` (timed): refused while a
+ * timed card's proof on one of them is more recent, whatever chat asked. The
+ * account's gap: refused while any of its timed or routed cards is more
+ * recent (`afterNoCardMs` after one that showed no card). Never released once
+ * its request went: a slot whose request got no card still spaces the next.
  */
-export async function claimCardSlot(
-  env: GravityEnv,
-  slot: { userId: string; chatId: string; key: string; placementId: string; chatEveryMs: number | null; gapMs: number },
-  now: number,
-): Promise<boolean> {
-  const { userId, chatId, key, placementId, chatEveryMs, gapMs } = slot;
+export async function claimCardSlot(env: GravityEnv, slot: CardSlot, now: number): Promise<boolean> {
+  const { userId, chatId, key, placementId, chatEveryMs, targets } = slot;
+  const end = accountSlotEndSql(slot);
   const chatSpacing = chatEveryMs == null ? "" : `
       and not exists (select 1 from cloud_sponsored_turns where user_id = ? and chat_id = ? and created_at > ?)
-      and not exists (select 1 from cloud_ad_proofs where user_id = ? and chat_id = ? and at > ?)`;
+      and not exists (select 1 from cloud_ad_proofs where user_id = ? and chat_id = ? and at > ? and ${notMarkerSql()})`;
+  const target = chatEveryMs != null && targets && (targets.instanceId || targets.phoneId) ? targetCardSql(targets) : null;
+  const targetSpacing = target ? `
+      and not exists (select 1 from cloud_ad_proofs where ${target.sql} and at > ?)` : "";
   const [, claim] = await env.DB.batch([
     env.DB.prepare("delete from cloud_sponsored_turns where created_at < ?").bind(now - TURN_TTL_MS),
     env.DB.prepare(`
       insert into cloud_sponsored_turns (user_id, chat_id, turn_id, ad_json, reason, created_at, format, placement_id)
       select ?, ?, ?, null, 'pending', ?, 'above_prompt', ?
-      where not exists (select 1 from cloud_sponsored_turns where user_id = ? and ${SERVER_KEYS} and created_at > ?)${chatSpacing}
+      where not exists (select 1 from cloud_sponsored_turns where user_id = ? and ${SERVER_KEYS} and ${end.sql} > ?)${chatSpacing}${targetSpacing}
       on conflict (user_id, chat_id, turn_id) do nothing
     `).bind(
       userId, chatId, key, now, placementId,
-      userId, now - gapMs,
+      userId, ...end.binds, now,
       ...(chatEveryMs == null ? [] : [userId, chatId, now - chatEveryMs, userId, chatId, now - chatEveryMs]),
+      ...(target && chatEveryMs != null ? [userId, ...target.binds, now - chatEveryMs] : []),
     ),
   ]);
   return (claim?.meta?.changes ?? 0) === 1;
 }
 
-/** How long until a refused slot could be claimed, by this server's clock (at least a second). */
-export async function slotRetryInMs(env: GravityEnv, userId: string, chatId: string, chatEveryMs: number | null, gapMs: number, now: number): Promise<number> {
+/** A claimed slot whose request never went (its proof could not be written): the next ask may take it. */
+export async function releaseCardSlot(env: GravityEnv, userId: string, chatId: string, key: string): Promise<void> {
+  await env.DB.prepare("delete from cloud_sponsored_turns where user_id = ? and chat_id = ? and turn_id = ? and reason = 'pending'").bind(userId, chatId, key).run();
+}
+
+/** How long until a refused slot could be claimed, by this server's clock (at least a second): the same spacings `claimCardSlot` reads. */
+export async function slotRetryInMs(env: GravityEnv, slot: CardSlot, now: number): Promise<number> {
+  const { userId, chatId, chatEveryMs, targets } = slot;
+  const end = accountSlotEndSql(slot);
+  const target = chatEveryMs != null && targets && (targets.instanceId || targets.phoneId) ? targetCardSql(targets) : null;
   const row = await env.DB.prepare(`
     select
-      (select max(created_at) from cloud_sponsored_turns where user_id = ? and ${SERVER_KEYS}) as account_card,
+      (select max(${end.sql}) from cloud_sponsored_turns where user_id = ? and ${SERVER_KEYS}) as account_end,
       (select max(created_at) from cloud_sponsored_turns where user_id = ? and chat_id = ?) as chat_card,
-      (select max(at) from cloud_ad_proofs where user_id = ? and chat_id = ?) as chat_proof
-  `).bind(userId, userId, chatId, userId, chatId).first<{ account_card: number | null; chat_card: number | null; chat_proof: number | null }>();
-  const account = (row?.account_card ?? -Infinity) + gapMs;
-  const chat = chatEveryMs == null ? -Infinity : Math.max(row?.chat_card ?? -Infinity, row?.chat_proof ?? -Infinity) + chatEveryMs;
-  const at = Math.max(account, chat);
+      (select max(at) from cloud_ad_proofs where user_id = ? and chat_id = ? and ${notMarkerSql()}) as chat_proof,
+      ${target ? `(select max(at) from cloud_ad_proofs where ${target.sql})` : "null"} as target_card
+  `).bind(...end.binds, userId, userId, chatId, userId, chatId, ...(target ? [userId, ...target.binds] : []))
+    .first<{ account_end: number | null; chat_card: number | null; chat_proof: number | null; target_card: number | null }>();
+  const account = row?.account_end ?? -Infinity;
+  const own = chatEveryMs == null ? -Infinity
+    : Math.max(row?.chat_card ?? -Infinity, row?.chat_proof ?? -Infinity, row?.target_card ?? -Infinity) + chatEveryMs;
+  const at = Math.max(account, own);
   return Number.isFinite(at) ? Math.max(1_000, Math.ceil(at - now)) : 1_000;
 }
 
 /* ---- Routed cards ---- */
 
-/** A lane's chat that saved a copy this recently counts as a turn just finished. */
-export const ROUTED_RECENT_MS = 15 * 60_000;
 /** A lane's own chat seen on a screen this recently (`/cloud/sponsored/seen`, every 4 minutes): that screen keeps it, not a routed card. */
 export const ROUTED_WATCHED_MS = 6 * 60_000;
 /** The hint when no lane of the chat is due: none ends soon, or it made none. */
@@ -190,41 +299,20 @@ const ROUTED_MAX_RETRY_MS = 15 * 60_000;
 
 export type OwedRouted = { instanceId: string; chatId: string; laneName: string | null };
 
-type LinkRow = { launch_id: string; instance_id: string; session_id: string | null; lane_name: string | null };
-
-/**
- * The account's computers among `instanceIds` with a turn running now, as this
- * server sees it: awake, and its brain's last report (`cloud_computer_activity`)
- * names running agents and was made since the computer last woke. The wake is
- * `status_changed_at`, as `computerStatus.ts` reads it, never `awake_since`,
- * which a rate move or the daily settle starts again while the computer works
- * on. A report is the computer's own word, from its own network; it is the most
- * this server sees of a turn.
- */
-export async function computersWithTurnRunning(env: GravityEnv, userId: string, instanceIds: readonly string[]): Promise<Set<string>> {
-  if (instanceIds.length === 0) return new Set();
-  const rows = await env.DB.prepare(`
-    select c.instance_id, c.status from cloud_computers c
-    join cloud_computer_activity a on a.instance_id = c.instance_id
-    where c.user_id = ? and c.deleted_at is null and c.instance_id in (select value from json_each(?))
-      and c.awake_since is not null and a.running_agents > 0 and a.reported_at >= c.status_changed_at - ?
-  `).bind(userId, JSON.stringify(instanceIds), REPORT_CLOCK_SKEW_MS).all<{ instance_id: string; status: string }>();
-  return new Set((rows.results ?? []).filter((row) => isMeteredStatus(row.status)).map((row) => row.instance_id));
-}
+type LinkRow = { launch_id: string; instance_id: string; session_id: string; lane_name: string | null };
 
 /**
  * The one lane computer a routed card in `parentChatId` is for now, or the
- * time to ask again. Only a computer the server made for a launch that this
- * chat's own agent asked for (`cloud_launches.request_json` `madeBy`, kept as
- * the launch was made: `agent: "chat"` naming this chat; never an automation's
- * or an outside agent's), still the account's own and awake, with two prices,
- * not held at the full price (a CLI session, an automation, an outside agent),
- * with a real chat there as the reason: a turn running there
- * (`computersWithTurnRunning`) or the lane's own chat (a person's, not a
- * subagent's) saved on that computer lately; its own chat not on a screen now,
- * and its ad time ended or ending within `leadMs`. Of those, the one whose ad
- * time ends first. Never `exceptInstanceId`, the parent chat's own computer,
- * nor a lane whose own chat is the parent.
+ * time to ask again. Only a computer the server made for a launch whose
+ * `madeBy` names this chat (`agent: "chat"`, the app's word; never an
+ * automation's or an outside agent's), with its own chat (`session_id`), a
+ * person's (no parent) that this very computer saved, still the account's own
+ * and awake, with two prices, not held at the full price (a CLI session, an
+ * automation, an outside agent), its own chat not on a screen now, and its ad
+ * time ended or ending within `leadMs`. Of those, the one whose ad time ends
+ * first. Never `exceptInstanceId` (the parent chat's own computer), never a
+ * computer that holds a copy of the parent chat, nor a lane whose own chat is
+ * the parent.
  */
 export async function owedRoutedCard(
   env: GravityEnv,
@@ -234,48 +322,39 @@ export async function owedRoutedCard(
   leadMs: number,
   now: number,
 ): Promise<{ owed: OwedRouted } | { retryInMs: number }> {
+  // The lane's own chat, saved by the lane's own computer, as a person's chat: never the parent's own computer.
   const links = await env.DB.prepare(`
     select l.launch_id, l.instance_id, l.session_id, coalesce(c.lane_name, l.lane_name) as lane_name
     from cloud_launches l
     join cloud_computers c on c.instance_id = l.instance_id and c.user_id = l.user_id and c.deleted_at is null
-    where l.user_id = ? and l.instance_id is not null and l.state not in ('cancelled', 'retrying')
-      and ${madeByChatSql("l")} = ?
+    where l.user_id = ?1 and l.instance_id is not null and l.state not in ('cancelled', 'retrying')
+      and l.session_id is not null and l.session_id <> ?2 and l.launch_id <> ?2
+      and ${madeByChatSql("l")} = ?2
+      and exists (select 1 from cloud_chat_copies k where k.user_id = l.user_id and k.chat_id = l.session_id and k.instance_id = l.instance_id and k.parent_chat_id is null)
+      and not exists (select 1 from cloud_chat_copies p where p.user_id = l.user_id and p.chat_id = ?2 and p.instance_id = l.instance_id)
     order by l.created_at desc limit 20
   `).bind(account.user_id, parentChatId).all<LinkRow>();
   const byInstance = new Map<string, LinkRow>();
-  // Never the parent's own computer, nor a lane whose own chat is the parent: a chat never routes a card to itself.
   for (const link of links.results ?? []) {
-    if (link.instance_id !== exceptInstanceId && link.session_id !== parentChatId && link.launch_id !== parentChatId && !byInstance.has(link.instance_id)) byInstance.set(link.instance_id, link);
+    if (link.instance_id !== exceptInstanceId && !byInstance.has(link.instance_id)) byInstance.set(link.instance_id, link);
   }
   if (byInstance.size === 0) return { retryInMs: ROUTED_IDLE_RETRY_MS };
   const ids = JSON.stringify([...byInstance.keys()]);
-  const [computers, running, viewers] = await Promise.all([
+  const [computers, viewers] = await Promise.all([
     env.DB.prepare("select * from cloud_computers where user_id = ? and deleted_at is null and instance_id in (select value from json_each(?))").bind(account.user_id, ids).all<ComputerRow>(),
-    computersWithTurnRunning(env, account.user_id, [...byInstance.keys()]),
     env.DB.prepare("select instance_id from cloud_sponsored_viewers where user_id = ? and seen_at > ? and instance_id in (select value from json_each(?))").bind(account.user_id, now - ROUTED_WATCHED_MS, ids).all<{ instance_id: string }>(),
   ]);
   const watched = new Set((viewers.results ?? []).map((row) => row.instance_id));
   const awake = (computers.results ?? []).filter((computer) => computer.awake_since != null && isMeteredStatus(computer.status) && !watched.has(computer.instance_id));
-  const chats = [...new Set(awake.flatMap((computer) => byInstance.get(computer.instance_id)?.session_id ?? []))];
-  // The lane's own chat, a person's (no parent), saved by its own computer lately.
-  const saved = chats.length === 0 ? new Set<string>() : new Set(((await env.DB.prepare(`
-    select chat_id, instance_id from cloud_chat_copies
-    where user_id = ? and updated_at > ? and parent_chat_id is null and chat_id in (select value from json_each(?))
-  `).bind(account.user_id, now - ROUTED_RECENT_MS, JSON.stringify(chats)).all<{ chat_id: string; instance_id: string }>()).results ?? [])
-    .map((row) => `${row.instance_id}\0${row.chat_id}`));
-  const working = awake.filter((computer) => {
-    const chatId = byInstance.get(computer.instance_id)?.session_id;
-    return running.has(computer.instance_id) || (chatId != null && saved.has(`${computer.instance_id}\0${chatId}`));
-  });
-  const priced = (await adTimesOf(env, account, working, now)).filter(({ decision, twoPrices }) =>
+  const priced = (await adTimesOf(env, account, awake, now)).filter(({ decision, twoPrices }) =>
     twoPrices && decision.reason !== "cli_session" && decision.reason !== "automation" && decision.reason !== "outside_agent");
   const due = priced.filter(({ until }) => until == null || until - now <= leadMs)
     .sort((a, b) => (a.until ?? -Infinity) - (b.until ?? -Infinity) || a.computer.instance_id.localeCompare(b.computer.instance_id));
   const first = due[0];
   if (first) {
     const link = byInstance.get(first.computer.instance_id)!;
-    // The lane's chat when it has one, else its launch: the card is kept (and hidden) under that id.
-    return { owed: { instanceId: first.computer.instance_id, chatId: link.session_id ?? link.launch_id, laneName: link.lane_name } };
+    // The card is kept (and hidden) under the lane's own chat.
+    return { owed: { instanceId: first.computer.instance_id, chatId: link.session_id, laneName: link.lane_name } };
   }
   const soonest = Math.min(...priced.map(({ until }) => (until ?? now) - leadMs - now));
   return { retryInMs: Number.isFinite(soonest) ? Math.min(ROUTED_MAX_RETRY_MS, Math.max(60_000, Math.ceil(soonest))) : ROUTED_IDLE_RETRY_MS };

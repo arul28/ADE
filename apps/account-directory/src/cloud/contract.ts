@@ -4385,14 +4385,15 @@ export type CloudSponsoredFormat = "below_reply" | "above_prompt" | "inline";
 export type CloudSponsoredCardRules = {
   /**
    * A timed or routed card is asked for only after key or pointer input in
-   * the window this many minutes ago at most (a person's send counts).
+   * the window this many minutes ago at most (a person's send counts). Only
+   * those two: a reply's asks and its proof never wait for input.
    */
   activeMinutes: number;
   /**
    * Present while timed cards reach the account: a running turn's card,
    * docked above the prompt box (`phase: "timed"`), once this many minutes
-   * passed since the chat's last card request or sent message. A finished
-   * reply's ask and its proof then also wait for input (`activeMinutes`).
+   * passed since the turn started, the chat's last card request or sent
+   * message, or the last timed card on its computer or phone.
    */
   timed?: { everyMinutes: number };
   /**
@@ -4571,14 +4572,17 @@ export type CloudSponsoredAdRequest = {
    * send's no card, the reply's end asks Gravity once more with its own text.
    *
    * `timed` (`CloudSponsoredCardRules.timed`): while `turnId`'s turn runs and a
-   * person is there, a card docked above the prompt box. Every rule of the
-   * ask at the reply's end, under a key the server makes (`key` in the
-   * answer), only while the server sees the turn run (`no_turn` otherwise).
-   * Its request counts under the day's `card_request`; its proof and a DAEX
-   * Free Models chat's meter start over only once that request goes, for the
-   * chat's own computer or phone. Refused (`too_soon`, `retryInMs`) sooner
-   * than the setting's minutes after the chat's last card request or sent
-   * message, or the account's gap after its last timed or routed card.
+   * person is there, a card docked above the prompt box, under a key the
+   * server makes (`key` in the answer). `turnId` is the running turn's, the
+   * one its ask at the send went under: only a turn whose own ask at the send
+   * the server kept, with no reply's-end proof yet, gets one (`no_turn`
+   * otherwise), and only for the computer or phone that ask named. Its
+   * request counts under the day's `card_request`; its proof and a DAEX Free
+   * Models chat's meter start over only once that request goes. Refused
+   * (`too_soon`, `retryInMs`) sooner than the setting's minutes after the
+   * chat's last card request or sent message, or a timed card on the same
+   * computer or phone, or the account's gap after its last timed or routed
+   * card. Needs `X-ADE-Pricing: 3`.
    *
    * `routed` (`CloudSponsoredCardRules.routed`): `chatId` is a chat whose own
    * agent made a lane on one of the account's cloud computers; `instanceId`
@@ -4586,7 +4590,9 @@ export type CloudSponsoredAdRequest = {
    * hold the chat). The server picks at most one such lane computer whose ad
    * time is ending, from its own launch records, and the card counts as that
    * computer's proof only, never the chat's own machine's (`routed` and
-   * `proved` in the answer). `none_owed` when none is.
+   * `proved` in the answer). `none_owed` when none is. Ask first with no
+   * `messages`: `needs_text` says a card is owed, and only then does the
+   * chat's text go.
    */
   phase?: "send" | "timed" | "routed";
   /** The latest request and reply; at the send, the turn's newest message (after the previous reply, if any). */
@@ -4683,23 +4689,29 @@ export type CloudSponsoredNoAdReason = "off" | "plan" | "country" | "consent" | 
   /** `routed` only: no lane of this chat needs a card now. */
   | "none_owed"
   /**
-   * `timed` only: the server sees no turn running in the chat (its cloud computer reports no running agents
-   * since it woke, or a DAEX Free Models chat made no model call lately). Ask again later.
+   * `timed` only: the server kept no card request of this turn's own (its ask at the send) in the last 12
+   * hours, or the turn's reply already proved. No timed card for this turn.
    */
-  | "no_turn";
+  | "no_turn"
+  /** `routed` only: a card is owed (`routed` names its lane); ask again at once with the chat's text. */
+  | "needs_text";
 export type CloudSponsoredAdAnswer = {
   ad: CloudSponsoredAd | null;
   reason?: CloudSponsoredNoAdReason;
   /** `timed`/`routed`: the server's key for the card: hide it with this as `turnId` (and `routed.chatId` for a routed one). */
   key?: string;
-  /** `too_soon`, `none_owed`: the earliest a new ask could get a card, in ms from now (the server's clock). */
+  /**
+   * `too_soon`, `none_owed`, `limit` (the next UTC day), `unavailable` (the server ran out of time, or could
+   * not write the proof): the earliest a new ask could get a card, in ms from now (the server's clock).
+   */
   retryInMs?: number;
   /** `routed`: the lane whose computer the card is for. */
   routed?: CloudSponsoredRouted;
   /**
-   * `routed`, with a card: whether its proof counted for the lane's computer (it keeps that computer at the
-   * price with ads). False: a card with no such effect (the day's proof rows, a write that failed); a client
-   * says nothing of the lane's price then.
+   * `routed`, once its request went: whether its proof counted for the lane's computer (it keeps that
+   * computer at the price with ads), whatever the partner answered. False: no such effect (the day's proof
+   * rows, the lane's computer deleted meanwhile); a client says nothing of the lane's price then. `timed` or
+   * `routed` with `unavailable`: false when the proof could not be written (no card, ask again in a minute).
    */
   proved?: boolean;
 };

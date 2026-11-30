@@ -812,10 +812,17 @@ export async function proofDayFull(env: GravityEnv, userId: string, now: number)
 
 type TargetColumn = "instance_id" | "phone_id";
 
-/** The newest card request (kind `reply`: a reply's proof or a send's mark) on computer `id`, or on any of the account's phone sessions; 0 with none. */
+/**
+ * A routed card's proof (`sponsoredCards.ts`, its key `routed:<ms>`, matched case-exactly): one window for its
+ * lane's computer and nothing more. Nobody looked at that lane, so it is no card request there: it backs no
+ * message and clears no opening.
+ */
+const NOT_ROUTED = "substr(turn_id, 1, 7) <> 'routed:'";
+
+/** The newest card request (kind `reply`: a reply's proof, a timed card's, or a send's mark; never a routed card's) on computer `id`, or on any of the account's phone sessions; 0 with none. */
 const lastCardSql = (userId: string, column: TargetColumn, id: string | null): Sql => (column === "instance_id"
-  ? { sql: "coalesce((select max(at) from cloud_ad_proofs where user_id = ? and kind = 'reply' and instance_id = ?), 0)", binds: [userId, id] }
-  : { sql: "coalesce((select max(at) from cloud_ad_proofs where user_id = ? and kind = 'reply' and phone_id is not null), 0)", binds: [userId] });
+  ? { sql: `coalesce((select max(at) from cloud_ad_proofs where user_id = ? and kind = 'reply' and instance_id = ? and ${NOT_ROUTED}), 0)`, binds: [userId, id] }
+  : { sql: `coalesce((select max(at) from cloud_ad_proofs where user_id = ? and kind = 'reply' and phone_id is not null and ${NOT_ROUTED}), 0)`, binds: [userId] });
 
 /** Rule 1: a card request on this target in the last `CARD_BACKS_MS`. */
 function backedSql(userId: string, column: TargetColumn, id: string, now: number): Sql {
@@ -854,7 +861,7 @@ function accountOpeningTimesSql(userId: string, now: number): Sql {
   const first = "case when json_valid(m.ad_first_proof) then json_extract(m.ad_first_proof, '$[1]') end";
   return {
     sql: `select r.at as at from cloud_ad_proofs r
-        left join (select instance_id as target, max(at) as card_at from cloud_ad_proofs where user_id = ? and kind = 'reply' and instance_id is not null group by instance_id) c
+        left join (select instance_id as target, max(at) as card_at from cloud_ad_proofs where user_id = ? and kind = 'reply' and instance_id is not null and ${NOT_ROUTED} group by instance_id) c
           on c.target = r.instance_id
         where r.user_id = ? and ${openingRow("r.")} and r.at > ?
           and ((r.instance_id is not null and r.at > coalesce(c.card_at, 0) + ?) or (r.phone_id is not null and r.at > ${phone.sql} + ?))
@@ -1035,15 +1042,20 @@ async function keepRefusedMessage(env: GravityEnv, userId: string, row: { chatId
 async function insertProofRow(
   env: GravityEnv,
   userId: string,
-  row: { chatId: string; turnId: string; kind: "reply" | "sent"; at: number; targetAt: number; unless: Sql } & ProofTargets,
+  row: { chatId: string; turnId: string; kind: "reply" | "sent"; at: number; targetAt: number; unless: Sql; liveComputer?: boolean } & ProofTargets,
 ): Promise<WrittenProof | null> {
   const day = underProofDaySql(userId, row.at);
+  // `liveComputer`: only while its computer is the account's and not deleted, read in the insert itself (a delete
+  // that lands while the request asks the partner leaves no proof behind it).
+  const live: Sql = row.liveComputer && row.instanceId
+    ? { sql: " and exists (select 1 from cloud_computers where instance_id = ? and user_id = ? and deleted_at is null)", binds: [row.instanceId, userId] }
+    : { sql: "", binds: [] };
   const written = await env.DB.prepare(`
     insert into cloud_ad_proofs (user_id, chat_id, turn_id, kind, instance_id, phone_id, at, target_at)
-    select ?, ?, ?, ?, ?, ?, ?, ? where not exists (select 1 from cloud_ad_proofs where user_id = ? and ${row.unless.sql}) and ${day.sql}
+    select ?, ?, ?, ?, ?, ?, ?, ? where not exists (select 1 from cloud_ad_proofs where user_id = ? and ${row.unless.sql}) and ${day.sql}${live.sql}
     on conflict (user_id, chat_id, turn_id) do nothing
     returning ${WRITTEN_COLUMNS}
-  `).bind(userId, row.chatId, row.turnId, row.kind, row.instanceId, row.phoneId, row.at, row.targetAt, userId, ...row.unless.binds, ...day.binds)
+  `).bind(userId, row.chatId, row.turnId, row.kind, row.instanceId, row.phoneId, row.at, row.targetAt, userId, ...row.unless.binds, ...day.binds, ...live.binds)
     .first<WrittenRow>();
   return written ? writtenProof(written) : null;
 }
@@ -1115,7 +1127,7 @@ export type ProofAnswer = CloudAdProofAnswer & { noRoom?: true };
 export async function countAdProof(
   env: GravityEnv,
   account: AccountRow,
-  proof: { chatId: string; turnId: string; kind: "reply" | "sent"; freeModel: boolean; targetAt?: number; cardAt?: number; messageId?: string; message?: { unsaved: boolean } } & ProofTargets,
+  proof: { chatId: string; turnId: string; kind: "reply" | "sent"; freeModel: boolean; targetAt?: number; cardAt?: number; messageId?: string; message?: { unsaved: boolean }; liveComputer?: boolean } & ProofTargets,
   now: number,
 ): Promise<ProofAnswer> {
   const keys = targetKeys(proof);
@@ -1170,7 +1182,7 @@ export async function countAdProof(
     logCloud("cloud.ad_price.proof_not_counted", { userId, kind: proof.kind, message: true, noRoom: false });
     return { counted: false, reason: "not_cloud" };
   }
-  const written = await insertProofRow(env, userId, { chatId: proof.chatId, turnId: proof.turnId, kind: proof.kind, at: proof.cardAt ?? now, targetAt, unless: same(), instanceId: proof.instanceId, phoneId: proof.phoneId });
+  const written = await insertProofRow(env, userId, { chatId: proof.chatId, turnId: proof.turnId, kind: proof.kind, at: proof.cardAt ?? now, targetAt, unless: same(), instanceId: proof.instanceId, phoneId: proof.phoneId, liveComputer: proof.liveComputer });
   if (written) {
     await settleProof(env, userId, settled, [written], now);
     return done();

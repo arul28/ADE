@@ -1,6 +1,7 @@
 import { PHONE_CREDIT_MILLI_PER_MINUTE, liveUsedWithPhones } from "./credits";
 import { sponsoredAccountState } from "./gravity";
 import { cardRulesAccountState } from "./sponsoredCards";
+import { readCloudSettings } from "./settings";
 import { freeModelsAccountState } from "./freeModels";
 import { smallUsesNoHours, smallUsesNoHoursToday } from "./sponsoredSmall";
 import { pricingAccountState } from "./adPrice";
@@ -108,7 +109,9 @@ export async function buildAccountState(env: CloudEnv, userId: string, now: numb
   const who = sponsoredRequester(request ?? null);
   // Read before Pricing v3's state below: an older app (no `X-ADE-Pricing: 3`) gets today's Free rule.
   const knowsV3 = request ? knowsPricingV3(request) : false;
-  const sponsoredRead = await sponsoredAccountState(env, account, who, now, { legacy: !knowsV3 }).catch((error: unknown) => {
+  // One read of the settings for the sponsored state and the card rules below (no new read on main's path).
+  const settings = await readCloudSettings(env).catch(() => undefined);
+  const sponsoredRead = await sponsoredAccountState(env, account, who, now, { legacy: !knowsV3, settings }).catch((error: unknown) => {
     reportCloudFailure("cloud.sponsored.state_failed", { userId, message: error instanceof Error ? error.message : "unknown" });
     return undefined;
   });
@@ -134,11 +137,11 @@ export async function buildAccountState(env: CloudEnv, userId: string, now: numb
       reportCloudFailure("cloud.free_models.state_failed", { userId, message: error instanceof Error ? error.message : "unknown" });
       return undefined;
     }),
-    cardRulesAccountState(env, userId, { timed: true, routed: routedAllowed }).catch((error: unknown) => {
+    cardRulesAccountState(env, userId, { timed: true, routed: routedAllowed }, settings).catch((error: unknown) => {
       reportCloudFailure("cloud.sponsored.card_rules_failed", { message: error instanceof Error ? error.message : "unknown" });
       return undefined;
     }),
-    macReaches(env, userId).catch((error: unknown) => {
+    macReaches(env, userId, settings).catch((error: unknown) => {
       reportCloudFailure("cloud.mac_switch_read_failed", { message: error instanceof Error ? error.message : "unknown" });
       return false;
     }),
