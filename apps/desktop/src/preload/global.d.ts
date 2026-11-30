@@ -5209,6 +5209,7 @@ declare global {
           cb: (progress: AdeAccountPairMachineProgress) => void,
         ) => () => void;
         removeMachine: (machineKey: string) => Promise<AdeAccountMachineRemovalResult>;
+        wipeMachine: (machineKey: string) => Promise<AdeAccountMachineRemovalResult>;
         /** Re-pairs THIS machine after an account-side removal. */
         repairMachinePairing: () => Promise<AdeAccountMachinePairingRepairResult>;
         /** Starts (or re-hosts) mobile sync on THIS machine. Optional: older preloads lack it. */

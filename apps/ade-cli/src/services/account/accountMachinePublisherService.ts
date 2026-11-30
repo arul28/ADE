@@ -1,5 +1,6 @@
 import { isPresetSourceAvailableLocally } from "../../../../desktop/src/main/services/chat/harnessRouteCatalog";
 import { ACCOUNT_PROJECTS_CURSOR_FIELD } from "../../../../account-directory/src/accountProjects/contract";
+import { sign as cryptoSign } from "node:crypto";
 import os from "node:os";
 import path from "node:path";
 import {
@@ -424,6 +425,7 @@ async function boundedBodyRead<T>(
 async function readMachineRevokedBounded(response: Response): Promise<{
   code: AccountMachinePairingRefusalCode;
   revokedAt: string | null;
+  wipe: AccountMachineWipeInstruction | null;
 } | null> {
   if (response.status !== 403) return null;
   return boundedBodyRead(response, async (bounded) => {
@@ -434,8 +436,31 @@ async function readMachineRevokedBounded(response: Response): Promise<{
       record.code !== "machine_revoked"
       && record.code !== "pairing_authentication_required"
     ) return null;
-    return { code: record.code, revokedAt: readRevokedAt(record.revokedAt) };
+    return { code: record.code, revokedAt: readRevokedAt(record.revokedAt), wipe: readWipeInstruction(record.wipe) };
   });
+}
+
+/**
+ * "Sign out and wipe", asked from another computer of the account
+ * (`apps/account-directory/src/machineWipes.ts`). Rides the `machine_revoked`
+ * refusal; the nonce goes back on the signed receipt.
+ */
+export type AccountMachineWipeInstruction = { nonce: string; requestedAt: number | null };
+
+function readWipeInstruction(value: unknown): AccountMachineWipeInstruction | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const record = value as Record<string, unknown>;
+  const nonce = typeof record.nonce === "string" ? record.nonce.trim() : "";
+  if (!nonce || nonce.length > 128) return null;
+  const requestedAt = typeof record.requestedAt === "number" && Number.isFinite(record.requestedAt) ? record.requestedAt : null;
+  return { nonce, requestedAt };
+}
+
+/** `wipedDeviceIds` from a heartbeat answer: computers of this account that were wiped lately. */
+function wipedDeviceIdsOf(answer: Record<string, unknown> | null): string[] {
+  const raw = answer?.wipedDeviceIds;
+  if (!Array.isArray(raw)) return [];
+  return raw.slice(0, 50).filter((entry): entry is string => typeof entry === "string" && entry.trim() !== "" && entry.length <= 256);
 }
 
 function readHttpReasonBounded(response: Response): Promise<string | null> {
@@ -808,6 +833,8 @@ export type AccountMachinePublishedEvent = {
   accountOwnerId: string | null;
   /** `accountProjectsCursor` from the answer, or null. */
   accountProjectsCursor: number | null;
+  /** Device ids of this account's recently wiped computers: drop any pairing with them. */
+  wipedDeviceIds: string[];
 };
 
 /** The account project list's cursor in a heartbeat answer; null when absent or malformed. */
@@ -853,6 +880,12 @@ export function createAccountMachinePublisherService(options: {
    * that cursor changed, so it needs no timer of its own.
    */
   onPublished?: (input: AccountMachinePublishedEvent) => void;
+  /**
+   * The account asked this computer to sign out and wipe its DAEX data. Called
+   * once per process with the refusal that carried it; the heartbeat has
+   * already stopped. Fire and forget.
+   */
+  onWipeRequested?: (input: { baseUrl: string; machineKey: string } & AccountMachineWipeInstruction) => void;
   /**
    * The per-account hardware anchor for the signed-in owner, or null when this
    * host has none. Called with the account id because the value is salted with
@@ -960,6 +993,8 @@ export function createAccountMachinePublisherService(options: {
    */
   let machineRevoked = false;
   let machineRevokedAt: string | null = null;
+  /** The wipe is handed to `onWipeRequested` once per process. */
+  let wipeHandedOver = false;
   /**
    * When the automatic repair stopped trying for the current refusal. The
    * desktop reads it to say "ADE stopped trying" instead of implying a repair
@@ -1695,6 +1730,16 @@ export function createAccountMachinePublisherService(options: {
           // removal non-durable. Only the sentence differs.
           enterMachineRevoked(revocation.revokedAt);
           clearRetainedRelayState();
+          if (revocation.wipe && options.onWipeRequested && !wipeHandedOver) {
+            wipeHandedOver = true;
+            try {
+              options.onWipeRequested({ baseUrl, machineKey, ...revocation.wipe });
+            } catch (error) {
+              options.logger?.warn("account.machine_wipe_handoff_failed", {
+                error: error instanceof Error ? error.message : String(error),
+              });
+            }
+          }
           resetPublishCadence();
           lastPairingRefusalCode = revocation.code;
           outcome("http_error", {
@@ -1765,6 +1810,7 @@ export function createAccountMachinePublisherService(options: {
             machineKey,
             accountOwnerId,
             accountProjectsCursor: accountProjectsCursorOf(answer),
+            wipedDeviceIds: wipedDeviceIdsOf(answer),
           });
         } catch (error) {
           // The account project sync is decoration on the heartbeat.
@@ -2191,6 +2237,12 @@ export function createBrainAccountMachinePublisherService(options: {
   onSustainedFailure?: (input: { code: SyncAccountDirectoryHealth["state"] }) => void;
   /** See the same option on `createAccountMachinePublisherService`. */
   onPublished?: (input: AccountMachinePublishedEvent) => void;
+  /**
+   * See `onWipeRequested` on `createAccountMachinePublisherService`. Adds
+   * `signReceipt`, which signs with this computer's identity key: the wipe
+   * must sign before it deletes that key.
+   */
+  onWipeRequested?: (input: { baseUrl: string; machineKey: string; signReceipt: (message: string) => string } & AccountMachineWipeInstruction) => void;
   /** Best-effort provider/preset counts for the 60-second directory beat. */
   getInventorySummary?: () => Promise<MachineInventorySummary | null>;
   /** See the same option on `createAccountMachinePublisherService`. */
@@ -2252,6 +2304,14 @@ export function createBrainAccountMachinePublisherService(options: {
     consumePairingGrant: () => accountAuthService.consumePairingGrant(),
     confirmSupersededMachineKeys: options.confirmSupersededMachineKeys,
     ...(options.onPublished ? { onPublished: options.onPublished } : {}),
+    ...(options.onWipeRequested
+      ? {
+          onWipeRequested: (wipe: { baseUrl: string; machineKey: string } & AccountMachineWipeInstruction) => options.onWipeRequested?.({
+            ...wipe,
+            signReceipt: (message) => cryptoSign(null, Buffer.from(message, "utf8"), signingStore.getOrCreate().privateKey).toString("base64"),
+          }),
+        }
+      : {}),
     // The only identity input that does not come out of `secretsDir`, which is
     // the entire point: everything else in this composition is destroyed by the
     // `~/.ade` wipe this anchor exists to survive. Cached for the process, so

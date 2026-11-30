@@ -741,6 +741,7 @@ import {
   syncAccountAnalyticsIdentity,
 } from "./services/account/accountAuthService";
 import { getSharedAccountAttestationConfig, getSharedAccountAuthService, getSharedAccountDirectoryBaseUrl, setAccountConfigRootSkip } from "./services/account/sharedAccountAuthService";
+import { finishMachineWipe, postMachineWipeReceipt, runMachineWipe } from "./services/account/machineWipe";
 import { createRemoteProviderSignIn, type ClaudePassRunner } from "./services/account/remoteProviderSignIn";
 import { startCloudBootLaunch, takeCloudLaunch } from "./services/account/cloudBootLaunch";
 import { createProviderReady } from "./services/account/cloudLaunchSignInWait";
@@ -30972,6 +30973,17 @@ async function runServe(
     repositoryKeys: (own) => repositoryKeysOnThisComputer(own, machineAccountStoresForRecords().accountUserId()),
   });
   const localDeviceIdPath = path.join(layout.secretsDir, "sync-device-id");
+  // After a "Sign out and wipe" (`machineWipe.ts`): sweep once more before any
+  // project opens, and send a receipt the last brain could not. One failed
+  // read when this computer was never wiped.
+  if (!embedded) {
+    await finishMachineWipe({
+      adeHome: layout.adeDir,
+      platform: process.platform,
+      sendReceipt: (receipt) => postMachineWipeReceipt(receipt),
+      logger: headlessProjectLogger,
+    }).catch(() => undefined);
+  }
   // `--profile` was read at the top of the function, before the identity notes.
   const projectRegistry = new ProjectRegistry(layout);
   projectRegistry.setFolderReadSkip((projectId) => projectOpenStrikes.blocked(projectId) !== null);
@@ -34739,6 +34751,33 @@ async function runServe(
         // list out of it, like every other account store.
         onPublished: (event) => {
           if (syncEnabled) getAccountProjectSync().afterHeartbeat(event);
+          // A computer this account signed out and wiped may still hold a
+          // pairing with this one. Drop it, and close it if it is connected.
+          for (const deviceId of event.wipedDeviceIds) {
+            if (!brainMachineSyncStores.pairingStore.hasPairingRecord(deviceId)) continue;
+            brainMachineSyncStores.pairingStore.revoke(deviceId);
+            void activeSyncHostScopeWithoutBooting()
+              .then((scope) => scope?.runtime.syncService?.forgetDevice(deviceId))
+              .catch(() => undefined);
+            headlessProjectLogger.info("account.wiped_device_pairing_dropped", { deviceId });
+          }
+        },
+        // Another computer of the account asked this one to sign out and wipe
+        // its DAEX data. The server already revoked it; this removes what it
+        // holds, then stops the brain so nothing writes again.
+        onWipeRequested: (wipe) => {
+          void runMachineWipe({
+            adeHome: layout.adeDir,
+            platform: process.platform,
+            projectRoots: () => projectRegistry.list().map((project) => project.rootPath),
+            signReceipt: wipe.signReceipt,
+            signOut: () => brainAccountAuthService.signOut(),
+            sendReceipt: (receipt) => postMachineWipeReceipt(receipt),
+            logger: headlessProjectLogger,
+          }, wipe).catch(() => undefined).finally(() => {
+            finish({ requested: true });
+            setTimeout(() => process.exit(0), 10_000).unref();
+          });
         },
         captureAnalytics: (input) => {
           brainProductAnalytics.captureInternal(input);

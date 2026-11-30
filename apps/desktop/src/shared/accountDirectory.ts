@@ -1,5 +1,6 @@
 import type {
   AdeAccountMachine,
+  AdeAccountMachineWipe,
   AdeAccountMachineEndpoint,
   AdeAccountMachinesResult,
   AdeInstallChannel,
@@ -424,6 +425,35 @@ export function parseAccountMachinesPayload(payload: unknown): AdeAccountMachine
   return machines;
 }
 
+/** One wipe status from the directory, or null when it is not one. */
+export function parseAccountMachineWipe(raw: unknown): AdeAccountMachineWipe | null {
+  if (!isRecord(raw)) return null;
+  const machineKey = typeof raw.machineKey === "string" ? raw.machineKey.trim() : "";
+  const requestedAt = typeof raw.requestedAt === "number" && Number.isFinite(raw.requestedAt) ? raw.requestedAt : null;
+  const state = raw.state === "pending" || raw.state === "delivered" || raw.state === "wiped" ? raw.state : null;
+  if (!machineKey || requestedAt == null || !state) return null;
+  const time = (value: unknown) => typeof value === "number" && Number.isFinite(value) ? value : null;
+  const text = (value: unknown) => typeof value === "string" && value.trim() ? value.trim() : null;
+  return {
+    machineKey,
+    deviceId: text(raw.deviceId),
+    name: text(raw.name),
+    requestedAt,
+    deliveredAt: time(raw.deliveredAt),
+    confirmedAt: time(raw.confirmedAt),
+    state,
+  };
+}
+
+/** The `wipes` list beside `machines`; empty from a directory that predates it. */
+export function parseAccountMachineWipesPayload(payload: unknown): AdeAccountMachineWipe[] {
+  if (!isRecord(payload) || !Array.isArray(payload.wipes)) return [];
+  return payload.wipes.slice(0, 50).flatMap((raw) => {
+    const wipe = parseAccountMachineWipe(raw);
+    return wipe ? [wipe] : [];
+  });
+}
+
 /** Return the normalized host identity advertised by an account endpoint. */
 export function accountMachineEndpointHost(
   endpoint: AdeAccountMachineEndpoint,
@@ -642,7 +672,13 @@ export async function fetchAccountMachines(args: {
       };
     }
     const payload = await readBoundedAccountDirectoryJson(response);
-    return { state: "ok", machines: parseAccountMachinesPayload(payload), message: null };
+    const wipes = parseAccountMachineWipesPayload(payload);
+    return {
+      state: "ok",
+      machines: parseAccountMachinesPayload(payload),
+      message: null,
+      ...(wipes.length > 0 ? { wipes } : {}),
+    };
   } catch {
     if (args.signal?.aborted) {
       return {

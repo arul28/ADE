@@ -612,6 +612,50 @@ trust. Relay peers that advertise `relayReauthorizeV1` renew their account
 authorization in place (`relayAuthorization.ts`); older peers close at token
 expiry.
 
+### Sign out and wipe another computer
+
+**Sign out and wipe…** (the row menu on the Account page's computer list, and
+the machine page on the iPhone) is a removal plus a wipe. The account server
+decides; the computers only carry it out.
+
+1. `DELETE /account/machines/:key?wipe=1&from=<caller>` writes the
+   `revoked_machines` row, a `machine_wipes` row (`0088_machine_wipes.sql`)
+   and the roster delete in one batch, then purges Activity, account project
+   copies and lanes as a removal does (`machineWipes.ts`). It refuses the
+   caller's own key (`cannot_wipe_self`) and a DAEX Cloud computer
+   (`cloud_computer`; Delete in DAEX Cloud erases its disk). The confirm dialog
+   copy is `machineWipeConfirmBody` (`shared/machineWipe.ts`).
+2. The machine gate reads, in its one statement, whether ANY account has an
+   unfinished wipe on the registering key. If so the register answers `403
+   machine_revoked` with `wipe: { nonce }`, before the account-deleted check
+   and before any re-pair proof: a fresh sign-in (into this account or
+   another) does not keep the computer. No new poll: the wipe rides the
+   heartbeat the brain already makes, and the one it makes at every start.
+3. The brain (`machineWipe.ts`) signs the receipt with its machine identity
+   key, signs out, deletes the DAEX home except `tools`, `bin`, `sock`,
+   `worktrees` and `runtime/brain-run`, deletes each project's DAEX folder
+   except lane `worktrees`, shared assets and anything git tracks, deletes
+   DAEX's macOS keychain items, writes `machine-wiped.json`, posts
+   `POST /account/machines/:key/wipe-receipt` (no bearer; Ed25519 over
+   `daex-machine-wipe-receipt-v1\n<key>\n<nonce>` against the `pubkey` copied
+   at request time; compare-then-write in one statement), and stops. The next
+   start sweeps the same places once more, retries a held file (Windows) and an
+   unsent receipt.
+4. The desktop app watches the DAEX home for the marker (`fs.watch`, no
+   timer), clears every session's storage, cache and auth cache (the in-app
+   browser's sign-ins), and relaunches signed out (`machineWipeDesktop.ts`).
+5. Every other computer's heartbeat answer carries `wipedDeviceIds` (14 days);
+   the brain drops any pairing with those devices and closes them. The list
+   answer carries `wipes` (30 days), which the desktop and the phone show as
+   **Wipe pending**, **Wiping** or **Wiped** with times.
+
+Provider CLIs' own sign-ins (`~/.claude`, `~/.codex`, …), repositories, git
+data and lane worktrees are never touched. What is not covered: the Clerk OAuth
+grant on the revoked computer stays valid until it signs out, because DAEX's
+JWT access tokens cannot be revoked and the server never holds the refresh
+token. Account routes keyed only by user (vault, settings, DAEX Cloud) still
+answer that token until then; everything keyed by machine refuses it at once.
+
 ### Adopting a manual pairing into an account
 
 A record with `accountOwnerUserId: null` (QR, Nearby/PIN or SSH pairing) is

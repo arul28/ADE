@@ -1,0 +1,123 @@
+import { generateKeyPairSync, sign } from "node:crypto";
+import { describe, expect, it } from "vitest";
+import { handleRequest } from "../src/directory";
+import { machineWipeReceiptMessage } from "../src/machineWipes";
+import { activityRelayStub, makeEnv, mintFreshAuthToken, mintToken, registerBody, request } from "./helpers";
+import { sqliteD1 } from "./sqliteD1";
+
+/**
+ * "Sign out and wipe" across machines: the server revokes first, the wipe
+ * rides the revoked computer's own register call, and only that computer's
+ * identity key can mark it done. Real SQL, because the gate, the batch and the
+ * receipt's compare-then-write are the contract.
+ */
+
+function machineKeyPair() {
+  const { publicKey, privateKey } = generateKeyPairSync("ed25519");
+  const spki = publicKey.export({ format: "der", type: "spki" });
+  return { pubkey: Buffer.from(spki.subarray(spki.length - 32)).toString("base64"), privateKey };
+}
+
+function setup() {
+  const data = sqliteD1();
+  const env = makeEnv({ DB: data.DB as never });
+  const relay = activityRelayStub();
+  const call = (req: Request) => handleRequest(req, env, relay.options);
+  const registerAs = (token: string, machineKey: string, pubkey: string, extra: Record<string, unknown> = {}) =>
+    call(request("POST", "/account/machines/register", token, { ...registerBody(machineKey), pubkey, ...extra }));
+  return { data, env, relay, call, registerAs };
+}
+
+describe("sign out and wipe a computer", () => {
+  it("revokes at once, hands the wipe to the computer's next register, and takes only its own signed receipt", async () => {
+    const { data, call, registerAs } = setup();
+    const owner = await mintToken({ sub: "user_1" });
+    const laptop = machineKeyPair();
+    const desk = machineKeyPair();
+    expect((await registerAs(owner, "laptop", laptop.pubkey)).status).toBe(200);
+    expect((await registerAs(owner, "desk", desk.pubkey)).status).toBe(200);
+
+    const asked = await call(request("DELETE", "/account/machines/laptop?wipe=1&from=desk", owner));
+    expect(asked.status).toBe(200);
+    expect(await asked.json()).toMatchObject({ ok: true, wipe: { machineKey: "laptop", state: "pending", name: "Machine laptop" } });
+    // Off the roster and revoked in the same batch.
+    expect(data.rows("select machine_key from machines where user_id = 'user_1'")).toEqual([{ machine_key: "desk" }]);
+    expect(data.rows("select machine_key from revoked_machines")).toEqual([{ machine_key: "laptop" }]);
+
+    // The laptop's token is still a valid Clerk token; the server refuses it
+    // anyway and hands it the wipe. A fresh sign-in with `pairing` does not
+    // bring it back either while the wipe is unfinished.
+    const heartbeat = await registerAs(owner, "laptop", laptop.pubkey);
+    expect(heartbeat.status).toBe(403);
+    const refusal = await heartbeat.json() as { code: string; wipe: { nonce: string } };
+    expect(refusal.code).toBe("machine_revoked");
+    expect(refusal.wipe.nonce).toMatch(/^[A-Za-z0-9_-]{40,}$/);
+    const repair = await registerAs(await mintFreshAuthToken("user_1"), "laptop", laptop.pubkey, { pairing: true });
+    expect(repair.status).toBe(403);
+    expect(await repair.json()).toMatchObject({ code: "machine_revoked", wipe: { nonce: refusal.wipe.nonce } });
+    // Signed into another account before it ever came back: still wiped.
+    const elsewhere = await registerAs(await mintToken({ sub: "user_2" }), "laptop", laptop.pubkey);
+    expect(elsewhere.status).toBe(403);
+    expect(await elsewhere.json()).toMatchObject({ wipe: { nonce: refusal.wipe.nonce } });
+    expect(data.rows("select machine_key from machines where machine_key = 'laptop'")).toEqual([]);
+
+    // The owner's other computer learns the laptop's device id, to drop its pairing.
+    const deskBeat = await registerAs(owner, "desk", desk.pubkey);
+    expect(await deskBeat.json()).toMatchObject({ wipedDeviceIds: ["device-laptop"] });
+
+    const listed = async () => (await (await call(request("GET", "/account/machines", owner))).json()) as { wipes?: Array<{ state: string; confirmedAt: number | null }> };
+    expect((await listed()).wipes).toEqual([expect.objectContaining({ machineKey: "laptop", state: "delivered", confirmedAt: null })]);
+
+    const receipt = (signature: string) => call(new Request("https://directory.test/account/machines/laptop/wipe-receipt", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ nonce: refusal.wipe.nonce, signature }),
+    }));
+    const message = Buffer.from(machineWipeReceiptMessage("laptop", refusal.wipe.nonce));
+    // Another computer's key cannot mark it wiped.
+    const forged = await receipt(sign(null, message, desk.privateKey).toString("base64"));
+    expect(forged.status).toBe(403);
+    expect((await listed()).wipes?.[0]?.state).toBe("delivered");
+
+    const signed = await receipt(sign(null, message, laptop.privateKey).toString("base64"));
+    expect(signed.status).toBe(200);
+    expect((await listed()).wipes?.[0]).toMatchObject({ state: "wiped", confirmedAt: expect.any(Number) });
+
+    // Done means done: the old key stays revoked for this account, with no wipe to hand out.
+    const after = await registerAs(owner, "laptop", laptop.pubkey);
+    expect(after.status).toBe(403);
+    expect(await after.json()).not.toHaveProperty("wipe");
+  });
+
+  it.each([
+    ["the computer asking", "/account/machines/desk?wipe=1&from=desk", 409, "cannot_wipe_self"],
+    ["a computer not on the account", "/account/machines/nowhere?wipe=1&from=desk", 404, undefined],
+  ])("refuses to wipe %s", async (_label, path, status, code) => {
+    const { data, call, registerAs } = setup();
+    const owner = await mintToken({ sub: "user_1" });
+    await registerAs(owner, "desk", machineKeyPair().pubkey);
+    const answer = await call(request("DELETE", path, owner));
+    expect(answer.status).toBe(status);
+    if (code) expect(await answer.json()).toMatchObject({ code });
+    expect(data.rows("select * from machine_wipes")).toEqual([]);
+    expect(data.rows("select machine_key from machines")).toEqual([{ machine_key: "desk" }]);
+  });
+
+  it("refuses a DAEX Cloud computer and another account's computer", async () => {
+    const { data, call, registerAs } = setup();
+    const owner = await mintToken({ sub: "user_1" });
+    const stranger = await mintToken({ sub: "user_2" });
+    await registerAs(owner, "cloud-box", machineKeyPair().pubkey);
+    data.exec(
+      `insert into cloud_computers(instance_id, user_id, type, cpu, memory_gb, disk_gb, multiplier_milli, machine_key, status, status_changed_at, created_at)
+       values ('c1', 'user_1', 'small', 2, 4, 40, 1000, 'cloud-box', 'running', 1, 1)`,
+    );
+    const cloud = await call(request("DELETE", "/account/machines/cloud-box?wipe=1", owner));
+    expect(cloud.status).toBe(409);
+    expect(await cloud.json()).toMatchObject({ code: "cloud_computer" });
+
+    const theirs = await call(request("DELETE", "/account/machines/cloud-box?wipe=1", stranger));
+    expect(theirs.status).toBe(404);
+    expect(data.rows("select * from machine_wipes")).toEqual([]);
+  });
+});

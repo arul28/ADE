@@ -300,6 +300,35 @@ struct AccountMachine: Codable, Equatable, Identifiable, Hashable {
 
 private struct AccountMachinesResponse: Codable {
   let machines: [AccountMachine]
+  /// Computers this account signed out and wiped lately. Absent from an older directory.
+  let wipes: [AccountMachineWipe]?
+}
+
+/// One "Sign out and wipe" as the account server holds it
+/// (`apps/account-directory/src/machineWipes.ts`). The computer was revoked
+/// the moment it was asked; `state` is how far its own wipe got.
+struct AccountMachineWipe: Codable, Equatable, Identifiable, Hashable {
+  let machineKey: String
+  let deviceId: String?
+  let name: String?
+  let requestedAt: Double
+  let deliveredAt: Double?
+  let confirmedAt: Double?
+  /// `pending`, `delivered` or `wiped`.
+  let state: String
+
+  var id: String { machineKey }
+  var displayName: String { name?.isEmpty == false ? name! : "Unnamed computer" }
+
+  var statusLine: String {
+    func ago(_ ms: Double) -> String {
+      let date = Date(timeIntervalSince1970: ms / 1000)
+      return RelativeDateTimeFormatter().localizedString(for: date, relativeTo: Date())
+    }
+    if state == "wiped", let confirmedAt { return "Signed out and wiped \(ago(confirmedAt))" }
+    if state == "delivered", let deliveredAt { return "Signed out · wiping since \(ago(deliveredAt)), waiting for its receipt" }
+    return "Signed out \(ago(requestedAt)) · wipe waits until it is online"
+  }
 }
 
 /// The power half of a machine row's second line, or nil when the machine said
@@ -447,6 +476,15 @@ struct AccountDirectoryClient {
     token: String,
     refreshToken: (() async -> String?)? = nil
   ) async throws -> [AccountMachine] {
+    try await fetchMachineDirectory(baseURL: baseURL, token: token, refreshToken: refreshToken).machines
+  }
+
+  /// The machine list and the account's recent wipes, in one read.
+  func fetchMachineDirectory(
+    baseURL: URL,
+    token: String,
+    refreshToken: (() async -> String?)? = nil
+  ) async throws -> (machines: [AccountMachine], wipes: [AccountMachineWipe]) {
     let correlationID = UUID().uuidString.lowercased()
     func request(using accessToken: String) async throws -> (Data, HTTPURLResponse) {
       var request = URLRequest(url: baseURL.appendingPathComponent("account/machines"))
@@ -482,7 +520,8 @@ struct AccountDirectoryClient {
     switch http.statusCode {
     case 200:
       do {
-        return try JSONDecoder().decode(AccountMachinesResponse.self, from: data).machines
+        let decoded = try JSONDecoder().decode(AccountMachinesResponse.self, from: data)
+        return (decoded.machines, decoded.wipes ?? [])
       } catch {
         throw DirectoryError.transport("The directory returned unreadable data.")
       }
@@ -542,14 +581,21 @@ extension AccountDirectoryClient {
     baseURL: URL,
     token: String,
     machineKey: String,
+    wipe: Bool = false,
     refreshToken: (() async -> String?)? = nil
   ) async throws {
     let key = machineKey.trimmingCharacters(in: .whitespacesAndNewlines)
     guard !key.isEmpty else { throw DirectoryError.transport("No machine to remove.") }
-    let url = baseURL
+    var url = baseURL
       .appendingPathComponent("account/machines")
       .appendingPathComponent(key)
-    let (_, response) = try await sendMachineRequest(
+    // "Sign out and wipe": the same removal, plus a wipe the computer runs
+    // the next time it is online. The phone is not a machine, so no `from`.
+    if wipe, var components = URLComponents(url: url, resolvingAgainstBaseURL: false) {
+      components.queryItems = [URLQueryItem(name: "wipe", value: "1")]
+      url = components.url ?? url
+    }
+    let (data, response) = try await sendMachineRequest(
       method: "DELETE",
       url: url,
       body: nil,
@@ -561,6 +607,12 @@ extension AccountDirectoryClient {
       return
     case 401, 403:
       throw DirectoryError.unauthorized
+    case 404 where wipe:
+      throw DirectoryError.transport("That computer is no longer on your \(Brand.name) account.")
+    case 409 where wipe:
+      // The server says why it refused (a DAEX Cloud computer).
+      let said = (try? JSONSerialization.jsonObject(with: data) as? [String: Any])?["error"] as? String
+      throw DirectoryError.transport(said ?? "Directory error (409).")
     default:
       throw DirectoryError.server(response.statusCode)
     }

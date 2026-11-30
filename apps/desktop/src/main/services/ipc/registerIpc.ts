@@ -2476,7 +2476,7 @@ export function registerIpc({
         deviceId: "[redacted]",
       };
     }
-    if (channel === IPC.accountRemoveMachine) {
+    if (channel === IPC.accountRemoveMachine || channel === IPC.accountWipeMachine) {
       return {
         ...record,
         machineKey: "[redacted]",
@@ -12977,6 +12977,7 @@ export function registerIpc({
     reconcileAccountOwnership: runtimeBridge.reconcileAccountOwnership,
     purgeMachineActivity: (machineKey) =>
       attentionAccountCoordinator.purgeMachineActivity(machineKey),
+    localMachineKey: () => runtimeBridge.getLocalMachineIdentity()?.machineKey ?? null,
     purgeAccountCredentials: () => {
       try {
         purgeAccountApiKeys();
@@ -13835,6 +13836,16 @@ export function registerIpc({
       arg: { machineKey?: string },
     ): Promise<AdeAccountMachineRemovalResult> => {
       return await accountBridge.removeMachine(arg?.machineKey ?? "");
+    },
+  );
+
+  handle(
+    IPC.accountWipeMachine,
+    async (
+      _event,
+      arg: { machineKey?: string },
+    ): Promise<AdeAccountMachineRemovalResult> => {
+      return await accountBridge.wipeMachine(arg?.machineKey ?? "");
     },
   );
 

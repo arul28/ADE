@@ -26,6 +26,14 @@ import { dropAccountLanes } from "./accountLanes/routes";
 import { reportCloudFailure } from "./cloud/store";
 import { computerStateOf } from "./cloud/projectOverview";
 import type { CloudComputerState } from "./cloud/contract";
+import {
+  handleWipeReceipt,
+  listMachineWipes,
+  machineWipeExists,
+  pendingWipeForRegister,
+  recentlyWipedDeviceIds,
+  recordMachineWipe,
+} from "./machineWipes";
 
 export type { ActivityRelayOptions } from "./activityRelay";
 
@@ -167,6 +175,8 @@ type MachineGateRow = {
   revoked_at: number | null;
   /** Set while the account's deletion still runs again (`account_erasures`). */
   account_deleted_at: number | null;
+  /** 1 when any account has an unfinished wipe on this machine key (`machine_wipes`). */
+  wipe_pending: number | null;
 };
 
 type MachineRecord = {
@@ -191,7 +201,8 @@ type MachineRecord = {
 type AccountRoute =
   | { kind: "register" }
   | { kind: "list" }
-  | { kind: "machine"; machineKey: string };
+  | { kind: "machine"; machineKey: string }
+  | { kind: "wipe-receipt"; machineKey: string };
 
 export const DEFAULT_ONLINE_WINDOW_MS = 150_000;
 /**
@@ -461,10 +472,11 @@ function routeAccount(pathname: string, method: string): AccountRoute | null {
   if (parts.length === 3 && parts[2] === "register" && method !== "PATCH" && method !== "DELETE") {
     return { kind: "register" };
   }
-  if (parts.length !== 3) return null;
+  if (parts.length !== 3 && !(parts.length === 4 && parts[3] === "wipe-receipt")) return null;
   try {
     const machineKey = decodeURIComponent(parts[2] ?? "").trim();
-    return machineKey ? { kind: "machine", machineKey } : null;
+    if (!machineKey) return null;
+    return parts.length === 4 ? { kind: "wipe-receipt", machineKey } : { kind: "machine", machineKey };
   } catch {
     return null;
   }
@@ -584,24 +596,30 @@ const hardwareMatchNotCloudSql = (registering: string): string => `not exists (
 )`;
 
 /**
- * The machine's revocation and the account's deletion in one read: the
- * register call runs every minute on every machine. Always one row.
+ * The machine's revocation, the account's deletion and any unfinished wipe of
+ * this key in one read: the register call runs every minute on every machine.
+ * Always one row. The wipe is looked up across accounts (`machineWipes.ts`).
  */
 async function machineGate(
   env: Env,
   userId: string,
   machineKey: string,
-): Promise<{ revocation: MachineRevocationRow | null; accountDeletedAt: number | null }> {
+): Promise<{ revocation: MachineRevocationRow | null; accountDeletedAt: number | null; wipePending: boolean }> {
   const row = await env.DB.prepare(`
     select r.machine_key, r.device_id, r.revoked_at,
-           (select e.deleted_at from account_erasures e where e.user_id = ?) as account_deleted_at
+           (select e.deleted_at from account_erasures e where e.user_id = ?1) as account_deleted_at,
+           (select 1 from machine_wipes w where w.machine_key = ?2 and w.confirmed_at is null limit 1) as wipe_pending
       from (select 1) as one
-      left join revoked_machines r on r.user_id = ? and r.machine_key = ?
-  `).bind(userId, userId, machineKey).first<MachineGateRow>();
+      left join revoked_machines r on r.user_id = ?1 and r.machine_key = ?2
+  `).bind(userId, machineKey).first<MachineGateRow>();
   const revocation = row?.machine_key != null && row.revoked_at != null
     ? { machine_key: row.machine_key, device_id: row.device_id, revoked_at: row.revoked_at }
     : null;
-  return { revocation, accountDeletedAt: row?.account_deleted_at ?? null };
+  return {
+    revocation,
+    accountDeletedAt: row?.account_deleted_at ?? null,
+    wipePending: Boolean(row?.wipe_pending),
+  };
 }
 
 /**
@@ -629,7 +647,23 @@ async function enforceRevocationGate(
   },
 ): Promise<Response | "repair" | null> {
   const { userId, input, refuse } = args;
-  const { revocation, accountDeletedAt } = await machineGate(env, userId, input.machineKey);
+  const { revocation, accountDeletedAt, wipePending } = await machineGate(env, userId, input.machineKey);
+  // An unfinished wipe beats everything else, a fresh sign-in included: the
+  // owner asked for this computer's DAEX data to go, and a sign-in on it (into
+  // this account or any other) is exactly what must not keep it. The computer
+  // wipes, sends its receipt, and comes back as a new machine with new keys.
+  if (wipePending) {
+    const wipe = await pendingWipeForRegister(env.DB, input.machineKey, Date.now());
+    if (wipe) {
+      refuse("directory.register_refused", "machine_revoked", "wipe pending");
+      return json({
+        error: "machine removed from account",
+        code: "machine_revoked",
+        revokedAt: revocation?.revoked_at ?? wipe.requestedAt,
+        wipe: { nonce: wipe.nonce, requestedAt: wipe.requestedAt },
+      }, { status: 403 });
+    }
+  }
   if (accountDeletedAt !== null) {
     // `machine_revoked`: the brain stops its heartbeat on it.
     refuse("directory.register_refused", "machine_revoked", "account deleted");
@@ -1128,13 +1162,16 @@ async function handleRegister(
   // The account project list's change counter rides the heartbeat, so a
   // machine reads the list only when it changed and asks nothing new on a
   // timer. One indexed read, beside the row read so it adds no round trip.
-  const [row, accountProjectsCursor] = await Promise.all([
+  // The device ids of computers this account wiped lately ride the answer, so
+  // every other computer drops its pairing with them on its own heartbeat.
+  const [row, accountProjectsCursor, wipedDeviceIds] = await Promise.all([
     env.DB.prepare(`
       select ${MACHINE_ROW_COLUMNS}
         from machines
        where user_id = ? and machine_key = ?
     `).bind(userId, input.machineKey).first<MachineRow>(),
     readHeartbeatProjectsCursor(userId, env),
+    readHeartbeatWipedDeviceIds(userId, input.deviceId, env),
   ]);
   if (!row) return json({ error: "machine was not stored" }, { status: 500 });
   // `supersededMachineKeys` is additive and omitted when empty; the cursor is
@@ -1143,7 +1180,21 @@ async function handleRegister(
     ...machineRecord(row),
     ...(supersededMachineKeys.length > 0 ? { supersededMachineKeys } : {}),
     ...(accountProjectsCursor !== null ? { [ACCOUNT_PROJECTS_CURSOR_FIELD]: accountProjectsCursor } : {}),
+    ...(wipedDeviceIds.length > 0 ? { wipedDeviceIds } : {}),
   });
+}
+
+/** Never fails the heartbeat: a failure leaves the field out and goes to Sentry. */
+async function readHeartbeatWipedDeviceIds(userId: string, ownDeviceId: string, env: Env): Promise<string[]> {
+  try {
+    return (await recentlyWipedDeviceIds(env.DB, userId, Date.now())).filter((id) => id !== ownDeviceId);
+  } catch (error) {
+    reportCloudFailure("directory.wiped_device_ids_failed", {
+      userId,
+      message: scrubString(error instanceof Error ? error.message : String(error)),
+    });
+    return [];
+  }
 }
 
 async function handleList(
@@ -1173,7 +1224,15 @@ async function handleList(
     if (left.online !== right.online) return left.online ? -1 : 1;
     return Number(right.lastSeenAt ?? 0) - Number(left.lastSeenAt ?? 0);
   });
-  return withServerTiming(json({ machines }), authDurationMs, dbDurationMs);
+  // Additive: the status of computers this account signed out and wiped.
+  const wipes = await listMachineWipes(env.DB, userId, now).catch((error: unknown) => {
+    reportCloudFailure("directory.machine_wipes_list_failed", {
+      userId,
+      message: scrubString(error instanceof Error ? error.message : String(error)),
+    });
+    return [];
+  });
+  return withServerTiming(json({ machines, ...(wipes.length > 0 ? { wipes } : {}) }), authDurationMs, dbDurationMs);
 }
 
 /**
@@ -1244,6 +1303,11 @@ async function handleDelete(
       from machines
      where user_id = ? and machine_key = ?
   `).bind(userId, machineKey).first<MachineRow>();
+  const query = new URL(request.url).searchParams;
+  const wipe = query.get("wipe") === "1"
+    ? await recordWipeForDelete(env, { userId, machineKey, existing, from: query.get("from") })
+    : null;
+  if (wipe instanceof Response) return wipe;
   // Record the revocation before dropping the row: if the write after it fails,
   // the machine is still listed but already blocked, and the user can retry.
   // The reverse order would leave a removed machine free to re-register.
@@ -1259,7 +1323,7 @@ async function handleDelete(
   // A key this account never registered and never revoked gets no row: there is
   // nothing to block, and a row per made-up key would let any signed-in caller
   // grow the table without bound. A retry finds the row the first pass wrote.
-  const known = existing ?? await env.DB.prepare(
+  const known = wipe ? null : existing ?? await env.DB.prepare(
     "select 1 as found from revoked_machines where user_id = ? and machine_key = ?",
   ).bind(userId, machineKey).first<{ found: number }>();
   if (known) {
@@ -1304,9 +1368,56 @@ async function handleDelete(
       machineRemoved: true,
       activityPurged: false,
       detail: purged.reason,
+      ...(wipe ? { wipe } : {}),
     }, { status: 502 });
   }
-  return json({ ok: true, machineKey });
+  return json({ ok: true, machineKey, ...(wipe ? { wipe } : {}) });
+}
+
+/**
+ * `DELETE /account/machines/:key?wipe=1&from=<caller's key>`: the removal plus
+ * a wipe (`machineWipes.ts`). Writes the revocation, the wipe and the roster
+ * delete in one batch, so the rest of `handleDelete` only purges. Answers a
+ * Response when it refuses.
+ *
+ * Refused for the caller's own computer (it signs out the normal way) and for
+ * a DAEX Cloud computer (its Delete destroys the whole disk, which is more than
+ * a wipe). `from` is the client's word and guards only against a mistake.
+ */
+async function recordWipeForDelete(
+  env: Env,
+  args: { userId: string; machineKey: string; existing: MachineRow | null; from: string | null },
+): Promise<Awaited<ReturnType<typeof recordMachineWipe>> | Response> {
+  const { userId, machineKey, existing } = args;
+  if (args.from?.trim() && args.from.trim() === machineKey) {
+    return json({
+      error: "This is the computer you are using. Sign out of it from its own Account page instead.",
+      code: "cannot_wipe_self",
+    }, { status: 409 });
+  }
+  const cloud = await env.DB.prepare(`
+    select 1 as found from cloud_computers
+     where user_id = ? and lower(machine_key) = lower(?) and deleted_at is null
+  `).bind(userId, machineKey).first<{ found: number }>().catch(() => null);
+  if (cloud) {
+    return json({
+      error: "This is a DAEX Cloud computer. Delete it from DAEX Cloud instead; that erases its whole disk.",
+      code: "cloud_computer",
+    }, { status: 409 });
+  }
+  if (!existing && !(await machineWipeExists(env.DB, userId, machineKey))) {
+    return json({ error: "machine not found" }, { status: 404 });
+  }
+  const status = await recordMachineWipe(env.DB, {
+    userId,
+    machineKey,
+    deviceId: existing?.device_id ?? null,
+    name: existing ? (existing.custom_name ?? existing.name) : null,
+    pubkey: existing?.pubkey ?? null,
+    requestedBy: args.from?.trim().slice(0, MAX_MACHINE_KEY_CHARS) || null,
+    nowMs: Date.now(),
+  });
+  return status ?? json({ error: "wipe was not stored" }, { status: 500 });
 }
 
 async function handleRename(
@@ -1467,6 +1578,9 @@ async function handleRequestCore(
 
   const route = routeAccount(url.pathname, request.method);
   if (!route) return text("not found", 404);
+  // The wiped computer's receipt carries no bearer: it signed out first. Its
+  // machine identity signature is the proof (`machineWipes.ts`).
+  if (route.kind === "wipe-receipt") return await handleWipeReceipt(request, env.DB, route.machineKey, Date.now());
   const timeMachineList = route.kind === "list" && request.method === "GET";
   const authStartedAt = timeMachineList ? performance.now() : 0;
   const authentication = await authenticate(request, env);

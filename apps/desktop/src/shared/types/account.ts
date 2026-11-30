@@ -159,6 +159,27 @@ export type AdeAccountMachinesResult = {
   machines: AdeAccountMachine[];
   /** Human-readable detail for non-success states that need explanation. */
   message: string | null;
+  /**
+   * Computers this account signed out and wiped in the last 30 days, newest
+   * first. They are off `machines` already. Absent from an older directory.
+   */
+  wipes?: AdeAccountMachineWipe[];
+};
+
+/**
+ * One "Sign out and wipe" as the account server holds it
+ * (`apps/account-directory/src/machineWipes.ts`). The computer was revoked
+ * the moment it was asked; `state` is how far its own wipe got.
+ */
+export type AdeAccountMachineWipe = {
+  machineKey: string;
+  deviceId: string | null;
+  name: string | null;
+  requestedAt: number;
+  deliveredAt: number | null;
+  confirmedAt: number | null;
+  /** `pending`: not seen since. `delivered`: it got the wipe, no receipt yet. `wiped`: its receipt arrived. */
+  state: "pending" | "delivered" | "wiped";
 };
 
 /** Stable identities used to recognize this computer in the account directory. */
@@ -171,6 +192,8 @@ export type AdeAccountLocalMachineIdentity = {
 export type AdeAccountMachineRemovalResult = {
   ok: true;
   machineKey: string;
+  /** Present when the removal also asked the computer to wipe its DAEX data. */
+  wipe?: AdeAccountMachineWipe | null;
 };
 
 /**

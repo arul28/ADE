@@ -1,0 +1,259 @@
+/**
+ * "Sign out and wipe" one computer from another computer of the same account.
+ *
+ * The account server decides. Asking for a wipe is a removal first: the
+ * `revoked_machines` row, the roster delete, the Activity purge and the account
+ * project copies all go exactly as `DELETE /account/machines/:key` does, so the
+ * computer is refused at once, online or not, whatever code it runs. This
+ * module adds the wipe that rides on that removal:
+ *
+ * 1. `recordMachineWipe` writes the revocation, the wipe and the roster delete
+ *    in ONE batch, so there is never a wipe without a revocation or a revoked
+ *    computer that kept its row.
+ * 2. `pendingWipeForRegister` hands the wipe to the computer on its next
+ *    register call (the heartbeat it already makes; no new poll). Looked up by
+ *    machine key across accounts, so a computer someone signed into ANOTHER
+ *    account before it ever came back still gets it.
+ * 3. `handleWipeReceipt` takes the computer's receipt once it wiped. The
+ *    receipt is signed with the computer's own Ed25519 identity key, recorded
+ *    from its roster row at request time, so no other caller can mark a wipe
+ *    done. The compare-then-write is one statement.
+ * 4. `listMachineWipes` and `recentlyWipedDeviceIds` give the owner's other
+ *    computers the status line and the device ids to drop pairings with.
+ */
+
+import { readBoundedBody } from "./sinkUtils";
+
+/** How long a finished or abandoned wipe stays on the machine list. */
+export const MACHINE_WIPE_LIST_WINDOW_MS = 30 * 24 * 60 * 60_000;
+/** How long the heartbeat tells the account's other computers to drop a wiped device's pairing. */
+export const MACHINE_WIPE_DEVICE_DROP_WINDOW_MS = 14 * 24 * 60 * 60_000;
+/** The receipt is a nonce and a signature; anything bigger is not one. */
+const MAX_RECEIPT_BODY_BYTES = 4 * 1024;
+const MAX_WIPES_LISTED = 50;
+const MAX_DEVICE_IDS = 50;
+
+/** The bytes the computer signs. Kept in step with `machineWipeReceiptMessage` in the brain. */
+export function machineWipeReceiptMessage(machineKey: string, nonce: string): string {
+  return `daex-machine-wipe-receipt-v1\n${machineKey}\n${nonce}`;
+}
+
+export type MachineWipeStatus = {
+  machineKey: string;
+  deviceId: string | null;
+  name: string | null;
+  requestedAt: number;
+  /** The computer received the wipe on a register call. */
+  deliveredAt: number | null;
+  /** The computer's signed receipt arrived: its DAEX data is gone. */
+  confirmedAt: number | null;
+  state: "pending" | "delivered" | "wiped";
+};
+
+type WipeRow = {
+  machine_key: string;
+  device_id: string | null;
+  name: string | null;
+  requested_at: number;
+  delivered_at: number | null;
+  confirmed_at: number | null;
+};
+
+function statusOf(row: WipeRow): MachineWipeStatus {
+  return {
+    machineKey: row.machine_key,
+    deviceId: row.device_id,
+    name: row.name,
+    requestedAt: row.requested_at,
+    deliveredAt: row.delivered_at,
+    confirmedAt: row.confirmed_at,
+    state: row.confirmed_at != null ? "wiped" : row.delivered_at != null ? "delivered" : "pending",
+  };
+}
+
+function randomNonce(): string {
+  const bytes = new Uint8Array(32);
+  crypto.getRandomValues(bytes);
+  let binary = "";
+  for (const byte of bytes) binary += String.fromCharCode(byte);
+  return btoa(binary).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+/**
+ * Record the revocation and the wipe, and drop the roster row, in one batch.
+ * A retry keeps the first request's nonce and time (`do nothing`): the
+ * computer may already hold that nonce.
+ */
+export async function recordMachineWipe(
+  db: D1Database,
+  args: {
+    userId: string;
+    machineKey: string;
+    deviceId: string | null;
+    name: string | null;
+    pubkey: string | null;
+    requestedBy: string | null;
+    nowMs: number;
+  },
+): Promise<MachineWipeStatus | null> {
+  await db.batch([
+    db.prepare(`
+      insert into revoked_machines(user_id, machine_key, device_id, revoked_at)
+      values (?, ?, ?, ?)
+      on conflict(user_id, machine_key) do update set
+        device_id = coalesce(excluded.device_id, revoked_machines.device_id),
+        revoked_at = excluded.revoked_at
+    `).bind(args.userId, args.machineKey, args.deviceId, args.nowMs),
+    db.prepare(`
+      insert into machine_wipes(user_id, machine_key, device_id, name, pubkey, nonce, requested_at, requested_by)
+      values (?, ?, ?, ?, ?, ?, ?, ?)
+      on conflict(user_id, machine_key) do nothing
+    `).bind(
+      args.userId,
+      args.machineKey,
+      args.deviceId,
+      args.name,
+      args.pubkey,
+      randomNonce(),
+      args.nowMs,
+      args.requestedBy,
+    ),
+    db.prepare("delete from machines where user_id = ? and machine_key = ?").bind(args.userId, args.machineKey),
+  ]);
+  const row = await db.prepare(`
+    select machine_key, device_id, name, requested_at, delivered_at, confirmed_at
+      from machine_wipes
+     where user_id = ? and machine_key = ?
+  `).bind(args.userId, args.machineKey).first<WipeRow>();
+  return row ? statusOf(row) : null;
+}
+
+/** Whether this account already asked to wipe this computer (a retry after the row went). */
+export async function machineWipeExists(db: D1Database, userId: string, machineKey: string): Promise<boolean> {
+  const row = await db.prepare("select 1 as found from machine_wipes where user_id = ? and machine_key = ?")
+    .bind(userId, machineKey)
+    .first<{ found: number }>();
+  return Boolean(row);
+}
+
+/**
+ * The unfinished wipe for this machine key, under any account, or null. Marks
+ * it delivered the first time (one statement, guarded on `delivered_at is
+ * null`). Only called on a register that is about to be refused or that
+ * named a key with a wipe on it, so a healthy heartbeat pays one indexed read
+ * inside the gate and nothing here.
+ */
+export async function pendingWipeForRegister(
+  db: D1Database,
+  machineKey: string,
+  nowMs: number,
+): Promise<{ nonce: string; requestedAt: number } | null> {
+  const row = await db.prepare(`
+    select user_id, nonce, requested_at, delivered_at
+      from machine_wipes
+     where machine_key = ? and confirmed_at is null
+     order by requested_at desc
+     limit 1
+  `).bind(machineKey).first<{ user_id: string; nonce: string; requested_at: number; delivered_at: number | null }>();
+  if (!row) return null;
+  if (row.delivered_at == null) {
+    await db.prepare(`
+      update machine_wipes set delivered_at = ?
+       where user_id = ? and machine_key = ? and delivered_at is null
+    `).bind(nowMs, row.user_id, machineKey).run();
+  }
+  return { nonce: row.nonce, requestedAt: row.requested_at };
+}
+
+export async function listMachineWipes(db: D1Database, userId: string, nowMs: number): Promise<MachineWipeStatus[]> {
+  const rows = (await db.prepare(`
+    select machine_key, device_id, name, requested_at, delivered_at, confirmed_at
+      from machine_wipes
+     where user_id = ? and requested_at > ?
+     order by requested_at desc
+     limit ?
+  `).bind(userId, nowMs - MACHINE_WIPE_LIST_WINDOW_MS, MAX_WIPES_LISTED).all<WipeRow>()).results ?? [];
+  return rows.map(statusOf);
+}
+
+/** Device ids of this account's recently wiped computers, for the heartbeat answer. */
+export async function recentlyWipedDeviceIds(db: D1Database, userId: string, nowMs: number): Promise<string[]> {
+  const rows = (await db.prepare(`
+    select device_id
+      from machine_wipes
+     where user_id = ? and requested_at > ? and device_id is not null
+     limit ?
+  `).bind(userId, nowMs - MACHINE_WIPE_DEVICE_DROP_WINDOW_MS, MAX_DEVICE_IDS).all<{ device_id: string }>()).results ?? [];
+  return rows.map((row) => row.device_id);
+}
+
+function decodeBase64(value: string): Uint8Array<ArrayBuffer> | null {
+  try {
+    const normalized = value.replace(/-/g, "+").replace(/_/g, "/");
+    const padded = normalized + "=".repeat((4 - (normalized.length % 4)) % 4);
+    const binary = atob(padded);
+    const bytes = new Uint8Array(new ArrayBuffer(binary.length));
+    for (let index = 0; index < binary.length; index += 1) bytes[index] = binary.charCodeAt(index);
+    return bytes;
+  } catch {
+    return null;
+  }
+}
+
+async function verifyReceiptSignature(pubkey: string, message: string, signature: string): Promise<boolean> {
+  const keyBytes = decodeBase64(pubkey);
+  const signatureBytes = decodeBase64(signature);
+  if (!keyBytes || keyBytes.byteLength !== 32 || !signatureBytes || signatureBytes.byteLength !== 64) return false;
+  try {
+    const key = await crypto.subtle.importKey("raw", keyBytes, { name: "Ed25519" }, false, ["verify"]);
+    return await crypto.subtle.verify({ name: "Ed25519" }, key, signatureBytes, new TextEncoder().encode(message));
+  } catch {
+    return false;
+  }
+}
+
+function jsonResponse(value: unknown, status = 200): Response {
+  return new Response(JSON.stringify(value), { status, headers: { "content-type": "application/json" } });
+}
+
+/**
+ * `POST /account/machines/:key/wipe-receipt`, from the wiped computer. No
+ * bearer: the computer signed out before it sent this. The nonce names the
+ * wipe and the signature proves the computer itself sent it.
+ */
+export async function handleWipeReceipt(request: Request, db: D1Database, machineKey: string, nowMs: number): Promise<Response> {
+  if (request.method !== "POST") return new Response("method not allowed", { status: 405 });
+  let raw: unknown;
+  try {
+    const body = await readBoundedBody(request, MAX_RECEIPT_BODY_BYTES);
+    if (!body.ok) return jsonResponse({ error: "request body too large" }, 413);
+    raw = JSON.parse(body.text);
+  } catch {
+    return jsonResponse({ error: "invalid request body" }, 400);
+  }
+  const record = raw && typeof raw === "object" && !Array.isArray(raw) ? raw as Record<string, unknown> : null;
+  const nonce = typeof record?.nonce === "string" ? record.nonce.trim() : "";
+  const signature = typeof record?.signature === "string" ? record.signature.trim() : "";
+  if (!nonce || nonce.length > 128 || signature.length > 256) {
+    return jsonResponse({ error: "invalid request body" }, 400);
+  }
+  const row = await db.prepare(`
+    select user_id, pubkey, confirmed_at
+      from machine_wipes
+     where machine_key = ? and nonce = ?
+  `).bind(machineKey, nonce).first<{ user_id: string; pubkey: string | null; confirmed_at: number | null }>();
+  if (!row) return jsonResponse({ error: "no such wipe", code: "wipe_not_found" }, 404);
+  if (row.confirmed_at != null) return jsonResponse({ ok: true, confirmedAt: row.confirmed_at });
+  // A computer that never published a key is held to the nonce alone, which
+  // only its own register call (its account token and its machine key) got.
+  if (row.pubkey && !(await verifyReceiptSignature(row.pubkey, machineWipeReceiptMessage(machineKey, nonce), signature))) {
+    return jsonResponse({ error: "receipt signature does not match this computer", code: "wipe_receipt_invalid" }, 403);
+  }
+  // Compare and write in one statement: a second receipt changes nothing.
+  await db.prepare(`
+    update machine_wipes
+       set confirmed_at = ?, delivered_at = coalesce(delivered_at, ?)
+     where user_id = ? and machine_key = ? and nonce = ? and confirmed_at is null
+  `).bind(nowMs, nowMs, row.user_id, machineKey, nonce).run();
+  return jsonResponse({ ok: true, confirmedAt: nowMs });
+}

@@ -18,6 +18,7 @@ import {
   createAccountDirectoryCorrelationId,
   fetchAccountMachines,
   parseAccountMachine,
+  parseAccountMachineWipe,
   readBoundedAccountDirectoryJson,
   resolveTrustedAccountDirectoryBaseUrl,
   selectAccountMachine,
@@ -122,7 +123,15 @@ export type AccountMachineListOptions = {
   timeoutMs?: number;
 };
 
-export type AccountMachineDeleteOptions = AccountMachineListOptions;
+export type AccountMachineDeleteOptions = AccountMachineListOptions & {
+  /**
+   * Also ask the computer to wipe its DAEX data ("Sign out and wipe"). The
+   * server revokes it in the same step; the wipe runs on its next register.
+   */
+  wipe?: boolean;
+  /** This computer's machine key, so the server refuses a wipe of the caller itself. */
+  fromMachineKey?: string | null;
+};
 export type AccountMachineRenameOptions = AccountMachineListOptions;
 
 /**
@@ -148,6 +157,14 @@ export class AccountMachineActivityPurgeError extends Error {
  * response mask the removal outcome; anything unreadable falls back to the
  * generic status error.
  */
+/** The server refused a wipe; the message is the server's own sentence. */
+export class AccountMachineWipeRefusedError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "AccountMachineWipeRefusedError";
+  }
+}
+
 async function readActivityPurgeFailure(
   response: Response,
 ): Promise<{ detail: string | null } | null> {
@@ -310,9 +327,12 @@ export class AccountMachineDirectoryService {
     timer.unref?.();
     const correlationId = createAccountDirectoryCorrelationId();
     try {
+      const query = options.wipe
+        ? `?${new URLSearchParams({ wipe: "1", ...(options.fromMachineKey?.trim() ? { from: options.fromMachineKey.trim() } : {}) })}`
+        : "";
       const sendDelete = (accessToken: string): Promise<Response> =>
         (this.options.fetchImpl ?? fetch)(
-          `${baseUrl}/account/machines/${encodeURIComponent(machineKey)}`,
+          `${baseUrl}/account/machines/${encodeURIComponent(machineKey)}${query}`,
           {
             method: "DELETE",
             headers: {
@@ -341,6 +361,12 @@ export class AccountMachineDirectoryService {
       if (response.status === 401 || response.status === 403) {
         throw new Error(`Your ${BRAND.NAME} account session expired. Sign in again.`);
       }
+      if (options.wipe && (response.status === 409 || response.status === 404)) {
+        // A wipe the server refused names why (this computer, a DAEX Cloud computer, gone).
+        const body = await readBoundedAccountDirectoryJson(response).catch(() => null) as Record<string, unknown> | null;
+        const said = typeof body?.error === "string" && response.status === 409 ? body.error.trim() : "";
+        throw new AccountMachineWipeRefusedError(said || `That computer is no longer on your ${BRAND.NAME} account.`);
+      }
       if (!response.ok) {
         // A partial removal (roster row gone, Activity left behind) has to read
         // as a failure, or the UI reports success over a feed that still shows
@@ -351,9 +377,11 @@ export class AccountMachineDirectoryService {
         }
         throw new Error(`Machine directory returned ${response.status}.`);
       }
-      return { ok: true, machineKey };
+      if (!options.wipe) return { ok: true, machineKey };
+      const answer = await readBoundedAccountDirectoryJson(response).catch(() => null) as Record<string, unknown> | null;
+      return { ok: true, machineKey, wipe: parseAccountMachineWipe(answer?.wipe) };
     } catch (error) {
-      if (error instanceof AccountMachineActivityPurgeError) throw error;
+      if (error instanceof AccountMachineActivityPurgeError || error instanceof AccountMachineWipeRefusedError) throw error;
       if (error instanceof Error && /account session expired|directory returned/i.test(error.message)) {
         throw error;
       }

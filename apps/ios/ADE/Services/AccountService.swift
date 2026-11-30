@@ -869,6 +869,8 @@ final class AccountService: ObservableObject {
   @Published private(set) var identity: AccountIdentity?
   @Published private(set) var machines: [AccountMachine] = []
   @Published private(set) var machinesState: MachinesState = .idle
+  /// Computers this account signed out and wiped lately, from the same read as `machines`.
+  @Published private(set) var machineWipes: [AccountMachineWipe] = []
 
 #if DEBUG
   func seedPreviewMachines(_ previewMachines: [AccountMachine]) {
@@ -1221,6 +1223,7 @@ final class AccountService: ObservableObject {
     SessionReplay.syncIdentity()
     if previousOwnerId != nil { CrashReporting.setUser(accountId: nil) }
     machines = []
+    machineWipes = []
     machinesState = .idle
     // An owner signing out takes the saved project list with them.
     AccountProjectStore.shared.deactivate(deletingCacheOf: previousOwnerId)
@@ -2485,7 +2488,7 @@ final class AccountService: ObservableObject {
     machinesReadsStarted += 1
     let readOrder = machinesReadsStarted
     do {
-      let fetched = try await directory.fetchMachines(
+      let directoryRead = try await directory.fetchMachineDirectory(
         baseURL: baseURL,
         token: initialSession.token,
         refreshToken: { [weak self] in
@@ -2499,7 +2502,9 @@ final class AccountService: ObservableObject {
       guard isPairingCommitAuthorized(initialSession.authorization),
             readOrder > machinesReadApplied else { return }
       machinesReadApplied = readOrder
+      let fetched = directoryRead.machines
       machines = fetched
+      machineWipes = directoryRead.wipes
       rememberFleetKeys(of: fetched, ownerId: requestedOwnerId)
       SyncService.shared?.adoptVerifiedAccountRelayMetadata(
         from: fetched,
@@ -2574,6 +2579,39 @@ final class AccountService: ObservableObject {
       throw AccountDirectoryClient.DirectoryError.unauthorized
     }
     machines.removeAll { $0.machineKey == machine.machineKey }
+  }
+
+  /// "Sign out and wipe" another computer: the account server revokes it now
+  /// and records a wipe it runs the next time it is online. An account call;
+  /// the server decides, and refuses a DAEX Cloud computer.
+  func wipeMachineFromAccount(_ machine: AccountMachine) async throws {
+    guard isSignedIn,
+          let requestedOwnerId = identity?.userId,
+          let baseURL = AccountConfig.directoryBaseURL,
+          let initialSession = await pairingSession(),
+          initialSession.authorization.ownerId == requestedOwnerId,
+          isPairingCommitAuthorized(initialSession.authorization) else {
+      throw AccountDirectoryClient.DirectoryError.unauthorized
+    }
+    try await directory.deleteMachine(
+      baseURL: baseURL,
+      token: initialSession.token,
+      machineKey: machine.machineKey,
+      wipe: true,
+      refreshToken: { [weak self] in
+        guard let self,
+              self.isPairingCommitAuthorized(initialSession.authorization) else { return nil }
+        return try? await self.freshRelaySession(
+          expectedAuthorization: initialSession.authorization
+        ).token
+      }
+    )
+    guard isPairingCommitAuthorized(initialSession.authorization) else {
+      throw AccountDirectoryClient.DirectoryError.unauthorized
+    }
+    machines.removeAll { $0.machineKey == machine.machineKey }
+    // The status row comes from the server's own answer.
+    await loadMachines()
   }
 
   // MARK: - Identity mapping

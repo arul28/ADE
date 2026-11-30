@@ -93,6 +93,8 @@ type AccountBridgeOptions = {
    * dependency on the attention stack.
    */
   purgeMachineActivity?: (machineKey: string) => Promise<void>;
+  /** This computer's account machine key, so a wipe can never name the caller itself. */
+  localMachineKey?: () => string | null;
   /** Remove account-origin local credentials on sign-out or account switch. */
   purgeAccountCredentials?: () => void;
   /**
@@ -505,6 +507,13 @@ export type AccountBridge = {
     listener: (progress: AdeAccountPairMachineProgress) => void,
   ): () => void;
   removeMachine(machineKey: string): Promise<AdeAccountMachineRemovalResult>;
+  /**
+   * "Sign out and wipe" another computer of the account: the server revokes it
+   * now and records a wipe it runs the next time it is online
+   * (`apps/account-directory/src/machineWipes.ts`). An account call: no pin,
+   * the server is the one place that decides.
+   */
+  wipeMachine(machineKey: string): Promise<AdeAccountMachineRemovalResult>;
   repairMachinePairing(): Promise<AdeAccountMachinePairingRepairResult>;
   /** Start (or re-host) mobile sync on THIS machine, so the account publisher can run. */
   startSyncHost(): Promise<AdeAccountSyncHostStartResult>;
@@ -1140,6 +1149,33 @@ export function createAccountBridge(options: AccountBridgeOptions): AccountBridg
           `The machine was removed from your ${BRAND.NAME} account, but its Activity could not be cleared. `
           + "Try removing it again to finish clearing it.",
         );
+      }
+      return result;
+    },
+
+    wipeMachine: async (machineKey: string): Promise<AdeAccountMachineRemovalResult> => {
+      let localKey: string | null = null;
+      try {
+        localKey = options.localMachineKey?.()?.trim() || null;
+      } catch {
+        localKey = null;
+      }
+      if (localKey && localKey === machineKey.trim()) {
+        throw new Error(`This is the computer you are using. Sign out of ${BRAND.NAME} here from the Account page instead.`);
+      }
+      const result = await directoryService().deleteMachine(machineKey, { wipe: true, fromMachineKey: localKey });
+      try {
+        options.recordMachineRemoved?.("completed");
+      } catch {
+        // Telemetry never masks the result.
+      }
+      try {
+        await options.purgeMachineActivity?.(machineKey);
+      } catch (error) {
+        options.logger?.warn("account.machine_activity_purge_failed", {
+          machineKey,
+          error: error instanceof Error ? error.message : String(error),
+        });
       }
       return result;
     },

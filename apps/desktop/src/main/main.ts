@@ -8,6 +8,7 @@ import { stripInheritedProviderHomeEnv, stripParentClaudeSessionEnv } from "../s
 import { createLocalPasswordsAccess, registerBrowserTabPasswordsIpc } from "./services/passwords/localPasswordsBridge";
 import { createMessagesIntegrationService } from "./services/messagesIntegration/messagesIntegrationService";
 import { readMessagesInWorker, sendMessage, terminateMessagesReadWorkers } from "./services/messages";
+import { startMachineWipeWatch } from "./services/account/machineWipeDesktop";
 import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, Notification, powerSaveBlocker, protocol, safeStorage, screen, session, type WebContents } from "electron";
 import { initMainSentry, isMainSentryStarted } from "./sentry/initMain";
 import { reportsAsPackagedRelease } from "./sentry/releaseBuild";
@@ -2290,6 +2291,35 @@ app.whenReady().then(async () => {
       }).catch(() => undefined);
     }
   }
+  // "Sign out and wipe" asked from another computer of the account: the brain
+  // wiped DAEX's data here; this clears the app's own window data (storage,
+  // caches, the in-app browser's sign-ins) and relaunches it signed out.
+  startMachineWipeWatch({
+    adeHome: machineAdeLayout.adeDir,
+    logger: { info: (event, meta) => logMachineEvent("info", event, meta ?? {}), warn: (event, meta) => logMachineEvent("warn", event, meta ?? {}) },
+    clearWindowData: async () => {
+      const partitionsDir = path.join(app.getPath("userData"), "Partitions");
+      let partitionNames: string[] = [];
+      try {
+        partitionNames = fs.readdirSync(partitionsDir);
+      } catch {
+        partitionNames = [];
+      }
+      const sessions = [
+        session.defaultSession,
+        ...partitionNames.map((name) => session.fromPartition(`persist:${name}`)),
+      ];
+      for (const target of sessions) {
+        await target.clearStorageData().catch(() => undefined);
+        await target.clearCache().catch(() => undefined);
+        await target.clearAuthCache().catch(() => undefined);
+      }
+    },
+    relaunch: () => {
+      app.relaunch();
+      app.exit(0);
+    },
+  });
   // One subscription proxy supervisor belongs to this ADE install, not to the
   // currently-open project. Project contexts all point at the same machine
   // state.json; keeping the lazy instance here prevents duplicate children and

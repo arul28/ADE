@@ -558,6 +558,28 @@ final class SettingsMachineController: ObservableObject {
     }
   }
 
+  /// "Sign out and wipe": the account server revokes it now; the computer
+  /// wipes its DAEX data the next time it is online.
+  func wipeFromAccount(_ machine: SettingsMachine) {
+    guard let accountMachine = machine.account else { return }
+    run(machine, success: "\(machine.name) signed out. It wipes when it is next online.") {
+      do {
+        try await AccountService.shared.wipeMachineFromAccount(accountMachine)
+      } catch {
+        self.errors[machine.id] = SettingsMachineError(
+          summary: "Couldn’t sign it out",
+          message: error.localizedDescription
+        )
+        return false
+      }
+      self.syncService?.forgetMachineOnThisPhone(
+        machineKey: machine.machineKey,
+        hiddenIdentity: machine.hiddenIdentity
+      )
+      return true
+    }
+  }
+
   private func run(_ machine: SettingsMachine, success: String, _ body: @escaping () async -> Bool) {
     run(machine, successToast: { success }, body)
   }
@@ -631,6 +653,16 @@ struct SettingsMachineSections: View {
           ADESettingsRows {
             ForEach(sections.available) { machine in
               row(machine)
+            }
+          }
+        }
+      }
+      if !account.machineWipes.isEmpty {
+        // Signed-out computers are off the account; the server says how far each wipe got.
+        ADESettingsSection("Signed out and wiped", symbol: "lock.slash", tint: .slate) {
+          ADESettingsRows {
+            ForEach(account.machineWipes) { wipe in
+              ADESettingsRow(wipe.displayName, hint: wipe.statusLine, symbol: wipe.state == "wiped" ? "checkmark.shield" : "hourglass")
             }
           }
         }
@@ -835,6 +867,7 @@ struct SettingsMachinePage: View {
   @Environment(\.dismiss) private var dismiss
   @State private var confirmForget = false
   @State private var confirmRemove = false
+  @State private var confirmWipe = false
 
   private var updateOrigin: String { "settings.machine:\(machineId)" }
 
@@ -855,6 +888,10 @@ struct SettingsMachinePage: View {
             rename: machine.account.map { accountMachine in { controller.renaming = accountMachine } },
             forget: { confirmForget = true },
             removeFromAccount: machine.account == nil ? nil : { confirmRemove = true },
+            // Not for a DAEX Cloud computer: its Delete erases the whole disk.
+            wipeFromAccount: machine.account.map { settingsMachineIsCloud($0, syncService: syncService) } != false
+              ? nil
+              : { confirmWipe = true },
             accountsPage: settingsMachineCanManageAccounts(machine, fleet: fleet)
               ? { provider in
                 SettingsProviderAccountsPage(
@@ -884,6 +921,15 @@ struct SettingsMachinePage: View {
         } message: {
           Text("Every device on your account loses this machine. It can only rejoin when someone confirms it on that computer.")
         }
+        .confirmationDialog("Sign out and wipe \(machine.name)?", isPresented: $confirmWipe, titleVisibility: .visible) {
+          Button("Sign out and wipe", role: .destructive) {
+            controller.wipeFromAccount(machine)
+            dismiss()
+          }
+          Button("Cancel", role: .cancel) {}
+        } message: {
+          Text(settingsMachineWipeMessage(machine.name))
+        }
       } else {
         ADEEmptyStateView(symbol: "desktopcomputer", title: "Machine gone", message: "This machine is no longer on your list.")
       }
@@ -901,6 +947,16 @@ struct SettingsMachinePage: View {
   }
 }
 
+/// What "Sign out and wipe" erases and keeps. The same lists as the desktop's
+/// `MACHINE_WIPE_REMOVES` / `MACHINE_WIPE_KEEPS` (`apps/desktop/src/shared/machineWipe.ts`).
+func settingsMachineWipeMessage(_ name: String) -> String {
+  """
+  \(name) is taken off your account now: it can no longer rejoin, reach your other computers or publish Activity, even if it never comes back online. The next time it is online, \(Brand.name) signs it out and erases the API keys it saved, provider sign-ins it copied in from your account, pairing secrets, \(Brand.name) chats, sessions, CTO memory, logs and caches, and the in-app browser's sign-ins.
+
+  Left in place: your repositories, source files, git history and lane worktrees, files your projects commit, and provider sign-ins made on that computer outside \(Brand.name) (~/.claude, ~/.codex and the like).
+  """
+}
+
 struct SettingsMachinePageActions {
   var connect: () -> Void = {}
   var disconnect: () -> Void = {}
@@ -908,6 +964,7 @@ struct SettingsMachinePageActions {
   var rename: (() -> Void)?
   var forget: () -> Void = {}
   var removeFromAccount: (() -> Void)?
+  var wipeFromAccount: (() -> Void)?
   /// The machine's AI accounts page; set only for a live machine that can
   /// answer account commands (see `settingsMachineCanManageAccounts`).
   var accountsPage: ((ProviderAccountProvider) -> SettingsProviderAccountsPage)?
@@ -1019,6 +1076,9 @@ struct SettingsMachinePageContent: View {
             }
             if let removeFromAccount = actions.removeFromAccount {
               ADESettingsActionRow(title: "Remove from account", destructive: true, action: removeFromAccount)
+            }
+            if let wipeFromAccount = actions.wipeFromAccount {
+              ADESettingsActionRow(title: "Sign out and wipe…", destructive: true, action: wipeFromAccount)
             }
           }
         }

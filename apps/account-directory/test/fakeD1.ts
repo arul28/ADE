@@ -504,7 +504,7 @@ export class FakeD1Database {
       return (writes === undefined ? null : { writes }) as T | null;
     }
     if (normalized.includes("left join revoked_machines")) {
-      const [userId, , machineKey] = values;
+      const [userId, machineKey] = values;
       const revocation = this.revocations.find((row) => row.user_id === userId && row.machine_key === machineKey);
       return {
         machine_key: revocation?.machine_key ?? null,

@@ -1208,6 +1208,7 @@ export const IPC = {
   accountPairMachineProgress: "account:pairMachineProgress",
   accountGetLocalMachineIdentity: "ade.account.getLocalMachineIdentity",
   accountRemoveMachine: "ade.account.removeMachine",
+  accountWipeMachine: "ade.account.wipeMachine",
   accountRepairMachinePairing: "ade.account.repairMachinePairing",
   accountStartSyncHost: "ade.account.startSyncHost",
   accountRepairSession: "ade.account.repairSession",
