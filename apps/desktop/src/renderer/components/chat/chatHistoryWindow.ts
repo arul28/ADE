@@ -253,9 +253,12 @@ function isAtOrAfterOlderPageBound(entry: AgentChatEventEnvelope, bound: AgentCh
  * per page row; nothing on the streamed path.
  *
  * `dedupeAll`: drop every event already on screen, not only those at the
- * seam. A saved copy's page can repeat events from anywhere on screen: the
- * computer showed its own newest window, and maybe older pages, while it was
- * awake (`readOlderHistoryBatch`'s `fromSavedCopy`).
+ * seam (`readOlderHistoryBatch`'s `dedupeAll`). A saved copy's page can
+ * repeat events from anywhere on screen: the computer showed its own newest
+ * window, and maybe older pages, while it was awake. So can a batch read from
+ * a recovered position: in a legacy file whose numbering restarted, rows
+ * newer than the oldest held row carry smaller numbers and pass the bound
+ * check above.
  */
 export function prependOlderChatHistoryPage(
   olderRead: AgentChatEventEnvelope[],
@@ -364,25 +367,69 @@ export async function readOlderHistoryBatch(args: {
    */
   maxAnchorEvents?: number;
   /**
-   * The rows on screen. A page of nothing but rows at or after the oldest of
-   * them (a position recovered after a head trim starts at the newest window,
-   * see `olderHistoryCursorAfterTrim`) is read past without counting against
-   * `maxPages`, up to `maxRereadPages`, so one trigger reaches the rows that
-   * are missing instead of showing nothing for every page in between.
+   * The rows on screen, read again after every page. A page of nothing but
+   * rows already held (a position recovered after a head trim starts at the
+   * newest window, see `olderHistoryCursorAfterTrim`) is read past without
+   * counting against `maxPages`, up to `maxRereadPages`, so one trigger
+   * reaches the rows that are missing instead of showing nothing for every
+   * page in between.
+   *
+   * A row is held when its identity is anywhere in this list, or when it is at
+   * or after the oldest held row by sequence and time. The identity check is
+   * what catches a legacy file whose numbering restarted: its newer rows have
+   * smaller numbers than the oldest held row. The key set is built once per
+   * batch (again only if the held head moves), never per streamed event.
+   *
+   * A head trim during the walk (the list's oldest row changed) keeps the walk
+   * while it has only read past held rows and the lowest of them is still
+   * held (before it read past any: while the page in hand is all held). Every
+   * row newer than that one still is, and the rows the trim dropped are now
+   * below the walk, where it reads them as older rows. Otherwise, and after
+   * rows were collected, it ends the batch (null): they would sit above a gap.
    */
-  held?: readonly AgentChatEventEnvelope[];
-  /** Upper bound on such re-read pages per trigger (a 32 MB window in 256 KB pages). */
+  held?: () => readonly AgentChatEventEnvelope[] | undefined;
+  /**
+   * Upper bound on such re-read pages per trigger (a 32 MB window in 256 KB
+   * pages). Once used up the batch ends with no rows and the cursor where the
+   * walk stopped, so the next trigger walks on from there.
+   */
   maxRereadPages?: number;
-}): Promise<{ events: AgentChatEventEnvelope[]; nextCursor: number; fromSavedCopy: boolean } | null> {
+}): Promise<{
+  events: AgentChatEventEnvelope[];
+  nextCursor: number;
+  fromSavedCopy: boolean;
+  /**
+   * Merge with `dedupeAll` (see {@link prependOlderChatHistoryPage}): a saved
+   * copy's page, or a batch that read past held rows or carries one. Its rows
+   * can repeat rows from anywhere on screen, not only at the seam.
+   */
+  dedupeAll: boolean;
+} | null> {
   let currentOffset = args.beforeOffset;
   let fromSavedCopy = false;
   let nextCursor = args.beforeOffset;
   const maxPages = args.maxPages ?? 8;
   const maxAnchorEvents = args.maxAnchorEvents ?? 400;
-  const heldBound = args.held ? olderPageBound(args.held) : null;
+  let heldList = args.held?.() ?? null;
+  let heldBound = heldList ? olderPageBound(heldList) : null;
+  let heldKeys: Set<string> | null = null;
+  const isHeld = (entry: AgentChatEventEnvelope): boolean => {
+    if (!heldList || !heldBound) return false;
+    if (isAtOrAfterOlderPageBound(entry, heldBound)) return true;
+    heldKeys ??= new Set(heldList.map(chatEventDedupKey));
+    return heldKeys.has(chatEventDedupKey(entry));
+  };
   let rereadPagesLeft = heldBound ? (args.maxRereadPages ?? 128) : 0;
+  let lowestReadPast: AgentChatEventEnvelope | null = null;
+  let overlapsHeld = false;
   const collected: AgentChatEventEnvelope[][] = [];
   let collectedCount = 0;
+  const batch = (cursor: number) => ({
+    events: collected.flat(),
+    nextCursor: cursor,
+    fromSavedCopy,
+    dedupeAll: fromSavedCopy || lowestReadPast != null || overlapsHeld,
+  });
   for (let attempt = 0; attempt < maxPages; attempt += 1) {
     const page = await args.readPage(currentOffset);
     if (!args.isCurrent()) return null;
@@ -396,7 +443,7 @@ export async function readOlderHistoryBatch(args: {
       // Pages already pulled in this batch are real transcript content, and
       // `nextCursor: 0` latches "no older history" — dropping them here would
       // lose them until a reload.
-      return { events: collected.flat(), nextCursor: 0, fromSavedCopy };
+      return batch(0);
     }
     if (page.savedCopy === true) fromSavedCopy = true;
     const advancedCursor = advanceOlderHistoryCursor(currentOffset, page);
@@ -406,21 +453,48 @@ export async function readOlderHistoryBatch(args: {
     nextCursor = advancedCursor;
 
     const pageEvents = (page.events ?? []).filter((event) => event.sessionId === args.sessionId);
+    if (args.held) {
+      const latest = args.held() ?? null;
+      if (latest !== heldList) {
+        const latestBound = latest ? olderPageBound(latest) : null;
+        // Only appended (the same oldest row): the key set stays, since
+        // streamed rows are newer than any page before the cursor.
+        heldList = latest;
+        if (latestBound !== heldBound) {
+          // A head trim (or a refresh) during the walk; see `held`. The walk
+          // still joins the held rows when the lowest row it read past is
+          // held, or, before it read past any, when this whole page is.
+          if (collected.length) return null;
+          heldBound = latestBound;
+          heldKeys = null;
+          const joins = lowestReadPast
+            ? isHeld(lowestReadPast)
+            : pageEvents.length > 0 && pageEvents.every(isHeld);
+          if (!joins) return null;
+        }
+      }
+    }
+
     if (
       heldBound
-      && rereadPagesLeft > 0
       && nextCursor > 0
       && !collected.length
       && pageEvents.length
-      && pageEvents.every((entry) => isAtOrAfterOlderPageBound(entry, heldBound))
+      && pageEvents.every(isHeld)
     ) {
       // Rows already on screen; the merge would drop every one of them.
+      lowestReadPast = pageEvents[0]!;
+      if (rereadPagesLeft <= 0) {
+        // This trigger's share of the walk is used up: the next one walks on from here.
+        return batch(nextCursor);
+      }
       rereadPagesLeft -= 1;
       attempt -= 1;
       currentOffset = nextCursor;
       continue;
     }
     if (pageEvents.length) {
+      if (heldBound && !overlapsHeld) overlapsHeld = pageEvents.some(isHeld);
       collected.unshift(pageEvents);
       collectedCount += pageEvents.length;
     }
@@ -432,7 +506,7 @@ export async function readOlderHistoryBatch(args: {
     if (collectedCount >= maxAnchorEvents) break;
     currentOffset = nextCursor;
   }
-  return { events: collected.flat(), nextCursor, fromSavedCopy };
+  return batch(nextCursor);
 }
 
 /** The merged window still holds the snapshot's oldest row (past pinned approvals). */

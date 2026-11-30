@@ -80,8 +80,11 @@ export const LIVE_THINKING_PROMOTE_MS = 300;
 export const LIVE_THINKING_HOLD_MS = 700;
 /**
  * A thought that began this long before the list first saw it (a chat opened
- * mid-thought) takes the preview at once. The margin is wide so a remote
- * machine's clock skew cannot pass a fresh thought off as an old one.
+ * mid-thought) takes the preview at once. The thought's start is the chat
+ * machine's clock and "now" is this one's: the margin is wide so ordinary
+ * skew between them does not promote a fresh thought. A remote clock more
+ * than this far behind still does; that thought then shows the preview at
+ * once, and only the steadying is lost.
  */
 const LIVE_THINKING_ALREADY_RUNNING_MS = 2_000;
 
@@ -127,7 +130,7 @@ export function useSteadyLiveThinkingKey(
   scope: string | null,
 ): string | null {
   const stateRef = useRef<SteadyLiveThinkingState | null>(null);
-  const [, wake] = useReducer((count: number) => count + 1, 0);
+  const [wakes, wake] = useReducer((count: number) => count + 1, 0);
   const now = performance.now();
   let state = stateRef.current;
   if (!state || state.scope !== scope) {
@@ -160,11 +163,14 @@ export function useSteadyLiveThinkingKey(
     }
   }
   if (state.shown == null) state.heldSinceMs = null;
+  // Rounded up: a timer truncates a fractional delay and can fire just before
+  // `wakeAtMs`. A wake that still comes early renders the same `wakeAtMs`, so
+  // the effect is keyed on the wake count too and arms again.
   useEffect(() => {
     if (wakeAtMs == null) return;
-    const timer = setTimeout(wake, Math.max(0, wakeAtMs - performance.now()));
+    const timer = setTimeout(wake, Math.max(0, Math.ceil(wakeAtMs - performance.now()) + 1));
     return () => clearTimeout(timer);
-  }, [wakeAtMs]);
+  }, [wakeAtMs, wakes]);
   return state.shown;
 }
 

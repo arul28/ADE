@@ -2240,12 +2240,22 @@ export function formatElapsedSeconds(totalSeconds: number): string {
  * already shown.
  */
 const WORKING_LABEL_STEADY_MS = 300;
+/** The longest the shown label stays behind a label that keeps changing faster than that. */
+const WORKING_LABEL_MAX_HOLD_MS = 1_000;
 
 function useSteadyWorkingLabel(label: string | null): string | null {
   const [shown, setShown] = useState(label);
+  // When the shown label first fell behind the current one.
+  const behindSinceRef = useRef<number | null>(null);
   useEffect(() => {
-    if (label === shown) return;
-    const timer = setTimeout(() => setShown(label), WORKING_LABEL_STEADY_MS);
+    if (label === shown) {
+      behindSinceRef.current = null;
+      return;
+    }
+    const now = performance.now();
+    behindSinceRef.current ??= now;
+    const untilMaxHold = Math.max(0, behindSinceRef.current + WORKING_LABEL_MAX_HOLD_MS - now);
+    const timer = setTimeout(() => setShown(label), Math.min(WORKING_LABEL_STEADY_MS, untilMaxHold));
     return () => clearTimeout(timer);
   }, [label, shown]);
   return shown;

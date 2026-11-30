@@ -6804,9 +6804,9 @@ describe("resolveMergedSnapshotHistoryCursor", () => {
         beforeOffset: next,
         readPage,
         isCurrent: () => true,
-        held: resident,
+        held: () => resident,
       });
-      resident = prependOlderChatHistoryPage(batch!.events, resident);
+      resident = prependOlderChatHistoryPage(batch!.events, resident, batch!.dedupeAll);
       afterFirstRead ??= resident;
       next = batch!.nextCursor;
     }
@@ -6816,6 +6816,52 @@ describe("resolveMergedSnapshotHistoryCursor", () => {
     expect(firstReadHead).toBeLessThan(newHead);
     expect(sequences(afterFirstRead!)).toEqual(sequences(transcript.slice(firstReadHead - 1)));
     expect(sequences(resident)).toEqual(sequences(transcript));
+  });
+
+  it.each([
+    // Pages of 20 from the newest window's start, as a recovery reads them.
+    ["pages that hold only rows on screen", 321, 20],
+    // One page from below the oldest row held up past the numbering restart.
+    ["a page across the oldest row held", 311, 250],
+  ])("a file whose numbering restarted reads back from a recovered position with no row twice or out of order: %s", async (_name, cursorRow, pageRows) => {
+    // Rows 1-300 numbered 1001-1300, then rows 301-420 numbered 1-120 (a
+    // legacy transcript whose provider run restarted); 100 bytes a line.
+    const rowAt = (row: number) => ({
+      sessionId: "session-1",
+      sequence: row <= 300 ? 1_000 + row : row - 300,
+      timestamp: new Date(Date.UTC(2026, 6, 28, 12, 0, 0, row)).toISOString(),
+      event: { type: "text", text: `row-${row}` },
+    } as AgentChatEventEnvelope);
+    const transcript = Array.from({ length: 420 }, (_, index) => rowAt(index + 1));
+    const offsetOf = (entry: AgentChatEventEnvelope) => transcript.indexOf(entry) * 100;
+    const readPage = async (beforeOffset: number) => {
+      const events = transcript.filter((entry) => offsetOf(entry) < beforeOffset).slice(-pageRows);
+      const startOffset = events.length ? offsetOf(events[0]!) : 0;
+      return { sessionId: "session-1", events, startOffset, hasMore: startOffset > 0, sessionFound: true };
+    };
+    const rows = (events: AgentChatEventEnvelope[]) => events.map((entry) => (entry.event as { text: string }).text);
+
+    // The window holds rows 101-420; the position was recovered inside it.
+    let resident = transcript.slice(100);
+    let next = offsetOf(transcript[cursorRow - 1]!);
+    let afterFirstRead: AgentChatEventEnvelope[] | null = null;
+    while (next > 0) {
+      const batch = await readOlderHistoryBatch({
+        sessionId: "session-1",
+        beforeOffset: next,
+        readPage,
+        isCurrent: () => true,
+        held: () => resident,
+      });
+      resident = prependOlderChatHistoryPage(batch!.events, resident, batch!.dedupeAll);
+      afterFirstRead ??= resident;
+      next = batch!.nextCursor;
+    }
+    // The first read already reaches rows above row 101, with no gap.
+    const firstReadHead = transcript.indexOf(afterFirstRead![0]!);
+    expect(firstReadHead).toBeLessThan(100);
+    expect(rows(afterFirstRead!)).toEqual(rows(transcript.slice(firstReadHead)));
+    expect(rows(resident)).toEqual(rows(transcript));
   });
 });
 
