@@ -246,7 +246,14 @@ function BranchPatternRow({
         ? `The machine that owns this project needs a newer ${BRAND.NAME} to change branch names.`
         : error || (custom && problem)
         ? <span className="ade-nl-warn">{error ?? problem}</span>
-        : <>“Fix login bug” becomes <code className="ade-nl-code">{example}</code></>}
+        : <>
+          “Fix login bug” becomes <code className="ade-nl-code">{example}</code>
+          {snapshot.branchPatternMovedFromOldDefault ? (
+            <span className="block">
+              New lanes start with {renderLaneBranchPrefix(DEFAULT_LANE_BRANCH_PATTERN, null)}. Choose the {renderLaneBranchPrefix(LEGACY_LANE_BRANCH_PATTERN, null)} preset to keep the old names.
+            </span>
+          ) : null}
+        </>}
       control={(
         <div className="ade-nl-pattern">
           <ComposerPopover

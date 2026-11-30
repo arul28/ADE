@@ -201,12 +201,17 @@ export function createNewLaneSettingsStore(args: {
    * An older app that saves writes back the pattern it read, or `ade/{slug}`
    * when it had none; once the marker exists, that `ade/{slug}` reads as a choice.
    */
-  const savedBranchPattern = (): string | null => {
+  const storedBranchPattern = (): string | null => {
     const own = read(BRANCH_PATTERN_KEY);
     const combined = read(DEFAULTS_KEY);
-    const raw = typeof own === "string" ? own : isRecord(combined) && typeof combined.branchPattern === "string" ? combined.branchPattern : null;
-    if (raw === null) return null;
-    if (raw === LEGACY_LANE_BRANCH_PATTERN && read(BRANCH_PATTERN_CHOSEN_KEY) !== true) return null;
+    return typeof own === "string" ? own : isRecord(combined) && typeof combined.branchPattern === "string" ? combined.branchPattern : null;
+  };
+  /** The stored pattern is the old `ade/{slug}` default, so it reads as the new one. */
+  const oldDefaultBranchPattern = (): boolean =>
+    storedBranchPattern() === LEGACY_LANE_BRANCH_PATTERN && read(BRANCH_PATTERN_CHOSEN_KEY) !== true;
+  const savedBranchPattern = (): string | null => {
+    const raw = storedBranchPattern();
+    if (raw === null || oldDefaultBranchPattern()) return null;
     return normalizeLaneBranchPattern(raw);
   };
 
@@ -214,6 +219,11 @@ export function createNewLaneSettingsStore(args: {
     scope(): NewLaneSettingsScope {
       const where = location();
       return { kind: where.kind, repo: where.repo };
+    },
+
+    /** New lanes moved from the old `ade/` default to `daex/`; no pattern was picked since. */
+    branchPatternMovedFromOldDefault(): boolean {
+      return oldDefaultBranchPattern();
     },
 
     getDefaults(): NewLaneDefaults {

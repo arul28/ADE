@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from "react";
-import { CaretRight, Check, PaperPlaneTilt } from "@phosphor-icons/react";
+import { CaretRight, PaperPlaneTilt } from "@phosphor-icons/react";
 import { forwardSignalToSentry } from "../../../../shared/sentry/logBridge";
 import { useAppStore } from "../../../state/appStore";
 import {
@@ -10,7 +10,6 @@ import {
   type IssueReportState,
 } from "../../app/ReportIssueButton";
 import type { NoticeAction } from "./NoticeParts";
-import { BRAND } from "../../../../shared/brand";
 
 /**
  * What every error notice carries so a person can hand it to ADE: the raw
@@ -134,14 +133,15 @@ export function useNoticeFailure(notice: {
   const sentOk = Boolean(state.sent);
   // "Report…", not the full sentence: the pill sits in a row of actions that
   // must fit a toast. The full sentence is its accessible name and tooltip.
-  const action: NoticeAction | null = state.available
+  // After a send the pill goes: the body's "Sent. Reference …" line says it.
+  const action: NoticeAction | null = state.available && !sentOk
     ? {
-        label: sentOk ? "Sent" : "Report…",
-        ariaLabel: sentOk ? `Sent to ${BRAND.NAME}` : REPORT_ERROR_LABEL,
+        label: "Report…",
+        ariaLabel: REPORT_ERROR_LABEL,
         variant: "secondary",
-        icon: sentOk ? <Check size={11} weight="bold" /> : <PaperPlaneTilt size={11} />,
-        disabled: sentOk || state.dialogOpen,
-        title: sentOk ? `Sent to ${BRAND.NAME}` : `${REPORT_ERROR_LABEL} ${reportControlTitle()}`,
+        icon: <PaperPlaneTilt size={11} />,
+        disabled: state.dialogOpen,
+        title: `${REPORT_ERROR_LABEL} ${reportControlTitle()}`,
         onClick: state.openDialog,
       }
     : null;
