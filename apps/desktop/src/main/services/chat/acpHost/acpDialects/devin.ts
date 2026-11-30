@@ -79,6 +79,7 @@ import {
   capabilityAbsent,
   defineAcpDialect,
   type AcpGoalStatus,
+  type AcpRewind,
   type AcpSpawnContext,
   type AcpSpawnPlan,
   type AcpSubagentTracker,
@@ -181,6 +182,101 @@ export const devinGoalStatus: AcpGoalStatus = {
     };
   },
   changedNotification: null,
+};
+
+/**
+ * The client capabilities that turn on Devin's revert engine over ACP. Devin
+ * 3000.15.14 lists them in its own `initialize` answer only when the client
+ * sends them, and its `_cognition.ai/revert/*` methods answer either way.
+ */
+export const DEVIN_CLIENT_CAPABILITY_META = {
+  "cognition.ai/revert": true,
+  "cognition.ai/revertByUserMessageId": true,
+  "cognition.ai/revertHistoryRewound": true,
+} as const;
+
+const devinCount = (value: unknown): number => (typeof value === "number" && Number.isFinite(value) && value > 0 ? value : 0);
+
+/**
+ * Devin's revert engine, the `/revert` its TUI runs, over ACP (3000.15.14).
+ * Probed 2026-11-30 outside DAEX, signed in, with one prompt that wrote a file:
+ *
+ * - `_cognition.ai/revert/listSteps { sessionId }` → `{ steps: [{ stepId,
+ *   stepNumber, kind: "prompt" | "questionAnswer", userMessageId,
+ *   revertTargetNodeId, forkTargetNodeId, summary }] }`, `[]` before the first
+ *   prompt. A prompt's `stepId` is its `userMessageId`, the
+ *   `_meta["cognition.ai/userMessageId"]` of its `session/prompt` answer. No
+ *   times and no file counts, so a point is matched by its place among the
+ *   prompts.
+ * - `_cognition.ai/revert/preview { sessionId, stepId }` → `{ fileActions:
+ *   [{ path, kind: { type: "delete" | "restore" | "recreate" }, diffStats:
+ *   { insertions, deletions }, currentContent }], irreversibleWarnings,
+ *   conflicts }`, with absolute paths.
+ * - `_cognition.ai/revert/execute { sessionId, stepId }` → `{ forkedSessionId,
+ *   outcomes: [{ status: "success", path }] }`. The file was deleted and the
+ *   step list was empty again: Devin rolls back the conversation and the
+ *   files. `forkedSessionId` was the chat's own id. A step not on the current
+ *   chain is -32602 "Target step is no longer on the current chain".
+ *
+ * An answered question is a step of its own (`questionAnswer`), not a prompt.
+ */
+export const devinRewind: AcpRewind = {
+  listMethod: "_cognition.ai/revert/listSteps",
+  listParams: ({ sessionId }) => ({ sessionId }),
+  readPoints: (result) => {
+    const steps = devinRecord(result)?.steps;
+    if (!Array.isArray(steps)) return [];
+    const prompts = steps.flatMap((entry, order) => {
+      const step = devinRecord(entry);
+      const stepId = devinText(step?.stepId);
+      if (!step || !stepId || step.kind !== "prompt") return [];
+      return [{ stepId, rank: typeof step.stepNumber === "number" ? step.stepNumber : order }];
+    }).sort((a, b) => a.rank - b.rank);
+    return prompts.map(({ stepId }, index) => ({
+      ref: { stepId },
+      startedAtMs: null,
+      promptIndex: index,
+      filesChanged: null,
+      insertions: null,
+      deletions: null,
+    }));
+  },
+  preview: {
+    method: "_cognition.ai/revert/preview",
+    params: ({ sessionId, point }) => ({ sessionId, stepId: point.ref.stepId }),
+    read: (result) => {
+      const actions = devinRecord(result)?.fileActions;
+      if (!Array.isArray(actions)) return null;
+      const files: string[] = [];
+      let insertions = 0;
+      let deletions = 0;
+      for (const entry of actions) {
+        const action = devinRecord(entry);
+        const path = devinText(action?.path);
+        if (!action || !path) continue;
+        files.push(path);
+        const stats = devinRecord(action.diffStats);
+        insertions += devinCount(stats?.insertions);
+        deletions += devinCount(stats?.deletions);
+      }
+      return { files, insertions, deletions };
+    },
+  },
+  executeMethod: "_cognition.ai/revert/execute",
+  executeParams: ({ sessionId, point }) => ({ sessionId, stepId: point.ref.stepId }),
+  readResult: (result) => {
+    const outcomes = devinRecord(result)?.outcomes;
+    if (!Array.isArray(outcomes)) return { restored: [], failed: [], error: "Devin did not rewind the chat." };
+    const restored: string[] = [];
+    const failed: string[] = [];
+    for (const entry of outcomes) {
+      const outcome = devinRecord(entry);
+      const path = devinText(outcome?.path);
+      if (!path) continue;
+      (outcome?.status === "success" ? restored : failed).push(path);
+    }
+    return { restored, failed, error: null };
+  },
 };
 
 /**
@@ -292,6 +388,9 @@ export const devinDialect = defineAcpDialect({
   // `_cognition.ai/subagent/cancel` is -32601 locally and `initialize` does
   // not advertise `cognition.ai/subagentControl` (3000.15.14, 2026-11-29).
   subagentTracker: createDevinSubagentTracker,
+  // Devin's own revert: conversation and files (`devinRewind`). Not for
+  // Devin Cloud, whose dialect has none.
+  rewind: devinRewind,
   nativeSkillDirs: {
     mechanism: "devin-additional-directories",
     params: (dirs) => ({ additionalDirectories: [...dirs] }),
@@ -303,6 +402,8 @@ export const devinDialect = defineAcpDialect({
   advertiseFsCapability: false,
   advertiseTerminalCapability: false,
   initializeMeta: null,
+  // Opts in to Devin's revert engine (`devinRewind`).
+  clientCapabilityMeta: DEVIN_CLIENT_CAPABILITY_META,
   clientInfo: ADE_CLIENT_INFO,
   postSessionNewNotifications: () => [],
   includeSlashCommand: () => true,

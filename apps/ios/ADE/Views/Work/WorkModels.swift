@@ -736,8 +736,9 @@ struct WorkActiveSendCapability: Equatable {
     case "opencode":
       // Matches desktop's `ACTIVE_TURN_DISPATCH_MODES`: OpenCode 2.0 admits a
       // mid-turn message to its session inbox, delivered at the next step
-      // boundary ("send during turn") or after the current reply (queue). No
-      // interrupt: like Codex there is no cancel-and-resend.
+      // boundary ("send during turn") or after the current reply (queue).
+      // Desktop also offers DAEX's interrupt-and-resend; iOS leaves it off, as
+      // for Pi, because a brain from before it rejects an interrupt here.
       return WorkActiveSendCapability(modes: [.inline, .queue], agentLabel: "OpenCode", interruptContinues: false)
     // Copilot is an SDK provider: `session.send` with `mode: "immediate"` joins
     // the live turn and `enqueue` waits for it. Like Codex and OpenCode there is
@@ -896,14 +897,18 @@ struct WorkChatStopCapability: Equatable {
   }
 
   /// Mirrors desktop `providerStopModeSupport`. Background work: Claude,
-  /// OpenCode, Codex, Muse and Copilot can stop it. Keeping the queue: Pi and
-  /// ACP agents drop queued messages on interrupt. Child chats are ADE chats,
-  /// so every provider can stop them. Nil reason means supported.
+  /// OpenCode, Codex, Muse, Copilot, Droid, Grok and Qwen can stop it. Keeping
+  /// the queue: every provider can (DAEX holds it for Cursor, Droid, Pi and
+  /// the ACP agents). Child chats are ADE chats, so every provider can stop
+  /// them. Nil reason means supported.
   static func unsupportedReason(provider: String?, mode: AgentChatStopMode) -> String? {
     let key = (provider ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     let name = providerLabel(provider)
-    let canStopBackground = ["claude", "opencode", "codex", "muse", "copilot"].contains(key)
-    let keepsQueue = ["claude", "opencode", "codex", "muse", "cursor", "droid", "copilot"].contains(key)
+    let canStopBackground = ["claude", "opencode", "codex", "muse", "copilot", "droid", "grok", "qwen"].contains(key)
+    let keepsQueue = [
+      "claude", "opencode", "codex", "muse", "cursor", "droid", "copilot",
+      "pi", "qwen", "kimi", "grok", "devin", "antigravity",
+    ].contains(key)
     if stopsBackground(mode) && !canStopBackground {
       return "\(name) can't stop background work its agent started."
     }

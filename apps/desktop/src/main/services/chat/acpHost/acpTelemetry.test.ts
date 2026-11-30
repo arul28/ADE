@@ -36,7 +36,7 @@ import {
   summarizeQwenUsageRows,
 } from "./acpDialects/qwenUsageLedger";
 import { capability, type AcpDialect } from "./acpHostTypes";
-import { ACP_METHOD, type AcpContentBlock } from "./acpProtocolTypes";
+import { ACP_METHOD, type AcpContentBlock, type AcpSessionUpdate } from "./acpProtocolTypes";
 import { createAcpEventTranslator } from "./acpEventTranslator";
 import { readAcpCompactionUpdate, readFiniteNumber, readTrimmedText } from "./acpTelemetryReaders";
 import { createAcpSessionPool } from "./acpSessionPool";
@@ -656,6 +656,57 @@ describe("compaction", () => {
     ["an ungrouped number", kimiReport.replace("128,000", "128000")],
   ])("keeps %s as reply text", (_label, text) => {
     expect(translateKimi(text)).toEqual([expect.objectContaining({ type: "text", text })]);
+  });
+
+  // Kimi 2.8.1's ACP server names no tool: a subagent call is known by its
+  // bare tool name while its arguments stream, then by its "Launching …" title.
+  it.each([
+    [
+      "an Agent call, described by its arguments",
+      [
+        { sessionUpdate: "tool_call", toolCallId: "t:1", title: "Agent", kind: "other", status: "pending" },
+        { sessionUpdate: "tool_call_update", toolCallId: "t:1", title: "Launching explore agent: map the repo", rawInput: { description: "map the repo", prompt: "p", subagent_type: "explore" } },
+        { sessionUpdate: "tool_call_update", toolCallId: "t:1", status: "completed" },
+      ],
+      [
+        { kind: "subagent_started", agentId: "t:1", agentType: "explore", description: "map the repo" },
+        { kind: "subagent_finished", agentId: "t:1", status: "completed", usage: {} },
+      ],
+    ],
+    [
+      "a swarm, one row",
+      [
+        { sessionUpdate: "tool_call", toolCallId: "t:2", title: "AgentSwarm", kind: "other", status: "pending" },
+        { sessionUpdate: "tool_call_update", toolCallId: "t:2", title: "Launching agent swarm: audit", rawInput: { description: "audit", items: ["a", "b"] } },
+        { sessionUpdate: "tool_call_update", toolCallId: "t:2", status: "failed" },
+      ],
+      [
+        { kind: "subagent_started", agentId: "t:2", agentType: "swarm", description: "audit" },
+        { kind: "subagent_finished", agentId: "t:2", status: "failed", usage: {} },
+      ],
+    ],
+    [
+      "a background Agent, whose row ends with its call",
+      [
+        { sessionUpdate: "tool_call", toolCallId: "t:3", title: "Launching background coder agent: fix it", kind: "other", status: "in_progress" },
+        { sessionUpdate: "tool_call_update", toolCallId: "t:3", status: "completed" },
+      ],
+      [
+        { kind: "subagent_started", agentId: "t:3", agentType: "coder", description: "fix it" },
+        { kind: "subagent_finished", agentId: "t:3", status: "completed", summary: "Moved to the background; Kimi reports no later end over ACP.", usage: {} },
+      ],
+    ],
+    [
+      "any other tool",
+      [
+        { sessionUpdate: "tool_call", toolCallId: "t:4", title: "Read", kind: "read", status: "pending", rawInput: { path: "a" } },
+        { sessionUpdate: "tool_call_update", toolCallId: "t:4", status: "completed" },
+      ],
+      [],
+    ],
+  ])("tracks Kimi subagents: %s", (_label, updates, expected) => {
+    const track = kimiDialect.subagentTracker!();
+    expect(updates.flatMap((update) => track(update as AcpSessionUpdate))).toEqual(expected);
   });
 
   const initializeCapabilities = async (dialect: AcpDialect) => {

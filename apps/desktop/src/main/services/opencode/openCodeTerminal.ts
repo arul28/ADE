@@ -5,6 +5,7 @@ import type {
   ProjectConfigFile,
 } from "../../../shared/types";
 import { ADE_OPENCODE_LAUNCH_ENV, readOpenCodeLaunchIntent } from "../../../shared/cliLaunch";
+import type { OpenCodeMcpServerConfig } from "../../../shared/callerMcpServers";
 import { decodeOpenCodeRegistryId, getModelById, resolveOpenCodeFastEffortSelection } from "../../../shared/modelRegistry";
 import { commandArrayToLine, parseCommandLine } from "../../../shared/shell";
 import type { Logger } from "../logging/logger";
@@ -14,6 +15,7 @@ import {
   adeOpenCodeMode,
   buildOpenCodeConfig,
   openCodeAgentFor,
+  openCodeProfileFor,
   openCodeSessionRulesFor,
   resolveOpenCodeModelRef,
   sharedOpenCodeProfileFor,
@@ -264,6 +266,13 @@ export async function attachOpenCodeTerminal(args: {
   reasoningEffort: string | null;
   sessionActivityGuidance: string | null;
   projectConfig: ProjectConfigFile | EffectiveProjectConfig;
+  /**
+   * The MCP registry's servers for this terminal (`openCodeTerminalMcpServers`).
+   * OpenCode's MCP set is per server, so a terminal with servers attaches to
+   * the server profile keyed by exactly this set, as a chat with its own
+   * servers does (`openCodeProfileFor`); the shared server keeps its tools.
+   */
+  mcpServers?: Record<string, OpenCodeMcpServerConfig> | null;
   ownerId: string;
   logger: Logger;
 }): Promise<OpenCodeTerminalAttachment | null> {
@@ -295,14 +304,18 @@ export async function attachOpenCodeTerminal(args: {
   const { selector, rest } = splitOpenCodeArgs(direct?.args ?? line!.args);
   const lineRest = direct && line ? splitOpenCodeArgs(line.args).rest : rest;
 
+  const mcpServers = args.mcpServers && Object.keys(args.mcpServers).length ? args.mcpServers : undefined;
   const lease = await acquireOpenCodeServer({
-    profile: sharedOpenCodeProfileFor(args.projectConfig),
+    profile: mcpServers
+      ? openCodeProfileFor({ projectConfig: args.projectConfig, mcpServers })
+      : sharedOpenCodeProfileFor(args.projectConfig),
     config: buildOpenCodeConfig({
       projectConfig: args.projectConfig,
       discoveredLocalModels: lastOpenCodeDiscoveredLocalModels(),
       // OpenCode's own `skills` key, as a lane chat's config has it: a server
       // a terminal starts first still loads DAEX's skills natively.
       agentSkillRoots: existingAgentSkillRoots(args.env),
+      ...(mcpServers ? { mcpServers } : {}),
     }),
     // A running server keeps the chats' config; this one only seeds a new server.
     configMode: "if-starting",

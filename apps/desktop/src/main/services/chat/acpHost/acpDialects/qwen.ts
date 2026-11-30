@@ -69,6 +69,7 @@ import {
   defineAcpDialect,
   type AcpGoalStatus,
   type AcpRewind,
+  type AcpStopAllBackground,
   type AcpSubagentStop,
   type AcpSubagentTracker,
   type AcpSpawnContext,
@@ -252,6 +253,43 @@ export const qwenSubagentStop: AcpSubagentStop = {
   },
 };
 
+/** The task kinds `qwen/control/session/task/cancel` stops that are background work. */
+const QWEN_BACKGROUND_TASK_KINDS = new Set(["agent", "shell", "monitor"]);
+
+/**
+ * Stop all of a session's background work, the way Qwen's own task list does
+ * (0.29.1, the same in 0.28.7): `qwen/status/session/tasks { sessionId }` lists
+ * every agent, shell and monitor task with its `kind`, `id` and `status`, and
+ * `qwen/control/session/task/cancel { sessionId, taskId, taskKind }` stops one
+ * (`{ cancelled, reason? }`; an agent task may also be `paused`). Workflow runs
+ * (listed only with `includeWorkflows`) and scheduled `cron` jobs are not
+ * background work a Stop ends, so they are left alone. A task that finished
+ * meanwhile (`not_running`, `not_found`) counts as stopped.
+ */
+export const qwenStopAllBackground: AcpStopAllBackground = async ({ sessionId, request }) => {
+  const tasks = asRecord(await request("qwen/status/session/tasks", { sessionId }))?.tasks;
+  const live = (Array.isArray(tasks) ? tasks : []).flatMap((entry) => {
+    const task = asRecord(entry);
+    const id = toOptionalString(task?.id);
+    const kind = toOptionalString(task?.kind);
+    if (!id || !kind || !QWEN_BACKGROUND_TASK_KINDS.has(kind)) return [];
+    return task?.status === "running" || (kind === "agent" && task?.status === "paused") ? [{ id, kind }] : [];
+  });
+  const stopped: string[] = [];
+  const failed: Array<{ taskId: string; reason: string }> = [];
+  await Promise.all(live.map(async ({ id, kind }) => {
+    try {
+      const result = asRecord(await request("qwen/control/session/task/cancel", { sessionId, taskId: id, taskKind: kind }));
+      const reason = toOptionalString(result?.reason);
+      if (result?.cancelled === true || reason === "not_running" || reason === "not_found") stopped.push(id);
+      else failed.push({ taskId: id, reason: reason ?? "not cancelled" });
+    } catch (error) {
+      failed.push({ taskId: id, reason: error instanceof Error ? error.message : String(error) });
+    }
+  }));
+  return { stopped, failed };
+};
+
 /** Extension notification Qwen sends after the session's model changes. */
 export const QWEN_MODEL_UPDATE_METHOD = "qwen/notify/session/model-update";
 
@@ -330,6 +368,7 @@ export const qwenDialect = defineAcpDialect({
   goalStatus: qwenGoalStatus,
   subagentTracker: createQwenSubagentTracker,
   subagentStop: qwenSubagentStop,
+  stopAllBackground: qwenStopAllBackground,
   // `agent_trace` finds the row's agent, `agents` its JSONL (`qwenSubagentTranscript.ts`).
   subagentTranscript: qwenSubagentTranscript,
   // The skill-defaults path is a pool key for the same reason the config home

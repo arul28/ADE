@@ -70,6 +70,8 @@ import {
   defineAcpDialect,
   type AcpSpawnContext,
   type AcpSpawnPlan,
+  type AcpSubagentTracker,
+  type AcpTelemetrySignal,
 } from "../acpHostTypes";
 import { resolveKimiCliModelForLaunch } from "../../../../../shared/cliLaunch";
 import {
@@ -121,6 +123,83 @@ export function normalizeKimiSessionUpdate(update: AcpSessionUpdate): AcpSession
   };
 }
 
+/**
+ * The title Kimi 2.8.1 gives a subagent tool call over ACP. Its ACP server
+ * sends no tool name (`toolCallStartToSessionUpdate`: `title` is the tool's
+ * execution description, else its name, and `kind` is `other`), so the call
+ * is known by that title: `Agent` and `AgentSwarm` while the arguments stream
+ * (`toolCallLazyCreateToSessionUpdate`), then "Launching [background] <type>
+ * agent: <description>" or "Launching agent swarm: <description>".
+ */
+const KIMI_SUBAGENT_TITLE = /^(?:Launching (?:background )?\S+ agent: |Launching agent swarm: )/;
+const KIMI_SUBAGENT_TOOLS = new Set(["Agent", "AgentSwarm"]);
+
+const kimiRecord = (value: unknown): Record<string, unknown> | null =>
+  value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
+const kimiText = (value: unknown): string | null => (typeof value === "string" && value.trim() ? value.trim() : null);
+
+/**
+ * Kimi runs a subagent as its `Agent` tool and a group of them as
+ * `AgentSwarm`, and sends no subagent update over ACP (2.8.1). The row is the
+ * tool call, as for Qwen: it opens with the first update that names one of
+ * those tools and ends with the call's terminal status. A swarm is one row
+ * (ACP carries no per-child events). A background `Agent` call
+ * (`run_in_background`) ends its tool call once the child starts, and Kimi
+ * reports no later end over ACP, so its row ends there and says so.
+ */
+export function createKimiSubagentTracker(): AcpSubagentTracker {
+  /** Calls seen only by their bare tool name so far; `true` for a swarm. */
+  const named = new Map<string, boolean>();
+  const open = new Map<string, { background: boolean }>();
+  return (update) => {
+    if (update.sessionUpdate !== "tool_call" && update.sessionUpdate !== "tool_call_update") return [];
+    const toolCallId = update.toolCallId;
+    if (!toolCallId) return [];
+    const title = kimiText(update.title);
+    const input = kimiRecord(update.rawInput);
+    const status = update.status === "completed" ? "completed" : update.status === "failed" ? "failed" : null;
+    if (title && KIMI_SUBAGENT_TOOLS.has(title) && !open.has(toolCallId)) named.set(toolCallId, title === "AgentSwarm");
+    const signals: AcpTelemetrySignal[] = [];
+    let row = open.get(toolCallId);
+    // The row opens once the call is described (its "Launching …" title or its
+    // arguments), so it carries the description; a call that ends first opens
+    // and closes at once.
+    const described = (title != null && KIMI_SUBAGENT_TITLE.test(title)) || (named.has(toolCallId) && (input != null || status != null));
+    if (!row && described) {
+      const swarm = named.get(toolCallId) === true || title?.startsWith("Launching agent swarm: ") === true;
+      named.delete(toolCallId);
+      row = { background: input?.run_in_background === true || title?.startsWith("Launching background ") === true };
+      open.set(toolCallId, row);
+      const description = kimiText(input?.description)
+        ?? (title && KIMI_SUBAGENT_TITLE.test(title) ? title.replace(KIMI_SUBAGENT_TITLE, "") : null);
+      const agentType = swarm ? "swarm" : kimiText(input?.subagent_type) ?? "coder";
+      const model = kimiText(input?.model);
+      signals.push({
+        kind: "subagent_started",
+        agentId: toolCallId,
+        agentType,
+        ...(model ? { model } : {}),
+        ...(description ? { description } : {}),
+      });
+    }
+    if (!row) return signals;
+    if (input?.run_in_background === true) row.background = true;
+    if (status) {
+      open.delete(toolCallId);
+      signals.push({
+        kind: "subagent_finished",
+        agentId: toolCallId,
+        status,
+        ...(row.background && status === "completed"
+          ? { summary: "Moved to the background; Kimi reports no later end over ACP." }
+          : {}),
+        usage: {},
+      });
+    }
+    return signals;
+  };
+}
+
 function buildSpawnPlan(context: AcpSpawnContext): AcpSpawnPlan {
   const args: string[] = [];
   const model = resolveKimiCliModelForLaunch(context.modelId);
@@ -165,6 +244,8 @@ export const kimiDialect = defineAcpDialect({
     mechanism: "kimi-additional-directories",
     params: (dirs) => ({ additionalDirectories: [...dirs] }),
   },
+  // Subagent rows from the `Agent` and `AgentSwarm` tool calls (`createKimiSubagentTracker`).
+  subagentTracker: createKimiSubagentTracker,
   poolEnvKeys: ["KIMI_CODE_HOME", "MOONSHOT_API_KEY"],
   // The 0.39.1 baseline and 2.1.1 both implement `session/close`. Two chats in
   // the same lane may share.

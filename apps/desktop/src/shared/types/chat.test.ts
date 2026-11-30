@@ -14,15 +14,15 @@ describe("Droid permission vocabulary", () => {
 });
 
 describe("active-turn dispatch modes", () => {
-  it("is the one table every surface reads: OpenCode supports inline and queued turns", () => {
+  it("is the one table every surface reads: OpenCode supports inline, queued and interrupted turns", () => {
     expect(activeTurnDispatchModes("claude")).toEqual(["inline", "queue", "interrupt"]);
     // Codex's app-server takes `turn/steer` into the running turn, and
     // `turn/interrupt` + a new turn gives DAEX's interrupt-and-resend.
     expect(activeTurnDispatchModes("codex")).toEqual(["inline", "queue", "interrupt"]);
     // Cursor gained inline with `Run.steer()` in @cursor/sdk 1.0.31.
     expect(activeTurnDispatchModes("cursor")).toEqual(["inline", "queue", "interrupt"]);
-    expect(activeTurnDispatchModes("opencode")).toEqual(["inline", "queue"]);
-    // Pi and Droid gained DAEX's interrupt-and-resend; Droid gained inline
+    expect(activeTurnDispatchModes("opencode")).toEqual(["inline", "queue", "interrupt"]);
+    // Pi, OpenCode and Droid gained DAEX's interrupt-and-resend; Droid gained inline
     // with droid-sdk 0.11 `addUserMessage`.
     expect(activeTurnDispatchModes("pi")).toEqual(["inline", "queue", "interrupt"]);
     expect(activeTurnDispatchModes("droid")).toEqual(["inline", "queue", "interrupt"]);

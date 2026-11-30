@@ -2551,14 +2551,15 @@ describe("createAgentChatService", () => {
 
     it("dispatchSteer rejects a mode the provider's table refuses but accepts inline", async () => {
       const { service } = createService({ onEvent: () => {} });
-      const session = await service.createSession({ laneId: "lane-1", provider: "opencode", model: "", modelId: "opencode/openai/gpt-5.4" });
+      const session = await service.createSession({ laneId: "lane-1", provider: "qwen", model: "qwen3-coder-plus", modelId: "qwen/qwen3-coder-plus" });
 
       // Rejection comes from the canonical per-provider table, so the copy
-      // names the provider and the mode instead of the method. OpenCode has no
-      // cancel-and-resend, so "interrupt" is the one it refuses.
+      // names the provider and the mode instead of the method. DAEX's ACP
+      // cancel-and-resend is not offered on Qwen yet, so "interrupt" is the
+      // one it refuses.
       await expect(
         service.dispatchSteer({ sessionId: session.id, steerId: "any", mode: "interrupt" }),
-      ).rejects.toThrow(/OpenCode sessions support only the "inline" active-turn dispatch mode/i);
+      ).rejects.toThrow(/Qwen sessions support only the "inline" active-turn dispatch mode/i);
 
       // Inline is accepted and no-ops when there is nothing staged under that id.
       await expect(

@@ -18,6 +18,7 @@
  * (Kimi 2.8.1, Qwen 0.28.7, Copilot 1.0.117, Pi 1.7.0). Matched lowercase, as
  * substrings of the screen text with ANSI stripped.
  */
+import { execFile } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
 import { homedir } from "node:os";
@@ -47,10 +48,11 @@ async function nonEmptyFile(target: string): Promise<boolean> {
  * `env` only. `env` is the launch's: its config-home overrides decide which
  * files count. Never throws; a read that fails is "unknown".
  *
- * Not gated before launch (always "unknown"): Cursor (its CLI keeps its login
- * in its own credential store, which the disk read cannot see), OpenCode (it
- * opens on its free models signed out, so there is nothing to hold), and Pi
- * (any provider key, a local model or a models.json makes it usable). Their
+ * Cursor keeps its login in the OS secret store or a DPAPI-sealed file, which
+ * no disk read can open, so its one check is the CLI's own `status` (one spawn,
+ * `readCursorCliSignIn`). Not gated before launch (always "unknown"): OpenCode
+ * (it opens on its free models signed out, so there is nothing to hold), and
+ * Pi (any provider key, a local model or a models.json makes it usable). Their
  * signed-out screens still bring the card.
  */
 export async function readCliLaunchSignIn(
@@ -152,6 +154,7 @@ export async function readCliLaunchSignIn(
         return (await inspectAntigravityCredentials(env)).authenticated ? "signed-in" : "signed-out";
       }
       case "cursor":
+        return await readCursorCliSignIn(env);
       case "opencode":
       case "pi":
         return "unknown";
@@ -160,6 +163,69 @@ export async function readCliLaunchSignIn(
     return "unknown";
   }
   return "unknown";
+}
+
+/**
+ * The sign-in `cursor-agent status --format json` reports (2026.11.22
+ * `status.ts`): `authenticated` with both tokens, `unauthenticated` with none.
+ * A lone access token ("partially-authenticated"), an error or anything else
+ * is "unknown", so only a plain "not logged in" holds a launch.
+ */
+export function parseCursorStatusOutput(stdout: string): CliLaunchSignInState {
+  const start = stdout.indexOf("{");
+  const end = stdout.lastIndexOf("}");
+  if (start < 0 || end <= start) return "unknown";
+  try {
+    const parsed = JSON.parse(stdout.slice(start, end + 1)) as { status?: unknown };
+    if (parsed.status === "authenticated") return "signed-in";
+    if (parsed.status === "unauthenticated") return "signed-out";
+  } catch {
+    // Not the JSON `status` prints.
+  }
+  return "unknown";
+}
+
+/** A sign-in seen recently, so a burst of Cursor launches spawns `status` once. */
+const CURSOR_SIGNED_IN_CACHE_MS = 10 * 60_000;
+const cursorSignedInAt = new Map<string, number>();
+const cursorStatusInFlight = new Map<string, Promise<CliLaunchSignInState>>();
+
+/**
+ * Cursor's own answer to "signed in?": one `cursor-agent status --format json`
+ * of DAEX's pinned copy, with the launch's env (8 s at most; a timeout is
+ * "unknown"). When tokens are stored it also asks Cursor's server for the
+ * account, and a failure there still reads as signed in. A sign-in is kept
+ * for ten minutes per config home; a signed-out answer is never kept, so a
+ * sign-in made outside DAEX is seen at the next launch. A key in the env
+ * (`CURSOR_API_KEY`) needs no check.
+ */
+async function readCursorCliSignIn(env: NodeJS.ProcessEnv): Promise<CliLaunchSignInState> {
+  if (envSet(env, "CURSOR_API_KEY")) return "signed-in";
+  const { resolvePinnedCursorAgentCli } = await import("../ai/pinnedProviderTools");
+  const cli = resolvePinnedCursorAgentCli();
+  if (!cli) return "unknown";
+  const key = [cli.command, env.CURSOR_CONFIG_DIR, env.HOME, env.USERPROFILE, env.APPDATA, env.XDG_CONFIG_HOME]
+    .map((part) => part?.trim() ?? "")
+    .join("\0");
+  const seenAt = cursorSignedInAt.get(key);
+  if (seenAt != null && Date.now() - seenAt < CURSOR_SIGNED_IN_CACHE_MS) return "signed-in";
+  const running = cursorStatusInFlight.get(key);
+  if (running) return await running;
+  const check = new Promise<CliLaunchSignInState>((resolve) => {
+    execFile(
+      cli.command,
+      [...cli.leadingArgs, "status", "--format", "json"],
+      { env: { ...env, ...cli.env }, timeout: 8_000, windowsHide: true, maxBuffer: 256 * 1024 },
+      // A timeout or a failed spawn leaves no JSON: "unknown".
+      (_error, stdout) => resolve(parseCursorStatusOutput(String(stdout ?? ""))),
+    );
+  }).then((state) => {
+    if (state === "signed-in") cursorSignedInAt.set(key, Date.now());
+    else cursorSignedInAt.delete(key);
+    return state;
+  }).finally(() => cursorStatusInFlight.delete(key));
+  cursorStatusInFlight.set(key, check);
+  return await check;
 }
 
 /**

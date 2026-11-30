@@ -101,10 +101,13 @@ export type AgentChatStopModeSupport =
  *   Codex ends its background terminals (`thread/backgroundTerminals/clean`);
  *   Muse stops its background tasks (MSP `task/*`); Copilot cancels its
  *   background agents (`cancelAllBackgroundAgents`); Droid kills the
- *   background processes its session reports (`killBackgroundProcess`).
- *   Cursor, Pi, and ACP agents expose no way to stop background work.
- * - Keeping the queue: Pi and ACP agents drop queued messages on interrupt, so
- *   a Stop that keeps them cannot be offered there.
+ *   background processes its session reports (`killBackgroundProcess`); Grok
+ *   kills the commands it moved to the background and Qwen cancels its task
+ *   list (`AcpDialect.stopAllBackground`). Cursor, Pi and the other ACP
+ *   agents expose no way to stop background work.
+ * - Keeping the queue: every provider can. Where DAEX holds the staged queue
+ *   (Cursor, Droid, Pi, the ACP agents) the stop leaves it and the stopped
+ *   turn's end runs it next.
  * - Child chats are ADE chats, so every provider can stop them.
  *
  * The two provider axes are the profile's `stop.background` and

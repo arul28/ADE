@@ -32,6 +32,9 @@ import {
 import {
   resolveTrackedCliUserMcp,
   syncAntigravityTerminalMcp,
+  syncLaneTerminalMcp,
+  writeCursorMcpPlugin,
+  openCodeTerminalMcpServers,
   trackedCliTakesMcpServers,
   writeDroidLaunchSettingsWithMcp,
   writePiMcpExtension,
@@ -261,6 +264,9 @@ import {
   noteCliTurnSubmit,
   openCodeEventReplyText,
   openCodeEventTurnSignal,
+  openCodeEventGoal,
+  openCodeGoalState,
+  OPENCODE_GOAL_RPC_ID,
   agentCliSubtitleLine,
   claudeHookSubtitle,
   parseInlineClaudeSettings,
@@ -3516,7 +3522,7 @@ export function createPtyService({
   /**
    * Only an exact signal counts as running: a turn guessed from output is not
    * evidence enough to continue it (see `cliTurnOwedContinue`). A CLI with no
-   * exact signal (Cursor, Qwen) whose guess is in a turn someone started (a
+   * exact signal (Cursor), or one before its first report, whose guess is in a turn someone started (a
    * submitted line, not startup chatter or a repaint) is recorded as
    * `guessed`: after a crash it is told why it came back, not to continue.
    * While live agents alone keep it owed, it is checked again when the oldest
@@ -9740,6 +9746,9 @@ export function createPtyService({
               || null,
             sessionActivityGuidance,
             projectConfig: projectConfigService?.get().effective ?? {},
+            // The registry's servers: a set of its own means a server profile of
+            // its own, so the shared server's sessions keep their tools.
+            mcpServers: cwd ? openCodeTerminalMcpServers({ cwd, projectRoot }) : null,
             ownerId: ptyId,
             logger,
           });
@@ -9901,6 +9910,43 @@ export function createPtyService({
               sessionId,
               secretServers: synced.secret.length,
               leftAlone: synced.leftAlone,
+            });
+          }
+        }
+        // Kimi, Grok and Devin take no MCP flag either: the registry's servers
+        // that need no secret go in each CLI's own project MCP file here
+        // (laneMcpConfigFile.ts), the same add-only rules as Antigravity's.
+        if ((trustProvider === "kimi" || trustProvider === "grok" || trustProvider === "devin") && pinnedCliProvider && cwd) {
+          const synced = await syncLaneTerminalMcp({ provider: trustProvider, cwd, projectRoot });
+          if (synced?.secret.length || synced?.leftAlone) {
+            logger.info("pty.lane_mcp_partial", {
+              sessionId,
+              provider: trustProvider,
+              secretServers: synced.secret.length,
+              leftAlone: synced.leftAlone,
+            });
+          }
+        }
+        // Cursor: a private per-terminal plugin (`--plugin-dir`) whose
+        // `.mcp.json` names the registry's servers, every value as `${env:…}`
+        // with the values in this launch's env (trackedCliUserMcp.ts).
+        if (trustProvider === "cursor" && pinnedCliProvider && cwd) {
+          try {
+            const plugin = writeCursorMcpPlugin({ sessionId, cwd, projectRoot });
+            if (plugin) {
+              ({ directCommand, directArgs, startupCommand } = withCliFolderTrustArgs(
+                { directCommand, directArgs, startupCommand },
+                pinnedCliBinaries(pinnedCliProvider),
+                ["--plugin-dir", plugin.pluginDir],
+                missingCliFlagValueArgs,
+              ));
+              Object.assign(launchEnv, plugin.env);
+            }
+          } catch (error) {
+            logger.warn("pty.cli_mcp_delivery_failed", {
+              sessionId,
+              provider: trustProvider,
+              error: error instanceof Error ? error.message : String(error),
             });
           }
         }
@@ -10322,19 +10368,36 @@ export function createPtyService({
       if (entry.cliTurn && openCodeLease && openCodeTerminalSessionId) {
         const turnSessionId = openCodeTerminalSessionId;
         const turnLease = openCodeLease;
+        // OpenCode 2.4's goal (`/goal` in the TUI) is its goal plugin's state:
+        // read once here (a resumed session may hold one) and after a gap,
+        // and followed through its `changed` event. A server without the
+        // plugin answers with an error, which leaves the row without a goal.
+        const readOpenCodeGoal = () => {
+          void Promise.resolve()
+            .then(() => turnLease.client.rpc.call({ rpcID: OPENCODE_GOAL_RPC_ID, method: "get", input: { sessionID: turnSessionId } }))
+            .then((answer) => {
+              if (!entry.disposed) setCliGoal(entry, openCodeGoalState(answer?.output, Date.now()));
+            })
+            .catch(() => undefined);
+        };
+        readOpenCodeGoal();
         turnLease.listen({
           onEvent: (event) => {
             if (entry.disposed || !entry.cliTurn) return;
             // A finished text part of the reply (never a delta): the row's line.
             const replyText = openCodeEventReplyText(event, turnSessionId);
             if (replyText) setAgentCliSubtitle(entry, agentCliSubtitleLine(replyText));
+            const goalChange = openCodeEventGoal(event, turnSessionId, Date.now());
+            if (goalChange) setCliGoal(entry, goalChange.goal);
             const signal = openCodeEventTurnSignal(event, turnSessionId, entry.cliTurn.phase);
             if (signal) applyCliTurnSignal(entry, signal, "opencode-events");
           },
           // The stream is live-only: an end published in the gap is gone, so
           // ask the server once whether the session still runs.
           onReconnected: () => {
-            if (entry.disposed || entry.cliTurn?.source !== "opencode-events") return;
+            if (entry.disposed) return;
+            readOpenCodeGoal();
+            if (entry.cliTurn?.source !== "opencode-events") return;
             void turnLease.client.session.active().then((active) => {
               if (entry.disposed || !entry.cliTurn) return;
               const running = Boolean(active[turnSessionId]);
@@ -12878,7 +12941,7 @@ export function createPtyService({
           // A Claude terminal's goal, from its hooks: this machine's live
           // state, so a Work row on another machine reads it from here too.
           ...(liveEntry?.cliGoal
-            ? { activeGoal: { provider: "claude", objective: liveEntry.cliGoal.condition, status: liveEntry.cliGoal.status } }
+            ? { activeGoal: { provider: liveEntry.cliGoal.provider ?? "claude", objective: liveEntry.cliGoal.condition, status: liveEntry.cliGoal.status } }
             : {}),
           // A CLI at its prompt that has run no turn has finished nothing.
           ...(notYetPrompted || (liveEntry?.cliTurn && liveEntry.cliTurnRan !== true && runtimeState === "idle")

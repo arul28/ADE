@@ -20,10 +20,11 @@
  *   user configured it (or, on an ADE account, not at all), and a registry
  *   server with a secret value is left out.
  *
- * The other tracked CLIs have no per-launch MCP flag or file ADE can hand a
- * server through without writing the user's own config: Cursor, Droid, Pi,
- * Kimi, Grok and Devin keep the servers their own config names,
- * and an OpenCode terminal shares ADE's OpenCode server and its config.
+ * The others take the registry's servers through a file of their own, below:
+ * Droid's `--settings` overlay and Pi's `--extension` (private DAEX files),
+ * Cursor's `--plugin-dir` plugin (a private folder, values by `${env:…}`),
+ * Antigravity's, Kimi's, Grok's and Devin's project MCP file in the lane
+ * (add-only, secret-free), and an OpenCode terminal's DAEX server profile.
  */
 
 import { createHash } from "node:crypto";
@@ -34,11 +35,12 @@ import { ensurePrivateDirectory, writePrivateFile } from "../../../../../ade-cli
 import { resolveMachineAdeLayout } from "../../../../../ade-cli/src/services/projects/machineLayout";
 import { providerInstanceLaunchEnv, type LaunchProfile, type ProviderInstanceLaunchTarget, type TrackedCliUserMcp } from "../../../shared/cliLaunch";
 import { mcpPlainTextSecretFindings } from "../../../shared/mcpServerImport";
-import type { CallerMcpServers } from "../../../shared/callerMcpServers";
+import { callerMcpServersToOpenCodeConfig, type CallerMcpServers, type OpenCodeMcpServerConfig } from "../../../shared/callerMcpServers";
 import { resolveMcpRegistryForLaunch } from "../chat/mcpRegistryLaunch";
 import { createChatUserMcp } from "./chatUserMcp";
 import { captureError } from "../../../shared/sentry/capture";
 import { syncAntigravityWorkspaceMcp, type AntigravityWorkspaceMcpResult } from "./antigravityWorkspaceMcp";
+import { syncLaneMcpFile, type LaneMcpFileProvider, type LaneMcpFileResult } from "./laneMcpConfigFile";
 import { isRecord } from "./mcpProviderConfigScan";
 import { resolveClaudeUserServers, resolveCodexUserServers } from "./mcpUserServersForLaunch";
 import { sharedNpxDirectLauncher } from "./npxDirectLaunch";
@@ -174,7 +176,7 @@ export function trackedCliTakesMcpServers(provider: string): provider is Tracked
  * per-tool filter the CLI's config cannot carry.
  */
 function trackedCliRegistryServers(args: {
-  provider: TrackedCliMcpProvider | "droid" | "pi" | "antigravity";
+  provider: TrackedCliMcpProvider | "droid" | "pi" | "antigravity" | "cursor" | "opencode" | LaneMcpFileProvider;
   cwd: string;
   projectRoot: string;
   env: NodeJS.ProcessEnv;
@@ -194,8 +196,13 @@ function trackedCliRegistryServers(args: {
   for (const [name, server] of Object.entries(registry.servers)) {
     if (incomplete.has(name)) continue;
     // Qwen's file carries both filters (`includeTools`, `excludeTools`), and
-    // so do Droid's and Antigravity's (`enabledTools`, `disabledTools`).
-    if (args.provider !== "qwen" && args.provider !== "droid" && args.provider !== "antigravity" && (server.disallowedTools?.length || (args.provider !== "copilot" && server.allowedTools?.length))) continue;
+    // so do Droid's, Antigravity's, Kimi's (`enabledTools`, `disabledTools`)
+    // and Devin's (`disabledTools` only); Copilot's and Cursor's take the
+    // allow list (`tools`, `enabledTools`).
+    const takesBothFilters = args.provider === "qwen" || args.provider === "droid" || args.provider === "antigravity" || args.provider === "kimi";
+    const takesAllowList = takesBothFilters || args.provider === "copilot" || args.provider === "cursor";
+    const takesDenyList = takesBothFilters || args.provider === "devin";
+    if ((server.disallowedTools?.length && !takesDenyList) || (server.allowedTools?.length && !takesAllowList)) continue;
     complete[name] = server;
   }
   if (!Object.keys(complete).length) return {};
@@ -348,6 +355,177 @@ export async function syncAntigravityTerminalMcp(args: { cwd: string; projectRoo
     return await syncAntigravityWorkspaceMcp({ folder: cwd, servers: registry });
   } catch (error) {
     captureError(error, { fingerprint: ["mcp", "tracked_cli_user_servers", "antigravity"], tags: { provider: "antigravity" } });
+    return null;
+  }
+}
+
+/**
+ * A Kimi, Grok or Devin terminal's MCP servers: the registry's servers that
+ * need no secret, added to the CLI's own project MCP file in the lane before
+ * it starts (`laneMcpConfigFile.ts`; add-only, kept out of Git). None of the
+ * three TUIs has an MCP launch flag.
+ */
+export async function syncLaneTerminalMcp(args: {
+  provider: LaneMcpFileProvider;
+  cwd: string;
+  projectRoot?: string | null;
+}): Promise<LaneMcpFileResult | null> {
+  const cwd = args.cwd.trim();
+  if (!cwd) return null;
+  try {
+    const registry = trackedCliRegistryServers({
+      provider: args.provider,
+      cwd,
+      projectRoot: args.projectRoot ?? mainCheckoutOf(cwd) ?? cwd,
+      env: process.env,
+    });
+    return await syncLaneMcpFile({ provider: args.provider, folder: cwd, servers: registry });
+  } catch (error) {
+    captureError(error, { fingerprint: ["mcp", "tracked_cli_user_servers", args.provider], tags: { provider: args.provider } });
+    return null;
+  }
+}
+
+/**
+ * The registry's servers for an OpenCode terminal, in OpenCode's config
+ * shape, or null when there are none. The terminal attaches to a DAEX server
+ * whose profile is keyed by exactly this set (`openCodeProfileFor`), so the
+ * shared server, and every session on it, keeps its own tools. Values live in
+ * that server's private config file, as a DAEX OpenCode chat's do.
+ */
+export function openCodeTerminalMcpServers(args: { cwd: string; projectRoot?: string | null }): Record<string, OpenCodeMcpServerConfig> | null {
+  const cwd = args.cwd.trim();
+  if (!cwd) return null;
+  try {
+    const registry = trackedCliRegistryServers({
+      provider: "opencode",
+      cwd,
+      projectRoot: args.projectRoot ?? mainCheckoutOf(cwd) ?? cwd,
+      env: process.env,
+    });
+    return Object.keys(registry).length ? callerMcpServersToOpenCodeConfig(registry) : null;
+  } catch (error) {
+    captureError(error, { fingerprint: ["mcp", "tracked_cli_user_servers", "opencode"], tags: { provider: "opencode" } });
+    return null;
+  }
+}
+
+/** How long a Cursor terminal's plugin folder is kept; Cursor reads it at startup. */
+const CURSOR_PLUGIN_KEEP_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * A registry server as a Cursor plugin's `.mcp.json` names it, with every
+ * value that could be a secret moved out of the file: env and header values
+ * always, an argument that looks like one, and a URL that carries credentials,
+ * a query or a fragment. Each becomes `${env:<name>}`, which cursor-agent
+ * 2026.11.22 expands from its own environment when it loads the plugin
+ * (`cursor-plugins` `mcp-parser`), and its value goes in `env` for the
+ * terminal's launch env.
+ */
+function cursorPluginServer(
+  server: CallerMcpServers[string],
+  nextVariable: () => string,
+  env: Record<string, string>,
+): Record<string, unknown> {
+  const hidden = (value: string): string => {
+    const name = nextVariable();
+    env[name] = value;
+    return `\${env:${name}}`;
+  };
+  const tools = server.allowedTools?.length ? { enabledTools: [...server.allowedTools] } : {};
+  if (server.type === "stdio") {
+    const args = server.args ?? [];
+    const secretArg = (index: number): boolean =>
+      mcpPlainTextSecretFindings({ args: [args[index]!] }).some((finding) => finding.kind === "value")
+      || (index > 0 && CREDENTIAL_FLAG.test(args[index - 1]!) && !args[index - 1]!.includes("=") && !args[index]!.startsWith("-"));
+    return {
+      command: server.command,
+      ...(args.length ? { args: args.map((arg, index) => (secretArg(index) ? hidden(arg) : arg)) } : {}),
+      ...(server.env && Object.keys(server.env).length
+        ? { env: Object.fromEntries(Object.entries(server.env).map(([key, value]) => [key, isPathEnvKey(key) ? value : hidden(value)])) }
+        : {}),
+      ...tools,
+    };
+  }
+  let urlHoldsSecret = mcpPlainTextSecretFindings({ url: server.url }).some((finding) => finding.kind === "value");
+  try {
+    const parsed = new URL(server.url);
+    urlHoldsSecret ||= Boolean(parsed.username || parsed.password || parsed.search || parsed.hash);
+  } catch {
+    urlHoldsSecret = true;
+  }
+  return {
+    url: urlHoldsSecret ? hidden(server.url) : server.url,
+    ...(server.headers && Object.keys(server.headers).length
+      ? { headers: Object.fromEntries(Object.entries(server.headers).map(([key, value]) => [key, hidden(value)])) }
+      : {}),
+    ...tools,
+  };
+}
+
+function isPathEnvKey(key: string): boolean {
+  return process.platform === "win32" ? key.toUpperCase() === "PATH" : key === "PATH";
+}
+
+/**
+ * A Cursor terminal's MCP servers: a private per-terminal plugin folder
+ * (`cursor-agent --plugin-dir <dir>`), outside the lane, holding the
+ * registry's servers in `.mcp.json`. cursor-agent 2026.11.22 registers a
+ * `--plugin-dir` folder as a local plugin (named by the folder, `daex`) when
+ * the signed-in profile has `enableUserLocalPlugins` (its default), reads the
+ * plugin's `.mcp.json`, and starts those servers without the approval its
+ * project `.cursor/mcp.json` needs. No secret is in the file: each value is a
+ * `${env:…}` reference, and the values come back in `env` for the terminal's
+ * launch env (Cursor expands them from its own environment). Null when the
+ * registry has nothing for Cursor here.
+ */
+export function writeCursorMcpPlugin(args: {
+  sessionId: string;
+  cwd: string;
+  projectRoot?: string | null;
+}): { pluginDir: string; env: Record<string, string>; serverCount: number } | null {
+  const cwd = args.cwd.trim();
+  if (!cwd) return null;
+  try {
+    const registry = trackedCliRegistryServers({
+      provider: "cursor",
+      cwd,
+      projectRoot: args.projectRoot ?? mainCheckoutOf(cwd) ?? cwd,
+      env: process.env,
+    });
+    if (!Object.keys(registry).length) return null;
+    const env: Record<string, string> = {};
+    let counter = 0;
+    const nextVariable = () => `DAEX_MCP_VALUE_${++counter}`;
+    const servers = Object.fromEntries(Object.entries(registry).map(([name, server]) => [name, cursorPluginServer(server, nextVariable, env)]));
+    const root = path.join(resolveMachineAdeLayout().adeDir, "cli-hook-plugins", "cursor-mcp");
+    const safeId = args.sessionId.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 120) || "session";
+    const sessionDir = path.join(root, safeId);
+    // Cursor names a `--plugin-dir` plugin by its folder.
+    const pluginDir = path.join(sessionDir, "daex");
+    ensurePrivateDirectory(root);
+    ensurePrivateDirectory(sessionDir);
+    ensurePrivateDirectory(pluginDir);
+    ensurePrivateDirectory(path.join(pluginDir, ".cursor-plugin"));
+    writePrivateFile(
+      path.join(pluginDir, ".cursor-plugin", "plugin.json"),
+      `${JSON.stringify({ name: "daex", description: "DAEX's MCP servers for this terminal" }, null, 2)}\n`,
+    );
+    writePrivateFile(path.join(pluginDir, ".mcp.json"), `${JSON.stringify({ mcpServers: servers }, null, 2)}\n`);
+    const cutoff = Date.now() - CURSOR_PLUGIN_KEEP_MS;
+    try {
+      for (const name of fs.readdirSync(root)) {
+        if (name === safeId) continue;
+        const other = path.join(root, name);
+        if (fs.statSync(other).mtimeMs < cutoff) fs.rmSync(other, { recursive: true, force: true });
+      }
+    } catch (error) {
+      captureError(error, { fingerprint: ["mcp", "tracked_cli_config_prune"], tags: { provider: "cursor" } });
+    }
+    return { pluginDir, env, serverCount: Object.keys(servers).length };
+  } catch (error) {
+    // The CLI still starts with the servers its own config gives it.
+    captureError(error, { fingerprint: ["mcp", "tracked_cli_user_servers", "cursor"], tags: { provider: "cursor" } });
     return null;
   }
 }

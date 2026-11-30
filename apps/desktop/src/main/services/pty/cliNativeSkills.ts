@@ -37,7 +37,10 @@ import {
  *   them (`skillRoots.ts` in its bundle): `<git root>/.kimi-code/skills`,
  *   `<git root>/.agents/skills`, `<KIMI_CODE_HOME or ~/.kimi-code>/skills`,
  *   `~/.agents/skills`, then DAEX's. Kimi's `extra_skill_dirs`, plugins and
- *   built-ins load either way.
+ *   built-ins load either way. Its `--add-dir` would keep Kimi's discovery
+ *   but load nothing: 2.8.1 keeps an added folder for the session only
+ *   (`mergeAdditionalDirs`), and its skill catalog scans the saved workspace
+ *   folders (`sharedAdditionalDirs`), not those.
  * - Antigravity 1.5.20: `--add-dir <path>` (repeatable) adds a workspace
  *   folder, and agy loads `.agents/skills` from "the folder where you start
  *   `agy`, plus any folder that you add with `--add-dir`"

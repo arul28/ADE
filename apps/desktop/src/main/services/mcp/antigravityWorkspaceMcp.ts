@@ -41,13 +41,10 @@ import { resolveMachineAdeLayout } from "../../../../../ade-cli/src/services/pro
 import { BRAND } from "../../../shared/brand";
 import type { CallerMcpServers } from "../../../shared/callerMcpServers";
 import { mcpPlainTextSecretFindings } from "../../../shared/mcpServerImport";
-import { runGit } from "../git/git";
+import { excludeLaneFileFromGit, laneFileTrackedByGit } from "./laneFileGit";
 
 /** The workspace file, relative to the lane folder. */
 export const ANTIGRAVITY_WORKSPACE_MCP_RELATIVE = ".agents/mcp_config.json";
-
-/** The exclude rule for the file, anchored at the checkout's root. */
-const EXCLUDE_RULE = `/${ANTIGRAVITY_WORKSPACE_MCP_RELATIVE}`;
 
 export type AntigravityMcpEntry = Record<string, unknown>;
 
@@ -232,24 +229,6 @@ function globalServerNames(homeDir: string): Set<string> {
   }
 }
 
-async function gitTracksFile(folder: string): Promise<boolean> {
-  const result = await runGit(["ls-files", "--", ANTIGRAVITY_WORKSPACE_MCP_RELATIVE], { cwd: folder, timeoutMs: 10_000 });
-  return result.exitCode === 0 && result.stdout.trim().length > 0;
-}
-
-/** Adds the file to the checkout's local exclude list (a linked worktree shares its repo's). */
-async function excludeFromGit(folder: string): Promise<void> {
-  const result = await runGit(["rev-parse", "--git-path", "info/exclude"], { cwd: folder, timeoutMs: 10_000 });
-  const relative = result.exitCode === 0 ? result.stdout.trim() : "";
-  if (!relative) return;
-  const excludePath = path.resolve(folder, relative);
-  const raw = fs.existsSync(excludePath) ? fs.readFileSync(excludePath, "utf8") : "";
-  if (raw.split(/\r?\n/).some((line) => line.trim() === EXCLUDE_RULE)) return;
-  fs.mkdirSync(path.dirname(excludePath), { recursive: true });
-  const separator = raw.length > 0 && !raw.endsWith("\n") ? "\n" : "";
-  fs.writeFileSync(excludePath, `${raw}${separator}${EXCLUDE_RULE}\n`, "utf8");
-}
-
 export type AntigravityWorkspaceMcpResult = {
   /** Names now in the file as DAEX's. */
   written: string[];
@@ -318,7 +297,7 @@ async function syncNow(folder: string, servers: CallerMcpServers | null, homeDir
     }
   };
   const text = readText();
-  if (text != null && await gitTracksFile(folder)) {
+  if (text != null && await laneFileTrackedByGit(folder, ANTIGRAVITY_WORKSPACE_MCP_RELATIVE)) {
     result.leftAlone = "tracked";
     return result;
   }
@@ -338,7 +317,7 @@ async function syncNow(folder: string, servers: CallerMcpServers | null, homeDir
     const temp = `${file}.daex-${process.pid}-${Date.now()}.tmp`;
     fs.writeFileSync(temp, merge.text, "utf8");
     fs.renameSync(temp, file);
-    if (merge.owned.created && text == null) await excludeFromGit(folder);
+    if (merge.owned.created && text == null) await excludeLaneFileFromGit(folder, ANTIGRAVITY_WORKSPACE_MCP_RELATIVE);
   } else if (merge.kind === "delete") {
     fs.rmSync(file, { force: true });
     try {

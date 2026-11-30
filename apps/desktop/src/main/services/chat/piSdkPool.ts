@@ -70,7 +70,7 @@ type PiSdkRequestArgs<K extends PiSdkRequestType> = K extends
   | "ui_response"
   | "fork"
   ? [payload: PiSdkRequestPayload<K>]
-  : K extends "compact"
+  : K extends "compact" | "abort"
     ? [payload?: PiSdkRequestPayload<K>]
     : [];
 type PiSdkRequestResult<K extends PiSdkRequestType> = K extends "init" | "set_model" | "set_thinking"
@@ -99,7 +99,11 @@ export type PiSdkPooled = {
   sendPrompt: (payload: PiSdkPromptPayload) => Promise<unknown>;
   steer: (prompt: string, images?: PiSdkImage[]) => Promise<unknown>;
   followUp: (prompt: string, images?: PiSdkImage[]) => Promise<unknown>;
-  abort: () => Promise<void>;
+  /**
+   * `clearQueue`: also drop the steers Pi still holds, which its `abort()`
+   * keeps; `clearedSteers` says how many it dropped.
+   */
+  abort: (options?: { clearQueue?: boolean }) => Promise<{ clearedSteers: number }>;
   setModel: (modelRef: PiSdkModelRef) => Promise<PiSdkReady>;
   /** Null resets this session to Pi's default level without writing Pi's settings. */
   setThinking: (thinkingLevel: string | null) => Promise<PiSdkReady>;
@@ -559,7 +563,11 @@ function createPiSdkConnection(args: AcquirePiSdkConnectionArgs): Promise<PiSdkP
     sendPrompt: (payload) => worker.request("send", payload),
     steer: (prompt, images) => worker.request("steer", { prompt, ...(images?.length ? { images } : {}) }),
     followUp: (prompt, images) => worker.request("follow_up", { prompt, ...(images?.length ? { images } : {}) }),
-    abort: () => worker.request("abort").then(() => undefined),
+    abort: async (options) => {
+      const answer = await worker.request("abort", options?.clearQueue ? { clearQueue: true } : undefined);
+      const cleared = answer && typeof answer === "object" && !Array.isArray(answer) ? answer.clearedSteers : null;
+      return { clearedSteers: typeof cleared === "number" && cleared > 0 ? cleared : 0 };
+    },
     setModel: async (modelRef) => {
       const value = await worker.request("set_model", { modelRef });
       applyReady(worker, value);

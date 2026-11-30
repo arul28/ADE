@@ -632,6 +632,20 @@ export type AcpSubagentStop = {
 };
 
 /**
+ * Stop all the background work the agent runs for one session, for the Stop
+ * choices that end it (the profile's `stop.background`). `trackedTaskIds` are
+ * the background tasks this chat saw start and not finish
+ * (`background_task_started`); `request` is a time-bounded extension request on
+ * the chat's connection. One task that will not stop is reported in `failed`,
+ * never thrown; a failed list call may throw, and the caller logs it.
+ */
+export type AcpStopAllBackground = (args: {
+  sessionId: AcpSessionId;
+  trackedTaskIds: readonly string[];
+  request: (method: string, params: Record<string, unknown>) => Promise<unknown>;
+}) => Promise<{ stopped: string[]; failed: Array<{ taskId: string; reason: string }> }>;
+
+/**
  * Subagent rows read from the agent's own tool calls, for an agent that runs
  * a subagent as a tool and sends no subagent notification (Qwen's `agent`
  * tool). One tracker per session: it sees every normalized `session/update`
@@ -711,6 +725,17 @@ export type AcpRewind = {
   readonly listParams: (args: { sessionId: AcpSessionId }) => Record<string, unknown>;
   /** The points, any order; an unreadable answer is `[]`. */
   readonly readPoints: (result: unknown) => AcpRewindPoint[];
+  /**
+   * The agent's own preview of one point, for an agent whose list carries no
+   * file counts (Devin's `_cognition.ai/revert/preview`): the files it would
+   * put back and their line counts. Read for the confirm dialog only; an
+   * answer it cannot read is `null`, and the dialog shows the list's counts.
+   */
+  readonly preview?: {
+    readonly method: string;
+    readonly params: (args: { sessionId: AcpSessionId; point: AcpRewindPoint }) => Record<string, unknown>;
+    readonly read: (result: unknown) => { files: string[]; insertions: number; deletions: number } | null;
+  };
   readonly executeMethod: string;
   readonly executeParams: (args: { sessionId: AcpSessionId; point: AcpRewindPoint }) => Record<string, unknown>;
   /** The files restored and the ones that failed; `error` when the agent did not rewind. */
@@ -833,6 +858,13 @@ export type AcpDialectBase = {
    */
   readonly backgroundTaskStop?: AcpSubagentStop;
 
+  /**
+   * Stop all the agent's background work for a Stop that ends it
+   * (`AcpStopAllBackground`). Absent: the Stop menu's background choices stay
+   * off. The profile's `stop.background` row states the same decision.
+   */
+  readonly stopAllBackground?: AcpStopAllBackground;
+
   /** A fresh `AcpSubagentTracker` for each session, when subagents ride the agent's tool calls or their `_meta`. */
   readonly subagentTracker?: () => AcpSubagentTracker;
 
@@ -885,6 +917,13 @@ export type AcpDialectBase = {
 
   /** Extra `_meta` to stamp on the `initialize` request. */
   readonly initializeMeta: Readonly<Record<string, unknown>> | null;
+
+  /**
+   * Client capabilities an agent turns on only when the client opts in, sent
+   * as `clientCapabilities._meta` at `initialize` (Devin's
+   * `cognition.ai/revert`). Absent: no `_meta`.
+   */
+  readonly clientCapabilityMeta?: Readonly<Record<string, unknown>>;
 
   /** Identity ADE reports as the client. */
   readonly clientInfo: { name: string; title: string; version: string };

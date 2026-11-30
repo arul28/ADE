@@ -1039,9 +1039,17 @@ async function dispatch(request: PiSdkWorkerRequest): Promise<JsonValue | undefi
       // them pending would block their tool calls forever. A chat worker never
       // holds an auth request — login runs on its own worker.
       uiBridge.drain();
+      // Pi 1.7's `abort()` keeps the steers it still holds, and its next run
+      // takes them in. A Stop that clears the queue drops them first, as Pi's
+      // own TUI does on Esc (`clearQueue()`, which returns them).
+      let clearedSteers = 0;
+      if (request.payload?.clearQueue === true && typeof active.clearQueue === "function") {
+        const cleared = record((active.clearQueue as Callable).call(active));
+        for (const list of [cleared?.steering, cleared?.followUp]) if (Array.isArray(list)) clearedSteers += list.length;
+      }
       await method(active, "abort").call(active);
       post({ protocolVersion: PI_SDK_PROTOCOL_VERSION, type: "lifecycle", event: "aborted", requestId: request.requestId });
-      return null;
+      return clearedSteers ? { clearedSteers } : null;
     }
     case "login": return await piAuth.loginProvider(request.payload.providerId, request.payload.method);
     case "login_cancel": {

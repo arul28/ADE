@@ -543,7 +543,7 @@ function qwenTrustedFoldersFile(env: NodeJS.ProcessEnv): string {
  * (newlines kept, so offsets and lines match the original), or null when a
  * string never closes. Single-line strings stay: quoted keys are read from them.
  */
-function maskTomlForLineScan(text: string): string | null {
+export function maskTomlForLineScan(text: string): string | null {
   const blank = (part: string) => part.replace(/[^\n]/gu, " ");
   let out = "";
   let index = 0;
@@ -576,7 +576,7 @@ function maskTomlForLineScan(text: string): string | null {
 }
 
 /** A dotted TOML key at the start of `text` (bare, "basic" or 'literal' parts), and what follows it. */
-function readTomlKeyPath(text: string): { path: string[]; rest: string } | null {
+export function readTomlKeyPath(text: string): { path: string[]; rest: string } | null {
   const parts: string[] = [];
   let rest = text.replace(/^\s+/u, "");
   for (;;) {
@@ -591,7 +591,7 @@ function readTomlKeyPath(text: string): { path: string[]; rest: string } | null 
 }
 
 /** `[` minus `]` outside strings on one masked line, to skip the lines of a multi-line array. */
-function tomlBracketDepthChange(line: string): number {
+export function tomlBracketDepthChange(line: string): number {
   let depth = 0;
   for (let index = 0; index < line.length; index += 1) {
     const char = line[index]!;

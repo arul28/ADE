@@ -160,12 +160,19 @@ const QUEUE_ONLY_NO_REDIRECT = none(
   "Can only stage the next turn, so every interruption the CTO gets would wait for the turn to end.",
 );
 const DAEX_QUEUE = { level: "daex", via: "DAEX holds the staged queue" } as const;
+/**
+ * A Stop that keeps DAEX's staged queue on an agent whose own stop never sees
+ * it (Pi and the ACP agents): the queue stays, and the stopped turn's end runs
+ * it next, as it runs it after any turn.
+ */
+const DAEX_KEEPS_QUEUE_ON_STOP = {
+  level: "daex",
+  via: "DAEX holds the staged queue, so the stop leaves it, and the stopped turn's end runs it next",
+} as const;
 const NO_BACKGROUND_STOP = none("Exposes no way to stop background work its agent started.");
-const DROPS_QUEUE_ON_STOP = none("Drops queued messages when stopped.");
 const NO_PER_TASK_STOP = none("Has no call to stop one background task or subagent.");
 /** A goal engine that is a `/goal …` message and reports nothing back. */
 const SENT_GOAL = { markOutcome: false, betweenTurns: true, status: "sent" } as const;
-const NO_SUBAGENT_EVENTS = none("Emits no subagent events DAEX can list.");
 const ACP_COMPACTION = none("No manual compact over ACP; DAEX only shows the auto-compaction the agent reports.");
 /**
  * The agent's own `compact` slash command over ACP: the Compact control sends
@@ -206,7 +213,10 @@ const cliSignInScreenOnly = (screen: string, why: string) => ({
 const CLI_SIGN_IN: Readonly<Record<ProviderId, Support>> = {
   claude: cliSignIn("credentials file or Keychain item, `ANTHROPIC_*` env, a Claude pass", "\"Select login method\", or a refused message with \"Please run /login\""),
   codex: cliSignIn("`auth.json` in the launch's `CODEX_HOME`", "its sign-in onboarding, or \"access token could not be refreshed\""),
-  cursor: cliSignInScreenOnly("\"Press any key to log in\"", "The CLI keeps its login in its own credential store, which the disk read cannot see."),
+  cursor: {
+    level: "daex",
+    via: "`cursor-agent status --format json` before launch (one spawn of DAEX's pinned copy, a sign-in kept ten minutes; `CURSOR_API_KEY` counts), then its signed-out screen (\"Press any key to log in\")",
+  },
   droid: cliSignIn("Factory's `auth.v2.*` files or `FACTORY_API_KEY`", "\"Authentication failed. Please log in using /login\""),
   opencode: none("Opens on OpenCode's free models when signed out, so there is nothing to hold; `/connect` adds a provider in the TUI."),
   pi: cliSignInScreenOnly("\"No models available\"", "Any provider key, local model or models.json makes Pi usable, so a disk read cannot say it is signed out."),
@@ -218,7 +228,15 @@ const CLI_SIGN_IN: Readonly<Record<ProviderId, Support>> = {
   devin: cliSignIn("`credentials.toml`, `WINDSURF_API_KEY` or a saved key", "\"How would you like to log in?\""),
   antigravity: cliSignIn("Antigravity's saved Google sign-in", "\"Select login method\""),
 };
-const NO_CLI_MCP = none("DAEX hands this CLI no MCP servers at launch; it loads its own config.");
+/**
+ * A CLI with no MCP launch flag that takes the registry's secret-free servers
+ * through its own project MCP file in the lane (`laneMcpConfigFile.ts`).
+ */
+const laneFileCliMcp = (file: string, why: string) => ({
+  level: "partial",
+  via: `registry servers that need no secret, added to the lane's \`${file}\` before the CLI starts (\`syncLaneTerminalMcp\`); add-only, kept out of Git`,
+  gap: `${why} A server with headers, a key in its URL, env beyond PATH or a secret argument is left to the CLI's own config: the file is read by every run in the lane (a DAEX chat there, the person's own), which has no terminal env to fill a \`\${VAR}\`. A committed or unreadable file is left alone. Not yet checked in a live TUI.`,
+}) as const;
 const TRACKED_CLI_MCP = {
   level: "native",
   via: "registry servers written into the CLI's own MCP config at launch (`trackedCliUserMcp.ts`)",
@@ -230,6 +248,7 @@ const daexSkills = (why: string) => ({
   via: `the skill's text for \`/daex-*\` and the skill roots in the prompt or \`ADE_AGENT_SKILLS_DIRS\`: ${why}`,
 }) as const;
 const MUSE_NO_SKILL_ROOT = "Muse 1.4.7 reads skills only from its user, project, built-in and plugin sources; adding one (`muse skills install`, `muse plugins install`) writes Muse's own home, and MSP has no per-session skill folder.";
+const MUSE_CHAT_NO_SKILL_ROOT = "Muse 1.4.25 reads skills from its user, project, built-in and plugin sources, and MSP has no per-session skill folder. Its experimental `skillProvider` capability (the client serves the catalog: `skillProvider/list`, `get` and `readResource`, plus `skillProvider/updated`) is off in the shipped build: the host honours it only with Muse's internal `MUSE_EXPERIMENTAL_SKILL_PROVIDER` gate on, so DAEX does not turn it on.";
 const DEVIN_NO_SKILL_ROOT = "The Devin 3000.15 CLI reads the lane's `.agents/skills`, `~/.claude/skills`, `~/.codex/skills`, its plugins and its own folders; no flag or env adds a folder to the TUI (only ACP's `additionalDirectories` does, which chats use), and `--config` replaces the whole user config.";
 const DROID_NO_SKILL_ROOT = "Droid 1.23 reads `.factory/skills` and its plugins; its `--settings` file has no skill-folder key, and `droid plugin install` writes its config.";
 
@@ -249,7 +268,7 @@ const CHAT_SKILLS: Readonly<Record<ProviderId, Support>> = {
     gap: "OpenCode runs a skill as a tool, not a command, so a `/daex-*` command is sent as the skill's text.",
   },
   pi: { level: "native", via: "`additionalSkillPaths` (with `noSkills`); `/daex-*` runs as Pi's own `/skill:<name>`" },
-  muse: daexSkills(MUSE_NO_SKILL_ROOT),
+  muse: daexSkills(MUSE_CHAT_NO_SKILL_ROOT),
   qwen: { level: "native", via: "`skills.directories` in DAEX's system-defaults file (`QWEN_CODE_SYSTEM_DEFAULTS_PATH`); `/daex-*` runs natively when Qwen lists it as a command" },
   kimi: {
     level: "partial",
@@ -287,9 +306,9 @@ const CLI_SKILLS: Readonly<Record<ProviderId, Support>> = {
   kimi: {
     level: "partial",
     via: "`--skills-dir` with Kimi's own project and user skill folders, then the bundled roots",
-    gap: "The flag replaces Kimi's own discovery: its project skills rank like user skills, and a skill folder made mid-session is not watched. A launch that passes its own `--skills-dir` gets none.",
+    gap: "The flag replaces Kimi's own discovery: its project skills rank like user skills, and a skill folder made mid-session is not watched. A launch that passes its own `--skills-dir` gets none. `--add-dir` is no way out in 2.8.1: its folders are the session's only (`mergeAdditionalDirs`), the skill catalog scans just the saved workspace folders (`sharedAdditionalDirs`), and an added folder joins the trust check.",
   },
-  grok: daexSkills("The TUI has no `--plugin-dir` (only `grok agent … stdio` has); `[skills] paths` lives in `~/.grok/config.toml`, and the `GROK_CONFIG` overlay drops discovery sources."),
+  grok: daexSkills("The TUI has no `--plugin-dir` (only `grok agent … stdio` has); `[skills] paths` lives in `~/.grok/config.toml`, and the `GROK_CONFIG` overlay drops discovery sources. `--add-dir` adds no skill root: Grok 1.0.92 reads skills from the working folder up to the repo root, the home folders, `[skills] paths` and plugins only (its docs' skills page), and it refuses an added folder it does not trust."),
   copilot: { level: "native", via: "`COPILOT_SKILLS_DIRS`, after the person's own value" },
   devin: daexSkills(DEVIN_NO_SKILL_ROOT),
   antigravity: {
@@ -521,7 +540,20 @@ export const PROVIDER_PROFILES: Readonly<Record<ProviderId, ProviderSurfaceProfi
     // shell (PowerShell on Windows) and awaited, about 0.55 s per prompt and per
     // turn end on Windows, and none says "waiting on you"
     // (docs/features/terminals-and-sessions/pty-and-sessions.md).
-    cli: { signIn: CLI_SIGN_IN.cursor, skills: CLI_SKILLS.cursor, turnState: HEURISTIC_TURN_STATE, mcpAtLaunch: NO_CLI_MCP, goals: TUI_GOALS },
+    cli: {
+      signIn: CLI_SIGN_IN.cursor,
+      skills: CLI_SKILLS.cursor,
+      turnState: HEURISTIC_TURN_STATE,
+      // cursor-agent 2026.11.22 registers a `--plugin-dir` folder as a local
+      // plugin when the signed-in profile allows user plugins (the default),
+      // and starts its `.mcp.json` servers with no approval prompt.
+      mcpAtLaunch: {
+        level: "partial",
+        via: "registry servers in a private per-terminal plugin (`--plugin-dir`, `.mcp.json`; `writeCursorMcpPlugin`), each value as `${env:…}` with the value in the terminal's env, which Cursor expands; an allow list rides as `enabledTools`",
+        gap: "Read from the 2026.11.22 bundle, not yet checked in a live TUI. A server with a deny list is left to Cursor's own config (its file has no deny list), and an account whose Cursor profile turns off local plugins gets none.",
+      },
+      goals: TUI_GOALS,
+    },
   },
   droid: {
     chat: {
@@ -603,7 +635,8 @@ export const PROVIDER_PROFILES: Readonly<Record<ProviderId, ProviderSurfaceProfi
       skills: CHAT_SKILLS.opencode,
       steer: {
         inline: { level: "native", via: "session inbox `delivery: \"steer\"`, delivered at the next step boundary", attachments: true },
-        interrupt: none("OpenCode has no interrupt-and-resend."),
+        // OpenCode has no interrupt-and-resend of its own, so it is DAEX's, as on Pi.
+        interrupt: { level: "daex", via: "`session.interrupt`, wait for the execution to end, then the message as the next turn on the same session", continuesTurn: true },
         queueReorder: none("OpenCode keeps staged messages in its own inbox, with no move operation."),
         liveRedirect: { level: "native", via: "inbox steer inside the running execution (checked as the CTO 2026-11-14)" },
       },
@@ -660,8 +693,20 @@ export const PROVIDER_PROFILES: Readonly<Record<ProviderId, ProviderSurfaceProfi
         via: "the attached session's `session.execution.*`, `permission.asked` and `form.created` events on DAEX's OpenCode server (`openCodeEventTurnSignal`)",
         gap: "A subagent's ask (a child session) does not mark the terminal as waiting. Not yet checked in a live TUI.",
       },
-      mcpAtLaunch: NO_CLI_MCP,
-      goals: TUI_GOALS,
+      // OpenCode's MCP set is per server, and `mcp.add` is per directory (it
+      // would reach the lane's chats), so a terminal with registry servers
+      // attaches to the server profile keyed by that set (`openCodeProfileFor`).
+      mcpAtLaunch: {
+        level: "partial",
+        via: "registry servers in the config of the DAEX OpenCode server the TUI attaches to, a server profile of their own (`openCodeTerminalMcpServers`), so the shared server's sessions keep their tools",
+        gap: "A terminal with registry servers runs on its own `opencode serve` (shared with chats and terminals that have the same set), one more process. A server with a tool filter is left to OpenCode's own config. Not yet checked in a live TUI.",
+      },
+      // OpenCode 2.4's goal plugin (`opencode.goal`): `/goal` in the TUI.
+      goals: {
+        level: "partial",
+        via: "OpenCode's goal plugin on DAEX's server: `rpc.call` `opencode.goal` `get` at attach and after a gap, then its `rpc.opencode.goal.changed` event (active, paused, complete); shown on the Work row and the terminal header",
+        gap: "Read from the OpenCode 2.4.2 binary, not yet checked with a live goal. The row cannot change the goal.",
+      },
     },
   },
   pi: {
@@ -669,8 +714,8 @@ export const PROVIDER_PROFILES: Readonly<Record<ProviderId, ProviderSurfaceProfi
       skills: CHAT_SKILLS.pi,
       steer: {
         inline: { level: "native", via: "Pi SDK `steer` joins the running turn", attachments: true },
-        // Pi's abort drops its own staged steers, as Stop does; DAEX's queue
-        // is not touched by the resend.
+        // Pi 1.7's `abort()` keeps the steers Pi still holds, so this stop,
+        // like a clearing Stop, drops them first (`clearQueue()`).
         interrupt: { level: "daex", via: "Pi SDK abort, then the message as the next turn on the same session", continuesTurn: true },
         queueReorder: DAEX_QUEUE,
         // The mid-turn steer, the CTO's tool leases (`piMcpInitWithRegistry`)
@@ -679,7 +724,9 @@ export const PROVIDER_PROFILES: Readonly<Record<ProviderId, ProviderSurfaceProfi
       },
       stop: {
         background: NO_BACKGROUND_STOP,
-        keepQueue: DROPS_QUEUE_ON_STOP,
+        // Pi 1.7's `abort()` keeps its own held steers too (`clearQueue()`
+        // returns them), so they join the next prompt; a clearing Stop drops them.
+        keepQueue: DAEX_KEEPS_QUEUE_ON_STOP,
         perTask: NO_PER_TASK_STOP,
       },
       goals: none("Pi has no goal mechanism; DAEX has no goal engine of its own yet."),
@@ -766,7 +813,13 @@ export const PROVIDER_PROFILES: Readonly<Record<ProviderId, ProviderSurfaceProfi
         via: "`/compact` → MSP `session/compact`",
         dependsOnChat: false,
       },
-      rewind: NO_REWIND,
+      // Muse's own rewind is the conversation only (its TUI's "Rewind
+      // conversation"), so DAEX's Git file rewind fills the files, as for Grok.
+      rewind: {
+        level: "partial",
+        via: "Muse's conversation rewind: MSP `session/rewindPoints`, `session/rewind` (`backgroundTasks: \"keep\"`), then `session/rewindAttach` to the child session it publishes, on the chat's own host, which opts into `experimentalApi` for it; DAEX restores the files from the turn's starting commit, leaving any it cannot restore safely (`rewindMuseChat`)",
+        gap: "Experimental in Muse 1.4.25. Its points carry no turn id or time, so a message is matched by its text and its place from the newest. Checked against the 1.4.25 binary signed out (method shapes and refusals), not yet in a signed-in chat.",
+      },
       mcp: {
         level: "best-effort",
         mechanism: "none — MSP adds per-session servers but has no switch to drop the user's own",
@@ -800,7 +853,7 @@ export const PROVIDER_PROFILES: Readonly<Record<ProviderId, ProviderSurfaceProfi
           via: "Qwen's `craft/drainMidTurnQueue` request, answered with the message at its next tool boundary",
           gap:
             "Joins only at a boundary between tool calls: a message typed after the turn's last tool call is sent "
-            + "after the turn with a notice. Read from Qwen 0.28.7's bundle, not yet checked in a live turn.",
+            + "after the turn with a notice. Read from Qwen 0.29.1's bundle (unchanged from 0.28.7), not yet checked in a live turn.",
           attachments: true,
         },
         interrupt: ACP_INTERRUPT_UNCHECKED,
@@ -808,8 +861,12 @@ export const PROVIDER_PROFILES: Readonly<Record<ProviderId, ProviderSurfaceProfi
         liveRedirect: none("The inline steer has not passed a live check, let alone one as the CTO."),
       },
       stop: {
-        background: NO_BACKGROUND_STOP,
-        keepQueue: DROPS_QUEUE_ON_STOP,
+        background: {
+          level: "partial",
+          via: "Qwen's own task list: `qwen/status/session/tasks`, then `qwen/control/session/task/cancel` for each running agent, shell and monitor task (`qwenStopAllBackground`)",
+          gap: "Workflow runs and scheduled (cron) jobs are left running. Qwen reports no task count over ACP, so the Stop menu's job count leaves Qwen's tasks out. Read from Qwen 0.29.1's bundle, not yet checked on a live task.",
+        },
+        keepQueue: DAEX_KEEPS_QUEUE_ON_STOP,
         perTask: {
           level: "partial",
           via: "Qwen's `qwen/control/session/task/cancel` (`taskKind: \"agent\"`), the task found by the spawning tool call in `qwen/status/session/tasks` (`qwenSubagentStop`)",
@@ -819,7 +876,7 @@ export const PROVIDER_PROFILES: Readonly<Record<ProviderId, ProviderSurfaceProfi
       goals: {
         level: "partial",
         via: "Qwen's ACP `goal` command (`<objective>|pause|resume|clear`); its status is read back with `qwen/control/session/goal/get` on each `qwen/notify/session/goal-changed` and after a turn (`qwenGoalStatus`)",
-        gap: "Read from Qwen 0.28.7's bundle and probed for the method, not yet checked with a live goal.",
+        gap: "Read from Qwen 0.29.1's bundle (unchanged from 0.28.7, where the method was probed), not yet checked with a live goal.",
         edit: true,
         pauseResume: true,
         clear: true,
@@ -837,11 +894,11 @@ export const PROVIDER_PROFILES: Readonly<Record<ProviderId, ProviderSurfaceProfi
         kinds: ["subagent"],
         hasRichMetadata: false,
       },
-      compaction: acpSlashCompaction("Qwen 0.28.7's `/compress`, listed and sent as `/compact` (`qwen.ts` `compactCommand`); the result is read from the context drop"),
+      compaction: acpSlashCompaction("Qwen 0.29.1's `/compress`, listed and sent as `/compact` (`qwen.ts` `compactCommand`); the result is read from the context drop"),
       rewind: {
         level: "partial",
         via: "Qwen's file-history checkpoints: `qwen/status/session/rewind_snapshots`, then `qwen/control/session/rewind` with `rewindFiles` (`qwenRewind`, the shared ACP rewind)",
-        gap: "A message matches a checkpoint by its start time; the preview shows counts, not the file names. Read from Qwen 0.28.7's bundle and probed for the methods, not yet run on a real checkpoint.",
+        gap: "A message matches a checkpoint by its start time; the preview shows counts, not the file names. Read from Qwen 0.29.1's bundle (unchanged from 0.28.7, where the methods were probed), not yet run on a real checkpoint.",
       },
       mcp: {
         level: "best-effort",
@@ -849,16 +906,16 @@ export const PROVIDER_PROFILES: Readonly<Record<ProviderId, ProviderSurfaceProfi
         residual:
           "The servers in Qwen's own settings.json (user and project `.qwen/`) also load, and a "
           + "same-named one there may win over the caller's, so strict mode cannot remove them.",
-        // Qwen 0.28.7 advertises `mcpCapabilities: { http, sse }`; the session
+        // Qwen 0.29.1 advertises `mcpCapabilities: { http, sse }`; the session
         // keeps only the transports the running build advertises.
         delivery: "ACP session/new `mcpServers` (stdio, HTTP and SSE, all advertised in Qwen's initialize)",
       },
     },
     cli: {
       signIn: CLI_SIGN_IN.qwen, skills: CLI_SKILLS.qwen,
-      // Qwen 0.28.7 has no OSC 7501 or hooks DAEX reads; its `--json-file`
-      // event stream beside the TUI would give an exact turn state (not wired).
-      turnState: HEURISTIC_TURN_STATE,
+      // Qwen 0.28.7 (`useProgramStatus`) reports whenever stdout is a TTY: no
+      // probe and no switch, so DAEX sets nothing (`VENDOR_OSC_TURN_CLIS`).
+      turnState: vendorOscTurnState("always while its output is a terminal (Qwen 0.28.7, `app=qwen-code`; read from 0.28.7's bundle, 0.29.1 is not on this machine to check)"),
       mcpAtLaunch: {
         level: "native",
         via: "registry servers in a private DAEX file passed as `qwen --mcp-config <path>` (`trackedCliUserMcp.ts`), above Qwen's own settings",
@@ -875,9 +932,27 @@ export const PROVIDER_PROFILES: Readonly<Record<ProviderId, ProviderSurfaceProfi
         queueReorder: DAEX_QUEUE,
         liveRedirect: none("Interrupt-and-resend works in a plain chat, but Kimi has not passed the live check as the CTO."),
       },
-      stop: { background: NO_BACKGROUND_STOP, keepQueue: DROPS_QUEUE_ON_STOP, perTask: NO_PER_TASK_STOP },
-      goals: none("Kimi has no goal mode; its `write-goal` skill only drafts one."),
-      subagents: NO_SUBAGENT_EVENTS,
+      stop: { background: NO_BACKGROUND_STOP, keepQueue: DAEX_KEEPS_QUEUE_ON_STOP, perTask: NO_PER_TASK_STOP },
+      // Kimi 2.8.1 has goals: `CreateGoal` / `GetGoal` / `UpdateGoal` /
+      // `SetGoalBudget` are in its default agent's tools, which ACP sessions
+      // get (`sessions.create`), and `/goal` in its TUI. Not offered, because
+      // of how its ACP server (`acp-server/src/session.ts`) runs them.
+      goals: none(
+        "Kimi 2.8.1's goal tools load in ACP sessions, but its ACP server drops every event of a turn it did not start "
+        + "(`driverFor`) and its cancel reaches only that turn: the goal's own continuation turns would run unseen and "
+        + "past Stop. Pause and clear have no tool (`UpdateGoal` takes active, complete or blocked), and ACP's built-in "
+        + "commands have no `/goal`.",
+      ),
+      subagents: {
+        level: "partial",
+        via: "Kimi's `Agent` and `AgentSwarm` tool calls, known by their titles (Kimi's ACP server sends no tool name), one row per call (`createKimiSubagentTracker`)",
+        gap: "A swarm is one row: ACP carries no event per child. A background `Agent` row ends when its tool call does, since Kimi reports no later end over ACP. No transcript, Stop or message. Read from Kimi 2.8.1's binary, not yet checked in a signed-in turn.",
+        canList: true,
+        canViewFullTranscript: false,
+        statsFields: ["durationMs", "model"],
+        kinds: ["subagent"],
+        hasRichMetadata: false,
+      },
       compaction: acpSlashCompaction("Kimi 2.8.1 lists `compact`; its \"Compaction completed.\" report becomes the divider"),
       rewind: NO_REWIND,
       mcp: {
@@ -889,7 +964,13 @@ export const PROVIDER_PROFILES: Readonly<Record<ProviderId, ProviderSurfaceProfi
         delivery: "ACP session/new `mcpServers` (stdio, HTTP and SSE, all advertised in Kimi's initialize)",
       },
     },
-    cli: { signIn: CLI_SIGN_IN.kimi, skills: CLI_SKILLS.kimi, turnState: vendorOscTurnState("with `PI_PROGRAM_STATUS=1` at launch and the probe answered (Kimi 2.8.1, `app=kimi-code`)"), mcpAtLaunch: NO_CLI_MCP, goals: TUI_GOALS },
+    cli: {
+      signIn: CLI_SIGN_IN.kimi,
+      skills: CLI_SKILLS.kimi,
+      turnState: vendorOscTurnState("with `PI_PROGRAM_STATUS=1` at launch and the probe answered (Kimi 2.8.1, `app=kimi-code`)"),
+      mcpAtLaunch: laneFileCliMcp(".kimi-code/mcp.json", "Kimi 2.8.1 reads `<cwd>/.kimi-code/mcp.json` above its other MCP files and expands nothing in `env` or `headers`."),
+      goals: TUI_GOALS,
+    },
   },
   grok: {
     chat: {
@@ -912,8 +993,12 @@ export const PROVIDER_PROFILES: Readonly<Record<ProviderId, ProviderSurfaceProfi
         liveRedirect: none("The inline steer has not passed a live check, let alone one as the CTO."),
       },
       stop: {
-        background: NO_BACKGROUND_STOP,
-        keepQueue: DROPS_QUEUE_ON_STOP,
+        background: {
+          level: "partial",
+          via: "`_x.ai/task/kill` for each command Grok reported moving to the background (`task_backgrounded`) and not yet finished (`grokStopAllBackground`)",
+          gap: "Grok has no call that lists or stops all its tasks over ACP, so a task from before this chat's agent process started is not reached. Undocumented; read from Grok 1.0.92, not yet checked on a live task.",
+        },
+        keepQueue: DAEX_KEEPS_QUEUE_ON_STOP,
         perTask: {
           level: "partial",
           via: "Grok's undocumented `_x.ai/subagent/cancel { sessionId, subagentId }` for a subagent (`grok.ts` `subagentStop`), and `_x.ai/task/kill { sessionId, taskId }` for a command it moved to the background (`grokBackgroundTaskStop`)",
@@ -973,7 +1058,9 @@ export const PROVIDER_PROFILES: Readonly<Record<ProviderId, ProviderSurfaceProfi
         via: "Grok's own OSC 7501 reports (Grok 1.0.92 `program_status`): once DAEX's PTY answers its probe on macOS and Linux, and on Windows through `program_status = \"on\"`, which DAEX adds to the launch's Grok config.toml when it is not set",
         gap: "A person's own `program_status` (\"off\", or a file DAEX cannot read) is kept, and that terminal falls back to guessing from its output; so does the first launch on a machine where Grok never ran. The reports are not yet checked in a live turn on either platform.",
       },
-      mcpAtLaunch: NO_CLI_MCP,
+      // The `GROK_CONFIG` overlay drops `[mcp_servers]` (it may not spawn
+      // commands), so the project config is the TUI's only per-lane MCP file.
+      mcpAtLaunch: laneFileCliMcp(".grok/config.toml", "Grok 1.0.92 reads `[mcp_servers.<name>]` from `<cwd>/.grok/config.toml`; DAEX appends whole tables and takes out only ones still exactly as it wrote them."),
       goals: TUI_GOALS,
     },
   },
@@ -1071,7 +1158,7 @@ export const PROVIDER_PROFILES: Readonly<Record<ProviderId, ProviderSurfaceProfi
         queueReorder: DAEX_QUEUE,
         liveRedirect: none("The inline steer has not passed a live check, let alone one as the CTO."),
       },
-      stop: { background: NO_BACKGROUND_STOP, keepQueue: DROPS_QUEUE_ON_STOP, perTask: NO_PER_TASK_STOP },
+      stop: { background: NO_BACKGROUND_STOP, keepQueue: DAEX_KEEPS_QUEUE_ON_STOP, perTask: NO_PER_TASK_STOP },
       goals: {
         level: "partial",
         via: "Devin's ACP `goal` command (`<objective>|resume|clear`); its status is read back with `_cognition.ai/goal/get` after each turn while a goal is live (`devinGoalStatus`)",
@@ -1097,7 +1184,13 @@ export const PROVIDER_PROFILES: Readonly<Record<ProviderId, ProviderSurfaceProfi
         hasRichMetadata: false,
       },
       compaction: acpSlashCompaction("Devin 3000.15.14 lists `compact`; the result is read from the context drop"),
-      rewind: NO_REWIND,
+      // Devin's own revert (its TUI's `/revert`), opted into at `initialize`
+      // (`cognition.ai/revert`); probed signed in on 3000.15.14 (`devin.ts`).
+      rewind: {
+        level: "partial",
+        via: "Devin's revert engine: `_cognition.ai/revert/listSteps`, `revert/preview` for the dialog, then `revert/execute` with the step, which rolls back the conversation and the files (`devinRewind`, the shared ACP rewind)",
+        gap: "Devin's steps carry no time, so a message matches a step only while the chat's turns and Devin's prompts are the same count; not on Devin Cloud. Checked outside DAEX with one prompt, not yet in a DAEX chat.",
+      },
       mcp: {
         level: "best-effort",
         mechanism: "none — ACP session/new adds servers but has no switch to drop Devin's own",
@@ -1108,7 +1201,13 @@ export const PROVIDER_PROFILES: Readonly<Record<ProviderId, ProviderSurfaceProfi
         delivery: "ACP session/new `mcpServers` on local Devin (stdio, HTTP and SSE, all advertised in Devin's initialize)",
       },
     },
-    cli: { signIn: CLI_SIGN_IN.devin, skills: CLI_SKILLS.devin, turnState: vendorOscTurnState("when Devin 3000.15.14 sends them (no probe found in the binary; what turns them on is unchecked)"), mcpAtLaunch: NO_CLI_MCP, goals: TUI_GOALS },
+    cli: {
+      signIn: CLI_SIGN_IN.devin,
+      skills: CLI_SKILLS.devin,
+      turnState: vendorOscTurnState("when Devin 3000.15.14 sends them (no probe found in the binary; what turns them on is unchecked)"),
+      mcpAtLaunch: laneFileCliMcp(".devin/mcp_config.local.json", "Devin 3000.15.14 reads its personal `.devin/mcp_config.local.json` and documents `${env:…}` only for OAuth fields; a deny list rides as `disabledTools`, an allow list is not supported."),
+      goals: TUI_GOALS,
+    },
   },
   antigravity: {
     chat: {
@@ -1132,7 +1231,7 @@ export const PROVIDER_PROFILES: Readonly<Record<ProviderId, ProviderSurfaceProfi
       // background tasks, so every Stop of an open turn does; the Stop menu's
       // "background" choice stays off because DAEX sends no cancel once the
       // turn has ended (a daemon command keeps running until the chat closes).
-      stop: { background: NO_BACKGROUND_STOP, keepQueue: DROPS_QUEUE_ON_STOP, perTask: NO_PER_TASK_STOP },
+      stop: { background: NO_BACKGROUND_STOP, keepQueue: DAEX_KEEPS_QUEUE_ON_STOP, perTask: NO_PER_TASK_STOP },
       goals: {
         level: "partial",
         via: "Antigravity's `/goal <objective>` over ACP; a new `/goal` replaces the active one, and the agent's `<!-- GOAL_COMPLETE -->` / `<!-- GOAL_CANCELLED -->` reply markers settle it",
@@ -1271,7 +1370,7 @@ export const PROVIDER_USAGE_LIMIT_RESUME: Readonly<Record<ProviderId, Support>> 
   droid: none("Droid reports no reset time for a usage limit."),
   opencode: {
     level: "partial",
-    via: "the typed limit's `retryAfterMs` (OpenCode 2.4.2, `openCodeUsageLimit`)",
+    via: "the typed limit's `retryAfterMs` (OpenCode 2.4.3, `openCodeUsageLimit`)",
     gap: "Only when the provider behind OpenCode sent a wait; a limit without one waits for the person.",
   },
   pi: none("Pi reports no reset time for a usage limit."),
@@ -1501,7 +1600,12 @@ export const PROVIDER_MEDIA: Readonly<Record<ProviderId, ProviderMediaProfile>> 
     },
     mcpApps: NO_MCP_APPS,
   },
-  pi: { generated: DAEX_MEDIA_DETECTOR, mcpApps: NO_MCP_APPS },
+  pi: {
+    generated: DAEX_MEDIA_DETECTOR,
+    mcpApps: none(
+      "Pi 1.7's MCP client lives inside its MCP extension (`createMcpExtension`), which DAEX's worker loads: it gives the host no call to read a `ui://` page or run a tool for an app, and it drops each tool's `_meta`, so an app's tool cannot be told apart.",
+    ),
+  },
   muse: {
     generated: {
       level: "partial",
@@ -1513,7 +1617,7 @@ export const PROVIDER_MEDIA: Readonly<Record<ProviderId, ProviderMediaProfile>> 
   qwen: {
     generated: DAEX_MEDIA_DETECTOR,
     mcpApps: none(
-      "Qwen 0.28.7 hosts apps for its own serve daemon: ACP has no method to read a `ui://` page, and `qwen/session/mcp-app/call` needs the private parent secret Qwen's own bridge holds. DAEX does not send `qwen.mcpAppHost`.",
+      "Qwen 0.29.1 hosts apps for its own serve daemon: ACP has no method to read a `ui://` page, and `qwen/session/mcp-app/call` needs the private parent secret Qwen's own bridge holds. DAEX does not send `qwen.mcpAppHost`.",
     ),
   },
   kimi: { generated: DAEX_MEDIA_DETECTOR, mcpApps: NO_MCP_APPS },

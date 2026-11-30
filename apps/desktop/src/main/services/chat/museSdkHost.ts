@@ -239,6 +239,14 @@ type MuseHostStartOptions = {
    */
   userInputDialogs?: boolean;
   /**
+   * Opt the connection into MSP's experimental surface. A chat host does: its
+   * conversation rewind (`session/rewind*`, 1.4.25) is experimental-only, and
+   * one `initialize` per connection decides it. The experimental surface only
+   * adds methods, fields and variants; the mapper's defaults pass unknown ones.
+   * `initializeResult.experimentalApi` echoes what the host granted.
+   */
+  experimentalApi?: boolean;
+  /**
    * The connection's `commandId` minter. A chat passes its own, so ids it
    * minted before this host started share one ordered sequence with the
    * connection's (INV-013: one minter). Default: the connection's own.
@@ -500,6 +508,7 @@ export async function startMuseHost(options: MuseHostStartOptions): Promise<Muse
       connection.request("initialize", {
         clientInfo: { name: MUSE_CLIENT_NAME, version: options.clientVersion },
         capabilities: {
+          ...(options.experimentalApi ? { experimentalApi: true } : {}),
           requestedCapabilities: [...new Set([...REQUESTED_CAPABILITIES, ...(options.extraCapabilities ?? [])])],
           userInputDialogs: options.userInputDialogs ?? true,
         },

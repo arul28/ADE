@@ -25,6 +25,7 @@ import { parseJsonc } from "../../../shared/theme/jsonc";
 import type { McpConfigProvider, McpFoundServer, McpRegistryScan } from "../../../shared/types/mcpRegistry";
 import { pathsEqual } from "../shared/pathCompare";
 import { daexOwnedAntigravityWorkspaceMcpNames } from "./antigravityWorkspaceMcp";
+import { daexOwnedLaneMcpNames } from "./laneMcpConfigFile";
 import {
   codexConfigHome,
   copilotConfigHome,
@@ -721,8 +722,12 @@ export function providerOwnMcpServerNames(
 /**
  * The servers DAEX itself wrote into a provider's project config, which are
  * not the person's own: Antigravity's web servers in the lane's
- * `.agents/mcp_config.json` (`antigravityWorkspaceMcp.ts`).
+ * `.agents/mcp_config.json` (`antigravityWorkspaceMcp.ts`), and a Kimi, Grok
+ * or Devin terminal's registry servers in its project MCP file
+ * (`laneMcpConfigFile.ts`).
  */
 function daexWrittenProjectServers(provider: string, cwd: string): ReadonlySet<string> {
-  return provider === "antigravity" ? daexOwnedAntigravityWorkspaceMcpNames(cwd) : new Set();
+  if (provider === "antigravity") return daexOwnedAntigravityWorkspaceMcpNames(cwd);
+  if (provider === "kimi" || provider === "grok" || provider === "devin") return daexOwnedLaneMcpNames(provider, cwd);
+  return new Set();
 }

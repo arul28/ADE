@@ -85,6 +85,7 @@ import {
   defineAcpDialect,
   type AcpExtensionNotificationReader,
   type AcpRewind,
+  type AcpStopAllBackground,
   type AcpSubagentStop,
   type AcpSpawnContext,
   type AcpSpawnPlan,
@@ -173,12 +174,16 @@ const grokString = (...values: unknown[]): string | null => {
  * id is the `task_id` of Grok's `task_backgrounded` (`grokTelemetry.ts`). An
  * answer in another shape is a refusal that says so, never a claimed stop.
  */
+const grokTaskKillOutcome = (result: unknown): string | null => {
+  const outer = grokRecord(result);
+  return grokString(grokRecord(outer?.result)?.outcome, outer?.outcome);
+};
+
 export const grokBackgroundTaskStop: AcpSubagentStop = {
   method: "_x.ai/task/kill",
   params: ({ sessionId, subagentId }) => ({ sessionId, taskId: subagentId }),
   refusal: (result) => {
-    const outer = grokRecord(result);
-    const outcome = grokString(grokRecord(outer?.result)?.outcome, outer?.outcome);
+    const outcome = grokTaskKillOutcome(result);
     if (outcome === "killed") return null;
     if (outcome === "already_exited") return "That command already finished.";
     if (outcome === "not_found") return "Grok has no running background task with that id.";
@@ -186,6 +191,32 @@ export const grokBackgroundTaskStop: AcpSubagentStop = {
       ? `Grok did not stop the task (${outcome}).`
       : "Grok answered the stop in an unknown shape, so the task may still be running.";
   },
+};
+
+/**
+ * Stop every command Grok moved to the background: `_x.ai/task/kill` for each
+ * task this chat saw backgrounded (`task_backgrounded`) and not finished. Grok
+ * has no "list tasks" or "kill all" call over ACP, so a task it backgrounded
+ * before this runtime started is not reached. A task that already exited or is
+ * unknown has nothing left running, so it counts as stopped.
+ */
+export const grokStopAllBackground: AcpStopAllBackground = async ({ sessionId, trackedTaskIds, request }) => {
+  const stopped: string[] = [];
+  const failed: Array<{ taskId: string; reason: string }> = [];
+  await Promise.all(trackedTaskIds.map(async (taskId) => {
+    try {
+      const result = await request(
+        grokBackgroundTaskStop.method,
+        grokBackgroundTaskStop.params({ sessionId, subagentId: taskId, found: null }),
+      );
+      const outcome = grokTaskKillOutcome(result);
+      if (outcome === "killed" || outcome === "already_exited" || outcome === "not_found") stopped.push(taskId);
+      else failed.push({ taskId, reason: grokBackgroundTaskStop.refusal(result) ?? "not stopped" });
+    } catch (error) {
+      failed.push({ taskId, reason: error instanceof Error ? error.message : String(error) });
+    }
+  }));
+  return { stopped, failed };
 };
 
 /** A Grok rewind time: RFC 3339 text or epoch seconds/milliseconds. */
@@ -366,6 +397,7 @@ export const grokDialect = defineAcpDialect({
     },
   },
   backgroundTaskStop: grokBackgroundTaskStop,
+  stopAllBackground: grokStopAllBackground,
   rewind: grokRewind,
   // DAEX's bundled skills as a plugin for this session only. Grok 1.0.92's
   // plugin guide: "`_meta.pluginDirs` (`session/new`, and `session/load` on

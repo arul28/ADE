@@ -69,6 +69,12 @@ export type AcpRuntimeState<TSteer = unknown> = {
   usageLimitResetAt?: string | null;
   /** The dialect's background-work watcher, when it has one. */
   backgroundWork?: AcpBackgroundWork | null;
+  /**
+   * Background tasks the agent reported started and not yet finished
+   * (`background_task_started`, Grok's `task_backgrounded`). The chat service
+   * keeps it; Stop's background choices and the job count read it.
+   */
+  runningBackgroundTaskIds?: Set<string>;
 };
 
 export type AcpRuntimeOwner = {

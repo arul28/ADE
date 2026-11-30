@@ -665,8 +665,11 @@ const CLI_GOAL_CONDITION_LIMIT = 500;
  */
 export type CliGoalState = {
   condition: string;
-  status: "active" | "reached";
+  /** `paused` is OpenCode's only (a reviewer verdict, a round limit, a restart). */
+  status: "active" | "paused" | "reached";
   updatedAt: number;
+  /** Whose goal: absent for Claude's (hooks), `opencode` for an attached OpenCode TUI's. */
+  provider?: "opencode";
 };
 
 export type CliGoalHookChange =
@@ -930,7 +933,8 @@ export function antigravityOscTurnSignal(state: string): CliTurnSignal | null {
  * keyed by tool type, with the name a needs-input line uses. Read from the
  * pinned binaries: Muse 1.4.25 (`state=…:app=muse`), Kimi 2.8.1
  * (`app=kimi-code`, pi-tui's `ProgramStatusController`), Grok 1.0.92
- * (`program_status.rs`) and Devin 3000.15.14. Muse, Kimi and Grok report only
+ * (`program_status.rs`), Devin 3000.15.14 and Qwen 0.28.7 (`app=qwen-code`).
+ * Muse, Kimi and Grok report only
  * after a terminal answers their `ESC ] 7501 ; ?` probe, which the PTY does
  * for these (`OSC_7501_PROBE_REPLY`); Kimi also takes `PI_PROGRAM_STATUS=1`.
  * Grok sends no probe on Windows (it skips its terminal queries there), so the
@@ -949,6 +953,11 @@ export const VENDOR_OSC_TURN_CLIS: Readonly<Record<string, string>> = {
   // Pi 1.7.0 (pi-tui, docs/terminal-setup.md "Program status"): `blocked`
   // for an extension dialog or login, with `PI_PROGRAM_STATUS=1` set at launch.
   pi: "Pi",
+  // Qwen 0.28.7 (`app=qwen-code`, `useProgramStatus`): always reports while
+  // stdout is a TTY, with no probe and no switch. `blocked` carries
+  // `kind=auth|permission|question`, a cancelled turn reports `idle` and a
+  // failed one `error`; the `msg` pair is base64 and not read.
+  qwen: "Qwen",
 };
 
 /** What a terminal that supports OSC 7501 answers to the `ESC ] 7501 ; ?` probe. */
@@ -1025,6 +1034,43 @@ export function openCodeEventTurnSignal(
     default:
       return null;
   }
+}
+
+/** OpenCode's goal plugin (`opencode.goal`, OpenCode 2.4): its RPC id and its change event. */
+export const OPENCODE_GOAL_RPC_ID = "opencode.goal";
+const OPENCODE_GOAL_CHANGED_EVENT = `rpc.${OPENCODE_GOAL_RPC_ID}.changed`;
+
+/**
+ * A terminal goal from OpenCode's `Goal.State` (`{ id, objective, status:
+ * active|paused|complete, reason?, rounds, maxRounds, … }`, read from the
+ * 2.4.2 binary), or null for none or a shape DAEX does not know. `complete`
+ * shows as reached.
+ */
+export function openCodeGoalState(goal: unknown, now: number): CliGoalState | null {
+  if (!goal || typeof goal !== "object") return null;
+  const record = goal as Record<string, unknown>;
+  const objective = typeof record.objective === "string" ? record.objective.trim() : "";
+  if (!objective) return null;
+  const status = record.status === "active" ? "active" : record.status === "paused" ? "paused" : record.status === "complete" ? "reached" : null;
+  if (!status) return null;
+  const updatedAt = typeof record.updatedAt === "number" && Number.isFinite(record.updatedAt) ? record.updatedAt : now;
+  return { condition: clip(objective, CLI_GOAL_CONDITION_LIMIT), status, updatedAt, provider: "opencode" };
+}
+
+/**
+ * What one OpenCode server event says about the goal of a terminal attached to
+ * `sessionId`: `{ goal }` (null once cleared) for its own session's
+ * `rpc.opencode.goal.changed`, null for any other event.
+ */
+export function openCodeEventGoal(
+  event: { type: string; data?: unknown },
+  sessionId: string,
+  now: number,
+): { goal: CliGoalState | null } | null {
+  if (event.type !== OPENCODE_GOAL_CHANGED_EVENT) return null;
+  const data = event.data && typeof event.data === "object" ? event.data as Record<string, unknown> : null;
+  if (data?.sessionID !== sessionId) return null;
+  return { goal: openCodeGoalState(data.goal, now) };
 }
 
 /**

@@ -349,7 +349,11 @@ export type PiSdkWorkerRequest =
   | { protocolVersion: typeof PI_SDK_PROTOCOL_VERSION; type: "send"; requestId: string; payload: PiSdkPromptPayload }
   | { protocolVersion: typeof PI_SDK_PROTOCOL_VERSION; type: "steer"; requestId: string; payload: { prompt: string; images?: PiSdkImage[] } }
   | { protocolVersion: typeof PI_SDK_PROTOCOL_VERSION; type: "follow_up"; requestId: string; payload: { prompt: string; images?: PiSdkImage[] } }
-  | { protocolVersion: typeof PI_SDK_PROTOCOL_VERSION; type: "abort"; requestId: string }
+  /**
+   * `clearQueue`: also drop the steers Pi still holds (`clearQueue()`). Pi
+   * 1.7's `abort()` keeps them, and they would join the next prompt.
+   */
+  | { protocolVersion: typeof PI_SDK_PROTOCOL_VERSION; type: "abort"; requestId: string; payload?: { clearQueue?: boolean } }
   | { protocolVersion: typeof PI_SDK_PROTOCOL_VERSION; type: "dispose"; requestId: string }
   | { protocolVersion: typeof PI_SDK_PROTOCOL_VERSION; type: "set_model"; requestId: string; payload: PiSdkModelUpdate }
   | { protocolVersion: typeof PI_SDK_PROTOCOL_VERSION; type: "set_thinking"; requestId: string; payload: PiSdkThinkingUpdate }
@@ -708,6 +712,9 @@ export function validatePiSdkWorkerRequest(raw: unknown): string | null {
   } else if (type === "compact" && payload != null && (!isRecord(payload)
     || (payload.customInstructions != null && typeof payload.customInstructions !== "string"))) {
     return "Pi SDK compact payload is invalid.";
+  } else if (type === "abort" && payload != null && (!isRecord(payload)
+    || (payload.clearQueue != null && typeof payload.clearQueue !== "boolean"))) {
+    return "Pi SDK abort payload is invalid.";
   } else if (!["init", "abort", "dispose", "models", "auth", "compact", "context_usage", "login", "login_cancel", "ui_response"].includes(type)) {
     return `Unsupported Pi SDK worker request: ${String(type)}.`;
   }

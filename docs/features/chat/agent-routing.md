@@ -469,6 +469,21 @@ Muse approval modes map from the ladder (`MUSE_BY_LEVEL`): plan →
 `denyUnmatched` (plus DAEX plan guidance), ask → `promptUnmatched`, auto-edit →
 `onRequest`, full-auto → `allowAll`.
 
+#### Muse rewind (1.4.25)
+
+- Muse's rewind is MSP-experimental, so the chat host's `initialize` sends
+  `experimentalApi: true`; without it every `session/rewind*` call answers
+  `experimentalRequired`.
+- `rewindMuseChat`: `session/rewindPoints` (newest first, no turn id or time;
+  a message matches a point by its `displayText` and its place from the
+  newest), then `session/rewind` with `backgroundTasks: "keep"` and a
+  DAEX-minted `childSessionId`, a `session/rewindRead` poll to phase `ready`,
+  then `session/rewindAttach`. The chat moves to the child session on the same
+  host; a failure after admission restarts the host on the old session.
+- Muse rewinds the conversation only; files go back through DAEX's Git restore,
+  as for Codex. Muse's experimental `skillProvider` needs its internal
+  `MUSE_EXPERIMENTAL_SKILL_PROVIDER` gate, so DAEX does not offer it.
+
 ### The permission ladder
 
 `shared/permissionLadder.ts` maps four levels onto every family so a family
