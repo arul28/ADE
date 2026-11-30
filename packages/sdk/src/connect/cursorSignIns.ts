@@ -51,11 +51,18 @@ export function createCursorSignIns(options: { vault: ConnectVault; appName: str
   /** Outlives every attempt, so a generation never expires under one. */
   const GENERATION_TTL_MS = 2 * ATTEMPT_TTL_MS;
 
+  /** No sign-out yet. Fixed, so parallel starts agree without writing anything. */
+  const INITIAL_GENERATION = "initial";
+
+  const readGeneration = async (userId: string): Promise<string> => {
+    const value = await vault.readTemporary<string>(await generationKey(userId));
+    return typeof value === "string" ? value : INITIAL_GENERATION;
+  };
+
+  /** The generation a new attempt runs under. Only a sign-out writes a new one; a start only keeps an existing one alive. */
   const currentGeneration = async (userId: string): Promise<string> => {
-    const key = await generationKey(userId);
-    const existing = await vault.readTemporary<string>(key);
-    const generation = typeof existing === "string" ? existing : randomToken(12);
-    await vault.putTemporary(key, generation, GENERATION_TTL_MS);
+    const generation = await readGeneration(userId);
+    if (generation !== INITIAL_GENERATION) await vault.putTemporary(await generationKey(userId), generation, GENERATION_TTL_MS);
     return generation;
   };
 
@@ -66,7 +73,7 @@ export function createCursorSignIns(options: { vault: ConnectVault; appName: str
 
   /** Signed out (on any instance) since this attempt started: do not reconnect. */
   const signedOutSince = async (userId: string, startedUnder: string): Promise<boolean> =>
-    (await vault.readTemporary<string>(await generationKey(userId))) !== startedUnder;
+    (await readGeneration(userId)) !== startedUnder;
 
   return {
     async start(userId) {
