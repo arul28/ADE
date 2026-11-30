@@ -76,20 +76,19 @@ export function createCursorSignIns(options: { vault: ConnectVault; appName: str
       let failure: ConnectError | undefined;
 
       void signInWithCursor({ appName: options.appName, signal: abort.signal, onLoginUrl: (url) => resolveUrl(url) })
-        .then(
-          async (credential) => {
-            // Cancelled meanwhile (signed out, or replaced): do not reconnect.
-            if (abort.signal.aborted) throw new ConnectError("sign_in_cancelled", "The sign-in was cancelled.", { provider: "cursor" });
-            await vault.save(userId, credential);
-            await record({ state: "done" });
-          },
-          async (error: unknown) => {
-            failure = error instanceof ConnectError
-              ? error
-              : new ConnectError("sign_in_failed", "Cursor's sign-in did not finish.", { provider: "cursor", cause: error });
-            await record({ state: "failed", error: failure.toJSON() });
-          },
-        )
+        .then(async (credential) => {
+          // Cancelled meanwhile (signed out, or replaced): do not reconnect.
+          if (abort.signal.aborted) throw new ConnectError("sign_in_cancelled", "The sign-in was cancelled.", { provider: "cursor" });
+          await vault.save(userId, credential);
+          await record({ state: "done" });
+        })
+        // After the success step, so a cancel or a failed save is recorded as failed too.
+        .catch(async (error: unknown) => {
+          failure = error instanceof ConnectError
+            ? error
+            : new ConnectError("sign_in_failed", "Cursor's sign-in did not finish.", { provider: "cursor", cause: error });
+          await record({ state: "failed", error: failure.toJSON() });
+        })
         .catch(() => undefined)
         .finally(() => {
           running.delete(signInId);

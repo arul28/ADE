@@ -111,22 +111,41 @@ export function createConnectVault(options: ConnectVaultOptions): ConnectVault {
   const refreshing = new Map<string, Promise<CodexCredential>>();
   /**
    * A refreshed credential whose save failed. Its refresh token is the only
-   * live one (the old one was spent), so it is used and saved again later
-   * rather than lost. In this process only.
+   * live one (the old one was spent), so it is kept and saved again later
+   * rather than lost. In this process only, with the refresh token it replaced,
+   * so a sign-out or a new sign-in made elsewhere wins over it.
    */
-  const unsaved = new Map<string, CodexCredential>();
+  const unsaved = new Map<string, { credential: CodexCredential; replaced: string }>();
 
-  /** Retry a failed save; the in-memory copy stays the truth until one lands. */
+  /**
+   * Inside the sign-in's queue: retry a failed save, but only while storage
+   * still holds the record that refresh started from. Anything else (deleted,
+   * replaced) means a sign-out or a new sign-in landed, and the copy is dropped.
+   */
   const flushUnsaved = async (storageKey: string): Promise<CodexCredential | undefined> => {
     const pending = unsaved.get(storageKey);
     if (!pending) return undefined;
+    const stored = await read(storageKey).catch(() => null);
+    if (stored?.provider !== "codex" || stored.refreshToken !== pending.replaced) {
+      unsaved.delete(storageKey);
+      return undefined;
+    }
     try {
-      await write(storageKey, pending);
+      await write(storageKey, pending.credential);
       unsaved.delete(storageKey);
     } catch {
       // Still unsaved; the next access tries again.
     }
-    return pending;
+    return pending.credential;
+  };
+
+  /** The current record: a checked unsaved copy first, else storage. Every reader uses this. */
+  const readCurrent = async (storageKey: string): Promise<ConnectCredential | null> => {
+    if (unsaved.has(storageKey)) {
+      const pending = await serial(storageKey, () => flushUnsaved(storageKey));
+      if (pending) return pending;
+    }
+    return read(storageKey);
   };
 
   const credentialKey = async (userId: string, provider: ConnectProviderId): Promise<string> => {
@@ -195,7 +214,7 @@ export function createConnectVault(options: ConnectVaultOptions): ConnectVault {
         try {
           await write(storageKey, next);
         } catch {
-          unsaved.set(storageKey, next);
+          unsaved.set(storageKey, { credential: next, replaced: current.refreshToken });
         }
         return next;
       } catch (error) {
@@ -215,7 +234,7 @@ export function createConnectVault(options: ConnectVaultOptions): ConnectVault {
   async function fresh(userId: string, provider: ConnectProviderId, freshOptions?: { forceRefresh?: boolean }): Promise<ConnectCredential>;
   async function fresh(userId: string, provider: ConnectProviderId, freshOptions?: { forceRefresh?: boolean }): Promise<ConnectCredential> {
     const storageKey = await credentialKey(userId, provider);
-    const credential = (provider === "codex" ? unsaved.get(storageKey) : undefined) ?? (await read(storageKey));
+    const credential = await readCurrent(storageKey);
     if (!credential) {
       throw new ConnectError("not_signed_in", `${connectProvider(provider).name} is not connected.`, { provider });
     }
@@ -245,13 +264,13 @@ export function createConnectVault(options: ConnectVaultOptions): ConnectVault {
     },
 
     async load(userId, provider) {
-      return read(await credentialKey(userId, provider));
+      return readCurrent(await credentialKey(userId, provider));
     },
 
     async remove(userId, provider, removeOptions) {
       const storageKey = await credentialKey(userId, provider);
       const existing = await serial(storageKey, async () => {
-        const current = unsaved.get(storageKey) ?? (await read(storageKey).catch(() => null));
+        const current = unsaved.get(storageKey)?.credential ?? (await read(storageKey).catch(() => null));
         unsaved.delete(storageKey);
         await storage.delete(storageKey);
         return current;
@@ -266,7 +285,7 @@ export function createConnectVault(options: ConnectVaultOptions): ConnectVault {
       const rows: ConnectSignInStatus[] = [];
       for (const provider of CONNECT_PROVIDERS) {
         try {
-          rows.push(signInStatus(await read(await credentialKey(userId, provider.id)), provider.id));
+          rows.push(signInStatus(await readCurrent(await credentialKey(userId, provider.id)), provider.id));
         } catch (error) {
           // A record that cannot be opened reads as "sign in again"; a storage
           // failure is not a sign-out, so it reaches the caller.
@@ -280,7 +299,7 @@ export function createConnectVault(options: ConnectVaultOptions): ConnectVault {
     fresh,
 
     async codexReauth(userId) {
-      const credential = await read(await credentialKey(userId, "codex")).catch(() => null);
+      const credential = await readCurrent(await credentialKey(userId, "codex")).catch(() => null);
       if (!credential || credential.provider !== "codex") return undefined;
       return {
         clientId: credential.clientId,

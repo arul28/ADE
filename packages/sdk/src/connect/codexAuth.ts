@@ -360,35 +360,41 @@ export async function refreshCodexCredential(credential: CodexCredential, option
   };
 }
 
+/** Each revocation request gives up after this long; sign-out waits on it. */
+const REVOKE_TRY_TIMEOUT_MS = 10_000;
+
 /**
  * Sign out at OpenAI (revokes the refresh token). Resolves `true` once OpenAI
- * confirmed (an already-dead token counts), `false` when it could not be
- * reached after a few tries. Never throws.
+ * confirmed (an already-dead token counts), `false` when it could not confirm.
+ * Only a network failure or a 5xx is retried, twice; never throws.
  */
 export async function revokeCodexCredential(credential: CodexCredential, options: CodexCallOptions = {}): Promise<boolean> {
   if (!credential.refreshToken) return true;
+  const bounded = (): CodexCallOptions => ({ ...options, signal: AbortSignal.timeout(REVOKE_TRY_TIMEOUT_MS) });
+  let endpoint: string | undefined;
+  try {
+    const discovery = await codexFetch(OPENID_CONFIGURATION_URL, {}, bounded(), "OpenAI's sign-in service");
+    const body = discovery.ok ? await readJson(discovery) : null;
+    endpoint = typeof body?.revocation_endpoint === "string" ? body.revocation_endpoint : undefined;
+  } catch {
+    return false;
+  }
+  if (!endpoint) return false;
+  const form = new URLSearchParams({ token: credential.refreshToken, token_type_hint: "refresh_token", client_id: credential.clientId }).toString();
   for (let attempt = 0; attempt < 3; attempt += 1) {
     if (attempt > 0) await new Promise((resolve) => setTimeout(resolve, 500 * 2 ** attempt));
     try {
-      const discovery = await codexFetch(OPENID_CONFIGURATION_URL, {}, options, "OpenAI's sign-in service");
-      const body = discovery.ok ? await readJson(discovery) : null;
-      const endpoint = typeof body?.revocation_endpoint === "string" ? body.revocation_endpoint : undefined;
-      if (!endpoint) continue;
       const response = await codexFetch(
         endpoint,
-        {
-          method: "POST",
-          headers: { "Content-Type": "application/x-www-form-urlencoded" },
-          body: new URLSearchParams({ token: credential.refreshToken, token_type_hint: "refresh_token", client_id: credential.clientId }).toString(),
-        },
-        options,
+        { method: "POST", headers: { "Content-Type": "application/x-www-form-urlencoded" }, body: form },
+        bounded(),
         "OpenAI's sign-in service",
       );
       // RFC 7009: 200 for a revoked or already-invalid token; retry only server errors.
       if (response.ok) return true;
       if (response.status < 500) return false;
-    } catch (error) {
-      if (error instanceof ConnectError && error.code === "cancelled") return false;
+    } catch {
+      // A network failure or a timed-out try: retry.
     }
   }
   return false;

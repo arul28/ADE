@@ -103,8 +103,7 @@ const ERROR_STATUS: Partial<Record<ConnectError["code"], number>> = {
 function publicError(error: unknown, exposeDetails: boolean): Record<string, unknown> {
   const connectError = error instanceof ConnectError ? error : new ConnectError("provider_error", "Something went wrong.", { cause: error });
   const body = connectError.toJSON();
-  if (connectError.code === "provider_error" && !exposeDetails) body.message = "The AI provider returned an error.";
-  return body;
+  return connectError.code === "provider_error" && !exposeDetails ? { ...body, message: "The AI provider returned an error." } : body;
 }
 
 function errorResponse(error: unknown, exposeDetails: boolean): Response {
