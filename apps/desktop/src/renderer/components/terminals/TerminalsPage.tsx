@@ -2291,7 +2291,8 @@ export function TerminalsPage({ active = true }: { active?: boolean }) {
             workLaneOrder={work.workLaneOrder}
             reorderWorkLanes={work.reorderWorkLanes}
             handoffJobs={handoffLaunchJobs}
-            crossMachineSyncActive={active}
+            // Held in the sidebar under History too, so other machines' rows stay live there.
+            crossMachineSyncActive={work.listShown}
             firstLoadRetrying={work.firstLoadRetrying}
           />
       </div>

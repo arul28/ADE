@@ -48,6 +48,7 @@ import { CtoGreeting } from "./CtoGreeting";
 import { CtoAccountCopyView } from "./CtoAccountCopyView";
 import "./ctoPage.css";
 import { BRAND } from "../../../shared/brand";
+import { useMachineLaneListFollowsLifecycle } from "../../hooks/useLaneListInvalidation";
 
 const MAX_WAKING_RETRIES = 4;
 
@@ -165,6 +166,10 @@ export function CtoPage({ active = true }: { active?: boolean } = {}) {
   const ctoPin = useStableBinding(ctoHome.status === "ready" ? ctoHome.pin : null);
   const homeReady = ctoPin != null;
   const pinTargetsTab = usePinTargetsTab(ctoPin);
+  // A home on another machine: the lanes the CTO makes there reach the
+  // sidebar now, not on the union's slow lane cadence. The tab's own copy is
+  // followed for every page in `ProjectRouteContent`.
+  useMachineLaneListFollowsLifecycle({ active: active && !pinTargetsTab, pin: ctoPin });
   const scopeKey = useAppStore(selectActiveProjectStateKey);
   const sessionCacheKey = `${scopeKey ?? ""}|${pinKey(ctoPin)}`;
   // The home machine's lanes, not the tab's: the CTO's primary lane is there.
@@ -239,7 +244,7 @@ export function CtoPage({ active = true }: { active?: boolean } = {}) {
 
   const wakingRetriesRef = useRef(0);
 
-  const { availableModelIds, loadingModels, openProviderSettings } = useCtoModelOptions(ctoPin);
+  const { availableModelIds, loadingModels, awaitingToolFamilies, reloadModels, openProviderSettings } = useCtoModelOptions(ctoPin);
 
   const primaryLaneId = useMemo(() => resolveCtoPrimaryLaneId(lanes), [lanes]);
 
@@ -613,6 +618,7 @@ export function CtoPage({ active = true }: { active?: boolean } = {}) {
       awaitingInput,
       asleep: offline || needsModelPick,
       runningChildren,
+      needsCount: activity.needs.length,
     },
   });
 
@@ -793,6 +799,9 @@ export function CtoPage({ active = true }: { active?: boolean } = {}) {
             name={ctoDisplayName}
             availableModelIds={availableModelIds}
             loadingModels={loadingModels}
+            runtimePin={ctoPin}
+            awaitingToolFamilies={awaitingToolFamilies}
+            onModelsChanged={reloadModels}
             switchingModel={switchingModel}
             waking={welcomeWaking}
             error={error}

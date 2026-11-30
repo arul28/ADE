@@ -22,16 +22,19 @@ import {
 
 /**
  * Which pinned agent tools this machine downloads on its own, at desktop launch
- * and `ade serve`.
+ * and `ade serve`, and again when a sign-in appears later
+ * (`agentToolSignInFetch.ts`).
  *
  * A tool is fetched when it ran here recently (`usage.ts`, so an ADE update
  * keeps it current) or the machine shows signs of using its provider: the
  * provider's own CLI, its login files, or its tokens (`ADE_TOOLS_PREFETCH`
  * narrows this, below). Being in the cache is not a sign. Everything else
  * waits until it runs: a chat, a one-shot task or a terminal
- * (`pinnedToolDownload`), or the person's Download in Settings. A status read
- * or model list never downloads. A machine that only uses Claude no longer
- * downloads Codex, OpenCode, Copilot and Muse.
+ * (`pinnedToolDownload`), or the person's Download in Settings or the model
+ * picker. A status read never downloads by itself: at most it asks for this
+ * check again (`agentToolSignInFetch.ts`), so a sign-in made after launch is
+ * seen. A machine that only uses Claude no longer downloads Codex, OpenCode,
+ * Copilot and Muse.
  *
  * Cheap on purpose: file and env checks and a PATH walk, never a spawn, so it
  * can run at startup. The user's own CLI on the PATH only counts as a sign of
@@ -181,9 +184,9 @@ const RECENT_TOOL_USE_MS = 30 * 24 * 60 * 60_000;
  *     file says nothing about which agent the lane runs.
  *   - `off`: nothing at launch; everything downloads on its first use.
  */
-type PrefetchPolicy = "signals" | "used" | "off";
+export type PrefetchPolicy = "signals" | "used" | "off";
 
-function prefetchPolicy(env: NodeJS.ProcessEnv): PrefetchPolicy {
+export function prefetchPolicy(env: NodeJS.ProcessEnv): PrefetchPolicy {
   const raw = env.ADE_TOOLS_PREFETCH?.trim().toLowerCase();
   return raw === "used" || raw === "off" ? raw : "signals";
 }

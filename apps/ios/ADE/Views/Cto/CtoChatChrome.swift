@@ -440,7 +440,11 @@ func ctoStepWords(toolName: String, argsText: String?) -> String? {
   case "gitStatus", "gitListRecentCommits", "gitListBranches": return "Checking git"
   case "getRecentEvents", "getProjectHealthSummary": return "Catching up on the project"
   case "listSubagents": return "Checking helpers"
-  case "Bash", "PowerShell": return "Running a command"
+  case "Bash", "PowerShell":
+    // Claude writes a short plain description for each command ("Count
+    // Linear issues by state"); it says more than "Running a command".
+    let description = (args["description"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+    return !description.isEmpty && description.count <= 80 ? description : "Running a command"
   case "ToolSearch", "loadCtoTools": return "Finding the right tool"
   case "WebSearch", "WebFetch": return "Searching the web"
   case "Task", "Agent": return "Starting a helper"
@@ -782,9 +786,10 @@ struct CtoFreshContextDivider: View {
 
 // MARK: - Working line
 
-/// The live turn: the CTO at work on a soft glow, big enough to move, the
-/// step it is on in plain words, and how long the turn has run. Tap for the
-/// steps.
+/// The live turn, in one small line of text: a dot that breathes, the step
+/// it is on in plain words, and how long the turn has run ("Checking Linear
+/// 3m 10s"). No avatar, no card, no step count. A tap opens the steps so far,
+/// with nothing on the line advertising it (desktop `CtoWorkingLine`).
 struct CtoWorkingLine: View {
   let look: CtoAvatarLook?
   let members: [WorkToolGroupMember]
@@ -792,74 +797,33 @@ struct CtoWorkingLine: View {
   let startedAt: Date?
   var onOpenSteps: (() -> Void)? = nil
 
-  @Environment(\.accessibilityReduceMotion) private var reduceMotion
+  private var step: String { ctoWorkingLineStep(members: members, streamingText: streamingText) }
 
-  private var running: Bool { members.contains { $0.status == .running } }
-  private var doneCount: Int { members.filter { $0.status != .running }.count }
-
-  private var step: String {
-    if let words = ctoLatestStepWords(members) { return words }
-    if streamingText { return "Writing" }
-    return running ? "Working" : "Thinking"
+  /// Thinking before any step or text; working once it acts or writes.
+  private var avatarState: CtoAvatarState {
+    members.isEmpty && !streamingText ? .thinking : .working
   }
 
   var body: some View {
-    let accent = look.ctoAccent
-    let row = HStack(spacing: 12) {
-      ZStack {
-        Circle()
-          .fill(RadialGradient(colors: [accent.opacity(0.34), accent.opacity(0)], center: .center, startRadius: 0, endRadius: 30))
-          .frame(width: 60, height: 60)
-          // A phase animator, not a one-shot state: the row remounts inside a
-          // Button once the first step lands, and the glow must keep breathing.
-          .phaseAnimator(reduceMotion ? [false] : [false, true]) { glow, up in
-            glow
-              .scaleEffect(up ? 1.06 : 0.92)
-              .opacity(up ? 0.85 : 0.45)
-          } animation: { _ in
-            .easeInOut(duration: streamingText ? 0.8 : 1.2)
-          }
-        CtoAvatarView(
-          look: look,
-          state: streamingText && !running ? .thinking : .working,
-          size: 44,
-          motion: .live,
-          blips: false
-        )
-      }
-      .frame(width: 48, height: 48)
-      VStack(alignment: .leading, spacing: 2) {
-        Text(step)
-          .font(.subheadline.weight(.semibold))
-          .foregroundStyle(ADEColor.textPrimary.opacity(0.9))
-          .lineLimit(1)
-          .truncationMode(.tail)
-        HStack(spacing: 6) {
-          // Only the time ticks; the avatar is not redrawn every second.
-          TimelineView(.periodic(from: .now, by: 1)) { context in
-            Text(WorkActivityIndicator.formatElapsedSeconds(Int(context.date.timeIntervalSince(startedAt ?? context.date))))
-              .monospacedDigit()
-          }
-          if doneCount > 0 {
-            Text("·").foregroundStyle(ADEColor.textMuted.opacity(0.6))
-            Text(doneCount == 1 ? "1 step" : "\(doneCount) steps")
-          }
-          if onOpenSteps != nil, !members.isEmpty {
-            Image(systemName: "chevron.right")
-              .font(.system(size: 9, weight: .bold))
-              .foregroundStyle(ADEColor.textMuted.opacity(0.7))
-          }
-        }
-        .font(.caption)
-        .foregroundStyle(ADEColor.textMuted)
+    let row = HStack(spacing: 7) {
+      // The CTO's own avatar at work, shrunk to the smallest size that
+      // still moves (it holds still at 24 pt and under).
+      CtoAvatarView(look: look, state: avatarState, size: 28, motion: .live, blips: false)
+        .frame(width: 28, height: 28)
+      Text(step)
+        .foregroundStyle(ADEColor.textSecondary)
         .lineLimit(1)
+        .truncationMode(.tail)
+      // Only the time ticks; the rest of the line is not redrawn every second.
+      TimelineView(.periodic(from: .now, by: 1)) { context in
+        Text(WorkActivityIndicator.formatElapsedSeconds(Int(context.date.timeIntervalSince(startedAt ?? context.date))))
+          .monospacedDigit()
+          .foregroundStyle(ADEColor.textMuted)
       }
+      .fixedSize()
     }
-    .padding(.vertical, 6)
-    .padding(.leading, 6)
-    .padding(.trailing, 16)
-    .background(accent.opacity(0.07), in: RoundedRectangle(cornerRadius: 18, style: .continuous))
-    .overlay(RoundedRectangle(cornerRadius: 18, style: .continuous).stroke(accent.opacity(0.16), lineWidth: 0.5))
+    .font(.caption)
+    .padding(.vertical, 2)
     .contentShape(Rectangle())
     Group {
       if let onOpenSteps, !members.isEmpty {
@@ -873,17 +837,78 @@ struct CtoWorkingLine: View {
     .frame(maxWidth: .infinity, alignment: .leading)
     .accessibilityElement(children: .combine)
     .accessibilityLabel(step)
-    .accessibilityValue(doneCount == 0 ? "" : (doneCount == 1 ? "1 step done" : "\(doneCount) steps done"))
     .accessibilityIdentifier("Cto.WorkingLine")
   }
 }
 
-/// CTO-thread cards that are plumbing, not news: its quiet context refreshes
-/// and the "approaching plan limit" warning (the composer's usage ring says
-/// the same). Desktop hides the same two.
+/// The working line's words: the newest running step, with the providers'
+/// generic waits ("Running a command") read as "Working".
+func ctoWorkingLineStep(members: [WorkToolGroupMember], streamingText: Bool) -> String {
+  if let words = ctoLatestStepWords(members) { return words == "Running a command" ? "Working" : words }
+  if streamingText { return "Writing" }
+  return members.contains { $0.status == .running } ? "Working" : "Thinking"
+}
+
+/// CTO-thread cards that are plumbing, not news: its quiet context refreshes,
+/// the "approaching plan limit" warning (the composer's usage ring says the
+/// same), its thinking, its task list, the turn details and the routine
+/// warnings, hook and config notices those fold into, and a connection
+/// recovery that worked or is still trying. A recovery that failed stays: the
+/// person acts on it.
 func ctoThreadHidesCard(_ card: WorkEventCardModel) -> Bool {
-  if card.kind == "ctoFresh" { return true }
-  return card.noticeKind == "rate_limit" && (card.body ?? "").hasPrefix("Approaching")
+  switch card.kind {
+  case "ctoFresh", "reasoning", "taskList", "todo", "turnDiagnostics":
+    return true
+  case "codexRecoveryReceipt":
+    return card.tint != .danger
+  case "notice":
+    if card.noticeKind == "rate_limit" { return (card.body ?? "").hasPrefix("Approaching") }
+    return ["warning", "hook", "config"].contains(card.noticeKind?.lowercased() ?? "")
+  default:
+    return false
+  }
+}
+
+/// Rows the CTO thread draws nothing for, so they leave no empty row (and its
+/// spacing) behind: every tool, command, file-change, background-job and
+/// proof row, and the turn-end stats. What stays is the conversation: the
+/// replies and the person's messages, questions and approvals that wait on
+/// the person, real errors, the spawn rows, and the state chips (Scheduled,
+/// Tracking, Done) a tool group or turn end carries. A failed turn keeps its
+/// fold, so what went wrong can still be opened.
+func ctoThreadHidesEntry(_ entry: WorkTimelineEntry, activity: WorkTurnToolActivityIndex) -> Bool {
+  switch entry.payload {
+  case .eventCard(let card):
+    return ctoThreadHidesCard(card)
+  case .toolCard, .commandCard, .fileChangeCard, .changedFiles, .backgroundJob, .backgroundJobRun, .proof:
+    return true
+  case .toolGroup(let group):
+    return ctoChips(for: group.members).isEmpty
+  case .subagent(let row):
+    return row.kind == .backgroundCommand
+  case .turnEndMarker(let marker):
+    return ctoChips(for: activity.completedByTurnId[marker.turnId]?.members ?? []).isEmpty
+  case .turnFold(let model):
+    return model.status != "failed"
+  default:
+    return false
+  }
+}
+
+/// The CTO thread's visible rows, filtered once per thread frame: a cell
+/// reads them on every dequeue, and a CTO thread runs long.
+final class CtoVisibleEntriesCache {
+  private var key: String?
+  private var entries: [WorkTimelineRenderEntry] = []
+
+  /// `key` names one frame of one chat; nil builds every time.
+  func entries(key: String?, build: () -> [WorkTimelineRenderEntry]) -> [WorkTimelineRenderEntry] {
+    if let key, key == self.key { return entries }
+    let built = build()
+    self.key = key
+    entries = built
+    return built
+  }
 }
 
 // MARK: - Waiting on you
@@ -902,14 +927,14 @@ extension EnvironmentValues {
 
 extension View {
   /// Keeps the CTO store's needs fresh while the CTO thread is on screen, and
-  /// reports whether the "Waiting on you" card shows. A no-op off the CTO
-  /// thread (no `ctoStore` in the environment).
+  /// reports whether the "Waiting on you" card shows (`open`: the digest line
+  /// opened it). A no-op off the CTO thread (no `ctoStore` in the environment).
   ///
   /// Reads on appear and on app foreground, when a CTO turn ends, shortly
   /// after chat events settle, and every 60 s while on screen with the app
   /// active (children move without CTO events). Nothing runs while hidden.
-  func ctoNeedsFeed(sessionId: String, turnActive: Bool, eventToken: Int, shown: Binding<Bool>) -> some View {
-    modifier(CtoNeedsFeed(sessionId: sessionId, turnActive: turnActive, eventToken: eventToken, shown: shown))
+  func ctoNeedsFeed(sessionId: String, turnActive: Bool, eventToken: Int, open: Bool, shown: Binding<Bool>) -> some View {
+    modifier(CtoNeedsFeed(sessionId: sessionId, turnActive: turnActive, eventToken: eventToken, open: open, shown: shown))
   }
 }
 
@@ -917,6 +942,7 @@ private struct CtoNeedsFeed: ViewModifier {
   let sessionId: String
   let turnActive: Bool
   let eventToken: Int
+  let open: Bool
   @Binding var shown: Bool
 
   @Environment(\.ctoStore) private var store
@@ -924,9 +950,9 @@ private struct CtoNeedsFeed: ViewModifier {
 
   func body(content: Content) -> some View {
     if let store, let live {
-      content.modifier(CtoNeedsFeedAwake(live: live, store: store, sessionId: sessionId, turnActive: turnActive, eventToken: eventToken, shown: $shown))
+      content.modifier(CtoNeedsFeedAwake(live: live, store: store, sessionId: sessionId, turnActive: turnActive, eventToken: eventToken, open: open, shown: $shown))
     } else if let store {
-      content.modifier(CtoNeedsFeedActive(store: store, asleep: false, sessionId: sessionId, turnActive: turnActive, eventToken: eventToken, shown: $shown))
+      content.modifier(CtoNeedsFeedActive(store: store, asleep: false, sessionId: sessionId, turnActive: turnActive, eventToken: eventToken, open: open, shown: $shown))
     } else {
       content
     }
@@ -940,10 +966,11 @@ private struct CtoNeedsFeedAwake: ViewModifier {
   let sessionId: String
   let turnActive: Bool
   let eventToken: Int
+  let open: Bool
   @Binding var shown: Bool
 
   func body(content: Content) -> some View {
-    content.modifier(CtoNeedsFeedActive(store: store, asleep: live.asleep, sessionId: sessionId, turnActive: turnActive, eventToken: eventToken, shown: $shown))
+    content.modifier(CtoNeedsFeedActive(store: store, asleep: live.asleep, sessionId: sessionId, turnActive: turnActive, eventToken: eventToken, open: open, shown: $shown))
   }
 }
 
@@ -953,6 +980,7 @@ private struct CtoNeedsFeedActive: ViewModifier {
   let sessionId: String
   let turnActive: Bool
   let eventToken: Int
+  let open: Bool
   @Binding var shown: Bool
 
   @Environment(\.scenePhase) private var scenePhase
@@ -965,7 +993,7 @@ private struct CtoNeedsFeedActive: ViewModifier {
       .onAppear { visible = true }
       .onDisappear { visible = false }
       // The card's own condition (`CtoWaitingOnYouSlot`).
-      .onChange(of: !asleep && (!store.needs.isEmpty || store.needsFailed), initial: true) { _, show in
+      .onChange(of: !asleep && (store.needs.isEmpty ? store.needsFailed : open), initial: true) { _, show in
         if shown != show { shown = show }
       }
       // Appear, foreground, then every 60 s while on screen and active.
@@ -993,17 +1021,20 @@ private struct CtoNeedsFeedActive: ViewModifier {
 
 /// The foot of the CTO thread, above the composer: one row per chat the CTO
 /// started that needs the person, with the CTO's line saying what to do. A
-/// row opens that chat. Draws nothing off the CTO thread or with nothing
-/// waiting; `ctoNeedsFeed` keeps it fresh.
+/// row opens that chat. Shows while `open` (the digest line at the top opens
+/// it); a failed read shows on its own, with its retry. Draws nothing off the
+/// CTO thread or with nothing waiting; `ctoNeedsFeed` keeps it fresh.
 struct CtoWaitingOnYouSlot: View {
+  let open: Bool
+
   @Environment(\.ctoStore) private var store
   @Environment(\.ctoLiveModel) private var live
 
   var body: some View {
     if let store, let live {
-      CtoWaitingOnYouAwake(live: live, store: store)
+      CtoWaitingOnYouAwake(live: live, store: store, open: open)
     } else if let store {
-      CtoWaitingOnYouCard(store: store)
+      CtoWaitingOnYouCard(store: store, open: open)
     }
   }
 }
@@ -1012,16 +1043,18 @@ struct CtoWaitingOnYouSlot: View {
 private struct CtoWaitingOnYouAwake: View {
   @ObservedObject var live: CtoLiveModel
   let store: CtoStore
+  let open: Bool
 
   var body: some View {
     if !live.asleep {
-      CtoWaitingOnYouCard(store: store)
+      CtoWaitingOnYouCard(store: store, open: open)
     }
   }
 }
 
 private struct CtoWaitingOnYouCard: View {
   @ObservedObject var store: CtoStore
+  let open: Bool
 
   @Environment(\.ctoLiveModel) private var live
   /// "+N more" opens the rest in place, as on desktop.
@@ -1033,7 +1066,7 @@ private struct CtoWaitingOnYouCard: View {
 
   var body: some View {
     if !store.needs.isEmpty {
-      card
+      if open { card }
     } else if store.needsFailed {
       failedCard
     }
@@ -1165,6 +1198,92 @@ private struct CtoWaitingOnYouCard: View {
     .accessibilityHint("Opens that chat")
   }
 }
+
+// MARK: - Digest
+
+/// The top of the CTO thread: one small line, "1 needs you · 2 working",
+/// from what the phone already holds (the needs `ctoNeedsFeed` reads and the
+/// running children the CTO tab counts). A tap opens the "Waiting on you"
+/// card above the composer. Hidden while both are zero and while the CTO
+/// sleeps; reports whether it shows, so the thread starts below it.
+struct CtoDigestSlot: View {
+  let live: CtoLiveModel
+  let open: Bool
+  let onToggle: () -> Void
+  @Binding var shown: Bool
+
+  @Environment(\.ctoStore) private var store
+
+  var body: some View {
+    if let store {
+      CtoDigestLine(store: store, live: live, open: open, onToggle: onToggle, shown: $shown)
+    }
+  }
+}
+
+private struct CtoDigestLine: View {
+  @ObservedObject var store: CtoStore
+  @ObservedObject var live: CtoLiveModel
+  let open: Bool
+  let onToggle: () -> Void
+  @Binding var shown: Bool
+
+  private var needs: Int { live.asleep ? 0 : store.needs.count }
+  private var working: Int { live.asleep ? 0 : live.runningChildren }
+
+  var body: some View {
+    let needs = needs
+    let working = working
+    // A stack, not a Group: it stays a view with no line in it, so the
+    // `onChange` below still reports the line going away.
+    VStack(spacing: 0) {
+      if needs > 0 || working > 0 {
+        let line = HStack(spacing: 5) {
+          if needs > 0 {
+            Text(needs == 1 ? "1 needs you" : "\(needs) need you")
+              .foregroundStyle(live.look.ctoAccent)
+          }
+          if needs > 0 && working > 0 {
+            Text("·").foregroundStyle(ADEColor.textMuted)
+          }
+          if working > 0 {
+            Text("\(working) working")
+              .foregroundStyle(ADEColor.textSecondary)
+          }
+        }
+        .font(.caption.weight(.medium))
+        .monospacedDigit()
+        .lineLimit(1)
+        .frame(height: ctoDigestLineHeight)
+        .contentShape(Rectangle())
+        let label = [
+          needs > 0 ? "\(needs) \(needs == 1 ? "chat needs" : "chats need") you" : nil,
+          working > 0 ? "\(working) working" : nil,
+        ].compactMap { $0 }.joined(separator: ", ")
+        if needs > 0 {
+          Button {
+            ADEHaptics.light()
+            onToggle()
+          } label: { line }
+            .buttonStyle(.plain)
+            .accessibilityLabel(label)
+            .accessibilityHint(open ? "Hides what is waiting on you" : "Shows what is waiting on you")
+        } else {
+          line
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel(label)
+        }
+      }
+    }
+    .accessibilityIdentifier("Cto.Digest")
+    .onChange(of: needs > 0 || working > 0, initial: true) { _, show in
+      if shown != show { shown = show }
+    }
+  }
+}
+
+/// The digest line's height: the thread's top inset grows by it.
+let ctoDigestLineHeight: CGFloat = 22
 
 // MARK: - Spawn rows
 

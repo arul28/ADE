@@ -1,6 +1,8 @@
 import React from "react";
-import type { CtoAvatarLook } from "../../../shared/types";
+import type { ProviderFamily } from "../../../shared/modelRegistry";
+import type { CtoAvatarLook, OpenProjectBinding } from "../../../shared/types";
 import { ModelPicker } from "../shared/ModelPicker/ModelPicker";
+import { familyToolProvider, ProviderToolGate } from "../shared/ModelPicker/ProviderToolGate";
 import { TechnicalDetailsFold } from "../app/errorSurfaceKit";
 import { CtoAvatar } from "./avatar/CtoAvatar";
 import { CTO_ELIGIBLE_PROVIDERS_COPY, ctoModelSupportsLiveRedirect } from "./useCtoModelOptions";
@@ -15,6 +17,9 @@ export function CtoWelcome({
   name,
   availableModelIds,
   loadingModels,
+  runtimePin = null,
+  awaitingToolFamilies = [],
+  onModelsChanged,
   switchingModel,
   waking,
   error,
@@ -25,6 +30,12 @@ export function CtoWelcome({
   name: string;
   availableModelIds: string[];
   loadingModels: boolean;
+  /** The CTO's home machine: its models, and where an agent downloads. */
+  runtimePin?: OpenProjectBinding | null;
+  /** Signed in there, its agent not downloaded yet (`ctoProvidersAwaitingTool`). */
+  awaitingToolFamilies?: readonly ProviderFamily[];
+  /** An agent landed on the CTO's machine: read its models again. */
+  onModelsChanged?: () => void;
   switchingModel: boolean;
   /** A model was just picked: the avatar wakes before the thread appears. */
   waking: boolean;
@@ -34,15 +45,21 @@ export function CtoWelcome({
 }) {
   const avatarState = waking ? "happy" : switchingModel ? "thinking" : "asleep";
   const noModels = !loadingModels && availableModelIds.length === 0;
+  // A signed-in provider whose agent is still on its way is not "no models".
+  const awaitingLabel = noModels && awaitingToolFamilies.length > 0
+    ? familyToolProvider(awaitingToolFamilies[0]!)?.label ?? null
+    : null;
   const status = waking
     ? "Morning! Let's go."
     : switchingModel
       ? "Waking up…"
       : loadingModels
         ? "Checking sign-ins…"
-        : noModels
-          ? "No models signed in"
-          : "Asleep";
+        : awaitingLabel
+          ? `Waiting for ${awaitingLabel}`
+          : noModels
+            ? "No models signed in"
+            : "Asleep";
   return (
     <div className="ade-cto-welcome" data-testid="cto-model-pick" data-waking={waking ? "true" : undefined}>
       <div className="ade-cto-welcome-inner">
@@ -54,13 +71,28 @@ export function CtoWelcome({
         <p
           key={waking ? "wake" : "sleep"}
           className={`ade-cto-status-word${waking ? " ade-cto-welcome-wake" : ""}`}
-          data-tone={noModels && !waking ? "warn" : undefined}
+          data-tone={noModels && !awaitingLabel && !waking ? "warn" : undefined}
           role="status"
         >
           <span>{status}</span>
         </p>
 
-        {noModels && !waking ? (
+        {!waking && awaitingToolFamilies.length > 0 ? (
+          // The download of each signed-in provider's agent, on the CTO's machine.
+          <div className="mb-3 flex w-full max-w-[360px] flex-col gap-2">
+            {awaitingToolFamilies.map((family) => (
+              <ProviderToolGate
+                key={`${family}:${runtimePin?.key ?? "tab"}`}
+                family={family}
+                runtimePin={runtimePin}
+                variant="card"
+                {...(onModelsChanged ? { onReady: onModelsChanged } : {})}
+              />
+            ))}
+          </div>
+        ) : null}
+
+        {noModels && awaitingLabel && !waking ? null : noModels && !waking ? (
           <button
             type="button"
             className="kit-btn kit-btn-primary"
@@ -83,6 +115,7 @@ export function CtoWelcome({
               value=""
               emptyLabel="Pick a model to wake"
               availableModelIds={availableModelIds}
+              {...(runtimePin ? { runtimePin } : {})}
               filter={ctoModelSupportsLiveRedirect}
               disabled={switchingModel || loadingModels || waking}
               onChange={onPick}

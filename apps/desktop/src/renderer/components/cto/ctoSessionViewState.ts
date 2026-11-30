@@ -19,13 +19,23 @@ export type CtoLiveFacts = {
   asleep: boolean;
   /** Chats the CTO started that are still running. */
   runningChildren: number;
+  /** Chats the CTO started that wait on the person ("Waiting on you" lines). */
+  needsCount?: number;
 };
 
-/** "Idle", "Working…", "Writing…", "Waiting on you", "Asleep", or "Working on 2 things". */
+/**
+ * "Idle", "Working…", "Writing…", "Waiting on you", "Asleep", "Working on 2
+ * things", or the digest "1 needs you · 2 working" while the CTO itself rests.
+ */
 export function ctoStatusPhrase(facts: CtoLiveFacts): string {
   if (facts.asleep) return "Asleep";
   if (facts.awaitingInput) return "Waiting on you";
   if (facts.turnActive) return facts.streamingText ? "Writing…" : "Working…";
+  const needs = facts.needsCount ?? 0;
+  if (needs > 0) {
+    const needsPart = `${needs} ${needs === 1 ? "needs" : "need"} you`;
+    return facts.runningChildren > 0 ? `${needsPart} · ${facts.runningChildren} working` : needsPart;
+  }
   if (facts.runningChildren > 0) {
     return `Working on ${facts.runningChildren} ${facts.runningChildren === 1 ? "thing" : "things"}`;
   }

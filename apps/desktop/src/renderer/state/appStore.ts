@@ -2259,6 +2259,13 @@ export type AppState = {
     includeStatus?: boolean;
     includeSnapshots?: boolean;
     includeConflictStatus?: boolean;
+    /**
+     * The lane set just changed (a lifecycle event, a chat in a lane this
+     * store has never seen). A read already on its way may have started
+     * before that change, so this queues a read of its own instead of
+     * joining it.
+     */
+    fresh?: boolean;
   }) => Promise<void>;
   /**
    * Schedules one coalesced lane read WITH git status when this store's lane
@@ -3993,7 +4000,8 @@ const createAppState: StateCreator<AppState> = (set, get) => {
       // read of its own instead of joining it.
       const activeAccount = activeLaneRefreshAccount;
       const activeSatisfies =
-        activeRequest != null
+        options?.fresh !== true
+        && activeRequest != null
         && activeProjectKey === requestProjectKey
         && activeAccount != null
         && isReadStillOwned(activeProjectKey, activeAccount)

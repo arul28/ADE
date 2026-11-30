@@ -121,6 +121,7 @@ import { useRemoteTargetPersonFixFailure, useRemoteTargetPhase, useSlowLinkActiv
 import { REMOTE_PENDING_SILENCE_CHECK_MS } from "../../../shared/remoteConnectionPhase";
 import { findGridSetForSession } from "../../lib/workGrid";
 import { LaneEmojiGlyph } from "../lanes/LaneEmojiGlyph";
+import { useShowHeldPage } from "../app/projectSidebar/ProjectSidebarSlot";
 import { SmartTooltip } from "../ui/SmartTooltip";
 import { cn } from "../ui/cn";
 import { LaneShareGuestShelfRows, useLaneShareGuestShelfShares } from "../laneShare/guest/LaneShareGuestShelf";
@@ -1288,6 +1289,8 @@ export const SessionListPane = React.memo(function SessionListPane({
    * this list, and a primary lane created before the colour was reserved still
    * stores null.
    */
+  // Held under CTO or History: the page this list belongs to.
+  const showHeldPage = useShowHeldPage();
   const lanes = useMemo(
     () => (lanesProp.some((lane) => lane.laneType === "primary")
       ? lanesProp.map((lane) => (
@@ -4490,6 +4493,9 @@ export const SessionListPane = React.memo(function SessionListPane({
                 "ade-session-list-toolbar-new-chat h-6 w-6 shrink-0 justify-center",
               )}
               onClick={() => {
+                // Held under CTO or History, the draft draws on the Work page,
+                // so Work comes back first.
+                showHeldPage?.();
                 // The board and the Focus grid own the main area, so a draft
                 // opened in place has nowhere to draw. Leave them first.
                 // As ⌘⇧N does: the new prompt box takes the keyboard as soon as

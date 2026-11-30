@@ -902,7 +902,8 @@ export function CommandPalette({
         title: "Create Lane",
         hint: "Create a new development lane",
         group: "Actions",
-        run: () => navigate("/lanes"),
+        // The Lanes page opens its new-lane dialog for this and drops the param.
+        run: () => navigate("/lanes?action=create"),
       },
       {
         id: "action-open-terminal",

@@ -24,6 +24,11 @@ const DOWNLOAD_POLL_MS = 1_000;
 
 export type PinnedToolStatusHandle = {
   status: PinnedProviderToolStatus | null;
+  /**
+   * The first read finished (an answer, a failed read, or a host with no
+   * action). Until then a null `status` means "still asking".
+   */
+  settled: boolean;
   /** The Download/Retry call itself failed (not the download). */
   error: string | null;
   /** A Download/Retry call is in flight. */
@@ -48,6 +53,7 @@ export function usePinnedToolStatus(
   onReadyRef.current = options.onReady;
   const enabled = options.enabled !== false && Boolean(provider);
   const [status, setStatus] = useState<PinnedProviderToolStatus | null>(null);
+  const [settled, setSettled] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [starting, setStarting] = useState(false);
   const watchedDownloadRef = useRef(false);
@@ -71,13 +77,17 @@ export function usePinnedToolStatus(
     setError(null);
     watchedDownloadRef.current = false;
     const read = window.ade?.ai?.pinnedToolStatus;
+    setSettled(!read);
     if (!enabled || !provider || !read) return undefined;
     let cancelled = false;
     void read({ provider }, pinRef.current)
       .then((next) => {
         if (!cancelled) apply(next);
       })
-      .catch(() => undefined);
+      .catch(() => undefined)
+      .finally(() => {
+        if (!cancelled) setSettled(true);
+      });
     return () => {
       cancelled = true;
     };
@@ -111,7 +121,7 @@ export function usePinnedToolStatus(
     }
   }, [apply, provider]);
 
-  return { status, error, starting, download };
+  return { status, settled, error, starting, download };
 }
 
 function capitalized(text: string): string {
