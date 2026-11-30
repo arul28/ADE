@@ -222,6 +222,8 @@ const HISTORY_EVENT_TYPE_LIST = [
   "claude_goal_cleared",
   "codex_goal_updated",
   "codex_goal_cleared",
+  "goal_updated",
+  "goal_cleared",
 ] as const;
 type HistoryEventType = Exclude<typeof HISTORY_EVENT_TYPE_LIST[number], "reasoning">;
 const HISTORY_EVENT_TYPES: ReadonlySet<string> = new Set(HISTORY_EVENT_TYPE_LIST);

@@ -135,7 +135,10 @@ export function resolveCursorSdkPolicy(session: CursorSessionModeInput): CursorS
       chatMode: "agent",
       approvalPolicy: "never",
       fullAuto: true,
-      hardGuards: true,
+      // Full access has no limits (owner's rule): the lane path guard and the
+      // `.ade/secrets` fence apply only below it, so a Full access chat may
+      // read and write outside its lane like any other provider's.
+      hardGuards: false,
       ...strictMcp,
       autoReview: false,
     };

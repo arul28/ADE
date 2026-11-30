@@ -5982,9 +5982,18 @@ export function createUsageTrackingService({
           dailyUsage7d.codex = codexResult.dailyUsage7d;
           cachedDaily7d = dailyUsage7d;
         }
+        // Antigravity's AI credits line (antigravityLiveQuota.ts): replaced by a
+        // poll that ran, kept through a skipped one, dropped on a sign-out.
+        const antigravityPollEntry = resultsByProvider.get("antigravity");
+        const antigravityResult: UsageProviderPollResult | null = antigravityPollEntry && !antigravityPollEntry.skipped
+          ? antigravityPollEntry.result
+          : null;
+        const keepAntigravityMessages = antigravityPollEntry != null && !antigravityResult && !antigravityPollEntry.absent;
         const providerMessages = [
-          ...(lastSnapshot.providerMessages ?? []).filter((message) => message.provider !== "codex"),
+          ...(lastSnapshot.providerMessages ?? []).filter((message) => message.provider !== "codex"
+            && (message.provider !== "antigravity" || keepAntigravityMessages)),
           ...(codexResult.providerMessages ?? []),
+          ...(antigravityResult?.providerMessages ?? []),
         ];
         let spendControlReached = codexResult.spendControlReached;
         if (typeof spendControlReached !== "boolean" && (codexPollEntry?.skipped || codexResult.windows.length === 0)) {

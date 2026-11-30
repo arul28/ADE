@@ -20,6 +20,7 @@ import { listModelDescriptorsForProvider, providerTierIsPreview } from "../../..
 import { ACP_PROVIDER_METADATA } from "../../../../shared/acpProviderMetadata";
 import { SubsectionTitle } from "./providerUi";
 import { AntigravitySignIn } from "./bodies/AntigravitySignIn";
+import { QwenBody } from "./bodies/QwenBody";
 import { SettingsAgentCliSignIn } from "./CliSignInSheet";
 import { isAgentCliLoginProvider } from "../../../../shared/types/agentCliLogin";
 import type {
@@ -375,9 +376,11 @@ function DevinBody() {
   );
 }
 
-const ACP_EXTRA_BODIES: Partial<Record<AcpSettingsProviderId, () => React.JSX.Element>> = {
+const ACP_EXTRA_BODIES: Partial<Record<AcpSettingsProviderId, (props: { ctx: ProvidersViewContext }) => React.JSX.Element>> = {
   kimi: KimiBody,
   devin: DevinBody,
+  // The subscription sign-in, which only Qwen's own `/auth` menu runs.
+  qwen: QwenBody,
 };
 
 function buildAcpDescriptor(spec: AcpProviderSpec): ProviderDescriptor {

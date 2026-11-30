@@ -436,8 +436,9 @@ With `mcp` on, the worker adds `createMcpExtension()`,
   (`agent_chat.cursor_permission_hook_abandoned`).
 - **Fork is a replay** (no SDK fork); `providerForkReplaysTranscript` marks it
   and cross-machine fork excludes it.
-- **Sending during a turn:** inline via `Run.steer`, local only (Cursor Cloud
-  refuses steers; `cursorSessionRunsInCloud`). Interrupt stops, settles and
+- **Sending during a turn:** inline via `Run.steer`, local or Cursor Cloud
+  (SDK 1.5.2 `steerRun` by the run's id; an account without cloud steering
+  refuses and the message is staged with a notice). Interrupt stops, settles and
   sends the message as the next turn ("Interrupt & continue"). Refused steers
   never throw (`tryCursorInlineSteer`): the row moves to queued or is sent as
   its own turn.
@@ -490,6 +491,37 @@ switch keeps the user's level.
   edit | full-auto`, what `daex --permission-mode` and saved sessions speak).
   There `edit` is the cautious tier (Droid `auto-low`). Do not "fix" it; the
   ceiling (`clampGenericPermissionMode`) reads `edit` as `auto-edit`.
+
+### Full access has no limits
+
+The owner's rule: Full access (`full-auto`) means no sandbox, no approval
+prompts and no DAEX guard that refuses an action, for every provider, in chat
+and in its terminal. Lower levels keep their limits. The level is read on the
+lane's machine from the session's own fields (no new IPC); a pin still routes
+every call.
+
+| Provider | Chat at Full access | Terminal at Full access |
+|---|---|---|
+| Claude | `bypassPermissions` + `allowDangerouslySkipPermissions`; flag setting `sandbox.enabled: false` | `--dangerously-skip-permissions`; `--settings` with `sandbox.enabled: false` |
+| Codex | `approvalPolicy: never`, `danger-full-access` (thread and turn) | `--dangerously-bypass-approvals-and-sandbox` |
+| Cursor | approval `never`, no lane path guard or `.ade/secrets` fence (`hardGuards: false`) | `--force --sandbox disabled --approve-mcps` |
+| Droid | `autonomyLevel: high`; DAEX allows each request Droid still raises, once (not plan or mission reviews) | `--auto high` through `--settings` |
+| OpenCode | `ade-full-auto` = `* allow`, no lane guard | same agent and session rules |
+| Pi | every tool, MCP allowed, nothing gated | `--tools read,bash,edit,write,grep,find,ls` |
+| Muse | `allowAll` on a host started with `--disable-sandbox` | `--approval-mode never --disable-sandbox` |
+| Qwen | `mode` = `yolo`, `--sandbox false`; DAEX allows any request | `--approval-mode yolo --sandbox false` |
+| Kimi | `--yolo`; DAEX allows any request | `--yolo` |
+| Grok | `--permission-mode bypassPermissions --sandbox off`; DAEX allows any request | same flags |
+| Copilot | `allow-all`; DAEX approves every request but an organization-required one | `--allow-all` (tools, paths, URLs) |
+| Devin | `bypass` mode; DAEX allows any request | `--permission-mode dangerous` |
+| Antigravity | DAEX allows every request (`default` mode underneath) | `--dangerously-skip-permissions` |
+
+What still holds at Full access: an organization's managed policy (Claude
+managed settings, Copilot `managedApprovalRequired`, Devin or Grok
+requirements); Claude's refusal to bypass as root until the person allows it
+for the machine (`claudeRootFullAccess.ts`); vendor sign-in, consent and
+first-run questions, which DAEX never answers; secrets are not logged. Droid's
+terminal has no switch past `--auto high`, so its own denylist still asks there.
 
 ### Permission ceiling for agents and spawned chats
 

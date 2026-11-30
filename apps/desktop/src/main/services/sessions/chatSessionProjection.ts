@@ -8,6 +8,7 @@ import type {
   TerminalSessionSummary,
 } from "../../../shared/types";
 import { isTrackedAgentCliToolType } from "../../../shared/types/sessions";
+import { chatGoalFromSnapshot } from "../../../shared/chatGoals";
 import { sanitizeResumeTargetId } from "../../utils/terminalSessionSignals";
 import { getErrorMessage } from "../shared/utils";
 import { activeRemoteWork } from "../../../shared/chatRemoteWork";
@@ -123,16 +124,11 @@ export function fallbackUnprojectedChatSession(
   };
 }
 
-/** A goal still in play (not reached, cleared, or cancelled), or null. */
+/** A goal still in play (not reached, cleared, or cancelled), or null. Every provider's record (`chatGoalFromSnapshot`). */
 export function projectActiveGoal(chat: AgentChatSessionSummary): SessionActiveGoal | null {
-  const codex = chat.codexGoal;
-  const codexObjective = codex?.objective?.trim();
-  if (codexObjective && codex?.status !== "complete" && codex?.status !== "cancelled") {
-    return { provider: "codex", objective: codexObjective, status: codex?.status ?? "active" };
-  }
-  const claude = chat.claudeGoal?.condition?.trim();
-  if (claude) return { provider: "claude", objective: claude, status: "active" };
-  return null;
+  const goal = chatGoalFromSnapshot(chat);
+  if (!goal || goal.status === "reached") return null;
+  return { provider: chat.provider, objective: goal.objective, status: goal.status };
 }
 
 /**

@@ -111,7 +111,8 @@ const rule = (action: OpenCodePermissionAction, effect: PermissionEffect, resour
 });
 
 /**
- * Rules that keep a chat inside the lane ADE gave it, in every mode.
+ * Rules that keep a chat inside the lane ADE gave it, in every mode but Full
+ * access (owner's rule: Full access has no DAEX limits).
  *
  * OpenCode 2.0.27 added Code Mode tools that create, list and remove git
  * worktrees and move a session to another directory. ADE owns worktrees (they
@@ -139,8 +140,11 @@ export const OPENCODE_LANE_GUARD_RULES: readonly OpenCodePermissionRule[] = [
  * `* allow` cannot re-open it). OpenCode evaluates the last match, after its own
  * base policy (`* allow`, then asks for external directories and `.env` reads)
  * and its managed-directory allows, so these rules only state what ADE changes.
+ * Full access is `* allow` alone: no lane guard, so worktree and session-move
+ * tools work there as they do in the user's own OpenCode.
  */
 export function buildOpenCodePermissions(mode: PermissionMode | "helper"): OpenCodePermissionRule[] {
+  if (mode === "full-auto") return buildOpenCodeModeRules(mode);
   return [...buildOpenCodeModeRules(mode), ...OPENCODE_LANE_GUARD_RULES];
 }
 

@@ -1627,15 +1627,26 @@ func workCopilotContextTier(_ raw: String?) -> String {
 }
 
 /// Copilot's Auto routing profiles, in the order the effort slot lists them.
-/// Copilot retired Efficiency; the brain moves a saved one to `balance`.
+/// The phone sends `balance` for Fusion Standard, which every brain accepts;
+/// a newer brain stores and reports it as `standard`. Fusion High and Max
+/// depend on the Copilot plan and are picked on the desktop, where the
+/// account's tiers are known.
 let workCopilotAutoTiers = ["balance", "intelligence"]
 
 func workCopilotAutoTierLabel(_ tier: String) -> String {
   switch tier {
-  case "efficiency", "balance": return "Standard"
+  case "efficiency", "balance", "standard": return "Standard"
+  case "high", "hydrafusion": return "High"
+  case "max", "hydrafusion-max": return "Max"
   case "intelligence": return "Intelligence"
   default: return tier.capitalized
   }
+}
+
+/// Whether a stored profile is this pill's: `standard` and `balance` are one tier.
+func workCopilotAutoTierMatches(_ stored: String?, _ tier: String) -> Bool {
+  guard let stored else { return false }
+  return workCopilotAutoTierLabel(stored) == workCopilotAutoTierLabel(tier)
 }
 
 /// Copilot's Auto model. The catalog id is `github-copilot/auto` (or bare `auto`).

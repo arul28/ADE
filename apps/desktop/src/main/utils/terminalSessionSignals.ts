@@ -183,6 +183,7 @@ function toolFromCommand(raw: string): TerminalToolType | null {
   if (/^grok(?:\s|$)/.test(normalized)) return "grok";
   if (/^copilot(?:\s|$)/.test(normalized)) return "copilot";
   if (/^pi(?:\s|$)/.test(normalized)) return "pi";
+  if (/^devin(?:\s|$)/.test(normalized)) return "devin";
   if (/^agy(?:\s|$)/.test(normalized)) return "antigravity";
   // Muse usually runs as ADE's pinned binary, so its first word is a path.
   const firstWord = normalized.match(/^(?:"[^"]*"|'[^']*'|\S+)/)?.[0] ?? "";
@@ -202,6 +203,7 @@ export function providerFromTool(toolType: TerminalToolType | null | undefined):
   if (toolType === "kimi" || toolType === "kimi-chat") return "kimi";
   if (toolType === "grok" || toolType === "grok-chat") return "grok";
   if (toolType === "copilot" || toolType === "copilot-chat") return "copilot";
+  if (toolType === "devin" || toolType === "devin-chat") return "devin";
   if (toolType === "antigravity" || toolType === "antigravity-chat") return "antigravity";
   return null;
 }
@@ -591,6 +593,28 @@ function parseProviderResumeTarget(provider: TerminalResumeProvider, command: st
       }
     }
     return parts.some((part, index) => index > 0 && (part === "-c" || part === "--continue")) ? null : undefined;
+  }
+
+  if (provider === "devin") {
+    let parts: string[];
+    try {
+      parts = parseCommandLine(command);
+    } catch {
+      return undefined;
+    }
+    if (!isProviderBinaryCommand(parts[0], "devin")) return undefined;
+    // `--resume <id>` / `-r <id>` names one session; `--continue` / `-c` is
+    // the latest one here. Nothing after `--` is a flag (the first message).
+    const separator = parts.indexOf("--");
+    const flags = separator > 0 ? parts.slice(1, separator) : parts.slice(1);
+    const resumeIndex = flags.findIndex((part) => part === "--resume" || part === "-r" || part.startsWith("--resume="));
+    if (resumeIndex >= 0) {
+      const selector = flags[resumeIndex]!;
+      const raw = selector.startsWith("--resume=") ? selector.slice("--resume=".length) : flags[resumeIndex + 1];
+      if (!raw || raw.startsWith("-")) return null;
+      return sanitizeResumeTargetId(raw) ?? undefined;
+    }
+    return flags.some((part) => part === "-c" || part === "--continue") ? null : undefined;
   }
 
   if (provider === "kimi") {

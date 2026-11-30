@@ -13,7 +13,7 @@ export type CopilotSdkEventMapperState = {
    * for a `read_powershell` / `read_bash` call of a background shell, whose
    * output goes to that shell's command row.
    */
-  toolNames: Map<string, { name: string; args: unknown; mcp?: { server: string; tool: string }; command?: string; turnId?: string; shellRead?: string }>;
+  toolNames: Map<string, { name: string; args: unknown; mcp?: { server: string; tool: string; resourceUri?: string }; command?: string; turnId?: string; shellRead?: string }>;
   /**
    * Shell calls Copilot moved to the background, by Copilot's shell id: the
    * command row (its call id) that a later read of the shell updates.
@@ -52,6 +52,14 @@ export type CopilotSdkEventMapperState = {
   heldRateLimitError: Extract<AgentChatEvent, { type: "error" }> | null;
   /** MCP servers whose failure this chat already showed. Kept across turns. */
   failedMcpServers: Set<string>;
+  /**
+   * Copilot moved the turn to Auto after a rate limit (`rate_limit_auto_switch`
+   * or Auto-mode recovery's `auto_mode_recovery`) and the model Auto picks is
+   * still to come: the next `session.auto_mode_resolved` names it.
+   */
+  autoSwitchPending: { cause: string; from: string | null } | null;
+  /** The models and passes of the current Copilot Fusion turn, from `assistant.usage` `fusion`. */
+  fusionUsage: { models: Set<string>; phases: string[] } | null;
 };
 export function createCopilotSdkEventMapperState(): CopilotSdkEventMapperState {
   return {
@@ -75,6 +83,8 @@ export function createCopilotSdkEventMapperState(): CopilotSdkEventMapperState {
     turnError: null,
     heldRateLimitError: null,
     failedMcpServers: new Set(),
+    autoSwitchPending: null,
+    fusionUsage: null,
   };
 }
 
@@ -161,8 +171,72 @@ function fileEditDiff(detailed: string | null, filePath: string, editCount: numb
  * Auto). `cause` is Copilot's reason for a switch it made itself; without one,
  * the likely reason is the plan.
  */
+/** `session.model_change` causes where Copilot left the picked model for Auto after a rate limit. */
+const COPILOT_AUTO_SWITCH_CAUSES = new Set(["rate_limit_auto_switch", "auto_mode_recovery"]);
+
+/** Copilot's virtual Auto model ids; Fusion reports itself as `auto` too. */
+function isCopilotAutoModel(model: string | null): boolean {
+  return model === "auto" || model === "fusion";
+}
+
+/**
+ * The row for a turn Copilot moved to Auto after a rate limit. Auto-mode
+ * recovery continues the same turn (nothing resent); the older switch moves the
+ * chat's next messages. Shown once per switch, outside the turn fold.
+ */
+function autoSwitchNotice(state: CopilotSdkEventMapperState, served: string | null, cause: string, from: string | null, turnId: string): AgentChatEvent[] {
+  if (served) {
+    state.servedModel = served;
+    state.mismatchModels.add(served);
+  }
+  const to = served && !isCopilotAutoModel(served) ? `${served} (Auto)` : "Auto";
+  const why = from ? `after ${from} hit a rate limit` : "after a rate limit";
+  const message = cause === "auto_mode_recovery"
+    ? `Copilot switched to ${to} ${why}; this turn continues there.`
+    : `Copilot switched to ${to} ${why}.`;
+  return [{ type: "system_notice", noticeKind: "info", status: "model_switched", message, turnId }];
+}
+
+/**
+ * The passes a Copilot Fusion turn ran, said once when it completes: High
+ * and Max run a first answer, then review and repair, and each pass is a
+ * model request that counts toward the person's Copilot usage. A one-pass
+ * turn (Standard's usual) says nothing.
+ */
+function fusionCompletedNotice(state: CopilotSdkEventMapperState, data: Record<string, unknown>, turnId: string): AgentChatEvent[] {
+  const usage = state.fusionUsage;
+  state.fusionUsage = null;
+  const phaseCount = number(data.phaseCount) ?? usage?.phases.length ?? 0;
+  const requestCount = number(data.requestCount);
+  if (phaseCount <= 1) return [];
+  const models = usage?.models.size ? [...usage.models] : [text(data.finalSourceModel)].filter((model): model is string => Boolean(model));
+  const phases = usage?.phases.length ? ` (${[...new Set(usage.phases)].join(", ")})` : "";
+  const requests = requestCount != null && requestCount > phaseCount ? `, ${requestCount} model requests` : "";
+  const on = models.length ? ` on ${models.join(", ")}` : "";
+  return [{
+    type: "system_notice",
+    noticeKind: "info",
+    message: `Copilot Fusion ran ${phaseCount} passes${phases}${requests}${on}. Each one counts toward your Copilot usage.`,
+    turnId,
+  }];
+}
+
 function servedModelNotice(state: CopilotSdkEventMapperState, served: string | null, turnId: string, cause?: string | null): AgentChatEvent[] {
   if (!served) return [];
+  if (cause && COPILOT_AUTO_SWITCH_CAUSES.has(cause)) {
+    const from = state.requestedModel && !isCopilotAutoModel(state.requestedModel) ? state.requestedModel : null;
+    // Auto names its model in the `session.auto_mode_resolved` that follows.
+    if (isCopilotAutoModel(served)) {
+      state.autoSwitchPending = { cause, from };
+      return [];
+    }
+    return autoSwitchNotice(state, served, cause, from, turnId);
+  }
+  if (state.autoSwitchPending) {
+    const { cause: pendingCause, from } = state.autoSwitchPending;
+    state.autoSwitchPending = null;
+    return autoSwitchNotice(state, served, pendingCause, from, turnId);
+  }
   state.servedModel = served;
   if (state.askedAuto || !state.requestedModel || state.requestedModel === served || state.mismatchModels.has(served)) return [];
   state.mismatchModels.add(served);
@@ -198,6 +272,8 @@ const ROOT_ONLY_EVENTS = new Set([
   "assistant.reasoning",
   "session.model_change",
   "session.auto_mode_resolved",
+  "session.fusion_completed",
+  "auto_mode_recovery.outcome",
   "session.usage_info",
   "session.error",
   "session.info",
@@ -473,8 +549,12 @@ export function mapCopilotSdkEvent(event: unknown, args: { turnId: string; state
         }
       }
       const shown = server && tool ? `${server}:${tool}` : COPILOT_TOOL_ALIASES[name] ?? name;
-      state.toolNames.set(id, { name: shown, args: data.arguments ?? {}, ...(server && tool ? { mcp: { server, tool } } : {}) });
-      return [{ type: "tool_call", tool: shown, args: data.arguments ?? {}, itemId: id, turnId, ...(server && tool ? { mcp: { server, tool } } : {}) }];
+      // An MCP App tool names its page here (`toolDescription._meta.ui.resourceUri`,
+      // present when the session's `mcp.enableApps` opt-in was accepted).
+      const resourceUri = text(record(record(record(data.toolDescription)?._meta)?.ui)?.resourceUri);
+      const mcp = server && tool ? { server, tool, ...(resourceUri ? { resourceUri } : {}) } : null;
+      state.toolNames.set(id, { name: shown, args: data.arguments ?? {}, ...(mcp ? { mcp } : {}) });
+      return [{ type: "tool_call", tool: shown, args: data.arguments ?? {}, itemId: id, turnId, ...(mcp ? { mcp } : {}) }];
     }
     case "tool.execution_complete": {
       const id = text(data.toolCallId);
@@ -539,7 +619,27 @@ export function mapCopilotSdkEvent(event: unknown, args: { turnId: string; state
         state.contextTokens = number(usage.inputTokens) ?? state.contextTokens;
         state.servedModel = text(usage.model) ?? state.servedModel;
       }
+      // A Copilot Fusion pass (`fusion` names its phase): which models ran which passes.
+      const fusion = record(usage.fusion);
+      if (fusion && !subagentId) {
+        const fusionUsage = state.fusionUsage ?? { models: new Set<string>(), phases: [] };
+        const model = text(usage.model);
+        if (model) fusionUsage.models.add(model);
+        const phase = text(fusion.phaseKind);
+        if (phase) fusionUsage.phases.push(phase.replace(/_/g, " "));
+        state.fusionUsage = fusionUsage;
+      }
       return [];
+    }
+    case "session.fusion_completed": {
+      return fusionCompletedNotice(state, data, turnId);
+    }
+    case "auto_mode_recovery.outcome": {
+      // Recovery ended without Auto naming a model: still say the turn moved.
+      const pending = state.autoSwitchPending;
+      if (!pending) return [];
+      state.autoSwitchPending = null;
+      return data.autoModeRecoveryAdmitted === true ? autoSwitchNotice(state, null, pending.cause, pending.from, turnId) : [];
     }
     case "session.usage_info": {
       const current = number(data.currentTokens);

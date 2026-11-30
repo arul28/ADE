@@ -214,11 +214,9 @@ describe("OpenCode lane guard", () => {
   const agents = buildOpenCodeConfig({ projectConfig: {} as never }).agents as Record<string, { permissions: OpenCodePermissionRule[] }>;
 
   it.each([
-    ["full-auto session", openCodeSessionRulesFor("full-auto")],
     ["edit session", openCodeSessionRulesFor("edit")],
     ["plan session", openCodeSessionRulesFor("plan")],
     ["config-toml session", openCodeSessionRulesFor("config-toml")],
-    ["ade-full-auto agent", agents["ade-full-auto"]!.permissions],
     ["ade-edit agent", agents["ade-edit"]!.permissions],
     ["ade-helper agent", agents["ade-helper"]!.permissions],
   ])("keeps a %s out of OpenCode's worktree tools and off its own lane", (_label, rules) => {
@@ -227,6 +225,16 @@ describe("OpenCode lane guard", () => {
     expect(decide(rules, "opencode_session_move", "*")).toBe("deny");
     // `worktree_remove` asks for `edit` on the worktree, relative to the session directory.
     expect(decide(rules, "edit", ".")).toBe("deny");
+  });
+
+  // Full access has no limits (owner's rule), so no lane guard either.
+  it.each([
+    ["full-auto session", openCodeSessionRulesFor("full-auto")],
+    ["ade-full-auto agent", agents["ade-full-auto"]!.permissions],
+  ])("lets a %s use every tool, worktree tools and its own lane included", (_label, rules) => {
+    expect(decide(rules, "opencode_worktree_create", "*")).toBe("allow");
+    expect(decide(rules, "opencode_session_move", "*")).toBe("allow");
+    expect(decide(rules, "edit", ".")).toBe("allow");
   });
 
   it("leaves file edits to the mode", () => {

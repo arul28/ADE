@@ -905,6 +905,29 @@ export function createAgentChatNamespace(infra: AdapterInfra): AdeNamespace<"age
         },
       );
     },
+    // The host's sync commands (`chat.setGoal` ... `chat.clearGoal`).
+    goal: {
+      set: async (args: unknown, pin?: RuntimePinArg) => {
+        guardPin("goal.set", pin);
+        return await callRequiredMutation("chat.setGoal", args);
+      },
+      edit: async (args: unknown, pin?: RuntimePinArg) => {
+        guardPin("goal.edit", pin);
+        return await callRequiredMutation("chat.editGoal", args);
+      },
+      pause: async (args: unknown, pin?: RuntimePinArg) => {
+        guardPin("goal.pause", pin);
+        return await callRequiredMutation("chat.pauseGoal", args);
+      },
+      resume: async (args: unknown, pin?: RuntimePinArg) => {
+        guardPin("goal.resume", pin);
+        return await callRequiredMutation("chat.resumeGoal", args);
+      },
+      clear: async (args: unknown, pin?: RuntimePinArg) => {
+        guardPin("goal.clear", pin);
+        return await callRequiredMutation("chat.clearGoal", args);
+      },
+    },
     codex: {
       getGoal: async (args: unknown, pin?: RuntimePinArg) => {
         guardPin("codex.getGoal", pin);

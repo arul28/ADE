@@ -682,10 +682,12 @@ struct WorkActiveSendCapability: Equatable {
 
   /// The provider's modes, minus `.inline` where this session or host cannot
   /// take it:
-  /// - A Cursor run in cloud: `Run.steer()` is a local-run API, and a cloud
-  ///   run refuses every call. The desktop pane withholds the same handler.
   /// - OpenCode on a host without the `openCodeInboxSteer` feature: an older
   ///   host only queues, and an inline send would fail.
+  ///
+  /// A Cursor run in cloud keeps `.inline` (SDK 1.5.2 steers cloud runs; an
+  /// account without it, or an older brain, stages the message and says so),
+  /// matching the desktop pane. `runsInCloud` stays for callers that pass it.
   static func forSession(
     provider: String,
     runsInCloud: Bool,
@@ -693,8 +695,7 @@ struct WorkActiveSendCapability: Equatable {
   ) -> WorkActiveSendCapability {
     let capability = forProvider(provider)
     let family = providerFamilyKey(provider)
-    let withholdInline = (runsInCloud && family == "cursor")
-      || (!hostSupportsOpenCodeSteer && family == "opencode")
+    let withholdInline = !hostSupportsOpenCodeSteer && family == "opencode"
     guard withholdInline, capability.modes.contains(.inline) else { return capability }
     return WorkActiveSendCapability(
       modes: capability.modes.filter { $0 != .inline },
@@ -757,6 +758,10 @@ struct WorkActiveSendCapability: Equatable {
     // message as the next one, so it continues the way Cursor's does.
     case "kimi":
       return WorkActiveSendCapability(modes: [.queue, .interrupt], agentLabel: "Kimi", interruptContinues: true)
+    // Desktop's table gives Grok (`_x.ai/interject`) and Devin (mid-turn
+    // prompts) a partial inline mode. iOS keeps them queue-only: a brain from
+    // before that change rejects an inline send for them, and no host feature
+    // flag tells the phone which brain it has yet.
     case "grok":
       return WorkActiveSendCapability(modes: [.queue], agentLabel: "Grok", interruptContinues: false)
     default:

@@ -57,6 +57,12 @@ export type PiSdkSessionTarget = {
 
 export type PiSdkWorkerInit = PiSdkPackageLocation & {
   compaction?: ProviderCompactionSettings;
+  /**
+   * Pi's `cacheWarming` for this chat, from the machine's Pi setting
+   * (Settings › Providers › Pi). Absent: the worker's old rule applies
+   * (`keepPiCacheWarmingDuringRuns`).
+   */
+  cacheWarming?: "off" | "streaming" | "idle";
   protocolVersion: typeof PI_SDK_PROTOCOL_VERSION;
   cwd: string;
   /** Passed to Pi as PI_CODING_AGENT_DIR. */

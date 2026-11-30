@@ -9,7 +9,7 @@ import { decodeOpenCodeRegistryId, getModelById, resolveOpenCodeFastEffortSelect
 import { commandArrayToLine, parseCommandLine } from "../../../shared/shell";
 import type { Logger } from "../logging/logger";
 import { buildCodingAgentSystemPrompt } from "../ai/tools/systemPrompt";
-import { adePromptAgentSkillRoots } from "../skills/agentSkillRuntimeService";
+import { adePromptAgentSkillRoots, existingAgentSkillRoots } from "../skills/agentSkillRuntimeService";
 import {
   adeOpenCodeMode,
   buildOpenCodeConfig,
@@ -290,6 +290,9 @@ export async function attachOpenCodeTerminal(args: {
     config: buildOpenCodeConfig({
       projectConfig: args.projectConfig,
       discoveredLocalModels: lastOpenCodeDiscoveredLocalModels(),
+      // OpenCode's own `skills` key, as a lane chat's config has it: a server
+      // a terminal starts first still loads DAEX's skills natively.
+      agentSkillRoots: existingAgentSkillRoots(args.env),
     }),
     // A running server keeps the chats' config; this one only seeds a new server.
     configMode: "if-starting",

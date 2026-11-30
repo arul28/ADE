@@ -268,7 +268,7 @@ export type ThreadOpenOptions = {
    * | kimi     | best-effort | servers in Kimi's own mcp.json                 |
    * | antigravity | best-effort | its mcp_config.json (stdio servers only)    |
    * | pi       | unsupported | n/a — no MCP surface at all                    |
-   * | qwen, grok, devin | unsupported | n/a — DAEX hands them no MCP servers yet |
+   * | qwen, grok, devin | best-effort | servers in the agent's own MCP config; Devin Cloud gets none |
    *
    * That table is a summary of DAEX's own `CALLER_MCP_SUPPORT` table in
    * `apps/desktop/src/shared/callerMcpServers.ts` (a view of each provider

@@ -2,6 +2,8 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import type { OpenCodeCloudReadiness } from "../../../shared/types/config";
+import { claudeConfigHome } from "../shared/providerConfigHomes";
+import { claudeAccountCandidatePaths } from "../usage/providerAccountIdentity";
 
 /**
  * Whether this machine has the login an OpenCode cloud sign-in points at.
@@ -91,9 +93,36 @@ function awsProfileReadiness(profile: string | undefined): OpenCodeCloudReadines
   };
 }
 
+/**
+ * OpenCode's Claude Agent runs Claude Code with this machine's own Claude
+ * login: a key or token in the environment, the credentials file `claude auth
+ * login` writes (Linux, Windows), or, on macOS where the token is in the
+ * Keychain, the signed-in account Claude records in `.claude.json`.
+ */
+function claudeLoginReadiness(): OpenCodeCloudReadiness {
+  if (process.env.ANTHROPIC_API_KEY?.trim() || process.env.CLAUDE_CODE_OAUTH_TOKEN?.trim()) {
+    return { state: "ready", detail: "Using the Claude key in this computer's environment." };
+  }
+  if (fileExists(path.join(claudeConfigHome(), ".credentials.json"))) {
+    return { state: "ready", detail: "Signed in with claude auth login on this computer." };
+  }
+  for (const candidate of claudeAccountCandidatePaths()) {
+    const text = readFileOrNull(candidate);
+    if (text && /"oauthAccount"\s*:\s*\{/.test(text)) {
+      return { state: "ready", detail: "Signed in with claude auth login on this computer." };
+    }
+  }
+  return {
+    state: "needs_login",
+    detail: "Claude Code is not signed in on this computer.",
+    command: "claude auth login",
+  };
+}
+
 /** Readiness for one cloud sign-in, by OpenCode method id and the answers it was saved with. */
 export function openCodeCloudReadiness(methodId: string, details: Record<string, string>): OpenCodeCloudReadiness {
   if (methodId === "google-adc") return googleAdcReadiness();
   if (methodId === "aws-profile") return awsProfileReadiness(details.profile);
+  if (methodId === "claude-login") return claudeLoginReadiness();
   return { state: "unknown" };
 }

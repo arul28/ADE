@@ -1,5 +1,6 @@
 import type { AgentChatEventEnvelope, AgentChatSession, AgentChatSessionSummary } from "../../shared/types";
 import { isClaudePluginUiOnlyMetaEvent } from "../../shared/claudePluginUi";
+import { isCopilotShellAuthOnlyMetaEvent } from "../../shared/copilotShellAuth";
 import { isThreadCommentsOnlyMetaEvent } from "../../shared/threadComments";
 import { isPrWatchChangedOnlyMetaEvent } from "../../shared/prWatch";
 import { invalidateAgentChatSessionListCache } from "./agentChatSessionListCache";
@@ -101,6 +102,7 @@ export function getChatSessionLocalTouchTimestampForEvent(
       // which still refetches (`shouldRefreshSessionListForChatEvent`).
       return isThreadCommentsOnlyMetaEvent(envelope.event)
         || isClaudePluginUiOnlyMetaEvent(envelope.event)
+        || isCopilotShellAuthOnlyMetaEvent(envelope.event)
         || isPrWatchChangedOnlyMetaEvent(envelope.event)
         ? null
         : envelope.timestamp;

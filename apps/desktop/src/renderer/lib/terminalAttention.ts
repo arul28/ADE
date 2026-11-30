@@ -147,6 +147,8 @@ export type SessionCanonicalUiInput = {
   activePrWatch?: TerminalSessionSummary["activePrWatch"];
   /** Live-turn open work (host fold); see `sessionTurnStallMs`. */
   turnOpenWorkCount?: number;
+  /** A tracked CLI waits on its sign-in (`TerminalSessionSummary.signInNeeded`). */
+  signInNeeded?: TerminalSessionSummary["signInNeeded"];
   nowMs?: number;
 };
 
@@ -178,6 +180,7 @@ export function canonicalInputFromSummary(session: TerminalSessionSummary): Sess
     backgroundWork: backgroundWorkFromSummary(session),
     activePrWatch: session.activePrWatch,
     turnOpenWorkCount: session.turnOpenWorkCount,
+    signInNeeded: session.signInNeeded ?? null,
   };
 }
 
@@ -287,6 +290,10 @@ export function sessionStatusDisplay(
     && !presentation.activityDetail
   ) {
     return { label: "Running", tone: "neutral", glyph: null, showsElapsed: false, prominent: false };
+  }
+  // The hand a CLI's sign-in raised names what it waits on.
+  if (presentation?.glyph === "needs-you" && session.signInNeeded) {
+    return { ...presentation, label: "Sign in needed" };
   }
   return presentation;
 }

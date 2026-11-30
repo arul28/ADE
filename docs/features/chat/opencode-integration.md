@@ -39,10 +39,19 @@ path.
   OpenCode reports is the shell's, so DAEX's tree kill still works, and the
   helper exits with the server.
 - **`claude-agent`** (2.2.3, Claude Code's login and models through OpenCode)
-  is not offered: its `external` method `claude-login` is not a DAEX cloud
-  login, so it is left out of sign-ins and of the provider list.
+  is offered as a cloud login: its `external` method `claude-login` uses the
+  machine's own `claude auth login`, and `openCodeCloudReadiness.ts` checks
+  that login on each machine (a key or token in the env, `.credentials.json`,
+  or the `oauthAccount` Claude records on macOS). The server env points
+  `OPENCODE_CLAUDE_PATH` at DAEX's pinned Claude Code unless one is set. Its
+  model rows keep the names OpenCode reports (Claude Code's own); only the
+  `anthropic` provider's rows are renamed to DAEX's catalog names. DAEX's
+  Claude settings (history, worktrees) do not reach these runs: OpenCode
+  starts that Claude itself.
 - **Retries** carry the provider's wait as `error.retryAfterMs` (2.1.2); the
-  retry line uses it when present.
+  retry line uses it when present. A typed usage limit (`provider.free-limit`,
+  `go-limit`, ...) keeps it too (`openCodeUsageLimit`), and the chat's
+  auto-continue arms at that time.
 
 ## Source file map
 
@@ -143,7 +152,8 @@ path.
 ## Lane guard
 
 DAEX owns worktrees, so `OPENCODE_LANE_GUARD_RULES` go last on every DAEX agent
-and every session (including `config-toml`): deny `opencode_worktree_create`,
+and every session (including `config-toml`) except Full access, which is
+`* allow` with no lane guard (the owner's no-limits rule): deny `opencode_worktree_create`,
 `opencode_worktree_list`, `opencode_session_move` (removes them from the Code
 Mode catalog) and `edit` on `.` (stops `worktree_remove` removing the chat's own
 lane). 2.4 moved the session tool to `tools.opencode.session.move` in Code

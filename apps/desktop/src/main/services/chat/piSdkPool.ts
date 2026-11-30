@@ -149,6 +149,7 @@ export type AcquirePiSdkConnectionArgs = PiSdkPackageLocation & {
   noTools?: PiSdkWorkerInit["noTools"];
   extensions?: boolean;
   compaction?: ProviderCompactionSettings;
+  cacheWarming?: PiSdkWorkerInit["cacheWarming"];
   askUserTool?: boolean;
   approvalTools?: string[];
   /** Tools that cannot change the workspace only; see `PiSdkWorkerInit.readOnly`. */
@@ -411,6 +412,7 @@ function createPiSdkConnection(args: AcquirePiSdkConnectionArgs): Promise<PiSdkP
     ...(args.noTools ? { noTools: args.noTools } : {}),
     ...(args.extensions ? { extensions: true } : {}),
     ...(args.compaction ? { compaction: args.compaction } : {}),
+    ...(args.cacheWarming ? { cacheWarming: args.cacheWarming } : {}),
     ...(args.askUserTool ? { askUserTool: true } : {}),
     ...(args.approvalTools?.length ? { approvalTools: args.approvalTools } : {}),
     ...(args.readOnly ? { readOnly: true } : {}),

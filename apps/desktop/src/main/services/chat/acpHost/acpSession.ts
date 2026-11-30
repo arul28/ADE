@@ -250,6 +250,20 @@ export type AcpSession = {
   /** Run one turn. Resolves when the agent stops and the turn's telemetry is read. */
   prompt(args: AcpPromptArgs): Promise<AcpTurnOutcome>;
   /**
+   * True when a message sent now could join the running turn: the dialect has
+   * a `midTurnMessage`, the agent advertised it, it has not refused one on
+   * this session, and the turn's prompt is out with no answer yet.
+   */
+  readonly midTurnAvailable: boolean;
+  /**
+   * Send a message into the running turn (`dialect.midTurnMessage`). Resolves
+   * `delivered: false` without sending when `midTurnAvailable` is false, and
+   * on any refusal the agent answers at once; the caller then stages it.
+   * `onLateRefusal` runs when a `prompt`-style send fails after it resolved
+   * delivered (its answer comes with the turn's), so the caller can restage.
+   */
+  sendMidTurn(args: AcpMidTurnArgs): Promise<AcpMidTurnResult>;
+  /**
    * Stop the running turn. Answers every open permission request first. Once
    * the agent has answered the prompt it is idle: no `session/cancel` is sent,
    * and the turn's `interrupted` verdict is already taken.
@@ -276,6 +290,18 @@ export type AcpSession = {
   /** End the session and release the pooled connection. Idempotent. */
   close(reason: string): Promise<void>;
 };
+
+export type AcpMidTurnArgs = {
+  /** The message as text: what an `ext`-style send carries. */
+  text: string;
+  /** The message as prompt blocks (attachments included): what a `prompt`-style send carries. */
+  blocks: AcpContentBlock[];
+  /** True when the message carries attachments an `ext`-style send cannot. */
+  hasAttachments: boolean;
+  onLateRefusal?: (reason: string) => void;
+};
+
+export type AcpMidTurnResult = { delivered: true } | { delivered: false; reason: string };
 
 export type AcpPromptArgs = {
   turnId: string;
@@ -331,6 +357,11 @@ export type OpenAcpSessionArgs = {
    * dialect has `systemPromptMeta`; ignored otherwise.
    */
   systemPromptAppend?: string | null;
+  /**
+   * Skill folders the agent loads for this session through the dialect's
+   * `nativeSkillDirs` channel; ignored when it has none.
+   */
+  nativeSkillDirs?: readonly string[] | null;
   callbacks: AcpSessionCallbacks;
   logger?: Logger;
   pool?: AcpSessionPool;
@@ -373,6 +404,13 @@ export async function openAcpSession(args: OpenAcpSessionArgs): Promise<AcpSessi
    * `prompt()` exits. `idle` otherwise, including after a failed prompt.
    */
   let turnPhase: "idle" | "preparing" | "prompting" | "answered" = "idle";
+  /** Set once the agent refused a mid-turn message on this session. */
+  let midTurnRefused = false;
+  const midTurnOffered = (): boolean => Boolean(
+    dialect.midTurnMessage
+    && !midTurnRefused
+    && dialect.midTurnMessage.advertised(connection.initializeResult ?? null),
+  );
   const unsubscribers: Array<() => void> = [];
 
   const publish = (events: AgentChatEvent[]): void => {
@@ -523,12 +561,17 @@ export async function openAcpSession(args: OpenAcpSessionArgs): Promise<AcpSessi
   let initialModeId: string | null = null;
   const systemPromptAppend = args.systemPromptAppend?.trim() || null;
   const entryMeta = systemPromptAppend && dialect.systemPromptMeta ? dialect.systemPromptMeta(systemPromptAppend) : null;
-  const withEntryMeta = <T extends object>(params: T): T => (entryMeta ? { ...params, _meta: entryMeta } : params);
+  const skillDirs = args.nativeSkillDirs?.length && dialect.nativeSkillDirs ? args.nativeSkillDirs : null;
+  const skillMeta = skillDirs ? dialect.nativeSkillDirs?.meta?.(skillDirs) ?? null : null;
+  const skillParams = skillDirs ? dialect.nativeSkillDirs?.params?.(skillDirs) ?? null : null;
+  const callMeta = entryMeta || skillMeta ? { ...skillMeta, ...entryMeta } : null;
+  const withEntryMeta = <T extends object>(params: T): T => (callMeta ? { ...params, _meta: callMeta } : params);
 
   const openNewSession = async (): Promise<void> => {
     const response = await connection.request<AcpNewSessionResponse>(ACP_METHOD.sessionNew, withEntryMeta({
       cwd: args.cwd,
       mcpServers: effectiveMcpServers,
+      ...skillParams,
     }));
     sessionId = response.sessionId;
     entryResponseMeta = metaRecord(response._meta);
@@ -655,6 +698,56 @@ export async function openAcpSession(args: OpenAcpSessionArgs): Promise<AcpSessi
     },
     get turnAnswered() {
       return turnPhase === "answered";
+    },
+
+    get midTurnAvailable() {
+      return midTurnOffered() && turnPhase === "prompting" && !cancelRequested;
+    },
+
+    sendMidTurn: async ({ text, blocks, hasAttachments, onLateRefusal }) => {
+      const midTurn = dialect.midTurnMessage;
+      if (!midTurn || !midTurnOffered()) {
+        return { delivered: false, reason: `${dialect.displayName} does not take a message into the running turn.` };
+      }
+      // Only while the turn's prompt is out: once the agent has answered, a
+      // second prompt would start a turn DAEX is not following.
+      if (turnPhase !== "prompting" || cancelRequested) {
+        return { delivered: false, reason: "The turn is ending." };
+      }
+      if (midTurn.style === "ext") {
+        if (hasAttachments) return { delivered: false, reason: "Attachments can't join the running turn." };
+        try {
+          await connection.request(midTurn.method, midTurn.params({ sessionId, text }), { timeoutMs: 10_000 });
+          return { delivered: true };
+        } catch (error) {
+          if (error instanceof AcpRpcError && error.isMethodNotFound) midTurnRefused = true;
+          args.logger?.warn("agent_chat.acp_mid_turn_refused", {
+            provider: dialect.providerId,
+            method: midTurn.method,
+            error: getErrorMessage(error),
+          });
+          return { delivered: false, reason: getErrorMessage(error) };
+        }
+      }
+      // A concurrent `session/prompt`: the agent folds it into the running
+      // turn, and its answer comes when that turn ends. Not awaited; written
+      // now, so a refusal the agent sends later is the only failure left.
+      void connection.request<AcpPromptResponse>(
+        ACP_METHOD.sessionPrompt,
+        { sessionId, prompt: blocks },
+        { timeoutMs: ACP_PROMPT_NO_TIMEOUT },
+      ).catch((error: unknown) => {
+        // A Stop ends the turn the message joined; nothing to restage.
+        if (cancelRequested) return;
+        if (error instanceof AcpRpcError) midTurnRefused = true;
+        args.logger?.warn("agent_chat.acp_mid_turn_refused", {
+          provider: dialect.providerId,
+          method: ACP_METHOD.sessionPrompt,
+          error: getErrorMessage(error),
+        });
+        onLateRefusal?.(getErrorMessage(error));
+      });
+      return { delivered: true };
     },
 
     prompt: async ({ turnId, blocks, isInterrupted }) => {

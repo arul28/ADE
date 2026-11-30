@@ -35,6 +35,7 @@ import "./providerPage.css";
 import { providerStatusFor } from "./descriptors";
 import { ProviderAccountsPanel } from "./accounts/ProviderAccountsPanel";
 import { CompactionSettings } from "./CompactionSettings";
+import { ProviderMachineSettingsPanel } from "./ProviderMachineSettingsPanel";
 import { ProjectConfigNote } from "./ProjectConfigNote";
 import { ProviderApiKeysPanel } from "./keys/ProviderApiKeysPanel";
 import { extraKeyProviders } from "./keys/providerKeySpecs";
@@ -379,6 +380,8 @@ export function ProviderDetailPage({
               <Body ctx={ctx} />
             </section>
           ) : null}
+          {/* How this provider behaves on the page's machine (Claude, Pi). */}
+          <ProviderMachineSettingsPanel providerId={descriptor.id} />
           {/* Compaction is saved per project copy; the machine route has none. */}
           {ctx.projectConfigEditable ? (
             <CompactionSettings provider={descriptor.id} value={ctx.projectConfigSnapshot?.effective.ai?.compaction?.[descriptor.id]}

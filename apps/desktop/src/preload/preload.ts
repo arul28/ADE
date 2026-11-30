@@ -1,4 +1,5 @@
 import type { SlowLinkPreference } from "../shared/slowLinkMode";
+import type { ProviderMachineSettingsSnapshot, ProviderMachineSettingsUpdate, ProviderMachineSettingsUpdateResult } from "../shared/providerMachineSettings";
 import type { ClientUpdateGateState } from "../shared/clientUpdateGate";
 import type { CtoAccountCopyStatus, CtoAdoptAccountCopyArgs, CtoAdoptAccountCopyResult } from "../shared/ctoAccountCopy";
 import type { CtoHomeMachineRecord } from "../shared/ctoHomeMachine";
@@ -344,6 +345,12 @@ import type {
   ClaudePluginUiGetArgs,
   ClaudePluginUiSnapshot,
 } from "../shared/claudePluginUi";
+import type {
+  CopilotShellAuthAnswerArgs,
+  CopilotShellAuthAnswerResult,
+  CopilotShellAuthGetArgs,
+  CopilotShellAuthPrompt,
+} from "../shared/copilotShellAuth";
 import type {
   ChatThreadComment,
   ChatThreadCommentCreateArgs,
@@ -775,6 +782,7 @@ import type {
   AgentChatApproveArgs,
   AgentChatArchiveArgs,
   AgentChatCodexClearGoalArgs,
+  AgentChatGoalArgs,
   AgentChatCodexRealtimeStartArgs,
   AgentChatCodexRealtimeStartResult,
   AgentChatCodexRealtimeStopArgs,
@@ -980,6 +988,8 @@ import type {
   PtyCreateArgs,
   PtyCreateResult,
   PtyDisposeArgs,
+  PtyReleaseSignInHoldArgs,
+  PtyReleaseSignInHoldResult,
   PtyDisposeResult,
   PtyResumeSessionArgs,
   PtyResumeSessionResult,
@@ -1420,6 +1430,7 @@ import type {
   SearchQueryResult,
   SearchRebuildResult,
 } from "../shared/types";
+import type { ChatGoal, ChatGoalOp } from "../shared/chatGoals";
 import type { GitHubIssueCommentLike, GitHubIssueLike, GitHubIssuePatch } from "../shared/laneGitHubIssue";
 import { MUSIC_IPC, type MusicBridge, type MusicState } from "../shared/types/music";
 import { HARNESS_PRESETS_SETTING_KEY, normalizeHarnessPresetList } from "../shared/harnessPresets";
@@ -2727,6 +2738,8 @@ const CHAT_HOST_READS = new Set<string>([
   // Mod UI is live state of a Claude process on the chat's host; this window's
   // own process has none.
   "getClaudePluginUi",
+  // So are a Copilot chat's open shell password prompts.
+  "getCopilotShellAuthPrompts",
 ]);
 
 // Live model inventories (OpenCode, ollama, LM Studio, cursor-agent) are facts
@@ -3003,6 +3016,21 @@ async function writeLinearCredentialThenStatus(
 // its lane, so a session on another machine carries an explicit pin and must
 // reach THAT runtime without rebinding this window's project tab. Without a pin
 // the call uses the active bound runtime and the existing local IPC fallback.
+/** One goal action on the chat's machine: the pin's, else the tab's runtime, else local IPC. */
+async function controlChatGoal(
+  op: ChatGoalOp,
+  action: "setGoal" | "editGoal" | "pauseGoal" | "resumeGoal" | "clearGoal",
+  args: AgentChatGoalArgs,
+  pin: OpenProjectBinding | null | undefined,
+): Promise<ChatGoal | null> {
+  agentChatSummaryCache.clear();
+  const goal = await callPinnedOrBoundRuntimeActionOr<ChatGoal | null>(pin, "chat", action, { args }, () =>
+    ipcRenderer.invoke(IPC.agentChatGoalControl, { op, args }),
+  );
+  agentChatSummaryCache.clear();
+  return goal;
+}
+
 function callPinnedOrBoundRuntimeActionOr<T>(
   pin: OpenProjectBinding | null | undefined,
   domain: string,
@@ -6864,6 +6892,17 @@ const adeBridge = {
       pin
         ? callPinnedRuntimeAction<{ enabled: boolean }>(pin, "ai", "setContinueAfterRestart", { args: { enabled } })
         : ipcRenderer.invoke(IPC.aiSetContinueAfterRestart, { enabled }),
+    // Provider behavior per machine (Settings › Providers). Unpinned is This
+    // computer (plain IPC, its ~/.ade file); a pin reads and writes that
+    // machine's own file through its brain.
+    getProviderMachineSettings: (pin?: OpenProjectBinding | null): Promise<ProviderMachineSettingsSnapshot> =>
+      pin
+        ? callPinnedRuntimeAction<ProviderMachineSettingsSnapshot>(pin, "ai", "getProviderMachineSettings")
+        : ipcRenderer.invoke(IPC.aiGetProviderMachineSettings),
+    setProviderMachineSettings: (update: ProviderMachineSettingsUpdate, pin?: OpenProjectBinding | null): Promise<ProviderMachineSettingsUpdateResult> =>
+      pin
+        ? callPinnedRuntimeAction<ProviderMachineSettingsUpdateResult>(pin, "ai", "setProviderMachineSettings", { args: update })
+        : ipcRenderer.invoke(IPC.aiSetProviderMachineSettings, update),
     getStatus: async (args?: {
       force?: boolean;
       refreshOpenCodeInventory?: boolean;
@@ -10703,6 +10742,23 @@ const adeBridge = {
           ipcRenderer.invoke(IPC.agentChatClaudePluginUiAct, args),
         ),
     },
+    /** A Copilot chat's shell password prompts, read and answered on the chat's machine. */
+    copilotShellAuth: {
+      get: async (
+        args: CopilotShellAuthGetArgs,
+        pin?: OpenProjectBinding | null,
+      ): Promise<CopilotShellAuthPrompt[]> =>
+        callPinnedOrBoundRuntimeActionOr(pin, "chat", "getCopilotShellAuthPrompts", { args }, () =>
+          ipcRenderer.invoke(IPC.agentChatCopilotShellAuthGet, args),
+        ),
+      answer: async (
+        args: CopilotShellAuthAnswerArgs,
+        pin?: OpenProjectBinding | null,
+      ): Promise<CopilotShellAuthAnswerResult> =>
+        callPinnedOrBoundRuntimeActionOr(pin, "chat", "answerCopilotShellAuthPrompt", { args }, () =>
+          ipcRenderer.invoke(IPC.agentChatCopilotShellAuthAnswer, args),
+        ),
+    },
     threadComments: {
       list: async (
         args: ChatThreadCommentListArgs,
@@ -10969,6 +11025,17 @@ const adeBridge = {
         };
       }
       return ipcRenderer.invoke(IPC.agentChatGetEventHistoryPage, args);
+    },
+    /**
+     * The chat's goal, every provider with goals: one runtime action per
+     * concept (`chat.setGoal` ... `chat.clearGoal`), sent to the chat's machine.
+     */
+    goal: {
+      set: (args: AgentChatGoalArgs, pin?: OpenProjectBinding | null) => controlChatGoal("set", "setGoal", args, pin),
+      edit: (args: AgentChatGoalArgs, pin?: OpenProjectBinding | null) => controlChatGoal("edit", "editGoal", args, pin),
+      pause: (args: AgentChatGoalArgs, pin?: OpenProjectBinding | null) => controlChatGoal("pause", "pauseGoal", args, pin),
+      resume: (args: AgentChatGoalArgs, pin?: OpenProjectBinding | null) => controlChatGoal("resume", "resumeGoal", args, pin),
+      clear: (args: AgentChatGoalArgs, pin?: OpenProjectBinding | null) => controlChatGoal("clear", "clearGoal", args, pin),
     },
     codex: {
       getGoal: (
@@ -13422,6 +13489,18 @@ const adeBridge = {
         "setDefaultShell",
         { args },
         () => ipcRenderer.invoke(IPC.ptySetDefaultShell, args),
+      ),
+    // A CLI waiting on its sign-in: always the CLI's own machine (its pin).
+    releaseSignInHold: async (
+      args: PtyReleaseSignInHoldArgs,
+      pin?: OpenProjectBinding | null,
+    ): Promise<PtyReleaseSignInHoldResult> =>
+      callPinnedOrBoundRuntimeActionOr<PtyReleaseSignInHoldResult>(
+        pin,
+        "pty",
+        "releaseSignInHold",
+        { args },
+        () => ipcRenderer.invoke(IPC.ptyReleaseSignInHold, args),
       ),
     setDataSubscriptions: setPtyDataSubscriptions,
     onData: subscribePtyDataEvents,

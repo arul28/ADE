@@ -2122,3 +2122,66 @@ describe("turn outcome resume", () => {
     });
   });
 });
+
+// A mid-turn message (Devin's `cognition.ai/midTurnPrompts`) is a second
+// `session/prompt` that joins the running turn. Sent after the agent answered
+// the turn, it would start a turn DAEX is not following; refused later, the
+// caller must hear of it to put the message back on the queue.
+describe("mid-turn messages", () => {
+  const devin = acpDialectFor("devin");
+  const midTurnHarness = () => makeHarness(devin, {
+    agentCapabilities: { _meta: { "cognition.ai/midTurnPrompts": true } },
+  });
+  /** First `session/prompt` held until released; later ones answered by `answerLater`. */
+  const holdFirstPrompt = (agent: MockAcpAgent, answerLater: () => { result: unknown } | { error: { code: number; message: string } }) => {
+    let release!: () => void;
+    const released = new Promise<void>((resolve) => { release = resolve; });
+    let markOut!: () => void;
+    const out = new Promise<void>((resolve) => { markOut = resolve; });
+    let prompts = 0;
+    agent.on(ACP_METHOD.sessionPrompt, async () => {
+      prompts += 1;
+      if (prompts > 1) return answerLater();
+      markOut();
+      await released;
+      return { result: { stopReason: "end_turn" } };
+    });
+    return { out, release, prompts: () => prompts };
+  };
+  const midTurnArgs = (onLateRefusal?: (reason: string) => void) => ({
+    text: "also check the tests",
+    blocks: [textPromptBlock("also check the tests")],
+    hasAttachments: false,
+    ...(onLateRefusal ? { onLateRefusal } : {}),
+  });
+
+  it("joins only while the turn's prompt is out", async () => {
+    const harness = midTurnHarness();
+    const held = holdFirstPrompt(harness.agent, () => ({ result: { stopReason: "end_turn" } }));
+    const session = await withDeadline("open", harness.open());
+    const turn = session.prompt({ turnId: "t1", blocks: [textPromptBlock("go")] });
+    await withDeadline("first prompt", held.out);
+    await expect(session.sendMidTurn(midTurnArgs())).resolves.toEqual({ delivered: true });
+    held.release();
+    await withDeadline("turn", turn);
+    // The turn is answered: nothing more is sent into it.
+    expect(session.midTurnAvailable).toBe(false);
+    await expect(session.sendMidTurn(midTurnArgs())).resolves.toMatchObject({ delivered: false });
+    expect(held.prompts()).toBe(2);
+  });
+
+  it("reports a refusal that arrives after the send, and stops offering it", async () => {
+    const harness = midTurnHarness();
+    const held = holdFirstPrompt(harness.agent, () => ({ error: { code: -32603, message: "A turn is already running" } }));
+    const session = await withDeadline("open", harness.open());
+    const turn = session.prompt({ turnId: "t1", blocks: [textPromptBlock("go")] });
+    await withDeadline("first prompt", held.out);
+    let onLateRefusal!: (reason: string) => void;
+    const refused = new Promise<string>((resolve) => { onLateRefusal = resolve; });
+    await expect(session.sendMidTurn(midTurnArgs(onLateRefusal))).resolves.toEqual({ delivered: true });
+    await expect(withDeadline("late refusal", refused)).resolves.toMatch(/already running/);
+    expect(session.midTurnAvailable).toBe(false);
+    held.release();
+    await withDeadline("turn", turn);
+  });
+});

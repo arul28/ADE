@@ -3,7 +3,8 @@
 // ---------------------------------------------------------------------------
 
 import { ADE_FREE_OPENCODE_PROVIDER_ID, adeFreeModelByAlias } from "./adeFreeModels";
-import type { CodexAccessProgram } from "./codexDaybreak";
+import type { CodexAccessProgram, CodexDaybreakAvailability } from "./codexDaybreak";
+import type { AgentChatCopilotAutoTierOption } from "./types/chat";
 import bundledModelManifestJson from "./model-manifest.json";
 import { compareTextInsensitive } from "./formatting";
 import {
@@ -89,11 +90,15 @@ export type ModelDescriptor = {
   supportedContextTiers?: string[];
   /** Copilot's long-context window size, when its catalog publishes one. */
   longContextWindow?: number;
+  /** Copilot Auto only: the Auto profiles this account may pick (`shared/copilotAutoTier.ts`). */
+  copilotAutoTiers?: AgentChatCopilotAutoTierOption[];
   /** Provider-reported multiplier used for request-cost display when available. */
   billingMultiplier?: number;
   serviceTiers?: string[];
   /** Codex runtime catalog only: access programs this account may ask for (`shared/codexDaybreak.ts`). */
   cyberAccessPrograms?: CodexAccessProgram[];
+  /** Codex runtime catalog only: whether the account must enroll first (`shared/codexDaybreak.ts`). */
+  daybreakAvailability?: CodexDaybreakAvailability;
   color: string;
   providerRoute: string;
   providerModelId: string;

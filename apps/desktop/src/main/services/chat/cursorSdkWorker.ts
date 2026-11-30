@@ -965,24 +965,77 @@ async function cancelRun(): Promise<void> {
 }
 
 /**
- * Push a message into the live local run.
+ * Push a message into the live run.
  *
- * Only `currentRun` is eligible. Cloud runs are tracked separately in
- * `cloudRuns` and are never reached from here, so a cloud turn reports
- * `unsupported` and falls back to the queue.
+ * Without `cloudRunId` only `currentRun` (the local run) is eligible. With it,
+ * the Cursor Cloud run of that id in `cloudRuns` is steered (SDK 1.5.2:
+ * `client.steerRun`), see `steerCloudRun`.
  *
  * `Run.steer` is declared optional by the SDK, so a build without the method
  * reports `unsupported` too. Never throw for a missing channel: the caller's
  * fallback is a normal follow-up message, and an exception here would lose text
  * the user already typed.
  */
-async function steerRun(text: string): Promise<{ outcome: CursorSdkSteerOutcome }> {
+async function steerRun(text: string, cloudRunId?: string | null): Promise<{ outcome: CursorSdkSteerOutcome }> {
+  if (cloudRunId) return steerCloudRun(text, cloudRunId);
   const run = currentRun;
   if (!run || typeof run.steer !== "function") return { outcome: "unsupported" };
   const outcome = await run.steer(text);
   // The SDK's union is the two terminal values; anything else is treated as a
   // refusal so the host keeps ownership of the message.
   return { outcome: outcome === "complete_delivered" ? "complete_delivered" : "revert_to_followup" };
+}
+
+/**
+ * Steer a running Cursor Cloud run (SDK 1.5.2: `Run.steer` calls
+ * `client.steerRun(agentId, { prompt, delivery: "steer", runId })`).
+ *
+ * - `steered` → `complete_delivered`: the running turn has the message.
+ * - `queued` (the server made it a follow-up run instead): DAEX tracks only the
+ *   run it started, so the queued run is cancelled and the host sends the
+ *   message itself (`revert_to_followup`). If that cancel fails, or the server
+ *   named no run, the server still owns the message, so it is reported as
+ *   delivered rather than sent a second time.
+ * - An account without cloud steering (`FeatureUnavailableError`,
+ *   `feature_unavailable`) or any other error → `unsupported`: the host
+ *   stages the message and says so.
+ */
+async function steerCloudRun(text: string, cloudRunId: string): Promise<{ outcome: CursorSdkSteerOutcome }> {
+  const run = cloudRuns.get(cloudRunId)?.run;
+  if (!run || typeof run.steer !== "function") return { outcome: "unsupported" };
+  let outcome: Awaited<ReturnType<NonNullable<SdkRun["steer"]>>>;
+  try {
+    outcome = await run.steer(text);
+  } catch (error) {
+    const unavailable = isCursorSdkFeatureUnavailableText(errorMessage(error), errorCode(error))
+      || (error instanceof Error && error.name === "FeatureUnavailableError");
+    post({
+      type: "log",
+      level: unavailable ? "info" : "warn",
+      message: unavailable ? "Cursor Cloud steering is not available for this account" : "Cursor Cloud steer failed",
+      detail: { runId: cloudRunId, error: errorMessage(error), code: errorCode(error) ?? null },
+    });
+    return { outcome: "unsupported" };
+  }
+  if (outcome === "complete_delivered") return { outcome };
+  if (outcome === "revert_to_followup") return { outcome };
+  const queuedRun = outcome.run;
+  if (!queuedRun) {
+    post({ type: "log", level: "warn", message: "Cursor Cloud queued a steer as a follow-up run it did not name", detail: { runId: cloudRunId } });
+    return { outcome: "complete_delivered" };
+  }
+  try {
+    await queuedRun.cancel();
+    return { outcome: "revert_to_followup" };
+  } catch (error) {
+    post({
+      type: "log",
+      level: "warn",
+      message: "Cursor Cloud queued a steer as a follow-up run and it could not be cancelled",
+      detail: { runId: cloudRunId, queuedRunId: queuedRun.id, error: errorMessage(error) },
+    });
+    return { outcome: "complete_delivered" };
+  }
 }
 
 async function updatePolicy(policy: CursorSdkPermissionPolicy): Promise<void> {
@@ -1428,7 +1481,7 @@ async function dispatch(req: CursorSdkWorkerRequest): Promise<unknown> {
       await cancelRun();
       return {};
     case "steer":
-      return steerRun(req.payload.text);
+      return steerRun(req.payload.text, req.payload.cloudRunId);
     case "dispose":
       await dispose();
       return {};

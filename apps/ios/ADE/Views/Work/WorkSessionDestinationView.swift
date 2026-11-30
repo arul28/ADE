@@ -88,11 +88,10 @@ func workChatBlocksManualCompactSend(
 /// on this session. Read off `WorkActiveSendCapability` — the hand mirror of
 /// the desktop's `ACTIVE_TURN_DISPATCH_MODES` — rather than restated here, so
 /// the staged strip and the composer's split send button can never disagree.
-/// Claude and Cursor can both fold a staged row into the live turn or interrupt
-/// with it. A Cursor **Cloud** session withholds `.inline` — `Run.steer` refuses
-/// every call there — so the staged strip matches the composer's split send
-/// button. Everything else has nothing to promote into and keeps the plain
-/// staged row.
+/// Claude and Cursor (local and Cloud) can both fold a staged row into the live
+/// turn or interrupt with it, so the staged strip matches the composer's split
+/// send button. Everything else has nothing to promote into and keeps the
+/// plain staged row.
 func workChatManualSteerDispatchModes(
   session: TerminalSessionSummary?,
   summary: AgentChatSessionSummary?,

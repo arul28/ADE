@@ -8,7 +8,9 @@
  * had the same shape. 0.28.7 resumes and loads a 0.25.0 session in the same
  * home, and its `session/new` adds a `workflow_mode` option and a
  * `_meta.generatedUi` status (MCP Apps, off unless the client sends
- * `clientCapabilities._meta["qwen.mcpAppHost"]`); ADE uses neither yet.
+ * `clientCapabilities._meta["qwen.mcpAppHost"]`); ADE uses neither yet. The
+ * app host is not sent on purpose: ACP has no `ui://` resource read and app
+ * tool calls need Qwen's private parent secret (`PROVIDER_MEDIA.qwen.mcpApps`).
  *
  * None of 0.22.3, 0.25.0 and 0.28.7 advertises `session/close`, and a dummy
  * `session/close` is -32601 on all. Ending a chat therefore ends the process
@@ -123,7 +125,10 @@ export function readQwenModelUpdate(params: unknown): { sessionId: string | null
 function buildSpawnPlan(context: AcpSpawnContext): AcpSpawnPlan {
   return {
     command: context.binaryPath,
-    args: [...(context.binaryArgs ?? []), "--acp"],
+    // Full access has no sandbox: `--sandbox false` (0.28.7 help) keeps a
+    // sandbox turned on in Qwen's settings from confining the chat. The mode
+    // itself still rides the `mode` config option.
+    args: [...(context.binaryArgs ?? []), ...(context.permissionMode === "yolo" ? ["--sandbox", "false"] : []), "--acp"],
     cwd: context.cwd,
     env: withOptionalEnv(context.baseEnv, {
       QWEN_HOME: context.configHome,

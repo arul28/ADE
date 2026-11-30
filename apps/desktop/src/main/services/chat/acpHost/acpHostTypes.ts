@@ -24,6 +24,7 @@
 import type {
   AcpAvailableCommand,
   AcpContentBlock,
+  AcpInitializeResponse,
   AcpMcpServer,
   AcpPromptResponse,
   AcpPromptUsage,
@@ -34,6 +35,7 @@ import type {
 } from "./acpProtocolTypes";
 import type { AcpProviderId } from "../../../../shared/acpProviderMetadata";
 import type { AgentChatPlanUsage, AgentChatUsageAccount } from "../../../../shared/types";
+import type { SkillDeliveryMechanism } from "../../skills/skillDelivery";
 export { ACP_PROVIDER_IDS, type AcpProviderId } from "../../../../shared/acpProviderMetadata";
 
 /** Settings shows a preview label. Pickers show every provider the same way. */
@@ -550,6 +552,43 @@ export type AcpAuthProbe = {
   apiKeyEnvVars: readonly string[];
 };
 
+/**
+ * How an agent takes a message into its running turn.
+ *
+ * - `prompt`: a second `session/prompt` sent while the first runs joins that
+ *   turn (Devin, when `initialize` advertises
+ *   `_meta["cognition.ai/midTurnPrompts"]`; Devin's SDK `postMessage`). Its
+ *   response arrives with the running turn's, so it is not awaited; a later
+ *   error is reported through `onLateRefusal`.
+ * - `ext`: an extension request the agent answers at once, text only (Grok's
+ *   undocumented `_x.ai/interject { sessionId, text }`). Any error is a
+ *   refusal, and "method not found" stops further tries on this session.
+ *
+ * `advertised` reads the agent's `initialize` answer; false means the agent
+ * build does not offer it and nothing is sent.
+ */
+export type AcpMidTurnMessage =
+  | {
+    readonly style: "prompt";
+    readonly advertised: (initialize: AcpInitializeResponse | null) => boolean;
+  }
+  | {
+    readonly style: "ext";
+    readonly method: string;
+    readonly params: (args: { sessionId: AcpSessionId; text: string }) => Record<string, unknown>;
+    readonly advertised: (initialize: AcpInitializeResponse | null) => boolean;
+  };
+
+/**
+ * An extension request that stops one subagent by the id its spawn update
+ * carried. `refusal` reads the answer: null when it stopped, else why not.
+ */
+export type AcpSubagentStop = {
+  readonly method: string;
+  readonly params: (args: { sessionId: AcpSessionId; subagentId: string }) => Record<string, unknown>;
+  readonly refusal: (result: unknown) => string | null;
+};
+
 // ── The descriptor ───────────────────────────────────────────────────────────
 
 export type AcpDialectBase = {
@@ -591,6 +630,20 @@ export type AcpDialectBase = {
   readonly systemPromptMeta?: (append: string) => Record<string, unknown>;
 
   /**
+   * How this agent loads extra skill folders for one session, for DAEX's
+   * bundled skills (`nativeSkillDirs` on the session). `meta` rides every
+   * entry call's `_meta` (merged with `systemPromptMeta`); `params` are
+   * top-level fields of `session/new` only, for an agent that keeps a
+   * session's folders across `session/load` and `session/resume`. Absent: the
+   * agent has no such channel, and DAEX's prose fallback applies.
+   */
+  readonly nativeSkillDirs?: {
+    readonly mechanism: SkillDeliveryMechanism;
+    readonly meta?: (dirs: readonly string[]) => Record<string, unknown>;
+    readonly params?: (dirs: readonly string[]) => Record<string, unknown>;
+  };
+
+  /**
    * For an agent that reports an upstream failure (a quota, an API error) as
    * a normal `end_turn`: taken before each prompt, it returns the check that
    * reads the turn's real outcome once the prompt answers. `null` when the
@@ -622,6 +675,20 @@ export type AcpDialectBase = {
 
   /** The agent's read tool opens binary files (PDF, video) from a path. */
   readonly readsBinaryAttachments?: boolean;
+
+  /**
+   * A message sent while a turn runs that joins the running turn, when this
+   * agent has a way to take one (`AcpSession.sendMidTurn`). Absent: a
+   * message waits for the next turn on DAEX's queue. The provider profile's
+   * `steer.inline` row states the same decision for the UI.
+   */
+  readonly midTurnMessage?: AcpMidTurnMessage;
+
+  /**
+   * Stop one subagent the agent reported (`chat.stopTask` on a helper row),
+   * when the agent has a call for it. Absent: no per-subagent stop.
+   */
+  readonly subagentStop?: AcpSubagentStop;
 
   readonly cancelStyle: AcpCancelStyle;
 

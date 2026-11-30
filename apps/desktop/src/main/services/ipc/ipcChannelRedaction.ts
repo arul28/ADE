@@ -50,6 +50,8 @@ export const ipcChannelRedactionMap: Record<string, ReadonlySet<string>> = {
   // An answer can be a secret: the private secret card and every `isSecret`
   // question send their value here, under a generic word.
   [IPC.agentChatRespondToInput]: new Set(["answers", "responseText"]),
+  // A Copilot shell prompt's answer is a password or passphrase.
+  [IPC.agentChatCopilotShellAuthAnswer]: new Set(["value"]),
 };
 
 /**

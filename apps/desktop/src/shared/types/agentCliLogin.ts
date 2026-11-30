@@ -28,6 +28,13 @@ export type AgentCliLoginStartArgs = {
   kimiRegion?: KimiLoginRegion;
   /** How long the sign-in may wait (the runner's 10 minutes when left out or shorter; at most 30). A cloud start asks for its whole wait. */
   timeoutMs?: number;
+  /**
+   * The sign-in is asked for because the provider refused the saved login (a
+   * chat's sign-in card). For a CLI with no login command (Droid), a login
+   * still on disk is then moved aside for a fresh sign-in when its own check
+   * cannot say it works, instead of the sign-in ending as "signed in".
+   */
+  savedLoginRejected?: boolean;
 };
 
 export type AgentCliLoginRefArgs = { loginId: string };

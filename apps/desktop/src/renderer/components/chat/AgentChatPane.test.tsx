@@ -485,6 +485,13 @@ function installAdeMocks(options?: {
   const setCodexGoal = vi.fn().mockResolvedValue(null);
   const clearCodexGoal = vi.fn().mockResolvedValue(null);
   const setCodexGoalStatus = vi.fn().mockResolvedValue(null);
+  const goalActions = {
+    set: vi.fn().mockResolvedValue(null),
+    edit: vi.fn().mockResolvedValue(null),
+    pause: vi.fn().mockResolvedValue(null),
+    resume: vi.fn().mockResolvedValue(null),
+    clear: vi.fn().mockResolvedValue(null),
+  };
   const setScheduledWorkPaused = vi.fn().mockImplementation(async (
     args: { paused: boolean },
   ) => ({
@@ -622,6 +629,7 @@ function installAdeMocks(options?: {
       warmupModel: vi.fn().mockResolvedValue(undefined),
       setScheduledWorkPaused,
       cancelScheduledWork,
+      goal: goalActions,
       codex: {
         getGoal: vi.fn().mockResolvedValue(null),
         setGoal: setCodexGoal,
@@ -753,6 +761,7 @@ function installAdeMocks(options?: {
     setCodexGoal,
     clearCodexGoal,
     setCodexGoalStatus,
+    goalActions,
     setScheduledWorkPaused,
     cancelScheduledWork,
     updateSession,
@@ -7554,21 +7563,26 @@ describe("AgentChatPane per-chat runtime routing", () => {
     await screen.findByText("Ship clean");
 
     fireEvent.click(screen.getByRole("button", { name: "Edit goal" }));
-    const goalInput = screen.getByRole("textbox", { name: "Edit goal objective" });
+    const goalInput = screen.getByRole("textbox", { name: "Edit goal" });
     fireEvent.change(goalInput, { target: { value: "Ship cleaner" } });
     fireEvent.blur(goalInput);
-    await waitFor(() => expect(mocks.setCodexGoal).toHaveBeenCalledWith(
+    await waitFor(() => expect(mocks.goalActions.edit).toHaveBeenCalledWith(
       { sessionId: "chat-on-b", objective: "Ship cleaner" },
       machineB,
     ));
 
     fireEvent.click(screen.getByRole("button", { name: "Pause goal" }));
+    await waitFor(() => expect(mocks.goalActions.pause).toHaveBeenCalledWith(
+      { sessionId: "chat-on-b" },
+      machineB,
+    ));
+    fireEvent.click(screen.getByRole("button", { name: "Mark goal blocked" }));
     await waitFor(() => expect(mocks.setCodexGoalStatus).toHaveBeenCalledWith(
-      { sessionId: "chat-on-b", status: "paused" },
+      { sessionId: "chat-on-b", status: "blocked" },
       machineB,
     ));
     fireEvent.click(screen.getByRole("button", { name: "Clear goal" }));
-    await waitFor(() => expect(mocks.clearCodexGoal).toHaveBeenCalledWith(
+    await waitFor(() => expect(mocks.goalActions.clear).toHaveBeenCalledWith(
       { sessionId: "chat-on-b" },
       machineB,
     ));

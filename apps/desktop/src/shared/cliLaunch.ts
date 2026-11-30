@@ -1357,7 +1357,7 @@ export function buildTrackedCliLaunchCommand(args: {
       commandArgs.push("--model", model);
     }
     commandArgs.push(...claudeRuntimeEffortFlags(args.reasoningEffort));
-    commandArgs.push(...claudeSessionSettingsFlags(args.fastMode, args.reasoningEffort));
+    commandArgs.push(...claudeSessionSettingsFlags(args.fastMode, args.reasoningEffort, permissionMode));
     // `--mcp-config` takes several values, so a flag must follow it, never the prompt.
     commandArgs.push(...trackedCliUserMcpFlags("claude", args.userMcp));
     const guidance = [sessionGuidance, activityGuidance]
@@ -2061,8 +2061,10 @@ export function isMusePermissionMode(value: unknown): value is AgentChatMusePerm
  * refuses `--permission-profile` together with `--approval-mode`, so it is one
  * or the other.
  *
- * Full access is `--approval-mode never`, never `--yolo`: `--yolo` also turns
- * the sandbox off and trusts the workspace, which no ADE mode asks for.
+ * Full access is `--approval-mode never --disable-sandbox` (1.4.25: "Disable
+ * shell filesystem/network sandboxing for this run"): no prompts and no
+ * sandbox, so on Windows Muse needs no sandbox accounts. Not `--yolo`, which
+ * also trusts the workspace and turns on async questions.
  */
 export function musePermissionCliFlags(args: {
   permissionMode: AgentChatPermissionMode | null | undefined;
@@ -2073,6 +2075,7 @@ export function musePermissionCliFlags(args: {
     : musePermissionModeFromLegacyPermissionMode(args.permissionMode);
   if (!mode) return [];
   if (mode === "denyUnmatched") return ["--permission-profile", ":read-only"];
+  if (mode === "allowAll") return ["--approval-mode", museCliApprovalFlag(mode), "--disable-sandbox"];
   return ["--approval-mode", museCliApprovalFlag(mode)];
 }
 
@@ -2172,11 +2175,17 @@ export function claudeRuntimeEffortFlags(reasoningEffort: string | null | undefi
 function claudeSessionSettingsFlags(
   fastMode: boolean | null | undefined,
   reasoningEffort: string | null | undefined,
+  permissionMode?: AgentChatPermissionMode | null,
 ): string[] {
   const settings: Record<string, unknown> = {};
   if (fastMode === true) settings.fastMode = true;
   if (fastMode === false) settings.fastMode = false;
   if (normalizeCliFlagValue(reasoningEffort) === "ultracode") settings.ultracode = true;
+  // Full access has no sandbox: `--dangerously-skip-permissions` stops the
+  // prompts, but a Bash sandbox the person's own settings turned on would
+  // still confine commands. Flag settings outrank user and project settings;
+  // only an organization's managed settings can still require it.
+  if (permissionMode === "full-auto") settings.sandbox = { enabled: false };
   return Object.keys(settings).length ? ["--settings", JSON.stringify(settings)] : [];
 }
 
@@ -2436,13 +2445,15 @@ export function copilotReasoningEffortFlags(reasoningEffort: string | null | und
  * Qwen's approval ladder is plan | default | auto-edit | auto | yolo, set with
  * a single `--approval-mode`. `--yolo` is the older spelling of the same
  * setting: passing both makes Qwen reject the launch, so ADE only ever emits
- * `--approval-mode`.
+ * `--approval-mode`. Full access also passes `--sandbox false` (0.28.7 help:
+ * "Run in a sandbox: true, false, docker, podman, sandbox-exec"), so a sandbox
+ * turned on in Qwen's settings does not confine it.
  */
 export function permissionModeToQwenFlags(
   permissionMode: AgentChatPermissionMode | null | undefined,
 ): string[] {
   if (permissionMode == null) return [];
-  if (permissionMode === "full-auto") return ["--approval-mode", "yolo"];
+  if (permissionMode === "full-auto") return ["--approval-mode", "yolo", "--sandbox", "false"];
   if (permissionMode === "auto") return ["--approval-mode", "auto"];
   if (permissionMode === "edit") return ["--approval-mode", "auto-edit"];
   if (permissionMode === "plan") return ["--approval-mode", "plan"];
@@ -2462,13 +2473,15 @@ export function permissionModeToKimiFlags(
 /**
  * Grok's own `--permission-mode` values line up with ADE's ladder one for one.
  * ADE never passes `-w/--worktree`: Grok would create a second git worktree
- * inside the lane worktree ADE already made.
+ * inside the lane worktree ADE already made. Full access also passes
+ * `--sandbox off` (1.0.92; the flag outranks `GROK_SANDBOX` and config, only a
+ * managed requirement beats it), so no sandbox profile confines it.
  */
 export function permissionModeToGrokFlags(
   permissionMode: AgentChatPermissionMode | null | undefined,
 ): string[] {
   if (permissionMode == null) return [];
-  if (permissionMode === "full-auto") return ["--permission-mode", "bypassPermissions"];
+  if (permissionMode === "full-auto") return ["--permission-mode", "bypassPermissions", "--sandbox", "off"];
   if (permissionMode === "auto") return ["--permission-mode", "auto"];
   if (permissionMode === "edit") return ["--permission-mode", "acceptEdits"];
   if (permissionMode === "plan") return ["--permission-mode", "plan"];
@@ -2485,7 +2498,9 @@ export function permissionModeToGrokFlags(
 export function permissionModeToCopilotFlags(
   permissionMode: AgentChatPermissionMode | null | undefined,
 ): string[] {
-  if (permissionMode === "full-auto") return ["--allow-all-tools"];
+  // `--allow-all` (1.0.117) is tools, paths and URLs: `--allow-all-tools`
+  // alone still asked for files outside the lane and for every URL.
+  if (permissionMode === "full-auto") return ["--allow-all"];
   if (permissionMode === "edit") return ["--allow-tool=write"];
   if (permissionMode === "plan") return ["--deny-tool=write", "--deny-tool=shell"];
   return [];
@@ -2556,8 +2571,13 @@ export function permissionModeToAntigravityFlags(
   return ["--settings", JSON.stringify({ agentMode: "" })];
 }
 
+/**
+ * Full access is `--force` (run every command), `--sandbox disabled` (overrides
+ * Cursor's config) and `--approve-mcps` (start the workspace's MCP servers
+ * without asking); all three from `cursor-agent --help` 2026.11.22.
+ */
 function permissionModeToCursorFlags(permissionMode: AgentChatPermissionMode | null | undefined): string[] {
-  if (permissionMode === "full-auto") return ["--force"];
+  if (permissionMode === "full-auto") return ["--force", "--sandbox", "disabled", "--approve-mcps"];
   if (permissionMode === "plan") return ["--mode", "plan"];
   if (permissionMode === "edit") return ["--mode", "ask"];
   return [];
@@ -2966,7 +2986,7 @@ function buildProviderResumeLaunchCommand(
       : resolveClaudeCliModelForLaunch(model);
     if (claudeModel) parts.push("--model", claudeModel);
     parts.push(...claudeRuntimeEffortFlags(reasoningEffort));
-    parts.push(...claudeSessionSettingsFlags(fastMode, reasoningEffort));
+    parts.push(...claudeSessionSettingsFlags(fastMode, reasoningEffort, permissionMode));
     parts.push(...trackedCliUserMcpFlags("claude", overrides.userMcp));
     parts.push("--resume");
     if (targetId) parts.push(targetId);
@@ -3401,7 +3421,7 @@ export function agentCliReadsFreePrompt(provider: string | null | undefined): bo
  *
  * The rest have no such flag: Claude, Codex, Copilot, Droid, Kimi and Qwen get
  * a trust entry in their own config instead, OpenCode has no folder trust,
- * and Antigravity's dialog is left to the launch-dialog check.
+ * and DAEX answers Antigravity's dialog on screen (`LAUNCH_DIALOG_ANSWERS`).
  */
 export const CLI_FOLDER_TRUST_ARGS: Readonly<Partial<Record<CliProvider, readonly string[]>>> = {
   cursor: ["--trust"],
@@ -3420,13 +3440,33 @@ export function missingCliFolderTrustArgs(args: readonly string[], trustArgs: re
 }
 
 /**
+ * `pairs` (`--flag value`, repeated) without the pairs `args` already
+ * carries as `--flag value` or `--flag=value`. For repeatable flags that take
+ * a path (Pi's `--skill`, Cursor's `--add-dir`): a flag the person already
+ * passes with another value keeps theirs and gets DAEX's beside it.
+ */
+export function missingCliFlagValueArgs(args: readonly string[], pairs: readonly string[]): string[] {
+  const missing: string[] = [];
+  for (let index = 0; index + 1 < pairs.length; index += 2) {
+    const flag = pairs[index]!;
+    const value = pairs[index + 1]!;
+    const present = args.some((arg, at) => (arg === flag && args[at + 1] === value) || arg === `${flag}=${value}`);
+    if (!present) missing.push(flag, value);
+  }
+  return missing;
+}
+
+/**
  * Insert `extraArgs` right after every command word of a canonical POSIX
  * command line that names one of `binaries`. Unchanged when none does.
+ * `missingArgs` picks which of them the line still lacks (folder-trust flags
+ * by default).
  */
 export function withArgsAfterProviderCommandWord(
   commandLine: string,
   binaries: readonly string[],
   extraArgs: readonly string[],
+  missingArgs: (args: readonly string[], extraArgs: readonly string[]) => string[] = missingCliFolderTrustArgs,
 ): string {
   if (!extraArgs.length) return commandLine;
   const spans = providerCommandWordSpans(commandLine, binaries);
@@ -3439,7 +3479,7 @@ export function withArgsAfterProviderCommandWord(
         return [];
       }
     })();
-    const missing = missingCliFolderTrustArgs(providerArgs, extraArgs);
+    const missing = missingArgs(providerArgs, extraArgs);
     if (!missing.length) continue;
     next = `${next.slice(0, span.end)} ${commandArrayToLine(missing, { platform: "linux" })}${next.slice(span.end)}`;
   }

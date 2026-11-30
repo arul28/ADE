@@ -891,6 +891,16 @@ const ADE_ACTION_INPUT_CONTRACTS: AdeActionInputContractTable = {
       input: "object { sessionId: string, generation: number, kind: \"press\" | \"input\" | \"select\" | \"closePane\", target?: { plugin, handle }, key?, value?, site?: { component: \"AbovePrompt\" } | { component: \"Pane\", paneId }, paneId? }",
       example: "daex actions run chat.actOnClaudePluginUi --input-json '{\"sessionId\":\"chat-123\",\"generation\":1,\"kind\":\"press\",\"target\":{\"plugin\":\"my-mod\",\"handle\":42}}' --json",
     },
+    getCopilotShellAuthPrompts: {
+      description: "Read the shell password prompts open on a Copilot chat (which program asked, its prompt, command and folder; never an answer). A read tells the chat someone is there. User clients only.",
+      input: "object { sessionId: string }",
+      example: "daex actions run chat.getCopilotShellAuthPrompts --input-json '{\"sessionId\":\"chat-123\"}' --json",
+    },
+    answerCopilotShellAuthPrompt: {
+      description: "Answer or cancel one shell password prompt on a Copilot chat. The value goes only to the program that asked; it is never stored or logged. User clients only.",
+      input: "object { sessionId: string, promptId: string, action: \"accept\" | \"cancel\", value?: string (with accept) }",
+      example: "daex actions run chat.answerCopilotShellAuthPrompt --input-json '{\"sessionId\":\"chat-123\",\"promptId\":\"p-1\",\"action\":\"cancel\"}' --json",
+    },
     listThreadComments: {
       description: "List a chat's pending thread comments (the user's unsent notes on parts of agent replies). User clients only.",
       input: "object { sessionId: string }",

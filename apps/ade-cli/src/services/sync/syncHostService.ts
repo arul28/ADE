@@ -8,6 +8,7 @@ import {
 } from "../projects/projectRootAccessMonitor";
 import type { ChatLaunchService } from "../../../../desktop/src/main/services/chat/chatLaunchService";
 import { isClaudePluginUiOnlyMetaEvent } from "../../../../desktop/src/shared/claudePluginUi";
+import { isCopilotShellAuthOnlyMetaEvent } from "../../../../desktop/src/shared/copilotShellAuth";
 import { isThreadCommentsOnlyMetaEvent } from "../../../../desktop/src/shared/threadComments";
 import fs from "node:fs";
 import http from "node:http";
@@ -6608,6 +6609,9 @@ export function createSyncHostService(args: SyncHostServiceArgs) {
     // draws it, and a mod can redraw five times a second: sent here, each
     // snapshot would take a replay slot from transcript events.
     if (isClaudePluginUiOnlyMetaEvent(event.event)) return;
+    // A shell password prompt is live state for the person's window, answered
+    // by the chat's pin. It never enters the replay buffer a phone reads.
+    if (isCopilotShellAuthOnlyMetaEvent(event.event)) return;
     // Record unconditionally (even with no subscribed peers) so the replay
     // buffer can cover events that happened while a phone was disconnected.
     const seq = recordChatEventSeq(event);

@@ -630,6 +630,22 @@ describe("ACP CLI providers", () => {
     }
   });
 
+  // Full access has no sandbox and no prompts on any provider (owner's rule).
+  // Each row is the run of flags that turns both off for that CLI.
+  it.each([
+    ["claude", ["--settings", JSON.stringify({ sandbox: { enabled: false } })]],
+    ["cursor", ["--force", "--sandbox", "disabled", "--approve-mcps"]],
+    ["muse", ["--approval-mode", "never", "--disable-sandbox"]],
+    ["qwen", ["--approval-mode", "yolo", "--sandbox", "false"]],
+    ["grok", ["--permission-mode", "bypassPermissions", "--sandbox", "off"]],
+    ["copilot", ["--allow-all"]],
+  ] as const)("opens a Full access %s terminal with %j", (provider, flags) => {
+    const { args } = buildTrackedCliLaunchCommand({ provider, permissionMode: "full-auto" });
+    const at = args.indexOf(flags[0]);
+    expect(at).toBeGreaterThanOrEqual(0);
+    expect(args.slice(at, at + flags.length)).toEqual(flags);
+  });
+
   // `agy --effort` on a model that takes no such level drops the model and
   // runs the account's default, so only a level the model's row lists is sent.
   it.each([
@@ -1473,7 +1489,7 @@ describe("buildTrackedCliStartupCommand", () => {
         initialPrompt: "Review this lane.",
       });
 
-      expect(launch.startupCommand).toContain("cursor-agent --force --model composer-2.5");
+      expect(launch.startupCommand).toContain("cursor-agent --force --sandbox disabled --approve-mcps --model composer-2.5");
       expect(launch.startupCommand).not.toContain("--trust");
       expect(launch.startupCommand).not.toContain("--model cursor/composer-2.5");
       expect(launch.args).toEqual(expect.arrayContaining(["--force", "--model", "composer-2.5"]));
@@ -1779,7 +1795,7 @@ describe("tracked CLI resume helpers", () => {
       targetKind: "session",
       targetId: "chat-99",
       launch: { permissionMode: "full-auto" },
-    })).toBe("cursor-agent --force --resume chat-99");
+    })).toBe("cursor-agent --force --sandbox disabled --approve-mcps --resume chat-99");
 
     expect(buildTrackedCliResumeCommand({
       provider: "cursor",

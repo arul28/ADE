@@ -14,7 +14,9 @@
  * Signing in again, a rewritten file proves nothing (a running session
  * refreshes its token in the same file), so only the CLI's clean exit with a
  * changed login counts. Kimi keeps a working login rather than make a new
- * one, so its clean exit counts with any login in its slot.
+ * one, so its clean exit counts with any login in its slot. Droid has no
+ * login command: a saved login its own check calls dead is moved aside so it
+ * shows its sign-in, and put back if that sign-in does not finish.
  *
  *   const runner = getMachineAgentCliLoginRunner();
  *   const login = await runner.start({ provider: "grok" });
@@ -42,6 +44,7 @@ import {
   writeLoginCode,
 } from "../shared/cliLoginPty";
 import { BRAND } from "../../../shared/brand";
+import type { LoginSetAside } from "./agentCliLoginSetAside";
 
 /** How often the saved login is read while the CLI runs. */
 const VERIFY_POLL_MS = 2_000;
@@ -81,6 +84,20 @@ export type AgentCliLoginRunnerDeps = {
   readSavedLogin: (provider: AgentCliLoginProvider, env: NodeJS.ProcessEnv) => Promise<AgentCliSavedLogin>;
   /** A sign-in verified: drop whatever caches the provider's signed-in state. */
   onSignedIn?: (provider: AgentCliLoginProvider) => void;
+  /**
+   * The CLI's own check of the saved login on disk, with the sign-in's copy
+   * and env, for a CLI that opens its session instead of a sign-in when it
+   * finds one (Droid). "unknown" when it cannot say.
+   */
+  verifySavedLogin?: (provider: AgentCliLoginProvider, cli: AgentCliLoginCli, env: NodeJS.ProcessEnv) => Promise<"signed-in" | "signed-out" | "unknown">;
+  /** Moves a dead saved login's files aside for a fresh sign-in (agentCliLoginSetAside.ts); null when none is there. */
+  setAsideSavedLogin?: (provider: AgentCliLoginProvider, env: NodeJS.ProcessEnv) => LoginSetAside | null;
+  /**
+   * The saved login is proven dead: an account copy it came down from (the
+   * provider login sync) leaves the account, so no machine applies it again.
+   * Runs before the files move. Never throws.
+   */
+  retireDeadAccountCopy?: (provider: AgentCliLoginProvider) => Promise<void>;
   pollMs?: number;
   timeoutMs?: number;
   /** The machine's platform; defaults to this process's. */
@@ -103,8 +120,11 @@ type ProviderLoginSpec = {
   keypress?: { when: RegExp; send: string };
   /**
    * Runs its normal session, not a sign-in, when it is already signed in. A
-   * login already on disk then ends the sign-in as signed in, once ADE's copy
-   * is there, instead of opening that session.
+   * login already on disk that the CLI's own check (`verifySavedLogin`) does
+   * not call dead ends the sign-in as signed in, once ADE's copy is there,
+   * instead of opening that session. A dead one (that check says so, or it
+   * cannot say and the start says the provider refused it) is moved aside
+   * first, and back when the sign-in does not finish.
    */
   refusesWhenSignedIn?: boolean;
   /**
@@ -203,8 +223,12 @@ type LoginRecord = {
   status: AgentCliLoginStatus;
   kimiRegion: KimiLoginRegion;
   env: NodeJS.ProcessEnv;
-  /** The saved login when the sign-in started; a verified one must differ. */
+  /** The saved login when the sign-in started (after a dead one moved aside); a verified one must differ. */
   baseline: AgentCliSavedLogin | null;
+  /** The start says the provider refused the saved login (`savedLoginRejected`). */
+  savedLoginRejected: boolean;
+  /** A dead login moved aside for this sign-in: dropped when it succeeds, put back otherwise. */
+  setAside: LoginSetAside | null;
   pty: AgentCliLoginPty | null;
   rawOutput: string;
   /** Codes pasted into this sign-in, redacted from the output if the CLI echoes them. */
@@ -276,9 +300,33 @@ export function createAgentCliLoginRunner(deps: AgentCliLoginRunnerDeps) {
     record.poll = null;
     Object.assign(record.status, patch, { awaitingCode: false, checkingCode: false, downloading: null, endedAt: now().toISOString() });
     stopPty(record, options);
+    settleSetAside(record, patch.state === "succeeded");
     if (record.cleanup) clearTimeout(record.cleanup);
     record.cleanup = setTimeout(() => logins.delete(record.status.loginId), LOGIN_FINISHED_RETENTION_MS);
     record.cleanup.unref?.();
+  }
+
+  /**
+   * The dead login moved aside for this sign-in: a fresh login replaced it
+   * (the backup goes), or the sign-in ended without one (the old files come
+   * back, unless the CLI wrote one meanwhile; then the backup stays).
+   */
+  function settleSetAside(record: LoginRecord, signedIn: boolean): void {
+    const aside = record.setAside;
+    record.setAside = null;
+    if (!aside) return;
+    try {
+      if (signedIn) aside.drop();
+      else if (!aside.restore()) {
+        captureError(new Error("A sign-in left a login file; the old login stays in its backup folder."), {
+          level: "warning",
+          fingerprint: ["agent-cli-login", "set-aside-kept"],
+          tags: { provider: record.status.provider },
+        });
+      }
+    } catch (error) {
+      captureError(error, { level: "warning", fingerprint: ["agent-cli-login", "set-aside-settle"], tags: { provider: record.status.provider } });
+    }
   }
 
   function succeed(record: LoginRecord, account?: string): void {
@@ -388,14 +436,56 @@ export function createAgentCliLoginRunner(deps: AgentCliLoginRunnerDeps) {
     }
   }
 
-  /** ADE's copy is here: run the sign-in, or, for a CLI that would open its session instead, end it signed in. */
-  function launch(record: LoginRecord, cli: AgentCliLoginCli): void {
-    const spec = SPECS[record.status.provider];
-    if (spec.refusesWhenSignedIn && record.baseline?.signedIn) {
-      succeed(record, record.baseline.account);
-      return;
+  /**
+   * ADE's copy is here: run the sign-in. A CLI that would open its session
+   * instead (Droid) ends signed in on a login that works; a dead one moves
+   * aside first, so the CLI shows its sign-in. Without that check a dead
+   * login read as "signed in" at once, the chat failed on it again, and the
+   * card came back: a loop.
+   */
+  async function launch(record: LoginRecord, cli: AgentCliLoginCli): Promise<void> {
+    const provider = record.status.provider;
+    const spec = SPECS[provider];
+    // Droid opens its session on a saved login; Kimi's login keeps one and
+    // exits "Logged in" when its token is not yet due, revoked or not. Either
+    // would end this sign-in "signed in" on the login the provider refused.
+    if ((spec.refusesWhenSignedIn || spec.keepsWorkingLogin) && record.baseline?.signedIn) {
+      const verdict = deps.verifySavedLogin
+        ? await deps.verifySavedLogin(provider, cli, { ...record.env, ...cli.env }).catch(() => "unknown" as const)
+        : "unknown";
+      if (!isLive(record)) return;
+      const dead = verdict === "signed-out" || (verdict === "unknown" && record.savedLoginRejected);
+      if (!dead) {
+        if (spec.refusesWhenSignedIn) succeed(record, record.baseline.account);
+        else spawnLogin(record, cli);
+        return;
+      }
+      if (!deps.setAsideSavedLogin) {
+        finish(record, { state: "failed", message: `${spec.label}'s saved sign-in no longer works, and ${BRAND.NAME} can't replace it here.` });
+        return;
+      }
+      await deps.retireDeadAccountCopy?.(provider).catch(() => undefined);
+      if (!isLive(record)) return;
+      try {
+        record.setAside = deps.setAsideSavedLogin(provider, record.env);
+      } catch (error) {
+        finish(record, { state: "failed", message: `${BRAND.NAME} couldn't move ${spec.label}'s old sign-in aside: ${errorMessage(error)}` });
+        return;
+      }
+      // The baseline is now "no login": the new one counts as soon as it lands.
+      record.baseline = await deps.readSavedLogin(provider, record.env).catch(() => null);
+      if (!isLive(record)) return;
+      if (record.baseline?.signedIn) {
+        finish(record, { state: "failed", message: `${spec.label} still has a saved sign-in ${BRAND.NAME} can't move. Sign out of ${spec.label}, then try again.` });
+        return;
+      }
     }
-    spawnLogin(record, cli);
+    try {
+      spawnLogin(record, cli);
+    } catch (error) {
+      settleSetAside(record, false);
+      throw error;
+    }
   }
 
   function spawnLogin(record: LoginRecord, cli: AgentCliLoginCli): void {
@@ -418,6 +508,12 @@ export function createAgentCliLoginRunner(deps: AgentCliLoginRunnerDeps) {
     // now that this one is really running.
     for (const live of logins.values()) {
       if (live !== record && live.status.provider === provider && isLive(live)) {
+        // The login it moved aside stays aside for this one: put back now, it
+        // would read as this sign-in's new login.
+        if (live.setAside && !record.setAside) {
+          record.setAside = live.setAside;
+          live.setAside = null;
+        }
         finish(live, { state: "cancelled", message: "Replaced by a new sign-in." });
       }
     }
@@ -463,6 +559,8 @@ export function createAgentCliLoginRunner(deps: AgentCliLoginRunnerDeps) {
       kimiRegion,
       env,
       baseline,
+      savedLoginRejected: args.savedLoginRejected === true,
+      setAside: null,
       pty: null,
       rawOutput: "",
       submittedCodes: [],
@@ -474,15 +572,23 @@ export function createAgentCliLoginRunner(deps: AgentCliLoginRunnerDeps) {
       poll: null,
       cleanup: null,
     };
+    // In the list before it launches: a process exit while a dead login is
+    // moved aside puts it back (`disposeAll`).
+    logins.set(record.status.loginId, record);
     if (cliState.kind === "ready") {
-      launch(record, cliState.cli);
+      try {
+        await launch(record, cliState.cli);
+      } catch (error) {
+        logins.delete(record.status.loginId);
+        throw error;
+      }
     } else {
       // This machine has no copy yet: the sign-in reads as running with the
       // download's line, and starts once the copy lands (or fails with why).
       record.status.downloading = cliState.line;
       void cliState.done
-        .then((cli) => {
-          if (isLive(record)) launch(record, cli);
+        .then(async (cli) => {
+          if (isLive(record)) await launch(record, cli);
         })
         .catch((error: unknown) => {
           if (isLive(record)) finish(record, { state: "failed", message: errorMessage(error) });
@@ -496,7 +602,6 @@ export function createAgentCliLoginRunner(deps: AgentCliLoginRunnerDeps) {
         if (isLive(record)) finish(record, { state: "failed", message: `The sign-in timed out after ${Math.round(limitMs / 60_000)} minutes.` });
       });
     }
-    logins.set(record.status.loginId, record);
     return snapshot(record);
   }
 

@@ -8535,7 +8535,7 @@ describe("ADE CLI", () => {
     );
   });
 
-  it("builds typed Codex goal chat commands", () => {
+  it("builds typed goal chat commands", () => {
     const setGoal = expectExecutePlan(buildCliPlan([
       "chat",
       "goal",
@@ -8547,7 +8547,7 @@ describe("ADE CLI", () => {
       name: "run_ade_action",
       arguments: {
         domain: "chat",
-        action: "setCodexGoal",
+        action: "setGoal",
         args: {
           sessionId: "chat-1",
           objective: "Ship the Codex upgrade",
@@ -8560,10 +8560,9 @@ describe("ADE CLI", () => {
       name: "run_ade_action",
       arguments: {
         domain: "chat",
-        action: "setCodexGoalStatus",
+        action: "pauseGoal",
         args: {
           sessionId: "chat-1",
-          status: "paused",
         },
       },
     });
@@ -8583,7 +8582,7 @@ describe("ADE CLI", () => {
       name: "run_ade_action",
       arguments: {
         domain: "chat",
-        action: "clearCodexGoal",
+        action: "clearGoal",
         args: { sessionId: "chat-1" },
       },
     });

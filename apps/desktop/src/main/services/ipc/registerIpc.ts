@@ -25,6 +25,7 @@ import {
 } from "../updates/autoUpdateService";
 import { DEFAULT_AUTO_UPDATE_PREFERENCES, EMPTY_AGENT_TOOLS_CACHE_SNAPSHOT } from "../../../shared/types";
 import type { TrackSwitchCheckResult, UpdateTrackSwitchResult } from "../../../shared/types";
+import type { ChatGoal } from "../../../shared/chatGoals";
 import { normalizeUpdateTrack, type UpdateTrack } from "../../../shared/updateTrack";
 import { checkTrackSwitch } from "../updates/trackSwitchGuard";
 import { UNKNOWN_UPDATE_IMPACT } from "../../../shared/updateImpact";
@@ -124,6 +125,8 @@ import type { MachineInventoryDetail } from "../../../shared/types/machineInvent
 import { isProviderInstanceProvider } from "../../../shared/types/providerInstances";
 import { detectCliAuthStatuses } from "../ai/authDetector";
 import { noteProviderLoginChanged } from "../ai/providerLoginChanged";
+import { getProviderMachineSettingsSnapshot, updateProviderMachineSettings } from "../ai/providerMachineSettings";
+import type { ProviderMachineSettingsSnapshot, ProviderMachineSettingsUpdate, ProviderMachineSettingsUpdateResult } from "../../../shared/providerMachineSettings";
 import { buildClaudeAvailabilityFromConnection, connectionListable } from "../ai/claudeAvailability";
 import { buildProviderConnections } from "../ai/providerConnectionStatus";
 import { resolveCopilotSdkRuntime } from "../ai/acpExecutables";
@@ -186,6 +189,12 @@ import type {
   ClaudePluginUiGetArgs,
   ClaudePluginUiSnapshot,
 } from "../../../shared/claudePluginUi";
+import type {
+  CopilotShellAuthAnswerArgs,
+  CopilotShellAuthAnswerResult,
+  CopilotShellAuthGetArgs,
+  CopilotShellAuthPrompt,
+} from "../../../shared/copilotShellAuth";
 import { isMeaningfulUsageAction, recordUsageInteraction, usageActionFromIpcChannel } from "../usage/usageStatsStore";
 import { createAccountRollupFetcher } from "../usage/accountUsageLiveRefresh";
 import {
@@ -466,6 +475,7 @@ import type {
   AgentChatApproveArgs,
   AgentChatArchiveArgs,
   AgentChatCodexClearGoalArgs,
+  AgentChatGoalArgs,
   AgentChatCodexRealtimeStartArgs,
   AgentChatCodexRealtimeStartResult,
   AgentChatCodexRealtimeStopArgs,
@@ -663,6 +673,8 @@ import type {
   PtyCreateArgs,
   PtyCreateResult,
   PtyDisposeArgs,
+  PtyReleaseSignInHoldArgs,
+  PtyReleaseSignInHoldResult,
   PtyDisposeResult,
   PtyResumeSessionArgs,
   PtyResumeSessionResult,
@@ -6405,6 +6417,13 @@ export function registerIpc({
     return { enabled: args.enabled };
   });
 
+  // This computer's provider behavior (Settings › Providers, machine picked at
+  // the top): a file in ~/.ade that this computer's brain reads at launch.
+  handle(IPC.aiGetProviderMachineSettings, async (): Promise<ProviderMachineSettingsSnapshot> =>
+    getProviderMachineSettingsSnapshot());
+  handle(IPC.aiSetProviderMachineSettings, async (_event, args: ProviderMachineSettingsUpdate): Promise<ProviderMachineSettingsUpdateResult> =>
+    updateProviderMachineSettings(args));
+
   handle(IPC.aiUpdateConfig, async (_event, partial: Partial<AiConfig>): Promise<void> => {
     const ctx = getCtx();
     requireAppContextServices(ctx, ["projectConfigService"] as const);
@@ -10211,6 +10230,15 @@ export function registerIpc({
     return ensureAgentChatContext().agentChatService.actOnClaudePluginUi(arg);
   });
 
+  handle(IPC.agentChatCopilotShellAuthGet, async (_event, arg: CopilotShellAuthGetArgs): Promise<CopilotShellAuthPrompt[]> => {
+    return ensureAgentChatContext().agentChatService.getCopilotShellAuthPrompts(arg);
+  });
+
+  // The answer is a secret: it is redacted from IPC traces (ipcChannelRedaction.ts).
+  handle(IPC.agentChatCopilotShellAuthAnswer, async (_event, arg: CopilotShellAuthAnswerArgs): Promise<CopilotShellAuthAnswerResult> => {
+    return ensureAgentChatContext().agentChatService.answerCopilotShellAuthPrompt(arg);
+  });
+
   handle(IPC.agentChatThreadCommentsList, async (_event, arg: ChatThreadCommentListArgs): Promise<ChatThreadComment[]> => {
     return ensureAgentChatContext().agentChatService.listThreadComments(arg);
   });
@@ -10394,6 +10422,19 @@ export function registerIpc({
   handle(IPC.agentChatCodexClearGoal, async (_event, arg: AgentChatCodexClearGoalArgs): Promise<CodexThreadGoal | null> => {
     const ctx = ensureAgentChatContext();
     return ctx.agentChatService.clearCodexGoal(withoutRendererRuntimeActor(arg));
+  });
+
+  handle(IPC.agentChatGoalControl, async (_event, arg: { op?: unknown; args?: AgentChatGoalArgs }): Promise<ChatGoal | null> => {
+    const ctx = ensureAgentChatContext();
+    const args = withoutRendererRuntimeActor(arg?.args ?? ({} as AgentChatGoalArgs));
+    switch (arg?.op) {
+      case "set": return ctx.agentChatService.setGoal(args);
+      case "edit": return ctx.agentChatService.editGoal(args);
+      case "pause": return ctx.agentChatService.pauseGoal(args);
+      case "resume": return ctx.agentChatService.resumeGoal(args);
+      case "clear": return ctx.agentChatService.clearGoal(args);
+      default: throw new Error("Unknown goal action.");
+    }
   });
 
   handle(IPC.agentChatCodexResetMemory, async (_event, arg: AgentChatCodexResetMemoryArgs): Promise<void> => {
@@ -12066,6 +12107,10 @@ export function registerIpc({
 
   handle(IPC.ptySetDefaultShell, async (_event, arg: { shellId?: unknown }) =>
     requirePtyService().setDefaultShell(arg ?? {}),
+  );
+
+  handle(IPC.ptyReleaseSignInHold, async (_event, arg: PtyReleaseSignInHoldArgs): Promise<PtyReleaseSignInHoldResult> =>
+    requirePtyService().releaseSignInHold(arg),
   );
 
   handle(IPC.terminalList, async (_event, arg) =>

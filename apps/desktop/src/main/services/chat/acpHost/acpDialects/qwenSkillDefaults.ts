@@ -37,8 +37,10 @@ import { existingAgentSkillRoots } from "../../../skills/agentSkillRuntimeServic
  * own config home, and never installs bundled skills into a user-global skill
  * directory. The one exception is folder trust: DAEX adds a lane's trust entry
  * to a CLI's own trust file (`pty/cliFolderTrust.ts`; add-only, never over a
- * "don't trust", atomic, skipped when the file does not parse), so a lane
- * never opens on a trust prompt. Nothing else is written there.
+ * "don't trust", atomic, skipped when the file does not parse), and answers
+ * a trust prompt that opens anyway, and Antigravity's first-run wizard with
+ * data sharing off (`LAUNCH_DIALOG_ANSWERS` in `ptyService.ts`), so no
+ * question waits in a lane's terminal. Nothing else is written there.
  * `QWEN_HOME` for a normal launch resolves to the user's `~/.qwen`
  * (see `providerConfigHomes.ts`), so the file ADE writes lives under ADE's own
  * machine-local `.ade/cache`, exactly like the OpenCode instruction file.

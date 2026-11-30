@@ -1597,14 +1597,15 @@ export type CliSignInLiveCheck = {
  * 1.23.0): it loads the saved login, tries Factory's token refresh and asks
  * Factory who it is. No model call, and it writes no credential (measured on
  * a dead login, 2026-11-28: about 0.5 s, `auth.v2.file` untouched). It needs
- * the network, so only the one-provider check runs it, never a status read.
- * Null when it gave no answer this can read.
+ * the network, so only the one-provider check and a sign-in run it, never a
+ * status read. `env` is the one the CLI runs with (its `FACTORY_HOME_OVERRIDE`
+ * names the login checked). Null when it gave no answer this can read.
  */
-async function droidDoctorSignIn(pinned: PinnedCliCommand): Promise<CliSignInLiveCheck | null> {
+async function droidDoctorSignIn(pinned: PinnedCliCommand, env: NodeJS.ProcessEnv = probeEnv("droid")): Promise<CliSignInLiveCheck | null> {
   const result = await spawnAsync(
     pinned.command,
     [...pinned.leadingArgs, "doctor", "--checks", "auth", "--json"],
-    { timeout: 15_000, maxOutputBytes: 200_000, env: probeEnv("droid") },
+    { timeout: 15_000, maxOutputBytes: 200_000, env },
   );
   let report: unknown;
   try {
@@ -1631,6 +1632,26 @@ async function droidDoctorSignIn(pinned: PinnedCliCommand): Promise<CliSignInLiv
     return { state: "signed-out", reason: "Droid's saved sign-in no longer works. Sign in to Droid again." };
   }
   return { state: "unknown", reason: detailOf(verify) || "Droid could not check its sign-in." };
+}
+
+/**
+ * Whether the saved Droid login a sign-in found still works, asked of the
+ * sign-in's own copy with its env (`droid doctor`, about 0.5 s). Droid has no
+ * login command: signed in, it opens a session, so a dead login on disk must
+ * be known before the sign-in calls the machine signed in.
+ */
+export async function checkDroidSavedLogin(
+  cli: { command: string; leadingArgs: string[] },
+  env: NodeJS.ProcessEnv,
+): Promise<CliSignInLiveCheck["state"]> {
+  const doctor = await droidDoctorSignIn(cli, env).catch(() => null);
+  return doctor?.state ?? "unknown";
+}
+
+/** Every file of Droid's saved login under the Factory home `env` names: its stores and the file store's key. */
+export function droidSavedLoginFiles(env: NodeJS.ProcessEnv): string[] {
+  const home = factoryConfigHome({ env });
+  return [...DROID_SIGN_IN_FILES, "auth.v2.key"].map((name) => path.join(home, name));
 }
 
 const LIVE_CHECK_LABEL: Record<"claude" | "codex" | "droid", string> = {
@@ -1737,9 +1758,7 @@ export async function readAgentCliSavedLogin(
     }
     case "droid": {
       // Encrypted, in whichever store this machine uses (see droidCredentialSeen).
-      const home = factoryConfigHome({ env });
-      const files = [...DROID_SIGN_IN_FILES, "auth.v2.key"].map((name) => path.join(home, name));
-      return { signedIn: await droidSignInPresent(home), fingerprint: await fingerprintOf(files) };
+      return { signedIn: await droidSignInPresent(factoryConfigHome({ env })), fingerprint: await fingerprintOf(droidSavedLoginFiles(env)) };
     }
     case "kimi": {
       // The token file Kimi reads for this environment, not `config.toml`:

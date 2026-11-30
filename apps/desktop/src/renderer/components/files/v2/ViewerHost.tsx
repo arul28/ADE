@@ -1,4 +1,4 @@
-import React from "react";
+import React, { Suspense, lazy } from "react";
 import { COLORS } from "../../lanes/laneDesignTokens";
 import type { MonacoModelRegistry } from "../monacoModelRegistry";
 import type { EditorTab } from "./editorGroupsStore";
@@ -22,6 +22,12 @@ import { DocumentViewer } from "./viewers/DocumentViewer";
 import { LargeTextViewer } from "./viewers/LargeTextViewer";
 import { BinaryViewer } from "./viewers/BinaryViewer";
 import type { EditorApi, EditorThemeMode, ViewerProps } from "./viewers/types";
+
+/**
+ * three.js and its loaders are large and almost no one opens a 3D file, so
+ * the 3D viewer is its own chunk, fetched the first time one opens.
+ */
+const Model3dViewer = lazy(() => import("./viewers/Model3dViewer").then((module) => ({ default: module.Model3dViewer })));
 
 export type ViewerHostProps = {
   workspaceId: string;
@@ -108,6 +114,12 @@ export function ViewerHost(props: ViewerHostProps) {
       return <MediaViewer key={tab.id} {...viewerProps} kind="video" />;
     case "document":
       return <DocumentViewer key={tab.id} {...viewerProps} />;
+    case "model3d":
+      return (
+        <Suspense fallback={<Centered>Loading the 3D viewer…</Centered>}>
+          <Model3dViewer key={tab.id} {...viewerProps} />
+        </Suspense>
+      );
     case "largeText":
       return <LargeTextViewer key={tab.id} {...viewerProps} />;
     case "binary":

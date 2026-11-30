@@ -105,9 +105,9 @@ export function callerMcpSupport(
  * caller-injected servers and strict mode is a separate SDK contract change
  * (the SDK fixture pins Pi's verdict), so it is not made here.
  *
- * Kimi, Copilot and Antigravity used to be listed here too, although their
- * launch paths hand over the caller's servers along with the registry's
- * (`callerMcpServersForLaunch`). They now have best-effort caller rows.
+ * Copilot and the five ACP agents take the caller's servers along with the
+ * registry's (`callerMcpServersForLaunch`), so they have best-effort caller
+ * rows instead of a row here.
  */
 const REGISTRY_ONLY_MCP_SUPPORT: Readonly<Record<string, { unsupportedTransports: readonly AgentChatMcpServerConfig["type"][] }>> = {
   pi: { unsupportedTransports: ["sse"] },
@@ -129,7 +129,7 @@ export function registryMcpSupport(
   return { unsupportedTransports: support.unsupportedTransports ?? [] };
 }
 
-/** Every provider the registry reaches, in profile order (Grok, Qwen and Devin do not). */
+/** Every provider the registry reaches, in profile order. */
 export const REGISTRY_MCP_PROVIDER_IDS: readonly string[] =
   PROFILE_PROVIDER_IDS.filter((provider) => registryMcpSupport(provider) != null);
 

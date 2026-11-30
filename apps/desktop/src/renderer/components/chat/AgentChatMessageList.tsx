@@ -265,7 +265,7 @@ import { PasswordLoginRequestReceipt } from "./PasswordLoginCard";
 import { isQuestionKind } from "../../../shared/pendingInputAnswers";
 import { CodexPlanCard } from "./codex/CodexPlanCard";
 import { ChatTaskListCard } from "./ChatTaskListCard";
-import { CodexImageGenerationCard } from "./codex/CodexImageGenerationCard";
+import { GeneratedMediaCard } from "./GeneratedMediaCard";
 import { CodexImageViewLine } from "./codex/CodexImageViewLine";
 import { ContextCompactDivider } from "./ContextCompactDivider";
 import { contextCompactMergeKey, isManualCompactCommand, providerSupportsManualCompact } from "../../../shared/contextCompaction";
@@ -3715,8 +3715,8 @@ function renderEvent(
     );
   }
 
-  if (event.type === "codex_image_generation") {
-    return <CodexImageGenerationCard event={event} />;
+  if (event.type === "codex_image_generation" || event.type === "generated_media") {
+    return <GeneratedMediaCard event={event} />;
   }
 
   if (event.type === "codex_image_view") {
@@ -3976,7 +3976,35 @@ function renderEvent(
     );
   }
 
-  /* ── Codex Goal ── */
+  /* ── Goal (every provider; the older provider-named events follow) ── */
+  if (event.type === "goal_updated" || event.type === "goal_cleared") {
+    const goal = event.type === "goal_updated" ? event.goal : null;
+    const objective = goal?.objective.trim() ?? "";
+    const percent = typeof goal?.percentComplete === "number" && goal.percentComplete > 0
+      ? Math.round(goal.percentComplete)
+      : null;
+    const action = !goal || goal.status === "cleared"
+      ? "Goal cleared"
+      : goal.status === "reached"
+        ? "Goal reached"
+        : goal.status === "blocked"
+          ? "Goal blocked"
+          : goal.status === "paused"
+            ? "Goal paused"
+            : percent != null
+              ? `Goal ${percent}% done`
+              : "Goal set";
+    const message = goal && goal.status !== "cleared" && objective ? `${action}: ${objective}` : action;
+    return (
+      <div className="inline-flex max-w-[var(--chat-content-width,52rem)] items-center gap-2 rounded-lg border border-amber-400/16 bg-amber-500/[0.055] px-2.5 py-1.5 font-sans text-[length:calc(var(--chat-font-size)*10.5/14)] text-amber-100/78">
+        <Target size={11} weight="duotone" className="shrink-0 text-amber-300/80" />
+        <span className="shrink-0 text-[length:calc(var(--chat-font-size)*9/14)] font-medium text-amber-200/55">Goal</span>
+        <span className="min-w-0 truncate">{message}</span>
+      </div>
+    );
+  }
+
+  /* ── Codex Goal (also Muse's, from older brains) ── */
   if (event.type === "codex_goal_updated" || event.type === "codex_goal_cleared") {
     const goal = event.type === "codex_goal_updated" ? event.goal : null;
     const updateKind = event.type === "codex_goal_updated" ? event.updateKind : undefined;

@@ -26,6 +26,8 @@ import { THREAD_COMMENT_ACTION_NAMES } from "../../desktop/src/shared/threadComm
 import { LANE_SHARE_DEFAULT_RIGHTS_KEY, LANE_SHARE_PERSON_ONLY_MESSAGE } from "../../desktop/src/shared/laneShareRights";
 import { ownerOnlyProjectConfigChange } from "../../desktop/src/shared/settingsAgentAccess";
 import { CLAUDE_PLUGIN_UI_ACTION_NAMES } from "../../desktop/src/shared/claudePluginUi";
+import { COPILOT_SHELL_AUTH_ACTION_NAMES } from "../../desktop/src/shared/copilotShellAuth";
+import { COPILOT_AUTO_TIER_INPUT_VALUES } from "../../desktop/src/shared/copilotAutoTier";
 import { demoTrackRegistry } from "../../desktop/src/main/services/demoVideo/demoTrackRegistry";
 import { DIRTY_WORKTREE_PREFIX } from "../../desktop/src/main/services/prs/prService";
 import { createHash, randomUUID } from "node:crypto";
@@ -366,6 +368,8 @@ const USER_ONLY_CHAT_ACTIONS: ReadonlySet<string> = new Set([
   ...THREAD_COMMENT_ACTION_NAMES,
   // What a mod draws is for the person at the chat; a press runs plugin code on the host.
   ...CLAUDE_PLUGIN_UI_ACTION_NAMES,
+  // A shell command's password prompt: only the person reads it or answers it.
+  ...COPILOT_SHELL_AUTH_ACTION_NAMES,
 ]);
 const THREAD_COMMENT_SEND_ACTIONS = new Set(["sendMessage", "steer", "messageSession"]);
 
@@ -593,7 +597,7 @@ const TOOL_SPECS: ToolSpec[] = [
         devinPermissionMode: { type: "string", enum: [...AGENT_CHAT_DEVIN_CLI_PERMISSION_MODE_VALUES], description: "Devin's own terminal mode (Devin CLI sessions only); wins over permissionMode." },
         copilotPermissionMode: { type: "string", enum: ["plan", "ask", "assisted", "auto-edit", "full-auto"] },
         copilotContextTier: { type: "string", enum: ["default", "long_context"] },
-        copilotAutoTier: { type: "string", enum: ["efficiency", "balance", "intelligence"] },
+        copilotAutoTier: { type: "string", enum: [...COPILOT_AUTO_TIER_INPUT_VALUES], description: "Copilot Auto profile: standard, high, max (Fusion; High and Max depend on the Copilot plan) or intelligence. balance is standard." },
         title: { type: "string" },
         initialInput: { type: "string" },
         cols: { type: "number", minimum: 20, maximum: 400, default: 120 },
@@ -4406,6 +4410,11 @@ const RUNTIME_ACTOR_CHAT_ACTIONS = new Set([
   "setCodexGoal",
   "setCodexGoalStatus",
   "clearCodexGoal",
+  "setGoal",
+  "editGoal",
+  "pauseGoal",
+  "resumeGoal",
+  "clearGoal",
 ]);
 
 /**

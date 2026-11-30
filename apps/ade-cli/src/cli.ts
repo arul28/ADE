@@ -17,6 +17,7 @@ import type { CrossMachineHandoffTransport } from "../../desktop/src/main/servic
 import type { AccountRollupFetcher } from "../../desktop/src/main/services/usage/usageTrackingService";
 import type { AccountResetCreditSpender } from "../../desktop/src/main/services/usage/accountUsageLiveRefresh";
 import { DELETED_LANE_KEEP_DAYS } from "../../desktop/src/shared/laneCleanup";
+import { COPILOT_AUTO_TIER_INPUT_VALUES, normalizeCopilotAutoTier } from "../../desktop/src/shared/copilotAutoTier";
 import { stripAnsiWithOptions } from "../../desktop/src/shared/ansiStrip";
 import { githubSlugUrl, isGitRemoteAddress } from "../../desktop/src/shared/accountSettingsScope";
 import type { RemoteWorkChatEnded, RemoteWorkMachineRef, RemoteWorkTurnRelease } from "../../desktop/src/shared/chatRemoteWork";
@@ -2670,7 +2671,7 @@ export const HELP_BY_COMMAND: Record<string, string> = lazyRecord(() => ({
                            Copilot only: plan | ask | assisted | auto-edit | full-auto.
     --copilot-context-tier <t>
                            Copilot only: default | long_context (long context costs more per token).
-    --copilot-auto-tier <p> Copilot Auto only: balance (Standard) | intelligence.
+    --copilot-auto-tier <p> Copilot Auto only: standard | high | max | intelligence (Fusion; High and Max depend on the Copilot plan).
     --fast                 Request fast service tier when supported.
     --ultrafast             Codex: Fast at the Ultrafast tier, on models whose catalog offers it.
     --no-fast, --standard  Disable fast service tier explicitly.
@@ -3115,7 +3116,7 @@ ${CHAT_CLOUD_HELP}    $ daex chat actions --personal --text            List mach
     $ daex chat list --include-automation --text
     $ daex chat create --lane <lane> --provider codex --model openai/gpt-5.6-sol --reasoning-effort xhigh --no-fast --permissions full-auto
     $ daex chat create --personal --provider codex --model openai/gpt-5.6-sol --prompt "Plan my trip"
-    $ daex chat create --personal --provider copilot --model github-copilot/auto --copilot-auto-tier balance
+    $ daex chat create --personal --provider copilot --model github-copilot/auto --copilot-auto-tier standard
     $ daex chat create --personal --provider claude --model anthropic/claude-opus-5 --arg-json mcpServers='{"docs":{"type":"http","url":"https://mcp.example/mcp"}}'
                                                     Inject caller-owned MCP servers into one chat. There is no typed
                                                     --mcp-server flag: the config is nested JSON, which --arg-json
@@ -3247,8 +3248,8 @@ ${CHAT_CLOUD_HELP}    $ daex chat actions --personal --text            List mach
     $ daex chat read <session> --limit 20 --max-chars 8000 --text
                                                     Read a bounded recent window
     $ daex chat read <session> --page --cursor <n>  Page older transcript content
-    $ daex chat goal <session> --objective "Ship it" Set or inspect a Codex goal
-    $ daex chat goal <session> --status paused      Update a Codex goal status
+    $ daex chat goal <session> --objective "Ship it" Set a chat's goal (bare: inspect a Codex goal)
+    $ daex chat goal <session> --status paused      Pause or resume (active) a goal
     $ daex chat handoff <session> --model openai/gpt-5.6-sol --note "focus on tests"
                                                     Start a new chat with an extra handoff note
     $ daex chat handoff <session> --model openai/gpt-5.6-sol --target-lane <lane-id>
@@ -3450,7 +3451,7 @@ ${CHAT_CLOUD_HELP}    $ daex chat actions --personal --text            List mach
                             Copilot only: plan | ask | assisted | auto-edit | full-auto.
     --copilot-context-tier <t>
                             Copilot only: default | long_context (long context costs more per token).
-    --copilot-auto-tier <p> Copilot Auto only: balance (Standard) | intelligence.
+    --copilot-auto-tier <p> Copilot Auto only: standard | high | max | intelligence (Fusion; High and Max depend on the Copilot plan).
     --fast                  Request fast service tier when supported.
     --ultrafast             Codex: Fast at the Ultrafast tier, on models whose catalog offers it.
     --no-fast, --standard   Disable fast mode explicitly.
@@ -5704,7 +5705,9 @@ const COPILOT_CONTEXT_TIER_FLAGS = ["--copilot-context-tier"] as const;
 const COPILOT_AUTO_TIER_FLAGS = ["--copilot-auto-tier"] as const;
 const COPILOT_PERMISSION_MODE_VALUES = ["plan", "ask", "assisted", "auto-edit", "full-auto"] as const;
 const COPILOT_CONTEXT_TIER_VALUES = ["default", "long_context"] as const;
-const COPILOT_AUTO_TIER_VALUES = ["efficiency", "balance", "intelligence"] as const;
+// Fusion Standard/High/Max or Intelligence; `balance` (Standard) and the
+// retired `efficiency` still parse (shared/copilotAutoTier.ts).
+const COPILOT_AUTO_TIER_VALUES = COPILOT_AUTO_TIER_INPUT_VALUES;
 
 /**
  * The Copilot-only chat flags. They mean something only for a Copilot chat, so
@@ -5714,7 +5717,7 @@ const COPILOT_AUTO_TIER_VALUES = ["efficiency", "balance", "intelligence"] as co
 function readCopilotLaunchFlags(args: string[], provider: string): {
   copilotPermissionMode?: (typeof COPILOT_PERMISSION_MODE_VALUES)[number];
   copilotContextTier?: (typeof COPILOT_CONTEXT_TIER_VALUES)[number];
-  copilotAutoTier?: (typeof COPILOT_AUTO_TIER_VALUES)[number];
+  copilotAutoTier?: NonNullable<ReturnType<typeof normalizeCopilotAutoTier>>;
 } {
   const permission = readValue(args, COPILOT_PERMISSION_MODE_FLAGS)?.trim().toLowerCase();
   const context = readValue(args, COPILOT_CONTEXT_TIER_FLAGS)?.trim().toLowerCase();
@@ -5740,7 +5743,7 @@ function readCopilotLaunchFlags(args: string[], provider: string): {
     if (!(COPILOT_AUTO_TIER_VALUES as readonly string[]).includes(auto)) {
       throw new CliUsageError(`--copilot-auto-tier must be one of ${COPILOT_AUTO_TIER_VALUES.join(", ")}.`);
     }
-    flags.copilotAutoTier = auto as (typeof COPILOT_AUTO_TIER_VALUES)[number];
+    flags.copilotAutoTier = normalizeCopilotAutoTier(auto) ?? undefined;
   }
   return flags;
 }
@@ -6339,6 +6342,26 @@ type UnprocessedMessageCliAction = "run_next" | "dismiss";
 
 function isCodexGoalCliStatus(value: string | null): value is CodexGoalCliStatus {
   return value === "active" || value === "paused" || value === "blocked" || value === "complete";
+}
+
+/** `chat goal --status`: paused and active are the shared pause and resume; blocked and complete are Codex's. */
+function chatGoalStatusPlan(
+  status: CodexGoalCliStatus,
+  sessionId: string,
+  withSession: (base: JsonObject) => JsonObject,
+): CliPlan {
+  if (status === "paused" || status === "active") {
+    return {
+      kind: "execute",
+      label: status === "paused" ? "chat pause goal" : "chat resume goal",
+      steps: [actionStep("result", "chat", status === "paused" ? "pauseGoal" : "resumeGoal", withSession({ sessionId }))],
+    };
+  }
+  return {
+    kind: "execute",
+    label: "chat Codex goal status",
+    steps: [actionStep("result", "chat", "setCodexGoalStatus", withSession({ sessionId, status }))],
+  };
 }
 
 function normalizeChatRecoveryCliAction(value: string | null): ChatRecoveryCliAction {
@@ -13882,25 +13905,21 @@ function buildChatPlan(args: string[]): CliPlan {
     if (status && !isCodexGoalCliStatus(status)) {
       throw new CliUsageError("chat goal --status must be active, paused, blocked, or complete.");
     }
+    // Set, pause, resume and clear are the shared goal actions, for every
+    // provider whose profile has goals; marking blocked or complete is Codex's.
     if (clear) {
       return {
         kind: "execute",
-        label: "chat clear Codex goal",
-        steps: [actionStep("result", "chat", "clearCodexGoal", withSession({ sessionId: requireSession() }))],
+        label: "chat clear goal",
+        steps: [actionStep("result", "chat", "clearGoal", withSession({ sessionId: requireSession() }))],
       };
     }
-    if (status) {
-      return {
-        kind: "execute",
-        label: "chat Codex goal status",
-        steps: [actionStep("result", "chat", "setCodexGoalStatus", withSession({ sessionId: requireSession(), status }))],
-      };
-    }
+    if (status && isCodexGoalCliStatus(status)) return chatGoalStatusPlan(status, requireSession(), withSession);
     if (objective) {
       return {
         kind: "execute",
-        label: "chat Codex goal",
-        steps: [actionStep("result", "chat", "setCodexGoal", withSession({ sessionId: requireSession(), objective }))],
+        label: "chat goal",
+        steps: [actionStep("result", "chat", "setGoal", withSession({ sessionId: requireSession(), objective }))],
       };
     }
     return {
@@ -13914,17 +13933,13 @@ function buildChatPlan(args: string[]): CliPlan {
     if (!isCodexGoalCliStatus(status)) {
       throw new CliUsageError("chat goal-status requires status active, paused, blocked, or complete.");
     }
-    return {
-      kind: "execute",
-      label: "chat Codex goal status",
-      steps: [actionStep("result", "chat", "setCodexGoalStatus", withSession({ sessionId: requireSession(), status }))],
-    };
+    return chatGoalStatusPlan(status, requireSession(), withSession);
   }
   if (sub === "clear-goal" || sub === "goal-clear" || sub === "delete-goal") {
     return {
       kind: "execute",
-      label: "chat clear Codex goal",
-      steps: [actionStep("result", "chat", "clearCodexGoal", withSession({ sessionId: requireSession() }))],
+      label: "chat clear goal",
+      steps: [actionStep("result", "chat", "clearGoal", withSession({ sessionId: requireSession() }))],
     };
   }
   if (sub === "handoff" || sub === "fork") refuseRemovedFlags(args, REMOVED_HANDOFF_FLAGS);

@@ -62,11 +62,61 @@ by re-read plus atomic rename, never into a file that does not parse: Claude
 project root, Droid `settings.json` `trustedFolders` per lane, Kimi's
 `workspace-trust/<key>` file per lane, Qwen `trustedFolders.json` only when the
 person turned its folder trust on. Lanes in the OS temp folder never go into a
-home outside it. OpenCode has no trust; Antigravity's dialog is left to
-`LAUNCH_DIALOG_SCREENS`. While a launch dialog is on screen (trust, or
-Antigravity's first-run theme and terms wizard), DAEX types nothing into it
-(`canTakeTypedMessage` is false, a send is refused before delivery) and the
-Work row asks for the person once the screen goes quiet.
+home outside it. OpenCode has no trust.
+
+**No question waits in a lane's CLI.** When a trust dialog opens anyway
+(Antigravity always, any CLI whose flag or entry did not take), DAEX answers
+it with the trust choice (`LAUNCH_DIALOG_ANSWERS`, keys from each CLI's source
+or capture: Enter on the default trust option for Droid, Pi, Kimi, Qwen,
+Copilot and Devin; `1` then Enter for Muse; `y` for Grok; `w` or `a` for
+Cursor; the pointer moved onto "Yes, I trust this folder", then Enter, for
+Claude and Antigravity). Antigravity's first-run wizard gets the default color
+scheme and its terms accepted with the data-use box off; DAEX turns that box
+off if it shows on and never confirms on it. Each key goes in only after the
+screen settles and reads as that dialog, straight to the PTY (not the
+person's input, so a waiting first message still goes in once the prompt
+opens). DAEX stops when the person presses a key, when a screen is unchanged
+after an answer and one retry, or when it cannot read a screen (no visible
+pointer, an unreadable box, an unknown step); then the Work row asks for the
+person (`pty.launch_dialog_answer_stopped`). While any of these screens is up,
+DAEX types no message into it (`canTakeTypedMessage` is false, a send is
+refused before delivery).
+
+**Signed out (`pty/cliSignInGate.ts`).** One behavior for every CLI, the one
+chats have: the provider's sign-in strip and card (`ProviderSignInStrip`,
+`ChatSignInCard`) in the CLI's prompt-box place (`CliSignInSlot`), running
+the sign-in of the terminal's machine by its pin, and a row that reads
+"Sign in needed".
+
+- *Before the CLI starts*, the lane's machine reads its saved sign-in with the
+  launch's own env (`readCliLaunchSignIn`: the account's config home, the
+  Claude pass, Copilot's carried token). Files and env only, no CLI spawn.
+  Signed out: the CLI does not start; a clean shell opens behind the card (the
+  pinned-download path), and the launch line is typed once the person signs in
+  or picks **Open anyway** (a key helper, a keyring, a setup the read cannot
+  see). The first message waits for that line and goes in once. A launch that
+  brings its own sign-in (a preset, a stored key, a route home) is not read.
+  With `awaitInitialInput` the create fails with "isn't signed in" instead of
+  waiting. Read before launch: Claude, Codex, Droid, Muse, Qwen, Kimi, Grok,
+  Copilot, Devin, Antigravity. Not read: Cursor (its login lives in its own
+  credential store), Pi (any key, local model or `models.json` works) and
+  OpenCode (it opens on its free models signed out, so it is never held).
+- *After it starts*, the startup output is read for 90 s, until the first
+  message goes in or the person types, for each CLI's signed-out screen
+  (`SIGNED_OUT_SCREENS`, from the pinned builds' strings and captures), and
+  the first message's answer for a sign-in refusal (`SIGN_IN_REFUSALS`, beside
+  `FIRST_MESSAGE_REFUSALS`). Either one holds the first message, lays the card
+  over the terminal at once, and marks the provider `auth-failed` in runtime
+  health when the CLI ran on the default account, so chats read it as signed
+  out too. After the sign-in the CLI starts again in the same session (a new
+  launch keeps nothing of the signed-out run; a resume resumes again) and the
+  first message goes in once. **Continue in <CLI>** leaves the card and signs
+  in on the CLI's own screen; a held first message goes in once its prompt
+  opens.
+- `pty.releaseSignInHold({ sessionId, action })` ends the wait on the
+  terminal's machine (a runtime action, reachable by pin). The row's
+  `signInNeeded` is live only: it raises the row's hand (`attentionRequestedAt`
+  overlay in `enrichSessions`), output never lowers it, and it is never stored.
 
 **Claude plugin dir.** `withBundledClaudePlugin` adds `--plugin-dir` right
 after the `claude` token (in argv for a direct spawn, inside the `-c` line for

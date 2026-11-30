@@ -132,12 +132,14 @@ const GROK_EXTENSION_NOTIFICATIONS: Record<string, AcpExtensionNotificationReade
  * because Grok evaluates mode flags AFTER the rules it merged from the user's
  * Claude settings — which is why `grokSupervisionEnv` rides alongside it.
  * `--no-plan` already disables Grok's native plan mode, so ADE's plan posture
- * maps onto `default` rather than Grok's hanging `plan` value.
+ * maps onto `default` rather than Grok's hanging `plan` value. Full access
+ * also passes `--sandbox off` (1.0.92): the flag outranks `GROK_SANDBOX` and
+ * the user's config, so no sandbox profile confines a Full access chat.
  */
 export function grokPermissionModeFlags(permissionMode: string | null | undefined): string[] {
   switch (permissionMode) {
     case "yolo":
-      return ["--permission-mode", "bypassPermissions"];
+      return ["--permission-mode", "bypassPermissions", "--sandbox", "off"];
     case "auto":
       return ["--permission-mode", "auto"];
     case "auto-edit":
@@ -197,6 +199,47 @@ export const grokDialect = defineAcpDialect({
 
   // A `session/cancel` REQUEST answers -32601. The notification form works.
   cancelStyle: "notification",
+  // Grok's TUI "interject" over its undocumented ACP extension. Not
+  // advertised at initialize; the shape `{ sessionId, text }` was read from
+  // 1.0.92's own param errors ("missing field `sessionId`", then "`text`").
+  // Grok delivers it at the running turn's next safe point. Tried once per
+  // message; any error stages the message, and "method not found" stops the
+  // tries for the session (`AcpSession.sendMidTurn`).
+  midTurnMessage: {
+    style: "ext",
+    method: "_x.ai/interject",
+    params: ({ sessionId, text }) => ({ sessionId, text }),
+    advertised: () => true,
+  },
+  // `_x.ai/subagent/cancel { sessionId, subagentId }` answers
+  // `{ subagentId, cancelled, outcome: { kind } }` (1.0.92, probed with an
+  // unknown id: `cancelled: false, outcome.kind: "not_found"`). The id is the
+  // `subagent_id` of the spawn update (`grokTelemetry.ts`). Grok has no
+  // request to message a subagent from the client (`_x.ai/subagent/message`
+  // is "method not found").
+  subagentStop: {
+    method: "_x.ai/subagent/cancel",
+    params: ({ sessionId, subagentId }) => ({ sessionId, subagentId }),
+    refusal: (result) => {
+      const record = result && typeof result === "object" ? result as Record<string, unknown> : null;
+      if (record?.cancelled === true) return null;
+      const outcome = record?.outcome && typeof record.outcome === "object" ? record.outcome as Record<string, unknown> : null;
+      const kind = typeof outcome?.kind === "string" ? outcome.kind : null;
+      if (kind === "not_found") return "Grok has no running subagent with that id.";
+      if (kind === "already_finished") return "That subagent already finished.";
+      return kind ? `Grok did not stop the subagent (${kind}).` : "Grok did not stop the subagent.";
+    },
+  },
+  // DAEX's bundled skills as a plugin for this session only. Grok 1.0.92's
+  // plugin guide: "`_meta.pluginDirs` (`session/new`, and `session/load` on
+  // the native shell route) | Session, that session only | Trusted
+  // automatically"; a plugin folder may carry `.claude-plugin/plugin.json`,
+  // whose `skills` path the bundled root sets to `./`. DAEX runs Grok as a
+  // `--no-leader` stdio agent, which is that native route.
+  nativeSkillDirs: {
+    mechanism: "grok-plugin-dirs",
+    meta: (dirs) => ({ pluginDirs: [...dirs] }),
+  },
   poolEnvKeys: ["GROK_HOME", "XAI_API_KEY"],
   oneProcessPerSession: false,
   // Grok corrupts binary assets when it proxies reads through the client text

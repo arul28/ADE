@@ -450,6 +450,8 @@ export const IPC = {
   agentChatTypeIntoCli: "ade.agentChat.typeIntoCli",
   agentChatClaudePluginUiGet: "ade.agentChat.claudePluginUi.get",
   agentChatClaudePluginUiAct: "ade.agentChat.claudePluginUi.act",
+  agentChatCopilotShellAuthGet: "ade.agentChat.copilotShellAuth.get",
+  agentChatCopilotShellAuthAnswer: "ade.agentChat.copilotShellAuth.answer",
   agentChatThreadCommentsList: "ade.agentChat.threadComments.list",
   agentChatThreadCommentsCreate: "ade.agentChat.threadComments.create",
   agentChatThreadCommentsUpdate: "ade.agentChat.threadComments.update",
@@ -557,6 +559,8 @@ export const IPC = {
   agentChatCodexSetGoal: "ade.agentChat.codex.goal.set",
   agentChatCodexSetGoalStatus: "ade.agentChat.codex.goal.setStatus",
   agentChatCodexClearGoal: "ade.agentChat.codex.goal.clear",
+  /** `{ op, args }`: the local fallback of `chat.setGoal` ... `chat.clearGoal`. */
+  agentChatGoalControl: "ade.agentChat.goal.control",
   agentChatCodexRealtimeStart: "ade.agentChat.codex.realtime.start",
   agentChatCodexRealtimeStop: "ade.agentChat.codex.realtime.stop",
   agentChatCodexRealtimeState: "ade.agentChat.codex.realtime.state",
@@ -866,6 +870,7 @@ export const IPC = {
   ptyDispose: "ade.pty.dispose",
   ptyShellSettingsGet: "ade.pty.shellSettings.get",
   ptySetDefaultShell: "ade.pty.setDefaultShell",
+  ptyReleaseSignInHold: "ade.pty.releaseSignInHold",
   ptyDataSubscriptions: "ade.pty.dataSubscriptions",
   ptyData: "ade.pty.data",
   ptyExit: "ade.pty.exit",
@@ -1050,6 +1055,8 @@ export const IPC = {
   aiUpdateConfig: "ade.ai.updateConfig",
   aiGetContinueAfterRestart: "ade.ai.getContinueAfterRestart",
   aiSetContinueAfterRestart: "ade.ai.setContinueAfterRestart",
+  aiGetProviderMachineSettings: "ade.ai.getProviderMachineSettings",
+  aiSetProviderMachineSettings: "ade.ai.setProviderMachineSettings",
   aiGetMachineUpdateTrack: "ade.ai.getMachineUpdateTrack",
   /**
    * Binary path, config home, version, last auth verdict, and optionally the

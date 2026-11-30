@@ -31,7 +31,7 @@ export function boundChatRefusal(name: string, where: string) {
 
 /**
  * Methods no bound backend has (fork, rewind, recovery, lane naming, usage,
- * parallel launch, Codex goals). The pane hides the controls that call them;
+ * parallel launch, goals). The pane hides the controls that call them;
  * these answer any path that still reaches one.
  */
 export function boundChatRefusals(where: string) {
@@ -49,6 +49,13 @@ export function boundChatRefusals(where: string) {
     getContextUsage: refuse("/context"),
     getClaudeUsage: refuse("/usage"),
     parallelLaunchState: { get: refuse("Parallel launch"), set: refuse("Parallel launch") },
+    goal: {
+      set: refuse("Goals"),
+      edit: refuse("Goals"),
+      pause: refuse("Goals"),
+      resume: refuse("Goals"),
+      clear: refuse("Goals"),
+    },
     codex: {
       getGoal: async () => null,
       setGoal: refuse("Codex goals"),

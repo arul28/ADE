@@ -3,6 +3,11 @@ import {
   CLI_TURN_HOOK_TOKEN_ENV,
   claudeHookPayloadSummary,
 } from "../../desktop/src/main/services/pty/cliTurnSignals";
+import {
+  CLAUDE_WORKTREE_GUARD_HOOK_MODE,
+  claudeAgentCallAsksForWorktree,
+  claudeWorktreeDenyOutput,
+} from "../../desktop/src/main/services/chat/claudeMachineLaunch";
 
 /**
  * `ade __ade-cli-turn-hook claude <session-id>`: the command ADE's Claude hooks
@@ -78,8 +83,32 @@ function parsePayload(raw: string): Record<string, unknown> | null {
   }
 }
 
+/**
+ * `ade __ade-cli-turn-hook claude-worktree-guard`: the PreToolUse hook a Claude
+ * terminal gets while this machine keeps Claude's own worktrees off
+ * (Settings › Providers › Claude). It prints a deny for an Agent call that
+ * asks for `isolation: "worktree"` and nothing for any other call. Unlike the
+ * turn hooks it is synchronous, and it still exits 0 on anything unexpected,
+ * so a broken payload lets the call through rather than wedging Claude.
+ */
+async function runClaudeWorktreeGuard(): Promise<void> {
+  const payload = parsePayload(await readHookStdin());
+  if (!payload) return;
+  if (payload.hook_event_name !== "PreToolUse") return;
+  if (!claudeAgentCallAsksForWorktree(payload.tool_name, payload.tool_input)) return;
+  // The caller exits right after; a pipe write on macOS and Windows is async,
+  // so wait for it to land.
+  await new Promise<void>((resolve) => {
+    process.stdout.write(`${JSON.stringify(claudeWorktreeDenyOutput())}\n`, () => resolve());
+  });
+}
+
 export async function runCliTurnHook(argv: string[], runCli: RunCli): Promise<void> {
   try {
+    if (argv[0]?.trim() === CLAUDE_WORKTREE_GUARD_HOOK_MODE) {
+      await runClaudeWorktreeGuard();
+      return;
+    }
     const provider = argv[0]?.trim() ?? "";
     const sessionId = argv[1]?.trim() ?? "";
     const socketPath = process.env[CLI_TURN_HOOK_SOCKET_ENV]?.trim() ?? "";

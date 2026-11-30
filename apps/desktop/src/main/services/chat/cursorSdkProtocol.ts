@@ -351,7 +351,12 @@ export type CursorSdkWorkerRequest =
   | { type: "send"; requestId: string; payload: CursorSdkSendPrompt }
   | { type: "policy_update"; requestId: string; payload: CursorSdkPermissionPolicy }
   | { type: "cancel"; requestId: string }
-  | { type: "steer"; requestId: string; payload: { text: string } }
+  | {
+    type: "steer";
+    requestId: string;
+    /** `cloudRunId`: steer that Cursor Cloud run instead of the local one. */
+    payload: { text: string; cloudRunId?: string | null };
+  }
   | { type: "dispose"; requestId: string }
   | { type: "catalog.models"; requestId: string; payload: { apiKey?: string | null } }
   | { type: "catalog.repositories"; requestId: string; payload: { apiKey?: string | null } }

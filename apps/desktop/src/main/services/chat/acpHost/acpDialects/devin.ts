@@ -183,6 +183,15 @@ export const devinDialect = defineAcpDialect({
   // `session/cancel` as a request answers -32601; only the notification form
   // is accepted (verified 3000.11.3 and 3000.15.14, like the other four CLIs).
   cancelStyle: "notification",
+  // 3000.15.14 advertises `_meta["cognition.ai/midTurnPrompts"]: true` at
+  // initialize (3000.11.3 did not). Devin's own SDK sends a message typed
+  // during a turn as a concurrent `session/prompt` that "folds the message
+  // into the running turn" and settles with that turn (`AcpSession.postMessage`,
+  // docs.devin.ai/sdk). Not yet checked against a signed-in live turn.
+  midTurnMessage: {
+    style: "prompt",
+    advertised: (initialize) => initialize?.agentCapabilities?._meta?.["cognition.ai/midTurnPrompts"] === true,
+  },
   poolEnvKeys: ["WINDSURF_API_KEY"],
   // `session/close` ends one session and leaves the process's others
   // running (rule 2), so chats share a process.

@@ -154,6 +154,17 @@ export const kimiDialect = defineAcpDialect({
   // `session_cancel` is registered as a notification, not a request, in these
   // binaries. The spec-form notification is the method they implement.
   cancelStyle: "notification",
+  // DAEX's bundled skills as Kimi project skills. 2.8.1's `session/new`
+  // passes `additionalDirectories` to `sessions.create({ additionalDirs })`,
+  // and Kimi scans `<dir>/.agents/skills` in each workspace folder
+  // (`projectRootsForDirs`). The folder is the lane's skill shim, laid out that
+  // way (`cursorAgentSkillShim.ts`). `session/load` and `session/resume`
+  // ignore the field ("engine merges dirs only on create"); the session keeps
+  // the folders it was created with.
+  nativeSkillDirs: {
+    mechanism: "kimi-additional-directories",
+    params: (dirs) => ({ additionalDirectories: [...dirs] }),
+  },
   poolEnvKeys: ["KIMI_CODE_HOME", "MOONSHOT_API_KEY"],
   // The 0.39.1 baseline and 2.1.1 both implement `session/close`. Two chats in
   // the same lane may share.

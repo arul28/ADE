@@ -285,8 +285,11 @@ Checks:
   `session/load` reopens it. So the dialect closes with `session/close`
   (`closeStyle: "close_request"`) and chats in one lane share a process
   (`oneProcessPerSession: false`). 3000.15.14 also advertises many
-  `cognition.ai/*` `_meta` capabilities DAEX does not use yet (mid-turn
-  prompts, rename, share, mention types).
+  `cognition.ai/*` `_meta` capabilities. DAEX uses `midTurnPrompts`: an
+  inline steer is a concurrent `session/prompt` that Devin folds into the
+  running turn and answers with it (`midTurnMessage`, as Devin's SDK
+  `postMessage` does; not yet checked in a signed-in turn). Rename, share and
+  mention types are unused.
 - Config options: `mode` and `model` (empty choices before login). An unknown
   `mode` value is accepted and leaves the session in `accept-edits` (3000.11.3
   and 3000.15.14; the terminal's `normal` and `dangerous` land there too).

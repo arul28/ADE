@@ -7,6 +7,7 @@ import {
   isOpenCodeImageGenerationToolName,
   mapOpenCodeImageAttachment,
   mapOpenCodeImagePart,
+  openCodeMediaJobStarted,
 } from "./openCodeStructuredActivity";
 import {
   buildOpenCodeLiveContextUsage,
@@ -80,7 +81,17 @@ export type OpenCodeUsageLimit = {
   kind: "free-allowance" | "plan-limit";
   /** OpenCode's own sentence, which already says what to do for plan limits. */
   message: string;
+  /**
+   * How long until the limit lifts, when the provider said (2.4.2's structured
+   * error copies a provider's `retryAfterMs` onto the error). It feeds the
+   * chat's auto-continue, like Claude's and Codex's reset times.
+   */
+  retryAfterMs?: number;
 };
+
+function positiveMs(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : null;
+}
 
 /** The OpenCode usage limit an error reports, from its typed `type`, or null. */
 export function openCodeUsageLimit(error: unknown): OpenCodeUsageLimit | null {
@@ -93,9 +104,12 @@ export function openCodeUsageLimit(error: unknown): OpenCodeUsageLimit | null {
       const body = (record.response as { body?: unknown } | undefined)?.body;
       const free = record.type === "provider.free-limit"
         || (record.type === "provider.quota" && typeof body === "string" && body.includes("FreeUsageLimitError"));
+      const data = record.data && typeof record.data === "object" ? record.data as Record<string, unknown> : null;
+      const retryAfterMs = positiveMs(record.retryAfterMs) ?? positiveMs(data?.retryAfterMs);
       return {
         kind: free ? "free-allowance" : "plan-limit",
         message: typeof record.message === "string" ? record.message.trim() : "",
+        ...(retryAfterMs != null ? { retryAfterMs } : {}),
       };
     }
     return visit(record.error, depth + 1) ?? visit(record.cause, depth + 1) ?? visit(record.data, depth + 1);
@@ -282,6 +296,10 @@ export function createOpenCodeTurnMapper(args: {
           turnId,
           emittedPartIds: emittedImageIds,
         }).map((event) => ({ event }));
+        // A `generate_image` / `generate_video` job (2.4): the card starts now and
+        // settles on the job's `session.synthetic` notice (`openCodeMediaJobSettled`).
+        const mediaJob = openCodeMediaJobStarted({ tool, metadata: data.metadata, toolInput: toolInputs.get(data.id), turnId });
+        if (mediaJob) images.push({ event: mediaJob });
         return [...images, {
           event: {
             type: "tool_result",

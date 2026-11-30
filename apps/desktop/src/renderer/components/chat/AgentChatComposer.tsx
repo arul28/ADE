@@ -86,7 +86,7 @@ import {
   type ProviderFamily,
   type FastTier,
 } from "../../../shared/modelRegistry";
-import { codexDaybreakProgram } from "../../../shared/codexDaybreak";
+import { codexDaybreakBlocked, codexDaybreakProgram } from "../../../shared/codexDaybreak";
 import { claudeApprovalOptionsOfferSession } from "../../../shared/claudePermissionDialog";
 import {
   composerTriggerForSelection,
@@ -149,6 +149,7 @@ import {
   isHeicAttachment,
   type ActiveTurnSendMode,
   type AgentChatCopilotContextTier,
+  type AgentChatCopilotAutoTier,
 } from "../../../shared/types/chat";
 import { cn } from "../ui/cn";
 import { PendingInputStack, type PendingInputStackEntry } from "./PendingInputStack";
@@ -2862,9 +2863,9 @@ function AgentChatComposerImpl({
   onCopilotPermissionModeChange?: (mode: "plan" | "ask" | "assisted" | "auto-edit" | "full-auto") => void;
   copilotContextTier?: AgentChatCopilotContextTier;
   onCopilotContextTierChange?: (modelId: string, tier: AgentChatCopilotContextTier) => void;
-  copilotAutoTier?: "efficiency" | "balance" | "intelligence" | null;
+  copilotAutoTier?: AgentChatCopilotAutoTier | null;
   copilotAutoTierPending?: boolean;
-  onCopilotAutoTierChange?: (tier: "efficiency" | "balance" | "intelligence") => void;
+  onCopilotAutoTierChange?: (tier: AgentChatCopilotAutoTier) => void;
   musePermissionMode?: AgentChatMusePermissionMode;
   /** Devin's own mode; the picker lists Devin's chat modes, or its terminal modes when `devinPermissionSurface` is "cli". */
   devinPermissionMode?: AgentChatDevinPermissionMode;
@@ -6701,14 +6702,23 @@ function AgentChatComposerImpl({
   // Only a Codex catalog lists access programs, and only for the signed-in
   // account, so the switch appears where Daybreak can apply. Once on, it stays
   // visible on any Codex model so it can always be turned off again.
+  // Codex 0.172 also says when the account must enroll first, or when the
+  // model has no Daybreak: the switch then shows, off and locked, and says why.
+  const daybreakBlock = codexDaybreak === true ? null : codexDaybreakBlocked(fastModeDescriptor?.daybreakAvailability);
+  const daybreakBlockReason = daybreakBlock?.reason ?? null;
   const daybreakOffered = !parallelChatMode && Boolean(onCodexDaybreakChange)
     && (codexDaybreakProgram(fastModeDescriptor?.cyberAccessPrograms) != null
+      || daybreakBlockReason != null
       || (codexDaybreak === true && fastModeDescriptor?.family === "openai" && sessionProvider === "codex"));
   const daybreakControl = useMemo(
     () => (daybreakOffered && onCodexDaybreakChange
-      ? { active: codexDaybreak === true, onChange: onCodexDaybreakChange }
+      ? {
+          active: codexDaybreak === true,
+          onChange: onCodexDaybreakChange,
+          ...(daybreakBlockReason ? { blocked: codexDaybreakBlocked(daybreakBlockReason) } : {}),
+        }
       : null),
-    [codexDaybreak, daybreakOffered, onCodexDaybreakChange],
+    [codexDaybreak, daybreakBlockReason, daybreakOffered, onCodexDaybreakChange],
   );
 
   /* Where this chat executes.
@@ -7014,9 +7024,11 @@ function AgentChatComposerImpl({
       );
     }
 
+    // Every provider on OpenCode's permission words (Pi, Qwen, Kimi, Grok,
+    // Antigravity, ...) is named as itself.
     return (
       <PermissionModePicker
-        ariaLabel="OpenCode permission mode"
+        ariaLabel={`${providerDisplayLabel(sp, "OpenCode")} permission mode`}
         selectedValue={opmUse ?? "edit"}
         options={withoutPlanning(OPENCODE_PERMISSION_OPTIONS)}
         title={nativeLockTitle} disabled={nativeControlsDisabled || (!onOpenCodePermissionModeChange && !parallelControlSlot)}

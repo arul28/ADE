@@ -21,6 +21,15 @@
  * Models in one group share its limits. A bucket nobody has used yet reads
  * `remaining_fraction` 1 with the epoch as its reset.
  *
+ * Each read also runs `agy -p /credits --output-format json` right after, for
+ * the account's AI credits (1.5.20; no conversation, no turns, no quota):
+ *
+ *   { "command": { "name": "credits", "data": {
+ *     "remaining_credits": 0, "upgrade_uri": "https://antigravity.google/g1-upgrade" } } }
+ *
+ * A balance above 0 shows as a line on the provider's usage panel; a failed
+ * credits read keeps the quota reading.
+ *
  * A read starts agy, so the usage tracker's poll (every 1-5 min) only
  * publishes the last reading. A new read runs when there is none yet, when a
  * person asks (Refresh), after an Antigravity chat turn ended here, when a
@@ -28,7 +37,7 @@
  * quota is the account's, so use on another computer moves it too).
  */
 import os from "node:os";
-import type { UsageWindow, UsageWindowType } from "../../../shared/types";
+import type { UsageProviderMessage, UsageWindow, UsageWindowType } from "../../../shared/types";
 import { providerSelfUpdateEnv } from "../../../shared/pinnedToolSpawnEnv";
 import { resolveAcpExecutable } from "../ai/acpExecutables";
 import { antigravityCredentialEnv, inspectAntigravityCredentials, readAntigravitySettings } from "../ai/antigravityAuth";
@@ -95,6 +104,31 @@ export function parseAntigravityUsage(stdout: string): AntigravityUsageGroup[] |
   return groups.length ? groups : null;
 }
 
+/** `remaining_credits` from one `/credits --output-format json` result; null when it is not one. */
+export function parseAntigravityCredits(stdout: string): number | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(stdout.trim());
+  } catch {
+    return null;
+  }
+  const command = isRecord(parsed) && isRecord(parsed.command) ? parsed.command : null;
+  if (!command || command.name !== "credits" || !isRecord(command.data)) return null;
+  const remaining = command.data.remaining_credits;
+  return typeof remaining === "number" && Number.isFinite(remaining) && remaining >= 0 ? remaining : null;
+}
+
+/** The usage panel's line for a credit balance; none at 0 (most accounts never buy credits). */
+export function antigravityCreditsMessages(credits: number | null): UsageProviderMessage[] {
+  if (credits == null || credits <= 0) return [];
+  return [{
+    provider: "antigravity",
+    id: "antigravity-ai-credits",
+    kind: "headline",
+    message: `${Math.floor(credits).toLocaleString("en-US")} AI credits left`,
+  }];
+}
+
 const WINDOW_TYPES: ReadonlyArray<{ window: string; type: UsageWindowType; durationMs: number }> = [
   { window: "weekly", type: "weekly", durationMs: WEEK_MS },
   { window: "5h", type: "five_hour", durationMs: FIVE_HOURS_MS },
@@ -136,7 +170,7 @@ export function antigravityUsageToWindows(groups: readonly AntigravityUsageGroup
   return out;
 }
 
-type Reading = { groups: AntigravityUsageGroup[]; readAtMs: number };
+type Reading = { groups: AntigravityUsageGroup[]; credits: number | null; readAtMs: number };
 
 async function signedInWithAccount(): Promise<boolean> {
   const state = await inspectAntigravityCredentials();
@@ -150,19 +184,30 @@ function pinnedBinaryPath(): string | null {
   return resolved.source === "fallback-command" || !resolved.path ? null : resolved.path;
 }
 
-async function readUsage(binaryPath: string): Promise<AntigravityUsageGroup[] | null> {
+/** One headless slash command (`/usage`, `/credits`); its stdout, or null when agy failed. */
+async function runSlashCommand(binaryPath: string, command: string): Promise<string | null> {
   const env: NodeJS.ProcessEnv = {
     // Only the recorded method's Google variables, as for a chat.
     ...antigravityCredentialEnv(process.env, readAntigravitySettings(process.env).method),
     ...providerSelfUpdateEnv("antigravity"),
   };
-  const result = await runReapedCommand(binaryPath, ["-p", "/usage", "--output-format", "json"], {
+  const result = await runReapedCommand(binaryPath, ["-p", command, "--output-format", "json"], {
     cwd: os.tmpdir(),
     env,
     timeoutMs: READ_TIMEOUT_MS,
     maxBuffer: 256 * 1024,
   });
-  return result.exitCode === 0 ? parseAntigravityUsage(result.stdout) : null;
+  return result.exitCode === 0 ? result.stdout : null;
+}
+
+async function readUsage(binaryPath: string): Promise<AntigravityUsageGroup[] | null> {
+  const stdout = await runSlashCommand(binaryPath, "/usage");
+  return stdout == null ? null : parseAntigravityUsage(stdout);
+}
+
+async function readCredits(binaryPath: string): Promise<number | null> {
+  const stdout = await runSlashCommand(binaryPath, "/credits").catch(() => null);
+  return stdout == null ? null : parseAntigravityCredits(stdout);
 }
 
 /** The usage tracker's `antigravity` strategy: the last reading, read again only when it is due. */
@@ -193,7 +238,9 @@ export function createAntigravityQuotaReader(): {
       failedAtMs = Date.now();
       return;
     }
-    latest = { groups, readAtMs: Date.now() };
+    // Same cadence as the quota: read only alongside it, never on its own.
+    const credits = await readCredits(binaryPath);
+    latest = { groups, credits: credits ?? latest?.credits ?? null, readAtMs: Date.now() };
     seenActivity = activityAtStart;
     failedAtMs = 0;
   };
@@ -232,7 +279,14 @@ export function createAntigravityQuotaReader(): {
       const reading = latest as Reading | null;
       if (!reading) return { disposition: "preserve_previous", windows: [], errors: [] };
       const windows = antigravityUsageToWindows(reading.groups, reading.readAtMs, Date.now());
-      return { windows, freshWindowCount: windows.length, source: "cli", errors: [] };
+      const providerMessages = antigravityCreditsMessages(reading.credits);
+      return {
+        windows,
+        freshWindowCount: windows.length,
+        source: "cli",
+        errors: [],
+        ...(providerMessages.length ? { providerMessages } : {}),
+      };
     },
   };
 }

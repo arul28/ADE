@@ -123,12 +123,18 @@ export function createPiSettingsManager(
 export function keepPiCacheWarmingDuringRuns(
   SettingsManager: unknown,
   settingsManager: Record<string, unknown> | null,
+  /** The machine's Pi choice in DAEX; it wins over both rules below. */
+  chosen: "off" | "streaming" | "idle" | null = null,
 ): void {
   const ctor = typeof SettingsManager === "function" ? SettingsManager as unknown as Record<string, unknown> : null;
   if (!settingsManager || typeof ctor?.fromStorage !== "function") return;
   const readGlobal = settingsManager.getGlobalSettings;
   const setMode = settingsManager.setCacheWarmingMode;
   if (typeof readGlobal !== "function" || typeof setMode !== "function") return;
+  if (chosen) {
+    (setMode as Callable).call(settingsManager, chosen);
+    return;
+  }
   const global = record((readGlobal as Callable).call(settingsManager));
   if (global?.cacheWarming !== undefined) return;
   (setMode as Callable).call(settingsManager, "streaming");

@@ -10,9 +10,11 @@
  * - **Sources.** A chat session's `session/new` reports the list as its
  *   `model` config option; the chat service hands it to
  *   `recordAcpSessionModelCatalog`. With no session, `warmAcpModelCatalog`
- *   asks the provider directly: Devin through `devin models list`, the others
- *   through a bare ACP `initialize` + `session/new`. The probe never sends a
- *   prompt, so it costs no quota, and it closes its session and process.
+ *   asks the provider directly: Devin through `devin models list`, Antigravity
+ *   through `agy models` (a `session/new` left a saved conversation behind
+ *   each time), the others through a bare ACP `initialize` + `session/new`.
+ *   The probe never sends a prompt, so it costs no quota, and it closes its
+ *   session and process.
  * - **Not on the passive read path.** A passive catalog read serves what is
  *   cached and, when the cache is older than the TTL, starts one background
  *   warm. Warms run one at a time, so a cold start spawns at most one CLI at
@@ -49,7 +51,6 @@ import { pinnedToolNotReadyError } from "../../ai/pinnedProviderTools";
 import { prepareAcpProbeSpawnPlan } from "../../ai/acpProbeSpawnPlan";
 import { ACP_HANDSHAKE_TIMEOUT_MS, createAcpConnection, initializeAcpConnection } from "./acpConnection";
 import { acpDialectFor } from "./acpDialects";
-import { antigravityModelEfforts } from "./acpDialects/antigravity";
 import { ACP_EFFORT_LADDER } from "./acpDialects/shared";
 import { resolveAdeCacheFile } from "../../shared/adeCacheFile";
 import { runAfterLaunchQuiet } from "../../shared/launchQuiet";
@@ -142,8 +143,10 @@ type PersistedFile = { version: number; providers: Partial<Record<AcpModelProvid
  * A provider's saved list from before a change to how its rows are built is
  * dropped once, so the next read probes again. Antigravity 2: lists saved
  * earlier gave Claude and GPT-OSS the efforts of whichever model was current.
+ * Antigravity 3: the list comes from `agy models`, which names every model's
+ * efforts (a `session/new` list missed some).
  */
-const CATALOG_REVISION: Partial<Record<AcpModelProviderGroup, number>> = { antigravity: 2 };
+const CATALOG_REVISION: Partial<Record<AcpModelProviderGroup, number>> = { antigravity: 3 };
 let fileMemo: PersistedFile | null = null;
 let appliedFromDisk = false;
 
@@ -276,7 +279,7 @@ function recordProbedCatalog(provider: AcpModelProviderGroup, descriptors: Model
 // ── Discovery ────────────────────────────────────────────────────────────────
 
 /** Spawn one ACP agent, open a session, read its model list, close. No prompt. */
-async function probeAcpModels(provider: Exclude<AcpModelProviderGroup, "devin">, env: NodeJS.ProcessEnv): Promise<ModelDescriptor[]> {
+async function probeAcpModels(provider: Exclude<AcpModelProviderGroup, "devin" | "antigravity">, env: NodeJS.ProcessEnv): Promise<ModelDescriptor[]> {
   const dialect = acpDialectFor(provider);
   // A throwaway cwd: agents that keep a session record per cwd file the probe
   // away from every project.
@@ -328,9 +331,6 @@ async function probeAcpModels(provider: Exclude<AcpModelProviderGroup, "devin">,
       models,
       currentModelId,
       advertisedEffortValues: (effortOption?.options ?? []).map((entry) => entry.id),
-      ...(provider === "antigravity"
-        ? { modelEfforts: antigravityModelEfforts(models.map((entry) => entry.id), legacy?.availableModels) }
-        : {}),
     });
   } finally {
     connection.dispose("model discovery finished");
@@ -338,6 +338,19 @@ async function probeAcpModels(provider: Exclude<AcpModelProviderGroup, "devin">,
 }
 
 async function discoverProviderModels(provider: AcpModelProviderGroup, env: NodeJS.ProcessEnv): Promise<ModelDescriptor[]> {
+  if (provider === "antigravity") {
+    // `agy models`, not a `session/new` probe: each probe left a saved
+    // conversation behind (antigravityModelsDiscovery.ts).
+    const { listAntigravityModels } = await import("../../ai/antigravityModelsDiscovery");
+    const executable = resolveAcpExecutable("antigravity", { env });
+    if (executable.source === "fallback-command") throw pinnedToolNotReadyError("antigravity", "Antigravity");
+    const listed = await listAntigravityModels({ binaryPath: executable.path, env });
+    return buildLiveAcpModelDescriptors({
+      provider,
+      models: listed.map((entry) => ({ id: entry.id, name: entry.name })),
+      modelEfforts: new Map(listed.map((entry) => [entry.id, entry.efforts])),
+    });
+  }
   if (provider === "devin") {
     // Loaded on use: this module sits under the chat service's import graph.
     const { discoverDevinModels } = await import("../../ai/devinModelsDiscovery");

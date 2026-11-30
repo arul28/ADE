@@ -120,6 +120,7 @@ export type CreateAcpRuntimeArgs<TSteer> = {
   supervisionAlreadyNotified: boolean;
   mcpServers?: OpenAcpSessionArgs["mcpServers"];
   systemPromptAppend?: OpenAcpSessionArgs["systemPromptAppend"];
+  nativeSkillDirs?: OpenAcpSessionArgs["nativeSkillDirs"];
   logger: Logger;
   runtimeBudget: Pick<ChatRuntimeBudget, "enforce">;
   existingRuntime: AcpRuntimeState<TSteer> | null;
@@ -491,6 +492,7 @@ export async function createAcpRuntime<TSteer>(
       supervisionAlreadyNotified: args.supervisionAlreadyNotified,
       mcpServers: args.mcpServers ?? [],
       ...(args.systemPromptAppend ? { systemPromptAppend: args.systemPromptAppend } : {}),
+      ...(args.nativeSkillDirs?.length ? { nativeSkillDirs: args.nativeSkillDirs } : {}),
       logger: args.logger,
       ...(args.spawnOverride ? { spawnOverride: args.spawnOverride } : {}),
       ...(args.pool ? { pool: args.pool } : {}),

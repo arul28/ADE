@@ -334,9 +334,10 @@ export type TrackedCliResumeMetadata = TerminalResumeMetadata;
 
 /** A chat's live goal, projected onto its row so lists can show it. */
 export type SessionActiveGoal = {
-  provider: "codex" | "claude";
+  /** The chat's provider id. Older brains send only "codex" or "claude" (Copilot's goal rode as "claude"). */
+  provider: string;
   objective: string;
-  /** Codex goal status; Claude goals are always `active` while they exist. */
+  /** `active` or `paused` (`ChatGoalStatus`); older brains send Codex's own words (`usage_limited`). */
   status: string;
 };
 
@@ -407,6 +408,12 @@ export type TerminalSessionSummary = {
   steeringInput?: boolean;
   /** Live-only Codex async-question pip. Never persisted; never blocks. */
   asyncQuestion?: boolean;
+  /**
+   * Live-only: a tracked agent CLI waits on its provider's sign-in on the
+   * terminal's machine. The pane shows the sign-in strip or card; the row
+   * reads "Sign in needed". Never persisted.
+   */
+  signInNeeded?: TerminalSignInNeed | null;
   /**
    * Settled-lifecycle columns (terminal_sessions.settled_at / status_note /
    * attention_requested_at / attention_message / last_turn_failed_at). All
@@ -797,6 +804,36 @@ export type PtyCreateResult = {
   ptyId: string;
   sessionId: string;
   pid: number | null;
+};
+
+/**
+ * Why a tracked agent CLI waits on its sign-in (`TerminalSessionSummary.signInNeeded`).
+ * - `no-login`: the machine's disk shows no sign-in, so DAEX did not start the CLI;
+ * - `signed-out-screen`: the CLI started and drew its signed-out screen;
+ * - `refused`: the CLI refused the first message on its sign-in.
+ */
+export type TerminalSignInNeed = {
+  provider: TerminalResumeProvider;
+  reason: "no-login" | "signed-out-screen" | "refused";
+  /** DAEX holds the launch's first message and sends it once, after the sign-in. */
+  holdsFirstMessage: boolean;
+  since: string;
+};
+
+/**
+ * Ends a sign-in wait on the terminal's machine. `signed-in`: the CLI starts
+ * (or starts again) and the held first message goes in once. `open-anyway`:
+ * the CLI starts as it is (a setup the disk read cannot see), or keeps its own
+ * signed-out screen to sign in there.
+ */
+export type PtyReleaseSignInHoldArgs = {
+  sessionId: string;
+  action: "signed-in" | "open-anyway";
+};
+
+export type PtyReleaseSignInHoldResult = {
+  /** False when the session no longer waits (already released, or gone). */
+  released: boolean;
 };
 
 export type PtyDisposeArgs = {

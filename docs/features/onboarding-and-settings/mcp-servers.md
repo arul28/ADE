@@ -167,8 +167,9 @@ Decided at launch by `resolveMcpRegistryForLaunch`
 | Codex | all but SSE (no SSE client) |
 | Pi | all but SSE, registered through `pi.registerMcpServer`; none in plan mode or a side chat ([Pi MCP servers](../chat/agent-routing.md#pi-mcp-servers)) |
 | Kimi, Copilot | all (stdio, HTTP, SSE). Copilot reuses the registry's sign-in when its own config asks for the same URL ([Copilot › MCP servers](../chat/copilot-sdk-provider.md#mcp-servers)) |
+| Qwen, Grok, Devin | all (stdio, HTTP, SSE: each advertises HTTP and SSE in ACP `initialize`; a build that stops advertising one has those servers left out) |
 | Antigravity | stdio only (`agy acp` advertises no MCP capabilities) |
-| Grok, Qwen, Devin | none yet (their configs are still scanned for import) |
+| Devin Cloud chats | none (the cloud relay has no MCP injection) |
 | Personal chats, side jobs, SDK chats | none |
 
 A change reaches chats started after it. A running chat shows the **Refresh

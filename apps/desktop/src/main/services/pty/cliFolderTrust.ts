@@ -30,8 +30,9 @@
  *   the person turned Qwen's folder trust on; it is off by default).
  * - Nothing: OpenCode has no folder trust. Antigravity keeps its decision in
  *   its own state store, and `--settings` `trustedWorkspaces` is not a
- *   verified list of paths, so its dialog is left to the launch-dialog check
- *   in `ptyService.ts` (the Work row says it waits on the person).
+ *   verified list of paths, so DAEX answers its dialog on screen instead
+ *   (`LAUNCH_DIALOG_ANSWERS` in `ptyService.ts`), as it does for any CLI
+ *   whose dialog opens despite the flag or the entry.
  *
  * THE WRITE RULES (approved 2026-11, decision D8): add only; never change a
  * decision the person made (an explicit "don't trust", or any entry already

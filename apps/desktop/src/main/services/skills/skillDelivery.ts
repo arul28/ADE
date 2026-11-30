@@ -21,7 +21,9 @@ export type SkillDeliveryMechanism =
   | "pi-additional-paths"
   | "opencode-skill-paths"
   | "qwen-skill-directories"
-  | "cursor-workspace-dirs";
+  | "cursor-workspace-dirs"
+  | "grok-plugin-dirs"
+  | "kimi-additional-directories";
 
 export type SkillDeliveryDetail = {
   mechanism: SkillDeliveryMechanism;

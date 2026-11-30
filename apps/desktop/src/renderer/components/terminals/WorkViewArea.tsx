@@ -56,6 +56,7 @@ import { useBackgroundContextMenu } from "../../scene/BackgroundContextMenu";
 import { CliSessionWorkSurfaceHeader } from "./CliSessionWorkSurfaceHeader";
 import { SessionCloudLaneButton } from "../cloudLane/CloudLaneHeaderButton";
 import { CliActionsScope, CliActionsSidePane, CliActionsToggle, CliPromptSlot } from "./CliAgentPane";
+import { CliSignInSlot } from "./CliSignInSlot";
 import { CliInputModeToggle, WorkCliInputBox } from "./WorkCliInputBox";
 import { isTrackedAgentCliToolType } from "../../../shared/types";
 import {
@@ -894,6 +895,8 @@ function CliSessionSurface({
         {showSidePane ? <CliActionsSidePane /> : null}
         {inputBoxAvailable ? <SponsoredTerminalViewer pin={runtimePin ?? boundBinding} visible={pageActive && terminalVisible} /> : null}
       </div>
+      {/* Signed out on the CLI's machine: the chat's sign-in strip and card. */}
+      {inputBoxAvailable && session.signInNeeded ? <CliSignInSlot session={session} runtimePin={runtimePin} /> : null}
       <CliPromptSlot>
       {showInputBox ? (
         <WorkCliInputBox

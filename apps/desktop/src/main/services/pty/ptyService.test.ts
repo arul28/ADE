@@ -394,7 +394,15 @@ vi.mock("../../utils/codexComputerUse", () => ({
   resolveCodexComputerUseMcpConfig: mocks.resolveCodexComputerUseMcpConfig,
 }));
 
+// The pre-launch sign-in read is this machine's disk: "unknown" (never holds)
+// unless a test says the CLI is signed out.
+vi.mock("./cliSignInGate", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./cliSignInGate")>()),
+  readCliLaunchSignIn: vi.fn(async () => "unknown"),
+}));
+
 import { ensureNodePtySpawnHelperExecutable } from "./nodePtySpawnHelper";
+import { readCliLaunchSignIn } from "./cliSignInGate";
 import {
   createPtyService,
   isPiExecutableCommand,
@@ -3736,7 +3744,61 @@ describe("ptyService", () => {
       }
     });
 
-    it("does not send Cursor initialInput into the workspace trust prompt", async () => {
+    // Antigravity's first-run wizard: DAEX keeps the default theme and accepts
+    // the terms with data sharing off, or types nothing at all. The theme
+    // screen is agy 1.5.19's captured one; the terms layouts are not captured,
+    // so each row is a screen DAEX must read right or leave alone.
+    it.each([
+      {
+        name: "the default theme is kept",
+        screen: "Welcome to Antigravity CLI !\nChoose your color scheme: ╭────╮\n │ > you: add a greeting function │\n > terminal │ │\n light │ │\n dark │ │\n [Next]\n ↑/↓ Navigate · enter Confirm\n",
+        writes: [["\r"], ["\r"]],
+      },
+      {
+        name: "another theme highlighted is left to the person",
+        screen: "Choose your color scheme:\n   terminal\n > dark\n [Next]\n",
+        writes: [],
+      },
+      {
+        name: "data sharing shown on is turned off, never confirmed",
+        screen: "Terms of Service & Data Use\n> [x] Yes, I agree to help improve Antigravity by allowing Google to use my data\n  Accept and continue\n",
+        writes: [[" "], [" "]],
+      },
+      {
+        name: "the terms are accepted with data sharing off",
+        screen: "Terms of Service & Data Use\n  [ ] Yes, I agree to help improve Antigravity by allowing Google to use my data\n> Accept and continue\n",
+        writes: [["\r"], ["\r"]],
+      },
+      {
+        name: "a consent box DAEX cannot read stops it",
+        screen: "Terms of Service & Data Use\n  Yes, I agree to help improve Antigravity by allowing Google to use my data\n> Accept and continue\n",
+        writes: [],
+      },
+    ])("Antigravity first run: $name", async ({ screen, writes }) => {
+      vi.useFakeTimers();
+      try {
+        const { service, mockPty } = createHarness();
+        await service.create({
+          laneId: "lane-1",
+          title: "Antigravity CLI",
+          cols: 100,
+          rows: 30,
+          toolType: "antigravity",
+          command: "/bin/bash",
+          args: ["-lc", "agy"],
+          startupCommand: "agy",
+        });
+        // A terminal draws each row from its first column.
+        mockPty._emitter.emit("data", screen.replace(/\n/gu, "\r\n"));
+        await vi.advanceTimersByTimeAsync(10_000);
+        // The screen stays as it is here, so a key that took is retried once, then DAEX stops.
+        expect(vi.mocked(mockPty.write).mock.calls).toEqual(writes);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it("answers Cursor's workspace trust prompt itself and types initialInput only once the composer shows", async () => {
       vi.useFakeTimers();
       try {
         const { service, mockPty } = createHarness();
@@ -3759,27 +3821,28 @@ describe("ptyService", () => {
           "Do you trust the content of this directory?\n",
           "[a] Trust this workspace\n",
         ].join(""));
-        await vi.advanceTimersByTimeAsync(5_000);
-        expect(mockPty.write).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(1_000);
+        // DAEX's answer, and nothing of the person's message, goes into the dialog.
+        expect(vi.mocked(mockPty.write).mock.calls).toEqual([["a"]]);
 
         mockPty._emitter.emit("data", "Cursor Agent\nv2026.05.24\nUse /skills to give Cursor specialized knowledge for tasks.\n");
         await vi.advanceTimersByTimeAsync(600);
-        expect(mockPty.write).toHaveBeenCalledTimes(1);
-        expect(mockPty.write).toHaveBeenNthCalledWith(1, "\x05");
-
-        await vi.advanceTimersByTimeAsync(25);
         expect(mockPty.write).toHaveBeenCalledTimes(2);
-        expect(mockPty.write).toHaveBeenNthCalledWith(2, "\x15");
+        expect(mockPty.write).toHaveBeenNthCalledWith(2, "\x05");
 
         await vi.advanceTimersByTimeAsync(25);
         expect(mockPty.write).toHaveBeenCalledTimes(3);
-        expect(mockPty.write).toHaveBeenNthCalledWith(3, "print cwd");
+        expect(mockPty.write).toHaveBeenNthCalledWith(3, "\x15");
+
+        await vi.advanceTimersByTimeAsync(25);
+        expect(mockPty.write).toHaveBeenCalledTimes(4);
+        expect(mockPty.write).toHaveBeenNthCalledWith(4, "print cwd");
 
         await vi.advanceTimersByTimeAsync(499);
-        expect(mockPty.write).toHaveBeenCalledTimes(3);
+        expect(mockPty.write).toHaveBeenCalledTimes(4);
 
         await vi.advanceTimersByTimeAsync(1);
-        expect(mockPty.write).toHaveBeenCalledTimes(4);
+        expect(mockPty.write).toHaveBeenCalledTimes(5);
         expect(mockPty.write).toHaveBeenLastCalledWith("\r");
       } finally {
         vi.useRealTimers();
@@ -3868,6 +3931,53 @@ describe("ptyService", () => {
         await vi.advanceTimersByTimeAsync(1);
         expect(mockPty.write).toHaveBeenCalledTimes(1);
         expect(mockPty.write).toHaveBeenNthCalledWith(1, "\x05");
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    // The sign-in gate's lifecycle seam: a CLI the machine reads as signed out
+    // does not start, and after the sign-in its launch and its first message
+    // each go in exactly once, however often the release is asked for.
+    it("holds a signed-out CLI's launch until sign-in, then sends its first message once", async () => {
+      vi.useFakeTimers();
+      try {
+        vi.mocked(readCliLaunchSignIn).mockResolvedValueOnce("signed-out");
+        const { service, mockPty, sessionService } = createHarness();
+        const created = await service.create({
+          laneId: "lane-1",
+          title: "Droid CLI",
+          cols: 80,
+          rows: 24,
+          toolType: "droid",
+          command: "droid",
+          args: [],
+          startupCommand: "droid",
+          initialInput: "print cwd",
+        });
+        const writes = () => vi.mocked(mockPty.write).mock.calls.map(([data]) => String(data));
+        const row = () => service.enrichSessions([sessionService.get(created.sessionId)])[0];
+
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect(writes()).toEqual([]);
+        expect(row().signInNeeded).toMatchObject({ provider: "droid", reason: "no-login", holdsFirstMessage: true });
+        expect(row().attentionRequestedAt).toBeTruthy();
+
+        const [first, second] = await Promise.all([
+          service.releaseSignInHold({ sessionId: created.sessionId, action: "signed-in" }),
+          service.releaseSignInHold({ sessionId: created.sessionId, action: "signed-in" }),
+        ]);
+        expect([first.released, second.released].sort()).toEqual([false, true]);
+        await vi.advanceTimersByTimeAsync(1_000);
+        const launchLines = writes().filter((data) => /droid/.test(data) && data.endsWith("\r"));
+        expect(launchLines).toHaveLength(1);
+        expect(row().signInNeeded ?? null).toBeNull();
+
+        mockPty._emitter.emit("data", "Message Droid\n");
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect(await service.releaseSignInHold({ sessionId: created.sessionId, action: "signed-in" })).toEqual({ released: false });
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect(writes().filter((data) => data.includes("print cwd"))).toHaveLength(1);
       } finally {
         vi.useRealTimers();
       }
@@ -3987,7 +4097,13 @@ describe("ptyService", () => {
         // A launch waits up to AGENT_CLI_LAUNCH_READY_TIMEOUT_MS for the first prompt.
         await vi.advanceTimersByTimeAsync(180_500);
 
-        expect(mockPty.write).not.toHaveBeenCalled();
+        // DAEX answered the dialog (once, plus one retry when nothing changed),
+        // then gave it to the person; the message never went into it.
+        expect(vi.mocked(mockPty.write).mock.calls).toEqual([["a"], ["a"]]);
+        expect(logger.warn).toHaveBeenCalledWith(
+          "pty.launch_dialog_answer_stopped",
+          expect.objectContaining({ provider: "cursor", reason: "screen_unchanged_after_answer" }),
+        );
         expect(logger.warn).toHaveBeenCalledWith(
           "pty.agent_cli_ready_wait_timeout",
           expect.objectContaining({ provider: "cursor" }),

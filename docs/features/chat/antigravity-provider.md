@@ -87,12 +87,18 @@ checked on 2026-11-29 without a sign-in. Re-verify when the pin moves.
   high, xhigh) carries effort. A chat
   started without a model takes agy's current one from `session/new`.
 - `thought_level` lists only the current model's levels and is absent for a
-  model with none (Claude, GPT-OSS). The model list's levels come from the
-  full ids `session/new` also lists under `models` (`gemini-3.8-flash-low`;
-  `antigravityModelEfforts`, read by the discovery probe). A chat's report
-  keeps the list's age so the probe still comes due, and a model the probe
-  never saw gets no levels (`acpModelDiscovery.ts`; lists saved before this
-  were dropped once).
+  model with none (Claude, GPT-OSS). With no chat open, the model list comes
+  from `agy models` (1.5.20: `<id>\t<name>` per line, no JSON flag; it opens
+  no conversation, where the old `session/new` probe left one behind each
+  run). Its ids carry the effort (`gemini-3.8-flash-low`), so a model's
+  variants fold into its base id with those levels; one variant keeps its
+  full id, and Claude and GPT-OSS get no levels
+  (`ai/antigravityModelsDiscovery.ts`). A chat's report keeps the list's age
+  so the list read still comes due (`acpModelDiscovery.ts`; lists saved before
+  1.5.20's change were dropped once).
+- Usage: `agy -p /usage` and, right after it on the same cadence,
+  `agy -p /credits` (`--output-format json`, `command.data.remaining_credits`),
+  shown on the usage panel when above 0 (`usage/antigravityLiveQuota.ts`).
 - `session/new` returns `_meta.antigravity.tier` (`{ name, id, upgradeUri }`);
   its name is the turn account's plan.
 - Usage arrives on the prompt result. agy's `inputTokens` excludes cached
@@ -257,8 +263,14 @@ conversation). The TUI rejects `--disable-telemetry`. On a machine where
 agy's onboarding never finished (`~/.gemini/antigravity-cli/cache/onboarding.json`,
 not `settings.json`), the TUI opens on its wizard (theme, then terms with the
 data-use consent, which agy saves with the account) before DAEX's first
-prompt. DAEX leaves it: no flag, `--settings` key or variable skips it, and
-the consent is the person's (agy 1.0.1 onward). In a plain shell only
+prompt. No flag, `--settings` key or variable skips it, so in a lane DAEX
+answers it on screen (`antigravityFirstRunKeys` in `ptyService.ts`): Enter on
+the default `terminal` color scheme, then the terms accepted with the data-use
+box ("Yes, I agree to help improve … by allowing …") off. DAEX turns that box
+off if it shows on, never presses Enter on it, and stops (Work row "needs
+you") on any screen it cannot read. DAEX also answers agy's folder-trust
+dialog ("Yes, I trust this folder"), which it cannot pre-trust. Only the color
+scheme screen is captured; the terms layout is checked live. In a plain shell only
 `agy` is swapped for the pinned binary (`antigravity` is also the editor's
 launcher).
 

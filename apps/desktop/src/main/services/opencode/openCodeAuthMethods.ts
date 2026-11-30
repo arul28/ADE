@@ -26,12 +26,18 @@ export type MappedOpenCodeAuthMethod = {
 /**
  * The `external` methods ADE offers as cloud logins: each names a machine
  * login ADE can check (`openCodeCloudReadiness.ts`) and syncs account-wide.
- * Any other external method (2.2.3's Claude Agent `claude-login`) is left out.
+ * `claude-login` is 2.2.3's Claude Agent: OpenCode runs Claude Code with the
+ * machine's own `claude auth login`, so like gcloud it works on a machine
+ * that has that login and says so on one that does not.
  */
-const OPENCODE_CLOUD_LOGIN_METHOD_IDS: ReadonlySet<string> = new Set(["google-adc", "aws-profile", "azure-cli"]);
+const OPENCODE_CLOUD_LOGIN_METHOD_IDS: ReadonlySet<string> = new Set(["google-adc", "aws-profile", "azure-cli", "claude-login"]);
 
-/** Integrations ADE does not offer at all yet: not as a provider, not as a sign-in. */
-export const OPENCODE_UNOFFERED_INTEGRATION_IDS: ReadonlySet<string> = new Set(["claude-agent"]);
+/**
+ * Integrations ADE does not offer at all: not as a provider, not as a
+ * sign-in. Empty since Claude Agent is offered (its models keep OpenCode's
+ * own names, `openCodeInventory.ts`).
+ */
+export const OPENCODE_UNOFFERED_INTEGRATION_IDS: ReadonlySet<string> = new Set<string>();
 
 export function mapOpenCodeIntegrationAuthMethods(integration: OpenCodeIntegrationInfo): MappedOpenCodeAuthMethod[] {
   const out: MappedOpenCodeAuthMethod[] = [];

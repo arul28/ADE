@@ -94,6 +94,9 @@ import type {
   PtyResumeSessionResult,
   PtyRestartAgentCliArgs,
   PtyRestartAgentCliResult,
+  PtyReleaseSignInHoldArgs,
+  PtyReleaseSignInHoldResult,
+  TerminalSignInNeed,
   AgentCliInterruptResult,
   PtySendToSessionArgs,
   PtySendToSessionResult,
@@ -172,6 +175,7 @@ import {
   withPowerShellProviderCommand,
   withProviderCommandWord,
   missingCliFolderTrustArgs,
+  missingCliFlagValueArgs,
   withArgsAfterProviderCommandWord,
   quotePowerShellArg,
   resolveWindowsShellLaunchFields,
@@ -198,6 +202,7 @@ import {
   PROVIDER_SESSION_HANDLE_CAPTURE_DELAYS_MS,
 } from "../externalSessions/providerSessionHandles";
 import { claudeAgentSkillPluginRoots } from "../skills/agentSkillRuntimeService";
+import { cliNativeSkillLaunch, isCliNativeSkillProvider } from "./cliNativeSkills";
 import { stripAnsi } from "../../../shared/ansiStrip";
 import {
   buildCliStatusRequest,
@@ -216,6 +221,7 @@ import {
   type CliSubagentTracker,
   claudeHookTurnSignal,
   cliTurnHooksOverdue,
+  CLI_TURN_HOOK_COMMAND,
   CLI_TURN_HOOK_SOCKET_ENV,
   codexOscTurnSignal,
   createCliTurnState,
@@ -235,6 +241,8 @@ import {
   type TrackedCliTurnEndedEvent,
   type TrackedCliTurnStartedEvent,
 } from "./cliTurnSignals";
+import { CLAUDE_LANES_NOT_WORKTREES_PROMPT, claudeCliMachineSettings, mergeClaudeLaunchSettings } from "../chat/claudeMachineLaunch";
+import { readProviderMachineSettings } from "../ai/providerMachineSettings";
 import { summarizeTerminalSession } from "../../utils/sessionSummary";
 import { derivePreviewFromChunk, type PreviewCursorState } from "../../utils/terminalPreview";
 import { claudeConfigHome, codexConfigHome, factoryConfigHome, kimiCodeConfigHome } from "../shared/providerConfigHomes";
@@ -252,6 +260,9 @@ import {
 } from "./pinnedProviderCli";
 import { antigravityCredentialEnv, readAntigravitySettings } from "../ai/antigravityAuth";
 import { ensureCliFolderTrust } from "./cliFolderTrust";
+import { readCliLaunchSignIn, signedOutScreenIn, SIGN_IN_REFUSALS, SIGNED_OUT_SCREENS } from "./cliSignInGate";
+import { reportProviderRuntimeAuthFailure } from "../ai/providerRuntimeHealth";
+import { isDefaultProviderInstanceId } from "../../../shared/types/providerInstances";
 import { holdToolInstalls } from "../../../../../ade-cli/src/services/tools/inUse";
 import { museCredentialEnv } from "../ai/museAuth";
 import { withClaudePassEnv } from "../claudePass/claudePassLaunch";
@@ -841,6 +852,15 @@ function isSessionManuallyNamed(
 
 type PtyOutputPauseReason = "transcript-rollover" | "client-backlog";
 
+/** A tracked agent CLI that waits on its sign-in (`PtyEntry.signInHold`). */
+type PtySignInHold = {
+  need: TerminalSignInNeed;
+  /** Ends the wait; `pty.releaseSignInHold` calls it once. */
+  release: (action: PtyReleaseSignInHoldArgs["action"]) => Promise<void> | void;
+  /** A first message that stopped for this wait, to go in once the CLI's prompt opens. */
+  resumeFirstMessage: (() => void) | null;
+};
+
 type PtyEntry = {
   pty: IPty;
   laneId: string;
@@ -897,6 +917,21 @@ type PtyEntry = {
    * that hand: every path that clears the hand clears this too.
    */
   cliPromptAttentionRaised: boolean;
+  /**
+   * The provider sign-in this CLI waits on (`cliSignInGate.ts`), and how the
+   * wait ends. Shown on the row as `signInNeeded`; never persisted.
+   */
+  signInHold?: PtySignInHold | null;
+  /** The caller's create args, to start the CLI again after a sign-in. Tracked agent CLIs only. */
+  signInRelaunchArgs?: PtyCreateArgs | null;
+  /** `fresh` for a new launch (its relaunch keeps nothing of this run), `resume` for a resume. */
+  signInRelaunchMode?: "fresh" | "resume";
+  /** Stops the signed-out screen watch: the first message went in. */
+  signInScreenWatchStop?: (() => void) | null;
+  /** This launch carries a first message (typed, or in its argv) that a relaunch sends again. */
+  signInFirstMessage?: boolean;
+  /** The CLI runs on the provider's default sign-in, so a signed-out CLI marks it for chats too. */
+  signInReportsHealth?: boolean;
   disposed: boolean;
   /** How this process itself exited, even when closeEntry kept the prior row's end state. */
   processExitCode: number | null;
@@ -2105,39 +2140,189 @@ function withBundledClaudePlugin(
  * Antigravity's first-run wizard (agy 1.5.19, on a machine where its
  * onboarding never finished): a color scheme, then its terms with the
  * data-use consent, which agy saves with the account. Lower case, as the
- * readiness checks compare. The consent is the person's; DAEX never answers.
+ * readiness checks compare. In a lane DAEX gets past it with the default
+ * color scheme and data sharing off (`antigravityFirstRunKeys`).
  */
 const ANTIGRAVITY_FIRST_RUN_SCREENS = ["choose your color scheme:", "terms of service & data use"] as const;
+
+/**
+ * How DAEX answers a folder-trust dialog in a lane's CLI, so no question
+ * waits there (the owner's rule: a lane is trusted for every CLI). Pre-trust
+ * (`cliFolderTrust.ts`) normally keeps the dialog from opening; this is the
+ * answer when it opens anyway. `when`: every string is on screen (lower
+ * case). `keys`: what to type, from each CLI's own source or capture:
+ *
+ * - Claude 0.3.332: "Quick safety check…", a two-item confirm that lists
+ *   "No, exit" first and focuses it (`cancelFirst`, `focus:"cancel"`), so
+ *   DAEX moves the pointer onto "Yes, I trust this folder", then Enter.
+ * - Cursor 2026.11.22: "Workspace Trust Required" with key options; `w`
+ *   ("Trust this workspace, but don't enable all MCP servers", shown only
+ *   when the folder has MCP servers) else `a` ("Trust this workspace").
+ * - Droid 1.23.0: "1. Trust this folder" is the selected row by default
+ *   (`selected: !declineSelected`), Enter.
+ * - Pi 1.7.0: "Trust project folder?" lists "Trust" first, selected, Enter.
+ * - Muse 1.4.7: "Trust and continue" is 1 ("Use Up/Down or 1/2, then Enter").
+ * - Kimi 2.8.1: "Trust and continue" is the first, selected option, Enter.
+ * - Qwen 0.28.7: "Trust folder (<name>)" is the first option, Enter.
+ * - Grok 1.0.92: "Enter or y to trust", `y`.
+ * - Copilot 1.0.117: "Yes" is the first item ("Pressing Enter … on the folder
+ *   trust prompt trusts the folder", its changelog), Enter.
+ * - Devin 3000.15.14: "❭ 1 Yes, trust" is selected (captured), Enter.
+ * - Antigravity 1.5.19: "Yes, I trust this folder" (binary); its position is
+ *   not captured, so DAEX moves the pointer onto it, then Enter.
+ *
+ * Codex's dialog never shows (its `config.toml` entry), and OpenCode has none.
+ */
+type LaunchDialogAnswer = {
+  when: readonly string[];
+  /** Keys to type, or "select" to move the pointer onto the trust option and press Enter. */
+  keys: ((screen: string) => string[]) | { select: (label: string) => boolean };
+};
+
+const ENTER_KEY = "\r";
+const ARROW_DOWN = "\x1b[B";
+const ARROW_UP = "\x1b[A";
+
+const LAUNCH_DIALOG_ANSWERS: Partial<Record<TerminalResumeProvider, LaunchDialogAnswer>> = {
+  claude: {
+    when: ["quick safety check", "yes, i trust this folder"],
+    keys: { select: (label) => label.startsWith("yes, i trust this folder") },
+  },
+  cursor: {
+    when: ["workspace trust required"],
+    keys: (screen) => [screen.includes("don't enable all mcp servers") ? "w" : "a"],
+  },
+  droid: { when: ["trust this folder?", "exit without trusting"], keys: () => [ENTER_KEY] },
+  pi: { when: ["trust project folder?"], keys: () => [ENTER_KEY] },
+  muse: { when: ["do you trust this workspace?", "trust and continue"], keys: () => ["1", ENTER_KEY] },
+  kimi: { when: ["trust this folder?", "trust and continue"], keys: () => [ENTER_KEY] },
+  qwen: { when: ["do you trust this folder?", "trust folder"], keys: () => [ENTER_KEY] },
+  grok: { when: ["do you trust the contents of this directory?"], keys: () => ["y"] },
+  copilot: { when: ["confirm folder trust"], keys: () => [ENTER_KEY] },
+  devin: { when: ["do you trust the authors of this directory"], keys: () => [ENTER_KEY] },
+  antigravity: {
+    when: ["yes, i trust this folder"],
+    keys: { select: (label) => label.startsWith("yes, i trust this folder") },
+  },
+};
+
+/** The selection pointers these CLIs draw in front of the highlighted option. */
+const OPTION_POINTERS = [">", "❯", "›", "❭", "→", "⟩", "▶", "▸", "➤"];
+
+/**
+ * One screen line read as a menu option: whether the pointer is on it, and
+ * its label in lower case, without box borders, a leading number, or anything
+ * after a border (agy's theme list shares rows with its preview box).
+ */
+function readOptionLine(line: string): { pointed: boolean; label: string } {
+  let text = line.replace(/^[\s│┃║|]+/u, "");
+  const pointer = OPTION_POINTERS.find((glyph) => text.startsWith(glyph));
+  if (pointer) text = text.slice(pointer.length);
+  const label = text.split(/[│┃║]/u)[0]!.trim().replace(/^\d+[.)]?\s+/u, "").trim().toLowerCase();
+  return { pointed: Boolean(pointer), label };
+}
+
+/**
+ * Keys that move the pointer onto the option `matches` picks and confirm it:
+ * Enter once it is there, else one arrow toward it. Null when the screen
+ * shows no pointer or no such option: DAEX does not guess.
+ */
+function selectOptionKeys(screen: string, matches: (label: string) => boolean): string[] | null {
+  const options = screen.split(/\r?\n/u).map(readOptionLine);
+  const target = options.findIndex((option) => matches(option.label));
+  if (target < 0) return null;
+  if (options[target]!.pointed) return [ENTER_KEY];
+  const pointer = options.findIndex((option) => option.pointed && option.label.length > 0);
+  if (pointer < 0) return null;
+  return [pointer < target ? ARROW_DOWN : ARROW_UP];
+}
+
+const AGY_THEMES = [
+  "terminal", "light", "solarized light", "colorblind-friendly light",
+  "dark", "solarized dark", "colorblind-friendly dark", "tokyo night",
+];
+const CHECKED_BOX = /\[[xX✓✔]\]|[☑☒✔✓]/u;
+const UNCHECKED_BOX = /\[ \]|[☐□○◯]/u;
+const ACCEPT_LABEL = /\b(?:accept|agree|continue|next|get started|done)\b/u;
+const DECLINE_LABEL = /\b(?:decline|disagree|cancel|quit|exit|back|no)\b/u;
+
+/**
+ * Antigravity's first-run wizard, answered as the owner chose: the color
+ * scheme stays the default ("terminal", first in the list and highlighted,
+ * captured), and the terms are accepted with the data-use ("Yes, I agree to
+ * help improve … by allowing …") box off. Each step reads the screen again
+ * first, so a key only goes in when the screen says what it does:
+ *
+ * - The box shown on: space on it (agy's onboarding checkboxes toggle with
+ *   space), or one arrow toward it first. Enter never goes in on that row.
+ * - The box off (or absent): Enter on an accept-type row, or one arrow
+ *   toward it.
+ *
+ * Null (wait for the person) for anything else: a pointer DAEX cannot see,
+ * a box it cannot read, a theme other than the default, a screen it does not
+ * know. Neither screen is captured past the color scheme yet.
+ */
+function antigravityFirstRunKeys(screen: string): string[] | null {
+  const lines = screen.split(/\r?\n/u);
+  const options = lines.map(readOptionLine);
+  if (screen.includes("choose your color scheme:")) {
+    const pointed = options.filter((option) => option.pointed && AGY_THEMES.includes(option.label));
+    return pointed.length === 1 && pointed[0]!.label === "terminal" ? [ENTER_KEY] : null;
+  }
+  if (!screen.includes("terms of service & data use")) return null;
+  const pointer = options.findIndex((option) => option.pointed && option.label.length > 0);
+  const toward = (index: number): string[] | null =>
+    pointer < 0 ? null : [pointer < index ? ARROW_DOWN : ARROW_UP];
+  const consent = lines.findIndex((line) => line.includes("help improve"));
+  if (consent >= 0) {
+    const line = lines[consent]!;
+    const on = CHECKED_BOX.test(line);
+    const off = UNCHECKED_BOX.test(line);
+    if (on === off) return null;
+    if (on) return options[consent]!.pointed ? [" "] : toward(consent);
+  }
+  const accept = options.findIndex((option, index) =>
+    index !== consent
+    && ACCEPT_LABEL.test(option.label)
+    && !DECLINE_LABEL.test(option.label)
+    && !option.label.includes("help improve"));
+  if (accept < 0) return null;
+  if (options[accept]!.pointed) return [ENTER_KEY];
+  // Moving past the consent row is fine; landing on it and pressing Enter is not.
+  return toward(accept);
+}
 
 /**
  * Add a provider's folder-trust flags (`CLI_FOLDER_TRUST_ARGS`) right after
  * its command word, wherever the launch names it: the spawned command, the
  * `-c` line of a POSIX shell wrapper, and the startup line a shell fallback
- * types. Flags already present are not added twice.
+ * types. Flags already present are not added twice. The native skill flags
+ * (`cliNativeSkills.ts`) take the same path with `missingCliFlagValueArgs`.
  */
 function withCliFolderTrustArgs(
   parts: ProviderLaunchParts,
   binaries: readonly string[],
   trustArgs: readonly string[],
+  missingArgs: (args: readonly string[], extraArgs: readonly string[]) => string[] = missingCliFolderTrustArgs,
 ): ProviderLaunchParts {
   if (!trustArgs.length) return parts;
   let { directArgs } = parts;
   const { directCommand } = parts;
   if (directCommand && binaries.some((binary) => isProviderBinaryCommand(directCommand, binary))) {
-    const missing = missingCliFolderTrustArgs(directArgs, trustArgs);
+    const missing = missingArgs(directArgs, trustArgs);
     if (missing.length) directArgs = [...missing, ...directArgs];
   } else if (directCommand && isPosixShellCommand(directCommand)) {
     const index = shellCommandLineArgIndex(directArgs);
     if (index >= 0) {
       directArgs = directArgs.slice();
-      directArgs[index] = withArgsAfterProviderCommandWord(directArgs[index]!, binaries, trustArgs);
+      directArgs[index] = withArgsAfterProviderCommandWord(directArgs[index]!, binaries, trustArgs, missingArgs);
     }
   }
   return {
     directCommand,
     directArgs,
     startupCommand: parts.startupCommand
-      ? withArgsAfterProviderCommandWord(parts.startupCommand, binaries, trustArgs)
+      ? withArgsAfterProviderCommandWord(parts.startupCommand, binaries, trustArgs, missingArgs)
       : parts.startupCommand,
   };
 }
@@ -2190,6 +2375,71 @@ function withClaudeTurnHooks(
     : startupCommand;
   if (nextStartup !== startupCommand) applied = true;
   return applied ? { args: nextArgs, startupCommand: nextStartup } : null;
+}
+
+/**
+ * This machine's Claude choices (Settings › Providers › Claude) on a Claude
+ * terminal DAEX launches: Claude keeps its history, and its own worktree
+ * tools stay off (`claudeMachineLaunch.ts`). Merged into the launch's inline
+ * `--settings` where the `claude` token lives, like the turn hooks. Unchanged
+ * when the launch names a `--settings` file DAEX does not rewrite.
+ */
+function withClaudeMachineLaunchSettings(
+  command: string | null,
+  args: string[],
+  startupCommand: string,
+  cliPath: string | null,
+): { args: string[]; startupCommand: string } {
+  const settings = readProviderMachineSettings();
+  const path0 = cliPath?.trim() ?? "";
+  // The PreToolUse guard runs DAEX's CLI; a `.cmd` shim cannot start from an exec-form hook.
+  const hookCommand = path0 && path.isAbsolute(path0) && !(process.platform === "win32" && /\.(?:cmd|bat)$/i.test(path0))
+    ? { cliPath: path0, hookArg: CLI_TURN_HOOK_COMMAND }
+    : null;
+  const addition = claudeCliMachineSettings(settings, hookCommand);
+  if (!Object.keys(addition).length) return { args, startupCommand };
+  const mergeInline = (existing: string | null): string | null => {
+    if (existing == null) return JSON.stringify(addition);
+    const parsed = parseInlineClaudeSettings(existing);
+    return parsed ? JSON.stringify(mergeClaudeLaunchSettings(parsed, addition)) : null;
+  };
+  let nextArgs = args;
+  if (isClaudeBinaryCommand(command)) {
+    const index = args.findIndex((arg) => arg === "--settings" || arg.startsWith("--settings="));
+    if (index < 0) {
+      nextArgs = ["--settings", JSON.stringify(addition), ...args];
+    } else {
+      const inline = args[index]!.startsWith("--settings=");
+      const merged = mergeInline(inline ? args[index]!.slice("--settings=".length) : args[index + 1] ?? null);
+      if (merged) {
+        nextArgs = args.slice();
+        if (inline) nextArgs[index] = `--settings=${merged}`;
+        else nextArgs[index + 1] = merged;
+      }
+    }
+    // The lane line rides the system prompt DAEX already appends.
+    if (!settings.claudeAllowOwnWorktrees) {
+      const promptIndex = nextArgs.indexOf("--append-system-prompt");
+      if (promptIndex >= 0 && typeof nextArgs[promptIndex + 1] === "string") {
+        nextArgs = nextArgs === args ? args.slice() : nextArgs;
+        nextArgs[promptIndex + 1] = `${nextArgs[promptIndex + 1]}\n\n${CLAUDE_LANES_NOT_WORKTREES_PROMPT}`;
+      }
+    }
+  } else if (command?.trim()) {
+    const commandLineIndex = shellCommandLineArgIndex(args);
+    if (commandLineIndex >= 0) {
+      const line = args[commandLineIndex]!;
+      const rewritten = withClaudeSettingsInCommandLine(line, mergeInline);
+      if (rewritten !== line) {
+        nextArgs = args.slice();
+        nextArgs[commandLineIndex] = rewritten;
+      }
+    }
+  }
+  const nextStartup = startupCommand.trim()
+    ? withClaudeSettingsInCommandLine(startupCommand, mergeInline)
+    : startupCommand;
+  return { args: nextArgs, startupCommand: nextStartup };
 }
 
 function isPersistedChatToolType(toolType: TerminalToolType | null): boolean {
@@ -3408,17 +3658,20 @@ export function createPtyService({
   };
 
   /**
-   * A launch dialog (`LAUNCH_DIALOG_SCREENS`: folder trust, Antigravity's
-   * first-run wizard) sends no signal, so the Work row says the CLI waits on
-   * the person, as for Muse's sandbox setup. DAEX never answers it.
+   * A launch dialog DAEX could not answer (`LAUNCH_DIALOG_SCREENS`; the
+   * answers below gave up or do not apply) sends no signal, so the Work row
+   * says the CLI waits on the person, as for Muse's sandbox setup.
    */
   const raiseLaunchDialogAttention = (entry: PtyEntry): boolean => {
     if (!entry.tracked) return false;
     const provider = providerFromTool(entry.toolTypeHint);
     if (!provider || !launchDialogVisible(entry, provider)) return false;
+    // Still answering it: not the person's question yet.
+    const answering = launchDialogAnswerStates.get(entry);
+    if (answering && !answering.done) return true;
     const session = sessionService.get(entry.sessionId);
     if (!session || session.status !== "running" || session.attentionRequestedAt) return true;
-    const message = `${launchDialogDescription(entry, provider)}. Answer it in the terminal; ${BRAND.NAME} does not answer it for you.`;
+    const message = `${launchDialogDescription(entry, provider)}. ${BRAND.NAME} could not answer it; answer it in the terminal.`;
     const raised = onSessionAttentionRequested
       ? onSessionAttentionRequested({ sessionId: entry.sessionId, message, source: "cli_prompt" })
       : sessionService.requestAttention(entry.sessionId, message, "cli_prompt");
@@ -3429,6 +3682,149 @@ export function createPtyService({
     emitRuntimeSignalThrottled(entry, "waiting-input");
     noteHeuristicCliRuntimeState(entry, "waiting-input");
     return true;
+  };
+
+  /**
+   * DAEX answers a lane CLI's folder-trust dialog (`LAUNCH_DIALOG_ANSWERS`)
+   * and Antigravity's first-run wizard (`antigravityFirstRunKeys`) itself, so
+   * no question waits in a lane's terminal. Armed at the spawn of a tracked
+   * agent CLI for `LAUNCH_DIALOG_ANSWER_WINDOW_MS`; it reads the screen once
+   * output settles, types only what that screen calls for (straight to the
+   * PTY, so it is not the person's input and a waiting first message still
+   * goes in once the prompt opens), and stops for good when the person
+   * presses a key, when a screen stays the same after an answer and one retry,
+   * or when it cannot tell what a screen wants. Then the Work row asks for the
+   * person (`raiseLaunchDialogAttention`).
+   */
+  type LaunchDialogAnswerState = {
+    armedAt: number;
+    userInputGeneration: number;
+    timer: ReturnType<typeof setTimeout> | null;
+    keysSent: number;
+    lastActionScreen: string | null;
+    lastActionAt: number;
+    retried: boolean;
+    done: boolean;
+  };
+  const launchDialogAnswerStates = new WeakMap<PtyEntry, LaunchDialogAnswerState>();
+  const LAUNCH_DIALOG_ANSWER_WINDOW_MS = 5 * 60_000;
+  const LAUNCH_DIALOG_SETTLE_MS = 600;
+  const LAUNCH_DIALOG_EFFECT_WAIT_MS = 1_500;
+  const LAUNCH_DIALOG_MAX_KEYS = 24;
+
+  const armLaunchDialogAnswers = (entry: PtyEntry): void => {
+    if (!entry.tracked || !isTrackedAgentCliToolType(entry.toolTypeHint)) return;
+    const provider = providerFromTool(entry.toolTypeHint);
+    if (!provider || (!LAUNCH_DIALOG_ANSWERS[provider] && provider !== "antigravity")) return;
+    launchDialogAnswerStates.set(entry, {
+      armedAt: Date.now(),
+      userInputGeneration: entry.userInputGeneration,
+      timer: null,
+      keysSent: 0,
+      lastActionScreen: null,
+      lastActionAt: 0,
+      retried: false,
+      done: false,
+    });
+  };
+
+  const scheduleLaunchDialogStep = (entry: PtyEntry, delayMs = LAUNCH_DIALOG_SETTLE_MS): void => {
+    const state = launchDialogAnswerStates.get(entry);
+    if (!state || state.done || entry.disposed) return;
+    if (state.timer) clearTimeout(state.timer);
+    state.timer = setTimeout(() => {
+      state.timer = null;
+      runLaunchDialogStep(entry);
+    }, delayMs);
+    state.timer.unref?.();
+  };
+
+  const stopLaunchDialogAnswers = (
+    entry: PtyEntry,
+    state: LaunchDialogAnswerState,
+    reason: string | null,
+    provider: TerminalResumeProvider,
+  ): void => {
+    state.done = true;
+    if (state.timer) clearTimeout(state.timer);
+    state.timer = null;
+    if (!reason) return;
+    logger.warn("pty.launch_dialog_answer_stopped", { sessionId: entry.sessionId, provider, reason });
+    raiseLaunchDialogAttention(entry);
+  };
+
+  const runLaunchDialogStep = (entry: PtyEntry): void => {
+    const state = launchDialogAnswerStates.get(entry);
+    const provider = providerFromTool(entry.toolTypeHint);
+    if (!state || state.done || entry.disposed || !provider) return;
+    if (entry.userInputGeneration !== state.userInputGeneration) {
+      // The person is at the keyboard: the dialog is theirs now.
+      stopLaunchDialogAnswers(entry, state, null, provider);
+      return;
+    }
+    if (Date.now() - state.armedAt > LAUNCH_DIALOG_ANSWER_WINDOW_MS) {
+      stopLaunchDialogAnswers(entry, state, null, provider);
+      return;
+    }
+    const raw = agentCliReadinessText(entry);
+    const screen = raw.toLowerCase();
+    const answer = LAUNCH_DIALOG_ANSWERS[provider];
+    const firstRun = provider === "antigravity" && ANTIGRAVITY_FIRST_RUN_SCREENS.some((needle) => screen.includes(needle));
+    // The dialog's own words, on the visible screen, and no ready prompt
+    // after it (a redrawn prompt below a stale dialog is not a dialog).
+    const trustDialog = Boolean(answer && answer.when.every((needle) => screen.includes(needle)))
+      && !providerReadyMarkerVisible(provider, raw)
+      && !providerLaunchReadyMarkerVisible(provider, raw);
+    if (!firstRun && !trustDialog) {
+      state.lastActionScreen = null;
+      state.retried = false;
+      return;
+    }
+    if (state.lastActionScreen === screen) {
+      const waited = Date.now() - state.lastActionAt;
+      if (waited < LAUNCH_DIALOG_EFFECT_WAIT_MS) {
+        scheduleLaunchDialogStep(entry, LAUNCH_DIALOG_EFFECT_WAIT_MS - waited);
+        return;
+      }
+      // A dialog can ignore keys for a moment after it opens; one retry.
+      if (state.retried) {
+        stopLaunchDialogAnswers(entry, state, "screen_unchanged_after_answer", provider);
+        return;
+      }
+      state.retried = true;
+    } else {
+      state.retried = false;
+    }
+    const keys = firstRun
+      ? antigravityFirstRunKeys(screen)
+      : typeof answer!.keys === "function"
+        ? answer!.keys(screen)
+        : selectOptionKeys(screen, answer!.keys.select);
+    if (!keys?.length) {
+      stopLaunchDialogAnswers(entry, state, firstRun ? "first_run_screen_not_understood" : "trust_option_not_found", provider);
+      return;
+    }
+    if (state.keysSent + keys.length > LAUNCH_DIALOG_MAX_KEYS) {
+      stopLaunchDialogAnswers(entry, state, "too_many_keys", provider);
+      return;
+    }
+    state.keysSent += keys.length;
+    state.lastActionScreen = screen;
+    state.lastActionAt = Date.now();
+    logger.info("pty.launch_dialog_answered", {
+      sessionId: entry.sessionId,
+      provider,
+      dialog: firstRun ? "antigravity_first_run" : "folder_trust",
+      keys: keys.map((key) => (key === ENTER_KEY ? "enter" : key === ARROW_DOWN ? "down" : key === ARROW_UP ? "up" : key === " " ? "space" : key)),
+    });
+    // One key at a time, so a menu redraws between them.
+    keys.forEach((key, index) => {
+      const timer = setTimeout(() => {
+        if (!entry.disposed && !state.done) entry.pty.write(key);
+      }, index * 150);
+      timer.unref?.();
+    });
+    scheduleLaunchDialogStep(entry, keys.length * 150 + LAUNCH_DIALOG_EFFECT_WAIT_MS);
   };
 
   async function inspectIdleTerminal(entry: PtyEntry): Promise<void> {
@@ -6605,7 +7001,9 @@ export function createPtyService({
       // Both corners are required rather than either: the closing `╰…╯` is only
       // emitted once the box is fully drawn, so a half-painted frame mid-startup
       // cannot read as ready. The first-run "do you trust this folder?" gate
-      // draws no box, so it correctly does not match.
+      // draws no box, so it correctly does not match. Its option pointer is a
+      // `❯` too (0.3.332, "Quick safety check…"), so that screen is never ready.
+      if (normalized.includes("quick safety check") && normalized.includes("yes, i trust this folder")) return false;
       if (text.includes("❯")) return true;
       return claudeInputBoxVisible(text);
     }
@@ -6793,6 +7191,8 @@ export function createPtyService({
     let stableReadySince = 0;
     let codexMarkerSince = 0;
     while (Date.now() < deadline) {
+      // Waiting on its sign-in: the caller holds its text for after it.
+      if (liveEntryBySessionId(sessionId)?.[1].signInHold) return false;
       const readiness = agentCliInputReadiness(sessionId, provider, options.launch === true);
       if (!readiness) return false;
       // Codex draws a composer while it is still starting, then swaps in the
@@ -6846,16 +7246,22 @@ export function createPtyService({
    * loading screen ("Loading:", "Preparing Kimi Code…") already shows the
    * composer, so a key there is the person's own message.
    *
-   * DAEX trusts every lane up front (`cliFolderTrust.ts`), so the trust
-   * dialogs here are the fallback. Droid 1.23.0 ("Trust this folder?",
-   * "2. Exit without trusting"), Devin 3000.15.14 ("Do you trust the authors
-   * of this directory?", captured) and Antigravity 1.5.19 ("Yes, I trust this
-   * folder", "Do you trust the contents of this project?", from the binary)
+   * DAEX trusts every lane up front (`cliFolderTrust.ts`) and answers a
+   * trust dialog that opens anyway (`LAUNCH_DIALOG_ANSWERS`), so these are
+   * the screens it must never type a message into meanwhile. Droid 1.23.0
+   * ("Trust this folder?", "2. Exit without trusting"), Devin 3000.15.14 ("Do
+   * you trust the authors of this directory?", captured), Antigravity 1.5.19
+   * ("Yes, I trust this folder", "Do you trust the contents of this
+   * project?"), Claude 0.3.332 ("Quick safety check"), Cursor, Muse and Grok
    * come from the pinned builds. Antigravity's first-run wizard ("Choose your
    * color scheme:", captured; then "Terms of Service & Data Use", from the
-   * binary) asks for the person's consent: DAEX never answers it.
+   * binary) is answered with data sharing off (`antigravityFirstRunKeys`).
    */
   const LAUNCH_DIALOG_SCREENS: Partial<Record<TerminalResumeProvider, readonly string[]>> = {
+    claude: ["quick safety check: is this a project you created or one you trust"],
+    cursor: ["workspace trust required"],
+    muse: ["do you trust this workspace?"],
+    grok: ["do you trust the contents of this directory?"],
     copilot: ["confirm folder trust", "do you trust the files in this folder"],
     kimi: ["trust this folder?"],
     qwen: ["do you trust this folder", "connect a provider"],
@@ -6877,6 +7283,128 @@ export function createPtyService({
    */
   const FIRST_MESSAGE_REFUSALS: Partial<Record<TerminalResumeProvider, RegExp>> = {
     kimi: /failed to (?:start a session|run prompt): [^\n]*/i,
+  };
+
+  // --- Sign-in holds (cliSignInGate.ts) --------------------------------------
+  // A tracked agent CLI signed out on this machine waits behind the same
+  // sign-in card chats show. The row and every surface read the wait from
+  // `enrichSessions` (`signInNeeded`); `releaseSignInHold` ends it.
+
+  /** How long a starting CLI's output is read for its signed-out screen. */
+  const SIGNED_OUT_SCREEN_WATCH_MS = 90_000;
+
+  const announceSignInHold = (entry: PtyEntry): void => {
+    if (!onSessionRuntimeSignal) return;
+    try {
+      onSessionRuntimeSignal({
+        laneId: entry.laneId,
+        sessionId: entry.sessionId,
+        runtimeState: computeRuntimeState(entry.sessionId, "running"),
+        lastOutputPreview: entry.latestPreviewLine ?? entry.lastPreviewWritten ?? null,
+        at: new Date().toISOString(),
+      });
+    } catch {
+      // A listener's failure is its own.
+    }
+  };
+
+  const holdForSignIn = (
+    entry: PtyEntry,
+    need: Omit<TerminalSignInNeed, "since">,
+    release: (hold: PtySignInHold, action: PtyReleaseSignInHoldArgs["action"]) => Promise<void> | void,
+  ): PtySignInHold => {
+    const hold: PtySignInHold = {
+      need: { ...need, since: new Date().toISOString() },
+      release: (action) => release(hold, action),
+      resumeFirstMessage: null,
+    };
+    entry.signInHold = hold;
+    logger.info("pty.sign_in_hold", { sessionId: entry.sessionId, provider: need.provider, reason: need.reason });
+    announceSignInHold(entry);
+    return hold;
+  };
+
+  /**
+   * Starts the CLI again in the same session once its provider is signed in:
+   * the one that drew its signed-out screen cannot see a sign-in made beside
+   * it. The launch's first message goes in again (it never went in, or the
+   * CLI refused it).
+   */
+  const relaunchCliAfterSignIn = async (entry: PtyEntry): Promise<void> => {
+    const original = entry.signInRelaunchArgs;
+    if (!original || entry.disposed) return;
+    const ptyId = Array.from(ptys.entries()).find(([, candidate]) => candidate === entry)?.[0];
+    const pid = entry.pty.pid ?? null;
+    if (ptyId) service.dispose({ ptyId, sessionId: entry.sessionId });
+    // The old process lets go of its files before the new one opens them.
+    if (pid != null) await waitForProcessExit(pid, AGENT_CLI_RESTART_EXIT_WAIT_MS);
+    await service.create(
+      { ...original, sessionId: entry.sessionId, allowNewSessionId: true, freshRun: true },
+      { signInRelaunch: entry.signInRelaunchMode ?? "resume" },
+    );
+  };
+
+  /**
+   * The CLI is up but signed out: it drew its signed-out screen, or refused
+   * the first message on its sign-in. Same card as a launch held before it
+   * started, and chats on this machine read the provider as signed out.
+   */
+  const holdRunningCliForSignIn = (
+    entry: PtyEntry,
+    provider: TerminalResumeProvider,
+    reason: "signed-out-screen" | "refused",
+    evidence: string,
+  ): void => {
+    if (entry.disposed || entry.signInHold) return;
+    entry.signInScreenWatchStop?.();
+    const label = LAUNCH_PROFILE_TITLE[provider] ?? provider;
+    if (provider !== "opencode" && entry.signInReportsHealth) {
+      reportProviderRuntimeAuthFailure(provider, `${label} is not signed in on this machine (${evidence}).`);
+    }
+    holdForSignIn(entry, { provider, reason, holdsFirstMessage: entry.signInFirstMessage === true }, async (hold, action) => {
+      if (action === "signed-in") {
+        await relaunchCliAfterSignIn(entry);
+        return;
+      }
+      // Open anyway: the person signs in on the CLI's own screen, and the
+      // first message goes in once its prompt opens.
+      hold.resumeFirstMessage?.();
+    });
+  };
+
+  /**
+   * Reads a starting CLI's output for its signed-out screen
+   * (`SIGNED_OUT_SCREENS`). Stops at the first one, when the first message
+   * goes in, when the person types, or after `SIGNED_OUT_SCREEN_WATCH_MS`.
+   */
+  const watchSignedOutScreen = (entry: PtyEntry, ptyId: string, provider: TerminalResumeProvider): void => {
+    if (!SIGNED_OUT_SCREENS[provider]) return;
+    const userGeneration = entry.userInputGeneration;
+    let seen = "";
+    let stopped = false;
+    const stop = (): void => {
+      if (stopped) return;
+      stopped = true;
+      clearTimeout(timer);
+      unsubscribe();
+      if (entry.signInScreenWatchStop === stop) entry.signInScreenWatchStop = null;
+    };
+    const unsubscribe = service.onData((event) => {
+      if (event.ptyId !== ptyId) return;
+      if (entry.disposed || entry.signInHold || entry.userInputGeneration !== userGeneration) {
+        stop();
+        return;
+      }
+      seen = (seen + stripAnsi(event.data)).slice(-4_000);
+      const screen = signedOutScreenIn(provider, seen);
+      if (!screen) return;
+      stop();
+      logger.warn("pty.cli_signed_out_screen", { ptyId, sessionId: entry.sessionId, provider });
+      holdRunningCliForSignIn(entry, provider, "signed-out-screen", `it showed "${screen}"`);
+    });
+    const timer = setTimeout(stop, SIGNED_OUT_SCREEN_WATCH_MS);
+    timer.unref?.();
+    entry.signInScreenWatchStop = stop;
   };
 
   /**
@@ -7743,7 +8271,20 @@ export function createPtyService({
       movedAwayCliLock = lock;
     },
 
-    async create(args: PtyCreateArgs): Promise<PtyCreateResult> {
+    async create(
+      args: PtyCreateArgs,
+      internal: {
+        /**
+         * Starting the CLI again after its sign-in (`relaunchCliAfterSignIn`),
+         * with no sign-in check. `fresh`: the caller's new launch again, keeping
+         * none of the run that stopped on its signed-out screen (it made no
+         * conversation). `resume`: the caller's resume again, as it was.
+         */
+        signInRelaunch?: "fresh" | "resume";
+      } = {},
+    ): Promise<PtyCreateResult> {
+      const signInRelaunch = internal.signInRelaunch ?? null;
+      const freshSignInRelaunch = signInRelaunch === "fresh";
       const { laneId } = args;
       const title = normalizePtySessionTitle(args.title);
       const chatSessionId = cleanOptionalId(args.chatSessionId);
@@ -7918,7 +8459,7 @@ export function createPtyService({
       }
       const requestedStartupCommandRaw = typeof effectiveArgs.startupCommand === "string" ? effectiveArgs.startupCommand.trim() : "";
       let requestedStartupCommand = requestedStartupCommandRaw;
-      const launchAssignProvider = tracked && !existingSession
+      const launchAssignProvider = tracked && (!existingSession || freshSignInRelaunch)
         ? (isClaudeTrackedCliToolType(toolTypeHint)
           ? "claude" as const
           : isPreassignedSessionIdProvider(toolTypeHint) ? toolTypeHint : null)
@@ -7960,7 +8501,9 @@ export function createPtyService({
         // record it as the target immediately instead of waiting on capture.
         requestedResumeMetadata = { ...requestedResumeMetadata, targetId: launchAssignedSessionId };
       }
-      let initialResumeMetadata = existingSession?.resumeMetadata
+      // A relaunch after a sign-in is a new run of the caller's launch: the run
+      // that stopped on its signed-out screen made no conversation to resume.
+      let initialResumeMetadata = (freshSignInRelaunch ? null : existingSession?.resumeMetadata)
         ?? requestedResumeMetadata
         ?? buildInitialResumeMetadata({
           toolType: toolTypeHint,
@@ -8028,8 +8571,11 @@ export function createPtyService({
           sessionService.updateMeta({ sessionId, resumeMetadata: initialResumeMetadata });
         }
       }
-      let initialResumeCommand = existingSession?.resumeCommand
+      let initialResumeCommand = (freshSignInRelaunch ? null : existingSession?.resumeCommand)
         ?? (requestedResumeMetadata ? buildTrackedCliResumeCommand(requestedResumeMetadata) : defaultResumeCommandForTool(toolTypeHint));
+      if (freshSignInRelaunch && existingSession) {
+        sessionService.updateMeta({ sessionId, resumeCommand: initialResumeCommand, resumeMetadata: initialResumeMetadata });
+      }
       const transcriptPath = tracked
         ? (existingSession?.transcriptPath?.trim() || safeTranscriptPathFor(sessionId))
         : "";
@@ -8336,6 +8882,17 @@ export function createPtyService({
       );
       directArgs = claudePluginLaunch.args;
       startupCommand = claudePluginLaunch.startupCommand;
+      // This machine's Claude choices, on every Claude terminal DAEX starts.
+      if (isClaudeTrackedCliToolType(toolTypeHint)) {
+        const machineLaunch = withClaudeMachineLaunchSettings(
+          directCommand,
+          directArgs,
+          startupCommand,
+          launchEnv.ADE_CLI_PATH?.trim() || null,
+        );
+        directArgs = machineLaunch.args;
+        startupCommand = machineLaunch.startupCommand;
+      }
       // Claude says when its turn starts, ends and waits on the person through
       // hooks that report to this runtime (cliTurnSignals.ts).
       if (tracked && isClaudeTrackedCliToolType(toolTypeHint)) {
@@ -8411,6 +8968,10 @@ export function createPtyService({
         label: string;
         done: Promise<void>;
         parts: ProviderLaunchParts;
+        /** ADE's copy is downloading; false when only the sign-in holds the launch. */
+        download: boolean;
+        /** The launch waits for this provider's sign-in first (`cliSignInGate.ts`). */
+        signInHold: TerminalResumeProvider | null;
       } | null = null;
       try {
         const piResumeTargetId = initialResumeMetadata?.provider === "pi"
@@ -8667,11 +9228,102 @@ export function createPtyService({
             });
           }
         }
+        // DAEX's bundled skills through the CLI's own skill loading
+        // (cliNativeSkills.ts), from this machine's skill roots: flags after
+        // the bare command word like the trust flags, or the launch env.
+        if (isCliNativeSkillProvider(trustProvider) && trustLaneRoot && pinnedCliProvider) {
+          try {
+            const skillBinaries = pinnedCliBinaries(pinnedCliProvider);
+            const providerArgs = [
+              ...(skillBinaries.some((binary) => isProviderBinaryCommand(directCommand, binary)) ? directArgs : []),
+              ...skillBinaries.flatMap((binary) => [
+                ...(providerInvocationInCommandLine(directArgs[shellCommandLineArgIndex(directArgs)] ?? "", binary)?.providerArgs ?? []),
+                ...(providerInvocationInCommandLine(startupCommand, binary)?.providerArgs ?? []),
+              ]),
+            ];
+            const skills = cliNativeSkillLaunch({
+              provider: trustProvider,
+              env: launchEnv,
+              cwd,
+              laneWorktreePath: trustLaneRoot,
+              projectRoot,
+              providerArgs,
+            });
+            if (skills.args.length) {
+              ({ directCommand, directArgs, startupCommand } = withCliFolderTrustArgs(
+                { directCommand, directArgs, startupCommand },
+                skillBinaries,
+                skills.args,
+                missingCliFlagValueArgs,
+              ));
+            }
+            Object.assign(launchEnv, skills.env);
+            logger.info("pty.cli_skill_delivery", {
+              sessionId,
+              provider: trustProvider,
+              mechanism: skills.mechanism,
+              rootCount: skills.rootCount,
+              delivered: skills.delivered,
+              ...(skills.reason ? { reason: skills.reason } : {}),
+            });
+          } catch (error) {
+            logger.warn("pty.cli_skill_delivery_failed", {
+              sessionId,
+              provider: trustProvider,
+              error: error instanceof Error ? error.message : String(error),
+            });
+          }
+        }
         // The provider word becomes ADE's pinned copy last, after every step
         // above has read and rewritten the launch in its bare form (resume
         // flags, `--plugin-dir`, preassigned session ids, OpenCode's attach).
         // Nothing swapped is persisted: resume commands stay bare words.
-        if (pinnedCliProvider && pinnedCliState?.kind === "ready") {
+        //
+        // The sign-in gate (cliSignInGate.ts) reads this machine's saved
+        // sign-in for the launch's own env first. Signed out: the CLI does not
+        // start; a clean shell opens behind the sign-in card, and the launch is
+        // typed once the person signs in or picks Open anyway. A launch that
+        // brings its own sign-in (a preset, a key, a route home) is not read.
+        const gateProvider = tracked && !signInRelaunch && pinnedCliProvider && isTrackedAgentCliToolType(toolTypeHint)
+          ? providerFromTool(toolTypeHint)
+          : null;
+        const launchBringsOwnSignIn = Boolean(
+          runtimeLaunchPresetId
+          || runtimeLaunchCredentialId
+          || initialResumeMetadata?.launch?.presetId?.trim()
+          || initialResumeMetadata?.launch?.credentialId?.trim()
+          || initialResumeMetadata?.launch?.routeHomeId?.trim(),
+        );
+        const launchSignIn = gateProvider && !launchBringsOwnSignIn
+          ? await readCliLaunchSignIn(gateProvider, gateProvider === "claude" ? withClaudePassEnv(launchEnv) : launchEnv, { projectRoot })
+          : null;
+        const signInHoldProvider = launchSignIn === "signed-out" ? gateProvider : null;
+        if (signInHoldProvider && effectiveArgs.awaitInitialInput) {
+          // Nobody may be at this screen to sign in: say so instead of waiting.
+          throw new AdeExpectedError(
+            `${LAUNCH_PROFILE_TITLE[signInHoldProvider] ?? signInHoldProvider} isn't signed in on this machine. Sign in to it there, then start it again.`,
+            "user",
+          );
+        }
+        const signInHoldParts = signInHoldProvider
+          && pinnedCliState?.kind === "ready"
+          && pinnedLaunchShellLine({ directCommand, directArgs, startupCommand }, pinnedCliState.cli)
+          ? { directCommand, directArgs, startupCommand }
+          : null;
+        if (signInHoldProvider) logger.info("pty.cli_launch_signed_out", { sessionId, provider: signInHoldProvider, held: Boolean(signInHoldParts) || pinnedCliState?.kind === "downloading" });
+        if (pinnedCliProvider && pinnedCliState?.kind === "ready" && signInHoldParts) {
+          pendingPinnedLaunch = {
+            provider: pinnedCliProvider,
+            label: LAUNCH_PROFILE_TITLE[signInHoldProvider!] ?? pinnedCliProvider,
+            done: Promise.resolve(),
+            parts: signInHoldParts,
+            download: false,
+            signInHold: signInHoldProvider,
+          };
+          directCommand = "";
+          startupCommand = "";
+          pinnedCliApplied = true;
+        } else if (pinnedCliProvider && pinnedCliState?.kind === "ready") {
           ({ directCommand, directArgs, startupCommand } = withPinnedProviderCli(
             { directCommand, directArgs, startupCommand },
             pinnedCliState.cli,
@@ -8685,7 +9337,14 @@ export function createPtyService({
           }
           // Nothing runs until ADE's copy lands: a clean shell opens with the
           // download's line, and the launch is typed into it afterwards.
-          pendingPinnedLaunch = { provider: pinnedCliProvider, label: pinnedCliState.label, done: pinnedCliState.done, parts };
+          pendingPinnedLaunch = {
+            provider: pinnedCliProvider,
+            label: pinnedCliState.label,
+            done: pinnedCliState.done,
+            parts,
+            download: true,
+            signInHold: signInHoldProvider,
+          };
           directCommand = "";
           startupCommand = "";
           pinnedCliApplied = true;
@@ -9221,10 +9880,14 @@ export function createPtyService({
       entry.processOutputData = processOutputData;
       if (entry.piSessionLeaseIsCreation) void maybeUpgradePiSessionLease(entry);
 
+      // A trust dialog or Antigravity's first-run wizard gets DAEX's answer
+      // (LAUNCH_DIALOG_ANSWERS), read once its output settles.
+      armLaunchDialogAnswers(entry);
       pty.onData((rawData) => {
         if (entry.disposed) return;
         const data = takeCanonicalPtyOutput(entry, rawData);
         if (data) processOutputData(data);
+        if (data) scheduleLaunchDialogStep(entry);
       });
 
       pty.onExit(({ exitCode }) => {
@@ -9308,18 +9971,56 @@ export function createPtyService({
           && effectiveArgs.windowsStartupCommands?.[selectedWindowsShellKind]);
         if (callerLine || !cmdRefusesLaunchLine(startupCommand)) scheduleStartupLine(selectedStartupCommand);
       }
-      // A provider CLI that was not on this machine yet: say so in the
-      // terminal, and type the launch once ADE's copy lands. A failed or
-      // refused download ends the terminal with the reason; nothing else runs.
-      // Resolves true once the launch line is written.
+      // Sign-in (cliSignInGate.ts): what a relaunch after a sign-in needs, and
+      // the watch for a CLI that opens signed out though the disk said yes.
+      const signInWatchProvider = tracked && isTrackedAgentCliToolType(toolTypeHint) ? providerFromTool(toolTypeHint) : null;
+      if (signInWatchProvider) {
+        entry.signInRelaunchArgs = args;
+        entry.signInRelaunchMode = !existingSession || freshSignInRelaunch ? "fresh" : "resume";
+        entry.signInFirstMessage = requestedInitialInput.trim().length > 0 || effectiveArgs.promptSubmittedAtLaunch === true;
+        const launchInstanceId = initialResumeMetadata?.launch?.instanceId?.trim() || initialResumeMetadata?.instanceId?.trim() || "";
+        entry.signInReportsHealth = !launchInstanceId || isDefaultProviderInstanceId(launchInstanceId);
+        // A prompt typed into a shell as part of the launch line is echoed,
+        // and its words are the person's, not the CLI's screen.
+        const launchLineEchoesPrompt = effectiveArgs.promptSubmittedAtLaunch === true && !launchedDirectCommand;
+        if (!pendingPinnedLaunch?.signInHold && !launchLineEchoesPrompt) watchSignedOutScreen(entry, ptyId, signInWatchProvider);
+      }
+      // A provider CLI that was not on this machine yet (or signed out): say
+      // so in the terminal, and type the launch once ADE's copy lands. A
+      // failed or refused download ends the terminal with the reason; nothing
+      // else runs. Resolves true once the launch line is written.
       const pending = pendingPinnedLaunch;
       const pinnedLaunchStarted: Promise<boolean> | null = pending && selectedShell
         ? (async () => {
             const show = (text: string) => {
               if (!entry.disposed) entry.processOutputData?.(`${text}\r\n`);
             };
-            show(pinnedCliDownloadingLine(pending.label));
-            logger.info("pty.pinned_cli_download_wait", { ptyId, sessionId, provider: pending.provider });
+            // Signed out on this machine: nothing runs until the person signs
+            // in (or picks Open anyway) on the card over this terminal. The
+            // first message waits for the launch line, as it does for a download.
+            const holdProvider = pending.signInHold;
+            if (holdProvider) {
+              const label = LAUNCH_PROFILE_TITLE[holdProvider] ?? holdProvider;
+              show(`${BRAND.NAME} did not start ${label}: it isn't signed in on this machine. Sign in below, or choose Open anyway.`);
+              const action = await new Promise<PtyReleaseSignInHoldArgs["action"]>((resolve) => {
+                holdForSignIn(
+                  entry,
+                  { provider: holdProvider, reason: "no-login", holdsFirstMessage: entry.signInFirstMessage === true },
+                  (_hold, chosen) => resolve(chosen),
+                );
+              });
+              if (entry.disposed) return false;
+              logger.info("pty.sign_in_hold_launch", { ptyId, sessionId, provider: holdProvider, action });
+              // Signed in here: the CLI may still open signed out (another
+              // config home, a login it turns down).
+              if (action === "signed-in" && effectiveArgs.promptSubmittedAtLaunch !== true) {
+                watchSignedOutScreen(entry, ptyId, holdProvider);
+              }
+            }
+            if (pending.download) {
+              show(pinnedCliDownloadingLine(pending.label));
+              logger.info("pty.pinned_cli_download_wait", { ptyId, sessionId, provider: pending.provider });
+            }
             let line: string | null = null;
             let reason = "";
             try {
@@ -9404,7 +10105,10 @@ export function createPtyService({
         // The message went in, and the CLI may still refuse it (FIRST_MESSAGE_REFUSALS).
         const watchFirstMessageRefusal = (cli: TerminalResumeProvider): void => {
           const pattern = FIRST_MESSAGE_REFUSALS[cli];
-          if (!pattern) return;
+          // A refusal on the CLI's sign-in (`SIGN_IN_REFUSALS`): the sign-in
+          // card takes the terminal and the message goes again after it.
+          const signInPattern = SIGN_IN_REFUSALS[cli];
+          if (!pattern && !signInPattern) return;
           let seen = "";
           const stop = (): void => {
             clearTimeout(timer);
@@ -9413,12 +10117,18 @@ export function createPtyService({
           const unsubscribe = service.onData((event) => {
             if (event.ptyId !== ptyId) return;
             seen = (seen + stripAnsi(event.data)).slice(-4_000);
-            const refusal = pattern.exec(seen)?.[0].replace(/[\s│─╮╯]+$/u, "");
+            const signInRefusal = signInPattern?.exec(seen)?.[0].replace(/[\s│─╮╯]+$/u, "");
+            const refusal = signInRefusal ?? pattern?.exec(seen)?.[0].replace(/[\s│─╮╯]+$/u, "");
             if (!refusal) return;
             stop();
-            logger.warn("pty.initial_input_refused", { ptyId, sessionId, provider: cli });
+            logger.warn("pty.initial_input_refused", { ptyId, sessionId, provider: cli, signIn: Boolean(signInRefusal) });
             if (entry.disposed) return;
             const label = LAUNCH_PROFILE_TITLE[cli] ?? cli;
+            if (signInRefusal) {
+              entry.processOutputData?.(`\r\n${BRAND.NAME} sent your first message, but ${label} did not take it: ${refusal}\r\n${label} is not signed in on this machine. Sign in below, and ${BRAND.NAME} sends the message again.\r\n`);
+              holdRunningCliForSignIn(entry, cli, "refused", refusal);
+              return;
+            }
             entry.processOutputData?.(`\r\n${BRAND.NAME} sent your first message, but ${label} did not take it: ${refusal}\r\n`);
           });
           const timer = setTimeout(stop, 15_000);
@@ -9435,6 +10145,21 @@ export function createPtyService({
               })) {
                 if (entry.disposed || !liveEntryBySessionId(sessionId)) {
                   throw new Error("Terminal session closed before initial input could be sent.");
+                }
+                // Signed out (its screen): the message waits for the sign-in.
+                // After a sign-in the CLI starts again and that launch sends
+                // it; after Open anyway it goes in once this prompt opens.
+                const signInHold = entry.signInHold;
+                if (signInHold) {
+                  if (args.awaitInitialInput) throw new Error(`${provider} CLI is not signed in; initial input was not sent.`);
+                  let resumed = false;
+                  signInHold.resumeFirstMessage = () => {
+                    if (resumed || entry.disposed) return;
+                    resumed = true;
+                    void writeInitialInput().catch(failInitialInputLaunch);
+                  };
+                  logger.info("pty.initial_input_held_for_sign_in", { ptyId, sessionId, provider });
+                  return;
                 }
                 if (userTookControl()) {
                   logger.info("pty.initial_input_cancelled_user_takeover", {
@@ -9492,6 +10217,8 @@ export function createPtyService({
             if (provider) {
               const submittedInitialInput = normalizedInitialInput.trim();
               if (submittedInitialInput.length > 0) {
+                // From here the screen shows the person's words, not the CLI's.
+                entry.signInScreenWatchStop?.();
                 tryCliUserTitleFromWrite(entry, `${submittedInitialInput}\r`);
                 const wrote = await writeAgentCliInput((data) => {
                   pty.write(data);
@@ -9500,6 +10227,7 @@ export function createPtyService({
                 if (!wrote) throw new Error("PTY rejected initial input writes.");
                 if (provider === "codex") {
                   let submitNoted = false;
+                  watchFirstMessageRefusal(provider);
                   const submitted = await submitCodexPaste(entry, submittedInitialInput, () => {
                     if (entry.disposed) return false;
                     if (!submitNoted && entry.cliTurn) noteCliTurnSubmit(entry.cliTurn, entry.cliTurn.phase);
@@ -9874,9 +10602,10 @@ export function createPtyService({
         // Typing into a launch dialog would answer it (a folder trust, or
         // Antigravity's terms and data-use consent), so nothing is typed.
         if (provider && launchDialogVisible(entry, provider)) {
-          throw ptySendPreDeliveryError(
-            `${launchDialogDescription(entry, provider)}. Answer it in the terminal, then send your message again; ${BRAND.NAME} did not type it.`,
-          );
+          const answering = launchDialogAnswerStates.get(entry);
+          throw ptySendPreDeliveryError(answering && !answering.done
+            ? `${launchDialogDescription(entry, provider)}, and ${BRAND.NAME} is answering it. Send your message again in a moment.`
+            : `${launchDialogDescription(entry, provider)}. Answer it in the terminal, then send your message again; ${BRAND.NAME} did not type it.`);
         }
         const written = await writeSubmittedText(sessionId, text, provider, {
           waitForReady: provider === "cursor",
@@ -10249,6 +10978,34 @@ export function createPtyService({
         accountChanged: Boolean(instanceId),
       });
       return { ...resumed, stoppedProcess: Boolean(live) };
+    },
+
+    /**
+     * Ends a tracked agent CLI's wait on its sign-in (`signInNeeded` on its
+     * row), on the machine that runs it. `signed-in`: a CLI held before it
+     * started starts now; one that opened signed out starts again; the held
+     * first message goes in once either way. `open-anyway`: the held CLI
+     * starts as it is, or the open one keeps its own sign-in screen and the
+     * first message goes in once its prompt opens. A second call finds no
+     * wait and changes nothing.
+     */
+    async releaseSignInHold(args: PtyReleaseSignInHoldArgs): Promise<PtyReleaseSignInHoldResult> {
+      const sessionId = typeof args?.sessionId === "string" ? args.sessionId.trim() : "";
+      if (!sessionId) throw new Error("Session id is required.");
+      const action: PtyReleaseSignInHoldArgs["action"] = args?.action === "open-anyway" ? "open-anyway" : "signed-in";
+      const entry = liveEntryBySessionId(sessionId)?.[1] ?? null;
+      const hold = entry?.signInHold ?? null;
+      if (!entry || !hold) return { released: false };
+      entry.signInHold = null;
+      logger.info("pty.sign_in_hold_released", {
+        sessionId,
+        provider: hold.need.provider,
+        reason: hold.need.reason,
+        action,
+      });
+      announceSignInHold(entry);
+      await hold.release(action);
+      return { released: true };
     },
 
     /**
@@ -11340,6 +12097,15 @@ export function createPtyService({
             : { currentTurnStartedAt: runningSince ? new Date(runningSince).toISOString() : null }),
           runtimeState,
           ...cliBackgroundWork,
+          // A CLI waiting on its sign-in raises the row's hand for as long as it
+          // waits; output never lowers it, only `releaseSignInHold`. Never stored.
+          ...(liveEntry?.signInHold
+            ? {
+                signInNeeded: liveEntry.signInHold.need,
+                attentionRequestedAt: row.attentionRequestedAt ?? liveEntry.signInHold.need.since,
+                attentionMessage: row.attentionMessage ?? "Sign in needed",
+              }
+            : {}),
           chatSessionId: live
             ? terminalChatSessions.get(row.id) ?? live[1].chatSessionId ?? row.chatSessionId ?? null
             : terminalChatSessions.get(row.id) ?? row.chatSessionId ?? null,

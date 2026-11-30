@@ -34,6 +34,7 @@ import {
   type CodexPermissionPreset,
 } from "./permissionModePickerOptions";
 import { getPermissionOptions } from "./permissionOptions";
+import { providerDisplayLabel } from "../../../shared/pendingInputLabels";
 import { useRootAppStore } from "../../state/appStore";
 import { reasoningModelIdForLaunchTarget, resolveHarnessLaunchTarget } from "../settings/harnesses/harnessLaunchTarget";
 
@@ -223,7 +224,7 @@ function LaunchNativePermissionControls({
   // OpenCode field (see `applyUnifiedPermissionToNativeControls`).
   return (
     <PermissionModePicker
-      ariaLabel="OpenCode permission mode"
+      ariaLabel={`${providerDisplayLabel(provider, "OpenCode")} permission mode`}
       selectedValue={nativeControls.opencodePermissionMode}
       options={OPENCODE_PERMISSION_OPTIONS}
       disabled={disabled}

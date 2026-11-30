@@ -173,7 +173,7 @@ function createUnavailableStatus(
 }
 
 /** Environment settings Claude Code signs in with, without a saved login. */
-const CLAUDE_AUTH_ENV_KEYS = [
+export const CLAUDE_AUTH_ENV_KEYS = [
   "ANTHROPIC_API_KEY",
   "ANTHROPIC_AUTH_TOKEN",
   "CLAUDE_CODE_OAUTH_TOKEN",
@@ -239,7 +239,7 @@ function claudeSettingsFiles(env: NodeJS.ProcessEnv, projectRoot: string | null 
  * the key works is known only when the command runs. This reads the files;
  * it never runs the command. Only the key's presence is kept.
  */
-async function claudeApiKeyHelperConfigured(
+export async function claudeApiKeyHelperConfigured(
   env: NodeJS.ProcessEnv,
   projectRoot: string | null | undefined,
 ): Promise<boolean> {

@@ -122,6 +122,7 @@ const AGENT_ACTIVITY: ReadonlySet<string> = new Set([
   "completion_report",
   "codex_image_generation",
   "codex_image_view",
+  "generated_media",
   "cloud_status",
   "cloud_artifact",
   "api_retry",

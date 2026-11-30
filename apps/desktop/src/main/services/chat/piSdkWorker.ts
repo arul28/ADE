@@ -722,7 +722,7 @@ async function initWorker(init: PiSdkWorkerInit): Promise<PiSdkReady> {
       } });
     }
   }
-  keepPiCacheWarmingDuringRuns(pi.SettingsManager, settingsManager);
+  keepPiCacheWarmingDuringRuns(pi.SettingsManager, settingsManager, init.cacheWarming ?? null);
   defaultThinkingLevel = piDefaultThinkingLevel(settingsManager);
   // Without a settings manager ADE cannot pin `projectTrusted`, and Pi's own
   // default would trust the checkout — so extensions stay off rather than

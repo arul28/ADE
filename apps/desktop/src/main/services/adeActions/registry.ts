@@ -1,6 +1,8 @@
 import { normalizeCompactionSettings } from "../../../shared/compactionSettings";
 import { ACCOUNT_SCOPE_ALL } from "../../../shared/accountSettingsScope";
 import { CLOUD_DEFAULT_TIER_SETTING_KEY } from "../../../shared/cloudTiers";
+import { getProviderMachineSettingsSnapshot, updateProviderMachineSettings } from "../ai/providerMachineSettings";
+import type { ProviderMachineSettingsUpdate } from "../../../shared/providerMachineSettings";
 import {
   resolveContinueAfterRestart,
   writeSavedContinueAfterRestart,
@@ -3031,6 +3033,10 @@ function buildAiDomainService(runtime: AdeRuntime): OpaqueService | null {
       writeSavedContinueAfterRestart(args.enabled);
       return { enabled: args.enabled };
     },
+    // This machine's provider behavior (Settings › Providers, scoped to the
+    // machine the page shows). The brain reads the file at each launch.
+    getProviderMachineSettings: () => getProviderMachineSettingsSnapshot(),
+    setProviderMachineSettings: (args?: ProviderMachineSettingsUpdate) => updateProviderMachineSettings(args ?? { patch: {} }),
     opencodeAuthMethods: () => listOpenCodeAuthMethods(buildOpenCodeAuthDeps()),
     opencodeOAuthStart: (args?: { providerId?: string; methodIndex?: number; inputs?: Record<string, string> }) =>
       startOpenCodeOAuth(buildOpenCodeAuthDeps(), {

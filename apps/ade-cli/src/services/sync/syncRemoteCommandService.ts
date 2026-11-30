@@ -7,6 +7,7 @@ import { buildProviderLoginsDomainService } from "../../../../desktop/src/main/s
 import { PROVIDER_LOGIN_ACCOUNT_WRITES } from "../../../../desktop/src/shared/types/providerLogins";
 import { parseGitHubIssueCreateInput, parseGitHubIssueUpdate } from "../../../../desktop/src/shared/laneGitHubIssue";
 import { parseLaneLinearIssueValue } from "../../../../desktop/src/shared/laneLinearIssue";
+import { COPILOT_AUTO_TIER_INPUT_VALUES, normalizeCopilotAutoTier } from "../../../../desktop/src/shared/copilotAutoTier";
 import { pickKeptLaneRestoreArgs } from "../../../../desktop/src/shared/cloudKeptLaneRestore";
 import { cloudDomainEnabled } from "../../../../desktop/src/shared/adeCloud";
 import { isCtoNotesFile } from "../../../../desktop/src/shared/types/cto";
@@ -110,6 +111,7 @@ import type {
   AgentChatCodexConfigSource,
   AgentChatCodexSandbox,
   AgentChatCodexClearGoalArgs,
+  AgentChatGoalArgs,
   AgentChatCodexGetGoalArgs,
   AgentChatCodexSetGoalArgs,
   AgentChatCodexSetGoalStatusArgs,
@@ -1641,7 +1643,7 @@ function parseFastForwardCrossMachineHandoffLaneArgs(
 /** Copilot's round-3 chat fields, as the contract spells them. */
 const COPILOT_PERMISSION_MODE_VALUES = ["plan", "ask", "assisted", "auto-edit", "full-auto"] as const;
 const COPILOT_CONTEXT_TIER_VALUES = ["default", "long_context"] as const;
-const COPILOT_AUTO_TIER_VALUES = ["efficiency", "balance", "intelligence"] as const;
+const COPILOT_AUTO_TIER_VALUES = COPILOT_AUTO_TIER_INPUT_VALUES;
 
 function parseCrossMachineTargetArgs(
   value: Record<string, unknown>,
@@ -1706,7 +1708,9 @@ function parseCrossMachineTargetArgs(
   const musePermissionMode = parseEnum("musePermissionMode", AGENT_CHAT_MUSE_PERMISSION_MODE_VALUES);
   const copilotPermissionMode = parseEnum("copilotPermissionMode", COPILOT_PERMISSION_MODE_VALUES);
   const copilotContextTier = parseEnum("copilotContextTier", COPILOT_CONTEXT_TIER_VALUES);
-  const copilotAutoTier = parseEnum("copilotAutoTier", COPILOT_AUTO_TIER_VALUES);
+  const copilotAutoTierInput = parseEnum("copilotAutoTier", COPILOT_AUTO_TIER_VALUES);
+  // `balance` from an older phone is Fusion Standard.
+  const copilotAutoTier = copilotAutoTierInput === undefined ? undefined : normalizeCopilotAutoTier(copilotAutoTierInput) ?? undefined;
   const permissionMode = parseEnum("permissionMode", ["default", "auto", "plan", "edit", "full-auto", "config-toml"] as const);
   const cursorModeId = parseNullableString("cursorModeId");
   const cursorConfigValues = parseConfigValues();
@@ -3249,6 +3253,14 @@ function parseAgentChatCodexSetGoalStatusArgs(value: Record<string, unknown>): A
 function parseAgentChatCodexClearGoalArgs(value: Record<string, unknown>): AgentChatCodexClearGoalArgs {
   return {
     sessionId: requireString(value.sessionId, "chat.clearCodexGoal requires sessionId."),
+  };
+}
+
+/** `chat.setGoal` ... `chat.clearGoal`: set and edit carry the objective. */
+function parseAgentChatGoalArgs(value: Record<string, unknown>, action: string, needsObjective: boolean): AgentChatGoalArgs {
+  return {
+    sessionId: requireString(value.sessionId, `${action} requires sessionId.`),
+    ...(needsObjective ? { objective: requireString(value.objective, `${action} requires objective.`) } : {}),
   };
 }
 
@@ -6005,6 +6017,17 @@ function registerChatRemoteCommands({ args, register }: RemoteCommandRegistratio
     requireService(args.agentChatService, "Agent chat service not available.").setCodexGoalStatus(parseAgentChatCodexSetGoalStatusArgs(payload)));
   register("chat.clearCodexGoal", { viewerAllowed: true, queueable: false }, async (payload) =>
     requireService(args.agentChatService, "Agent chat service not available.").clearCodexGoal(parseAgentChatCodexClearGoalArgs(payload)));
+  // One goal action per concept, every provider with goals (the iPhone's goal card).
+  register("chat.setGoal", { viewerAllowed: true, queueable: false }, async (payload) =>
+    requireService(args.agentChatService, "Agent chat service not available.").setGoal(parseAgentChatGoalArgs(payload, "chat.setGoal", true)));
+  register("chat.editGoal", { viewerAllowed: true, queueable: false }, async (payload) =>
+    requireService(args.agentChatService, "Agent chat service not available.").editGoal(parseAgentChatGoalArgs(payload, "chat.editGoal", true)));
+  register("chat.pauseGoal", { viewerAllowed: true, queueable: false }, async (payload) =>
+    requireService(args.agentChatService, "Agent chat service not available.").pauseGoal(parseAgentChatGoalArgs(payload, "chat.pauseGoal", false)));
+  register("chat.resumeGoal", { viewerAllowed: true, queueable: false }, async (payload) =>
+    requireService(args.agentChatService, "Agent chat service not available.").resumeGoal(parseAgentChatGoalArgs(payload, "chat.resumeGoal", false)));
+  register("chat.clearGoal", { viewerAllowed: true, queueable: false }, async (payload) =>
+    requireService(args.agentChatService, "Agent chat service not available.").clearGoal(parseAgentChatGoalArgs(payload, "chat.clearGoal", false)));
   register("chat.archive", { viewerAllowed: true, queueable: true }, async (payload) => {
     await requireService(args.agentChatService, "Agent chat service not available.").archiveSession(parseAgentChatArchiveArgs(payload, "chat.archive"));
     return { ok: true };

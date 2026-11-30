@@ -3796,6 +3796,28 @@ export function appendCollapsedChatTranscriptEvent(
       return;
     }
   }
+  if (event.type === "generated_media") {
+    // A background job settles turns after it started (OpenCode
+    // `generate_video`), often with no turn of its own: the update lands on
+    // the card it started, by item id alone, and the card keeps its place.
+    for (let index = rows.length - 1; index >= 0; index -= 1) {
+      const previous = rows[index]!;
+      if (previous.event.type !== "generated_media" || previous.event.itemId !== event.itemId) continue;
+      rows[index] = {
+        ...previous,
+        event: {
+          ...previous.event,
+          ...event,
+          turnId: previous.event.turnId ?? event.turnId,
+          prompt: event.prompt ?? previous.event.prompt,
+          paths: event.paths?.length ? event.paths : previous.event.paths,
+          posterPath: event.posterPath ?? previous.event.posterPath,
+          url: event.url ?? previous.event.url,
+        },
+      };
+      return;
+    }
+  }
   if (event.type === "codex_image_generation" || event.type === "codex_image_view") {
     const matchIndex = [...rows]
       .reverse()

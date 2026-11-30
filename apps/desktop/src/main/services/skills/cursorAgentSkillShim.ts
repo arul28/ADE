@@ -89,6 +89,22 @@ export function cursorAgentSkillShimRoot(args: {
   return path.join(adeHomeDir(env), "agent-skill-shims", "cursor", key);
 }
 
+/**
+ * True when no folder above `shimRoot` holds a `.git`. An agent that finds a
+ * workspace folder's project root by walking up to `.git` (Kimi) reads
+ * `<root>/.agents/skills` only when the shim is its own root; under a home
+ * that is a git checkout it would read that checkout's folder instead.
+ */
+export function agentSkillShimIsOwnProjectRoot(shimRoot: string): boolean {
+  let current = path.dirname(path.resolve(shimRoot));
+  for (;;) {
+    if (fs.existsSync(path.join(current, ".git"))) return false;
+    const parent = path.dirname(current);
+    if (parent === current) return true;
+    current = parent;
+  }
+}
+
 export function cursorAgentSkillShimSkillsDir(shimRoot: string): string {
   return path.join(shimRoot, ...SHIM_SKILLS_SEGMENTS);
 }

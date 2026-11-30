@@ -2215,7 +2215,7 @@ struct ModelPickerListRow: View {
     VStack(alignment: .leading, spacing: 4) {
       HStack(spacing: 8) {
         ForEach(workCopilotAutoTiers, id: \.self) { tier in
-          let isActiveTier = selectedCopilotAutoTier == tier
+          let isActiveTier = workCopilotAutoTierMatches(selectedCopilotAutoTier, tier)
           Button {
             onSelectCopilotAutoTier(tier)
           } label: {

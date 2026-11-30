@@ -18,6 +18,7 @@ import {
 } from "../shared/processExecution";
 import { probeOpenCodeBinaryQuarantine, resolveOpenCodeBinaryPath } from "./openCodeBinaryManager";
 import { pinnedToolNotReadyError } from "../ai/pinnedProviderTools";
+import { resolveClaudeCodeExecutable } from "../ai/claudeCodeExecutable";
 import { pinnedToolSelfUpdateEnv } from "../../../shared/pinnedToolSpawnEnv";
 import {
   ADE_OPENCODE_MANAGED_ENV,
@@ -484,6 +485,13 @@ function buildOpenCodeServerEnv(args: {
   env.OPENCODE_SERVER_PASSWORD = args.password;
   // ADE resolves and pins the binary, so OpenCode's own updater stays off.
   Object.assign(env, pinnedToolSelfUpdateEnv("opencode"));
+  // OpenCode's Claude Agent provider runs Claude Code. Point it at this
+  // machine's pinned copy unless the person named one; with none downloaded
+  // yet it looks on PATH as it would on its own.
+  if (!env.OPENCODE_CLAUDE_PATH?.trim()) {
+    const claude = resolveClaudeCodeExecutable({ env });
+    if (claude.source !== "fallback-command" && claude.path) env.OPENCODE_CLAUDE_PATH = claude.path;
+  }
   env[ADE_OPENCODE_MANAGED_ENV] = "1";
   env[ADE_OPENCODE_OWNER_PID_ENV] = String(process.pid);
   return env;
