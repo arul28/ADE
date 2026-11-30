@@ -523,11 +523,12 @@ describe("ACP CLI providers", () => {
     expect(launch.args.some((arg) => arg.startsWith("--resume"))).toBe(false);
     expect(launch.args).toEqual(expect.arrayContaining(["--model", "gpt-5.4"]));
     expect(launch.args).toEqual(expect.arrayContaining(["--deny-tool=write", "--deny-tool=shell"]));
-    // The first prompt is the user prompt followed by the DAEX guidance.
+    // The first prompt is the user prompt alone; DAEX guidance rides Copilot's
+    // custom instructions, out of view.
     const iIndex = launch.args.indexOf("-i");
     expect(iIndex).toBeGreaterThan(-1);
-    expect(launch.args[iIndex + 1].startsWith("Plan the change.")).toBe(true);
-    expect(launch.args[iIndex + 1]).toMatch(/\n---\n\nDAEX session guidance\b/u);
+    expect(launch.args[iIndex + 1]).toBe("Plan the change.");
+    expect(launch.customInstructions).toMatch(/^DAEX session guidance\b/u);
     expect(launch.initialInput).toBeUndefined();
 
     // A resume with a message, by id and of the latest session: `-i` beside
