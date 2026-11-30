@@ -51,6 +51,17 @@ export type CliReopenEntry = {
    */
   awaitingUser?: true;
   /**
+   * What it waited on was the vendor's own screen (a first-run or consent
+   * question, a device sign-in, a launch dialog), not a turn's question: it
+   * is not told why it came back (`cliRestartMessage`). Older runtimes ignore it.
+   */
+  vendorPrompt?: true;
+  /**
+   * It never got a prompt (no turn ran, nothing was sent): it reopens with no
+   * message, and its row reads Ready. Older runtimes ignore it.
+   */
+  neverPrompted?: true;
+  /**
    * `chat`: an agent chat whose turn ran when the brain stopped on purpose
    * (`recordPlannedBrainStop`); it is continued by id, not reopened. Older
    * runtimes read it as a CLI that is not reopenable, which does nothing.
@@ -93,7 +104,12 @@ function listFileWriterPid(name: string): number {
 function withoutContinues(entries: readonly CliReopenEntry[]): CliReopenEntry[] {
   return entries
     .filter((entry) => entry.kind !== "chat")
-    .map((entry) => ({ sessionId: entry.sessionId, midTurn: false, stoppedForGood: true as const }));
+    .map((entry) => ({
+      sessionId: entry.sessionId,
+      midTurn: false,
+      stoppedForGood: true as const,
+      ...(entry.neverPrompted ? { neverPrompted: true as const } : {}),
+    }));
 }
 
 /**
@@ -131,6 +147,8 @@ function parseEntries(value: unknown): CliReopenEntry[] {
       sessionId: sessionId.trim(),
       midTurn: record.midTurn === true,
       ...(record.awaitingUser === true ? { awaitingUser: true as const } : {}),
+      ...(record.vendorPrompt === true ? { vendorPrompt: true as const } : {}),
+      ...(record.neverPrompted === true ? { neverPrompted: true as const } : {}),
       ...(record.kind === "chat" ? { kind: "chat" as const } : {}),
       ...(record.acceptedUpdate === true ? { acceptedUpdate: true as const } : {}),
       ...(record.stoppedForGood === true ? { stoppedForGood: true as const } : {}),
@@ -166,11 +184,20 @@ function mergeEntries(lists: Iterable<readonly CliReopenEntry[]>): CliReopenEntr
           midTurn: false,
           ...(entry.kind === "chat" || earlier?.kind === "chat" ? { kind: "chat" as const } : {}),
           stoppedForGood: true as const,
+          ...(entry.neverPrompted && (!earlier || earlier.neverPrompted) ? { neverPrompted: true as const } : {}),
         }
         : {
           sessionId: entry.sessionId,
           midTurn: entry.midTurn || earlier?.midTurn === true,
           ...(entry.awaitingUser || earlier?.awaitingUser ? { awaitingUser: true as const } : {}),
+          // Only while every list agrees: a prompt or a turn's question in
+          // either one is worth the message.
+          ...((entry.vendorPrompt || earlier?.vendorPrompt)
+            && (entry.vendorPrompt || !entry.awaitingUser)
+            && (!earlier || earlier.vendorPrompt || !earlier.awaitingUser)
+            ? { vendorPrompt: true as const }
+            : {}),
+          ...(entry.neverPrompted && (!earlier || earlier.neverPrompted) ? { neverPrompted: true as const } : {}),
           ...(entry.kind === "chat" || earlier?.kind === "chat" ? { kind: "chat" as const } : {}),
           ...(entry.acceptedUpdate || earlier?.acceptedUpdate ? { acceptedUpdate: true as const } : {}),
         });
@@ -608,13 +635,54 @@ export function resetCliCrashReopenCount(projectRoot: string, sessionIds: Iterab
   }
 }
 
+/** `<session>.<owner>.claim` or `<session>.json`: the session part of a claim or count file, else null. */
+function sessionPartOfStateFile(name: string): string | null {
+  const claim = /^(.+)\.[0-9a-f]{16}\.claim$/u.exec(name);
+  if (claim) return claim[1]!;
+  if (name.startsWith(TURNS_PREFIX)) return null;
+  return name.endsWith(".json") ? name.slice(0, -".json".length) || null : null;
+}
+
 /**
- * Delete the turn files of runtimes that are gone, and claims and counts older
- * than `keepMs`. Runs once per start; the folder holds a few small files.
- * Never throws; returns how many files it could not handle (the next start
- * tries again).
+ * Drop the reopen claims and counts of sessions that are gone (a deleted
+ * lane's chats and terminals, a deleted CLI): nothing reopens them again.
+ * Never throws; returns how many files it could not remove.
  */
-export function pruneCliCrashReopenState(projectRoot: string, options: { keepMs: number }): number {
+export function forgetCliReopenState(projectRoot: string, sessionIds: Iterable<string>): number {
+  const wanted = new Set<string>();
+  for (const sessionId of sessionIds) if (sessionId.trim()) wanted.add(safeName(sessionId.trim()));
+  if (wanted.size === 0) return 0;
+  const dir = crashStateDir(projectRoot);
+  let names: string[];
+  try {
+    names = fs.readdirSync(dir);
+  } catch {
+    return 0;
+  }
+  let failed = 0;
+  for (const name of names) {
+    const session = sessionPartOfStateFile(name);
+    if (!session || !wanted.has(session)) continue;
+    try {
+      fs.rmSync(path.join(dir, name), { force: true });
+    } catch {
+      failed += 1;
+    }
+  }
+  return failed;
+}
+
+/**
+ * Delete the turn files of runtimes that are gone, claims and counts older
+ * than `keepMs`, and those of sessions that no longer exist (`sessionExists`,
+ * called with the file's session part). Runs once per start; the folder holds
+ * a few small files. Never throws; returns how many files it could not handle
+ * (the next start tries again).
+ */
+export function pruneCliCrashReopenState(
+  projectRoot: string,
+  options: { keepMs: number; sessionExists?: (safeSessionId: string) => boolean },
+): number {
   const dir = crashStateDir(projectRoot);
   const nowMs = Date.now();
   let names: string[];
@@ -634,6 +702,12 @@ export function pruneCliCrashReopenState(projectRoot: string, options: { keepMs:
         // process's own pid an earlier run's file (`recordWriterGone`).
         const gone = recordWriterGone(pid, fileRecordTimeMs(filePath), isProcessRunning, nowMs);
         if (Number.isInteger(pid) && gone) fs.rmSync(filePath, { force: true });
+        continue;
+      }
+      // A deleted session's claim or count: nothing reopens it again.
+      const session = options.sessionExists ? sessionPartOfStateFile(name) : null;
+      if (session && options.sessionExists && !options.sessionExists(session)) {
+        fs.rmSync(filePath, { force: true });
         continue;
       }
       if (nowMs - fs.statSync(filePath).mtimeMs > options.keepMs) fs.rmSync(filePath, { force: true });

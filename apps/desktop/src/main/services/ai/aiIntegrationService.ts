@@ -2260,8 +2260,14 @@ export function createAiIntegrationService(args: {
     }
     // After a Pi sign-in the saved files are the honest answer until the
     // worker reports again. A sign-in a provider's server refused in a chat
-    // outranks both: its credential is still on disk.
-    return withPiSignInRefusals(current ? cached.inventory : readPiProfileInventory(installation));
+    // outranks both: its credential is still on disk. While the worker is
+    // still listing, the files' model count is not the answer (they hold only
+    // models.json's), so every page reads "not known yet", not "no models".
+    if (current) return withPiSignInRefusals(cached.inventory);
+    const fromFiles = readPiProfileInventory(installation);
+    return withPiSignInRefusals(installation.sdkAvailable && piInventoryRefresh
+      ? { ...fromFiles, modelsPending: true }
+      : fromFiles);
   };
 
   /**

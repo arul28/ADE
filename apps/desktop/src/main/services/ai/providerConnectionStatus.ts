@@ -632,7 +632,12 @@ export async function buildProviderConnections(
   const piAvailableModelCount = piInventory?.availableModelIds.length ?? 0;
   const piAuthAvailable = piConfiguredProviderCount > 0;
   const piRuntimeDetected = Boolean(piInstallation?.sdkAvailable || piInstallation?.cliAvailable);
-  const piRuntimeAvailable = Boolean(piInstallation?.sdkAvailable && piAvailableModelCount > 0);
+  // Pi's worker is still listing the models: a configured provider is usable,
+  // and its count is not known yet (the files hold only models.json's). Read
+  // as "none", the Providers list said "no Pi models" while the page, read a
+  // moment later, listed four.
+  const piModelsPending = piInventory?.modelsPending === true && piAuthAvailable;
+  const piRuntimeAvailable = Boolean(piInstallation?.sdkAvailable && (piAvailableModelCount > 0 || piModelsPending));
   let piBlocker = piInstallation?.blocker ?? null;
   if (!piBlocker) {
     if (!piRuntimeDetected) {

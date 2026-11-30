@@ -695,7 +695,7 @@ export const PROVIDER_PROFILES: Readonly<Record<ProviderId, ProviderSurfaceProfi
         kinds: ["subagent"],
         hasRichMetadata: false,
       },
-      compaction: { level: "native", via: "`/compact` when the server lists it", dependsOnChat: true },
+      compaction: { level: "native", via: "`/compact` → the server's `session.compact` (2.4.3 lists no `compact` command)", dependsOnChat: false },
       rewind: {
         level: "partial",
         via: "OpenCode 2.4 `session.revert.stage` (files) then `commit`, to before the turn's prompt; the preview is `session.diff` from it",

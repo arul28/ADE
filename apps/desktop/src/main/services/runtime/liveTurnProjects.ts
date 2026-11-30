@@ -537,6 +537,8 @@ function keepNothingForGood(state: Holder, nowMs: number): PlannedBrainStopSumma
         sessionId: entry.sessionId,
         midTurn: false,
         stoppedForGood: true as const,
+        // Its row still reads Ready when it reopens.
+        ...(entry.neverPrompted ? { neverPrompted: true as const } : {}),
       })));
       state.plannedRecordedRoots.add(root);
     } catch {
@@ -634,6 +636,8 @@ function parseCarriedList(value: unknown): CliReopenEntry[] {
       sessionId: record.sessionId.trim(),
       midTurn: record.midTurn === true,
       ...(record.awaitingUser === true ? { awaitingUser: true as const } : {}),
+      ...(record.vendorPrompt === true ? { vendorPrompt: true as const } : {}),
+      ...(record.neverPrompted === true ? { neverPrompted: true as const } : {}),
       ...(record.kind === "chat" ? { kind: "chat" as const } : {}),
       ...(record.acceptedUpdate === true ? { acceptedUpdate: true as const } : {}),
     });

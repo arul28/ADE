@@ -415,8 +415,9 @@ export type TerminalSessionSummary = {
    */
   signInNeeded?: TerminalSignInNeed | null;
   /**
-   * Live-only: a tracked agent CLI at its prompt that has not run a turn yet.
-   * The row reads "Ready", not "Done": it has finished nothing. Never persisted.
+   * Live-only: a tracked agent CLI at its prompt, or an open chat, that has
+   * not run a turn yet. The row reads "Ready", not "Done": it has finished
+   * nothing. Never persisted.
    */
   awaitingFirstPrompt?: boolean;
   /**

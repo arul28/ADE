@@ -209,6 +209,9 @@ describe("restart resume streak and hold", () => {
     ["a turn guessed from output hears what happened", { ...cli, guessedTurn: true }, "inform"],
     ["at work and waiting continues", { ...cli, midTurn: true, awaitingUser: true }, "continue"],
     ["a stop for good says nothing", { ...cli, stoppedForGood: true, midTurn: true, awaitingUser: true }, null],
+    ["a never-prompted CLI says nothing, whatever its row said", { ...cli, neverPrompted: true, awaitingUser: true, guessedTurn: true, midTurn: true }, null],
+    ["a vendor's consent or first-run prompt is no wait on the person", { ...cli, awaitingUser: true, vendorPrompt: true }, null],
+    ["a turn guessed from output still hears what happened beside a vendor prompt", { ...cli, awaitingUser: true, vendorPrompt: true, guessedTurn: true }, "inform"],
   ] as const)("CLI restart message: %s", (_label, state, message) => {
     expect(cliRestartMessage(state)).toBe(message);
   });

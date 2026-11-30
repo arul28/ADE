@@ -4090,10 +4090,12 @@ const ACP_UNADVERTISED_SLASH_NOTE = "The user's message below starts with \"/\",
 /** How long a leading-slash OpenCode turn waits for the server's command list. */
 const OPENCODE_COMMAND_LIST_TIMEOUT_MS = 1_500;
 /**
- * OpenCode commands DAEX's own controls send (Set goal, Compact). Never sent
- * as text: a send waits for the server to list one, then refuses.
+ * OpenCode commands DAEX's own controls send (Set goal). Never sent as text:
+ * a send waits for the server to list one, then refuses. Compact is not one:
+ * OpenCode 2.4 lists no `/compact` command, and DAEX calls its compaction API
+ * (`client.session.compact`, what OpenCode's own app calls) instead.
  */
-const OPENCODE_RELIED_COMMANDS: ReadonlySet<string> = new Set(["goal", "compact"]);
+const OPENCODE_RELIED_COMMANDS: ReadonlySet<string> = new Set(["goal"]);
 /** How long a send waits for a fresh OpenCode server to list a relied-on command. */
 const OPENCODE_RELIED_COMMAND_WAIT_MS = 10_000;
 
@@ -23546,13 +23548,7 @@ export function createAgentChatService(args: {
     const parentsPresent = new Map<string, boolean>();
     let activePrWatches: ReadonlyMap<string, SessionActivePrWatch> | null = null;
     let movedSessionIds: ReadonlySet<string> | null | undefined;
-    let idleOpenCodeCompact: Promise<boolean> | null = null;
     return {
-      idleOpenCodeCompactListed: (sessionId: string): Promise<boolean> => {
-        idleOpenCodeCompact ??= getSlashCommands({ sessionId, provider: "opencode" })
-          .then((commands) => commands.some((command) => command.name.replace(/^\//, "") === "compact"));
-        return idleOpenCodeCompact;
-      },
       // A row's state and its summary both read the chat's Claude pointer.
       claudePointer: (sessionId: string) => {
         if (!claudePointers.has(sessionId)) claudePointers.set(sessionId, getClaudeSessionPointerForChat(sessionId));
@@ -43766,21 +43762,32 @@ export function createAgentChatService(args: {
       const slash = providerSlashCommand
         ? /^\/(\S+)\s*([\s\S]*)$/.exec((args.userText ?? args.promptText).trim())
         : null;
+      // `/compact` (the meter's Compact, Compact first, or typed) is
+      // OpenCode's compaction call, not a command: 2.4 lists none, and its
+      // own app compacts this way. The compaction runs as the session's next
+      // execution, so the turn settles on it as on any other.
+      const compactCall = slash != null && slashCommandKey(slash[1]!) === "compact";
       // Only a command OpenCode lists goes to its command endpoint. ADE's own
       // commands and skills go as their expansion; anything else
       // (`/nonexistent hello`, a path) is the user's text.
-      let commandNames = slash ? await listOpenCodeCommandNames(managed, runtime) : null;
-      // A command DAEX's controls rely on (Set goal, Compact) that a fresh
-      // server has not listed yet: wait for its plugins, and refuse rather
-      // than send it to the model as text.
+      let commandNames = slash && !compactCall ? await listOpenCodeCommandNames(managed, runtime) : null;
+      // A command DAEX's controls rely on (Set goal) that a fresh server has
+      // not listed yet: wait for its plugins, and refuse rather than send it
+      // to the model as text.
       const reliedName = slash ? slashCommandKey(slash[1]!) : "";
-      if (slash && OPENCODE_RELIED_COMMANDS.has(reliedName) && !commandNames?.has(slashCommandKey(`/${slash[1]!}`))) {
+      if (slash && !compactCall && OPENCODE_RELIED_COMMANDS.has(reliedName) && !commandNames?.has(slashCommandKey(`/${slash[1]!}`))) {
         if (!(await ensureOpenCodeCommand(managed, runtime, reliedName))) {
           throw new Error(openCodeCommandMissingMessage(reliedName));
         }
         commandNames = runtime.commandNames;
       }
-      if (slash && commandNames?.has(slashCommandKey(`/${slash[1]!}`))) {
+      if (compactCall) {
+        // The API takes no instructions; the compaction summarizes as it does.
+        if (slash?.[2]?.trim()) {
+          logger.info("agent_chat.opencode_compact_instructions_ignored", { sessionId: managed.session.id });
+        }
+        await client.session.compact({ sessionID });
+      } else if (slash && commandNames?.has(slashCommandKey(`/${slash[1]!}`))) {
         // OpenCode 2.4's goal plugin runs `/goal pause`, `/goal clear` and a
         // bare `/goal` inside the command and starts no execution (a set or a
         // resume posts the goal's prompt, which does), so the turn ends here.
@@ -49892,14 +49899,6 @@ export function createAgentChatService(args: {
     return compactionSettingsForSession(session, scope).idleMode ?? compactionIdleModeDefault(session.provider);
   };
   const compactionSettingsFor = (managed: ManagedChatSession) => compactionSettingsForSession(managed.session);
-  /** OpenCode runs `/compact` only when its server lists the command. */
-  const openCodeCompactListed = async (sessionId: string, scope?: SummaryCallScope): Promise<boolean> => {
-    // A chat that is not running lists the project's prompt files, the same
-    // for every such chat, so a listing walks them once, not once per row.
-    if (scope && !managedSessions.has(sessionId)) return await scope.idleOpenCodeCompactListed(sessionId);
-    return (await getSlashCommands({ sessionId, provider: "opencode" }))
-      .some((command) => command.name.replace(/^\//, "") === "compact");
-  };
   const compactionSignatureFor = (managed: ManagedChatSession) =>
     compactionRuntimeSignature(managed.session.provider ?? "", compactionSettingsFor(managed));
   /** Claude's compaction point from the ADE setting, clamped like the SDK clamps it. */
@@ -62595,9 +62594,15 @@ export function createAgentChatService(args: {
     // on Muse only). The bubble keeps the sent text (`visibleText`).
     const sentAsCommand = providerSlashCommand
       || (managed.session.provider === "muse" && parseMuseControlCommand(trimmed) != null);
+    // A chat an agent started with `--no-parent` keeps the sender line (who
+    // sent it) but not the pointer to the launcher's transcript.
     const relayNote = sentAsCommand
       ? null
-      : agentRelaySenderNote(metadata?.agentRelay, (fromSessionId) => externalChatContext(fromSessionId)?.machineName);
+      : agentRelaySenderNote(
+        metadata?.agentRelay,
+        (fromSessionId) => externalChatContext(fromSessionId)?.machineName,
+        { readHint: managed.session.agentLaunched !== true },
+      );
     const agentText = relayNote ? `${relayNote}\n\n${withoutAgentRelaySenderNote(trimmed)}` : trimmed;
 
     if (hasLivePendingInput(managed) && !metadata?.scheduledWake && !allowPendingInput) {
@@ -70969,13 +70974,11 @@ export function createAgentChatService(args: {
       // Pending input includes Claude's native resume_return, which owns its
       // send; never combine it with ADE's pill.
       if (args.compactFirst === true && compactFirstSupportedProvider(managed.session.provider) && !isManualCompactCommand(args.text) && isIdleForCompactFirst(managed)) {
-        // OpenCode answers `/compact` only when its server lists the command,
-        // and Cursor only on local chats; otherwise the text would reach the
-        // model as a literal prompt, so the brain refuses the same way the
-        // client hides the offer.
-        const runnable = managed.session.provider === "opencode"
-          ? await openCodeCompactListed(managed.session.id)
-          : managed.session.provider !== "cursor" || cursorRuntimeCanCompact(managed.session.cursorRuntime);
+        // Cursor answers `/compact` only on local chats; otherwise the text
+        // would reach the model as a literal prompt, so the brain refuses the
+        // same way the client hides the offer. OpenCode's is a server call
+        // (`session.compact`) every chat has.
+        const runnable = managed.session.provider !== "cursor" || cursorRuntimeCanCompact(managed.session.cursorRuntime);
         const offer = runnable ? compactFirstOffer(await compactFirstArgs(managed)) : null;
         // Checked again: a turn may have started while the history loaded.
         if (offer && isIdleForCompactFirst(managed)) {
@@ -72022,9 +72025,12 @@ export function createAgentChatService(args: {
         // them (`commandNames` is null until a leading-slash turn reads the
         // server). Refresh first, or `prepareSendMessage` expands a same-named
         // ADE skill over the native command.
+        // A steer reaches the model as text; `/compact` is OpenCode's
+        // compaction call on the idle chat (`session.compact`).
+        if (isManualCompactCommand(trimmed)) throw turnInFlightError(COMPACT_BLOCKED_TURN_ACTIVE);
         if (isProviderSlashCommandInput(trimmed)) {
-          // A command DAEX's controls rely on (`/goal`, `/compact`) may still
-          // be loading on a fresh server: wait for it, as a turn does.
+          // A command DAEX's controls rely on (`/goal`) may still be loading
+          // on a fresh server: wait for it, as a turn does.
           const name = slashCommandKey(/^\/(\S+)/.exec(trimmed)?.[1] ?? "");
           if (OPENCODE_RELIED_COMMANDS.has(name)) await ensureOpenCodeCommand(managed, runtime, name);
           else await listOpenCodeCommandNames(managed, runtime);
@@ -77129,7 +77135,9 @@ export function createAgentChatService(args: {
       laneId: row.laneId,
       provider,
       model,
-      ...(provider === "opencode" ? { manualCompactAvailable: await openCodeCompactListed(row.id, scope) } : {}),
+      // Every OpenCode chat compacts (`session.compact`); still sent, for a
+      // client that reads it per chat (iOS).
+      ...(provider === "opencode" ? { manualCompactAvailable: true } : {}),
       ...(provider === "cursor" ? { manualCompactAvailable: cursorRuntimeCanCompact(liveSession?.cursorRuntime ?? persisted?.cursorRuntime) } : {}),
       ...(compactFirstSupportedProvider(provider)
         ? {
@@ -78730,7 +78738,11 @@ export function createAgentChatService(args: {
     if (serviceDisposed || !ptyService?.resumeSession) return;
     const errorText = (error: unknown) => (error instanceof Error ? error.message : String(error));
     const pruneCrashState = () => {
-      const failed = pruneCliCrashReopenState(projectRoot, { keepMs: 2 * RESTART_RESUME_MAX_AGE_MS });
+      const failed = pruneCliCrashReopenState(projectRoot, {
+        keepMs: 2 * RESTART_RESUME_MAX_AGE_MS,
+        // A deleted session's claim always goes, whatever its age.
+        sessionExists: (sessionId) => sessionService.get(sessionId) != null,
+      });
       if (failed > 0) logger.warn("agent_chat.cli_reopen_prune_failed", { failed });
     };
     /** A CLI owed a continue that will not get one here: one line per session, never silent. */
@@ -78881,6 +78893,8 @@ export function createAgentChatService(args: {
       sessionId: string;
       midTurn: boolean;
       awaitingUser?: true;
+      vendorPrompt?: true;
+      neverPrompted?: true;
       acceptedUpdate?: true;
       stoppedForGood?: true;
     }> = [
@@ -78937,8 +78951,19 @@ export function createAgentChatService(args: {
         continue;
       }
       try {
+        // Reopened first: the resume reads whether its conversation ever had
+        // a prompt (Claude, Grok, Copilot), beside what the planned list says.
+        const reopened = await ptyService.resumeSession(
+          { sessionId: row.id },
+          { reopenAfterRestart: true, ...(entry.neverPrompted ? { neverPrompted: true } : {}) },
+        );
+        // A CLI child's card closed with its process; reopening it reopens the card.
+        if (reopened.resumed) notifyParentOfCliChildSpawn(row.id, { resumed: true });
+        const neverPrompted = entry.neverPrompted === true || reopened.neverPrompted === true;
         // Only a CLI that was not idle hears why it came back: at work or on
-        // its background agents, waiting on the person, or guessed at work.
+        // its background agents, waiting on the person in a turn, or guessed
+        // at work. Never one that got no prompt, and never for a vendor's own
+        // question (Grok's consent raises the row's hand before any prompt).
         // A crash leaves the row's raised hand in place; a planned stop
         // clears it, so its list keeps it (`awaitingUser`).
         const message = cliRestartMessage({
@@ -78946,6 +78971,8 @@ export function createAgentChatService(args: {
           midTurn,
           awaitingUser: entry.awaitingUser === true || Boolean(row.attentionRequestedAt),
           guessedTurn: recordedTurn === "guessed",
+          neverPrompted,
+          vendorPrompt: entry.vendorPrompt === true,
         });
         const wantsContinue = message != null;
         // An update the user accepted starts the count again, as for a chat
@@ -78957,11 +78984,10 @@ export function createAgentChatService(args: {
         const continues = wantsContinue && scheduledWorkScheduler != null && streak <= MAX_CONSECUTIVE_RESTART_RESUMES;
         if (wantsContinue && !continues) tally.continueHeld += 1;
         if (midTurn && !continues) {
-          noteContinueDropped(row.id, !scheduledWorkScheduler ? "scheduler_unavailable" : "continue_capped");
+          noteContinueDropped(row.id, neverPrompted
+            ? "never_prompted"
+            : !scheduledWorkScheduler ? "scheduler_unavailable" : "continue_capped");
         }
-        const reopened = await ptyService.resumeSession({ sessionId: row.id }, { reopenAfterRestart: true });
-        // A CLI child's card closed with its process; reopening it reopens the card.
-        if (reopened.resumed) notifyParentOfCliChildSpawn(row.id, { resumed: true });
         let continued = false;
         if (continues && scheduledWorkScheduler) {
           const createdAt = Date.now();
@@ -78999,6 +79025,7 @@ export function createAgentChatService(args: {
         // No resume target, a deleted lane, moved to another machine: it stays ended, as before.
         tally.failed += 1;
         logger.warn("agent_chat.cli_reopen_failed", { sessionId: row.id, error: errorText(error) });
+        if (midTurn) noteContinueDropped(row.id, "reopen_failed");
       }
     }
     noteRestartContinuation("cli", tally.reopened - tally.plannedReopened);

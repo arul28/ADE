@@ -80,10 +80,17 @@ export function ClaudeAuthActions({ ctx }: { ctx: ProvidersViewContext }) {
 function CliAuthActions({ ctx, cli }: { ctx: ProvidersViewContext; cli: "codex" | "droid" | "copilot" }) {
   const tool = cliTool(cli);
   const connection = ctx.status?.providerConnections?.[cli] ?? null;
+  if (ctx.isInitialCheckInFlight) return null;
+  // Signed in only when the host says so (`signInState`). A runtime on the
+  // machine is no sign-in: a signed-out Droid's binary is there too. A host
+  // from before that field: a usable runtime or a saved login, as before.
+  const signInState = connection?.signInState ?? null;
+  const signedIn = signInState
+    ? signInState === "signed-in"
+    : Boolean(connection?.runtimeAvailable || connection?.authAvailable);
   // Signed in already: what is left is the download, which the pinned-tool
   // row above shows.
-  if (ctx.isInitialCheckInFlight) return null;
-  if (connection?.runtimeAvailable || connection?.authAvailable) {
+  if (signedIn) {
     // Copilot can sign in again (switch accounts, renew). Droid cannot: signed
     // in, its CLI opens a normal session instead of a login, so only the host
     // of a sheet still showing its result stays. Codex has accounts.
@@ -111,6 +118,9 @@ function CliAuthActions({ ctx, cli }: { ctx: ProvidersViewContext; cli: "codex" 
       provider={cli}
       providerLabel={tool.label}
       fallback={commandToRun}
+      // Not known either way: the sign-in finds a working login and stops,
+      // so the button says both.
+      uncertain={signInState === "unknown"}
     />
   );
 }

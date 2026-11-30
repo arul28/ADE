@@ -205,6 +205,8 @@ import {
 } from "../android/androidLaneRelease";
 import { BRAND } from "../../../shared/brand";
 import { ensureCliFolderTrustForNewLane } from "../pty/cliFolderTrust";
+import { forgetCliReopenState } from "../pty/cliReopenAfterRestart";
+import { legacyChatTranscriptPaths } from "../storage/legacyChatTranscripts";
 import { resolveProjectAdeDir } from "../../../shared/adeDirNames";
 
 /** `simctl` for the Apple-device half of a lane delete. Nothing else shells out here. */
@@ -3420,6 +3422,7 @@ export function createLaneService({
         // rollback cannot leave files deleted out from under surviving rows.
         // Without this the reap orphans every proof artifact the lane wrote.
         const laneArtifactFiles = collectLaneArtifactFilePaths(row.id);
+        const laneSessionFiles = collectLaneSessionFiles(row.id);
         db.run("begin immediate");
         try {
           cleanupLaneDatabaseRows(row.id);
@@ -3434,6 +3437,7 @@ export function createLaneService({
         }
         removed.push({ id: row.id, name: row.name, color: row.color });
         removeLaneArtifactFiles(row.id, laneArtifactFiles);
+        removeLaneSessionFiles(row.id, laneSessionFiles);
       }
     } finally {
       // Row deletions commit one at a time, so a mid-loop failure leaves earlier
@@ -5039,6 +5043,80 @@ export function createLaneService({
   };
 
   /**
+   * DAEX's own files for a deleted lane's chats and terminals, read before
+   * `cleanupLaneDatabaseRows` removes the rows that name them, and removed
+   * only after it commits (`removeLaneSessionFiles`).
+   *
+   * Nothing restores from them. Recently deleted and a restored lane
+   * (`refs/ade/deleted-lanes`) reopen a chat from the agent's own copy of the
+   * conversation (`deletedChatLocator`), and the lane delete records each chat
+   * there from its record before this runs (`recordChatsDeletedWithLane`). A
+   * lane's CLIs and shells are not offered in Recently deleted. So these go:
+   * a chat's record (`.json`, `.lkg`) and DAEX transcript, a terminal's log
+   * and snapshot, and every reopen claim. The agents' own copies stay (Recently
+   * deleted needs them; Settings › Disk space offers them), as does a CLI
+   * deleted on its own before the lane: its row is gone, so it is not listed
+   * here, and Recently deleted previews its log.
+   *
+   * Only paths inside this project's `.ade` folder are returned.
+   */
+  const collectLaneSessionFiles = (laneId: string): { sessionIds: string[]; files: string[] } => {
+    const layout = resolveAdeLayout(projectRoot);
+    let rows: Array<{ id: string; toolType: string | null; transcriptPath: string | null }>;
+    try {
+      rows = db.all<{ id: string; toolType: string | null; transcriptPath: string | null }>(
+        "select id, tool_type as toolType, transcript_path as transcriptPath from terminal_sessions where lane_id = ?",
+        [laneId],
+      );
+    } catch (error) {
+      logger.warn("lane.delete.session_files_query_failed", { laneId, error: error instanceof Error ? error.message : String(error) });
+      return { sessionIds: [], files: [] };
+    }
+    const adeRoot = path.resolve(layout.adeDir) + path.sep;
+    const files = new Set<string>();
+    const add = (candidate: string | null | undefined): void => {
+      const value = candidate?.trim();
+      if (!value) return;
+      const resolved = path.resolve(path.isAbsolute(value) ? value : path.join(projectRoot, value));
+      if (resolved.startsWith(adeRoot)) files.add(resolved);
+    };
+    const safeName = (id: string) => id.replace(/[^a-zA-Z0-9._-]/g, "_");
+    for (const row of rows) {
+      const isChat = row.toolType === "cursor" || Boolean(row.toolType?.endsWith("-chat"));
+      if (isChat) {
+        add(path.join(layout.chatSessionsDir, `${row.id}.json`));
+        add(path.join(layout.chatSessionsDir, `${row.id}.json.lkg`));
+        add(path.join(layout.chatTranscriptsDir, `${row.id}.jsonl`));
+        add(path.join(layout.chatTranscriptsDir, `${row.id}.jsonl.gz`));
+        for (const legacy of legacyChatTranscriptPaths(layout.transcriptsDir, row.id)) add(legacy);
+      } else {
+        add(path.join(layout.cacheDir, "terminal-snapshots", `${safeName(row.id)}.json`));
+      }
+      const transcript = row.transcriptPath?.trim();
+      if (transcript) {
+        for (const suffix of ["", ".gz", ".rollover.json", ".rollover.pending.json", ".rollover.previous"]) add(`${transcript}${suffix}`);
+      }
+    }
+    return { sessionIds: rows.map((row) => row.id), files: [...files] };
+  };
+
+  /** Removes what `collectLaneSessionFiles` listed, after the rows are gone. Never throws. */
+  const removeLaneSessionFiles = (laneId: string, collected: { sessionIds: string[]; files: string[] }): number => {
+    let failed = 0;
+    for (const filePath of collected.files) {
+      try {
+        fs.rmSync(filePath, { force: true });
+      } catch (error) {
+        failed += 1;
+        logger.warn("lane.delete.session_file_remove_failed", { laneId, filePath, error: error instanceof Error ? error.message : String(error) });
+      }
+    }
+    failed += forgetCliReopenState(projectRoot, collected.sessionIds);
+    if (failed > 0) logger.warn("lane.delete.session_files_left", { laneId, failed });
+    return failed;
+  };
+
+  /**
    * Cascade a lane's rows away.
    *
    * `tombstoneMode` decides how the removal is counted for stats. It defaults
@@ -6571,6 +6649,7 @@ export function createLaneService({
         // after the transaction commits: a rollback must not leave files
         // deleted out from under rows that survived.
         const laneArtifactFiles = collectLaneArtifactFilePaths(laneId);
+        const laneSessionFiles = collectLaneSessionFiles(laneId);
         db.run("begin immediate");
         try {
           cleanupLaneDatabaseRows(laneId, { chatRecordsBeforeStop });
@@ -6584,6 +6663,9 @@ export function createLaneService({
           throw error;
         }
         const removedProofFiles = removeLaneArtifactFiles(laneId, laneArtifactFiles);
+        // The chats are in Recently deleted by now; DAEX's own files for them
+        // and for the lane's terminals restore nothing.
+        removeLaneSessionFiles(laneId, laneSessionFiles);
         // The lane's Apple device, build cache and recordings go with it.
         // Not awaited: `simctl delete` can take tens of seconds on a large
         // device set and the lane row is already gone, so blocking the delete

@@ -229,8 +229,13 @@ export function ProviderDetailPage({
 
   // The provider's own sign-in leads the page, so a short window still shows
   // it. Not signed in also covers OpenCode's "Ready": it runs, with no sign-in.
+  // "Unknown" is no sign-in either: the read could not tell, so the button
+  // says both things it may turn out to be.
   const hasSignIn = Boolean(SignInList) || showAuthActions || Boolean(SignInExtra);
-  const needsSignIn = status.state === "sign-in" || (status.state === "connected" && status.label !== SIGNED_IN_LABEL);
+  const signInUnknown = status.state === "unknown";
+  const needsSignIn = status.state === "sign-in"
+    || signInUnknown
+    || (status.state === "connected" && status.label !== SIGNED_IN_LABEL);
   const signInRef = useRef<HTMLElement | null>(null);
   const goToSignIn = useCallback(() => {
     const section = signInRef.current;
@@ -252,7 +257,7 @@ export function ProviderDetailPage({
         action={hasSignIn && needsSignIn ? (
           <button type="button" className="ade-pv-hero-signin" onClick={goToSignIn}>
             <SignIn size={14} weight="bold" />
-            Sign in
+            {signInUnknown ? "Sign in or re-check" : "Sign in"}
           </button>
         ) : null}
       />

@@ -124,6 +124,21 @@ export function fallbackUnprojectedChatSession(
   };
 }
 
+/**
+ * An open chat that has run no turn yet, for every provider: no turn ever
+ * ended cleanly (`idleSinceAt`), failed, or left a reply, report or preview.
+ * Its row reads "Ready", like a CLI's, not "Done": it has finished nothing.
+ */
+function chatAwaitingFirstPrompt(session: TerminalSessionSummary, chat: AgentChatSessionSummary): boolean {
+  return chat.status === "idle"
+    && !chat.turnAcceptedAt
+    && !chat.idleSinceAt
+    && !chat.completion
+    && !session.lastTurnFailedAt
+    && !session.lastOutputPreview?.trim()
+    && !chat.lastOutputPreview?.trim();
+}
+
 /** A goal still in play (not reached, cleared, or cancelled), or null. Every provider's record (`chatGoalFromSnapshot`). */
 export function projectActiveGoal(chat: AgentChatSessionSummary): SessionActiveGoal | null {
   const goal = chatGoalFromSnapshot(chat);
@@ -271,6 +286,7 @@ export function projectChatOntoSession(
       chatIdleSinceAt: chat.idleSinceAt ?? null,
       pendingInputItemId: null,
       attentionSource: session.attentionSource === "provider_structured" ? null : session.attentionSource,
+      ...(chatAwaitingFirstPrompt(session, chat) ? { awaitingFirstPrompt: true } : {}),
     };
   }
   return fallbackUnprojectedChatSession(base);

@@ -70,6 +70,13 @@ export type PiProfileInventory = {
   error?: string | null;
   /** Names of the providers whose saved sign-in their server refused (`withPiSignInRefusals`). */
   signInRefused?: string[];
+  /**
+   * A profile-file reading served while Pi's worker is still listing the
+   * models: it knows only `models.json`'s, not the ones a signed-in provider
+   * gets from Pi's own catalog. No model count from it means "not known yet",
+   * never "none" (`buildProviderConnections`).
+   */
+  modelsPending?: boolean;
 };
 
 function nonEmpty(value: unknown): string | null {

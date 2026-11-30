@@ -153,12 +153,16 @@ describe("contextCompaction", () => {
     })).toEqual({ status: "hidden" });
   });
 
-  it("gates OpenCode compact on the server listing the compact command", () => {
-    const base = { provider: "opencode", state: "measured" as const, enabled: true };
-    expect(resolveContextCompactControl(base)).toEqual({ status: "hidden" });
-    expect(resolveContextCompactControl({ ...base, compactAvailableOnChat: false })).toEqual({ status: "hidden" });
-    expect(resolveContextCompactControl({ ...base, compactAvailableOnChat: true })).toEqual({ status: "ready" });
-    expect(resolveContextCompactControl({ ...base, compactAvailableOnChat: true, turnActive: true })).toMatchObject({ status: "disabled" });
+  it("gates Cursor compact on the chat having one; OpenCode compacts on every chat", () => {
+    const cursor = { provider: "cursor", state: "measured" as const, enabled: true };
+    expect(resolveContextCompactControl(cursor)).toEqual({ status: "hidden" });
+    expect(resolveContextCompactControl({ ...cursor, compactAvailableOnChat: false })).toEqual({ status: "hidden" });
+    expect(resolveContextCompactControl({ ...cursor, compactAvailableOnChat: true })).toEqual({ status: "ready" });
+    expect(resolveContextCompactControl({ ...cursor, compactAvailableOnChat: true, turnActive: true })).toMatchObject({ status: "disabled" });
+    // OpenCode 2.4.3 lists no `compact` command; DAEX calls `session.compact`.
+    const opencode = { provider: "opencode", state: "measured" as const, enabled: true };
+    expect(resolveContextCompactControl({ ...opencode, compactAvailableOnChat: false })).toEqual({ status: "ready" });
+    expect(resolveContextCompactControl({ ...opencode, turnActive: true })).toMatchObject({ status: "disabled" });
   });
 
   it("disables compact during a turn or pending input, and is ready when idle", () => {

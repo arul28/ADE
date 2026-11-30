@@ -362,6 +362,10 @@ export const CLI_RESTART_RESUME_PROMPT =
 const CLI_REOPENED_IDLE_INSTRUCTION =
   "If you were in the middle of work or waiting on background agents or tasks, they were stopped: tell the user in one line what happened and continue. If you were not doing anything, reply in one short line and stop; do not start new work.";
 
+/** The end of every `cliRestartResumePrompt` with a cause (`isCliRestartMessage`). */
+const CLI_RESTART_RESUME_TAIL =
+  "Tell the user in one line what happened, then continue the task from where it stopped: re-run the stopped work you still need, and do not redo work that already completed.";
+
 /** The machine name in double quotes ("Mac Studio" with its quotes), or the kind of client, or null when the asker is unknown. */
 function requesterLabel(requestedBy: UpdateRequestedBy | null | undefined): string | null {
   const name = requestedBy?.machineName?.trim();
@@ -479,7 +483,7 @@ export function cliRestartResumePrompt(cause: RestartCause | null | undefined): 
   const lead = restartCauseLead(cause);
   if (!lead) return CLI_RESTART_RESUME_PROMPT;
   const memory = memoryWords(cause);
-  return `${lead} while you were working${memory.clause}, so your last turn ended early and any background agents or tasks you started were stopped before they reported back.${memory.note} Tell the user in one line what happened, then continue the task from where it stopped: re-run the stopped work you still need, and do not redo work that already completed.`;
+  return `${lead} while you were working${memory.clause}, so your last turn ended early and any background agents or tasks you started were stopped before they reported back.${memory.note} ${CLI_RESTART_RESUME_TAIL}`;
 }
 
 /**
@@ -488,21 +492,42 @@ export function cliRestartResumePrompt(cause: RestartCause | null | undefined): 
  * - `continue` (`cliRestartResumePrompt`): its turn was running, or it waited
  *   on background agents it started (Claude and Copilot hooks), by the CLI's
  *   own signal (or, at a planned stop, its screen).
- * - `inform` (`cliReopenedIdlePrompt`): it waited on the person (an approval,
- *   a question, a sign-in), whose prompt the restart took away, or its output
- *   looked like a turn someone started but no exact signal said so.
- * - null: idle, or its runtime was stopped for good.
+ * - `inform` (`cliReopenedIdlePrompt`): it waited on the person (an approval
+ *   or a question in a turn), whose prompt the restart took away, or its
+ *   output looked like a turn someone started but no exact signal said so.
+ * - null: idle, its runtime was stopped for good, or it never got a prompt
+ *   (`neverPrompted`: nothing to continue or explain, whatever its row said).
+ *
+ * `vendorPrompt`: what it waited on was the vendor's own screen (a first-run
+ * or consent question, a device sign-in, a launch dialog), not a turn's
+ * question. That is no wait on the person for this rule: the reopened CLI
+ * shows it again, and DAEX never types into it.
  */
 export function cliRestartMessage(state: {
   stoppedForGood: boolean;
   midTurn: boolean;
   awaitingUser: boolean;
   guessedTurn: boolean;
+  neverPrompted?: boolean;
+  vendorPrompt?: boolean;
 }): "continue" | "inform" | null {
-  if (state.stoppedForGood) return null;
+  if (state.stoppedForGood || state.neverPrompted) return null;
   if (state.midTurn) return "continue";
-  if (state.awaitingUser || state.guessedTurn) return "inform";
+  if ((state.awaitingUser && !state.vendorPrompt) || state.guessedTurn) return "inform";
   return null;
+}
+
+/**
+ * Whether `text` is one of DAEX's own restart messages to a reopened CLI
+ * (`cliRestartResumePrompt`, `cliReopenedIdlePrompt`). DAEX types them, so
+ * they never name the session or become its goal.
+ */
+export function isCliRestartMessage(text: string | null | undefined): boolean {
+  if (typeof text !== "string" || !text) return false;
+  const flat = text.replace(/\s+/g, " ").trim();
+  return flat === CLI_RESTART_RESUME_PROMPT
+    || flat.endsWith(CLI_REOPENED_IDLE_INSTRUCTION)
+    || flat.endsWith(CLI_RESTART_RESUME_TAIL);
 }
 
 /**

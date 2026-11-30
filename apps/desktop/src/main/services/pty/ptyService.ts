@@ -83,7 +83,7 @@ import type { ResourceAttributionRoot, ResourceAttributionRootKind } from "./res
 import { isPtyOutputHeld, onPtyOutputHoldChange } from "./ptyOutputFlowControl";
 import { noteLiveTurn, plannedStopRecordedFor, registerPlannedStopCliSource } from "../runtime/liveTurnProjects";
 import { trackedCliReopensAfterRestart } from "../../../shared/cliChildSession";
-import { CLI_NOT_REOPENED_NOTICE } from "../../../shared/chatAutoResume";
+import { CLI_NOT_REOPENED_NOTICE, isCliRestartMessage } from "../../../shared/chatAutoResume";
 import { createCliTurnRecorder, recordCliSessionsToReopen, resetCliCrashReopenCount, type CliReopenEntry } from "./cliReopenAfterRestart";
 import { ensureNodePtySpawnHelperExecutable } from "./nodePtySpawnHelper";
 import { CODEX_LARGE_PASTE_CHARS, codexComposerPasteState } from "./codexPasteSubmit";
@@ -1165,6 +1165,11 @@ type PtyEntry = {
   /** Inside a bracketed paste: its line breaks are part of the prompt, not Enter. */
   cliPromptInPaste?: boolean;
   /**
+   * The next line sent is DAEX's own restart message (`isCliRestartMessage`):
+   * it names nothing and sets no goal (`tryCliUserTitleFromWrite`).
+   */
+  cliTitleSkipNextLine?: boolean;
+  /**
    * The CLI ran a turn in this process (one announced to turn listeners), or
    * took over a session that had. Until then its idle row reads "Ready", not
    * "Done" (`awaitingFirstPrompt`).
@@ -1753,6 +1758,28 @@ function directShellLaunchForCommandLine(
 
 function isOpenCodeToolType(toolType: TerminalToolType | null): boolean {
   return toolType === "opencode" || toolType === "opencode-chat" || toolType === "opencode-orchestrated";
+}
+
+/**
+ * A tracked agent CLI process that never got a prompt: no turn ran in it (or
+ * in the session it took over), nothing was sent with Enter, and its launch
+ * carried no prompt. Answering a vendor's question with Enter counts as sent,
+ * the safe side. Its reopen says nothing, its row reads Ready, and nothing
+ * names it.
+ */
+function cliNeverPrompted(entry: Pick<PtyEntry, "cliTurn" | "cliTurnRan" | "cliTurnSeenThisLaunch" | "submittedInputGeneration">): boolean {
+  return entry.cliTurn != null
+    && entry.cliTurnRan !== true
+    && entry.cliTurnSeenThisLaunch !== true
+    && entry.submittedInputGeneration === 0
+    && entry.cliTurn.submittedSinceEnd !== true
+    && entry.cliTurn.turnAnnounced !== true;
+}
+
+/** Muse's Windows sandbox setup question is on `screen` (any case). */
+function museSandboxSetupOnScreen(screen: string): boolean {
+  const text = screen.toLowerCase();
+  return text.includes("set up the windows sandbox") && text.includes("esc exits");
 }
 
 export /**
@@ -3624,11 +3651,32 @@ export function createPtyService({
         continue;
       }
       const provider = session.resumeMetadata?.provider ?? providerFromTool(session.toolType);
-      const awaitingUser = Boolean(session.attentionRequestedAt) || entry.cliTurn?.phase === "needs-input";
+      const turnQuestion = entry.cliTurn?.phase === "needs-input";
+      const waiting = Boolean(session.attentionRequestedAt) || turnQuestion;
+      // A CLI that never got a prompt has nothing to continue or explain,
+      // whatever its row says (Grok's consent raises its hand before any prompt).
+      const neverPrompted = cliNeverPrompted(entry);
+      // A vendor's own question (consent, first run, sign-in, launch dialog)
+      // is no turn's question: the reopened CLI asks it again.
+      const vendorPrompt = waiting && !turnQuestion && (
+        entry.vendorPromptShown === true
+        || vendorQuestionOnScreen(entry, provider)
+        || (provider != null && launchDialogVisible(entry, provider))
+      );
+      // Written only for a real wait on the person: an older runtime that
+      // takes this list reads `awaitingUser` alone.
+      const awaitingUser = waiting && !vendorPrompt && !neverPrompted;
       const midTurn = provider != null
-        && !awaitingUser
+        && !waiting
+        && !neverPrompted
         && cliTurnOwedContinue(entry, { screenFallback: provider });
-      entries.push({ sessionId: entry.sessionId, midTurn, ...(awaitingUser ? { awaitingUser: true as const } : {}) });
+      entries.push({
+        sessionId: entry.sessionId,
+        midTurn,
+        ...(awaitingUser ? { awaitingUser: true as const } : {}),
+        ...(vendorPrompt ? { vendorPrompt: true as const } : {}),
+        ...(neverPrompted ? { neverPrompted: true as const } : {}),
+      });
     }
     return entries;
   };
@@ -3789,7 +3837,7 @@ export function createPtyService({
     const screen = (entry.terminalSnapshot
       ? visibleRowsFromTerminal(entry.terminalSnapshot.terminal).map((row) => stripAnsi(row.text)).join("\n")
       : cliStatusScreenTextFromOutputTail(readRecentOutputTail(entry))).toLowerCase();
-    if (!screen.includes("set up the windows sandbox") || !screen.includes("esc exits")) return false;
+    if (!museSandboxSetupOnScreen(screen)) return false;
     const session = sessionService.get(entry.sessionId);
     if (!session || session.status !== "running" || session.attentionRequestedAt) return true;
     const message = "Muse is asking to set up its Windows sandbox, which needs administrator approval and adds two Windows accounts. Answer in the terminal; No exits Muse.";
@@ -4531,6 +4579,11 @@ export function createPtyService({
       if (idx === -1) break;
       const segment = entry.cliUserTitleLineBuffer.slice(0, idx);
       entry.cliUserTitleLineBuffer = entry.cliUserTitleLineBuffer.slice(idx + 1);
+      // DAEX's restart message: not the person's request.
+      if (entry.cliTitleSkipNextLine) {
+        entry.cliTitleSkipNextLine = false;
+        continue;
+      }
       const seed = sanitizeTrackedCliPromptSeed(segment);
       if (seed.length < CLI_USER_TITLE_SEED_MIN_LEN) continue;
       if (isProviderSlashCommandInput(seed)) continue;
@@ -4731,7 +4784,12 @@ export function createPtyService({
 
   const summarizeSessionBestEffort = (
     sessionId: string,
-    context?: { laneWorktreePath?: string | null; boundCwd?: string | null },
+    context?: {
+      laneWorktreePath?: string | null;
+      boundCwd?: string | null;
+      /** An agent CLI that never got a prompt (`cliNeverPrompted`): nothing to name. */
+      neverPrompted?: boolean;
+    },
   ): void => {
     const entryContext = Array.from(ptys.values()).find((entry) => entry.sessionId === sessionId) ?? null;
     const summaryCwd = (
@@ -4778,7 +4836,11 @@ export function createPtyService({
         // reply) would replace the person's request.
         const firstPromptTitled = CLI_USER_TITLE_TOOL_TYPES.has(session.toolType ?? "shell")
           && Boolean(session.goal?.trim());
-        if (hasAi && !firstPromptTitled) {
+        // A CLI that never got a prompt did no work to name: its screen is
+        // only the vendor's start page.
+        const neverPromptedCli = context?.neverPrompted === true && isTrackedAgentCliToolType(session.toolType);
+        if (neverPromptedCli) logger.info("pty.session_title_skipped_never_prompted", { sessionId });
+        if (hasAi && !firstPromptTitled && !neverPromptedCli) {
           try {
               if (isSessionManuallyNamed(sessionService, sessionId)) {
                 logger.info("pty.session_title_refresh_skipped_user_renamed", { sessionId });
@@ -4857,11 +4919,13 @@ export function createPtyService({
   };
 
   const scheduleTranscriptDependentWork = (
-    entry: Pick<PtyEntry, "sessionId" | "toolTypeHint" | "transcriptStream" | "transcriptRolloverPromise" | "laneWorktreePath" | "boundCwd" | "piLaunchEnv">,
+    entry: Pick<PtyEntry, "sessionId" | "toolTypeHint" | "transcriptStream" | "transcriptRolloverPromise" | "laneWorktreePath" | "boundCwd" | "piLaunchEnv" | "cliTurn" | "cliTurnRan" | "cliTurnSeenThisLaunch" | "submittedInputGeneration">,
     reason: "close" | "dispose" | "orphan-dispose",
   ): void => {
     const sessionId = entry.sessionId;
     if (transcriptDependentWorkBySession.has(sessionId)) return;
+    // Read now: the entry's turn state is final once it closes.
+    const neverPrompted = cliNeverPrompted(entry);
     const work = Promise.resolve(entry.transcriptRolloverPromise)
       .catch(() => {})
       .then(() => endTranscriptStream(entry.transcriptStream))
@@ -4885,6 +4949,7 @@ export function createPtyService({
         summarizeSessionBestEffort(entry.sessionId, {
           laneWorktreePath: entry.laneWorktreePath,
           boundCwd: entry.boundCwd,
+          neverPrompted,
         });
       });
     transcriptDependentWorkBySession.set(sessionId, work);
@@ -8072,6 +8137,27 @@ export function createPtyService({
     return !providerReadyMarkerVisible(provider, text) && !providerLaunchReadyMarkerVisible(provider, text);
   };
 
+  /**
+   * A vendor's own question is on screen now, over or before the CLI's
+   * prompt: a first-run or consent question (`vendorFirstRunPromptOnScreen`:
+   * Grok's "Help improve Grok", Claude's Chrome dialog), its device sign-in,
+   * or Muse's sandbox setup. A key pressed now answers it, so DAEX types
+   * nothing (the person's to answer), and a restart's wait on it is no wait
+   * on the person in a turn (`cliRestartMessage`). Launch dialogs are
+   * `launchDialogVisible`.
+   */
+  const vendorQuestionOnScreen = (
+    entry: PtyEntry,
+    provider: TerminalResumeProvider | null,
+    text: string = agentCliReadinessText(entry),
+  ): boolean => {
+    if (entry.disposed) return false;
+    if (entry.cliDeviceSignInShown === true) return true;
+    if (!provider) return false;
+    if (provider === "muse") return museSandboxSetupOnScreen(text);
+    return hasVendorFirstRunPrompts(provider) && vendorFirstRunPromptOnScreen(provider, text) != null;
+  };
+
   const agentCliInputReadiness = (
     sessionId: string,
     provider: TerminalResumeProvider,
@@ -8093,10 +8179,12 @@ export function createPtyService({
       && entry.agentCliState !== "error"
       // `clear` withdraws the report (Kimi, Muse and Grok send it on exit).
       && entry.agentCliState !== "clear";
+    // A vendor's question over the prompt (Grok's consent shows while its
+    // OSC 7501 state says done) takes no typed message: the Enter would answer it.
     const markerVisible = !reportedBusy && (
       providerReadyMarkerVisible(provider, readinessText)
       || (launch && !agentCliReadsFreePrompt(provider) && providerLaunchReadyMarkerVisible(provider, readinessText))
-    );
+    ) && !vendorQuestionOnScreen(entry, provider, readinessText);
     return {
       markerVisible,
       readyNow: markerVisible && quietForMs >= AGENT_CLI_READY_QUIET_MS,
@@ -11574,6 +11662,8 @@ export function createPtyService({
       // consent): the Enter after the text would answer it for the person.
       const dialogProvider = live ? providerFromTool(live[1].toolTypeHint) : null;
       if (live && dialogProvider && launchDialogVisible(live[1], dialogProvider)) return false;
+      // Nor into a vendor's consent, first-run or sign-in question.
+      if (live && vendorQuestionOnScreen(live[1], dialogProvider)) return false;
       if (service.canAcceptScheduledTurn(normalizedSessionId)) return true;
       const session = normalizedSessionId ? sessionService.get(normalizedSessionId) : null;
       if (!session?.tracked || !isTrackedAgentCliToolType(session.toolType)) return false;
@@ -11675,6 +11765,13 @@ export function createPtyService({
             ? `${launchDialogDescription(entry, provider)}, and ${BRAND.NAME} is answering it. Send your message again in a moment.`
             : `${launchDialogDescription(entry, provider)}. Answer it in the terminal, then send your message again; ${BRAND.NAME} did not type it.`);
         }
+        // Nor into a vendor's consent, first-run or sign-in question: the Enter would answer it.
+        if (vendorQuestionOnScreen(entry, provider)) {
+          const label = provider ? LAUNCH_PROFILE_TITLE[provider] ?? provider : "The CLI";
+          throw ptySendPreDeliveryError(`${label} is asking a question of its own. Answer it in the terminal, then send your message again; ${BRAND.NAME} did not type it.`);
+        }
+        // DAEX's own restart message never names the session or becomes its goal.
+        if (isCliRestartMessage(text)) entry.cliTitleSkipNextLine = true;
         const written = await writeSubmittedText(sessionId, text, provider, {
           waitForReady: provider === "cursor",
         });
@@ -11812,8 +11909,14 @@ export function createPtyService({
          * that count again (`cliReopenAfterRestart.ts`).
          */
         reopenAfterRestart?: boolean;
+        /**
+         * The stopped process never got a prompt (`cliNeverPrompted`, from the
+         * planned-stop list): the reopened row reads Ready, whatever the
+         * provider's own files say.
+         */
+        neverPrompted?: boolean;
       },
-    ): Promise<PtyResumeSessionResult> {
+    ): Promise<PtyResumeSessionResult & { neverPrompted?: boolean }> {
       const sessionId = typeof args.sessionId === "string" ? args.sessionId.trim() : "";
       if (!sessionId) throw new Error("Session id is required.");
       if (!options?.reopenAfterRestart) {
@@ -11859,9 +11962,13 @@ export function createPtyService({
         throw new Error(`Terminal session '${sessionId}' does not have a resume command.`);
       }
 
-      const { flight } = getOrCreateResumeFlight(resumableSession, resumeLaunch, args, false, neverPrompted);
+      const reopensNeverPrompted = neverPrompted || options?.neverPrompted === true;
+      const { flight } = getOrCreateResumeFlight(resumableSession, resumeLaunch, args, false, reopensNeverPrompted);
       const created = await flight;
-      return buildSessionActionResult(created, { resumed: true, reusedExistingRuntime: false });
+      return {
+        ...buildSessionActionResult(created, { resumed: true, reusedExistingRuntime: false }),
+        ...(reopensNeverPrompted ? { neverPrompted: true } : {}),
+      };
     },
 
     /**
