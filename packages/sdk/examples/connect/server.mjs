@@ -27,8 +27,8 @@ const statePath = join(here, ".connect-state.json");
 const port = Number(process.env.PORT ?? 3000);
 
 // Development state in one file: the vault secret, this server's host ID and
-// the sealed rows. Production keeps the first two in a secret manager and the
-// rows in a database.
+// the sealed rows (git-ignored). Production keeps the first two in a secret
+// manager and the rows in a database.
 const state = existsSync(statePath)
   ? JSON.parse(readFileSync(statePath, "utf8"))
   : { secret: randomBytes(32).toString("base64url"), hostId: newCodexHostId(), rows: {} };
@@ -62,7 +62,8 @@ const handler = createConnectHandler({
   vault,
   appName: process.env.APP_NAME ?? "Connect Example",
   hostId: process.env.CONNECT_HOST_ID ?? state.hostId,
-  // Stand-in for the app's own login: one demo user per browser.
+  // Stand-in for the app's own login: one demo user per browser. The cookie is
+  // unsigned, so anyone can claim any demo user; never copy this into an app.
   getUserId: (request) => /(?:^|;\s*)demo_user=([^;]+)/.exec(request.headers.get("cookie") ?? "")?.[1] ?? null,
 });
 const connect = toNodeListener(handler);

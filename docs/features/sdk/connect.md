@@ -15,10 +15,13 @@ allows a copied CLI login in someone else's app.
 
 | Path | Role |
 |---|---|
-| `packages/sdk/src/connect/providers.ts` | The provider table (`CONNECT_PROVIDERS`), credential shapes, `parseConnectCredential`, status, request types. Add a provider here first. |
-| `packages/sdk/src/connect/codex.ts` | Sign in with ChatGPT: authorize URL (PKCE, `dynamic_agent_client` registration), code exchange, refresh, revoke, `/v1/models`, `/v1/responses` SSE, error mapping. |
+| `packages/sdk/src/connect/types.ts` | Every shared type (credentials, requests, events, `ConnectBrowserRequest`). Types only: `connect/browser` imports it with `import type`. |
+| `packages/sdk/src/connect/providers.ts` | The provider table (`CONNECT_PROVIDERS`, `CONNECT_PROVIDER_IDS`), `parseConnectCredential`, `isCursorUsable`, status, `requestMessages`. Add a provider here first; routes and messages derive from it. |
+| `packages/sdk/src/connect/codexAuth.ts`, `codexHttp.ts` | Sign in with ChatGPT: authorize URL (PKCE, `dynamic_agent_client` registration), `callbackParams`, code exchange, refresh, revoke; one fetch wrapper and JSON reader. |
+| `packages/sdk/src/connect/codexApi.ts` | `/v1/models`, the `/v1/responses` body and SSE stream, error mapping. |
 | `packages/sdk/src/connect/codexLoopback.ts` | On-device sign-in: a `127.0.0.1` listener for the redirect (Node only). |
-| `packages/sdk/src/connect/cursor.ts` | `Cursor.auth.login` with `store: null`; a local Cursor agent on `tempFs()` for replies; `provideCursorSdk`. |
+| `packages/sdk/src/connect/cursor.ts` | `Cursor.auth.login` with `store: null`; a local Cursor agent on `tempFs()` for replies; model selection; the per-run folder; `provideCursorSdk`. |
+| `packages/sdk/src/connect/cursorSignIns.ts` | Cursor sign-ins in progress on a server: state sealed in the vault, waiting in the starting process, at most 3 per user. |
 | `packages/sdk/src/connect/vault.ts` | Sealed per-user storage over any key-value store; single refresher; temporary values for pending sign-ins. |
 | `packages/sdk/src/connect/ai.ts` | `createConnectAI`: `respond` (stream or `.text()`) and `models` across providers. |
 | `packages/sdk/src/connect/handler.ts`, `nodeAdapter.ts` | Fetch API routes for sign-in buttons and AI calls; Node/Express adapter. |
@@ -69,10 +72,16 @@ Nothing in the request is fixed except streaming. `ConnectRequest` carries:
 - `done` carries `usage` and the provider's final `response`; `models()` rows
   carry the catalog row as `raw` (effort levels, parameters).
 
-Over HTTP, `createConnectHandler`'s `prepareRequest(request, { userId, body,
-httpRequest })` shapes or refuses every `/respond`. Without it, a browser may set
-everything except `cursor.agent`, whose options (MCP servers, `local`) run on
-the server.
+Over HTTP, a browser is not the developer. `createConnectHandler` takes a
+`ConnectBrowserRequest` from the page: model, instructions, messages, effort,
+format, `rawEvents` and `cursor.params`. It never takes `codex`, `cursor.agent`
+or `cursor.send` from a body: raw Responses fields could replace the app's own
+instructions and tools, and Cursor agent or send options can start MCP servers,
+which are processes on the server. `prepareRequest(request, { userId, body,
+httpRequest })` shapes or refuses every `/respond` and can pass any of them on
+from `body`. Raw events and the provider's `response` object echo the request
+(instructions, tools), so the handler sends them to the page only with
+`exposeProviderDetails: true`; text, model and usage always go.
 
 ## Gotchas / fragile areas
 
@@ -93,9 +102,21 @@ the server.
   checked.
 - **Plan usage is a separate consent.** A sign-in whose scopes lack
   `chatgpt.tokens.use.direct` is kept but refused with `plan_usage_disabled`.
-- **Cursor sign-ins in progress live in the handler's memory.** Start and
-  status must reach the same server instance (sticky sessions), or the attempt
-  reads as unknown.
+- **Cursor sign-ins in progress.** Their state is sealed in the vault, so
+  `/cursor/status` works on any instance; the wait itself runs in the process
+  that started it. A user holds at most 3 attempts (a new one aborts the
+  oldest); an attempt whose link never arrives within 30 s is aborted.
+- **A Cursor sign-in link can be phished.** Whoever opens the link from
+  `/cursor/start` finishes that sign-in, and the key lands in the account that
+  started it. An attacker can start one and send the link to a victim. Show
+  the signed-in email in the app so a wrong account is noticed; attempts last
+  15 minutes.
+- **POSTs must be JSON.** The handler refuses a POST without
+  `Content-Type: application/json` (415). A cross-site form cannot send that
+  without a CORS preflight, so it cannot act for a signed-in user.
+- **The Node adapter reads `originalUrl`.** `app.use("/connect", …)` works;
+  requests outside `basePath` go to `next()` with their body unread; a body a
+  parser already read is reused; bodies over 1 MiB get 413.
 - **Cursor writes every run to disk.** A local agent keeps its transcript and
   store under `~/.cursor/projects/<folder named after cwd>/`. Each run gets a
   throwaway cwd (`daexconnect*` in the temp folder) with the store inside it;
@@ -130,7 +151,8 @@ SSE parsing across chunk splits, one refresh for concurrent callers, rotation
 saved, a 401 refreshing once and retrying, usage-limit mapping, a stream with
 no `response.completed`, terminal refresh, returning sign-in, missing plan
 consent, wrong nonce, the loopback listener (wrong state refused, busy port,
-cancel). Live with a real ChatGPT and Cursor account (2026-11-29): both sign-ins from
+cancel). Live with a real ChatGPT and Cursor account (2026-11-29, rerun after the
+review fixes): both sign-ins from
 the example page; replies on Cursor Auto and Composer 2.5; Cursor Grok 4.6 with
 `effort: "low"`, a JSON schema and raw events; Composer with `fast: true` from
 `cursor.params`; ChatGPT with `effort`, a strict JSON schema and raw events;

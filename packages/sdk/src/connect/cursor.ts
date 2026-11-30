@@ -10,15 +10,10 @@
  *   streamed assistant text is the reply.
  */
 
-import { ConnectError } from "./errors.js";
-import {
-  requestMessages,
-  type ConnectEvent,
-  type ConnectMessage,
-  type ConnectModel,
-  type ConnectRequest,
-  type CursorCredential,
-} from "./providers.js";
+import { cancelledError, ConnectError } from "./errors.js";
+import { connectProvider, isCursorUsable, requestMessages } from "./providers.js";
+import type { ConnectEvent, ConnectMessage, ConnectModel, ConnectRequest, CursorCredential } from "./types.js";
+import { sha256Hex } from "./webCrypto.js";
 
 type CursorRun = {
   stream(): AsyncGenerator<unknown, void>;
@@ -86,7 +81,7 @@ function mapCursorError(error: unknown): ConnectError {
     return new ConnectError("usage_limit", "The Cursor plan's limit is reached for now.", {
       provider: "cursor",
       retryable: true,
-      manageUrl: "https://cursor.com/dashboard",
+      manageUrl: connectProvider("cursor").manageUrl,
       cause: error,
     });
   }
@@ -144,7 +139,7 @@ export async function signInWithCursor(options: CursorSignInOptions): Promise<Cu
 }
 
 function usableKey(credential: CursorCredential): string {
-  if (credential.signedOut || !credential.apiKey || credential.expiresAt <= Date.now()) {
+  if (!isCursorUsable(credential)) {
     throw new ConnectError("sign_in_required", "The Cursor sign-in ended. Sign in again.", { provider: "cursor" });
   }
   return credential.apiKey;
@@ -164,13 +159,25 @@ export async function listCursorModels(credential: CursorCredential): Promise<Co
 /** Cursor's own router ("Auto"): first in the catalog, and it has no tier to bill wrong. */
 const CURSOR_DEFAULT_MODEL = "default";
 const CATALOG_CACHE_MS = 10 * 60 * 1000;
+const CATALOG_CACHE_MAX = 500;
+/** Keyed by a hash of the key (no secret kept in memory), expired on write, capped. */
 const catalogCache = new Map<string, { rows: CursorCatalogRow[]; at: number }>();
 
 async function cursorCatalog(sdk: CursorSdk, apiKey: string): Promise<CursorCatalogRow[]> {
-  const cached = catalogCache.get(apiKey);
-  if (cached && Date.now() - cached.at < CATALOG_CACHE_MS) return cached.rows;
+  const cacheKey = await sha256Hex(apiKey);
+  const now = Date.now();
+  const cached = catalogCache.get(cacheKey);
+  if (cached && now - cached.at < CATALOG_CACHE_MS) return cached.rows;
   const rows = await sdk.Cursor.models.list({ apiKey });
-  catalogCache.set(apiKey, { rows, at: Date.now() });
+  for (const [key, entry] of catalogCache) {
+    if (now - entry.at >= CATALOG_CACHE_MS) catalogCache.delete(key);
+  }
+  while (catalogCache.size >= CATALOG_CACHE_MAX) {
+    const oldest = catalogCache.keys().next().value;
+    if (oldest === undefined) break;
+    catalogCache.delete(oldest);
+  }
+  catalogCache.set(cacheKey, { rows, at: now });
   return rows;
 }
 
@@ -297,8 +304,13 @@ export async function* streamCursorResponse(credential: CursorCredential, reques
     void run?.cancel().catch(() => undefined);
   };
   request.signal?.addEventListener("abort", onAbort, { once: true });
+  const stopIfCancelled = () => {
+    if (request.signal?.aborted) throw cancelledError("cursor");
+  };
   try {
+    stopIfCancelled();
     const model = await cursorModelSelection(sdk, apiKey, request);
+    stopIfCancelled();
     folder = await runFolder(sdk);
     const custom = request.cursor?.agent ?? {};
     const customLocal = typeof custom.local === "object" && custom.local !== null ? (custom.local as Record<string, unknown>) : {};
@@ -311,6 +323,11 @@ export async function* streamCursorResponse(credential: CursorCredential, reques
     });
     const instructions = [request.instructions, formatInstruction(request.responseFormat)].filter(Boolean).join("\n\n") || undefined;
     run = await agent.send(cursorPrompt(instructions, messages), request.cursor?.send);
+    // An abort while the run was starting had nothing to cancel yet.
+    if (request.signal?.aborted) {
+      await run.cancel().catch(() => undefined);
+      stopIfCancelled();
+    }
     let text = "";
     for await (const message of run.stream()) {
       if (request.rawEvents) yield { type: "raw", provider: "cursor", event: message };
@@ -323,9 +340,7 @@ export async function* streamCursorResponse(credential: CursorCredential, reques
     const result = await run.wait();
     // RunResultStatus is "finished" | "error" | "cancelled".
     if (result.status && result.status !== "finished") {
-      if (result.status === "cancelled" || request.signal?.aborted) {
-        throw new ConnectError("invalid_request", "The request was cancelled.", { provider: "cursor" });
-      }
+      if (result.status === "cancelled" || request.signal?.aborted) throw cancelledError("cursor");
       throw new ConnectError("provider_error", `Cursor's run ended as ${result.status}${result.error?.message ? `: ${result.error.message}` : ""}.`, {
         provider: "cursor",
         ...(result.error?.code ? { providerCode: result.error.code } : {}),
@@ -339,6 +354,7 @@ export async function* streamCursorResponse(credential: CursorCredential, reques
       response: result,
     };
   } catch (error) {
+    if (request.signal?.aborted) throw cancelledError("cursor");
     throw mapCursorError(error);
   } finally {
     request.signal?.removeEventListener("abort", onAbort);

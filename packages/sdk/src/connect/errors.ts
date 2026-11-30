@@ -17,6 +17,7 @@ export const CONNECT_ERROR_CODES = [
   "provider_sdk_missing",
   "invalid_credential",
   "invalid_request",
+  "cancelled",
 ] as const;
 
 /**
@@ -33,6 +34,7 @@ export const CONNECT_ERROR_CODES = [
  * - `provider_sdk_missing`: an optional provider package is not installed.
  * - `invalid_credential`: a stored or imported credential is malformed.
  * - `invalid_request`: the caller passed something this module cannot use.
+ * - `cancelled`: the caller's signal stopped the request.
  */
 export type ConnectErrorCode = (typeof CONNECT_ERROR_CODES)[number];
 
@@ -82,6 +84,11 @@ export class ConnectError extends Error {
       ...(this.requestId ? { requestId: this.requestId } : {}),
     };
   }
+}
+
+/** The error every module throws when the caller's signal stopped a request. */
+export function cancelledError(provider: string): ConnectError {
+  return new ConnectError("cancelled", "The request was cancelled.", { provider });
 }
 
 export function isConnectError(value: unknown): value is ConnectError {

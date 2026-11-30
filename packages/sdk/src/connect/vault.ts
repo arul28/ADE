@@ -13,17 +13,16 @@
  *   issued client ID, so the user's next sign-in reuses their registration.
  */
 
-import { refreshCodexCredential, revokeCodexCredential } from "./codex.js";
+import { refreshCodexCredential, revokeCodexCredential } from "./codexAuth.js";
 import { ConnectError } from "./errors.js";
-import {
-  CONNECT_PROVIDERS,
-  parseConnectCredential,
-  signInStatus,
-  type CodexCredential,
-  type ConnectCredential,
-  type ConnectProviderId,
-  type ConnectSignInStatus,
-} from "./providers.js";
+import { CONNECT_PROVIDERS, connectProvider, isCursorUsable, parseConnectCredential, signInStatus } from "./providers.js";
+import type {
+  CodexCredential,
+  ConnectCredential,
+  ConnectProviderId,
+  ConnectSignInStatus,
+  CursorCredential,
+} from "./types.js";
 import { deriveAesKey, openText, sealText, sha256Hex } from "./webCrypto.js";
 
 /** Plug in any key-value store: a database table, Redis, KV, files. */
@@ -81,13 +80,14 @@ export type ConnectVault = {
    * A credential that is safe to use right now: refreshed first when close to
    * expiry (or when `forceRefresh`), and saved before it is returned.
    */
+  fresh(userId: string, provider: "codex", options?: { forceRefresh?: boolean }): Promise<CodexCredential>;
+  fresh(userId: string, provider: "cursor", options?: { forceRefresh?: boolean }): Promise<CursorCredential>;
   fresh(userId: string, provider: ConnectProviderId, options?: { forceRefresh?: boolean }): Promise<ConnectCredential>;
   /** The saved registration for a returning ChatGPT user, for `startCodexSignIn({ reauth })`. */
   codexReauth(userId: string): Promise<{ clientId: string; idTokenHint?: string; loginHint?: string } | undefined>;
   /** Short-lived sealed values (pending sign-ins). */
   putTemporary(id: string, value: unknown, ttlMs: number): Promise<void>;
-  /** Read a temporary value; `consume` deletes it in the same call. */
-  readTemporary<T>(id: string, options?: { consume?: boolean }): Promise<T | null>;
+  readTemporary<T>(id: string): Promise<T | null>;
   deleteTemporary(id: string): Promise<void>;
 };
 
@@ -97,7 +97,7 @@ export function createConnectVault(options: ConnectVaultOptions): ConnectVault {
   const { storage } = options;
   const refreshAheadMs = options.refreshAheadMs ?? 5 * 60 * 1000;
   const keyPromise = deriveAesKey(options.secret, "vault");
-  const inFlight = new Map<string, Promise<ConnectCredential>>();
+  const inFlight = new Map<string, Promise<CodexCredential>>();
 
   const credentialKey = async (userId: string, provider: ConnectProviderId): Promise<string> => {
     if (typeof userId !== "string" || userId.length === 0) {
@@ -125,7 +125,15 @@ export function createConnectVault(options: ConnectVaultOptions): ConnectVault {
   const withLock = <T>(storageKey: string, fn: () => Promise<T>): Promise<T> =>
     storage.lock ? storage.lock(`${storageKey}/lock`, fn) : fn();
 
-  const refreshCodex = (storageKey: string, force: boolean): Promise<ConnectCredential> => {
+  /**
+   * Wait out a refresh in flight for this sign-in, so a save or a sign-out lands
+   * after its write instead of being overwritten by it.
+   */
+  const settled = async (storageKey: string): Promise<void> => {
+    await inFlight.get(storageKey)?.catch(() => undefined);
+  };
+
+  const refreshCodex = (storageKey: string, force: boolean): Promise<CodexCredential> => {
     const running = inFlight.get(storageKey);
     if (running) return running;
     const job = withLock(storageKey, async () => {
@@ -155,45 +163,58 @@ export function createConnectVault(options: ConnectVaultOptions): ConnectVault {
     return job;
   };
 
-  const vault: ConnectVault = {
-    async save(userId, credential) {
+  // An object literal cannot carry the overloads of `fresh`; the cast states them.
+  const vault = {
+    async save(userId: string, credential: ConnectCredential) {
       const parsed = parseConnectCredential(credential);
-      await write(await credentialKey(userId, parsed.provider), parsed);
+      const storageKey = await credentialKey(userId, parsed.provider);
+      await settled(storageKey);
+      await withLock(storageKey, () => write(storageKey, parsed));
     },
 
-    async load(userId, provider) {
+    async load(userId: string, provider: ConnectProviderId) {
       return read(await credentialKey(userId, provider));
     },
 
-    async remove(userId, provider, removeOptions) {
+    async remove(userId: string, provider: ConnectProviderId, removeOptions?: { revoke?: boolean }) {
       const storageKey = await credentialKey(userId, provider);
-      const existing = await read(storageKey).catch(() => null);
-      await storage.delete(storageKey);
+      await settled(storageKey);
+      const existing = await withLock(storageKey, async () => {
+        const current = await read(storageKey).catch(() => null);
+        await storage.delete(storageKey);
+        return current;
+      });
       if (existing?.provider === "codex" && removeOptions?.revoke !== false) {
         await revokeCodexCredential(existing, { fetch: options.fetch });
       }
     },
 
-    async status(userId) {
+    async status(userId: string) {
       const rows: ConnectSignInStatus[] = [];
       for (const provider of CONNECT_PROVIDERS) {
-        const credential = await read(await credentialKey(userId, provider.id)).catch(() => null);
-        rows.push(signInStatus(credential, provider.id));
+        try {
+          rows.push(signInStatus(await read(await credentialKey(userId, provider.id)), provider.id));
+        } catch (error) {
+          // A record that cannot be opened reads as "sign in again"; a storage
+          // failure is not a sign-out, so it reaches the caller.
+          if (!(error instanceof ConnectError && error.code === "invalid_credential")) throw error;
+          rows.push({ provider: provider.id, signedIn: false, needsSignIn: true });
+        }
       }
       return rows;
     },
 
-    async fresh(userId, provider, freshOptions) {
+    async fresh(userId: string, provider: ConnectProviderId, freshOptions?: { forceRefresh?: boolean }) {
       const storageKey = await credentialKey(userId, provider);
       const credential = await read(storageKey);
       if (!credential) {
-        throw new ConnectError("not_signed_in", `${provider === "codex" ? "ChatGPT" : "Cursor"} is not connected.`, { provider });
+        throw new ConnectError("not_signed_in", `${connectProvider(provider).name} is not connected.`, { provider });
       }
       if (credential.signedOut) {
         throw new ConnectError("sign_in_required", "This sign-in ended. Sign in again.", { provider });
       }
       if (credential.provider === "cursor") {
-        if (credential.expiresAt <= Date.now()) {
+        if (!isCursorUsable(credential)) {
           throw new ConnectError("sign_in_required", "The Cursor sign-in expired. Sign in again.", { provider });
         }
         return credential;
@@ -202,7 +223,7 @@ export function createConnectVault(options: ConnectVaultOptions): ConnectVault {
       return due || freshOptions?.forceRefresh ? refreshCodex(storageKey, freshOptions?.forceRefresh === true) : credential;
     },
 
-    async codexReauth(userId) {
+    async codexReauth(userId: string) {
       const credential = await read(await credentialKey(userId, "codex")).catch(() => null);
       if (!credential || credential.provider !== "codex") return undefined;
       return {
@@ -212,16 +233,15 @@ export function createConnectVault(options: ConnectVaultOptions): ConnectVault {
       };
     },
 
-    async putTemporary(id, value, ttlMs) {
+    async putTemporary(id: string, value: unknown, ttlMs: number) {
       const storageKey = `${PREFIX}/tmp/${id}`;
       await storage.set(storageKey, await sealText(await keyPromise, JSON.stringify(value), storageKey), { ttlMs });
     },
 
-    async readTemporary<T>(id: string, readOptions?: { consume?: boolean }) {
+    async readTemporary<T>(id: string) {
       const storageKey = `${PREFIX}/tmp/${id}`;
       const sealed = await storage.get(storageKey);
       if (!sealed) return null;
-      if (readOptions?.consume) await storage.delete(storageKey);
       try {
         return JSON.parse(await openText(await keyPromise, sealed, storageKey)) as T;
       } catch {
@@ -229,9 +249,9 @@ export function createConnectVault(options: ConnectVaultOptions): ConnectVault {
       }
     },
 
-    async deleteTemporary(id) {
+    async deleteTemporary(id: string) {
       await storage.delete(`${PREFIX}/tmp/${id}`);
     },
   };
-  return vault;
+  return vault as ConnectVault;
 }

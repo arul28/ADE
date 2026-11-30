@@ -14,36 +14,29 @@
  *
  * Every function here takes and returns plain values, so a server can keep a
  * pending sign-in between "start" and "complete" in any store it likes.
+ * Inference is in `codexApi.ts`.
  */
 
+import { codexFetch, readJson, type CodexCallOptions } from "./codexHttp.js";
 import { ConnectError } from "./errors.js";
-import {
-  requestMessages,
-  type CodexCredential,
-  type ConnectEvent,
-  type ConnectModel,
-  type ConnectRequest,
-} from "./providers.js";
+import type { CodexCredential } from "./types.js";
 import { base64UrlEncode, decodeJwtPayload, randomToken, sha256 } from "./webCrypto.js";
 
 const AUTH_ISSUER = "https://auth.openai.com";
 const AUTHORIZE_URL = `${AUTH_ISSUER}/api/accounts/authorize`;
 const TOKEN_URL = `${AUTH_ISSUER}/api/accounts/oauth/token`;
 const OPENID_CONFIGURATION_URL = `${AUTH_ISSUER}/.well-known/openid-configuration`;
-const API_BASE = "https://api.openai.com/v1";
-const RESOURCE = API_BASE;
+export const CODEX_API_BASE = "https://api.openai.com/v1";
+const RESOURCE = CODEX_API_BASE;
 const REGISTRATION_CLIENT_ID = "dynamic_agent_client";
 const PLAN_USAGE_SCOPE = "chatgpt.tokens.use.direct";
 const SCOPES = `openid profile email offline_access resource.invoke ${PLAN_USAGE_SCOPE}`;
-const USAGE_URL = "https://chatgpt.com/settings/usage";
 
 export const CODEX_DEFAULT_REDIRECT_URI = "http://127.0.0.1:1455/auth/callback";
 /** A pending sign-in older than this is refused. */
 export const CODEX_SIGN_IN_TTL_MS = 10 * 60 * 1000;
 
-type FetchLike = typeof fetch;
-
-export type CodexCallOptions = { fetch?: FetchLike; signal?: AbortSignal };
+export type { CodexCallOptions };
 
 /** Everything needed to finish a sign-in. Secret: keep it server-side or on the device. */
 export type CodexPendingSignIn = {
@@ -139,7 +132,7 @@ export async function startCodexSignIn(options: StartCodexSignInOptions): Promis
 }
 
 /** Accepts the full address the browser ended on, its query string, or parsed params. */
-function callbackParams(callback: string | URL | URLSearchParams): URLSearchParams {
+export function callbackParams(callback: string | URL | URLSearchParams): URLSearchParams {
   if (callback instanceof URLSearchParams) return callback;
   if (callback instanceof URL) return callback.searchParams;
   const text = callback.trim();
@@ -155,15 +148,6 @@ type TokenResponse = {
   expires_in?: unknown;
   scope?: unknown;
 };
-
-async function readJson(response: Response): Promise<Record<string, unknown> | null> {
-  try {
-    const value = (await response.json()) as unknown;
-    return typeof value === "object" && value !== null ? (value as Record<string, unknown>) : null;
-  } catch {
-    return null;
-  }
-}
 
 /** The OAuth `error` code of a token-endpoint failure, in either body shape. */
 function oauthErrorCode(body: Record<string, unknown> | null): string | undefined {
@@ -187,22 +171,16 @@ const TERMINAL_REFRESH_ERRORS = new Set([
 ]);
 
 async function postToken(form: URLSearchParams, options: CodexCallOptions): Promise<TokenResponse> {
-  const doFetch = options.fetch ?? fetch;
-  let response: Response;
-  try {
-    response = await doFetch(TOKEN_URL, {
+  const response = await codexFetch(
+    TOKEN_URL,
+    {
       method: "POST",
       headers: { "Content-Type": "application/x-www-form-urlencoded", Accept: "application/json" },
       body: form.toString(),
-      signal: options.signal,
-    });
-  } catch (cause) {
-    throw new ConnectError("provider_unavailable", "Could not reach OpenAI's sign-in service.", {
-      provider: "codex",
-      retryable: true,
-      cause,
-    });
-  }
+    },
+    options,
+    "OpenAI's sign-in service",
+  );
   if (response.ok) {
     const body = await readJson(response);
     if (!body) throw new ConnectError("provider_error", "OpenAI returned an unreadable token response.", { provider: "codex" });
@@ -409,216 +387,3 @@ export async function revokeCodexCredential(credential: CodexCredential, options
   }
 }
 
-const ERROR_MAP: Record<string, { code: ConstructorParameters<typeof ConnectError>[0]; message: string; retryable?: boolean }> = {
-  subscription_sharing_user_not_eligible: {
-    code: "plan_not_eligible",
-    message: "This ChatGPT plan can't be used in other apps. ChatGPT Plus or Pro is needed.",
-  },
-  subscription_sharing_usage_limit_exceeded: {
-    code: "usage_limit",
-    message: "The ChatGPT plan's usage limit for this app is used up.",
-  },
-  subscription_sharing_usage_unavailable: {
-    code: "provider_unavailable",
-    message: "ChatGPT plan usage is unavailable right now. Try again shortly.",
-    retryable: true,
-  },
-  subscription_sharing_user_unavailable: {
-    code: "provider_unavailable",
-    message: "ChatGPT plan usage is unavailable right now. Try again shortly.",
-    retryable: true,
-  },
-  subscription_sharing_unsupported_capability: {
-    code: "unsupported_request",
-    message: "ChatGPT plan usage does not support part of this request.",
-  },
-  subscription_sharing_route_not_supported: {
-    code: "unsupported_request",
-    message: "ChatGPT plan usage does not support this endpoint.",
-  },
-  subscription_sharing_invalid_user: {
-    code: "sign_in_required",
-    message: "OpenAI did not accept this ChatGPT sign-in.",
-  },
-};
-
-function errorFromBody(status: number, body: Record<string, unknown> | null, requestId?: string): ConnectError {
-  const nested = typeof body?.error === "object" && body.error !== null ? (body.error as Record<string, unknown>) : null;
-  const providerCode = typeof nested?.code === "string" ? nested.code : undefined;
-  const param = typeof nested?.param === "string" ? nested.param : undefined;
-  const base = { provider: "codex", httpStatus: status, ...(providerCode ? { providerCode } : {}), ...(requestId ? { requestId } : {}) };
-  const mapped = providerCode ? ERROR_MAP[providerCode] : undefined;
-  if (mapped) {
-    return new ConnectError(mapped.code, param ? `${mapped.message} (${param})` : mapped.message, {
-      ...base,
-      retryable: mapped.retryable ?? false,
-      ...(mapped.code === "usage_limit" || mapped.code === "plan_not_eligible" ? { manageUrl: USAGE_URL } : {}),
-    });
-  }
-  const detail = typeof body?.detail === "string" ? body.detail : typeof nested?.message === "string" ? nested.message : "";
-  if (status === 401) return new ConnectError("sign_in_required", "OpenAI did not accept this ChatGPT sign-in.", base);
-  if (status === 503 || status === 502 || status === 504 || status === 429) {
-    return new ConnectError("provider_unavailable", "ChatGPT is unavailable right now. Try again shortly.", { ...base, retryable: true });
-  }
-  return new ConnectError("provider_error", detail ? `ChatGPT refused the request: ${detail}` : `ChatGPT refused the request (HTTP ${status}).`, base);
-}
-
-function authHeaders(credential: CodexCredential): Record<string, string> {
-  if (credential.signedOut || !credential.accessToken) {
-    throw new ConnectError("sign_in_required", "The ChatGPT sign-in ended. Sign in again.", { provider: "codex" });
-  }
-  if (!credential.planUsage) {
-    throw new ConnectError("plan_usage_disabled", "The user signed in without allowing ChatGPT plan usage. Sign in again and allow it.", {
-      provider: "codex",
-      manageUrl: USAGE_URL,
-    });
-  }
-  return { Authorization: `Bearer ${credential.accessToken}` };
-}
-
-/** The models this user's plan can use, in OpenAI's order. */
-export async function listCodexModels(credential: CodexCredential, options: CodexCallOptions = {}): Promise<ConnectModel[]> {
-  const doFetch = options.fetch ?? fetch;
-  let response: Response;
-  try {
-    response = await doFetch(`${API_BASE}/models`, { headers: { ...authHeaders(credential), Accept: "application/json" }, signal: options.signal });
-  } catch (cause) {
-    if (cause instanceof ConnectError) throw cause;
-    throw new ConnectError("provider_unavailable", "Could not reach ChatGPT.", { provider: "codex", retryable: true, cause });
-  }
-  const body = await readJson(response);
-  if (!response.ok) throw errorFromBody(response.status, body, response.headers.get("x-request-id") ?? undefined);
-  const rows = Array.isArray(body?.models) ? body.models : Array.isArray(body?.data) ? body.data : [];
-  const models: ConnectModel[] = [];
-  for (const row of rows) {
-    if (typeof row !== "object" || row === null) continue;
-    const record = row as Record<string, unknown>;
-    if (record.visibility !== undefined && record.visibility !== "list") continue;
-    const id = typeof record.slug === "string" ? record.slug : typeof record.id === "string" ? record.id : null;
-    if (!id) continue;
-    models.push({ id, name: typeof record.display_name === "string" ? record.display_name : id, raw: record });
-  }
-  return models;
-}
-
-/** Server-sent events as parsed JSON objects. */
-async function* readSse(body: ReadableStream<Uint8Array>): AsyncGenerator<Record<string, unknown>> {
-  const reader = body.getReader();
-  const decoder = new TextDecoder();
-  let buffer = "";
-  try {
-    while (true) {
-      const { value, done } = await reader.read();
-      if (done) break;
-      buffer += decoder.decode(value, { stream: true }).replace(/\r\n/g, "\n");
-      let boundary = buffer.indexOf("\n\n");
-      while (boundary !== -1) {
-        const block = buffer.slice(0, boundary);
-        buffer = buffer.slice(boundary + 2);
-        const data = block
-          .split("\n")
-          .filter((line) => line.startsWith("data:"))
-          .map((line) => line.slice(5).trimStart())
-          .join("\n");
-        if (data && data !== "[DONE]") {
-          try {
-            const parsed = JSON.parse(data) as unknown;
-            if (typeof parsed === "object" && parsed !== null) yield parsed as Record<string, unknown>;
-          } catch {
-            // Not JSON: not an event this client reads.
-          }
-        }
-        boundary = buffer.indexOf("\n\n");
-      }
-    }
-  } finally {
-    reader.releaseLock();
-  }
-}
-
-/**
- * Stream a reply on the user's ChatGPT plan. `model` must be set (see
- * `listCodexModels`); `createConnectAI` picks one when the caller does not.
- */
-export async function* streamCodexResponse(
-  credential: CodexCredential,
-  request: ConnectRequest & { model: string },
-  options: CodexCallOptions = {},
-): AsyncGenerator<ConnectEvent> {
-  const doFetch = options.fetch ?? fetch;
-  // `codex.input` replaces the conversation, so messages are optional then.
-  const custom = request.codex ?? {};
-  const input = custom.input === undefined
-    ? requestMessages(request).map((message) => ({ role: message.role, content: message.content }))
-    : undefined;
-  const body: Record<string, unknown> = { model: request.model, store: false };
-  if (input) body.input = input;
-  if (request.instructions) body.instructions = request.instructions;
-  if (request.effort) body.reasoning = { effort: request.effort };
-  if (request.responseFormat) {
-    const format = request.responseFormat;
-    body.text = {
-      format: format.type === "json_schema"
-        ? {
-            type: "json_schema",
-            name: format.name,
-            schema: format.schema,
-            ...(format.strict === undefined ? {} : { strict: format.strict }),
-            ...(format.description ? { description: format.description } : {}),
-          }
-        : { type: format.type },
-    };
-  }
-  // The developer's own fields win; only streaming is fixed (the reply is read as SSE).
-  Object.assign(body, custom, { stream: true });
-
-  let response: Response;
-  try {
-    response = await doFetch(`${API_BASE}/responses`, {
-      method: "POST",
-      headers: { ...authHeaders(credential), "Content-Type": "application/json", Accept: "text/event-stream" },
-      body: JSON.stringify(body),
-      signal: request.signal ?? options.signal,
-    });
-  } catch (cause) {
-    if (cause instanceof ConnectError) throw cause;
-    if ((request.signal ?? options.signal)?.aborted) throw cause;
-    throw new ConnectError("provider_unavailable", "Could not reach ChatGPT.", { provider: "codex", retryable: true, cause });
-  }
-  const requestId = response.headers.get("x-request-id") ?? undefined;
-  if (!response.ok || !response.body) {
-    throw errorFromBody(response.status, await readJson(response), requestId);
-  }
-
-  let text = "";
-  for await (const event of readSse(response.body)) {
-    const type = event.type;
-    if (request.rawEvents) yield { type: "raw", provider: "codex", event };
-    if (type === "response.output_text.delta" && typeof event.delta === "string") {
-      text += event.delta;
-      yield { type: "text", delta: event.delta };
-    } else if (type === "response.completed") {
-      const done = event.response as Record<string, unknown> | undefined;
-      const model = typeof done?.model === "string" ? done.model : request.model;
-      yield { type: "done", text, model, ...(done?.usage === undefined ? {} : { usage: done.usage }), ...(done ? { response: done } : {}) };
-      return;
-    } else if (type === "response.failed" || type === "error") {
-      const failed = (event.response as Record<string, unknown> | undefined) ?? event;
-      const errorBody = { error: (failed.error as Record<string, unknown> | undefined) ?? failed };
-      throw errorFromBody(400, errorBody, requestId);
-    } else if (type === "response.incomplete") {
-      const details = (event.response as Record<string, unknown> | undefined)?.incomplete_details as Record<string, unknown> | undefined;
-      const reason = typeof details?.reason === "string" ? details.reason : "unknown";
-      throw new ConnectError("provider_error", `ChatGPT stopped before finishing (${reason}).`, {
-        provider: "codex",
-        providerCode: reason,
-        ...(requestId ? { requestId } : {}),
-      });
-    }
-  }
-  throw new ConnectError("provider_error", "ChatGPT's reply ended before it finished.", {
-    provider: "codex",
-    retryable: true,
-    ...(requestId ? { requestId } : {}),
-  });
-}

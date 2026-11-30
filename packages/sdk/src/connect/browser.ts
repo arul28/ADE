@@ -1,6 +1,8 @@
 /**
  * `@daex-dev/sdk/connect/browser`: the page side of `createConnectHandler`.
- * No secrets live here; the page only talks to the app's own server.
+ * No secrets live here; the page only talks to the app's own server. Types
+ * come from the shared `types.ts` with `import type`, so this bundle has no
+ * runtime import at all.
  *
  *   const connect = createConnectClient({ baseUrl: "/connect" });
  *   const { providers } = await connect.providers();
@@ -9,18 +11,27 @@
  *   for await (const event of connect.respond({ provider: "codex", prompt: "Hi" })) …
  */
 
-export type ConnectProviderId = "codex" | "cursor";
+import type {
+  ConnectBrowserRequest,
+  ConnectEvent,
+  ConnectModel,
+  ConnectProviderId,
+  ConnectProviderInfo,
+  ConnectSignInStatus,
+} from "./types.js";
 
-export type ConnectProviderRow = {
-  id: ConnectProviderId;
-  name: string;
-  buttonLabel: string;
-  signIn: "oauth-loopback" | "browser-poll";
-  billing: string;
-  manageUrl: string;
-  lifetime: string;
-  status: { provider: ConnectProviderId; signedIn: boolean; email?: string; expiresAt?: number; planUsage?: boolean; needsSignIn?: boolean };
-};
+export type {
+  ConnectBrowserRequest,
+  ConnectEvent,
+  ConnectMessage,
+  ConnectModel,
+  ConnectProviderId,
+  ConnectProviderInfo,
+  ConnectResponseFormat,
+  ConnectSignInStatus,
+} from "./types.js";
+
+export type ConnectProviderRow = ConnectProviderInfo & { status: ConnectSignInStatus };
 
 export type ConnectClientError = { code: string; message: string; provider?: string; retryable?: boolean; manageUrl?: string };
 
@@ -60,30 +71,6 @@ export type SignInOptions = {
   signal?: AbortSignal;
 };
 
-export type ConnectStreamEvent =
-  | { type: "text"; delta: string }
-  | { type: "raw"; provider: ConnectProviderId; event: unknown }
-  | { type: "done"; text: string; model?: string; usage?: unknown; response?: unknown };
-
-/** Everything `/respond` takes. The server's `prepareRequest` has the last word. */
-export type ConnectRespondRequest = {
-  provider: ConnectProviderId;
-  prompt?: string;
-  messages?: Array<{ role: "user" | "assistant"; content: string }>;
-  instructions?: string;
-  model?: string;
-  effort?: string;
-  responseFormat?:
-    | { type: "text" }
-    | { type: "json_object" }
-    | { type: "json_schema"; name: string; schema: Record<string, unknown>; strict?: boolean; description?: string };
-  rawEvents?: boolean;
-  /** OpenAI Responses API fields, merged over the defaults. */
-  codex?: Record<string, unknown>;
-  cursor?: { params?: Array<{ id: string; value: string }>; send?: Record<string, unknown> };
-  signal?: AbortSignal;
-};
-
 export function createConnectClient(options: ConnectClientOptions = {}) {
   const base = (options.baseUrl ?? "/connect").replace(/\/$/, "");
   const doFetch = options.fetch ?? fetch.bind(globalThis);
@@ -118,45 +105,61 @@ export function createConnectClient(options: ConnectClientOptions = {}) {
     }
   };
 
+  const cancelledFailure = (provider: ConnectProviderId) =>
+    new ConnectClientFailure({ code: "sign_in_cancelled", message: "The sign-in was cancelled.", provider });
+
+  const signInWithCodex = async (signInOptions: SignInOptions | undefined): Promise<void> => {
+    if (!signInOptions?.askForRedirectUrl) {
+      throw new ConnectClientFailure({ code: "invalid_request", message: "ChatGPT sign-in on the web needs askForRedirectUrl." });
+    }
+    const started = await call<{ signInId: string; url: string }>("/codex/start", { method: "POST", body: {} });
+    const page = openPage(signInOptions, started.url);
+    const callbackUrl = await signInOptions.askForRedirectUrl();
+    closePage(page);
+    if (!callbackUrl) throw cancelledFailure("codex");
+    await call("/codex/complete", { method: "POST", body: { signInId: started.signInId, callbackUrl } });
+  };
+
+  const signInWithCursor = async (signInOptions: SignInOptions | undefined): Promise<void> => {
+    const started = await call<{ signInId: string; url: string }>("/cursor/start", { method: "POST", body: {} });
+    const page = openPage(signInOptions, started.url);
+    const pollMs = signInOptions?.pollMs ?? 2000;
+    try {
+      while (true) {
+        if (signInOptions?.signal?.aborted) throw cancelledFailure("cursor");
+        await new Promise((resolve) => setTimeout(resolve, pollMs));
+        const status = await call<{ state: string; error?: ConnectClientError }>(`/cursor/status?signInId=${encodeURIComponent(started.signInId)}`);
+        if (status.state === "done") return;
+        if (status.state === "failed") {
+          throw new ConnectClientFailure(status.error ?? { code: "sign_in_failed", message: "Cursor's sign-in did not finish.", provider: "cursor" });
+        }
+      }
+    } finally {
+      closePage(page);
+    }
+  };
+
+  const signInFlows: Record<ConnectProviderId, (signInOptions: SignInOptions | undefined) => Promise<void>> = {
+    codex: signInWithCodex,
+    cursor: signInWithCursor,
+  };
+
   return {
     providers: () => call<{ providers: ConnectProviderRow[] }>("/providers"),
 
     /** Run a provider's sign-in. Resolves when the server holds the sign-in. */
-    async signIn(provider: ConnectProviderId, signInOptions?: SignInOptions): Promise<void> {
-      if (provider === "codex") {
-        if (!signInOptions?.askForRedirectUrl) {
-          throw new ConnectClientFailure({ code: "invalid_request", message: "ChatGPT sign-in on the web needs askForRedirectUrl." });
-        }
-        const started = await call<{ signInId: string; url: string }>("/codex/start", { method: "POST", body: {} });
-        const page = openPage(signInOptions, started.url);
-        const callbackUrl = await signInOptions.askForRedirectUrl();
-        closePage(page);
-        if (!callbackUrl) throw new ConnectClientFailure({ code: "sign_in_cancelled", message: "The sign-in was cancelled.", provider });
-        await call("/codex/complete", { method: "POST", body: { signInId: started.signInId, callbackUrl } });
-        return;
-      }
-      const started = await call<{ signInId: string; url: string }>("/cursor/start", { method: "POST", body: {} });
-      const page = openPage(signInOptions, started.url);
-      const pollMs = signInOptions?.pollMs ?? 2000;
-      try {
-        while (true) {
-          if (signInOptions?.signal?.aborted) throw new ConnectClientFailure({ code: "sign_in_cancelled", message: "The sign-in was cancelled.", provider });
-          await new Promise((resolve) => setTimeout(resolve, pollMs));
-          const status = await call<{ state: string; error?: ConnectClientError }>(`/cursor/status?signInId=${encodeURIComponent(started.signInId)}`);
-          if (status.state === "done") return;
-          if (status.state === "failed") throw new ConnectClientFailure(status.error ?? { code: "sign_in_failed", message: "Cursor's sign-in did not finish.", provider });
-        }
-      } finally {
-        closePage(page);
-      }
-    },
+    signIn: (provider: ConnectProviderId, signInOptions?: SignInOptions): Promise<void> => signInFlows[provider](signInOptions),
 
     signOut: (provider: ConnectProviderId) => call<{ ok: true }>(`/${provider}/sign-out`, { method: "POST", body: {} }),
 
-    models: (provider: ConnectProviderId) => call<{ models: Array<{ id: string; name: string; raw?: unknown }> }>(`/models?provider=${provider}`),
+    models: (provider: ConnectProviderId) => call<{ models: ConnectModel[] }>(`/models?provider=${provider}`),
 
-    /** Stream a reply. Throws `ConnectClientFailure` for sign-in, plan and provider errors. */
-    async *respond(request: ConnectRespondRequest): AsyncGenerator<ConnectStreamEvent> {
+    /**
+     * Stream a reply. Throws `ConnectClientFailure` for sign-in, plan and
+     * provider errors, and for a reply cut off before it finished. Stopping
+     * early (`break`) closes the connection, so the server stops generating.
+     */
+    async *respond(request: ConnectBrowserRequest): AsyncGenerator<ConnectEvent> {
       const { signal, ...payload } = request;
       const response = await doFetch(`${base}/respond`, {
         method: "POST",
@@ -172,31 +175,39 @@ export function createConnectClient(options: ConnectClientOptions = {}) {
       const reader = response.body.getReader();
       const decoder = new TextDecoder();
       let buffer = "";
-      while (true) {
-        const { value, done } = await reader.read();
-        if (done) return;
-        buffer += decoder.decode(value, { stream: true });
-        let boundary = buffer.indexOf("\n\n");
-        while (boundary !== -1) {
-          const block = buffer.slice(0, boundary);
-          buffer = buffer.slice(boundary + 2);
-          const event = /^event: (.+)$/m.exec(block)?.[1];
-          const data = /^data: (.+)$/m.exec(block)?.[1];
-          const parsed = data ? (JSON.parse(data) as Record<string, unknown>) : {};
-          if (event === "text") yield { type: "text", delta: String(parsed.delta ?? "") };
-          else if (event === "raw") yield { type: "raw", provider: parsed.provider as ConnectProviderId, event: parsed.event };
-          else if (event === "done") {
-            yield {
-              type: "done",
-              text: String(parsed.text ?? ""),
-              ...(typeof parsed.model === "string" ? { model: parsed.model } : {}),
-              ...(parsed.usage === undefined ? {} : { usage: parsed.usage }),
-              ...(parsed.response === undefined ? {} : { response: parsed.response }),
-            };
+      let finished = false;
+      try {
+        while (!finished) {
+          const { value, done } = await reader.read();
+          if (done) {
+            throw new ConnectClientFailure({ code: "provider_error", message: "The reply was cut off before it finished.", retryable: true });
           }
-          else if (event === "error") throw new ConnectClientFailure(parsed as ConnectClientError);
-          boundary = buffer.indexOf("\n\n");
+          buffer += decoder.decode(value, { stream: true });
+          let boundary = buffer.indexOf("\n\n");
+          while (boundary !== -1 && !finished) {
+            const block = buffer.slice(0, boundary);
+            buffer = buffer.slice(boundary + 2);
+            const event = /^event: (.+)$/m.exec(block)?.[1];
+            const data = /^data: (.+)$/m.exec(block)?.[1];
+            const parsed = data ? (JSON.parse(data) as Record<string, unknown>) : {};
+            if (event === "text") yield { type: "text", delta: String(parsed.delta ?? "") };
+            else if (event === "raw") yield { type: "raw", provider: parsed.provider as ConnectProviderId, event: parsed.event };
+            else if (event === "error") throw new ConnectClientFailure(parsed as ConnectClientError);
+            else if (event === "done") {
+              finished = true;
+              yield {
+                type: "done",
+                text: String(parsed.text ?? ""),
+                ...(typeof parsed.model === "string" ? { model: parsed.model } : {}),
+                ...(parsed.usage === undefined ? {} : { usage: parsed.usage }),
+                ...(parsed.response === undefined ? {} : { response: parsed.response }),
+              };
+            }
+            boundary = buffer.indexOf("\n\n");
+          }
         }
+      } finally {
+        if (!finished) await reader.cancel().catch(() => undefined);
       }
     },
   };

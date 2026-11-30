@@ -15,7 +15,7 @@ function subtle(): Subtle {
   return value;
 }
 
-export function randomBytes(length: number): Uint8Array {
+function randomBytes(length: number): Uint8Array {
   const bytes = new Uint8Array(length);
   globalThis.crypto.getRandomValues(bytes);
   return bytes;
@@ -40,11 +40,11 @@ export function randomToken(length = 32): string {
   return base64UrlEncode(randomBytes(length));
 }
 
-export function utf8(text: string): Uint8Array {
+function utf8(text: string): Uint8Array {
   return encoder.encode(text);
 }
 
-export function fromUtf8(bytes: Uint8Array): string {
+function fromUtf8(bytes: Uint8Array): string {
   return decoder.decode(bytes);
 }
 

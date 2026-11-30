@@ -10,9 +10,9 @@
 
 import type { AddressInfo } from "node:net";
 
-import { completeCodexSignIn, startCodexSignIn, type StartCodexSignInOptions } from "./codex.js";
+import { completeCodexSignIn, startCodexSignIn, type StartCodexSignInOptions } from "./codexAuth.js";
 import { ConnectError } from "./errors.js";
-import type { CodexCredential } from "./providers.js";
+import type { CodexCredential } from "./types.js";
 
 export type CodexDeviceSignInOptions = Omit<StartCodexSignInOptions, "redirectUri"> & {
   /** Opens the sign-in page. Without it, use `onUrl` to show the link yourself. */
@@ -33,6 +33,8 @@ const FAILED_PAGE = `<!doctype html><meta charset="utf-8"><title>Sign-in failed<
 <body style="font-family:system-ui;padding:3rem;text-align:center"><h1>Sign-in didn't finish</h1><p>Go back to the app and try again.</p></body>`;
 
 export async function signInWithCodexOnThisDevice(options: CodexDeviceSignInOptions): Promise<CodexCredential> {
+  const cancelled = () => new ConnectError("sign_in_cancelled", "The sign-in was cancelled.", { provider: "codex" });
+  if (options.signal?.aborted) throw cancelled();
   const http = await import("node:http");
   const server = http.createServer();
   const listen = (port: number) =>
@@ -57,16 +59,16 @@ export async function signInWithCodexOnThisDevice(options: CodexDeviceSignInOpti
     port = await listen(0);
   }
 
-  const { url, pending } = await startCodexSignIn({ ...options, redirectUri: `http://127.0.0.1:${port}/auth/callback` });
-
   try {
+    // Inside the try, so a refused option still closes the listener.
+    const { url, pending } = await startCodexSignIn({ ...options, redirectUri: `http://127.0.0.1:${port}/auth/callback` });
     const callback = await new Promise<URL>((resolve, reject) => {
       const timeout = setTimeout(
         () => reject(new ConnectError("sign_in_failed", "The sign-in timed out.", { provider: "codex" })),
         options.timeoutMs ?? 10 * 60 * 1000,
       );
       timeout.unref?.();
-      const onAbort = () => reject(new ConnectError("sign_in_cancelled", "The sign-in was cancelled.", { provider: "codex" }));
+      const onAbort = () => reject(cancelled());
       options.signal?.addEventListener("abort", onAbort, { once: true });
       server.on("request", (req, res) => {
         const requestUrl = new URL(req.url ?? "/", `http://127.0.0.1:${port}`);

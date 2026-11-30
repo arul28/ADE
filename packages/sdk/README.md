@@ -341,7 +341,10 @@ const handler = createConnectHandler({
   hostId: process.env.CONNECT_HOST_ID!, // newCodexHostId(), generated once
   getUserId: (request) => yourSession(request)?.userId ?? null,
 });
-// Fetch API: export { handler as GET, handler as POST }; Node/Express: toNodeListener(handler)
+// Fetch API (Next.js route handlers need a Response, never null):
+const route = (request: Request) => handler(request).then((response) => response ?? new Response("Not found", { status: 404 }));
+export { route as GET, route as POST };
+// Node/Express: app.use(toNodeListener(handler))
 ```
 
 On the page:
@@ -361,8 +364,11 @@ On the server, `createConnectAI({ vault }).respond(userId, { provider, prompt })
 does the same without HTTP. Every request can set `model`, `effort`,
 `responseFormat` (JSON schema), `rawEvents`, raw OpenAI Responses fields
 (`codex: { tools, reasoning, text, … }`) and Cursor model parameters and agent
-options (`cursor: { params, agent, send }`); yours win over the defaults. The
-handler's `prepareRequest` decides what a browser may set. `ConnectError.code` says what to show:
+options (`cursor: { params, agent, send }`); yours win over the defaults. A
+browser may set model, instructions, effort, format and Cursor `params`;
+`prepareRequest` decides everything else (raw `codex` fields and Cursor agent
+options run with your server's authority, so they never come from a page
+unless you pass them on). `ConnectError.code` says what to show:
 `not_signed_in`, `sign_in_required`, `usage_limit` (with `manageUrl`),
 `plan_usage_disabled`, `provider_unavailable` and more.
 

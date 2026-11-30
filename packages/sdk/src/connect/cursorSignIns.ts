@@ -1,0 +1,111 @@
+/**
+ * Cursor sign-ins in progress, for a server. `Cursor.auth.login` waits on the
+ * server while the user finishes in any browser, so an attempt has two halves:
+ *
+ * - its state (pending / done / failed) lives sealed in the vault, so any
+ *   server instance can answer "is it done?";
+ * - the waiting itself runs in the process that started it, with its abort.
+ *
+ * A user holds at most `MAX_PER_USER` attempts; a new one aborts the oldest.
+ * An attempt whose link never arrives is aborted, never left polling.
+ */
+
+import { signInWithCursor } from "./cursor.js";
+import { ConnectError } from "./errors.js";
+import type { ConnectVault } from "./vault.js";
+import { randomToken } from "./webCrypto.js";
+
+const ATTEMPT_TTL_MS = 15 * 60 * 1000;
+const URL_WAIT_MS = 30 * 1000;
+const MAX_PER_USER = 3;
+
+export type CursorSignInState = {
+  state: "pending" | "done" | "failed";
+  error?: Record<string, unknown>;
+};
+
+type StoredAttempt = CursorSignInState & { userId: string };
+
+export type CursorSignIns = {
+  /** Start a sign-in for `userId`; resolves with the link to open once Cursor has one. */
+  start(userId: string): Promise<{ signInId: string; url: string }>;
+  /** The attempt's state, or null when it is unknown or belongs to another user. */
+  status(userId: string, signInId: string): Promise<CursorSignInState | null>;
+};
+
+export function createCursorSignIns(options: { vault: ConnectVault; appName: string }): CursorSignIns {
+  const { vault } = options;
+  const running = new Map<string, { userId: string; abort: AbortController; startedAt: number }>();
+  const stateKey = (signInId: string) => `cursor-signin/${signInId}`;
+
+  const makeRoom = (userId: string) => {
+    const now = Date.now();
+    for (const [id, attempt] of running) {
+      if (now - attempt.startedAt > ATTEMPT_TTL_MS) {
+        attempt.abort.abort();
+        running.delete(id);
+      }
+    }
+    const mine = [...running].filter(([, attempt]) => attempt.userId === userId);
+    for (const [id, attempt] of mine.slice(0, Math.max(0, mine.length - MAX_PER_USER + 1))) {
+      attempt.abort.abort();
+      running.delete(id);
+    }
+  };
+
+  return {
+    async start(userId) {
+      makeRoom(userId);
+      const signInId = randomToken(18);
+      const abort = new AbortController();
+      running.set(signInId, { userId, abort, startedAt: Date.now() });
+      const record = (value: CursorSignInState) =>
+        vault.putTemporary(stateKey(signInId), { userId, ...value } satisfies StoredAttempt, ATTEMPT_TTL_MS);
+      await record({ state: "pending" });
+
+      let resolveUrl: (url: string | undefined) => void = () => undefined;
+      const urlReady = new Promise<string | undefined>((resolve) => {
+        resolveUrl = resolve;
+      });
+      const timer = setTimeout(() => resolveUrl(undefined), URL_WAIT_MS);
+      let failure: ConnectError | undefined;
+
+      void signInWithCursor({ appName: options.appName, signal: abort.signal, onLoginUrl: (url) => resolveUrl(url) })
+        .then(
+          async (credential) => {
+            await vault.save(userId, credential);
+            await record({ state: "done" });
+          },
+          async (error: unknown) => {
+            failure = error instanceof ConnectError
+              ? error
+              : new ConnectError("sign_in_failed", "Cursor's sign-in did not finish.", { provider: "cursor", cause: error });
+            await record({ state: "failed", error: failure.toJSON() });
+          },
+        )
+        .catch(() => undefined)
+        .finally(() => {
+          running.delete(signInId);
+          clearTimeout(timer);
+          resolveUrl(undefined);
+        });
+
+      const url = await urlReady;
+      clearTimeout(timer);
+      if (!url) {
+        abort.abort();
+        running.delete(signInId);
+        await vault.deleteTemporary(stateKey(signInId));
+        throw failure ?? new ConnectError("provider_unavailable", "Cursor did not start a sign-in.", { provider: "cursor", retryable: true });
+      }
+      return { signInId, url };
+    },
+
+    async status(userId, signInId) {
+      const stored = await vault.readTemporary<StoredAttempt>(stateKey(signInId));
+      if (!stored || stored.userId !== userId) return null;
+      if (stored.state !== "pending") await vault.deleteTemporary(stateKey(signInId));
+      return { state: stored.state, ...(stored.error ? { error: stored.error } : {}) };
+    },
+  };
+}

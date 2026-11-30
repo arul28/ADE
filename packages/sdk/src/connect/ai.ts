@@ -7,10 +7,11 @@
  *   // or: const text = await reply.text();
  */
 
-import { listCodexModels, streamCodexResponse } from "./codex.js";
+import { listCodexModels, streamCodexResponse } from "./codexApi.js";
 import { listCursorModels, streamCursorResponse } from "./cursor.js";
 import { ConnectError } from "./errors.js";
-import type { CodexCredential, ConnectEvent, ConnectModel, ConnectProviderId, ConnectRequest } from "./providers.js";
+import { unknownProviderError } from "./providers.js";
+import type { CodexCredential, ConnectEvent, ConnectModel, ConnectProviderId, ConnectRequest } from "./types.js";
 import type { ConnectVault } from "./vault.js";
 
 export type ConnectResponse = AsyncIterable<ConnectEvent> & {
@@ -35,17 +36,21 @@ export function createConnectAI(options: ConnectAIOptions): ConnectAI {
   const defaultModels = new Map<string, { model: string; at: number }>();
 
   const codexDefaultModel = async (credential: CodexCredential): Promise<string> => {
+    const now = Date.now();
     const cached = defaultModels.get(credential.accountId);
-    if (cached && Date.now() - cached.at < MODEL_CACHE_MS) return cached.model;
+    if (cached && now - cached.at < MODEL_CACHE_MS) return cached.model;
     const models = await listCodexModels(credential, { fetch: options.fetch });
     const first = models[0]?.id;
     if (!first) throw new ConnectError("plan_not_eligible", "This ChatGPT plan has no models available to other apps.", { provider: "codex" });
-    defaultModels.set(credential.accountId, { model: first, at: Date.now() });
+    for (const [account, entry] of defaultModels) {
+      if (now - entry.at >= MODEL_CACHE_MS) defaultModels.delete(account);
+    }
+    defaultModels.set(credential.accountId, { model: first, at: now });
     return first;
   };
 
   async function* codexStream(userId: string, request: ConnectRequest): AsyncGenerator<ConnectEvent> {
-    let credential = (await vault.fresh(userId, "codex")) as CodexCredential;
+    let credential = await vault.fresh(userId, "codex");
     let retried = false;
     while (true) {
       const model = request.model ?? (await codexDefaultModel(credential));
@@ -61,29 +66,29 @@ export function createConnectAI(options: ConnectAIOptions): ConnectAI {
         const rejected = error instanceof ConnectError && error.code === "sign_in_required" && error.httpStatus === 401;
         if (!rejected || produced || retried) throw error;
         retried = true;
-        credential = (await vault.fresh(userId, "codex", { forceRefresh: true })) as CodexCredential;
+        credential = await vault.fresh(userId, "codex", { forceRefresh: true });
       }
     }
   }
 
   async function* cursorStream(userId: string, request: ConnectRequest): AsyncGenerator<ConnectEvent> {
-    const credential = await vault.fresh(userId, "cursor");
-    if (credential.provider !== "cursor") throw new ConnectError("invalid_credential", "Stored Cursor sign-in is malformed.");
-    yield* streamCursorResponse(credential, request);
+    yield* streamCursorResponse(await vault.fresh(userId, "cursor"), request);
   }
+
+  const streams: Record<ConnectProviderId, (userId: string, request: ConnectRequest) => AsyncGenerator<ConnectEvent>> = {
+    codex: codexStream,
+    cursor: cursorStream,
+  };
 
   return {
     respond(userId, request) {
-      const start = (): AsyncGenerator<ConnectEvent> => {
-        if (request.provider === "codex") return codexStream(userId, request);
-        if (request.provider === "cursor") return cursorStream(userId, request);
-        throw new ConnectError("invalid_request", `Unknown provider: ${String(request.provider)}`);
-      };
+      const stream = streams[request.provider];
+      if (!stream) throw unknownProviderError();
       let used = false;
       const claim = (): AsyncGenerator<ConnectEvent> => {
         if (used) throw new ConnectError("invalid_request", "A response can be read once.");
         used = true;
-        return start();
+        return stream(userId, request);
       };
       return {
         [Symbol.asyncIterator]: () => claim(),
@@ -99,9 +104,9 @@ export function createConnectAI(options: ConnectAIOptions): ConnectAI {
     },
 
     async models(userId, provider) {
-      const credential = await vault.fresh(userId, provider);
-      if (credential.provider === "codex") return listCodexModels(credential, { fetch: options.fetch });
-      return listCursorModels(credential);
+      if (provider === "codex") return listCodexModels(await vault.fresh(userId, "codex"), { fetch: options.fetch });
+      if (provider === "cursor") return listCursorModels(await vault.fresh(userId, "cursor"));
+      throw unknownProviderError();
     },
   };
 }
