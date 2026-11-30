@@ -14,10 +14,14 @@ import type { CloudDb } from "./store";
 // the rules refuse (the yes, the switch, a chat these models didn't serve),
 // or a second request after an answered no card starts nothing; a turn the
 // day's limit refused keeps that answer, so its repeats start nothing again.
-// A request that failed may be asked again (each try a request under the
-// day's limit). A current app asks when the turn's message is sent,
-// so the meter starts over at the turn's start; an older one asks at the
-// reply's end. ADE's apps ask only while the chat's card place is on screen
+// A request that failed keeps the turn as no card, so asking it again starts
+// nothing over. A turn starts the meter over once at most, whichever of its
+// card requests gets there first (`adPrice.ts` `markMeterStartOver`): a
+// second request after the send's no card, or the reply's end reading the
+// answer of a request that went before the chat was one of these, starts it
+// over only when nothing of the turn did yet. A current app asks when the
+// turn's message is sent, so the meter starts over at the turn's start; an
+// older one asks at the reply's end. ADE's apps ask only while the chat's card place is on screen
 // in a window in front, so a person using them in the app resets the meter
 // with every turn; the meter only fills where nobody asks for cards.
 //

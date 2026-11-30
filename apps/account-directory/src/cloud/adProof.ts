@@ -1,5 +1,5 @@
 import type { CloudWaitUntil } from "./analytics";
-import { UNSAVED_CHAT_WINDOW_MS, adContextFor, adsOnHere, cloudNetworkOf, computerRatesMilli, countAdProof, countStoredFirstProof, firstMessageRoomSql, messageTurnIds, noteCloudNetworkProof, noteUnverified, readFirstProof, repeatOfCountedMessage, type ProofAnswer } from "./adPrice";
+import { UNSAVED_CHAT_WINDOW_MS, adContextFor, adsOnHere, cloudNetworkOf, computerRatesMilli, countAdProof, countStoredFirstProof, firstMessageRoom, messageTurnIds, noteCloudNetworkProof, noteUnverified, readFirstProof, repeatOfCountedMessage, type ProofAnswer } from "./adPrice";
 import type { CloudAdProofAnswer } from "./contract";
 import { blockedReason, freeModelAdGate, honorGpc, ownCloudComputer, ownLivePhone, type GravityEnv } from "./gravity";
 import { ROW_ID, UNREADABLE_REQUEST_MESSAGE, badRequest, fail, json, knowsPricingV3, readJson, shortString } from "./http";
@@ -148,7 +148,7 @@ export type FirstMessageProof = { request: Request; chatId: string; messageId: s
  * won't (Pricing v3 or ads not reaching the account, ads off, no ads here, the
  * network of the account's own computers, a message already counted, no room
  * for another window-opening message or the day's proofs used,
- * `firstMessageRoomSql`: `noRoom`, so a refusal can say so), and the create
+ * `firstMessageRoom`: `noRoom`, so a refusal can say so), and the create
  * checks hours at the full rate as before. The reservation checks that room
  * again in its own write. Never fails the create.
  */
@@ -164,8 +164,11 @@ export async function firstMessageRate(env: GravityEnv, account: AccountRow, siz
     const consent = await honorGpc(env, account, await readConsent(env, account.user_id), who, now);
     if (!adsOnHere(env, consent, account, who, knowsPricingV3(proof.request), now)) return none;
     if (await messageCounted(env, account.user_id, proof.messageId)) return none;
-    const room = firstMessageRoomSql(account.user_id, now);
-    if (!(await env.DB.prepare(`select (${room.sql}) as ok`).bind(...room.binds).first<{ ok: number }>())?.ok) return { rates: null, noRoom: true };
+    // The day's proofs used is no want of room: only the account's window-opening messages are (`noRoom`).
+    const { day, room } = firstMessageRoom(account.user_id, now);
+    const read = await env.DB.prepare(`select (${day.sql}) as day, (${room.sql}) as room`).bind(...day.binds, ...room.binds).first<{ day: number; room: number }>();
+    if (!read?.day) return none;
+    if (!read.room) return { rates: null, noRoom: true };
     const asn = requestNetwork(proof.request);
     const network = await cloudNetworkOf(env, account.user_id, asn, now);
     if (network === "own") {

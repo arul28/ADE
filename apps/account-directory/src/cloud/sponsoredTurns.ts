@@ -118,8 +118,14 @@ export async function claimRetry(env: GravityEnv, userId: string, chatId: string
   return (claim.meta?.changes ?? 0) === 1;
 }
 
-/** Gravity didn't answer: the claim made at `claimedAt` goes, so a later ask for this reply may try again. */
-export async function releaseTurn(env: GravityEnv, userId: string, chatId: string, turnId: string, claimedAt: number): Promise<void> {
+/**
+ * Gravity didn't answer, or no request went: the claim made at `claimedAt`
+ * goes, so a later ask for this reply may try again. `retry`: the claim was a
+ * takeover of a dead first claim (`claimRetry` from `pending`) that the day's
+ * limits refused, so the turn keeps no answer that a later read could take
+ * for a request that went.
+ */
+export async function releaseTurn(env: GravityEnv, userId: string, chatId: string, turnId: string, claimedAt: number, { retry = false }: { retry?: boolean } = {}): Promise<void> {
   await env.DB.prepare("delete from cloud_sponsored_turns where user_id = ? and chat_id = ? and turn_id = ? and reason = ? and created_at = ?")
-    .bind(userId, chatId, turnId, PENDING_TURN, claimedAt).run();
+    .bind(userId, chatId, turnId, retry ? PENDING_RETRY : PENDING_TURN, claimedAt).run();
 }
