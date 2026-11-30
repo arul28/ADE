@@ -10,7 +10,10 @@
 import React, { useEffect, useMemo } from "react";
 import type { AgentChatCopilotContextTier, OpenProjectBinding } from "../../../shared/types";
 import { ModernRow, SettingsSegmented } from "../settings/primitives";
-import { resolveModelDescriptorWithRuntimeCatalog } from "../shared/ModelPicker/modelCatalog";
+import {
+  ensureRuntimeCatalogDescriptors,
+  resolveModelDescriptorWithRuntimeCatalog,
+} from "../shared/ModelPicker/modelCatalog";
 import { formatTokenCount } from "../shared/ModelPicker/modelFacts";
 import { DEFAULT_RUNTIME_CATALOG_SCOPE, getSharedRuntimeCatalog } from "../shared/ModelPicker/runtimeCatalogCache";
 import { fetchSharedRuntimeCatalog } from "../shared/ModelPicker/sharedCatalogFetch";
@@ -32,6 +35,9 @@ function useCopilotContextWindows(
   }, [pin?.key, onCopilot]);
   return useMemo(() => {
     if (!onCopilot) return null;
+    // The fetch stores the catalog unparsed; parse it here rather than wait
+    // for the model picker to, or a cold load never shows the row.
+    ensureRuntimeCatalogDescriptors(scopeKey);
     const descriptor = resolveModelDescriptorWithRuntimeCatalog(modelId, scopeKey);
     if (!descriptor?.supportedContextTiers?.includes("long_context")) return null;
     return {
