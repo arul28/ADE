@@ -785,6 +785,26 @@ const underProofDaySql = (userId: string, now: number): Sql => ({
   binds: [userId, dayStartOf(now), PROOFS_A_DAY],
 });
 
+/** `underProofDaySql` for a statement that writes `adding` rows (an SQL expression): all of them fit under `PROOFS_A_DAY`. */
+const proofDayFitsSql = (userId: string, now: number, adding: string): Sql => ({
+  sql: `(select count(*) from cloud_ad_proofs where user_id = ? and at >= ?) + ${adding} <= ?`,
+  binds: [userId, dayStartOf(now), PROOFS_A_DAY],
+});
+
+/** When the account's proof rows start over (`PROOFS_A_DAY` is a UTC day's): the next midnight UTC. */
+export const nextProofDayAt = (now: number): number => dayStartOf(now) + 24 * 60 * 60_000;
+
+/**
+ * Whether the account's proof rows for today (`PROOFS_A_DAY`) are all used:
+ * no message counts until `nextProofDayAt`, so a refusal says that, not to
+ * send a message. Words only: every count checks its bound in its own write.
+ */
+export async function proofDayFull(env: GravityEnv, userId: string, now: number): Promise<boolean> {
+  const day = underProofDaySql(userId, now);
+  const read = await env.DB.prepare(`select (${day.sql}) as under`).bind(...day.binds).first<{ under: number }>();
+  return read != null && !read.under;
+}
+
 type TargetColumn = "instance_id" | "phone_id";
 
 /** The newest card request (kind `reply`: a reply's proof or a send's mark) on computer `id`, or on any of the account's phone sessions; 0 with none. */
@@ -920,10 +940,11 @@ const WRITTEN_COLUMNS = "chat_id, turn_id, instance_id, phone_id, target_at, at"
  * A person's message as one statement: each target's rule (`messagePrefixSql`)
  * read in the insert itself, one row per prefix (one row for both targets when
  * they agree, two when one is covered and the other not), only while no row
- * of the same message is there yet and under `PROOFS_A_DAY`. A backed row's
- * window starts at the message; a chat no computer saved yet otherwise holds
- * its short one (`targetAt`). The rows it wrote, or none (a bound, or the same
- * message written first by another request).
+ * of the same message is there yet and while all of them fit under
+ * `PROOFS_A_DAY`. A backed row's window starts at the message; a chat no
+ * computer saved yet otherwise holds its short one (`targetAt`). The rows it
+ * wrote, or none (a bound, or the same message written first by another
+ * request).
  */
 async function insertMessageRows(
   env: GravityEnv,
@@ -932,16 +953,20 @@ async function insertMessageRows(
 ): Promise<WrittenProof[]> {
   const own = row.unsaved ? "new:" : SAVED_PREFIX;
   const [instance, phone] = messageTargets(row).map((target) => messagePrefixSql(userId, target, own, row.unsaved, row.at));
-  const day = underProofDaySql(userId, row.at);
+  // Both rows of a message that writes two (`adding`) fit under `PROOFS_A_DAY`, or neither goes.
+  const day = proofDayFitsSql(userId, row.at, "adding");
   // Pruned by `pruneSponsored` (`sponsoredReport.ts`), never here. The select reads the table it inserts into,
   // so SQLite reads all of it before the first row goes in: both rows see the table as it was.
   const written = await env.DB.prepare(`
     insert into cloud_ad_proofs (user_id, chat_id, turn_id, kind, instance_id, phone_id, at, target_at)
-    select ?, ?, prefix || ?, 'sent', max(case when side = 'i' then id end), max(case when side = 'p' then id end), ?, case when prefix = ? then ? else ? end
-    from (select 'i' as side, ? as id, ${instance!.sql} as prefix union all select 'p', ?, ${phone!.sql})
-    where id is not null and prefix is not null
-      and not exists (select 1 from cloud_ad_proofs where user_id = ? and turn_id in (?, ?, ?)) and ${day.sql}
-    group by prefix
+    select ?, ?, prefix || ?, 'sent', instance_id, phone_id, ?, case when prefix = ? then ? else ? end
+    from (
+      select prefix, max(case when side = 'i' then id end) as instance_id, max(case when side = 'p' then id end) as phone_id, count(*) over () as adding
+      from (select 'i' as side, ? as id, ${instance!.sql} as prefix union all select 'p', ?, ${phone!.sql})
+      where id is not null and prefix is not null
+      group by prefix
+    )
+    where not exists (select 1 from cloud_ad_proofs where user_id = ? and turn_id in (?, ?, ?)) and ${day.sql}
     on conflict (user_id, chat_id, turn_id) do nothing
     returning ${WRITTEN_COLUMNS}
   `).bind(

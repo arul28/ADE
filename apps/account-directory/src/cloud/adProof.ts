@@ -147,12 +147,12 @@ export type FirstMessageProof = { request: Request; chatId: string; messageId: s
  * count for it: it runs at the ad rate from its first minute. No rates when it
  * won't (Pricing v3 or ads not reaching the account, ads off, no ads here, the
  * network of the account's own computers, a message already counted, no room
- * for another window-opening message or the day's proofs used,
- * `firstMessageRoom`: `noRoom`, so a refusal can say so), and the create
+ * for another window-opening message, `noRoom`, or the day's proofs used,
+ * `dayFull`, `firstMessageRoom`, so a refusal can say which), and the create
  * checks hours at the full rate as before. The reservation checks that room
  * again in its own write. Never fails the create.
  */
-export async function firstMessageRate(env: GravityEnv, account: AccountRow, size: CloudSize, proof: FirstMessageProof, now: number, waitUntil?: CloudWaitUntil): Promise<{ rates: V3Rate | null; noRoom?: true }> {
+export async function firstMessageRate(env: GravityEnv, account: AccountRow, size: CloudSize, proof: FirstMessageProof, now: number, waitUntil?: CloudWaitUntil): Promise<{ rates: V3Rate | null; noRoom?: true; dayFull?: true }> {
   const none = { rates: null };
   try {
     const settings = await readCloudSettings(env);
@@ -167,7 +167,8 @@ export async function firstMessageRate(env: GravityEnv, account: AccountRow, siz
     // The day's proofs used is no want of room: only the account's window-opening messages are (`noRoom`).
     const { day, room } = firstMessageRoom(account.user_id, now);
     const read = await env.DB.prepare(`select (${day.sql}) as day, (${room.sql}) as room`).bind(...day.binds, ...room.binds).first<{ day: number; room: number }>();
-    if (!read?.day) return none;
+    if (!read) return none;
+    if (!read.day) return { rates: null, dayFull: true };
     if (!read.room) return { rates: null, noRoom: true };
     const asn = requestNetwork(proof.request);
     const network = await cloudNetworkOf(env, account.user_id, asn, now);

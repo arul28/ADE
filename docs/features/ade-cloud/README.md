@@ -1029,8 +1029,8 @@ sends.
     after a proof that didn't count. A wake or create refused for want of
     room says so (`adProof: "no_room"`), names the pool that has none (the
     computer's 3 or the account's 6) and when room comes back (`roomAt`); a
-    refusal for the day's proof rows, a free plan hold or no free plan keeps
-    its own words.
+    refusal for the day's proof rows says no message helps until the next UTC
+    day; a free plan hold or no free plan keeps its own words.
 
 What the server bounds, and what only the app bounds:
 
