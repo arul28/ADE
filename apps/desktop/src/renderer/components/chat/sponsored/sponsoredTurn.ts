@@ -18,9 +18,9 @@ export type SponsoredTurn = {
  * (`phase: "send"`): the turn's id, the one its reply's end asks under, and
  * where its newest message is. The id is the one the turn's first message
  * carries; a provider whose message carries none (Codex: its app server
- * names the turn when it starts it) gives it in the turn's start
- * (`status: started`). `turnId` is null when the turn started with no id
- * named (that turn is asked for only at its end).
+ * names the turn when it starts it) gives it in the turn's first start that
+ * names one (`status: started`). `turnId` is null when the turn went on with
+ * no id named (that turn is asked for only at its end).
  */
 export type SponsoredSentTurn = { turnId: string | null; index: number };
 
@@ -37,6 +37,9 @@ const CARD_KEY = /^[A-Za-z0-9._:-]{1,160}$/;
 /** A message the model got, or gets in this turn: not one still waiting in the queue, nor one that never went. */
 const reachesModel = (event: UserMessageEvent): boolean =>
   event.deliveryState !== "queued" && event.deliveryState !== "failed" && event.deliveryState !== "unprocessed";
+
+/** The turn's work the model sends back: a provider that names its turn does so before the first of these. */
+const TURN_ITEMS: ReadonlySet<string> = new Set(["text", "reasoning", "tool_call", "tool_result", "command", "file_change"]);
 
 /**
  * The turn running now (the messages after the last finished turn): its id
@@ -74,9 +77,20 @@ export function sentTurn(events: readonly AgentChatEventEnvelope[], now = Date.n
   if (!Number.isFinite(sentAt) || now - sentAt > SPONSORED_TURN_FRESH_MS) return null;
   const idOf = (id: string | undefined): string | null => (id && CARD_KEY.test(id) ? id : null);
   if (first.turnId) return { turnId: idOf(first.turnId), index: newest };
-  // No id on the message: the turn's first start after it names the turn, once it comes.
-  const started = [...starts].reverse().find((start) => start.index > firstIndex);
-  if (started) return { turnId: idOf(started.turnId), index: newest };
+  // No id on the message: the turn's first start after it that names the turn, once it comes. Codex starts the
+  // turn at once with no id (the chat service's own start), and its app server names it a moment later, before any item.
+  const after = [...starts].reverse().filter((start) => start.index > firstIndex);
+  const named = after.find((start) => start.turnId);
+  if (named) return { turnId: idOf(named.turnId), index: newest };
+  if (after.length) {
+    // Only unnamed starts so far: wait for the name, unless the turn's first item came with no id (the turn was
+    // never named; it is asked for only at its end), so such a turn is not scanned again on every batch.
+    for (let index = after[0]!.index + 1; index < events.length; index += 1) {
+      const event = events[index]!.event;
+      if (TURN_ITEMS.has(event.type)) return (event as { turnId?: string }).turnId ? null : { turnId: null, index: newest };
+    }
+    return null;
+  }
   // The turn went on with no start after the message: it named none.
   if (newestOther > firstIndex) return { turnId: null, index: newest };
   return null;
