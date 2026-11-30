@@ -298,7 +298,12 @@ can raise with no server-side bound behind it. Read **Ads invariants** in
   turn's request, its kept answer, or the day's limit refusing it, which
   counts only a day's requests' worth; for a message, the card request on its
   own target in the last 4 hours, the proof that covers it, or the room it
-  opens a window in).
+  opens a window in). That an ask with no text is refused before any kept
+  answer is read, and that a kept answer read again backs only from the
+  turn's own request time and only the targets that request named.
+- That a Free Models meter starts over at most once per turn, whatever
+  Pricing v3 says, and never from a state no request went for (a takeover
+  the limits refused).
 - That a card request backs and clears only its own computer or phone, and
   that window-opening room is a fixed number per target and per account,
   never one that grows with the number of computers.
@@ -309,8 +314,11 @@ can raise with no server-side bound behind it. Read **Ads invariants** in
 - That a count moves only when its own rows were written, once per message
   whatever its targets, so a repeat or a race never counts twice; that a
   takeover matches only the state it read; that a repeat never moves a proof
-  into the Free Models window; and that a refused proof syncs the price and
-  its refusal says the true reason.
+  into the Free Models window; that a window moves only while its proof row
+  is still there; that every reader of `cloud_ad_proofs` that takes a row as
+  a proof or a person's act leaves the marker rows out (`notMarkerSql`); and
+  that a refused proof syncs the price and its refusal says the true reason
+  (`no_room` only when room is the cause, with its pool and `roomAt`).
 
 A proof or reset with no request behind it, a card request that backs or
 clears another target, room that grows with computers, a refund of a used

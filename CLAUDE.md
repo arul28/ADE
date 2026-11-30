@@ -121,12 +121,14 @@ touch `gravity.ts`, `gravityAd.ts`, `adPrice.ts`, `adProof.ts`,
 Models meter reset needs a card request behind it, and a card request backs
 only its own computer or phone (a message counts when its target had one in
 the last 4 hours or a proof just covered it; otherwise it opens one of a
-fixed few windows: 3 per target, 6 per account a day); a window that was used
-is never refunded; every
-count an app can raise has a per-account daily bound on the server, and
-every compare-then-write is one statement. In `/quality`, name the partner
-request and the server-side daily bound behind each new proof or meter
-reset.
+fixed few windows: 3 per target, 6 per account a day); a kept answer read
+again backs only from its turn's own request and only the targets that
+request named; a Free Models meter starts over at most once per turn; a
+window that was used is never refunded; rows that are no proof never count
+as a person's act; every count an app can raise has a per-account daily
+bound on the server, and every compare-then-write is one statement. In
+`/quality`, name the partner request and the server-side daily bound behind
+each new proof or meter reset.
 
 ## Main checkout
 
