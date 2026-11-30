@@ -494,7 +494,8 @@ export function CtoPage({ active = true }: { active?: boolean } = {}) {
       const saved = await window.ade.cto.updateIdentity({
         patch: { modelPreferences: { ...current, copilotContextTier: tier } },
       }, ctoPin);
-      if (session && session.provider === "copilot" && session.modelId === current.modelId) {
+      // On a backup the thread keeps the backup's window until it returns.
+      if (session?.provider === "copilot" && (session.modelId ?? current.modelId) === current.modelId) {
         const updated = await window.ade.agentChat.updateSession({
           sessionId: session.id,
           copilotContextTier: tier,

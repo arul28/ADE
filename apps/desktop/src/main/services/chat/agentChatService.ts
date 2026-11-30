@@ -19018,7 +19018,12 @@ export function createAgentChatService(args: {
   // preferences so the identity file stays the single source of truth. Only
   // writes when something actually changed (avoids version-bump loops). Never
   // throws — a failed persist must not break the model switch.
-  const persistCtoModelPreference = (managed: ManagedChatSession, modelId: string): void => {
+  const persistCtoModelPreference = (
+    managed: ManagedChatSession,
+    modelId: string = managed.session.modelId
+      ?? resolveModelIdFromStoredValue(managed.session.model, managed.session.provider)
+      ?? managed.session.model,
+  ): void => {
     if (managed.session.identityKey !== "cto" || !ctoStateService) return;
     // A move to a backup model is not the person's pick: the main model stays
     // the preference, and the settings page still shows it as the main one.
@@ -82479,10 +82484,7 @@ export function createAgentChatService(args: {
       // A reasoning-only change on the CTO thread must also land in identity
       // modelPreferences, or the next ensured session resurrects the old tier.
       if (managed.session.identityKey === "cto" && prev !== next) {
-        const currentModelId = managed.session.modelId
-          ?? resolveModelIdFromStoredValue(managed.session.model, managed.session.provider)
-          ?? managed.session.model;
-        persistCtoModelPreference(managed, currentModelId);
+        persistCtoModelPreference(managed);
       }
     }
 
@@ -82697,14 +82699,7 @@ export function createAgentChatService(args: {
       }
       // The CTO's window is part of its model pick: a change from anywhere
       // lands in the identity, or the next fresh thread starts on the old one.
-      if (managed.session.identityKey === "cto") {
-        persistCtoModelPreference(
-          managed,
-          managed.session.modelId
-            ?? resolveModelIdFromStoredValue(managed.session.model, managed.session.provider)
-            ?? managed.session.model,
-        );
-      }
+      if (managed.session.identityKey === "cto") persistCtoModelPreference(managed);
     }
     if (copilotAutoTier !== undefined && managed.session.provider === "copilot") {
       const tier = normalizeCopilotAutoTier(copilotAutoTier);

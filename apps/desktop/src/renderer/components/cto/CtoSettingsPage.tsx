@@ -74,11 +74,6 @@ import {
   useSavedFlash,
 } from "../settings/primitives";
 import { ModelPicker } from "../shared/ModelPicker/ModelPicker";
-import { resolveModelDescriptorWithRuntimeCatalog } from "../shared/ModelPicker/modelCatalog";
-import { formatTokenCount } from "../shared/ModelPicker/modelFacts";
-import { DEFAULT_RUNTIME_CATALOG_SCOPE, getSharedRuntimeCatalog } from "../shared/ModelPicker/runtimeCatalogCache";
-import { fetchSharedRuntimeCatalog } from "../shared/ModelPicker/sharedCatalogFetch";
-import { useRuntimeCatalogVersion } from "../shared/ModelPicker/useRuntimeCatalogVersion";
 import { ReasoningEffortPicker } from "../shared/ModelPicker/ReasoningEffortPicker";
 import { CtoAccountPicker, ctoAccountProviderFor } from "./CtoAccountPicker";
 import { ProjectSidebarSlot, useHasProjectSidebar } from "../app/projectSidebar/ProjectSidebarSlot";
@@ -96,6 +91,7 @@ import {
   ctoModelSupportsLiveRedirect,
   toCtoModelPreferences,
 } from "./useCtoModelOptions";
+import { CtoContextWindowRow } from "./CtoContextWindowRow";
 import { BRAND } from "../../../shared/brand";
 
 export type CtoSettingsSection = "look" | "brain" | "memory" | "routines" | "instructions";
@@ -518,29 +514,7 @@ function BrainPane(props: CtoSettingsPageProps & { name: string }) {
     : currentReasoningEffort;
   const runningOnBackup = Boolean(currentModelId && mainModelId && currentModelId !== mainModelId);
 
-  // Copilot's context window. Its models (and which of them offer a long
-  // window) come from the Copilot catalog of the CTO's home machine, so the
-  // read goes to that machine by its pin and lands in its catalog bucket.
-  const catalogScopeKey = pin?.key ?? DEFAULT_RUNTIME_CATALOG_SCOPE;
-  const catalogVersion = useRuntimeCatalogVersion(catalogScopeKey);
-  const mainOnCopilot = Boolean(mainModelId?.startsWith("github-copilot/"));
-  useEffect(() => {
-    if (!pin || !mainOnCopilot || getSharedRuntimeCatalog(pin.key)) return;
-    void fetchSharedRuntimeCatalog({ scopeKey: pin.key, mode: "cached", pin });
-    // Keyed on the pin's key, not the object (CLAUDE.md, remote machines item 3).
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [pin?.key, mainOnCopilot]);
-  const contextChoice = useMemo(() => {
-    if (!mainOnCopilot) return null;
-    const descriptor = resolveModelDescriptorWithRuntimeCatalog(mainModelId, catalogScopeKey);
-    if (!descriptor?.supportedContextTiers?.includes("long_context")) return null;
-    return {
-      standard: formatTokenCount(descriptor.contextWindow),
-      long: formatTokenCount(descriptor.longContextWindow),
-    };
-    // The version: this machine's catalog arrived or changed.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [catalogScopeKey, catalogVersion, mainModelId, mainOnCopilot]);
+  // Copilot's context window for the main model (the row hides itself elsewhere).
   const mainContextTier: AgentChatCopilotContextTier = identity?.modelPreferences?.copilotContextTier
     ?? (runningOnBackup ? null : currentContextTier)
     ?? "default";
@@ -688,24 +662,16 @@ function BrainPane(props: CtoSettingsPageProps & { name: string }) {
               </span>
             }
           />
-          {contextChoice && onContextTierChange ? (
-            <ModernRow
-              title="Context window"
+          {onContextTierChange ? (
+            <CtoContextWindowRow
+              pin={pin}
+              modelId={mainModelId}
+              value={mainContextTier}
               hint={runningOnBackup
                 ? `Applies when ${name} is back on ${modelName(mainModelId)}`
                 : "The long window holds far more and costs more per request"}
-              control={
-                <SettingsSegmented
-                  ariaLabel="Context window"
-                  value={mainContextTier}
-                  disabled={switchingModel}
-                  options={[
-                    { value: "default", label: contextChoice.standard ? `Standard · ${contextChoice.standard}` : "Standard" },
-                    { value: "long_context", label: contextChoice.long ? `Long · ${contextChoice.long}` : "Long" },
-                  ]}
-                  onChange={(tier) => void onContextTierChange(tier)}
-                />
-              }
+              disabled={switchingModel}
+              onChange={(tier) => void onContextTierChange(tier)}
             />
           ) : null}
         </ModernRows>
