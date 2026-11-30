@@ -214,7 +214,6 @@ function NewComputerSizeChip({ machineKey, account, facts }: { machineKey: strin
       macOffer={macOffer}
       os={facts.mac ? "mac" : "linux"}
       onChooseOs={macOffer ? (os) => pickNewComputerSize(machineKey, os === "mac" ? null : facts.chipTier ?? defaultTier) : undefined}
-      defaultTier={defaultTier}
       onChoose={(tier) => pickNewComputerSize(machineKey, tier)}
       hoursLeftMilli={account ? cloudHoursLeftMilli(account) : null}
       words={cloudUnitWords(account)}

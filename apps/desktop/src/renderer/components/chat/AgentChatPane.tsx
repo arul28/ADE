@@ -24045,7 +24045,6 @@ export function AgentChatPane({
                                 <CloudSizeButton
                                   tiers={adeCloud.tiers}
                                   tierId={adeCloud.tierId}
-                                  defaultTier={adeCloud.defaultTier}
                                   onChoose={adeCloud.chooseTier}
                                   disabled={shellLaunchBusy}
                                   hoursLeftMilli={adeCloud.hoursLeftMilli}

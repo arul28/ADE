@@ -48,7 +48,6 @@ import { CLOUD_MAC_NAME, cloudMachineAllows, cloudMacRateText, cloudMacShapeText
 export function CloudSizeButton({
   tiers,
   tierId,
-  defaultTier,
   onChoose,
   disabled = false,
   hoursLeftMilli = null,
@@ -61,8 +60,6 @@ export function CloudSizeButton({
 }: {
   tiers: readonly CloudTier[];
   tierId: CloudTierId;
-  /** The saved size: the menu's last line says new lanes start on it while it is the one shown. */
-  defaultTier: CloudTierId;
   onChoose: (tier: CloudTierId) => void;
   disabled?: boolean;
   /** The account's hours left (plan and earned), for "lasts N h here"; null before the account is read. */
@@ -259,12 +256,11 @@ export function CloudSizeButton({
             })}
           </DropdownMenu.RadioGroup>
           )}
-          {/* Only while the size shown is the saved one: a batch's or a lane's own pick doesn't start new lanes. */}
-          {mac || tierId !== defaultTier ? null : (
+          {mac ? null : (
             <>
               <DropdownMenu.Separator className="my-1 h-px bg-fg/[0.06]" />
               <div className="px-2 py-1.5 text-[10.5px] leading-snug text-muted-fg/60">
-                {words.Noun} count only while the computer is awake. New lanes start on {label}.
+                {words.Noun} count only while the computer is awake.
               </div>
             </>
           )}

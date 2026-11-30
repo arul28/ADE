@@ -189,7 +189,6 @@ function ProjectMachinePickerDialog({
           <CloudSizeButton
             tiers={adeCloud.tiers}
             tierId={adeCloud.tierId}
-            defaultTier={adeCloud.defaultTier}
             onChoose={adeCloud.chooseTier}
             words={adeCloud.words}
             priced={adeCloud.priced}
