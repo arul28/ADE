@@ -2125,11 +2125,19 @@ describe("createPushPublisherService flush", () => {
     publisher.dispose();
   });
 
-  it("publishes nothing on shutdown", async () => {
-    const { publisher, publish } = makeHarness();
+  // The brain exits (and a test removes its machine home) while start()'s relay health check is still out.
+  it("publishes nothing on shutdown, and writes nothing from a relay health answer that lands after it", async () => {
+    const { publisher, publish, relayClient, store } = makeHarness();
+    let answerHealth: (health: { ok: boolean; apnsConfigured: boolean }) => void = () => {};
+    relayClient.health.mockImplementation(() => new Promise((resolve) => { answerHealth = resolve; }));
     await publisher.start();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(relayClient.health).toHaveBeenCalledTimes(1);
     await publisher.shutdown();
+    answerHealth({ ok: true, apnsConfigured: true });
+    await vi.advanceTimersByTimeAsync(0);
     expect(publish).not.toHaveBeenCalled();
+    expect(store.recordRelayContact).not.toHaveBeenCalled();
   });
 
   it("suppresses a muted alert but still syncs the badge", async () => {
