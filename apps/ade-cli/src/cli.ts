@@ -741,7 +741,7 @@ import {
   syncAccountAnalyticsIdentity,
 } from "./services/account/accountAuthService";
 import { getSharedAccountAttestationConfig, getSharedAccountAuthService, getSharedAccountDirectoryBaseUrl, setAccountConfigRootSkip } from "./services/account/sharedAccountAuthService";
-import { finishMachineWipe, postMachineWipeReceipt, runMachineWipe } from "./services/account/machineWipe";
+import { finishMachineWipe, postMachineWipeReceipt, runMachineWipe, systemCommandRunner } from "./services/account/machineWipe";
 import { createRemoteProviderSignIn, type ClaudePassRunner } from "./services/account/remoteProviderSignIn";
 import { startCloudBootLaunch, takeCloudLaunch } from "./services/account/cloudBootLaunch";
 import { createProviderReady } from "./services/account/cloudLaunchSignInWait";
@@ -30981,6 +30981,7 @@ async function runServe(
       adeHome: layout.adeDir,
       platform: process.platform,
       sendReceipt: (receipt) => postMachineWipeReceipt(receipt),
+      run: systemCommandRunner,
       logger: headlessProjectLogger,
     }).catch((error: unknown) => {
       headlessProjectLogger.warn("account.machine_wipe_resume_failed", {
@@ -34796,6 +34797,7 @@ async function runServe(
             signReceipt: wipe.signReceipt,
             signOut: () => brainAccountAuthService.signOut(),
             sendReceipt: (receipt) => postMachineWipeReceipt(receipt),
+            run: systemCommandRunner,
             logger: headlessProjectLogger,
           }, wipe).catch((error: unknown) => {
             headlessProjectLogger.warn("account.machine_wipe_failed", {

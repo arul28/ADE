@@ -96,6 +96,12 @@ async function recordMachineWipe(
     pubkey: string | null;
     requestedBy: string | null;
     nowMs: number;
+    /**
+     * Start a finished wipe over. Only when the computer is back on the roster
+     * (it re-paired): a retry after the row went must keep the finished result,
+     * since the wiped computer holds no key to sign a new receipt with.
+     */
+    restartFinished: boolean;
   },
 ): Promise<MachineWipeStatus | null> {
   await db.batch([
@@ -118,7 +124,7 @@ async function recordMachineWipe(
         requested_by = ?8,
         delivered_at = null,
         confirmed_at = null
-      where machine_wipes.confirmed_at is not null
+      where machine_wipes.confirmed_at is not null and ?9 = 1
     `).bind(
       args.userId,
       args.machineKey,
@@ -128,6 +134,7 @@ async function recordMachineWipe(
       randomNonce(),
       args.nowMs,
       args.requestedBy,
+      args.restartFinished ? 1 : 0,
     ),
     db.prepare("delete from machines where user_id = ? and machine_key = ?").bind(args.userId, args.machineKey),
   ]);
@@ -187,6 +194,7 @@ export async function requestMachineWipe(
     pubkey: existing?.pubkey ?? null,
     requestedBy: from,
     nowMs: Date.now(),
+    restartFinished: existing !== null,
   });
   return status ?? jsonResponse({ error: "wipe was not stored" }, 500);
 }

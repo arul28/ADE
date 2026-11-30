@@ -14,19 +14,23 @@ export type MachineWipeMarker = {
   version: 1;
   wipedAt: number;
   requestedAt: number | null;
-  /** Paths a held file kept (Windows); the next brain start removes them. */
+  /** Home paths a held file kept (Windows); the next brain start removes them. Projects are swept again instead. */
   leftovers: string[];
   /** The receipt still to send, or null once the account took it. */
   receipt: { baseUrl: string; machineKey: string; nonce: string; signature: string } | null;
   /** The desktop app cleared its window data (storage, caches, the in-app browser's sign-ins). */
   desktopCleared: boolean;
-  /** Projects the next brain start sweeps once more, then null. */
+  /** Projects the next brain start sweeps again (all of them once, then those left unfinished); null when none. */
   resweepProjectRoots: string[] | null;
   /**
    * Copied sign-ins whose removal failed (a busy store), retried at each start
    * (`AppliedEntry` from `providerLoginApply.ts`: paths and short hashes, no secrets).
    */
   pendingCarriedSignIns: unknown[];
+  /** The record of copied sign-ins is there and could not be read; it is kept until it can be. */
+  carriedSignInsUnreadable: boolean;
+  /** macOS: DAEX's keychain items are not confirmed gone yet. */
+  keychainPending: boolean;
   /** A folder could not be listed, or the wipe has not run to its end yet. */
   sweepIncomplete: boolean;
 };

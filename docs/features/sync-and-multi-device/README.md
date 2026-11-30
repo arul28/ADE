@@ -643,9 +643,12 @@ decides; the computers only carry it out.
    Windows. The receipt, `POST /account/machines/:key/wipe-receipt` (no
    bearer; Ed25519 over `daex-machine-wipe-receipt-v1\n<key>\n<nonce>`
    against the `pubkey` copied at request time; compare-then-write in one
-   statement; no receipt without a key), goes only once nothing is left: a
-   held file, an unreadable folder or a busy store keeps it in the marker, and
-   each start retries those, sweeps once more, then sends it.
+   statement; no receipt without a key), never goes from the wiping brain:
+   the next start sweeps the projects again with a fresh git answer, retries
+   held home files, a busy or unreadable copied-sign-in record and the
+   keychain, and sends it only once nothing is left. Without a durable marker
+   nothing is deleted. The OS credential deletes run only through a command
+   runner the caller passes (`systemCommandRunner` in production).
 4. The desktop app watches the DAEX home for the marker (`fs.watch`, no
    timer), clears every session's storage, cache and auth cache (the in-app
    browser's sign-ins), records that only when every clear worked, and

@@ -89,6 +89,11 @@ describe("sign out and wipe a computer", () => {
     expect(after.status).toBe(403);
     expect(await after.json()).not.toHaveProperty("wipe");
 
+    // A retry after the row went (an Activity purge failed) keeps the finished
+    // result: the wiped computer holds no key to sign a new receipt with.
+    const retried = await call(request("DELETE", "/account/machines/laptop?wipe=1&from=desk", owner));
+    expect(await retried.json()).toMatchObject({ wipe: { state: "wiped" } });
+
     // The same key back on the roster (a re-pair) and wiped again is a new,
     // unfinished wipe with a new nonce, never "wiped" from the last one.
     expect((await registerAs(await mintFreshAuthToken("user_1"), "laptop", laptop.pubkey, { pairing: true })).status).toBe(200);

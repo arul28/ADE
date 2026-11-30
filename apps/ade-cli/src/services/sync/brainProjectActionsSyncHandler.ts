@@ -2150,6 +2150,14 @@ export function createBrainProjectActionsSyncHandler(
             }
             return;
           }
+          // A pairing dropped while this hello waited (on the account lease) must
+          // not authenticate: the device was signed out and wiped meanwhile.
+          if (auth?.kind === "paired" && !pairingStore.hasPairingRecord(auth.deviceId)) {
+            args.logger.warn("sync_brain.paired_hello_pairing_dropped", { peerDeviceId: auth.deviceId });
+            send(ws, "hello_error", { code: "auth_failed", message: "Pairing revoked." }, envelope.requestId);
+            closeSocketQuietly(ws, 4003, "Pairing revoked");
+            return;
+          }
           peer.authenticated = true;
           if (sealedAdoption) adoptChallengeFailures.clearAfterSuccess({ ip: remoteAddress ?? null });
           peer.adoptChallenge = null;

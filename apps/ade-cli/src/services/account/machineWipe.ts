@@ -86,6 +86,19 @@ export const DAEX_KEYCHAIN_SERVICES = [
   "com.ade.runtime.credentials.v1",
 ] as const;
 
+/** Runs one program and answers its exit status (null when it could not run or timed out). */
+export type MachineWipeCommandRunner = (command: string, args: string[]) => { status: number | null };
+
+/**
+ * The real runner, for production only. The wipe never defaults to it: every
+ * caller passes a runner on purpose, so a test that forgets one fails to
+ * compile instead of reaching this computer's keychain.
+ */
+export const systemCommandRunner: MachineWipeCommandRunner = (command, args) => {
+  const result = spawnSync(command, args, { stdio: "ignore", timeout: 10_000, windowsHide: true });
+  return { status: result.error || result.signal ? null : result.status };
+};
+
 export type MachineWipeDeps = {
   /** This install's DAEX home (`~/.daex`, `~/.daex-alpha`). */
   adeHome: string;
@@ -98,8 +111,8 @@ export type MachineWipeDeps = {
   signOut: () => void;
   /** POST the receipt; true when the server took it. */
   sendReceipt: (receipt: NonNullable<MachineWipeMarker["receipt"]>) => Promise<boolean>;
-  /** Runs a program; tests and Windows parity go through here. */
-  run?: (command: string, args: string[]) => { status: number | null };
+  /** Runs the OS credential deletes (`security` on macOS). Required, never defaulted. */
+  run: MachineWipeCommandRunner;
   logger: { info(event: string, meta?: Record<string, unknown>): void; warn(event: string, meta?: Record<string, unknown>): void };
   now?: () => number;
 };
@@ -109,16 +122,16 @@ export function machineWipeReceiptMessage(machineKey: string, nonce: string): st
   return `daex-machine-wipe-receipt-v1\n${machineKey}\n${nonce}`;
 }
 
-function defaultRun(command: string, args: string[]): { status: number | null } {
-  const result = spawnSync(command, args, { stdio: "ignore", timeout: 10_000, windowsHide: true });
-  return { status: result.error ? null : result.status };
-}
+/** `security` exits 44 (errSecItemNotFound) once a service has no item left. */
+const MACOS_ITEM_NOT_FOUND = 44;
 
 /** What one sweep could not finish. Any of it holds the receipt back. */
 type SweepOutcome = {
-  /** Paths a held file kept (Windows); retried by path. */
+  /** Home paths a held file kept (Windows); retried by path. */
   leftovers: string[];
-  /** A folder could not be listed: the whole sweep runs again next start. */
+  /** Projects to sweep again, with a fresh git answer, never by replaying a path. */
+  dirtyRoots: Set<string>;
+  /** A home folder could not be listed: the sweep runs again next start. */
   unreadable: boolean;
 };
 
@@ -131,7 +144,8 @@ function keySet(names: readonly string[], platform: NodeJS.Platform): Set<string
   return new Set(names.map((name) => nameKey(name, platform)));
 }
 
-function removeEntry(target: string, platform: NodeJS.Platform, out: SweepOutcome): void {
+/** Removes one path; answers false when something is left. */
+function removePath(target: string, platform: NodeJS.Platform): boolean {
   try {
     fs.rmSync(target, {
       recursive: true,
@@ -139,8 +153,9 @@ function removeEntry(target: string, platform: NodeJS.Platform, out: SweepOutcom
       // Windows lets go of a file only when its last handle closes.
       ...(platform === "win32" ? { maxRetries: 20, retryDelay: 250 } : { maxRetries: 2, retryDelay: 100 }),
     });
+    return true;
   } catch {
-    out.leftovers.push(target);
+    return false;
   }
 }
 
@@ -149,25 +164,30 @@ function listDir(dir: string): string[] | null {
   try {
     return fs.readdirSync(dir);
   } catch (error) {
-    return (error as NodeJS.ErrnoException).code === "ENOENT" ? [] : null;
+    const code = (error as NodeJS.ErrnoException).code;
+    return code === "ENOENT" || code === "ENOTDIR" ? [] : null;
   }
 }
 
-function isRealDirectory(target: string): boolean {
+/** "dir", "absent" (missing, a file or a link) or "unreadable" (any other lookup failure). */
+function directoryState(target: string): "dir" | "absent" | "unreadable" {
   try {
-    return fs.lstatSync(target).isDirectory();
-  } catch {
-    return false;
+    return fs.lstatSync(target).isDirectory() ? "dir" : "absent";
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    return code === "ENOENT" || code === "ENOTDIR" ? "absent" : "unreadable";
   }
 }
 
 /**
  * The files git tracks under a project's DAEX folder (paths below it, `/`
  * separated, compared as the file system does), and every folder above them.
- * Null when git cannot say.
+ * Null when git cannot say. On Windows the pathspec ignores case too, so an
+ * index that spells the folder `.ADE` still answers.
  */
 function gitTracked(root: string, adeDirName: string, platform: NodeJS.Platform): { files: Set<string>; dirs: Set<string> } | null {
-  const result = spawnSync("git", ["-C", root, "ls-files", "-z", "--", adeDirName], {
+  const pathspec = platform === "win32" ? `:(icase)${adeDirName}` : adeDirName;
+  const result = spawnSync("git", ["-C", root, "ls-files", "-z", "--", pathspec], {
     encoding: "utf8",
     timeout: 10_000,
     windowsHide: true,
@@ -192,43 +212,48 @@ function gitTracked(root: string, adeDirName: string, platform: NodeJS.Platform)
 /**
  * Removes what git does not track below `dir`, keeping each tracked file and
  * the folders above it: a committed `.ade/transcripts/README.md` keeps that
- * file, never the private chats beside it.
+ * file, never the private chats beside it. Answers false when something
+ * could not be read or removed.
  */
 function sweepUntracked(
   dir: string,
   below: string,
   tracked: { files: Set<string>; dirs: Set<string> },
   platform: NodeJS.Platform,
-  out: SweepOutcome,
-): void {
+): boolean {
   const entries = listDir(dir);
-  if (entries === null) {
-    out.unreadable = true;
-    return;
-  }
+  if (entries === null) return false;
+  let clean = true;
   for (const entry of entries) {
     const key = nameKey(below ? `${below}/${entry}` : entry, platform);
     if (tracked.files.has(key)) continue;
     const target = path.join(dir, entry);
-    if (tracked.dirs.has(key) && isRealDirectory(target)) {
-      sweepUntracked(target, key, tracked, platform, out);
+    if (tracked.dirs.has(key) && directoryState(target) === "dir") {
+      clean = sweepUntracked(target, key, tracked, platform) && clean;
       continue;
     }
-    removeEntry(target, platform, out);
+    clean = removePath(target, platform) && clean;
   }
+  return clean;
 }
 
-/** Deletes DAEX's local files in one project. Never its own files, git data, committed DAEX files or lanes. */
-function wipeProject(root: string, platform: NodeJS.Platform, out: SweepOutcome): void {
+/**
+ * Deletes DAEX's local files in one project. Never its own files, git data,
+ * committed DAEX files or lanes. Answers false when anything was left or
+ * could not be read: the project is swept again later, with a fresh git answer.
+ */
+function wipeProject(root: string, platform: NodeJS.Platform): boolean {
   const kept = keySet(KEPT_PROJECT_ENTRIES, platform);
   const knownLocal = keySet(KNOWN_LOCAL_PROJECT_ENTRIES, platform);
+  let clean = true;
   for (const name of ADE_DIR_NAMES) {
     const adeDir = path.join(root, name);
+    const state = directoryState(adeDir);
     // A link (the renamed folder points at the other name) is followed by the other pass.
-    if (!isRealDirectory(adeDir)) continue;
-    const entries = listDir(adeDir);
+    if (state === "absent") continue;
+    const entries = state === "dir" ? listDir(adeDir) : null;
     if (entries === null) {
-      out.unreadable = true;
+      clean = false;
       continue;
     }
     const tracked = gitTracked(root, name, platform);
@@ -239,24 +264,32 @@ function wipeProject(root: string, platform: NodeJS.Platform, out: SweepOutcome)
       if (!tracked) {
         // Git could not answer (timeout, dubious ownership): take only what
         // DAEX keeps out of git by design, never a file a project may commit.
-        if (knownLocal.has(key) || key.startsWith("ade.db")) removeEntry(target, platform, out);
+        if (knownLocal.has(key) || key.startsWith("ade.db")) clean = removePath(target, platform) && clean;
         continue;
       }
       if (tracked.files.has(key)) continue;
-      if (tracked.dirs.has(key) && isRealDirectory(target)) {
-        sweepUntracked(target, key, tracked, platform, out);
+      if (tracked.dirs.has(key) && directoryState(target) === "dir") {
+        clean = sweepUntracked(target, key, tracked, platform) && clean;
         continue;
       }
-      removeEntry(target, platform, out);
+      clean = removePath(target, platform) && clean;
     }
   }
+  return clean;
 }
 
-/** Deletes DAEX's data in the home and in each project. */
-function sweepDaexData(deps: Pick<MachineWipeDeps, "adeHome" | "platform">, roots: readonly string[]): SweepOutcome {
-  const out: SweepOutcome = { leftovers: [], unreadable: false };
-  for (const root of roots) wipeProject(root, deps.platform, out);
-  const keptHome = keySet(KEPT_HOME_ENTRIES, deps.platform);
+/**
+ * Deletes DAEX's data in the home and in each project. `keepHomeEntries`
+ * names home entries to leave for now (a record the wipe still has to read).
+ */
+function sweepDaexData(
+  deps: Pick<MachineWipeDeps, "adeHome" | "platform">,
+  roots: readonly string[],
+  keepHomeEntries: readonly string[] = [],
+): SweepOutcome {
+  const out: SweepOutcome = { leftovers: [], dirtyRoots: new Set(), unreadable: false };
+  for (const root of roots) if (!wipeProject(root, deps.platform)) out.dirtyRoots.add(root);
+  const keptHome = keySet([...KEPT_HOME_ENTRIES, ...keepHomeEntries], deps.platform);
   const keptRuntime = keySet(KEPT_RUNTIME_ENTRIES, deps.platform);
   const entries = listDir(deps.adeHome);
   if (entries === null) out.unreadable = true;
@@ -268,21 +301,34 @@ function sweepDaexData(deps: Pick<MachineWipeDeps, "adeHome" | "platform">, root
       const inner = listDir(runtimeDir);
       if (inner === null) out.unreadable = true;
       for (const name of inner ?? []) {
-        if (!keptRuntime.has(nameKey(name, deps.platform))) removeEntry(path.join(runtimeDir, name), deps.platform, out);
+        const target = path.join(runtimeDir, name);
+        if (!keptRuntime.has(nameKey(name, deps.platform)) && !removePath(target, deps.platform)) out.leftovers.push(target);
       }
       continue;
     }
-    removeEntry(path.join(deps.adeHome, entry), deps.platform, out);
+    const target = path.join(deps.adeHome, entry);
+    if (!removePath(target, deps.platform)) out.leftovers.push(target);
   }
   return out;
 }
 
 /**
- * Sign-ins DAEX carried here from the account (Codex, Pi, Kimi, Qwen,
- * OpenCode, Antigravity, Copilot): take each away while it is still the file
- * DAEX wrote, as a DAEX sign-out does. A login the person made or changed
- * since stays. Returns the entries whose removal failed (a busy OpenCode
- * store), to retry.
+ * The record of sign-ins DAEX carried here from the account: its entries,
+ * or "unreadable" when the file is there and cannot be read (it is then kept,
+ * and the wipe stays unfinished, until it can be).
+ */
+function readCarriedSignIns(adeHome: string): AppliedEntry[] | "unreadable" {
+  const state = readAppliedState(adeHome);
+  if (state) return Object.values(state.applied);
+  return fs.existsSync(path.join(adeHome, CARRIED_SIGN_INS_DIR, "applied.json")) ? "unreadable" : [];
+}
+const CARRIED_SIGN_INS_DIR = "provider-logins";
+
+/**
+ * Codex, Pi, Kimi, Qwen, OpenCode, Antigravity, Copilot: take each carried
+ * sign-in away while it is still the file DAEX wrote, as a DAEX sign-out does.
+ * A login the person made or changed since stays. Returns the entries whose
+ * removal failed (a busy OpenCode store), to retry.
  */
 async function removeCarriedSignIns(entries: readonly AppliedEntry[]): Promise<AppliedEntry[]> {
   const failed: AppliedEntry[] = [];
@@ -296,6 +342,20 @@ async function removeCarriedSignIns(entries: readonly AppliedEntry[]): Promise<A
   return failed;
 }
 
+/** Deletes DAEX's macOS keychain items; true only once every service reports none left. */
+function clearKeychain(run: MachineWipeCommandRunner): boolean {
+  let complete = true;
+  for (const service of DAEX_KEYCHAIN_SERVICES) {
+    let status: number | null = 0;
+    // One item per call, bounded so a keychain that keeps answering cannot spin.
+    for (let attempt = 0; attempt < 200 && status === 0; attempt += 1) {
+      status = run("security", ["delete-generic-password", "-s", service]).status;
+    }
+    if (status !== MACOS_ITEM_NOT_FOUND) complete = false;
+  }
+  return complete;
+}
+
 function readMarker(adeHome: string): MachineWipeMarker | null {
   try {
     const parsed = JSON.parse(fs.readFileSync(path.join(adeHome, MACHINE_WIPE_MARKER_FILE), "utf8")) as MachineWipeMarker;
@@ -304,13 +364,20 @@ function readMarker(adeHome: string): MachineWipeMarker | null {
       ...parsed,
       leftovers: Array.isArray(parsed.leftovers) ? parsed.leftovers : [],
       pendingCarriedSignIns: Array.isArray(parsed.pendingCarriedSignIns) ? parsed.pendingCarriedSignIns : [],
+      carriedSignInsUnreadable: parsed.carriedSignInsUnreadable === true,
+      keychainPending: parsed.keychainPending === true,
     };
   } catch {
     return null;
   }
 }
 
+/**
+ * Saves the brain's progress. The desktop app writes `desktopCleared` into the
+ * same file on its own; a save never takes that back.
+ */
 function writeMarker(adeHome: string, marker: MachineWipeMarker, logger: MachineWipeDeps["logger"]): boolean {
+  if (readMarker(adeHome)?.desktopCleared) marker.desktopCleared = true;
   try {
     writeTextAtomic(path.join(adeHome, MACHINE_WIPE_MARKER_FILE), `${JSON.stringify(marker, null, 2)}\n`, { mode: 0o600 });
     return true;
@@ -320,39 +387,27 @@ function writeMarker(adeHome: string, marker: MachineWipeMarker, logger: Machine
   }
 }
 
-/** Nothing is left to remove, so the receipt may say "wiped". */
+/** Nothing is left to remove and the final sweep ran, so the receipt may say "wiped". */
 function wipeIsComplete(marker: MachineWipeMarker): boolean {
   return marker.leftovers.length === 0
     && marker.pendingCarriedSignIns.length === 0
-    && !marker.sweepIncomplete;
-}
-
-async function sendReceiptIfComplete(
-  deps: Pick<MachineWipeDeps, "adeHome" | "sendReceipt" | "logger">,
-  marker: MachineWipeMarker,
-  attempts: number,
-): Promise<void> {
-  if (!marker.receipt || !wipeIsComplete(marker)) return;
-  for (let attempt = 0; attempt < attempts; attempt += 1) {
-    if (await deps.sendReceipt(marker.receipt).catch(() => false)) {
-      marker.receipt = null;
-      writeMarker(deps.adeHome, marker, deps.logger);
-      return;
-    }
-  }
+    && !marker.carriedSignInsUnreadable
+    && !marker.keychainPending
+    && !marker.sweepIncomplete
+    && !marker.resweepProjectRoots;
 }
 
 /**
- * Wipe this computer. Never throws: every step is best effort, and the marker
- * (written before anything is deleted) records what is left, so the next
- * start finishes it. The receipt goes only once nothing is left.
+ * Wipe this computer. Never throws. The marker is written before anything is
+ * deleted; without it nothing is deleted, and the next start tries again. The
+ * receipt is never sent here: the next brain start sweeps once more (this
+ * brain's chats can still write while it stops), then sends it.
  */
 export async function runMachineWipe(
   deps: MachineWipeDeps,
   wipe: { baseUrl: string; machineKey: string; nonce: string; requestedAt: number | null },
-): Promise<MachineWipeMarker> {
+): Promise<MachineWipeMarker | null> {
   const now = deps.now ?? Date.now;
-  const run = deps.run ?? defaultRun;
   deps.logger.warn("account.machine_wipe_started", { requestedAt: wipe.requestedAt });
 
   // 1. The receipt, while the identity key still exists.
@@ -371,9 +426,7 @@ export async function runMachineWipe(
   } catch (error) {
     deps.logger.warn("account.machine_wipe_projects_unreadable", { error: error instanceof Error ? error.message : String(error) });
   }
-  const carried = Object.values(readAppliedState(deps.adeHome)?.applied ?? {});
-  // Written before anything is deleted: a brain stopped mid-wipe finishes it
-  // on its next start (`finishMachineWipe`) from this alone.
+  const carried = readCarriedSignIns(deps.adeHome);
   const marker: MachineWipeMarker = {
     version: 1,
     wipedAt: now(),
@@ -381,84 +434,92 @@ export async function runMachineWipe(
     leftovers: [],
     receipt: { baseUrl: wipe.baseUrl, machineKey: wipe.machineKey, nonce: wipe.nonce, signature: signature ?? "" },
     desktopCleared: false,
-    // This brain's chats can still write a line or two while it shuts down;
-    // the next start sweeps the same places once more before anything opens.
     resweepProjectRoots: roots,
-    pendingCarriedSignIns: carried,
+    pendingCarriedSignIns: carried === "unreadable" ? [] : carried,
+    carriedSignInsUnreadable: carried === "unreadable",
+    keychainPending: deps.platform === "darwin",
     sweepIncomplete: true,
   };
-  writeMarker(deps.adeHome, marker, deps.logger);
+  if (!writeMarker(deps.adeHome, marker, deps.logger)) {
+    // Without a durable record a stop mid-wipe could not be finished. Nothing
+    // was signed out or deleted; the next start's heartbeat asks again.
+    deps.logger.warn("account.machine_wipe_aborted", { reason: "marker_unwritable" });
+    return null;
+  }
 
   try {
     deps.signOut();
   } catch (error) {
     deps.logger.warn("account.machine_wipe_sign_out_failed", { error: error instanceof Error ? error.message : String(error) });
   }
-  marker.pendingCarriedSignIns = await removeCarriedSignIns(carried);
+  marker.pendingCarriedSignIns = await removeCarriedSignIns(marker.pendingCarriedSignIns as AppliedEntry[]);
 
-  // 3. DAEX data.
-  const swept = sweepDaexData(deps, roots);
+  // 3. DAEX data. An unreadable record of copied sign-ins stays until it can be read.
+  const swept = sweepDaexData(deps, roots, marker.carriedSignInsUnreadable ? [CARRIED_SIGN_INS_DIR] : []);
   marker.leftovers = swept.leftovers;
   marker.sweepIncomplete = swept.unreadable;
 
-  // 4. Keychain items (macOS). One item per call, bounded.
-  if (deps.platform === "darwin") {
-    for (const service of DAEX_KEYCHAIN_SERVICES) {
-      for (let attempt = 0; attempt < 200; attempt += 1) {
-        if (run("security", ["delete-generic-password", "-s", service]).status !== 0) break;
-      }
-    }
-  }
+  // 4. Keychain items (macOS).
+  if (deps.platform === "darwin") marker.keychainPending = !clearKeychain(deps.run);
   writeMarker(deps.adeHome, marker, deps.logger);
-
-  // 5. Tell the account, only when nothing is left.
-  await sendReceiptIfComplete(deps, marker, 3);
   deps.logger.warn("account.machine_wipe_finished", {
     carriedSignInsPending: marker.pendingCarriedSignIns.length,
     projects: roots.length,
+    dirtyProjects: swept.dirtyRoots.size,
     leftovers: marker.leftovers.length,
     sweepIncomplete: marker.sweepIncomplete,
-    receiptPending: marker.receipt !== null,
+    keychainPending: marker.keychainPending,
   });
   return marker;
 }
 
 /**
  * On a brain start after a wipe: finish what the last one left (a stop
- * mid-wipe, a held file, a busy store, an unreadable folder), sweep once more,
- * and send the receipt once nothing is left. One failed read when this
- * computer was never wiped.
+ * mid-wipe, a held file, a busy store, an unreadable folder or record, the
+ * keychain), sweep the projects once more with a fresh git answer, and send
+ * the receipt once nothing is left. One failed read when this computer was
+ * never wiped.
  */
 export async function finishMachineWipe(
-  deps: Pick<MachineWipeDeps, "adeHome" | "platform" | "sendReceipt" | "logger">,
+  deps: Pick<MachineWipeDeps, "adeHome" | "platform" | "sendReceipt" | "logger" | "run">,
 ): Promise<void> {
   const marker = readMarker(deps.adeHome);
   if (!marker) return;
-  if (!marker.receipt && !marker.resweepProjectRoots && wipeIsComplete(marker)) return;
+  if (!marker.receipt && wipeIsComplete(marker)) return;
+  if (marker.carriedSignInsUnreadable) {
+    const carried = readCarriedSignIns(deps.adeHome);
+    if (carried !== "unreadable") {
+      marker.pendingCarriedSignIns = [...marker.pendingCarriedSignIns, ...carried];
+      marker.carriedSignInsUnreadable = false;
+    }
+  }
   marker.pendingCarriedSignIns = await removeCarriedSignIns(marker.pendingCarriedSignIns as AppliedEntry[]);
-  const leftovers: string[] = [];
-  let unreadable = false;
-  if (marker.resweepProjectRoots) {
-    const swept = sweepDaexData(deps, marker.resweepProjectRoots);
-    leftovers.push(...swept.leftovers);
-    unreadable = swept.unreadable;
-    // Keep the roots while a folder could not be read, so the next start tries again.
-    if (!unreadable) marker.resweepProjectRoots = null;
-  }
-  const retry: SweepOutcome = { leftovers: [], unreadable: false };
+  // Projects are swept again, never by replaying a path the last sweep saved:
+  // what git tracks may have changed since.
+  const swept = sweepDaexData(deps, marker.resweepProjectRoots ?? [], marker.carriedSignInsUnreadable ? [CARRIED_SIGN_INS_DIR] : []);
+  marker.resweepProjectRoots = swept.dirtyRoots.size > 0 ? [...swept.dirtyRoots] : null;
+  const leftovers = [...swept.leftovers];
   for (const target of marker.leftovers) {
-    // Only ever paths the wipe itself chose; still, never outside a DAEX folder.
-    if (!target.split(/[\\/]/).some((part) => part.toLowerCase().startsWith(".daex") || part.toLowerCase().startsWith(".ade"))) continue;
-    removeEntry(target, deps.platform, retry);
+    // Home paths only (projects are swept, not replayed), never outside it.
+    const relative = path.relative(deps.adeHome, target);
+    if (!relative || relative.startsWith("..") || path.isAbsolute(relative)) continue;
+    if (!removePath(target, deps.platform)) leftovers.push(target);
   }
-  marker.leftovers = [...new Set([...leftovers, ...retry.leftovers])];
-  marker.sweepIncomplete = unreadable;
+  marker.leftovers = [...new Set(leftovers)];
+  marker.sweepIncomplete = swept.unreadable;
+  if (marker.keychainPending && deps.platform === "darwin") marker.keychainPending = !clearKeychain(deps.run);
   writeMarker(deps.adeHome, marker, deps.logger);
-  await sendReceiptIfComplete(deps, marker, 1);
+  if (marker.receipt && wipeIsComplete(marker)) {
+    if (await deps.sendReceipt(marker.receipt).catch(() => false)) {
+      marker.receipt = null;
+      writeMarker(deps.adeHome, marker, deps.logger);
+    }
+  }
   deps.logger.info("account.machine_wipe_resumed", {
     leftovers: marker.leftovers.length,
+    dirtyProjects: swept.dirtyRoots.size,
     carriedSignInsPending: marker.pendingCarriedSignIns.length,
-    sweepIncomplete: marker.sweepIncomplete,
+    keychainPending: marker.keychainPending,
     receiptPending: marker.receipt !== null,
   });
 }

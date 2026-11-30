@@ -2608,9 +2608,13 @@ final class AccountService: ObservableObject {
         ).token
       }
     )
-    guard isPairingCommitAuthorized(initialSession.authorization) else {
-      throw AccountDirectoryClient.DirectoryError.unauthorized
-    }
+    // The server took the wipe. If this phone's account changed meanwhile,
+    // that account's lists are not this one's to change; the wipe still stands.
+    guard isPairingCommitAuthorized(initialSession.authorization) else { return }
+    // Fence reads that started before the wipe: one could otherwise land
+    // after it and put the computer back.
+    machinesReadsStarted += 1
+    machinesReadApplied = machinesReadsStarted
     machines.removeAll { $0.machineKey == machine.machineKey }
     // The status row comes from the server's own answer.
     await loadMachines()
