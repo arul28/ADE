@@ -9151,6 +9151,8 @@ describe("ADE Free Models", () => {
   type Call = { url: string; authorization: string | null; body: Row };
   let inference: Call[];
   let adRequests: Row[];
+  /** Gravity's ads API fails (a 5xx) while true. */
+  let adsDown: boolean;
   let upstream: () => Response;
   const setting = (key: string, value: string) => harness.exec("insert or replace into cloud_settings (key, value, updated_at) values (?, ?, ?)", key, value, NOW);
   const chat = (body: Row = {}, headers: Record<string, string> = {}) => harness.send(OWNER, "POST", CHAT, {
@@ -9171,6 +9173,7 @@ describe("ADE Free Models", () => {
   beforeEach(() => {
     inference = [];
     adRequests = [];
+    adsDown = false;
     upstream = streamed;
     const inner = globalThis.fetch;
     vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -9181,6 +9184,7 @@ describe("ADE Free Models", () => {
       }
       if (/trygravity\./.test(url)) {
         adRequests.push(JSON.parse(String(init?.body)) as Row);
+        if (adsDown) return new Response("{}", { status: 503 });
         return new Response(JSON.stringify([{ adText: "Serverless Postgres.", title: "Neon", brandName: "Neon", clickUrl: "https://api.trygravity.ai/track/click?p=1" }]), { status: 200, headers: { "content-type": "application/json" } });
       }
       return inner(input as RequestInfo, init);
@@ -9291,6 +9295,9 @@ describe("ADE Free Models", () => {
     });
     await launch("0b7c2f4e-9a51-4d0e-8c1a-3f6b2d9e7a11", { kind: "automation", ruleId: "rule-1" });
     expect(((await (await chat({}, { "x-ade-chat-id": "chat-new" })).json()) as { error: Row }).error.code).toBe("free_models_not_watched");
+    // A chat named like a launch's stand-in, in any case, is refused: it can never stand in for a launch.
+    expect((await fromPerson("POST", "/cloud/free-models/seen", { chatId: "LAUNCH:0b7c2f4e", device: DEVICE })).status).toBe(400);
+    expect(((await (await chat({}, { "x-ade-chat-id": "chat-new" })).json()) as { error: Row }).error.code).toBe("free_models_not_watched");
     await launch("0b7c2f4e-9a51-4d0e-8c1a-3f6b2d9e7a10");
     // The new computer's first call: the launching person's address goes, once, to that one chat.
     expect((await chat({}, { "x-ade-chat-id": "chat-new" })).status).toBe(200);
@@ -9363,6 +9370,16 @@ describe("ADE Free Models", () => {
     adRequests.length = 0;
     // The owner's report counts each account once a stretch.
     expect(harness.rows("select kind, count from cloud_sponsored_days where user_id = '*' and kind in ('fm_slowed', 'fm_paused') order by kind")).toEqual([{ kind: "fm_paused", count: 1 }, { kind: "fm_slowed", count: 1 }]);
+    // So does a chat these models last served two days ago: its refused call makes it one they serve today.
+    harness.insert("cloud_free_model_chats", { user_id: OWNER, chat_id: "chat-old", first_at: clock - 3 * DAY, last_at: clock - 2 * DAY, requests: 5 });
+    harness.insert("cloud_free_model_viewers", { user_id: OWNER, chat_id: "chat-old", ip: PERSON_IP, ua: "ADE/1", device_type: "desktop", os: "macos", country: "US", seen_at: clock });
+    expect(await code(await chat({}, { "x-ade-chat-id": "chat-old" }))).toBe("free_models_no_cards");
+    const oldRecovery = await fromPerson("POST", "/cloud/sponsored/ad", {
+      instanceId: null, chatId: "chat-old", turnId: "turn-refused-old", device: DEVICE, messages: [{ role: "user", content: "go on" }],
+    }).then((response) => response.json() as Promise<{ ad: Row | null; reason?: string }>);
+    expect([oldRecovery.ad != null, meter()]).toEqual([true, { calls: 0, input_tokens: 0 }]);
+    harness.exec("update cloud_free_model_meters set calls = 400 where user_id = ?", OWNER);
+    adRequests.length = 0;
     // A card asked for under a finished reply in one of these chats starts it over, whatever Gravity answers.
     const card = (turnId: string) => fromPerson("POST", "/cloud/sponsored/ad", {
       instanceId: null, chatId: "chat-2", turnId, device: DEVICE, messages: [{ role: "user", content: "hi" }, { role: "assistant", content: "Hi" }],
@@ -9383,7 +9400,7 @@ describe("ADE Free Models", () => {
     expect(meter()).toMatchObject({ calls: 1 });
   });
 
-  it("the card asked for when the turn's message is sent starts the meter over at the turn's start, once per turn; an ask the rules refuse there starts nothing", async () => {
+  it("the card asked for when the turn's message is sent starts the meter over at the turn's start, once per turn; an ask the rules refuse there, or one Gravity fails, starts nothing", async () => {
     const code = async (response: Response) => ((await response.json()) as { error: Row }).error.code;
     const meter = () => harness.row("select calls, input_tokens from cloud_free_model_meters where user_id = ?", OWNER);
     const ask = (body: Row = {}) => fromPerson("POST", "/cloud/sponsored/ad", {
@@ -9400,6 +9417,12 @@ describe("ADE Free Models", () => {
     expect((await ask({ chatId: "chat-unknown" })).ad).toBeNull();
     expect([meter(), adRequests]).toEqual([paused, []]);
     expect(await code(await chat())).toBe("free_models_no_cards");
+    // Gravity fails the card request: nothing starts over, and the turn's next ask may try again.
+    adsDown = true;
+    expect(await ask()).toEqual({ ad: null, reason: "unavailable" });
+    expect([meter(), adRequests.length]).toEqual([paused, 1]);
+    adsDown = false;
+    adRequests.length = 0;
     // The person sends: the card request goes with the message and the meter starts over before its model call.
     expect((await ask()).ad).toMatchObject({ brand: "Neon" });
     expect(meter()).toEqual({ calls: 0, input_tokens: 0 });
@@ -9887,12 +9910,15 @@ describe("Pricing v3's ad price", () => {
     expect((await card("turn-2", undefined, body)).ad).toMatchObject({ brand: "Neon" });
   });
 
-  it("the card asked for when the turn's message is sent is no proof and delivers no notice: the ask at the reply's end does both, reading the held card with no second request", async () => {
+  it("the card asked for when the turn's message is sent is no proof and delivers no notice: the ask at the reply's end with its text does both, reading the held card with no second request", async () => {
     const { gravity, card, shownAt } = startsOnSetup();
     const proofs = () => harness.rows("select turn_id from cloud_ad_proofs order by turn_id").map((row) => row.turn_id);
     // Gravity's ad requests only: the ones that carry the conversation.
     const asked = () => gravity.filter((row) => row.messages).length;
     const atSend = { phase: "send", messages: [{ role: "user", content: "set up a database" }] };
+    // An ask at the reply's end with no text asks Gravity for nothing: it proves nothing and delivers no notice.
+    expect(await card("key-0", undefined, { messages: [] })).toEqual({ ad: null, reason: "no_fill" });
+    expect([proofs(), shownAt(), asked(), priced()]).toEqual([[], null, 0, { rate: 500, adFull: null }]);
     // The notice is due: the send's ask gets none, proves nothing and marks nothing; Gravity isn't asked.
     expect(await card("key-1", undefined, atSend)).toEqual({ ad: null, reason: "notice" });
     expect([proofs(), shownAt(), asked(), priced()]).toEqual([[], null, 0, { rate: 500, adFull: null }]);
@@ -9908,6 +9934,94 @@ describe("Pricing v3's ad price", () => {
     // Its reply's end: the proof, and the held card with nothing more sent.
     expect((await card("key-2")).ad).toMatchObject({ brand: "Neon" });
     expect([proofs(), asked(), priced()]).toEqual([["key-1", "key-2"], 1, { rate: 0, adFull: 500 }]);
+  });
+
+  // The account's day behind its proofs: Gravity answers no card to every ask; `asked` counts the requests.
+  const proofDaySetup = () => {
+    const inner = globalThis.fetch;
+    const gravity = { asked: 0 };
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input instanceof Request ? input.url : input);
+      if (!/trygravity\./.test(url)) return inner(input as RequestInfo, init);
+      gravity.asked += 1;
+      return new Response("[]", { status: 200, headers: { "content-type": "application/json" } });
+    });
+    seedComputer(harness, { multiplier_milli: 500 });
+    provide(harness);
+    saveChat("chat-1");
+    const card = async (turnId: string, body: Row = {}) => (await fromHome("POST", "/cloud/sponsored/ad", {
+      instanceId: INSTANCE, chatId: "chat-1", turnId, device: { type: "desktop", os: "macos", osVersion: "15.1", ua: "ADE/1.2.133" },
+      messages: [{ role: "user", content: "set up a database" }, { role: "assistant", content: "Use Postgres." }], ...body,
+    })).json() as Promise<{ ad: Row | null; reason?: string }>;
+    const counted = (turnId: string) => harness.rows("select 1 from cloud_ad_proofs where turn_id = ?", turnId).length === 1;
+    return { gravity, card, counted, day: new Date(NOW).toISOString().slice(0, 10) };
+  };
+
+  it("a message's proof needs the day's card requests behind it: 24 ahead of them, a reply's ask the day's limit refused included; at most 1,000 proofs a day", async () => {
+    const { gravity, card, counted, day } = proofDaySetup();
+    // A day's first messages count before any card request: 24 of them. The 25th waits for one.
+    for (let n = 1; n <= 24; n += 1) expect(await sent({ messageId: `m-${n}` })).toEqual({ counted: true });
+    expect(await sent({ messageId: "m-25" })).toEqual({ counted: false, reason: "not_cloud" });
+    // A card request (no card): the reply's proof, and room for one more message.
+    expect(await card("turn-1")).toEqual({ ad: null, reason: "no_fill" });
+    expect([counted("turn-1"), gravity.asked]).toEqual([true, 1]);
+    expect(await sent({ messageId: "m-25" })).toEqual({ counted: true });
+    expect(await sent({ messageId: "m-26" })).toEqual({ counted: false, reason: "not_cloud" });
+    // The day's card requests used up (a busy day): a reply's ask is refused, still proves its reply, and still makes room.
+    harness.exec("update cloud_sponsored_days set count = 120 where day = ? and user_id = ? and kind = 'ad_request'", day, OWNER);
+    expect(await card("turn-2")).toEqual({ ad: null, reason: "limit" });
+    expect([counted("turn-2"), gravity.asked]).toEqual([true, 1]);
+    expect(await sent({ messageId: "m-26" })).toEqual({ counted: true });
+    // 1,000 counted proofs a day at most: the 1,000th counts, the next doesn't.
+    harness.exec("update cloud_sponsored_days set count = 999 where day = ? and user_id = ? and kind = 'proof_counted'", day, OWNER);
+    expect(await card("turn-3")).toEqual({ ad: null, reason: "limit" });
+    expect(await card("turn-4")).toEqual({ ad: null, reason: "limit" });
+    expect([counted("turn-3"), counted("turn-4")]).toEqual([true, false]);
+    // The next UTC day starts over.
+    clock = NOW + DAY;
+    expect(await sent({ messageId: "m-27" })).toEqual({ counted: true });
+    expect((await card("turn-5")).reason).toBe("no_fill");
+    expect(counted("turn-5")).toBe(true);
+  }, 30_000);
+
+  it("with ads off, a DAEX Free Models chat's message proves only as far as that chat kind's own card requests", async () => {
+    const { gravity, card, counted } = proofDaySetup();
+    // A card request in a chat that isn't one, made while ads were on, then ads turned off.
+    expect(await card("turn-ads")).toEqual({ ad: null, reason: "no_fill" });
+    expect(counted("turn-ads")).toBe(true);
+    harness.exec("update cloud_sponsored_consent set consent = 'declined' where user_id = ?", OWNER);
+    Object.assign(harness.env, { GRAVITY_INFERENCE_KEY: "gr_inf_test", GRAVITY_INFERENCE: "all" });
+    setting("gravity_inference", "testers");
+    harness.insert("cloud_sponsored_testers", { user_id: OWNER, added_at: NOW });
+    harness.insert("cloud_free_model_consent", { user_id: OWNER, consent: "granted", email_hash: "f".repeat(64), decided_at: NOW, country: "US", terms_version: 1 });
+    harness.insert("cloud_free_model_chats", { user_id: OWNER, chat_id: "chat-fm", first_at: clock, last_at: clock, requests: 1 });
+    saveChat("chat-fm");
+    // 24 messages ahead of the Free Models chats' card requests (none yet); the other chat's request leaves no more room.
+    for (let n = 1; n <= 24; n += 1) expect(await sent({ chatId: "chat-fm", messageId: `f-${n}` })).toEqual({ counted: true });
+    expect(await sent({ chatId: "chat-fm", messageId: "f-25" })).toEqual({ counted: false, reason: "not_cloud" });
+    // The Free Models chat's own card request: its reply's proof, and room for one more.
+    expect(await card("turn-fm", { chatId: "chat-fm" })).toEqual({ ad: null, reason: "no_fill" });
+    expect([counted("turn-fm"), gravity.asked]).toEqual([true, 2]);
+    expect(await sent({ chatId: "chat-fm", messageId: "f-25" })).toEqual({ counted: true });
+    expect(await sent({ chatId: "chat-fm", messageId: "f-26" })).toEqual({ counted: false, reason: "not_cloud" });
+    expect(priced()).toEqual({ rate: 0, adFull: 500 });
+  }, 30_000);
+
+  it("two asks for one reply in the same millisecond, naming different computers or phones: each target moves only with its own proof", async () => {
+    const { card } = proofDaySetup();
+    harness.insert("cloud_phones", {
+      phone_id: "ses_same", user_id: OWNER, device: "iphone", state: "live", created_at: clock, ready_at: clock, billed_seconds: 0,
+      cost_micros: 0, free: 0, updated_at: clock, credits: 1, credited_milli: 0, rate_milli: 500,
+    });
+    // The phone's ask counts first, just before the computer's lands, at the same moment.
+    landBefore(/insert into cloud_ad_proofs/, async () => {
+      expect((await card("turn-1", { instanceId: null, phoneId: "ses_same" })).reason).toBe("no_fill");
+    });
+    expect((await card("turn-1")).reason).toBe("no_fill");
+    expect(harness.rows("select instance_id, phone_id from cloud_ad_proofs")).toEqual([{ instance_id: null, phone_id: "ses_same" }]);
+    // The computer's window never moved on the phone's proof, and the owner's report counts one proof.
+    expect(priced()).toEqual({ rate: 500, adFull: null });
+    expect(harness.row("select sum(count) as n from cloud_sponsored_days where kind like 'proof:%'").n).toBe(1);
   });
 
   describe("the reply's end after the send's request answered no card", () => {
@@ -9987,13 +10101,13 @@ describe("Pricing v3's ad price", () => {
       expect(requests()).toEqual(freeModel ? { fm_ad: 1, fm_ad_retry: 1 } : { ad_request: 1, ad_retry: 1 });
     });
 
-    it("the second request refused by its own day's count, or met by Gravity down: the send's no card is the turn's, and nothing more is asked", async () => {
-      // Its own count used up: no second request; the first requests' count is untouched.
-      harness.insert("cloud_sponsored_days", { day: new Date(NOW).toISOString().slice(0, 10), user_id: OWNER, kind: "ad_retry", count: 120 });
+    it("the second request refused by its own day's count, met by Gravity down, or never answered: the send's no card is the turn's, and nothing more is asked", async () => {
+      // Its own count (half the first requests' 120) used up: no second request; the first requests' count is untouched.
+      harness.insert("cloud_sponsored_days", { day: new Date(NOW).toISOString().slice(0, 10), user_id: OWNER, kind: "ad_retry", count: 60 });
       fills = [false, true];
       expect((await ask({ phase: "send", messages: atSendText })).reason).toBe("no_fill");
       expect(await ask({ messages: replyText })).toEqual({ ad: null, reason: "no_fill" });
-      expect([gravity.length, requests()]).toEqual([1, { ad_request: 1, ad_retry: 120 }]);
+      expect([gravity.length, requests()]).toEqual([1, { ad_request: 1, ad_retry: 60 }]);
       // Gravity down for the second request: no card is kept, and no third request.
       harness.exec("update cloud_sponsored_days set count = 0 where user_id = ? and kind = 'ad_retry'", OWNER);
       fills = [false, true, true];
@@ -10003,6 +10117,13 @@ describe("Pricing v3's ad price", () => {
       for (const turnId of ["turn-1", "turn-2"]) expect(await ask({ turnId, messages: replyText })).toEqual({ ad: null, reason: "no_fill" });
       expect(gravity).toHaveLength(3);
       expect(proofs()).toEqual(["turn-1", "turn-2"]);
+      // A second request whose Worker stopped before it answered: past the claim's 15 s it is the turn's no card, kept, never asked again.
+      harness.insert("cloud_sponsored_turns", {
+        user_id: OWNER, chat_id: "chat-1", turn_id: "turn-3", ad_json: null, reason: "pending_retry", created_at: clock - STALE_CLAIM_MS - 1_000, format: "below_reply", placement_id: "ade-desktop-below",
+      });
+      fills = [true];
+      for (let look = 0; look < 2; look += 1) expect(await ask({ turnId: "turn-3", messages: replyText })).toEqual({ ad: null, reason: "no_fill" });
+      expect(gravity).toHaveLength(3);
     });
 
     it("one wait per ask, from its start: a request still out is waited for inside the apps' 10 s, and a send's no card that comes late is asked about on the next look", async () => {
@@ -10088,6 +10209,34 @@ describe("Pricing v3's ad price", () => {
       });
       const first = await ask({ messages: replyText });
       expect([first.ad?.brand, second!.ad?.brand, gravity.length]).toEqual(["Neon", "Neon", 1]);
+    });
+
+    // Races that end at the turn's second request: it goes once, with the reply's text, and a third never does.
+    it.each<[string, () => void, Row[][]]>([
+      // Found nothing kept, then lost the turn's first claim to the send's ask, which answered no card.
+      ["the reply's end lost the first claim to the send's ask, which got no card", () => {
+        fills = [false, true];
+        landBefore(/insert into cloud_sponsored_turns/, async () => {
+          expect(await ask({ phase: "send", messages: atSendText })).toEqual({ ad: null, reason: "no_fill" });
+        });
+      }, [atSendText, replyText]],
+      // A first claim 14.5 s old when the ask began, judged stale (past 15 s) while the ask read it.
+      ["a first claim that went stale while the reply's end read it", () => {
+        fills = [true];
+        harness.insert("cloud_sponsored_turns", {
+          user_id: OWNER, chat_id: "chat-1", turn_id: "turn-1", ad_json: null, reason: "pending", created_at: clock - STALE_CLAIM_MS + 500, format: "below_reply", placement_id: "ade-desktop-below",
+        });
+        landBefore(/select ad_json, reason, created_at, placement_id from cloud_sponsored_turns/, async () => {
+          clock += 1_000;
+        });
+      }, [replyText]],
+    ])("%s: the reply's end makes the turn's second request itself", async (_name, arrange, asked) => {
+      arrange();
+      const reply = await ask({ messages: replyText });
+      expect(reply.ad).toMatchObject({ brand: "Neon" });
+      expect(await ask({ messages: replyText })).toEqual(reply);
+      expect(gravity.map((body) => body.messages)).toEqual(asked);
+      expect(proofs()).toEqual(["turn-1"]);
     });
 
     it.each([
