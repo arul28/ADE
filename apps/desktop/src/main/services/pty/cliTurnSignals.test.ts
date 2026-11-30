@@ -8,6 +8,7 @@ import {
   createCliTurnState,
   reduceCliGoal,
   reduceCliTurn,
+  vendorFirstRunPromptOnScreen,
   type CliGoalState,
   type CliTurnState,
 } from "./cliTurnSignals";
@@ -110,5 +111,34 @@ describe("the one line of a Claude prompt or reply that leaves the hook process"
     const summary = claudeHookPayloadSummary(payload);
     expect(JSON.stringify(summary)).not.toContain("SECOND");
     expect(claudeHookSubtitle(summary)).toEqual(expected);
+  });
+});
+
+describe("vendor first-run prompts on a CLI's screen", () => {
+  // No hook or OSC 7501 state reports these, so the screen is the only signal.
+  const claudeDialog = [
+    "╭──────────────────────────────────────────╮",
+    "│ Claude in Chrome extension detected       │",
+    "│ Turn browser tools off for future         │",
+    "│ sessions with /chrome.                    │",
+    "│ Enter to confirm · Esc to keep browser    │",
+    "│ tools off                                 │",
+    "╰──────────────────────────────────────────╯",
+  ].join("\n");
+  const grokConsent = "  Help improve Grok\n  [Opt out]  [Opt in]\n  Read Terms and Privacy Policy";
+  it.each([
+    ["Claude's Chrome extension dialog", "claude", claudeDialog, "Claude is asking"],
+    ["Claude's dialog wrapped mid-phrase", "claude", "Claude in Chrome\nextension detected\nbrowser tools", "Claude is asking"],
+    ["Grok's consent", "grok", grokConsent, "Grok is asking"],
+    ["Grok's consent in another case", "grok", "HELP IMPROVE GROK [OPT OUT] [OPT IN]", "Grok is asking"],
+    ["a reply that only names the dialog", "claude", "The Claude in Chrome extension detected nothing.", null],
+    ["Grok's consent without its choices", "grok", "Thanks for helping improve Grok", null],
+    ["Claude's dialog text in another CLI", "codex", claudeDialog, null],
+    ["Grok's consent in Claude", "claude", grokConsent, null],
+    ["no provider", null, grokConsent, null],
+  ])("%s", (_label, provider, screen, expected) => {
+    const message = vendorFirstRunPromptOnScreen(provider, screen);
+    if (expected == null) expect(message).toBeNull();
+    else expect(message).toMatch(new RegExp(`^${expected}`));
   });
 });

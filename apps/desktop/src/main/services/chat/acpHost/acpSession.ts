@@ -96,6 +96,12 @@ import { acpSessionPool, type AcpPooledConnection, type AcpSessionPool } from ".
 
 /** A turn is bounded by the user, not by a timer. Cancel is the way out. */
 const ACP_PROMPT_NO_TIMEOUT = 0;
+/**
+ * How long after DAEX stops a background task a report turn for it is still
+ * cancelled. Grok reported a killed task about 2 s after the kill (1.0.92,
+ * Windows); the window covers a slow kill without catching a much later turn.
+ */
+const ACP_REPORT_TURN_WINDOW_MS = 60_000;
 
 /** Longest the turn end waits for a post-turn `usage_update` (Kimi). */
 export const ACP_SETTLED_USAGE_WAIT_MS = 250;
@@ -270,6 +276,13 @@ export type AcpSession = {
    */
   cancel(reason: string): Promise<void>;
   /**
+   * DAEX stopped these background tasks. A turn the agent starts on its own to
+   * report one of them (`dialect.backgroundReportTurn`) in the next minute is
+   * cancelled before the model answers its own kill notice. A turn DAEX
+   * prompted is never cancelled. No-op for a dialect without the reader.
+   */
+  dropReportTurnsFor(taskIds: readonly string[]): void;
+  /**
    * Set one session config option, when the dialect supports it. Resolves with
    * the option set the agent reported back, or `[]` when it reported none.
    */
@@ -423,6 +436,60 @@ export async function openAcpSession(args: OpenAcpSessionArgs): Promise<AcpSessi
   };
   const unsubscribers: Array<() => void> = [];
 
+  /** `session/cancel` in the dialect's style. Never throws. */
+  const sendSessionCancel = async (): Promise<void> => {
+    if (dialect.cancelStyle === "notification") {
+      connection.notify(ACP_METHOD.sessionCancel, { sessionId });
+      return;
+    }
+    try {
+      await connection.request(ACP_METHOD.sessionCancel, { sessionId }, { timeoutMs: 10_000 });
+    } catch (error) {
+      // An agent that does not implement the request form still stops when it
+      // sees the notification. Fall back rather than fail the cancel.
+      if (error instanceof AcpRpcError && error.isMethodNotFound) {
+        connection.notify(ACP_METHOD.sessionCancel, { sessionId });
+        return;
+      }
+      args.logger?.warn("agent_chat.acp_cancel_failed", {
+        provider: dialect.providerId,
+        error: getErrorMessage(error),
+      });
+    }
+  };
+
+  /**
+   * Background tasks DAEX stopped, with when (`dropReportTurnsFor`). A turn
+   * the agent starts on its own to report one of them is cancelled at once:
+   * the person stopped it, and the agent has nothing to answer.
+   */
+  const stoppedTaskIds = new Map<string, number>();
+  const cancelReportTurn = (method: string, params: unknown): void => {
+    const reportTurn = dialect.backgroundReportTurn;
+    if (!reportTurn || !stoppedTaskIds.size || closed || suppressUpdates) return;
+    const taskId = reportTurn.read(method, params);
+    if (!taskId) return;
+    const stoppedAt = stoppedTaskIds.get(taskId);
+    if (stoppedAt === undefined) return;
+    stoppedTaskIds.delete(taskId);
+    if (Date.now() - stoppedAt > ACP_REPORT_TURN_WINDOW_MS) return;
+    // DAEX's own prompt is out and not being stopped: the agent's running turn
+    // is the person's, and a cancel would end it. Leave the report alone.
+    if (turnPhase === "prompting" && !cancelRequested) return;
+    args.logger?.info("agent_chat.acp_report_turn_cancelled", { provider: dialect.providerId, taskId });
+    void sendSessionCancel();
+  };
+  if (dialect.backgroundReportTurn) {
+    for (const method of dialect.backgroundReportTurn.methods) {
+      if (method === ACP_METHOD.sessionUpdate) continue;
+      unsubscribers.push(connection.onNotification(method, (params) => {
+        const target = params && typeof params === "object" ? (params as { sessionId?: unknown }).sessionId : null;
+        if (typeof target === "string" && target !== sessionId) return;
+        cancelReportTurn(method, params);
+      }));
+    }
+  }
+
   const publish = (events: AgentChatEvent[]): void => {
     if (events.length) callbacks.onEvents(events);
   };
@@ -521,6 +588,9 @@ export async function openAcpSession(args: OpenAcpSessionArgs): Promise<AcpSessi
     connection.onSessionUpdate((notification) => {
       if (suppressUpdates) return;
       if (sessionId && notification.sessionId && notification.sessionId !== sessionId) return;
+      if (stoppedTaskIds.size && dialect.backgroundReportTurn?.methods.includes(ACP_METHOD.sessionUpdate)) {
+        cancelReportTurn(ACP_METHOD.sessionUpdate, notification.update);
+      }
       const update = dialect.normalizeSessionUpdate
         ? dialect.normalizeSessionUpdate(notification.update)
         : notification.update;
@@ -955,24 +1025,16 @@ export async function openAcpSession(args: OpenAcpSessionArgs): Promise<AcpSessi
       }
       if (turnPhase !== "prompting") return;
       cancelRequested = true;
-      if (dialect.cancelStyle === "notification") {
-        connection.notify(ACP_METHOD.sessionCancel, { sessionId });
-        return;
+      await sendSessionCancel();
+    },
+
+    dropReportTurnsFor: (taskIds: readonly string[]) => {
+      if (!dialect.backgroundReportTurn || closed) return;
+      const now = Date.now();
+      for (const [taskId, stoppedAt] of stoppedTaskIds) {
+        if (now - stoppedAt > ACP_REPORT_TURN_WINDOW_MS) stoppedTaskIds.delete(taskId);
       }
-      try {
-        await connection.request(ACP_METHOD.sessionCancel, { sessionId }, { timeoutMs: 10_000 });
-      } catch (error) {
-        // An agent that does not implement the request form still stops when it
-        // sees the notification. Fall back rather than fail the cancel.
-        if (error instanceof AcpRpcError && error.isMethodNotFound) {
-          connection.notify(ACP_METHOD.sessionCancel, { sessionId });
-          return;
-        }
-        args.logger?.warn("agent_chat.acp_cancel_failed", {
-          provider: dialect.providerId,
-          error: getErrorMessage(error),
-        });
-      }
+      for (const taskId of taskIds) if (taskId) stoppedTaskIds.set(taskId, now);
     },
 
     setConfigOption: async ({ configId, value }) => {

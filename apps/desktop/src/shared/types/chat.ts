@@ -3238,6 +3238,13 @@ export type SpawnLineageSessionFields = {
    * wake the launcher, or change permissions. Absent when unknown or parented.
    */
   launchedBySessionId?: string;
+  /**
+   * An agent started this chat as a separate top-level chat (`--no-parent`):
+   * it records no launcher (`launchedBySessionId`), so nothing links it to the
+   * agent's chat, but it keeps the permission rules of a chat an agent
+   * started (no Codex full-access promotion on a cloud computer).
+   */
+  agentLaunched?: boolean;
   spawnKind?: AgentChatSpawnKind;
   /** Original machine/session/lane address, retained across later moves. */
   crossMachineOrigin?: AgentChatCrossMachineHandoffOrigin | null;
@@ -4873,6 +4880,12 @@ export type AgentChatCreateArgs = PersonalAttachmentRootsField & {
   // Spawn lineage — set when one chat spawns another.
   orchestrationParentSessionId?: string;
   spawnKind?: AgentChatSpawnKind;
+  /**
+   * `--no-parent`: the calling agent asked for a separate top-level chat, so
+   * its chat is not recorded as the launcher. Only removes a link; the link
+   * itself still comes only from the RPC-stamped `runtimeActor`.
+   */
+  noParent?: boolean;
   /**
    * MCP servers injected by the caller for this chat only. Merged with (never
    * replacing) the ADE-managed servers a session already receives — the CTO

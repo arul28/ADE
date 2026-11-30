@@ -69,7 +69,7 @@ import {
 // Imported from here by the Windows lock-retry regression test.
 export { removeWorktreeDirectoryWithRecovery };
 import { gitLongPathArgs } from "../git/gitLongPaths";
-import { removeCursorMcpPlugin } from "../mcp/cursorMcpPluginDir";
+import { removeCopilotGuidance, removeCursorMcpPlugin } from "../mcp/cursorMcpPluginDir";
 import { forgetLaneMcpFiles } from "../mcp/laneMcpConfigFile";
 import { removeTreeOffProcess } from "../shared/removeTreeOffProcess";
 import { detectConflictKind } from "../git/gitConflictState";
@@ -180,6 +180,7 @@ import type {
 import { legacyLaneEmojiIcon, legacyLaneIconEmoji, normalizeLaneEmoji } from "../../../shared/laneEmoji";
 import { resolveAdeLayout } from "../../../shared/adeLayout";
 import { readLaneChatRecords, recordChatsDeletedWithLane } from "../chat/deletedChats";
+import { retireCursorSdkWorkspace } from "../chat/cursorSdkPool";
 import { requireNormalizedUuid } from "../../../shared/uuid";
 import {
   classifyMissingLaneBranchDriftKind,
@@ -5969,6 +5970,8 @@ export function createLaneService({
       broadcastDeleteEvent(progress);
     };
 
+    let endCursorWorkspaceRetire: ((outcome: "deleted" | "kept") => void) | null = null;
+    let laneDeleted = false;
     try {
       if (deleteBranch && row.branch_ref) {
         branchesBeingDeleted.set(laneId, branchNameForDelete(row.branch_ref, remoteName.trim() || "origin"));
@@ -6011,6 +6014,19 @@ export function createLaneService({
         });
       } catch (error) {
         logger.warn("lane.delete.chat_records_read_failed", { laneId, error: error instanceof Error ? error.message : String(error) });
+      }
+
+      // No Cursor SDK worker may run in the folder or start in it again: a
+      // title or summary job one second after the delete rebuilt
+      // `<lane>/.ade/cache/cursor-sdk/…/state/index.db` and kept its worker
+      // alive. Pi, Droid and Copilot workers end with their chats (the pools
+      // dispose on the last release); only Cursor keeps warm workers.
+      if (hasWorktree && row.worktree_path) {
+        try {
+          endCursorWorkspaceRetire = await retireCursorSdkWorkspace(row.worktree_path);
+        } catch (error) {
+          logger.warn("lane.delete.cursor_workers_stop_failed", { laneId, error: error instanceof Error ? error.message : String(error) });
+        }
       }
 
       await runStep("stop_chats", async () => {
@@ -6524,6 +6540,9 @@ export function createLaneService({
       try {
         for (const { id } of db.all<{ id: string }>("select id from terminal_sessions where lane_id = ?", [laneId])) {
           removeCursorMcpPlugin(id);
+          // A lane's CLIs are not offered in Recently deleted, so their
+          // Copilot guidance has nothing left to resume.
+          removeCopilotGuidance(id);
         }
       } catch (error) {
         logger.warn("lane.delete.cursor_plugin_cleanup_failed", { laneId, error: error instanceof Error ? error.message : String(error) });
@@ -6603,6 +6622,7 @@ export function createLaneService({
       } catch (error) {
         logger.warn("lane.delete.on_deleted_failed", { laneId, error: error instanceof Error ? error.message : String(error) });
       }
+      laneDeleted = true;
       finishDeleteOperation("succeeded", {
         overallStatus: progress.overallStatus,
         ...(progress.savedWork ? { savedWorkId: progress.savedWork.id, savedUncommitted: progress.savedWork.uncommitted } : {}),
@@ -6634,6 +6654,8 @@ export function createLaneService({
       branchesBeingDeleted.delete(laneId);
       deleteGitWrite.end();
       storageLock.release();
+      // A deleted folder keeps refusing workers while it stays gone.
+      endCursorWorkspaceRetire?.(laneDeleted ? "deleted" : "kept");
     }
   };
 

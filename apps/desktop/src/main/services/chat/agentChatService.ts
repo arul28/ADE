@@ -2901,6 +2901,8 @@ type PersistedChatState = {
   orchestrationParentSessionId?: string;
   /** See SpawnLineageSessionFields.launchedBySessionId. */
   launchedBySessionId?: string;
+  /** See SpawnLineageSessionFields.agentLaunched. */
+  agentLaunched?: boolean;
   spawnKind?: AgentChatSession["spawnKind"];
   crossMachineOrigin?: AgentChatCrossMachineHandoffOrigin | null;
   crossMachineArrival?: AgentChatCrossMachineArrival | null;
@@ -4087,6 +4089,13 @@ const ACP_UNADVERTISED_SLASH_NOTE = "The user's message below starts with \"/\",
 
 /** How long a leading-slash OpenCode turn waits for the server's command list. */
 const OPENCODE_COMMAND_LIST_TIMEOUT_MS = 1_500;
+/**
+ * OpenCode commands DAEX's own controls send (Set goal, Compact). Never sent
+ * as text: a send waits for the server to list one, then refuses.
+ */
+const OPENCODE_RELIED_COMMANDS: ReadonlySet<string> = new Set(["goal", "compact"]);
+/** How long a send waits for a fresh OpenCode server to list a relied-on command. */
+const OPENCODE_RELIED_COMMAND_WAIT_MS = 10_000;
 
 const LOG_TEXT_MAX_CHARS = 300;
 
@@ -11596,12 +11605,12 @@ function codexGetsCloudFullAccess(
   session: Pick<
     AgentChatSession,
     | "provider" | "codexSandbox" | "codexConfigSource" | "permissionMode" | "sideChatParentSessionId"
-    | "permissionPolicy" | "launchedBySessionId" | "orchestrationParentSessionId" | "recoveredFromSessionId"
+    | "permissionPolicy" | "launchedBySessionId" | "agentLaunched" | "orchestrationParentSessionId" | "recoveredFromSessionId"
   >,
 ): boolean {
   if (session.provider !== "codex" || !isAdeCloudComputer()) return false;
   if (session.sideChatParentSessionId || session.permissionPolicy) return false;
-  if (session.launchedBySessionId || session.orchestrationParentSessionId || session.recoveredFromSessionId) return false;
+  if (session.launchedBySessionId || session.agentLaunched || session.orchestrationParentSessionId || session.recoveredFromSessionId) return false;
   if (resolveSessionCodexConfigSource(session) === "config-toml") return true;
   return resolveSessionCodexSandbox(session, "workspace-write") !== "read-only";
 }
@@ -11686,6 +11695,7 @@ function toHarnessPermissionMode(
 const SPAWN_LINEAGE_FIELD_NAMES = [
   "orchestrationParentSessionId",
   "launchedBySessionId",
+  "agentLaunched",
   "spawnKind",
   "crossMachineOrigin",
   "crossMachineArrival",
@@ -11711,6 +11721,7 @@ function hydrateSpawnLineageFields(
   if (typeof parentId === "string" && parentId.trim().length) out.orchestrationParentSessionId = parentId.trim();
   const launchedBy = record.launchedBySessionId;
   if (typeof launchedBy === "string" && launchedBy.trim().length) out.launchedBySessionId = launchedBy.trim();
+  if (record.agentLaunched === true) out.agentLaunched = true;
   const spawnKind = record.spawnKind;
   if (typeof spawnKind === "string" && VALID_AGENT_CHAT_SPAWN_KINDS.has(spawnKind)) {
     out.spawnKind = spawnKind as "subagent" | "peer";
@@ -40416,6 +40427,9 @@ export function createAgentChatService(args: {
           sessionId: runtime.session.sessionId,
           trackedTaskIds: [...(runtime.runningBackgroundTaskIds ?? [])],
           request: (method, params) => runtime.session.connection.request(method, params, { timeoutMs: 10_000 }),
+          // The agent reports each stopped task in a turn of its own; DAEX
+          // cancels that turn (Grok's auto-wake, Qwen's notification drain).
+          stopping: (taskIds) => runtime.session.dropReportTurnsFor(taskIds),
         }),
         (result) => result.stopped.length > 0,
       );
@@ -43298,12 +43312,25 @@ export function createAgentChatService(args: {
     }
   };
 
+  /** How many `command.updated` events each OpenCode runtime saw. */
+  const openCodeCommandListVersions = new WeakMap<OpenCodeRuntime, number>();
+  /** Callers waiting for the next `command.updated` (`ensureOpenCodeCommand`). */
+  const openCodeCommandListWaiters = new WeakMap<OpenCodeRuntime, Set<() => void>>();
+
   const handleOpenCodeEvent = (
     managed: ManagedChatSession,
     runtime: OpenCodeRuntime,
     event: OpenCodeEvent,
   ): void => {
     if (managed.runtime !== runtime) return;
+    // OpenCode loads plugin commands (2.4's `/goal`) after the server is up and
+    // says so with a bare `command.updated`; a waiting send re-reads the list.
+    if (event.type === "command.updated") {
+      openCodeCommandListVersions.set(runtime, (openCodeCommandListVersions.get(runtime) ?? 0) + 1);
+      const waiters = openCodeCommandListWaiters.get(runtime);
+      if (waiters) for (const wake of [...waiters]) wake();
+      return;
+    }
     const parentId = runtime.handle.sessionId;
     // Server-wide shell events carry only the shell id; this runtime's own
     // background shells are the ones it tracks.
@@ -43550,6 +43577,50 @@ export function createAgentChatService(args: {
     return runtime.commandNames;
   };
 
+  /**
+   * The command list, once it names `/name`, for a command DAEX relies on
+   * (`OPENCODE_RELIED_COMMANDS`). A fresh server lists its plugin commands a
+   * few seconds after it starts (2.4's `/goal` came ~2.5 s after the first
+   * send), so a list without the name is read again on each
+   * `command.updated`, up to `OPENCODE_RELIED_COMMAND_WAIT_MS`. False: the
+   * server still does not list it, and the caller refuses rather than send
+   * the command as text.
+   */
+  const ensureOpenCodeCommand = async (
+    managed: ManagedChatSession,
+    runtime: OpenCodeRuntime,
+    name: string,
+  ): Promise<boolean> => {
+    const key = slashCommandKey(`/${name.replace(/^\//, "")}`);
+    const deadline = Date.now() + OPENCODE_RELIED_COMMAND_WAIT_MS;
+    for (;;) {
+      const seen = openCodeCommandListVersions.get(runtime) ?? 0;
+      if ((await listOpenCodeCommandNames(managed, runtime))?.has(key)) return true;
+      const left = deadline - Date.now();
+      if (left <= 0 || managed.runtime !== runtime) return false;
+      // An update that landed during the read: read again at once.
+      if ((openCodeCommandListVersions.get(runtime) ?? 0) !== seen) continue;
+      await new Promise<void>((resolve) => {
+        let waiters = openCodeCommandListWaiters.get(runtime);
+        if (!waiters) openCodeCommandListWaiters.set(runtime, waiters = new Set());
+        const wake = () => {
+          clearTimeout(timer);
+          waiters!.delete(wake);
+          resolve();
+        };
+        // At the deadline the list is read once more, event or not.
+        const timer = setTimeout(wake, left);
+        timer.unref?.();
+        waiters.add(wake);
+      });
+    }
+  };
+
+  /** Refused instead of sent as text when the server never lists the command. */
+  const openCodeCommandMissingMessage = (name: string): string => name === "goal"
+    ? "OpenCode has not loaded its /goal command (OpenCode 2.4's goal plugin), so the goal was not sent. Try again in a moment."
+    : `OpenCode has not loaded its /${name} command, so it was not sent. Try again in a moment.`;
+
   const runTurn = async (
     managed: ManagedChatSession,
     args: {
@@ -43698,7 +43769,17 @@ export function createAgentChatService(args: {
       // Only a command OpenCode lists goes to its command endpoint. ADE's own
       // commands and skills go as their expansion; anything else
       // (`/nonexistent hello`, a path) is the user's text.
-      const commandNames = slash ? await listOpenCodeCommandNames(managed, runtime) : null;
+      let commandNames = slash ? await listOpenCodeCommandNames(managed, runtime) : null;
+      // A command DAEX's controls rely on (Set goal, Compact) that a fresh
+      // server has not listed yet: wait for its plugins, and refuse rather
+      // than send it to the model as text.
+      const reliedName = slash ? slashCommandKey(slash[1]!) : "";
+      if (slash && OPENCODE_RELIED_COMMANDS.has(reliedName) && !commandNames?.has(slashCommandKey(`/${slash[1]!}`))) {
+        if (!(await ensureOpenCodeCommand(managed, runtime, reliedName))) {
+          throw new Error(openCodeCommandMissingMessage(reliedName));
+        }
+        commandNames = runtime.commandNames;
+      }
       if (slash && commandNames?.has(slashCommandKey(`/${slash[1]!}`))) {
         // OpenCode 2.4's goal plugin runs `/goal pause`, `/goal clear` and a
         // bare `/goal` inside the command and starts no execution (a set or a
@@ -45393,6 +45474,11 @@ export function createAgentChatService(args: {
         );
         if (!found) return refuse(stop.lookup.notFound);
       }
+      // The agent reports the stopped task in a turn of its own (Grok's
+      // auto-wake, Qwen's notification drain); DAEX cancels that turn. Noted
+      // before the call, since the report can beat the call's answer.
+      const agentTaskId = typeof found?.taskId === "string" ? found.taskId : null;
+      runtime.session.dropReportTurnsFor(agentTaskId ? [taskId, agentTaskId] : [taskId]);
       const request = () => runtime.session.connection.request(
         stop.method,
         stop.params({ sessionId: acpSessionId, subagentId: taskId, found }),
@@ -55634,6 +55720,8 @@ export function createAgentChatService(args: {
      * launch by the actor.
      */
     launchedBySessionId?: string | null;
+    /** An agent's `--no-parent` launch; see `SpawnLineageSessionFields.agentLaunched`. Set only by `createSession`. */
+    agentLaunched?: boolean;
     /**
      * Set only by `prewarmDraft`: resolve the chat exactly as a create would,
      * hand the unsaved session to this callback, and stop. No row, transcript
@@ -55787,6 +55875,7 @@ export function createAgentChatService(args: {
     runtimeActor,
     rememberLaunchDefaults: rememberAsLaunchDefaults,
     launchedBySessionId: requestedLaunchedBySessionId,
+    agentLaunched: requestedAgentLaunched,
     draftWarmSink,
   }: AgentChatCreateInternalArgs,
   /** Wall-clock ms at each step, for `agent_chat.create_timing`. */
@@ -55821,6 +55910,7 @@ export function createAgentChatService(args: {
     // Passive lineage: the launching agent chat, recorded only when there is no
     // orchestration parent to carry the relation (the parent already does).
     const launchedBySessionId = normalizedParentSessionId ? null : requestedLaunchedBySessionId?.trim() || null;
+    const agentLaunched = !normalizedParentSessionId && !launchedBySessionId && requestedAgentLaunched === true;
     if (rawSpawnKind != null && rawSpawnKind !== "subagent" && rawSpawnKind !== "peer") {
       throw new Error("spawnKind must be 'subagent' or 'peer'.");
     }
@@ -56340,6 +56430,7 @@ export function createAgentChatService(args: {
         ...(effectivePermissionMode ? { permissionMode: effectivePermissionMode } : {}),
         ...(callerPermissionPolicy ? { permissionPolicy: callerPermissionPolicy } : {}),
         ...(launchedBySessionId ? { launchedBySessionId } : {}),
+        ...(agentLaunched ? { agentLaunched } : {}),
         ...(normalizedParentSessionId ? { orchestrationParentSessionId: normalizedParentSessionId } : {}),
         ...(recoveredFromSessionId?.trim() ? { recoveredFromSessionId: recoveredFromSessionId.trim() } : {}),
       });
@@ -56529,6 +56620,7 @@ export function createAgentChatService(args: {
           orchestrationParentSessionId: requestedOrchestrationParentSessionId,
           spawnKind: requestedSpawnKind,
           launchedBySessionId: launchedBySessionId ?? undefined,
+          agentLaunched: agentLaunched || undefined,
         }, null),
       },
       transcriptPath,
@@ -56733,25 +56825,31 @@ export function createAgentChatService(args: {
     // from the RPC-stamped runtime actor, never from the payload.
     const {
       launchedBySessionId: _callerSentLaunchedBy,
+      agentLaunched: _callerSentAgentLaunched,
+      noParent: requestedNoParent,
       ...publicArgs
-    } = args as AgentChatCreateArgs & { launchedBySessionId?: unknown };
+    } = args as AgentChatCreateArgs & { launchedBySessionId?: unknown; agentLaunched?: unknown };
     const actor = publicArgs.runtimeActor;
     // A snapshot is written into the account's preset list, which is the
     // user's to change: an agent's create runs on the list as it stands.
     if (actor?.kind === "agent") delete publicArgs.presetSnapshot;
     // A recovery continues an earlier chat; it is not a launch by the actor.
-    const launchedBySessionId = !publicArgs.orchestrationParentSessionId?.trim()
+    const agentLaunch = !publicArgs.orchestrationParentSessionId?.trim()
       && !publicArgs.recoveredFromSessionId?.trim()
-      && actor?.kind === "agent"
-      ? actor.chatSessionId?.trim() || null
-      : null;
+      && actor?.kind === "agent";
+    // `--no-parent` asks for a separate top-level chat: no launcher is recorded
+    // (no "launched by" link, no child count on the agent's chat), but the
+    // chat still keeps the rules of one an agent started (`agentLaunched`).
+    const noParent = requestedNoParent === true;
+    const launchedBySessionId = agentLaunch && !noParent && actor?.kind === "agent" ? actor.chatSessionId?.trim() || null : null;
+    const agentLaunched = agentLaunch && noParent;
     const receivedAtMs = Date.now();
     const requestedId = publicArgs.sessionId?.trim() ?? "";
     // Read before the create adopts it. The Work prompt box now names the id
     // of every new chat, so a named id alone no longer means a warm draft.
     const warmDraft = Boolean(requestedId && draftWarmups.has(requestedId));
     const steps: Record<string, number> = {};
-    const created = await createSessionInternal({ ...publicArgs, launchedBySessionId }, steps);
+    const created = await createSessionInternal({ ...publicArgs, launchedBySessionId, ...(agentLaunched ? { agentLaunched } : {}) }, steps);
     // Send timing for a new chat (Enter to first word): when the create came
     // in and how long it took, next to `agent_chat.send_timing`. Each step is
     // ms after `receivedAtMs`.
@@ -71925,7 +72023,11 @@ export function createAgentChatService(args: {
         // server). Refresh first, or `prepareSendMessage` expands a same-named
         // ADE skill over the native command.
         if (isProviderSlashCommandInput(trimmed)) {
-          await listOpenCodeCommandNames(managed, runtime);
+          // A command DAEX's controls rely on (`/goal`, `/compact`) may still
+          // be loading on a fresh server: wait for it, as a turn does.
+          const name = slashCommandKey(/^\/(\S+)/.exec(trimmed)?.[1] ?? "");
+          if (OPENCODE_RELIED_COMMANDS.has(name)) await ensureOpenCodeCommand(managed, runtime, name);
+          else await listOpenCodeCommandNames(managed, runtime);
         }
         // OpenCode's "steer" delivery lands at the next step of the running
         // execution, so it counts as inline.
@@ -89456,9 +89558,8 @@ export function createAgentChatService(args: {
       // prompt waits in OpenCode's inbox behind the running work.
       const runtime = managed.runtime?.kind === "opencode" ? managed.runtime : null;
       if (!runtime) throw new Error("OpenCode is not running for this chat.");
-      const commandNames = await listOpenCodeCommandNames(managed, runtime);
-      if (!commandNames?.has(slashCommandKey("/goal"))) {
-        throw new Error("This OpenCode server has no /goal command (OpenCode 2.4's goal plugin).");
+      if (!(await ensureOpenCodeCommand(managed, runtime, "goal"))) {
+        throw new Error(openCodeCommandMissingMessage("goal"));
       }
       await runtime.handle.client.session.command({
         sessionID: runtime.handle.sessionId,

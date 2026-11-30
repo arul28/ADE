@@ -9,7 +9,7 @@ import { fileURLToPath } from "node:url";
 import type { Logger } from "../logging/logger";
 import { buildAdeRuntimeSocketEnv } from "../../../shared/adeCliGuidance";
 import { buildPackagedRuntimeNodeModulePaths } from "../runtime/packagedNodePath";
-import { pathKey } from "../shared/pathCompare";
+import { isPathInside, pathKey } from "../shared/pathCompare";
 import { CURSOR_SDK_PRECOMPACT_ENV } from "./cursorSdkHooks";
 import { CURSOR_SDK_KILL_ESCALATION_MS, CURSOR_SDK_ONESHOT_POLICY } from "./cursorSdkPolicy";
 import { providerTaskCursorHome } from "../mcp/providerTaskMcpOff";
@@ -124,9 +124,13 @@ type CursorSdkPoolEntry = {
   agentSkillDirs: string[];
   /** Exact ADE runtime socket allowed for this worker's activity reports. */
   activityRuntimeSocketPath: string | null;
+  /** The lane folder the worker works in (`retireCursorSdkWorkspace`). */
+  workspacePath: string;
 };
 
 const pools = new Map<string, CursorSdkPoolEntry>();
+/** Deleted lane folders, by path key: no worker starts in or under them (`retireCursorSdkWorkspace`). */
+const retiredWorkspaceRoots = new Map<string, { deleting: boolean }>();
 const pendingInits = new Map<string, Promise<CursorSdkPooled>>();
 /** Poisoned/released workers still shutting down, keyed by pool key. */
 const departingWorkers = new Map<string, Promise<void>>();
@@ -670,6 +674,12 @@ async function createCursorSdkConnection(args: Parameters<typeof acquireCursorSd
     stateKey: args.stateKey,
     userHomeDir: args.userHomeDir,
   });
+  // Never make a deleted lane folder come back: the state directory below is
+  // created with `recursive`, so a worker for a deleted lane rebuilt its
+  // `.ade` tree.
+  if (cursorSdkWorkspaceRetired(args.workspacePath, paths.cacheRoot)) {
+    throw new Error(CURSOR_SDK_RETIRED_WORKSPACE_ERROR);
+  }
   fs.mkdirSync(paths.stateRoot, { recursive: true });
   ensurePrivateSocketPath(paths.socketPath);
 
@@ -1078,8 +1088,73 @@ async function createCursorSdkConnection(args: Parameters<typeof acquireCursorSd
     idleTimer: null,
     agentSkillDirs: [...(args.agentSkillDirs ?? [])],
     activityRuntimeSocketPath: args.activityRuntimeSocketPath?.trim() || null,
+    workspacePath: args.workspacePath,
   });
+  // The lane's delete began while this worker started: it goes with the lane.
+  if (cursorSdkWorkspaceRetired(args.workspacePath, paths.cacheRoot)) {
+    const entry = pools.get(args.poolKey);
+    if (entry) disposeCursorSdkPoolEntry(args.poolKey, entry);
+    throw new Error(CURSOR_SDK_RETIRED_WORKSPACE_ERROR);
+  }
   return pooled;
+}
+
+const CURSOR_SDK_RETIRED_WORKSPACE_ERROR = "This lane's folder is gone or being deleted, so no Cursor worker starts in it.";
+
+/**
+ * True while the lane folder holding `workspacePath` or `cacheRoot` is being
+ * deleted, and after its delete for as long as the folder stays gone (a
+ * restored lane's folder starts workers again).
+ */
+function cursorSdkWorkspaceRetired(workspacePath: string, cacheRoot: string): boolean {
+  for (const [root, state] of retiredWorkspaceRoots) {
+    if (!isPathInside(workspacePath, root) && !isPathInside(cacheRoot, root)) continue;
+    if (state.deleting || !fs.existsSync(root)) return true;
+  }
+  return false;
+}
+
+/**
+ * A lane folder is being deleted: stop every worker that works in it or keeps
+ * its state under it (a chat's, and the warm one-shot worker a title or
+ * summary left behind, whose `state/index.db` lives in the lane's
+ * `.ade/cache/cursor-sdk`), and refuse to start one there until the returned
+ * release runs. A worker that started a second after the folder went
+ * recreated `<lane>/.ade/cache/cursor-sdk/<hash>/state/index.db` and stayed
+ * alive. Waits for the workers to exit, capped by the replace wait, so their
+ * open database handles do not hold the folder on Windows.
+ *
+ * The returned call ends the delete: `deleted` keeps refusing while the folder
+ * stays gone (a title or summary job can fire seconds later), `kept` (the
+ * delete failed) lifts the refusal.
+ */
+export async function retireCursorSdkWorkspace(root: string): Promise<(outcome: "deleted" | "kept") => void> {
+  const key = pathKey(path.resolve(root));
+  const state = { deleting: true };
+  retiredWorkspaceRoots.set(key, state);
+  const departing: Promise<void>[] = [];
+  for (const [poolKey, entry] of [...pools.entries()]) {
+    if (!isPathInside(entry.workspacePath, key) && !isPathInside(entry.cacheRoot, key)) continue;
+    disposeCursorSdkPoolEntry(poolKey, entry);
+    const exit = departingWorkers.get(poolKey);
+    if (exit) departing.push(exit);
+  }
+  if (departing.length) {
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    await Promise.race([
+      Promise.allSettled(departing),
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, CURSOR_SDK_REPLACE_WAIT_MS);
+        timer.unref();
+      }),
+    ]);
+    if (timer) clearTimeout(timer);
+  }
+  return (outcome) => {
+    if (retiredWorkspaceRoots.get(key) !== state) return;
+    if (outcome === "kept") retiredWorkspaceRoots.delete(key);
+    else state.deleting = false;
+  };
 }
 
 // Cleanup runs as soon as the connection is released, but `dispose()` only

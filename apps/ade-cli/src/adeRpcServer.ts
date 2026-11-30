@@ -612,6 +612,8 @@ const TOOL_SPECS: ToolSpec[] = [
         chatSessionId: { type: "string" },
         orchestrationParentSessionId: { type: "string", minLength: 1 },
         spawnKind: { type: "string", enum: ["subagent", "peer"] },
+        // `--no-parent`: record no launching chat for this CLI either.
+        noParent: { type: "boolean" },
         // Which of this machine's provider accounts the session signs in as.
         // Claude and Codex only; omit it to use the provider's default account.
         instanceId: { type: "string", minLength: 1 },
@@ -8116,8 +8118,11 @@ async function runTool(args: {
       : requestedDevinPermissionMode;
     // A parentless CLI launched by a bound agent records who launched it. This
     // is a passive fact: it does not nest the session or wake the launcher.
-    // The CTO is not an agent launcher, so it records nothing here.
+    // The CTO is not an agent launcher, so it records nothing here. Nor does
+    // `--no-parent` (`noParent`), which asks for a CLI nothing links to the
+    // agent's chat; it only removes the record, never adds one.
     const launchedBySessionId = !orchestrationParentSessionId
+      && toolArgs.noParent !== true
       && isCliProvider(provider)
       && callerActor?.kind === "agent"
       ? callerActor.chatSessionId

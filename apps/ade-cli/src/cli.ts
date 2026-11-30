@@ -9181,8 +9181,13 @@ function buildNewChatPlan(args: string[], defaultMode: "chat" | "cli"): CliPlan 
   // Consume the flags in both modes so they never leak into the generic arg
   // bag. Both chat and CLI modes record the same spawn lineage fields; CLI
   // sessions keep chatSessionId free for true attached-terminal ownership.
+  // Read before the lineage read, which consumes `--no-parent`: the runtime
+  // then records no launcher either (`noParent`), so nothing links the new
+  // chat to the one that ran this.
+  const noParent = findFlagName(args, ["--no-parent"]) !== null;
   const lineage = readAgentSpawnLineage(args, { allowSpawnType: provider !== "shell" });
   const { base: lineageArgs, launchOptions } = spawnLineageLaunchArgs(lineage, launchOpts);
+  if (noParent && provider !== "shell") lineageArgs.noParent = true;
   const launchArgs = mode === "chat"
     ? collectLaunchArgs(args, {
         provider,
@@ -13249,7 +13254,8 @@ function buildChatPlan(args: string[]): CliPlan {
     const attachmentFlags = linearIssue ? readLinearAttachmentFlags(args) : {};
     // Checked before the lineage read, which consumes `--no-parent`. An agent
     // that opts out of lineage gets one hint on stderr (stdout may be JSON).
-    if (findFlagName(args, ["--no-parent"]) !== null && process.env.ADE_CHAT_SESSION_ID?.trim()) {
+    const noParent = findFlagName(args, ["--no-parent"]) !== null;
+    if (noParent && process.env.ADE_CHAT_SESSION_ID?.trim()) {
       process.stderr.write(
         "note: --no-parent starts a separate chat that will not report back to you. Drop --no-parent for a subagent.\n",
       );
@@ -13268,6 +13274,9 @@ function buildChatPlan(args: string[]): CliPlan {
     const { instanceId, presetId, credentialId } = selected;
     const provider = requireChatProvider(selected.provider);
     const { base: lineageArgs, launchOptions } = spawnLineageLaunchArgs(lineage, launchOpts);
+    // The runtime then records no launcher either: nothing links the new chat
+    // to the one that ran this.
+    if (noParent) lineageArgs.noParent = true;
     const explicitLane = readLaneId(args);
     // Only `--machine cloud` takes these: the same id again follows that
     // launch, and the new lane (and its computer) gets the name.

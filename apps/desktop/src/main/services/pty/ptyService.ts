@@ -272,6 +272,8 @@ import {
   claudeHookSubtitle,
   buildCodexReplyHookConfigArgs,
   codexHookReplyIsStale,
+  hasVendorFirstRunPrompts,
+  vendorFirstRunPromptOnScreen,
   codexHookTrustPreimage,
   codexReplyHookCommand,
   parseInlineClaudeSettings,
@@ -871,6 +873,29 @@ function cliSessionHasFirstPromptTitle(session: {
   return Boolean(session.endedAt) && !isCliPlaceholderTitle(session.title, session.toolType ?? null);
 }
 
+/**
+ * Text that opens with an absolute path (`C:\…`, `\\server\…`, `/usr/…`).
+ * Windows puts the program's path in a console's window title
+ * (`C:\…\opencode.exe`, `C:\WINDOWS\system32\cmd.exe - opencode`), and a
+ * reopened OpenCode TUI's row took it as its name. No chat is named that.
+ */
+function startsWithAbsolutePath(text: string): boolean {
+  return /^["'`]?(?:[A-Za-z]:[\\/]|\\\\[^\\\s]|\/[^/\s]+\/)/u.test(text.trim());
+}
+
+/**
+ * A line that is only a program's absolute path, maybe quoted and followed by
+ * flags: a launch command typed into the terminal's shell, not the person's
+ * first prompt.
+ */
+function isProgramLaunchLine(raw: string): boolean {
+  const text = raw.trim();
+  const quoted = /^"([^"]+)"(.*)$/u.exec(text) ?? /^'([^']+)'(.*)$/u.exec(text);
+  const program = quoted ? quoted[1]! : text.split(/\s+/u)[0] ?? "";
+  const rest = quoted ? quoted[2]! : text.slice(program.length);
+  return startsWithAbsolutePath(program) && (!rest.trim() || /^\s+-/u.test(rest));
+}
+
 function normalizePtySessionTitle(title: unknown): string {
   const trimmed = typeof title === "string" ? title.trim() : "";
   return trimmed.length ? trimmed : "Terminal";
@@ -886,6 +911,7 @@ function sanitizeGeneratedCliTitle(raw: string): string {
     .slice(0, 80)
     .trim();
   if (!title.length) return "";
+  if (startsWithAbsolutePath(title)) return "";
   if (isProviderSlashCommandInput(title)) return "";
   if (title.startsWith("/")) {
     title = title.slice(1).trim();
@@ -1027,6 +1053,10 @@ type PtyEntry = {
   cliDeviceSignInShown?: boolean;
   /** When that screen was last looked for, so a spinner's frames do not each read the screen. */
   cliDeviceSignInCheckedAt?: number;
+  /** A vendor's first-run question is up (`trackVendorFirstRunPrompt`): the row waits on the person. */
+  vendorPromptShown?: boolean;
+  /** When that question was last looked for. */
+  vendorPromptCheckedAt?: number;
   disposed: boolean;
   /** How this process itself exited, even when closeEntry kept the prior row's end state. */
   processExitCode: number | null;
@@ -3819,6 +3849,57 @@ export function createPtyService({
     return true;
   };
 
+  /**
+   * Keeps the Work row on Needs you while a vendor's first-run question is on
+   * screen (`vendorFirstRunPromptOnScreen`: Claude's Chrome extension dialog,
+   * Grok's "Help improve Grok" consent), which no hook or OSC 7501 state
+   * reports, and lets it go when the screen moves on. DAEX never answers
+   * them. Looked for only until the launch's first turn (they come before
+   * it), at most once a second, and never during a turn.
+   */
+  const trackVendorFirstRunPrompt = (entry: PtyEntry): boolean => {
+    if (!entry.tracked || entry.disposed || !entry.cliTurn) return false;
+    const provider = providerFromTool(entry.toolTypeHint);
+    if (!hasVendorFirstRunPrompts(provider)) return false;
+    if (entry.cliTurnSeenThisLaunch === true && entry.vendorPromptShown !== true) return false;
+    if (cliTurnInProgress(entry)) return false;
+    const now = Date.now();
+    if (entry.vendorPromptCheckedAt != null && now - entry.vendorPromptCheckedAt < CLI_DEVICE_SIGN_IN_CHECK_MS) {
+      return entry.vendorPromptShown === true;
+    }
+    entry.vendorPromptCheckedAt = now;
+    const screen = entry.terminalSnapshot
+      ? visibleRowsFromTerminal(entry.terminalSnapshot.terminal).map((row) => stripAnsi(row.text)).join("\n")
+      : cliStatusScreenTextFromOutputTail(readRecentOutputTail(entry));
+    const message = vendorFirstRunPromptOnScreen(provider, screen);
+    const shown = message != null;
+    if (shown === (entry.vendorPromptShown === true)) return shown;
+    entry.vendorPromptShown = shown;
+    if (!message) {
+      resolveCliTurnAttention(entry);
+      // Answered: back at the prompt. The output that follows reads as usual
+      // (a reported state for an exact CLI, the output guess otherwise).
+      if (runtimeStates.get(entry.sessionId)?.state === "waiting-input") setRuntimeState(entry.sessionId, "idle");
+      return false;
+    }
+    const session = sessionService.get(entry.sessionId);
+    if (session?.status === "running" && !session.attentionRequestedAt) {
+      const raised = onSessionAttentionRequested
+        ? onSessionAttentionRequested({ sessionId: entry.sessionId, message, source: "cli_prompt" })
+        : sessionService.requestAttention(entry.sessionId, message, "cli_prompt");
+      if (raised) {
+        entry.attentionRequested = true;
+        entry.cliPromptAttentionRaised = true;
+      }
+    }
+    // The row only: no turn signal, since a question before the first prompt
+    // is no turn (the row must still read Ready once it is answered).
+    clearIdleTimer(entry.sessionId);
+    setRuntimeState(entry.sessionId, "waiting-input");
+    emitRuntimeSignalThrottled(entry, "waiting-input");
+    return true;
+  };
+
   /** Antigravity's first-run wizard (Google's terms) is on screen: the person's to finish. */
   const antigravityFirstRunVisible = (entry: PtyEntry, provider: TerminalResumeProvider): boolean => {
     if (provider !== "antigravity") return false;
@@ -4453,6 +4534,9 @@ export function createPtyService({
       const seed = sanitizeTrackedCliPromptSeed(segment);
       if (seed.length < CLI_USER_TITLE_SEED_MIN_LEN) continue;
       if (isProviderSlashCommandInput(seed)) continue;
+      // A launch line typed into the shell (a reopen on Windows) is no prompt:
+      // the lock waits for the person's own first line.
+      if (isProgramLaunchLine(seed)) continue;
 
       entry.cliUserTitleCommitted = true;
       if (entry.aiTitleTimer) {
@@ -8473,6 +8557,43 @@ export function createPtyService({
    * whose store layout is known. Qwen also pre-assigns one; its store is not
    * read here, so it resumes as before.
    */
+  /** Grok's folders for session `id` (`<home>/sessions/<cwd>/<id>/`), across every home it can run under. */
+  const grokSessionDirs = (id: string, launchEnv: Record<string, string> | undefined): string[] => {
+    const homes = [grokConfigHome(), ...adeHarnessConfigHomes("grok").map((home) => home.dir)];
+    const own = launchEnv?.GROK_HOME?.trim();
+    if (own) homes.push(own);
+    return homes.flatMap((home) => {
+      const sessionsDir = path.join(home, "sessions");
+      let buckets: string[];
+      try {
+        buckets = fs.readdirSync(sessionsDir);
+      } catch {
+        return [];
+      }
+      return buckets.map((bucket) => path.join(sessionsDir, bucket, id)).filter((dir) => fs.existsSync(dir));
+    });
+  };
+
+  /**
+   * A Grok session that exists but never took a prompt. Grok writes the
+   * folder when the TUI opens (`chat_history.jsonl` then holds only the system
+   * prompt and its skills reminder), so `--resume` works, but the row must
+   * read Ready, not Done. Every prompted session on disk (1.0.92) had
+   * `updates.jsonl`, and most `rewind_points.jsonl`; no unprompted one had
+   * either. Any doubt reads as prompted.
+   */
+  const grokSessionNeverPrompted = (targetId: string | null, launchEnv: Record<string, string> | undefined): boolean => {
+    const id = targetId?.trim() ?? "";
+    if (!id || !/^[A-Za-z0-9_-]+$/.test(id)) return false;
+    try {
+      const dirs = grokSessionDirs(id, launchEnv);
+      return dirs.length > 0 && dirs.every((dir) =>
+        !fs.existsSync(path.join(dir, "updates.jsonl")) && !fs.existsSync(path.join(dir, "rewind_points.jsonl")));
+    } catch {
+      return false;
+    }
+  };
+
   const cliConversationNeverWritten = (
     provider: TerminalResumeProvider,
     targetId: string | null,
@@ -8488,21 +8609,7 @@ export function createPtyService({
         if (own) homes.push(own);
         return homes.every((home) => resolveClaudeSdkTranscriptPath(id, cwd, home) === null);
       }
-      if (provider === "grok") {
-        const homes = [grokConfigHome(), ...adeHarnessConfigHomes("grok").map((home) => home.dir)];
-        const own = launchEnv?.GROK_HOME?.trim();
-        if (own) homes.push(own);
-        return homes.every((home) => {
-          const sessionsDir = path.join(home, "sessions");
-          let buckets: string[];
-          try {
-            buckets = fs.readdirSync(sessionsDir);
-          } catch {
-            return true;
-          }
-          return buckets.every((bucket) => !fs.existsSync(path.join(sessionsDir, bucket, id)));
-        });
-      }
+      if (provider === "grok") return grokSessionDirs(id, launchEnv).length === 0;
       if (provider === "copilot") {
         const homes = [copilotConfigHome()];
         const own = launchEnv?.COPILOT_HOME?.trim();
@@ -8561,12 +8668,16 @@ export function createPtyService({
       withProviderInstanceEnv({ startupCommand: "", args: [] } as TrackedCliLaunchCommand, resumeInstance),
       resumePreset,
     ).env;
-    const neverPrompted = metadata != null
+    const neverWritten = metadata != null
       && (provider === "claude" || provider === "grok" || provider === "copilot")
       && cliConversationNeverWritten(provider, metadata.targetId, resolveSessionRunCwd(session), launchHomeEnv);
+    // A Grok session whose folder exists with no prompt in it resumes as
+    // before; only its row's label changes (Ready, not Done).
+    const neverPrompted = neverWritten
+      || (metadata != null && provider === "grok" && grokSessionNeverPrompted(metadata.targetId, launchHomeEnv));
     // Copilot's `--resume=<id>` reopens a session with no turn; the other two
     // fail, so they start the conversation under the same id instead.
-    const freshSession = neverPrompted && provider !== "copilot";
+    const freshSession = neverWritten && provider !== "copilot";
     if (neverPrompted) {
       logger.info("pty.resume_never_prompted", { sessionId: session.id, provider, freshSession });
     }
@@ -10723,6 +10834,10 @@ export function createPtyService({
           logger.warn("pty.cli_turn_hooks_overdue", { sessionId });
         }
         const exactTurn = entry.cliTurn && isExactCliTurnSource(entry.cliTurn.source) ? entry.cliTurn : null;
+        // A vendor's first-run question on screen (Claude's Chrome dialog,
+        // Grok's consent) that no hook or OSC state reports: Needs you. Its
+        // redraws are not work.
+        const vendorPromptShown = trackVendorFirstRunPrompt(entry);
         if (exactTurn) {
           runtimeStateFromOsc133Chunk(data, "running", (marker) => {
             if (marker === "A") entry.shellPromptVisible = true;
@@ -10743,7 +10858,7 @@ export function createPtyService({
           : null;
         // The CLI's own device sign-in is up: its spinner is not work.
         const deviceSignInShown = !exactTurn && trackCliDeviceSignIn(entry);
-        if (!exactTurn && !deviceSignInShown) {
+        if (!exactTurn && !deviceSignInShown && !vendorPromptShown) {
           const markerState = runtimeStateFromOsc133Chunk(data, prevState, (marker) => {
             if (marker === "A") entry.shellPromptVisible = true;
             else if (marker === "B" || marker === "C") entry.shellPromptVisible = false;
@@ -13452,7 +13567,22 @@ export function createPtyService({
         if (providerFromTool(entry.toolTypeHint) !== "codex") return true;
         const subtitle = claudeHookSubtitle(args.payload);
         if (subtitle?.kind === "reply" && !codexHookReplyIsStale(args.payload, entry.cliTurn)) {
+          const before = entry.lastPreviewWritten;
           setAgentCliSubtitle(entry, subtitle.line);
+          // OSC 7501 announced Done before this hook ran, and the line's write
+          // alone tells no one: the row showed it only at its next refresh,
+          // 10–20 s later. One change per turn, so the row reads it now.
+          // The runtime signal's preview waits 1.2 s after the Done signal it
+          // follows, and then for the next output; this one goes at once.
+          if (entry.lastPreviewWritten !== before) {
+            try {
+              sessionService.notifyChanged(entry.sessionId);
+            } catch (error) {
+              logger.warn("pty.codex_reply_notify_failed", { sessionId: entry.sessionId, error: String(error) });
+            }
+            entry.lastRuntimeSignalAt = 0;
+            emitRuntimeSignalThrottled(entry, computeRuntimeState(entry.sessionId, "running"));
+          }
         }
         return true;
       }

@@ -649,7 +649,15 @@ export type AcpStopAllBackground = (args: {
   sessionId: AcpSessionId;
   trackedTaskIds: readonly string[];
   request: (method: string, params: Record<string, unknown>) => Promise<unknown>;
+  /** Called with the agent's own task ids before their stop calls go out. */
+  stopping?: (taskIds: readonly string[]) => void;
 }) => Promise<{ stopped: string[]; failed: Array<{ taskId: string; reason: string }> }>;
+
+/** See `AcpDialect.backgroundReportTurn`. */
+export type AcpBackgroundReportTurn = {
+  readonly methods: readonly string[];
+  readonly read: (method: string, params: unknown) => string | null;
+};
 
 /**
  * Subagent rows read from the agent's own tool calls, for an agent that runs
@@ -886,6 +894,19 @@ export type AcpDialectBase = {
    * off. The profile's `stop.background` row states the same decision.
    */
   readonly stopAllBackground?: AcpStopAllBackground;
+
+  /**
+   * How the agent announces a turn it starts on its own to report that a
+   * background task ended (Grok's auto-wake, Qwen's notification drain). Both
+   * also start one for a task the user stopped, and the model then answers
+   * its own kill notice. DAEX cancels such a turn when it reports a task DAEX
+   * just stopped (`AcpSession.dropReportTurnsFor`), and never any other turn.
+   * `methods` are the notifications to read (`session/update` reads the
+   * update payload); `read` returns the task id the turn reports, or null.
+   * Absent: the agent never starts a turn of its own for a stopped task, or
+   * DAEX cannot tell it apart.
+   */
+  readonly backgroundReportTurn?: AcpBackgroundReportTurn;
 
   /** A fresh `AcpSubagentTracker` for each session, when subagents ride the agent's tool calls or their `_meta`. */
   readonly subagentTracker?: () => AcpSubagentTracker;

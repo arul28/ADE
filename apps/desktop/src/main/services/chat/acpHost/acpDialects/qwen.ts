@@ -69,6 +69,7 @@ import {
   capability,
   capabilityAbsent,
   defineAcpDialect,
+  type AcpBackgroundReportTurn,
   type AcpGoalControl,
   type AcpGoalStatus,
   type AcpRewind,
@@ -310,7 +311,7 @@ const QWEN_BACKGROUND_TASK_KINDS = new Set(["agent", "shell", "monitor"]);
  * background work a Stop ends, so they are left alone. A task that finished
  * meanwhile (`not_running`, `not_found`) counts as stopped.
  */
-export const qwenStopAllBackground: AcpStopAllBackground = async ({ sessionId, request }) => {
+export const qwenStopAllBackground: AcpStopAllBackground = async ({ sessionId, request, stopping }) => {
   const tasks = asRecord(await request("qwen/status/session/tasks", { sessionId }))?.tasks;
   const live = (Array.isArray(tasks) ? tasks : []).flatMap((entry) => {
     const task = asRecord(entry);
@@ -319,6 +320,7 @@ export const qwenStopAllBackground: AcpStopAllBackground = async ({ sessionId, r
     if (!id || !kind || !QWEN_BACKGROUND_TASK_KINDS.has(kind)) return [];
     return task?.status === "running" || (kind === "agent" && task?.status === "paused") ? [{ id, kind }] : [];
   });
+  stopping?.(live.map(({ id }) => id));
   const stopped: string[] = [];
   const failed: Array<{ taskId: string; reason: string }> = [];
   await Promise.all(live.map(async ({ id, kind }) => {
@@ -332,6 +334,28 @@ export const qwenStopAllBackground: AcpStopAllBackground = async ({ sessionId, r
     }
   }));
   return { stopped, failed };
+};
+
+/**
+ * Qwen's turn of its own for a finished background task. Read from 0.28.7's
+ * bundle (not captured live): `task/cancel` settles a shell or agent task as
+ * `cancelled`, which queues its `<task-notification>`; an idle session then
+ * drains the queue into a "background notification" turn, which first sends
+ * `session/update` `agent_message_chunk` with `_meta.source:
+ * "background_notification"` and `_meta.backgroundTask.taskId`. The same
+ * chunk with that source also marks a result folded into a prompt DAEX sent,
+ * which the session never cancels. Qwen's `session/cancel` aborts a
+ * notification turn and holds the rest of the queue until the next prompt.
+ */
+export const qwenBackgroundReportTurn: AcpBackgroundReportTurn = {
+  methods: ["session/update"],
+  read: (_method, params) => {
+    const update = asRecord(params);
+    if (update?.sessionUpdate !== "agent_message_chunk") return null;
+    const meta = asRecord(update._meta);
+    if (meta?.source !== "background_notification") return null;
+    return toOptionalString(asRecord(meta.backgroundTask)?.taskId) ?? null;
+  },
 };
 
 /** Extension notification Qwen sends after the session's model changes. */
@@ -419,6 +443,7 @@ export const qwenDialect = defineAcpDialect({
   subagentTracker: createQwenSubagentTracker,
   subagentStop: qwenSubagentStop,
   stopAllBackground: qwenStopAllBackground,
+  backgroundReportTurn: qwenBackgroundReportTurn,
   // `agent_trace` finds the row's agent, `agents` its JSONL (`qwenSubagentTranscript.ts`).
   subagentTranscript: qwenSubagentTranscript,
   // The skill-defaults path is a pool key for the same reason the config home

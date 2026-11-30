@@ -83,6 +83,7 @@ import {
   capability,
   capabilityAbsent,
   defineAcpDialect,
+  type AcpBackgroundReportTurn,
   type AcpExtensionNotificationReader,
   type AcpRewind,
   type AcpStopAllBackground,
@@ -200,7 +201,8 @@ export const grokBackgroundTaskStop: AcpSubagentStop = {
  * before this runtime started is not reached. A task that already exited or is
  * unknown has nothing left running, so it counts as stopped.
  */
-export const grokStopAllBackground: AcpStopAllBackground = async ({ sessionId, trackedTaskIds, request }) => {
+export const grokStopAllBackground: AcpStopAllBackground = async ({ sessionId, trackedTaskIds, request, stopping }) => {
+  stopping?.(trackedTaskIds);
   const stopped: string[] = [];
   const failed: Array<{ taskId: string; reason: string }> = [];
   await Promise.all(trackedTaskIds.map(async (taskId) => {
@@ -217,6 +219,31 @@ export const grokStopAllBackground: AcpStopAllBackground = async ({ sessionId, t
     }
   }));
   return { stopped, failed };
+};
+
+/**
+ * Grok's turn of its own for a finished background task (auto-wake, on by
+ * default; `GROK_AUTO_WAKE` / `features.auto_wake` turns off every wake, so
+ * DAEX leaves it on). Captured on 1.0.92 over stdio (2026-11-30): a
+ * `_x.ai/task/kill` on an idle session is followed about 2 s later by
+ * `_x.ai/queue/changed { runningPromptId: "task-completed-<taskId>",
+ * runningKind: "prompt", runningText: "<system-reminder> Background task …
+ * killed by the user — do not restart it." }`, then `task_completed
+ * { will_wake: true, task_snapshot.explicitly_killed: true }`, and the model
+ * answers. The kill takes no parameter that spares the wake (unknown fields
+ * are ignored). A `session/cancel` sent on that `queue/changed` ended the turn
+ * before any model output (`turn_completed { stop_reason: "cancelled",
+ * elapsed_ms: 0 }`).
+ */
+const GROK_REPORT_PROMPT_PREFIX = "task-completed-";
+export const grokBackgroundReportTurn: AcpBackgroundReportTurn = {
+  methods: ["_x.ai/queue/changed", "x.ai/queue/changed"],
+  read: (_method, params) => {
+    const running = grokString(grokRecord(params)?.runningPromptId);
+    return running?.startsWith(GROK_REPORT_PROMPT_PREFIX)
+      ? running.slice(GROK_REPORT_PROMPT_PREFIX.length) || null
+      : null;
+  },
 };
 
 /** A Grok rewind time: RFC 3339 text or epoch seconds/milliseconds. */
@@ -398,6 +425,7 @@ export const grokDialect = defineAcpDialect({
   },
   backgroundTaskStop: grokBackgroundTaskStop,
   stopAllBackground: grokStopAllBackground,
+  backgroundReportTurn: grokBackgroundReportTurn,
   rewind: grokRewind,
   // DAEX's bundled skills as a plugin for this session only. Grok 1.0.92's
   // plugin guide: "`_meta.pluginDirs` (`session/new`, and `session/load` on
