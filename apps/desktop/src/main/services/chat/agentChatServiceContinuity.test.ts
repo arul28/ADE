@@ -1266,7 +1266,8 @@ describe("explicit provider-thread continuity recovery", () => {
         ...(superseded ? { supersededBySessionId: "older-recovered-chat" } : {}),
       },
     });
-    const { service } = createService();
+    const events: AgentChatEventEnvelope[] = [];
+    const { service } = createService({ onEvent: (event: AgentChatEventEnvelope) => events.push(event) });
     const sessionCount = mockState.sessions.size;
 
     if (via === "the next message") {
@@ -1284,7 +1285,38 @@ describe("explicit provider-thread continuity recovery", () => {
     }
     expect(readPersistedChatState(session.id).continuityRecovery).toBeUndefined();
     expect(mockState.sessions.size).toBe(sessionCount);
+    // The old thread's card is settled in the transcript, so a reopened chat
+    // draws it resolved rather than the failure (or the "(recovered)" link).
+    const lastNotice = events.filter((entry) => entry.event.type === "system_notice"
+      && typeof entry.event.detail === "object"
+      && entry.event.detail?.kind === "continuity_recovery").at(-1)?.event;
+    expect(lastNotice).toMatchObject({ detail: { state: "reconstructed", originalThreadId: "thread-1" } });
+    expect((lastNotice as { detail?: { supersededBySessionId?: string } } | undefined)?.detail?.supersededBySessionId).toBeUndefined();
     service.forceDisposeAll();
+  });
+
+  it("a Stop during a writer-lock wait starts no turn and leaves the thread out of recovery", async () => {
+    const session = await createPersistedCodexThread();
+    mockState.codexResponseOverrides.set("thread/resume", { error: { code: -32000, message: "thread thread-1 already has an active writer" } });
+    const { service } = createService();
+
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const sent = service.sendMessage({ sessionId: session.id, text: "Then stop." }, { awaitDispatch: true });
+      const settled = expect(sent).rejects.toThrow("Stopped while Codex was still releasing");
+      await vi.waitFor(() => expect(mockState.codexRequestPayloads.some((payload) => payload.method === "thread/resume")).toBe(true));
+      // The lock clears just as the user stops: the next resume would succeed.
+      mockState.codexResponseOverrides.delete("thread/resume");
+      await service.interrupt({ sessionId: session.id });
+      await vi.advanceTimersByTimeAsync(30_000);
+      await settled;
+    } finally {
+      vi.useRealTimers();
+    }
+
+    expect(mockState.codexRequestPayloads.some((payload) => payload.method === "turn/start")).toBe(false);
+    expect(readPersistedChatState(session.id).continuityRecovery).toBeUndefined();
+    expect(readPersistedChatState(session.id).threadId).toBe("thread-1");
   });
 
   it.each([

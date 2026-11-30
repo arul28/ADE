@@ -6888,19 +6888,46 @@ function isCodexThreadWriterLockedMessage(message: string): boolean {
  */
 const CODEX_WRITER_LOCK_RETRY_DELAYS_MS = [1_000, 3_000, 6_000] as const;
 
+/** A Stop ended the writer-lock wait: no turn starts, and the thread is not in question. */
+type CodexWriterLockWaitStoppedError = Error & { codexWriterLockWaitStopped: true };
+
+function isCodexWriterLockWaitStoppedError(error: unknown): error is CodexWriterLockWaitStoppedError {
+  return error instanceof Error && (error as Partial<CodexWriterLockWaitStoppedError>).codexWriterLockWaitStopped === true;
+}
+
+/**
+ * `thread/resume`, retried while another process holds the thread's writer
+ * lock. `stopSignal` (the chat's Stop) ends the wait at once and fails the
+ * resume, so a message the user stopped never reaches `turn/start` later.
+ */
 async function resumeCodexThread<T>(
   runtime: Pick<CodexRuntime, "request">,
   params: { threadId: string } & Record<string, unknown>,
   options?: CodexRequestOptions,
+  stopSignal?: AbortSignal,
 ): Promise<T> {
   const resume = () => retryAfterCodexUnarchive(runtime, params.threadId, () =>
     runtime.request<T>("thread/resume", params, options));
+  const stopped = (): CodexWriterLockWaitStoppedError => markExpected(Object.assign(
+    new Error("Stopped while Codex was still releasing this chat's thread. Send again to continue."),
+    { codexWriterLockWaitStopped: true as const },
+  ), "user");
   for (const delayMs of CODEX_WRITER_LOCK_RETRY_DELAYS_MS) {
     try {
       return await resume();
     } catch (error) {
       if (!isCodexThreadWriterLockedMessage(error instanceof Error ? error.message : String(error))) throw error;
-      await new Promise((resolve) => setTimeout(resolve, delayMs));
+      if (stopSignal?.aborted) throw stopped();
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(done, delayMs);
+        function done() {
+          clearTimeout(timer);
+          stopSignal?.removeEventListener("abort", done);
+          resolve();
+        }
+        stopSignal?.addEventListener("abort", done, { once: true });
+      });
+      if (stopSignal?.aborted) throw stopped();
     }
   }
   return await resume();
@@ -48783,6 +48810,8 @@ export function createAgentChatService(args: {
    * never races the release.
    */
   const codexHostReleases = new WeakMap<ManagedChatSession, Promise<void>>();
+  /** A send's resume that may wait out another process's writer lock; the chat's Stop aborts it. */
+  const codexResumeStops = new WeakMap<CodexRuntime, AbortController>();
   const codexAppServerPool = createCodexAppServerPool({
     terminate: terminateChildProcessTree,
     threadIdOf: extractCodexThreadId,
@@ -61313,7 +61342,7 @@ export function createAgentChatService(args: {
       // new chat") is still the project's CTO, and its card has no action
       // left. A fresh provider thread is its answer: the message goes there.
       if (managed.session.identityKey === "cto" && managed.session.continuityRecovery?.supersededBySessionId) {
-        refreshCtoProviderThread(managed, "manual");
+        recoverCtoInPlace(managed);
       }
       assertContinuityDispatchAllowed(managed);
     }
@@ -61996,6 +62025,27 @@ export function createAgentChatService(args: {
         ...(isCodexRequestTimeoutError(error) ? { codexRequestTimeout: true as const } : {}),
       },
     );
+  };
+
+  /**
+   * A CTO in continuity recovery gets a fresh provider thread in this same
+   * chat (`refreshCtoProviderThread`). The old thread's card is settled with a
+   * receipt for it, so a reopened transcript draws "Reconnected", not the
+   * failure or a link to a "(recovered)" chat.
+   */
+  const recoverCtoInPlace = (managed: ManagedChatSession): CtoRefreshContextResult => {
+    const recovery = managed.session.continuityRecovery;
+    const refresh = refreshCtoProviderThread(managed, "manual");
+    if (refresh.refreshed && recovery) {
+      emitContinuityRecoveryNotice(managed, {
+        state: "reconstructed",
+        reason: recovery.reason,
+        provider: recovery.provider,
+        originalThreadId: recovery.originalThreadId,
+        at: nowIso(),
+      });
+    }
+    return refresh;
   };
 
   const assertContinuityDispatchAllowed = (managed: ManagedChatSession): void => {
@@ -68453,6 +68503,8 @@ export function createAgentChatService(args: {
               { allowDefault: !presetTiers?.length, tiers: presetTiers },
             );
             managed.session.reasoningEffort = resumeReasoningEffort;
+            const resumeStop = new AbortController();
+            codexResumeStops.set(runtime, resumeStop);
             const resumeResponse = await resumeCodexThread<CodexThreadLifecycleResponse>(runtime, {
               threadId: threadIdToResume,
               model: managed.session.model,
@@ -68469,6 +68521,8 @@ export function createAgentChatService(args: {
               ...codexServiceTierArgs(managed.session),
               ...codexPolicyArgs(codexPolicy),
               excludeTurns: true,
+            }, undefined, resumeStop.signal).finally(() => {
+              if (codexResumeStops.get(runtime) === resumeStop) codexResumeStops.delete(runtime);
             });
             applyCodexEffectiveThreadState(managed, resumeResponse, {
               requestedCodexPolicy: codexPolicy,
@@ -68501,6 +68555,7 @@ export function createAgentChatService(args: {
               threadId: threadIdToResume,
               error: resumeError instanceof Error ? resumeError.message : String(resumeError)
             });
+            if (isCodexWriterLockWaitStoppedError(resumeError)) throw resumeError;
             throw codexResumeFailureError(managed, threadIdToResume, resumeError);
           }
         } else {
@@ -73050,6 +73105,8 @@ export function createAgentChatService(args: {
         return result;
       }
       const runtime = await ensureCodexSessionRuntime(managed);
+      // A send still waiting out another process's writer lock starts no turn.
+      codexResumeStops.get(runtime)?.abort();
       await runtime.collaborationModesReady?.catch(() => {});
       // Stop has to settle the user-facing cards even when there is no turn
       // left to interrupt. A Codex plan approval is raised *after* the turn
@@ -73662,7 +73719,7 @@ export function createAgentChatService(args: {
     // CTO itself pinned here, still locked. It gets a fresh provider thread
     // in this same chat instead, as its "Refresh context" does.
     if (args.mode === "start_new_chat" && managed.session.identityKey === "cto") {
-      const refresh = refreshCtoProviderThread(managed, "manual");
+      const refresh = recoverCtoInPlace(managed);
       if (refresh.refreshed) return { ok: true, mode: args.mode };
       logger.warn("agent_chat.cto_continuity_refresh_refused", { sessionId, reason: refresh.reason ?? null });
       if (!cursorSessionRunsInCloud(managed.session)) {
