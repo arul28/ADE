@@ -207,6 +207,7 @@ import {
   ThinkingPreview,
   ThoughtBlock,
   deriveLiveThinkingRowKey,
+  useSteadyLiveThinkingKey,
   formatThinkingElapsed,
 } from "./ThinkingPreview";
 import { renderSubagentTimelineRow, type SpawnedChatProviderProps } from "./chatSubagentTimelineRenderer";
@@ -2233,6 +2234,24 @@ export function formatElapsedSeconds(totalSeconds: number): string {
 }
 
 /**
+ * A new working label shows once it has held this long. A model that thinks
+ * for a moment before each tool call flipped the line between "Thinking" and
+ * the tool's label on every step; a state shorter than this keeps the label
+ * already shown.
+ */
+const WORKING_LABEL_STEADY_MS = 300;
+
+function useSteadyWorkingLabel(label: string | null): string | null {
+  const [shown, setShown] = useState(label);
+  useEffect(() => {
+    if (label === shown) return;
+    const timer = setTimeout(() => setShown(label), WORKING_LABEL_STEADY_MS);
+    return () => clearTimeout(timer);
+  }, [label, shown]);
+  return shown;
+}
+
+/**
  * The single, calm "model is working" indicator (replaces the prior tangle of
  * shimmer-text / emerald + violet dot variants). Three violet pulses + a
  * concise verb + a self-ticking elapsed timer that mutates textContent via a
@@ -2265,6 +2284,7 @@ function WorkingIndicator({
   const timerRef = useRef<HTMLSpanElement | null>(null);
   const startMsRef = useRef<number | null>(null);
   const [activityOpen, setActivityOpen] = useState(false);
+  const steadyActivity = useSteadyWorkingLabel(activity);
   const hasToolActivity = toolEntries.length > 0;
   // The status line swaps between a bare <span> and an expander <button> the
   // moment the turn's first tool entry lands, which makes React unmount and
@@ -2299,7 +2319,7 @@ function WorkingIndicator({
   }, [toolEntries, replyWritesScene]);
   const status = (
     <span className="inline-flex min-w-0 items-center gap-2 font-sans text-[length:calc(var(--chat-font-size)*12/14)]">
-      <ThinkingIndicator label={activity ?? "Working"} className="text-violet-300/80" />
+      <ThinkingIndicator label={steadyActivity ?? "Working"} className="text-violet-300/80" />
       <span className="shrink-0 text-fg/28" aria-hidden>·</span>
       <span className="shrink-0 text-fg/38">
         working for <span ref={attachTimer} className="tabular-nums">0s</span>
@@ -7491,6 +7511,23 @@ function AgentChatMessageListMain({
     () => (showStreamingIndicator && !sessionEnded ? deriveLiveThinkingRowKey(allGroupedRows, activeTurnId) : null),
     [activeTurnId, allGroupedRows, sessionEnded, showStreamingIndicator],
   );
+  // When the live thought began (its current run), as its row draws it.
+  let liveThinkingStartedAtMs: number | null = null;
+  if (liveThinkingRowKey) {
+    for (let index = allGroupedRows.length - 1; index >= 0; index -= 1) {
+      const row = allGroupedRows[index]!;
+      if (row.key !== liveThinkingRowKey) continue;
+      const timing = row.event as RenderReasoningEvent;
+      const startedAt = Date.parse(timing.latestStartTimestamp ?? timing.startTimestamp ?? row.timestamp);
+      liveThinkingStartedAtMs = Number.isFinite(startedAt) ? startedAt : null;
+      break;
+    }
+  }
+  // A tool row is the live turn's newest: a shown preview holds a moment
+  // (useSteadyLiveThinkingKey). A boolean, so a delta does not change it.
+  const liveTurnToolIsNewest = showStreamingIndicator
+    && !sessionEnded
+    && allGroupedRows[allGroupedRows.length - 1]?.event.type === "work_log_group";
   // A stop receipt auto-collapses once its queued messages have run — best-effort:
   // once a *later* turn (different turnId, i.e. the next turn) completes. The
   // interrupted turn's own `done` does not count.
@@ -7757,9 +7794,14 @@ function AgentChatMessageListMain({
   thoughtRunKeyByMemberKeyRef.current = thoughtRunKeyByMember;
   // The drawn row that shows the live preview: the streaming thought's own row,
   // or the Thought run it joined (keyed by the run's first member).
-  const liveThinkingDrawnKey = liveThinkingRowKey
-    ? thoughtRunKeyByMember.get(liveThinkingRowKey) ?? liveThinkingRowKey
-    : null;
+  const liveThinkingDrawnKey = useSteadyLiveThinkingKey(
+    liveThinkingRowKey
+      ? thoughtRunKeyByMember.get(liveThinkingRowKey) ?? liveThinkingRowKey
+      : null,
+    liveThinkingStartedAtMs,
+    liveTurnToolIsNewest,
+    `${sessionId ?? ""}:${activeTurnId ?? ""}`,
+  );
   // `groupedRows` gets a fresh array on every streaming delta (the streaming row
   // is rebuilt), but the ROW KEYS only move when rows are added, removed or
   // regrouped. Reusing the previous key array on a pure content delta keeps

@@ -142,6 +142,26 @@ export function trimChatEventHistory(
   return start > 0 ? retainUnresolvedApprovalRequests(events, events.slice(start)) : events;
 }
 
+/**
+ * The older-history cursor once a resident trim ({@link trimChatEventHistory})
+ * turned `untrimmed` into `trimmed`. A cursor names the transcript position
+ * just above the oldest row held. A trim that dropped rows from the head left
+ * them below that position, so paging on from it skipped every one (thousands,
+ * once a long chat was cut to the background window), and a 0 ("the whole
+ * transcript is held") showed no earlier messages at all. The position is then
+ * unknown (null): the pane reads the newest window again to find one
+ * (`loadOlderHistory`), and the page merge drops what that re-read finds
+ * already on screen ({@link prependOlderChatHistoryPage}).
+ */
+export function olderHistoryCursorAfterTrim(
+  untrimmed: readonly AgentChatEventEnvelope[],
+  trimmed: readonly AgentChatEventEnvelope[],
+  cursor: number | null,
+): number | null {
+  // The trim only removes rows, so a shorter list is a dropped head.
+  return trimmed.length < untrimmed.length ? null : cursor;
+}
+
 function trimChatEventHistoryFromStart(
   events: AgentChatEventEnvelope[],
   maxEvents: number,
@@ -343,12 +363,24 @@ export async function readOlderHistoryBatch(args: {
    * point the reader has plenty of real content and the next scroll continues.
    */
   maxAnchorEvents?: number;
+  /**
+   * The rows on screen. A page of nothing but rows at or after the oldest of
+   * them (a position recovered after a head trim starts at the newest window,
+   * see `olderHistoryCursorAfterTrim`) is read past without counting against
+   * `maxPages`, up to `maxRereadPages`, so one trigger reaches the rows that
+   * are missing instead of showing nothing for every page in between.
+   */
+  held?: readonly AgentChatEventEnvelope[];
+  /** Upper bound on such re-read pages per trigger (a 32 MB window in 256 KB pages). */
+  maxRereadPages?: number;
 }): Promise<{ events: AgentChatEventEnvelope[]; nextCursor: number; fromSavedCopy: boolean } | null> {
   let currentOffset = args.beforeOffset;
   let fromSavedCopy = false;
   let nextCursor = args.beforeOffset;
   const maxPages = args.maxPages ?? 8;
   const maxAnchorEvents = args.maxAnchorEvents ?? 400;
+  const heldBound = args.held ? olderPageBound(args.held) : null;
+  let rereadPagesLeft = heldBound ? (args.maxRereadPages ?? 128) : 0;
   const collected: AgentChatEventEnvelope[][] = [];
   let collectedCount = 0;
   for (let attempt = 0; attempt < maxPages; attempt += 1) {
@@ -374,6 +406,20 @@ export async function readOlderHistoryBatch(args: {
     nextCursor = advancedCursor;
 
     const pageEvents = (page.events ?? []).filter((event) => event.sessionId === args.sessionId);
+    if (
+      heldBound
+      && rereadPagesLeft > 0
+      && nextCursor > 0
+      && !collected.length
+      && pageEvents.length
+      && pageEvents.every((entry) => isAtOrAfterOlderPageBound(entry, heldBound))
+    ) {
+      // Rows already on screen; the merge would drop every one of them.
+      rereadPagesLeft -= 1;
+      attempt -= 1;
+      currentOffset = nextCursor;
+      continue;
+    }
     if (pageEvents.length) {
       collected.unshift(pageEvents);
       collectedCount += pageEvents.length;
@@ -389,6 +435,25 @@ export async function readOlderHistoryBatch(args: {
   return { events: collected.flat(), nextCursor, fromSavedCopy };
 }
 
+/** The merged window still holds the snapshot's oldest row (past pinned approvals). */
+function mergedHoldsSnapshotStart(
+  snapshotEvents: AgentChatEventEnvelope[],
+  mergedEvents: AgentChatEventEnvelope[],
+): boolean {
+  const start = olderPageBound(snapshotEvents);
+  if (!start) return false;
+  const reconciled = reconcileAgentChatSavedCopies(mergedEvents, [start]);
+  if (reconciled.matchedIncoming.size) return true;
+  const key = chatEventDedupKey(start);
+  return mergedEvents.some((event) => chatEventDedupKey(event) === key);
+}
+
+/**
+ * The older-history cursor after a history read merged `snapshotEvents` into
+ * the held rows. Null when no position fits: the resident trim
+ * (`trimmedHead`) dropped the row the chosen cursor sits above, so paging
+ * from it would skip the rows in between (see {@link olderHistoryCursorAfterTrim}).
+ */
 export function resolveMergedSnapshotHistoryCursor(args: {
   snapshotCursor: number;
   currentCursor: number | null | undefined;
@@ -396,7 +461,15 @@ export function resolveMergedSnapshotHistoryCursor(args: {
   existingEvents: AgentChatEventEnvelope[];
   mergedEvents: AgentChatEventEnvelope[];
   detached: boolean;
-}): number {
+  /** The resident trim dropped rows from the merged window's head. */
+  trimmedHead?: boolean;
+}): number | null {
+  // Only checked after a trim, so a refresh inside its budgets pays nothing.
+  const fromSnapshot = (): number | null => (
+    args.trimmedHead && !mergedHoldsSnapshotStart(args.snapshotEvents, args.mergedEvents)
+      ? null
+      : args.snapshotCursor
+  );
   // A refresh that kept the resident history keeps its paging position too.
   // Resetting a partly paged-back view to the snapshot's own start pointed the
   // next "load earlier" at pages already on screen, and the page merge (which
@@ -411,7 +484,7 @@ export function resolveMergedSnapshotHistoryCursor(args: {
     || !args.existingEvents.length
     || !args.mergedEvents.length
   ) {
-    return args.snapshotCursor;
+    return fromSnapshot();
   }
   // The merge paired each saved row with its live row (`reconcileAgentChatSavedCopies`).
   const { held: existingEvents, incoming: snapshotEvents } = reconcileAgentChatSavedCopies(args.existingEvents, args.snapshotEvents);
@@ -419,14 +492,15 @@ export function resolveMergedSnapshotHistoryCursor(args: {
   const snapshotOverlaps = existingEvents.some((event) => snapshotKeys.has(chatEventDedupKey(event)));
   const oldestExistingKey = chatEventDedupKey(existingEvents[0]!);
   const keptOldestExisting = args.mergedEvents.some((event) => chatEventDedupKey(event) === oldestExistingKey);
-  if (!snapshotOverlaps || !keptOldestExisting) return args.snapshotCursor;
+  if (!snapshotOverlaps || !keptOldestExisting) return fromSnapshot();
+  // From here the oldest held row is still held, so the held cursor fits.
   if ((savedCopyPartOf(args.currentCursor) == null) === (savedCopyPartOf(args.snapshotCursor) == null)) {
-    return Math.min(args.currentCursor, args.snapshotCursor);
+    return args.currentCursor <= args.snapshotCursor ? args.currentCursor : (fromSnapshot() ?? args.currentCursor);
   }
   // The two cursors are of different histories (an ADE Cloud computer woke or
   // slept with the chat open): keep the one whose history starts at the
   // oldest event on screen. The smaller number is not the older position.
-  return chatEventDedupKey(args.mergedEvents[0]!) === oldestExistingKey ? args.currentCursor : args.snapshotCursor;
+  return chatEventDedupKey(args.mergedEvents[0]!) === oldestExistingKey ? args.currentCursor : fromSnapshot();
 }
 
 type ChatDisplayFilter = {

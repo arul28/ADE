@@ -40,7 +40,12 @@ import { invalidateProjectConfigCache } from "../../lib/projectConfigCache";
 import { useAppStore } from "../../state/appStore";
 import { noteCloudLaneMachines } from "../../state/adeCloudLaneIndex";
 import { noteCloudAccountRead } from "../../state/cloudAccountStore";
-import { MAX_SELECTED_CHAT_SESSION_RESIDENT_BYTES } from "./chatHistoryWindow";
+import {
+  MAX_SELECTED_CHAT_SESSION_RESIDENT_BYTES,
+  olderHistoryCursorAfterTrim,
+  readOlderHistoryBatch,
+  trimChatEventHistory,
+} from "./chatHistoryWindow";
 import { confirmDialog } from "../ui/dialog/confirm";
 
 vi.mock("../ui/dialog/confirm", async (importOriginal) => ({
@@ -6737,7 +6742,80 @@ describe("resolveMergedSnapshotHistoryCursor", () => {
       existingEvents: existing,
       mergedEvents: existing.slice(1),
       detached: false,
+      trimmedHead: true,
     })).toBe(8_192);
+    // A trim past the snapshot's own start leaves no position at all: paging
+    // from that start would skip the rows the trim dropped.
+    expect(resolveMergedSnapshotHistoryCursor({
+      snapshotCursor: 8_192,
+      currentCursor: 0,
+      snapshotEvents: existing,
+      existingEvents: existing,
+      mergedEvents: existing.slice(2),
+      detached: false,
+      trimmedHead: true,
+    })).toBeNull();
+  });
+
+  it("pages on from exactly before the new head once a live trim dropped the paged-back head", async () => {
+    // A transcript of 420 rows, 100 bytes a line; the pager returns the rows
+    // before a byte offset, 20 to a page, as the host does.
+    const rowAt = (sequence: number) => ({
+      sessionId: "session-1",
+      sequence,
+      timestamp: new Date(Date.UTC(2026, 6, 28, 12, 0, 0, sequence)).toISOString(),
+      event: { type: "text", text: `row-${sequence}` },
+    } as AgentChatEventEnvelope);
+    const transcript = Array.from({ length: 420 }, (_, index) => rowAt(index + 1));
+    const offsetOf = (sequence: number) => (sequence - 1) * 100;
+    const readPage = async (beforeOffset: number) => {
+      const before = transcript.filter((row) => offsetOf(row.sequence!) < beforeOffset);
+      const events = before.slice(-20);
+      const startOffset = events.length ? offsetOf(events[0]!.sequence!) : 0;
+      return { sessionId: "session-1", events, startOffset, hasMore: startOffset > 0, sessionFound: true };
+    };
+    const sequences = (events: AgentChatEventEnvelope[]) => events.map((entry) => entry.sequence);
+
+    // Paged back to row 101; then 20 rows stream in and the window's cap
+    // drops its head.
+    const held = transcript.slice(100, 400);
+    const combined = [...held, ...transcript.slice(400)];
+    const trimmed = trimChatEventHistory(combined, 300);
+    const newHead = trimmed[0]!.sequence!;
+    expect(newHead).toBeGreaterThan(101);
+    const cursor = olderHistoryCursorAfterTrim(combined, trimmed, offsetOf(101));
+    // Unknown, so the pane re-reads the newest window to find a position.
+    const snapshot = transcript.slice(320);
+    const recovered = cursor ?? resolveMergedSnapshotHistoryCursor({
+      snapshotCursor: offsetOf(321),
+      currentCursor: cursor,
+      snapshotEvents: snapshot,
+      existingEvents: trimmed,
+      mergedEvents: trimmed,
+      detached: false,
+    });
+
+    let resident = trimmed;
+    let next = recovered;
+    let afterFirstRead: AgentChatEventEnvelope[] | null = null;
+    while (next && next > 0) {
+      const batch = await readOlderHistoryBatch({
+        sessionId: "session-1",
+        beforeOffset: next,
+        readPage,
+        isCurrent: () => true,
+        held: resident,
+      });
+      resident = prependOlderChatHistoryPage(batch!.events, resident);
+      afterFirstRead ??= resident;
+      next = batch!.nextCursor;
+    }
+    // The first read already reaches past the new head with no gap, and the
+    // chat reads back to its first row with no row missing or twice.
+    const firstReadHead = afterFirstRead![0]!.sequence!;
+    expect(firstReadHead).toBeLessThan(newHead);
+    expect(sequences(afterFirstRead!)).toEqual(sequences(transcript.slice(firstReadHead - 1)));
+    expect(sequences(resident)).toEqual(sequences(transcript));
   });
 });
 
