@@ -18413,7 +18413,9 @@ export function createAgentChatService(args: {
     const hasOlderHistory = transcriptTruncated || windowTruncated;
     let firstReturnedTranscriptOffset: number | null = null;
     let returnedTranscriptEvent = false;
-    for (const envelope of windowed) {
+    // The window's own first row, never an approval re-admitted ahead of it:
+    // paging from that approval skipped every row between it and the window.
+    for (const envelope of budgeted) {
       if (!transcriptHistory.envelopeStartOffsetByIdentity.has(envelope)) continue;
       returnedTranscriptEvent = true;
       const offset = transcriptHistory.envelopeStartOffsetByIdentity.get(envelope);

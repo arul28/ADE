@@ -7089,10 +7089,11 @@ function AgentChatMessageListMain({
   //
   // A load that put nothing above (the oldest row is the one it started
   // with) re-arms as a walk step (MAX_CHAINED_OLDER_WALK_LOADS), not as the
-  // one chained page.
+  // one chained page. The oldest row is past the unanswered approvals a trim
+  // keeps ahead of the window: a page goes under them, so they stay first.
   const wasLoadingOlderHistoryRef = useRef(false);
   const eventsHeadRef = useRef(events[0]);
-  eventsHeadRef.current = events[0];
+  eventsHeadRef.current = events.find((entry) => entry.event.type !== "approval_request") ?? events[0];
   const olderLoadStartHeadRef = useRef<AgentChatEventEnvelope | undefined>(undefined);
   useEffect(() => {
     const finishedLoading = wasLoadingOlderHistoryRef.current && !loadingOlderHistory;
@@ -7913,6 +7914,19 @@ function AgentChatMessageListMain({
   // Mirrored for the render-free paths (scroll handler, unmount snapshot) that
   // must not re-subscribe every time the transcript grows.
   const groupedRowKeysRef = useRef<readonly string[]>(groupedRowKeys);
+  // The approval rows ahead of every other row: the unanswered cards a trim
+  // keeps ahead of the window (`retainUnresolvedApprovalRequests`). Read for
+  // the rows on screen before this render's change, like the keys above.
+  const leadingApprovalRowKeys = useMemo(() => {
+    const keys = new Set<string>();
+    for (const row of groupedRows) {
+      if (isTaskListRowKey(row.key)) continue;
+      if (row.event.type !== "approval_request") break;
+      keys.add(row.key);
+    }
+    return keys;
+  }, [groupedRows]);
+  const leadingApprovalRowKeysRef = useRef(leadingApprovalRowKeys);
   const timelineRowGapPxRef = useRef(timelineRowGapPx);
   timelineRowGapPxRef.current = timelineRowGapPx;
   // Per-kind estimates for rows that have never been measured. Computed once
@@ -8033,8 +8047,13 @@ function AgentChatMessageListMain({
     ) {
       // The task-list row MOVES (to the turn of its latest update) rather than
       // staying put, so it can never be what holds the reader's place: anchoring
-      // to it would follow it down the thread.
-      const visible = readVisibleChatRows(container, 5).filter((row) => !isTaskListRowKey(row.key)).slice(0, 4);
+      // to it would follow it down the thread. Nor can an approval pinned at
+      // the top: an older page goes under it, so holding it moved the row the
+      // reader was on down by that page.
+      const pinnedKeys = leadingApprovalRowKeysRef.current;
+      const visible = readVisibleChatRows(container, 5 + pinnedKeys.size)
+        .filter((row) => !isTaskListRowKey(row.key) && !pinnedKeys.has(row.key))
+        .slice(0, 4);
       if (visible.length) {
         const previousKeys = groupedRowKeysRef.current;
         let model: PendingListAnchor["model"] = null;
@@ -8062,6 +8081,7 @@ function AgentChatMessageListMain({
     }
   }
   groupedRowKeysRef.current = groupedRowKeys;
+  leadingApprovalRowKeysRef.current = leadingApprovalRowKeys;
   // The fork divider belongs between two LOGICAL rows. When its row is hidden in
   // a closed fold it draws on that fold's row instead: the fold row takes the
   // place of its span's first row, and the first live row after fork history is
@@ -9918,7 +9938,10 @@ function AgentChatMessageListMain({
                 </button>
               ) : (
                 // Kept mounted so its opacity outlives a gap of a frame or two.
+                // Hidden from screen readers: the background fill loads pages
+                // all along, and each one would be read out.
                 <span
+                  aria-hidden="true"
                   style={{
                     opacity: loadingOlderHistory ? 1 : 0,
                     transition: `opacity 150ms ease-out ${loadingOlderHistory ? 400 : 300}ms`,

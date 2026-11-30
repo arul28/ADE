@@ -4,6 +4,7 @@ import type {
 } from "../../../shared/types";
 import {
   agentChatEventIdentityKey,
+  agentChatEventPrecedes,
   foldedOverAppends,
   foldRepeatedAgentChatToolCalls,
   logicalToolItemKey,
@@ -319,7 +320,13 @@ export function prependOlderChatHistoryPage(
   if (!olderRead.length) return held;
   // A saved copy's row and the live row it was copied from are one event,
   // wherever on screen the other one sits.
-  const { held: existing, incoming, matchedIncoming } = reconcileAgentChatSavedCopies(held, olderRead);
+  const reconciled = reconcileAgentChatSavedCopies(held, olderRead);
+  const existing = reconciled.held;
+  const { matchedIncoming } = reconciled;
+  // A call sent twice across the bound keeps its first send's place with the
+  // resend's payload, as the live merge does: fold before the bound drops the
+  // resend. (Positions in `matchedIncoming` need the rows unfolded.)
+  const incoming = matchedIncoming.size ? reconciled.incoming : foldRepeatedAgentChatToolCalls(reconciled.incoming);
   const boundIndex = olderPageBoundIndex(existing);
   const bound = existing[boundIndex] ?? null;
   const older = incoming.filter((entry, index) => (
@@ -350,7 +357,7 @@ export function prependOlderChatHistoryPage(
   const merged: AgentChatEventEnvelope[] = [];
   let pinned = 0;
   for (const entry of fresh) {
-    while (pinned < boundIndex && eventTimeOrder(existing[pinned]!, entry) < 0) merged.push(existing[pinned++]!);
+    while (pinned < boundIndex && agentChatEventPrecedes(existing[pinned]!, entry)) merged.push(existing[pinned++]!);
     merged.push(entry);
   }
   for (let index = pinned; index < existing.length; index += 1) merged.push(existing[index]!);
@@ -444,17 +451,21 @@ export async function readOlderHistoryBatch(args: {
    * A row is held when its identity is in this list (from the oldest held row
    * on, past pinned approvals), when it is a send of a tool call the list
    * holds (the live merge keeps one row for two sends), or when it is at or
-   * after the oldest held row by sequence and time. The identity check is
+   * after the oldest held row by sequence and time; a tool call there only
+   * when the list holds that call (a resend of a call whose first send sits
+   * above the oldest held row carries the payload that row lacks). The identity check is
    * what catches a legacy file whose numbering restarted: its newer rows have
    * smaller numbers than the oldest held row. The key set is built once per
    * batch (again only if the held head moves), never per streamed event.
    *
    * A head trim during the walk (the list's oldest row changed) keeps the walk
    * while it has only read past held rows and the lowest of them is still
-   * held (before it read past any: while the page in hand is all held). Every
-   * row newer than that one still is, and the rows the trim dropped are now
-   * below the walk, where it reads them as older rows. Otherwise, and after
-   * rows were collected, it ends the batch (null): they would sit above a gap.
+   * held (before it read past any: while the page in hand is all held), and
+   * so is every tool call it read past (the trim can drop the row a call's
+   * sends folded into). Every row newer than that one still is, and the rows
+   * the trim dropped are now below the walk, where it reads them as older
+   * rows. Otherwise, and after rows were collected, it ends the batch (null):
+   * they would sit above a gap.
    */
   held?: () => readonly AgentChatEventEnvelope[] | undefined;
   /**
@@ -487,20 +498,49 @@ export async function readOlderHistoryBatch(args: {
   let heldToolCalls: Map<string, AgentChatEventEnvelope> | null = null;
   const isHeld = (entry: AgentChatEventEnvelope): boolean => {
     if (!heldList || !heldBound) return false;
-    if (isAtOrAfterOlderPageBound(entry, heldBound)) return true;
+    const atOrAfterBound = isAtOrAfterOlderPageBound(entry, heldBound);
+    if (atOrAfterBound && entry.event.type !== "tool_call") return true;
     if (!heldKeys || !heldToolCalls) {
       const from = Math.max(0, heldList.indexOf(heldBound));
       heldKeys = new Set();
       for (let index = from; index < heldList.length; index += 1) heldKeys.add(chatEventDedupKey(heldList[index]!));
       heldToolCalls = toolCallsByLogicalKey(heldList, from);
     }
-    return heldKeys.has(chatEventDedupKey(entry)) || isSendOfHeldToolCall(entry, heldToolCalls);
+    if (heldKeys.has(chatEventDedupKey(entry))) return true;
+    if (atOrAfterBound) {
+      const key = logicalToolItemKey(entry);
+      return key != null && heldToolCalls.has(key);
+    }
+    return isSendOfHeldToolCall(entry, heldToolCalls);
   };
   let rereadPagesLeft = heldBound ? (args.maxRereadPages ?? 128) : 0;
   let lowestReadPast: AgentChatEventEnvelope | null = null;
+  // Tool calls read past as held: a trim can drop the row a call's sends
+  // folded into, and the walk does not read them again.
+  const readPastToolCalls: AgentChatEventEnvelope[] = [];
   let overlapsHeld = false;
   const collected: AgentChatEventEnvelope[][] = [];
   let collectedCount = 0;
+  // The batch holds a resend at or after the oldest held row whose call the
+  // held rows lack: its first send sits above, maybe in the next page. Read
+  // on (within `maxPages`), so the merge gets both sends and folds them at the
+  // first send's place; ended here, the merge drops the resend (it is past
+  // the oldest held row) and the next batch shows the call without its payload.
+  const awaitsFirstSend = (): boolean => {
+    if (!heldBound) return false;
+    const sentAbove = new Map<string, boolean>();
+    for (const page of collected) {
+      for (const entry of page) {
+        if (entry.event.type !== "tool_call") continue;
+        const key = logicalToolItemKey(entry);
+        if (!key || sentAbove.get(key)) continue;
+        if (!isAtOrAfterOlderPageBound(entry, heldBound)) sentAbove.set(key, true);
+        else if (!isHeld(entry)) sentAbove.set(key, false);
+      }
+    }
+    for (const above of sentAbove.values()) if (!above) return true;
+    return false;
+  };
   const batch = (cursor: number) => ({
     events: collected.flat(),
     nextCursor: cursor,
@@ -545,9 +585,10 @@ export async function readOlderHistoryBatch(args: {
           heldBound = latestBound;
           heldKeys = null;
           heldToolCalls = null;
-          const joins = lowestReadPast
+          const joins = (lowestReadPast
             ? isHeld(lowestReadPast)
-            : pageEvents.length > 0 && pageEvents.every(isHeld);
+            : pageEvents.length > 0 && pageEvents.every(isHeld))
+            && readPastToolCalls.every(isHeld);
           if (!joins) return null;
         }
       }
@@ -562,6 +603,7 @@ export async function readOlderHistoryBatch(args: {
     ) {
       // Rows already on screen; the merge would drop every one of them.
       lowestReadPast = pageEvents[0]!;
+      for (const entry of pageEvents) if (entry.event.type === "tool_call") readPastToolCalls.push(entry);
       if (rereadPagesLeft <= 0) {
         // This trigger's share of the walk is used up: the next one walks on from here.
         return batch(nextCursor);
@@ -579,9 +621,11 @@ export async function readOlderHistoryBatch(args: {
 
     // Head of the transcript reached — nothing left to anchor to.
     if (nextCursor <= 0) break;
-    // Stop as soon as the loaded span starts on a turn boundary.
-    if (collected.length && collected[0]!.some(isTurnBoundaryEvent)) break;
-    if (collectedCount >= maxAnchorEvents) break;
+    if (!awaitsFirstSend()) {
+      // Stop as soon as the loaded span starts on a turn boundary.
+      if (collected.length && collected[0]!.some(isTurnBoundaryEvent)) break;
+      if (collectedCount >= maxAnchorEvents) break;
+    }
     currentOffset = nextCursor;
   }
   return batch(nextCursor);
@@ -596,8 +640,14 @@ function mergedHoldsSnapshotStart(
   if (!start) return false;
   const reconciled = reconcileAgentChatSavedCopies(mergedEvents, [start]);
   if (reconciled.matchedIncoming.size) return true;
-  const key = chatEventDedupKey(start);
-  return mergedEvents.some((event) => chatEventDedupKey(event) === key);
+  return holdsRow(mergedEvents, start);
+}
+
+/** `events` hold `entry`: the same event, or the row a send of that tool call folded into. */
+function holdsRow(events: readonly AgentChatEventEnvelope[], entry: AgentChatEventEnvelope): boolean {
+  const key = chatEventDedupKey(entry);
+  if (events.some((event) => chatEventDedupKey(event) === key)) return true;
+  return entry.event.type === "tool_call" && isSendOfHeldToolCall(entry, toolCallsByLogicalKey(events));
 }
 
 /**
@@ -647,7 +697,7 @@ export function resolveMergedSnapshotHistoryCursor(args: {
   const oldestExisting = olderPageBound(existingEvents);
   if (!oldestExisting) return fromSnapshot();
   const oldestExistingKey = chatEventDedupKey(oldestExisting);
-  const keptOldestExisting = args.mergedEvents.some((event) => chatEventDedupKey(event) === oldestExistingKey);
+  const keptOldestExisting = holdsRow(args.mergedEvents, oldestExisting);
   if (!snapshotOverlaps || !keptOldestExisting) return fromSnapshot();
   // From here the oldest held row is still held, so the held cursor fits.
   if ((savedCopyPartOf(args.currentCursor) == null) === (savedCopyPartOf(args.snapshotCursor) == null)) {
@@ -658,6 +708,77 @@ export function resolveMergedSnapshotHistoryCursor(args: {
   // oldest event on screen. The smaller number is not the older position.
   const mergedBound = olderPageBound(args.mergedEvents);
   return mergedBound && chatEventDedupKey(mergedBound) === oldestExistingKey ? args.currentCursor : fromSnapshot();
+}
+
+/**
+ * What a history read leaves the pane with, once its rows were merged into
+ * the held ones (`mergeAgentChatHistorySnapshot`): the window after the
+ * resident trim, whether that trim dropped the head, the older-history cursor,
+ * and whether the window is full (no backfill page may re-read it).
+ *
+ * The cursor: a resumed read is only the newest events, so the cursor the pane
+ * holds is still right while the oldest row held is. After a head trim no
+ * position is known (a delta does not hold the window start its reply
+ * reports), and a scroll up re-reads in full. A snapshot read takes
+ * {@link resolveMergedSnapshotHistoryCursor}. The transcript-tail fallback
+ * (`snapshot: null`) knows no position: the held one still fits while the
+ * oldest row on screen is the same; past a trimmed head it would page over a
+ * gap, so then it is dropped.
+ *
+ * Full: a selected window this read trimmed is full, and so is one the
+ * backfill already found full whose head this read kept (it only grew): a
+ * backfill page there could only re-read rows on screen or hit the cap.
+ */
+export function settleChatHistoryRead(args: {
+  existing: AgentChatEventEnvelope[];
+  /** The read's rows merged into `existing`, before the resident trim. */
+  untrimmed: AgentChatEventEnvelope[];
+  maxEvents: number;
+  maxBytes: number;
+  /** The host answered with only the events after the pane's last read. */
+  resumed: boolean;
+  /** The snapshot read's own cursor and rows; null for the transcript-tail fallback. */
+  snapshot: { cursor: number; events: AgentChatEventEnvelope[] } | null;
+  currentCursor: number | null | undefined;
+  detached: boolean;
+  /** The window takes the selected-chat caps. */
+  selected: boolean;
+  /** The backfill had already found this window full. */
+  windowFull: boolean;
+}): {
+  events: AgentChatEventEnvelope[];
+  trimmedHead: boolean;
+  historyCursor: number | null;
+  windowFull: boolean;
+} {
+  const { existing } = args;
+  const events = trimChatEventHistory(args.untrimmed, args.maxEvents, args.maxBytes);
+  // The trim only removes rows: a shorter list dropped the head.
+  const trimmedHead = events.length < args.untrimmed.length;
+  const keptHeldHead = !trimmedHead
+    && existing.length > 0
+    && events.length > 0
+    && chatEventDedupKey(events[0]!) === chatEventDedupKey(existing[0]!);
+  const historyCursor = args.resumed && keptHeldHead
+    ? (args.currentCursor ?? null)
+    : args.resumed && trimmedHead
+    ? null
+    : args.snapshot
+    ? resolveMergedSnapshotHistoryCursor({
+      snapshotCursor: args.snapshot.cursor,
+      currentCursor: args.currentCursor,
+      snapshotEvents: args.snapshot.events,
+      existingEvents: existing,
+      mergedEvents: events,
+      detached: args.detached,
+      trimmedHead,
+    })
+    : keptHeldHead
+      ? (args.currentCursor ?? null)
+      : null;
+  const windowFull = args.selected
+    && (trimmedHead || (keptHeldHead && events.length >= existing.length && args.windowFull));
+  return { events, trimmedHead, historyCursor, windowFull };
 }
 
 type ChatDisplayFilter = {

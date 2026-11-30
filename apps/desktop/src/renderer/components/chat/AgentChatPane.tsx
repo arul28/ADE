@@ -317,9 +317,9 @@ import {
   mergeOlderChatHistoryPageWithCap,
   olderHistoryCursorAfterTrim,
   readOlderHistoryBatch,
-  resolveMergedSnapshotHistoryCursor,
   resolveSnapshotHistoryCursor,
   residentChatEventBytes,
+  settleChatHistoryRead,
   trimChatEventHistory,
 } from "./chatHistoryWindow";
 import { laneDisplayName } from "../../../shared/laneDisplayName";
@@ -10152,56 +10152,27 @@ export function AgentChatPane({
       const maxHistoryBytes = selectedHistory
         ? MAX_SELECTED_CHAT_SESSION_RESIDENT_BYTES
         : MAX_BACKGROUND_CHAT_SESSION_RESIDENT_BYTES;
-      const merged = trimChatEventHistory(
-        untrimmed,
-        maxHistoryEvents,
-        maxHistoryBytes,
-      );
-      // The trim only removes rows: a shorter list dropped the head.
-      const trimmedHead = merged.length < untrimmed.length;
-      const keptHeldHead = !trimmedHead
-        && existing.length > 0
-        && merged.length > 0
-        && agentChatEventIdentityKey(merged[0]!) === agentChatEventIdentityKey(existing[0]!);
-
-      // A resumed read is only the newest events; the older-history cursor the
-      // pane already holds is still the right one while the oldest row held
-      // is. After a head trim no position is known (a delta does not hold the
-      // window start its reply reports), and a scroll up re-reads in full
+      // The window, cursor and "full" mark this read leaves. After a head trim
+      // no position may be known; a scroll up then re-reads in full
       // (loadOlderHistory).
-      const historyCursor = resumed && keptHeldHead
-        ? (olderHistoryCursorRef.current[sessionId] ?? null)
-        : resumed && trimmedHead
-        ? null
-        : usedSnapshotPath
-        ? resolveMergedSnapshotHistoryCursor({
-          snapshotCursor: snapshotHistoryCursor,
-          currentCursor: olderHistoryCursorRef.current[sessionId],
-          snapshotEvents: parsed,
-          existingEvents: existing,
-          mergedEvents: merged,
-          detached: detachedHistorySessionsRef.current.has(sessionId),
-          trimmedHead,
-        })
-        // The transcript-tail fallback knows no position. The held one still
-        // fits while the oldest event on screen is the same; past a trimmed
-        // head it would page over a gap, so then it is dropped and a scroll
-        // up re-reads in full (loadOlderHistory).
-        : keptHeldHead
-          ? (olderHistoryCursorRef.current[sessionId] ?? null)
-          : null;
+      const { events: merged, trimmedHead, historyCursor, windowFull } = settleChatHistoryRead({
+        existing,
+        untrimmed,
+        maxEvents: maxHistoryEvents,
+        maxBytes: maxHistoryBytes,
+        resumed,
+        snapshot: usedSnapshotPath ? { cursor: snapshotHistoryCursor, events: parsed } : null,
+        currentCursor: olderHistoryCursorRef.current[sessionId],
+        detached: detachedHistorySessionsRef.current.has(sessionId),
+        selected: selectedHistory,
+        windowFull: backfillCappedSessionsRef.current.has(sessionId),
+      });
       // A successful hydrate reattaches the view to the live tail, so drop the
       // detached marker BEFORE caching — the merged window is cacheable again.
       if (detachedHistorySessionsRef.current.delete(sessionId)) {
         setDetachedHistorySessionIds(new Set(detachedHistorySessionsRef.current));
       }
-      // A selected window this read trimmed is full, and so is one the
-      // backfill already found full whose head this read kept (it only grew):
-      // a backfill page there could only re-read rows on screen or hit the cap.
-      if (
-        selectedHistory
-        && (trimmedHead || (keptHeldHead && merged.length >= existing.length && backfillCappedSessionsRef.current.has(sessionId)))
-      ) {
+      if (windowFull) {
         backfillCappedSessionsRef.current.add(sessionId);
       } else {
         backfillCappedSessionsRef.current.delete(sessionId);

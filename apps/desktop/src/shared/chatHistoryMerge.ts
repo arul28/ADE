@@ -1,4 +1,5 @@
 import type { AgentChatEventEnvelope } from "./types/chat";
+import { unresolvedApprovalRequestEnvelopes } from "./chatPendingInputRetention";
 
 export type AgentChatEventIdentity = (entry: AgentChatEventEnvelope) => string;
 
@@ -202,6 +203,19 @@ function compareAgentChatEventTime(
     return leftTime - rightTime;
   }
   return left.timestamp.localeCompare(right.timestamp);
+}
+
+/**
+ * `left` belongs before `right`: older, or the same millisecond with the lower
+ * sequence number. Without both numbers a same-millisecond pair has no order.
+ */
+export function agentChatEventPrecedes(
+  left: AgentChatEventEnvelope,
+  right: AgentChatEventEnvelope,
+): boolean {
+  const order = compareAgentChatEventTime(left, right);
+  if (order !== 0) return order < 0;
+  return typeof left.sequence === "number" && typeof right.sequence === "number" && left.sequence < right.sequence;
 }
 
 /** A tool call's or result's item across its sends (turn + item id), or null. */
@@ -565,15 +579,18 @@ export function mergeAgentChatLiveEvents(
 }
 
 /**
- * The snapshot head re-sends a tool call the prefix already holds. A resent
- * call keeps its first send's time in the held list (see
- * {@link upsertRepeatedToolCalls}), so the head's own timestamp sorts after it
- * and the time check misses the join. Two held shapes join:
- * - the resend kept at its own position, right before the first overlap;
- * - the resend collapsed into the first send's row, when the row before the
- *   first overlap is the head's immediate predecessor in the same stream
- *   (sequence + 1). Without that contiguity a prefix that merely contains the
- *   first send could still end at a hole, which is what the time check guards.
+ * The snapshot head is a tool call the time check cannot place. A call sent
+ * twice keeps one row in the held list, with its first send's time (see
+ * {@link upsertRepeatedToolCalls}), so a head that is its resend sorts after
+ * that row and the time check misses the join. The prefix joins when:
+ * - the row before the first overlap is the head's call (the resend kept at
+ *   its own position);
+ * - the row before the first overlap is the head's predecessor in the same
+ *   stream: sequence + 1, or one more for each other held call sent shortly
+ *   before the head (each may hold its own resend in between). The head's own
+ *   call need not be held: a trim can drop the row its first send folded into.
+ * Without that contiguity a prefix that merely holds the first send could
+ * still end at a hole, which is what the time check guards.
  */
 function prefixJoinsAtResentToolCall(
   existing: readonly AgentChatEventEnvelope[],
@@ -586,15 +603,25 @@ function prefixJoinsAtResentToolCall(
   const seam = existing[firstOverlapIndex - 1]!;
   if (seam.event.type === "tool_call" && logicalToolItemKey(seam) === key) return true;
   const headStart = head.sequenceStart ?? head.sequence;
-  if (typeof seam.sequence !== "number" || typeof headStart !== "number" || seam.sequence + 1 !== headStart) {
-    return false;
+  if (typeof seam.sequence !== "number" || typeof headStart !== "number") return false;
+  let callAt = -1;
+  for (let index = 0; index < firstOverlapIndex && callAt < 0; index += 1) {
+    const entry = existing[index]!;
+    if (entry.event.type === "tool_call" && logicalToolItemKey(entry) === key) callAt = index;
   }
+  // The numbers between the seam and the head: rows the held list folded away.
+  let foldable = 0;
   for (let index = 0; index < firstOverlapIndex; index += 1) {
     const entry = existing[index]!;
-    if (entry.event.type === "tool_call" && logicalToolItemKey(entry) === key) return true;
+    if (index === callAt || entry.event.type !== "tool_call" || typeof entry.sequence !== "number") continue;
+    if (entry.sequence < headStart && entry.sequence >= headStart - TOOL_CALL_RESEND_REACH) foldable += 1;
   }
-  return false;
+  const between = headStart - seam.sequence - 1;
+  return between >= 0 && between <= foldable;
 }
+
+/** How many events after its first send a provider's resend of a tool call can come (a batch of parallel calls). */
+const TOOL_CALL_RESEND_REACH = 32;
 
 /**
  * The snapshot shows a row the held list never had before the first row both
@@ -626,6 +653,30 @@ function snapshotShowsGapBeforeOverlap(
 }
 
 /**
+ * Put the approvals a snapshot carried ahead of its window into `merged`: each
+ * one `merged` does not hold yet goes before the first row it precedes
+ * ({@link agentChatEventPrecedes}). A saved copy and its live row are one card.
+ */
+function restorePinnedApprovals(
+  merged: AgentChatEventEnvelope[],
+  approvals: AgentChatEventEnvelope[],
+  identityKey: AgentChatEventIdentity,
+): AgentChatEventEnvelope[] {
+  const { held: base, incoming, matchedIncoming } = reconcileAgentChatSavedCopies(merged, approvals);
+  const keys = new Set(base.map(identityKey));
+  const missing = incoming.filter((entry, index) => !matchedIncoming.has(index) && !keys.has(identityKey(entry)));
+  if (!missing.length && base === merged) return merged;
+  const result = base.slice();
+  for (const approval of missing) {
+    const at = result.findIndex((entry) => agentChatEventPrecedes(approval, entry));
+    result.splice(at < 0 ? result.length : at, 0, approval);
+  }
+  // Approvals are not tool calls, so the list stays free of repeated calls if it was.
+  if (toolCallDedupedLists.has(merged)) toolCallDedupedLists.add(result);
+  return result;
+}
+
+/**
  * Reconcile an authoritative ordered history snapshot with an already-rendered
  * window without disturbing either side's physical row order.
  *
@@ -642,8 +693,43 @@ export function mergeAgentChatHistorySnapshot(
   held: AgentChatEventEnvelope[],
   options: AgentChatHistorySnapshotMergeOptions = {},
 ): AgentChatEventEnvelope[] {
+  const merged = mergeSnapshotIntoHeld(snapshotRead, held, options);
+  // An unanswered approval the resident trim kept ahead of the held rows can
+  // be older than everything the host read, so the snapshot lacks it and the
+  // merge let it go with the prefix. It is the card the user must answer.
+  let pinnedCount = 0;
+  while (pinnedCount < held.length && held[pinnedCount]!.event.type === "approval_request") pinnedCount += 1;
+  if (!pinnedCount || merged === held) return merged;
+  const identityKey = options.identityKey ?? agentChatEventIdentityKey;
+  const pinned = held.slice(0, pinnedCount);
+  const unresolved = new Set(unresolvedApprovalRequestEnvelopes([...pinned, ...merged]));
+  const keep = pinned.filter((entry) => unresolved.has(entry));
+  return keep.length ? restorePinnedApprovals(merged, keep, identityKey) : merged;
+}
+
+function mergeSnapshotIntoHeld(
+  snapshotRead: AgentChatEventEnvelope[],
+  held: AgentChatEventEnvelope[],
+  options: AgentChatHistorySnapshotMergeOptions,
+): AgentChatEventEnvelope[] {
   if (!held.length) return upsertRepeatedToolCalls(snapshotRead);
   if (!snapshotRead.length) return held;
+
+  // The host puts each unanswered approval older than its window ahead of the
+  // window (`retainUnresolvedApprovalRequests`). Such a card is not where the
+  // window starts: joined on it, every held row between the card and the
+  // window's first row was dropped, and paging never brought them back (they
+  // sit after the oldest row held). Join on the first real row, then put back
+  // each card not already held, in time order.
+  let pinnedCount = 0;
+  while (pinnedCount < snapshotRead.length - 1 && snapshotRead[pinnedCount]!.event.type === "approval_request") {
+    pinnedCount += 1;
+  }
+  if (pinnedCount > 0) {
+    // The rest starts with a row that is not an approval, so this recursion ends there.
+    const merged = mergeAgentChatHistorySnapshot(snapshotRead.slice(pinnedCount), held, options);
+    return restorePinnedApprovals(merged, snapshotRead.slice(0, pinnedCount), options.identityKey ?? agentChatEventIdentityKey);
+  }
 
   // A saved copy's row and the live row it was copied from are one event.
   const { held: existing, incoming: snapshot } = reconcileAgentChatSavedCopies(held, snapshotRead);
