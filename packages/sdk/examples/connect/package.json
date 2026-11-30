@@ -1,0 +1,16 @@
+{
+  "name": "daex-sdk-connect-example",
+  "version": "0.0.0",
+  "private": true,
+  "description": "A web app whose users power its AI with their own ChatGPT or Cursor plan, on @daex-dev/sdk/connect. Not installed by CI.",
+  "license": "MIT",
+  "type": "module",
+  "main": "server.mjs",
+  "scripts": {
+    "start": "node server.mjs"
+  },
+  "dependencies": {
+    "@cursor/sdk": "^1.5.2",
+    "@daex-dev/sdk": "file:../.."
+  }
+}

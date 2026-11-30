@@ -322,6 +322,61 @@ unnamed tool is refused outright rather than contained. Read
 `thread.permissionCapability.residual`, and see
 [Permissions](https://ade-app.dev/docs/sdk/permissions).
 
+## Bring your own AI plan (`@daex-dev/sdk/connect`)
+
+Let your app's users power its AI features with a plan they already pay for,
+so your app pays for no AI. They press **Sign in with ChatGPT** or **Sign in
+with Cursor** once; your server keeps the sign-in sealed and renewed and makes
+AI calls with it. This entry point does not start a DAEX runtime.
+
+```ts
+import { createConnectHandler, createConnectVault, provideCursorSdk } from "@daex-dev/sdk/connect";
+
+provideCursorSdk(() => import("@cursor/sdk")); // only if you offer Cursor
+
+const vault = createConnectVault({ storage: yourKeyValueStore, secret: process.env.CONNECT_SECRET! });
+const handler = createConnectHandler({
+  vault,
+  appName: "My App",
+  hostId: process.env.CONNECT_HOST_ID!, // newCodexHostId(), generated once
+  getUserId: (request) => yourSession(request)?.userId ?? null,
+});
+// Fetch API: export { handler as GET, handler as POST }; Node/Express: toNodeListener(handler)
+```
+
+On the page:
+
+```ts
+import { createConnectClient } from "@daex-dev/sdk/connect/browser";
+
+const connect = createConnectClient({ baseUrl: "/connect" });
+await connect.signIn("cursor");
+await connect.signIn("codex", { askForRedirectUrl: () => askUserToPaste() });
+for await (const event of connect.respond({ provider: "codex", prompt: "Summarize my notes" })) {
+  if (event.type === "text") append(event.delta);
+}
+```
+
+On the server, `createConnectAI({ vault }).respond(userId, { provider, prompt })`
+does the same without HTTP. Every request can set `model`, `effort`,
+`responseFormat` (JSON schema), `rawEvents`, raw OpenAI Responses fields
+(`codex: { tools, reasoning, text, … }`) and Cursor model parameters and agent
+options (`cursor: { params, agent, send }`); yours win over the defaults. The
+handler's `prepareRequest` decides what a browser may set. `ConnectError.code` says what to show:
+`not_signed_in`, `sign_in_required`, `usage_limit` (with `manageUrl`),
+`plan_usage_disabled`, `provider_unavailable` and more.
+
+- **ChatGPT** (Plus or Pro): OpenAI returns the browser to
+  `http://127.0.0.1:…`. A desktop app catches it with
+  `signInWithCodexOnThisDevice`; a web page asks the user to paste the address
+  the tab ended on. Tokens renew themselves; one server holds each sign-in.
+- **Cursor**: `npm install @cursor/sdk`. The user opens a link and your server
+  waits; Cursor mints a 90-day key on the user's plan. Replies run as a Cursor
+  agent on an in-memory file tree.
+- Storage is any key-value store (`get`/`set`/`delete`, optional `lock` for
+  several server instances). Rows are AES-256-GCM sealed and keyed by a hash of
+  the user ID. Runnable example: `examples/connect`.
+
 ## Electron
 
 Run this from the main process, not the renderer. Spawn owns a child process
