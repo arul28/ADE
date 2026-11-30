@@ -91,6 +91,7 @@ export function toNodeListener(handler: ConnectHandler, options: NodeListenerOpt
       return;
     }
     let reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
+    let finished = false;
     try {
       const host = req.headers.host ?? "localhost";
       const protocol = (req.socket as { encrypted?: boolean }).encrypted ? "https" : "http";
@@ -127,9 +128,17 @@ export function toNodeListener(handler: ConnectHandler, options: NodeListenerOpt
       reader = response.body.getReader();
       while (!res.destroyed) {
         const { value, done } = await reader.read();
-        if (done) break;
-        // Wait for the socket to take the chunk before reading the next one.
-        if (!res.write(value)) await Promise.race([once(res, "drain"), once(res, "close")]);
+        if (done) {
+          finished = true;
+          break;
+        }
+        // Wait for the socket to take the chunk before reading the next one,
+        // and drop the listener that lost the race.
+        if (!res.write(value)) {
+          const waiting = new AbortController();
+          await Promise.race([once(res, "drain", { signal: waiting.signal }), once(res, "close", { signal: waiting.signal })]);
+          waiting.abort();
+        }
       }
       res.end();
     } catch (error) {
@@ -142,6 +151,8 @@ export function toNodeListener(handler: ConnectHandler, options: NodeListenerOpt
       else if (!res.headersSent) res.writeHead(500).end();
       else res.end();
     } finally {
+      // A reply the client left before (or during) is cancelled, so its source stops.
+      if (reader && !finished) await reader.cancel().catch(() => undefined);
       reader?.releaseLock();
     }
   };

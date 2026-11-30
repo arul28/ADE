@@ -95,12 +95,12 @@ export function createCursorSignIns(options: { vault: ConnectVault; appName: str
 
       void signInWithCursor({ appName: options.appName, signal: abort.signal, onLoginUrl: (url) => resolveUrl(url) })
         .then(async (credential) => {
-          // Cancelled (here, or by a sign-out on any instance): do not reconnect.
-          if (abort.signal.aborted || (await signedOutSince(userId, startedAt))) {
-            await recordFailure(new ConnectError("sign_in_cancelled", "The sign-in was cancelled.", { provider: "cursor" }));
-            return;
-          }
           try {
+            // Cancelled (here, or by a sign-out on any instance): do not reconnect.
+            if (abort.signal.aborted || (await signedOutSince(userId, startedAt))) {
+              await recordFailure(new ConnectError("sign_in_cancelled", "The sign-in was cancelled.", { provider: "cursor" }));
+              return;
+            }
             await vault.save(userId, credential);
           } catch (error) {
             await recordFailure(error);
