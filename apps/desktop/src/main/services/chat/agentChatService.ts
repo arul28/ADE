@@ -1218,6 +1218,7 @@ import {
   normalizeFastTier,
   resolveModelAlias,
   resolveOpenCodeFastEffortSelection,
+  resolveModelDescriptor,
   resolveModelDescriptorForProvider,
   findProviderModelByRecordedName,
   resolveProviderGroupForModel,
@@ -1752,6 +1753,7 @@ import {
 } from "./sessionNaming";
 import { createSessionMetadataRegenerator, type SessionMetadataRunOptions } from "./sessionMetadataService";
 import { createStatusLineStaleRegen } from "./statusLineStaleCheck";
+import { isSelfHostedModel } from "./selfHostedModel";
 import {
   CURSOR_SDK_WORKING_ACTIVITY_DETAIL,
   createCursorSdkEventMapperState,
@@ -6598,12 +6600,6 @@ type ResolvedChatConfig = {
   opencodePermissionMode: AgentChatOpenCodePermissionMode;
   piPermissionMode: AgentChatPermissionMode;
   sessionBudgetUsd: number | null;
-  titleGenerationEnabled: boolean;
-  titleModelId: string | null;
-  titleReasoningEffort: string | null;
-  summaryEnabled: boolean;
-  summaryModelId: string | null;
-  summaryReasoningEffort: string | null;
 };
 
 const MAX_PENDING_STEERS = 10;
@@ -20080,6 +20076,25 @@ export function createAgentChatService(args: {
     })();
   };
 
+  /**
+   * A model on a server the user hosts (LM Studio, Ollama, their own OpenCode
+   * provider). ADE starts no background call of its own on one: such a server
+   * often holds one model at a time, and a title or status call for a chat
+   * that just finished reloads that chat's model over the one the next chat
+   * is loading (#2712). The chat keeps a title from its words and its agent's
+   * own notes; a rename the user asks for still runs.
+   */
+  const runsOnSelfHostedModel = (modelRef: string | null | undefined): boolean => {
+    const ref = modelRef?.trim();
+    if (!ref) return false;
+    return isSelfHostedModel(
+      resolveModelDescriptor(ref),
+      projectConfigService.get().effective.ai?.customProviders,
+    );
+  };
+  const sessionRunsOnSelfHostedModel = (managed: ManagedChatSession): boolean =>
+    runsOnSelfHostedModel(managed.session.modelId ?? managed.session.model);
+
   const autoTitleSessionOnce = async (
     managed: ManagedChatSession,
     args: {
@@ -20138,12 +20153,13 @@ export function createAgentChatService(args: {
 
     const auth = await detectAuth();
     const availableModels = await getAvailableRegistryModels(auth);
+    // No self-hosted model: a chat on one keeps the title from its words.
     const candidateModelIds = buildSessionIntelligenceModelCandidates({
       availableModels,
       provider: managed.session.provider,
       sessionModelId: managed.session.modelId,
       sessionModel: managed.session.model,
-    });
+    }).filter((modelId) => !runsOnSelfHostedModel(modelId));
     // A provider with no cheaper model than the chat's own names the chat
     // once: a refine would run the chat's model a second time.
     // A title written from a short prompt still gets its one refine.
@@ -21277,7 +21293,6 @@ export function createAgentChatService(args: {
     const ai = snapshot.effective.ai ?? {};
     const permissions = ai.permissions ?? {};
     const chat = ai.chat ?? {};
-    const si = ai.sessionIntelligence;
     // With nothing configured, a chat launched without its own controls (CLI,
     // phone, automation, an agent's spawn) runs full access, the same default
     // the desktop composer starts on. Anything the project configures still
@@ -21375,34 +21390,6 @@ export function createAgentChatService(args: {
     const budget = Number(chat.sessionBudgetUsd ?? permissions.cli?.maxBudgetUsd ?? NaN);
     const sessionBudgetUsd = Number.isFinite(budget) && budget > 0 ? budget : null;
 
-    const legacyChat = chat as Record<string, unknown>;
-    const titleGenerationEnabled = si?.titles?.enabled
-      ?? (typeof legacyChat.autoTitleEnabled === "boolean" ? legacyChat.autoTitleEnabled : undefined)
-      ?? true;
-    const titleModelIdRaw = si?.titles && Object.prototype.hasOwnProperty.call(si.titles, "modelId")
-      ? si.titles.modelId
-      : legacyChat.autoTitleModelId;
-    const titleModelId = typeof titleModelIdRaw === "string" && titleModelIdRaw.trim().length
-      ? titleModelIdRaw.trim()
-      : null;
-    const titleReasoningEffortRaw = si?.titles && Object.prototype.hasOwnProperty.call(si.titles, "reasoningEffort")
-      ? si.titles.reasoningEffort
-      : legacyChat.autoTitleReasoningEffort;
-    const titleReasoningEffort = typeof titleReasoningEffortRaw === "string" && titleReasoningEffortRaw.trim().length
-      ? titleReasoningEffortRaw.trim()
-      : null;
-
-    // Session-intelligence summaries
-    const summaryEnabled = si?.summaries?.enabled ?? true;
-    const summaryModelIdRaw = si?.summaries?.modelId;
-    const summaryModelId = typeof summaryModelIdRaw === "string" && summaryModelIdRaw.trim().length
-      ? summaryModelIdRaw.trim()
-      : null;
-    const summaryReasoningEffortRaw = si?.summaries?.reasoningEffort;
-    const summaryReasoningEffort = typeof summaryReasoningEffortRaw === "string" && summaryReasoningEffortRaw.trim().length
-      ? summaryReasoningEffortRaw.trim()
-      : null;
-
     return {
       codexApprovalPolicy: approvalPolicy,
       codexSandboxMode: sandboxMode,
@@ -21410,12 +21397,6 @@ export function createAgentChatService(args: {
       opencodePermissionMode,
       piPermissionMode,
       sessionBudgetUsd,
-      titleGenerationEnabled,
-      titleModelId,
-      titleReasoningEffort,
-      summaryEnabled,
-      summaryModelId,
-      summaryReasoningEffort,
     };
   };
 
@@ -24249,6 +24230,8 @@ export function createAgentChatService(args: {
   ): void => {
     if (!turnStartedAt) return;
     if (managed.deleted) return;
+    // The agent's own note stands, and the row shows the reply's tail without one.
+    if (sessionRunsOnSelfHostedModel(managed)) return;
     const noteUpdatedAt = sessionService.getStatusNoteUpdatedAt?.(managed.session.id);
     if (noteUpdatedAt) {
       const noteMs = Date.parse(noteUpdatedAt);

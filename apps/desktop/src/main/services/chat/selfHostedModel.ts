@@ -1,0 +1,47 @@
+import net from "node:net";
+import { isLocalProviderFamily, type ModelDescriptor } from "../../../shared/modelRegistry";
+import { isTailnetHostname } from "../../../shared/tailnet";
+import type { AiCustomProviderConfig } from "../../../shared/types/config";
+import { isLocalHostname, isPrivateIpAddress } from "../net/publicHostGuard";
+
+/**
+ * True when a base URL points at this computer or the user's own network
+ * (loopback, a private or Tailscale address, `*.local`, or a bare machine name
+ * such as `http://studio:1234`).
+ */
+export function isSelfHostedBaseUrl(raw: string | null | undefined): boolean {
+  let hostname: string;
+  try {
+    hostname = new URL(String(raw ?? "").trim()).hostname;
+  } catch {
+    return false;
+  }
+  const host = hostname.toLowerCase().replace(/^\[|\]$/g, "").replace(/\.$/, "");
+  if (!host) return false;
+  if (net.isIP(host)) return isPrivateIpAddress(host);
+  return isLocalHostname(host) || isTailnetHostname(host) || !host.includes(".");
+}
+
+/**
+ * True when the model runs on a server the user hosts: LM Studio, Ollama, a
+ * Pi provider on a local endpoint, an ADE custom provider whose address is on
+ * the user's own network, or an OpenCode provider that exists only in the
+ * user's OpenCode config with no price.
+ *
+ * Such a server often holds one model at a time, so a background call on a
+ * model the user just switched away from makes it unload the model they
+ * switched to (issue #2712). Background naming skips these models.
+ */
+export function isSelfHostedModel(
+  descriptor: ModelDescriptor | null | undefined,
+  customProviders: readonly Pick<AiCustomProviderConfig, "id" | "baseURL">[] | null | undefined,
+): boolean {
+  if (!descriptor) return false;
+  if (descriptor.authTypes.includes("local") || isLocalProviderFamily(descriptor.family)) return true;
+  const providerId = descriptor.openCodeProviderId?.trim();
+  if (descriptor.providerRoute !== "opencode" || !providerId) return false;
+  // ADE wrote this provider into OpenCode's config, so its address decides.
+  const custom = customProviders?.find((provider) => provider.id?.trim() === providerId);
+  if (custom) return isSelfHostedBaseUrl(custom.baseURL);
+  return descriptor.openCodeSelfDefined === true;
+}

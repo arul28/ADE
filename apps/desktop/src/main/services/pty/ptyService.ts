@@ -234,6 +234,8 @@ import {
   type TrackedCliTurnStartedEvent,
 } from "./cliTurnSignals";
 import { summarizeTerminalSession } from "../../utils/sessionSummary";
+import { resolveModelDescriptor } from "../../../shared/modelRegistry";
+import { isSelfHostedModel } from "../chat/selfHostedModel";
 import { derivePreviewFromChunk, type PreviewCursorState } from "../../utils/terminalPreview";
 import { claudeConfigHome, codexConfigHome, factoryConfigHome, kimiCodeConfigHome } from "../shared/providerConfigHomes";
 import { checkKimiWindowsPrerequisites } from "../ai/acpExecutables";
@@ -3256,10 +3258,6 @@ export function createPtyService({
     };
   };
 
-  const getSessionIntelligence = () => {
-    const ai = projectConfigService?.get().effective.ai;
-    return ai?.sessionIntelligence;
-  };
 
   const safeTerminalSnapshotPathFor = (sessionId: string): string => {
     const safeName = sessionId.replace(/[^a-zA-Z0-9._-]/g, "_");
@@ -3666,6 +3664,19 @@ export function createPtyService({
     return uniqueCliModelIds(cheap ?? resolveSessionLaunchModelId(session));
   };
 
+  /**
+   * The models an automatic title may use: none on a server the user hosts
+   * (see `isSelfHostedModel`). A title the user asks for still uses them.
+   */
+  const automaticCliTitleModelIds = (
+    session: Parameters<typeof resolveCliTitleModelIds>[0],
+  ): string[] => {
+    const customProviders = projectConfigService?.get().effective.ai?.customProviders;
+    return resolveCliTitleModelIds(session).filter((modelId) => (
+      !isSelfHostedModel(resolveModelDescriptor(modelId), customProviders)
+    ));
+  };
+
   const resolveSessionLaunchModelId = (
     session: { resumeMetadata?: TerminalResumeMetadata | null } | null | undefined,
   ): string | undefined => {
@@ -3716,7 +3727,7 @@ export function createPtyService({
     }
     const laneName = session.laneName?.trim() || "Current lane";
     const outputSlice = stripAnsi(readRecentOutputTail(entry)).replace(/\r/g, "\n").trim().slice(-4000);
-    const titleModelIds = resolveCliTitleModelIds(session);
+    const titleModelIds = automaticCliTitleModelIds(session);
     if (!titleModelIds.length) return;
     const prompt = [
       "Write a concise title for this CLI coding session.",
@@ -4013,7 +4024,7 @@ export function createPtyService({
                   transcript.slice(-2000),
                 ].filter(Boolean).join("\n");
 
-                const titleModelIds = resolveCliTitleModelIds(session);
+                const titleModelIds = automaticCliTitleModelIds(session);
                 const finalTitle = await tryCliAiModels(titleModelIds, async (modelId) => {
                   const titleResult = await aiIntegrationService!.summarizeTerminal({
                     cwd: summaryCwd || laneService.getLaneBaseAndBranch(session.laneId).worktreePath,
@@ -9576,7 +9587,7 @@ export function createPtyService({
             strippedOutput.slice(0, 800)
           ].join("\n");
 
-          const titleModelIds = resolveCliTitleModelIds(session);
+          const titleModelIds = automaticCliTitleModelIds(session);
           if (!titleModelIds.length) return;
           void tryCliAiModels(titleModelIds, async (modelId) => {
             const result = await capturedAi.summarizeTerminal({
