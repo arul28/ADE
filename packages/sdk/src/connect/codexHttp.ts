@@ -2,6 +2,8 @@
 
 import { cancelledError, ConnectError } from "./errors.js";
 
+export const CODEX_API_BASE = "https://api.openai.com/v1";
+
 export type CodexCallOptions = { fetch?: typeof fetch; signal?: AbortSignal };
 
 /**

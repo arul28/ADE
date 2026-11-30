@@ -27,14 +27,8 @@ import { createConnectAI, type ConnectAI, type ConnectResponse } from "./ai.js";
 import { callbackParams, completeCodexSignIn, CODEX_SIGN_IN_TTL_MS, startCodexSignIn, type CodexPendingSignIn } from "./codexAuth.js";
 import { createCursorSignIns } from "./cursorSignIns.js";
 import { ConnectError } from "./errors.js";
-import {
-  CONNECT_PROVIDER_IDS,
-  CONNECT_PROVIDERS,
-  isConnectProviderId,
-  parseConnectCredential,
-  signInStatus,
-  unknownProviderError,
-} from "./providers.js";
+import { parseConnectCredential, signInStatus } from "./credentials.js";
+import { CONNECT_PROVIDER_IDS, CONNECT_PROVIDERS, isConnectProviderId, unknownProviderError } from "./providers.js";
 import type { ConnectDoneEvent, ConnectMessage, ConnectRequest } from "./types.js";
 import type { ConnectVault } from "./vault.js";
 import { randomToken } from "./webCrypto.js";
@@ -228,7 +222,7 @@ export function createConnectHandler(options: ConnectHandlerOptions): ConnectHan
         ...(reauth ? { reauth } : {}),
       });
       const signInId = randomToken(18);
-      await options.vault.putTemporary(signInId, { userId, pending }, CODEX_SIGN_IN_TTL_MS);
+      await options.vault.putTemporary(`codex-signin/${signInId}`, { userId, pending }, CODEX_SIGN_IN_TTL_MS);
       return json({ signInId, url, redirectUri: pending.redirectUri });
     },
 
@@ -237,7 +231,7 @@ export function createConnectHandler(options: ConnectHandlerOptions): ConnectHan
       if (typeof input.signInId !== "string" || typeof input.callbackUrl !== "string") {
         throw new ConnectError("invalid_request", "signInId and callbackUrl are required.", { provider: "codex" });
       }
-      const saved = await options.vault.readTemporary<{ userId: string; pending: CodexPendingSignIn }>(input.signInId);
+      const saved = await options.vault.readTemporary<{ userId: string; pending: CodexPendingSignIn }>(`codex-signin/${input.signInId}`);
       if (!saved || saved.userId !== userId) {
         throw new ConnectError("sign_in_failed", "This sign-in expired or belongs to someone else. Start again.", { provider: "codex" });
       }
@@ -246,7 +240,7 @@ export function createConnectHandler(options: ConnectHandlerOptions): ConnectHan
       if (callbackParams(input.callbackUrl).get("state") !== saved.pending.state) {
         throw new ConnectError("sign_in_failed", "That address is from a different sign-in. Paste the address this sign-in ended on.", { provider: "codex" });
       }
-      await options.vault.deleteTemporary(input.signInId);
+      await options.vault.deleteTemporary(`codex-signin/${input.signInId}`);
       const credential = await completeCodexSignIn(saved.pending, input.callbackUrl, { fetch: options.fetch });
       await options.vault.save(userId, credential);
       return json({ status: signInStatus(credential, "codex") });

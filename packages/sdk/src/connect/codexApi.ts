@@ -4,8 +4,7 @@
  * ends without `response.completed` failed. Sign-in is in `codexAuth.ts`.
  */
 
-import { CODEX_API_BASE } from "./codexAuth.js";
-import { codexFetch, readJson, type CodexCallOptions } from "./codexHttp.js";
+import { CODEX_API_BASE, codexFetch, readJson, type CodexCallOptions } from "./codexHttp.js";
 import { cancelledError, ConnectError, type ConnectErrorCode } from "./errors.js";
 import { connectProvider, requestMessages } from "./providers.js";
 import type { CodexCredential, ConnectEvent, ConnectModel, ConnectRequest } from "./types.js";

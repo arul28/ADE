@@ -79,6 +79,10 @@ export function createConnectAI(options: ConnectAIOptions): ConnectAI {
     codex: codexStream,
     cursor: cursorStream,
   };
+  const modelLists: Record<ConnectProviderId, (userId: string) => Promise<ConnectModel[]>> = {
+    codex: async (userId) => listCodexModels(await vault.fresh(userId, "codex"), { fetch: options.fetch }),
+    cursor: async (userId) => listCursorModels(await vault.fresh(userId, "cursor")),
+  };
 
   return {
     respond(userId, request) {
@@ -104,9 +108,9 @@ export function createConnectAI(options: ConnectAIOptions): ConnectAI {
     },
 
     async models(userId, provider) {
-      if (provider === "codex") return listCodexModels(await vault.fresh(userId, "codex"), { fetch: options.fetch });
-      if (provider === "cursor") return listCursorModels(await vault.fresh(userId, "cursor"));
-      throw unknownProviderError();
+      const list = modelLists[provider];
+      if (!list) throw unknownProviderError();
+      return list(userId);
     },
   };
 }

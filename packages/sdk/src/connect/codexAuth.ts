@@ -17,7 +17,7 @@
  * Inference is in `codexApi.ts`.
  */
 
-import { codexFetch, readJson, type CodexCallOptions } from "./codexHttp.js";
+import { CODEX_API_BASE, codexFetch, readJson, type CodexCallOptions } from "./codexHttp.js";
 import { ConnectError } from "./errors.js";
 import type { CodexCredential } from "./types.js";
 import { base64UrlEncode, decodeJwtPayload, randomToken, sha256 } from "./webCrypto.js";
@@ -26,7 +26,6 @@ const AUTH_ISSUER = "https://auth.openai.com";
 const AUTHORIZE_URL = `${AUTH_ISSUER}/api/accounts/authorize`;
 const TOKEN_URL = `${AUTH_ISSUER}/api/accounts/oauth/token`;
 const OPENID_CONFIGURATION_URL = `${AUTH_ISSUER}/.well-known/openid-configuration`;
-export const CODEX_API_BASE = "https://api.openai.com/v1";
 const RESOURCE = CODEX_API_BASE;
 const REGISTRATION_CLIENT_ID = "dynamic_agent_client";
 const PLAN_USAGE_SCOPE = "chatgpt.tokens.use.direct";
@@ -36,7 +35,6 @@ export const CODEX_DEFAULT_REDIRECT_URI = "http://127.0.0.1:1455/auth/callback";
 /** A pending sign-in older than this is refused. */
 export const CODEX_SIGN_IN_TTL_MS = 10 * 60 * 1000;
 
-export type { CodexCallOptions };
 
 /** Everything needed to finish a sign-in. Secret: keep it server-side or on the device. */
 export type CodexPendingSignIn = {
@@ -293,6 +291,9 @@ export async function completeCodexSignIn(
   try {
     tokens = await postToken(form, options);
   } catch (error) {
+    if (error instanceof ConnectError && error.code === "cancelled") {
+      throw new ConnectError("sign_in_cancelled", "The sign-in was cancelled.", { provider: "codex" });
+    }
     if (error instanceof ConnectError && error.code === "sign_in_required") {
       throw new ConnectError("sign_in_failed", "The sign-in code was refused. Start again.", {
         provider: "codex",
@@ -361,29 +362,25 @@ export async function refreshCodexCredential(credential: CodexCredential, option
 /** Sign out at OpenAI (revokes the refresh token). Best effort; never throws for an already-dead token. */
 export async function revokeCodexCredential(credential: CodexCredential, options: CodexCallOptions = {}): Promise<void> {
   if (!credential.refreshToken) return;
-  const doFetch = options.fetch ?? fetch;
-  let endpoint: string | undefined;
+  // Best effort: the local copy is dropped either way, and an unused refresh
+  // token dies in 30 days.
   try {
-    const discovery = await doFetch(OPENID_CONFIGURATION_URL, { signal: options.signal });
+    const discovery = await codexFetch(OPENID_CONFIGURATION_URL, {}, options, "OpenAI's sign-in service");
     const body = discovery.ok ? await readJson(discovery) : null;
-    endpoint = typeof body?.revocation_endpoint === "string" ? body.revocation_endpoint : undefined;
+    const endpoint = typeof body?.revocation_endpoint === "string" ? body.revocation_endpoint : undefined;
+    if (!endpoint) return;
+    await codexFetch(
+      endpoint,
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({ token: credential.refreshToken, token_type_hint: "refresh_token", client_id: credential.clientId }).toString(),
+      },
+      options,
+      "OpenAI's sign-in service",
+    );
   } catch {
-    endpoint = undefined;
-  }
-  if (!endpoint) return;
-  try {
-    await doFetch(endpoint, {
-      method: "POST",
-      headers: { "Content-Type": "application/x-www-form-urlencoded" },
-      body: new URLSearchParams({
-        token: credential.refreshToken,
-        token_type_hint: "refresh_token",
-        client_id: credential.clientId,
-      }).toString(),
-      signal: options.signal,
-    });
-  } catch {
-    // The local copy is dropped either way; the token dies in 30 days unused.
+    // See above.
   }
 }
 

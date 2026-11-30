@@ -36,21 +36,15 @@ export type CursorSignIns = {
 export function createCursorSignIns(options: { vault: ConnectVault; appName: string }): CursorSignIns {
   const { vault } = options;
   const running = new Map<string, { userId: string; abort: AbortController; startedAt: number }>();
+  const stop = (signInId: string) => {
+    running.get(signInId)?.abort.abort();
+    running.delete(signInId);
+  };
   const stateKey = (signInId: string) => `cursor-signin/${signInId}`;
 
   const makeRoom = (userId: string) => {
-    const now = Date.now();
-    for (const [id, attempt] of running) {
-      if (now - attempt.startedAt > ATTEMPT_TTL_MS) {
-        attempt.abort.abort();
-        running.delete(id);
-      }
-    }
     const mine = [...running].filter(([, attempt]) => attempt.userId === userId);
-    for (const [id, attempt] of mine.slice(0, Math.max(0, mine.length - MAX_PER_USER + 1))) {
-      attempt.abort.abort();
-      running.delete(id);
-    }
+    for (const [id] of mine.slice(0, Math.max(0, mine.length - MAX_PER_USER + 1))) stop(id);
   };
 
   return {
@@ -58,10 +52,13 @@ export function createCursorSignIns(options: { vault: ConnectVault; appName: str
       makeRoom(userId);
       const signInId = randomToken(18);
       const abort = new AbortController();
-      running.set(signInId, { userId, abort, startedAt: Date.now() });
       const record = (value: CursorSignInState) =>
         vault.putTemporary(stateKey(signInId), { userId, ...value } satisfies StoredAttempt, ATTEMPT_TTL_MS);
       await record({ state: "pending" });
+      running.set(signInId, { userId, abort, startedAt: Date.now() });
+      // An attempt nobody finishes stops at the same time its state expires.
+      const expiry = setTimeout(() => stop(signInId), ATTEMPT_TTL_MS);
+      (expiry as { unref?: () => void }).unref?.();
 
       let resolveUrl: (url: string | undefined) => void = () => undefined;
       const urlReady = new Promise<string | undefined>((resolve) => {
@@ -87,14 +84,14 @@ export function createCursorSignIns(options: { vault: ConnectVault; appName: str
         .finally(() => {
           running.delete(signInId);
           clearTimeout(timer);
+          clearTimeout(expiry);
           resolveUrl(undefined);
         });
 
       const url = await urlReady;
       clearTimeout(timer);
       if (!url) {
-        abort.abort();
-        running.delete(signInId);
+        stop(signInId);
         await vault.deleteTemporary(stateKey(signInId));
         throw failure ?? new ConnectError("provider_unavailable", "Cursor did not start a sign-in.", { provider: "cursor", retryable: true });
       }

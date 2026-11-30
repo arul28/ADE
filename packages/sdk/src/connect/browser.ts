@@ -207,7 +207,8 @@ export function createConnectClient(options: ConnectClientOptions = {}) {
           }
         }
       } finally {
-        if (!finished) await reader.cancel().catch(() => undefined);
+        // After `done` this only closes the rest of the body; before it, it stops the server.
+        await reader.cancel().catch(() => undefined);
       }
     },
   };

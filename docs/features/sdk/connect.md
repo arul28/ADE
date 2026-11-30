@@ -16,8 +16,9 @@ allows a copied CLI login in someone else's app.
 | Path | Role |
 |---|---|
 | `packages/sdk/src/connect/types.ts` | Every shared type (credentials, requests, events, `ConnectBrowserRequest`). Types only: `connect/browser` imports it with `import type`. |
-| `packages/sdk/src/connect/providers.ts` | The provider table (`CONNECT_PROVIDERS`, `CONNECT_PROVIDER_IDS`), `parseConnectCredential`, `isCursorUsable`, status, `requestMessages`. Add a provider here first; routes and messages derive from it. |
-| `packages/sdk/src/connect/codexAuth.ts`, `codexHttp.ts` | Sign in with ChatGPT: authorize URL (PKCE, `dynamic_agent_client` registration), `callbackParams`, code exchange, refresh, revoke; one fetch wrapper and JSON reader. |
+| `packages/sdk/src/connect/providers.ts` | The provider table (`CONNECT_PROVIDERS`, `CONNECT_PROVIDER_IDS`) and `requestMessages`. Add a provider here first; routes and messages derive from it. |
+| `packages/sdk/src/connect/credentials.ts` | `parseConnectCredential`, `isCursorUsable`, `signInStatus`. |
+| `packages/sdk/src/connect/codexAuth.ts`, `codexHttp.ts` | Sign in with ChatGPT: authorize URL (PKCE, `dynamic_agent_client` registration), `callbackParams`, code exchange, refresh, revoke; the API base, one fetch wrapper and JSON reader. |
 | `packages/sdk/src/connect/codexApi.ts` | `/v1/models`, the `/v1/responses` body and SSE stream, error mapping. |
 | `packages/sdk/src/connect/codexLoopback.ts` | On-device sign-in: a `127.0.0.1` listener for the redirect (Node only). |
 | `packages/sdk/src/connect/cursor.ts` | `Cursor.auth.login` with `store: null`; a local Cursor agent on `tempFs()` for replies; model selection; the per-run folder; `provideCursorSdk`. |
@@ -86,8 +87,10 @@ from `body`. Raw events and the provider's `response` object echo the request
 ## Gotchas / fragile areas
 
 - **One refresher per ChatGPT sign-in.** The refresh token rotates; two
-  holders sign each other out. The vault serializes refreshes per sign-in in
-  one process; a multi-instance server must give its storage a `lock`. A
+  holders sign each other out. The vault runs refreshes, saves and sign-outs of
+  one sign-in through one queue, so a refresh never writes back over a
+  sign-out or a new sign-in; a multi-instance server must give its storage a
+  `lock` for the same guarantee across instances. A
   device that signed in and uploaded (`/codex/import`) must drop its copy.
 - **A dead refresh keeps the registration.** `invalid_grant`,
   `refresh_token_reused` and the other terminal codes leave a `signedOut`

@@ -11,7 +11,8 @@
  */
 
 import { cancelledError, ConnectError } from "./errors.js";
-import { connectProvider, isCursorUsable, requestMessages } from "./providers.js";
+import { isCursorUsable } from "./credentials.js";
+import { connectProvider, requestMessages } from "./providers.js";
 import type { ConnectEvent, ConnectMessage, ConnectModel, ConnectRequest, CursorCredential } from "./types.js";
 import { sha256Hex } from "./webCrypto.js";
 

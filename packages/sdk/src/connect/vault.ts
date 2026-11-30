@@ -7,15 +7,17 @@
  *   user's key fails to open.
  * - Storage keys hold a SHA-256 of the user ID, never the ID or an email.
  * - The vault is the only refresher. A ChatGPT refresh token rotates on use, so
- *   two refreshers would sign each other out: refreshes run one at a time per
- *   sign-in in this process, and across processes when the storage has `lock`.
+ *   two refreshers would sign each other out. Refreshes, saves and sign-outs of
+ *   one sign-in run one at a time in this process, and across processes when
+ *   the storage has `lock`.
  * - A refresh OpenAI refuses for good leaves a signed-out record that keeps the
  *   issued client ID, so the user's next sign-in reuses their registration.
  */
 
 import { refreshCodexCredential, revokeCodexCredential } from "./codexAuth.js";
 import { ConnectError } from "./errors.js";
-import { CONNECT_PROVIDERS, connectProvider, isCursorUsable, parseConnectCredential, signInStatus } from "./providers.js";
+import { isCursorUsable, parseConnectCredential, signInStatus } from "./credentials.js";
+import { CONNECT_PROVIDERS, connectProvider } from "./providers.js";
 import type {
   CodexCredential,
   ConnectCredential,
@@ -97,7 +99,10 @@ export function createConnectVault(options: ConnectVaultOptions): ConnectVault {
   const { storage } = options;
   const refreshAheadMs = options.refreshAheadMs ?? 5 * 60 * 1000;
   const keyPromise = deriveAesKey(options.secret, "vault");
-  const inFlight = new Map<string, Promise<CodexCredential>>();
+  /** The tail of each sign-in's queue: refreshes, saves and sign-outs run one at a time. */
+  const queues = new Map<string, Promise<unknown>>();
+  /** A refresh that is queued or running, so concurrent callers share it. */
+  const refreshing = new Map<string, Promise<CodexCredential>>();
 
   const credentialKey = async (userId: string, provider: ConnectProviderId): Promise<string> => {
     if (typeof userId !== "string" || userId.length === 0) {
@@ -122,22 +127,28 @@ export function createConnectVault(options: ConnectVaultOptions): ConnectVault {
     return parseConnectCredential(JSON.parse(plain));
   };
 
-  const withLock = <T>(storageKey: string, fn: () => Promise<T>): Promise<T> =>
-    storage.lock ? storage.lock(`${storageKey}/lock`, fn) : fn();
-
   /**
-   * Wait out a refresh in flight for this sign-in, so a save or a sign-out lands
-   * after its write instead of being overwritten by it.
+   * Run `fn` after every earlier write to this sign-in in this process, and
+   * under `storage.lock` (when given) across processes. A refresh therefore
+   * reads the record only after a sign-out or a new sign-in has landed.
    */
-  const settled = async (storageKey: string): Promise<void> => {
-    await inFlight.get(storageKey)?.catch(() => undefined);
+  const serial = <T>(storageKey: string, fn: () => Promise<T>): Promise<T> => {
+    const previous = queues.get(storageKey) ?? Promise.resolve();
+    const run = previous.catch(() => undefined).then(() => (storage.lock ? storage.lock(`${storageKey}/lock`, fn) : fn()));
+    const tail = run.catch(() => undefined);
+    queues.set(storageKey, tail);
+    void tail.then(() => {
+      if (queues.get(storageKey) === tail) queues.delete(storageKey);
+    });
+    return run;
   };
 
   const refreshCodex = (storageKey: string, force: boolean): Promise<CodexCredential> => {
-    const running = inFlight.get(storageKey);
-    if (running) return running;
-    const job = withLock(storageKey, async () => {
-      // Read again under the lock: another instance may have refreshed already.
+    const pending = refreshing.get(storageKey);
+    if (pending) return pending;
+    const job = serial(storageKey, async () => {
+      // Read inside the queue: a sign-out, a new sign-in or another instance's
+      // refresh may have landed since the caller looked.
       const current = await read(storageKey);
       if (!current || current.provider !== "codex") {
         throw new ConnectError("not_signed_in", "ChatGPT is not connected.", { provider: "codex" });
@@ -158,28 +169,49 @@ export function createConnectVault(options: ConnectVaultOptions): ConnectVault {
         }
         throw error;
       }
-    }).finally(() => inFlight.delete(storageKey));
-    inFlight.set(storageKey, job);
+    }).finally(() => refreshing.delete(storageKey));
+    refreshing.set(storageKey, job);
     return job;
   };
 
-  // An object literal cannot carry the overloads of `fresh`; the cast states them.
-  const vault = {
-    async save(userId: string, credential: ConnectCredential) {
+  async function fresh(userId: string, provider: "codex", freshOptions?: { forceRefresh?: boolean }): Promise<CodexCredential>;
+  async function fresh(userId: string, provider: "cursor", freshOptions?: { forceRefresh?: boolean }): Promise<CursorCredential>;
+  async function fresh(userId: string, provider: ConnectProviderId, freshOptions?: { forceRefresh?: boolean }): Promise<ConnectCredential>;
+  async function fresh(userId: string, provider: ConnectProviderId, freshOptions?: { forceRefresh?: boolean }): Promise<ConnectCredential> {
+    const storageKey = await credentialKey(userId, provider);
+    const credential = await read(storageKey);
+    if (!credential) {
+      throw new ConnectError("not_signed_in", `${connectProvider(provider).name} is not connected.`, { provider });
+    }
+    if (credential.signedOut) {
+      throw new ConnectError("sign_in_required", "This sign-in ended. Sign in again.", { provider });
+    }
+    if (credential.provider === "cursor") {
+      if (!isCursorUsable(credential)) {
+        throw new ConnectError("sign_in_required", "The Cursor sign-in expired. Sign in again.", { provider });
+      }
+      return credential;
+    }
+    const due = credential.expiresAt - Date.now() <= refreshAheadMs;
+    return due || freshOptions?.forceRefresh ? refreshCodex(storageKey, freshOptions?.forceRefresh === true) : credential;
+  }
+
+  const temporaryKey = (id: string) => `${PREFIX}/tmp/${id}`;
+
+  return {
+    async save(userId, credential) {
       const parsed = parseConnectCredential(credential);
       const storageKey = await credentialKey(userId, parsed.provider);
-      await settled(storageKey);
-      await withLock(storageKey, () => write(storageKey, parsed));
+      await serial(storageKey, () => write(storageKey, parsed));
     },
 
-    async load(userId: string, provider: ConnectProviderId) {
+    async load(userId, provider) {
       return read(await credentialKey(userId, provider));
     },
 
-    async remove(userId: string, provider: ConnectProviderId, removeOptions?: { revoke?: boolean }) {
+    async remove(userId, provider, removeOptions) {
       const storageKey = await credentialKey(userId, provider);
-      await settled(storageKey);
-      const existing = await withLock(storageKey, async () => {
+      const existing = await serial(storageKey, async () => {
         const current = await read(storageKey).catch(() => null);
         await storage.delete(storageKey);
         return current;
@@ -189,7 +221,7 @@ export function createConnectVault(options: ConnectVaultOptions): ConnectVault {
       }
     },
 
-    async status(userId: string) {
+    async status(userId) {
       const rows: ConnectSignInStatus[] = [];
       for (const provider of CONNECT_PROVIDERS) {
         try {
@@ -204,26 +236,9 @@ export function createConnectVault(options: ConnectVaultOptions): ConnectVault {
       return rows;
     },
 
-    async fresh(userId: string, provider: ConnectProviderId, freshOptions?: { forceRefresh?: boolean }) {
-      const storageKey = await credentialKey(userId, provider);
-      const credential = await read(storageKey);
-      if (!credential) {
-        throw new ConnectError("not_signed_in", `${connectProvider(provider).name} is not connected.`, { provider });
-      }
-      if (credential.signedOut) {
-        throw new ConnectError("sign_in_required", "This sign-in ended. Sign in again.", { provider });
-      }
-      if (credential.provider === "cursor") {
-        if (!isCursorUsable(credential)) {
-          throw new ConnectError("sign_in_required", "The Cursor sign-in expired. Sign in again.", { provider });
-        }
-        return credential;
-      }
-      const due = credential.expiresAt - Date.now() <= refreshAheadMs;
-      return due || freshOptions?.forceRefresh ? refreshCodex(storageKey, freshOptions?.forceRefresh === true) : credential;
-    },
+    fresh,
 
-    async codexReauth(userId: string) {
+    async codexReauth(userId) {
       const credential = await read(await credentialKey(userId, "codex")).catch(() => null);
       if (!credential || credential.provider !== "codex") return undefined;
       return {
@@ -233,13 +248,13 @@ export function createConnectVault(options: ConnectVaultOptions): ConnectVault {
       };
     },
 
-    async putTemporary(id: string, value: unknown, ttlMs: number) {
-      const storageKey = `${PREFIX}/tmp/${id}`;
+    async putTemporary(id, value, ttlMs) {
+      const storageKey = temporaryKey(id);
       await storage.set(storageKey, await sealText(await keyPromise, JSON.stringify(value), storageKey), { ttlMs });
     },
 
     async readTemporary<T>(id: string) {
-      const storageKey = `${PREFIX}/tmp/${id}`;
+      const storageKey = temporaryKey(id);
       const sealed = await storage.get(storageKey);
       if (!sealed) return null;
       try {
@@ -249,9 +264,8 @@ export function createConnectVault(options: ConnectVaultOptions): ConnectVault {
       }
     },
 
-    async deleteTemporary(id: string) {
-      await storage.delete(`${PREFIX}/tmp/${id}`);
+    async deleteTemporary(id) {
+      await storage.delete(temporaryKey(id));
     },
   };
-  return vault as ConnectVault;
 }

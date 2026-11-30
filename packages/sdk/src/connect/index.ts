@@ -37,15 +37,8 @@ export type {
 export { cancelledError, ConnectError, CONNECT_ERROR_CODES, isConnectError } from "./errors.js";
 export type { ConnectErrorCode, ConnectErrorDetails } from "./errors.js";
 
-export {
-  CONNECT_PROVIDER_IDS,
-  CONNECT_PROVIDERS,
-  connectProvider,
-  isConnectProviderId,
-  isCursorUsable,
-  parseConnectCredential,
-  signInStatus,
-} from "./providers.js";
+export { CONNECT_PROVIDER_IDS, CONNECT_PROVIDERS, connectProvider, isConnectProviderId } from "./providers.js";
+export { isCursorUsable, parseConnectCredential, signInStatus } from "./credentials.js";
 
 // The everyday server surface.
 export { createConnectVault, memoryStorage } from "./vault.js";
@@ -62,7 +55,6 @@ export type { ConnectAI, ConnectAIOptions, ConnectResponse } from "./ai.js";
 
 // ChatGPT (Codex): sign-in steps and single calls.
 export {
-  callbackParams,
   CODEX_DEFAULT_REDIRECT_URI,
   CODEX_SIGN_IN_TTL_MS,
   completeCodexSignIn,
@@ -71,7 +63,8 @@ export {
   revokeCodexCredential,
   startCodexSignIn,
 } from "./codexAuth.js";
-export type { CodexCallOptions, CodexPendingSignIn, StartCodexSignInOptions } from "./codexAuth.js";
+export type { CodexPendingSignIn, StartCodexSignInOptions } from "./codexAuth.js";
+export type { CodexCallOptions } from "./codexHttp.js";
 export { listCodexModels, streamCodexResponse } from "./codexApi.js";
 export { signInWithCodexOnThisDevice } from "./codexLoopback.js";
 export type { CodexDeviceSignInOptions } from "./codexLoopback.js";
@@ -79,5 +72,3 @@ export type { CodexDeviceSignInOptions } from "./codexLoopback.js";
 // Cursor: sign-in and single calls.
 export { listCursorModels, provideCursorSdk, signInWithCursor, streamCursorResponse } from "./cursor.js";
 export type { CursorSignInOptions } from "./cursor.js";
-export { createCursorSignIns } from "./cursorSignIns.js";
-export type { CursorSignIns, CursorSignInState } from "./cursorSignIns.js";

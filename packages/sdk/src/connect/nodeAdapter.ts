@@ -4,6 +4,7 @@
  *   http.createServer(toNodeListener(handler))
  *   app.use(toNodeListener(handler))              // other paths go to next(), body untouched
  *   app.use("/connect", toNodeListener(handler))  // works too (reads req.originalUrl)
+ *   app.use("/api", toNodeListener(handler))      // routes at /api/connect/* or, with basePath "/api/connect", the same
  *
  * A request outside the handler's `basePath` is passed on before its body is
  * read. A body a parser such as `express.json()` already read is reused.
@@ -51,10 +52,14 @@ export function toNodeListener(handler: ConnectHandler, options: NodeListenerOpt
   return async (req: ExpressRequest, res: ServerResponse, next?: (error?: unknown) => void): Promise<void> => {
     const pass = () => (next ? next() : void res.writeHead(404).end());
     try {
-      // Express strips a mount path from `req.url`; `originalUrl` keeps it.
-      const path = req.originalUrl ?? req.url ?? "/";
-      const pathname = path.split("?")[0] ?? "/";
-      if (pathname !== handler.basePath && !pathname.startsWith(`${handler.basePath}/`)) {
+      // Express strips a mount path from `req.url`; `originalUrl` keeps it. Use
+      // whichever one is under `basePath`, so both mounting styles work.
+      const inBase = (candidate: string | undefined) => {
+        const pathname = candidate?.split("?")[0];
+        return pathname !== undefined && (pathname === handler.basePath || pathname.startsWith(`${handler.basePath}/`));
+      };
+      const path = [req.originalUrl, req.url].find(inBase);
+      if (!path) {
         pass();
         return;
       }
