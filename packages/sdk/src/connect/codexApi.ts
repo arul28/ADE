@@ -98,6 +98,9 @@ export async function listCodexModels(credential: CodexCredential, options: Code
  * whole buffer (a CRLF can be split across chunks), and a reader the consumer
  * stops early is cancelled so the response does not stay open.
  */
+/** One event larger than this is not a reply this client can use. */
+const MAX_SSE_EVENT_CHARS = 4 * 1024 * 1024;
+
 async function* readSse(body: ReadableStream<Uint8Array>): AsyncGenerator<Record<string, unknown>> {
   const reader = body.getReader();
   const decoder = new TextDecoder();
@@ -129,6 +132,9 @@ async function* readSse(body: ReadableStream<Uint8Array>): AsyncGenerator<Record
           }
         }
         boundary = buffer.indexOf("\n\n");
+      }
+      if (buffer.length > MAX_SSE_EVENT_CHARS) {
+        throw new ConnectError("provider_error", "ChatGPT sent an event too large to read.", { provider: "codex" });
       }
     }
   } finally {

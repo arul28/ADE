@@ -3,21 +3,24 @@
  * server while the user finishes in any browser, so an attempt has two halves:
  *
  * - its state (pending / done / failed) lives sealed in the vault, so any
- *   server instance can answer "is it done?";
+ *   server instance can answer "is it done?", until it expires;
  * - the waiting itself runs in the process that started it, with its abort.
  *
  * A user holds at most `MAX_PER_USER` attempts; a new one aborts the oldest.
- * An attempt whose link never arrives is aborted, never left polling.
+ * An attempt whose link never arrives is aborted, never left polling. A
+ * sign-out on any instance leaves a sealed mark that stops every attempt
+ * started before it from saving a key.
  */
 
 import { signInWithCursor } from "./cursor.js";
 import { ConnectError } from "./errors.js";
 import type { ConnectVault } from "./vault.js";
-import { randomToken } from "./webCrypto.js";
+import { randomToken, sha256Hex } from "./webCrypto.js";
 
 const ATTEMPT_TTL_MS = 15 * 60 * 1000;
 const URL_WAIT_MS = 30 * 1000;
 const MAX_PER_USER = 3;
+const DONE_RECORD_TRIES = 3;
 
 export type CursorSignInState = {
   state: "pending" | "done" | "failed";
@@ -29,10 +32,10 @@ type StoredAttempt = CursorSignInState & { userId: string };
 export type CursorSignIns = {
   /** Start a sign-in for `userId`; resolves with the link to open once Cursor has one. */
   start(userId: string): Promise<{ signInId: string; url: string }>;
-  /** The attempt's state, or null when it is unknown or belongs to another user. */
+  /** The attempt's state, or null when it is unknown or belongs to another user. Readable until it expires. */
   status(userId: string, signInId: string): Promise<CursorSignInState | null>;
-  /** Stop every attempt of `userId` in this process (on sign-out), so none saves a key afterwards. */
-  cancel(userId: string): void;
+  /** On sign-out: stop this process's attempts, and mark every instance's earlier attempts not to save. */
+  cancel(userId: string): Promise<void>;
 };
 
 export function createCursorSignIns(options: { vault: ConnectVault; appName: string }): CursorSignIns {
@@ -43,10 +46,17 @@ export function createCursorSignIns(options: { vault: ConnectVault; appName: str
     running.delete(signInId);
   };
   const stateKey = (signInId: string) => `cursor-signin/${signInId}`;
+  const signOutKey = async (userId: string) => `cursor-signout/${await sha256Hex(userId)}`;
 
   const makeRoom = (userId: string) => {
     const mine = [...running].filter(([, attempt]) => attempt.userId === userId);
     for (const [id] of mine.slice(0, Math.max(0, mine.length - MAX_PER_USER + 1))) stop(id);
+  };
+
+  /** Signed out (on any instance) after this attempt started: do not reconnect. */
+  const signedOutSince = async (userId: string, startedAt: number): Promise<boolean> => {
+    const mark = await vault.readTemporary<number>(await signOutKey(userId));
+    return typeof mark === "number" && mark >= startedAt;
   };
 
   return {
@@ -54,6 +64,7 @@ export function createCursorSignIns(options: { vault: ConnectVault; appName: str
       makeRoom(userId);
       const signInId = randomToken(18);
       const abort = new AbortController();
+      const startedAt = Date.now();
       const record = (value: CursorSignInState) =>
         vault.putTemporary(stateKey(signInId), { userId, ...value } satisfies StoredAttempt, ATTEMPT_TTL_MS);
       // Take the slot before the first await, so parallel starts count each other.
@@ -75,20 +86,37 @@ export function createCursorSignIns(options: { vault: ConnectVault; appName: str
       const timer = setTimeout(() => resolveUrl(undefined), URL_WAIT_MS);
       let failure: ConnectError | undefined;
 
+      const recordFailure = async (error: unknown) => {
+        failure = error instanceof ConnectError
+          ? error
+          : new ConnectError("sign_in_failed", "Cursor's sign-in did not finish.", { provider: "cursor", cause: error });
+        await record({ state: "failed", error: failure.toJSON() }).catch(() => undefined);
+      };
+
       void signInWithCursor({ appName: options.appName, signal: abort.signal, onLoginUrl: (url) => resolveUrl(url) })
         .then(async (credential) => {
-          // Cancelled meanwhile (signed out, or replaced): do not reconnect.
-          if (abort.signal.aborted) throw new ConnectError("sign_in_cancelled", "The sign-in was cancelled.", { provider: "cursor" });
-          await vault.save(userId, credential);
-          await record({ state: "done" });
-        })
-        // After the success step, so a cancel or a failed save is recorded as failed too.
-        .catch(async (error: unknown) => {
-          failure = error instanceof ConnectError
-            ? error
-            : new ConnectError("sign_in_failed", "Cursor's sign-in did not finish.", { provider: "cursor", cause: error });
-          await record({ state: "failed", error: failure.toJSON() });
-        })
+          // Cancelled (here, or by a sign-out on any instance): do not reconnect.
+          if (abort.signal.aborted || (await signedOutSince(userId, startedAt))) {
+            await recordFailure(new ConnectError("sign_in_cancelled", "The sign-in was cancelled.", { provider: "cursor" }));
+            return;
+          }
+          try {
+            await vault.save(userId, credential);
+          } catch (error) {
+            await recordFailure(error);
+            return;
+          }
+          // The key is saved: the attempt succeeded whatever happens to this
+          // status write, so it is retried and never turned into "failed".
+          for (let attempt = 0; attempt < DONE_RECORD_TRIES; attempt += 1) {
+            try {
+              await record({ state: "done" });
+              return;
+            } catch {
+              // Try again; the provider list shows the sign-in either way.
+            }
+          }
+        }, recordFailure)
         .catch(() => undefined)
         .finally(() => {
           running.delete(signInId);
@@ -107,14 +135,14 @@ export function createCursorSignIns(options: { vault: ConnectVault; appName: str
       return { signInId, url };
     },
 
-    cancel(userId) {
+    async cancel(userId) {
       for (const [id, attempt] of running) if (attempt.userId === userId) stop(id);
+      await vault.putTemporary(await signOutKey(userId), Date.now(), ATTEMPT_TTL_MS);
     },
 
     async status(userId, signInId) {
       const stored = await vault.readTemporary<StoredAttempt>(stateKey(signInId));
       if (!stored || stored.userId !== userId) return null;
-      if (stored.state !== "pending") await vault.deleteTemporary(stateKey(signInId));
       return { state: stored.state, ...(stored.error ? { error: stored.error } : {}) };
     },
   };

@@ -9,7 +9,7 @@
 
 import { listCodexModels, streamCodexResponse } from "./codexApi.js";
 import { listCursorModels, streamCursorResponse } from "./cursor.js";
-import { ConnectError } from "./errors.js";
+import { cancelledError, ConnectError } from "./errors.js";
 import { unknownProviderError } from "./providers.js";
 import type { CodexCredential, ConnectEvent, ConnectModel, ConnectProviderId, ConnectRequest } from "./types.js";
 import type { ConnectVault } from "./vault.js";
@@ -35,17 +35,20 @@ export function createConnectAI(options: ConnectAIOptions): ConnectAI {
   const { vault } = options;
   const defaultModels = new Map<string, { model: string; at: number }>();
 
-  const codexDefaultModel = async (credential: CodexCredential): Promise<string> => {
+  const codexDefaultModel = async (credential: CodexCredential, signal: AbortSignal | undefined): Promise<string> => {
     const now = Date.now();
-    const cached = defaultModels.get(credential.accountId);
+    // Per registration: two registrations of one OpenAI account can see different models.
+    const cacheKey = `${credential.clientId}:${credential.accountId}`;
+    const cached = defaultModels.get(cacheKey);
     if (cached && now - cached.at < MODEL_CACHE_MS) return cached.model;
-    const models = await listCodexModels(credential, { fetch: options.fetch });
+    if (signal?.aborted) throw cancelledError("codex");
+    const models = await listCodexModels(credential, { fetch: options.fetch, ...(signal ? { signal } : {}) });
     const first = models[0]?.id;
     if (!first) throw new ConnectError("plan_not_eligible", "This ChatGPT plan has no models available to other apps.", { provider: "codex" });
     for (const [account, entry] of defaultModels) {
       if (now - entry.at >= MODEL_CACHE_MS) defaultModels.delete(account);
     }
-    defaultModels.set(credential.accountId, { model: first, at: now });
+    defaultModels.set(cacheKey, { model: first, at: now });
     return first;
   };
 
@@ -56,7 +59,9 @@ export function createConnectAI(options: ConnectAIOptions): ConnectAI {
       let produced = false;
       try {
         // Inside the retry: a token OpenAI stopped accepting fails `/models` first.
-        const model = request.model ?? (await codexDefaultModel(credential));
+        // An explicit model, top-level or in the raw fields, needs no lookup.
+        const explicit = request.model ?? (typeof request.codex?.model === "string" ? request.codex.model : undefined);
+        const model = explicit ?? (await codexDefaultModel(credential, request.signal));
         for await (const event of streamCodexResponse(credential, { ...request, model }, { fetch: options.fetch })) {
           produced = true;
           yield event;
@@ -67,7 +72,10 @@ export function createConnectAI(options: ConnectAIOptions): ConnectAI {
         const rejected = error instanceof ConnectError && error.code === "sign_in_required" && error.httpStatus === 401;
         if (!rejected || produced || retried) throw error;
         retried = true;
-        credential = await vault.fresh(userId, "codex", { forceRefresh: true });
+        const refreshed = await vault.fresh(userId, "codex", { forceRefresh: true });
+        // Never resend this prompt to another account that replaced the sign-in meanwhile.
+        if (refreshed.clientId !== credential.clientId || refreshed.accountId !== credential.accountId) throw error;
+        credential = refreshed;
       }
     }
   }

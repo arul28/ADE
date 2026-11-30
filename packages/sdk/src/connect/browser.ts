@@ -56,8 +56,9 @@ export type ConnectClientOptions = {
 
 export type SignInOptions = {
   /**
-   * Opens the provider's page. Default: a new tab via `window.open`. Return the
-   * window when you open one, so it can be closed when the sign-in ends.
+   * Opens the provider's page. Default: a tab reserved with `window.open`
+   * before any network call (so a popup blocker allows it), then pointed at the
+   * page. Return the window when you open one, so it can be closed at the end.
    */
   open?: (url: string) => unknown;
   /**
@@ -92,10 +93,31 @@ export function createConnectClient(options: ConnectClientOptions = {}) {
     return value as T;
   };
 
-  const openPage = (signInOptions: SignInOptions | undefined, url: string): unknown =>
-    signInOptions?.open
-      ? signInOptions.open(url)
-      : (globalThis as { open?: (url: string, target: string, features: string) => unknown }).open?.(url, "_blank", "noopener");
+  type PageHandle = { close?: () => void; opener?: unknown; location?: { href: string } } | null;
+  const windowOpen = (globalThis as { open?: (url: string, target: string, features?: string) => PageHandle }).open;
+
+  /**
+   * A tab reserved while the click still counts as user activation; the
+   * provider's page is loaded into it once the server answers. A custom
+   * `open` is called with the page instead.
+   */
+  const reservePage = (signInOptions: SignInOptions | undefined) => {
+    const reserved: PageHandle = signInOptions?.open ? null : windowOpen?.("about:blank", "_blank") ?? null;
+    return {
+      show(url: string): unknown {
+        if (signInOptions?.open) return signInOptions.open(url);
+        if (reserved?.location) {
+          reserved.opener = null;
+          reserved.location.href = url;
+          return reserved;
+        }
+        return windowOpen?.(url, "_blank", "noopener");
+      },
+      discard() {
+        closePage(reserved);
+      },
+    };
+  };
 
   const closePage = (handle: unknown) => {
     try {
@@ -112,8 +134,15 @@ export function createConnectClient(options: ConnectClientOptions = {}) {
     if (!signInOptions?.askForRedirectUrl) {
       throw new ConnectClientFailure({ code: "invalid_request", message: "ChatGPT sign-in on the web needs askForRedirectUrl." });
     }
-    const started = await call<{ signInId: string; url: string }>("/codex/start", { method: "POST", body: {} });
-    const page = openPage(signInOptions, started.url);
+    const reserved = reservePage(signInOptions);
+    let started: { signInId: string; url: string };
+    try {
+      started = await call<{ signInId: string; url: string }>("/codex/start", { method: "POST", body: {} });
+    } catch (error) {
+      reserved.discard();
+      throw error;
+    }
+    const page = reserved.show(started.url);
     const callbackUrl = await signInOptions.askForRedirectUrl();
     closePage(page);
     if (!callbackUrl) throw cancelledFailure("codex");
@@ -121,14 +150,32 @@ export function createConnectClient(options: ConnectClientOptions = {}) {
   };
 
   const signInWithCursor = async (signInOptions: SignInOptions | undefined): Promise<void> => {
-    const started = await call<{ signInId: string; url: string }>("/cursor/start", { method: "POST", body: {} });
-    const page = openPage(signInOptions, started.url);
+    const reserved = reservePage(signInOptions);
+    let started: { signInId: string; url: string };
+    try {
+      started = await call<{ signInId: string; url: string }>("/cursor/start", { method: "POST", body: {} });
+    } catch (error) {
+      reserved.discard();
+      throw error;
+    }
+    const page = reserved.show(started.url);
     const pollMs = signInOptions?.pollMs ?? 2000;
+    let failedPolls = 0;
     try {
       while (true) {
         if (signInOptions?.signal?.aborted) throw cancelledFailure("cursor");
         await new Promise((resolve) => setTimeout(resolve, pollMs));
-        const status = await call<{ state: string; error?: ConnectClientError }>(`/cursor/status?signInId=${encodeURIComponent(started.signInId)}`);
+        let status: { state: string; error?: ConnectClientError };
+        try {
+          status = await call<{ state: string; error?: ConnectClientError }>(`/cursor/status?signInId=${encodeURIComponent(started.signInId)}`);
+          failedPolls = 0;
+        } catch (error) {
+          // A dropped connection or a server blip: the attempt's state is still
+          // there, so ask again a few times before giving up.
+          const transient = !(error instanceof ConnectClientFailure) || error.code === "http_error";
+          if (!transient || ++failedPolls > 5) throw error;
+          continue;
+        }
         if (status.state === "done") return;
         if (status.state === "failed") {
           throw new ConnectClientFailure(status.error ?? { code: "sign_in_failed", message: "Cursor's sign-in did not finish.", provider: "cursor" });

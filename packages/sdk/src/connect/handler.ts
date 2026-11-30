@@ -29,7 +29,7 @@ import { createCursorSignIns } from "./cursorSignIns.js";
 import { ConnectError } from "./errors.js";
 import { parseConnectCredential, signInStatus } from "./credentials.js";
 import { CONNECT_PROVIDER_IDS, CONNECT_PROVIDERS, isConnectProviderId, unknownProviderError } from "./providers.js";
-import type { ConnectDoneEvent, ConnectMessage, ConnectRequest } from "./types.js";
+import type { ConnectDoneEvent, ConnectEvent, ConnectMessage, ConnectRequest } from "./types.js";
 import type { ConnectVault } from "./vault.js";
 import { randomToken } from "./webCrypto.js";
 
@@ -181,30 +181,44 @@ async function respondStream(reply: ConnectResponse, exposeDetails: boolean, sto
   const iterator = reply[Symbol.asyncIterator]();
   // Pull the first event before answering, so a sign-in or plan error is a
   // plain JSON error with the right status rather than a broken stream.
-  const first = await iterator.next();
+  let pending: IteratorResult<ConnectEvent> | null = await iterator.next();
   const encoder = new TextEncoder();
   const frame = (event: string, data: unknown) => encoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+  let cancelled = false;
+  // Pull-driven: the provider is read only as fast as the client reads.
   const stream = new ReadableStream<Uint8Array>({
-    async start(controller) {
+    async pull(controller) {
       try {
-        let result = first;
-        while (!result.done) {
+        while (!cancelled) {
+          const result = pending ?? (await iterator.next());
+          pending = null;
+          if (cancelled) return;
+          if (result.done) {
+            controller.close();
+            return;
+          }
           const event = result.value;
-          if (event.type === "text") controller.enqueue(frame("text", { delta: event.delta }));
-          else if (event.type === "done") controller.enqueue(frame("done", donePayload(event, exposeDetails)));
-          else if (exposeDetails) controller.enqueue(frame("raw", { provider: event.provider, event: event.event }));
-          result = await iterator.next();
+          if (event.type === "raw" && !exposeDetails) continue;
+          controller.enqueue(
+            event.type === "text"
+              ? frame("text", { delta: event.delta })
+              : event.type === "done"
+                ? frame("done", donePayload(event, exposeDetails))
+                : frame("raw", { provider: event.provider, event: event.event }),
+          );
+          return;
         }
       } catch (error) {
+        if (cancelled) return;
         controller.enqueue(frame("error", publicError(error, exposeDetails)));
-      } finally {
         controller.close();
       }
     },
-    cancel() {
-      // The reader went away: stop the provider now, not at its next event.
+    async cancel() {
+      // The reader went away: mark it first, then stop the provider now.
+      cancelled = true;
       stop.abort();
-      void iterator.return?.(undefined);
+      await iterator.return?.(undefined).catch(() => undefined);
     },
   });
   return new Response(stream, { headers: { "Content-Type": "text/event-stream; charset=utf-8", "Cache-Control": "no-store" } });
@@ -284,9 +298,13 @@ export function createConnectHandler(options: ConnectHandlerOptions): ConnectHan
     "POST /respond": async ({ userId, request }) => {
       const input = await body(request);
       const stop = new AbortController();
-      let connectRequest = requestFromBody(input, AbortSignal.any([request.signal, stop.signal]));
+      const transport = AbortSignal.any([request.signal, stop.signal]);
+      let connectRequest = requestFromBody(input, transport);
       if (options.prepareRequest) {
-        connectRequest = await options.prepareRequest(connectRequest, { userId, body: input, httpRequest: request });
+        const shaped = await options.prepareRequest(connectRequest, { userId, body: input, httpRequest: request });
+        // A disconnect or a cancelled body still stops the provider, whatever signal the hook returned.
+        const signal = shaped.signal && shaped.signal !== transport ? AbortSignal.any([transport, shaped.signal]) : transport;
+        connectRequest = { ...shaped, signal };
       }
       const reply = ai.respond(userId, connectRequest);
       return (request.headers.get("accept") ?? "").includes("application/json")
@@ -298,7 +316,7 @@ export function createConnectHandler(options: ConnectHandlerOptions): ConnectHan
       CONNECT_PROVIDER_IDS.map((provider): [string, Route] => [
         `POST /${provider}/sign-out`,
         async ({ userId }) => {
-          if (provider === "cursor") cursorSignIns.cancel(userId);
+          if (provider === "cursor") await cursorSignIns.cancel(userId);
           const { revoked } = await options.vault.remove(userId, provider);
           return json({ ok: true, revoked });
         },

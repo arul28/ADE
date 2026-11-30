@@ -71,7 +71,13 @@ export async function signInWithCodexOnThisDevice(options: CodexDeviceSignInOpti
       const onAbort = () => reject(cancelled());
       options.signal?.addEventListener("abort", onAbort, { once: true });
       server.on("request", (req, res) => {
-        const requestUrl = new URL(req.url ?? "/", `http://127.0.0.1:${port}`);
+        let requestUrl: URL;
+        try {
+          requestUrl = new URL(req.url ?? "/", `http://127.0.0.1:${port}`);
+        } catch {
+          res.writeHead(400).end();
+          return;
+        }
         if (requestUrl.pathname !== "/auth/callback") {
           res.writeHead(404).end();
           return;

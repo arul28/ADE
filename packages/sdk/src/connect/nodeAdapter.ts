@@ -7,9 +7,11 @@
  *   app.use("/api", toNodeListener(handler))      // under a prefix: routes at /api/connect/*
  *
  * A request outside the handler's `basePath` is passed on before its body is
- * read. A body a parser such as `express.json()` already read is reused.
+ * read. A body a parser such as `express.json()` already read is reused. The
+ * reply is written as fast as the client takes it, and stops when it leaves.
  */
 
+import { once } from "node:events";
 import type { IncomingMessage, ServerResponse } from "node:http";
 
 import type { ConnectHandler } from "./handler.js";
@@ -23,46 +25,73 @@ type ExpressRequest = IncomingMessage & { originalUrl?: string; body?: unknown }
 
 class BodyTooLarge extends Error {}
 
-async function readBody(req: ExpressRequest, maxBytes: number): Promise<Uint8Array | string | undefined> {
+/**
+ * The body, or `BodyTooLarge`. Past the limit the rest of the upload is read
+ * and dropped (never buffered), so the socket stays open for the 413.
+ */
+function readBody(req: ExpressRequest, maxBytes: number): Promise<Uint8Array | string> {
   // A body parser ran first: the stream is drained, the parsed value is here.
   if (req.body !== undefined && req.readableEnded) {
-    if (typeof req.body === "string") return req.body;
-    if (req.body instanceof Uint8Array) return req.body;
-    return JSON.stringify(req.body);
+    if (typeof req.body === "string") return Promise.resolve(req.body);
+    if (req.body instanceof Uint8Array) return Promise.resolve(req.body);
+    return Promise.resolve(JSON.stringify(req.body));
   }
-  const chunks: Uint8Array[] = [];
-  let size = 0;
-  for await (const chunk of req) {
-    const bytes = typeof chunk === "string" ? new TextEncoder().encode(chunk) : (chunk as Uint8Array);
-    size += bytes.byteLength;
-    if (size > maxBytes) throw new BodyTooLarge();
-    chunks.push(bytes);
+  return new Promise((resolve, reject) => {
+    const chunks: Uint8Array[] = [];
+    let size = 0;
+    let tooLarge = false;
+    req.on("data", (chunk: Uint8Array | string) => {
+      if (tooLarge) return;
+      const bytes = typeof chunk === "string" ? new TextEncoder().encode(chunk) : chunk;
+      size += bytes.byteLength;
+      if (size > maxBytes) {
+        tooLarge = true;
+        chunks.length = 0;
+        reject(new BodyTooLarge());
+        return;
+      }
+      chunks.push(bytes);
+    });
+    req.on("end", () => {
+      if (tooLarge) return;
+      const body = new Uint8Array(size);
+      let offset = 0;
+      for (const chunk of chunks) {
+        body.set(chunk, offset);
+        offset += chunk.byteLength;
+      }
+      resolve(body);
+    });
+    req.on("error", reject);
+  });
+}
+
+/** The pathname as the handler will see it (`new URL` normalizes `..` and encoding). */
+function pathnameOf(path: string): string | null {
+  try {
+    return new URL(path, "http://localhost").pathname;
+  } catch {
+    return null;
   }
-  const body = new Uint8Array(size);
-  let offset = 0;
-  for (const chunk of chunks) {
-    body.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  return body;
 }
 
 export function toNodeListener(handler: ConnectHandler, options: NodeListenerOptions = {}) {
   const maxBytes = options.maxBodyBytes ?? 1024 * 1024;
   return async (req: ExpressRequest, res: ServerResponse, next?: (error?: unknown) => void): Promise<void> => {
     const pass = () => (next ? next() : void res.writeHead(404).end());
+    // Express strips a mount path from `req.url`; `originalUrl` keeps it. Use
+    // whichever one is under `basePath` once normalized, as the handler sees it.
+    const inBase = (candidate: string | undefined) => {
+      const pathname = candidate === undefined ? null : pathnameOf(candidate);
+      return pathname !== null && (pathname === handler.basePath || pathname.startsWith(`${handler.basePath}/`));
+    };
+    const path = [req.originalUrl, req.url].find(inBase);
+    if (!path) {
+      pass();
+      return;
+    }
+    let reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
     try {
-      // Express strips a mount path from `req.url`; `originalUrl` keeps it. Use
-      // whichever one is under `basePath`, so both mounting styles work.
-      const inBase = (candidate: string | undefined) => {
-        const pathname = candidate?.split("?")[0];
-        return pathname !== undefined && (pathname === handler.basePath || pathname.startsWith(`${handler.basePath}/`));
-      };
-      const path = [req.originalUrl, req.url].find(inBase);
-      if (!path) {
-        pass();
-        return;
-      }
       const host = req.headers.host ?? "localhost";
       const protocol = (req.socket as { encrypted?: boolean }).encrypted ? "https" : "http";
       const headers = new Headers();
@@ -72,7 +101,10 @@ export function toNodeListener(handler: ConnectHandler, options: NodeListenerOpt
       }
       const abort = new AbortController();
       res.on("close", () => {
-        if (!res.writableFinished) abort.abort();
+        if (res.writableFinished) return;
+        abort.abort();
+        // The client left: stop reading the reply, whether or not it watches the signal.
+        void reader?.cancel().catch(() => undefined);
       });
       const method = req.method ?? "GET";
       const body = method === "GET" || method === "HEAD" ? undefined : await readBody(req, maxBytes);
@@ -92,22 +124,25 @@ export function toNodeListener(handler: ConnectHandler, options: NodeListenerOpt
         res.end();
         return;
       }
-      const reader = response.body.getReader();
-      while (true) {
+      reader = response.body.getReader();
+      while (!res.destroyed) {
         const { value, done } = await reader.read();
         if (done) break;
-        res.write(value);
+        // Wait for the socket to take the chunk before reading the next one.
+        if (!res.write(value)) await Promise.race([once(res, "drain"), once(res, "close")]);
       }
       res.end();
     } catch (error) {
       if (error instanceof BodyTooLarge) {
-        if (!res.headersSent) res.writeHead(413, { "Content-Type": "application/json" });
+        if (!res.headersSent) res.writeHead(413, { "Content-Type": "application/json", Connection: "close" });
         res.end(JSON.stringify({ error: { code: "invalid_request", message: "The request body is too large." } }));
         return;
       }
       if (next) next(error);
       else if (!res.headersSent) res.writeHead(500).end();
       else res.end();
+    } finally {
+      reader?.releaseLock();
     }
   };
 }
