@@ -1,5 +1,5 @@
 import net from "node:net";
-import { isLocalProviderFamily, resolveModelDescriptor, type ModelDescriptor } from "../../../shared/modelRegistry";
+import { isLocalProviderFamily, openCodeRegistryIdFor, resolveModelDescriptor, type ModelDescriptor } from "../../../shared/modelRegistry";
 import { isTailnetHostname } from "../../../shared/tailnet";
 import type { AiCustomProviderConfig } from "../../../shared/types/config";
 import { isLocalHostname, isPrivateIpAddress } from "../net/publicHostGuard";
@@ -65,4 +65,16 @@ export function isSelfHostedModelRef(modelRef: string | null | undefined, custom
   if (descriptor.providerRoute !== "opencode" || !providerId || !modelId) return false;
   if (customProviders?.some((provider) => provider.id?.trim() === providerId)) return false;
   return findPersistedOpenCodeModelDescriptor(providerId, modelId)?.openCodeSelfDefined === true;
+}
+
+/**
+ * The registry id for a model an OpenCode CLI launched with. A CLI started by
+ * hand stores OpenCode's own `provider/model`; the registry knows it as
+ * `opencode/provider/model`.
+ */
+export function openCodeCliModelRef(modelRef: string): string {
+  const ref = modelRef.trim();
+  const slash = ref.indexOf("/");
+  if (ref.toLowerCase().startsWith("opencode/") || slash <= 0 || slash >= ref.length - 1) return ref;
+  return openCodeRegistryIdFor(ref.slice(0, slash), ref.slice(slash + 1));
 }

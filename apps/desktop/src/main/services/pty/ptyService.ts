@@ -234,7 +234,7 @@ import {
   type TrackedCliTurnStartedEvent,
 } from "./cliTurnSignals";
 import { summarizeTerminalSession } from "../../utils/sessionSummary";
-import { isSelfHostedModelRef } from "../chat/selfHostedModel";
+import { isSelfHostedModelRef, openCodeCliModelRef } from "../chat/selfHostedModel";
 import { derivePreviewFromChunk, type PreviewCursorState } from "../../utils/terminalPreview";
 import { claudeConfigHome, codexConfigHome, factoryConfigHome, kimiCodeConfigHome } from "../shared/providerConfigHomes";
 import { checkKimiWindowsPrerequisites } from "../ai/acpExecutables";
@@ -3670,9 +3670,12 @@ export function createPtyService({
     session: Parameters<typeof resolveCliTitleModelIds>[0],
   ): string[] => {
     const modelIds = resolveCliTitleModelIds(session);
+    const openCodeCli = session?.toolType?.startsWith("opencode") === true;
     try {
       const customProviders = projectConfigService?.get().effective.ai?.customProviders;
-      return modelIds.filter((modelId) => !isSelfHostedModelRef(modelId, customProviders));
+      return modelIds.filter((modelId) => (
+        !isSelfHostedModelRef(openCodeCli ? openCodeCliModelRef(modelId) : modelId, customProviders)
+      ));
     } catch (error) {
       logger.warn("pty.self_hosted_check_failed", { error: error instanceof Error ? error.message : String(error) });
       return modelIds;
