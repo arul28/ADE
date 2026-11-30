@@ -225,12 +225,23 @@ const grokFilePaths = (...values: unknown[]): string[] => {
  *   only ("use targetPromptIndex for local"), so DAEX's local session sends
  *   the prompt index. → `RewindResponse { success, targetPromptIndex,
  *   revertedFiles, cleanFiles, conflicts: [{ path, conflict_type }], mode,
- *   promptText }`. A conflict is a file Grok left alone.
+ *   promptText, error }`. A conflict is a file Grok left alone.
+ *
+ * Captured live from 1.0.92 over stdio (2026-11-30, two prompts that each
+ * wrote a file): without `force` the execute answers `{ success: false,
+ * mode: "conversation_only", reverted_files: [], error: null }` and changes
+ * nothing; with `force: true` it answers `success: true` and cuts the
+ * conversation, but still `mode: "conversation_only"` with no reverted files,
+ * and the file stays as the later prompt left it. Grok's own docs say the
+ * same ("`/rewind` does not restore files on disk"). So the rewind is
+ * conversation only (`restoresFiles: false`), and DAEX sends `force` because
+ * its confirm dialog already told the person the files stay as they are.
  *
  * Each field is read under its camelCase and snake_case names, since the
  * binary carries both spellings.
  */
 export const grokRewind: AcpRewind = {
+  restoresFiles: false,
   listMethod: "_x.ai/rewind/points",
   listParams: ({ sessionId }) => ({ sessionId }),
   readPoints: (result) => {
@@ -255,7 +266,7 @@ export const grokRewind: AcpRewind = {
     });
   },
   executeMethod: "_x.ai/rewind/execute",
-  executeParams: ({ sessionId, point }) => ({ sessionId, ...point.ref }),
+  executeParams: ({ sessionId, point }) => ({ sessionId, ...point.ref, force: true }),
   readResult: (result) => {
     const record = grokRecord(result);
     const error = grokString(record?.error, record?.reason, record?.message);
@@ -263,8 +274,10 @@ export const grokRewind: AcpRewind = {
     return {
       restored: grokFilePaths(record?.revertedFiles, record?.reverted_files),
       failed,
-      error: record?.success === false || error
-        ? error ?? (failed.length ? `Grok did not rewind: ${failed.length} file${failed.length === 1 ? "" : "s"} changed since then.` : "Grok did not rewind the chat.")
+      error: record?.success !== true || error
+        ? error ?? (failed.length
+          ? `Grok did not rewind: ${failed.length} file${failed.length === 1 ? "" : "s"} changed since then.`
+          : "Grok did not rewind the chat and gave no reason.")
         : null,
     };
   },

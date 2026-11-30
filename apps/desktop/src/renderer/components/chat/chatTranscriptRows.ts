@@ -3251,6 +3251,38 @@ export function appendCollapsedChatTranscriptEvent(
       : undefined;
     const existingIndex = steerId ? context?.userMessageRowIndexBySteer.get(steerId) : undefined;
     const existing = existingIndex != null ? rows[existingIndex] : null;
+    // A message that waited in a queue and now reaches the agent: its bubble
+    // belongs where the agent took it (the start of its own turn, or, for
+    // Copilot's queue, the point its `user.message` arrived), not where it
+    // was queued inside the turn that was running then. Codex stamps the
+    // queued row with that running turn; DAEX's own queue stamps none. Leave
+    // the old spot and append here with what the queued row carried.
+    if (
+      context
+      && existingIndex != null
+      && existing?.event.type === "user_message"
+      && existing.event.deliveryState === "queued"
+      && (
+        event.deliveryState === "inline"
+        || (event.deliveryState === "delivered" && Boolean(event.turnId) && event.turnId !== existing.event.turnId)
+      )
+    ) {
+      const queuedEvent = existing.event;
+      removeCollapsedTranscriptRow(rows, context, existingIndex);
+      appendCollapsedChatTranscriptEvent(rows, {
+        ...envelope,
+        event: {
+          ...queuedEvent,
+          ...event,
+          text: event.text || queuedEvent.text,
+          displayText: event.displayText ?? queuedEvent.displayText,
+          attachments: event.attachments ?? queuedEvent.attachments,
+          contextAttachments: event.contextAttachments ?? queuedEvent.contextAttachments,
+          metadata: event.metadata ?? queuedEvent.metadata,
+        },
+      }, rowKey, context);
+      return;
+    }
     if (existingIndex != null && existing?.event.type === "user_message") {
       rows[existingIndex] = {
         ...existing,

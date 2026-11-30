@@ -1113,7 +1113,7 @@ describe("createAgentChatService", () => {
 
       expect(mockState.codexRequestPayloads.some((payload) =>
         payload.method === "thread/queue/delete"
-        && (payload.params as { id?: string }).id === "recovered-submission",
+        && (payload.params as { queuedSubmissionId?: string }).queuedSubmissionId === "recovered-submission",
       )).toBe(true);
     });
 

@@ -274,7 +274,7 @@ import {
 } from "./cliTurnSignals";
 import { CLAUDE_LANES_NOT_WORKTREES_PROMPT, claudeCliMachineSettings, mergeClaudeLaunchSettings } from "../chat/claudeMachineLaunch";
 import { readProviderMachineSettings } from "../ai/providerMachineSettings";
-import { summarizeTerminalSession } from "../../utils/sessionSummary";
+import { isTerminalChromeLine, summarizeTerminalSession } from "../../utils/sessionSummary";
 import { derivePreviewFromChunk, type PreviewCursorState } from "../../utils/terminalPreview";
 import { claudeConfigHome, codexConfigHome, factoryConfigHome, kimiCodeConfigHome } from "../shared/providerConfigHomes";
 import { checkKimiWindowsPrerequisites } from "../ai/acpExecutables";
@@ -6605,13 +6605,17 @@ export function createPtyService({
     });
   };
 
+  /** A tracked agent CLI's row line is never its TUI's chrome (spinner, footer hints, tips). */
+  const isAgentCliPreviewLine = (line: string): boolean => !isTerminalChromeLine(line);
+
   const updatePreviewThrottled = (entry: PtyEntry, chunk: string) => {
     const next = derivePreviewFromChunk({
       previousLine: entry.previewCurrentLine,
       previousPreview: entry.latestPreviewLine,
       previousCursor: entry.previewCursor,
       chunk,
-      maxChars: 220
+      maxChars: 220,
+      ...(entry.tracked && isTrackedAgentCliToolType(entry.toolTypeHint) ? { isPreviewable: isAgentCliPreviewLine } : {}),
     });
     entry.previewCurrentLine = next.nextLine;
     entry.previewCursor = next.nextCursor ?? null;

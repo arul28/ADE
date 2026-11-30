@@ -945,8 +945,8 @@ export const PROVIDER_PROFILES: Readonly<Record<ProviderId, ProviderSurfaceProfi
       compaction: acpSlashCompaction("Grok 1.0.92 lists `compact` and reports the compaction over its xAI telemetry"),
       rewind: {
         level: "partial",
-        via: "Grok's `_x.ai/rewind/points` (`rewind_points[].prompt_index`, `created_at`, `num_file_snapshots`), then `_x.ai/rewind/execute` with `targetPromptIndex` (`revertedFiles`, `conflicts`), the shapes in the 1.0.92 binary (`grokRewind`, the shared ACP rewind)",
-        gap: "Grok reports no line counts for a point, and the shapes come from the binary's serde tables rather than a captured live reply. A rewind that fails posts an error notice in the chat.",
+        via: "Grok's `_x.ai/rewind/points` (`rewind_points[].prompt_index`, `created_at`, `num_file_snapshots`), then `_x.ai/rewind/execute` with `targetPromptIndex` and `force: true` (captured live from 1.0.92: without `force` a point with file changes answers `success: false` and no reason) (`grokRewind`, the shared ACP rewind)",
+        gap: "Conversation only: 1.0.92 answers `mode: \"conversation_only\"` with no `reverted_files`, and its docs say `/rewind` leaves files as they are, so files Grok changed after the point stay changed. The dialog shows Grok's count of file changes from the point and says they stay. Grok reports no line counts. A rewind that fails posts an error notice in the chat.",
       },
       mcp: {
         level: "best-effort",

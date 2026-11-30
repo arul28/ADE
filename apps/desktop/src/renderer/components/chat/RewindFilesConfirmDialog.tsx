@@ -225,7 +225,11 @@ export function RewindFilesConfirmDialog({
   if (!state) return null;
 
   const { request, preview } = state;
-  const filesCount = preview.filesChanged.length;
+  const agentFiles = preview.agentFiles;
+  // Files only the agent can name after it rewinds (Qwen, Grok): its count.
+  const agentFileCount = !preview.filesChanged.length && agentFiles?.restoresFiles ? agentFiles.fileChanges ?? 0 : 0;
+  const leavesFiles = agentFiles?.restoresFiles === false;
+  const filesCount = preview.filesChanged.length || agentFileCount;
   const messagePreview = formatMessagePreview(request.text);
   const contextRollback = preview.conversationRollback === true;
 
@@ -240,9 +244,35 @@ export function RewindFilesConfirmDialog({
     void loadDiff(file);
   };
 
-  const confirmLabel = contextRollback && filesCount === 0
+  const confirmLabel = contextRollback && (filesCount === 0 || leavesFiles)
     ? "Rollback context"
     : `Revert ${filesCount} file${filesCount === 1 ? "" : "s"}`;
+  const plural = (count: number, word: string) => `${count} ${word}${count === 1 ? "" : "s"}`;
+  const noFilesListed = (() => {
+    if (agentFiles && leavesFiles) {
+      const changes = agentFiles.fileChanges;
+      if (changes === 0) return `${agentFiles.agentName} recorded no file changes from this message on.`;
+      return changes == null
+        ? `${agentFiles.agentName} rewinds only the conversation. Files it changed from this message on stay as they are.`
+        : `${agentFiles.agentName} rewinds only the conversation. The ${plural(changes, "file change")} it made from this message on stay as they are.`;
+    }
+    if (agentFiles) {
+      const changes = agentFiles.fileChanges;
+      if (changes === 0) return `${agentFiles.agentName} recorded no file changes to restore for this rewind.`;
+      return changes == null
+        ? `${agentFiles.agentName} restores files from its own snapshots and names them after the rewind.`
+        : `${agentFiles.agentName} restores ${plural(changes, "file")} from its own snapshots and names them after the rewind.`;
+    }
+    return contextRollback
+      ? "No file changes to restore were found for this rewind."
+      : "No file paths were reported by the checkpoint preview.";
+  })();
+  const filesHeading = leavesFiles
+    ? "Files that stay as they are"
+    : contextRollback ? `Files ${BRAND.NAME} can restore` : "Files that will be restored";
+  const filesCountLabel = leavesFiles
+    ? agentFiles?.fileChanges != null ? plural(agentFiles.fileChanges, "file change") : ""
+    : plural(filesCount, "file");
 
   return (
     <Dialog
@@ -279,10 +309,10 @@ export function RewindFilesConfirmDialog({
           <div className="mt-4">
             <div className="mb-2 flex items-center justify-between gap-3">
               <div className="text-[12px] font-medium text-fg/70">
-                {contextRollback ? `Files ${BRAND.NAME} can restore` : "Files that will be restored"}
+                {filesHeading}
               </div>
               <div className="font-mono text-[11px] text-fg/42">
-                {filesCount} file{filesCount === 1 ? "" : "s"}
+                {filesCountLabel}
               </div>
             </div>
 
@@ -326,9 +356,7 @@ export function RewindFilesConfirmDialog({
                 );
               }) : (
                 <div className="px-3 py-6 text-center text-[12px] text-fg/38">
-                  {contextRollback
-                    ? "No git-backed file changes were found for this rewind."
-                    : "No file paths were reported by the checkpoint preview."}
+                  {noFilesListed}
                 </div>
               )}
             </div>
@@ -360,9 +388,11 @@ export function RewindFilesConfirmDialog({
           ) : null}
 
           <div className="mt-4 rounded-md border border-fg/[0.055] bg-black/14 px-3 py-2 text-[12px] text-fg/48">
-            {contextRollback
-              ? `The agent's conversation context will roll back. Saved ${BRAND.NAME} transcript stays visible.`
-              : "Conversation history is not affected."}
+            {leavesFiles
+              ? `The agent's conversation context will roll back; no files are restored. Saved ${BRAND.NAME} transcript stays visible.`
+              : contextRollback
+                ? `The agent's conversation context will roll back. Saved ${BRAND.NAME} transcript stays visible.`
+                : "Conversation history is not affected."}
           </div>
     </Dialog>
   );

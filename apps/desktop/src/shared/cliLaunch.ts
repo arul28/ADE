@@ -1922,7 +1922,9 @@ export function resolveCodexCliModelForLaunch(model: string | null | undefined):
   const raw = String(model ?? "").trim();
   if (!raw) return null;
   const slash = raw.indexOf("/");
-  if (slash > 0 && raw.slice(0, slash).toLowerCase() === "openai") {
+  // The registry's `openai/` or the provider's own name (`codex/`).
+  const prefix = slash > 0 ? raw.slice(0, slash).toLowerCase() : "";
+  if (prefix === "openai" || prefix === "codex") {
     return raw.slice(slash + 1).trim() || null;
   }
   return raw;
@@ -2275,7 +2277,7 @@ function codexResumePermissionFlags(args: {
  * its catalog from the server at auth time — so an id ADE does not recognise is
  * forwarded rather than rejected, and the CLI gives the real error.
  */
-function stripRegistryPrefix(model: string | null | undefined, prefix: string): string | null {
+function stripRegistryPrefix(model: string | null | undefined, ...prefixes: string[]): string | null {
   const raw = normalizeCliFlagValue(model);
   if (!raw) return null;
   // A registry row's id is a slug, not always the CLI's id (`xai/grok-4-5` is
@@ -2284,8 +2286,11 @@ function stripRegistryPrefix(model: string | null | undefined, prefix: string): 
   if (row && row.id.toLowerCase() === raw.toLowerCase() && row.providerModelId.trim()) {
     return row.providerModelId.trim();
   }
+  // The registry's family prefix (`xai/`, `github-copilot/`) or the DAEX
+  // provider's own name (`grok/`, `copilot/`): `grok/grok-4.5` and
+  // `copilot/auto` reached the CLI whole and it refused them.
   const slash = raw.indexOf("/");
-  if (slash > 0 && raw.slice(0, slash).toLowerCase() === prefix) {
+  if (slash > 0 && prefixes.includes(raw.slice(0, slash).toLowerCase())) {
     return raw.slice(slash + 1).trim() || null;
   }
   return raw;
@@ -2301,17 +2306,17 @@ export function resolveQwenCliModelForLaunch(model: string | null | undefined): 
  * ADE restores the namespace when its own registry prefix stripped it away.
  */
 export function resolveKimiCliModelForLaunch(model: string | null | undefined): string | null {
-  const raw = stripRegistryPrefix(model, "moonshot");
+  const raw = stripRegistryPrefix(model, "moonshot", "kimi");
   if (!raw) return null;
   return raw.includes("/") ? raw : `kimi-code/${raw}`;
 }
 
 export function resolveGrokCliModelForLaunch(model: string | null | undefined): string | null {
-  return stripRegistryPrefix(model, "xai");
+  return stripRegistryPrefix(model, "xai", "grok");
 }
 
 export function resolveCopilotCliModelForLaunch(model: string | null | undefined): string | null {
-  return stripRegistryPrefix(model, "github-copilot");
+  return stripRegistryPrefix(model, "github-copilot", "copilot");
 }
 
 export function resolveDevinCliModelForLaunch(model: string | null | undefined): string | null {

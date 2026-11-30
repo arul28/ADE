@@ -131,8 +131,16 @@ export function derivePreviewFromChunk(args: {
   chunk: string;
   maxChars?: number;
   previousCursor?: PreviewCursorState | null;
+  /**
+   * Lines that may become the preview. An agent CLI's TUI repaints its own
+   * chrome (spinner, footer hints) last, so without this the preview is
+   * always the footer, never what the agent said or ran.
+   */
+  isPreviewable?: (line: string) => boolean;
 }): { nextLine: string; preview: string | null; nextCursor: PreviewCursorState } {
   const maxChars = Number.isFinite(args.maxChars) ? Math.max(20, Math.floor(args.maxChars ?? 220)) : 220;
+  const previewable = (line: string): boolean =>
+    line.length > 0 && !isGhostPromptPreview(line) && (args.isPreviewable?.(line) ?? true);
   const previousCursor = args.previousCursor ?? null;
   const cells: string[] = Array.from(args.previousLine ?? "");
   let col = previousCursor ? clampCol(previousCursor.col) : cells.length;
@@ -151,7 +159,7 @@ export function derivePreviewFromChunk(args: {
    */
   const captureLine = (options: { keepColumn?: boolean } = {}) => {
     const normalized = normalizePreviewLine(cells.join(""));
-    if (normalized.length && !isGhostPromptPreview(normalized)) preview = normalized;
+    if (previewable(normalized)) preview = normalized;
     cells.length = 0;
     if (!options.keepColumn) col = 0;
   };
@@ -303,7 +311,7 @@ export function derivePreviewFromChunk(args: {
   }
 
   const currentLine = normalizePreviewLine(cells.join(""));
-  if (currentLine.length && !isGhostPromptPreview(currentLine)) preview = currentLine;
+  if (previewable(currentLine)) preview = currentLine;
 
   if (preview && preview.length > maxChars) {
     preview = `${preview.slice(0, Math.max(0, maxChars - 1)).trimEnd()}…`;

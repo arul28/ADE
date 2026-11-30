@@ -692,13 +692,19 @@ export type AcpRewindPoint = {
 };
 
 /**
- * Roll the session, and the files its prompts changed, back to the start of
- * one prompt through the agent's own checkpoints. One contract for every ACP
+ * Roll the session, and (unless `restoresFiles` is false) the files its
+ * prompts changed, back to the start of one prompt through the agent's own
+ * checkpoints. One contract for every ACP
  * agent that has them (Qwen's rewind snapshots, Grok's rewind points); DAEX
  * reaches it through `chat.rewindFiles`, the same action and confirm dialog
  * other providers use. Called between turns only.
  */
 export type AcpRewind = {
+  /**
+   * False when the agent's rewind cuts only the conversation and leaves the
+   * files its later prompts changed as they are (Grok 1.0.92). Default true.
+   */
+  readonly restoresFiles?: boolean;
   readonly listMethod: string;
   readonly listParams: (args: { sessionId: AcpSessionId }) => Record<string, unknown>;
   /** The points, any order; an unreadable answer is `[]`. */

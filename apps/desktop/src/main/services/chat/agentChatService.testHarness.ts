@@ -453,10 +453,11 @@ vi.mock("node:child_process", () => ({
               },
             };
           } else if (payload.method === "thread/queue/list") {
-            result = { queuedSubmissions: [] };
+            result = { data: [], nextCursor: null };
+          } else if (payload.method === "thread/queue/delete") {
+            result = { deleted: true };
           } else if (
-            payload.method === "thread/queue/delete"
-            || payload.method === "thread/queue/update"
+            payload.method === "thread/queue/update"
             || payload.method === "thread/queue/start"
             || payload.method === "thread/settings/update"
             || payload.method === "memory/reset"

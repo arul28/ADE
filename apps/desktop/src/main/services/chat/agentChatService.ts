@@ -73424,8 +73424,13 @@ export function createAgentChatService(args: {
       const threadId = managed.session.threadId;
       if (submissionId && threadId) {
         try {
-          await runtime.request("thread/queue/delete", { threadId, id: submissionId });
-          removed = true;
+          // `ThreadQueueDeleteParams` names the submission `queuedSubmissionId`;
+          // `{ deleted: false }` means it already left the queue (it ran).
+          const deleted = await runtime.request<{ deleted?: boolean }>("thread/queue/delete", {
+            threadId,
+            queuedSubmissionId: submissionId,
+          });
+          removed = deleted?.deleted !== false;
         } catch (error) {
           // The submission is still on the app-server queue and will run when
           // the turn ends. Clearing the chip here would report a cancellation
@@ -73439,6 +73444,7 @@ export function createAgentChatService(args: {
             `Codex would not drop the queued message: ${error instanceof Error ? error.message : String(error)}`,
           );
         }
+        if (!removed && requireQueued) throw steerNoLongerQueued(managed, steerId);
       } else if (requireQueued) {
         throw steerNoLongerQueued(managed, steerId);
       }
@@ -73558,11 +73564,14 @@ export function createAgentChatService(args: {
         await cancelSteer({ sessionId, steerId, requireQueued: true });
         return;
       }
-      await runtime.request("thread/queue/update", {
+      // `ThreadQueueUpdateParams`: the submission is `queuedSubmissionId`.
+      const updated = await runtime.request("thread/queue/update", {
         threadId,
-        id: submissionId,
+        queuedSubmissionId: submissionId,
         input: [{ type: "text", text: trimmed, text_elements: [] }],
       });
+      const updatedId = readCodexQueueSubmissionId(updated);
+      if (updatedId) runtime.queuedSubmissionBySteerId.set(steerId, updatedId);
       const queuedRow = runtime.queuedSteerRowsBySteerId.get(steerId);
       runtime.queuedSteerRowsBySteerId.set(steerId, {
         steerId,
@@ -73754,7 +73763,12 @@ export function createAgentChatService(args: {
       await runtime.request("thread/queue/start", { threadId, queuedSubmissionId: submissionId });
       return { dispatchedAt: Date.now() };
     }
-    await runtime.request("thread/queue/delete", { threadId, id: submissionId });
+    const deleted = await runtime.request<{ deleted?: boolean }>("thread/queue/delete", {
+      threadId,
+      queuedSubmissionId: submissionId,
+    });
+    // Already taken off the queue (it started) between the list and the delete.
+    if (deleted?.deleted === false) throw steerNoLongerQueued(managed, steerId);
     runtime.queuedSubmissionBySteerId.delete(steerId);
     let deliveredTurnId = runtime.activeTurnId;
     const steer = (expectedTurnId: string) => runtime.request("turn/steer", {
@@ -87212,20 +87226,70 @@ export function createAgentChatService(args: {
     const promptCount = indexed.reduce((max, point) => Math.max(max, point.promptIndex! + 1), 0);
     const point = byTime ?? (promptCount === turns.length ? indexed.find((entry) => entry.promptIndex === index) : undefined);
     if (!point) return refuse(`${name} has no checkpoint for that message.`);
+    const restoresFiles = rewind.restoresFiles !== false;
+    // A conversation-only rewind (Grok) leaves every later prompt's changes
+    // on disk; Grok counts each prompt's own files, so those are summed from
+    // the chosen point on. An agent that restores reports the point's own
+    // stats, as its preview always did (Qwen). A missing count is unknown.
+    const affected = restoresFiles || point.promptIndex == null
+      ? [point]
+      : indexed.filter((entry) => entry.promptIndex! >= point.promptIndex!);
+    const fileChanges = affected.every((entry) => entry.filesChanged != null)
+      ? affected.reduce((sum, entry) => sum + entry.filesChanged!, 0)
+      : null;
+    const agentFiles = { agentName: name, fileChanges, restoresFiles };
     if (dryRun) {
-      return { canRewind: true, filesChanged: [], insertions: point.insertions ?? 0, deletions: point.deletions ?? 0, dryRun, conversationRollback: true };
+      return {
+        canRewind: true,
+        filesChanged: [],
+        insertions: restoresFiles ? point.insertions ?? 0 : 0,
+        deletions: restoresFiles ? point.deletions ?? 0 : 0,
+        dryRun,
+        conversationRollback: true,
+        agentFiles,
+      };
     }
-    const outcome = rewind.readResult(
-      await runtime.session.connection.request(rewind.executeMethod, rewind.executeParams({ sessionId, point }), { timeoutMs: 60_000 }),
-    );
+    const executeParams = rewind.executeParams({ sessionId, point });
+    let executeResponse: unknown;
+    try {
+      executeResponse = await runtime.session.connection.request(rewind.executeMethod, executeParams, { timeoutMs: 60_000 });
+    } catch (error) {
+      logger.warn("agent_chat.acp_rewind_execute_failed", {
+        sessionId: managed.session.id,
+        provider: managed.session.provider,
+        method: rewind.executeMethod,
+        params: executeParams,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      throw error;
+    }
+    // The raw exchange, so a refusal with no reason can be read back later.
+    // The params are the session id and the point's ids; the prompt's own
+    // text is dropped from the answer.
+    const loggedResponse = asRecord(executeResponse)
+      ? Object.fromEntries(Object.entries(asRecord(executeResponse)!).filter(([key]) => key !== "promptText" && key !== "prompt_text"))
+      : executeResponse;
+    logger.info("agent_chat.acp_rewind_execute", {
+      sessionId: managed.session.id,
+      provider: managed.session.provider,
+      method: rewind.executeMethod,
+      params: executeParams,
+      response: loggedResponse,
+    });
+    const outcome = rewind.readResult(executeResponse);
     if (outcome.error) return refuse(outcome.error, outcome.restored);
     persistChatState(managed);
+    const leftAsIs = !restoresFiles && fileChanges !== 0
+      ? fileChanges == null
+        ? ` Files ${name} changed after that point stay as they are.`
+        : ` ${fileChanges} file change${fileChanges === 1 ? "" : "s"} ${name} made after that point stay as they are.`
+      : "";
     emitChatEvent(managed, {
       type: "system_notice",
       noticeKind: "file_persist",
       message: outcome.restored.length
         ? `${name} context rolled back and ${outcome.restored.length} file${outcome.restored.length === 1 ? "" : "s"} restored.`
-        : `${name} context rolled back.`,
+        : `${name} context rolled back.${leftAsIs}`,
       detail: outcome.restored.length ? outcome.restored.join("\n") : undefined,
     });
     if (outcome.failed.length) {
@@ -87240,10 +87304,11 @@ export function createAgentChatService(args: {
     return {
       canRewind: true,
       filesChanged: outcome.restored,
-      insertions: point.insertions ?? 0,
-      deletions: point.deletions ?? 0,
+      insertions: restoresFiles ? point.insertions ?? 0 : 0,
+      deletions: restoresFiles ? point.deletions ?? 0 : 0,
       dryRun,
       conversationRollback: true,
+      agentFiles,
     };
   };
 

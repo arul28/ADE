@@ -4237,6 +4237,20 @@ export type AgentChatRewindFilesResult = {
    * restoring them could erase work the turn did not make.
    */
   skippedFiles?: AgentChatRewindSkippedFile[];
+  /**
+   * The agent's own snapshots decide the files and it names no paths before
+   * the rewind (Qwen, Grok): `fileChanges` is the count of file changes it
+   * recorded from this point on (null when it does not say), `restoresFiles`
+   * whether the rewind puts them back. Grok's rewind is conversation only, so
+   * its files stay as they are.
+   */
+  agentFiles?: AgentChatRewindAgentFiles;
+};
+
+export type AgentChatRewindAgentFiles = {
+  agentName: string;
+  fileChanges: number | null;
+  restoresFiles: boolean;
 };
 
 export type AgentChatRewindSkippedFile = {

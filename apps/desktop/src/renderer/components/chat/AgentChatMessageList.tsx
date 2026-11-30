@@ -5167,6 +5167,13 @@ export function deriveTurnEndDurations(
   for (const row of rows) {
     const ts = Date.parse(row.timestamp);
     if (row.event.type === "user_message") {
+      // A message still waiting in a queue, or a steer the running turn took
+      // in, starts no turn: the clock keeps running from the turn's own
+      // message. (A Codex turn read "ran 5.5s" after 17s: the clock restarted
+      // at the steer sent during it.)
+      const message = row.event as Pick<Extract<AgentChatEvent, { type: "user_message" }>, "steerId" | "deliveryState" | "turnId">;
+      if (message.deliveryState === "queued") continue;
+      if (userStartMs !== null && !userMessageStartsTurn(message, null)) continue;
       if (Number.isFinite(ts)) userStartMs = ts;
       continue;
     }

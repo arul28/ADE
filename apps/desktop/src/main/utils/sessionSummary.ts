@@ -116,6 +116,13 @@ export function isTerminalChromeLine(raw: string): boolean {
   if (/^[╭╮╯╰─│┌┐└┘├┤┬┴┼▌▐▛▜▘▝▄▀█▒░\s]+$/u.test(line)) return true;
   if (/\bClaude Codev?\d/i.test(line) || /^Claude Code\b/i.test(line)) return true;
   if (/\b(?:for shortcuts|for agents|bypass permissions|auto mode on)\b/i.test(line)) return true;
+  // Claude Code 2.x TUI chrome: the spinner line (a glyph, a verb, an
+  // ellipsis: "✢ Gesticulating…"), the turn-time line ("✻ Sautéed for 12s"),
+  // the footer's mode, goal and effort hints, and its tips.
+  if (/^[✢✳✶✻✽✺*·]\s*\S+…/u.test(line)) return true;
+  if (/^[✢✳✶✻✽✺*·]\s*\S+ for (?:\d+[hm] )*\d+s\b/u.test(line)) return true;
+  if (/\besc to interrupt\b|\(shift\+tab\b|\/goal active\b|·\s*\/effort\b|\b(?:accept edits|plan mode) on\b/i.test(line)) return true;
+  if (/^(?:⎿\s*)?Tip:/u.test(line)) return true;
   if (/^Resume this session with:/i.test(line)) return true;
   if (/^(?:claude\s+--resume|codex\s+resume|cursor-agent\s+--resume|droid\s+--resume|opencode\s+--(?:continue|session)|pi\s+--(?:continue|session))\b/i.test(line)) return true;
   if (/^\[?esc\]?\s+close\b/i.test(line)) return true;
