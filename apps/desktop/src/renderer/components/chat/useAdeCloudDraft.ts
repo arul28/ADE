@@ -197,9 +197,10 @@ export function useAdeCloudDraft({
   const savedTierId: CloudTierId = (tiers.some((tier) => tier.id === defaultTier) ? defaultTier : null)
     ?? tiers[0]?.id
     ?? defaultTier;
-  // Like Linux or Mac, the last size picked is the saved one (a synced account setting): the
-  // next draft and every window start from it. Batch work keeps its own pick.
-  const tierId: CloudTierId = !savedOs && pickedTier && tiers.some((tier) => tier.id === pickedTier) ? pickedTier : savedTierId;
+  // The draft's own pick wins (a person's, or a saved draft's coming back); else the saved size.
+  // Outside batch work a person's pick is also the saved size, like Linux or Mac (a synced
+  // account setting), so a draft with no pick of its own starts on the size picked last.
+  const tierId: CloudTierId = pickedTier && tiers.some((tier) => tier.id === pickedTier) ? pickedTier : savedTierId;
   const chooseTier = useCallback((next: CloudTierId) => {
     setPickedTier(next);
     if (savedOs) pickCloudDefaultTier(next);
@@ -274,11 +275,12 @@ export function useAdeCloudDraft({
     tiers,
     tierId,
     /** The size picked in this draft, or null while nobody picked one here (what a saved pick keeps). */
-    pickedTier: pickedTier && savedOs ? tierId : pickedTier,
+    pickedTier,
     defaultTier,
     /** A person's size pick: outside batch work it is also the saved size. */
     chooseTier,
     restoreTier,
+    /** Back to the saved size: after a launch, the next draft starts on the size picked last. */
     resetTier,
     /** The DAEX Cloud Mac offer, or null (nothing about a Mac shows). */
     macOffer,
@@ -311,6 +313,8 @@ export type AdeCloudSend = {
   /** Set while Send is off; the send never starts then. */
   notice: AdeCloudTrayNotice | null;
   connections: readonly RemoteRuntimeConnectionStatus[];
+  /** After a new lane starts: the draft drops its pick, so the next one starts on the saved size. */
+  resetTier: () => void;
 };
 
 /**
@@ -603,6 +607,7 @@ export function useAdeCloudComposer(input: {
         lane: selectedLane,
         notice,
         connections: input.connections,
+        resetTier: draft.resetTier,
       }
     : null;
   const openSettings = useCallback((action: AdeCloudTrayAction) => runAdeCloudTrayAction(action, navigate), [navigate]);

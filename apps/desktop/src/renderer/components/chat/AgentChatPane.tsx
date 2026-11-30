@@ -15655,7 +15655,10 @@ export function AgentChatPane({
             draftNewLaneConfig,
           );
           draftLaunchInFlightKeysRef.current.delete(cloudRequestKey);
-          if (started) adeCloudLastStartRef.current = { key: cloudRequestKey, at: Date.now() };
+          if (started) {
+            adeCloudLastStartRef.current = { key: cloudRequestKey, at: Date.now() };
+            cloudSend.resetTier();
+          }
           return;
         }
         await ensureHarnessPresetOnBrain(draftLaunchBrainRef.current.presetId, { targetsAnotherMachine: true });
@@ -15674,7 +15677,11 @@ export function AgentChatPane({
         draftLaunchInFlightKeysRef.current.delete(cloudRequestKey);
         // The composer clears with the launch, so the same key can only come
         // back from a press that landed before it did. No timer: the stamp ages.
-        if (started) adeCloudLastStartRef.current = { key: cloudRequestKey, at: Date.now() };
+        // The next draft starts on the saved size (the size picked last).
+        if (started) {
+          adeCloudLastStartRef.current = { key: cloudRequestKey, at: Date.now() };
+          cloudSend.resetTier();
+        }
         return;
       }
       // An ADE Cloud lane this project has: the chat starts on that lane's
