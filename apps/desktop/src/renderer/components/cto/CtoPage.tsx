@@ -1,5 +1,6 @@
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type {
+  AgentChatCopilotContextTier,
   AgentChatSession,
   AgentChatSessionSummary,
   ChatSurfacePresentation,
@@ -477,6 +478,38 @@ export function CtoPage({ active = true }: { active?: boolean } = {}) {
     }
   }, [ctoIdentity, ctoPin, refreshSession, switchingModel]);
 
+  /**
+   * Copilot's context window for the main model. Saved on the identity first
+   * (the next fresh thread and the return from a backup read it there), then
+   * applied to the thread when the thread is on the main model. On a backup
+   * the thread keeps the backup's window until it returns.
+   */
+  const handleContextTierChange = useCallback(async (tier: AgentChatCopilotContextTier) => {
+    if (!window.ade?.cto || switchingModel || !ctoPin) return;
+    const current = ctoIdentity?.modelPreferences;
+    if (!current) return;
+    setSwitchingModel(true);
+    setError(null);
+    try {
+      const saved = await window.ade.cto.updateIdentity({
+        patch: { modelPreferences: { ...current, copilotContextTier: tier } },
+      }, ctoPin);
+      if (session && session.provider === "copilot" && session.modelId === current.modelId) {
+        const updated = await window.ade.agentChat.updateSession({
+          sessionId: session.id,
+          copilotContextTier: tier,
+        }, ctoPin);
+        ctoPrimarySessions.set(sessionCacheKey, updated);
+        setSession(updated);
+      }
+      setCtoIdentity(saved.identity);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Couldn't change the context window.");
+    } finally {
+      setSwitchingModel(false);
+    }
+  }, [ctoIdentity, ctoPin, session, sessionCacheKey, switchingModel]);
+
   /** The welcome's pick: save the model, then let the avatar wake before the thread shows. */
   const handleWelcomePick = useCallback((modelId: string) => {
     void handleModelChange(modelId, currentReasoningEffort).then((ok) => {
@@ -886,11 +919,13 @@ export function CtoPage({ active = true }: { active?: boolean } = {}) {
               currentModelId={currentModelId}
               currentReasoningEffort={currentReasoningEffort}
               currentFastMode={currentFastMode}
+              currentContextTier={session?.copilotContextTier ?? null}
               availableModelIds={availableModelIds}
               loadingModels={loadingModels}
               switchingModel={switchingModel}
               onModelChange={(modelId, reasoningEffort) => void handleModelChange(modelId, reasoningEffort)}
               onAccountChange={handleAccountChange}
+              onContextTierChange={(tier) => void handleContextTierChange(tier)}
               onFastModeChange={(enabled) => void handleFastModeChange(enabled)}
               onOpenProviderSettings={openProviderSettings}
               onIdentityChange={handleIdentityChange}

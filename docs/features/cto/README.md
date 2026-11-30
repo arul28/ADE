@@ -377,10 +377,17 @@ then gets one visible opening turn (`CTO_INTRO_PROMPT`).
 ## Settings
 
 Look (live preview, name, shape, colour, eyes, energy, personality; autosaved via
-`cto.updateIdentity` with the pin), Brain (main model, effort, Fast, backups,
-Refresh context, home machine, cross-machine switch), Memory (rules, skills,
-notes with byte meters, about you, open work, archive), Routines, Instructions
-(standing instructions and the folded assembled prompt).
+`cto.updateIdentity` with the pin), Brain (main model, effort, Fast, context
+window, backups, Refresh context, home machine, cross-machine switch), Memory
+(rules, skills, notes with byte meters, about you, open work, archive),
+Routines, Instructions (standing instructions and the folded assembled prompt).
+
+The context window choice exists only on Copilot, for a model whose catalog on
+the home machine offers a long tier (read by the pin). It is stored as
+`modelPreferences.copilotContextTier`, applied to a new thread, reconciled on
+`ensureIdentitySession`, and restored when the thread returns from a backup (a
+backup runs on its own window). Every other CTO provider's model has one fixed
+window, so there is nothing to choose.
 
 ### Routine checks
 

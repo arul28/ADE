@@ -359,6 +359,8 @@ export function createCtoThreadFallback<M extends CtoFallbackSession>(deps: CtoT
         sessionId: managed.session.id,
         modelId: next.modelId,
         ...(next.reasoningEffort !== undefined ? { reasoningEffort: next.reasoningEffort } : {}),
+        // A backup runs on its own window, never the main pick's long one.
+        copilotContextTier: next.copilotContextTier ?? "default",
       });
     } catch (error) {
       logger.warn("agent_chat.cto_model_fallback_failed", {
@@ -429,6 +431,7 @@ export function createCtoThreadFallback<M extends CtoFallbackSession>(deps: CtoT
         sessionId: managed.session.id,
         modelId: main.modelId,
         ...(main.reasoningEffort !== undefined ? { reasoningEffort: main.reasoningEffort } : {}),
+        ...(main.copilotContextTier ? { copilotContextTier: main.copilotContextTier } : {}),
       });
     } catch (error) {
       logger.warn("agent_chat.cto_model_return_failed", {

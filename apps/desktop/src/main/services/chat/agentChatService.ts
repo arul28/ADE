@@ -19037,12 +19037,16 @@ export function createAgentChatService(args: {
       const nextProvider = managed.session.provider;
       const nextModel = managed.session.model;
       const nextReasoning = managed.session.reasoningEffort ?? null;
+      // Copilot's context window is part of the pick; on another provider the
+      // preference has none (the identity normalizer drops it).
+      const nextContextTier = nextProvider === "copilot" ? managed.session.copilotContextTier ?? "default" : null;
       if (
         prefs
         && prefs.provider === nextProvider
         && prefs.model === nextModel
         && prefs.modelId === modelId
         && (prefs.reasoningEffort ?? null) === nextReasoning
+        && (nextContextTier == null || (prefs.copilotContextTier ?? "default") === nextContextTier)
       ) {
         return;
       }
@@ -19052,6 +19056,7 @@ export function createAgentChatService(args: {
           model: nextModel,
           modelId,
           reasoningEffort: nextReasoning,
+          ...(nextContextTier ? { copilotContextTier: nextContextTier } : {}),
         },
       });
     } catch (error) {
@@ -77545,12 +77550,19 @@ export function createAgentChatService(args: {
         const onFallback = managed.ctoFallbackIndex != null && !(typeof args.modelId === "string" && args.modelId.trim());
         const modelDiffers = Boolean(desiredModelId && desiredModelId !== managed.session.modelId);
         const reasoningDiffers = desiredReasoning !== (managed.session.reasoningEffort ?? null);
-        if (!onFallback && (modelDiffers || reasoningDiffers)) {
+        // Copilot's context window rides on the same pick. Only an explicit
+        // tier reconciles: a preference written before the setting existed
+        // leaves the thread's own tier alone.
+        const desiredContextTier = prefs?.copilotContextTier;
+        const contextTierDiffers = desiredContextTier !== undefined
+          && (modelDiffers || desiredContextTier !== (managed.session.copilotContextTier ?? "default"));
+        if (!onFallback && (modelDiffers || reasoningDiffers || contextTierDiffers)) {
           try {
             await updateSession({
               sessionId: managed.session.id,
               ...(desiredModelId ? { modelId: desiredModelId } : {}),
               reasoningEffort: desiredReasoning,
+              ...(contextTierDiffers ? { copilotContextTier: desiredContextTier } : {}),
             });
           } catch (error) {
             logger.warn("agent_chat.cto_model_reconcile_failed", {
@@ -77622,6 +77634,9 @@ export function createAgentChatService(args: {
       model: preferredModel,
       ...(resolvedModelId ? { modelId: resolvedModelId } : {}),
       reasoningEffort: args.reasoningEffort ?? pref?.reasoningEffort ?? null,
+      // The pick's context window (Copilot); creation drops it to the default
+      // on a model with no long tier.
+      ...(pref?.copilotContextTier && provider === "copilot" ? { copilotContextTier: pref.copilotContextTier } : {}),
       ...(args.permissionMode ? { permissionMode: args.permissionMode } : {}),
       identityKey: args.identityKey
     });
@@ -82679,6 +82694,16 @@ export function createAgentChatService(args: {
       const runtime = managed.runtime;
       if (runtime?.kind === "copilot" && runtime.contextTier !== managed.session.copilotContextTier) {
         await sendCopilotModelSettings(managed, runtime.modelId, "context_tier");
+      }
+      // The CTO's window is part of its model pick: a change from anywhere
+      // lands in the identity, or the next fresh thread starts on the old one.
+      if (managed.session.identityKey === "cto") {
+        persistCtoModelPreference(
+          managed,
+          managed.session.modelId
+            ?? resolveModelIdFromStoredValue(managed.session.model, managed.session.provider)
+            ?? managed.session.model,
+        );
       }
     }
     if (copilotAutoTier !== undefined && managed.session.provider === "copilot") {

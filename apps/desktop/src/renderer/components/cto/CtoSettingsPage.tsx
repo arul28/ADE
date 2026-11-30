@@ -3,7 +3,8 @@
  *
  *   Look          the avatar (live preview + state strip), name, shape, colour,
  *                 eyes, energy, personality. Saves as you go.
- *   Brain         main model, reasoning and Fast; up to three backup models;
+ *   Brain         main model, reasoning, Fast and (Copilot) the context
+ *                 window; up to three backup models;
  *                 Refresh context; the home machine and cross-machine reach.
  *   Memory        project notes, notes about the person, open work.
  *   Routines      everything the CTO has scheduled on its chat.
@@ -14,13 +15,15 @@
  *                           write on this page goes there. Null = unreachable.
  *   identity                the CTO identity (null until the snapshot lands).
  *   sessionId               the CTO chat, for Routines and Refresh context.
- *   currentModelId / currentReasoningEffort / currentFastMode
+ *   currentModelId / currentReasoningEffort / currentFastMode / currentContextTier
  *                           what the CTO thread runs on now.
  *   availableModelIds / loadingModels   from `useCtoModelOptions(pin)`.
  *   switchingModel          a model switch is in flight.
  *   onModelChange(modelId, effort)       switch the main model (the page
  *                           writes `modelPreferences` and moves the thread).
  *   onFastModeChange?(on)   toggle Fast on the thread.
+ *   onContextTierChange?(tier)  Copilot's context window for the main model
+ *                           (saved on the identity, applied to the thread).
  *   onOpenProviderSettings  jump to Settings › AI › Providers.
  *   onIdentityChange(patch) => Promise   `cto.updateIdentity({ patch }, pin)`
  *                           and adopt the returned identity. Must reject on
@@ -44,6 +47,7 @@ import {
   X,
 } from "@phosphor-icons/react";
 import {
+  type AgentChatCopilotContextTier,
   CTO_AVATAR_EYES,
   CTO_AVATAR_SHAPES,
   CTO_MAX_FALLBACK_MODELS,
@@ -70,6 +74,11 @@ import {
   useSavedFlash,
 } from "../settings/primitives";
 import { ModelPicker } from "../shared/ModelPicker/ModelPicker";
+import { resolveModelDescriptorWithRuntimeCatalog } from "../shared/ModelPicker/modelCatalog";
+import { formatTokenCount } from "../shared/ModelPicker/modelFacts";
+import { DEFAULT_RUNTIME_CATALOG_SCOPE, getSharedRuntimeCatalog } from "../shared/ModelPicker/runtimeCatalogCache";
+import { fetchSharedRuntimeCatalog } from "../shared/ModelPicker/sharedCatalogFetch";
+import { useRuntimeCatalogVersion } from "../shared/ModelPicker/useRuntimeCatalogVersion";
 import { ReasoningEffortPicker } from "../shared/ModelPicker/ReasoningEffortPicker";
 import { CtoAccountPicker, ctoAccountProviderFor } from "./CtoAccountPicker";
 import { ProjectSidebarSlot, useHasProjectSidebar } from "../app/projectSidebar/ProjectSidebarSlot";
@@ -105,6 +114,8 @@ export type CtoSettingsPageProps = {
   currentModelId: string;
   currentReasoningEffort: string | null;
   currentFastMode: boolean;
+  /** The thread's Copilot context window; null when it is not on Copilot. */
+  currentContextTier?: AgentChatCopilotContextTier | null;
   availableModelIds: string[];
   loadingModels: boolean;
   switchingModel: boolean;
@@ -112,6 +123,8 @@ export type CtoSettingsPageProps = {
   /** Which signed-in account runs the main model; null is the provider's default. */
   onAccountChange?: (instanceId: string | null) => void | Promise<void>;
   onFastModeChange?: (enabled: boolean) => void | Promise<void>;
+  /** Copilot's context window for the main model; absent hides the choice. */
+  onContextTierChange?: (tier: AgentChatCopilotContextTier) => void | Promise<void>;
   onOpenProviderSettings: () => void;
   onIdentityChange: (patch: CtoIdentityPatch) => Promise<void>;
   crossMachineAvailable?: boolean;
@@ -460,12 +473,14 @@ function BrainPane(props: CtoSettingsPageProps & { name: string }) {
     currentModelId,
     currentReasoningEffort,
     currentFastMode,
+    currentContextTier = null,
     availableModelIds,
     loadingModels,
     switchingModel,
     onModelChange,
     onAccountChange,
     onFastModeChange,
+    onContextTierChange,
     onOpenProviderSettings,
     onIdentityChange,
     crossMachineAvailable = false,
@@ -502,6 +517,33 @@ function BrainPane(props: CtoSettingsPageProps & { name: string }) {
     ? identity.modelPreferences.reasoningEffort ?? null
     : currentReasoningEffort;
   const runningOnBackup = Boolean(currentModelId && mainModelId && currentModelId !== mainModelId);
+
+  // Copilot's context window. Its models (and which of them offer a long
+  // window) come from the Copilot catalog of the CTO's home machine, so the
+  // read goes to that machine by its pin and lands in its catalog bucket.
+  const catalogScopeKey = pin?.key ?? DEFAULT_RUNTIME_CATALOG_SCOPE;
+  const catalogVersion = useRuntimeCatalogVersion(catalogScopeKey);
+  const mainOnCopilot = Boolean(mainModelId?.startsWith("github-copilot/"));
+  useEffect(() => {
+    if (!pin || !mainOnCopilot || getSharedRuntimeCatalog(pin.key)) return;
+    void fetchSharedRuntimeCatalog({ scopeKey: pin.key, mode: "cached", pin });
+    // Keyed on the pin's key, not the object (CLAUDE.md, remote machines item 3).
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pin?.key, mainOnCopilot]);
+  const contextChoice = useMemo(() => {
+    if (!mainOnCopilot) return null;
+    const descriptor = resolveModelDescriptorWithRuntimeCatalog(mainModelId, catalogScopeKey);
+    if (!descriptor?.supportedContextTiers?.includes("long_context")) return null;
+    return {
+      standard: formatTokenCount(descriptor.contextWindow),
+      long: formatTokenCount(descriptor.longContextWindow),
+    };
+    // The version: this machine's catalog arrived or changed.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [catalogScopeKey, catalogVersion, mainModelId, mainOnCopilot]);
+  const mainContextTier: AgentChatCopilotContextTier = identity?.modelPreferences?.copilotContextTier
+    ?? (runningOnBackup ? null : currentContextTier)
+    ?? "default";
 
   const usedIds = new Set([mainModelId, ...fallbacks.map((entry) => entry.modelId ?? "")]);
   // A model on a multi-account provider stays listed: the same model on
@@ -646,6 +688,26 @@ function BrainPane(props: CtoSettingsPageProps & { name: string }) {
               </span>
             }
           />
+          {contextChoice && onContextTierChange ? (
+            <ModernRow
+              title="Context window"
+              hint={runningOnBackup
+                ? `Applies when ${name} is back on ${modelName(mainModelId)}`
+                : "The long window holds far more and costs more per request"}
+              control={
+                <SettingsSegmented
+                  ariaLabel="Context window"
+                  value={mainContextTier}
+                  disabled={switchingModel}
+                  options={[
+                    { value: "default", label: contextChoice.standard ? `Standard · ${contextChoice.standard}` : "Standard" },
+                    { value: "long_context", label: contextChoice.long ? `Long · ${contextChoice.long}` : "Long" },
+                  ]}
+                  onChange={(tier) => void onContextTierChange(tier)}
+                />
+              }
+            />
+          ) : null}
         </ModernRows>
       </ModernSection>
 

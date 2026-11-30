@@ -474,7 +474,18 @@ function normalizeModelPreferences(raw: Record<string, unknown>): CtoIdentity["m
       && isProviderInstanceProvider(resolvePreferredChatProvider(raw))
       ? { instanceId: raw.instanceId.trim() }
       : {}),
+    // A context window choice only exists on Copilot; the runtime still drops
+    // it to the default on a Copilot model with no long tier.
+    ...(raw.copilotContextTier === "long_context" || raw.copilotContextTier === "default"
+      ? isCopilotPreferenceProvider(resolvePreferredChatProvider(raw))
+        ? { copilotContextTier: raw.copilotContextTier }
+        : {}
+      : {}),
   };
+}
+
+function isCopilotPreferenceProvider(provider: string): boolean {
+  return provider === "copilot" || provider === "github-copilot";
 }
 
 /**
