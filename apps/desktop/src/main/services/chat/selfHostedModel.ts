@@ -1,5 +1,11 @@
 import net from "node:net";
-import { isLocalProviderFamily, openCodeRegistryIdFor, resolveModelDescriptor, type ModelDescriptor } from "../../../shared/modelRegistry";
+import {
+  getDynamicOpenCodeModelDescriptors,
+  isLocalProviderFamily,
+  openCodeRegistryIdFor,
+  resolveModelDescriptor,
+  type ModelDescriptor,
+} from "../../../shared/modelRegistry";
 import { isTailnetHostname } from "../../../shared/tailnet";
 import type { AiCustomProviderConfig } from "../../../shared/types/config";
 import { isLocalHostname, isPrivateIpAddress } from "../net/publicHostGuard";
@@ -53,6 +59,7 @@ type CustomProviders = Parameters<typeof isSelfHostedModel>[1];
  * `isSelfHostedModel` for a model id. Before this process reads OpenCode's
  * inventory, the registry builds an OpenCode model from its id alone, without
  * the inventory's `openCodeSelfDefined`; the last saved inventory still has it.
+ * A model the loaded inventory lists is current, so the saved copy is not read.
  */
 export function isSelfHostedModelRef(modelRef: string | null | undefined, customProviders: CustomProviders): boolean {
   const ref = modelRef?.trim();
@@ -64,6 +71,7 @@ export function isSelfHostedModelRef(modelRef: string | null | undefined, custom
   const modelId = descriptor.openCodeModelId?.trim();
   if (descriptor.providerRoute !== "opencode" || !providerId || !modelId) return false;
   if (customProviders?.some((provider) => provider.id?.trim() === providerId)) return false;
+  if (getDynamicOpenCodeModelDescriptors().some((listed) => listed.id === descriptor.id)) return false;
   return findPersistedOpenCodeModelDescriptor(providerId, modelId)?.openCodeSelfDefined === true;
 }
 
