@@ -913,6 +913,32 @@ export function createSessionService({
     return mapped;
   };
 
+  /**
+   * A row's resume command for a read. A row another build wrote can carry a
+   * launch setting this build refuses (a newer build allows a permission mode
+   * for a provider that this one does not, on a project folder both share),
+   * and one such row must never fail a whole list: every client and every
+   * other machine reads this machine's sessions through it. That row keeps the
+   * command it was stored with. Resuming it still builds its own command and
+   * refuses with the reason.
+   */
+  const rowResumeCommand = (
+    row: SessionRow,
+    resumeMetadata: TerminalResumeMetadata | null,
+    toolType: TerminalToolType | null,
+  ): string | null => {
+    try {
+      return deriveResumeMetadataCommand(resumeMetadata, row.resumeCommand, toolType);
+    } catch (error) {
+      logger?.warn("sessions.resume_command_unbuildable", {
+        sessionId: row.id,
+        provider: resumeMetadata?.provider ?? null,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return normalizeResumeCommand(row.resumeCommand, toolType);
+    }
+  };
+
   const mapRowUncached = (row: SessionRow) => {
     const { activityStatusJson, ...summaryRow } = row;
     const activityStatus = normalizeSessionActivityReport(activityStatusJson);
@@ -939,7 +965,7 @@ export function createSessionService({
       lastActivityAt: normalizeIsoTimestamp(row.lastActivityAt),
       runtimeState: runtimeStateFromStatus(row.status),
       resumeMetadata,
-      resumeCommand: deriveResumeMetadataCommand(resumeMetadata, row.resumeCommand, toolType),
+      resumeCommand: rowResumeCommand(row, resumeMetadata, toolType),
       archivedAt: row.archivedAt ?? null,
       settledAt: normalizeIsoTimestamp(row.settledAt),
       statusNote: normalizeSessionStatusNote(row.statusNote),
