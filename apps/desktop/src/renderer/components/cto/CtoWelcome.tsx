@@ -17,7 +17,7 @@ export function CtoWelcome({
   name,
   availableModelIds,
   loadingModels,
-  runtimePin = null,
+  runtimePin,
   awaitingToolFamilies = [],
   onModelsChanged,
   switchingModel,
@@ -31,7 +31,7 @@ export function CtoWelcome({
   availableModelIds: string[];
   loadingModels: boolean;
   /** The CTO's home machine: its models, and where an agent downloads. */
-  runtimePin?: OpenProjectBinding | null;
+  runtimePin: OpenProjectBinding | null;
   /** Signed in there, its agent not downloaded yet (`ctoProvidersAwaitingTool`). */
   awaitingToolFamilies?: readonly ProviderFamily[];
   /** An agent landed on the CTO's machine: read its models again. */
@@ -60,6 +60,21 @@ export function CtoWelcome({
           : noModels
             ? "No models signed in"
             : "Asleep";
+  // No models: a signed-in provider still downloading shows its download
+  // (above) and nothing else; otherwise a Sign in button. While it wakes,
+  // the picker slot stays (hidden) so the hop doesn't shift the page.
+  const showSignIn = noModels && !waking && !awaitingLabel;
+  const showPicker = !noModels || waking;
+  const signInButton = (
+    <button
+      type="button"
+      className="kit-btn kit-btn-primary"
+      title={`${name} runs on ${CTO_ELIGIBLE_PROVIDERS_COPY}`}
+      onClick={onOpenProviderSettings}
+    >
+      Sign in
+    </button>
+  );
   return (
     <div className="ade-cto-welcome" data-testid="cto-model-pick" data-waking={waking ? "true" : undefined}>
       <div className="ade-cto-welcome-inner">
@@ -80,28 +95,24 @@ export function CtoWelcome({
         {!waking && awaitingToolFamilies.length > 0 ? (
           // The download of each signed-in provider's agent, on the CTO's machine.
           <div className="mb-3 flex w-full max-w-[360px] flex-col gap-2">
-            {awaitingToolFamilies.map((family) => (
+            {awaitingToolFamilies.map((family, index) => (
               <ProviderToolGate
                 key={`${family}:${runtimePin?.key ?? "tab"}`}
                 family={family}
                 runtimePin={runtimePin}
                 variant="card"
                 {...(onModelsChanged ? { onReady: onModelsChanged } : {})}
-              />
+              >
+                {/* No download to show (downloads off there, or an older
+                    host): the sign-in is still the way forward. One button,
+                    under the first provider. */}
+                {index === 0 ? signInButton : null}
+              </ProviderToolGate>
             ))}
           </div>
         ) : null}
 
-        {noModels && awaitingLabel && !waking ? null : noModels && !waking ? (
-          <button
-            type="button"
-            className="kit-btn kit-btn-primary"
-            title={`${name} runs on ${CTO_ELIGIBLE_PROVIDERS_COPY}`}
-            onClick={onOpenProviderSettings}
-          >
-            Sign in
-          </button>
-        ) : (
+        {showSignIn ? signInButton : showPicker ? (
           // Only models that take a message mid-turn are listed; the tooltip
           // says which, for the person whose favourite is missing. While it
           // wakes the slot stays (hidden) so the hop doesn't shift the page.
@@ -115,14 +126,14 @@ export function CtoWelcome({
               value=""
               emptyLabel="Pick a model to wake"
               availableModelIds={availableModelIds}
-              {...(runtimePin ? { runtimePin } : {})}
+              runtimePin={runtimePin}
               filter={ctoModelSupportsLiveRedirect}
               disabled={switchingModel || loadingModels || waking}
               onChange={onPick}
               onOpenSignIn={onOpenProviderSettings}
             />
           </div>
-        )}
+        ) : null}
 
         {error ? <TechnicalDetailsFold text={error} className="mt-4 w-full text-left" /> : null}
       </div>

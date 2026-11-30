@@ -73779,10 +73779,6 @@ export function createAgentChatService(args: {
     }
 
     const originalThreadId = recovery.originalThreadId?.trim() || null;
-    // "Try again" met a Codex thread another process will not let go of even
-    // after DAEX freed its own: rebuild it from history right here (below)
-    // instead of failing again, as an automatic recovery would.
-    let rebuildAfterRetry = false;
 
     if (args.mode === "retry_original") {
       if (!originalThreadId) return { ok: false, mode: args.mode, reason: "missing_original_thread" };
@@ -73838,7 +73834,10 @@ export function createAgentChatService(args: {
               detail: errorText.slice(0, 2_000),
             };
             persistChatState(managed);
-            rebuildAfterRetry = true;
+            // "Try again" met a Codex thread another process will not let go
+            // of even after DAEX freed its own: fall through and rebuild it
+            // from history (below) instead of failing again, as an automatic
+            // recovery would.
           } else {
             const classifiedError = codexResumeFailureError(managed, originalThreadId, error, { automaticRecovery: false });
             const classification = classifiedError.resumeFailureClassification;
@@ -73864,8 +73863,7 @@ export function createAgentChatService(args: {
             return { ok: false, mode: args.mode, reason: classification?.kind ?? "unknown" };
           }
         }
-      }
-      if (managed.session.provider === "claude") {
+      } else if (managed.session.provider === "claude") {
         const runtime = ensureClaudeSessionRuntime(managed);
         resetClaudeQuerySession(managed, runtime, "session_reset");
         adoptClaudeProviderSessionId(managed, runtime, originalThreadId);
@@ -73885,8 +73883,9 @@ export function createAgentChatService(args: {
           persistChatState(managed);
           return { ok: false, mode: args.mode, reason: "thread_missing" };
         }
+      } else {
+        return { ok: false, mode: args.mode, reason: "unsupported_provider" };
       }
-      if (!rebuildAfterRetry) return { ok: false, mode: args.mode, reason: "unsupported_provider" };
     }
 
     const diskDecision = diskPressureMonitor?.canPerform("chat_turn");

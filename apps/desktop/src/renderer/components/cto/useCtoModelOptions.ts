@@ -86,7 +86,7 @@ const CTO_DOWNLOADED_PROVIDERS = [
  * not there yet, so they list no models: a sign-in made after launch, before
  * the download finishes (or after it failed). Each gets its download shown.
  */
-export function ctoProvidersAwaitingTool(
+function ctoProvidersAwaitingTool(
   connections: Partial<AiProviderConnections> | null | undefined,
   modelIds: readonly string[],
 ): ProviderFamily[] {

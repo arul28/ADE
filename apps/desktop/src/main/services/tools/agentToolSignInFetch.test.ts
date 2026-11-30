@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createAgentToolSignInFetch, type AgentToolSignInFetchDeps } from "./agentToolSignInFetch";
 
 /**
@@ -7,24 +7,17 @@ import { createAgentToolSignInFetch, type AgentToolSignInFetchDeps } from "./age
  * would (signs of use, `ADE_TOOLS_PREFETCH=signals`, tool missing).
  */
 function harness(overrides: Partial<AgentToolSignInFetchDeps> & { signed?: string[]; missing?: string[] } = {}) {
-  let clock = 0;
-  const timers: Array<() => void> = [];
   const started: string[] = [];
   const signed = new Set(overrides.signed ?? []);
   const missing = new Set(overrides.missing ?? ["copilot", "kimi", "devin"]);
   const fetcher = createAgentToolSignInFetch({
     env: {},
-    now: () => clock,
     listPinned: () => ["claude-code", "copilot", "kimi", "devin"],
-    toolsForProvider: (provider) => ({ claude: ["claude-code"], copilot: ["copilot"], kimi: ["kimi"], devin: ["devin"] })[provider] ?? [],
     selectDemand: (pinned) => ({ fetch: pinned.filter((tool) => signed.has(tool)), skip: pinned.filter((tool) => !signed.has(tool)) }),
     needsFetch: (tool) => missing.has(tool),
     start: (tool) => {
       started.push(tool);
       missing.delete(tool);
-    },
-    schedule: (run) => {
-      timers.push(run);
     },
     ...overrides,
   });
@@ -32,16 +25,19 @@ function harness(overrides: Partial<AgentToolSignInFetchDeps> & { signed?: strin
     fetcher,
     started,
     signIn: (tool: string) => signed.add(tool),
-    advance: (ms: number) => {
-      clock += ms;
-    },
-    flush: () => {
-      for (const run of timers.splice(0)) run();
-    },
+    advance: (ms: number) => vi.advanceTimersByTime(ms),
+    flush: () => vi.runOnlyPendingTimers(),
   };
 }
 
 describe("agentToolSignInFetch", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
   it("starts a signed-in provider's missing tool once for a burst of login changes", () => {
     const h = harness({ signed: ["copilot"] });
     h.fetcher.request({ reason: "login-changed", provider: "copilot" });

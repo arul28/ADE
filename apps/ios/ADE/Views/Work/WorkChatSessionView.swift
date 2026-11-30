@@ -869,6 +869,9 @@ struct WorkChatSessionView: View {
   @State var isNearBottom = true
   @State var unreadBelowCount = 0
   @State var lastTimelineTailId: String?
+  /// The CTO thread's drawn row count at the last timeline change: its
+  /// "new messages below" counts only rows it draws, not the hidden work.
+  @State var lastCtoDrawnRowCount = 0
   @State var scrollViewportHeight: CGFloat = 0
   @State var scrollViewportWidth: CGFloat = 0
   /// The transcript's frame in the chat column's space. It extends under the
@@ -3475,7 +3478,12 @@ struct WorkChatSessionView: View {
           let previousTailId = lastTimelineTailId
           let nextTailId = timelinePresentation.timelineLastId
           lastTimelineTailId = nextTailId
-          let delta = newCount - oldCount
+          var delta = newCount - oldCount
+          if ctoLive != nil {
+            let drawn = visibleTimelineRenderEntries.count
+            delta = min(delta, drawn - lastCtoDrawnRowCount)
+            lastCtoDrawnRowCount = drawn
+          }
           guard delta > 0 else { return }
           // Older-page prepends grow the timeline above the viewport — the
           // newest entry stays put. Don't autoscroll to the bottom or flag

@@ -18,7 +18,7 @@ export type ModelPickerEmptyStateProps = {
   getProviderLabel: (provider: AgentChatModelCatalogRefreshProvider) => string;
   isProviderReady: (status: AuthStatus | undefined) => boolean;
   /** The machine the picker is for; a provider page shows its agent's download there. */
-  runtimePin?: OpenProjectBinding | null;
+  runtimePin: OpenProjectBinding | null;
   /** The picker is for a terminal. */
   cli?: boolean;
   /** A download the page watched landed: read the machine's models again. */
@@ -37,7 +37,7 @@ export function ModelPickerEmptyState({
   onOpenSignIn,
   getProviderLabel,
   isProviderReady,
-  runtimePin = null,
+  runtimePin,
   cli = false,
   onProviderToolReady,
 }: ModelPickerEmptyStateProps) {

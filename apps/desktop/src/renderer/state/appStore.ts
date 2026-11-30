@@ -4057,6 +4057,13 @@ const createAppState: StateCreator<AppState> = (set, get) => {
               },
             });
           }
+          // A read queued behind this one (a lane lifecycle event's fresh
+          // read) still runs: its lanes may be what this one could not see.
+          // The run ends with the last read's outcome.
+          if (pendingLaneRefreshRequest) {
+            nextRequest = pendingLaneRefreshRequest;
+            continue;
+          }
           throw error;
         }
         nextRequest = pendingLaneRefreshRequest;

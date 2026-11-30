@@ -184,7 +184,7 @@ const RECENT_TOOL_USE_MS = 30 * 24 * 60 * 60_000;
  *     file says nothing about which agent the lane runs.
  *   - `off`: nothing at launch; everything downloads on its first use.
  */
-export type PrefetchPolicy = "signals" | "used" | "off";
+type PrefetchPolicy = "signals" | "used" | "off";
 
 export function prefetchPolicy(env: NodeJS.ProcessEnv): PrefetchPolicy {
   const raw = env.ADE_TOOLS_PREFETCH?.trim().toLowerCase();

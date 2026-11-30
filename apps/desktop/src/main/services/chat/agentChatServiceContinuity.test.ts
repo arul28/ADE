@@ -897,12 +897,25 @@ describe("explicit provider-thread continuity recovery", () => {
     });
   });
 
+  type ContinuityService = ReturnType<typeof createService>["service"];
   it.each([
-    { entry: "a send" },
-    { entry: "Try again" },
-  ])("rebuilds from history when $entry meets a Codex thread another process will not release", async ({ entry }) => {
+    {
+      entry: "a send",
+      recovering: false,
+      act: (service: ContinuityService, sessionId: string) =>
+        expect(service.sendMessage({ sessionId, text: "Continue." }, { awaitDispatch: true }))
+          .rejects.toThrow("already has an active writer"),
+    },
+    {
+      entry: "Try again",
+      recovering: true,
+      act: (service: ContinuityService, sessionId: string) =>
+        expect(service.recoverContinuity({ sessionId, mode: "retry_original" }))
+          .resolves.toMatchObject({ ok: true, threadId: "thread-2" }),
+    },
+  ])("rebuilds from history when $entry meets a Codex thread another process will not release", async ({ recovering, act }) => {
     const session = await createPersistedCodexThread();
-    if (entry === "Try again") {
+    if (recovering) {
       writePersistedChatState(session.id, {
         ...readPersistedChatState(session.id),
         continuityRecovery: {
@@ -921,13 +934,7 @@ describe("explicit provider-thread continuity recovery", () => {
     const { service } = createService();
     mockState.codexRequestPayloads = [];
 
-    if (entry === "Try again") {
-      await expect(service.recoverContinuity({ sessionId: session.id, mode: "retry_original" }))
-        .resolves.toMatchObject({ ok: true, threadId: "thread-2" });
-    } else {
-      await expect(service.sendMessage({ sessionId: session.id, text: "Continue." }, { awaitDispatch: true }))
-        .rejects.toThrow("already has an active writer");
-    }
+    await act(service, session.id);
     await vi.waitFor(() => expect(readPersistedChatState(session.id).continuityRecovery).toMatchObject({
       state: "reconstructed",
       originalThreadId: "thread-1",

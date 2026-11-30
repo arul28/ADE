@@ -31,6 +31,7 @@
 import { loadToolsManifest } from "../../../../../ade-cli/src/services/tools/manifest";
 import { MUSE_TOOL_NAME } from "../../../../../ade-cli/src/services/tools/muse";
 import {
+  pinnedToolLastFailure,
   pinnedToolNeedsFetch,
   prefetchPinnedTool,
 } from "../../../../../ade-cli/src/services/tools/onDemand";
@@ -42,9 +43,9 @@ import { pinnedToolsForLaunch } from "../ai/pinnedProviderTools";
 import { onProviderLoginChanged } from "../ai/providerLoginChanged";
 import { prefetchPolicy, selectDemandedAgentTools, type AgentToolDemand } from "./agentToolDemand";
 
-export type SignInFetchReason = "status-read" | "login-changed" | "saved-key";
+type SignInFetchReason = "status-read" | "login-changed" | "saved-key";
 
-export type SignInFetchRequest =
+type SignInFetchRequest =
   | { reason: "status-read" }
   | { reason: "login-changed" | "saved-key"; provider: string };
 
@@ -65,31 +66,29 @@ const SAVED_KEY_AGENT_PROVIDERS: Readonly<Record<string, string>> = {
   [ANTIGRAVITY_AGENT_PLATFORM_KEY_CREDENTIAL]: "antigravity",
 };
 
-/** The agent provider whose own runtime reads a key saved under `keyProvider`, or null. */
-export function savedKeyAgentProvider(keyProvider: string): string | null {
-  return SAVED_KEY_AGENT_PROVIDERS[keyProvider.trim().toLowerCase()] ?? null;
-}
-
+/** The machine reads and the download this check runs on: the manifest, disk and PATH, the tools cache, the network. */
 export type AgentToolSignInFetchDeps = {
   env?: NodeJS.ProcessEnv;
-  now?: () => number;
   listPinned?: () => string[];
+  /** The launch rule's signs of use (`selectDemandedAgentTools`: disk, env and PATH). */
   selectDemand?: (pinned: readonly string[]) => AgentToolDemand;
-  /** The tools a provider's chat runs (`pinnedToolsForLaunch`). */
-  toolsForProvider?: (provider: string) => string[];
-  /** True when `tool` is missing here and this process would download it now. */
-  needsFetch?: (tool: string) => boolean;
+  /**
+   * True when `tool` is missing here and this process would download it now.
+   * `retryFailed` false: a tool whose last download failed waits for a use
+   * or a Retry instead.
+   */
+  needsFetch?: (tool: string, retryFailed: boolean) => boolean;
   /** Start (or join) the download; never awaited. */
   start?: (tool: string) => void;
-  schedule?: (run: () => void, delayMs: number) => void;
 };
 
 export type AgentToolSignInFetch = {
   request(request: SignInFetchRequest): void;
 };
 
-function defaultNeedsFetch(tool: string): boolean {
+function defaultNeedsFetch(tool: string, retryFailed: boolean): boolean {
   if (!pinnedToolNeedsFetch(tool)) return false;
+  if (!retryFailed && pinnedToolLastFailure(tool)) return false;
   // Muse keeps its own tracker; a failed Muse download waits for a Retry.
   return tool !== MUSE_TOOL_NAME || getMuseBinaryStatus().state === "missing";
 }
@@ -104,18 +103,11 @@ function defaultStart(tool: string): void {
   void prefetchPinnedTool(tool);
 }
 
-function defaultSchedule(run: () => void, delayMs: number): void {
-  const timer = setTimeout(run, delayMs);
-  timer.unref?.();
-}
-
 export function createAgentToolSignInFetch(deps: AgentToolSignInFetchDeps = {}): AgentToolSignInFetch {
-  const now = deps.now ?? Date.now;
   const listPinned = deps.listPinned ?? (() => loadToolsManifest().tools.map((tool) => tool.name));
-  const toolsForProvider = deps.toolsForProvider ?? ((provider: string) => pinnedToolsForLaunch("chat", provider));
+  const toolsForProvider = (provider: string) => pinnedToolsForLaunch("chat", provider);
   const needsFetch = deps.needsFetch ?? defaultNeedsFetch;
   const start = deps.start ?? defaultStart;
-  const schedule = deps.schedule ?? defaultSchedule;
 
   let scheduled = false;
   let scanAll = false;
@@ -139,10 +131,13 @@ export function createAgentToolSignInFetch(deps: AgentToolSignInFetchDeps = {}):
       const pinned = listPinned();
       const pinnedSet = new Set(pinned);
       const keyedTools = new Set(keyedProviders.flatMap(toolsForProvider).filter((tool) => pinnedSet.has(tool)));
-      const candidates = all
-        ? pinned
-        : [...new Set([...changedProviders.flatMap(toolsForProvider), ...keyedTools])].filter((tool) => pinnedSet.has(tool));
-      const missing = candidates.filter((tool) => needsFetch(tool));
+      // A sign-in or a saved key may be what a failed download lacked, so
+      // those retry it. A status-read scan does not: a download that keeps
+      // failing would otherwise start again every few minutes while any
+      // surface reads the status.
+      const signedTools = new Set([...changedProviders.flatMap(toolsForProvider), ...keyedTools].filter((tool) => pinnedSet.has(tool)));
+      const candidates = all ? pinned : [...signedTools];
+      const missing = candidates.filter((tool) => needsFetch(tool, signedTools.has(tool)));
       if (missing.length === 0) return;
       // The launch rule over every pinned tool, so its OpenCode fallback and
       // the Copilot/GitHub CLI rule read the same as at launch.
@@ -164,13 +159,13 @@ export function createAgentToolSignInFetch(deps: AgentToolSignInFetchDeps = {}):
   function ensureScheduled(): void {
     if (scheduled) return;
     scheduled = true;
-    schedule(run, DEBOUNCE_MS);
+    setTimeout(run, DEBOUNCE_MS).unref?.();
   }
 
   return {
     request(request) {
       if (request.reason === "status-read") {
-        const at = now();
+        const at = Date.now();
         if (at - lastScanRequestAt < SCAN_INTERVAL_MS) return;
         lastScanRequestAt = at;
         scanAll = true;
@@ -195,6 +190,19 @@ function sharedFetch(): AgentToolSignInFetch {
 /** Ask this process for a sign-in check (see the module doc). Cheap; never blocks. */
 export function requestAgentToolSignInFetch(request: SignInFetchRequest): void {
   sharedFetch().request(request);
+}
+
+/**
+ * Call after saving a key under `keyProvider`: a key a provider's own agent
+ * reads (Muse, Devin, Antigravity) is a sign-in to it, so its tool downloads
+ * now. Any other key runs on OpenCode and asks for nothing here. True when
+ * the key was one of those.
+ */
+export function requestSavedKeyAgentTool(keyProvider: string): boolean {
+  const provider = SAVED_KEY_AGENT_PROVIDERS[keyProvider.trim().toLowerCase()];
+  if (!provider) return false;
+  requestAgentToolSignInFetch({ reason: "saved-key", provider });
+  return true;
 }
 
 /** Check a provider's tool on every login change on this machine. Once per process. */

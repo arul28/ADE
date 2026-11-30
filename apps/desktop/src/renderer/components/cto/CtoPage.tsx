@@ -19,7 +19,7 @@ import { TechnicalDetailsFold } from "../app/errorSurfaceKit";
 import { CtoHomeChooser } from "./CtoHomeChooser";
 import { ctoHomeCandidates } from "./ctoHomeMachine";
 import { useAdeCloudLaneComputers } from "../../state/adeCloudLaneIndex";
-import { useCtoHome, type CtoHomeState } from "./useCtoHome";
+import { useCtoHome } from "./useCtoHome";
 import { CtoSettingsPage, type CtoIdentityPatch, type CtoSettingsSection } from "./CtoSettingsPage";
 import { resolveModelSelection, useCtoModelOptions } from "./useCtoModelOptions";
 import { CtoAvatar, deriveCtoAvatarState, useCtoAvatarState } from "./avatar/CtoAvatar";
@@ -35,7 +35,8 @@ import { openCtoChat } from "./ctoNavigation";
 import { useNavigate } from "react-router-dom";
 import {
   CTO_PANEL_DOCK_MIN_WIDTH,
-  ctoStatusPhrase,
+  ctoPageStage,
+  ctoPageStatusPhrase,
   readCtoPanelOpen,
   resolveCtoPrimaryLaneId,
   writeCtoPanelOpen,
@@ -81,61 +82,6 @@ const ctoPrimarySessions = new Map<string, AgentChatSession>();
  */
 function readCrossMachineCapability(snapshot: Pick<CtoSnapshot, "capabilities"> | null | undefined): boolean {
   return snapshot?.capabilities?.crossMachine === true;
-}
-
-/** Which whole-page view the stage shows. */
-type CtoPageStage =
-  | "bridgeMissing"
-  | "chooser"
-  | "loading"
-  | "cloudGone"
-  | "cloudAsleep"
-  | "away"
-  | "welcome"
-  | "thread"
-  | "error"
-  | "waking";
-
-/** The stage's view. Order matters: the first match wins. */
-function ctoPageStage(input: {
-  bridgeMissing: boolean;
-  showChooser: boolean;
-  homeStatus: CtoHomeState["status"];
-  /** The home is an ADE Cloud computer that can't be reached right now. */
-  awayCloud: boolean;
-  awayCloudGone: boolean;
-  showWelcome: boolean;
-  threadReady: boolean;
-  failed: boolean;
-}): CtoPageStage {
-  if (input.bridgeMissing) return "bridgeMissing";
-  if (input.showChooser) return "chooser";
-  if (input.homeStatus === "loading") return "loading";
-  if (input.homeStatus === "offline") {
-    if (!input.awayCloud) return "away";
-    return input.awayCloudGone ? "cloudGone" : "cloudAsleep";
-  }
-  if (input.showWelcome) return "welcome";
-  if (input.threadReady) return "thread";
-  return input.failed ? "error" : "waking";
-}
-
-/**
- * The header's status word. A home on another machine that can't be reached
- * is away, not asleep; only an ADE Cloud computer sleeps, or is gone. Null
- * until there is a CTO to describe.
- */
-function ctoPageStatusPhrase(input: {
-  offline: boolean;
-  awayCloud: boolean;
-  awayCloudGone: boolean;
-  identityLoaded: boolean;
-  facts: Parameters<typeof ctoStatusPhrase>[0];
-}): string | null {
-  if (input.offline && !input.awayCloud) return "Away";
-  if (input.awayCloudGone) return "Gone";
-  if (input.identityLoaded || input.offline) return ctoStatusPhrase(input.facts);
-  return null;
 }
 
 /** Width of the page's own box, for docking the panel. Container width, not the window's. */

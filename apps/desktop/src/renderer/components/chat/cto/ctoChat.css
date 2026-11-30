@@ -95,7 +95,6 @@
 }
 
 .ade-cto-working-line {
-  --cto-working-accent: var(--cto-accent, var(--chat-accent, var(--color-accent)));
   display: inline-flex;
   align-items: center;
   gap: 7px;

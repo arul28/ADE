@@ -124,7 +124,7 @@ import type { MachineInventoryDetail } from "../../../shared/types/machineInvent
 import { isProviderInstanceProvider } from "../../../shared/types/providerInstances";
 import { detectCliAuthStatuses } from "../ai/authDetector";
 import { noteProviderLoginChanged } from "../ai/providerLoginChanged";
-import { requestAgentToolSignInFetch, savedKeyAgentProvider } from "../tools/agentToolSignInFetch";
+import { requestSavedKeyAgentTool } from "../tools/agentToolSignInFetch";
 import { buildClaudeAvailabilityFromConnection, connectionListable } from "../ai/claudeAvailability";
 import { buildProviderConnections } from "../ai/providerConnectionStatus";
 import { resolveCopilotSdkRuntime } from "../ai/acpExecutables";
@@ -1213,12 +1213,6 @@ import { listWebhookAutomations } from "../automations/webhookAutomationFactory"
 import { rendererCspHookCounts } from "../../rendererCsp";
 import { BRAND } from "../../../shared/brand";
 import { ADE_DIR_NAME_PATTERN, resolveDefaultAdeHome } from "../../../shared/adeDirNames";
-
-/** A key a provider's own agent reads is a sign-in to it: its tool downloads now. */
-function requestSavedKeyAgentTool(keyProvider: string): void {
-  const provider = savedKeyAgentProvider(keyProvider);
-  if (provider) requestAgentToolSignInFetch({ reason: "saved-key", provider });
-}
 
 const APP_RESOURCE_USAGE_CACHE_MS = 900;
 type AppResourceUsageMode = "fresh" | "calm-ok";

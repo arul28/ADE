@@ -167,7 +167,7 @@ import { pinnedToolInstallGeneration, retryPinnedToolDownload } from "../../../.
 import {
   installAgentToolSignInFetch,
   requestAgentToolSignInFetch,
-  savedKeyAgentProvider,
+  requestSavedKeyAgentTool,
 } from "../tools/agentToolSignInFetch";
 import { AdeExpectedError, markExpected } from "../../../shared/expectedError";
 import { isSecureStorageCheckPending } from "../shared/secureStorage";
@@ -2773,15 +2773,16 @@ export function createAiIntegrationService(args: {
     verifyApiKeyConnection,
     storeApiKey(provider: string, key: string): void {
       storeStoredApiKey(provider, key);
-      const agentProvider = savedKeyAgentProvider(provider);
-      if (provider.trim().toLowerCase() === "cursor") clearCursorCliModelsCache();
-      // A key a provider's own agent reads (Muse, Devin, Antigravity) is a
-      // sign-in to that provider: its tool downloads now.
-      else if (agentProvider) requestAgentToolSignInFetch({ reason: "saved-key", provider: agentProvider });
-      // A saved key's models run on OpenCode, and its model list needs
-      // OpenCode on this machine. Saving one is the person setting that up,
-      // so this (not a status read) is where OpenCode starts downloading.
-      else if (!isProviderDisabled(projectConfigService.get().effective.ai, "opencode")) void retryPinnedToolDownload("opencode");
+      if (provider.trim().toLowerCase() === "cursor") {
+        clearCursorCliModelsCache();
+      } else if (!requestSavedKeyAgentTool(provider) && !isProviderDisabled(projectConfigService.get().effective.ai, "opencode")) {
+        // A key its provider's own agent reads (Muse, Devin, Antigravity)
+        // starts that agent's download above. Any other saved key's models
+        // run on OpenCode, and its model list needs OpenCode on this machine.
+        // Saving one is the person setting that up, so this (not a status
+        // read) is where OpenCode starts downloading.
+        void retryPinnedToolDownload("opencode");
+      }
       invalidateProviderReadinessCaches();
     },
     deleteApiKey(provider: string): void {

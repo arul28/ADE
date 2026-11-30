@@ -128,7 +128,9 @@ export function useTabLaneListFollowsLifecycle({
   refreshLanes: RefreshLanes;
 }): void {
   const handleRefresh = useCallback(() => {
-    void refreshLanes({ includeStatus: false, includeSnapshots: false, fresh: true }).catch(() => {});
+    void refreshLanes({ includeStatus: false, includeSnapshots: false, fresh: true }).catch((error) => {
+      console.warn("[Lanes] Failed to refresh lane list after a lane lifecycle event:", error);
+    });
   }, [refreshLanes]);
   useDebouncedLaneLifecycleRefresh({
     active,

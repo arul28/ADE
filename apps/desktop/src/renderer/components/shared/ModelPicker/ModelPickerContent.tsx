@@ -1157,6 +1157,9 @@ export const ModelPickerContent = memo(function ModelPickerContent({
     && !activeFamilyNeedsOpencode
     && !activeProviderRefreshFailed
     && !activeProviderRefreshing;
+  const setupBanner = showSetupBanner && activeProviderFamily
+    ? <ProviderSetupBanner family={activeProviderFamily} onOpenSignIn={onOpenSignIn} />
+    : null;
 
   // A provider that is not ready may only lack its downloaded agent on the
   // picker's machine (a sign-in made after launch): the banner says so, with
@@ -1419,11 +1422,9 @@ export const ModelPickerContent = memo(function ModelPickerContent({
                 variant="banner"
                 onReady={handleProviderToolReady}
               >
-                {showSetupBanner ? <ProviderSetupBanner family={activeProviderFamily} onOpenSignIn={onOpenSignIn} /> : null}
+                {setupBanner}
               </ProviderToolGate>
-            ) : showSetupBanner && activeProviderFamily ? (
-              <ProviderSetupBanner family={activeProviderFamily} onOpenSignIn={onOpenSignIn} />
-            ) : null}
+            ) : setupBanner}
 
             {activeProviderRefreshFailed && activeRefreshProvider && !isEmpty ? (
               <ProviderRefreshError

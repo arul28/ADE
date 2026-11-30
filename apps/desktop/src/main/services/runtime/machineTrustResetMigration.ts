@@ -13,6 +13,12 @@ const RESET_SECRET_FILES = [
   "sync-paired-devices.json.runtime-host-grants",
 ] as const;
 
+/**
+ * When the account trust model shipped (#829). A grant file last written
+ * before it can only hold pre-account grants, whoever wrote it.
+ */
+const ACCOUNT_TRUST_MODEL_SHIPPED_AT_MS = Date.parse("2026-07-15T00:00:00Z");
+
 export type MachineTrustResetResult = {
   didRun: boolean;
   restartRequired: boolean;
@@ -33,15 +39,18 @@ export type MachineTrustResetResult = {
  * launch with no marker, and that launch erased every pairing its brain had
  * made under the account (the person's other computers, the phone) and
  * restarted the brain: their connections broke until each was paired again.
- * Such a home is marked done with its grants kept, and nothing restarts.
+ * Such a home is marked done with its grants kept, and nothing restarts,
+ * except a grant file last written before the account trust model shipped:
+ * that one holds pre-account grants (an early CLI's pairing) and goes.
  */
 export function runMachineTrustResetMigration(
   layout: Pick<MachineAdeLayout, "adeDir" | "secretsDir">,
   options: {
     /**
      * A desktop app finished a launch on this home before (its state
-     * migration marker was there) or this desktop has its own saved projects.
-     * False for a home only the CLI has used.
+     * migration marker was there) or this desktop has saved projects. False
+     * for a home only the CLI has used. (The CLI's brain writes every one of
+     * these grant files too, so none of them tells the two apart.)
      */
     desktopUsedHomeBefore: boolean;
   },
@@ -73,14 +82,19 @@ export function runMachineTrustResetMigration(
   }
 
   const removedFiles: string[] = [];
-  // A home only the CLI has used holds grants of the current model: keep them.
-  if (options.desktopUsedHomeBefore) {
-    for (const fileName of RESET_SECRET_FILES) {
-      const filePath = path.join(layout.secretsDir, fileName);
-      if (!fs.existsSync(filePath)) continue;
-      fs.rmSync(filePath, { force: true });
-      removedFiles.push(fileName);
+  for (const fileName of RESET_SECRET_FILES) {
+    const filePath = path.join(layout.secretsDir, fileName);
+    let modifiedAtMs: number;
+    try {
+      modifiedAtMs = fs.statSync(filePath).mtimeMs;
+    } catch {
+      continue; // Not there.
     }
+    // A home only the CLI has used holds grants of the current model: keep
+    // them, unless the file predates that model.
+    if (!options.desktopUsedHomeBefore && modifiedAtMs >= ACCOUNT_TRUST_MODEL_SHIPPED_AT_MS) continue;
+    fs.rmSync(filePath, { force: true });
+    removedFiles.push(fileName);
   }
 
   fs.mkdirSync(layout.adeDir, { recursive: true, mode: 0o700 });

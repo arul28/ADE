@@ -74,7 +74,7 @@ import type {
 } from "../../../shared/types/agentCliLogin";
 import { getLastFetchedAt as getModelsDevLastFetchedAt, refreshNow as refreshModelsDevNow } from "../ai/modelsDevService";
 import { noteProviderLoginChanged } from "../ai/providerLoginChanged";
-import { requestAgentToolSignInFetch, savedKeyAgentProvider } from "../tools/agentToolSignInFetch";
+import { requestSavedKeyAgentTool } from "../tools/agentToolSignInFetch";
 import { buildHarnessLaunchEnv, listHarnessRouteCatalog, probeOpenCodeKeyModelsInBackground } from "../chat/harnessRouteCatalog";
 import { testHarnessRoute } from "../chat/harnessRouteTest";
 import { resolveHarnessPresetForLaunch } from "../chat/harnessPresetLaunch";
@@ -3336,9 +3336,7 @@ function buildAiDomainService(runtime: AdeRuntime): OpaqueService | null {
         key: requireNonEmptyString(args?.key, "key"),
       });
       invalidateReadiness(provider);
-      // A key a provider's own agent reads is a sign-in to it: its tool downloads now.
-      const agentProvider = savedKeyAgentProvider(provider);
-      if (agentProvider) requestAgentToolSignInFetch({ reason: "saved-key", provider: agentProvider });
+      requestSavedKeyAgentTool(provider);
       return getApiCredentialSummary(provider, credentialId);
     },
     removeApiCredential: (args?: { provider?: string; credentialId?: string }) => {
