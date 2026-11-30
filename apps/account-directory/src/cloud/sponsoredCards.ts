@@ -39,10 +39,14 @@ import type { AccountRow, ComputerRow } from "./store";
  *   statement with every spacing, so two screens asking at once get one.
  *
  * The keys this server makes (`timed:<ms>`, `routed:<ms>`) are never a client's
- * turn id: `handleAd` answers no card for a turn id with these prefixes in any
- * letter case, and every read of the keys matches them case-exactly
- * (`SERVER_KEYS`: SQLite's `like` ignores case), so a client's turn id never
- * counts as one, and one kind is never read as the other.
+ * turn id: while either setting reaches the account, `handleAd` answers no
+ * card for a turn id with these prefixes in any letter case (with both off it
+ * answers as before them), and every read of the keys matches them
+ * case-exactly (`SERVER_KEYS`: SQLite's `like` ignores case), so a client's
+ * turn id never counts as one, and one kind is never read as the other. A
+ * client's turn id with a prefix of the rows this server writes itself
+ * (`adPrice.ts` `isServerRowId`: `ask:`, `fmr:` and the rest) is refused
+ * whatever the settings.
  *
  * Both settings are held under the deploy variable `GRAVITY_CARDS` (`off`, or
  * unset: a hard off; `testers`; `all`), as `gravity_ads` is under `GRAVITY_ADS`.
@@ -203,7 +207,8 @@ export const ROUTED_AFTER_NO_CARD_MS = 60_000;
  * One slot's spacings: `chatEveryMs` (timed), the chat's own; `targets`
  * (timed), each computer's (or the account's phone's) own; `gapMs`, the
  * account's; `afterNoCardMs` (routed), the account's gap after a request that
- * showed no card.
+ * showed no card. `turn` (timed): the running turn the card is for, whose
+ * rules (`timedTurnOf`) the claim reads again in its own statement.
  */
 export type CardSlot = {
   userId: string;
@@ -214,6 +219,34 @@ export type CardSlot = {
   targets: ProofTargets | null;
   gapMs: number;
   afterNoCardMs: number | null;
+  turn: { turnId: string } | null;
+};
+
+/**
+ * SQL and binds (timed): the turn is still one `timedTurnOf` finds (its own
+ * card request in the last `TIMED_TURN_MS`, no reply's-end proof yet), and
+ * the chat's minutes count from its send's mark too (`ask:<turn>`, kept when
+ * the send's turn row was given back: the day's limit refused that request,
+ * or the partner failed).
+ */
+const turnSql = (slot: CardSlot, now: number): { sql: string; binds: unknown[] } => {
+  if (!slot.turn || slot.chatEveryMs == null) return { sql: "", binds: [] };
+  const { userId, chatId } = slot;
+  const { turnId } = slot.turn;
+  const mark = `ask:${turnId}`;
+  return {
+    sql: `
+      and not exists (select 1 from cloud_ad_proofs where user_id = ? and chat_id = ? and turn_id = ? and kind = 'reply')
+      and (exists (select 1 from cloud_sponsored_turns where user_id = ? and chat_id = ? and turn_id = ? and created_at >= ?)
+        or exists (select 1 from cloud_ad_proofs where user_id = ? and chat_id = ? and turn_id = ? and kind = 'reply' and at >= ?))
+      and not exists (select 1 from cloud_ad_proofs where user_id = ? and chat_id = ? and turn_id = ? and at > ?)`,
+    binds: [
+      userId, chatId, turnId,
+      userId, chatId, turnId, now - TIMED_TURN_MS,
+      userId, chatId, mark, now - TIMED_TURN_MS,
+      userId, chatId, mark, now - slot.chatEveryMs,
+    ],
+  };
 };
 
 /** SQL and binds: the account's latest timed or routed card's slot ends (`created_at` plus its gap). */
@@ -235,8 +268,11 @@ const targetCardSql = (targets: ProofTargets): { sql: string; binds: unknown[] }
  * row, `notMarkerSql`) more recently. `targets` (timed): refused while a
  * timed card's proof on one of them is more recent, whatever chat asked. The
  * account's gap: refused while any of its timed or routed cards is more
- * recent (`afterNoCardMs` after one that showed no card). Never released once
- * its request went: a slot whose request got no card still spaces the next.
+ * recent (`afterNoCardMs` after one that showed no card). `turn` (timed):
+ * refused once the turn is no longer one `timedTurnOf` finds (a reply's-end
+ * proof that landed after that read), and while its send's mark is more
+ * recent than the chat's minutes. Never released once its request went: a
+ * slot whose request got no card still spaces the next.
  */
 export async function claimCardSlot(env: GravityEnv, slot: CardSlot, now: number): Promise<boolean> {
   const { userId, chatId, key, placementId, chatEveryMs, targets } = slot;
@@ -247,18 +283,20 @@ export async function claimCardSlot(env: GravityEnv, slot: CardSlot, now: number
   const target = chatEveryMs != null && targets && (targets.instanceId || targets.phoneId) ? targetCardSql(targets) : null;
   const targetSpacing = target ? `
       and not exists (select 1 from cloud_ad_proofs where ${target.sql} and at > ?)` : "";
+  const turn = turnSql(slot, now);
   const [, claim] = await env.DB.batch([
     env.DB.prepare("delete from cloud_sponsored_turns where created_at < ?").bind(now - TURN_TTL_MS),
     env.DB.prepare(`
       insert into cloud_sponsored_turns (user_id, chat_id, turn_id, ad_json, reason, created_at, format, placement_id)
       select ?, ?, ?, null, 'pending', ?, 'above_prompt', ?
-      where not exists (select 1 from cloud_sponsored_turns where user_id = ? and ${SERVER_KEYS} and ${end.sql} > ?)${chatSpacing}${targetSpacing}
+      where not exists (select 1 from cloud_sponsored_turns where user_id = ? and ${SERVER_KEYS} and ${end.sql} > ?)${chatSpacing}${targetSpacing}${turn.sql}
       on conflict (user_id, chat_id, turn_id) do nothing
     `).bind(
       userId, chatId, key, now, placementId,
       userId, ...end.binds, now,
       ...(chatEveryMs == null ? [] : [userId, chatId, now - chatEveryMs, userId, chatId, now - chatEveryMs]),
       ...(target && chatEveryMs != null ? [userId, ...target.binds, now - chatEveryMs] : []),
+      ...turn.binds,
     ),
   ]);
   return (claim?.meta?.changes ?? 0) === 1;
@@ -269,24 +307,35 @@ export async function releaseCardSlot(env: GravityEnv, userId: string, chatId: s
   await env.DB.prepare("delete from cloud_sponsored_turns where user_id = ? and chat_id = ? and turn_id = ? and reason = 'pending'").bind(userId, chatId, key).run();
 }
 
-/** How long until a refused slot could be claimed, by this server's clock (at least a second): the same spacings `claimCardSlot` reads. */
-export async function slotRetryInMs(env: GravityEnv, slot: CardSlot, now: number): Promise<number> {
+/**
+ * How long until the slot's spacings let it be claimed, by this server's clock
+ * (zero or less: now): the same spacings `claimCardSlot` reads, the send's
+ * mark of `turn` included. Read only, nothing claimed.
+ */
+export async function slotWaitMs(env: GravityEnv, slot: CardSlot, now: number): Promise<number> {
   const { userId, chatId, chatEveryMs, targets } = slot;
   const end = accountSlotEndSql(slot);
   const target = chatEveryMs != null && targets && (targets.instanceId || targets.phoneId) ? targetCardSql(targets) : null;
+  const mark = chatEveryMs != null && slot.turn ? `ask:${slot.turn.turnId}` : null;
   const row = await env.DB.prepare(`
     select
       (select max(${end.sql}) from cloud_sponsored_turns where user_id = ? and ${SERVER_KEYS}) as account_end,
       (select max(created_at) from cloud_sponsored_turns where user_id = ? and chat_id = ?) as chat_card,
       (select max(at) from cloud_ad_proofs where user_id = ? and chat_id = ? and ${notMarkerSql()}) as chat_proof,
-      ${target ? `(select max(at) from cloud_ad_proofs where ${target.sql})` : "null"} as target_card
-  `).bind(...end.binds, userId, userId, chatId, userId, chatId, ...(target ? [userId, ...target.binds] : []))
-    .first<{ account_end: number | null; chat_card: number | null; chat_proof: number | null; target_card: number | null }>();
+      ${target ? `(select max(at) from cloud_ad_proofs where ${target.sql})` : "null"} as target_card,
+      ${mark ? "(select max(at) from cloud_ad_proofs where user_id = ? and chat_id = ? and turn_id = ?)" : "null"} as send_mark
+  `).bind(...end.binds, userId, userId, chatId, userId, chatId, ...(target ? [userId, ...target.binds] : []), ...(mark ? [userId, chatId, mark] : []))
+    .first<{ account_end: number | null; chat_card: number | null; chat_proof: number | null; target_card: number | null; send_mark: number | null }>();
   const account = row?.account_end ?? -Infinity;
   const own = chatEveryMs == null ? -Infinity
-    : Math.max(row?.chat_card ?? -Infinity, row?.chat_proof ?? -Infinity, row?.target_card ?? -Infinity) + chatEveryMs;
-  const at = Math.max(account, own);
-  return Number.isFinite(at) ? Math.max(1_000, Math.ceil(at - now)) : 1_000;
+    : Math.max(row?.chat_card ?? -Infinity, row?.chat_proof ?? -Infinity, row?.target_card ?? -Infinity, row?.send_mark ?? -Infinity) + chatEveryMs;
+  return Math.max(account, own) - now;
+}
+
+/** How long until a refused slot could be claimed, by this server's clock (at least a second): `slotWaitMs`. */
+export async function slotRetryInMs(env: GravityEnv, slot: CardSlot, now: number): Promise<number> {
+  const wait = await slotWaitMs(env, slot, now);
+  return Number.isFinite(wait) ? Math.max(1_000, Math.ceil(wait)) : 1_000;
 }
 
 /* ---- Routed cards ---- */

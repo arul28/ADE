@@ -146,8 +146,9 @@ export async function buildAccountState(env: CloudEnv, userId: string, now: numb
       return false;
     }),
   ]);
-  // Timed cards only where the account gets sponsored cards or DAEX Free Models.
-  const timedAllowed = Boolean(sponsored || freeModels);
+  // Timed cards only under Pricing v3, read by an app that knows it (`handleAd` refuses them otherwise), where the
+  // account gets sponsored cards or DAEX Free Models.
+  const timedAllowed = Boolean(pricing && knowsV3 && (sponsored || freeModels));
   const sponsoredCards = !cardRules ? undefined
     : timedAllowed ? cardRules
     : cardRules.routed ? { activeMinutes: cardRules.activeMinutes, routed: cardRules.routed } : undefined;

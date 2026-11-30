@@ -46,9 +46,9 @@ import { noteSmallLook, smallFreeFrom, smallLookNetwork, smallStateOf, syncSmall
 import { readFreeModelMeter, throttleOf } from "./freeModelsMeter";
 import type { CloudWaitUntil } from "./analytics";
 import { gravitySwitches, inferenceReaches, inferenceSwitch, isTester, pricingV3Mode, pricingV3Reaches, switchReaches, type Switches } from "./sponsoredSwitch";
-import { adsOnHere, adsOnOf, cloudNetworkOf, markNoticeShown, toldHere, countAdProof, nextProofDayAt, noteCloudNetworkProof, noteSendCardRequest, noteUnverified, syncAccountPrices, startMeterOverOnce, turnRequestTargets, type ProofAnswer, type ProofTargets } from "./adPrice";
+import { adsOnHere, adsOnOf, cloudNetworkOf, isServerRowId, markNoticeShown, toldHere, countAdProof, nextProofDayAt, noteCloudNetworkProof, noteSendCardRequest, noteUnverified, syncAccountPrices, startMeterOverOnce, turnRequestTargets, type ProofAnswer, type ProofTargets } from "./adPrice";
 import { handleSent } from "./adProof";
-import { ROUTED_AFTER_NO_CARD_MS, ROUTED_KEY_PREFIX, TIMED_KEY_PREFIX, cardRulesOf, claimCardSlot, isServerCardKey, namedByTurn, owedRoutedCard, releaseCardSlot, serverKeySql, slotRetryInMs, timedTurnOf, type CardSlot } from "./sponsoredCards";
+import { ROUTED_AFTER_NO_CARD_MS, ROUTED_KEY_PREFIX, TIMED_KEY_PREFIX, cardRulesOf, claimCardSlot, isServerCardKey, namedByTurn, owedRoutedCard, releaseCardSlot, serverKeySql, slotRetryInMs, slotWaitMs, timedTurnOf, type CardRules, type CardSlot } from "./sponsoredCards";
 import { freeYesHolds, honorFreeGpc, outsideInferenceCountries, readFreeConsent, readFreeModelChat } from "./freeModelsConsent";
 import {
   loadAccount,
@@ -422,6 +422,13 @@ async function reserveRequest(env: GravityEnv, now: number, userId: string, kind
   return true;
 }
 
+/** Whether the account's day's count of `request` reached its limit: a read only, nothing taken. */
+async function dayCountUsed(env: GravityEnv, now: number, userId: string, request: DailyRequest): Promise<boolean> {
+  const row = await env.DB.prepare("select count from cloud_sponsored_days where day = ? and user_id = ? and kind = ?")
+    .bind(utcDay(now), userId, request.kind).first<{ count: number }>();
+  return (row?.count ?? 0) >= request.limit;
+}
+
 /* ---- Reading requests ---- */
 
 export function readDevice(value: unknown): CloudSponsoredDevice | null {
@@ -711,15 +718,29 @@ type FreeModelAdGate = { reason: CloudSponsoredNoAdReason } | { live: boolean; e
  * under their yes, and what their model calls need before they run): the app
  * reports it before a new chat's first message, so the ask sent with that
  * message starts the meter over before the message's model call.
+ *
+ * `reportedOpen` (the ask sent with a message, `phase: "send"`): such a
+ * reported chat is one of them in every meter state, so a new chat's first
+ * turn has its card request (and the turn record its timed cards read) though
+ * its first model call comes after the ask. The report is the app's word, as
+ * the chat id on a model call is; it buys one request under the day's DAEX
+ * Free Models count and the turn's record, nothing more.
  */
-export async function freeModelAdGate(env: GravityEnv, userId: string, chatId: string, who: SponsoredRequester, now: number): Promise<FreeModelAdGate | null> {
+export async function freeModelAdGate(
+  env: GravityEnv,
+  userId: string,
+  chatId: string,
+  who: SponsoredRequester,
+  now: number,
+  { reportedOpen = false }: { reportedOpen?: boolean } = {},
+): Promise<FreeModelAdGate | null> {
   const chat = await readFreeModelChat(env, userId, chatId, 0);
   if (!chat) {
     const [meter, seen] = await Promise.all([
-      readFreeModelMeter(env, userId),
+      reportedOpen ? null : readFreeModelMeter(env, userId),
       env.DB.prepare("select 1 as hit from cloud_free_model_viewers where user_id = ? and chat_id = ? and seen_at >= ?").bind(userId, chatId, now - TURN_TTL_MS).first<{ hit: number }>(),
     ]);
-    if (!seen || !throttleOf(meter, now)) return null;
+    if (!seen || !(reportedOpen || (meter && throttleOf(meter, now)))) return null;
   } else if (chat.last_at < now - TURN_TTL_MS && !throttleOf(await readFreeModelMeter(env, userId), now)) return null;
   const inference = await inferenceSwitch(env);
   if (!(await inferenceReaches(env, userId, inference))) return null;
@@ -792,15 +813,23 @@ async function handleAd(request: Request, env: GravityEnv, userId: string, now: 
   const device = readDevice(body.device);
   if (!chatId || !ROW_ID.test(chatId) || !turnId || !ROW_ID.test(turnId) || !device) return badRequest("Name the chat, its reply and the device.");
   const none = (reason: CloudSponsoredNoAdReason, more: Omit<CloudSponsoredAdAnswer, "ad" | "reason"> = {}) => json({ ad: null, reason, ...more } satisfies CloudSponsoredAdAnswer);
+  // A turn id under a prefix of the rows this server writes itself (`ask:`, `fmr:`, a message's `msg:`, the rest):
+  // no card, nothing counted, on every ask and whatever the settings, so no reply's proof is read as one of them.
+  if (isServerRowId(turnId)) return none("no_fill");
   // Sent with the turn's message, before the reply (see above): the request to Gravity, never a proof.
   const atSend = body.phase === "send";
-  // A running turn's docked card, or a card for a lane this chat made (`sponsoredCards.ts`): each behind its setting.
+  // A running turn's docked card, or a card for a lane this chat made (`sponsoredCards.ts`): each behind its setting,
+  // read only for these asks and for a turn id under one of their keys' prefixes.
+  const cardPhase = body.phase === "timed" || body.phase === "routed";
+  const cardRules = cardPhase || isServerCardKey(turnId) ? await cardRulesOf(env, userId) : null;
+  // A key only this server makes is never a client's turn while either kind reaches the account: no card, nothing
+  // counted. With both off, such a turn id is any turn's, as before them.
+  if (isServerCardKey(turnId) && (cardRules?.timed || cardRules?.routed)) return none("no_fill");
+  if (body.phase === "routed") return cardRules?.routed ? handleRoutedAd(request, env, userId, body, { chatId, device }, cardRules, now, waitUntil) : none("off");
   const timed = body.phase === "timed";
-  if (body.phase === "routed") return handleRoutedAd(request, env, userId, body, { chatId, device }, now, waitUntil);
-  // A key only this server makes is never a client's turn: no card, nothing counted.
-  if (isServerCardKey(turnId)) return none("no_fill");
-  // A timed card only for an app that knows Pricing v3: never an older app's look on Free's Small.
-  if (timed && !knowsPricingV3(request)) return none("off");
+  // A timed card only while its setting reaches the account, from an app that knows Pricing v3: never an older
+  // app's look on Free's Small.
+  if (timed && (!cardRules?.timed || !knowsPricingV3(request))) return none("off");
   // The text Gravity would get. Every app sends some: the person's message at the send, and at the reply's end
   // the person's message with the reply (or the message alone after a DAEX Free Models `no_cards` refusal).
   const messages = readMessages(body.messages, 2);
@@ -811,21 +840,22 @@ async function handleAd(request: Request, env: GravityEnv, userId: string, now: 
   const [account, settings, free, computerRead, phoneRead] = await Promise.all([
     loadAccount(env, userId, now),
     readCloudSettings(env),
-    // A chat ADE Free Models served lately, on any machine and plan, has its own rules.
-    freeModelAdGate(env, userId, chatId, who, now),
+    // A chat ADE Free Models served lately, on any machine and plan, has its own rules. The ask sent with a
+    // message counts a chat the app reported open with them as one too: a new chat's first message reaches here
+    // before its first model call.
+    freeModelAdGate(env, userId, chatId, who, now, { reportedOpen: atSend }),
     early(ownCloudComputer(env, userId, body.instanceId)),
     early(ownLivePhone(env, userId, body.phoneId)),
   ]);
   // Pricing v3 (`adPrice.ts`): every plan, the notice first, a chat that holds the cloud iPhone, and the request is a proof.
   const [v3, switchesRead] = await Promise.all([v3For(env, userId, settings), early(gravitySwitches(env, settings))]);
+  // A timed card is Pricing v3's (its turn is read from that request's rows): never while Pricing v3 doesn't reach the account.
+  if (timed && !v3) return none("off");
   // An app that doesn't send `X-ADE-Pricing: 3` (an older build): on Free its old ads question counts as the notice.
   const legacy = !knowsPricingV3(request);
   const phoneId = v3 ? used(phoneRead) : null;
   /** The DAEX Cloud computer the chat runs on, once the cloud path checked it is the account's own. */
   let cloudInstanceId: string | null = null;
-  // A timed card only while its setting reaches the account (`sponsoredCards.ts`).
-  const rules = timed ? await cardRulesOf(env, userId, settings) : null;
-  if (timed && !rules?.timed) return none("off");
   if (free && "reason" in free) return none(free.reason);
   let live: boolean;
   let emailHash: string | null;
@@ -843,8 +873,8 @@ async function handleAd(request: Request, env: GravityEnv, userId: string, now: 
     if (v3) {
       const computer = used(computerRead);
       // The ask sent with a new chat's first message backs its computer before any computer saved the chat; so
-      // does a timed card in a new chat's first turn (a computer saves a chat after its turn), only while that
-      // computer reports the turn running (below).
+      // does a timed card in a new chat's first turn (a computer saves a chat after its turn), for only what
+      // that turn's send named (`namedByTurn`, below).
       if (computer && (await chatRunsOn(env, userId, chatId, computer.instance_id, { newChat: atSend || timed }))) targets = { instanceId: computer.instance_id, phoneId };
       // A first reply on the account's own cloud computer, asked about before that computer saved the
       // chat's copy: a proof is kept once per reply, so one counted now could never name the computer.
@@ -865,7 +895,7 @@ async function handleAd(request: Request, env: GravityEnv, userId: string, now: 
       // An older build on a paid plan has no ads under Pricing v3 either (its account state has no `sponsored`).
       blockedReason(env, account, who.country, switches, v3 && !(legacy && shownPlanIdOf(account) !== "free")),
       early(readConsent(env, userId)),
-      // A timed card in a new chat's first turn too, while its computer reports the turn running (below).
+      // A timed card in a new chat's first turn too, for only what that turn's send named (`namedByTurn`, below).
       early(soonComputer ? chatRunsOn(env, userId, chatId, soonComputer.instance_id, { newChat: (atSend || timed) && v3 }) : Promise.resolve(false)),
     ]);
     if (blocked) return none(blocked);
@@ -948,33 +978,34 @@ async function handleAd(request: Request, env: GravityEnv, userId: string, now: 
     // Answered within the apps' wait: a request whose reads ran long asks nothing, and the app asks again soon.
     if (Date.now() + ASK_COST_MS > now + ANSWER_BY_MS) return none("unavailable", { retryInMs: CARD_RETRY_MS });
     // The slot, by this server's clock: none sooner than the setting's minutes after the chat's last card request
-    // or counted proof (a message sent in the turn starts them again), or a timed card on one of its targets from
-    // any chat, nor the account's gap.
+    // or counted proof (a message sent in the turn starts them again), the turn's own send (its mark, whatever
+    // that request's answer), or a timed card on one of its targets from any chat, nor the account's gap. The
+    // claim reads the turn's rules above again in its own statement: a reply's end that proved the turn since
+    // that read takes the slot from it.
     const key = `${TIMED_KEY_PREFIX}${now}`;
-    const slot: CardSlot = { userId, chatId, key, placementId, chatEveryMs: rules!.everyMs, targets: named, gapMs: rules!.gapMs, afterNoCardMs: null };
-    if (!(await claimCardSlot(env, slot, now))) return none("too_soon", { retryInMs: await slotRetryInMs(env, slot, now) });
-    // The day's timed requests (`card_request`). Refused, no request goes: no proof, no mark, no meter start over,
-    // until the next UTC day. The slot stays taken: a refused one spaces the next as a card would.
-    if (!(await reserveRequest(env, now, userId, cardRequests(settings), live))) {
-      await saveTurn(env, userId, chatId, key, now, { ad: null, reason: "limit" });
-      return none("limit", { key, retryInMs: nextProofDayAt(now) - now });
+    const slot: CardSlot = { userId, chatId, key, placementId, chatEveryMs: cardRules!.everyMs, targets: named, gapMs: cardRules!.gapMs, afterNoCardMs: null, turn: { turnId } };
+    if (!(await claimCardSlot(env, slot, now))) {
+      if (!(await timedTurnOf(env, userId, chatId, turnId, now))) return none("no_turn");
+      return none("too_soon", { retryInMs: await slotRetryInMs(env, slot, now) });
     }
-    // The request goes. What it buys is written before the partner is asked, each write tried twice: a DAEX Free
-    // Models chat's meter starts over once per slot (`fmr:timed:<ms>`), and its proof backs the turn's own
-    // targets as a reply's does, whatever the partner answers. A write that fails gives the slot back and shows
-    // no card: the app asks again in a minute.
-    if (free && !(await twice(() => startMeterOverOnce(env, userId, chatId, key, now), "cloud.sponsored.card_event_failed"))) {
+    // The day's timed requests (`card_request`). Refused, no request goes: no proof, no mark, no meter start over,
+    // until the next UTC day. Nothing of the slot is kept, so the ask at midnight UTC is never refused for this one.
+    if (!(await reserveRequest(env, now, userId, cardRequests(settings), live))) {
+      await releaseCardSlot(env, userId, chatId, key);
+      return none("limit", { retryInMs: nextProofDayAt(now) - now });
+    }
+    // The request goes. Its proof is written before the partner is asked, tried twice: it backs the turn's own
+    // targets as a reply's does, whatever the partner answers. One that fails gives the slot back and shows no
+    // card (nothing else was written): the app asks again in a minute.
+    if (timedFromCloudNetwork) await noteCloudNetworkProof(env, account, timedFromCloudNetwork.asn, now, waitUntil);
+    const proof = await twice(() => countAdProof(env, account, { chatId, turnId: key, kind: "reply", freeModel: free != null, ...named, liveComputer: "kept" }, now), "cloud.ad_price.proof_failed");
+    if (!proof) {
       await releaseCardSlot(env, userId, chatId, key);
       return none("unavailable", { retryInMs: CARD_RETRY_MS, proved: false });
     }
-    if (v3 && (named.instanceId || named.phoneId || free)) {
-      if (timedFromCloudNetwork) await noteCloudNetworkProof(env, account, timedFromCloudNetwork.asn, now, waitUntil);
-      const proof = await twice(() => countAdProof(env, account, { chatId, turnId: key, kind: "reply", freeModel: free != null, ...named, liveComputer: true }, now), "cloud.ad_price.proof_failed");
-      if (!proof) {
-        await releaseCardSlot(env, userId, chatId, key);
-        return none("unavailable", { retryInMs: CARD_RETRY_MS, proved: false });
-      }
-    }
+    // Only then a DAEX Free Models chat's meter starts over, once per slot (`fmr:timed:<ms>`), so it never starts
+    // over for a request that never went. One that fails twice loses only the start over (the owner hears of it).
+    if (free) await twice(() => startMeterOverOnce(env, userId, chatId, key, now), "cloud.sponsored.card_event_failed");
     const answer = await askGravity(env, request, { ...ask, kind: "card" }, now, waitUntil) ?? { ad: null, reason: "unavailable" as const };
     await saveTurn(env, userId, chatId, key, now, answer);
     return json({ ...answer, key } satisfies CloudSponsoredAdAnswer);
@@ -1215,14 +1246,16 @@ async function twice<T>(write: () => Promise<T>, failure: string): Promise<{ val
  * network. At most one computer, the one whose ad time ends first; the slot is
  * the account's gap (a minute after a request that showed no card), claimed
  * in one statement, so two screens get one card. Its own day's count
- * (`routed_request`) bounds it. Its proof counts as a reply's does, once its
- * request goes, whatever the partner answers (a card, none, or a failure
- * after a real try), only while the lane's computer is still the account's
- * (read in the proof's own insert); `proved` says it counted.
+ * (`routed_request`) bounds it. Its proof is written before the partner is
+ * asked, once its request goes, and counts whatever the partner answers (a
+ * card, none, or a failure after a real try), only while the lane's computer
+ * is still the account's and awake (read in the proof's own insert); `proved`
+ * says it counted.
  *
  * An ask with no text answers whether a card is owed and asks nothing
  * (`needs_text`: ask again with the chat's text), so the chat's text leaves
- * the app only when a card is owed. The request carries the text of the chat
+ * the app only when a card is owed and could be asked for now (the account's
+ * gap passed, the day's routed requests not used up). The request carries the text of the chat
  * on screen under that chat's own session: the client holding it has nothing
  * of the lane's chat. Where the chat runs is checked, failing closed: a chat
  * any cloud computer saved names that computer, which must be the account's
@@ -1235,15 +1268,15 @@ async function handleRoutedAd(
   userId: string,
   body: Record<string, unknown>,
   { chatId, device }: { chatId: string; device: CloudSponsoredDevice },
+  rules: CardRules,
   now: number,
   waitUntil?: CloudWaitUntil,
 ): Promise<Response> {
   const none = (reason: CloudSponsoredNoAdReason, more: Omit<CloudSponsoredAdAnswer, "ad" | "reason"> = {}) => json({ ad: null, reason, ...more } satisfies CloudSponsoredAdAnswer);
   const who = sponsoredRequester(request);
   const [account, settings] = await Promise.all([loadAccount(env, userId, now), readCloudSettings(env)]);
-  const rules = await cardRulesOf(env, userId, settings);
   // Only where the ad price exists, from an app that knows it.
-  if (!rules.routed || !knowsPricingV3(request) || !(await v3For(env, userId, settings))) return none("off");
+  if (!knowsPricingV3(request) || !(await v3For(env, userId, settings))) return none("off");
   const switches = await gravitySwitches(env, settings);
   const blocked = await blockedReason(env, account, who.country, switches, true);
   if (blocked) return none(blocked);
@@ -1266,9 +1299,20 @@ async function handleRoutedAd(
   const found = await owedRoutedCard(env, account, chatId, own, rules.gapMs, now);
   if ("retryInMs" in found) return none("none_owed", { retryInMs: found.retryInMs });
   const routed = found.owed;
-  // Owed: only now does the chat's text come (an ask with none asks nothing, and writes nothing).
+  const placementId = `ade-${surfaceOf(body.surface, device)}-${PLACEMENTS.above_prompt.slug}`;
+  const key = `${ROUTED_KEY_PREFIX}${now}`;
+  // Kept under the lane's chat, so the chat on screen spaces its own timed cards by its own requests only. Never
+  // given back once its request went: one whose request got no card still spaces the next, by a minute.
+  const slot: CardSlot = { userId, chatId: routed.chatId, key, placementId, chatEveryMs: null, targets: null, gapMs: rules.gapMs, afterNoCardMs: ROUTED_AFTER_NO_CARD_MS, turn: null };
+  // Owed: only now does the chat's text come (an ask with none asks nothing, and writes nothing), and only once
+  // the card could be asked for now: the account's gap passed and the day's routed requests not used up.
   const messages = readMessages(body.messages, 2);
-  if (!messages.length) return none("needs_text", { routed });
+  if (!messages.length) {
+    const wait = await slotWaitMs(env, slot, now);
+    if (wait > 0) return none("too_soon", { retryInMs: Math.max(1_000, Math.ceil(wait)) });
+    if (await dayCountUsed(env, now, userId, routedRequests(settings))) return none("limit", { routed, retryInMs: nextProofDayAt(now) - now });
+    return none("needs_text", { routed });
+  }
   const asn = requestNetwork(request);
   const network = await cloudNetworkOf(env, userId, asn, now);
   if (network === "own") {
@@ -1277,20 +1321,17 @@ async function handleRoutedAd(
   }
   // Answered within the apps' wait: a request whose reads ran long asks nothing, and the app asks again soon.
   if (Date.now() + ASK_COST_MS > now + ANSWER_BY_MS) return none("unavailable", { retryInMs: CARD_RETRY_MS });
-  const placementId = `ade-${surfaceOf(body.surface, device)}-${PLACEMENTS.above_prompt.slug}`;
-  const key = `${ROUTED_KEY_PREFIX}${now}`;
-  // Kept under the lane's chat, so the chat on screen spaces its own timed cards by its own requests only. Never
-  // given back once its request went: one whose request got no card still spaces the next, by a minute.
-  const slot: CardSlot = { userId, chatId: routed.chatId, key, placementId, chatEveryMs: null, targets: null, gapMs: rules.gapMs, afterNoCardMs: ROUTED_AFTER_NO_CARD_MS };
   if (!(await claimCardSlot(env, slot, now))) return none("too_soon", { retryInMs: await slotRetryInMs(env, slot, now) });
+  // The day's routed requests used up: nothing of the slot is kept, so the ask at midnight UTC is never refused for this one.
   if (!(await reserveRequest(env, now, userId, routedRequests(settings), switches.live))) {
-    await saveTurn(env, userId, routed.chatId, key, now, { ad: null, reason: "limit" });
-    return none("limit", { key, routed, retryInMs: nextProofDayAt(now) - now });
+    await releaseCardSlot(env, userId, routed.chatId, key);
+    return none("limit", { routed, retryInMs: nextProofDayAt(now) - now });
   }
-  // The request goes: the lane's proof first, tried twice; a write that fails gives the slot back and shows no card.
+  // The request goes: the lane's proof first, tried twice, only while the lane's computer is still the account's
+  // and awake (read in the insert); a write that fails gives the slot back and shows no card.
   if (network === "cloud") await noteCloudNetworkProof(env, account, asn, now, waitUntil);
   const proof = await twice(
-    () => countAdProof(env, account, { chatId: routed.chatId, turnId: key, kind: "reply", freeModel: false, instanceId: routed.instanceId, phoneId: null, liveComputer: true }, now),
+    () => countAdProof(env, account, { chatId: routed.chatId, turnId: key, kind: "reply", freeModel: false, instanceId: routed.instanceId, phoneId: null, liveComputer: "awake" }, now),
     "cloud.ad_price.proof_failed",
   );
   if (!proof) {

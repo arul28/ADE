@@ -351,6 +351,8 @@ const METERED_STATUSES = new Set(["running", "restarting", "updating"]);
 export function isMeteredStatus(status: string): boolean {
   return METERED_STATUSES.has(status);
 }
+/** SQL: `isMeteredStatus` of the row's `status` column. */
+export const METERED_STATUS_SQL = `status in (${[...METERED_STATUSES].map((status) => `'${status}'`).join(", ")})`;
 
 /** Not awake and not on its way there: the only states the 30-day delete may touch. */
 const RESTING_STATUSES = new Set(["sleeping", "stopped", "failed"]);

@@ -16,7 +16,7 @@ import {
   type CloudPricingState,
 } from "./contract";
 import { PLATFORM_URL, adsCountryHas, type GravityEnv } from "./gravity";
-import { CREDIT_SCALE, EXTRA_HOUR_MICROS, MAC_MILLI_PER_MINUTE, SMALL_NO_CARDS_RATE_MILLI, SMALL_SHAPE, adRateMilli, cloudSizeFor, isMeteredStatus, utcDay, v3FullRateMilli, type V3CatalogTerms, type V3Rate } from "./plans";
+import { CREDIT_SCALE, EXTRA_HOUR_MICROS, MAC_MILLI_PER_MINUTE, SMALL_NO_CARDS_RATE_MILLI, SMALL_SHAPE, adRateMilli, cloudSizeFor, isMeteredStatus, METERED_STATUS_SQL, utcDay, v3FullRateMilli, type V3CatalogTerms, type V3Rate } from "./plans";
 import { macMode } from "./macSwitch";
 import { readCloudSettings, settingChangedAt, type CloudSettings } from "./settings";
 import { readConsent, sponsoredRequester, startsOnFor, yesHolds, type ConsentRow, type SponsoredRequester } from "./sponsoredConsent";
@@ -759,6 +759,17 @@ const MARKER_PREFIXES = [REFUSED_PREFIX, ASK_PREFIX, RELEASED_PREFIX, METER_PREF
 const MARKER_LIST = MARKER_PREFIXES.map((prefix) => `'${prefix}'`).join(", ");
 /** SQL: the row (`table`: its alias's prefix) is no marker (`MARKER_PREFIXES`). */
 export const notMarkerSql = (table = ""): string => `substr(${table}turn_id, 1, 4) not in (${MARKER_LIST})`;
+/**
+ * Every prefix of a turn id this server writes itself in `cloud_ad_proofs`
+ * (a person's message's rows and the markers): a client's turn id that starts
+ * with one, in any letter case, is refused on every ask (`gravity.ts`), so a
+ * reply's proof is never read as a mark or a message's row.
+ */
+const ROW_PREFIXES = [SAVED_PREFIX, "new:", COVERED_PREFIX, ...MARKER_PREFIXES] as const;
+export const isServerRowId = (turnId: string): boolean => {
+  const lower = turnId.toLowerCase();
+  return ROW_PREFIXES.some((prefix) => lower.startsWith(prefix));
+};
 /** Every turn id one person's message may be counted under: a saved chat's, an unsaved chat's, a covered message's. */
 export const messageTurnIds = (messageId: string): [string, string, string] => [`${SAVED_PREFIX}${messageId}`, `new:${messageId}`, `${COVERED_PREFIX}${messageId}`];
 /** A row that holds a window and covers the next message: a reply's proof, or a message's counted proof that isn't a covered one. */
@@ -1039,16 +1050,22 @@ async function keepRefusedMessage(env: GravityEnv, userId: string, row: { chatId
  * Answers the row, or null when none was written (the day, or the same proof
  * written first by another request).
  */
+/** A card's proof that needs its computer at its write: `kept` (not deleted) or `awake` (and awake). */
+export type LiveComputer = "kept" | "awake";
+
 async function insertProofRow(
   env: GravityEnv,
   userId: string,
-  row: { chatId: string; turnId: string; kind: "reply" | "sent"; at: number; targetAt: number; unless: Sql; liveComputer?: boolean } & ProofTargets,
+  row: { chatId: string; turnId: string; kind: "reply" | "sent"; at: number; targetAt: number; unless: Sql; liveComputer?: LiveComputer } & ProofTargets,
 ): Promise<WrittenProof | null> {
   const day = underProofDaySql(userId, row.at);
-  // `liveComputer`: only while its computer is the account's and not deleted, read in the insert itself (a delete
-  // that lands while the request asks the partner leaves no proof behind it).
+  // `liveComputer`, read in the insert itself, so a delete (or a sleep) that lands after the card was found owed
+  // leaves no proof: `kept`, its computer is still the account's and not deleted; `awake`, and awake too.
   const live: Sql = row.liveComputer && row.instanceId
-    ? { sql: " and exists (select 1 from cloud_computers where instance_id = ? and user_id = ? and deleted_at is null)", binds: [row.instanceId, userId] }
+    ? {
+      sql: ` and exists (select 1 from cloud_computers where instance_id = ? and user_id = ? and deleted_at is null${row.liveComputer === "awake" ? ` and awake_since is not null and ${METERED_STATUS_SQL}` : ""})`,
+      binds: [row.instanceId, userId],
+    }
     : { sql: "", binds: [] };
   const written = await env.DB.prepare(`
     insert into cloud_ad_proofs (user_id, chat_id, turn_id, kind, instance_id, phone_id, at, target_at)
@@ -1127,7 +1144,7 @@ export type ProofAnswer = CloudAdProofAnswer & { noRoom?: true };
 export async function countAdProof(
   env: GravityEnv,
   account: AccountRow,
-  proof: { chatId: string; turnId: string; kind: "reply" | "sent"; freeModel: boolean; targetAt?: number; cardAt?: number; messageId?: string; message?: { unsaved: boolean }; liveComputer?: boolean } & ProofTargets,
+  proof: { chatId: string; turnId: string; kind: "reply" | "sent"; freeModel: boolean; targetAt?: number; cardAt?: number; messageId?: string; message?: { unsaved: boolean }; liveComputer?: LiveComputer } & ProofTargets,
   now: number,
 ): Promise<ProofAnswer> {
   const keys = targetKeys(proof);
