@@ -20,9 +20,11 @@ export type SponsoredTurn = {
  * carries; a provider whose message carries none (Codex: its app server
  * names the turn when it starts it) gives it in the turn's start
  * (`status: started`). `turnId` is null when the turn started with no id
- * named (that turn is asked for only at its end).
+ * named (that turn is asked for only at its end). `startedAt`: when the
+ * turn's first message was sent, from the chat's events (a timed card counts
+ * its minutes from it, wherever the chat was opened since).
  */
-export type SponsoredSentTurn = { turnId: string | null; index: number };
+export type SponsoredSentTurn = { turnId: string | null; index: number; startedAt: number };
 
 type UserMessageEvent = Extract<AgentChatEventEnvelope["event"], { type: "user_message" }>;
 
@@ -73,12 +75,17 @@ export function sentTurn(events: readonly AgentChatEventEnvelope[], now = Date.n
   const sentAt = Date.parse(events[newest]!.timestamp);
   if (!Number.isFinite(sentAt) || now - sentAt > SPONSORED_TURN_FRESH_MS) return null;
   const idOf = (id: string | undefined): string | null => (id && CARD_KEY.test(id) ? id : null);
-  if (first.turnId) return { turnId: idOf(first.turnId), index: newest };
-  // No id on the message: the turn's first start after it names the turn, once it comes.
-  const started = [...starts].reverse().find((start) => start.index > firstIndex);
-  if (started) return { turnId: idOf(started.turnId), index: newest };
+  const firstAt = Date.parse(events[firstIndex]!.timestamp);
+  const startedAt = Number.isFinite(firstAt) ? firstAt : sentAt;
+  if (first.turnId) return { turnId: idOf(first.turnId), index: newest, startedAt };
+  // No id on the message: the turn's first start after it that names the turn, once it comes. Codex starts the
+  // turn at once with no id (ADE's own start), and its app server names it a moment later.
+  const after = [...starts].reverse().filter((start) => start.index > firstIndex);
+  const named = after.find((start) => start.turnId);
+  if (named) return { turnId: idOf(named.turnId), index: newest, startedAt };
+  if (after.length) return null;
   // The turn went on with no start after the message: it named none.
-  if (newestOther > firstIndex) return { turnId: null, index: newest };
+  if (newestOther > firstIndex) return { turnId: null, index: newest, startedAt };
   return null;
 }
 
@@ -113,6 +120,24 @@ export function runningTurnMessages(events: readonly AgentChatEventEnvelope[], s
   }
   const reply = tail(after.join(""));
   return reply ? [{ role: "user", content: asked }, { role: "assistant", content: reply }] : [{ role: "user", content: asked }];
+}
+
+/**
+ * The person's last message that reached the model, alone (a day at most):
+ * the text a routed card goes with after a turn that failed or was stopped,
+ * where `lastFinishedTurn` has none. Empty when there is none.
+ */
+export function lastUserMessage(events: readonly AgentChatEventEnvelope[], now = Date.now()): CloudSponsoredMessage[] {
+  for (let index = events.length - 1; index >= 0; index -= 1) {
+    const envelope = events[index]!;
+    const event = envelope.event;
+    if (event.type !== "user_message" || !reachesModel(event)) continue;
+    const asked = tail(event.displayText ?? event.text);
+    if (!asked) continue;
+    const at = Date.parse(envelope.timestamp);
+    return Number.isFinite(at) && now - at <= SPONSORED_TURN_FRESH_MS ? [{ role: "user", content: asked }] : [];
+  }
+  return [];
 }
 
 /**

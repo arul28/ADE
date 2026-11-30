@@ -46,6 +46,29 @@ function publish(next: CloudAccountState | null): void {
   if (next === account) return;
   account = next;
   for (const listener of listeners) listener();
+  publishRoutedParents(next);
+}
+
+/**
+ * The chats the account server names as ones that made a lane on DAEX Cloud
+ * (`sponsoredCards.routed.parentChats`), with their own listeners, told only
+ * when that list changes: a chat on the person's own machine watches this, not
+ * the account, so while routed cards are off it costs no subscription to the
+ * account read and never redraws for it.
+ */
+let routedParents: ReadonlySet<string> = new Set();
+const routedListeners = new Set<() => void>();
+
+function publishRoutedParents(next: CloudAccountState | null): void {
+  const list = next?.sponsoredCards?.routed?.parentChats ?? [];
+  if (list.length === routedParents.size && list.every((chatId) => routedParents.has(chatId))) return;
+  routedParents = new Set(list);
+  for (const listener of routedListeners) listener();
+}
+
+function subscribeRoutedParents(listener: () => void): () => void {
+  routedListeners.add(listener);
+  return () => routedListeners.delete(listener);
 }
 
 /**
@@ -278,6 +301,16 @@ const notPriced = () => false;
 export function useCloudAccountPhonePriced(active = true): boolean {
   const enabled = useAdeCloudEnabled() && active;
   return useSyncExternalStore(enabled ? subscribe : noop, enabled ? phonePriced : notPriced, notPriced);
+}
+
+/** Whether the account server names `chatId` as a chat that made a lane on DAEX Cloud (`publishRoutedParents`). Reads no account by itself. */
+export function useCloudRoutedParent(chatId: string | null, active = true): boolean {
+  const enabled = useAdeCloudEnabled(active) && active && chatId != null;
+  return useSyncExternalStore(
+    enabled ? subscribeRoutedParents : noop,
+    enabled ? () => routedParents.has(chatId!) : notPriced,
+    notPriced,
+  );
 }
 
 export function useCloudAccount(active = true): CloudAccountState | null {

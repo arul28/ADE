@@ -45,11 +45,12 @@ describe("sentTurn", () => {
     ["a message that names its turn", [message("t1")], { turnId: "t1", index: 0 }],
     ["a message with no id, before its turn starts", [message()], null],
     ["a message with no id, then the turn's start that names it", [message(), started("codex-turn"), activity], { turnId: "codex-turn", index: 0 }],
+    ["Codex: ADE's start with no id, then the app server's start that names the turn", [message(), started(), activity, started("codex-turn")], { turnId: "codex-turn", index: 0 }],
+    ["Codex: ADE's start with no id, before the app server names the turn", [message(), started(), activity], null],
     ["a start before the message names nothing for it", [done("completed"), started("old"), message(), activity], { turnId: null, index: 2 }],
     ["a start after an earlier one in the same turn", [started("old"), message(), started("codex-turn"), started("later")], { turnId: "codex-turn", index: 1 }],
     ["a turn that went on with no start named", [message(), activity], { turnId: null, index: 0 }],
-    ["a start that names no turn", [message(), started()], { turnId: null, index: 0 }],
   ])("%s", (_name, events, expected) => {
-    expect(sentTurn(events as AgentChatEventEnvelope[], now)).toEqual(expected);
+    expect(sentTurn(events as AgentChatEventEnvelope[], now)).toEqual(expected && { ...expected, startedAt: now });
   });
 });

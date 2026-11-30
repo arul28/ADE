@@ -180,38 +180,21 @@ describe("SponsoredReplySlot: a cloud chat's reply asks for its ad (Pricing v3)"
   });
 });
 
-describe("SponsoredReplySlot: under timed cards a reply's ask waits for a person at the window", () => {
+describe("SponsoredReplySlot: under timed cards a reply's ask is as before them", () => {
   afterEach(() => {
     vi.useRealTimers();
   });
 
-  // The ask is the reply's ad price proof: nobody at the window, no proof, until the next key or pointer input.
-  it("asks only after input in the last minutes, at the first input after a quiet spell", async () => {
+  // The reply's ask is its ad price proof: timed cards change nothing of it. Nobody at the window, it still asks at once.
+  it("asks at once with no input in this window", async () => {
     vi.useFakeTimers({ toFake: ["Date"] });
     vi.setSystemTime(Date.UTC(2026, 10, 29, 12, 0, 0));
     const timedAccount = { ...account, sponsoredCards: { activeMinutes: 5, timed: { everyMinutes: 15 } } } as unknown as CloudAccountState;
     const timedListed = { ...listed, account: timedAccount } as unknown as CloudMachinesResult;
     window.ade.cloud!.listMachines = async () => timedListed;
     noteCloudAccountRead(timedListed);
-    const settle = () => act(async () => { await new Promise((resolve) => setTimeout(resolve, 30)); });
-    const slot = (sessionId: string) => <SponsoredReplySlot instanceId="inst-1" sessionId={sessionId} events={events(sessionId)} turnActive={false} paneVisible freeModelChat />;
-
-    // No input in this window yet: the finished reply asks nothing.
-    const view = render(slot("chat-quiet-1"));
-    await settle();
-    expect(sponsoredAd).not.toHaveBeenCalled();
-    // A key press: the reply's ask goes, once.
-    act(() => { window.dispatchEvent(new KeyboardEvent("keydown", { key: "a" })); });
+    render(<SponsoredReplySlot instanceId="inst-1" sessionId="chat-quiet-1" events={events("chat-quiet-1")} turnActive={false} paneVisible freeModelChat />);
     await waitFor(() => expect(sponsoredAd).toHaveBeenCalledTimes(1));
     expect(sponsoredAd.mock.calls[0]![0]).toMatchObject({ chatId: "chat-quiet-1", turnId: "t1" });
-
-    // Six quiet minutes later, the next chat's reply waits again, until a pointer press.
-    vi.setSystemTime(Date.now() + 6 * 60_000);
-    view.rerender(slot("chat-quiet-2"));
-    await settle();
-    expect(sponsoredAd).toHaveBeenCalledTimes(1);
-    act(() => { window.dispatchEvent(new Event("pointerdown")); });
-    await waitFor(() => expect(sponsoredAd).toHaveBeenCalledTimes(2));
-    expect(sponsoredAd.mock.calls[1]![0]).toMatchObject({ chatId: "chat-quiet-2", turnId: "t1" });
   });
 });

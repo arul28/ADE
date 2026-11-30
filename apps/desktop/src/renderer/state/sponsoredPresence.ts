@@ -1,6 +1,5 @@
 /**
- * Whether a person is at this window, for timed and routed cards and, under
- * timed cards, a finished reply's card and its proof
+ * Whether a person is at this window, for timed and routed cards only
  * (`CloudSponsoredCardRules.activeMinutes`): key or pointer input in this
  * window lately. The app's word, like the card's place on screen: the account
  * server can't see a screen, and keeps its own bounds whatever this says.
@@ -67,4 +66,36 @@ export function noteChatCardAnchor(chatId: string, at = Date.now()): void {
 
 export function chatCardAnchor(chatId: string): number | null {
   return chatAnchors.get(chatId) ?? null;
+}
+
+/** A timed ask's next look after a failure before the server answered, or with no running turn to name yet. */
+export const TIMED_RETRY_MS = 60_000;
+
+/**
+ * How long until a running turn's timed card is due here: `everyMs` after
+ * the turn's own start (`startedAt`, from the chat's events) or the chat's
+ * last card request in this window (`anchor`), whichever is later.
+ */
+export function timedDueIn(anchor: number | null, startedAt: number, everyMs: number, now: number): number {
+  return Math.max(anchor ?? Number.NEGATIVE_INFINITY, startedAt) + everyMs - now;
+}
+
+/**
+ * What a timed ask's answer (null: it failed before the server answered)
+ * means for the next one: `stop`, none more in this turn; `anchor`, the new
+ * card anchor (the request went, or the server said when the next may);
+ * `retryInMs`, look again then, the anchor kept (a failure here consumes
+ * nothing). A refusal that names a wait (`too_soon`, `limit` until the next
+ * UTC day, `unavailable`) is asked again at that time.
+ */
+export function timedNext(
+  answer: { reason?: string; retryInMs?: number } | null,
+  stops: ReadonlySet<string | undefined>,
+  everyMs: number,
+  now: number,
+): { stop: boolean; anchor: number | null; retryInMs: number | null } {
+  if (!answer) return { stop: false, anchor: null, retryInMs: TIMED_RETRY_MS };
+  if (answer.retryInMs != null && answer.retryInMs > 0) return { stop: false, anchor: now + answer.retryInMs - everyMs, retryInMs: null };
+  if (stops.has(answer.reason)) return { stop: true, anchor: null, retryInMs: null };
+  return { stop: false, anchor: now, retryInMs: null };
 }
