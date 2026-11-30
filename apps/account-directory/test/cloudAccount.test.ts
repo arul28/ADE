@@ -10142,11 +10142,20 @@ describe("Pricing v3's ad price", () => {
 
     // 2,500 proofs a UTC day, of every kind: the last counts, the next doesn't.
     const dayStart = Date.parse(`${new Date(clock).toISOString().slice(0, 10)}T00:00:00Z`);
-    const today = harness.row("select count(*) as n from cloud_ad_proofs where user_id = ? and at >= ?", OWNER, dayStart).n as number;
+    const todayCount = () => harness.row("select count(*) as n from cloud_ad_proofs where user_id = ? and at >= ?", OWNER, dayStart).n as number;
+    // A message whose two targets take two rows (backed on the computer, covered on the live phone) fits whole or not at all.
+    harness.insert("cloud_phones", {
+      phone_id: "ses_day", user_id: OWNER, device: "iphone", state: "live", created_at: clock, ready_at: clock, billed_seconds: 0,
+      cost_micros: 0, free: 0, updated_at: clock, credits: 1, credited_milli: 0, rate_milli: 500,
+    });
+    harness.insert("cloud_ad_proofs", { user_id: OWNER, chat_id: "chat-1", turn_id: "turn-backs", kind: "reply", instance_id: INSTANCE, at: clock, target_at: clock });
+    harness.insert("cloud_ad_proofs", { user_id: OWNER, chat_id: "chat-p", turn_id: "msg:p-1", kind: "sent", phone_id: "ses_day", at: clock - 5 * MINUTE, target_at: clock - 5 * MINUTE });
     harness.exec(
       "with recursive n(i) as (select 1 union all select i + 1 from n where i < ?) insert into cloud_ad_proofs (user_id, chat_id, turn_id, kind, at) select ?, 'chat-local', 'local-' || i, 'reply', ? from n",
-      PROOFS_A_DAY - 1 - today, OWNER, clock,
+      PROOFS_A_DAY - 1 - todayCount(), OWNER, clock,
     );
+    expect(await sent({ messageId: "two-1", phoneId: "ses_day" })).toEqual({ counted: false, reason: "not_cloud" });
+    expect(todayCount()).toBe(PROOFS_A_DAY - 1);
     expect((await card("turn-2")).reason).toBe("no_fill");
     expect((await card("turn-3")).reason).toBe("no_fill");
     expect([counted("turn-2"), counted("turn-3")]).toEqual([true, false]);
@@ -10860,6 +10869,54 @@ describe("Pricing v3's ad price", () => {
     expect(harness.rows("select instance_id as id, multiplier_milli as rate, ad_full_milli as adFull from cloud_computers where deleted_at is null order by instance_id"))
       .toEqual([{ id: "madenew12345", rate: 800, adFull: 1000 }, { id: "madenew67890", rate: 1000, adFull: null }]);
     expect(harness.rows("select turn_id, instance_id from cloud_ad_proofs")).toEqual([{ turn_id: "msg:first-1", instance_id: "madenew12345" }]);
+  });
+
+  // A slow provider: the minute tick adopts the reservation by its request tag (`adopted_by_tick`). A first message
+  // the create priced at the ad price keeps that price and makes its time ad time, as when the request finishes it,
+  // and counts once (one opening, one window from the create), whichever of the two finishes it first.
+  it.each<[string, "died" | "tick_first" | "request_first"]>([
+    ["its request died before its adoption", "died"],
+    ["the tick adopts it while the provider's answer is on its way; the request then finishes", "tick_first"],
+    ["the tick read the reservation; the request adopts it and counts its message before the tick goes on", "request_first"],
+  ])("a create the minute tick adopts runs at the price its first message gave it: %s", async (_label, order) => {
+    harness.insert("cloud_settings", { key: "template_version", value: "ade@3", updated_at: NOW });
+    harness.exec("update cloud_accounts set plan = 'paid', paid_plan = 'pro', stripe_customer_id = 'cus_1', stripe_subscription_id = 'sub_1', stripe_status = 'active' where user_id = ?", OWNER);
+    const body = { type: "default", resources: { cpu: 4, memory: 8 }, metadata: { ade_request_id: "req-first" }, adProof: { chatId: "chat-new", messageId: "first-1" } };
+    const create = () => fromHome("POST", "/cloud/instances", body);
+    if (order === "died") {
+      harness.injectFault((sql) => /update cloud_computers set instance_id = \?/.test(sql));
+      expect((await create().catch(() => null))?.status ?? 500).toBeGreaterThanOrEqual(500);
+      harness.injectFault(null);
+      clock += MINUTE;
+      await harness.tick();
+    } else if (order === "tick_first") {
+      harness.net.after.push({ match: /^POST .*\/instances$/, run: async () => { clock += MINUTE; await harness.tick(); } });
+      expect((await create()).status).toBe(201);
+    } else {
+      // The provider made it; the tick reads the reservation and lists the computer, then the request finishes first.
+      let listed!: () => void;
+      const held = new Promise<void>((resolve) => { listed = resolve; });
+      let ticking: Promise<void> = Promise.resolve();
+      const request = create();
+      harness.net.after.push({ match: /^POST .*\/instances$/, run: () => { clock += MINUTE; ticking = harness.tick(); return held; } });
+      harness.net.after.push({ match: /^GET .*\/instances$/, run: async () => { listed(); expect((await request).status).toBe(201); } });
+      await request;
+      await ticking;
+    }
+    // Who adopted it first.
+    expect(harness.row("select reason from cloud_power_log where action = 'start' order by rowid limit 1").reason).toBe(order === "request_first" ? "create" : "adopted_by_tick");
+    expect(harness.rows("select instance_id as id, multiplier_milli as rate, ad_full_milli as adFull, ad_first_proof as stored from cloud_computers where deleted_at is null"))
+      .toEqual([{ id: "madenew12345", rate: 800, adFull: 1000, stored: null }]);
+    // Ten minutes on, then deleted: every metered minute ran at the price shown.
+    clock += 10 * MINUTE;
+    await harness.tick();
+    expect((await fromHome("DELETE", "/cloud/instances/madenew12345")).status).toBeLessThan(300);
+    expect(harness.row("select sum(metered_ms) as metered, sum(ad_ms) as ad from cloud_computer_days where instance_id = 'madenew12345'"))
+      .toEqual({ metered: 10 * MINUTE, ad: 10 * MINUTE });
+    // One opening and one count for the message, its window from the create (as the price shown before it counted).
+    expect(harness.rows("select turn_id, instance_id from cloud_ad_proofs")).toEqual([{ turn_id: "msg:first-1", instance_id: "madenew12345" }]);
+    expect(harness.rows("select target, proof_at from cloud_ad_targets")).toEqual([{ target: "madenew12345", proof_at: NOW }]);
+    expect(harness.row("select coalesce(sum(count), 0) as n from cloud_sponsored_days where kind like 'sent:%'").n).toBe(1);
   });
 
   it("a blocked account's computer returned by a repeat of its create is stopped", async () => {
