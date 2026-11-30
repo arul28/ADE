@@ -625,11 +625,12 @@ decides; the computers only carry it out.
    caller's own key (`cannot_wipe_self`) and a DAEX Cloud computer
    (`cloud_computer`; Delete in DAEX Cloud erases its disk). The confirm dialog
    copy is `machineWipeConfirmBody` (`shared/machineWipe.ts`).
-2. The machine gate reads, in its one statement, whether ANY account has an
-   unfinished wipe on the registering key. If so the register answers `403
-   machine_revoked` with `wipe: { nonce }`, before the account-deleted check
-   and before any re-pair proof: a fresh sign-in (into this account or
-   another) does not keep the computer. No new poll: the wipe rides the
+2. The machine gate reads, in its one statement, whether the caller's account
+   has an unfinished wipe on the registering key. If so the register answers
+   `403 machine_revoked` with `wipe: { nonce }`, before the account-deleted
+   check and before any re-pair proof: a fresh sign-in does not keep the
+   computer. Never across accounts: a machine key is not a secret, and any
+   account can put any key on its own roster. No new poll: the wipe rides the
    heartbeat the brain already makes, and the one it makes at every start.
 3. The brain (`machineWipe.ts`) signs the receipt with its machine identity
    key, signs out, deletes the DAEX home except `tools`, `bin`, `sock`,

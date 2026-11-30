@@ -1,5 +1,7 @@
 /**
  * "Sign out and wipe" one computer from another computer of the same account.
+ * Everything here is per account: a wipe is asked, delivered, listed and
+ * confirmed only within the account that owns the computer's row.
  *
  * The account server decides. Asking for a wipe is a removal first: the
  * `revoked_machines` row, the roster delete, the Activity purge and the account
@@ -11,9 +13,8 @@
  *    in ONE batch, so there is never a wipe without a revocation or a revoked
  *    computer that kept its row.
  * 2. `pendingWipeForRegister` hands the wipe to the computer on its next
- *    register call (the heartbeat it already makes; no new poll). Looked up by
- *    machine key across accounts, so a computer someone signed into ANOTHER
- *    account before it ever came back still gets it.
+ *    register call (the heartbeat it already makes; no new poll), and only to
+ *    a register authenticated as the same account.
  * 3. `handleWipeReceipt` takes the computer's receipt once it wiped. The
  *    receipt is signed with the computer's own Ed25519 identity key, recorded
  *    from its roster row at request time, so no other caller can mark a wipe
@@ -31,6 +32,8 @@ export const MACHINE_WIPE_DEVICE_DROP_WINDOW_MS = 14 * 24 * 60 * 60_000;
 /** The receipt is a nonce and a signature; anything bigger is not one. */
 const MAX_RECEIPT_BODY_BYTES = 4 * 1024;
 const MAX_WIPES_LISTED = 50;
+/** The same bound the directory puts on a machine key. */
+const MAX_MACHINE_KEY_CHARS = 128;
 const MAX_DEVICE_IDS = 50;
 
 /** The bytes the computer signs. Kept in step with `machineWipeReceiptMessage` in the brain. */
@@ -84,7 +87,7 @@ function randomNonce(): string {
  * A retry keeps the first request's nonce and time (`do nothing`): the
  * computer may already hold that nonce.
  */
-export async function recordMachineWipe(
+async function recordMachineWipe(
   db: D1Database,
   args: {
     userId: string;
@@ -128,8 +131,60 @@ export async function recordMachineWipe(
   return row ? statusOf(row) : null;
 }
 
+/**
+ * `DELETE /account/machines/:key?wipe=1&from=<caller's key>`: the removal plus
+ * a wipe. Writes the revocation, the wipe and the roster delete in one batch,
+ * so the rest of the removal only purges. Answers a Response when it refuses.
+ *
+ * Refused for the caller's own computer (it signs out the normal way) and for
+ * a DAEX Cloud computer (its Delete destroys the whole disk, which is more than
+ * a wipe). `from` is the client's word and guards only against a mistake.
+ */
+export async function requestMachineWipe(
+  db: D1Database,
+  args: {
+    userId: string;
+    machineKey: string;
+    /** The computer's roster row, or null on a retry after it went. */
+    existing: { device_id: string | null; name: string | null; custom_name: string | null; pubkey: string | null } | null;
+    from: string | null;
+  },
+): Promise<MachineWipeStatus | Response> {
+  const { userId, machineKey, existing } = args;
+  const from = args.from?.trim().slice(0, MAX_MACHINE_KEY_CHARS) || null;
+  if (from && from === machineKey) {
+    return jsonResponse({
+      error: "This is the computer you are using. Sign out of it from its own Account page instead.",
+      code: "cannot_wipe_self",
+    }, 409);
+  }
+  const cloud = await db.prepare(`
+    select 1 as found from cloud_computers
+     where user_id = ? and lower(machine_key) = lower(?) and deleted_at is null
+  `).bind(userId, machineKey).first<{ found: number }>();
+  if (cloud) {
+    return jsonResponse({
+      error: "This is a DAEX Cloud computer. Delete it from DAEX Cloud instead; that erases its whole disk.",
+      code: "cloud_computer",
+    }, 409);
+  }
+  if (!existing && !(await machineWipeExists(db, userId, machineKey))) {
+    return jsonResponse({ error: "machine not found" }, 404);
+  }
+  const status = await recordMachineWipe(db, {
+    userId,
+    machineKey,
+    deviceId: existing?.device_id ?? null,
+    name: existing ? (existing.custom_name ?? existing.name) : null,
+    pubkey: existing?.pubkey ?? null,
+    requestedBy: from,
+    nowMs: Date.now(),
+  });
+  return status ?? jsonResponse({ error: "wipe was not stored" }, 500);
+}
+
 /** Whether this account already asked to wipe this computer (a retry after the row went). */
-export async function machineWipeExists(db: D1Database, userId: string, machineKey: string): Promise<boolean> {
+async function machineWipeExists(db: D1Database, userId: string, machineKey: string): Promise<boolean> {
   const row = await db.prepare("select 1 as found from machine_wipes where user_id = ? and machine_key = ?")
     .bind(userId, machineKey)
     .first<{ found: number }>();
@@ -137,30 +192,28 @@ export async function machineWipeExists(db: D1Database, userId: string, machineK
 }
 
 /**
- * The unfinished wipe for this machine key, under any account, or null. Marks
- * it delivered the first time (one statement, guarded on `delivered_at is
- * null`). Only called on a register that is about to be refused or that
- * named a key with a wipe on it, so a healthy heartbeat pays one indexed read
- * inside the gate and nothing here.
+ * This account's unfinished wipe of this machine key, or null. Marks it
+ * delivered the first time (one statement, guarded on `delivered_at is
+ * null`). Called only when the gate saw one, so a healthy heartbeat pays the
+ * gate's one read and nothing here. Never across accounts: see the gate.
  */
 export async function pendingWipeForRegister(
   db: D1Database,
+  userId: string,
   machineKey: string,
   nowMs: number,
 ): Promise<{ nonce: string; requestedAt: number } | null> {
   const row = await db.prepare(`
-    select user_id, nonce, requested_at, delivered_at
+    select nonce, requested_at, delivered_at
       from machine_wipes
-     where machine_key = ? and confirmed_at is null
-     order by requested_at desc
-     limit 1
-  `).bind(machineKey).first<{ user_id: string; nonce: string; requested_at: number; delivered_at: number | null }>();
+     where user_id = ? and machine_key = ? and confirmed_at is null
+  `).bind(userId, machineKey).first<{ nonce: string; requested_at: number; delivered_at: number | null }>();
   if (!row) return null;
   if (row.delivered_at == null) {
     await db.prepare(`
       update machine_wipes set delivered_at = ?
        where user_id = ? and machine_key = ? and delivered_at is null
-    `).bind(nowMs, row.user_id, machineKey).run();
+    `).bind(nowMs, userId, machineKey).run();
   }
   return { nonce: row.nonce, requestedAt: row.requested_at };
 }

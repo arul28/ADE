@@ -55,11 +55,12 @@ describe("sign out and wipe a computer", () => {
     const repair = await registerAs(await mintFreshAuthToken("user_1"), "laptop", laptop.pubkey, { pairing: true });
     expect(repair.status).toBe(403);
     expect(await repair.json()).toMatchObject({ code: "machine_revoked", wipe: { nonce: refusal.wipe.nonce } });
-    // Signed into another account before it ever came back: still wiped.
+    // A machine key is not a secret: another account registering it never
+    // gets this account's wipe (or it could wipe a computer it does not own).
     const elsewhere = await registerAs(await mintToken({ sub: "user_2" }), "laptop", laptop.pubkey);
-    expect(elsewhere.status).toBe(403);
-    expect(await elsewhere.json()).toMatchObject({ wipe: { nonce: refusal.wipe.nonce } });
-    expect(data.rows("select machine_key from machines where machine_key = 'laptop'")).toEqual([]);
+    expect(elsewhere.status).toBe(200);
+    expect(await elsewhere.json()).not.toHaveProperty("wipe");
+    expect(data.rows("select machine_key from machines where user_id = 'user_1'")).toEqual([{ machine_key: "desk" }]);
 
     // The owner's other computer learns the laptop's device id, to drop its pairing.
     const deskBeat = await registerAs(owner, "desk", desk.pubkey);

@@ -73,7 +73,8 @@ import "./accountPage.css";
 import { MachineNeedsUpdate } from "../remoteTargets/MachineNeedsUpdate";
 import { isMachineNeedsUpdateError } from "../../../shared/codedError";
 import { ipcErrorMessage } from "../../lib/format";
-import { machineWipeConfirmBody, machineWipeStatusLine } from "../../../shared/machineWipe";
+import { machineWipeConfirmBody } from "../../../shared/machineWipe";
+import { MachineWipeRows } from "./MachineWipeRows";
 
 /** The quiet heading over one column of a machine's expanded inventory. */
 function InventoryGroupLabel({ children }: { children: React.ReactNode }) {
@@ -1261,34 +1262,7 @@ export function YourMacsCard({
             );
           })}
 
-          {wipes.map((wipe) => (
-            // A signed-out computer is off the roster; this row is the account
-            // server's word on how far its wipe got.
-            <div key={`wipe:${wipe.machineKey}`} className="ade-acct-machine" data-machine-wipe={wipe.state}>
-              <div className="ade-acct-machine-row">
-                <span className="ade-acct-caret-spacer" />
-                <span className="ade-acct-glyph" aria-hidden>
-                  <MachineAvatar
-                    colorKey={wipe.machineKey}
-                    name={wipe.name ?? "Computer"}
-                    platform={machinePlatform(null)}
-                    formFactor={machineFormFactor({ name: wipe.name ?? "Computer" })}
-                    size={32}
-                    dimmed
-                  />
-                </span>
-                <div className="ade-acct-machine-body">
-                  <div className="ade-acct-machine-title">
-                    <span className="ade-acct-machine-name">{wipe.name ?? "Unnamed computer"}</span>
-                    <span className="kit-tag" data-tone={wipe.state === "wiped" ? "ok" : undefined}>
-                      {wipe.state === "wiped" ? "Wiped" : wipe.state === "delivered" ? "Wiping" : "Wipe pending"}
-                    </span>
-                  </div>
-                  <div className="ade-acct-machine-status">{machineWipeStatusLine(wipe)}</div>
-                </div>
-              </div>
-            </div>
-          ))}
+          <MachineWipeRows wipes={wipes} />
 
           {adeCloudShown ? (
             // One row for all of ADE Cloud: its computers, plan and hours live in ADE Cloud settings.

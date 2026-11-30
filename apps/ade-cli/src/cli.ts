@@ -30982,7 +30982,11 @@ async function runServe(
       platform: process.platform,
       sendReceipt: (receipt) => postMachineWipeReceipt(receipt),
       logger: headlessProjectLogger,
-    }).catch(() => undefined);
+    }).catch((error: unknown) => {
+      headlessProjectLogger.warn("account.machine_wipe_resume_failed", {
+        error: error instanceof Error ? error.message : String(error),
+      });
+    });
   }
   // `--profile` was read at the top of the function, before the identity notes.
   const projectRegistry = new ProjectRegistry(layout);
@@ -34682,6 +34686,7 @@ async function runServe(
         return status;
       },
     };
+    let machineWipeStarted = false;
     const startAccountMachinePublisher = (): void => {
       if (accountMachinePublisher) return;
       accountMachinePublisher = createBrainAccountMachinePublisherService({
@@ -34758,7 +34763,13 @@ async function runServe(
             brainMachineSyncStores.pairingStore.revoke(deviceId);
             void activeSyncHostScopeWithoutBooting()
               .then((scope) => scope?.runtime.syncService?.forgetDevice(deviceId))
-              .catch(() => undefined);
+              .catch((error: unknown) => {
+                // The stored pairing is gone already; only the live close failed.
+                headlessProjectLogger.warn("account.wiped_device_close_failed", {
+                  deviceId,
+                  error: error instanceof Error ? error.message : String(error),
+                });
+              });
             headlessProjectLogger.info("account.wiped_device_pairing_dropped", { deviceId });
           }
         },
@@ -34766,6 +34777,10 @@ async function runServe(
         // its DAEX data. The server already revoked it; this removes what it
         // holds, then stops the brain so nothing writes again.
         onWipeRequested: (wipe) => {
+          // Once per brain: a publisher rebuilt on a sync-host handoff can see
+          // the same refusal again while the first wipe still runs.
+          if (machineWipeStarted) return;
+          machineWipeStarted = true;
           void runMachineWipe({
             adeHome: layout.adeDir,
             platform: process.platform,
@@ -34774,7 +34789,11 @@ async function runServe(
             signOut: () => brainAccountAuthService.signOut(),
             sendReceipt: (receipt) => postMachineWipeReceipt(receipt),
             logger: headlessProjectLogger,
-          }, wipe).catch(() => undefined).finally(() => {
+          }, wipe).catch((error: unknown) => {
+            headlessProjectLogger.warn("account.machine_wipe_failed", {
+              error: error instanceof Error ? error.message : String(error),
+            });
+          }).finally(() => {
             finish({ requested: true });
             setTimeout(() => process.exit(0), 10_000).unref();
           });

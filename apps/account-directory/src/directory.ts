@@ -29,10 +29,9 @@ import type { CloudComputerState } from "./cloud/contract";
 import {
   handleWipeReceipt,
   listMachineWipes,
-  machineWipeExists,
   pendingWipeForRegister,
   recentlyWipedDeviceIds,
-  recordMachineWipe,
+  requestMachineWipe,
 } from "./machineWipes";
 
 export type { ActivityRelayOptions } from "./activityRelay";
@@ -175,7 +174,7 @@ type MachineGateRow = {
   revoked_at: number | null;
   /** Set while the account's deletion still runs again (`account_erasures`). */
   account_deleted_at: number | null;
-  /** 1 when any account has an unfinished wipe on this machine key (`machine_wipes`). */
+  /** 1 when this account has an unfinished wipe on this machine key (`machine_wipes`). */
   wipe_pending: number | null;
 };
 
@@ -596,9 +595,9 @@ const hardwareMatchNotCloudSql = (registering: string): string => `not exists (
 )`;
 
 /**
- * The machine's revocation, the account's deletion and any unfinished wipe of
- * this key in one read: the register call runs every minute on every machine.
- * Always one row. The wipe is looked up across accounts (`machineWipes.ts`).
+ * The machine's revocation, the account's deletion and this account's
+ * unfinished wipe of this key in one read: the register call runs every minute
+ * on every machine. Always one row.
  */
 async function machineGate(
   env: Env,
@@ -608,7 +607,7 @@ async function machineGate(
   const row = await env.DB.prepare(`
     select r.machine_key, r.device_id, r.revoked_at,
            (select e.deleted_at from account_erasures e where e.user_id = ?1) as account_deleted_at,
-           (select 1 from machine_wipes w where w.machine_key = ?2 and w.confirmed_at is null limit 1) as wipe_pending
+           (select 1 from machine_wipes w where w.user_id = ?1 and w.machine_key = ?2 and w.confirmed_at is null) as wipe_pending
       from (select 1) as one
       left join revoked_machines r on r.user_id = ?1 and r.machine_key = ?2
   `).bind(userId, machineKey).first<MachineGateRow>();
@@ -649,11 +648,16 @@ async function enforceRevocationGate(
   const { userId, input, refuse } = args;
   const { revocation, accountDeletedAt, wipePending } = await machineGate(env, userId, input.machineKey);
   // An unfinished wipe beats everything else, a fresh sign-in included: the
-  // owner asked for this computer's DAEX data to go, and a sign-in on it (into
-  // this account or any other) is exactly what must not keep it. The computer
-  // wipes, sends its receipt, and comes back as a new machine with new keys.
+  // owner asked for this computer's DAEX data to go, and signing in again on it
+  // is exactly what must not keep it. The computer wipes, sends its receipt,
+  // and comes back as a new machine with new keys.
+  //
+  // Only a register authenticated as the account that asked gets it. A machine
+  // key is not a secret, and any account can put any key on its own roster:
+  // handing another account's wipe to this caller would let that account wipe
+  // a computer it does not own.
   if (wipePending) {
-    const wipe = await pendingWipeForRegister(env.DB, input.machineKey, Date.now());
+    const wipe = await pendingWipeForRegister(env.DB, userId, input.machineKey, Date.now());
     if (wipe) {
       refuse("directory.register_refused", "machine_revoked", "wipe pending");
       return json({
@@ -1305,7 +1309,7 @@ async function handleDelete(
   `).bind(userId, machineKey).first<MachineRow>();
   const query = new URL(request.url).searchParams;
   const wipe = query.get("wipe") === "1"
-    ? await recordWipeForDelete(env, { userId, machineKey, existing, from: query.get("from") })
+    ? await requestMachineWipe(env.DB, { userId, machineKey, existing, from: query.get("from") })
     : null;
   if (wipe instanceof Response) return wipe;
   // Record the revocation before dropping the row: if the write after it fails,
@@ -1372,52 +1376,6 @@ async function handleDelete(
     }, { status: 502 });
   }
   return json({ ok: true, machineKey, ...(wipe ? { wipe } : {}) });
-}
-
-/**
- * `DELETE /account/machines/:key?wipe=1&from=<caller's key>`: the removal plus
- * a wipe (`machineWipes.ts`). Writes the revocation, the wipe and the roster
- * delete in one batch, so the rest of `handleDelete` only purges. Answers a
- * Response when it refuses.
- *
- * Refused for the caller's own computer (it signs out the normal way) and for
- * a DAEX Cloud computer (its Delete destroys the whole disk, which is more than
- * a wipe). `from` is the client's word and guards only against a mistake.
- */
-async function recordWipeForDelete(
-  env: Env,
-  args: { userId: string; machineKey: string; existing: MachineRow | null; from: string | null },
-): Promise<Awaited<ReturnType<typeof recordMachineWipe>> | Response> {
-  const { userId, machineKey, existing } = args;
-  if (args.from?.trim() && args.from.trim() === machineKey) {
-    return json({
-      error: "This is the computer you are using. Sign out of it from its own Account page instead.",
-      code: "cannot_wipe_self",
-    }, { status: 409 });
-  }
-  const cloud = await env.DB.prepare(`
-    select 1 as found from cloud_computers
-     where user_id = ? and lower(machine_key) = lower(?) and deleted_at is null
-  `).bind(userId, machineKey).first<{ found: number }>().catch(() => null);
-  if (cloud) {
-    return json({
-      error: "This is a DAEX Cloud computer. Delete it from DAEX Cloud instead; that erases its whole disk.",
-      code: "cloud_computer",
-    }, { status: 409 });
-  }
-  if (!existing && !(await machineWipeExists(env.DB, userId, machineKey))) {
-    return json({ error: "machine not found" }, { status: 404 });
-  }
-  const status = await recordMachineWipe(env.DB, {
-    userId,
-    machineKey,
-    deviceId: existing?.device_id ?? null,
-    name: existing ? (existing.custom_name ?? existing.name) : null,
-    pubkey: existing?.pubkey ?? null,
-    requestedBy: args.from?.trim().slice(0, MAX_MACHINE_KEY_CHARS) || null,
-    nowMs: Date.now(),
-  });
-  return status ?? json({ error: "wipe was not stored" }, { status: 500 });
 }
 
 async function handleRename(

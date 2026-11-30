@@ -27,8 +27,7 @@ create table if not exists machine_wipes (
   primary key(user_id, machine_key)
 );
 
+-- The receipt (no bearer) finds its row by nonce.
 create unique index if not exists idx_machine_wipes_nonce on machine_wipes(nonce);
--- The register gate looks a key up across accounts, on every heartbeat.
-create index if not exists idx_machine_wipes_machine_key on machine_wipes(machine_key);
 create index if not exists idx_machine_wipes_user_requested
   on machine_wipes(user_id, requested_at);

@@ -223,7 +223,9 @@ export async function runMachineWipe(
   let signature: string | null = null;
   try {
     signature = deps.signReceipt(machineWipeReceiptMessage(wipe.machineKey, wipe.nonce));
-  } catch {
+  } catch (error) {
+    // The wipe still runs; the account keeps showing it as not yet confirmed.
+    deps.logger.warn("account.machine_wipe_receipt_unsigned", { error: error instanceof Error ? error.message : String(error) });
     signature = null;
   }
   // 2. Projects first: the list lives in the home we are about to delete.
