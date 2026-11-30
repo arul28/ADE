@@ -24579,7 +24579,12 @@ export function createAgentChatService(args: {
       for (const work of cancelled) if (work.id) reported.add(work.id);
       managed.reportedRestartLossIds = [...reported].slice(-REPORTED_RESTART_LOSS_IDS_LIMIT);
     }
-    const note = buildRestartNote({ interruptedTurn: unsettled !== null, cancelled });
+    // Why the previous brain ended, when this start could tell (null in a
+    // process that is not the brain, or with nothing to name). Only for a chat
+    // cut off recently: one that ended or went quiet long ago may have been
+    // cut off by an older restart than the one this start knows.
+    const restartCause = recent ? brainRestartCause() : null;
+    const note = buildRestartNote({ interruptedTurn: unsettled !== null, cancelled, cause: restartCause });
     // Merged, not replaced: a shutdown that ended this chat's agent process
     // may already have left a note naming work it stopped.
     if (note) managed.pendingRestartNote = mergePendingRestartNote(managed.pendingRestartNote, note);
@@ -24632,6 +24637,7 @@ export function createAgentChatService(args: {
           noticeKind: "warning",
           message: formatBackgroundLossNotice({
             cause: "brain_restart",
+            restartCause,
             lost: cancelled,
             wake: announceThisTurn ? "this_turn" : wakeForLostWork ? "now" : "none",
           }),
