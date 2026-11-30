@@ -2551,15 +2551,15 @@ describe("createAgentChatService", () => {
 
     it("dispatchSteer rejects a mode the provider's table refuses but accepts inline", async () => {
       const { service } = createService({ onEvent: () => {} });
-      const session = await service.createSession({ laneId: "lane-1", provider: "qwen", model: "qwen3-coder-plus", modelId: "qwen/qwen3-coder-plus" });
+      const session = await service.createSession({ laneId: "lane-1", provider: "grok", model: "grok-4.6", modelId: "xai/grok-4-6" });
 
       // Rejection comes from the canonical per-provider table, so the copy
-      // names the provider and the mode instead of the method. DAEX's ACP
-      // cancel-and-resend is not offered on Qwen yet, so "interrupt" is the
-      // one it refuses.
+      // names the provider and the mode instead of the method. Grok steers
+      // inline but has no cancel-and-resend, so "interrupt" is the one it
+      // refuses.
       await expect(
         service.dispatchSteer({ sessionId: session.id, steerId: "any", mode: "interrupt" }),
-      ).rejects.toThrow(/Qwen sessions support only the "inline" active-turn dispatch mode/i);
+      ).rejects.toThrow(/Grok sessions support only the "inline" active-turn dispatch mode/i);
 
       // Inline is accepted and no-ops when there is nothing staged under that id.
       await expect(
