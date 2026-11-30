@@ -80,7 +80,7 @@ export function describeAdeCloudComputer(): string | null {
  */
 export function laneWriteScopeSentence(elsewhere: string): string {
   if (!isAdeCloudComputer() || isAdeCloudMac()) return elsewhere;
-  return "Keep repository changes inside this worktree. This DAEX Cloud computer is this lane's own, so outside the repository you may also write under your home folder and run Docker when the task needs it (a VM, an emulator, a cache); ask the person first before anything that takes a lot of disk, time or credits. Reading anywhere is fine.";
+  return "Keep repository changes inside this worktree. This DAEX Cloud computer is this lane's own, so you may also make your own folders under your home folder and run Docker when the task needs it (a VM, an emulator, a cache); never change another checkout of the repository or DAEX's own folders (`~/.ade`, `~/.daex`), and ask the person first before anything that takes a lot of disk, time or credits. Reading anywhere is fine.";
 }
 
 /** What a person or an agent reads when a cloud computer refuses a second lane. Stable: the UI and the CLI show it as is. */

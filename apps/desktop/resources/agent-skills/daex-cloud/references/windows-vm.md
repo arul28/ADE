@@ -15,8 +15,7 @@ three, and start only after the person says yes:
 - **Cost.** It needs a full computer (Large or X-Large), which uses credits
   while it is awake. Read the rate (`sizes[].hoursRate`) and the credits left
   from `daex cloud status --json`, and say them as time ("your 30 credits are
-  about 12 hours on a Large"). On Free with few credits left, ask before you go
-  on.
+  about 12 hours on a Large").
 - **Licence.** The image downloads Windows from Microsoft. Neither DAEX nor the
   image includes a licence. `VERSION=11e` installs Windows 11 Enterprise
   evaluation, which expires (Microsoft's evaluation period is 90 days); other
