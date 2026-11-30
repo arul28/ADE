@@ -73,7 +73,7 @@ it or in a commit.
 ```bash
 mkdir -p ~/windows-vm/storage ~/windows-vm/shared ~/windows-vm/oem
 cd ~/windows-vm
-( umask 077
+[ -f credentials.env ] || ( umask 077
   pw=$(tr -dc 'A-Za-z0-9' </dev/urandom | head -c 20)
   printf 'USERNAME=lab\nPASSWORD=%s\n' "$pw" > credentials.env )
 ```
@@ -81,6 +81,13 @@ cd ~/windows-vm
 Never keep the image's default user (`Docker` / `admin`), and never print the
 password in the chat. Windows signs in by itself. The person reads the file
 only if Windows asks for the password.
+
+The password is made once and kept. Windows was installed with it, and a
+container that already exists starts with the settings it was made with.
+Never write a new one over it. If `credentials.env` is gone while
+`~/windows-vm/storage` holds an installed Windows, don't make a new one: tell
+the person that the saved password was lost, and that only a reinstall
+(`docker rm -f windows-vm`, then empty `storage`) sets a new one.
 
 ## 4. The start script
 

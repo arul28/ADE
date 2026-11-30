@@ -37,6 +37,7 @@ export function buildCloudDiskGrowCard(input: {
   const clampedNote = input.askedToGb != null && input.toGb < input.askedToGb
     ? `${input.toGb} GB is the most this size's disk grows to (it grows in whole steps), not the ${input.askedToGb} GB asked for.`
     : null;
+  const clampedTag = clampedNote ? `max for this size (${input.askedToGb} GB asked)` : null;
   const ask: AdeCardRow = { key: "ask", icon: "pass", text: `Asked ${BRAND.CLOUD_NAME} for a ${input.toGb} GB disk`, detail: input.reason };
   if (input.phase === "growing") {
     return {
@@ -44,7 +45,7 @@ export function buildCloudDiskGrowCard(input: {
       variant: CLOUD_DISK_GROW_CARD_VARIANT,
       state: "live",
       title: "Growing this computer's disk",
-      subtitle: `${sizes} · up to this size's disk maximum`,
+      subtitle: clampedTag ? `${sizes} · ${clampedTag}` : `${sizes} · up to this size's disk maximum`,
       rows: [
         ask,
         { key: "restart", icon: "running", text: `Restart the computer and start ${BRAND.NAME} again` },
@@ -55,7 +56,6 @@ export function buildCloudDiskGrowCard(input: {
   }
   if (input.phase === "grew") {
     const free = input.freeGb != null ? `${input.freeGb} GB free` : null;
-    const clampedTag = clampedNote ? `max for this size (${input.askedToGb} GB asked)` : null;
     return {
       cardId: input.cardId,
       variant: CLOUD_DISK_GROW_CARD_VARIANT,
