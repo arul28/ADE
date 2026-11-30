@@ -9,10 +9,16 @@
  * count; the clock starts again after it. One event per outage (the next waits
  * for a reconnect), and at most one an hour per run.
  *
+ * Not noisy across the fleet: only a run whose control socket opened at least
+ * once reports (a machine behind a captive portal, a proxy or a firewall that
+ * never reached relay says nothing), never a DAEX Cloud computer (a fleet of
+ * them shares the relay, so one outage would report from each), and only
+ * about one machine in four, chosen by a stable hash of its machine key.
+ *
  * `check` rides an existing heartbeat (the tunnel client's account-status
  * tick); this file adds no timer of its own.
  */
-import { scrubString } from "../../../../desktop/src/shared/sentry/scrub";
+import { DEFAULT_ADE_TUNNEL_RELAY_URL } from "../../../../desktop/src/shared/accountDirectory";
 import { isExpectedOutcomeText } from "../../../../desktop/src/shared/sentry/expectedFailure";
 
 export const RELAY_OUTAGE_REPORT_AFTER_MS = 5 * 60_000;
@@ -25,6 +31,10 @@ export const RELAY_OUTAGE_REPORT_MIN_INTERVAL_MS = 60 * 60_000;
 const FROZEN_GAP_MS = 30_000;
 /** Failures that mean this machine has no route out, not that relay is down. */
 const NO_ROUTE_FAILURE = /\b(ENOTFOUND|EAI_AGAIN|ENETUNREACH|ENETDOWN|EHOSTUNREACH)\b/;
+/** One machine in this many reports (by its machine key's hash). */
+export const RELAY_OUTAGE_SAMPLE_ONE_IN = 4;
+/** Text the relay wrote: a close reason or an upgrade response body follows it. */
+const RELAY_WRITTEN_FAILURE = /^Relay control (closed|upgrade failed)\b/;
 
 export type RelayOutageReport = {
   outageMs: number;
@@ -32,7 +42,7 @@ export type RelayOutageReport = {
   closeCode: number | null;
   /** A coarse failure kind (`ECONNREFUSED`, `http_503`, `closed`), never the message. */
   failureKind: string;
-  /** The relay's host name only. */
+  /** The default relay's host name, "custom" for any other relay. */
   relayHost: string | null;
 };
 
@@ -48,10 +58,16 @@ export type RelayOutageReporter = {
 };
 
 function failureKindOf(closeCode: number | null, failure: string | null): string {
-  const http = failure?.match(/\bUnexpected server response: (\d{3})\b/);
+  const text = failure ?? "";
+  // "Relay control upgrade failed with HTTP 503: …", or ws's own "Unexpected server response: 503".
+  const http = text.match(/\bHTTP (\d{3})\b/) ?? text.match(/\bUnexpected server response: (\d{3})\b/);
   if (http) return `http_${http[1]}`;
-  const code = failure?.match(/\b(E[A-Z]{3,}|UND_ERR_[A-Z_]+)\b/);
-  if (code) return code[1];
+  // A code is read only from this machine's own error text (`connect ECONNREFUSED …`), never
+  // from words the relay wrote (a close reason, a response body).
+  if (!RELAY_WRITTEN_FAILURE.test(text)) {
+    const code = text.match(/\b(E[A-Z]{3,}|UND_ERR_[A-Z_]+)\b/);
+    if (code) return code[1]!;
+  }
   if (closeCode != null) return "closed";
   return "other";
 }
@@ -59,19 +75,38 @@ function failureKindOf(closeCode: number | null, failure: string | null): string
 function hostOf(relayUrl: string | null): string | null {
   if (!relayUrl) return null;
   try {
-    return scrubString(new URL(relayUrl).host, { maxLength: 120 }) || null;
+    // A self-hosted relay's name is the owner's own: only the default one is named.
+    const host = new URL(relayUrl).host;
+    return host === new URL(DEFAULT_ADE_TUNNEL_RELAY_URL).host ? host : "custom";
   } catch {
     return null;
   }
+}
+
+/** FNV-1a: the same machine key lands in the same sample on every run. */
+function inSample(machineKey: string | null): boolean {
+  if (!machineKey) return false;
+  let hash = 0x811c9dc5;
+  for (let index = 0; index < machineKey.length; index += 1) {
+    hash ^= machineKey.charCodeAt(index);
+    hash = Math.imul(hash, 0x01000193) >>> 0;
+  }
+  return hash % RELAY_OUTAGE_SAMPLE_ONE_IN === 0;
 }
 
 export function createRelayOutageReporter(deps: {
   report(report: RelayOutageReport): void;
   /** False when the OS lists no network interface but loopback. */
   isNetworkUp(): boolean;
+  /** This machine's relay key, for the sample; null when it has none. */
+  machineKey(): string | null;
+  /** This brain runs on a DAEX Cloud computer (`isAdeCloudComputer`). */
+  isCloudComputer(): boolean;
   now?: () => number;
 }): RelayOutageReporter {
   const now = deps.now ?? Date.now;
+  /** The control socket opened at least once in this run. */
+  let everUp = false;
   let downSinceMs: number | null = null;
   let reportedThisOutage = false;
   let lastReportAtMs: number | null = null;
@@ -93,6 +128,7 @@ export function createRelayOutageReporter(deps: {
       downSinceMs ??= now();
     },
     noteUp() {
+      everUp = true;
       downSinceMs = null;
       reportedThisOutage = false;
     },
@@ -115,6 +151,8 @@ export function createRelayOutageReporter(deps: {
       }
       if (facts.failure && isExpectedOutcomeText(facts.failure)) return;
       if (lastReportAtMs != null && at - lastReportAtMs < RELAY_OUTAGE_REPORT_MIN_INTERVAL_MS) return;
+      // Never reached relay this run (a portal, proxy or firewall), a DAEX Cloud computer, or out of the sample.
+      if (!everUp || deps.isCloudComputer() || !inSample(deps.machineKey())) return;
       reportedThisOutage = true;
       lastReportAtMs = at;
       deps.report({

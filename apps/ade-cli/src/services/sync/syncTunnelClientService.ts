@@ -26,6 +26,7 @@ import type { MachinePowerSource } from "../power/machinePowerMonitor";
 import { BRAND } from "../../../../desktop/src/shared/brand";
 import { captureProblem } from "../../../../desktop/src/shared/sentry/capture";
 import { createRelayOutageReporter } from "./relayOutageReport";
+import { isAdeCloudComputer } from "../../../../desktop/src/main/services/adeCloud/cloudComputerRules";
 
 declare const __ADE_VERSION__: string | undefined;
 
@@ -605,10 +606,16 @@ export function createSyncTunnelClientService(args: SyncTunnelClientArgs): SyncT
   // genuinely new episode (after a recovery) still reports.
   let controlSuppressionEpisodeId = 0;
   let controlFailingSinceMs: number | null = null;
-  /** The close code of the last control socket; null once one opens. */
-  let lastControlCloseCode: number | null = null;
   const relayOutage = createRelayOutageReporter({
     isNetworkUp: hasNetworkInterface,
+    machineKey: () => {
+      try {
+        return identity().machineKey || null;
+      } catch {
+        return null;
+      }
+    },
+    isCloudComputer: () => isAdeCloudComputer(),
     report: (report) => {
       log.info?.("sync_tunnel.outage_reported", { ...report });
       captureProblem(`${BRAND.NAME} Relay stayed unreachable for 5 minutes`, {
@@ -812,12 +819,13 @@ export function createSyncTunnelClientService(args: SyncTunnelClientArgs): SyncT
     resetSelfProbeForControlGeneration();
   };
 
-  const recordControlFailure = (reason: string): void => {
+  /** `closeCode`: the control socket's close code when a close is the failure; null for a dial that failed. */
+  const recordControlFailure = (reason: string, closeCode: number | null = null): void => {
     lastControlError = reason;
     recordFailure(reason);
     if (connected) return;
     if (wantsRelay()) {
-      relayOutage.noteDown({ closeCode: lastControlCloseCode, failure: reason, relayUrl: relayHttpUrl() });
+      relayOutage.noteDown({ closeCode, failure: reason, relayUrl: relayHttpUrl() });
     } else {
       relayOutage.pause();
     }
@@ -1256,7 +1264,6 @@ export function createSyncTunnelClientService(args: SyncTunnelClientArgs): SyncT
         connected = true;
         lastError = null;
         controlFailingSinceMs = null;
-        lastControlCloseCode = null;
         relayOutage.noteUp();
         controlOpenedAtMs = Date.now();
         lastControlOpenAt = new Date().toISOString();
@@ -1512,10 +1519,9 @@ export function createSyncTunnelClientService(args: SyncTunnelClientArgs): SyncT
           const closeReason = reason
             ? `Relay control closed (${code}): ${reason}`
             : `Relay control closed (${code}).`;
-          lastControlCloseCode = code;
           if (!socketState.failureReason) {
             socketState.failureReason = closeReason;
-            recordControlFailure(closeReason);
+            recordControlFailure(closeReason, code);
           }
           if (code === RELAY_CLOSE_CONTROL_REPLACED) {
             noteControlReplaced();

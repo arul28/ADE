@@ -708,7 +708,7 @@ export function createLaneBranchNaming(deps: {
         }
         next.branchPattern = pattern;
       }
-      newLaneSettings.setDefaults(next);
+      newLaneSettings.setDefaults(next, { patternPicked: patch.branchPattern !== undefined });
       return getNewLaneDefaults();
     },
 

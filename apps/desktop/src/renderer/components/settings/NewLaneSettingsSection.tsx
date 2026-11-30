@@ -213,7 +213,10 @@ function BranchPatternRow({
   const savedCustomExample = savedIsPreset ? null : examplePatternBranch(saved, user);
 
   const persist = async (pattern: string) => {
-    if (!supported || pattern === saved || savingRef.current) return;
+    // The `daex/` preset is already in effect after the move from `ade/`; a
+    // pick of it still saves, so it is kept as a choice and the note goes.
+    if (!supported || savingRef.current) return;
+    if (pattern === saved && !snapshot.branchPatternMovedFromOldDefault) return;
     const invalid = laneBranchPatternProblem(pattern);
     if (invalid) {
       setError(invalid);
