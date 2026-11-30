@@ -12,8 +12,8 @@ import {
 } from "../../desktop/src/main/services/chat/claudeMachineLaunch";
 
 /**
- * `ade __ade-cli-turn-hook claude <session-id>`: the command ADE's Claude hooks
- * run (pty/cliTurnSignals.ts). It reads the hook's JSON from stdin and hands
+ * `ade __ade-cli-turn-hook claude|codex <session-id>`: the command ADE's Claude
+ * hooks and its Codex Stop hook run (pty/cliTurnSignals.ts). It reads the hook's JSON from stdin and hands
  * the few fields that say where the turn is to the runtime that owns the
  * terminal, named by `ADE_CLI_TURN_HOOK_SOCKET`.
  *
@@ -77,7 +77,7 @@ function parsePayload(raw: string): Record<string, unknown> | null {
     const event = pick("hook_event_name");
     if (!event) return null;
     const payload: Record<string, unknown> = { hook_event_name: event };
-    for (const key of ["prompt_id", "notification_type", "tool_name", "agent_id", "agent_type"]) {
+    for (const key of ["prompt_id", "turn_id", "notification_type", "tool_name", "agent_id", "agent_type"]) {
       const value = pick(key);
       if (value) payload[key] = value;
     }
@@ -131,7 +131,9 @@ export async function runCliTurnHook(argv: string[], runCli: RunCli): Promise<nu
     const provider = argv[0]?.trim() ?? "";
     const sessionId = argv[1]?.trim() ?? "";
     const socketPath = process.env[CLI_TURN_HOOK_SOCKET_ENV]?.trim() ?? "";
-    if (provider !== "claude" || !sessionId || !socketPath) return 0;
+    // `codex`: the Stop hook DAEX adds to a Codex launch, read the same way
+    // (`buildCodexReplyHookConfigArgs`).
+    if ((provider !== "claude" && provider !== "codex") || !sessionId || !socketPath) return 0;
     const payload = parsePayload(await readHookStdin());
     if (!payload) return 0;
     const summary = claudeHookPayloadSummary(payload);

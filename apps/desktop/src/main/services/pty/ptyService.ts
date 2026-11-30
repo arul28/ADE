@@ -269,6 +269,10 @@ import {
   OPENCODE_GOAL_RPC_ID,
   agentCliSubtitleLine,
   claudeHookSubtitle,
+  buildCodexReplyHookConfigArgs,
+  codexHookReplyIsStale,
+  codexHookTrustPreimage,
+  codexReplyHookCommand,
   parseInlineClaudeSettings,
   reduceCliTurn,
   runtimeStateForCliTurnPhase,
@@ -1097,7 +1101,7 @@ type PtyEntry = {
    * at the prompt then; null while working or before any.
    */
   cliTurnEnd: { at: number; inputGeneration: number; draftAtEnd: boolean } | null;
-  /** The secret this launch's Claude hooks send back (`CLI_TURN_HOOK_TOKEN_ENV`); null without hooks. */
+  /** The secret this launch's Claude, Copilot or Codex hooks send back (`CLI_TURN_HOOK_TOKEN_ENV`); null without hooks. */
   cliTurnHookToken: string | null;
   /**
    * Agents the CLI reported starting and not yet stopping (Claude's
@@ -6644,8 +6648,8 @@ export function createPtyService({
 
   /**
    * A tracked agent CLI's row line, from a structured source only: the reply's
-   * line a hook or server event handed over (Claude's Stop, OpenCode's text
-   * parts), or the prompt the person sent (typed here, a launch's first
+   * line a hook or server event handed over (Claude's and Codex's Stop,
+   * OpenCode's text parts), or the prompt the person sent (typed here, a launch's first
    * prompt, Claude's UserPromptSubmit, Copilot's userPromptSubmitted). Never
    * its screen: a TUI draws in pieces, so a line read back from it is a
    * fragment. A goal or a needs-you reason outranks it on the row.
@@ -9872,6 +9876,27 @@ export function createPtyService({
             });
           }
         }
+        // Codex hands its reply's text to a Stop hook DAEX adds as `-c`
+        // overrides, trusted in the same layer (cliTurnSignals.ts). It reports
+        // through `ade` with this launch's token, after the turn; the turn
+        // state stays on OSC 7501. No `ade` or runtime endpoint: no hook, and
+        // the row keeps the prompt's line.
+        if (tracked && trustProvider === "codex" && pinnedCliProvider) {
+          const hookSocketPath = runtimeSocketPath?.trim() || null;
+          const cliPath = launchEnv.ADE_CLI_PATH?.trim() || null;
+          if (hookSocketPath && cliPath && path.isAbsolute(cliPath)) {
+            const command = codexReplyHookCommand(cliPath, sessionId, process.platform);
+            const trustedHash = `sha256:${createHash("sha256").update(codexHookTrustPreimage(command)).digest("hex")}`;
+            ({ directCommand, directArgs, startupCommand } = withCliFolderTrustArgs(
+              { directCommand, directArgs, startupCommand },
+              pinnedCliBinaries(pinnedCliProvider),
+              buildCodexReplyHookConfigArgs({ command, trustedHash, platform: process.platform, systemDrive: process.env.SystemDrive }),
+              missingCliFlagValueArgs,
+            ));
+            launchEnv[CLI_TURN_HOOK_SOCKET_ENV] = hookSocketPath;
+            launchEnv[CLI_TURN_HOOK_TOKEN_ENV] = randomUUID();
+          }
+        }
         // DAEX's guidance for a Copilot terminal, out of view: a private
         // instructions file Copilot reads from `COPILOT_CUSTOM_INSTRUCTIONS_DIRS`
         // (cliLaunch.ts `customInstructions`). A resume reuses the file its
@@ -10318,7 +10343,10 @@ export function createPtyService({
         agentCliStateCarry: "",
         cliTurn: tracked && isTrackedAgentCliToolType(toolTypeHint)
           ? createCliTurnState(
-            launchEnv[CLI_TURN_HOOK_SOCKET_ENV] ? "claude-hooks" : copilotHookToken ? "copilot-hooks" : "heuristic",
+            // Codex's Stop hook sets the same env, but its turn is OSC 7501's.
+            launchEnv[CLI_TURN_HOOK_SOCKET_ENV] && isClaudeTrackedCliToolType(toolTypeHint)
+              ? "claude-hooks"
+              : copilotHookToken ? "copilot-hooks" : "heuristic",
             { promptSubmitted: effectiveArgs.promptSubmittedAtLaunch === true },
           )
           : null,
@@ -13295,8 +13323,8 @@ export function createPtyService({
     },
 
     /**
-     * A Claude hook's report for one tracked session (`ade __ade-cli-turn-hook`
-     * through `session.reportCliTurnSignal`). False when no live tracked CLI
+     * A Claude hook's report, or the Codex Stop hook's, for one tracked session
+     * (`ade __ade-cli-turn-hook` through `session.reportCliTurnSignal`). False when no live tracked CLI
      * has that id here; an unknown or uninteresting event is accepted and
      * ignored, so a newer Claude's extra events never error.
      */
@@ -13311,6 +13339,15 @@ export function createPtyService({
       if (!entry?.cliTurn) return false;
       // Only this launch's own hooks know its token.
       if (!entry.cliTurnHookToken || args.token !== entry.cliTurnHookToken) return false;
+      // Codex's Stop hook: the reply's line only. Its turn is OSC 7501's.
+      if (args.provider === "codex") {
+        if (providerFromTool(entry.toolTypeHint) !== "codex") return true;
+        const subtitle = claudeHookSubtitle(args.payload);
+        if (subtitle?.kind === "reply" && !codexHookReplyIsStale(args.payload, entry.cliTurn)) {
+          setAgentCliSubtitle(entry, subtitle.line);
+        }
+        return true;
+      }
       if (args.provider !== "claude" || !isClaudeTrackedCliToolType(entry.toolTypeHint)) return true;
       // The row's line, before the turn moves, so the change the turn
       // announces carries it. A UserPromptSubmit that lands after its own Stop

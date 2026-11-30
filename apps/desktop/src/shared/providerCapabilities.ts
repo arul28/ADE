@@ -454,7 +454,10 @@ export const PROVIDER_PROFILES: Readonly<Record<ProviderId, ProviderSurfaceProfi
     },
     cli: {
       signIn: CLI_SIGN_IN.codex, skills: CLI_SKILLS.codex,
-      turnState: { level: "native", via: "Codex OSC 7501 state" },
+      // The Work row's line is the reply's first line from a Stop hook DAEX
+      // adds and trusts as `-c` overrides (`buildCodexReplyHookConfigArgs` in
+      // pty/cliTurnSignals.ts); the person's own hooks and `notify` stay.
+      turnState: { level: "native", via: "Codex OSC 7501 state; the reply's line from a Stop hook DAEX adds (`last_assistant_message`)" },
       mcpAtLaunch: TRACKED_CLI_MCP,
       goals: TUI_GOALS,
     },

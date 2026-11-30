@@ -1082,10 +1082,11 @@ const ADE_ACTION_INPUT_CONTRACTS: AdeActionInputContractTable = {
       description:
         "Internal: a tracked agent CLI's own hook reports its turn (Claude's UserPromptSubmit, Stop, StopFailure, "
         + "PermissionRequest, Notification, Elicitation), the agents beside it (SubagentStart, SubagentStop, SessionEnd) "
-        + "its goal (a `/goal` line, PostToolUse on SetGoal), and the one line of the prompt or reply its Work row shows. "
+        + "its goal (a `/goal` line, PostToolUse on SetGoal), and the one line of the prompt or reply its Work row shows; "
+        + "Codex's Stop hook (`provider: \"codex\"`) sends only that reply line. "
         + "Run by `ade __ade-cli-turn-hook` from the hook DAEX adds to the launch; agents do not call it. "
         + "The runtime reads it as working, done, background work, a goal or needs you. Unknown sessions answer ok: false.",
-      input: "object { sessionId: string, provider: \"claude\", payload: { hook_event_name: string, prompt_id?: string, notification_type?: string, tool_name?: string, agent_id?: string, agent_type?: string, message?: string, goal_command?: \"set\" | \"clear\" | \"show\", goal_condition?: string, stop_hook_active?: \"true\", prompt_line?: string, reply_line?: string } }",
+      input: "object { sessionId: string, provider: \"claude\" | \"codex\", payload: { hook_event_name: string, prompt_id?: string, turn_id?: string, notification_type?: string, tool_name?: string, agent_id?: string, agent_type?: string, message?: string, goal_command?: \"set\" | \"clear\" | \"show\", goal_condition?: string, stop_hook_active?: \"true\", prompt_line?: string, reply_line?: string } }",
       example: "daex actions run session.reportCliTurnSignal --input-json '{\"sessionId\":\"term-123\",\"provider\":\"claude\",\"payload\":{\"hook_event_name\":\"Stop\"}}'",
     },
     moveOnBoard: {
