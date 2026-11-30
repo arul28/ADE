@@ -7,6 +7,7 @@ import {
   mergeAgentChatHistorySnapshot,
   mergeAgentChatLiveEvents,
 } from "./chatHistoryMerge";
+import { unresolvedApprovalRequestEnvelopes } from "./chatPendingInputRetention";
 
 function envelope(timestamp: string, text: string): AgentChatEventEnvelope {
   return {
@@ -381,13 +382,75 @@ describe("warm switch onto a resident transcript with a resent tool call", () =>
     expect(merged[2]).toMatchObject({ timestamp: "2026-10-17T07:03:36.821Z" });
   });
 
-  it("still drops a prefix that holds the first send but ends at a sequence hole", () => {
+  const otherCall = (timestamp: string, itemId: string) => toolEnvelope(timestamp, { type: "tool_call", tool: "bash", args: {}, itemId, logicalItemId: itemId, turnId: "turn-37" });
+  it.each([
     // Events 1236..1240 sit on neither side of the hole, so keeping the prefix would pin it.
-    const stale = [seq(toolCall("2026-10-17T07:03:36.821Z", { command: "rg foo" }), 1234), seq(envelope("2026-10-17T07:03:37.000Z", "stale activity"), 1235)];
+    ["the prefix holds the first send", [
+      seq(toolCall("2026-10-17T07:03:36.821Z", { command: "rg foo" }), 1234),
+      seq(envelope("2026-10-17T07:03:37.000Z", "stale activity"), 1235),
+    ]],
+    // Two other calls within reach stand for no number: 1239 and 1240 are rows the pane never had.
+    ["other held calls sit just before the hole", [
+      seq(otherCall("2026-10-17T07:03:36.000Z", "toolu_a"), 1236),
+      seq(otherCall("2026-10-17T07:03:36.500Z", "toolu_b"), 1237),
+      seq(envelope("2026-10-17T07:03:37.000Z", "stale activity"), 1238),
+    ]],
+  ])("still drops a prefix that ends at a sequence hole: %s", (_name, stale) => {
     const result = seq(toolResult("2026-10-17T07:04:40.581Z"), 1242);
 
     const merged = mergeAgentChatHistorySnapshot([seq(toolCall("2026-10-17T07:03:38.765Z", { command: "rg foo --hidden" }), 1241), result], [...stale, result]);
 
     expect(merged.map((entry) => entry.sequence)).toEqual([1241, 1242]);
+  });
+});
+
+describe("approval cards at the edge of a history read", () => {
+  // Critical path: data loss and a card shown after its answer. The host puts
+  // each unanswered approval older than its window back ahead of it; a
+  // resumed read starts at its seam, which can be a held card.
+  const at = (n: number) => new Date(Date.UTC(2026, 6, 28, 12, 0, 0, 0) + n * 10).toISOString();
+  const row = (n: number, numbered = true): AgentChatEventEnvelope => ({
+    ...envelope(at(n), `row-${n}`),
+    ...(numbered ? { sequence: n } : {}),
+  });
+  const card = (n: number, itemId: string, numbered = true): AgentChatEventEnvelope => ({
+    ...toolEnvelope(at(n), { type: "approval_request", itemId, kind: "command", description: "Run it?" }),
+    ...(numbered ? { sequence: n } : {}),
+  });
+  const receipt = (n: number, itemId: string, numbered = true): AgentChatEventEnvelope => ({
+    ...toolEnvelope(at(n), { type: "pending_input_resolved", itemId, resolution: "accepted" }),
+    ...(numbered ? { sequence: n } : {}),
+  });
+  const range = (from: number, to: number, numbered = true) => Array.from({ length: to - from + 1 }, (_, index) => row(from + index, numbered));
+
+  it.each([
+    ["numbered rows", true],
+    // Without numbers only the read being resumed says the card is its seam.
+    ["rows without numbers", false],
+  ])("a resumed read whose seam is a held card keeps every held row (%s)", (_name, numbered) => {
+    // 101 held rows, then the card the last read ended on; answered elsewhere since.
+    const held = [...range(200, 300, numbered), card(301, "ap-301", numbered)];
+    const delta = [card(301, "ap-301", numbered), receipt(302, "ap-301", numbered), ...range(303, 320, numbered)];
+
+    const merged = mergeAgentChatHistorySnapshot(structuredClone(delta), held, {
+      arrivalWatermark: captureAgentChatHistoryArrivalWatermark(held),
+      resumed: true,
+    });
+
+    expect(merged.map(agentChatEventIdentityKey)).toEqual([...held, ...delta.slice(1)].map(agentChatEventIdentityKey));
+  });
+
+  it.each([
+    ["its receipt is among the held rows", [...range(10, 14), receipt(15, "ap-1"), ...range(16, 20)]],
+    // The receipt sits in rows neither side has (a jump to the newest window, rows missed while asleep).
+    ["its receipt is in rows neither side has", range(10, 20)],
+  ])("a card held ahead of rows a read went past is not put back after its answer: %s", (_name, rows) => {
+    const held = [card(5, "ap-1"), ...rows];
+    const newest = range(40, 50);
+
+    const merged = mergeAgentChatHistorySnapshot(structuredClone(newest), held);
+
+    expect(merged.map(agentChatEventIdentityKey)).toEqual(newest.map(agentChatEventIdentityKey));
+    expect(unresolvedApprovalRequestEnvelopes(merged)).toEqual([]);
   });
 });

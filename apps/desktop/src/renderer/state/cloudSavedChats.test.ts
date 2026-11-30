@@ -126,7 +126,7 @@ describe("a chat's older history while its ADE Cloud computer sleeps and wakes",
     // Opened while the computer rests: the saved copy's newest page.
     const resting = await api.getEventHistory({ sessionId: "chat-1" }, PIN);
     expect(texts(resting.events)).toEqual(["ask 5", "answer 5", "ask 6", "answer 6"]);
-    let cursor = resolveSnapshotHistoryCursor(resting);
+    let cursor: number | null = resolveSnapshotHistoryCursor(resting);
 
     // The computer wakes: the sidebar's next list read leaves its chats out
     // (the live list owns them), and the chat reads its history again from it.
@@ -142,11 +142,12 @@ describe("a chat's older history while its ADE Cloud computer sleeps and wakes",
       mergedEvents: onScreen,
       detached: false,
     });
+    expect(cursor).not.toBeNull();
 
     // Scrolling up loads the turns before the saved page, from the saved copy.
     const older = await readOlderHistoryBatch({
       sessionId: "chat-1",
-      beforeOffset: cursor,
+      beforeOffset: cursor!,
       isCurrent: () => true,
       readPage: (beforeOffset) => api.getEventHistoryPage({ sessionId: "chat-1", beforeOffset }, PIN),
     });

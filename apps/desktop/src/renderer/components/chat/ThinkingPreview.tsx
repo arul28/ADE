@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef } from "react";
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useReducer, useRef } from "react";
 import { useTicker } from "../../lib/ticker";
 import { CircleNotch } from "@phosphor-icons/react";
 import { cn } from "../ui/cn";
@@ -15,7 +15,8 @@ import { parseTimestampMs } from "../../../shared/timestamps";
  * that streams the text at the assistant text's pace and grows up to four
  * lines. Once anything else lands after it (or the turn ends) the same row
  * falls back to the compact `Thought` row, and opening a Thought row shows the
- * full text in the grey block.
+ * full text in the grey block. Brief thoughts between tool calls are steadied
+ * by `useSteadyLiveThinkingKey`.
  *
  * Perf contract (see docs/features/chat/transcript-and-turns.md):
  * - the header's `ThinkingElapsed` leaf subscribes to the renderer's shared 1s
@@ -71,6 +72,118 @@ export function deriveLiveThinkingRowKey(
     return reasoningMs != null && reasoningMs > newestWorkMs ? row.key : null;
   }
   return null;
+}
+
+/**
+ * The rows end in tool (work) rows that follow a thought directly: the case in
+ * which a shown preview holds a moment (useSteadyLiveThinkingKey). Text, or
+ * anything else, between the thought and the tool closes it at once, so the
+ * preview never stays open above an answer that arrived with the tool call.
+ */
+export function liveToolRowsFollowThought(rows: readonly LiveThinkingCandidateRow[]): boolean {
+  let index = rows.length - 1;
+  while (index >= 0 && rows[index]!.event.type === "work_log_group") index -= 1;
+  return index < rows.length - 1 && index >= 0 && rows[index]!.event.type === "reasoning";
+}
+
+/** A thought streams this long before it takes the tall live preview. */
+export const LIVE_THINKING_PROMOTE_MS = 300;
+/** A shown preview stays this long after a tool row starts below it. */
+export const LIVE_THINKING_HOLD_MS = 700;
+/**
+ * A thought that began this long before the list first saw it (a chat opened
+ * mid-thought) takes the preview at once. The thought's start is the chat
+ * machine's clock and "now" is this one's: the margin is wide so ordinary
+ * skew between them does not promote a fresh thought. A remote clock more
+ * than this far behind still does; that thought then shows the preview at
+ * once, and only the steadying is lost.
+ */
+const LIVE_THINKING_ALREADY_RUNNING_MS = 2_000;
+
+type SteadyLiveThinkingState = {
+  scope: string | null;
+  shown: string | null;
+  candidate: string | null;
+  /** `performance.now()` time the candidate takes the preview. */
+  promoteAtMs: number;
+  /** When a tool row took over from the shown thought; null while the thought is newest. */
+  heldSinceMs: number | null;
+};
+
+/**
+ * The row that draws the live preview, steadied for models that think briefly
+ * before nearly every tool call (OpenCode: a thought of 12–250 characters, the
+ * tool row 7–250 ms later, a step every 1–2 s). Drawn as derived, that row's
+ * height jumped between the block of up to four lines and the one-line Thought
+ * row on every step.
+ *
+ * - A thought takes the preview once it has been the live row for
+ *   LIVE_THINKING_PROMOTE_MS (at once if it began long before the list saw
+ *   it). One gone sooner stays a Thought row throughout.
+ *   (No character threshold: those short thoughts arrive in one chunk, so any
+ *   count of a few dozen would promote most of them.)
+ * - A shown preview stays LIVE_THINKING_HOLD_MS after a tool row starts, and a
+ *   thought that arrives while it is open takes it over at once, so one
+ *   preview stays open across thought → tool → thought.
+ * - Anything else after the thought (the answer) and the turn's end close it
+ *   at once, as before, so long thinking (Claude, Codex) reads as it did.
+ *
+ * `liveKey` is the derived live row and `liveStartedAtMs` its thought's start
+ * (wall clock); `toolIsNewest` says the turn's newest row is a tool (work)
+ * row; `scope` (chat and turn) resets everything. The state
+ * lives in a ref read during the caller's render, so a streamed token costs no
+ * extra render; the one timer wakes the caller only for a promotion or the end
+ * of a hold, and is cleared whenever that moment changes.
+ */
+export function useSteadyLiveThinkingKey(
+  liveKey: string | null,
+  liveStartedAtMs: number | null,
+  toolIsNewest: boolean,
+  scope: string | null,
+): string | null {
+  const stateRef = useRef<SteadyLiveThinkingState | null>(null);
+  const [wakes, wake] = useReducer((count: number) => count + 1, 0);
+  const now = performance.now();
+  let state = stateRef.current;
+  if (!state || state.scope !== scope) {
+    state = { scope, shown: null, candidate: null, promoteAtMs: now, heldSinceMs: null };
+    stateRef.current = state;
+  }
+  if (liveKey !== state.candidate) {
+    state.candidate = liveKey;
+    const runningForMs = liveStartedAtMs != null ? Date.now() - liveStartedAtMs : 0;
+    state.promoteAtMs = runningForMs >= LIVE_THINKING_ALREADY_RUNNING_MS ? now : now + LIVE_THINKING_PROMOTE_MS;
+  }
+  let wakeAtMs: number | null = null;
+  if (liveKey != null) {
+    const previewOpen = state.shown != null
+      && (state.heldSinceMs == null || now - state.heldSinceMs < LIVE_THINKING_HOLD_MS);
+    if (liveKey === state.shown || previewOpen || now >= state.promoteAtMs) {
+      state.shown = liveKey;
+      state.heldSinceMs = null;
+    } else {
+      state.shown = null;
+      wakeAtMs = state.promoteAtMs;
+    }
+  } else if (state.shown != null) {
+    if (!toolIsNewest) {
+      state.shown = null;
+    } else {
+      state.heldSinceMs ??= now;
+      if (now - state.heldSinceMs < LIVE_THINKING_HOLD_MS) wakeAtMs = state.heldSinceMs + LIVE_THINKING_HOLD_MS;
+      else state.shown = null;
+    }
+  }
+  if (state.shown == null) state.heldSinceMs = null;
+  // Rounded up: a timer truncates a fractional delay and can fire just before
+  // `wakeAtMs`. A wake that still comes early renders the same `wakeAtMs`, so
+  // the effect is keyed on the wake count too and arms again.
+  useEffect(() => {
+    if (wakeAtMs == null) return;
+    const timer = setTimeout(wake, Math.max(0, Math.ceil(wakeAtMs - performance.now()) + 1));
+    return () => clearTimeout(timer);
+  }, [wakeAtMs, wakes]);
+  return state.shown;
 }
 
 /** `12s`, `1m 05s`. */

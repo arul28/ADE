@@ -1891,6 +1891,11 @@ describe("createAgentChatService", () => {
       expect(big.resumedFromOffset).toBeUndefined();
       expect(big.events[0]?.event.type).toBe("approval_request");
       expect(big.events.map((entry) => entry.sequence).slice(1)).toEqual([10, 11, 12, 13]);
+      // Older pages start at the window's first row: from the approval they
+      // skipped every row between it and the window.
+      const lines = fs.readFileSync(transcript, "utf8").split("\n");
+      const windowStart = lines.findIndex((line) => line.includes("\"sequence\":10,"));
+      expect(big.tailStartOffset).toBe(Buffer.byteLength(lines.slice(0, windowStart).map((line) => `${line}\n`).join(""), "utf8"));
     });
 
     it("reports the chat log state: generation 1 and the live sequence high-water", async () => {
