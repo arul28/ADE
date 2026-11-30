@@ -103,6 +103,11 @@ real one, so:
 | `mac_idle_stop_minutes` | `5`, `3`, `10`, `15` | none | How long a Mac waits with no work before it stops (its drive stays) |
 | `gravity_format` | `below_reply`, `above_prompt`, `inline`, `split` | none | Where cards show for every account; `split` holds each account to one of the three by its id (the same on every machine). An account set with `ad-format` keeps its own |
 | `gravity_format_split` | `70-20-10`, `80-15-5`, `60-25-15`, `50-30-20`, `34-33-33` | none | Under `split`, the share of new accounts for under the reply, inline and above the prompt box, in that order. An account keeps the format it was first given (`cloud_sponsored_formats`), so a change moves only accounts ads reach for the first time |
+| `gravity_timed_cards` | `off`, `testers`, `all` | none | Timed cards: while a long turn runs in a chat that shows cards and a person is there, one card docked above the prompt box every `gravity_timed_minutes`, with its ad price proof. A finished reply's card and its proof then wait for the person's input. At `off` every answer is the same as before |
+| `gravity_routed_cards` | `off`, `testers`, `all` | none | Routed cards: a card in the chat that made a lane on its own cloud computer, for that lane's computer (its proof counts for that computer only), while ads are on. At `off` every answer is the same as before |
+| `gravity_timed_minutes` | `15`, `5`, `10`, `20`, `30`, `45`, `60` | none | Minutes after a chat's last card request or sent message before its timed card is due, by the server's clock |
+| `gravity_card_gap_minutes` | `5`, `2`, `3`, `10`, `15`, `30` | none | At most one timed or routed card per account in this many minutes, across its chats and devices |
+| `gravity_active_minutes` | `5`, `2`, `3`, `10`, `15`, `30` | none | A timed or routed card needs key or pointer input in the window within this many minutes (the app's word, like the card's place on screen) |
 
 ```bash
 node scripts/cloud-owner.mjs settings

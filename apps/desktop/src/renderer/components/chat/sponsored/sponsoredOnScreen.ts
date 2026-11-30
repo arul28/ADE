@@ -5,20 +5,26 @@ import { useEffect, useState, useSyncExternalStore } from "react";
  * card on screen, an ad under a reply or an agent's Sponsored pick, holds the
  * place; every other one shows none, or folds, until it lets go. The prompt
  * box reads it too, so no ADE upgrade button stands beside a sponsored card.
+ *
+ * A routed card (a card for a lane the chat made, `SponsoredRoutedSlot`)
+ * holds it yielding: any other card that wants the place takes it from it, so
+ * a chat's own card always comes first and still one card shows.
  */
 
 let holder: string | null = null;
+let holderYields = false;
 const listeners = new Set<() => void>();
 
 function emit(): void {
   for (const listener of listeners) listener();
 }
 
-/** Takes the one place for `slotId`; true when it holds it. */
-export function holdSponsoredPlace(slotId: string): boolean {
+/** Takes the one place for `slotId`; true when it holds it. `yields`: any card that doesn't yield may take it over. */
+export function holdSponsoredPlace(slotId: string, { yields = false }: { yields?: boolean } = {}): boolean {
   if (holder === slotId) return true;
-  if (holder !== null) return false;
+  if (holder !== null && !(holderYields && !yields)) return false;
   holder = slotId;
+  holderYields = yields;
   emit();
   return true;
 }
@@ -26,6 +32,7 @@ export function holdSponsoredPlace(slotId: string): boolean {
 export function releaseSponsoredPlace(slotId: string): void {
   if (holder !== slotId) return;
   holder = null;
+  holderYields = false;
   emit();
 }
 
@@ -37,6 +44,11 @@ function subscribe(listener: () => void): () => void {
 /** Who holds the place now (null: no sponsored card on screen). */
 export function useSponsoredPlaceHolder(): string | null {
   return useSyncExternalStore(subscribe, () => holder, () => null);
+}
+
+/** Whether `slotId` may take the place now: free, its own, or held by a yielding card while this one doesn't yield. */
+export function useSponsoredPlaceFree(slotId: string, yields = false): boolean {
+  return useSyncExternalStore(subscribe, () => holder === null || holder === slotId || (holderYields && !yields), () => true);
 }
 
 /** Whether a sponsored card is on screen anywhere in this window. */

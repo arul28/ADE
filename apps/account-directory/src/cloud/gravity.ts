@@ -46,8 +46,9 @@ import { noteSmallLook, smallFreeFrom, smallLookNetwork, smallStateOf, syncSmall
 import { resetFreeModelMeter } from "./freeModelsMeter";
 import type { CloudWaitUntil } from "./analytics";
 import { gravitySwitches, inferenceReaches, inferenceSwitch, isTester, pricingV3Mode, pricingV3Reaches, switchReaches, type Switches } from "./sponsoredSwitch";
-import { adsOnOf, cloudNetworkOf, markNoticeShown, toldHere, countAdProof, noteCloudNetworkProof, noteUnverified, syncAccountPrices, type ProofTargets } from "./adPrice";
+import { adsOnHere, adsOnOf, cloudNetworkOf, markNoticeShown, toldHere, countAdProof, noteCloudNetworkProof, noteUnverified, syncAccountPrices, type ProofTargets } from "./adPrice";
 import { handleSent } from "./adProof";
+import { ROUTED_KEY_PREFIX, TIMED_KEY_PREFIX, cardRulesOf, claimCardSlot, isServerCardKey, owedRoutedCard, slotRetryInMs } from "./sponsoredCards";
 import { freeYesHolds, honorFreeGpc, outsideInferenceCountries, readFreeConsent, readFreeModelChat } from "./freeModelsConsent";
 import {
   loadAccount,
@@ -93,7 +94,8 @@ import { PRODUCT_NAME_PATTERN } from "../../../desktop/src/shared/brandNames";
  *
  * How DAEX asks: one request per turn (asked when the turn's message is
  * sent, while the model works, and shown at the reply's end; asking again
- * reads the stored answer), the end user's IP and user agent forwarded with
+ * reads the stored answer), plus, behind their own settings, one per timed
+ * or routed slot (`sponsoredCards.ts`), the end user's IP and user agent forwarded with
  * `device_type` and `os`, the request made through Gravity's own SDK
  * (`gravityAds`), nothing rewarded for a view or a click, and an optional
  * ceiling on live requests a day (`GRAVITY_DAILY_LIMIT`, shared by ads and
@@ -694,6 +696,13 @@ function used<T>(read: EarlyRead<T>): T {
  *   proof. A kept card is never replaced. A turn nobody asked for at its send
  *   (an older app, which asks only here, or one sent while nobody watched)
  *   is asked for here, as always.
+ *
+ * Behind their own settings (`sponsoredCards.ts`), two more asks from a
+ * current app, each under a key this server makes, never a turn id:
+ * - `phase: "timed"`, while a long turn runs: every rule of the ask at the
+ *   reply's end, its proof and its daily limits, once the slot is claimed by
+ *   this server's clock (`claimCardSlot`). Docked above the prompt box.
+ * - `phase: "routed"` (`handleRoutedAd`): a card for a lane the chat made.
  */
 async function handleAd(request: Request, env: GravityEnv, userId: string, now: number, waitUntil?: CloudWaitUntil): Promise<Response> {
   const body = await readJson(request);
@@ -702,9 +711,14 @@ async function handleAd(request: Request, env: GravityEnv, userId: string, now: 
   const turnId = shortString(body.turnId, 160);
   const device = readDevice(body.device);
   if (!chatId || !ROW_ID.test(chatId) || !turnId || !ROW_ID.test(turnId) || !device) return badRequest("Name the chat, its reply and the device.");
-  const none = (reason: CloudSponsoredNoAdReason) => json({ ad: null, reason } satisfies CloudSponsoredAdAnswer);
+  const none = (reason: CloudSponsoredNoAdReason, more: Omit<CloudSponsoredAdAnswer, "ad" | "reason"> = {}) => json({ ad: null, reason, ...more } satisfies CloudSponsoredAdAnswer);
   // Sent with the turn's message, before the reply (see above): the request to Gravity, never a proof.
   const atSend = body.phase === "send";
+  // A running turn's docked card, or a card for a lane this chat made (`sponsoredCards.ts`): each behind its setting.
+  const timed = body.phase === "timed";
+  if (body.phase === "routed") return handleRoutedAd(request, env, userId, body, { chatId, device }, now, waitUntil);
+  // A key only this server makes is never a client's turn: no card, nothing counted.
+  if (isServerCardKey(turnId)) return none("no_fill");
 
   const who = sponsoredRequester(request);
   // Independent reads at once. Every one that can refuse is still checked, in order, before Gravity is asked.
@@ -724,6 +738,9 @@ async function handleAd(request: Request, env: GravityEnv, userId: string, now: 
   const phoneId = v3 ? used(phoneRead) : null;
   /** The DAEX Cloud computer the chat runs on, once the cloud path checked it is the account's own. */
   let cloudInstanceId: string | null = null;
+  // A timed card only while its setting reaches the account (`sponsoredCards.ts`).
+  const rules = timed ? await cardRulesOf(env, userId, settings) : null;
+  if (timed && !rules?.timed) return none("off");
   if (free && "reason" in free) return none(free.reason);
   let live: boolean;
   let emailHash: string | null;
@@ -796,9 +813,12 @@ async function handleAd(request: Request, env: GravityEnv, userId: string, now: 
       return none("unverified");
     }
     // The ask at the send proves nothing and delivers no notice: both stay with the ask at the
-    // reply's end, made only while the card's place is on screen in a window in front.
-    if (atSend) {
+    // reply's end, made only while the card's place is on screen in a window in front. A timed
+    // card delivers no notice either (the notice is a reply's), and its proof counts only once its
+    // slot is claimed, below.
+    if (atSend || timed) {
       if (deliversNotice) return none("notice");
+      if (timed && network === "cloud") await noteCloudNetworkProof(env, account, asn, now, waitUntil);
     } else {
       if (network === "cloud") await noteCloudNetworkProof(env, account, asn, now, waitUntil);
       // The proof, once per reply, whatever Gravity answers below (no ad, the daily limit). A free-model
@@ -814,12 +834,37 @@ async function handleAd(request: Request, env: GravityEnv, userId: string, now: 
       }
     }
   }
-  const format = isSponsoredFormat(body.format) ? body.format : "below_reply";
+  // A timed card is always docked above the prompt box, whatever the account's format.
+  const format = timed ? "above_prompt" : isSponsoredFormat(body.format) ? body.format : "below_reply";
   // The inline format is ADE's own linked sentence at the reply's end, never a
   // card, so it never asks for Gravity's design.
   const renderer = format === "inline" ? null : CLOUD_SPONSORED_RENDERERS.find((entry) => entry === body.renderer) ?? null;
-  const slot = PLACEMENTS[format];
-  const placementId = `ade-${surfaceOf(body.surface, device)}-${slot.slug}`;
+  const placementId = `ade-${surfaceOf(body.surface, device)}-${PLACEMENTS[format].slug}`;
+  const messages = readMessages(body.messages, 2);
+  const ask: GravityAsk = { userId, sessionChatId: chatId, device, emailHash, messages, format, placementId, renderer, live, freeModel: free != null, usage: free?.usage ?? null };
+  if (timed) {
+    if (!messages.length) return none("no_fill");
+    // The slot, by this server's clock: none sooner than the setting's minutes after the chat's last card
+    // request or counted proof (a message sent in the turn starts them again), nor the account's gap.
+    const key = `${TIMED_KEY_PREFIX}${now}`;
+    const slot = { userId, chatId, key, placementId, chatEveryMs: rules!.everyMs, gapMs: rules!.gapMs };
+    if (!(await claimCardSlot(env, slot, now))) return none("too_soon", { retryInMs: await slotRetryInMs(env, userId, chatId, slot.chatEveryMs, slot.gapMs, now) });
+    // The proof, as a reply's ask counts it, once per slot, whatever Gravity answers below.
+    if (v3 && (targets.instanceId || targets.phoneId || free)) {
+      await countAdProof(env, account, { chatId, turnId: key, kind: "reply", freeModel: free != null, ...targets }, now).catch((error: unknown) => {
+        reportCloudFailure("cloud.ad_price.proof_failed", { message: error instanceof Error ? error.message : "unknown" });
+      });
+    }
+    if (!(await reserveRequest(env, now, userId, free ? "free_model_ad" : "ad", live))) {
+      // The slot stays taken: a refused one spaces the next as a card would.
+      await saveTurn(env, userId, chatId, key, now, { ad: null, reason: "limit" });
+      return none("limit", { key });
+    }
+    await noteCardRequest(env, account, request, who, { chatId, turnId: key, instanceId: cloudInstanceId }, free != null, lookUnder, now, waitUntil);
+    const answer = await askGravity(env, request, ask, now, waitUntil) ?? { ad: null, reason: "unavailable" as const };
+    await saveTurn(env, userId, chatId, key, now, answer);
+    return json({ ...answer, key } satisfies CloudSponsoredAdAnswer);
+  }
   // One request per turn: the ask at the reply's end after the one at the send, a reload or a
   // second screen reads the first answer. Except one: the send's request answered no card (it had
   // only the message, not the reply), so the reply's end asks once more, for its own placement, with
@@ -831,7 +876,6 @@ async function handleAd(request: Request, env: GravityEnv, userId: string, now: 
   let stored = await readTurn(env, userId, chatId, turnId, placementId, now);
   // A request for this reply still out (the send's ask, or another screen's): its answer, once in.
   if (!atSend && stored && (stored.state === "pending" || stored.state === "retrying")) stored = await whenAnswered();
-  const messages = readMessages(body.messages, 2);
   let retry = false;
   if (stored && !atSend && stored.state !== "answer") {
     const stale = Date.now() - stored.claimedAt > STALE_CLAIM_MS;
@@ -868,7 +912,119 @@ async function handleAd(request: Request, env: GravityEnv, userId: string, now: 
   }
   // The turn's one card event: its first request, never the second.
   if (!retry) await noteCardRequest(env, account, request, who, { chatId, turnId, instanceId: cloudInstanceId }, free != null, lookUnder, now, waitUntil);
+  const answer = await askGravity(env, request, { ...ask, second: retry }, now, waitUntil);
+  if (!answer) {
+    // A second one was the turn's last: no card is kept. A first claim goes, so a later ask may try.
+    if (retry) {
+      await saveTurn(env, userId, chatId, turnId, now, { ad: null, reason: "no_fill" });
+      return none("no_fill");
+    }
+    await releaseTurn(env, userId, chatId, turnId, now);
+    return none("unavailable");
+  }
+  // Its claim was taken over meanwhile (`claimRetry`, a stale claim): the turn's kept answer, never a second card.
+  if (!(await saveTurn(env, userId, chatId, turnId, now, answer, { fromSend: atSend }))) return keptOf(await readTurn(env, userId, chatId, turnId, placementId, now));
+  return json(answer);
+}
 
+/**
+ * A routed card (`phase: "routed"`, `sponsoredCards.ts`): in `chatId`, a chat
+ * that made a lane on its own cloud computer, a card for that computer,
+ * docked above the prompt box. The server checks the link itself (the launch
+ * it kept), and every rule a sent message's proof needs: the setting, Pricing
+ * v3, the ad switch, the country, ads on with the notice already shown (a
+ * DAEX Free Models chat's exception never makes one), and the network. At
+ * most one computer, the one whose ad time ends first; the slot is the
+ * account's gap, claimed in one statement, so two screens get one card. The
+ * proof counts at the request, as a reply's does, for that computer only. The
+ * request carries the text of the chat on screen under that chat's own
+ * session: the client holding it has nothing of the lane's chat. Starts no
+ * DAEX Free Models meter over.
+ */
+async function handleRoutedAd(
+  request: Request,
+  env: GravityEnv,
+  userId: string,
+  body: Record<string, unknown>,
+  { chatId, device }: { chatId: string; device: CloudSponsoredDevice },
+  now: number,
+  waitUntil?: CloudWaitUntil,
+): Promise<Response> {
+  const none = (reason: CloudSponsoredNoAdReason, more: Omit<CloudSponsoredAdAnswer, "ad" | "reason"> = {}) => json({ ad: null, reason, ...more } satisfies CloudSponsoredAdAnswer);
+  const who = sponsoredRequester(request);
+  const [account, settings] = await Promise.all([loadAccount(env, userId, now), readCloudSettings(env)]);
+  const rules = await cardRulesOf(env, userId, settings);
+  // Only where the ad price exists, from an app that knows it.
+  if (!rules.routed || !knowsPricingV3(request) || !(await v3For(env, userId, settings))) return none("off");
+  const switches = await gravitySwitches(env, settings);
+  const blocked = await blockedReason(env, account, who.country, switches, true);
+  if (blocked) return none(blocked);
+  // A browser's Global Privacy Control from the US opts the whole account out, not just this card.
+  const consent = await honorGpc(env, account, await readConsent(env, userId), who, now);
+  if (!adsOnHere(env, consent, account, who, true, now)) return none("consent");
+  // The notice is a reply's to deliver: never a routed card.
+  if (!(yesHolds(env, consent, who) && adsOnOf(consent, account)) && account.ad_notice_shown_at == null) return none("notice");
+  const asn = requestNetwork(request);
+  const network = await cloudNetworkOf(env, userId, asn, now);
+  if (network === "own") {
+    await noteUnverified(env, account, { instanceId: null, phoneId: null }, asn, now, waitUntil);
+    return none("unverified");
+  }
+  // The chat's own computer, when it runs on one, is never its own routed card's.
+  const own = await ownCloudComputer(env, userId, body.instanceId);
+  const found = await owedRoutedCard(env, account, chatId, own?.instance_id ?? null, rules.gapMs, now);
+  if ("retryInMs" in found) return none("none_owed", { retryInMs: found.retryInMs });
+  const routed = found.owed;
+  const messages = readMessages(body.messages, 2);
+  if (!messages.length) return none("no_fill");
+  const placementId = `ade-${surfaceOf(body.surface, device)}-${PLACEMENTS.above_prompt.slug}`;
+  const key = `${ROUTED_KEY_PREFIX}${now}`;
+  // Kept under the lane's chat, so the chat on screen spaces its own timed cards by its own requests only.
+  const slot = { userId, chatId: routed.chatId, key, placementId, chatEveryMs: null, gapMs: rules.gapMs };
+  if (!(await claimCardSlot(env, slot, now))) return none("too_soon", { retryInMs: await slotRetryInMs(env, userId, routed.chatId, null, rules.gapMs, now) });
+  if (network === "cloud") await noteCloudNetworkProof(env, account, asn, now, waitUntil);
+  await countAdProof(env, account, { chatId: routed.chatId, turnId: key, kind: "reply", freeModel: false, instanceId: routed.instanceId, phoneId: null }, now).catch((error: unknown) => {
+    reportCloudFailure("cloud.ad_price.proof_failed", { message: error instanceof Error ? error.message : "unknown" });
+  });
+  if (!(await reserveRequest(env, now, userId, "ad", switches.live))) {
+    await saveTurn(env, userId, routed.chatId, key, now, { ad: null, reason: "limit" });
+    return none("limit", { key, routed });
+  }
+  const renderer = CLOUD_SPONSORED_RENDERERS.find((entry) => entry === body.renderer) ?? null;
+  const answer = await askGravity(env, request, {
+    userId, sessionChatId: chatId, device, emailHash: consent?.email_hash ?? null, messages, format: "above_prompt", placementId, renderer, live: switches.live, freeModel: false, usage: null,
+  }, now, waitUntil) ?? { ad: null, reason: "unavailable" as const };
+  await saveTurn(env, userId, routed.chatId, key, now, answer);
+  return json({ ...answer, key, routed } satisfies CloudSponsoredAdAnswer);
+}
+
+/** One card request to Gravity: who asks, for which chat's session, with what text, in which place. */
+type GravityAsk = {
+  userId: string;
+  /** The chat whose session Gravity groups the request under: the chat the card shows in. */
+  sessionChatId: string;
+  device: CloudSponsoredDevice;
+  emailHash: string | null;
+  messages: CloudSponsoredMessage[];
+  format: CloudSponsoredFormat;
+  placementId: string;
+  renderer: (typeof CLOUD_SPONSORED_RENDERERS)[number] | null;
+  live: boolean;
+  /** A DAEX Free Models chat's card: counted as one of theirs. */
+  freeModel: boolean;
+  usage: ModelUsage | null;
+  /** A turn's second request (`claimRetry`): counted in its own columns. */
+  second?: boolean;
+};
+
+/**
+ * Asks Gravity for one card, the end user's address and device forwarded: the
+ * answer (a card, or none to show), or null when Gravity didn't answer (the
+ * owner hears of it). The format's counts for the owner's numbers go after.
+ */
+async function askGravity(env: GravityEnv, request: Request, ask: GravityAsk, now: number, waitUntil?: CloudWaitUntil): Promise<CloudSponsoredAdAnswer | null> {
+  const { userId, device, format, placementId, renderer, live } = ask;
+  const slot = PLACEMENTS[format];
   const ip = clientIp(request);
   // The A/B test's counts (requests, fills and hides per format) only add up for the owner's numbers:
   // after the answer (`waitUntil`), and a failed one never holds the reply's claim or its card.
@@ -877,14 +1033,14 @@ async function handleAd(request: Request, env: GravityEnv, userId: string, now: 
     if (waitUntil) waitUntil(work);
     else await work;
   };
-  // A second request in its own columns, so each format's fill rate stays the first requests'.
-  await countLater([retry ? `ad_retry:${format}` : `ad_request:${format}`]);
-  const hashedEmail = hashedEmailFor(device, emailHash);
+  // A turn's second request in its own columns, so each format's fill rate stays the first requests'.
+  await countLater([ask.second ? `ad_retry:${format}` : `ad_request:${format}`]);
+  const hashedEmail = hashedEmailFor(device, ask.emailHash);
   const result = await gravityAds(
     {
       body: {
         gravity_context: {
-          sessionId: await gravitySessionId(userId, chatId),
+          sessionId: await gravitySessionId(userId, ask.sessionChatId),
           user: { id: await gravityUserId(userId), ...(hashedEmail ? { hashed_email: hashedEmail } : {}) },
           device: {
             ua: clientUa(request, device) ?? undefined,
@@ -896,7 +1052,7 @@ async function handleAd(request: Request, env: GravityEnv, userId: string, now: 
       },
       headers: ip ? { "x-forwarded-for": ip } : {},
     },
-    messages,
+    ask.messages,
     [{
       placement: slot.placement,
       placement_id: placementId,
@@ -917,19 +1073,13 @@ async function handleAd(request: Request, env: GravityEnv, userId: string, now: 
       enableFrames: false,
       timeoutMs: REQUEST_TIMEOUT_MS,
       // The chat's last model call, for Gravity's dashboard (ADE Free Models only).
-      ...(free?.usage ? { usage: free.usage } : {}),
+      ...(ask.usage ? { usage: ask.usage } : {}),
     },
   ).catch(() => null);
   if (!result || (result.status !== 200 && result.status !== 204 && result.status !== 202)) {
     // Gravity's answer is never an error for the person: no card, and the owner hears of it.
     reportCloudFailure("cloud.sponsored.ad_failed", { status: result?.status ?? 0 });
-    // A second one was the turn's last: no card is kept. A first claim goes, so a later ask may try.
-    if (retry) {
-      await saveTurn(env, userId, chatId, turnId, now, { ad: null, reason: "no_fill" });
-      return none("no_fill");
-    }
-    await releaseTurn(env, userId, chatId, turnId, now);
-    return none("unavailable");
+    return null;
   }
   const ad = adOfGravity(result.ads[0], !live, renderer);
   if (ad?.gravity?.favicon && renderer === "web1") {
@@ -937,11 +1087,8 @@ async function handleAd(request: Request, env: GravityEnv, userId: string, now: 
     if (inlined) ad.gravity.favicon = inlined;
     else delete ad.gravity.favicon;
   }
-  const answer: CloudSponsoredAdAnswer = ad ? { ad } : { ad: null, reason: "no_fill" };
-  if (ad) await countLater(retry ? ["ad_retry_fill", `ad_retry_fill:${format}`] : ["ad_fill", `ad_fill:${format}`, ...(free ? ["fm_ad_fill"] : [])]);
-  // Its claim was taken over meanwhile (`claimRetry`, a stale claim): the turn's kept answer, never a second card.
-  if (!(await saveTurn(env, userId, chatId, turnId, now, answer, { fromSend: atSend }))) return keptOf(await readTurn(env, userId, chatId, turnId, placementId, now));
-  return json(answer);
+  if (ad) await countLater(ask.second ? ["ad_retry_fill", `ad_retry_fill:${format}`] : ["ad_fill", `ad_fill:${format}`, ...(ask.freeModel ? ["fm_ad_fill"] : [])]);
+  return ad ? { ad } : { ad: null, reason: "no_fill" };
 }
 
 /**

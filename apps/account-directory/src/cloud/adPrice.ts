@@ -984,6 +984,26 @@ export async function noteOutsideAgentWork(env: GravityEnv, computer: Pick<Compu
   }
 }
 
+/**
+ * Routed cards (`sponsoredCards.ts`): for each of these computers of the
+ * account, its price now (as the account read shows it, the brain's work while
+ * it is awake included), when its ad time ends (null: it has none), and
+ * whether it has two prices at all. Reads only; moves nothing.
+ */
+export async function adTimesOf(env: GravityEnv, account: AccountRow, computers: readonly ComputerRow[], now: number): Promise<Array<{ computer: ComputerRow; decision: PriceDecision; until: number | null; twoPrices: boolean }>> {
+  if (computers.length === 0) return [];
+  const { ctx } = await adContextFor(env, account);
+  if (!ctx.v3) return [];
+  const targets = await targetsOf(env, computers.map((computer) => computer.instance_id));
+  return computers.map((computer) => {
+    const rates = computerRatesMilli(computer, ctx);
+    const smallLook = isChargedSmall(rates);
+    const target = withStoredFirstProof(targets.get(computer.instance_id) ?? null, computer);
+    const awake = computer.awake_since != null && isMeteredStatus(computer.status) ? computer.awake_since : null;
+    return { computer, decision: decidePrice(target, ctx, awake, now, { smallLook }), until: adWindow(target, ctx, smallLook).until, twoPrices: rates.fullMilli !== rates.adMilli };
+  });
+}
+
 /** One computer on the price it has now, after its brain, an outside agent or a resize changed what decides it. */
 export async function syncComputerPrice(env: GravityEnv, computer: Pick<ComputerRow, "instance_id" | "user_id">, now: number): Promise<void> {
   const account = await env.DB.prepare("select * from cloud_accounts where user_id = ?").bind(computer.user_id).first<AccountRow>();

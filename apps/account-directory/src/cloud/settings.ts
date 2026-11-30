@@ -8,8 +8,8 @@ import type { CloudDb } from "./store";
  * A switch with a deploy variable is held under it: the variable is the
  * highest the switch may go (`off` there is a hard off whatever the row
  * says). A switch with no row reads its first value, which is always off;
- * for the two numbers (`ad_discount_pct`, `ad_window_minutes`) it is the
- * starting value.
+ * for the numbers (`ad_discount_pct`, `ad_window_minutes`, the `*_minutes`
+ * ones) it is the starting value.
  */
 export const CLOUD_SETTINGS = {
   /** Sponsored cards and the Index (`gravity.ts`); held under `GRAVITY_ADS`. */
@@ -49,6 +49,25 @@ export const CLOUD_SETTINGS = {
   ad_discount_pct: ["20", "0", "5", "10", "15", "25", "30", "35", "40", "45", "50"],
   /** How long a message sent or a finished reply keeps a computer at the ad price, in minutes. The first value is the start (60). */
   ad_window_minutes: ["60", "5", "10", "15", "30", "45", "90", "120", "240", "480", "720", "1440"],
+  /**
+   * Timed cards (`sponsoredCards.ts`): a running turn's card, docked above the
+   * prompt box, every `gravity_timed_minutes` while a person is there; and a
+   * reply's card and its proof wait for the person's input
+   * (`gravity_active_minutes`). `testers` reaches the accounts in
+   * `cloud_sponsored_testers`. At `off` every answer is today's.
+   */
+  gravity_timed_cards: ["off", "testers", "all"],
+  /**
+   * Routed cards (`sponsoredCards.ts`): a card in the chat that made a lane on
+   * its own cloud computer, for that lane's computer. At `off` every answer is today's.
+   */
+  gravity_routed_cards: ["off", "testers", "all"],
+  /** Minutes between a chat's card requests before a timed card is due. The first value is the start (15). */
+  gravity_timed_minutes: ["15", "5", "10", "20", "30", "45", "60"],
+  /** Minutes between two timed or routed cards of one account, across its chats and devices. The first value is the start (5). */
+  gravity_card_gap_minutes: ["5", "2", "3", "10", "15", "30"],
+  /** Minutes since the person's last key or pointer input in the window for a timed or routed card, and the reply's proof under timed cards. The first value is the start (5). */
+  gravity_active_minutes: ["5", "2", "3", "10", "15", "30"],
   /**
    * The DAEX Cloud Mac (`macSwitch.ts`): nobody, the owner's testers by email
    * (`cloud_mac_testers`), or everyone. Held under the NoMac key: no key, off.

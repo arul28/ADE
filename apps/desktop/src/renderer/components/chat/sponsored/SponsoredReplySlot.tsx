@@ -2,17 +2,19 @@ import { useContext, useEffect, useId, useMemo, useRef, useState, useSyncExterna
 import { createPortal } from "react-dom";
 import { ArrowUpRight, Coins, Eye, Megaphone, ShareNetwork, X } from "@phosphor-icons/react";
 import type { AgentChatEventEnvelope } from "../../../../shared/types";
-import { isGravityUrl, type CloudAccountState, type CloudSponsoredAd, type CloudSponsoredAdAnswer, type CloudSponsoredConsent, type CloudSponsoredFormat } from "../../../../shared/adeCloud";
-import { CLOUD_ADS_WORDS, cloudAdsSaysOn, cloudAdsSentence, cloudAdsViewOf, type CloudAdsView } from "../../../../shared/cloudAdPriceWords";
+import { isGravityUrl, type CloudAccountState, type CloudSponsoredAd, type CloudSponsoredAdAnswer, type CloudSponsoredCardRules, type CloudSponsoredConsent, type CloudSponsoredFormat, type CloudSponsoredRouted } from "../../../../shared/adeCloud";
+import { CLOUD_ADS_WORDS, cloudAdsSaysOn, cloudAdsSentence, cloudAdsViewOf, cloudRoutedCardLabel, type CloudAdsView } from "../../../../shared/cloudAdPriceWords";
+import { laneDisplayName } from "../../../../shared/laneDisplayName";
+import { chatCardAnchor, noteChatCardAnchor, onNextInput, personActiveWithin } from "../../../state/sponsoredPresence";
 import { cloudAccountGeneration, cloudAccountNow, noteSponsoredNoticeShown, refreshCloudAccount, setCloudSponsoredConsent, useCloudAccount } from "../../../state/cloudAccountStore";
 import { confirmDialog } from "../../ui/dialog";
 import { openExternalUrl } from "../../../lib/openExternal";
 import { Button } from "../../ui/Button";
 import { keepCloudAds, setCloudAdsOn, showCloudAdsAnswerFailure } from "./cloudAdsAnswer";
-import { holdSponsoredPlace, releaseSponsoredPlace, useOnScreen, useSponsoredPlaceHolder } from "./sponsoredOnScreen";
+import { holdSponsoredPlace, releaseSponsoredPlace, useOnScreen, useSponsoredPlaceFree, useSponsoredPlaceHolder } from "./sponsoredOnScreen";
 import { SponsoredGravityCard, preloadGravityRenderer, type SponsoredGravityPlace } from "./SponsoredGravityCard";
 import { SponsoredOutletsContext, useSponsoredOutlet } from "./sponsoredOutlets";
-import { SPONSORED_TURN_FRESH_MS, lastFinishedTurn, sentMessageText, sentTurn, sponsoredDevice } from "./sponsoredTurn";
+import { SPONSORED_TURN_FRESH_MS, lastFinishedTurn, runningTurnMessages, sentMessageText, sentTurn, sponsoredDevice } from "./sponsoredTurn";
 import { useDocumentVisible, useSponsoredViewer } from "./useSponsoredViewer";
 import "./sponsored.css";
 import { BRAND } from "../../../../shared/brand";
@@ -73,6 +75,10 @@ import { BRAND } from "../../../../shared/brand";
 
 const ANSWER_CACHE_LIMIT = 50;
 const NOT_CLOUD_RETRY_MS = 12_000;
+/** A timed card's next look when its place was taken or the turn has no message yet. */
+const TIMED_RETRY_MS = 60_000;
+/** Answers to a timed ask that hold for the rest of the turn: no more timed asks in it. */
+const TIMED_STOPS = new Set<CloudSponsoredAdAnswer["reason"]>(["off", "plan", "country", "consent", "not_cloud", "limit", "notice", "unverified"]);
 /** How long a finished reply's end may take to mount before an inline card goes under the reply instead. */
 const INLINE_HOST_WAIT_MS = 1_500;
 
@@ -195,12 +201,36 @@ export type SponsoredReplySlotProps = {
   phoneId?: string | null;
 };
 
-export function SponsoredReplySlot({ instanceId, sessionId, events, turnActive, paneVisible, freeModelChat = false, phoneId = null }: SponsoredReplySlotProps) {
-  const account = useCloudAccount(Boolean((instanceId || freeModelChat || phoneId) && sessionId));
+export function SponsoredReplySlot(props: SponsoredReplySlotProps) {
+  const { instanceId, sessionId, events, turnActive, paneVisible } = props;
+  // Every chat reads the account: a chat on the person's own machine may hold a routed card.
+  const account = useCloudAccount(Boolean(sessionId));
+  if (!sessionId) return null;
+  const rules = account?.sponsoredCards ?? null;
+  const view = cloudAdsViewOf(account);
+  // A card for a lane this chat made on its own cloud computer (`phase: "routed"`): only with ads on and the notice
+  // already shown here. A DAEX Free Models chat's own exception never makes one.
+  const routed = rules?.routed && view?.available && view.on && (view.noticeSeen || view.noticeDue === false) ? (
+    <SponsoredRoutedSlot
+      instanceId={instanceId}
+      sessionId={sessionId}
+      events={events}
+      turnActive={turnActive}
+      paneVisible={paneVisible}
+      activeMs={rules.activeMinutes * 60_000}
+      test={account?.sponsored?.test === true}
+    />
+  ) : null;
+  const own = <SponsoredOwnSlot {...props} sessionId={sessionId} account={account} />;
+  return routed ? <>{own}{routed}</> : own;
+}
+
+/** The chat's own cards: a reply's, and under timed cards a running turn's. */
+function SponsoredOwnSlot({ instanceId, sessionId, events, turnActive, paneVisible, freeModelChat = false, phoneId = null, account }: SponsoredReplySlotProps & { sessionId: string; account: CloudAccountState | null }) {
   const sponsored = account?.sponsored;
+  const cardRules = account?.sponsoredCards ?? null;
   // The Free plan's cards on this ADE Cloud computer: the Index still hears that someone watches it.
   const cloudCardsOn = Boolean(instanceId && sponsored?.ads && sponsored.consent !== "declined");
-  if (!sessionId) return null;
   if (freeModelChat) {
     const freeModels = account?.freeModels;
     // No yes, no free-model chat to show a card in: the server refuses its requests.
@@ -214,6 +244,7 @@ export function SponsoredReplySlot({ instanceId, sessionId, events, turnActive, 
         events={events}
         turnActive={turnActive}
         paneVisible={paneVisible}
+        cardRules={cardRules}
         consent="granted"
         startsOn={false}
         test={freeModels.test}
@@ -241,6 +272,7 @@ export function SponsoredReplySlot({ instanceId, sessionId, events, turnActive, 
         events={events}
         turnActive={turnActive}
         paneVisible={paneVisible}
+        cardRules={cardRules}
         consent={asks ? "granted" : null}
         startsOn={false}
         test={sponsored?.test === true}
@@ -263,6 +295,7 @@ export function SponsoredReplySlot({ instanceId, sessionId, events, turnActive, 
       events={events}
       turnActive={turnActive}
       paneVisible={paneVisible}
+      cardRules={cardRules}
       consent={sponsored.consent}
       startsOn={sponsored.startsOn === true}
       test={sponsored.test}
@@ -292,7 +325,10 @@ function SponsoredReplySlotOn({
   adsNotice = null,
   noticeDelivers = false,
   noticeDue = false,
+  cardRules,
 }: Omit<SponsoredReplySlotProps, "instanceId" | "sessionId" | "freeModelChat"> & {
+  /** Timed and routed cards, as the account server sends them (`CloudAccountState.sponsoredCards`); null while off. */
+  cardRules: CloudSponsoredCardRules | null;
   /** The account has Pricing v3: no old question or notice, only `adsNotice`. */
   pricingV3?: boolean;
   /** Pricing v3, before the account saw the ads notice: the notice shows under the reply instead of the old question. */
@@ -318,6 +354,11 @@ function SponsoredReplySlotOn({
   format: CloudSponsoredFormat;
 }) {
   const visible = useDocumentVisible() && paneVisible;
+  // Under timed cards a reply's ask and its proof need a person there (`sponsoredPresence.ts`); off: as before.
+  const presenceMs = cardRules?.timed ? cardRules.activeMinutes * 60_000 : null;
+  const timedEveryMs = cardRules?.timed ? cardRules.timed.everyMinutes * 60_000 : null;
+  // Moves on at the first input after an ask found nobody there: that ask is tried again.
+  const [presenceTick, setPresenceTick] = useState(0);
   // The scan runs only between turns; while one streams there is no card.
   const turn = useMemo(() => (turnActive ? null : lastFinishedTurn(events, { pausedRecovery })), [events, turnActive, pausedRecovery]);
   const fresh = turn != null && Date.now() - turn.finishedAt < SPONSORED_TURN_FRESH_MS;
@@ -393,7 +434,8 @@ function SponsoredReplySlotOn({
   // another card holds doesn't even ask: its card could never show.
   const slotId = useId();
   const holder = useSponsoredPlaceHolder();
-  const placeFree = holder === null || holder === slotId;
+  // A routed card holds the place yielding (`SponsoredRoutedSlot`): this chat's own card comes first.
+  const placeFree = useSponsoredPlaceFree(slotId);
 
   // The card asked for when the turn's message is sent, so the server holds its answer for the turn's
   // end. The same gate as the ask there, but for the reply: the answer is yes, the window and pane are
@@ -418,9 +460,15 @@ function SponsoredReplySlotOn({
     if (sentAsks.has(key)) return;
     const askAd = window.ade?.cloud?.sponsoredAd;
     if (!askAd) return;
+    // Under timed cards, nobody here (a message sent from elsewhere): no ask now; the reply's end asks as before.
+    if (presenceMs != null && !personActiveWithin(presenceMs)) {
+      setSendDone(true);
+      return;
+    }
     noteAsked(key, sendFormat);
     noteSentAsk(key, true);
     setSendDone(true);
+    noteChatCardAnchor(sessionId);
     void askAd({
       instanceId,
       ...(phoneId ? { phoneId } : {}),
@@ -440,7 +488,7 @@ function SponsoredReplySlotOn({
         // read the account again so a slowed or paused note goes at once.
         if (pausedRecovery && cloudAccountNow()?.freeModels?.throttle) refreshCloudAccount();
       });
-  }, [askAtSend, sendSeen, placeFree, sentKey, sessionId, instanceId, phoneId, sendFormat, pausedRecovery]);
+  }, [askAtSend, sendSeen, placeFree, sentKey, sessionId, instanceId, phoneId, sendFormat, pausedRecovery, presenceMs]);
 
   // The card renderer's code loads once a chat that can show a card is open, not when the first card comes.
   useEffect(() => {
@@ -448,6 +496,8 @@ function SponsoredReplySlotOn({
   }, [consent, format]);
 
   const [ad, setAd] = useState<{ key: string; turnId: string; format: CloudSponsoredFormat; ad: CloudSponsoredAd } | null>(null);
+  // A running turn's timed card (`phase: "timed"`), under the server's key; see the timed ask below.
+  const [timedAd, setTimedAd] = useState<{ key: string; ad: CloudSponsoredAd } | null>(null);
   // The reply that delivered the notice (module-wide, for every pane); this state only redraws on it.
   const [, setDeliveredOn] = useState<string | null>(null);
   // A chat's first reply can be asked about before its computer saved the
@@ -458,6 +508,11 @@ function SponsoredReplySlotOn({
     if (ad?.key === turnKey) return;
     const askAd = window.ade?.cloud?.sponsoredAd;
     if (!askAd) return;
+    // Under timed cards the ask and its proof wait for a person at this window: the first input asks
+    // again, while this is still the chat's newest finished reply and fresh (the gate above). Else as before.
+    if (presenceMs != null && !personActiveWithin(presenceMs) && !answers.has(turnKey)) {
+      return onNextInput(() => setPresenceTick((tick) => tick + 1));
+    }
     let live = true;
     let timer: number | null = null;
     // The first reply asked while the notice is due delivers it: it shows the notice, whatever the answer.
@@ -466,6 +521,7 @@ function SponsoredReplySlotOn({
       setDeliveredOn(turnKey);
     }
     const delivering = noticeDelivers && noticeDeliveryTurn() === turnKey;
+    if (!answers.has(turnKey)) noteChatCardAnchor(sessionId);
     noteAsked(turnKey, shownFormat);
     const askedFormat = askedFormats.get(turnKey) ?? shownFormat;
     const input = {
@@ -491,8 +547,11 @@ function SponsoredReplySlotOn({
         // next reply asks for an ad.
         if (delivering) refreshCloudAccount();
         if (!live) return;
-        if (answer.ad && isGravityUrl(answer.ad.clickUrl)) setAd({ key: turnKey, turnId: turn.turnId, format: askedFormat, ad: answer.ad });
-        else if (answer.reason === "not_cloud" && askAgain !== turnKey) {
+        if (answer.ad && isGravityUrl(answer.ad.clickUrl)) {
+          setAd({ key: turnKey, turnId: turn.turnId, format: askedFormat, ad: answer.ad });
+          // The reply's own card draws: a timed card of the turn gives way to it.
+          setTimedAd(null);
+        } else if (answer.reason === "not_cloud" && askAgain !== turnKey) {
           timer = window.setTimeout(() => {
             answers.delete(turnKey);
             setAskAgain(turnKey);
@@ -503,7 +562,85 @@ function SponsoredReplySlotOn({
       live = false;
       if (timer != null) window.clearTimeout(timer);
     };
-  }, [consent, notice, wanted, seen, targetReady, placeFree, turn, turnKey, sendRunning, ad?.key, instanceId, phoneId, sessionId, askAgain, shownFormat, pausedRecovery, noticeDelivers, noticeDue]);
+  }, [consent, notice, wanted, seen, targetReady, placeFree, turn, turnKey, sendRunning, ad?.key, instanceId, phoneId, sessionId, askAgain, shownFormat, pausedRecovery, noticeDelivers, noticeDue, presenceMs, presenceTick]);
+
+  // Timed cards (`CloudSponsoredCardRules.timed`): while a turn runs in this chat and a person is here,
+  // one card docked above the prompt box every so many minutes after the chat's last card request or
+  // sent message. The server keeps the real spacing by its own clock (`too_soon` says when); this
+  // window only asks at about the right time. One timer while a turn runs; none otherwise.
+  const dock = useSponsoredOutlet(outlets, timedEveryMs != null ? "dock" : null, null);
+  const turnStartRef = useRef(Date.now());
+  useEffect(() => {
+    if (!turnActive) return;
+    turnStartRef.current = Date.now();
+    // A new turn: the last turn's timed card is done; its own comes after the minutes.
+    setTimedAd(null);
+  }, [turnActive]);
+  const timedRef = useRef({ events, placeFree });
+  timedRef.current = { events, placeFree };
+  const mayTime = timedEveryMs != null && presenceMs != null && turnActive && consent === "granted" && visible && dock !== null && !(noticeDelivers && noticeDue);
+  useEffect(() => {
+    if (!mayTime || timedEveryMs == null || presenceMs == null) return;
+    const askAd = window.ade?.cloud?.sponsoredAd;
+    if (!askAd) return;
+    const askTimed = askAd;
+    let live = true;
+    let timer: number | null = null;
+    let cancelInput: (() => void) | null = null;
+    const later = (inMs: number) => {
+      timer = window.setTimeout(fire, Math.max(1_000, inMs));
+    };
+    function fire() {
+      timer = null;
+      if (!live || timedEveryMs == null || presenceMs == null) return;
+      const anchor = Math.max(chatCardAnchor(sessionId) ?? Number.NEGATIVE_INFINITY, turnStartRef.current);
+      const dueIn = anchor + timedEveryMs - Date.now();
+      if (dueIn > 0) return later(dueIn);
+      if (!personActiveWithin(presenceMs)) {
+        cancelInput = onNextInput(() => {
+          cancelInput = null;
+          fire();
+        });
+        return;
+      }
+      const { events: now, placeFree: free } = timedRef.current;
+      const running = free ? sentTurn(now) : null;
+      if (!running) return later(TIMED_RETRY_MS);
+      noteChatCardAnchor(sessionId);
+      void askTimed({
+        instanceId,
+        ...(phoneId ? { phoneId } : {}),
+        chatId: sessionId,
+        turnId: running.turnId ?? "running",
+        phase: "timed",
+        messages: runningTurnMessages(now, running),
+        device: sponsoredDevice(),
+        format: "above_prompt",
+        surface: "desktop",
+        renderer: "web1",
+      })
+        .catch((): CloudSponsoredAdAnswer => ({ ad: null, reason: "unavailable" }))
+        .then((answer) => {
+          // A free-model chat's card request starts the account's no-ads meter over on the server.
+          if (pausedRecovery && cloudAccountNow()?.freeModels?.throttle) refreshCloudAccount();
+          if (!live) return;
+          // Refused for spacing: the server's clock says when the next one may go.
+          if (answer.reason === "too_soon" && answer.retryInMs) noteChatCardAnchor(sessionId, Date.now() + answer.retryInMs - timedEveryMs);
+          if (answer.ad && answer.key && isGravityUrl(answer.ad.clickUrl)) setTimedAd({ key: answer.key, ad: answer.ad });
+          // Off, a refusal that won't pass this turn: no more asks in it.
+          if (answer.reason && TIMED_STOPS.has(answer.reason)) return;
+          fire();
+        });
+    }
+    fire();
+    return () => {
+      live = false;
+      if (timer != null) window.clearTimeout(timer);
+      cancelInput?.();
+    };
+  }, [mayTime, timedEveryMs, presenceMs, sessionId, instanceId, phoneId, pausedRecovery]);
+  const timedHideKey = timedAd ? `${sessionId}:${timedAd.key}` : null;
+  const timedShows = timedAd !== null && dock !== null && visible && timedHideKey !== null && !hiddenTurns.has(timedHideKey);
 
   const adShown = ad !== null && ad.key === turnKey && ad.format === shownFormat;
   // Where cards start on, the person is told instead of asked; the notice stays on its reply
@@ -515,10 +652,12 @@ function SponsoredReplySlotOn({
     : startsOn && consent === null;
   const noticeShowing = pricingV3 ? told : notice === undefined ? told : notice === false && (told || consent === "granted");
   const asking = !pricingV3 && consent === null && !startsOn && notice !== true;
-  let showing: "consent" | "ad" | null = null;
+  let showing: "consent" | "ad" | "timed" | null = null;
   // The question and the notice are always under the reply.
   if (wanted && onScreen && (asking || noticeShowing)) showing = "consent";
   else if (wanted && seen && adShown && targetReady) showing = "ad";
+  // A running turn's timed card, docked until the next one replaces it, it is hidden, or the reply's own card draws.
+  else if (timedShows) showing = "timed";
   // The docked card stays while the next reply runs, and gives way to that reply's own.
   else if (place === "dock" && turnActive && target && visible && ad && ad.format === "above_prompt" && ad.key === lastTurnKey && !hiddenTurns.has(ad.key)) showing = "ad";
 
@@ -553,6 +692,13 @@ function SponsoredReplySlotOn({
     // Counted once per reply for the formats' A/B test; nothing else is sent.
     void window.ade?.cloud?.sponsoredHide?.({ chatId: sessionId, turnId: ad.turnId }).catch(() => undefined);
   };
+  const hideTimed = () => {
+    if (!timedAd || !timedHideKey) return;
+    hiddenTurns.add(timedHideKey);
+    setTimedAd(null);
+    // Kept under the server's key, so the hide names it.
+    void window.ade?.cloud?.sponsoredHide?.({ chatId: sessionId, turnId: timedAd.key }).catch(() => undefined);
+  };
 
   let card: React.ReactNode = null;
   const gravityAd = ad?.ad.gravity;
@@ -569,6 +715,14 @@ function SponsoredReplySlotOn({
     } else {
       card = <SponsoredAdCard ad={ad.ad} test={test} onHide={hide} />;
     }
+  } else if (holds && showing === "timed" && timedAd && dock) {
+    const timedGravity = timedAd.ad.gravity;
+    card = createPortal(
+      timedGravity && isGravityUrl(timedGravity.clickUrl)
+        ? <SponsoredGravityCard ad={timedGravity} place="bottom_page" brand={timedAd.ad.brand} onHide={hideTimed} />
+        : <SponsoredDockCard ad={timedAd.ad} test={test} onHide={hideTimed} />,
+      dock,
+    );
   }
 
   return (
@@ -579,8 +733,145 @@ function SponsoredReplySlotOn({
       ) : holds && showing === "consent" ? (
         <SponsoredConsentCard smallNeedsCards={smallNeedsCards} confirmYes={confirmYes} format={shownFormat} notice={noticeShowing} onDismiss={dismissNotice} />
       ) : null}
-      {card && place && target ? createPortal(card, target) : card}
+      {card && showing === "ad" && place && target ? createPortal(card, target) : card}
     </div>
+  );
+}
+
+/** A routed ask goes this long after the chat's reply ends or it comes in front, so its own card asks first. */
+const ROUTED_SETTLE_MS = 4_000;
+/** The slowest a routed ask repeats while the chat is in front and a person is here, unless the server says later. */
+const ROUTED_FALLBACK_MS = 60_000;
+/** Never two routed asks from one chat closer than this, however often it comes in front. */
+const ROUTED_FLOOR_MS = 20_000;
+const routedAskedAt = new Map<string, number>();
+
+/**
+ * A card for a lane this chat made on its own cloud computer (`phase:
+ * "routed"`, `CloudSponsoredCardRules.routed`), docked above the prompt box
+ * with a line naming the lane. The server decides whether one is owed and
+ * for which computer (`sponsoredCards.ts` `owedRoutedCard`); this slot only
+ * asks at natural moments: a little after the chat's reply ends, when it comes
+ * in front, and at most once a minute while it stays there with a person
+ * here. It holds the window's one place yielding: the chat's own card, or any
+ * other, takes it, and then the routed card is gone.
+ */
+function SponsoredRoutedSlot({ instanceId, sessionId, events, turnActive, paneVisible, activeMs, test }: {
+  instanceId: string | null;
+  sessionId: string;
+  events: readonly AgentChatEventEnvelope[];
+  turnActive: boolean;
+  paneVisible: boolean;
+  activeMs: number;
+  test: boolean;
+}) {
+  const visible = useDocumentVisible() && paneVisible;
+  const outlets = useContext(SponsoredOutletsContext);
+  const dock = useSponsoredOutlet(outlets, "dock", null);
+  const slotId = useId();
+  const holder = useSponsoredPlaceHolder();
+  const placeFree = useSponsoredPlaceFree(slotId, true);
+  const [card, setCard] = useState<{ key: string; ad: CloudSponsoredAd; routed: CloudSponsoredRouted } | null>(null);
+  // Only between turns does the scan run; the reply's end is a moment to ask.
+  const finished = useMemo(() => (turnActive ? null : lastFinishedTurn(events)), [events, turnActive]);
+  const finishedId = finished?.turnId ?? null;
+  const askRef = useRef({ events, finished, placeFree, shown: false });
+  askRef.current = { events, finished, placeFree, shown: card !== null };
+
+  useEffect(() => {
+    if (!visible || !dock) return;
+    const askAd = window.ade?.cloud?.sponsoredAd;
+    if (!askAd) return;
+    const askRouted = askAd;
+    let live = true;
+    let timer: number | null = null;
+    let cancelInput: (() => void) | null = null;
+    const later = (inMs: number) => {
+      timer = window.setTimeout(ask, Math.max(1_000, inMs));
+    };
+    function ask() {
+      timer = null;
+      if (!live) return;
+      const since = Date.now() - (routedAskedAt.get(sessionId) ?? Number.NEGATIVE_INFINITY);
+      if (since < ROUTED_FLOOR_MS) return later(ROUTED_FLOOR_MS - since);
+      if (!personActiveWithin(activeMs)) {
+        cancelInput = onNextInput(() => {
+          cancelInput = null;
+          ask();
+        });
+        return;
+      }
+      const { events: now, finished: done, placeFree: free, shown } = askRef.current;
+      if (!free || shown) return later(ROUTED_FALLBACK_MS);
+      // The text on this screen, this chat's own: the lane's chat is not here.
+      const running = done ? null : sentTurn(now);
+      const messages = done ? done.messages : running ? sentMessageText(now, running) : [];
+      if (!messages.length) return later(ROUTED_FALLBACK_MS);
+      routedAskedAt.set(sessionId, Date.now());
+      if (routedAskedAt.size > ANSWER_CACHE_LIMIT) routedAskedAt.delete(routedAskedAt.keys().next().value as string);
+      void askRouted({
+        instanceId,
+        chatId: sessionId,
+        turnId: done?.turnId ?? running?.turnId ?? "routed",
+        phase: "routed",
+        messages,
+        device: sponsoredDevice(),
+        format: "above_prompt",
+        surface: "desktop",
+        renderer: "web1",
+      })
+        .catch((): CloudSponsoredAdAnswer => ({ ad: null, reason: "unavailable" }))
+        .then((answer) => {
+          if (!live) return;
+          if (answer.ad && answer.key && answer.routed && isGravityUrl(answer.ad.clickUrl)) {
+            setCard({ key: answer.key, ad: answer.ad, routed: answer.routed });
+          }
+          if (answer.reason && TIMED_STOPS.has(answer.reason)) return;
+          later(Math.max(ROUTED_FALLBACK_MS, answer.retryInMs ?? 0));
+        });
+    }
+    later(ROUTED_SETTLE_MS);
+    return () => {
+      live = false;
+      if (timer != null) window.clearTimeout(timer);
+      cancelInput?.();
+    };
+  }, [visible, dock, finishedId, sessionId, instanceId, activeMs]);
+
+  const hiddenKey = card ? `${card.routed.chatId}:${card.key}` : null;
+  const showing = card !== null && visible && dock !== null && hiddenKey !== null && !hiddenTurns.has(hiddenKey);
+  useEffect(() => {
+    if (showing) holdSponsoredPlace(slotId, { yields: true });
+    else releaseSponsoredPlace(slotId);
+  }, [showing, slotId]);
+  useEffect(() => () => releaseSponsoredPlace(slotId), [slotId]);
+  // Another card took the place: this one is done (its proof already counted at the request).
+  const holds = holder === slotId;
+  const wasHeld = useRef(false);
+  useEffect(() => {
+    if (holds) wasHeld.current = true;
+    else if (wasHeld.current) {
+      wasHeld.current = false;
+      setCard(null);
+    }
+  }, [holds]);
+
+  if (!holds || !showing || !card || !dock) return null;
+  const hide = () => {
+    hiddenTurns.add(`${card.routed.chatId}:${card.key}`);
+    setCard(null);
+    void window.ade?.cloud?.sponsoredHide?.({ chatId: card.routed.chatId, turnId: card.key }).catch(() => undefined);
+  };
+  const gravityAd = card.ad.gravity;
+  const label = cloudRoutedCardLabel(card.routed.laneName ? laneDisplayName({ name: card.routed.laneName }) : null);
+  return createPortal(
+    <div className="ade-sponsored-routed">
+      <p className="ade-sponsored-routed-label">{label}</p>
+      {gravityAd && isGravityUrl(gravityAd.clickUrl)
+        ? <SponsoredGravityCard ad={gravityAd} place="bottom_page" brand={card.ad.brand} onHide={hide} />
+        : <SponsoredDockCard ad={card.ad} test={test} onHide={hide} />}
+    </div>,
+    dock,
   );
 }
 

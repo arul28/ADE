@@ -854,6 +854,19 @@ export function applyBrowserMockCloud(ade: any): void {
     };
     state = pricedState(state, { available, on, startsOn: pricingKind !== "ask", noticeSeen, discountPct, windowMinutes: 60 });
   }
+  // `&mockSponsoredCards=timed|routed|both`: the timed and routed cards' rules (`sponsoredCards`), every
+  // 1 minute here so a running turn's card comes soon. A routed ask answers a card for the lane "pricing-page".
+  const cardsParam = param("mockSponsoredCards");
+  if (cardsParam === "timed" || cardsParam === "routed" || cardsParam === "both") {
+    state = {
+      ...state,
+      sponsoredCards: {
+        activeMinutes: 5,
+        ...(cardsParam !== "routed" ? { timed: { everyMinutes: 1 } } : {}),
+        ...(cardsParam !== "timed" ? { routed: { gapMinutes: 5 } } : {}),
+      },
+    };
+  }
   // `&mockFreeModels=ask|on|declined|abroad`: ADE Free Models for this account, test ads only, on any
   // plan. `ask` opens the one-time sheet on the first pick; `abroad` lists them as unavailable (country).
   // `locked-too-new|locked-no-github|locked-used|checking`: the GitHub rule locks them (not yet asked);
@@ -986,12 +999,19 @@ export function applyBrowserMockCloud(ade: any): void {
     freeModelsSeen: async () => true,
     sponsoredHide: async () => undefined,
     sponsoredViewed: async () => true,
-    sponsoredAd: async (input?: { instanceId: string | null }) => {
+    sponsoredAd: async (input?: { instanceId: string | null; phase?: string }) => {
       await new Promise((resolve) => window.setTimeout(resolve, 600));
+      // A routed card (`mockSponsoredCards`): for the lane "pricing-page", whatever this chat's own answer.
+      const routed = input?.phase === "routed";
+      if (routed && !state.sponsoredCards?.routed) return { ad: null, reason: "off" as const };
+      if (input?.phase === "timed" && !state.sponsoredCards?.timed) return { ad: null, reason: "off" as const };
       // An ADE Free Models chat (no computer) shows cards on the free-models answer.
-      const consented = input?.instanceId === null ? state.freeModels?.consent === "granted" : state.sponsored?.consent === "granted";
+      const consented = routed || (input?.instanceId === null ? state.freeModels?.consent === "granted" : state.sponsored?.consent === "granted");
       if (!consented) return { ad: null, reason: "consent" as const };
+      const key = routed ? `routed:${Date.now()}` : input?.phase === "timed" ? `timed:${Date.now()}` : undefined;
       return {
+        ...(key ? { key } : {}),
+        ...(routed ? { routed: { chatId: "mock-lane-chat", instanceId: "i9d1l2e3", laneName: "pricing-page" } } : {}),
         ad: {
           id: "mock-ad-1",
           brand: "Northwind Postgres",

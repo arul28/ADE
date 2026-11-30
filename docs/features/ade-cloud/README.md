@@ -485,6 +485,33 @@ Chats on the person's own machines never get a card.
   once now wait for the one request's answer, a request still out answers
   `unavailable` instead of no card, and a claim left by a request that died
   may be taken once more.
+- **Timed and routed cards** (`sponsoredCards.ts`, each behind its own setting:
+  `gravity_timed_cards`, `gravity_routed_cards`, `off`/`testers`/`all`, default
+  `off`; at `off` the account read leaves `sponsoredCards` out and every answer
+  is as before). Timed (`phase: "timed"`): while a turn runs in a chat that
+  shows cards and the person used the window lately, one card docked above the
+  prompt box once `gravity_timed_minutes` (15) passed since that chat's last
+  card request or counted proof (a message sent in the turn starts them
+  again), by the server's clock. It is checked and counted as a reply's ask:
+  every refusal, the daily limits, the ad price proof for the chat's computer
+  or iPhone, a DAEX Free Models chat's meter. Under timed cards a finished
+  reply's ask and its proof wait for the person's key or pointer input in the
+  window (`gravity_active_minutes`, 5; the app's word, like the card's place on
+  screen), and are dropped when another turn finished meanwhile. Routed
+  (`phase: "routed"`): the chat that made a lane on its own cloud computer
+  (the launch the server kept, `cloud_launches`, with the chat's id as
+  `madeBy.chatSessionId`; kept 7 days) asks, at its reply's end, when it comes
+  to the front, and at most once a minute while in front, whether a card for
+  that lane's computer is owed: awake, two prices, no full-price work, a turn
+  running there or its chat saved in the last 15 minutes, its own chat not on a
+  screen, and its ad time ended or ending within the gap. The server answers
+  at most one, the soonest to end, and counts the proof for that computer
+  only. It needs ads on with the notice shown; a DAEX Free Models chat's
+  exception never makes one, and it starts no meter over. Both: at most one
+  timed or routed card per account every `gravity_card_gap_minutes` (5),
+  claimed in one statement, so two screens get one. Keys `timed:<ms>` and
+  `routed:<ms>` are the server's; a turn id with those prefixes gets no card.
+  The iPhone app asks for neither yet.
 - Gravity's own renderer is used when the client names one (`web1`, `psp1`); DAEX
   keeps placement, hide and link rules.
 - **Index pick** (`daex cloud recommend --need "…"`): an agent on a DAEX Cloud

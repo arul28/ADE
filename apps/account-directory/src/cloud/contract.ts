@@ -1026,6 +1026,12 @@ export type CloudAccountState = {
    */
   freeModels?: CloudFreeModelsState;
   /**
+   * Timed and routed cards (`sponsoredCards.ts`): sent only while the
+   * server's `gravity_timed_cards` or `gravity_routed_cards` setting reaches
+   * this account; absent, a client asks for cards as before.
+   */
+  sponsoredCards?: CloudSponsoredCardRules;
+  /**
    * Credits: `hours` is one balance of credits (the same numbers: a Medium
    * computer uses one an hour), and the ADE Cloud iPhone draws from it at
    * `phoneMilliPerMinute` thousandths a minute (one credit). Surfaces say
@@ -4360,6 +4366,32 @@ export type CloudSponsoredState = {
  * Each is display only: nothing of a card is ever sent to the agent.
  */
 export type CloudSponsoredFormat = "below_reply" | "above_prompt" | "inline";
+/**
+ * How a client asks for timed and routed cards (`CloudAccountState.sponsoredCards`).
+ * The server enforces every spacing with its own clock; these numbers only
+ * keep a client from asking when it would be refused.
+ */
+export type CloudSponsoredCardRules = {
+  /**
+   * A timed or routed card is asked for only after key or pointer input in
+   * the window this many minutes ago at most (a person's send counts).
+   */
+  activeMinutes: number;
+  /**
+   * Present while timed cards reach the account: a running turn's card,
+   * docked above the prompt box (`phase: "timed"`), once this many minutes
+   * passed since the chat's last card request or sent message. A finished
+   * reply's ask and its proof then also wait for input (`activeMinutes`).
+   */
+  timed?: { everyMinutes: number };
+  /**
+   * Present while routed cards reach the account: the chat that made a lane
+   * on its own cloud computer asks (`phase: "routed"`) whether a card for
+   * that lane's computer is owed. At most one timed or routed card per
+   * account every `gapMinutes`, across its chats and devices.
+   */
+  routed?: { gapMinutes: number };
+};
 export const CLOUD_SPONSORED_FORMATS = ["below_reply", "above_prompt", "inline"] as const satisfies readonly CloudSponsoredFormat[];
 /** The app a card shows in: each surface and format is its own Gravity placement. */
 export type CloudSponsoredSurface = "desktop" | "web" | "ios";
@@ -4524,8 +4556,21 @@ export type CloudSponsoredAdRequest = {
    * reply's end (every rule again, the proof, then the kept answer, or a new
    * request for a turn nobody asked for yet), as older apps ask. After a
    * send's no card, the reply's end asks Gravity once more with its own text.
+   *
+   * `timed` (`CloudSponsoredCardRules.timed`): while `turnId`'s turn runs and a
+   * person is there, a card docked above the prompt box. Every rule of the
+   * ask at the reply's end, the same proof and daily limits, under a key the
+   * server makes (`key` in the answer). Refused (`too_soon`, `retryInMs`)
+   * sooner than the setting's minutes after the chat's last card request or
+   * sent message, or the account's gap after its last timed or routed card.
+   *
+   * `routed` (`CloudSponsoredCardRules.routed`): `chatId` is a chat that made
+   * a lane on its own cloud computer. The server picks at most one such
+   * computer whose ad time is ending, checks the link itself, and the card
+   * counts as that computer's proof only (`routed` in the answer). `none_owed`
+   * when none is.
    */
-  phase?: "send";
+  phase?: "send" | "timed" | "routed";
   /** The latest request and reply; at the send, the turn's newest message (after the previous reply, if any). */
   messages: CloudSponsoredMessage[];
   device: CloudSponsoredDevice;
@@ -4614,8 +4659,27 @@ export type CloudSponsoredHideRequest = { chatId: string; turnId: string };
  * no ad before it) and `unverified` (the request came from the network of the
  * account's own cloud computers: it doesn't count, `CloudFullPriceReason`).
  */
-export type CloudSponsoredNoAdReason = "off" | "plan" | "country" | "consent" | "not_cloud" | "limit" | "no_fill" | "unavailable" | "notice" | "unverified";
-export type CloudSponsoredAdAnswer = { ad: CloudSponsoredAd | null; reason?: CloudSponsoredNoAdReason };
+export type CloudSponsoredNoAdReason = "off" | "plan" | "country" | "consent" | "not_cloud" | "limit" | "no_fill" | "unavailable" | "notice" | "unverified"
+  /** `timed`/`routed` only: asked sooner than the spacing allows (`retryInMs`). */
+  | "too_soon"
+  /** `routed` only: no lane of this chat needs a card now. */
+  | "none_owed";
+export type CloudSponsoredAdAnswer = {
+  ad: CloudSponsoredAd | null;
+  reason?: CloudSponsoredNoAdReason;
+  /** `timed`/`routed`: the server's key for the card: hide it with this as `turnId` (and `routed.chatId` for a routed one). */
+  key?: string;
+  /** `too_soon`, `none_owed`: the earliest a new ask could get a card, in ms from now (the server's clock). */
+  retryInMs?: number;
+  /** `routed`: the lane whose computer the card keeps at the ad price. */
+  routed?: CloudSponsoredRouted;
+};
+export type CloudSponsoredRouted = {
+  /** The id the card is kept under (the lane's chat, or its launch when the lane has none): `CloudSponsoredHideRequest.chatId`. */
+  chatId: string;
+  instanceId: string;
+  laneName: string | null;
+};
 
 /** `POST /cloud/sponsored/index`: an agent on an ADE Cloud computer asks for a service the person needs. */
 export type CloudSponsoredIndexRequest = {

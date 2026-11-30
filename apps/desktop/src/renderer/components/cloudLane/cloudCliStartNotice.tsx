@@ -3,6 +3,7 @@ import type { CloudAccountState } from "../../../shared/adeCloud";
 import {
   CLOUD_ADS_WORDS,
   cloudAdsViewOf,
+  cloudAdsWhereShown,
   cloudCliFullPriceSentence,
   cloudFullPriceNoticeShows,
 } from "../../../shared/cloudAdPriceWords";
@@ -42,7 +43,7 @@ export function askCloudCliStart(account: CloudAccountState | null): Promise<Clo
           if (!open) done(null, close);
         }}
         title={cloudCliFullPriceSentence(view)}
-        description={CLOUD_ADS_WORDS.whereShown}
+        description={cloudAdsWhereShown(account)}
         icon={<Terminal size={18} weight="duotone" />}
         size="sm"
         actions={[

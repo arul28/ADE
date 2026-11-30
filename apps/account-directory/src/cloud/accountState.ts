@@ -1,5 +1,6 @@
 import { PHONE_CREDIT_MILLI_PER_MINUTE, liveUsedWithPhones } from "./credits";
 import { sponsoredAccountState } from "./gravity";
+import { cardRulesAccountState } from "./sponsoredCards";
 import { freeModelsAccountState } from "./freeModels";
 import { smallUsesNoHours, smallUsesNoHoursToday } from "./sponsoredSmall";
 import { pricingAccountState } from "./adPrice";
@@ -128,6 +129,11 @@ export async function buildAccountState(env: CloudEnv, userId: string, now: numb
     reportCloudFailure("cloud.free_models.state_failed", { userId, message: error instanceof Error ? error.message : "unknown" });
     return undefined;
   });
+  // Timed and routed cards (`sponsoredCards.ts`): left out while neither setting reaches the account.
+  const sponsoredCards = sponsored || freeModels ? await cardRulesAccountState(env, userId).catch((error: unknown) => {
+    reportCloudFailure("cloud.sponsored.card_rules_failed", { message: error instanceof Error ? error.message : "unknown" });
+    return undefined;
+  }) : undefined;
   const macShown = await macReaches(env, userId).catch((error: unknown) => {
     reportCloudFailure("cloud.mac_switch_read_failed", { message: error instanceof Error ? error.message : "unknown" });
     return false;
@@ -136,6 +142,7 @@ export async function buildAccountState(env: CloudEnv, userId: string, now: numb
     ...(pricing && knowsV3 ? { pricing } : {}),
     ...(sponsored ? { sponsored } : {}),
     ...(freeModels ? { freeModels } : {}),
+    ...(sponsoredCards ? { sponsoredCards } : {}),
     // Under Pricing v3 the iPhone is 500 a minute, so an older app's minutes left stay right.
     credits: { phoneMilliPerMinute: pricing ? PHONE_MILLI_PER_MINUTE_V3 : PHONE_CREDIT_MILLI_PER_MINUTE },
     plan: shownPlan === "free" ? "free" : "paid",

@@ -77,6 +77,22 @@ export function sentMessageText(events: readonly AgentChatEventEnvelope[], sent:
 }
 
 /**
+ * The text a running turn's timed card goes with: the newest message, then
+ * the reply so far. Subagent reports are not messages here.
+ */
+export function runningTurnMessages(events: readonly AgentChatEventEnvelope[], sent: SponsoredSentTurn): CloudSponsoredMessage[] {
+  const message = events[sent.index]?.event;
+  const asked = message?.type === "user_message" ? tail(message.displayText ?? message.text) : "";
+  const after: string[] = [];
+  for (let index = sent.index + 1; index < events.length; index += 1) {
+    const event = events[index]!.event;
+    if (event.type === "text") after.push(event.text);
+  }
+  const reply = tail(after.join(""));
+  return reply ? [{ role: "user", content: asked }, { role: "assistant", content: reply }] : [{ role: "user", content: asked }];
+}
+
+/**
  * The chat's last turn when it finished well and nothing came after it: its
  * id, when it ended, and its request and reply. Null while a turn runs, after
  * a failed or stopped turn, or when the person already wrote again.
