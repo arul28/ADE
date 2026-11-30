@@ -1,27 +1,27 @@
 import type { CloudWaitUntil } from "./analytics";
-import { UNSAVED_CHAT_WINDOW_MS, adContextFor, adsOnHere, cloudNetworkOf, computerRatesMilli, countAdProof, noteCloudNetworkProof, noteUnverified, repeatOfCountedMessage } from "./adPrice";
+import { UNSAVED_CHAT_WINDOW_MS, adContextFor, adsOnHere, cloudNetworkOf, computerRatesMilli, countAdProof, firstMessageRoomSql, messageTurnIds, noteCloudNetworkProof, noteUnverified, repeatOfCountedMessage } from "./adPrice";
 import type { CloudAdProofAnswer } from "./contract";
 import { blockedReason, freeModelAdGate, honorGpc, ownCloudComputer, ownLivePhone, type GravityEnv } from "./gravity";
 import { ROW_ID, UNREADABLE_REQUEST_MESSAGE, badRequest, fail, json, knowsPricingV3, readJson, shortString } from "./http";
-import { utcDay, type CloudSize, type V3Rate } from "./plans";
+import type { CloudSize, V3Rate } from "./plans";
 import { readCloudSettings } from "./settings";
 import { readConsent, requestNetwork, sponsoredRequester } from "./sponsoredConsent";
 import { adTerms, pricingV3Mode, pricingV3Reaches } from "./sponsoredSwitch";
 import { loadAccount, reportCloudFailure, type AccountRow, type ComputerRow } from "./store";
 
-// Pricing v3's proof from a person's message (`adPrice.ts` has the price):
-// `POST /cloud/sponsored/sent`, and a message that wakes a computer at 0
-// credits (`routes.ts`). A proof is the app's word: the server never sees a
-// cloud chat's messages. What bounds it: one proof per (account, chat,
-// message); only the account's own computer or live phone; nothing from the
-// network of the account's own cloud computers; a chat no computer saved
-// yet holds the price with ads only briefly, a few times a day; and the
-// account's day (`countAdProof` `tied`): message proofs run at most
-// `SENT_PROOFS_AHEAD` ahead of that day's card requests (a DAEX Free Models
-// chat's, of that chat kind's), under `PROOFS_A_DAY` in all.
+export { UNSAVED_CHAT_PROOFS_A_DAY } from "./adPrice";
 
-/** How many proofs for chats with no saved copy one computer takes a UTC day (a phone: one session's 120 minutes). */
-export const UNSAVED_CHAT_PROOFS_A_DAY = { computer: 6, phone: 12 } as const;
+// Pricing v3's proof from a person's message (`adPrice.ts` has the price):
+// `POST /cloud/sponsored/sent`, a message that wakes a computer at 0
+// credits (`routes.ts`), and a new computer's first message. A proof is the
+// app's word: the server never sees a cloud chat's messages. What bounds it:
+// one proof per (account, chat, message); only the account's own computer or
+// live phone; nothing from the network of the account's own cloud computers;
+// a chat no computer saved yet holds the price with ads only briefly, a few
+// times a day; and a card request behind it (`countAdProof`): a message soon
+// after a counted proof there is covered, and one that opens a window counts
+// only a few times ahead of the account's last reply proof, which is a card
+// request. All under `PROOFS_A_DAY`.
 
 const notFound = () => fail("not_found", "That DAEX Cloud route doesn't exist.", 404);
 
@@ -50,14 +50,6 @@ async function chatPlace(env: GravityEnv, userId: string, chatId: string, instan
   `).bind(instanceId, instanceId, userId, chatId).first<{ total: number; child: number; here: number }>();
   if (!copies || copies.total === 0) return "unsaved";
   return copies.here && !copies.child ? "here" : "elsewhere";
-}
-
-/** Proofs for unsaved chats one computer or phone took today (`turn_id` `new:<message>`). */
-async function unsavedProofsToday(env: GravityEnv, userId: string, column: "instance_id" | "phone_id", id: string, now: number): Promise<number> {
-  const dayStart = Date.parse(`${utcDay(now)}T00:00:00Z`);
-  const row = await env.DB.prepare(`select count(*) as n from cloud_ad_proofs where user_id = ? and ${column} = ? and turn_id like 'new:%' and at >= ?`)
-    .bind(userId, id, dayStart).first<{ n: number }>();
-  return row?.n ?? 0;
 }
 
 /**
@@ -104,17 +96,13 @@ async function proveSent(
   const saved = instanceId ? place === "here" : (await chatPlace(env, userId, input.chatId, null)) === "here";
   // A repeat (a second device, or a retry of a request cut short): its window set back if the cut lost it.
   if (await repeatOfCountedMessage(env, account, input.messageId, freeModel, now)) return refused("repeat");
-  if (saved) return countAdProof(env, account, { chatId: input.chatId, turnId: `msg:${input.messageId}`, kind: "sent", freeModel, tied: true, ...targets }, now);
-  // Each target has its own day's cap: a chat on a computer that holds the phone still counts for the phone once the computer's are used.
-  const capped = {
-    instanceId: instanceId && (await unsavedProofsToday(env, userId, "instance_id", instanceId, now)) < UNSAVED_CHAT_PROOFS_A_DAY.computer ? instanceId : null,
-    phoneId: phoneId && (await unsavedProofsToday(env, userId, "phone_id", phoneId, now)) < UNSAVED_CHAT_PROOFS_A_DAY.phone ? phoneId : null,
-  };
-  if (!capped.instanceId && !capped.phoneId) return refused("not_cloud");
-  // Kept as a proof whose window ends in a few minutes (never past the whole window's).
+  if (saved) return countAdProof(env, account, { chatId: input.chatId, turnId: `msg:${input.messageId}`, kind: "sent", freeModel, messageId: input.messageId, message: { unsaved: false }, ...targets }, now);
+  // A chat no computer saved yet: a proof whose window ends in a few minutes (never past the whole window's),
+  // a few a day on each target (`UNSAVED_CHAT_PROOFS_A_DAY`), a chat on a computer that holds the phone
+  // still counting for the phone once the computer's are used.
   const windowMs = adTerms(await readCloudSettings(env)).windowMinutes * 60_000;
   const targetAt = Math.min(now, now - windowMs + UNSAVED_CHAT_WINDOW_MS);
-  return countAdProof(env, account, { chatId: input.chatId, turnId: `new:${input.messageId}`, kind: "sent", freeModel, targetAt, tied: true, ...capped }, now);
+  return countAdProof(env, account, { chatId: input.chatId, turnId: `new:${input.messageId}`, kind: "sent", freeModel, targetAt, messageId: input.messageId, message: { unsaved: true }, ...targets }, now);
 }
 
 /**
@@ -136,12 +124,12 @@ export async function handleSent(request: Request, env: GravityEnv, userId: stri
 
 /**
  * One message counts once, whatever chat id it came under: a chat saved after
- * it came (`new:` then `msg:`), or a new lane's first message, counted at its
+ * it came (`new:` then `msg:`), covered or not (`cov:`), or a new lane's first message, counted at its
  * launch under the launch id, then sent again by the app under its chat's.
  */
 async function messageCounted(env: GravityEnv, userId: string, messageId: string): Promise<boolean> {
-  const hit = await env.DB.prepare("select 1 as hit from cloud_ad_proofs where user_id = ? and turn_id in (?, ?) limit 1")
-    .bind(userId, `msg:${messageId}`, `new:${messageId}`).first<{ hit: number }>();
+  const hit = await env.DB.prepare("select 1 as hit from cloud_ad_proofs where user_id = ? and turn_id in (?, ?, ?) limit 1")
+    .bind(userId, ...messageTurnIds(messageId)).first<{ hit: number }>();
   return hit != null;
 }
 
@@ -153,8 +141,10 @@ export type FirstMessageProof = { request: Request; chatId: string; messageId: s
  * person's first message: a launch's, or an app's create with `adProof`) will
  * count for it: it runs at the ad rate from its first minute. Null when it won't (Pricing v3 or ads not
  * reaching the account, ads off, no ads here, the network of the account's own
- * computers, a message already counted), so the create checks hours at the
- * full rate as before. Never fails the create.
+ * computers, a message already counted, no room for another window-opening
+ * message or the day's proofs used, `firstMessageRoomSql`), so the create checks
+ * hours at the full rate as before. The reservation checks that room again in
+ * its own write. Never fails the create.
  */
 export async function firstMessageRate(env: GravityEnv, account: AccountRow, size: CloudSize, proof: FirstMessageProof, now: number, waitUntil?: CloudWaitUntil): Promise<V3Rate | null> {
   try {
@@ -167,6 +157,8 @@ export async function firstMessageRate(env: GravityEnv, account: AccountRow, siz
     const consent = await honorGpc(env, account, await readConsent(env, account.user_id), who, now);
     if (!adsOnHere(env, consent, account, who, knowsPricingV3(proof.request), now)) return null;
     if (await messageCounted(env, account.user_id, proof.messageId)) return null;
+    const room = firstMessageRoomSql(account.user_id, now);
+    if (!(await env.DB.prepare(`select (${room.sql}) as ok`).bind(...room.binds).first<{ ok: number }>())?.ok) return null;
     const asn = requestNetwork(proof.request);
     const network = await cloudNetworkOf(env, account.user_id, asn, now);
     if (network === "own") {

@@ -1,4 +1,4 @@
-import { adsOnHere, countStoredFirstProof, freeSmallWayOut, noteActivityReport, noteOutsideAgentWork, readWakePrice, syncComputerPrice, wakeRateMilli } from "./adPrice";
+import { adsOnHere, countStoredFirstProof, firstMessageRoomSql, freeSmallWayOut, messageTurnIds, noteActivityReport, noteOutsideAgentWork, readWakePrice, syncComputerPrice, wakeRateMilli } from "./adPrice";
 import { firstMessageRate, proofIds, proveWakeMessage } from "./adProof";
 import { authenticate } from "../callerToken";
 import { liveUsedWithPhones } from "./credits";
@@ -657,8 +657,13 @@ async function reserveComputer(env: CloudEnv, account: AccountRow, args: {
 }): Promise<{ ok: true; pendingId: string; adPriceTaken?: true } | ({ ok: false } & Refused) | { ok: false; response: Response; refusal: null } | { ok: false; replay: true }> {
   const pendingId = newPendingId();
   // The ad price is one message's for one computer: this write decides it, so of two creates naming the
-  // message only one gets it; the other is reserved at the full price (`adPriceTaken`).
-  const proofGuard = args.adPrice ? { sql: `and not ${FIRST_PROOF_TAKEN_SQL}`, binds: firstProofTakenBinds(account.user_id, args.adPrice.proof.messageId) } : { sql: "", binds: [] };
+  // message only one gets it; the other is reserved at the full price (`adPriceTaken`). So does the room
+  // for a window-opening message (`firstMessageRoomSql`): of two creates at the last room, one gets it.
+  const room = args.adPrice ? firstMessageRoomSql(account.user_id, args.now) : null;
+  const adPriceRefused = args.adPrice && room
+    ? { sql: `(${FIRST_PROOF_TAKEN_SQL} or not (${room.sql}))`, binds: [...firstProofTakenBinds(account.user_id, args.adPrice.proof.messageId), ...room.binds] }
+    : null;
+  const proofGuard = adPriceRefused ? { sql: `and not ${adPriceRefused.sql}`, binds: adPriceRefused.binds } : { sql: "", binds: [] };
   const cutoff = args.now - PENDING_TIMEOUT_MS;
   const hideMacs = !await macReaches(env, account.user_id);
   const count = accountComputerCountSql("?", { moveFrom: args.moveFromInstanceId, cutoff, hideMacs });
@@ -699,8 +704,8 @@ async function reserveComputer(env: CloudEnv, account: AccountRow, args: {
   const tagTaken = await env.DB.prepare("select 1 as taken from cloud_computers where request_id = ? and user_id <> ? limit 1")
     .bind(args.requestId, account.user_id).first<{ taken: number }>();
   if (tagTaken) return { ok: false, response: badRequest("That request can't be used."), refusal: null };
-  if (args.adPrice) {
-    const taken = await env.DB.prepare(`select ${FIRST_PROOF_TAKEN_SQL} as taken`).bind(...proofGuard.binds).first<{ taken: number }>();
+  if (adPriceRefused) {
+    const taken = await env.DB.prepare(`select ${adPriceRefused.sql} as taken`).bind(...adPriceRefused.binds).first<{ taken: number }>();
     if (taken?.taken) {
       const full = await reserveComputer(env, account, { ...args, adPrice: null });
       return full.ok ? { ...full, adPriceTaken: true } : full;
@@ -719,10 +724,10 @@ async function reserveComputer(env: CloudEnv, account: AccountRow, args: {
 }
 
 /** A first message counted already, or kept by a live computer's reservation to count (`ad_first_proof`, `[chat id, message id]`). */
-const FIRST_PROOF_TAKEN_SQL = `(exists (select 1 from cloud_ad_proofs where user_id = ? and turn_id in ('msg:' || ?, 'new:' || ?))
+const FIRST_PROOF_TAKEN_SQL = `(exists (select 1 from cloud_ad_proofs where user_id = ? and turn_id in (?, ?, ?))
   or exists (select 1 from cloud_computers where user_id = ? and deleted_at is null and ad_first_proof is not null
     and case when json_valid(ad_first_proof) then json_extract(ad_first_proof, '$[1]') end = ?))`;
-const firstProofTakenBinds = (userId: string, messageId: string): string[] => [userId, messageId, messageId, userId, messageId];
+const firstProofTakenBinds = (userId: string, messageId: string): string[] => [userId, ...messageTurnIds(messageId), userId, messageId];
 
 async function releasePending(env: CloudEnv, pendingId: string): Promise<void> {
   await env.DB.prepare("delete from cloud_computers where instance_id = ?").bind(pendingId).run();
@@ -950,7 +955,8 @@ export async function createComputer(env: CloudEnv, userId: string, provider: Cl
     return refused(reservation.refusal ? refuse({ response: reservation.response, refusal: reservation.refusal }) : reservation.response);
   }
   if (reservation.adPriceTaken) {
-    // Another create took the message first: this one is at the full price, and its hours are checked at it.
+    // Another create took the message, or the last room for a window-opening message, first: this one is at the
+    // full price, and its hours are checked at it.
     const fullEmpty = outOfHoursFor(size.multiplierMilli, size.type === "mac");
     if (fullEmpty) {
       await releasePending(env, reservation.pendingId);

@@ -7,9 +7,15 @@ import type { CloudDb } from "./store";
 // never per chat: a script can make up a new chat id for every call.
 //
 // The card event is a card request (`gravity.ts` `handleAd`) in a chat these
-// models served, once per turn, once Gravity answered it (a card, a test
-// card, or none to show): a failed request, or one the day's limit refused,
-// starts nothing over. A current app asks when the turn's message is sent,
+// models served, with the turn's text, really made for the person: it went
+// to Gravity (whatever Gravity answers, or if Gravity fails: the partner's
+// failure is never the person's), or the day's limit alone refused it (the
+// account's, or the ceiling on every account's). An ask with no text, one
+// the rules refuse (the yes, the switch, a chat these models didn't serve),
+// or a second request after an answered no card starts nothing; a turn the
+// day's limit refused keeps that answer, so its repeats start nothing again.
+// A request that failed may be asked again (each try a request under the
+// day's limit). A current app asks when the turn's message is sent,
 // so the meter starts over at the turn's start; an older one asks at the
 // reply's end. ADE's apps ask only while the chat's card place is on screen
 // in a window in front, so a person using them in the app resets the meter
@@ -76,7 +82,7 @@ export function meterTokensStatement(env: CloudDb, userId: string, inputTokens: 
     .bind(inputTokens, now, userId);
 }
 
-/** A card was asked for in a chat these models served, and Gravity answered: the meter starts over. */
+/** A card request was made in a chat these models served (see above): the meter starts over. */
 export async function resetFreeModelMeter(env: CloudDb, userId: string, now: number): Promise<void> {
   await env.DB.prepare(`
     update cloud_free_model_meters set calls = 0, input_tokens = 0, since_at = ?, slowed_at = null, paused_at = null, updated_at = ?
