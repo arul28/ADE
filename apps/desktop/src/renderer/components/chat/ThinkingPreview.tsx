@@ -74,6 +74,18 @@ export function deriveLiveThinkingRowKey(
   return null;
 }
 
+/**
+ * The rows end in tool (work) rows that follow a thought directly: the case in
+ * which a shown preview holds a moment (useSteadyLiveThinkingKey). Text, or
+ * anything else, between the thought and the tool closes it at once, so the
+ * preview never stays open above an answer that arrived with the tool call.
+ */
+export function liveToolRowsFollowThought(rows: readonly LiveThinkingCandidateRow[]): boolean {
+  let index = rows.length - 1;
+  while (index >= 0 && rows[index]!.event.type === "work_log_group") index -= 1;
+  return index < rows.length - 1 && index >= 0 && rows[index]!.event.type === "reasoning";
+}
+
 /** A thought streams this long before it takes the tall live preview. */
 export const LIVE_THINKING_PROMOTE_MS = 300;
 /** A shown preview stays this long after a tool row starts below it. */

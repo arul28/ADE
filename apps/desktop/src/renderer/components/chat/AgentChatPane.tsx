@@ -9656,6 +9656,16 @@ export function AgentChatPane({
       setDetachedHistorySessionIds(new Set());
       detachedLiveEventsBySessionRef.current = {};
       loadedHistoryRef.current.clear();
+      // With the rows gone, a kept position would page from where they ended.
+      olderHistoryCursorRef.current = {};
+      setOlderHistoryCursorBySession((prev) => (Object.keys(prev).length ? {} : prev));
+      if (trimmedHeadSessionsRef.current.size) {
+        trimmedHeadSessionsRef.current.clear();
+        setTrimmedHeadSessionIds(new Set());
+      }
+      headTrimCountRef.current.clear();
+      olderHistoryCursorRecoveryAtRef.current.clear();
+      backfillCappedSessionsRef.current.clear();
       setEventsBySession({});
       setTurnActiveBySession({});
       setPendingInputsBySession({});
@@ -9712,6 +9722,9 @@ export function AgentChatPane({
     }
     for (const sessionId of [...headTrimCountRef.current.keys()]) {
       if (!retainedSessionIds.has(sessionId)) headTrimCountRef.current.delete(sessionId);
+    }
+    for (const sessionId of [...olderHistoryCursorRecoveryAtRef.current.keys()]) {
+      if (!retainedSessionIds.has(sessionId)) olderHistoryCursorRecoveryAtRef.current.delete(sessionId);
     }
     olderHistoryCursorRef.current = pruneSessionRecord(olderHistoryCursorRef.current, retainedSessionIds);
     for (const sessionId of [...loadedHistoryRef.current]) {
@@ -10320,6 +10333,12 @@ export function AgentChatPane({
         await loadHistory(sessionId, { force: true, pin });
       } finally {
         setOlderHistoryLoadingBySession((prev) => ({ ...prev, [sessionId]: false }));
+      }
+      // The wait is for a re-read that found no position. One that found it
+      // has done its job: a later trim (one during the walk from it, say)
+      // may re-read at once instead of stopping paging for 15 s.
+      if (olderHistoryCursorRef.current[sessionId] != null) {
+        olderHistoryCursorRecoveryAtRef.current.delete(sessionId);
       }
       return;
     }
@@ -11176,6 +11195,12 @@ export function AgentChatPane({
           if (detachedHistorySessionsRef.current.delete(sessionId)) {
             setDetachedHistorySessionIds(new Set(detachedHistorySessionsRef.current));
           }
+          // Its rows are gone: a kept position would page on from where they
+          // ended, and an older page landing before the re-read would sit
+          // above a gap that never loads.
+          applyOlderHistoryCursor(sessionId, null, false);
+          headTrimCountRef.current.delete(sessionId);
+          olderHistoryCursorRecoveryAtRef.current.delete(sessionId);
         }
         setEventsBySession((prev) => pruneSessionRecord(prev, keep));
       }
@@ -11192,7 +11217,7 @@ export function AgentChatPane({
     if (!departed.length) return;
     for (const sessionId of departed) releaseRetainedChatSession(sessionId);
     clearAgentChatSessionViewCacheForSessions(departed);
-  }, [initialSessionId, isWorkDraftComposer, lockSessionId, lockedSingleSessionMode, selectedSessionId, sessions]);
+  }, [applyOlderHistoryCursor, initialSessionId, isWorkDraftComposer, lockSessionId, lockedSingleSessionMode, selectedSessionId, sessions]);
 
   // Stay true until this open has seeded the source chat's model. The catalog
   // can arrive without it; treating that fallback as a user choice would keep

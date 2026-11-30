@@ -207,6 +207,7 @@ import {
   ThinkingPreview,
   ThoughtBlock,
   deriveLiveThinkingRowKey,
+  liveToolRowsFollowThought,
   useSteadyLiveThinkingKey,
   formatThinkingElapsed,
 } from "./ThinkingPreview";
@@ -6267,6 +6268,15 @@ const SCROLL_RESTORE_MAX_CORRECTION_FRAMES = 60;
 const SCROLL_RESTORE_STABLE_FRAMES = 2;
 /** Automatic older pages allowed between two reader scrolls (not counting an underfilled pane). */
 const MAX_CHAINED_AUTO_OLDER_PAGES = 1;
+/**
+ * Re-arms allowed between two reader scrolls after loads that put nothing
+ * above: a recovered position's walk over rows already on screen, which over
+ * the network stops every 32 pages (8 MB, so 4 for a full 32 MB window).
+ * Nothing moved, so the thread cannot have jumped; the walk goes on while the
+ * reader waits at the top. Capped as well, since the list cannot see whether
+ * a load moved the position at all.
+ */
+const MAX_CHAINED_OLDER_WALK_LOADS = 8;
 /** Quiet time after a chat opens before its older history starts filling in by itself. */
 const OLDER_HISTORY_AUTO_FILL_DELAY_MS = 1_500;
 /** Longest an older-history backfill page waits for an idle slot before it runs anyway. */
@@ -6774,6 +6784,8 @@ function AgentChatMessageListMain({
   // Automatic older-page requests (sentinel, re-arm, restore settle) since the
   // reader last scrolled. Capped so pages never chain on their own.
   const autoOlderLoadsSinceUserScrollRef = useRef(0);
+  // Re-arms since then after loads that put nothing above (MAX_CHAINED_OLDER_WALK_LOADS).
+  const walkOlderLoadsSinceUserScrollRef = useRef(0);
   // The row list changed while the reader was scrolled up: the rows they were
   // looking at, read from the DOM before the commit, so the layout effect can
   // put them back exactly (see the list anchor effect).
@@ -6837,6 +6849,7 @@ function AgentChatMessageListMain({
     scrollRestoreSettledRef.current = false;
     scrollRestoreActiveRef.current = needsScrollRestore(nextMemory);
     autoOlderLoadsSinceUserScrollRef.current = 0;
+    walkOlderLoadsSinceUserScrollRef.current = 0;
     pendingListAnchorRef.current = null;
     if (scrollRafRef.current !== null) {
       cancelAnimationFrame(scrollRafRef.current);
@@ -7034,7 +7047,7 @@ function AgentChatMessageListMain({
 
   const maybeRequestOlderHistory = useCallback((
     scrollTopNow: number,
-    source: "reader" | "auto" | "underfill" | "backfill",
+    source: "reader" | "auto" | "walk" | "underfill" | "backfill",
   ) => {
     // Two viewport-heights of runway, falling back to the near-top threshold
     // before the pane has been measured. See PREFETCH_OLDER_VIEWPORT_HEIGHTS.
@@ -7053,6 +7066,9 @@ function AgentChatMessageListMain({
     if (source === "auto") {
       if (autoOlderLoadsSinceUserScrollRef.current >= MAX_CHAINED_AUTO_OLDER_PAGES) return;
       autoOlderLoadsSinceUserScrollRef.current += 1;
+    } else if (source === "walk") {
+      if (walkOlderLoadsSinceUserScrollRef.current >= MAX_CHAINED_OLDER_WALK_LOADS) return;
+      walkOlderLoadsSinceUserScrollRef.current += 1;
     }
     onLoadOlderHistoryRef.current?.({ backfill: source === "backfill", whenScrollQuiet });
   }, [whenScrollQuiet]);
@@ -7070,15 +7086,23 @@ function AgentChatMessageListMain({
   // Keyed strictly on the load COMPLETING (true -> false), not on transcript
   // identity: `events` changes on every streaming delta, and re-arming on that
   // would keep paging a thread the reader is merely parked at the top of.
+  //
+  // A load that put nothing above (the oldest row is the one it started
+  // with) re-arms as a walk step (MAX_CHAINED_OLDER_WALK_LOADS), not as the
+  // one chained page.
   const wasLoadingOlderHistoryRef = useRef(false);
+  const eventsHeadRef = useRef(events[0]);
+  eventsHeadRef.current = events[0];
+  const olderLoadStartHeadRef = useRef<AgentChatEventEnvelope | undefined>(undefined);
   useEffect(() => {
     const finishedLoading = wasLoadingOlderHistoryRef.current && !loadingOlderHistory;
+    if (!wasLoadingOlderHistoryRef.current && loadingOlderHistory) olderLoadStartHeadRef.current = eventsHeadRef.current;
     wasLoadingOlderHistoryRef.current = loadingOlderHistory;
     if (!finishedLoading || !hasOlderHistory || olderHistoryError) return;
     const root = scrollRef.current;
     if (!root) return;
     if (root.scrollTop > resolveOlderHistoryPrefetchTriggerPx(root.clientHeight)) return;
-    maybeRequestOlderHistory(root.scrollTop, "auto");
+    maybeRequestOlderHistory(root.scrollTop, eventsHeadRef.current === olderLoadStartHeadRef.current ? "walk" : "auto");
   }, [loadingOlderHistory, hasOlderHistory, olderHistoryError, maybeRequestOlderHistory]);
 
   // Backfill: page the rest of the transcript in during idle time, one page
@@ -7533,11 +7557,12 @@ function AgentChatMessageListMain({
       break;
     }
   }
-  // A tool row is the live turn's newest: a shown preview holds a moment
-  // (useSteadyLiveThinkingKey). A boolean, so a delta does not change it.
+  // The live turn's newest rows are tools right after a thought: a shown
+  // preview holds a moment (useSteadyLiveThinkingKey). A boolean, so a delta
+  // does not change it.
   const liveTurnToolIsNewest = showStreamingIndicator
     && !sessionEnded
-    && allGroupedRows[allGroupedRows.length - 1]?.event.type === "work_log_group";
+    && liveToolRowsFollowThought(allGroupedRows);
   // A stop receipt auto-collapses once its queued messages have run — best-effort:
   // once a *later* turn (different turnId, i.e. the next turn) completes. The
   // interrupted turn's own `done` does not count.
@@ -9169,6 +9194,7 @@ function AgentChatMessageListMain({
   const noteReaderScrollIntent = useCallback(() => {
     lastReaderScrollAtRef.current = performance.now();
     autoOlderLoadsSinceUserScrollRef.current = 0;
+    walkOlderLoadsSinceUserScrollRef.current = 0;
     if (scrollRestoreActiveRef.current) finishScrollRestore();
   }, [finishScrollRestore]);
 
@@ -9338,6 +9364,7 @@ function AgentChatMessageListMain({
     // get their one chained page back.
     lastReaderScrollAtRef.current = performance.now();
     autoOlderLoadsSinceUserScrollRef.current = 0;
+    walkOlderLoadsSinceUserScrollRef.current = 0;
     // A scrollbar drag upward (wheel, keys and touch arm through the scroll direction).
     if (readerPointerHeldRef.current && target.scrollTop < previousScrollTop - 0.5) armOlderHistoryBackfill();
     maybeRequestOlderHistory(target.scrollTop, "reader");
@@ -9349,8 +9376,13 @@ function AgentChatMessageListMain({
     if (up) {
       releaseBottomStickinessForUserScroll();
       armOlderHistoryBackfill();
+      // At the very top an upward wheel, key or swipe scrolls nothing, so no
+      // scroll event asks for the next page (a walk that stopped there would
+      // wait for a scroll down and up again). The last scroll position, not a
+      // layout read: elsewhere this costs one compare.
+      if (lastScrollTopRef.current <= 1) maybeRequestOlderHistory(lastScrollTopRef.current, "reader");
     }
-  }, [armOlderHistoryBackfill, releaseBottomStickinessForUserScroll]);
+  }, [armOlderHistoryBackfill, maybeRequestOlderHistory, releaseBottomStickinessForUserScroll]);
 
   const handleWheel = useCallback((event: React.WheelEvent<HTMLDivElement>) => {
     noteReaderScrollIntent();
@@ -9857,9 +9889,14 @@ function AgentChatMessageListMain({
           {hasOlderHistory ? (
             /* Older history backfills silently: the IntersectionObserver on this
                sentinel (and the underfill effect) page it in without ever asking
-               the reader to do anything, so the healthy path renders an EMPTY
-               fixed-height slot. Only a latched failure earns words. The height
-               is constant either way, so toggling never shifts the transcript.
+               the reader to do anything, so the healthy path renders a quiet
+               fixed-height slot. A load still running after 400 ms (a reader
+               at the top waits on it, e.g. a remote chat's walk to the rows
+               above a trimmed window) fades in a note. It goes when the load
+               ends, but the next step of the same walk shows it again at once
+               (the slot stays opaque for 300 ms). A latched failure earns a
+               retry. The height is constant either way, so toggling never
+               shifts the transcript.
                Unmounts entirely once the head of the transcript is reached. */
             <div
               ref={olderHistorySentinelRef}
@@ -9879,7 +9916,17 @@ function AgentChatMessageListMain({
                 >
                   {loadingOlderHistory ? "loading earlier messages…" : "couldn’t load earlier messages · retry"}
                 </button>
-              ) : null}
+              ) : (
+                // Kept mounted so its opacity outlives a gap of a frame or two.
+                <span
+                  style={{
+                    opacity: loadingOlderHistory ? 1 : 0,
+                    transition: `opacity 150ms ease-out ${loadingOlderHistory ? 400 : 300}ms`,
+                  }}
+                >
+                  {loadingOlderHistory ? "loading earlier messages…" : null}
+                </span>
+              )}
             </div>
           ) : null}
           {/* Proof with no following turn completion is a chronological tail
