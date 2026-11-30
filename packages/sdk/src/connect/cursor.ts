@@ -204,8 +204,17 @@ async function cursorModelSelection(
   if (!isAuto) {
     try {
       rows = await cursorCatalog(sdk, apiKey);
-    } catch {
-      // Without the catalog, send the name as given; Cursor says if it is wrong.
+    } catch (cause) {
+      // Without the catalog the model's tier is unknown, and Cursor's default
+      // can be Fast at several times the price. Only a caller who chose `fast`
+      // may go ahead.
+      if (!custom.some((param) => param.id === "fast")) {
+        throw new ConnectError("provider_unavailable", "Cursor's model list is unavailable, so the standard tier can't be confirmed. Try again shortly.", {
+          provider: "cursor",
+          retryable: true,
+          cause,
+        });
+      }
     }
   }
   const row = isAuto ? undefined : rows.find((entry) => entry.id === wanted || entry.aliases?.includes(wanted ?? ""));

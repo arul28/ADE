@@ -177,7 +177,7 @@ async function respondJson(reply: ConnectResponse, exposeDetails: boolean): Prom
   return json(donePayload(done ? { ...done, text: done.text || streamed } : undefined, exposeDetails));
 }
 
-async function respondStream(reply: ConnectResponse, exposeDetails: boolean): Promise<Response> {
+async function respondStream(reply: ConnectResponse, exposeDetails: boolean, stop: AbortController): Promise<Response> {
   const iterator = reply[Symbol.asyncIterator]();
   // Pull the first event before answering, so a sign-in or plan error is a
   // plain JSON error with the right status rather than a broken stream.
@@ -202,6 +202,8 @@ async function respondStream(reply: ConnectResponse, exposeDetails: boolean): Pr
       }
     },
     cancel() {
+      // The reader went away: stop the provider now, not at its next event.
+      stop.abort();
       void iterator.return?.(undefined);
     },
   });
@@ -281,14 +283,15 @@ export function createConnectHandler(options: ConnectHandlerOptions): ConnectHan
 
     "POST /respond": async ({ userId, request }) => {
       const input = await body(request);
-      let connectRequest = requestFromBody(input, request.signal);
+      const stop = new AbortController();
+      let connectRequest = requestFromBody(input, AbortSignal.any([request.signal, stop.signal]));
       if (options.prepareRequest) {
         connectRequest = await options.prepareRequest(connectRequest, { userId, body: input, httpRequest: request });
       }
       const reply = ai.respond(userId, connectRequest);
       return (request.headers.get("accept") ?? "").includes("application/json")
         ? respondJson(reply, exposeDetails)
-        : respondStream(reply, exposeDetails);
+        : respondStream(reply, exposeDetails, stop);
     },
 
     ...Object.fromEntries(

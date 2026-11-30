@@ -279,8 +279,9 @@ export function createConnectVault(options: ConnectVaultOptions): ConnectVault {
       const storageKey = await credentialKey(userId, provider);
       const existing = await serial(storageKey, async () => {
         const current = unsaved.get(storageKey)?.credential ?? (await read(storageKey).catch(() => null));
-        unsaved.delete(storageKey);
         await storage.delete(storageKey);
+        // Only now: if the delete failed, the unsaved copy is still the live token.
+        unsaved.delete(storageKey);
         return current;
       });
       if (existing?.provider === "codex" && removeOptions?.revoke !== false && existing.refreshToken) {
