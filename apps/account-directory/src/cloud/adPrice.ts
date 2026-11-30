@@ -684,6 +684,56 @@ const targetKeys = (targets: ProofTargets): string[] => [
 /** A proof for a chat with no saved copy holds the price with ads this long, not the whole window. */
 export const UNSAVED_CHAT_WINDOW_MS = 10 * 60_000;
 
+/**
+ * Proofs that price a computer or phone, one account may count a UTC day. An
+ * honest day has one per message and one per reply; a single counted proof
+ * holds one computer and one phone for the whole window, so only about one an
+ * hour per computer matters. This is far past the busiest day of work (the
+ * day's card requests, `gravity.ts`, stop well before it) and only stops a
+ * loop. A proof past it is not counted.
+ */
+export const PROOFS_A_DAY = 1_000;
+/**
+ * How far a day's message proofs (`/sent`, `adProof.ts`) may run ahead of the
+ * account's card requests that day (`noteCardAsk`): a person's sends lead
+ * their card requests only by the turns still running and the few replies
+ * they stop or never look at. At most this many windows a day with no card
+ * request behind them; past it, a message proof needs another card request.
+ */
+export const SENT_PROOFS_AHEAD = 24;
+
+/**
+ * The account's own counts of a day (`cloud_sponsored_days`) that bound
+ * proofs: counted proofs that price something, message proofs (outside and
+ * in DAEX Free Models chats), and card requests (any chat, and in DAEX Free
+ * Models chats). Per account, never `*`.
+ */
+const PROOF_DAY = {
+  counted: "proof_counted",
+  sent: "proof_sent",
+  sentFreeModel: "proof_sent_fm",
+  cardAsk: "card_ask",
+  cardAskFreeModel: "card_ask_fm",
+} as const;
+
+/**
+ * A card request of this account's that reached Gravity's request, or was
+ * refused only by the day's limit (`gravity.ts` `handleAd`): what a message's
+ * proof is tied to. Counted once per claim. Never fails the card.
+ */
+export async function noteCardAsk(env: GravityEnv, userId: string, freeModel: boolean, now: number): Promise<void> {
+  const day = utcDay(now);
+  const bump = (kind: string) => env.DB.prepare(`
+    insert into cloud_sponsored_days (day, user_id, kind, count) values (?, ?, ?, 1)
+    on conflict (day, user_id, kind) do update set count = count + 1
+  `).bind(day, userId, kind);
+  try {
+    await env.DB.batch([bump(PROOF_DAY.cardAsk), ...(freeModel ? [bump(PROOF_DAY.cardAskFreeModel)] : [])]);
+  } catch (error) {
+    reportCloudFailure("cloud.ad_price.card_ask_count_failed", { message: error instanceof Error ? error.message : "unknown" });
+  }
+}
+
 /** A target's window column set to `at` if that is later; a new target row otherwise. */
 const raiseTargetSql = (column: "proof_at" | "fm_proof_at", select: string): string => `
   insert into cloud_ad_targets (target, user_id, ${column}, updated_at) ${select}
@@ -699,43 +749,79 @@ const raiseTargetSql = (column: "proof_at" | "fm_proof_at", select: string): str
  * row and its targets' window are written in one batch, so a request cut
  * short keeps both or neither; a repeat sets back a window a row from before
  * that never wrote (`reassertProofs`) and moves nothing else.
+ *
+ * Bounded by the account's day: a proof that prices something counts only
+ * under `PROOFS_A_DAY`, and a message's proof (`tied`: `/sent` and a wake's
+ * message) only while the day's message proofs are under its card requests
+ * and `SENT_PROOFS_AHEAD` (in a DAEX Free Models chat, under that chat kind's
+ * own card requests, so with ads off a message proves nothing a card request
+ * didn't). Past either, it is not counted (`not_cloud`, the contract's only
+ * word for it; apps ignore the answer).
  */
 export async function countAdProof(
   env: GravityEnv,
   account: AccountRow,
-  proof: { chatId: string; turnId: string; kind: "reply" | "sent"; freeModel: boolean; targetAt?: number } & ProofTargets,
+  proof: { chatId: string; turnId: string; kind: "reply" | "sent"; freeModel: boolean; targetAt?: number; tied?: boolean } & ProofTargets,
   now: number,
 ): Promise<CloudAdProofAnswer> {
   const keys = targetKeys(proof);
   // A free-model chat on the person's own machine prices nothing, but counts for the owner's report.
   if (keys.length === 0 && !proof.freeModel) return { counted: false, reason: "not_cloud" };
   const column = proof.freeModel ? "fm_proof_at" : "proof_at";
+  const userId = account.user_id;
   const repeat = async (): Promise<CloudAdProofAnswer> => {
-    await reassertProofs(env, account, await storedProofs(env, account.user_id, column, "p.chat_id = ? and p.turn_id = ?", [proof.chatId, proof.turnId]), column, now);
+    await reassertProofs(env, account, await storedProofs(env, userId, column, "p.chat_id = ? and p.turn_id = ?", [proof.chatId, proof.turnId]), column, now);
     return { counted: false, reason: "repeat" };
   };
-  if (await env.DB.prepare("select 1 as hit from cloud_ad_proofs where user_id = ? and chat_id = ? and turn_id = ?").bind(account.user_id, proof.chatId, proof.turnId).first()) return repeat();
+  const counted = () => env.DB.prepare("select 1 as hit from cloud_ad_proofs where user_id = ? and chat_id = ? and turn_id = ?").bind(userId, proof.chatId, proof.turnId).first();
+  if (await counted()) return repeat();
   const targetAt = proof.targetAt ?? now;
   // A window that ended since the last tick goes back to the full price at its end first: the new
   // proof would otherwise hide that gap (the computer still on its ad rate, the phone's mark old).
   const scope = { instanceIds: proof.instanceId ? [proof.instanceId] : [] };
   if (keys.length) await syncAccountPrices(env, account, now, scope);
-  // Pruned by `pruneSponsored` (`sponsoredReport.ts`), never here. Each target moves only with this request's own row.
-  const ownRow = "exists (select 1 from cloud_ad_proofs where user_id = ? and chat_id = ? and turn_id = ? and at = ?)";
+  const day = utcDay(now);
+  // The day's bounds, read in the insert itself so two requests at once can't both pass the last one.
+  const dayCount = "coalesce((select count from cloud_sponsored_days where day = ? and user_id = ? and kind = ?), 0)";
+  const bounds: Array<{ sql: string; binds: unknown[] }> = [];
+  if (keys.length) bounds.push({ sql: `${dayCount} < ?`, binds: [day, userId, PROOF_DAY.counted, PROOFS_A_DAY] });
+  const sentKind = proof.freeModel ? PROOF_DAY.sentFreeModel : PROOF_DAY.sent;
+  if (proof.tied) {
+    bounds.push({
+      sql: `${dayCount} < ${dayCount} + ?`,
+      binds: [day, userId, sentKind, day, userId, proof.freeModel ? PROOF_DAY.cardAskFreeModel : PROOF_DAY.cardAsk, SENT_PROOFS_AHEAD],
+    });
+  }
+  const where = bounds.length ? bounds.map((bound) => bound.sql).join(" and ") : "1";
+  // Pruned by `pruneSponsored` (`sponsoredReport.ts`), never here. Each target and count moves only with this
+  // request's own row, matched by every value it wrote: two requests for one turn in the same millisecond
+  // never move each other's targets.
+  const ownRow = "exists (select 1 from cloud_ad_proofs where user_id = ? and chat_id = ? and turn_id = ? and at = ? and kind = ? and instance_id is ? and phone_id is ? and target_at = ?)";
+  const ownBinds = [userId, proof.chatId, proof.turnId, now, proof.kind, proof.instanceId, proof.phoneId, targetAt];
+  const bumpOwn = (kind: string) => env.DB.prepare(`
+    insert into cloud_sponsored_days (day, user_id, kind, count) select ?, ?, ?, 1 where ${ownRow}
+    on conflict (day, user_id, kind) do update set count = count + 1
+  `).bind(day, userId, kind, ...ownBinds);
   const [claimed] = await env.DB.batch([
     env.DB.prepare(`
-      insert into cloud_ad_proofs (user_id, chat_id, turn_id, kind, instance_id, phone_id, at, target_at) values (?, ?, ?, ?, ?, ?, ?, ?)
+      insert into cloud_ad_proofs (user_id, chat_id, turn_id, kind, instance_id, phone_id, at, target_at) select ?, ?, ?, ?, ?, ?, ?, ? where ${where}
       on conflict (user_id, chat_id, turn_id) do nothing
-    `).bind(account.user_id, proof.chatId, proof.turnId, proof.kind, proof.instanceId, proof.phoneId, now, targetAt),
-    countProofStatement(env, utcDay(now), `${proof.kind === "reply" ? "proof" : "sent"}:${productOf(proof, proof.freeModel)}`, account.user_id, proof.chatId, proof.turnId, now),
-    ...keys.map((key) => env.DB.prepare(raiseTargetSql(column, `select ?, ?, ?, ? where ${ownRow}`))
-      .bind(key, account.user_id, targetAt, now, account.user_id, proof.chatId, proof.turnId, now)),
+    `).bind(userId, proof.chatId, proof.turnId, proof.kind, proof.instanceId, proof.phoneId, now, targetAt, ...bounds.flatMap((bound) => bound.binds)),
+    countProofStatement(env, day, `${proof.kind === "reply" ? "proof" : "sent"}:${productOf(proof, proof.freeModel)}`, userId, proof.chatId, proof.turnId, now),
+    ...(keys.length ? [bumpOwn(PROOF_DAY.counted)] : []),
+    ...(proof.tied ? [bumpOwn(sentKind)] : []),
+    ...keys.map((key) => env.DB.prepare(raiseTargetSql(column, `select ?, ?, ?, ? where ${ownRow}`)).bind(key, userId, targetAt, now, ...ownBinds)),
     // The first one starts the hours an unanswered notice's proofs count for (`UNANSWERED_PROOF_MS`). A repeat sets nothing.
     ...(proof.freeModel ? [] : [env.DB.prepare(`update cloud_accounts set ad_first_proof_at = ? where user_id = ? and ad_first_proof_at is null and ${ownRow}`)
-      .bind(now, account.user_id, account.user_id, proof.chatId, proof.turnId, now)]),
+      .bind(now, userId, ...ownBinds)]),
   ]);
-  // Another request counted the same turn first.
-  if (!claimed?.meta?.changes) return repeat();
+  if (!claimed?.meta?.changes) {
+    // Another request counted the same turn first.
+    if (await counted()) return repeat();
+    // Past the day's bounds: nothing counted.
+    logCloud("cloud.ad_price.proof_over_day", { userId, kind: proof.kind, tied: proof.tied === true });
+    return { counted: false, reason: "not_cloud" };
+  }
   if (keys.length) await syncAccountPrices(env, account, now, scope);
   return { counted: true };
 }

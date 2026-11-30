@@ -14,8 +14,11 @@ import { loadAccount, reportCloudFailure, type AccountRow, type ComputerRow } fr
 // credits (`routes.ts`). A proof is the app's word: the server never sees a
 // cloud chat's messages. What bounds it: one proof per (account, chat,
 // message); only the account's own computer or live phone; nothing from the
-// network of the account's own cloud computers; and a chat no computer saved
-// yet holds the price with ads only briefly, a few times a day.
+// network of the account's own cloud computers; a chat no computer saved
+// yet holds the price with ads only briefly, a few times a day; and the
+// account's day (`countAdProof` `tied`): message proofs run at most
+// `SENT_PROOFS_AHEAD` ahead of that day's card requests (a DAEX Free Models
+// chat's, of that chat kind's), under `PROOFS_A_DAY` in all.
 
 /** How many proofs for chats with no saved copy one computer takes a UTC day (a phone: one session's 120 minutes). */
 export const UNSAVED_CHAT_PROOFS_A_DAY = { computer: 6, phone: 12 } as const;
@@ -101,7 +104,7 @@ async function proveSent(
   const saved = instanceId ? place === "here" : (await chatPlace(env, userId, input.chatId, null)) === "here";
   // A repeat (a second device, or a retry of a request cut short): its window set back if the cut lost it.
   if (await repeatOfCountedMessage(env, account, input.messageId, freeModel, now)) return refused("repeat");
-  if (saved) return countAdProof(env, account, { chatId: input.chatId, turnId: `msg:${input.messageId}`, kind: "sent", freeModel, ...targets }, now);
+  if (saved) return countAdProof(env, account, { chatId: input.chatId, turnId: `msg:${input.messageId}`, kind: "sent", freeModel, tied: true, ...targets }, now);
   // Each target has its own day's cap: a chat on a computer that holds the phone still counts for the phone once the computer's are used.
   const capped = {
     instanceId: instanceId && (await unsavedProofsToday(env, userId, "instance_id", instanceId, now)) < UNSAVED_CHAT_PROOFS_A_DAY.computer ? instanceId : null,
@@ -111,7 +114,7 @@ async function proveSent(
   // Kept as a proof whose window ends in a few minutes (never past the whole window's).
   const windowMs = adTerms(await readCloudSettings(env)).windowMinutes * 60_000;
   const targetAt = Math.min(now, now - windowMs + UNSAVED_CHAT_WINDOW_MS);
-  return countAdProof(env, account, { chatId: input.chatId, turnId: `new:${input.messageId}`, kind: "sent", freeModel, targetAt, ...capped }, now);
+  return countAdProof(env, account, { chatId: input.chatId, turnId: `new:${input.messageId}`, kind: "sent", freeModel, targetAt, tied: true, ...capped }, now);
 }
 
 /**
