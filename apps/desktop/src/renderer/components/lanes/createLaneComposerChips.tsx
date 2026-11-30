@@ -375,16 +375,14 @@ function cloudTierDetail(tier: CloudTier, words?: CloudUnitWords): string {
 /**
  * The size of a lane's new ADE Cloud computer, in the dialog's own field
  * look: the cloud mark filled to the size, its name, and its shape and rate.
- * The list is the catalog's sizes; the saved default is marked, and a size
- * that is not the default can be made it.
+ * The list is the catalog's sizes. Outside batch work a pick is also the
+ * saved size (`useAdeCloudDraft`).
  */
 export function LaneCloudSizeChip({
   popover,
   tiers,
   tierId,
-  defaultTier,
   onChoose,
-  onSetDefault,
   words,
   macOffer = null,
   os = "linux",
@@ -393,9 +391,7 @@ export function LaneCloudSizeChip({
   popover: ComposerPopoverState;
   tiers: readonly CloudTier[];
   tierId: CloudTierId;
-  defaultTier: CloudTierId;
   onChoose: (tier: CloudTierId) => void;
-  onSetDefault: (tier: CloudTierId) => void;
   /** The account's words for each size's rate. */
   words: CloudUnitWords;
   /** The DAEX Cloud Mac offer: listed under the Linux sizes, and the chip says Linux or Mac. */
@@ -426,7 +422,7 @@ export function LaneCloudSizeChip({
           <PopItem
             key={tier.id}
             icon={<span className="cl-tile" data-tone="cloud"><CloudSizeIcon tier={tier.id} size={15} /></span>}
-            title={tier.id === defaultTier ? <>{tier.label} <span className="cl-item-default">Default</span></> : tier.label}
+            title={tier.label}
             sub={tier.type === "vm" ? `${cloudTierDetail(tier, words)} · Android and Docker` : cloudTierDetail(tier, words)}
             selected={!mac && tier.id === tierId}
             onSelect={() => {
@@ -446,20 +442,6 @@ export function LaneCloudSizeChip({
               selected={Boolean(mac)}
               onSelect={() => {
                 onChooseOs?.("mac");
-                close();
-              }}
-            />
-          </>
-        ) : null}
-        {!mac && current && current.id !== defaultTier ? (
-          <>
-            <div className="cl-pop-rule" />
-            <PopItem
-              icon={<span className="cl-tile" data-tone="muted"><Check size={12} weight="bold" /></span>}
-              title={`Start new lanes as ${current.label}`}
-              muted
-              onSelect={() => {
-                onSetDefault(current.id);
                 close();
               }}
             />

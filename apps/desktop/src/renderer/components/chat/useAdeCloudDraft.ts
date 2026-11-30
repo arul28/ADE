@@ -192,14 +192,20 @@ export function useAdeCloudDraft({
 
   const tiers = useMemo<CloudTier[]>(() => cloudTiers(cloudCatalogOf(account)), [account]);
   const defaultTier = useRootAppStore((state) => state.cloudDefaultTier);
-  const setDefaultTier = pickCloudDefaultTier;
-  // The size for this draft. It follows the default until the person picks one.
+  // The person's size pick in this draft, or null while nobody picked one here.
   const [pickedTier, setPickedTier] = useState<CloudTierId | null>(null);
-  const tierId: CloudTierId = (pickedTier && tiers.some((tier) => tier.id === pickedTier) ? pickedTier : null)
-    ?? (tiers.some((tier) => tier.id === defaultTier) ? defaultTier : null)
+  const savedTierId: CloudTierId = (tiers.some((tier) => tier.id === defaultTier) ? defaultTier : null)
     ?? tiers[0]?.id
     ?? defaultTier;
-  const chooseTier = useCallback((next: CloudTierId) => setPickedTier(next), []);
+  // Like Linux or Mac, the last size picked is the saved one (a synced account setting): the
+  // next draft and every window start from it. Batch work keeps its own pick.
+  const tierId: CloudTierId = !savedOs && pickedTier && tiers.some((tier) => tier.id === pickedTier) ? pickedTier : savedTierId;
+  const chooseTier = useCallback((next: CloudTierId) => {
+    setPickedTier(next);
+    if (savedOs) pickCloudDefaultTier(next);
+  }, [savedOs]);
+  // A saved draft's pick coming back: marks the size as picked, never writes the saved size.
+  const restoreTier = useCallback((next: CloudTierId) => setPickedTier(next), []);
   const resetTier = useCallback(() => setPickedTier(null), []);
   // Linux or a DAEX Cloud Mac: offered only while the catalog has `mac`.
   const macOffer = useMemo(() => cloudMacOfferOf(account), [account]);
@@ -267,12 +273,13 @@ export function useAdeCloudDraft({
     index,
     tiers,
     tierId,
-    /** The size picked for this draft, or null while it follows the default (what a saved pick keeps). */
-    pickedTier,
+    /** The size picked in this draft, or null while nobody picked one here (what a saved pick keeps). */
+    pickedTier: pickedTier && savedOs ? tierId : pickedTier,
     defaultTier,
+    /** A person's size pick: outside batch work it is also the saved size. */
     chooseTier,
+    restoreTier,
     resetTier,
-    setDefaultTier,
     /** The DAEX Cloud Mac offer, or null (nothing about a Mac shows). */
     macOffer,
     /** Linux or Mac for this draft: always `linux` while the catalog has no Mac. */

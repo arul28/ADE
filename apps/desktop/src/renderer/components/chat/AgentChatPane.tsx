@@ -19493,7 +19493,8 @@ export function AgentChatPane({
     // A CLI session pays the full price whatever the ads; a chat gets the price with ads.
     fullPrice: isWorkCliLaunchDraft,
   });
-  const chooseAdeCloudTier = adeCloud.chooseTier;
+  // A saved draft's size comes back without writing the saved size.
+  const restoreAdeCloudTier = adeCloud.restoreTier;
   // Every reader (the Run on value, the lane list, the create-lane dialog,
   // the send path) sees the pick only while ADE Cloud is available here.
   // A tab on ADE Cloud has no machine of its own: a draft there runs on
@@ -20005,8 +20006,8 @@ export function AgentChatPane({
     setAdeCloudPicked(saved.provider === "ade");
     if (saved.provider !== "ade") return;
     setAdeCloudLaneId(saved.laneId);
-    if (saved.sizeId) chooseAdeCloudTier(saved.sizeId);
-  }, [chooseAdeCloudTier, setCursorCloudMode]);
+    if (saved.sizeId) restoreAdeCloudTier(saved.sizeId);
+  }, [restoreAdeCloudTier, setCursorCloudMode]);
   const { markChosen: markDraftCloudChosen } = useDraftCloudPick({
     projectKey: workDraftProjectStateKey,
     keeps: Boolean(onDraftMachineChange) && !selectedSessionId && !lockSessionId,
@@ -24046,7 +24047,6 @@ export function AgentChatPane({
                                   tierId={adeCloud.tierId}
                                   defaultTier={adeCloud.defaultTier}
                                   onChoose={adeCloud.chooseTier}
-                                  onSetDefault={adeCloud.setDefaultTier}
                                   disabled={shellLaunchBusy}
                                   hoursLeftMilli={adeCloud.hoursLeftMilli}
                                   words={adeCloud.words}

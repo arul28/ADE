@@ -1,4 +1,4 @@
-import { AppleLogo, CaretDown, Check, GearSix, Info, SlidersHorizontal, Warning } from "@phosphor-icons/react";
+import { AppleLogo, CaretDown, Check, Info, LinuxLogo, SlidersHorizontal, Warning } from "@phosphor-icons/react";
 import { useSponsoredCardOnScreen } from "./sponsored/sponsoredOnScreen";
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
 import { useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from "react";
@@ -40,8 +40,8 @@ import { CLOUD_MAC_NAME, cloudMachineAllows, cloudMacRateText, cloudMacShapeText
  * picker: the size icon (the cloud mark filled a quarter to full) and its
  * name, in the same chip as the machine picker. The menu says, per size, its
  * CPU, memory and disk, what it runs, how fast it uses hours, and how long
- * the hours left last there. A pick that isn't the default offers to make it
- * the default.
+ * the hours left last there. Outside batch work a pick is also the saved size
+ * (`useAdeCloudDraft`), so the next new lane starts on it.
  *
  * The trigger keeps one element across sizes, so the fill moves in place.
  */
@@ -50,7 +50,6 @@ export function CloudSizeButton({
   tierId,
   defaultTier,
   onChoose,
-  onSetDefault,
   disabled = false,
   hoursLeftMilli = null,
   words = CLOUD_CREDIT_WORDS,
@@ -62,9 +61,9 @@ export function CloudSizeButton({
 }: {
   tiers: readonly CloudTier[];
   tierId: CloudTierId;
+  /** The saved size: the menu's last line says new lanes start on it while it is the one shown. */
   defaultTier: CloudTierId;
   onChoose: (tier: CloudTierId) => void;
-  onSetDefault: (tier: CloudTierId) => void;
   disabled?: boolean;
   /** The account's hours left (plan and earned), for "lasts N h here"; null before the account is read. */
   hoursLeftMilli?: number | null;
@@ -158,7 +157,7 @@ export function CloudSizeButton({
                     os === choice ? "bg-card text-fg/90 shadow-sm" : "text-muted-fg/70 hover:text-fg/85 data-[highlighted]:text-fg/85",
                   )}
                 >
-                  {choice === "mac" ? <AppleLogo size={11} weight="fill" aria-hidden /> : null}
+                  {choice === "mac" ? <AppleLogo size={11} weight="fill" aria-hidden /> : <LinuxLogo size={11} weight="fill" aria-hidden />}
                   {choice === "mac" ? "Mac" : "Linux"}
                 </DropdownMenu.Item>
               ))}
@@ -228,14 +227,13 @@ export function CloudSizeButton({
                   key={tier.id}
                   value={tier.id}
                   title={`${tier.label}: ${about}`}
-                  aria-label={tier.id === defaultTier ? `${tier.label}, default` : tier.label}
+                  aria-label={tier.label}
                   aria-describedby={aboutId}
                   className={cn(MENU_ITEM_CLASS, "min-h-[30px] items-center gap-2 text-[11px]", (price || facts.full) && "flex-wrap gap-y-0.5 py-1.5", tier.id === tierId ? "text-fg/90" : "text-fg/70")}
                 >
                   <span id={aboutId} className="sr-only">{about}</span>
                   <span className="inline-flex h-[16px] w-[16px] shrink-0 items-center justify-center"><CloudSizeIcon tier={tier.id} size={15} /></span>
                   <span className="shrink-0 text-[11.5px] font-medium">{tier.label}</span>
-                  {tier.id === defaultTier ? <span className="shrink-0 text-[9.5px] text-muted-fg/55">Default</span> : null}
                   <span className="min-w-0 flex-1 truncate text-[10.5px] tabular-nums text-muted-fg/60">{shape}</span>
                   {hoursAt ? (
                     <span className="w-[56px] shrink-0 text-right text-[10.5px] font-medium tabular-nums text-fg/80">{hoursAt}</span>
@@ -261,16 +259,14 @@ export function CloudSizeButton({
             })}
           </DropdownMenu.RadioGroup>
           )}
-          {mac ? null : <DropdownMenu.Separator className="my-1 h-px bg-fg/[0.06]" />}
-          {mac ? null : tierId !== defaultTier ? (
-            <DropdownMenu.Item className={cn(MENU_ITEM_CLASS, "text-[11px] text-fg/75")} onSelect={() => onSetDefault(tierId)}>
-              <span className="inline-flex h-[16px] w-[16px] shrink-0 items-center justify-center"><GearSix size={12} className="text-muted-fg/75" aria-hidden /></span>
-              <span className="min-w-0 flex-1 truncate">Start every new lane on {label}</span>
-            </DropdownMenu.Item>
-          ) : (
-            <div className="px-2 py-1.5 text-[10.5px] leading-snug text-muted-fg/60">
-              {words.Noun} count only while the computer is awake. New lanes start on {label}.
-            </div>
+          {/* Only while the size shown is the saved one: a batch's or a lane's own pick doesn't start new lanes. */}
+          {mac || tierId !== defaultTier ? null : (
+            <>
+              <DropdownMenu.Separator className="my-1 h-px bg-fg/[0.06]" />
+              <div className="px-2 py-1.5 text-[10.5px] leading-snug text-muted-fg/60">
+                {words.Noun} count only while the computer is awake. New lanes start on {label}.
+              </div>
+            </>
           )}
         </DropdownMenu.Content>
       </DropdownMenu.Portal>

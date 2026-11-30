@@ -240,7 +240,10 @@ server with `ADE_ACCOUNT_DIRECTORY_URL`.
   computer for one lane, then hands the launch to that computer's brain. See
   [Chat › DAEX Cloud lanes](../chat/README.md#daex-cloud-lanes).
 - **The composer**: one DAEX Cloud row in "Run on"; a size button (default
-  `cloudDefaultTier`, Small); Send turns off when the account is out of credits,
+  `cloudDefaultTier`, Small). A size pick there, or in the new lane dialog,
+  saves `cloudDefaultTier`, as the Linux | Mac pick saves `cloudDefaultOs`; a
+  Linear batch and a deleted computer's banner keep their own pick. Send turns
+  off when the account is out of credits,
   at its computer limit, or the disk is full.
 - **A cloud lane's chat, CLI session or shell**: one cloud button in the
   header (`CloudLaneHeaderButton.tsx`) showing asleep/waking/awake, with the

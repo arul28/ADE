@@ -35,7 +35,6 @@ export function useAdeCloudLaneTarget(open: boolean, originUrl: string | null, o
     defaultTier: draft.defaultTier,
     chooseTier: draft.chooseTier,
     resetTier: draft.resetTier,
-    setDefaultTier: draft.setDefaultTier,
     /** The account's words (`cloudUnitWords`). */
     words: draft.words,
     /** Pricing v3: each size shows both prices; null without it. */
