@@ -163,6 +163,64 @@ const antigravityUsage: AcpUsageBehavior = ({ usageUpdate, promptUsage }) => {
   return readAcpPromptUsage({ ...promptUsage, inputTokens: input + cached });
 };
 
+/**
+ * How agy says a `/goal` ended. Its goal prompt (1.5.20 binary) tells the
+ * model: "Once complete, include <!-- GOAL_COMPLETE --> in your response. If
+ * the user explicitly asked to stop or cancel this goal, include
+ * <!-- GOAL_CANCELLED --> in your response to cancel the goal", and a stop
+ * hook keeps the turn going until one appears. The reply text reaches DAEX
+ * over ACP, so the last marker in a turn's reply is agy's own goal status.
+ * Null when the text carries neither.
+ */
+export function antigravityGoalOutcome(text: string | null | undefined): "reached" | "cancelled" | null {
+  if (!text) return null;
+  let outcome: "reached" | "cancelled" | null = null;
+  for (const match of text.matchAll(ANTIGRAVITY_GOAL_MARKER)) {
+    outcome = match[1] === "COMPLETE" ? "reached" : "cancelled";
+  }
+  return outcome;
+}
+
+const ANTIGRAVITY_GOAL_MARKER = /[ \t]*<!--\s*GOAL_(COMPLETE|CANCELLED)\s*-->[ \t]*/g;
+const ANTIGRAVITY_GOAL_MARKER_FORMS = ["<!--GOAL_COMPLETE-->", "<!--GOAL_CANCELLED-->"] as const;
+
+/**
+ * One streamed reply chunk with agy's goal markers taken out: the markers are
+ * agy's bookkeeping, not words for the person. `carry` is the end of the
+ * chunks so far that may be the start of a marker split across chunks; it is
+ * held and joined to the next chunk (shown as is when no chunk follows).
+ * `outcome` is the last marker found, as `antigravityGoalOutcome` reads it.
+ */
+export function takeAntigravityGoalMarkers(
+  carry: string,
+  text: string,
+): { text: string; carry: string; outcome: "reached" | "cancelled" | null } {
+  let outcome: "reached" | "cancelled" | null = null;
+  let shown = `${carry}${text}`.replace(ANTIGRAVITY_GOAL_MARKER, (_match, kind: string) => {
+    outcome = kind === "COMPLETE" ? "reached" : "cancelled";
+    return "";
+  });
+  let nextCarry = "";
+  const open = shown.lastIndexOf("<");
+  if (open >= 0 && shown.length - open <= 48) {
+    const tail = shown.slice(open);
+    const squeezed = tail.replace(/\s+/g, "");
+    if (ANTIGRAVITY_GOAL_MARKER_FORMS.some((form) => form !== squeezed && form.startsWith(squeezed))) {
+      nextCarry = tail;
+      shown = shown.slice(0, open);
+    }
+  }
+  return { text: shown, carry: nextCarry, outcome };
+}
+
+/**
+ * What asks agy to drop its goal. agy's `/goal` has no clear form (a `/goal
+ * clear` would set the goal "clear"); its docs say to ask the agent to stop
+ * ("Stop the current goal. I'll take it from here."), and the agent then
+ * answers with `<!-- GOAL_CANCELLED -->`.
+ */
+export const ANTIGRAVITY_GOAL_STOP_MESSAGE = "Stop the current goal. I'll take it from here.";
+
 /** The flags every `agy acp` launch takes. */
 export const ANTIGRAVITY_ACP_ARGS: readonly string[] = ["acp", "--disable-telemetry"];
 
@@ -319,6 +377,36 @@ export const antigravityDialect = defineAcpDialect({
   asyncQuestions: antigravityAskQuestions,
   // Subagent cards, read from agy's session logs (antigravityChildWork.ts).
   backgroundWork: createAntigravityBackgroundWork,
+  // A message typed during a turn steers it: agy's 1.5.0 release added
+  // "steering a running turn by sending another prompt" to `agy acp`, and
+  // 1.5.20 refuses that second prompt only while the running one waits on
+  // an answer ("the running prompt is waiting for a permission or question
+  // answer; answer it or send session/cancel, then send this prompt
+  // again"). It advertises nothing for it at `initialize`, so it is always
+  // offered; a refusal stages the message for after the turn and stops the
+  // tries for the session (`AcpSession.sendMidTurn`). Not yet checked in a
+  // signed-in live turn.
+  midTurnMessage: {
+    style: "prompt",
+    advertised: () => true,
+  },
+  // DAEX's bundled skills as agy workspace skills. agy scans
+  // `<folder>/.agents/skills` in "the folder where you start `agy`, plus any
+  // folder that you add with `--add-dir` or `/add-dir`", walking up to the
+  // folder's repository root (antigravity.google/docs/customization-discovery);
+  // `agy acp` takes such folders as `session/new` `additionalDirectories`
+  // (advertised in `sessionCapabilities`). The folder is the lane's skill
+  // shim (`cursorAgentSkillShim.ts`), and agy lists its skills in the ACP `/`
+  // menu, so `/daex-*` runs as agy's own skill. Sent on `session/new` only,
+  // as for Kimi; whether a resumed conversation keeps the folder is not
+  // checked. 1.5.20 also logs "Backend already running with other MCP servers
+  // or project directories; this session's are not added to its
+  // configuration", so a chat that joins a lane process started without the
+  // folder (a personal chat first) may not get it. Not yet checked live.
+  nativeSkillDirs: {
+    mechanism: "antigravity-additional-directories",
+    params: (dirs) => ({ additionalDirectories: [...dirs] }),
+  },
 
   cancelStyle: "notification",
   // The recorded method is read at spawn, so two chats share a process only

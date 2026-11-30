@@ -21,6 +21,25 @@ export type CursorSdkErrorDetail = {
 };
 
 /**
+ * When a Cursor rate limit lifts (ms), from the error's retry hint
+ * (`retryAfterMs`) or its `X-RateLimit-Reset` (@cursor/sdk 1.5.2
+ * `RateLimitError`), or null when it carries neither or both are past. The
+ * usage-limit auto-continue reads it (`usageLimitResetAtMs`).
+ */
+export function cursorSdkRateLimitResetAtMs(
+  detail: Pick<CursorSdkErrorDetail, "retryAfterMs" | "rateLimitReset"> | null | undefined,
+  now: number = Date.now(),
+): number | null {
+  const waitMs = detail?.retryAfterMs != null && detail.retryAfterMs > 0
+    ? detail.retryAfterMs
+    : detail?.rateLimitReset != null
+      ? detail.rateLimitReset * 1000 - now
+      : null;
+  if (waitMs == null || !Number.isFinite(waitMs) || waitMs <= 0) return null;
+  return now + waitMs;
+}
+
+/**
  * "Cursor's limit resets in about 5 minutes." from a rate-limit error's retry
  * hint or reset time, or null when it carries neither. Relative on purpose: the
  * chat may be read on another machine in another time zone.
@@ -29,12 +48,9 @@ export function cursorSdkRateLimitResetText(
   detail: Pick<CursorSdkErrorDetail, "retryAfterMs" | "rateLimitReset"> | null | undefined,
   now: number = Date.now(),
 ): string | null {
-  const waitMs = detail?.retryAfterMs != null && detail.retryAfterMs > 0
-    ? detail.retryAfterMs
-    : detail?.rateLimitReset != null
-      ? detail.rateLimitReset * 1000 - now
-      : null;
-  if (waitMs == null || !Number.isFinite(waitMs) || waitMs <= 0) return null;
+  const resetAt = cursorSdkRateLimitResetAtMs(detail, now);
+  if (resetAt == null) return null;
+  const waitMs = resetAt - now;
   const minutes = Math.ceil(waitMs / 60_000);
   const hours = Math.round(waitMs / 3_600_000);
   const days = Math.round(waitMs / 86_400_000);
@@ -221,6 +237,69 @@ export const CURSOR_SDK_USAGE_UNAVAILABLE: CursorSdkUsageUnavailableResult = {
 export function isCursorSdkFeatureUnavailableText(...texts: Array<string | null | undefined>): boolean {
   const joined = texts.filter(Boolean).join("\n").toLowerCase();
   return joined.includes("feature_unavailable") || joined.includes("not available for your account");
+}
+
+/**
+ * A local Cursor agent's goal, read after a run from its latest checkpoint
+ * (@cursor/sdk 1.5.2 `ConversationStateStructure.goalState`, written by the
+ * model's `create_goal` / `update_goal` tools). The SDK's stream drops those
+ * tool calls, so the checkpoint is the only place DAEX can see the goal.
+ */
+export type CursorSdkGoalReading = {
+  goalId: string | null;
+  objective: string;
+  /** Cursor's `GoalStatus`, lower-cased. */
+  status: "active" | "paused" | "complete" | "cleared" | "unspecified";
+  /** How many times Cursor continued the goal after a turn ended. */
+  continuationCount: number | null;
+  activeDurationMs: number | null;
+};
+
+const CURSOR_GOAL_STATUS_BY_NUMBER: ReadonlyArray<CursorSdkGoalReading["status"]> = [
+  "unspecified",
+  "active",
+  "paused",
+  "complete",
+  "cleared",
+];
+
+function cursorGoalNumber(value: unknown): number | null {
+  if (typeof value === "bigint") return Number(value);
+  if (typeof value === "number" && Number.isFinite(value)) return value;
+  if (typeof value === "string" && value.trim() && Number.isFinite(Number(value))) return Number(value);
+  return null;
+}
+
+/**
+ * The goal in a checkpoint (a proto message, or its JSON form), or null when
+ * the checkpoint holds none. Cursor keeps a cleared goal in the state with
+ * status CLEARED, so a reader treats `cleared` as no goal.
+ */
+export function cursorSdkGoalFromCheckpoint(checkpoint: unknown): CursorSdkGoalReading | null {
+  if (!checkpoint || typeof checkpoint !== "object") return null;
+  const state = checkpoint as Record<string, unknown>;
+  const goal = state.goalState ?? state.goal_state;
+  if (!goal || typeof goal !== "object") return null;
+  const record = goal as Record<string, unknown>;
+  const objective = typeof record.objective === "string" ? record.objective.trim() : "";
+  if (!objective) return null;
+  const rawStatus = record.status;
+  const status: CursorSdkGoalReading["status"] = (() => {
+    const index = cursorGoalNumber(rawStatus);
+    if (index != null) return CURSOR_GOAL_STATUS_BY_NUMBER[index] ?? "unspecified";
+    const word = String(rawStatus ?? "").trim().toLowerCase().replace(/^goal_status_/, "");
+    return (CURSOR_GOAL_STATUS_BY_NUMBER as readonly string[]).includes(word)
+      ? word as CursorSdkGoalReading["status"]
+      : "unspecified";
+  })();
+  const goalId = record.goalId ?? record.goal_id;
+  return {
+    goalId: typeof goalId === "string" && goalId.trim() ? goalId.trim() : null,
+    objective,
+    status,
+    continuationCount: cursorGoalNumber(record.continuationCount ?? record.continuation_count),
+    activeDurationMs: cursorGoalNumber(record.activeDurationMs ?? record.active_duration_ms),
+  };
 }
 
 /**
@@ -485,6 +564,12 @@ export type CursorSdkWorkerResponse =
        */
       errorCode?: string;
       errorDetail?: CursorSdkErrorDetail;
+      /**
+       * Local runs only: the agent's goal from its latest checkpoint after the
+       * run (`cursorSdkGoalFromCheckpoint`); null when it has none. Absent when
+       * the read failed or the run was on Cursor Cloud.
+       */
+      goal?: CursorSdkGoalReading | null;
     }
   | {
       type: "run_status";

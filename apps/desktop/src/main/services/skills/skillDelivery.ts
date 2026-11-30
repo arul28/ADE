@@ -23,7 +23,9 @@ export type SkillDeliveryMechanism =
   | "qwen-skill-directories"
   | "cursor-workspace-dirs"
   | "grok-plugin-dirs"
-  | "kimi-additional-directories";
+  | "kimi-additional-directories"
+  | "antigravity-additional-directories"
+  | "devin-additional-directories";
 
 export type SkillDeliveryDetail = {
   mechanism: SkillDeliveryMechanism;

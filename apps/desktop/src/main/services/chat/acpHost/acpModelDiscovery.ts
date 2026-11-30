@@ -1,5 +1,5 @@
 /**
- * Live model catalogs for the ACP providers (Qwen, Kimi, Grok, Devin).
+ * Live model catalogs for the ACP providers (Qwen, Kimi, Grok, Devin, Antigravity).
  *
  * Every one of these providers decides its model list on its own server, per
  * account. ADE's curated rows for them are only the offline fallback: once the
@@ -10,11 +10,14 @@
  * - **Sources.** A chat session's `session/new` reports the list as its
  *   `model` config option; the chat service hands it to
  *   `recordAcpSessionModelCatalog`. With no session, `warmAcpModelCatalog`
- *   asks the provider directly: Devin through `devin models list`, Antigravity
- *   through `agy models` (a `session/new` left a saved conversation behind
- *   each time), the others through a bare ACP `initialize` + `session/new`.
- *   The probe never sends a prompt, so it costs no quota, and it closes its
- *   session and process.
+ *   asks the provider directly: Devin through `devin models list`, the others
+ *   (Antigravity too) through a bare ACP `initialize` + `session/new`.
+ *   Antigravity is read over ACP only: `agy acp` is Google's documented path
+ *   for editors, while its headless `agy` commands are for scripting and CI
+ *   (antigravity.google/docs/faq). The probe never sends a prompt, so it costs
+ *   no quota, and it closes its session (`session/close`) and process.
+ *   Closing does not delete: agy keeps the probe's empty conversation in its
+ *   own history (DAEX's import skips it, as it has no prompt).
  * - **Not on the passive read path.** A passive catalog read serves what is
  *   cached and, when the cache is older than the TTL, starts one background
  *   warm. Warms run one at a time, so a cold start spawns at most one CLI at
@@ -96,9 +99,7 @@ export type LiveAcpModelEntry = { id: string; name?: string | null };
  * The effort option a session lists describes its current model only. So the
  * current model takes the listed efforts; any other model keeps what the
  * registry already holds for it (a curated row's researched tiers, or what it
- * had when it was current). `modelEfforts`, when the provider named every
- * model's levels (Antigravity's probe), wins over both for the other models.
- * A model with none of these:
+ * had when it was current). A model with neither:
  * - Antigravity: no efforts. Its models differ (Claude and GPT-OSS take
  *   none) and `agy --effort` on such a model runs another model.
  * - Others: the session's listed efforts, the only evidence there is.
@@ -108,7 +109,6 @@ export function buildLiveAcpModelDescriptors(args: {
   models: readonly LiveAcpModelEntry[];
   currentModelId?: string | null;
   advertisedEffortValues?: readonly string[];
-  modelEfforts?: ReadonlyMap<string, readonly string[]>;
 }): ModelDescriptor[] {
   const advertised = acpAdvertisedReasoningTiers(args.advertisedEffortValues ?? []);
   const seen = new Set<string>();
@@ -119,10 +119,8 @@ export function buildLiveAcpModelDescriptors(args: {
     seen.add(modelId);
     // Read before the merge replaces it.
     const learned = resolveAcpModelDescriptor(args.provider, modelId)?.reasoningTiers ?? [];
-    const named = args.modelEfforts?.get(modelId);
     let reasoningTiers: string[];
     if (modelId === args.currentModelId) reasoningTiers = advertised;
-    else if (named) reasoningTiers = acpAdvertisedReasoningTiers(named);
     else if (learned.length) reasoningTiers = [...learned];
     else reasoningTiers = args.provider === "antigravity" ? [] : advertised;
     const name = entry.name?.trim();
@@ -143,8 +141,9 @@ type PersistedFile = { version: number; providers: Partial<Record<AcpModelProvid
  * A provider's saved list from before a change to how its rows are built is
  * dropped once, so the next read probes again. Antigravity 2: lists saved
  * earlier gave Claude and GPT-OSS the efforts of whichever model was current.
- * Antigravity 3: the list comes from `agy models`, which names every model's
- * efforts (a `session/new` list missed some).
+ * Antigravity 3: the list came from `agy models`, which named every model's
+ * efforts. It now comes from `session/new` (ACP only); a revision 3 list is
+ * kept, and its per-model efforts carry over into the next probe's rows.
  */
 const CATALOG_REVISION: Partial<Record<AcpModelProviderGroup, number>> = { antigravity: 3 };
 let fileMemo: PersistedFile | null = null;
@@ -236,16 +235,15 @@ function signature(models: readonly ModelDescriptor[]): string {
  * what was there: a model the provider dropped, or one from another account,
  * leaves the picker. Devin is the exception: its sessions list model families
  * while `devin models list` lists the variants, so a Devin session is merged in
- * and does not count as a fresh complete list. An Antigravity session replaces
- * the list but does not count either: it names only the current model's
- * efforts, and the probe, which reads every model's, must still come due.
+ * and does not count as a fresh complete list. An Antigravity chat's session
+ * is what the probe would read, so it counts, and spares a probe session.
  */
 export function recordAcpSessionModelCatalog(provider: AcpModelProviderGroup, descriptors: ModelDescriptor[]): void {
   if (!descriptors.length) return;
   applyPersistedAcpModelCatalogs();
   const saved = readFile().providers[provider];
   const partial = provider === "devin";
-  const keepsAge = partial || provider === "antigravity";
+  const keepsAge = partial;
   if (partial) mergeDynamicAcpModelDescriptors(provider, descriptors);
   else replaceDynamicAcpModelDescriptors(provider, descriptors);
   const live = getLiveAcpModelDescriptors(provider);
@@ -279,7 +277,7 @@ function recordProbedCatalog(provider: AcpModelProviderGroup, descriptors: Model
 // ── Discovery ────────────────────────────────────────────────────────────────
 
 /** Spawn one ACP agent, open a session, read its model list, close. No prompt. */
-async function probeAcpModels(provider: Exclude<AcpModelProviderGroup, "devin" | "antigravity">, env: NodeJS.ProcessEnv): Promise<ModelDescriptor[]> {
+async function probeAcpModels(provider: Exclude<AcpModelProviderGroup, "devin">, env: NodeJS.ProcessEnv): Promise<ModelDescriptor[]> {
   const dialect = acpDialectFor(provider);
   // A throwaway cwd: agents that keep a session record per cwd file the probe
   // away from every project.
@@ -338,19 +336,6 @@ async function probeAcpModels(provider: Exclude<AcpModelProviderGroup, "devin" |
 }
 
 async function discoverProviderModels(provider: AcpModelProviderGroup, env: NodeJS.ProcessEnv): Promise<ModelDescriptor[]> {
-  if (provider === "antigravity") {
-    // `agy models`, not a `session/new` probe: each probe left a saved
-    // conversation behind (antigravityModelsDiscovery.ts).
-    const { listAntigravityModels } = await import("../../ai/antigravityModelsDiscovery");
-    const executable = resolveAcpExecutable("antigravity", { env });
-    if (executable.source === "fallback-command") throw pinnedToolNotReadyError("antigravity", "Antigravity");
-    const listed = await listAntigravityModels({ binaryPath: executable.path, env });
-    return buildLiveAcpModelDescriptors({
-      provider,
-      models: listed.map((entry) => ({ id: entry.id, name: entry.name })),
-      modelEfforts: new Map(listed.map((entry) => [entry.id, entry.efforts])),
-    });
-  }
   if (provider === "devin") {
     // Loaded on use: this module sits under the chat service's import graph.
     const { discoverDevinModels } = await import("../../ai/devinModelsDiscovery");

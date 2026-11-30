@@ -63,7 +63,8 @@ string branch for discovered runtimes. Each has two surfaces: **chat** (DAEX
 drives an SDK or protocol and gets typed events) and **CLI** (the provider's own
 program in a DAEX terminal; profile in `LAUNCH_PROFILE_TOOL_TYPE`). CLI turn
 status comes from `main/services/pty/cliTurnSignals.ts`: Claude Code hooks
-(`claude-hooks`) and Codex OSC 7501 (`codex-osc`) are exact; every other CLI is
+(`claude-hooks`), Codex OSC 7501 (`codex-osc`) and Antigravity OSC 7501
+(`antigravity-osc`, with `AGY_CLI_OSC7501=on`) are exact; every other CLI is
 `heuristic` (output and quiet time).
 
 | Provider | Chat runtime | Adapter |
@@ -330,11 +331,14 @@ bypassPermissions`; `auto` uses the SDK's automatic gate. Changes mid-session vi
 
 #### Codex rewind and 0.145 readiness
 
-- Servers ≥ 0.145.0 with a turn id: `thread/fork { threadId, beforeTurnId }`
-  (`codexServerSupportsForkBeforeTurn`).
-- Older servers or no turn id: `thread/rollback { numTurns: 1 }` (latest only);
-  from 0.156 `codexServerSupportsThreadRollback` is false and such a target fails
-  clearly.
+- Servers ≥ 0.148.0 with a turn id: `thread/revert { threadId, beforeTurnId }`
+  (`codexServerSupportsThreadRevert`), else ≥ 0.145.0
+  `thread/fork { threadId, beforeTurnId }` (`codexServerSupportsForkBeforeTurn`).
+  Either reaches any earlier user message, not only the latest; the files of
+  every later turn are restored with it.
+- Older servers or no turn id: `thread/rollback { numTurns: 1 }`, so only the
+  latest message; from 0.156 `codexServerSupportsThreadRollback` is false and
+  such a target fails clearly.
 - File restore uses `git restore --source=<beforeSha> --staged --worktree`;
   created files are removed. Unsafe files go to `skippedFiles` ("Left as they
   are"): `dirty_before_turn`, `other_chat`, `unknown_start_state`. Refused while

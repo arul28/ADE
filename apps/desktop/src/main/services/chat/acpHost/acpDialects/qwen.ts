@@ -67,6 +67,10 @@ import {
   capability,
   capabilityAbsent,
   defineAcpDialect,
+  type AcpGoalStatus,
+  type AcpRewind,
+  type AcpSubagentStop,
+  type AcpSubagentTracker,
   type AcpSpawnContext,
   type AcpSpawnPlan,
   type AcpTelemetrySignal,
@@ -86,6 +90,7 @@ import {
 import { asRecord, toOptionalString } from "../../../shared/utils";
 import { readQwenAccount } from "./acpAccounts";
 import { createQwenUsageLedger } from "./qwenUsageLedger";
+import { qwenSubagentTranscript } from "./qwenSubagentTranscript";
 import { QWEN_SYSTEM_DEFAULTS_PATH_ENV } from "./qwenSkillDefaults";
 import { pinnedToolSelfUpdateEnv } from "../../../../../shared/pinnedToolSpawnEnv";
 
@@ -98,6 +103,154 @@ export const QWEN_CONFIG_OPTION_IDS = ["mode", "model", "reasoning_effort"] as c
 
 /** Qwen's `reasoning_effort` value that clears a session-scoped effort. */
 export const QWEN_DEFAULT_REASONING_EFFORT = "default";
+
+/** The reverse request Qwen sends at each tool boundary for messages typed during the turn. */
+export const QWEN_MID_TURN_DRAIN_METHOD = "craft/drainMidTurnQueue";
+
+const finiteNumber = (value: unknown): number | null => (typeof value === "number" && Number.isFinite(value) ? value : null);
+const stringList = (value: unknown): string[] => (Array.isArray(value) ? value.filter((entry): entry is string => typeof entry === "string") : []);
+
+/**
+ * Qwen 0.28.7's file-history rewind over ACP (exact names, `--acp`).
+ * `qwen/status/session/rewind_snapshots { sessionId }` answers `{ snapshots:
+ * [{ promptId: "<session>########<n>", turnIndex, timestamp, diffStats: {
+ * filesChanged, insertions, deletions } }] }`, one per prompt it can cut back
+ * to. `qwen/control/session/rewind { sessionId, promptId, rewindFiles: true }`
+ * cuts the conversation to before that prompt and restores the files it took
+ * a snapshot of, answering `{ success, filesChanged, filesFailed }`; it refuses
+ * while a prompt runs (`session_busy`).
+ */
+export const qwenRewind: AcpRewind = {
+  listMethod: "qwen/status/session/rewind_snapshots",
+  listParams: ({ sessionId }) => ({ sessionId }),
+  readPoints: (result) => {
+    const snapshots = asRecord(result)?.snapshots;
+    if (!Array.isArray(snapshots)) return [];
+    return snapshots.flatMap((entry) => {
+      const snapshot = asRecord(entry);
+      const promptId = toOptionalString(snapshot?.promptId);
+      if (!snapshot || !promptId) return [];
+      const turn = Number(promptId.slice(promptId.lastIndexOf("#") + 1));
+      const startedAtMs = Date.parse(toOptionalString(snapshot.timestamp) ?? "");
+      const stats = asRecord(snapshot.diffStats);
+      return [{
+        ref: { promptId },
+        startedAtMs: Number.isFinite(startedAtMs) ? startedAtMs : null,
+        // Qwen numbers its prompts from 1.
+        promptIndex: Number.isInteger(turn) && turn > 0 ? turn - 1 : null,
+        filesChanged: finiteNumber(stats?.filesChanged),
+        insertions: finiteNumber(stats?.insertions),
+        deletions: finiteNumber(stats?.deletions),
+      }];
+    });
+  },
+  executeMethod: "qwen/control/session/rewind",
+  executeParams: ({ sessionId, point }) => ({ sessionId, promptId: point.ref.promptId, rewindFiles: true }),
+  readResult: (result) => {
+    const record = asRecord(result);
+    return {
+      restored: stringList(record?.filesChanged),
+      failed: stringList(record?.filesFailed),
+      error: record?.success === true ? null : "Qwen did not rewind the chat.",
+    };
+  },
+};
+
+/**
+ * Qwen 0.28.7's goal record over ACP. `qwen/notify/session/goal-changed { v,
+ * sessionId }` says only that it changed; `qwen/control/session/goal/get {
+ * sessionId }` answers `{ snapshot: { goal: { objective, status, lastReason,
+ * … } | null, activity }, active }`, with `status` one of active, paused,
+ * blocked, usage_limited and complete (`GOAL_STATUSES`).
+ */
+export const qwenGoalStatus: AcpGoalStatus = {
+  method: "qwen/control/session/goal/get",
+  params: ({ sessionId }) => ({ sessionId }),
+  read: (result) => {
+    const snapshot = asRecord(asRecord(result)?.snapshot);
+    if (!snapshot || !("goal" in snapshot)) return undefined;
+    if (snapshot.goal === null) return null;
+    const goal = asRecord(snapshot.goal);
+    const objective = toOptionalString(goal?.objective)?.trim();
+    const status = toOptionalString(goal?.status)?.trim();
+    if (!goal || !objective || !status) return undefined;
+    const updatedAt = Date.parse(toOptionalString(goal.updatedAt) ?? toOptionalString(goal.createdAt) ?? "");
+    return {
+      objective,
+      status,
+      updatedAtMs: Number.isFinite(updatedAt) ? updatedAt : null,
+      lastReason: toOptionalString(goal.lastReason)?.trim() || null,
+    };
+  },
+  changedNotification: "qwen/notify/session/goal-changed",
+};
+
+/** Qwen's subagent tool (`ToolNames.AGENT`). */
+const QWEN_AGENT_TOOL = "agent";
+
+/**
+ * Qwen runs a subagent as its `agent` tool and sends no subagent
+ * notification; every update of that call names the tool in
+ * `_meta.toolName` (0.28.7). The row is the tool call: it starts with the
+ * first update that names the tool and ends with its terminal status.
+ */
+export function createQwenSubagentTracker(): AcpSubagentTracker {
+  const open = new Set<string>();
+  return (update) => {
+    if (update.sessionUpdate !== "tool_call" && update.sessionUpdate !== "tool_call_update") return [];
+    const toolCallId = update.toolCallId;
+    const toolName = toOptionalString(asRecord(update._meta)?.toolName);
+    if (!toolCallId || (toolName !== QWEN_AGENT_TOOL && !open.has(toolCallId))) return [];
+    const signals: AcpTelemetrySignal[] = [];
+    if (!open.has(toolCallId)) {
+      open.add(toolCallId);
+      const title = toOptionalString(update.title)?.trim();
+      signals.push({ kind: "subagent_started", agentId: toolCallId, agentType: QWEN_AGENT_TOOL, ...(title ? { description: title } : {}) });
+    }
+    const status = update.status === "completed" ? "completed" : update.status === "failed" ? "failed" : null;
+    if (status) {
+      open.delete(toolCallId);
+      signals.push({ kind: "subagent_finished", agentId: toolCallId, status, usage: {} });
+    }
+    return signals;
+  };
+}
+
+/**
+ * Stop one Qwen subagent: `qwen/status/session/tasks { sessionId }` lists the
+ * agent tasks with the `toolUseId` of the call that started each, and
+ * `qwen/control/session/task/cancel { sessionId, taskId, taskKind: "agent" }`
+ * answers `{ cancelled, reason? }` (0.28.7). Only a subagent Qwen moved to its
+ * background task list is there; one running inside the turn stops with it.
+ */
+export const qwenSubagentStop: AcpSubagentStop = {
+  method: "qwen/control/session/task/cancel",
+  params: ({ sessionId, found }) => ({ sessionId, taskId: found?.taskId, taskKind: "agent" }),
+  refusal: (result) => {
+    const record = asRecord(result);
+    if (record?.cancelled === true) return null;
+    const reason = toOptionalString(record?.reason);
+    if (reason === "not_running") return "That subagent already finished.";
+    if (reason === "not_found") return "Qwen has no running subagent with that id.";
+    return "Qwen did not stop the subagent.";
+  },
+  lookup: {
+    method: "qwen/status/session/tasks",
+    params: ({ sessionId }) => ({ sessionId }),
+    find: (result, subagentId) => {
+      const tasks = asRecord(result)?.tasks;
+      if (!Array.isArray(tasks)) return null;
+      for (const entry of tasks) {
+        const task = asRecord(entry);
+        if (task?.kind !== "agent") continue;
+        const id = toOptionalString(task.id);
+        if (id && (task.toolUseId === subagentId || id === subagentId)) return { taskId: id };
+      }
+      return null;
+    },
+    notFound: "Qwen runs this subagent inside the turn; stop the turn to stop it.",
+  },
+};
 
 /** Extension notification Qwen sends after the session's model changes. */
 export const QWEN_MODEL_UPDATE_METHOD = "qwen/notify/session/model-update";
@@ -148,6 +301,37 @@ export const qwenDialect = defineAcpDialect({
   // 0.22.3, 0.25.0 and 0.28.7 register `session/cancel` only as a notification and
   // answer the request form with -32601, so ADE sends the notification directly.
   cancelStyle: "notification",
+  // A message typed during a turn joins it at Qwen's next tool boundary. Qwen
+  // 0.28.7 asks its ACP client for waiting input itself: the reverse request
+  // `craft/drainMidTurnQueue { sessionId, promptId?, userInputOnly?,
+  // todoStopGuardWatchQueuedPrompt? }` after each tool batch, answered with
+  // `{ items: [{ content: ContentBlock[], displayText }] }` (or `{ messages:
+  // string[] }`) within 2 s, and it prefixes each one "[User message received
+  // during tool execution]" (`parseMidTurnDrainResponse`, acpAgent chunk). A
+  // -32601, which DAEX used to answer, turns the drain off for the session. A
+  // message typed after the turn's last tool call is not asked for, so it goes
+  // after the turn (`AcpSession.sendMidTurn`). Not yet checked in a live turn.
+  midTurnMessage: {
+    style: "drain",
+    method: QWEN_MID_TURN_DRAIN_METHOD,
+    answer: (messages) => ({
+      items: messages.map(({ text, blocks }) => ({
+        content: blocks.length ? blocks : [{ type: "text", text }],
+        displayText: text,
+      })),
+      hasQueuedPrompt: false,
+    }),
+    advertised: () => true,
+  },
+  // Qwen's compact is `/compress` (alias `summarize`, modes include `acp`), so
+  // DAEX's Compact control and `/compact` reach it under that name.
+  compactCommand: "compress",
+  rewind: qwenRewind,
+  goalStatus: qwenGoalStatus,
+  subagentTracker: createQwenSubagentTracker,
+  subagentStop: qwenSubagentStop,
+  // `agent_trace` finds the row's agent, `agents` its JSONL (`qwenSubagentTranscript.ts`).
+  subagentTranscript: qwenSubagentTranscript,
   // The skill-defaults path is a pool key for the same reason the config home
   // is: two chats whose agents were handed different settings files are not
   // interchangeable, even though Qwen's one-process-per-session rule already

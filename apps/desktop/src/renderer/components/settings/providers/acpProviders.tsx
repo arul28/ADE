@@ -379,6 +379,10 @@ function DevinBody() {
 const ACP_EXTRA_BODIES: Partial<Record<AcpSettingsProviderId, (props: { ctx: ProvidersViewContext }) => React.JSX.Element>> = {
   kimi: KimiBody,
   devin: DevinBody,
+};
+
+/** Sign-ins beside the sign-in actions (`ProviderDescriptor.SignInExtra`). */
+const ACP_SIGN_IN_EXTRAS: Partial<Record<AcpSettingsProviderId, (props: { ctx: ProvidersViewContext }) => React.JSX.Element>> = {
   // The subscription sign-in, which only Qwen's own `/auth` menu runs.
   qwen: QwenBody,
 };
@@ -410,6 +414,7 @@ function buildAcpDescriptor(spec: AcpProviderSpec): ProviderDescriptor {
       ? { Diagnostics: ({ ctx }: { ctx: ProvidersViewContext }) => <AcpDiagnostics ctx={ctx} id={spec.id} /> }
       : {}),
     ...(ExtraBody ? { Body: ExtraBody } : {}),
+    ...(ACP_SIGN_IN_EXTRAS[spec.id] ? { SignInExtra: ACP_SIGN_IN_EXTRAS[spec.id] } : {}),
   };
 }
 

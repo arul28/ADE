@@ -45,6 +45,7 @@ function normalize(raw: unknown): ProviderMachineSettings {
     piCacheWarmBetweenMessages: typeof record.piCacheWarmBetweenMessages === "boolean"
       ? record.piCacheWarmBetweenMessages
       : null,
+    copilotImageGeneration: bool(record.copilotImageGeneration, DEFAULT_PROVIDER_MACHINE_SETTINGS.copilotImageGeneration),
   };
 }
 

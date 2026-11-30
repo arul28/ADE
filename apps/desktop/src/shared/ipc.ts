@@ -533,6 +533,7 @@ export const IPC = {
   agentChatSlashCommands: "ade.agentChat.slashCommands",
   agentChatListClaudePlugins: "ade.agentChat.claudePlugins.list",
   agentChatListCodexPlugins: "ade.agentChat.codexPlugins.list",
+  agentChatListCodexHooks: "ade.agentChat.codexHooks.list",
   agentChatReloadClaudePlugins: "ade.agentChat.claudePlugins.reload",
   agentChatListClaudeOutputStyles: "ade.agentChat.claudeOutputStyles.list",
   agentChatSetClaudeOutputStyle: "ade.agentChat.claudeOutputStyles.set",

@@ -767,8 +767,14 @@ to the next chat or terminal started there.
   terminal's `--settings` `permissions.deny`), an Agent/Task call with
   `isolation: "worktree"` is denied by a PreToolUse hook (in-process for
   chats; `daex __ade-cli-turn-hook claude-worktree-guard` for terminals, when
-  DAEX's CLI is on the machine), and the system prompt says to ask for a DAEX
-  lane instead (`chat/claudeMachineLaunch.ts`). On: Claude's own behavior.
+  DAEX's CLI is on the machine), a WorktreeCreate hook fails every other
+  worktree Claude would make (`--worktree`, a background agent; a throwing
+  callback in chats, `claude-worktree-create-guard`, which exits 1 with the
+  refusal on stderr, in terminals), and the system prompt says to ask for a
+  DAEX lane instead (`chat/claudeMachineLaunch.ts`). On: Claude's own behavior.
+- **Copilot, Let Copilot make images** (on by default): Copilot chats started
+  on that machine send `tools.imageGeneration: { enabled }` with this value
+  (Copilot's own CLI turns it on by default; each image uses AI credits).
 - **Pi, Warm cache between messages** (off by default): a Pi chat passes
   `idle` (on) or `streaming` (off, or the person's own `off`) to the worker's
   `setCacheWarmingMode` on its read-only settings manager. Never chosen, the

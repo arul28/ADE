@@ -2686,10 +2686,10 @@ describe("createAgentChatService", () => {
         laneId: "lane-1",
         provider: "claude",
         model: "sonnet",
-        mcpServers: { embedder: { type: "http", url: "https://example.test/mcp" } },
+        mcpServers: { embedder: { type: "sse", url: "https://example.test/mcp" } },
       });
       // Registers a Pi model so the switch has a real cross-provider target;
-      // Pi is the only provider with no MCP surface at all.
+      // Pi's MCP takes stdio and HTTP servers, never SSE.
       // Uses the registry's own factory: `replaceDynamicPiModelDescriptors`
       // silently ignores anything whose providerRoute is not "pi-sdk", so a
       // hand-rolled descriptor would register as nothing and the assertion
@@ -2702,7 +2702,7 @@ describe("createAgentChatService", () => {
       await expect(service.updateSession({
         sessionId: created.id,
         modelId: piDescriptor.id as never,
-      })).rejects.toThrow(/injected MCP servers/);
+      })).rejects.toThrow(/Cannot switch this chat to 'pi'/);
       const summary = await service.getSessionSummary(created.id);
       expect(summary?.provider).toBe("claude");
     });
@@ -2745,16 +2745,16 @@ describe("createAgentChatService", () => {
 
     it("refuses to create a chat whose provider cannot accept the injected MCP servers", async () => {
       const { service } = createService();
-      // Pi's SDK exposes no MCP configuration at all. Creating the chat anyway
-      // hands the caller a thread that silently lacks the tools it asked for —
-      // a confidently-wrong-answer bug with no signal. Refusing is the honest
+      // Pi has no SSE client. Creating the chat anyway hands the caller a
+      // thread that silently lacks the tools it asked for — a
+      // confidently-wrong-answer bug with no signal. Refusing is the honest
       // outcome, and it happens before any session row is written.
       await expect(service.createSession({
         laneId: "lane-1",
         provider: "pi",
         model: "pi-model",
-        mcpServers: { embedder: { type: "http", url: "https://example.test/mcp" } },
-      })).rejects.toThrow(/cannot accept injected MCP servers/);
+        mcpServers: { embedder: { type: "sse", url: "https://example.test/sse" } },
+      })).rejects.toThrow(/no 'sse' MCP transport/);
       expect(await service.listSessions("lane-1")).toEqual([]);
     });
 

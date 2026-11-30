@@ -19,6 +19,7 @@ import { startSdkWorker } from "./sdkWorkerProcess";
 import type {
   CursorSdkCloudArtifactDescriptor,
   CursorSdkErrorDetail,
+  CursorSdkGoalReading,
   CursorSdkHookDecision,
   CursorSdkHookRequest,
   CursorSdkModelParameterValue,
@@ -48,6 +49,8 @@ export type CursorSdkRuntimeMeta = {
   /** Terminal run store errorCode, present on run_result when a run errored. */
   errorCode?: string;
   errorDetail?: CursorSdkErrorDetail;
+  /** On a local run_result: the agent's goal from its latest checkpoint (null: none). */
+  goal?: CursorSdkGoalReading | null;
 };
 
 export type CursorSdkBridge = {
@@ -920,6 +923,7 @@ async function createCursorSdkConnection(args: Parameters<typeof acquireCursorSd
         sdkRequestId: message.sdkRequestId,
         ...(message.errorCode ? { errorCode: message.errorCode } : {}),
         ...(message.errorDetail ? { errorDetail: message.errorDetail } : {}),
+        ...(message.goal !== undefined ? { goal: message.goal } : {}),
       });
       return;
     }

@@ -196,7 +196,7 @@ export const ADE_ACTION_ACCESS: AdeActionAccessTable = {
       "getSessionCapabilities", "getSessionSummary", "getTurnStatus", "listPendingInputs", "getSlashCommands",
       "getTurnFileDiff", "getParallelLaunchState", "waitFor", "listWaits", "getLaunch", "getChatEvents",
       "listLaunches", "listScheduledWork", "getScheduledWorkState", "listInterruptedChats",
-      "listClaudePlugins", "listCodexPlugins", "listClaudeSessions", "listSessions",
+      "listClaudePlugins", "listCodexPlugins", "listCodexHooks", "listClaudeSessions", "listSessions",
       "listCliChildSessions", "listSubagents", "listDrafts", "getDraft", "listThreadComments",
       "getClaudePluginUi", "getCopilotShellAuthPrompts", "getMcpApp", "listMcpAppGrants",
       "modelCatalog", "codexFuzzyFileSearch", "fileSearch", "listMentionSuggestions",

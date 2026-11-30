@@ -300,6 +300,11 @@ export type ProviderDescriptor = {
   Diagnostics?: React.ComponentType<{ ctx: ProvidersViewContext }>;
   /** Sign in / sign out / key entry. Rendered in the left rail. */
   AuthActions?: React.ComponentType<{ ctx: ProvidersViewContext }>;
+  /**
+   * Another way to sign in, shown under the sign-in actions whether or not
+   * the provider is signed in (Qwen's subscription sign-in).
+   */
+  SignInExtra?: React.ComponentType<{ ctx: ProvidersViewContext }>;
   /** The bespoke flow — Pi's catalog, OpenCode's catalog, Cursor's key field. */
   Body?: React.ComponentType<{ ctx: ProvidersViewContext }>;
 };

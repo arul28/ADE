@@ -18,6 +18,7 @@ import {
 } from "../../lib/nativeLaunchControls";
 import type { PermissionOption, SafetyLevel } from "./permissionOptions";
 import { modelPermissionOptions } from "../../../shared/modelPermissions";
+import { offersConfigFilePermissionMode } from "../../../shared/providerCapabilities";
 import type {
   PermissionModeIconKind,
   PermissionModePickerOption,
@@ -84,15 +85,28 @@ export const COPILOT_PERMISSION_OPTIONS: Array<PermissionModePickerOption<AgentC
   { value: "ask", label: "Ask", detail: "Ask before each action.", tone: "slate", icon: "manual" },
   { value: "assisted", label: "Assisted", detail: "Approves safe calls; asks you for the rest.", tone: "purple", icon: "agent" },
   { value: "auto-edit", label: "Auto-edit", detail: "Approves file changes in the workspace.", tone: "amber", icon: "edit" },
-  { value: "full-auto", label: "Full-auto", detail: "Full access: allows every tool, path and URL without asking.", tone: "red", icon: "full" },
+  { value: "full-auto", label: "Full-auto", detail: "Full access: no sandbox, no prompts, no limits.", tone: "red", icon: "full" },
 ];
 
 export const OPENCODE_PERMISSION_OPTIONS: Array<PermissionModePickerOption<AgentChatOpenCodePermissionMode>> = [
   { value: "plan", label: "Plan", detail: "Read-only plan agent.", tone: "purple", icon: "plan" },
   { value: "edit", label: "Edit", detail: "Allow edits; ask for the rest.", tone: "amber", icon: "edit" },
-  { value: "full-auto", label: "Full auto", detail: "Full access: every tool runs without asking, no lane limits.", tone: "red", icon: "full" },
+  { value: "full-auto", label: "Full auto", detail: "Full access: no sandbox, no prompts, no limits.", tone: "red", icon: "full" },
   { value: "config-toml", label: "Config", detail: "Use OpenCode config files.", tone: "slate", icon: "config" },
 ];
+
+/**
+ * The OpenCode-words picker as `provider` offers it (OpenCode, Pi and the ACP
+ * agents share it): "Config" only where the profile records a config-files
+ * mode (`PROVIDER_CONFIG_FILE_PERMISSIONS`).
+ */
+export function openCodePermissionOptionsFor(
+  provider: string | null | undefined,
+): Array<PermissionModePickerOption<AgentChatOpenCodePermissionMode>> {
+  return offersConfigFilePermissionMode(provider)
+    ? OPENCODE_PERMISSION_OPTIONS
+    : OPENCODE_PERMISSION_OPTIONS.filter((option) => option.value !== "config-toml");
+}
 
 const DROID_PERMISSION_OPTION_PRESENTATION: Record<AgentChatDroidPermissionMode, Pick<PermissionModePickerOption<AgentChatDroidPermissionMode>, "triggerLabel" | "tone" | "icon">> = {
   "read-only": { tone: "green", icon: "manual" },

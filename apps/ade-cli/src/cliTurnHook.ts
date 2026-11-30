@@ -4,7 +4,9 @@ import {
   claudeHookPayloadSummary,
 } from "../../desktop/src/main/services/pty/cliTurnSignals";
 import {
+  CLAUDE_WORKTREE_CREATE_GUARD_HOOK_MODE,
   CLAUDE_WORKTREE_GUARD_HOOK_MODE,
+  CLAUDE_WORKTREE_REFUSAL,
   claudeAgentCallAsksForWorktree,
   claudeWorktreeDenyOutput,
 } from "../../desktop/src/main/services/chat/claudeMachineLaunch";
@@ -103,20 +105,37 @@ async function runClaudeWorktreeGuard(): Promise<void> {
   });
 }
 
-export async function runCliTurnHook(argv: string[], runCli: RunCli): Promise<void> {
+/**
+ * `ade __ade-cli-turn-hook claude-worktree-create-guard`: the WorktreeCreate
+ * hook a Claude terminal gets while this machine keeps Claude's own worktrees
+ * off. It fails on purpose (the refusal on stderr, exit 1), which is how a
+ * WorktreeCreate hook stops Claude Code making the worktree.
+ */
+async function runClaudeWorktreeCreateGuard(): Promise<number> {
+  await new Promise<void>((resolve) => {
+    process.stderr.write(`${CLAUDE_WORKTREE_REFUSAL}\n`, () => resolve());
+  });
+  return 1;
+}
+
+/** The exit code the hook process ends with: 0, except a guard that refuses. */
+export async function runCliTurnHook(argv: string[], runCli: RunCli): Promise<number> {
   try {
+    if (argv[0]?.trim() === CLAUDE_WORKTREE_CREATE_GUARD_HOOK_MODE) {
+      return await runClaudeWorktreeCreateGuard();
+    }
     if (argv[0]?.trim() === CLAUDE_WORKTREE_GUARD_HOOK_MODE) {
       await runClaudeWorktreeGuard();
-      return;
+      return 0;
     }
     const provider = argv[0]?.trim() ?? "";
     const sessionId = argv[1]?.trim() ?? "";
     const socketPath = process.env[CLI_TURN_HOOK_SOCKET_ENV]?.trim() ?? "";
-    if (provider !== "claude" || !sessionId || !socketPath) return;
+    if (provider !== "claude" || !sessionId || !socketPath) return 0;
     const payload = parsePayload(await readHookStdin());
-    if (!payload) return;
+    if (!payload) return 0;
     const summary = claudeHookPayloadSummary(payload);
-    if (!summary.hook_event_name) return;
+    if (!summary.hook_event_name) return 0;
     let timer: ReturnType<typeof setTimeout> | null = null;
     await Promise.race([
       runCli([
@@ -135,7 +154,6 @@ export async function runCliTurnHook(argv: string[], runCli: RunCli): Promise<vo
     if (timer) clearTimeout(timer);
   } catch {
     // Claude's turn does not wait on ADE, and a hook failure must not show.
-  } finally {
-    process.exitCode = 0;
   }
+  return 0;
 }

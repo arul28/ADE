@@ -71,7 +71,8 @@ export type CopilotSdkPooled = {
   setAutoTier(chatId: string, autoTier: AgentChatCopilotAutoTier | null): Promise<{ status: "unchanged" | "pending"; [key: string]: unknown }>;
   setPermissionMode(chatId: string, permissionMode: string): Promise<{ mode: string; error?: string | null }>;
   forkSession(chatId: string, sessionId: string, options?: { throughEventId?: string; throughMessageText?: string; throughMessageOrdinal?: number }): Promise<string>;
-  abort(chatId: string): Promise<void>;
+  /** `stopBackground`: also cancel the session's running background agents. `keepQueue`: Copilot keeps its queue. */
+  abort(chatId: string, options?: { stopBackground?: boolean; keepQueue?: boolean }): Promise<void>;
   disconnect(chatId: string): Promise<void>;
   utility(args: { cwd: string; prompt: string; model?: string; systemMessage?: string }): Promise<unknown>;
   accountQuota(gitHubToken?: string): Promise<unknown>;
@@ -181,7 +182,13 @@ async function create(init: CopilotSdkWorkerInit, logger?: Logger, initLimitMs?:
     setAutoTier: (chatId, autoTier) => pooled.request("set_auto_tier", { chatId, autoTier }),
     setPermissionMode: (chatId, permissionMode) => pooled.request("set_permission_mode", { chatId, permissionMode }),
     forkSession: async (chatId, sessionId, options = {}) => pooled.request("fork_session", { chatId, sessionId, ...options }),
-    abort: async (chatId) => { await pooled.request("abort", { chatId }); },
+    abort: async (chatId, options) => {
+      await pooled.request("abort", {
+        chatId,
+        ...(options?.stopBackground ? { stopBackground: true } : {}),
+        ...(options?.keepQueue ? { keepQueue: true } : {}),
+      });
+    },
     disconnect: async (chatId) => { await pooled.request("disconnect", { chatId }); },
     utility: (args) => pooled.request("utility", args),
     accountQuota: (gitHubToken) => pooled.request("account_quota", gitHubToken ? { gitHubToken } : {}),

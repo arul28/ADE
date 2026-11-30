@@ -169,8 +169,10 @@ export async function readCliLaunchSignIn(
  *
  * Claude: onboarding "Select login method:" (claude strings). Codex 0.172:
  * the onboarding's "Sign in with Device Code" and "Use an OpenAI API key".
- * Cursor 2026.11.22: "Press any key to log in...". Droid 1.23.0: "Please log
- * in using /login or set a valid FACTORY_API_KEY". Pi 1.7.0: "No models
+ * Cursor 2026.11.22: "Press any key to log in...". Droid 1.23.0: "Please
+ * login with your Factory account to continue." (a saved login that no
+ * longer works) and "Please log in using /login or set a valid
+ * FACTORY_API_KEY". Pi 1.7.0: "No models
  * available. Use /login …". Muse: "Not logged in … run /login to get
  * started". Qwen 0.28.7: the "Connect a Provider" dialog. Kimi 2.8.1: the
  * welcome box "Model: not set, run /login". Grok: the welcome screen's "Sign
@@ -183,7 +185,9 @@ export const SIGNED_OUT_SCREENS: Partial<Record<TerminalResumeProvider, readonly
   claude: ["select login method:"],
   codex: ["sign in with device code", "use an openai api key"],
   cursor: ["press any key to log in"],
-  droid: ["please log in using /login"],
+  // Its dead-login screen ("… Press Enter to try again"), and the "Not
+  // authenticated. / Authentication failed." lines.
+  droid: ["please login with your factory account", "please log in using /login"],
   pi: ["no models available"],
   muse: ["run /login to get started", "not logged in: run /login"],
   qwen: ["connect a provider"],

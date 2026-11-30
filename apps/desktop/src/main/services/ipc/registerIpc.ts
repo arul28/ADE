@@ -499,6 +499,7 @@ import type {
   AgentChatClaudeOutputStylesArgs,
   AgentChatClaudePlugin,
   AgentChatClaudePluginsArgs,
+  AgentChatCodexHook,
   AgentChatCodexPlugin,
   AgentChatCodexPluginsArgs,
   AgentChatReloadClaudePluginsArgs,
@@ -10455,6 +10456,11 @@ export function registerIpc({
   handle(IPC.agentChatListCodexPlugins, async (_event, arg: AgentChatCodexPluginsArgs = {}): Promise<AgentChatCodexPlugin[]> => {
     const ctx = ensureAgentChatContext();
     return ctx.agentChatService.listCodexPlugins(arg);
+  });
+
+  handle(IPC.agentChatListCodexHooks, async (_event, arg: AgentChatCodexPluginsArgs = {}): Promise<AgentChatCodexHook[]> => {
+    const ctx = ensureAgentChatContext();
+    return ctx.agentChatService.listCodexHooks(arg);
   });
 
   handle(IPC.agentChatReloadClaudePlugins, async (_event, arg: AgentChatReloadClaudePluginsArgs): Promise<AgentChatReloadClaudePluginsResult> => {

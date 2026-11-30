@@ -219,9 +219,10 @@ export function ProviderDetailPage({
   const modelLabel = useCallback((id: string) => modelLabels.get(id) ?? id, [modelLabels]);
   // Cursor also owns its OAuth sign-out action after connection.
   const showAuthActions = Boolean(AuthActions) && (!connected || descriptor.id === "cursor");
+  const SignInExtra = descriptor.SignInExtra;
   const signInCheck = ctx.signInChecks[descriptor.id] ?? null;
   const checkingSignIn = ctx.signInCheckBusy === descriptor.id;
-  const hasStatusDetails = showStatusMessage || Boolean(pinnedTool.status) || facts.length > 0 || showAuthActions;
+  const hasStatusDetails = showStatusMessage || Boolean(pinnedTool.status) || facts.length > 0 || showAuthActions || Boolean(SignInExtra);
 
   return (
     <div className="ade-pv-provider" style={providerThemeVars(brand)}>
@@ -276,6 +277,12 @@ export function ProviderDetailPage({
                   <div style={{ display: "flex", flexDirection: "column", gap: 8, borderTop: `1px solid ${COLORS.borderMuted}`, paddingTop: 10 }}>
                     <SubsectionTitle>{connected ? "Cursor account" : "Sign in"}</SubsectionTitle>
                     <AuthActions ctx={ctx} />
+                  </div>
+                ) : null}
+
+                {SignInExtra ? (
+                  <div style={{ borderTop: `1px solid ${COLORS.borderMuted}`, paddingTop: 10 }}>
+                    <SignInExtra ctx={ctx} />
                   </div>
                 ) : null}
               </div>

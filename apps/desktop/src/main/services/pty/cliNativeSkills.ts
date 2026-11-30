@@ -38,6 +38,11 @@ import {
  *   `<git root>/.agents/skills`, `<KIMI_CODE_HOME or ~/.kimi-code>/skills`,
  *   `~/.agents/skills`, then DAEX's. Kimi's `extra_skill_dirs`, plugins and
  *   built-ins load either way.
+ * - Antigravity 1.5.20: `--add-dir <path>` (repeatable) adds a workspace
+ *   folder, and agy loads `.agents/skills` from "the folder where you start
+ *   `agy`, plus any folder that you add with `--add-dir`"
+ *   (antigravity.google/docs/customization-discovery). The folder is the
+ *   lane's shim, shared with the lane's Antigravity and Cursor chats.
  *
  * Claude gets the plugin root at the PTY boundary (`withBundledClaudePlugin`)
  * and OpenCode's terminal attaches to DAEX's server, whose config carries
@@ -55,10 +60,11 @@ export type CliNativeSkillLaunch = {
   reason?: string;
 };
 
-export type CliNativeSkillProvider = "cursor" | "pi" | "qwen" | "copilot" | "kimi";
+export type CliNativeSkillProvider = "cursor" | "pi" | "qwen" | "copilot" | "kimi" | "antigravity";
 
 export function isCliNativeSkillProvider(provider: string | null | undefined): provider is CliNativeSkillProvider {
-  return provider === "cursor" || provider === "pi" || provider === "qwen" || provider === "copilot" || provider === "kimi";
+  return provider === "cursor" || provider === "pi" || provider === "qwen" || provider === "copilot" || provider === "kimi"
+    || provider === "antigravity";
 }
 
 const COPILOT_SKILLS_DIRS_ENV = "COPILOT_SKILLS_DIRS";
@@ -138,14 +144,16 @@ export function cliNativeSkillLaunch(args: {
     reason,
   });
   switch (args.provider) {
-    case "cursor": {
-      if (!roots.length) return none("cursor-add-dir", "no_existing_roots");
+    case "cursor":
+    case "antigravity": {
+      const mechanism = args.provider === "cursor" ? "cursor-add-dir" : "antigravity-add-dir";
+      if (!roots.length) return none(mechanism, "no_existing_roots");
       const shim = prepareCursorAgentSkillShim({
         skillRoots: roots,
         shimRoot: cursorAgentSkillShimRoot({ laneWorktreePath: args.laneWorktreePath }),
       });
-      if (!shim.ok) return none("cursor-add-dir", shim.reason);
-      return { args: ["--add-dir", shim.root], env: {}, mechanism: "cursor-add-dir", rootCount: roots.length, delivered: true };
+      if (!shim.ok) return none(mechanism, shim.reason);
+      return { args: ["--add-dir", shim.root], env: {}, mechanism, rootCount: roots.length, delivered: true };
     }
     case "pi":
       if (!roots.length) return none("pi-skill-flag", "no_existing_roots");

@@ -30,7 +30,7 @@ import {
   DEVIN_CLI_PERMISSION_OPTIONS,
   DROID_PERMISSION_OPTIONS,
   MUSE_PERMISSION_OPTIONS,
-  OPENCODE_PERMISSION_OPTIONS,
+  openCodePermissionOptionsFor,
   type CodexPermissionPreset,
 } from "./permissionModePickerOptions";
 import { getPermissionOptions } from "./permissionOptions";
@@ -226,7 +226,7 @@ function LaunchNativePermissionControls({
     <PermissionModePicker
       ariaLabel={`${providerDisplayLabel(provider, "OpenCode")} permission mode`}
       selectedValue={nativeControls.opencodePermissionMode}
-      options={OPENCODE_PERMISSION_OPTIONS}
+      options={openCodePermissionOptionsFor(provider)}
       disabled={disabled}
       onSelect={(mode) => onNativeControlsChange({ ...nativeControls, opencodePermissionMode: mode })}
     />

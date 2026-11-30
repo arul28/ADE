@@ -45288,11 +45288,12 @@ async function main(): Promise<void> {
     }
     // A tracked Claude CLI's turn hook (cliTurnHook.ts): silent, always exit 0.
     if (process.argv[2] === CLI_TURN_HOOK_COMMAND) {
-      await runCliTurnHook(process.argv.slice(3), (argv) => runCli(argv));
+      const hookExitCode = await runCliTurnHook(process.argv.slice(3), (argv) => runCli(argv));
       // The hook gives up after its deadline, but a report still in flight
       // (a hung socket) or an unclosed stdin would keep the process alive.
-      // Claude waits on nothing from it, so end it here.
-      process.exit(0);
+      // Claude waits on nothing from it, so end it here. Only a guard that
+      // refuses (the WorktreeCreate one) exits non-zero.
+      process.exit(hookExitCode);
     }
     // The proxy supervisor's synchronous health probe on the standalone runtime.
     if (process.argv[2] === PROXY_HEALTH_PROBE_COMMAND) {

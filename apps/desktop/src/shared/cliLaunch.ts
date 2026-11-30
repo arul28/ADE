@@ -46,7 +46,7 @@ import { isProviderSlashCommandInput } from "./chatSlashCommands";
 import { PI_READ_ONLY_TOOLS, PI_SEARCH_TOOLS } from "./piTools";
 import { resolveClaudeCliModelAlias } from "./claudeCliModels";
 import { grokSupervisionEnv } from "./grokSupervision";
-import { decodeOpenCodeRegistryId, decodePiRegistryId, resolveAcpModelDescriptor } from "./modelRegistry";
+import { decodeOpenCodeRegistryId, decodePiRegistryId, getModelById, resolveAcpModelDescriptor } from "./modelRegistry";
 import { devinPermissionModeFromLegacyPermissionMode, musePermissionModeFromLegacyPermissionMode } from "./modelPermissions";
 import { PI_THINKING_LEVELS } from "./piThinkingLevels";
 import { PROVIDER_DISPLAY_NAME } from "./providers";
@@ -108,6 +108,10 @@ export type TrackedCliUserMcp = {
   claudeConfigPath?: string | null;
   /** A private ADE-owned file holding Copilot's servers, for `--additional-mcp-config @<path>`. */
   copilotConfigPath?: string | null;
+  /** A private ADE-owned file holding the registry's servers for Qwen, for `--mcp-config <path>`. */
+  qwenConfigPath?: string | null;
+  /** Registry stdio servers with no secret for Muse's `-c mcpServers.<name>=…` (`museMcpServerConfigFlags`). */
+  muse?: readonly MuseCliMcpServer[] | null;
 };
 
 const TOML_BARE_KEY = /^[A-Za-z0-9_-]+$/;
@@ -145,6 +149,9 @@ export function trackedCliUserMcpFlags(provider: string, userMcp: TrackedCliUser
   }
   if (provider === "copilot" && userMcp?.copilotConfigPath) {
     return [`--additional-mcp-config=@${userMcp.copilotConfigPath}`];
+  }
+  if (provider === "qwen" && userMcp?.qwenConfigPath) {
+    return ["--mcp-config", userMcp.qwenConfigPath];
   }
   return [];
 }
@@ -1541,7 +1548,7 @@ export function buildTrackedCliLaunchCommand(args: {
         musePermissionMode: args.musePermissionMode,
       }),
       ...(workspace ? ["--workspace", workspace] : []),
-      ...museMcpServerConfigFlags(args.museMcpServers),
+      ...museMcpServerConfigFlags(args.museMcpServers ?? args.userMcp?.muse),
     ];
     // Muse has no system-prompt flag, so ADE's guidance rides the first user
     // message, as it does for Codex. The prompt goes in argv on every
@@ -1570,6 +1577,7 @@ export function buildTrackedCliLaunchCommand(args: {
     }
     commandArgs.push(...qwenModelFlags(modelForLaunch));
     commandArgs.push(...permissionModeToQwenFlags(permissionMode));
+    commandArgs.push(...trackedCliUserMcpFlags("qwen", args.userMcp));
     commandArgs.push("--append-system-prompt", sessionGuidance);
     // `qwen` is an npm bin, so on Windows it resolves to a `.cmd` shim and the
     // prompt goes through `cmd.exe`, which expands `%NAME%`, flattens newlines,
@@ -2257,6 +2265,12 @@ function codexResumePermissionFlags(args: {
 function stripRegistryPrefix(model: string | null | undefined, prefix: string): string | null {
   const raw = normalizeCliFlagValue(model);
   if (!raw) return null;
+  // A registry row's id is a slug, not always the CLI's id (`xai/grok-4-5` is
+  // `grok-4.5`): a row ADE knows by this exact id hands over its own.
+  const row = getModelById(raw);
+  if (row && row.id.toLowerCase() === raw.toLowerCase() && row.providerModelId.trim()) {
+    return row.providerModelId.trim();
+  }
   const slash = raw.indexOf("/");
   if (slash > 0 && raw.slice(0, slash).toLowerCase() === prefix) {
     return raw.slice(slash + 1).trim() || null;
@@ -2681,6 +2695,49 @@ function buildDroidCommandLine(args: {
     `printf %s ${quoteShellArg(settingsJson, { platform: "linux" })} > "$ADE_DROID_SETTINGS"`,
     `${droidCommand}; ADE_DROID_STATUS=$?; rm -f "$ADE_DROID_SETTINGS"; exit $ADE_DROID_STATUS`,
   ].join(" && ");
+}
+
+const DROID_POSIX_SETTINGS_WRITE = /printf %s ("(?:[^"\\]|\\.)*") > "\$ADE_DROID_SETTINGS"/;
+const DROID_POWERSHELL_SETTINGS_WRITE =
+  /\[System\.IO\.File\]::WriteAllText\(\$env:ADE_DROID_SETTINGS, ('(?:[^']|'')*'), \[System\.Text\.UTF8Encoding\]::new\(\$false\)\)/;
+
+/**
+ * The settings a DAEX Droid launch line writes to its temp file before it runs
+ * `droid --settings` (`buildDroidCommandLine`, `droidPowerShellCommand`), and
+ * the same line made to copy a file instead. Droid reads one `--settings`
+ * overlay, so anything DAEX adds to it (MCP servers, whose env and headers can
+ * hold secrets) goes into a private file the main process writes with these
+ * settings merged in, and the command line only names that file. Null for a
+ * line DAEX did not build.
+ */
+export function droidLaunchLineSettings(line: string): {
+  settings: Record<string, unknown>;
+  copyingFrom(privatePath: string): string;
+} | null {
+  const posix = DROID_POSIX_SETTINGS_WRITE.exec(line);
+  const powershell = posix ? null : DROID_POWERSHELL_SETTINGS_WRITE.exec(line);
+  const match = posix ?? powershell;
+  if (!match) return null;
+  const quoted = match[1]!;
+  const json = posix
+    ? quoted.slice(1, -1).replace(/\\(.)/g, "$1")
+    : quoted.slice(1, -1).replace(/''/g, "'");
+  let settings: unknown;
+  try {
+    settings = JSON.parse(json);
+  } catch {
+    return null;
+  }
+  if (!settings || typeof settings !== "object" || Array.isArray(settings)) return null;
+  return {
+    settings: settings as Record<string, unknown>,
+    copyingFrom: (privatePath) => {
+      const copy = posix
+        ? `cp -- ${quoteShellArg(privatePath, { platform: "linux" })} "$ADE_DROID_SETTINGS"`
+        : `Copy-Item -LiteralPath ${quotePowerShellArg(privatePath)} -Destination $env:ADE_DROID_SETTINGS -Force`;
+      return line.slice(0, match.index) + copy + line.slice(match.index + match[0].length);
+    },
+  };
 }
 
 /**
@@ -3128,6 +3185,7 @@ function buildProviderResumeLaunchCommand(
     const parts = [
       MUSE_CLI_COMMAND,
       ...museBaseFlags({ model: museModel, reasoningEffort, permissionMode, musePermissionMode }),
+      ...museMcpServerConfigFlags(overrides.userMcp?.muse),
     ];
     // Only a captured session id resumes. `muse resume --last` means "the most
     // recent session in this workspace", which can be another terminal's or an
@@ -3158,6 +3216,7 @@ function buildProviderResumeLaunchCommand(
       "qwen",
       ...qwenModelFlags(modelForLaunch),
       ...permissionModeToQwenFlags(permissionMode),
+      ...trackedCliUserMcpFlags("qwen", overrides.userMcp),
     ];
     // `--session-id` is never emitted here: it starts a new conversation and is
     // mutually exclusive with the resume selector, exactly as with Claude.

@@ -1673,8 +1673,10 @@ describe("createAgentChatService", () => {
       await expect(service.moveSteer({ sessionId: session.id, steerId: "steer-a", toIndex: 0 }))
         .rejects.toThrow(/no longer queued/i);
 
-      const codex = await service.createSession({ laneId: "lane-1", provider: "codex", model: "gpt-5.5" });
-      await expect(service.moveSteer({ sessionId: codex.id, steerId: "steer-x", toIndex: 0 }))
+      // OpenCode's inbox has no move operation; Codex's queue now has one
+      // (`thread/queue/reorder`), so it is no longer the refused example.
+      const opencode = await service.createSession({ laneId: "lane-1", provider: "opencode", model: "", modelId: "opencode/openai/gpt-5.4" });
+      await expect(service.moveSteer({ sessionId: opencode.id, steerId: "steer-x", toIndex: 0 }))
         .rejects.toThrow(/keeps its own queue/i);
     });
 
@@ -2547,16 +2549,16 @@ describe("createAgentChatService", () => {
       service.forceDisposeAll();
     });
 
-    it("dispatchSteer rejects interrupt on Codex sessions but accepts inline", async () => {
+    it("dispatchSteer rejects a mode the provider's table refuses but accepts inline", async () => {
       const { service } = createService({ onEvent: () => {} });
-      const session = await service.createSession({ laneId: "lane-1", provider: "codex", model: "gpt-5-codex" });
+      const session = await service.createSession({ laneId: "lane-1", provider: "opencode", model: "", modelId: "opencode/openai/gpt-5.4" });
 
       // Rejection comes from the canonical per-provider table, so the copy
-      // names the provider and the mode instead of the method. Codex has no
+      // names the provider and the mode instead of the method. OpenCode has no
       // cancel-and-resend, so "interrupt" is the one it refuses.
       await expect(
         service.dispatchSteer({ sessionId: session.id, steerId: "any", mode: "interrupt" }),
-      ).rejects.toThrow(/Codex sessions support only the "inline" active-turn dispatch mode/i);
+      ).rejects.toThrow(/OpenCode sessions support only the "inline" active-turn dispatch mode/i);
 
       // Inline is accepted and no-ops when there is nothing staged under that id.
       await expect(

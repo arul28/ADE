@@ -10,6 +10,11 @@
  * - Claude reads its servers from a private ADE-owned file
  *   (`--mcp-config <path>`), so every server can go, env values included.
  * - Copilot reads them the same way (`--additional-mcp-config @<path>`).
+ * - Muse takes `-c mcpServers.<name>=<json>` on the command line, so like
+ *   Codex it gets only registry stdio servers that carry no secret or env.
+ * - Qwen 0.28.7 takes `--mcp-config <path>` (a `{ mcpServers }` file) and puts
+ *   those servers above its own settings', so the registry's servers go there;
+ *   the user's own Qwen servers already load from Qwen's settings.
  * - Codex has no file form for this, so a server whose env, headers,
  *   arguments or URL look like they carry a secret is left to start as the
  *   user configured it (or, on an ADE account, not at all), and a registry
@@ -17,7 +22,7 @@
  *
  * The other tracked CLIs have no per-launch MCP flag or file ADE can hand a
  * server through without writing the user's own config: Cursor, Droid, Pi,
- * Kimi, Qwen, Grok, Devin and Muse keep the servers their own config names,
+ * Kimi, Grok and Devin keep the servers their own config names,
  * and an OpenCode terminal shares ADE's OpenCode server and its config.
  */
 
@@ -111,7 +116,7 @@ const CLAUDE_MCP_CONFIG_KEEP_MS = 24 * 60 * 60 * 1000;
  * resume writes it again, so copies older than a day are removed: a value
  * the user rotated does not stay on disk.
  */
-function writeClaudeMcpConfigFile(servers: Record<string, unknown>, prefix: "claude" | "copilot" = "claude"): string {
+function writeClaudeMcpConfigFile(servers: Record<string, unknown>, prefix: "claude" | "copilot" | "qwen" = "claude"): string {
   const contents = `${JSON.stringify({ mcpServers: servers }, null, 2)}\n`;
   const dir = path.join(resolveMachineAdeLayout().adeDir, "mcp-launch");
   const file = path.join(dir, `${prefix}-${createHash("sha256").update(contents).digest("hex").slice(0, 24)}.json`);
@@ -126,7 +131,7 @@ function writeClaudeMcpConfigFile(servers: Record<string, unknown>, prefix: "cla
     captureError(error, { fingerprint: ["mcp", "tracked_cli_config_prune"], tags: { provider: prefix } });
   }
   for (const name of names) {
-    if (!/^(claude|copilot)-[0-9a-f]+\.json$/.test(name)) continue;
+    if (!/^(claude|copilot|qwen)-[0-9a-f]+\.json$/.test(name)) continue;
     const other = path.join(dir, name);
     if (other === file) continue;
     try {
@@ -151,8 +156,8 @@ export function setTrackedCliRegistrySecretReader(reader: ((vaultKey: string) =>
 }
 
 /** The tracked CLIs ADE hands MCP servers to. */
-type TrackedCliMcpProvider = "claude" | "codex" | "copilot";
-const TRACKED_CLI_MCP_PROVIDERS: ReadonlySet<string> = new Set<TrackedCliMcpProvider>(["claude", "codex", "copilot"]);
+type TrackedCliMcpProvider = "claude" | "codex" | "copilot" | "qwen" | "muse";
+const TRACKED_CLI_MCP_PROVIDERS: ReadonlySet<string> = new Set<TrackedCliMcpProvider>(["claude", "codex", "copilot", "qwen", "muse"]);
 
 /** Whether a tracked CLI of this provider can be handed MCP servers at launch. */
 export function trackedCliTakesMcpServers(provider: string): provider is TrackedCliMcpProvider {
@@ -168,7 +173,7 @@ export function trackedCliTakesMcpServers(provider: string): provider is Tracked
  * per-tool filter the CLI's config cannot carry.
  */
 function trackedCliRegistryServers(args: {
-  provider: TrackedCliMcpProvider;
+  provider: TrackedCliMcpProvider | "droid" | "pi";
   cwd: string;
   projectRoot: string;
   env: NodeJS.ProcessEnv;
@@ -187,7 +192,9 @@ function trackedCliRegistryServers(args: {
   const complete: CallerMcpServers = {};
   for (const [name, server] of Object.entries(registry.servers)) {
     if (incomplete.has(name)) continue;
-    if (server.disallowedTools?.length || (args.provider !== "copilot" && server.allowedTools?.length)) continue;
+    // Qwen's file carries both filters (`includeTools`, `excludeTools`), and
+    // so does Droid's (`enabledTools`, `disabledTools`).
+    if (args.provider !== "qwen" && args.provider !== "droid" && (server.disallowedTools?.length || (args.provider !== "copilot" && server.allowedTools?.length))) continue;
     complete[name] = server;
   }
   if (!Object.keys(complete).length) return {};
@@ -208,6 +215,27 @@ function copilotFileServer(server: CallerMcpServers[string]): Record<string, unk
   return server.type === "stdio"
     ? { type: "local", command: server.command, args: server.args ?? [], ...(server.env ? { env: server.env } : {}), tools }
     : { type: server.type, url: server.url, ...(server.headers ? { headers: server.headers } : {}), tools };
+}
+
+/**
+ * A registry server as Qwen's `--mcp-config` file names it (Qwen 0.28.7
+ * `parseMcpConfig`): `command` for stdio, `httpUrl` for streamable HTTP, `url`
+ * for SSE, with its tool filters. Qwen puts these servers above the ones in
+ * its own settings.
+ */
+function qwenFileServer(server: CallerMcpServers[string]): Record<string, unknown> {
+  const filters = {
+    ...(server.allowedTools?.length ? { includeTools: [...server.allowedTools] } : {}),
+    ...(server.disallowedTools?.length ? { excludeTools: [...server.disallowedTools] } : {}),
+  };
+  if (server.type === "stdio") {
+    return { command: server.command, args: server.args ?? [], ...(server.env ? { env: server.env } : {}), ...filters };
+  }
+  return {
+    ...(server.type === "sse" ? { url: server.url } : { httpUrl: server.url }),
+    ...(server.headers ? { headers: server.headers } : {}),
+    ...filters,
+  };
 }
 
 /** A registry server as a Codex `mcp_servers.<name>` overlay, before the secret check. */
@@ -252,6 +280,25 @@ export async function resolveTrackedCliUserMcp(args: {
       const servers = Object.fromEntries(Object.entries(registry).map(([name, server]) => [name, copilotFileServer(server)]));
       return Object.keys(servers).length ? { copilotConfigPath: writeClaudeMcpConfigFile(servers, "copilot") } : null;
     }
+    // Qwen keeps the servers its own settings name; DAEX's file adds the registry's.
+    if (args.provider === "qwen") {
+      const servers = Object.fromEntries(Object.entries(registryFor()).map(([name, server]) => [name, qwenFileServer(server)]));
+      return Object.keys(servers).length ? { qwenConfigPath: writeClaudeMcpConfigFile(servers, "qwen") } : null;
+    }
+    // Muse takes servers only as `-c mcpServers.<name>=<json>` on the command
+    // line, and a secret only as a `${VAR}` reference, so (as with Codex) only a
+    // registry stdio server whose definition carries no value and needs no env
+    // goes; Muse keeps the servers its own config names.
+    if (args.provider === "muse") {
+      const servers = Object.entries(registryFor()).flatMap(([name, server]) => {
+        if (server.type !== "stdio" || Object.keys(server.env ?? {}).length) return [];
+        const serverArgs = [...(server.args ?? [])];
+        return codexEntryCarriesSecret({ command: server.command, args: serverArgs })
+          ? []
+          : [{ name, command: server.command, args: serverArgs }];
+      });
+      return servers.length ? { muse: servers } : null;
+    }
     if (args.provider === "codex") {
       const overlay = await resolveCodexUserServers(launcher, { env, cwd, skipNames: new Set(["computer_use"]) });
       const registry = Object.fromEntries(Object.entries(registryFor())
@@ -276,6 +323,152 @@ export async function resolveTrackedCliUserMcp(args: {
       fingerprint: ["mcp", "tracked_cli_user_servers", args.provider],
       tags: { provider: args.provider },
     });
+    return null;
+  }
+}
+
+/** A registry server as Droid's `mcp.mcpServers` names it (droid 1.23 runtime settings). */
+function droidSettingsServer(server: CallerMcpServers[string]): Record<string, unknown> {
+  const filters = {
+    ...(server.allowedTools?.length ? { enabledTools: server.allowedTools } : {}),
+    ...(server.disallowedTools?.length ? { disabledTools: server.disallowedTools } : {}),
+  };
+  return server.type === "stdio"
+    ? { type: "stdio", command: server.command, args: server.args ?? [], ...(server.env ? { env: server.env } : {}), ...filters }
+    : { type: server.type, url: server.url, ...(server.headers ? { headers: server.headers } : {}), ...filters };
+}
+
+/** How long a written CLI settings file is kept; the CLI reads it once, at startup. */
+const CLI_SETTINGS_FILE_KEEP_MS = 24 * 60 * 60 * 1000;
+
+/**
+ * Write a launch file into DAEX's own private folder (owner-only) and answer
+ * its path. Named by its content, so a resume that resolves the same servers
+ * reuses the file; copies older than a day are removed, so a value the person
+ * rotated does not stay on disk.
+ */
+function writePrivateLaunchFile(prefix: "droid" | "pi", extension: "json" | "mjs", contents: string): string {
+  const dir = path.join(resolveMachineAdeLayout().adeDir, "mcp-launch");
+  const file = path.join(dir, `${prefix}-${createHash("sha256").update(contents).digest("hex").slice(0, 24)}.${extension}`);
+  ensurePrivateDirectory(dir);
+  writePrivateFile(file, contents);
+  const cutoff = Date.now() - CLI_SETTINGS_FILE_KEEP_MS;
+  let names: string[] = [];
+  try {
+    names = fs.readdirSync(dir);
+  } catch (error) {
+    captureError(error, { fingerprint: ["mcp", "tracked_cli_config_prune"], tags: { provider: prefix } });
+  }
+  const own = new RegExp(`^${prefix}-[0-9a-f]+\.${extension}$`);
+  for (const name of names) {
+    if (!own.test(name)) continue;
+    const other = path.join(dir, name);
+    if (other === file) continue;
+    try {
+      if (fs.statSync(other).mtimeMs < cutoff) fs.rmSync(other, { force: true });
+    } catch (error) {
+      captureError(error, { fingerprint: ["mcp", "tracked_cli_config_prune"], tags: { provider: prefix } });
+    }
+  }
+  return file;
+}
+
+/**
+ * A Droid terminal's `--settings` overlay with the MCP registry's servers
+ * added (`mcp.mcpServers`, which droid 1.23's runtime settings take), written
+ * to a private DAEX file. `settings` is what the launch line would have
+ * written itself (`droidLaunchLineSettings`); the line then copies this file
+ * instead, so no server's env or headers reach the command line. Null when
+ * the registry has nothing for Droid here (the line stays as it is). The
+ * person's own Droid servers keep loading from Droid's own `mcp.json`.
+ */
+export function writeDroidLaunchSettingsWithMcp(args: {
+  settings: Record<string, unknown>;
+  cwd: string;
+  projectRoot?: string | null;
+}): string | null {
+  const cwd = args.cwd.trim();
+  if (!cwd) return null;
+  try {
+    const registry = trackedCliRegistryServers({
+      provider: "droid",
+      cwd,
+      projectRoot: args.projectRoot ?? mainCheckoutOf(cwd) ?? cwd,
+      env: process.env,
+    });
+    const servers = Object.fromEntries(Object.entries(registry).map(([name, server]) => [name, droidSettingsServer(server)]));
+    if (!Object.keys(servers).length) return null;
+    const existing = args.settings.mcp && typeof args.settings.mcp === "object" && !Array.isArray(args.settings.mcp)
+      ? args.settings.mcp as Record<string, unknown>
+      : {};
+    const existingServers = existing.mcpServers && typeof existing.mcpServers === "object"
+      ? existing.mcpServers as Record<string, unknown>
+      : {};
+    const merged = {
+      ...args.settings,
+      mcp: { ...existing, mcpServers: { ...servers, ...existingServers } },
+    };
+    return writePrivateLaunchFile("droid", "json", `${JSON.stringify(merged, null, 2)}\n`);
+  } catch (error) {
+    // The CLI still starts with the servers its own config gives it.
+    captureError(error, { fingerprint: ["mcp", "tracked_cli_user_servers", "droid"], tags: { provider: "droid" } });
+    return null;
+  }
+}
+
+/**
+ * A Pi terminal's MCP servers: an extension file (`pi --extension <path>`)
+ * that registers the MCP registry's servers in Pi's own MCP support
+ * (`pi.registerMcpServer`, Pi 1.7), the way DAEX's Pi chats get them. Pi has
+ * no MCP launch flag. Written to a private DAEX file, so no server's env or
+ * headers reach the command line. Null when the registry has nothing for Pi.
+ * Values go in as Pi keeps literals (`$` doubled, a leading `!` escaped), so
+ * Pi never reads a registry value as a variable or a command.
+ */
+export function writePiMcpExtension(args: { cwd: string; projectRoot?: string | null }): string | null {
+  const cwd = args.cwd.trim();
+  if (!cwd) return null;
+  try {
+    const registry = trackedCliRegistryServers({
+      provider: "pi",
+      cwd,
+      projectRoot: args.projectRoot ?? mainCheckoutOf(cwd) ?? cwd,
+      env: process.env,
+    });
+    const literal = (value: string): string => {
+      const escaped = value.replace(/\$/gu, "$$$$");
+      return escaped.startsWith("!") ? `$${escaped}` : escaped;
+    };
+    const literals = (values: Record<string, string> | undefined) =>
+      values && Object.keys(values).length
+        ? Object.fromEntries(Object.entries(values).map(([key, value]) => [key, literal(value)]))
+        : undefined;
+    const servers: Record<string, Record<string, unknown>> = {};
+    for (const [name, server] of Object.entries(registry)) {
+      if (server.type === "stdio") {
+        const env = literals(server.env);
+        servers[name] = { command: server.command, ...(server.args?.length ? { args: server.args } : {}), ...(env ? { env } : {}) };
+      } else if (server.type === "http") {
+        const headers = literals(server.headers);
+        servers[name] = { url: server.url, ...(headers ? { headers } : {}) };
+      }
+      // Pi has no SSE client; such a server is left to Pi's own config.
+    }
+    if (!Object.keys(servers).length) return null;
+    const source = [
+      "// Written by DAEX: the MCP registry's servers for this Pi terminal.",
+      `const servers = ${JSON.stringify(servers)};`,
+      "export default function daexMcpServers(pi) {",
+      "  if (typeof pi?.registerMcpServer !== \"function\") return;",
+      "  for (const [name, config] of Object.entries(servers)) {",
+      "    try { pi.registerMcpServer(name, config); } catch { /* Pi's own server of that name wins */ }",
+      "  }",
+      "}",
+      "",
+    ].join("\n");
+    return writePrivateLaunchFile("pi", "mjs", source);
+  } catch (error) {
+    captureError(error, { fingerprint: ["mcp", "tracked_cli_user_servers", "pi"], tags: { provider: "pi" } });
     return null;
   }
 }

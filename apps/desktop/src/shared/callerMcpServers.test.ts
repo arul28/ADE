@@ -82,10 +82,13 @@ describe("callerMcpServers", () => {
       }
     });
 
-    it("reports Pi as having no MCP surface at all", () => {
-      expect(callerMcpSupport("pi")?.level).toBe("unsupported");
-      expect(providerAcceptsCallerMcpServers("pi")).toBe(false);
-      expect(providerAcceptsCallerMcpServers("claude")).toBe(true);
+    it("takes an embedder's servers on Pi, except over SSE", () => {
+      expect(callerMcpSupport("pi")?.level).toBe("best-effort");
+      expect(providerAcceptsCallerMcpServers("pi")).toBe(true);
+      expect(callerMcpUnsupportedTransport("pi", {
+        a: { type: "sse", url: "https://example.test/sse" },
+        b: { type: "http", url: "https://example.test/mcp" },
+      })).toEqual({ transport: "sse", names: ["a"] });
     });
 
     it("returns null for a provider with no recorded decision", () => {
@@ -106,8 +109,7 @@ describe("callerMcpServers", () => {
       // The refusal message names these. A hand-written list drifts the moment
       // a provider is added.
       expect([...CALLER_MCP_CAPABLE_PROVIDERS].sort())
-        .toEqual(["antigravity", "claude", "codex", "copilot", "cursor", "devin", "droid", "grok", "kimi", "muse", "opencode", "qwen"]);
-      expect(CALLER_MCP_CAPABLE_PROVIDERS).not.toContain("pi");
+        .toEqual(["antigravity", "claude", "codex", "copilot", "cursor", "devin", "droid", "grok", "kimi", "muse", "opencode", "pi", "qwen"]);
     });
   });
 
@@ -156,16 +158,6 @@ describe("callerMcpServers", () => {
         residual: null,
         delivered: true,
         strictRequested: true,
-      });
-    });
-
-    it("reports a strict-only request on a provider with no MCP surface as undelivered", () => {
-      // The over-correction: gating `delivered` on the presence of servers made
-      // this `true`, so a Pi session claimed a strict request was honored while
-      // reporting there is no MCP surface to enforce anything on.
-      expect(resolveCallerMcpCapability("pi", { hasServers: false, strictRequested: true })).toMatchObject({
-        level: "unsupported",
-        delivered: false,
       });
     });
 

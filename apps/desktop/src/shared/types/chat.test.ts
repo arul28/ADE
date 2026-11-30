@@ -16,14 +16,19 @@ describe("Droid permission vocabulary", () => {
 describe("active-turn dispatch modes", () => {
   it("is the one table every surface reads: OpenCode supports inline and queued turns", () => {
     expect(activeTurnDispatchModes("claude")).toEqual(["inline", "queue", "interrupt"]);
-    // Codex's app-server takes `turn/steer` into the running turn — the service
-    // has always sent it; the table was the thing that never said so.
-    expect(activeTurnDispatchModes("codex")).toEqual(["inline", "queue"]);
+    // Codex's app-server takes `turn/steer` into the running turn, and
+    // `turn/interrupt` + a new turn gives DAEX's interrupt-and-resend.
+    expect(activeTurnDispatchModes("codex")).toEqual(["inline", "queue", "interrupt"]);
     // Cursor gained inline with `Run.steer()` in @cursor/sdk 1.0.31.
     expect(activeTurnDispatchModes("cursor")).toEqual(["inline", "queue", "interrupt"]);
     expect(activeTurnDispatchModes("opencode")).toEqual(["inline", "queue"]);
-    expect(activeTurnDispatchModes("pi")).toEqual(["inline", "queue"]);
-    for (const provider of ["droid", "qwen", "unknown-provider", undefined]) {
+    // Pi and Droid gained DAEX's interrupt-and-resend; Droid gained inline
+    // with droid-sdk 0.11 `addUserMessage`.
+    expect(activeTurnDispatchModes("pi")).toEqual(["inline", "queue", "interrupt"]);
+    expect(activeTurnDispatchModes("droid")).toEqual(["inline", "queue", "interrupt"]);
+    // Qwen takes a message at its next tool boundary (`craft/drainMidTurnQueue`).
+    expect(activeTurnDispatchModes("qwen")).toEqual(["inline", "queue"]);
+    for (const provider of ["unknown-provider", undefined]) {
       expect(activeTurnDispatchModes(provider)).toEqual(["queue"]);
     }
   });
@@ -54,7 +59,8 @@ describe("active-turn dispatch modes", () => {
     expect(defaultActiveTurnDispatchMode("codex")).toBe("inline");
     expect(defaultActiveTurnDispatchMode("cursor")).toBe("inline");
     expect(defaultActiveTurnDispatchMode("opencode")).toBe("inline");
-    expect(defaultActiveTurnDispatchMode("droid")).toBe("queue");
+    expect(defaultActiveTurnDispatchMode("droid")).toBe("inline");
+    expect(defaultActiveTurnDispatchMode("unknown-provider")).toBe("queue");
   });
 
   it("reads a Cursor session as cloud from either field, and never for another provider", () => {
@@ -81,16 +87,17 @@ describe("active-turn dispatch modes", () => {
   it("accepts both atomic modes on Cursor and only inline on Codex", () => {
     expect(supportsActiveTurnDispatchMode("cursor", "interrupt")).toBe(true);
     expect(supportsActiveTurnDispatchMode("cursor", "inline")).toBe(true);
-    // Codex gained inline, not interrupt: there is no cancel-and-resend.
     expect(supportsActiveTurnDispatchMode("codex", "inline")).toBe(true);
-    expect(supportsActiveTurnDispatchMode("codex", "interrupt")).toBe(false);
+    expect(supportsActiveTurnDispatchMode("codex", "interrupt")).toBe(true);
+    // Kimi has no mid-turn input: queue or interrupt only.
+    expect(supportsActiveTurnDispatchMode("kimi", "inline")).toBe(false);
     // The host rejection the renderer shows verbatim. Cursor now
     // names both modes, so the sentence pluralises.
     expect(unsupportedActiveTurnDispatchModeMessage("cursor", "nonsense"))
       .toBe("Cursor sessions support only the \"inline\" and \"interrupt\" active-turn dispatch modes.");
-    expect(unsupportedActiveTurnDispatchModeMessage("codex", "interrupt"))
-      .toBe("Codex sessions support only the \"inline\" active-turn dispatch mode.");
-    expect(unsupportedActiveTurnDispatchModeMessage("droid", "interrupt"))
+    expect(unsupportedActiveTurnDispatchModeMessage("qwen", "interrupt"))
+      .toBe("Qwen sessions support only the \"inline\" active-turn dispatch mode.");
+    expect(unsupportedActiveTurnDispatchModeMessage("unknown-provider", "interrupt"))
       .toContain("don't support");
   });
 });
@@ -117,15 +124,15 @@ describe("CTO live-redirect providers", () => {
   });
 
   it("is its own contract, not a read of the composer's dispatch table", () => {
-    // No single dispatch mode keys this list. Codex redirects a live turn but
-    // has no "interrupt" — it folds a `turn/steer` request in and cannot cancel
-    // and resend — so a derivation keyed off either atomic mode would get one
-    // provider wrong. Keeping this list a literal is what stops a composer-menu
-    // edit from quietly changing who is allowed to be the CTO.
+    // No single dispatch mode keys this list: a provider can interrupt
+    // mid-turn and still not be cleared to be redirected live by the CTO
+    // (Pi, Muse and Kimi until the CTO path is checked live on them), so a
+    // derivation keyed off either atomic mode would get them wrong.
     const interruptCapable = Object.entries(ACTIVE_TURN_DISPATCH_MODES)
       .filter(([, modes]) => modes?.includes("interrupt"))
       .map(([provider]) => provider);
-    expect(interruptCapable).not.toContain("codex");
+    expect(interruptCapable).toContain("kimi");
+    expect(providerSupportsLiveRedirect("kimi")).toBe(false);
     expect(providerSupportsLiveRedirect("codex")).toBe(true);
   });
 });

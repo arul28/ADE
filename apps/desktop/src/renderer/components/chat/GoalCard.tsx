@@ -315,7 +315,9 @@ export function GoalCard({
         ) : null}
         {!editing && !goal.statusReported ? (
           <div className="mt-1 font-sans text-[10px] leading-4 text-fg/32">
-            {providerLabel} doesn't report goal status; this is what {BRAND.NAME} sent.
+            {controls?.status === "reported"
+              ? `${providerLabel} hasn't confirmed this goal yet; this is what ${BRAND.NAME} sent.`
+              : `${providerLabel} doesn't report goal status; this is what ${BRAND.NAME} sent.`}
           </div>
         ) : null}
       </div>

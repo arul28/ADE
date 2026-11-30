@@ -411,6 +411,16 @@ export async function openAcpSession(args: OpenAcpSessionArgs): Promise<AcpSessi
     && !midTurnRefused
     && dialect.midTurnMessage.advertised(connection.initializeResult ?? null),
   );
+  /** Messages held for an agent that asks for them itself (`style: "drain"`), oldest first. */
+  let drainWaiting: Array<{ text: string; blocks: AcpContentBlock[]; onLateRefusal?: (reason: string) => void }> = [];
+  /** The turn ended with messages the agent never asked for: hand them back to be sent after it. */
+  const returnUndrained = (): void => {
+    const left = drainWaiting;
+    drainWaiting = [];
+    // A Stop ends the turn the message was meant for, as with a `prompt`-style send.
+    if (cancelRequested || closed) return;
+    for (const message of left) message.onLateRefusal?.(`The turn ended before ${dialect.displayName} took the message.`);
+  };
   const unsubscribers: Array<() => void> = [];
 
   const publish = (events: AgentChatEvent[]): void => {
@@ -446,12 +456,22 @@ export async function openAcpSession(args: OpenAcpSessionArgs): Promise<AcpSessi
   let settledUsageSeen = false;
   let settledUsageMissed = false;
 
+  const trackSubagents = dialect.subagentTracker?.() ?? null;
+  // The agent's compact command under DAEX's name (`dialect.compactCommand`).
+  const compactCommand = dialect.compactCommand;
+  const onSlashCommands = callbacks.onSlashCommands && compactCommand
+    ? (commands: AcpSlashCommand[]) => callbacks.onSlashCommands!(
+      commands.some((command) => command.name === "compact")
+        ? commands
+        : commands.map((command) => (command.name === compactCommand ? { ...command, name: "compact" } : command)),
+    )
+    : callbacks.onSlashCommands;
   const translator: AcpEventTranslator = createAcpEventTranslator({
     readUsage: (update) => dialect.usage.behavior({ usageUpdate: update }),
     includeSlashCommand: dialect.includeSlashCommand,
     ...(dialect.echoRemoteUserMessages ? { echoRemoteUserMessages: true } : {}),
     callbacks: {
-      ...(callbacks.onSlashCommands ? { onSlashCommands: callbacks.onSlashCommands } : {}),
+      ...(onSlashCommands ? { onSlashCommands } : {}),
       onConfigOptions: (snapshot) => {
         noteAgentConfigOptions(snapshot.options);
         callbacks.onConfigOptions?.(snapshot);
@@ -509,6 +529,8 @@ export async function openAcpSession(args: OpenAcpSessionArgs): Promise<AcpSessi
       }
       const events = translator.translate(update);
       if (events.length) callbacks.onEvents(events);
+      // Subagents the agent runs as tool calls (`dialect.subagentTracker`).
+      if (trackSubagents) for (const signal of trackSubagents(update)) publish(telemetry.noteSignal(signal));
     }),
   );
 
@@ -528,6 +550,31 @@ export async function openAcpSession(args: OpenAcpSessionArgs): Promise<AcpSessi
       },
     ),
   );
+
+  // An agent that pulls mid-turn messages asks at each safe point of its turn
+  // (Qwen's `craft/drainMidTurnQueue`, which it stops asking for after a
+  // -32601). It gets what waits, and an empty list outside a running turn.
+  const drain = dialect.midTurnMessage?.style === "drain" ? dialect.midTurnMessage : null;
+  if (drain) {
+    unsubscribers.push(
+      connection.onRequest(
+        drain.method,
+        async () => {
+          if (turnPhase !== "prompting" || cancelRequested || !drainWaiting.length) return drain.answer([]);
+          const taken = drainWaiting;
+          drainWaiting = [];
+          return drain.answer(taken.map(({ text, blocks }) => ({ text, blocks })));
+        },
+        {
+          matches: (params) => {
+            if (!params || typeof params !== "object" || Array.isArray(params)) return false;
+            const requestSessionId = (params as { sessionId?: unknown }).sessionId;
+            return typeof requestSessionId === "string" && requestSessionId === sessionId;
+          },
+        },
+      ),
+    );
+  }
 
   for (const [method, read] of Object.entries(dialect.extensionNotifications)) {
     unsubscribers.push(
@@ -714,6 +761,11 @@ export async function openAcpSession(args: OpenAcpSessionArgs): Promise<AcpSessi
       if (turnPhase !== "prompting" || cancelRequested) {
         return { delivered: false, reason: "The turn is ending." };
       }
+      if (midTurn.style === "drain") {
+        // Held until the agent asks; one it never asks for goes back at the turn's end.
+        drainWaiting.push({ text, blocks, ...(onLateRefusal ? { onLateRefusal } : {}) });
+        return { delivered: true };
+      }
       if (midTurn.style === "ext") {
         if (hasAttachments) return { delivered: false, reason: "Attachments can't join the running turn." };
         try {
@@ -751,6 +803,11 @@ export async function openAcpSession(args: OpenAcpSessionArgs): Promise<AcpSessi
     },
 
     prompt: async ({ turnId, blocks, isInterrupted }) => {
+      // DAEX's `/compact` under the agent's own name (`dialect.compactCommand`).
+      const lead = blocks[0];
+      if (compactCommand && lead?.type === "text" && /^\/compact(?:\s|$)/i.test(lead.text.trim())) {
+        blocks = [{ ...lead, text: lead.text.trim().replace(/^\/compact/i, `/${compactCommand}`) }, ...blocks.slice(1)];
+      }
       cancelRequested = false;
       translator.beginTurn(turnId);
       telemetry.beginTurn(turnId);
@@ -869,6 +926,7 @@ export async function openAcpSession(args: OpenAcpSessionArgs): Promise<AcpSessi
         // On every exit, a failed prompt included: nothing that arrives
         // between turns may carry this turn's id.
         if (turnPhase === "answered" || turnPhase === "preparing") turnPhase = "idle";
+        returnUndrained();
         translator.endTurn();
         telemetry.endTurn();
       }
@@ -932,6 +990,7 @@ export async function openAcpSession(args: OpenAcpSessionArgs): Promise<AcpSessi
     close: async (reason: string) => {
       if (closed) return;
       closed = true;
+      drainWaiting = [];
       permissionBridge.cancelAll(reason);
       const closeBehavior = hasAcpSessionCapability(agentCapabilities, "close")
         ? behaviorOf(dialect.closeSession)

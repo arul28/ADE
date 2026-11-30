@@ -1108,7 +1108,8 @@ describe("acp chat runtime", () => {
     const commands = await harness.service.getSlashCommands({ sessionId: harness.session.id });
     const names = commands.map((command) => command.name);
     expect(names.filter((name) => name === "/review")).toHaveLength(1);
-    expect(names.filter((name) => name === "/compress")).toHaveLength(1);
+    // Qwen's `compress` is listed under DAEX's name (`qwen.ts` `compactCommand`).
+    expect(names.filter((name) => name === "/compact")).toHaveLength(1);
   });
 
   describe("leading-slash prompts", () => {

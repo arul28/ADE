@@ -29,7 +29,12 @@ import {
   resolveCodexComputerUseMcpConfig,
   type CodexComputerUseMcpConfig,
 } from "../../utils/codexComputerUse";
-import { resolveTrackedCliUserMcp, trackedCliTakesMcpServers } from "../mcp/trackedCliUserMcp";
+import {
+  resolveTrackedCliUserMcp,
+  trackedCliTakesMcpServers,
+  writeDroidLaunchSettingsWithMcp,
+  writePiMcpExtension,
+} from "../mcp/trackedCliUserMcp";
 import { runGit } from "../git/git";
 import { signalProcessGroup } from "../shared/utils";
 import { attachOpenCodeTerminal, listAdeOpenCodeSessions } from "../opencode/openCodeTerminal";
@@ -177,6 +182,7 @@ import {
   withProviderCommandWord,
   missingCliFolderTrustArgs,
   missingCliFlagValueArgs,
+  droidLaunchLineSettings,
   withArgsAfterProviderCommandWord,
   quotePowerShellArg,
   resolveWindowsShellLaunchFields,
@@ -204,6 +210,7 @@ import {
 } from "../externalSessions/providerSessionHandles";
 import { claudeAgentSkillPluginRoots } from "../skills/agentSkillRuntimeService";
 import { cliNativeSkillLaunch, isCliNativeSkillProvider } from "./cliNativeSkills";
+import { createCliHookHttpServer, writeCopilotTurnHookPlugin, type CliHookReport } from "./cliHookHttpServer";
 import { stripAnsi } from "../../../shared/ansiStrip";
 import {
   buildCliStatusRequest,
@@ -221,15 +228,23 @@ import {
   pruneCliSubagentsSince,
   type CliSubagentTracker,
   claudeHookTurnSignal,
+  copilotHookSubagentChange,
+  copilotHookTurnSignal,
+  isHookCliTurnSource,
   cliTurnHooksOverdue,
   CLI_TURN_HOOK_COMMAND,
   CLI_TURN_HOOK_SOCKET_ENV,
   codexOscTurnSignal,
+  antigravityOscTurnSignal,
+  vendorOscTurnSignal,
+  VENDOR_OSC_TURN_CLIS,
+  OSC_7501_PROBE_REPLY,
   createCliTurnState,
   CLI_TURN_HOOK_TOKEN_ENV,
   isExactCliTurnSource,
   mergeClaudeHookSettings,
   noteCliTurnSubmit,
+  openCodeEventTurnSignal,
   parseInlineClaudeSettings,
   reduceCliTurn,
   runtimeStateForCliTurnPhase,
@@ -2146,11 +2161,16 @@ function withBundledClaudePlugin(
 }
 
 /**
- * Antigravity's first-run wizard (agy 1.5.19, on a machine where its
- * onboarding never finished): a color scheme, then its terms with the
- * data-use consent, which agy saves with the account. Lower case, as the
- * readiness checks compare. In a lane DAEX gets past it with the default
- * color scheme and data sharing off (`antigravityFirstRunKeys`).
+ * Antigravity's first-run wizard (agy 1.5.20, on a machine where its
+ * onboarding never finished). Signed out, it opens on sign-in first
+ * ("Welcome to the Antigravity CLI. You are currently not signed in." /
+ * "Select login method:", captured on a fresh DAEX Cloud computer), which
+ * DAEX's sign-in gate catches before the TUI starts; after sign-in come a
+ * color scheme, then its terms with the data-use consent, which agy saves
+ * with the account. Lower case, as the readiness checks compare. The whole
+ * wizard is the person's: DAEX never accepts Google's terms for them and
+ * types nothing into it. The Work row asks for them, and a waiting first
+ * message goes in once agy's prompt opens (`runLaunchDialogStep`).
  */
 const ANTIGRAVITY_FIRST_RUN_SCREENS = ["choose your color scheme:", "terms of service & data use"] as const;
 
@@ -2221,7 +2241,7 @@ const OPTION_POINTERS = [">", "❯", "›", "❭", "→", "⟩", "▶", "▸", "
 /**
  * One screen line read as a menu option: whether the pointer is on it, and
  * its label in lower case, without box borders, a leading number, or anything
- * after a border (agy's theme list shares rows with its preview box).
+ * after a border (a TUI list can share rows with a preview box).
  */
 function readOptionLine(line: string): { pointed: boolean; label: string } {
   let text = line.replace(/^[\s│┃║|]+/u, "");
@@ -2244,61 +2264,6 @@ function selectOptionKeys(screen: string, matches: (label: string) => boolean): 
   const pointer = options.findIndex((option) => option.pointed && option.label.length > 0);
   if (pointer < 0) return null;
   return [pointer < target ? ARROW_DOWN : ARROW_UP];
-}
-
-const AGY_THEMES = [
-  "terminal", "light", "solarized light", "colorblind-friendly light",
-  "dark", "solarized dark", "colorblind-friendly dark", "tokyo night",
-];
-const CHECKED_BOX = /\[[xX✓✔]\]|[☑☒✔✓]/u;
-const UNCHECKED_BOX = /\[ \]|[☐□○◯]/u;
-const ACCEPT_LABEL = /\b(?:accept|agree|continue|next|get started|done)\b/u;
-const DECLINE_LABEL = /\b(?:decline|disagree|cancel|quit|exit|back|no)\b/u;
-
-/**
- * Antigravity's first-run wizard, answered as the owner chose: the color
- * scheme stays the default ("terminal", first in the list and highlighted,
- * captured), and the terms are accepted with the data-use ("Yes, I agree to
- * help improve … by allowing …") box off. Each step reads the screen again
- * first, so a key only goes in when the screen says what it does:
- *
- * - The box shown on: space on it (agy's onboarding checkboxes toggle with
- *   space), or one arrow toward it first. Enter never goes in on that row.
- * - The box off (or absent): Enter on an accept-type row, or one arrow
- *   toward it.
- *
- * Null (wait for the person) for anything else: a pointer DAEX cannot see,
- * a box it cannot read, a theme other than the default, a screen it does not
- * know. Neither screen is captured past the color scheme yet.
- */
-function antigravityFirstRunKeys(screen: string): string[] | null {
-  const lines = screen.split(/\r?\n/u);
-  const options = lines.map(readOptionLine);
-  if (screen.includes("choose your color scheme:")) {
-    const pointed = options.filter((option) => option.pointed && AGY_THEMES.includes(option.label));
-    return pointed.length === 1 && pointed[0]!.label === "terminal" ? [ENTER_KEY] : null;
-  }
-  if (!screen.includes("terms of service & data use")) return null;
-  const pointer = options.findIndex((option) => option.pointed && option.label.length > 0);
-  const toward = (index: number): string[] | null =>
-    pointer < 0 ? null : [pointer < index ? ARROW_DOWN : ARROW_UP];
-  const consent = lines.findIndex((line) => line.includes("help improve"));
-  if (consent >= 0) {
-    const line = lines[consent]!;
-    const on = CHECKED_BOX.test(line);
-    const off = UNCHECKED_BOX.test(line);
-    if (on === off) return null;
-    if (on) return options[consent]!.pointed ? [" "] : toward(consent);
-  }
-  const accept = options.findIndex((option, index) =>
-    index !== consent
-    && ACCEPT_LABEL.test(option.label)
-    && !DECLINE_LABEL.test(option.label)
-    && !option.label.includes("help improve"));
-  if (accept < 0) return null;
-  if (options[accept]!.pointed) return [ENTER_KEY];
-  // Moving past the consent row is fine; landing on it and pressing Enter is not.
-  return toward(accept);
 }
 
 /**
@@ -2386,6 +2351,23 @@ function withClaudeTurnHooks(
   return applied ? { args: nextArgs, startupCommand: nextStartup } : null;
 }
 
+const CLAUDE_FULL_ACCESS_PATTERN = /(?:^|\s)(?:--dangerously-skip-permissions|--permission-mode[\s=]+["']?bypassPermissions)(?=["'\s]|$)/;
+
+/** A Claude terminal launched at Full access (`--dangerously-skip-permissions`, or bypass mode). */
+function claudeLaunchIsFullAccess(command: string | null, args: string[], startupCommand: string): boolean {
+  const direct = isClaudeBinaryCommand(command) ? args : [];
+  if (direct.includes("--dangerously-skip-permissions")) return true;
+  const modeIndex = direct.findIndex((arg) => arg === "--permission-mode");
+  if (modeIndex >= 0 && direct[modeIndex + 1] === "bypassPermissions") return true;
+  if (direct.includes("--permission-mode=bypassPermissions")) return true;
+  const lines = [startupCommand];
+  if (!isClaudeBinaryCommand(command) && command?.trim()) {
+    const index = shellCommandLineArgIndex(args);
+    if (index >= 0) lines.push(args[index]!);
+  }
+  return lines.some((line) => CLAUDE_FULL_ACCESS_PATTERN.test(line));
+}
+
 /**
  * This machine's Claude choices (Settings › Providers › Claude) on a Claude
  * terminal DAEX launches: Claude keeps its history, and its own worktree
@@ -2406,6 +2388,12 @@ function withClaudeMachineLaunchSettings(
     ? { cliPath: path0, hookArg: CLI_TURN_HOOK_COMMAND }
     : null;
   const addition = claudeCliMachineSettings(settings, hookCommand);
+  // Full access shows no prompts: Claude's own "Bypass Permissions" warning is
+  // skipped only by a settings key, and a DAEX provider home has none of the
+  // person's own `~/.claude/settings.json`. Flag settings count (Claude 2.x).
+  if (claudeLaunchIsFullAccess(command, args, startupCommand)) {
+    addition.skipDangerousModePermissionPrompt = true;
+  }
   if (!Object.keys(addition).length) return { args, startupCommand };
   const mergeInline = (existing: string | null): string | null => {
     if (existing == null) return JSON.stringify(addition);
@@ -3655,15 +3643,28 @@ export function createPtyService({
     return true;
   };
 
+  /** Antigravity's first-run wizard (Google's terms) is on screen: the person's to finish. */
+  const antigravityFirstRunVisible = (entry: PtyEntry, provider: TerminalResumeProvider): boolean => {
+    if (provider !== "antigravity") return false;
+    const screen = agentCliReadinessText(entry).toLowerCase();
+    return ANTIGRAVITY_FIRST_RUN_SCREENS.some((needle) => screen.includes(needle));
+  };
+
   /** What a launch dialog on screen asks, for the Work row and a refused send. */
   const launchDialogDescription = (entry: PtyEntry, provider: TerminalResumeProvider): string => {
     const label = LAUNCH_PROFILE_TITLE[provider] ?? provider;
-    const screen = agentCliReadinessText(entry).toLowerCase();
-    if (provider === "antigravity" && ANTIGRAVITY_FIRST_RUN_SCREENS.some((needle) => screen.includes(needle))) {
-      return `${label} is showing its first-run setup (a color scheme, then its terms and data-use consent)`;
+    if (antigravityFirstRunVisible(entry, provider)) {
+      return `${label} needs you to accept Google's terms once on this computer`;
     }
+    const screen = agentCliReadinessText(entry).toLowerCase();
     if (screen.includes("trust")) return `${label} is asking whether to trust this folder`;
     return `${label} is asking a question before it starts`;
+  };
+
+  /** DAEX is still answering this launch dialog itself (never Antigravity's first-run wizard). */
+  const answeringLaunchDialog = (entry: PtyEntry, provider: TerminalResumeProvider): boolean => {
+    const answering = launchDialogAnswerStates.get(entry);
+    return Boolean(answering && !answering.done) && !antigravityFirstRunVisible(entry, provider);
   };
 
   /**
@@ -3676,11 +3677,12 @@ export function createPtyService({
     const provider = providerFromTool(entry.toolTypeHint);
     if (!provider || !launchDialogVisible(entry, provider)) return false;
     // Still answering it: not the person's question yet.
-    const answering = launchDialogAnswerStates.get(entry);
-    if (answering && !answering.done) return true;
+    if (answeringLaunchDialog(entry, provider)) return true;
     const session = sessionService.get(entry.sessionId);
     if (!session || session.status !== "running" || session.attentionRequestedAt) return true;
-    const message = `${launchDialogDescription(entry, provider)}. ${BRAND.NAME} could not answer it; answer it in the terminal.`;
+    const message = antigravityFirstRunVisible(entry, provider)
+      ? `${launchDialogDescription(entry, provider)}.`
+      : `${launchDialogDescription(entry, provider)}. ${BRAND.NAME} could not answer it; answer it in the terminal.`;
     const raised = onSessionAttentionRequested
       ? onSessionAttentionRequested({ sessionId: entry.sessionId, message, source: "cli_prompt" })
       : sessionService.requestAttention(entry.sessionId, message, "cli_prompt");
@@ -3695,8 +3697,12 @@ export function createPtyService({
 
   /**
    * DAEX answers a lane CLI's folder-trust dialog (`LAUNCH_DIALOG_ANSWERS`)
-   * and Antigravity's first-run wizard (`antigravityFirstRunKeys`) itself, so
-   * no question waits in a lane's terminal. Armed at the spawn of a tracked
+   * itself, so no trust question waits in a lane's terminal. Antigravity's
+   * first-run wizard is the one launch screen it never answers: it holds
+   * Google's terms, which only the person can accept. While it shows, the
+   * Work row asks for them, their keys answer it without ending these answers
+   * (agy's folder-trust dialog can follow it), and the window restarts when
+   * it closes. Armed at the spawn of a tracked
    * agent CLI for `LAUNCH_DIALOG_ANSWER_WINDOW_MS`; it reads the screen once
    * output settles, types only what that screen calls for (straight to the
    * PTY, so it is not the person's input and a waiting first message still
@@ -3714,6 +3720,8 @@ export function createPtyService({
     lastActionAt: number;
     retried: boolean;
     done: boolean;
+    /** When Antigravity's first-run wizard was last on screen (0: never). */
+    firstRunSeenAt: number;
   };
   const launchDialogAnswerStates = new WeakMap<PtyEntry, LaunchDialogAnswerState>();
   const LAUNCH_DIALOG_ANSWER_WINDOW_MS = 5 * 60_000;
@@ -3734,6 +3742,7 @@ export function createPtyService({
       lastActionAt: 0,
       retried: false,
       done: false,
+      firstRunSeenAt: 0,
     });
   };
 
@@ -3766,10 +3775,28 @@ export function createPtyService({
     const state = launchDialogAnswerStates.get(entry);
     const provider = providerFromTool(entry.toolTypeHint);
     if (!state || state.done || entry.disposed || !provider) return;
-    if (entry.userInputGeneration !== state.userInputGeneration) {
-      // The person is at the keyboard: the dialog is theirs now.
-      stopLaunchDialogAnswers(entry, state, null, provider);
+    if (antigravityFirstRunVisible(entry, provider)) {
+      // Google's terms are the person's to accept: DAEX types nothing into
+      // the wizard and the Work row asks for them. Their keys answer it, and
+      // the answer window starts again once it closes.
+      state.firstRunSeenAt = Date.now();
+      state.armedAt = state.firstRunSeenAt;
+      state.userInputGeneration = entry.userInputGeneration;
+      state.lastActionScreen = null;
+      state.retried = false;
+      raiseLaunchDialogAttention(entry);
       return;
+    }
+    if (entry.userInputGeneration !== state.userInputGeneration) {
+      if (state.firstRunSeenAt) {
+        // Keys that finished Antigravity's wizard, read after it closed: the
+        // folder-trust dialog that can follow is still DAEX's to answer.
+        state.userInputGeneration = entry.userInputGeneration;
+      } else {
+        // The person is at the keyboard: the dialog is theirs now.
+        stopLaunchDialogAnswers(entry, state, null, provider);
+        return;
+      }
     }
     if (Date.now() - state.armedAt > LAUNCH_DIALOG_ANSWER_WINDOW_MS) {
       stopLaunchDialogAnswers(entry, state, null, provider);
@@ -3778,13 +3805,12 @@ export function createPtyService({
     const raw = agentCliReadinessText(entry);
     const screen = raw.toLowerCase();
     const answer = LAUNCH_DIALOG_ANSWERS[provider];
-    const firstRun = provider === "antigravity" && ANTIGRAVITY_FIRST_RUN_SCREENS.some((needle) => screen.includes(needle));
     // The dialog's own words, on the visible screen, and no ready prompt
     // after it (a redrawn prompt below a stale dialog is not a dialog).
     const trustDialog = Boolean(answer && answer.when.every((needle) => screen.includes(needle)))
       && !providerReadyMarkerVisible(provider, raw)
       && !providerLaunchReadyMarkerVisible(provider, raw);
-    if (!firstRun && !trustDialog) {
+    if (!answer || !trustDialog) {
       state.lastActionScreen = null;
       state.retried = false;
       return;
@@ -3804,13 +3830,11 @@ export function createPtyService({
     } else {
       state.retried = false;
     }
-    const keys = firstRun
-      ? antigravityFirstRunKeys(screen)
-      : typeof answer!.keys === "function"
-        ? answer!.keys(screen)
-        : selectOptionKeys(screen, answer!.keys.select);
+    const keys = typeof answer.keys === "function"
+      ? answer.keys(screen)
+      : selectOptionKeys(screen, answer.keys.select);
     if (!keys?.length) {
-      stopLaunchDialogAnswers(entry, state, firstRun ? "first_run_screen_not_understood" : "trust_option_not_found", provider);
+      stopLaunchDialogAnswers(entry, state, "trust_option_not_found", provider);
       return;
     }
     if (state.keysSent + keys.length > LAUNCH_DIALOG_MAX_KEYS) {
@@ -3823,8 +3847,8 @@ export function createPtyService({
     logger.info("pty.launch_dialog_answered", {
       sessionId: entry.sessionId,
       provider,
-      dialog: firstRun ? "antigravity_first_run" : "folder_trust",
-      keys: keys.map((key) => (key === ENTER_KEY ? "enter" : key === ARROW_DOWN ? "down" : key === ARROW_UP ? "up" : key === " " ? "space" : key)),
+      dialog: "folder_trust",
+      keys: keys.map((key) => (key === ENTER_KEY ? "enter" : key === ARROW_DOWN ? "down" : key === ARROW_UP ? "up" : key)),
     });
     // One key at a time, so a menu redraws between them.
     keys.forEach((key, index) => {
@@ -4393,7 +4417,7 @@ export function createPtyService({
       if (turnEntry && exactTurn) {
         current.idleTimer = null;
         // Codex reports every end, interrupts included; quiet proves nothing.
-        if (exactTurn.source !== "claude-hooks") return;
+        if (!isHookCliTurnSource(exactTurn.source)) return;
         // Claude's spinner redraws while it works, so this long a silence is a
         // turn that ended without a Stop (an interrupt, a queued line).
         applyCliTurnSignal(turnEntry, { kind: "ended", reason: "quiet" }, "heuristic");
@@ -6624,7 +6648,7 @@ export function createPtyService({
         }
         : null;
       if (transition.to === "working" && transition.from === "idle") anchorTurnStart(entry.sessionId);
-      if (transition.to === "working" && turn.source === "claude-hooks") scheduleIdleTransition(entry.sessionId);
+      if (transition.to === "working" && isHookCliTurnSource(turn.source)) scheduleIdleTransition(entry.sessionId);
       else clearIdleTimer(entry.sessionId);
       if (transition.to !== "working" && entry.cliTurnInterruptTimer) {
         clearTimeout(entry.cliTurnInterruptTimer);
@@ -6689,13 +6713,13 @@ export function createPtyService({
     const turn = entry.cliTurn;
     if (!turn) return;
     const before: CliTurnPhase = turn.phase;
-    if (turn.source === "claude-hooks" && typeof data === "string" && data.length > 0) {
+    if (isHookCliTurnSource(turn.source) && typeof data === "string" && data.length > 0) {
       const interrupt = data === "\x1b" || data === "\x03";
       // A key that picks in a Claude permission or question menu (Enter, a
       // number or letter, Esc) answers it; moving the selection does not. The
       // turn goes on until its Stop, or for Esc the interrupt check below.
       if (before === "needs-input" && (submitted || interrupt || /^[0-9A-Za-z]$/.test(data))) {
-        applyCliTurnSignal(entry, { kind: "working" }, "claude-hooks");
+        applyCliTurnSignal(entry, { kind: "working" }, turn.source);
       }
       if ((before === "working" || before === "needs-input") && interrupt) {
         scheduleCliTurnInterruptCheck(entry);
@@ -6839,6 +6863,27 @@ export function createPtyService({
   const liveEntryBySessionId = (sessionId: string): [string, PtyEntry] | null => (
     Array.from(ptys.entries()).find(([, entry]) => entry.sessionId === sessionId && !entry.disposed) ?? null
   );
+
+  /**
+   * A Copilot terminal's HTTP turn hook (cliHookHttpServer.ts). Taken only
+   * from that launch's own Copilot (its secret), and only for a live tracked
+   * Copilot terminal; anything else is dropped quietly.
+   */
+  const applyCopilotHookReport = (report: CliHookReport): void => {
+    const entry = liveEntryBySessionId(report.sessionId)?.[1];
+    if (!entry?.cliTurn || entry.disposed) return;
+    if (!entry.cliTurnHookToken || report.token !== entry.cliTurnHookToken) return;
+    if (providerFromTool(entry.toolTypeHint) !== "copilot") return;
+    const signal = copilotHookTurnSignal(report.event, report.payload);
+    if (signal) applyCliTurnSignal(entry, signal, "copilot-hooks");
+    const change = copilotHookSubagentChange(report.event, report.payload);
+    if (change) {
+      entry.cliSubagents ??= createCliSubagentTracker();
+      if (applyCliSubagentChange(entry.cliSubagents, change, Date.now())) publishCliSubagentsChanged(entry);
+    }
+  };
+  // Bound on the first Copilot terminal that gets the hooks; idle otherwise.
+  const cliHookHttp = createCliHookHttpServer(applyCopilotHookReport);
 
   const isChatCliRoutingEntry = (entry: PtyEntry): boolean =>
     isPersistedChatToolType(entry.toolTypeHint);
@@ -7262,9 +7307,10 @@ export function createPtyService({
    * you trust the authors of this directory?", captured), Antigravity 1.5.19
    * ("Yes, I trust this folder", "Do you trust the contents of this
    * project?"), Claude 0.3.332 ("Quick safety check"), Cursor, Muse and Grok
-   * come from the pinned builds. Antigravity's first-run wizard ("Choose your
-   * color scheme:", captured; then "Terms of Service & Data Use", from the
-   * binary) is answered with data sharing off (`antigravityFirstRunKeys`).
+   * come from the pinned builds. Antigravity's first-run wizard (1.5.20: its
+   * sign-in screen first, captured, which DAEX does not answer; then "Choose
+   * your color scheme:", captured, and "Terms of Service & Data Use", from
+   * the binary) is never answered: Google's terms are the person's to accept.
    */
   const LAUNCH_DIALOG_SCREENS: Partial<Record<TerminalResumeProvider, readonly string[]>> = {
     claude: ["quick safety check: is this a project you created or one you trust"],
@@ -7280,6 +7326,9 @@ export function createPtyService({
     antigravity: [
       "yes, i trust this folder",
       "do you trust the contents of this project",
+      // 1.5.20 signed out opens on sign-in first (captured); a message typed
+      // there would pick a login method.
+      "you are currently not signed in",
       ...ANTIGRAVITY_FIRST_RUN_SCREENS,
     ],
   };
@@ -7303,6 +7352,16 @@ export function createPtyService({
   const SIGNED_OUT_SCREEN_WATCH_MS = 90_000;
 
   const announceSignInHold = (entry: PtyEntry): void => {
+    // The wait lives beside the row (`signInNeeded` is never stored), so no
+    // row write tells a client it began or ended: a brain's runtime signal
+    // reaches only the phone's push, so the Work row and the strip stayed on
+    // "Sign in needed" after Open anyway. Every client re-reads the row on
+    // this, as for a CLI turn change.
+    try {
+      sessionService.notifyChanged(entry.sessionId);
+    } catch (error) {
+      logger.warn("pty.sign_in_hold_notify_failed", { sessionId: entry.sessionId, error: String(error) });
+    }
     if (!onSessionRuntimeSignal) return;
     try {
       onSessionRuntimeSignal({
@@ -7443,10 +7502,14 @@ export function createPtyService({
     const quietForMs = runtime ? Date.now() - runtime.lastActivityAt : 0;
     // A CLI that reports its own state (OSC 7501) is ready only when it says
     // so; the screen check still has to agree. One that never reported falls
-    // back to the screen alone.
+    // back to the screen alone. `error` (the OSC 7501 proposal's failed turn,
+    // which agy reports) is a turn that ended.
     const reportedBusy = entry.agentCliState != null
       && entry.agentCliState !== "idle"
-      && entry.agentCliState !== "done";
+      && entry.agentCliState !== "done"
+      && entry.agentCliState !== "error"
+      // `clear` withdraws the report (Kimi, Muse and Grok send it on exit).
+      && entry.agentCliState !== "clear";
     const markerVisible = !reportedBusy && (
       providerReadyMarkerVisible(provider, readinessText)
       || (launch && !agentCliReadsFreePrompt(provider) && providerLaunchReadyMarkerVisible(provider, readinessText))
@@ -8592,6 +8655,9 @@ export function createPtyService({
       const cleanupPaths: string[] = [];
       let piSessionLease: PiSessionLease | null = null;
       let openCodeLease: OpenCodeServerLease | null = null;
+      // The session the attached OpenCode TUI runs on DAEX's server; its
+      // events there are the terminal's turn state (`openCodeEventTurnSignal`).
+      let openCodeTerminalSessionId: string | null = null;
       let piSessionDirForEntry: string | null = null;
       let piLaunchEnvForEntry: NodeJS.ProcessEnv | null = null;
       let piSessionLeaseIsCreation = false;
@@ -8850,7 +8916,17 @@ export function createPtyService({
         if (method === "gemini-api-key" || method === "agent-platform") {
           launchEnv = antigravityCredentialEnv(launchEnv, method);
         }
+        // agy reports its turn state over OSC 7501 only after a terminal
+        // answers its `ESC ] 7501 ; ?` probe; DAEX's PTY does not, and
+        // `AGY_CLI_OSC7501=on` is agy's switch for that case
+        // (`antigravityOscTurnSignal`). The person's own value wins.
+        if (!launchEnv.AGY_CLI_OSC7501?.trim()) launchEnv.AGY_CLI_OSC7501 = "on";
       }
+      // Kimi 2.8 and Pi 1.7 (both pi-tui) report their turn over OSC 7501 once
+      // the probe is answered, or always with `PI_PROGRAM_STATUS=1`; the switch
+      // keeps a DA1 reply that beats the PTY's probe answer from turning it off
+      // (`VENDOR_OSC_TURN_CLIS`). The person's own value wins.
+      if ((toolTypeHint === "kimi" || toolTypeHint === "pi") && !launchEnv.PI_PROGRAM_STATUS?.trim()) launchEnv.PI_PROGRAM_STATUS = "1";
       // The account's own prompt cache choice, on the one path every fresh
       // launch and resume takes. A preset or stored credential bills another
       // endpoint, so it gets none.
@@ -8972,6 +9048,8 @@ export function createPtyService({
       // Set when the launch names a provider CLI: its pinned copy runs, and a
       // caller's per-shell Windows lines (bare words) no longer apply.
       let pinnedCliApplied = false;
+      // The secret of this Copilot launch's HTTP turn hooks, when it got them.
+      let copilotHookToken: string | null = null;
       let pendingPinnedLaunch: {
         provider: PinnedCliProvider;
         label: string;
@@ -9191,6 +9269,7 @@ export function createPtyService({
           });
           if (attached) {
             openCodeLease = attached.lease;
+            openCodeTerminalSessionId = attached.sessionId;
             directArgs = attached.directArgs;
             startupCommand = attached.startupCommand;
             launchEnv = attached.env;
@@ -9277,6 +9356,72 @@ export function createPtyService({
             });
           } catch (error) {
             logger.warn("pty.cli_skill_delivery_failed", {
+              sessionId,
+              provider: trustProvider,
+              error: error instanceof Error ? error.message : String(error),
+            });
+          }
+        }
+        // Copilot says when its turn starts, ends and waits on the person
+        // through hooks: a per-terminal plugin (`--plugin-dir`) whose HTTP
+        // hooks post to this runtime's loopback listener (cliHookHttpServer.ts).
+        // Copilot keeps a loopback or plain-http hook off unless these are set;
+        // the person's own values win.
+        if (tracked && trustProvider === "copilot" && pinnedCliProvider) {
+          try {
+            const token = randomUUID();
+            const pluginDir = writeCopilotTurnHookPlugin({ baseUrl: await cliHookHttp.baseUrl(), sessionId, token });
+            ({ directCommand, directArgs, startupCommand } = withCliFolderTrustArgs(
+              { directCommand, directArgs, startupCommand },
+              pinnedCliBinaries(pinnedCliProvider),
+              ["--plugin-dir", pluginDir],
+              missingCliFlagValueArgs,
+            ));
+            if (!launchEnv.COPILOT_HOOK_ALLOW_LOCALHOST?.trim()) launchEnv.COPILOT_HOOK_ALLOW_LOCALHOST = "1";
+            if (!launchEnv.COPILOT_HOOK_ALLOW_HTTP_AUTH_HOOKS?.trim()) launchEnv.COPILOT_HOOK_ALLOW_HTTP_AUTH_HOOKS = "1";
+            copilotHookToken = token;
+          } catch (error) {
+            logger.warn("pty.copilot_turn_hooks_failed", {
+              sessionId,
+              error: error instanceof Error ? error.message : String(error),
+            });
+          }
+        }
+        // The MCP registry's servers for CLIs that take them only through a
+        // file (trackedCliUserMcp.ts): Pi's `--extension` that registers them,
+        // Droid's `--settings` overlay (the launch line copies DAEX's file in
+        // place of the one it would write). Both are private DAEX files, so
+        // the command line names only a path, never a server's secrets.
+        if ((trustProvider === "pi" || trustProvider === "droid") && pinnedCliProvider && cwd) {
+          try {
+            if (trustProvider === "pi") {
+              const extension = writePiMcpExtension({ cwd, projectRoot });
+              if (extension) {
+                ({ directCommand, directArgs, startupCommand } = withCliFolderTrustArgs(
+                  { directCommand, directArgs, startupCommand },
+                  pinnedCliBinaries(pinnedCliProvider),
+                  ["--extension", extension],
+                  missingCliFlagValueArgs,
+                ));
+              }
+            } else {
+              const lineIndex = shellCommandLineArgIndex(directArgs);
+              const fromArgs = lineIndex >= 0 ? droidLaunchLineSettings(directArgs[lineIndex]!) : null;
+              const fromStartup = droidLaunchLineSettings(startupCommand);
+              const launchSettings = fromArgs ?? fromStartup;
+              const file = launchSettings
+                ? writeDroidLaunchSettingsWithMcp({ settings: launchSettings.settings, cwd, projectRoot })
+                : null;
+              if (file) {
+                if (fromArgs) {
+                  directArgs = directArgs.slice();
+                  directArgs[lineIndex] = fromArgs.copyingFrom(file);
+                }
+                if (fromStartup) startupCommand = fromStartup.copyingFrom(file);
+              }
+            }
+          } catch (error) {
+            logger.warn("pty.cli_mcp_delivery_failed", {
               sessionId,
               provider: trustProvider,
               error: error instanceof Error ? error.message : String(error),
@@ -9610,13 +9755,13 @@ export function createPtyService({
         agentCliStateCarry: "",
         cliTurn: tracked && isTrackedAgentCliToolType(toolTypeHint)
           ? createCliTurnState(
-            launchEnv[CLI_TURN_HOOK_SOCKET_ENV] ? "claude-hooks" : "heuristic",
+            launchEnv[CLI_TURN_HOOK_SOCKET_ENV] ? "claude-hooks" : copilotHookToken ? "copilot-hooks" : "heuristic",
             { promptSubmitted: effectiveArgs.promptSubmittedAtLaunch === true },
           )
           : null,
         cliTurnInterruptTimer: null,
         cliSubagentRecheckTimer: null,
-        cliTurnHookToken: launchEnv[CLI_TURN_HOOK_TOKEN_ENV] ?? null,
+        cliTurnHookToken: launchEnv[CLI_TURN_HOOK_TOKEN_ENV] ?? copilotHookToken,
         cliTurnEnd: null,
         cliSubagents: null,
         priorEndState,
@@ -9633,6 +9778,31 @@ export function createPtyService({
         piSessionLeaseUpgradeAttempts: 0,
       };
       ptys.set(ptyId, entry);
+      // An OpenCode TUI's turn, read from its session's events on DAEX's own
+      // server: the listener is the lease's, so the lease's release on exit
+      // drops it. No poll and no process; the stream is already open.
+      if (entry.cliTurn && openCodeLease && openCodeTerminalSessionId) {
+        const turnSessionId = openCodeTerminalSessionId;
+        const turnLease = openCodeLease;
+        turnLease.listen({
+          onEvent: (event) => {
+            if (entry.disposed || !entry.cliTurn) return;
+            const signal = openCodeEventTurnSignal(event, turnSessionId, entry.cliTurn.phase);
+            if (signal) applyCliTurnSignal(entry, signal, "opencode-events");
+          },
+          // The stream is live-only: an end published in the gap is gone, so
+          // ask the server once whether the session still runs.
+          onReconnected: () => {
+            if (entry.disposed || entry.cliTurn?.source !== "opencode-events") return;
+            void turnLease.client.session.active().then((active) => {
+              if (entry.disposed || !entry.cliTurn) return;
+              const running = Boolean(active[turnSessionId]);
+              if (running) applyCliTurnSignal(entry, { kind: "working" }, "opencode-events");
+              else if (entry.cliTurn.phase === "working") applyCliTurnSignal(entry, { kind: "ended", reason: "stop" }, "opencode-events");
+            }).catch(() => undefined);
+          },
+        });
+      }
       if (
         isTrackedAgentCliToolType(toolTypeHint)
         && !sanitizeResumeTargetId(initialResumeMetadata?.targetId ?? null)
@@ -9773,6 +9943,13 @@ export function createPtyService({
         if (entry.agentCliStateCarry || data.includes("\x1b]7501;") || data.slice(-7).includes("\x1b")) {
           const reported = agentCliStateFromChunk(entry.agentCliStateCarry, data);
           entry.agentCliStateCarry = reported.carry;
+          const vendorOscCli = entry.toolTypeHint && Object.hasOwn(VENDOR_OSC_TURN_CLIS, entry.toolTypeHint)
+            ? VENDOR_OSC_TURN_CLIS[entry.toolTypeHint]!
+            : null;
+          // Answer the CLI's OSC 7501 support probe the way a terminal that
+          // supports it does, at once: Kimi and Droid treat a DA1 reply (from the
+          // renderer's terminal) that comes first as "unsupported".
+          if (reported.queried && vendorOscCli && !entry.disposed) entry.pty.write(OSC_7501_PROBE_REPLY);
           if (reported.state) {
             entry.agentCliState = reported.state;
             if (entry.cliTurn && (entry.toolTypeHint === "codex" || entry.toolTypeHint === "codex-orchestrated")) {
@@ -9780,6 +9957,16 @@ export function createPtyService({
               for (const state of reported.states) {
                 const signal = codexOscTurnSignal(state);
                 if (signal) applyCliTurnSignal(entry, signal, "codex-osc");
+              }
+            } else if (entry.cliTurn && entry.toolTypeHint === "antigravity") {
+              for (const state of reported.states) {
+                const signal = antigravityOscTurnSignal(state);
+                if (signal) applyCliTurnSignal(entry, signal, "antigravity-osc");
+              }
+            } else if (entry.cliTurn && vendorOscCli) {
+              for (const report of reported.reports) {
+                const signal = vendorOscTurnSignal(report, vendorOscCli);
+                if (signal) applyCliTurnSignal(entry, signal, "vendor-osc");
               }
             }
           }
@@ -9807,7 +9994,7 @@ export function createPtyService({
           });
           const exactState = exactCliRuntimeState(entry, exactTurn);
           setRuntimeState(sessionId, exactState);
-          if (exactTurn.phase === "working" && exactTurn.source === "claude-hooks") scheduleIdleTransition(sessionId);
+          if (exactTurn.phase === "working" && isHookCliTurnSource(exactTurn.source)) scheduleIdleTransition(sessionId);
           else clearIdleTimer(sessionId);
           emitRuntimeSignalThrottled(entry, exactState);
         }
@@ -10182,6 +10369,15 @@ export function createPtyService({
                     provider,
                   });
                   return;
+                }
+                // Antigravity's first-run wizard (Google's terms) waits on the
+                // person for as long as they take; the message waits with it
+                // and goes in once agy's prompt opens.
+                const firstRunSeenAt = launchDialogAnswerStates.get(entry)?.firstRunSeenAt ?? 0;
+                if (!args.awaitInitialInput && (antigravityFirstRunVisible(entry, provider)
+                  || (firstRunSeenAt > 0 && Date.now() - firstRunSeenAt < LAUNCH_DIALOG_ANSWER_WINDOW_MS))) {
+                  logger.info("pty.initial_input_held_for_first_run", { ptyId, sessionId, provider });
+                  continue;
                 }
                 if (args.awaitInitialInput || provider !== "codex") {
                   // Skipping is deliberate and must stay: "not ready" is often
@@ -10614,8 +10810,7 @@ export function createPtyService({
         // Typing into a launch dialog would answer it (a folder trust, or
         // Antigravity's terms and data-use consent), so nothing is typed.
         if (provider && launchDialogVisible(entry, provider)) {
-          const answering = launchDialogAnswerStates.get(entry);
-          throw ptySendPreDeliveryError(answering && !answering.done
+          throw ptySendPreDeliveryError(answeringLaunchDialog(entry, provider)
             ? `${launchDialogDescription(entry, provider)}, and ${BRAND.NAME} is answering it. Send your message again in a moment.`
             : `${launchDialogDescription(entry, provider)}. Answer it in the terminal, then send your message again; ${BRAND.NAME} did not type it.`);
         }
@@ -12305,6 +12500,7 @@ export function createPtyService({
     disposeAll(options?: { reopenAfterRestart?: boolean }): void {
       // An orderly stop: no turn of this runtime is cut off by a crash.
       cliTurnRecorder?.close();
+      cliHookHttp.close();
       unregisterPlannedStopCliSource();
       // A planned brain stop already saved this list, first thing in the stop
       // (`recordPlannedBrainStop`), with the chats at work beside it.

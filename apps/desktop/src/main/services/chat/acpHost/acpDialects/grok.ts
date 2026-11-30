@@ -84,6 +84,8 @@ import {
   capabilityAbsent,
   defineAcpDialect,
   type AcpExtensionNotificationReader,
+  type AcpRewind,
+  type AcpSubagentStop,
   type AcpSpawnContext,
   type AcpSpawnPlan,
 } from "../acpHostTypes";
@@ -105,9 +107,11 @@ import {
   GROK_MODELS_UPDATE_METHOD,
   GROK_SESSION_NOTIFICATION_METHOD,
   GROK_SESSION_UPDATE_METHOD,
+  GROK_TASK_BACKGROUNDED_METHOD,
   readGrokModelsUpdate,
   readGrokPromptUsage,
   readGrokSessionNotification,
+  readGrokTaskBackgroundedNotification,
 } from "./grokTelemetry";
 import { grokSupervisionEnv } from "../../../../../shared/grokSupervision";
 import { GROK_NO_AUTO_UPDATE_ARG, pinnedToolSelfUpdateEnv } from "../../../../../shared/pinnedToolSpawnEnv";
@@ -122,6 +126,7 @@ const GROK_EXTENSION_NOTIFICATIONS: Record<string, AcpExtensionNotificationReade
   ...extensionMethodVariants(GROK_SESSION_NOTIFICATION_METHOD, readGrokSessionNotification),
   ...extensionMethodVariants(GROK_SESSION_UPDATE_METHOD, readGrokSessionNotification),
   ...extensionMethodVariants(GROK_MODELS_UPDATE_METHOD, readGrokModelsUpdate),
+  ...extensionMethodVariants(GROK_TASK_BACKGROUNDED_METHOD, readGrokTaskBackgroundedNotification),
 };
 
 /**
@@ -148,6 +153,93 @@ export function grokPermissionModeFlags(permissionMode: string | null | undefine
       return ["--permission-mode", "default"];
   }
 }
+
+const grokRecord = (value: unknown): Record<string, unknown> | null =>
+  value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
+const grokNumber = (...values: unknown[]): number | null => {
+  for (const value of values) if (typeof value === "number" && Number.isFinite(value)) return value;
+  return null;
+};
+const grokString = (...values: unknown[]): string | null => {
+  for (const value of values) if (typeof value === "string" && value.trim()) return value.trim();
+  return null;
+};
+const grokStrings = (...values: unknown[]): string[] => {
+  for (const value of values) {
+    if (Array.isArray(value)) return value.filter((entry): entry is string => typeof entry === "string");
+  }
+  return [];
+};
+
+/**
+ * Stop one background task: `_x.ai/task/kill { sessionId, taskId }` (1.0.92;
+ * the bare `x.ai/` spelling is -32601). Probed 2026-11-29 on a fresh session
+ * with an unknown id: `{ result: { taskId, outcome: "not_found" } }`; the
+ * binary's outcome words are `killed`, `already_exited` and `not_found`. The
+ * id is the `task_id` of Grok's `task_backgrounded` (`grokTelemetry.ts`). An
+ * answer in another shape is a refusal that says so, never a claimed stop.
+ */
+export const grokBackgroundTaskStop: AcpSubagentStop = {
+  method: "_x.ai/task/kill",
+  params: ({ sessionId, subagentId }) => ({ sessionId, taskId: subagentId }),
+  refusal: (result) => {
+    const outer = grokRecord(result);
+    const outcome = grokString(grokRecord(outer?.result)?.outcome, outer?.outcome);
+    if (outcome === "killed") return null;
+    if (outcome === "already_exited") return "That command already finished.";
+    if (outcome === "not_found") return "Grok has no running background task with that id.";
+    return outcome
+      ? `Grok did not stop the task (${outcome}).`
+      : "Grok answered the stop in an unknown shape, so the task may still be running.";
+  },
+};
+
+/**
+ * Grok's rewind on the stdio route (1.0.92; `initialize` `_meta.cancelRewind`).
+ * `_x.ai/rewind/points { sessionId }` exists (an unknown session is -32002
+ * "session not found"), and `_x.ai/rewind/execute { sessionId,
+ * targetPromptIndex | targetResponseId }` names its two targets in its own
+ * -32602. The points' field names were not captured (no signed-in session on
+ * this machine), so the reader takes the common spellings and drops a point it
+ * cannot name; the result is read the same way.
+ */
+export const grokRewind: AcpRewind = {
+  listMethod: "_x.ai/rewind/points",
+  listParams: ({ sessionId }) => ({ sessionId }),
+  readPoints: (result) => {
+    const record = grokRecord(result);
+    const list = Array.isArray(result) ? result : record?.points ?? record?.rewindPoints ?? record?.rewind_points;
+    if (!Array.isArray(list)) return [];
+    return list.flatMap((entry) => {
+      const point = grokRecord(entry);
+      if (!point) return [];
+      const promptIndex = grokNumber(point.promptIndex, point.prompt_index, point.targetPromptIndex, point.index);
+      const responseId = grokString(point.responseId, point.response_id, point.targetResponseId);
+      if (promptIndex == null && !responseId) return [];
+      const at = grokString(point.timestamp, point.createdAt, point.created_at);
+      const startedAtMs = at ? Date.parse(at) : Number.NaN;
+      return [{
+        ref: promptIndex != null ? { targetPromptIndex: promptIndex } : { targetResponseId: responseId },
+        startedAtMs: Number.isFinite(startedAtMs) ? startedAtMs : null,
+        promptIndex,
+        filesChanged: grokNumber(point.filesChanged, point.files_changed, point.fileCount),
+        insertions: grokNumber(point.insertions, point.linesAdded, point.lines_added),
+        deletions: grokNumber(point.deletions, point.linesRemoved, point.lines_removed),
+      }];
+    });
+  },
+  executeMethod: "_x.ai/rewind/execute",
+  executeParams: ({ sessionId, point }) => ({ sessionId, ...point.ref }),
+  readResult: (result) => {
+    const record = grokRecord(result);
+    const error = grokString(record?.error, record?.reason);
+    return {
+      restored: grokStrings(record?.restoredFiles, record?.filesRestored, record?.filesChanged, record?.restored_files),
+      failed: grokStrings(record?.failedFiles, record?.filesFailed),
+      error: record?.success === false || error ? error ?? "Grok did not rewind the chat." : null,
+    };
+  },
+};
 
 /** Config option ids Grok 1.0.40 advertises at `session/new` and `session/resume`. */
 export const GROK_CONFIG_OPTION_IDS = ["model", "reasoning_effort"] as const;
@@ -230,6 +322,8 @@ export const grokDialect = defineAcpDialect({
       return kind ? `Grok did not stop the subagent (${kind}).` : "Grok did not stop the subagent.";
     },
   },
+  backgroundTaskStop: grokBackgroundTaskStop,
+  rewind: grokRewind,
   // DAEX's bundled skills as a plugin for this session only. Grok 1.0.92's
   // plugin guide: "`_meta.pluginDirs` (`session/new`, and `session/load` on
   // the native shell route) | Session, that session only | Trusted

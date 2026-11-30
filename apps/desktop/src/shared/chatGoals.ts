@@ -6,7 +6,8 @@ import type { ProviderChatProfile } from "./providerCapabilities";
  *
  * DAEX owns the concept, the record and the card; the vendor's goal mechanism
  * is the engine (Codex `thread/goal/*`, Muse MSP `goal/*`, Claude's and
- * Copilot's `/goal`, the `/goal` command of OpenCode and the ACP agents).
+ * Copilot's `/goal`, the `/goal` command of OpenCode and the ACP agents,
+ * Cursor's model-owned `create_goal` / `update_goal` tools, asked by prompt).
  * What a provider can do is its profile's `goals` row
  * (`shared/providerCapabilities.ts`); this module is the record and its
  * readers.
@@ -27,9 +28,9 @@ export type ChatGoal = {
   /** Epoch milliseconds of the last change DAEX saw. */
   updatedAt: number;
   /**
-   * False when the provider reports no goal status back (OpenCode, Qwen,
-   * Grok, Devin, Antigravity): the record is what DAEX sent, and the card
-   * says the status isn't reported.
+   * False when the provider reports no goal status back (OpenCode, Grok,
+   * Antigravity), or before Qwen's and Devin's goal reads answer: the record
+   * is what DAEX sent, and the card says the status isn't reported.
    */
   statusReported: boolean;
   // Provider extras: each is shown when present and never invented.
@@ -252,6 +253,28 @@ export function goalCommandText(op: ChatGoalOp, objective?: string | null): stri
       return "/goal resume";
     case "clear":
       return "/goal clear";
+  }
+}
+
+/**
+ * The prompt that asks a provider whose model owns the goal (profile
+ * `goals.askModel`: Cursor's `create_goal` / `update_goal` tools) for `op`.
+ * The model makes the change; the provider's goal read reports it back.
+ */
+export function goalRequestPrompt(op: ChatGoalOp, objective?: string | null): string {
+  const text = normalizeGoalObjective(objective);
+  switch (op) {
+    case "set":
+      return `Set this as the goal of this chat with your create_goal tool, then work toward it until it is reached:\n\n${text}`;
+    case "edit":
+      return "Replace the goal of this chat: mark the current goal CLEARED with your update_goal tool, then create the new "
+        + `goal with your create_goal tool and work toward it until it is reached:\n\n${text}`;
+    case "pause":
+      return "Pause the goal of this chat: set its status to PAUSED with your update_goal tool, then stop working on it.";
+    case "resume":
+      return "Resume the goal of this chat: set its status to ACTIVE with your update_goal tool, then keep working toward it.";
+    case "clear":
+      return "Drop the goal of this chat: set its status to CLEARED with your update_goal tool, then stop working on it.";
   }
 }
 

@@ -3,6 +3,8 @@ import type * as CopilotSdk from "@microsoft/copilot-sdk";
 import type {
   CopilotSdkMcpAppsRequest,
   CopilotSdkMcpAppsTools,
+  CopilotSdkQueueRequest,
+  CopilotSdkQueueResult,
   CopilotSdkSessionConfig,
   CopilotSdkTaskControl,
   CopilotSdkTaskControlResult,
@@ -229,6 +231,64 @@ async function runCopilotMcpApps(session: Session, request: CopilotSdkMcpAppsReq
 }
 
 /**
+ * Strict MCP for one chat: every server Copilot would load on its own (its
+ * user config, the workspace's `.mcp.json`, plugins) except the ones the
+ * caller supplied, as `mcp.disabledServers`. Copilot's built-in servers stay.
+ * Config discovery alone is not isolation (the runtime still loads
+ * `mcp-config.json`), so both lists are read; a failed read fails the open.
+ */
+async function strictMcpDisabledServers(copilot: Client, config: CopilotSdkSessionConfig): Promise<string[]> {
+  const supplied = new Set(Object.keys(config.mcpServers ?? {}));
+  let names: string[];
+  try {
+    const [configured, discovered] = await Promise.all([
+      copilot.rpc.mcp.config.list(),
+      copilot.rpc.mcp.discover({ workingDirectory: config.cwd }),
+    ]);
+    names = [
+      ...Object.keys(configured?.servers ?? {}),
+      ...(discovered.servers ?? []).filter((server) => server.source !== "builtin").map((server) => server.name),
+    ];
+  } catch (error) {
+    throw new Error(`Could not list Copilot's own MCP servers, so this chat's strict MCP setting cannot be applied: ${error instanceof Error ? error.message : String(error)}`);
+  }
+  const disabled = [...new Set(names)].filter((name) => !supplied.has(name));
+  postLog("debug", "Copilot strict MCP", { chatId: config.chatId, disabled });
+  return disabled;
+}
+
+/** Copilot's predicted AI-credit limit for this session, as one line; null when it has none (Auto not resolved yet, no model). */
+async function copilotLimitPredictionLine(session: Session): Promise<string | null> {
+  try {
+    const predicted = await session.rpc.limitPrediction.predict({});
+    if (predicted.kind !== "available") return null;
+    const { prediction } = predicted;
+    const tiers = prediction.tiers
+      .map((tier) => `${tier.tier.replace(/_/g, " ")} ${tier.cap}`)
+      .join(", ");
+    return `Predicted session limit for ${prediction.modelId}: ${prediction.recommendedCap} AI credits recommended${tiers ? ` (${tiers})` : ""}.`;
+  } catch (error) {
+    postLog("debug", "Copilot limit prediction failed", { error: error instanceof Error ? error.message : String(error) });
+    return null;
+  }
+}
+
+/** Change one message on Copilot's own queue, found by its message id. */
+async function changeCopilotQueue(session: Session, request: CopilotSdkQueueRequest): Promise<CopilotSdkQueueResult> {
+  const queue = session.rpc.queue;
+  const order = async () => ((await queue.pendingItems()).items ?? [])
+    .flatMap((item) => (item.kind === "message" && item.messageId ? [item.messageId] : []));
+  const item = ((await queue.pendingItems()).items ?? []).find((entry) => entry.messageId === request.messageId);
+  if (!item) return { queued: false, done: false, order: await order() };
+  let done: boolean;
+  if (request.op === "move") done = (await queue.moveItem({ id: item.id, toPosition: request.toPosition })).changed;
+  else if (request.op === "remove") done = (await queue.removeAt({ id: item.id })).removed;
+  else if (request.op === "sendNow") done = (await queue.sendNow({ id: item.id })).steered;
+  else done = (await queue.updateText({ id: item.id, prompt: request.text })).updated;
+  return { queued: true, done, order: await order() };
+}
+
+/**
  * Stop or message one background task. DAEX's subagent row carries the
  * `subagent.*` event's agent id, which is the task id or, on some builds, the
  * tool call that started it, so the task is looked up by either in
@@ -356,7 +416,16 @@ function sessionConfig(config: CopilotSdkSessionConfig, resume = false, autoMode
         ? { enabled: true, ...(config.backgroundCompactionThreshold ? { backgroundCompactionThreshold: config.backgroundCompactionThreshold } : {}) }
         : { enabled: false },
     },
-    ...(interactive ? {} : { tools: { availableTools: [] }, instructions: { skipCustomInstructions: true } }),
+    // Image generation is on in Copilot's own CLI (its `imageGeneration`
+    // setting defaults to true) but off unless an SDK host opts in. Its
+    // `image_generation` tool saves each image and names it in a `saved_to:`
+    // line, which the chat's media card reads (`generatedMediaFromToolResult`).
+    // The opt-in is not persisted, so a resume supplies it again (off is sent
+    // too, so a resumed session drops it). Copilot has no image generation on
+    // a custom (BYOK) route. The machine's provider settings can turn it off.
+    ...(interactive
+      ? (customRoute ? {} : { tools: { imageGeneration: { enabled: config.imageGeneration !== false } } })
+      : { tools: { availableTools: [] }, instructions: { skipCustomInstructions: true } }),
     permissions: {
       onRequest: interactive
         // The safety judge's recommendation (`assistedApproval`), managed policy
@@ -477,7 +546,9 @@ async function dispatch(req: CopilotSdkWorkerRequest): Promise<unknown> {
   if (req.type === "account_quota") return client.rpc.account.getQuota(req.payload?.gitHubToken ? { gitHubToken: req.payload.gitHubToken } : {});
   if (req.type === "create" || req.type === "resume") {
     const resume = req.type === "resume" && Boolean(req.payload.sessionId);
-    const payload = req.payload;
+    const payload = req.payload.strictMcp && !req.payload.utility
+      ? { ...req.payload, disabledMcpServers: [...new Set([...(req.payload.disabledMcpServers ?? []), ...await strictMcpDisabledServers(client, req.payload)])] }
+      : req.payload;
     const opener = client;
     const open = (withRecovery: boolean) => {
       const config = sessionConfig(payload, resume, withRecovery);
@@ -584,7 +655,15 @@ async function dispatch(req: CopilotSdkWorkerRequest): Promise<unknown> {
   }
   if (req.type === "command") {
     const session = requireSession(req.payload.chatId);
-    return session.rpc.commands.invoke({ name: req.payload.name, ...(req.payload.input ? { input: req.payload.input } : {}) });
+    const result = await session.rpc.commands.invoke({ name: req.payload.name, ...(req.payload.input ? { input: req.payload.input } : {}) });
+    // `/usage` also says how many AI credits Copilot predicts this session
+    // needs (`limitPrediction.predict`, SDK 2.0.4), what its own CLI offers
+    // when it sets a session limit.
+    if (req.payload.name === "usage" && result && typeof result === "object" && (result as { kind?: unknown }).kind === "text") {
+      const line = await copilotLimitPredictionLine(session);
+      if (line) return { ...result, text: `${(result as { text: string }).text}\n\n${line}` };
+    }
+    return result;
   }
   if (req.type === "usage_metrics") {
     const session = requireSession(req.payload.chatId);
@@ -596,7 +675,41 @@ async function dispatch(req: CopilotSdkWorkerRequest): Promise<unknown> {
   if (req.type === "mcp_apps") {
     return runCopilotMcpApps(requireSession(req.payload.chatId), req.payload);
   }
-  if (req.type === "abort") { settleWaiters(req.payload.chatId); await sessions.get(req.payload.chatId)?.abort().catch(() => undefined); return {}; }
+  if (req.type === "abort") {
+    settleWaiters(req.payload.chatId);
+    const session = sessions.get(req.payload.chatId);
+    // Keeping the queue: Copilot runs what it holds as the next turn once
+    // the interrupted one unwinds (DAEX follows that turn). A plain abort
+    // clears the queue.
+    const kept = session && req.payload.keepQueue
+      ? await session.rpc.interruptMainTurn({ flushQueued: true }).then(() => true, (error: unknown) => {
+        postLog("warn", "Copilot interruptMainTurn failed; aborting instead", { chatId: req.payload.chatId, error: error instanceof Error ? error.message : String(error) });
+        return false;
+      })
+      : false;
+    if (!kept) await session?.abort().catch(() => undefined);
+    // Background agents (task-registry subagents, sidekicks, and the shells
+    // they attached) can outlive the turn; this stops them too.
+    if (session && req.payload.stopBackground) {
+      const stopped = await session.rpc.cancelAllBackgroundAgents().catch((error: unknown) => {
+        postLog("warn", "Copilot background agents could not be stopped", { chatId: req.payload.chatId, error: error instanceof Error ? error.message : String(error) });
+        return null;
+      });
+      if (stopped !== null) postLog("debug", "Copilot background agents stopped", { chatId: req.payload.chatId, cancelled: stopped });
+    }
+    return {};
+  }
+  if (req.type === "schedule_stop") {
+    return requireSession(req.payload.chatId).rpc.schedule.stop({ id: req.payload.id });
+  }
+  if (req.type === "queue") {
+    return changeCopilotQueue(requireSession(req.payload.chatId), req.payload);
+  }
+  if (req.type === "subagent_events") {
+    // A subagent's own events carry its id on the envelope; root events have none.
+    const events = await requireSession(req.payload.chatId).getEvents();
+    return events.filter((event) => (event as { agentId?: unknown }).agentId === req.payload.agentId);
+  }
   if (req.type === "disconnect") { settleWaiters(req.payload.chatId); await sessions.get(req.payload.chatId)?.disconnect().catch(() => undefined); sessions.delete(req.payload.chatId); return {}; }
   if (req.type === "utility") {
     const id = `ade-utility-${randomUUID()}`;

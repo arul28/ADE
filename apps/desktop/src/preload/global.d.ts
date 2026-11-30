@@ -492,6 +492,7 @@ import type {
   AgentChatCancelScheduledWorkResult,
   AgentChatClaudePlugin,
   AgentChatClaudePluginsArgs,
+  AgentChatCodexHook,
   AgentChatCodexPlugin,
   AgentChatCodexPluginsArgs,
   AgentChatReloadClaudePluginsArgs,
@@ -3186,6 +3187,10 @@ declare global {
           args: AgentChatCodexPluginsArgs | undefined,
           pin: OpenProjectBinding,
         ) => Promise<AgentChatCodexPlugin[]>;
+        listCodexHooks: (
+          args: AgentChatCodexPluginsArgs | undefined,
+          pin: OpenProjectBinding,
+        ) => Promise<AgentChatCodexHook[]>;
         reloadClaudePlugins: (
           args: AgentChatReloadClaudePluginsArgs,
           pin: OpenProjectBinding,

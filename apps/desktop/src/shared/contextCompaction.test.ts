@@ -132,7 +132,10 @@ describe("contextCompaction", () => {
     expect(providerSupportsManualCompact("pi")).toBe(true);
     expect(providerSupportsManualCompact("opencode")).toBe(true);
     expect(providerSupportsManualCompact("cursor")).toBe(true);
-    expect(providerSupportsManualCompact("droid")).toBe(false);
+    // Droid compacts through `droid.compact_session` (a new session id).
+    expect(providerSupportsManualCompact("droid")).toBe(true);
+    // Antigravity runs `/compact` typed, but reports no context to meter.
+    expect(providerSupportsManualCompact("antigravity")).toBe(false);
     expect(providerSupportsManualCompact(null)).toBe(false);
   });
 
@@ -144,7 +147,7 @@ describe("contextCompaction", () => {
       inputLocked: true,
     })).toEqual({ status: "hidden" });
     expect(resolveContextCompactControl({
-      provider: "droid",
+      provider: "antigravity",
       state: "measured",
       enabled: true,
     })).toEqual({ status: "hidden" });

@@ -5,9 +5,24 @@ permissions, subagents and background shells. Read before changing
 `apps/desktop/src/main/services/opencode/**`, the OpenCode block of
 `agentChatService.ts`, or `openCodeEventMapper.ts`.
 
-DAEX pins `@opencode/cli` and `@opencode/client` at **2.4.2** exactly
+DAEX pins `@opencode/cli` and `@opencode/client` at **2.4.3** exactly
 (`apps/desktop/package.json`, `apps/ade-cli/package.json`). There is no 1.x
 path.
+
+## 2.4.2 to 2.4.3 (2026-11-29)
+
+A patch release; no DAEX change. Checked against the packages: the
+`@opencode/client` promise API DAEX imports only grew (new experimental
+`space.*` writes, sync and events, a browser tunnel), the event list is a
+superset (`experimental.space.updated` / `deleted` / `resync` added), and only
+the unused experimental machine list changed shape (`status` union in place of
+`online` / `paired`). `opencode serve --hostname --port` is unchanged, and the
+Windows package still ships one `opencode.exe`. Fixes that reach DAEX: native
+PTY cleanup on shell exit, `read` returns whole lines, `grep` caps output at
+50 KB, MCP OAuth and pooled MCP connections, an ACP batch, and nested
+permission metadata serialization. Request bodies OpenCode sends to its own
+endpoints are now gzipped (the client sends DAEX's local calls as before).
+Facts below marked "2.4.2" were checked on 2.4.2 and not re-measured.
 
 ## What changed from 2.0.29 to 2.4.2
 

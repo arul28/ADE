@@ -103,7 +103,7 @@ import type {
 import { z, type ZodType } from "zod";
 import { buildClaudeV2MessageAsync, inferAttachmentMediaType } from "./buildClaudeV2Message";
 import { claudeFastModeFallback } from "./claudeFastModeNotice";
-import { applyClaudeMachineSettingsToSdkOptions } from "./claudeMachineLaunch";
+import { applyClaudeMachineSettingsToSdkOptions, CLAUDE_SET_GOAL_TOOL, claudeSetGoalCondition } from "./claudeMachineLaunch";
 import { piChatCacheWarmingInit, readProviderMachineSettings } from "../ai/providerMachineSettings";
 import {
   emptyClaudeRetainedMedia,
@@ -660,6 +660,7 @@ import type {
   AgentChatClaudeOutputStylesArgs,
   AgentChatClaudePlugin,
   AgentChatClaudePluginsArgs,
+  AgentChatCodexHook,
   AgentChatCodexPlugin,
   AgentChatCodexPluginsArgs,
   AgentChatReloadClaudePluginsArgs,
@@ -1499,6 +1500,7 @@ import {
   chatGoalStatusFromProvider,
   goalCommandText,
   goalOpAllowed,
+  goalRequestPrompt,
   normalizeChatGoal,
   normalizeGoalObjective,
   parseClaudeGoalCommand,
@@ -1647,6 +1649,7 @@ import {
   type AcpRuntimeState,
   type AcpTurnFailure,
   type AcpBackgroundEvent,
+  type AcpGoalReading,
 } from "./acpHost";
 import {
   codexConfigHome,
@@ -1694,6 +1697,7 @@ import {
 import { devinDirectoryStatus } from "./devinCloudDirectory";
 import { syncCloudLaneMirror } from "../lanes/cloudLaneMirror";
 import { devinCloudAcpSessionId, devinCloudBareSessionId } from "./acpHost/acpDialects/devinCloud";
+import { ANTIGRAVITY_GOAL_STOP_MESSAGE, antigravityGoalOutcome, takeAntigravityGoalMarkers } from "./acpHost/acpDialects/antigravity";
 import {
   applyPersistedAcpModelCatalogs,
   buildLiveAcpModelDescriptors,
@@ -1726,10 +1730,10 @@ import {
   resolveCopilotSlashCommand,
 } from "./copilotSlashCommands";
 import type { CopilotRewindListing, CopilotRewindPreview, CopilotRewindResult } from "./copilotSdkProtocol";
-import type { CopilotSdkTaskControl, CopilotSdkTaskControlResult } from "./copilotSdkProtocol";
+import type { CopilotSdkQueueRequest, CopilotSdkQueueResult, CopilotSdkTaskControl, CopilotSdkTaskControlResult } from "./copilotSdkProtocol";
 import { copilotPersonAnswer } from "./copilotSdkProtocol";
 import { copilotBreadcrumb, reportCopilotProblem } from "./copilotSentry";
-import { classifyCopilotError, createCopilotSdkEventMapperState, mapCopilotSdkEvent, copilotGoalBlockedDetail, copilotSdkDoneUsage, type CopilotSdkEventMapperState } from "./copilotSdkEventMapper";
+import { classifyCopilotError, createCopilotSdkEventMapperState, mapCopilotSdkEvent, mapCopilotSubagentEventsToTranscript, copilotGoalBlockedDetail, copilotSdkDoneUsage, type CopilotSdkEventMapperState } from "./copilotSdkEventMapper";
 import { copilotParentDomainApproval, copilotSessionApproval, copilotSessionApprovalLabel } from "./copilotSdkPermissions";
 import { copilotSdkModelDescriptors, readCopilotModelCatalogCache, refreshCopilotModelCatalog } from "./copilotModelsDiscovery";
 import { resolveCopilotSdkRuntime } from "../ai/acpExecutables";
@@ -1935,6 +1939,8 @@ import {
   type CursorSdkHookRequest,
   type CursorSdkPermissionPolicy,
   type CursorSdkSteerOutcome,
+  type CursorSdkGoalReading,
+  cursorSdkRateLimitResetAtMs,
 } from "./cursorSdkProtocol";
 import { workerPathImagesFromAttachments, type WorkerIpcImage } from "./workerAttachmentImages";
 import {
@@ -1955,6 +1961,8 @@ import type {
   DroidSdkPermissionDecision,
   DroidSdkPermissionRequest,
   DroidSdkReasoningEffort,
+  DroidSdkRewindPreview,
+  DroidSdkSessionReplaced,
   DroidSdkSessionSettings,
 } from "./droidSdkProtocol";
 import {
@@ -2067,7 +2075,7 @@ import {
   claudeCronMaxAgeMs,
   createClaudeCliScheduleMirror,
 } from "./claudeCliScheduledWork";
-import type { TrackedCliTurnEndedEvent, TrackedCliTurnStartedEvent } from "../pty/cliTurnSignals";
+import { isExactCliTurnSource, type TrackedCliTurnEndedEvent, type TrackedCliTurnStartedEvent } from "../pty/cliTurnSignals";
 import { createCliChildReports, type ChildCompletionDelivery } from "./cliChildReports";
 import { createAgentShellOutputObserver } from "../devServers/agentShellOutput";
 import {
@@ -2723,6 +2731,8 @@ type PersistedChatState = {
    * for it. Copilot's rewind points are keyed by that event id.
    */
   copilotRewindEventIds?: Record<string, string>;
+  /** DAEX turn id -> the provider's id for that turn's prompt (Droid, OpenCode), the point a file rewind restores to. */
+  rewindPointIds?: Record<string, string>;
   /**
    * Agent-minted ACP session id. It is the only handle a restarted ADE has on
    * an existing ACP conversation, so it is persisted for all four providers.
@@ -4207,6 +4217,8 @@ type CursorCloudActiveRun = {
 
 type CursorRuntime = {
   kind: "cursor";
+  /** When the last rate limit lifts (`cursorSdkRateLimitResetAtMs`), for auto-continue. */
+  usageLimitResetAt?: string | null;
   poolKey: string;
   poolGeneration: number;
   sdk: CursorSdkPooled;
@@ -4343,6 +4355,16 @@ type CopilotRuntime = {
   interrupted: boolean;
   eventMapperState: CopilotSdkEventMapperState;
   pendingSteers: QueuedSteer[];
+  /**
+   * A message queued during a turn waits on Copilot's own queue
+   * (`mode: "enqueue"`), not in `pendingSteers`: steer id -> the message id
+   * `send` returned, which finds it there to move, edit, send now or remove
+   * it, and the row, which reads delivered once Copilot's `user.message`
+   * names that id.
+   */
+  queuedMessageIdBySteerId: Map<string, { messageId: string; row: QueuedSteer }>;
+  /** Copilot schedules (`/after`, `/every`) DAEX's scheduler took over and stopped on Copilot's side. */
+  mirroredScheduleIds?: Set<number>;
   turnSettled?: (aborted: boolean) => void;
   /** ADE's id for this turn's user message, until Copilot's `user.message` names its own. */
   pendingRewindMessageId?: string;
@@ -6030,6 +6052,19 @@ type ManagedChatSession = {
    * copy and every read path handles a stale marker itself.
    */
   turnFailureMarked: boolean;
+  /**
+   * Antigravity only: the end of the reply so far that may start a goal marker
+   * split across chunks (`takeAntigravityGoalMarkers`), held off the screen,
+   * and the outcome the markers of this turn's reply gave. In memory only.
+   */
+  antigravityGoalMarkerCarry?: { text: string; event: Extract<AgentChatEvent, { type: "text" }> } | null;
+  antigravityGoalOutcome?: { turnId: string | undefined; outcome: "reached" | "cancelled" } | null;
+  /**
+   * A provider whose model owns the goal (profile `goals.askModel`): the goal
+   * change DAEX asked for in a prompt, until the provider's next goal read
+   * answers it (`applyCursorSdkGoal`). In memory only.
+   */
+  goalPromptPending?: ChatGoalOp | null;
   /** See PersistedChatState.contextHealth. */
   contextHealth: AgentChatSessionContextHealth | null;
   /**
@@ -6453,6 +6488,8 @@ type ManagedChatSession = {
   seededDroidSdkSessionId?: string;
   /** In-memory copy of the persisted `copilotRewindEventIds`, once this process adds to it. */
   copilotRewindEventIds?: Record<string, string>;
+  /** In-memory copy of the persisted `rewindPointIds`, once this process changes it. */
+  rewindPointIds?: Record<string, string>;
   seededPiSessionId?: string;
   seededPiSessionFile?: string;
   seededAcpSessionId?: string;
@@ -21352,13 +21389,19 @@ export function createAgentChatService(args: {
     // Every chat that skips the user's own config (strict, light, personal)
     // also gets no registry servers, so it gets no MCP at all.
     const userConfig = !chatMcpTarget(managed).ignoresUserMcp && !isEmbeddedPersonalSession(managed.session);
-    return userConfig ? { approval: mcpPolicy === "ask", userConfig } : undefined;
+    if (userConfig) return { approval: mcpPolicy === "ask", userConfig };
+    // An embedder's own servers still reach a strict chat: Pi's MCP support
+    // runs with the user's config loader emptied (`piMcpConfigLoader`).
+    const hasCallerServers = Object.keys(managed.session.mcpServers ?? {}).length > 0
+      && !managed.session.sideChatParentSessionId;
+    return hasCallerServers ? { approval: mcpPolicy === "ask", userConfig: false } : undefined;
   };
 
   /**
-   * The MCP init a starting Pi worker gets: the mode plus the registry's
-   * servers and ADE's own tool-set leases (the CTO's), leases last so a
-   * registry server reusing an ADE name cannot displace one.
+   * The MCP init a starting Pi worker gets: the mode plus the embedder's and
+   * the registry's servers (`callerMcpServersForLaunch`) and ADE's own
+   * tool-set leases (the CTO's), leases last so a server reusing an ADE name
+   * cannot displace one.
    */
   const piMcpInitWithRegistry = async (
     managed: ManagedChatSession,
@@ -21366,7 +21409,7 @@ export function createAgentChatService(args: {
   ): Promise<PiSdkMcpInit> => {
     const leases = await ensureHttpMcpLeases(managed);
     const servers = {
-      ...piSdkMcpServersFromCaller(registryMcpServersForLaunch(managed)),
+      ...piSdkMcpServersFromCaller(callerMcpServersForLaunch(managed)),
       ...Object.fromEntries(leases.map((lease) => [
         lease.serverName,
         {
@@ -22346,6 +22389,7 @@ export function createAgentChatService(args: {
       : [];
     const previousCopilotSessionId = persistedCopilotSessionId(managed.session.provider, prevPersisted);
     const copilotRewindEventIds = managed.copilotRewindEventIds ?? prevPersisted?.copilotRewindEventIds;
+    const rewindPointIds = managed.rewindPointIds ?? prevPersisted?.rewindPointIds;
     const payload: PersistedChatState = {
       version: 2,
       sessionId: managed.session.id,
@@ -22474,6 +22518,7 @@ export function createAgentChatService(args: {
           ? { copilotSdkSessionId: previousCopilotSessionId }
           : {}),
       ...(copilotRewindEventIds ? { copilotRewindEventIds } : {}),
+      ...(rewindPointIds ? { rewindPointIds } : {}),
       // ACP pointer. Same three-tier shape as Droid: the live runtime's id
       // first, then the fork seed or the previous write, and nothing at all
       // once the runtime has been invalidated.
@@ -23312,6 +23357,13 @@ export function createAgentChatService(args: {
             ? { idleSinceAt: null }
             : {}),
         ...(() => { const promptCache = normalizeClaudePromptCache(record.promptCache); return promptCache ? { promptCache } : {}; })(),
+        ...(() => {
+          const raw = record.rewindPointIds;
+          if (!raw || typeof raw !== "object" || Array.isArray(raw)) return {};
+          const ids = Object.fromEntries(Object.entries(raw).filter((entry): entry is [string, string] =>
+            typeof entry[1] === "string" && entry[1].trim().length > 0));
+          return Object.keys(ids).length ? { rewindPointIds: ids } : {};
+        })(),
         ...(codexTerminalTurnIds?.length ? { codexTerminalTurnIds } : {}),
         ...(answeredPlanApprovalItemIds?.length ? { answeredPlanApprovalItemIds } : {}),
         ...(readCodexPlanHandoffs(record.codexPlanHandoffs).length
@@ -24908,11 +24960,26 @@ export function createAgentChatService(args: {
     managed: ManagedChatSession,
     sessionId: string,
   ): Promise<void> => {
-    if (!HOSTED_TURN_PROVIDERS.has(managed.session.provider)) return;
+    // Pi is not a hosted-turn provider, but its interrupt-and-continue still
+    // has to wait for the aborted run to end before the resend.
+    const isPi = managed.session.provider === "pi";
+    // Codex too: its turn ends on the app-server's `turn/completed`.
+    const isCodex = managed.session.provider === "codex";
+    if (!HOSTED_TURN_PROVIDERS.has(managed.session.provider) && !isPi && !isCodex) return;
+    const stillActive = (): boolean => {
+      if (isCodex) {
+        const runtime = managed.runtime;
+        return runtime?.kind === "codex"
+          && Boolean(runtime.activeTurnId || runtime.awaitingTurnStart || runtime.turnStartReserved);
+      }
+      if (!isPi) return hostedTurnStillActive(managed);
+      const runtime = managed.runtime;
+      return runtime?.kind === "pi" && (runtime.busy || runtime.activeTurnId !== null);
+    };
     const timeoutMs = 30_000;
     const pollMs = 50;
     const startedAt = Date.now();
-    while (hostedTurnStillActive(managed)) {
+    while (stillActive()) {
       if (Date.now() - startedAt >= timeoutMs) {
         logger.warn("agent_chat.interrupt_replace_settle_timeout", {
           sessionId,
@@ -25100,9 +25167,10 @@ export function createAgentChatService(args: {
       const parsed = Date.parse(runtime.usageLimitResetAt);
       if (Number.isFinite(parsed)) return parsed;
     }
-    // Copilot names the reset on its rate-limit prompt (`retryAfterSeconds`).
-    // One already past belongs to an earlier limit.
-    if (runtime?.kind === "copilot" && runtime.usageLimitResetAt) {
+    // Copilot names the reset on its rate-limit prompt (`retryAfterSeconds`),
+    // Cursor on its 429 (`retryAfterMs`, `rateLimit.reset`). One already past
+    // belongs to an earlier limit.
+    if ((runtime?.kind === "copilot" || runtime?.kind === "cursor") && runtime.usageLimitResetAt) {
       const parsed = Date.parse(runtime.usageLimitResetAt);
       if (Number.isFinite(parsed) && parsed > Date.now()) return parsed;
     }
@@ -27478,6 +27546,8 @@ export function createAgentChatService(args: {
     await Promise.all(Array.from({ length: Math.min(3, eligible.length) }, () => worker()));
   };
 
+  /** Held Antigravity text let out as is (`antigravityGoalMarkerCarry`): not read for markers again. */
+  const antigravityReleasedText = new WeakSet<AgentChatEvent>();
   const emitChatEvent = (
     managed: ManagedChatSession,
     event: AgentChatEvent,
@@ -27486,6 +27556,24 @@ export function createAgentChatService(args: {
     // A draft warmup has no chat to show an event in, and an event would put
     // an empty chat in every client's list.
     if (managed.draftWarm) return;
+    // agy's goal markers (`<!-- GOAL_COMPLETE -->`) settle the goal and never
+    // show, live or in the saved transcript.
+    if (managed.session.provider === "antigravity") {
+      if (event.type === "text" && !antigravityReleasedText.has(event)) {
+        const taken = takeAntigravityGoalMarkers(managed.antigravityGoalMarkerCarry?.text ?? "", event.text);
+        if (taken.outcome) managed.antigravityGoalOutcome = { turnId: event.turnId, outcome: taken.outcome };
+        managed.antigravityGoalMarkerCarry = taken.carry ? { text: taken.carry, event } : null;
+        if (!taken.text) return;
+        event = { ...event, text: taken.text };
+      } else if (event.type !== "text" && managed.antigravityGoalMarkerCarry) {
+        // No chunk followed: what was held was the reply's own text.
+        const held = managed.antigravityGoalMarkerCarry;
+        managed.antigravityGoalMarkerCarry = null;
+        const released = { ...held.event, text: held.text };
+        antigravityReleasedText.add(released);
+        emitChatEvent(managed, released);
+      }
+    }
     // Buffered command output came first, so it goes out first.
     flushBufferedCommandOutput(managed);
     // A message ADE wrote carries its row's one line, so no client keeps its
@@ -27617,6 +27705,7 @@ export function createAgentChatService(args: {
       managed.claudeCompactError = null;
       if (event.turnId) managed.lastFinishedTurnId = event.turnId;
       settleClaudeGoalOnTurnEnd(managed, event.status);
+      settleAntigravityGoalOnTurnEnd(managed, event.turnId);
       if (event.status === "completed") {
         maybeStartAutoTitleRefine(managed);
         managed.autoTitleRunUsedTools = false;
@@ -30245,6 +30334,95 @@ export function createAgentChatService(args: {
     persistChatState(managed);
   };
 
+  /**
+   * Read an ACP chat's goal back from its agent (`AcpDialect.goalStatus`:
+   * Qwen's `goal/get`, Devin's `_cognition.ai/goal/get`) and put the agent's
+   * status on the card. Runs on the agent's "goal changed" notification and
+   * after a turn while a goal is live; never on a timer. An answer the dialect
+   * cannot read, or a failed read, leaves the record as it is.
+   */
+  const refreshAcpGoal = async (managed: ManagedChatSession, runtime: AcpRuntime): Promise<void> => {
+    const reader = runtime.dialect.goalStatus;
+    if (!reader || managed.closed || managed.runtime !== runtime) return;
+    let reading: AcpGoalReading | undefined;
+    try {
+      reading = reader.read(await runtime.session.connection.request(
+        reader.method,
+        reader.params({ sessionId: runtime.session.sessionId }),
+        { timeoutMs: 10_000 },
+      ));
+    } catch (error) {
+      logger.debug("agent_chat.acp_goal_read_failed", {
+        sessionId: managed.session.id,
+        provider: runtime.dialect.providerId,
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return;
+    }
+    if (reading === undefined || managed.closed || managed.runtime !== runtime) return;
+    const turnId = runtime.activeTurnId ?? undefined;
+    if (reading === null) {
+      applyChatGoal(managed, null, turnId);
+      return;
+    }
+    const status = chatGoalStatusFromProvider(reading.status);
+    if (status === "cleared") {
+      applyChatGoal(managed, null, turnId);
+      return;
+    }
+    const word = reading.status.trim();
+    applyChatGoal(managed, {
+      objective: reading.objective,
+      status,
+      updatedAt: reading.updatedAtMs ?? Date.now(),
+      statusReported: true,
+      ...(reading.lastReason ? { lastReason: reading.lastReason } : {}),
+      ...(word && word.toLowerCase() !== status && !(status === "reached" && /^complete$/i.test(word)) ? { providerStatus: word } : {}),
+    }, turnId);
+  };
+
+  /**
+   * A local Cursor run ended: put the goal its model holds
+   * (`CursorSdkGoalReading`, read from the agent's checkpoint) on the card.
+   * Cursor keeps a finished goal in its state, so a reached goal shows only
+   * while DAEX still has one on record or just asked for one. No goal after
+   * DAEX asked for one means Cursor's goal tools are off for the account
+   * (server gate `agent_goal_continuation`): the record stays "sent", and the
+   * chat says so once.
+   */
+  const applyCursorSdkGoal = (managed: ManagedChatSession, reading: CursorSdkGoalReading | null): void => {
+    const pending = managed.goalPromptPending ?? null;
+    managed.goalPromptPending = null;
+    const current = chatGoalIsLive(managed.session.chatGoal) ? managed.session.chatGoal : null;
+    const live = reading && reading.status !== "cleared" ? reading : null;
+    if (live && (live.status !== "complete" || current || pending === "set" || pending === "edit")) {
+      const seconds = live.activeDurationMs != null && live.activeDurationMs > 0 ? live.activeDurationMs / 1000 : null;
+      applyChatGoal(managed, {
+        objective: live.objective,
+        status: chatGoalStatusFromProvider(live.status === "unspecified" ? "active" : live.status),
+        updatedAt: Date.now(),
+        statusReported: true,
+        ...(seconds != null ? { timeUsedSeconds: seconds } : {}),
+      });
+      return;
+    }
+    if (!current) return;
+    if (current.statusReported || pending === "clear") {
+      applyChatGoal(managed, null);
+      return;
+    }
+    if (pending === "set" || pending === "edit") {
+      emitChatEvent(managed, {
+        type: "system_notice",
+        noticeKind: "info",
+        message:
+          `Cursor didn't create a goal for this chat. Its goal tools are on only where Cursor turns on goals `
+          + `(\`agent_goal_continuation\`) for the account, so ${BRAND.NAME} shows this goal as sent, and Cursor `
+          + "won't keep working on it after a turn.",
+      });
+    }
+  };
+
   const setCodexGoalAndMaybeEmitUpdate = (
     managed: ManagedChatSession,
     runtime: CodexRuntime,
@@ -32655,6 +32833,36 @@ export function createAgentChatService(args: {
   }
 
   /**
+   * agy ends a `/goal` by writing `<!-- GOAL_COMPLETE -->` or
+   * `<!-- GOAL_CANCELLED -->` in its reply (`antigravityGoalOutcome`), so the
+   * turn's reply text is agy's goal status: reached, or dropped. A turn
+   * without either leaves the goal as DAEX recorded it.
+   */
+  function settleAntigravityGoalOnTurnEnd(managed: ManagedChatSession, turnId: string | undefined): void {
+    if (managed.session.provider !== "antigravity") return;
+    // The markers never reach the reply text (`emitChatEvent` takes them out
+    // as they stream); what they said is kept for this turn's end.
+    const marked = managed.antigravityGoalOutcome;
+    managed.antigravityGoalOutcome = null;
+    const current = chatGoalIsLive(managed.session.chatGoal) ? managed.session.chatGoal : null;
+    if (!current || current.status === "reached") return;
+    const entries = managed.recentConversationEntries;
+    const lastUser = entries.map((entry) => entry.role).lastIndexOf("user");
+    const reply = entries
+      .filter((entry, index) => entry.role === "assistant" && (turnId ? entry.turnId === turnId : index > lastUser))
+      .map((entry) => entry.text)
+      .join("\n");
+    const outcome = marked && (!turnId || !marked.turnId || marked.turnId === turnId)
+      ? marked.outcome
+      : antigravityGoalOutcome(reply);
+    if (outcome === "reached") {
+      applyChatGoal(managed, { ...current, status: "reached", statusReported: true, updatedAt: Date.now() }, turnId);
+    } else if (outcome === "cancelled") {
+      applyChatGoal(managed, null, turnId);
+    }
+  }
+
+  /**
    * Claude reports a goal only after its first Stop-hook check, and a goal met
    * on that first check arrives as "cleared" — so without this the chat never
    * shows the goal and never hears it was reached. The `/goal` the user sent
@@ -32668,8 +32876,12 @@ export function createAgentChatService(args: {
    * in the composer or sent by the goal card, it is the same message.
    */
   function noteSentGoalCommand(managed: ManagedChatSession, text: string, turnId?: string): void {
-    const goals = chatProfileFor(managed.session.provider).goals;
-    if (goals.level === "none" || goals.status !== "sent") return;
+    const provider = managed.session.provider;
+    const goals = chatProfileFor(provider).goals;
+    // An ACP agent that reports its status when asked (`AcpDialect.goalStatus`)
+    // also starts from the command DAEX sent; `refreshAcpGoal` then refines it.
+    const readsBack = isAcpChatProvider(provider) && Boolean(acpDialectFor(provider).goalStatus);
+    if (goals.level === "none" || (goals.status !== "sent" && !readsBack)) return;
     const command = parseGoalCommand(text);
     if (!command || command.kind === "show") return;
     if (command.kind === "clear") {
@@ -32682,6 +32894,14 @@ export function createAgentChatService(args: {
       return;
     }
     applyChatGoal(managed, { objective: command.objective, status: "active", updatedAt: Date.now(), statusReported: false }, turnId);
+  }
+
+  /** A goal Claude's model set itself (SetGoal, set directly): the goal card shows it. */
+  function noteClaudeModelSetGoal(managed: ManagedChatSession, toolInput: unknown, toolResponse: unknown): void {
+    if (managed.session.provider !== "claude") return;
+    const condition = claudeSetGoalCondition(toolInput, toolResponse);
+    if (!condition) return;
+    applyClaudeActiveGoal(managed, { condition, iterations: 0, set_at: Date.now(), tokens_at_start: 0 });
   }
 
   function noteClaudeGoalCommand(managed: ManagedChatSession, text: string): void {
@@ -39527,8 +39747,8 @@ export function createAgentChatService(args: {
       });
     }
     // The agent's own per-session skill folders (`AcpDialect.nativeSkillDirs`):
-    // Grok loads the bundled root as a plugin, Kimi scans the lane's shim as a
-    // workspace folder. Same personal-chat rule as Qwen.
+    // Grok loads the bundled root as a plugin; Kimi, Antigravity and Devin scan the
+    // lane's shim as a workspace folder. Same personal-chat rule as Qwen.
     const acpNativeSkillDirs = ((): string[] => {
       const channel = dialect.nativeSkillDirs;
       if (!channel || devinCloud) return [];
@@ -39544,9 +39764,12 @@ export function createAgentChatService(args: {
         logSkillDelivery(managed, { mechanism: channel.mechanism, rootCount: pluginRoots.length, delivered: true });
         return pluginRoots;
       }
-      if (provider === "kimi") {
+      if (provider === "kimi" || provider === "antigravity" || provider === "devin") {
         const shimRoot = cursorAgentSkillShimRoot({ laneWorktreePath: managed.laneWorktreePath });
-        if (!agentSkillShimIsOwnProjectRoot(shimRoot)) return fail("shim_under_git_checkout");
+        // Kimi reads only the project root it finds by walking up to `.git`.
+        // agy reads `.agents/skills` in the folder itself and in each parent
+        // up to its repository root, so the shim's own folder always counts.
+        if (provider === "kimi" && !agentSkillShimIsOwnProjectRoot(shimRoot)) return fail("shim_under_git_checkout");
         const shim = resolveCursorAgentSkillDirs({
           personalSession: false,
           settingSources: ["all"],
@@ -39662,6 +39885,7 @@ export function createAgentChatService(args: {
           if (!runtime || managed.runtime !== runtime) return;
           for (const event of events) {
             emitChatEvent(managed, event);
+            noteAcpBackgroundTask(runtime, event);
             const question = acpAsyncQuestionRequest(managed, runtime, event);
             if (question) raiseAsyncQuestion(managed, question);
           }
@@ -39753,6 +39977,23 @@ export function createAgentChatService(args: {
             sessionId: runtime.session.sessionId,
             emit: (events) => applyAcpBackgroundEvents(managed, runtime, events),
           }) ?? null;
+          // The agent's "goal changed" notification reads its goal back
+          // (`refreshAcpGoal`), under both extension spellings.
+          const goalChanged = runtime.dialect.goalStatus?.changedNotification;
+          if (goalChanged) {
+            const ownSessionId = runtime.session.sessionId;
+            for (const method of [goalChanged, `_${goalChanged}`]) {
+              const unsubscribe = runtime.session.connection.onNotification(method, (params) => {
+                if (managed.runtime !== runtime) {
+                  unsubscribe();
+                  return;
+                }
+                const target = params && typeof params === "object" ? (params as { sessionId?: unknown }).sessionId : null;
+                if (typeof target === "string" && target !== ownSessionId) return;
+                void refreshAcpGoal(managed, runtime);
+              });
+            }
+          }
           if (devinCloud) {
             // The ACP id and the web id name one session; the panel,
             // the header link and `devin ssh` all key on the bare form.
@@ -39877,6 +40118,17 @@ export function createAgentChatService(args: {
   const acpBackgroundTurnIds = new WeakMap<AcpRuntime, string>();
   /** The turn each background subagent was launched in, so its card stays there. */
   const acpBackgroundTaskTurns = new Map<string, string>();
+  /**
+   * The background-task rows each ACP runtime opened (`background_task_started`),
+   * so Stop on one goes to the dialect's `backgroundTaskStop`, not its subagent stop.
+   */
+  const acpBackgroundTaskIds = new WeakMap<AcpRuntime, Set<string>>();
+  const noteAcpBackgroundTask = (runtime: AcpRuntime, event: AgentChatEvent): void => {
+    if (event.type !== "subagent_started" || event.taskType !== "background" || !runtime.dialect.backgroundTaskStop) return;
+    let ids = acpBackgroundTaskIds.get(runtime);
+    if (!ids) acpBackgroundTaskIds.set(runtime, ids = new Set());
+    ids.add(event.taskId);
+  };
 
   /**
    * Publish what an ACP dialect's background work saw (Antigravity's
@@ -40315,6 +40567,8 @@ export function createAgentChatService(args: {
       for (const event of outcome.events) emitChatEvent(managed, event);
       // Subagents the turn launched, inside the turn they belong to.
       runtime.backgroundWork?.turnEnded();
+      // The agent's own status for a live goal (`AcpDialect.goalStatus`).
+      if (runtime.dialect.goalStatus && chatGoalIsLive(managed.session.chatGoal)) void refreshAcpGoal(managed, runtime);
 
       persistDeliveredLaneDirectiveKey(managed, args.laneDirectiveKey);
       if (acpLaneGuidance) markLaneGuidanceDelivered(managed, runtime.session.sessionId, acpLaneGuidance);
@@ -43146,7 +43400,12 @@ export function createAgentChatService(args: {
         const text = [pendingContext, `${body}${attachmentHint}`]
           .filter((section): section is string => Boolean(section))
           .join("\n\n");
-        await client.session.prompt({ sessionID, text, ...(files.length ? { files } : {}) });
+        const admitted = await client.session.prompt({ sessionID, text, ...(files.length ? { files } : {}) });
+        // The prompt's message id, the point a file rewind restores to
+        // (`session.revert.stage`).
+        if (typeof admitted?.id === "string" && admitted.id) {
+          managed.rewindPointIds = { ...rewindPointIdsOf(managed), [turn.turnId]: admitted.id };
+        }
       }
       turn.admittedAt = Date.now();
       args.onBackendDispatched?.();
@@ -44770,8 +45029,10 @@ export function createAgentChatService(args: {
    * Stop one subagent on a runtime whose provider has a per-subagent stop
    * (the profile's `stop.perTask`): Copilot `tasks.cancel`, a Droid mission
    * worker (`killWorkerSession`), or an ACP dialect's `subagentStop` (Grok's
-   * `_x.ai/subagent/cancel`). The row settles from the provider's own end
-   * event (`subagent.*`, `mission_worker_completed`, `subagent_finished`).
+   * `_x.ai/subagent/cancel`), or its `backgroundTaskStop` for a background
+   * command row (Grok's `_x.ai/task/kill`). The row settles from the
+   * provider's own end event (`subagent.*`, `mission_worker_completed`,
+   * `subagent_finished`, `task_completed`).
    */
   const stopProviderSubagent = async (
     managed: ManagedChatSession,
@@ -44793,11 +45054,23 @@ export function createAgentChatService(args: {
         await runtime.sdk.killWorker(taskId);
         return { sessionId, taskId, stopped: true };
       }
-      const stop = runtime.dialect.subagentStop;
+      // A background command the agent reported has its own stop (Grok's `_x.ai/task/kill`).
+      const backgroundTask = acpBackgroundTaskIds.get(runtime)?.has(taskId) === true;
+      const stop = backgroundTask ? runtime.dialect.backgroundTaskStop : runtime.dialect.subagentStop;
       if (!stop) return refuse(`${runtime.dialect.displayName} has no way to stop one subagent.`);
+      const acpSessionId = runtime.session.sessionId;
+      // An agent whose stop takes its own task id: look it up first (Qwen).
+      let found: Readonly<Record<string, unknown>> | null = null;
+      if (stop.lookup) {
+        found = stop.lookup.find(
+          await runtime.session.connection.request(stop.lookup.method, stop.lookup.params({ sessionId: acpSessionId }), { timeoutMs: 10_000 }),
+          taskId,
+        );
+        if (!found) return refuse(stop.lookup.notFound);
+      }
       const result = await runtime.session.connection.request(
         stop.method,
-        stop.params({ sessionId: runtime.session.sessionId, subagentId: taskId }),
+        stop.params({ sessionId: acpSessionId, subagentId: taskId, found }),
         { timeoutMs: 10_000 },
       );
       const refusal = stop.refusal(result);
@@ -45064,6 +45337,9 @@ export function createAgentChatService(args: {
     }
     if (managed.runtime?.kind === "copilot" || managed.runtime?.kind === "droid" || managed.runtime?.kind === "acp") {
       return stopProviderSubagent(managed, managed.runtime, sessionId, id);
+    }
+    if (managed.runtime?.kind === "codex") {
+      return stopCodexTask(managed, managed.runtime, sessionId, id);
     }
     if (managed.runtime?.kind !== "claude") {
       return {
@@ -45712,6 +45988,73 @@ export function createAgentChatService(args: {
     }
 
     scheduleCodexSubagentInterruptFallback(managed, runtime, state, interruptedTurnId);
+  }
+
+  /**
+   * Stop one Codex task (`chat.stopTask`): a background terminal by its
+   * process id (`thread/backgroundTerminals/terminate`), or one subagent by its
+   * child thread id (`turn/interrupt` on that thread's running turn). The
+   * parent turn and the other subagents keep running. Unlike the stop of every
+   * subagent, a refused interrupt leaves the runtime up and says why.
+   */
+  async function stopCodexTask(
+    managed: ManagedChatSession,
+    runtime: CodexRuntime,
+    sessionId: string,
+    id: string,
+  ): Promise<AgentChatStopTaskResult> {
+    const failed = (error: unknown): AgentChatStopTaskResult => ({
+      sessionId,
+      taskId: id,
+      stopped: false,
+      reason: error instanceof Error ? error.message : String(error),
+    });
+    if (runtime.backgroundTerminalsByProcessId.has(id)) {
+      try {
+        await terminateCodexBackgroundTerminal({ sessionId, processId: id });
+      } catch (error) {
+        return failed(error);
+      }
+      return { sessionId, taskId: id, stopped: true };
+    }
+    const state = runtime.codexSubagentThreads.get(runtime.activeSubagents.get(id)?.taskId ?? id);
+    if (!state || state.status !== "running") {
+      return { sessionId, taskId: id, stopped: false, reason: "That task is not running." };
+    }
+    if (state.interruptPending) return { sessionId, taskId: id, stopped: true };
+    state.resumeExpected = false;
+    state.interruptPending = true;
+    let turnId = state.activeTurnId;
+    if (turnId) {
+      const interruptTurn = (target: string) => runtime.request("turn/interrupt", {
+        threadId: state.threadId,
+        turnId: target,
+      }, { timeoutMs: CODEX_INTERRUPT_REQUEST_TIMEOUT_MS });
+      try {
+        await interruptTurn(turnId).catch(async (error: unknown) => {
+          // The child moved on to another turn: interrupt that one instead.
+          const mismatch = parseCodexActiveTurnMismatch(error);
+          if (!mismatch || mismatch.expectedTurnId !== turnId) throw error;
+          turnId = mismatch.foundTurnId;
+          state.activeTurnId = turnId;
+          await interruptTurn(turnId);
+        });
+      } catch (error) {
+        state.interruptPending = false;
+        logger.warn("agent_chat.codex_subagent_stop_failed", {
+          sessionId: managed.session.id,
+          threadId: state.threadId,
+          turnId,
+          error: error instanceof Error ? error.message : String(error),
+        });
+        return failed(error);
+      }
+    }
+    // Settles the row if Codex sends no end for the interrupted turn; with no
+    // turn yet, the latch interrupts the child's next turn when it starts.
+    scheduleCodexSubagentInterruptFallback(managed, runtime, state, turnId);
+    persistChatState(managed);
+    return { sessionId, taskId: id, stopped: true };
   }
 
   async function interruptActiveCodexSubagentTurns(
@@ -51261,6 +51604,23 @@ export function createAgentChatService(args: {
     // This machine's Claude choices (Settings › Providers › Claude): keep
     // Claude's own history, and keep Claude's worktrees out of the lane.
     applyClaudeMachineSettingsToSdkOptions(opts, readProviderMachineSettings());
+    // A goal the model sets with its SetGoal tool reaches the goal card as
+    // one typed with `/goal` does. Claude reports it (`active_goal`) only
+    // after its first stop check, so a goal set directly (`askUser: false`)
+    // is recorded from the tool's own answer; a proposal waits for approval.
+    opts.hooks = {
+      ...(opts.hooks ?? {}),
+      PostToolUse: [
+        ...(opts.hooks?.PostToolUse ?? []),
+        {
+          matcher: CLAUDE_SET_GOAL_TOOL,
+          hooks: [async (input: HookInput) => {
+            if (input.hook_event_name === "PostToolUse") noteClaudeModelSetGoal(managed, input.tool_input, input.tool_response);
+            return { continue: true };
+          }],
+        },
+      ],
+    };
     const model = opts.model ?? resolveClaudeCliModel(managed.session.model) ?? defaultClaudeModel();
     return { ...opts, model };
   };
@@ -63530,6 +63890,78 @@ export function createAgentChatService(args: {
   };
 
   /**
+   * Mirrors a prompt Copilot schedules (`/after`, `/every`, or the model's
+   * `manage_schedule`; `session.schedule_created`) into DAEX's durable
+   * scheduler, as Claude's crons and Droid's loops are. DAEX state wins: the
+   * row is DAEX's, DAEX delivers it (also after the Copilot worker restarts),
+   * and Copilot's own copy is stopped so the prompt never runs twice. A
+   * self-paced schedule, or an interval no cron can say, stays Copilot's; its
+   * runs show as turns DAEX follows (`followCopilotOwnTurn`).
+   */
+  const mirrorCopilotScheduleEvent = (managed: ManagedChatSession, runtime: CopilotRuntime, event: Record<string, unknown>): void => {
+    if (event.type !== "session.schedule_created" && event.type !== "session.schedule_cancelled") return;
+    const data = asRecord(event.data) ?? {};
+    const copilotId = typeof data.id === "number" && Number.isFinite(data.id) ? data.id : null;
+    if (copilotId == null) return;
+    const scheduleId = `copilot-schedule:${managed.session.id}:${runtime.sdkSessionId}:${copilotId}`;
+    const mirrored = (runtime.mirroredScheduleIds ??= new Set());
+    if (event.type === "session.schedule_cancelled") {
+      // DAEX's own stop of Copilot's copy, not the person cancelling it.
+      if (mirrored.delete(copilotId)) return;
+      runScheduledWorkMutation("copilot_schedule_mirror", (async () => {
+        await scheduledWorkReady;
+        const stored = scheduledWorkScheduler?.list(managed.session.id).find((schedule) => schedule.id === scheduleId);
+        if (stored && stored.status !== "done" && stored.status !== "cancelled") await scheduledWorkScheduler!.cancel(stored.id);
+      })());
+      return;
+    }
+    const prompt = compactString(data.prompt);
+    if (!prompt || data.selfPaced === true) return;
+    const recurring = data.recurring === true;
+    const intervalMs = typeof data.intervalMs === "number" && Number.isFinite(data.intervalMs) && data.intervalMs > 0 ? data.intervalMs : null;
+    const minutes = intervalMs != null && intervalMs % 60_000 === 0 ? intervalMs / 60_000 : null;
+    const intervalCron = minutes == null ? null
+      : minutes < 60 && 60 % minutes === 0 ? `*/${minutes} * * * *`
+        : minutes % 60 === 0 && 24 % (minutes / 60) === 0 ? `0 */${minutes / 60} * * *`
+          : null;
+    const cron = recurring ? compactString(data.cron) ?? intervalCron : null;
+    if (recurring && !cron) return;
+    const timeZone = compactString(data.tz);
+    const createdAt = Date.now();
+    const fireAt = recurring
+      ? nextChatScheduledCronFireAt(cron!, createdAt, timeZone ?? undefined)
+      : typeof data.at === "number" && Number.isFinite(data.at) ? data.at : intervalMs != null ? createdAt + intervalMs : null;
+    if (fireAt == null) return;
+    runScheduledWorkMutation("copilot_schedule_mirror", (async () => {
+      await scheduledWorkReady;
+      if (!scheduledWorkScheduler) return;
+      await scheduledWorkScheduler.upsert({
+        id: scheduleId,
+        sessionId: managed.session.id,
+        kind: recurring ? "cron" : "wakeup",
+        prompt,
+        ...(recurring ? { cron: cron!, ...(timeZone ? { timeZone } : {}), expiresAt: createdAt + claudeRecurringCronTtlMs } : {}),
+        fireAt,
+        createdAt,
+        status: "scheduled",
+        pausedFlag: false,
+        lateFlag: false,
+        durable: true,
+        providerSessionId: runtime.sdkSessionId,
+        providerScheduleId: String(copilotId),
+      });
+      mirrored.add(copilotId);
+      await runtime.sdk.request("schedule_stop", { chatId: managed.session.id, id: copilotId }).catch((error: unknown) => {
+        mirrored.delete(copilotId);
+        logger.warn("agent_chat.copilot_schedule_stop_failed", {
+          sessionId: managed.session.id,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      });
+    })());
+  };
+
+  /**
    * Mirrors a successful Droid loop tool call into DAEX's durable scheduler,
    * as `handleClaudeScheduledWorkPostToolUse` does for Claude's crons. DAEX
    * state wins: the row is DAEX's own UTC cron and DAEX delivers it; Droid's
@@ -63783,6 +64215,8 @@ export function createAgentChatService(args: {
       if (meta?.runtime === "cloud" && meta.runId) {
         runtime.cloudRuns.delete(meta.runId);
         if (runtime.activeCloudRunId === meta.runId) runtime.activeCloudRunId = null;
+        // A Cursor Cloud run reports no goal: a goal asked for stays "sent".
+        managed.goalPromptPending = null;
         persistChatState(managed);
         return;
       }
@@ -63793,6 +64227,7 @@ export function createAgentChatService(args: {
         });
         runtime.sdkControlBuffer = null;
       }
+      if (meta?.goal !== undefined && managed.runtime === runtime) applyCursorSdkGoal(managed, meta.goal);
       persistChatState(managed);
     };
     runtime.sdk.bridge.onRunStatus = (event, meta) => {
@@ -63878,6 +64313,16 @@ export function createAgentChatService(args: {
           requestId: staleTokenFailure.requestId ?? null,
         });
         return;
+      }
+      // A rate limit's reset, recorded before its error event arms the
+      // auto-continue (`usageLimitResetAtMs`).
+      const errorDetail = asRecord(asRecord(event)?.adeErrorDetail);
+      if (errorDetail) {
+        const resetAtMs = cursorSdkRateLimitResetAtMs({
+          retryAfterMs: typeof errorDetail.retryAfterMs === "number" ? errorDetail.retryAfterMs : undefined,
+          rateLimitReset: typeof errorDetail.rateLimitReset === "number" ? errorDetail.rateLimitReset : undefined,
+        });
+        if (resetAtMs != null) runtime.usageLimitResetAt = new Date(resetAtMs).toISOString();
       }
       const events = mapCursorSdkMessageToChatEvents(event, {
         turnId,
@@ -64602,7 +65047,8 @@ export function createAgentChatService(args: {
 
   /**
    * Fold one message into a running ACP turn, for an agent that takes one
-   * (`dialect.midTurnMessage`: Devin's mid-turn prompts, Grok's interject).
+   * (`dialect.midTurnMessage`: Devin's mid-turn prompts, Grok's interject,
+   * Qwen's drain at its next tool boundary).
    * Same outcomes as `tryCursorInlineSteer`: `declined` emitted nothing;
    * `refused` leaves the row `accepted` for the caller to move on.
    *
@@ -64634,7 +65080,7 @@ export function createAgentChatService(args: {
     emitSteerUserRow(managed, row, "accepted", turnId);
     persistChatState(managed);
     const imagePrompt = runtime.dialect.imagePrompts.declared ? runtime.dialect.imagePrompts.behavior : null;
-    const blocks = midTurn?.style === "prompt"
+    const blocks = midTurn?.style === "prompt" || midTurn?.style === "drain"
       ? await buildAcpPromptBlocks({
         promptText: prepared.promptText,
         attachments: prepared.resolvedAttachments,
@@ -67367,6 +67813,66 @@ export function createAgentChatService(args: {
     return joinRuntimeStart(copilotRuntimeStarts, managed, () => startCopilotRuntime(managed));
   };
 
+  /** A root, recorded `user.message`: the prompt of a turn, whoever sent it. */
+  const isCopilotTurnPrompt = (event: Record<string, unknown>): boolean =>
+    event.type === "user.message"
+    && !(typeof event.agentId === "string" && event.agentId)
+    && event.ephemeral !== true
+    && event.checkpoint !== true;
+
+  /**
+   * A turn Copilot starts on its own, with no prompt from DAEX: the queue a
+   * Stop kept (`interruptMainTurn({ flushQueued: true })`), or a prompt its
+   * own scheduler sends (`/after`, `/every`). DAEX opens a turn for it, so the
+   * chat shows it working and its events land in a turn, and closes it on
+   * Copilot's `session.idle`.
+   */
+  const followCopilotOwnTurn = (managed: ManagedChatSession, runtime: CopilotRuntime): void => {
+    const turnId = randomUUID();
+    runtime.interrupted = false;
+    runtime.busy = true;
+    runtime.activeTurnId = turnId;
+    const previous = runtime.eventMapperState;
+    runtime.eventMapperState = createCopilotSdkEventMapperState();
+    runtime.eventMapperState.requestedModel = runtime.modelId;
+    runtime.eventMapperState.askedAuto = runtime.modelId === "auto";
+    if (previous.requestedModel === runtime.modelId) runtime.eventMapperState.mismatchModels = previous.mismatchModels;
+    runtime.eventMapperState.failedMcpServers = previous.failedMcpServers;
+    setSessionActive(managed);
+    emitChatEvent(managed, { type: "status", turnStatus: "started", turnId });
+    emitChatEvent(managed, { type: "activity", ...initialTurnActivity(managed.session), turnId });
+    captureTurnBeforeSha(managed);
+    logger.info("agent_chat.copilot_own_turn_followed", { sessionId: managed.session.id, turnId });
+    runtime.turnSettled = (aborted) => {
+      runtime.turnSettled = undefined;
+      runtime.interrupted = runtime.interrupted || aborted;
+      // After the idle event itself is mapped into this turn.
+      queueMicrotask(() => {
+        if (runtime.activeTurnId !== turnId) return;
+        runtime.busy = false;
+        runtime.activeTurnId = null;
+        markSessionIdleWithFreshCache(managed);
+        const held = runtime.eventMapperState.heldRateLimitError;
+        runtime.eventMapperState.heldRateLimitError = null;
+        runtime.eventMapperState.fusionUsage = null;
+        runtime.eventMapperState.autoSwitchPending = null;
+        if (held && !runtime.interrupted && !runtime.eventMapperState.turnError) {
+          runtime.eventMapperState.turnError = held.message;
+          emitChatEvent(managed, held);
+        }
+        const endStatus = runtime.interrupted ? "interrupted" : runtime.eventMapperState.turnError ? "failed" : "completed";
+        emitChatEvent(managed, { type: "status", turnStatus: endStatus, turnId });
+        emitChatEvent(managed, {
+          type: "done", status: endStatus, turnId,
+          model: managed.session.model, modelId: managed.session.modelId ?? undefined,
+          usage: copilotSdkDoneUsage(runtime.eventMapperState),
+          servedModel: runtime.eventMapperState.servedModel ?? undefined,
+        });
+        persistChatState(managed);
+      });
+    };
+  };
+
   const startCopilotRuntime = async (managed: ManagedChatSession): Promise<CopilotRuntime> => {
     if (managed.runtime) teardownRuntime(managed, managed.runtime.kind === "copilot" ? "restart" : "handle_close");
     const copilotDownload = chatPinnedToolDownload(managed, "copilot", "the Copilot runtime");
@@ -67413,6 +67919,11 @@ export function createAgentChatService(args: {
         permissionMode: managed.session.copilotPermissionMode ?? "ask",
         backgroundCompactionThreshold: copilotCompactionThreshold(managed),
         mcpServers: copilotMcpServers,
+        // The caller asked to withhold the person's own MCP servers: the
+        // worker turns off every server Copilot would load by itself.
+        ...(managed.session.strictMcpConfig === true ? { strictMcp: true } : {}),
+        // This machine's choice (Settings › Providers › Copilot), read at open.
+        imageGeneration: readProviderMachineSettings().copilotImageGeneration,
         skillDirectories: isPersonalSession(managed.session) ? [] : adePromptAgentSkillRoots({ cwd: managed.laneWorktreePath }),
         // The system message is Copilot's persistent instruction channel, so
         // the session lineage rides here too and no turn repeats the guidance.
@@ -67484,12 +67995,28 @@ export function createAgentChatService(args: {
         shellAuthPrompts: new Map(),
         activeTurnId: null,
         busy: false, interrupted: false, eventMapperState, pendingSteers: [],
+        queuedMessageIdBySteerId: new Map(),
         slashCommands: null,
       };
       acquired.pooled.bridge.onEvent = (chatId, event) => {
         const target = managedSessions.get(chatId);
         const current = target?.runtime;
         if (!target || current?.kind !== "copilot") return;
+        // A prompt Copilot schedules (`/after`, `/every`) moves to DAEX's scheduler.
+        if (event && typeof event === "object") mirrorCopilotScheduleEvent(target, current, event as Record<string, unknown>);
+        // Copilot started a turn of its own (its kept queue, its scheduler):
+        // DAEX follows it, and this prompt is the turn's first event.
+        if (!current.activeTurnId && !current.busy && event && typeof event === "object" && isCopilotTurnPrompt(event as Record<string, unknown>)) {
+          followCopilotOwnTurn(target, current);
+          // A prompt DAEX did not queue (Copilot's scheduler) gets its own row;
+          // a queued one's row reads delivered below.
+          const prompt = (event as { data?: { content?: unknown; messageId?: unknown } }).data;
+          const ours = typeof prompt?.messageId === "string"
+            && [...current.queuedMessageIdBySteerId.values()].some((queued) => queued.messageId === prompt.messageId);
+          if (!ours && typeof prompt?.content === "string" && prompt.content.trim()) {
+            emitChatEvent(target, { type: "user_message", text: prompt.content.trim(), turnId: current.activeTurnId ?? undefined });
+          }
+        }
         if (!current.activeTurnId) {
           // MCP servers start with the session, often before any turn: a
           // failed one is still worth a notice, outside any turn.
@@ -67513,6 +68040,10 @@ export function createAgentChatService(args: {
         // Autopilot continuation, a hidden injection (`source` set), ephemeral,
         // or a journal checkpoint's replayed copy (`checkpoint`, runtime 1.0.112).
         const userMessageData = eventRecord.type === "user.message" ? eventData : null;
+        // A message DAEX queued on Copilot's queue reached a turn.
+        if (userMessageData && typeof userMessageData.messageId === "string" && current.queuedMessageIdBySteerId.size) {
+          settleCopilotQueuedMessage(target, current, userMessageData.messageId);
+        }
         if (
           userMessageData && current.pendingRewindMessageId && typeof eventRecord.id === "string"
           && eventRecord.ephemeral !== true && eventRecord.checkpoint !== true
@@ -68578,6 +69109,10 @@ export function createAgentChatService(args: {
       }
       persistDeliveredLaneDirectiveKey(managed, args.laneDirectiveKey);
       if (droidLaneGuidance) markLaneGuidanceDelivered(managed, runtime.sdkSessionId, droidLaneGuidance);
+      // Droid's id for this turn's prompt, the point a rewind restores to.
+      if (result.promptMessageId) {
+        managed.rewindPointIds = { ...rewindPointIdsOf(managed), [turnId]: result.promptMessageId };
+      }
 
       const descriptor = resolveSessionModelDescriptor(managed.session);
       const doneEvent = mapDroidSdkRunResultToDoneEvent(result, {
@@ -68688,6 +69223,66 @@ export function createAgentChatService(args: {
       }
     }
   };
+
+  /**
+   * A compaction or a rewind moved the conversation to a new Droid session
+   * (droid-sdk 0.11 returns a new session and retires the old one). The chat
+   * follows it: the runtime, the pooled worker's record and the persisted
+   * pointer all name the new id, so the next turn, a restart and a resume
+   * all open it. Rewind points recorded on the old session do not carry over.
+   */
+  const adoptDroidReplacementSession = (
+    managed: ManagedChatSession,
+    runtime: DroidRuntime,
+    newSessionId: string,
+  ): void => {
+    const next = newSessionId.trim();
+    if (!next) throw new Error("Droid returned no session to continue on.");
+    runtime.sdkSessionId = next;
+    runtime.sdk.sdkSessionId = next;
+    managed.seededDroidSdkSessionId = next;
+    managed.rewindPointIds = {};
+    persistChatState(managed);
+  };
+
+  /** `/compact` on a Droid chat: droid-sdk 0.11 `compact()`, then the new session. */
+  const compactDroidSession = async (
+    managed: ManagedChatSession,
+    customInstructions: string | undefined,
+    hooks: { onDispatched?: () => void; onBackendDispatched?: () => void },
+  ): Promise<void> => {
+    const runtime = await ensureDroidRuntime(managed);
+    if (runtime.busy) throw turnInFlightError(COMPACT_BLOCKED_TURN_ACTIVE);
+    const compactionId = randomUUID();
+    const startedAt = Date.now();
+    runtime.busy = true;
+    hooks.onDispatched?.();
+    emitChatEvent(managed, {
+      type: "context_compact", trigger: "manual", state: "started", provider: "droid", detection: "provider", compactionId,
+    });
+    try {
+      const replaced = await runtime.sdk.request<DroidSdkSessionReplaced>("compact", {
+        ...(customInstructions?.trim() ? { customInstructions: customInstructions.trim() } : {}),
+      });
+      adoptDroidReplacementSession(managed, runtime, replaced?.newSessionId ?? "");
+      hooks.onBackendDispatched?.();
+      emitChatEvent(managed, {
+        type: "context_compact", trigger: "manual", state: "completed", provider: "droid", detection: "provider", compactionId,
+        durationMs: Date.now() - startedAt,
+      });
+    } catch (error) {
+      emitChatEvent(managed, {
+        type: "context_compact", trigger: "manual", state: "failed", provider: "droid", detection: "provider", compactionId,
+        failDetail: error instanceof Error ? error.message : String(error),
+      });
+      throw error;
+    } finally {
+      if (managed.runtime === runtime) runtime.busy = false;
+    }
+  };
+
+  const rewindPointIdsOf = (managed: ManagedChatSession): Record<string, string> =>
+    managed.rewindPointIds ?? readPersistedState(managed.session.id)?.rewindPointIds ?? {};
 
   const executePreparedSendMessage = async (prepared: PreparedSendMessage): Promise<void> => withDirectiveDispatch(
     prepared.managed,
@@ -68941,6 +69536,13 @@ export function createAgentChatService(args: {
     }
 
     if (managed.session.provider === "droid") {
+      // `/compact [instructions]`: Droid's own compaction (droid-sdk 0.11),
+      // which moves the chat to the session it returns.
+      const droidCompact = submittedText.match(/^\/compact(?:\s+([\s\S]*))?$/i);
+      if (droidCompact) {
+        await compactDroidSession(managed, droidCompact[1], { onDispatched, onBackendDispatched });
+        return;
+      }
       const chatConfig = resolveChatConfig();
       managed.session.opencodePermissionMode = resolveSessionOpenCodePermissionMode(
         managed.session,
@@ -70890,6 +71492,25 @@ export function createAgentChatService(args: {
       }
       if (managed.runtime?.kind === "pi" && (managed.runtime.busy || managed.session.status === "active")) {
         const runtime = managed.runtime;
+        // Interrupt & continue: abort the running turn, wait for it to settle,
+        // then send the message as the next turn on the same Pi session. The
+        // abort drops Pi's own staged steers, as Stop does.
+        if (dispatchMode === "interrupt") {
+          await interruptAndContinueTurn(managed, {
+            sessionId,
+            text: trimmed,
+            ...(displayText != null && displayText !== trimmed ? { displayText } : {}),
+            attachments,
+            contextAttachments,
+            metadata,
+            reasoningEffort,
+            executionMode,
+            interactionMode,
+            mentionsAlreadyExpanded: true,
+            pastedPromptAlreadyMaterialized: true,
+          });
+          return { steerId, queued: false };
+        }
         // Pi always steers here (its SDK's `steer`), so an inline pick is inline.
         const midTask = midTaskSend(dispatchMode === "inline");
         const preparedSteer = prepareSendMessage({
@@ -71243,6 +71864,25 @@ export function createAgentChatService(args: {
 
     if (managed.session.provider === "copilot" && managed.runtime?.kind === "copilot" && managed.runtime.busy) {
       const runtime = managed.runtime;
+      // Interrupt & continue: abort the running turn, wait for it to settle,
+      // then send the message as the next turn on the same Copilot session.
+      // The abort clears Copilot's own queue, as Stop's default does.
+      if (dispatchMode === "interrupt") {
+        await interruptAndContinueTurn(managed, {
+          sessionId,
+          text: trimmed,
+          ...(displayText != null && displayText !== trimmed ? { displayText } : {}),
+          attachments,
+          contextAttachments,
+          metadata,
+          reasoningEffort,
+          executionMode,
+          interactionMode,
+          mentionsAlreadyExpanded: true,
+          pastedPromptAlreadyMaterialized: true,
+        });
+        return { steerId, queued: false };
+      }
       // A Copilot command typed during a turn runs now when Copilot allows it
       // (`/context`, `/usage`); otherwise it would reach the model as prose.
       const steerCommand = attachments.length ? null : parseCopilotSlashCommand(trimmed);
@@ -71311,7 +71951,12 @@ export function createAgentChatService(args: {
         const contextPrompt = buildChatContextAttachmentPrompt(preparedSteer.contextAttachments);
         const promptText = [contextPrompt, preparedSteer.submittedText, notes.join("\n")].filter(Boolean).join("\n\n");
         assertUsageLimitReleased(managed, options?.releasingHeldSteer);
-        await runtime.sdk.send(sessionId, promptText, sdkAttachments, deliveryMode === "inline" ? "immediate" : "enqueue");
+        const sent = await runtime.sdk.send(sessionId, promptText, sdkAttachments, deliveryMode === "inline" ? "immediate" : "enqueue");
+        // A queued message waits on Copilot's queue; its id finds it there.
+        const sentMessageId = (sent as { result?: unknown } | null)?.result;
+        if (deliveryMode === "queue" && typeof sentMessageId === "string" && sentMessageId) {
+          runtime.queuedMessageIdBySteerId.set(steerId, { messageId: sentMessageId, row });
+        }
         if (midTask.wrapped) grantCtoMidTaskReply(managed);
         preparedSteer.onDispatched?.();
         options?.onAcceptedDispatch?.();
@@ -71327,6 +71972,25 @@ export function createAgentChatService(args: {
     if (managed.session.provider === "droid") {
       if (managed.runtime?.kind === "droid" && managed.runtime.busy) {
         const rt = managed.runtime;
+        // Interrupt & continue: `interruptSession`, wait for the turn to
+        // settle, then send the message as the next turn on the same Droid
+        // session (`replaceRunningTurn`).
+        if (dispatchMode === "interrupt") {
+          await interruptAndContinueTurn(managed, {
+            sessionId,
+            text: trimmed,
+            ...(displayText != null && displayText !== trimmed ? { displayText } : {}),
+            attachments,
+            contextAttachments,
+            metadata,
+            reasoningEffort,
+            executionMode,
+            interactionMode,
+            mentionsAlreadyExpanded: true,
+            pastedPromptAlreadyMaterialized: true,
+          });
+          return { steerId, queued: false };
+        }
         const preparedSteer = prepareSendMessage({
           sessionId,
           text: trimmed,
@@ -71339,6 +72003,38 @@ export function createAgentChatService(args: {
         });
         if (!preparedSteer) {
           return { steerId, queued: false };
+        }
+        // Send during turn: Droid's daemon folds a message added while it
+        // streams into the running loop (`addUserMessage`, droid-sdk 0.11).
+        // Text only, like the queue below. A refusal or a turn that just ended
+        // stages the message for after the turn instead.
+        if (dispatchMode === "inline") {
+          const droidSteer = {
+            steerId,
+            text: preparedSteer.visibleText,
+            attachments: [],
+            contextAttachments: preparedSteer.contextAttachments,
+            ...(preparedSteer.metadata ? { metadata: preparedSteer.metadata } : {}),
+          };
+          emitSteerUserRow(managed, droidSteer, "accepted", rt.activeTurnId ?? undefined);
+          let delivered = false;
+          try {
+            delivered = (await rt.sdk.request<{ delivered?: boolean }>("steer", { text: preparedSteer.submittedText }))?.delivered === true;
+          } catch (error) {
+            logger.warn("agent_chat.droid_inline_steer_failed", {
+              sessionId,
+              error: error instanceof Error ? error.message : String(error),
+            });
+          }
+          if (delivered) {
+            preparedSteer.onDispatched?.();
+            options?.onAcceptedDispatch?.();
+            emitSteerUserRow(managed, droidSteer, "inline", rt.activeTurnId ?? undefined);
+            persistChatState(managed);
+            return { steerId, queued: false };
+          }
+          // The row moves on to "queued" below, under the same steer id.
+          takeAcceptedSteerRow(managed, steerId);
         }
         if (pendingSteerCount(managed, rt) >= MAX_PENDING_STEERS) {
           logger.warn("agent_chat.steer_queue_full", { sessionId, queueSize: rt.pendingSteers.length });
@@ -71430,6 +72126,26 @@ export function createAgentChatService(args: {
       } catch (error) {
         settleAfterDeadDrop();
         throw error;
+      }
+
+      // Interrupt & continue: `turn/interrupt`, wait for the turn to settle,
+      // then the message as the next turn on the same thread. Like Stop's
+      // default, it clears Codex's queue.
+      if (dispatchMode === "interrupt" && managed.session.threadId && runtime.activeTurnId) {
+        await interruptAndContinueTurn(managed, {
+          sessionId,
+          text: trimmed,
+          ...(displayText != null && displayText !== trimmed ? { displayText } : {}),
+          attachments,
+          contextAttachments,
+          metadata,
+          reasoningEffort,
+          executionMode,
+          interactionMode,
+          mentionsAlreadyExpanded: true,
+          pastedPromptAlreadyMaterialized: true,
+        });
+        return { steerId, queued: false };
       }
 
       // `turn/steer` into the live turn: only with a thread, a running turn, and
@@ -72438,6 +73154,17 @@ export function createAgentChatService(args: {
       // No submission means no queue holds the message — clear the chip rather
       // than leaving a control that does nothing every time it is pressed.
       runtime.queuedSubmissionBySteerId.delete(steerId);
+    } else if (runtime?.kind === "copilot" && runtime.queuedMessageIdBySteerId.has(steerId)) {
+      // The message waits on Copilot's own queue; only a removal there takes it back.
+      let dropped: CopilotSdkQueueResult | null;
+      try {
+        dropped = await changeCopilotQueuedSteer(managed, runtime, steerId, { op: "remove" });
+      } catch (error) {
+        throw new Error(`Copilot would not drop the queued message: ${error instanceof Error ? error.message : String(error)}`);
+      }
+      if (dropped?.queued && !dropped.done) throw new Error("Copilot would not drop the queued message.");
+      if (!dropped?.queued && requireQueued) throw steerNoLongerQueued(managed, steerId);
+      removed = dropped?.done === true;
     } else if (!runtime) {
       const persistedSteers = readPersistedState(managed.session.id)?.pendingSteers ?? [];
       removed = persistedSteers.some((steer) => steer.steerId === steerId);
@@ -72554,6 +73281,25 @@ export function createAgentChatService(args: {
       persistChatState(managed);
       return;
     }
+    if (runtime?.kind === "copilot" && runtime.queuedMessageIdBySteerId.has(steerId)) {
+      // The message waits on Copilot's own queue: the edit is made there.
+      if (!trimmed.length) {
+        await cancelSteer({ sessionId, steerId, requireQueued: true });
+        return;
+      }
+      const edited = await changeCopilotQueuedSteer(managed, runtime, steerId, { op: "update", text: trimmed });
+      if (!edited?.queued) throw steerNoLongerQueued(managed, steerId);
+      if (!edited.done) throw new Error("Copilot would not change the queued message.");
+      emitChatEvent(managed, {
+        type: "user_message",
+        text: trimmed,
+        steerId,
+        turnId: runtime.activeTurnId ?? undefined,
+        deliveryState: "queued",
+      });
+      persistChatState(managed);
+      return;
+    }
     // A torn-down session's steer may still be saved for the next runtime, so
     // this refusal leaves its chip alone.
     if (!runtime) throw new Error(STEER_NO_LONGER_QUEUED_MESSAGE);
@@ -72623,6 +73369,87 @@ export function createAgentChatService(args: {
     return nextIds.map((id) => byId.get(id)!);
   };
 
+  /**
+   * A change to one message waiting on a Copilot chat's own queue, found by
+   * the message id `send` returned. Null when DAEX has no queued message for
+   * the steer there; `queued: false` when Copilot already took it off.
+   */
+  type CopilotQueueChange =
+    | { op: "move"; toPosition: number }
+    | { op: "remove" }
+    | { op: "sendNow" }
+    | { op: "update"; text: string };
+  const changeCopilotQueuedSteer = async (
+    managed: ManagedChatSession,
+    runtime: CopilotRuntime,
+    steerId: string,
+    change: CopilotQueueChange,
+  ): Promise<CopilotSdkQueueResult | null> => {
+    const messageId = runtime.queuedMessageIdBySteerId.get(steerId)?.messageId;
+    if (!messageId) return null;
+    const request = { chatId: managed.session.id, messageId, ...change } as CopilotSdkQueueRequest;
+    const result = await runtime.sdk.request<CopilotSdkQueueResult>("queue", request);
+    if (!result.queued || (change.op === "remove" && result.done)) runtime.queuedMessageIdBySteerId.delete(steerId);
+    return result;
+  };
+
+  /** Copilot's queue order as DAEX's steer ids (messages DAEX did not queue are left out). */
+  const copilotQueueSteerOrder = (runtime: CopilotRuntime, order: readonly string[]): string[] => {
+    const steerByMessage = new Map([...runtime.queuedMessageIdBySteerId].map(([steer, queued]) => [queued.messageId, steer] as const));
+    return order.flatMap((messageId) => {
+      const steerId = steerByMessage.get(messageId);
+      return steerId ? [steerId] : [];
+    });
+  };
+
+  /**
+   * Copilot took a queued message off its queue and into a turn (its
+   * `user.message` carries the id `send` returned): the row reads delivered.
+   */
+  const settleCopilotQueuedMessage = (managed: ManagedChatSession, runtime: CopilotRuntime, messageId: string): void => {
+    for (const [steerId, queued] of runtime.queuedMessageIdBySteerId) {
+      if (queued.messageId !== messageId) continue;
+      runtime.queuedMessageIdBySteerId.delete(steerId);
+      if (claimSteerSettlement(managed, steerId)) emitSteerUserRow(managed, queued.row, "inline", runtime.activeTurnId ?? undefined);
+      persistChatState(managed);
+      return;
+    }
+  };
+
+  /**
+   * Codex keeps follow-ups on the app-server's durable queue, so a move is
+   * `thread/queue/reorder` with every queued submission in its new order.
+   * DAEX's rows (`clientUserMessageId` is the steer id) move among themselves;
+   * a submission DAEX has no row for keeps its place.
+   */
+  const moveCodexQueuedSteer = async (managed: ManagedChatSession, steerId: string, toIndex: number): Promise<void> => {
+    // No thread yet means nothing is queued on the app-server.
+    if (!managed.session.threadId) throw steerNoLongerQueued(managed, steerId);
+    const runtime = managed.runtime?.kind === "codex" ? managed.runtime : await ensureCodexSessionRuntime(managed);
+    const threadId = managed.session.threadId;
+    if (!threadId || !codexServerSupportsThreadQueue(runtime.serverVersion)) {
+      throw new Error("This Codex app-server can't change the order of its queue.");
+    }
+    const steerIdBySubmission = new Map([...runtime.queuedSubmissionBySteerId].map(([steer, submission]) => [submission, steer] as const));
+    const rows = (await listCodexQueueSubmissions(runtime, threadId)).flatMap((submission) => {
+      const id = String(submission.id ?? "").trim();
+      if (!id) return [];
+      return [{ id, steerId: steerIdBySubmission.get(id) ?? (String(submission.clientUserMessageId ?? "").trim() || null) }];
+    });
+    const nextSteerIds = moveSteerId(rows.flatMap((row) => (row.steerId ? [row.steerId] : [])), steerId, toIndex);
+    if (!nextSteerIds) throw steerNoLongerQueued(managed, steerId);
+    const submissionBySteer = new Map(rows.flatMap((row) => (row.steerId ? [[row.steerId, row.id] as const] : [])));
+    let nextOwn = 0;
+    const queuedSubmissionIds = rows.map((row) => (row.steerId ? submissionBySteer.get(nextSteerIds[nextOwn++]!)! : row.id));
+    await runtime.request("thread/queue/reorder", { threadId, queuedSubmissionIds });
+    emitChatEvent(managed, {
+      type: "queue_reordered",
+      steerIds: nextSteerIds,
+      turnId: runtime.activeTurnId ?? undefined,
+    });
+    persistChatState(managed);
+  };
+
   const moveSteer = async ({ sessionId, steerId, toIndex }: AgentChatMoveSteerArgs): Promise<void> => {
     const managed = ensureManagedSession(sessionId);
     const held = managed.usageLimitHeldSteers;
@@ -72637,6 +73464,23 @@ export function createAgentChatService(args: {
     }
     if (!queuedSteersCanReorder(managed.session.provider)) {
       throw new Error("This provider keeps its own queue, so its order can't be changed.");
+    }
+    if (managed.session.provider === "codex") {
+      await moveCodexQueuedSteer(managed, steerId, toIndex);
+      return;
+    }
+    if (managed.runtime?.kind === "copilot" && managed.runtime.queuedMessageIdBySteerId.has(steerId)) {
+      // DAEX's queued rows are Copilot's queue, in the same order.
+      const copilot = managed.runtime;
+      const moved = await changeCopilotQueuedSteer(managed, copilot, steerId, { op: "move", toPosition: Number.isFinite(toIndex) ? Math.max(0, Math.trunc(toIndex)) : 0 });
+      if (!moved?.queued) throw steerNoLongerQueued(managed, steerId);
+      emitChatEvent(managed, {
+        type: "queue_reordered",
+        steerIds: copilotQueueSteerOrder(copilot, moved.order),
+        turnId: copilot.activeTurnId ?? undefined,
+      });
+      persistChatState(managed);
+      return;
     }
     const runtime = managed.runtime;
     if (!runtime) {
@@ -73026,6 +73870,35 @@ export function createAgentChatService(args: {
       } finally {
         runtime.dispatchingSteerIds.delete(steerId);
       }
+      return { dispatchedAt: Date.now() };
+    }
+    // Copilot: the row waits on Copilot's own queue. "Send now" moves it into
+    // the live turn's steering lane (`queue.sendNow`); "interrupt" takes it
+    // off the queue and runs it as the redirect a new message takes.
+    if (runtime.kind === "copilot" && runtime.queuedMessageIdBySteerId.has(steerId)) {
+      const queued = runtime.queuedMessageIdBySteerId.get(steerId)!;
+      if (mode === "inline") {
+        const sent = await changeCopilotQueuedSteer(managed, runtime, steerId, { op: "sendNow" });
+        if (!sent?.queued) return { dispatchedAt: null };
+        if (!sent.done) throw new Error("Copilot has no running turn to send this message into.");
+        emitSteerUserRow(managed, queued.row, "accepted", runtime.activeTurnId ?? undefined);
+        persistChatState(managed);
+        return { dispatchedAt: Date.now() };
+      }
+      const removed = await changeCopilotQueuedSteer(managed, runtime, steerId, { op: "remove" });
+      if (!removed?.queued) return { dispatchedAt: null };
+      if (!removed.done) throw new Error("Copilot would not take the queued message back to send it now.");
+      claimSteerSettlement(managed, steerId);
+      await interruptAndContinueTurn(managed, {
+        sessionId,
+        text: queued.row.text,
+        ...(queued.row.displayText != null && queued.row.displayText !== queued.row.text ? { displayText: queued.row.displayText } : {}),
+        attachments: queued.row.attachments,
+        contextAttachments: queued.row.contextAttachments,
+        ...(queued.row.metadata ? { metadata: queued.row.metadata } : {}),
+        mentionsAlreadyExpanded: true,
+        pastedPromptAlreadyMaterialized: true,
+      });
       return { dispatchedAt: Date.now() };
     }
     if (runtime.kind !== "claude") {
@@ -73532,9 +74405,21 @@ export function createAgentChatService(args: {
       if (stopModeClearsQueue(mode)) {
         cancelQueuedSteers(managed, rt, "interrupted");
         cancelReleasedHeldSteers(managed, rt.activeTurnId);
+        // The abort clears Copilot's own queue too, so its rows are cancelled.
+        for (const [steerId, queued] of [...rt.queuedMessageIdBySteerId]) {
+          finalizeCancelledSteer(managed, steerId, rt.activeTurnId, { tombstonePersistedSteer: false, removedSteer: queued.row });
+        }
+        rt.queuedMessageIdBySteerId.clear();
       }
       cancelPendingInputsFrom(managed, "ade");
-      await rt.sdk.abort(managed.session.id).catch(() => undefined);
+      // A Stop that keeps the queue interrupts only the main turn
+      // (`interruptMainTurn({ flushQueued: true })`); Copilot then runs its
+      // queue as a turn DAEX follows (`followCopilotOwnTurn`). The background
+      // modes also cancel Copilot's background agents.
+      await rt.sdk.abort(managed.session.id, {
+        stopBackground: stopModeStopsBackground(mode),
+        keepQueue: !stopModeClearsQueue(mode),
+      }).catch(() => undefined);
       persistChatState(managed);
       return result;
     }
@@ -73721,6 +74606,16 @@ export function createAgentChatService(args: {
         await rt.sdk.cancel();
       } catch {
         // ignore
+      }
+      // The background processes Droid reported (droid-sdk 0.11
+      // `killBackgroundProcess`), on the Stop choices that end them.
+      if (stopModeStopsBackground(mode)) {
+        await rt.sdk.request("kill_background").catch((error: unknown) => {
+          logger.warn("agent_chat.droid_stop_background_failed", {
+            sessionId: managed.session.id,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        });
       }
       settleDroidPermissionWaiters(
         managed,
@@ -81132,8 +82027,16 @@ export function createAgentChatService(args: {
       [laneId],
     ) ?? null,
     rememberCli: (input) => deletedChats.rememberCli(input),
-    // Without terminals here there is no process to stop or wait on.
-    midTurn: (sessionId) => Boolean(ptyService) && agentCliWakeDeferred(sessionId),
+    // Only a turn the CLI itself reports running (Claude's hooks, Copilot's,
+    // OSC 7501) holds an archive's stop, and its turn end stops it. A CLI with
+    // no such signal (Cursor, Pi, ...: the screen guess, which a spinner keeps
+    // "busy" and whose turn end never fires) stops at once, as does one at its
+    // prompt or waiting on the person. Without terminals there is nothing to stop.
+    midTurn: (sessionId) => {
+      const turn = ptyService?.getTrackedCliTurn?.(sessionId);
+      return Boolean(turn && isExactCliTurnSource(turn.source)
+        && (turn.phase === "working" || turn.backgroundAgentCount > 0));
+    },
     loadProviderDetail: (detailArgs, options) => loadExternalSessionDetail(detailArgs, options),
     readCliTranscript: (sessionId) => readCliTranscript(sessionId),
     logger,
@@ -85021,6 +85924,8 @@ export function createAgentChatService(args: {
    * - **Cursor**: Task tool lifecycle envelopes use the returned child
    *   `agentId` when present and always retain the Task call `taskId`; we
    *   match either identity because startup failures may not return an agent.
+   * - **ACP with `subagentTranscript`** (Qwen): the dialect asks the live
+   *   session and maps the agent's own record.
    * - **Everything else (droid, lmstudio, …)**: `null`.
    *
    * Exposed via getSubagentTranscript, which byte-bounds whatever this
@@ -85063,6 +85968,58 @@ export function createAgentChatService(args: {
         ...(normalizedLimit !== undefined ? { limit: normalizedLimit } : {}),
         ...(normalizedOffset !== undefined ? { offset: normalizedOffset } : {}),
       });
+    }
+
+    // An ACP agent that serves a subagent's own transcript (`AcpDialect.subagentTranscript`,
+    // Qwen's `agent_trace`). Only a live session is asked: opening one to read would resume it.
+    if (provider && isAcpChatProvider(provider) && acpDialectFor(provider).subagentTranscript) {
+      const runtime = managed?.runtime?.kind === "acp" && !managed.closed ? managed.runtime : null;
+      const read = runtime?.dialect.subagentTranscript;
+      if (!runtime || !read) return [];
+      const request = (method: string, params: Record<string, unknown>) =>
+        runtime.session.connection.request(method, params, { timeoutMs: 10_000 });
+      for (const id of new Set([normalizedAgentId, normalizedTaskId].filter((value): value is string => Boolean(value)))) {
+        if (signal?.aborted) break;
+        let transcript: AgentChatSubagentTranscriptMessage[];
+        try {
+          transcript = await read({ sessionId: runtime.session.sessionId, subagentId: id, request, ...(signal ? { signal } : {}) });
+        } catch (error) {
+          logger.debug("agent_chat.acp_subagent_transcript_failed", {
+            sessionId: normalizedSessionId,
+            provider,
+            error: error instanceof Error ? error.message : String(error),
+          });
+          return [];
+        }
+        if (!transcript.length) continue;
+        return sliceTranscriptMessages(transcript, {
+          ...(normalizedLimit !== undefined ? { limit: normalizedLimit } : {}),
+          ...(normalizedOffset !== undefined ? { offset: normalizedOffset } : {}),
+        });
+      }
+      return [];
+    }
+
+    if (provider === "copilot") {
+      // A Copilot subagent's events share the parent session and carry its id
+      // (`agentId`); the open session's history holds them. Only a live
+      // session is read: opening one to read a transcript would resume it.
+      const runtime = managed?.runtime?.kind === "copilot" && isCopilotSdkWorkerLive(managed.runtime.sdk.process)
+        ? managed.runtime
+        : null;
+      if (!runtime) return [];
+      const ids = [...new Set([normalizedAgentId, normalizedTaskId].filter((id): id is string => Boolean(id)))];
+      for (const id of ids) {
+        if (signal?.aborted) break;
+        const events = await runtime.sdk.request<unknown[]>("subagent_events", { chatId: normalizedSessionId, agentId: id });
+        const transcript = mapCopilotSubagentEventsToTranscript(normalizedSessionId, Array.isArray(events) ? events : []);
+        if (!transcript.length) continue;
+        return sliceTranscriptMessages(transcript, {
+          ...(normalizedLimit !== undefined ? { limit: normalizedLimit } : {}),
+          ...(normalizedOffset !== undefined ? { offset: normalizedOffset } : {}),
+        });
+      }
+      return [];
     }
 
     if (provider === "opencode" && managed) {
@@ -85434,6 +86391,62 @@ export function createAgentChatService(args: {
     }
   };
 
+  /**
+   * The hooks Codex loaded, read-only (app-server `hooks/list`, 0.172), from
+   * the same live Codex chat `listCodexPlugins` reads: its thread's hooks when
+   * it has one. DAEX shows them; it does not add, trust or turn them off.
+   */
+  const listCodexHooks = async (args: AgentChatCodexPluginsArgs = {}): Promise<AgentChatCodexHook[]> => {
+    const sessionId = args.sessionId?.trim() ?? "";
+    const laneId = args.laneId?.trim() ?? "";
+    const liveCodex = [...managedSessions.values()].filter((session) =>
+      session.runtime?.kind === "codex" && isCodexRuntimeProcessAlive(session.runtime));
+    const managed = sessionId
+      ? managedSessions.get(sessionId) ?? null
+      : laneId
+        ? liveCodex.find((session) => session.session.laneId === laneId) ?? null
+        : liveCodex[0] ?? null;
+    const runtime = managed?.runtime?.kind === "codex" && isCodexRuntimeProcessAlive(managed.runtime) ? managed.runtime : null;
+    if (!managed || !runtime) return [];
+    const threadId = managed.session.threadId?.trim() || null;
+    let response: unknown;
+    try {
+      response = await runtime.request("hooks/list", threadId ? { threadId } : { cwds: [managed.laneWorktreePath] });
+    } catch (error) {
+      if (isCodexRpcMethodNotFound(error) || !isCodexRuntimeProcessAlive(runtime)) return [];
+      throw error;
+    }
+    const entries = Array.isArray(asRecord(response)?.data) ? asRecord(response)!.data as unknown[] : [];
+    const hooks: AgentChatCodexHook[] = [];
+    const seen = new Set<string>();
+    for (const entry of entries) {
+      for (const raw of Array.isArray(asRecord(entry)?.hooks) ? asRecord(entry)!.hooks as unknown[] : []) {
+        const hook = asRecord(raw);
+        const key = compactString(hook?.key);
+        if (!hook || !key || seen.has(key)) continue;
+        seen.add(key);
+        const handlerType = compactString(hook.handlerType) ?? "command";
+        const detail = handlerType === "command"
+          ? compactString(hook.command)
+          : handlerType === "mcpTool" && compactString(hook.server) && compactString(hook.tool)
+            ? `${compactString(hook.server)}/${compactString(hook.tool)}`
+            : null;
+        hooks.push({
+          key,
+          eventName: compactString(hook.eventName) ?? "unknown",
+          handlerType,
+          detail: detail ?? null,
+          matcher: compactString(hook.matcher) ?? null,
+          source: compactString(hook.source) ?? "unknown",
+          sourcePath: compactString(hook.sourcePath) ?? "",
+          enabled: hook.enabled !== false,
+          trustStatus: compactString(hook.trustStatus) ?? "unknown",
+        });
+      }
+    }
+    return hooks;
+  };
+
   const reloadClaudePlugins = async ({ sessionId }: AgentChatReloadClaudePluginsArgs): Promise<AgentChatReloadClaudePluginsResult> => {
     const managed = ensureManagedSession(sessionId);
     const runtime = ensureClaudeSessionRuntime(managed);
@@ -85724,6 +86737,87 @@ export function createAgentChatService(args: {
     runtime.canAttachResumedTurnStart = false;
   };
 
+  /**
+   * Rewind an ACP chat through its agent's own checkpoints (`AcpDialect.rewind`:
+   * Qwen's rewind snapshots, Grok's rewind points). The person's message is
+   * matched to the point of the prompt it started: by start time when the
+   * agent gives one, else by its place among the chat's turns, and only when
+   * the agent's prompts and the chat's turns are the same count.
+   */
+  const rewindAcpChat = async (
+    managed: ManagedChatSession,
+    messageId: string,
+    dryRun: boolean,
+  ): Promise<AgentChatRewindFilesResult> => {
+    const refuse = (error: string, restored: string[] = []): AgentChatRewindFilesResult => ({
+      canRewind: false, error, filesChanged: restored, insertions: 0, deletions: 0, dryRun, conversationRollback: true,
+    });
+    const runtime = await ensureAcpSessionRuntime(managed);
+    const name = runtime.dialect.displayName;
+    const rewind = runtime.dialect.rewind;
+    if (!rewind) return refuse(`${name} has no checkpoint ${BRAND.NAME} can rewind to.`);
+    if (!dryRun && runtime.busy) throw turnInFlightError(`Wait for the current ${name} turn to finish before rewinding.`);
+    const turns = readTranscriptEnvelopes(managed, { includeBuffered: true }).flatMap((envelope) => {
+      const event = envelope.event;
+      // A message that joined a running turn started no prompt of its own.
+      if (event.type !== "user_message" || !event.messageId || event.deliveryState === "inline") return [];
+      const at = Date.parse(envelope.timestamp);
+      return [{ id: event.messageId, at: Number.isFinite(at) ? at : null }];
+    });
+    const index = turns.findIndex((turn) => turn.id === messageId);
+    if (index < 0) return refuse(`Could not find that message in the ${name} chat.`);
+    const sessionId = runtime.session.sessionId;
+    const points = rewind.readPoints(
+      await runtime.session.connection.request(rewind.listMethod, rewind.listParams({ sessionId }), { timeoutMs: 15_000 }),
+    );
+    const selected = turns[index]!;
+    const nextAt = turns[index + 1]?.at ?? null;
+    // The host writes the message a moment before the prompt goes out.
+    const START_SLACK_MS = 5_000;
+    const byTime = selected.at == null ? undefined : points
+      .filter((point) => point.startedAtMs != null
+        && point.startedAtMs >= selected.at! - START_SLACK_MS
+        && (nextAt == null || point.startedAtMs < nextAt))
+      .sort((a, b) => a.startedAtMs! - b.startedAtMs!)[0];
+    const indexed = points.filter((point) => point.promptIndex != null);
+    const promptCount = indexed.reduce((max, point) => Math.max(max, point.promptIndex! + 1), 0);
+    const point = byTime ?? (promptCount === turns.length ? indexed.find((entry) => entry.promptIndex === index) : undefined);
+    if (!point) return refuse(`${name} has no checkpoint for that message.`);
+    if (dryRun) {
+      return { canRewind: true, filesChanged: [], insertions: point.insertions ?? 0, deletions: point.deletions ?? 0, dryRun, conversationRollback: true };
+    }
+    const outcome = rewind.readResult(
+      await runtime.session.connection.request(rewind.executeMethod, rewind.executeParams({ sessionId, point }), { timeoutMs: 60_000 }),
+    );
+    if (outcome.error) return refuse(outcome.error, outcome.restored);
+    persistChatState(managed);
+    emitChatEvent(managed, {
+      type: "system_notice",
+      noticeKind: "file_persist",
+      message: outcome.restored.length
+        ? `${name} context rolled back and ${outcome.restored.length} file${outcome.restored.length === 1 ? "" : "s"} restored.`
+        : `${name} context rolled back.`,
+      detail: outcome.restored.length ? outcome.restored.join("\n") : undefined,
+    });
+    if (outcome.failed.length) {
+      emitChatEvent(managed, {
+        type: "system_notice",
+        noticeKind: "info",
+        message: `${outcome.failed.length} file${outcome.failed.length === 1 ? "" : "s"} could not be restored.`,
+        detail: outcome.failed.join("\n"),
+      });
+    }
+    void refreshHeadShaStartForManagedExecutionLane(managed).catch(() => undefined);
+    return {
+      canRewind: true,
+      filesChanged: outcome.restored,
+      insertions: point.insertions ?? 0,
+      deletions: point.deletions ?? 0,
+      dryRun,
+      conversationRollback: true,
+    };
+  };
+
   const rewindFiles = async ({ sessionId, userMessageId, dryRun = false }: AgentChatRewindFilesArgs): Promise<AgentChatRewindFilesResult> => {
     const managed = ensureManagedSession(sessionId);
     assertNoRerunInFlight(managed);
@@ -85753,10 +86847,19 @@ export function createAgentChatService(args: {
           conversationRollback: true,
         };
       }
-      if (plan.hasLaterUserMessage) {
+      // An earlier message is reached by its turn id (`thread/revert`, or a
+      // fork before the turn, 0.145+); only the old turn-count rollback was
+      // limited to the latest one. A preview with no live app-server assumes
+      // the pinned one; the rewind itself checks the running server.
+      const liveCodex = dryRun
+        ? (managed.runtime?.kind === "codex" ? managed.runtime : null)
+        : await ensureCodexSessionRuntime(managed);
+      const reachesEarlierTurn = plan.targetTurnId != null
+        && (liveCodex == null || codexServerSupportsForkBeforeTurn(liveCodex.serverVersion));
+      if (plan.hasLaterUserMessage && !reachesEarlierTurn) {
         return {
           canRewind: false,
-          error: "Codex can only rewind the latest user message right now.",
+          error: "This Codex version can only rewind the latest user message.",
           filesChanged: [],
           insertions: 0,
           deletions: 0,
@@ -85818,6 +86921,95 @@ export function createAgentChatService(args: {
         ...skipped,
       };
     }
+    if (managed.session.provider === "opencode") {
+      // OpenCode's own revert (2.4 `session.revert.stage` then `commit`), to
+      // before the turn's prompt, by the message id its `prompt` answered.
+      const unavailable = (error: string): AgentChatRewindFilesResult => ({
+        canRewind: false, error, filesChanged: [], insertions: 0, deletions: 0, dryRun, conversationRollback: true,
+      });
+      const target = readTranscriptEnvelopes(managed, { includeBuffered: true })
+        .find((envelope) => envelope.event.type === "user_message" && envelope.event.messageId === messageId)?.event;
+      const turnId = target?.type === "user_message" ? target.turnId : undefined;
+      const openCodeMessageId = turnId ? rewindPointIdsOf(managed)[turnId] : undefined;
+      if (!openCodeMessageId) return unavailable("OpenCode has no rewind point for that message (a command, or a message sent before DAEX recorded them).");
+      if (managed.runtime?.kind !== "opencode") await startOpenCodeSessionRuntime(managed);
+      const runtime = managed.runtime?.kind === "opencode" ? managed.runtime : null;
+      if (!runtime) return unavailable("OpenCode is not running for this chat.");
+      if (!dryRun && (runtime.activeTurn || managed.session.status === "active")) {
+        throw turnInFlightError("Wait for the current OpenCode turn to finish before rewinding files.");
+      }
+      const { client, sessionId: openCodeSessionId } = runtime.handle;
+      const total = (files: ReadonlyArray<{ additions: number; deletions: number }>) => ({
+        insertions: files.reduce((sum, file) => sum + file.additions, 0),
+        deletions: files.reduce((sum, file) => sum + file.deletions, 0),
+      });
+      if (dryRun) {
+        const diff = await client.session.diff({ sessionID: openCodeSessionId, from: openCodeMessageId });
+        return { canRewind: true, filesChanged: diff.map((file) => file.file), ...total(diff), dryRun, conversationRollback: true };
+      }
+      const staged = await client.session.revert.stage({ sessionID: openCodeSessionId, messageID: openCodeMessageId, files: true });
+      await client.session.revert.commit({ sessionID: openCodeSessionId });
+      const files = staged?.files ?? [];
+      // Rewind points after the restored message are gone with their messages.
+      persistChatState(managed);
+      emitChatEvent(managed, {
+        type: "system_notice",
+        noticeKind: "file_persist",
+        message: files.length
+          ? `OpenCode context rolled back and ${files.length} file${files.length === 1 ? "" : "s"} restored.`
+          : "OpenCode context rolled back.",
+        detail: files.length ? files.map((file) => file.file).join("\n") : undefined,
+      });
+      void refreshHeadShaStartForManagedExecutionLane(managed).catch(() => undefined);
+      return { canRewind: true, filesChanged: files.map((file) => file.file), ...total(files), dryRun, conversationRollback: true };
+    }
+    if (managed.session.provider === "droid") {
+      // Droid's own file snapshots (droid-sdk 0.11 `getRewindInfo` / `rewind`),
+      // reached by the Droid id of the turn's prompt that the worker reported.
+      const unavailable = (error: string): AgentChatRewindFilesResult => ({
+        canRewind: false, error, filesChanged: [], insertions: 0, deletions: 0, dryRun, conversationRollback: true,
+      });
+      const target = readTranscriptEnvelopes(managed, { includeBuffered: true })
+        .find((envelope) => envelope.event.type === "user_message" && envelope.event.messageId === messageId)?.event;
+      const turnId = target?.type === "user_message" ? target.turnId : undefined;
+      const droidMessageId = turnId ? rewindPointIdsOf(managed)[turnId] : undefined;
+      if (!droidMessageId) return unavailable("Droid has no rewind point for that message. Only messages sent since this chat's last compaction can be rewound.");
+      const runtime = await ensureDroidRuntime(managed);
+      if (!dryRun && runtime.busy) throw turnInFlightError("Wait for the current Droid turn to finish before rewinding files.");
+      if (dryRun) {
+        // Files Droid evicted from its snapshot store are left as they are;
+        // the preview lists only what the rewind changes.
+        const preview = await runtime.sdk.request<DroidSdkRewindPreview>("rewind", { messageId: droidMessageId, dryRun: true });
+        return {
+          canRewind: true,
+          filesChanged: [...(preview?.restoreFiles ?? []), ...(preview?.deleteFiles ?? [])],
+          insertions: 0,
+          deletions: 0,
+          dryRun,
+          conversationRollback: true,
+        };
+      }
+      const replaced = await runtime.sdk.request<DroidSdkSessionReplaced>("rewind", { messageId: droidMessageId, dryRun: false });
+      adoptDroidReplacementSession(managed, runtime, replaced?.newSessionId ?? "");
+      const changed = [...(replaced?.restoredFiles ?? []), ...(replaced?.deletedFiles ?? [])];
+      emitChatEvent(managed, {
+        type: "system_notice",
+        noticeKind: "file_persist",
+        message: changed.length
+          ? `Droid context rolled back and ${changed.length} file${changed.length === 1 ? "" : "s"} restored.`
+          : "Droid context rolled back.",
+        detail: changed.length ? changed.join("\n") : undefined,
+      });
+      if (replaced?.failedCount) {
+        emitChatEvent(managed, {
+          type: "system_notice",
+          noticeKind: "warning",
+          message: `${replaced.failedCount} file${replaced.failedCount === 1 ? "" : "s"} could not be restored.`,
+        });
+      }
+      void refreshHeadShaStartForManagedExecutionLane(managed).catch(() => undefined);
+      return { canRewind: true, filesChanged: changed, insertions: 0, deletions: 0, dryRun, conversationRollback: true };
+    }
     if (managed.session.provider === "copilot") {
       const runtime = await ensureCopilotRuntime(managed);
       if (!dryRun && runtime.busy) throw turnInFlightError("Wait for the current Copilot turn to finish before rewinding files.");
@@ -85851,6 +87043,8 @@ export function createAgentChatService(args: {
       emitChatEvent(managed, { type: "system_notice", noticeKind: "file_persist", message: result.restoredFiles.length ? `Copilot context rolled back and ${result.restoredFiles.length} file${result.restoredFiles.length === 1 ? "" : "s"} restored.` : "Copilot context rolled back.", detail: result.restoredFiles.join("\n") || undefined });
       return { canRewind: true, filesChanged: result.restoredFiles, insertions: preview.files.reduce((sum, file) => sum + file.linesAdded, 0), deletions: preview.files.reduce((sum, file) => sum + file.linesRemoved, 0), dryRun, conversationRollback: true };
     }
+    // Every ACP chat goes through its dialect's checkpoints (`rewindAcpChat`).
+    if (isAcpChatProvider(managed.session.provider)) return rewindAcpChat(managed, messageId, dryRun);
     if (managed.runtime?.kind === "claude" && managed.runtime.busy && !dryRun) {
       throw turnInFlightError("Wait for the current Claude turn to finish before rewinding files.");
     }
@@ -86811,6 +88005,50 @@ export function createAgentChatService(args: {
 
     if (goals.betweenTurns && (managed.session.status === "active" || hostedTurnStillActive(managed))) {
       throw new Error(`${label} takes goal changes between turns. Wait for this turn to end.`);
+    }
+    if (provider === "antigravity" && op === "clear") {
+      // agy's `/goal` has no clear form; the agent drops the goal when asked
+      // and says so with `<!-- GOAL_CANCELLED -->`, which settles the record
+      // (`settleAntigravityGoalOnTurnEnd`).
+      await sendMessage({ sessionId, text: ANTIGRAVITY_GOAL_STOP_MESSAGE });
+      return recorded();
+    }
+    if (goals.askModel) {
+      // The model owns the goal (Cursor's `create_goal` / `update_goal`), so
+      // each change is a prompt; the provider's goal read after the run
+      // settles the record (`applyCursorSdkGoal`).
+      const current = chatGoalIsLive(managed.session.chatGoal) ? managed.session.chatGoal : null;
+      if (op !== "set" && !current) throw new Error(`This ${label} chat has no goal.`);
+      if (current && !current.statusReported) {
+        // The provider never reported this goal: there is none on its side to
+        // change. Clear drops DAEX's record; edit sends a fresh set.
+        if (op === "clear") {
+          managed.goalPromptPending = null;
+          applyChatGoal(managed, null);
+          return null;
+        }
+        if (op === "pause" || op === "resume") {
+          throw new Error(`${label} hasn't reported this goal, so ${BRAND.NAME} can't ${op} it.`);
+        }
+      }
+      if (op === "clear" && current?.status === "reached") {
+        // Finished on the provider's side already; only the card is left.
+        applyChatGoal(managed, null);
+        return null;
+      }
+      const promptOp: ChatGoalOp = op === "edit" && !current?.statusReported ? "set" : op;
+      managed.goalPromptPending = promptOp;
+      if (promptOp === "set" || promptOp === "edit") {
+        applyChatGoal(managed, { objective, status: "active", updatedAt: Date.now(), statusReported: false });
+      }
+      try {
+        await sendMessage({ sessionId, text: goalRequestPrompt(promptOp, objective) });
+      } catch (error) {
+        managed.goalPromptPending = null;
+        applyChatGoal(managed, current);
+        throw error;
+      }
+      return recorded();
     }
     await sendMessage({ sessionId, text: goalCommandText(op, objective) });
     return recorded();
@@ -88712,6 +89950,7 @@ ${schedule.prompt}`
     getSlashCommands,
     listClaudePlugins,
     listCodexPlugins,
+    listCodexHooks,
     reloadClaudePlugins,
     listClaudeOutputStyles,
     setClaudeOutputStyle,

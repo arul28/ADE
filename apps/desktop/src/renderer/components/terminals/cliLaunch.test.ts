@@ -459,7 +459,8 @@ describe("ACP CLI providers", () => {
     }));
     expect(launch.command).toBe("grok");
     expect(launch.args).toEqual(expect.arrayContaining(["-s", "11111111-2222-3333-4444-555555555555"]));
-    expect(launch.args).toEqual(expect.arrayContaining(["-m", "grok-4-6"]));
+    // The row's own CLI id (`xai/grok-4-6` is `grok-4.6`), not its slug.
+    expect(launch.args).toEqual(expect.arrayContaining(["-m", "grok-4.6"]));
     // ADE's ladder runs past Grok's, so `ultracode` lands on its top tier.
     expect(launch.args).toEqual(expect.arrayContaining(["--reasoning-effort", "xhigh"]));
     expect(launch.args).toEqual(expect.arrayContaining(["--permission-mode", "acceptEdits"]));

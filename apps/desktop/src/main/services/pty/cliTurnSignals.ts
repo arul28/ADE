@@ -23,7 +23,7 @@
  */
 
 export type CliTurnPhase = "working" | "idle" | "needs-input";
-export type CliTurnExactSource = "claude-hooks" | "codex-osc";
+export type CliTurnExactSource = "claude-hooks" | "copilot-hooks" | "codex-osc" | "antigravity-osc" | "vendor-osc" | "opencode-events";
 export type CliTurnSource = CliTurnExactSource | "heuristic";
 
 export type CliTurnSignal =
@@ -159,13 +159,22 @@ export const CLI_TURN_HOOK_OVERDUE_MS = 8_000;
  * fires no hook either; the cost is a few seconds of guessed status.
  */
 export function cliTurnHooksOverdue(state: CliTurnState, now: number): boolean {
-  return state.source === "claude-hooks"
+  return isHookCliTurnSource(state.source)
     && state.awaitingHookSince != null
     && now - state.awaitingHookSince >= CLI_TURN_HOOK_OVERDUE_MS;
 }
 
 export function isExactCliTurnSource(source: CliTurnSource): source is CliTurnExactSource {
   return source !== "heuristic";
+}
+
+/**
+ * A source that reports through hooks DAEX adds to the launch (Claude Code's,
+ * Copilot's). Hooks run apart from the CLI's screen and some turn ends (an
+ * interrupt) fire none, so these keep the quiet fallback and the overdue check.
+ */
+export function isHookCliTurnSource(source: CliTurnSource): source is "claude-hooks" | "copilot-hooks" {
+  return source === "claude-hooks" || source === "copilot-hooks";
 }
 
 /** The terminal runtime state that stands for a tracker phase. */
@@ -179,8 +188,8 @@ export function runtimeStateForCliTurnPhase(phase: CliTurnPhase): "running" | "i
  */
 export function noteCliTurnSubmit(state: CliTurnState, phaseBefore: CliTurnPhase, now: number = Date.now()): void {
   state.submittedSinceEnd = true;
-  if (phaseBefore === "working" && state.source === "claude-hooks") state.submittedWhileWorking = true;
-  if (phaseBefore === "idle" && state.source === "claude-hooks" && state.awaitingHookSince == null) {
+  if (phaseBefore === "working" && isHookCliTurnSource(state.source)) state.submittedWhileWorking = true;
+  if (phaseBefore === "idle" && isHookCliTurnSource(state.source) && state.awaitingHookSince == null) {
     state.awaitingHookSince = now;
   }
 }
@@ -197,13 +206,13 @@ export function reduceCliTurn(
   now: number,
 ): CliTurnTransition | null {
   if (origin === "heuristic" && isExactCliTurnSource(state.source)) {
-    const claudeFallback = state.source === "claude-hooks"
+    const hookFallback = isHookCliTurnSource(state.source)
       && signal.kind === "ended"
       && (signal.reason === "quiet" || signal.reason === "interrupted");
-    if (!claudeFallback) return null;
+    if (!hookFallback) return null;
   }
   if (isExactCliTurnSource(origin) && state.source !== origin) state.source = origin;
-  if (origin === "claude-hooks") state.awaitingHookSince = null;
+  if (isHookCliTurnSource(origin)) state.awaitingHookSince = null;
 
   const promptId = signal.promptId?.trim() || null;
   const from = state.phase;
@@ -245,10 +254,12 @@ export function reduceCliTurn(
     if (from === "working") return null;
     if (from === "idle") {
       state.turnStartedAt = now;
-      // Claude's UserPromptSubmit is a turn by definition. Codex and the
-      // heuristics also go "working" while starting up; only a submitted line
-      // makes that a turn.
-      state.turnAnnounced = state.source === "claude-hooks" || state.submittedSinceEnd;
+      // Claude's UserPromptSubmit and OpenCode's `session.execution.started`
+      // are a turn by definition. Codex and the heuristics also go "working"
+      // while starting up; only a submitted line makes that a turn.
+      state.turnAnnounced = isHookCliTurnSource(state.source)
+        || state.source === "opencode-events"
+        || state.submittedSinceEnd;
     }
     state.phase = "working";
     state.needsInputMessage = null;
@@ -553,6 +564,89 @@ export function claudeHookPayloadSummary(payload: Record<string, unknown>): Reco
 }
 
 // ---------------------------------------------------------------------------
+// Copilot CLI hooks
+// ---------------------------------------------------------------------------
+
+/**
+ * The Copilot hook events DAEX listens to (Copilot CLI 1.0.117, `copilot help
+ * hooks`): a turn's prompt and end, a permission it waits on, the subagents
+ * that outlive a turn, and the session's end.
+ */
+export const COPILOT_TURN_HOOK_EVENTS = [
+  "userPromptSubmitted",
+  "agentStop",
+  "permissionRequest",
+  "subagentStart",
+  "subagentStop",
+  "sessionEnd",
+] as const;
+export type CopilotTurnHookEvent = (typeof COPILOT_TURN_HOOK_EVENTS)[number];
+
+/** The header that carries a launch's secret on each Copilot HTTP hook. */
+export const COPILOT_HOOK_TOKEN_HEADER = "x-daex-hook-token";
+
+export function isCopilotTurnHookEvent(value: string): value is CopilotTurnHookEvent {
+  return (COPILOT_TURN_HOOK_EVENTS as readonly string[]).includes(value);
+}
+
+/**
+ * The plugin DAEX hands a Copilot terminal (`--plugin-dir`): a manifest and a
+ * hooks file whose hooks are HTTP posts to this runtime's loopback listener.
+ * HTTP, not command hooks: a command hook on Windows starts PowerShell and
+ * then DAEX's CLI, about 400 ms per event (measured on 1.0.117), and Copilot
+ * waits on some events; a loopback post costs no process. Each event has its
+ * own path, and the launch's secret rides a header, so a post is taken only
+ * from that terminal's own Copilot.
+ */
+export function buildCopilotTurnHookPlugin(args: { baseUrl: string; sessionId: string; token: string }): {
+  manifest: Record<string, unknown>;
+  hooks: { version: 1; hooks: Record<string, Array<Record<string, unknown>>> };
+} {
+  const hooks: Record<string, Array<Record<string, unknown>>> = {};
+  for (const event of COPILOT_TURN_HOOK_EVENTS) {
+    hooks[event] = [{
+      type: "http",
+      url: `${args.baseUrl}/copilot/${event}?session=${encodeURIComponent(args.sessionId)}`,
+      headers: { [COPILOT_HOOK_TOKEN_HEADER]: args.token },
+      timeoutSec: 5,
+    }];
+  }
+  return {
+    manifest: { name: "daex-turn-signals", version: "1.0.0", description: "Tells DAEX when this Copilot terminal's turn starts, ends or waits on you." },
+    hooks: { version: 1, hooks },
+  };
+}
+
+/** What one Copilot hook means for the turn, or null for one that does not move it. */
+export function copilotHookTurnSignal(event: string, payload: Record<string, unknown>): CliTurnSignal | null {
+  switch (event) {
+    case "userPromptSubmitted":
+      return { kind: "working" };
+    case "agentStop":
+      return { kind: "ended", reason: "stop" };
+    case "permissionRequest": {
+      const tool = stringField(payload, "toolName") ?? stringField(payload, "tool_name");
+      return {
+        kind: "needs-input",
+        message: tool ? `Copilot wants permission to use ${tool}` : "Copilot wants your permission",
+        prompt: "approval",
+      };
+    }
+    default:
+      return null;
+  }
+}
+
+/** What one Copilot hook means for the agents beside the turn, or null. */
+export function copilotHookSubagentChange(event: string, payload: Record<string, unknown>): CliSubagentChange | null {
+  if (event === "sessionEnd") return { kind: "reset" };
+  if (event !== "subagentStart" && event !== "subagentStop") return null;
+  const agentId = stringField(payload, "agentId") ?? stringField(payload, "agent_id");
+  if (!agentId) return null;
+  return { kind: event === "subagentStart" ? "start" : "stop", agentId };
+}
+
+// ---------------------------------------------------------------------------
 // Codex OSC 7501
 // ---------------------------------------------------------------------------
 
@@ -569,6 +663,134 @@ export function codexOscTurnSignal(state: string): CliTurnSignal | null {
       return { kind: "ended", reason: "interrupted" };
     case "blocked":
       return { kind: "needs-input", message: "Codex is waiting for your approval", prompt: "approval" };
+    default:
+      return null;
+  }
+}
+
+/**
+ * What an Antigravity (agy) OSC 7501 state means for the turn. agy 1.5.x
+ * reports "whether the CLI is working, waiting for your input, done, or
+ * failed" over OSC 7501 once its support probe (`ESC ] 7501 ; ?`) is
+ * answered, or with `AGY_CLI_OSC7501=on`, which DAEX sets because its PTY
+ * does not answer the probe. The words are the OSC 7501 proposal's (idle,
+ * working, blocked, done, error), the ones Codex sends; agy's own spelling is
+ * not yet checked live, so any other word is ignored and the heuristic stays.
+ * A `blocked` report may be a question or an approval, so it names neither.
+ */
+export function antigravityOscTurnSignal(state: string): CliTurnSignal | null {
+  switch (state) {
+    case "working":
+      return { kind: "working" };
+    case "done":
+      return { kind: "ended", reason: "stop" };
+    case "error":
+    case "failed":
+      return { kind: "ended", reason: "failure" };
+    case "idle":
+      return { kind: "ended", reason: "interrupted" };
+    case "blocked":
+      return { kind: "needs-input", message: "Antigravity is waiting for you" };
+    default:
+      return null;
+  }
+}
+
+/**
+ * CLIs whose own binary reports the main agent's turn over OSC 7501 with the
+ * proposal's words and a `kind` on `blocked` (permission, question, auth),
+ * keyed by tool type, with the name a needs-input line uses. Read from the
+ * pinned binaries: Muse 1.4.25 (`state=…:app=muse`), Kimi 2.8.1
+ * (`app=kimi-code`, pi-tui's `ProgramStatusController`), Grok 1.0.92
+ * (`program_status.rs`) and Devin 3000.15.14. Muse, Kimi and Grok report only
+ * after a terminal answers their `ESC ] 7501 ; ?` probe, which the PTY does
+ * for these (`OSC_7501_PROBE_REPLY`); Kimi also takes `PI_PROGRAM_STATUS=1`.
+ * Not yet checked in a live turn.
+ */
+export const VENDOR_OSC_TURN_CLIS: Readonly<Record<string, string>> = {
+  muse: "Muse",
+  kimi: "Kimi",
+  grok: "Grok",
+  devin: "Devin",
+  // Droid 1.23.0 (`state=…[:kind=question|permission]:app=droid`), only after
+  // its startup probe is answered within 150 ms; it has no env switch.
+  droid: "Droid",
+  // Pi 1.7.0 (pi-tui, docs/terminal-setup.md "Program status"): `blocked`
+  // for an extension dialog or login, with `PI_PROGRAM_STATUS=1` set at launch.
+  pi: "Pi",
+};
+
+/** What a terminal that supports OSC 7501 answers to the `ESC ] 7501 ; ?` probe. */
+export const OSC_7501_PROBE_REPLY = "\x1b]7501;?\x1b\\";
+
+/** What one main-agent OSC 7501 report from a `VENDOR_OSC_TURN_CLIS` CLI means for the turn. */
+export function vendorOscTurnSignal(report: { state: string; kind: string | null }, cliName: string): CliTurnSignal | null {
+  switch (report.state) {
+    case "working":
+      return { kind: "working" };
+    case "done":
+      return { kind: "ended", reason: "stop" };
+    case "error":
+      return { kind: "ended", reason: "failure" };
+    case "idle":
+      return { kind: "ended", reason: "interrupted" };
+    case "blocked":
+      if (report.kind === "permission") return { kind: "needs-input", message: `${cliName} is waiting for your approval`, prompt: "approval" };
+      if (report.kind === "question") return { kind: "needs-input", message: `${cliName} is asking you a question`, prompt: "question" };
+      if (report.kind === "auth") return { kind: "needs-input", message: `${cliName} needs you to sign in` };
+      return { kind: "needs-input", message: `${cliName} is waiting for you` };
+    default:
+      return null;
+  }
+}
+
+// ---------------------------------------------------------------------------
+// OpenCode server events
+// ---------------------------------------------------------------------------
+
+/**
+ * What one event from DAEX's own OpenCode server means for a terminal whose
+ * TUI is attached to `sessionId` there (`openCodeTerminal.ts`). The TUI draws
+ * no turn signal, but the server it runs on publishes the session's execution
+ * and its asks, so the terminal's turn is read from those, the same events a
+ * DAEX OpenCode chat reads. Only the session's own events count: a child
+ * session (a subagent) neither ends the turn nor holds it.
+ *
+ * `phase` is the tracker's phase: an answered ask resumes a turn only while
+ * the tracker is waiting on it, so a late reply never opens a turn.
+ */
+export function openCodeEventTurnSignal(
+  event: { type: string; data?: unknown },
+  sessionId: string,
+  phase: CliTurnPhase,
+): CliTurnSignal | null {
+  const data = event.data && typeof event.data === "object" ? event.data as Record<string, unknown> : null;
+  const form = data?.form && typeof data.form === "object" ? data.form as Record<string, unknown> : null;
+  const eventSessionId = typeof data?.sessionID === "string" ? data.sessionID : typeof form?.sessionID === "string" ? form.sessionID : null;
+  if (!eventSessionId || eventSessionId !== sessionId) return null;
+  switch (event.type) {
+    case "session.execution.started":
+      return { kind: "working" };
+    case "session.execution.succeeded":
+      return { kind: "ended", reason: "stop" };
+    case "session.execution.failed":
+      return { kind: "ended", reason: "failure" };
+    case "session.execution.interrupted":
+      return { kind: "ended", reason: "interrupted" };
+    case "permission.asked": {
+      const action = typeof data?.action === "string" && data.action.trim() ? data.action.trim() : null;
+      return {
+        kind: "needs-input",
+        message: action ? `OpenCode wants your approval (${clip(action, 80)})` : "OpenCode is waiting for your approval",
+        prompt: "approval",
+      };
+    }
+    case "form.created":
+      return { kind: "needs-input", message: "OpenCode is asking you a question", prompt: "question" };
+    case "permission.replied":
+    case "form.replied":
+    case "form.cancelled":
+      return phase === "needs-input" ? { kind: "working" } : null;
     default:
       return null;
   }

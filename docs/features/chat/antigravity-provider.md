@@ -18,7 +18,6 @@ checked on 2026-11-29 without a sign-in. Re-verify when the pin moves.
 | `…/acpDialects/antigravitySessionLog.ts` | Read-only, bounded reader of the SQLite session log. |
 | `…/acpDialects/antigravityChildWork.ts` | Background subagents read from the logs. |
 | `apps/desktop/src/main/services/chat/acpHost/fixtures/antigravity.initialize.json` | Captured `initialize` (1.5.20). |
-| `apps/desktop/src/main/services/usage/antigravityLiveQuota.ts` | The top bar's quota, from agy's own `/usage`. |
 | `apps/desktop/src/main/services/chat/acpHost/acpScratchDirs.ts` | Per-launch temp dirs. |
 | `apps/desktop/src/main/services/externalSessions/discoverAntigravity.ts`, `externalSessions/events/antigravity.ts` | Import of past agy conversations. |
 | `apps/desktop/src/main/services/ai/antigravityAuth.ts` | Signed-in check, credential env, DAEX's own settings. |
@@ -29,6 +28,14 @@ checked on 2026-11-29 without a sign-in. Re-verify when the pin moves.
 
 ## Gotchas
 
+- **Google's terms set the line.** Antigravity's Additional Terms (item 6,
+  antigravity.google/terms) call reaching the service through third-party
+  software with Antigravity's OAuth a breach, and the FAQ keeps headless
+  `agy -p` for scripting and CI. DAEX therefore talks to Antigravity only
+  through Google's own `agy`: ACP (`agy acp`, the documented editor path) for
+  chats, the model list and sign-in, and the TUI in terminals. It runs no
+  headless `agy -p` or `agy models`, reads no usage, and never accepts
+  Google's terms for the person.
 - **The login is the user's own.** DAEX never passes `--gemini-dir` or
   `--app-data-dir`; sign-in and conversations are shared with `agy` in a
   terminal.
@@ -87,18 +94,24 @@ checked on 2026-11-29 without a sign-in. Re-verify when the pin moves.
   high, xhigh) carries effort. A chat
   started without a model takes agy's current one from `session/new`.
 - `thought_level` lists only the current model's levels and is absent for a
-  model with none (Claude, GPT-OSS). With no chat open, the model list comes
-  from `agy models` (1.5.20: `<id>\t<name>` per line, no JSON flag; it opens
-  no conversation, where the old `session/new` probe left one behind each
-  run). Its ids carry the effort (`gemini-3.8-flash-low`), so a model's
-  variants fold into its base id with those levels; one variant keeps its
-  full id, and Claude and GPT-OSS get no levels
-  (`ai/antigravityModelsDiscovery.ts`). A chat's report keeps the list's age
-  so the list read still comes due (`acpModelDiscovery.ts`; lists saved before
-  1.5.20's change were dropped once).
-- Usage: `agy -p /usage` and, right after it on the same cadence,
-  `agy -p /credits` (`--output-format json`, `command.data.remaining_credits`),
-  shown on the usage panel when above 0 (`usage/antigravityLiveQuota.ts`).
+  model with none (Claude, GPT-OSS). The model list comes over ACP only: a
+  chat's `session/new` reports it (and counts as a fresh list), and with no
+  chat open the shared probe opens one `session/new`, reads the `model`
+  option and closes it with `session/close` (`acpModelDiscovery.ts`; 6 h TTL,
+  failure backoff and the person's Refresh as for every ACP provider). Close
+  does not delete: agy keeps the probe's empty conversation in its own
+  history (there is no ACP delete; DAEX's import skips it, as it has no
+  prompt). `session/new` names only the current model's levels, so other
+  models keep the levels they last had (from a chat, or from the older
+  `agy models` list, revision 3, still kept) and get none otherwise.
+- Usage: none. `agy acp` reports no quota, and the old headless
+  `agy -p /usage` / `/credits` reads are gone (Google's FAQ keeps headless
+  `agy` for scripting and CI, and Google asked another ACP client, T3 Code,
+  to drop Antigravity usage reporting). The limits popover shows an
+  Antigravity row only when signed in, with a line and links to Google's
+  own places: Settings › Models in Antigravity (antigravity.google/docs/plans)
+  and agy's `/usage` (antigravity.google/docs/cli/commands/usage)
+  (`USAGE_READ_ELSEWHERE` in `shared/types/usage.ts`). No top-bar chip.
 - `session/new` returns `_meta.antigravity.tier` (`{ name, id, upgradeUri }`);
   its name is the turn account's plan.
 - Usage arrives on the prompt result. agy's `inputTokens` excludes cached
@@ -106,16 +119,42 @@ checked on 2026-11-29 without a sign-in. Re-verify when the pin moves.
   1.5.8 `usage_update` (`used`, `size`) also comes, at session start and after
   each model call; a turn's last one arrives before the prompt result, so the
   context meter shows that turn.
-- Quota (top bar, Usage): `agy -p /usage --output-format json`, run from the
-  pin with agy's own login (DAEX reads no token). It sends no prompt, opens no
-  conversation and takes about 2 s. Groups of models share a weekly and a 5 h
-  limit (on a free account "Gemini Models" and "Claude and GPT models"); DAEX
-  shows each window's group closest to its limit and lists every group in
-  the window's breakdown. A key method has no quota (`/usage` exits 2). It is
-  read at the first poll, on a person's Refresh, after an Antigravity chat
-  turn ends here (at most every 2 min), after a shown reset passes, and
-  otherwise hourly.
-- Gaps: no rewind or edit of earlier turns.
+- Gaps: no rewind or edit of earlier turns. agy 1.5.19's own rewind
+  (transcript `r`, `/rewind`) is chat-only and leaves files alone; it is a TUI
+  feature, not an ACP call.
+
+### What each surface offers (checked 2026-11-29)
+
+Sources: the 1.5.20 binary (its ACP handler names, strings and embedded
+changelog), `agy --help`, antigravity.google/docs (customization-discovery,
+subagents, mcp, commands/goal, commands/compact, faq), and the Python SDK
+`google-antigravity` 0.1.24 (PyPI wheel, read, not run). 1.5.20 is the newest
+agy release; 0.1.24 the newest SDK.
+
+`agy acp` handles `initialize`, `authenticate`, `logout`, and `session/new`,
+`load`, `resume`, `list`, `close`, `cancel`, `prompt`, `set_mode`,
+`set_model` and `set_config_option` (`server.handle*`). It has no vendor
+request methods: no subagent, goal, compact or rewind calls. Its `_meta`
+extensions are `antigravity.systemPrompt.append` and `antigravity.tier`; a
+prompt's `_meta` can also add a workspace folder (the key is not in the
+strings; not used).
+
+| Capability | `agy acp` | agy TUI / headless | Python SDK 0.1.24 | DAEX now |
+|---|---|---|---|---|
+| Mid-turn steer | A second `session/prompt` steers the running turn (1.5.0); refused while the turn waits on an answer | Typed prompts queue behind the turn | None: `send` waits out the turn; `automated_trigger` injects a system message | Concurrent prompt (`midTurnMessage`, `style: "prompt"`), unchecked live |
+| Native skills | Workspace folders (`additionalDirectories`) are scanned for `.agents/skills`; skills list in `/` | `--add-dir`, same scan | `skills_paths`, `inline_skills`, per-subagent skills | Shim folder on `session/new` and `--add-dir` in terminals |
+| Subagents | Only their tool calls that need approval; Cancel/close stops them all (1.5.10) | `/agents` list, `k` stop, `@<name> msg` | Steps carry `trajectory_id` / `parent_trajectory_id` (child transcript); no stop or message input | Cards from agy's logs (unchanged) |
+| Goals | `/goal <objective>` as a prompt; the reply ends with `<!-- GOAL_COMPLETE -->` or `<!-- GOAL_CANCELLED -->` | Same; a new `/goal` replaces the old | No goal API | Set, edit, clear (a stop request); markers settle it |
+| MCP | stdio only (no `mcpCapabilities`) | `mcp_config.json`: stdio and Streamable HTTP (`serverUrl`); no SSE | stdio and Streamable HTTP | stdio only (unchanged) |
+| Plan approval | `plan` mode; plan review goes through `exit_plan_mode` | Same | Policies and hooks | Plan mode (unchanged) |
+| Compact | `/compact` runs as a slash command over ACP (1.5.15) | `/compact [message]` | `compaction_config` | Typed `/compact` reaches agy; no meter control (no completion event to wait on) |
+| Rewind | None | Chat-only `/rewind` | None | None |
+
+So the remaining gaps are Google's, not DAEX's, apart from what needs a live
+check. The SDK adds a child transcript, per-subagent skills and Streamable
+HTTP MCP, but it signs in only with a Gemini API key or Vertex (no Google
+account, so no Antigravity plan quota) and has no steering, subagent stop or
+goals.
 
 ### Failed turns
 
@@ -157,6 +196,28 @@ before each prompt and reads only the newest new step after it
   DAEX's stored transcript bounds tool results as for every provider.
 - `ask_question` ends the turn; DAEX raises a question card from the tool call
   (`dialect.asyncQuestions`) and sends the answer as the next message.
+
+### Skills, steering and goals
+
+- **Skills.** A chat DAEX opens gets the lane's skill shim as
+  `additionalDirectories` on `session/new` (`dialect.nativeSkillDirs`, logged
+  as `antigravity-additional-directories`); personal chats get none. agy lists
+  the skills in its `/` menu, so `/daex-*` runs as agy's own skill
+  (`nativeBundledSkillInvocation`); otherwise DAEX sends the skill's text.
+  1.5.20 logs "Backend already running with other MCP servers or project
+  directories; this session's are not added to its configuration", so a chat
+  that joins a lane process started without the folder may not get it.
+- **Steering.** A message sent during a turn goes as a second `session/prompt`
+  (`dialect.midTurnMessage`). agy refuses one while the turn waits on a
+  permission or question answer; DAEX then sends it after the turn and stops
+  trying for that chat.
+- **Goals.** `/goal <objective>` sets or replaces the goal. Clear sends
+  `ANTIGRAVITY_GOAL_STOP_MESSAGE` (agy's documented way to cancel). agy's goal
+  prompt makes the model end with `<!-- GOAL_COMPLETE -->` or
+  `<!-- GOAL_CANCELLED -->`; at each turn end DAEX reads the turn's reply for
+  them (`antigravityGoalOutcome`) and marks the goal reached or drops it. A
+  typed `/goal clear` is still sent as is, and agy reads it as a goal named
+  "clear".
 
 ### Modes
 
@@ -238,7 +299,11 @@ into a new DAEX chat; chat continue is off, as for other ACP providers.
 
 ## Terminals
 
-The `antigravity` profile runs the TUI from the same pin. Permission →
+The `antigravity` profile runs the TUI from the same pin. DAEX adds
+`--add-dir <lane skill shim>` for its bundled skills (`pty/cliNativeSkills.ts`)
+and `AGY_CLI_OSC7501=on`, so agy reports its turn state over OSC 7501 without
+the support probe DAEX's PTY cannot answer (`antigravityOscTurnSignal`; the
+person's own value wins). Permission →
 `--mode plan|accept-edits|auto` or `--dangerously-skip-permissions`. Ask
 (Default) has no `--mode` value (`--mode default` is ignored with a warning),
 and since 1.5.7 a TUI with no saved mode starts in Auto, so DAEX passes
@@ -261,16 +326,23 @@ when known (read from the TUI's exit line by `terminalSessionSignals.ts`), else
 `--continue`. There is no default resume line (`agy -c` may pick a chat's
 conversation). The TUI rejects `--disable-telemetry`. On a machine where
 agy's onboarding never finished (`~/.gemini/antigravity-cli/cache/onboarding.json`,
-not `settings.json`), the TUI opens on its wizard (theme, then terms with the
-data-use consent, which agy saves with the account) before DAEX's first
-prompt. No flag, `--settings` key or variable skips it, so in a lane DAEX
-answers it on screen (`antigravityFirstRunKeys` in `ptyService.ts`): Enter on
-the default `terminal` color scheme, then the terms accepted with the data-use
-box ("Yes, I agree to help improve … by allowing …") off. DAEX turns that box
-off if it shows on, never presses Enter on it, and stops (Work row "needs
-you") on any screen it cannot read. DAEX also answers agy's folder-trust
-dialog ("Yes, I trust this folder"), which it cannot pre-trust. Only the color
-scheme screen is captured; the terms layout is checked live. In a plain shell only
+not `settings.json`), the TUI opens on its wizard before DAEX's first prompt.
+Signed out, 1.5.20 shows sign-in first ("Welcome to the Antigravity CLI. You
+are currently not signed in." / "Select login method:", captured on a fresh
+DAEX Cloud computer); DAEX's sign-in gate keeps a signed-out agy from starting,
+never answers that screen, and never types a message into it. After sign-in
+come the theme, then the terms with the data-use consent, which agy saves with
+the account. No flag, `--settings` key or variable skips them, and DAEX never
+answers them: Google's terms are the person's to accept, so DAEX types
+nothing into the wizard (not the theme either). While it shows, the Work row
+says "Antigravity needs you to accept Google's terms once on this computer",
+a first message waits (however long the wizard takes) and goes in once agy's
+prompt opens, and a message sent meanwhile is refused untyped
+(`runLaunchDialogStep` in `ptyService.ts`). It happens once per computer and
+Google account (agy saves the answer with the account). DAEX still answers
+agy's folder-trust dialog ("Yes, I trust this folder"), a safety prompt it
+cannot pre-trust, also when it follows the wizard. The sign-in and color
+scheme screens are captured; the terms layout is not. In a plain shell only
 `agy` is swapped for the pinned binary (`antigravity` is also the editor's
 launcher).
 

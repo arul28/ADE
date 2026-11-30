@@ -9719,6 +9719,7 @@ if (typeof window !== "undefined" && shouldInstallBrowserMock(window)) {
       slashCommands: resolvedArg([]),
       listClaudePlugins: resolvedArg([]),
       listCodexPlugins: resolvedArg([]),
+      listCodexHooks: resolvedArg([]),
       reloadClaudePlugins: resolvedArg({
         plugins: [],
         commands: [],

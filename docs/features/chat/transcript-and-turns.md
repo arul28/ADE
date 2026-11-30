@@ -549,6 +549,14 @@ still names `.ade/transcripts/<sessionId>.chat.jsonl` (that column syncs);
   stops tasks.
 - **Codex staged messages:** a rejected steer goes to `thread/queue/add`;
   `cancelSteer` re-reads the server queue (`clientUserMessageId` = `steerId`).
-  Failed deletes or unreadable queues keep the chip.
+  Failed deletes or unreadable queues keep the chip. `moveSteer` sends the
+  whole queue in its new order to `thread/queue/reorder`; submissions DAEX has
+  no row for keep their places.
+- **Codex interrupt & continue:** `turn/interrupt`, a wait until the turn has
+  no active, awaited or reserved turn (`waitForHostedTurnToSettleAfterInterrupt`),
+  then the message as a new turn; like Stop's default it clears Codex's queue.
+- **Codex per-task stop:** `chat.stopTask` ends one background terminal
+  (`thread/backgroundTerminals/terminate`) or one subagent (`turn/interrupt` on
+  its child thread). A refused interrupt says why and leaves the runtime up.
 - **Codex turn ends:** every path runs `settleCodexPendingInputs` (plan
   approvals arrive after `turn/completed`).

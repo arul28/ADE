@@ -24,8 +24,7 @@ export function manualCompactInstructions(text: string): string {
 /**
  * Providers whose `/compact` slash is a real compact action the context meter
  * offers, not a normal prompt: the profile's `compaction` row at `native` or
- * `daex`. Muse's row is `partial` (it compacts on a typed `/compact`, but the
- * meter's control is not wired for it), so it reads false here.
+ * `daex`. A `partial` row reads false here.
  */
 export function providerSupportsManualCompact(provider: string | null | undefined): boolean {
   const { compaction } = chatProfileFor(provider);

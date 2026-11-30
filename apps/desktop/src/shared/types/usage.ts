@@ -757,7 +757,11 @@ export type AdeUsageRollupActivity = {
 
 export type UsageProvider = "claude" | "codex" | "cursor" | "copilot" | "grok" | "opencode" | "kimi" | "muse" | "antigravity";
 
-/** Providers the live-quota poller can publish. History-only providers stay off this list. */
+/**
+ * Providers the live-quota poller can publish. History-only providers stay off
+ * this list. Antigravity is off it too: DAEX reads no Antigravity usage (see
+ * `USAGE_READ_ELSEWHERE`).
+ */
 export const LIVE_QUOTA_PROVIDERS = [
   "claude",
   "codex",
@@ -767,8 +771,30 @@ export const LIVE_QUOTA_PROVIDERS = [
   "opencode",
   "kimi",
   "muse",
-  "antigravity",
 ] as const satisfies readonly UsageProvider[];
+
+/**
+ * Providers whose limits DAEX does not read, and where the person reads them.
+ *
+ * Antigravity: its ACP server, Google's documented path for editors, reports
+ * no usage, and Google keeps headless `agy` for scripting and CI and bars
+ * third-party tools from the service (antigravity.google/docs/faq and /terms;
+ * Google also asked another ACP client to drop its usage display). So the
+ * limits popover says where Google shows them instead, until ACP carries them.
+ * The heading's link is the provider's `USAGE_PROVIDER_ACCOUNT_URLS` entry.
+ */
+export const USAGE_READ_ELSEWHERE: Partial<Record<UsageProvider, {
+  where: string;
+  links: ReadonlyArray<{ label: string; url: string }>;
+}>> = {
+  antigravity: {
+    where: "See your limits in Antigravity under Settings › Models, or run /usage in agy.",
+    links: [
+      { label: "Plans and limits", url: "https://antigravity.google/docs/plans" },
+      { label: "The /usage command", url: "https://antigravity.google/docs/cli/commands/usage" },
+    ],
+  },
+};
 
 export type UsageWindowType = "five_hour" | "weekly" | "monthly" | "weekly_oauth_apps" | "weekly_cowork";
 
@@ -1238,6 +1264,7 @@ export const USAGE_PROVIDER_ACCOUNT_URLS: Partial<Record<UsageProvider, string>>
   copilot: "https://github.com/settings/copilot",
   grok: "https://grok.com",
   opencode: "https://opencode.ai",
+  antigravity: "https://antigravity.google/docs/plans",
 };
 
 export function usageProviderAccountUrl(provider: UsageProvider): string | undefined {

@@ -336,7 +336,7 @@ import {
   DEVIN_CLI_PERMISSION_OPTIONS,
   DROID_PERMISSION_OPTIONS,
   MUSE_PERMISSION_OPTIONS,
-  OPENCODE_PERMISSION_OPTIONS,
+  openCodePermissionOptionsFor,
   type CodexPermissionPreset,
   type MusePermissionPickerValue,
 } from "../shared/permissionModePickerOptions";
@@ -3367,6 +3367,11 @@ function AgentChatComposerImpl({
       // `modes` entirely, so interrupt is the only target left there — the CTO
       // thread cannot stage a message for later.
       : activeTurnSendCapability.modes.find(activeTurnSendModeDispatchable) ?? "queue";
+  // A provider that can only stage the next turn (its profile's steer row)
+  // does not promise a steer.
+  const activeTurnPlaceholder = effectiveActiveTurnSendMode === "queue"
+    ? "Queue a message for the next turn..."
+    : "Steer the active turn...";
   // The split send affordance appears for any provider with at least one wired
   // atomic active-turn delivery handler. Everything else keeps the single queue
   // button.
@@ -7030,7 +7035,7 @@ function AgentChatComposerImpl({
       <PermissionModePicker
         ariaLabel={`${providerDisplayLabel(sp, "OpenCode")} permission mode`}
         selectedValue={opmUse ?? "edit"}
-        options={withoutPlanning(OPENCODE_PERMISSION_OPTIONS)}
+        options={withoutPlanning(openCodePermissionOptionsFor(sp))}
         title={nativeLockTitle} disabled={nativeControlsDisabled || (!onOpenCodePermissionModeChange && !parallelControlSlot)}
         onSelect={permissionAppliers.opencode}
       />
@@ -10152,7 +10157,7 @@ function AgentChatComposerImpl({
                     )}>
                       {answer
                         ? answer.placeholder
-                        : composerInputLockMessage ?? pendingRedirectPlaceholder ?? (turnActive ? "Steer the active turn..." : (messagePlaceholder || "Type to vibecode..."))}
+                        : composerInputLockMessage ?? pendingRedirectPlaceholder ?? (turnActive ? activeTurnPlaceholder : (messagePlaceholder || "Type to vibecode..."))}
                     </div>
                   )
                 ) : null}
@@ -10405,7 +10410,7 @@ function AgentChatComposerImpl({
                   data-chat-composer-text=""
                   // A suggestion draws as its own one-line hint: a long placeholder
                   // would wrap, and the field sizes itself to fit it.
-                  placeholder={offeredPromptSuggestion ? "" : composerInputLockMessage ?? pendingRedirectPlaceholder ?? (turnActive ? "Steer the active turn..." : (messagePlaceholder || "Type to vibecode..."))}
+                  placeholder={offeredPromptSuggestion ? "" : composerInputLockMessage ?? pendingRedirectPlaceholder ?? (turnActive ? activeTurnPlaceholder : (messagePlaceholder || "Type to vibecode..."))}
                   onKeyDown={handleKeyDown}
                   onPaste={handlePaste}
                   onCopy={handleCopy}

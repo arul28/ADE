@@ -267,7 +267,7 @@ export type ThreadOpenOptions = {
    * | copilot  | best-effort | its mcp-config.json and the workspace `.mcp.json` |
    * | kimi     | best-effort | servers in Kimi's own mcp.json                 |
    * | antigravity | best-effort | its mcp_config.json (stdio servers only)    |
-   * | pi       | unsupported | n/a — no MCP surface at all                    |
+   * | pi       | best-effort | servers a person's own Pi extension registers (no SSE transport) |
    * | qwen, grok, devin | best-effort | servers in the agent's own MCP config; Devin Cloud gets none |
    *
    * That table is a summary of DAEX's own `CALLER_MCP_SUPPORT` table in

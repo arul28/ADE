@@ -345,7 +345,8 @@ export function buildAccountRows(
 }
 
 const CLAUDE_AND_CODEX = ["claude", "codex"] as const;
-const EXTRA_QUOTA_PROVIDERS = ["cursor", "copilot", "grok", "opencode", "antigravity"] as const;
+// Antigravity has no chip: DAEX reads no Antigravity usage (`USAGE_READ_ELSEWHERE`).
+const EXTRA_QUOTA_PROVIDERS = ["cursor", "copilot", "grok", "opencode"] as const;
 
 export type LiveQuotaVisibility = {
   connections: AiProviderConnections | null | undefined;

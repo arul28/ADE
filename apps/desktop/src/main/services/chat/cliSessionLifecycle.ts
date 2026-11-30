@@ -109,6 +109,10 @@ const TERMINAL_TAIL_BYTES = 64_000;
 /** The handoff brief's transcript window, the same size a chat handoff reads. */
 const HANDOFF_ENTRY_LIMIT = 12;
 const HANDOFF_MAX_CHARS = 12_000;
+/** How often an archived CLI still finishing its turn is checked again (`watchArchivedCliTurn`). */
+const ARCHIVED_CLI_TURN_RECHECK_MS = 2 * 60_000;
+/** The longest an archived CLI's turn may run before it is stopped anyway. */
+const ARCHIVED_CLI_TURN_MAX_MS = 2 * 60 * 60_000;
 const DEFAULT_COLS = 120;
 const DEFAULT_ROWS = 32;
 
@@ -272,20 +276,46 @@ export function createCliSessionLifecycle(deps: CliSessionLifecycleDeps) {
   /** Archive: a CLI at its prompt stops (it resumes later); one mid-turn finishes first, like a chat. */
   const archiveCli = (row: TerminalSessionSummary): { stopped: boolean } => {
     let stopped = false;
-    if (livePtyId(row) && !peerOwned(row) && !deps.midTurn(row.id)) {
-      try {
-        stopProcess(row, "archive");
-        stopped = true;
-      } catch (error) {
-        // The archive the person asked for still happens; the process is left alone.
-        logger.warn("agent_cli.archive_stop_failed", {
-          sessionId: row.id,
-          error: error instanceof Error ? error.message : String(error),
-        });
+    let heldForTurn = false;
+    if (livePtyId(row) && !peerOwned(row)) {
+      if (deps.midTurn(row.id)) {
+        heldForTurn = true;
+      } else {
+        try {
+          stopProcess(row, "archive");
+          stopped = true;
+        } catch (error) {
+          // The archive the person asked for still happens; the process is left alone.
+          logger.warn("agent_cli.archive_stop_failed", {
+            sessionId: row.id,
+            error: error instanceof Error ? error.message : String(error),
+          });
+        }
       }
     }
     sessionService.archiveSession(row.id);
+    if (heldForTurn) watchArchivedCliTurn(row.id, Date.now());
     return { stopped };
+  };
+
+  /**
+   * The backstop for a CLI an archive let finish its turn: its turn end
+   * normally stops it (`stopArchivedAfterTurn`), but a turn end can go
+   * unreported (an interrupt fires no hook). So it is checked again now and
+   * then, and stopped once its turn no longer runs, or once it has run for
+   * `ARCHIVED_CLI_TURN_MAX_MS`: an archived CLI never runs on for good.
+   */
+  const watchArchivedCliTurn = (sessionId: string, archivedAtMs: number): void => {
+    const timer = setTimeout(() => {
+      const row = sessionService.get(sessionId);
+      if (!row?.archivedAt || !livePtyId(row) || peerOwned(row)) return;
+      if (deps.midTurn(sessionId) && Date.now() - archivedAtMs < ARCHIVED_CLI_TURN_MAX_MS) {
+        watchArchivedCliTurn(sessionId, archivedAtMs);
+        return;
+      }
+      stopArchivedAfterTurn(sessionId);
+    }, ARCHIVED_CLI_TURN_RECHECK_MS);
+    (timer as { unref?: () => void }).unref?.();
   };
 
   /**

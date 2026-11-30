@@ -406,6 +406,25 @@ export type AgentChatCodexPluginsArgs = {
   sessionId?: string;
   laneId?: string;
 };
+/**
+ * One hook Codex loaded (app-server `hooks/list`, 0.172), read-only: what it
+ * runs on, where it came from, and whether Codex trusts and runs it.
+ */
+export type AgentChatCodexHook = {
+  key: string;
+  eventName: string;
+  /** `command`, `mcpTool`, `prompt` or `agent`. */
+  handlerType: string;
+  /** The command, or `server/tool`, when the handler names one. */
+  detail: string | null;
+  matcher: string | null;
+  /** `user`, `project`, `plugin`, `mdm`, … */
+  source: string;
+  sourcePath: string;
+  enabled: boolean;
+  /** `managed`, `trusted`, `untrusted` or `modified`. */
+  trustStatus: string;
+};
 export type AgentChatReloadClaudePluginsArgs = {
   sessionId: string;
 };

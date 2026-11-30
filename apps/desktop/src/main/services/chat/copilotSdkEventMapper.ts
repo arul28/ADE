@@ -1,4 +1,4 @@
-import type { AgentChatContextUsage, AgentChatEvent } from "../../../shared/types";
+import type { AgentChatContextUsage, AgentChatEvent, AgentChatSubagentTranscriptMessage } from "../../../shared/types";
 import { asRecord as record, finiteNumberOrNull as number, redactSecrets } from "../shared/utils";
 import { copilotModelUnavailableMessage, copilotUpdateRequiredMessage } from "./copilotSdkPool";
 
@@ -822,6 +822,54 @@ export function copilotGoalBlockedDetail(data: unknown): string | null {
     kinds.length ? `Blocked: ${kinds.join(", ")}.` : null,
   ].filter((part): part is string => Boolean(part));
   return parts.length ? parts.join(" ") : null;
+}
+
+/**
+ * One Copilot subagent's transcript, from its own events in the session
+ * history (`getEvents()` filtered by the envelope `agentId`, oldest first).
+ * The live mapper keeps a subagent's text out of the parent's reply; here the
+ * events are mapped as a turn of their own, so its replies, reasoning, tool
+ * calls and commands all show. Streaming deltas are not in the history.
+ */
+export function mapCopilotSubagentEventsToTranscript(
+  sessionId: string,
+  events: readonly unknown[],
+): AgentChatSubagentTranscriptMessage[] {
+  const state = createCopilotSdkEventMapperState();
+  const rows: AgentChatSubagentTranscriptMessage[] = [];
+  events.forEach((raw, eventIndex) => {
+    const root = record(raw);
+    if (!root) return;
+    const id = text(root.id) ?? `copilot-subagent-event-${eventIndex}`;
+    const timestamp = text(root.occurredAt) ?? text(root.timestamp);
+    const type = text(root.type);
+    if (type === "user.message") {
+      const content = text(record(root.data)?.content);
+      if (content) {
+        rows.push({
+          type: "user", uuid: id, sessionId, parentToolUseId: null,
+          message: { type: "user_message", text: content, messageId: id },
+          text: content,
+          ...(timestamp ? { timestamp } : {}),
+        });
+      }
+      return;
+    }
+    // Mapped as a root event: the live mapper drops a subagent's own text.
+    mapCopilotSdkEvent({ ...root, agentId: undefined }, { turnId: `copilot-subagent:${sessionId}`, state }).forEach((event, index) => {
+      const eventText = event.type === "text" || event.type === "reasoning" ? event.text : undefined;
+      rows.push({
+        type: event.type === "system_notice" ? "system" : "assistant",
+        uuid: `${id}:${index}`,
+        sessionId,
+        parentToolUseId: null,
+        message: event,
+        ...(eventText ? { text: eventText } : {}),
+        ...(timestamp ? { timestamp } : {}),
+      });
+    });
+  });
+  return rows;
 }
 
 export function copilotSdkDoneUsage(state: CopilotSdkEventMapperState): NonNullable<Extract<AgentChatEvent, { type: "done" }>['usage']> {

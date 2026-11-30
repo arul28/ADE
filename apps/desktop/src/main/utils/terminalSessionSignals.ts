@@ -788,10 +788,17 @@ export function extractResumeCommandFromOutput(
 }
 
 // The agent-state OSC that agent CLIs emit on every change, e.g. Codex 0.167:
-// `ESC ] 7501 ; state=idle:app=codex ST`. Values seen: working, idle, done.
-const OSC_7501_STATE_REGEX = /\x1b\]7501;state=([A-Za-z_-]+)[^\x07\x1b]*(?:\x07|\x1b\\)/g;
+// `ESC ] 7501 ; state=idle:app=codex ST`. Values seen: working, idle, done,
+// blocked, error, clear. Pairs after `state` are `key=value` joined by `:`
+// (`kind=permission`, `app=muse`, `id=<child>`, `msg=…`).
+const OSC_7501_STATE_REGEX = /\x1b\]7501;state=([A-Za-z_-]+)([^\x07\x1b]*)(?:\x07|\x1b\\)/g;
+// The support probe a CLI sends before it reports (`ESC ] 7501 ; ? ST`).
+const OSC_7501_QUERY_REGEX = /\x1b\]7501;\?[^\x07\x1b]*(?:\x07|\x1b\\)/;
 const OSC_7501_PREFIX = "\x1b]7501;";
 const OSC_7501_CARRY_CHARS = 160;
+
+/** One main-agent OSC 7501 report: its state and, for `blocked`, what it waits on. */
+export type AgentCliStateReport = { state: string; kind: string | null };
 
 /**
  * The agent-state reports in `carry + chunk`, oldest first (`state` is the
@@ -800,29 +807,43 @@ const OSC_7501_CARRY_CHARS = 160;
  * still read and a finished one is not. Every report is returned because one
  * chunk can hold a whole turn (`working` then `done`), and reading only the
  * last would lose the turn.
+ *
+ * A report with an `id` pair is a child agent's (Kimi, Muse and Grok report
+ * each subagent beside the main agent), so it is left out: a subagent that
+ * finishes does not end the main turn. `queried` is true when the chunk holds
+ * the CLI's support probe.
  */
 export function agentCliStateFromChunk(
   carry: string,
   chunk: string,
-): { state: string | null; states: string[]; carry: string } {
+): { state: string | null; states: string[]; reports: AgentCliStateReport[]; queried: boolean; carry: string } {
   const text = carry + chunk;
   const states: string[] = [];
+  const reports: AgentCliStateReport[] = [];
   let consumedTo = 0;
   for (const match of text.matchAll(OSC_7501_STATE_REGEX)) {
-    const reported = (match[1] ?? "").toLowerCase();
-    if (reported) states.push(reported);
     consumedTo = (match.index ?? 0) + match[0].length;
+    const reported = (match[1] ?? "").toLowerCase();
+    const pairs = new Map<string, string>();
+    for (const pair of (match[2] ?? "").split(":")) {
+      const eq = pair.indexOf("=");
+      if (eq > 0) pairs.set(pair.slice(0, eq).toLowerCase(), pair.slice(eq + 1));
+    }
+    if (!reported || pairs.has("id")) continue;
+    states.push(reported);
+    reports.push({ state: reported, kind: pairs.get("kind")?.toLowerCase() || null });
   }
   const state = states[states.length - 1] ?? null;
+  const queried = OSC_7501_QUERY_REGEX.test(text);
   const open = text.lastIndexOf(OSC_7501_PREFIX);
   if (open >= consumedTo && open >= 0) {
     const rest = text.slice(open);
-    return { state, states, carry: rest.length <= OSC_7501_CARRY_CHARS && !/[\x07]|\x1b\\/.test(rest) ? rest : "" };
+    return { state, states, reports, queried, carry: rest.length <= OSC_7501_CARRY_CHARS && !/[\x07]|\x1b\\/.test(rest) ? rest : "" };
   }
   for (let len = Math.min(OSC_7501_PREFIX.length - 1, text.length); len > 0; len -= 1) {
-    if (text.endsWith(OSC_7501_PREFIX.slice(0, len))) return { state, states, carry: text.slice(-len) };
+    if (text.endsWith(OSC_7501_PREFIX.slice(0, len))) return { state, states, reports, queried, carry: text.slice(-len) };
   }
-  return { state, states, carry: "" };
+  return { state, states, reports, queried, carry: "" };
 }
 
 export function runtimeStateFromOsc133Chunk(

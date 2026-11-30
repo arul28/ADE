@@ -692,11 +692,22 @@ DAEX owns the record and the UI; the vendor's goal mechanism is the engine.
 | Grok | ACP `goal` command (`<objective>\|pause\|resume\|clear`), when goal mode is on | Set, edit, pause/resume, clear; between turns; status not reported |
 | Devin | ACP `goal` command (`<objective>\|resume\|clear`) | Set, edit, clear; between turns; status not reported |
 | Antigravity | `/goal <objective>` over ACP | Set only; status not reported |
-| Kimi, Pi, Droid, Cursor | none | No card; the profile says why |
+| Cursor | A prompt asking the model to call its `create_goal` / `update_goal` tools (`goalRequestPrompt`, profile `askModel`); status read from the local agent's latest checkpoint (`goalState`) after each run | Set, edit (clear-and-create), pause/resume, clear; between turns; local runs only |
+| Kimi, Pi, Droid | none | No card; the profile says why |
 
 For `status: "sent"` providers the `/goal ...` message is the record
 (`noteSentGoalCommand`): typed in the composer or sent by the card, it is the
 same message.
+
+Cursor (@cursor/sdk 1.5.2) has no client goal call, and its stream drops the
+goal tool calls, so the worker reads `checkpointStore.loadLatest(agentId)`
+after each local run (`cursorSdkGoalFromCheckpoint`, one local store read per
+turn end, 2 s cap) and puts the reading on `run_result.goal`;
+`applyCursorSdkGoal` settles the card. Cursor offers the goal tools and
+continues a goal after a turn only under its server gate
+`agent_goal_continuation`. With the gate off the model creates no goal: the
+card keeps the goal as "sent" and the chat posts one notice saying Cursor won't
+keep working on it. Cursor Cloud runs report no goal.
 
 The goal shows first in the actions drawer and as a Work-row glyph
 (`projectActiveGoal`, every provider). Reached or blocked goals post
@@ -879,13 +890,30 @@ modes per provider are in
   next turn. A cloud account without cloud steering (`FeatureUnavailableError`)
   refuses, and the message is staged with the fallback notice; a steer the
   server turns into a queued follow-up run is cancelled and staged the same way.
+- **Droid and Pi:** **Interrupt & continue** (DAEX's engine, `replaceRunningTurn`
+  with `stop_and_clear`): Droid's `interruptSession` or Pi's abort, a wait for
+  the run to end (Pi is not a hosted-turn provider, so the settle wait reads its
+  runtime's `busy` / `activeTurnId`), then the message as the next turn on the
+  same session. Pi's abort drops Pi's own staged steers, as Stop does. Droid
+  also has **Send during turn**: the worker's `steer` calls droid-sdk 0.11
+  `addUserMessage({ queuePlacement: "end_of_turn" })`, which Droid's daemon
+  folds into the running loop; a refusal stages the message instead. Droid's
+  `/compact` (`compact()`) and file rewind (`getRewindInfo` / `rewind`, keyed by
+  the turn prompt's Droid id in `rewindPointIds`) both move the chat to the new
+  session Droid returns (`adoptDroidReplacementSession`), and Stop's background
+  choice kills the processes Droid's `background_processes_changed` snapshots
+  name. OpenCode's file rewind is `session.revert.stage` then `commit`, to the
+  message id `session.prompt` answered. None is checked in a live turn yet.
 - **Devin and Grok** (ACP, `dialect.midTurnMessage`, partial): Devin gets a
   concurrent `session/prompt` that joins the running turn when `initialize`
   advertises `cognition.ai/midTurnPrompts` (Devin's own SDK does the same); a
   refusal that arrives later puts the message back on the queue. Grok gets its
   undocumented `_x.ai/interject { sessionId, text }`; any error stages the
-  message, and "method not found" stops the tries for the chat. Neither is
-  checked in a live turn yet. Qwen, Kimi and Antigravity stay queue-only.
+  message, and "method not found" stops the tries for the chat. Antigravity
+  gets a concurrent `session/prompt` too (agy 1.5.0 added "steering a running
+  turn by sending another prompt"; it advertises nothing, so it is always
+  tried, and a refusal stages the message). None is checked in a live turn
+  yet. Qwen and Kimi stay queue-only.
 - `steer()` returns `{ steerId, queued, reason?: "queue_full" }`. Immediate
   modes are one atomic call. Each steer settles once (`settledSteerIds`).
 - **The CTO thread's queue cap is zero:** deliveries without a mode use the

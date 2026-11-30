@@ -31,12 +31,19 @@ export type ProviderMachineSettings = {
    * refresh during runs only).
    */
   piCacheWarmBetweenMessages: boolean | null;
+  /**
+   * Copilot chats may make and edit images with Copilot's own image model
+   * (`tools.imageGeneration`, on by default in Copilot's CLI). Each image
+   * spends the account's AI credits. Default on.
+   */
+  copilotImageGeneration: boolean;
 };
 
 export const DEFAULT_PROVIDER_MACHINE_SETTINGS: ProviderMachineSettings = {
   claudeKeepChatHistory: true,
   claudeAllowOwnWorktrees: false,
   piCacheWarmBetweenMessages: null,
+  copilotImageGeneration: true,
 };
 
 /** What Pi's own settings file says about cache warming, read on that machine. */

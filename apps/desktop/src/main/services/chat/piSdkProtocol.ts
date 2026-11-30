@@ -157,7 +157,8 @@ export function piSdkMcpServersFromCaller(servers: CallerMcpServers | null): Rec
         ...(server.headers && Object.keys(server.headers).length ? { headers: server.headers } : {}),
       };
     }
-    // SSE never gets here: `registryMcpSupport` leaves it out for Pi, which has no SSE client.
+    // SSE never gets here: Pi has no SSE client, so the registry leaves it out
+    // (`registryMcpSupport`) and an embedder's is refused at create (`callerMcpDeliveryProblem`).
   }
   return out;
 }

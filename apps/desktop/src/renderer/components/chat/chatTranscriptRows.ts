@@ -41,6 +41,7 @@ import {
   type HostSleepNoticeShape,
 } from "../../../shared/hostSleepNotice";
 import { isLegacyProviderRetryNotice } from "../../../shared/providerRetryPresentation";
+import { isDroppedSteerDeliveryState, isSettledSteerDeliveryState } from "../../../shared/chatTranscript";
 import { groupStoppedSubagentResultCards, subagentResultKey, subagentSpawnKey } from "./chatSubagentCardGrid";
 import { groupedEnvelopeTurnId } from "./chatTranscriptTurnFolds";
 import { computerUseEntryWroteImage } from "./chatComputerUseRows";
@@ -4649,7 +4650,34 @@ function rowDrawsVisibleItem({ event }: ChatTranscriptRenderEnvelope): boolean {
 export function filterVisibleTranscriptRows(
   rows: readonly ChatTranscriptRenderEnvelope[],
 ): ChatTranscriptRenderEnvelope[] {
-  return foldQuietNoticeLines(foldSpawnCompletionLines(foldSelfHealedFailures(rows.filter(rowDrawsVisibleItem))));
+  return foldQuietNoticeLines(foldSpawnCompletionLines(foldSelfHealedFailures(dropDeliveredSteerNotices(rows.filter(rowDrawsVisibleItem)))));
+}
+
+/**
+ * "Delivering your queued message..." says a staged message is on its way;
+ * once the message itself is in the transcript (its row carries the same
+ * steer id) the notice has nothing left to say, and it used to stay for good.
+ */
+function dropDeliveredSteerNotices(rows: ChatTranscriptRenderEnvelope[]): ChatTranscriptRenderEnvelope[] {
+  let delivered: Set<string> | null = null;
+  for (const { event } of rows) {
+    if (
+      event.type === "user_message"
+      && event.steerId
+      && isSettledSteerDeliveryState(event.deliveryState)
+      && !isDroppedSteerDeliveryState(event.deliveryState)
+    ) {
+      (delivered ??= new Set()).add(event.steerId);
+    }
+  }
+  if (!delivered) return rows;
+  const done = delivered;
+  return rows.filter(({ event }) => !(
+    event.type === "system_notice"
+    && event.steerId
+    && done.has(event.steerId)
+    && /\bdelivering\b/i.test(event.message)
+  ));
 }
 
 type TerminusDoneEvent = Extract<AgentChatEvent, { type: "done" }>;

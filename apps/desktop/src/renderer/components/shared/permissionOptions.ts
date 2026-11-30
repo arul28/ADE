@@ -92,7 +92,7 @@ export function getPermissionOptions(opts: {
       {
         value: "full-auto",
         label: "Full Access",
-        shortDesc: "Persistent session with full tool access",
+        shortDesc: "No sandbox, no prompts, no limits",
         detail: "Run this long-lived identity with full access. This is the trusted persistent-operator mode for a project operator that can work continuously without per-action permission prompts.",
         allows: ["All configured tools for this session", "Model switches that follow the surface's chat policy while keeping the same identity"],
         warning: "Use this when you want the agent to operate as a trusted persistent teammate.",
@@ -185,8 +185,8 @@ export function getPermissionOptions(opts: {
       {
         value: "full-auto",
         label: "Full access",
-        shortDesc: "Unrestricted \u2014 skips all approval prompts",
-        detail: "No sandbox, no approvals and no limits. Codex runs shell commands and applies patches anywhere on this computer without asking. Use only in an externally sandboxed environment.",
+        shortDesc: "No sandbox, no prompts, no limits",
+        detail: "No sandbox, no prompts, no limits. Codex runs shell commands and applies patches anywhere on this computer without asking. Use only in an externally sandboxed environment.",
         allows: ["shell \u2014 unrestricted", "apply_patch \u2014 unrestricted", "Network access"],
         warning: "\u26a0 Removes all sandboxing. Only safe in trusted, isolated environments.",
         safety: "danger",
@@ -364,7 +364,7 @@ export function getPermissionOptions(opts: {
       {
         value: "full-auto",
         label: "Allow",
-        shortDesc: "No prompts, no limits",
+        shortDesc: "No sandbox, no prompts, no limits",
         detail: `Every OpenCode permission is set to allow, with no ${BRAND.NAME} lane limits: edits, commands, other folders, .env reads and worktree tools all run without asking.`,
         allows: ["Every OpenCode tool without prompts", "Files outside the lane", "Worktree and session tools"],
         warning: "Only use in trusted or isolated lanes.",

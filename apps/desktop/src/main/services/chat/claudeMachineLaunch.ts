@@ -25,12 +25,41 @@ export const CLAUDE_AGENT_TOOL_MATCHER = "Agent|Task";
 /** Hidden `ade __ade-cli-turn-hook` mode the CLI's PreToolUse hook runs. */
 export const CLAUDE_WORKTREE_GUARD_HOOK_MODE = "claude-worktree-guard";
 
+/**
+ * Hidden `ade __ade-cli-turn-hook` mode the CLI's WorktreeCreate hook runs.
+ * Claude Code makes every worktree of its own through WorktreeCreate when one
+ * is set (`--worktree`, `isolation: "worktree"`, EnterWorktree, a background
+ * agent), and a hook that fails stops it, so this one refusal covers every
+ * path the PreToolUse guard and the denied tools might miss.
+ */
+export const CLAUDE_WORKTREE_CREATE_GUARD_HOOK_MODE = "claude-worktree-create-guard";
+
 export const CLAUDE_WORKTREE_REFUSAL = `${BRAND.NAME} lanes own the worktrees here, so Claude doesn't make its own. Run this subagent without worktree isolation, in this lane. For separate work, ask the person for a new ${BRAND.NAME} lane. (They can allow Claude's own worktrees in Settings › Providers › Claude.)`;
 
 export const CLAUDE_LANES_NOT_WORKTREES_PROMPT = [
   `# Worktrees`,
   `${BRAND.NAME} runs this session in a lane: the lane owns its folder, its branch and its machine. Do not create git worktrees of your own: EnterWorktree and ExitWorktree are not available, and subagents run without \`isolation: "worktree"\`. When work needs a separate checkout, ask for a new ${BRAND.NAME} lane instead.`,
 ].join("\n");
+
+/** Claude Code's tool the model sets a session goal with (`/goal`'s model-side twin). */
+export const CLAUDE_SET_GOAL_TOOL = "SetGoal";
+
+/**
+ * The goal a SetGoal call set directly, or null. Claude Code 2.1.332's input
+ * is `{ condition, ask_user? }` and its result `{ condition, askUser }`; with
+ * `askUser` true the condition is only proposed, and the person's approval
+ * comes back later as Claude's own `active_goal`.
+ */
+export function claudeSetGoalCondition(toolInput: unknown, toolResponse: unknown): string | null {
+  const record = (value: unknown): Record<string, unknown> | null =>
+    value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
+  const input = record(toolInput);
+  const response = record(toolResponse);
+  const askedUser = typeof response?.askUser === "boolean" ? response.askUser : input?.ask_user !== false;
+  if (askedUser) return null;
+  const condition = typeof response?.condition === "string" ? response.condition : input?.condition;
+  return typeof condition === "string" && condition.trim() ? condition.trim() : null;
+}
 
 /** True for an Agent/Task call that asks for its own worktree. */
 export function claudeAgentCallAsksForWorktree(toolName: unknown, toolInput: unknown): boolean {
@@ -81,6 +110,16 @@ export function applyClaudeMachineSettingsToSdkOptions(opts: ClaudeSDKOptions, s
       )],
     },
   ];
+  // Every worktree Claude would make goes through WorktreeCreate; a hook that
+  // throws fails the creation with this reason ("WorktreeCreate hook failed: …").
+  hooks.WorktreeCreate = [
+    ...(hooks.WorktreeCreate ?? []),
+    {
+      hooks: [async () => {
+        throw new Error(CLAUDE_WORKTREE_REFUSAL);
+      }],
+    },
+  ];
   opts.hooks = hooks;
   // Only on Claude Code's own prompt with DAEX's append: an embedder's whole
   // custom prompt is theirs, and the refusal still explains itself there.
@@ -111,6 +150,15 @@ export function claudeCliMachineSettings(
             type: "command",
             command: hookCommand.cliPath,
             args: [hookCommand.hookArg, CLAUDE_WORKTREE_GUARD_HOOK_MODE],
+            timeout: 10,
+          }],
+        }],
+        // Fails every worktree creation with the refusal on stderr.
+        WorktreeCreate: [{
+          hooks: [{
+            type: "command",
+            command: hookCommand.cliPath,
+            args: [hookCommand.hookArg, CLAUDE_WORKTREE_CREATE_GUARD_HOOK_MODE],
             timeout: 10,
           }],
         }],

@@ -748,10 +748,10 @@ struct WorkActiveSendCapability: Equatable {
     // cancel-and-resend.
     case "pi":
       return WorkActiveSendCapability(modes: [.inline, .queue], agentLabel: "Pi", interruptContinues: false)
-    // Qwen and Grok are queue-only in `ACTIVE_TURN_DISPATCH_MODES`,
-    // which is what the default arm already gives them. They are listed anyway
-    // so the label reads with the provider's name instead of "the agent", and
-    // so the next person diffing this table against the TS one sees them here.
+    // Desktop's table gives Qwen a partial inline mode (its ACP drain at the
+    // next tool boundary). iOS keeps it queue-only for the same reason as Grok
+    // and Devin below: an older brain rejects an inline send for it. Listed so
+    // the label reads with the provider's name instead of "the agent".
     case "qwen":
       return WorkActiveSendCapability(modes: [.queue], agentLabel: "Qwen", interruptContinues: false)
     // Kimi adds an interrupt ADE runs itself: stop the turn, then send the
@@ -896,14 +896,14 @@ struct WorkChatStopCapability: Equatable {
   }
 
   /// Mirrors desktop `providerStopModeSupport`. Background work: Claude,
-  /// OpenCode and Codex can stop it. Keeping the queue: Pi and ACP agents drop
-  /// queued messages on interrupt. Child chats are ADE chats, so every provider
-  /// can stop them. Nil reason means supported.
+  /// OpenCode, Codex, Muse and Copilot can stop it. Keeping the queue: Pi and
+  /// ACP agents drop queued messages on interrupt. Child chats are ADE chats,
+  /// so every provider can stop them. Nil reason means supported.
   static func unsupportedReason(provider: String?, mode: AgentChatStopMode) -> String? {
     let key = (provider ?? "").trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
     let name = providerLabel(provider)
-    let canStopBackground = ["claude", "opencode", "codex", "muse"].contains(key)
-    let keepsQueue = ["claude", "opencode", "codex", "muse", "cursor", "droid"].contains(key)
+    let canStopBackground = ["claude", "opencode", "codex", "muse", "copilot"].contains(key)
+    let keepsQueue = ["claude", "opencode", "codex", "muse", "cursor", "droid", "copilot"].contains(key)
     if stopsBackground(mode) && !canStopBackground {
       return "\(name) can't stop background work its agent started."
     }

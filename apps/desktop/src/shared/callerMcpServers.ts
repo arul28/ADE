@@ -98,20 +98,11 @@ export function callerMcpSupport(
 
 /**
  * Providers that get the MCP registry's servers although an embedder cannot
- * hand them servers of its own (their row above stays `unsupported`).
- *
- * Pi: the chat worker registers the registry's servers in Pi's own MCP support
- * (`pi.registerMcpServer`). Pi has no legacy SSE client. Opening Pi to
- * caller-injected servers and strict mode is a separate SDK contract change
- * (the SDK fixture pins Pi's verdict), so it is not made here.
- *
- * Copilot and the five ACP agents take the caller's servers along with the
- * registry's (`callerMcpServersForLaunch`), so they have best-effort caller
- * rows instead of a row here.
+ * hand them servers of its own (their row above stays `unsupported`). None
+ * today: Pi, the last one, takes the caller's servers with the registry's
+ * (`callerMcpServersForLaunch`), like Copilot and the ACP agents.
  */
-const REGISTRY_ONLY_MCP_SUPPORT: Readonly<Record<string, { unsupportedTransports: readonly AgentChatMcpServerConfig["type"][] }>> = {
-  pi: { unsupportedTransports: ["sse"] },
-};
+const REGISTRY_ONLY_MCP_SUPPORT: Readonly<Record<string, { unsupportedTransports: readonly AgentChatMcpServerConfig["type"][] }>> = {};
 
 /**
  * Whether a provider gets the MCP registry's servers, and which transports it

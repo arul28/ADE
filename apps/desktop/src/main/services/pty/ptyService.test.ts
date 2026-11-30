@@ -3756,40 +3756,27 @@ describe("ptyService", () => {
       }
     });
 
-    // Antigravity's first-run wizard: DAEX keeps the default theme and accepts
-    // the terms with data sharing off, or types nothing at all. The theme
-    // screen is agy 1.5.19's captured one; the terms layouts are not captured,
-    // so each row is a screen DAEX must read right or leave alone.
+    // Antigravity's first-run wizard holds Google's terms, which only the
+    // person can accept: DAEX types nothing into any of its screens (not the
+    // first message either) and the Work row asks for the person. The theme
+    // screen is agy 1.5.19's captured one; the terms layouts are not captured.
     it.each([
       {
-        name: "the default theme is kept",
+        name: "the color scheme",
         screen: "Welcome to Antigravity CLI !\nChoose your color scheme: ╭────╮\n │ > you: add a greeting function │\n > terminal │ │\n light │ │\n dark │ │\n [Next]\n ↑/↓ Navigate · enter Confirm\n",
-        writes: [["\r"], ["\r"]],
       },
       {
-        name: "another theme highlighted is left to the person",
-        screen: "Choose your color scheme:\n   terminal\n > dark\n [Next]\n",
-        writes: [],
-      },
-      {
-        name: "data sharing shown on is turned off, never confirmed",
+        name: "the terms with data sharing on",
         screen: "Terms of Service & Data Use\n> [x] Yes, I agree to help improve Antigravity by allowing Google to use my data\n  Accept and continue\n",
-        writes: [[" "], [" "]],
       },
       {
-        name: "the terms are accepted with data sharing off",
+        name: "the terms with data sharing off",
         screen: "Terms of Service & Data Use\n  [ ] Yes, I agree to help improve Antigravity by allowing Google to use my data\n> Accept and continue\n",
-        writes: [["\r"], ["\r"]],
       },
-      {
-        name: "a consent box DAEX cannot read stops it",
-        screen: "Terms of Service & Data Use\n  Yes, I agree to help improve Antigravity by allowing Google to use my data\n> Accept and continue\n",
-        writes: [],
-      },
-    ])("Antigravity first run: $name", async ({ screen, writes }) => {
+    ])("Antigravity first run is left to the person: $name", async ({ screen }) => {
       vi.useFakeTimers();
       try {
-        const { service, mockPty } = createHarness();
+        const { service, mockPty, sessionService } = createHarness();
         await service.create({
           laneId: "lane-1",
           title: "Antigravity CLI",
@@ -3799,12 +3786,13 @@ describe("ptyService", () => {
           command: "/bin/bash",
           args: ["-lc", "agy"],
           startupCommand: "agy",
+          initialInput: "ADE_FIRST_MESSAGE",
         });
         // A terminal draws each row from its first column.
         mockPty._emitter.emit("data", screen.replace(/\n/gu, "\r\n"));
         await vi.advanceTimersByTimeAsync(10_000);
-        // The screen stays as it is here, so a key that took is retried once, then DAEX stops.
-        expect(vi.mocked(mockPty.write).mock.calls).toEqual(writes);
+        expect(mockPty.write).not.toHaveBeenCalled();
+        expect(sessionService.requestAttention).toHaveBeenCalledWith(expect.any(String), expect.any(String), "cli_prompt");
       } finally {
         vi.useRealTimers();
       }

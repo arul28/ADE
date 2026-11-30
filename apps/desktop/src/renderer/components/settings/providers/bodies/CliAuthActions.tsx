@@ -131,7 +131,11 @@ const FACTORY_SETTINGS_URL = "https://app.factory.ai/settings";
 /** Signed in to Factory: where a free account links the plan its models run on, and a Re-check after. */
 function DroidModelPlan({ ctx }: { ctx: ProvidersViewContext }) {
   const connection = ctx.status?.providerConnections?.droid ?? null;
-  if (ctx.isInitialCheckInFlight || !(connection?.runtimeAvailable || connection?.authAvailable)) return null;
+  // Only once Factory's sign-in is known: a plan connects to a signed-in account.
+  const signedIn = connection?.signInState
+    ? connection.signInState === "signed-in"
+    : connection?.authAvailable === true;
+  if (ctx.isInitialCheckInFlight || !signedIn) return null;
   const checking = ctx.signInCheckBusy === "droid";
   return (
     <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>

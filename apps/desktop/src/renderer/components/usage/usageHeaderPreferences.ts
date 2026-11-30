@@ -3,7 +3,7 @@ import type { UsageProvider } from "../../../shared/types";
 
 const STORAGE_KEY = "ade.usageHeaderPreferences";
 const CHANGE_EVENT = "ade:usage-header-preferences-changed";
-const PROVIDERS: UsageProvider[] = ["claude", "codex", "cursor", "copilot", "grok", "opencode", "kimi", "antigravity"];
+const PROVIDERS: UsageProvider[] = ["claude", "codex", "cursor", "copilot", "grok", "opencode", "kimi"];
 
 export type UsageHeaderPreferences = {
   showInHeader: boolean;

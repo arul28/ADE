@@ -1026,6 +1026,7 @@ export const ADE_ACTION_ALLOWLIST: Partial<Record<AdeActionDomain, readonly stri
     "releaseChatRuntime",
     "listClaudePlugins",
     "listCodexPlugins",
+    "listCodexHooks",
     "listClaudeSessions",
     "listSessions",
     // Tracked `--mode cli` children with their parent lineage: `ade chat list`

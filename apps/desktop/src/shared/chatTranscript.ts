@@ -235,11 +235,17 @@ export function canonicalSteerRows(
   options?: { sessionId?: string },
 ): Map<number, CanonicalSteerRow | null> {
   const rowsBySteerId = new Map<string, Array<{ index: number; event: UserMessageChatEvent }>>();
+  /** Where each steer was last announced as on its way ("Delivering your queued message..."). */
+  const deliveringAtBySteerId = new Map<string, number>();
   for (let index = 0; index < envelopes.length; index += 1) {
     const envelope = envelopes[index]!;
     const event = envelope.event;
-    if (event?.type !== "user_message") continue;
     if (options?.sessionId != null && envelope.sessionId !== options.sessionId) continue;
+    if (event?.type === "system_notice" && event.steerId?.trim() && /\bdelivering\b/i.test(event.message)) {
+      deliveringAtBySteerId.set(event.steerId.trim(), index);
+      continue;
+    }
+    if (event?.type !== "user_message") continue;
     const steerId = event.steerId?.trim();
     if (!steerId) continue;
     const rows = rowsBySteerId.get(steerId);
@@ -247,7 +253,7 @@ export function canonicalSteerRows(
     else rowsBySteerId.set(steerId, [{ index, event }]);
   }
   const plan = new Map<number, CanonicalSteerRow | null>();
-  for (const rows of rowsBySteerId.values()) {
+  for (const [steerId, rows] of rowsBySteerId) {
     let canonical = rows[rows.length - 1]!;
     for (let k = rows.length - 1; k >= 0; k -= 1) {
       if (isSettledSteerDeliveryState(rows[k]!.event.deliveryState)) {
@@ -256,6 +262,13 @@ export function canonicalSteerRows(
       }
     }
     const stillQueued = canonical.event.deliveryState === "queued";
+    // Left the queue as a turn of its own after its last queued row: that
+    // turn writes the message as a plain row (Codex, Droid, Copilot, ...), so
+    // the staged row would be the same message twice.
+    if (stillQueued && (deliveringAtBySteerId.get(steerId) ?? -1) > rows[rows.length - 1]!.index) {
+      for (const row of rows) plan.set(row.index, null);
+      continue;
+    }
     const turnId = canonical.event.turnId?.trim() ?? "";
     const position = rows.find((row) => {
       if (!stillQueued && row.event.deliveryState === "queued") return false;

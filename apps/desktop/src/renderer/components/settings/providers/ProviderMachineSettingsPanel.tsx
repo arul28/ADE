@@ -1,6 +1,7 @@
 /**
  * Provider behavior on the page's machine (`shared/providerMachineSettings.ts`):
- * Claude's history and worktrees, Pi's cache warming. Each value belongs to the
+ * Claude's history and worktrees, Pi's cache warming, Copilot's image
+ * generation. Each value belongs to the
  * machine picked at the top of the Providers page, is stored there and applies
  * to the next chat or terminal that machine starts. Reads and writes go to that
  * machine by the page's pin.
@@ -207,10 +208,36 @@ function PiMachineSettings() {
   );
 }
 
+function CopilotMachineSettings() {
+  const { snapshot, failed, saving, save } = useProviderMachineSettings();
+  const settings = snapshot?.settings ?? null;
+  return (
+    <MachineCard>
+      <ModernRows>
+        <ModernRow
+          title="Let Copilot make images"
+          hint={failed
+            ? "Unavailable right now."
+            : "Copilot can make and edit images with its own image model, as its CLI does. Each image uses your Copilot AI credits. Applies to Copilot chats started here."}
+          control={(
+            <SettingsToggle
+              label="Let Copilot make images"
+              checked={settings?.copilotImageGeneration ?? true}
+              disabled={!settings || saving}
+              onChange={(next) => void save({ copilotImageGeneration: next })}
+            />
+          )}
+        />
+      </ModernRows>
+    </MachineCard>
+  );
+}
+
 /** The machine settings a provider page has, or nothing. */
 export function ProviderMachineSettingsPanel({ providerId }: { providerId: string }) {
   if (!isAdeAvailable(window.ade?.ai?.getProviderMachineSettings)) return null;
   if (providerId === "claude") return <ClaudeMachineSettings />;
   if (providerId === "pi") return <PiMachineSettings />;
+  if (providerId === "copilot") return <CopilotMachineSettings />;
   return null;
 }

@@ -290,9 +290,32 @@ commands."
 ## Turns and events
 
 - Send `session.send`; steer `mode: "immediate"`; queue `mode: "enqueue"`;
-  interrupt `session.abort()` (message not resent); turn end `session.idle`;
-  close `session.disconnect()` (data kept; DAEX never deletes a chat's SDK
-  session).
+  interrupt `session.abort()`; turn end `session.idle`; close
+  `session.disconnect()` (data kept; DAEX never deletes a chat's SDK session).
+- A queued message waits on Copilot's own queue, not DAEX's. `send` returns its
+  message id (`queuedMessageIdBySteerId`), which finds it in
+  `session.rpc.queue.pendingItems()` to move (`moveItem`), edit (`updateText`)
+  or cancel (`removeAt`) it.
+- "Interrupt & continue" aborts the turn, waits for it to settle, then sends the
+  message as the next turn on the same session (`interruptAndContinueTurn`).
+- Stop's background modes also call `session.rpc.cancelAllBackgroundAgents()`
+  (subagents, sidekicks and the shells they attached). A Stop that keeps the
+  queue calls `interruptMainTurn({ flushQueued: true })` (a refusal falls back
+  to the abort); Copilot then runs its queue as the next turn.
+- A turn Copilot starts on its own (that kept queue, a `/after` or `/every`
+  run it still owns) is followed: its root `user.message` opens a DAEX turn
+  (`followCopilotOwnTurn`) and `session.idle` closes it. A queued row reads
+  delivered when a `user.message` carries its message id.
+- "Send now" on a queued row is `queue.sendNow` (into the live turn's steering
+  lane); "interrupt" takes it off the queue and runs the redirect.
+- `/after` and `/every` run as Copilot's own commands. Copilot's
+  `session.schedule_created` moves the schedule to DAEX's scheduler
+  (`mirrorCopilotScheduleEvent`: a one-shot as a wakeup, a cron or a
+  whole-minute interval as a cron) and stops Copilot's copy
+  (`schedule.stop`), so it fires once, durably. A self-paced schedule stays
+  Copilot's.
+- `/usage` adds Copilot's predicted AI-credit limit for the session
+  (`limitPrediction.predict`).
 - Mapping lives in `copilotSdkEventMapper.ts`. Notable rules:
   - A full `assistant.message` is skipped when its deltas streamed.
   - `tool.execution_complete` `fileEdits` → file-change rows with diffs from
@@ -310,7 +333,17 @@ commands."
   - `session.mcp_server_status_changed` failure → one notice per server per
     chat. `model.call_failure` is not shown (per-attempt retries).
   - Subagent events carry an envelope `agentId`; only their start/result cards
-    and tool calls reach the transcript, but their tokens count.
+    and tool calls reach the transcript, but their tokens count. The subagent
+    panel's full transcript is the open session's `getEvents()` filtered by
+    that id (worker `subagent_events`), mapped as a turn of its own
+    (`mapCopilotSubagentEventsToTranscript`). A closed chat shows none: opening
+    the session to read it would resume it.
+  - Interactive chats turn on Copilot's image generation
+    (`tools.imageGeneration`, on by default in Copilot's CLI; not on a custom
+    route). Its `image_generation` result names the file in a `saved_to:` line,
+    which the media card reads. Settings › Providers › Copilot ("Let Copilot
+    make images", `copilotImageGeneration` in the machine's provider settings,
+    default on) turns it off on that machine.
 
 ## Attachments
 
@@ -325,7 +358,11 @@ prompt.
   `registryMcpSupport` has a Copilot row), with `Authorization` headers for
   signed-in registry servers.
 - Interactive chats keep Copilot's own discovery (workspace `.mcp.json`,
-  `COPILOT_HOME/mcp-config.json`).
+  `COPILOT_HOME/mcp-config.json`). A chat created with `strictMcpConfig`
+  (`strictMcp` in the open payload) turns off every server
+  `mcp.config.list()` and `mcp.discover()` find (user, workspace, plugin) that
+  the caller did not supply, as `mcp.disabledServers`; Copilot's built-in
+  servers stay, and a failed listing fails the open.
 - `onMcpAuthRequest`: if DAEX already sends a header for that URL, cancel
   quietly; if the registry holds a sign-in for that URL (`sameMcpServerUrl`),
   return that token; otherwise cancel and post one notice per chat and server

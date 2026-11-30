@@ -27,6 +27,8 @@ import type {
 import {
   CURSOR_SDK_COMPACT_SKIPPED_KEY,
   type CursorSdkCompactSkipped,
+  type CursorSdkGoalReading,
+  cursorSdkGoalFromCheckpoint,
   isCursorSdkBusyErrorText,
   isCursorSdkNothingToSummarizeText,
   CURSOR_SDK_TURN_TELEMETRY_KEY,
@@ -942,6 +944,8 @@ async function sendPrompt(payload: CursorSdkSendPrompt): Promise<unknown> {
       ...(runFailure.errorDetail ? { errorDetail: runFailure.errorDetail } : {}),
     });
   }
+  // One-shot callers (titles, commit messages) have no goal card.
+  const goal = payload.resetConversation ? undefined : await readLocalGoal(run.agentId);
   post({
     type: "run_result",
     result,
@@ -951,9 +955,47 @@ async function sendPrompt(payload: CursorSdkSendPrompt): Promise<unknown> {
     ...(sdkRequestId ? { sdkRequestId } : {}),
     ...(runFailure.errorCode ? { errorCode: runFailure.errorCode } : {}),
     ...(runFailure.errorDetail ? { errorDetail: runFailure.errorDetail } : {}),
+    ...(goal !== undefined ? { goal } : {}),
   });
   currentRun = null;
   return result;
+}
+
+/** A checkpoint read slower than this leaves the goal unread for the turn. */
+const LOCAL_GOAL_READ_TIMEOUT_MS = 2_000;
+const TIMED_OUT = Symbol("timed_out");
+
+/**
+ * The agent's goal after a run, from the latest checkpoint the SDK saved
+ * (`checkpointStore.loadLatest`, one local store read per turn end). Cursor's
+ * stream drops `create_goal` / `update_goal`, so this is how DAEX sees a goal
+ * and its status. Undefined when the read fails or is slow: the host then
+ * leaves the goal as it is.
+ */
+async function readLocalGoal(agentId: string): Promise<CursorSdkGoalReading | null | undefined> {
+  const checkpoints = localAgentPlatform?.checkpointStore;
+  if (!checkpoints || typeof checkpoints.loadLatest !== "function") return undefined;
+  const timeout: { timer: NodeJS.Timeout | null } = { timer: null };
+  try {
+    const checkpoint = await Promise.race([
+      checkpoints.loadLatest(agentId),
+      new Promise<typeof TIMED_OUT>((resolve) => {
+        timeout.timer = setTimeout(() => resolve(TIMED_OUT), LOCAL_GOAL_READ_TIMEOUT_MS);
+      }),
+    ]);
+    if (checkpoint === TIMED_OUT) return undefined;
+    return cursorSdkGoalFromCheckpoint(checkpoint);
+  } catch (error) {
+    post({
+      type: "log",
+      level: "debug",
+      message: "Cursor SDK goal read from the latest checkpoint failed.",
+      detail: { agentId, error: errorMessage(error) },
+    });
+    return undefined;
+  } finally {
+    if (timeout.timer) clearTimeout(timeout.timer);
+  }
 }
 
 async function cancelRun(): Promise<void> {

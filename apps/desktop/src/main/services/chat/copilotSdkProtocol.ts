@@ -33,6 +33,14 @@ export type CopilotSdkSessionConfig = {
   skillDirectories?: string[];
   mcpServers?: SessionMcpOptions["servers"];
   disabledMcpServers?: string[];
+  /**
+   * Strict MCP: the worker also turns off every server Copilot would load on
+   * its own (user config, the workspace, plugins), keeping only `mcpServers`
+   * and Copilot's built-in ones. It fails the open when it cannot list them.
+   */
+  strictMcp?: boolean;
+  /** This machine's Copilot image-generation choice (provider machine settings); on when absent. */
+  imageGeneration?: boolean;
   permissionMode?: string;
   /** Context use (0–1) at which Copilot starts compacting in the background; its default otherwise. */
   backgroundCompactionThreshold?: number;
@@ -89,6 +97,24 @@ export type CopilotSdkMcpAppsRequest =
   | { chatId: string; op: "readResource"; serverName: string; uri: string }
   | { chatId: string; op: "callTool"; serverName: string; toolName: string; arguments: Record<string, unknown> };
 
+/**
+ * A change to a message waiting on Copilot's own queue (`session.rpc.queue`,
+ * SDK 2.0.4): a message sent with `mode: "enqueue"` waits there, not in DAEX.
+ * The message is found by the id `send` returned (`pendingItems()[].messageId`).
+ */
+export type CopilotSdkQueueRequest =
+  | { chatId: string; op: "move"; messageId: string; toPosition: number }
+  | { chatId: string; op: "remove"; messageId: string }
+  /** Into the live turn's steering lane (`queue.sendNow`); not done when no turn is live. */
+  | { chatId: string; op: "sendNow"; messageId: string }
+  | { chatId: string; op: "update"; messageId: string; text: string };
+
+/**
+ * `queued: false`: the message is no longer on Copilot's queue (it was sent).
+ * `order`: the queued messages' ids after the change, in queue order.
+ */
+export type CopilotSdkQueueResult = { queued: boolean; done: boolean; order: string[] };
+
 /** What `listTools` answers: each connected server and its tools as the server listed them. */
 export type CopilotSdkMcpAppsTools = Array<{ server: string; tools: Array<Record<string, unknown>> }>;
 
@@ -107,7 +133,20 @@ export type CopilotSdkWorkerRequest =
   | { type: "usage_metrics"; requestId: string; payload: { chatId: string } }
   | { type: "task_control"; requestId: string; payload: CopilotSdkTaskControl }
   | { type: "mcp_apps"; requestId: string; payload: CopilotSdkMcpAppsRequest }
-  | { type: "abort" | "disconnect"; requestId: string; payload: { chatId: string } }
+  /**
+   * `stopBackground`: also cancel every running background agent
+   * (`session.cancelAllBackgroundAgents`, SDK 2.0.4), which an abort alone may leave running.
+   * `keepQueue`: stop with `interruptMainTurn({ flushQueued: true })` instead,
+   * so Copilot keeps its queue and runs it as the next turn.
+   */
+  | { type: "abort"; requestId: string; payload: { chatId: string; stopBackground?: boolean; keepQueue?: boolean } }
+  | { type: "disconnect"; requestId: string; payload: { chatId: string } }
+  /** One message on Copilot's own queue, found by the message id `send` returned. */
+  | { type: "queue"; requestId: string; payload: CopilotSdkQueueRequest }
+  /** Remove one of Copilot's own scheduled prompts (`session.rpc.schedule.stop`) once DAEX's scheduler holds it. */
+  | { type: "schedule_stop"; requestId: string; payload: { chatId: string; id: number } }
+  /** One subagent's own events from the session history (envelope `agentId`), oldest first. */
+  | { type: "subagent_events"; requestId: string; payload: { chatId: string; agentId: string } }
   | { type: "respond_permission"; requestId: string; payload: { waiterId: string; result: PermissionRequestResult; byPerson?: boolean } }
   | { type: "respond_exit_plan"; requestId: string; payload: { waiterId: string; result: ExitPlanModeResult; byPerson?: boolean } }
   | { type: "respond_user_input"; requestId: string; payload: { waiterId: string; response: { answer: string; wasFreeform: boolean }; byPerson?: boolean } }

@@ -895,6 +895,7 @@ import type {
   AgentChatCancelScheduledWorkResult,
   AgentChatClaudePlugin,
   AgentChatClaudePluginsArgs,
+  AgentChatCodexHook,
   AgentChatCodexPlugin,
   AgentChatCodexPluginsArgs,
   AgentChatReloadClaudePluginsArgs,
@@ -10555,6 +10556,14 @@ const adeBridge = {
     ): Promise<AgentChatCodexPlugin[]> =>
       callPinnedOrBoundRuntimeActionOr(pin, "chat", "listCodexPlugins", { args }, () =>
         ipcRenderer.invoke(IPC.agentChatListCodexPlugins, args),
+      ),
+    /** Codex's loaded hooks (`hooks/list`), read-only, from a live Codex chat on the pin's machine. */
+    listCodexHooks: async (
+      args: AgentChatCodexPluginsArgs = {},
+      pin?: OpenProjectBinding | null,
+    ): Promise<AgentChatCodexHook[]> =>
+      callPinnedOrBoundRuntimeActionOr(pin, "chat", "listCodexHooks", { args }, () =>
+        ipcRenderer.invoke(IPC.agentChatListCodexHooks, args),
       ),
     reloadClaudePlugins: async (
       args: AgentChatReloadClaudePluginsArgs,

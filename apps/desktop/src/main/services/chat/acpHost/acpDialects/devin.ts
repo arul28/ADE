@@ -78,8 +78,11 @@ import {
   capability,
   capabilityAbsent,
   defineAcpDialect,
+  type AcpGoalStatus,
   type AcpSpawnContext,
   type AcpSpawnPlan,
+  type AcpSubagentTracker,
+  type AcpTelemetrySignal,
 } from "../acpHostTypes";
 import type { AcpSessionUpdate } from "../acpProtocolTypes";
 import {
@@ -145,6 +148,90 @@ function normalizeDevinSessionUpdate(update: AcpSessionUpdate): AcpSessionUpdate
   return update;
 }
 
+const devinRecord = (value: unknown): Record<string, unknown> | null =>
+  value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null;
+const devinText = (...values: unknown[]): string | null => {
+  for (const value of values) if (typeof value === "string" && value.trim()) return value.trim();
+  return null;
+};
+
+/**
+ * Devin's goal record (`_cognition.ai/goal/get { sessionId }`, one of the
+ * goal extensions Devin's SDK 0.0.1-beta.9 lists). Local 3000.15.14 answers it
+ * (`{}` on a session with no goal, checked 2026-11-29); a set goal's field
+ * names were not captured, so the reader takes the common ones, and an answer
+ * that names no objective leaves DAEX's own record as it is. No goal
+ * notification is known, so DAEX reads it after each turn.
+ */
+export const devinGoalStatus: AcpGoalStatus = {
+  method: "_cognition.ai/goal/get",
+  params: ({ sessionId }) => ({ sessionId }),
+  read: (result) => {
+    const record = devinRecord(result);
+    const goal = devinRecord(record?.goal) ?? record;
+    const objective = devinText(goal?.objective, goal?.condition, goal?.text, goal?.goal);
+    if (!goal || !objective) return undefined;
+    const at = devinText(goal.updatedAt, goal.updated_at, goal.createdAt, goal.created_at);
+    const atMs = at ? Date.parse(at) : Number.NaN;
+    return {
+      objective,
+      status: devinText(goal.status, goal.state) ?? "active",
+      updatedAtMs: Number.isFinite(atMs) ? atMs : null,
+      lastReason: devinText(goal.lastReason, goal.reason),
+    };
+  },
+  changedNotification: null,
+};
+
+/**
+ * Devin's subagent runs, from the `_meta` of its session updates. Devin's SDK
+ * (`@cognition-ai/sdk` 0.0.1-beta.9, generated ACP types) lets any update
+ * carry `cognition.ai/subagent_started { agentId, title?, task?, profile?,
+ * depth?, isBackground?, model?, runId? }`, `cognition.ai/subagent_completed
+ * { agentId, success?, summary?, runId? }` and `cognition.ai/subagent_paused
+ * { agentId, paused }`; the 3000.15.14 binary holds the same structs (8 and 5
+ * fields). Not yet seen in a signed-in turn. A pause is not an end, so it
+ * opens and closes nothing. `_cognition.ai/subagents/list` is not this: it
+ * lists the custom subagent profiles on disk (`{ subagents: [{ name,
+ * description, path, provider, … }] }`, `{ subagents: [] }` locally).
+ */
+export function createDevinSubagentTracker(): AcpSubagentTracker {
+  const open = new Set<string>();
+  return (update) => {
+    const meta = devinRecord((update as { _meta?: unknown })._meta);
+    if (!meta) return [];
+    const signals: AcpTelemetrySignal[] = [];
+    const started = devinRecord(meta["cognition.ai/subagent_started"]);
+    const startedId = devinText(started?.agentId);
+    if (started && startedId && !open.has(startedId)) {
+      open.add(startedId);
+      const description = devinText(started.title, started.task);
+      const agentType = devinText(started.profile);
+      const model = devinText(started.model);
+      signals.push({
+        kind: "subagent_started",
+        agentId: startedId,
+        ...(agentType ? { agentType } : {}),
+        ...(model ? { model } : {}),
+        ...(description ? { description } : {}),
+      });
+    }
+    const completed = devinRecord(meta["cognition.ai/subagent_completed"]);
+    const completedId = devinText(completed?.agentId);
+    if (completed && completedId && open.delete(completedId)) {
+      const summary = devinText(completed.summary);
+      signals.push({
+        kind: "subagent_finished",
+        agentId: completedId,
+        status: completed.success === false ? "failed" : "completed",
+        ...(summary ? { summary } : {}),
+        usage: {},
+      });
+    }
+    return signals;
+  };
+}
+
 function buildSpawnPlan(context: AcpSpawnContext): AcpSpawnPlan {
   // `devin acp --model <name>` sets the default model for every ACP session the
   // server opens; the per-session `model` config option still overrides it. The
@@ -191,6 +278,23 @@ export const devinDialect = defineAcpDialect({
   midTurnMessage: {
     style: "prompt",
     advertised: (initialize) => initialize?.agentCapabilities?._meta?.["cognition.ai/midTurnPrompts"] === true,
+  },
+  // DAEX's bundled skills as workspace skills. 3000.15.14 advertises
+  // `sessionCapabilities.additionalDirectories` and
+  // `_meta["cognition.ai/multiRootWorkspace"]`; a `session/new` with a folder
+  // there loads that folder's `.agents/skills` and lists each skill as its own
+  // `/<name>` command (category "Skills"), and one without it does not
+  // (checked 2026-11-29 with a probe skill and no login). The folder is the
+  // lane's skill shim (`cursorAgentSkillShim.ts`). Sent on `session/new` only;
+  // whether `session/load` keeps it is unchecked. Not for Devin Cloud.
+  goalStatus: devinGoalStatus,
+  // Rows from the updates' `_meta` (`createDevinSubagentTracker`). No Stop:
+  // `_cognition.ai/subagent/cancel` is -32601 locally and `initialize` does
+  // not advertise `cognition.ai/subagentControl` (3000.15.14, 2026-11-29).
+  subagentTracker: createDevinSubagentTracker,
+  nativeSkillDirs: {
+    mechanism: "devin-additional-directories",
+    params: (dirs) => ({ additionalDirectories: [...dirs] }),
   },
   poolEnvKeys: ["WINDSURF_API_KEY"],
   // `session/close` ends one session and leaves the process's others

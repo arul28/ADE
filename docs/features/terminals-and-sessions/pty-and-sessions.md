@@ -70,14 +70,16 @@ it with the trust choice (`LAUNCH_DIALOG_ANSWERS`, keys from each CLI's source
 or capture: Enter on the default trust option for Droid, Pi, Kimi, Qwen,
 Copilot and Devin; `1` then Enter for Muse; `y` for Grok; `w` or `a` for
 Cursor; the pointer moved onto "Yes, I trust this folder", then Enter, for
-Claude and Antigravity). Antigravity's first-run wizard gets the default color
-scheme and its terms accepted with the data-use box off; DAEX turns that box
-off if it shows on and never confirms on it. Each key goes in only after the
+Claude and Antigravity). Antigravity's first-run wizard (a color scheme, then
+Google's terms) is never answered: only the person can accept Google's terms,
+so the Work row says "Antigravity needs you to accept Google's terms once on
+this computer", a waiting first message goes in once agy's prompt opens, and
+the trust dialog after the wizard is still answered. Each key goes in only after the
 screen settles and reads as that dialog, straight to the PTY (not the
 person's input, so a waiting first message still goes in once the prompt
 opens). DAEX stops when the person presses a key, when a screen is unchanged
 after an answer and one retry, or when it cannot read a screen (no visible
-pointer, an unreadable box, an unknown step); then the Work row asks for the
+pointer, no trust option it knows); then the Work row asks for the
 person (`pty.launch_dialog_answer_stopped`). While any of these screens is up,
 DAEX types no message into it (`canTakeTypedMessage` is false, a send is
 refused before delivery).
@@ -149,9 +151,16 @@ tracker (`PtyEntry.cliTurn`, `pty/cliTurnSignals.ts`) with phase `working`,
 | --- | --- | --- | --- |
 | Claude Code | `UserPromptSubmit` hook | `Stop` / `StopFailure` (background work while `SubagentStart` agents lack a `SubagentStop`) | `PermissionRequest` hook, `Notification` `permission_prompt` / `elicitation_dialog`, `Elicitation` |
 | Codex 0.167+ | OSC `7501;state=working`, or a launch that carries the prompt | `state=done`, or `idle` after working | `state=blocked` (`kind=permission`) |
+| Copilot 1.0.117 | `userPromptSubmitted` hook | `agentStop` (background work while `subagentStart` agents lack a `subagentStop`) | `permissionRequest` hook. Not yet seen live. |
+| Antigravity 1.5.x | OSC `7501;state=working` (DAEX sets `AGY_CLI_OSC7501=on`, since its PTY does not answer agy's `7501;?` probe) | `state=done`, `error` (failure), or `idle` | `state=blocked` (question or approval, not told apart). The words are the OSC 7501 proposal's, not yet seen live from agy; any other word keeps the heuristic. |
+| OpenCode 2.4 | `session.execution.started` for the TUI's session on DAEX's OpenCode server (`openCodeEventTurnSignal`; the listener is the terminal's server lease, so the lease's release on exit drops it) | `execution.succeeded`, `failed` (failure), `interrupted`; after a stream gap one `session.active()` read settles it | `permission.asked` (approval), `form.created` (question); the reply resumes working. A child session's ask is not counted. |
+| Droid 1.23 | OSC `7501;state=working:app=droid`, sent only after the PTY answers its startup `7501;?` probe within 150 ms (`VENDOR_OSC_TURN_CLIS`); no env switch | `state=done`, `error` (failure), `idle` | `state=blocked` with `kind=permission` or `kind=question` |
+| Pi 1.7 | OSC `7501;state=working` (pi-tui program status; DAEX sets `PI_PROGRAM_STATUS=1`) | `state=done`, `error`, `idle` | `state=blocked`: an extension dialog or login (Pi asks no tool approvals) |
+| Muse 1.4.25, Kimi 2.8.1, Grok 1.0.92, Devin 3000.15.14 | OSC `7501;state=working` from the main agent (`VENDOR_OSC_TURN_CLIS`). Muse, Kimi and Grok send it only after a terminal answers their `7501;?` probe, which the PTY does at once (`OSC_7501_PROBE_REPLY`); Kimi also gets `PI_PROGRAM_STATUS=1` (pi-tui). Devin's binary has no probe; what turns its reports on is unchecked. A report with an `id=` pair is a subagent's and is ignored. Read from the binaries, not yet seen live. | `state=done`, `error` (failure), `idle` | `state=blocked` with `kind=permission` (approval), `kind=question`, or `kind=auth` (sign-in) |
 | Others | output (heuristic) | 12.5 s of quiet (heuristic) | the Jev screen check, `daex chat ask` |
 
 - **Claude hooks.** A tracked Claude launch gets `--settings` with DAEX's hooks (merged into inline `--settings` JSON; a settings *file* is left alone and keeps heuristics). Hooks are exec form (`ADE_CLI_PATH __ade-cli-turn-hook claude <id>`, async), so a Windows `.cmd` shim gets none. `apps/ade-cli/src/cliTurnHook.ts` sends only event metadata (never the transcript path or message) to `session.reportCliTurnSignal`, never starts a brain, and exits within 5 s. A per-launch `ADE_CLI_TURN_HOOK_TOKEN` rejects reports from other CLIs.
+- **Copilot hooks.** A tracked Copilot launch gets `--plugin-dir` with a per-terminal plugin (`cli-hook-plugins/copilot/<session>/`, owner-only, `writeCopilotTurnHookPlugin`) whose hooks are HTTP posts to the runtime's loopback listener (`pty/cliHookHttpServer.ts`, bound on first use): `/copilot/<event>?session=<id>` with the launch's secret in `x-daex-hook-token`. HTTP because a command hook on Windows runs PowerShell (~210 ms) and then DAEX's CLI (~165 ms) per event, and Copilot waits on some events. DAEX sets `COPILOT_HOOK_ALLOW_LOCALHOST=1` and `COPILOT_HOOK_ALLOW_HTTP_AUTH_HOOKS=1` unless the person set them. Hook sources (`isHookCliTurnSource`) share the Claude rules below.
 - **Claude's gaps.** No hook for an interrupt: 2.5 s of quiet after Esc/Ctrl-C ends the turn; 12.5 s of quiet while working ends a missed turn; a menu key answers `needs-input`.
 - **Background agents.** `SubagentStart` / `SubagentStop` keep ids in `PtyEntry.cliSubagents` (the last 64 stopped ids drop late starts). While non-empty the row reads background work. A lost stop has no timer; the row goes Stale after `SESSION_STALE_AFTER_MS`.
 - **Exact signals win.** After the first hook or OSC 7501 report, output no longer flips the row to running and the quiet rule no longer ends a Codex turn.
@@ -159,8 +168,26 @@ tracker (`PtyEntry.cliTurn`, `pty/cliTurnSignals.ts`) with phase `working`,
 - **Needs you.** Entering `needs-input` raises a `cli_prompt` hand with the CLI's words through the same path as `daex chat ask`; an agent's own ask is never overwritten.
 - `onTrackedCliTurnStarted` / `onTrackedCliTurnEnded` fire on transitions only.
 
-Other providers' CLIs (Cursor, Droid, OpenCode, Pi, Muse, Qwen, Kimi, Grok,
-Copilot, Devin, Antigravity) use the heuristic row.
+MCP registry servers reach two more CLIs through private DAEX files in
+`mcp-launch/` (owner-only, named by content, pruned after a day;
+`trackedCliUserMcp.ts`): Pi through a `--extension` file that calls
+`pi.registerMcpServer`, and Droid through its `--settings` overlay
+(`mcp.mcpServers`), which the launch line copies in place of the settings it
+would write itself (`droidLaunchLineSettings`). No server value reaches the
+command line.
+
+Cursor's CLI (cursor-agent 2026.11.22 sends no OSC 7501), and any other CLI
+without a row above, use the heuristic row. Cursor's plugin hooks
+(`beforeSubmitPrompt` / `stop` through `--plugin-dir`) are left out on
+purpose: cursor-agent 2026.11.22 has only command and prompt hooks (no HTTP,
+no `async`), runs a command hook through its shell transport (PowerShell on
+Windows) and waits for it, and `beforeSubmitPrompt` gates the prompt. Measured
+on Windows 11 (2026-11-29): bare PowerShell start 215 ms, DAEX's hook command
+350 ms direct, 552 ms through PowerShell, so every prompt would wait about
+0.55 s and every turn end another 0.55 s. Cursor's hooks also have no "waiting
+on you" event, so the screen heuristic would stay for approvals anyway. Revisit
+if Cursor adds HTTP or async hooks. The OpenCode, Droid and
+Pi rows are not yet checked in a live TUI.
 
 **Activity detail** (`planning`, `exploring`, `implementing`, `testing`,
 `debugging`, `reviewing`, `shipping`, `monitoring`) is separate from the phase.
