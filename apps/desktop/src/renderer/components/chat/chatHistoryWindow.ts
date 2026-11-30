@@ -8,6 +8,8 @@ import {
   foldedOverAppends,
   foldRepeatedAgentChatToolCalls,
   logicalToolItemKey,
+  mergeAgentChatHistorySnapshot,
+  mergeAgentChatLiveEvents,
   reconcileAgentChatSavedCopies,
   recordAgentChatLiveAppend,
 } from "../../../shared/chatHistoryMerge";
@@ -186,6 +188,17 @@ function trimChatEventHistoryFromStart(
   return end < events.length ? retainUnresolvedApprovalRequests(events, events.slice(0, end)) : events;
 }
 
+/**
+ * The oldest event on screen is not the chat's first, by its sequence number.
+ * Says nothing when the events carry no sequence (older transcripts).
+ */
+export function residentHeadHasOlderEvents(events: readonly AgentChatEventEnvelope[] | undefined): boolean {
+  const head = events?.[0];
+  if (!head) return false;
+  const first = head.sequenceStart ?? head.sequence;
+  return typeof first === "number" && first > 1;
+}
+
 export function chatEventDedupKey(entry: AgentChatEventEnvelope): string {
   return agentChatEventIdentityKey(entry);
 }
@@ -339,6 +352,9 @@ export function prependOlderChatHistoryPage(
     seamKeys.add(chatEventDedupKey(existing[index]!));
   }
   let heldToolCalls: Map<string, AgentChatEventEnvelope> | null = null;
+  // Held call rows that sit at a later send's place (a window that started at
+  // the resend), each by the page's send of the same call that comes first.
+  const movedUp = new Map<AgentChatEventEnvelope, AgentChatEventEnvelope>();
   // One batch can hold an event twice: a computer's page, then the saved
   // copy's newest page once the computer went to sleep mid-batch.
   const unseen = older.filter((entry) => {
@@ -346,22 +362,54 @@ export function prependOlderChatHistoryPage(
     if (seamKeys.has(key)) return false;
     if (dedupeAll && entry.event.type === "tool_call") {
       heldToolCalls ??= toolCallsByLogicalKey(existing);
-      if (isSendOfHeldToolCall(entry, heldToolCalls)) return false;
+      const key = logicalToolItemKey(entry);
+      const held = key ? heldToolCalls.get(key) : undefined;
+      // A held row read from the resend alone carries the resend's time, so
+      // an earlier send of it is older than the row, yet the same call.
+      const later = held != null && sitsAtLaterSend(held, entry);
+      if (later && !movedUp.has(held!)) movedUp.set(held!, entry);
+      else if (later || isSendOfHeldToolCall(entry, heldToolCalls)) return false;
     }
     seamKeys.add(key);
     return true;
   });
   if (!unseen.length) return existing;
-  const fresh = dedupeAll ? foldRepeatedAgentChatToolCalls(unseen) : unseen;
-  if (boundIndex === 0) return [...fresh, ...existing];
+  let base = existing;
+  let rows = unseen;
+  if (movedUp.size) {
+    // The call's row goes up to its first send's place, as the live merge
+    // keeps it, with the payload the held row shows.
+    const byFirstSend = new Map<AgentChatEventEnvelope, AgentChatEventEnvelope>();
+    for (const [held, send] of movedUp) byFirstSend.set(send, held);
+    rows = unseen.map((entry) => {
+      const held = byFirstSend.get(entry);
+      return held ? { ...entry, event: held.event } : entry;
+    });
+    base = existing.filter((entry) => !movedUp.has(entry));
+  }
+  const fresh = dedupeAll ? foldRepeatedAgentChatToolCalls(rows) : rows;
+  if (boundIndex === 0) return [...fresh, ...base];
   const merged: AgentChatEventEnvelope[] = [];
   let pinned = 0;
   for (const entry of fresh) {
-    while (pinned < boundIndex && agentChatEventPrecedes(existing[pinned]!, entry)) merged.push(existing[pinned++]!);
+    while (pinned < boundIndex && agentChatEventPrecedes(base[pinned]!, entry)) merged.push(base[pinned++]!);
     merged.push(entry);
   }
-  for (let index = pinned; index < existing.length; index += 1) merged.push(existing[index]!);
+  for (let index = pinned; index < base.length; index += 1) merged.push(base[index]!);
   return merged;
+}
+
+/**
+ * The held row of a call sits at a later send's place than `send`: its own
+ * number is that later send's (a window that started at the resend). The
+ * numbers tell, with `send` not after the row in time: the row carries the
+ * first send's time, or the resend's when it was read from the resend alone.
+ */
+function sitsAtLaterSend(held: AgentChatEventEnvelope, send: AgentChatEventEnvelope): boolean {
+  return typeof held.sequence === "number"
+    && typeof send.sequence === "number"
+    && send.sequence < held.sequence
+    && eventTimeOrder(send, held) <= 0;
 }
 
 export function mergeOlderChatHistoryPageWithCap(args: {
@@ -701,7 +749,26 @@ export function resolveMergedSnapshotHistoryCursor(args: {
   if (!snapshotOverlaps || !keptOldestExisting) return fromSnapshot();
   // From here the oldest held row is still held, so the held cursor fits.
   if ((savedCopyPartOf(args.currentCursor) == null) === (savedCopyPartOf(args.snapshotCursor) == null)) {
-    return args.currentCursor <= args.snapshotCursor ? args.currentCursor : (fromSnapshot() ?? args.currentCursor);
+    if (args.currentCursor <= args.snapshotCursor) return args.currentCursor;
+    // A host from before the window-start cursor names an approval it put
+    // back ahead of the window as the window's start: an offset far above the
+    // oldest row held, and paging from it skipped every row between. Keep the
+    // held cursor when the snapshot starts with such a card, the oldest row
+    // held is still the oldest row (past the cards), and it is at or before the
+    // snapshot's own first row.
+    if (snapshotEvents[0]!.event.type === "approval_request") {
+      const mergedBound = olderPageBound(args.mergedEvents);
+      const snapshotBound = olderPageBound(snapshotEvents);
+      if (
+        mergedBound
+        && snapshotBound
+        && holdsRow([mergedBound], oldestExisting)
+        && !agentChatEventPrecedes(snapshotBound, oldestExisting)
+      ) {
+        return args.currentCursor;
+      }
+    }
+    return fromSnapshot() ?? args.currentCursor;
   }
   // The two cursors are of different histories (an ADE Cloud computer woke or
   // slept with the chat open): keep the one whose history starts at the
@@ -755,10 +822,16 @@ export function settleChatHistoryRead(args: {
   const events = trimChatEventHistory(args.untrimmed, args.maxEvents, args.maxBytes);
   // The trim only removes rows: a shorter list dropped the head.
   const trimmedHead = events.length < args.untrimmed.length;
+  // The oldest real rows, past the unanswered cards every trim keeps ahead
+  // of them (a card kept at [0] says nothing about the rows after it).
+  const existingBound = olderPageBound(existing);
+  const eventsBound = olderPageBound(events);
   const keptHeldHead = !trimmedHead
     && existing.length > 0
     && events.length > 0
-    && chatEventDedupKey(events[0]!) === chatEventDedupKey(existing[0]!);
+    && (existingBound && eventsBound
+      ? holdsRow([eventsBound], existingBound)
+      : chatEventDedupKey(events[0]!) === chatEventDedupKey(existing[0]!));
   const historyCursor = args.resumed && keptHeldHead
     ? (args.currentCursor ?? null)
     : args.resumed && trimmedHead
@@ -779,6 +852,44 @@ export function settleChatHistoryRead(args: {
   const windowFull = args.selected
     && (trimmedHead || (keptHeldHead && events.length >= existing.length && args.windowFull));
   return { events, trimmedHead, historyCursor, windowFull };
+}
+
+/**
+ * A history read's rows merged into the held ones
+ * ({@link mergeAgentChatHistorySnapshot}).
+ *
+ * A detached view shows older history (scrollback) and keeps its live rows in
+ * a buffer; the read is its jump to the newest window, and ends the
+ * detachment. The scrollback is not joined: it can hold unanswered cards
+ * newer than its last row (every trim keeps them), and a window that starts
+ * at one joined through it, leaving the rows between missing for good. The
+ * newest window replaces it (paging brings it back). Every row that came in
+ * while the read was out (not in `bufferedAtReadStart`, the buffer's
+ * identities when the read began) is newer than what the host read: it goes
+ * in as the live merge places it. Letting the buffer go lost it, a new card
+ * included. Rows buffered earlier are in the window the host read.
+ */
+export function mergeChatHistoryRead(args: {
+  read: AgentChatEventEnvelope[];
+  existing: AgentChatEventEnvelope[];
+  arrivalWatermark: ReadonlySet<string>;
+  /** The host answered with only the events after the last read. */
+  resumed: boolean;
+  detached: boolean;
+  /** The detached view's live rows. */
+  buffered?: readonly AgentChatEventEnvelope[];
+  bufferedAtReadStart?: ReadonlySet<string>;
+}): AgentChatEventEnvelope[] {
+  if (!args.detached) {
+    return mergeAgentChatHistorySnapshot(args.read, args.existing, {
+      arrivalWatermark: args.arrivalWatermark,
+      resumed: args.resumed,
+    });
+  }
+  const merged = mergeAgentChatHistorySnapshot(args.read, []);
+  const atStart = args.bufferedAtReadStart;
+  const arrived = (args.buffered ?? []).filter((entry) => !atStart?.has(chatEventDedupKey(entry)));
+  return arrived.length ? mergeAgentChatLiveEvents(merged, arrived) : merged;
 }
 
 type ChatDisplayFilter = {

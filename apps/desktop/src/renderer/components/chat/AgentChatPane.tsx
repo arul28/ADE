@@ -153,7 +153,6 @@ import { parseAgentChatTranscript } from "../../../shared/chatTranscript";
 import {
   captureAgentChatHistoryArrivalWatermark,
   agentChatEventIdentityKey,
-  mergeAgentChatHistorySnapshot as mergeChatHistorySnapshot,
   mergeAgentChatLiveEvents,
 } from "../../../shared/chatHistoryMerge";
 import { isProviderSlashCommandInput } from "../../../shared/chatSlashCommands";
@@ -314,11 +313,13 @@ import {
   MAX_BACKGROUND_CHAT_SESSION_RESIDENT_BYTES,
   MAX_SELECTED_CHAT_SESSION_RESIDENT_BYTES,
   MAX_SELECTED_CHAT_SESSION_RESIDENT_EVENTS,
+  mergeChatHistoryRead,
   mergeOlderChatHistoryPageWithCap,
   olderHistoryCursorAfterTrim,
   readOlderHistoryBatch,
   resolveSnapshotHistoryCursor,
   residentChatEventBytes,
+  residentHeadHasOlderEvents,
   settleChatHistoryRead,
   trimChatEventHistory,
 } from "./chatHistoryWindow";
@@ -1517,16 +1518,6 @@ const OLDER_HISTORY_CURSOR_RECOVERY_INTERVAL_MS = 15_000;
  */
 const OLDER_HISTORY_FAR_REREAD_PAGES = 32;
 
-/**
- * The oldest event on screen is not the chat's first, by its sequence number.
- * Says nothing when the events carry no sequence (older transcripts).
- */
-function residentHeadHasOlderEvents(events: readonly AgentChatEventEnvelope[] | undefined): boolean {
-  const head = events?.[0];
-  if (!head) return false;
-  const first = head.sequenceStart ?? head.sequence;
-  return typeof first === "number" && first > 1;
-}
 const MAX_RETAINED_CHAT_SESSION_HISTORIES = 6;
 /**
  * The chats a pane showed last, before the one on screen. Each keeps its
@@ -9995,6 +9986,11 @@ export function AgentChatPane({
     const historyArrivalWatermark = captureAgentChatHistoryArrivalWatermark(
       eventsBySessionRef.current[sessionId] ?? [],
     );
+    // A detached view's live rows as the read starts; the ones that come in
+    // while it is out go into the window it leaves (mergeChatHistoryRead).
+    const bufferedAtReadStart = captureAgentChatHistoryArrivalWatermark(
+      detachedLiveEventsBySessionRef.current[sessionId] ?? [],
+    );
     const historyRouteKey = historyPin?.key ?? activeProjectBindingKeyRef.current;
     const heldResume = historyResumeBySessionRef.current.get(sessionId);
     // A resumed read keeps the paging position the pane holds, so it only
@@ -10142,8 +10138,14 @@ export function AgentChatPane({
       // monotonic within a single provider run; Claude fallback/resume can
       // restart them while keeping the same ADE chat id.
       const existing = eventsBySessionRef.current[sessionId] ?? [];
-      const untrimmed = mergeChatHistorySnapshot(parsed, existing, {
+      const untrimmed = mergeChatHistoryRead({
+        read: parsed,
+        existing,
         arrivalWatermark: historyArrivalWatermark,
+        resumed,
+        detached: detachedHistorySessionsRef.current.has(sessionId),
+        buffered: detachedLiveEventsBySessionRef.current[sessionId],
+        bufferedAtReadStart,
       });
       const selectedHistory = keepsSelectedResidentWindow(sessionId);
       const maxHistoryEvents = selectedHistory
