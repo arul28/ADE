@@ -41,7 +41,10 @@ Desktop main (`apps/desktop/src/main/services/adeCloud/`):
   change, move, the CLI's lane views.
 - `cloudAgentActions.ts`, `cloudBrainMaker.ts`, `cloudDesktopActions.ts`,
   `cloudTierRequestActions.ts`, `cloudActionArgs.ts` — CLI and agent verbs,
-  approval cards.
+  approval cards. A card goes to the project that holds the asking chat
+  (`setCloudCardChatLocator` in `adeActions/registry.ts`, set by the brain from
+  `crossScopeChats`), so a `--project-root` call for another project still asks
+  in that chat.
 - `cloudSignInStore.ts`, `cloudSignInActions.ts`, `cloudClaudeSignIn.ts`,
   `claudePassStore.ts`, `claudePassVerify.ts`, `cloudSignInEndWarning.ts` —
   DAEX Cloud keys, Claude passes; `services/providerLogins/` carries sign-ins to

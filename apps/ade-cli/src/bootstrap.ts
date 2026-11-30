@@ -115,6 +115,7 @@ import { createDiskPressureMonitor } from "../../desktop/src/main/services/stora
 import { isAdeCloudComputer } from "../../desktop/src/main/services/adeCloud/cloudComputerRules";
 import { fallbackCommitIdentity } from "./services/github/cloudGitIdentity";
 import { registerRemoteWorkShellCheck } from "../../desktop/src/main/services/remoteWork/remoteWorkCopyService";
+import { isRemoteWorkScratchTerminal } from "../../desktop/src/main/services/remoteWork/remoteWorkScratch";
 import { createStorageInsightsService } from "../../desktop/src/main/services/storage/storageInsightsService";
 import {
   createProjectHealthService,
@@ -2245,11 +2246,12 @@ export async function createAdeRuntime(args: {
     // A chat on another machine runs commands in a work copy here; its shells
     // are this runtime's terminals (remoteWorkCopyService.ts).
     // A row still marked running after its PTY ended does not count: only a live PTY does.
+    // Neither does a `--no-code` command: it runs in a scratch folder, never in the copy.
     teardown.push(registerRemoteWorkShellCheck(
       projectRoot,
       (owner, ignoring) =>
         ptyService.list({ chatSessionId: owner, status: "running", limit: null })
-          .some((row) => !ignoring.has(row.id) && ptyService.hasLivePty(row.id)),
+          .some((row) => !ignoring.has(row.id) && !isRemoteWorkScratchTerminal(row.id) && ptyService.hasLivePty(row.id)),
       // Its chat was archived or deleted on its own machine: every shell it runs here stops.
       (owner) => {
         for (const row of ptyService.list({ chatSessionId: owner, status: "running", limit: null })) {
