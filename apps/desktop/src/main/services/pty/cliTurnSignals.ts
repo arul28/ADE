@@ -425,6 +425,39 @@ function clip(text: string, max = 160): string {
   return flat.length > max ? `${flat.slice(0, max - 1).trimEnd()}…` : flat;
 }
 
+/** How long an agent CLI's Work-row subtitle (a reply's or a prompt's line) may be. */
+export const AGENT_CLI_SUBTITLE_MAX_CHARS = 140;
+
+/**
+ * The line of a reply or a prompt an agent CLI's Work row shows: its first
+ * line that reads as words, without markdown marks, clipped. Code blocks,
+ * rules and table borders are skipped; a line with fewer than two letters is
+ * no line. Null when nothing qualifies.
+ *
+ * An agent CLI's subtitle comes only from text the CLI hands DAEX this way
+ * (a hook, a server event) or from what the person typed, never from its
+ * screen: a TUI draws in pieces, so a line read back from it is a fragment.
+ */
+export function agentCliSubtitleLine(text: string | null | undefined): string | null {
+  if (!text) return null;
+  let inFence = false;
+  for (const raw of text.split(/\r?\n/)) {
+    const trimmed = raw.trim();
+    if (/^(?:```|~~~)/.test(trimmed)) {
+      inFence = !inFence;
+      continue;
+    }
+    if (inFence || /^[-*_=|:\s]+$/.test(trimmed)) continue;
+    const line = trimmed
+      .replace(/^(?:#{1,6}\s+|>\s*|[-*+•]\s+|\d+[.)]\s+)+/u, "")
+      .replace(/\*\*|__|`/g, "")
+      .trim();
+    if ((line.match(/\p{L}/gu)?.length ?? 0) < 2) continue;
+    return clip(line, AGENT_CLI_SUBTITLE_MAX_CHARS);
+  }
+  return null;
+}
+
 /**
  * What one Claude hook payload means for the turn, or null for events that do
  * not move it (an idle reminder, a sign-in notice).
@@ -581,8 +614,9 @@ export function claudeHookPayloadSummary(payload: Record<string, unknown>): Reco
   }
   const message = stringField(payload, "message");
   if (message) summary.message = clip(message, 300);
-  // The goal fields (`claudeHookGoalChange`). Only a `/goal` line leaves the
-  // machine's hook process; any other prompt's text never does.
+  // The goal fields (`claudeHookGoalChange`), and the one line of a prompt or
+  // a reply the Work row shows (`agentCliSubtitleLine`). A full prompt or
+  // reply never leaves the machine's hook process.
   const event = summary.hook_event_name;
   if (event === "UserPromptSubmit") {
     const prompt = typeof payload.prompt === "string" ? payload.prompt : "";
@@ -590,14 +624,33 @@ export function claudeHookPayloadSummary(payload: Record<string, unknown>): Reco
     if (command) {
       summary.goal_command = command.kind;
       if (command.kind === "set") summary.goal_condition = clip(command.condition, CLI_GOAL_CONDITION_LIMIT);
+    } else if (!/^\s*\//u.test(prompt)) {
+      const line = agentCliSubtitleLine(prompt);
+      if (line) summary.prompt_line = line;
     }
   } else if (event === "PostToolUse" && summary.tool_name === CLAUDE_SET_GOAL_TOOL) {
     const condition = claudeSetGoalCondition(payload.tool_input, payload.tool_response);
     if (condition) summary.goal_condition = clip(condition, CLI_GOAL_CONDITION_LIMIT);
-  } else if (event === "Stop" && payload.stop_hook_active === true) {
-    summary.stop_hook_active = "true";
+  } else if (event === "Stop" || event === "StopFailure") {
+    if (event === "Stop" && payload.stop_hook_active === true) summary.stop_hook_active = "true";
+    // Claude Code 2.1.x hands the reply's text to Stop and StopFailure hooks.
+    const reply = agentCliSubtitleLine(typeof payload.last_assistant_message === "string" ? payload.last_assistant_message : null);
+    if (reply) summary.reply_line = reply;
   }
   return summary;
+}
+
+/**
+ * The Work-row line one Claude hook summary carries: the reply's line on a
+ * Stop or StopFailure, the prompt's line on a UserPromptSubmit. Null for
+ * every other event, and for an older hook that sends neither.
+ */
+export function claudeHookSubtitle(payload: Record<string, unknown>): { kind: "reply" | "prompt"; line: string } | null {
+  const event = stringField(payload, "hook_event_name");
+  const reply = event === "Stop" || event === "StopFailure" ? stringField(payload, "reply_line") : null;
+  if (reply) return { kind: "reply", line: clip(reply, AGENT_CLI_SUBTITLE_MAX_CHARS) };
+  const prompt = event === "UserPromptSubmit" ? stringField(payload, "prompt_line") : null;
+  return prompt ? { kind: "prompt", line: clip(prompt, AGENT_CLI_SUBTITLE_MAX_CHARS) } : null;
 }
 
 // ---------------------------------------------------------------------------
@@ -972,4 +1025,15 @@ export function openCodeEventTurnSignal(
     default:
       return null;
   }
+}
+
+/**
+ * The reply text one OpenCode server event carries for a terminal's session:
+ * a finished text part of its own (`session.text.ended`), once per part, never
+ * a delta. Null for any other event and for a child session's text.
+ */
+export function openCodeEventReplyText(event: { type: string; data?: unknown }, sessionId: string): string | null {
+  if (event.type !== "session.text.ended") return null;
+  const data = event.data && typeof event.data === "object" ? event.data as Record<string, unknown> : null;
+  return data?.sessionID === sessionId && typeof data.text === "string" ? data.text : null;
 }

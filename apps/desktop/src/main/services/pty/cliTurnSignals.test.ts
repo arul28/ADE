@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   claudeHookGoalChange,
   claudeHookPayloadSummary,
+  claudeHookSubtitle,
   cliTurnQuietEndAllowed,
   copilotHookTurnSignalFor,
   createCliTurnState,
@@ -85,7 +86,29 @@ describe("a Claude terminal's goal from its hooks", () => {
     expect(goal ? { condition: goal.condition, status: goal.status } : null).toEqual(expected);
   });
 
-  it("sends no prompt text but a /goal line's", () => {
-    expect(claudeHookPayloadSummary(prompt("my secret plan"))).toEqual({ hook_event_name: "UserPromptSubmit" });
+});
+
+describe("the one line of a Claude prompt or reply that leaves the hook process", () => {
+  // Through the hook's summary (all that crosses to the runtime) to the Work
+  // row's line. No text past that line may cross: "SECOND" marks it.
+  const long = "word ".repeat(60).trim();
+  it.each<[string, Record<string, unknown>, { kind: "reply" | "prompt"; line: string } | null]>([
+    ["a prompt's first line", { hook_event_name: "UserPromptSubmit", prompt: "fix the login bug\nSECOND line" }, { kind: "prompt", line: "fix the login bug" }],
+    ["a slash command is no prompt line", { hook_event_name: "UserPromptSubmit", prompt: "/model opus SECOND" }, null],
+    ["a /goal line is a goal, not a prompt line", { hook_event_name: "UserPromptSubmit", prompt: "/goal tests pass" }, null],
+    [
+      "a reply's first line of words, past code and markdown marks",
+      { hook_event_name: "Stop", stop_hook_active: false, last_assistant_message: "```ts\nconst SECOND = 1;\n```\n\n---\n## **Fixed** the `login` bug\nSECOND paragraph" },
+      { kind: "reply", line: "Fixed the login bug" },
+    ],
+    ["a failed turn's reply", { hook_event_name: "StopFailure", last_assistant_message: "API Error: 401 · Please run /login\nSECOND" }, { kind: "reply", line: "API Error: 401 · Please run /login" }],
+    ["a long line, clipped", { hook_event_name: "Stop", last_assistant_message: `${long}\nSECOND` }, { kind: "reply", line: `${long.slice(0, 139).trimEnd()}…` }],
+    ["a reply with no words", { hook_event_name: "Stop", last_assistant_message: "```\nSECOND\n```\n- 1" }, null],
+    ["an older Claude with no reply text", { hook_event_name: "Stop" }, null],
+    ["no line on other events", { hook_event_name: "Notification", notification_type: "idle_prompt", last_assistant_message: "SECOND" }, null],
+  ])("%s", (_label, payload, expected) => {
+    const summary = claudeHookPayloadSummary(payload);
+    expect(JSON.stringify(summary)).not.toContain("SECOND");
+    expect(claudeHookSubtitle(summary)).toEqual(expected);
   });
 });

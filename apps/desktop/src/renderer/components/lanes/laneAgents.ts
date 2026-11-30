@@ -14,6 +14,7 @@ import {
   type SessionBackgroundWork,
 } from "../../../shared/sessionCanonicalState";
 import { prWatchHint } from "../../../shared/prWatch";
+import { isTrackedAgentCliToolType } from "../../../shared/types/sessions";
 import { canonicalInputFromSummary, sessionCanonicalUiState } from "../../lib/terminalAttention";
 import { listSessionsCached } from "../../lib/sessionListCache";
 import { shouldRefreshSessionListForChatEvent } from "../../lib/chatSessionEvents";
@@ -186,7 +187,9 @@ function cliAgentFrom(summary: TerminalSessionSummary): LaneAgent {
       || summary.attentionSource === "provider_structured"
       ? "Awaiting your input"
       : liveWorkHint(summary, summary.runtimeState === "running")
-        ?? summary.summary?.trim()
+        // An agent CLI's summary is read off its screen transcript; its
+        // reply's or prompt's line (`lastOutputPreview`) never is.
+        ?? (isTrackedAgentCliToolType(summary.toolType) ? null : summary.summary?.trim())
         ?? summary.lastOutputPreview?.trim()
         ?? null,
     lastActivityAt: summary.endedAt ?? summary.startedAt,

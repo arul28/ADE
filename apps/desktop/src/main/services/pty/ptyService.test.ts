@@ -7203,7 +7203,7 @@ describe("ptyService", () => {
       vi.useFakeTimers();
       try {
         const { service, mockPty, onSessionRuntimeSignal } = createHarness();
-        const { sessionId } = await service.create({
+        const { ptyId, sessionId } = await service.create({
           laneId: "lane-1",
           title: "Claude CLI",
           cols: 80,
@@ -7211,6 +7211,8 @@ describe("ptyService", () => {
           toolType: "claude",
         });
 
+        // A prompt makes the output a turn; before one the CLI reads Ready.
+        service.write({ ptyId, data: "fix the build\r" });
         mockPty._emitter.emit("data", "working...\n");
         onSessionRuntimeSignal.mockClear();
 
@@ -7267,7 +7269,7 @@ describe("ptyService", () => {
 
     it("does not infer card statuses from TUI text and preserves explicit ADE asks", async () => {
       const { service, mockPty, sessionService } = createHarness();
-      const { sessionId } = await service.create({
+      const { ptyId, sessionId } = await service.create({
         laneId: "lane-1",
         title: "Claude CLI",
         cols: 80,
@@ -7276,6 +7278,7 @@ describe("ptyService", () => {
         tracked: true,
       });
 
+      service.write({ ptyId, data: "plan the refactor\r" });
       mockPty._emitter.emit(
         "data",
         "⏸ plan mode on\nDo you want to proceed? (y/n)\n",
@@ -7320,13 +7323,15 @@ describe("ptyService", () => {
       expect(stale).toMatchObject({ status: "completed", ptyId: null });
 
       const enriched = service.enrichSessions([stale] as any);
+      // Live again, and sent no prompt yet: Ready.
       expect(enriched[0]).toMatchObject({
         id: sessionId,
         ptyId,
         status: "running",
         endedAt: null,
         exitCode: null,
-        runtimeState: "running",
+        runtimeState: "idle",
+        awaitingFirstPrompt: true,
       });
     });
 
@@ -8015,11 +8020,12 @@ describe("ptyService", () => {
       mockPty._emitter.emit("data", "final answer\n");
 
       expect(sessionService.get(sessionId)?.settledAt).toBe("2026-07-23T12:00:00.000Z");
-      // Output that brings a new preview line records the session's activity
-      // in the same write, so the preview write carries the settle decision.
-      expect(sessionService.setLastOutputPreview).toHaveBeenLastCalledWith(
+      // An agent CLI's row line never comes off its screen: its output writes
+      // no line, only its activity, which carries the settle decision.
+      expect(sessionService.setLastOutputPreview).not.toHaveBeenCalled();
+      expect(sessionService.touchSessionActivity).toHaveBeenLastCalledWith(
         sessionId,
-        "preview",
+        expect.any(String),
         { clearSettled: false },
       );
 

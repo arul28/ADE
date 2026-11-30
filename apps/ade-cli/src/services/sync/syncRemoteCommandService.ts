@@ -395,9 +395,9 @@ import {
 import type { createLinearIssueTracker } from "../../../../desktop/src/main/services/cto/linearIssueTracker";
 import type { createProjectConfigService } from "../../../../desktop/src/main/services/config/projectConfigService";
 import type { createConflictService } from "../../../../desktop/src/main/services/conflicts/conflictService";
-import { appendDiffTruncationNotice, MAX_DIFF_SIDE_TEXT_BYTES, type createDiffService } from "../../../../desktop/src/main/services/diffs/diffService";
+import type { createDiffService } from "../../../../desktop/src/main/services/diffs/diffService";
+import { getTurnFileDiffFromGit } from "../../../../desktop/src/main/services/chat/turnFileDiff";
 import type { createFileService } from "../../../../desktop/src/main/services/files/fileService";
-import { runGit } from "../../../../desktop/src/main/services/git/git";
 import type { createGitOperationsService } from "../../../../desktop/src/main/services/git/gitOperationsService";
 import type { createGithubService } from "../../../../desktop/src/main/services/github/githubService";
 import type { createJiraService } from "../../../../desktop/src/main/services/jira/jiraService";
@@ -2828,33 +2828,9 @@ async function getRemoteTurnFileDiff(args: SyncRemoteCommandServiceArgs, payload
   const laneCwd = laneId ? resolveLaneWorktreePathForSync(args, laneId) : null;
   if (laneId && !laneCwd) throw new Error("chat.getTurnFileDiff: that lane has no worktree on this computer.");
   const cwd = laneCwd ?? requireProjectRoot(args, "chat.getTurnFileDiff");
-  const language = parsed.filePath.split(".").pop() ?? undefined;
-  const readSide = async (spec: string): Promise<{ exists: boolean; text: string; isTruncated?: boolean; isBinary?: boolean }> => {
-    const result = await runGit(["show", spec], {
-      cwd,
-      timeoutMs: 10_000,
-      maxOutputBytes: MAX_DIFF_SIDE_TEXT_BYTES + 64 * 1024,
-    });
-    if (result.exitCode !== 0) return { exists: false, text: "" };
-    const buf = Buffer.from(result.stdout, "utf8");
-    if (buf.includes(0)) return { exists: true, text: "", isBinary: true };
-    if (buf.length <= MAX_DIFF_SIDE_TEXT_BYTES) return { exists: true, text: result.stdout };
-    return {
-      exists: true,
-      text: appendDiffTruncationNotice(buf.subarray(0, MAX_DIFF_SIDE_TEXT_BYTES).toString("utf8")),
-      isTruncated: true,
-    };
-  };
-  const original = await readSide(`${parsed.beforeSha}:${parsed.filePath}`);
-  const modified = await readSide(`${parsed.afterSha}:${parsed.filePath}`);
-  return {
-    path: parsed.filePath,
-    mode: "commit",
-    language,
-    original,
-    modified,
-    ...(original.isBinary || modified.isBinary ? { isBinary: true } : {}),
-  };
+  // The one implementation the runtime action uses: an uncommitted turn reads
+  // the file on disk, with the commit side in the checkout's line endings.
+  return getTurnFileDiffFromGit(cwd, parsed);
 }
 
 async function listRemoteWorkSessions(

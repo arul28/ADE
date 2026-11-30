@@ -259,7 +259,10 @@ import {
   isExactCliTurnSource,
   mergeClaudeHookSettings,
   noteCliTurnSubmit,
+  openCodeEventReplyText,
   openCodeEventTurnSignal,
+  agentCliSubtitleLine,
+  claudeHookSubtitle,
   parseInlineClaudeSettings,
   reduceCliTurn,
   runtimeStateForCliTurnPhase,
@@ -275,7 +278,6 @@ import {
 import { CLAUDE_LANES_NOT_WORKTREES_PROMPT, claudeCliMachineSettings, mergeClaudeLaunchSettings } from "../chat/claudeMachineLaunch";
 import { readProviderMachineSettings } from "../ai/providerMachineSettings";
 import { summarizeTerminalSession } from "../../utils/sessionSummary";
-import { isAgentCliContentLine } from "../../../shared/terminalScreenLines";
 import { derivePreviewFromChunk, type PreviewCursorState } from "../../utils/terminalPreview";
 import { claudeConfigHome, codexConfigHome, factoryConfigHome, kimiCodeConfigHome } from "../shared/providerConfigHomes";
 import { checkKimiWindowsPrerequisites } from "../ai/acpExecutables";
@@ -6620,13 +6622,22 @@ export function createPtyService({
     });
   };
 
+  /** A tracked agent CLI: its row line never comes off its screen (`setAgentCliSubtitle`). */
+  const isAgentCliEntry = (entry: PtyEntry): boolean => isTrackedAgentCliToolType(entry.toolTypeHint);
+
   /**
-   * A tracked agent CLI's row line is real content, never its TUI's chrome:
-   * a spinner verb or its fragments, the input box, key-hint footers
-   * (`isAgentCliContentLine`). Run only on the lines the preview already
-   * rebuilds, so it adds no work per chunk.
+   * A tracked agent CLI's row line, from a structured source only: the reply's
+   * line a hook or server event handed over (Claude's Stop, OpenCode's text
+   * parts), or the prompt the person sent (typed here, a launch's first
+   * prompt, Claude's UserPromptSubmit, Copilot's userPromptSubmitted). Never
+   * its screen: a TUI draws in pieces, so a line read back from it is a
+   * fragment. A goal or a needs-you reason outranks it on the row.
    */
-  const isAgentCliPreviewLine = (line: string): boolean => isAgentCliContentLine(line);
+  const setAgentCliSubtitle = (entry: PtyEntry, line: string | null): void => {
+    if (!line || entry.disposed) return;
+    entry.latestPreviewLine = line;
+    flushPreview(entry);
+  };
 
   /**
    * Follows the line typed into a tracked agent CLI and returns the line an
@@ -6675,29 +6686,31 @@ export function createPtyService({
   };
 
   /**
-   * The prompt the person just sent is the row's subtitle until the agent
-   * writes a real line of its own. A slash command, a menu answer or a line
-   * too short to read stays off the row.
+   * The prompt the person just sent is the row's subtitle until the agent's
+   * reply arrives through a structured source. A slash command, a menu answer
+   * or a line with no words stays off the row.
    */
   const showSentPromptAsPreview = (entry: PtyEntry, sentLine: string): void => {
     const prompt = sanitizeTrackedCliPromptSeed(sentLine);
-    if (!prompt || isProviderSlashCommandInput(prompt) || !isAgentCliContentLine(prompt)) return;
-    entry.latestPreviewLine = prompt.length > 220 ? `${prompt.slice(0, 219).trimEnd()}…` : prompt;
-    flushPreview(entry);
+    if (!prompt || isProviderSlashCommandInput(prompt)) return;
+    setAgentCliSubtitle(entry, agentCliSubtitleLine(prompt));
   };
 
   const updatePreviewThrottled = (entry: PtyEntry, chunk: string) => {
-    const next = derivePreviewFromChunk({
-      previousLine: entry.previewCurrentLine,
-      previousPreview: entry.latestPreviewLine,
-      previousCursor: entry.previewCursor,
-      chunk,
-      maxChars: 220,
-      ...(entry.tracked && isTrackedAgentCliToolType(entry.toolTypeHint) ? { isPreviewable: isAgentCliPreviewLine } : {}),
-    });
-    entry.previewCurrentLine = next.nextLine;
-    entry.previewCursor = next.nextCursor ?? null;
-    entry.latestPreviewLine = next.preview;
+    // A shell's row line is its screen's last line. An agent CLI's is set only
+    // by `setAgentCliSubtitle`; its output only keeps the activity clock.
+    if (!isAgentCliEntry(entry)) {
+      const next = derivePreviewFromChunk({
+        previousLine: entry.previewCurrentLine,
+        previousPreview: entry.latestPreviewLine,
+        previousCursor: entry.previewCursor,
+        chunk,
+        maxChars: 220,
+      });
+      entry.previewCurrentLine = next.nextLine;
+      entry.previewCursor = next.nextCursor ?? null;
+      entry.latestPreviewLine = next.preview;
+    }
 
     const now = Date.now();
     if (now - entry.lastPreviewWriteAt < 900) return;
@@ -6721,8 +6734,10 @@ export function createPtyService({
     flushPreview(entry);
   };
 
-  const emitRuntimeSignalThrottled = (entry: PtyEntry, runtimeState: TerminalRuntimeState) => {
+  const emitRuntimeSignalThrottled = (entry: PtyEntry, reportedState: TerminalRuntimeState) => {
     if (!entry.tracked || !onSessionRuntimeSignal) return;
+    // Startup chatter reads as the list reads it (`enrichSessions`): Ready.
+    const runtimeState: TerminalRuntimeState = reportedState === "running" && isCliStartupChatter(entry) ? "idle" : reportedState;
     const now = Date.now();
     const preview = entry.latestPreviewLine ?? entry.lastPreviewWritten ?? null;
     const agentIds = entry.cliSubagents ? [...entry.cliSubagents.live.keys()] : null;
@@ -6821,6 +6836,22 @@ export function createPtyService({
   const exactCliRuntimeState = (entry: PtyEntry, turn: CliTurnState): TerminalRuntimeState => {
     if (turn.phase !== "working" && entry.attentionRequested) return "waiting-input";
     return runtimeStateForCliTurnPhase(turn.phase);
+  };
+
+  /**
+   * A tracked CLI busy before anyone sent it a prompt: loading its MCP
+   * servers or extensions, or saying "working" over OSC 7501 while it starts
+   * (Grok did for 23 s; Codex and the screen guesses do too). No turn has
+   * started, so the row reads "Ready", not "Working". A launch that carried a
+   * first prompt, or a line sent since, is a real turn.
+   */
+  const isCliStartupChatter = (entry: PtyEntry): boolean => {
+    const turn = entry.cliTurn;
+    return Boolean(turn)
+      && entry.cliTurnRan !== true
+      && entry.cliLaunchPending !== true
+      && !turn!.turnAnnounced
+      && !turn!.submittedSinceEnd;
   };
 
   /** The CLI's live agents changed: refresh the row and tell the push publisher now. */
@@ -7212,6 +7243,23 @@ export function createPtyService({
   const detachedProjectionLogged = new Set<string>();
 
   /**
+   * New terminal rows whose terminal is not registered yet, with when the row
+   * was written. The row is stored as running before the launch's awaits (its
+   * env, the CLI's sign-in check, the spawn), and a list read in that gap used
+   * to project it as ended for a moment. Honored for `LAUNCHING_ROW_MAX_MS` at
+   * most, so a launch that threw before it ended its row is not starting forever.
+   */
+  const launchingSessions = new Map<string, number>();
+  const LAUNCHING_ROW_MAX_MS = 120_000;
+  const isLaunchingRow = (sessionId: string, now: number): boolean => {
+    const since = launchingSessions.get(sessionId);
+    if (since == null) return false;
+    if (now - since < LAUNCHING_ROW_MAX_MS) return true;
+    launchingSessions.delete(sessionId);
+    return false;
+  };
+
+  /**
    * A terminal row stored as running that this runtime lists as ended
    * (`detached`: no live terminal here). A live test saw a live, idle Claude
    * CLI read as ended until a reload, with no exit logged; this names which
@@ -7244,6 +7292,13 @@ export function createPtyService({
     if (!entry?.cliTurn || entry.disposed) return;
     if (!entry.cliTurnHookToken || report.token !== entry.cliTurnHookToken) return;
     if (providerFromTool(entry.toolTypeHint) !== "copilot") return;
+    // The prompt as Copilot took it (also one recalled from history, which the
+    // typed line cannot follow). Its agentStop carries no reply text
+    // (Copilot CLI 1.0.117), so the prompt stays the row's line.
+    if (report.event === "userPromptSubmitted" && typeof report.payload.prompt === "string") {
+      const prompt = report.payload.prompt.trim();
+      if (prompt && !isProviderSlashCommandInput(prompt)) setAgentCliSubtitle(entry, agentCliSubtitleLine(prompt));
+    }
     const signal = copilotHookTurnSignalFor(entry.cliTurn, report.event, report.payload, Date.now());
     if (signal) applyCliTurnSignal(entry, signal, "copilot-hooks");
     // A held stop, or an approved tool that finished: the quiet fallback may
@@ -9136,6 +9191,8 @@ export function createPtyService({
           ownerPid,
           ownerProcessStartedAt,
         });
+        // Listed as starting, not ended, until its terminal is registered below.
+        launchingSessions.set(sessionId, Date.now());
         setRuntimeState(sessionId, "running");
         if (args.launchedBy === "agent") {
           try {
@@ -10042,6 +10099,7 @@ export function createPtyService({
           // ignore
         }
         if (existingSession) throw err;
+        launchingSessions.delete(sessionId);
         sessionService.end({ sessionId, endedAt: new Date().toISOString(), exitCode: null, status: "failed" });
         clearIdleTimer(sessionId);
         setRuntimeState(sessionId, "exited", { touch: false });
@@ -10200,6 +10258,7 @@ export function createPtyService({
         piSessionLeaseUpgradeAttempts: 0,
       };
       ptys.set(ptyId, entry);
+      launchingSessions.delete(sessionId);
       // A first prompt the launch carried in argv (Grok, Copilot, Devin, Codex,
       // Claude off Windows) is typed by no one, so it names the session here;
       // otherwise the person's second prompt would.
@@ -10212,6 +10271,8 @@ export function createPtyService({
           logger.warn("pty.cli_launch_prompt_title_failed", { sessionId, error: String(error) });
         }
       }
+      // The launch's first prompt is the person's, sent by no keystroke here.
+      if (argvFirstPrompt && entry.cliTurn) showSentPromptAsPreview(entry, argvFirstPrompt);
       // An OpenCode TUI's turn, read from its session's events on DAEX's own
       // server: the listener is the lease's, so the lease's release on exit
       // drops it. No poll and no process; the stream is already open.
@@ -10221,6 +10282,9 @@ export function createPtyService({
         turnLease.listen({
           onEvent: (event) => {
             if (entry.disposed || !entry.cliTurn) return;
+            // A finished text part of the reply (never a delta): the row's line.
+            const replyText = openCodeEventReplyText(event, turnSessionId);
+            if (replyText) setAgentCliSubtitle(entry, agentCliSubtitleLine(replyText));
             const signal = openCodeEventTurnSignal(event, turnSessionId, entry.cliTurn.phase);
             if (signal) applyCliTurnSignal(entry, signal, "opencode-events");
           },
@@ -10868,6 +10932,10 @@ export function createPtyService({
                 const titlePrompt = (runtimeCliLaunch?.initialPrompt ?? effectiveArgs.firstPrompt)?.trim().replace(/[\r\n]+/g, " ")
                   || submittedInitialInput;
                 tryCliUserTitleFromWrite(entry, `${titlePrompt}\r`);
+                // The person's first prompt is the row's line; DAEX's own
+                // message (a reopen) is not theirs and stays off it.
+                const personPrompt = (runtimeCliLaunch?.initialPrompt ?? effectiveArgs.firstPrompt)?.trim();
+                if (personPrompt) showSentPromptAsPreview(entry, personPrompt);
                 const wrote = await writeAgentCliInput((data) => {
                   pty.write(data);
                   return true;
@@ -12686,10 +12754,14 @@ export function createPtyService({
     },
 
     enrichSessions<T extends TerminalSessionSummary>(rows: T[]): T[] {
+      const nowMs = Date.now();
       return rows.map((row) => {
         const live = liveEntryBySessionId(row.id);
-        const ownedByLivePeer = !live && row.status === "running" && isOwnedByLivePeerRuntime(row);
+        // A row written before its terminal is registered is starting, not ended.
+        const launching = !live && row.status === "running" && launchingSessions.size > 0 && isLaunchingRow(row.id, nowMs);
+        const ownedByLivePeer = !live && !launching && row.status === "running" && isOwnedByLivePeerRuntime(row);
         const runningWithoutReachablePty = !live
+          && !launching
           && row.status === "running"
           && !isPersistedChatToolType(row.toolType ?? null);
         const idlePersistedChatRuntime = !live
@@ -12705,19 +12777,26 @@ export function createPtyService({
           : idlePersistedChatRuntime
             ? "idle"
             : computeRuntimeState(row.id, fallbackStatus);
-        // A CLI that has not started yet (its copy downloading, its sign-in
-        // pending) is starting, not resting: its quiet shell is no "Done".
-        const runtimeState: TerminalRuntimeState = computedRuntimeState === "idle"
-          && !isDetachedFromThisRuntime
-          && live?.[1].cliLaunchPending === true
-          ? "running"
-          : computedRuntimeState;
         // The turn anchor and host-derived lifecycle are emitted HERE, the one
         // chokepoint desktop, lane snapshots, web and iOS all read, so every
         // surface tells the same story about a CLI session. PTY text is not
         // parsed into semantic card states: host lifecycle drives liveness,
         // while an explicit ADE request can mark the CLI as needing input.
         const liveEntry = live && !isDetachedFromThisRuntime ? live[1] : null;
+        // An agent CLI whose terminal is still starting, or that is busy
+        // before its first prompt (`isCliStartupChatter`), has run no turn:
+        // it reads "Ready".
+        const notYetPrompted = (launching && isTrackedAgentCliToolType(row.toolType ?? null))
+          || (computedRuntimeState === "running" && liveEntry != null && isCliStartupChatter(liveEntry));
+        // A CLI that has not started yet (its copy downloading, its sign-in
+        // pending) is starting, not resting: its quiet shell is no "Done".
+        const runtimeState: TerminalRuntimeState = notYetPrompted
+          ? "idle"
+          : computedRuntimeState === "idle"
+            && !isDetachedFromThisRuntime
+            && live?.[1].cliLaunchPending === true
+            ? "running"
+            : computedRuntimeState;
         const runningSince = liveEntry && runtimeState === "running"
           ? runtimeStates.get(row.id)?.runningSince ?? null
           : null;
@@ -12759,7 +12838,7 @@ export function createPtyService({
             ? { activeGoal: { provider: "claude", objective: liveEntry.cliGoal.condition, status: liveEntry.cliGoal.status } }
             : {}),
           // A CLI at its prompt that has run no turn has finished nothing.
-          ...(liveEntry?.cliTurn && liveEntry.cliTurnRan !== true && runtimeState === "idle"
+          ...(notYetPrompted || (liveEntry?.cliTurn && liveEntry.cliTurnRan !== true && runtimeState === "idle")
             ? { awaitingFirstPrompt: true }
             : {}),
           // A CLI waiting on its sign-in raises the row's hand for as long as it
@@ -13127,6 +13206,17 @@ export function createPtyService({
       // Only this launch's own hooks know its token.
       if (!entry.cliTurnHookToken || args.token !== entry.cliTurnHookToken) return false;
       if (args.provider !== "claude" || !isClaudeTrackedCliToolType(entry.toolTypeHint)) return true;
+      // The row's line, before the turn moves, so the change the turn
+      // announces carries it. A UserPromptSubmit that lands after its own Stop
+      // (each hook is its own process) never covers that turn's reply.
+      const subtitle = claudeHookSubtitle(args.payload);
+      const promptId = typeof args.payload.prompt_id === "string" ? args.payload.prompt_id.trim() : "";
+      if (
+        subtitle
+        && !(subtitle.kind === "prompt" && (isProviderSlashCommandInput(subtitle.line) || (promptId && entry.cliTurn.endedPromptIds.includes(promptId))))
+      ) {
+        setAgentCliSubtitle(entry, subtitle.line);
+      }
       const signal = claudeHookTurnSignal(args.payload);
       if (signal) applyCliTurnSignal(entry, signal, "claude-hooks");
       // After the turn signal, so the goal check sees the turn's new phase.

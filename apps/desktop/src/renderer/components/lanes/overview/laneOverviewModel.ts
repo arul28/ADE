@@ -21,7 +21,9 @@ import {
   preferredSessionLabel,
   primarySessionLabel,
   sessionActivityInstant,
+  sessionGoalTitle,
 } from "../../../lib/sessions";
+import { isTrackedAgentCliToolType } from "../../../../shared/types/sessions";
 import {
   canonicalInputFromSummary,
   sanitizeTerminalInlineText,
@@ -75,9 +77,16 @@ function previewOf(row: TerminalSessionSummary, title: string): string | null {
   }
   const note = sanitizeTerminalInlineText(row.statusNote, 140);
   if (note) return note;
+  // An agent CLI's goal, then its reply's or prompt's line; never its
+  // transcript-read summary (`getPreviewLine` in SessionCard.tsx).
+  const agentCli = isTrackedAgentCliToolType(row.toolType);
+  if (agentCli && row.activeGoal?.objective) {
+    const goalLine = sanitizeTerminalInlineText(sessionGoalTitle(row.activeGoal), 140);
+    if (goalLine) return goalLine;
+  }
   const output = sanitizeTerminalInlineText(row.lastOutputPreview, 140);
   if (output && output !== title) return output;
-  const summary = preferredSessionLabel(row.summary);
+  const summary = agentCli ? null : preferredSessionLabel(row.summary);
   if (summary && summary !== title) return summary;
   const goal = preferredSessionLabel(row.goal);
   if (goal && goal !== title) return goal;

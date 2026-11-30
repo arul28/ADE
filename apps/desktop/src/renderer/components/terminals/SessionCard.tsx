@@ -113,7 +113,6 @@ import { deriveSessionRowIndicators } from "../../../shared/sessionDraftIndicato
 import { AgentBrowserPresenceBadge } from "./AgentBrowserPresenceBadge";
 import { SessionDevServerBadge } from "./SessionDevServerBadge";
 import { isTrackedAgentCliToolType } from "../../../shared/types/sessions";
-import { isAgentCliContentLine } from "../../../shared/terminalScreenLines";
 import { SideChatBadge } from "../chat/SideChatBadge";
 import { RemoteWorkBadge } from "../chat/RemoteWorkMarks";
 import { activeRemoteWorkOnRow } from "../../../shared/chatRemoteWork";
@@ -243,10 +242,15 @@ export function shouldShowCursorCloudRowBadge(connected: boolean, agentHref: str
  *      as the question while it blocks,
  *   2. the agent-authored statusNote (prefixed "done:" once settled — the
  *      outcome line),
- *   3. the sanitized terminal output tail (for an agent CLI: the prompt it
- *      was last sent, or a real line of its output, never its TUI chrome),
- *   4. the AI session summary,
- *   5. the session goal.
+ *   3. for an agent CLI, its live goal (Claude's `/goal`),
+ *   4. the output line: a shell's last screen line; for an agent CLI, its
+ *      reply's line or the prompt it was last sent, which the brain takes
+ *      only from structured sources (hooks, server events, what was typed),
+ *      never from the screen,
+ *   5. the AI session summary (not for an agent CLI: it is read off the
+ *      transcript),
+ *   6. the session goal.
+ * An agent CLI with none of these shows its status word alone.
  */
 type SessionPreviewLine = {
   text: string;
@@ -271,16 +275,16 @@ function getPreviewLine(
       source: "note",
     };
   }
-  const screenLine = sanitizeTerminalInlineText(session.lastOutputPreview, 120);
-  // An agent CLI's line comes off its screen: only a line of real content,
-  // never its spinner, input box or footer (one an older brain kept included).
-  const output = screenLine && isTrackedAgentCliToolType(session.toolType) && !isAgentCliContentLine(screenLine)
-    ? ""
-    : screenLine;
+  const agentCli = isTrackedAgentCliToolType(session.toolType);
+  if (agentCli && session.activeGoal?.objective) {
+    const goalLine = sanitizeTerminalInlineText(sessionGoalTitle(session.activeGoal), 120);
+    if (goalLine) return { text: goalLine, linkify: false, source: "goal" };
+  }
+  const output = sanitizeTerminalInlineText(session.lastOutputPreview, 120);
   if (output && output !== primaryText) {
     return { text: output, linkify: false, source: "output" };
   }
-  const summary = preferredSessionLabel(session.summary);
+  const summary = agentCli ? null : preferredSessionLabel(session.summary);
   if (summary && summary !== primaryText) {
     return { text: summary, linkify: false, source: "summary" };
   }
