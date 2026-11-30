@@ -876,7 +876,8 @@ describe("explicit provider-thread continuity recovery", () => {
       },
     });
     mockState.codexResponseOverrides.set("thread/resume", { error: { code: -32000, message: "thread thread-1 already has an active writer" } });
-    const { service } = createService();
+    const events: AgentChatEventEnvelope[] = [];
+    const { service } = createService({ onEvent: (event: AgentChatEventEnvelope) => events.push(event) });
 
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {
@@ -887,6 +888,12 @@ describe("explicit provider-thread continuity recovery", () => {
       vi.useRealTimers();
     }
     expect(readPersistedChatState(session.id).continuityRecovery).toBeUndefined();
+    // The card's actions no longer apply, so the thread's newest notice settles it.
+    expect(events.filter((entry) => entry.event.type === "system_notice"
+      && typeof entry.event.detail === "object"
+      && entry.event.detail?.kind === "continuity_recovery").at(-1)?.event).toMatchObject({
+      detail: { state: "reconstructed", originalThreadId: "thread-1", originalThreadResumed: true },
+    });
 
     // The other process lets go: the next send resumes the same thread.
     mockState.codexResponseOverrides.set("thread/resume", () => ({ thread: { id: "thread-1" } }));

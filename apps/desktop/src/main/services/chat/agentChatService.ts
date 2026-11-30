@@ -73862,6 +73862,22 @@ export function createAgentChatService(args: {
             };
             persistChatState(managed);
             emitContinuityRecoveryNotice(managed, managed.session.continuityRecovery);
+          } else if (!managed.session.continuityRecovery && writerLocked) {
+            // The chat is out of recovery and back on its own thread, so the
+            // card's actions would now answer "not required". Settle it for
+            // this thread, keeping the failed turns' Retry (nothing was resent).
+            emitChatEvent(managed, {
+              type: "system_notice",
+              noticeKind: "info",
+              message: "This chat's thread is open in another Codex process. Send a message to continue: it resumes the same thread once that process lets go.",
+              detail: {
+                kind: "continuity_recovery",
+                state: "reconstructed",
+                reason: recovery.reason,
+                originalThreadId,
+                originalThreadResumed: true,
+              },
+            });
           }
           return { ok: false, mode: args.mode, reason: classification?.kind ?? "unknown" };
         }
