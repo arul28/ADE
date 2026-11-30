@@ -798,16 +798,18 @@ export async function countAdProof(
   // never move each other's targets.
   const ownRow = "exists (select 1 from cloud_ad_proofs where user_id = ? and chat_id = ? and turn_id = ? and at = ? and kind = ? and instance_id is ? and phone_id is ? and target_at = ?)";
   const ownBinds = [userId, proof.chatId, proof.turnId, now, proof.kind, proof.instanceId, proof.phoneId, targetAt];
-  const bumpOwn = (kind: string) => env.DB.prepare(`
+  // `who`: the account's own count, or `*` for the owner's report (proofs by product).
+  const bumpOwn = (kind: string, who = userId) => env.DB.prepare(`
     insert into cloud_sponsored_days (day, user_id, kind, count) select ?, ?, ?, 1 where ${ownRow}
     on conflict (day, user_id, kind) do update set count = count + 1
-  `).bind(day, userId, kind, ...ownBinds);
+  `).bind(day, who, kind, ...ownBinds);
   const [claimed] = await env.DB.batch([
     env.DB.prepare(`
       insert into cloud_ad_proofs (user_id, chat_id, turn_id, kind, instance_id, phone_id, at, target_at) select ?, ?, ?, ?, ?, ?, ?, ? where ${where}
       on conflict (user_id, chat_id, turn_id) do nothing
     `).bind(userId, proof.chatId, proof.turnId, proof.kind, proof.instanceId, proof.phoneId, now, targetAt, ...bounds.flatMap((bound) => bound.binds)),
-    countProofStatement(env, day, `${proof.kind === "reply" ? "proof" : "sent"}:${productOf(proof, proof.freeModel)}`, userId, proof.chatId, proof.turnId, now),
+    // The day's count of proofs by product (`proof:<product>` for replies, `sent:<product>` for messages), for the owner's report.
+    bumpOwn(`${proof.kind === "reply" ? "proof" : "sent"}:${productOf(proof, proof.freeModel)}`, "*"),
     ...(keys.length ? [bumpOwn(PROOF_DAY.counted)] : []),
     ...(proof.tied ? [bumpOwn(sentKind)] : []),
     ...keys.map((key) => env.DB.prepare(raiseTargetSql(column, `select ?, ?, ?, ? where ${ownRow}`)).bind(key, userId, targetAt, now, ...ownBinds)),
@@ -985,15 +987,6 @@ async function releaseFirstProofRows(env: GravityEnv, userId: string, instanceId
     `).bind(windowMs, UNSAVED_CHAT_WINDOW_MS, userId, instanceId, instanceId),
   ]);
   return true;
-}
-
-/** The day's count of proofs by product (`proof:<product>` for replies, `sent:<product>` for messages), for the owner's report: added only with the proof's own row. */
-function countProofStatement(env: GravityEnv, day: string, kind: string, userId: string, chatId: string, turnId: string, now: number): D1PreparedStatement {
-  return env.DB.prepare(`
-    insert into cloud_sponsored_days (day, user_id, kind, count)
-    select ?, '*', ?, 1 where exists (select 1 from cloud_ad_proofs where user_id = ? and chat_id = ? and turn_id = ? and at = ?)
-    on conflict (day, user_id, kind) do update set count = count + 1
-  `).bind(day, kind, userId, chatId, turnId, now);
 }
 
 /* ---- The brain's full-price work ---- */
