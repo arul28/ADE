@@ -4254,6 +4254,17 @@ export type AgentChatRewindFilesResult = {
    * and then those files stay as they are.
    */
   agentFiles?: AgentChatRewindAgentFiles;
+  /**
+   * A files-only rewind (Cursor, Kimi, Antigravity): the agent cannot forget
+   * messages, so DAEX restores the files only and the agent still remembers
+   * what came after. `conversationRollback` is false. Absent from an older brain.
+   */
+  filesOnly?: AgentChatRewindFilesOnly;
+};
+
+export type AgentChatRewindFilesOnly = {
+  /** The agent's name as the chat shows it ("Cursor", "Kimi"). */
+  agentName: string;
 };
 
 export type AgentChatRewindFileStat = TurnDiffFile & {

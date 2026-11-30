@@ -325,6 +325,7 @@ import {
   spawnDeliveryFailedChildTurnId,
 } from "./spawnMissionOwnership";
 import { planGitFileRewind, type GitFileRewindRestore, type GitFileRewindPlan } from "./gitFileRewindPlan";
+import { matchRewindPoint, type RewindMessage } from "./rewindPointMatch";
 import {
   classifyCodexResumeFailure,
   type ResumeFailureClassification,
@@ -87888,6 +87889,190 @@ export function createAgentChatService(args: {
   };
 
   /**
+   * The chat's prompts for a rewind matcher, oldest first: one row per
+   * message id, timed when it went out and in its latest state, without a
+   * message that is still queued or never went out.
+   */
+  const rewindMessagesOf = (managed: ManagedChatSession): Array<RewindMessage & { text: string }> => {
+    const byId = new Map<string, RewindMessage & { text: string }>();
+    for (const envelope of readTranscriptEnvelopes(managed, { includeBuffered: true })) {
+      const event = envelope.event;
+      if (event.type !== "user_message" || !event.messageId) continue;
+      if (event.deliveryState === "queued" || event.deliveryState === "failed") {
+        byId.delete(event.messageId);
+        continue;
+      }
+      const at = Date.parse(envelope.timestamp);
+      const previous = byId.get(event.messageId);
+      byId.set(event.messageId, {
+        id: event.messageId,
+        at: previous ? previous.at : Number.isFinite(at) ? at : null,
+        ...(previous?.inline || event.deliveryState === "inline" ? { inline: true } : {}),
+        text: event.text ?? previous?.text ?? "",
+      });
+    }
+    return [...byId.values()].sort((a, b) => (a.at ?? 0) - (b.at ?? 0));
+  };
+
+  /**
+   * DAEX's files-only rewind, for an agent that cannot go back in its own
+   * conversation (Cursor's SDK, Kimi's and Antigravity's ACP servers): the
+   * files the chat's turns changed from this message on go back to how they
+   * were when each turn began (`planGitFileRewind`), and the agent keeps every
+   * message. The dialog and the notice both say so, and nothing marks the
+   * conversation as rolled back.
+   */
+  const rewindFilesOnly = async (
+    managed: ManagedChatSession,
+    messageId: string,
+    dryRun: boolean,
+    agentName: string,
+  ): Promise<AgentChatRewindFilesResult> => {
+    const filesOnly = { agentName };
+    const refuse = (error: string): AgentChatRewindFilesResult => ({
+      canRewind: false, error, filesChanged: [], insertions: 0, deletions: 0, dryRun, conversationRollback: false, filesOnly,
+    });
+    const runtime = managed.runtime;
+    if (!dryRun && (managed.session.status === "active" || Boolean(runtime && "busy" in runtime && runtime.busy))) {
+      throw turnInFlightError(`Wait for the current ${agentName} turn to finish before undoing file changes.`);
+    }
+    const plan = buildGitFileRewindPlan(managed, messageId);
+    if (!plan.targetFound) return refuse(`Could not find that message in the ${agentName} chat.`);
+    if (plan.busyPeerTitle) {
+      return refuse(`"${plan.busyPeerTitle}" is working in this worktree. Wait for it to finish before undoing file changes.`);
+    }
+    if (!plan.restoreFiles.length) {
+      return refuse(plan.skippedFiles.length
+        ? `${BRAND.NAME} can't safely restore the ${plan.skippedFiles.length === 1 ? "file" : `${plan.skippedFiles.length} files`} changed from this message on: ${plan.skippedFiles.map((file) => file.path).join(", ")}.`
+        : `${BRAND.NAME} has no file changes from this message on to undo.`);
+    }
+    const skipped = plan.skippedFiles.length ? { skippedFiles: plan.skippedFiles } : {};
+    const measured = await measureRewindRestores(managed, plan.restoreFiles);
+    if (dryRun) {
+      return {
+        canRewind: true,
+        filesChanged: plan.filesChanged,
+        insertions: measured.insertions,
+        deletions: measured.deletions,
+        dryRun,
+        conversationRollback: false,
+        filesOnly,
+        ...skipped,
+        fileStats: measured.fileStats,
+      };
+    }
+    const restored = await restoreRewindFilesFromGit(managed, plan.restoreFiles);
+    const remembers = `${agentName} can't forget messages, so it still remembers what came after this one.`;
+    emitChatEvent(managed, {
+      type: "system_notice",
+      noticeKind: "file_persist",
+      message: restored.length
+        ? `${restored.length} file${restored.length === 1 ? "" : "s"} restored to before this message. ${remembers}`
+        : `No files were restored. ${remembers}`,
+      detail: restored.length ? restored.join("\n") : undefined,
+    });
+    emitRewindSkippedFilesNotice(managed, plan.skippedFiles);
+    void refreshHeadShaStartForManagedExecutionLane(managed).catch(() => undefined);
+    return {
+      canRewind: true,
+      filesChanged: restored,
+      insertions: measured.insertions,
+      deletions: measured.deletions,
+      dryRun,
+      conversationRollback: false,
+      filesOnly,
+      ...skipped,
+    };
+  };
+
+  /**
+   * Rewind a Pi chat with Pi's own session tree (`navigateTree`, what `/tree`
+   * does, in the worker's `rewind`): the live session's leaf moves to just
+   * before the message's prompt, in place, and the next prompt branches from
+   * there. Pi leaves files as they are; DAEX restores them from Git once Pi
+   * has moved, as for Codex and Grok. The message is matched to its prompt on
+   * Pi's active branch by start time (`matchRewindPoint`), and the prompt's
+   * text has to agree, or the rewind is refused.
+   */
+  const rewindPiChat = async (
+    managed: ManagedChatSession,
+    messageId: string,
+    dryRun: boolean,
+  ): Promise<AgentChatRewindFilesResult> => {
+    const refuse = (error: string): AgentChatRewindFilesResult => ({
+      canRewind: false, error, filesChanged: [], insertions: 0, deletions: 0, dryRun, conversationRollback: true,
+    });
+    const runtime = managed.runtime?.kind === "pi" ? managed.runtime : await startPiRuntime(managed);
+    if (!dryRun && (runtime.busy || runtime.activeTurnId !== null || managed.session.status === "active")) {
+      throw turnInFlightError("Wait for the current Pi turn to finish before rewinding.");
+    }
+    const messages = rewindMessagesOf(managed);
+    const selected = messages.find((message) => message.id === messageId);
+    if (!selected || selected.inline) return refuse("Could not find that message in the Pi chat.");
+    const points = await runtime.sdk.rewindPoints();
+    const point = matchRewindPoint({
+      messages,
+      points: points.map((entry) => ({ at: entry.at, value: entry })),
+      messageId,
+    });
+    if (!point) return refuse("Pi has no point for that message on its current branch.");
+    const wanted = selected.text.trim();
+    if (wanted && !point.text.includes(wanted)) {
+      return refuse("Pi's prompt at that point does not match this message, so nothing was rewound.");
+    }
+
+    const plan = buildGitFileRewindPlan(managed, messageId);
+    if (plan.busyPeerTitle) {
+      return refuse(`"${plan.busyPeerTitle}" is working in this worktree. Wait for it to finish before rewinding files.`);
+    }
+    const skipped = plan.skippedFiles.length ? { skippedFiles: plan.skippedFiles } : {};
+    const measured = await measureRewindRestores(managed, plan.restoreFiles);
+    if (dryRun) {
+      return {
+        canRewind: true,
+        filesChanged: plan.filesChanged,
+        insertions: measured.insertions,
+        deletions: measured.deletions,
+        dryRun,
+        conversationRollback: true,
+        ...skipped,
+        fileStats: measured.fileStats,
+      };
+    }
+
+    const moved = await runtime.sdk.rewind({ entryId: point.entryId });
+    logger.info("agent_chat.pi_rewind", {
+      sessionId: managed.session.id,
+      entryId: point.entryId,
+      rewound: moved.rewound,
+      leafId: moved.leafId,
+    });
+    if (!moved.rewound) return refuse("A Pi extension cancelled the rewind, so nothing changed.");
+    // Pi moved its conversation back; only now are the files put back.
+    const restored = await restoreRewindFilesFromGit(managed, plan.restoreFiles);
+    persistChatState(managed);
+    emitChatEvent(managed, {
+      type: "system_notice",
+      noticeKind: "file_persist",
+      message: restored.length
+        ? `Pi context rolled back and ${restored.length} file${restored.length === 1 ? "" : "s"} restored.`
+        : "Pi context rolled back.",
+      detail: restored.length ? restored.join("\n") : undefined,
+    });
+    emitRewindSkippedFilesNotice(managed, plan.skippedFiles);
+    void refreshHeadShaStartForManagedExecutionLane(managed).catch(() => undefined);
+    return {
+      canRewind: true,
+      filesChanged: restored,
+      insertions: measured.insertions,
+      deletions: measured.deletions,
+      dryRun,
+      conversationRollback: true,
+      ...skipped,
+    };
+  };
+
+  /**
    * A rewind the person confirmed that did not happen leaves a notice in the
    * chat, whatever the provider, so a closed dialog never reads as success.
    * A preview (`dryRun`) reports through its own dialog and posts nothing.
@@ -88136,8 +88321,36 @@ export function createAgentChatService(args: {
       return { canRewind: true, filesChanged: result.restoredFiles, insertions: preview.files.reduce((sum, file) => sum + file.linesAdded, 0), deletions: preview.files.reduce((sum, file) => sum + file.linesRemoved, 0), dryRun, conversationRollback: true };
     }
     if (managed.session.provider === "muse") return rewindMuseChat(managed, messageId, dryRun);
-    // Every ACP chat goes through its dialect's checkpoints (`rewindAcpChat`).
-    if (isAcpChatProvider(managed.session.provider)) return rewindAcpChat(managed, messageId, dryRun);
+    if (managed.session.provider === "pi") return rewindPiChat(managed, messageId, dryRun);
+    if (managed.session.provider === "cursor") {
+      // Cursor's SDK (1.5.2) cannot resume or fork an agent at an earlier
+      // run, so a local chat gets the files-only rewind. A Cursor Cloud chat
+      // works on Cursor's computer: none of its turns changed this worktree.
+      if (cursorSessionRunsInCloud(managed.session)) {
+        return {
+          canRewind: false,
+          error: `This Cursor Cloud chat works on Cursor's computer, not in this worktree, so ${BRAND.NAME} has no file changes here to undo.`,
+          filesChanged: [],
+          insertions: 0,
+          deletions: 0,
+          dryRun,
+          conversationRollback: false,
+        };
+      }
+      return rewindFilesOnly(managed, messageId, dryRun, "Cursor");
+    }
+    const provider = managed.session.provider;
+    if (isAcpChatProvider(provider)) {
+      // An ACP agent with no checkpoints of its own (Kimi, Antigravity) gets
+      // the files-only rewind. Devin Cloud works on Devin's computer, so it
+      // keeps the dialect's refusal: nothing here to restore.
+      const dialect = acpDialectFor(provider);
+      if (!dialect.rewind && !isDevinCloudAcpSession(managed.session)) {
+        return rewindFilesOnly(managed, messageId, dryRun, dialect.displayName);
+      }
+      // Every other ACP chat goes through its dialect's checkpoints (`rewindAcpChat`).
+      return rewindAcpChat(managed, messageId, dryRun);
+    }
     if (managed.runtime?.kind === "claude" && managed.runtime.busy && !dryRun) {
       throw turnInFlightError("Wait for the current Claude turn to finish before rewinding files.");
     }

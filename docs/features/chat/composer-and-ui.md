@@ -737,6 +737,14 @@ SHAs, the dialog shows per-file diffs, then `rewindFiles`. Codex also moves the
 thread ([Codex rewind](agent-routing.md#codex-rewind-and-0145-readiness)). Diffs
 and restores use the chat's `runtimePin`.
 
+Where the agent cannot go back in its own conversation (Cursor's SDK, Kimi's
+and Antigravity's ACP servers), the rewind is files only (`rewindFilesOnly`):
+DAEX restores the files from each turn's starting commit, the result carries
+`filesOnly` and `conversationRollback: false`, and the dialog and the chat
+notice both say the agent still remembers the later messages. Pi goes back in
+its own session tree (`navigateTree`, the worker's `rewind`) and DAEX restores
+the files. A Cursor Cloud chat has no Undo: it works on Cursor's computer.
+
 ## Chat Info and subagents panel
 
 `ChatSubagentsPanel`: Codex goal, task list, subagents, background work and

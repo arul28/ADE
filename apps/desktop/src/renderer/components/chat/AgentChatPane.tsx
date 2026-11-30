@@ -20889,8 +20889,11 @@ export function AgentChatPane({
   const listInsertDraft = useLatestCallback(insertComposerDraft);
   const listAddAttachment = useLatestCallback(addAttachment);
   const listEditUnprocessedMessage = useLatestCallback(handleEditUnprocessedMessage);
+  // A Cursor Cloud chat works on Cursor's computer: no file changes here to undo.
   const listRewindFiles = useLatestCallback(
-    isSupported(chatProfileFor(selectedSession?.provider).rewind) ? rewindFilesFromMessage : undefined,
+    isSupported(chatProfileFor(selectedSession?.provider).rewind) && !cursorSessionRunsInCloud(selectedSession)
+      ? rewindFilesFromMessage
+      : undefined,
   );
   const listStopSubagent = useLatestCallback(
     !subagentView

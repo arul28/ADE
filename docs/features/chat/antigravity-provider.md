@@ -121,7 +121,8 @@ checked on 2026-11-29 without a sign-in. Re-verify when the pin moves.
   context meter shows that turn.
 - Gaps: no rewind or edit of earlier turns. agy 1.5.19's own rewind
   (transcript `r`, `/rewind`) is chat-only and leaves files alone; it is a TUI
-  feature, not an ACP call.
+  feature, not an ACP call. DAEX's Undo is files only (`rewindFilesOnly`): it
+  restores the files and says agy still remembers the later messages.
 
 ### What each surface offers (checked 2026-11-29)
 
@@ -148,7 +149,7 @@ strings; not used).
 | MCP | stdio only (no `mcpCapabilities`) | `mcp_config.json`: stdio and Streamable HTTP (`serverUrl`); no SSE | stdio and Streamable HTTP | stdio only (unchanged) |
 | Plan approval | `plan` mode; plan review goes through `exit_plan_mode` | Same | Policies and hooks | Plan mode (unchanged) |
 | Compact | `/compact` runs as a slash command over ACP (1.5.15) | `/compact [message]` | `compaction_config` | Typed `/compact` reaches agy; no meter control (no completion event to wait on) |
-| Rewind | None | Chat-only `/rewind` | None | None |
+| Rewind | None | Chat-only `/rewind` | None | Files only: DAEX restores the files; agy keeps the conversation |
 
 So the remaining gaps are Google's, not DAEX's, apart from what needs a live
 check. The SDK adds a child transcript, per-subagent skills and Streamable

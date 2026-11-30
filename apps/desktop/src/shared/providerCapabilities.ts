@@ -184,7 +184,18 @@ const acpSlashCompaction = (seen: string) => ({
   via: `the agent's \`/compact\` command over ACP, when the chat lists it (${seen})`,
   dependsOnChat: true,
 }) as const;
-const NO_REWIND = none("Has no file checkpoint DAEX can rewind to.");
+/**
+ * DAEX's files-only rewind (`rewindFilesOnly`), for an agent that cannot go
+ * back in its own conversation: the files the chat's turns changed from the
+ * message on go back to their state at each turn's start, leaving any it
+ * cannot restore safely, and the agent keeps every message. The dialog and
+ * the notice say so. `why` names what the agent lacks; `more` adds a limit.
+ */
+const filesOnlyRewind = (why: string, more?: string) => ({
+  level: "partial",
+  via: "DAEX restores the files from each turn's starting commit (`rewindFilesOnly`), leaving any it cannot restore safely",
+  gap: `Files only: ${why}, so the agent still remembers the messages after the one rewound to. The dialog and the notice say so.${more ? ` ${more}` : ""}`,
+}) as const;
 const HEURISTIC_TURN_STATE = {
   level: "partial",
   via: "the terminal screen",
@@ -523,7 +534,13 @@ export const PROVIDER_PROFILES: Readonly<Record<ProviderId, ProviderSurfaceProfi
         hasRichMetadata: false,
       },
       compaction: { level: "native", via: "`/compact` on a local chat (not Cursor Cloud)", dependsOnChat: true },
-      rewind: NO_REWIND,
+      // The SDK's checkpoints hold the conversation (each run's start is on
+      // the run record), but 1.5.2 has no call to resume or fork an agent at
+      // an earlier one: `Agent.resume` takes an agent id only.
+      rewind: filesOnlyRewind(
+        "Cursor SDK 1.5.2 cannot resume or fork an agent at an earlier run",
+        "Cursor Cloud chats have none: they work on Cursor's computer, not in the worktree.",
+      ),
       mcp: {
         level: "best-effort",
         mechanism: "local.settingSources with the project and plugin layers dropped",
@@ -738,7 +755,13 @@ export const PROVIDER_PROFILES: Readonly<Record<ProviderId, ProviderSurfaceProfi
       // task or remote-run tracking of any kind.
       subagents: none("Pi has no native subagent tool; DAEX child chats stand in for one."),
       compaction: { level: "native", via: "Pi SDK compact", dependsOnChat: false },
-      rewind: NO_REWIND,
+      // Pi's own rewind is its session tree (`/tree`), conversation only, so
+      // DAEX's Git file rewind fills the files, as for Grok.
+      rewind: {
+        level: "partial",
+        via: "Pi's session tree: the worker's `rewind` runs `AgentSession.navigateTree` to the message's prompt on the active branch (the leaf moves to its parent, in place, no summary), then appends a `daex-rewind` custom entry so a reopened session resumes there; DAEX restores the files from the turn's starting commit, leaving any it cannot restore safely (`rewindPiChat`)",
+        gap: "A message is matched to its prompt by start time and its text must agree, else the rewind is refused. Not yet checked live with a signed-in Pi.",
+      },
       // Pi 1.7's built-in MCP support (`createMcpExtension`), loaded by DAEX's
       // worker as an inline extension (`piSdkWorkerMcp.ts`).
       mcp: {
@@ -958,7 +981,9 @@ export const PROVIDER_PROFILES: Readonly<Record<ProviderId, ProviderSurfaceProfi
         hasRichMetadata: false,
       },
       compaction: acpSlashCompaction("Kimi 2.8.1 lists `compact`; its \"Compaction completed.\" report becomes the divider"),
-      rewind: NO_REWIND,
+      rewind: filesOnlyRewind(
+        "Kimi 2.8.1's ACP server has no undo (its TUI's `/undo` is not an ACP command: the server's own commands are compact, status, usage, mcp, tasks and help, and any other `/name` answers \"Unknown ACP command\")",
+      ),
       mcp: {
         level: "best-effort",
         mechanism: "none — ACP session/new adds servers but has no switch to drop Kimi's own",
@@ -1258,7 +1283,9 @@ export const PROVIDER_PROFILES: Readonly<Record<ProviderId, ProviderSurfaceProfi
         hasRichMetadata: false,
       },
       compaction: ACP_COMPACTION,
-      rewind: NO_REWIND,
+      rewind: filesOnlyRewind(
+        "`agy acp` has no rewind call (its TUI's `/rewind` is conversation only and not over ACP)",
+      ),
       mcp: {
         level: "best-effort",
         mechanism: "none — ACP session/new adds servers but has no switch to drop Antigravity's own",

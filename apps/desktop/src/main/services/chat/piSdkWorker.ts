@@ -17,6 +17,9 @@ import {
   type PiSdkContextUsage,
   type PiSdkModelRef,
   type PiSdkReady,
+  type PiSdkRewindPayload,
+  type PiSdkRewindPoint,
+  type PiSdkRewindResult,
   type PiSdkSessionTarget,
   type PiSdkSignInRefusal,
   type PiSdkImage,
@@ -934,6 +937,58 @@ async function contextUsage(): Promise<PiSdkContextUsage | null> {
   return normalizePiSdkContextUsage(await method(active, "getContextUsage").call(active));
 }
 
+function piUserText(message: Record<string, unknown> | null): string {
+  const content = message?.content;
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return "";
+  return content.map((block) => {
+    const item = record(block);
+    return item?.type === "text" && typeof item.text === "string" ? item.text : "";
+  }).join("");
+}
+
+/** The person's prompts on the live session's active branch, root first. */
+function rewindPoints(): PiSdkRewindPoint[] {
+  requireSession();
+  const manager = sessionManager;
+  if (!manager) throw new Error("Pi SDK worker has no session manager.");
+  const branch = method(manager, "getBranch").call(manager);
+  return (Array.isArray(branch) ? branch : []).flatMap((entry): PiSdkRewindPoint[] => {
+    const item = record(entry);
+    const message = record(item?.message);
+    const entryId = nonEmpty(item?.id);
+    if (item?.type !== "message" || message?.role !== "user" || !entryId) return [];
+    const at = typeof item.timestamp === "string" ? Date.parse(item.timestamp) : Number.NaN;
+    return [{ entryId, at: Number.isFinite(at) ? at : null, text: piUserText(message) }];
+  });
+}
+
+/**
+ * Pi's own `/tree` move: `navigateTree` to a user entry puts the leaf on its
+ * parent, in this session file, and the next prompt branches from there. No
+ * summary of the abandoned branch, so no model call.
+ *
+ * Pi keeps the leaf in memory only: a session reopened later takes the last
+ * entry in its file as the leaf, which would bring the abandoned branch back.
+ * A `daex-rewind` custom entry appended at the new leaf is that last entry.
+ * Pi keeps custom entries out of the model's context.
+ */
+async function rewindTo(payload: PiSdkRewindPayload): Promise<PiSdkRewindResult> {
+  const active = requireSession();
+  const manager = sessionManager;
+  if (!manager) throw new Error("Pi SDK worker has no session manager.");
+  const target = record(method(manager, "getEntry").call(manager, payload.entryId));
+  if (target?.type !== "message" || record(target.message)?.role !== "user") {
+    throw new Error(`Pi session has no prompt "${payload.entryId}".`);
+  }
+  const result = record(await method(active, "navigateTree").call(active, payload.entryId, { summarize: false }));
+  if (result?.cancelled === true) {
+    return { rewound: false, leafId: nonEmpty(method(manager, "getLeafId").call(manager)) };
+  }
+  method(manager, "appendCustomEntry").call(manager, "daex-rewind", { beforeEntryId: payload.entryId });
+  return { rewound: true, leafId: nonEmpty(target.parentId) };
+}
+
 let disposal: Promise<void> | null = null;
 /** When the pool was told credentials are settling; the worker's own wait ends by then. */
 let credentialSettleBy: number | null = null;
@@ -1071,6 +1126,8 @@ async function dispatch(request: PiSdkWorkerRequest): Promise<JsonValue | undefi
       if (!pi || !initState || disposed) throw new Error("Pi SDK worker is not initialized or has been disposed.");
       return toPiSdkJson(await forkSession(request.payload, { pi, init: initState, method, assertAbsolute }));
     }
+    case "rewind_points": return toPiSdkJson(rewindPoints());
+    case "rewind": return toPiSdkJson(await rewindTo(request.payload));
     case "dispose": await disposeWorker(); post({ protocolVersion: PI_SDK_PROTOCOL_VERSION, type: "lifecycle", event: "disposed", requestId: request.requestId }); return null;
   }
 }

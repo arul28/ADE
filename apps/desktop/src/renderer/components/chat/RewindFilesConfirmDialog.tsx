@@ -234,6 +234,8 @@ export function RewindFilesConfirmDialog({
   const filesCount = preview.filesChanged.length || agentFileCount;
   const messagePreview = formatMessagePreview(request.text);
   const contextRollback = preview.conversationRollback === true;
+  // The agent cannot forget messages (Cursor, Kimi, Antigravity): files only.
+  const filesOnlyAgent = !contextRollback ? preview.filesOnly?.agentName ?? null : null;
 
   const toggleFile = (file: RewindPreviewFile) => {
     if (expandedPath === file.path) {
@@ -389,12 +391,21 @@ export function RewindFilesConfirmDialog({
             </div>
           ) : null}
 
-          <div className="mt-4 rounded-md border border-fg/[0.055] bg-black/14 px-3 py-2 text-[12px] text-fg/48">
-            {leavesFiles
-              ? `The agent's conversation context will roll back; no files are restored. Saved ${BRAND.NAME} transcript stays visible.`
-              : contextRollback
-                ? `The agent's conversation context will roll back. Saved ${BRAND.NAME} transcript stays visible.`
-                : "Conversation history is not affected."}
+          <div
+            className={cn(
+              "mt-4 rounded-md border px-3 py-2 text-[12px]",
+              filesOnlyAgent
+                ? "border-amber-200/15 bg-amber-300/[0.06] text-amber-100/75"
+                : "border-fg/[0.055] bg-black/14 text-fg/48",
+            )}
+          >
+            {filesOnlyAgent
+              ? `${filesOnlyAgent} can't forget messages, so it still remembers what came after this one. ${BRAND.NAME} restores the files only.`
+              : leavesFiles
+                ? `The agent's conversation context will roll back; no files are restored. Saved ${BRAND.NAME} transcript stays visible.`
+                : contextRollback
+                  ? `The agent's conversation context will roll back. Saved ${BRAND.NAME} transcript stays visible.`
+                  : "Conversation history is not affected."}
           </div>
     </Dialog>
   );

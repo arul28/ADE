@@ -28,6 +28,9 @@ import {
   type PiSdkImage,
   type PiSdkLoginPayload,
   type PiSdkReady,
+  type PiSdkRewindPayload,
+  type PiSdkRewindPoint,
+  type PiSdkRewindResult,
   type PiSdkUiNoticePayload,
   type PiSdkUiRequestPayload,
   type PiSdkUiResponsePayload,
@@ -69,6 +72,7 @@ type PiSdkRequestArgs<K extends PiSdkRequestType> = K extends
   | "login"
   | "ui_response"
   | "fork"
+  | "rewind"
   ? [payload: PiSdkRequestPayload<K>]
   : K extends "compact" | "abort"
     ? [payload?: PiSdkRequestPayload<K>]
@@ -83,6 +87,10 @@ type PiSdkRequestResult<K extends PiSdkRequestType> = K extends "init" | "set_mo
       ? PiSdkContextUsage | null
     : K extends "fork"
       ? PiSdkForkResult
+    : K extends "rewind_points"
+      ? PiSdkRewindPoint[]
+    : K extends "rewind"
+      ? PiSdkRewindResult
     : JsonValue | undefined;
 
 export type PiSdkPooled = {
@@ -129,6 +137,10 @@ export type PiSdkPooled = {
    * chat).
    */
   fork: (payload: PiSdkForkPayload) => Promise<PiSdkForkResult>;
+  /** The prompts on the live session's active branch, root first (`rewind`'s points). */
+  rewindPoints: () => Promise<PiSdkRewindPoint[]>;
+  /** Move the live session back to just before one of `rewindPoints`, in place. Between turns only. */
+  rewind: (payload: PiSdkRewindPayload) => Promise<PiSdkRewindResult>;
   /** Answer a `onUiRequest`. Fire-and-forget; the worker owns the waiter. */
   respondToUi: (requestId: string, response: PiSdkUiResponsePayload) => void;
   dispose: () => void;
@@ -285,6 +297,9 @@ const REQUEST_TIMEOUTS: Partial<Record<PiSdkRequestType, { ms: number; fatal: bo
   abort: { ms: 10_000, fatal: true },
   // Local file work only. A failed or slow fork must not cost the worker it ran on.
   fork: { ms: 30_000, fatal: false },
+  rewind_points: { ms: 15_000, fatal: false },
+  // Pi's own tree navigation without a summary: a leaf move and one appended entry.
+  rewind: { ms: 30_000, fatal: false },
 };
 const moduleDir = typeof __dirname === "string" ? __dirname : path.dirname(fileURLToPath(import.meta.url));
 
@@ -589,6 +604,8 @@ function createPiSdkConnection(args: AcquirePiSdkConnectionArgs): Promise<PiSdkP
     requestAuth: () => worker.request("auth"),
     login: (payload) => worker.request("login", payload),
     fork: (payload) => worker.request("fork", payload),
+    rewindPoints: () => worker.request("rewind_points"),
+    rewind: (payload) => worker.request("rewind", payload),
     cancelLogin: () => {
       send({ protocolVersion: PI_SDK_PROTOCOL_VERSION, type: "login_cancel", requestId: randomUUID() });
     },

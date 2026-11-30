@@ -442,7 +442,7 @@ export const antigravityDialect = defineAcpDialect({
   },
 
   degradationNotes: [
-    "Antigravity cannot rewind or edit earlier turns; continue with a follow-up or start a new chat.",
+    "Antigravity cannot rewind or edit earlier turns. Undo on a message restores the files only; Antigravity still remembers what came after it.",
   ],
 
   extensionNotifications: {},
