@@ -272,6 +272,7 @@ import {
   codexServerSupportsThreadRollback,
   codexServerSupportsThreadSettings,
   codexServerSupportsUserShell,
+  codexServerSupportsDeferGoalContinuation,
   codexServerSupportsForkBeforeTurn,
   codexServerSupportsThreadSample,
   CODEX_COMPACTION_STALL_MS,
@@ -325,6 +326,7 @@ import {
   type ResumeFailureClassification,
 } from "./providerResumeClassifier";
 import { probeCodexRolloutFile } from "../externalSessions/discoverCodex";
+import { forkCodexThreadInEphemeralAppServer } from "./codexEphemeralFork";
 import {
   presentCodexModelProviderError,
   presentCodexTurnError,
@@ -6882,17 +6884,26 @@ function isCodexThreadWriterLockedMessage(message: string): boolean {
  * Waits between resumes Codex refused because another app-server still holds
  * the thread's writer lock. A chat that just left a shared process unloads its
  * thread within `CODEX_SHARED_RELEASE_TIMEOUT_MS`, and a stopped process drops
- * the lock as it exits, so a few seconds usually clears it. Bounded: a holder
- * that keeps the thread (the Codex app with it open) fails this resume as
- * transient, and the chat's next message tries the same thread again.
+ * the lock as it exits, so a few seconds usually clears it. A holder that
+ * keeps the thread (the Codex app with it open) is worked around instead:
+ * the chat continues on a fork (`resumeCodexThreadPastWriterLock`).
  */
 const CODEX_WRITER_LOCK_RETRY_DELAYS_MS = [1_000, 3_000, 6_000] as const;
+/** The fork that works around a writer lock that did not clear (as `chatProviderFork.ts`). */
+const CODEX_WRITER_LOCK_FORK_TIMEOUT_MS = 30_000;
 
 /** A Stop ended the writer-lock wait: no turn starts, and the thread is not in question. */
 type CodexWriterLockWaitStoppedError = Error & { codexWriterLockWaitStopped: true };
 
 function isCodexWriterLockWaitStoppedError(error: unknown): error is CodexWriterLockWaitStoppedError {
   return error instanceof Error && (error as Partial<CodexWriterLockWaitStoppedError>).codexWriterLockWaitStopped === true;
+}
+
+function codexResumeStoppedError(): CodexWriterLockWaitStoppedError {
+  return markExpected(Object.assign(
+    new Error("Stopped before the turn started. Send again to continue."),
+    { codexWriterLockWaitStopped: true as const },
+  ), "user");
 }
 
 /**
@@ -6908,10 +6919,7 @@ async function resumeCodexThread<T>(
 ): Promise<T> {
   const resume = () => retryAfterCodexUnarchive(runtime, params.threadId, () =>
     runtime.request<T>("thread/resume", params, options));
-  const stopped = (): CodexWriterLockWaitStoppedError => markExpected(Object.assign(
-    new Error("Stopped before the turn started. Send again to continue."),
-    { codexWriterLockWaitStopped: true as const },
-  ), "user");
+  const stopped = codexResumeStoppedError;
   // A Stop during an in-flight resume that then succeeds still starts no turn.
   const resumeUnlessStopped = async (): Promise<T> => {
     const response = await resume();
@@ -48819,6 +48827,74 @@ export function createAgentChatService(args: {
   const codexHostReleases = new WeakMap<ManagedChatSession, Promise<void>>();
   /** A send's resume that may wait out another process's writer lock; the chat's Stop aborts it. */
   const codexResumeStops = new WeakMap<CodexRuntime, AbortController>();
+
+  /**
+   * `thread/resume` of a chat's own thread. When another Codex process still
+   * holds the thread's writer lock after the short waits, the thread is forked
+   * in a short-lived process (`codexEphemeralFork.ts`: a fork needs no lock,
+   * starts no turn and costs nothing) and the chat continues on the copy, with
+   * the whole conversation. The other process keeps the original. One fork per
+   * refused resume; a fork that fails leaves the lock error as it was.
+   */
+  const resumeCodexThreadPastWriterLock = async (
+    managed: ManagedChatSession,
+    runtime: CodexRuntime,
+    params: { threadId: string } & Record<string, unknown>,
+    stopSignal?: AbortSignal,
+  ): Promise<{ response: CodexThreadLifecycleResponse; threadId: string }> => {
+    try {
+      const response = await resumeCodexThread<CodexThreadLifecycleResponse>(runtime, params, undefined, stopSignal);
+      return { response, threadId: params.threadId };
+    } catch (error) {
+      if (isCodexWriterLockWaitStoppedError(error)) throw error;
+      if (!isCodexThreadWriterLockedMessage(error instanceof Error ? error.message : String(error))) throw error;
+      let forkedThreadId = "";
+      try {
+        const env = buildAgentRuntimeEnv(managed);
+        const executable = resolveCodexExecutable({ env }).path;
+        if (executable) {
+          forkedThreadId = await forkCodexThreadInEphemeralAppServer({
+            executable,
+            env,
+            cwd: managed.laneWorktreePath,
+            forkParams: {
+              threadId: params.threadId,
+              excludeTurns: true,
+              ...(codexServerSupportsDeferGoalContinuation(runtime.serverVersion) ? { deferGoalContinuation: true } : {}),
+            },
+            timeoutMs: CODEX_WRITER_LOCK_FORK_TIMEOUT_MS,
+            logger,
+            sessionId: managed.session.id,
+          });
+        }
+      } catch (forkError) {
+        logger.warn("agent_chat.codex_writer_lock_fork_failed", {
+          sessionId: managed.session.id,
+          threadId: params.threadId,
+          error: forkError instanceof Error ? forkError.message : String(forkError),
+        });
+      }
+      if (!forkedThreadId) throw error;
+      if (stopSignal?.aborted) throw codexResumeStoppedError();
+      const response = await resumeCodexThread<CodexThreadLifecycleResponse>(
+        runtime,
+        { ...params, threadId: forkedThreadId },
+        undefined,
+        stopSignal,
+      );
+      logger.info("agent_chat.codex_writer_lock_forked", {
+        sessionId: managed.session.id,
+        lockedThreadId: params.threadId,
+        forkedThreadId,
+      });
+      emitChatEvent(managed, {
+        type: "system_notice",
+        noticeKind: "info",
+        message: `Another Codex process still had this chat's thread open, so ${BRAND.NAME} continued on a copy of it. The whole conversation carried over.`,
+      });
+      return { response, threadId: forkedThreadId };
+    }
+  };
   const codexAppServerPool = createCodexAppServerPool({
     terminate: terminateChildProcessTree,
     threadIdOf: extractCodexThreadId,
@@ -68512,7 +68588,7 @@ export function createAgentChatService(args: {
             managed.session.reasoningEffort = resumeReasoningEffort;
             const resumeStop = new AbortController();
             codexResumeStops.set(runtime, resumeStop);
-            const resumeResponse = await resumeCodexThread<CodexThreadLifecycleResponse>(runtime, {
+            const { response: resumeResponse, threadId: resumedFromThreadId } = await resumeCodexThreadPastWriterLock(managed, runtime, {
               threadId: threadIdToResume,
               model: managed.session.model,
               cwd: managed.laneWorktreePath,
@@ -68528,7 +68604,7 @@ export function createAgentChatService(args: {
               ...codexServiceTierArgs(managed.session),
               ...codexPolicyArgs(codexPolicy),
               excludeTurns: true,
-            }, undefined, resumeStop.signal).finally(() => {
+            }, resumeStop.signal).finally(() => {
               if (codexResumeStops.get(runtime) === resumeStop) codexResumeStops.delete(runtime);
             });
             applyCodexEffectiveThreadState(managed, resumeResponse, {
@@ -68545,7 +68621,7 @@ export function createAgentChatService(args: {
             adoptRuntimeSessionTitle(managed, resumeResponse, "codex_thread_resume");
             const resumedThreadId = typeof resumeResponse.thread?.id === "string"
               ? resumeResponse.thread.id
-              : threadIdToResume;
+              : resumedFromThreadId;
             managed.session.threadId = resumedThreadId;
             sessionService.setResumeCommand(managed.session.id, `chat:codex:${resumedThreadId}`);
             runtime.threadResumed = true;
@@ -73817,7 +73893,7 @@ export function createAgentChatService(args: {
           const runtime = await ensureCodexSessionRuntime(managed);
           const { codexPolicy } = resolveCodexThreadParams(managed);
           refreshCodexDynamicTools(managed, runtime);
-          const resumeResponse = await resumeCodexThread<CodexThreadLifecycleResponse>(runtime, {
+          const { response: resumeResponse, threadId: resumedFromThreadId } = await resumeCodexThreadPastWriterLock(managed, runtime, {
             threadId: originalThreadId,
             model: managed.session.model,
             cwd: managed.laneWorktreePath,
@@ -73836,7 +73912,7 @@ export function createAgentChatService(args: {
           });
           const resumedThreadId = typeof resumeResponse.thread?.id === "string"
             ? resumeResponse.thread.id
-            : originalThreadId;
+            : resumedFromThreadId;
           applyCodexEffectiveThreadState(managed, resumeResponse, { requestedCodexPolicy: codexPolicy });
           managed.session.threadId = resumedThreadId;
           runtime.threadResumed = true;
@@ -73876,7 +73952,7 @@ export function createAgentChatService(args: {
             emitChatEvent(managed, {
               type: "system_notice",
               noticeKind: "info",
-              message: "This chat's thread is open in another Codex process. Send a message to continue: it resumes the same thread once that process lets go.",
+              message: "This chat's thread is open in another Codex process. Send a message to continue.",
               detail: {
                 kind: "continuity_recovery",
                 state: "reconstructed",
