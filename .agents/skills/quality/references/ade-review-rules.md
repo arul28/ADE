@@ -291,8 +291,8 @@ can raise with no server-side bound behind it. Read **Ads invariants** in
 
 **Check:** For each change to `gravity.ts`, `gravityAd.ts`, `adPrice.ts`,
 `adProof.ts`, `sponsoredConsent.ts`, `sponsoredTurns.ts`,
-`sponsoredSmall.ts`, `sponsoredReport.ts` or `freeModelsMeter.ts`
-(`apps/account-directory/src/cloud/`), name in the review:
+`sponsoredSmall.ts`, `sponsoredCards.ts`, `sponsoredReport.ts` or
+`freeModelsMeter.ts` (`apps/account-directory/src/cloud/`), name in the review:
 
 - The card request behind each new or changed proof or meter reset (the
   turn's request, its kept answer, or the day's limit refusing it, which
@@ -319,6 +319,16 @@ can raise with no server-side bound behind it. Read **Ads invariants** in
   a proof or a person's act leaves the marker rows out (`notMarkerSql`); and
   that a refused proof syncs the price and its refusal says the true reason
   (`no_room` only when room is the cause, with its pool and `roomAt`).
+- For a timed or routed card: that it is held under `GRAVITY_CARDS` and its
+  setting, claims the account's gap (and a timed card its chat spacing) in
+  one statement, reserves the day's `card_request` before any proof, mark or
+  meter start over, and that a timed card needs a turn the server sees
+  running (a report since `status_changed_at`, or a DAEX Free Models call
+  lately). That a routed card's lane comes only from the server's own launch
+  record (`madeBy.agent` is `chat`), never the parent's computer, fails
+  closed on the computer the client names, and proves its lane only with a
+  card. That server keys are refused in any letter case and matched
+  case-exact in SQL, and that their fills and hides count as cards.
 
 A proof or reset with no request behind it, a card request that backs or
 clears another target, room that grows with computers, a refund of a used

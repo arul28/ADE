@@ -116,7 +116,7 @@ invariants** section. Keep the two the same.
 Read **Ads invariants** in `docs/features/ade-cloud/README.md` before you
 touch `gravity.ts`, `gravityAd.ts`, `adPrice.ts`, `adProof.ts`,
 `sponsoredConsent.ts`, `sponsoredTurns.ts`, `sponsoredSmall.ts`,
-`sponsoredReport.ts` or `freeModelsMeter.ts` (all in
+`sponsoredCards.ts`, `sponsoredReport.ts` or `freeModelsMeter.ts` (all in
 `apps/account-directory/src/cloud/`). In short: every proof and every Free
 Models meter reset needs a card request behind it, and a card request backs
 only its own computer or phone (a message counts when its target had one in
@@ -126,7 +126,12 @@ again backs only from its turn's own request and only the targets that
 request named; a Free Models meter starts over at most once per turn; a
 window that was used is never refunded; rows that are no proof never count
 as a person's act; every count an app can raise has a per-account daily
-bound on the server, and every compare-then-write is one statement. In
+bound on the server, and every compare-then-write is one statement. Timed
+and routed cards are card requests of their own: behind `GRAVITY_CARDS`, the
+account's gap and the day's `card_request` limit, reserved before any proof;
+a timed card needs a turn the server sees running and backs only its chat's
+computer or iPhone; a routed card backs only a lane from the server's own
+launch record, never the parent's computer, and only with a card. In
 `/quality`, name the partner request and the server-side daily bound behind
 each new proof or meter reset.
 
