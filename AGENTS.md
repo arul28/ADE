@@ -225,15 +225,19 @@ only its own computer or phone (a message counts when its target had one in
 the last 4 hours or a proof just covered it; otherwise it opens one of a
 fixed few windows: 3 per target, 6 per account a day); a kept answer read
 again backs only from its turn's own request and only the targets that
-request named; a Free Models meter starts over at most once per turn; a
+request named; a Free Models meter starts over once per turn, and once per
+timed slot; a
 window that was used is never refunded; rows that are no proof never count
 as a person's act; every count an app can raise has a per-account daily
 bound on the server, and every compare-then-write is one statement. Timed
-and routed cards are card requests of their own: behind `GRAVITY_CARDS`, the
-account's gap and the day's `card_request` limit, reserved before any proof;
-a timed card needs a turn the server sees running and backs only its chat's
-computer or iPhone; a routed card backs only a lane from the server's own
-launch record, never the parent's computer, and only with a card. In
+and routed cards are card requests of their own, behind `GRAVITY_CARDS`, the
+account's gap and their own daily counts, reserved before any proof: a timed
+card goes only in a turn whose own send request the server kept, backs only
+the targets that request named and buys what a reply's-end request buys; a
+routed card buys one window for one lane from the server's own launch record
+(the lane's chat saved by its own computer, never the parent's computer), no
+backing. What the account's token can send (a turn id, a chat's `madeBy`, an
+activity report) is the app's word, not a check. In
 `/quality`, name the partner request and the server-side daily bound behind
 each new proof or meter reset.
 

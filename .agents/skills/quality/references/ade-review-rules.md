@@ -320,15 +320,22 @@ can raise with no server-side bound behind it. Read **Ads invariants** in
   that a refused proof syncs the price and its refusal says the true reason
   (`no_room` only when room is the cause, with its pool and `roomAt`).
 - For a timed or routed card: that it is held under `GRAVITY_CARDS` and its
-  setting, claims the account's gap (and a timed card its chat spacing) in
-  one statement, reserves the day's `card_request` before any proof, mark or
-  meter start over, and that a timed card needs a turn the server sees
-  running (a report since `status_changed_at`, or a DAEX Free Models call
-  lately). That a routed card's lane comes only from the server's own launch
-  record (`madeBy.agent` is `chat`), never the parent's computer, fails
-  closed on the computer the client names, and proves its lane only with a
-  card. That server keys are refused in any letter case and matched
-  case-exact in SQL, and that their fills and hides count as cards.
+  setting, needs the Pricing v3 header, claims its spacing in one statement
+  (the account's gap; a timed card's chat and per-computer or phone spacing,
+  leaving marker rows out), reserves its own day's count (`card_request`,
+  `routed_request`) before any proof, mark or meter start over, and writes
+  them tried twice, giving the slot back on failure. That a timed card needs
+  the turn's own send request kept on the server (12 hours, no reply's-end
+  proof yet) and backs only the targets it named, never what the timed ask
+  adds; that an activity report, a chat id or a `madeBy` is treated as the
+  app's word, never as a check. That a routed card's lane comes only from
+  the server's launch record with the lane's own chat saved by its own
+  computer, never the parent's computer, the computer live in the proof's
+  insert, and that its proof buys one window only (no backing, no cleared
+  opening: routed rows left out of `lastCardSql` and the openings,
+  case-exact). That server keys are refused in any letter case, that their
+  fills and hides count as cards, and that with both settings off every
+  answer, every row written and every report number is main's.
 
 A proof or reset with no request behind it, a card request that backs or
 clears another target, room that grows with computers, a refund of a used
