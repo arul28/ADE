@@ -2701,6 +2701,9 @@ export function createPushPublisherService(deps: PushPublisherDeps) {
     }
     try {
       const health = await deps.relayClient.health();
+      // Shut down while the answer was on its way (the brain exiting, its machine home removed): it writes
+      // nothing more, so no relay state is written after `dispose()`.
+      if (disposed) return health.apnsConfigured;
       apnsConfiguredCache = { value: health.apnsConfigured, at: nowMs };
       deps.store.recordRelayContact(new Date().toISOString());
       return health.apnsConfigured;
