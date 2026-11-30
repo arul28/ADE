@@ -230,6 +230,7 @@ export async function launchAgentChatCli(
       ? { initialInputDelayMs: launch.initialInputDelayMs }
       : {}),
     ...(launch.env ? { env: launch.env } : {}),
+    ...(launch.customInstructions ? { customInstructions: launch.customInstructions } : {}),
     ...(resumeMetadata ? { resumeMetadata } : {}),
   });
 

@@ -798,6 +798,17 @@ export type PtyCreateArgs = {
    * starts counts as submitted even though no Enter is typed.
    */
   promptSubmittedAtLaunch?: boolean;
+  /**
+   * Main-process only: DAEX's guidance for a CLI that reads it from a custom
+   * instructions directory (`TrackedCliLaunchCommand.customInstructions`).
+   */
+  customInstructions?: string;
+  /**
+   * Main-process only: the person's first prompt for a CLI launch built
+   * outside `runtimeCliLaunch` (DAEX's RPC and sync launches). It names the
+   * session when the launch carries it in argv or behind DAEX's guidance.
+   */
+  firstPrompt?: string;
 };
 
 export type PtyCreateResult = {

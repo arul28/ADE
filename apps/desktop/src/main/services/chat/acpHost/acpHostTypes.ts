@@ -976,6 +976,12 @@ export type AcpDialectBase = {
    */
   readonly degradationNoteForModel?: (modelToken: string | null) => string | null;
 
+  /**
+   * Optional note for a send that carries an audio file the agent cannot
+   * take, shown only on such a send (never as a first-use note).
+   */
+  readonly audioAttachmentNote?: string;
+
   /** Optional capabilities. Present ones carry their behavior. */
   readonly sessionConfig: AcpCapability<AcpSessionConfigBehavior>;
   readonly modelSelection: AcpCapability<AcpModelSelectionBehavior>;

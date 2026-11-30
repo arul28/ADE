@@ -629,7 +629,9 @@ export type CliGoalHookChange =
  * terminal's goal:
  *
  * - `/goal <condition>` and a direct SetGoal call set it; `/goal clear` and
- *   SessionEnd (`/clear`, exit) clear it. A SetGoal with `ask_user` only
+ *   SessionEnd (`/clear`, exit) clear it. Claude runs `/goal` locally, so a
+ *   typed `/goal clear` fires no hook at all (2.1.325); ptyService reads the
+ *   typed line for it (`noteCliGoalTypedLine`). A SetGoal with `ask_user` only
  *   proposes one, and the person's yes inside the TUI fires no hook, so such
  *   a goal shows only once Claude sets it again, or not at all. Claude Code
  *   2.1.332 reports the live goal (`active_goal`) only on its stream-json

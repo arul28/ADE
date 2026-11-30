@@ -5063,6 +5063,8 @@ function registerWorkRemoteCommands({ args, register }: RemoteCommandRegistratio
       // The caller's delay applies only when the provider launch sets none.
       ...(parsed.initialInputDelayMs !== undefined ? { initialInputDelayMs: parsed.initialInputDelayMs } : {}),
       ...launch,
+      // Names the session from the person's prompt, wherever the launch put it.
+      ...(typeof parsed.initialInput === "string" && parsed.initialInput.trim() ? { firstPrompt: parsed.initialInput } : {}),
       // Attached before the spawn, the same way a desktop CLI launch does it,
       // so the CLI inherits ADE_LINEAR_* on the machine that owns the lane.
       ...(parsed.linearIssues?.length ? { linearIssues: parsed.linearIssues } : {}),

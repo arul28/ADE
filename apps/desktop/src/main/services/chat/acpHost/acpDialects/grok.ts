@@ -164,12 +164,6 @@ const grokString = (...values: unknown[]): string | null => {
   for (const value of values) if (typeof value === "string" && value.trim()) return value.trim();
   return null;
 };
-const grokStrings = (...values: unknown[]): string[] => {
-  for (const value of values) {
-    if (Array.isArray(value)) return value.filter((entry): entry is string => typeof entry === "string");
-  }
-  return [];
-};
 
 /**
  * Stop one background task: `_x.ai/task/kill { sessionId, taskId }` (1.0.92;
@@ -194,37 +188,69 @@ export const grokBackgroundTaskStop: AcpSubagentStop = {
   },
 };
 
+/** A Grok rewind time: RFC 3339 text or epoch seconds/milliseconds. */
+const grokTimeMs = (value: unknown): number | null => {
+  if (typeof value === "number" && Number.isFinite(value)) return value < 1e12 ? value * 1000 : value;
+  if (typeof value !== "string" || !value.trim()) return null;
+  const parsed = Date.parse(value);
+  return Number.isFinite(parsed) ? parsed : null;
+};
+
+/** The path of one changed or conflicting file in a Grok rewind answer. */
+const grokFilePaths = (...values: unknown[]): string[] => {
+  for (const value of values) {
+    if (!Array.isArray(value)) continue;
+    return value.flatMap((entry) => {
+      if (typeof entry === "string") return entry.trim() ? [entry.trim()] : [];
+      const file = grokRecord(entry);
+      const path = grokString(file?.path, file?.file, file?.filePath, file?.file_path);
+      return path ? [path] : [];
+    });
+  }
+  return [];
+};
+
 /**
- * Grok's rewind on the stdio route (1.0.92; `initialize` `_meta.cancelRewind`).
- * `_x.ai/rewind/points { sessionId }` exists (an unknown session is -32002
- * "session not found"), and `_x.ai/rewind/execute { sessionId,
- * targetPromptIndex | targetResponseId }` names its two targets in its own
- * -32602. The points' field names were not captured (no signed-in session on
- * this machine), so the reader takes the common spellings and drops a point it
- * cannot name; the result is read the same way.
+ * Grok's rewind on the stdio route (1.0.92; `initialize` `_meta.cancelRewind`),
+ * the same `/rewind` its own TUI runs. Shapes read from the 1.0.92 binary's
+ * serde tables (`xai-grok-shell/src/extensions/rewind.rs`):
+ *
+ * - `_x.ai/rewind/points { sessionId }` → `RewindPointsResponse
+ *   { rewind_points: [RewindPointInfo { prompt_index, created_at,
+ *   num_file_snapshots, has_file_changes, prompt_preview, messageId }] }`.
+ *   Snapshots are per file, so `num_file_snapshots` is the file count; Grok
+ *   reports no line counts.
+ * - `_x.ai/rewind/execute { sessionId, targetPromptIndex | targetResponseId,
+ *   messageId?, force? }`. `targetResponseId` is for chat/bridge sessions
+ *   only ("use targetPromptIndex for local"), so DAEX's local session sends
+ *   the prompt index. → `RewindResponse { success, targetPromptIndex,
+ *   revertedFiles, cleanFiles, conflicts: [{ path, conflict_type }], mode,
+ *   promptText }`. A conflict is a file Grok left alone.
+ *
+ * Each field is read under its camelCase and snake_case names, since the
+ * binary carries both spellings.
  */
 export const grokRewind: AcpRewind = {
   listMethod: "_x.ai/rewind/points",
   listParams: ({ sessionId }) => ({ sessionId }),
   readPoints: (result) => {
     const record = grokRecord(result);
-    const list = Array.isArray(result) ? result : record?.points ?? record?.rewindPoints ?? record?.rewind_points;
+    const list = Array.isArray(result) ? result : record?.rewind_points ?? record?.rewindPoints ?? record?.points;
     if (!Array.isArray(list)) return [];
     return list.flatMap((entry) => {
       const point = grokRecord(entry);
       if (!point) return [];
-      const promptIndex = grokNumber(point.promptIndex, point.prompt_index, point.targetPromptIndex, point.index);
-      const responseId = grokString(point.responseId, point.response_id, point.targetResponseId);
-      if (promptIndex == null && !responseId) return [];
-      const at = grokString(point.timestamp, point.createdAt, point.created_at);
-      const startedAtMs = at ? Date.parse(at) : Number.NaN;
+      const promptIndex = grokNumber(point.prompt_index, point.promptIndex, point.targetPromptIndex);
+      if (promptIndex == null) return [];
+      const fileCount = grokNumber(point.num_file_snapshots, point.numFileSnapshots);
+      const hasFileChanges = point.has_file_changes ?? point.hasFileChanges;
       return [{
-        ref: promptIndex != null ? { targetPromptIndex: promptIndex } : { targetResponseId: responseId },
-        startedAtMs: Number.isFinite(startedAtMs) ? startedAtMs : null,
+        ref: { targetPromptIndex: promptIndex },
+        startedAtMs: grokTimeMs(point.created_at ?? point.createdAt),
         promptIndex,
-        filesChanged: grokNumber(point.filesChanged, point.files_changed, point.fileCount),
-        insertions: grokNumber(point.insertions, point.linesAdded, point.lines_added),
-        deletions: grokNumber(point.deletions, point.linesRemoved, point.lines_removed),
+        filesChanged: fileCount ?? (hasFileChanges === false ? 0 : null),
+        insertions: null,
+        deletions: null,
       }];
     });
   },
@@ -232,11 +258,14 @@ export const grokRewind: AcpRewind = {
   executeParams: ({ sessionId, point }) => ({ sessionId, ...point.ref }),
   readResult: (result) => {
     const record = grokRecord(result);
-    const error = grokString(record?.error, record?.reason);
+    const error = grokString(record?.error, record?.reason, record?.message);
+    const failed = grokFilePaths(record?.conflicts);
     return {
-      restored: grokStrings(record?.restoredFiles, record?.filesRestored, record?.filesChanged, record?.restored_files),
-      failed: grokStrings(record?.failedFiles, record?.filesFailed),
-      error: record?.success === false || error ? error ?? "Grok did not rewind the chat." : null,
+      restored: grokFilePaths(record?.revertedFiles, record?.reverted_files),
+      failed,
+      error: record?.success === false || error
+        ? error ?? (failed.length ? `Grok did not rewind: ${failed.length} file${failed.length === 1 ? "" : "s"} changed since then.` : "Grok did not rewind the chat.")
+        : null,
     };
   },
 };
@@ -384,7 +413,9 @@ export const grokDialect = defineAcpDialect({
   // Tool kinds from `_meta`, command output as text (`grokSessionUpdates.ts`).
   normalizeSessionUpdate: normalizeGrokSessionUpdate,
 
-  degradationNotes: ["Grok does not accept audio attachments."],
+  degradationNotes: [],
+  // Only on a send that carries an audio file: Grok takes no audio prompt.
+  audioAttachmentNote: "Grok does not accept audio attachments.",
   // Only grok-4.5 drops images (rule 11); 4.6 and newer see them, so the note
   // shows only on a chat that runs 4.5, from the first send on it.
   degradationNoteForModel: (modelToken) => (

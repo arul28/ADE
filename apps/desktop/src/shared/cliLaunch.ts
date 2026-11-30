@@ -85,6 +85,13 @@ export type TrackedCliLaunchCommand = {
    * launch itself starts a turn that no Enter keystroke will mark.
    */
   promptInArgs?: boolean;
+  /**
+   * DAEX's session guidance for a CLI that reads custom instructions from a
+   * directory DAEX names (Copilot: `COPILOT_CUSTOM_INSTRUCTIONS_DIRS`). The
+   * main process writes it to a private file and points the CLI at it
+   * (`withCopilotCustomInstructions`), so it never shows on the screen.
+   */
+  customInstructions?: string;
 };
 
 export type CodexComputerUseCliConfig = {
@@ -1690,26 +1697,31 @@ export function buildTrackedCliLaunchCommand(args: {
     commandArgs.push(...copilotReasoningEffortFlags(args.reasoningEffort));
     commandArgs.push(...permissionModeToCopilotFlags(permissionMode));
     commandArgs.push(...trackedCliUserMcpFlags("copilot", args.userMcp));
-    // Copilot has no flag for system text, so ADE's guidance rides in front of
-    // the first message. An empty launch stays idle, as Cursor's does.
-    const copilotFirstMessage = initialPrompt
-      ? workTabCliPrompt(initialPrompt, sessionGuidance, activityGuidance)
-      : null;
+    // Copilot has no flag for system text, but it reads custom instructions
+    // from every directory `COPILOT_CUSTOM_INSTRUCTIONS_DIRS` names (its
+    // `instructions/*.instructions.md`; `copilot help environment`, `copilot
+    // instruction list`, 1.0.117). DAEX's guidance goes there, out of view,
+    // instead of riding in front of the first message, which Copilot printed
+    // on screen. The first message is the person's prompt alone.
     // Argv on every platform, as for Grok and Devin: ADE runs its own native
     // `copilot.exe` on Windows, no `.cmd` shim. Copilot holds an `-i` prompt
     // until its MCP servers connect (or it stops waiting, about 30 s in
     // 1.0.117), where a typed one could land before the composer takes it.
+    const copilotInstructions = [
+      "DAEX session guidance. Treat this as operating guidance for this CLI session.",
+      "",
+      sessionGuidance,
+      ...(activityGuidance ? ["", activityGuidance] : []),
+    ].join("\n");
     return {
       command: "copilot",
-      args: copilotFirstMessage ? [...commandArgs, "-i", copilotFirstMessage] : commandArgs,
-      // The shell fallback types this line; it carries the user's prompt only.
-      // The guidance is several KB of multi-line text with apostrophes, which
-      // the direct argv path carries safely and a typed line does not.
+      args: initialPrompt ? [...commandArgs, "-i", initialPrompt] : commandArgs,
       startupCommand: commandArrayToLine(
         ["copilot", ...commandArgs, ...(initialPrompt ? ["-i", initialPrompt] : [])],
         { platform: "linux" },
       ),
       ...(assignedSessionId ? { assignedSessionId } : {}),
+      customInstructions: copilotInstructions,
       ...(agentSkillEnv ? { env: agentSkillEnv } : {}),
     };
   }

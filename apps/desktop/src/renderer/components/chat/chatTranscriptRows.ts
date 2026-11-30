@@ -4030,6 +4030,23 @@ export function appendCollapsedChatTranscriptEvent(
     return;
   }
 
+  // ── Codex auto-review: ONE row per review ──
+  // The verdict replaces the "checking" row it settles (same review id),
+  // whatever order they arrive in, so the spinner never outlives its review.
+  if (event.type === "auto_approval_review") {
+    const reviewKey = event.reviewId?.trim() || event.targetItemId;
+    const reviewRowKey = `auto-review:${reviewKey}`;
+    const existingIndex = rows.findIndex((candidate) => candidate.key === reviewRowKey);
+    if (existingIndex >= 0) {
+      const existing = rows[existingIndex]!.event;
+      if (existing.type === "auto_approval_review" && existing.reviewStatus === "completed" && event.reviewStatus !== "completed") return;
+      rows[existingIndex] = { ...rows[existingIndex]!, timestamp: envelope.timestamp, event };
+      return;
+    }
+    rows.push({ key: reviewRowKey, timestamp: envelope.timestamp, event });
+    return;
+  }
+
   // ── Host sleep: ONE chip per sleep ──
   // The paused half pushes a row; the resumed half replaces that same row
   // instead of appending under it, so a machine that slept mid-turn never

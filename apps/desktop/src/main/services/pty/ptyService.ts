@@ -213,8 +213,15 @@ import {
 } from "../externalSessions/providerSessionHandles";
 import { claudeAgentSkillPluginRoots } from "../skills/agentSkillRuntimeService";
 import { cliNativeSkillLaunch, isCliNativeSkillProvider } from "./cliNativeSkills";
-import { createCliHookHttpServer, writeCopilotTurnHookPlugin, type CliHookReport } from "./cliHookHttpServer";
+import {
+  createCliHookHttpServer,
+  reuseCopilotCustomInstructions,
+  writeCopilotCustomInstructions,
+  writeCopilotTurnHookPlugin,
+  type CliHookReport,
+} from "./cliHookHttpServer";
 import { stripAnsi } from "../../../shared/ansiStrip";
+import { parseClaudeGoalCommand } from "../../../shared/chatGoals";
 import {
   buildCliStatusRequest,
   classifyCliStatus,
@@ -232,6 +239,7 @@ import {
   type CliSubagentTracker,
   claudeHookGoalChange,
   reduceCliGoal,
+  type CliGoalHookChange,
   type CliGoalState,
   claudeHookTurnSignal,
   copilotHookSubagentChange,
@@ -823,9 +831,29 @@ function isCliPlaceholderTitle(title: string | null | undefined, toolType: Termi
   if (isProviderSlashCommandInput(normalized)) return true;
   if (toolType === "codex") return normalized === "codex" || normalized === "codex cli" || normalized === "codex session";
   if (toolType === "claude") return normalized === "claude" || normalized === "claude cli" || normalized === "claude session" || normalized === "claude code";
-  // Any other CLI: the tab title its launch profile opens with ("Grok CLI").
+  if (normalized === "terminal") return true;
+  // Any other CLI: the tab title its launch profile opens with ("Grok CLI"),
+  // or the bare vendor name its own window title shows ("OpenCode").
   const profile = toolType ? launchProfileForTerminalSession({ toolType, resumeMetadata: null }) : null;
-  return profile != null && profile !== "shell" && normalized === LAUNCH_PROFILE_TITLE[profile].trim().toLowerCase();
+  if (profile == null || profile === "shell") return false;
+  const profileTitle = LAUNCH_PROFILE_TITLE[profile].trim().toLowerCase();
+  return normalized === profileTitle || normalized === profileTitle.replace(/\s+cli$/u, "");
+}
+
+/**
+ * A CLI session that already took its first prompt (`tryCliUserTitleFromWrite`
+ * records it as the goal) or carries a real title: a later prompt, DAEX's
+ * reopen message, or the CLI's own window title does not rename it.
+ */
+function cliSessionHasFirstPromptTitle(session: {
+  goal?: string | null;
+  title?: string | null;
+  toolType?: TerminalToolType | null;
+  endedAt?: string | null;
+}): boolean {
+  if (session.goal?.trim()) return true;
+  // A run that ended under a real title (named before goals were recorded).
+  return Boolean(session.endedAt) && !isCliPlaceholderTitle(session.title, session.toolType ?? null);
 }
 
 function normalizePtySessionTitle(title: unknown): string {
@@ -1040,6 +1068,8 @@ type PtyEntry = {
   initialInputExitNotice: (() => void) | null;
   cliUserTitleLineBuffer: string;
   cliUserTitleCommitted: boolean;
+  /** Reopened or resumed under the title its first prompt gave it: nothing renames it (`cliSessionHasFirstPromptTitle`). */
+  cliTitleLockedAtLaunch: boolean;
   /**
    * The newest state the agent CLI reported through its OSC 7501 signal
    * (`working`, `idle`, `done`), or null when it never reported one. Codex
@@ -1075,6 +1105,12 @@ type PtyEntry = {
   cliGoal: CliGoalState | null;
   /** After a Stop with a goal in force: "reached" once the screen goes quiet (`scheduleCliGoalReachedCheck`). */
   cliGoalCheckTimer: ReturnType<typeof setTimeout> | null;
+  /**
+   * The line typed into a Claude terminal since its last Enter
+   * (`noteCliGoalTypedLine`): Claude's `/goal clear` runs locally and fires
+   * no hook, so the typed line is the only sign of it.
+   */
+  cliGoalTypedLine?: string;
   /** Records the turn again when the oldest live agent stops counting (`recordCliTurnRunning`). */
   cliSubagentRecheckTimer: ReturnType<typeof setTimeout> | null;
   /**
@@ -4423,6 +4459,12 @@ export function createPtyService({
     }
     const session = sessionService.get(entry.sessionId);
     if (!session || session.title?.trim() === title) return;
+    // The bare vendor name ("OpenCode") names nothing, and a session that
+    // already has a real title keeps it over a placeholder.
+    if (isCliPlaceholderTitle(title, session.toolType)) return;
+    // Reopened after a restart: the CLI's title now follows DAEX's reopen
+    // message, not the person's request.
+    if (entry.cliTitleLockedAtLaunch) return;
     sessionService.updateMeta({ sessionId: entry.sessionId, title, manuallyNamed: false });
     logger.info("pty.cli_runtime_window_title_adopted", {
       sessionId: entry.sessionId,
@@ -4599,8 +4641,13 @@ export function createPtyService({
 
         const hasAi = Boolean(aiIntegrationService && aiIntegrationService.getMode() !== "guest");
 
-        // Refresh title on complete. CLI sessions are always ADE-named.
-        if (hasAi) {
+        // Refresh title on complete. CLI sessions are always ADE-named. An agent
+        // CLI named from its first prompt keeps that name: it ends whenever
+        // DAEX stops, and a title from the last screen (a reopen message, a
+        // reply) would replace the person's request.
+        const firstPromptTitled = CLI_USER_TITLE_TOOL_TYPES.has(session.toolType ?? "shell")
+          && Boolean(session.goal?.trim());
+        if (hasAi && !firstPromptTitled) {
           try {
               if (isSessionManuallyNamed(sessionService, sessionId)) {
                 logger.info("pty.session_title_refresh_skipped_user_renamed", { sessionId });
@@ -6871,10 +6918,50 @@ export function createPtyService({
     if (next.checkReached) scheduleCliGoalReachedCheck(entry);
   };
 
+  /**
+   * Claude's `/goal` command runs inside the TUI (a local command): `/goal
+   * clear` fires no UserPromptSubmit and no other hook (Claude Code 2.1.325),
+   * so a "Goal reached" or a cleared goal would stay on the row. The line the
+   * person types is followed here, and a submitted `/goal …` line applies as
+   * its hook would. Keys that move the cursor make the line unknowable, so
+   * they drop it; a line with no `/goal` is never kept past its Enter.
+   */
+  const noteCliGoalTypedLine = (entry: PtyEntry, data: string, submitted: boolean): void => {
+    let line = entry.cliGoalTypedLine ?? "";
+    // Bracketed paste markers carry no text of their own.
+    const text = data.replace(/\x1b\[20[01]~/g, "");
+    for (const char of text) {
+      if (char === "\r" || char === "\n") {
+        const command = line.length <= 4_096 && /^\s*\/goal(?:\s|$)/u.test(line) ? parseClaudeGoalCommand(line) : null;
+        line = "";
+        if (!command || command.kind === "show") continue;
+        cancelCliGoalReachedCheck(entry);
+        const change: CliGoalHookChange = command.kind === "clear"
+          ? { kind: "clear" }
+          : { kind: "set", condition: command.condition.slice(0, 500) };
+        setCliGoal(entry, reduceCliGoal(entry.cliGoal, change, Date.now()).goal);
+        continue;
+      }
+      if (char === "\x7f" || char === "\b") {
+        line = line.slice(0, -1);
+      } else if (char === "\x15" || char === "\x03" || char === "\x1b") {
+        // Ctrl-U, Ctrl-C, or the start of an escape sequence (Esc, arrows).
+        line = "";
+        if (char === "\x1b") break;
+      } else if (char >= " ") {
+        line += char;
+      }
+    }
+    entry.cliGoalTypedLine = submitted ? "" : line.slice(-4_096);
+  };
+
   /** Input written to a tracked agent CLI, before it reaches the terminal. */
   const noteCliTurnInput = (entry: PtyEntry, data: string | undefined, submitted: boolean): void => {
     const turn = entry.cliTurn;
     if (!turn) return;
+    if (turn.source === "claude-hooks" && typeof data === "string" && data.length > 0) {
+      noteCliGoalTypedLine(entry, data, submitted);
+    }
     const before: CliTurnPhase = turn.phase;
     if (isHookCliTurnSource(turn.source) && typeof data === "string" && data.length > 0) {
       const interrupt = data === "\x1b" || data === "\x03";
@@ -8606,6 +8693,7 @@ export function createPtyService({
               ? { initialInputDelayMs: materializedRuntimeLaunch.initialInputDelayMs }
               : {}),
             ...(materializedRuntimeLaunch.promptInArgs ? { promptSubmittedAtLaunch: true } : {}),
+            ...(materializedRuntimeLaunch.customInstructions ? { customInstructions: materializedRuntimeLaunch.customInstructions } : {}),
             env: {
               ...(args.env ?? {}),
               ...(materializedRuntimeLaunch.env ?? {}),
@@ -9562,6 +9650,29 @@ export function createPtyService({
             });
           }
         }
+        // DAEX's guidance for a Copilot terminal, out of view: a private
+        // instructions file Copilot reads from `COPILOT_CUSTOM_INSTRUCTIONS_DIRS`
+        // (cliLaunch.ts `customInstructions`). A resume reuses the file its
+        // first launch wrote. The person's own directories stay in the list.
+        if (tracked && trustProvider === "copilot") {
+          try {
+            const guidance = effectiveArgs.customInstructions?.trim();
+            const instructionsDir = guidance
+              ? writeCopilotCustomInstructions({ sessionId, text: guidance })
+              : reuseCopilotCustomInstructions(sessionId);
+            if (instructionsDir) {
+              const existing = launchEnv.COPILOT_CUSTOM_INSTRUCTIONS_DIRS?.trim();
+              launchEnv.COPILOT_CUSTOM_INSTRUCTIONS_DIRS = existing && !existing.split(",").includes(instructionsDir)
+                ? `${existing},${instructionsDir}`
+                : instructionsDir;
+            }
+          } catch (error) {
+            logger.warn("pty.copilot_custom_instructions_failed", {
+              sessionId,
+              error: error instanceof Error ? error.message : String(error),
+            });
+          }
+        }
         // The MCP registry's servers for CLIs that take them only through a
         // file (trackedCliUserMcp.ts): Pi's `--extension` that registers them,
         // Droid's `--settings` overlay (the launch line copies DAEX's file in
@@ -9862,6 +9973,9 @@ export function createPtyService({
           .catch(() => {});
       }
 
+      // A reopened or resumed CLI already took its first prompt: what it is
+      // sent now (DAEX's own reopen message, a later prompt) never names it.
+      const cliTitleLockedAtLaunch = Boolean(existingSession && !freshRun && cliSessionHasFirstPromptTitle(existingSession));
       const entry: PtyEntry = {
         pty,
         laneId,
@@ -9938,7 +10052,8 @@ export function createPtyService({
         initialInputUserKey: null,
         initialInputExitNotice: null,
         cliUserTitleLineBuffer: "",
-        cliUserTitleCommitted: false,
+        cliUserTitleCommitted: cliTitleLockedAtLaunch,
+        cliTitleLockedAtLaunch,
         agentCliState: null,
         agentCliStateCarry: "",
         cliTurn: tracked && isTrackedAgentCliToolType(toolTypeHint)
@@ -9968,6 +10083,18 @@ export function createPtyService({
         piSessionLeaseUpgradeAttempts: 0,
       };
       ptys.set(ptyId, entry);
+      // A first prompt the launch carried in argv (Grok, Copilot, Devin, Codex,
+      // Claude off Windows) is typed by no one, so it names the session here;
+      // otherwise the person's second prompt would.
+      const launchFirstPrompt = (runtimeCliLaunch?.initialPrompt ?? effectiveArgs.firstPrompt)?.trim() ?? "";
+      const argvFirstPrompt = !effectiveArgs.initialInput?.trim() ? launchFirstPrompt : "";
+      if (argvFirstPrompt && !entry.cliUserTitleCommitted) {
+        try {
+          tryCliUserTitleFromWrite(entry, `${argvFirstPrompt.replace(/[\r\n]+/g, " ")}\r`);
+        } catch (error) {
+          logger.warn("pty.cli_launch_prompt_title_failed", { sessionId, error: String(error) });
+        }
+      }
       // An OpenCode TUI's turn, read from its session's events on DAEX's own
       // server: the listener is the lease's, so the lease's release on exit
       // drops it. No poll and no process; the stream is already open.
@@ -10619,7 +10746,11 @@ export function createPtyService({
               if (submittedInitialInput.length > 0) {
                 // From here the screen shows the person's words, not the CLI's.
                 entry.signInScreenWatchStop?.();
-                tryCliUserTitleFromWrite(entry, `${submittedInitialInput}\r`);
+                // The person's prompt names the session, never DAEX's guidance
+                // that rides in front of it (Kimi, Muse, Cursor).
+                const titlePrompt = (runtimeCliLaunch?.initialPrompt ?? effectiveArgs.firstPrompt)?.trim().replace(/[\r\n]+/g, " ")
+                  || submittedInitialInput;
+                tryCliUserTitleFromWrite(entry, `${titlePrompt}\r`);
                 const wrote = await writeAgentCliInput((data) => {
                   pty.write(data);
                   return true;

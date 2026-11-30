@@ -8286,6 +8286,8 @@ async function runTool(args: {
       ...(asOptionalTrimmedString(toolArgs.cwd) ? { cwd: asOptionalTrimmedString(toolArgs.cwd)! } : {}),
       ...(requestedChatSessionId ? { chatSessionId: requestedChatSessionId } : {}),
       ...launchFields,
+      // Names the session from the person's prompt, wherever the launch put it.
+      ...(isCliProvider(provider) && typeof initialInput === "string" && initialInput.trim() ? { firstPrompt: initialInput } : {}),
     });
 
     // True only when the prompt rode the launch's command line. A prompt the

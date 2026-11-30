@@ -945,8 +945,8 @@ export const PROVIDER_PROFILES: Readonly<Record<ProviderId, ProviderSurfaceProfi
       compaction: acpSlashCompaction("Grok 1.0.92 lists `compact` and reports the compaction over its xAI telemetry"),
       rewind: {
         level: "partial",
-        via: "Grok's `_x.ai/rewind/points`, then `_x.ai/rewind/execute` with `targetPromptIndex` or `targetResponseId` (`grokRewind`, the shared ACP rewind)",
-        gap: "The points' field names were not captured (no signed-in session to probe), so a reply DAEX cannot read says there is no checkpoint; whether it restores files as well as the conversation is unchecked.",
+        via: "Grok's `_x.ai/rewind/points` (`rewind_points[].prompt_index`, `created_at`, `num_file_snapshots`), then `_x.ai/rewind/execute` with `targetPromptIndex` (`revertedFiles`, `conflicts`), the shapes in the 1.0.92 binary (`grokRewind`, the shared ACP rewind)",
+        gap: "Grok reports no line counts for a point, and the shapes come from the binary's serde tables rather than a captured live reply. A rewind that fails posts an error notice in the chat.",
       },
       mcp: {
         level: "best-effort",

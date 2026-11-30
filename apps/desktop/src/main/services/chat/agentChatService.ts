@@ -2009,7 +2009,7 @@ import {
 import type { AcpMcpServer } from "./acpHost/acpProtocolTypes";
 import { acpMcpServersFromCaller } from "./acpHost/acpMcpServers";
 import { antigravityWorkspaceMcpNotice, syncAntigravityWorkspaceMcp } from "../mcp/antigravityWorkspaceMcp";
-import { codexAutoReviewActionSummary, codexAutoReviewCompletion, parseCodexAutoReviewItemId } from "../../../shared/codexAutoReview";
+import { codexAutoReviewActionSummary, codexAutoReviewCompletion, isCodexAutoReviewVerdictEcho, parseCodexAutoReviewItemId } from "../../../shared/codexAutoReview";
 import {
   CLAUDE_SETTING_SOURCE_MAP,
   normalizeHostInstructions,
@@ -3293,6 +3293,14 @@ type CodexRuntime = {
   reviewTurnIds: Set<string>;
   lastQueuedCheckIn: { text: string; atMs: number } | null;
   queuedSubmissionBySteerId: Map<string, string>;
+  /**
+   * DAEX's rows for messages put on Codex's own queue (`thread/queue/add`)
+   * and not yet run. Codex starts a queued message as its own turn when the
+   * running one ends; that turn's `userMessage` item carries the steer id as
+   * `clientId`. A row here outlives its queue entry (Codex drops the entry
+   * as the turn starts), so the turn is still DAEX's and the row settles.
+   */
+  queuedSteerRowsBySteerId: Map<string, Omit<AcceptedCodexSteer, "turnId" | "acceptedAt">>;
   backgroundTerminalsByProcessId: Map<string, { command: string; cwd: string | null; itemId: string | null }>;
   userShellItemIds: Set<string>;
   memoryMode: "enabled" | "disabled" | null;
@@ -4537,6 +4545,15 @@ function pickCodexTurnId(...values: unknown[]): string | undefined {
     if (trimmed.length > 0) return trimmed;
   }
   return undefined;
+}
+
+const AUDIO_ATTACHMENT_EXTENSION = /\.(?:mp3|wav|m4a|aac|flac|ogg|oga|opus|weba|aiff?|wma)$/i;
+
+/** An attached audio file, by its MIME type or extension. */
+function isAudioAttachment(attachment: AgentChatFileRef): boolean {
+  if (attachment.type !== "file") return false;
+  if (attachment.mimeType?.toLowerCase().startsWith("audio/")) return true;
+  return AUDIO_ATTACHMENT_EXTENSION.test(attachment.path);
 }
 
 function extractCodexTurnId(value: unknown): string | undefined {
@@ -39453,7 +39470,12 @@ export function createAgentChatService(args: {
     managed: ManagedChatSession,
     dialect: AcpDialect,
     permissionMode?: string | null,
+    attachments: readonly AgentChatFileRef[] = [],
   ): void => {
+    // Only a send that really carries an audio file gets the audio note, each time.
+    if (dialect.audioAttachmentNote && attachments.some(isAudioAttachment)) {
+      emitChatEvent(managed, { type: "system_notice", noticeKind: "info", message: dialect.audioAttachmentNote });
+    }
     const modeNote = dialect.degradationNoteForMode?.(permissionMode);
     // The chat's model now, so a mid-chat switch onto a model with a hole shows it.
     const modelNote = dialect.degradationNoteForModel?.(acpModelTokenFor(managed.session));
@@ -40514,7 +40536,7 @@ export function createAgentChatService(args: {
       throw new Error("A turn is already active and the message queue is full. Wait for the current turn to finish.");
     }
 
-    emitAcpDegradationNotes(managed, runtime.dialect, runtime.permissionMode);
+    emitAcpDegradationNotes(managed, runtime.dialect, runtime.permissionMode, args.attachments ?? []);
     const devinCloudTurn = isDevinCloudAcpSession(managed.session) ? managed.session.devinCloud ?? null : null;
     // The first turn of a fresh cloud session sets the VM up on the lane
     // branch; a rejoined session already stands on it.
@@ -46494,6 +46516,7 @@ export function createAgentChatService(args: {
     }>();
     const terminalTurnIds = new Set<string>();
     const resolvedSteerIds = new Set<string>();
+    const noticedSteerIds = new Set<string>();
 
     for (const envelope of history.envelopes) {
       const event = envelope.event;
@@ -46505,11 +46528,17 @@ export function createAgentChatService(args: {
         resolvedSteerIds.add(event.steerId);
         continue;
       }
-      if (event.type !== "user_message" || !event.steerId || !event.turnId) continue;
+      if (event.type === "system_notice" && event.steerId) {
+        // A cancel or a "no longer queued" refusal took the row off the queue.
+        noticedSteerIds.add(event.steerId);
+        continue;
+      }
+      if (event.type !== "user_message" || !event.steerId) continue;
+      if (!event.turnId && event.deliveryState !== "queued") continue;
       latestBySteerId.set(event.steerId, {
         steer: {
           steerId: event.steerId,
-          turnId: event.turnId,
+          turnId: event.turnId ?? "",
           text: event.text,
           displayText: event.displayText ?? event.text,
           attachments: event.attachments ?? [],
@@ -46529,6 +46558,23 @@ export function createAgentChatService(args: {
       return;
     }
     for (const { steer, state } of latestBySteerId.values()) {
+      if (state === "queued") {
+        // Still on Codex's own queue when DAEX last saw it: the turn Codex
+        // starts for it is DAEX's (see `queuedSteerRowsBySteerId`).
+        if (resolvedSteerIds.has(steer.steerId) || noticedSteerIds.has(steer.steerId)) continue;
+        if (!codexServerSupportsThreadQueue(runtime.serverVersion)) continue;
+        if (!runtime.queuedSteerRowsBySteerId.has(steer.steerId)) {
+          runtime.queuedSteerRowsBySteerId.set(steer.steerId, {
+            steerId: steer.steerId,
+            text: steer.text,
+            displayText: steer.displayText,
+            attachments: steer.attachments,
+            contextAttachments: steer.contextAttachments,
+            ...(steer.metadata ? { metadata: steer.metadata } : {}),
+          });
+        }
+        continue;
+      }
       if (state !== "accepted" || resolvedSteerIds.has(steer.steerId)) continue;
       if (terminalTurnIds.has(steer.turnId)) {
         emitAcceptedCodexSteerState(managed, steer, "unprocessed");
@@ -46613,14 +46659,69 @@ export function createAgentChatService(args: {
     return stringOrNull(queued?.id) ?? stringOrNull(record.id);
   };
 
-  type CodexQueueSubmission = { id?: string; clientUserMessageId?: string };
-  type CodexQueueListResponse = { queuedSubmissions?: CodexQueueSubmission[] };
+  type CodexQueueSubmission = { id?: string; clientUserMessageId?: string; input?: unknown[] };
+  /** `ThreadQueueListResponse` (app-server 0.172): one page of `data`, then `nextCursor`. */
+  type CodexQueueListResponse = { data?: CodexQueueSubmission[]; nextCursor?: string | null };
   const listCodexQueueSubmissions = async (
     runtime: CodexRuntime,
     threadId: string,
   ): Promise<CodexQueueSubmission[]> => {
-    const listed = await runtime.request<CodexQueueListResponse>("thread/queue/list", { threadId });
-    return listed.queuedSubmissions ?? [];
+    const submissions: CodexQueueSubmission[] = [];
+    let cursor: string | null = null;
+    for (let page = 0; page < 20; page += 1) {
+      const listed: CodexQueueListResponse = await runtime.request<CodexQueueListResponse>(
+        "thread/queue/list",
+        cursor ? { threadId, cursor } : { threadId },
+      );
+      submissions.push(...(Array.isArray(listed?.data) ? listed.data : []));
+      cursor = typeof listed?.nextCursor === "string" && listed.nextCursor ? listed.nextCursor : null;
+      if (!cursor) break;
+    }
+    return submissions;
+  };
+
+  /**
+   * A message DAEX put on Codex's queue was taken into a turn: Codex's
+   * `userMessage` item names it by `clientId` (the steer id DAEX sent as
+   * `clientUserMessageId`). Its row leaves the queue and shows as sent in
+   * that turn. Falls back to the exact text when an older server sends no
+   * `clientId`, and only when exactly one queued row has that text.
+   */
+  const settleCodexQueuedSteerFromItem = (
+    managed: ManagedChatSession,
+    runtime: CodexRuntime,
+    item: Record<string, unknown>,
+    turnId: string | undefined,
+  ): boolean => {
+    if (!runtime.queuedSteerRowsBySteerId.size) return false;
+    const clientId = stringOrNull(item.clientId)?.trim() ?? "";
+    let steerId = clientId && runtime.queuedSteerRowsBySteerId.has(clientId) ? clientId : null;
+    if (!steerId && !clientId) {
+      const text = codexUserMessageItemText(item).trim();
+      const matches = text
+        ? [...runtime.queuedSteerRowsBySteerId.values()].filter((row) => (row.providerText ?? row.text).trim() === text)
+        : [];
+      if (matches.length === 1) steerId = matches[0]!.steerId;
+    }
+    if (!steerId) return false;
+    const row = runtime.queuedSteerRowsBySteerId.get(steerId)!;
+    runtime.queuedSteerRowsBySteerId.delete(steerId);
+    runtime.queuedSubmissionBySteerId.delete(steerId);
+    if (claimSteerSettlement(managed, steerId)) {
+      emitChatEvent(managed, {
+        type: "user_message",
+        text: row.text,
+        ...(row.displayText !== row.text ? { displayText: row.displayText } : {}),
+        ...(row.attachments.length ? { attachments: row.attachments } : {}),
+        ...(row.contextAttachments.length ? { contextAttachments: row.contextAttachments } : {}),
+        ...(row.metadata ? { metadata: row.metadata } : {}),
+        steerId,
+        deliveryState: "delivered",
+        ...(turnId ? { turnId } : {}),
+      });
+      persistChatState(managed);
+    }
+    return true;
   };
 
   /**
@@ -47049,6 +47150,7 @@ export function createAgentChatService(args: {
     })();
 
     if (itemType === "userMessage") {
+      if (settleCodexQueuedSteerFromItem(managed, runtime, item, turnId)) return;
       markAcceptedCodexSteerProcessed(
         managed,
         runtime,
@@ -48647,7 +48749,15 @@ export function createAgentChatService(args: {
       // before the resumed-turn path too, because starting voice resumes the
       // thread and would otherwise take the first voice turn as a resumed one.
       const isVoiceTurn = Boolean(turnId && unsolicitedStart && codexVoice.adoptTurn(managed, runtime, turnId));
-      if (unsolicitedStart && !isResumedInProgressTurnStart && !isVoiceTurn) {
+      // A message DAEX put on Codex's queue: Codex runs it as its own turn
+      // when the previous one ends (or on `thread/queue/start`), with no
+      // `turn/start` from DAEX. The turn names its message only in its
+      // `userMessage` item, which settles the queued row.
+      const isQueuedFollowUpTurn = unsolicitedStart && !isVoiceTurn && runtime.queuedSteerRowsBySteerId.size > 0;
+      if (isQueuedFollowUpTurn) {
+        logger.info("codex.queue.turn_started", { sessionId: managed.session.id, turnId });
+      }
+      if (unsolicitedStart && !isResumedInProgressTurnStart && !isVoiceTurn && !isQueuedFollowUpTurn) {
         logger.warn(`[codex] ignoring unsolicited turn/started for session ${managed.session.id}`);
         if (turnId) {
           runtime.ignoredTurnIds.add(turnId);
@@ -49257,6 +49367,11 @@ export function createAgentChatService(args: {
           : "";
       const trimmed = messageText.trim();
       if (!trimmed) return;
+      // Codex echoes every auto-review verdict as a guardian warning
+      // ("Automatic approval review approved (risk: …, authorization: …): …"),
+      // which the review's own row already shows. Its other guardian warnings
+      // (a failed review, a turn interrupted after too many denials) stay.
+      if (method === "guardianWarning" && isCodexAutoReviewVerdictEcho(trimmed)) return;
       const prefixed = method === "deprecationNotice"
         ? `⚠ deprecated: ${trimmed}`
         : method === "warning"
@@ -49264,9 +49379,7 @@ export function createAgentChatService(args: {
           : method === "guardianWarning"
             ? `🛡 guardian: ${trimmed}`
             : `⚙ config: ${trimmed}`;
-      const noticeKind = method === "guardianWarning"
-        ? "error" as const
-        : method === "configWarning"
+      const noticeKind = method === "configWarning"
           ? "config" as const
           : "warning" as const;
       emitChatEvent(managed, {
@@ -49788,6 +49901,7 @@ export function createAgentChatService(args: {
       reviewTurnIds: new Set<string>(),
       lastQueuedCheckIn: null,
       queuedSubmissionBySteerId: new Map<string, string>(),
+      queuedSteerRowsBySteerId: new Map(),
       backgroundTerminalsByProcessId: new Map(),
       userShellItemIds: new Set<string>(),
       memoryMode: null,
@@ -72456,14 +72570,36 @@ export function createAgentChatService(args: {
           });
           return { steerId, queued: true };
         }
-        const queued = await runtime.request("thread/queue/add", {
-          threadId: managed.session.threadId,
-          input,
-          clientUserMessageId: steerId,
+        // Recorded before the request: when the turn has just ended, Codex can
+        // start the queued message (its `turn/started`) before this resolves.
+        runtime.queuedSteerRowsBySteerId.set(steerId, {
+          steerId,
+          text: preparedSteer.visibleText,
+          displayText: preparedSteer.visibleText,
+          ...(preparedSteer.submittedText !== preparedSteer.visibleText ? { providerText: preparedSteer.submittedText } : {}),
+          attachments: preparedSteer.attachments,
+          contextAttachments: preparedSteer.contextAttachments,
+          ...(preparedSteer.metadata ? { metadata: preparedSteer.metadata } : {}),
         });
+        let queued: unknown;
+        try {
+          queued = await runtime.request("thread/queue/add", {
+            threadId: managed.session.threadId,
+            input,
+            clientUserMessageId: steerId,
+          });
+        } catch (error) {
+          runtime.queuedSteerRowsBySteerId.delete(steerId);
+          throw error;
+        }
+        runtime.lastQueuedCheckIn = { text: preparedSteer.visibleText, atMs: nowMs };
+        // Already taken into a turn while the request was out: its row was
+        // shown as sent then, so no queued chip comes back.
+        if (!runtime.queuedSteerRowsBySteerId.has(steerId)) {
+          return { steerId, queued: false };
+        }
         const submissionId = readCodexQueueSubmissionId(queued);
         if (submissionId) runtime.queuedSubmissionBySteerId.set(steerId, submissionId);
-        runtime.lastQueuedCheckIn = { text: preparedSteer.visibleText, atMs: nowMs };
         emitChatEvent(managed, {
           type: "user_message",
           text: preparedSteer.visibleText,
@@ -73309,6 +73445,7 @@ export function createAgentChatService(args: {
       // No submission means no queue holds the message — clear the chip rather
       // than leaving a control that does nothing every time it is pressed.
       runtime.queuedSubmissionBySteerId.delete(steerId);
+      runtime.queuedSteerRowsBySteerId.delete(steerId);
     } else if (runtime?.kind === "copilot" && runtime.queuedMessageIdBySteerId.has(steerId)) {
       // The message waits on Copilot's own queue; only a removal there takes it back.
       let dropped: CopilotSdkQueueResult | null;
@@ -73425,6 +73562,15 @@ export function createAgentChatService(args: {
         threadId,
         id: submissionId,
         input: [{ type: "text", text: trimmed, text_elements: [] }],
+      });
+      const queuedRow = runtime.queuedSteerRowsBySteerId.get(steerId);
+      runtime.queuedSteerRowsBySteerId.set(steerId, {
+        steerId,
+        attachments: [],
+        contextAttachments: [],
+        ...(queuedRow?.metadata ? { metadata: queuedRow.metadata } : {}),
+        text: trimmed,
+        displayText: trimmed,
       });
       emitChatEvent(managed, {
         type: "user_message",
@@ -73569,6 +73715,82 @@ export function createAgentChatService(args: {
       persistChatState(managed);
       return;
     }
+  };
+
+  /**
+   * "Send during turn" on a message waiting on Codex's own queue. With a turn
+   * running, the submission comes off the queue and joins that turn as a
+   * `turn/steer` (put back on the queue if the steer is refused). With none,
+   * `thread/queue/start` runs that submission now as its own turn.
+   */
+  const dispatchCodexQueuedSubmission = async (
+    managed: ManagedChatSession,
+    runtime: CodexRuntime,
+    steerId: string,
+  ): Promise<AgentChatDispatchSteerResult> => {
+    const threadId = managed.session.threadId;
+    if (!threadId || !codexServerSupportsThreadQueue(runtime.serverVersion)) return { dispatchedAt: null };
+    const submission = (await listCodexQueueSubmissions(runtime, threadId))
+      .find((entry) => String(entry.clientUserMessageId ?? "").trim() === steerId);
+    const submissionId = String(submission?.id ?? "").trim();
+    if (!submission || !submissionId) throw steerNoLongerQueued(managed, steerId);
+    const input = Array.isArray(submission.input) ? submission.input : [];
+    const inputText = input
+      .flatMap((entry) => {
+        const record = asRecord(entry);
+        return record?.type === "text" && typeof record.text === "string" ? [record.text] : [];
+      })
+      .join("\n")
+      .trim();
+    const row = runtime.queuedSteerRowsBySteerId.get(steerId) ?? {
+      steerId,
+      text: inputText,
+      displayText: inputText,
+      attachments: [],
+      contextAttachments: [],
+    };
+    if (!runtime.activeTurnId) {
+      runtime.queuedSteerRowsBySteerId.set(steerId, row);
+      await runtime.request("thread/queue/start", { threadId, queuedSubmissionId: submissionId });
+      return { dispatchedAt: Date.now() };
+    }
+    await runtime.request("thread/queue/delete", { threadId, id: submissionId });
+    runtime.queuedSubmissionBySteerId.delete(steerId);
+    let deliveredTurnId = runtime.activeTurnId;
+    const steer = (expectedTurnId: string) => runtime.request("turn/steer", {
+      threadId,
+      expectedTurnId,
+      input,
+      clientUserMessageId: steerId,
+    });
+    try {
+      try {
+        await steer(deliveredTurnId);
+      } catch (error) {
+        const mismatch = parseCodexActiveTurnMismatch(error);
+        if (!mismatch || mismatch.expectedTurnId !== deliveredTurnId) throw error;
+        adoptCodexActiveTurnId(managed, runtime, logger, mismatch.foundTurnId, "turn_steer_mismatch");
+        deliveredTurnId = mismatch.foundTurnId;
+        await steer(deliveredTurnId);
+      }
+    } catch (error) {
+      // Refused: back on Codex's queue, so the message still runs after the turn.
+      const requeued = await runtime.request("thread/queue/add", { threadId, input, clientUserMessageId: steerId })
+        .catch(() => null);
+      const requeuedId = readCodexQueueSubmissionId(requeued);
+      if (requeuedId) runtime.queuedSubmissionBySteerId.set(steerId, requeuedId);
+      throw error;
+    }
+    runtime.queuedSteerRowsBySteerId.delete(steerId);
+    claimSteerSettlement(managed, steerId);
+    const accepted: AcceptedCodexSteer = { ...row, turnId: deliveredTurnId, acceptedAt: nowIso() };
+    const acceptedForTurn = runtime.acceptedSteersByTurnId.get(deliveredTurnId) ?? new Map<string, AcceptedCodexSteer>();
+    acceptedForTurn.set(steerId, accepted);
+    runtime.acceptedSteersByTurnId.set(deliveredTurnId, acceptedForTurn);
+    evictOldestEntries(runtime.acceptedSteersByTurnId, 64);
+    emitAcceptedCodexSteerState(managed, accepted, "accepted");
+    persistChatState(managed);
+    return { dispatchedAt: Date.now() };
   };
 
   /**
@@ -73935,6 +74157,9 @@ export function createAgentChatService(args: {
     // already running, so a staged row can be promoted into it. There is no
     // interrupt-and-resend; the table guard above already rejected that mode.
     if (runtime.kind === "codex") {
+      if (!runtime.pendingSteers.some((entry) => entry.steerId === steerId)) {
+        return dispatchCodexQueuedSubmission(managed, runtime, steerId);
+      }
       return promoteStagedSteer({
         managed,
         steerId,
@@ -74838,7 +75063,8 @@ export function createAgentChatService(args: {
       // so a clearing Stop cancels it here.
       const clearCodexQueueIfAsked = async (): Promise<void> => {
         if (internalOptions.keepProviderQueue || !stopModeClearsQueue(mode)) return;
-        for (const steerId of [...runtime.queuedSubmissionBySteerId.keys()]) {
+        const queuedSteerIds = new Set([...runtime.queuedSubmissionBySteerId.keys(), ...runtime.queuedSteerRowsBySteerId.keys()]);
+        for (const steerId of queuedSteerIds) {
           try {
             if (await cancelSteerWithoutReview({ sessionId, steerId })) result.cancelledQueuedCount += 1;
           } catch (error) {
@@ -80709,10 +80935,16 @@ export function createAgentChatService(args: {
     }, { timeoutMs: CODEX_INLINE_COMMAND_TIMEOUT_MS });
     approved.add(reviewId);
     codexAutoReviewApprovals.set(managed.session.id, approved);
+    // Codex records the approval as context and starts no turn
+    // (`inject_no_new_turn`, codex-rs 0.172), the same as its own TUI: a
+    // running turn reads it now; otherwise the agent reads it on the next one.
+    const turnRunning = Boolean(runtime.activeTurnId ?? runtime.startedTurnId);
     emitChatEvent(managed, {
       type: "system_notice",
       noticeKind: "info",
-      message: "You approved the action Codex's auto-review blocked. Codex lets the agent try it again.",
+      message: turnRunning
+        ? "Approval recorded for one retry of the blocked action. Codex reads it in this turn; the retry still goes through auto-review."
+        : "Approval recorded for one retry of the blocked action. Codex reads it on its next turn, so send a message to have it try again. The retry still goes through auto-review.",
       ...(review.turnId ? { turnId: review.turnId } : {}),
     });
   };
@@ -87015,7 +87247,35 @@ export function createAgentChatService(args: {
     };
   };
 
-  const rewindFiles = async ({ sessionId, userMessageId, dryRun = false }: AgentChatRewindFilesArgs): Promise<AgentChatRewindFilesResult> => {
+  /**
+   * A rewind the person confirmed that did not happen leaves a notice in the
+   * chat, whatever the provider, so a closed dialog never reads as success.
+   * A preview (`dryRun`) reports through its own dialog and posts nothing.
+   */
+  const rewindFiles = async (args: AgentChatRewindFilesArgs): Promise<AgentChatRewindFilesResult> => {
+    if (args.dryRun) return rewindFilesForProvider(args);
+    const postFailure = (reason: string): void => {
+      const managed = managedSessions.get(args.sessionId);
+      if (!managed) return;
+      emitChatEvent(managed, {
+        type: "system_notice",
+        noticeKind: "error",
+        severity: "error",
+        message: `Rewind failed: ${reason}`,
+      });
+    };
+    let result: AgentChatRewindFilesResult;
+    try {
+      result = await rewindFilesForProvider(args);
+    } catch (error) {
+      postFailure(error instanceof Error ? error.message : String(error));
+      throw error;
+    }
+    if (!result.canRewind) postFailure(result.error ?? "the agent did not rewind the chat.");
+    return result;
+  };
+
+  const rewindFilesForProvider = async ({ sessionId, userMessageId, dryRun = false }: AgentChatRewindFilesArgs): Promise<AgentChatRewindFilesResult> => {
     const managed = ensureManagedSession(sessionId);
     assertNoRerunInFlight(managed);
     const messageId = userMessageId.trim();

@@ -38,6 +38,58 @@ export function writeCopilotTurnHookPlugin(args: { baseUrl: string; sessionId: s
 }
 
 /**
+ * Write DAEX's session guidance where a Copilot terminal reads custom
+ * instructions, and return the directory for `COPILOT_CUSTOM_INSTRUCTIONS_DIRS`
+ * (Copilot 1.0.117 loads that directory's `instructions/*.instructions.md`).
+ * `applyTo: "**"` makes it apply to every file. A private file beside the
+ * terminal's hook plugin, rewritten on every launch and pruned with it.
+ */
+function copilotCustomInstructionsDir(sessionId: string): { root: string; dir: string; safeId: string } {
+  const root = path.join(resolveMachineAdeLayout().adeDir, "cli-hook-plugins", "copilot-instructions");
+  const safeId = sessionId.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 120) || "session";
+  return { root, dir: path.join(root, safeId), safeId };
+}
+
+/**
+ * The guidance a terminal's first launch wrote, for its resume (which builds
+ * no guidance of its own), kept fresh so the pruning spares it. Null when
+ * there is none.
+ */
+export function reuseCopilotCustomInstructions(sessionId: string): string | null {
+  const { dir } = copilotCustomInstructionsDir(sessionId);
+  try {
+    if (!fs.statSync(path.join(dir, "instructions", "daex.instructions.md")).isFile()) return null;
+    const now = new Date();
+    fs.utimesSync(dir, now, now);
+    return dir;
+  } catch {
+    return null;
+  }
+}
+
+export function writeCopilotCustomInstructions(args: { sessionId: string; text: string }): string {
+  const { root, dir, safeId } = copilotCustomInstructionsDir(args.sessionId);
+  ensurePrivateDirectory(root);
+  ensurePrivateDirectory(dir);
+  ensurePrivateDirectory(path.join(dir, "instructions"));
+  writePrivateFile(
+    path.join(dir, "instructions", "daex.instructions.md"),
+    `---\napplyTo: "**"\n---\n\n${args.text.trim()}\n`,
+  );
+  const cutoff = Date.now() - HOOK_PLUGIN_KEEP_MS;
+  try {
+    for (const name of fs.readdirSync(root)) {
+      if (name === safeId) continue;
+      const other = path.join(root, name);
+      if (fs.statSync(other).mtimeMs < cutoff) fs.rmSync(other, { recursive: true, force: true });
+    }
+  } catch {
+    // Pruning is housekeeping; the launch goes on.
+  }
+  return dir;
+}
+
+/**
  * The loopback listener a CLI's HTTP hooks post to (Copilot's, `cliTurnSignals.ts`
  * `buildCopilotTurnHookPlugin`). One per runtime, bound to 127.0.0.1 on an
  * ephemeral port the first time a terminal needs it, and idle otherwise.

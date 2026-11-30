@@ -3768,7 +3768,7 @@ function renderEvent(
             <button
               type="button"
               className="shrink-0 rounded-md border border-amber-500/30 px-2 py-0.5 font-sans text-[length:calc(var(--chat-font-size)*10/14)] text-amber-200/85 transition-colors hover:bg-amber-500/15"
-              title="Codex lets the agent try it again"
+              title="Approves one retry. Codex reads it in the running turn, or on its next one."
               onClick={() => options?.onApproval?.(codexAutoReviewItemId(reviewId), "accept")}
             >
               Approve anyway

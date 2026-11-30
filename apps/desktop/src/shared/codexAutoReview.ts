@@ -12,7 +12,9 @@
  * A denied action can still be approved by the person through
  * `thread/approveGuardianDeniedAction { threadId, event }`, where `event` is
  * the core `GuardianAssessmentEvent` (snake_case; `codex-rs/protocol`
- * `approvals.rs`). Codex then lets the agent retry it. The card's "Approve
+ * `approvals.rs`). Codex records the approval as context and starts no turn
+ * (`inject_no_new_turn`, as its own TUI does): the running turn reads it, or
+ * the next one, and the retry still goes through auto-review. The card's "Approve
  * anyway" answers through `chat.respondToInput` with this module's item id, so
  * it goes to the chat's machine by its pin like any approval.
  *
@@ -42,6 +44,17 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function text(value: unknown): string | null {
   return typeof value === "string" && value.trim() ? value.trim() : null;
+}
+
+/**
+ * Codex sends each auto-review verdict a second time as a `guardianWarning`,
+ * "Automatic approval review <verdict> (risk: <level>, authorization: <…>):
+ * <rationale>" (codex-rs `guardian-reviewer/src/reporting.rs`, 0.172). The
+ * review row already shows it. Other guardian warnings (a failed review, a
+ * turn interrupted after too many denials) do not match.
+ */
+export function isCodexAutoReviewVerdictEcho(message: string): boolean {
+  return /^Automatic approval review [a-z]+(?: [a-z]+)? \(risk: /i.test(message.trim());
 }
 
 /** One line naming what the reviewer looked at, from the notification's `action`. */
