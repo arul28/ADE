@@ -43,10 +43,10 @@ import {
   type SponsoredRequester,
 } from "./sponsoredConsent";
 import { noteSmallLook, smallFreeFrom, smallLookNetwork, smallStateOf, syncSmallRates } from "./sponsoredSmall";
-import { readFreeModelMeter, resetFreeModelMeter, throttleOf } from "./freeModelsMeter";
+import { readFreeModelMeter, throttleOf } from "./freeModelsMeter";
 import type { CloudWaitUntil } from "./analytics";
 import { gravitySwitches, inferenceReaches, inferenceSwitch, isTester, pricingV3Mode, pricingV3Reaches, switchReaches, type Switches } from "./sponsoredSwitch";
-import { adsOnOf, cloudNetworkOf, markNoticeShown, toldHere, countAdProof, noteCloudNetworkProof, noteSendCardRequest, noteUnverified, syncAccountPrices, markMeterStartOver, turnRequestTargets, type ProofTargets } from "./adPrice";
+import { adsOnOf, cloudNetworkOf, markNoticeShown, toldHere, countAdProof, noteCloudNetworkProof, noteSendCardRequest, noteUnverified, syncAccountPrices, startMeterOverOnce, turnRequestTargets, type ProofTargets } from "./adPrice";
 import { handleSent } from "./adProof";
 import { freeYesHolds, honorFreeGpc, outsideInferenceCountries, readFreeConsent, readFreeModelChat } from "./freeModelsConsent";
 import {
@@ -911,7 +911,7 @@ async function handleAd(request: Request, env: GravityEnv, userId: string, now: 
     }
   };
   /**
-   * A DAEX Free Models chat's meter starts over, once per turn (`markMeterStartOver`), whatever Pricing v3
+   * A DAEX Free Models chat's meter starts over, once per turn (`startMeterOverOnce`), whatever Pricing v3
    * says: at the turn's card request (its first, one standing in for a first that died, or one the day's
    * limit alone refused), and at the reply's end once a request of the turn went (a second one after the
    * send's no card, or a kept answer read), for a send that went before the chat was one of these.
@@ -919,7 +919,7 @@ async function handleAd(request: Request, env: GravityEnv, userId: string, now: 
   const meterStartsOver = async (): Promise<void> => {
     if (!free) return;
     try {
-      if (await markMeterStartOver(env, userId, chatId, turnId, now)) await resetFreeModelMeter(env, userId, now);
+      await startMeterOverOnce(env, userId, chatId, turnId, now);
     } catch (error) {
       reportCloudFailure("cloud.sponsored.card_event_failed", { message: error instanceof Error ? error.message : "unknown", onCloudComputer: cloudInstanceId != null });
     }

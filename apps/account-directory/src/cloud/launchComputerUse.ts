@@ -62,7 +62,10 @@ export async function noteLaunchComputerUse(env: CloudEnv, instanceId: string, n
 export async function launchComputerInUse(env: CloudEnv, row: LaunchComputerRow, now: number): Promise<boolean> {
   if (!row.instance_id) return false;
   if (row.computer_used_at != null) return true;
-  // The launch's own chat: its first message's proof and any copy of it are not other use.
+  // The launch's own chat: its first message's proof and any copy of it are not other use. Another chat's ad
+  // proof rows count with their markers (`adPrice.ts` `notMarkerSql`): a message refused for room (`ref:`) or a
+  // turn's send ask (`ask:`) is still a message the person's app sent in that chat on this computer, so the
+  // computer holds that chat. A meter mark (`fmr:`) names no computer.
   const ownChats = JSON.stringify([row.launch_id, row.continue_chat_id, row.session_id].filter((id): id is string => Boolean(id)));
   // Use in the sign-in wait's free window is use too: noted below like any found use, so the sweeps agree.
   let used = row.sign_in_used_at != null;

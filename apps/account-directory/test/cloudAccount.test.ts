@@ -4034,6 +4034,8 @@ describe("ADE Cloud server launcher", () => {
       ["a terminal in an activity report, then the computer's own timeout", () => activity({ openTerminals: 1 }), ownTimeout, true],
       ["another chat's agent in an activity report", () => activity({ runningAgents: 1 }), serverTimeout, true],
       ["another chat's ad proof on it", async () => harness.insert("cloud_ad_proofs", { user_id: OWNER, chat_id: "other-chat", turn_id: "msg:m1", kind: "sent", instance_id: MADE, at: clock }), serverTimeout, true],
+      // A message refused only for room is no proof, but the person's app still sent it there: the computer holds that chat.
+      ["another chat's message on it, refused for room", async () => harness.insert("cloud_ad_proofs", { user_id: OWNER, chat_id: "other-chat", turn_id: "ref:m1", kind: "sent", instance_id: MADE, at: clock }), serverTimeout, true],
       ["another chat's saved copy on it", async () => harness.insert("cloud_chat_copies", { user_id: OWNER, machine_key: "mk-made", chat_id: "other-chat", instance_id: MADE, r2_key: "k", updated_at: clock }), ownTimeout, true],
       ["a brain restart, its new wait, then a terminal: the first end still times out the wait", async () => {
         expect((await restarted()).status).toBe(200);
@@ -9464,6 +9466,19 @@ describe("ADE Free Models", () => {
     });
     expect((await ask({ ...atEnd, turnId: "msg-3" })).ad).toMatchObject({ brand: "Neon" });
     expect([meter(), adRequests.length]).toEqual([{ calls: 0, input_tokens: 0 }, 2]);
+
+    // The start over fails after the turn's request went (the database refused the write): nothing of it stays, so the
+    // reply's end, reading the kept card, starts the meter over then, and its repeat doesn't again.
+    harness.exec("update cloud_free_model_meters set calls = 400 where user_id = ?", OWNER);
+    harness.injectFault((sql) => /update cloud_free_model_meters set calls = 0/.test(sql));
+    expect((await ask({ turnId: "msg-4" })).ad).toMatchObject({ brand: "Neon" });
+    harness.injectFault(null);
+    expect(meter()).toEqual(paused);
+    expect((await ask({ ...atEnd, turnId: "msg-4" })).ad).toMatchObject({ brand: "Neon" });
+    expect(meter()).toEqual({ calls: 0, input_tokens: 0 });
+    harness.exec("update cloud_free_model_meters set calls = 400 where user_id = ?", OWNER);
+    expect((await ask({ ...atEnd, turnId: "msg-4" })).ad).toMatchObject({ brand: "Neon" });
+    expect([meter(), adRequests.length]).toEqual([paused, 3]);
   });
 
   it("a paused account's chat these models served days ago: the card asked for as its message is sent, before its refused model call lands, lifts the pause", async () => {
@@ -9656,8 +9671,15 @@ describe("Pricing v3's ad price", () => {
     harness.insert("cloud_ad_proofs", { user_id: OWNER, chat_id: "chat-1", turn_id: "turn-1", kind: "reply", instance_id: INSTANCE, at: clock, target_at: clock });
     clock += 16 * MINUTE;
     expect((await wake("m-4")).status).toBe(200);
+    // Four openings held (the deleted computer's), so a create's first message takes the fifth and leaves one. Another
+    // create lands between that message's proof and its reservation's clear: it sees the message once and takes the last.
+    harness.insert("cloud_ad_proofs", { user_id: OWNER, chat_id: "chat-2", turn_id: "msg:s-4", kind: "sent", instance_id: SECOND, at: clock, target_at: clock });
+    harness.exec("update cloud_accounts set test_computers = 5 where user_id = ?", OWNER);
+    let raced: Response | null = null;
+    landBefore(/update cloud_computers set ad_first_proof = null where instance_id = \? and ad_first_proof = \?/, async () => { raced = await create("req-race", "first-race"); });
     expect((await create("req-two", "first-2")).status).toBe(201);
-    expect(harness.rows("select multiplier_milli as rate, ad_full_milli as adFull from cloud_computers where instance_id not in (?, ?) and deleted_at is null", INSTANCE, SECOND)).toEqual([{ rate: 0, adFull: 500 }]);
+    expect(raced!.status).toBe(201);
+    expect(harness.rows("select multiplier_milli as rate, ad_full_milli as adFull from cloud_computers where instance_id not in (?, ?) and deleted_at is null", INSTANCE, SECOND)).toEqual([{ rate: 0, adFull: 500 }, { rate: 0, adFull: 500 }]);
     // The account's proof rows for the day used up (a loop stop): a wake's message and a create's first message are
     // refused for that, never for room.
     harness.exec(`
@@ -11762,7 +11784,7 @@ describe("Pricing v3's ad price", () => {
           computerAt("clouda");
           partner.fill = true;
           // The turn's one request, at its send: a card, kept for the turn.
-          await at(0, () => atSend("clouda", "t-1"));
+          expect((await at(0, () => atSend("clouda", "t-1"))).ad).toMatchObject({ brand: "Neon" });
           for (const hour of [4, 8, 23]) {
             const minute = hour * 60;
             phoneAt(`ses_${hour}`);
@@ -11773,10 +11795,31 @@ describe("Pricing v3's ad price", () => {
             for (let next = minute + 1; next < Math.min(minute + 4 * 60, 24 * 60); next += 16) await at(next, () => message("clouda", `m-${next}`));
           }
           expect(harness.rows("select turn_id from cloud_ad_proofs where phone_id is not null")).toEqual([]);
+          expect(partner.requests).toBe(1);
         },
         // The turn's reply proof (its window from the first read of the kept card) and three openings: no read of it
         // backs anything past the turn's own request, nor names the phone that request didn't.
         adMinutes: WINDOW + 3 * OPENING, requests: 1,
+      })],
+      ["the day's last proof row taken by a turn's send ask at 23:50, and its kept card read again after UTC midnight", () => ({
+        run: async () => {
+          computerAt("clouda");
+          partner.fill = true;
+          const dayStart = start;
+          // 23:00 UTC, the day's proof rows all used but one.
+          start += DAY - HOUR;
+          const dayRows = () => harness.row("select count(*) as n from cloud_ad_proofs where user_id = ? and at >= ? and at < ?", OWNER, dayStart, dayStart + DAY).n as number;
+          harness.exec(
+            "with recursive n(i) as (select 1 union all select i + 1 from n where i < ?) insert into cloud_ad_proofs (user_id, chat_id, turn_id, kind, at) select ?, 'chat-local', 'local-' || i, 'reply', ? from n",
+            PROOFS_A_DAY - 1, OWNER, start,
+          );
+          expect((await at(50, () => atSend("clouda", "t-1"))).ad).toMatchObject({ brand: "Neon" });
+          expect(dayRows()).toBe(PROOFS_A_DAY);
+          // The reply's end reads the kept card at 00:10: its proof would back from 23:50, a row of the day that is full.
+          await at(70, () => atEnd("clouda", "t-1"));
+          expect(dayRows()).toBe(PROOFS_A_DAY);
+        },
+        adMinutes: 0, requests: 1,
       })],
       ["turns whose first claim died, taken over once the day's requests and refusals are used, then their reply's ask every minute for an hour, in a cloud chat and a paused DAEX Free Models chat", () => ({
         run: async () => {

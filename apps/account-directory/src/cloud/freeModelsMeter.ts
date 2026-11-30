@@ -16,7 +16,7 @@ import type { CloudDb } from "./store";
 // day's limit refused keeps that answer, so its repeats start nothing again.
 // A request that failed keeps the turn as no card, so asking it again starts
 // nothing over. A turn starts the meter over once at most, whichever of its
-// card requests gets there first (`adPrice.ts` `markMeterStartOver`): a
+// card requests gets there first (`adPrice.ts` `startMeterOverOnce`): a
 // second request after the send's no card, or the reply's end reading the
 // answer of a request that went before the chat was one of these, starts it
 // over only when nothing of the turn did yet. A current app asks when the
@@ -86,12 +86,16 @@ export function meterTokensStatement(env: CloudDb, userId: string, inputTokens: 
     .bind(inputTokens, now, userId);
 }
 
-/** A card request was made in a chat these models served (see above): the meter starts over. */
-export async function resetFreeModelMeter(env: CloudDb, userId: string, now: number): Promise<void> {
-  await env.DB.prepare(`
+/**
+ * A card request was made in a chat these models served (see above): the
+ * meter starts over, only while `guard` holds, read in the same write. A
+ * statement for the caller's batch (`adPrice.ts` `startMeterOverOnce`).
+ */
+export function meterResetStatement(env: CloudDb, userId: string, now: number, guard: { sql: string; binds: readonly unknown[] }): D1PreparedStatement {
+  return env.DB.prepare(`
     update cloud_free_model_meters set calls = 0, input_tokens = 0, since_at = ?, slowed_at = null, paused_at = null, updated_at = ?
-    where user_id = ? and (calls > 0 or input_tokens > 0 or slowed_at is not null)
-  `).bind(now, now, userId).run();
+    where user_id = ? and (calls > 0 or input_tokens > 0 or slowed_at is not null) and ${guard.sql}
+  `).bind(now, now, userId, ...guard.binds);
 }
 
 /**
