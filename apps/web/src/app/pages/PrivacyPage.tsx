@@ -16,7 +16,7 @@ import {
  * apps show their one-time "We updated our Privacy Policy" notice again, and add
  * a dated entry to `changelog` below.
  */
-const LAST_UPDATED = "November 28, 2026";
+const LAST_UPDATED = "November 29, 2026";
 const CONTACT_EMAIL = "arulsharma1028@gmail.com";
 
 type Section = {
@@ -32,7 +32,7 @@ const sponsoredSection: Section = {
   id: "sponsored",
   title: "Ads in DAEX Cloud chats",
   body: [
-    "A chat uses DAEX Cloud when it runs on a DAEX Cloud computer (Linux or Mac), uses a DAEX Cloud iPhone, or uses a DAEX Free Model. For accounts that have ads on, DAEX works with Gravity (IRIS Inc., trygravity.com), its ad partner, to show ads in chats that use DAEX Cloud, in the DAEX apps (desktop, the web app, and iPhone and iPad). An ad is labeled “Sponsored” and shows under a finished reply, above the prompt box, or at the end of the reply, at most one per reply. An agent may also suggest a sponsored tool for something you need. Chats that do not use DAEX Cloud, and this website, have no ads. With ads on, DAEX Cloud costs less (see the notice of financial incentive below). DAEX Free Models have their own rule (see below).",
+    "A chat uses DAEX Cloud when it runs on a DAEX Cloud computer (Linux or Mac), uses a DAEX Cloud iPhone, uses a DAEX Free Model, or made a lane that runs on a DAEX Cloud computer, on any of your computers. For accounts that have ads on, DAEX works with Gravity (IRIS Inc., trygravity.com), its ad partner, to show ads in chats that use DAEX Cloud, in the DAEX apps (desktop, the web app, and iPhone and iPad). An ad is labeled “Sponsored” and shows under a finished reply, above the prompt box, or at the end of the reply, one at a time. During a long reply, one may show above the prompt box every few minutes, and a chat that made a lane on a DAEX Cloud computer may show one above its prompt box for that lane (it keeps the lane's computer at the price with ads). An agent may also suggest a sponsored tool for something you need. Chats that do not use DAEX Cloud, and this website, have no ads. With ads on, DAEX Cloud costs less (see the notice of financial incentive below). DAEX Free Models have their own rule (see below).",
     "In the United States, except California, ads start on: your first DAEX Cloud chat (or Settings › DAEX Cloud) tells you they are on, with a button to turn them off. In California and the other countries where DAEX offers ads, DAEX asks first and ads show only after you agree. In the United States, a browser that sends a Global Privacy Control (GPC) signal turns them off (see below).",
     "While they are on, and only for chats that use DAEX Cloud, DAEX's server sends Gravity:",
     {
@@ -345,7 +345,8 @@ const sections: Section[] = [
       "When DAEX makes a material change, it updates this page and the date at the top, adds an entry below, and shows a one-time notice in the desktop app, DAEX on the web and the iPhone app. If you keep using DAEX after a change, you accept the changed policy.",
       {
         list: [
-          `${LAST_UPDATED} — “Sponsored cards on the DAEX Cloud Free plan” is now “Ads in DAEX Cloud chats”: it covers ads on every plan for accounts that have them on, the lower DAEX Cloud price with ads, and DAEX Free Models, which Gravity hosts and ads pay for. In California and the other countries where DAEX offers ads, DAEX asks first. What Gravity receives for an ad is unchanged.`,
+          `${LAST_UPDATED} — Ads in DAEX Cloud chats: a chat that made a lane on a DAEX Cloud computer now counts as a chat that uses DAEX Cloud, on any of your computers, and may show an ad for that lane; DAEX then sends Gravity that chat's last messages, as for any chat with ads. During a long reply, an ad may show above the prompt box every few minutes, one at a time.`,
+          `November 28, 2026 — “Sponsored cards on the DAEX Cloud Free plan” is now “Ads in DAEX Cloud chats”: it covers ads on every plan for accounts that have them on, the lower DAEX Cloud price with ads, and DAEX Free Models, which Gravity hosts and ads pay for. In California and the other countries where DAEX offers ads, DAEX asks first. What Gravity receives for an ad is unchanged.`,
           "November 25, 2026 — Deleting your account now also deletes the list of computers you signed in to DAEX on, the DAEX Cloud computers' logs, your lane shares and what DAEX's relays keep for the account, and the deletion runs again during the next day; the computers' usage and cost stay under a one-way hash, without names.",
           "November 25, 2026 — Free Small computers for sponsored cards now need the cards turned on, or a DAEX Cloud chat opened, from the United States in the last 7 days; outside the United States, Small uses credits after that. DAEX keeps the time of the latest one, and the network it came from, while the cards are on.",
           "November 25, 2026 — Sponsored cards on the DAEX Cloud Free plan: in the United States, except California, the cards start on and you can turn them off; in California DAEX asks first. The section also covers Global Privacy Control, turning the cards back on in two steps, and the free Small computers the cards pay for.",

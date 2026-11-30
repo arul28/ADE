@@ -1,4 +1,5 @@
 import { adTimesOf } from "./adPrice";
+import { REPORT_CLOCK_SKEW_MS } from "./computerStatus";
 import type { CloudSponsoredCardRules } from "./contract";
 import type { GravityEnv } from "./gravity";
 import { isMeteredStatus } from "./plans";
@@ -19,8 +20,8 @@ import type { AccountRow, ComputerRow } from "./store";
  *   card request or sent message, by this server's clock. Every rule of a
  *   reply's ask, its proof and its daily limits.
  * - Routed: a chat that made a lane on its own cloud computer (the launch the
- *   server kept, `cloud_launches`: the chat's id in `madeBy`) asks whether a
- *   card for that computer is owed. The server picks at most one whose ad
+ *   server kept, `cloud_launches`: the chat's id in `madeBy`, as the client
+ *   sent it) asks whether a card for that computer is owed. The server picks at most one whose ad
  *   time ends soonest, and the card's proof counts for that computer only.
  * - Both: at most one timed or routed card per account every
  *   `gravity_card_gap_minutes`, across its chats and devices. A slot is claimed
@@ -60,8 +61,29 @@ export async function cardRulesAccountState(env: GravityEnv, userId: string, set
   return {
     activeMinutes: rules.activeMinutes,
     ...(rules.timed ? { timed: { everyMinutes: rules.everyMs / 60_000 } } : {}),
-    ...(rules.routed ? { routed: { gapMinutes: rules.gapMs / 60_000 } } : {}),
+    ...(rules.routed ? { routed: { gapMinutes: rules.gapMs / 60_000, parentChats: await routedParentChats(env, userId) } } : {}),
   };
+}
+
+/** The most chats `routedParentChats` names: the ones that made a lane most lately. */
+const ROUTED_PARENT_CHATS = 20;
+
+/**
+ * The chats that made a lane on a computer the account still has, latest
+ * first: the only ones whose screens ask for a routed card. The same launches
+ * `owedRoutedCard` reads, by the chat id the client sent with each.
+ */
+async function routedParentChats(env: GravityEnv, userId: string): Promise<string[]> {
+  const rows = await env.DB.prepare(`
+    select chat_id from (
+      select case when json_valid(l.request_json) then case when json_extract(l.request_json, '$.madeBy.kind') = 'agent'
+        then json_extract(l.request_json, '$.madeBy.chatSessionId') end end as chat_id, l.created_at
+      from cloud_launches l
+      join cloud_computers c on c.instance_id = l.instance_id and c.user_id = l.user_id and c.deleted_at is null
+      where l.user_id = ? and l.instance_id is not null and l.state not in ('cancelled', 'retrying')
+    ) where typeof(chat_id) = 'text' group by chat_id order by max(created_at) desc limit ?
+  `).bind(userId, ROUTED_PARENT_CHATS).all<{ chat_id: string }>();
+  return (rows.results ?? []).map((row) => row.chat_id);
 }
 
 const SERVER_KEYS = `(turn_id like '${TIMED_KEY_PREFIX}%' or turn_id like '${ROUTED_KEY_PREFIX}%')`;
@@ -133,7 +155,8 @@ type LinkRow = { launch_id: string; instance_id: string; session_id: string | nu
  * chat asked for (`cloud_launches.request_json` `madeBy.chatSessionId`, kept
  * as the launch was made), still the account's own and awake, with two
  * prices, not held at the full price (a CLI session, an automation, an
- * outside agent), with a turn running there (its brain's report) or its chat
+ * outside agent), with a turn running there (its brain's report, made since
+ * it last woke, as `computerStatus.ts` reads it) or its chat
  * saved lately, its own chat not on a screen now, and its ad time ended or
  * ending within `leadMs`. Of those, the one whose ad time ends first.
  */
@@ -160,12 +183,17 @@ export async function owedRoutedCard(
   const ids = JSON.stringify([...byInstance.keys()]);
   const [computers, activity, viewers] = await Promise.all([
     env.DB.prepare("select * from cloud_computers where user_id = ? and deleted_at is null and instance_id in (select value from json_each(?))").bind(account.user_id, ids).all<ComputerRow>(),
-    env.DB.prepare("select instance_id, running_agents from cloud_computer_activity where instance_id in (select value from json_each(?))").bind(ids).all<{ instance_id: string; running_agents: number }>(),
+    env.DB.prepare("select instance_id, running_agents, reported_at from cloud_computer_activity where instance_id in (select value from json_each(?))").bind(ids).all<{ instance_id: string; running_agents: number; reported_at: number }>(),
     env.DB.prepare("select instance_id from cloud_sponsored_viewers where user_id = ? and seen_at > ? and instance_id in (select value from json_each(?))").bind(account.user_id, now - ROUTED_WATCHED_MS, ids).all<{ instance_id: string }>(),
   ]);
-  const running = new Set((activity.results ?? []).filter((row) => row.running_agents > 0).map((row) => row.instance_id));
   const watched = new Set((viewers.results ?? []).map((row) => row.instance_id));
   const awake = (computers.results ?? []).filter((computer) => computer.awake_since != null && isMeteredStatus(computer.status) && !watched.has(computer.instance_id));
+  // A report kept from before the computer last woke says nothing of now.
+  const awakeSince = new Map(awake.map((computer) => [computer.instance_id, computer.awake_since!]));
+  const running = new Set((activity.results ?? []).filter((row) => {
+    const since = awakeSince.get(row.instance_id);
+    return row.running_agents > 0 && since != null && row.reported_at >= since - REPORT_CLOCK_SKEW_MS;
+  }).map((row) => row.instance_id));
   const chats = [...new Set(awake.flatMap((computer) => byInstance.get(computer.instance_id)?.session_id ?? []))];
   const saved = chats.length === 0 ? new Set<string>() : new Set(((await env.DB.prepare(`
     select chat_id from cloud_chat_copies where user_id = ? and updated_at > ? and chat_id in (select value from json_each(?))

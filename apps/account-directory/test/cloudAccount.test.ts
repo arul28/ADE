@@ -10123,6 +10123,8 @@ describe("Pricing v3's ad price", () => {
     const routed = (body: Row = {}, send = texas) => ask({ phase: "routed", instanceId: null, chatId: "chat-p", format: "above_prompt", ...body }, send);
     const proofsOf = (prefix: string) => harness.rows(`select chat_id, instance_id from cloud_ad_proofs where turn_id like '${prefix}%' order by at`);
     let gravity: Row[] = [];
+    // Whether Gravity fills the next requests.
+    let fill = true;
     // A lane `chat-p` made on its own cloud computer: the launch the server kept names the chat in `madeBy`.
     const launch = (madeBy: Row | null, id = "launch-1") => harness.insert("cloud_launches", {
       launch_id: id, user_id: OWNER, state: "running", kind: "lane", lane_name: "Footer fix", instance_id: CHILD, session_id: "chat-l",
@@ -10134,13 +10136,14 @@ describe("Pricing v3's ad price", () => {
 
     beforeEach(() => {
       gravity = [];
+      fill = true;
       const inner = globalThis.fetch;
       vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
         const url = String(input instanceof Request ? input.url : input);
         if (!/trygravity\./.test(url)) return inner(input as RequestInfo, init);
         gravity.push(JSON.parse(String(init?.body ?? "{}")) as Row);
         const ad = { adText: "Serverless Postgres.", title: "Neon", brandName: "Neon", cta: "Try Neon", url: "https://neon.tech", clickUrl: "https://api.trygravity.ai/track/click?p=1", impUrl: "https://api.trygravity.ai/ack?p=1" };
-        return new Response(JSON.stringify([ad]), { status: 200, headers: { "content-type": "application/json" } });
+        return new Response(JSON.stringify(fill ? [ad] : []), { status: 200, headers: { "content-type": "application/json" } });
       });
       seedComputer(harness, { multiplier_milli: 500 });
       seedComputer(harness, { instance_id: SECOND, multiplier_milli: 500 });
@@ -10232,6 +10235,38 @@ describe("Pricing v3's ad price", () => {
       expect((await routed()).reason).toBe("none_owed");
     });
 
+    it("a routed card proves its lane only with a card, needs a report made since the lane woke, and keeps its own daily limit", async () => {
+      setting("gravity_routed_cards", "all");
+      launch(byChat);
+      const today = new Date(clock).toISOString().slice(0, 10);
+      // A running count kept from before the lane last woke says nothing of now.
+      harness.exec("insert or replace into cloud_computer_activity (instance_id, busy, idle_since, sleeps_at, running_agents, reported_at) values (?, 1, null, null, 1, ?)", CHILD, NOW - 10 * 60_000);
+      expect((await routed()).reason).toBe("none_owed");
+      working();
+      // A parent that names its cloud computer must run there (that computer saved its copy).
+      expect((await routed({ instanceId: INSTANCE })).reason).toBe("not_cloud");
+      // No fill: no proof and the lane stays at the full price; the slot still spaces the next ask.
+      fill = false;
+      expect((await routed()).reason).toBe("no_fill");
+      expect([proofsOf("routed:"), priced(CHILD), gravity.length]).toEqual([[], { rate: 500, adFull: null }, 1]);
+      expect((await routed()).reason).toBe("too_soon");
+      // The day's timed and routed requests used up: no proof either, while a reply's card comes on its own count.
+      fill = true;
+      clock += 5 * 60_000;
+      // The no fill's request was the day's first of its own kind, not one of the replies'.
+      expect(harness.rows("select kind, count from cloud_sponsored_days where user_id = ? and day = ? and kind in ('ad_request', 'fm_ad', 'card_request')", OWNER, today)).toEqual([{ kind: "card_request", count: 1 }]);
+      harness.exec("update cloud_sponsored_days set count = 60 where user_id = ? and kind = 'card_request'", OWNER);
+      expect((await routed()).reason).toBe("limit");
+      expect([proofsOf("routed:"), gravity.length]).toEqual([[], 1]);
+      expect((await ask({ turnId: "turn-reply" })).ad).toMatchObject({ brand: "Neon" });
+      // And the replies' 120 used up: a routed card still comes, its proof for the lane's computer.
+      harness.exec("update cloud_sponsored_days set count = 0 where user_id = ? and kind = 'card_request'", OWNER);
+      harness.exec("update cloud_sponsored_days set count = 120 where user_id = ? and kind = 'ad_request'", OWNER);
+      clock += 5 * 60_000;
+      expect((await routed()).ad).toMatchObject({ brand: "Neon" });
+      expect([proofsOf("routed:"), priced(CHILD)]).toEqual([[{ chat_id: "chat-l", instance_id: CHILD }], { rate: 0, adFull: 500 }]);
+    });
+
     it("with both settings off, every answer is today's: no rules in the account state, both phases off, the reply's card as before", async () => {
       for (const send of [texas, fromHome]) {
         const account = (await (await send("GET", "/cloud/account")).json()) as CloudAccountState;
@@ -10245,6 +10280,11 @@ describe("Pricing v3's ad price", () => {
       // On, the account state names the rules.
       setting("gravity_timed_cards", "all");
       expect(((await (await texas("GET", "/cloud/account")).json()) as CloudAccountState).sponsoredCards).toEqual({ activeMinutes: 5, timed: { everyMinutes: 15 } });
+      // Routed cards name the chats that made a lane on a computer the account still has: only those ask.
+      setting("gravity_routed_cards", "all");
+      launch(byChat);
+      launch(null, "launch-0");
+      expect(((await (await texas("GET", "/cloud/account")).json()) as CloudAccountState).sponsoredCards?.routed).toEqual({ gapMinutes: 5, parentChats: ["chat-p"] });
     });
 
     it("a routed card never starts the account's DAEX Free Models meter over", async () => {

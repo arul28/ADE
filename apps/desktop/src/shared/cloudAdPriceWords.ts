@@ -241,7 +241,7 @@ export const CLOUD_ADS_WORDS = {
   keepOff: "Keep ads off",
   confirmTitle: "Turn on ads?",
   howItWorks: "How it works",
-  fineLine: `One ad under a finished reply. You can turn ads off any time in Settings › ${BRAND.CLOUD_NAME}.`,
+  fineLine: `One ad at a time, under a reply or above the prompt box. You can turn ads off any time in Settings › ${BRAND.CLOUD_NAME}.`,
   whereShown: `Ads show under replies in chats that use ${BRAND.CLOUD_NAME}. CLI sessions, automations and work an outside agent starts always use the full price.`,
   /** What Gravity gets: the same facts as the consent copy before Pricing v3 (`SponsoredReplySlot`). */
   sends: `To pick an ad, ${BRAND.NAME} sends Gravity, our ad partner, your last message and the reply (or the agent's search), your IP address, your device type and a hashed copy of your account email. Ads are for people 18 or older.`,
@@ -258,7 +258,7 @@ export function cloudAdsWhereShown(account: Pick<CloudAccountState, "sponsoredCa
   const rules = account?.sponsoredCards;
   const more: string[] = [];
   if (rules?.timed) more.push(`During a long reply, one ad above the prompt box at most every ${rules.timed.everyMinutes} minutes.`);
-  if (rules?.routed) more.push(`A chat that made a lane on its own ${BRAND.CLOUD_NAME} computer may show an ad for that lane, which keeps it at the price with ads.`);
+  if (rules?.routed) more.push(`A chat that made a lane on ${BRAND.CLOUD_NAME}, on any of your computers, may show an ad for that lane, which keeps it at the price with ads.`);
   return more.length ? `${CLOUD_ADS_WORDS.whereShown} ${more.join(" ")}` : CLOUD_ADS_WORDS.whereShown;
 }
 

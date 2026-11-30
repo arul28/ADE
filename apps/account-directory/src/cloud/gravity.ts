@@ -372,14 +372,19 @@ const DAILY_REQUESTS = {
   free_model_ad_retry: { kind: "fm_ad_retry", limit: ACCOUNT_DAILY_FREE_MODEL_ADS },
 } as const;
 
+type DailyRequest = { kind: string; limit: number };
+
+/** Timed and routed cards' own daily count, its limit a setting (`gravity_card_daily`): never a reply's. */
+const cardRequests = (settings: CloudSettings): DailyRequest => ({ kind: "card_request", limit: Number(settings.gravity_card_daily) });
+
 /**
  * Takes one of the day's requests for this account, and one of Gravity's
  * live ones when live, before the request goes. False when either limit is
  * reached; then nothing is counted. Test requests never count against Gravity's.
  */
-async function reserveRequest(env: GravityEnv, now: number, userId: string, kind: keyof typeof DAILY_REQUESTS, liveAds: boolean): Promise<boolean> {
+async function reserveRequest(env: GravityEnv, now: number, userId: string, kind: keyof typeof DAILY_REQUESTS | DailyRequest, liveAds: boolean): Promise<boolean> {
   const day = utcDay(now);
-  const { kind: request, limit } = DAILY_REQUESTS[kind];
+  const { kind: request, limit } = typeof kind === "string" ? DAILY_REQUESTS[kind] : kind;
   if (!(await countUnder(env, day, userId, request, limit))) return false;
   // The Index has no test mode: every search is a live one.
   const live = liveAds || kind === "index";
@@ -750,6 +755,8 @@ async function handleAd(request: Request, env: GravityEnv, userId: string, now: 
   let targets: ProofTargets = { instanceId: null, phoneId };
   // Pricing v3 where ads start on, the notice not delivered yet: this request delivers it (the proof, no ad).
   let deliversNotice = false;
+  // A timed ask from DAEX Cloud's network: noted once its slot is claimed, as its proof counts.
+  let timedFromCloudNetwork: { asn: number | null } | null = null;
   if (free) {
     live = free.live;
     emailHash = free.emailHash;
@@ -814,11 +821,11 @@ async function handleAd(request: Request, env: GravityEnv, userId: string, now: 
     }
     // The ask at the send proves nothing and delivers no notice: both stay with the ask at the
     // reply's end, made only while the card's place is on screen in a window in front. A timed
-    // card delivers no notice either (the notice is a reply's), and its proof counts only once its
-    // slot is claimed, below.
+    // card delivers no notice either (the notice is a reply's), and its proof counts (and a proof
+    // from DAEX Cloud's network is noted) only once its slot is claimed, below.
     if (atSend || timed) {
       if (deliversNotice) return none("notice");
-      if (timed && network === "cloud") await noteCloudNetworkProof(env, account, asn, now, waitUntil);
+      if (timed && network === "cloud") timedFromCloudNetwork = { asn };
     } else {
       if (network === "cloud") await noteCloudNetworkProof(env, account, asn, now, waitUntil);
       // The proof, once per reply, whatever Gravity answers below (no ad, the daily limit). A free-model
@@ -849,13 +856,14 @@ async function handleAd(request: Request, env: GravityEnv, userId: string, now: 
     const key = `${TIMED_KEY_PREFIX}${now}`;
     const slot = { userId, chatId, key, placementId, chatEveryMs: rules!.everyMs, gapMs: rules!.gapMs };
     if (!(await claimCardSlot(env, slot, now))) return none("too_soon", { retryInMs: await slotRetryInMs(env, userId, chatId, slot.chatEveryMs, slot.gapMs, now) });
+    if (timedFromCloudNetwork) await noteCloudNetworkProof(env, account, timedFromCloudNetwork.asn, now, waitUntil);
     // The proof, as a reply's ask counts it, once per slot, whatever Gravity answers below.
     if (v3 && (targets.instanceId || targets.phoneId || free)) {
       await countAdProof(env, account, { chatId, turnId: key, kind: "reply", freeModel: free != null, ...targets }, now).catch((error: unknown) => {
         reportCloudFailure("cloud.ad_price.proof_failed", { message: error instanceof Error ? error.message : "unknown" });
       });
     }
-    if (!(await reserveRequest(env, now, userId, free ? "free_model_ad" : "ad", live))) {
+    if (!(await reserveRequest(env, now, userId, cardRequests(settings), live))) {
       // The slot stays taken: a refused one spaces the next as a card would.
       await saveTurn(env, userId, chatId, key, now, { ad: null, reason: "limit" });
       return none("limit", { key });
@@ -930,15 +938,18 @@ async function handleAd(request: Request, env: GravityEnv, userId: string, now: 
 /**
  * A routed card (`phase: "routed"`, `sponsoredCards.ts`): in `chatId`, a chat
  * that made a lane on its own cloud computer, a card for that computer,
- * docked above the prompt box. The server checks the link itself (the launch
- * it kept), and every rule a sent message's proof needs: the setting, Pricing
+ * docked above the prompt box. The server finds the link itself (the
+ * launches it kept that name this chat as their maker, as the client sent
+ * them), and every rule a sent message's proof needs: the setting, Pricing
  * v3, the ad switch, the country, ads on with the notice already shown (a
  * DAEX Free Models chat's exception never makes one), and the network. At
  * most one computer, the one whose ad time ends first; the slot is the
  * account's gap, claimed in one statement, so two screens get one card. The
- * proof counts at the request, as a reply's does, for that computer only. The
- * request carries the text of the chat on screen under that chat's own
- * session: the client holding it has nothing of the lane's chat. Starts no
+ * proof counts only when Gravity answered a card, for that computer only.
+ * The request carries the text of the chat on screen under that chat's own
+ * session: the client holding it has nothing of the lane's chat. That chat
+ * may be on the person's own machine, where the server can't see it: then
+ * those launches and the account's gap are what bound its cards. Starts no
  * DAEX Free Models meter over.
  */
 async function handleRoutedAd(
@@ -970,8 +981,11 @@ async function handleRoutedAd(
     await noteUnverified(env, account, { instanceId: null, phoneId: null }, asn, now, waitUntil);
     return none("unverified");
   }
-  // The chat's own computer, when it runs on one, is never its own routed card's.
+  // The chat's own computer, when it names one, is never its own routed card's, and the chat must run
+  // there (that computer saved a copy of it). A chat on the person's own machine names none: the
+  // server can't see it, and the account's gap is what bounds its cards.
   const own = await ownCloudComputer(env, userId, body.instanceId);
+  if (own && !(await chatRunsOn(env, userId, chatId, own.instance_id))) return none("not_cloud");
   const found = await owedRoutedCard(env, account, chatId, own?.instance_id ?? null, rules.gapMs, now);
   if ("retryInMs" in found) return none("none_owed", { retryInMs: found.retryInMs });
   const routed = found.owed;
@@ -980,13 +994,11 @@ async function handleRoutedAd(
   const placementId = `ade-${surfaceOf(body.surface, device)}-${PLACEMENTS.above_prompt.slug}`;
   const key = `${ROUTED_KEY_PREFIX}${now}`;
   // Kept under the lane's chat, so the chat on screen spaces its own timed cards by its own requests only.
+  // Never given back: a slot whose request got no card (no fill, the limit, the partner down) still
+  // spaces the next request by the account's gap.
   const slot = { userId, chatId: routed.chatId, key, placementId, chatEveryMs: null, gapMs: rules.gapMs };
   if (!(await claimCardSlot(env, slot, now))) return none("too_soon", { retryInMs: await slotRetryInMs(env, userId, routed.chatId, null, rules.gapMs, now) });
-  if (network === "cloud") await noteCloudNetworkProof(env, account, asn, now, waitUntil);
-  await countAdProof(env, account, { chatId: routed.chatId, turnId: key, kind: "reply", freeModel: false, instanceId: routed.instanceId, phoneId: null }, now).catch((error: unknown) => {
-    reportCloudFailure("cloud.ad_price.proof_failed", { message: error instanceof Error ? error.message : "unknown" });
-  });
-  if (!(await reserveRequest(env, now, userId, "ad", switches.live))) {
+  if (!(await reserveRequest(env, now, userId, cardRequests(settings), switches.live))) {
     await saveTurn(env, userId, routed.chatId, key, now, { ad: null, reason: "limit" });
     return none("limit", { key, routed });
   }
@@ -994,6 +1006,13 @@ async function handleRoutedAd(
   const answer = await askGravity(env, request, {
     userId, sessionChatId: chatId, device, emailHash: consent?.email_hash ?? null, messages, format: "above_prompt", placementId, renderer, live: switches.live, freeModel: false, usage: null,
   }, now, waitUntil) ?? { ad: null, reason: "unavailable" as const };
+  // The lane's proof only with a card to show: no fill, the limit or the partner down prove nothing.
+  if (answer.ad) {
+    if (network === "cloud") await noteCloudNetworkProof(env, account, asn, now, waitUntil);
+    await countAdProof(env, account, { chatId: routed.chatId, turnId: key, kind: "reply", freeModel: false, instanceId: routed.instanceId, phoneId: null }, now).catch((error: unknown) => {
+      reportCloudFailure("cloud.ad_price.proof_failed", { message: error instanceof Error ? error.message : "unknown" });
+    });
+  }
   await saveTurn(env, userId, routed.chatId, key, now, answer);
   return json({ ...answer, key, routed } satisfies CloudSponsoredAdAnswer);
 }

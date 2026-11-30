@@ -446,7 +446,11 @@ holds the partner key (`GRAVITY_API_KEY`): switches `gravity_ads` (`off`,
 `testers`, `all`) and `gravity_live`, the plan, the country
 (`GRAVITY_COUNTRIES`), the account's consent (`cloud_sponsored_consent`, one per
 account) and that the chat runs on the account's own live DAEX Cloud computer.
-Chats on the person's own machines never get a card.
+A chat on the person's own machine gets a reply's card only as a DAEX Free
+Models chat or, under Pricing v3, one that holds the account's cloud iPhone;
+with ads on and the notice shown, it may also show a routed card for a lane it
+made on DAEX Cloud (below), and that card's request sends Gravity that chat's
+last message and reply.
 
 - Formats (`gravity_format`: `below_reply`, `above_prompt`, `inline`, or `split`
   for an A/B test); placements `ade-<surface>-<format>`; at most one card per
@@ -500,25 +504,42 @@ Chats on the person's own machines never get a card.
   screen), and are dropped when another turn finished meanwhile. Routed
   (`phase: "routed"`): the chat that made a lane on its own cloud computer
   (the launch the server kept, `cloud_launches`, with the chat's id as
-  `madeBy.chatSessionId`; kept 7 days) asks, at its reply's end, when it comes
+  `madeBy.chatSessionId`, as the client sent it; kept 7 days) asks, at its reply's end, when it comes
   to the front, and at most once a minute while in front, whether a card for
   that lane's computer is owed: awake, two prices, no full-price work, a turn
   running there or its chat saved in the last 15 minutes, its own chat not on a
-  screen, and its ad time ended or ending within the gap. The server answers
-  at most one, the soonest to end, and counts the proof for that computer
-  only. It needs ads on with the notice shown; a DAEX Free Models chat's
-  exception never makes one, and it starts no meter over. Both: at most one
-  timed or routed card per account every `gravity_card_gap_minutes` (5),
-  claimed in one statement, so two screens get one. Keys `timed:<ms>` and
-  `routed:<ms>` are the server's; a turn id with those prefixes gets no card.
-  The iPhone app asks for neither yet.
+  screen, and its ad time ended or ending within the gap. A brain's running
+  count counts only when reported since the computer last woke. The server
+  answers at most one, the soonest to end, and counts the proof for that
+  computer only, and only when Gravity answered a card (a no-fill, the limit
+  or Gravity down prove nothing, and the slot still spaces the next ask). The
+  parent chat may be on any of the person's machines, and the request sends
+  Gravity its last message and reply under its own session. When the client
+  names the parent's cloud computer, that computer must have saved the chat's
+  copy; a parent on the person's own machine the server can't see, so what
+  bounds its cards is the launches that named it and the account's gap. Only
+  the chats in the account read's `routed.parentChats` (those that made a lane
+  on a computer the account still has, at most 20) ask, and only while the
+  window is visible. While a card shows the chat keeps asking, no sooner than
+  the gap: a newer card (that lane's next, or another lane's turn) replaces
+  it, and it leaves once its lane's ad window from it ended. It needs ads on
+  with the notice shown; a DAEX Free Models chat's exception never makes one,
+  and it starts no meter over. A timed card shows only while its turn runs.
+  Both: at most one timed or routed card per account every
+  `gravity_card_gap_minutes` (5), claimed in one statement, so two screens get
+  one, and their own daily limit (`gravity_card_daily`, 60, kind
+  `card_request`), apart from a reply's. Keys `timed:<ms>` and `routed:<ms>`
+  are the server's; a turn id with those prefixes gets no card (no provider's
+  turn id starts with either). The iPhone app asks for neither yet.
 - Gravity's own renderer is used when the client names one (`web1`, `psp1`); DAEX
   keeps placement, hide and link rules.
 - **Index pick** (`daex cloud recommend --need "…"`): an agent on a DAEX Cloud
   computer asks for a service; refused for people, DAEX MCP, automations and
   subagents, and while nobody has the computer's chat open.
-- Daily limits per account (120 ads, 20 searches, and the second requests' own 120 / 400); viewer rows pruned after a
-  day. iOS asks App Tracking Transparency once before the first card.
+- Daily limits per account (120 ads, 20 searches, the second requests' own
+  120 / 400, and timed and routed cards' own `gravity_card_daily`); viewer
+  rows pruned after a day. iOS asks App Tracking Transparency once before the
+  first card.
 - **Small on Free** (before Pricing v3) needs cards: without a recent US look and a yes, Small costs
   half a credit an hour (`sponsoredSmall.ts`, `SMALL_NO_CARDS_RATE_MILLI`). A
   look is a turn's first ad request in the account's own DAEX Cloud chat

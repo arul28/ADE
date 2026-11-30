@@ -855,7 +855,8 @@ export function applyBrowserMockCloud(ade: any): void {
     state = pricedState(state, { available, on, startsOn: pricingKind !== "ask", noticeSeen, discountPct, windowMinutes: 60 });
   }
   // `&mockSponsoredCards=timed|routed|both`: the timed and routed cards' rules (`sponsoredCards`), every
-  // 1 minute here so a running turn's card comes soon. A routed ask answers a card for the lane "pricing-page".
+  // 1 minute here so a running turn's card comes soon. A routed ask answers a card for the lane "pricing-page";
+  // only the chats named in `&mockRoutedParents=<chat id>,<chat id>` ask (the server's `parentChats`).
   const cardsParam = param("mockSponsoredCards");
   if (cardsParam === "timed" || cardsParam === "routed" || cardsParam === "both") {
     state = {
@@ -863,7 +864,7 @@ export function applyBrowserMockCloud(ade: any): void {
       sponsoredCards: {
         activeMinutes: 5,
         ...(cardsParam !== "routed" ? { timed: { everyMinutes: 1 } } : {}),
-        ...(cardsParam !== "timed" ? { routed: { gapMinutes: 5 } } : {}),
+        ...(cardsParam !== "timed" ? { routed: { gapMinutes: 5, parentChats: (param("mockRoutedParents") ?? "").split(",").filter(Boolean) } } : {}),
       },
     };
   }

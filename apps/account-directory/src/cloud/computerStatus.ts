@@ -34,7 +34,7 @@ const STATUS_CACHE_TTL_S = 15;
 /** The longest run of agents a report may claim; anything past it is not a real count. */
 const MAX_RUNNING_AGENTS = 500;
 /** A report's clock may run this far ahead of the server's. */
-const REPORT_CLOCK_SKEW_MS = 2 * 60_000;
+export const REPORT_CLOCK_SKEW_MS = 2 * 60_000;
 /** How long after a change the minute tick may record it: an event this much older than the row's change is still that change. */
 const TICK_LAG_MS = 3 * 60_000;
 

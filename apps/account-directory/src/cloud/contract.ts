@@ -4388,9 +4388,11 @@ export type CloudSponsoredCardRules = {
    * Present while routed cards reach the account: the chat that made a lane
    * on its own cloud computer asks (`phase: "routed"`) whether a card for
    * that lane's computer is owed. At most one timed or routed card per
-   * account every `gapMinutes`, across its chats and devices.
+   * account every `gapMinutes`, across its chats and devices. Only the chats
+   * in `parentChats` ask: the ones that made a lane on a computer the account
+   * still has (at most 20, latest first).
    */
-  routed?: { gapMinutes: number };
+  routed?: { gapMinutes: number; parentChats: string[] };
 };
 export const CLOUD_SPONSORED_FORMATS = ["below_reply", "above_prompt", "inline"] as const satisfies readonly CloudSponsoredFormat[];
 /** The app a card shows in: each surface and format is its own Gravity placement. */

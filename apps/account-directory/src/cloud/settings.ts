@@ -66,6 +66,11 @@ export const CLOUD_SETTINGS = {
   gravity_timed_minutes: ["15", "5", "10", "20", "30", "45", "60"],
   /** Minutes between two timed or routed cards of one account, across its chats and devices. The first value is the start (5). */
   gravity_card_gap_minutes: ["5", "2", "3", "10", "15", "30"],
+  /**
+   * Timed and routed card requests one account may make a UTC day, their own
+   * count (`card_request`), apart from a reply's. The first value is the start (60).
+   */
+  gravity_card_daily: ["60", "20", "30", "40", "90", "120"],
   /** Minutes since the person's last key or pointer input in the window for a timed or routed card, and the reply's proof under timed cards. The first value is the start (5). */
   gravity_active_minutes: ["5", "2", "3", "10", "15", "30"],
   /**
