@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { AgentChatEventEnvelope } from "../../../../shared/types";
-import { lastFinishedTurn } from "./sponsoredTurn";
+import { lastFinishedTurn, sentTurn } from "./sponsoredTurn";
 
 const at = "2026-11-28T10:00:00.000Z";
 const env = (event: Record<string, unknown>): AgentChatEventEnvelope =>
@@ -31,5 +31,25 @@ describe("lastFinishedTurn", () => {
     const turn = lastFinishedTurn(events as AgentChatEventEnvelope[], { pausedRecovery: pausedRecovery as boolean });
     expect(turn?.messages.map((message) => message.role) ?? null).toEqual(roles);
     if (turn) expect(turn.turnId).toBe("t1");
+  });
+});
+
+describe("sentTurn", () => {
+  // The send's ask goes under the id its reply's end asks under (the turn's `done`), on every provider: most name
+  // the turn on its first message; Codex's app server names it when the turn starts.
+  const message = (turnId?: string) => env({ type: "user_message", text: "Fix the login bug", ...(turnId ? { turnId } : {}) });
+  const started = (turnId?: string) => env({ type: "status", turnStatus: "started", ...(turnId ? { turnId } : {}) });
+  const activity = env({ type: "activity", activity: "thinking" });
+  const now = Date.parse(at);
+  it.each([
+    ["a message that names its turn", [message("t1")], { turnId: "t1", index: 0 }],
+    ["a message with no id, before its turn starts", [message()], null],
+    ["a message with no id, then the turn's start that names it", [message(), started("codex-turn"), activity], { turnId: "codex-turn", index: 0 }],
+    ["a start before the message names nothing for it", [done("completed"), started("old"), message(), activity], { turnId: null, index: 2 }],
+    ["a start after an earlier one in the same turn", [started("old"), message(), started("codex-turn"), started("later")], { turnId: "codex-turn", index: 1 }],
+    ["a turn that went on with no start named", [message(), activity], { turnId: null, index: 0 }],
+    ["a start that names no turn", [message(), started()], { turnId: null, index: 0 }],
+  ])("%s", (_name, events, expected) => {
+    expect(sentTurn(events as AgentChatEventEnvelope[], now)).toEqual(expected);
   });
 });
