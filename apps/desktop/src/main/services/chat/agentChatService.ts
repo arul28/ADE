@@ -73848,7 +73848,10 @@ export function createAgentChatService(args: {
           if (isCodexAppServerUnresponsiveError(classifiedError) && managed.runtime?.kind === "codex") {
             teardownRuntime(managed, "handle_close", { codexAppServerUnresponsive: true });
           }
-          if (!managed.session.continuityRecovery) {
+          // A thread another process still holds is intact: the chat stays
+          // open, and its next send waits for the lock and resumes it.
+          const writerLocked = isCodexThreadWriterLockedMessage(classification?.detail ?? classifiedError.message);
+          if (!managed.session.continuityRecovery && !writerLocked) {
             managed.session.continuityRecovery = {
               state: "required",
               reason: classification?.kind ?? "unknown",
