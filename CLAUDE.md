@@ -118,8 +118,11 @@ touch `gravity.ts`, `gravityAd.ts`, `adPrice.ts`, `adProof.ts`,
 `sponsoredConsent.ts`, `sponsoredTurns.ts`, `sponsoredSmall.ts`,
 `sponsoredReport.ts` or `freeModelsMeter.ts` (all in
 `apps/account-directory/src/cloud/`). In short: every proof and every Free
-Models meter reset needs a card request behind it (a message only a few
-times ahead of the last reply's proof, unless one just covered it), every
+Models meter reset needs a card request behind it, and a card request backs
+only its own computer or phone (a message counts when its target had one in
+the last 4 hours or a proof just covered it; otherwise it opens one of a
+fixed few windows: 3 per target, 6 per account a day); a window that was used
+is never refunded; every
 count an app can raise has a per-account daily bound on the server, and
 every compare-then-write is one statement. In `/quality`, name the partner
 request and the server-side daily bound behind each new proof or meter

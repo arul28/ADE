@@ -295,15 +295,26 @@ can raise with no server-side bound behind it. Read **Ads invariants** in
 (`apps/account-directory/src/cloud/`), name in the review:
 
 - The card request behind each new or changed proof or meter reset (the
-  turn's request, its kept answer, or the day's limit refusing it; for a
-  message, the proof that covers it or the room it opens a window in).
+  turn's request, its kept answer, or the day's limit refusing it, which
+  counts only a day's requests' worth; for a message, the card request on its
+  own target in the last 4 hours, the proof that covers it, or the room it
+  opens a window in).
+- That a card request backs and clears only its own computer or phone, and
+  that window-opening room is a fixed number per target and per account,
+  never one that grows with the number of computers.
+- That releasing a proof (a Retry, a cancel, a delete) never gives back a
+  window that was used at the price with ads.
 - The per-account daily bound on the server that stops each new count, and
   that it is checked in the same write that counts.
-- That a count moves only when its own row was written, so a repeat or a race
-  never counts twice, and that a refused proof syncs the price.
+- That a count moves only when its own rows were written, once per message
+  whatever its targets, so a repeat or a race never counts twice; that a
+  takeover matches only the state it read; that a repeat never moves a proof
+  into the Free Models window; and that a refused proof syncs the price and
+  its refusal says the true reason.
 
-A proof or reset with no request behind it, or a count with no daily bound,
-is High.
+A proof or reset with no request behind it, a card request that backs or
+clears another target, room that grows with computers, a refund of a used
+window, or a count with no daily bound, is High.
 
 ---
 
