@@ -220,7 +220,9 @@ export function createConnectVault(options: ConnectVaultOptions): ConnectVault {
         try {
           await write(storageKey, next);
         } catch {
-          unsaved.set(storageKey, { credential: next, replaced: current.refreshToken });
+          // Compare against the token storage actually holds: after a second
+          // failed save in a row that is still the first one, not `current`.
+          unsaved.set(storageKey, { credential: next, replaced: unsaved.get(storageKey)?.replaced ?? current.refreshToken });
         }
         return next;
       } catch (error) {

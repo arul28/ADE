@@ -138,10 +138,12 @@ describe("connect vault: a rotating ChatGPT sign-in is never lost, resurrected o
     await flakyVault.save("bob", codexCredential());
     writesFail = true;
     expect((await flakyVault.fresh("bob", "codex")).refreshToken).toBe("rt-1");
+    // A second refresh while saves still fail keeps the newest token too.
+    expect((await flakyVault.fresh("bob", "codex", { forceRefresh: true })).refreshToken).toBe("rt-2");
     writesFail = false;
-    expect((await flakyVault.fresh("bob", "codex")).refreshToken).toBe("rt-1");
-    expect(flaky.calls).toEqual(["rt-0"]);
-    expect((await loadCodex(flakyVault, "bob"))?.refreshToken).toBe("rt-1");
+    expect((await flakyVault.fresh("bob", "codex")).refreshToken).toBe("rt-2");
+    expect(flaky.calls).toEqual(["rt-0", "rt-1"]);
+    expect((await loadCodex(flakyVault, "bob"))?.refreshToken).toBe("rt-2");
 
     // Rows are sealed and bound to their user: no token in storage, and a row
     // copied under another user's key does not open.
