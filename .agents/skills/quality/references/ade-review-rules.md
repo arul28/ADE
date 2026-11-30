@@ -289,16 +289,18 @@ perf budget in `AGENTS.md` still decides what needs a measurement.
 can raise with no server-side bound behind it. Read **Ads invariants** in
 `docs/features/ade-cloud/README.md` first.
 
-**Check:** For each change to `gravity.ts`, `adPrice.ts`, `adProof.ts`,
-`sponsoredCards.ts`, `sponsoredTurns.ts` or `freeModelsMeter.ts`
+**Check:** For each change to `gravity.ts`, `gravityAd.ts`, `adPrice.ts`,
+`adProof.ts`, `sponsoredConsent.ts`, `sponsoredTurns.ts`,
+`sponsoredSmall.ts`, `sponsoredReport.ts` or `freeModelsMeter.ts`
 (`apps/account-directory/src/cloud/`), name in the review:
 
-- The partner request behind each new or changed proof or meter reset (the
-  turn's request, its kept answer, or the day's limit refusing it).
+- The card request behind each new or changed proof or meter reset (the
+  turn's request, its kept answer, or the day's limit refusing it; for a
+  message, the proof that covers it or the room it opens a window in).
 - The per-account daily bound on the server that stops each new count, and
   that it is checked in the same write that counts.
 - That a count moves only when its own row was written, so a repeat or a race
-  never counts twice.
+  never counts twice, and that a refused proof syncs the price.
 
 A proof or reset with no request behind it, or a count with no daily bound,
 is High.

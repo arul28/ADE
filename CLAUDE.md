@@ -114,13 +114,16 @@ Claude Code does not load `AGENTS.md`, so this is a copy of its **Ads
 invariants** section. Keep the two the same.
 
 Read **Ads invariants** in `docs/features/ade-cloud/README.md` before you
-touch `gravity.ts`, `adPrice.ts`, `adProof.ts`, `sponsoredCards.ts`,
-`sponsoredTurns.ts` or `freeModelsMeter.ts` (all in
+touch `gravity.ts`, `gravityAd.ts`, `adPrice.ts`, `adProof.ts`,
+`sponsoredConsent.ts`, `sponsoredTurns.ts`, `sponsoredSmall.ts`,
+`sponsoredReport.ts` or `freeModelsMeter.ts` (all in
 `apps/account-directory/src/cloud/`). In short: every proof and every Free
-Models meter reset needs a partner request behind it, and every count an app
-can raise has a per-account daily bound on the server. In `/quality`, name
-the partner request and the server-side daily bound behind each new proof or
-meter reset.
+Models meter reset needs a card request behind it (a message only a few
+times ahead of the last reply's proof, unless one just covered it), every
+count an app can raise has a per-account daily bound on the server, and
+every compare-then-write is one statement. In `/quality`, name the partner
+request and the server-side daily bound behind each new proof or meter
+reset.
 
 ## Main checkout
 
