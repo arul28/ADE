@@ -127,12 +127,17 @@ export function ProviderSignInsPanel({ provider, providerLabel }: { provider: Pr
 
   return (
     <section className="kit-card" data-testid="provider-sign-ins-panel" data-provider={provider}>
+      {/* Not the provider's sign-in (that comes first on the page): the
+          copies the person's account keeps for their computers. */}
       <header className="kit-card-head">
         <UserCircle size={14} />
-        Sign-ins in your {BRAND.NAME} account
+        {providerLabel} sign-ins across your computers
         {cardCount ? <span className="kit-card-head-count">{cardCount}</span> : null}
       </header>
       <div className="kit-card-body" style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+        <span style={noteStyle}>
+          Your {BRAND.NAME} account keeps a copy of each {providerLabel} sign-in, so your other computers can use it.
+        </span>
         {unreadableKey ? (
           <Banner
             layout="inline"
@@ -160,7 +165,7 @@ export function ProviderSignInsPanel({ provider, providerLabel }: { provider: Pr
           />
         ) : null}
         {cardCount === 0 ? (
-          unreadableKey ? null : <span style={noteStyle}>No {providerLabel} sign-in in your {BRAND.NAME} account yet.</span>
+          unreadableKey ? null : <span style={noteStyle}>None yet.</span>
         ) : (
           groups.map((group) => (
             <div key={group.place} style={{ display: "flex", flexDirection: "column", gap: 8 }}>

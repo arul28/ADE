@@ -2,9 +2,10 @@
  * OpenCode's own page, reparented.
  *
  * OpenCode is one provider on the grid but ~40 model sources behind it, so its
- * detail page carries the sub-provider catalog, the local model servers, and
- * the advanced custom-provider escape hatch. Sub-providers open in a dialog:
- * they are inside OpenCode, not peers of it.
+ * detail page carries the sub-provider catalog (`OpenCodeSignIn`, first on the
+ * page: it is how a person signs OpenCode in), the local model servers, and
+ * the advanced custom-provider escape hatch (`OpenCodeBody`). Sub-providers
+ * open in a dialog: they are inside OpenCode, not peers of it.
  */
 import React from "react";
 import { ArrowsClockwise, CheckCircle, Cpu } from "@phosphor-icons/react";
@@ -310,7 +311,22 @@ function AdvancedOpenCode({ ctx }: { ctx: ProvidersViewContext }) {
   );
 }
 
+/** OpenCode's own settings: local model servers and the advanced ones. Its sign-in is `OpenCodeSignIn`. */
 export function OpenCodeBody({ ctx }: { ctx: ProvidersViewContext }) {
+  if (ctx.status === null || ctx.status.opencodeBinaryInstalled === false) return null;
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: 22 }}>
+      <LocalModelServers ctx={ctx} />
+      <AdvancedOpenCode ctx={ctx} />
+    </div>
+  );
+}
+
+/**
+ * OpenCode's sign-in: the model providers inside it, each signed in or given a
+ * key in its own dialog. First on the page, under the banner.
+ */
+export function OpenCodeSignIn({ ctx }: { ctx: ProvidersViewContext }) {
   const statusKnown = ctx.status !== null;
   const statusLoadFailed = !statusKnown && !ctx.loading && ctx.statusLoadError !== null;
   const installed = ctx.status?.opencodeBinaryInstalled !== false;
@@ -323,7 +339,7 @@ export function OpenCodeBody({ ctx }: { ctx: ProvidersViewContext }) {
         <button
           type="button"
           aria-label="Re-check OpenCode"
-          style={outlineButton()}
+          style={{ ...outlineButton(), alignSelf: "flex-start" }}
           disabled={ctx.loading}
           onClick={() => void ctx.actions.refreshStatus({ force: true, refreshOpenCodeInventory: true })}
         >
@@ -346,7 +362,7 @@ export function OpenCodeBody({ ctx }: { ctx: ProvidersViewContext }) {
       <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
         <div style={{ fontSize: 11, fontFamily: SANS_FONT, color: COLORS.textMuted, lineHeight: 1.55 }}>
           OpenCode powers every subscription, API key, and local model below. {BRAND.NAME} runs its own pinned
-          copy, never one you installed; download it from the left, then re-check.
+          copy, never one you installed; download it under Status below, then re-check.
         </div>
         <div>
           <button
@@ -444,10 +460,6 @@ export function OpenCodeBody({ ctx }: { ctx: ProvidersViewContext }) {
           </ProviderGrid>
         )}
       </div>
-
-      <LocalModelServers ctx={ctx} />
-
-      <AdvancedOpenCode ctx={ctx} />
     </div>
   );
 }

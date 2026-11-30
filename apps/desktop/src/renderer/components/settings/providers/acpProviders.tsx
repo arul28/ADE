@@ -275,7 +275,7 @@ function AcpAuthActions({ ctx, id }: { ctx: ProvidersViewContext; id: AcpSetting
     <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
       <button
         type="button"
-        style={outlineButton({ height: 28 })}
+        style={{ ...outlineButton({ height: 28 }), alignSelf: "flex-start" }}
         onClick={() => ctx.actions.openSignIn(id)}
       >
         Sign in
