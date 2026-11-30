@@ -149,7 +149,7 @@ describe("resolveAdeHomeForOwnership", () => {
   it("prefers ADE_HOME and returns an absolute path", () => {
     expect(resolveAdeHomeForOwnership({ ADE_HOME: "/tmp/ade-home" } as NodeJS.ProcessEnv))
       .toBe("/tmp/ade-home");
-    expect(resolveAdeHomeForOwnership({} as NodeJS.ProcessEnv).endsWith(".ade")).toBe(true);
+    expect(resolveAdeHomeForOwnership({} as NodeJS.ProcessEnv)).toMatch(/[\\/]\.(?:daex|ade)$/);
   });
 });
 

@@ -279,8 +279,15 @@ struct HubInlineComposer: View {
       if isExpanded {
         destinationControl
           .transition(.move(edge: .bottom).combined(with: .opacity))
-        if let offer = cloudMacOffer {
-          CloudOsPick(offer: offer, mac: $cloudMac, words: CloudBalanceWords(cloudStore.account), refusal: cloudMacRefusal)
+        if pickedAccountCloud && isAutoCreateLane {
+          CloudOsPick(
+            offer: cloudMacOffer,
+            linux: cloudLinuxStartTier(cloudStore.account),
+            mac: $cloudMac,
+            words: CloudBalanceWords(cloudStore.account),
+            refusal: cloudMacRefusal,
+            ad: CloudAdPriceWords(cloudStore.account)
+          )
             .padding(.horizontal, 4)
             .transition(.move(edge: .bottom).combined(with: .opacity))
         }
@@ -1419,8 +1426,8 @@ struct HubInlineComposer: View {
   /// the picked project's scope since the hub can launch into a project other
   /// than the active one (same envelope routing as createLane above).
   /// A chat on ADE Cloud through the account server (as the Work screen
-  /// starts one): a new cloud lane, or an existing one. Its launch card then
-  /// shows in the project's Work tab, which opens.
+  /// starts one): a new cloud lane, or an existing one. The project's Work
+  /// tab opens on the launch's page as soon as the launch has its id.
   @MainActor
   private func submitOnCloud(opener: String, rawText: String, attachments: [WorkChatInputAttachment]) async -> Bool {
     // A Mac always uses credits; otherwise the server picks the size and refuses one that needs credits itself.
@@ -1478,16 +1485,21 @@ struct HubInlineComposer: View {
         ? workDeterministicAutoLaneName(from: rawText, genericSuffix: workAutoLaneGenericSuffix())
         : nil,
       os: onMac ? "mac" : nil,
-      using: syncService
+      using: syncService,
+      onCreated: { launchId in
+        // The launch's page opens at once, in the project's Work tab: the
+        // start can take a minute, and the page shows it, then the chat. A
+        // start that fails says so there, with Retry.
+        syncService.openAccountProjectScope(project.id)
+        cloudLaunches.requestPage(launchId, accountProjectId: project.id)
+      }
     )
     busy = false
-    if let failure = cloudLaunches.entries.first(where: { $0.launchId == launchId })?.startError {
-      errorMessage = failure
-      return false
+    if cloudLaunches.entries.first(where: { $0.launchId == launchId })?.startError == nil {
+      ADEHaptics.success()
+    } else {
+      ADEHaptics.error()
     }
-    ADEHaptics.success()
-    // The launch card (setup steps, then the chat) lives in the project's Work tab.
-    syncService.openAccountProjectScope(project.id)
     return true
   }
 

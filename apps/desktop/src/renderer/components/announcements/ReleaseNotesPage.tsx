@@ -120,8 +120,13 @@ export function ReleaseNotesPage({
     : many
       ? `And more since ${notes.fromVersion}.`
       : `And more in ${notes.version}.`;
+  // With no notes, point only at a link the page actually shows.
   const lead = !notes
-    ? "The release notes for this version are on the changelog."
+    ? changelogUrl
+      ? "The release notes for this version are on the changelog."
+      : githubReleaseUrl
+        ? "The release notes for this version are on the GitHub release."
+        : "This build has no release notes."
     : many
       ? `Everything from the last ${notes.versionCount} updates, in one list.`
       : notes.summary;

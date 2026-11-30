@@ -1097,8 +1097,15 @@ struct WorkNewChatScreen: View {
         laneSelector
           .padding(.horizontal, 10)
 
-        if let offer = cloudMacOffer {
-          CloudOsPick(offer: offer, mac: $cloudMac, words: CloudBalanceWords(cloudStore.account), refusal: cloudMacRefusal)
+        if isCloudSelected && isAutoCreateLane {
+          CloudOsPick(
+            offer: cloudMacOffer,
+            linux: cloudLinuxStartTier(cloudStore.account),
+            mac: $cloudMac,
+            words: CloudBalanceWords(cloudStore.account),
+            refusal: cloudMacRefusal,
+            ad: CloudAdPriceWords(cloudStore.account)
+          )
             .padding(.horizontal, 14)
         }
 
@@ -1222,6 +1229,11 @@ struct WorkNewChatScreen: View {
       // No computer of the person's own serves this project: start on ADE Cloud.
       if selectedMachineKey == nil, workNewChatPrefersCloud(syncService: syncService) {
         selectMachine(workNewChatCloudOption())
+        // Opened from a lane of the focused cloud computer: that lane stays picked.
+        if focusedIsCloudComputer, let preferredLaneId, let key = syncService.focusedMachineKey {
+          let ids = [preferredLaneId, workRemoteLaneId(machineKey: key, laneId: preferredLaneId)]
+          if let id = ids.first(where: { id in remoteLanes.contains { $0.id == id } }) { selectedLaneId = id }
+        }
       }
       // A lane of another machine opens the page on that machine.
       if selectedMachineKey == nil,

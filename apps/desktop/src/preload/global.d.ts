@@ -1,4 +1,5 @@
 import type { CtoAccountCopyStatus, CtoAdoptAccountCopyArgs, CtoAdoptAccountCopyResult } from "../shared/ctoAccountCopy";
+import type { CtoHomeMachineRecord } from "../shared/ctoHomeMachine";
 import type { RendererMemorySnapshot } from "../shared/types/rendererMemory";
 import type { ClientUpdateGateState } from "../shared/clientUpdateGate";
 import type { ChatDeviceSourcesResult, ChatSetDeviceSourceArgs } from "../shared/types/deviceSources";
@@ -264,6 +265,7 @@ import type {
   OnboardingProjectDiscovery,
   AppResourceUsageSnapshot,
   LatestReleaseInfo,
+  AppNavigationFailure,
   AppNavigationRequest,
   AppMenuCommand,
   AppZoomCommand,
@@ -1214,6 +1216,7 @@ import type {
   SearchQueryResult,
   SearchRebuildResult,
   AdeUsagePriceOverrides,
+  FailedFrontSummary,
 } from "../shared/types";
 import type {
   ApiCredentialGetArgs,
@@ -1259,6 +1262,7 @@ import type { ProjectDataProblem, ProjectDataRestoreResult, ProjectDataStatus, P
 import type {
   ProjectMoveAttention,
   ProjectMoveCleanupArgs,
+  ProjectMoveOldCopyChanges,
   ProjectMovePreflight,
   ProjectMoveProgress,
   ProjectMoveRecord,
@@ -1390,6 +1394,8 @@ declare global {
         stopBackgroundServiceAndQuit?: (request: StopBackgroundServiceRequest) => Promise<StopBackgroundServiceResult>;
         getLatestRelease: () => Promise<LatestReleaseInfo | null>;
         getProject: () => Promise<ProjectInfo | null>;
+        /** Drops every per-copy read kept in the preload, on a sign-out or another account. */
+        dropAccountOwnedReads?: () => void;
         getWindowSession: () => Promise<{
           windowId: number | null;
           project: ProjectInfo | null;
@@ -1460,7 +1466,7 @@ declare global {
         /** A link's open waits on the account: show "Opening…" while `pending`. */
         onNavigationPending: (cb: (event: { id: string; pending: boolean }) => void) => () => void;
         /** A link could not open: why, to show as a notice. */
-        onNavigationFailed?: (cb: (copy: { title: string; message: string; detail: string; expected?: boolean }) => void) => () => void;
+        onNavigationFailed?: (cb: (copy: AppNavigationFailure) => void) => () => void;
         openExternal: (url: string) => Promise<void>;
         openSystemSettingsPane: (
           paneId: SystemSettingsPaneId,
@@ -1564,6 +1570,10 @@ declare global {
         resolveIcon: (rootPath: string) => Promise<ProjectIcon>;
         chooseIcon: (rootPath: string) => Promise<ProjectIcon | null>;
         removeIcon: (rootPath: string) => Promise<ProjectIcon>;
+        /** Display names: shared ones by repository scope, read through the scopes this computer proved; this computer's own by folder. */
+        readDisplayNames: (args: { scopes: string[]; roots: string[] }) => Promise<import("../shared/types/projectDisplayName").ProjectDisplayNames>;
+        /** Sets (or, empty, clears) a project's display name: the account's with a repository, else this computer's. Takes no pin. */
+        setDisplayName: (args: import("../shared/types/projectDisplayName").ProjectDisplayNameSetArgs) => Promise<import("../shared/types/projectDisplayName").ProjectDisplayNameSetResult>;
         getDroppedPath: (file: File) => string;
         openAdeFolder: () => Promise<void>;
         clearLocalData: (
@@ -1675,6 +1685,8 @@ declare global {
         status: (projectRoot: string) => Promise<ProjectMoveRecord | null>;
         attention: () => Promise<ProjectMoveAttention>;
         cleanup: (args: ProjectMoveCleanupArgs) => Promise<ProjectMoveRecord>;
+        /** Files in a kept original written after the move. Optional: an older preload lacks it. */
+        oldCopyChanges?: (moveId: string) => Promise<ProjectMoveOldCopyChanges>;
         reveal: (args: { moveId: string; which: "original" | "moved" }) => Promise<void>;
         chooseFolder: (defaultPath?: string) => Promise<string | null>;
         onProgress: (cb: (progress: ProjectMoveProgress) => void) => () => void;
@@ -1836,7 +1848,15 @@ declare global {
           id: string,
           projectId: string,
           adeCloud?: OpenProjectBinding | null,
+          /** `frontOnFailure`: the tab that stays in front, and the window's binding, if the open fails. */
+          options?: { frontOnFailure?: OpenProjectBinding | null },
         ) => Promise<OpenProjectBinding>;
+        /** Gives up the remote open still on its way: its late answer binds nothing. */
+        cancelOpen?: () => void;
+        /** The tab in front whose own open failed (the preload owns it); null when none. Desktop only. */
+        failedFront?: () => FailedFrontSummary | null;
+        /** Hears the failed front change; answers the unsubscribe. Desktop only. */
+        onFailedFrontChanged?: (cb: (front: FailedFrontSummary | null) => void) => () => void;
         callAction: (
           id: string,
           projectId: string,
@@ -5816,6 +5836,8 @@ declare global {
         /** The new home machine takes the CTO from its account copy (`ctoAccountCopyService.ts`). */
         adoptAccountCopy?: (args: CtoAdoptAccountCopyArgs, pin: OpenProjectBinding | null) => Promise<CtoAdoptAccountCopyResult>;
         getAccountCopyStatus?: (pin: OpenProjectBinding | null) => Promise<CtoAccountCopyStatus>;
+        getHomeMachine?: (args: { syncFirst?: boolean }, pin: OpenProjectBinding | null) => Promise<{ available: boolean; value: CtoHomeMachineRecord | null }>;
+        setHomeMachine?: (args: { record: CtoHomeMachineRecord }, pin: OpenProjectBinding | null) => Promise<{ synced: boolean }>;
         updateIdentity: (args: CtoUpdateIdentityArgs, pin: OpenProjectBinding) => Promise<CtoSnapshot>;
         getMemory: (pin: OpenProjectBinding) => Promise<CtoMemorySnapshot>;
         updateNotes: (args: CtoUpdateNotesArgs, pin: OpenProjectBinding) => Promise<CtoMemorySnapshot>;

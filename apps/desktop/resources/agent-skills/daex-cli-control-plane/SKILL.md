@@ -133,7 +133,7 @@ DAEX is a mesh. You can read, message, interrupt, or stop any chat, whoever
 started it, but act on a chat that is not yours only when the user asks.
 Stop a chat with `daex chat interrupt <session>`. A chat with no parent can be
 made your subagent with `daex chat set-parent <session> --parent
-$ADE_CHAT_SESSION_ID`.
+$DAEX_CHAT_SESSION_ID`.
 
 For persistent Work chats, a subagent turn reports back with its child turn id
 and latest assistant summary whenever the parent still owns the child's
@@ -145,7 +145,7 @@ dispatches again. The persisted parent link and
 turn metadata survive brain restarts; a missing parent is noted once in the
 child and stops the report channel. A delivery failure against a parent that
 still exists retries and then becomes one visible warning in the child. Every
-child receives `ADE_PARENT_CHAT_SESSION_ID` and direct-report guidance while
+child receives `DAEX_PARENT_CHAT_SESSION_ID` and direct-report guidance while
 that parent is reachable.
 
 A `--mode cli` child reports after every turn it finishes, like a chat child
@@ -163,7 +163,7 @@ it until the running turn ends.
 Every `daex chat` command takes a chat id or a CLI-session id. A chat is DAEX's own
 agent runtime; a CLI session is a provider's CLI (Claude Code, Codex, Cursor,
 ...) running in a DAEX terminal, which DAEX drives by typing into it. You can
-be either: `$ADE_CHAT_SESSION_ID` names yours.
+be either: `$DAEX_CHAT_SESSION_ID` names yours.
 
 The same for both: send, steer, interrupt, restart, `update` (pin, title,
 model, effort, permissions), `generate-names`, delete and Reopen from Recently
@@ -201,7 +201,7 @@ What differs for a CLI session:
 
 **Which lane a child goes in.** A DAEX child chat is a subagent that can run
 another provider, so it works where a native subagent would: in your lane,
-under your chat. Leaving `--lane` out picks your lane when `ADE_LANE_ID` is
+under your chat. Leaving `--lane` out picks your lane when `DAEX_LANE_ID` is
 set (it is in a DAEX chat or lane shell); elsewhere pass `--lane <your lane>`.
 Create a new lane for it (`--auto-create-lane`, `daex lanes create`) only when the user
 asks. Agents in one lane share its Apple device: let one agent drive it and
@@ -252,14 +252,14 @@ user asks.
   never an argument. A long first prompt for a new chat is `--prompt-file -`:
 
   ```bash
-  daex chat message "$ADE_PARENT_CHAT_SESSION_ID" --text-file - <<'REPORT_END'
+  daex chat message "$DAEX_PARENT_CHAT_SESSION_ID" --text-file - <<'REPORT_END'
   ...the report...
   REPORT_END
   ```
 
   On Windows, never pass multi-line text to `ade.cmd` (cmd.exe cuts it at the
   first line break). In PowerShell, write the text to a file and pass
-  `--text-file $f`, or call `& $env:ADE_CLI_PATH`. In Git Bash, call `daex`
+  `--text-file $f`, or call `& $env:DAEX_CLI_PATH`. In Git Bash, call `daex`
   with a here-doc.
 - **A chat waiting on a question or approval** refuses messages (error
   -32011). When your subagent asks a question, DAEX forwards it to you with the
@@ -325,7 +325,7 @@ the old work is yours to fix:
 ```bash
 daex chat generate-names                      # title, lane name, and status line
 daex chat generate-names --title --status     # subset of fields
-daex chat update --title "Better chat title"  # defaults to $ADE_CHAT_SESSION_ID
+daex chat update --title "Better chat title"  # defaults to $DAEX_CHAT_SESSION_ID
 daex lanes rename <lane> --name "Better name"
 ```
 
@@ -513,11 +513,11 @@ daex files push --machine "Windows PC" ./fixture.bin test/   # one file into you
 
 If `command -v ade` fails (PowerShell: `Get-Command ade`):
 
-1. Try `${ADE_CLI_PATH:-}` if set (PowerShell: `& $env:ADE_CLI_PATH ...`).
+1. Try `${DAEX_CLI_PATH:-}` if set (PowerShell: `& $env:DAEX_CLI_PATH ...`).
    On Windows it is an `.exe` (DAEX's CLI launcher, or the standalone
    `ade.exe`), so multi-line arguments arrive whole. An older DAEX may still
    set it to `ade.cmd`; from Git Bash prefer step 2 then.
-2. Try `${ADE_CLI_BIN_DIR:-}/ade` if set (PowerShell: `& "$env:ADE_CLI_BIN_DIR\ade.cmd" ...`).
+2. Try `${DAEX_CLI_BIN_DIR:-}/ade` if set (PowerShell: `& "$env:DAEX_CLI_BIN_DIR\ade.cmd" ...`).
    On Windows that folder holds `ade.cmd` for PowerShell and cmd.exe and an
    `daex` script for Git Bash.
 3. In a DAEX source checkout, after confirming it exists, use `node apps/ade-cli/dist/cli.cjs ...`.

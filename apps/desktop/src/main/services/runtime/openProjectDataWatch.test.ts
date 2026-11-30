@@ -39,7 +39,7 @@ describe("createOpenProjectDataWatch", () => {
     const watch = createOpenProjectDataWatch({ openRoots: () => open, onChange });
 
     await vi.advanceTimersByTimeAsync(5_000 * 2);
-    expect(stat).toHaveBeenCalledWith(path.join("/projects/a", ".ade", "ade.db"), { bigint: true });
+    expect(stat).toHaveBeenCalledWith(path.join("/projects/a", ".daex", "ade.db"), { bigint: true });
     expect(onChange).not.toHaveBeenCalled();
     expect(watch.problem("/projects/a")).toBeNull();
 

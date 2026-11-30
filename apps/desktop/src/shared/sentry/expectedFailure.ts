@@ -17,7 +17,7 @@ import {
   parseCodedErrorMessage,
   PROJECT_FOLDER_TOO_SLOW_CODE,
 } from "../codedError";
-import { CLOUD_COMPUTER_MOVING_CODE } from "../../../../account-directory/src/cloud/contract";
+import { CLOUD_COMPUTER_MOVING_CODE, CLOUD_COMPUTER_SLEEPING_CODE } from "../../../../account-directory/src/cloud/contract";
 import { PRODUCT_NAME_PATTERN } from "../brandNames";
 import { expectedErrorKind } from "../expectedError";
 import { REMOTE_SERVICE_PATTERN } from "../runtimeErrors";
@@ -50,7 +50,8 @@ export const EXPECTED_OUTCOME_PATTERNS: readonly RegExp[] = [
   // Mac-only surfaces asked for before the runtime that owns them connected.
   /^(Mac Desktop is not available on this machine|iOS Simulator service is not available)\.$/,
   // A paired machine that is asleep, offline or stopped.
-  new RegExp(`Can't reach .+ it may be asleep or ${PRODUCT_NAME_PATTERN} may be stopped there`),
+  // "Can't reach X. It may be asleep, or …"; older builds wrote "Can't reach X — it may be asleep or …".
+  new RegExp(`Can't reach .+ [Ii]t may be asleep,? or ${PRODUCT_NAME_PATTERN} may be stopped there`),
   new RegExp(`${REMOTE_SERVICE_PATTERN} connection failed recently`),
   new RegExp(`${REMOTE_SERVICE_PATTERN} timed out waiting for method`),
   /Account Activity is reconnecting/,
@@ -361,6 +362,8 @@ const EXPECTED_OUTCOME_CODES: ReadonlySet<string> = new Set([
   "turn_in_flight",
   // An ADE Cloud computer a move holds refusing a chat send; the sender queues it on the account.
   CLOUD_COMPUTER_MOVING_CODE,
+  // An ADE Cloud computer about to sleep refusing new work; the sender queues it or wakes the computer.
+  CLOUD_COMPUTER_SLEEPING_CODE,
   // A clone or create into a folder that already exists; the renderer offers
   // to open it or pick another folder (projectCopies.ts).
   "target_exists",

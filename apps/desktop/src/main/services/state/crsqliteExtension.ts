@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { resolveDefaultAdeHome } from "../../../shared/adeDirNames";
 
 function extensionFileName(): string {
   if (process.platform === "darwin") {
@@ -53,7 +54,7 @@ export function resolveCrsqliteExtensionPath(): string | null {
     const moduleRepoRoot = findRepoRoot(moduleDir);
     if (moduleRepoRoot) repoRootSet.add(moduleRepoRoot);
   }
-  const adeHome = process.env.ADE_HOME ?? path.join(os.homedir(), ".ade");
+  const adeHome = process.env.ADE_HOME ?? resolveDefaultAdeHome(null);
   const candidates = [
     process.resourcesPath ? path.join(process.resourcesPath, `${packagedAsarName()}.unpacked`, relativePath) : null,
     process.resourcesPath ? path.join(process.resourcesPath, "app.asar.unpacked", relativePath) : null,

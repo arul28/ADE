@@ -7309,6 +7309,235 @@ describe("preload remote project binding", () => {
   });
 });
 
+// Which tab is in front after binding changes interleave: where the window's
+// unpinned calls go, the failed front the renderer is told about, and what main
+// holds. A wrong answer sends a tab's calls to another machine's copy.
+describe("preload window binding interleavings", () => {
+  beforeEach(() => {
+    vi.resetModules();
+    delete (globalThis as any).__adeBridge;
+  });
+
+  afterEach(() => {
+    vi.resetModules();
+    vi.doUnmock("electron");
+    delete (globalThis as any).__adeBridge;
+  });
+
+  const local = (rootPath: string) => ({ kind: "local", key: `local:${rootPath}`, rootPath, displayName: rootPath });
+  const remote = (projectId: string) => ({
+    kind: "remote",
+    key: `remote:mac:${projectId}`,
+    targetId: "mac",
+    runtimeName: "Mac",
+    projectId,
+    rootPath: `/remote/${projectId}`,
+    displayName: projectId,
+  });
+  type Step =
+    | ["open", string, "warm" | "cold"]
+    | ["switch", string]
+    | ["close"]
+    | ["read"]
+    | ["write"]
+    | ["cancel"]
+    // Main binds this open now; its answer is still on its way to the window.
+    | ["mainBinds", string]
+    | ["answer", string, "ok" | "fail"];
+
+  // `calls`: where each read and write made during the steps went, in order; a refused write goes nowhere.
+  it.each<{ name: string; steps: Step[]; front: string | null; failed: string | null; main: string | null; calls?: string[] }>([
+    {
+      name: "a warm tab whose open fails stays in front, failed",
+      steps: [["open", "b", "warm"], ["answer", "open:b", "fail"]],
+      front: "b", failed: "remote:mac:b", main: "local:/a",
+    },
+    {
+      // Main still holds the first tab when x fails: a stale failure that took
+      // main's binding would send the read in between there instead of to y.
+      name: "a superseded open that fails while the newer one is on its way: reads wait for the newer one",
+      steps: [["open", "x", "cold"], ["open", "y", "cold"], ["answer", "open:x", "fail"], ["read"], ["answer", "open:y", "ok"]],
+      front: "y", failed: null, main: "remote:mac:y", calls: ["y"],
+    },
+    {
+      // A press during a cold open to a stalled machine supersedes it: once
+      // the newer open lands, the window's writes go through at once instead
+      // of being refused until the stalled open gives up.
+      name: "a press during a cold remote open supersedes it",
+      steps: [["open", "x", "cold"], ["open", "y", "cold"], ["answer", "open:y", "ok"], ["write"], ["answer", "open:x", "fail"]],
+      front: "y", failed: null, main: "remote:mac:y", calls: ["y"],
+    },
+    {
+      // Main bound x just before y's request reached it, then y failed: main
+      // keeps x, which the window abandoned, so the window takes main back to
+      // the tab it shows.
+      name: "an abandoned open main bound before a newer open that fails: the window takes main back",
+      steps: [["open", "x", "cold"], ["open", "y", "cold"], ["mainBinds", "x"], ["answer", "open:x", "ok"], ["answer", "open:y", "fail"], ["answer", "switch:/a", "ok"]],
+      front: "/a", failed: null, main: "local:/a",
+    },
+    {
+      // The take-back from x waits for y; x pressed again lands before y
+      // settles, so main holding x is what the window wants: no second open.
+      name: "an abandoned open pressed again before the newer open settles: no extra open",
+      steps: [["open", "x", "cold"], ["open", "y", "cold"], ["mainBinds", "x"], ["answer", "open:x", "ok"], ["open", "x", "cold"], ["answer", "open:x", "ok"], ["answer", "open:y", "fail"]],
+      front: "x", failed: null, main: "remote:mac:x",
+    },
+    {
+      // The take-back reopens the remote tab in front (a); a press of y during
+      // that reopen supersedes it instead of waiting behind it.
+      name: "a press during a take-back's reopen of a remote front is not held behind it",
+      steps: [["open", "a", "cold"], ["answer", "open:a", "ok"], ["open", "x", "cold"], ["cancel"], ["answer", "open:x", "ok"], ["open", "y", "cold"], ["answer", "open:y", "ok"], ["answer", "open:a", "ok"]],
+      front: "y", failed: null, main: "remote:mac:y",
+    },
+    {
+      // Main keeps x after y fails; the take-back reopens a, whose machine is
+      // down too: a stays the window's binding, as the failed front.
+      name: "a take-back's reopen of a remote front that fails leaves that tab as the failed front",
+      steps: [["open", "a", "cold"], ["answer", "open:a", "ok"], ["open", "x", "cold"], ["open", "y", "cold"], ["mainBinds", "x"], ["answer", "open:x", "ok"], ["answer", "open:y", "fail"], ["answer", "open:a", "fail"]],
+      front: "a", failed: "remote:mac:a", main: "remote:mac:x",
+    },
+    {
+      name: "a cancelled open that main binds later: the window takes main back",
+      steps: [["open", "x", "cold"], ["cancel"], ["answer", "open:x", "ok"], ["answer", "switch:/a", "ok"]],
+      front: "/a", failed: null, main: "local:/a",
+    },
+    {
+      name: "a late success of a superseded open leaves the newer open in front",
+      steps: [["open", "x", "cold"], ["open", "y", "cold"], ["answer", "open:y", "ok"], ["answer", "open:x", "ok"]],
+      front: "y", failed: null, main: "remote:mac:y",
+    },
+    {
+      name: "two folder switches that fail in order leave what main holds",
+      steps: [["switch", "/p1"], ["switch", "/p2"], ["answer", "switch:/p1", "fail"], ["answer", "switch:/p2", "fail"]],
+      front: "/a", failed: null, main: "local:/a",
+    },
+    {
+      name: "a folder press during a hanging open that main binds later: the window takes main back",
+      steps: [["open", "r", "cold"], ["switch", "/f"], ["answer", "switch:/f", "ok"], ["answer", "open:r", "ok"], ["answer", "switch:/f", "ok"]],
+      front: "/f", failed: null, main: "local:/f",
+    },
+    {
+      name: "a folder press during a hanging open that fails later",
+      steps: [["open", "r", "cold"], ["switch", "/f"], ["answer", "switch:/f", "ok"], ["answer", "open:r", "fail"]],
+      front: "/f", failed: null, main: "local:/f",
+    },
+    {
+      name: "a close during a hanging open that main binds later: the window closes main again",
+      steps: [["open", "r", "cold"], ["close"], ["answer", "open:r", "ok"]],
+      front: null, failed: null, main: null,
+    },
+    {
+      name: "warm B, then cold D that fails: B opens again and lands",
+      steps: [["open", "b", "warm"], ["open", "d", "cold"], ["answer", "open:d", "fail"], ["answer", "open:b", "ok"], ["answer", "open:b", "ok"]],
+      front: "b", failed: null, main: "remote:mac:b",
+    },
+    {
+      name: "warm B, then cold D that fails: B opens again and fails, so B is the failed front",
+      steps: [["open", "b", "warm"], ["open", "d", "cold"], ["answer", "open:d", "fail"], ["answer", "open:b", "fail"], ["answer", "open:b", "fail"]],
+      front: "b", failed: "remote:mac:b", main: "local:/a",
+    },
+    {
+      name: "a cold open over a failed front that fails keeps the failed front",
+      steps: [["open", "b", "warm"], ["answer", "open:b", "fail"], ["open", "d", "cold"], ["answer", "open:d", "fail"]],
+      front: "b", failed: "remote:mac:b", main: "local:/a",
+    },
+  ])("$name", async ({ steps, front, failed, main: mainKey, calls = [] }) => {
+    // Main: binds the window to one copy, the last bind winning; of remote
+    // opens only the newest binds. Each switch and open waits for the test.
+    const main: { binding: Record<string, unknown> | null; newestOpen: number } = { binding: local("/a"), newestOpen: 0 };
+    const waiting = new Map<string, Array<{ ok: () => void; fail: (error: Error) => void }>>();
+    const answerFor = (key: string) => new Promise<void>((ok, fail) => {
+      waiting.set(key, [...(waiting.get(key) ?? []), { ok, fail }]);
+    });
+    const routes: Array<string | null> = [];
+    const invoke = vi.fn(async (channel: string, payload?: any) => {
+      if (channel === IPC.appGetWindowSession) return { windowId: 1, project: null, binding: main.binding };
+      if (channel === IPC.projectSwitchToPath) {
+        await answerFor(`switch:${payload.rootPath}`);
+        main.binding = local(payload.rootPath);
+        return { rootPath: payload.rootPath, displayName: payload.rootPath, baseRef: "main" };
+      }
+      if (channel === IPC.remoteRuntimeOpenProject) {
+        const seq = ++main.newestOpen;
+        await answerFor(`open:${payload.projectId}`);
+        if (seq === main.newestOpen) main.binding = remote(payload.projectId);
+        return remote(payload.projectId);
+      }
+      if (channel === IPC.projectCloseCurrent) {
+        main.binding = null;
+        return undefined;
+      }
+      if (channel === IPC.localRuntimeCallAction) {
+        routes.push(payload.rootPath);
+        return { result: { released: true } };
+      }
+      if (channel === IPC.remoteRuntimeCallAction) {
+        routes.push(payload.projectId);
+        return { result: { released: true } };
+      }
+      // No binding: the call goes to main's own handler.
+      if (channel === IPC.iosSimulatorShutdown) {
+        routes.push("main");
+        return { released: true };
+      }
+      throw new Error(`unexpected IPC: ${channel}`);
+    });
+    // Lets the preload finish what the answers started (a reopen it runs on its own).
+    const settle = async () => {
+      for (let turn = 0; turn < 20; turn += 1) await new Promise<void>((resolve) => setImmediate(resolve));
+    };
+    vi.doMock("electron", () => ({
+      contextBridge: { exposeInMainWorld: (_name: string, value: unknown) => { (globalThis as any).__adeBridge = value; } },
+      ipcRenderer: { invoke, on: vi.fn(), removeListener: vi.fn() },
+      webFrame: { getZoomLevel: vi.fn(() => 0), setZoomLevel: vi.fn(), getZoomFactor: vi.fn(() => 1) },
+    }));
+    await import("./preload");
+    const bridge = (globalThis as any).__adeBridge;
+    await bridge.app.getWindowSession();
+
+    const presses: Promise<unknown>[] = [];
+    for (const step of steps) {
+      if (step[0] === "open") {
+        const [, projectId, kind] = step;
+        const options = kind === "warm" ? { frontOnFailure: remote(projectId) } : undefined;
+        presses.push(bridge.remoteRuntime.openProject("mac", projectId, null, options).catch(() => undefined));
+      } else if (step[0] === "switch") {
+        presses.push(bridge.project.switchToPath(step[1]).catch(() => undefined));
+      } else if (step[0] === "close") {
+        presses.push(bridge.project.closeCurrent().catch(() => undefined));
+      } else if (step[0] === "read") {
+        // An unpinned read made now: it goes where the window's front is.
+        presses.push(bridge.lanes.list().catch(() => undefined));
+      } else if (step[0] === "cancel") {
+        bridge.remoteRuntime.cancelOpen();
+      } else if (step[0] === "mainBinds") {
+        main.binding = remote(step[1]);
+      } else if (step[0] === "write") {
+        // An unpinned write made now: refused while a switch is on its way.
+        await bridge.iosSimulator.shutdown({ laneId: "probe" }).catch(() => undefined);
+      } else {
+        const [, key, outcome] = step;
+        // The request reaches main only after the changes queued before it.
+        await vi.waitFor(() => expect(waiting.get(key)?.length ?? 0).toBeGreaterThan(0));
+        const [first, ...rest] = waiting.get(key)!;
+        waiting.set(key, rest);
+        if (outcome === "ok") first!.ok();
+        else first!.fail(new Error(`${key} failed`));
+        await settle();
+      }
+    }
+    await Promise.all(presses);
+    await settle();
+    const unanswered = [...waiting.entries()].filter(([, list]) => list.length > 0).map(([key]) => key);
+    expect(unanswered, "every request main got was answered").toEqual([]);
+    expect((main.binding as { key?: string } | null)?.key ?? null).toBe(mainKey);
+
+    expect(bridge.remoteRuntime.failedFront()?.bindingKey ?? null).toBe(failed);
+    await bridge.iosSimulator.shutdown({ laneId: "probe" });
+    expect(routes).toEqual([...calls, front ?? "main"]);
+  });
+});
+
 describe("per-chat runtime routing", () => {
   beforeEach(() => {
     vi.resetModules();
@@ -8356,53 +8585,114 @@ describe("per-chat runtime routing", () => {
     );
   });
 
-  it("delivers a pinned machine's file changes plus this computer's loose folders, and nothing else", async () => {
+  // One shared pinned pump per copy (`pinnedRuntimeEvents.ts`) feeds every domain below.
+  it.each([
+    {
+      domain: "file changes",
+      subscribe: (bridge: any, cb: (event: unknown) => void, pin?: unknown) => bridge.files.onChange(cb, pin),
+      wrappedType: "file_change",
+      ipcChannel: IPC.filesChange,
+      pinnedEvent: { workspaceId: "lane-on-a", type: "modified", path: "src/app.ts" },
+      // A lane id on local IPC is this computer's lane, not the pinned machine's.
+      boundIpcEvent: { workspaceId: "lane-on-a", type: "modified", path: "src/other.ts" },
+      boundRuntimeEvent: { workspaceId: "lane-on-b", type: "modified", path: "src/b.ts" },
+      // This process watches loose folders whatever the pin says, so their changes arrive on local IPC.
+      pinnedIpcEvent: { workspaceId: "external-local:abc123", type: "modified", path: "notes.md" } as unknown,
+    },
+    {
+      domain: "PR events",
+      subscribe: (bridge: any, cb: (event: unknown) => void, pin?: unknown) => bridge.prs.onEvent(cb, pin),
+      wrappedType: "pr_event",
+      ipcChannel: IPC.prsEvent,
+      pinnedEvent: { type: "pr-reconcile", state: "idle" },
+      boundIpcEvent: { type: "pr-notification", laneId: "lane-b", prId: "pr-b" },
+      boundRuntimeEvent: { type: "prs-updated", polledAt: "2026-07-28T12:00:02.000Z", prs: [] },
+      pinnedIpcEvent: null as unknown,
+    },
+  ])("delivers a pinned machine's $domain to a pinned listener and the bound machine's to an unpinned one", async ({
+    subscribe,
+    wrappedType,
+    ipcChannel,
+    pinnedEvent,
+    boundIpcEvent,
+    boundRuntimeEvent,
+    pinnedIpcEvent,
+  }) => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-07-28T12:00:00.500Z"));
     try {
       const { bridge, invoke, on } = await mountBridge(machineB);
       await bridge.app.getWindowSession();
-      const pinnedLaneEdit = { workspaceId: "lane-on-a", type: "modified", path: "src/app.ts" };
+      let pinnedPolls = 0;
       invoke.mockImplementation(async (channel: string, arg?: unknown) => {
         if (channel === IPC.localRuntimeStreamEvents) {
+          pinnedPolls += 1;
           return {
-            events: [{
-              id: 11,
-              timestamp: "2026-07-28T12:00:01.000Z",
-              category: "file",
-              payload: { type: "file_change", event: pinnedLaneEdit },
-            }],
+            events: pinnedPolls === 1
+              ? [{
+                  id: 11,
+                  timestamp: "2026-07-28T12:00:01.000Z",
+                  category: "runtime",
+                  payload: { type: wrappedType, event: pinnedEvent },
+                }]
+              : [],
             nextCursor: 11,
             hasMore: false,
             eventEpoch: "machine-a-epoch",
           };
         }
+        if (channel === IPC.remoteRuntimeStreamEvents) {
+          return { events: [], nextCursor: 0, hasMore: false };
+        }
+        if (channel === IPC.remoteRuntimeGetConnectionSnapshot) {
+          return { connections: [], connectedCount: 0, updatedAt: 1 };
+        }
         throw new Error(`unexpected IPC: ${channel} ${JSON.stringify(arg)}`);
       });
 
-      const onChange = vi.fn();
-      const remove = bridge.files.onChange(onChange, machineA);
+      const pinned = vi.fn();
+      const unpinned = vi.fn();
+      const boundCopyPinned = vi.fn();
+      const removePinned = subscribe(bridge, pinned, machineA);
+      const removeUnpinned = subscribe(bridge, unpinned);
+      // A pin naming the tab's own copy takes the unpinned path.
+      const removeBoundCopyPinned = subscribe(bridge, boundCopyPinned, machineB);
       await vi.advanceTimersByTimeAsync(0);
 
-      const localFilesListeners = on.mock.calls
-        .filter(([channel]) => channel === IPC.filesChange)
+      const ipcListeners = on.mock.calls
+        .filter(([channel]) => channel === ipcChannel)
         .map(([, listener]) => listener);
-      expect(localFilesListeners.length).toBeGreaterThan(0);
-      // This process watches loose folders whatever the pin says, so their
-      // changes arrive on local IPC; a lane id on local IPC is this computer's
-      // lane, not the pinned machine's, and must not leak into the pane.
-      const looseFolderEdit = { workspaceId: "external-local:abc123", type: "modified", path: "notes.md" };
-      const localLaneEdit = { workspaceId: "lane-on-a", type: "modified", path: "src/other.ts" };
-      for (const listener of localFilesListeners) {
-        listener({}, looseFolderEdit);
-        listener({}, localLaneEdit);
+      const runtimeListener = on.mock.calls.find(([channel]) => channel === IPC.runtimeEvent)?.[1];
+      expect(ipcListeners.length).toBeGreaterThan(0);
+      expect(runtimeListener).toBeTypeOf("function");
+      for (const listener of ipcListeners) {
+        if (pinnedIpcEvent) listener({}, pinnedIpcEvent);
+        listener({}, boundIpcEvent);
+      }
+      runtimeListener({}, {
+        bindingKey: machineB.key,
+        event: {
+          id: 21,
+          timestamp: "2026-07-28T12:00:02.000Z",
+          category: "runtime",
+          payload: { type: wrappedType, event: boundRuntimeEvent },
+        },
+      });
+
+      expect(pinned.mock.calls).toEqual(pinnedIpcEvent ? [[pinnedEvent], [pinnedIpcEvent]] : [[pinnedEvent]]);
+      for (const listener of [unpinned, boundCopyPinned]) {
+        expect(listener).toHaveBeenCalledWith(boundIpcEvent);
+        expect(listener).toHaveBeenCalledWith(boundRuntimeEvent);
+        expect(listener).not.toHaveBeenCalledWith(pinnedEvent);
       }
 
-      expect(onChange).toHaveBeenCalledWith(pinnedLaneEdit);
-      expect(onChange).toHaveBeenCalledWith(looseFolderEdit);
-      expect(onChange).not.toHaveBeenCalledWith(localLaneEdit);
-
-      remove();
+      // The pinned pump stops with its last listener: no more polls of that machine.
+      removePinned();
+      const pollsAtRemove = pinnedPolls;
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(pinnedPolls).toBe(pollsAtRemove);
+      removeUnpinned();
+      removeBoundCopyPinned();
     } finally {
       vi.useRealTimers();
     }

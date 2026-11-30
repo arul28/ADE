@@ -37,7 +37,8 @@ import { cloneTargetFor, projectMenuSections } from "../projects/projectMenuEntr
 import { ProjectCopiesMenu } from "../projects/ProjectCopiesMenu";
 import { RemoveProjectDialog, type RemoveProjectResult } from "../projects/RemoveProjectDialog";
 import { REQUEST_REMOVE_PROJECT_EVENT, notifyProjectCopiesChanged, type RemoveProjectRequest } from "../projects/removeProjectRequest";
-import { repoCopyMayRemain } from "../projects/projectCopies";
+import { remainingCopyOrigins, repoCopyMayRemain, repoKeyForUrl } from "../projects/projectCopies";
+import { basenameCrossPlatform } from "../../../shared/pathDisplay";
 import { subscribeCopyJobReady } from "../projects/projectCopyJobs";
 import { useProjectCopiesMenu } from "../projects/useProjectCopiesMenu";
 import { ProjectIconDialog, type ProjectIconDialogTarget } from "../projects/ProjectIconDialog";
@@ -54,14 +55,16 @@ import {
   projectRecordScope,
 } from "../../../shared/projectRecord";
 
-import { takeLegacyNoMachineTabs, useAppStore } from "../../state/appStore";
+import { isSupersededRemoteOpenError, takeLegacyNoMachineTabs, useAppStore } from "../../state/appStore";
+import { useEscapeCancelsRemoteOpen, useRemoteOpenStillConnecting } from "./useRemoteOpenWait";
 import {
   adeCloudProjectForTabId,
   healedAdeCloudBinding,
+  useOneAdeCloudTabPerRepository,
   useAdeCloudTabFollowsCopy,
   useAdeCloudTabsTakeTheirOrigin,
 } from "../../state/adeCloudTabs";
-import { normalizeGitRemoteIdentity } from "../../../shared/crossMachineHandoff";
+import { isHostedRepositoryOrigin, normalizeGitRemoteIdentity } from "../../../shared/crossMachineHandoff";
 import { useActiveRepositoryReader, useTabCopyPin } from "../../state/repositoryScope";
 import { WorkToolPickerBackdrop } from "../terminals/WorkToolPickerBackdrop";
 import { useGithubProjectRemote } from "../../lib/useGithubProjectRemote";
@@ -154,7 +157,7 @@ import {
 } from "../../lib/workSidebarBrowserResize";
 import { settingsRouteFor } from "../settings/settingsManifest";
 import { AccountAvatar } from "../account/AccountAvatar";
-import { useAccountStatus } from "../../lib/account";
+import { useAccountStatus, useAccountUserId } from "../../lib/account";
 import { fixedFrameOf, fixedRect, fixedViewport } from "../../lib/webZoom";
 import { isAdeAvailable } from "../../lib/adeAvailability";
 import { useProjectTabStripOverflow } from "./useProjectTabStripOverflow";
@@ -186,7 +189,7 @@ function adeCloudProjectForCopy(tabId: string, displayName: string, copy: Remote
   const named = fromTab.accountProjectId.startsWith("ap_") || fromTab.accountProjectId.startsWith("repo:");
   const gitOriginUrl = fromTab.gitOriginUrl ?? copy.gitOriginUrl?.trim() ?? null;
   const origin = normalizeGitRemoteIdentity(gitOriginUrl);
-  if (!gitOriginUrl || !origin) return null;
+  if (!gitOriginUrl || !isHostedRepositoryOrigin(origin)) return null;
   return {
     ...fromTab,
     accountProjectId: named ? fromTab.accountProjectId : `repo:${origin}`,
@@ -997,6 +1000,15 @@ export function TopBar({
     setConnectionsOpen(true);
   }, []);
   const isProjectBusy = projectTransition != null || relocatingPath != null;
+  // A first open of another machine's tab waits on that machine, which may
+  // be stalled: a press on any tab or Home replaces it at once (the preload
+  // drops its late answer). Closing, dragging and moving tabs still wait.
+  const remoteOpenPending = projectTransition?.remoteOpen != null;
+  const pressReplacesOpen = remoteOpenPending && relocatingPath == null;
+  const isPressBlocked = isProjectBusy && !pressReplacesOpen;
+  const cancelRemoteOpen = useAppStore((s) => s.cancelRemoteOpen);
+  const remoteOpenStillConnecting = useRemoteOpenStillConnecting();
+  useEscapeCancelsRemoteOpen();
   const remoteBinding =
     projectBinding?.kind === "remote" ? projectBinding : null;
   const chromePanelOccludesNativeBrowser = !webMode && connectionsOpen;
@@ -1444,16 +1456,46 @@ export function TopBar({
       if (state === "connected") void window.ade.remoteRuntime.listProjects(targetId).catch(() => {});
     }
   }, []);
-  const recordNames = useProjectRecords(recordScopes, refreshRecordIcon);
+  // This computer's own names: a folder with no repository keeps its name
+  // here, and so does one whose name the account couldn't take.
+  const localNameRoots = useMemo(
+    () => tabGroups.flatMap((group) => group.machines.filter((machine) => machine.isLocal).map((machine) => machine.rootPath)),
+    [tabGroups],
+  );
+  const recordNames = useProjectRecords(recordScopes, refreshRecordIcon, localNameRoots);
   const recordNameFor = useCallback(
     (group: ProjectTabGroup): string | null => {
+      // The account's name wins; a cleared one is final (the folder's name);
+      // this computer's own shows only while the account holds no value.
       const scope = projectRecordScope(group.origin ?? null);
-      return scope ? recordNames.get(scope) ?? null : null;
+      const shared = scope ? recordNames.byScope.get(scope) : undefined;
+      if (shared) return shared;
+      if (scope && recordNames.cleared.has(scope)) {
+        const machine = group.machines.find((entry) => entry.isLocal) ?? group.machines[0];
+        return machine?.rootPath ? basenameCrossPlatform(machine.rootPath) || null : null;
+      }
+      const local = group.machines.find((machine) => machine.isLocal && recordNames.byRoot.has(machine.rootPath));
+      return local ? recordNames.byRoot.get(local.rootPath) ?? null : null;
     },
     [recordNames],
   );
   const recordNameForRef = useRef(recordNameFor);
   recordNameForRef.current = recordNameFor;
+
+  // The window title names the project in front by the name its tab shows
+  // (the main process titles it by the folder when the project opens).
+  const frontTabName = useMemo(() => {
+    if (!activeTabBindingKey || showWelcome === true) return null;
+    const group = tabGroups.find((entry) => entry.machines.some((machine) => machine.bindingKey === activeTabBindingKey));
+    if (!group) return null;
+    return recordNameFor(group) ?? group.machines.find((machine) => machine.bindingKey === activeTabBindingKey)?.displayName ?? null;
+  }, [activeTabBindingKey, recordNameFor, showWelcome, tabGroups]);
+  // Home and a window with no project are titled by the app alone. The main
+  // process leaves a title it didn't set alone (`setWindowTitle`), so a late
+  // project event can't put the folder's name back over this one.
+  useEffect(() => {
+    document.title = frontTabName ? `${frontTabName} - ${BRAND.NAME}` : BRAND.NAME;
+  }, [activeTabBindingKey, frontTabName]);
 
   useEffect(() => {
     remoteSnapshotRef.current = remoteSnapshot;
@@ -1502,11 +1544,20 @@ export function TopBar({
    * opens its copy when the computer is back. False when the tab stays: a
    * connected computer that refused the open keeps the error banner, a folder
    * with no repository has no ADE Cloud tab, and a later choice (another
-   * open, or Home) owns the front. `frontBefore` is `frontOfWindow()` taken
+   * open, or Home) owns the front. Signed out, or for an origin that is a
+   * folder rather than a hosted repository, a warm tab keeps its cached view
+   * and the "Can't reach" banner (the preload's failed front) instead.
+   * `frontBefore` is `frontOfWindow()` taken
    * just before the open started. An open refused because the computer is
    * asleep falls back even while its link still reads connected (a sleeping
    * computer's relay can look open).
    */
+  // ADE Cloud is the account's machine: signed out there is no ADE Cloud tab
+  // to move to. The shared status is kept current by the account surfaces;
+  // this reads nothing itself.
+  const accountUserId = useAccountUserId();
+  const signedInRef = useRef(accountUserId != null);
+  signedInRef.current = accountUserId != null;
   const moveFailedOpenToAdeCloud = useCallback((
     binding: RemoteOpenProjectBinding,
     adeCloud: AdeCloudBindingProject | null,
@@ -1519,7 +1570,7 @@ export function TopBar({
     const store = useAppStore.getState();
     const front = frontOfWindow();
     const chosenSince = front.bindingKey !== frontBefore.bindingKey || front.newTab !== frontBefore.newTab;
-    if (connected || !adeCloud || store.projectTransition || chosenSince) return false;
+    if (connected || !adeCloud || !signedInRef.current || store.projectTransition || chosenSince) return false;
     const nextRemoteTabs = openRemoteProjectTabsRef.current.filter((entry) => entry.key !== binding.key);
     openRemoteProjectTabsRef.current = nextRemoteTabs;
     setOpenRemoteProjectTabs(nextRemoteTabs);
@@ -1827,10 +1878,10 @@ export function TopBar({
   );
 
   const handleOpenNew = useCallback(() => {
-    if (isProjectBusy) return;
+    if (isPressBlocked) return;
     openNewTab();
     if (machineRouteActive || accountRouteActive || hubRouteActive) onNavigate?.("/work");
-  }, [accountRouteActive, hubRouteActive, isProjectBusy, onNavigate, openNewTab, machineRouteActive]);
+  }, [accountRouteActive, hubRouteActive, isPressBlocked, onNavigate, openNewTab, machineRouteActive]);
   // The batch launcher's model picker needs a way out of its empty Harnesses
   // tab. It routes through the same `onNavigate` the shell supplies, so a top
   // bar rendered without a router (tests) simply has no CTA.
@@ -1874,10 +1925,12 @@ export function TopBar({
   // in-flight transition.
   const handleSwitchProject = useCallback(
     (rootPath: string, opts?: { skipWorktreeGate?: boolean }): Promise<void> => {
-      if (isProjectBusy) return Promise.resolve();
+      if (isPressBlocked) return Promise.resolve();
       leaveMachineRoute();
       if (!remoteBinding && project?.rootPath === rootPath) {
         cancelNewTab();
+        // The tab under a first remote open's cover: it comes back.
+        if (remoteOpenPending) cancelRemoteOpen();
         return Promise.resolve();
       }
       carryRouteToCopy(remoteBinding?.key ?? project?.rootPath ?? null, rootPath, tabGroupsRef.current);
@@ -1890,10 +1943,12 @@ export function TopBar({
     },
     [
       cancelNewTab,
-      isProjectBusy,
+      cancelRemoteOpen,
+      isPressBlocked,
       leaveMachineRoute,
       project?.rootPath,
       remoteBinding,
+      remoteOpenPending,
       switchProjectToPath,
     ],
   );
@@ -1905,7 +1960,10 @@ export function TopBar({
     if (isAdeCloudTargetId(tab.targetId)) return null;
     const group = tabGroupsRef.current.find((entry) =>
       entry.machines.some((machine) => machine.bindingKey === tab.key));
-    if (!group?.origin) return null;
+    // A folder origin ("repo:c/\users…") names no repository ADE Cloud can open.
+    if (!isHostedRepositoryOrigin(group?.origin)) return null;
+    const stampedOrigin = tab.gitOriginUrl?.trim() || null;
+    if (stampedOrigin && !isHostedRepositoryOrigin(normalizeGitRemoteIdentity(stampedOrigin))) return null;
     // A group keyed by a folder (a second clone's tab) names its
     // repository apart.
     const keyedByFolder = group.machines.some((machine) => machine.bindingKey === group.id);
@@ -1918,34 +1976,44 @@ export function TopBar({
       accountProjectId: repositoryId,
       displayName: recordNameForRef.current(group) ?? tab.displayName,
       // A copy with no stamped origin still names its repository: the group has it.
-      gitOriginUrl: tab.gitOriginUrl?.trim() || `https://${group.origin}`,
+      gitOriginUrl: stampedOrigin ?? `https://${group.origin}`,
       iconDataUrl: tab.iconDataUrl ?? null,
     };
   }, []);
 
   const handleSwitchRemoteProject = useCallback(
     (binding: RemoteOpenProjectBinding): Promise<void> => {
-      if (isProjectBusy) return Promise.resolve();
+      if (isPressBlocked) return Promise.resolve();
       leaveMachineRoute();
       if (remoteBinding?.key === binding.key && !hubRouteActive) {
         cancelNewTab();
+        // The tab under a first remote open's cover: it comes back.
+        if (remoteOpenPending) cancelRemoteOpen();
         return Promise.resolve();
       }
       carryRouteToCopy(remoteBinding?.key ?? project?.rootPath ?? null, binding.key, tabGroupsRef.current);
+      const switching = switchRemoteProject(binding.targetId, binding.projectId);
+      // Read after the switch's synchronous part: a warm tab is already in
+      // front by now (its open runs behind it), a first open is not. Either
+      // way this is the front the open's own outcome may still change.
       const frontBefore = frontOfWindow();
-      return switchRemoteProject(binding.targetId, binding.projectId).then(() => {}).catch((error: unknown) => {
+      return switching.then(() => {}).catch((error: unknown) => {
+        // A press, Home or Cancel replaced this open: its failure is nobody's.
+        if (isSupersededRemoteOpenError(error)) return;
         moveFailedOpenToAdeCloud(binding, adeCloudTabFor(binding), frontBefore, error);
       });
     },
     [
       adeCloudTabFor,
       cancelNewTab,
+      cancelRemoteOpen,
       hubRouteActive,
-      isProjectBusy,
+      isPressBlocked,
       leaveMachineRoute,
       moveFailedOpenToAdeCloud,
       project?.rootPath,
       remoteBinding?.key,
+      remoteOpenPending,
       switchRemoteProject,
     ],
   );
@@ -2255,6 +2323,7 @@ export function TopBar({
   // A tab bound to ADE Cloud moves to an own computer's copy once one is online.
   useAdeCloudTabFollowsCopy();
   useAdeCloudTabsTakeTheirOrigin();
+  useOneAdeCloudTabPerRepository();
   // ADE Web: a computer that leaves this tab (forgotten, removed or stopped) never closes a tab.
   useWebTabsFollowComputers({
     webMode,
@@ -2409,17 +2478,33 @@ export function TopBar({
       const freshRecents = await listRecentProjectsCached({ force: true }).catch(() => null);
       if (freshRecents) setRecentProjects(freshRecents);
       notifyProjectCopiesChanged();
+      const copySources = { recents: freshRecents ?? [], snapshot: remoteSnapshotRef.current };
       const clearRecord = result.scope !== "this"
         && recordScope !== null
         && repoKey !== null
         && freshRecents !== null
         && result.unknownBindingKeys.length === 0
         && !result.cloneRunning
-        && !repoCopyMayRemain(repoKey, { recents: freshRecents, snapshot: remoteSnapshotRef.current }, removed);
+        && !repoCopyMayRemain(repoKey, copySources, removed);
       if (clearRecord) {
         const removeSetting = window.ade.accountSettings?.remove;
-        for (const key of [PROJECT_RECORD_NAME_KEY, PROJECT_RECORD_ICON_KEY]) {
-          void removeSetting?.({ scope: recordScope, key }).catch(() => undefined);
+        void removeSetting?.({ scope: recordScope, key: PROJECT_RECORD_ICON_KEY }).catch(() => undefined);
+        // The name is read from every address this computer proved for the
+        // repository, so it is deleted under each of them, except an address a
+        // copy left on another computer still names (a renamed repository
+        // whose copies name its old and new address).
+        // The hosted web client has no such call: there only the folder's own address.
+        const forgetName = window.ade.project?.setDisplayName;
+        if (isAdeAvailable(forgetName)) {
+          const keepScopes = [...new Set(remainingCopyOrigins(copySources, removed).origins
+            .flatMap((origin) => {
+              // Both spellings of the address: keeping one too many is safe.
+              const key = repoKeyForUrl(origin);
+              return [projectRecordScope(origin), key ? `repo:${key}` : null].filter((scope): scope is string => scope !== null);
+            }))];
+          void forgetName({ name: "", scope: recordScope, forget: true, keepScopes }).catch(() => undefined);
+        } else {
+          void removeSetting?.({ scope: recordScope, key: PROJECT_RECORD_NAME_KEY }).catch(() => undefined);
         }
       }
 
@@ -2620,6 +2705,7 @@ export function TopBar({
     if (!group || !machine) return [];
     const binding = machine.binding ?? null;
     const recent = recentForMachine(machine);
+    const shownName = recordNameFor(group) ?? machine.displayName;
     const sections = projectMenuSections(
       {
         rootPath: machine.rootPath,
@@ -2629,6 +2715,8 @@ export function TopBar({
         pinned: recent ? Boolean(recent.pinned) : null,
         hostIconDataUrl: binding?.kind === "remote" ? (hostIconByKey.get(binding.key) ?? null) : null,
         cloneTarget: cloneTargetForGroup(group),
+        shownName,
+        gitOriginUrl: binding?.gitOriginUrl ?? recent?.gitOriginUrl ?? recent?.remote?.gitOriginUrl ?? null,
       },
       { webMode },
       {
@@ -2676,7 +2764,7 @@ export function TopBar({
         key: "copy-name",
         label: "Copy name",
         icon: TextT,
-        onSelect: () => void window.ade.app.writeClipboardText(machine.displayName).catch(() => {}),
+        onSelect: () => void window.ade.app.writeClipboardText(shownName).catch(() => {}),
       },
       { kind: "separator", key: "sep-close" },
       ...(!webMode
@@ -2728,6 +2816,7 @@ export function TopBar({
     hostIconByKey,
     isProjectBusy,
     recentForMachine,
+    recordNameFor,
     tabGroups,
     tabMenu,
     webMode,
@@ -2848,7 +2937,7 @@ export function TopBar({
         projectTransitionLabel = "Opening project…";
         break;
       case "switching":
-        projectTransitionLabel = `Switching to ${transitionTargetName}…`;
+        projectTransitionLabel = remoteOpenStillConnecting ?? `Switching to ${transitionTargetName}…`;
         break;
       case "closing":
         projectTransitionLabel = "Closing project…";
@@ -3069,7 +3158,7 @@ export function TopBar({
                     }
                     aria-current={isCurrent && !isNewTabOpen ? "true" : undefined}
                     aria-disabled={
-                      isRelocating || isProjectBusy ? true : undefined
+                      isRelocating || isPressBlocked ? true : undefined
                     }
                     {...{ [PROJECT_TAB_KEY_ATTR]: localTabKey }}
                     onPointerDown={(event) => {
@@ -3198,6 +3287,7 @@ export function TopBar({
                   active={personalChatsRouteActive}
                   label="Chats"
                   onActivate={() => {
+                    if (remoteOpenPending) cancelRemoteOpen();
                     if (!personalChatsRouteActive) onNavigate?.("/chats");
                   }}
                   onClose={() => {
@@ -3217,6 +3307,7 @@ export function TopBar({
                   active={browserRouteActive}
                   label="Browser"
                   onActivate={() => {
+                    if (remoteOpenPending) cancelRemoteOpen();
                     if (!browserRouteActive) onNavigate?.("/browser");
                   }}
                   onClose={() => {
@@ -3237,6 +3328,7 @@ export function TopBar({
                   label="Music"
                   className="relative max-w-[220px]"
                   onActivate={() => {
+                    if (remoteOpenPending) cancelRemoteOpen();
                     if (!musicRouteActive) onNavigate?.("/music");
                   }}
                   onClose={() => {
@@ -3326,7 +3418,7 @@ export function TopBar({
           )}
           data-variant="ghost"
           onClick={handleOpenNew}
-          disabled={isProjectBusy}
+          disabled={isPressBlocked}
           // The tooltip names the action; the glow and the count say other computers are online.
           title={
             !webMode && remoteStatusCount > 0
@@ -3379,6 +3471,18 @@ export function TopBar({
         >
           <CircleNotch size={12} weight="bold" className="animate-spin" />
           <span className="max-w-[240px] truncate">{projectTransitionLabel}</span>
+          {/* The cover over the project has its own Cancel; Home and the
+              new-project screen have no cover, so this is theirs. */}
+          {remoteOpenStillConnecting && (isNewTabOpen || showWelcome || !hasProject) ? (
+            <button
+              type="button"
+              className="ade-shell-control ml-0.5 rounded px-1.5 text-[11px] font-medium"
+              data-variant="ghost"
+              onClick={cancelRemoteOpen}
+            >
+              Cancel
+            </button>
+          ) : null}
         </div>
       ) : null}
 

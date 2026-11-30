@@ -18,11 +18,12 @@ import {
   type ExternalSessionConfigHome,
   type ExternalSessionDiscoveryArgs,
 } from "./discoveryUtils";
+import { resolveDefaultAdeHome } from "../../../shared/adeDirNames";
 
 /**
  * The ADE home whose `provider-homes/` tree holds this machine's own config
  * homes for every provider. `ADE_HOME` names it (the launcher and every channel
- * build set it); a hand-started brain without one uses `<home>/.ade`, which is
+ * build set it); a hand-started brain without one uses `<home>/.daex` (or `.ade`), which is
  * where `resolveMachineAdeDir` would look too.
  */
 export function providerAdeHome(args?: Pick<ExternalSessionDiscoveryArgs, "homeDir" | "env">): string {
@@ -31,7 +32,7 @@ export function providerAdeHome(args?: Pick<ExternalSessionDiscoveryArgs, "homeD
   // Alpha/Beta) actually lives.
   const env = args?.env ?? (args?.homeDir ? undefined : process.env);
   const configured = typeof env?.ADE_HOME === "string" ? env.ADE_HOME.trim() : "";
-  return path.resolve(configured || path.join(resolveHomeDir(args), ".ade"));
+  return path.resolve(configured || resolveDefaultAdeHome(null, resolveHomeDir(args)));
 }
 
 function childDirectories(dir: string): string[] {

@@ -5,7 +5,7 @@ import Foundation
 // A faithful port of the desktop parser,
 // `apps/desktop/src/shared/computerUseActionSummary.ts` and
 // `computerUseActionOutput.ts`: an agent's `ade screen click …` / `ade browser
-// fill …` / `"$ADE_CLI_PATH" apple tap …` / `ade android tap-element …` shell call becomes "Clicked
+// fill …` / `"$DAEX_CLI_PATH" apple tap …` / `ade android tap-element …` shell call becomes "Clicked
 // “Checkout” on localhost:5173".
 // Keep them in step — the same command and output must read the same on the
 // phone and on the desktop. Anything this cannot describe with confidence
@@ -333,7 +333,8 @@ private func cuBasename(_ token: String) -> String {
 }
 
 private func cuIsAdeExecutable(_ token: String, aliasVars: Set<String>) -> Bool {
-  if cuTests(#"^(?:\$\{?(?:env:)?ADE_CLI_PATH\}?|%ADE_CLI_PATH%)$"#, token, [.caseInsensitive]) { return true }
+  // DAEX-WINDOW: drop the `ADE` alternatives with the desktop's (envAliases.ts).
+  if cuTests(#"^(?:\$\{?(?:env:)?(?:DAEX|ADE)_CLI_PATH\}?|%(?:DAEX|ADE)_CLI_PATH%)$"#, token, [.caseInsensitive]) { return true }
   let name = cuBasename(token)
   // `daex` is the CLI's name, `ade` its permanent alias (desktop `isAdeCliCommandWord`).
   let command = name.replacingOccurrences(of: #"\.(?:exe|cmd|ps1)$"#, with: "", options: .regularExpression)
@@ -542,7 +543,7 @@ private func cuSurface(_ domain: String) -> WorkComputerUseSurface {
 
 private func cuFindInvocations(_ source: String, depth: Int = 0) -> [CUInvocation]? {
   var aliasVars = Set<String>()
-  if let regex = WorkCURegexCache.shared.regex(#"\b(\w+)=["']?\$\{?ADE_CLI_PATH\}?["']?"#) {
+  if let regex = WorkCURegexCache.shared.regex(#"\b(\w+)=["']?\$\{?(?:DAEX|ADE)_CLI_PATH\}?["']?"#) {
     for match in regex.matches(in: source, range: NSRange(source.startIndex..., in: source)) {
       if let range = Range(match.range(at: 1), in: source) { aliasVars.insert(String(source[range])) }
     }
@@ -627,7 +628,7 @@ func cuCacheTextKey(_ text: String) -> String {
 
 /// A cheap first look: the command names the CLI (`daex` or its alias `ade`)
 /// or the CLI path variable (desktop `ADE_COMMAND_HINT`).
-private let cuAdeCommandHint = #"(?:^|[\s"'`/\\;&|(=])(?:daex|ade)(?:\.(?:exe|cmd|ps1))?(?=$|[\s"'`;&|)])|ADE_CLI_PATH"#
+private let cuAdeCommandHint = #"(?:^|[\s"'`/\\;&|(=])(?:daex|ade)(?:\.(?:exe|cmd|ps1))?(?=$|[\s"'`;&|)])|(?:DAEX|ADE)_CLI_PATH"#
 
 /// Summarize one shell command (desktop `summarizeComputerUseCommand`).
 /// `status` is `running`, `completed`, `failed` or `interrupted`.

@@ -1,5 +1,5 @@
 import * as Sentry from "@sentry/cloudflare";
-import { PHONE_CREDIT_MILLI_AT_SQL } from "./credits";
+import { phoneCreditMilliAtSql } from "./credits";
 import type { CallerTokenEnv } from "../callerToken";
 import { cloudflareTransientKindOfText } from "../cloudflareTransient";
 import { CLOUD_INTEGRATION_REQUESTS_PER_MINUTE, CLOUD_LAUNCH_JOIN_TTL_MS, type CloudExtraDiskState, type CloudHoursState, type CloudInstance, type CloudPlanId } from "./contract";
@@ -21,7 +21,7 @@ import {
   type CloudComputerType,
   type CloudPaidPlanId,
 } from "./plans";
-import { CloudProviderError, type CloudProvider } from "./provider";
+import { CloudProviderError, TRY_AGAIN_CODE, type CloudProvider } from "./provider";
 import { keepLaneStatement, laneFactsOf } from "./lanesWithoutComputer";
 import { machineCopiesGoneStatements } from "../accountProjects/store";
 
@@ -378,18 +378,23 @@ export type AccountRow = {
   test_hours_milli?: number | null;
   test_until?: number | null;
   test_note?: string | null;
+  /** Pricing v3 (migration 0084): when a reply's ad request delivered the ads notice to an account that never answered it (`adPrice.ts` `adsOnHere`). */
+  ad_notice_shown_at?: number | null;
+  /** Pricing v3 (migration 0084): the account's first counted proof, not a Free Models one (`adPrice.ts` `UNANSWERED_PROOF_MS`). */
+  ad_first_proof_at?: number | null;
   deleted_at: number | null;
   created_at: number;
   updated_at: number;
 };
 
+/** One JSON log line. `kind` is the event: written last, so a `kind` in `meta` never hides it (name such a field otherwise). */
 export function logCloud(event: string, meta: Record<string, unknown> = {}): void {
-  console.log(JSON.stringify({ ts: new Date().toISOString(), svc: "ade-account-directory", kind: event, ...meta }));
+  console.log(JSON.stringify({ ts: new Date().toISOString(), svc: "ade-account-directory", ...meta, kind: event }));
 }
 
 /** `logCloud` at warn: something an owner should see in the Worker's logs. */
 export function warnCloud(event: string, meta: Record<string, unknown> = {}): void {
-  console.warn(JSON.stringify({ ts: new Date().toISOString(), svc: "ade-account-directory", kind: event, level: "warn", ...meta }));
+  console.warn(JSON.stringify({ ts: new Date().toISOString(), svc: "ade-account-directory", level: "warn", ...meta, kind: event }));
 }
 
 /** Requests one account may make in a minute, per bucket (`takeRequest`). */
@@ -408,6 +413,8 @@ const REQUESTS_PER_MINUTE = {
   settings: 120,
   /** Sponsored cards and the Index (`gravity.ts`): a few per finished reply and open chat; this stops a loop. */
   sponsored: 30,
+  /** A brain's report of which chat drove a phone (`POST /cloud/phone/chat`): once per pair, so this only stops a loop. */
+  phone_chat: 60,
   /** Pricing v3's message proofs (`/cloud/sponsored/sent`, `adProof.ts`): one per message a person sends, on every device. */
   sponsored_sent: 60,
   /**
@@ -505,15 +512,23 @@ export function reportCloudFailure(event: string, meta: Record<string, unknown> 
   Sentry.captureMessage(event, { level: "warning", fingerprint: [event], tags: { area, ...failureCodeTags(meta) } });
 }
 
-/** `meta` fields that hold a closed code (`provider_timeout`, `push`, `free`), never an id or a sentence. */
-const FAILURE_CODE_TAG_KEYS = ["code", "kind", "step", "reason"] as const;
+/**
+ * `meta` fields that hold a closed code (`provider_timeout`, `push`, `free`), never an id or a sentence, and the
+ * Sentry tag each one sets. What a failure is about is named for itself in the log line (`kind` there is the event,
+ * `logCloud`): a Stripe backstop look, a job, an owner alert, an abuse signal or kind, an idle-cleanup email. Each
+ * still sets `failure_kind`, the tag Sentry searches and alerts already use.
+ */
+const FAILURE_CODE_TAGS: ReadonlyArray<readonly [string, string]> = [
+  ["code", "failure_code"], ["kind", "failure_kind"], ["step", "failure_step"], ["reason", "failure_reason"],
+  ["look", "failure_kind"], ["job", "failure_kind"], ["alert", "failure_kind"], ["signal", "failure_kind"], ["abuse", "failure_kind"], ["emailKind", "failure_kind"],
+];
 const FAILURE_CODE_VALUE = /^[A-Za-z][A-Za-z0-9_.:-]{0,47}$/;
 
 function failureCodeTags(meta: Record<string, unknown>): Record<string, string> {
   const tags: Record<string, string> = {};
-  for (const key of FAILURE_CODE_TAG_KEYS) {
+  for (const [key, tag] of FAILURE_CODE_TAGS) {
     const value = meta[key];
-    if (typeof value === "string" && FAILURE_CODE_VALUE.test(value)) tags[`failure_${key}`] = value;
+    if (typeof value === "string" && FAILURE_CODE_VALUE.test(value)) tags[tag] ??= value;
   }
   return tags;
 }
@@ -532,7 +547,7 @@ export async function reportCloudAbuse(env: CloudDb, kind: string, userId: strin
     await env.DB.prepare("insert into cloud_abuse_events (user_id, kind, detail_json, created_at) values (?, ?, ?, ?)")
       .bind(userId, kind, JSON.stringify(detail), now).run();
   } catch (error) {
-    reportCloudFailure("cloud.abuse_event_write_failed", { kind, message: error instanceof Error ? error.message : "unknown" });
+    reportCloudFailure("cloud.abuse_event_write_failed", { abuse: kind, message: error instanceof Error ? error.message : "unknown" });
   }
 }
 
@@ -791,15 +806,42 @@ export function freeWakeStatements(env: CloudDb, computer: ComputerRow, closedAt
     `).bind(computer.instance_id, day, computer.user_id, ms, computer.multiplier_milli, ...guard.binds));
 }
 
+/**
+ * A computer whose delete the person asked for but the provider refused (a
+ * launch's owed delete, `markDeleteOwed` in launches.ts): charged up to `at`,
+ * the delete's moment, then free until its delete closes it, as an update's
+ * window is. A free window it already held (a sign-in wait) stays free. The
+ * free time lands in `free_ms` at the close, so the stretch, the day rows and
+ * the reconcile agree. Empty when nothing is metered.
+ */
+export function deleteOwedMeterStatements(env: CloudDb, computer: ComputerRow, at: number, until: number): D1PreparedStatement[] {
+  if (computer.awake_since == null) return [];
+  const guard = statusGuard(computer);
+  const statements = [
+    ...settleStatements(env, computer, at, guard),
+    ...freeWakeStatements(env, computer, at, guard),
+    // Last: the writes above read the row through the guard.
+    env.DB.prepare(`update cloud_computers set awake_since = ?, free_wake_started_at = ?, free_wake_until = ? where instance_id = ? and ${guard.sql}`)
+      .bind(until, at, until, computer.instance_id, ...guard.binds),
+  ];
+  computer.awake_since = until;
+  computer.free_wake_started_at = at;
+  computer.free_wake_until = until;
+  return statements;
+}
+
 function liveMilli(computer: Pick<ComputerRow, "awake_since" | "multiplier_milli" | "provider">, now: number): number {
   // A running Mac counts its minute so far as whole, as its stop will charge it.
   return computer.awake_since == null ? 0 : hoursMilliFor(stretchChargeEnd(computer, now, false) - computer.awake_since, computer.multiplier_milli);
 }
 
 /** The power action a status change reads as, or null when it is not one. */
-function powerAction(previous: string, next: string): "wake" | "sleep" | "stop" | "start" | null {
+function powerAction(previous: string, next: string): "wake" | "sleep" | "stop" | "start" | "starting" | null {
   if (next === "sleeping") return "sleep";
   if (next === "stopped") return "stop";
+  // A start that is on its way (a Mac in its provider's line or held by DAEX) is logged when it is asked, with who
+  // asked; its `start` (the one the counts and the idle clock read) comes when it runs.
+  if (next === "starting" && isRestingStatus(previous)) return "starting";
   if (isMeteredStatus(next) && !isMeteredStatus(previous)) {
     return previous === "sleeping" || previous === "waking" ? "wake" : "start";
   }
@@ -971,6 +1013,40 @@ export function markDeletedStatements(env: CloudDb, computer: ComputerRow, now: 
 }
 
 /**
+ * A delete's power log rows: `delete` once the computer is gone, and
+ * `delete_failed` for each try the provider refused. A provider's expected
+ * "not yet" (`try_again`: a Mac whose drive still saves) is no failure: it
+ * writes one `delete_waiting` when the wait starts, and nothing more until the
+ * delete, a real failure or a start or wake.
+ */
+export const DELETE_POWER_ACTION = "delete";
+export const DELETE_FAILED_POWER_ACTION = "delete_failed";
+export const DELETE_WAITING_POWER_ACTION = "delete_waiting";
+
+/** The power row for a refused delete try: each failure, but a wait only when it starts. */
+function refusedDeleteStatement(env: CloudDb, computer: Pick<ComputerRow, "instance_id" | "user_id">, error: unknown, reason: string, now: number): D1PreparedStatement {
+  if (!(error instanceof CloudProviderError && error.code === TRY_AGAIN_CODE)) {
+    return env.DB.prepare("insert into cloud_power_log (instance_id, user_id, action, reason, created_at) values (?, ?, ?, ?, ?)")
+      .bind(computer.instance_id, computer.user_id, DELETE_FAILED_POWER_ACTION, reason, now);
+  }
+  return env.DB.prepare(`
+    insert into cloud_power_log (instance_id, user_id, action, reason, created_at)
+    select ?1, ?2, '${DELETE_WAITING_POWER_ACTION}', ?3, ?4
+    where coalesce((
+      select action from cloud_power_log where instance_id = ?1 and action in ('${DELETE_WAITING_POWER_ACTION}', '${DELETE_FAILED_POWER_ACTION}', 'start', 'wake')
+      order by id desc limit 1
+    ), '') <> '${DELETE_WAITING_POWER_ACTION}'
+  `).bind(computer.instance_id, computer.user_id, reason, now);
+}
+
+/**
+ * Who deleted a computer and why. `reason` is the delete log's (and what a
+ * kept lane reads); `powerReason`, when given, is the power log's finer one
+ * (the idle cleanup's day).
+ */
+export type DeleteArgs = { who: string | null; reason: string; powerReason?: string };
+
+/**
  * The log entry and the closed row for a computer that's gone. A row marked to
  * keep its lane (`lane_keep_reason`, set just before the delete) writes the
  * lane's row in the same batch, read from the row as stored, so a close after a
@@ -980,11 +1056,16 @@ export function markDeletedStatements(env: CloudDb, computer: ComputerRow, now: 
 export function closedComputerStatements(
   env: CloudDb,
   computer: ComputerRow,
-  args: { who: string | null; reason: string; events: unknown[] | null },
+  args: DeleteArgs & { events: unknown[] | null },
   now: number,
 ): D1PreparedStatement[] {
   return [
     deleteLogStatement(env, computer, args, now),
+    // The power change, like every other one, so support and the guard read why it went. Once, like the log above.
+    env.DB.prepare(`
+      insert into cloud_power_log (instance_id, user_id, action, reason, created_at)
+      select ?, ?, '${DELETE_POWER_ACTION}', ?, ? where exists (select 1 from cloud_computers where instance_id = ? and deleted_at is null)
+    `).bind(computer.instance_id, computer.user_id, args.powerReason ?? args.reason, now, computer.instance_id),
     // Before the close below clears the lane's facts.
     ...(args.reason === "account_deleted" ? [] : [keepLaneStatement(env, computer.instance_id, now)]),
     ...markDeletedStatements(env, computer, now),
@@ -1059,7 +1140,7 @@ export async function deleteComputer(
   env: CloudDb,
   provider: Pick<CloudProvider, "instanceEvents" | "deleteInstance">,
   computer: ComputerRow,
-  args: { who: string | null; reason: string },
+  args: DeleteArgs,
   now: number,
 ): Promise<void> {
   const events = await provider.instanceEvents(computer.instance_id).catch((error: unknown) => {
@@ -1069,7 +1150,12 @@ export async function deleteComputer(
   try {
     await provider.deleteInstance(computer.instance_id);
   } catch (error) {
-    if (!(error instanceof CloudProviderError && error.status === 404)) throw error;
+    if (!(error instanceof CloudProviderError && error.status === 404)) {
+      // A retry's refused tries read in order before its `delete`. Never in place of the error.
+      await refusedDeleteStatement(env, computer, error, args.powerReason ?? args.reason, now).run()
+        .catch((logError: unknown) => reportCloudFailure("cloud.delete_failed_log_failed", { instanceId: computer.instance_id, message: logError instanceof Error ? logError.message : "unknown" }));
+      throw error;
+    }
   }
   try {
     await env.DB.batch(closedComputerStatements(env, computer, { ...args, events }, now));
@@ -1698,18 +1784,19 @@ async function startFreshPeriod(
   // (`phoneCreditStatements` counts a phone only in the period it started). Held to the period read, so
   // two racing rolls add them once; the phones' marks only grow.
   const phonePeriod = [account.user_id, account.period_start] as const;
+  const phoneMilliAt = phoneCreditMilliAtSql(now);
   statements.push(env.DB.prepare(`
     update cloud_accounts set used_milli = used_milli + coalesce((
-      select sum(max(0, ${PHONE_CREDIT_MILLI_AT_SQL} - credited_milli)) from cloud_phones
+      select sum(max(0, ${phoneMilliAt} - credited_milli)) from cloud_phones
       where user_id = ? and state = 'live' and credits = 1 and created_at >= ?
     ), 0)
     where user_id = ? and period_start = ?
-  `).bind(now, now, ...phonePeriod, ...phonePeriod));
+  `).bind(...phonePeriod, ...phonePeriod));
   statements.push(env.DB.prepare(`
-    update cloud_phones set credited_milli = max(credited_milli, ${PHONE_CREDIT_MILLI_AT_SQL})
+    update cloud_phones set credited_milli = max(credited_milli, ${phoneMilliAt})
     where user_id = ? and state = 'live' and credits = 1 and created_at >= ?
       and exists (select 1 from cloud_accounts where user_id = ? and period_start = ?)
-  `).bind(now, now, ...phonePeriod, ...phonePeriod));
+  `).bind(...phonePeriod, ...phonePeriod));
   // After the settles above, before `used_milli` resets below; both columns read the row as it was.
   statements.push(env.DB.prepare(`
     update cloud_accounts set earned_used_milli = earned_used_milli + ${EARNED_DRAW_SQL}
@@ -1726,6 +1813,11 @@ async function startFreshPeriod(
     where user_id = ?${options.heldToPeriod ? " and period_start = ?" : ""}
   `).bind(next.plan, ...(next.included === "free" ? [] : [next.included]), next.start, next.end, restored, now, account.user_id,
     ...(options.heldToPeriod ? [account.period_start] : [])));
+  // The links of chats to phones before the new period (`cloud_phone_chats`): `chatUse` reads the current one only.
+  statements.push(env.DB.prepare(`
+    delete from cloud_phone_chats where user_id = ?
+      and phone_id in (select phone_id from cloud_phones where user_id = ? and created_at < ?)
+  `).bind(account.user_id, account.user_id, next.start));
   // One batch: a retry decides from these columns, so half of a change could never be finished.
   await env.DB.batch([...statements, ...alongside]);
   if (options.heldToPeriod) {

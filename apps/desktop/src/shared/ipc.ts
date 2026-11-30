@@ -138,6 +138,8 @@ export const IPC = {
   projectResolveIcon: "ade.project.resolveIcon",
   projectChooseIcon: "ade.project.chooseIcon",
   projectRemoveIcon: "ade.project.removeIcon",
+  projectReadDisplayNames: "ade.project.readDisplayNames",
+  projectSetDisplayName: "ade.project.setDisplayName",
   projectOpenAdeFolder: "ade.project.openAdeFolder",
   projectClearLocalData: "ade.project.clearLocalData",
   projectListRecent: "ade.project.listRecent",
@@ -179,6 +181,8 @@ export const IPC = {
   projectMoveAttention: "ade.projectMove.attention",
   /** Delete the kept original, remind later, or keep it. */
   projectMoveCleanup: "ade.projectMove.cleanup",
+  /** Files in a kept original written after the move, shown before it is deleted. */
+  projectMoveOldCopyChanges: "ade.projectMove.oldCopyChanges",
   /** Show a move's kept original (or the moved project) in Finder. */
   projectMoveReveal: "ade.projectMove.reveal",
   /** Pick a folder to move a project into. */

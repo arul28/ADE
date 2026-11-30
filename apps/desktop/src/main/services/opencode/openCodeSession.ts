@@ -1,4 +1,5 @@
 import fs from "node:fs";
+import { adeEnvNameFor, withDaexEnvAliases } from "../../../shared/envAliases";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { pinnedToolDownload } from "../../../../../ade-cli/src/services/tools/onDemand";
@@ -188,10 +189,12 @@ const SESSION_ENV_EXCLUDED = new Set(["OPENCODE_SERVER_PASSWORD", "OPENCODE_PASS
 export function openCodeSessionEnvironment(env: Record<string, string | undefined>): Record<string, string> {
   const out: Record<string, string> = {};
   for (const [key, value] of Object.entries(env)) {
-    if (typeof value !== "string" || SESSION_ENV_EXCLUDED.has(key)) continue;
+    if (typeof value !== "string" || SESSION_ENV_EXCLUDED.has(adeEnvNameFor(key) ?? key)) continue;
     out[key] = value;
   }
-  return out;
+  // Every ADE_X the session's commands get also as DAEX_X (envAliases.ts).
+  // DAEX-WINDOW: drop the alias calls here when envAliases.ts goes.
+  return withDaexEnvAliases(out);
 }
 
 /**

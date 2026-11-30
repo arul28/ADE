@@ -43,6 +43,13 @@ reports something that happened and then goes away. If the user must answer
 before anything else can happen, use a dialog.
 Never call `window.confirm`, `window.prompt`, or `alert` in the renderer.
 
+A `Dialog` on a project page hides while that page is parked behind another
+project, and the state held inside its body is dropped then, because the
+dialog library keeps a dialog it keeps mounted but closed modal (scroll lock,
+blocked clicks, the rest of the window hidden from screen readers). Keep a
+typed draft, a search text or a step in the component that owns the dialog's
+open flag, so the dialog comes back as it was left.
+
 ```tsx
 import { APP_BANNER_PRIORITY, Banner, useAppBanner } from "../ui/notice";
 

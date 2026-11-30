@@ -413,7 +413,9 @@ function recentLines(recent: unknown): string {
     const ended = asString(use.ended);
     const how = ended ? (ENDED_WORDS[ended] ?? `ended (${ended})`) : "running now";
     const span = `${clock(use.startedAt)}${typeof use.endedAt === "number" ? ` to ${clock(use.endedAt).slice(11)}` : ""} UTC`;
-    return `  ${span} · ${use.minutes} min · ${how}`;
+    // The seconds its charge counts, as minutes down to the tenth; a server from before sends whole minutes only.
+    const minutes = typeof use.seconds === "number" ? (use.seconds > 0 ? Math.max(0.1, Math.floor(use.seconds / 6) / 10) : 0) : use.minutes;
+    return `  ${span} · ${minutes} min · ${how}`;
   });
   return `This period's phones (newest first; a phone counts until it stops, its last idle minutes too):\n${lines.join("\n")}\n`;
 }

@@ -3,6 +3,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { pathsEqual } from "../../../../desktop/src/main/services/shared/pathCompare";
+import { ADE_ALPHA_HOME_NAME, ADE_DIR_NAME, defaultHomeSpellings, isRealDirectory, isSameHomeAcrossRename, LEGACY_ADE_ALPHA_HOME_NAME, LEGACY_ADE_DIR_NAME, onForgetResolvedAdeDirs, resolveDefaultAdeHome } from "../../../../desktop/src/shared/adeDirNames";
 
 export type MachineAdeLayout = {
   adeDir: string;
@@ -36,24 +37,55 @@ export function liveChannelFromEnv(value: string | null | undefined): string | n
   return normalized === "beta" ? null : normalized;
 }
 
-/** Where personal chats keep their runtime state (their own `.ade/ade.db`). */
+/** Where personal chats keep their runtime state (their own `.daex/ade.db`). */
 export function resolvePersonalChatsStateRoot(layout: Pick<MachineAdeLayout, "adeDir" | "personalChatsStateRoot">): string {
   return layout.personalChatsStateRoot ?? path.join(layout.adeDir, "personal-chats", "state");
 }
 
+/**
+ * The machine's DAEX home: `ADE_HOME` when set, else `~/.daex`, or `~/.ade`
+ * until it moves (`adeDirNames.ts`).
+ */
 export function resolveMachineAdeDir(env: NodeJS.ProcessEnv = process.env): string {
   const explicit = env.ADE_HOME?.trim();
-  if (explicit) return path.resolve(explicit);
-  return path.join(os.homedir(), ".ade");
+  if (explicit) return currentSpellingOfDefaultHome(path.resolve(explicit));
+  return resolveDefaultAdeHome(null);
 }
 
-/** True only when machine state resolves to the user's default ADE home. */
-export function isMachineAdeHome(adeDir: string, machineHome = resolveMachineAdeDir({})): boolean {
-  const actual = path.resolve(adeDir);
-  const expected = path.resolve(machineHome);
-  return process.platform === "darwin" || process.platform === "win32"
-    ? actual.toLowerCase() === expected.toLowerCase()
-    : actual === expected;
+/**
+ * DAEX-WINDOW: an explicit home that names a default home under its old name
+ * (`~/.ade`, `~/.ade-alpha`, as service definitions written before the move
+ * say) is that home under its current name once it has moved. Every process
+ * then spells the home one way, so paths derived from it (provider config
+ * folders, which some providers hash into a key) agree. Delete when the
+ * window ends. Remembered per path; forgotten with the resolved folders.
+ */
+const currentSpellingMemo = new Map<string, string>();
+onForgetResolvedAdeDirs(() => currentSpellingMemo.clear());
+
+function currentSpellingOfDefaultHome(explicit: string): string {
+  const home = os.homedir();
+  const memoKey = `${home}\0${explicit}`;
+  const remembered = currentSpellingMemo.get(memoKey);
+  if (remembered) return remembered;
+  let answer = explicit;
+  for (const channel of [null, "alpha"] as const) {
+    const [current, legacy] = defaultHomeSpellings(channel, home);
+    if (pathsEqual(explicit, legacy)) {
+      answer = isRealDirectory(current) ? current : explicit;
+      break;
+    }
+  }
+  currentSpellingMemo.set(memoKey, answer);
+  return answer;
+}
+
+/**
+ * True only when machine state resolves to the user's default DAEX home
+ * (`machineHome`, or by default the Stable home), under either of its names.
+ */
+export function isMachineAdeHome(adeDir: string, machineHome: string = resolveDefaultAdeHome(null)): boolean {
+  return isSameHomeAcrossRename(adeDir, machineHome);
 }
 
 /**
@@ -80,9 +112,9 @@ export function isSyncCapableAdeHome(adeDir: string, env: NodeJS.ProcessEnv = pr
 }
 
 /**
- * Whether a brain on this ADE home may adopt the emulators another brain on
- * it left: the user's default home or a packaged channel's (`~/.ade`,
- * `~/.ade-alpha`). Any other home is a test or dev copy, and its emulators
+ * Whether a brain on this DAEX home may adopt the emulators another brain on
+ * it left: the user's default home or a packaged channel's (`~/.daex`,
+ * `~/.daex-alpha`, or their old names). Any other home is a test or dev copy, and its emulators
  * stop once its brain is gone.
  */
 export function isAdoptableAdeHome(adeDir: string): boolean {
@@ -90,12 +122,12 @@ export function isAdoptableAdeHome(adeDir: string): boolean {
 }
 
 /**
- * The default ADE home of a package channel: `~/.ade` or `~/.ade-alpha`. Beta
- * is an update track of the normal install and uses `~/.ade`.
+ * The default DAEX home of a package channel: `~/.daex` or `~/.daex-alpha`
+ * (`~/.ade`, `~/.ade-alpha` until it moves). Beta is an update track of the
+ * normal install and uses the Stable home.
  */
 export function adeHomeForChannel(channel: string | null): string {
-  if (channel === "alpha") return path.join(os.homedir(), ".ade-alpha");
-  return path.join(os.homedir(), ".ade");
+  return resolveDefaultAdeHome(channel === "alpha" ? "alpha" : null);
 }
 
 /**
@@ -202,18 +234,29 @@ function legacyWindowsUserIdentities(env: NodeJS.ProcessEnv): string[] {
   return [...identities];
 }
 
-function windowsChannelIdentity(adeDir: string, env: NodeJS.ProcessEnv): {
+/**
+ * The channel a home folder's name says. `legacyNames` reads it the way
+ * builds before the folder rename did, which knew only `.ade` and `.ade-alpha`
+ * and so read `.daex` as a custom home. An older client that reaches a moved
+ * home through its `.ade` link resolves the link to `.daex` and computes its
+ * pipe name that way, so a brain also answers on that name
+ * (`resolveMachineEndpointNames`). DAEX-WINDOW: drop `legacyNames` when the
+ * window ends.
+ */
+function inferChannelFromHomeName(homeName: string, legacyNames: boolean): "alpha" | "stable" | "custom" {
+  if (homeName === LEGACY_ADE_ALPHA_HOME_NAME || (!legacyNames && homeName === ADE_ALPHA_HOME_NAME)) return "alpha";
+  if (homeName === LEGACY_ADE_DIR_NAME || (!legacyNames && homeName === ADE_DIR_NAME)) return "stable";
+  return "custom";
+}
+
+function windowsChannelIdentity(adeDir: string, env: NodeJS.ProcessEnv, legacyNames = false): {
   identity: string;
   label: string;
 } {
   const serviceName = env.ADE_RUNTIME_SERVICE_NAME?.trim().toLowerCase();
   const explicitChannel = liveChannelFromEnv(env.ADE_PACKAGE_CHANNEL) ?? undefined;
   const homeName = path.win32.basename(adeDir).toLowerCase();
-  const inferred = homeName === ".ade-alpha"
-    ? "alpha"
-    : homeName === ".ade"
-      ? "stable"
-      : "custom";
+  const inferred = inferChannelFromHomeName(homeName, legacyNames);
   const label = explicitChannel === "alpha"
     ? explicitChannel
     : explicitChannel === "stable"
@@ -256,9 +299,9 @@ export function canonicalWindowsPath(value: string): string {
 
 type WindowsPipeIdentityBase = { canonicalAdeDir: string; channel: { identity: string; label: string } };
 
-function windowsPipeIdentityBase(adeDir: string, env: NodeJS.ProcessEnv): WindowsPipeIdentityBase {
+function windowsPipeIdentityBase(adeDir: string, env: NodeJS.ProcessEnv, legacyNames = false): WindowsPipeIdentityBase {
   const canonicalAdeDir = canonicalWindowsPath(adeDir);
-  return { canonicalAdeDir, channel: windowsChannelIdentity(canonicalAdeDir, env) };
+  return { canonicalAdeDir, channel: windowsChannelIdentity(canonicalAdeDir, env, legacyNames) };
 }
 
 function windowsPipeHash(base: WindowsPipeIdentityBase, userIdentity: string): string {
@@ -341,12 +384,30 @@ export function resolveMachineEndpointNames(
     const layout = resolveMachineAdeLayout(env, platform);
     return { runtime: [layout.socketPath], desktopBridge: [layout.desktopBridgeSocketPath] };
   }
-  const base = windowsPipeIdentityBase(env.ADE_HOME?.trim() || resolveMachineAdeDir(env), env);
-  const hashes = new Set<string>([windowsPipeHash(base, windowsUserIdentity(env))]);
-  for (const identity of legacyWindowsUserIdentities(env)) hashes.add(windowsPipeHash(base, identity));
+  const home = env.ADE_HOME?.trim() || resolveMachineAdeDir(env);
+  const base = windowsPipeIdentityBase(home, env);
+  const entries: Array<{ base: WindowsPipeIdentityBase; hash: string }> = [];
+  const seen = new Set<string>();
+  const add = (entryBase: WindowsPipeIdentityBase, identity: string) => {
+    const hash = windowsPipeHash(entryBase, identity);
+    const key = `${entryBase.channel.label}-${hash}`;
+    if (seen.has(key)) return;
+    seen.add(key);
+    entries.push({ base: entryBase, hash });
+  };
+  add(base, windowsUserIdentity(env));
+  for (const identity of legacyWindowsUserIdentities(env)) add(base, identity);
+  // DAEX-WINDOW: the names a build from before the folder rename computes for
+  // this home once it has moved (see `inferChannelFromHomeName`). Delete when
+  // the window ends.
+  const legacyNamesBase = windowsPipeIdentityBase(home, env, true);
+  if (legacyNamesBase.channel.identity !== base.channel.identity || legacyNamesBase.channel.label !== base.channel.label) {
+    add(legacyNamesBase, windowsUserIdentity(env));
+    for (const identity of legacyWindowsUserIdentities(env)) add(legacyNamesBase, identity);
+  }
   return {
-    runtime: [...hashes].map((hash) => windowsPipeName("ade-runtime", base, hash)),
-    desktopBridge: [...hashes].map((hash) => windowsPipeName("ade-desktop-bridge", base, hash)),
+    runtime: entries.map((entry) => windowsPipeName("ade-runtime", entry.base, entry.hash)),
+    desktopBridge: entries.map((entry) => windowsPipeName("ade-desktop-bridge", entry.base, entry.hash)),
   };
 }
 

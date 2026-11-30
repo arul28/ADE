@@ -2,7 +2,7 @@ import { useSyncExternalStore } from "react";
 import { cloudMachineSettling, type CloudMachine, type CloudMachinesResult } from "../../../shared/adeCloud";
 import { cloudMacPhaseOf, cloudMacPhaseSettling } from "../../../shared/cloudMac";
 import { captureError } from "../../../shared/sentry/capture";
-import { extractError } from "../../lib/format";
+import { extractError, ipcErrorMessage } from "../../lib/format";
 import { accountScopeGeneration, onAccountScopeChange } from "../../state/accountScopedStorage";
 import { cloudLaneIndexFresh, noteCloudLaneMachines } from "../../state/adeCloudLaneIndex";
 import { noteCloudAccountRead, setCloudAccountFed } from "../../state/cloudAccountStore";
@@ -111,7 +111,7 @@ function load(): void {
       scheduleSettlingRead(result);
     },
     (error: unknown) => {
-      if (current === generation) publish({ loadError: extractError(error) });
+      if (current === generation) publish({ loadError: ipcErrorMessage(error) || extractError(error) });
     },
   ).finally(() => {
     if (current === generation) publish({ loading: false });

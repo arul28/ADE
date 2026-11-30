@@ -39,6 +39,7 @@ import {
 import { sanitizeAiGenerationProperties } from "./aiGenerationPolicy";
 import { sanitizeExceptionProperties } from "./exceptionPolicy";
 import { sanitizeSurveyEventProperties } from "./surveyAnalyticsPolicy";
+import { resolveDefaultAdeHome } from "../../../shared/adeDirNames";
 
 /** Events whose properties come from a typed payload the main process built, never from `properties`. */
 const TYPED_PAYLOAD_SANITIZERS: Partial<Record<
@@ -1505,7 +1506,7 @@ export type ProductAnalyticsService = ReturnType<typeof createProductAnalyticsSe
 const sharedServices = new Map<string, ProductAnalyticsService>();
 
 export function defaultProductAnalyticsStateFile(adeHome?: string): string {
-  return path.join(adeHome?.trim() || process.env.ADE_HOME?.trim() || path.join(os.homedir(), ".ade"), "secrets", "product-analytics.json");
+  return path.join(adeHome?.trim() || process.env.ADE_HOME?.trim() || resolveDefaultAdeHome(null), "secrets", "product-analytics.json");
 }
 
 export function getSharedProductAnalyticsService(

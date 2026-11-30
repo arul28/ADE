@@ -95,6 +95,18 @@ export function isRemoteBrainCallerClientName(name: string | null | undefined): 
 /** Per-request caller claim an `AGENT_REMOTE_CLIENT_NAME` connection attaches. */
 export const REMOTE_CALLER_PARAM = "remoteCaller";
 
+/**
+ * The repository (`repo:<host>/<owner>/<name>`) a call from another machine
+ * means, sent when the caller picked a checkout there under ANOTHER address of
+ * that repository (a rename; `sameRepository`). The receiving brain runs the
+ * call only when its own proof says the checkout's address is that repository
+ * (`repositoryKeys`: its own GitHub lookup gives the project's id); otherwise
+ * it refuses and nothing runs. A brain that checks it advertises
+ * `expectedRepositoryCheck`; a caller sends a call to a checkout under another
+ * address only to one that does.
+ */
+export const EXPECTED_REPOSITORY_PARAM = "expectedRepository";
+
 export type RemoteCallerClaim = {
   /** The calling chat on the calling machine; null for a person's terminal. */
   chatSessionId: string | null;

@@ -194,7 +194,7 @@ export type InternalAdeChatOptions = CreateDaexChatOptions & {
   download?: RuntimeDownloader;
   releaseRepo?: string;
   allowPathDiscovery?: boolean;
-  /** Anchor for the `@ade-dev/runtime-*` lookup. Tests and vendored trees only. */
+  /** Anchor for the `@daex-dev/runtime-*` lookup. Tests and vendored trees only. */
   resolveBundledFrom?: string;
   clientName?: string;
   /** Override the least-privilege role. Escape hatch; not for normal use. */

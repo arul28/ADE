@@ -1,6 +1,8 @@
 import type { GitHubPrSnapshot, OpenProjectBinding, PrListConditionalReply, PrSummary } from "../../shared/types";
 import { cacheScopePin } from "./tabBindingKey";
 import { NO_PROJECT_COMPUTER_ONLINE } from "./requirePin";
+import { registerAccountOwnedCache } from "../state/accountOwnedCaches";
+import { accountReadStamp, isAccountReadCurrent } from "../state/accountScopedStorage";
 
 type InFlightEntry<T> = {
   promise: Promise<T>;
@@ -160,11 +162,15 @@ function readPrListConditional(
   const listAllConditional = prs.listAllConditional;
   const generation = prListGeneration.get(key) ?? 0;
   const flightKey = `${generation}:${key}`;
+  // A read started under one account never writes its rows for the next.
+  // The account check, not `isReadStillOwned`: the whole cache goes on a
+  // change (this computer's own entries too), so no key is exempt.
+  const accountStamp = accountReadStamp();
   if (typeof listAllConditional !== "function") {
     return coalesceInFlight(prListInFlight, flightKey, () => prs.listAll(pin));
   }
   const settle = (value: PrSummary[], signature: string | null) => {
-    if ((prListGeneration.get(key) ?? 0) !== generation) return;
+    if ((prListGeneration.get(key) ?? 0) !== generation || !isAccountReadCurrent(accountStamp)) return;
     prListSettled.set(key, { value, at: Date.now(), signature });
   };
   return coalesceInFlight(prListRevalidateInFlight, flightKey, async () => {
@@ -233,6 +239,7 @@ export function getGitHubSnapshotCoalesced(
   if (!args.force && remembered && Date.now() - remembered.at < GITHUB_SNAPSHOT_AUTH_REFUSAL_TTL_MS) {
     return Promise.reject(remembered.error);
   }
+  const accountStamp = accountReadStamp();
   return coalesceInFlight(
     githubSnapshotInFlight,
     JSON.stringify({
@@ -248,7 +255,7 @@ export function getGitHubSnapshotCoalesced(
         return snapshot;
       },
       (error: unknown) => {
-        if (GITHUB_SNAPSHOT_AUTH_REFUSAL.test(error instanceof Error ? error.message : String(error))) {
+        if (isAccountReadCurrent(accountStamp) && GITHUB_SNAPSHOT_AUTH_REFUSAL.test(error instanceof Error ? error.message : String(error))) {
           githubSnapshotAuthRefusals.set(scopeKey, { at: Date.now(), error });
         }
         throw error;
@@ -302,6 +309,7 @@ export function refreshLinkedPrCoalesced(
     return Promise.resolve(freshestLinkedPr(pr, recent.result));
   }
 
+  const accountStamp = accountReadStamp();
   return coalesceInFlight(
     linkedPrRefreshInFlight,
     key,
@@ -312,10 +320,10 @@ export function refreshLinkedPrCoalesced(
           { projectRoot: options?.projectRoot, pin: options?.pin ?? null },
         );
         const result = refreshed.find((next) => next.id === prId) ?? null;
-        linkedPrRecentRefresh.set(key, { refreshedAt: Date.now(), result });
+        if (isAccountReadCurrent(accountStamp)) linkedPrRecentRefresh.set(key, { refreshedAt: Date.now(), result });
         return result;
       } catch (error) {
-        linkedPrRecentRefresh.set(key, { refreshedAt: Date.now(), result: pr });
+        if (isAccountReadCurrent(accountStamp)) linkedPrRecentRefresh.set(key, { refreshedAt: Date.now(), result: pr });
         throw error;
       }
     },
@@ -360,3 +368,20 @@ export function clearPrReadInFlightForTest(): void {
   linkedPrRecentRefresh.clear();
   machineReconcileRequestedAt.clear();
 }
+
+/**
+ * A sign-out or another account: the PR rows, GitHub snapshots and refusals
+ * read through other machines' copies go, with the reads on their way (a later
+ * read starts anew). The keys mix pins and folders in composite forms, so the
+ * whole cache goes: this computer's own entries cost one read again.
+ */
+registerAccountOwnedCache("prReadCache", () => {
+  prListInFlight.clear();
+  githubSnapshotInFlight.clear();
+  prRefreshInFlight.clear();
+  linkedPrRefreshInFlight.clear();
+  linkedPrRecentRefresh.clear();
+  prListSettled.clear();
+  prListRevalidateInFlight.clear();
+  githubSnapshotAuthRefusals.clear();
+});

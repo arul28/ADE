@@ -1,6 +1,6 @@
 /**
  * What ADE names a new lane's branch: a pattern saved with the project's
- * new-lane defaults (`ade/{slug}` unless the user changed it), rendered on the
+ * new-lane defaults (`daex/{slug}` unless the user changed it), rendered on the
  * lane's machine. One module so the brain, the New lane dialog, Settings and
  * the CLI agree on every name. Leaf module: no services.
  *
@@ -11,7 +11,16 @@
  * `<prefix><8 hex>` and are renamed to `<prefix><title slug>` once named.
  */
 
-export const DEFAULT_LANE_BRANCH_PATTERN = "ade/{slug}";
+export const DEFAULT_LANE_BRANCH_PATTERN = "daex/{slug}";
+/**
+ * The default before the rename to DAEX, still a choice in Settings. Older
+ * brains and hosts that send no pattern name branches this way.
+ */
+export const LEGACY_LANE_BRANCH_PATTERN = "ade/{slug}";
+/** The default pattern's prefix. */
+export const DEFAULT_LANE_BRANCH_PREFIX = "daex/";
+/** The prefixes ADE has made lane branches with by default, newest first. */
+export const ADE_LANE_BRANCH_PREFIXES = [DEFAULT_LANE_BRANCH_PREFIX, "ade/"] as const;
 const LANE_BRANCH_SLUG_TOKEN = "{slug}";
 const LANE_BRANCH_USER_TOKEN = "{user}";
 /** Longest rendered branch name. Windows keeps each ref as a file under `.git/refs`. */
@@ -82,7 +91,7 @@ export function normalizeLaneBranchPattern(value: unknown): string {
   return laneBranchPatternProblem(trimmed) ? DEFAULT_LANE_BRANCH_PATTERN : trimmed;
 }
 
-/** The pattern's prefix with `{user}` filled in: `ade/`, `arul-sharma/`, or "". */
+/** The pattern's prefix with `{user}` filled in: `daex/`, `arul-sharma/`, or "". */
 export function renderLaneBranchPrefix(pattern: string, user: string | null | undefined): string {
   const normalized = normalizeLaneBranchPattern(pattern);
   const prefix = normalized.slice(0, normalized.length - LANE_BRANCH_SLUG_TOKEN.length);
@@ -111,6 +120,12 @@ export function laneBranchPatternProblem(pattern: string): string | null {
 /** A new lane's branch from the pattern's rendered prefix and the lane name. */
 export function renderLaneBranchName(prefix: string, laneName: string): string {
   return sanitizeBranchName(`${prefix}${laneBranchSlug(laneName) || "lane"}`) || "lane";
+}
+
+/** `branch` without a default lane prefix (`daex/` or `ade/`), for display and name guesses. */
+export function stripDefaultLaneBranchPrefix(branch: string): string {
+  const prefix = ADE_LANE_BRANCH_PREFIXES.find((candidate) => branch.startsWith(candidate));
+  return prefix ? branch.slice(prefix.length) : branch;
 }
 
 /** The placeholder branch an auto-create lane starts on: `<prefix><8 hex>`. */

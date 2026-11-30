@@ -116,10 +116,24 @@ export function writeLocalCtoHome(localKey: string | null, record: CtoHomeMachin
  */
 export async function readAccountCtoHome(
   accountScope: string | null,
+  pin: OpenProjectBinding | null,
   options?: { syncFirst?: boolean },
 ): Promise<{ available: boolean; value: CtoHomeMachineRecord | null }> {
+  if (!accountScope) return { available: false, value: null };
+  const cto = typeof window === "undefined" ? null : window.ade?.cto;
+  // The machine that holds the checkout reads it: it proves the repository's
+  // addresses itself (a rename keeps the choice; an old address another
+  // repository took never answers). The renderer never joins addresses.
+  if (cto?.getHomeMachine && pin) {
+    try {
+      return await cto.getHomeMachine({ syncFirst: options?.syncFirst === true }, pin);
+    } catch {
+      return { available: false, value: null };
+    }
+  }
+  // A client without that call (the hosted web client): this address only.
   const api = typeof window === "undefined" ? null : window.ade?.accountSettings;
-  if (!accountScope || !api?.get) return { available: false, value: null };
+  if (!api?.get) return { available: false, value: null };
   try {
     if (options?.syncFirst && api.sync) await api.sync().catch(() => null);
     const result = await api.get({ scope: accountScope, key: CTO_HOME_SETTING_KEY });
@@ -133,12 +147,24 @@ export async function readAccountCtoHome(
 /** Write the choice everywhere it is kept. Local first, so it sticks offline. */
 export async function persistCtoHome(args: {
   accountScope: string | null;
+  /** The checkout's machine: it writes the choice under the repository's current address, as it proved it. */
+  pin: OpenProjectBinding | null;
   localKey: string | null;
   record: CtoHomeMachineRecord;
 }): Promise<{ synced: boolean }> {
   writeLocalCtoHome(args.localKey, args.record);
+  if (!args.accountScope) return { synced: false };
+  const cto = typeof window === "undefined" ? null : window.ade?.cto;
+  if (cto?.setHomeMachine && args.pin) {
+    try {
+      return await cto.setHomeMachine({ record: args.record }, args.pin);
+    } catch {
+      return { synced: false };
+    }
+  }
+  // A client without that call (the hosted web client): this address only.
   const api = typeof window === "undefined" ? null : window.ade?.accountSettings;
-  if (!args.accountScope || !api?.set) return { synced: false };
+  if (!api?.set) return { synced: false };
   try {
     const result = await api.set({
       scope: args.accountScope,

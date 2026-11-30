@@ -15,13 +15,19 @@
 import { spawn, execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { processIdentity, stillTheSameProcess } from "./process-identity.mjs";
+import scratchPathGuard from "./scratch-path-guard.cjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const repo = path.resolve(here, "../../..");
 const guard = path.join(here, "guard-sync-port.cjs");
+// Every measurement brain is kept off GitHub (no-github.cjs: gh and GitHub hosts blocked), whatever its env.
+const noGithub = path.join(here, "no-github.cjs");
+// ... and never runs an agent turn or reaches a model (no-agents.cjs: every provider launch and model host blocked),
+// with "continue after restart" and automations off, so nothing in a project it opens acts on its own.
+const noAgents = path.join(here, "no-agents.cjs");
 // ADE_PERF_LOOP_DELAY_FILE=<file.jsonl> also preloads the event-loop stall probe, and
 // ADE_PERF_EXTRA_REQUIRE=<file.cjs>[<path delimiter><file.cjs>...] any other preloads (spawn-trace.cjs,
 // a statement timer).
@@ -41,14 +47,10 @@ const dir = read("--dir");
 if (!dir) throw new Error("--dir <scratch dir> is required");
 const n = read("--n", "1");
 const root = path.resolve(dir);
-const realHome = os.homedir();
-// Windows and macOS paths are case-insensitive, so the check is too (this plain-node script cannot load
-// pathCompare.ts).
-const foldCase = (value) => (process.platform === "win32" || process.platform === "darwin" ? value.toLowerCase() : value);
-const realAde = foldCase(path.join(realHome, ".ade"));
-if (foldCase(root) === foldCase(realHome) || foldCase(root) === realAde || foldCase(root).startsWith(`${realAde}${path.sep}`)) {
-  throw new Error("Refusing to use the real home");
-}
+// The scratch dir holds the brain's own HOME and is written and cleaned: never the real home, any real ADE home
+// (every channel's, any ~/.ade* folder, the caller's ADE_HOME), a project registered in one, or this repo
+// (scratch-path-guard.cjs).
+scratchPathGuard.assertScratchPath(root, { label: "--dir", extra: [[repo, "the repo worktree"]] });
 const home = path.join(root, "home");
 const adeHome = path.join(home, ".ade");
 // The socket name carries a hash of the scratch dir: two lanes that both use the default --n 1 must not
@@ -71,6 +73,18 @@ function brainEnv() {
     // installed brain and every other lane's measurement brain. Its own file keeps this brain from
     // reading or writing theirs (and from refusing to host because another measurement brain runs).
     ADE_SYNC_HOST_LOCK_PATH: path.join(root, "sync-host-lock.json"),
+    // No GitHub credential can be found: no gh CLI fallback, an empty gh config, no OS keyring store.
+    ADE_DISABLE_GH_AUTH_FALLBACK: "1",
+    GH_CONFIG_DIR: path.join(root, "home", "gh-empty"),
+    ADE_CREDENTIAL_STORE_DISABLE_KEYTAR: "1",
+    GIT_TERMINAL_PROMPT: "0",
+    GCM_INTERACTIVE: "never",
+    // Its CLI calls and every Node child load the block too.
+    NODE_OPTIONS: `--require ${JSON.stringify(noGithub)} --require ${JSON.stringify(noAgents)}`,
+    ADE_PERF_NO_GITHUB_LOG: path.join(root, "no-github-" + n + ".jsonl"),
+    ADE_PERF_NO_AGENTS_LOG: path.join(root, "no-agents-" + n + ".jsonl"),
+    // Nothing a project holds runs on its own: no automation rule, schedule or webhook fires.
+    ADE_DISABLE_AUTOMATIONS: "1",
   };
   if (process.platform === "win32") {
     for (const key of ["SystemRoot", "ComSpec", "PATHEXT", "TEMP", "TMP"]) if (process.env[key]) env[key] = process.env[key];
@@ -81,6 +95,19 @@ function brainEnv() {
   // each process's real caller instead of the off-thread worker (attribution runs only, not timing).
   if (process.env.ADE_DISABLE_OFF_THREAD_SPAWN) env.ADE_DISABLE_OFF_THREAD_SPAWN = process.env.ADE_DISABLE_OFF_THREAD_SPAWN;
   return env;
+}
+
+/**
+ * A brain home that acts on nothing by itself. The machine setting "Continue chats after restarts"
+ * (apps/ade-cli/src/services/runtime/continueAfterRestartStore.ts) off, so a brain that opens a project whose chats
+ * read as cut off never resumes them. Before every start (rig.mjs writes the same file for the rig app's home).
+ */
+function quietBrainHome(adeHomeDir) {
+  fs.mkdirSync(adeHomeDir, { recursive: true });
+  fs.writeFileSync(
+    path.join(adeHomeDir, "continue-after-restart.json"),
+    `${JSON.stringify({ continueAfterRestart: false, updatedAt: new Date().toISOString() })}\n`,
+  );
 }
 
 function alive(pid) {
@@ -115,10 +142,12 @@ async function start() {
     if (alive(old.pid)) throw new Error(`brain ${n} is already running (pid ${old.pid}); stop it first`);
   }
   fs.mkdirSync(adeHome, { recursive: true });
+  if (!fs.existsSync(noAgents)) throw new Error(`Missing ${noAgents}; refusing to start a brain that could run agent turns.`);
+  quietBrainHome(adeHome);
   if (process.platform !== "win32") fs.rmSync(socket, { force: true });
   const log = fs.openSync(logPath, "a");
   const extra = (process.env.ADE_PERF_EXTRA_REQUIRE ?? "").split(path.delimiter).filter(Boolean).map((file) => path.resolve(file));
-  const preloads = ["--require", guard, ...(process.env.ADE_PERF_LOOP_DELAY_FILE ? ["--require", loopProbe] : []), ...extra.flatMap((file) => ["--require", file])];
+  const preloads = ["--require", guard, "--require", noGithub, "--require", noAgents,...(process.env.ADE_PERF_LOOP_DELAY_FILE ? ["--require", loopProbe] : []), ...extra.flatMap((file) => ["--require", file])];
   const child = spawn(process.execPath, [...preloads, cli, "--role", "cto", "serve", "--socket", socket], {
     cwd: root,
     env: brainEnv(),
@@ -127,7 +156,9 @@ async function start() {
     windowsHide: true,
   });
   child.unref();
-  const record = { pid: child.pid, socket, syncPort: null, log: logPath, home, startedAt: new Date().toISOString() };
+  // Its identity (start time, command line) beside the pid: `stop` ends only this process, never one that reused the pid.
+  const identity = processIdentity(child.pid);
+  const record = { pid: child.pid, start: identity?.start ?? null, command: identity?.command ?? null, socket, syncPort: null, log: logPath, home, startedAt: new Date().toISOString() };
   fs.writeFileSync(recordPath, `${JSON.stringify(record, null, 2)}\n`);
   for (let i = 0; i < 60; i += 1) {
     await new Promise((resolve) => setTimeout(resolve, 1_000));
@@ -146,11 +177,16 @@ async function start() {
 async function stop() {
   if (!fs.existsSync(recordPath)) return console.log(JSON.stringify({ stopped: false, reason: "no record" }));
   const record = JSON.parse(fs.readFileSync(recordPath, "utf8"));
-  // Only the pid this script started, and only while it still serves this script's socket.
+  // Only the process this script started: the same start time and command line as recorded. A pid the OS gave to
+  // something else, or a record without an identity (from before it was recorded), is left alone and reported.
+  if (alive(record.pid) && !stillTheSameProcess(record.pid, record)) {
+    fs.rmSync(recordPath, { force: true });
+    return console.log(JSON.stringify({ stopped: false, pid: record.pid, cleanupSkipped: true, reason: record.start ? "the pid is now another process" : "no identity was recorded for it" }));
+  }
   if (alive(record.pid)) {
     process.kill(record.pid, "SIGTERM");
     for (let i = 0; i < 30 && alive(record.pid); i += 1) await new Promise((resolve) => setTimeout(resolve, 1_000));
-    if (alive(record.pid)) process.kill(record.pid, "SIGKILL");
+    if (alive(record.pid) && stillTheSameProcess(record.pid, record)) process.kill(record.pid, "SIGKILL");
   }
   fs.rmSync(recordPath, { force: true });
   console.log(JSON.stringify({ stopped: true, pid: record.pid, stillAlive: alive(record.pid) }));

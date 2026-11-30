@@ -4,7 +4,11 @@ import path from "node:path";
 import { execFileSync } from "node:child_process";
 import { afterAll, beforeEach, describe, expect, it, vi } from "vitest";
 
-const { ghAuthTokenMock } = vi.hoisted(() => ({ ghAuthTokenMock: vi.fn() }));
+const { ghAuthTokenMock, gitRemoteUrlMock } = vi.hoisted(() => ({
+  ghAuthTokenMock: vi.fn(),
+  /** How `git remote get-url origin` exits: `{ code, stdout?, stderr? }`. Unset runs real git. */
+  gitRemoteUrlMock: vi.fn(),
+}));
 
 // `gh auth token` runs as a spawned child (reaped with its helpers). The
 // mock answers through an execFile-style callback, so a test decides when and
@@ -38,6 +42,27 @@ vi.mock("node:child_process", async (importOriginal) => {
             child.emit("exit", code);
             child.emit("close", code);
           });
+        });
+        return child as unknown as ReturnType<typeof actual.spawn>;
+      }
+      // `mockReset` leaves an implementation that answers undefined: no answer runs real git.
+      const answer = Array.isArray(commandArgs) && commandArgs.slice(-3).join(" ") === "remote get-url origin"
+        ? gitRemoteUrlMock() as { code: number; stdout?: string; stderr?: string } | undefined
+        : undefined;
+      if (answer) {
+        const stream = () => Object.assign(new EventEmitter(), { destroy: () => undefined, end: () => undefined });
+        const child = Object.assign(new EventEmitter(), {
+          stdout: stream(),
+          stderr: stream(),
+          stdin: stream(),
+          pid: undefined,
+          kill: () => true,
+        });
+        queueMicrotask(() => {
+          if (answer.stdout) child.stdout.emit("data", Buffer.from(answer.stdout, "utf8"));
+          if (answer.stderr) child.stderr.emit("data", Buffer.from(answer.stderr, "utf8"));
+          child.emit("exit", answer.code);
+          child.emit("close", answer.code);
         });
         return child as unknown as ReturnType<typeof actual.spawn>;
       }
@@ -2128,6 +2153,95 @@ describe("headlessLinearServices", () => {
       ghAuthTokenMock.mockReset();
       environment.restore();
     }
+  });
+
+  // A git that times out on a loaded machine says nothing about the remote:
+  // the status must not flip to "no repository", or the PR list blanks.
+  describe("reads the project's origin when git cannot answer", () => {
+    const timedOut = { code: 124, stderr: "git timed out" };
+    const writeRepo = (root: string, origin: string | null): string => {
+      fs.mkdirSync(path.join(root, ".git"), { recursive: true });
+      fs.writeFileSync(path.join(root, ".git", "config"), [
+        "[core]",
+        "\tbare = false",
+        ...(origin ? ["[remote \"origin\"]", `\turl = ${origin}`, "\tfetch = +refs/heads/*:refs/remotes/origin/*"] : []),
+        "",
+      ].join("\n"));
+      return root;
+    };
+    /** A linked worktree: its `.git` is a file naming the main repository's `worktrees/<name>`. */
+    const linkWorktree = (mainRoot: string, worktreeRoot: string): string => {
+      const admin = path.join(mainRoot, ".git", "worktrees", "lane");
+      fs.mkdirSync(admin, { recursive: true });
+      fs.writeFileSync(path.join(admin, "commondir"), "../..\n");
+      fs.writeFileSync(path.join(admin, "gitdir"), `${path.join(worktreeRoot, ".git")}\n`);
+      fs.mkdirSync(worktreeRoot, { recursive: true });
+      fs.writeFileSync(path.join(worktreeRoot, ".git"), `gitdir: ${admin}\n`);
+      return worktreeRoot;
+    };
+    const widgets = { owner: "acme", name: "widgets" };
+
+    it.each([
+      {
+        name: "a GitHub origin in the config, git timed out",
+        setup: (root: string) => writeRepo(root, "https://github.com/acme/widgets.git"),
+        git: [timedOut],
+        expected: { hasOrigin: true, repo: widgets, originUnknown: false },
+      },
+      {
+        name: "a linked worktree of that repository, git timed out",
+        setup: (root: string) => linkWorktree(writeRepo(path.join(root, "main"), "https://github.com/acme/widgets.git"), path.join(root, "lane")),
+        git: [timedOut],
+        expected: { hasOrigin: true, repo: widgets, originUnknown: false },
+      },
+      {
+        name: "an origin only git can resolve (insteadOf), then git timed out",
+        setup: (root: string) => writeRepo(root, "https://git.example.com/acme/widgets.git"),
+        git: [{ code: 0, stdout: "https://github.com/acme/widgets.git\n" }, timedOut],
+        expected: { hasOrigin: true, repo: widgets, originUnknown: false },
+      },
+      {
+        name: "an origin only git can resolve, git timed out, nothing known before",
+        setup: (root: string) => writeRepo(root, "https://git.example.com/acme/widgets.git"),
+        git: [timedOut],
+        expected: { hasOrigin: true, repo: null, originUnknown: true },
+      },
+      {
+        // A global `url.*.insteadOf` maps upstream to the person's fork: git's answer is the repository used.
+        name: "git answers another repository than the config names: git's answer",
+        setup: (root: string) => writeRepo(root, "https://github.com/upstream/widgets.git"),
+        git: [{ code: 0, stdout: "https://github.com/acme/widgets.git\n" }],
+        expected: { hasOrigin: true, repo: widgets, originUnknown: false },
+      },
+      {
+        name: "no origin, and git says so",
+        setup: (root: string) => writeRepo(root, null),
+        git: [{ code: 2, stderr: "error: No such remote 'origin'\n" }],
+        expected: { hasOrigin: false, repo: null, originUnknown: false },
+      },
+    ])("$name", async ({ setup, git, expected }) => {
+      const environment = isolateHeadlessGithubAuth("ade-headless-origin-", { emptyGhConfig: true });
+      process.env.ADE_DISABLE_OFF_THREAD_SPAWN = "1";
+      const root = fs.mkdtempSync(path.join(os.tmpdir(), "ade-headless-origin-repo-"));
+      const answers = [...git];
+      gitRemoteUrlMock.mockImplementation(() => answers.shift() ?? timedOut);
+      try {
+        const projectRoot = setup(root);
+        const service = createHeadlessGitHubService(
+          projectRoot,
+          { debug() {}, info() {}, warn() {}, error() {} } as any,
+          { fetchImpl: vi.fn(async () => new Response("{}", { status: 404 })) as unknown as typeof fetch },
+        );
+        // One status read per scripted git answer (a config origin needs no git at all).
+        let status = await service.getStatus({ forceRefresh: true });
+        for (let read = 1; read < git.length; read += 1) status = await service.getStatus({ forceRefresh: true });
+        expect({ hasOrigin: status.hasOrigin, repo: status.repo, originUnknown: Boolean(status.originUnknown) }).toEqual(expected);
+      } finally {
+        gitRemoteUrlMock.mockReset();
+        fs.rmSync(root, { recursive: true, force: true });
+        environment.restore();
+      }
+    });
   });
 
   it("reads the github.com token even when GH_HOST names another host", async () => {

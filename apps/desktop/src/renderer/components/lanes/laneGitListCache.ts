@@ -5,7 +5,10 @@ import type {
   GitConflictState,
   GitStashSummary,
   GitUpstreamSyncStatus,
+  OpenProjectBinding,
 } from "../../../shared/types";
+import { createKeyedPromiseCache } from "../../../shared/expiringPromiseCache";
+import { deleteAccountOwnedKeys, registerAccountOwnedCache } from "../../state/accountOwnedCaches";
 
 /**
  * The last successful Branch diff and History read for each lane, kept across
@@ -73,7 +76,7 @@ export function writeLaneGitListCache(
   }
 }
 
-export function invalidateLaneGitListCache(projectKey: string | null | undefined, laneId: string | null): void {
+function invalidateLaneGitListCache(projectKey: string | null | undefined, laneId: string | null): void {
   invalidationEpoch += 1;
   const scope = laneGitListScope(projectKey, laneId);
   if (scope) entries.delete(scope);
@@ -158,7 +161,37 @@ export function invalidateLaneGitCaches(projectKey: string | null | undefined, l
   }
 }
 
+/* ---- One sync-status read per lane at a time ---- */
+
+/** In-flight reads only (`ttlMs: 0`): a settled answer is never handed to a later reader. */
+const syncStatusReads = createKeyedPromiseCache<GitUpstreamSyncStatus>({ ttlMs: 0, maxEntries: 32 });
+
+/**
+ * `git.getSyncStatus` for a lane, shared by the readers that ask at the same
+ * moment: opening a lane read it twice (the overview's status line and the Git
+ * pane). Only reads in flight are shared, never a settled answer, and a read
+ * started before a git mutation (`invalidationEpoch`) never answers one asked
+ * after it.
+ */
+export function readLaneSyncStatusShared(
+  laneId: string,
+  pin: OpenProjectBinding,
+): Promise<GitUpstreamSyncStatus> {
+  const key = `${invalidationEpoch}\u0000${pin.key}\u0000${laneId}`;
+  return syncStatusReads.read(key, () => window.ade.git.getSyncStatus({ laneId }, pin));
+}
+
+// A sign-out or another account: other machines' lanes go, and a read still
+// on its way (it holds the old epoch) is never written back.
+registerAccountOwnedCache("lanes: Git pane lists and state by copy", () => {
+  invalidationEpoch += 1;
+  deleteAccountOwnedKeys(entries);
+  deleteAccountOwnedKeys(laneGitActionsStateByScope);
+  syncStatusReads.clear();
+});
+
 export function __resetLaneGitListCacheForTests(): void {
   entries.clear();
+  syncStatusReads.clear();
   laneGitActionsStateByScope.clear();
 }

@@ -42,6 +42,7 @@
  * after a restart the kept lane still shows and a new start goes on.
  */
 
+import { accountRepoScopeKey } from "../../../../desktop/src/shared/accountSettingsScope";
 import { randomUUID } from "node:crypto";
 import type {
   CloudChatRow,
@@ -133,6 +134,15 @@ export type KeptLaneRestoresDeps = {
   machineKey: () => string | null;
   logger: Logger;
   now?: () => Date;
+  /**
+   * The addresses this machine proved for a checkout whose own key is `own`
+   * (`repositoryKeys(...).read`, for the signed-in account): a lane kept
+   * under another of them (a rename) comes back into the checkout. Proved by
+   * this machine's own GitHub lookup, never by the account's list alone: a
+   * new repository can take a renamed one's old name. Without it, the
+   * address must match exactly.
+   */
+  provedRepositoryKeys?: (own: string) => readonly string[];
 };
 
 export type KeptLaneRestores = {
@@ -273,9 +283,11 @@ async function laneRows(
 const historyOf = (restoredWith: CloudChatRestoreResult["restoredWith"]): CloudKeptLaneRestoreHistory | null =>
   restoredWith === "capsule" ? "full" : restoredWith === "replay" ? "transcript" : restoredWith === "fresh" ? "fresh" : null;
 
-function sameRepository(kept: CloudLaneWithoutComputer, originUrl: string | null): boolean {
-  const theirs = normalizeGitRemoteIdentity(kept.projectOrigin);
-  return theirs != null && theirs === normalizeGitRemoteIdentity(originUrl);
+function keptLaneRepository(kept: CloudLaneWithoutComputer, originUrl: string | null, proved: ((own: string) => readonly string[]) | undefined): boolean {
+  const theirs = accountRepoScopeKey(kept.projectOrigin);
+  const own = accountRepoScopeKey(originUrl);
+  if (!theirs || !own) return false;
+  return theirs === own || (proved?.(own) ?? []).includes(theirs);
 }
 
 function fromComputerOf(args: unknown): CloudKeptLaneRestoreFromComputer | null {
@@ -558,7 +570,7 @@ export function createKeptLaneRestores(deps: KeptLaneRestoresDeps): KeptLaneRest
         laneId,
         laneName: kept.laneName,
         branchRef: kept.branchRef,
-        hasRepository: sameRepository(kept, project.originUrl),
+        hasRepository: keptLaneRepository(kept, project.originUrl, deps.provedRepositoryKeys),
         work: backup ? { unpushedCommits: backup.commits, changedFiles: backup.files, bytes: backup.bundleBytes } : null,
         chats,
         blocked,
@@ -586,7 +598,7 @@ export function createKeptLaneRestores(deps: KeptLaneRestoresDeps): KeptLaneRest
         const asleep = from && !already ? await asleepSource(api, laneId, from) : null;
         if (asleep && !asleep.saved) throw new AdeExpectedError(asleep.reason ?? CLOUD_BACKUP_NOT_SAVED_SENTENCE, "user");
         const kept = asleep?.kept ?? already ?? await keptLane(api, laneId);
-        if (!sameRepository(kept, project.originUrl)) {
+        if (!keptLaneRepository(kept, project.originUrl, deps.provedRepositoryKeys)) {
           throw new AdeExpectedError("This project isn't the lane's repository. Open a clone of it on this computer, then move the lane there.", "user");
         }
         if (!kept.branchRef || !BRANCH.test(branchNameOf(kept.branchRef))) {

@@ -20,6 +20,8 @@ import type { LaneSummary, OpenProjectBinding, RemoteRuntimeConnectionSnapshot }
 import { isRemoteMachineAwayError } from "../../shared/runtimeErrors";
 import { isProjectHostTransportDrop } from "../../shared/syncHostRecoveryUi";
 import { isPersonFixConnectionFailure, type RemoteRuntimeConnectionStatus } from "../../shared/types/remoteRuntime";
+import { connectionPhaseKind, type RemoteConnectionPhase } from "../../shared/remoteConnectionPhase";
+import { connectionLinkSlow, machineReadTimeoutForConnection } from "./machineReadTimeout";
 import { FAR_RTT_ON_MS } from "../../shared/slowLinkMode";
 import { THIS_MACHINE_ID } from "../../shared/machineIdentity";
 import { readLocalSyncStatus } from "../lib/localSyncStatusReader";
@@ -187,7 +189,7 @@ function subscribeSharedSnapshot(listener: () => void): () => void {
  * snapshot, and for a target the snapshot does not list (the hosted web
  * client lists none). Pure.
  */
-export function remoteTargetState(
+function remoteTargetState(
   snapshot: Pick<RemoteRuntimeConnectionSnapshot, "connections"> | null,
   targetId: string,
 ): "online" | "offline" | "unknown" {
@@ -265,13 +267,14 @@ export function useReadRetryOnReconnect(pin: OpenProjectBinding | null | undefin
 }
 
 /**
- * Whether ADE is bringing a dropped link to this machine back on its own
- * ("reconnecting"), as opposed to waiting for the person. A background redial
- * publishes `connecting` with its recovery kept, so both states count; a first
- * connect, or one the person asked for, has no recovery and does not. Same
- * shared feed; null target: false, no feed.
+ * The phase of the connection to this machine (`shared/remoteConnectionPhase.ts`):
+ * `live`, `held` (declared down, shown connected while main redials and holds
+ * calls), `redialing` (dropped, and dialled again: by this app on its own or
+ * by a Reconnect the person pressed) or
+ * `offline` (a first connect and a deliberate Disconnect included). Each caller
+ * says which phases it means. Same shared feed; null target: `offline`, no feed.
  */
-export function useRemoteTargetReconnecting(targetId: string | null): boolean {
+export function useRemoteTargetPhase(targetId: string | null): RemoteConnectionPhase {
   const subscribe = useMemo(
     () => (targetId ? subscribeSharedSnapshot : () => () => undefined),
     [targetId],
@@ -279,13 +282,22 @@ export function useRemoteTargetReconnecting(targetId: string | null): boolean {
   return useSyncExternalStore(
     subscribe,
     () => {
-      if (!targetId) return false;
+      if (!targetId) return "offline";
       const connection = sharedSnapshot?.connections.find((entry) => entry.target.id === targetId);
-      return (connection?.state === "error" || connection?.state === "connecting")
-        && connection.recovery === "reconnecting";
+      return connectionPhaseKind(connection);
     },
-    () => false,
+    () => "offline",
   );
+}
+
+/**
+ * A dropped link to this machine is being dialled again (by ADE on its own,
+ * or by a Reconnect the person pressed): the `redialing` phase only. A call made while the link is `held` still goes out
+ * (main holds it for the redial), so a caller that gates an action or a read
+ * (the draft's "Run on" default, the Work list's read) means this, not `held`.
+ */
+export function useRemoteTargetReconnecting(targetId: string | null): boolean {
+  return useRemoteTargetPhase(targetId) === "redialing";
 }
 
 /**
@@ -344,9 +356,6 @@ export function remoteConnectionMarkNow(targetId: string | null): string {
   return String(connection.connectedAt ?? "");
 }
 
-function connectionLinkSlow(connection: RemoteRuntimeConnectionStatus | undefined): boolean {
-  return connection?.state === "connected" && connection.slowLink?.active === true;
-}
 
 /**
  * Whether slow-connection mode is on for the connection to this machine
@@ -554,14 +563,33 @@ export function useProjectMachines(active = true, options: { ownOnly?: boolean }
   };
 }
 
-/** Upper bound on one machine's read, so a wedged machine never holds a list. */
-export const MACHINE_READ_TIMEOUT_MS = 8_000;
 
-/** Reject after `ms`; the underlying call is left to settle on its own. */
+/**
+ * The read timeout of a machine named by its target id, or by its name when a
+ * caller has only that (`withMachineTimeout` callers outside the cross-machine
+ * state pass a name). Read from the shared connection feed; no read of its own.
+ * The name form can match the wrong one of two machines of the same name; it
+ * stays until those callers pass their pin.
+ */
+function machineReadTimeoutMs(machine: { targetId?: string | null; name?: string | null }): number {
+  const connections = sharedSnapshot?.connections ?? [];
+  const name = machine.name?.trim().toLowerCase() || null;
+  const connection = machine.targetId
+    ? connections.find((entry) => entry.target.id === machine.targetId)
+    : name
+      ? connections.find((entry) => entry.target.name?.trim().toLowerCase() === name)
+      : undefined;
+  return machineReadTimeoutForConnection(connection);
+}
+
+/**
+ * Reject after `ms` (by default the machine's read timeout, longer on a slow
+ * link); the underlying call is left to settle on its own.
+ */
 export function withMachineTimeout<T>(
   promise: Promise<T>,
   machineName: string,
-  ms = MACHINE_READ_TIMEOUT_MS,
+  ms: number = machineReadTimeoutMs({ name: machineName }),
 ): Promise<T> {
   return new Promise<T>((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error(`${machineName} did not answer in time`)), ms);
@@ -586,5 +614,7 @@ export function onMachine<T>(
   promise: Promise<T>,
   machine: { pin: OpenProjectBinding | null; machineName: string; isActiveBinding: boolean } | null | undefined,
 ): Promise<T> {
-  return machine?.pin && !machine.isActiveBinding ? withMachineTimeout(promise, machine.machineName) : promise;
+  if (!machine?.pin || machine.isActiveBinding) return promise;
+  const targetId = machine.pin.kind === "remote" ? machine.pin.targetId : null;
+  return withMachineTimeout(promise, machine.machineName, machineReadTimeoutMs({ targetId, name: machine.machineName }));
 }

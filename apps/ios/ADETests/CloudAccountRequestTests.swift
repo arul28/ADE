@@ -125,6 +125,31 @@ final class CloudAccountRequestTests: XCTestCase {
 }
 
 extension CloudAccountRequestTests {
+  /// A poll reuses one client: after one 401 and a refresh, the next request
+  /// sends the fresh token, never the expired one again.
+  func testARefreshedTokenServesTheClientsNextRequests() async throws {
+    let configuration = URLSessionConfiguration.ephemeral
+    configuration.protocolClasses = [CloudAccountStubProtocol.self]
+    defer { CloudAccountStubProtocol.reset() }
+    CloudAccountStubProtocol.reset()
+    CloudAccountStubProtocol.expiredBearer = "expired"
+    CloudAccountStubProtocol.answer = Data(#"{"data":[]}"#.utf8)
+    let refreshes = LockedCounter()
+    let client = CloudServerClient(
+      baseURL: URL(string: "https://account.test")!,
+      token: "expired",
+      refreshToken: { refreshes.increment(); return "fresh" },
+      session: URLSession(configuration: configuration)
+    )
+
+    _ = try await client.instances()
+    let poll = client
+    _ = try await poll.instances()
+
+    XCTAssertEqual(CloudAccountStubProtocol.bearers, ["Bearer expired", "Bearer fresh", "Bearer fresh"])
+    XCTAssertEqual(refreshes.value, 1)
+  }
+
   func testDeleteAnywayKeepsTheLaneWithNoBranch() async throws {
     let configuration = URLSessionConfiguration.ephemeral
     configuration.protocolClasses = [CloudAccountStubProtocol.self]
@@ -170,6 +195,55 @@ extension CloudAccountRequestTests {
     let stop = try XCTUnwrap(CloudAccountStubProtocol.deleteRequest)
     XCTAssertEqual(stop.url?.path, "/cloud/phone")
     XCTAssertEqual(URLComponents(url: try XCTUnwrap(stop.url), resolvingAgainstBaseURL: false)?.queryItems, [URLQueryItem(name: "phoneId", value: "ses_1")])
+  }
+}
+
+extension CloudAccountRequestTests {
+  /// The launch gate: "ready" only with a saved pairing, a pin, a live link
+  /// that reaches the launch's own computer and the chat listed in the tabs'
+  /// project; each other end is a named outcome. A computer the person
+  /// focused rides its own link: no pairing or pin, the same outcomes.
+  func testTheLaunchGateOpensOnlyAListedChatOnItsOwnComputer() {
+    let project = CloudLaunchProjectRef(accountProjectId: "proj-1", name: "web")
+    func look(_ change: (inout CloudLaunchGateLook) -> Void) -> CloudLaunchGateLook {
+      var look = CloudLaunchGateLook(paired: true, pinned: true, live: true, reachesAccountKey: true, chatListed: true,
+                                     chatInLiveRoster: true, tabsShowLaunchProject: true, launchProject: project)
+      change(&look)
+      return look
+    }
+    let cases: [(name: String, look: CloudLaunchGateLook, connectTimedOut: Bool, listTimedOut: Bool, expected: CloudLaunchGateStep)] = [
+      ("listed on its own computer", look { _ in }, false, false, .done(.ready)),
+      ("a lane launch has no chat to list", look { $0.chatListed = nil }, false, false, .done(.ready)),
+      ("another live computer shares its id", look { $0.sharesFleetKey = true }, false, false, .done(.answersAsAnother)),
+      ("live never counts after a failed pairing", look { $0.pairingFailure = "Not reachable." }, false, false,
+       .done(.pairingFailed("Not reachable."))),
+      ("no pairing yet: pair", look { $0.paired = false; $0.pinned = false; $0.live = false }, false, false, .pair),
+      ("no pairing in time", look { $0.paired = false; $0.pinned = false; $0.live = false }, true, false, .done(.notAnswering)),
+      ("paired, not kept connected: pin", look { $0.pinned = false }, false, false, .pin),
+      ("pinned, link not live: wait", look { $0.live = false; $0.reachesAccountKey = false }, false, false, .waitForLink),
+      ("link not live in time", look { $0.live = false; $0.reachesAccountKey = false }, true, false, .done(.notAnswering)),
+      ("the link reached another computer", look { $0.reachesAccountKey = false }, false, false, .done(.answersAsAnother)),
+      ("not listed yet: wait", look { $0.chatListed = false; $0.chatInLiveRoster = false }, false, false, .waitForList),
+      ("listed only in the saved rows, before the live roster: wait", look { $0.chatInLiveRoster = false }, false, false, .waitForList),
+      ("listed only in the saved rows in time: not listed", look { $0.chatInLiveRoster = false }, false, true, .done(.notListed)),
+      ("not listed in time", look { $0.chatListed = false }, false, true, .done(.notListed)),
+      ("the tabs show another project", look { $0.chatListed = false; $0.tabsShowLaunchProject = false }, false, false,
+       .done(.otherProject(project))),
+      ("the chat's project is unknown: wait", look { $0.chatListed = false; $0.tabsShowLaunchProject = nil }, false, false, .waitForList),
+      ("focused: no pairing or pin, wait for its own link",
+       look { $0.focused = true; $0.paired = false; $0.pinned = false; $0.live = false; $0.reachesAccountKey = false }, false, false, .waitForLink),
+      ("focused: its own link not live in time",
+       look { $0.focused = true; $0.paired = false; $0.pinned = false; $0.live = false; $0.reachesAccountKey = false }, true, false,
+       .done(.notAnswering)),
+      ("focused: listed in its open project", look { $0.focused = true; $0.paired = false; $0.pinned = false }, false, false, .done(.ready)),
+      ("focused: its link reached another computer", look { $0.focused = true; $0.reachesAccountKey = false }, false, false,
+       .done(.answersAsAnother)),
+      ("focused: its open project is another one, never a silent switch",
+       look { $0.focused = true; $0.chatListed = false; $0.tabsShowLaunchProject = false }, false, false, .done(.otherProject(project))),
+    ]
+    for c in cases {
+      XCTAssertEqual(CloudLaunchGate.next(c.look, connectTimedOut: c.connectTimedOut, listTimedOut: c.listTimedOut), c.expected, c.name)
+    }
   }
 }
 
@@ -289,8 +363,14 @@ private final class CloudAccountStubProtocol: URLProtocol {
   nonisolated(unsafe) static var goneOnRead = false
   nonisolated(unsafe) static var deleteRequest: URLRequest?
   nonisolated(unsafe) static var deleteBody: Data?
+  /// A request with this bearer answers 401 (an expired sign-in token).
+  nonisolated(unsafe) static var expiredBearer: String?
+  /// Every request's Authorization header, in order.
+  nonisolated(unsafe) static var bearers: [String] = []
 
   static func reset() {
+    expiredBearer = nil
+    bearers = []
     request = nil
     body = nil
     answer = Data("{}".utf8)
@@ -311,7 +391,10 @@ private final class CloudAccountStubProtocol: URLProtocol {
       Self.request = request
       Self.body = body
     }
-    let status = Self.goneOnRead && request.httpMethod == "GET" ? 404 : 200
+    let bearer = request.value(forHTTPHeaderField: "Authorization") ?? ""
+    Self.bearers.append(bearer)
+    let expired = Self.expiredBearer.map { bearer == "Bearer \($0)" } ?? false
+    let status = expired ? 401 : Self.goneOnRead && request.httpMethod == "GET" ? 404 : 200
     let response = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!
     client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
     client?.urlProtocol(self, didLoad: Self.answer)
@@ -459,4 +542,42 @@ extension CloudAccountRequestTests {
       XCTAssertEqual(record.keptComputerId, c.keptId, c.name)
     }
   }
+}
+
+extension CloudAccountRequestTests {
+  /// Pricing v3: when a reply asks for its ad, which reply shows the ads
+  /// notice, and when the words may say ads are on. Where the server
+  /// delivers the notice (`noticeDue` present), only the reply asked while it
+  /// was due shows it, and ads follow; ask-first places and older servers are
+  /// as before.
+  func testTheAdsNoticeShowsOnTheReplyThatDeliveredIt() throws {
+    func ads(_ fields: String) throws -> CloudPricingState.Ads {
+      try JSONDecoder().decode(CloudPricingState.Ads.self, from: Data(#"{"available":true,"discountPct":20,"windowMinutes":60,\#(fields)}"#.utf8))
+    }
+    // (name, ads, asks, says on, the delivering reply's notice, another reply's notice)
+    let cases: [(name: String, fields: String, asks: Bool, saysOn: Bool, delivering: Bool?, other: Bool?)] = [
+      ("starts on, notice due, price with ads", #""on":true,"startsOn":true,"noticeSeen":false,"noticeDue":true"#, true, true, true, nil),
+      ("starts on, notice due, past the first day", #""on":false,"startsOn":true,"noticeSeen":false,"noticeDue":true"#, true, false, true, nil),
+      ("starts on, delivered, no answer: its reply keeps the card, the next shows ads", #""on":true,"startsOn":true,"noticeSeen":false,"noticeDue":false"#, true, true, true, nil),
+      ("an answer of yes", #""on":true,"startsOn":true,"noticeSeen":true,"noticeDue":false"#, true, true, nil, nil),
+      ("turned off", #""on":false,"startsOn":true,"noticeSeen":true,"noticeDue":false"#, false, false, nil, nil),
+      ("ask-first place, not answered", #""on":false,"startsOn":false,"noticeSeen":false,"noticeDue":false"#, false, false, false, false),
+      ("older server, starts on, not answered", #""on":false,"startsOn":true,"noticeSeen":false"#, false, true, true, true),
+    ]
+    for c in cases {
+      let a = try ads(c.fields)
+      XCTAssertEqual(a.replyAsks, c.asks, "asks: \(c.name)")
+      XCTAssertEqual(a.saysOn, c.saysOn, "says on: \(c.name)")
+      XCTAssertEqual(a.replyNotice(turnKey: "c:t1", deliveryTurn: "c:t1", answeredHere: false), c.delivering, "delivering reply: \(c.name)")
+      XCTAssertEqual(a.replyNotice(turnKey: "c:t2", deliveryTurn: "c:t1", answeredHere: false), c.other, "another reply: \(c.name)")
+      XCTAssertNil(a.replyNotice(turnKey: "c:t1", deliveryTurn: "c:t1", answeredHere: true), "answered here: \(c.name)")
+    }
+  }
+}
+
+private final class LockedCounter: @unchecked Sendable {
+  private let lock = NSLock()
+  private var count = 0
+  var value: Int { lock.withLock { count } }
+  func increment() { lock.withLock { count += 1 } }
 }

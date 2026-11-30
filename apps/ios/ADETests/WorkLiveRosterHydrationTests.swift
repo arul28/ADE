@@ -366,6 +366,52 @@ final class WorkLiveRosterHydrationTests: XCTestCase {
   }
 
   @MainActor
+  func testFailedAnalyticsOptOutOnRetiredSocketLeavesItsReplacementConnected() async throws {
+    let database = DatabaseService(baseURL: makeTemporaryDirectory())
+    defer { database.close() }
+    let service = SyncService(database: database)
+    try service.applyHelloPayloadForTesting([
+      "brain": ["deviceId": "host-1", "deviceName": "Mac Studio"],
+      "features": [
+        "commandRouting": [
+          "mode": "allowlisted",
+          "actions": [[
+            "action": "analytics.setClientEnabled",
+            "scope": "runtime",
+            "policy": ["viewerAllowed": true],
+          ]],
+        ],
+      ],
+    ])
+    service.configureConnectedTransportForTesting()
+    service.beginOutboundEnvelopeCaptureForTesting()
+    defer {
+      service.endOutboundEnvelopeCaptureForTesting()
+      service.disconnect(clearCredentials: false)
+    }
+    XCTAssertTrue(service.supportsRemoteAction("analytics.setClientEnabled"))
+
+    let optOut = Task { await service.setProductAnalyticsClientEnabled(false) }
+    var requestId: String?
+    for _ in 0..<20 where requestId == nil {
+      await Task.yield()
+      requestId = service.capturedOutboundRequestIdsForTesting(type: "command").first
+    }
+    XCTAssertNotNil(requestId)
+
+    // A project switch replaces the socket right after its hello: the opt-out
+    // sent on the old socket fails with it, and must not close the new one.
+    service.teardownSocketForTesting()
+    service.configureConnectedTransportForTesting()
+    let replacementGeneration = service.connectionGenerationForTesting()
+
+    let acknowledged = await optOut.value
+    XCTAssertFalse(acknowledged)
+    XCTAssertEqual(service.connectionState, .connected)
+    XCTAssertEqual(service.connectionGenerationForTesting(), replacementGeneration)
+  }
+
+  @MainActor
   func testSuspendedWorkRefreshCancelsAfterProjectSwitchWithoutMutatingNewProject() async throws {
     let database = DatabaseService(baseURL: makeTemporaryDirectory())
     defer { database.close() }

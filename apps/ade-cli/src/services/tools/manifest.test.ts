@@ -206,7 +206,7 @@ describe("resolveMachineToolsRoot", () => {
     const beta = resolveMachineToolsRoot({ HOME: "/Users/x", ADE_HOME: "/Users/x/.ade-beta" }, "darwin");
     expect(beta).toBe(stable);
     // Built with the host's path rules, like a POSIX host would: a Windows host spells it with backslashes.
-    expect(stable).toBe(path.join("/Users/x", ".ade", "tools"));
+    expect(stable).toBe(path.join("/Users/x", ".daex", "tools"));
   });
 
   it("lands under LOCALAPPDATA on Windows so 650 MB never roams", () => {

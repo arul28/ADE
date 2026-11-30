@@ -1,6 +1,5 @@
 import { deleteAccountPhone } from "./phones";
 import { purgeRelayAccountData, type RelayAccountPurgeEnv } from "../activityRelay";
-import { cancelAccountSubscription } from "./billing";
 import { deleteAllAccountChats } from "./chats";
 import { deleteAccountLaunches } from "./launches";
 import { deleteAccountAutomations } from "./automations";
@@ -29,11 +28,11 @@ export async function deleteCloudAccount(
   userId: string,
 ): Promise<void> {
   const now = Date.now();
-  const account = await env.DB.prepare("select * from cloud_accounts where user_id = ?").bind(userId).first<AccountRow>();
+  const account = await env.DB.prepare("select user_id from cloud_accounts where user_id = ?").bind(userId).first<Pick<AccountRow, "user_id">>();
   if (account) {
-    // First, so anything that lands while the rest runs is cleaned up too.
+    // First, so anything that lands while the rest runs is cleaned up too. Its subscriptions end in their own step,
+    // after this one (`cancelDeletedAccountBilling`), so Stripe never holds back the data and the computers.
     await env.DB.prepare("update cloud_accounts set deleted_at = coalesce(deleted_at, ?) where user_id = ?").bind(now, userId).run();
-    await cancelAccountSubscription(env, account, now);
   }
 
   const real = (await listComputers(env, userId)).filter((computer) => !isPendingId(computer.instance_id));
@@ -123,6 +122,10 @@ export async function deleteCloudAccount(
     env.DB.prepare("delete from cloud_revyl_days where user_id = ?").bind(userId),
     // Its builds (the one-at-a-time claim and the Revyl limit): their charges are in `cloud_revyl_days` above, so they go.
     env.DB.prepare("delete from cloud_phone_builds where user_id = ?").bind(userId),
+    // Which chat drove which phone (`cloud_phone_chats`): the person's own, so it goes.
+    env.DB.prepare("delete from cloud_phone_chats where user_id = ?").bind(userId),
+    // The Stripe backstop's row (`cloud_stripe_backstop`): its Checkout time and next look.
+    env.DB.prepare("delete from cloud_stripe_backstop where user_id = ?").bind(userId),
     env.DB.prepare("update cloud_abuse_events set user_id = ? where user_id = ?").bind(gone, userId),
     env.DB.prepare("update cloud_owner_alerts set user_id = ? where user_id = ?").bind(gone, userId),
     env.DB.prepare("delete from cloud_cpu_reports where user_id = ?").bind(userId),

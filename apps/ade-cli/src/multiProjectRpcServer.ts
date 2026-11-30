@@ -1,3 +1,6 @@
+import { accountRepoScopeKey as repoScopeKeyOf } from "../../desktop/src/shared/accountSettingsScope";
+import { readGitOriginUrl as readCheckoutOriginUrl } from "../../desktop/src/main/services/projects/recentProjectSummary";
+import { repositoryKeysOnThisComputer } from "./services/projects/accountProjectAliases";
 import type { BrainKeepAwakeService } from "./services/power/brainKeepAwakeService";
 import { brainPingReply } from "./services/runtime/brainLoopWatchdog";
 import { CHAT_LAUNCH_KINDS } from "../../desktop/src/shared/types/chatLaunch";
@@ -89,7 +92,7 @@ import {
   projectRecordIconValue,
   projectRecordNameValue,
   type ProjectRecordIconValue,
-  type ProjectRecordNameValue,
+  type ProjectRecordNamedValue,
 } from "../../desktop/src/shared/projectRecord";
 import {
   ProjectRegistry,
@@ -189,6 +192,7 @@ import { mapPlatform } from "./services/sync/syncProtocol";
 import { RUNTIME_COMPAT_LEVEL } from "../../desktop/src/shared/adeRuntimeProtocol";
 import {
   REMOTE_CALLER_PARAM,
+  EXPECTED_REPOSITORY_PARAM,
   foreignCallerSessionId,
   isAgentRemoteClientName,
   isRemoteBrainCallerClientName,
@@ -214,6 +218,7 @@ import { readPermissionLevel } from "../../desktop/src/shared/permissionLadder";
 import { readInstalledDesktopAppVersion } from "../../desktop/src/main/services/native/nativeHelperPaths";
 import { brainStartedAgoMs, readMachineUpdateBlock } from "./lib/hostUpdateFacts";
 import { readDesktopUpdateInstallMode } from "../../desktop/src/main/services/native/desktopUpdateInstallMode";
+import { resolveProjectAdeDir } from "../../desktop/src/shared/adeDirNames";
 
 type HandlerEntry = {
   handler: JsonRpcHandler & { dispose?: () => void };
@@ -392,6 +397,12 @@ export type MultiProjectRpcHandlerOptions = {
    * refuse both methods.
    */
   agentMachineBridge?: Pick<AgentMachineBridge, "call" | "listMachines"> | null;
+  /**
+   * The account signed in on this machine, for the repository proof of a call
+   * that names `EXPECTED_REPOSITORY_PARAM`. Defaults to the machine's shared
+   * account stores.
+   */
+  getAccountUserId?: () => string | null;
   /**
    * Chats starting children outside their own scope (another project, the
    * personal scope, another machine) and the wakes that come back. Absent on
@@ -1298,7 +1309,7 @@ async function projectIconSignature(rootPath: string, sourcePath: string | null)
     rootPath,
     path.join(rootPath, "apps"),
     path.join(rootPath, "packages"),
-    path.join(rootPath, ".ade", "local.yaml"),
+    path.join(resolveProjectAdeDir(rootPath), "local.yaml"),
     ...(sourcePath ? [sourcePath] : []),
   ];
   return (await Promise.all(watched.map(statStamp))).join("|");
@@ -1697,7 +1708,7 @@ function readProjectId(params: Record<string, unknown>): ProjectId | null {
 }
 
 /** `params.displayName`, normalized, or null when not asked for. An empty or non-text name is refused. */
-function readRequestedProjectDisplayName(params: Record<string, unknown>): ProjectRecordNameValue | null {
+function readRequestedProjectDisplayName(params: Record<string, unknown>): ProjectRecordNamedValue | null {
   if (params.displayName === undefined || params.displayName === null) return null;
   const value = typeof params.displayName === "string" ? projectRecordNameValue(params.displayName) : null;
   if (!value) {
@@ -2259,6 +2270,36 @@ export function createMultiProjectRpcRequestHandler(
       if (typeof claim.turnId === "string") noteExternalChatTurn(foreignId, claim.turnId.trim().slice(0, 200));
     }
     return foreignId;
+  };
+
+  /**
+   * `EXPECTED_REPOSITORY_PARAM`: the caller picked this checkout under another
+   * address of its repository (a rename). Runs only when the checkout's own
+   * address is that repository by THIS machine's proof (its own GitHub lookup
+   * gives the account project's id, `repositoryKeys`); another repository that
+   * took an old address, or an address this machine never proved, is refused
+   * and nothing runs.
+   */
+  const assertProjectIsExpectedRepository = (projectId: ProjectId, params: Record<string, unknown>): void => {
+    const raw = params[EXPECTED_REPOSITORY_PARAM];
+    if (raw === undefined) return;
+    const expected = typeof raw === "string" ? raw.trim().toLowerCase() : "";
+    const record = projectRegistry.get(projectId) ?? projectRegistry.get(projectRegistry.resolveMovedProjectId(projectId) ?? "");
+    let origin: string | null = record?.gitOriginUrl ?? null;
+    try {
+      if (record) origin = readCheckoutOriginUrl(record.rootPath) ?? origin;
+    } catch {
+      // The registry's origin stands in.
+    }
+    const own = repoScopeKeyOf(origin);
+    const accountUserId = options.getAccountUserId
+      ? options.getAccountUserId()
+      : getMachineAccountStores(machineProjectLogger).accountUserId();
+    if (expected && own && (own === expected || repositoryKeysOnThisComputer(own, accountUserId).read.includes(expected))) return;
+    throw new JsonRpcError(
+      JsonRpcErrorCode.invalidParams,
+      `This machine can't confirm that its checkout is the repository the call names (${expected.replace(/^repo:/, "") || "none"}), so nothing ran. Open that repository here, or pass --project.`,
+    );
   };
 
   /** A field of this request's remote claim (calling chat, wake token). */
@@ -3213,6 +3254,9 @@ export function createMultiProjectRpcRequestHandler(
           // the user") as a notice, not as a finished turn. A sender skips
           // notices to a runtime without this.
           externalWakeNotices: true,
+          // A call naming `EXPECTED_REPOSITORY_PARAM` runs only in a checkout
+          // this machine proves is that repository (a rename).
+          expectedRepositoryCheck: true,
           // `chat.sendMessage` drops a repeat of a `clientSendId` it has seen.
           // A client retries a send of unknown outcome only against this.
           clientSendDedupe: true,
@@ -4486,7 +4530,7 @@ export function createMultiProjectRpcRequestHandler(
      * (`project.name` in the account settings store), so every machine of the
      * account shows it; with none, it is this machine's only.
      */
-    const withRequestedDisplayName = (record: ProjectRecord, name: ProjectRecordNameValue | null): ProjectRecord => {
+    const withRequestedDisplayName = (record: ProjectRecord, name: ProjectRecordNamedValue | null): ProjectRecord => {
       if (!name) return record;
       const renamed = projectRegistry.setDisplayName(record.projectId, name.name);
       projectRecords?.writeName(renamed ?? record, name);
@@ -5105,6 +5149,9 @@ export function createMultiProjectRpcRequestHandler(
       );
     }
     if (projectId === MACHINE_SCOPE_PROJECT_ID) return await routeMachineScopeCall(request, params);
+    // A call that names the repository it means runs only in a checkout this
+    // machine proves is that repository, before anything else reads it.
+    assertProjectIsExpectedRepository(projectId, params);
     const foreignCaller = resolveForeignCaller(params);
     const handlerFor = (target: ProjectId): Promise<HandlerEntry> => (
       foreignCaller ? getForeignCallerProjectHandler(target, foreignCaller) : getProjectHandler(target, method)

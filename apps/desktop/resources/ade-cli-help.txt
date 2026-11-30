@@ -264,12 +264,12 @@ Lanes
                    [--linear-issues-json '[{...},{...}]'] [--text|--json]
   daex lanes defaults [--text|--json]
   daex lanes defaults set [--from default|primary|<branch>] [--on remote|local] [--template <id>|--no-template]
-                         [--branch-pattern <pattern>]   (e.g. "ade/{slug}", "{user}/{slug}", "{slug}")
+                         [--branch-pattern <pattern>]   (e.g. "daex/{slug}", "{user}/{slug}", "{slug}")
   daex lanes list | show | archive | unarchive | delete | deleted | appearance | templates | actions
 
   The project is the shell's project (ADE_PROJECT_ROOT, else the checkout you
   stand in). --project-root <dir>, before or after the subcommand, names
-  another one; then the shell's ADE_LANE_ID and ADE_WORKSPACE_ROOT are ignored.
+  another one; then the shell's DAEX_LANE_ID and DAEX_WORKSPACE_ROOT are ignored.
 
   "lanes create" pushes the new branch to origin with upstream tracking right
   away (best effort; the lane still works locally if the push fails), so the
@@ -498,7 +498,7 @@ Pull requests
     $ daex prs watch <pr> [--chat <id>]    Wake the chat on each PR change (failed check, checks passed, comments, conflict, merge)
     $ daex prs ship <pr> [--chat <id>]     Watch + standing instructions to take the PR to merged; waits for CI and review bots
     $ daex prs unwatch <pr> [--chat <id>]  Stop watching. <pr> is a DAEX PR id, a PR number, or a PR URL
-    $ daex prs watch-status [--chat <id>]  The chat's live watches. --chat defaults to $ADE_CHAT_SESSION_ID
+    $ daex prs watch-status [--chat <id>]  The chat's live watches. --chat defaults to $DAEX_CHAT_SESSION_ID
                                                       --pr takes a DAEX PR id (from 'daex prs list'), not a GitHub number or URL
     $ daex prs resolve-thread <pr> --thread <id>    Resolve a review thread
     $ daex prs labels set <pr> ready-to-merge       Replace labels
@@ -1423,8 +1423,8 @@ Proof and computer use
 
   Which directory the call claims
 
-  `ADE_WORKSPACE_ROOT` (the lane worktree) wins over the shell cwd, and with
-  only `ADE_LANE_ID` set the runtime resolves the lane's worktree itself — so
+  `DAEX_WORKSPACE_ROOT` (the lane worktree) wins over the shell cwd, and with
+  only `DAEX_LANE_ID` set the runtime resolves the lane's worktree itself — so
   a command spawned from outside the worktree still authorizes correctly. A
   rejection names the path used, where it came from, and the authorized root.
 
@@ -1926,7 +1926,7 @@ App Control
     $ daex app-control launch --command "npm run dev" --text
     $ daex app-control launch pnpm dev --text      The words after launch are the command
     $ daex app-control launch --command "pnpm dev" --cwd apps/desktop --text
-    $ daex app-control launch --command "/path/script.sh {ADE_APP_CONTROL_DEBUG_FLAGS}"
+    $ daex app-control launch --command "/path/script.sh {DAEX_APP_CONTROL_DEBUG_FLAGS}"
     $ daex app-control connect --cdp-port 9222     Attach to an app that is already running
     $ daex app-control claim --lane <lane-id>      Attribute the session to a lane
     $ daex app-control stop --text                 Quit the app DAEX launched; detach an attached one

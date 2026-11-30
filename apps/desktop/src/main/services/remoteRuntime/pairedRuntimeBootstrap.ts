@@ -211,6 +211,8 @@ export async function bootstrapPairedRuntime(args: {
     }
     let transport: SyncRuntimeTransport;
     const directConnectTimeoutMs = pairedRouteConnectTimeoutMs(candidate.kind, hasFallback);
+    // The connect's phases on this route, for the connected attempt's record.
+    let socketOpenAt: number | null = null;
     try {
       transport = await openTransport({
         credentials,
@@ -219,6 +221,7 @@ export async function bootstrapPairedRuntime(args: {
         relayAccountToken,
         ...(candidate.kind === "relay" ? { correlationId } : {}),
         ...(directConnectTimeoutMs != null ? { connectTimeoutMs: directConnectTimeoutMs } : {}),
+        onSocketOpen: () => { socketOpenAt = Date.now(); },
       });
     } catch (error) {
       if (error instanceof PairedRuntimeRelayAuthRequiredError) {
@@ -270,6 +273,7 @@ export async function bootstrapPairedRuntime(args: {
       continue;
     }
 
+    const helloAnsweredAt = Date.now();
     const client = new RuntimeRpcClient(transport);
     let initializeResult: unknown;
     const latencyStartedAt = Date.now();
@@ -307,6 +311,12 @@ export async function bootstrapPairedRuntime(args: {
       throw compatibilityError(error);
     }
     const latencyMs = Math.max(0, Date.now() - latencyStartedAt);
+    const sinceAttempt = (at: number | null) => (at == null ? null : Math.max(0, at - attemptStartedAt));
+    const phases = {
+      socketMs: sinceAttempt(socketOpenAt),
+      helloMs: sinceAttempt(helloAnsweredAt),
+      initializeMs: sinceAttempt(latencyStartedAt + latencyMs),
+    };
 
     let initializeInfo: ReturnType<typeof validateRemoteRuntimeInitializeResult>;
     try {
@@ -352,6 +362,7 @@ export async function bootstrapPairedRuntime(args: {
         startedAt: attemptStartedAt,
         durationMs: Math.max(0, connectedAt - attemptStartedAt),
         outcome: "connected",
+        phases,
       });
       const updated = args.registry.update(args.target.id, {
         lastSeenArch: pairedArch(args.target, credentials),

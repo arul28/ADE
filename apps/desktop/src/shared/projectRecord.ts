@@ -86,10 +86,20 @@ export function projectRecordIconValue(dataUrl: string): ProjectRecordIconValue 
   return jsonBytes(value) < PROJECT_RECORD_ICON_MAX_VALUE_BYTES ? value : null;
 }
 
-/** Trims and limits a display name; null when nothing is left. */
+/**
+ * Marks that reorder text without showing: a name holding one could read
+ * as another name (or move the app's name after it) in a tab or a title.
+ */
+const BIDI_CONTROLS_RE = /[؜‎‏‪-‮⁦-⁩]/g;
+
+/**
+ * Trims and limits a display name; null when nothing is left. Control
+ * characters (C0, DEL and C1) become spaces and direction marks are dropped,
+ * on every write and every read.
+ */
 function normalizeProjectRecordName(name: unknown): string | null {
   if (typeof name !== "string") return null;
-  const trimmed = name.replace(/[\u0000-\u001f\u007f]+/g, " ").trim();
+  const trimmed = name.replace(BIDI_CONTROLS_RE, "").replace(/[\u0000-\u001f\u007f-\u009f]+/g, " ").trim();
   if (!trimmed) return null;
   const chars = Array.from(trimmed);
   return chars.length > PROJECT_RECORD_NAME_MAX_CHARS
@@ -97,11 +107,18 @@ function normalizeProjectRecordName(name: unknown): string | null {
     : trimmed;
 }
 
-/** A display name as the account stores it. */
-export type ProjectRecordNameValue = { v: typeof RECORD_VERSION; name: string };
+/**
+ * A display name as the account stores it, or "no name": someone cleared
+ * the name, so every machine shows the folder's name again. An older ADE
+ * reads "no name" as no name too.
+ */
+export type ProjectRecordNamedValue = { v: typeof RECORD_VERSION; name: string };
+export type ProjectRecordNameValue = ProjectRecordNamedValue | { v: typeof RECORD_VERSION; none: true };
+
+export const PROJECT_RECORD_NO_NAME: ProjectRecordNameValue = Object.freeze({ v: RECORD_VERSION, none: true as const });
 
 /** The value to store for a display name a person chose, or null when nothing is left after trimming. */
-export function projectRecordNameValue(name: string): ProjectRecordNameValue | null {
+export function projectRecordNameValue(name: string): ProjectRecordNamedValue | null {
   const normalized = normalizeProjectRecordName(name);
   return normalized ? { v: RECORD_VERSION, name: normalized } : null;
 }
@@ -110,6 +127,40 @@ export function projectRecordNameValue(name: string): ProjectRecordNameValue | n
 export function decodeProjectRecordName(raw: unknown): string | null {
   if (!isRecord(raw) || raw.v !== RECORD_VERSION) return null;
   return normalizeProjectRecordName(raw.name);
+}
+
+function isNoProjectRecordName(raw: unknown): boolean {
+  return isRecord(raw) && raw.v === RECORD_VERSION && raw.none === true;
+}
+
+/**
+ * What the account says about a repository's name across its keys
+ * (`RepositoryKeys.read`, the current address first): the first key that
+ * holds any value decides, so a name or a "no name" saved under the current
+ * address beats an older name left under an old address.
+ * - `name`: every machine shows it.
+ * - `none`: someone cleared it. Final: every machine shows the folder's name,
+ *   even one that keeps a name of its own for the folder.
+ * - `absent`: no value (or one this version cannot read): a machine may show
+ *   its own name for the folder.
+ */
+export type ProjectRecordNameDecision = { state: "name"; name: string } | { state: "none" } | { state: "absent" };
+
+export function decideProjectRecordName(scopes: readonly string[], read: (scope: string) => unknown): ProjectRecordNameDecision {
+  for (const scope of scopes) {
+    const raw = read(scope);
+    if (raw === undefined || raw === null) continue;
+    if (isRecord(raw) && raw.v === RECORD_VERSION && raw.none === true) return { state: "none" };
+    const name = decodeProjectRecordName(raw);
+    return name ? { state: "name", name } : { state: "absent" };
+  }
+  return { state: "absent" };
+}
+
+/** The shared name (`decideProjectRecordName`), or null when the account holds none. */
+export function firstProjectRecordName(scopes: readonly string[], read: (scope: string) => unknown): string | null {
+  const decision = decideProjectRecordName(scopes, read);
+  return decision.state === "name" ? decision.name : null;
 }
 
 /**
@@ -133,7 +184,7 @@ export function isSendableProjectRecordValue(key: string, value: unknown): boole
     if (icon.state === "none") return true;
     return icon.state === "custom" && projectRecordIconValue(icon.dataUrl) !== null;
   }
-  if (key === PROJECT_RECORD_NAME_KEY) return decodeProjectRecordName(value) !== null;
+  if (key === PROJECT_RECORD_NAME_KEY) return decodeProjectRecordName(value) !== null || isNoProjectRecordName(value);
   return false;
 }
 

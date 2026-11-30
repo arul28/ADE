@@ -1,3 +1,7 @@
+// MUST stay the first import: folds DAEX_* env vars into the ADE_* names the
+// code reads, before any module reads one at load time (shared/envAliases.ts).
+import "../shared/envAliasesInit";
+import { describeDaexEnvAliasConflicts, takeDaexEnvAliasConflicts } from "../shared/envAliases";
 import { closeAllCloudPhoneViews } from "./services/adeCloud/registerCloudPhoneViewIpc";
 import { isCloudPhoneViewWindow } from "./services/adeCloud/cloudPhoneViewHost";
 import { stripInheritedProviderHomeEnv, stripParentClaudeSessionEnv } from "../shared/parentAgentEnv";
@@ -301,6 +305,7 @@ import {
   remoteBindingMatchesProject,
 } from "./services/attention/attentionItemRouting";
 import {
+  openInAttentionHost,
   openOnMachineOrSavedCopy,
   SAVED_CHAT_NO_REPOSITORY_MESSAGE,
   SAVED_CHAT_OPEN_FAILED_MESSAGE,
@@ -351,6 +356,7 @@ import { mobileProjectRepositoryIdentityFromGitOrigin } from "../shared/syncMobi
 import type {
   OpenProjectBinding,
   RemoteOpenProjectBinding,
+  AppNavigationFailure,
   AppNavigationRequest,
   AgentChatArmUpdateResumeResult,
   AgentChatInterruptedChatRef,
@@ -468,6 +474,7 @@ import { createAutomationService } from "./services/automations/automationServic
 import { createAutomationPlannerService } from "./services/automations/automationPlannerService";
 import { createAutomationSecretService } from "./services/automations/automationSecretService";
 import { createProjectSecretService } from "./services/secrets/projectSecretService";
+import { sameRepository } from "../shared/repositoryAliases";
 import { initApiKeyStore, saveOfferedApiKey } from "./services/ai/apiKeyStore";
 import { createAutomationIngressService, createKvIngressCursorStore } from "./services/automations/automationIngressService";
 import { createLinearAccessTokenGetter, createLinearIngressService } from "./services/automations/linearIngressService";
@@ -619,6 +626,7 @@ import { cleanupStaleTempArtifacts } from "./services/runtime/tempCleanupService
 import type { Logger } from "./services/logging/logger";
 import { resolveDesktopUserDataPath, resolveElectronAppDataPath } from "./desktopUserDataPath";
 import { createWebhookRemoteSource } from "./services/automations/webhookAutomationFactory";
+import { currentProjectAdeDir, resolveDefaultAdeHome, resolveProjectAdeDir } from "../shared/adeDirNames";
 
 /**
  * ADE's own windows: every BrowserWindow but the hidden offscreen ones that
@@ -792,7 +800,7 @@ configureDesktopUserDataPath();
       channel: normalizeAdePackageChannel(process.env.ADE_PACKAGE_CHANNEL),
       platform: process.platform,
       userDataPath: app.getPath("userData"),
-      adeHome: process.env.ADE_HOME?.trim() || path.join(os.homedir(), ".ade"),
+      adeHome: process.env.ADE_HOME?.trim() || resolveDefaultAdeHome(null),
     })
     : null;
   if (safeStorageKeyName && safeStorageKeyName !== app.getName()) app.setName(safeStorageKeyName);
@@ -1199,6 +1207,13 @@ function isAllowedAdeBrowserWebviewNavigation(rawUrl: string): boolean {
   }
 }
 
+/**
+ * Windows whose page has titled itself (the project tab bar names the
+ * project in front by its display name). Main titles a window only until
+ * then: a late project event must not put the folder's name back.
+ */
+const pageTitledWindows = new WeakSet<BrowserWindow>();
+
 async function createWindow(args: {
   logger?: Logger;
   /**
@@ -1318,6 +1333,10 @@ async function createWindow(args: {
   args.onCreated?.(win);
   if (args.bounds) win.showInactive();
   installEditableContextMenu(win);
+  win.on("page-title-updated", (_event, title) => {
+    // The page's own <title> is the app's name; any other title is the page's choice.
+    if (title !== BRAND.NAME) pageTitledWindows.add(win);
+  });
 
   win.webContents.on("will-attach-webview", (event, webPreferences, params) => {
     const src = typeof params.src === "string" ? params.src : "";
@@ -2796,6 +2815,8 @@ app.whenReady().then(async () => {
   const mobileSyncHandoffLeaseTimers = new Map<string, ReturnType<typeof setTimeout>>();
   const mobileSyncPreparationPromises = new Map<string, Promise<SyncProjectSwitchResultPayload>>();
   const localRuntimeLogger = createFileLogger(path.join(app.getPath("userData"), "local-runtime.jsonl"));
+  const envAliasConflicts = describeDaexEnvAliasConflicts(takeDaexEnvAliasConflicts());
+  if (envAliasConflicts) localRuntimeLogger.warn("env.daex_alias_conflict", { detail: envAliasConflicts });
   /**
    * The signed-in account owner, once there is an auth service to ask.
    *
@@ -3130,6 +3151,7 @@ app.whenReady().then(async () => {
   };
 
   const setWindowTitle = (win: BrowserWindow, title: string): void => {
+    if (pageTitledWindows.has(win)) return;
     try {
       win.setTitle(title);
     } catch {
@@ -4524,7 +4546,7 @@ app.whenReady().then(async () => {
     // but the db is gitignored and machine-local. A missing db, or a scaffold
     // first-open marker, means this machine has not finished a real bind yet.
     assertLocalProjectDataAvailable(projectRoot);
-    const hadAdeDir = fs.existsSync(path.join(projectRoot, ".ade", "ade.db"));
+    const hadAdeDir = fs.existsSync(path.join(resolveProjectAdeDir(projectRoot), "ade.db"));
     const scaffoldedFirstOpen = consumeFirstOpenStabilityMarker(projectRoot);
     const adePaths = ensureAdeDirs(projectRoot);
     const logger = createFileLogger(path.join(adePaths.logsDir, "main.jsonl"));
@@ -6327,12 +6349,12 @@ app.whenReady().then(async () => {
       seat: process.platform === "win32"
         ? createWindowsDesktopSeatAdapter({
           logger: macDesktopLogger,
-          adeHome: process.env.ADE_HOME?.trim() || path.join(os.homedir(), ".ade"),
+          adeHome: process.env.ADE_HOME?.trim() || resolveDefaultAdeHome(null),
         })
         : process.platform === "linux"
           ? createLinuxDesktopSeatAdapter({
             logger: macDesktopLogger,
-            adeHome: process.env.ADE_HOME?.trim() || path.join(os.homedir(), ".ade"),
+            adeHome: process.env.ADE_HOME?.trim() || resolveDefaultAdeHome(null),
           })
           : null,
       adeHome: process.env.ADE_HOME?.trim() || null,
@@ -7769,11 +7791,45 @@ app.whenReady().then(async () => {
       return;
     }
     if (!alert.sessionId) return;
+    // This computer's brain announced it, so the chat is in one of this
+    // computer's projects: open it there, not in whatever project the front
+    // window shows (whose copy does not have it).
+    const projectRoot = localDesktopAlertProjectRoot(alert);
     handleDeeplinkUrl(
       buildDeeplink({ kind: "session", sessionId: alert.sessionId }, { form: "ade" }),
       "notification:attention",
-      dispatchOrQueueAppNavigationRequest,
+      (request) => {
+        if (!projectRoot) {
+          dispatchOrQueueAppNavigationRequest(request);
+          return;
+        }
+        const inFrontWindow = (error: unknown) => {
+          logMachineEvent("warn", "attention.desktop_alert_project_open_failed", {
+            error: error instanceof Error ? error.message : String(error),
+          });
+          dispatchOrQueueAppNavigationRequest(request);
+        };
+        void deliverAppNavigationToProject(projectRoot, request)
+          .then((delivered) => { if (!delivered.ok) inFrontWindow(delivered.message); }, inFrontWindow);
+      },
+      // One line per click: the link names only the chat id.
+      (event, fields) => logMachineEvent(event.endsWith("_failed") ? "warn" : "info", event, { ...fields, projectFound: projectRoot !== null }),
     );
+  };
+  /**
+   * The project folder of a chat this computer's brain announced: the folder
+   * the alert names when it is on disk, else (an older brain) the project its
+   * id names here. Null when neither is one of this computer's projects.
+   */
+  const localDesktopAlertProjectRoot = (alert: DesktopAlert): string | null => {
+    const named = alert.projectRoot?.trim();
+    if (named && fs.existsSync(named)) return named;
+    for (const projectId of [alert.projectId, alert.canonicalProjectId]) {
+      const id = projectId?.trim();
+      const root = id ? resolveLinkProjectRoot(id, named ?? null) : null;
+      if (root) return root;
+    }
+    return null;
   };
   const desktopAlertPresenter = createDesktopAlertPresenter({
     isSupported: () => Notification.isSupported(),
@@ -8880,8 +8936,8 @@ app.whenReady().then(async () => {
    */
   const projectNotGitRepositoryError = (root: string, error: unknown): unknown => {
     if (expectedErrorKind(error) !== "user") return error;
-    // The home folder's `.ade` (or a custom `ADE_HOME`) is ADE's own home, not a project's data.
-    const adeData = path.join(root, ".ade");
+    // The home folder's data folder (or a custom `ADE_HOME`) is DAEX's own home, not a project's data.
+    const adeData = currentProjectAdeDir(root);
     const customAdeHome = process.env.ADE_HOME?.trim();
     if (pathsEqual(root, os.homedir()) || (customAdeHome && pathsEqual(adeData, customAdeHome))) return error;
     if (!fs.existsSync(adeData) || hasGitEntryAbove(root)) return error;
@@ -10601,6 +10657,29 @@ app.whenReady().then(async () => {
     }
   };
 
+  /** One of this computer's projects for a link's project id or folder, or null when it has none. */
+  const resolveLinkProjectRoot = (projectId: string, projectRoot: string | null): string | null =>
+    resolveLocalProjectRoot(projectId, projectRoot, {
+      candidates: () => [
+        ...[...projectContexts.entries()]
+          .map(([root, context]) => ({ root, projectId: context.projectId })),
+        ...readLocalRecentProjects()
+          .map(inspectRecentProject)
+          // A remote recent has no local project id, and its root path
+          // names a directory on the OTHER machine — resolving a local
+          // destination against it would be a wrong answer, not a match.
+          .filter((entry): entry is typeof entry & { projectId: string } =>
+            typeof entry.projectId === "string" && entry.projectId.length > 0)
+          .map((entry) => ({
+            root: entry.summary.rootPath,
+            projectId: entry.projectId,
+          })),
+        ...registeredLinkProjects(),
+      ],
+      pathsEqual,
+      deriveProjectId,
+    });
+
   /**
    * A lane link that names a computer this desktop isn't connected to, for a
    * lane the account keeps without a computer (an ADE Cloud lane that was
@@ -10677,27 +10756,7 @@ app.whenReady().then(async () => {
       const handledByOwner = await dispatchOwnerAwareNavigation(request, {
         getLocalMachineKey: () =>
           ipcBridge?.getLocalMachineIdentity().machineKey ?? "",
-        resolveLocalProjectRoot: (projectId, projectRoot) =>
-          resolveLocalProjectRoot(projectId, projectRoot, {
-            candidates: () => [
-              ...[...projectContexts.entries()]
-                .map(([root, context]) => ({ root, projectId: context.projectId })),
-              ...readLocalRecentProjects()
-                .map(inspectRecentProject)
-                // A remote recent has no local project id, and its root path
-                // names a directory on the OTHER machine — resolving a local
-                // destination against it would be a wrong answer, not a match.
-                .filter((entry): entry is typeof entry & { projectId: string } =>
-                  typeof entry.projectId === "string" && entry.projectId.length > 0)
-                .map((entry) => ({
-                  root: entry.summary.rootPath,
-                  projectId: entry.projectId,
-                })),
-              ...registeredLinkProjects(),
-            ],
-            pathsEqual,
-            deriveProjectId,
-          }),
+        resolveLocalProjectRoot: resolveLinkProjectRoot,
         deliverLocal: async (projectRoot, ownedRequest) => {
           const delivered = await deliverAppNavigationToProject(
             projectRoot,
@@ -11277,7 +11336,8 @@ app.whenReady().then(async () => {
       }
       const binding = windowProjectBindings.get(win.id);
       if (!binding || (savedTargetId != null && binding.targetId === savedTargetId)) return false;
-      if (projectKey && normalizeGitRemoteIdentity(binding.gitOriginUrl ?? null) === projectKey) return true;
+      // Its origin may be an earlier or later address of the same account project (a rename).
+      if (projectKey && sameRepository(normalizeGitRemoteIdentity(binding.gitOriginUrl ?? null), projectKey, project ? [project] : null)) return true;
       if (!project) return false;
       if (isAdeCloudBinding(binding)) return binding.projectId === project.id;
       return project.copies.some((copy) => {
@@ -11415,37 +11475,38 @@ app.whenReady().then(async () => {
     );
 
     if (requiresRemoteMachine) {
-      // A window this open opened and has not used yet: the next route takes
-      // it, and it closes when none does, so a failed open leaves the person
-      // where they were instead of on an empty window.
-      const spare: { host: AttentionHost | null } = { host: null };
-      const takeHost = async (): Promise<AttentionHost | null> => {
-        const host = spare.host ?? await acquireRemoteAttentionHost();
-        spare.host = null;
-        return host;
-      };
-      try {
+      // A window this open made and did not use closes; one it took for an
+      // open that failed stays and says why, with a Retry of this same open.
+      await openInAttentionHost<AttentionHost>({
+        acquire: acquireRemoteAttentionHost,
+        alive: (host) => !host.win.isDestroyed(),
+        close: (host) => closeWindowWithoutPrompt(host.win),
+        showFailure: (host, error) => {
+          logMachineEvent("warn", "attention.open_failed", { error: error instanceof Error ? error.message : String(error) });
+          foregroundAttentionWindow(host.win);
+          host.win.webContents.send(IPC.appNavigationFailed, {
+            ...ownerNavigationFailureCopy(error),
+            // A cause the person settles (a computer they deleted) is not DAEX's to hear about.
+            expected: expectedErrorKind(error) === "user",
+            retryAttentionItem: item,
+          } satisfies AppNavigationFailure);
+        },
+      }, ({ take, keepSpare }) => openOnMachineOrSavedCopy({
+        machineKey: accountMachineKey,
+        chatId: item.destination.kind === "session" ? item.destination.sessionId : null,
         // An offline machine may be gone: the account is asked before any pair.
-        await openOnMachineOrSavedCopy({
+        checkFirst: !item.machine.online,
+      }, {
+        readAccount: readSavedChatAccount,
+        computerGone: cloudComputerGone,
+        openOnMachine: () => openAttentionItemOnMachine(item, request, accountMachineKey, targetId, take, keepSpare),
+        openSavedChat: (saved) => openSavedChatCopy(saved, request, take),
+        openAsleepOnAdeCloud: (error) => openAsleepCopyOnAdeCloud(error, {
           machineKey: accountMachineKey,
-          chatId: item.destination.kind === "session" ? item.destination.sessionId : null,
-          checkFirst: !item.machine.online,
-        }, {
-          readAccount: readSavedChatAccount,
-          computerGone: cloudComputerGone,
-          openOnMachine: () => openAttentionItemOnMachine(item, request, accountMachineKey, targetId, takeHost, (host) => {
-            if (host.opened) spare.host = host;
-          }),
-          openSavedChat: (saved) => openSavedChatCopy(saved, request, takeHost),
-          openAsleepOnAdeCloud: (error) => openAsleepCopyOnAdeCloud(error, {
-            machineKey: accountMachineKey,
-            projectId: item.project.canonicalId ?? null,
-            rootPath: item.project.rootPath ?? null,
-          }, request, takeHost),
-        });
-      } finally {
-        if (spare.host && !spare.host.win.isDestroyed()) closeWindowWithoutPrompt(spare.host.win);
-      }
+          projectId: item.project.canonicalId ?? null,
+          rootPath: item.project.rootPath ?? null,
+        }, request, take),
+      }));
       return;
     }
 

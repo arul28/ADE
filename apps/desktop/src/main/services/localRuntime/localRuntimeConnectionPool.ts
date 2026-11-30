@@ -104,6 +104,7 @@ import { callerReportsFailureParam, isInCapturedIpcCall } from "../../sentry/ipc
 import { addSentryBreadcrumb } from "../../../shared/sentry/capture";
 import { forwardSignalToSentry } from "../../../shared/sentry/logBridge";
 import { BRAND } from "../../../shared/brand";
+import { defaultHomeSpellings } from "../../../shared/adeDirNames";
 
 /** The machine scope as a project record, so the per-root calls reach it unchanged. */
 const MACHINE_SCOPE_PROJECT_RECORD: RemoteRuntimeProjectRecord = {
@@ -334,10 +335,11 @@ function defaultChannelRuntimeSocketPaths(): Set<string> {
   } = process.env;
   // Every name each channel's brain answers on: on Windows that includes the
   // pipe names an older ADE derived (`resolveMachineEndpointNames`).
-  return new Set([".ade", ".ade-alpha"].flatMap((homeName) =>
+  // Both names of each channel's home (DAEX-WINDOW: the old names until the window ends).
+  return new Set([...defaultHomeSpellings(null), ...defaultHomeSpellings("alpha")].flatMap((home) =>
     resolveMachineEndpointNames({
       ...channelEnv,
-      ADE_HOME: path.join(os.homedir(), homeName),
+      ADE_HOME: home,
     }).runtime
   ).map(normalizeComparableSocketPath));
 }

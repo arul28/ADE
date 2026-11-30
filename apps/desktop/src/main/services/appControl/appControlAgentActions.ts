@@ -85,6 +85,7 @@ import {
 } from "../demoVideo/demoTrackTargets";
 import { demoTypingPlan, typeDemoText } from "../demoVideo/demoPacing";
 import { appControlRecordingKey } from "./appControlRecording";
+import { resolveProjectAdeDir } from "../../../shared/adeDirNames";
 
 /**
  * App Control's agent action model.
@@ -180,7 +181,7 @@ export function createAppControlAgentActions<TClient extends AppControlAgentCdpC
 
   const observationRootFor = (session: AppControlSession): string => {
     const projectRoot = deps.resolveProjectRoot(session.projectRoot);
-    return path.join(projectRoot, deps.observationCacheDir ?? APP_CONTROL_OBSERVATION_CACHE_DIR);
+    return path.join(resolveProjectAdeDir(projectRoot), deps.observationCacheDir ?? APP_CONTROL_OBSERVATION_CACHE_DIR);
   };
 
   const evaluateAgentDom = async (

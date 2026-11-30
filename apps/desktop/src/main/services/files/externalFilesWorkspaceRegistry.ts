@@ -8,6 +8,7 @@ import type {
 } from "../../../shared/types";
 import { EXTERNAL_FILES_WORKSPACE_ID_PREFIX as EXTERNAL_WORKSPACE_PREFIX } from "../../../shared/types/files";
 import { normalizeRelative } from "../shared/utils";
+import { pathKeyAcrossDataFolderMove } from "../../../shared/adeDirNames";
 
 export type ExternalFilesWorkspaceRegistry = {
   list: () => FilesWorkspace[];
@@ -18,7 +19,7 @@ export type ExternalFilesWorkspaceRegistry = {
 };
 
 function externalWorkspaceIdForRoot(rootPath: string): string {
-  const hash = createHash("sha256").update(rootPath).digest("hex").slice(0, 16);
+  const hash = createHash("sha256").update(pathKeyAcrossDataFolderMove(rootPath)).digest("hex").slice(0, 16);
   return `${EXTERNAL_WORKSPACE_PREFIX}${hash}`;
 }
 

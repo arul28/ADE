@@ -28,7 +28,6 @@ import {
   cloudPhoneAbilitiesOf,
   cloudPhoneLacks,
   isCloudPhoneAbility,
-  withoutPhoneProviderNames,
   type CloudPhoneAbility,
   type CloudPhoneBuildNeed,
   type CloudPhoneDevice,
@@ -204,6 +203,9 @@ export function createCloudPhoneService(deps: CloudPhoneServiceDeps) {
   const lastBuilds = new Map<string, { fingerprint: string; version: string; job: string; at: number; account: string | null }>();
   /** The phones each chat's calls drove, so `stop` and `getStatus` say what that chat's phones used. */
   const chatPhones = new Map<string, Set<string>>();
+  /** Chat-and-phone pairs the account server took (`noteChatPhone`), and those on their way. */
+  const linkedPairs = new Set<string>();
+  const linking = new Set<string>();
   /** `keepsComputerAwake`'s last read of the live run's phone: one read a minute at most, however often the busy list asks. */
   let awakeRead: { phoneId: string; at: number; awake: boolean } | null = null;
 
@@ -463,7 +465,12 @@ export function createCloudPhoneService(deps: CloudPhoneServiceDeps) {
     }
   }
 
-  /** A chat's call drove this phone: its minutes are the chat's to read (`chatUse`). */
+  /**
+   * A chat's call drove this phone: its minutes are the chat's to read
+   * (`chatUse`). The account server keeps the pair (the first time this brain
+   * sees it), so every machine, and this one after a restart, answers the
+   * same; this brain's own set answers a server from before that.
+   */
   function noteChatPhone(chatSessionId: string | null, phoneId: string): void {
     if (!chatSessionId) return;
     const phones = chatPhones.get(chatSessionId) ?? new Set<string>();
@@ -471,20 +478,46 @@ export function createCloudPhoneService(deps: CloudPhoneServiceDeps) {
     chatPhones.delete(chatSessionId);
     chatPhones.set(chatSessionId, phones);
     if (chatPhones.size > CHAT_PHONES_LIMIT) chatPhones.delete(chatPhones.keys().next().value as string);
+    // Sent until one lands: a pair is marked only once the server took it, so a failed send goes again next call.
+    const pair = `${chatSessionId}\0${phoneId}`;
+    if (linkedPairs.has(pair) || linking.has(pair)) return;
+    linking.add(pair);
+    void provider().then((client) => client.phoneChat?.({ phoneId, chatId: chatSessionId })).then(() => {
+      linkedPairs.add(pair);
+      if (linkedPairs.size > CHAT_PHONES_LIMIT * 4) linkedPairs.delete(linkedPairs.values().next().value as string);
+    }, (error: unknown) => {
+      // A missed link leaves this brain's own count for the chat; the command goes on.
+      deps.logger?.warn?.("cloud_phone.chat_link_failed", { error: error instanceof Error ? error.message : String(error) });
+    }).finally(() => linking.delete(pair));
   }
 
   /**
-   * What the phones a chat drove used this period, in the server's own
-   * minutes (`recent`, billed minutes or so far), or null when this brain saw
-   * the chat drive none or the server names no phones (an older one).
+   * What the phones a chat drove used this period: the server's answer for
+   * the chat (`chatUse`, every one of them), else from this brain's own set
+   * and the server's `recent` (an older server; partial when a phone is
+   * older than those shown), else null (this brain saw it drive none).
    */
-  function chatUseOf(state: { recent?: Array<{ id?: string; minutes: number }> }, chatSessionId: string | null): { minutes: number; phones: number; partial: boolean } | null {
-    const phones = chatSessionId ? chatPhones.get(chatSessionId) : null;
+  function chatUseOf(state: { recent?: Array<{ id?: string; minutes: number; seconds?: number }>; chatUse?: { minutes: number; seconds: number; phones: number } }, chatSessionId: string | null): { minutes: number; seconds: number; phones: number; partial: boolean } | null {
+    if (!chatSessionId) return null;
+    // The server's count, once it holds any of this chat's phones; none yet (a link still on its way) reads this brain's own.
+    if (state.chatUse?.phones) return { ...state.chatUse, partial: false };
+    const phones = chatPhones.get(chatSessionId);
     if (!phones?.size || !state.recent?.some((use) => typeof use.id === "string")) return null;
     const used = state.recent.filter((use) => use.id && phones.has(use.id));
     // The server lists only the period's newest phones: a chat phone older than those is missing from the sum.
-    return { minutes: used.reduce((sum, use) => sum + use.minutes, 0), phones: used.length, partial: used.length < phones.size };
+    const seconds = used.reduce((sum, use) => sum + (use.seconds ?? use.minutes * 60), 0);
+    // As the server's own `chatUse` reads them: down to the tenth, at least 0.1 (a server from before: whole minutes).
+    const minutes = used.every((use) => typeof use.seconds === "number")
+      ? (seconds > 0 ? Math.max(0.1, Math.floor(seconds / 6) / 10) : 0)
+      : used.reduce((sum, use) => sum + use.minutes, 0);
+    return { minutes, seconds, phones: used.length, partial: used.length < phones.size };
   }
+
+  /** A status read's `chat` for the caller's chat, so the server answers its `chatUse`. */
+  const chatOf = (args: unknown): { chat?: string } => {
+    const chat = cloudPhoneCallerChat(args);
+    return chat ? { chat } : {};
+  };
 
   /** The driver whose builds run on build runners before any phone (Revyl's), when a provider has them. */
   const runnerDriver = (): CloudPhoneDriver | null => Object.values(drivers).find((driver) => driver.buildOnRunner) ?? null;
@@ -720,7 +753,7 @@ export function createCloudPhoneService(deps: CloudPhoneServiceDeps) {
         return { access: "off", minutes: null, phone: null, capabilities: [], supported: false, reason: await deps.whyNoProvider() ?? `Sign in to ${BRAND.NAME} to use the ${BRAND.CLOUD_NAME} iPhone.` };
       }
       const askedAt = Date.now();
-      const state = await client.phoneState();
+      const state = await client.phoneState(chatOf(args));
       if (!state.phone) held = null;
       const tracked = liveRun;
       if (tracked && tracked.account !== accountOf(client)) liveRun = null;
@@ -769,7 +802,7 @@ export function createCloudPhoneService(deps: CloudPhoneServiceDeps) {
     },
 
     /** Stops the account's phone; for a chat's call, what that chat's phones used this period (`chatUse`). */
-    async stop(args?: unknown): Promise<{ stopped: boolean; chatUse?: { minutes: number; phones: number; partial: boolean } | null }> {
+    async stop(args?: unknown): Promise<{ stopped: boolean; chatUse?: { minutes: number; seconds: number; phones: number; partial: boolean } | null }> {
       held = null;
       const stopping = liveRun;
       const client = await provider();
@@ -781,9 +814,9 @@ export function createCloudPhoneService(deps: CloudPhoneServiceDeps) {
         else await settleEnd(stopping, false);
       }
       const chatSessionId = cloudPhoneCallerChat(args);
-      if (!chatSessionId || !chatPhones.has(chatSessionId)) return result;
+      if (!chatSessionId) return result;
       // The server's own minutes for this chat's phones, the one just stopped included: never this brain's count.
-      const state = await client.phoneState!().catch(() => null);
+      const state = await client.phoneState!({ chat: chatSessionId }).catch(() => null);
       return { ...result, chatUse: state ? chatUseOf(state, chatSessionId) : null };
     },
 
@@ -829,9 +862,8 @@ export function createCloudPhoneService(deps: CloudPhoneServiceDeps) {
       const target = outputTarget(requested, projectRoot, `ade-cloud-iphone-build-${job.slice(0, 8)}.log`);
       const driver = runnerDriver();
       if (!driver?.buildLog) throw new CloudPhoneError("This account's cloud iPhones keep no build logs here.", "bad_request");
-      const read = await driver.buildLog(await currentAccount(), job);
-      // The file an agent reads names no provider, as the answer doesn't.
-      const log = { ...read, lines: read.lines.map(withoutPhoneProviderNames) };
+      // The build output of the person's own code, as it is: never rewritten.
+      const log = await driver.buildLog(await currentAccount(), job);
       writeOutput(target, requested, projectRoot, `${log.lines.join("\n")}\n`);
       const matched = grep ? log.lines.filter((line) => (pattern ? pattern.test(line) : line.toLowerCase().includes(grep.toLowerCase()))).slice(0, 80) : [];
       const errors = [...new Set(log.lines.filter((line) => /:\d+(:\d+)?: (fatal )?error:/.test(line)))].slice(0, 40);

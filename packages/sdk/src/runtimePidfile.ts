@@ -218,11 +218,11 @@ export async function reclaimStaleRuntime(options: ReclaimOptions): Promise<Recl
         record.parentPid === process.pid ||
         (record.parentPid > 0 && isAlive(record.parentPid));
       if (ownerAlive) {
-        logger(`ade sdk: reusing the runtime already listening on ${socketPath} (pid ${record.pid})`);
+        logger(`daex sdk: reusing the runtime already listening on ${socketPath} (pid ${record.pid})`);
         return { action: "reused", pid: record.pid };
       }
       logger(
-        `ade sdk: the runtime on ${socketPath} (pid ${record.pid}) is answering but its owner ` +
+        `daex sdk: the runtime on ${socketPath} (pid ${record.pid}) is answering but its owner ` +
           `(pid ${record.parentPid}) is gone, so its watchdog is about to end it; reclaiming instead of adopting`,
       );
     }
@@ -260,7 +260,7 @@ export async function reclaimStaleRuntime(options: ReclaimOptions): Promise<Recl
   }
 
   logger(
-    `ade sdk: reclaiming a stale ADE runtime for this home (pid ${record.pid}, ${socketPath})`,
+    `daex sdk: reclaiming a stale ADE runtime for this home (pid ${record.pid}, ${socketPath})`,
   );
   try {
     kill(record.pid, "SIGTERM");

@@ -1,5 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
+import { ADE_DIR_NAME_PATTERN } from "../../../shared/adeDirNames";
+import { ADE_CLI_NAME_SOURCE } from "../../../shared/cliCommandNames";
 
 export type ProductAnalyticsInstallSource =
   | "development"
@@ -76,7 +78,8 @@ export function detectInstallSource(args: DetectInstallSourceArgs): ProductAnaly
 
   // The brain installer (install.sh / install.ps1) puts a standalone binary in
   // <home>/.ade/bin (or .ade-beta/bin).
-  if (candidates.some((candidate) => /[/\\]\.ade(?:-[a-z]+)?[/\\]bin[/\\]ade(?:\.exe)?$/i.test(candidate))) {
+  const homeShim = new RegExp(String.raw`[/\\]${ADE_DIR_NAME_PATTERN}(?:-[a-z]+)?[/\\]bin[/\\]${ADE_CLI_NAME_SOURCE}(?:\.exe)?$`, "i");
+  if (candidates.some((candidate) => homeShim.test(candidate))) {
     return "install_script";
   }
 

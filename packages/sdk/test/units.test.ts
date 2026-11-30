@@ -136,10 +136,13 @@ describe("release asset resolution", () => {
   it("names the platform assets the release publishes", () => {
     expect(resolveRuntimeTarget("darwin", "arm64")).toEqual({
       target: "darwin-arm64",
-      binaryAsset: "ade-darwin-arm64",
-      archiveAsset: "ade-darwin-arm64.native.tar.gz",
+      binaryAsset: "daex-darwin-arm64",
+      archiveAsset: "daex-darwin-arm64.native.tar.gz",
+      legacyBinaryAsset: "ade-darwin-arm64",
+      legacyArchiveAsset: "ade-darwin-arm64.native.tar.gz",
     });
-    expect(resolveRuntimeTarget("win32", "x64").binaryAsset).toBe("ade-win32-x64.exe");
+    expect(resolveRuntimeTarget("win32", "x64").binaryAsset).toBe("daex-win32-x64.exe");
+    expect(resolveRuntimeTarget("win32", "x64").legacyArchiveAsset).toBe("ade-win32-x64.native.tar.gz");
     expect(resolveRuntimeTarget("linux", "x64").target).toBe("linux-x64");
   });
 

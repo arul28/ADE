@@ -46,7 +46,7 @@ import { noteSmallLook, smallFreeFrom, smallLookNetwork, smallStateOf, syncSmall
 import { resetFreeModelMeter } from "./freeModelsMeter";
 import type { CloudWaitUntil } from "./analytics";
 import { gravitySwitches, inferenceReaches, inferenceSwitch, isTester, pricingV3Mode, pricingV3Reaches, switchReaches, type Switches } from "./sponsoredSwitch";
-import { adsOnOf, cloudNetworkOf, countAdProof, noteCloudNetworkProof, noteUnverified, syncAccountPrices, type ProofTargets } from "./adPrice";
+import { adsOnOf, cloudNetworkOf, markNoticeShown, toldHere, countAdProof, noteCloudNetworkProof, noteUnverified, syncAccountPrices, type ProofTargets } from "./adPrice";
 import { handleSent } from "./adProof";
 import { freeYesHolds, honorFreeGpc, outsideInferenceCountries, readFreeConsent, readFreeModelChat } from "./freeModelsConsent";
 import {
@@ -91,14 +91,14 @@ import { PRODUCT_NAME_PATTERN } from "../../../desktop/src/shared/brandNames";
  * `on` and the deploy variable `GRAVITY_LIVE` is `1`: free, never counted
  * against the daily limit, never paid.
  *
- * Gravity's rules this follows: one request per ad opportunity (a finished
- * reply asks once; asking again reads the stored answer), the end user's IP
- * and user agent forwarded with `device_type` and `os`, the request made
- * through Gravity's own SDK (`gravityAds`), nothing rewarded for a view or a
- * click, and an optional ceiling on live requests a day
- * (`GRAVITY_DAILY_LIMIT`, shared by ads and the Index; ADE's Gravity contract
- * has no daily limit, so unset means none). No chat text is kept:
- * a card's own fields only.
+ * How DAEX asks: one request per turn (asked when the turn's message is
+ * sent, while the model works, and shown at the reply's end; asking again
+ * reads the stored answer), the end user's IP and user agent forwarded with
+ * `device_type` and `os`, the request made through Gravity's own SDK
+ * (`gravityAds`), nothing rewarded for a view or a click, and an optional
+ * ceiling on live requests a day (`GRAVITY_DAILY_LIMIT`, shared by ads and
+ * the Index; unset means none). No chat text is kept: a card's own fields
+ * only.
  */
 
 export type GravityEnv = CloudEnv & {
@@ -656,10 +656,37 @@ export async function freeModelAdGate(env: GravityEnv, userId: string, chatId: s
   return { live: inference.live, emailHash: consent.email_hash, usage: modelUsageOf(chat.last_usage_json) };
 }
 
+/** A read started before the request knows it needs it: its result, or the error it failed with. */
+type EarlyRead<T> = { ok: true; value: T } | { ok: false; error: unknown };
+
+function early<T>(read: Promise<T>): Promise<EarlyRead<T>> {
+  return read.then((value): EarlyRead<T> => ({ ok: true, value }), (error: unknown): EarlyRead<T> => ({ ok: false, error }));
+}
+
+/** An early read where the request uses it: its failure fails the request there, as if read there. */
+function used<T>(read: EarlyRead<T>): T {
+  if (read.ok) return read.value;
+  throw read.error;
+}
+
 /**
- * One card under a finished reply. The client asks only while a person has
- * the chat open; every rule is checked again here. An answer of no card is a
- * 200 with its reason, never an error: the client shows nothing either way.
+ * One card for a turn, shown at the end of its reply. The client asks only
+ * while a person has the chat open; every rule is checked again here. An
+ * answer of no card is a 200 with its reason, never an error: the client
+ * shows nothing either way.
+ *
+ * Two asks per turn from a current app, both under the turn's id (`turnId`,
+ * `CloudSponsoredAdRequest.phase`):
+ * - `phase: "send"`, sent with the turn's message while the model works:
+ *   Gravity is asked (once per turn) and the answer is kept. It is the card
+ *   request, so a DAEX Free Models chat's meter starts over and a cloud
+ *   chat's look is noted here (`noteCardRequest`). It counts no proof,
+ *   delivers no notice, and the client draws nothing of it.
+ * - no phase, at the reply's end while the card's place is on screen: every
+ *   rule again, the proof and the notice as before, then the kept answer,
+ *   with no second request to Gravity. A turn nobody asked for at its send
+ *   (an older app, which asks only here, or one sent while nobody watched)
+ *   is asked for here, as always.
  */
 async function handleAd(request: Request, env: GravityEnv, userId: string, now: number, waitUntil?: CloudWaitUntil): Promise<Response> {
   const body = await readJson(request);
@@ -669,17 +696,25 @@ async function handleAd(request: Request, env: GravityEnv, userId: string, now: 
   const device = readDevice(body.device);
   if (!chatId || !ROW_ID.test(chatId) || !turnId || !ROW_ID.test(turnId) || !device) return badRequest("Name the chat, its reply and the device.");
   const none = (reason: CloudSponsoredNoAdReason) => json({ ad: null, reason } satisfies CloudSponsoredAdAnswer);
+  // Sent with the turn's message, before the reply (see above): the request to Gravity, never a proof.
+  const atSend = body.phase === "send";
 
-  const account = await loadAccount(env, userId, now);
   const who = sponsoredRequester(request);
-  const settings = await readCloudSettings(env);
+  // Independent reads at once. Every one that can refuse is still checked, in order, before Gravity is asked.
+  // The ones only some requests need (`early`) fail a request only where it uses them.
+  const [account, settings, free, computerRead, phoneRead] = await Promise.all([
+    loadAccount(env, userId, now),
+    readCloudSettings(env),
+    // A chat ADE Free Models served lately, on any machine and plan, has its own rules.
+    freeModelAdGate(env, userId, chatId, who, now),
+    early(ownCloudComputer(env, userId, body.instanceId)),
+    early(ownLivePhone(env, userId, body.phoneId)),
+  ]);
   // Pricing v3 (`adPrice.ts`): every plan, the notice first, a chat that holds the cloud iPhone, and the request is a proof.
-  const v3 = await v3For(env, userId, settings);
+  const [v3, switchesRead] = await Promise.all([v3For(env, userId, settings), early(gravitySwitches(env, settings))]);
   // An app that doesn't send `X-ADE-Pricing: 3` (an older build): on Free its old ads question counts as the notice.
   const legacy = !knowsPricingV3(request);
-  const phoneId = v3 ? await ownLivePhone(env, userId, body.phoneId) : null;
-  // A chat ADE Free Models served lately, on any machine and plan, has its own rules.
-  const free = await freeModelAdGate(env, userId, chatId, who, now);
+  const phoneId = v3 ? used(phoneRead) : null;
   /** The DAEX Cloud computer the chat runs on, once the cloud path checked it is the account's own. */
   let cloudInstanceId: string | null = null;
   if (free && "reason" in free) return none(free.reason);
@@ -689,11 +724,13 @@ async function handleAd(request: Request, env: GravityEnv, userId: string, now: 
   let lookUnder: ConsentRow | null = null;
   // What this request proves in use under Pricing v3: the computer the chat runs on, the phone it holds.
   let targets: ProofTargets = { instanceId: null, phoneId };
+  // Pricing v3 where ads start on, the notice not delivered yet: this request delivers it (the proof, no ad).
+  let deliversNotice = false;
   if (free) {
     live = free.live;
     emailHash = free.emailHash;
     if (v3) {
-      const computer = await ownCloudComputer(env, userId, body.instanceId);
+      const computer = used(computerRead);
       if (computer && (await chatRunsOn(env, userId, chatId, computer.instance_id))) targets = { instanceId: computer.instance_id, phoneId };
       // A first reply on the account's own cloud computer, asked about before that computer saved the
       // chat's copy: a proof is kept once per reply, so one counted now could never name the computer.
@@ -702,28 +739,41 @@ async function handleAd(request: Request, env: GravityEnv, userId: string, now: 
       else if (computer && (await chatRunsOn(env, userId, chatId, computer.instance_id, { newChat: true }))) return none("not_cloud");
     }
   } else {
-    const switches = await gravitySwitches(env, settings);
-    // An older build on a paid plan has no ads under Pricing v3 either (its account state has no `sponsored`).
-    const blocked = await blockedReason(env, account, who.country, switches, v3 && !(legacy && shownPlanIdOf(account) !== "free"));
-    if (blocked) return none(blocked);
-    // A browser's Global Privacy Control from the US opts the whole account out, not just this card.
-    const consent = await honorGpc(env, account, await readConsent(env, userId), who, now);
-    if (!yesHolds(env, consent, who)) return none("consent");
-    // Pricing v3: never an ad before the account saw the notice. On Free a yes
-    // given before Pricing v3 counts as seen (`adsOnOf`), for any app.
-    if (v3 && !adsOnOf(consent, account)) return none("notice");
-    // Only a chat on one of the account's own DAEX Cloud computers (or, under Pricing v3, one
-    // that holds its cloud iPhone): never one on the person's own machine otherwise.
-    const computer = await ownCloudComputer(env, userId, body.instanceId);
     // And the chat itself runs there: that computer saved a copy of it after a
     // turn (`chats.ts`), and it is a person's chat, not a subagent's. Never
     // stored, so the first reply's ask may come again once its copy is saved.
-    const onComputer = computer && (await chatRunsOn(env, userId, chatId, computer.instance_id)) ? computer.instance_id : null;
+    const switches = used(switchesRead);
+    const soonComputer = computerRead.ok ? computerRead.value : null;
+    const [blocked, read, runsThere] = await Promise.all([
+      // An older build on a paid plan has no ads under Pricing v3 either (its account state has no `sponsored`).
+      blockedReason(env, account, who.country, switches, v3 && !(legacy && shownPlanIdOf(account) !== "free")),
+      early(readConsent(env, userId)),
+      early(soonComputer ? chatRunsOn(env, userId, chatId, soonComputer.instance_id) : Promise.resolve(false)),
+    ]);
+    if (blocked) return none(blocked);
+    // A browser's Global Privacy Control from the US opts the whole account out, not just this card.
+    const consent = await honorGpc(env, account, used(read), who, now);
+    const holds = yesHolds(env, consent, who);
+    // Pricing v3: never an ad before the account saw the notice. On Free a yes
+    // given before Pricing v3 counts as seen (`adsOnOf`), for any app.
+    const yesOn = holds && adsOnOf(consent, account);
+    // Where ads start on, from an app that knows Pricing v3, with no no (`toldHere`): the person is told, not
+    // asked. The first reply's ad request delivers the notice: it counts as the reply's proof below, gets no
+    // ad, and marks the notice shown, with nothing sent to Gravity or kept for it (no card request noted).
+    // Ads show from the next reply, as after a yes, but with no hashed email until the person answers.
+    const told = v3 && !legacy && !yesOn && toldHere(env, consent, who);
+    if (!holds && !told) return none("consent");
+    if (v3 && !yesOn && !told) return none("notice");
+    deliversNotice = told && account.ad_notice_shown_at == null;
+    // Only a chat on one of the account's own DAEX Cloud computers (or, under Pricing v3, one
+    // that holds its cloud iPhone): never one on the person's own machine otherwise.
+    const computer = used(computerRead);
+    const onComputer = computer && used(runsThere) ? computer.instance_id : null;
     if (!onComputer && !phoneId) return none("not_cloud");
     targets = { instanceId: onComputer, phoneId };
     cloudInstanceId = onComputer;
     live = switches.live;
-    emailHash = consent.email_hash;
+    emailHash = consent?.email_hash ?? null;
     // Pricing v3 replaces Free Small's look with the ad price, except for an older app on Free: its
     // card request still moves the look, so its Small stays as free as today (`adPrice.ts` `smallLookUntil`).
     lookUnder = v3 && !legacy ? null : consent;
@@ -733,17 +783,28 @@ async function handleAd(request: Request, env: GravityEnv, userId: string, now: 
     // DAEX Cloud's network otherwise (a VPN there): it counts, and the owner hears of it.
     const asn = requestNetwork(request);
     const network = await cloudNetworkOf(env, userId, asn, now);
+    // The ask at the send is refused the same way, and noted only once: by the ask at the reply's end.
     if (network === "own") {
-      await noteUnverified(env, account, targets, asn, now, waitUntil);
+      if (!atSend) await noteUnverified(env, account, targets, asn, now, waitUntil);
       return none("unverified");
     }
-    if (network === "cloud") await noteCloudNetworkProof(env, account, asn, now, waitUntil);
-    // The proof, once per reply, whatever Gravity answers below (no ad, the daily limit). A free-model
-    // chat on the person's own machine counts only for the owner's report.
-    if (targets.instanceId || targets.phoneId || free) {
-      await countAdProof(env, account, { chatId, turnId, kind: "reply", freeModel: free != null, ...targets }, now).catch((error: unknown) => {
-        reportCloudFailure("cloud.ad_price.proof_failed", { message: error instanceof Error ? error.message : "unknown" });
-      });
+    // The ask at the send proves nothing and delivers no notice: both stay with the ask at the
+    // reply's end, made only while the card's place is on screen in a window in front.
+    if (atSend) {
+      if (deliversNotice) return none("notice");
+    } else {
+      if (network === "cloud") await noteCloudNetworkProof(env, account, asn, now, waitUntil);
+      // The proof, once per reply, whatever Gravity answers below (no ad, the daily limit). A free-model
+      // chat on the person's own machine counts only for the owner's report.
+      if (targets.instanceId || targets.phoneId || free) {
+        await countAdProof(env, account, { chatId, turnId, kind: "reply", freeModel: free != null, ...targets }, now).catch((error: unknown) => {
+          reportCloudFailure("cloud.ad_price.proof_failed", { message: error instanceof Error ? error.message : "unknown" });
+        });
+      }
+      if (deliversNotice) {
+        await markNoticeShown(env, userId, now);
+        return none("notice");
+      }
     }
   }
   const format = isSponsoredFormat(body.format) ? body.format : "below_reply";
@@ -752,7 +813,8 @@ async function handleAd(request: Request, env: GravityEnv, userId: string, now: 
   const renderer = format === "inline" ? null : CLOUD_SPONSORED_RENDERERS.find((entry) => entry === body.renderer) ?? null;
   const slot = PLACEMENTS[format];
   const placementId = `ade-${surfaceOf(body.surface, device)}-${slot.slug}`;
-  // One request per finished reply: a second ask (a reload, a second screen) reads the first answer.
+  // One request per turn: the ask at the reply's end after the one at the send, a reload or a
+  // second screen reads the first answer.
   const stored = await readTurn(env, userId, chatId, turnId, placementId, now);
   // A real ad saved before ads went back to test ads still keeps to the countries, tester or not.
   if (stored?.ad && !stored.ad.test && outsideCountryList(env, who.country)) return none("country");
@@ -767,9 +829,14 @@ async function handleAd(request: Request, env: GravityEnv, userId: string, now: 
   await noteCardRequest(env, account, request, who, { chatId, turnId, instanceId: cloudInstanceId }, free != null, lookUnder, now, waitUntil);
 
   const ip = clientIp(request);
-  // The A/B test's counts: requests, fills and hides per format.
-  // A failed count never holds the reply's claim: the ad is asked for all the same.
-  await count(env, now, userId, [`ad_request:${format}`]).catch(() => reportCloudFailure("cloud.sponsored.count_failed", {}));
+  // The A/B test's counts (requests, fills and hides per format) only add up for the owner's numbers:
+  // after the answer (`waitUntil`), and a failed one never holds the reply's claim or its card.
+  const countLater = async (kinds: string[]): Promise<void> => {
+    const work = count(env, now, userId, kinds).catch(() => reportCloudFailure("cloud.sponsored.count_failed", {}));
+    if (waitUntil) waitUntil(work);
+    else await work;
+  };
+  await countLater([`ad_request:${format}`]);
   const hashedEmail = hashedEmailFor(device, emailHash);
   const result = await gravityAds(
     {
@@ -824,16 +891,17 @@ async function handleAd(request: Request, env: GravityEnv, userId: string, now: 
     else delete ad.gravity.favicon;
   }
   const answer: CloudSponsoredAdAnswer = ad ? { ad } : { ad: null, reason: "no_fill" };
-  if (ad) await count(env, now, userId, ["ad_fill", `ad_fill:${format}`, ...(free ? ["fm_ad_fill"] : [])]);
+  if (ad) await countLater(["ad_fill", `ad_fill:${format}`, ...(free ? ["fm_ad_fill"] : [])]);
   await saveTurn(env, userId, chatId, turnId, answer);
   return json(answer);
 }
 
 /**
- * The one card event, at a reply's first card request that goes to Gravity,
- * whatever it answers (a card, a test card, or none to show): ADE's apps ask
- * only while the card's spot is on screen in a window in front, and nothing
- * rewards a view or a click. A chat ADE Free Models served starts their
+ * The one card event, at a turn's first card request that goes to Gravity,
+ * whatever it answers (a card, a test card, or none to show): the ask sent
+ * with the turn's message from a current app, or the ask at the reply's end from an
+ * older one. ADE's apps ask only while the chat's card place is on screen in
+ * a window in front, and nothing rewards a view or a click. A chat ADE Free Models served starts their
  * no-cards meter over (`freeModelsMeter.ts`); a real ADE Cloud chat's request
  * from the US is a look that keeps Free's Small free, its network read by the
  * tripwire (`sponsoredSmall.ts`). An ask refused at the daily limit is none.

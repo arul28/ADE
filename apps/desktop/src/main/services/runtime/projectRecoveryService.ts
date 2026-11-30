@@ -48,6 +48,7 @@ import { isLocalReleaseBuildOutputError } from "../../../shared/runtimeErrors";
 import { DESKTOP_CLIENT_NAMES } from "../../../shared/runtimeClientNames";
 import { clearLastFailure, readLastFailure } from "./lastFailureStore";
 import { BRAND } from "../../../shared/brand";
+import { currentProjectAdeDir } from "../../../shared/adeDirNames";
 
 const MIB = 1024 * 1024;
 const GIB = 1024 * MIB;
@@ -318,7 +319,7 @@ function isPersistedChatState(value: unknown): value is {
 }
 
 async function defaultReadChatCounts(projectRoot: string): Promise<ChatCounts> {
-  const dir = path.join(projectRoot, ".ade", "cache", "chat-sessions");
+  const dir = path.join(currentProjectAdeDir(projectRoot), "cache", "chat-sessions");
   let names: string[];
   try {
     names = await fs.promises.readdir(dir);
@@ -392,7 +393,7 @@ export class ProjectRecoveryService {
   }
 
   private async storage(projectRoot: string): Promise<{ free: number; dbSize: number }> {
-    const dbPath = path.join(projectRoot, ".ade", "ade.db");
+    const dbPath = path.join(currentProjectAdeDir(projectRoot), "ade.db");
     const [projectStats, homeStats, dbSize] = await Promise.all([
       this.statfs(projectRoot),
       this.statfs(this.deps.adeHome),
@@ -579,7 +580,7 @@ export class ProjectRecoveryService {
     if (!fs.existsSync(normalizedRoot)) {
       return { restored: false, reason: PROJECT_FOLDER_MISSING_COPY.refusal };
     }
-    const target = path.join(normalizedRoot, ".ade");
+    const target = currentProjectAdeDir(normalizedRoot);
     if (fs.existsSync(path.join(target, "ade.db"))) {
       return { restored: false, reason: `This project already has ${BRAND.NAME} data, so nothing was moved.` };
     }
@@ -634,7 +635,7 @@ export class ProjectRecoveryService {
     // An empty `.ade` is what a first open expects. Without it a project whose
     // `.ade` folder is gone still reads as missing data, whether or not the
     // background service managed to drop its record above.
-    fs.mkdirSync(path.join(normalizedRoot, ".ade"), { recursive: true });
+    fs.mkdirSync(currentProjectAdeDir(normalizedRoot), { recursive: true });
     this.clearStartupProblem(normalizedRoot);
     this.deps.logger.info("project.started_fresh", { projectRoot: normalizedRoot });
   }
@@ -665,7 +666,7 @@ export class ProjectRecoveryService {
           : {}),
         restoreAvailable: Boolean(trashed),
         technicalDetail: [
-          `projectData=${path.join(normalizedRoot, ".ade")} missing`,
+          `projectData=${currentProjectAdeDir(normalizedRoot)} missing`,
           `trashCandidate=${trashed ?? "none"}`,
         ].join("\n"),
       };
@@ -675,7 +676,7 @@ export class ProjectRecoveryService {
         state: "data_replaced",
         code: "db_path_changed",
         ...diagnosisCopy("data_replaced"),
-        technicalDetail: `projectData=${path.join(normalizedRoot, ".ade", "ade.db")} replaced while open`,
+        technicalDetail: `projectData=${path.join(currentProjectAdeDir(normalizedRoot), "ade.db")} replaced while open`,
       };
     }
     // ADE's data is there but the repository is not: its `.git` folder was
@@ -688,7 +689,7 @@ export class ProjectRecoveryService {
         technicalDetail: `gitDir=${path.join(normalizedRoot, ".git")} missing`,
       };
     }
-    const dbPath = path.join(normalizedRoot, ".ade", "ade.db");
+    const dbPath = path.join(currentProjectAdeDir(normalizedRoot), "ade.db");
     // Service health decides the diagnosis, so the probe is awaited with these
     // reads: its answer is at most one 2 s read window old, never the steady snapshot.
     const [{ free, dbSize }, failures, serviceStatus] = await Promise.all([
@@ -897,7 +898,7 @@ export class ProjectRecoveryService {
           : PROJECT_FOLDER_MISSING_COPY.refusal,
       };
     }
-    const dbPath = path.join(normalizedRoot, ".ade", "ade.db");
+    const dbPath = path.join(currentProjectAdeDir(normalizedRoot), "ade.db");
     const steps: RepairStepResult[] = [];
     let dbHealthy: boolean | null = null;
     let chatsTotal: number | null = null;

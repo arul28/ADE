@@ -124,7 +124,7 @@ describe("computerUseArtifactBrokerService", () => {
          original_type, title, description, uri, storage_kind, mime_type, metadata_json,
          lane_id, created_at
        ) values ('lane-only', 'project-1', 'screenshot', 'manual', 'ade-cli', null, null,
-         'Lane only', null, '.ade/artifacts/computer-use/lane-only.png', 'file', 'image/png',
+         'Lane only', null, '.daex/artifacts/computer-use/lane-only.png', 'file', 'image/png',
          '{}', 'lane-1', '2026-03-12T14:00:00.000Z')`,
     );
 
@@ -162,21 +162,21 @@ describe("computerUseArtifactBrokerService", () => {
       projectRoot,
       logger: createLogger(),
     });
-    const artifactDir = path.join(projectRoot, ".ade", "artifacts", "computer-use");
+    const artifactDir = path.join(projectRoot, ".daex", "artifacts", "computer-use");
     fs.mkdirSync(artifactDir, { recursive: true });
     const artifactPath = path.join(artifactDir, "preview.png");
     const bytes = Buffer.from([0x89, 0x50, 0x4e, 0x47]);
     fs.writeFileSync(artifactPath, bytes);
 
     await expect(broker.readArtifactPreview({
-      uri: "ade-artifact://project/.ade/artifacts/computer-use/preview.png",
+      uri: "ade-artifact://project/.daex/artifacts/computer-use/preview.png",
     })).resolves.toBe(`data:image/png;base64,${bytes.toString("base64")}`);
 
     const videoPath = path.join(artifactDir, "preview.mp4");
     const videoBytes = Buffer.from([0x00, 0x00, 0x00, 0x18, 0x66, 0x74, 0x79, 0x70]);
     fs.writeFileSync(videoPath, videoBytes);
     await expect(broker.readArtifactPreview({
-      uri: "ade-artifact://project/.ade/artifacts/computer-use/preview.mp4",
+      uri: "ade-artifact://project/.daex/artifacts/computer-use/preview.mp4",
     })).resolves.toBe(`data:video/mp4;base64,${videoBytes.toString("base64")}`);
 
     const outsidePath = path.join(projectRoot, "outside.png");
@@ -193,12 +193,12 @@ describe("computerUseArtifactBrokerService", () => {
       projectRoot,
       logger: createLogger(),
     });
-    const recordingDir = path.join(projectRoot, ".ade", "artifacts", "apple-recordings", "lane-1");
+    const recordingDir = path.join(projectRoot, ".daex", "artifacts", "apple-recordings", "lane-1");
     fs.mkdirSync(recordingDir, { recursive: true });
     const bytes = Buffer.alloc(11 * 1024 * 1024 + 7);
     for (let index = 0; index < bytes.length; index += 4096) bytes[index] = index % 251;
     fs.writeFileSync(path.join(recordingDir, "rec.mov"), bytes);
-    const uri = ".ade/artifacts/apple-recordings/lane-1/rec.mov";
+    const uri = ".daex/artifacts/apple-recordings/lane-1/rec.mov";
 
     const first = await broker.readArtifactRange({ uri, offset: 0, length: 64 * 1024 * 1024 });
     expect(first.totalSize).toBe(bytes.length);
@@ -212,14 +212,14 @@ describe("computerUseArtifactBrokerService", () => {
 
     const outside = path.join(projectRoot, "outside.mp4");
     fs.writeFileSync(outside, bytes.subarray(0, 16));
-    await expect(broker.readArtifactRange({ uri: outside })).rejects.toThrow(/within \.ade\/artifacts/);
-    await expect(broker.readArtifactRange({ uri: ".ade/artifacts/../outside.mp4" }))
-      .rejects.toThrow(/within \.ade\/artifacts/);
+    await expect(broker.readArtifactRange({ uri: outside })).rejects.toThrow(/within \.daex\/artifacts/);
+    await expect(broker.readArtifactRange({ uri: ".daex/artifacts/../outside.mp4" }))
+      .rejects.toThrow(/within \.daex\/artifacts/);
     // Only preview media types stream, not anything else kept in the store.
     fs.writeFileSync(path.join(recordingDir, "notes.json"), "{}");
-    await expect(broker.readArtifactRange({ uri: ".ade/artifacts/apple-recordings/lane-1/notes.json" }))
+    await expect(broker.readArtifactRange({ uri: ".daex/artifacts/apple-recordings/lane-1/notes.json" }))
       .rejects.toThrow(/cannot be streamed/);
-    await expect(broker.readArtifactRange({ uri: ".ade/artifacts/apple-recordings/lane-1/gone.mp4" }))
+    await expect(broker.readArtifactRange({ uri: ".daex/artifacts/apple-recordings/lane-1/gone.mp4" }))
       .rejects.toThrow(/not found/);
   });
 
@@ -231,15 +231,15 @@ describe("computerUseArtifactBrokerService", () => {
       projectRoot,
       logger: createLogger(),
     });
-    const recordingDir = path.join(projectRoot, ".ade", "artifacts", "apple-recordings", "lane-1");
+    const recordingDir = path.join(projectRoot, ".daex", "artifacts", "apple-recordings", "lane-1");
     fs.mkdirSync(recordingDir, { recursive: true });
     const outside = path.join(projectRoot, "outside.mp4");
     fs.writeFileSync(outside, "outside");
     // The name sits inside the store; the file it opens does not.
     fs.symlinkSync(outside, path.join(recordingDir, "escape.mp4"));
 
-    await expect(broker.readArtifactRange({ uri: ".ade/artifacts/apple-recordings/lane-1/escape.mp4" }))
-      .rejects.toThrow(/within \.ade\/artifacts/);
+    await expect(broker.readArtifactRange({ uri: ".daex/artifacts/apple-recordings/lane-1/escape.mp4" }))
+      .rejects.toThrow(/within \.daex\/artifacts/);
   });
 
   it("rejects local file imports outside allowed artifact roots", () => {
@@ -272,7 +272,7 @@ describe("computerUseArtifactBrokerService", () => {
       // the source the same way, and the secrets folder stays refused even
       // though it sits inside an allowed root.
       expect(() => broker.assertImportableSource(blockedPath)).toThrow(/outside allowed import roots/);
-      const secretsDir = path.join(projectRoot, ".ade", "secrets");
+      const secretsDir = path.join(projectRoot, ".daex", "secrets");
       fs.mkdirSync(secretsDir, { recursive: true });
       const secretMovie = path.join(secretsDir, "key.mov");
       fs.writeFileSync(secretMovie, "secret");
@@ -318,7 +318,7 @@ describe("computerUseArtifactBrokerService", () => {
       projectRoot,
       logger: createLogger(),
     });
-    const observationDir = path.join(projectRoot, ".ade", "cache", "browser-observations", "profile", "tab-1");
+    const observationDir = path.join(projectRoot, ".daex", "cache", "browser-observations", "profile", "tab-1");
     fs.mkdirSync(observationDir, { recursive: true });
     const observationPath = path.join(observationDir, "obs.png");
     fs.writeFileSync(observationPath, Buffer.from([0x89, 0x50, 0x4e, 0x47]));
@@ -413,7 +413,7 @@ describe("computerUseArtifactBrokerService", () => {
 
     // Agents run inside the lane worktree, so this is where their relative
     // paths point — resolving against projectRoot silently lost every capture.
-    const laneRoot = path.join(projectRoot, ".ade", "worktrees", "lane-a");
+    const laneRoot = path.join(projectRoot, ".daex", "worktrees", "lane-a");
     fs.mkdirSync(path.join(laneRoot, "shots"), { recursive: true });
     fs.writeFileSync(path.join(laneRoot, "shots", "proof.png"), Buffer.from([0x89, 0x50, 0x4e, 0x47]));
 
@@ -425,7 +425,7 @@ describe("computerUseArtifactBrokerService", () => {
 
     const stored = ingested.artifacts[0]!;
     // The bytes were copied into the artifact store, not merely referenced.
-    expect(stored.uri).toMatch(/^\.ade\/artifacts\/computer-use\//);
+    expect(stored.uri).toMatch(/^\.daex\/artifacts\/computer-use\//);
     expect(fs.existsSync(path.join(projectRoot, stored.uri))).toBe(true);
     expect(broker.listArtifacts({ artifactId: stored.id })[0]?.availability).toBe("available");
   });
@@ -490,7 +490,7 @@ describe("computerUseArtifactBrokerService", () => {
     expect(() =>
       broker.ingest({
         backend: { name: "ade-cli", style: "manual" },
-        callerRoot: path.join(projectRoot, ".ade", "worktrees", "lane-a"),
+        callerRoot: path.join(projectRoot, ".daex", "worktrees", "lane-a"),
         inputs: [{ kind: "screenshot", title: "Missing proof", path: "shots/gone.png" }],
       }),
     ).toThrow(/Artifact file not found: shots\/gone\.png/);
@@ -524,7 +524,7 @@ describe("computerUseArtifactBrokerService", () => {
       }),
     ).toThrow(/not importable as proof/);
 
-    const stagedDir = path.join(projectRoot, ".ade", "artifacts", "computer-use");
+    const stagedDir = path.join(projectRoot, ".daex", "artifacts", "computer-use");
     expect(fs.existsSync(stagedDir) ? fs.readdirSync(stagedDir) : []).toEqual([]);
     expect(broker.listArtifacts({ limit: 50 })).toHaveLength(0);
   });
@@ -568,7 +568,7 @@ describe("computerUseArtifactBrokerService", () => {
     expect(broker.listArtifacts({ limit: 50 })).toHaveLength(0);
     expect(db.all("select id from computer_use_artifact_links")).toHaveLength(0);
     expect(events).toEqual([]);
-    const stagedDir = path.join(projectRoot, ".ade", "artifacts", "computer-use");
+    const stagedDir = path.join(projectRoot, ".daex", "artifacts", "computer-use");
     expect(fs.existsSync(stagedDir) ? fs.readdirSync(stagedDir) : []).toEqual([]);
 
     // The same connection still takes writes afterwards.
@@ -783,8 +783,8 @@ describe("computerUseArtifactBrokerService", () => {
       logger: createLogger(),
     });
     // A record shaped like the ones the old silent fallback wrote: a raw
-    // relative path that never made it into `.ade/artifacts`.
-    const laneRoot = path.join(projectRoot, ".ade", "worktrees", "lane-a");
+    // relative path that never made it into `.daex/artifacts`.
+    const laneRoot = path.join(projectRoot, ".daex", "worktrees", "lane-a");
     fs.mkdirSync(laneRoot, { recursive: true });
     fs.writeFileSync(path.join(laneRoot, "survivor.png"), Buffer.from([0x89, 0x50, 0x4e, 0x47]));
     db.run(
@@ -808,7 +808,7 @@ describe("computerUseArtifactBrokerService", () => {
     expect(broken[0]).toMatchObject({ artifactId: "dead-1", reason: "outside_artifact_store" });
     // Compared by suffix: the resolver realpaths, and on macOS the temp dir
     // resolves through the /private symlink.
-    expect(broken[0]?.recoverablePath?.endsWith("/.ade/worktrees/lane-a/survivor.png")).toBe(true);
+    expect(broken[0]?.recoverablePath?.endsWith("/.daex/worktrees/lane-a/survivor.png")).toBe(true);
 
     // Recovery re-imports the surviving bytes rather than dropping the record.
     const recovered = broker.recoverArtifact({ artifactId: "dead-1" });
@@ -823,8 +823,8 @@ describe("computerUseArtifactBrokerService", () => {
       projectRoot,
       logger: createLogger(),
     });
-    const firstLaneRoot = path.join(projectRoot, ".ade", "worktrees", "lane-a");
-    const secondLaneRoot = path.join(projectRoot, ".ade", "worktrees", "lane-b");
+    const firstLaneRoot = path.join(projectRoot, ".daex", "worktrees", "lane-a");
+    const secondLaneRoot = path.join(projectRoot, ".daex", "worktrees", "lane-b");
     for (const [root, contents] of [[firstLaneRoot, "first"], [secondLaneRoot, "second"]] as const) {
       fs.mkdirSync(path.join(root, "screenshots"), { recursive: true });
       fs.writeFileSync(path.join(root, "screenshots", "result.png"), contents, "utf8");
@@ -862,8 +862,8 @@ describe("computerUseArtifactBrokerService", () => {
       projectRoot,
       logger: createLogger(),
     });
-    const firstLaneRoot = path.join(projectRoot, ".ade", "worktrees", "lane-a");
-    const secondLaneRoot = path.join(projectRoot, ".ade", "worktrees", "lane-b");
+    const firstLaneRoot = path.join(projectRoot, ".daex", "worktrees", "lane-a");
+    const secondLaneRoot = path.join(projectRoot, ".daex", "worktrees", "lane-b");
     for (const [root, contents] of [[firstLaneRoot, "lane-a"], [secondLaneRoot, "lane-b"]] as const) {
       fs.mkdirSync(path.join(root, "screenshots"), { recursive: true });
       fs.writeFileSync(path.join(root, "screenshots", "result.png"), contents, "utf8");
@@ -925,8 +925,8 @@ describe("computerUseArtifactBrokerService", () => {
       projectRoot,
       logger: createLogger(),
     });
-    const owningLaneRoot = path.join(projectRoot, ".ade", "worktrees", "lane-a");
-    const otherLaneRoot = path.join(projectRoot, ".ade", "worktrees", "lane-b");
+    const owningLaneRoot = path.join(projectRoot, ".daex", "worktrees", "lane-a");
+    const otherLaneRoot = path.join(projectRoot, ".daex", "worktrees", "lane-b");
     const originalPath = path.join(owningLaneRoot, "shots", "proof.png");
     const substitutePath = path.join(otherLaneRoot, "shots", "substitute.png");
     fs.mkdirSync(path.dirname(originalPath), { recursive: true });
@@ -1113,7 +1113,7 @@ describe("computerUseArtifactBrokerService", () => {
       projectRoot,
       logger: createLogger(),
     });
-    const artifactDir = path.join(projectRoot, ".ade", "artifacts", "computer-use");
+    const artifactDir = path.join(projectRoot, ".daex", "artifacts", "computer-use");
     fs.mkdirSync(artifactDir, { recursive: true });
     fs.writeFileSync(path.join(artifactDir, "healthy.png"), Buffer.from([0x89, 0x50, 0x4e, 0x47]));
     db.run(
@@ -1126,7 +1126,7 @@ describe("computerUseArtifactBrokerService", () => {
         "new-healthy",
         "project-1",
         "New healthy proof",
-        ".ade/artifacts/computer-use/healthy.png",
+        ".daex/artifacts/computer-use/healthy.png",
         "2026-03-13T14:00:00.000Z",
       ],
     );
@@ -1149,10 +1149,10 @@ describe("computerUseArtifactBrokerService", () => {
       projectRoot,
       logger: createLogger(),
     });
-    const artifactDir = path.join(projectRoot, ".ade", "artifacts", "computer-use");
+    const artifactDir = path.join(projectRoot, ".daex", "artifacts", "computer-use");
     fs.mkdirSync(artifactDir, { recursive: true });
     fs.writeFileSync(path.join(artifactDir, "healthy.png"), Buffer.from([0x89, 0x50, 0x4e, 0x47]));
-    const healthyUri = ".ade/artifacts/computer-use/healthy.png";
+    const healthyUri = ".daex/artifacts/computer-use/healthy.png";
     db.run(
       `with recursive healthy(index_value) as (
          select 0
@@ -1190,7 +1190,7 @@ describe("computerUseArtifactBrokerService", () => {
       projectRoot,
       logger: createLogger(),
     });
-    const secretsDir = path.join(projectRoot, ".ade", "secrets");
+    const secretsDir = path.join(projectRoot, ".daex", "secrets");
     fs.mkdirSync(secretsDir, { recursive: true });
     const secretPath = path.join(secretsDir, "api-keys.v1.bin");
     fs.writeFileSync(secretPath, "token", "utf8");
@@ -1249,7 +1249,7 @@ describe("computerUseArtifactBrokerService", () => {
     });
 
     expect(result.artifacts).toHaveLength(1);
-    expect(result.artifacts[0].uri).toMatch(/^\.ade\/artifacts\/computer-use\//);
+    expect(result.artifacts[0].uri).toMatch(/^\.daex\/artifacts\/computer-use\//);
   });
 
   it.skipIf(!symlinksSupported)("rejects symlinked artifact paths that escape the project artifact directory", () => {
@@ -1262,7 +1262,7 @@ describe("computerUseArtifactBrokerService", () => {
 
     const outsideDir = fs.mkdtempSync(path.join(process.cwd(), ".ade-computer-use-broker-outside-"));
     const outsideFile = path.join(outsideDir, "secret.txt");
-    const artifactDir = path.join(projectRoot, ".ade", "artifacts");
+    const artifactDir = path.join(projectRoot, ".daex", "artifacts");
     const symlinkPath = path.join(artifactDir, "linked-secret.txt");
 
     try {
@@ -1348,7 +1348,7 @@ describe("computerUseArtifactBrokerService", () => {
       });
 
       expect(ingested.artifacts[0]).toMatchObject({ kind: "screenshot", title: "Tmp proof" });
-      expect(ingested.artifacts[0].uri).toMatch(/^\.ade\/artifacts\/computer-use\//);
+      expect(ingested.artifacts[0].uri).toMatch(/^\.daex\/artifacts\/computer-use\//);
     } finally {
       fs.rmSync(stagedPath, { force: true });
     }
@@ -1641,7 +1641,7 @@ describe("proof provenance", () => {
     };
 
     const writeCacheFile = (name: string, bytes: Buffer): string => {
-      const dir = path.join(projectRoot, ".ade", "cache");
+      const dir = path.join(projectRoot, ".daex", "cache");
       fs.mkdirSync(dir, { recursive: true });
       const file = path.join(dir, name);
       fs.writeFileSync(file, bytes);
@@ -1655,7 +1655,7 @@ describe("proof provenance", () => {
     });
 
     const storedFiles = (): string[] => {
-      const dir = path.join(projectRoot, ".ade", "artifacts", "computer-use");
+      const dir = path.join(projectRoot, ".daex", "artifacts", "computer-use");
       try {
         return fs.readdirSync(dir);
       } catch {
@@ -1801,7 +1801,7 @@ describe("proof provenance", () => {
 
     it("hashes an older row with no stored hash only when its size matches", async () => {
       const broker = makeBroker();
-      const legacyDir = path.join(projectRoot, ".ade", "artifacts", "computer-use");
+      const legacyDir = path.join(projectRoot, ".daex", "artifacts", "computer-use");
       fs.mkdirSync(legacyDir, { recursive: true });
       const bytes = mp4Bytes(null, 7);
       fs.writeFileSync(path.join(legacyDir, "legacy-same.mp4"), bytes);
@@ -1811,7 +1811,7 @@ describe("proof provenance", () => {
            id, project_id, artifact_kind, backend_style, backend_name, source_tool_name,
            original_type, title, description, uri, storage_kind, mime_type, metadata_json, lane_id, created_at
          ) values (?, 'project-1', 'video_recording', 'manual', 'ade-cli', null, null, ?, null, ?, 'file', 'video/mp4', '{}', null, ?)`,
-        [id, title, `.ade/artifacts/computer-use/${file}`, "2026-09-23T05:19:00.000Z"],
+        [id, title, `.daex/artifacts/computer-use/${file}`, "2026-09-23T05:19:00.000Z"],
       );
       insertLegacy("legacy-other", "legacy-other.mp4", "Other size");
       insertLegacy("legacy-same", "legacy-same.mp4", "Old recording");
@@ -1829,7 +1829,7 @@ describe("proof provenance", () => {
 
     it("refuses a copy of an Apple recording that never reached the drawer", async () => {
       const broker = makeBroker();
-      const laneDir = path.join(projectRoot, ".ade", "artifacts", "apple-recordings", "lane-1");
+      const laneDir = path.join(projectRoot, ".daex", "artifacts", "apple-recordings", "lane-1");
       fs.mkdirSync(laneDir, { recursive: true });
       const bytes = mp4Bytes(null, 8);
       fs.writeFileSync(path.join(laneDir, "rec-1.mp4"), bytes);
@@ -1845,7 +1845,7 @@ describe("proof provenance", () => {
 
     it("attaches an Apple recording whose filing failed, in place, without calling it a copy of itself", async () => {
       const broker = makeBroker();
-      const laneDir = path.join(projectRoot, ".ade", "artifacts", "apple-recordings", "lane-1");
+      const laneDir = path.join(projectRoot, ".daex", "artifacts", "apple-recordings", "lane-1");
       fs.mkdirSync(laneDir, { recursive: true });
       const bytes = mp4Bytes(null, 15);
       const recording = path.join(laneDir, "rec-2.mp4");
@@ -1857,7 +1857,7 @@ describe("proof provenance", () => {
         proofArtifactId: null,
       }));
       const result = await attach(broker, recording, "Checkout flow");
-      expect(result.artifacts[0]!.uri).toBe(".ade/artifacts/apple-recordings/lane-1/rec-2.mp4");
+      expect(result.artifacts[0]!.uri).toBe(".daex/artifacts/apple-recordings/lane-1/rec-2.mp4");
       expect(result.artifacts[0]!.metadata).toMatchObject({ contentSha256: sha256(bytes), contentBytes: bytes.length });
       // A copy of it is still refused.
       await expect(attach(broker, writeCacheFile("copy-of-rec.mp4", bytes), "Copy"))
@@ -1866,7 +1866,7 @@ describe("proof provenance", () => {
 
     it("does not hash ADE's own recording at filing time, but still catches a later copy of it", async () => {
       const broker = makeBroker();
-      const laneDir = path.join(projectRoot, ".ade", "artifacts", "apple-recordings", "lane-1");
+      const laneDir = path.join(projectRoot, ".daex", "artifacts", "apple-recordings", "lane-1");
       fs.mkdirSync(laneDir, { recursive: true });
       const bytes = mp4Bytes(null, 16);
       const recording = path.join(laneDir, "rec-3.mp4");
@@ -1890,7 +1890,7 @@ describe("proof provenance", () => {
 
     it("streams the hash of an attached file already in the store", async () => {
       const broker = makeBroker();
-      const dir = path.join(projectRoot, ".ade", "artifacts", "manual");
+      const dir = path.join(projectRoot, ".daex", "artifacts", "manual");
       fs.mkdirSync(dir, { recursive: true });
       const bytes = mp4Bytes(null, 17);
       fs.writeFileSync(path.join(dir, "clip.mp4"), bytes);
@@ -1926,7 +1926,7 @@ describe("proof provenance", () => {
 
     it("never hashes a stored file on the calling thread: the sync door sends that attach to ingestAsync", () => {
       const broker = makeBroker();
-      const dir = path.join(projectRoot, ".ade", "artifacts", "manual");
+      const dir = path.join(projectRoot, ".daex", "artifacts", "manual");
       fs.mkdirSync(dir, { recursive: true });
       fs.writeFileSync(path.join(dir, "in-place.mp4"), mp4Bytes(null, 23));
       expect(() => broker.ingest({

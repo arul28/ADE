@@ -538,7 +538,7 @@ import { chatNoticeReducer, noticeForChat, shownChatNotice, type ChatNotice } fr
 import { chatQueueMachineKey, isCloudPin, savedChatComputerGone, savedChatLocation } from "../../state/cloudSavedChats";
 import { releaseHeldAttachments, releaseSentHeldAttachments } from "./heldChatAttachments";
 import { prepareDeviceHeldForSend } from "./deviceHeldSend";
-import { newClientSendId } from "../../../shared/adeCloud/chatQueue";
+import { newClientSendId, queuedMessageOpen } from "../../../shared/adeCloud/chatQueue";
 import { adeCloudQueueHoldsMessage, markAdeCloudQueuedMessageDelivered, noteAdeCloudQueuedSend, peekNewComputerSize, pickNewComputerSize, useAdeCloudChatQueue, useNewComputerSize } from "../../state/adeCloudChatQueue";
 import { CloudQueuedBubbleContext, CloudQueuedMessages, draftWithPutBack } from "./CloudQueuedMessages";
 import { cloudQueueWaitLine, useCloudQueuedBubbles } from "./useCloudQueuedBubbles";
@@ -6703,8 +6703,8 @@ export function AgentChatPane({
   selectedSessionModelRef.current = { sessionId: selectedSessionId, modelId: selectedSessionModelId };
   // Messages the account's queue holds for this ADE Cloud chat while its
   // computer is asleep or a new one is set up. Account level, by the chat's
-  // machine key; read on open and focus only (`useAdeCloudChatQueue`).
-  const cloudQueue = useAdeCloudChatQueue({ pin: chatForeignPin, sessionId: selectedSessionId });
+  // machine key; read on open and focus, and while on screen a message waits for a new computer (`useAdeCloudChatQueue`).
+  const cloudQueue = useAdeCloudChatQueue({ pin: chatForeignPin, sessionId: selectedSessionId, onScreen: isTileVisible });
   // The send card follows this launch and shows its message; the queue list leaves that message out.
   const followedCloudLaunchId = cloudQueueSend?.chatId === selectedSessionId && cloudQueueSend.wake === "launching"
     ? cloudQueueSend.launchId
@@ -8951,8 +8951,9 @@ export function AgentChatPane({
     // launch carries that machine's pin). With shared sign-ins any computer can.
     const composerPin = selectedSessionIdRef.current
       ? (chatRuntimePinRef.current ?? projectBinding)
-      : (draftExecutionBindingRef.current ?? chatRuntimePinRef.current);
-    // The tab's own copy is named too; the status cache shares its entry with no pin.
+      : (draftExecutionBindingRef.current ?? chatRuntimePinRef.current ?? projectBinding);
+    // The tab's own copy is named too; the status cache shares its entry with
+    // no pin. Never no pin: that read is refused while the window switches.
     void getAiStatusCached({ projectRoot: composerPin?.rootPath ?? projectRoot ?? null, pin: composerPin ?? null })
       .then((status) => setDevinCloudAuthConfigured(status.providerConnections?.devin?.authAvailable === true))
       .catch((error: unknown) => {
@@ -9252,6 +9253,11 @@ export function AgentChatPane({
       runtimePin,
       // The composer's machine, also when it is the tab's: catalog reads name it.
       catalogPin: composerPin ?? null,
+      // The sign-in status read always names its machine. The tab's own copy
+      // shares the no-pin cache entry (`cacheScopeKey`), so this costs nothing,
+      // and a pinned read is not refused while the window switches projects
+      // (a parked pane's unpinned read also went to the new tab's machine).
+      statusPin: composerPin ?? projectBinding ?? null,
       runtimeProjectRoot: composerPin?.rootPath ?? projectRoot,
       boundRuntimeKey: projectBinding?.key ?? null,
     };
@@ -9326,7 +9332,7 @@ export function AgentChatPane({
     try {
       const status = await getAiStatusCached({
         projectRoot: runtimeProjectRoot,
-        pin: runtimePin,
+        pin: scope.statusPin,
         force: options?.force === true,
         revalidate: revalidateStatus,
         ...(shouldRefreshOpenCodeInventory ? { refreshOpenCodeInventory: true } : {}),
@@ -9412,7 +9418,7 @@ export function AgentChatPane({
     const applyFromPeek = () => {
       const scope = resolveAiStatusRuntimeScope();
       if (!scope) return false;
-      const updated = peekAiStatusCached(scope.runtimeProjectRoot, scope.runtimePin);
+      const updated = peekAiStatusCached(scope.runtimeProjectRoot, scope.statusPin);
       if (!updated) return false;
       applyAiStatusSnapshot(updated);
       stale = false;
@@ -9449,7 +9455,7 @@ export function AgentChatPane({
         const shouldRefreshOpenCodeInventory = shouldRefreshOpenCodeInventoryForStatus();
         void getAiStatusCached({
           projectRoot: settledScope.runtimeProjectRoot,
-          pin: settledScope.runtimePin,
+          pin: settledScope.statusPin,
           ...(shouldRefreshOpenCodeInventory ? { refreshOpenCodeInventory: true } : {}),
         }).then(() => {
           if (!active || !stale || generation !== settleGeneration) return;
@@ -11313,6 +11319,18 @@ export function AgentChatPane({
     if (!isTileVisible || !readableSessionId) return;
     void loadHistory(readableSessionId, { force: true });
   }, [chatConnectionMark, isTileVisible, loadHistory, readableSessionId]);
+  // The chat on screen moved to another machine with the same chat selected (a
+  // new computer continued it after its own was deleted, and the account's
+  // lists now place its lane there): its transcript there is read once. The
+  // read above runs once per chat, whatever its machine.
+  const historyPinRef = useRef({ sessionId: readableSessionId, pinKey: chatRuntimePinKey });
+  useEffect(() => {
+    if (!isTileVisible || !readableSessionId) return;
+    const previous = historyPinRef.current;
+    historyPinRef.current = { sessionId: readableSessionId, pinKey: chatRuntimePinKey };
+    if (previous.sessionId !== readableSessionId || previous.pinKey === chatRuntimePinKey) return;
+    void loadHistory(readableSessionId, { force: true });
+  }, [chatRuntimePinKey, isTileVisible, loadHistory, readableSessionId]);
   // The visible pane reads the chat's provider status (models, sign-ins)
   // again when it shows, on a turn's start and end, on the chat's machine's
   // sign-in events, and on a new connection to that machine.
@@ -23467,6 +23485,7 @@ export function AgentChatPane({
         {cloudQueueSend && cloudQueueSend.chatId === selectedSessionId ? (
           <CloudQueueSendCard
             send={cloudQueueSend}
+            queued={cloudQueue.messages.some((message) => message.launchId != null && message.launchId === cloudQueueSend.launchId && queuedMessageOpen(message))}
             style={RUNTIME_BANNER_STYLE}
             onDone={() => setCloudQueueSend(null)}
             onRestore={(text) => setDraft((current) => draftWithPutBack(current, text))}

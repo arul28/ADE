@@ -308,6 +308,8 @@ import type { AdeActionDomain } from "./domains";
 import { ADE_ACTION_ALLOWLIST, isAutomationAllowedAdeAction } from "./actionPolicy";
 import type { AutomationAdeActionRegistry } from "../automations/automationService";
 import { readGitOriginUrl } from "../projects/recentProjectSummary";
+import { ctoHomeKeys, readCtoHomeAcross } from "../cto/ctoHomeAcrossAddresses";
+import { CTO_HOME_SETTING_KEY, isCtoHomeMachineRecord, type CtoHomeMachineRecord } from "../../../shared/ctoHomeMachine";
 import {
   asActionRecord,
   optionalNonEmptyString,
@@ -1832,6 +1834,31 @@ function buildCtoStateDomainService(runtime: AdeRuntime): OpaqueService | null {
     getAccountCopyStatus: async (): Promise<CtoAccountCopyStatus> =>
       runtime.ctoAccountCopyService?.status()
       ?? { available: false, savedAt: null, ownerName: null, ownerIsThisMachine: false },
+    /**
+     * The CTO's home record for this project, read on the machine that holds
+     * the checkout: across the addresses of its repository this machine
+     * proved (`ctoHomeAcrossAddresses.ts`; a rename keeps the choice, an old
+     * address another repository took never answers). `available: false`
+     * when this machine can't ask the account.
+     */
+    getHomeMachine: async (args?: { syncFirst?: boolean }): Promise<{ available: boolean; value: CtoHomeMachineRecord | null }> => {
+      const store = runtime.accountSettingsStore ?? null;
+      const status = runtime.accountAuthService?.getStatus() ?? null;
+      const keys = ctoHomeKeys(runtime.projectRoot ? readGitOriginUrl(runtime.projectRoot) : null, status?.signedIn ? status.userId ?? null : null);
+      if (!store || !keys) return { available: false, value: null };
+      if (args?.syncFirst) await store.sync().catch(() => null);
+      return { available: true, value: readCtoHomeAcross((scope, key) => store.get(scope, key), keys) };
+    },
+    /** Where the CTO lives: written to this repository's current address, as this machine proved it. Person-only. */
+    setHomeMachine: async (args?: { record?: unknown }): Promise<{ synced: boolean }> => {
+      const record = args?.record;
+      if (!isCtoHomeMachineRecord(record)) throw new AdeExpectedError("That isn't a computer the CTO can live on.", "user");
+      const store = runtime.accountSettingsStore ?? null;
+      const status = runtime.accountAuthService?.getStatus() ?? null;
+      const keys = ctoHomeKeys(runtime.projectRoot ? readGitOriginUrl(runtime.projectRoot) : null, status?.signedIn ? status.userId ?? null : null);
+      if (!store || !keys) return { synced: false };
+      return { synced: store.set(keys.write, CTO_HOME_SETTING_KEY, record) !== false };
+    },
   };
 }
 
@@ -4492,7 +4519,10 @@ function buildProjectSecretDomainService(runtime: AdeRuntime): OpaqueService | n
       const only = Array.isArray(input.names) ? input.names.filter((name): name is string => typeof name === "string") : null;
       const chosen = only?.length ? Object.fromEntries(Object.entries(secrets).filter(([name]) => only.includes(name))) : secrets;
       const missing = only?.filter((name) => !(name in secrets)) ?? [];
-      if (missing.length) throw new AdeExpectedError(`No secret named ${missing.join(", ")} in this project. \`ade secrets list\` shows the names.`, "user");
+      // Names saved under an earlier address this computer can't confirm are said, never silently left out.
+      // The same note whatever names were asked for: it never confirms one exists there.
+      const note = projectSecretService.missingNote(secrets);
+      if (missing.length) throw new AdeExpectedError(`No secret named ${missing.join(", ")} in this project.${note ? ` ${note}` : ""} \`ade secrets list\` shows the names.`, "user");
       const result = await runWithSecrets({
         command,
         cwd,
@@ -4517,7 +4547,7 @@ function buildProjectSecretDomainService(runtime: AdeRuntime): OpaqueService | n
           chatSessionId,
         }).catch((error: unknown) => runtime.logger.warn("project_secret.exec_activity_failed", { error: getErrorMessage(error) }));
       }
-      return result;
+      return note ? { ...result, note } : result;
     },
     ...(agentChatService
       ? {

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Bump the arul28/homebrew-daex cask to a published ADE release.
+# Bump the arul28/homebrew-daex cask to a published DAEX release.
 #
-# ADE ships per-architecture macOS DMGs (arm64 + x64), so the cask is
+# DAEX ships per-architecture macOS DMGs (arm64 + x64), so the cask is
 # arch-conditional. This script regenerates Casks/daex.rb from the published
 # release's two DMG digests — regenerating (rather than sed-patching) means the
 # cask self-heals if its shape drifts and the universal->per-arch transition is
@@ -46,8 +46,8 @@ read_sha() {
   esac
 }
 
-arm_sha="$(read_sha "ADE-$version-arm64.dmg")"
-intel_sha="$(read_sha "ADE-$version-x64.dmg")"
+arm_sha="$(read_sha "DAEX-$version-arm64.dmg")"
+intel_sha="$(read_sha "DAEX-$version-x64.dmg")"
 
 tmp_dir="$(mktemp -d)"
 trap 'rm -rf "$tmp_dir"' EXIT
@@ -70,7 +70,7 @@ cask "daex" do
   version "$version"
   sha256 arm: "$arm_sha", intel: "$intel_sha"
 
-  url "https://github.com/arul28/DAEX/releases/download/v#{version}/ADE-#{version}-#{arch}.dmg"
+  url "https://github.com/arul28/DAEX/releases/download/v#{version}/DAEX-#{version}-#{arch}.dmg"
   name "DAEX"
   desc "Agent development environment for orchestrating coding agents, lanes, and PRs"
   homepage "https://github.com/arul28/DAEX"

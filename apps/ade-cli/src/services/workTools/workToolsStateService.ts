@@ -48,6 +48,7 @@ import {
 } from "../../../../desktop/src/shared/types/workTools";
 import type { WorkToolShowResult } from "../../../../desktop/src/shared/types/workToolShow";
 import type { AgentDeviceActivity, WorkToolShowRequests } from "./workToolShowRequests";
+import { resolveProjectAdeDir } from "../../../../desktop/src/shared/adeDirNames";
 
 /**
  * Aggregates the Work tools pane's state for one lane so read-only clients
@@ -91,8 +92,9 @@ import type { AgentDeviceActivity, WorkToolShowRequests } from "./workToolShowRe
  */
 
 /** Roots the desktop writes observations into, relative to the project root. */
-const BROWSER_OBSERVATION_CACHE_DIR = path.join(".ade", "cache", "browser-observations");
-const APP_CONTROL_OBSERVATION_CACHE_DIR = path.join(".ade", "cache", "app-control-observations");
+// Relative to the project's data folder (`resolveProjectAdeDir`).
+const BROWSER_OBSERVATION_CACHE_DIR = path.join("cache", "browser-observations");
+const APP_CONTROL_OBSERVATION_CACHE_DIR = path.join("cache", "app-control-observations");
 /**
  * Where the Mac Desktop service writes its observation screenshots. Listed
  * here so `readObservationPreview` serves a lane-desktop frame through the
@@ -641,9 +643,10 @@ export function createWorkToolsStateService(
   let nextPresenceSequence = 1;
   let disposed = false;
 
-  const browserObservationRoot = path.join(projectRoot, BROWSER_OBSERVATION_CACHE_DIR);
-  const appControlObservationRoot = path.join(projectRoot, APP_CONTROL_OBSERVATION_CACHE_DIR);
-  const macDesktopObservationRoot = path.join(projectRoot, MAC_DESKTOP_OBSERVATION_CACHE_DIR);
+  const dataDir = resolveProjectAdeDir(projectRoot);
+  const browserObservationRoot = path.join(dataDir, BROWSER_OBSERVATION_CACHE_DIR);
+  const appControlObservationRoot = path.join(dataDir, APP_CONTROL_OBSERVATION_CACHE_DIR);
+  const macDesktopObservationRoot = path.join(dataDir, MAC_DESKTOP_OBSERVATION_CACHE_DIR);
   // Newest frame per lane, kept from the `observation` event. `getStatus` does
   // not carry one, and re-scanning the cache directory on every state read
   // would turn a poll into a filesystem crawl for a fact the service just told

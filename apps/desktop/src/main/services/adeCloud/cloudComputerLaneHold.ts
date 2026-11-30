@@ -38,6 +38,7 @@ import {
   isAdeCloudComputer,
 } from "./cloudComputerRules";
 import { BRAND } from "../../../shared/brand";
+import { resolveDefaultAdeHome, resolveProjectAdeDir } from "../../../shared/adeDirNames";
 
 /** A lane row as the rule reads it. Primary lanes never count and are not passed. */
 export type CloudComputerLaneRow = { id: string; name: string | null; status: string | null };
@@ -92,7 +93,7 @@ function accountHome(): string {
  */
 function machineAdeDir(): string {
   const explicit = process.env.ADE_HOME?.trim();
-  return explicit ? path.resolve(explicit) : path.join(accountHome(), ".ade");
+  return explicit ? path.resolve(explicit) : resolveDefaultAdeHome(null, accountHome());
 }
 
 function claimFilePath(): string {
@@ -167,7 +168,7 @@ function firstHolder(rows: CloudComputerLaneRow[]): LaneHolder | null {
  * holding a lane: the rule fails closed on this computer.
  */
 function otherProjectLanes(projectRoot: string): CloudComputerLaneRow[] | "unreadable" {
-  const dbPath = path.join(projectRoot, ".ade", "ade.db");
+  const dbPath = path.join(resolveProjectAdeDir(projectRoot), "ade.db");
   if (!fs.existsSync(dbPath)) return [];
   let db: ReturnType<typeof openReadOnlyDatabase> | null = null;
   try {

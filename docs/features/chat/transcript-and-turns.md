@@ -347,7 +347,7 @@ row and one work group (`shared/chatActivityPhase.ts`; iOS
 #### Computer-use action rows (desktop, hosted web, iOS)
 
 `daex screen|mac-desktop|app-control|browser|apple|proof` commands (also via
-`"$ADE_CLI_PATH"`, any provider) draw as sentences ("Clicked “Checkout” on
+`"$DAEX_CLI_PATH"` or `"$ADE_CLI_PATH"`, any provider) draw as sentences ("Clicked “Checkout” on
 localhost:5173"). Summary: `shared/computerUseActionSummary.ts` and
 `computerUseActionOutput.ts` (null when unsure → plain shell row). Words:
 `computerUseActionPresentation.ts`; rows: `chatComputerUseRows.ts`; drawing:

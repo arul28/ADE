@@ -49,7 +49,7 @@ The owner column says what you may do with a tab:
   like a Chrome tab group, so the user can tell your work from theirs.
 - `free (the user's tab; ask first) — …`: the user opened it, or used an
   agent's tab by hand. Ask before you claim, drive or close it. `--lane` comes
-  from `ADE_LANE_ID`; pass it when working from another shell. A personal
+  from `DAEX_LANE_ID`; pass it when working from another shell. A personal
   (project-less) chat claims with the tab id alone.
 - `"<chat title>" · lane <name> (held)`: another chat is using it. You
   cannot claim it (there is no `--force` for agents), and you should leave it

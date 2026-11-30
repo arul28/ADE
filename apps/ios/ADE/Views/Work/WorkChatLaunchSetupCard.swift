@@ -9,6 +9,8 @@ struct WorkChatLaunchSetupCard: View {
   /// Nil hides the action row (read-only surfaces).
   var actions: WorkChatLaunchCardActions? = nil
   var busyAction: WorkChatLaunchCardAction? = nil
+  /// The ADE Cloud computer this launch waits on while it wakes; nil otherwise.
+  var wakingName: String? = nil
 
   @Environment(\.accessibilityReduceMotion) private var reduceMotion
   @State private var environmentExpanded = false
@@ -18,6 +20,17 @@ struct WorkChatLaunchSetupCard: View {
   var body: some View {
     VStack(alignment: .leading, spacing: 0) {
       header
+      if let wakingName, launch.phase == .running || launch.phase == .awaitingClient {
+        HStack(spacing: 8) {
+          ProgressView().controlSize(.small)
+          Text("Waking \(wakingName)…")
+            .font(.caption)
+            .foregroundStyle(ADEColor.textSecondary)
+            .lineLimit(2)
+        }
+        .padding(.top, 10)
+        .accessibilityElement(children: .combine)
+      }
       WorkChatLaunchProgressRail(segments: chatLaunchRailSegments(launch.stages))
         .padding(.top, 12)
         .padding(.bottom, 4)

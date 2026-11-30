@@ -159,8 +159,10 @@ import { createMergeStateGraphqlBrake } from "./mergeStateGraphqlBrake";
 import { setBounded } from "../../../shared/boundedMap";
 import { isGithubServiceUnavailable } from "../../../shared/githubServiceHealth";
 import { AdeExpectedError, carryExpected, markExpected } from "../../../shared/expectedError";
+import { GITHUB_ORIGIN_UNKNOWN_MESSAGE } from "../../../shared/githubRemote";
 import { isOfflineFetchError } from "../../../shared/sentry/expectedFailure";
 import { githubAuthFailureKindOf, isTransientGithubProbeFailure } from "../github/githubRateLimit";
+import { joinGithubRead, type GithubWatchedRead } from "../github/githubReadWatch";
 import { formatMergeError as formatMergeErrorMessage, shouldAttemptAdminMergeForRestError } from "./resolverUtils";
 import { createPrHeadChangeDetector, formatHeadChangeMessage } from "./prHeadChange";
 import { deletePullRequestRowsByIds } from "./pullRequestRowCleanup";
@@ -4596,7 +4598,7 @@ export function createPrService({
   };
 
   /** GitHub answers kept between the reads below; see prGithubReadCache.ts. */
-  const readCache = createPrGithubReadCache();
+  const readCache = createPrGithubReadCache(Date.now, { logger });
 
   /**
    * Opening one PR fans out into detail, status, checks, reviews and activity,
@@ -4609,7 +4611,14 @@ export function createPrService({
    */
   const RAW_PULL_MEMO_TTL_MS = 5_000;
   const RAW_PULL_MEMO_MAX_ENTRIES = 64;
-  const rawPullMemo = new Map<string, { fetchedAt: number; pull: Promise<any> }>();
+  /**
+   * The pull read with what GitHub did for it (see `githubReadWatch.ts`), so
+   * every caller that joins it learns who GitHub answered or refused, as if
+   * it had sent the read itself. A record read elsewhere (the list) carries
+   * nothing: the memo did not send it. Keyed by PR, not by GitHub user, like
+   * the 5 s shared reads (`prGithubReadCache.ts` says why that is accepted).
+   */
+  const rawPullMemo = new Map<string, { fetchedAt: number; read: Promise<GithubWatchedRead<any>> }>();
 
   const rawPullMemoKey = (repo: GitHubRepoRef, prNumber: number): string =>
     `${repo.owner.toLowerCase()}/${repo.name.toLowerCase()}#${prNumber}`;
@@ -4628,30 +4637,36 @@ export function createPrService({
   };
 
   const rememberRawPull = (repo: GitHubRepoRef, prNumber: number, pull: any): void => {
+    readCache.notePull(repo, prNumber, pull);
     rawPullMemo.set(rawPullMemoKey(repo, prNumber), {
       fetchedAt: Date.now(),
-      pull: Promise.resolve(pull),
+      read: Promise.resolve({ value: pull, seen: { refusals: [], answeredBy: [], refusedBy: [] } }),
     });
     pruneRawPullMemo();
   };
 
   const fetchRawPullMemoized = (repo: GitHubRepoRef, prNumber: number): Promise<any> => {
     const key = rawPullMemoKey(repo, prNumber);
-    const cached = rawPullMemo.get(key);
-    if (cached && Date.now() - cached.fetchedAt < RAW_PULL_MEMO_TTL_MS) return cached.pull;
-    const pull = githubService
-      .apiRequest<any>({
-        method: "GET",
-        path: `/repos/${repo.owner}/${repo.name}/pulls/${prNumber}`,
-      })
-      .then(({ data }) => data);
-    // A failed read must never be replayed to the next caller.
-    void pull.catch(() => {
-      if (rawPullMemo.get(key)?.pull === pull) rawPullMemo.delete(key);
-    });
-    rawPullMemo.set(key, { fetchedAt: Date.now(), pull });
-    pruneRawPullMemo();
-    return pull;
+    return joinGithubRead<any>((start) => {
+      const cached = rawPullMemo.get(key);
+      if (cached && Date.now() - cached.fetchedAt < RAW_PULL_MEMO_TTL_MS) return cached.read;
+      const read = start().then((watched) => {
+        // Every pull record read names the PR's current version, which decides
+        // whether a saved answer may stand in for a refused read.
+        readCache.notePull(repo, prNumber, watched.value);
+        return watched;
+      });
+      // A failed read must never be replayed to the next caller.
+      void read.catch(() => {
+        if (rawPullMemo.get(key)?.read === read) rawPullMemo.delete(key);
+      });
+      rawPullMemo.set(key, { fetchedAt: Date.now(), read });
+      pruneRawPullMemo();
+      return read;
+    }, async () => (await githubService.apiRequest<any>({
+      method: "GET",
+      path: `/repos/${repo.owner}/${repo.name}/pulls/${prNumber}`,
+    })).data);
   };
 
   /**
@@ -6444,7 +6459,15 @@ export function createPrService({
       restHeadSha ? bestEffort("computeStatus.fetchCombinedStatus", fetchCombinedStatus(repo, restHeadSha), { state: "", statuses: [] }, () => { checkRunsFetchFailed = true; }) : Promise.resolve({ state: "", statuses: [] }),
       restHeadSha ? bestEffort("computeStatus.fetchCheckRuns", fetchCheckRuns(repo, restHeadSha), [] as any[], () => { checkRunsFetchFailed = true; }) : Promise.resolve([]),
       bestEffort("computeStatus.fetchReviews", fetchReviews(repo, prNumber), [], () => { reviewsFetchFailed = true; }),
-      baseSha && restHeadSha ? bestEffort("computeStatus.fetchCompare", fetchCompare(repo, baseSha, restHeadSha), { behindBy: null as number | null }) : Promise.resolve({ behindBy: null as number | null }),
+      // The base/head compare is fixed by the two SHAs, both in the pull's
+      // record: kept while that record is unchanged.
+      baseSha && restHeadSha
+        ? bestEffort(
+          "computeStatus.fetchCompare",
+          readCache.whileQuiet(repo, `compare:${prNumber}`, pr, () => fetchCompare(repo, baseSha, restHeadSha)),
+          { behindBy: null as number | null },
+        )
+        : Promise.resolve({ behindBy: null as number | null }),
       readCache.whileQuiet(
         repo,
         `merge:${prNumber}`,
@@ -6571,8 +6594,12 @@ export function createPrService({
   // `computeStatus`, keyed on coords, without persisting a row.
   const getStatusByCoords = async (coords: PrGithubCoords): Promise<PrStatus> => {
     const repo: GitHubRepoRef = { owner: coords.repoOwner, name: coords.repoName };
-    const { status } = await computeMergeStatus(repo, Number(coords.githubPrNumber), syntheticGithubPrId(coords));
-    return status;
+    // Shared for 5 s, not kept while the pull is quiet: the status carries the
+    // head's checks. Its pull-bound parts (compare, merge box) are kept inside.
+    return await readCache.readShared(repo, Number(coords.githubPrNumber), "statusByCoords", async () => {
+      const { status } = await computeMergeStatus(repo, Number(coords.githubPrNumber), syntheticGithubPrId(coords));
+      return status;
+    });
   };
 
   /**
@@ -6789,11 +6816,11 @@ export function createPrService({
 
   const getFilesSnapshotByCoords = async (coords: PrGithubCoords): Promise<PrFile[]> => {
     const repo: GitHubRepoRef = { owner: coords.repoOwner, name: coords.repoName };
-    const data = await fetchAllPages<any>({
+    const data = await readWhilePullQuiet(repo, Number(coords.githubPrNumber), "files", () => fetchAllPages<any>({
       path: `/repos/${repo.owner}/${repo.name}/pulls/${Number(coords.githubPrNumber)}/files`,
       pageSize: PR_FILES_PAGE_SIZE,
       maxPages: PR_FILES_MAX_PAGES,
-    });
+    }));
     return data.map((f: any) => ({
       filename: asString(f?.filename) || "",
       status: toFileStatus(f?.status),
@@ -7015,12 +7042,28 @@ export function createPrService({
     return out;
   };
 
+  /**
+   * A PR's detail reads go through the read cache: joined and shared for 5 s
+   * (`readShared`), the lists that move only with the pull kept while it is
+   * quiet (`readWhilePullQuiet`), and answered from the last answer while
+   * GitHub refuses for a spent quota.
+   */
+  const readWhilePullQuiet = <T>(repo: GitHubRepoRef, prNumber: number, what: string, load: () => Promise<T>): Promise<T> =>
+    readCache.readWhilePullQuiet(repo, prNumber, what, () => fetchPr(repo, prNumber), load);
+
   const getCommitsSnapshotByCoords = async (coords: PrGithubCoords): Promise<PrCommit[]> => {
     const repo: GitHubRepoRef = { owner: coords.repoOwner, name: coords.repoName };
+    return await readCache.readShared(repo, Number(coords.githubPrNumber), "commits", () => getCommitsSnapshotByCoordsUncached(coords));
+  };
+
+  const getCommitsSnapshotByCoordsUncached = async (coords: PrGithubCoords): Promise<PrCommit[]> => {
+    const repo: GitHubRepoRef = { owner: coords.repoOwner, name: coords.repoName };
     const prId = String(coords.githubPrNumber);
-    const list = await fetchAllPages<any>({
+    // The list moves only when the pull does; the head's check status below
+    // is read every time (shared for 5 s above), since checks move on their own.
+    const list = await readWhilePullQuiet(repo, Number(coords.githubPrNumber), "commitList", () => fetchAllPages<any>({
       path: `/repos/${repo.owner}/${repo.name}/pulls/${Number(coords.githubPrNumber)}/commits`,
-    });
+    }));
     const capped = list.slice(-30);
     const baseCommits: PrCommit[] = capped.map((entry) => {
       const sha = asString(entry?.sha) || "";
@@ -7129,7 +7172,14 @@ export function createPrService({
     return await getCommitsSnapshotByCoords(coordsFromRow(row));
   };
 
+  // Runs and checks move while the pull's record does not, so they are only
+  // joined and shared for 5 s, never kept while the pull is quiet.
   const getActionRunsByCoords = async (coords: PrGithubCoords): Promise<PrActionRun[]> => {
+    const repo: GitHubRepoRef = { owner: coords.repoOwner, name: coords.repoName };
+    return await readCache.readShared(repo, Number(coords.githubPrNumber), "actionRuns", () => getActionRunsByCoordsUncached(coords));
+  };
+
+  const getActionRunsByCoordsUncached = async (coords: PrGithubCoords): Promise<PrActionRun[]> => {
     const repo: GitHubRepoRef = { owner: coords.repoOwner, name: coords.repoName };
     const pr = await fetchPr(repo, Number(coords.githubPrNumber));
     const headSha = asString(pr?.head?.sha);
@@ -9640,7 +9690,20 @@ export function createPrService({
     for (const item of liveItems) {
       byKey.set(repoPrKey(item.repoOwner, item.repoName, item.githubPrNumber), item);
     }
-    return Array.from(byKey.values()).sort((left, right) => {
+    // One row per PR. A renamed repository (or a remote still on the old name)
+    // gives the same PR two coordinates: GitHub's live answer names the new
+    // repository, a projection kept from before the rename names the old one.
+    // The node id is the PR either way: a kept row gives way to a live row (or
+    // an earlier kept row) with the same id. A live row is never dropped.
+    const live = new Set(liveItems);
+    const liveNodeIds = new Set(liveItems.map((item) => item.id));
+    const keptIds = new Set<string>();
+    return Array.from(byKey.values()).filter((item) => {
+      if (live.has(item)) return true;
+      if (liveNodeIds.has(item.id) || keptIds.has(item.id)) return false;
+      keptIds.add(item.id);
+      return true;
+    }).sort((left, right) => {
       const diff = parseIsoMs(right.updatedAt) - parseIsoMs(left.updatedAt);
       return diff !== 0 ? diff : left.githubPrNumber - right.githubPrNumber;
     });
@@ -9866,6 +9929,13 @@ export function createPrService({
   const getGithubSnapshot = async (options: GithubSnapshotOptions = {}): Promise<GitHubPrSnapshot> => {
     const force = options?.force === true;
     const githubStatus = await requireGithubSnapshotAuth();
+    // Git could not read the origin just now (a timeout on a loaded machine):
+    // that is not "no repository". Nothing is dropped or replaced: the caller
+    // keeps the list it has and says why, as for a refused read. A repository
+    // whose origin really went away has `originUnknown` unset, and updates.
+    if (!githubStatus.repo && githubStatus.originUnknown) {
+      throw markExpected(new Error(GITHUB_ORIGIN_UNKNOWN_MESSAGE), "environment");
+    }
     if (cachedGithubSnapshot && !githubSnapshotMatchesStatus(cachedGithubSnapshot, githubStatus)) {
       invalidateGithubSnapshotCache();
     }
@@ -10957,7 +11027,24 @@ export function createPrService({
         ...((args.prIds ?? []).map((prId) => String(prId ?? "").trim()).filter(Boolean)),
       ];
       if (requestedPrIds.length > 0) {
-        const refreshed = await refreshPrIds(requestedPrIds);
+        // Asked for by name (a Refresh, a mutation's follow-up): the shared,
+        // quiet-kept and saved answers of these PRs' repositories go, so the
+        // reads that follow ask GitHub and a refusal reaches the caller. An
+        // unmapped PR (`gh:` id) has no row to refresh; its repository is
+        // still forgotten.
+        const rowPrIds: string[] = [];
+        for (const prId of requestedPrIds) {
+          const synthetic = parseSyntheticGithubPrId(prId);
+          if (synthetic) {
+            readCache.forgetRepo({ owner: synthetic.repoOwner, name: synthetic.repoName });
+            continue;
+          }
+          const row = getRow(prId);
+          if (row) readCache.forgetRepo(repoFromRow(row));
+          rowPrIds.push(prId);
+        }
+        if (rowPrIds.length === 0) return [];
+        const refreshed = await refreshPrIds(rowPrIds);
         // A requested read that succeeds restores the background sweep.
         for (const pr of refreshed) githubReadBackoff.clear(backgroundPrReadKey(pr.id));
         return withGithubStackMemberships(refreshed);

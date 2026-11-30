@@ -31,6 +31,8 @@ describe("shellCommandIsReadOnly (bash)", () => {
     ["ade status", true],
     ["ade --project-root /x lanes list --text", true],
     ["\"$ADE_CLI_PATH\" linear issue ADE-296", true],
+    ["\"$DAEX_CLI_PATH\" status", true],
+    ["\"${DAEX_CLI_BIN_DIR}/daex\" status", true],
     ["ade linear issue ADE-296 2>&1", true],
     ["git stash list", true],
     ["git log -3 > /dev/null", true],
@@ -121,6 +123,7 @@ describe("shellCommandIsReadOnly (bash)", () => {
 describe("shellCommandIsReadOnly (powershell)", () => {
   it.each([
     ["& \"$env:ADE_CLI_PATH\" linear issue ADE-296 --text", true],
+    ["& \"$env:DAEX_CLI_PATH\" status", true],
     ["Get-Content README.md | Select-Object -First 5", true],
     ["git log -3 2>$null", true],
     ["Remove-Item x", false],

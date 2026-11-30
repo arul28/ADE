@@ -287,6 +287,8 @@ export function CreatePrModal({
   const pinRef = React.useRef(pin);
   pinRef.current = pin;
   const pinKey = pin?.key ?? null;
+  // Unique per modal: every kept PRs page can mount one.
+  const branchOptionsListId = React.useId();
 
   // Internal numeric step for stepper (1=BRANCH, 2=DETAILS, 3=REVIEW)
   const [numericStep, setNumericStep] = React.useState(1);
@@ -793,7 +795,7 @@ export function CreatePrModal({
                           }}
                         />
                         <input
-                          list="normalBranchOptions"
+                          list={branchOptionsListId}
                           value={normalBaseBranch}
                           onChange={(e) => setNormalBaseBranch(e.target.value)}
                           aria-label="Target branch"
@@ -803,7 +805,7 @@ export function CreatePrModal({
                           onFocus={(e) => { e.currentTarget.style.borderColor = C.accent; }}
                           onBlur={(e) => { e.currentTarget.style.borderColor = C.borderSubtle; }}
                         />
-                        <datalist id="normalBranchOptions">
+                        <datalist id={branchOptionsListId}>
                           {normalBranchSelectOptions.map((name) => (
                             <option key={name} value={name} />
                           ))}

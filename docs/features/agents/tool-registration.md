@@ -124,8 +124,20 @@ and `full_tooling` otherwise.
 ### Finding the CLI from an agent
 
 The guidance tells the agent the CLI should be on PATH, then to try
-`$ADE_CLI_PATH`, then `$ADE_CLI_BIN_DIR/ade`, then (in a DAEX source checkout)
+`$DAEX_CLI_PATH`, then `$DAEX_CLI_BIN_DIR/ade`, then (in a DAEX source checkout)
 `node apps/ade-cli/dist/cli.cjs`.
+
+Agents see every DAEX variable twice: each `ADE_X` a brain sets for a child
+(terminal, chat provider, SDK worker, service definition) is also written as
+`DAEX_X` (`withDaexEnvAliases`, `apps/desktop/src/shared/envAliases.ts`), and
+the code keeps reading `ADE_X`. Every DAEX entry point (CLI, brain, desktop
+main) first folds each `DAEX_X` it was given into `ADE_X` and drops the
+`DAEX_*` names from its own env. When both are set and differ, `DAEX_X` wins,
+unless the `DAEX_ENV_MIRROR` record shows `DAEX_X` is the unchanged copy DAEX
+wrote and `ADE_X` was changed after it (`ADE_HOME=/tmp/x daex …` in an agent
+shell). The readers that match the name in a command line (the read-only
+shell check, activity and computer-use parsing, App Control's flag
+placeholder) accept both spellings. All of it is marked `DAEX-WINDOW:`.
 
 For agents a brain launches, `ADE_CLI_PATH` is a shim written by
 `createHeadlessAdeCliAgentEnv` under `<tmpdir>/ade-cli-shims/<hash>/`

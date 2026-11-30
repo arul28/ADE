@@ -253,12 +253,12 @@ export async function runJob(env: CloudEnv, jobId: string, deps: CloudJobDeps, o
       if (job.step === UNDO_STEP) {
         const why = job.state === "cancelled" ? "cancelled" : "failed";
         const done = await kind.undo(env, job, ctx, why).catch((error: unknown) => {
-          reportCloudFailure("cloud.job_undo_failed", { jobId, kind: job.kind, message: errorText(error) });
+          reportCloudFailure("cloud.job_undo_failed", { jobId, job: job.kind, message: errorText(error) });
           return false;
         });
         const attempts = job.attempts + 1;
         const giveUp = !done && attempts >= MAX_UNDO_ATTEMPTS;
-        if (giveUp) reportCloudFailure("cloud.job_undo_gave_up", { jobId, kind: job.kind });
+        if (giveUp) reportCloudFailure("cloud.job_undo_gave_up", { jobId, job: job.kind });
         await writeJob(env, jobId, leaseId, now, done || giveUp
           ? { step: END_STEP, attempts: 0, release: true }
           : { attempts, nextAt: now + UNDO_RETRY_MS, release: true });
@@ -269,7 +269,7 @@ export async function runJob(env: CloudEnv, jobId: string, deps: CloudJobDeps, o
       if (job.cancel_requested_at != null) {
         if (kind.cancellable(job.step)) {
           await writeJob(env, jobId, leaseId, now, { patch: kind.cancelled(job), step: UNDO_STEP, attempts: 0, nextAt: now, clearCancel: true });
-          logCloud("cloud.job_cancelled", { jobId, kind: job.kind, step: job.step });
+          logCloud("cloud.job_cancelled", { jobId, job: job.kind, step: job.step });
           continue;
         }
         await writeJob(env, jobId, leaseId, now, { clearCancel: true });
@@ -279,7 +279,7 @@ export async function runJob(env: CloudEnv, jobId: string, deps: CloudJobDeps, o
         result = await kind.run(env, job, ctx);
       } catch (error) {
         const attempts = job.attempts + 1;
-        logCloud("cloud.job_step_threw", { jobId, kind: job.kind, step: job.step, attempts, message: errorText(error) });
+        logCloud("cloud.job_step_threw", { jobId, job: job.kind, step: job.step, attempts, message: errorText(error) });
         if (attempts < MAX_STEP_ATTEMPTS) {
           const delay = Math.min(RETRY_MAX_MS, RETRY_FIRST_MS * 2 ** (attempts - 1));
           await writeJob(env, jobId, leaseId, clock(), { attempts, nextAt: clock() + delay, release: true });
@@ -290,14 +290,14 @@ export async function runJob(env: CloudEnv, jobId: string, deps: CloudJobDeps, o
       }
       const after = clock();
       if (result.kind === "fail") {
-        if (result.refused) logCloud("cloud.job_refused", { jobId, kind: job.kind, step: job.step, message: result.error });
-        else reportCloudFailure("cloud.job_failed", { jobId, kind: job.kind, step: job.step, code: result.code, message: result.error });
+        if (result.refused) logCloud("cloud.job_refused", { jobId, job: job.kind, step: job.step, message: result.error });
+        else reportCloudFailure("cloud.job_failed", { jobId, job: job.kind, step: job.step, code: result.code, message: result.error });
         await writeJob(env, jobId, leaseId, after, { patch: kind.failed(job, result.error), step: UNDO_STEP, attempts: 0, nextAt: after });
         continue;
       }
       if (result.kind === "end") {
         await writeJob(env, jobId, leaseId, after, { patch: result.patch, step: END_STEP, attempts: 0, release: true });
-        logCloud("cloud.job_ended", { jobId, kind: job.kind, state: result.patch.state ?? job.state });
+        logCloud("cloud.job_ended", { jobId, job: job.kind, state: result.patch.state ?? job.state });
         released = true;
         return;
       }

@@ -78,10 +78,16 @@ export const FORWARDED_ADE_ENV_VARS = new Set([
   "ADE_RUNTIME_NODE_MODULES",
 ]);
 
-/** Pure and exported so the scrub list is testable without spawning. */
+/**
+ * Pure and exported so the scrub list is testable without spawning. The
+ * host's `DAEX_*` names go too, the mirror record included: the runtime reads
+ * `DAEX_X` before `ADE_X`, so a host's `DAEX_HOME` or `DAEX_DEFAULT_ROLE` would
+ * otherwise replace the home and role pinned below.
+ */
 export function scrubAdeEnv(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
   const result: NodeJS.ProcessEnv = {};
   for (const [key, value] of Object.entries(env)) {
+    if (key.startsWith("DAEX_")) continue;
     if (key.startsWith("ADE_") && !FORWARDED_ADE_ENV_VARS.has(key)) continue;
     result[key] = value;
   }
@@ -255,7 +261,7 @@ export async function startSidecar(options: SidecarOptions): Promise<Sidecar> {
   // A PATH-discovered `ade` may be a .cmd/.bat shim, which Node refuses to
   // spawn directly (CVE-2024-27980). Identity on every other platform/target.
   const invocation = resolveSpawnInvocation(binaryPath, args, childEnv);
-  logger(`ade sdk: spawning ${binaryPath} ${args.join(" ")}`);
+  logger(`daex sdk: spawning ${binaryPath} ${args.join(" ")}`);
 
   let child: ChildProcess;
   try {
@@ -356,7 +362,7 @@ export async function startSidecar(options: SidecarOptions): Promise<Sidecar> {
         } catch (error) {
           // Diagnostics and reclaim are both best-effort; a home on a read-only
           // volume should still get a working chat client.
-          logger(`ade sdk: could not record the runtime pidfile: ${errorMessage(error)}`);
+          logger(`daex sdk: could not record the runtime pidfile: ${errorMessage(error)}`);
         }
       }
       return {

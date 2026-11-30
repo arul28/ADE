@@ -229,7 +229,7 @@ export function missingHeadersWarning(
   if (missing.length === 0) return null;
   const list = missing.map((entry) => `${entry.server} (${entry.headerNames.join(", ")})`).join("; ");
   return (
-    `ade sdk: thread "${key}" MCP servers need header values the SDK does not persist: ${list}. ` +
+    `daex sdk: thread "${key}" MCP servers need header values the SDK does not persist: ${list}. ` +
     `They were sent without them. Pass refresh.mcpServers to threads.open, or an mcpHeaders ` +
     `callback to createDaexChat, so the host supplies current credentials.`
   );

@@ -1,4 +1,5 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
+import { useGatedReadEffect } from "../app/pageReadGate";
 import { CLOUD_MAC_NAME } from "../../../shared/cloudMac";
 import { useAdeCloudLaneForBinding } from "../../state/adeCloudLaneIndex";
 import { CircleNotch, GearSix, Lightning } from "@phosphor-icons/react";
@@ -57,7 +58,8 @@ function useRestingLaneRead(row: RestingLaneRow): ReadState {
   const pinKey = pin?.key ?? null;
   const [state, setState] = useState<ReadState>({ status: "loading" });
 
-  useEffect(() => {
+  // Parked (Lanes behind another project): no read; it runs on the next show.
+  useGatedReadEffect(() => {
     let cancelled = false;
     setState({ status: "loading" });
     const overviewFn = window.ade?.adeCloud?.projectOverview;
@@ -91,7 +93,6 @@ function useRestingLaneRead(row: RestingLaneRow): ReadState {
       cancelled = true;
     };
     // The pin's key names the lane's machine; a rebuilt pin with the same key reads nothing new.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [laneId, pinKey, origin, machineKey]);
 
   return state;

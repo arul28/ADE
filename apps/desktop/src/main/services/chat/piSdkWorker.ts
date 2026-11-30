@@ -56,6 +56,11 @@ import {
 import { errorMessage, nonEmpty, record, type Callable, type PiModule } from "./piSdkWorkerValues";
 import { BRAND } from "../../../shared/brand";
 import { shellCommandIsReadOnly } from "./readOnlyShellCommand";
+import { withDaexEnvAliases } from "../../../shared/envAliases";
+
+// The SDK starts the agent from this process's env: it carries every ADE_X
+// also as DAEX_X (envAliases.ts).
+withDaexEnvAliases(process.env);
 
 // Deliberately no static import (or type import) from Pi. This process is
 // started by ADE and loads the user's installation only after init validation.
@@ -656,6 +661,7 @@ async function initWorker(init: PiSdkWorkerInit): Promise<PiSdkReady> {
   // SessionManager argument instead. Mirroring the variable here would just
   // hand a stale override to anything the worker later spawns.
   for (const [key, value] of Object.entries(init.skillsEnv ?? {})) process.env[key] = value;
+  withDaexEnvAliases(process.env);
   fs.mkdirSync(init.agentDir, { recursive: true });
   if (init.sessionRoot) fs.mkdirSync(init.sessionRoot, { recursive: true });
   if (init.sessionStorageDir) fs.mkdirSync(init.sessionStorageDir, { recursive: true });

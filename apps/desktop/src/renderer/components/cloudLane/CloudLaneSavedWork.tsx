@@ -2,6 +2,7 @@ import { useEffect, useState, useSyncExternalStore } from "react";
 import { ClockCounterClockwise, DownloadSimple, GitBranch, Trash } from "@phosphor-icons/react";
 import type { CloudLaneBackup } from "../../../../../account-directory/src/cloud/contract";
 import { normalizeGitRemoteIdentity } from "../../../shared/crossMachineHandoff";
+import { sameRepositoryNow } from "../../state/useRepositoryCopies";
 import { laneDisplayName } from "../../../shared/laneDisplayName";
 import { fetchAccountStatus, subscribeAccountStatus } from "../../lib/account";
 import { ipcErrorMessage } from "../../lib/format";
@@ -121,7 +122,8 @@ function useSavedWorkActions(backup: CloudLaneBackup, name: string) {
   const cloud = window.ade?.cloud;
   // Only a clone of the same repository on this computer can take the work as a lane.
   const here = binding?.kind === "local" ? normalizeGitRemoteIdentity(binding.gitOriginUrl ?? null) : null;
-  const canOpenHere = Boolean(cloud?.laneBackupToBranch && binding?.kind === "local" && (!backup.projectKey || here === backup.projectKey));
+  // An earlier address of the same repository (a rename) counts as the same one.
+  const canOpenHere = Boolean(cloud?.laneBackupToBranch && binding?.kind === "local" && (!backup.projectKey || sameRepositoryNow(here, backup.projectKey)));
   const canDownload = Boolean(cloud?.saveLaneBackupPatch && backup.patchParts > 0);
 
   const run = async (what: Exclude<SavedWorkBusy, null>, work: () => Promise<void>, failTitle: string) => {

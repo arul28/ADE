@@ -98,6 +98,8 @@ export type OpenSyncEnvelopeConnectionOptions = {
   connectTimeoutMs?: number;
   signal?: AbortSignal;
   createWebSocket?: (endpoint: string) => WebSocket;
+  /** Called once the socket is open, before any hello: the connect's first phase. */
+  onSocketOpen?: () => void;
 };
 
 const CORRELATION_ID_PATTERN =
@@ -321,7 +323,10 @@ export async function openSyncEnvelopeConnection(
     connection.close(1000, "Sync connection cancelled.");
     throw abortError(options.signal);
   }
-  if (ws.readyState === WebSocket.OPEN) return connection;
+  if (ws.readyState === WebSocket.OPEN) {
+    options.onSocketOpen?.();
+    return connection;
+  }
   await new Promise<void>((resolve, reject) => {
     let settled = false;
     function cleanup(): void {
@@ -335,6 +340,7 @@ export async function openSyncEnvelopeConnection(
       if (settled) return;
       settled = true;
       cleanup();
+      options.onSocketOpen?.();
       resolve();
     }
     function onError(error: Error): void {

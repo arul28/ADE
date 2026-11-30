@@ -14,14 +14,42 @@ import type { RemoteRuntimeProjectIconUpload } from "../../../shared/types/remot
 import { isWithinDir, PATH_ESCAPES_ROOT_MESSAGE, resolvePathWithinRoot } from "../shared/utils";
 import { writeFileAtomic } from "../state/durableFile";
 import { ensureSharedAdeProjectScaffold } from "./adeProjectService";
+import { ADE_DIR_NAMES, resolveProjectAdeDir } from "../../../shared/adeDirNames";
 
 const ICON_MAX_BYTES = 10 * 1024 * 1024;
 const ICON_MAX_LABEL = "10 MB";
 const SUPPORTED_ICON_EXTENSIONS = new Set(PROJECT_ICON_EXTENSIONS);
-const IMPORTED_PROJECT_ICON_DIR = ".ade/project-icons";
+/** Imported icons live in `<data folder>/project-icons`, relative to the project root. */
+const IMPORTED_PROJECT_ICON_FOLDER = "project-icons";
+
+/** The imported-icon folder relative to `root`: under the name the project's data folder has (`.daex`, or `.ade`). */
+function importedProjectIconDir(root: string): string {
+  return `${path.basename(resolveProjectAdeDir(root))}/${IMPORTED_PROJECT_ICON_FOLDER}`;
+}
+
+/** Whether a stored icon path is one DAEX imported, under either data folder name (DAEX-TRACKED-ADE: old overrides say `.ade/`). */
+function isImportedProjectIconPath(relativePath: string): boolean {
+  return ADE_DIR_NAMES.some((name) => relativePath.startsWith(`${name}/${IMPORTED_PROJECT_ICON_FOLDER}/`));
+}
+
+/**
+ * DAEX-WINDOW: an imported icon stored under the other data folder name,
+ * spelled under the name the project's folder has now (`.ade/project-icons/x`
+ * in a moved project → `.daex/project-icons/x`), or null when it already
+ * matches or is not an imported icon. Only stored paths written before the
+ * move need it, and the repoint pass rewrites those (`dataFolderRepoint.ts`);
+ * delete with that pass.
+ */
+function importedIconPathInCurrentFolder(root: string, relativePath: string): string | null {
+  const normalized = relativePath.replace(/\\/g, "/");
+  if (!isImportedProjectIconPath(normalized)) return null;
+  const current = path.basename(resolveProjectAdeDir(root));
+  const [folder, ...rest] = normalized.split("/");
+  return folder === current ? null : [current, ...rest].join("/");
+}
 
 const IGNORED_ICON_DIRS = new Set([
-  ".ade",
+  ...ADE_DIR_NAMES,
   ".git",
   ".next",
   ".open-next",
@@ -187,7 +215,7 @@ function toProjectRelative(projectRoot: string, filePath: string): string {
 function readProjectIconOverride(scan: ProjectTreeScan): ProjectIconOverride {
   let filePath: string;
   try {
-    filePath = resolveWithinScan(scan, ".ade/local.yaml");
+    filePath = resolveWithinScan(scan, `${path.basename(resolveProjectAdeDir(scan.root))}/local.yaml`);
   } catch {
     return undefined;
   }
@@ -209,7 +237,8 @@ function readProjectIconOverride(scan: ProjectTreeScan): ProjectIconOverride {
 
 function resolveConfiguredProjectIconPath(projectRoot: string, configured: ProjectIconOverride): string | null {
   if (!configured || !isSupportedIconPath(configured)) return null;
-  const match = findExistingFile(projectRoot, [configured]);
+  const moved = importedIconPathInCurrentFolder(projectRoot, configured);
+  const match = findExistingFile(projectRoot, moved ? [configured, moved] : [configured]);
   return match && isSupportedIconPath(match) ? match : null;
 }
 
@@ -760,7 +789,7 @@ export function resolveProjectIconPath(
   const rootMtimeMs = dirMtimeMs(root);
   const appsMtimeMs = dirMtimeMs(path.join(root, "apps"));
   const packagesMtimeMs = dirMtimeMs(path.join(root, "packages"));
-  const configMtimeMs = dirMtimeMs(path.join(root, ".ade", "local.yaml"));
+  const configMtimeMs = dirMtimeMs(path.join(resolveProjectAdeDir(root), "local.yaml"));
   const cached = projectIconPathCache.get(cacheKey);
   if (
     cached
@@ -857,7 +886,7 @@ function mimeTypeForIconPath(filePath: string): string | null {
 /** `undefined` deletes the setting, so the project's icon is detected again. */
 function writeProjectIconPathOverride(projectRoot: string, iconPath: string | null | undefined): void {
   ensureSharedAdeProjectScaffold(projectRoot);
-  const localConfigPath = path.join(projectRoot, ".ade", "local.yaml");
+  const localConfigPath = path.join(resolveProjectAdeDir(projectRoot), "local.yaml");
   let config: Record<string, unknown> = {};
   try {
     const parsed = YAML.parse(fs.readFileSync(localConfigPath, "utf8"));
@@ -897,11 +926,15 @@ function removeReplacedImportedIcon(
 ): void {
   if (!previousIconPath || previousIconPath === nextIconPath) return;
   const normalized = previousIconPath.replace(/\\/g, "/");
-  if (!normalized.startsWith(`${IMPORTED_PROJECT_ICON_DIR}/`)) return;
-  try {
-    fs.unlinkSync(resolvePathWithinRoot(projectRoot, normalized, { allowMissing: false }));
-  } catch {
-    // Already gone, or outside the root after all: nothing to clean up.
+  if (!isImportedProjectIconPath(normalized)) return;
+  for (const candidate of [normalized, importedIconPathInCurrentFolder(projectRoot, normalized)]) {
+    if (!candidate) continue;
+    try {
+      fs.unlinkSync(resolvePathWithinRoot(projectRoot, candidate, { allowMissing: false }));
+      return;
+    } catch {
+      // Already gone, or outside the root after all: nothing to clean up.
+    }
   }
 }
 
@@ -927,7 +960,7 @@ function assertUsableProjectIconFile(iconPath: string): void {
   }
 }
 
-function importedProjectIconRelativePath(sourcePath: string, data: Buffer): string {
+function importedProjectIconRelativePath(root: string, sourcePath: string, data: Buffer): string {
   // Split on both separators so a Windows-style name uploaded to a POSIX host
   // (or the reverse) still reduces to its last segment.
   const fileName = sourcePath.split(/[\\/]/).pop() ?? "";
@@ -940,7 +973,7 @@ function importedProjectIconRelativePath(sourcePath: string, data: Buffer): stri
     .slice(0, 48)
     || "icon";
   const hash = createHash("sha256").update(data).digest("hex").slice(0, 12);
-  return path.posix.join(IMPORTED_PROJECT_ICON_DIR, `${safeBase}-${hash}${ext}`);
+  return path.posix.join(importedProjectIconDir(root), `${safeBase}-${hash}${ext}`);
 }
 
 export function setProjectIconOverrideFromSelection(projectRoot: string, iconPath: string): ProjectIcon {
@@ -961,7 +994,7 @@ export function setProjectIconOverrideFromSelection(projectRoot: string, iconPat
 /**
  * Store icon bytes that came from outside the project (a file picked elsewhere
  * on this machine, or bytes a remote desktop uploaded) under the project's
- * `.ade/project-icons` folder with a content-hash name, then point the
+ * `<data folder>/project-icons` folder with a content-hash name, then point the
  * project's icon override at that copy.
  *
  * `fileName` only supplies the extension and a readable base name; any
@@ -981,8 +1014,8 @@ export function importProjectIconBytes(projectRoot: string, fileName: string, da
   if (data.length > ICON_MAX_BYTES) {
     throw new Error(`Project icon must be ${ICON_MAX_LABEL} or smaller.`);
   }
-  const relativeImportPath = importedProjectIconRelativePath(fileName, data);
-  const importDir = resolvePathWithinRoot(root, IMPORTED_PROJECT_ICON_DIR, { allowMissing: true });
+  const relativeImportPath = importedProjectIconRelativePath(root, fileName, data);
+  const importDir = resolvePathWithinRoot(root, importedProjectIconDir(root), { allowMissing: true });
   fs.mkdirSync(importDir, { recursive: true });
   const importPath = resolvePathWithinRoot(root, relativeImportPath, { allowMissing: true });
   try {
@@ -1100,7 +1133,7 @@ export function resolveProjectIcon(
   const rootMtimeMs = dirMtimeMs(root);
   const appsMtimeMs = dirMtimeMs(path.join(root, "apps"));
   const packagesMtimeMs = dirMtimeMs(path.join(root, "packages"));
-  const configMtimeMs = dirMtimeMs(path.join(root, ".ade", "local.yaml"));
+  const configMtimeMs = dirMtimeMs(path.join(resolveProjectAdeDir(root), "local.yaml"));
   const cached = projectIconResultCache.get(cacheKey);
   if (
     cached

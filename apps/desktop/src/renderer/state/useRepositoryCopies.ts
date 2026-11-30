@@ -37,6 +37,7 @@ import { foreignCopyPaths } from "../components/app/projectTabGrouping";
 import { refreshCloudMachinesIfStale } from "../components/remoteTargets/useCloudMachines";
 import { rememberProjectOriginSummaries } from "../components/lanes/laneMachines";
 import { subscribeCopyJobReady } from "../components/projects/projectCopyJobs";
+import { sameRepository } from "../../shared/repositoryAliases";
 import { isWebClientMode } from "../lib/webClientMode";
 import { adeCloudMachineLabel, adeCloudLaneComputerForMachine, useAdeCloudLaneComputers } from "./adeCloudLaneIndex";
 import { useAdeCloudEnabled } from "./cloudAccess";
@@ -77,6 +78,15 @@ function subscribeAccountProjectList(listener: () => void): () => void {
 
 /** The account's project list now, for a callback that must not re-render on its changes. */
 export const readAccountProjectList = (): AccountProjectListState => accountProjectList;
+
+/**
+ * `sameRepository` with the account's list as last published (exact match
+ * while there is none: signed out, not read yet). A component that must
+ * follow list changes reads `useAccountProjectList` and passes its projects.
+ */
+export function sameRepositoryNow(left: string | null | undefined, right: string | null | undefined): boolean {
+  return sameRepository(left, right, accountProjectList.state === "ready" ? accountProjectList.projects : null);
+}
 
 /** The account's project list as last published. */
 export function useAccountProjectList(): AccountProjectListState {

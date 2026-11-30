@@ -41,6 +41,7 @@ import {
   startCrossMachineLaneSync,
   useCrossMachineLaneUnion,
 } from "./crossMachineLanes";
+import { forgetKeptSlices, markSlicesRestored, resetSliceFreshness } from "./crossMachineLaneMemory";
 
 const originalAde = globalThis.window.ade;
 
@@ -311,6 +312,35 @@ describe("offline machines stay in the sidebar, dimmed", () => {
     expect(entry.lanes.map((lane) => lane.id)).toEqual(["lane-foreign"]);
   });
 
+  it("a held stamp still confirms a restored slice at once, and reaches the next publish", () => {
+    vi.useFakeTimers();
+    const read = { machineId: "target-studio", machineName: "Mac Studio (12)", online: true, lanes: [makeLane()] };
+    vi.setSystemTime(new Date("2026-07-27T10:00:00Z"));
+    useAppStore.getState().mergeCrossMachineLanes(read);
+    const lanes = useAppStore.getState().crossMachineLanesByMachineId["target-studio"].lanes;
+
+    // Filled from a kept copy two seconds later: the next lane read confirms
+    // it, though it brings no other news and its stamp is seconds old.
+    const restoredAt = new Date("2026-07-27T10:00:02Z").getTime();
+    markSlicesRestored(["target-studio"], restoredAt);
+    try {
+      vi.setSystemTime(new Date("2026-07-27T10:00:05Z"));
+      useAppStore.getState().mergeCrossMachineLanes({ ...read, lanes });
+      expect(useAppStore.getState().crossMachineLanesByMachineId["target-studio"].lanesSyncedAtMs).toBeGreaterThanOrEqual(restoredAt);
+    } finally {
+      resetSliceFreshness();
+    }
+
+    // A later read publishes nothing; when the machine then drops, its slice
+    // says when it was really last read, not when it last published.
+    const lastRead = new Date("2026-07-27T10:00:40Z");
+    vi.setSystemTime(lastRead);
+    useAppStore.getState().mergeCrossMachineLanes({ ...read, lanes });
+    vi.setSystemTime(new Date("2026-07-27T10:00:41Z"));
+    useAppStore.getState().mergeCrossMachineLanes({ machineId: "target-studio", machineName: "Mac Studio (12)", online: false });
+    expect(useAppStore.getState().crossMachineLanesByMachineId["target-studio"].lastSyncedAtMs).toBe(lastRead.getTime());
+  });
+
   it("keeps identity stable when nothing changed, so selectors don't re-render", () => {
     vi.useFakeTimers();
     const lane = makeLane();
@@ -338,7 +368,7 @@ describe("offline machines stay in the sidebar, dimmed", () => {
 
     // Once the stamps are stale enough to matter they advance, still reusing
     // the unchanged lane array.
-    vi.setSystemTime(new Date("2026-07-27T10:00:12Z"));
+    vi.setSystemTime(new Date("2026-07-27T10:01:02Z"));
     useAppStore.getState().mergeCrossMachineLanes({
       machineId: "target-studio",
       machineName: "Mac Studio (12)",
@@ -353,7 +383,7 @@ describe("offline machines stay in the sidebar, dimmed", () => {
     // A sessions-only merge (what an optimistic foreign launch writes) advances
     // the general clock but must NOT claim the lane list was read — consumers
     // use `lanesSyncedAtMs` to tell "no lanes" from "not read yet".
-    vi.setSystemTime(new Date("2026-07-27T10:00:14Z"));
+    vi.setSystemTime(new Date("2026-07-27T10:01:04Z"));
     useAppStore.getState().mergeCrossMachineLanes({
       machineId: "target-studio",
       machineName: "Mac Studio (12)",
@@ -1740,6 +1770,60 @@ describe("cross-machine refresh scheduling", () => {
     stop();
   });
 
+  it("drops a read still on its way when the last account's slices are forgotten", async () => {
+    vi.useFakeTimers();
+    const firstRead: { answer: (() => void) | null } = { answer: null };
+    let laneReads = 0;
+    const machineRead = vi.fn(async (request: MachineReadRequest): Promise<unknown> => {
+      if (request.domain !== "lane") return [];
+      laneReads += 1;
+      // The first read was asked for the last account; the next one never answers here.
+      if (laneReads > 1) return new Promise(() => {});
+      await new Promise<void>((resolve) => { firstRead.answer = resolve; });
+      return [{ id: "lane-of-last-account", name: "Theirs", branchRef: "feature/theirs" }];
+    });
+    window.ade = {
+      ...pinnedMachineReads(machineRead),
+      remoteRuntime: {
+        getConnectionSnapshot: vi.fn(async () => ({
+          connections: [{
+            state: "connected",
+            target: { id: "target-studio", name: "Mac Studio (12)", hostname: "studio" },
+            projects: [{
+              projectId: "project-a",
+              rootPath: "/repo-a",
+              displayName: "Repo A",
+              gitOriginUrl: "git@github.com:acme/repo-a.git",
+            }],
+          }],
+          connectedCount: 1,
+        })),
+        onConnectionSnapshotChanged: vi.fn(() => () => {}),
+      },
+    } as unknown as typeof window.ade;
+
+    const stop = startCrossMachineLaneSync({
+      scopeKey: "local:/repo-a",
+      repoDisplayName: "Repo A",
+      repoOriginUrl: "git@github.com:acme/repo-a.git",
+      boundTargetId: null,
+      boundProjectId: null,
+    });
+    await Promise.resolve();
+    await vi.advanceTimersByTimeAsync(400);
+    expect(firstRead.answer).not.toBeNull();
+
+    // A sign-out or another account, while that read is out.
+    forgetKeptSlices();
+    firstRead.answer?.();
+    await vi.advanceTimersByTimeAsync(400);
+
+    const slice = useAppStore.getState().crossMachineLanesByMachineId["target-studio"];
+    expect(slice?.lanes.map((lane) => lane.id) ?? []).not.toContain("lane-of-last-account");
+
+    stop();
+  });
+
   it("re-reads lanes on their own slow cadence, and immediately for an unseen lane", async () => {
     vi.useFakeTimers();
     const requests: Array<{ domain: string; action: string }> = [];
@@ -2518,7 +2602,7 @@ describe("pinned lane resolution reads the store that owns the union", () => {
     projectStore.setState({
       lanes: [makeLane({ id: "lane-of-the-tabs-machine" })],
       laneCacheByProject: {
-        [pin.key]: { lanes: [makeLane({ id: "lane-cached" })], laneSnapshots: [] },
+        [pin.key]: { lanes: [makeLane({ id: "lane-cached" })], laneSnapshots: [], readFor: null },
       },
     });
 

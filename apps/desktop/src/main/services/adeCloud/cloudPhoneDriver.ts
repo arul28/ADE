@@ -66,7 +66,10 @@ export type CloudPhoneToolAnswer = {
 /** A `.tar.gz` on this machine, made by the service. */
 export type CloudPhonePacked = { file: string; size: number; sha256: string };
 
-/** What a person or an agent reads: never the provider's name (`withoutPhoneProviderNames`). */
+/**
+ * What a person or an agent reads: never the provider's name (`withoutPhoneProviderNames`). Its message is DAEX's
+ * sentence or the provider's own refusal, never text read from the person's app.
+ */
 export class CloudPhoneError extends Error {
   constructor(message: string, readonly code: string) {
     super(withoutPhoneProviderNames(message));
@@ -171,7 +174,25 @@ export type CloudPhoneDriver = {
   buildLog?(account: string | null, job: string): Promise<CloudPhoneBuildLog>;
 };
 
-export const textAnswer = (text: string, failed = false): CloudPhoneToolAnswer => ({ text: withoutPhoneProviderNames(text), failed, links: [], images: [], stopNotice: null });
+/**
+ * Env values for a launch: `KEY=VALUE`, several split by spaces, commas or
+ * lines (a value may hold them too, until the next `KEY=`).
+ */
+export function envValues(text: string | undefined): Record<string, string> {
+  const values: Record<string, string> = {};
+  for (const part of (text ?? "").trim().split(/[\s,]+(?=[A-Za-z_][A-Za-z0-9_]*=)/)) {
+    const eq = part.indexOf("=");
+    if (eq > 0) values[part.slice(0, eq).trim()] = part.slice(eq + 1).trim();
+  }
+  return values;
+}
+
+/**
+ * An answer as it is. Its text carries what the phone read from the person's app (screen text, element labels, its
+ * logs, the build output of their code), which is theirs and is never rewritten. The provider's own words are made
+ * nameless where they come in (`CloudPhoneError`, each driver's refusal reader), not here.
+ */
+export const textAnswer = (text: string, failed = false): CloudPhoneToolAnswer => ({ text, failed, links: [], images: [], stopNotice: null });
 
 /** Answers one after another as one: their text in order, failed when any failed, the latest stop notice. */
 export const joinAnswers = (answers: readonly CloudPhoneToolAnswer[]): CloudPhoneToolAnswer => ({

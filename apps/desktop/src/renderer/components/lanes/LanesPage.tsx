@@ -61,7 +61,7 @@ import {
   type LanePaneDetailSelection,
 } from "./laneUtils";
 import { ProjectSidebarSlot, useHasProjectSidebar } from "../app/projectSidebar/ProjectSidebarSlot";
-import { LaneSidebarList, LANES_FILTER_INPUT_ID } from "./sidebar/LaneSidebarList";
+import { LaneSidebarList } from "./sidebar/LaneSidebarList";
 import { LaneSidebarBulkContextMenu } from "./sidebar/LaneSidebarBulkContextMenu";
 import { LaneSidebarContextMenu } from "./sidebar/LaneSidebarContextMenu";
 import { LaneSidebarBulkCatchUpDialog, type LaneBulkCatchUpTarget } from "./sidebar/LaneSidebarBulkCatchUpDialog";
@@ -96,7 +96,19 @@ import { RemoteMachineUpdateGate } from "../remoteTargets/RemoteMachineUpdateGat
 import { CloudLaneWithoutComputerDetail } from "../cloudLane/CloudLaneComputerDeletedBanner";
 import { runAdeCloudTrayAction, type AdeCloudTrayAction } from "../chat/useAdeCloudDraft";
 import { isRemoteOutcomeUnknownError } from "../../../shared/runtimeErrors";
-import { getGitHubSnapshotCoalesced, listPrsCoalesced, refreshPrsCoalesced } from "../../lib/prReadCache";
+import { getGitHubSnapshotCoalesced, invalidatePrListCache, refreshPrsCoalesced } from "../../lib/prReadCache";
+import {
+  EMPTY_LANE_GITHUB_PR_ROWS,
+  EMPTY_LANE_PR_ROWS,
+  laneGithubPrRowsByPin,
+  lanePrRowsByPin,
+  revalidateLanePrRows,
+  pinReadTicket,
+  usePinKeyedCachedState,
+} from "./lanePinKeyedState";
+import { useGatedReadEffect } from "../app/pageReadGate";
+import { usePageKeydown } from "../app/usePageKeydown";
+import { useAccountOwnedReadEpoch } from "../../state/accountOwnedCaches";
 import { logRendererDebugEvent } from "../../lib/debugLog";
 import { shouldRefreshSessionListForChatEvent } from "../../lib/chatSessionEvents";
 import { useLaneListInvalidation } from "../../hooks/useLaneListInvalidation";
@@ -215,6 +227,9 @@ function laneDeleteWarnings(messagesByLaneId: Map<string, string>): LaneActionEr
 /* ---- Component ---- */
 
 export function LanesPage({ active = true }: { active?: boolean } = {}) {
+  // Shown again inside the shared fresh window after a park, the page repeats
+  // no read; longer, its reads run again behind the view (`pageReadGate.tsx`,
+  // provided by the kept-page wrapper in `App.tsx`).
   const appStore = useAppStoreApi();
   const location = useLocation();
   const navigate = useNavigate();
@@ -284,6 +299,9 @@ export function LanesPage({ active = true }: { active?: boolean } = {}) {
     machineFilterIdForKey,
     deletedLaneByKey,
     noteByLaneKey,
+    staleLaneKeys,
+    reconnectNoteByMachineId,
+    machineIdForKey,
   } = useLanesPageMachines({
     active,
     projectStateKey: activeProjectStateKey,
@@ -418,8 +436,11 @@ export function LanesPage({ active = true }: { active?: boolean } = {}) {
   const [lanePaneDetails, setLanePaneDetails] = useState<Record<string, LanePaneDetailSelection>>({});
   const [laneContextMenu, setLaneContextMenu] = useState<{ laneId: string; x: number; y: number } | null>(null);
   const [laneBulkMenu, setLaneBulkMenu] = useState<{ x: number; y: number } | null>(null);
-  const [lanePrTags, setLanePrTags] = useState<PrSummary[]>([]);
-  const [laneGithubPrTags, setLaneGithubPrTags] = useState<GitHubPrListItem[]>([]);
+  // The tab copy's PR rows and GitHub snapshot rows, kept per copy across a
+  // remount: the chips (and the State groups that read them) paint at once
+  // and are replaced when the reads below land.
+  const [lanePrTags, setLanePrTags] = usePinKeyedCachedState(lanePrRowsByPin, tabLanePin?.key ?? null, EMPTY_LANE_PR_ROWS);
+  const [laneGithubPrTags, setLaneGithubPrTags] = usePinKeyedCachedState(laneGithubPrRowsByPin, tabLanePin?.key ?? null, EMPTY_LANE_GITHUB_PR_ROWS);
   const laneSnapshots = useAppStore((s) => s.laneSnapshots);
   const laneListFreshnessKey = useMemo(() => ({ lanes, laneSnapshots }), [lanes, laneSnapshots]);
   useLaneListInvalidation({ active: active && Boolean(activeProjectRoot), pin: tabLanePin, refreshLanes, freshnessKey: laneListFreshnessKey });
@@ -427,6 +448,9 @@ export function LanesPage({ active = true }: { active?: boolean } = {}) {
   const tabLanePinRef = useRef(tabLanePin);
   tabLanePinRef.current = tabLanePin;
   const tabLanePinKey = tabLanePin?.key ?? null;
+  // Moves when the tab copy's data was dropped on an account change (another
+  // machine's copy only): the PR reads run again.
+  const accountDropEpoch = useAccountOwnedReadEpoch(tabLanePinKey);
   const consumedLaneIdsDeepLinkSignatureRef = useRef<string | null>(null);
   const consumedCommitDeepLinkSignatureRef = useRef<string | null>(null);
 
@@ -562,7 +586,7 @@ export function LanesPage({ active = true }: { active?: boolean } = {}) {
   );
   // Rows are on screen, so their agents are too. The page unmounts off-tab,
   // and `active` gates the roster while it is hidden.
-  const agentsByLaneId = useLaneAgents(active ? localFilteredLaneIds : EMPTY_LANE_IDS, tabLanePin);
+  const agentsByLaneId = useLaneAgents(localFilteredLaneIds, tabLanePin, active);
 
   // Rebase needs of every online machine's lanes: one scan of each after the
   // tab shows, then pushed updates. Keyed by row key.
@@ -753,10 +777,20 @@ export function LanesPage({ active = true }: { active?: boolean } = {}) {
     const stillCurrent = () =>
       requestId === lanePrTagsRequestRef.current
       && getActiveProjectRoot() === startedRoot;
+    const pin = tabLanePinRef.current;
+    // The copy and account this read is for: its answer is written for them only.
+    const readFor = pinReadTicket(pin?.key ?? null);
+    const listOptions = { projectRoot: startedRoot, pin, bindingKey: appStore.getState().projectBinding?.key ?? null };
     try {
-      const prs = await listPrsCoalesced({ projectRoot: startedRoot, pin: tabLanePinRef.current });
+      // The chips on screen are the last known ones; this read revalidates
+      // them. It asks the machine every time (a merge while the page was away
+      // must not wait out the shared copy's 30 s), but as "has it changed?":
+      // an unchanged list comes back as a signature, not the whole list again.
+      // A PR notification says the list moved just now: never join an older read.
+      if (options?.refreshMapped === true) invalidatePrListCache(listOptions);
+      const prs = await revalidateLanePrRows(listOptions);
       if (!stillCurrent()) return;
-      setLanePrTags(prs);
+      setLanePrTags(prs, readFor);
       if (options?.refreshMapped !== true) return;
 
       // Refresh only rows that can render in a lane's PR chip. PR history
@@ -769,19 +803,19 @@ export function LanesPage({ active = true }: { active?: boolean } = {}) {
       if (matchedPrIds.length === 0) return;
 
       try {
-        const refreshed = await refreshPrsCoalesced({ prIds: matchedPrIds }, { projectRoot: startedRoot, pin: tabLanePinRef.current });
+        const refreshed = await refreshPrsCoalesced({ prIds: matchedPrIds }, { projectRoot: startedRoot, pin });
         if (!stillCurrent()) return;
         const refreshedById = new Map(refreshed.map((pr) => [pr.id, pr] as const));
-        setLanePrTags(prs.map((pr) => refreshedById.get(pr.id) ?? pr));
+        setLanePrTags(prs.map((pr) => refreshedById.get(pr.id) ?? pr), readFor);
       } catch {
         // Keep the immediate local rows visible; the GitHub snapshot below
         // still has a chance to provide terminal state for branch-matched PRs.
       }
     } catch {
-      if (!stillCurrent()) return;
-      setLanePrTags([]);
+      // A read that failed keeps the last known chips (the GitHub snapshot
+      // below does the same); the next PR event or remount reads again.
     }
-  }, [getActiveProjectRoot]);
+  }, [appStore, getActiveProjectRoot, setLanePrTags]);
 
   const refreshLaneGithubPrTags = useCallback(async (
     options?: { force?: boolean; automaticRefresh?: boolean },
@@ -790,6 +824,8 @@ export function LanesPage({ active = true }: { active?: boolean } = {}) {
     const startedRoot = getActiveProjectRoot();
     // The snapshot read names the tab's copy; the binding key keeps the old cache scope.
     const startedBindingKey = appStore.getState().projectBinding?.key ?? null;
+    const startedPin = tabLanePinRef.current;
+    const readFor = pinReadTicket(startedPin?.key ?? null);
     // The root alone does not identify the machine: two machines can show a
     // checkout at the same path, and this answer belongs to the one that was
     // bound when the read started.
@@ -803,17 +839,17 @@ export function LanesPage({ active = true }: { active?: boolean } = {}) {
           force: options?.force === true,
           ...(options?.automaticRefresh === true ? { automaticRefresh: true } : {}),
         },
-        { projectRoot: startedRoot, bindingKey: startedBindingKey, pin: tabLanePinRef.current },
+        { projectRoot: startedRoot, bindingKey: startedBindingKey, pin: startedPin },
       );
       if (!stillCurrent()) return false;
-      setLaneGithubPrTags(snapshot.repoPullRequests);
+      setLaneGithubPrTags(snapshot.repoPullRequests, readFor);
       return true;
     } catch {
       if (!stillCurrent()) return false;
       // Keep the last usable GitHub snapshot visible on transient refresh failures.
       return false;
     }
-  }, [getActiveProjectRoot]);
+  }, [appStore, getActiveProjectRoot, setLaneGithubPrTags]);
 
   const scheduleLaneDeleteRefresh = useCallback(() => {
     if (laneDeleteRefreshTimerRef.current != null) return;
@@ -904,15 +940,16 @@ export function LanesPage({ active = true }: { active?: boolean } = {}) {
     return unsubscribe;
   }, [active, clearLaneInspectorTab, queueLaneDeleteRefresh, selectLane, setDeleteProgressByLaneId, tabLanePinKey]);
 
-  useEffect(() => {
+  // Parked: no read. Shown again inside the fresh window: none either; longer,
+  // the gate runs it again.
+  useGatedReadEffect(() => {
     lanePrTagsRequestRef.current += 1;
     laneGithubPrTagsRequestRef.current += 1;
     laneGithubSnapshotForceRefreshProjectRootRef.current = null;
-    setLanePrTags([]);
-    setLaneGithubPrTags([]);
-    if (!active || !activeProjectRoot) {
-      return;
-    }
+    // No reset to empty: the chips the copy last showed stay on screen
+    // (`usePinKeyedCachedState` keys them by copy, so another copy's never
+    // show) and the reads below replace them when they land.
+    if (!activeProjectRoot) return;
     // Keep the lane surface local-first. The selected lane's stale rows are
     // refreshed by the debounced pass below; a forced snapshot here made
     // opening the next PR surface compete with GitHub work.
@@ -922,7 +959,7 @@ export function LanesPage({ active = true }: { active?: boolean } = {}) {
       lanePrTagsRequestRef.current += 1;
       laneGithubPrTagsRequestRef.current += 1;
     };
-  }, [active, refreshLanePrTags, refreshLaneGithubPrTags, activeProjectRoot, lanePrBranchSignature, tabLanePinKey]);
+  }, [refreshLanePrTags, refreshLaneGithubPrTags, activeProjectRoot, lanePrBranchSignature, tabLanePinKey, accountDropEpoch], active);
 
   useEffect(() => {
     if (!active || !activeProjectRoot || document.visibilityState !== "visible") return;
@@ -964,7 +1001,13 @@ export function LanesPage({ active = true }: { active?: boolean } = {}) {
     return window.ade.prs.onEvent((event) => {
       if (event.type === "prs-updated") {
         lanePrTagsRequestRef.current += 1;
-        setLanePrTags(event.prs);
+        setLanePrTags(event.prs, pinReadTicket(pin.key));
+        // The shared 30 s list copy is older than this event: the next read asks again.
+        invalidatePrListCache({
+          projectRoot: getActiveProjectRoot(),
+          pin,
+          bindingKey: appStore.getState().projectBinding?.key ?? null,
+        });
         // This event already carries ADE rows; use the cached repo snapshot unless a PR notification asks for a forced refresh.
         void refreshLaneGithubPrTags();
       } else if (event.type === "pr-notification") {
@@ -972,9 +1015,11 @@ export function LanesPage({ active = true }: { active?: boolean } = {}) {
         void refreshLaneGithubPrTags({ force: true, automaticRefresh: true });
       }
     }, pin);
-  }, [active, refreshLanePrTags, refreshLaneGithubPrTags, tabLanePinKey]);
+  }, [active, appStore, getActiveProjectRoot, refreshLanePrTags, refreshLaneGithubPrTags, setLanePrTags, tabLanePinKey]);
 
   useEffect(() => {
+    // Parked: no listener (the token only feeds reads that a parked page skips).
+    if (!active) return;
     const onVisibilityChange = () => {
       if (document.visibilityState === "visible") {
         setLaneVisiblePrRefreshVisibilityToken((value) => value + 1);
@@ -982,17 +1027,18 @@ export function LanesPage({ active = true }: { active?: boolean } = {}) {
     };
     document.addEventListener("visibilitychange", onVisibilityChange);
     return () => document.removeEventListener("visibilitychange", onVisibilityChange);
-  }, []);
+  }, [active]);
 
   // Opportunistically refresh the selected lane's stale linked PRs. Rows in the
   // list only need PR state, which the list read already carries.
-  useEffect(() => {
+  // The fresh-window rule of the page's other reads (see the PR list above).
+  useGatedReadEffect((read) => {
     const projectRoot = activeProjectRoot;
     if (laneVisiblePrRefreshProjectRootRef.current !== projectRoot) {
       laneVisiblePrRefreshProjectRootRef.current = projectRoot;
       laneVisiblePrRefreshRequestedAtRef.current.clear();
     }
-    if (!active || !projectRoot || document.visibilityState !== "visible") return;
+    if (!projectRoot || document.visibilityState !== "visible") return;
 
     const nowMs = Date.now();
     const prIds = selectVisibleLanePrRefreshIds({
@@ -1012,11 +1058,17 @@ export function LanesPage({ active = true }: { active?: boolean } = {}) {
     const pin = tabLanePinRef.current;
     if (!pin) return;
     const timer = window.setTimeout(() => {
+      // Parked inside the debounce: nothing is sent; the next show runs this read again.
+      if (!read.stillShown()) {
+        for (const prId of prIds) laneVisiblePrRefreshRequestedAtRef.current.delete(prId);
+        return;
+      }
+      const readFor = pinReadTicket(pin.key);
       void window.ade.prs.refresh({ prIds }, pin)
         .then((refreshed) => {
           if (getActiveProjectRoot() !== startedRoot) return;
           if (refreshed.length === 0) return;
-          setLanePrTags((current) => mergePrSummariesById(current, refreshed));
+          setLanePrTags((current) => mergePrSummariesById(current, refreshed), readFor);
         })
         .catch(() => {
           // Background PR refresh is opportunistic; the normal PR poller remains the fallback.
@@ -1025,14 +1077,13 @@ export function LanesPage({ active = true }: { active?: boolean } = {}) {
 
     return () => window.clearTimeout(timer);
   }, [
-    active,
     getActiveProjectRoot,
     activeProjectRoot,
     detailLaneIds,
     lanePrTagsByLaneId,
     lanePrTags,
     laneVisiblePrRefreshVisibilityToken,
-  ]);
+  ], active, Boolean(activeProjectRoot));
 
   // Runtime buckets drive each row's status dot. Refresh them without Git
   // status when sessions start, stop or produce output.
@@ -1279,35 +1330,33 @@ export function LanesPage({ active = true }: { active?: boolean } = {}) {
   const kbNextTab = useMemo(() => getEffectiveBinding(keybindings, "lanes.select.nextTab", "]"), [keybindings]);
   const kbPrevTab = useMemo(() => getEffectiveBinding(keybindings, "lanes.select.prevTab", "["), [keybindings]);
 
-  useEffect(() => {
-    if (!active) return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      const targetIsTyping = isTypingTarget(event.target);
-      if (!targetIsTyping && eventMatchesBinding(event, kbFilterFocus)) {
-        event.preventDefault();
-        const input = document.getElementById(LANES_FILTER_INPUT_ID);
-        if (input instanceof HTMLInputElement) { input.focus(); input.select(); }
-        return;
-      }
-      if (targetIsTyping) {
-        if (event.key === "Escape") {
-          const focused = document.activeElement;
-          if (focused instanceof HTMLInputElement && focused.id === LANES_FILTER_INPUT_ID) {
-            event.preventDefault();
-            if (laneFilter.length > 0) setLaneFilter("");
-            else focused.blur();
-          }
+  // This page's own filter field: several Lanes pages stay mounted, so a
+  // document-wide lookup could find a parked page's field.
+  const filterInputRef = useRef<HTMLInputElement>(null);
+  usePageKeydown((event) => {
+    const targetIsTyping = isTypingTarget(event.target);
+    if (!targetIsTyping && eventMatchesBinding(event, kbFilterFocus)) {
+      event.preventDefault();
+      const input = filterInputRef.current;
+      if (input) { input.focus(); input.select(); }
+      return;
+    }
+    if (targetIsTyping) {
+      if (event.key === "Escape") {
+        const focused = document.activeElement;
+        if (focused instanceof HTMLInputElement && focused === filterInputRef.current) {
+          event.preventDefault();
+          if (laneFilter.length > 0) setLaneFilter("");
+          else focused.blur();
         }
-        return;
       }
-      if (eventMatchesBinding(event, kbPrevTab) || eventMatchesBinding(event, kbNextTab)) {
-        event.preventDefault();
-        stepLaneSelection(eventMatchesBinding(event, kbNextTab) ? 1 : -1);
-      }
-    };
-    window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
-  }, [active, laneFilter, setLaneFilter, stepLaneSelection, kbFilterFocus, kbNextTab, kbPrevTab]);
+      return;
+    }
+    if (eventMatchesBinding(event, kbPrevTab) || eventMatchesBinding(event, kbNextTab)) {
+      event.preventDefault();
+      stepLaneSelection(eventMatchesBinding(event, kbNextTab) ? 1 : -1);
+    }
+  }, { enabled: active });
 
   const isNextKey = useCallback((event: React.KeyboardEvent) => eventMatchesBinding(event.nativeEvent, kbNext), [kbNext]);
   const isPrevKey = useCallback((event: React.KeyboardEvent) => eventMatchesBinding(event.nativeEvent, kbPrev), [kbPrev]);
@@ -1392,7 +1441,8 @@ export function LanesPage({ active = true }: { active?: boolean } = {}) {
 
   useEffect(() => {
     const projectRoot = activeProjectRoot;
-    if (!projectRoot) return;
+    // A parked page reads nothing; it hydrates when it is shown.
+    if (!active || !projectRoot) return;
     if (hydratedLaneDeleteProgressProjectRef.current === projectRoot) return;
     hydratedLaneDeleteProgressProjectRef.current = projectRoot;
     let cancelled = false;
@@ -1983,10 +2033,13 @@ export function LanesPage({ active = true }: { active?: boolean } = {}) {
         });
       }, 30_000);
     };
+    // A parked page leaves the queue to the page on screen; it drains what
+    // waits when it is shown again.
+    if (!active) return;
     const pending = consumeLaunchedLanesHighlight();
     if (pending) apply(pending);
     return subscribeLaunchedLanesHighlight(apply);
-  }, []);
+  }, [active]);
 
   // Drop the "creating" marker once a lane has a live agent session, or when
   // the lane is gone.
@@ -2007,9 +2060,12 @@ export function LanesPage({ active = true }: { active?: boolean } = {}) {
   }, [creatingLaneIds, laneRuntimeById, lanesById]);
 
   useEffect(() => {
+    // Parked: no listener (it would render the parked page); the snapshot is
+    // read again when the page is shown.
+    if (!active) return;
     setCreatingIssues(consumeCreatingIssues());
     return subscribeCreatingIssues(setCreatingIssues);
-  }, []);
+  }, [active]);
 
   // Index real lanes by the Linear issue they carry so a placeholder row can
   // resolve into its real lane the moment that lane materializes, on any machine.
@@ -2301,6 +2357,7 @@ export function LanesPage({ active = true }: { active?: boolean } = {}) {
     openManageDialog(target.id);
   }, [dedupedLanes, lanesById, openManageDialog, selectedLaneId]);
 
+  const closeManageDialog = useCallback(() => setManageOpen(false), []);
   useDialogBus("lanes.create", {
     onOpen: handleCreateDialogBusOpen,
     onClose: handleCreateDialogBusClose,
@@ -2308,7 +2365,7 @@ export function LanesPage({ active = true }: { active?: boolean } = {}) {
 
   useDialogBus("lanes.manage", {
     onOpen: handleManageDialogBusOpen,
-    onClose: () => setManageOpen(false),
+    onClose: closeManageDialog,
   });
 
   const refreshLaneAppearance = useCallback(() => refreshLanes({ includeStatus: false }).catch(() => {}), [refreshLanes]);
@@ -2355,6 +2412,7 @@ export function LanesPage({ active = true }: { active?: boolean } = {}) {
 
   const laneList = (
     <LaneSidebarList
+      filterInputRef={filterInputRef}
       layout={sidebarLayout}
       onGroupByChange={setLaneGroupBy}
       collapsedGroupIds={laneCollapsedGroupSet}
@@ -2400,6 +2458,9 @@ export function LanesPage({ active = true }: { active?: boolean } = {}) {
       machineFilter={effectiveMachineFilter}
       onMachineFilterChange={setLaneMachineFilter}
       noteByLaneId={noteByLaneKey}
+      staleLaneIds={staleLaneKeys}
+      machineNoteByMachineId={reconnectNoteByMachineId}
+      machineIdForLaneKey={machineIdForKey}
       emptyMessage={laneListEmptyMessage}
     />
   );

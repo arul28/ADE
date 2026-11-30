@@ -1,6 +1,7 @@
 import type { LaneShareRights } from "../../../../desktop/src/shared/laneShareRights";
 import { isUserOnlyConsentCard } from "../../../../desktop/src/shared/types/macDesktop";
 import type { LaneShareGuestGrant } from "./laneShareGuestPolicy";
+import { isAdeDirName } from "../../../../desktop/src/shared/adeDirNames";
 
 /**
  * What the host takes out of a payload before a lane share guest gets it:
@@ -370,9 +371,9 @@ export function laneShareHistoryCutoff(
   return grant?.sharedAtMs ?? fallbackMs;
 }
 
-/** A path inside `.ade/`: ADE's own state on this computer, never shared. */
+/** A path inside `.daex/` (or `.ade/`): DAEX's own state on this computer, never shared. */
 export function laneShareIsAdeStatePath(relPath: string): boolean {
-  return relPath.replace(/\\/g, "/").split("/").find((segment) => segment !== "" && segment !== ".")?.toLowerCase() === ".ade";
+  return isAdeDirName(relPath.replace(/\\/g, "/").split("/").find((segment) => segment !== "" && segment !== ".") ?? "");
 }
 
 const FILE_ROW_PATH_KEYS = ["path", "relPath", "relativePath"] as const;

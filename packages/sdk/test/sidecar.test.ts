@@ -313,7 +313,7 @@ describe("binary resolution", () => {
     });
     expect(resolved.source).toBe("downloaded");
     expect(seen[0]!.channel).toBe("v9.9.9");
-    expect(seen[0]!.target.binaryAsset).toMatch(/^ade-/);
+    expect(seen[0]!.target.binaryAsset).toMatch(/^daex-/);
   });
 });
 
@@ -340,6 +340,45 @@ describe("download integrity", () => {
       ).rejects.toMatchObject({ code: "checksum_mismatch" });
       // Nothing was installed on the way to refusing.
       expect(fs.existsSync(path.join(home, "bin", "ade"))).toBe(false);
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  });
+
+  it.each([
+    { label: "checksums list only the old names", sums: true },
+    { label: "no checksums and a 404 for the DAEX name", sums: false },
+  ])("downloads the ade-* assets of a release before the DAEX names ($label)", async ({ sums }) => {
+    const home = makeHome();
+    const target = resolveRuntimeTarget();
+    const fetched: string[] = [];
+    const realFetch = globalThis.fetch;
+    globalThis.fetch = (async (input: Parameters<typeof fetch>[0]) => {
+      const url = String(input);
+      const asset = url.split("/").at(-1) ?? "";
+      if (asset === "SHA256SUMS") {
+        return sums
+          ? new Response(`${"a".repeat(64)}  ${target.legacyBinaryAsset}\n${"b".repeat(64)}  ${target.legacyArchiveAsset}\n`)
+          : new Response("", { status: 404 });
+      }
+      fetched.push(asset);
+      if (asset.startsWith("daex-")) return new Response("", { status: 404 });
+      return new Response(new Uint8Array(2 * 1024 * 1024), { status: 200 });
+    }) as typeof fetch;
+    try {
+      // The bytes are not a real runtime, so the install fails after the download.
+      await downloadRuntime({
+        home,
+        channel: "v1.2.100",
+        repo: "example/repo",
+        target,
+        logger: () => {},
+        requireChecksum: sums,
+      }).catch(() => {});
+      expect(fetched.filter((asset) => asset.startsWith("ade-"))).toEqual([
+        target.legacyBinaryAsset,
+        target.legacyArchiveAsset,
+      ]);
     } finally {
       globalThis.fetch = realFetch;
     }

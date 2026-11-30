@@ -1,5 +1,6 @@
 import type { OpenCodeClient, OpenCodeEvent } from "@opencode/client";
 import type { AgentChatEvent, AgentChatSubagentTranscriptMessage } from "../../../shared/types/chat";
+import { adeFreeModelsRetryDetail } from "../../../shared/adeFreeModels";
 import { classifyProviderRetryCause, formatProviderRetryActivityDetail } from "../../../shared/providerRetryPresentation";
 import { openCodeWebToolSourceRefs } from "./chatSourceAdapters";
 import {
@@ -382,7 +383,8 @@ export function createOpenCodeTurnMapper(args: {
             type: "activity",
             activity: "working",
             providerRetry: true,
-            detail: formatProviderRetryActivityDetail({
+            // A DAEX Free Models wait (the account server's 429) says why, in the server's words.
+            detail: adeFreeModelsRetryDetail(data.error, delayMs) ?? formatProviderRetryActivityDetail({
               provider: "opencode",
               attempt: data.attempt,
               retryDelayMs: delayMs,

@@ -8,9 +8,9 @@ DAEX chat; DAEX's own surfaces stay first-party.
 
 Packages are `@daex-dev/sdk` and `@daex-dev/chat-ui` (0.7.1). The old
 `@ade-dev/*` names and every `Ade*` export (`createAdeChat`, `AdeError`, …) are
-deprecated aliases of the `Daex*` names. The runtime platform packages keep
-their `@ade-dev/runtime*` names (the SDK resolves them by that name). See
-`packages/MIGRATING-TO-DAEX-DEV.md`.
+deprecated aliases of the `Daex*` names. The runtime platform packages are
+`@daex-dev/runtime*`; the SDK still finds an installed `@ade-dev/runtime*`
+package (deprecated). See `packages/MIGRATING-TO-DAEX-DEV.md`.
 
 ## Source file map
 
@@ -88,7 +88,7 @@ package builds (they tripled the packed size).
 ```
 host process
   └─ @daex-dev/sdk  createDaexChat({ home })
-        ├─ resolve runtime: binaryPath → @ade-dev/runtime-<target> → home cache → PATH → download
+        ├─ resolve runtime: binaryPath → @daex-dev/runtime-<target> (or @ade-dev/…) → home cache → PATH → download
         │    (download verifies SHA256SUMS, fails closed; allowDownload:false throws runtime_unavailable)
         ├─ reclaim <home>/runtime.pid if a dead host left a live child
         └─ spawn: daex runtime run --socket <path> --profile embedded
@@ -110,9 +110,9 @@ host process
 ### Bundled runtime
 
 A signed, notarized app cannot download an executable at first run, so each
-release also publishes five `@ade-dev/runtime-<target>` packages (`bin/ade[.exe]`
+release also publishes five `@daex-dev/runtime-<target>` packages (`bin/ade[.exe]`
 plus the embedded-profile `native/` tree, `LICENSE`,
-`RUNTIME-EMBEDDING-EXCEPTION.md`) and the `@ade-dev/runtime` meta package that
+`RUNTIME-EMBEDDING-EXCEPTION.md`) and the `@daex-dev/runtime` meta package that
 lists them as `optionalDependencies`. The embedded tree omits UI-only packages,
 `@linear/sdk` and cr-sqlite.
 
@@ -426,4 +426,4 @@ per-artifact decision; update it first. `scripts/check-package-licenses.mjs`
 (run in the `packages` CI job with `--require-pack`) asserts each published
 package's SPDX field, `LICENSE`, tarball list and README section agree. The
 runtime package builder copies `LICENSE` and the exception into each
-`@ade-dev/runtime-*` package.
+`@daex-dev/runtime-*` package.

@@ -290,10 +290,10 @@ export const ADE_ACTION_ACCESS: AdeActionAccessTable = {
   cto_state: {
     live: "all",
     read: [
-      "getAccountCopyStatus", "getAttention", "getNeeds", "getIdentity", "getOnboardingState", "getSnapshot", "previewSystemPrompt",
+      "getAccountCopyStatus", "getHomeMachine", "getAttention", "getNeeds", "getIdentity", "getOnboardingState", "getSnapshot", "previewSystemPrompt",
     ],
     write: [
-      "adoptAccountCopy", "completeOnboardingStep", "refreshContext", "runProjectScan", "updateIdentity",
+      "adoptAccountCopy", "setHomeMachine", "completeOnboardingStep", "refreshContext", "runProjectScan", "updateIdentity",
     ],
   },
   cto_memory: {

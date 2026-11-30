@@ -32,6 +32,7 @@ import {
 } from "./projectRegistryJournal";
 import { assertDevTestMachineMayOpenProject } from "../sync/devTestMachine";
 import { BRAND } from "../../../../desktop/src/shared/brand";
+import { currentProjectAdeDir, pathKeyAcrossDataFolderMove, resolveProjectAdeDir } from "../../../../desktop/src/shared/adeDirNames";
 
 export type ProjectId = string;
 
@@ -158,8 +159,11 @@ export function isDisallowedProjectRoot(
 
 export function deriveProjectId(rootPath: string): ProjectId {
   const normalized = normalizeRoot(rootPath);
+  // Hashed under the pre-rename folder names, so a project under a moved
+  // folder (`~/.ade/personal-chats/...` → `~/.daex/...`, a project inside
+  // another one's `.ade`) keeps its id and its data.
   const digest = createHash("sha256")
-    .update(normalized)
+    .update(pathKeyAcrossDataFolderMove(normalized))
     .digest("hex")
     .slice(0, 24);
   return `project_${digest}`;
@@ -172,7 +176,7 @@ function readGitOriginUrl(rootPath: string): string | null {
 
 function ensureProjectAdeDir(rootPath: string): void {
   try {
-    fs.mkdirSync(path.join(rootPath, ".ade"), { recursive: true });
+    fs.mkdirSync(resolveProjectAdeDir(rootPath), { recursive: true });
   } catch (error) {
     if (!isFsAccessRefusal(error)) throw error;
     const code = (error as NodeJS.ErrnoException).code;
@@ -180,7 +184,7 @@ function ensureProjectAdeDir(rootPath: string): void {
     // media): the machine's setup, not a defect, and the user can fix it.
     throw markExpected(
       new Error(
-        `${BRAND.NAME} can't create its .ade folder in ${rootPath}: this account can't write there (${code}). Give your user write access to the project folder, or open a copy of the project you own.`,
+        `${BRAND.NAME} can't create its data folder in ${rootPath}: this account can't write there (${code}). Give your user write access to the project folder, or open a copy of the project you own.`,
         { cause: error },
       ),
       "environment",
@@ -347,16 +351,28 @@ export class ProjectRegistry {
    * into its project: a peer naming a root means that root.
    */
   findAtRootPath(rootPath: string): ProjectRecord | null {
+    return this.findAtRootPaths([rootPath]).get(rootPath) ?? null;
+  }
+
+  /** `findAtRootPath` for several roots, from one read of the list. */
+  findAtRootPaths(rootPaths: readonly string[]): Map<string, ProjectRecord | null> {
     const records = this.list();
-    // The registered root as given first: `realpath` reads the folder, which on
-    // a hung or slow mount blocks this thread.
-    const given = path.resolve(rootPath);
-    const exact = records.find((record) => pathsEqual(record.rootPath, given));
-    if (exact) return exact;
-    // Registered roots are real paths (`normalizeRoot`); a peer's may go
-    // through a symlink (`/tmp` → `/private/tmp`).
-    const resolved = realpathIfExists(given);
-    return records.find((record) => pathsEqual(record.rootPath, resolved)) ?? null;
+    const found = new Map<string, ProjectRecord | null>();
+    for (const rootPath of rootPaths) {
+      // The registered root as given first: `realpath` reads the folder, which on
+      // a hung or slow mount blocks this thread.
+      const given = path.resolve(rootPath);
+      const exact = records.find((record) => pathsEqual(record.rootPath, given));
+      if (exact) {
+        found.set(rootPath, exact);
+        continue;
+      }
+      // Registered roots are real paths (`normalizeRoot`); a peer's may go
+      // through a symlink (`/tmp` → `/private/tmp`).
+      const resolved = realpathIfExists(given);
+      found.set(rootPath, records.find((record) => pathsEqual(record.rootPath, resolved)) ?? null);
+    }
+    return found;
   }
 
   add(
@@ -551,7 +567,7 @@ export class ProjectRegistry {
   private recordDatabaseIfPresent(projectId: ProjectId, rootPath: string): void {
     let stat: fs.BigIntStats;
     try {
-      stat = fs.statSync(path.join(rootPath, ".ade", "ade.db"), { bigint: true });
+      stat = fs.statSync(path.join(resolveProjectAdeDir(rootPath), "ade.db"), { bigint: true });
     } catch {
       return;
     }
@@ -604,7 +620,11 @@ export class ProjectRegistry {
       const relocated: ProjectRecord = {
         projectId: newId,
         rootPath: newNormalized,
-        displayName: existing?.displayName ?? path.basename(newNormalized),
+        // A name that was just the folder's follows the folder (a rename);
+        // a name the person chose stays.
+        displayName: existing && existing.displayName !== path.basename(existing.rootPath)
+          ? existing.displayName
+          : path.basename(newNormalized),
         addedAt: existing?.addedAt ?? Date.now(),
         lastOpenedAt: Date.now(),
         gitOriginUrl: existing?.gitOriginUrl ?? knownOrigin,
@@ -712,7 +732,7 @@ export class ProjectRegistry {
    */
   isProjectDataMissing(record: ProjectRecord | null): boolean {
     if (!record) return false;
-    const adeDir = path.join(record.rootPath, ".ade");
+    const adeDir = currentProjectAdeDir(record.rootPath);
     return !fs.existsSync(adeDir)
       || (fs.existsSync(this.databaseIdentityPath(record.projectId)) && !fs.existsSync(path.join(adeDir, "ade.db")));
   }
@@ -723,13 +743,13 @@ export class ProjectRegistry {
    * the command-line way to start fresh, for a person at a terminal.
    */
   projectDataMissingMessage(record: ProjectRecord, options: { commandHints: boolean }): string {
-    const adeDir = path.join(record.rootPath, ".ade");
+    const adeDir = currentProjectAdeDir(record.rootPath);
     if (!fs.existsSync(record.rootPath)) {
       return `The project folder ${record.rootPath} isn't there. Plug its drive in or move it back; ${BRAND.NAME} has not created a replacement.`;
     }
     const restore = `${BRAND.NAME}'s data for this project is missing from ${adeDir}. Open the project in the ${BRAND.NAME} app to restore it or start fresh`;
     return options.commandHints
-      ? `${restore}, or put the .ade folder back from the Trash. To start fresh from the command line instead, run \`daex projects remove ${record.projectId}\` and then \`daex projects add ${JSON.stringify(record.rootPath)}\`. ${BRAND.NAME} has not created a replacement.`
+      ? `${restore}, or put the data folder back from the Trash. To start fresh from the command line instead, run \`daex projects remove ${record.projectId}\` and then \`daex projects add ${JSON.stringify(record.rootPath)}\`. ${BRAND.NAME} has not created a replacement.`
       : `${restore}.`;
   }
 

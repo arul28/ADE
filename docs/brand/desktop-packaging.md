@@ -56,7 +56,7 @@ or the update feed.
 | Windows install | `%LOCALAPPDATA%\Programs\ADE\ADE.exe` | The installer reuses the folder recorded under `HKCU\Software\<GUID>\InstallLocation`; taskbar pins and the `ade://` registration point at this exe. |
 | Linux install | `/opt/ADE`, executable `ade-desktop`, deb package `ade-desktop`, `ade-desktop.desktop`, WM class `ade-desktop` | The deb installs to `/opt/<productName>`; the in-app updater relaunches from there; the desktop entry matches the window by WM class. |
 | URL scheme | `ade://` | Accepted forever. `daex://` is now registered beside it (`build.protocols` lists both, `registerAdeProtocolHandler` claims both) and every parser accepts both. New links are made as `daex://` (`BRAND.LINK_SCHEME_FOR_NEW_LINKS`); the launch minimum version keeps releases that register only `ade://` from running. |
-| Update feed | GitHub `arul28/DAEX`; assets `ADE-<version>-<arch>.dmg/.zip`, `ADE-<version>-win-x64.exe`, `ADE-<version>-linux-<arch>.AppImage`; `latest*.yml` | Released builds look for these exact names. The Homebrew cask and `scripts/release-tools/verify-desktop-draft.sh` use them too. |
+| Update feed | GitHub `arul28/DAEX`; channel files `latest.yml`, `latest-mac.yml`, `latest-linux*.yml` | Released builds ask for these channel files by name. The installer and archive names inside them are free to change: since the DAEX migration they are `DAEX-<version>-<arch>.dmg/.zip`, `DAEX-<version>-win-x64.exe`, `DAEX-<version>-linux-<arch>.AppImage/.deb` (`ADE-<version>-…` before), and every updater reads the file from the channel file's `url` (**Artifact and feed names** below). |
 | Windows file type ProgID | `com.ade.desktop.files` | The registry key for file associations. |
 | `ADE_DESKTOP_APP_NAME` | `ADE` / `ADE Alpha` | Names the installed app on disk for native helper lookups and the CLI wrappers. Not a display name. |
 
@@ -126,24 +126,38 @@ comes from an asset catalog: `Contents/Resources/Assets.car`, named by
   Composer packages with two layers: `background.png` (the full-bleed
   `assets/brand/daex/icon-ios-*.png` art with the glyph painted out) and
   `glyph.png` (white, alpha from `glyph-mask.png`, with Liquid Glass on).
-- `apps/desktop/scripts/mac-icon-composer.cjs` (afterPack, macOS) compiles the
-  `.icon` beside the configured `.icns` (`build/icon.icns` -> `build/icon.icon`,
-  `build/icon.beta.icns` -> `build/icon.beta.icon`, ...) with `actool` into
+- The catalogs are compiled once and checked in beside their source:
+  `build/icon.car`, `build/icon.beta.car`, `build/icon.alpha.car`, each with a
+  `<name>.car.source-sha256` holding the hash of the `.icon` it came from.
+  After changing an `.icon`, run `npm run build:mac-icons` in `apps/desktop`
+  on a Mac with Xcode 26 or newer (`scripts/build-mac-icons.mjs`) and commit
+  the `.car` and `.car.source-sha256` files. CI's "Mac icon catalogs" step
+  (`npm run check:mac-icons`, any OS) fails when an `.icon` changed without
+  its catalog, or a catalog has no `.icon`.
+- Why checked in: actool's asset catalog agent crashes at random on GitHub's
+  macos-15 runners with Xcode 26.3 ("The tool closed the connection
+  (AssetCatalogAgent-AssetRuntime)"), and some runners fail every compile
+  (probe, 2026-11-29: 4 of 32 compiles passed on two runners, with or without
+  Xcode 16.4's `ibtoold` running; one runner failed every compile). A catalog does not depend on the app's architecture,
+  so one compile serves every Mac build. The generator retries a crashed
+  compile (3 tries, a fresh temp dir each, 5 s apart) and logs which Xcode it
+  uses.
+- `apps/desktop/scripts/mac-icon-composer.cjs` (afterPack, macOS) copies the
+  catalog beside the configured `.icns` (`build/icon.icns` -> `build/icon.car`,
+  `build/icon.beta.icns` -> `build/icon.beta.car`, ...) into the app as
   `Assets.car` and sets `CFBundleIconName` = `AppIcon`. So every channel follows
   its `.icns` with no extra wiring: `build.mac.icon`, Beta's
-  `scripts/beta/apply-build-track.mjs` and `scripts/package-channel.mjs`.
+  `scripts/beta/apply-build-track.mjs` and `scripts/package-channel.mjs`. Mac
+  builds do not need Xcode 26.
 - `CFBundleIconFile` stays `icon.icns`, the committed art, so macOS 15 and older
   show exactly what they did. The catalog is compiled for macOS 26 only
   (`--minimum-deployment-target 26.0`), as electron-builder's own `.icon`
   support does.
 - electron-builder 26.15.3 accepts a `.icon` as `mac.icon`, but it then replaces
-  `icon.icns` with actool's rendering and fails any build whose selected Xcode
-  is older than 26. The hook keeps the `.icns` and finds an Xcode 26 or newer
-  by itself (the selected one, else the newest `/Applications/Xcode*.app`, via
-  `DEVELOPER_DIR`), so release runners whose default Xcode is older still work.
-- `ADE_MAC_ICON_COMPOSER`: unset, the icon is required when the build signs
-  (`CSC_LINK`/`CSC_NAME`, every release) and a warning otherwise (a local
-  `dist:mac:dir` without Xcode 26); `required` or `off` force either.
+  `icon.icns` with actool's rendering and runs actool in every Mac build.
+- `ADE_MAC_ICON_COMPOSER`: unset, the catalog is required when the build signs
+  (`CSC_LINK`/`CSC_NAME`, every release): a missing or stale catalog fails the
+  build. Otherwise it is a warning. `required` or `off` force either.
 - Written in afterPack, before signing, so it is sealed like any resource. In a
   universal build electron-builder copies the x64 `Assets.car` over the arm64
   one before merging, so both are identical.
@@ -346,9 +360,39 @@ platform for now and takes only Paradev's display-name mechanism (the
    Task Manager.
 4. **Linux `/opt/ADE` and `productName`.** Recommendation: keep, as Paradev
    did.
-5. **Artifact and feed names** (`ADE-<version>-…`, `arul28/DAEX`).
-   Recommendation: keep until a release publishes both names and released
-   builds have moved to a feed that knows the new ones.
+5. **Artifact and feed names.** Done (full migration, 2026-11-28): installers
+   and archives are `DAEX-<version>-…` (`build.mac.artifactName`, and
+   `artifactBaseName` in `windows-package-identity.mjs` for Windows and Linux).
+   No updater asks for a fixed installer name, so no old-name copy is
+   published:
+   - **macOS** (electron-updater `MacUpdater`, Squirrel.Mac): reads
+     `latest-mac.yml`, keeps the entry whose url contains `arm64` (or not) and
+     ends in `.zip`, downloads that url, and hands the zip to Squirrel through
+     a local server. The zip name never reaches Squirrel.
+   - **Windows** (`NsisUpdater`): reads `latest.yml`, takes the `.exe` entry,
+     checks its sha512 and Authenticode publisher, runs it with
+     `--updated /S`. Differential download is off
+     (`disableDifferentialDownload`), so it never builds an old-version
+     blockmap URL from the new name.
+   - **Linux AppImage** (`AppImageUpdater`): takes the `.AppImage` entry, and
+     because the running file's name carries a version it deletes it and
+     writes the new file beside it under the new name (as every version bump
+     already did). **deb** (`DebUpdater`): takes the `.deb` entry and installs
+     the package, which stays `/opt/ADE`.
+   - **`brain update` on Windows with the app closed**
+     (`windowsDesktopRescue.ts`): runs the new release's own runtime, which
+     reads the installer name from `latest.yml`; older releases built the
+     `ADE-` name themselves, which their own release still carries.
+   - **`ade setup` and the macOS app update from `brain update`**
+     (`setupDesktop.ts`, `macDesktopUpdate.ts`): pick the entry from the
+     channel file by extension and arch.
+   - The website (`apps/web/api/releaseAssets.ts`) matches installers by
+     suffix; the Homebrew cask (`scripts/update-brew-tap.sh`) names the
+     DAEX DMG.
+   The runtime is published under both names during the DAEX window
+   (`daex-<target>` and `ade-<target>`, same bytes; `release-publish.yml`),
+   because released brains, SDKs, DAEX Cloud images and install scripts ask
+   for `ade-<target>` by name.
 6. **`daex://`.** Done: `build.protocols` registers `ade` and `daex`, the
    protocol handler claims both, and `src/shared/deeplinks.ts` parses both.
    New links are `daex://` (`BRAND.LINK_SCHEME_FOR_NEW_LINKS`); set the

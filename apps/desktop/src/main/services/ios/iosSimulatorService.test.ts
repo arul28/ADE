@@ -780,13 +780,13 @@ describe("iosSimulatorService Simulator.app launch visibility", () => {
       commandExists: () => true,
     });
     const service = createIosSimulatorService({ projectRoot, logger: noopLogger });
-    const derivedDataPath = path.join(projectRoot, ".ade", "cache", "ios-simulator", "DerivedData");
+    const derivedDataPath = path.join(projectRoot, ".daex", "cache", "ios-simulator", "DerivedData");
 
     try {
       const launchPromise = service.launch({ projectRoot, build: true });
       await buildStarted;
       expect(service.isBuildPathActive(derivedDataPath)).toBe(true);
-      expect(service.isBuildPathActive(path.join(projectRoot, ".ade", "cache", "other"))).toBe(false);
+      expect(service.isBuildPathActive(path.join(projectRoot, ".daex", "cache", "other"))).toBe(false);
 
       releaseBuild();
       await expect(launchPromise).rejects.toThrow(/test build stopped/);
@@ -1135,7 +1135,7 @@ describe("iosSimulatorService Simulator.app launch visibility", () => {
       await service.startStream({ deviceUdid: "device-1" });
       const grabbed = await service.frame({});
       expect(grabbed.width).toBe(1179);
-      expect(grabbed.filePath.startsWith(path.join(projectRoot, ".ade", "cache", "ios-simulator", "frames"))).toBe(true);
+      expect(grabbed.filePath.startsWith(path.join(projectRoot, ".daex", "cache", "ios-simulator", "frames"))).toBe(true);
       expect(helper.sent.at(-1)).toMatchObject({ type: "screenshot", udid: "device-1" });
 
       // Same containment rule as `screenshot`: an `--out` that escapes the
@@ -1928,7 +1928,7 @@ describe("iosSimulatorService screenshots and platform guards", () => {
 
     try {
       const shot = await service.screenshot({ projectRoot });
-      expect(shot.filePath.startsWith(path.join(projectRoot, ".ade", "cache", "ios-simulator", "screenshots"))).toBe(true);
+      expect(shot.filePath.startsWith(path.join(projectRoot, ".daex", "cache", "ios-simulator", "screenshots"))).toBe(true);
       expect(fs.existsSync(shot.filePath)).toBe(true);
       expect(shot.dataUrl.startsWith("data:image/png;base64,")).toBe(true);
 

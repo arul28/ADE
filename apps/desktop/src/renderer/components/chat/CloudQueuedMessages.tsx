@@ -58,7 +58,8 @@ export function cloudQueuedMessageEnvelope(
     event: {
       type: "user_message",
       text,
-      deliveryState: "queued",
+      // Delivered to the computer, which this window does not show yet: sent, not waiting.
+      deliveryState: message.state === "delivered" ? "accepted" : "queued",
       metadata: { [CLOUD_QUEUED_METADATA_KEY]: { messageId: message.messageId, state: message.state, ...(heldBySignIn ? { heldBySignIn } : {}) } satisfies CloudQueuedBubbleFacts },
     },
   };

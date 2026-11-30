@@ -29,7 +29,7 @@ describe("chunked attachment staging", () => {
     expect(fs.readFileSync(finished.path)).toEqual(body);
     // The basename is a fresh UUID; only the extension comes from the client.
     expect(path.extname(finished.path)).toBe(".mov");
-    expect(path.dirname(finished.path)).toBe(path.join(projectRoot, ".ade", "attachments"));
+    expect(path.dirname(finished.path)).toBe(path.join(projectRoot, ".daex", "attachments"));
     expect(registry.pendingCount()).toBe(0);
   });
 
@@ -60,7 +60,7 @@ describe("chunked attachment staging", () => {
     await registry.append({ uploadId: begun.uploadId, base64: Buffer.from("partial").toString("base64") });
 
     expect(await registry.abort({ uploadId: begun.uploadId })).toEqual({ aborted: true });
-    const dir = path.join(projectRoot, ".ade", "attachments");
+    const dir = path.join(projectRoot, ".daex", "attachments");
     expect(fs.existsSync(dir) ? fs.readdirSync(dir) : []).toEqual([]);
   });
 
@@ -77,7 +77,7 @@ describe("chunked attachment staging", () => {
    */
   it("sweeps orphaned .part files older than the session TTL on begin", async () => {
     const projectRoot = tempProjectRoot();
-    const dir = path.join(projectRoot, ".ade", "attachments");
+    const dir = path.join(projectRoot, ".daex", "attachments");
     fs.mkdirSync(dir, { recursive: true });
     const orphan = path.join(dir, "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee.pdf.part");
     const fresh = path.join(dir, "ffffffff-bbbb-cccc-dddd-eeeeeeeeeeee.pdf.part");
@@ -149,7 +149,7 @@ describe("chunked attachment staging", () => {
     }
 
     expect(registry.pendingCount()).toBe(0);
-    const dir = path.join(projectRoot, ".ade", "attachments");
+    const dir = path.join(projectRoot, ".daex", "attachments");
     expect(fs.existsSync(dir) ? fs.readdirSync(dir) : []).toEqual([]);
     // The upload id is gone, so a client cannot resume onto the torn file.
     await expect(
@@ -198,7 +198,7 @@ describe("chunked attachment staging", () => {
     const begun = registry.begin({ projectRoot, filename: "empty.txt" });
 
     await expect(registry.finish({ uploadId: begun.uploadId })).rejects.toThrow(/empty/i);
-    const dir = path.join(projectRoot, ".ade", "attachments");
+    const dir = path.join(projectRoot, ".daex", "attachments");
     expect(fs.existsSync(dir) ? fs.readdirSync(dir) : []).toEqual([]);
     expect(registry.pendingCount()).toBe(0);
   });

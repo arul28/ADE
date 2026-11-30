@@ -19,6 +19,8 @@
     "export:browser-mock-ade": "node ./scripts/export-browser-mock-ade-snapshot.mjs",
     "build": "tsup && vite build",
     "build:desktop-driver": "node ./scripts/build-mac-desktop-driver.mjs",
+    "build:mac-icons": "node ./scripts/build-mac-icons.mjs",
+    "check:mac-icons": "node ./scripts/build-mac-icons.mjs --check",
     "build:mac-native": "npm run build:desktop-driver && npm run build:capture-helper && npm run build:sim-helper && npm run build:ade-media && npm run build:music-host:mac",
     "test:desktop-driver": "swift test --package-path ./native/ADEDesktopDriver",
     "build:capture-helper": "node ./scripts/build-capture-helper.mjs",
@@ -437,7 +439,7 @@
         }
       ],
       "icon": "build/icon.ico",
-      "artifactName": "ADE-${version}-win-${arch}.${ext}",
+      "artifactName": "DAEX-${version}-win-${arch}.${ext}",
       "extraResources": [
         {
           "from": "scripts/windows-install-setup.ps1",
@@ -545,7 +547,7 @@
         "/Contents/Resources/android/"
       ],
       "x64ArchFiles": "**/{*darwin-arm64*,*darwin-x64*,darwin-arm64,darwin-x64,transcribe-cli}{,/**}",
-      "artifactName": "ADE-${version}-${arch}.${ext}",
+      "artifactName": "DAEX-${version}-${arch}.${ext}",
       "extraResources": [
         {
           "from": "resources/runtime",
@@ -631,7 +633,7 @@
       ],
       "icon": "build/icons",
       "category": "Development",
-      "artifactName": "ADE-${version}-linux-${arch}.${ext}",
+      "artifactName": "DAEX-${version}-linux-${arch}.${ext}",
       "extraResources": [
         {
           "from": "resources/runtime",

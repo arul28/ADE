@@ -3,6 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import { AdeExpectedError, carryExpected } from "../../../shared/expectedError";
 import { DELETED_LANE_KEEP_DAYS } from "../../../shared/laneCleanup";
+import { stripDefaultLaneBranchPrefix } from "../../../shared/laneBranchName";
 import path from "node:path";
 import { execFile as execFileCallback } from "node:child_process";
 import { promisify } from "node:util";
@@ -201,6 +202,7 @@ import {
 } from "../android/androidLaneRelease";
 import { BRAND } from "../../../shared/brand";
 import { ensureCliFolderTrustForNewLane } from "../pty/cliFolderTrust";
+import { resolveProjectAdeDir } from "../../../shared/adeDirNames";
 
 /** `simctl` for the Apple-device half of a lane delete. Nothing else shells out here. */
 const execFileAsync = promisify(execFileCallback);
@@ -626,7 +628,7 @@ function worktreeDirSuffix(worktreePath: string): string {
 
 function inferLaneNameFromWorktree(candidate: { path: string; branch: string }): string {
   const basename = path.basename(candidate.path).trim();
-  const branchSlug = candidate.branch.trim().replace(/^ade\//, "");
+  const branchSlug = stripDefaultLaneBranchPrefix(candidate.branch.trim());
   const slug = (branchSlug || basename).replace(/-[0-9a-f]{8}$/i, "");
   const name = slug.replace(/[-_]+/g, " ").trim();
   return name || basename || "Recovered lane";
@@ -4698,7 +4700,7 @@ export function createLaneService({
     token: string | null;
   };
   const leftoverWorktreeByLaneId = new Map<string, StoredLeftoverWorktree>();
-  const leftoverWorktreeFile = path.join(projectRoot, ".ade", "leftover-worktrees.json");
+  const leftoverWorktreeFile = path.join(resolveProjectAdeDir(projectRoot), "leftover-worktrees.json");
   const persistLeftoverWorktrees = () => {
     const payload: Record<string, StoredLeftoverWorktree> = {};
     for (const [laneId, leftover] of leftoverWorktreeByLaneId) payload[laneId] = leftover;

@@ -7,6 +7,7 @@ import { PROCESS_START_TIME_TOLERANCE_MS } from "../processes/processStartTime";
 import { pathsEqual } from "../shared/pathCompare";
 import { writeFileAtomic } from "../state/durableFile";
 import { sameAvdName } from "./androidAvds";
+import { resolveDefaultAdeHome } from "../../../shared/adeDirNames";
 
 /*
  * Who owns each emulator ADE started on this machine, in one file every
@@ -67,7 +68,7 @@ export function androidEmulatorIdleMs(env: NodeJS.ProcessEnv = process.env): num
 
 /** The machine's owner file: under the user's default ADE home, whatever `ADE_HOME` says. */
 export function machineAndroidEmulatorOwnersPath(home = os.homedir()): string {
-  return path.join(home, ".ade", "android", "emulator-owners.json");
+  return path.join(resolveDefaultAdeHome(null, home), "android", "emulator-owners.json");
 }
 
 /** The brain that owns an emulator. */

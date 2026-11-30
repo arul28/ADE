@@ -46,6 +46,7 @@ import { LaneStartBranchField, LaneStartOnSwitch } from "./LaneStartPicker";
 import "./createLaneComposer.css";
 import { isImeComposing } from "../../lib/imeComposition";
 import { BRAND } from "../../../shared/brand";
+import { isInParkedSurface } from "../../lib/parkedSurface";
 
 export type CreateLaneMode = "new" | "existing";
 
@@ -367,13 +368,23 @@ export function CreateLaneDialog({
     || selectedLinearBranchConflict;
 
   const [openChip, setOpenChip] = React.useState<null | "color" | "machine" | "size" | "source" | "template">(null);
+  // The open branch picker's search text. Kept here, outside the dialog's
+  // body (dropped while its page is parked), so a project switch keeps it;
+  // it lives as long as its popover, as before.
+  const [pickerQuery, setPickerQuery] = React.useState("");
   const chipProps = (chip: NonNullable<typeof openChip>) => ({
     open: openChip === chip,
     mode: createMode,
-    onOpenChange: (next: boolean) => setOpenChip(next ? chip : null),
+    onOpenChange: (next: boolean) => {
+      setOpenChip(next ? chip : null);
+      setPickerQuery("");
+    },
   });
   React.useEffect(() => {
-    if (!open) setOpenChip(null);
+    if (!open) {
+      setOpenChip(null);
+      setPickerQuery("");
+    }
   }, [open]);
 
   const submit = React.useCallback(() => {
@@ -401,9 +412,11 @@ export function CreateLaneDialog({
       width="min(580px, calc(100vw - 24px))"
       onCloseAutoFocus={(event) => {
         event.preventDefault();
-        const target = document.querySelector<HTMLElement>(
+        // The shown page's control: kept Lanes pages of other projects stay
+        // mounted with the same controls, parked.
+        const target = [...document.querySelectorAll<HTMLElement>(
           '[data-tour="lanes.laneTab"], [data-tour="lanes.newLane"]',
-        );
+        )].find((candidate) => !isInParkedSurface(candidate));
         target?.focus?.();
       }}
       footer={(
@@ -610,6 +623,8 @@ export function CreateLaneDialog({
                   pullRequests={branchPullRequests}
                   currentUserName={currentGitUserName}
                   loading={loadingBranches}
+                  query={pickerQuery}
+                  onQueryChange={setPickerQuery}
                 />
               </div>
 
@@ -695,9 +710,12 @@ export function CreateLaneDialog({
                     loading={loadingBranches}
                     emptyLabel="No branches found in this repo."
                     ariaLabel="Existing branch"
+                    query={pickerQuery}
+                    onQueryChange={setPickerQuery}
                     onSelect={(ref) => {
                       handleSelectImportBranch(ref);
                       setOpenChip(null);
+                      setPickerQuery("");
                     }}
                   />
                 </ComposerPopover>

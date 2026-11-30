@@ -214,7 +214,7 @@ import {
   brainActionFailureFrame,
   createMachineRegisterRefusalObserver,
 } from "../analytics/reliabilityTelemetry";
-import { projectSecretScopeForRoot, type createProjectSecretService } from "../secrets/projectSecretService";
+import { projectSecretScopesForRoot, type createProjectSecretService } from "../secrets/projectSecretService";
 import { purgeAccountApiKeys } from "../ai/apiKeyStore";
 import { parseProjectSecretEnv, PROJECT_SECRET_ENV_MAX_BYTES } from "../secrets/projectSecretEnv";
 import { PASSWORDS_PERSON_CHECK_DECLINED, type PasswordEnvFile, type PasswordsProject } from "../../../shared/types/passwords";
@@ -1013,6 +1013,9 @@ import {
 } from "../account/accountMigrationRunner";
 import { createAccountSettingsSyncService } from "../account/accountSettingsSync";
 import { createDesktopProjectRecords } from "../projects/desktopProjectRecords";
+import { createDesktopProjectNames } from "../projects/desktopProjectNames";
+import { repositoryKeysOnThisComputer } from "../../../../../ade-cli/src/services/projects/accountProjectAliases";
+import type { ProjectDisplayNames, ProjectDisplayNameSetArgs, ProjectDisplayNameSetResult } from "../../../shared/types/projectDisplayName";
 import { pruneOrphanedPresetConfigHomesFromMachine } from "../chat/harnessPresetConfigHomes";
 import { readHarnessPresetsFromMachine } from "../chat/harnessPresetSettings";
 import { captureAutomationTestAnalytics, captureGhAccountSharingAnalytics, captureMcpServerSignInAnalytics, capturePresetAnalytics, captureProviderAccountSettingsChange, captureWebhookUrlCreatedAnalytics, providerAccountAnalyticsCapture } from "../analytics/featureProductAnalytics";
@@ -1208,6 +1211,7 @@ import { buildPublicIssueUrl, osFamilyOf } from "../../../shared/publicIssueLink
 import { listWebhookAutomations } from "../automations/webhookAutomationFactory";
 import { rendererCspHookCounts } from "../../rendererCsp";
 import { BRAND } from "../../../shared/brand";
+import { ADE_DIR_NAME_PATTERN, resolveDefaultAdeHome } from "../../../shared/adeDirNames";
 
 const APP_RESOURCE_USAGE_CACHE_MS = 900;
 type AppResourceUsageMode = "fresh" | "calm-ok";
@@ -2067,7 +2071,7 @@ export function registerIpc({
   const projectRecoveryService = injectedProjectRecoveryService
     ?? (projectRecoveryConnectionPool
     ? createProjectRecoveryService({
-        adeHome: process.env.ADE_HOME?.trim() || path.join(app.getPath("home"), ".ade"),
+        adeHome: process.env.ADE_HOME?.trim() || resolveDefaultAdeHome(null, app.getPath("home")),
         logger: getCtx().logger,
         connectionPool: projectRecoveryConnectionPool,
       })
@@ -4244,7 +4248,7 @@ export function registerIpc({
             const allowed = path.resolve(dir).toLowerCase();
             return loweredRoot === allowed || loweredRoot.startsWith(`${allowed}${path.sep}`);
           }),
-          laneWorktreeShape: /[\\/]\.ade[\\/]worktrees[\\/]/.test(rootPath),
+          laneWorktreeShape: new RegExp(String.raw`[\\/]${ADE_DIR_NAME_PATTERN}[\\/]worktrees[\\/]`).test(rootPath),
         });
         throw new Error("rootPath is outside allowed directories.");
       }
@@ -4684,6 +4688,32 @@ export function registerIpc({
     encoder: { nativeImage },
     logger: { warn: (event, data) => getCtx().logger.warn(event, data) },
   });
+  // Display names: the account's for a repository (through the addresses this
+  // computer proved), this computer's project list for a folder with none.
+  const desktopProjectNames = createDesktopProjectNames({
+    accountSettings: {
+      get: (scope, key) => accountSettingsSyncService.get(scope, key),
+      set: (scope, key, value) => accountSettingsSyncService.set(scope, key, value),
+      remove: (scope, key) => accountSettingsSyncService.remove(scope, key),
+    },
+    readOriginUrl: readGitOriginUrl,
+    accountUserId: resolveCurrentAttentionAccountOwnerId,
+    repositoryKeys: repositoryKeysOnThisComputer,
+    localNames: {
+      // One read of the project list for every folder a window asks about.
+      getMany: (rootPaths) => new Map(
+        [...new ProjectRegistry().findAtRootPaths(rootPaths)].map(([root, record]) => [root, record?.displayName ?? null]),
+      ),
+      set: (rootPath, name) => {
+        const registry = new ProjectRegistry();
+        const record = registry.findAtRootPath(rootPath);
+        if (!record) return false;
+        registry.setDisplayName(record.projectId, name ?? path.basename(record.rootPath));
+        return true;
+      },
+    },
+    logger: { warn: (event, data) => getCtx().logger.warn(event, data) },
+  });
   /** The icon from this machine's files, as the project tab shows it. */
   const resolveLocalProjectTabIcon = (root: string, options: { ignoreOverride: boolean }): ProjectIcon => {
     // `undefined` as the override skips this machine's own setting.
@@ -4783,6 +4813,66 @@ export function registerIpc({
     },
   );
 
+  /**
+   * The folders a window may name, by the spelling it asked with: the
+   * project-root allowlist (as for icons), and any folder in this computer's
+   * project list, which Home lists beyond the recents the allowlist holds.
+   */
+  const resolveNamedProjectRoots = (roots: readonly string[]): Map<string, string> => {
+    const resolved = new Map<string, string>();
+    const unlisted: string[] = [];
+    for (const root of roots) {
+      try {
+        resolved.set(root, resolveAllowedProjectRoot(root));
+      } catch {
+        if (path.isAbsolute(root)) unlisted.push(root);
+      }
+    }
+    if (unlisted.length) {
+      for (const [root, record] of new ProjectRegistry().findAtRootPaths(unlisted)) {
+        if (record) resolved.set(root, record.rootPath);
+      }
+    }
+    return resolved;
+  };
+
+  handle(
+    IPC.projectReadDisplayNames,
+    async (_event, args: { scopes?: unknown; roots?: unknown }): Promise<ProjectDisplayNames> => {
+      const texts = (value: unknown, max: number): string[] =>
+        (Array.isArray(value) ? value : []).filter((entry): entry is string => typeof entry === "string" && entry.length > 0).slice(0, max);
+      const allowed = resolveNamedProjectRoots(texts(args?.roots, 200));
+      const names = await desktopProjectNames.read({ scopes: texts(args?.scopes, 200), roots: [...allowed.values()] });
+      // Answered under the spelling the window asked with.
+      const byRoot: Record<string, string> = {};
+      for (const [asked, resolved] of allowed) {
+        const name = names.byRoot[resolved];
+        if (name) byRoot[asked] = name;
+      }
+      return {
+        byScope: names.byScope,
+        byRoot,
+        ...(names.unreadScopes ? { unreadScopes: names.unreadScopes } : {}),
+        ...(names.clearedScopes ? { clearedScopes: names.clearedScopes } : {}),
+      };
+    },
+  );
+
+  handle(
+    IPC.projectSetDisplayName,
+    async (_event, args: ProjectDisplayNameSetArgs): Promise<ProjectDisplayNameSetResult> => {
+      const name = typeof args?.name === "string" ? args.name : "";
+      const given = typeof args?.rootPath === "string" ? args.rootPath.trim() : "";
+      const rootPath = given ? resolveNamedProjectRoots([given]).get(given) ?? resolveAllowedProjectRoot(given) : null;
+      const gitOriginUrl = typeof args?.gitOriginUrl === "string" ? args.gitOriginUrl : null;
+      const scope = typeof args?.scope === "string" ? args.scope : null;
+      const keepScopes = Array.isArray(args?.keepScopes)
+        ? args.keepScopes.filter((entry): entry is string => typeof entry === "string" && entry.startsWith("repo:")).slice(0, 200)
+        : [];
+      return await desktopProjectNames.set({ name, rootPath, gitOriginUrl, scope, forget: args?.forget === true, keepScopes });
+    },
+  );
+
   handle(IPC.projectOpenAdeFolder, async (): Promise<void> => {
     const ctx = getCtx();
     await shell.openPath(ctx.adeDir);
@@ -4801,7 +4891,7 @@ export function registerIpc({
       const resolved = path.resolve(absPath);
       const allowedRoot = path.resolve(ctx.adeDir) + path.sep;
       if (!resolved.startsWith(allowedRoot)) {
-        throw new Error("Refusing to delete outside .ade directory");
+        throw new Error("Refusing to delete outside the project's data folder");
       }
       if (!fs.existsSync(resolved)) return;
       fs.rmSync(resolved, { recursive: true, force: true });
@@ -5241,7 +5331,7 @@ export function registerIpc({
     folderExists: (folderPath) => fs.existsSync(folderPath),
     protectedPaths: () => ({
       homeDir: app.getPath("home"),
-      adeHome: process.env.ADE_HOME?.trim() || path.join(app.getPath("home"), ".ade"),
+      adeHome: process.env.ADE_HOME?.trim() || resolveDefaultAdeHome(null, app.getPath("home")),
       runtimePaths: [process.cwd(), process.execPath, app.getAppPath(), app.getPath("userData")],
     }),
     logger: { warn: (event, fields) => getCtx().logger.warn(event, fields) },
@@ -5491,7 +5581,24 @@ export function registerIpc({
       throw new Error("Pick when to be reminded.");
     }
     if (arg.choice !== "delete" && arg.choice !== "remind" && arg.choice !== "keep") throw new Error("Unknown choice.");
+    if (arg.choice === "delete") {
+      // What the person saw of the old copy's changes; anything malformed counts as nothing seen.
+      const seen: unknown = arg.confirmedChanges;
+      const fields = seen && typeof seen === "object" ? seen as Record<string, unknown> : null;
+      const count = fields?.count;
+      const newestAt = fields?.newestAt;
+      const confirmedChanges = fields && typeof count === "number" && Number.isSafeInteger(count) && count >= 0
+        && (newestAt === null || (typeof newestAt === "number" && Number.isFinite(newestAt)))
+        ? { count, newestAt: newestAt as number | null, incomplete: fields.incomplete === true }
+        : undefined;
+      return projectMoveController.cleanup({ moveId: arg.moveId, choice: "delete", ...(confirmedChanges ? { confirmedChanges } : {}) });
+    }
     return projectMoveController.cleanup(arg);
+  });
+  handle(IPC.projectMoveOldCopyChanges, async (_event, arg: { moveId?: unknown }) => {
+    if (!projectMoveController) throw new Error("Moving projects isn't available here.");
+    if (typeof arg?.moveId !== "string") throw new Error("A move is required.");
+    return projectMoveController.oldCopyChanges(arg.moveId);
   });
   handle(IPC.projectMoveReveal, async (_event, arg: { moveId?: unknown; which?: unknown }) => {
     if (!projectMoveController || typeof arg?.moveId !== "string") return;
@@ -6555,16 +6662,20 @@ export function registerIpc({
 
   // Passwords & Secrets: the projects on this computer a secret can be for,
   // each by the key its secrets are saved under (its repository, so every
-  // clone on every computer shares them).
+  // clone on every computer shares them), with the earlier addresses of that
+  // repository its secrets are also read from.
   handle(IPC.passwordsProjects, async (): Promise<PasswordsProject[]> => {
     const out = new Map<string, PasswordsProject>();
     const refusalPool = localRuntimeConnectionPool ?? projectRecoveryConnectionPool;
+    const status = getSharedAccountAuthService().getStatus();
+    const accountUserId = status.signedIn ? status.userId?.trim() || null : null;
     for (const root of localRecentRoots()) {
       // A project the brain refused as too slow to open is left out: reading
       // its git config here could freeze this process's main thread.
       if (refusalPool?.isKnownRefused(root)) continue;
-      const scope = projectSecretScopeForRoot(root);
-      if (!out.has(scope)) out.set(scope, { scope, name: path.basename(root), rootPath: root });
+      const { write: scope, read } = projectSecretScopesForRoot(root, accountUserId);
+      const aliases = read.filter((key) => key !== scope);
+      if (!out.has(scope)) out.set(scope, { scope, name: path.basename(root), rootPath: root, ...(aliases.length ? { aliases } : {}) });
     }
     return [...out.values()];
   });
@@ -13300,6 +13411,7 @@ export function registerIpc({
     forgetMachineConnections: (machine) => {
       runtimeBridge.removeTargetsForMachine({ machineKey: machine.machineKey, hostname: machine.instanceId });
     },
+    noteMachineWakeRequested: (machineKey) => runtimeBridge.noteCloudWakeRequested(machineKey),
     // Where the create's outcome is known. Coarse outcome only; a six-hour
     // dedupe per outcome bounds it to 16 accepted events a day.
     recordMachineCreate: (outcome) => {
@@ -15067,7 +15179,10 @@ export function registerIpc({
      * asked. No answer within the deadline is "can't say", never "gone".
      */
     async readSavedChatAccount(machineKey: string, chatId: string | null): Promise<SavedChatAccountRead> {
-      const read = readSavedChatAccount(machineKey, chatId, { listSavedChats: (args) => cloudSavedChats.listSavedChats(args) });
+      const read = readSavedChatAccount(machineKey, chatId, {
+        listSavedChats: (args) => cloudSavedChats.listSavedChats(args),
+        readSavedChat: (key, id) => cloudSavedChats.readSavedChatRow(key, id),
+      });
       return await withDeadline(read, ATTENTION_ACCOUNT_READ_MS).catch((error: unknown) => {
         getCtx().logger.warn("attention.account_read_failed", { read: "saved_chat", error: getErrorMessage(error) });
         return { copy: null, computerDeleted: null, instanceId: null };

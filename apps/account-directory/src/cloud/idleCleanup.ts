@@ -358,7 +358,7 @@ async function sendStepEmail(
     return "failed" as const;
   });
   if (result === "failed") {
-    reportCloudFailure("cloud.idle_cleanup_email_failed", { instanceId: computer.instance_id, kind });
+    reportCloudFailure("cloud.idle_cleanup_email_failed", { instanceId: computer.instance_id, emailKind: kind });
     await logStep(env, computer, "failed", `email_${kind}`, now);
     captureCloudIdleCleanup(env, waitUntil, account.user_id, { step: "failed", plan: planIdOf(account), reason: "email_failed" }, computer.instance_id, now);
   }
@@ -719,7 +719,7 @@ async function saveAndDelete(env: CloudEnv, provider: CloudProvider, waitUntil: 
     const laneKept = namesLane(lane);
     if (laneKept) await markKeepLaneStatement(env, computer, lane, "idle_cleanup").run();
     try {
-      await deleteComputer(env, provider, computer, { who: "system", reason: "idle_cleanup" }, Date.now());
+      await deleteComputer(env, provider, computer, { who: "system", reason: "idle_cleanup", powerReason: `idle_cleanup_day_${fresh.state.rule.days}` }, Date.now());
     } catch (error) {
       await unclaimDelete(env, computer.instance_id, now);
       if (laneKept) await unmarkKeepLaneStatement(env, computer.instance_id).run();

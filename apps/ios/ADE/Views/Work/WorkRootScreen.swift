@@ -160,6 +160,13 @@ struct WorkRootSessionPresentationTaskKey: Equatable {
   let foldBusyLanes: Bool
 }
 
+/// A launch page asked from outside Work, with the scope it waits for.
+struct WorkCloudLaunchPageRequestScope: Equatable {
+  let request: CloudLaunchPageRequest?
+  let accountScopeId: String?
+  let projectId: String?
+}
+
 /// The project the Work tab shows: a computer's copy, or the account
 /// project while no computer shows it.
 struct WorkProjectScope: Equatable {
@@ -309,7 +316,8 @@ struct WorkRootSyncInputs: Equatable {
       && sync.cursorCloudConnected
       && sync.supportsRemoteAction("ai.cursorCloudFleet")
     showsGitHubIssues = sync.activeProjectId.map { sync.githubIssuesMenuProjectIds.contains($0) } ?? false
-    showsCloud = sync.cloudAvailable && sync.cloudSupported
+    // Settings' rule: with no live brain (its computer asleep) the pane reads the account.
+    showsCloud = sync.cloudSettingsOffered
     laneColorAvailable = sync.canInvokeRemoteAction("lanes.updateAppearance")
     laneManageAvailable = sync.canInvokeRemoteAction("lanes.rename")
     lifecycleAvailable = sync.supportsSessionLifecycleActions
@@ -1744,7 +1752,7 @@ struct WorkRootListScreen: View, Equatable {
         launchId: launchId,
         navigationChrome: inColumn ? .column : .pushedDetail,
         onBack: inColumn ? { duoClearSelection() } : nil,
-        onChatReady: { chatId in await openLaunchedCloudChat(chatId, fromLaunch: launchId) }
+        onChatReady: { chatId, wake in await openLaunchedCloudChat(chatId, fromLaunch: launchId, wake: wake) }
       )
       .id(route.openId)
     } else if let remoteTerminal = route.remoteTerminal {
@@ -1771,6 +1779,18 @@ struct WorkRootListScreen: View, Equatable {
     }
   }
 
+  /// Another computer's chat, read from that computer's roster. The list's
+  /// own rows exist only while the list is built, and a launch's page opens
+  /// its chat from under it. Only the computer the route names counts, so
+  /// the chat's reads and sends stay with its own computer.
+  private func liveRemoteRosterChat(_ route: WorkSessionRoute) -> (repo: WorkRemoteMachineRepo, chat: RemoteRosterChat)? {
+    guard let machineKey = route.remoteChat?.machineKey,
+          let found = syncService.listedRemoteChat(sessionId: route.sessionId),
+          found.repo.machineKey == machineKey
+    else { return nil }
+    return found
+  }
+
   @ViewBuilder
   private func focusedSessionDestinationView(_ route: WorkSessionRoute, inColumn: Bool) -> some View {
     let routeTransitionNamespace = route.openingPrompt == nil && selectedSessionTransitionId == route.sessionId
@@ -1778,8 +1798,11 @@ struct WorkRootListScreen: View, Equatable {
       : nil
     // Never another machine's terminal row: it is a roster stub with no PTY,
     // and its terminal cannot stream from the focused machine.
-    let initialSession = optimisticSessions[route.sessionId]
+    let listedSession = optimisticSessions[route.sessionId]
       ?? mergedSessions.first(where: { $0.id == route.sessionId && !workIsRemoteMachineTerminalRow($0) })
+    let liveRemote = listedSession == nil ? liveRemoteRosterChat(route) : nil
+    let initialSession = listedSession
+      ?? liveRemote.map { workRemoteChatRow($0.chat, in: $0.repo) }
       ?? syncService.chatLaunchEntry(sessionId: route.sessionId).map(workChatLaunchOptimisticSession)
     // A chat still being launched into a new lane shows its setup first;
     // the same session id then hands over to the ordinary destination.
@@ -1792,7 +1815,8 @@ struct WorkRootListScreen: View, Equatable {
         initialOpeningAttachments: route.openingAttachments,
         initialSession: initialSession,
         initialChatSummary: chatSummaries[route.sessionId]
-          ?? workRemoteMachineRosterChat(sessionId: route.sessionId, in: inputs.remoteMachineRepos)?.rosterChatSummary,
+          ?? workRemoteMachineRosterChat(sessionId: route.sessionId, in: inputs.remoteMachineRepos)?.rosterChatSummary
+          ?? liveRemote?.chat.rosterChatSummary,
         transitionNamespace: routeTransitionNamespace,
         isLive: workDestinationIsLive(sessionId: route.sessionId, remoteChat: route.remoteChat),
         navigationChrome: inColumn ? .column : .pushedDetail,
@@ -1918,13 +1942,15 @@ struct WorkRootListScreen: View, Equatable {
   }
 
   /// A chat a cloud launch just started lives on its lane's computer, not on
-  /// this tab's machine: open its Work row, which routes to that computer,
-  /// once the computer is connected and its roster lists it. A bare route
-  /// would look the chat up on the tab's machine and show "Session
-  /// unavailable", so this never opens one: it answers false and the
-  /// launch's page stays with a way to try again.
+  /// this tab's machine: open its Work row, which routes to that computer.
+  /// The launch gate (`connectComputer`) answers `ready` only once the
+  /// computer's link is live and its roster lists the chat in the tabs'
+  /// project; every other answer goes back to the launch's page, which says
+  /// why and offers the way on. A bare route would look the chat up on the
+  /// tab's machine and show "Session unavailable", so this never opens one.
+  /// `wake`: the person tapped Wake.
   @discardableResult
-  func openLaunchedCloudChat(_ chatId: String, fromLaunch launchId: String) async -> Bool {
+  func openLaunchedCloudChat(_ chatId: String, fromLaunch launchId: String, wake: Bool = false) async -> CloudLaunchConnectOutcome {
     func listedRow() -> TerminalSessionSummary? {
       mergedSessions.first { $0.id == chatId }
     }
@@ -1936,25 +1962,40 @@ struct WorkRootListScreen: View, Equatable {
         ? duoSelectedRoute?.sessionId == launchRouteId
         : cloudLaunchPageOpen && selectedSessionTransitionId == launchRouteId
     }
-    if listedRow() == nil {
-      await cloudLaunches.connectComputer(launchId, using: syncService)
+    func open(_ row: TerminalSessionSummary) {
+      // Off the new-chat page and the launch's page first, as `showNewChatRoute` does.
+      cloudLaunchPageOpen = false
+      path = NavigationPath()
+      duoComposeRoute = nil
+      openSession(row)
     }
-    // The roster lists the chat a moment after the link is live.
-    let listedBy = ContinuousClock.now + .seconds(15)
-    while ContinuousClock.now < listedBy {
-      if Task.isCancelled || !launchPageShows() { return false }
-      if let row = listedRow() {
-        // Off the new-chat page and the launch's page first, as `showNewChatRoute` does.
-        cloudLaunchPageOpen = false
-        path = NavigationPath()
-        duoComposeRoute = nil
-        openSession(row)
-        return true
-      }
-      try? await Task.sleep(for: .milliseconds(250))
+    if !wake, let row = listedRow() {
+      open(row)
+      return .ready
     }
-    CrashReporting.breadcrumb("cloud_launch", message: "chat_not_listed", data: [:])
-    return false
+    let outcome = await cloudLaunches.connectComputer(launchId, wake: wake, using: syncService)
+    guard outcome == .ready else { return outcome }
+    if Task.isCancelled || !launchPageShows() { return .cancelled }
+    // The gate read the chat from its computer's roster. Open that chat, not
+    // a row of this screen's list: the list builds other computers' rows only
+    // while it is on screen, and this page covers it. The chat's own machine
+    // is registered first, as its chat screen does, so the open routes there.
+    if let found = syncService.listedRemoteChat(sessionId: chatId) {
+      syncService.setRemoteMachineChatScope(
+        sessionId: chatId,
+        machineKey: found.repo.machineKey,
+        projectId: found.repo.projectId,
+        projectRootPath: found.repo.rootPath
+      )
+      open(workRemoteChatRow(found.chat, in: found.repo))
+      return .ready
+    }
+    // A computer the person focused: the chat is in its open project.
+    if let local = syncService.localSession(id: chatId) {
+      open(local)
+      return .ready
+    }
+    return .notListed
   }
 
   /// Opens the page of a chat still starting on ADE Cloud: pushed on a phone,
@@ -2001,9 +2042,13 @@ struct WorkRootListScreen: View, Equatable {
       path = fresh
     }
     // Another machine's terminal is not restored at launch: the restore path
-    // opens focused-machine sessions.
+    // opens focused-machine sessions. Another machine's chat saves its machine,
+    // so the launch restore skips it instead of reading it from the focused one.
     if route.remoteTerminal == nil {
-      syncService.persistOpenWorkSessionRoute(sessionId: route.sessionId)
+      syncService.persistOpenWorkSessionRoute(
+        sessionId: route.sessionId,
+        machineKey: route.remoteChat?.machineKey
+      )
     }
   }
 
@@ -2287,6 +2332,24 @@ struct WorkRootListScreen: View, Equatable {
         })
         // A live stream belongs to a lane of the project just left.
         LiveStage.shared.end()
+      }
+      // A launch sent from the Hub: its page opens once its account project
+      // shows here, after the scope change above has reset the open page.
+      .onChange(of: WorkCloudLaunchPageRequestScope(
+        request: cloudLaunches.pageRequest,
+        accountScopeId: inputs.accountScopeProjectId,
+        projectId: inputs.activeProjectId
+      ), initial: true) { _, scope in
+        guard let request = scope.request,
+              scope.projectId == nil,
+              scope.accountScopeId == request.accountProjectId
+        else { return }
+        cloudLaunches.clearPageRequest(request)
+        Task { @MainActor in
+          await Task.yield()
+          guard cloudLaunches.entries.contains(where: { $0.launchId == request.launchId }) else { return }
+          openCloudLaunch(request.launchId)
+        }
       }
       .modifier(WorkSearchOutputRevisionModifier(
         publisher: syncService.terminalBufferRevisionPublisher,

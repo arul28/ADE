@@ -5,13 +5,14 @@ import { resolveCrsqliteExtensionPath } from "../../../../../desktop/src/main/se
 import { hasColumn, hasTable, loadNodeSqlite } from "../../../../../desktop/src/main/services/projects/readOnlySqlite";
 import { remapUnderRoot } from "./moveGitLinks";
 import { BRAND } from "../../../../../desktop/src/shared/brand";
+import { resolveProjectAdeDir } from "../../../../../desktop/src/shared/adeDirNames";
 
 /**
  * Every column that stores a path under the project. Synced tables first,
  * then the ones that stay on this machine. Free text that merely mentions a
  * path (tool output, summaries) is history and is left alone.
  */
-const PATH_COLUMNS: ReadonlyArray<readonly [table: string, column: string]> = [
+export const PATH_COLUMNS: ReadonlyArray<readonly [table: string, column: string]> = [
   ["projects", "root_path"],
   ["lanes", "worktree_path"],
   ["lanes", "attached_root_path"],
@@ -32,14 +33,14 @@ const PATH_COLUMNS: ReadonlyArray<readonly [table: string, column: string]> = [
  * where the broker looks to recover a proof file, so leaving them would send
  * it to the old copy. Free text (step captions, titles) is never touched.
  */
-const ARTIFACT_METADATA_PATH_KEYS = ["absolutePath", "path", "filePath", "sourcePath", "sourceUri", "callerRoot"];
+export const ARTIFACT_METADATA_PATH_KEYS = ["absolutePath", "path", "filePath", "sourcePath", "sourceUri", "callerRoot"];
 
 /**
  * Path fields inside `kv` JSON values that ADE reads back: the context docs'
  * last run (`prdPath`, `architecturePath`) and Cursor billing attribution
  * (`projectPath`). Prompts and other free text in values are left alone.
  */
-const KV_VALUE_PATH_KEYS = ["prdPath", "architecturePath", "projectPath"];
+export const KV_VALUE_PATH_KEYS = ["prdPath", "architecturePath", "projectPath"];
 
 /** `kv` keys that carry the project root (layout state keyed by project). */
 const KV_KEY_PREFIXES = ["dock_layout:", "tiling_tree:", "graph_state:"];
@@ -49,7 +50,7 @@ function escapeRegExp(value: string): string {
 }
 
 export function projectDatabasePath(root: string): string {
-  return path.join(root, ".ade", "ade.db");
+  return path.join(resolveProjectAdeDir(root), "ade.db");
 }
 
 /**

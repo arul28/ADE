@@ -4,6 +4,9 @@ import { savedChatsMachineKey, type CloudChatComputer } from "../../../shared/cl
 import { CLOUD_KEPT_LANE_FATE, cloudComputerFateSentence, type CloudLaneWithoutComputer } from "../../../shared/cloudLaneLife";
 import { cloudTier, type CloudTierId } from "../../../shared/cloudTiers";
 import { normalizeGitRemoteIdentity } from "../../../shared/crossMachineHandoff";
+import type { AccountProjectView } from "../../../shared/accountProject";
+import { sameRepository } from "../../../shared/repositoryAliases";
+import { useAccountProjectList } from "../../state/useRepositoryCopies";
 import { sameMachineKey } from "../../../shared/machineAddress";
 import type { LaneSummary, TerminalSessionSummary } from "../../../shared/types";
 import { ipcErrorMessage } from "../../lib/format";
@@ -98,10 +101,12 @@ function buildRows(
   entries: Readonly<Record<string, CrossMachineMachineLanes>>,
   keptLanes: readonly CloudLaneWithoutComputer[],
   identity: string | null,
+  accountProjects: readonly AccountProjectView[] | null,
 ): CloudLaneWithoutComputerRow[] {
   const byLane = lanesOnDeletedComputers(entries);
   for (const kept of keptLanes) {
-    if (!identity || kept.projectOrigin !== identity) continue;
+    // Kept under an earlier address of this repository (a rename): still this project's.
+    if (!identity || !sameRepository(kept.projectOrigin, identity, accountProjects)) continue;
     const current = byLane.get(kept.laneId);
     if (current) {
       current.kept = kept;
@@ -133,11 +138,13 @@ export function useCloudLanesWithoutComputerRows(): CloudLaneWithoutComputerRow[
   const binding = useAppStore((state) => state.projectBinding);
   const identity = normalizeGitRemoteIdentity(originUrlForBinding(binding));
   const { lanes: keptLanes } = useCloudLanesWithoutComputer(enabled && cloudLaneLifeAvailable());
+  const accountList = useAccountProjectList();
+  const accountProjects = accountList.state === "ready" ? accountList.projects : null;
   return useMemo(() => {
-    const rows = enabled ? buildRows(entries ?? {}, keptLanes, identity) : NO_ROWS;
+    const rows = enabled ? buildRows(entries ?? {}, keptLanes, identity, accountProjects) : NO_ROWS;
     // None is the common case: one empty list, so memos keyed on it hold.
     return rows.length ? rows : NO_ROWS;
-  }, [enabled, entries, identity, keptLanes]);
+  }, [enabled, entries, identity, keptLanes, accountProjects]);
 }
 
 /** One lane's row as the stores hold it now, read at the moment of a click (no subscription). */

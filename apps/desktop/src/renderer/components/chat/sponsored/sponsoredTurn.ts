@@ -13,10 +13,68 @@ export type SponsoredTurn = {
   messages: CloudSponsoredMessage[];
 };
 
+/**
+ * The running turn, for the card asked for when its message was sent
+ * (`phase: "send"`): the turn's id, as its first message carries it (the id
+ * its reply's end asks under), and where its newest message is. `turnId` is
+ * null when the turn's first message carries none (that provider's turn is
+ * asked for only at its end).
+ */
+export type SponsoredSentTurn = { turnId: string | null; index: number };
+
+type UserMessageEvent = Extract<AgentChatEventEnvelope["event"], { type: "user_message" }>;
+
 const tail = (text: string): string => {
   const trimmed = text.trim();
   return trimmed.length > CLOUD_SPONSORED_MESSAGE_MAX_CHARS ? trimmed.slice(-CLOUD_SPONSORED_MESSAGE_MAX_CHARS) : trimmed;
 };
+
+/** The account server's id rule (`ROW_ID`): a key past it is never sent. */
+const CARD_KEY = /^[A-Za-z0-9._:-]{1,160}$/;
+
+/** A message the model got, or gets in this turn: not one still waiting in the queue, nor one that never went. */
+const reachesModel = (event: UserMessageEvent): boolean =>
+  event.deliveryState !== "queued" && event.deliveryState !== "failed" && event.deliveryState !== "unprocessed";
+
+/**
+ * The turn running now (the messages after the last finished turn): its id
+ * from its first message, and its newest message with text. Null before any
+ * message of the turn, or for one older than a day. One pass back to the last
+ * finished turn; the slot runs it only until the turn's send ask went.
+ */
+export function sentTurn(events: readonly AgentChatEventEnvelope[], now = Date.now()): SponsoredSentTurn | null {
+  let first: UserMessageEvent | null = null;
+  let newest = -1;
+  for (let index = events.length - 1; index >= 0; index -= 1) {
+    const event = events[index]!.event;
+    if (event.type === "done") break;
+    if (event.type !== "user_message" || !reachesModel(event)) continue;
+    first = event;
+    if (newest < 0 && tail(event.displayText ?? event.text)) newest = index;
+  }
+  if (!first || newest < 0) return null;
+  const sentAt = Date.parse(events[newest]!.timestamp);
+  if (!Number.isFinite(sentAt) || now - sentAt > SPONSORED_TURN_FRESH_MS) return null;
+  const turnId = first.turnId && CARD_KEY.test(first.turnId) ? first.turnId : null;
+  return { turnId, index: newest };
+}
+
+/**
+ * The text a card asked for at a send goes with: the reply before the
+ * message, then the message, as Gravity reads a conversation.
+ */
+export function sentMessageText(events: readonly AgentChatEventEnvelope[], sent: SponsoredSentTurn): CloudSponsoredMessage[] {
+  const message = events[sent.index]?.event;
+  const asked = message?.type === "user_message" ? tail(message.displayText ?? message.text) : "";
+  const before: string[] = [];
+  for (let index = sent.index - 1; index >= 0; index -= 1) {
+    const event = events[index]!.event;
+    if (event.type === "user_message") break;
+    if (event.type === "text") before.push(event.text);
+  }
+  const reply = tail(before.reverse().join(""));
+  return reply ? [{ role: "assistant", content: reply }, { role: "user", content: asked }] : [{ role: "user", content: asked }];
+}
 
 /**
  * The chat's last turn when it finished well and nothing came after it: its

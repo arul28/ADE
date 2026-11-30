@@ -85,6 +85,12 @@ export function useChatLaunchSync(): void {
   const projectBinding = useAppStore((s) => s.projectBinding);
   const refreshLanes = useAppStore((s) => s.refreshLanes);
   const activeKey = chatLaunchBindingKey(projectBinding);
+  // The effect below follows the binding's key: the same copy rebuilt as a
+  // new object (the open confirming a warm tab) re-subscribed and re-read
+  // every launch for nothing.
+  const projectBindingRef = useRef(projectBinding);
+  projectBindingRef.current = projectBinding;
+  const projectBindingKey = projectBinding?.key ?? null;
 
   const extraSignature = useChatLaunchSelector((state) => {
     const keys = new Set<string>();
@@ -100,6 +106,7 @@ export function useChatLaunchSync(): void {
     const api = window.ade?.chatLaunch;
     if (!api) return undefined;
     const targets: Array<{ binding: OpenProjectBinding; pin: OpenProjectBinding }> = [];
+    const projectBinding = projectBindingRef.current;
     // The tab's copy is named by its own address, like every other machine.
     if (projectBinding) targets.push({ binding: projectBinding, pin: projectBinding });
     const extraKeys = new Set(extraSignature ? extraSignature.split("\n") : []);
@@ -183,7 +190,7 @@ export function useChatLaunchSync(): void {
         }
       }
     };
-  }, [projectBinding, extraSignature]);
+  }, [projectBindingKey, extraSignature]);
 
   // A deleted chat stops bridging in every window that hears the delete, even a
   // window whose roster never listed it. Window-wide (not Work-only) because the

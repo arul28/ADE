@@ -83,8 +83,8 @@ describe("ADE session activity guidance", () => {
     const posix = buildAdePosixTrackedCliActivityGuidance();
     const windows = buildAdeWindowsTrackedCliActivityGuidance();
 
-    expect(posix).toContain('"$ADE_CLI_PATH" chat activity testing');
-    expect(posix).toContain("ADE_ACTIVITY_SESSION_ID");
+    expect(posix).toContain('"$DAEX_CLI_PATH" chat activity testing');
+    expect(posix).toContain("DAEX_ACTIVITY_SESSION_ID");
     expect(posix).not.toContain("PowerShell");
     expect(windows).toContain("PowerShell");
     expect(windows).toContain("cmd.exe");
@@ -116,7 +116,7 @@ describe("ADE session activity guidance", () => {
     });
 
     expect(posixGuidance).toContain(
-      "ADE_DEFAULT_ROLE='agent' ADE_CHAT_SESSION_ID='chat-1' ADE_RPC_URL='/Users/admin/.ade-beta/sock/ade.sock' ADE_RPC_SOCKET_PATH='/Users/admin/.ade-beta/sock/ade.sock' ADE_RUNTIME_SOCKET_PATH='/Users/admin/.ade-beta/sock/ade.sock' '/Applications/ADE Beta.app/bin/ade' chat activity debugging --session 'chat-1'",
+      "DAEX_DEFAULT_ROLE='agent' DAEX_CHAT_SESSION_ID='chat-1' DAEX_RPC_URL='/Users/admin/.ade-beta/sock/ade.sock' DAEX_RPC_SOCKET_PATH='/Users/admin/.ade-beta/sock/ade.sock' DAEX_RUNTIME_SOCKET_PATH='/Users/admin/.ade-beta/sock/ade.sock' '/Applications/ADE Beta.app/bin/ade' chat activity debugging --session 'chat-1'",
     );
     // The label is reset through the same command: `clear` takes the value's
     // place, so the guidance names it with the closed value set rather than as
@@ -125,11 +125,11 @@ describe("ADE session activity guidance", () => {
     // The example value is a placeholder the agent replaces: the line names the
     // closed set it may choose from, with `clear` as the reset.
     expect(posixGuidance).toContain(SESSION_ACTIVITY_VALUES.join(", "));
-    expect(posixGuidance).not.toContain("$ADE_CLI_PATH");
+    expect(posixGuidance).not.toContain("$DAEX_CLI_PATH");
     expect(powershellGuidance).toContain(
-      "$env:ADE_DEFAULT_ROLE = 'agent'; $env:ADE_CHAT_SESSION_ID = 'chat-1'; $env:ADE_RPC_URL = 'C:\\Users\\admin\\.ade-beta\\sock\\ade.sock'; $env:ADE_RPC_SOCKET_PATH = 'C:\\Users\\admin\\.ade-beta\\sock\\ade.sock'; $env:ADE_RUNTIME_SOCKET_PATH = 'C:\\Users\\admin\\.ade-beta\\sock\\ade.sock'; & 'C:\\Program Files\\ADE Beta\\ade.exe' chat activity debugging --session 'chat-1'",
+      "$env:DAEX_DEFAULT_ROLE = 'agent'; $env:DAEX_CHAT_SESSION_ID = 'chat-1'; $env:DAEX_RPC_URL = 'C:\\Users\\admin\\.ade-beta\\sock\\ade.sock'; $env:DAEX_RPC_SOCKET_PATH = 'C:\\Users\\admin\\.ade-beta\\sock\\ade.sock'; $env:DAEX_RUNTIME_SOCKET_PATH = 'C:\\Users\\admin\\.ade-beta\\sock\\ade.sock'; & 'C:\\Program Files\\ADE Beta\\ade.exe' chat activity debugging --session 'chat-1'",
     );
-    expect(powershellGuidance).not.toContain("$env:ADE_CLI_PATH");
+    expect(powershellGuidance).not.toContain("$env:DAEX_CLI_PATH");
     expect(buildAdeSessionActivityGuidance({
       sessionId: "chat-1",
       cliPath: "/Applications/ADE Beta.app/bin/ade",
@@ -156,6 +156,6 @@ describe("ADE session activity guidance", () => {
     }
     // `clear` resets the label through the same command, named with its values.
     expect(guidance).toMatch(/or clear/);
-    expect(guidance).not.toMatch(/ADE_RPC_URL|ADE_RUNTIME_SOCKET_PATH|\$ADE_CLI_PATH/);
+    expect(guidance).not.toMatch(/(?:DAEX|ADE)_RPC_URL|(?:DAEX|ADE)_RUNTIME_SOCKET_PATH|\$(?:DAEX|ADE)_CLI_PATH/);
   });
 });

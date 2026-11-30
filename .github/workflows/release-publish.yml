@@ -226,8 +226,8 @@ jobs:
 
           # Desktop installer set, built and signed by build-win-release in this
           # same run.
-          installers=(release-assets/win/ADE-*-win-x64.exe)
-          blockmaps=(release-assets/win/ADE-*-win-x64.exe.blockmap)
+          installers=(release-assets/win/DAEX-*-win-x64.exe)
+          blockmaps=(release-assets/win/DAEX-*-win-x64.exe.blockmap)
           if [ "${#installers[@]}" -ne 1 ] || [ "${#blockmaps[@]}" -ne 1 ]; then
             echo "::error::Expected exactly one signed Windows installer and blockmap."
             exit 1
@@ -276,6 +276,23 @@ jobs:
             --archive release-assets/runtime/ade-win32-x64.native.tar.gz \
             --target win32-x64
 
+      # The runtime is published under two names with the same bytes:
+      # daex-<target> for new code, and ade-<target> for what asks for the old
+      # name (released `ade brain update`s, SDKs, DAEX Cloud images, SSH
+      # bootstraps and install scripts). After the checks above, which read the
+      # build's ade-* names, so they still describe exactly what was built.
+      # DAEX-WINDOW: when the window ends, rename instead of copy (mv) and drop
+      # the ade-* entries from the upload and checksum lists below.
+      - name: Add DAEX-named runtime assets
+        run: |
+          set -euo pipefail
+          for target in darwin-arm64 darwin-x64 linux-arm64 linux-x64 win32-x64; do
+            binary="$target"
+            [ "$target" = win32-x64 ] && binary="$target.exe"
+            cp -p "release-assets/runtime/ade-$binary" "release-assets/runtime/daex-$binary"
+            cp -p "release-assets/runtime/ade-$target.native.tar.gz" "release-assets/runtime/daex-$target.native.tar.gz"
+          done
+
       # Read from the released commit's source; fails the publish when the
       # numbers cannot be parsed, rather than shipping a guessed manifest. See
       # scripts/release-tools/release-manifest.mjs and docs/plans/beta-track.md.
@@ -314,6 +331,9 @@ jobs:
           # installers published beside them.
           runtime_files=(
             release-assets/runtime/install.sh
+            release-assets/runtime/daex-darwin-*
+            release-assets/runtime/daex-linux-*
+            # DAEX-WINDOW: the old names; delete these two lines when the window ends.
             release-assets/runtime/ade-darwin-*
             release-assets/runtime/ade-linux-*
           )
@@ -324,16 +344,22 @@ jobs:
           # One switch decides whether this release carries Windows at all.
           if [ "$PUBLISH_WINDOWS" = "1" ]; then
             windows_files=(
-              release-assets/win/ADE-*-win-x64.exe
-              release-assets/win/ADE-*-win-x64.exe.blockmap
+              release-assets/win/DAEX-*-win-x64.exe
+              release-assets/win/DAEX-*-win-x64.exe.blockmap
               release-assets/win/latest.yml
               release-assets/runtime/install.ps1
+              release-assets/runtime/daex-win32-x64.exe
+              release-assets/runtime/daex-win32-x64.native.tar.gz
+              # DAEX-WINDOW: the old names; delete these two lines when the window ends.
               release-assets/runtime/ade-win32-x64.exe
               release-assets/runtime/ade-win32-x64.native.tar.gz
             )
             files=("${files[@]}" "${windows_files[@]}")
             checksum_files+=(
               release-assets/runtime/install.ps1
+              release-assets/runtime/daex-win32-x64.exe
+              release-assets/runtime/daex-win32-x64.native.tar.gz
+              # DAEX-WINDOW: the old names; delete these two lines when the window ends.
               release-assets/runtime/ade-win32-x64.exe
               release-assets/runtime/ade-win32-x64.native.tar.gz
             )

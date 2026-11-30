@@ -249,7 +249,10 @@ export type CloudProvider = {
   readSavedChat(args: CloudSavedChatReadArgs): Promise<CloudSavedChatPage | null>;
   deleteSavedChat(args: CloudSavedChatDeleteArgs): Promise<void>;
   /** The ADE Cloud iPhone (`/cloud/phone`): who may use it, the plan's minutes, the live phone. */
-  phoneState?(): Promise<CloudPhoneState>;
+  /** `chat`: also what that chat's phones used this period (`CloudPhoneState.chatUse`, from a server that keeps it). */
+  phoneState?(input?: { chat?: string }): Promise<CloudPhoneState>;
+  /** A chat's call drove this phone of the account (`POST /cloud/phone/chat`); a server from before answers 404. */
+  phoneChat?(input: { phoneId: string; chatId: string }): Promise<void>;
   /** Starts the account's phone, or answers its live one, with a token for that phone only. */
   /** `attach`: only the live phone's token; never starts one (`phone_not_running`). */
   /** `builds`: build tools the project needs; `missing`: that phone's build just failed for want of one (the server may swap the phone). */

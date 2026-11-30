@@ -125,7 +125,7 @@ struct CloudLaunchSignIn: Decodable, Equatable {
 /// One launch (`CloudLaunchRecord`, or the summary `GET /cloud/launches?active=1` lists).
 struct CloudLaunchRecord: Decodable, Equatable {
   let launchId: String
-  let state: String
+  var state: String
   /// `chat`, `lane` or `machine`; nil from an older server.
   let kind: String?
   let projectOrigin: String?
@@ -537,6 +537,9 @@ final class AccountCloudLaunchStore: ObservableObject {
     var record: CloudLaunchRecord?
     /// The start itself failed: the server refused, or it never got the start.
     var startError: String?
+    /// Cancelled, but its computer's delete is owed: the server's sentence
+    /// (it deletes it later, every minute, and charges nothing from the cancel).
+    var deleteOwed: String?
     /// The start got no clear answer (a timeout, a gateway error, a dropped
     /// connection), so the launch is followed by its id: the server may have
     /// kept it and made the computer anyway. The message is the one to show if
@@ -615,7 +618,13 @@ final class AccountCloudLaunchStore: ObservableObject {
   private var autoConnectedLaunchIds: Set<String> = []
   /// The connect of a launch's new computer still out: the automatic one and
   /// the launch page's share it (`connectComputer`).
-  private var connectTasks: [String: Task<Bool, Never>] = [:]
+  private var connectTasks: [String: Task<CloudLaunchConnectOutcome, Never>] = [:]
+  /// What each launch's connect waits on now (the page's progress line);
+  /// cleared when it ends.
+  @Published private(set) var connectPhases: [String: CloudLaunchConnectPhase] = [:]
+  /// A launch whose page Work opens next, asked from outside Work (the Hub's
+  /// send). Work takes it once the account project it names shows.
+  @Published private(set) var pageRequest: CloudLaunchPageRequest?
   /// A message whose send got no clear answer, per launch: sending the same
   /// text again reuses its id, so a send that did reach ADE Cloud is not kept twice.
   private var unconfirmedMessages: [String: (text: String, messageId: String)] = [:]
@@ -785,7 +794,8 @@ final class AccountCloudLaunchStore: ObservableObject {
     existingLane: (id: String, name: String)? = nil,
     newLaneName: String? = nil,
     os: String? = nil,
-    using sync: SyncService
+    using sync: SyncService,
+    onCreated: (@MainActor (String) -> Void)? = nil
   ) async -> String {
     UserDefaults.standard.set(["provider": provider, "modelId": modelId], forKey: Self.lastModelKey)
     let launchId = UUID().uuidString.lowercased()
@@ -849,8 +859,20 @@ final class AccountCloudLaunchStore: ObservableObject {
       body: body,
       startedHere: true
     ), at: 0)
+    // The launch is listed from here on, so its page can show the start itself.
+    onCreated?(launchId)
     await runStart(launchId, body: body, using: sync)
     return launchId
+  }
+
+  /// Asks Work to open `launchId`'s page once `accountProjectId` shows there.
+  func requestPage(_ launchId: String, accountProjectId: String) {
+    pageRequest = CloudLaunchPageRequest(launchId: launchId, accountProjectId: accountProjectId)
+  }
+
+  /// Work took the request (or it no longer applies).
+  func clearPageRequest(_ request: CloudLaunchPageRequest) {
+    if pageRequest == request { pageRequest = nil }
   }
 
   /// "New computer" for a lane ADE kept without one, as the desktop's
@@ -1038,12 +1060,30 @@ final class AccountCloudLaunchStore: ObservableObject {
     guard let client = await sync.cloudServerClient() else { return "Sign in to \(Brand.name) to cancel this chat." }
     do {
       let record = try await client.cancelLaunch(launchId, deleteComputer: deleteComputer)
-      if generation == accountGeneration { patch(launchId) { Self.take(record, into: &$0) } }
+      if generation == accountGeneration {
+        patch(launchId) { entry in
+          Self.take(record, into: &entry)
+          entry.deleteOwed = nil
+        }
+      }
+      return nil
+    } catch CloudServerClient.Failure.refused(code: Self.deleteOwedCode, let message) {
+      // The cancel went through; only its computer's delete waits, and the
+      // server keeps trying. Say so on the launch until a cancel sent again
+      // finds the computer gone.
+      if generation == accountGeneration {
+        patch(launchId) { entry in
+          entry.record?.state = "cancelled"
+          entry.deleteOwed = message
+        }
+      }
       return nil
     } catch {
       return cloudServerFailureMessage(error)
     }
   }
+
+  static let deleteOwedCode = "computer_delete_owed"
 
   /// What came of "Start with … instead".
   enum FreeModelAnswer: Equatable {
@@ -1194,25 +1234,32 @@ final class AccountCloudLaunchStore: ObservableObject {
     "msg_" + UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased().prefix(24)
   }
 
-  /// Connects a launch's new computer, with no wake, so its chat or lane
-  /// lists in Work (`connectLaunchedCloudComputer`). One connect at a time
-  /// per launch: the automatic one and the page's Open chat share it. True
-  /// when the computer has a live link.
+  /// Connects a launch's new computer so its chat or lane lists in Work
+  /// (`connectLaunchedCloudComputer`). One connect at a time per launch: the
+  /// automatic one and the page's Open chat share it. `wake`: the person
+  /// tapped Wake on the page.
   @discardableResult
-  func connectComputer(_ launchId: String, using sync: SyncService) async -> Bool {
+  func connectComputer(_ launchId: String, wake: Bool = false, using sync: SyncService) async -> CloudLaunchConnectOutcome {
     if let running = connectTasks[launchId] { return await running.value }
-    guard let instanceId = entries.first(where: { $0.launchId == launchId })?.record?.instanceId
-      .flatMap({ nonEmptyTrimmed($0) }) else { return false }
+    guard let entry = entries.first(where: { $0.launchId == launchId }),
+          let instanceId = entry.record?.instanceId.flatMap({ nonEmptyTrimmed($0) }) else { return .computerGone }
+    let origin = entry.origin ?? entry.record?.projectOrigin
+    let chatId = entry.isLane ? nil : entry.record?.sessionId.flatMap { nonEmptyTrimmed($0) }
     let generation = accountGeneration
-    let task = Task { @MainActor in await sync.connectLaunchedCloudComputer(instanceId: instanceId) }
-    connectTasks[launchId] = task
-    let live = await task.value
-    if generation == accountGeneration { connectTasks[launchId] = nil }
-    if !live {
-      cloudLaunchLog.notice("cloud_launch connect=launched_computer live=false")
-      CrashReporting.breadcrumb("cloud_launch", message: "connect_not_live", data: [:])
+    let task = Task { @MainActor [weak self] in
+      await sync.connectLaunchedCloudComputer(instanceId: instanceId, chatId: chatId, origin: origin, wake: wake) { phase in
+        guard let self, generation == self.accountGeneration else { return }
+        self.connectPhases[launchId] = phase
+      }
     }
-    return live
+    connectTasks[launchId] = task
+    // The page that started it owns it: leaving the page ends it.
+    let outcome = await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
+    if generation == accountGeneration {
+      connectTasks[launchId] = nil
+      connectPhases[launchId] = nil
+    }
+    return outcome
   }
 
   /// Once a launch this phone started runs (its chat exists, or a lane
@@ -1234,7 +1281,11 @@ final class AccountCloudLaunchStore: ObservableObject {
       Task { @MainActor [weak self] in
         for attempt in 0..<2 {
           guard let self, generation == self.accountGeneration else { return }
-          if await self.connectComputer(launchId, using: sync) { return }
+          switch await self.connectComputer(launchId, using: sync) {
+          // Final answers: a second try would say the same.
+          case .ready, .computerGone, .otherProject, .answersAsAnother: return
+          case .accountUnread, .pairingFailed, .notAnswering, .notListed, .cancelled: break
+          }
           if attempt == 0 { try? await Task.sleep(for: .seconds(10)) }
         }
       }
@@ -1331,10 +1382,18 @@ final class AccountCloudLaunchStore: ObservableObject {
     autoConnectedLaunchIds = []
     startsMaybeMade = []
     connectTasks = [:]
+    connectPhases = [:]
+    pageRequest = nil
     unconfirmedMessages = [:]
     messageSends = [:]
     messageReadFailed = []
     laterMessages = [:]
     activeReadAt = nil
   }
+}
+
+/// A launch page Work opens for a send made outside Work (`requestPage`).
+struct CloudLaunchPageRequest: Equatable {
+  let launchId: String
+  let accountProjectId: String
 }

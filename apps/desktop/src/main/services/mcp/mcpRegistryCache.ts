@@ -14,7 +14,8 @@ import {
   normalizeMcpRegistry,
 } from "../../../shared/mcpRegistry";
 import type { McpRegistryContext } from "../../../shared/types/mcpRegistry";
-import { accountSettingsCacheValue, readAccountSettingsCacheRows } from "../account/accountSettingsCacheFile";
+import { accountSettingsCacheValue, readAccountSettingsCache } from "../account/accountSettingsCacheFile";
+import { repositoryKeysOnThisComputer } from "../../../../../ade-cli/src/services/projects/accountProjectAliases";
 import { readGitOriginUrl } from "../projects/recentProjectSummary";
 import { readMachineIdFile } from "../../../../../ade-cli/src/services/sync/machineIdFile";
 
@@ -35,16 +36,30 @@ export function readLocalDeviceId(adeHome: string): string | null {
  */
 export function readCachedMcpRegistry(adeHome: string, projectRoot: string | null): McpRegistryContext {
   const deviceOffKey = accountDeviceSettingKey(readLocalDeviceId(adeHome), MCP_OFF_SETTING_KEY);
-  const repoScope = projectRoot ? accountRepoScopeKey(readGitOriginUrl(projectRoot)) : null;
-  const rows = readAccountSettingsCacheRows(adeHome);
+  const own = projectRoot ? accountRepoScopeKey(readGitOriginUrl(projectRoot)) : null;
+  const cache = readAccountSettingsCache(adeHome);
+  const rows = cache?.rows ?? null;
+  // The repository's keys: the list is saved to its current address and read
+  // from every address this computer proved, the first holding one winning,
+  // so a rename keeps the servers switched off here.
+  const keys = own ? repositoryKeysOnThisComputer(own, cache?.accountUserId ?? null) : null;
+  const projectOff = (): unknown => {
+    // An off-list only switches servers off, so the project's addresses this
+    // computer has not proved count too, after the proved ones.
+    for (const scope of [...(keys?.read ?? []), ...(keys?.unproven ?? [])]) {
+      const value = accountSettingsCacheValue(rows!, scope, MCP_OFF_SETTING_KEY);
+      if (value !== undefined) return value;
+    }
+    return undefined;
+  };
   return {
     deviceOffKey,
-    repoScope,
+    repoScope: keys?.write ?? null,
     cached: rows ? {
       servers: normalizeMcpRegistry(accountSettingsCacheValue(rows, ACCOUNT_SCOPE_ALL, MCP_SERVERS_SETTING_KEY)),
       off: {
         machine: deviceOffKey ? normalizeMcpOffList(accountSettingsCacheValue(rows, ACCOUNT_SCOPE_ALL, deviceOffKey)) : [],
-        project: repoScope ? normalizeMcpOffList(accountSettingsCacheValue(rows, repoScope, MCP_OFF_SETTING_KEY)) : [],
+        project: keys ? normalizeMcpOffList(projectOff()) : [],
       },
     } : null,
   };

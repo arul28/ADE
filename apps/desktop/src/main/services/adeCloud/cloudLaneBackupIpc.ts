@@ -12,6 +12,9 @@ import { runGit } from "../git/git";
 import { isTrustedAdeRendererSenderOrWarn } from "../ipc/trustedRendererSender";
 import { readGitOriginUrl } from "../projects/recentProjectSummary";
 import { BRAND } from "../../../shared/brand";
+import { accountRepoScopeKey } from "../../../shared/accountSettingsScope";
+import { repositoryKeysOnThisComputer } from "../../../../../ade-cli/src/services/projects/accountProjectAliases";
+import { getSharedAccountAuthService } from "../../../../../ade-cli/src/services/account/sharedAccountAuthService";
 
 /**
  * "Get this lane's work" on the desktop (`laneBackups.ts`): the account's
@@ -63,7 +66,18 @@ async function freeBranchName(cwd: string, backup: CloudLaneBackup): Promise<str
   throw new Error(`${BRAND.NAME} couldn't find a free branch name for the saved work.`);
 }
 
-export async function laneBackupToBranch(api: CloudApiClient, args: { machineKey: string; laneId: string; projectRoot: string }): Promise<{ branch: string }> {
+export async function laneBackupToBranch(api: CloudApiClient, args: {
+  machineKey: string;
+  laneId: string;
+  projectRoot: string;
+  /**
+   * The addresses this computer proved for the checkout's own key
+   * (`repositoryKeys(...).read`): work saved under another of them (a rename)
+   * comes into the checkout. Never the account's list alone: a new repository
+   * can take a renamed one's old name.
+   */
+  provedKeys?: readonly string[];
+}): Promise<{ branch: string }> {
   const backup = await readBackup(api, args.machineKey, args.laneId);
   const head = backup.snapshotSha ?? backup.headSha;
   if (!SHA.test(head)) throw new Error("This lane's saved work names an invalid commit.");
@@ -72,7 +86,10 @@ export async function laneBackupToBranch(api: CloudApiClient, args: { machineKey
     throw new AdeExpectedError("Open a clone of this lane's repository on this computer, then get its work there.", "user");
   }
   const here = normalizeGitRemoteIdentity(readGitOriginUrl(root));
-  if (backup.projectKey && here !== backup.projectKey) {
+  const theirs = backup.projectKey ? accountRepoScopeKey(backup.projectKey.includes("://") ? backup.projectKey : `https://${backup.projectKey}`) : null;
+  const ownKey = accountRepoScopeKey(readGitOriginUrl(root));
+  const sameRepo = Boolean(theirs && ownKey && (theirs === ownKey || (args.provedKeys ?? []).includes(theirs)));
+  if (backup.projectKey && here !== backup.projectKey && !sameRepo) {
     throw new AdeExpectedError(`This project isn't ${backup.projectKey}. Open a clone of it on this computer, then get the lane's work there.`, "user");
   }
   const bundle = await readAll(api, backup, "bundle");
@@ -127,7 +144,14 @@ export function registerCloudLaneBackupIpc(args: { accountApi: () => CloudApiCli
   ipcMain.handle(IPC.cloudLaneBackupToBranch, async (event, arg?: { machineKey?: unknown; laneId?: unknown; projectRoot?: unknown }): Promise<{ branch: string }> => {
     if (!isTrustedAdeRendererSenderOrWarn(event, logger, IPC.cloudLaneBackupToBranch)) throw new Error(`${BRAND.NAME} can't do that from here.`);
     const projectRoot = typeof arg?.projectRoot === "string" ? arg.projectRoot : "";
-    const made = await laneBackupToBranch(args.accountApi(), { machineKey: idArg(arg?.machineKey, "computer"), laneId: idArg(arg?.laneId, "lane"), projectRoot });
+    const status = getSharedAccountAuthService().getStatus();
+    const own = projectRoot ? accountRepoScopeKey(readGitOriginUrl(projectRoot)) : null;
+    const made = await laneBackupToBranch(args.accountApi(), {
+      machineKey: idArg(arg?.machineKey, "computer"),
+      laneId: idArg(arg?.laneId, "lane"),
+      projectRoot,
+      provedKeys: own ? repositoryKeysOnThisComputer(own, status.signedIn ? status.userId ?? null : null).read : [],
+    });
     logger.info("cloud.lane_backup_to_branch", {});
     return made;
   });

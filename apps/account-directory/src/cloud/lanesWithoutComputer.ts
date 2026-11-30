@@ -146,14 +146,19 @@ export function unmarkKeepLaneStatement(env: CloudDb, instanceId: string): D1Pre
  * itself: it writes only when the row was marked (`lane_keep_reason`) and
  * names a lane, and no other live computer of the account holds that lane (a
  * move's new computer does: then the lane still has a computer). It must run
- * before the close clears the row's lane facts.
+ * before the close clears the row's lane facts. The machine it names is the
+ * computer's own, or for a continue launch's computer that never finished
+ * (`markContinuedLaneKept`) the continued chat's machine, where its chats are.
  */
 export function keepLaneStatement(env: CloudDb, instanceId: string, now: number): D1PreparedStatement {
   return env.DB.prepare(`
     insert into cloud_lanes_without_computer
       (user_id, lane_id, lane_name, project_origin, branch_ref, reason, type, cpu, memory_gb, former_instance_id, former_machine_key, created_at)
     select c.user_id, c.lane_id, c.lane_name, c.lane_project_origin, c.lane_branch, c.lane_keep_reason,
-      case when c.type in ('vm', 'mac') then c.type else 'default' end, c.cpu, c.memory_gb, c.instance_id, c.machine_key, ?
+      case when c.type in ('vm', 'mac') then c.type else 'default' end, c.cpu, c.memory_gb, c.instance_id,
+      -- A continue's computer that never finished its launch never held the lane's chats: they stay filed under the chat's machine.
+      coalesce((select l.continue_machine_key from cloud_launches l
+        where l.launch_id = c.request_id and l.user_id = c.user_id and l.continue_chat_id is not null and l.state <> 'done'), c.machine_key), ?
     from cloud_computers c
     where c.instance_id = ? and c.deleted_at is null and c.lane_keep_reason in ('freed', 'inactive', 'idle_cleanup', 'plan_limit')
       and c.lane_id is not null and c.lane_name is not null

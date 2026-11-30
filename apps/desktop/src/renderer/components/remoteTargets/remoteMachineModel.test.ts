@@ -563,6 +563,12 @@ describe("formatRemoteTargetError", () => {
     ).toMatch(/SSH server closed the connection before DAEX could finish the SSH handshake/);
   });
 
+  it("shows a thrown connect failure as its sentence, without the error's class name", () => {
+    expect(formatRemoteTargetError(new Error(
+      "Error invoking remote method 'ade.remoteRuntime.connect': PairedRuntimeTransportUnavailableError: Can't reach windows. It may be asleep, or DAEX may be stopped there.",
+    ))).toBe("Can't reach windows. It may be asleep, or DAEX may be stopped there.");
+  });
+
   it("replaces a raw pairMachine IPC timeout with human copy", () => {
     const message = formatRemoteTargetError(
       "Error invoking remote method 'ade.account.pairMachine': Error: IPC handler for 'ade.account.pairMachine' timed out after 30000ms (callId=23714)",

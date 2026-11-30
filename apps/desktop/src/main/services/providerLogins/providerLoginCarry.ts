@@ -45,6 +45,7 @@ import { isRecord } from "../shared/utils";
 import { resolveAdeOpenCodeStoreDir } from "../../../shared/opencodeDataHome";
 import { readOpenCodeCarryCredential, readOpenCodeCarryMark } from "../opencode/openCodeCredentials";
 import { BRAND } from "../../../shared/brand";
+import { resolveDefaultAdeHome } from "../../../shared/adeDirNames";
 
 /**
  * Copilot's carried sign-in is this computer's GitHub CLI login for
@@ -879,8 +880,8 @@ export function carryRootDir(root: CarryRoot, ctx: CarryContext): string | null 
     // ADE's subscription proxy keeps its logins under the ADE home (`cliProxyApiConfig.ts`).
     // ADE's own OpenCode store (`opencodeDataHome.ts`), never the person's own OpenCode.
     // Its ADE home falls back to this context's home, as the proxy's does, never the process's own.
-    case "openCodeData": return resolveAdeOpenCodeStoreDir({ ...ctx.env, ADE_HOME: ctx.env.ADE_HOME?.trim() || path.join(ctx.homeDir, ".ade") });
-    case "proxyAuth": return path.join(ctx.env.ADE_HOME?.trim() ? path.resolve(ctx.env.ADE_HOME.trim()) : path.join(ctx.homeDir, ".ade"), "proxy", "auth");
+    case "openCodeData": return resolveAdeOpenCodeStoreDir({ ...ctx.env, ADE_HOME: ctx.env.ADE_HOME?.trim() || resolveDefaultAdeHome(null, ctx.homeDir) });
+    case "proxyAuth": return path.join(ctx.env.ADE_HOME?.trim() ? path.resolve(ctx.env.ADE_HOME.trim()) : resolveDefaultAdeHome(null, ctx.homeDir), "proxy", "auth");
     case "devinData": {
       const credentials = devinCredentialFiles({ env: ctx.env, homeDir: ctx.homeDir, platform: ctx.platform });
       return path.dirname(credentials.find(exists) ?? credentials[0]!);

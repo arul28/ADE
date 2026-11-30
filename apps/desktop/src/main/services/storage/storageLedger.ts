@@ -112,7 +112,7 @@ export const STORAGE_LEDGER: readonly StorageLedgerEntry[] = [
   {
     id: "fs.tmp",
     kind: "directory",
-    description: "Project release staging under .ade/tmp (TestFlight and release verification scratch).",
+    description: "Project release staging under the data folder's tmp (TestFlight and release verification scratch).",
     policyClass: "derived",
     policy: { maxAgeDays: 7 },
     enforcement: "manual",
@@ -136,7 +136,7 @@ export const STORAGE_LEDGER: readonly StorageLedgerEntry[] = [
   {
     id: "fs.cache",
     kind: "directory",
-    description: "Rebuildable caches under .ade/cache. Recreated on demand.",
+    description: "Rebuildable caches under the data folder's cache. Recreated on demand.",
     policyClass: "derived",
     policy: {},
     enforcement: "manual",

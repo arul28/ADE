@@ -30,7 +30,7 @@ describe("lastFailureStore", () => {
     const home = makeRoot("ade-last-failure-home-");
     const projectRoot = makeRoot("ade-last-failure-project-");
     expect(lastFailurePathForMachine({ ADE_HOME: home })).toBe(path.join(home, "runtime", "last-failure.json"));
-    expect(lastFailurePathForProject(projectRoot)).toBe(path.join(projectRoot, ".ade", "runtime", "last-failure.json"));
+    expect(lastFailurePathForProject(projectRoot)).toBe(path.join(projectRoot, ".daex", "runtime", "last-failure.json"));
   });
 
   // The socket rows: a record from before `socketPath` existed continues into
@@ -148,7 +148,7 @@ describe("lastFailureStore", () => {
     recordLastFailure(target, { code: "db_integrity", component: "project_db_open", message: "bad db" });
     clearLastFailure(target);
     expect(readLastFailure(target)).toBeNull();
-    expect(JSON.parse(fs.readFileSync(path.join(projectRoot, ".ade", "runtime", "last-failure.prev.json"), "utf8"))).toMatchObject({
+    expect(JSON.parse(fs.readFileSync(path.join(projectRoot, ".daex", "runtime", "last-failure.prev.json"), "utf8"))).toMatchObject({
       code: "db_integrity",
     });
   });

@@ -156,6 +156,7 @@ import {
 import { readLinuxLaneLaunchEnv, type LinuxLaneLaunchEnv } from "../linuxDesktop/linuxDesktopSeatProvider";
 import { BRAND } from "../../../shared/brand";
 import { installedDesktopAppDisplayName } from "../../../shared/packageChannel";
+import { resolveProjectAdeDir } from "../../../shared/adeDirNames";
 
 /** KV key for the lane display size. Read on every `start`. */
 export const MAC_DESKTOP_RESOLUTION_SETTING_KEY = "macDesktop.resolution";
@@ -419,7 +420,7 @@ export function createMacDesktopService(serviceDeps: MacDesktopServiceDeps): Mac
   const isLinuxSeat = seatPlatform === "linux";
   const seatSupported = platform === seatPlatform;
   const handoffPath = deps.handOffAppsOnExit && seatSupported && isMacSeat
-    ? path.join(deps.projectRoot, MAC_DESKTOP_HANDOFF_FILE)
+    ? path.join(resolveProjectAdeDir(deps.projectRoot), MAC_DESKTOP_HANDOFF_FILE)
     : null;
   // A Linux host whose brain has no Linux adapter says so rather than
   // "needs macOS"; with the adapter, the adapter's own words apply.

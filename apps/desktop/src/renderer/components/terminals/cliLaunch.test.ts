@@ -855,9 +855,9 @@ describe("tracked CLI activity guidance", () => {
     "offers activity reporting for %s outside Plan mode",
     (provider) => {
       const guidance = buildTrackedCliSessionActivityGuidance({ provider, permissionMode: "default" });
-      expect(guidance).toContain('"$ADE_CLI_PATH" chat activity testing');
+      expect(guidance).toContain('"$DAEX_CLI_PATH" chat activity testing');
       expect(guidance).toContain("planning, exploring, implementing, testing, debugging, reviewing, shipping, monitoring");
-      expect(guidance).toContain("ADE_ACTIVITY_SESSION_ID");
+      expect(guidance).toContain("DAEX_ACTIVITY_SESSION_ID");
       expect(guidance).toContain("tracked terminal row");
       expect(buildTrackedCliSessionActivityGuidance({ provider, permissionMode: "plan" })).toBeNull();
     },
@@ -907,9 +907,9 @@ describe("tracked CLI activity guidance", () => {
       provider: "codex",
       permissionMode: "default",
     }));
-    expect(guidance).toContain('In PowerShell, report activity with `& "$env:ADE_CLI_PATH" chat activity testing`');
-    expect(guidance).toContain('In cmd.exe, use `"%ADE_CLI_PATH%" chat activity testing`');
-    expect(guidance).toContain("In Git Bash, use `powershell.exe -NoProfile -Command '& \"$env:ADE_CLI_PATH\" chat activity testing'`");
+    expect(guidance).toContain('In PowerShell, report activity with `& "$env:DAEX_CLI_PATH" chat activity testing`');
+    expect(guidance).toContain('In cmd.exe, use `"%DAEX_CLI_PATH%" chat activity testing`');
+    expect(guidance).toContain("In Git Bash, use `powershell.exe -NoProfile -Command '& \"$env:DAEX_CLI_PATH\" chat activity testing'`");
     expect(guidance).toContain("if none matches, leave activity unchanged");
   });
 
@@ -928,14 +928,14 @@ describe("tracked CLI activity guidance", () => {
     expect(claude.args.join("\n")).not.toContain("chat activity testing");
 
     const codex = buildTrackedCliLaunchCommand({ provider: "codex", permissionMode: "default" });
-    expect(codex.initialInput).toContain('"$ADE_CLI_PATH" chat activity testing');
+    expect(codex.initialInput).toContain('"$DAEX_CLI_PATH" chat activity testing');
     const codexPlan = buildTrackedCliLaunchCommand({ provider: "codex", permissionMode: "plan" });
     expect(codexPlan.initialInput).not.toContain("chat activity testing");
 
     const pi = buildTrackedCliLaunchCommand({ provider: "pi", permissionMode: "default" });
     expect(pi.args.join("\n")).not.toContain("chat activity testing");
     const piFullAuto = buildTrackedCliLaunchCommand({ provider: "pi", permissionMode: "full-auto" });
-    expect(piFullAuto.args.join("\n")).toContain('"$ADE_CLI_PATH" chat activity testing');
+    expect(piFullAuto.args.join("\n")).toContain('"$DAEX_CLI_PATH" chat activity testing');
     const piEdit = buildTrackedCliLaunchCommand({ provider: "pi", permissionMode: "edit" });
     expect(piEdit.args.join("\n")).not.toContain("chat activity testing");
 
@@ -946,7 +946,7 @@ describe("tracked CLI activity guidance", () => {
       permissionMode: "default",
       initialPrompt: "Fix the bug",
     });
-    expect(cursorKickoff.initialInput).toContain("ADE_ACTIVITY_SESSION_ID");
+    expect(cursorKickoff.initialInput).toContain("DAEX_ACTIVITY_SESSION_ID");
   });
 });
 
@@ -1029,7 +1029,7 @@ describe("buildTrackedCliStartupCommand", () => {
       const promptIndex = launch.args.indexOf("--append-system-prompt");
       const prompt = launch.args[promptIndex + 1] ?? "";
       expect(prompt).toContain(buildAdeCliAgentGuidance());
-      expect(prompt).not.toContain('"$ADE_CLI_PATH" chat activity testing');
+      expect(prompt).not.toContain('"$DAEX_CLI_PATH" chat activity testing');
       expect(launch.env?.[ADE_AGENT_SKILLS_DIRS_ENV]).toContain("agent-skills");
     });
 

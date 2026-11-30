@@ -39,6 +39,32 @@ export function safeVault<T>(
   }
 }
 
+/**
+ * One item filed under a repository, read across the repository's proved
+ * addresses (`RepositoryKeys.read`, a rename keeps the old one): the newest
+ * entry (a tombstone included) wins, and `scope` says where it lives. With
+ * none at any address, the read of the first one (the current address).
+ * Null when the vault cannot say for an address.
+ */
+export async function readAccountVaultItemAcross<T>(
+  vault: ReadableVault,
+  scopes: readonly string[],
+  ref: { kind: string; key: string },
+  decode: (raw: string | null) => T | null,
+  onFailure: (operation: "list" | "get" | "read", detail: unknown) => void,
+): Promise<(AccountVaultRead<T> & { scope: string }) | null> {
+  let newest: (AccountVaultRead<T> & { scope: string }) | null = null;
+  let first: (AccountVaultRead<T> & { scope: string }) | null = null;
+  for (const scope of scopes) {
+    const read = await readAccountVaultItem(vault, { scope, ...ref }, decode, onFailure);
+    if (!read) return null;
+    const here = { ...read, scope };
+    first ??= here;
+    if (read.item && (!newest?.item || read.item.updatedAt > newest.item.updatedAt)) newest = here;
+  }
+  return newest ?? first;
+}
+
 /** One vault item and its decoded value, or null when the vault cannot say (reported to `onFailure`). */
 export async function readAccountVaultItem<T>(
   vault: ReadableVault,

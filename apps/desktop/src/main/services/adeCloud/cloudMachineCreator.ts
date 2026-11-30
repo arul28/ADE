@@ -155,7 +155,11 @@ const RENAME_ATTEMPTS_AFTER_JOIN = 3;
 /** `ade auth status` on the box, as JSON: whether its brain answers and is signed in. */
 const AUTH_STATUS_COMMAND = "timeout 20 ade auth status --json 2>/dev/null";
 
-/** The box's own machine key: the row it publishes to the account directory. */
+/**
+ * The box's own machine key: the row it publishes to the account directory.
+ * DAEX-WINDOW: reads the old home name, which every released cloud image uses
+ * (`ADE_HOME=/home/node/.ade`); switch to `.daex` when the window ends.
+ */
 const MACHINE_KEY_COMMAND = [
   'node -e \'const fs=require("fs"),p=require("path");',
   'const f=p.join(process.env.ADE_HOME||p.join(require("os").homedir(),".ade"),"secrets","sync-cloud-relay.json");',

@@ -43,6 +43,8 @@ export function LaneDialogShell({
   /** Focus the panel, not its first control (e.g. an icon button that would show a focus ring). */
   preventAutoFocus?: boolean;
 }) {
+  // Parked behind another project, the Lanes page keeps the dialog's state;
+  // `Dialog` hides it until the page shows again.
   return (
     <Dialog
       open={open}

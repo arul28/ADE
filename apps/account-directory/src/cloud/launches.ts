@@ -28,6 +28,8 @@ import {
   CLOUD_LAUNCH_OUT_OF_CREDITS_WAY_OUT,
   CLOUD_LAUNCH_COMPUTER_KEPT,
   CLOUD_LAUNCH_CANCELLED_COMPUTER_KEPT,
+  CLOUD_COMPUTER_DELETE_OWED_CODE,
+  CLOUD_LAUNCH_DELETE_OWED,
   CLOUD_LAUNCH_SIGN_IN_TIMED_OUT,
   CLOUD_LAUNCH_SIGN_IN_TIMED_OUT_KEPT,
   LEGACY_CLOUD_LAUNCH_SIGN_IN_TIMED_OUT,
@@ -53,7 +55,8 @@ import {
   cloudRemoteSignInOf,
 } from "./contract";
 import { ROW_ID, UNREADABLE_REQUEST_MESSAGE, UUID_PATTERN, badRequest, clippedText, fail, json, readJson, shortString } from "./http";
-import { WAKE_PORT, cloudSizeFor, cloudSizeForTier, type CloudSize } from "./plans";
+import { projectKeysOf } from "./repositoryAddresses";
+import { WAKE_PORT, cloudSizeFor, cloudSizeForTier, isMeteredStatus, type CloudSize } from "./plans";
 import { CloudProviderError, TRY_AGAIN_CODE, type CloudProvider } from "./provider";
 import { requestNetwork } from "./sponsoredConsent";
 import { noteComputerJoin, smallUsesNoHours } from "./sponsoredSmall";
@@ -69,6 +72,8 @@ import {
   LEGACY_LAUNCH_COMPUTER_DELETED,
   PENDING_TIMEOUT_MS,
   deleteComputer,
+  deleteOwedMeterStatements,
+  freeWakeStatements,
   hasNoFreePlan,
   isOutOfHoursFor,
   listComputers,
@@ -79,6 +84,8 @@ import {
   parseJsonColumn,
   readSetting,
   reportCloudFailure,
+  statusChangeStatements,
+  statusGuard,
   type CloudEnv,
   type ComputerRow,
 } from "./store";
@@ -86,7 +93,7 @@ import { createAnswerOf, type CreateComputerExtras, type CreateComputerOutcome }
 import { launchChannel, readUpdateChannel, readUpdateTargets } from "./updates";
 import { MAC_SIZE, isMacRow, macStateForClient, macsStoppedByPerson } from "./macProvider";
 import { macReaches } from "./macSwitch";
-import { markKeepLaneStatement } from "./lanesWithoutComputer";
+import { markKeepLaneStatement, unmarkKeepLaneStatement } from "./lanesWithoutComputer";
 import type { ServerGitCheck } from "./accountVault";
 // A cycle (chatMessages imports this file); only called at request time.
 import { carryLaunchMessagesToChat } from "./chatMessages";
@@ -466,11 +473,11 @@ const retryHoldStopped = (row: LaunchRow, now: number): boolean => now - row.upd
 
 /**
  * A failed launch whose computer the server kept for its use: the error says
- * the computer and its work are still there (unless the person deleted it
- * since). The stored error stays as it was, for the sweeps that match it.
+ * the computer and its work are still there. A launch whose computer was
+ * deleted with it unfinished has none in use (`recordOf`). The stored error
+ * stays as it was, for the sweeps that match it.
  */
 function keptComputerError(error: string | null, kind: string | null): string | null {
-  if (error === LAUNCH_COMPUTER_DELETED || error === LEGACY_LAUNCH_COMPUTER_DELETED) return error;
   if (isSignInNeverFinished(error)) return CLOUD_LAUNCH_SIGN_IN_TIMED_OUT_KEPT;
   return `${error?.trim() || (kind === "lane" ? "The lane didn't start." : "The chat didn't start.")} ${CLOUD_LAUNCH_COMPUTER_KEPT}`;
 }
@@ -483,7 +490,9 @@ export function recordOf(row: LaunchRow, now: number): CloudLaunchRecord {
   const retryStopped = retrying && retryHoldStopped(row, now);
   const ended = neverJoined || retryStopped || row.state === "failed" || row.state === "cancelled";
   const stages = parseJsonColumn<CloudLaunchStage[]>(row.stages_json, [], { launchId: row.launch_id, column: "stages_json" });
-  const computerInUse = !retrying && row.state !== "cancelled" && row.instance_id != null && (row.computer_used_at != null || row.sign_in_used_at != null);
+  // A launch whose computer was deleted (`LAUNCH_COMPUTER_DELETED`) has none in use, whoever used it before.
+  const computerDeleted = row.error === LAUNCH_COMPUTER_DELETED || row.error === LEGACY_LAUNCH_COMPUTER_DELETED;
+  const computerInUse = !retrying && row.state !== "cancelled" && !computerDeleted && row.instance_id != null && (row.computer_used_at != null || row.sign_in_used_at != null);
   const error = neverJoined ? JOIN_NEVER_FINISHED : retryStopped ? RETRY_STOPPED : row.error;
   return {
     launchId: row.launch_id,
@@ -697,8 +706,9 @@ async function startSizeOf(env: CloudEnv, userId: string, parsed: CloudServerLau
   if (parsed.sizeChoice !== "default" || parsed.sizeId !== CLOUD_AUTO_SIZE.from) return { sizeId: parsed.sizeId, remembered: false };
   try {
     const row = await env.DB.prepare(`
-      select size_id from cloud_repo_sizes where user_id = ? and project_origin = ? and setup_key = ? and recorded_at > ?
-    `).bind(userId, parsed.project.origin, setupKeyOf(parsed), now - CLOUD_AUTO_SIZE_MEMORY_MS).first<{ size_id: string }>();
+      select size_id from cloud_repo_sizes where user_id = ? and project_origin in (select value from json_each(?)) and setup_key = ? and recorded_at > ?
+      order by recorded_at desc limit 1
+    `).bind(userId, JSON.stringify(await projectKeysOf(env.DB, userId, parsed.project.origin)), setupKeyOf(parsed), now - CLOUD_AUTO_SIZE_MEMORY_MS).first<{ size_id: string }>();
     if (row?.size_id === CLOUD_AUTO_SIZE.to) {
       const medium = cloudSizeForTier(CLOUD_AUTO_SIZE.to)!;
       const account = await loadAccount(env, userId, now);
@@ -719,8 +729,8 @@ async function startSizeOf(env: CloudEnv, userId: string, parsed: CloudServerLau
 async function rememberedSetupDiskGb(env: CloudEnv, userId: string, parsed: CloudServerLaunchRequest, now: number): Promise<number | null> {
   try {
     const row = await env.DB.prepare(`
-      select disk_gb from cloud_repo_disks where user_id = ? and project_origin = ? and setup_key = ? and recorded_at > ?
-    `).bind(userId, parsed.project.origin, setupKeyOf(parsed), now - CLOUD_AUTO_SIZE_MEMORY_MS).first<{ disk_gb: number }>();
+      select max(disk_gb) as disk_gb from cloud_repo_disks where user_id = ? and project_origin in (select value from json_each(?)) and setup_key = ? and recorded_at > ?
+    `).bind(userId, JSON.stringify(await projectKeysOf(env.DB, userId, parsed.project.origin)), setupKeyOf(parsed), now - CLOUD_AUTO_SIZE_MEMORY_MS).first<{ disk_gb: number | null }>();
     return typeof row?.disk_gb === "number" ? row.disk_gb : null;
   } catch (error) {
     reportCloudFailure("cloud.launch_repo_disk_read_failed", { message: error instanceof Error ? error.message : "unknown" });
@@ -1231,7 +1241,7 @@ export async function startServerLaunch(
   }
   const after = (await readLaunch(env, launchId))!;
   // A cancel landed while the computer was being made: it goes now.
-  if (after.state === "cancelled" && after.instance_id) await deleteLaunchComputer(env, deps.provider, after, deps.now);
+  if (after.state === "cancelled" && after.instance_id) await deleteLaunchComputer(env, deps.provider, after, deps.now, CANCEL_DELETE, { owe: true });
   logCloud("cloud.launch_started", { userId, launchId, instanceId: after.instance_id, launchKind: parsed.kind, replay: outcome.kind === "replayed" });
   return json(await withMacFacts(env, recordOf(after, now), userId), outcome.kind === "made" ? 201 : 200);
 }
@@ -1374,7 +1384,7 @@ export async function startMachineLaunch(env: CloudEnv, userId: string, input: M
     return createAnswerOf(outcome);
   }
   const after = (await readLaunch(env, launchId))!;
-  if (after.state === "cancelled" && after.instance_id) await deleteLaunchComputer(env, deps.provider, after, deps.now);
+  if (after.state === "cancelled" && after.instance_id) await deleteLaunchComputer(env, deps.provider, after, deps.now, CANCEL_DELETE, { owe: true });
   logCloud("cloud.launch_started", { userId, launchId, instanceId: after.instance_id, launchKind: "machine", replay: outcome.kind === "replayed" });
   return json(recordOf(after, now), outcome.kind === "made" ? 201 : 200);
 }
@@ -1596,50 +1606,226 @@ async function handleStages(request: Request, env: CloudEnv, row: LaunchRow, now
 
 /* ---- Cancel ---- */
 
+const CANCEL_DELETE = { who: "launch_cancel", reason: "launch_cancelled" };
+
+/**
+ * Whether `computer` is still the launch's own: every launch tags the computer
+ * it makes with its id (`ade_request_id`), and only a keep (a cancel's, a
+ * Retry's) clears it. A launch's delete, its owed delete and the cancel sweep
+ * never touch any other computer (the `leftByCancel` select holds the same
+ * condition in SQL).
+ */
+const launchOwnsComputer = (computer: Pick<ComputerRow, "request_id">, launchId: string): boolean =>
+  computer.request_id != null && computer.request_id === launchId;
+
+/**
+ * `owe`: the delete of a cancel (the person's confirm, or a computer nobody
+ * used). A provider failure doesn't throw then: the computer owes its delete
+ * (`markDeleteOwed`), the sweep tries it every tick (`deleteOwedComputers`),
+ * and the answer says `owed`. Every other caller gets the failure thrown.
+ */
 async function deleteLaunchComputer(
   env: CloudEnv,
   provider: CloudProvider,
   row: LaunchRow,
   now: number,
-  why: { who: string; reason: string } = { who: "launch_cancel", reason: "launch_cancelled" },
-): Promise<void> {
-  if (!row.instance_id) return;
+  why: { who: string; reason: string } = CANCEL_DELETE,
+  { owe = false }: { owe?: boolean } = {},
+): Promise<"deleted" | "owed" | "none" | "not_its"> {
+  if (!row.instance_id) return "none";
   const computer = await ownedComputer(env, row.user_id, row.instance_id);
-  if (!computer) return;
+  if (!computer) return "none";
+  // A computer a keep gave to the person (a Retry stopped after its keep, a cancel that landed mid-Retry) stays.
+  if (!launchOwnsComputer(computer, row.launch_id)) {
+    logCloud("cloud.launch_delete_refused_kept", { launchId: row.launch_id, instanceId: computer.instance_id, reason: why.reason });
+    return "not_its";
+  }
+  const laneMarked = await markContinuedLaneKept(env, row, computer);
   try {
     await deleteComputer(env, provider, computer, why, now);
+    return "deleted";
   } catch (error) {
     // A Mac whose drive NoMac still saves can't be deleted yet: it is marked, holds no place and meters
     // nothing (its stop came first), and the launch sweep deletes it and its drive after the save.
-    if (!(isMacRow(computer) && error instanceof CloudProviderError && error.code === TRY_AGAIN_CODE)) throw error;
-    await env.DB.prepare(`
+    if (isMacRow(computer) && error instanceof CloudProviderError && error.code === TRY_AGAIN_CODE) {
+      await env.DB.prepare(`
+        update cloud_computers set mac_delete_after_save_at = coalesce(mac_delete_after_save_at, ?), mac_delete_after_save_json = coalesce(mac_delete_after_save_json, ?)
+        where instance_id = ? and user_id = ? and deleted_at is null
+      `).bind(now, JSON.stringify(why), computer.instance_id, row.user_id).run();
+      logCloud("cloud.mac_delete_after_save", { launchId: row.launch_id, instanceId: computer.instance_id, reason: why.reason });
+      // Gone for the person already, as a deleted one is.
+      return "deleted";
+    }
+    if (!owe) {
+      // The computer stays: its lane is not kept for it (a later delete of it marks again).
+      if (laneMarked) await unmarkKeepLaneStatement(env, computer.instance_id).run();
+      throw error;
+    }
+    await markDeleteOwed(env, provider, row, computer, why, now, error);
+    return "owed";
+  }
+}
+
+/**
+ * A continue launch's computer, about to be deleted by the launch (its cancel, a Retry, a join or sign-in that
+ * never finished, the failed-continue sweep): it took the lane from the lanes without a computer (its adoption
+ * ended that row, `adoptionStatements`) but never got the lane's chat. Marked to keep the lane again, so the
+ * delete's close writes the lane's row back (`keepLaneStatement`, in the same batch as the close) with the branch
+ * and shape the next continue starts from. Written before the provider's delete, as every keep is, so a close
+ * after a crash keeps it too. True when it marked.
+ */
+async function markContinuedLaneKept(env: CloudEnv, row: LaunchRow, computer: ComputerRow): Promise<boolean> {
+  if (!row.continue_chat_id || !row.lane_id) return false;
+  const facts = {
+    laneId: computer.lane_id ?? row.lane_id,
+    laneName: computer.lane_name ?? row.lane_name,
+    projectOrigin: computer.lane_project_origin ?? row.project_origin,
+    branch: computer.lane_branch ?? continuedBranchOf(row),
+  };
+  if (!facts.laneId || !facts.laneName) return false;
+  await markKeepLaneStatement(env, computer, facts, "freed").run();
+  return true;
+}
+
+/** How long an owed delete's free time may run before the meter would start again: never in practice (it is reported long before). */
+const DELETE_OWED_FREE_MS = 365 * 86_400_000;
+/** Failed tries after which an owed delete is reported, then every `DELETE_OWED_REPORT_EVERY` more (one try a tick, a minute). */
+const DELETE_OWED_REPORT_AFTER = 10;
+const DELETE_OWED_REPORT_EVERY = 60;
+
+type DeleteOwed = { who: string; reason: string; owed: true; launchId: string; tries: number; code: string; triedAt: number };
+
+const providerCodeOf = (error: unknown): string => error instanceof CloudProviderError ? error.code : error instanceof Error ? error.name : "unknown";
+
+/**
+ * A cancel's delete the provider refused. The computer is gone for the person
+ * from now (it holds no place and reads as deleted, as a Mac waiting on its
+ * save does: `mac_delete_after_save_at` holds both kinds), it charges nothing
+ * from the delete's moment (`deleteOwedMeterStatements`), and a stop is
+ * tried so it doesn't run while it waits. The sweep tries the delete again.
+ */
+async function markDeleteOwed(env: CloudEnv, provider: CloudProvider, row: LaunchRow, computer: ComputerRow, why: { who: string; reason: string }, now: number, error: unknown): Promise<void> {
+  const code = providerCodeOf(error);
+  const owed: DeleteOwed = { ...why, owed: true, launchId: row.launch_id, tries: 1, code, triedAt: now };
+  const fresh = computer.mac_delete_after_save_at == null;
+  await env.DB.batch([
+    // Only one not marked yet starts its free time: a cancel sent again finds it marked.
+    ...(fresh ? deleteOwedMeterStatements(env, computer, now, now + DELETE_OWED_FREE_MS) : []),
+    env.DB.prepare(`
       update cloud_computers set mac_delete_after_save_at = coalesce(mac_delete_after_save_at, ?), mac_delete_after_save_json = coalesce(mac_delete_after_save_json, ?)
       where instance_id = ? and user_id = ? and deleted_at is null
-    `).bind(now, JSON.stringify(why), computer.instance_id, row.user_id).run();
-    logCloud("cloud.mac_delete_after_save", { launchId: row.launch_id, instanceId: computer.instance_id, reason: why.reason });
+    `).bind(now, JSON.stringify(owed), computer.instance_id, row.user_id),
+  ]);
+  logCloud("cloud.delete_owed", { launchId: row.launch_id, instanceId: computer.instance_id, reason: why.reason, code, fresh });
+  await stopOwedComputer(env, provider, computer, now);
+}
+
+const DELETE_OWED_STOP_REASON = "delete_owed";
+
+/**
+ * The server's own stop of a computer whose delete is owed, written as such:
+ * its status and a `stop` power row with reason `delete_owed` (a Mac's stop
+ * writes its own, with the same reason), never left for the tick to log as a
+ * stop it saw (`seen_by_tick`). A stop that fails changes nothing: the
+ * computer charges nothing either way, and the next tick tries again.
+ */
+async function stopOwedComputer(env: CloudEnv, provider: CloudProvider, computer: ComputerRow, now: number): Promise<void> {
+  if (!isMeteredStatus(computer.status)) return;
+  try {
+    const status = await provider.stopInstance(computer.instance_id, DELETE_OWED_STOP_REASON);
+    if (isMacRow(computer)) return;
+    const statements = statusChangeStatements(env, computer, status, now, DELETE_OWED_STOP_REASON);
+    if (statements.length) await env.DB.batch(statements);
+  } catch (error) {
+    logCloud("cloud.delete_owed_stop_failed", { instanceId: computer.instance_id, code: providerCodeOf(error) });
   }
+}
+
+/**
+ * Whether an owed delete still may go: its launch is still cancelled and was
+ * never a keep, and the computer is still that launch's (a cancel's or a
+ * Retry's keep clears `request_id`).
+ */
+async function deleteStillOwed(env: CloudEnv, computer: ComputerRow, owed: DeleteOwed): Promise<boolean> {
+  if (!launchOwnsComputer(computer, owed.launchId)) return false;
+  const launch = await env.DB.prepare(`
+    select 1 as owed from cloud_launches where launch_id = ? and user_id = ? and state = 'cancelled' and coalesce(error, '') <> ?
+  `).bind(owed.launchId, computer.user_id, CLOUD_LAUNCH_CANCELLED_COMPUTER_KEPT).first<{ owed: number }>();
+  return launch != null;
+}
+
+/** An owed delete that may not go any more: the computer is the person's again, and its meter runs from now. */
+async function dropDeleteOwed(env: CloudEnv, computer: ComputerRow, now: number): Promise<void> {
+  const statements: D1PreparedStatement[] = [];
+  if (computer.awake_since != null && computer.awake_since > now && computer.free_wake_started_at != null) {
+    const guard = statusGuard(computer);
+    statements.push(
+      ...freeWakeStatements(env, computer, now, guard),
+      env.DB.prepare(`update cloud_computers set awake_since = ?, free_wake_started_at = null, free_wake_until = null where instance_id = ? and ${guard.sql}`)
+        .bind(now, computer.instance_id, ...guard.binds),
+    );
+  }
+  statements.push(env.DB.prepare(`
+    update cloud_computers set mac_delete_after_save_at = null, mac_delete_after_save_json = null where instance_id = ? and mac_delete_after_save_at = ?
+  `).bind(computer.instance_id, computer.mac_delete_after_save_at));
+  await env.DB.batch(statements);
+  reportCloudFailure("cloud.delete_owed_dropped", { instanceId: computer.instance_id, requestId: computer.request_id });
 }
 
 const MAC_SAVE_STUCK_MS = 60 * 60_000;
 
 /**
- * The Macs a launch's delete marked while their drive saved (`deleteLaunchComputer`):
- * deleted now, label and drive, with the reason the launch gave. One still saving
- * refuses again and stays marked for the next tick.
+ * The computers whose launch delete waits: Macs a launch's delete marked
+ * while their drive saved, and cancels' deletes the provider refused (owed).
+ * Each is deleted now, with the reason its launch gave. A Mac still saving
+ * refuses again and stays marked for the next tick; an owed one counts the
+ * try, is stopped while awake, and is reported after `DELETE_OWED_REPORT_AFTER`.
  */
-async function deleteMacsAfterSave(env: CloudEnv, provider: CloudProvider, now: number): Promise<void> {
-  const rows = (await env.DB.prepare(`
-    select * from cloud_computers where mac_delete_after_save_at is not null and deleted_at is null order by mac_delete_after_save_at limit ?
-  `).bind(UNJOINED_PER_TICK).all<ComputerRow>()).results ?? [];
-  for (const computer of rows) {
-    const why = parseJsonColumn<{ who?: unknown; reason?: unknown } | null>(computer.mac_delete_after_save_json ?? null, null, { launchId: computer.request_id ?? computer.instance_id, column: "mac_delete_after_save_json" });
+async function deleteOwedComputers(env: CloudEnv, provider: CloudProvider, now: number): Promise<void> {
+  // Each kind has its own share of the tick, and owed deletes go in the order of their last try: deletes the
+  // provider refuses for hours can't hide newer ones, or the Macs waiting on a save.
+  const owedSql = "case when json_valid(mac_delete_after_save_json) then json_extract(mac_delete_after_save_json, '$.owed') end";
+  const [macs, owedRows] = await Promise.all([
+    env.DB.prepare(`
+      select * from cloud_computers where mac_delete_after_save_at is not null and deleted_at is null and coalesce(${owedSql}, 0) <> 1
+      order by mac_delete_after_save_at limit ?
+    `).bind(UNJOINED_PER_TICK).all<ComputerRow>(),
+    env.DB.prepare(`
+      select * from cloud_computers where mac_delete_after_save_at is not null and deleted_at is null and coalesce(${owedSql}, 0) = 1
+      order by coalesce(json_extract(mac_delete_after_save_json, '$.triedAt'), mac_delete_after_save_at) limit ?
+    `).bind(UNJOINED_PER_TICK).all<ComputerRow>(),
+  ]);
+  for (const computer of [...(macs.results ?? []), ...(owedRows.results ?? [])]) {
+    const why = parseJsonColumn<{ who?: unknown; reason?: unknown; owed?: unknown; launchId?: unknown; tries?: unknown } | null>(computer.mac_delete_after_save_json ?? null, null, { launchId: computer.request_id ?? computer.instance_id, column: "mac_delete_after_save_json" });
     const args = {
       who: typeof why?.who === "string" ? why.who : "launch_cancel",
       reason: typeof why?.reason === "string" ? why.reason : "launch_cancelled",
     };
+    const owed: DeleteOwed | null = why?.owed === true && typeof why.launchId === "string"
+      ? { ...args, owed: true, launchId: why.launchId, tries: typeof why.tries === "number" ? why.tries : 1, code: "", triedAt: now }
+      : null;
+    if (owed && !await deleteStillOwed(env, computer, owed)) {
+      await dropDeleteOwed(env, computer, now).catch((error: unknown) => {
+        reportCloudFailure("cloud.delete_owed_drop_failed", { instanceId: computer.instance_id, code: providerCodeOf(error) });
+      });
+      continue;
+    }
     try {
       await deleteComputer(env, provider, computer, args, now);
+      if (owed) logCloud("cloud.delete_owed_done", { launchId: owed.launchId, instanceId: computer.instance_id, tries: owed.tries + 1 });
     } catch (error) {
+      if (owed) {
+        const tries = owed.tries + 1;
+        const code = providerCodeOf(error);
+        await env.DB.prepare("update cloud_computers set mac_delete_after_save_json = ? where instance_id = ? and deleted_at is null and mac_delete_after_save_at = ?")
+          .bind(JSON.stringify({ ...owed, tries, code, triedAt: now }), computer.instance_id, computer.mac_delete_after_save_at).run();
+        logCloud("cloud.delete_owed_try_failed", { launchId: owed.launchId, instanceId: computer.instance_id, tries, code });
+        if (tries === DELETE_OWED_REPORT_AFTER || (tries > DELETE_OWED_REPORT_AFTER && (tries - DELETE_OWED_REPORT_AFTER) % DELETE_OWED_REPORT_EVERY === 0)) {
+          reportCloudFailure("cloud.delete_owed_stuck", { launchId: owed.launchId, instanceId: computer.instance_id, tries, code });
+        }
+        await stopOwedComputer(env, provider, computer, now);
+        continue;
+      }
       if (error instanceof CloudProviderError && error.code === TRY_AGAIN_CODE) {
         // A save takes minutes; one NoMac still refuses after an hour is a drive DAEX pays for and nobody uses.
         if (now - (computer.mac_delete_after_save_at ?? now) > MAC_SAVE_STUCK_MS) {
@@ -1652,15 +1838,43 @@ async function deleteMacsAfterSave(env: CloudEnv, provider: CloudProvider, now: 
   }
 }
 
+/**
+ * A cancelled launch whose computer a keep already gave to the person (a
+ * Retry's, `launchOwnsComputer`): it ends as a cancel's keep, so every screen
+ * says the computer stayed (`keptComputerId`).
+ */
+async function noteKeptByOther(env: CloudEnv, row: LaunchRow, now: number): Promise<void> {
+  await env.DB.prepare("update cloud_launches set error = ?, updated_at = ? where launch_id = ? and state = 'cancelled'")
+    .bind(CLOUD_LAUNCH_CANCELLED_COMPUTER_KEPT, now, row.launch_id).run();
+  row.state = "cancelled";
+  row.error = CLOUD_LAUNCH_CANCELLED_COMPUTER_KEPT;
+}
+
+/**
+ * The person's cancel of the queued message that started a continue launch
+ * (`chatMessages.ts`): the launch's own cancel, with its rules for the
+ * computer (deleted, or kept when someone used it; refused once the agent
+ * started). Another account's launch doesn't exist for it.
+ */
+export async function cancelServerLaunch(env: CloudEnv, userId: string, launchId: string, deps: LaunchRouteDeps): Promise<Response> {
+  const row = await readLaunch(env, launchId);
+  if (!row || row.user_id !== userId) return fail("not_found", "DAEX Cloud has no such launch.", 404);
+  return await handleCancel(env, row, deps);
+}
+
 async function handleCancel(env: CloudEnv, row: LaunchRow, deps: LaunchRouteDeps, request?: Request): Promise<Response> {
   const cannotDelete = () => fail("unavailable", "DAEX Cloud can't delete the computer right now. Delete it in Settings › DAEX Cloud.", 503);
+  // The launch is cancelled; its computer's delete waits on the provider, and the server keeps trying (`markDeleteOwed`).
+  const deleteOwed = () => fail(CLOUD_COMPUTER_DELETE_OWED_CODE, CLOUD_LAUNCH_DELETE_OWED, 503);
   // Sent only after the person saw that someone used the computer and chose to delete that work too.
   const deleteUsedComputer = request != null && new URL(request.url).searchParams.get("deleteComputer") === "1";
   if (row.state === "cancelled") {
     // A delete that failed last time is tried again while the computer is still on the account; a kept one stays.
     if (row.instance_id && row.error !== CLOUD_LAUNCH_CANCELLED_COMPUTER_KEPT && await ownedComputer(env, row.user_id, row.instance_id)) {
       if (!deps.provider) return cannotDelete();
-      await deleteLaunchComputer(env, deps.provider, row, deps.now);
+      const deleted = await deleteLaunchComputer(env, deps.provider, row, deps.now, CANCEL_DELETE, { owe: true });
+      if (deleted === "owed") return deleteOwed();
+      if (deleted === "not_its") await noteKeptByOther(env, row, deps.now);
     }
     return json(recordOf(row, deps.now));
   }
@@ -1710,7 +1924,16 @@ async function handleCancel(env: CloudEnv, row: LaunchRow, deps: LaunchRouteDeps
       logCloud("cloud.launch_computer_kept", { launchId: row.launch_id, instanceId: closed.instance_id, why: "cancel" });
     } else {
       if (!deps.provider) return cannotDelete();
-      await deleteLaunchComputer(env, deps.provider, target, deps.now);
+      const deleted = await deleteLaunchComputer(env, deps.provider, target, deps.now, CANCEL_DELETE, { owe: true });
+      if (deleted === "not_its") {
+        await noteKeptByOther(env, latest, deps.now);
+        kept = true;
+      }
+      if (deleted === "owed") {
+        logCloud("cloud.launch_cancelled", { userId: row.user_id, launchId: row.launch_id, instanceId: closed.instance_id, kept, owed: true });
+        if (row.state === "waiting_for_sign_in" && request) noteSignInStep(env, deps, row, "cancelled", signInClientOf(request), deps.now);
+        return deleteOwed();
+      }
     }
   }
   logCloud("cloud.launch_cancelled", { userId: row.user_id, launchId: row.launch_id, instanceId: closed.instance_id, kept });
@@ -2297,13 +2520,7 @@ export async function failUnjoinedLaunches(
       }
       const computer = await ownedComputer(env, row.user_id, row.instance_id!);
       if (!computer) continue;
-      const facts = {
-        laneId: computer.lane_id ?? row.lane_id,
-        laneName: computer.lane_name ?? row.lane_name,
-        projectOrigin: computer.lane_project_origin ?? row.project_origin,
-        branch: computer.lane_branch ?? continuedBranchOf(row),
-      };
-      if (facts.laneId && facts.laneName) await markKeepLaneStatement(env, computer, facts, "freed").run();
+      await markContinuedLaneKept(env, row, computer);
       await deleteComputer(env, provider, computer, { who: "launch_continue", reason: "launch_continue_failed" }, now);
       logCloud("cloud.launch_continue_failed_lane_kept", { userId: row.user_id, launchId: row.launch_id, instanceId: row.instance_id });
     } catch (error) {
@@ -2341,19 +2558,20 @@ export async function failUnjoinedLaunches(
   // to delete): an adoption linked that computer since
   // (`lostStartLinkStatement`), and it goes now. Never one that joined: only a
   // computer with no machine key whose launch's join code was never used, and
-  // never one the cancel kept for its use (`keptComputerId`).
+  // never one the cancel kept for its use (`keptComputerId`) or a keep took
+  // (`request_id` cleared; the link above matched it by `request_id`).
   const leftByCancel = (await env.DB.prepare(`
     select l.* from cloud_launches l join cloud_computers c on c.instance_id = l.instance_id and c.user_id = l.user_id
     where l.state = 'cancelled' and l.kind in ('chat', 'lane') and l.join_used_at is null and coalesce(l.error, '') <> ?
-      and c.deleted_at is null and c.machine_key is null and c.mac_delete_after_save_at is null
+      and c.deleted_at is null and c.machine_key is null and c.mac_delete_after_save_at is null and c.request_id = l.launch_id
     limit ?
   `).bind(CLOUD_LAUNCH_CANCELLED_COMPUTER_KEPT, UNJOINED_PER_TICK).all<LaunchRow>()).results ?? [];
   for (const row of leftByCancel) {
-    await deleteLaunchComputer(env, provider, row, now).catch((error: unknown) => {
+    await deleteLaunchComputer(env, provider, row, now, CANCEL_DELETE, { owe: true }).catch((error: unknown) => {
       reportCloudFailure("cloud.launch_cancel_delete_failed", { launchId: row.launch_id, code: error instanceof CloudProviderError ? error.code : "unknown" });
     });
   }
-  await deleteMacsAfterSave(env, provider, now).catch((error: unknown) => {
+  await deleteOwedComputers(env, provider, now).catch((error: unknown) => {
     reportCloudFailure("cloud.mac_delete_after_save_failed", { code: error instanceof Error ? error.name : "unknown" });
   });
   return ended;

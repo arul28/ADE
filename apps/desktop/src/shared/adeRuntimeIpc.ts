@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { resolveProjectAdeDir } from "./adeDirNames";
 
 export function isAdeRuntimeNamedPipePath(socketPath: string): boolean {
   const p = socketPath.trim();
@@ -28,6 +29,5 @@ export function resolveAdeRuntimeIpcPath(projectRoot: string): string {
     const id = createHash("sha256").update(root).digest("hex").slice(0, 24);
     return `\\\\.\\pipe\\ade-${id}`;
   }
-  const root = path.resolve(projectRoot);
-  return path.join(root, ".ade", "ade.sock");
+  return path.join(resolveProjectAdeDir(path.resolve(projectRoot)), "ade.sock");
 }

@@ -261,6 +261,15 @@ export const CLOUD_PATHS = {
   phoneCall: "/cloud/phone/call",
   /** `POST { provider }` (`CloudPhoneProviderChoice`): a tester picks the provider of their phones. 403 `phone_not_on_account` for anyone else. */
   phoneProvider: "/cloud/phone/provider",
+  /**
+   * `POST { phoneId, chatId }` (`CloudPhoneChatLink`): a chat's call drove this
+   * phone of the account, so `GET /cloud/phone?chat=` counts it for that chat
+   * (`CloudPhoneState.chatUse`). Sent once a pair; a repeat, a phone of another
+   * account or of an earlier period, or past `CLOUD_PHONE_CHATS_PER_PHONE`
+   * chats on one phone, changes nothing. Answers `{ ok: true, linked }`; 429 on
+   * a burst (the `phone_chat` bucket).
+   */
+  phoneChat: "/cloud/phone/chat",
   /** `GET`: ADE's own page that shows a phone streamed over WebRTC (WHEP), for a view link's `#` part. Not an account route. */
   phoneViewer: "/cloud/phone/viewer",
   /** NoMac's signed webhook (`phones.ts`): phone ready and ended, credit low. Not an account route. */
@@ -2102,6 +2111,17 @@ export type CloudWakeOutcome = { state: "awake" | "waking" | "launching" | "movi
 export const CLOUD_COMPUTER_MOVING_CODE = "computer_moving";
 export const CLOUD_COMPUTER_MOVING_SENTENCE = "This DAEX Cloud computer is moving to a new one, and a turn started now would be cut. Send again once the move is done.";
 
+/**
+ * A computer about to sleep (its own idle sleep, or the person's Sleep)
+ * refuses new work from its last save to the sleep (`cloudDeleteFreeze.ts`
+ * on the computer) with this code. The sender's DAEX treats it like
+ * `CLOUD_COMPUTER_MOVING_CODE`: a chat send goes to the account's queue with
+ * the same `clientSendId`, which wakes the computer for it; a new-lane launch
+ * wakes the computer through the account and starts again with the same
+ * launch id. An older sender shows the computer's sentence.
+ */
+export const CLOUD_COMPUTER_SLEEPING_CODE = "computer_sleeping";
+
 /* ---- The message queue for an existing cloud chat ---- */
 
 /** Characters of one queued message. */
@@ -3487,6 +3507,19 @@ export const CLOUD_LAUNCH_CANCEL_DELETE_COMPUTER = "deleteComputer=1";
 export const CLOUD_LAUNCH_CLEANUP_DELETE_REASON = "lane_launch_cancelled";
 /** The refusal's code (409): the computer was kept for the work someone did on it. */
 export const CLOUD_COMPUTER_KEPT_CODE = "computer_kept";
+/**
+ * What that refusal says for a failed launch's computer someone used (the
+ * sweeps keep it, `launchComputerInUse`): it isn't a cancel's keep.
+ */
+export const CLOUD_LAUNCH_FAILED_COMPUTER_KEPT = `This launch failed, but someone used its computer, so ${BRAND.NAME} kept it. ${CLOUD_LAUNCH_COMPUTER_KEPT} Retry starts it on a new computer beside it, or delete it in Settings › ${BRAND.CLOUD_NAME}.`;
+/**
+ * A cancel that closed the launch and should delete its computer, but the
+ * provider refused the delete (503, this code): the server keeps trying every
+ * minute and charges nothing for that computer from the cancel on. A cancel
+ * sent again tries the delete at once.
+ */
+export const CLOUD_COMPUTER_DELETE_OWED_CODE = "computer_delete_owed";
+export const CLOUD_LAUNCH_DELETE_OWED = `Cancelled, but ${BRAND.CLOUD_NAME} couldn't delete its computer yet. It tries again every minute and charges nothing for it from now on.`;
 export const CLOUD_LAUNCH_SIGN_IN_TIMED_OUT_KEPT = `The sign-in wasn't done in time, so the chat didn't start. ${CLOUD_LAUNCH_COMPUTER_KEPT} Start the chat again to get a new sign-in page.`;
 /**
  * The same ending in its earlier words: a computer on a released DAEX still
@@ -4046,12 +4079,20 @@ export const isCloudPhoneDevice = (value: unknown): value is CloudPhoneDevice =>
 export type CloudPhoneAccess = "on" | "soon" | "off";
 
 /**
- * What the account's credits run the phone for this period, one credit a
- * minute: `left` the minutes the credits left allow (extra credits not
- * counted; never below 0), `used` the minutes the period's phones used, and
- * `included` used plus left (older clients show "left of included").
+ * What the account's credits run the phone for this period, all whole numbers
+ * (the iPhone app decodes them as integers): `left` the minutes the credits
+ * left allow at the phone's rate (extra credits not counted; never below 0),
+ * `used` the minutes the period's phones used (`usedSeconds` down to the
+ * minute, at least 1 for any time), and `included` used plus left (older
+ * clients show "left of included").
  */
-export type CloudPhoneMinutes = { included: number; used: number; left: number };
+export type CloudPhoneMinutes = {
+  included: number;
+  used: number;
+  left: number;
+  /** The seconds `used` comes from, as the phones' charge counts them. Absent from an older server. */
+  usedSeconds?: number;
+};
 
 /** A cloud iPhone as ADE shows it: never a NoMac credential. */
 export type CloudPhoneSummary = {
@@ -4094,7 +4135,30 @@ export type CloudPhoneState = {
    * that `lacks` it, on a paid plan). Absent from an older server.
    */
   toolchains?: CloudPhoneToolchain[];
+  /**
+   * With `?chat=<chat id>`: what the phones that chat drove used this period
+   * (their minutes, as `recent` counts them), every one of them, from the
+   * account's own links (`CLOUD_PATHS.phoneChat`). Absent without `chat`, or
+   * from an older server.
+   */
+  chatUse?: CloudPhoneChatUse;
 };
+
+/**
+ * `CloudPhoneState.chatUse`: its phones' `seconds` as their charge counts them
+ * (a running one so far), `minutes` those as a person reads them (one decimal,
+ * down to the tenth).
+ */
+export type CloudPhoneChatUse = { minutes: number; seconds: number; phones: number };
+
+/** `POST /cloud/phone/chat`. */
+export type CloudPhoneChatLink = { phoneId: string; chatId: string };
+
+/** Chats one phone is linked to, at most: a phone is driven by a few chats, so this only stops a loop. */
+export const CLOUD_PHONE_CHATS_PER_PHONE = 50;
+
+/** A chat session's id as a link takes it: 1 to 128 letters, digits, `-`, `_`, `.` or `:`. */
+export const CLOUD_PHONE_CHAT_ID_PATTERN = /^[A-Za-z0-9_.:-]{1,128}$/;
 
 /** One cloud iPhone's builds, without who runs them. */
 export type CloudPhoneToolchain = {
@@ -4123,8 +4187,14 @@ export type CloudPhoneUse = {
   startedAt: number;
   /** When it ended (ms), or null while it runs. */
   endedAt: number | null;
-  /** The minutes it counted (whole minutes, up), so far for one that runs. */
+  /**
+   * The whole minutes it used: the seconds its charge counts (`seconds`) down
+   * to the minute, at least 1 for any time; so far for one that runs. An older
+   * server rounded up.
+   */
   minutes: number;
+  /** The seconds its charge counts, so far for one that runs. Absent from an older server. */
+  seconds?: number;
   device: string | null;
   /**
    * How it ended: `stopped` (a stop), `stop_at` (the credits ran out), a
@@ -4439,8 +4509,23 @@ export type CloudSponsoredAdRequest = {
    */
   phoneId?: string | null;
   chatId: string;
-  /** The finished reply the card goes under. Asking again for it answers the same card, with no new request to Gravity. */
+  /**
+   * The turn the card is for: the same id at its send and at its reply's end
+   * (the finished turn's, as older apps ask). Asking again for it answers the
+   * same card, with no new request to Gravity.
+   */
   turnId: string;
+  /**
+   * `send`: asked with the turn's message while the model works, only while
+   * the chat's card place is on screen in a window in front. Gravity is asked
+   * and the answer kept for the reply's end; the request starts a DAEX Free
+   * Models chat's meter over, but it counts no ad price proof, delivers no
+   * notice, and the client draws nothing of it. Absent: the ask at the
+   * reply's end (every rule again, the proof, then the kept answer, or a new
+   * request for a turn nobody asked for yet), as older apps ask.
+   */
+  phase?: "send";
+  /** The latest request and reply; at the send, the turn's newest message (after the previous reply, if any). */
   messages: CloudSponsoredMessage[];
   device: CloudSponsoredDevice;
   /** The format the client shows the card in (the state's `format`). Absent (an older client): `below_reply`. */
@@ -4655,16 +4740,35 @@ export type CloudAdsState = {
   /** This request's country has ads (US, Canada, the UK, Australia). False: show no second price and nothing about ads. */
   available: boolean;
   /**
-   * Ads are on for the account now: a yes that holds here and the notice
-   * seen. On Free a yes given before Pricing v3 counts as the notice seen
-   * (`adsOnOf`), for the price, its proofs and its ads alike; `noticeSeen`
-   * stays false until the person answers the notice.
+   * Ads are on for this request: its messages count for the price with ads.
+   * A yes that holds here and the notice seen; on Free a yes given before
+   * Pricing v3 counts as the notice seen (`adsOnOf`). Where ads start on
+   * (`startsOn`), also no answer yet, on every plan, unless the person said
+   * no: once a reply delivered the notice (`noticeDue` false), or before that
+   * for 24 hours from the account's first counted message. Past those 24
+   * hours with the notice still due, false: the price is the full one until
+   * the next finished reply delivers it. `noticeSeen` stays false until the
+   * person answers.
    */
   on: boolean;
-  /** This region starts with ads on (the US outside California): the notice tells, instead of asking. */
+  /**
+   * This request's region starts with ads on (the US outside California): the
+   * notice tells, instead of asking. With `noticeSeen` false the apps show the
+   * notice, and `on` is already true unless the person said no.
+   */
   startsOn: boolean;
   /** The account saw the ads notice (one answer on every device). No ad shows before it, except under `on`'s Free rule; the apps still show it once. */
   noticeSeen: boolean;
+  /**
+   * Where ads start on, the person never answered and no reply delivered the
+   * notice yet: the next finished reply's ad request (`POST /cloud/sponsored/ad`)
+   * delivers it. Its answer is `notice` (no ad, the reply's proof counted);
+   * the server marks it delivered, and from the next reply ads show as after
+   * a yes, with no answer saved. Ask that request while `on` or `noticeDue`,
+   * and show the notice on the reply whose answer is `notice`. Older servers
+   * leave it out.
+   */
+  noticeDue?: boolean;
   /** The ad price's discount, in percent (`ad_discount_pct`). */
   discountPct: number;
   /** How long a message or a finished reply keeps the ad price (`ad_window_minutes`). */

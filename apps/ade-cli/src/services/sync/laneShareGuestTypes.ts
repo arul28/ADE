@@ -149,6 +149,8 @@ export type LaneShareGuestHostDeps = LaneShareGuestSyncHostDeps & {
     laneShareGrants?: LaneShareGrantSource | null;
     laneShareRights?: LaneShareRightsStore | null;
     getLaneShareRepoKey?: () => string | null;
+    /** Whether a grant's repository key is this project's (its current address or one this computer proved). Without it, `getLaneShareRepoKey` only. */
+    isLaneShareRepoKey?: (key: string) => boolean;
     laneShareMoves?: LaneShareMoveService | null;
     onLaneShareEvent?: (event: LaneShareEvent) => void;
     platform?: NodeJS.Platform;

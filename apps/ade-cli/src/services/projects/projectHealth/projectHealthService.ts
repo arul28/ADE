@@ -37,6 +37,7 @@ import { filesMentioningPath, installCommandFor, lockfileKind, timeMachineBacksU
 import { pathKey } from "../../../../../desktop/src/main/services/shared/pathCompare";
 import { readMoveVolume } from "../projectMove/moveVolumes";
 import { BRAND } from "../../../../../desktop/src/shared/brand";
+import { resolveProjectAdeDir } from "../../../../../desktop/src/shared/adeDirNames";
 
 /**
  * Project health: everything ADE knows can go wrong with a project, checked in
@@ -465,7 +466,7 @@ function dependencyPlan(ctx: Context, logger: Pick<Logger, "warn">): DependencyP
         // unreadable link
       }
       const targetRoot = target ? path.dirname(target) : "";
-      if (primary && targetRoot && isWithinPath(primary.root, targetRoot, true) && !isWithinPath(path.join(primary.root, ".ade"), targetRoot, true)) {
+      if (primary && targetRoot && isWithinPath(primary.root, targetRoot, true) && !isWithinPath(resolveProjectAdeDir(primary.root), targetRoot, true)) {
         // A link to a folder that installs nothing has nothing to resolve,
         // and one into a folder the person ignored is left alone.
         if (hasPackageInstall(targetRoot, logger) && !ctx.ignoredFolders.has(pathKey(targetRoot))) mark(primary, targetRoot);

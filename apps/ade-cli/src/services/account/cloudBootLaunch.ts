@@ -77,6 +77,7 @@ import type { HeadlessApprovalResult } from "./cloudHeadlessApproval";
 import { deliverQueuedMessagesWithRetry, isFinalRefusal } from "./cloudLaunchMessages";
 import { SIGN_IN_STAGE, waitForProviderSignIn, type ProviderReady } from "./cloudLaunchSignInWait";
 import { BRAND } from "../../../../desktop/src/shared/brand";
+import { resolveProjectAdeDir } from "../../../../desktop/src/shared/adeDirNames";
 
 type Logger = {
   info: (event: string, meta?: Record<string, unknown>) => void;
@@ -658,7 +659,7 @@ export async function runCloudBootLaunch(deps: CloudBootLaunchDeps): Promise<voi
       : null;
     try {
       const attachments = await saveCloudFiles(
-        path.join(project.rootPath, ".ade", "attachments", `launch-${launchId}`),
+        path.join(resolveProjectAdeDir(project.rootPath), "attachments", `launch-${launchId}`),
         request.chat?.attachments ?? [],
         (file) => api.readLaunchFile(launchId, file.fileId),
         "launch",

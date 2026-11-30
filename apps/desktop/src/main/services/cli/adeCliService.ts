@@ -24,6 +24,7 @@ import {
   resolveWindowsCliLauncherSource,
 } from "./windowsCliLauncher";
 import { BRAND } from "../../../shared/brand";
+import { resolveDefaultAdeHome } from "../../../shared/adeDirNames";
 
 type CreateAdeCliServiceArgs = {
   isPackaged: boolean;
@@ -668,7 +669,7 @@ function resolvePackagedWindowsCliLauncher(
         path.join(resourcesPath, "app.asar", "node_modules"),
       ],
       brainDefaults: adeHome ? [["ADE_HOME", adeHome]] : [],
-      adeHome: adeHome || path.win32.join(env.USERPROFILE?.trim() || os.homedir(), ".ade"),
+      adeHome: adeHome || resolveDefaultAdeHome(null, env.USERPROFILE?.trim() || os.homedir()),
     }),
   });
   if (installed.reason && !windowsLauncherFallbackLogged) {

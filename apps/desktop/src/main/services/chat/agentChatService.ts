@@ -1,3 +1,4 @@
+import { DAEX_ENV_MIRROR_KEY, applyDaexEnvAliases, daexEnvCopies, withDaexEnvAliases } from "../../../shared/envAliases";
 import { createCodexPlanDecisions, readCodexPlanHandoffs, type CodexPlanHandoffRecord, type PlanPresence } from "./codexPlanHandoff";
 import { cutTextAtCodePoint, tailTextAtCodePoint } from "../../../shared/codePointText";
 import { StringDecoder } from "node:string_decoder";
@@ -1201,6 +1202,7 @@ import {
   isLocalProviderFamily,
   createDynamicAcpModelDescriptor,
   listAcpModelDescriptorsForProvider,
+  hasLiveAcpModelCatalog,
   listModelDescriptorsForProvider,
   museModelDescriptorFromCatalogRow,
   replaceDynamicMuseModelDescriptors,
@@ -1669,10 +1671,20 @@ import { devinDirectoryStatus } from "./devinCloudDirectory";
 import { syncCloudLaneMirror } from "../lanes/cloudLaneMirror";
 import { devinCloudAcpSessionId, devinCloudBareSessionId } from "./acpHost/acpDialects/devinCloud";
 import {
+  applyPersistedAcpModelCatalogs,
   buildLiveAcpModelDescriptors,
   recordAcpSessionModelCatalog,
+  refreshAcpModelCatalog,
   warmAcpModelCatalog,
 } from "./acpHost/acpModelDiscovery";
+
+/**
+ * The ceiling on waiting for an ACP agent's model list. The list request has
+ * its own limits (the handshake's minute, then `session/new`), so this only
+ * guards against a process that never answers; the call carrying the picker's
+ * read allows ten minutes.
+ */
+const ACP_REFRESH_LIST_WAIT_MS = 120_000;
 import {
   acquireDroidSdkConnection,
   isDroidSdkPooledAlive,
@@ -10671,6 +10683,7 @@ import {
   mapPermissionToCodex
 } from "./permissionMapping";
 import { BRAND } from "../../../shared/brand";
+import { resolveDefaultAdeHome, resolveLaneAdeDir } from "../../../shared/adeDirNames";
 
 /** The stale-run sweep's notes for a spawned chat that only went quiet: its card says done. */
 const SWEEP_STOP_SUMMARIES: ReadonlySet<string> = new Set([
@@ -11647,7 +11660,7 @@ function buildSpawnSelfReportGuidance(
   if (session.spawnKind === "peer") {
     return `Chat ${session.orchestrationParentSessionId.trim()} started you. Nobody waits for your result. If that chat needs it, report it with \`daex chat message\`. ${selfReportCommandGuidance}`;
   }
-  return "This chat has a parent chat but no spawn type. Report your result directly to `$ADE_PARENT_CHAT_SESSION_ID`.";
+  return "This chat has a parent chat but no spawn type. Report your result directly to `$DAEX_PARENT_CHAT_SESSION_ID`.";
 }
 
 function buildAdeSessionLineageGuidance(
@@ -11659,7 +11672,7 @@ function buildAdeSessionLineageGuidance(
   } = {},
 ): string | null {
   if (!session) return null;
-  const sessionEnvironmentReference = process.platform === "win32" ? "$env:ADE_CHAT_SESSION_ID" : "$ADE_CHAT_SESSION_ID";
+  const sessionEnvironmentReference = process.platform === "win32" ? "$env:DAEX_CHAT_SESSION_ID" : "$DAEX_CHAT_SESSION_ID";
   const sessionBinding = options.sessionIdFromEnvironment === true
     ? `This DAEX chat session's id is in \`${sessionEnvironmentReference}\`; pass it as \`--session\` to its status commands.`
     : `This DAEX chat session is \`${session.id}\`. Pass \`--session ${session.id}\` to its status commands.`;
@@ -13494,9 +13507,16 @@ export function createAgentChatService(args: {
    * a shared app-server's process env names no chat (`codexSharedProcessEnv`).
    * Forks send it too, or a forked thread would keep the source chat's.
    */
-  const codexThreadIdentityConfig = (managed: ManagedChatSession): { config: Record<string, unknown> } => ({
-    config: { shell_environment_policy: { set: codexThreadIdentityEnv(buildAgentRuntimeEnv(managed)) } },
-  });
+  const codexThreadIdentityConfig = (managed: ManagedChatSession): { config: Record<string, unknown> } => {
+    // The identity also as DAEX_*, with the mirror record of the whole env
+    // (the shared server's plus these), so a later inline ADE_* override
+    // still wins over the copy (envAliases.ts).
+    const env = withDaexEnvAliases({ ...buildAgentRuntimeEnv(managed) });
+    const set = daexEnvCopies(codexThreadIdentityEnv(env));
+    const mirror = env[DAEX_ENV_MIRROR_KEY];
+    if (mirror) set[DAEX_ENV_MIRROR_KEY] = mirror;
+    return { config: { shell_environment_policy: { set } } };
+  };
   const notifiedSettledTurns = new Set<string>();
   const cancelledQueueRecoveries = new Map<string, {
     sessionId: string;
@@ -14363,8 +14383,13 @@ export function createAgentChatService(args: {
 
   const buildAgentRuntimeEnv = (managed: ManagedChatSession): NodeJS.ProcessEnv => {
     const personalSession = isPersonalSession(managed.session);
+    // A `DAEX_X` in the base is folded into `ADE_X` first, as the PTY path
+    // does, so the chat's own `ADE_*` below (role, session id, lane) win over
+    // it; every spawn writes the `DAEX_*` copies back from the final values.
+    const baseEnv: NodeJS.ProcessEnv = { ...(getAdeCliAgentEnv?.(process.env) ?? process.env) };
+    applyDaexEnvAliases(baseEnv);
     const env: NodeJS.ProcessEnv = {
-      ...(getAdeCliAgentEnv?.(process.env) ?? process.env),
+      ...baseEnv,
       ADE_DEFAULT_ROLE: "agent",
       ADE_CHAT_SESSION_ID: managed.session.id,
       ...(personalSession
@@ -38438,7 +38463,7 @@ export function createAgentChatService(args: {
     return await new Promise<ClaudeBackgroundCliResult>((resolve, reject) => {
       const child = spawn(invocation.command, invocation.args, {
         cwd: managed.laneWorktreePath,
-        env,
+        env: withDaexEnvAliases({ ...env }),
         windowsHide: true,
         windowsVerbatimArguments: invocation.windowsVerbatimArguments,
         stdio: ["ignore", "pipe", "pipe"],
@@ -38514,7 +38539,7 @@ export function createAgentChatService(args: {
       ? [
           "",
           "## Project slash commands and skills",
-          "DAEX walks up from the lane worktree to discover `.claude/commands/*.md` plus `.claude/skills/<name>/SKILL.md`, `.agents/skills/<name>/SKILL.md`, `.ade/skills/<name>/SKILL.md`, user skill roots, and DAEX bundled skills. Claude Code already lists `<cwd>/.claude/`, `~/.claude/`, and DAEX's bundled `daex:*` plugin skills for you, so this section lists only the roots it cannot see.",
+          "DAEX walks up from the lane worktree to discover `.claude/commands/*.md` plus `.claude/skills/<name>/SKILL.md`, `.agents/skills/<name>/SKILL.md`, `.daex/skills/<name>/SKILL.md` (or `.ade/skills/...`), user skill roots, and DAEX bundled skills. Claude Code already lists `<cwd>/.claude/`, `~/.claude/`, and DAEX's bundled `daex:*` plugin skills for you, so this section lists only the roots it cannot see.",
           "**User-invoked (`/<name>`):** When the user sends a message that is exactly `/<name>` or `/<name> <args>`, DAEX may pre-expand the file's body and substitute `$ARGUMENTS` before it reaches you. You'll see the expanded instructions, not necessarily the literal `/<name>`.",
           "**Mid-sentence reference:** When the user mentions a command/skill mid-sentence, read the file at the path below and follow it.",
           "**Autonomous skill use:** If, while working on a task, you decide a discovered skill applies, read its SKILL.md file and follow it as if it had been invoked.",
@@ -48972,7 +48997,7 @@ export function createAgentChatService(args: {
         const invocation = resolveCliSpawnInvocation(codexExecutable, appServerArgs);
         const child = spawn(invocation.command, invocation.args, {
           cwd: processCwd,
-          env: processEnv,
+          env: withDaexEnvAliases({ ...processEnv }),
           stdio: ["pipe", "pipe", "pipe"],
           detached: process.platform !== "win32",
           windowsVerbatimArguments: invocation.windowsVerbatimArguments,
@@ -50381,7 +50406,7 @@ export function createAgentChatService(args: {
       ? [
         "",
         "## Project slash commands and skills",
-        "DAEX walks up from the lane worktree to discover `.claude/commands/*.md` plus `.claude/skills/<name>/SKILL.md`, `.agents/skills/<name>/SKILL.md`, `.ade/skills/<name>/SKILL.md`, user skill roots, and DAEX bundled skills. Claude Code already lists `<cwd>/.claude/`, `~/.claude/`, and DAEX's bundled `daex:*` plugin skills for you, so this section lists only the roots it cannot see — do not expect it to repeat your own listing.",
+        "DAEX walks up from the lane worktree to discover `.claude/commands/*.md` plus `.claude/skills/<name>/SKILL.md`, `.agents/skills/<name>/SKILL.md`, `.daex/skills/<name>/SKILL.md` (or `.ade/skills/...`), user skill roots, and DAEX bundled skills. Claude Code already lists `<cwd>/.claude/`, `~/.claude/`, and DAEX's bundled `daex:*` plugin skills for you, so this section lists only the roots it cannot see — do not expect it to repeat your own listing.",
         "**User-invoked (`/<name>`):** When the user sends a message that is exactly `/<name>` or `/<name> <args>`, DAEX pre-expands the file's body (commands take precedence over same-named skills) and substitutes `$ARGUMENTS` before it reaches you. You'll see the expanded instructions, not the literal `/<name>`.",
         "**Mid-sentence reference:** When the user mentions a command/skill mid-sentence (e.g. \"please /audit this\", \"can you do a /security-review\") the message is NOT auto-expanded. Read the file at the path below and follow it.",
         "**Autonomous skill use:** If, while working on a task, you decide a discovered skill applies (its description matches the situation), Read its SKILL.md file and follow it as if it had been invoked. Don't ask the user — just use the skill when warranted.",
@@ -50523,7 +50548,7 @@ export function createAgentChatService(args: {
     const claudeDescriptor = resolveSessionModelDescriptor(managed.session);
     const opts: ClaudeSDKOptions = {
       cwd: managed.laneWorktreePath,
-      env: claudeEnv,
+      env: withDaexEnvAliases({ ...claudeEnv }),
       pathToClaudeCodeExecutable: claudeExecutable.path,
       mcpServersDelivery: claudeMcpServersDeliveryForSource(claudeExecutable.source),
       // User-configured MCP servers (~/.claude.json, project .mcp.json) load via
@@ -60051,7 +60076,7 @@ export function createAgentChatService(args: {
     // there too — not just the default ~/.claude. Search all of them; otherwise
     // cross-machine forks and external imports can never find a transcript that
     // clearly exists on disk.
-    const providerHomesRoot = path.join(os.homedir(), ".ade", "provider-homes", "claude");
+    const providerHomesRoot = path.join(resolveDefaultAdeHome(null), "provider-homes", "claude");
     try {
       for (const entry of fs.readdirSync(providerHomesRoot, { withFileTypes: true })) {
         if (!entry.isDirectory()) continue;
@@ -64994,8 +65019,7 @@ export function createAgentChatService(args: {
 
   const cloudArtifactsDirFor = (managed: ManagedChatSession, agentId: string, runId: string): string =>
     path.join(
-      managed.laneWorktreePath,
-      ".ade",
+      resolveLaneAdeDir(managed.laneWorktreePath),
       "cache",
       CURSOR_CLOUD_ARTIFACT_DIR,
       agentId,
@@ -79100,6 +79124,16 @@ export function createAgentChatService(args: {
   const MODEL_CATALOG_REFRESH_TTL_MS = 30 * 60_000;
   const MODEL_CATALOG_LOCAL_REFRESH_TTL_MS = 30_000;
   let modelCatalogCache: AgentChatModelCatalog | null = null;
+  /**
+   * The latest completed model read per provider, across catalog builds that
+   * run side by side. A build that took long (a Refresh waiting on a
+   * provider's discovery) publishes these, not the reads it made when it
+   * started, so it cannot put back a list another build has since replaced.
+   */
+  const latestProviderModelReads = new Map<string, AgentChatModelInfo[]>();
+  /** One entry per read that lists different models: Cursor's differ by source. */
+  const providerModelReadKey = (provider: ModelProviderGroup, cursorSource?: AgentChatCursorModelSource): string =>
+    provider === "cursor" ? `cursor:${cursorSource ?? "all"}` : provider;
   // A newly applied model manifest can add, hide, or re-default models, so the
   // cached catalog is stale until the next rebuild — served once more while a
   // background refresh picks up the change, never rebuilt on the caller.
@@ -79306,9 +79340,37 @@ export function createAgentChatService(args: {
     return discoveredLocalModels;
   };
 
+  /** Qwen's own settings name its models: merge them into the registry and return their ids. */
+  const mergeQwenSettingsModels = async (): Promise<string[]> => {
+    const settings = await loadQwenUserSettings();
+    if (settings.models.length) {
+      mergeDynamicAcpModelDescriptors(
+        "qwen",
+        settings.models.map((model) => createDynamicAcpModelDescriptor("qwen", model.id, {
+          displayName: model.displayName,
+        })),
+      );
+    }
+    return settings.models.map((model) => model.id);
+  };
+
+  /** An ACP provider's rows as the registry holds them at this moment. Synchronous. */
+  const acpModelInfosNow = (provider: AcpChatProvider, qwenConfiguredIds: readonly string[] = []): AgentChatModelInfo[] => {
+    const descriptors = listAcpModelDescriptorsForProvider(
+      provider,
+      provider === "qwen" && qwenConfiguredIds.length ? { configuredModelIds: qwenConfiguredIds } : undefined,
+    );
+    return descriptors.map((descriptor, index) => acpModelInfoFromDescriptor(descriptor, provider, index));
+  };
+
+  const listAcpModelInfos = async (provider: AcpChatProvider): Promise<AgentChatModelInfo[]> =>
+    acpModelInfosNow(provider, provider === "qwen" ? await mergeQwenSettingsModels() : []);
+
   const loadAvailableModels = async (args: {
     provider: AgentChatProvider;
     activateRuntime?: boolean;
+    /** The person asked for this provider again (Refresh): check a cached "not signed in" too. */
+    recheckAuth?: boolean;
     cursorSource?: AgentChatCursorModelSource;
   }): Promise<AgentChatModelInfo[]> => {
     const provider = args.provider;
@@ -79524,35 +79586,63 @@ export function createAgentChatService(args: {
         if (!cli || (!cli.installed && !cli.pinnedDownloadPending)) return [];
         let health = getProviderRuntimeHealth(provider);
         let authReady = health ? health.state === "ready" : cli.authenticated;
-        if (!authReady && !health && args.activateRuntime && cli.installed) {
-          const probe = await probeAcpProviderAuth({ provider, cwd: projectRoot, logger });
-          health = getProviderRuntimeHealth(provider);
-          authReady = probe.state === "ready" || health?.state === "ready";
-        }
-        if (!authReady) return [];
-        // The provider's live list is the picker once it exists; refresh it in
-        // the background when missing or old (never blocks this read, and
-        // only from a copy already here).
-        warmAcpModelCatalog(provider, { logger });
-        if (provider === "qwen") {
-          const settings = await loadQwenUserSettings();
-          if (settings.models.length) {
-            mergeDynamicAcpModelDescriptors(
-              "qwen",
-              settings.models.map((model) => createDynamicAcpModelDescriptor("qwen", model.id, {
-                displayName: model.displayName,
-              })),
-            );
-          }
-          const descriptors = listAcpModelDescriptorsForProvider(provider, {
-            ...(settings.models.length
-              ? { configuredModelIds: settings.models.map((model) => model.id) }
-              : {}),
+        // No verdict yet: an active read checks once. A Refresh the person
+        // asked for always checks again: a cached "not ready" can be a check
+        // that failed for a moment or landed after the sign-in, and a cached
+        // "ready" can outlive credentials that have since expired.
+        if (args.activateRuntime && cli.installed && (args.recheckAuth || (!authReady && !health))) {
+          // A Refresh's re-check gets the agent's own limits (the handshake's
+          // minute): a slow start must not read as "not signed in". Its
+          // verdict, a failure included, is published as the provider's
+          // health, so the status says why the list did not come back.
+          const probe = await probeAcpProviderAuth({
+            provider,
+            cwd: projectRoot,
+            logger,
+            ...(args.recheckAuth ? { force: true } : {}),
+          }).catch((error: unknown) => {
+            logger.warn("agent_chat.acp_refresh_auth_check_failed", {
+              provider,
+              error: (error instanceof Error ? error.message : String(error)).slice(0, 300),
+            });
+            return null;
           });
-          return descriptors.map((descriptor, index) => acpModelInfoFromDescriptor(descriptor, provider, index));
+          health = getProviderRuntimeHealth(provider);
+          authReady = probe?.state === "ready" || health?.state === "ready";
         }
-        const descriptors = listAcpModelDescriptorsForProvider(provider);
-        return descriptors.map((descriptor, index) => acpModelInfoFromDescriptor(descriptor, provider, index));
+        if (!authReady) {
+          // A runtime failure (a timeout, a slow cold start, a crash) is not
+          // a sign-out: the provider's last own list stays, so its models
+          // stay pickable and a chat start reports the real failure. Only a
+          // sign-in failure, or no list yet, empties the page.
+          applyPersistedAcpModelCatalogs();
+          if (health?.state !== "runtime-failed" || !hasLiveAcpModelCatalog(provider)) return [];
+        } else if (args.activateRuntime) {
+          // An active read waits for the provider's own list when it is
+          // missing or old (a sign-in marks it old), so the answer carries
+          // it, not the list from before. Refresh asks again even when fresh.
+          const stateBeforeWait = health?.state ?? null;
+          await refreshAcpModelCatalog(provider, {
+            logger,
+            waitMs: ACP_REFRESH_LIST_WAIT_MS,
+            force: args.recheckAuth === true,
+          });
+          // The sign-in can change during that wait (a sign-out resets the
+          // verdict, a re-check records "not signed in"), and the registry
+          // still holds the earlier rows. Then the not-ready rule applies:
+          // no rows, except the last list after a runtime failure.
+          const stateAfterWait = getProviderRuntimeHealth(provider)?.state ?? null;
+          if (stateAfterWait !== stateBeforeWait && stateAfterWait !== "ready") {
+            applyPersistedAcpModelCatalogs();
+            if (stateAfterWait !== "runtime-failed" || !hasLiveAcpModelCatalog(provider)) return [];
+          }
+        } else {
+          // The provider's live list is the picker once it exists; refresh it in
+          // the background when missing or old (never blocks this read, and
+          // only from a copy already here).
+          warmAcpModelCatalog(provider, { logger });
+        }
+        return await listAcpModelInfos(provider);
       } catch {
         return [];
       }
@@ -79687,10 +79777,12 @@ export function createAgentChatService(args: {
   const getAvailableModels = async ({
     provider,
     activateRuntime,
+    recheckAuth,
     cursorSource,
   }: {
     provider?: AgentChatProvider;
     activateRuntime?: boolean;
+    recheckAuth?: boolean;
     cursorSource?: AgentChatCursorModelSource;
   } = {}): Promise<AgentChatModelInfo[]> => {
     const requestedProvider = provider?.trim() ? provider : undefined;
@@ -79699,14 +79791,14 @@ export function createAgentChatService(args: {
     // catalog, the `chat.getAvailableModels` action, and the `providerUsable`
     // preflight in one place instead of four.
     if (requestedProvider && providerIsDisabled(requestedProvider)) return [];
-    const requestKey = `${requestedProvider ?? "all"}:${activateRuntime === true ? "active" : "passive"}:${cursorSource ?? "all"}`;
+    const requestKey = `${requestedProvider ?? "all"}:${activateRuntime === true ? (recheckAuth === true ? "recheck" : "active") : "passive"}:${cursorSource ?? "all"}`;
     const existingRequest = availableModelsRequests.get(requestKey);
     if (existingRequest) {
       return existingRequest;
     }
 
     const request = requestedProvider
-      ? loadAvailableModels({ provider: requestedProvider, activateRuntime, cursorSource })
+      ? loadAvailableModels({ provider: requestedProvider, activateRuntime, recheckAuth, cursorSource })
       : Promise.all(
           aggregateModelProviders.map((catalogProvider) =>
             getAvailableModels({
@@ -79729,7 +79821,8 @@ export function createAgentChatService(args: {
   const modelCatalogRequestKey = (catalogArgs?: AgentChatModelCatalogArgs): string => {
     const mode = catalogArgs?.mode ?? "refresh-stale";
     const refreshProvider = catalogArgs?.refreshProvider;
-    return `${mode}:${refreshProvider ?? "all"}:${catalogArgs?.cursorSource ?? "all"}`;
+    const userRefresh = catalogArgs?.userRefresh === true && refreshProvider ? ":user" : "";
+    return `${mode}:${refreshProvider ?? "all"}:${catalogArgs?.cursorSource ?? "all"}${userRefresh}`;
   };
 
   const buildModelCatalog = async (catalogArgs?: AgentChatModelCatalogArgs): Promise<AgentChatModelCatalog> => {
@@ -79770,12 +79863,11 @@ export function createAgentChatService(args: {
       "devin",
       "antigravity",
     ] as ModelProviderGroup[]).filter((provider) => !providerIsDisabled(provider));
-    const modelsByProvider = await Promise.all(
+    const readModelsByProvider = await Promise.all(
       catalogProviders.map(async (provider) => {
-        try {
-          return {
-            provider,
-            models: await getAvailableModels({
+        const read = await (async () => {
+          try {
+            return await getAvailableModels({
               provider,
               activateRuntime:
                 (provider === "cursor" && shouldRefreshProvider("cursor"))
@@ -79783,14 +79875,24 @@ export function createAgentChatService(args: {
                 || (provider === "muse" && shouldRefreshProvider("muse"))
                 || (provider === "pi" && shouldRefreshPi)
                 || (isAcpChatProvider(provider) && shouldRefreshProvider(provider)),
+              // Only a person's Refresh for this provider checks a cached
+              // sign-in verdict again and skips the backoff; a `force` read
+              // the host or the picker schedules for a stale catalog does not.
+              ...(isAcpChatProvider(provider) && mode === "force" && refreshProvider === provider
+                && catalogArgs?.userRefresh === true
+                ? { recheckAuth: true }
+                : {}),
               ...(provider === "cursor" && catalogArgs?.cursorSource
                 ? { cursorSource: catalogArgs.cursorSource }
                 : {}),
-            }),
-          };
-        } catch {
-          return { provider, models: [] };
-        }
+            });
+          } catch {
+            return [];
+          }
+        })();
+        // Recorded as it lands, so the map holds the last read to complete.
+        latestProviderModelReads.set(providerModelReadKey(provider, catalogArgs?.cursorSource), read);
+        return { provider, models: read };
       }),
     );
 
@@ -79815,6 +79917,31 @@ export function createAgentChatService(args: {
 
     const descriptorInfo = new Map<string, { provider: ModelProviderGroup; info: AgentChatModelInfo }>();
     const descriptors: ModelDescriptor[] = [];
+    // Builds run side by side, and a Refresh waiting on a provider's discovery
+    // can finish after another build already read some provider again. So each
+    // provider publishes its last completed read across builds, and an ACP
+    // provider that listed models takes its rows again from the registry now:
+    // whichever build publishes last carries the newest lists, and no build
+    // has to be ranked against another.
+    const latestRead = (provider: ModelProviderGroup): AgentChatModelInfo[] =>
+      latestProviderModelReads.get(providerModelReadKey(provider, catalogArgs?.cursorSource)) ?? [];
+    // Qwen's settings are the one await left (they name its models), so they
+    // are read first. Everything after is taken with no await before the
+    // publish below: the latest completed read of every provider and each
+    // listed ACP provider's rows from the registry, so a read or a discovery
+    // that lands while this build waited is what this build publishes.
+    const qwenConfiguredIds = readModelsByProvider.some(({ provider }) => provider === "qwen" && latestRead(provider).length)
+      ? await mergeQwenSettingsModels().catch(() => [])
+      : [];
+    const modelsByProvider = readModelsByProvider.map(({ provider }) => {
+      const models = latestRead(provider);
+      if (!isAcpChatProvider(provider) || !models.length) return { provider, models };
+      try {
+        return { provider, models: acpModelInfosNow(provider, qwenConfiguredIds) };
+      } catch {
+        return { provider, models };
+      }
+    });
     for (const { provider, models } of modelsByProvider) {
       for (const info of models) {
         const descriptor =

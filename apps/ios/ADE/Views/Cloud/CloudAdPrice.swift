@@ -22,24 +22,31 @@ struct CloudPricingState: Decodable, Equatable {
     let available: Bool
     /// Ads are on now: a yes that holds here and the notice seen (on Free, a
     /// yes given before Pricing v3 counts as seen; `noticeSeen` stays false).
+    /// Where ads start on, also no answer yet: on before the notice is answered.
     let on: Bool
     /// This region starts with ads on: the notice tells, it does not ask.
     let startsOn: Bool
     /// The account saw the notice (one answer on every device).
     let noticeSeen: Bool
+    /// Where ads start on, with no answer and no reply that delivered the
+    /// notice yet: the next finished reply's ad request delivers it (no ad,
+    /// the reply's proof counted), and ads show from the reply after. Nil
+    /// from an older server.
+    let noticeDue: Bool?
     let discountPct: Int
     let windowMinutes: Int
 
-    init(available: Bool, on: Bool, startsOn: Bool, noticeSeen: Bool, discountPct: Int, windowMinutes: Int) {
+    init(available: Bool, on: Bool, startsOn: Bool, noticeSeen: Bool, noticeDue: Bool? = nil, discountPct: Int, windowMinutes: Int) {
       self.available = available
       self.on = on
       self.startsOn = startsOn
       self.noticeSeen = noticeSeen
+      self.noticeDue = noticeDue
       self.discountPct = discountPct
       self.windowMinutes = windowMinutes
     }
 
-    private enum CodingKeys: String, CodingKey { case available, on, startsOn, noticeSeen, discountPct, windowMinutes }
+    private enum CodingKeys: String, CodingKey { case available, on, startsOn, noticeSeen, noticeDue, discountPct, windowMinutes }
 
     init(from decoder: Decoder) throws {
       let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -47,8 +54,38 @@ struct CloudPricingState: Decodable, Equatable {
       on = c.lenient(Bool.self, forKey: .on) ?? false
       startsOn = c.lenient(Bool.self, forKey: .startsOn) ?? false
       noticeSeen = c.lenient(Bool.self, forKey: .noticeSeen) ?? false
+      noticeDue = c.lenient(Bool.self, forKey: .noticeDue)
       discountPct = max(0, c.lenient(Int.self, forKey: .discountPct) ?? 0)
       windowMinutes = max(0, c.lenient(Int.self, forKey: .windowMinutes) ?? 0)
+    }
+
+    /// Where ads start on and nobody answered, the server delivers the notice
+    /// with one reply's ad request (`noticeDue` present). An older server
+    /// leaves the field out.
+    var serverDeliversNotice: Bool { startsOn && !noticeSeen && noticeDue != nil }
+
+    /// A finished reply asks for its ad: after an answer, while ads are on;
+    /// where the server delivers the notice, while ads are on or the notice is
+    /// due (that request delivers it and keeps the price with ads). Ask-first
+    /// places and older servers ask nothing before the answer.
+    var replyAsks: Bool {
+      guard available else { return false }
+      return noticeSeen ? on : serverDeliversNotice && (on || noticeDue == true)
+    }
+
+    /// The words may say ads are on: after an answer, or where the server
+    /// delivers the notice, only while `on` (past the first day with the
+    /// notice still due it is false); an older server, where ads start on.
+    var saysOn: Bool { noticeSeen || noticeDue != nil ? on : startsOn }
+
+    /// The notice a reply shows before any ad: true for the starts-on notice,
+    /// false for the ask-first question, nil for none. Where the server
+    /// delivers it, only the reply whose request went out while it was due
+    /// (`deliveryTurn`), whatever that request's answer.
+    func replyNotice(turnKey: String, deliveryTurn: String?, answeredHere: Bool) -> Bool? {
+      guard !noticeSeen, !answeredHere else { return nil }
+      guard serverDeliversNotice else { return startsOn }
+      return deliveryTurn == turnKey ? true : nil
     }
   }
 
@@ -241,10 +278,15 @@ struct CloudAdPriceWords: Equatable {
     return "\(number(price.rateMilli))\(unit.short)\(withAds ? " with ads" : "")"
   }
 
-  /// Line 2: why it has the full price while ads are on, or nil.
+  /// Line 2: why its price is not the one the switch suggests: the full
+  /// price while ads are on, or the ad price while ads are off. Nil otherwise.
   func reasonLine(_ price: CloudPricingState.Price) -> String? {
     // Two equal rates (a paid plan's Small, an iPhone started before Pricing v3): one price, no reason.
-    guard ads.on, ads.available, !price.isAd, price.rateMilli != price.otherRateMilli else { return nil }
+    guard ads.available, price.rateMilli != price.otherRateMilli else { return nil }
+    // Ads off, yet the ad price: an ad window still open (another place or
+    // app, a Free Models chat, an older app's Small) really charges it.
+    guard ads.on else { return price.isAd ? Self.adTimeLine : nil }
+    guard !price.isAd else { return nil }
     switch price.reason {
     case "ads_off", "no_ads_here": return nil
     case "cli_session": return "Full price: a CLI session runs here"
@@ -261,6 +303,7 @@ struct CloudAdPriceWords: Equatable {
   /// The reason short enough for a row beside a compact price: "CLI session".
   func shortReason(_ price: CloudPricingState.Price) -> String? {
     guard reasonLine(price) != nil else { return nil }
+    if !ads.on { return "until ad time ends" }
     switch price.reason {
     case "cli_session": return "CLI session"
     case "automation": return "automation"
@@ -289,10 +332,16 @@ struct CloudAdPriceWords: Equatable {
     }
   }
 
-  /// The notice shows: ads exist here and the account hasn't answered it.
-  var noticeDue: Bool { ads.available && !ads.noticeSeen }
+  /// The notice's title and its first answer: "on" words only while the
+  /// words may say so (`Ads.saysOn`), else the offer and "Turn on ads".
+  var noticeTitle: String { offer(on: ads.saysOn) }
+  var noticeKeep: String { ads.saysOn ? Self.keepAds : Self.turnOnAds }
 
-  static let noticeFineLine = "One ad under a finished reply. Change this any time in Settings\u{00A0}›\u{00A0}\(Brand.cloudName)."
+  /// The notice and the question say, in plain words, that ads turn off any time (the desktop's line).
+  /// Why a computer has the ad price while the account's ads are off (the
+  /// desktop's line): it names no cause, as several open an ad window.
+  static let adTimeLine = "This computer keeps the price with ads until its current ad time ends."
+  static let noticeFineLine = "One ad under a finished reply. You can turn ads off any time in Settings\u{00A0}›\u{00A0}\(Brand.cloudName)."
   /// The data line (today's consent facts). The phone sends the hashed email
   /// only with App Tracking Transparency allowed (`CloudSponsoredTracking`).
   static let dataLine = "To pick an ad, \(Brand.name) sends Gravity, our ad partner, your last message and the reply (or the agent's search), your IP address, your device type and a hashed copy of your account email. Ads are for people 18 or older."
@@ -391,6 +440,13 @@ func cloudAdWindowPhrase(_ minutes: Int) -> String? {
   if let pricing = account?.pricing { return pricing.ads.available && pricing.ads.on }
   guard let sponsored = account?.sponsored else { return false }
   return sponsored.ads && sponsored.granted
+}
+
+/// The reply's ad is asked for: ads are on, or (Pricing v3, where ads start
+/// on) the notice is due, which that request delivers (`Ads.noticeDue`).
+@MainActor func cloudChatAdsAsk() -> Bool {
+  if let ads = AccountCloudStore.shared.account?.pricing?.ads { return ads.replyAsks }
+  return cloudChatAdsOn()
 }
 
 /// The ad place under a reply is live: ads may show, or the notice (or

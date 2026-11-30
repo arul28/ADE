@@ -298,8 +298,8 @@ beforeEach(() => {
 
 describe("checksGraphCacheKey", () => {
   it("separates head SHAs, because a push is a different pipeline", () => {
-    expect(checksGraphCacheKey("pr-1", "aaa")).not.toBe(checksGraphCacheKey("pr-1", "bbb"));
-    expect(checksGraphCacheKey("pr-1", null)).toBe(checksGraphCacheKey("pr-1", undefined));
+    expect(checksGraphCacheKey("local:/repo", "pr-1", "aaa")).not.toBe(checksGraphCacheKey("local:/repo", "pr-1", "bbb"));
+    expect(checksGraphCacheKey("local:/repo", "pr-1", null)).toBe(checksGraphCacheKey("local:/repo", "pr-1", undefined));
   });
 });
 

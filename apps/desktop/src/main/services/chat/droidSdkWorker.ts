@@ -35,6 +35,11 @@ import { summarizeDroidAskUser } from "./droidSdkAskUser";
 import { ensureDroidSpawnsAreWindowless } from "./droidSdkWindowsHide";
 import { materializeWorkerImages, withOmittedImageHints } from "./workerAttachmentImages";
 import { cliSignInTransport } from "./droidSdkCliTransport";
+import { withDaexEnvAliases } from "../../../shared/envAliases";
+
+// The SDK starts the agent from this process's env: it carries every ADE_X
+// also as DAEX_X (envAliases.ts).
+withDaexEnvAliases(process.env);
 
 // Must run before the SDK spawns `droid`; see droidSdkWindowsHide.ts.
 ensureDroidSpawnsAreWindowless();

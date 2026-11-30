@@ -57,6 +57,11 @@ Renderer (`apps/desktop/src/renderer/`):
 |---|---|
 | `components/lanes/LanesPage.tsx` | Page, selection, deep links, branch switch dialog. |
 | `components/lanes/useLanesPageMachines.ts`, `state/laneMachineRouting.ts`, `state/projectMachines.ts` | One lane list across machines; fail-closed routing (`resolveLaneTarget`). |
+| `state/crossMachineLanes.ts` | The cross-machine union: other machines' lanes, sessions and PRs; reachability, the "reconnecting" set. |
+| `state/crossMachineLaneMemory.ts` | Other machines' slices kept in memory per repository (a project switch back) and saved per account for the next launch; the "Reconnecting… · updated N min ago" line. |
+| `state/crossMachineSessionFeeds.ts` | Other machines' session and chat events, the narrow session reads they trigger, and feed health. |
+| `state/persistedLaneCache.ts` | Each tab's lane list saved for the next launch; another machine's list carries its account. None on the web client. |
+| `components/lanes/lanePinKeyedState.ts`, `laneAgents.ts`, `overview/useLaneOverviewData.ts`, `laneGitListCache.ts` | Per-copy caches (by pin key) for PR chips, the agent roster, lane detail and the Git pane's lists, so a remount paints at once. |
 | `components/lanes/sidebar/` | Sidebar list, rows, Computer filter, bulk menus. |
 | `components/lanes/overview/` (`LaneDashboard.tsx`, `LaneGitActionsPane.tsx`, `LaneDiffPane.tsx`) | Lane detail, git actions, diff. |
 | `components/lanes/RestingCloudLaneDetail.tsx` | An asleep DAEX Cloud lane. |
@@ -86,6 +91,8 @@ recently deleted, `LaneDeeplinkHelpers` minting `daex://lane/<id>`).
 - **Worktree paths stay absolute.**
 - **Every lane action carries the lane's pin.** Unroutable lanes fail closed; lane ids can repeat across machines, so selection uses machine id plus lane id.
 - **Open in is one inventory** (`buildLaneMenuGroups`); do not add a second editor picker.
+- **The Lanes page stays mounted while its project is parked, and must be inert then.** No call, timer, poll, subscription, key handler or portal while another project is in front. A new read goes through `useGatedReadEffect`, a new key handler through `usePageKeydown`, and a new menu or dialog reads `useProjectPageShown()`. See [Architecture › Kept project pages](../../ARCHITECTURE.md#kept-project-pages).
+- **A cache of another machine's data registers for account drops.** A new per-copy cache (keyed by pin key) calls `registerAccountOwnedCache` and keeps an answer only while `isReadStillOwned(copyKey, stamp)`; a mounted view clears with `useOnAccountOwnedDrop`. Otherwise one account's lanes show after a sign-in as another.
 
 ## Starting a lane
 
@@ -100,12 +107,21 @@ in one folder at a time.
 ### Branch names
 
 The pattern (Settings › Lanes › New lanes › Branch names) defaults to
-`ade/{slug}` (`DEFAULT_LANE_BRANCH_PATTERN`); the `ade/` prefix is kept for
-compatibility with existing branches and PRs. `{slug}` must come last; `{user}`
-is git `user.name`, slugged.
+`daex/{slug}` (`DEFAULT_LANE_BRANCH_PATTERN`). Only the default changed at the
+rename: a project with a saved pattern keeps it (`ade/{slug}` stays a preset,
+`LEGACY_LANE_BRANCH_PATTERN`), and existing branches are never renamed. Code
+that recognises an ADE branch accepts both `daex/` and `ade/`. A brain or host
+from before patterns sends no pattern and names branches `ade/`. Until the rename every save
+wrote the then-default `ade/{slug}`, so a stored `ade/{slug}` counts as the old
+default (follows `daex/`) unless the account also holds
+`lanes.newLaneBranchPatternChosen`, which a pick on a current version writes.
+A save of only the start or template stores no pattern. `{slug}` must
+come last; `{user}` is git `user.name`, slugged.
 
 Auto-create lanes start on a placeholder `<prefix><8 hex>` marked with git
-config `branch.<name>.adeautolane`, then the AI rename gives
+config `branch.<name>.adeautolane` (`daex/<8 hex>` and `ade/<8 hex>` count as
+placeholders without the marker; clients still send `ade/<8 hex>` for older
+brains, which rename by that exact name), then the AI rename gives
 `<prefix><title slug>` only while the branch is unpushed and has no PR.
 **Rename branch…** (`lane.renameBranch`) has the same limits.
 
@@ -144,6 +160,14 @@ processes live on the remote host.
 - The Lanes tab lists every machine's lanes. The Computer filter (`LaneFilterPanel.tsx`) has one entry per own computer, one **DAEX Cloud** entry, and **All**; offline own computers are hidden, asleep cloud computers are not.
 - A cloud lane whose computer was deleted uses machine id `ade-cloud-deleted`, so every action refuses it.
 - Mixed batch selections are split by owner.
+
+### Switching projects, and machines that drop
+
+- **A project switch keeps the page.** The Lanes page of a parked project stays mounted (see [Kept project pages](../../ARCHITECTURE.md#kept-project-pages)): same rows, scroll and selection on return. A return within 5 s (`PARKED_FRESH_MS`) reads nothing; a later return reads again behind the rows on screen.
+- **Lane detail paints from per-copy caches.** PR chips, the agent roster, the lane overview and the Git pane's lists keep the last value per pin key, so a remount shows them at once and the next read replaces them. A value of one copy is never shown for another.
+- **Other machines' and DAEX Cloud lanes survive a switch and a launch.** The union keeps each repository's slices in memory, and saves the lane lists (not PRs or sessions) per account for the next launch. A slice filled from a kept copy starts offline and is "not confirmed" until its machine's lanes are read again.
+- **Reconnecting is not offline.** A machine whose live link dropped and is being redialled (phase `held` or `redialing` in `shared/remoteConnectionPhase.ts`) keeps its rows for the 3-minute fast redial window. After 40 s the rows dim, and the first row says "Reconnecting… · updated N min ago"; actions on them wait until the machine is back. Offline means anything else: a first connect that never went live, a deliberate Disconnect, a machine past the window or waiting for the person. Offline own computers stay hidden, as above.
+- **Session changes on another machine arrive by event.** That machine's `terminal_session_changed` (created, deleted, meta-updated, which includes every session end) triggers a narrow read of the named sessions (`crossMachineSessionFeeds.ts`). While the feed is healthy, the 10 s tick reads only the running rows and the full session list once a minute; a reconnect or a missed event makes the feed unhealthy and the full list is read at once.
 
 ### An asleep DAEX Cloud lane
 

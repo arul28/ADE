@@ -7,6 +7,7 @@ import { IssueLaunchHost } from "./IssueLaunchHost";
 import { CommandPalette, type CommandPaletteIntent } from "./CommandPalette";
 import { QuickSlotsHost } from "../../quickSlots/QuickSlotsHost";
 import { machineIdForBinding } from "../../../shared/machineIdentity";
+import { setBounded } from "../../../shared/boundedMap";
 import { IntegrationBanners } from "./IntegrationBanners";
 import { isCssZoomedBrowserSurface } from "../../lib/webClientMode";
 import { TopBar } from "./TopBar";
@@ -18,9 +19,12 @@ import { useProjectTabShortcuts } from "./useProjectTabShortcuts";
 import { ProjectTransitionErrorAlert } from "./ProjectTransitionErrorAlert";
 import { TabBackground } from "../ui/TabBackground";
 import { selectActiveProjectRoot, useAppStore } from "../../state/appStore";
+import { accountScopedKey, onAccountScopeChange, useAccountScope } from "../../state/accountScopedStorage";
 import { useActiveRepositoryReader, useTabCopyPin } from "../../state/repositoryScope";
+import { useRemoteOpenFailureBanner } from "./useRemoteOpenFailureBanner";
 import { APP_BANNER_PRIORITY, AppBannerHost, useAppBanner } from "../ui/notice";
 import { ProjectMoveHost } from "../projectMove/ProjectMoveHost";
+import { ProjectNameDialogHost } from "../projects/ProjectNameDialog";
 import type {
   AiSettingsStatus,
   GitHubStatus,
@@ -241,6 +245,21 @@ const AI_STATUS_PLACEHOLDER_RETRY_MS = [2_000, 5_000, 15_000] as const;
 const GITHUB_STATUS_STARTUP_DELAY_MS = 12_000;
 const GITHUB_STATUS_DISMISSED_BANNER_DELAY_MS = 30_000;
 const GITHUB_STATUS_RECONNECT_DELAY_MS = 750;
+/** A scope shown again with a status it already had revalidates after this, off the switch's path. */
+const GITHUB_STATUS_REVALIDATE_DELAY_MS = 750;
+/** Tab scopes whose last GitHub status the shell keeps for a switch back. */
+const GITHUB_STATUS_KEPT_SCOPES = 16;
+
+/**
+ * What names the GitHub status on screen: its key, and whether it may be kept
+ * for a switch back (false while the account is not known: shown, never kept).
+ */
+type GithubStatusIdentity = { key: string; keep: boolean };
+
+/** The status kept for `identity`; none for one that is never kept. */
+function readKeptGithubStatus(kept: ReadonlyMap<string, GitHubStatus>, identity: GithubStatusIdentity | null): GitHubStatus | null {
+  return identity?.keep ? kept.get(identity.key) ?? null : null;
+}
 
 function projectRouteStorageKey(projectRoot: string): string {
   return `${PROJECT_ROUTE_STORAGE_PREFIX}${projectRoot}`;
@@ -345,7 +364,43 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   const [projectMissing, setProjectMissing] = useState(false);
   const lastRouteSaveProjectRootRef = useRef<string | null | undefined>(undefined);
   const githubStatusScope = `${projectBinding?.key ?? "bound"}:${currentProjectRoot ?? ""}`;
-  const githubStatusScopeRef = useRef<string | null>(null);
+  // The account signed in here, so a sign-out or another account renders the
+  // shell again with a new status identity.
+  const accountScopeNow = useAccountScope();
+  // One identity for the GitHub status on screen: the account, the tab's copy
+  // and folder, and the copy that reads GitHub for it. It names what is
+  // rendered, what is kept and what a read's answer may replace, so a status
+  // of one copy, reader or account is never shown for another. Null when no
+  // status is read here. One key part joined by newlines: the scope and the
+  // pin key contain ":", which `accountScopedKey` joins parts with.
+  const githubStatusIdentity = useMemo((): GithubStatusIdentity | null => {
+    if (!githubReaderPin || !currentProjectRoot || !shouldLoadShellGithubStatus(location.pathname, isRemoteProject)) return null;
+    const scope = `${githubStatusScope}
+${githubReaderPin.key}`;
+    const accountKey = accountScopedKey(scope);
+    // The account not known yet: the live status still shows, never kept.
+    return accountKey ? { key: accountKey, keep: true } : { key: scope, keep: false };
+  },
+    // accountScopeNow: `accountScopedKey` reads the account.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [accountScopeNow, currentProjectRoot, githubReaderPin?.key, githubStatusScope, isRemoteProject, location.pathname],
+  );
+  /** The identity whose status `githubStatus` holds. */
+  const githubStatusIdentityRef = useRef<GithubStatusIdentity | null>(null);
+  const githubStatusByScopeRef = useRef(new Map<string, GitHubStatus>());
+  const rememberGithubStatus = useCallback((identity: GithubStatusIdentity | null, status: GitHubStatus | null) => {
+    // The account is not known yet: nothing is kept.
+    if (!identity?.keep) return;
+    const kept = githubStatusByScopeRef.current;
+    if (!status) {
+      kept.delete(identity.key);
+      return;
+    }
+    setBounded(kept, identity.key, status, GITHUB_STATUS_KEPT_SCOPES);
+  }, []);
+  // A sign-out or another account: the last account's statuses are never read
+  // again (their keys name it); they leave memory too.
+  useEffect(() => onAccountScopeChange(() => githubStatusByScopeRef.current.clear()), []);
   const githubStatusRequestRef = useRef(0);
   const githubConnectionStateRef = useRef<string | null>(null);
   const githubReconnectContextRef = useRef({
@@ -735,6 +790,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         currentRoot === nextRoot &&
         state.showWelcome === expectedShowWelcome;
 
+      // A report for a tab the user has since left never arrives: the preload
+      // owns which tab is in front and drops it (`isSupersededProjectPush`).
       if (state.projectTransition) return;
 
       if (alreadyApplied) {
@@ -750,11 +807,19 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     const disposeProjectBindingChanged = window.ade.app.onProjectBindingChanged((binding) => {
       const state = useAppStore.getState();
       if (!binding && cachedViewOpening()) return;
+      // Pushes for a tab the user has since left never arrive: the preload
+      // owns which tab is in front (`isSupersededBindingPush`).
+      // The tab the store already shows in front (a warm tab's press, its
+      // failed open): only its fields.
+      if (binding && binding.key === state.projectBinding?.key) {
+        setProjectBinding(binding);
+        return;
+      }
       if (state.projectTransition) {
-        // A switch to a folder on this computer publishes its local binding
-        // before the project arrives. The store action that runs the switch
-        // sets the binding with the project; applied now, it would show the
-        // open project (perhaps one on another machine) as a local folder.
+        // A switch on its way owns the store: its own action sets the binding
+        // with the project. A switch to a folder on this computer publishes
+        // its local binding before the project arrives; applied now, it would
+        // show the open project (perhaps one on another machine) as that folder.
         if (binding?.kind === "local" && binding.rootPath !== state.project?.rootPath) return;
         setProjectBinding(binding);
         return;
@@ -929,27 +994,36 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   useEffect(() => {
     let cancelled = false;
     const readerPin = githubReaderPinRef.current;
-    if (!currentProjectRoot || !readerPin || !shouldLoadShellGithubStatus(location.pathname, isRemoteProject)) {
-      githubStatusScopeRef.current = null;
+    const identity = githubStatusIdentity;
+    if (!identity || !readerPin) {
+      githubStatusIdentityRef.current = null;
       setGithubStatus(null);
       return;
     }
-    if (githubStatusScopeRef.current !== githubStatusScope) {
-      githubStatusScopeRef.current = githubStatusScope;
-      setGithubStatus(null);
+    // The last status this identity had, shown at once on a switch back; the
+    // read below then revalidates it. One never read waits out the start-up
+    // delay as before.
+    const known = readKeptGithubStatus(githubStatusByScopeRef.current, identity);
+    if (githubStatusIdentityRef.current?.key !== identity.key) {
+      githubStatusIdentityRef.current = identity;
+      setGithubStatus(known);
     }
-    const delayMs = currentProjectRoot && hasDismissedGithubReminder(currentProjectRoot)
-      ? GITHUB_STATUS_DISMISSED_BANNER_DELAY_MS
-      : GITHUB_STATUS_STARTUP_DELAY_MS;
+    const delayMs = known
+      ? GITHUB_STATUS_REVALIDATE_DELAY_MS
+      : currentProjectRoot && hasDismissedGithubReminder(currentProjectRoot)
+        ? GITHUB_STATUS_DISMISSED_BANNER_DELAY_MS
+        : GITHUB_STATUS_STARTUP_DELAY_MS;
     const githubTimer = window.setTimeout(() => {
       const request = ++githubStatusRequestRef.current;
       void window.ade.github.getStatus({
         forceRefresh: false,
       }, readerPin).then((status) => {
-        if (cancelled || request !== githubStatusRequestRef.current) return;
+        if (cancelled || request !== githubStatusRequestRef.current || githubStatusIdentityRef.current?.key !== identity.key) return;
+        rememberGithubStatus(identity, status);
         setGithubStatus(status);
       }).catch(() => {
-        if (cancelled || request !== githubStatusRequestRef.current) return;
+        if (cancelled || request !== githubStatusRequestRef.current || githubStatusIdentityRef.current?.key !== identity.key) return;
+        rememberGithubStatus(identity, null);
         setGithubStatus(null);
       });
     }, delayMs);
@@ -957,13 +1031,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       cancelled = true;
       window.clearTimeout(githubTimer);
     };
-  }, [
-    currentProjectRoot,
-    githubStatusScope,
-    githubReaderPin?.key,
-    isRemoteProject,
-    location.pathname,
-  ]);
+    // A route change starts the delayed read over, as before (`location.pathname`).
+  }, [currentProjectRoot, githubStatusIdentity, location.pathname, rememberGithubStatus]);
 
   useEffect(() => {
     if (githubConnectionGeneration <= 0) return;
@@ -987,20 +1056,24 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     };
     const githubTimer = window.setTimeout(() => {
       const readerPin = githubReaderPinRef.current;
-      if (!isCurrentContext() || !readerPin) return;
+      const identity = githubStatusIdentityRef.current;
+      if (!isCurrentContext() || !readerPin || !identity) return;
       const request = ++githubStatusRequestRef.current;
       void window.ade.github.getStatus({ forceRefresh: true }, readerPin).then((status) => {
-        if (!isCurrentContext() || request !== githubStatusRequestRef.current) return;
+        if (!isCurrentContext() || request !== githubStatusRequestRef.current || githubStatusIdentityRef.current?.key !== identity.key) return;
+        rememberGithubStatus(identity, status);
         setGithubStatus(status);
       }).catch(() => {
-        if (isCurrentContext() && request === githubStatusRequestRef.current) setGithubStatus(null);
+        if (!isCurrentContext() || request !== githubStatusRequestRef.current || githubStatusIdentityRef.current?.key !== identity.key) return;
+        rememberGithubStatus(identity, null);
+        setGithubStatus(null);
       });
     }, GITHUB_STATUS_RECONNECT_DELAY_MS);
     return () => {
       cancelled = true;
       window.clearTimeout(githubTimer);
     };
-  }, [githubConnectionGeneration]);
+  }, [githubConnectionGeneration, rememberGithubStatus]);
 
   // Local events may arrive while this tab owns a remote project. Treat those
   // as refresh signals and read through the reader copy instead of accepting
@@ -1010,20 +1083,25 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     const readerPin = githubReaderPinRef.current;
     if (!readerPin) return;
     const off = window.ade.github?.onStatusChanged?.((status) => {
-      if (!currentProjectRoot || !shouldLoadShellGithubStatus(location.pathname, isRemoteProject)) return;
+      // The identity on screen; none (no status read here) means nothing to replace.
+      const identity = githubStatusIdentityRef.current;
+      if (!identity || !currentProjectRoot || !shouldLoadShellGithubStatus(location.pathname, isRemoteProject)) return;
       const request = ++githubStatusRequestRef.current;
       if (!isRemoteProject) {
+        rememberGithubStatus(identity, status);
         setGithubStatus(status);
         return;
       }
       void window.ade.github.getStatus(undefined, readerPin).then((boundStatus) => {
-        if (!cancelled && request === githubStatusRequestRef.current) setGithubStatus(boundStatus);
+        if (cancelled || request !== githubStatusRequestRef.current || githubStatusIdentityRef.current?.key !== identity.key) return;
+        rememberGithubStatus(identity, boundStatus);
+        setGithubStatus(boundStatus);
       }).catch((error: unknown) => {
         if (!cancelled && request === githubStatusRequestRef.current) captureError(error, { fingerprint: ["github", "bound-status-refresh"] });
       });
     }, readerPin);
     return () => { cancelled = true; off?.(); };
-  }, [currentProjectRoot, githubReaderPin?.key, isRemoteProject, location.pathname]);
+  }, [currentProjectRoot, githubReaderPin?.key, isRemoteProject, location.pathname, rememberGithubStatus]);
 
   const relocateMissingProject = useCallback(() => {
     void openRepo()
@@ -1067,6 +1145,10 @@ export function AppShell({ children }: { children: React.ReactNode }) {
     { placement: "docked", priority: APP_BANNER_PRIORITY.project },
   );
 
+  // The "Can't reach" banner of a warm tab whose open failed, and its retry
+  // when the link comes back (`useRemoteOpenFailureBanner`).
+  useRemoteOpenFailureBanner({ machineTabInFront: isMachineTabRoute });
+
   // Windows: an ADE started as administrator cannot be reached by its own
   // background service. A lasting state, so a docked banner says so.
   const [elevatedDesktop, setElevatedDesktop] = useState(false);
@@ -1095,6 +1177,15 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       : null,
     { placement: "docked", priority: APP_BANNER_PRIORITY.app },
   );
+
+  // The GitHub status of the scope on screen. In the render that switches tabs
+  // the effect above has not run yet: show the new scope's last status, never
+  // the scope the window just left.
+  const shownGithubStatus = githubStatusIdentity == null
+    ? null
+    : githubStatusIdentityRef.current?.key === githubStatusIdentity.key
+      ? githubStatus
+      : readKeptGithubStatus(githubStatusByScopeRef.current, githubStatusIdentity);
 
   const hasAnyAiProvider = useMemo(() => {
     return hasConfiguredAiProvider(aiStatus);
@@ -1234,6 +1325,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       */}
       <AppBannerHost />
       <ProjectMoveHost />
+      <ProjectNameDialogHost />
       <ProjectTransitionErrorAlert />
       <AccountSignedOutBanner navigate={navigate} />
       <AutoUpdateBanner />
@@ -1243,12 +1335,13 @@ export function AppShell({ children }: { children: React.ReactNode }) {
       <BrainRecoveryNotice />
       <BrainRestartNotice />
       <AppFallbackBanner />
+      {/* Not keyed by the tab: it keys its own App reads by folder and reader
+          copy, so a tab switch re-registers nothing that did not change. */}
       {!showWelcome && project?.rootPath ? (
         <IntegrationBanners
-          key={projectBinding?.key ?? currentProjectRoot}
           machineId={machineIdForBinding(projectBinding)}
           currentProjectRoot={currentProjectRoot}
-          githubStatus={githubStatusScopeRef.current === githubStatusScope ? githubStatus : null}
+          githubStatus={shownGithubStatus}
           hasAnyAiProvider={hasAnyAiProvider}
           freeModelsReady={freeModelsReady}
           aiStatusLoaded={aiStatusLoaded && aiStatus !== null && aiStatus.placeholder !== true}
@@ -1262,7 +1355,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
         projectRoot={project?.rootPath ?? null}
         projectBinding={projectBinding}
         lanes={lanes}
-        githubStatus={githubStatus}
+        githubStatus={shownGithubStatus}
         navigate={navigate}
       />
       {/* One ask a minute after the window opens; the card loads only when a survey is due. */}

@@ -9,6 +9,7 @@ import { accountRepoScopeKey } from "../../../desktop/src/shared/accountSettings
 import type { RelayEnv } from "./accountVault";
 import { UNREADABLE_REQUEST_MESSAGE, fail, json, readJson } from "./http";
 import { linearOrganizationOf } from "./integrations";
+import { connectionScopesOf } from "./repositoryAddresses";
 import { isMeteredStatus } from "./plans";
 import { logCloud, ownedComputer, reportCloudFailure, type CloudEnv, type ComputerRow } from "./store";
 
@@ -80,7 +81,9 @@ async function topicsInOwnWorkspace(env: RelayEnv, request: Request, computer: C
     : [];
   const own = new Set(known.map((row) => row.org_id));
   if (orgIds.some((id) => !own.has(id))) {
-    const org = await linearOrganizationOf(env, request.headers.get("authorization") ?? "", scope, now);
+    // The connection may be saved under an older address of the repository (`connectionScopesOf`); the workspace
+    // is remembered under the computer's own address.
+    const org = await linearOrganizationOf(env, request.headers.get("authorization") ?? "", await connectionScopesOf(env.DB, computer.user_id, computer.lane_project_origin ?? null), now);
     if (org === "unavailable") {
       const listening = (await env.DB.prepare("select topic from cloud_event_wakes where instance_id = ? and topic like 'linear-org:%'")
         .bind(computer.instance_id).all<{ topic: string }>()).results ?? [];

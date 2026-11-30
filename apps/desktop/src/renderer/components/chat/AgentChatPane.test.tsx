@@ -6237,7 +6237,11 @@ describe("mergeChatHistorySnapshot", () => {
     expect(merged[1]).toBe(firstTail);
   });
 
-  it("preserves already-paged older rows when only a later tail row overlaps", () => {
+  // The snapshot brings a row the view never had ahead of the first row both
+  // share, so the view's rows end at a gap: a later held row ("tail first")
+  // must not be drawn above the older recovered one, and the paged rows go
+  // (the next page reloads them) rather than pin the gap.
+  it("keeps time order when the snapshot recovers a row the view missed before the first overlap", () => {
     const older = envelope("2026-04-30T23:10:00.000Z", 1001, "already paged older");
     const firstTail = envelope("2026-04-30T23:14:47.751Z", 1002, "tail first");
     const secondTail = envelope("2026-04-30T23:19:57.083Z", 1003, "tail second");
@@ -6250,14 +6254,10 @@ describe("mergeChatHistorySnapshot", () => {
     );
 
     expect(merged.map((entry) => entry.event.type === "text" ? entry.event.text : "")).toEqual([
-      "already paged older",
-      "tail first",
       "recovered before overlap",
       "tail second",
     ]);
-    expect(merged[0]).toBe(older);
-    expect(merged[1]).toBe(firstTail);
-    expect(merged[3]).toBe(secondTail);
+    expect(merged[1]).toBe(secondTail);
   });
 
   // A stale cached view that then took live events: the stretch between the
@@ -6373,6 +6373,36 @@ describe("prependOlderChatHistoryPage", () => {
       "fragment-a",
       "fragment-b",
     ]);
+  });
+
+  it("never puts a page's rows at or after the oldest row on screen above it", () => {
+    // A cursor can name a position newer than the oldest row on screen: a
+    // refresh whose resident trim dropped the held head falls back to the
+    // snapshot's own start while the paged-back rows stay. The next page then
+    // re-reads rows from deep inside the list, past the seam the dedupe checks.
+    const rowAt = (sequence: number) => envelope(
+      new Date(Date.UTC(2026, 5, 10, 9, 0, sequence)).toISOString(),
+      sequence,
+      `row-${sequence}`,
+    );
+    const held = Array.from({ length: 200 }, (_, index) => rowAt(101 + index));
+    const pending: AgentChatEventEnvelope = {
+      sessionId: "session-1",
+      timestamp: rowAt(10).timestamp,
+      sequence: 10,
+      event: { type: "approval_request", itemId: "approval-1", kind: "command", description: "Run it?" },
+    };
+    const sequences = (events: AgentChatEventEnvelope[]) => events.map((entry) => entry.sequence);
+
+    const rereadFromDeep = Array.from({ length: 20 }, (_, index) => rowAt(270 + index));
+    expect(prependOlderChatHistoryPage(rereadFromDeep, held)).toBe(held);
+
+    // A page across the head keeps only what is older. An unresolved approval
+    // the trim kept ahead of the window does not count as the head.
+    const acrossHead = Array.from({ length: 10 }, (_, index) => rowAt(96 + index));
+    expect(sequences(prependOlderChatHistoryPage(acrossHead, [pending, ...held]))).toEqual(
+      [96, 97, 98, 99, 100, 10, ...sequences(held)],
+    );
   });
 });
 

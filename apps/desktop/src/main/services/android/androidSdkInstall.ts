@@ -52,6 +52,7 @@ import { BRAND } from "../../../shared/brand";
 const DOWNLOADS_DIR = ".ade-downloads";
 const STAGING_DIR = ".ade-staging";
 const LOCK_FILE = ".ade-install.lock";
+/** DAEX's record of accepted licenses, inside the SDK root it installed (a fixed name the SDK keeps; not the project data folder). */
 const CONSENT_FILE = path.join(".ade", "license-consents.json");
 /** A lock older than this whose process is gone is stale. */
 const LOCK_STALE_MS = 6 * 60 * 60_000;

@@ -37,7 +37,7 @@ function createDaexChat(options: CreateDaexChatOptions): Promise<DaexChatClient>
 
 `SUPPORTED_RUNTIME_RANGE` is the runtime range this SDK build supports. See [Version compatibility](/sdk/runtime#version-compatibility) for each SDK version's range.
 
-Runtime resolution runs in five steps: `binaryPath`, then an installed `@ade-dev/runtime-<target>` package, then the home cache, then `daex` (or, failing that, `ade`) on `PATH`, then a download. See [Bundling](/sdk/bundling).
+Runtime resolution runs in five steps: `binaryPath`, then an installed `@daex-dev/runtime-<target>` package, then the home cache, then `daex` (or, failing that, `ade`) on `PATH`, then a download. See [Bundling](/sdk/bundling).
 
 ## `DaexChatClient`
 

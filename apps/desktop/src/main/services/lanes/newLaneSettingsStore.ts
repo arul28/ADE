@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { ACCOUNT_SCOPE_ALL, accountRepoScopeKey } from "../../../shared/accountSettingsScope";
-import { DEFAULT_LANE_BRANCH_PATTERN, normalizeLaneBranchPattern } from "../../../shared/laneBranchName";
+import { DEFAULT_LANE_BRANCH_PATTERN, LEGACY_LANE_BRANCH_PATTERN, normalizeLaneBranchPattern } from "../../../shared/laneBranchName";
 import {
   DEFAULT_LANE_START,
   normalizeNewLaneDefaults,
@@ -14,6 +14,9 @@ import { canonicalGitOriginUrl } from "../github/githubSshAlias";
 import type { Logger } from "../logging/logger";
 import { readGitOriginUrlFromConfigOrGit } from "../projects/recentProjectSummary";
 import { pathKey } from "../shared/pathCompare";
+import { repositoryKeysOnThisComputer } from "../../../../../ade-cli/src/services/projects/accountProjectAliases";
+import { getSharedAccountAuthService } from "../../../../../ade-cli/src/services/account/sharedAccountAuthService";
+import { pathKeyAcrossDataFolderMove } from "../../../shared/adeDirNames";
 
 /** The slice of the brain's account settings store this module needs. */
 export type NewLaneAccountStore = {
@@ -81,6 +84,12 @@ const DEFAULTS_KEY = "lanes.newLaneDefaults";
 // writes the whole `DEFAULTS_KEY` object back in its old shape
 // (`{ start, templateId }`), which would drop the pattern for every machine.
 const BRANCH_PATTERN_KEY = "lanes.newLaneBranchPattern";
+// Set (true) when a person picks a pattern on a version that knows `daex/`.
+// Before that, every app wrote the then-default `ade/{slug}` with any save,
+// so a stored `ade/{slug}` without this marker is the old default, not a
+// choice, and reads as "no pattern" (the default). Filed beside the pattern,
+// so every machine on the account reads the same answer.
+const BRANCH_PATTERN_CHOSEN_KEY = "lanes.newLaneBranchPatternChosen";
 const TEMPLATES_KEY = "lanes.templates";
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -122,7 +131,7 @@ export function createNewLaneSettingsStore(args: {
   };
   logger?: Pick<Logger, "warn"> | null;
 }) {
-  const location = (): { scope: string; suffix: string; kind: NewLaneSettingsScope["kind"]; repo: string | null } => {
+  const location = (): { scope: string; readScopes: readonly string[]; suffix: string; kind: NewLaneSettingsScope["kind"]; repo: string | null } => {
     let origin: string | null = null;
     try {
       origin = args.readOriginUrl();
@@ -132,10 +141,16 @@ export function createNewLaneSettingsStore(args: {
       });
       origin = null;
     }
-    const repoScope = accountRepoScopeKey(origin);
-    if (repoScope) {
+    const own = accountRepoScopeKey(origin);
+    if (own) {
+      // The repository's keys (`repositoryKeys`): saved to its current
+      // address, read from every address this computer proved (a rename).
+      const status = getSharedAccountAuthService().getStatus();
+      const keys = repositoryKeysOnThisComputer(own, status.signedIn ? status.userId ?? null : null);
+      const repoScope = keys.write;
       return {
         scope: repoScope,
+        readScopes: keys.read,
         suffix: "",
         kind: args.accountBacked === false ? "this-computer" : "account-repo",
         repo: repoScope.slice("repo:".length),
@@ -143,14 +158,19 @@ export function createNewLaneSettingsStore(args: {
     }
     // Keyed on the path as the platform compares it, so `C:\Repo` and
     // `c:/repo` are the same project on Windows.
-    const hash = createHash("sha256").update(pathKey(args.projectRoot)).digest("hex").slice(0, 16);
-    return { scope: ACCOUNT_SCOPE_ALL, suffix: `.local.${hash}`, kind: "this-computer", repo: null };
+    const hash = createHash("sha256").update(pathKeyAcrossDataFolderMove(pathKey(args.projectRoot))).digest("hex").slice(0, 16);
+    return { scope: ACCOUNT_SCOPE_ALL, readScopes: [ACCOUNT_SCOPE_ALL], suffix: `.local.${hash}`, kind: "this-computer", repo: null };
   };
 
   const read = (key: string): unknown => {
     const where = location();
     try {
-      return args.store.get(where.scope, `${key}${where.suffix}`);
+      // The first address holding the setting wins: the current one first.
+      for (const scope of where.readScopes) {
+        const value = args.store.get(scope, `${key}${where.suffix}`);
+        if (value !== undefined) return value;
+      }
+      return undefined;
     } catch (error) {
       args.logger?.warn("lanes.new_lane_settings.read_failed", {
         key,
@@ -174,6 +194,22 @@ export function createNewLaneSettingsStore(args: {
     };
   };
 
+  /**
+   * The pattern a person saved, or null to follow the default. Its own key
+   * first, then the copy in the combined object (saved before the key
+   * existed). Exactly `ade/{slug}` without the marker is the old default.
+   * An older app that saves writes back the pattern it read, or `ade/{slug}`
+   * when it had none; once the marker exists, that `ade/{slug}` reads as a choice.
+   */
+  const savedBranchPattern = (): string | null => {
+    const own = read(BRANCH_PATTERN_KEY);
+    const combined = read(DEFAULTS_KEY);
+    const raw = typeof own === "string" ? own : isRecord(combined) && typeof combined.branchPattern === "string" ? combined.branchPattern : null;
+    if (raw === null) return null;
+    if (raw === LEGACY_LANE_BRANCH_PATTERN && read(BRANCH_PATTERN_CHOSEN_KEY) !== true) return null;
+    return normalizeLaneBranchPattern(raw);
+  };
+
   return {
     scope(): NewLaneSettingsScope {
       const where = location();
@@ -183,19 +219,27 @@ export function createNewLaneSettingsStore(args: {
     getDefaults(): NewLaneDefaults {
       const stored = read(DEFAULTS_KEY);
       const defaults = stored === undefined || stored === null ? legacyDefaults() : normalizeNewLaneDefaults(stored);
-      // Its own key first, then the copy in the combined object (saved
-      // before the key existed), then the default.
-      const pattern = read(BRANCH_PATTERN_KEY);
-      return typeof pattern === "string" ? { ...defaults, branchPattern: normalizeLaneBranchPattern(pattern) } : defaults;
+      return { ...defaults, branchPattern: savedBranchPattern() ?? DEFAULT_LANE_BRANCH_PATTERN };
     },
 
     setDefaults(next: NewLaneDefaults): NewLaneDefaults {
       const normalized = normalizeNewLaneDefaults(next);
-      // The combined object keeps its `branchPattern` too, for brains that
-      // read the pattern from there.
-      write(DEFAULTS_KEY, normalized);
-      write(BRANCH_PATTERN_KEY, normalized.branchPattern);
-      return normalized;
+      const saved = savedBranchPattern();
+      // Only a pattern that differs from the one in effect is a pick; a save
+      // of the start or template carries the pattern it was shown, and must
+      // not turn the default into a stored choice.
+      const picked = normalized.branchPattern !== (saved ?? DEFAULT_LANE_BRANCH_PATTERN);
+      const pattern = picked ? normalized.branchPattern : saved;
+      // The combined object keeps a chosen pattern too, for brains that read
+      // it from there; without one, an older brain uses its own default.
+      write(DEFAULTS_KEY, { start: normalized.start, templateId: normalized.templateId, ...(pattern ? { branchPattern: pattern } : {}) });
+      if (picked) {
+        // The pattern before the marker: if the marker write fails, a picked
+        // `ade/{slug}` reads as the default rather than an unpicked one as a choice.
+        write(BRANCH_PATTERN_KEY, normalized.branchPattern);
+        write(BRANCH_PATTERN_CHOSEN_KEY, true);
+      }
+      return { ...normalized, branchPattern: pattern ?? DEFAULT_LANE_BRANCH_PATTERN };
     },
 
     /** The account copy of this project's templates; the old per-computer list until one is saved. */
@@ -219,7 +263,10 @@ export function createNewLaneSettingsStore(args: {
       try {
         const legacy = args.legacy();
         if ((legacy.baseSource || legacy.defaultTemplateId?.trim()) && read(DEFAULTS_KEY) == null) {
-          write(DEFAULTS_KEY, legacyDefaults());
+          // Without the pattern: nobody chose one, so the project keeps
+          // following the default (it moved from `ade/` to `daex/`).
+          const { branchPattern: _unchosen, ...legacyChoices } = legacyDefaults();
+          write(DEFAULTS_KEY, legacyChoices);
           adopted.defaults = true;
         }
         if (legacy.templates?.length && read(TEMPLATES_KEY) == null) {

@@ -20,8 +20,8 @@ Windows signing secrets. The workflow
 checks out the exact SHA, verifies `ci-pass` for it, builds without publication,
 and uploads `ade-win-proof-v<VERSION>` containing:
 
-- `ADE-<VERSION>-win-x64.exe`
-- `ADE-<VERSION>-win-x64.exe.blockmap`
+- `DAEX-<VERSION>-win-x64.exe`
+- `DAEX-<VERSION>-win-x64.exe.blockmap`
 - `latest.yml`
 - `ade-win32-x64.exe`
 - `ade-win32-x64.native.tar.gz`
@@ -47,8 +47,8 @@ that expose names or account details.
 windows-proof-<40-character-sha>/
 |-- windows-proof-manifest.json
 |-- artifacts/
-|   |-- ADE-<VERSION>-win-x64.exe
-|   |-- ADE-<VERSION>-win-x64.exe.blockmap
+|   |-- DAEX-<VERSION>-win-x64.exe
+|   |-- DAEX-<VERSION>-win-x64.exe.blockmap
 |   |-- latest.yml
 |   |-- ade-win32-x64.exe
 |   |-- ade-win32-x64.native.tar.gz

@@ -1,4 +1,5 @@
 import type { LaneShareEvent } from "../../../../desktop/src/shared/types/laneShare";
+import { cloudFreezeRefusal } from "../power/cloudDeleteFreeze";
 import { REMOTE_PROJECT_ICON_UPLOAD_MAX_BYTES } from "../../../../desktop/src/shared/projectIcons";
 import { readRecentHostStall } from "../runtime/hostStallRecord";
 import {
@@ -253,6 +254,7 @@ import type { LaneShareGuestRole } from "./laneShareGuestPolicy";
 import { type LaneShareRightsStore } from "../../../../desktop/src/main/services/lanes/laneShareRightsStore";
 import type { LaneShareMoveService } from "./laneShareMoveService";
 import { createLaneShareGuestHost, type LaneShareGuestHandoff } from "./laneShareGuestHost";
+import { bindCommandAnswer, type CommandBudget } from "./syncCommandBudget";
 import type { LaneShareGrantSource } from "./laneShareGrantService";
 import {
   createRelayAuthorizationLifecycle,
@@ -1356,6 +1358,8 @@ type SyncHostServiceArgs = {
    * project (the brain switched projects) is refused as "not hosted here".
    */
   getLaneShareRepoKey?: () => string | null;
+  /** Whether a grant's repository key is this project's (its current address or one this computer proved, a rename). */
+  isLaneShareRepoKey?: (key: string) => boolean;
   /** Moves of a chat to or from the other person of a share (`laneShare.move` guest command). */
   laneShareMoves?: LaneShareMoveService | null;
   /**
@@ -7297,10 +7301,11 @@ export function createSyncHostService(args: SyncHostServiceArgs) {
     requestId: string | null,
     payload: SyncCommandPayload,
     signal: AbortSignal,
+    budget: CommandBudget | null,
   ): Promise<void> {
     // Before the command cache and lane presence: a guest has its own path.
     if (peer.laneShareGuest) {
-      await handleLaneShareGuestCommand(peer, peer.laneShareGuest, requestId, payload, signal);
+      await handleLaneShareGuestCommand(peer, peer.laneShareGuest, requestId, payload, signal, budget);
       return;
     }
     const commandId = toOptionalString(payload.commandId) ?? requestId ?? `cmd-${Date.now()}`;
@@ -7471,6 +7476,19 @@ export function createSyncHostService(args: SyncHostServiceArgs) {
       message: `Executing ${payload.action}.`,
     });
 
+    // One answer per command (`bindCommandAnswer`).
+    const answer = bindCommandAnswer(budget, {
+      commandId,
+      action: payload.action,
+      send: (result) => sendResult(acceptedRecord, result),
+      // A resend of this id runs the read again instead of replaying the timeout.
+      beforeTimeout: () => {
+        if (commandCacheKey && mobileCommandResultCache.get(commandCacheKey) === acceptedRecord) {
+          mobileCommandResultCache.delete(commandCacheKey);
+        }
+      },
+    });
+
     const execute = async (): Promise<void> => {
       try {
         const executor = shouldRouteToProject && args.remoteCommandExecutor
@@ -7542,6 +7560,10 @@ export function createSyncHostService(args: SyncHostServiceArgs) {
               }
             : undefined;
         let created: unknown;
+        // Noted before it runs: a DAEX Cloud computer's idle sleep looks for
+        // work once more after its freeze (`cloudKeepAwake.ts`), and a command
+        // that came before the freeze must be in what it reads.
+        args.onRemoteUse?.({ action: payload.action, args: payload.args });
         try {
           created = preparedAnalytics.captureDisabled
             ? { accepted: false, reason: "disabled" }
@@ -7556,7 +7578,6 @@ export function createSyncHostService(args: SyncHostServiceArgs) {
                 ...(isInteractiveControllerPeer(peer) ? { controller: true } : {}),
               });
           if (payload.action === "files.writeTextAtomic") args.onRemoteFileWrite?.();
-          args.onRemoteUse?.({ action: payload.action, args: payload.args });
         } finally {
           stopTrackingCommand();
           const durationMs = Math.max(0, Date.now() - executionStartedAtMs);
@@ -7595,13 +7616,13 @@ export function createSyncHostService(args: SyncHostServiceArgs) {
         // Create-in-place (possibly into another project) adds a lane/chat row the
         // hub must see; nudge the roster (coalesced, no-op without subscribers).
         if (ROSTER_DIRTYING_COMMAND_ACTIONS.has(payload.action)) markRosterDirty();
-        sendResult(acceptedRecord, {
+        answer({
           commandId,
           ok: true,
           result: decorateCommandResult(payload.action, created),
         });
       } catch (error) {
-        sendResult(acceptedRecord, commandErrorResult(commandId, error));
+        answer(commandErrorResult(commandId, error));
       }
     };
     // A command that runs for minutes (an update downloading and installing)
@@ -7619,6 +7640,21 @@ export function createSyncHostService(args: SyncHostServiceArgs) {
       return;
     }
     await execute();
+  }
+
+  /**
+   * A DAEX Cloud computer about to sleep (its ask went out) or be deleted
+   * (`cloudDeleteFreeze.ts`): a keystroke for a terminal is never typed after
+   * the save the computer rests with. The client gets a failed ACK with the
+   * sentence; one that sent no input id takes no ACK, so it is only logged.
+   * The relay link closes a moment later; the phone reconnects after the wake.
+   */
+  function terminalInputFrozen(peer: PeerState, envelope: ParsedSyncEnvelope): boolean {
+    const frozen = cloudFreezeRefusal();
+    if (!frozen) return false;
+    const answered = terminalStreams.refuseInput(peer, envelope, frozen.code ? "computer_sleeping" : "computer_deleting", frozen.message);
+    args.logger.info("sync_host.terminal_input_frozen", { answered });
+    return true;
   }
 
   function rejectProjectScopedEnvelope(
@@ -7816,6 +7852,7 @@ export function createSyncHostService(args: SyncHostServiceArgs) {
         );
         // Typed into a terminal: work that keeps a cloud computer awake, like a desktop's pty write.
         args.onRemoteUse?.("terminal_input");
+        if (terminalInputFrozen(peer, envelope)) return;
         await terminalStreams.handleInput(peer, envelope, terminalTargetFor(peer, envelope, projectScope));
       });
       peer.terminalInputQueue = work.catch((error) => {
@@ -7833,29 +7870,87 @@ export function createSyncHostService(args: SyncHostServiceArgs) {
     return true;
   }
 
+  /**
+   * A command's budget (ADE-123): its own (`budgetMs` on its registration) or
+   * the message timeout (60 s). Every other envelope keeps the single message
+   * timeout below, which closes the socket.
+   *
+   * - A write holds its peer's queue until it settles or its budget lapses,
+   *   whichever comes first, so a peer's writes run in order inside the budget
+   *   (a commit whose hooks take 20 s, then a push, pushes the new head). Past
+   *   the budget the write keeps running and is never failed
+   *   (`sync_host.command_still_running`); the queue goes on, and its real
+   *   outcome is sent when it lands, to this request and to every resend of its
+   *   command id (the command ledger).
+   * - A read holds its read slot (MAX_CONCURRENT_PEER_READS) until it settles
+   *   or is aborted at its budget with an error result for that request alone;
+   *   its record is dropped, so a resend runs it again.
+   *
+   * The socket is never closed for a command: a close fails every other request
+   * on the connection while the slow command goes on running, and the
+   * exactly-once guarantee is the command ledger's, which needs no close.
+   */
+  function handleCommandEnvelope(peer: PeerState, envelope: ParsedSyncEnvelope): Promise<void> {
+    const action = toOptionalString((envelope.payload as Partial<SyncCommandPayload> | null)?.action) ?? "unknown";
+    const read = isConcurrentReadEnvelope(envelope);
+    const budgetMs = commandBudgetMsFor(action);
+    const operationController = new AbortController();
+    peer.inFlightOperationControllers.add(operationController);
+    const budget: CommandBudget = { read, budgetMs, onExpired: null };
+    const startedAtMs = Date.now();
+    let lapsed = false;
+    let releaseAtBudget = (): void => {};
+    const budgetLapsed = new Promise<void>((resolve) => {
+      releaseAtBudget = resolve;
+    });
+    const budgetTimer = setTimeout(() => {
+      lapsed = true;
+      const fields = {
+        action,
+        durationMs: Math.max(budgetMs, Date.now() - startedAtMs),
+        peerKind: usageClientSurfaceFromPeer(peer.metadata?.deviceType, peer.metadata?.platform),
+      };
+      if (read) {
+        args.logger.warn("sync_host.command_timed_out", { ...fields, timedOut: true, stillRunning: false });
+        operationController.abort(new Error(`Timed out handling sync message command after ${budgetMs}ms.`));
+        budget.onExpired?.();
+      } else {
+        // A long write (a pull, a lane delete) is not a fault: it answers when it lands.
+        args.logger.info("sync_host.command_still_running", fields);
+      }
+      releaseAtBudget();
+    }, budgetMs);
+    budgetTimer.unref?.();
+    const work = handleMessage(peer, envelope, operationController.signal, budget).finally(() => {
+      clearTimeout(budgetTimer);
+      peer.inFlightOperationControllers.delete(operationController);
+    });
+    // Past its budget the queue has moved on and no longer reports this command's failure.
+    work.catch((error) => {
+      if (!lapsed) return;
+      args.logger.warn("sync_host.message_failed", {
+        error: error instanceof Error ? error.message : String(error),
+        peerDeviceId: peer.metadata?.deviceId ?? null,
+        messageType: envelope.type,
+        requestId: envelope.requestId ?? null,
+        offQueue: true,
+      });
+    });
+    return Promise.race([work, budgetLapsed]);
+  }
+
+  function commandBudgetMsFor(action: string): number {
+    return remoteCommandService.getBudgetMs(action) ?? messageTimeoutMs;
+  }
+
   function handleMessageWithTimeout(peer: PeerState, envelope: ParsedSyncEnvelope): Promise<void> {
+    if (envelope.type === "command") return handleCommandEnvelope(peer, envelope);
     const operationGeneration = peer.lifecycleGeneration;
     const operationController = new AbortController();
     peer.inFlightOperationControllers.add(operationController);
-    const operationStartedAtMs = Date.now();
     let timer: ReturnType<typeof setTimeout> | null = null;
     const timeout = new Promise<never>((_resolve, reject) => {
       timer = setTimeout(() => {
-        const durationMs = Math.max(messageTimeoutMs, Date.now() - operationStartedAtMs);
-        if (envelope.type === "command") {
-          const action = toOptionalString(
-            (envelope.payload as Partial<SyncCommandPayload> | null)?.action,
-          ) ?? "unknown";
-          args.logger.warn("sync_host.command_timed_out", {
-            action,
-            durationMs,
-            peerKind: usageClientSurfaceFromPeer(
-              peer.metadata?.deviceType,
-              peer.metadata?.platform,
-            ),
-            timedOut: true,
-          });
-        }
         operationController.abort(
           new Error(`Timed out handling sync message ${envelope.type} after ${messageTimeoutMs}ms.`),
         );
@@ -7888,6 +7983,8 @@ export function createSyncHostService(args: SyncHostServiceArgs) {
     peer: PeerState,
     envelope: ParsedSyncEnvelope,
     signal: AbortSignal,
+    /** A command's budget (`handleCommandEnvelope`); null for every other envelope. */
+    commandBudget: CommandBudget | null = null,
   ): Promise<void> {
     const lifecycleGeneration = peer.lifecycleGeneration;
     if (!isPeerLifecycleCurrent(peer, lifecycleGeneration)) return;
@@ -8865,6 +8962,7 @@ export function createSyncHostService(args: SyncHostServiceArgs) {
       if (terminalTarget) {
         if (envelope.type === "terminal_input") {
           args.onRemoteUse?.("terminal_input");
+          if (terminalInputFrozen(peer, envelope)) return;
           await terminalStreams.handleInput(peer, envelope, terminalTarget);
         } else {
           await terminalStreams.handleEnvelope(peer, envelope, terminalTarget, lifecycleGeneration, signal);
@@ -9055,6 +9153,7 @@ export function createSyncHostService(args: SyncHostServiceArgs) {
       }
       case "terminal_input": {
         args.onRemoteUse?.("terminal_input");
+        if (terminalInputFrozen(peer, envelope)) break;
         await terminalStreams.handleInput(peer, envelope, { kind: "hosted" });
         break;
       }
@@ -9684,7 +9783,7 @@ export function createSyncHostService(args: SyncHostServiceArgs) {
           ...(!toOptionalString((envelope.payload as SyncCommandPayload | null)?.projectId) && envelope.projectId
             ? { projectId: envelope.projectId }
             : {}),
-        }, signal);
+        }, signal, commandBudget);
         break;
       default:
         break;

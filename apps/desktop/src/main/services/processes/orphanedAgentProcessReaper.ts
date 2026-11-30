@@ -1,6 +1,7 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import type { Logger } from "../logging/logger";
+import { ADE_DIR_NAMES } from "../../../shared/adeDirNames";
 
 const execFileAsync = promisify(execFile);
 
@@ -12,7 +13,7 @@ export type OrphanedAdeAgentProcess = {
 };
 
 function isAdeSpawnedCodexExec(command: string): boolean {
-  return command.includes("/.ade/worktrees/")
+  return ADE_DIR_NAMES.some((name) => command.includes(`/${name}/worktrees/`))
     && (
       /node_modules\/\.bin\/codex\s+exec\b/.test(command)
       || /\/codex(?:\s+|\/codex\s+)exec\b/.test(command)

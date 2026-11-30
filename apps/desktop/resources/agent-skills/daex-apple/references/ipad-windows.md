@@ -4,13 +4,13 @@ On an iPad in windowed mode (iPadOS 26+, the default), `apple window` lays
 out the app in front and reads the frame back:
 
 ```bash
-"$ADE_CLI_PATH" apple window --text                 # where the window is
-"$ADE_CLI_PATH" apple window --size 600x800 --text  # resize
-"$ADE_CLI_PATH" apple window --move 0,0 --text      # top-left corner to 0,0
-"$ADE_CLI_PATH" apple window --left --text          # also --right, --top, --bottom
-"$ADE_CLI_PATH" apple window --split --text         # also --thirds, --quarters
-"$ADE_CLI_PATH" apple window --fill --text          # full screen
-"$ADE_CLI_PATH" apple window --slide-over --text
+"$DAEX_CLI_PATH" apple window --text                 # where the window is
+"$DAEX_CLI_PATH" apple window --size 600x800 --text  # resize
+"$DAEX_CLI_PATH" apple window --move 0,0 --text      # top-left corner to 0,0
+"$DAEX_CLI_PATH" apple window --left --text          # also --right, --top, --bottom
+"$DAEX_CLI_PATH" apple window --split --text         # also --thirds, --quarters
+"$DAEX_CLI_PATH" apple window --fill --text          # full screen
+"$DAEX_CLI_PATH" apple window --slide-over --text
 ```
 
 - `--size` drags the window's resize grabber, correcting until it is within

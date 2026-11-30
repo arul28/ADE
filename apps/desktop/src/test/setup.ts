@@ -83,7 +83,8 @@ afterAll(() => {
 // refused it as incompatible and every such test failed inside an agent. A
 // test that needs one of these sets it itself; the ones this file sets follow.
 for (const key of Object.keys(process.env)) {
-  if (key.startsWith("ADE_")) delete process.env[key];
+  // DAEX_* too: DAEX folds it into ADE_* (shared/envAliases.ts).
+  if (key.startsWith("ADE_") || key.startsWith("DAEX_")) delete process.env[key];
 }
 
 // Tests run on people's real computers. Code that defaults to this machine's

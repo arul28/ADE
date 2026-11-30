@@ -1901,10 +1901,21 @@ struct WorkSessionDestinationView: View {
       .onChange(of: syncService.cloudMovedChatContext(sessionId: sessionId, from: chatContext)?.machineKey, initial: true) { _, _ in
         Task { await followMovedCloudChat() }
       }
+      // Its computer deleted while this screen shows: the next read moves it
+      // to the saved copy (no restart).
+      .onChange(of: syncService.cloudDeletedChatContext(sessionId: sessionId, fleetKey: sessionCloudMachineKey, from: chatContext)?.machineKey) { _, _ in
+        Task { await followMovedCloudChat() }
+      }
       .onChange(of: chatDestinationVisible) { _, _ in
         Task { await followMovedCloudChat() }
       }
       .onChange(of: sending) { _, _ in
+        Task { await followMovedCloudChat() }
+      }
+      // The new computer's machine row can land after the saved chats that
+      // name it (its own list read): the move needs both, and this screen
+      // does not otherwise redraw for the account's machines.
+      .onReceive(AccountService.shared.$machines.map { $0.map(\.machineKey) }.removeDuplicates().dropFirst()) { _ in
         Task { await followMovedCloudChat() }
       }
       // The phone can learn that this chat rests on an ADE Cloud computer
@@ -2203,6 +2214,10 @@ struct WorkSessionDestinationView: View {
       }
       .onReceive(remoteRosterTitlePublisher) { title in
         followRemoteRosterTitle(title)
+      }
+      // One subscription while the chat has no row; it ends with the first row.
+      .task(id: RemoteRosterRowWait(sessionId: sessionId, machineKey: remoteRosterRowMachineKey, waiting: session == nil)) {
+        await adoptRemoteRosterRowWhenListed()
       }
       .onDisappear {
         chatDestinationVisible = false
@@ -3106,6 +3121,38 @@ struct WorkSessionDestinationView: View {
       }
       .removeDuplicates()
       .eraseToAnyPublisher()
+  }
+
+  /// The computer whose roster can name this chat's row: the route's, when
+  /// it is not the focused one. Nil for a chat on the focused computer.
+  private var remoteRosterRowMachineKey: String? {
+    let routedKey = (personalChat ? personalChatMachineKey : chatContext?.machineKey) ?? registeredRemoteMachineKey
+    guard let routedKey, routedKey != syncService.focusedMachineKey else { return nil }
+    return routedKey
+  }
+
+  /// A chat on another computer opened before any row named it (a link, a
+  /// notification, a computer still coming up) takes its row from that
+  /// computer's roster when it lists the chat, then opens its stream. Runs
+  /// only while the chat has no row, and reads that one computer's roster.
+  @MainActor
+  private func adoptRemoteRosterRowWhenListed() async {
+    guard session == nil, let routedKey = remoteRosterRowMachineKey,
+          let fleet = syncService.machineFleet else { return }
+    let sessionId = sessionId
+    for await machines in fleet.$machines.values {
+      guard session == nil else { return }
+      guard let machine = machines.first(where: { $0.machineKey == routedKey }) else { continue }
+      for project in machine.projects {
+        guard let chat = project.chats.first(where: { $0.id == sessionId }) else { continue }
+        let laneName = project.lanes.first { $0.id == chat.laneId }?.name ?? "Lane"
+        var row = chat.asTerminalSessionSummary(laneName: laneName)
+        row.laneId = workRemoteLaneId(machineKey: machine.machineKey, laneId: chat.laneId)
+        session = row
+        openThreadSubscriptionIfNeeded()
+        return
+      }
+    }
   }
 
   @MainActor
@@ -4437,4 +4484,12 @@ struct WorkChatGlassHeader<TrailingControls: View>: View {
     .accessibilityElement(children: .combine)
     .accessibilityAddTraits(.isHeader)
   }
+}
+
+/// What the roster wait of a chat with no row is keyed on: a new chat, a new
+/// computer, or a row that arrived restarts or ends it.
+private struct RemoteRosterRowWait: Equatable {
+  let sessionId: String
+  let machineKey: String?
+  let waiting: Bool
 }

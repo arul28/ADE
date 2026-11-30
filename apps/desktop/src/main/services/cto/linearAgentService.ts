@@ -21,6 +21,7 @@ import type { LinearAgentActivityContent, LinearAgentPlanStep, LinearAgentRelayC
 import { getErrorMessage, isRecord, toOptionalString as asString } from "../shared/utils";
 import { unwrapShell } from "../chat/sessionActivityDetector";
 import { BRAND } from "../../../shared/brand";
+import { ADE_DIR_NAME_PATTERN } from "../../../shared/adeDirNames";
 
 /**
  * Runs the ADE side of the Linear agent.
@@ -124,6 +125,11 @@ function lastParagraph(text: string): string {
   return parts.at(-1) ?? "";
 }
 
+/** An absolute (or home, or relative) path into a lane's checkout under either data folder name. */
+const LANE_WORKTREE_PATH = new RegExp(String.raw`(?<![^\s'"\x60])(?:[A-Za-z]:)?[^\s'"\x60]*?[\\/]${ADE_DIR_NAME_PATTERN}[\\/]worktrees[\\/][^\\/\s'"\x60]+(?:[\\/]|(?=[\s'"\x60]|$))`, "g");
+/** The `.daex/worktrees/` (or `.ade/worktrees/`) segment of a path. */
+const LANE_WORKTREE_SEGMENT = new RegExp(String.raw`${ADE_DIR_NAME_PATTERN}[\\/]worktrees[\\/]`);
+
 /**
  * Drops the lane worktree prefix from paths: every step runs inside it, so it
  * only hides the part that differs. Anchored to the start of a token: unanchored,
@@ -131,7 +137,7 @@ function lastParagraph(text: string): string {
  * took ~600 ms per step on the main process at 50 KB).
  */
 function shortenWorktreePaths(text: string): string {
-  return text.replace(/(?<![^\s'"`])(?:[A-Za-z]:)?[^\s'"`]*?[\\/]\.ade[\\/]worktrees[\\/][^\\/\s'"`]+(?:[\\/]|(?=[\s'"`]|$))/g, "");
+  return text.replace(LANE_WORKTREE_PATH, "");
 }
 
 /**
@@ -149,7 +155,7 @@ export function describeShellCommand(command: string, description = ""): string 
     if (!cd) break;
     // A cd into the lane is the agent's usual preamble; a cd into another checkout says which repository the command ran in.
     const target = cd[1]!.replace(/^["']|["']$/g, "");
-    if (/^(?:[\\/]|~|[A-Za-z]:|\.\.)/.test(target) && !/\.ade[\\/]worktrees[\\/]/.test(target)) break;
+    if (/^(?:[\\/]|~|[A-Za-z]:|\.\.)/.test(target) && !LANE_WORKTREE_SEGMENT.test(target)) break;
     text = text.slice(cd[0].length);
   }
   if (!text || /^cd(?:\s+(?:"[^"]*"|'[^']*'|\S+))?\s*$/.test(text)) {

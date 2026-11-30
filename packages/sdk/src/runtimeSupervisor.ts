@@ -145,7 +145,7 @@ export class RuntimeSupervisor {
     supervisor.handshaken = await supervisor.handshake(supervisor.bound);
     const capabilities = supervisor.capabilities();
     if (capabilities && Array.isArray(capabilities.actions) && capabilities.actions.length === 0) {
-      deps.logger("ade sdk: the runtime reports no personal chat actions; calls will fail");
+      deps.logger("daex sdk: the runtime reports no personal chat actions; calls will fail");
     }
     supervisor.stream = await supervisor.startEvents();
     supervisor.watch();
@@ -333,7 +333,7 @@ export class RuntimeSupervisor {
     const verdict = checkRuntimeCompatibility(result.runtimeInfo?.version ?? null);
     if (!verdict.supported) {
       const line =
-        `ade sdk: runtime ${verdict.version ?? "(unknown version)"} is outside the range this SDK supports ` +
+        `daex sdk: runtime ${verdict.version ?? "(unknown version)"} is outside the range this SDK supports ` +
         `(${SUPPORTED_RUNTIME_RANGE})` +
         (verdict.note ? ` — ${verdict.note}` : "");
       if (options.requireCompatibleRuntime) {
@@ -449,7 +449,7 @@ export class RuntimeSupervisor {
         this.stream = await this.startEvents();
         this.watch();
         await this.deps.onRebound();
-        logger(`ade sdk: runtime restarted (attempt ${attempt})`);
+        logger(`daex sdk: runtime restarted (attempt ${attempt})`);
         emitClient("restart", { attempt, ok: true, error: null, final: true });
         emitClient("transport", { state: "reconnected", error: null });
         return;
@@ -463,6 +463,6 @@ export class RuntimeSupervisor {
         });
       }
     }
-    logger(`ade sdk: gave up restarting the runtime after ${policy.maxAttempts} attempts`);
+    logger(`daex sdk: gave up restarting the runtime after ${policy.maxAttempts} attempts`);
   }
 }

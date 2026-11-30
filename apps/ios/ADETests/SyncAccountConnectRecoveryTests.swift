@@ -9,6 +9,58 @@ import XCTest
 /// they were already on.
 final class SyncAccountConnectRecoveryTests: XCTestCase {
 
+  // MARK: - One account pairing per computer
+
+  /// The project's auto-pairing and a launch's pairing of one new computer
+  /// raced: the relay lets one dial per computer through, so the second timed
+  /// out while the first won. One key runs once; a caller that arrives
+  /// meanwhile gets the same answer, and a later call runs again.
+  @MainActor
+  func testPairingsOfOneComputerShareOneRun() async {
+    @MainActor final class Probe {
+      var runs = 0
+      var release: CheckedContinuation<Void, Never>?
+      var secondCalled = false
+    }
+    let flight = KeyedSingleFlight<String>()
+    let probe = Probe()
+    let first = Task { @MainActor in
+      await flight.run("machine-a") {
+        probe.runs += 1
+        await withCheckedContinuation { probe.release = $0 }
+        return "fleet-key-\(probe.runs)"
+      }
+    }
+    while probe.release == nil { await Task.yield() }
+    let second = Task { @MainActor in
+      // `run` finds the run in flight before its first suspension.
+      probe.secondCalled = true
+      return await flight.run("machine-a") {
+        probe.runs += 1
+        return "fleet-key-\(probe.runs)"
+      }
+    }
+    while !probe.secondCalled { await Task.yield() }
+    // Another computer is not held up by the pairing in flight.
+    let other = await flight.run("machine-b") { "other-key" }
+    XCTAssertEqual(other.value, "other-key")
+    XCTAssertFalse(other.joined)
+    probe.release?.resume()
+    let a = await first.value
+    let b = await second.value
+    XCTAssertEqual(probe.runs, 1)
+    XCTAssertEqual(a.value, "fleet-key-1")
+    XCTAssertEqual(b.value, "fleet-key-1")
+    XCTAssertFalse(a.joined)
+    XCTAssertTrue(b.joined)
+    let later = await flight.run("machine-a") {
+      probe.runs += 1
+      return "fleet-key-\(probe.runs)"
+    }
+    XCTAssertEqual(later.value, "fleet-key-2")
+    XCTAssertFalse(later.joined)
+  }
+
   // MARK: - syncResolveAccountHelloPairedSecret
 
   /// The bug: a host that reuses an existing pairing OMITS `accountPairing`

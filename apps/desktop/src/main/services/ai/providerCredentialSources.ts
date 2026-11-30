@@ -136,7 +136,7 @@ const CLAUDE_KEYCHAIN_FALLBACK_ACCOUNT = "claude-code-user";
  * whichever item macOS finds first, and a stray item under another account
  * (one named "unknown" was seen) then signs a working login out.
  */
-function claudeKeychainAccountName(env: NodeJS.ProcessEnv = process.env): string {
+export function claudeKeychainAccountName(env: NodeJS.ProcessEnv = process.env): string {
   let name: string;
   try {
     name = env.USER || os.userInfo().username;

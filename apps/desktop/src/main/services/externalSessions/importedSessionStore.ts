@@ -2,6 +2,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { readJsonWithRecovery, writeJsonWithPrevious } from "../state/durableFile";
+import { resolveDefaultAdeHome } from "../../../shared/adeDirNames";
 
 /**
  * One import the user performed, kept independently of the ADE session it
@@ -119,7 +120,7 @@ export function importedSessionsPath(args: { homeDir?: string; env?: NodeJS.Proc
   const explicit = env?.ADE_HOME?.trim();
   const adeHome = explicit
     ? path.resolve(explicit)
-    : path.join(args.homeDir?.trim() || os.homedir(), ".ade");
+    : resolveDefaultAdeHome(null, args.homeDir?.trim() || os.homedir());
   return path.join(adeHome, "external-sessions", "imported.json");
 }
 

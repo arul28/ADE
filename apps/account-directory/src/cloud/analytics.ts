@@ -15,7 +15,8 @@ import { logCloud, type CloudEnv } from "./store";
  */
 
 export type CloudAction = "create" | "move" | "copy" | "tier_change" | "grow" | "delete" | "plan_change" | "refused";
-export type CloudActionOrigin = "person" | "agent" | "system";
+/** Who an action came from. `stripe_backstop`: a plan change the Stripe backstop applied for an event that never came. */
+export type CloudActionOrigin = "person" | "agent" | "system" | "stripe_backstop";
 /** The refusals worth counting, as the codes and reasons the routes answer with. */
 export type CloudRefusal =
   | "out_of_hours"

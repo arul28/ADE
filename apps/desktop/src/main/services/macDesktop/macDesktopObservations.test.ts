@@ -9,6 +9,7 @@ import {
   MAC_DESKTOP_OBSERVATION_CACHE_DIR,
   MAC_DESKTOP_OBSERVATION_RETENTION,
 } from "./macDesktopObservations";
+import { resolveProjectAdeDir } from "../../../shared/adeDirNames";
 // Windows needs Developer Mode or admin rights for a directory symlink, but
 // not for a junction. Node reads a junction as a symlink, as ADE sees one.
 const DIRECTORY_LINK_TYPE = process.platform === "win32" ? "junction" : "dir";
@@ -244,7 +245,7 @@ describe("macDesktopObservations frames", () => {
     const projectRoot = makeRoot();
     const store = createMacDesktopObservations({ projectRoot });
     const framePath = store.observationPath("lane/1", "1700000000-abc", "png");
-    expect(framePath.startsWith(path.join(projectRoot, MAC_DESKTOP_OBSERVATION_CACHE_DIR))).toBe(true);
+    expect(framePath.startsWith(path.join(resolveProjectAdeDir(projectRoot), MAC_DESKTOP_OBSERVATION_CACHE_DIR))).toBe(true);
     expect(fs.existsSync(path.dirname(framePath))).toBe(true);
   });
 

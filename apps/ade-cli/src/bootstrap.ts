@@ -1,3 +1,7 @@
+// First: folds DAEX_* env vars into the ADE_* names the code reads
+// (shared/envAliases.ts). A no-op when cli.ts already did it.
+import "../../desktop/src/shared/envAliasesInit";
+import { describeDaexEnvAliasConflicts, takeDaexEnvAliasConflicts } from "../../desktop/src/shared/envAliases";
 import "./lib/packagedRuntimeFlag";
 import type { PasswordService } from "./services/passwords/passwordService";
 import { resolveSelectedUpdateTrack } from "./services/runtime/updateTrackStore";
@@ -145,6 +149,8 @@ import { createCtoAccountCopyService, type CtoAccountCopyService } from "../../d
 import { reportCtoHomeMove, reportCtoMessageReaction } from "../../desktop/src/main/services/analytics/ctoHomeProductAnalytics";
 import { reportCtoWorkAutoClosed } from "../../desktop/src/main/services/analytics/ctoLearningProductAnalytics";
 import { accountRepoScopeKey } from "../../desktop/src/shared/accountSettingsScope";
+import type { RepositoryKeys } from "../../desktop/src/shared/repositoryAliases";
+import { accountProjectsOnThisComputer, repositoryKeysOnThisComputer } from "./services/projects/accountProjectAliases";
 import type { createLinearCredentialService } from "../../desktop/src/main/services/cto/linearCredentialService";
 import { createLinearOAuthService } from "../../desktop/src/main/services/cto/linearOAuthService";
 import type { createLinearIssueTracker } from "../../desktop/src/main/services/cto/linearIssueTracker";
@@ -336,10 +342,15 @@ import {
   brainLogPath,
   installedAdeHomes,
   isAdoptableAdeHome,
+  resolveMachineAdeDir,
   resolveMachineAdeLayout,
   resolveMachineEndpointNames,
   resolveReachableMachineDesktopBridgeSocketPath,
 } from "./services/projects/machineLayout";
+import { migrateProjectAdeDirAtOpen } from "./services/projects/adeDirMigrationGuards";
+import { repointMovedDataFolders } from "./services/projects/dataFolderRepoint";
+import { captureProblem } from "../../desktop/src/shared/sentry/capture";
+import { resolveDefaultAdeHome, resolveProjectAdeDir } from "../../desktop/src/shared/adeDirNames";
 import { redactSecrets, sha256Hex } from "../../desktop/src/main/services/shared/utils";
 import { cloudChatStoppedForRest, createCloudChatUploader } from "./services/cloudChats/cloudChatUploader";
 import { cloudDeleteFreezeRefusal } from "./services/power/cloudDeleteFreeze";
@@ -964,12 +975,12 @@ let adeCodeHomeLeftoversRemoved = false;
 function removeAdeCodeLeftovers(projectRoot: string, logger: Logger): void {
   if (process.env.VITEST) return;
   const targets = [
-    path.join(projectRoot, ".ade", "cache", "ade-code"),
-    path.join(projectRoot, ".ade", "cache", "ade-code-clipboard"),
+    path.join(resolveProjectAdeDir(projectRoot), "cache", "ade-code"),
+    path.join(resolveProjectAdeDir(projectRoot), "cache", "ade-code-clipboard"),
   ];
   if (!adeCodeHomeLeftoversRemoved) {
     adeCodeHomeLeftoversRemoved = true;
-    const homeAde = path.join(os.homedir(), ".ade");
+    const homeAde = resolveDefaultAdeHome(null);
     targets.push(path.join(homeAde, "ade-code-state.json"), path.join(homeAde, "ade-code-state.json.lock"));
   }
   for (const target of targets) {
@@ -1197,8 +1208,32 @@ export async function createAdeRuntime(args: {
     throw error;
   }
   enterBootPhase("base_ref");
+  // DAEX-WINDOW: `.ade` becomes `.daex` here, before anything below opens a
+  // file in it, unless a brain on another home has the project open. An
+  // embedded runtime is a guest and never moves the host's folders.
+  // The project's log file lives in the folder that may move, so lines are
+  // kept until the logger below opens; problems go to an error report now.
+  const migrationLines: Array<{ level: "info" | "warn" | "error"; event: string; data: Record<string, unknown> }> = [];
+  const migrationLogger = {
+    info: (event: string, data: Record<string, unknown>) => migrationLines.push({ level: "info", event, data }),
+    warn: (event: string, data: Record<string, unknown>) => migrationLines.push({ level: "warn", event, data }),
+    error: (event: string, data: Record<string, unknown>) => {
+      migrationLines.push({ level: "error", event, data });
+      captureProblem(event, { extra: { projectRoot, ...data }, tags: { component: "daex_dir_migration" } });
+    },
+  };
+  let dataFolderMigration: Awaited<ReturnType<typeof migrateProjectAdeDirAtOpen>> = null;
+  if (!embeddedRuntime) {
+    try {
+      dataFolderMigration = await migrateProjectAdeDirAtOpen({ projectRoot, ownHome: resolveMachineAdeDir(), logger: migrationLogger });
+    } catch (error) {
+      // A thrown error is a defect in the move itself, not a refused rename.
+      migrationLogger.error("daex_dir.migration_threw", { error: error instanceof Error ? error.message : String(error) });
+    }
+  }
   assertLocalProjectDataAvailable(projectRoot);
-  const hadAdeDb = fs.existsSync(path.join(projectRoot, ".ade", "ade.db"));
+  const projectAdeDir = resolveProjectAdeDir(projectRoot);
+  const hadAdeDb = fs.existsSync(path.join(projectAdeDir, "ade.db"));
   // On Windows each project's credential store is sealed with its own DPAPI
   // key, decrypted in a PowerShell child on first read. Linear's status checks
   // below read it synchronously, blocking the brain's event loop 440-690 ms
@@ -1208,7 +1243,7 @@ export async function createAdeRuntime(args: {
   const [baseRef] = await Promise.all([
     detectDefaultBaseRef(projectRoot),
     process.platform === "win32"
-      ? readExistingOsBoundKeyMaterialAsync(path.join(projectRoot, ".ade", "secrets")).catch(() => null)
+      ? readExistingOsBoundKeyMaterialAsync(path.join(projectAdeDir, "secrets")).catch(() => null)
       : null,
   ]);
   enterBootPhase("db_open");
@@ -1222,6 +1257,12 @@ export async function createAdeRuntime(args: {
   const servesMachineEndpoint = servesMachineRuntimeEndpoint(runtimeSocketPath, machineRuntimeEndpointNames);
   const sessionActivityReportingEnabled = !embeddedRuntime && Boolean(runtimeSocketPath);
   const logger = createFileLogger(path.join(paths.logsDir, "ade-cli.jsonl"));
+  const envAliasConflicts = describeDaexEnvAliasConflicts(takeDaexEnvAliasConflicts());
+  if (envAliasConflicts) logger.warn("env.daex_alias_conflict", { detail: envAliasConflicts });
+  if (dataFolderMigration && dataFolderMigration.action !== "fresh" && dataFolderMigration.action !== "current") {
+    logger.info("runtime.daex_dir_migration", { projectRoot, ...dataFolderMigration });
+  }
+  for (const entry of migrationLines) logger[entry.level](entry.event, { projectRoot, ...entry.data });
   if (!embeddedRuntime) removeAdeCodeLeftovers(projectRoot, logger);
   // On an ADE Cloud computer the guard follows the computer's own small,
   // growing disk and names it in its refusal (`cloudDiskGuard.ts`).
@@ -1261,6 +1302,22 @@ export async function createAdeRuntime(args: {
     // The app and the brain's project scope record it too, so a project used
     // only from the CLI is protected the same way as one opened in the app.
     recordLocalProjectDatabaseIdentity(projectRoot, logger);
+    // DAEX-WINDOW: stored paths under a moved data folder (lane worktrees,
+    // transcripts, a moved home's paths) now name `.daex`, and each agent's
+    // per-folder history follows the lanes (`dataFolderRepoint.ts`). Before
+    // any service reads a lane. A failure is logged and retried next open.
+    if (!embeddedRuntime) {
+      const openDb = db;
+      try {
+        repointMovedDataFolders({
+          db: { all: (sql, params) => openDb.all(sql, params), run: (sql, params) => openDb.runChanged(sql, params) },
+          projectRoot,
+          logger,
+        });
+      } catch (error) {
+        logger.warn("daex_dir.paths_repoint_failed", { projectRoot, error: error instanceof Error ? error.message : String(error) });
+      }
+    }
     enterBootPhase("services");
   } catch (error) {
     // The path corroborates a bare errno: SQLite failures often carry no
@@ -2340,6 +2397,7 @@ export async function createAdeRuntime(args: {
         getLocalActionCaller: getCtoLocalActionCaller,
         getAccess: () => ctoStateService.getCrossMachineAccess(),
         getLinkedRemoteChats: () => ctoMemoryService.listLinkedRemoteChats(),
+        accountProjects: () => accountProjectsOnThisComputer(accountAuthService.getStatus().userId ?? null),
       });
       return ctoCrossMachine;
     };
@@ -3615,8 +3673,11 @@ export async function createAdeRuntime(args: {
     }
     // The CTO's account copy: written here while this machine is the CTO's
     // home, and what a new home restores it from (ctoAccountCopyService.ts).
-    let ctoOriginCache: { at: number; scope: string | null } | null = null;
-    const ctoRepoScope = (): string | null => {
+    // The repository's keys (`repositoryKeys`): written to its current
+    // address, read from every address this computer proved, so a rename
+    // keeps the CTO's home and copy.
+    let ctoOriginCache: { at: number; keys: RepositoryKeys | null } | null = null;
+    const ctoRepoKeys = (): RepositoryKeys | null => {
       if (!ctoOriginCache || Date.now() - ctoOriginCache.at > 60_000) {
         let origin: string | null = null;
         try {
@@ -3624,15 +3685,18 @@ export async function createAdeRuntime(args: {
         } catch {
           origin = null;
         }
-        ctoOriginCache = { at: Date.now(), scope: accountRepoScopeKey(origin) };
+        const own = accountRepoScopeKey(origin);
+        ctoOriginCache = { at: Date.now(), keys: own ? repositoryKeysOnThisComputer(own, accountAuthService.getStatus().userId ?? null) : null };
       }
-      return ctoOriginCache.scope;
+      return ctoOriginCache.keys;
     };
+    const ctoRepoScope = (): string | null => ctoRepoKeys()?.write ?? null;
     const chatServiceForCtoCopy = agentChatService;
     const ctoAccountCopy: CtoAccountCopyService | null = chatServiceForCtoCopy && accountVaultStore
       ? createCtoAccountCopyService({
           adeDir: paths.adeDir,
           repoScope: ctoRepoScope,
+          readScopes: () => ctoRepoKeys()?.read ?? [],
           vault: accountVaultStore,
           settings: accountSettingsStore
             ? {

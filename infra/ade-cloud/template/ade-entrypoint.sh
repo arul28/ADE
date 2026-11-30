@@ -130,8 +130,20 @@ fi
 # `daex` beside the persistent-disk `ade`: the `--foreground` update above runs
 # in the old process, which only replaces `ade`. Anything already named `daex`
 # there (our link or someone else's file) is left alone.
+# Kept only when `ade` answers under that name: a release from before the
+# DAEX names reads the link as a command (DAEX-OLD-RELEASES).
 if [ -x "$home_ade" ] && [ ! -e "$ADE_HOME/bin/daex" ] && [ ! -L "$ADE_HOME/bin/daex" ]; then
-  ln -s ade "$ADE_HOME/bin/daex" 2>/dev/null || true
+  if ln -s ade "$ADE_HOME/bin/daex" 2>/dev/null; then
+    case "$(ADE_RUNTIME_ROOT="$home_runtime" "$ADE_HOME/bin/daex" --version 2>/dev/null | head -n 1)" in
+      "ade "[0-9]* | "daex "[0-9]*) ;;
+      *)
+        # Logged with the version: from 1.2.138 on this is a regression. A
+        # boot never fails over it (`ade` still runs the brain).
+        rm -f "$ADE_HOME/bin/daex"
+        echo "$(date -u +%FT%TZ) $(ADE_RUNTIME_ROOT="$home_runtime" "$home_ade" --version 2>/dev/null | head -n 1) does not answer to daex; kept ade only" >> "$log"
+        ;;
+    esac
+  fi
 fi
 
 base_path=$PATH

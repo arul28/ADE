@@ -231,7 +231,22 @@ runtime is bound.
 - `withEntryForTarget` is the one funnel. On a connection error it reconnects
   (re-reading the target's routes) and replays only `isReplaySafeAdeAction`
   actions (`shared/adeActionAccess.ts`) and retry-safe sync reads; writes report
-  an unknown outcome. A method timeout never reconnects or replays.
+  an unknown outcome. A method timeout alone never reconnects or replays: a
+  busy machine is not a lost link. A stream read that times out asks the
+  liveness check first, and only a link found silent is dropped and redialled.
+- **Liveness** (`remoteLinkLiveness.ts`). `checkLinkAlive` sends up to two
+  pings (8 s, then 6 s) and counts anything received while they wait as proof
+  of life; only two misses with nothing received declare the link down
+  (`RemoteLinkSilentError`, read as a closed connection). Three askers share it
+  through `SharedLinkChecks`, one check per link at a time: the 30 s
+  maintenance, a stream read that timed out, and a call that has waited 8 s
+  with nothing received (`RuntimeRpcClient.onQuietWhileWaiting`,
+  `REMOTE_PENDING_SILENCE_CHECK_MS`). The ping goes through `pingOpenLink`,
+  which uses the open client only and never dials.
+- **Conditional results** (`conditionalActionCache.ts`) survive a redial. The
+  scope is the paired host's device id and the target's account owner, so a
+  target id re-paired to another machine or account never matches an older
+  copy; `forgetTarget` runs when the target is removed or its account changes.
 - Implicit reconnects back off 30 s → 5 min with no permanent latch; Connect
   bypasses the backoff. Intent persists as `target.autoConnect`.
 - `callMachineForTarget` is the machine-scoped entry (project picker, clone),

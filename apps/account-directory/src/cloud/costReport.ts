@@ -544,7 +544,7 @@ export async function runDailyCostReport(env: CloudEnv, day: string): Promise<vo
   }
   // Abuse signals (`abuseSignals.ts`): best effort, a failed read never costs the report its email.
   const abuse = async (kind: string, read: () => Promise<string[]>): Promise<string[]> => read().catch((error: unknown) => {
-    reportCloudFailure("cloud.abuse_signal_read_failed", { kind, message: error instanceof Error ? error.message : "unknown" });
+    reportCloudFailure("cloud.abuse_signal_read_failed", { signal: kind, message: error instanceof Error ? error.message : "unknown" });
     return [];
   });
   alarms.push(...await abuse("cpu", () => sustainedCpuAlarms(env, day)), ...await abuse("signups", () => signupBurstAlarms(env, day)));

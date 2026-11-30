@@ -3,7 +3,10 @@
 import { describe, expect, it } from "vitest";
 import { ADE_CLOUD_MACHINE_ID } from "../../shared/adeCloudMachine";
 import { LANES_MACHINE_FILTER_ALL } from "./laneMachineFilterIds";
+import type { AccountProjectView } from "../../shared/accountProject";
+import type { CloudLaneWithoutComputer } from "../../shared/cloudLaneLaunch";
 import {
+  buildAllMachineLanes,
   buildLaneMachineFilterEntries,
   effectiveLaneMachineFilter,
   laneFilterEntryId,
@@ -61,5 +64,43 @@ describe("the Lanes Computer filter's entries", () => {
     // The old "Without a computer" entry's stored value reads as All.
     expect(effectiveLaneMachineFilter("__no_computer__", listed)).toBe(LANES_MACHINE_FILTER_ALL);
     expect(effectiveLaneMachineFilter("studio", [])).toBe(LANES_MACHINE_FILTER_ALL);
+  });
+});
+
+/**
+ * A kept DAEX Cloud lane carries the repository address it had (`projectOrigin`).
+ * After a rename (arul28/ADE became arul28/DAEX) it still belongs to the
+ * renamed checkout's project, through the account's list; a fork's never does.
+ */
+describe("kept DAEX Cloud lanes across a repository rename", () => {
+  const kept = (laneId: string, projectOrigin: string) => ({
+    laneId, laneName: laneId, projectOrigin, branchRef: "main", reason: "freed", type: "default", cpu: 4, memoryGb: 8,
+  }) as unknown as CloudLaneWithoutComputer;
+  const renamed: AccountProjectView = {
+    id: "ap_1", host: "github.com", repoId: 42, repoKey: "repo:github.com/acme/renamed", owner: "acme", name: "renamed",
+    defaultBranch: null, addedAt: 0, removedAt: null, mergedInto: null,
+    aliases: ["repo:github.com/acme/project", "repo:github.com/acme/renamed"], copies: [],
+  };
+
+  it.each([
+    { label: "with the account's list, the lane kept under the old address shows", projects: [renamed], shown: ["before-rename", "after-rename"] },
+    { label: "without a list, only the exact address", projects: null, shown: ["after-rename"] },
+  ])("$label", ({ projects, shown }) => {
+    const all = buildAllMachineLanes({
+      activeBinding: null,
+      activeLanes: [],
+      machines: {},
+      adeCloud: {
+        computers: [],
+        withoutComputer: [
+          kept("before-rename", "github.com/acme/project"),
+          kept("after-rename", "github.com/acme/renamed"),
+          kept("fork", "github.com/someone/project"),
+        ],
+        repoOriginIdentity: "github.com/acme/renamed",
+        accountProjects: projects,
+      },
+    });
+    expect(all.adeCloud?.withoutComputer.map((lane) => lane.laneId)).toEqual(shown);
   });
 });
