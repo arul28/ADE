@@ -32989,6 +32989,12 @@ async function runServe(
     });
     externalChats.setExternalParentRouter(crossScopeChats.router);
     crossScopeChats.start();
+    // A cloud card asked from a chat in another project (`--project-root`)
+    // is shown in that chat, in the project that holds it.
+    const scopedChats = crossScopeChats;
+    const { setCloudCardChatLocator } = await import("../../desktop/src/main/services/adeActions/registry");
+    setCloudCardChatLocator(async (chatSessionId) =>
+      (await scopedChats.locateChat(chatSessionId, { boot: false }))?.runtime.agentChatService ?? null);
     // Work copies here for chats on other machines: a sweep a minute after
     // start and then hourly deletes copies unused for a week and copies whose
     // chat its own machine says is deleted or archived.

@@ -44,6 +44,7 @@ import {
   MachineAccountSignedOutError,
   MachineCallTimeoutError,
   MachineConnectionDroppedError,
+  MachineUnreachableError,
   clampMachineCallTimeout,
   createMachineConnectionPool,
   errorMessage,
@@ -54,6 +55,7 @@ import {
   type RemoteProjectRecord,
 } from "./machineBridge";
 import { SYNC_REMOTE_COMMAND_RESULT_MAX_BYTES } from "../sync/syncProtocol";
+import { isReplaySafeAdeAction } from "../../../../desktop/src/shared/adeActionAccess";
 import { remoteActionResult } from "./agentRemoteRpc";
 import { BRAND } from "../../../../desktop/src/shared/brand";
 
@@ -159,6 +161,22 @@ export type AgentMachineRosterEntry = {
 export type AgentMachineRoster =
   | { state: "ok"; machines: AgentMachineRosterEntry[] }
   | { state: "signed_out" | "unavailable"; message: string; machines: AgentMachineRosterEntry[] };
+
+/**
+ * How long a read waits before each new try after its connection dropped:
+ * about a minute in all, the time a cloud computer takes to restart for a disk
+ * grow (about 15 s measured) with room to spare.
+ */
+const MACHINE_DROP_REPLAY_DELAYS_MS = [1_000, 4_000, 10_000, 20_000, 25_000] as const;
+
+/** Whether a call only reads, so running it again after a dropped connection is safe: an action the runtime pools would replay. */
+function replaySafeCall(input: MachineCallRequest): boolean {
+  if (input.method.trim() !== "ade/actions/call" || !isRecord(input.params)) return false;
+  const toolArgs = isRecord(input.params.arguments) ? input.params.arguments : null;
+  if (input.params.name !== "run_ade_action" || !toolArgs) return false;
+  return typeof toolArgs.domain === "string" && typeof toolArgs.action === "string"
+    && isReplaySafeAdeAction(toolArgs.domain, toolArgs.action);
+}
 
 /** Typed so the CLI can say "offline" without parsing prose. */
 export class MachineOfflineError extends Error {
@@ -440,7 +458,30 @@ export function createAgentMachineBridge(options: AgentMachineBridgeOptions) {
     return choice;
   };
 
+  /**
+   * A call whose connection dropped mid-way. A write may or may not have run
+   * there, so it is never sent twice. A read the runtime pools would replay
+   * (`isReplaySafeAdeAction`) runs again while the machine comes back: a disk
+   * grow or an update restarts it in well under a minute, and "it may or may
+   * not have run there" is no answer an agent can act on for a read.
+   */
   const call = async (input: MachineCallRequest): Promise<MachineCallResult> => {
+    let attempt = 0;
+    for (;;) {
+      try {
+        return await callOnce(input);
+      } catch (error) {
+        const comingBack = error instanceof MachineConnectionDroppedError
+          || (attempt > 0 && (error instanceof MachineUnreachableError || error instanceof MachineOfflineError));
+        if (!comingBack || !replaySafeCall(input) || attempt >= MACHINE_DROP_REPLAY_DELAYS_MS.length) throw error;
+        options.logger?.info("agent_cross_machine.read_replayed_after_drop", { method: input.method, attempt: attempt + 1 });
+        await new Promise((resolve) => setTimeout(resolve, MACHINE_DROP_REPLAY_DELAYS_MS[attempt]));
+        attempt += 1;
+      }
+    }
+  };
+
+  const callOnce = async (input: MachineCallRequest): Promise<MachineCallResult> => {
     const method = input.method.trim();
     const params = isRecord(input.params) ? { ...input.params } : {};
     assertForwardable(method, params);

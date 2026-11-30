@@ -47,7 +47,7 @@ import {
   type RemoteWorkPrepareResult,
   type RemoteWorkPrepareWithinResult,
 } from "../../desktop/src/main/services/remoteWork/remoteWorkCopyService";
-import { createRemoteWorkScratchDir, removeRemoteWorkScratchDir } from "../../desktop/src/main/services/remoteWork/remoteWorkScratch";
+import { createRemoteWorkScratchDir, forgetRemoteWorkScratchTerminal, noteRemoteWorkScratchTerminal, removeRemoteWorkScratchDir } from "../../desktop/src/main/services/remoteWork/remoteWorkScratch";
 import {
   createRemoteWorkFiles,
   RemoteWorkFileError,
@@ -3501,14 +3501,19 @@ async function prepareRemoteWorkShell(
 
 /**
  * Remove a `--scratch` run's folder once its shell has ended: now when it
- * already has (or never started), else on its exit.
+ * already has (or never started), else on its exit. Until then its terminal
+ * counts as a scratch one, which never holds the chat's work copy.
  */
 function removeScratchDirWhenShellEnds(runtime: AdeRuntime, scratchDir: string, terminalId: string | null): void {
-  const remove = () => removeRemoteWorkScratchDir(scratchDir, undefined, runtime.logger);
+  const remove = () => {
+    if (terminalId) forgetRemoteWorkScratchTerminal(terminalId);
+    removeRemoteWorkScratchDir(scratchDir, undefined, runtime.logger);
+  };
   if (!terminalId) {
     remove();
     return;
   }
+  noteRemoteWorkScratchTerminal(terminalId);
   const stop = runtime.ptyService.onExit((event) => {
     if (event.sessionId !== terminalId) return;
     stop();
