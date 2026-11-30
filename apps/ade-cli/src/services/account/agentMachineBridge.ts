@@ -56,6 +56,7 @@ import {
 } from "./machineBridge";
 import { SYNC_REMOTE_COMMAND_RESULT_MAX_BYTES } from "../sync/syncProtocol";
 import { isReplaySafeAdeAction } from "../../../../desktop/src/shared/adeActionAccess";
+import { isRuntimeTransportTimeoutError } from "../../../../desktop/src/shared/runtimeErrors";
 import { remoteActionResult } from "./agentRemoteRpc";
 import { BRAND } from "../../../../desktop/src/shared/brand";
 
@@ -467,9 +468,12 @@ export function createAgentMachineBridge(options: AgentMachineBridgeOptions) {
    */
   const call = async (input: MachineCallRequest): Promise<MachineCallResult> => {
     let attempt = 0;
+    // A replay goes to the machine the first try picked, by its id: a name the
+    // directory matches to another machine meanwhile must not move it.
+    let pinned: string | null = null;
     for (;;) {
       try {
-        return await callOnce(input);
+        return await callOnce(pinned ? { ...input, machine: pinned } : input, (machineKey) => { pinned ??= machineKey; });
       } catch (error) {
         const comingBack = error instanceof MachineConnectionDroppedError
           || (attempt > 0 && (error instanceof MachineUnreachableError || error instanceof MachineOfflineError));
@@ -481,11 +485,12 @@ export function createAgentMachineBridge(options: AgentMachineBridgeOptions) {
     }
   };
 
-  const callOnce = async (input: MachineCallRequest): Promise<MachineCallResult> => {
+  const callOnce = async (input: MachineCallRequest, picked?: (machineKey: string) => void): Promise<MachineCallResult> => {
     const method = input.method.trim();
     const params = isRecord(input.params) ? { ...input.params } : {};
     assertForwardable(method, params);
     let machine = await pool.selectMachine(input.machine);
+    picked?.(machine.machineKey);
     if (pool.isThisMachine(machine)) throw new MachineIsLocalError(machineName(machine));
     const mayWake = input.wake !== false;
     const woke = !machine.online && mayWake ? await wakeIfSleepingCloudMachine(machine) : null;
@@ -508,11 +513,24 @@ export function createAgentMachineBridge(options: AgentMachineBridgeOptions) {
     // A checkout under another address of the repository is picked only on a
     // machine that proves it itself before running the call.
     const aliases = entry.capabilities?.expectedRepositoryCheck === true;
+    // The project lookup runs before the call is sent: a connection lost here sent nothing,
+    // and is a drop a replay-safe read may run again after.
+    const listProjectsHere = async (fresh?: boolean): Promise<RemoteProjectRecord[]> => {
+      try {
+        return await pool.listProjects(entry, fresh);
+      } catch (error) {
+        if (!entry.client.isClosed() && !isRuntimeTransportTimeoutError(error)) throw error;
+        throw new MachineConnectionDroppedError(
+          `The connection to ${machineName(machine)} dropped before ${method} was sent, so nothing ran there (${errorMessage(error)}).`,
+          { cause: error },
+        );
+      }
+    };
     if (PROJECT_SCOPED_METHODS.has(method)) {
       if (input.scope.kind === "personal" || input.scope.kind === "machine") {
         throw new Error(`${method} runs in a project; pass --project, or use --personal commands.`);
       }
-      records = await pool.listProjects(entry);
+      records = await listProjectsHere();
       const setUpThere = () => pool.request(
         machine,
         entry,
@@ -535,13 +553,13 @@ export function createAgentMachineBridge(options: AgentMachineBridgeOptions) {
         }
       } catch (error) {
         // A project opened there in the last minute is not in the cache yet.
-        records = await pool.listProjects(entry, true);
+        records = await listProjectsHere(true);
         try {
           project = resolveProject(machine, records, input.scope, aliases);
         } catch {
           if (!input.clone || input.scope.kind !== "repo") throw error;
           await setUpThere();
-          records = await pool.listProjects(entry, true);
+          records = await listProjectsHere(true);
           project = resolveProject(machine, records, input.scope, aliases);
         }
       }

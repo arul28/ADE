@@ -5035,7 +5035,7 @@ function buildCloudDomainService(runtime: AccountDomainRuntime): OpaqueService {
           // that holds the chat: one in another project on this brain (a
           // `--project-root` call) is not in this project's chat service.
           requestChatInput: async (input) => (await chatHolding(input.chatSessionId, agentChatService)).requestChatInput(input),
-          permissionLevel: (chatSessionId) => agentChatService.getPermissionCeiling?.({ actor: { kind: "agent", chatSessionId } }) ?? null,
+          permissionLevel: async (chatSessionId) => (await chatHolding(chatSessionId, agentChatService)).getPermissionCeiling?.({ actor: { kind: "agent", chatSessionId } }) ?? null,
           isAutomationRun: async (chatSessionId) => Boolean((await (await chatHolding(chatSessionId, agentChatService)).getSessionSummary(chatSessionId).catch(() => null))?.automationRunId),
           isSubagentChat: async (chatSessionId) => Boolean((await (await chatHolding(chatSessionId, agentChatService)).getSessionSummary(chatSessionId))?.orchestrationParentSessionId),
           ...(typeof agentChatService.emitAdeCard === "function"
@@ -5059,14 +5059,18 @@ function buildCloudDomainService(runtime: AccountDomainRuntime): OpaqueService {
               }
             : {}),
           ...(typeof agentChatService.queueAgentNote === "function"
-            ? { noteForNextTurn: (chatSessionId: string, note: string) => agentChatService.queueAgentNote({ sessionId: chatSessionId, note }) }
+            ? {
+                noteForNextTurn: (chatSessionId: string, note: string) => {
+                  void chatHolding(chatSessionId, agentChatService)
+                    .then((holder) => holder.queueAgentNote({ sessionId: chatSessionId, note }))
+                    .catch((error: unknown) => runtime.logger.warn("cloud.approval_note_failed", { error: error instanceof Error ? error.message : String(error) }));
+                },
+              }
             : {}),
           notice: (chatSessionId, message) => {
-            try {
-              agentChatService.recordSystemNotice({ sessionId: chatSessionId, message });
-            } catch (error) {
-              runtime.logger.warn("cloud.approval_notice_failed", { error: error instanceof Error ? error.message : String(error) });
-            }
+            void chatHolding(chatSessionId, agentChatService)
+              .then((holder) => holder.recordSystemNotice({ sessionId: chatSessionId, message }))
+              .catch((error: unknown) => runtime.logger.warn("cloud.approval_notice_failed", { error: error instanceof Error ? error.message : String(error) }));
           },
         }
       : null,

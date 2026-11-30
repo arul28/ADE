@@ -65,6 +65,14 @@ vi.mock("./accountMachineDirectoryService", async (importActual) => ({
             lastSeenAt: Date.now(),
           },
           {
+            machineKey: "machine-restarting",
+            deviceId: "device-restarting",
+            name: "Restarting box",
+            online: true,
+            platform: "linux",
+            lastSeenAt: Date.now(),
+          },
+          {
             machineKey: "machine-studio",
             deviceId: "device-studio",
             name: "Studio",
@@ -108,6 +116,12 @@ vi.mock("./pairedRemoteConnector", async () => {
         }
         if (method === "ade/initialized") return null;
         target.received.push({ method, params });
+        const dropLookup = method === "projects.list" ? target.dropOnce.indexOf(method) : -1;
+        if (dropLookup >= 0) {
+          target.dropOnce.splice(dropLookup, 1);
+          for (const listener of closeListeners) listener({ detail: "WebSocket disconnected without sending Close frame" });
+          return await new Promise(() => {});
+        }
         if (method === "machines.deliverWake") return "delivered";
         if (method === "projects.list") {
           if (studio) {
@@ -226,22 +240,24 @@ describe("agent machine bridge", () => {
   // machine's agent reads from it. A read runs again once the machine is back;
   // a write may or may not have run there, so it is never sent twice.
   it.each([
-    ["a read runs again on a new connection and answers", "terminal", "read", 2, null],
-    ["a write is not sent twice, and says it may or may not have run", "chat", "sendMessage", 1, /may or may not have run there/],
-  ] as const)("when the connection drops mid-call, %s", async (_label, domain, action, runs, refusal) => {
+    ["a read runs again on a new connection and answers", "Mac mini", "terminal.read", "terminal", "read", 2, null],
+    // A machine only this row calls, so its project lookup goes out on this connection.
+    ["a read whose connection drops in the project lookup, before it is sent, answers", "Restarting box", "projects.list", "terminal", "read", 1, null],
+    ["a write is not sent twice, and says it may or may not have run", "Mac mini", "chat.sendMessage", "chat", "sendMessage", 1, /may or may not have run there/],
+  ] as const)("when the connection drops mid-call, %s", async (_label, machine, dropAt, domain, action, runs, refusal) => {
     const { createAgentMachineBridge } = await import("./agentMachineBridge");
     const bridge = createAgentMachineBridge({ appVersion: "test", projectRoots: () => [] });
     target.ran.length = 0;
-    target.dropOnce = [`${domain}.${action}`];
+    target.dropOnce = [dropAt];
     const call = bridge.call({
-      machine: "Mac mini",
+      machine,
       scope: { kind: "repo", originUrl: "git@github.com:example/repo.git" },
       method: "ade/actions/call",
       params: { name: "run_ade_action", arguments: { domain, action, args: {} } },
       caller: { chatSessionId: "chat-a" },
     });
     if (refusal) await expect(call).rejects.toThrow(refusal);
-    else await expect(call).resolves.toMatchObject({ machine: { name: "Mac mini" } });
+    else await expect(call).resolves.toMatchObject({ machine: { name: machine } });
     expect(target.ran.filter((key) => key === `${domain}.${action}`)).toHaveLength(runs);
     expect(target.dropOnce).toEqual([]);
   });
