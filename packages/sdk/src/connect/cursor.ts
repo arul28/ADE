@@ -205,6 +205,9 @@ async function cursorModelSelection(
     try {
       rows = await cursorCatalog(sdk, apiKey);
     } catch (cause) {
+      // A refused key or a used-up plan is the answer itself: pass it on.
+      const mapped = mapCursorError(cause);
+      if (mapped.code === "sign_in_required" || mapped.code === "usage_limit") throw mapped;
       // Without the catalog the model's tier is unknown, and Cursor's default
       // can be Fast at several times the price. Only a caller who chose `fast`
       // may go ahead.
