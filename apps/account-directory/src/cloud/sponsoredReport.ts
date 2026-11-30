@@ -104,6 +104,9 @@ export async function sponsoredAbReport(env: GravityEnv, now: number, days: numb
       const requests = total.get(`ad_request:${format}`) ?? 0;
       const fills = total.get(`ad_fill:${format}`) ?? 0;
       const hides = total.get(`ad_hide:${format}`) ?? 0;
+      // A turn's second request (after the send's no card) in its own columns: `requests` and `fills` stay first requests.
+      const retries = total.get(`ad_retry:${format}`) ?? 0;
+      const retryFills = total.get(`ad_retry_fill:${format}`) ?? 0;
       const placements = gravity?.filter((entry) => formatOfPlacement(entry) === format) ?? null;
       const sum = (field: string) => (placements ?? []).reduce((acc, entry) => acc + (typeof entry[field] === "number" ? entry[field] as number : 0), 0);
       const impressions = sum("impressions");
@@ -119,6 +122,8 @@ export async function sponsoredAbReport(env: GravityEnv, now: number, days: numb
         requests,
         fills,
         fillRate: ratio(fills, requests),
+        retries,
+        retryFills,
         hides,
         hidesPerCard: ratio(hides, fills),
         gravity: placements ? { impressions, clicks, ctr: ratio(clicks, impressions), revenue: Math.round(sum("revenue") * 100) / 100 } : null,
@@ -142,7 +147,8 @@ export async function sponsoredReportLines(env: GravityEnv, day: string, freeCos
   if (mode === "off" && inference.mode === "off" && rows.length === 0) return [];
   const n = (kind: string) => counts.get(kind) ?? 0;
   const lines = [
-    `Sponsored (${mode}${live ? ", live" : ", test ads"}): ${n("ad_request")} ad requests, ${n("ad_fill")} filled; ${n("index_request")} Index searches, ${n("index_pick")} picks.`,
+    `Sponsored (${mode}${live ? ", live" : ", test ads"}): ${n("ad_request")} ad requests, ${n("ad_fill")} filled; `
+    + `${n("ad_retry") > 0 ? `${n("ad_retry")} second requests after a send's no card, ${n("ad_retry_fill")} filled; ` : ""}${n("index_request")} Index searches, ${n("index_pick")} picks.`,
   ];
   const byFormat = SPLIT_ARMS.filter((format) => n(`ad_request:${format}`) + n(`ad_fill:${format}`) + n(`ad_hide:${format}`) > 0)
     .map((format) => `${FORMAT_WORDS[format]} ${n(`ad_request:${format}`)} asked, ${n(`ad_fill:${format}`)} filled, ${n(`ad_hide:${format}`)} hidden`);
@@ -156,7 +162,7 @@ export async function sponsoredReportLines(env: GravityEnv, day: string, freeCos
     lines.push(
       `DAEX Free Models (${inference.mode}${inference.live ? ", live" : ", test ads"}): ${n("fm_request")} requests from ${accounts?.total ?? 0} accounts; `
       + `${n("fm_input_tokens")} tokens in (${n("fm_cached_input_tokens")} cached), ${n("fm_output_tokens")} out; `
-      + `ads ${n("fm_ad")} asked, ${n("fm_ad_fill")} filled; with no ads, ${n("fm_slowed")} accounts slowed and ${n("fm_paused")} paused; `
+      + `ads ${n("fm_ad")} asked, ${n("fm_ad_fill")} filled${n("fm_ad_retry") > 0 ? ` (and ${n("fm_ad_retry")} second requests)` : ""}; with no ads, ${n("fm_slowed")} accounts slowed and ${n("fm_paused")} paused; `
       + `refused ${refused.length ? refused.join(", ") : "none"}.`,
     );
   }

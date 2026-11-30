@@ -150,7 +150,7 @@ function withRowSpacers(node: unknown, draws: (node: Record<string, unknown>) =>
 }
 
 const FAVICON_MAX_BYTES = 24_000;
-const FAVICON_TIMEOUT_MS = 1_500;
+export const FAVICON_TIMEOUT_MS = 1_500;
 const FAVICON_TYPES = /^image\/(png|jpeg|gif|webp|x-icon|vnd\.microsoft\.icon)$/;
 
 /**

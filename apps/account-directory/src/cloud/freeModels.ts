@@ -132,7 +132,7 @@ const STATUS: Record<CloudFreeModelsErrorCode, number> = {
  * them with the wait after them ("… Next try in 37 s.").
  */
 /** A slowed account's (`free_models_no_cards`). */
-const SLOWED_MESSAGE = "DAEX Free Models are slowed because no ad was asked for during a long stretch of work. Keep this chat on screen in DAEX; your next message there brings back full speed.";
+const SLOWED_MESSAGE = "DAEX Free Models are slowed because no ad was asked for during a long stretch of work. Keep this chat on screen in DAEX; after this reply, your next message there brings back full speed.";
 /** The account's minute (`free_models`). */
 const ACCOUNT_MINUTE_MESSAGE = "DAEX Free Models are at this account's limit for the minute.";
 /** Every account's minute together (`free_models_all`). */
