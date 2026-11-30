@@ -1005,12 +1005,15 @@ sends.
    was asked (whatever it answered, or it failed), or the day's limit alone
    refused a valid ask, a day's requests' worth of times. At most once per
    turn, whichever of its requests or kept-answer reads gets there first
-   (`fmr:<turn>`), whatever Pricing v3 says; never for an ask the rules
+   (`fmr:<turn>`, written in one transaction with the start over, so a failed
+   write leaves neither), whatever Pricing v3 says; never for an ask the rules
    refuse, one with no text, or a takeover the limits refused.
 6. **Every count has a daily bound on the server, per account.** First
    requests, second requests, limit refusals, Index searches and proof rows of
    every kind each stop at a per-account UTC-day limit, checked in the same
-   write that counts. No proof, reset or request is free of one.
+   write that counts. A proof row counts in the UTC day it is dated (a kept
+   answer read after midnight: its request's day). No proof, reset or request
+   is free of one.
 7. **Every compare-then-write is one statement.** A message's rules on all
    its targets, its rooms, the day's proofs and "no row of the same message
    yet" are read in the insert itself, and so are a refused message's keep

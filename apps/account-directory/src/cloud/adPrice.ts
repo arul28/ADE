@@ -1,6 +1,7 @@
 import type { CloudWaitUntil } from "./analytics";
 import { sendOwnerAlert } from "./blocks";
 import { PHONE_CREDIT_MILLI_PER_MINUTE } from "./credits";
+import { meterResetStatement } from "./freeModelsMeter";
 import {
   CLOUD_FULL_PRICE_WORK,
   CLOUD_PUBLIC_PRICING_PATH,
@@ -746,7 +747,7 @@ const REFUSED_WAITS_MS = MESSAGE_COVER_MS;
 const ASK_PREFIX = "ask:";
 /** A first message released from a computer that ran at the price with ads (`releaseFirstProof`): it still opened a window, and holds none. */
 const RELEASED_PREFIX = "rel:";
-/** A DAEX Free Models meter's start over for one turn (`markMeterStartOver`): no target, never a proof. */
+/** A DAEX Free Models meter's start over for one turn (`startMeterOverOnce`): no target, never a proof. */
 const METER_PREFIX = "fmr:";
 /**
  * The rows of `cloud_ad_proofs` that are no proof: no window, no price, no
@@ -779,20 +780,24 @@ type Sql = { sql: string; binds: unknown[] };
 
 const dayStartOf = (now: number): number => Date.parse(`${utcDay(now)}T00:00:00Z`);
 
-/** The account's proof rows today stay under `PROOFS_A_DAY`. */
-const underProofDaySql = (userId: string, now: number): Sql => ({
-  sql: "(select count(*) from cloud_ad_proofs where user_id = ? and at >= ?) < ?",
-  binds: [userId, dayStartOf(now), PROOFS_A_DAY],
+/** When the account's proof rows start over (`PROOFS_A_DAY` is a UTC day's): the next midnight UTC. */
+export const nextProofDayAt = (now: number): number => dayStartOf(now) + 24 * 60 * 60_000;
+
+/** The account's proof rows dated in `at`'s UTC day (a row is counted in the day its `at` falls in). */
+const proofDayCountSql = "(select count(*) from cloud_ad_proofs where user_id = ? and at >= ? and at < ?)";
+const proofDayBinds = (userId: string, at: number): unknown[] => [userId, dayStartOf(at), nextProofDayAt(at)];
+
+/** The account's proof rows of `at`'s UTC day stay under `PROOFS_A_DAY`. */
+const underProofDaySql = (userId: string, at: number): Sql => ({
+  sql: `${proofDayCountSql} < ?`,
+  binds: [...proofDayBinds(userId, at), PROOFS_A_DAY],
 });
 
 /** `underProofDaySql` for a statement that writes `adding` rows (an SQL expression): all of them fit under `PROOFS_A_DAY`. */
-const proofDayFitsSql = (userId: string, now: number, adding: string): Sql => ({
-  sql: `(select count(*) from cloud_ad_proofs where user_id = ? and at >= ?) + ${adding} <= ?`,
-  binds: [userId, dayStartOf(now), PROOFS_A_DAY],
+const proofDayFitsSql = (userId: string, at: number, adding: string): Sql => ({
+  sql: `${proofDayCountSql} + ${adding} <= ?`,
+  binds: [...proofDayBinds(userId, at), PROOFS_A_DAY],
 });
-
-/** When the account's proof rows start over (`PROOFS_A_DAY` is a UTC day's): the next midnight UTC. */
-export const nextProofDayAt = (now: number): number => dayStartOf(now) + 24 * 60 * 60_000;
 
 /**
  * Whether the account's proof rows for today (`PROOFS_A_DAY`) are all used:
@@ -839,18 +844,23 @@ function openingTimesSql(userId: string, column: TargetColumn, id: string, now: 
  * targets, each not cleared by a card request on its own target since (a
  * message that named a computer and the phone counts once), and of the
  * creates whose first message isn't counted yet (`ad_first_proof`), all
- * within `OPEN_MESSAGES_MS`. A deleted computer gets no card request, so its
- * openings hold the day out.
+ * within `OPEN_MESSAGES_MS`. A create's message counts once: from its proof
+ * row on, not its reservation too (`countStoredFirstProof` clears that a
+ * moment later). A deleted computer gets no card request, so its openings
+ * hold the day out.
  */
 function accountOpeningTimesSql(userId: string, now: number): Sql {
   const phone = lastCardSql(userId, "phone_id", null);
+  const first = "case when json_valid(m.ad_first_proof) then json_extract(m.ad_first_proof, '$[1]') end";
   return {
     sql: `select r.at as at from cloud_ad_proofs r
         left join (select instance_id as target, max(at) as card_at from cloud_ad_proofs where user_id = ? and kind = 'reply' and instance_id is not null group by instance_id) c
           on c.target = r.instance_id
         where r.user_id = ? and ${openingRow("r.")} and r.at > ?
           and ((r.instance_id is not null and r.at > coalesce(c.card_at, 0) + ?) or (r.phone_id is not null and r.at > ${phone.sql} + ?))
-      union all select created_at from cloud_computers where user_id = ? and ad_first_proof is not null and created_at > ?`,
+      union all select m.created_at from cloud_computers m where m.user_id = ? and m.ad_first_proof is not null and m.created_at > ?
+        and not exists (select 1 from cloud_ad_proofs f where f.user_id = m.user_id
+          and f.turn_id in ('${SAVED_PREFIX}' || ${first}, 'new:' || ${first}, '${COVERED_PREFIX}' || ${first}))`,
     binds: [userId, userId, now - OPEN_MESSAGES_MS, CARD_BACKS_MS, ...phone.binds, CARD_BACKS_MS, userId, now - OPEN_MESSAGES_MS],
   };
 }
@@ -1015,18 +1025,19 @@ async function keepRefusedMessage(env: GravityEnv, userId: string, row: { chatId
 /**
  * One reply's or first message's proof row, written only while no row of the
  * same proof is there yet (`unless`, the account's rows that match) and under
- * `PROOFS_A_DAY` (today's, at `now`), all in the insert itself. `at`: when its
- * card request was made (a reply read from a kept answer: that request's
- * time). Answers the row, or null when none was written (the day, or the
- * same proof written first by another request).
+ * `PROOFS_A_DAY`, all in the insert itself. `at`: when its card request was
+ * made (a reply read from a kept answer: that request's time). The row is
+ * counted in the day `at` falls in, so that is the day it must fit: a kept
+ * answer read after midnight fits the day before, and never fills today.
+ * Answers the row, or null when none was written (the day, or the same proof
+ * written first by another request).
  */
 async function insertProofRow(
   env: GravityEnv,
   userId: string,
   row: { chatId: string; turnId: string; kind: "reply" | "sent"; at: number; targetAt: number; unless: Sql } & ProofTargets,
-  now: number,
 ): Promise<WrittenProof | null> {
-  const day = underProofDaySql(userId, now);
+  const day = underProofDaySql(userId, row.at);
   const written = await env.DB.prepare(`
     insert into cloud_ad_proofs (user_id, chat_id, turn_id, kind, instance_id, phone_id, at, target_at)
     select ?, ?, ?, ?, ?, ?, ?, ? where not exists (select 1 from cloud_ad_proofs where user_id = ? and ${row.unless.sql}) and ${day.sql}
@@ -1159,7 +1170,7 @@ export async function countAdProof(
     logCloud("cloud.ad_price.proof_not_counted", { userId, kind: proof.kind, message: true, noRoom: false });
     return { counted: false, reason: "not_cloud" };
   }
-  const written = await insertProofRow(env, userId, { chatId: proof.chatId, turnId: proof.turnId, kind: proof.kind, at: proof.cardAt ?? now, targetAt, unless: same(), instanceId: proof.instanceId, phoneId: proof.phoneId }, now);
+  const written = await insertProofRow(env, userId, { chatId: proof.chatId, turnId: proof.turnId, kind: proof.kind, at: proof.cardAt ?? now, targetAt, unless: same(), instanceId: proof.instanceId, phoneId: proof.phoneId });
   if (written) {
     await settleProof(env, userId, settled, [written], now);
     return done();
@@ -1254,18 +1265,26 @@ export async function turnRequestTargets(env: GravityEnv, userId: string, chatId
  * after a send's no card, or the reply's end reading the answer of a request
  * that went before the chat was one of them): the turn's mark (`fmr:<turn>`,
  * no target, never a proof), written once per (chat, turn) under
- * `PROOFS_A_DAY`, whatever Pricing v3 says. True when this call wrote it: the
- * caller starts the meter over.
+ * `PROOFS_A_DAY`, whatever Pricing v3 says, and the meter's start over, in one
+ * batch (one transaction): the meter starts over only while the mark isn't
+ * there yet and fits the day, then the mark goes in. A write that fails
+ * leaves neither, so the turn's next card request starts it over; two at
+ * once start it over once.
  */
-export async function markMeterStartOver(env: GravityEnv, userId: string, chatId: string, turnId: string, now: number): Promise<boolean> {
+export async function startMeterOverOnce(env: GravityEnv, userId: string, chatId: string, turnId: string, now: number): Promise<void> {
   const day = underProofDaySql(userId, now);
-  const marked = await env.DB.prepare(`
-    insert into cloud_ad_proofs (user_id, chat_id, turn_id, kind, instance_id, phone_id, at, target_at)
-    select ?, ?, ?, 'reply', null, null, ?, null where ${day.sql}
-    on conflict (user_id, chat_id, turn_id) do nothing
-    returning 1 as hit
-  `).bind(userId, chatId, `${METER_PREFIX}${turnId}`, now, ...day.binds).first<{ hit: number }>();
-  return marked != null;
+  const mark = [userId, chatId, `${METER_PREFIX}${turnId}`];
+  await env.DB.batch([
+    meterResetStatement(env, userId, now, {
+      sql: `not exists (select 1 from cloud_ad_proofs where user_id = ? and chat_id = ? and turn_id = ?) and ${day.sql}`,
+      binds: [...mark, ...day.binds],
+    }),
+    env.DB.prepare(`
+      insert into cloud_ad_proofs (user_id, chat_id, turn_id, kind, instance_id, phone_id, at, target_at)
+      select ?, ?, ?, 'reply', null, null, ?, null where ${day.sql}
+      on conflict (user_id, chat_id, turn_id) do nothing
+    `).bind(...mark, now, ...day.binds),
+  ]);
 }
 
 /** A counted proof as `reassertProofs` reads it: its targets and their ad window (`proof_at`) now. */
