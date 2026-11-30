@@ -1,0 +1,110 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <title>Bring your own AI</title>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 42rem; margin: 3rem auto; padding: 0 1rem; color: #1d1d1f; }
+    .providers { display: grid; gap: .5rem; margin: 1rem 0 2rem; }
+    .provider { display: flex; align-items: center; justify-content: space-between; border: 1px solid #ddd; border-radius: .6rem; padding: .7rem 1rem; }
+    .provider small { color: #666; display: block; }
+    button { font: inherit; padding: .45rem .9rem; border-radius: .5rem; border: 1px solid #bbb; background: #fff; cursor: pointer; }
+    button.primary { background: #111; color: #fff; border-color: #111; }
+    textarea { width: 100%; min-height: 5rem; font: inherit; padding: .6rem; box-sizing: border-box; }
+    #reply { white-space: pre-wrap; border-left: 3px solid #ddd; padding-left: .8rem; min-height: 2rem; }
+    .error { color: #b00020; }
+    dialog { max-width: 32rem; border-radius: .8rem; border: 1px solid #ccc; }
+    dialog input { width: 100%; font: inherit; padding: .5rem; box-sizing: border-box; margin: .6rem 0; }
+  </style>
+</head>
+<body>
+  <h1>Bring your own AI</h1>
+  <p>Sign in with a plan you already pay for. This app never pays for AI.</p>
+  <div class="providers" id="providers"></div>
+
+  <h2>Ask</h2>
+  <select id="provider"></select>
+  <textarea id="prompt" placeholder="Ask anything"></textarea>
+  <p><button class="primary" id="send">Send</button></p>
+  <div id="reply"></div>
+
+  <dialog id="paste">
+    <form method="dialog">
+      <h3>One more step</h3>
+      <p>After you allow access, the ChatGPT tab ends on a page that can't load (its address starts with <code>http://127.0.0.1</code>). That's expected. Copy that page's full address and paste it here.</p>
+      <input id="pasteUrl" placeholder="http://127.0.0.1:1455/auth/callback?code=…" autocomplete="off" />
+      <menu style="display:flex;gap:.5rem;justify-content:flex-end;padding:0">
+        <button value="cancel">Cancel</button>
+        <button class="primary" value="ok">Finish sign-in</button>
+      </menu>
+    </form>
+  </dialog>
+
+  <script type="module">
+    import { createConnectClient } from "/connect-browser.js";
+
+    const connect = createConnectClient({ baseUrl: "/connect" });
+    const $ = (id) => document.getElementById(id);
+
+    function askForRedirectUrl() {
+      const dialog = $("paste");
+      $("pasteUrl").value = "";
+      dialog.showModal();
+      return new Promise((resolve) => {
+        dialog.addEventListener("close", () => resolve(dialog.returnValue === "ok" ? $("pasteUrl").value : null), { once: true });
+      });
+    }
+
+    async function render() {
+      const { providers } = await connect.providers();
+      $("providers").replaceChildren(...providers.map((provider) => {
+        const row = document.createElement("div");
+        row.className = "provider";
+        const label = document.createElement("div");
+        const status = provider.status.signedIn
+          ? `Signed in${provider.status.email ? ` as ${provider.status.email}` : ""}`
+          : provider.status.needsSignIn ? "Sign-in ended — sign in again" : provider.billing;
+        label.innerHTML = `<strong></strong><small></small>`;
+        label.querySelector("strong").textContent = provider.name;
+        label.querySelector("small").textContent = status;
+        const button = document.createElement("button");
+        button.textContent = provider.status.signedIn ? "Sign out" : provider.buttonLabel;
+        if (!provider.status.signedIn) button.className = "primary";
+        button.onclick = async () => {
+          button.disabled = true;
+          try {
+            if (provider.status.signedIn) await connect.signOut(provider.id);
+            else await connect.signIn(provider.id, { askForRedirectUrl });
+          } catch (error) {
+            alert(error.message);
+          }
+          await render();
+        };
+        row.append(label, button);
+        return row;
+      }));
+      const connected = providers.filter((provider) => provider.status.signedIn);
+      $("provider").replaceChildren(...connected.map((provider) => new Option(provider.name, provider.id)));
+      $("send").disabled = connected.length === 0;
+    }
+
+    $("send").onclick = async () => {
+      const reply = $("reply");
+      reply.className = "";
+      reply.textContent = "";
+      $("send").disabled = true;
+      try {
+        for await (const event of connect.respond({ provider: $("provider").value, prompt: $("prompt").value })) {
+          if (event.type === "text") reply.textContent += event.delta;
+        }
+      } catch (error) {
+        reply.className = "error";
+        reply.textContent = error.detail?.manageUrl ? `${error.message} (${error.detail.manageUrl})` : error.message;
+      }
+      $("send").disabled = false;
+    };
+
+    render();
+  </script>
+</body>
+</html>
