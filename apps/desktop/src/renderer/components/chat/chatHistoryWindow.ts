@@ -187,7 +187,51 @@ export function savedCopyPartOf(cursor: number | null | undefined): number | nul
 }
 
 
+function eventTimeOrder(left: AgentChatEventEnvelope, right: AgentChatEventEnvelope): number {
+  const leftTime = Date.parse(left.timestamp);
+  const rightTime = Date.parse(right.timestamp);
+  if (Number.isFinite(leftTime) && Number.isFinite(rightTime)) return leftTime - rightTime;
+  return left.timestamp.localeCompare(right.timestamp);
+}
+
 /**
+ * The row an older page must end before: the oldest held row, past the
+ * unresolved approvals a trim keeps ahead of the window
+ * (`retainUnresolvedApprovalRequests`), which can be far older than it.
+ */
+function olderPageBound(held: readonly AgentChatEventEnvelope[]): AgentChatEventEnvelope | null {
+  for (const entry of held) {
+    if (entry.event.type !== "approval_request") return entry;
+  }
+  return null;
+}
+
+/**
+ * A page row at or after `bound` is already on screen (or belongs below it),
+ * never above it. With both durable sequences it must be at or after by
+ * sequence AND time, so a legacy file whose numbering restarted (older rows
+ * with larger numbers) still pages back. Without them, time alone decides,
+ * and only a row strictly after: same-millisecond fragments stay.
+ */
+function isAtOrAfterOlderPageBound(entry: AgentChatEventEnvelope, bound: AgentChatEventEnvelope): boolean {
+  const order = eventTimeOrder(entry, bound);
+  if (typeof entry.sequence === "number" && typeof bound.sequence === "number") {
+    return entry.sequence >= bound.sequence && order >= 0;
+  }
+  return order > 0;
+}
+
+/**
+ * Put an older page above the held rows. Only rows older than the oldest held
+ * row go in: a cursor can name a position newer than it (a refresh whose
+ * resident trim dropped the held head falls back to the snapshot's start
+ * while paged-back rows stay; the host's degraded cursor pages from the end).
+ * Such a page re-reads rows from deep in the list, past the seam checked
+ * below, and placing them on top showed newer turns above day-old ones, gave
+ * the real rows new row keys (so the scroll anchor and measured heights went
+ * to the copy) and duplicated a whole stretch of the chat. Cost: one compare
+ * per page row; nothing on the streamed path.
+ *
  * `dedupeAll`: drop every event already on screen, not only those at the
  * seam. A saved copy's page can repeat events from anywhere on screen: the
  * computer showed its own newest window, and maybe older pages, while it was
@@ -202,7 +246,11 @@ export function prependOlderChatHistoryPage(
   // A saved copy's row and the live row it was copied from are one event,
   // wherever on screen the other one sits.
   const { held: existing, incoming, matchedIncoming } = reconcileAgentChatSavedCopies(held, olderRead);
-  const older = matchedIncoming.size ? incoming.filter((_entry, index) => !matchedIncoming.has(index)) : incoming;
+  const bound = olderPageBound(existing);
+  const older = incoming.filter((entry, index) => (
+    !matchedIncoming.has(index) && !(bound && isAtOrAfterOlderPageBound(entry, bound))
+  ));
+  if (!older.length) return existing;
   const seamWindow = dedupeAll ? existing.length : Math.min(existing.length, older.length + 64);
   const seamKeys = new Set<string>();
   for (let index = 0; index < seamWindow; index += 1) {
