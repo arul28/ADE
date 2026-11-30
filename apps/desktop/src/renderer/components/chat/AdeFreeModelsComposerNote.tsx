@@ -43,7 +43,7 @@ export const AdeFreeModelsComposerNote = memo(function AdeFreeModelsComposerNote
   } else if (freeModels.throttle === "paused") {
     note = { kind: "paused", long: `Paused: ${THROTTLE_WHY} Send a message with this chat on screen: the ad it asks for brings them back.`, short: "Paused. Send with this chat on screen to bring them back." };
   } else if (freeModels.throttle === "slowed") {
-    note = { kind: "slowed", long: `Slowed: ${THROTTLE_WHY} Keep this chat on screen; your next message brings back full speed.`, short: "Slowed. Keep this chat on screen." };
+    note = { kind: "slowed", long: `Slowed: ${THROTTLE_WHY} Keep this chat on screen; after this reply, your next message brings back full speed.`, short: "Slowed. Keep this chat on screen." };
   }
   if (!note) return null;
   // Sky like the free models' badge; amber where the next request is refused.

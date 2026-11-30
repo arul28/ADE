@@ -44,11 +44,20 @@ export function cloudDiskGrowFit(
   const catalog = cloudCatalogOf(account);
   const fromGb = computer.diskGb;
   const stepGb = catalog.diskStepGb;
-  const toGb = "toGb" in want
+  const rounded = "toGb" in want
     ? Math.max(fromGb + stepGb, fromGb + stepGb * Math.ceil((want.toGb - fromGb) / stepGb))
     : fromGb + stepGb * Math.max(1, Math.ceil((want.shortMb + CLOUD_DISK_GROW_MARGIN_MB) / (stepGb * 1024)));
   const type = computer.type === "vm" ? "vm" : "default";
   const maxGb = catalog.sizes.find((size) => size.type === type && size.cpu === computer.cpu && size.memoryGb === computer.memoryGb)?.diskMaxGb;
+  // A size asked for by GB (`--disk`) at or under the maximum stops at the last whole step on the server's ladder
+  // (`nextDisk % stepGb === 0`, e.g. Large's 50 GB tops out at 48) instead of being refused for the step past it.
+  // A free-space ask still needs every GB it asked for.
+  const toGb = "toGb" in want && maxGb != null && want.toGb <= maxGb && rounded > maxGb
+    ? Math.floor(maxGb / stepGb) * stepGb
+    : rounded;
+  if ("toGb" in want && toGb <= fromGb) {
+    return { kind: "limit", fromGb, toGb: fromGb, reason: "tier_limit", sentence: `This computer's disk is already ${fromGb} GB, the most this size's disk grows to. Move it to a bigger size.` };
+  }
   if (maxGb != null && toGb > maxGb) {
     return { kind: "limit", fromGb, toGb, reason: "tier_limit", sentence: `This size's disk grows to ${maxGb} GB, and ${toGb} GB is needed. Move it to a bigger size.` };
   }
