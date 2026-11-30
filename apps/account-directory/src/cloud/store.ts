@@ -419,10 +419,10 @@ const REQUESTS_PER_MINUTE = {
   sponsored_sent: 60,
   /**
    * ADE Free Models' model calls (`freeModels.ts`), per account: under
-   * Gravity's 60 a minute for one person, with room for a tool loop.
+   * the partner's limit for one person, with room for a tool loop.
    */
   free_models: 50,
-  /** Every account's ADE Free Models calls together (counted under `*`): under Gravity's 600 a minute for ADE. */
+  /** Every account's ADE Free Models calls together (counted under `*`): under the partner's limit for DAEX. */
   free_models_all: 550,
   /** A slowed account's ADE Free Models calls (`freeModelsMeter.ts`): no cards asked for in too long. */
   free_models_slowed: 2,

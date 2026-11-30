@@ -6,7 +6,7 @@ durable named threads. The runtime is a guest: sync is off, it has no machine
 brain authority, and it dies with the host. This is how a *different* app embeds
 DAEX chat; DAEX's own surfaces stay first-party.
 
-Packages are `@daex-dev/sdk` and `@daex-dev/chat-ui` (0.7.1). The old
+Packages are `@daex-dev/sdk` and `@daex-dev/chat-ui` (0.8.0). The old
 `@ade-dev/*` names and every `Ade*` export (`createAdeChat`, `AdeError`, …) are
 deprecated aliases of the `Daex*` names. The runtime platform packages are
 `@daex-dev/runtime*`; the SDK still finds an installed `@ade-dev/runtime*`
@@ -39,6 +39,7 @@ package (deprecated). See `packages/MIGRATING-TO-DAEX-DEV.md`.
 | `apps/desktop/src/main/services/ai/providerStatusProbe.ts` (+ `providerBinaryResolvers.ts`, `providerAuthResolvers.ts`, `providerProbeSeams.ts`, `providerStatusDetails.ts`), `apps/desktop/src/shared/providerRemediation.ts` | The `providers.status` probe and the shared install/login/docs table. |
 | `apps/ade-cli/scripts/build-runtime-npm-packages.mjs`, `verify-runtime-package-contents.mjs`, `.github/workflows/publish-runtime-packages.yml` | Build, verify and publish the `@ade-dev/runtime*` packages on `release.published`. |
 | `scripts/check-package-licenses.mjs` | License consistency check for published packages. |
+| `packages/sdk/src/connect/**`, `packages/sdk/examples/connect/` | `@daex-dev/sdk/connect` (+ `/connect/browser`): another app's users sign in with their own ChatGPT or Cursor plan and its server makes AI calls with it. No runtime. See [connect.md](connect.md). |
 
 ## Gotchas / fragile areas
 
@@ -412,6 +413,7 @@ on PATH discovery.
 
 - Public docs: pages under `sdk/*.mdx` (nav in `docs.json`). Keep them in step
   with this page.
+- [Connect](connect.md): bring-your-own-plan sign-in and AI calls for other apps.
 - [Chat](../chat/README.md#caller-injected-mcp): engine-side injection.
 - [Personal chats](../personal-chats/README.md): the RPC the sidecar calls.
 - [ARCHITECTURE.md](../../ARCHITECTURE.md) §2.1: embedded profile and watchdog.

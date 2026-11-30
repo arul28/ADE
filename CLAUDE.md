@@ -108,6 +108,28 @@ phone.
    `daex secrets exec --env CLOUD_OWNER_TOKEN`. It is instant and never
    touches Stripe. Guide: `docs/features/ade-cloud/account-test-tool.md`.
 
+## Ads invariants
+
+Claude Code does not load `AGENTS.md`, so this is a copy of its **Ads
+invariants** section. Keep the two the same.
+
+Read **Ads invariants** in `docs/features/ade-cloud/README.md` before you
+touch `gravity.ts`, `gravityAd.ts`, `adPrice.ts`, `adProof.ts`,
+`sponsoredConsent.ts`, `sponsoredTurns.ts`, `sponsoredSmall.ts`,
+`sponsoredReport.ts` or `freeModelsMeter.ts` (all in
+`apps/account-directory/src/cloud/`). In short: every proof and every Free
+Models meter reset needs a card request behind it, and a card request backs
+only its own computer or phone (a message counts when its target had one in
+the last 4 hours or a proof just covered it; otherwise it opens one of a
+fixed few windows: 3 per target, 6 per account a day); a kept answer read
+again backs only from its turn's own request and only the targets that
+request named; a Free Models meter starts over at most once per turn; a
+window that was used is never refunded; rows that are no proof never count
+as a person's act; every count an app can raise has a per-account daily
+bound on the server, and every compare-then-write is one statement. In
+`/quality`, name the partner request and the server-side daily bound behind
+each new proof or meter reset.
+
 ## Main checkout
 
 Claude Code does not load `AGENTS.md`, so this is a copy of its **Main

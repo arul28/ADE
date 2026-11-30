@@ -2141,9 +2141,8 @@ export type RuntimeTarget = {
    * (`ade-darwin-arm64`, `ade-darwin-arm64.native.tar.gz`). Downloaded when a
    * release publishes only those.
    *
-   * DAEX-WINDOW: releases publish both names during the window. When it ends,
-   * keep these only while downloads of older releases (an explicit `channel`
-   * tag) matter.
+   * DAEX-OLD-RELEASES: keep these while downloads of releases from before the
+   * rename (an explicit `channel` tag) are supported; not a window-end deletion.
    */
   legacyBinaryAsset?: string;
   legacyArchiveAsset?: string;

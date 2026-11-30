@@ -1133,11 +1133,13 @@ export async function createMachineRemoteConnection(
       }
       if (method === "ade/actions/call" && params?.name === "run_ade_action" && isRecord(params.arguments) && params.arguments.domain === "mac_desktop") {
         // The screen there is this chat's work copy's (Mac, Windows or Linux Desktop).
-        const screenParams = withRemoteScreenArgs(params, roots.workspaceRoot);
+        const { params: screenCall, copyTo } = takeScreenScreenshotOut(params);
+        const screenParams = withRemoteScreenArgs(screenCall, roots.workspaceRoot);
         if (recordingStopFiledAsProof(method, screenParams)) {
           return await fileRemoteRecordingHere(screenParams, { backendName: MAC_DESKTOP_PROOF_BACKEND_NAME, toolName: "desktop record", label: "Desktop screen" });
         }
-        return await callRemote(method, screenParams);
+        const answer = await callRemote(method, screenParams);
+        return copyTo ? await bringRemoteScreenshotHere(answer, copyTo) : answer;
       }
       if (method === "ade/actions/call" && params?.name === "run_ade_action" && isRecord(params.arguments) && params.arguments.domain === "app_control") {
         const appControlParams = withRemoteAppControlArgs(params, roots.workspaceRoot, options.machineWorkCopy ?? null);
@@ -1224,6 +1226,21 @@ function takeScreenshotCopyTarget(params: JsonObject): { params: JsonObject; cop
   const { copyToCallerPath, ...rest } = args;
   const copyTo = toolArgs.action === "screenshot" ? asString(copyToCallerPath) : null;
   return { params: { ...params, arguments: { ...toolArgs, args: rest } }, copyTo };
+}
+
+/**
+ * `ade screen screenshot --out <path> --machine …` names a path HERE. Sent on,
+ * the other machine wrote the shot under its own work copy at that path glued
+ * on (`…/remote-work/…/C:/Users/…`). It is taken off the call, so the shot is
+ * taken where that machine keeps them, and kept for the copy back.
+ */
+function takeScreenScreenshotOut(params: JsonObject): { params: JsonObject; copyTo: string | null } {
+  const toolArgs = isRecord(params.arguments) ? params.arguments : null;
+  const args = toolArgs && isRecord(toolArgs.args) ? toolArgs.args : null;
+  const out = args ? asString(args.out) : null;
+  if (!toolArgs || !args || toolArgs.action !== "screenshot" || !out) return { params, copyTo: null };
+  const { out: _out, ...rest } = args;
+  return { params: { ...params, arguments: { ...toolArgs, args: rest } }, copyTo: path.resolve(out) };
 }
 
 /** The action's own record in an `ade/actions/call` answer: `{ structuredContent: { domain, action, result } }` or a bare one. */

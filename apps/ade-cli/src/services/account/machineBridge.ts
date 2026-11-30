@@ -154,6 +154,11 @@ export class MachineConnectionDroppedError extends Error {
   readonly code = "machine_connection_dropped";
 }
 
+/** A new connection to the machine could not be opened (it is restarting, or the network is down). Nothing was sent. */
+export class MachineUnreachableError extends Error {
+  readonly code = "machine_unreachable";
+}
+
 export function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
@@ -563,7 +568,7 @@ export function createMachineConnectionPool(options: MachineConnectionPoolOption
       return await pending;
     } catch (error) {
       if (state.connections.get(hostDeviceId) === pending) state.connections.delete(hostDeviceId);
-      throw new Error(`Couldn't reach ${machineName(machine)}: ${errorMessage(error)}`, { cause: error });
+      throw new MachineUnreachableError(`Couldn't reach ${machineName(machine)}: ${errorMessage(error)}`, { cause: error });
     }
   };
 

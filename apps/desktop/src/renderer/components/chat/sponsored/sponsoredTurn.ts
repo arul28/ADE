@@ -15,10 +15,12 @@ export type SponsoredTurn = {
 
 /**
  * The running turn, for the card asked for when its message was sent
- * (`phase: "send"`): the turn's id, as its first message carries it (the id
- * its reply's end asks under), and where its newest message is. `turnId` is
- * null when the turn's first message carries none (that provider's turn is
- * asked for only at its end).
+ * (`phase: "send"`): the turn's id, the one its reply's end asks under, and
+ * where its newest message is. The id is the one the turn's first message
+ * carries; a provider whose message carries none (Codex: its app server
+ * names the turn when it starts it) gives it in the turn's start
+ * (`status: started`). `turnId` is null when the turn started with no id
+ * named (that turn is asked for only at its end).
  */
 export type SponsoredSentTurn = { turnId: string | null; index: number };
 
@@ -38,25 +40,46 @@ const reachesModel = (event: UserMessageEvent): boolean =>
 
 /**
  * The turn running now (the messages after the last finished turn): its id
- * from its first message, and its newest message with text. Null before any
- * message of the turn, or for one older than a day. One pass back to the last
- * finished turn; the slot runs it only until the turn's send ask went.
+ * from its first message, or from the turn's start after it, and its newest
+ * message with text. Null before any message of the turn, for one older than
+ * a day, or while a first message with no id waits for its turn's start (the
+ * turn's next event is that start, or the turn named none). One pass back to
+ * the last finished turn; the slot runs it only until the turn's send ask went.
  */
 export function sentTurn(events: readonly AgentChatEventEnvelope[], now = Date.now()): SponsoredSentTurn | null {
   let first: UserMessageEvent | null = null;
+  let firstIndex = -1;
   let newest = -1;
+  // The turn's starts, newest first, and the newest event of any other kind.
+  const starts: Array<{ index: number; turnId: string | undefined }> = [];
+  let newestOther = -1;
   for (let index = events.length - 1; index >= 0; index -= 1) {
     const event = events[index]!.event;
     if (event.type === "done") break;
-    if (event.type !== "user_message" || !reachesModel(event)) continue;
+    if (event.type === "status" && event.turnStatus === "started") {
+      starts.push({ index, turnId: event.turnId });
+      continue;
+    }
+    if (event.type !== "user_message") {
+      if (newestOther < 0) newestOther = index;
+      continue;
+    }
+    if (!reachesModel(event)) continue;
     first = event;
+    firstIndex = index;
     if (newest < 0 && tail(event.displayText ?? event.text)) newest = index;
   }
   if (!first || newest < 0) return null;
   const sentAt = Date.parse(events[newest]!.timestamp);
   if (!Number.isFinite(sentAt) || now - sentAt > SPONSORED_TURN_FRESH_MS) return null;
-  const turnId = first.turnId && CARD_KEY.test(first.turnId) ? first.turnId : null;
-  return { turnId, index: newest };
+  const idOf = (id: string | undefined): string | null => (id && CARD_KEY.test(id) ? id : null);
+  if (first.turnId) return { turnId: idOf(first.turnId), index: newest };
+  // No id on the message: the turn's first start after it names the turn, once it comes.
+  const started = [...starts].reverse().find((start) => start.index > firstIndex);
+  if (started) return { turnId: idOf(started.turnId), index: newest };
+  // The turn went on with no start after the message: it named none.
+  if (newestOther > firstIndex) return { turnId: null, index: newest };
+  return null;
 }
 
 /**

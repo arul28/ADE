@@ -1,4 +1,4 @@
-import { adsOnHere, countStoredFirstProof, freeSmallWayOut, noteActivityReport, noteOutsideAgentWork, readWakePrice, syncComputerPrice, wakeRateMilli } from "./adPrice";
+import { adsOnHere, countStoredFirstProof, firstMessageRoom, freeSmallWayOut, messageTurnIds, nextProofDayAt, noRoomOf, noteActivityReport, noteOutsideAgentWork, proofDayFull, readWakePrice, syncComputerPrice, wakeRateMilli, type ProofAnswer } from "./adPrice";
 import { firstMessageRate, proofIds, proveWakeMessage } from "./adProof";
 import { authenticate } from "../callerToken";
 import { liveUsedWithPhones } from "./credits";
@@ -107,6 +107,7 @@ import {
   CLOUD_PLANS,
   DISK_STEP_GB,
   SMALL_NO_CARDS_RATE_MILLI,
+  SMALL_SHAPE,
   WAKE_PORT,
   cloudSizeFor,
   isMeteredStatus,
@@ -219,6 +220,43 @@ const SMALL_WAY_OUT = {
   ads_on: " Small computers keep working in chats with ads: send a message to start one.",
   ads_off: " With ads on, Small computers keep working.",
 } as const;
+/** Which refusal for want of room: a sleeping computer's wake, or a new computer's create. */
+type NoAdRoomKind = "wake" | "create";
+/** "in about 3 hours": when the room comes back at the latest (`noRoomOf`), or "later" when nothing says. */
+const roomWaitWords = (at: number | null, now: number): string => {
+  if (at == null) return "later";
+  const minutes = Math.max(1, Math.ceil((at - now) / 60_000));
+  if (minutes < 60) return `in about ${minutes} minute${minutes === 1 ? "" : "s"}`;
+  const hours = Math.round(minutes / 60);
+  return `in about ${hours} hour${hours === 1 ? "" : "s"}`;
+};
+/**
+ * Free under Pricing v3 with no credits: a Small whose message was refused
+ * the price with ads only for want of room (`adPrice.ts` `noRoomOf`), in
+ * words true for its case. Its own computer's room (`computer`): a look at
+ * the newest reply in one of its chats is a card request there, which backs
+ * it. The account's (`account`): a card request backs only its own computer,
+ * so a wake still comes back with a look in its own chats, and a new
+ * computer only with time.
+ */
+const noAdRoomSentence = (which: NoAdRoomKind, room: { pool: "computer" | "account"; at: number | null }, now: number): string => {
+  const wait = roomWaitWords(room.at, now);
+  const why = room.pool === "computer"
+    ? "This Small computer already started several times today with no ad seen in its chats"
+    : "Your account already started several cloud computers today with no ad seen in their chats";
+  return which === "wake"
+    ? `You're out of DAEX Cloud credits for this period. ${why}, so this message can't start ${room.pool === "computer" ? "it" : "this Small computer"} at the price with ads. Open one of its chats and look at the newest reply, then send again, or try again ${wait}.`
+    : `You're out of DAEX Cloud credits for this period. ${why}, so this message can't start a new Small computer at the price with ads. Try again ${wait}.`;
+};
+/**
+ * Free under Pricing v3 with no credits: a Small whose message the account's
+ * proofs for the day refused (`adPrice.ts` `PROOFS_A_DAY`). No message or look
+ * helps until the UTC day starts over, so it says when that is.
+ */
+const adDayFullSentence = (which: NoAdRoomKind, now: number): string =>
+  `You're out of DAEX Cloud credits for this period, and your account reached today's limit for messages at the price with ads, so this message can't start ${which === "wake" ? "this" : "a new"} Small computer. It works again tomorrow: the day starts over at midnight UTC, ${roomWaitWords(nextProofDayAt(now), now)}.`;
+/** A Small's shape, not a Mac: the size whose price with ads Free runs at with no credits. */
+const isSmallShape = (shape: { type: string; cpu: number; memoryGb: number }): boolean => shape.type !== "mac" && shape.cpu === SMALL_SHAPE.cpu && shape.memoryGb === SMALL_SHAPE.memoryGb;
 const outOfHoursSentence = (smallFree: boolean, wayOut: keyof typeof SMALL_WAY_OUT | null): string => (smallFree
   ? "You're out of DAEX Cloud credits for this period. Small computers don't use credits, so they keep working."
   : `You're out of DAEX Cloud credits for this period.${wayOut ? SMALL_WAY_OUT[wayOut] : ""}`);
@@ -522,6 +560,14 @@ async function getAccountContext(env: CloudEnv, userId: string, now: number): Pr
   outOfHoursAt: (rateMilli: number, mac?: boolean) => Refused | null;
   /** Small runs without hours for this account now (`smallUsesNoHours`). */
   smallFree: boolean;
+  /**
+   * The refusal of a Small whose message found no room at the price with ads (`noAdRoomSentence`, and
+   * `roomAt`: when room comes back at the latest); a GitHub hold, or an account with no free plan, still
+   * hears its own reason. `instanceId`: the computer a wake is for (null for a create).
+   */
+  noAdRoom: (which: NoAdRoomKind, instanceId: string | null) => Promise<Refused>;
+  /** The refusal of a Small whose message the account's proofs for the day refused (`adDayFullSentence`); a GitHub hold, or no free plan, keeps its own. */
+  adDayFull: (which: NoAdRoomKind) => Refused;
 }> {
   const account = await loadAccount(env, userId, now);
   const computers = await listComputers(env, userId);
@@ -544,6 +590,15 @@ async function getAccountContext(env: CloudEnv, userId: string, now: number): Pr
       return isOutOfHoursFor(account, liveUsed, rate) ? { response: refusal(mac), refusal: "out_of_hours" } : null;
     },
     outOfHoursAt: (rateMilli, mac = false) => (isOutOfHoursFor(account, liveUsed, rateMilli) ? { response: refusal(mac), refusal: "out_of_hours" } : null),
+    noAdRoom: async (which, instanceId) => {
+      if (held || hasNoFreePlan(account)) return { response: refusal(false), refusal: "out_of_hours" };
+      const room = await noRoomOf(env as GravityEnv, account.user_id, instanceId, now);
+      const detail: CloudOutOfHoursDetail = { adProof: "no_room", ...(room.at != null ? { roomAt: room.at } : {}) };
+      return { response: fail("out_of_hours", noAdRoomSentence(which, room, now), 402, detail), refusal: "out_of_hours" };
+    },
+    adDayFull: (which) => (held || hasNoFreePlan(account)
+      ? { response: refusal(false), refusal: "out_of_hours" }
+      : { response: fail("out_of_hours", adDayFullSentence(which, now), 402), refusal: "out_of_hours" }),
   };
 }
 
@@ -556,13 +611,28 @@ async function wakeBlocker(
   computer: ComputerRow,
   now: number,
   multiplierMilli = computer.multiplier_milli,
-): Promise<{ blocked: Refused | null; account: AccountRow }> {
-  const { account, outOfHoursFor, outOfHoursAt } = await getAccountContext(env, computer.user_id, now);
+): Promise<{ blocked: Refused | null; account: AccountRow; noAdRoom: (which: NoAdRoomKind, instanceId: string | null) => Promise<Refused>; adDayFull: (which: NoAdRoomKind) => Refused }> {
+  const { account, outOfHoursFor, outOfHoursAt, noAdRoom, adDayFull } = await getAccountContext(env, computer.user_id, now);
   // Pricing v3: the computer wakes at the price it has now (a Small on Free with a live proof at the
   // price with ads, 0; a paid plan's Small, 0), not its size's rule. A resize keeps the size's rule.
   const v3Rate = multiplierMilli === computer.multiplier_milli ? await wakeRateMilli(env as GravityEnv, account, computer, now) : null;
   const mac = isMacRow(computer);
-  return { account, blocked: v3Rate != null ? outOfHoursAt(v3Rate, mac) : outOfHoursFor(multiplierMilli, mac) };
+  return { account, noAdRoom, adDayFull, blocked: v3Rate != null ? outOfHoursAt(v3Rate, mac) : outOfHoursFor(multiplierMilli, mac) };
+}
+
+/**
+ * A wake at 0 credits after its message's proof (`proveWakeMessage`): still
+ * refused, a Small whose message found no room, or met the account's proofs
+ * for the day, says so, not that Small keeps working in chats with ads.
+ */
+async function wakeAfterProof(env: CloudEnv, computer: ComputerRow, now: number, proof: ProofAnswer | null): Promise<{ blocked: Refused | null; account: AccountRow }> {
+  const { account, blocked, noAdRoom, adDayFull } = await wakeBlocker(env, (await ownedComputer(env, computer.user_id, computer.instance_id)) ?? computer, now);
+  const small = !isMacRow(computer) && isSmallShape({ type: computer.type, cpu: computer.cpu, memoryGb: computer.memory_gb });
+  if (blocked?.refusal !== "out_of_hours" || !small || !proof || proof.counted) return { account, blocked };
+  if (proof.noRoom) return { account, blocked: await noAdRoom("wake", computer.instance_id) };
+  // Past a bound (`not_cloud`, the contract's only word for it): the day's proofs, when they are what refused it.
+  if (proof.reason === "not_cloud" && await proofDayFull(env as GravityEnv, account.user_id, now)) return { account, blocked: adDayFull("wake") };
+  return { account, blocked };
 }
 
 /**
@@ -654,11 +724,18 @@ async function reserveComputer(env: CloudEnv, account: AccountRow, args: {
    */
   adPrice?: { rates: V3Rate; proof: { chatId: string; messageId: string } } | null;
   now: number;
-}): Promise<{ ok: true; pendingId: string; adPriceTaken?: true } | ({ ok: false } & Refused) | { ok: false; response: Response; refusal: null } | { ok: false; replay: true }> {
+}): Promise<{ ok: true; pendingId: string; adPriceTaken?: true | "room" | "day" } | ({ ok: false } & Refused) | { ok: false; response: Response; refusal: null } | { ok: false; replay: true }> {
   const pendingId = newPendingId();
-  // The ad price is one message's for one computer: this write decides it, so of two creates naming the
-  // message only one gets it; the other is reserved at the full price (`adPriceTaken`).
-  const proofGuard = args.adPrice ? { sql: `and not ${FIRST_PROOF_TAKEN_SQL}`, binds: firstProofTakenBinds(account.user_id, args.adPrice.proof.messageId) } : { sql: "", binds: [] };
+  // The ad price is one message's for one computer (a retried create under another request id names the same
+  // message, so it opens no second window): this write decides it, so of two creates naming the
+  // message only one gets it; the other is reserved at the full price (`adPriceTaken`). So does the room
+  // for a window-opening message (`firstMessageRoom`): of two creates at the last room, one gets it.
+  const room = args.adPrice ? firstMessageRoom(account.user_id, args.now) : null;
+  const taken = args.adPrice ? { sql: FIRST_PROOF_TAKEN_SQL, binds: firstProofTakenBinds(account.user_id, args.adPrice.proof.messageId) } : null;
+  const adPriceRefused = taken && room
+    ? { sql: `(${taken.sql} or not (${room.day.sql}) or not (${room.room.sql}))`, binds: [...taken.binds, ...room.day.binds, ...room.room.binds] }
+    : null;
+  const proofGuard = adPriceRefused ? { sql: `and not ${adPriceRefused.sql}`, binds: adPriceRefused.binds } : { sql: "", binds: [] };
   const cutoff = args.now - PENDING_TIMEOUT_MS;
   const hideMacs = !await macReaches(env, account.user_id);
   const count = accountComputerCountSql("?", { moveFrom: args.moveFromInstanceId, cutoff, hideMacs });
@@ -699,11 +776,14 @@ async function reserveComputer(env: CloudEnv, account: AccountRow, args: {
   const tagTaken = await env.DB.prepare("select 1 as taken from cloud_computers where request_id = ? and user_id <> ? limit 1")
     .bind(args.requestId, account.user_id).first<{ taken: number }>();
   if (tagTaken) return { ok: false, response: badRequest("That request can't be used."), refusal: null };
-  if (args.adPrice) {
-    const taken = await env.DB.prepare(`select ${FIRST_PROOF_TAKEN_SQL} as taken`).bind(...proofGuard.binds).first<{ taken: number }>();
-    if (taken?.taken) {
+  if (adPriceRefused && taken && room) {
+    // Why the ad price went: the message was taken, or the account's room for a window-opening message was
+    // (`room`, so a Small's refusal at the full price says so), or the day's proofs.
+    const read = await env.DB.prepare(`select (${taken.sql}) as message, not (${room.day.sql}) as day, not (${room.room.sql}) as room`)
+      .bind(...taken.binds, ...room.day.binds, ...room.room.binds).first<{ message: number; day: number; room: number }>();
+    if (read?.message || read?.day || read?.room) {
       const full = await reserveComputer(env, account, { ...args, adPrice: null });
-      return full.ok ? { ...full, adPriceTaken: true } : full;
+      return full.ok ? { ...full, adPriceTaken: read.message ? true : read.day ? "day" : "room" } : full;
     }
   }
   const awake = await awakeCount(env, account.user_id, args.now);
@@ -719,10 +799,10 @@ async function reserveComputer(env: CloudEnv, account: AccountRow, args: {
 }
 
 /** A first message counted already, or kept by a live computer's reservation to count (`ad_first_proof`, `[chat id, message id]`). */
-const FIRST_PROOF_TAKEN_SQL = `(exists (select 1 from cloud_ad_proofs where user_id = ? and turn_id in ('msg:' || ?, 'new:' || ?))
+const FIRST_PROOF_TAKEN_SQL = `(exists (select 1 from cloud_ad_proofs where user_id = ? and turn_id in (?, ?, ?))
   or exists (select 1 from cloud_computers where user_id = ? and deleted_at is null and ad_first_proof is not null
     and case when json_valid(ad_first_proof) then json_extract(ad_first_proof, '$[1]') end = ?))`;
-const firstProofTakenBinds = (userId: string, messageId: string): string[] => [userId, messageId, messageId, userId, messageId];
+const firstProofTakenBinds = (userId: string, messageId: string): string[] => [userId, ...messageTurnIds(messageId), userId, messageId];
 
 async function releasePending(env: CloudEnv, pendingId: string): Promise<void> {
   await env.DB.prepare("delete from cloud_computers where instance_id = ?").bind(pendingId).run();
@@ -895,7 +975,7 @@ export async function createComputer(env: CloudEnv, userId: string, provider: Cl
     reportCloudFailure("cloud.create_refused_no_template_version", { userId, channel });
     return refused(fail("template_unset", CANT_MAKE_COMPUTER_MESSAGE, 503));
   }
-  const { account, computers, outOfHoursFor, outOfHoursAt } = await getAccountContext(env, userId, now);
+  const { account, computers, outOfHoursFor, outOfHoursAt, noAdRoom, adDayFull } = await getAccountContext(env, userId, now);
   const isMove = body.moveFromInstanceId !== undefined;
   const action = isMove ? "move" : "create";
   const { metadata, requestId } = withRequestId(env, clientMetadata);
@@ -909,10 +989,17 @@ export async function createComputer(env: CloudEnv, userId: string, provider: Cl
   // Pricing v3: a person's first message for it (never an agent's or an automation's) is its proof,
   // so it starts at the price with ads, and the hours check reads that price (Free's Small: 0).
   const firstProof = extras.adProof && !isMove && !clientMetadata.ade_made_by_agent ? extras.adProof : null;
-  const adRates = firstProof ? await firstMessageRate(env as GravityEnv, account, size, firstProof, now, waitUntil) : null;
+  const first = firstProof ? await firstMessageRate(env as GravityEnv, account, size, firstProof, now, waitUntil) : null;
+  const adRates = first?.rates ?? null;
   // Only the size being made: a Small computer never uses hours.
   const empty = adRates ? outOfHoursAt(adRates.adMilli, size.type === "mac") : outOfHoursFor(size.multiplierMilli, size.type === "mac");
-  if (empty) return refused(refuse(empty));
+  // A Small at 0 credits whose first message lost the price with ads for want of room (`noAdRoom`) or to the
+  // day's proofs (`adDayFull`) says which; any other refusal keeps its own words.
+  const adPriceRefusal = async (refusal: Refused, why: "room" | "day" | null | undefined): Promise<Refused> => {
+    if (!why || refusal.refusal !== "out_of_hours" || !isSmallShape(size)) return refusal;
+    return why === "room" ? await noAdRoom("create", null) : adDayFull("create");
+  };
+  if (empty) return refused(refuse(await adPriceRefusal(empty, first?.noRoom ? "room" : first?.dayFull ? "day" : null)));
   // The owner's cap limits free use only: a paid account is never refused here.
   if (await freeCapRefuses(env, account, now, waitUntil)) return refused(refuse({ response: cantMakeComputer(), refusal: "owner_limit" }));
   // An account over its plan gets no new computer, a move's included: a move whose source outlives it would add one.
@@ -950,11 +1037,12 @@ export async function createComputer(env: CloudEnv, userId: string, provider: Cl
     return refused(reservation.refusal ? refuse({ response: reservation.response, refusal: reservation.refusal }) : reservation.response);
   }
   if (reservation.adPriceTaken) {
-    // Another create took the message first: this one is at the full price, and its hours are checked at it.
+    // Another create took the message, or the last room for a window-opening message, first: this one is at the
+    // full price, and its hours are checked at it. A Small that lost the last room (or met the day's proofs) says so, as above.
     const fullEmpty = outOfHoursFor(size.multiplierMilli, size.type === "mac");
     if (fullEmpty) {
       await releasePending(env, reservation.pendingId);
-      return refused(refuse(fullEmpty));
+      return refused(refuse(await adPriceRefusal(fullEmpty, reservation.adPriceTaken === true ? null : reservation.adPriceTaken)));
     }
   }
 
@@ -1438,8 +1526,8 @@ async function handleStart(request: Request, env: CloudEnv, computer: ComputerRo
   // so a Small on Free with ads on wakes at the price with ads (`adProof.ts`).
   const adProof = body.adProof && typeof body.adProof === "object" ? body.adProof as Record<string, unknown> : null;
   if (blocked && !outside && body.origin !== "mcp" && adProof) {
-    await proveWakeMessage(env as GravityEnv, request, account, computer, adProof.chatId, adProof.messageId, now, waitUntil);
-    ({ account, blocked } = await wakeBlocker(env, (await ownedComputer(env, computer.user_id, computer.instance_id)) ?? computer, now));
+    const proof = await proveWakeMessage(env as GravityEnv, request, account, computer, adProof.chatId, adProof.messageId, now, waitUntil);
+    ({ account, blocked } = await wakeAfterProof(env, computer, now, proof));
   }
   if (outside || blocked) {
     // Every wake is use, so none goes through at 0 hours (a Small computer's does). The lanes' work reads from their backups with no wake.
@@ -2340,8 +2428,8 @@ function chatWakeFor(request: Request, env: CloudEnv, userId: string, provider: 
     if (isMacRow(computer) && !await macReaches(env, computer.user_id)) return fail("computer_unavailable", CLOUD_COMPUTER_UNAVAILABLE_SENTENCE, 409);
     let { account, blocked } = await wakeBlocker(env, computer, now, multiplierMilli);
     if (blocked && !outsideAgent && message && multiplierMilli === computer.multiplier_milli) {
-      await proveWakeMessage(env as GravityEnv, request, account, computer, message.chatId, message.messageId, now, ctx.waitUntil);
-      ({ account, blocked } = await wakeBlocker(env, (await ownedComputer(env, computer.user_id, computer.instance_id)) ?? computer, now));
+      const proof = await proveWakeMessage(env as GravityEnv, request, account, computer, message.chatId, message.messageId, now, ctx.waitUntil);
+      ({ account, blocked } = await wakeAfterProof(env, computer, now, proof));
     }
     const outside = outsideAgentRefusal(account, outsideAgent);
     if (outside) {

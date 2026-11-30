@@ -252,6 +252,7 @@
         "sdk/types",
         "sdk/accounts",
         "sdk/server",
+        "sdk/connect",
         "sdk/testing"
       ]
     }

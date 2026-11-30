@@ -1,3 +1,4 @@
+import { notMarkerSql } from "./adPrice";
 import { MOVE_HOLDS_MESSAGES_SQL } from "./moves";
 import { logCloud, powerLogStatement, type CloudEnv, type ComputerRow } from "./store";
 
@@ -37,7 +38,8 @@ type IdleBusyRead = { launch: number; queued: number; recent_use: number; refusa
  * - a launch for it still before its chat (`cloud_launches`, not ended);
  * - a chat message queued for it and not delivered (`cloud_chat_messages`);
  * - a person's act in the last minute: a start or wake, a message proof
- *   (`kind` sent), a chat message queued for it.
+ *   (`kind` sent; a refused or released message's row is none, `notMarkerSql`),
+ *   a chat message queued for it.
  * A launch or message row counts only within {@link IDLE_BUSY_RECENT_MS}.
  * Refusals count in a row since the last power change (start, wake, sleep,
  * stop) and the person's last act, read back {@link IDLE_REFUSAL_STREAK_MS};
@@ -55,7 +57,7 @@ export async function idleSleepBusy(env: CloudEnv, computer: Pick<ComputerRow, "
       ), ?4))),
       acts (at) as (
         select max(created_at) from cloud_power_log where instance_id = ?1 and action in ('start', 'wake') and created_at >= (select at from floor)
-        union all select max(at) from cloud_ad_proofs where instance_id = ?1 and at >= (select at from floor) and kind = 'sent'
+        union all select max(at) from cloud_ad_proofs where instance_id = ?1 and at >= (select at from floor) and kind = 'sent' and ${notMarkerSql()}
         union all select max(created_at) from cloud_chat_messages where instance_id = ?1 and created_at >= (select at from floor)
       ),
       last_act (at) as (select coalesce(max(at), 0) from acts)

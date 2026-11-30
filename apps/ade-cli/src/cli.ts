@@ -31449,7 +31449,7 @@ async function runServe(
           onGrowing: chat
             ? async ({ fromGb, toGb, cardId }) => {
               shown.card = { cardId, fromGb, toGb };
-              await postGrowCard(chat, buildCloudDiskGrowCard({ cardId, fromGb, toGb, reason: ask.reason, phase: "growing" }));
+              await postGrowCard(chat, buildCloudDiskGrowCard({ cardId, fromGb, toGb, askedToGb: ask.toGb, reason: ask.reason, phase: "growing" }));
             }
             : undefined,
         });
@@ -31476,7 +31476,7 @@ async function runServe(
     const told = cloudDiskGrower.afterRestart();
     if (told && !told.cardId) cloudDiskGrower.noticesSent();
     if (told?.cardId) {
-      const card = buildCloudDiskGrowCard({ cardId: told.cardId, fromGb: told.fromGb, toGb: told.toGb, reason: told.reason, phase: told.grew === false ? "same" : "grew", freeGb: told.freeGb });
+      const card = buildCloudDiskGrowCard({ cardId: told.cardId, fromGb: told.fromGb, toGb: told.toGb, askedToGb: told.askedToGb, reason: told.reason, phase: told.grew === false ? "same" : "grew", freeGb: told.freeGb });
       let pending = told.chats;
       let sent = 0;
       const attempt = async (left: number): Promise<void> => {
@@ -32989,6 +32989,12 @@ async function runServe(
     });
     externalChats.setExternalParentRouter(crossScopeChats.router);
     crossScopeChats.start();
+    // A cloud card asked from a chat in another project (`--project-root`)
+    // is shown in that chat, in the project that holds it.
+    const scopedChats = crossScopeChats;
+    const { setCloudCardChatLocator } = await import("../../desktop/src/main/services/adeActions/registry");
+    setCloudCardChatLocator(async (chatSessionId) =>
+      (await scopedChats.locateChat(chatSessionId, { boot: false }))?.runtime.agentChatService ?? null);
     // Work copies here for chats on other machines: a sweep a minute after
     // start and then hourly deletes copies unused for a week and copies whose
     // chat its own machine says is deleted or archived.

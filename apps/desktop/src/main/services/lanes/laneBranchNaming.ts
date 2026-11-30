@@ -587,6 +587,7 @@ export function createLaneBranchNaming(deps: {
       primaryBranch: primary?.branch_ref ? plainLaneStartBranch(primary.branch_ref) : null,
       branchPrefix: renderLaneBranchPrefix(defaults.branchPattern, user),
       branchUser: laneBranchSlug(user) || null,
+      ...(deps.getNewLaneSettings()?.branchPatternMovedFromOldDefault() ? { branchPatternMovedFromOldDefault: true } : {}),
     };
   };
 
@@ -707,7 +708,7 @@ export function createLaneBranchNaming(deps: {
         }
         next.branchPattern = pattern;
       }
-      newLaneSettings.setDefaults(next);
+      newLaneSettings.setDefaults(next, { patternPicked: patch.branchPattern !== undefined });
       return getNewLaneDefaults();
     },
 
