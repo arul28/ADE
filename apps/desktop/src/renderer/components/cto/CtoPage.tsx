@@ -432,11 +432,15 @@ export function CtoPage({ active = true }: { active?: boolean } = {}) {
         const modelUpdate = selection.modelId === session.modelId
           ? { reasoningEffort: selection.reasoningEffort }
           : {};
+        // The saved Copilot window rides along, so "Switch back" from a
+        // backup lands on the main pick's window, not the backup's.
+        const contextTier = saved.identity.modelPreferences?.copilotContextTier;
         const updated = await window.ade.agentChat.updateSession({
           sessionId: session.id,
           modelId: selection.modelId,
           ...modelUpdate,
           fastMode: nextFastMode,
+          ...(contextTier ? { copilotContextTier: contextTier } : {}),
         }, ctoPin);
         ctoPrimarySessions.set(sessionCacheKey, updated);
         setSession(updated);
