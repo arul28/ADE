@@ -366,11 +366,16 @@ const REVOKE_TRY_TIMEOUT_MS = 10_000;
 /**
  * Sign out at OpenAI (revokes the refresh token). Resolves `true` once OpenAI
  * confirmed (an already-dead token counts), `false` when it could not confirm.
- * Only a network failure or a 5xx is retried, twice; never throws.
+ * The discovery document is fetched once; the revocation request is retried
+ * twice on a network failure or a 5xx. Each request gives up after 10 s, and
+ * the caller's signal stops it all. Never throws.
  */
 export async function revokeCodexCredential(credential: CodexCredential, options: CodexCallOptions = {}): Promise<boolean> {
   if (!credential.refreshToken) return true;
-  const bounded = (): CodexCallOptions => ({ ...options, signal: AbortSignal.timeout(REVOKE_TRY_TIMEOUT_MS) });
+  const bounded = (): CodexCallOptions => {
+    const timeout = AbortSignal.timeout(REVOKE_TRY_TIMEOUT_MS);
+    return { ...options, signal: options.signal ? AbortSignal.any([options.signal, timeout]) : timeout };
+  };
   let endpoint: string | undefined;
   try {
     const discovery = await codexFetch(OPENID_CONFIGURATION_URL, {}, bounded(), "OpenAI's sign-in service");
@@ -382,6 +387,7 @@ export async function revokeCodexCredential(credential: CodexCredential, options
   if (!endpoint) return false;
   const form = new URLSearchParams({ token: credential.refreshToken, token_type_hint: "refresh_token", client_id: credential.clientId }).toString();
   for (let attempt = 0; attempt < 3; attempt += 1) {
+    if (options.signal?.aborted) return false;
     if (attempt > 0) await new Promise((resolve) => setTimeout(resolve, 500 * 2 ** attempt));
     try {
       const response = await codexFetch(

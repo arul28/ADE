@@ -125,7 +125,13 @@ export function createConnectVault(options: ConnectVaultOptions): ConnectVault {
   const flushUnsaved = async (storageKey: string): Promise<CodexCredential | undefined> => {
     const pending = unsaved.get(storageKey);
     if (!pending) return undefined;
-    const stored = await read(storageKey).catch(() => null);
+    let stored: ConnectCredential | null;
+    try {
+      stored = await read(storageKey);
+    } catch {
+      // Storage still failing: the copy holds the only live refresh token, keep it.
+      return pending.credential;
+    }
     if (stored?.provider !== "codex" || stored.refreshToken !== pending.replaced) {
       unsaved.delete(storageKey);
       return undefined;
