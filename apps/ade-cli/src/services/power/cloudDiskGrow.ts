@@ -354,7 +354,7 @@ export function createCloudDiskGrower(deps: {
     disk: { space: DiskSpace; pressure: DiskPressureState },
     signal?: AbortSignal,
     onAsking?: (toGb: number) => void | Promise<void>,
-    ask: { toGb?: number; note?: { origin?: CloudDiskGrowOrigin; reason?: string; chats?: CloudDiskGrowChat[] } } = {},
+    ask: { toGb?: number; note?: { origin?: CloudDiskGrowOrigin; reason?: string; askedToGb?: number; chats?: CloudDiskGrowChat[] } } = {},
   ): Promise<GrowStep> => {
     const client = await deps.client();
     if (!client) return { state: "unavailable" };
@@ -594,14 +594,14 @@ export function createCloudDiskGrower(deps: {
       const awaitGrowth = async (fromBytes: number, fromGb: number, toGb: number, already: boolean, stillAsked?: () => boolean): Promise<CloudDiskGrowAnswer> => {
         const grew = await waitForGrowth(fromBytes, signal, stillAsked);
         const after = readDiskSpace(deps.path);
-        // Grown, yet less free than this ask needs (other work wrote meanwhile): say so.
-        const short = after && ask.needFreeBytes != null && after.freeBytes < ask.needFreeBytes
-          ? ` That's less than the ${gb(ask.needFreeBytes)} asked for: free some space, or ask again.`
-          // This ask's own `--disk`, past the size's last whole step, stopped at it (`cloudDiskGrowFit`): say why it
-          // isn't the size asked for. An earlier grow waited on (`already`) may have been someone else's smaller one.
-          : !already && ask.toGb != null && toGb < ask.toGb
-            ? ` ${toGb} GB is the most this size's disk grows to (it grows in whole steps), not the ${ask.toGb} GB asked for.`
-            : "";
+        // Grown, yet less free than this ask needs (other work wrote meanwhile), or this ask's own `--disk` stopped at
+        // the size's last whole step (`cloudDiskGrowFit`; an earlier grow waited on may be someone else's smaller one).
+        let short = "";
+        if (after && ask.needFreeBytes != null && after.freeBytes < ask.needFreeBytes) {
+          short = ` That's less than the ${gb(ask.needFreeBytes)} asked for: free some space, or ask again.`;
+        } else if (!already && ask.toGb != null && toGb < ask.toGb) {
+          short = ` ${toGb} GB is the most this size's disk grows to (it grows in whole steps), not the ${ask.toGb} GB asked for.`;
+        }
         return grew && after
           ? { state: "grown", fromGb, toGb, message: `This computer's disk grew to ${toGb} GB; ${gb(after.freeBytes)} is free now.${short}` }
           : { state: "growing", fromGb, toGb, message: `${BRAND.NAME} ${already ? "already " : ""}asked to grow this disk to ${toGb} GB, and the computer hasn't restarted yet. Try again in a few minutes.` };
@@ -662,10 +662,15 @@ export function createCloudDiskGrower(deps: {
         if (typeof first !== "number") return first;
         let toGb = first;
         const cardId = `cloud-disk-grow:${deps.instanceId}:${now()}`;
-        const note = { origin: ask.origin, reason: ask.reason.slice(0, 200), ...(ask.chat ? { chats: [ask.chat], cardId } : {}) };
+        const noteFor = (targetGb: number) => ({
+          origin: ask.origin,
+          reason: ask.reason.slice(0, 200),
+          ...(ask.toGb != null && targetGb < ask.toGb ? { askedToGb: ask.toGb } : {}),
+          ...(ask.chat ? { chats: [ask.chat], cardId } : {}),
+        });
         const onAsking = (askedGb: number) => ask.onGrowing?.({ fromGb, toGb: askedGb, cardId });
         if (signal.aborted) return { state: "unavailable", message: "Cancelled before the disk grew." };
-        let step = await growOneStep(ask.stillIdle, disk, signal, onAsking, { toGb, note });
+        let step = await growOneStep(ask.stillIdle, disk, signal, onAsking, { toGb, note: noteFor(toGb) });
         // Two of the account's computers growing at once: the one that lost the reservation asks again, on the fit read again.
         for (const waitMs of SETUP_GROW_RACE_RETRY_MS) {
           if (step.state !== "changed" || signal.aborted) break;
@@ -673,7 +678,7 @@ export function createCloudDiskGrower(deps: {
           const again = await fitNow();
           if (typeof again !== "number") return again;
           toGb = again;
-          step = await growOneStep(ask.stillIdle, disk, signal, onAsking, { toGb, note });
+          step = await growOneStep(ask.stillIdle, disk, signal, onAsking, { toGb, note: noteFor(toGb) });
         }
         deps.logger?.info("cloud.disk_grow_to_fit", { origin: ask.origin, step: step.state, fromGb, toGb });
         switch (step.state) {
@@ -720,6 +725,7 @@ export function createCloudDiskGrower(deps: {
       cardId: string | null;
       fromGb: number | null;
       toGb: number;
+      askedToGb: number | null;
       reason: string | null;
       freeGb: number | null;
     } | null {
@@ -734,6 +740,7 @@ export function createCloudDiskGrower(deps: {
         cardId: toldBeforeRestart.cardId ?? null,
         fromGb: toldBeforeRestart.fromGb ?? null,
         toGb: toldBeforeRestart.toGb,
+        askedToGb: toldBeforeRestart.askedToGb ?? null,
         reason: toldBeforeRestart.reason ?? null,
         freeGb: space ? gbOneDecimal(space.freeBytes) : null,
       };

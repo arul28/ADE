@@ -24,6 +24,8 @@ export function buildCloudDiskGrowCard(input: {
   cardId: string;
   fromGb: number | null;
   toGb: number;
+  /** The `--disk` size asked for when clamping stopped below it (`cloudDiskGrowFit`). */
+  askedToGb?: number | null;
   reason: string | null;
   phase: CloudDiskGrowCardPhase;
   /** Free space once back, in GB (one decimal). */
@@ -32,6 +34,9 @@ export function buildCloudDiskGrowCard(input: {
   detail?: string | null;
 }): AdeCardPayload {
   const sizes = input.fromGb != null ? `${input.fromGb} GB → ${input.toGb} GB` : `To ${input.toGb} GB`;
+  const clampedNote = input.askedToGb != null && input.toGb < input.askedToGb
+    ? `${input.toGb} GB is the most this size's disk grows to (it grows in whole steps), not the ${input.askedToGb} GB asked for.`
+    : null;
   const ask: AdeCardRow = { key: "ask", icon: "pass", text: `Asked ${BRAND.CLOUD_NAME} for a ${input.toGb} GB disk`, detail: input.reason };
   if (input.phase === "growing") {
     return {
@@ -45,23 +50,24 @@ export function buildCloudDiskGrowCard(input: {
         { key: "restart", icon: "running", text: `Restart the computer and start ${BRAND.NAME} again` },
         { key: "continue", icon: "queued", text: "Continue this chat" },
       ],
-      fallbackText: `${BRAND.NAME} is growing this computer's disk (${sizes}). The computer restarts for a moment, then ${BRAND.NAME} continues this chat.`,
+      fallbackText: `${BRAND.NAME} is growing this computer's disk (${sizes}).${clampedNote ? ` ${clampedNote}` : ""} The computer restarts for a moment, then ${BRAND.NAME} continues this chat.`,
     };
   }
   if (input.phase === "grew") {
     const free = input.freeGb != null ? `${input.freeGb} GB free` : null;
+    const clampedTag = clampedNote ? `max for this size (${input.askedToGb} GB asked)` : null;
     return {
       cardId: input.cardId,
       variant: CLOUD_DISK_GROW_CARD_VARIANT,
       state: "terminal",
       title: `Disk grew to ${input.toGb} GB`,
-      subtitle: [sizes, free].filter(Boolean).join(" · "),
+      subtitle: [sizes, free, clampedTag].filter(Boolean).join(" · "),
       rows: [
         ask,
         { key: "restart", icon: "pass", text: `Restarted the computer and started ${BRAND.NAME} again` },
         { key: "continue", icon: "pass", text: "Continued this chat" },
       ],
-      fallbackText: `This computer's disk grew (${sizes})${free ? `; ${free}` : ""}. ${BRAND.NAME} started again and continued this chat.`,
+      fallbackText: `This computer's disk grew (${sizes})${free ? `; ${free}` : ""}.${clampedNote ? ` ${clampedNote}` : ""} ${BRAND.NAME} started again and continued this chat.`,
     };
   }
   if (input.phase === "failed") {

@@ -65,9 +65,10 @@ download.
 ## 3. Keep every VM file outside the repository
 
 Put everything in `~/windows-vm`, never in the lane's worktree. Before every
-sleep, DAEX backs up the lane's uncommitted work, and the idle cleanup commits
-and pushes it. A disk image of 13 GB or more, or a password file, would go
-with it.
+sleep, DAEX backs up the lane's uncommitted and untracked non-ignored work
+(up to 50 MB per lane; idle cleanup relies on that backup). A disk image of
+13 GB or more would break the backup, and a password file would be captured in
+it or in a commit.
 
 ```bash
 mkdir -p ~/windows-vm/storage ~/windows-vm/shared ~/windows-vm/oem
@@ -117,9 +118,9 @@ Why each setting:
   DAEX public port: anyone who reaches it controls Windows. There is no RDP
   port.
 - `RAM_SIZE`: at most half the computer's memory (4G on a Large with 8 GB, 8G
-  on an X-Large with 16 GB). The computer has no swap, and when memory runs out
-  DAEX kills the biggest process, which is QEMU. Windows then stops at once,
-  and `docker ps -a` shows the container as `Exited`.
+  on an X-Large with 16 GB). The computer has no swap, so when memory runs out
+  DAEX kills the biggest user process and Linux OOM-kills QEMU. Windows then
+  stops at once, and `docker ps -a` shows the container as `Exited`.
 - `CPU_CORES=3` of the 4 leaves one core for DAEX and you.
 - `DISK_SIZE=64G` is the size Windows sees. With `ALLOCATE=N` the image file is
   sparse and grows only as Windows writes, so what is really used must fit in

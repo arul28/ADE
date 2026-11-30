@@ -41,6 +41,8 @@ export type CloudDiskGrowState =
     v: 1;
     state: "growing";
     toGb: number;
+    /** The `--disk` size asked for when clamping stopped below it (`cloudDiskGrowFit`), so the after-restart card says why. */
+    askedToGb?: number;
     at: number;
     instanceId?: string;
     fromBytes?: number;
