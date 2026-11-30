@@ -2662,8 +2662,18 @@ export type AgentChatEvent =
       type: "auto_approval_review";
       targetItemId: string;
       reviewStatus: "started" | "completed";
+      /** One line naming what was reviewed (`codexAutoReviewActionSummary`). */
       action?: string;
+      /** The reviewer's rationale. */
       review?: string;
+      /** Codex's review id; with a denied `verdict`, `codexAutoReviewItemId(reviewId)` approves it anyway. */
+      reviewId?: string;
+      verdict?: "approved" | "denied" | "timedOut" | "aborted";
+      riskLevel?: "low" | "medium" | "high" | "critical";
+      /** The person may approve this denied action through Codex (`thread/approveGuardianDeniedAction`). */
+      overridable?: boolean;
+      /** The core assessment event an "Approve anyway" sends back to Codex; read by the brain only. */
+      codexOverride?: { threadId: string; event: Record<string, unknown> };
       turnId?: string;
     }
   | {

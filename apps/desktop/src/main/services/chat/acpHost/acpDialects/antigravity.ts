@@ -53,7 +53,8 @@
  *    With `session/close`, chats in one lane share one process.
  * 3. No `mcpCapabilities`: MCP servers reach it over stdio only (1.5.19: a
  *    stdio server's tool ran; output over about 10 KB is cut to a note that
- *    names the file holding all of it).
+ *    names the file holding all of it). DAEX's web servers go in the lane's
+ *    `.agents/mcp_config.json` instead (`mcp/antigravityWorkspaceMcp.ts`).
  * 4. Session modes `default`, `accept-edits`, `plan`, and `auto` (1.5.4+,
  *    not for Gemini Enterprise accounts). There is no full-access mode: a
  *    Full access chat runs in `default` and ADE answers each request. A new

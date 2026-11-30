@@ -31,6 +31,7 @@ import {
 } from "../../utils/codexComputerUse";
 import {
   resolveTrackedCliUserMcp,
+  syncAntigravityTerminalMcp,
   trackedCliTakesMcpServers,
   writeDroidLaunchSettingsWithMcp,
   writePiMcpExtension,
@@ -9566,6 +9567,19 @@ export function createPtyService({
         // Droid's `--settings` overlay (the launch line copies DAEX's file in
         // place of the one it would write). Both are private DAEX files, so
         // the command line names only a path, never a server's secrets.
+        // Antigravity's TUI takes no MCP flag: the registry's web servers go in
+        // the lane's own `.agents/mcp_config.json`, which agy reads at start
+        // (add-only, no secret written, kept out of Git).
+        if (trustProvider === "antigravity" && pinnedCliProvider && cwd) {
+          const synced = await syncAntigravityTerminalMcp({ cwd, projectRoot });
+          if (synced?.secret.length || synced?.leftAlone) {
+            logger.info("pty.antigravity_workspace_mcp_partial", {
+              sessionId,
+              secretServers: synced.secret.length,
+              leftAlone: synced.leftAlone,
+            });
+          }
+        }
         if ((trustProvider === "pi" || trustProvider === "droid") && pinnedCliProvider && cwd) {
           try {
             if (trustProvider === "pi") {

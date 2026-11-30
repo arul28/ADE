@@ -249,6 +249,7 @@ import { accountMachineDisplayName } from "../../../shared/accountDirectory";
 import { ancestorConfigRoots, mergeSlashCommands } from "./markdownSlashCommandDiscovery";
 import {
   SIDE_CHAT_READ_ONLY_MESSAGE,
+  buildSideChatFirstPrompt,
   parseSideSlashCommand,
   sideChatUnavailableReason,
 } from "../../../shared/sideChat";
@@ -2007,6 +2008,8 @@ import {
 } from "../../../shared/callerMcpServers";
 import type { AcpMcpServer } from "./acpHost/acpProtocolTypes";
 import { acpMcpServersFromCaller } from "./acpHost/acpMcpServers";
+import { antigravityWorkspaceMcpNotice, syncAntigravityWorkspaceMcp } from "../mcp/antigravityWorkspaceMcp";
+import { codexAutoReviewActionSummary, codexAutoReviewCompletion, parseCodexAutoReviewItemId } from "../../../shared/codexAutoReview";
 import {
   CLAUDE_SETTING_SOURCE_MAP,
   normalizeHostInstructions,
@@ -13395,6 +13398,8 @@ export function createAgentChatService(args: {
    * Cleared when the host replaces the servers.
    */
   const callerMcpMissingHeadersNoticeBySession = new Map<string, string>();
+  /** The last Antigravity workspace-MCP notice each chat showed, so a respawn does not repeat it. */
+  const antigravityWorkspaceMcpNoticeBySession = new Map<string, string>();
 
   /** Which registry gaps each chat was last told about, so a notice is written once, not once per launch. */
   const mcpRegistryNoticeBySession = new Map<string, string>();
@@ -39806,6 +39811,25 @@ export function createAgentChatService(args: {
       }
       return [];
     })();
+    // Antigravity's web MCP servers: `agy acp` takes stdio only in
+    // `session/new`, so DAEX's HTTP servers go in the lane's own
+    // `.agents/mcp_config.json` before agy starts (antigravityWorkspaceMcp.ts).
+    // A side chat gets no MCP servers, and must not take the lane's away.
+    if (provider === "antigravity" && !managed.session.sideChatParentSessionId) {
+      try {
+        const synced = await syncAntigravityWorkspaceMcp({
+          folder: managed.laneWorktreePath,
+          servers: callerMcpServersForLaunch(managed),
+        });
+        const notice = antigravityWorkspaceMcpNotice(synced);
+        if (notice && antigravityWorkspaceMcpNoticeBySession.get(managed.session.id) !== notice) {
+          antigravityWorkspaceMcpNoticeBySession.set(managed.session.id, notice);
+          emitChatEvent(managed, { type: "system_notice", noticeKind: "warning", severity: "warning", message: notice });
+        }
+      } catch (error) {
+        logger.warn("agent_chat.antigravity_workspace_mcp_failed", { sessionId: managed.session.id, error: getErrorMessage(error) });
+      }
+    }
     const permissionMode = resolveAcpPermissionMode(managed.session);
     const modelToken = devinCloud
       ? devinCloud.version ?? DEVIN_CLOUD_DEFAULT_VERSION
@@ -49282,13 +49306,20 @@ export function createAgentChatService(args: {
       return;
     }
 
+    // Codex's auto-review (`approvals_reviewer = "auto_review"` in the
+    // person's config; DAEX leaves Codex's `user` default as it is). A
+    // network review has no target item, so the review id stands in.
     if (method === "item/autoApprovalReview/started") {
-      const targetItemId = String((params.targetItemId as string | undefined) ?? "");
+      const reviewId = typeof params.reviewId === "string" ? params.reviewId.trim() : "";
+      const targetItemId = String((params.targetItemId as string | undefined) ?? "").trim() || (reviewId ? `codex-review:${reviewId}` : "");
       if (targetItemId) {
+        const action = codexAutoReviewActionSummary(params.action);
         emitChatEvent(managed, {
           type: "auto_approval_review",
           targetItemId,
           reviewStatus: "started",
+          ...(reviewId ? { reviewId } : {}),
+          ...(action ? { action } : {}),
           turnId: typeof params.turnId === "string" ? params.turnId : undefined,
         });
       }
@@ -49296,16 +49327,20 @@ export function createAgentChatService(args: {
     }
 
     if (method === "item/autoApprovalReview/completed") {
-      const targetItemId = String((params.targetItemId as string | undefined) ?? "");
-      const action = typeof params.action === "string" ? params.action : undefined;
-      const review = typeof params.review === "string" ? params.review : undefined;
+      const completion = codexAutoReviewCompletion(params);
+      const targetItemId = String((params.targetItemId as string | undefined) ?? "").trim()
+        || (completion.reviewId ? `codex-review:${completion.reviewId}` : "");
       if (targetItemId) {
         emitChatEvent(managed, {
           type: "auto_approval_review",
           targetItemId,
           reviewStatus: "completed",
-          action,
-          review,
+          ...(completion.actionSummary ? { action: completion.actionSummary } : {}),
+          ...(completion.rationale ? { review: completion.rationale } : {}),
+          ...(completion.reviewId ? { reviewId: completion.reviewId } : {}),
+          ...(completion.verdict ? { verdict: completion.verdict } : {}),
+          ...(completion.riskLevel ? { riskLevel: completion.riskLevel } : {}),
+          ...(completion.override ? { overridable: true, codexOverride: completion.override } : {}),
           turnId: typeof params.turnId === "string" ? params.turnId : undefined,
         });
       }
@@ -67834,6 +67869,11 @@ export function createAgentChatService(args: {
     if (managed.runtime?.kind === "copilot" && isCopilotSdkWorkerLive(managed.runtime.sdk.process)) {
       return managed.runtime;
     }
+    // A quick-question side chat has no Copilot session, and a fresh one
+    // would not know the main chat: its messages go to the main session.
+    if (copilotQuickQuestionMainId(managed)) {
+      throw new AdeExpectedError("This side chat asks Copilot's quick questions of the main chat, so it has no Copilot session of its own.", "user");
+    }
     return joinRuntimeStart(copilotRuntimeStarts, managed, () => startCopilotRuntime(managed));
   };
 
@@ -68284,6 +68324,14 @@ export function createAgentChatService(args: {
         const itemId = typeof request.requestId === "string" ? request.requestId : randomUUID();
         const sessionApproval = copilotSessionApproval(prompt);
         const parentDomainApproval = copilotParentDomainApproval(prompt);
+        // Assisted: the judge's own reason for asking (`assistedApproval.reason`)
+        // goes on the card, as Codex's auto-review rationale does on its row.
+        const assistedReason = mode === "assisted" && assisted?.recommendation === "requireApproval" && typeof assisted.reason === "string"
+          ? assisted.reason.trim().slice(0, 600)
+          : "";
+        const permissionQuestion = kind === "exit_plan_mode"
+          ? "Approve this plan and let Copilot continue?"
+          : copilotPermissionQuestion(kind, request, commandText);
         const response = await requestChatInput({
           chatSessionId: target.session.id,
           title,
@@ -68295,7 +68343,7 @@ export function createAgentChatService(args: {
           eventDetail: { copilotSdk: true, request },
           questions: [{
             id: "copilot-permission",
-            question: kind === "exit_plan_mode" ? "Approve this plan and let Copilot continue?" : copilotPermissionQuestion(kind, request, commandText),
+            question: assistedReason ? `${permissionQuestion}\n\nCopilot's Assisted reviewer asked for you: ${assistedReason}` : permissionQuestion,
             options: [
               { label: "Allow once", value: "approve-once" },
               // Only when Copilot can remember it (see copilotSessionApproval).
@@ -68542,12 +68590,81 @@ export function createAgentChatService(args: {
     }
   };
 
+  /**
+   * The main chat of a Copilot side chat that asks quick questions: one opened
+   * while its main chat worked, so no fork of its own exists (Copilot cannot
+   * fork a working session; `sideChatService.ts`). Null for every other chat.
+   */
+  const copilotQuickQuestionMainId = (managed: ManagedChatSession): string | null => {
+    const mainId = managed.session.sideChatParentSessionId?.trim();
+    if (!mainId || managed.session.provider !== "copilot") return null;
+    if (managed.runtime?.kind === "copilot") return null;
+    if (persistedCopilotSessionId("copilot", readPersistedState(managed.session.id))) return null;
+    return mainId;
+  };
+
+  /**
+   * One side-chat message answered by Copilot's own quick question
+   * (`session.rpc.ui.ephemeralQuery`, SDK 2.0.4) on the main chat's session:
+   * no tools, from the main conversation, and nothing added to its history.
+   * Each query stands alone, so the side chat's role and its earlier
+   * exchanges ride the question.
+   */
+  const runCopilotQuickQuestion = async (managed: ManagedChatSession, mainId: string, args: {
+    displayText: string; userText?: string; attachments: AgentChatFileRef[];
+    contextAttachments: AgentChatContextAttachment[]; metadata?: AgentChatEventMetadata | null;
+    turnId?: string; onDispatched?: () => void; onBackendDispatched?: () => void;
+  }): Promise<void> => {
+    const turnId = args.turnId ?? randomUUID();
+    const displayText = args.displayText.trim();
+    // What the person typed: the first message's text also carries the side
+    // chat's role (`withSideChatRole`), which the question adds itself.
+    const question = displayText || args.userText?.trim() || "";
+    const earlier = managed.recentConversationEntries
+      .filter((entry) => entry.turnId !== turnId)
+      .slice(-6)
+      .map((entry) => `${entry.role === "user" ? "User" : "You"}: ${(entry.role === "user" ? entry.displayText ?? entry.text : entry.text).trim().slice(0, 2_000)}`);
+    emitPreparedUserMessage(managed, {
+      text: args.userText?.trim() || question, displayText, attachments: args.attachments, contextAttachments: args.contextAttachments,
+      metadata: args.metadata, turnId, onDispatched: args.onDispatched,
+    });
+    setSessionActive(managed);
+    emitChatEvent(managed, { type: "status", turnStatus: "started", turnId });
+    const finish = (status: "completed" | "failed") => {
+      setSessionIdle(managed);
+      emitChatEvent(managed, { type: "status", turnStatus: status, turnId });
+      emitChatEvent(managed, { type: "done", status, turnId, model: managed.session.model, modelId: managed.session.modelId ?? undefined });
+      persistChatState(managed);
+    };
+    try {
+      if (args.attachments.length) {
+        emitChatEvent(managed, { type: "system_notice", noticeKind: "info", turnId, message: "Copilot's quick questions take text only, so the attachments were left out." });
+      }
+      const main = ensureManagedSession(mainId);
+      if (main.deleted) throw new Error("The main chat is gone.");
+      const mainRuntime = await ensureCopilotRuntime(main);
+      args.onBackendDispatched?.();
+      const prompt = buildSideChatFirstPrompt([
+        ...(earlier.length ? ["Earlier in this side chat:", ...earlier, ""] : []),
+        question,
+      ].join("\n"));
+      const { answer } = await mainRuntime.sdk.ephemeralQuery(main.session.id, prompt);
+      emitChatEvent(managed, { type: "text", text: typeof answer === "string" && answer.trim() ? answer : "Copilot gave no answer.", turnId });
+      finish("completed");
+    } catch (error) {
+      emitChatEvent(managed, { type: "error", message: error instanceof Error ? error.message : String(error), turnId });
+      finish("failed");
+    }
+  };
+
   const runCopilotTurn = async (managed: ManagedChatSession, args: {
     promptText: string; userText?: string; displayText: string; attachments: AgentChatFileRef[];
     contextAttachments: AgentChatContextAttachment[]; resolvedAttachments: ResolvedAgentChatFileRef[];
     metadata?: AgentChatEventMetadata | null; laneDirectiveKey?: string | null; turnId?: string;
     onDispatched?: () => void; onBackendDispatched?: () => void;
   }): Promise<void> => {
+    const quickQuestionMainId = copilotQuickQuestionMainId(managed);
+    if (quickQuestionMainId) return runCopilotQuickQuestion(managed, quickQuestionMainId, args);
     let promptText = args.promptText;
     let agentMode: CopilotSdkAgentMode | undefined;
     let displayPrompt: string | undefined;
@@ -75150,7 +75267,8 @@ export function createAgentChatService(args: {
     } else if (managed.session.provider === "droid") {
       await ensureDroidRuntime(managed);
     } else if (managed.session.provider === "copilot") {
-      await ensureCopilotRuntime(managed);
+      // A quick-question side chat has no session to resume; it asks the main one.
+      if (!copilotQuickQuestionMainId(managed)) await ensureCopilotRuntime(managed);
       managed.session.permissionMode = syncLegacyPermissionMode(managed.session) ?? managed.session.permissionMode;
       enforceManagedLocalHarnessPermissionMode(managed);
       sessionService.setResumeCommand(sessionId, `chat:copilot:${sessionId}`);
@@ -80560,6 +80678,45 @@ export function createAgentChatService(args: {
    * `pending_input_item_id` is NOT written here — it is owned by the card
    * stores and their `pending_input_resolved` receipts.
    */
+  /** Auto-review approvals this process already sent, per chat, so a second press does not send it again. */
+  const codexAutoReviewApprovals = new Map<string, Set<string>>();
+
+  /**
+   * "Approve anyway" on an action Codex's auto-review denied: Codex's own
+   * `thread/approveGuardianDeniedAction` with the review's core event, after
+   * which Codex lets the agent retry it. Only the person: an agent must not
+   * overrule the reviewer that checks it. A decline leaves the denial as is.
+   */
+  const approveCodexAutoReviewDenial = async (args: AgentChatRespondToInputArgs, reviewId: string, unattributed: boolean): Promise<void> => {
+    if (args.runtimeActor != null || args.unattributed === true || unattributed) {
+      throw new Error("Only the person can approve an action Codex's auto-review blocked.");
+    }
+    if (args.decision !== "accept" && args.decision !== "accept_for_session") return;
+    const managed = ensureManagedSession(args.sessionId);
+    if (managed.session.provider !== "codex") throw new Error("Only a Codex chat has an auto-review to approve.");
+    const approved = codexAutoReviewApprovals.get(managed.session.id) ?? new Set<string>();
+    if (approved.has(reviewId)) return;
+    const review = readTranscriptEnvelopes(managed, { includeBuffered: true })
+      .map((envelope) => envelope.event)
+      .reverse()
+      .find((event): event is Extract<AgentChatEvent, { type: "auto_approval_review" }> =>
+        event.type === "auto_approval_review" && event.reviewId === reviewId && event.codexOverride != null);
+    if (!review?.codexOverride) throw new Error("This auto-review can't be approved from here. Ask the agent to try again.");
+    const runtime = await ensureCodexSessionRuntime(managed);
+    await runtime.request("thread/approveGuardianDeniedAction", {
+      threadId: review.codexOverride.threadId,
+      event: review.codexOverride.event,
+    }, { timeoutMs: CODEX_INLINE_COMMAND_TIMEOUT_MS });
+    approved.add(reviewId);
+    codexAutoReviewApprovals.set(managed.session.id, approved);
+    emitChatEvent(managed, {
+      type: "system_notice",
+      noticeKind: "info",
+      message: "You approved the action Codex's auto-review blocked. Codex lets the agent try it again.",
+      ...(review.turnId ? { turnId: review.turnId } : {}),
+    });
+  };
+
   const respondToInput = async (args: AgentChatRespondToInputArgs, delivery?: { unattributed?: boolean }): Promise<{ implementationSessionId: string } | void> => {
     assertChatRuntimeOwnedHere(args.sessionId, "answer input for");
     assertChatNotMovedAway(args.sessionId, "respond_to_input");
@@ -80575,6 +80732,8 @@ export function createAgentChatService(args: {
       }
       return implementCodexPlanInNewChat(args);
     }
+    const autoReviewId = parseCodexAutoReviewItemId(args.itemId);
+    if (autoReviewId) return approveCodexAutoReviewDenial(args, autoReviewId, delivery?.unattributed === true);
     const managed = ensureManagedSession(args.sessionId);
     // Every Codex answer counts, not only a plan one: a plan approval restored
     // after a restart has no live waiter, so the handoff cannot tell it from an

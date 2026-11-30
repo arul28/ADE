@@ -277,6 +277,10 @@ export function createSideChatService<
         deps.persistChatState(created);
       };
     }
+    // Copilot cannot fork a session mid-turn. Its side chat then has no
+    // session of its own and asks Copilot's quick questions of the main one
+    // (`ui.ephemeralQuery`), which never enter the main chat's history.
+    if (provider === "copilot" && busy) return async () => {};
     const failure = (refusal: ChatProviderForkFailure): unknown => {
       switch (refusal.kind) {
         case "no_history":

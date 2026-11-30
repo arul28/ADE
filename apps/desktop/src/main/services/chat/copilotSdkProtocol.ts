@@ -130,6 +130,12 @@ export type CopilotSdkWorkerRequest =
   | { type: "set_permission_mode"; requestId: string; payload: { chatId: string; permissionMode: string } }
   | { type: "fork_session"; requestId: string; payload: { chatId: string; sessionId: string; throughEventId?: string; throughMessageText?: string; throughMessageOrdinal?: number } }
   | { type: "rewind"; requestId: string; payload: { chatId: string; action: "list" | "preview" | "apply"; eventId?: string } }
+  /**
+   * Copilot's quick question (`session.rpc.ui.ephemeralQuery`, SDK 2.0.4): a
+   * no-tools answer from the session's conversation that is not added to its
+   * history. Answers `{ answer }`.
+   */
+  | { type: "ephemeral_query"; requestId: string; payload: { chatId: string; question: string } }
   | { type: "usage_metrics"; requestId: string; payload: { chatId: string } }
   | { type: "task_control"; requestId: string; payload: CopilotSdkTaskControl }
   | { type: "mcp_apps"; requestId: string; payload: CopilotSdkMcpAppsRequest }

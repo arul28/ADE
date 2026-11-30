@@ -641,6 +641,12 @@ async function dispatch(req: CopilotSdkWorkerRequest): Promise<unknown> {
     if (!forkedId) throw new Error("Copilot fork did not return a new session id.");
     return forkedId;
   }
+  if (req.type === "ephemeral_query") {
+    // Copilot's own quick question: answered from the conversation with no
+    // tools, and never added to the session's history.
+    const session = requireSession(req.payload.chatId);
+    return session.rpc.ui.ephemeralQuery({ question: req.payload.question });
+  }
   if (req.type === "rewind") {
     const session = requireSession(req.payload.chatId);
     if (req.payload.action === "list") return session.rpc.history.listRewindPoints();

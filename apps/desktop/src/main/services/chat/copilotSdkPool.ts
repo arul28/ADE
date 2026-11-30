@@ -71,6 +71,8 @@ export type CopilotSdkPooled = {
   setAutoTier(chatId: string, autoTier: AgentChatCopilotAutoTier | null): Promise<{ status: "unchanged" | "pending"; [key: string]: unknown }>;
   setPermissionMode(chatId: string, permissionMode: string): Promise<{ mode: string; error?: string | null }>;
   forkSession(chatId: string, sessionId: string, options?: { throughEventId?: string; throughMessageText?: string; throughMessageOrdinal?: number }): Promise<string>;
+  /** Copilot's quick question on the chat's session: answered from its conversation, kept out of its history. */
+  ephemeralQuery(chatId: string, question: string): Promise<{ answer: string }>;
   /** `stopBackground`: also cancel the session's running background agents. `keepQueue`: Copilot keeps its queue. */
   abort(chatId: string, options?: { stopBackground?: boolean; keepQueue?: boolean }): Promise<void>;
   disconnect(chatId: string): Promise<void>;
@@ -182,6 +184,7 @@ async function create(init: CopilotSdkWorkerInit, logger?: Logger, initLimitMs?:
     setAutoTier: (chatId, autoTier) => pooled.request("set_auto_tier", { chatId, autoTier }),
     setPermissionMode: (chatId, permissionMode) => pooled.request("set_permission_mode", { chatId, permissionMode }),
     forkSession: async (chatId, sessionId, options = {}) => pooled.request("fork_session", { chatId, sessionId, ...options }),
+    ephemeralQuery: (chatId, question) => pooled.request("ephemeral_query", { chatId, question }),
     abort: async (chatId, options) => {
       await pooled.request("abort", {
         chatId,

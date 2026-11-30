@@ -38,6 +38,7 @@ import type { CallerMcpServers } from "../../../shared/callerMcpServers";
 import { resolveMcpRegistryForLaunch } from "../chat/mcpRegistryLaunch";
 import { createChatUserMcp } from "./chatUserMcp";
 import { captureError } from "../../../shared/sentry/capture";
+import { syncAntigravityWorkspaceMcp, type AntigravityWorkspaceMcpResult } from "./antigravityWorkspaceMcp";
 import { isRecord } from "./mcpProviderConfigScan";
 import { resolveClaudeUserServers, resolveCodexUserServers } from "./mcpUserServersForLaunch";
 import { sharedNpxDirectLauncher } from "./npxDirectLaunch";
@@ -173,7 +174,7 @@ export function trackedCliTakesMcpServers(provider: string): provider is Tracked
  * per-tool filter the CLI's config cannot carry.
  */
 function trackedCliRegistryServers(args: {
-  provider: TrackedCliMcpProvider | "droid" | "pi";
+  provider: TrackedCliMcpProvider | "droid" | "pi" | "antigravity";
   cwd: string;
   projectRoot: string;
   env: NodeJS.ProcessEnv;
@@ -193,8 +194,8 @@ function trackedCliRegistryServers(args: {
   for (const [name, server] of Object.entries(registry.servers)) {
     if (incomplete.has(name)) continue;
     // Qwen's file carries both filters (`includeTools`, `excludeTools`), and
-    // so does Droid's (`enabledTools`, `disabledTools`).
-    if (args.provider !== "qwen" && args.provider !== "droid" && (server.disallowedTools?.length || (args.provider !== "copilot" && server.allowedTools?.length))) continue;
+    // so do Droid's and Antigravity's (`enabledTools`, `disabledTools`).
+    if (args.provider !== "qwen" && args.provider !== "droid" && args.provider !== "antigravity" && (server.disallowedTools?.length || (args.provider !== "copilot" && server.allowedTools?.length))) continue;
     complete[name] = server;
   }
   if (!Object.keys(complete).length) return {};
@@ -323,6 +324,30 @@ export async function resolveTrackedCliUserMcp(args: {
       fingerprint: ["mcp", "tracked_cli_user_servers", args.provider],
       tags: { provider: args.provider },
     });
+    return null;
+  }
+}
+
+/**
+ * An Antigravity terminal's web MCP servers: the registry's HTTP servers added
+ * to the lane's own `.agents/mcp_config.json`, which agy reads at start (agy
+ * has no MCP launch flag). Add-only, no secret written, and kept out of Git
+ * (`antigravityWorkspaceMcp.ts`). Stdio registry servers stay with agy's own
+ * config: the TUI has no per-launch way to take them.
+ */
+export async function syncAntigravityTerminalMcp(args: { cwd: string; projectRoot?: string | null }): Promise<AntigravityWorkspaceMcpResult | null> {
+  const cwd = args.cwd.trim();
+  if (!cwd) return null;
+  try {
+    const registry = trackedCliRegistryServers({
+      provider: "antigravity",
+      cwd,
+      projectRoot: args.projectRoot ?? mainCheckoutOf(cwd) ?? cwd,
+      env: process.env,
+    });
+    return await syncAntigravityWorkspaceMcp({ folder: cwd, servers: registry });
+  } catch (error) {
+    captureError(error, { fingerprint: ["mcp", "tracked_cli_user_servers", "antigravity"], tags: { provider: "antigravity" } });
     return null;
   }
 }

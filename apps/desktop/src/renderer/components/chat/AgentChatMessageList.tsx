@@ -30,6 +30,7 @@ import {
   MagnifyingGlass,
   Globe,
   ShieldCheck,
+  ShieldWarning,
   CopySimple,
   Brain,
   Code,
@@ -62,6 +63,7 @@ import type {
   TurnDiffSummary,
 } from "../../../shared/types";
 import { sideChatSendBlocksToMarkdown } from "../../../shared/sideChat";
+import { codexAutoReviewItemId } from "../../../shared/codexAutoReview";
 import { CLAUDE_ROOT_FULL_ACCESS_NOTICE_STATUS, CTO_CONTEXT_REFRESHED_STATUS, SUBAGENT_ANSWER_UNSENT_NOTICE_STATUS, assistantMessageReactionKey } from "../../../shared/types/chat";
 import { CloudQueuedBubbleStatus } from "./CloudQueuedMessages";
 import { SideChatTranscriptContext } from "./sideChatState";
@@ -3726,21 +3728,61 @@ function renderEvent(
   /* ── Auto Approval Review (Guardian) ── */
   if (event.type === "auto_approval_review") {
     const isStarted = event.reviewStatus === "started";
+    // Codex 0.172 sends a verdict; a row from before that read as approved.
+    const verdict = isStarted ? null : event.verdict ?? "approved";
+    const blocked = verdict === "denied";
+    const label = isStarted
+      ? "Auto-review checking"
+      : verdict === "denied"
+        ? "Auto-review blocked"
+        : verdict === "timedOut"
+          ? "Auto-review timed out"
+          : verdict === "aborted"
+            ? "Auto-review stopped"
+            : "Auto-review approved";
+    const reviewId = event.reviewId;
+    const canApprove = blocked && event.overridable === true && reviewId != null && options?.onApproval != null;
     return (
-      <div className="flex items-center gap-2.5 rounded-lg border border-indigo-500/10 bg-indigo-500/[0.04] px-3.5 py-2">
-        {isStarted ? (
-          <ChatStatusGlyph status="working" size={13} />
-        ) : (
-          <ShieldCheck size={13} weight="bold" className="text-indigo-400/60" />
-        )}
-        <span className="font-mono text-[length:calc(var(--chat-font-size)*9/14)] font-medium text-indigo-300/55">
-          {isStarted ? "Guardian reviewing" : "Guardian approved"}
-        </span>
-        {event.action ? (
-          <span className="font-mono text-[length:calc(var(--chat-font-size)*9/14)] text-fg/30">{event.action}</span>
-        ) : null}
+      <div className={cn(
+        "rounded-lg border px-3.5 py-2",
+        blocked ? "border-amber-500/20 bg-amber-500/[0.05]" : "border-indigo-500/10 bg-indigo-500/[0.04]",
+      )}>
+        <div className="flex items-center gap-2.5">
+          {isStarted ? (
+            <ChatStatusGlyph status="working" size={13} />
+          ) : blocked ? (
+            <ShieldWarning size={13} weight="bold" className="shrink-0 text-amber-400/75" />
+          ) : (
+            <ShieldCheck size={13} weight="bold" className="shrink-0 text-indigo-400/60" />
+          )}
+          <span className={cn(
+            "shrink-0 font-mono text-[length:calc(var(--chat-font-size)*9/14)] font-medium",
+            blocked ? "text-amber-300/80" : "text-indigo-300/55",
+          )}>
+            {label}{event.riskLevel ? ` · ${event.riskLevel} risk` : ""}
+          </span>
+          {event.action ? (
+            <span className="min-w-0 flex-1 truncate font-mono text-[length:calc(var(--chat-font-size)*9/14)] text-fg/40" title={event.action}>{event.action}</span>
+          ) : <span className="flex-1" />}
+          {canApprove ? (
+            <button
+              type="button"
+              className="shrink-0 rounded-md border border-amber-500/30 px-2 py-0.5 font-sans text-[length:calc(var(--chat-font-size)*10/14)] text-amber-200/85 transition-colors hover:bg-amber-500/15"
+              title="Codex lets the agent try it again"
+              onClick={() => options?.onApproval?.(codexAutoReviewItemId(reviewId), "accept")}
+            >
+              Approve anyway
+            </button>
+          ) : null}
+        </div>
         {event.review ? (
-          <span className="flex-1 truncate text-[length:calc(var(--chat-font-size)*11/14)] text-fg/45">{event.review}</span>
+          <details className="group mt-1 font-sans text-[length:calc(var(--chat-font-size)*10.5/14)] text-fg/45">
+            <summary className="cursor-pointer select-none list-none hover:text-fg/70">
+              <span className="group-open:hidden">Why</span>
+              <span className="hidden group-open:inline">Hide why</span>
+            </summary>
+            <p className="mt-1 whitespace-pre-wrap break-words leading-relaxed text-fg/60">{event.review}</p>
+          </details>
         ) : null}
       </div>
     );

@@ -1158,10 +1158,16 @@ export const PROVIDER_PROFILES: Readonly<Record<ProviderId, ProviderSurfaceProfi
         level: "best-effort",
         mechanism: "none — ACP session/new adds servers but has no switch to drop Antigravity's own",
         residual:
-          "The servers in Antigravity's own mcp_config.json also load, so strict mode cannot remove them.",
-        // `agy acp` advertises no `mcpCapabilities`, so it takes stdio only.
-        delivery: "ACP session/new `mcpServers` (stdio only)",
-        unsupportedTransports: ["http", "sse"],
+          "The servers in Antigravity's own mcp_config.json also load, so strict mode cannot remove them. "
+          + "A web server goes through a file in the lane folder, and agy expands no variable there, so one that "
+          + "needs a header or a key in its URL is left out (the chat says so). The file is read when agy starts, "
+          + "so a lane whose agy is already running gets a change at its next start. Not yet checked in a live chat.",
+        // `agy acp` advertises no `mcpCapabilities`, so `session/new` takes
+        // stdio only; streamable HTTP goes in the lane's
+        // `.agents/mcp_config.json` (`antigravityWorkspaceMcp.ts`). agy has no
+        // legacy SSE client.
+        delivery: "ACP session/new `mcpServers` for stdio, and web (streamable HTTP) servers added to the lane's `.agents/mcp_config.json` (add-only, kept out of Git)",
+        unsupportedTransports: ["sse"],
       },
     },
     cli: {
@@ -1172,7 +1178,11 @@ export const PROVIDER_PROFILES: Readonly<Record<ProviderId, ProviderSurfaceProfi
         via: "agy's OSC 7501 state, turned on with `AGY_CLI_OSC7501=on` (`antigravityOscTurnSignal`)",
         gap: "agy's state words are taken from the OSC 7501 proposal, not yet seen live; any other word leaves the screen guess in place.",
       },
-      mcpAtLaunch: NO_CLI_MCP,
+      mcpAtLaunch: {
+        level: "partial",
+        via: "registry web (streamable HTTP) servers added to the lane's `.agents/mcp_config.json` before agy starts (`syncAntigravityTerminalMcp`); add-only, kept out of Git",
+        gap: "agy has no MCP launch flag and expands no variable in that file, so a stdio server, a server that needs a header or a key in its URL, and an SSE server are left to Antigravity's own config. A committed or non-JSON file is left alone. Not yet checked in a live TUI.",
+      },
       goals: TUI_GOALS,
     },
   },
@@ -1404,6 +1414,39 @@ export const PROVIDER_AUTO_TIERS: Readonly<Record<ProviderId, Support>> = {
   },
   devin: NO_AUTO_TIERS,
   antigravity: NO_AUTO_TIERS,
+};
+
+// ── Approval reviewer ────────────────────────────────────────────────
+//
+// A vendor reviewer that judges an approval request before (or instead of)
+// the person, and what DAEX shows of its verdict. The chat surface; a CLI
+// shows its own reviewer in its own TUI.
+
+const NO_APPROVAL_REVIEWER = none("DAEX reads no reviewer verdict from this provider's adapter; approvals go to the person.");
+
+export const PROVIDER_APPROVAL_REVIEWER: Readonly<Record<ProviderId, Support>> = {
+  claude: NO_APPROVAL_REVIEWER,
+  // codex app-server 0.172 `item/autoApprovalReview/*` (`shared/codexAutoReview.ts`).
+  codex: {
+    level: "partial",
+    via: "Codex's auto-review (`item/autoApprovalReview/*`): the verdict, risk level and reason on the chat's review row, and \"Approve anyway\" on a blocked action through `thread/approveGuardianDeniedAction`",
+    gap: "Off unless the person sets `approvals_reviewer = \"auto_review\"` in their Codex config: DAEX keeps Codex's default (`user`) and never turns it on. \"Approve anyway\" covers commands, file edits and MCP tool calls, not stdin, network or permission reviews. Codex marks these messages unstable. Not yet checked live.",
+  },
+  cursor: NO_APPROVAL_REVIEWER,
+  droid: NO_APPROVAL_REVIEWER,
+  opencode: NO_APPROVAL_REVIEWER,
+  pi: NO_APPROVAL_REVIEWER,
+  muse: none("When Muse settles an approval itself, DAEX's card closes with Muse's decision; Muse sends no verdict or reason DAEX shows."),
+  qwen: NO_APPROVAL_REVIEWER,
+  kimi: NO_APPROVAL_REVIEWER,
+  grok: NO_APPROVAL_REVIEWER,
+  copilot: {
+    level: "partial",
+    via: "Copilot's Assisted reviewer (`assistedApproval`): an \"approve\" runs without a card, and a \"requireApproval\" asks on the card with the reviewer's reason",
+    gap: "Only in the Assisted level. The reviewer sends no risk level, and a request it will not approve is a question to the person, not a block, so there is nothing to approve anyway.",
+  },
+  devin: NO_APPROVAL_REVIEWER,
+  antigravity: NO_APPROVAL_REVIEWER,
 };
 
 // ── Generated media and MCP Apps ─────────────────────────────────────
