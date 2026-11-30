@@ -328,6 +328,7 @@ import {
   sanitizeResumeTargetId,
 } from "../../utils/terminalSessionSignals";
 import { BRAND } from "../../../shared/brand";
+import { qwenExecutionSandboxRefusal } from "../../../shared/chatErrorPresentation";
 import { ADE_DIR_NAMES, resolveProjectAdeDir } from "../../../shared/adeDirNames";
 
 type HeadlessXtermModule = typeof HeadlessXterm;
@@ -6274,6 +6275,12 @@ export function createPtyService({
     const initialInputExitNotice = entry.initialInputExitNotice;
     entry.initialInputExitNotice = null;
     initialInputExitNotice?.();
+    // Qwen's one-line refusal of `tools.executionSandbox` names ACP and LSP,
+    // not the settings fix, so the fix follows it in the terminal.
+    if (entry.toolTypeHint === "qwen") {
+      const sandboxRefusal = qwenExecutionSandboxRefusal(entry.recentOutputTail.slice(-4_096), "terminal");
+      if (sandboxRefusal) entry.processOutputData?.(`\r\n${BRAND.NAME}: ${sandboxRefusal}\r\n`);
+    }
     entry.processOutputData = null;
     if (entry.piSessionLeaseUpgradeTimer) {
       clearTimeout(entry.piSessionLeaseUpgradeTimer);

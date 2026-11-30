@@ -553,6 +553,23 @@ export function museDoneEvent(args: {
  * conversation"), so DAEX restores those from Git, as for Codex and Grok.
  */
 
+/** Muse builds whose experimental rewind shapes DAEX checked (above). */
+const MUSE_REWIND_CHECKED_VERSIONS = ["1.4.25"] as const;
+
+/**
+ * True when the Muse host is a build whose experimental rewind DAEX checked.
+ * The experimental surface may change in any build without a schema epoch,
+ * so on another build (one DAEX fell forward to, or the person's own) DAEX
+ * makes no experimental call. Read from the served `serverInfo.version`;
+ * the build's `schema.experimentalFingerprint` would be stricter once 1.4.25's
+ * value is recorded from a live host.
+ */
+export function museRewindBuildChecked(initialize: { serverInfo?: { version?: unknown } | null } | null | undefined): boolean {
+  const version = typeof initialize?.serverInfo?.version === "string" ? initialize.serverInfo.version : "";
+  return MUSE_REWIND_CHECKED_VERSIONS.some((checked) =>
+    new RegExp(`(?:^|[^\\d.])${checked.replaceAll(".", "\\.")}(?![\\d])`, "u").test(version));
+}
+
 /** One rewind point: a user input Muse can rewind the conversation to. */
 export type MuseRewindCandidate = {
   unitId: string;

@@ -243,7 +243,9 @@ type MuseHostStartOptions = {
    * conversation rewind (`session/rewind*`, 1.4.25) is experimental-only, and
    * one `initialize` per connection decides it. The experimental surface only
    * adds methods, fields and variants; the mapper's defaults pass unknown ones.
-   * `initializeResult.experimentalApi` echoes what the host granted.
+   * `initializeResult.experimentalApi` echoes what the host granted. DAEX
+   * makes an experimental call only on a build it checked
+   * (`museRewindBuildChecked`); on any other the rewind says why it is off.
    */
   experimentalApi?: boolean;
   /**

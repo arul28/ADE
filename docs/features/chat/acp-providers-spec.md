@@ -80,8 +80,19 @@ quirks, cancel/close/usage behavior and the slash-command allowlist.
 - Caps: loadSession, list/resume, image **and audio**, MCP http/sse, slash via
   `available_commands_update` (0.22.3 through 0.28.7 agree). **No
   `session/close`** (`-32601`): DAEX ends the process (one process per
-  session). `session/cancel` as a request is `-32601` on 0.22.3, 0.25.0 and
-  0.28.7; DAEX sends the notification.
+  session), first sending Qwen's extension close
+  `qwen/control/session/close { sessionId }` (0.29.1 `closeStoredSession`:
+  flushes the session's recording, answers `{ sessionId, closed }`; 5 s bound,
+  `closeBeforeKill`). `session/cancel` as a request is `-32601` on 0.22.3,
+  0.25.0 and 0.28.7; DAEX sends the notification. Its handler
+  (`cancelPendingPrompt`) aborts the pending prompt, which answers
+  `cancelled`, so DAEX's interrupt-and-resend (cancel, then the message as the
+  next turn) works as on Kimi.
+- Startup refusal: with `tools.executionSandbox` in Qwen's settings, 0.29.1
+  refuses `--acp`, `--mcp-config` and `-i` at startup and prints one line
+  ("tools.executionSandbox does not yet support …"). DAEX shows the fix
+  instead (`qwenExecutionSandboxRefusal`): in the chat card, the provider's
+  Settings status, and the terminal as Qwen exits.
 - 0.28.7 (checked 2026-11-28 against 0.25.0 in scratch homes): `initialize` is
   the same apart from the version; it resumes and loads a 0.25.0 session in the
   same home (mode kept), and `settings.json` stays `"$version": 4`.
@@ -132,18 +143,25 @@ quirks, cancel/close/usage behavior and the slash-command allowlist.
   tool batch (2 s timeout; a `-32601` turns it off for the session). DAEX holds
   a message typed during the turn and answers `{ items: [{ content,
   displayText }] }` (`midTurnMessage` style `drain`); one the turn ends
-  without asking for goes after the turn. Not yet checked in a live turn.
+  without asking for goes after the turn. Each such send also asks
+  `craft/midTurnSendNow { sessionId }` (answered `{}`; Qwen's own web shell
+  sends it for "Send now"), so a turn streaming a reply or waiting on a shell
+  drains at once. Not yet checked in a live turn.
 - Vendor extensions over `--acp` (exact names, probed 2026-11-29 with an
   unknown session id: each answers "Session not found", not `-32601`):
   `qwen/status/session/tasks`, `qwen/control/session/task/cancel { taskId,
   taskKind: agent|shell|monitor|workflow }`, `qwen/control/session/goal/get|
   control|clear`, `qwen/status/session/rewind_snapshots`,
   `qwen/control/session/rewind`, `qwen/status/session/agents|agent_trace`, and
-  `craft/midTurnSendNow`. DAEX uses rewind (`qwenRewind`), goal/get on
-  `qwen/notify/session/goal-changed` and after a goal turn (`qwenGoalStatus`),
-  and task status/cancel for Stop on a subagent row (`qwenSubagentStop`; rows
-  come from Qwen's `agent` tool calls, `createQwenSubagentTracker`); not yet
-  `midTurnSendNow`. A subagent row's transcript (`qwenSubagentTranscript`, read
+  `craft/midTurnSendNow`. DAEX uses rewind (`qwenRewind`; a point's place is
+  the snapshot's `turnIndex`, since the promptId's number runs ahead after a
+  rewind), goal/get on `qwen/notify/session/goal-changed` and after a goal
+  turn (`qwenGoalStatus`; `createdAt`/`updatedAt` are epoch ms), goal/control
+  `{ request: { action: pause|resume, expectedGoalId, expectedRevision } }`
+  and goal/clear for the goal card's pause, resume and clear, during a turn
+  too (`qwenGoalControl`), task status/cancel for Stop on a subagent row
+  (`qwenSubagentStop`; rows come from Qwen's `agent` tool calls,
+  `createQwenSubagentTracker`), and `midTurnSendNow`. A subagent row's transcript (`qwenSubagentTranscript`, read
   from the 0.29.1 bundle, not yet on a live subagent): `agent_trace
   { sessionId }` answers `{ nodes: [{ agentId, toolUseId?, agentType,
   description, parentAgentId, rootAgentId, status?, createdAt }] }`, whose
@@ -157,10 +175,25 @@ quirks, cancel/close/usage behavior and the slash-command allowlist.
 
 ## Kimi (`kimi acp`, MoonshotAI/kimi-code)
 
-- Spawn: `--model <alias>` and `--plan` / `--auto` / `--yolo` go before `acp`.
-  DAEX's `auto-edit` is refused (no Kimi equivalent). In ACP mode those flags do
-  not change the session's mode (verified on 2.3.1 and 2.8.1); the `mode`
-  config option set after each entry does.
+- Spawn: plain `kimi acp`. Its subcommand reads only `--login` and `--region`
+  (2.8.1 `cli/sub/acp.ts`), so the top-level `--model`, `--plan`, `--auto` and
+  `--yolo` never reach the server; the `mode` and `model` config options set
+  after each entry do. DAEX's `auto-edit` is refused (no Kimi equivalent).
+- Modes (`nativeModeValue`): Kimi's `auto` is its broadest ("Never Ask": the
+  dangerous-command guard is skipped and the agent's questions are refused),
+  `yolo` is "Ask When Needed" (dangerous commands, sensitive files and git
+  control paths still ask), and `default`/`plan` are `manual`. So Full access
+  sets `auto`, DAEX's Auto sets `yolo`, and Edit stays on `default`. The ACP
+  mode list still calls `auto` "safe operations"; the engine's policy chain
+  (`permissionPolicyService.ts`) is what DAEX reads. The terminal uses the
+  same mapping (`permissionModeToKimiFlags`).
+- Failed turns: Kimi answers a rate limit, network or provider error with
+  `end_turn` and no error (`turnEndReasonToStopReason`). DAEX reads the
+  turn's `turn.ended` line from
+  `<KIMI_CODE_HOME>/sessions/<ws>/<id>/agents/main/wire.jsonl` once the prompt
+  answers (`watchKimiTurnOutcome`, as T3 Code's `kimiAcp.ts`):
+  `provider.rate_limit` is a usage limit, any other failure fails the turn
+  with Kimi's reason.
 - Caps (the same on 0.39.1, 2.1.1, 2.3.1 and 2.8.1): loadSession, list, resume,
   `session/close`, delete, fork, additionalDirectories; images, no audio; MCP
   http/sse. `fixtures/kimi.initialize.json` is from 2.8.1. With an API-key

@@ -21229,6 +21229,7 @@ export function AgentChatPane({
         controls: selectedGoalControls,
         providerLabel: providerDisplayLabel(selectedSession?.provider, "The agent"),
         locked: selectedGoalControls.betweenTurns && turnActive,
+        controlsLocked: selectedGoalControls.betweenTurns && !selectedGoalControls.controlsDuringTurn && turnActive,
         pending: selectedGoalPending,
         onSet: (objective) => { void runGoalAction(selectedSessionId, "set", objective); },
         onEdit: (objective) => { void runGoalAction(selectedSessionId, "edit", objective); },

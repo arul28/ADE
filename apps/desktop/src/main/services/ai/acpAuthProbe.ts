@@ -23,7 +23,7 @@
  * entry cleared in `finally`.
  */
 
-import { boundedAgentReason } from "../../../shared/chatErrorPresentation";
+import { boundedAgentReason, qwenExecutionSandboxRefusal } from "../../../shared/chatErrorPresentation";
 import type { AcpChatProvider } from "../../../shared/types/chat";
 import {
   acpAgentErrorText,
@@ -432,7 +432,12 @@ export async function probeAcpProviderAuth(
       probeOutput.startup = startup ? { ...startup, platform: process.platform } : null;
       connection?.dispose("auth probe finished");
     }
-  })().then((result) => {
+  })().then((probed) => {
+    // Qwen refusing `tools.executionSandbox` is a settings fix, not a broken install.
+    const sandboxRefusal = probed.state === "runtime-failed"
+      ? qwenExecutionSandboxRefusal(probeOutput.stderrTail, "chat")
+      : null;
+    const result: AcpAuthProbeResult = sandboxRefusal ? { state: "runtime-failed", message: sandboxRefusal } : probed;
     if (!limitedTimeout) probeCache.set(key, { checkedAtMs: Date.now(), result });
     return result;
   });

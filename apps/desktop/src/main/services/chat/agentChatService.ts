@@ -1883,6 +1883,7 @@ import {
   readMuseRewindAttempt,
   readMuseRewindAvailability,
   readMuseRewindPointsPage,
+  museRewindBuildChecked,
   toMuseSessionMcpServers,
   type MuseRewindCandidate,
   type MuseSubagentItemRef,
@@ -1960,6 +1961,7 @@ import {
   externalStopSignal,
   isSandboxUnsupportedFailureText,
   presentChatFailure,
+  qwenExecutionSandboxRefusal,
   presentDiskFullRefusal,
   presentExternalProcessStop,
   presentProviderAccountRefusal,
@@ -39509,9 +39511,10 @@ export function createAgentChatService(args: {
   ): AgentChatAcpPermissionMode => {
     switch (mode) {
       case "plan": return "plan";
-      // Kimi has no accept-edits equivalent. Keep the generic composer
-      // selection fail-closed at Kimi's normal approval posture; an explicit
-      // native `auto-edit` request is still rejected by the Kimi dialect.
+      // Kimi has no accept-edits equivalent: its next mode up runs commands
+      // unasked too. Keep the generic composer selection fail-closed at Kimi's
+      // normal approval posture; an explicit native `auto-edit` request is
+      // still rejected by the Kimi dialect.
       case "edit": return provider === "kimi" ? "default" : "auto-edit";
       case "auto": return "auto";
       case "full-auto": return "yolo";
@@ -39538,7 +39541,7 @@ export function createAgentChatService(args: {
    * Full access means no prompts (owner's rule), so at the top of the ladder
    * ADE allows every tool permission request that still reaches it, in every
    * dialect: Antigravity's ACP opens in `default` and asks, Grok and Devin have
-   * no `mode` option, and a Qwen or Kimi `yolo` that still asks is answered the
+   * no `mode` option, and a Qwen `yolo` or Kimi `auto` that still asks is answered the
    * same way. Only `session/request_permission` reaches here; folder trust and
    * sign-in are separate requests ADE never answers for the person. Devin reads
    * its own mode (`bypass`), which it switches live. No card is written for
@@ -40746,16 +40749,12 @@ export function createAgentChatService(args: {
       // with no way for the user to see why.
       markSessionIdleWithFreshCache(managed);
       const message = error instanceof Error ? error.message : String(error);
-      // Settings shows this as the provider's blocker: the agent's sentence, not the RPC lead-in.
-      reportProviderRuntimeFailure(provider, acpAgentErrorText(message));
       // A crash before the runtime existed (during the handshake) never fires
       // onProcessExit, so the pool's rethrow is the only carrier of stderr.
-      emitAcpTurnFailure(
-        managed,
-        turnId,
-        message,
-        managed.acpLastExitStderrTail ?? readAgentStderrTail(error),
-      );
+      const stderrTail = managed.acpLastExitStderrTail ?? readAgentStderrTail(error);
+      // Settings shows this as the provider's blocker: the agent's sentence, not the RPC lead-in.
+      reportProviderRuntimeFailure(provider, qwenExecutionSandboxRefusal(stderrTail, "chat") ?? acpAgentErrorText(message));
+      emitAcpTurnFailure(managed, turnId, message, stderrTail);
       emitChatEvent(managed, { type: "status", turnStatus: "failed", turnId });
       emitChatEvent(managed, { type: "done", turnId, status: "failed", ...doneModel });
       persistChatState(managed);
@@ -87832,6 +87831,11 @@ export function createAgentChatService(args: {
     const noRewind = "This Muse build has no conversation rewind.";
     const runtime = await ensureMuseRuntime(managed);
     if (!runtime.host.initializeResult.experimentalApi) return refuse(noRewind);
+    // Rewind is Muse's experimental surface: only a build DAEX checked gets the call.
+    if (!museRewindBuildChecked(runtime.host.initializeResult)) {
+      const version = runtime.host.initializeResult.serverInfo?.version?.trim();
+      return refuse(`${BRAND.NAME} rewinds Muse chats only on Muse 1.4.25, the build it checked; this chat runs ${version ? `Muse ${version}` : "another Muse build"}.`);
+    }
     if (!dryRun && (runtime.busy || runtime.hostStartedTurnIds.size > 0 || managed.session.status === "active")) {
       throw turnInFlightError("Wait for the current Muse turn to finish before rewinding.");
     }
@@ -89465,6 +89469,25 @@ export function createAgentChatService(args: {
       return recorded();
     }
 
+    // An ACP agent with its own goal control (Qwen's `goal/control` and
+    // `goal/clear`) pauses, resumes and clears at once on the chat's live
+    // process, during a turn too. With no live process, the `/goal` message
+    // below runs it between turns.
+    const acpRuntime = managed.runtime?.kind === "acp" && !managed.runtime.processFailed ? managed.runtime : null;
+    const acpGoalControl = acpRuntime?.dialect.goalControl;
+    if (acpRuntime && acpGoalControl && (op === "pause" || op === "resume" || op === "clear")) {
+      await acpGoalControl({
+        sessionId: acpRuntime.session.sessionId,
+        op,
+        request: (method, params) => acpRuntime.session.connection.request(method, params, { timeoutMs: 10_000 }),
+      });
+      // The agent's own reading, when it has one, replaces this at once.
+      const current = chatGoalIsLive(managed.session.chatGoal) ? managed.session.chatGoal : null;
+      if (op === "clear") applyChatGoal(managed, null);
+      else if (current) applyChatGoal(managed, { ...current, status: op === "pause" ? "paused" : "active", updatedAt: Date.now() });
+      await refreshAcpGoal(managed, acpRuntime);
+      return recorded();
+    }
     if (goals.betweenTurns && (managed.session.status === "active" || hostedTurnStillActive(managed))) {
       throw new Error(`${label} takes goal changes between turns. Wait for this turn to end.`);
     }

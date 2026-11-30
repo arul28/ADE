@@ -112,6 +112,17 @@ const ACP_BY_LEVEL: Record<PermissionLevel, AgentChatAcpPermissionMode> = {
   "full-auto": "yolo",
 };
 
+/**
+ * Kimi has no accept-edits tier: its next mode up (`yolo`) runs commands
+ * unasked too, and its dialect refuses `auto-edit`. The rung steps down to ask.
+ */
+const KIMI_ACP_BY_LEVEL: Record<PermissionLevel, AgentChatAcpPermissionMode | null> = {
+  "plan": "plan",
+  "ask": "default",
+  "auto-edit": null,
+  "full-auto": "yolo",
+};
+
 const CURSOR_BY_LEVEL: Record<PermissionLevel, string | null> = {
   "plan": "ask",
   "ask": "agent",
@@ -512,6 +523,8 @@ export function permissionFieldsForLevel(
       return { permissionMode: GENERIC_BY_LEVEL[level] };
     case "devin":
       return { devinPermissionMode: DEVIN_BY_LEVEL[level], acpPermissionMode: resolved.acpPermissionMode };
+    case "kimi":
+      return { acpPermissionMode: nearestSupported(KIMI_ACP_BY_LEVEL, level).value };
     default:
       return ACP_LADDER_PROVIDERS.has(provider ?? "")
         ? { acpPermissionMode: resolved.acpPermissionMode }

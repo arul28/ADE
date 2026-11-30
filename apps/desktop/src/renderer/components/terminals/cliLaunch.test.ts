@@ -549,7 +549,7 @@ describe("ACP CLI providers", () => {
 
   it("rejects the permission modes each ACP provider has no mapping for", () => {
     expect(() => validateLaunchProfilePermissionMode("copilot", "auto")).toThrow(/GitHub Copilot/u);
-    expect(() => validateLaunchProfilePermissionMode("kimi", "auto")).toThrow(/Kimi/u);
+    expect(() => validateLaunchProfilePermissionMode("kimi", "config-toml")).toThrow(/Kimi/u);
     expect(() => validateLaunchProfilePermissionMode("qwen", "config-toml")).toThrow(/qwen/u);
     expect(() => validateLaunchProfilePermissionMode("grok", "config-toml")).toThrow(/grok/u);
     // Both providers with a native auto tier accept it.

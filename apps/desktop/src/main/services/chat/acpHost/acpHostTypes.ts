@@ -604,6 +604,12 @@ export type AcpMidTurnMessage =
     readonly method: string;
     /** The answer that hands the agent these messages (an empty list when none wait). */
     readonly answer: (messages: ReadonlyArray<{ text: string; blocks: AcpContentBlock[] }>) => Record<string, unknown>;
+    /**
+     * A request (`{ sessionId }`) asking the agent to drain now rather than at
+     * its next safe point (Qwen's `craft/midTurnSendNow`). Advisory: an agent
+     * without it still drains at the next safe point.
+     */
+    readonly sendNowMethod?: string;
     readonly advertised: (initialize: AcpInitializeResponse | null) => boolean;
   };
 
@@ -691,6 +697,18 @@ export type AcpGoalStatus = {
   /** The agent's "goal changed" notification (exact wire name), or null when it sends none. */
   readonly changedNotification: string | null;
 };
+
+/**
+ * Pause, resume or clear the agent's goal with its own control call, which
+ * works while a turn runs (Qwen's `qwen/control/session/goal/control` and
+ * `goal/clear`), instead of a `/goal …` message that waits for the turn.
+ * Throws the agent's refusal.
+ */
+export type AcpGoalControl = (args: {
+  sessionId: AcpSessionId;
+  op: "pause" | "resume" | "clear";
+  request: (method: string, params: Record<string, unknown>) => Promise<unknown>;
+}) => Promise<void>;
 
 /** One point an agent can roll its session back to: the start of one prompt. */
 export type AcpRewindPoint = {
@@ -802,7 +820,11 @@ export type AcpDialectBase = {
    * reads the turn's real outcome once the prompt answers. `null` when the
    * agent's evidence cannot be read; the turn is then judged as usual.
    */
-  readonly turnOutcome?: (args: { sessionId: string }) => Promise<AcpTurnOutcomeCheck | null>;
+  readonly turnOutcome?: (args: {
+    sessionId: string;
+    /** The spawn env, for an agent whose log lives under a configurable home (`KIMI_CODE_HOME`). */
+    env?: NodeJS.ProcessEnv;
+  }) => Promise<AcpTurnOutcomeCheck | null>;
 
   /**
    * Correct an agent's known protocol quirks in one `session/update` before
@@ -889,6 +911,13 @@ export type AcpDialectBase = {
    */
   readonly goalStatus?: AcpGoalStatus;
 
+  /**
+   * Pause, resume and clear the goal at once, during a turn too
+   * (`AcpGoalControl`). Absent: those go as `/goal …` between turns. The
+   * profile's `goals.controlsDuringTurn` row says the same.
+   */
+  readonly goalControl?: AcpGoalControl;
+
   readonly cancelStyle: AcpCancelStyle;
 
   /**
@@ -903,6 +932,13 @@ export type AcpDialectBase = {
    * gives such a dialect a private pool key, so eviction never crosses chats.
    */
   readonly oneProcessPerSession: boolean;
+
+  /**
+   * For an agent with no `session/close` whose process ends with the chat: the
+   * request that closes the session first, so the agent saves it before the
+   * kill (Qwen's `qwen/control/session/close`). Bounded; a failure still kills.
+   */
+  readonly closeBeforeKill?: (args: { sessionId: AcpSessionId }) => { method: string; params: Record<string, unknown> };
 
   /**
    * Never advertise `fs` unless this is true. Grok proxies binary reads through

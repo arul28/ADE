@@ -105,6 +105,12 @@ export type GoalControls = {
   /** Changes wait for the running turn to end: the engine is a `/goal …` message. */
   betweenTurns: boolean;
   /**
+   * Pause, resume and clear still work while a turn runs, through the
+   * provider's own goal control call (Qwen's `goal/control`); setting or
+   * editing the objective waits as `betweenTurns` says.
+   */
+  controlsDuringTurn?: boolean;
+  /**
    * `reported`: the provider sends the goal's status back. `sent`: it does
    * not, so DAEX records what it sent and the card says status isn't reported.
    */
@@ -845,7 +851,7 @@ export const PROVIDER_PROFILES: Readonly<Record<ProviderId, ProviderSurfaceProfi
       rewind: {
         level: "partial",
         via: "Muse's conversation rewind: MSP `session/rewindPoints`, `session/rewind` (`backgroundTasks: \"keep\"`), then `session/rewindAttach` to the child session it publishes, on the chat's own host, which opts into `experimentalApi` for it; DAEX restores the files from the turn's starting commit, leaving any it cannot restore safely (`rewindMuseChat`)",
-        gap: "Experimental in Muse 1.4.25. Its points carry no turn id or time, so a message is matched by its text and its place from the newest. Checked against the 1.4.25 binary signed out (method shapes and refusals), not yet in a signed-in chat.",
+        gap: "Experimental in Muse 1.4.25, so DAEX calls it only on that build (`museRewindBuildChecked`); on another the rewind says why it is off. Its points carry no turn id or time, so a message is matched by its text and its place from the newest. Checked against the 1.4.25 binary signed out (method shapes and refusals), not yet in a signed-in chat.",
       },
       mcp: {
         level: "best-effort",
@@ -877,13 +883,20 @@ export const PROVIDER_PROFILES: Readonly<Record<ProviderId, ProviderSurfaceProfi
         // Qwen pulls waiting input itself (`qwen.ts` `midTurnMessage`).
         inline: {
           level: "partial",
-          via: "Qwen's `craft/drainMidTurnQueue` request, answered with the message at its next tool boundary",
+          via: "Qwen's `craft/drainMidTurnQueue` request, answered with the message; DAEX also sends `craft/midTurnSendNow` so Qwen comes for it at once rather than at its next tool boundary",
           gap:
-            "Joins only at a boundary between tool calls: a message typed after the turn's last tool call is sent "
-            + "after the turn with a notice. Read from Qwen 0.29.1's bundle (unchanged from 0.28.7), not yet checked in a live turn.",
+            "A message Qwen never comes for before the turn ends (no tool call left, or a reply it would not cut) is sent "
+            + "after the turn with a notice. Read from Qwen 0.29.1's source, not yet checked in a live turn.",
           attachments: true,
         },
-        interrupt: ACP_INTERRUPT_UNCHECKED,
+        // Qwen 0.29.1's `cancel` aborts the pending prompt, which answers
+        // `stopReason: "cancelled"`; the message then runs as the next turn,
+        // the same path Kimi's row confirms.
+        interrupt: {
+          level: "daex",
+          via: "`session/cancel`, then the message as the next turn (Qwen 0.29.1's cancel handler aborts the prompt, which answers `cancelled`)",
+          continuesTurn: true,
+        },
         queueReorder: DAEX_QUEUE,
         liveRedirect: none("The inline steer has not passed a live check, let alone one as the CTO."),
       },
@@ -902,13 +915,14 @@ export const PROVIDER_PROFILES: Readonly<Record<ProviderId, ProviderSurfaceProfi
       },
       goals: {
         level: "partial",
-        via: "Qwen's ACP `goal` command (`<objective>|pause|resume|clear`); its status is read back with `qwen/control/session/goal/get` on each `qwen/notify/session/goal-changed` and after a turn (`qwenGoalStatus`)",
-        gap: "Read from Qwen 0.29.1's bundle (unchanged from 0.28.7, where the method was probed), not yet checked with a live goal.",
+        via: "Qwen's ACP `goal` command (`<objective>` sets or edits, between turns); pause, resume and clear go through `qwen/control/session/goal/control` and `goal/clear` at once, during a turn too (`qwenGoalControl`); its status is read back with `qwen/control/session/goal/get` on each `qwen/notify/session/goal-changed` and after a turn (`qwenGoalStatus`)",
+        gap: "Setting or editing the objective waits for the turn to end. Read from Qwen 0.29.1's source, not yet checked with a live goal.",
         edit: true,
         pauseResume: true,
         clear: true,
         markOutcome: false,
         betweenTurns: true,
+        controlsDuringTurn: true,
         status: "reported",
       },
       subagents: {
@@ -931,8 +945,8 @@ export const PROVIDER_PROFILES: Readonly<Record<ProviderId, ProviderSurfaceProfi
         level: "best-effort",
         mechanism: "none — ACP session/new adds servers but has no switch to drop Qwen's own",
         residual:
-          "The servers in Qwen's own settings.json (user and project `.qwen/`) also load, and a "
-          + "same-named one there may win over the caller's, so strict mode cannot remove them.",
+          "The servers in Qwen's own settings.json (user and project `.qwen/`) and a project `.mcp.json` also load, "
+          + "so strict mode cannot remove them; on a name clash the server DAEX injects wins (Qwen 0.29.1 `assembleMcpServers`).",
         // Qwen 0.29.1 advertises `mcpCapabilities: { http, sse }`; the session
         // keeps only the transports the running build advertises.
         delivery: "ACP session/new `mcpServers` (stdio, HTTP and SSE, all advertised in Qwen's initialize)",
@@ -940,9 +954,9 @@ export const PROVIDER_PROFILES: Readonly<Record<ProviderId, ProviderSurfaceProfi
     },
     cli: {
       signIn: CLI_SIGN_IN.qwen, skills: CLI_SKILLS.qwen,
-      // Qwen 0.28.7 (`useProgramStatus`) reports whenever stdout is a TTY: no
-      // probe and no switch, so DAEX sets nothing (`VENDOR_OSC_TURN_CLIS`).
-      turnState: vendorOscTurnState("always while its output is a terminal (Qwen 0.28.7, `app=qwen-code`; read from 0.28.7's bundle, 0.29.1 is not on this machine to check)"),
+      // Qwen 0.28.7 and 0.29.1 (`useProgramStatus`) report whenever stdout is
+      // a TTY: no probe and no switch, so DAEX sets nothing (`VENDOR_OSC_TURN_CLIS`).
+      turnState: vendorOscTurnState("always while its output is a terminal (Qwen 0.28.7 and 0.29.1, `app=qwen-code`)"),
       mcpAtLaunch: {
         level: "native",
         via: "registry servers in a private DAEX file passed as `qwen --mcp-config <path>` (`trackedCliUserMcp.ts`), above Qwen's own settings",

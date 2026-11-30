@@ -23,6 +23,8 @@ export type GoalCardProps = {
   providerLabel: string;
   /** A turn is running and this provider takes goal changes between turns. */
   locked?: boolean;
+  /** Pause, resume and clear are locked too (default: as `locked`); false when the provider takes them during a turn. */
+  controlsLocked?: boolean;
   /** A change is on its way to the chat's machine. */
   pending?: boolean;
   onSet?: (objective: string) => void;
@@ -180,6 +182,7 @@ export function GoalCard({
   controls,
   providerLabel,
   locked = false,
+  controlsLocked = locked,
   pending = false,
   onSet,
   onEdit,
@@ -200,8 +203,10 @@ export function GoalCard({
   }, [objective]);
 
   const busy = locked || pending;
+  const controlsBusy = controlsLocked || pending;
   const lockedTitle = `${providerLabel} takes goal changes between turns`;
   const titleFor = (label: string) => (locked ? lockedTitle : label);
+  const controlTitleFor = (label: string) => (controlsLocked ? lockedTitle : label);
 
   if (!goal || !objective) {
     if (!controls || !onSet) return null;
@@ -257,12 +262,12 @@ export function GoalCard({
         {!editing ? (
           <span className="ml-auto flex items-center gap-0.5 opacity-0 transition-opacity focus-within:opacity-100 group-hover:opacity-100">
             {showPause ? (
-              <IconButton label="Pause goal" title={titleFor("Pause goal")} onClick={() => onPause?.()} disabled={busy}>
+              <IconButton label="Pause goal" title={controlTitleFor("Pause goal")} onClick={() => onPause?.()} disabled={controlsBusy}>
                 <Pause aria-hidden size={10} weight="fill" />
               </IconButton>
             ) : null}
             {showResume ? (
-              <IconButton label="Resume goal" title={titleFor("Resume goal")} onClick={() => onResume?.()} disabled={busy}>
+              <IconButton label="Resume goal" title={controlTitleFor("Resume goal")} onClick={() => onResume?.()} disabled={controlsBusy}>
                 <Play aria-hidden size={10} weight="fill" />
               </IconButton>
             ) : null}
@@ -282,7 +287,7 @@ export function GoalCard({
               </IconButton>
             ) : null}
             {controls?.clear && onClear ? (
-              <IconButton label="Clear goal" title={titleFor("Clear goal")} onClick={onClear} disabled={busy} danger>
+              <IconButton label="Clear goal" title={controlTitleFor("Clear goal")} onClick={onClear} disabled={controlsBusy} danger>
                 <X aria-hidden size={11} weight="bold" />
               </IconButton>
             ) : null}

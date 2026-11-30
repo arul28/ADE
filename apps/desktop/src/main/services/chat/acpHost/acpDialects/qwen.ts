@@ -16,7 +16,9 @@
  * `session/close` is -32601 on all. Ending a chat therefore ends the process
  * (one process per session), using the private-process posture required by
  * this dialect. Qwen follows the handshake so leaked agent sessions cannot pile
- * up in a pooled process.
+ * up in a pooled process. Before the kill DAEX sends Qwen's own extension
+ * close, `qwen/control/session/close` (0.29.1), so the session is saved
+ * (`closeBeforeKill`); a build without it answers -32601 and is killed anyway.
  *
  * Cancel is a **notification**, not a request: every version answers a
  * `session/cancel` request with -32601 and registers only the notification
@@ -67,6 +69,7 @@ import {
   capability,
   capabilityAbsent,
   defineAcpDialect,
+  type AcpGoalControl,
   type AcpGoalStatus,
   type AcpRewind,
   type AcpStopAllBackground,
@@ -120,6 +123,11 @@ const stringList = (value: unknown): string[] => (Array.isArray(value) ? value.f
  * cuts the conversation to before that prompt and restores the files it took
  * a snapshot of, answering `{ success, filesChanged, filesFailed }`; it refuses
  * while a prompt runs (`session_busy`).
+ *
+ * `turnIndex` is the snapshot's 0-based place in the session's history. The
+ * promptId's number is not: Qwen's turn counter never resets, so after one
+ * rewind the suffix runs ahead of the position (0.29.1 `acpAgent.ts`, the
+ * rewind handler derives the position the same way).
  */
 export const qwenRewind: AcpRewind = {
   listMethod: "qwen/status/session/rewind_snapshots",
@@ -131,14 +139,13 @@ export const qwenRewind: AcpRewind = {
       const snapshot = asRecord(entry);
       const promptId = toOptionalString(snapshot?.promptId);
       if (!snapshot || !promptId) return [];
-      const turn = Number(promptId.slice(promptId.lastIndexOf("#") + 1));
+      const turnIndex = finiteNumber(snapshot.turnIndex);
       const startedAtMs = Date.parse(toOptionalString(snapshot.timestamp) ?? "");
       const stats = asRecord(snapshot.diffStats);
       return [{
         ref: { promptId },
         startedAtMs: Number.isFinite(startedAtMs) ? startedAtMs : null,
-        // Qwen numbers its prompts from 1.
-        promptIndex: Number.isInteger(turn) && turn > 0 ? turn - 1 : null,
+        promptIndex: turnIndex !== null && Number.isInteger(turnIndex) && turnIndex >= 0 ? turnIndex : null,
         filesChanged: finiteNumber(stats?.filesChanged),
         insertions: finiteNumber(stats?.insertions),
         deletions: finiteNumber(stats?.deletions),
@@ -162,7 +169,8 @@ export const qwenRewind: AcpRewind = {
  * sessionId }` says only that it changed; `qwen/control/session/goal/get {
  * sessionId }` answers `{ snapshot: { goal: { objective, status, lastReason,
  * … } | null, activity }, active }`, with `status` one of active, paused,
- * blocked, usage_limited and complete (`GOAL_STATUSES`).
+ * blocked, usage_limited and complete (`GOAL_STATUSES`). `createdAt` and
+ * `updatedAt` are epoch milliseconds (0.29.1 `GoalRecord`, `Date.now()`).
  */
 export const qwenGoalStatus: AcpGoalStatus = {
   method: "qwen/control/session/goal/get",
@@ -175,16 +183,52 @@ export const qwenGoalStatus: AcpGoalStatus = {
     const objective = toOptionalString(goal?.objective)?.trim();
     const status = toOptionalString(goal?.status)?.trim();
     if (!goal || !objective || !status) return undefined;
-    const updatedAt = Date.parse(toOptionalString(goal.updatedAt) ?? toOptionalString(goal.createdAt) ?? "");
     return {
       objective,
       status,
-      updatedAtMs: Number.isFinite(updatedAt) ? updatedAt : null,
+      updatedAtMs: finiteNumber(goal.updatedAt) ?? finiteNumber(goal.createdAt),
       lastReason: toOptionalString(goal.lastReason)?.trim() || null,
     };
   },
   changedNotification: "qwen/notify/session/goal-changed",
 };
+
+/**
+ * Qwen 0.29.1's goal control calls, which answer at once, also while a turn
+ * runs (`acpAgent.ts` `sessionGoalControl` / `sessionGoalClear`).
+ * `qwen/control/session/goal/control { sessionId, request: { action,
+ * expectedGoalId, expectedRevision } }` takes `pause` and `resume` against the
+ * goal's current id and revision, read from `goal/get` (`parseGoalControlRequest`
+ * refuses any other key); `qwen/control/session/goal/clear { sessionId }`
+ * answers `{ cleared, condition, snapshot }`. The `goal-changed` notification
+ * then brings the new status back (`qwenGoalStatus`).
+ */
+export const qwenGoalControl: AcpGoalControl = async ({ sessionId, op, request }) => {
+  if (op === "clear") {
+    await request("qwen/control/session/goal/clear", { sessionId });
+    return;
+  }
+  const snapshot = asRecord(asRecord(await request(qwenGoalStatus.method, { sessionId }))?.snapshot);
+  const goal = asRecord(snapshot?.goal);
+  const goalId = toOptionalString(goal?.goalId);
+  const revision = finiteNumber(goal?.revision);
+  if (!goalId || revision === null) throw new Error(`Qwen has no goal to ${op}.`);
+  await request("qwen/control/session/goal/control", {
+    sessionId,
+    request: { action: op, expectedGoalId: goalId, expectedRevision: revision },
+  });
+};
+
+/** Qwen's request that asks it to drain mid-turn messages now (0.29.1 `MID_TURN_SEND_NOW_METHOD`). */
+export const QWEN_MID_TURN_SEND_NOW_METHOD = "craft/midTurnSendNow";
+
+/**
+ * Qwen 0.29.1's own session close (`acpAgent.ts` `sessionClose`,
+ * `closeStoredSession`): `{ sessionId }` flushes the session's recording and
+ * disposes it, answering `{ sessionId, closed }`. It is an extension method;
+ * Qwen still advertises no ACP `session/close`.
+ */
+export const QWEN_SESSION_CLOSE_METHOD = "qwen/control/session/close";
 
 /** Qwen's subagent tool (`ToolNames.AGENT`). */
 const QWEN_AGENT_TOOL = "agent";
@@ -348,7 +392,11 @@ export const qwenDialect = defineAcpDialect({
   // during tool execution]" (`parseMidTurnDrainResponse`, acpAgent chunk). A
   // -32601, which DAEX used to answer, turns the drain off for the session. A
   // message typed after the turn's last tool call is not asked for, so it goes
-  // after the turn (`AcpSession.sendMidTurn`). Not yet checked in a live turn.
+  // after the turn (`AcpSession.sendMidTurn`). Each such send also asks Qwen
+  // to drain now (`craft/midTurnSendNow { sessionId }`, answered `{}`, which
+  // Qwen's own web shell sends for "Send now"): a turn streaming a reply or
+  // waiting on a shell takes the message at once instead of at the next tool
+  // boundary. Not yet checked in a live turn.
   midTurnMessage: {
     style: "drain",
     method: QWEN_MID_TURN_DRAIN_METHOD,
@@ -359,6 +407,7 @@ export const qwenDialect = defineAcpDialect({
       })),
       hasQueuedPrompt: false,
     }),
+    sendNowMethod: QWEN_MID_TURN_SEND_NOW_METHOD,
     advertised: () => true,
   },
   // Qwen's compact is `/compress` (alias `summarize`, modes include `acp`), so
@@ -366,6 +415,7 @@ export const qwenDialect = defineAcpDialect({
   compactCommand: "compress",
   rewind: qwenRewind,
   goalStatus: qwenGoalStatus,
+  goalControl: qwenGoalControl,
   subagentTracker: createQwenSubagentTracker,
   subagentStop: qwenSubagentStop,
   stopAllBackground: qwenStopAllBackground,
@@ -385,6 +435,8 @@ export const qwenDialect = defineAcpDialect({
   ],
   // 0.22.3/0.24.0/0.25.0/0.28.7 have no `session/close`. A process may never be shared.
   oneProcessPerSession: true,
+  // 0.29.1's own close saves the session before the process is killed.
+  closeBeforeKill: ({ sessionId }) => ({ method: QWEN_SESSION_CLOSE_METHOD, params: { sessionId } }),
   advertiseFsCapability: false,
   advertiseTerminalCapability: false,
   initializeMeta: null,

@@ -600,10 +600,9 @@ export function validateLaunchProfilePermissionMode(
     return;
   }
   if (profile === "kimi") {
-    // Kimi's flags are `--plan`, `--auto`, and `--yolo`, which are mutually
-    // exclusive. There is no distinct read-only "edit" tier, and no config
-    // passthrough.
-    if (mode === "auto" || mode === "config-toml") {
+    // Kimi's flags are `--plan`, `--yolo` and `--auto`, which are mutually
+    // exclusive (`permissionModeToKimiFlags`). It has no config passthrough.
+    if (mode === "config-toml") {
       throw new Error(`permissionMode ${mode} is not supported for Kimi CLI sessions.`);
     }
     return;
@@ -2492,12 +2491,23 @@ export function permissionModeToQwenFlags(
   return ["--approval-mode", "default"];
 }
 
-/** Kimi's `--plan`, `--auto`, and `--yolo` are mutually exclusive switches. */
+/**
+ * Kimi 2.8.1's modes, broadest last (`permission-mode.ts`, the policy chain in
+ * `permissionPolicyService.ts`): `manual` ("Always Ask", no flag) approves
+ * reads only; `--yolo` ("Ask When Needed") runs routine edits and commands but
+ * still asks before a dangerous command (`rm -rf`, `shutdown`), a sensitive
+ * file or a git control path; `--auto` ("Never Ask") skips that guard and
+ * refuses the agent's questions. So Full access is `--auto` and DAEX's Auto is
+ * `--yolo`. Kimi has no edits-only tier: Edit, which on Kimi's picker is the
+ * ask rung (the OpenCode control), stays on `manual`, never on a mode that
+ * runs commands unasked. The chat maps the same way (`kimi.ts`
+ * `nativeModeValue`).
+ */
 export function permissionModeToKimiFlags(
   permissionMode: AgentChatPermissionMode | null | undefined,
 ): string[] {
-  if (permissionMode === "full-auto") return ["--yolo"];
-  if (permissionMode === "edit") return ["--auto"];
+  if (permissionMode === "full-auto") return ["--auto"];
+  if (permissionMode === "auto") return ["--yolo"];
   if (permissionMode === "plan") return ["--plan"];
   return [];
 }

@@ -64,6 +64,7 @@ import { openAcpSession, resolveAcpSessionEntry, textPromptBlock, type AcpSessio
 import { createMockAcpAgent, respondWithSession, type MockAcpAgent } from "./mockAcpAgent";
 import { GROK_SESSION_NOTIFICATION_METHOD } from "./acpDialects/grokTelemetry";
 import type { AgentChatEvent } from "../../../../shared/types";
+import { permissionModeToKimiFlags } from "../../../../shared/cliLaunch";
 
 const DEADLINE_MS = 3_000;
 
@@ -1143,6 +1144,23 @@ describe("session config", () => {
     const call = harness.agent.received.find((entry) => entry.method === ACP_METHOD.sessionSetConfigOption);
     expect(call?.params).toMatchObject({ sessionId: "session-1", configId: "thinking", value: "high" });
     expect([...kimiDialect.configOptionIds]).toEqual(["mode", "model", "thinking"]);
+  });
+
+  // Security contract. Kimi 2.8.1's `auto` ("Never Ask") skips its
+  // dangerous-command guard; `yolo` ("Ask When Needed") still asks before one.
+  // No DAEX level may run in a broader Kimi mode than it promises, in the
+  // terminal (flags) or in chat (the ACP word the chat sends for the level).
+  it.each([
+    // DAEX level, its ACP ladder word in chat, Kimi terminal flags, Kimi chat mode
+    ["full-auto", "yolo", ["--auto"], "auto"],
+    ["auto", "auto", ["--yolo"], "yolo"],
+    ["edit", "default", [], "default"],
+    ["plan", "plan", ["--plan"], "plan"],
+    ["default", "default", [], "default"],
+  ] as const)("kimi runs DAEX's %s in its own matching mode", (level, acpWord, flags, chatMode) => {
+    expect(permissionModeToKimiFlags(level)).toEqual(flags);
+    // As the runtime sets it: the dialect's value, else the ladder word.
+    expect(kimiDialect.nativeModeValue?.(acpWord) ?? acpWord).toBe(chatMode);
   });
 
 

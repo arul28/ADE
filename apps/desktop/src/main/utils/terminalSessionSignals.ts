@@ -274,9 +274,12 @@ function extractTrackedCliPermissionMode(command: string, provider: TerminalResu
   }
 
   if (provider === "kimi") {
-    if (normalized.includes("--yolo")) return "full-auto";
-    if (normalized.includes("--auto")) return "edit";
-    if (normalized.includes("--plan")) return "plan";
+    // Kimi's `--auto` is its broadest mode (Never Ask) and `--yolo` asks
+    // before dangerous commands (`permissionModeToKimiFlags`). A command line
+    // from before that mapping reads as the mode it really ran.
+    if (/(?:^|\s)--auto(?:\s|$)/.test(normalized)) return "full-auto";
+    if (/(?:^|\s)(?:--yolo|-y|--yes|--auto-approve)(?:\s|$)/.test(normalized)) return "auto";
+    if (/(?:^|\s)--plan(?:\s|$)/.test(normalized)) return "plan";
     return "default";
   }
 

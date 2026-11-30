@@ -764,6 +764,17 @@ export async function openAcpSession(args: OpenAcpSessionArgs): Promise<AcpSessi
       if (midTurn.style === "drain") {
         // Held until the agent asks; one it never asks for goes back at the turn's end.
         drainWaiting.push({ text, blocks, ...(onLateRefusal ? { onLateRefusal } : {}) });
+        if (midTurn.sendNowMethod) {
+          // Ask it to come for the message now. Best-effort: on a refusal the
+          // message still waits for the next safe point.
+          void connection.request(midTurn.sendNowMethod, { sessionId }, { timeoutMs: 10_000 }).catch((error: unknown) => {
+            args.logger?.warn("agent_chat.acp_mid_turn_send_now_failed", {
+              provider: dialect.providerId,
+              method: midTurn.sendNowMethod,
+              error: getErrorMessage(error),
+            });
+          });
+        }
         return { delivered: true };
       }
       if (midTurn.style === "ext") {
@@ -830,7 +841,7 @@ export async function openAcpSession(args: OpenAcpSessionArgs): Promise<AcpSessi
         // the prompt is then never sent.
         turnPhase = "preparing";
         const outcomeCheck = dialect.turnOutcome
-          ? await dialect.turnOutcome({ sessionId }).catch(() => null)
+          ? await dialect.turnOutcome({ sessionId, env: args.spawnPlan.env }).catch(() => null)
           : null;
         turnPhase = cancelRequested ? "idle" : "prompting";
         try {
@@ -1011,7 +1022,18 @@ export async function openAcpSession(args: OpenAcpSessionArgs): Promise<AcpSessi
       }
       // No `session/close` was advertised by this agent. A shared process must
       // stay alive for its other sessions; only a private process is safe to
-      // evict here.
+      // evict here, after the agent's own close when it has one.
+      if (dialect.oneProcessPerSession && dialect.closeBeforeKill) {
+        const call = dialect.closeBeforeKill({ sessionId });
+        try {
+          await connection.request(call.method, call.params, { timeoutMs: 5_000 });
+        } catch (error) {
+          args.logger?.warn("agent_chat.acp_close_before_kill_failed", {
+            provider: dialect.providerId,
+            error: getErrorMessage(error),
+          });
+        }
+      }
       detach();
       if (dialect.oneProcessPerSession) leased.evict(reason);
       else leased.release();

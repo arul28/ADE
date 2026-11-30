@@ -509,15 +509,17 @@ describe("kimi telemetry", () => {
   });
 
   it("stops waiting for a post-turn usage_update after one never came, and resumes once one does", async () => {
-    const harness = openHarness({ dialect: kimiDialect, sessionId: "01KIMI", configHome: tempDir("kimi-wait") });
+    // The update comes well inside the wait and well after a turn that does
+    // not wait (which still reads Kimi's session log before `done`).
+    const harness = openHarness({ dialect: kimiDialect, sessionId: "01KIMI", configHome: tempDir("kimi-wait"), settledUsageWaitMs: 400 });
     let sendUsage = false;
     let late: Promise<void> = Promise.resolve();
     harness.agent.on(ACP_METHOD.sessionPrompt, (_params, agent) => {
       if (sendUsage) {
-        late = new Promise((resolve) => setImmediate(() => {
+        late = new Promise((resolve) => setTimeout(() => {
           agent.emitUpdate("01KIMI", { sessionUpdate: "usage_update", used: 9_000, size: 256_000 });
           resolve();
-        }));
+        }, 100));
       }
       return { result: { stopReason: "end_turn" } };
     });

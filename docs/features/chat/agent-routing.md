@@ -529,7 +529,7 @@ every call.
 | Pi | every tool, MCP allowed, nothing gated | `--tools read,bash,edit,write,grep,find,ls` |
 | Muse | `allowAll` on a host started with `--disable-sandbox` | `--approval-mode never --disable-sandbox` |
 | Qwen | `mode` = `yolo`, `--sandbox false`; DAEX allows any request | `--approval-mode yolo --sandbox false` |
-| Kimi | `--yolo`; DAEX allows any request | `--yolo` |
+| Kimi | `mode` = `auto` (Kimi's Never Ask: no dangerous-command guard, no questions); DAEX allows any request | `--auto` |
 | Grok | `--permission-mode bypassPermissions --sandbox off`; DAEX allows any request | same flags |
 | Copilot | `allow-all`; DAEX approves every request but an organization-required one | `--allow-all` (tools, paths, URLs) |
 | Devin | `bypass` mode; DAEX allows any request | `--permission-mode dangerous` |

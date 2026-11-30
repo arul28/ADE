@@ -749,10 +749,11 @@ struct WorkActiveSendCapability: Equatable {
     // cancel-and-resend.
     case "pi":
       return WorkActiveSendCapability(modes: [.inline, .queue], agentLabel: "Pi", interruptContinues: false)
-    // Desktop's table gives Qwen a partial inline mode (its ACP drain at the
-    // next tool boundary). iOS keeps it queue-only for the same reason as Grok
-    // and Devin below: an older brain rejects an inline send for it. Listed so
-    // the label reads with the provider's name instead of "the agent".
+    // Desktop's table gives Qwen a partial inline mode (its ACP drain, asked
+    // for at once with `craft/midTurnSendNow`) and DAEX's interrupt-and-resend.
+    // iOS keeps it queue-only for the same reason as Grok and Devin below: an
+    // older brain rejects an inline or interrupt send for it. Listed so the
+    // label reads with the provider's name instead of "the agent".
     case "qwen":
       return WorkActiveSendCapability(modes: [.queue], agentLabel: "Qwen", interruptContinues: false)
     // Kimi adds an interrupt ADE runs itself: stop the turn, then send the
