@@ -1,4 +1,4 @@
-import { useMemo } from "react";
+import { useEffect, useMemo } from "react";
 import { cloudLaneLaunchStartRefusal } from "../../../shared/cloudLaneLaunch";
 import { useAdeCloudDraft } from "../chat/useAdeCloudDraft";
 
@@ -13,6 +13,12 @@ export { ADE_CLOUD_MACHINE_ID } from "../chat/useAdeCloudDraft";
  */
 export function useAdeCloudLaneTarget(open: boolean, originUrl: string | null, options: { savedOs?: boolean } = {}) {
   const draft = useAdeCloudDraft({ enabled: open, originUrl, savedOs: options.savedOs ?? true });
+  // A lane dialog stays mounted between opens: each open starts on the saved size, the size
+  // picked last anywhere. Only lane surfaces use this hook; the composer's draft keeps its pick.
+  const { resetTier } = draft;
+  useEffect(() => {
+    if (!open) resetTier();
+  }, [open, resetTier]);
   // A lane on ADE Cloud clones the project from GitHub: without a GitHub
   // origin the choice is shown, off, with the reason.
   const originProblem = useMemo(

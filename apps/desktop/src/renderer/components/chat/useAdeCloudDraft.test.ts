@@ -4,6 +4,7 @@ import { act, cleanup, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { rootAppStoreApi } from "../../state/appStore";
 import { useAdeCloudDraft } from "./useAdeCloudDraft";
+import { useAdeCloudLaneTarget } from "../lanes/useAdeCloudLaneTarget";
 
 /**
  * The size a draft launches with. The saved size is an account setting; a
@@ -67,5 +68,22 @@ describe("useAdeCloudDraft size", () => {
     expect(result.current.tierId).toBe("large");
     act(() => result.current.resetTier());
     expect(result.current.tierId).toBe("small");
+  });
+
+  it.each([true, false])("a lane dialog (savedOs=%s) reopens on the saved size, not its last pick", async (savedOs) => {
+    const { result, rerender } = renderHook(
+      ({ open }) => useAdeCloudLaneTarget(open, null, { savedOs }),
+      { initialProps: { open: true } },
+    );
+    await waitFor(() => expect(result.current.tiers.map((tier) => tier.id)).toEqual(["small", "medium", "large"]));
+    act(() => result.current.chooseTier("large"));
+    expect(result.current.tierId).toBe("large");
+    rerender({ open: false });
+    // Another surface picks Small while the dialog is closed.
+    act(() => rootAppStoreApi.getState().setCloudDefaultTier("small"));
+    rerender({ open: true });
+    await waitFor(() => expect(result.current.tiers).toHaveLength(3));
+    expect(result.current.tierId).toBe("small");
+    expect(result.current.sizeChoice).toBe("default");
   });
 });
