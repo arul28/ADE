@@ -1684,7 +1684,15 @@ export const cloudComputersPhrase = (count: number): string => `${count} cloud $
  * out-of-credits notice. Absent otherwise. The account state's
  * `freePlan.github` says the same before any refusal.
  */
-export type CloudOutOfHoursDetail = { freeGithub?: CloudFreePlanGithub };
+export type CloudOutOfHoursDetail = {
+  freeGithub?: CloudFreePlanGithub;
+  /**
+   * Free under Pricing v3: a Small's message was refused the price with ads
+   * only because the day's messages with no ad seen behind them were used
+   * (the computer's, or the account's). The sentence says what to do.
+   */
+  adProof?: "no_room";
+};
 
 /* ---- The computer limit (Pricing v2) ---- */
 

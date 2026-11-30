@@ -689,38 +689,71 @@ export const UNSAVED_CHAT_PROOFS_A_DAY = { computer: 6, phone: 12 } as const;
 /**
  * Proof rows one account may count a UTC day, of every kind (a reply's, a
  * message's, a new computer's first message, a DAEX Free Models chat's on the
- * person's own machine). A loop stop, never a price rule: the day's card
+ * person's own machine, a send's card request mark, a refused message kept
+ * for its turn's request). A loop stop, never a price rule: the day's card
  * requests (`gravity.ts`) and the message rule below stop a person's day far
  * before it. A proof past it is not counted.
  */
 export const PROOFS_A_DAY = 2_500;
 
+/*
+ * A person's message (`/sent`, a wake's message) is the app's word, so it
+ * counts only with a card request behind it, judged on each computer and on
+ * the account's phone it names (`countAdProof`):
+ * 1. backed: a card request for that target in the last `CARD_BACKS_MS` (a
+ *    reply's proof there, or the mark the ask sent with a turn's message left,
+ *    `noteSendCardRequest`). It counts, with no room needed.
+ * 2. covered: a proof that covers was counted there in the last
+ *    `MESSAGE_COVER_MS`. It counts; its own row (`cov:`) covers no later one.
+ * 3. otherwise it opens a window, only while that target has opened fewer
+ *    than `OPEN_MESSAGES_AHEAD` since its own newest card request and the
+ *    account fewer than `OPEN_MESSAGES_A_DAY` across every target (deleted
+ *    computers, phone sessions and creates not counted yet too), looking back
+ *    `OPEN_MESSAGES_MS`. A card request on one computer never backs or clears
+ *    another. A message's row opened a window exactly when it was written more
+ *    than `CARD_BACKS_MS` after its target's newest card request, so a later
+ *    card request there clears it, and no column says so.
+ */
+
+/** A card request backs its computer (or the account's phone) for this long: every person's message there counts. */
+export const CARD_BACKS_MS = 4 * 60 * 60_000;
 /**
  * A person's message this soon after a proof on the same computer or phone
- * (a reply's, or a message's that opened a window) is covered: its window
- * starts again and it costs nothing (steering a turn, a stop and a resend). A
+ * (a reply's, or a message's that was backed or opened a window) is covered:
+ * its window starts again and it costs nothing (a stop and a resend). A
  * covered message's own row (`cov:<message>`) never covers the next one, so a
  * message every few minutes can't hold a window open: the window after the
  * last proof that covers runs at most this long plus the window.
  */
 export const MESSAGE_COVER_MS = 15 * 60_000;
-/** The turn id of a covered message's row: one per message like any other, never covering or counted against `OPEN_MESSAGES_AHEAD`. */
+/** The turn id of a covered message's row: one per message like any other, never covering, never opening a window. */
 const COVERED_PREFIX = "cov:";
+/**
+ * A message refused for want of room (rule 3), kept a short while so its own
+ * turn's card request, landing a moment later, counts it after all
+ * (`noteSendCardRequest`): a saved chat's, an unsaved chat's. Never a proof.
+ */
+const REFUSED_PREFIX = { saved: "ref:", unsaved: "rfn:" } as const;
+/** How long a refused message waits for its turn's card request: the ask goes with the message. */
+const REFUSED_WAITS_MS = MESSAGE_COVER_MS;
+/** The mark of a card request asked with a turn's message (`phase: "send"`, kind `reply`): backs its targets, never a proof. */
+const ASK_PREFIX = "ask:";
+/** A first message released from a computer that ran at the price with ads (`releaseFirstProof`): it still opened a window, and holds none. */
+const RELEASED_PREFIX = "rel:";
 /** Every turn id one person's message may be counted under: a saved chat's, an unsaved chat's, a covered message's. */
 export const messageTurnIds = (messageId: string): [string, string, string] => [`msg:${messageId}`, `new:${messageId}`, `${COVERED_PREFIX}${messageId}`];
-/** Not a covered message's row (`COVERED_PREFIX`). */
-const NOT_COVERED_ROW = "not (kind = 'sent' and substr(turn_id, 1, 4) = 'cov:')";
-/**
- * Messages that open a window (no counted proof covers them) one computer may
- * count ahead of the account's last reply proof on a computer, looking back
- * `OPEN_MESSAGES_MS`; the account's computers together this many times their
- * number (at least one, so a new computer for each message adds nothing); the
- * account's cloud iPhone (one live at a time) this many. A reply's proof is the
- * card request behind them and starts the count over. A new computer's first
- * message (`firstMessageRoomSql`) opens a window too.
- */
+/** A row that holds a window and covers the next message: a reply's proof, or a message's counted proof that isn't a covered one. */
+const COVERS_ROW = "substr(turn_id, 1, 4) not in ('cov:', 'ref:', 'rfn:', 'ask:', 'rel:')";
+/** A message's row that opened a window unless a card request backed it (its time says which): a counted one or a released one. */
+const openingRow = (t = ""): string => `${t}kind = 'sent' and substr(${t}turn_id, 1, 4) in ('msg:', 'new:', 'rel:')`;
+/** Window-opening messages one computer, or the account's phone (one live at a time), may count ahead of its own newest card request. */
 export const OPEN_MESSAGES_AHEAD = 3;
-/** How far back a message that opened a window counts against `OPEN_MESSAGES_AHEAD`: nothing holds past a day. */
+/**
+ * Window-opening messages the whole account may count: a fixed number, never
+ * more for more computers, and cleared only by each target's own card request.
+ */
+export const OPEN_MESSAGES_A_DAY = 6;
+/** How far back a message that opened a window counts against `OPEN_MESSAGES_AHEAD` and `OPEN_MESSAGES_A_DAY`: nothing holds past a day. */
 export const OPEN_MESSAGES_MS = 24 * 60 * 60_000;
 
 /** A SQL fragment and its binds, in the order its `?`s appear. */
@@ -734,46 +767,70 @@ const underProofDaySql = (userId: string, now: number): Sql => ({
   binds: [userId, dayStartOf(now), PROOFS_A_DAY],
 });
 
-/** Message proofs that opened a window on `id` (or on any target of the kind), since the account's last reply proof there and within `OPEN_MESSAGES_MS`. */
-function openMessagesSql(userId: string, column: "instance_id" | "phone_id", id: string | null, now: number): Sql {
+type TargetColumn = "instance_id" | "phone_id";
+
+/** The newest card request (kind `reply`: a reply's proof or a send's mark) on computer `id`, or on any of the account's phone sessions; 0 with none. */
+const lastCardSql = (userId: string, column: TargetColumn, id: string | null): Sql => (column === "instance_id"
+  ? { sql: "coalesce((select max(at) from cloud_ad_proofs where user_id = ? and kind = 'reply' and instance_id = ?), 0)", binds: [userId, id] }
+  : { sql: "coalesce((select max(at) from cloud_ad_proofs where user_id = ? and kind = 'reply' and phone_id is not null), 0)", binds: [userId] });
+
+/** Rule 1: a card request on this target in the last `CARD_BACKS_MS`. */
+function backedSql(userId: string, column: TargetColumn, id: string, now: number): Sql {
+  const last = lastCardSql(userId, column, id);
+  return { sql: `${last.sql} >= ?`, binds: [...last.binds, now - CARD_BACKS_MS] };
+}
+
+/** Rule 2: a proof that covers, counted on this target in the last `MESSAGE_COVER_MS`. */
+const coveredSql = (userId: string, column: TargetColumn, id: string, now: number): Sql => ({
+  sql: `exists (select 1 from cloud_ad_proofs where user_id = ? and ${column} = ? and at >= ? and ${COVERS_ROW})`,
+  binds: [userId, id, now - MESSAGE_COVER_MS],
+});
+
+/** Messages that opened a window on computer `id` (or on the account's phone, every session) since its newest card request, within `OPEN_MESSAGES_MS`. */
+function openingsSql(userId: string, column: TargetColumn, id: string, now: number): Sql {
+  const last = lastCardSql(userId, column, id);
   return {
-    sql: `(select count(*) from cloud_ad_proofs where user_id = ? and kind = 'sent' and ${NOT_COVERED_ROW} and ${id == null ? `${column} is not null` : `${column} = ?`}
-      and at > max(?, coalesce((select max(at) from cloud_ad_proofs where user_id = ? and kind = 'reply' and ${column} is not null), 0)))`,
-    binds: [userId, ...(id == null ? [] : [id]), now - OPEN_MESSAGES_MS, userId],
+    sql: `(select count(*) from cloud_ad_proofs where user_id = ? and ${openingRow()} and ${column === "instance_id" ? "instance_id = ?" : "phone_id is not null"}
+      and at > max(?, ${last.sql} + ?))`,
+    binds: [userId, ...(column === "instance_id" ? [id] : []), now - OPEN_MESSAGES_MS, ...last.binds, CARD_BACKS_MS],
   };
 }
 
-/** The account's computers have room for one more window-opening message: creates whose first message isn't counted yet are among them. */
-function computersRoomSql(userId: string, now: number): Sql {
-  const open = openMessagesSql(userId, "instance_id", null, now);
+/**
+ * Messages that opened a window on any of the account's targets, each not
+ * cleared by a card request on its own target since (a message that named a
+ * computer and the phone counts once), and creates whose first message isn't
+ * counted yet (`ad_first_proof`), all within `OPEN_MESSAGES_MS`. A deleted
+ * computer gets no card request, so its openings hold the day out.
+ */
+function accountOpeningsSql(userId: string, now: number): Sql {
+  const phone = lastCardSql(userId, "phone_id", null);
   return {
-    sql: `${open.sql} + (select count(*) from cloud_computers where user_id = ? and ad_first_proof is not null and created_at >= ?)
-      < ? * max(1, (select count(*) from cloud_computers where user_id = ? and deleted_at is null))`,
-    binds: [...open.binds, userId, now - OPEN_MESSAGES_MS, OPEN_MESSAGES_AHEAD, userId],
+    sql: `((select count(*) from cloud_ad_proofs r
+        left join (select instance_id as target, max(at) as card_at from cloud_ad_proofs where user_id = ? and kind = 'reply' and instance_id is not null group by instance_id) c
+          on c.target = r.instance_id
+        where r.user_id = ? and ${openingRow("r.")} and r.at > ?
+          and ((r.instance_id is not null and r.at > coalesce(c.card_at, 0) + ?) or (r.phone_id is not null and r.at > ${phone.sql} + ?)))
+      + (select count(*) from cloud_computers where user_id = ? and ad_first_proof is not null and created_at > ?))`,
+    binds: [userId, userId, now - OPEN_MESSAGES_MS, CARD_BACKS_MS, ...phone.binds, CARD_BACKS_MS, userId, now - OPEN_MESSAGES_MS],
   };
 }
 
 /**
  * A new computer's first message (`adProof.ts` `firstMessageRate`, and the
  * create's reservation, `routes.ts` `reserveComputer`, in its own write) may
- * open its window: the account's day has room for the proof, and its
- * computers for one more window-opening message.
+ * open its window: the account's day has room for the proof, and the account
+ * for one more window-opening message (a new computer has no card request).
  */
 export function firstMessageRoomSql(userId: string, now: number): Sql {
   const day = underProofDaySql(userId, now);
-  const room = computersRoomSql(userId, now);
+  const room = fewer(accountOpeningsSql(userId, now), OPEN_MESSAGES_A_DAY);
   return { sql: `${day.sql} and ${room.sql}`, binds: [...day.binds, ...room.binds] };
 }
 
-/** A proof on `id` this recent that covers (not a covered message's own): a person's message there now is covered (`MESSAGE_COVER_MS`). */
-const coveredSql = (userId: string, column: "instance_id" | "phone_id", id: string, now: number): Sql => ({
-  sql: `exists (select 1 from cloud_ad_proofs where user_id = ? and ${column} = ? and at >= ? and ${NOT_COVERED_ROW})`,
-  binds: [userId, id, now - MESSAGE_COVER_MS],
-});
-
 /** Unsaved chats' proofs (`new:<message>`) on `id` today stay under `cap`. */
-const unsavedUnderSql = (userId: string, column: "instance_id" | "phone_id", id: string, cap: number, now: number): Sql => ({
-  sql: `(select count(*) from cloud_ad_proofs where user_id = ? and ${column} = ? and substr(turn_id, 1, 4) = 'new:' and at >= ?) < ?`,
+const unsavedUnderSql = (userId: string, column: TargetColumn, id: string, cap: number, now: number): Sql => ({
+  sql: `(select count(*) from cloud_ad_proofs where user_id = ? and kind = 'sent' and ${column} = ? and substr(turn_id, 1, 4) = 'new:' and at >= ?) < ?`,
   binds: [userId, id, dayStartOf(now), cap],
 });
 
@@ -784,98 +841,198 @@ const raiseTargetSql = (column: "proof_at" | "fm_proof_at", select: string): str
 `;
 
 const and = (...parts: Sql[]): Sql => ({ sql: parts.map((part) => `(${part.sql})`).join(" and "), binds: parts.flatMap((part) => part.binds) });
-const not = (part: Sql): Sql => ({ sql: `not ${part.sql}`, binds: part.binds });
 const fewer = (part: Sql, limit: number): Sql => ({ sql: `${part.sql} < ?`, binds: [...part.binds, limit] });
-/** A target a proof row names only while `room` holds (checked in the insert), or always with no `room`. */
-const named = (id: string | null, room: Sql | null): Sql => {
-  if (id == null) return { sql: "null", binds: [] };
-  return room ? { sql: `case when ${room.sql} then ? end`, binds: [...room.binds, id] } : { sql: "?", binds: [id] };
-};
+const ALWAYS: Sql = { sql: "1", binds: [] };
+
+/** One target of a message: the column it is named in, its id (null: not named), and the unsaved chats' cap there. */
+type MessageTarget = { column: TargetColumn; id: string | null; cap: number };
+
+const messageTargets = (targets: ProofTargets): [MessageTarget, MessageTarget] => [
+  { column: "instance_id", id: targets.instanceId, cap: UNSAVED_CHAT_PROOFS_A_DAY.computer },
+  { column: "phone_id", id: targets.phoneId, cap: UNSAVED_CHAT_PROOFS_A_DAY.phone },
+];
 
 /**
- * One proof row, written only on the targets its rooms let it name (a message
- * row with none is not written), while no row of the same proof is there yet
- * (`unless`, the account's rows that match) and under `PROOFS_A_DAY`, all in
- * the insert itself. Answers the targets it names, or null when no row was
- * written (a bound, or the same proof written first by another request).
+ * A message's turn id prefix on one target, or null where it is refused:
+ * backed (the message's own), else covered (`cov:`), else opening a window
+ * while there is room (the message's own). A chat no computer saved yet
+ * (`new:`) counts under its cap whenever its row is its own.
+ */
+function messagePrefixSql(userId: string, target: MessageTarget, own: string, unsaved: boolean, now: number): Sql {
+  if (target.id == null) return { sql: "null", binds: [] };
+  const cap = unsaved ? unsavedUnderSql(userId, target.column, target.id, target.cap, now) : ALWAYS;
+  const backed = backedSql(userId, target.column, target.id, now);
+  const covered = coveredSql(userId, target.column, target.id, now);
+  const room = and(fewer(openingsSql(userId, target.column, target.id, now), OPEN_MESSAGES_AHEAD), fewer(accountOpeningsSql(userId, now), OPEN_MESSAGES_A_DAY));
+  return {
+    sql: `case when (${backed.sql}) and (${cap.sql}) then ? when ${covered.sql} then ? when (${room.sql}) and (${cap.sql}) then ? end`,
+    binds: [...backed.binds, ...cap.binds, own, ...covered.binds, COVERED_PREFIX, ...room.binds, ...cap.binds, own],
+  };
+}
+
+/**
+ * A person's message as one statement: each target's rule (`messagePrefixSql`)
+ * read in the insert itself, one row per prefix (one row for both targets when
+ * they agree, two when one is covered and the other not), only while no row
+ * of the same message is there yet and under `PROOFS_A_DAY`. The rows it wrote,
+ * or none (a bound, or the same message written first by another request).
+ */
+async function insertMessageRows(
+  env: GravityEnv,
+  userId: string,
+  row: { chatId: string; messageId: string; unsaved: boolean; at: number; targetAt: number } & ProofTargets,
+): Promise<ProofTargets[]> {
+  const own = row.unsaved ? "new:" : "msg:";
+  const [instance, phone] = messageTargets(row).map((target) => messagePrefixSql(userId, target, own, row.unsaved, row.at));
+  const day = underProofDaySql(userId, row.at);
+  // Pruned by `pruneSponsored` (`sponsoredReport.ts`), never here. The select reads the table it inserts into,
+  // so SQLite reads all of it before the first row goes in: both rows see the table as it was.
+  const written = await env.DB.prepare(`
+    insert into cloud_ad_proofs (user_id, chat_id, turn_id, kind, instance_id, phone_id, at, target_at)
+    select ?, ?, prefix || ?, 'sent', max(case when side = 'i' then id end), max(case when side = 'p' then id end), ?, ?
+    from (select 'i' as side, ? as id, ${instance!.sql} as prefix union all select 'p', ?, ${phone!.sql})
+    where id is not null and prefix is not null
+      and not exists (select 1 from cloud_ad_proofs where user_id = ? and turn_id in (?, ?, ?)) and ${day.sql}
+    group by prefix
+    on conflict (user_id, chat_id, turn_id) do nothing
+    returning instance_id, phone_id
+  `).bind(
+    userId, row.chatId, row.messageId, row.at, row.targetAt,
+    row.instanceId, ...instance!.binds, row.phoneId, ...phone!.binds,
+    userId, ...messageTurnIds(row.messageId), ...day.binds,
+  ).all<{ instance_id: string | null; phone_id: string | null }>();
+  return (written.results ?? []).map((target) => ({ instanceId: target.instance_id, phoneId: target.phone_id }));
+}
+
+/**
+ * A message refused on every target: when a target refused it only for want
+ * of room (rule 3: neither backed nor covered, under its unsaved cap), it is
+ * kept (`REFUSED_PREFIX`, on those targets) for its own turn's card request,
+ * which the app sends with it and which may land a moment later. True then.
+ */
+async function keepRefusedMessage(env: GravityEnv, userId: string, row: { chatId: string; messageId: string; unsaved: boolean; at: number; targetAt: number } & ProofTargets): Promise<boolean> {
+  const noRoom = messageTargets(row).map((target): Sql => {
+    if (target.id == null) return { sql: "0", binds: [] };
+    const cap = row.unsaved ? unsavedUnderSql(userId, target.column, target.id, target.cap, row.at) : ALWAYS;
+    const backed = backedSql(userId, target.column, target.id, row.at);
+    const covered = coveredSql(userId, target.column, target.id, row.at);
+    return { sql: `(${cap.sql}) and not (${backed.sql}) and not ${covered.sql}`, binds: [...cap.binds, ...backed.binds, ...covered.binds] };
+  });
+  const read = await env.DB.prepare(`select (${noRoom[0]!.sql}) as i, (${noRoom[1]!.sql}) as p`).bind(...noRoom[0]!.binds, ...noRoom[1]!.binds).first<{ i: number; p: number }>();
+  const instanceId = read?.i ? row.instanceId : null;
+  const phoneId = read?.p ? row.phoneId : null;
+  if (!instanceId && !phoneId) return false;
+  const day = underProofDaySql(userId, row.at);
+  await env.DB.prepare(`
+    insert into cloud_ad_proofs (user_id, chat_id, turn_id, kind, instance_id, phone_id, at, target_at)
+    select ?, ?, ?, 'sent', ?, ?, ?, ? where not exists (select 1 from cloud_ad_proofs where user_id = ? and turn_id in (?, ?, ?)) and ${day.sql}
+    on conflict (user_id, chat_id, turn_id) do nothing
+  `).bind(
+    userId, row.chatId, `${row.unsaved ? REFUSED_PREFIX.unsaved : REFUSED_PREFIX.saved}${row.messageId}`, instanceId, phoneId, row.at, row.targetAt,
+    userId, ...messageTurnIds(row.messageId), ...day.binds,
+  ).run();
+  return true;
+}
+
+/**
+ * One reply's or first message's proof row, written only while no row of the
+ * same proof is there yet (`unless`, the account's rows that match) and under
+ * `PROOFS_A_DAY`, all in the insert itself. Answers the targets it names, or
+ * null when no row was written (the day, or the same proof written first by
+ * another request).
  */
 async function insertProofRow(
   env: GravityEnv,
   userId: string,
-  row: { chatId: string; turnId: string; kind: "reply" | "sent"; at: number; targetAt: number; instance: Sql; phone: Sql; needsTarget: boolean; unless: Sql },
+  row: { chatId: string; turnId: string; kind: "reply" | "sent"; at: number; targetAt: number; unless: Sql } & ProofTargets,
 ): Promise<ProofTargets | null> {
   const day = underProofDaySql(userId, row.at);
-  // Pruned by `pruneSponsored` (`sponsoredReport.ts`), never here.
   const written = await env.DB.prepare(`
     insert into cloud_ad_proofs (user_id, chat_id, turn_id, kind, instance_id, phone_id, at, target_at)
-    select ?, ?, ?, ?, i, p, ?, ? from (select ${row.instance.sql} as i, ${row.phone.sql} as p)
-    where ${row.needsTarget ? "(i is not null or p is not null) and " : ""}not exists (select 1 from cloud_ad_proofs where user_id = ? and ${row.unless.sql}) and ${day.sql}
+    select ?, ?, ?, ?, ?, ?, ?, ? where not exists (select 1 from cloud_ad_proofs where user_id = ? and ${row.unless.sql}) and ${day.sql}
     on conflict (user_id, chat_id, turn_id) do nothing
     returning instance_id, phone_id
-  `).bind(userId, row.chatId, row.turnId, row.kind, row.at, row.targetAt, ...row.instance.binds, ...row.phone.binds, userId, ...row.unless.binds, ...day.binds)
+  `).bind(userId, row.chatId, row.turnId, row.kind, row.instanceId, row.phoneId, row.at, row.targetAt, userId, ...row.unless.binds, ...day.binds)
     .first<{ instance_id: string | null; phone_id: string | null }>();
   return written ? { instanceId: written.instance_id, phoneId: written.phone_id } : null;
 }
 
 /**
+ * After the rows a request wrote, and only then: their targets' windows, the
+ * owner's day count of proofs by product (`proof:<product>` for replies,
+ * `sent:<product>` for messages; one message once, whatever rows it took),
+ * and the account's first proof. One batch.
+ */
+function settleProof(env: GravityEnv, userId: string, proof: { kind: "reply" | "sent"; freeModel: boolean; targetAt: number }, written: readonly ProofTargets[], now: number) {
+  const column = proof.freeModel ? "fm_proof_at" : "proof_at";
+  const all: ProofTargets = { instanceId: written.find((row) => row.instanceId)?.instanceId ?? null, phoneId: written.find((row) => row.phoneId)?.phoneId ?? null };
+  return env.DB.batch([
+    env.DB.prepare(`
+      insert into cloud_sponsored_days (day, user_id, kind, count) values (?, '*', ?, 1)
+      on conflict (day, user_id, kind) do update set count = count + 1
+    `).bind(utcDay(now), `${proof.kind === "reply" ? "proof" : "sent"}:${productOf(all, proof.freeModel)}`),
+    ...written.flatMap(targetKeys).map((key) => env.DB.prepare(raiseTargetSql(column, "values (?, ?, ?, ?)")).bind(key, userId, proof.targetAt, now)),
+    // The first one starts the hours an unanswered notice's proofs count for (`UNANSWERED_PROOF_MS`).
+    ...(proof.freeModel ? [] : [env.DB.prepare("update cloud_accounts set ad_first_proof_at = ? where user_id = ? and ad_first_proof_at is null").bind(now, userId)]),
+  ]);
+}
+
+/** A proof's answer inside the server: `noRoom` when a message was refused only for want of room (a wake's or create's refusal says so). */
+export type ProofAnswer = CloudAdProofAnswer & { noRoom?: true };
+
+/**
  * Counts one proof once: a reply's per (account, chat, turn), a message's
  * (`messageId`) per (account, message) under any chat and any of its turn
- * ids (`messageTurnIds`). Its targets' window
- * starts again, and the computer or phone moves to the ad price now if its
- * rules allow. `freeModel`: it came from an DAEX Free Models chat, whose ad
- * shows with ads off, so it holds with ads off. The caller checked the
- * targets are the account's own, the country, and the network.
+ * ids (`messageTurnIds`). Its targets' window starts again, and the computer
+ * or phone moves to the ad price now if its rules allow. `freeModel`: it came
+ * from a DAEX Free Models chat, whose ad shows with ads off, so it holds with
+ * ads off. The caller checked the targets are the account's own, the
+ * country, and the network.
  *
- * Three kinds, by who decides that a window may open:
- * - a reply's proof (`kind: "reply"`, `gravity.ts`): its card request is
- *   behind it, so it counts on its own;
+ * Three kinds:
+ * - a reply's proof (`kind: "reply"`, `gravity.ts`): written only once its
+ *   ask is a card request (its request went, the day's limit refused it, or
+ *   it read the turn's kept answer), so it counts on its own, and it is the
+ *   card request that backs its targets;
  * - a person's message (`message`, `/sent` and a wake's message,
- *   `adProof.ts`): covered on each target a proof that covers was counted on
- *   in the last `MESSAGE_COVER_MS` (its own row, `cov:<message>`: its window
- *   starts again), or else it opens a window there, counted only while that
- *   target, the account's computers and its iPhone have room
- *   (`OPEN_MESSAGES_AHEAD`), and for a chat no computer saved yet under
- *   `UNSAVED_CHAT_PROOFS_A_DAY`, each target on its own;
+ *   `adProof.ts`): by the rule above, each target on its own, in one
+ *   statement (`insertMessageRows`); refused only for room, it waits a little
+ *   for its turn's card request (`keepRefusedMessage`);
  * - a new computer's first message (`kind: "sent"` with no `message`,
- *   `countStoredFirstProof`): its create's reservation checked the room.
- * Every one counts only under `PROOFS_A_DAY`. Every bound is read in the
- * insert itself, one statement, so two requests at once never both pass the
- * last room. Past a bound it is not counted (`not_cloud`, the contract's only
- * word for it; apps ignore the answer), and the price is synced first, so the
- * price shown is the one charged.
+ *   `countStoredFirstProof`): its create's reservation took the room.
+ * Every one counts only under `PROOFS_A_DAY`, read in the insert itself. Past
+ * a bound it is not counted (`not_cloud`, the contract's only word for it;
+ * apps ignore the answer), and the price is synced first, so the price shown
+ * is the one charged.
  *
- * The row goes in alone first; only the request that wrote it (`returning`)
- * moves the targets' windows and the owner's day count after it, so a repeat
- * or two identical requests in one millisecond count once. A request cut
- * between the two leaves the row without its windows: a repeat sets them back
- * (`reassertProofs`), and so does the next covered message on that target.
+ * The rows go in alone first; only the request that wrote them
+ * (`returning`) moves the targets' windows and the owner's day count after
+ * them, so a repeat or two identical requests in one millisecond count once.
+ * A request cut between the two leaves the rows without their windows: a
+ * repeat sets them back (`reassertProofs`).
  */
 export async function countAdProof(
   env: GravityEnv,
   account: AccountRow,
   proof: { chatId: string; turnId: string; kind: "reply" | "sent"; freeModel: boolean; targetAt?: number; messageId?: string; message?: { unsaved: boolean } } & ProofTargets,
   now: number,
-): Promise<CloudAdProofAnswer> {
+): Promise<ProofAnswer> {
   const keys = targetKeys(proof);
   // A free-model chat on the person's own machine prices nothing, but counts for the owner's report.
   if (keys.length === 0 && !proof.freeModel) return { counted: false, reason: "not_cloud" };
-  const column = proof.freeModel ? "fm_proof_at" : "proof_at";
   const userId = account.user_id;
-  const message = proof.message ?? null;
-  const coveredTurn = message && proof.messageId ? `${COVERED_PREFIX}${proof.messageId}` : null;
-  /** The account's rows of this same proof (`table`: the alias's prefix), but for `except`, a row this request wrote. */
-  const same = (table = "", except: string | null = null): Sql => {
+  /** The account's rows of this same proof (`table`: the alias's prefix). */
+  const same = (table = ""): Sql => {
     if (!proof.messageId) return { sql: `${table}chat_id = ? and ${table}turn_id = ?`, binds: [proof.chatId, proof.turnId] };
-    const ids = messageTurnIds(proof.messageId).filter((id) => id !== except);
-    return { sql: `${table}turn_id in (${ids.map(() => "?").join(", ")})`, binds: ids };
+    return { sql: `${table}turn_id in (?, ?, ?)`, binds: messageTurnIds(proof.messageId) };
   };
-  const repeat = async (): Promise<CloudAdProofAnswer> => {
+  const repeat = async (): Promise<ProofAnswer> => {
     const rows = same("p.");
-    await reassertProofs(env, account, await storedProofs(env, userId, column, rows.sql, rows.binds as string[]), column, now);
+    await reassertProofs(env, account, await storedProofs(env, userId, rows.sql, rows.binds), now);
     return { counted: false, reason: "repeat" };
   };
-  const counted = (except: string | null = null) => {
-    const rows = same("", except);
+  const counted = () => {
+    const rows = same();
     return env.DB.prepare(`select 1 as hit from cloud_ad_proofs where user_id = ? and ${rows.sql} limit 1`).bind(userId, ...rows.binds).first();
   };
   if (await counted()) return repeat();
@@ -884,80 +1041,113 @@ export async function countAdProof(
   // proof would otherwise hide that gap (the computer still on its ad rate, the phone's mark old).
   const scope = { instanceIds: proof.instanceId ? [proof.instanceId] : [] };
   if (keys.length) await syncAccountPrices(env, account, now, scope);
-  const done = async (): Promise<CloudAdProofAnswer> => {
+  const done = async (): Promise<ProofAnswer> => {
     if (keys.length) await syncAccountPrices(env, account, now, scope);
     return { counted: true };
   };
-  // After the row the request wrote: its targets' windows, the owner's day count of proofs by product
-  // (`proof:<product>` for replies, `sent:<product>` for messages), and the account's first proof.
-  const settle = (written: ProofTargets) => env.DB.batch([
-    env.DB.prepare(`
-      insert into cloud_sponsored_days (day, user_id, kind, count) values (?, '*', ?, 1)
-      on conflict (day, user_id, kind) do update set count = count + 1
-    `).bind(utcDay(now), `${proof.kind === "reply" ? "proof" : "sent"}:${productOf(written, proof.freeModel)}`),
-    ...targetKeys(written).map((key) => env.DB.prepare(raiseTargetSql(column, "values (?, ?, ?, ?)")).bind(key, userId, targetAt, now)),
-    // The first one starts the hours an unanswered notice's proofs count for (`UNANSWERED_PROOF_MS`).
-    ...(proof.freeModel ? [] : [env.DB.prepare("update cloud_accounts set ad_first_proof_at = ? where user_id = ? and ad_first_proof_at is null").bind(now, userId)]),
-  ]);
-  // A person's message on each target a proof that covers was counted on lately: its own row there.
-  const cover = async (targets: ProofTargets): Promise<ProofTargets | null> => {
-    if (!coveredTurn) return null;
-    const room = (on: "instance_id" | "phone_id", id: string | null) => (id ? coveredSql(userId, on, id, now) : null);
-    const written = await insertProofRow(env, userId, {
-      chatId: proof.chatId, turnId: coveredTurn, kind: "sent", at: now, targetAt,
-      instance: named(targets.instanceId, room("instance_id", targets.instanceId)), phone: named(targets.phoneId, room("phone_id", targets.phoneId)), needsTarget: true, unless: same(),
-    });
-    if (written) await settle(written);
-    return written;
-  };
-  const covered = await cover(proof);
-  // Another request counted this message first.
-  if (coveredTurn && !covered && (await counted())) return repeat();
-  const open: ProofTargets = { instanceId: covered?.instanceId ? null : proof.instanceId, phoneId: covered?.phoneId ? null : proof.phoneId };
-  if (message && !open.instanceId && !open.phoneId) return done();
-
-  // Not covered (checked again here: a message counted meanwhile covers this one instead), and room.
-  const computerRoom = message && open.instanceId ? and(
-    not(coveredSql(userId, "instance_id", open.instanceId, now)),
-    fewer(openMessagesSql(userId, "instance_id", open.instanceId, now), OPEN_MESSAGES_AHEAD),
-    computersRoomSql(userId, now),
-    ...(message.unsaved ? [unsavedUnderSql(userId, "instance_id", open.instanceId, UNSAVED_CHAT_PROOFS_A_DAY.computer, now)] : []),
-  ) : null;
-  // The account's one live iPhone: its count runs over every phone session, so a new session adds nothing.
-  const phoneRoom = message && open.phoneId ? and(
-    not(coveredSql(userId, "phone_id", open.phoneId, now)),
-    fewer(openMessagesSql(userId, "phone_id", null, now), OPEN_MESSAGES_AHEAD),
-    ...(message.unsaved ? [unsavedUnderSql(userId, "phone_id", open.phoneId, UNSAVED_CHAT_PROOFS_A_DAY.phone, now)] : []),
-  ) : null;
-  const written = await insertProofRow(env, userId, {
-    chatId: proof.chatId, turnId: proof.turnId, kind: proof.kind, at: now, targetAt,
-    instance: named(open.instanceId, computerRoom), phone: named(open.phoneId, phoneRoom), needsTarget: message != null, unless: same("", covered ? coveredTurn : null),
-  });
+  const settled = { kind: proof.kind, freeModel: proof.freeModel, targetAt };
+  if (proof.message && proof.messageId) {
+    const row = { chatId: proof.chatId, messageId: proof.messageId, unsaved: proof.message.unsaved, at: now, targetAt, instanceId: proof.instanceId, phoneId: proof.phoneId };
+    const written = await insertMessageRows(env, userId, row);
+    if (written.length) {
+      await settleProof(env, userId, settled, written, now);
+      return done();
+    }
+    // Another request counted the same message first.
+    if (await counted()) return repeat();
+    // Past a bound: nothing counted, and the price was synced above.
+    const noRoom = await keepRefusedMessage(env, userId, row);
+    logCloud("cloud.ad_price.proof_not_counted", { userId, kind: proof.kind, message: true, noRoom });
+    return { counted: false, reason: "not_cloud", ...(noRoom ? { noRoom: true as const } : {}) };
+  }
+  const written = await insertProofRow(env, userId, { chatId: proof.chatId, turnId: proof.turnId, kind: proof.kind, at: now, targetAt, unless: same(), instanceId: proof.instanceId, phoneId: proof.phoneId });
   if (written) {
-    await settle(written);
+    await settleProof(env, userId, settled, [written], now);
     return done();
   }
-  // Counted already on the targets it covered.
-  if (covered) return done();
-  // Another request counted the same proof first.
   if (await counted()) return repeat();
-  // A message counted on these targets meanwhile covers this one there.
-  if (await cover(open)) return done();
-  // Past a bound: nothing counted, and the price was synced above.
-  logCloud("cloud.ad_price.proof_not_counted", { userId, kind: proof.kind, message: message != null });
+  logCloud("cloud.ad_price.proof_not_counted", { userId, kind: proof.kind, message: false, noRoom: false });
   return { counted: false, reason: "not_cloud" };
 }
 
-/** A counted proof as `reassertProofs` reads it: its targets and their window column now. */
+/**
+ * The ask sent with a turn's message (`gravity.ts`, `phase: "send"`) is that
+ * turn's card request for these targets (its request went, or the day's
+ * limit alone refused it): its mark (`ask:<turn>`, kind `reply`), once per
+ * (chat, turn), under `PROOFS_A_DAY`. Not a proof: no window or price moves.
+ * It backs its targets (`CARD_BACKS_MS`). The turn's own message, refused a
+ * moment before only for want of room because this mark wasn't in yet (the
+ * app sends both at once), counts now (`repairRefusedMessage`). Never fails
+ * the ask.
+ */
+export async function noteSendCardRequest(env: GravityEnv, account: AccountRow, ask: { chatId: string; turnId: string; freeModel: boolean } & ProofTargets, now: number): Promise<void> {
+  if (!ask.instanceId && !ask.phoneId) return;
+  try {
+    const day = underProofDaySql(account.user_id, now);
+    const marked = await env.DB.prepare(`
+      insert into cloud_ad_proofs (user_id, chat_id, turn_id, kind, instance_id, phone_id, at, target_at)
+      select ?, ?, ?, 'reply', ?, ?, ?, null where ${day.sql}
+      on conflict (user_id, chat_id, turn_id) do nothing
+      returning 1 as hit
+    `).bind(account.user_id, ask.chatId, `${ASK_PREFIX}${ask.turnId}`, ask.instanceId, ask.phoneId, now, ...day.binds).first<{ hit: number }>();
+    if (marked) await repairRefusedMessage(env, account, ask, now);
+  } catch (error) {
+    reportCloudFailure("cloud.ad_price.send_mark_failed", { message: error instanceof Error ? error.message : "unknown" });
+  }
+}
+
+/**
+ * The newest message of this chat refused for room in the last
+ * `REFUSED_WAITS_MS` on the targets a card request now backs becomes that
+ * message's proof, in one statement: only its targets this request backs,
+ * only while no row of the message counted meanwhile, and under its unsaved
+ * cap. Then its windows from its own start, and the owner's count, as any
+ * proof's. One per card request.
+ */
+async function repairRefusedMessage(env: GravityEnv, account: AccountRow, ask: { chatId: string; freeModel: boolean } & ProofTargets, now: number): Promise<void> {
+  const userId = account.user_id;
+  const dayStart = dayStartOf(now);
+  const repaired = await env.DB.prepare(`
+    update or ignore cloud_ad_proofs
+    set turn_id = (case when substr(turn_id, 1, 4) = 'rfn:' then 'new:' else 'msg:' end) || substr(turn_id, 5),
+      instance_id = case when instance_id = ?1 then instance_id end,
+      phone_id = case when ?2 is not null then phone_id end
+    where rowid = (
+      select r.rowid from cloud_ad_proofs r
+      where r.user_id = ?3 and r.chat_id = ?4 and r.kind = 'sent' and substr(r.turn_id, 1, 4) in ('ref:', 'rfn:') and r.at >= ?5
+        and (r.instance_id = ?1 or (r.phone_id is not null and ?2 is not null))
+        and not exists (select 1 from cloud_ad_proofs o where o.user_id = ?3
+          and o.turn_id in ('msg:' || substr(r.turn_id, 5), 'new:' || substr(r.turn_id, 5), 'cov:' || substr(r.turn_id, 5)))
+        and (substr(r.turn_id, 1, 4) = 'ref:' or (
+          (r.instance_id is not ?1 or (select count(*) from cloud_ad_proofs n where n.user_id = ?3 and n.kind = 'sent' and n.instance_id = ?1 and substr(n.turn_id, 1, 4) = 'new:' and n.at >= ?6) < ?7)
+          and (r.phone_id is null or ?2 is null or (select count(*) from cloud_ad_proofs n where n.user_id = ?3 and n.kind = 'sent' and n.phone_id = r.phone_id and substr(n.turn_id, 1, 4) = 'new:' and n.at >= ?6) < ?8)))
+      order by r.at desc limit 1
+    )
+    returning instance_id, phone_id, target_at, at
+  `).bind(ask.instanceId, ask.phoneId, userId, ask.chatId, now - REFUSED_WAITS_MS, dayStart, UNSAVED_CHAT_PROOFS_A_DAY.computer, UNSAVED_CHAT_PROOFS_A_DAY.phone)
+    .first<{ instance_id: string | null; phone_id: string | null; target_at: number | null; at: number }>();
+  if (!repaired || (!repaired.instance_id && !repaired.phone_id)) return;
+  const written = { instanceId: repaired.instance_id, phoneId: repaired.phone_id };
+  const scope = { instanceIds: written.instanceId ? [written.instanceId] : [] };
+  await syncAccountPrices(env, account, now, scope);
+  await settleProof(env, userId, { kind: "sent", freeModel: ask.freeModel, targetAt: repaired.target_at ?? repaired.at }, [written], now);
+  await syncAccountPrices(env, account, now, scope);
+  logCloud("cloud.ad_price.refused_message_counted", { userId });
+}
+
+/** A counted proof as `reassertProofs` reads it: its targets and their ad window (`proof_at`) now. */
 type StoredProof = { turn_id: string; instance_id: string | null; phone_id: string | null; at: number; target_at: number | null; instance_at: number | null; phone_at: number | null };
 
-async function storedProofs(env: GravityEnv, userId: string, column: "proof_at" | "fm_proof_at", where: string, binds: readonly string[]): Promise<StoredProof[]> {
+/** The rows that are no proof: a refused message's, a send's card request mark, a released first message's. */
+const NOT_A_PROOF = "substr(p.turn_id, 1, 4) not in ('ref:', 'rfn:', 'ask:', 'rel:')";
+
+async function storedProofs(env: GravityEnv, userId: string, where: string, binds: readonly unknown[]): Promise<StoredProof[]> {
   const rows = await env.DB.prepare(`
-    select p.turn_id, p.instance_id, p.phone_id, p.at, p.target_at, ti.${column} as instance_at, tp.${column} as phone_at
+    select p.turn_id, p.instance_id, p.phone_id, p.at, p.target_at, ti.proof_at as instance_at, tp.proof_at as phone_at
     from cloud_ad_proofs p
     left join cloud_ad_targets ti on ti.target = p.instance_id
     left join cloud_ad_targets tp on tp.target = 'phone:' || p.phone_id
-    where p.user_id = ? and ${where}
+    where p.user_id = ? and ${NOT_A_PROOF} and ${where}
   `).bind(userId, ...binds).all<StoredProof>();
   return rows.results ?? [];
 }
@@ -978,12 +1168,14 @@ async function windowMsFor(env: GravityEnv, rows: readonly Pick<StoredProof, "tu
 }
 
 /**
- * A repeat of counted proofs: each target whose window is older than the
- * proof's own start goes back to it (a request cut after the row, before the
- * window, on a row from before both went in one batch) and the price moves
- * with it. Never later than the first count set it.
+ * A repeat of counted proofs: each target whose ad window (`proof_at`) is
+ * older than the proof's own start goes back to it (a request cut after the
+ * row, before the window) and the price moves with it. Never later than the
+ * first count set it, and never the DAEX Free Models window (`fm_proof_at`,
+ * which holds with ads off): a row doesn't say which window it set, so a
+ * repeat never moves a proof into the window that holds longer.
  */
-async function reassertProofs(env: GravityEnv, account: AccountRow, rows: readonly StoredProof[], column: "proof_at" | "fm_proof_at", now: number): Promise<void> {
+async function reassertProofs(env: GravityEnv, account: AccountRow, rows: readonly StoredProof[], now: number): Promise<void> {
   const windowMs = await windowMsFor(env, rows);
   const moves = rows.flatMap((row) => {
     const at = proofTargetAt(row, windowMs);
@@ -996,20 +1188,19 @@ async function reassertProofs(env: GravityEnv, account: AccountRow, rows: readon
   const scope = { instanceIds: rows.flatMap((row) => (row.instance_id ? [row.instance_id] : [])) };
   logCloud("cloud.ad_price.proof_window_restored", { userId: account.user_id, targets: moves.length });
   await syncAccountPrices(env, account, now, scope);
-  await env.DB.batch(moves.map((move) => env.DB.prepare(raiseTargetSql(column, "values (?, ?, ?, ?)")).bind(move.key, account.user_id, move.at, now)));
+  await env.DB.batch(moves.map((move) => env.DB.prepare(raiseTargetSql("proof_at", "values (?, ?, ?, ?)")).bind(move.key, account.user_id, move.at, now)));
   await syncAccountPrices(env, account, now, scope);
 }
 
 /**
  * A message already counted under any chat (`msg:`, `new:` or covered,
- * `cov:`): a repeat. Its targets' windows are set back if a cut request never
- * wrote them.
+ * `cov:`): a repeat. Its targets' ad windows are set back if a cut request
+ * never wrote them.
  */
-export async function repeatOfCountedMessage(env: GravityEnv, account: AccountRow, messageId: string, freeModel: boolean, now: number): Promise<boolean> {
-  const column = freeModel ? "fm_proof_at" : "proof_at";
-  const rows = await storedProofs(env, account.user_id, column, "p.turn_id in (?, ?, ?)", messageTurnIds(messageId));
+export async function repeatOfCountedMessage(env: GravityEnv, account: AccountRow, messageId: string, now: number): Promise<boolean> {
+  const rows = await storedProofs(env, account.user_id, "p.turn_id in (?, ?, ?)", messageTurnIds(messageId));
   if (rows.length === 0) return false;
-  await reassertProofs(env, account, rows, column, now);
+  await reassertProofs(env, account, rows, now);
   return true;
 }
 
@@ -1064,22 +1255,42 @@ export async function countStoredFirstProof(env: GravityEnv, account: AccountRow
 /**
  * A Retry left the computer a launch's first message was counted for
  * (`restartFailedLaunch`: deleted, or kept as the person's computer when they
- * used it): that proof row goes, with its day's count, so the Retry's create
+ * used it): that proof goes, with its day's count, so the Retry's create
  * counts the message once for the new computer, at the price with ads, and the
  * owner's report still counts one message once. A kept computer's window ends
  * with the proof (its `proof_at` falls back to its other proofs), so only the
  * new computer has the price with ads from that message. A message not counted
  * yet (still on the computer's row, `ad_first_proof`) moves the same way: the
  * Retry's create would otherwise find it held (`routes.ts` `reserveComputer`).
+ *
+ * A computer that ran at the price with ads keeps the window it opened in the
+ * account's count (`OPEN_MESSAGES_A_DAY`): its proof turns into a released one
+ * (`rel:`), which holds no window, and the Retry's create opens one more. Only
+ * a computer that never ran at that price gives the room back.
  */
 export async function releaseFirstProof(env: GravityEnv, userId: string, instanceId: string, messageId: string, now: number): Promise<void> {
   try {
-    const released = await releaseFirstProofRows(env, userId, instanceId, messageId);
-    const unstored = await env.DB.prepare(`
-      update cloud_computers set ad_first_proof = null
-      where instance_id = ? and user_id = ? and ad_first_proof is not null and case when json_valid(ad_first_proof) then json_extract(ad_first_proof, '$[1]') end = ?
-    `).bind(instanceId, userId, messageId).run();
-    if (!released && !unstored.meta?.changes) return;
+    const ran = await env.DB.prepare(`
+      select (exists (select 1 from cloud_computer_days where instance_id = ?1 and ad_ms > 0)
+        or exists (select 1 from cloud_computers where instance_id = ?1 and ad_full_milli is not null and awake_since is not null and awake_since < ?2)) as ran
+    `).bind(instanceId, now).first<{ ran: number }>();
+    const keepsRoom = Boolean(ran?.ran);
+    const released = await releaseFirstProofRows(env, userId, instanceId, messageId, keepsRoom);
+    const stored = "ad_first_proof is not null and case when json_valid(ad_first_proof) then json_extract(ad_first_proof, '$[1]') end = ?3";
+    const results = await env.DB.batch([
+      // Its window counted from the create, as the reservation took it (`accountOpeningsSql`).
+      ...(keepsRoom
+        ? [env.DB.prepare(`
+          insert into cloud_ad_proofs (user_id, chat_id, turn_id, kind, instance_id, phone_id, at, target_at)
+          select ?2, json_extract(ad_first_proof, '$[0]'), '${RELEASED_PREFIX}' || ?1 || ':' || ?3, 'sent', ?1, null, created_at, null
+          from cloud_computers where instance_id = ?1 and user_id = ?2 and ${stored}
+          on conflict (user_id, chat_id, turn_id) do nothing
+        `).bind(instanceId, userId, messageId)]
+        : []),
+      env.DB.prepare(`update cloud_computers set ad_first_proof = null where instance_id = ?1 and user_id = ?2 and ${stored}`).bind(instanceId, userId, messageId),
+    ]);
+    const unstored = results[results.length - 1];
+    if (!released && !unstored?.meta?.changes) return;
     // A kept computer goes back to the full price at once; nothing for a deleted one.
     await syncAccountPrices(env, await loadAccount(env, userId, now), now, { instanceIds: [instanceId] });
   } catch (error) {
@@ -1088,13 +1299,14 @@ export async function releaseFirstProof(env: GravityEnv, userId: string, instanc
   }
 }
 
-async function releaseFirstProofRows(env: GravityEnv, userId: string, instanceId: string, messageId: string): Promise<boolean> {
-  const counted = await env.DB.prepare("select chat_id, turn_id, kind, phone_id, at from cloud_ad_proofs where user_id = ? and instance_id = ? and turn_id in (?, ?, ?)")
+async function releaseFirstProofRows(env: GravityEnv, userId: string, instanceId: string, messageId: string, keepsRoom: boolean): Promise<boolean> {
+  const counted = await env.DB.prepare("select chat_id, turn_id, kind, phone_id, at from cloud_ad_proofs where user_id = ? and instance_id = ? and kind = 'sent' and turn_id in (?, ?, ?)")
     .bind(userId, instanceId, ...messageTurnIds(messageId))
     .all<{ chat_id: string; turn_id: string; kind: "reply" | "sent"; phone_id: string | null; at: number }>();
   const rows = counted.results ?? [];
   if (rows.length === 0) return false;
   const windowMs = adTerms(await readCloudSettings(env)).windowMinutes * 60_000;
+  const released = `${RELEASED_PREFIX}${instanceId}:${messageId}`;
   await env.DB.batch([
     ...rows.flatMap((row) => [
       // Lowered only while the row is still there: two releases of one row lower it once.
@@ -1102,12 +1314,17 @@ async function releaseFirstProofRows(env: GravityEnv, userId: string, instanceId
         update cloud_sponsored_days set count = count - 1 where day = ? and user_id = '*' and kind = ? and count > 0
           and exists (select 1 from cloud_ad_proofs where user_id = ? and chat_id = ? and turn_id = ?)
       `).bind(utcDay(row.at), `${row.kind === "reply" ? "proof" : "sent"}:${productOf({ instanceId, phoneId: row.phone_id }, false)}`, userId, row.chat_id, row.turn_id),
+      // A window it opened stays counted (at its own time); a covered row opened none.
+      ...(keepsRoom && !row.turn_id.startsWith(COVERED_PREFIX)
+        ? [env.DB.prepare("update or ignore cloud_ad_proofs set turn_id = ?, target_at = null where user_id = ? and chat_id = ? and turn_id = ?").bind(released, userId, row.chat_id, row.turn_id)]
+        : []),
       env.DB.prepare("delete from cloud_ad_proofs where user_id = ? and chat_id = ? and turn_id = ?").bind(userId, row.chat_id, row.turn_id),
     ]),
-    // From the rows left, each at its own window start (`proofTargetAt`, the same rule in SQL): an unsaved chat's proof keeps its short window.
+    // From the proofs left, each at its own window start (`proofTargetAt`, the same rule in SQL): an unsaved chat's proof keeps its short window.
     env.DB.prepare(`
       update cloud_ad_targets set proof_at = (
-        select max(coalesce(target_at, case when substr(turn_id, 1, 4) = 'new:' then min(at, at - ? + ?) else at end)) from cloud_ad_proofs where user_id = ? and instance_id = ?
+        select max(coalesce(p.target_at, case when substr(p.turn_id, 1, 4) = 'new:' then min(p.at, p.at - ? + ?) else p.at end)) from cloud_ad_proofs p
+        where p.user_id = ? and p.instance_id = ? and ${NOT_A_PROOF}
       ) where target = ?
     `).bind(windowMs, UNSAVED_CHAT_WINDOW_MS, userId, instanceId, instanceId),
   ]);

@@ -46,7 +46,7 @@ import { noteSmallLook, smallFreeFrom, smallLookNetwork, smallStateOf, syncSmall
 import { readFreeModelMeter, resetFreeModelMeter, throttleOf } from "./freeModelsMeter";
 import type { CloudWaitUntil } from "./analytics";
 import { gravitySwitches, inferenceReaches, inferenceSwitch, isTester, pricingV3Mode, pricingV3Reaches, switchReaches, type Switches } from "./sponsoredSwitch";
-import { adsOnOf, cloudNetworkOf, markNoticeShown, toldHere, countAdProof, noteCloudNetworkProof, noteUnverified, syncAccountPrices, type ProofTargets } from "./adPrice";
+import { adsOnOf, cloudNetworkOf, markNoticeShown, toldHere, countAdProof, noteCloudNetworkProof, noteSendCardRequest, noteUnverified, syncAccountPrices, type ProofTargets } from "./adPrice";
 import { handleSent } from "./adProof";
 import { freeYesHolds, honorFreeGpc, outsideInferenceCountries, readFreeConsent, readFreeModelChat } from "./freeModelsConsent";
 import {
@@ -374,6 +374,17 @@ const DAILY_REQUESTS = {
 } as const;
 
 /**
+ * A turn's card request the day's limit refused still counts as one (the
+ * person asked; the limit is the server's), but only this many a day, as many
+ * as the day's first requests: past it the refusal starts no meter over,
+ * backs no message, counts no proof and keeps no row.
+ */
+const DAILY_LIMITED = {
+  ad: { kind: "ad_limited", limit: ACCOUNT_DAILY_ADS },
+  free_model_ad: { kind: "fm_ad_limited", limit: ACCOUNT_DAILY_FREE_MODEL_ADS },
+} as const;
+
+/**
  * Takes one of the day's requests for this account, and one of Gravity's
  * live ones when live, before the request goes. False when either limit is
  * reached; then nothing is counted. Test requests never count against Gravity's.
@@ -693,12 +704,16 @@ function used<T>(read: EarlyRead<T>): T {
  * - `phase: "send"`, sent with the turn's message while the model works:
  *   Gravity is asked (once per turn) and the answer is kept. It is the card
  *   request, so a DAEX Free Models chat's meter starts over (once the request
- *   went, or the day's limit alone refused it) and a cloud chat's look is
- *   noted here (`noteCardRequest`). It counts no proof, delivers no notice,
- *   and the client draws nothing of it.
+ *   went, or the day's limit alone refused it, `DAILY_LIMITED`), a cloud
+ *   chat's look is noted here (`noteCardRequest`), and its targets are backed
+ *   (`noteSendCardRequest`: the mark that lets the person's messages there
+ *   count). It counts no proof, delivers no notice, and the client draws
+ *   nothing of it.
  * - no phase, at the reply's end while the card's place is on screen: every
- *   rule again, the proof and the notice (only for an ask with the reply's
- *   text), then the kept answer.
+ *   rule again, the notice, the kept answer, and the proof, which is written
+ *   only once the ask is a card request (`backCard`: its own request went, the
+ *   day's limit refused it, or it read the answer of one that went), never for
+ *   an ask with no reply text, and never for one that asks nothing.
  *   A send that got no card had only the message: the reply's end asks once
  *   more with the reply's own text (`claimRetry`, one screen of several, also
  *   one that lost the turn's first claim to the send), under its own daily
@@ -817,21 +832,12 @@ async function handleAd(request: Request, env: GravityEnv, userId: string, now: 
     if (atSend) {
       if (deliversNotice) return none("notice");
     } else if (messages.length > 0) {
-      // A proof needs a card request behind it. With the reply's text, every ask from here on is one:
-      // it asks Gravity itself, reads the kept answer of the request sent with the message (only a
-      // request that went keeps a row), or is refused by the day's limit. An ask with no text asks
-      // nothing, so it proves nothing and delivers no notice.
       if (network === "cloud") await noteCloudNetworkProof(env, account, asn, now, waitUntil);
-      // The proof, once per reply, whatever Gravity answers below (no ad, the daily limit), under the
-      // account's day (`PROOFS_A_DAY`). It is the card request behind the messages that opened windows
-      // on its targets (`countAdProof`). A free-model chat on the person's own machine counts only for
-      // the owner's report.
-      if (targets.instanceId || targets.phoneId || free) {
+      // The notice's delivery is the reply's proof with no request (once per account: it marks the notice shown).
+      if (deliversNotice) {
         await countAdProof(env, account, { chatId, turnId, kind: "reply", freeModel: free != null, ...targets }, now).catch((error: unknown) => {
           reportCloudFailure("cloud.ad_price.proof_failed", { message: error instanceof Error ? error.message : "unknown" });
         });
-      }
-      if (deliversNotice) {
         await markNoticeShown(env, userId, now);
         return none("notice");
       }
@@ -853,7 +859,39 @@ async function handleAd(request: Request, env: GravityEnv, userId: string, now: 
   // One wait per request, from its start: answered by `ANSWER_BY_MS`, and a request of its own only
   // with `ASK_COST_MS` still left before that.
   const answerBy = now + ANSWER_BY_MS;
-  const whenAnswered = () => turnWhenAnswered(env, userId, chatId, turnId, placementId, now, answerBy);
+  // `ASK_COST_MS` is checked only after a wait for another request's answer: a first claim that waited for
+  // nothing asks, however long this request's reads took.
+  let waited = false;
+  const whenAnswered = () => {
+    waited = true;
+    return turnWhenAnswered(env, userId, chatId, turnId, placementId, now, answerBy);
+  };
+  const late = () => waited && Date.now() + ASK_COST_MS > answerBy;
+  let backed = false;
+  /**
+   * This ask is a card request (Pricing v3), once: its own request went, the day's limit refused it
+   * (`DAILY_LIMITED`), or it read the answer of the turn's request that went (`kept`). At the send: the
+   * mark that backs its targets. At the reply's end, with the reply's text: the proof, once per reply,
+   * under the account's day (`PROOFS_A_DAY`), the card request that backs its targets; a free-model chat on
+   * the person's own machine counts only for the owner's report. Read from a kept answer (`kept`), a DAEX
+   * Free Models chat still slowed or paused starts over once: the send's ask may have landed before the
+   * chat was one of them.
+   */
+  const backCard = async (kept: boolean): Promise<void> => {
+    if (backed || !v3) return;
+    backed = true;
+    try {
+      if (atSend) {
+        await noteSendCardRequest(env, account, { chatId, turnId, freeModel: free != null, ...targets }, now);
+        return;
+      }
+      if (!messages.length || !(targets.instanceId || targets.phoneId || free)) return;
+      const proof = await countAdProof(env, account, { chatId, turnId, kind: "reply", freeModel: free != null, ...targets }, now);
+      if (kept && free && proof.counted && throttleOf(await readFreeModelMeter(env, userId), now)) await resetFreeModelMeter(env, userId, now);
+    } catch (error) {
+      reportCloudFailure("cloud.ad_price.proof_failed", { message: error instanceof Error ? error.message : "unknown" });
+    }
+  };
   let stored = await readTurn(env, userId, chatId, turnId, placementId, now);
   // A request for this reply still out (the send's ask, or another screen's): its answer, once in.
   if (!atSend && stored && (stored.state === "pending" || stored.state === "retrying")) stored = await whenAnswered();
@@ -873,9 +911,19 @@ async function handleAd(request: Request, env: GravityEnv, userId: string, now: 
    * its own (a later look asks).
    */
   const takeRetry = async (found: StoredTurn): Promise<{ took: number; over: boolean } | { found: StoredTurn | null } | { late: true }> => {
-    if (Date.now() + ASK_COST_MS > answerBy) return { late: true };
+    if (late()) {
+      // The send's request went: this ask read its no card.
+      if (found.state === "send_no_fill") await backCard(true);
+      return { late: true };
+    }
     const claimAt = Date.now();
-    if (await claimRetry(env, userId, chatId, turnId, format, placementId, claimAt)) return { took: claimAt, over: found.state === "pending" };
+    const from = found.state === "send_no_fill" ? "send_no_fill" : "pending";
+    if (await claimRetry(env, userId, chatId, turnId, format, placementId, claimAt, from)) return { took: claimAt, over: from === "pending" };
+    // The dead first claim answered meanwhile with the send's no card: that one, once, never as a dead claim.
+    if (from === "pending") {
+      const again = await readTurn(env, userId, chatId, turnId, placementId, now);
+      if (again?.state === "send_no_fill" && await claimRetry(env, userId, chatId, turnId, format, placementId, claimAt, "send_no_fill")) return { took: claimAt, over: false };
+    }
     return { found: await whenAnswered() };
   };
   if (stored && mayRetry(stored)) {
@@ -895,17 +943,19 @@ async function handleAd(request: Request, env: GravityEnv, userId: string, now: 
    * still out or none is kept. A second request that never answered (its Worker stopped) was the
    * turn's last: no card, kept by the app, never a third request.
    */
-  const keptOf = (found: StoredTurn | null) => {
-    if (found?.state === "retrying" && Date.now() - found.claimedAt > STALE_CLAIM_MS) return none("no_fill");
-    if (!found || found.state === "pending" || found.state === "retrying") return none("unavailable");
+  const keptOf = async (found: StoredTurn | null) => {
+    if (!found || found.state === "pending" || (found.state === "retrying" && Date.now() - found.claimedAt <= STALE_CLAIM_MS)) return none("unavailable");
+    // A request went for this turn: its answer, read here, makes this ask a card request.
+    await backCard(true);
+    if (found.state === "retrying") return none("no_fill");
     return found.state === "answer" ? kept(found.answer) : none("no_fill");
   };
   if (retryAt == null && stored) return keptOf(stored);
   if (!messages.length) return none("no_fill");
-  // A first claim of its own, made now (after any wait above), and only with time left for its request.
+  // A first claim of its own, made now (after any wait above, then only with time left for its request).
   let firstAt: number | null = null;
   if (retryAt == null) {
-    if (Date.now() + ASK_COST_MS > answerBy) return none("unavailable");
+    if (late()) return none("unavailable");
     firstAt = Date.now();
     if (!(await claimTurn(env, userId, chatId, turnId, format, placementId, firstAt))) {
       // Another ask claimed the turn between the read above and this claim (the send's, or another
@@ -931,17 +981,26 @@ async function handleAd(request: Request, env: GravityEnv, userId: string, now: 
   const meterStartsOver = () => noteCardRequest(env, account, request, who, { chatId, turnId, instanceId: cloudInstanceId }, true, null, now, waitUntil);
   // The second request counts under its own kind (`ad_retry`): refused, the send's no card stands as the turn's.
   if (!(await reserveRequest(env, now, userId, retry ? (free ? "free_model_ad_retry" : "ad_retry") : free ? "free_model_ad" : "ad", live))) {
-    if (free && cardRequest) await meterStartsOver();
+    // A card request the limit refused counts as one only a day's first requests' worth of times (`DAILY_LIMITED`).
+    const limited = cardRequest && await countUnder(env, utcDay(now), userId, DAILY_LIMITED[free ? "free_model_ad" : "ad"].kind, DAILY_LIMITED[free ? "free_model_ad" : "ad"].limit);
+    if (limited) {
+      if (free) await meterStartsOver();
+      await backCard(false);
+    }
     if (retry) {
+      // After the send's no card, that request stands behind this ask.
+      if (!tookOver) await backCard(true);
       await saveTurn(env, userId, chatId, turnId, claimedAt, { ad: null, reason: "no_fill" });
       return none("no_fill");
     }
-    // A DAEX Free Models chat keeps the refusal as the turn's answer, so a repeat of the turn reads it and
+    // A DAEX Free Models chat keeps a counted refusal as the turn's answer, so a repeat of the turn reads it and
     // starts the meter over no second time. Any other first claim goes, so a later ask may try.
-    if (free) await saveTurn(env, userId, chatId, turnId, claimedAt, { ad: null, reason: "limit" });
+    if (free && limited) await saveTurn(env, userId, chatId, turnId, claimedAt, { ad: null, reason: "limit" });
     else await releaseTurn(env, userId, chatId, turnId, claimedAt);
     return none("limit");
   }
+  // The request goes: this ask is a card request (a second one too, with the reply's own text).
+  await backCard(false);
   // A real DAEX Cloud chat's card event (an older app's look on Free's Small).
   if (cardRequest && !free) await noteCardRequest(env, account, request, who, { chatId, turnId, instanceId: cloudInstanceId }, false, lookUnder, now, waitUntil);
 
@@ -1005,6 +1064,12 @@ async function handleAd(request: Request, env: GravityEnv, userId: string, now: 
     // (a request of its own again, under the day's limit).
     if (retry) {
       await saveTurn(env, userId, chatId, turnId, claimedAt, { ad: null, reason: "no_fill" });
+      return none("no_fill");
+    }
+    // A DAEX Free Models chat keeps it as no card (the send's: the reply's end may ask once more), so asking
+    // this turn again never starts the meter over again. Any other first claim goes, so a later ask may try.
+    if (free) {
+      if (!(await saveTurn(env, userId, chatId, turnId, claimedAt, { ad: null, reason: "no_fill" }, { fromSend: atSend }))) return keptOf(await readTurn(env, userId, chatId, turnId, placementId, now));
       return none("no_fill");
     }
     await releaseTurn(env, userId, chatId, turnId, claimedAt);

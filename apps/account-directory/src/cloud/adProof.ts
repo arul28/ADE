@@ -1,5 +1,5 @@
 import type { CloudWaitUntil } from "./analytics";
-import { UNSAVED_CHAT_WINDOW_MS, adContextFor, adsOnHere, cloudNetworkOf, computerRatesMilli, countAdProof, firstMessageRoomSql, messageTurnIds, noteCloudNetworkProof, noteUnverified, repeatOfCountedMessage } from "./adPrice";
+import { UNSAVED_CHAT_WINDOW_MS, adContextFor, adsOnHere, cloudNetworkOf, computerRatesMilli, countAdProof, countStoredFirstProof, firstMessageRoomSql, messageTurnIds, noteCloudNetworkProof, noteUnverified, readFirstProof, repeatOfCountedMessage, type ProofAnswer } from "./adPrice";
 import type { CloudAdProofAnswer } from "./contract";
 import { blockedReason, freeModelAdGate, honorGpc, ownCloudComputer, ownLivePhone, type GravityEnv } from "./gravity";
 import { ROW_ID, UNREADABLE_REQUEST_MESSAGE, badRequest, fail, json, knowsPricingV3, readJson, shortString } from "./http";
@@ -18,10 +18,11 @@ export { UNSAVED_CHAT_PROOFS_A_DAY } from "./adPrice";
 // one proof per (account, chat, message); only the account's own computer or
 // live phone; nothing from the network of the account's own cloud computers;
 // a chat no computer saved yet holds the price with ads only briefly, a few
-// times a day; and a card request behind it (`countAdProof`): a message soon
+// times a day; and a card request behind it (`countAdProof`): a message on a
+// computer or phone with a recent card request of its own counts, one soon
 // after a counted proof there is covered, and one that opens a window counts
-// only a few times ahead of the account's last reply proof, which is a card
-// request. All under `PROOFS_A_DAY`.
+// only a few times ahead of that target's own card request, and a fixed few
+// times a day for the whole account. All under `PROOFS_A_DAY`.
 
 const notFound = () => fail("not_found", "That DAEX Cloud route doesn't exist.", 404);
 
@@ -67,8 +68,8 @@ async function proveSent(
   input: { instanceId: unknown; phoneId: unknown; chatId: string; messageId: string },
   now: number,
   waitUntil?: CloudWaitUntil,
-): Promise<CloudAdProofAnswer> {
-  const refused = (reason: CloudAdProofAnswer["reason"]): CloudAdProofAnswer => ({ counted: false, reason });
+): Promise<ProofAnswer> {
+  const refused = (reason: CloudAdProofAnswer["reason"]): ProofAnswer => ({ counted: false, reason });
   const userId = account.user_id;
   const who = sponsoredRequester(request);
   const free = await freeModelAdGate(env, userId, input.chatId, who, now);
@@ -94,8 +95,11 @@ async function proveSent(
   }
   if (network === "cloud") await noteCloudNetworkProof(env, account, asn, now, waitUntil);
   const saved = instanceId ? place === "here" : (await chatPlace(env, userId, input.chatId, null)) === "here";
+  // The new computer's own first message, sent by the app before the tick counted it: counted now as the
+  // create priced it (its whole window from the create, `countStoredFirstProof`), so this is its repeat.
+  if (computer && readFirstProof(computer.ad_first_proof)?.messageId === input.messageId) await countStoredFirstProof(env, account, computer, now);
   // A repeat (a second device, or a retry of a request cut short): its window set back if the cut lost it.
-  if (await repeatOfCountedMessage(env, account, input.messageId, freeModel, now)) return refused("repeat");
+  if (await repeatOfCountedMessage(env, account, input.messageId, now)) return refused("repeat");
   if (saved) return countAdProof(env, account, { chatId: input.chatId, turnId: `msg:${input.messageId}`, kind: "sent", freeModel, messageId: input.messageId, message: { unsaved: false }, ...targets }, now);
   // A chat no computer saved yet: a proof whose window ends in a few minutes (never past the whole window's),
   // a few a day on each target (`UNSAVED_CHAT_PROOFS_A_DAY`), a chat on a computer that holds the phone
@@ -119,7 +123,8 @@ export async function handleSent(request: Request, env: GravityEnv, userId: stri
   const ids = proofIds(body.chatId, body.messageId);
   if (!ids) return badRequest("Name the chat and the message.");
   const account = await loadAccount(env, userId, now);
-  return json(await proveSent(env, request, account, { instanceId: body.instanceId, phoneId: body.phoneId, ...ids }, now, waitUntil));
+  const { noRoom: _noRoom, ...answer } = await proveSent(env, request, account, { instanceId: body.instanceId, phoneId: body.phoneId, ...ids }, now, waitUntil);
+  return json(answer satisfies CloudAdProofAnswer);
 }
 
 /**
@@ -139,37 +144,39 @@ export type FirstMessageProof = { request: Request; chatId: string; messageId: s
 /**
  * Pricing v3: the rates a new computer of `size` starts at when `proof` (a
  * person's first message: a launch's, or an app's create with `adProof`) will
- * count for it: it runs at the ad rate from its first minute. Null when it won't (Pricing v3 or ads not
- * reaching the account, ads off, no ads here, the network of the account's own
- * computers, a message already counted, no room for another window-opening
- * message or the day's proofs used, `firstMessageRoomSql`), so the create checks
- * hours at the full rate as before. The reservation checks that room again in
- * its own write. Never fails the create.
+ * count for it: it runs at the ad rate from its first minute. No rates when it
+ * won't (Pricing v3 or ads not reaching the account, ads off, no ads here, the
+ * network of the account's own computers, a message already counted, no room
+ * for another window-opening message or the day's proofs used,
+ * `firstMessageRoomSql`: `noRoom`, so a refusal can say so), and the create
+ * checks hours at the full rate as before. The reservation checks that room
+ * again in its own write. Never fails the create.
  */
-export async function firstMessageRate(env: GravityEnv, account: AccountRow, size: CloudSize, proof: FirstMessageProof, now: number, waitUntil?: CloudWaitUntil): Promise<V3Rate | null> {
+export async function firstMessageRate(env: GravityEnv, account: AccountRow, size: CloudSize, proof: FirstMessageProof, now: number, waitUntil?: CloudWaitUntil): Promise<{ rates: V3Rate | null; noRoom?: true }> {
+  const none = { rates: null };
   try {
     const settings = await readCloudSettings(env);
-    if ((await pricingV3Mode(env, settings)) === "off") return null;
+    if ((await pricingV3Mode(env, settings)) === "off") return none;
     const { ctx } = await adContextFor(env, account);
-    if (!ctx.v3) return null;
+    if (!ctx.v3) return none;
     const who = sponsoredRequester(proof.request);
-    if (await blockedReason(env, account, who.country, undefined, true)) return null;
+    if (await blockedReason(env, account, who.country, undefined, true)) return none;
     const consent = await honorGpc(env, account, await readConsent(env, account.user_id), who, now);
-    if (!adsOnHere(env, consent, account, who, knowsPricingV3(proof.request), now)) return null;
-    if (await messageCounted(env, account.user_id, proof.messageId)) return null;
+    if (!adsOnHere(env, consent, account, who, knowsPricingV3(proof.request), now)) return none;
+    if (await messageCounted(env, account.user_id, proof.messageId)) return none;
     const room = firstMessageRoomSql(account.user_id, now);
-    if (!(await env.DB.prepare(`select (${room.sql}) as ok`).bind(...room.binds).first<{ ok: number }>())?.ok) return null;
+    if (!(await env.DB.prepare(`select (${room.sql}) as ok`).bind(...room.binds).first<{ ok: number }>())?.ok) return { rates: null, noRoom: true };
     const asn = requestNetwork(proof.request);
     const network = await cloudNetworkOf(env, account.user_id, asn, now);
     if (network === "own") {
       await noteUnverified(env, account, { instanceId: null, phoneId: null }, asn, now, waitUntil);
-      return null;
+      return none;
     }
     if (network === "cloud") await noteCloudNetworkProof(env, account, asn, now, waitUntil);
-    return computerRatesMilli({ type: size.type, cpu: size.cpu, memory_gb: size.memoryGb, multiplier_milli: size.multiplierMilli, ad_full_milli: null }, ctx);
+    return { rates: computerRatesMilli({ type: size.type, cpu: size.cpu, memory_gb: size.memoryGb, multiplier_milli: size.multiplierMilli, ad_full_milli: null }, ctx) };
   } catch (error) {
     reportCloudFailure("cloud.ad_price.first_message_failed", { message: error instanceof Error ? error.message : "unknown" });
-    return null;
+    return none;
   }
 }
 
@@ -183,15 +190,17 @@ export const proofIds = (chatValue: unknown, messageValue: unknown): { chatId: s
  * A person's message that wakes `computer` while the account has no credits
  * (`routes.ts`: `/start` with `adProof`, and the chat queue): counted first as
  * that message's proof, so a Small on Free with ads on wakes at the price with
- * ads. The caller checks the wake again after. Never fails the wake.
+ * ads. The caller checks the wake again after, and says so when the message
+ * was refused only for want of room (`noRoom`). Never fails the wake.
  */
-export async function proveWakeMessage(env: GravityEnv, request: Request, account: AccountRow, computer: Pick<ComputerRow, "instance_id">, chatValue: unknown, messageValue: unknown, now: number, waitUntil?: CloudWaitUntil): Promise<void> {
+export async function proveWakeMessage(env: GravityEnv, request: Request, account: AccountRow, computer: Pick<ComputerRow, "instance_id">, chatValue: unknown, messageValue: unknown, now: number, waitUntil?: CloudWaitUntil): Promise<ProofAnswer | null> {
   const ids = proofIds(chatValue, messageValue);
-  if (!ids) return;
+  if (!ids) return null;
   try {
-    if (!(await pricingV3Reaches(env, account.user_id, await pricingV3Mode(env)))) return;
-    await proveSent(env, request, account, { instanceId: computer.instance_id, phoneId: null, ...ids }, now, waitUntil);
+    if (!(await pricingV3Reaches(env, account.user_id, await pricingV3Mode(env)))) return null;
+    return await proveSent(env, request, account, { instanceId: computer.instance_id, phoneId: null, ...ids }, now, waitUntil);
   } catch (error) {
     reportCloudFailure("cloud.ad_price.wake_proof_failed", { message: error instanceof Error ? error.message : "unknown" });
+    return null;
   }
 }

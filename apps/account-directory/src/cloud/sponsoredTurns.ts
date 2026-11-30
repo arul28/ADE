@@ -99,19 +99,21 @@ export async function saveTurn(env: GravityEnv, userId: string, chatId: string, 
  * Takes the turn for its second and last request, in one statement: of
  * several asks at the reply's end, only the one that changed the row asks,
  * and the row becomes this asker's placement, with nothing of an older answer
- * left (`hidden_at`). Only a row with no card: after the send's request
- * answered none, or a first claim that was never answered (`STALE_CLAIM_MS`).
+ * left (`hidden_at`). Only a row with no card, in the state the asker read
+ * (`from`): after the send's request answered none (`send_no_fill`), or a
+ * first claim that was never answered (`pending`, `STALE_CLAIM_MS`). A first
+ * claim that saved the send's no card meanwhile is never taken as a dead one.
  * Never a second retry.
  */
-export async function claimRetry(env: GravityEnv, userId: string, chatId: string, turnId: string, format: CloudSponsoredFormat, placementId: string, now: number): Promise<boolean> {
+export async function claimRetry(env: GravityEnv, userId: string, chatId: string, turnId: string, format: CloudSponsoredFormat, placementId: string, now: number, from: "send_no_fill" | "pending"): Promise<boolean> {
   const claim = await env.DB.prepare(`
     update cloud_sponsored_turns set reason = ?, created_at = ?, format = ?, placement_id = ?, hidden_at = null
     where user_id = ? and chat_id = ? and turn_id = ? and ad_json is null
-      and (reason = ? or (reason = ? and created_at < ?))
+      and ${from === "send_no_fill" ? "reason = ?" : "reason = ? and created_at < ?"}
   `).bind(
     PENDING_RETRY, now, format, placementId,
     userId, chatId, turnId,
-    SEND_NO_FILL, PENDING_TURN, now - STALE_CLAIM_MS,
+    ...(from === "send_no_fill" ? [SEND_NO_FILL] : [PENDING_TURN, now - STALE_CLAIM_MS]),
   ).run();
   return (claim.meta?.changes ?? 0) === 1;
 }
