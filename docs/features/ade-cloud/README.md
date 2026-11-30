@@ -464,11 +464,14 @@ is owed, sends Gravity that chat's last message and reply.
 - **When it is asked** (`gravity.ts` `handleAd`): desktop and web ask when the
   turn's message appears (`phase: "send"`, under the turn's id as its first
   message carries it; a message sent during the turn shares it), in parallel
-  with the model, and only while the chat's card place is on screen in a
-  visible window. The server asks Gravity then and keeps the answer; the
-  client draws nothing of it. At the reply's end the client asks once more
-  under the same id, as older apps do, with the turn's text: every rule is
-  checked again, that ask counts the ad price proof and delivers the notice,
+  with the model, while the window and the chat's pane are visible, wherever
+  the chat is scrolled and whatever card holds the window's one place. The
+  server asks Gravity then and keeps the answer; the client draws nothing of
+  it, so a card it got draws only through the reply's end's ask, while that
+  place is on screen and free, and sends its view link only once seen. At
+  the reply's end the client asks once more under the same id, as older
+  apps do, with the turn's text: every rule is checked again, that ask
+  counts the ad price proof and delivers the notice,
   and it reads the kept answer. An ask with no text is answered no card and
   is no proof and no notice. When the send's request got no card (it had
   only the message), the reply's end asks Gravity once more, for its own
@@ -545,10 +548,14 @@ is owed, sends Gravity that chat's last message and reply.
     proof for the named targets first, kind `reply`, under the slot's key,
     with the same window and 4-hour backing as a reply's proof, and only then
     a DAEX Free Models chat's meter start over (`fmr:timed:<ms>`, once per
-    slot). A proof that fails gives the slot back, starts no meter over and
-    answers `unavailable` with `proved: false`: the app asks again in a
-    minute. The app waits for its own ask at the turn's send to be answered
-    before its first timed ask, and counts the minutes from the turn's own
+    slot). A proof whose tries left no row gives the slot back, starts no
+    meter over and answers `unavailable` with `proved: false`: the app asks
+    again in a minute, and the reserved request that never went backs
+    nothing. One whose row went in before its tries failed (or can't be read)
+    keeps the slot and its request goes, so no proof stands without its
+    request; the proof is written once more, which sets its windows. The
+    app waits for its own ask at the turn's send to be answered before its
+    first timed ask, and counts the minutes from the turn's own
     start, not from when the window opened. A turn no ask at its send was made for (the window
     hidden then, the iPhone app, an older app, an agent's own continuation)
     gets no timed card: an honest limit.
@@ -566,17 +573,19 @@ is owed, sends Gravity that chat's last message and reply.
     and its ad time ended or ending within the gap; the server picks at most
     one, the soonest to end. The app asks first with no text: the server
     answers `none_owed` (with when to ask again), `too_soon` or `limit` when
-    the account's gap or the day's routed requests would refuse a card now,
-    or else `needs_text` naming the lane, and only then does the app send the
-    parent chat's text (never the lane's). Then the account's gap (the owner
-    setting `gravity_card_gap_minutes`, default 5 minutes after a card, 1
+    the account's gap, the day's routed requests or (live ads only) the day's
+    live ceiling would refuse a card now, or else `needs_text` naming the
+    lane, and only then does the app send the parent chat's text (never the
+    lane's). Then the account's gap (the owner setting
+    `gravity_card_gap_minutes`, default 5 minutes after a card, 1
     minute after a request that showed none) and its own day's count (the
     owner setting `gravity_routed_daily`, default 96, kind `routed_request`;
     a `limit` keeps no slot). A request that goes writes the lane's proof
     first, before the partner is asked, tried twice, only while the lane's
     computer is still the account's, not deleted and awake (read in the
     insert), whatever the partner then answers (a card, no card, a failure):
-    `proved` says it counted. That proof buys
+    `proved` says it counted. A proof whose tries left no row, or whose row
+    stands, is handled as a timed card's. That proof buys
     one window for that one lane and nothing more: it backs no message, clears
     no opening (`lastCardSql`, `backedSql`, `openingTimesSql` and
     `accountOpeningTimesSql` leave routed rows out, matched case-exact), and

@@ -422,11 +422,19 @@ async function reserveRequest(env: GravityEnv, now: number, userId: string, kind
   return true;
 }
 
-/** Whether the account's day's count of `request` reached its limit: a read only, nothing taken. */
-async function dayCountUsed(env: GravityEnv, now: number, userId: string, request: DailyRequest): Promise<boolean> {
-  const row = await env.DB.prepare("select count from cloud_sponsored_days where day = ? and user_id = ? and kind = ?")
-    .bind(utcDay(now), userId, request.kind).first<{ count: number }>();
-  return (row?.count ?? 0) >= request.limit;
+/**
+ * Whether `reserveRequest` would refuse `request` now: the account's day's count reached its limit, or (live
+ * ads only) the day's live ceiling. A read only, nothing taken.
+ */
+async function dayCountUsed(env: GravityEnv, now: number, userId: string, request: DailyRequest, liveAds: boolean): Promise<boolean> {
+  const day = utcDay(now);
+  const ceiling = liveAds ? liveDailyLimit(env) : null;
+  const row = await env.DB.prepare(`
+    select
+      (select count from cloud_sponsored_days where day = ? and user_id = ? and kind = ?) as own,
+      (select count from cloud_sponsored_days where day = ? and user_id = ? and kind = 'live_request') as live
+  `).bind(day, userId, request.kind, day, ALL).first<{ own: number | null; live: number | null }>();
+  return (row?.own ?? 0) >= request.limit || (ceiling !== null && (row?.live ?? 0) >= ceiling);
 }
 
 /* ---- Reading requests ---- */
@@ -994,11 +1002,11 @@ async function handleAd(request: Request, env: GravityEnv, userId: string, now: 
       await releaseCardSlot(env, userId, chatId, key);
       return none("limit", { retryInMs: nextProofDayAt(now) - now });
     }
-    // The request goes. Its proof is written before the partner is asked, tried twice: it backs the turn's own
-    // targets as a reply's does, whatever the partner answers. One that fails gives the slot back and shows no
-    // card (nothing else was written): the app asks again in a minute.
+    // The request goes. Its proof is written before the partner is asked (`writeCardProof`): it backs the turn's
+    // own targets as a reply's does, whatever the partner answers. One that left no row gives the slot back and
+    // shows no card (nothing else was written): the app asks again in a minute. One whose row stands goes on.
     if (timedFromCloudNetwork) await noteCloudNetworkProof(env, account, timedFromCloudNetwork.asn, now, waitUntil);
-    const proof = await twice(() => countAdProof(env, account, { chatId, turnId: key, kind: "reply", freeModel: free != null, ...named, liveComputer: "kept" }, now), "cloud.ad_price.proof_failed");
+    const proof = await writeCardProof(env, userId, chatId, key, () => countAdProof(env, account, { chatId, turnId: key, kind: "reply", freeModel: free != null, ...named, liveComputer: "kept" }, now));
     if (!proof) {
       await releaseCardSlot(env, userId, chatId, key);
       return none("unavailable", { retryInMs: CARD_RETRY_MS, proved: false });
@@ -1234,6 +1242,32 @@ async function twice<T>(write: () => Promise<T>, failure: string): Promise<{ val
 }
 
 /**
+ * A timed or routed card's proof (`write`, `countAdProof` under the slot's key), written once its request is
+ * reserved and before the partner is asked, tried twice. Null only when no row of it stands: the slot goes back
+ * and no request goes, so a reserved request that never went backs nothing. A try can fail after its row went
+ * in (its windows not set yet), and its retry can fail too: then the row stands, so the slot stays and the
+ * request goes, never a proof with no request behind it, and the proof is written once more (a repeat sets its
+ * windows back). A row that can't be read is taken as standing. `proved`: it counted, its windows set.
+ */
+async function writeCardProof(env: GravityEnv, userId: string, chatId: string, key: string, write: () => Promise<ProofAnswer>): Promise<{ proved: boolean } | null> {
+  const proof = await twice(write, "cloud.ad_price.proof_failed");
+  if (proof) return { proved: provedBy(proof.value) };
+  const stands = await env.DB.prepare("select 1 as hit from cloud_ad_proofs where user_id = ? and chat_id = ? and turn_id = ? limit 1")
+    .bind(userId, chatId, key).first<{ hit: number }>()
+    .then((row) => row != null, (error: unknown) => {
+      reportCloudFailure("cloud.ad_price.proof_failed", { message: error instanceof Error ? error.message : "unknown", read: true });
+      return true;
+    });
+  if (!stands) return null;
+  return {
+    proved: await write().then(provedBy, (error: unknown) => {
+      reportCloudFailure("cloud.ad_price.proof_failed", { message: error instanceof Error ? error.message : "unknown", attempt: 2 });
+      return false;
+    }),
+  };
+}
+
+/**
  * A routed card (`phase: "routed"`, `sponsoredCards.ts`): in `chatId`, a chat
  * whose agent made a lane on one of the account's cloud computers (the
  * launch's `madeBy`, the app's word), a card for that lane's computer, docked
@@ -1255,8 +1289,9 @@ async function twice<T>(write: () => Promise<T>, failure: string): Promise<{ val
  * An ask with no text answers whether a card is owed and asks nothing
  * (`needs_text`: ask again with the chat's text), so the chat's text leaves
  * the app only when a card is owed and could be asked for now (the account's
- * gap passed, the day's routed requests not used up). The request carries the text of the chat
- * on screen under that chat's own session: the client holding it has nothing
+ * gap passed, the day's routed requests and, for live ads, the day's live
+ * ceiling not used up). The request carries the text of the chat on screen
+ * under that chat's own session: the client holding it has nothing
  * of the lane's chat. Where the chat runs is checked, failing closed: a chat
  * any cloud computer saved names that computer, which must be the account's
  * own and hold the chat as a person's; a chat named on no computer must have
@@ -1305,12 +1340,13 @@ async function handleRoutedAd(
   // given back once its request went: one whose request got no card still spaces the next, by a minute.
   const slot: CardSlot = { userId, chatId: routed.chatId, key, placementId, chatEveryMs: null, targets: null, gapMs: rules.gapMs, afterNoCardMs: ROUTED_AFTER_NO_CARD_MS, turn: null };
   // Owed: only now does the chat's text come (an ask with none asks nothing, and writes nothing), and only once
-  // the card could be asked for now: the account's gap passed and the day's routed requests not used up.
+  // the card could be asked for now: the account's gap passed, and neither the day's routed requests nor (live ads
+  // only) the day's live ceiling used up, as `reserveRequest` reads them.
   const messages = readMessages(body.messages, 2);
   if (!messages.length) {
     const wait = await slotWaitMs(env, slot, now);
     if (wait > 0) return none("too_soon", { retryInMs: Math.max(1_000, Math.ceil(wait)) });
-    if (await dayCountUsed(env, now, userId, routedRequests(settings))) return none("limit", { routed, retryInMs: nextProofDayAt(now) - now });
+    if (await dayCountUsed(env, now, userId, routedRequests(settings), switches.live)) return none("limit", { routed, retryInMs: nextProofDayAt(now) - now });
     return none("needs_text", { routed });
   }
   const asn = requestNetwork(request);
@@ -1322,23 +1358,23 @@ async function handleRoutedAd(
   // Answered within the apps' wait: a request whose reads ran long asks nothing, and the app asks again soon.
   if (Date.now() + ASK_COST_MS > now + ANSWER_BY_MS) return none("unavailable", { retryInMs: CARD_RETRY_MS });
   if (!(await claimCardSlot(env, slot, now))) return none("too_soon", { retryInMs: await slotRetryInMs(env, slot, now) });
-  // The day's routed requests used up: nothing of the slot is kept, so the ask at midnight UTC is never refused for this one.
+  // The day's routed requests (or live ceiling) used up: nothing of the slot is kept, so the ask at midnight UTC is never refused for this one.
   if (!(await reserveRequest(env, now, userId, routedRequests(settings), switches.live))) {
     await releaseCardSlot(env, userId, routed.chatId, key);
     return none("limit", { routed, retryInMs: nextProofDayAt(now) - now });
   }
-  // The request goes: the lane's proof first, tried twice, only while the lane's computer is still the account's
-  // and awake (read in the insert); a write that fails gives the slot back and shows no card.
+  // The request goes: the lane's proof first (`writeCardProof`), only while the lane's computer is still the
+  // account's and awake (read in the insert); a write that left no row gives the slot back and shows no card.
   if (network === "cloud") await noteCloudNetworkProof(env, account, asn, now, waitUntil);
-  const proof = await twice(
+  const proof = await writeCardProof(
+    env, userId, routed.chatId, key,
     () => countAdProof(env, account, { chatId: routed.chatId, turnId: key, kind: "reply", freeModel: false, instanceId: routed.instanceId, phoneId: null, liveComputer: "awake" }, now),
-    "cloud.ad_price.proof_failed",
   );
   if (!proof) {
     await releaseCardSlot(env, userId, routed.chatId, key);
     return none("unavailable", { retryInMs: CARD_RETRY_MS, routed, proved: false });
   }
-  const proved = provedBy(proof.value);
+  const { proved } = proof;
   const renderer = CLOUD_SPONSORED_RENDERERS.find((entry) => entry === body.renderer) ?? null;
   const cardAsk: GravityAsk = {
     userId, sessionChatId: chatId, device, emailHash: consent?.email_hash ?? null, messages, format: "above_prompt", placementId, renderer, live: switches.live, freeModel: false, usage: null, kind: "card",

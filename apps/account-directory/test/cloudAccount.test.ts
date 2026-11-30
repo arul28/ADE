@@ -10728,7 +10728,7 @@ describe("Pricing v3's ad price", () => {
       expect([slots(), proofsOf("timed:"), harness.row("select looked_at from cloud_sponsored_consent where user_id = ?", OWNER).looked_at]).toEqual([[], [], looked]);
     });
 
-    it("the day's timed requests used up: refused until the next UTC day, nothing of the slot kept, so the ask at midnight goes; a proof that can't be written gives the slot back and shows no card", async () => {
+    it("the day's timed requests used up: refused until the next UTC day, nothing of the slot kept, so the ask at midnight goes; a proof that left no row gives the slot back and shows no card, one whose row stands keeps it and its request goes", async () => {
       setting("gravity_timed_cards", "all");
       // A turn started at 23:40 UTC, the day's timed requests used up at 23:55: ask again at midnight, 5 minutes on.
       clock = Date.UTC(2026, 10, 9, 23, 40);
@@ -10751,6 +10751,14 @@ describe("Pricing v3's ad price", () => {
       landBefore(proofWrite, async () => { throw new Error("D1 busy"); });
       expect((await timed()).ad).toMatchObject({ brand: "Neon" });
       expect([proofsOf("timed:").length, gravity.length]).toEqual([1, 2]);
+      // Its row goes in, then both tries fail after it (its windows' write, then their repeat): the row stands, so the
+      // slot stays and its request goes, never a proof with no request; written once more, its windows are set.
+      clock += 15 * 60_000;
+      landBefore(/insert into cloud_sponsored_days \(day, user_id, kind, count\) select \?, '\*', \?, 1 where/, async () => { throw new Error("D1 busy"); });
+      landBefore(/insert into cloud_ad_targets \(target, user_id, proof_at, updated_at\) values/, async () => { throw new Error("D1 busy"); });
+      expect((await timed()).ad).toMatchObject({ brand: "Neon" });
+      expect([proofsOf("timed:").length, gravity.length, slots().length]).toEqual([2, 3, 2]);
+      expect(harness.row("select proof_at from cloud_ad_targets where target = ?", INSTANCE).proof_at).toBe(clock);
     });
 
     it("with Pricing v3 not reaching the account, a timed ask is off: no card, no proof, no meter start over, and the account read names no timed card", async () => {
@@ -10914,6 +10922,17 @@ describe("Pricing v3's ad price", () => {
       // the account's gap.
       harness.exec("update cloud_sponsored_days set count = 120 where user_id = ? and kind = 'ad_request'", OWNER);
       harness.exec("update cloud_sponsored_days set count = 0 where user_id = ? and kind = 'routed_request'", OWNER);
+      // The day's live ceiling (`GRAVITY_DAILY_LIMIT`, every account's live requests together) used up: with live ads,
+      // no text is asked for either, and none is asked with it. Test ads never count against it.
+      Object.assign(harness.env, { GRAVITY_DAILY_LIMIT: "5" });
+      harness.insert("cloud_sponsored_days", { day: today, user_id: "*", kind: "live_request", count: 5 });
+      expect((await routed({ messages: [] })).reason).toBe("needs_text");
+      Object.assign(harness.env, { GRAVITY_LIVE: "1" });
+      setting("gravity_live", "on");
+      expect(await routed({ messages: [] })).toMatchObject({ ad: null, reason: "limit", retryInMs: midnight - clock });
+      expect(await routed()).toMatchObject({ ad: null, reason: "limit", retryInMs: midnight - clock });
+      expect([proofsOf("routed:").length, gravity.length, slots().length]).toEqual([1, 1, 1]);
+      setting("gravity_live", "off");
       clock += 60_000;
       fill = true;
       expect((await routed()).ad).toMatchObject({ brand: "Neon" });

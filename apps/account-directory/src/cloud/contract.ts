@@ -4709,9 +4709,10 @@ export type CloudSponsoredAdAnswer = {
   routed?: CloudSponsoredRouted;
   /**
    * `routed`, once its request went: whether its proof counted for the lane's computer (it keeps that
-   * computer at the price with ads), whatever the partner answered. False: no such effect (the day's proof
-   * rows, the lane's computer deleted meanwhile); a client says nothing of the lane's price then. `timed` or
-   * `routed` with `unavailable`: false when the proof could not be written (no card, ask again in a minute).
+   * computer at the price with ads), whatever the partner answered. False: no such effect known (the day's
+   * proof rows, the lane's computer deleted meanwhile, a write that failed); a client says nothing of the
+   * lane's price then. `timed` or `routed` with `unavailable`: false when no proof could be written (no card,
+   * ask again in a minute).
    */
   proved?: boolean;
 };
