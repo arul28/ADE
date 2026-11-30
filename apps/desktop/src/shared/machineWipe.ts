@@ -12,6 +12,8 @@ export const MACHINE_WIPE_MARKER_FILE = "machine-wiped.json";
 
 export type MachineWipeMarker = {
   version: 1;
+  /** Which wipe this is (the server's nonce): progress of one wipe never carries into the next. */
+  nonce: string;
   wipedAt: number;
   requestedAt: number | null;
   /** Home paths a held file kept (Windows); the next brain start removes them. Projects are swept again instead. */

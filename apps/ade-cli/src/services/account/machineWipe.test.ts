@@ -94,7 +94,8 @@ describe("runMachineWipe", () => {
       project,
       privateKey,
       signOut: () => { signedOut += 1; },
-      sendReceipt: async (receipt) => { sent.push(receipt); return true; },
+      // The first upload fails (offline), the next one goes through.
+      sendReceipt: async (receipt) => { sent.push(receipt); return sent.length > 1; },
     });
     await runMachineWipe(deps, WIPE);
 
@@ -127,11 +128,14 @@ describe("runMachineWipe", () => {
     expect(sent).toHaveLength(1);
     expect(verify(null, Buffer.from(machineWipeReceiptMessage("laptop", "n0nce")), publicKey, Buffer.from(sent[0]!.signature, "base64"))).toBe(true);
 
-    // Once finished, a later start touches nothing.
+    // Cleanup is done; only the upload is retried. DAEX in use since (a new
+    // sign-in, new chats) is never swept again.
     write(path.join(home, "ade.db"));
     await finishMachineWipe(deps);
     expect(fs.existsSync(path.join(home, "ade.db"))).toBe(true);
-    expect(sent).toHaveLength(1);
+    expect(sent).toHaveLength(2);
+    await finishMachineWipe(deps);
+    expect(sent).toHaveLength(2);
   });
 
   it("keeps the desktop's cleared flag when the brain saves progress", async () => {
@@ -148,6 +152,11 @@ describe("runMachineWipe", () => {
     });
     await runMachineWipe(deps, WIPE);
     expect(JSON.parse(fs.readFileSync(markerPath, "utf8"))).toMatchObject({ desktopCleared: true });
+
+    // A later wipe (signed in again, wiped again) starts its own desktop cleanup.
+    const { deps: next } = wipeDeps({ home, project, privateKey });
+    await runMachineWipe(next, { ...WIPE, nonce: "n0nce-2" });
+    expect(JSON.parse(fs.readFileSync(markerPath, "utf8"))).toMatchObject({ nonce: "n0nce-2", desktopCleared: false });
   });
 
   it.skipIf(process.platform === "win32" || process.getuid?.() === 0)("holds the receipt while something is left, and sends it once a later start removes it", async () => {

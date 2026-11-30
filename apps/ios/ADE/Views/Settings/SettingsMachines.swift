@@ -564,7 +564,9 @@ final class SettingsMachineController: ObservableObject {
     guard let accountMachine = machine.account else { return }
     run(machine, success: "\(machine.name) signed out. It wipes when it is next online.") {
       do {
-        try await AccountService.shared.wipeMachineFromAccount(accountMachine)
+        // The account changed while it was sent: the wipe stands, but this
+        // phone's state now belongs to another account.
+        guard try await AccountService.shared.wipeMachineFromAccount(accountMachine) else { return true }
       } catch {
         self.errors[machine.id] = SettingsMachineError(
           summary: "Couldn’t sign it out",

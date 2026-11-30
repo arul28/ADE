@@ -2586,7 +2586,11 @@ final class AccountService: ObservableObject {
   /// "Sign out and wipe" another computer: the account server revokes it now
   /// and records a wipe it runs the next time it is online. An account call;
   /// the server decides, and refuses a DAEX Cloud computer.
-  func wipeMachineFromAccount(_ machine: AccountMachine) async throws {
+  /// Returns false when the server took the wipe but this phone's account
+  /// changed meanwhile: the caller then leaves the current account's local
+  /// state (pairings, hidden machines) alone.
+  @discardableResult
+  func wipeMachineFromAccount(_ machine: AccountMachine) async throws -> Bool {
     guard isSignedIn,
           let requestedOwnerId = identity?.userId,
           let baseURL = AccountConfig.directoryBaseURL,
@@ -2610,7 +2614,7 @@ final class AccountService: ObservableObject {
     )
     // The server took the wipe. If this phone's account changed meanwhile,
     // that account's lists are not this one's to change; the wipe still stands.
-    guard isPairingCommitAuthorized(initialSession.authorization) else { return }
+    guard isPairingCommitAuthorized(initialSession.authorization) else { return false }
     // Fence reads that started before the wipe: one could otherwise land
     // after it and put the computer back.
     machinesReadsStarted += 1
@@ -2618,6 +2622,7 @@ final class AccountService: ObservableObject {
     machines.removeAll { $0.machineKey == machine.machineKey }
     // The status row comes from the server's own answer.
     await loadMachines()
+    return true
   }
 
   // MARK: - Identity mapping

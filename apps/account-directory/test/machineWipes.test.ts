@@ -15,7 +15,8 @@ import { sqliteD1 } from "./sqliteD1";
 function machineKeyPair() {
   const { publicKey, privateKey } = generateKeyPairSync("ed25519");
   const spki = publicKey.export({ format: "der", type: "spki" });
-  return { pubkey: Buffer.from(spki.subarray(spki.length - 32)).toString("base64"), privateKey };
+  // The shape computers publish (`accountMachinePublisherService.ts`).
+  return { pubkey: `ed25519:${Buffer.from(spki.subarray(spki.length - 32)).toString("base64")}`, privateKey };
 }
 
 function setup() {

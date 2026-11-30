@@ -296,7 +296,9 @@ function sweepDaexData(
   for (const entry of entries ?? []) {
     const key = nameKey(entry, deps.platform);
     if (keptHome.has(key)) continue;
-    if (key === "runtime") {
+    if (key === "runtime" && directoryState(path.join(deps.adeHome, entry)) === "dir") {
+      // Only a real folder is entered. A link or junction here points outside
+      // the home: it falls through and only the link itself is removed.
       const runtimeDir = path.join(deps.adeHome, entry);
       const inner = listDir(runtimeDir);
       if (inner === null) out.unreadable = true;
@@ -374,10 +376,12 @@ function readMarker(adeHome: string): MachineWipeMarker | null {
 
 /**
  * Saves the brain's progress. The desktop app writes `desktopCleared` into the
- * same file on its own; a save never takes that back.
+ * same file on its own; a save of the same wipe (same nonce) never takes that
+ * back, and a new wipe never inherits it.
  */
 function writeMarker(adeHome: string, marker: MachineWipeMarker, logger: MachineWipeDeps["logger"]): boolean {
-  if (readMarker(adeHome)?.desktopCleared) marker.desktopCleared = true;
+  const onDisk = readMarker(adeHome);
+  if (onDisk?.desktopCleared && onDisk.nonce === marker.nonce) marker.desktopCleared = true;
   try {
     writeTextAtomic(path.join(adeHome, MACHINE_WIPE_MARKER_FILE), `${JSON.stringify(marker, null, 2)}\n`, { mode: 0o600 });
     return true;
@@ -429,6 +433,7 @@ export async function runMachineWipe(
   const carried = readCarriedSignIns(deps.adeHome);
   const marker: MachineWipeMarker = {
     version: 1,
+    nonce: wipe.nonce,
     wipedAt: now(),
     requestedAt: wipe.requestedAt,
     leftovers: [],
@@ -485,12 +490,23 @@ export async function finishMachineWipe(
 ): Promise<void> {
   const marker = readMarker(deps.adeHome);
   if (!marker) return;
-  if (!marker.receipt && wipeIsComplete(marker)) return;
+  if (wipeIsComplete(marker)) {
+    // Cleanup is finished: never sweep again (DAEX may be in use since). Only
+    // a receipt that did not go out is retried.
+    if (marker.receipt && await deps.sendReceipt(marker.receipt).catch(() => false)) {
+      marker.receipt = null;
+      writeMarker(deps.adeHome, marker, deps.logger);
+    }
+    return;
+  }
   if (marker.carriedSignInsUnreadable) {
     const carried = readCarriedSignIns(deps.adeHome);
     if (carried !== "unreadable") {
-      marker.pendingCarriedSignIns = [...marker.pendingCarriedSignIns, ...carried];
-      marker.carriedSignInsUnreadable = false;
+      // Saved before anything removes them or their record, or a stop in
+      // between would lose them.
+      const recovered = { ...marker, pendingCarriedSignIns: [...marker.pendingCarriedSignIns, ...carried], carriedSignInsUnreadable: false };
+      if (!writeMarker(deps.adeHome, recovered, deps.logger)) return;
+      Object.assign(marker, recovered);
     }
   }
   marker.pendingCarriedSignIns = await removeCarriedSignIns(marker.pendingCarriedSignIns as AppliedEntry[]);
@@ -509,11 +525,9 @@ export async function finishMachineWipe(
   marker.sweepIncomplete = swept.unreadable;
   if (marker.keychainPending && deps.platform === "darwin") marker.keychainPending = !clearKeychain(deps.run);
   writeMarker(deps.adeHome, marker, deps.logger);
-  if (marker.receipt && wipeIsComplete(marker)) {
-    if (await deps.sendReceipt(marker.receipt).catch(() => false)) {
-      marker.receipt = null;
-      writeMarker(deps.adeHome, marker, deps.logger);
-    }
+  if (marker.receipt && wipeIsComplete(marker) && await deps.sendReceipt(marker.receipt).catch(() => false)) {
+    marker.receipt = null;
+    writeMarker(deps.adeHome, marker, deps.logger);
   }
   deps.logger.info("account.machine_wipe_resumed", {
     leftovers: marker.leftovers.length,
