@@ -5,6 +5,8 @@ import type {
 import {
   agentChatEventIdentityKey,
   foldedOverAppends,
+  foldRepeatedAgentChatToolCalls,
+  logicalToolItemKey,
   reconcileAgentChatSavedCopies,
   recordAgentChatLiveAppend,
 } from "../../../shared/chatHistoryMerge";
@@ -220,10 +222,53 @@ function eventTimeOrder(left: AgentChatEventEnvelope, right: AgentChatEventEnvel
  * (`retainUnresolvedApprovalRequests`), which can be far older than it.
  */
 function olderPageBound(held: readonly AgentChatEventEnvelope[]): AgentChatEventEnvelope | null {
-  for (const entry of held) {
-    if (entry.event.type !== "approval_request") return entry;
+  return held[olderPageBoundIndex(held)] ?? null;
+}
+
+/** Where {@link olderPageBound} sits: the count of approvals pinned ahead of it. */
+function olderPageBoundIndex(held: readonly AgentChatEventEnvelope[]): number {
+  let index = 0;
+  while (index < held.length && held[index]!.event.type === "approval_request") index += 1;
+  return index;
+}
+
+/**
+ * The tool calls in `rows` from `from` on, by logical item, each the earliest
+ * one. The live merge keeps one row for a call the provider sent twice, with
+ * the first send's time and the newest send's payload
+ * (`foldRepeatedAgentChatToolCalls`), so neither send read back from disk has
+ * that row's identity.
+ */
+function toolCallsByLogicalKey(
+  rows: readonly AgentChatEventEnvelope[],
+  from = 0,
+): Map<string, AgentChatEventEnvelope> {
+  const calls = new Map<string, AgentChatEventEnvelope>();
+  for (let index = from; index < rows.length; index += 1) {
+    const entry = rows[index]!;
+    if (entry.event.type !== "tool_call") continue;
+    const key = logicalToolItemKey(entry);
+    if (!key) continue;
+    const known = calls.get(key);
+    if (!known || eventTimeOrder(entry, known) < 0) calls.set(key, entry);
   }
-  return null;
+  return calls;
+}
+
+/**
+ * A send of a tool call `calls` already holds: same item, at or after the
+ * held row's time (which is its first send's). A send older than the held row
+ * is that call's real first send, above a window that starts at the resend;
+ * it stays, and the live merge folds the two at its place.
+ */
+function isSendOfHeldToolCall(
+  entry: AgentChatEventEnvelope,
+  calls: ReadonlyMap<string, AgentChatEventEnvelope>,
+): boolean {
+  if (entry.event.type !== "tool_call") return false;
+  const key = logicalToolItemKey(entry);
+  const held = key ? calls.get(key) : undefined;
+  return held != null && eventTimeOrder(entry, held) >= 0;
 }
 
 /**
@@ -258,7 +303,13 @@ function isAtOrAfterOlderPageBound(entry: AgentChatEventEnvelope, bound: AgentCh
  * window, and maybe older pages, while it was awake. So can a batch read from
  * a recovered position: in a legacy file whose numbering restarted, rows
  * newer than the oldest held row carry smaller numbers and pass the bound
- * check above.
+ * check above. Such a batch also drops a send of a tool call already on
+ * screen (see {@link isSendOfHeldToolCall}), and folds a call it holds twice
+ * as the live merge does; a page read back from disk has both sends.
+ *
+ * Unanswered approvals a trim kept ahead of the held rows are older than
+ * those rows but can be newer than the page: each goes above the page rows
+ * newer than it, not below the whole page.
  */
 export function prependOlderChatHistoryPage(
   olderRead: AgentChatEventEnvelope[],
@@ -269,7 +320,8 @@ export function prependOlderChatHistoryPage(
   // A saved copy's row and the live row it was copied from are one event,
   // wherever on screen the other one sits.
   const { held: existing, incoming, matchedIncoming } = reconcileAgentChatSavedCopies(held, olderRead);
-  const bound = olderPageBound(existing);
+  const boundIndex = olderPageBoundIndex(existing);
+  const bound = existing[boundIndex] ?? null;
   const older = incoming.filter((entry, index) => (
     !matchedIncoming.has(index) && !(bound && isAtOrAfterOlderPageBound(entry, bound))
   ));
@@ -279,15 +331,30 @@ export function prependOlderChatHistoryPage(
   for (let index = 0; index < seamWindow; index += 1) {
     seamKeys.add(chatEventDedupKey(existing[index]!));
   }
+  let heldToolCalls: Map<string, AgentChatEventEnvelope> | null = null;
   // One batch can hold an event twice: a computer's page, then the saved
   // copy's newest page once the computer went to sleep mid-batch.
-  const fresh = older.filter((entry) => {
+  const unseen = older.filter((entry) => {
     const key = chatEventDedupKey(entry);
     if (seamKeys.has(key)) return false;
+    if (dedupeAll && entry.event.type === "tool_call") {
+      heldToolCalls ??= toolCallsByLogicalKey(existing);
+      if (isSendOfHeldToolCall(entry, heldToolCalls)) return false;
+    }
     seamKeys.add(key);
     return true;
   });
-  return fresh.length ? [...fresh, ...existing] : existing;
+  if (!unseen.length) return existing;
+  const fresh = dedupeAll ? foldRepeatedAgentChatToolCalls(unseen) : unseen;
+  if (boundIndex === 0) return [...fresh, ...existing];
+  const merged: AgentChatEventEnvelope[] = [];
+  let pinned = 0;
+  for (const entry of fresh) {
+    while (pinned < boundIndex && eventTimeOrder(existing[pinned]!, entry) < 0) merged.push(existing[pinned++]!);
+    merged.push(entry);
+  }
+  for (let index = pinned; index < existing.length; index += 1) merged.push(existing[index]!);
+  return merged;
 }
 
 export function mergeOlderChatHistoryPageWithCap(args: {
@@ -374,8 +441,10 @@ export async function readOlderHistoryBatch(args: {
    * reaches the rows that are missing instead of showing nothing for every
    * page in between.
    *
-   * A row is held when its identity is anywhere in this list, or when it is at
-   * or after the oldest held row by sequence and time. The identity check is
+   * A row is held when its identity is in this list (from the oldest held row
+   * on, past pinned approvals), when it is a send of a tool call the list
+   * holds (the live merge keeps one row for two sends), or when it is at or
+   * after the oldest held row by sequence and time. The identity check is
    * what catches a legacy file whose numbering restarted: its newer rows have
    * smaller numbers than the oldest held row. The key set is built once per
    * batch (again only if the held head moves), never per streamed event.
@@ -412,12 +481,20 @@ export async function readOlderHistoryBatch(args: {
   const maxAnchorEvents = args.maxAnchorEvents ?? 400;
   let heldList = args.held?.() ?? null;
   let heldBound = heldList ? olderPageBound(heldList) : null;
+  // Built on first use from the bound on: an approval pinned ahead of it is
+  // not part of the contiguous held rows, so a walk must not join it.
   let heldKeys: Set<string> | null = null;
+  let heldToolCalls: Map<string, AgentChatEventEnvelope> | null = null;
   const isHeld = (entry: AgentChatEventEnvelope): boolean => {
     if (!heldList || !heldBound) return false;
     if (isAtOrAfterOlderPageBound(entry, heldBound)) return true;
-    heldKeys ??= new Set(heldList.map(chatEventDedupKey));
-    return heldKeys.has(chatEventDedupKey(entry));
+    if (!heldKeys || !heldToolCalls) {
+      const from = Math.max(0, heldList.indexOf(heldBound));
+      heldKeys = new Set();
+      for (let index = from; index < heldList.length; index += 1) heldKeys.add(chatEventDedupKey(heldList[index]!));
+      heldToolCalls = toolCallsByLogicalKey(heldList, from);
+    }
+    return heldKeys.has(chatEventDedupKey(entry)) || isSendOfHeldToolCall(entry, heldToolCalls);
   };
   let rereadPagesLeft = heldBound ? (args.maxRereadPages ?? 128) : 0;
   let lowestReadPast: AgentChatEventEnvelope | null = null;
@@ -467,6 +544,7 @@ export async function readOlderHistoryBatch(args: {
           if (collected.length) return null;
           heldBound = latestBound;
           heldKeys = null;
+          heldToolCalls = null;
           const joins = lowestReadPast
             ? isHeld(lowestReadPast)
             : pageEvents.length > 0 && pageEvents.every(isHeld);
@@ -564,7 +642,11 @@ export function resolveMergedSnapshotHistoryCursor(args: {
   const { held: existingEvents, incoming: snapshotEvents } = reconcileAgentChatSavedCopies(args.existingEvents, args.snapshotEvents);
   const snapshotKeys = new Set(snapshotEvents.map(chatEventDedupKey));
   const snapshotOverlaps = existingEvents.some((event) => snapshotKeys.has(chatEventDedupKey(event)));
-  const oldestExistingKey = chatEventDedupKey(existingEvents[0]!);
+  // The row the held cursor sits above: past the unanswered approvals a trim
+  // keeps ahead of the window, which survive every trim and so prove nothing.
+  const oldestExisting = olderPageBound(existingEvents);
+  if (!oldestExisting) return fromSnapshot();
+  const oldestExistingKey = chatEventDedupKey(oldestExisting);
   const keptOldestExisting = args.mergedEvents.some((event) => chatEventDedupKey(event) === oldestExistingKey);
   if (!snapshotOverlaps || !keptOldestExisting) return fromSnapshot();
   // From here the oldest held row is still held, so the held cursor fits.
@@ -574,7 +656,8 @@ export function resolveMergedSnapshotHistoryCursor(args: {
   // The two cursors are of different histories (an ADE Cloud computer woke or
   // slept with the chat open): keep the one whose history starts at the
   // oldest event on screen. The smaller number is not the older position.
-  return chatEventDedupKey(args.mergedEvents[0]!) === oldestExistingKey ? args.currentCursor : fromSnapshot();
+  const mergedBound = olderPageBound(args.mergedEvents);
+  return mergedBound && chatEventDedupKey(mergedBound) === oldestExistingKey ? args.currentCursor : fromSnapshot();
 }
 
 type ChatDisplayFilter = {

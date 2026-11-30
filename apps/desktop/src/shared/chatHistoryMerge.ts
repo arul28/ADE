@@ -204,7 +204,8 @@ function compareAgentChatEventTime(
   return left.timestamp.localeCompare(right.timestamp);
 }
 
-function logicalToolItemKey(entry: AgentChatEventEnvelope): string | null {
+/** A tool call's or result's item across its sends (turn + item id), or null. */
+export function logicalToolItemKey(entry: AgentChatEventEnvelope): string | null {
   const event = entry.event;
   if (event.type !== "tool_call" && event.type !== "tool_result") return null;
   const itemId = event.logicalItemId?.trim() || event.itemId?.trim();
@@ -234,6 +235,15 @@ function upsertRepeatedToolCalls(
   const result = upsertRepeatedToolCallsUnmarked(events, previous, shouldRetainPreviousResult);
   toolCallDedupedLists.add(result);
   return result;
+}
+
+/**
+ * One row per tool call in `events`, as the live merge keeps it: a call sent
+ * again folds into its first send's row (that row's position and time, the
+ * newest send's payload). The same list comes back when no call repeats.
+ */
+export function foldRepeatedAgentChatToolCalls(events: AgentChatEventEnvelope[]): AgentChatEventEnvelope[] {
+  return upsertRepeatedToolCalls(events);
 }
 
 function upsertRepeatedToolCallsUnmarked(

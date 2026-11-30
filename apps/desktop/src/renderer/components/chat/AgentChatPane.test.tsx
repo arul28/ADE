@@ -6403,10 +6403,15 @@ describe("prependOlderChatHistoryPage", () => {
     expect(prependOlderChatHistoryPage(rereadFromDeep, held)).toBe(held);
 
     // A page across the head keeps only what is older. An unresolved approval
-    // the trim kept ahead of the window does not count as the head.
+    // the trim kept ahead of the window does not count as the head, and stays
+    // above page rows newer than it until a page reaches its own place.
     const acrossHead = Array.from({ length: 10 }, (_, index) => rowAt(96 + index));
     expect(sequences(prependOlderChatHistoryPage(acrossHead, [pending, ...held]))).toEqual(
-      [96, 97, 98, 99, 100, 10, ...sequences(held)],
+      [10, 96, 97, 98, 99, 100, ...sequences(held)],
+    );
+    const reachesIt = Array.from({ length: 8 }, (_, index) => (index === 3 ? { ...pending } : rowAt(7 + index)));
+    expect(sequences(prependOlderChatHistoryPage(reachesIt, [pending, ...held]))).toEqual(
+      [7, 8, 9, 10, 11, 12, 13, 14, ...sequences(held)],
     );
   });
 });
@@ -6755,6 +6760,30 @@ describe("resolveMergedSnapshotHistoryCursor", () => {
       detached: false,
       trimmedHead: true,
     })).toBeNull();
+    // The same two trims with an unanswered approval pinned ahead of the
+    // window (the trim keeps it): the oldest held row is the one after it.
+    const approval = {
+      ...event(0, "approval"),
+      event: { type: "approval_request", itemId: "ap-1" },
+    } as unknown as AgentChatEventEnvelope;
+    expect(resolveMergedSnapshotHistoryCursor({
+      snapshotCursor: 8_192,
+      currentCursor: 0,
+      snapshotEvents: existing.slice(1),
+      existingEvents: [approval, ...existing],
+      mergedEvents: [approval, ...existing.slice(1)],
+      detached: false,
+      trimmedHead: true,
+    })).toBe(8_192);
+    expect(resolveMergedSnapshotHistoryCursor({
+      snapshotCursor: 8_192,
+      currentCursor: 0,
+      snapshotEvents: existing,
+      existingEvents: [approval, ...existing],
+      mergedEvents: [approval, ...existing.slice(2)],
+      detached: false,
+      trimmedHead: true,
+    })).toBeNull();
   });
 
   it("pages on from exactly before the new head once a live trim dropped the paged-back head", async () => {
@@ -6825,12 +6854,15 @@ describe("resolveMergedSnapshotHistoryCursor", () => {
     ["a page across the oldest row held", 311, 250],
   ])("a file whose numbering restarted reads back from a recovered position with no row twice or out of order: %s", async (_name, cursorRow, pageRows) => {
     // Rows 1-300 numbered 1001-1300, then rows 301-420 numbered 1-120 (a
-    // legacy transcript whose provider run restarted); 100 bytes a line.
+    // legacy transcript whose provider run restarted); 100 bytes a line. Row
+    // 312 sends row 310's tool call again (Claude sends each call twice).
     const rowAt = (row: number) => ({
       sessionId: "session-1",
       sequence: row <= 300 ? 1_000 + row : row - 300,
       timestamp: new Date(Date.UTC(2026, 6, 28, 12, 0, 0, row)).toISOString(),
-      event: { type: "text", text: `row-${row}` },
+      event: row === 310 || row === 312
+        ? { type: "tool_call", turnId: "turn-2", itemId: "call-1", tool: "Bash", args: row === 310 ? {} : { command: "ls" } }
+        : { type: "text", text: `row-${row}` },
     } as AgentChatEventEnvelope);
     const transcript = Array.from({ length: 420 }, (_, index) => rowAt(index + 1));
     const offsetOf = (entry: AgentChatEventEnvelope) => transcript.indexOf(entry) * 100;
@@ -6839,10 +6871,16 @@ describe("resolveMergedSnapshotHistoryCursor", () => {
       const startOffset = events.length ? offsetOf(events[0]!) : 0;
       return { sessionId: "session-1", events, startOffset, hasMore: startOffset > 0, sessionFound: true };
     };
-    const rows = (events: AgentChatEventEnvelope[]) => events.map((entry) => (entry.event as { text: string }).text);
+    const rows = (events: AgentChatEventEnvelope[]) => events.map(({ event }) => (
+      event.type === "tool_call" ? `call ${JSON.stringify(event.args)}` : (event as { text: string }).text
+    ));
+    // The chat as the live merge holds it: one row for the call, at its first
+    // send's place and time, with the resend's payload.
+    const folded = { ...transcript[309]!, event: transcript[311]!.event };
+    const expected = transcript.flatMap((entry, index) => (index === 311 ? [] : index === 309 ? [folded] : [entry]));
 
     // The window holds rows 101-420; the position was recovered inside it.
-    let resident = transcript.slice(100);
+    let resident = expected.slice(100);
     let next = offsetOf(transcript[cursorRow - 1]!);
     let afterFirstRead: AgentChatEventEnvelope[] | null = null;
     while (next > 0) {
@@ -6858,10 +6896,11 @@ describe("resolveMergedSnapshotHistoryCursor", () => {
       next = batch!.nextCursor;
     }
     // The first read already reaches rows above row 101, with no gap.
-    const firstReadHead = transcript.indexOf(afterFirstRead![0]!);
+    const firstReadHead = expected.indexOf(afterFirstRead![0]!);
+    expect(firstReadHead).toBeGreaterThanOrEqual(0);
     expect(firstReadHead).toBeLessThan(100);
-    expect(rows(afterFirstRead!)).toEqual(rows(transcript.slice(firstReadHead)));
-    expect(rows(resident)).toEqual(rows(transcript));
+    expect(rows(afterFirstRead!)).toEqual(rows(expected.slice(firstReadHead)));
+    expect(rows(resident)).toEqual(rows(expected));
   });
 });
 
