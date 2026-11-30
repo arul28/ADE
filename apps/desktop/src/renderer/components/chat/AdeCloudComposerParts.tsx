@@ -32,7 +32,7 @@ import type { LaneMoveSource } from "../laneMove/laneMoveModel";
 import { BRAND } from "../../../shared/brand";
 import { capitalizeCloudPhrase } from "../../../shared/adeCloud";
 import { CLOUD_MAC_UNSUPPORTED } from "../../../../../account-directory/src/cloud/contract";
-import { CLOUD_MAC_NAME, cloudMachineAllows, cloudMacRateText, cloudMacShapeText, cloudMacTimeAt, type CloudComputerOs, type CloudMacOffer } from "../../../shared/cloudMac";
+import { CLOUD_MAC_NAME, cloudMachineAllows, cloudMacRateText, cloudMacShapeText, cloudMacStopText, cloudMacTimeAt, type CloudComputerOs, type CloudMacOffer } from "../../../shared/cloudMac";
 
 
 /**
@@ -80,6 +80,7 @@ export function CloudSizeButton({
   onChooseOs?: (os: CloudComputerOs) => void;
 }) {
   const [open, setOpen] = useState(false);
+  const [macStopOpen, setMacStopOpen] = useState(false);
   // The ads that price this start's time left: none for a start that pays the full price.
   const startView = fullPrice ? null : priced?.view ?? null;
   const priceOf = (tier: CloudTier) => (priced ? cloudRateText(cloudTierRatePair(tier), priced.view, words) : null);
@@ -175,10 +176,29 @@ export function CloudSizeButton({
                   </span>
                 ) : null}
               </div>
-              {mac.summary ? <p className="m-0 mt-1.5 text-[10.5px] leading-snug text-muted-fg/70">{mac.summary}</p> : null}
-              <p className="m-0 mt-1 text-[10.5px] leading-snug text-muted-fg/70">
-                <span className="font-medium text-fg/80">{capitalizeCloudPhrase(cloudMacRateText(mac, words, priced?.view ?? null))}</span>, by the whole minute. {mac.keeps}
+              <p className="m-0 mt-1.5 text-[10.5px] leading-snug text-muted-fg/70">macOS with Xcode, for Apple builds and the Simulator.</p>
+              <p className="m-0 mt-1 text-[10.5px] font-medium leading-snug tabular-nums text-fg/80">
+                {capitalizeCloudPhrase(cloudMacRateText(mac, words, priced?.view ?? null))}
               </p>
+              {/* What a stop keeps, closed until asked for; an item, so arrow keys reach it, that keeps the menu open. */}
+              <DropdownMenu.Item
+                aria-expanded={macStopOpen}
+                aria-controls={`${idBase}-mac-stop`}
+                data-ade-cloud-mac-stop-toggle
+                onSelect={(event) => {
+                  event.preventDefault();
+                  setMacStopOpen((value) => !value);
+                }}
+                className="mt-1 -mx-1 inline-flex cursor-pointer items-center gap-1 rounded-[4px] px-1 text-[10.5px] leading-snug text-muted-fg/70 outline-none transition-colors hover:text-fg/85 data-[highlighted]:text-fg/85"
+              >
+                What stays when it stops
+                <CaretDown size={8} weight="bold" className={cn("shrink-0 transition-transform duration-150", macStopOpen && "rotate-180")} aria-hidden />
+              </DropdownMenu.Item>
+              {macStopOpen ? (
+                <p id={`${idBase}-mac-stop`} className="m-0 mt-1 text-[10.5px] leading-snug text-muted-fg/70">
+                  {cloudMacStopText(mac)}
+                </p>
+              ) : null}
             </div>
           ) : null}
           {mac ? null : (
@@ -241,12 +261,8 @@ export function CloudSizeButton({
             })}
           </DropdownMenu.RadioGroup>
           )}
-          <DropdownMenu.Separator className="my-1 h-px bg-fg/[0.06]" />
-          {mac ? (
-            <div className="px-2 py-1.5 text-[10.5px] leading-snug text-muted-fg/60">
-              New lanes you start begin on a Mac. Agents and automations start on Linux unless they ask for a Mac.
-            </div>
-          ) : tierId !== defaultTier ? (
+          {mac ? null : <DropdownMenu.Separator className="my-1 h-px bg-fg/[0.06]" />}
+          {mac ? null : tierId !== defaultTier ? (
             <DropdownMenu.Item className={cn(MENU_ITEM_CLASS, "text-[11px] text-fg/75")} onSelect={() => onSetDefault(tierId)}>
               <span className="inline-flex h-[16px] w-[16px] shrink-0 items-center justify-center"><GearSix size={12} className="text-muted-fg/75" aria-hidden /></span>
               <span className="min-w-0 flex-1 truncate">Start every new lane on {label}</span>
@@ -273,7 +289,6 @@ export const TRAY_ACTION_LABEL: Record<AdeCloudTrayAction, string> = {
   settings: "Open settings",
   github: "Connect GitHub",
   "computer-limit": "See your options",
-  "mac-stop-read": "Got it",
   "ads-on": "Turn on ads",
 };
 
