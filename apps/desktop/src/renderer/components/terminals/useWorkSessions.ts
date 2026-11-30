@@ -103,6 +103,14 @@ type WorkStatusNavigation = "all" | "running" | "awaiting-input" | "ended" | "se
 const DEFAULT_PROJECT_WORK_STATE: WorkProjectViewState = createDefaultWorkProjectViewState();
 
 const OPTIMISTIC_PTY_SESSION_TTL_MS = 2 * 60 * 1000;
+/**
+ * How long one list read may hold the refresh. Reads run one at a time and
+ * every later refresh queues behind the one in flight, so a read the machine
+ * never answers froze the whole list: rows kept their first titles ("Cursor
+ * chat", "AI Chat") and "No output" while their chats ran on. Past this the
+ * read counts as failed (rows stay), and the next read skips the cache.
+ */
+const SESSION_LIST_READ_TIMEOUT_MS = 20_000;
 /** How long a pin shown before its write lands outranks a read that disagrees. */
 const PENDING_PIN_TTL_MS = 15_000;
 /** Upper bound on the single snooze-expiry timer (setTimeout overflows past ~24.8 days). */
@@ -964,6 +972,8 @@ export function useWorkSessions({ active = true }: UseWorkSessionsOptions = {}) 
     [machineRouter],
   );
   const hasRunningSessionsRef = useRef(false);
+  /** The last list read timed out (`SESSION_LIST_READ_TIMEOUT_MS`): the next one skips the cache. */
+  const listReadTimedOutRef = useRef(false);
   const backgroundRefreshTimerRef = useRef<number | null>(null);
   const pendingHiddenSessionRefreshRef = useRef(false);
   const appliedQuerySessionIdRef = useRef<string | null>(null);
@@ -1984,15 +1994,23 @@ export function useWorkSessions({ active = true }: UseWorkSessionsOptions = {}) 
       const readStartedAtMs = Date.now();
       // `sessions.list` leaves archived rows to the caller. Work shows live work
       // only: a lane's archive archives its shells and CLIs too.
-      const rows = (
-        await listSessionsCached(
-          { limit: 500 },
-          options.force || awaitingHostRow
-            ? { force: true }
-            : undefined,
-          hostPin,
-        )
-      ).filter((session) => !session.archivedAt);
+      // A read that timed out may still be the cache's in-flight one: the next
+      // read goes to the machine instead of waiting on it again.
+      const forceRead = options.force || awaitingHostRow || listReadTimedOutRef.current;
+      listReadTimedOutRef.current = false;
+      let readTimer: ReturnType<typeof setTimeout> | null = null;
+      const listed = await Promise.race([
+        listSessionsCached({ limit: 500 }, forceRead ? { force: true } : undefined, hostPin),
+        new Promise<never>((_, reject) => {
+          readTimer = setTimeout(() => {
+            listReadTimedOutRef.current = true;
+            reject(new Error("The session list read timed out."));
+          }, SESSION_LIST_READ_TIMEOUT_MS);
+        }),
+      ]).finally(() => {
+        if (readTimer) clearTimeout(readTimer);
+      });
+      const rows = listed.filter((session) => !session.archivedAt);
       if (
         projectRootRef.current !== requestedProjectRoot
         || projectStateKeyRef.current !== requestedStateKey

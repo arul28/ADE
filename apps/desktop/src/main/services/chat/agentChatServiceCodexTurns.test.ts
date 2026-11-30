@@ -200,8 +200,8 @@ describe("createAgentChatService", () => {
         onEvent: (event: AgentChatEventEnvelope) => {
           events.push({
             type: event.event.type,
-            tool: "tool" in event.event ? event.event.tool : undefined,
-            itemId: "itemId" in event.event ? event.event.itemId : undefined,
+            tool: "tool" in event.event ? event.event.tool ?? undefined : undefined,
+            itemId: "itemId" in event.event ? event.event.itemId ?? undefined : undefined,
           });
         },
       });

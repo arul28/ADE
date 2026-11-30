@@ -177,6 +177,7 @@ import {
   buildTrackedCliLaunchCommand,
   deriveTrackedCliInitialInputSessionMeta,
   isLaunchProfile,
+  isLaunchProfilePlaceholderTitle,
   isTrackedCliPermissionMode,
   LAUNCH_PROFILE_TITLE,
   LAUNCH_PROFILE_TOOL_TYPE,
@@ -8296,12 +8297,19 @@ async function runTool(args: {
     const initialInputWritten = Boolean(initialInput && isCliProvider(provider)) && !initialInputPending;
 
     const autoTitleApplied = Boolean(initialInputMeta.promptTitle) && title === initialInputMeta.promptTitle;
-    if (initialInputMeta.goal || autoTitleApplied) {
+    // A title the caller named (`--title`) is the person's: no automatic
+    // title (the CLI's own, an AI title) may replace it.
+    const explicitTitleRequested = asOptionalTrimmedString(toolArgs.title);
+    const explicitTitle = Boolean(explicitTitleRequested)
+      && !isLaunchProfilePlaceholderTitle(explicitTitleRequested, provider)
+      && title === explicitTitleRequested;
+    if (initialInputMeta.goal || autoTitleApplied || explicitTitle) {
       const createdSession = runtime.sessionService.get(created.sessionId) as TerminalSessionSummary | null;
       const metaPatch: Parameters<typeof runtime.sessionService.updateMeta>[0] = {
         sessionId: created.sessionId,
         ...(initialInputMeta.goal && !createdSession?.goal?.trim().length ? { goal: initialInputMeta.goal } : {}),
         ...(autoTitleApplied ? { title: initialInputMeta.promptTitle!, manuallyNamed: false } : {}),
+        ...(explicitTitle ? { manuallyNamed: true } : {}),
       };
       if (metaPatch.goal !== undefined || metaPatch.title !== undefined || metaPatch.manuallyNamed !== undefined) {
         runtime.sessionService.updateMeta(metaPatch);

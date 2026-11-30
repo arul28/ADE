@@ -1487,6 +1487,8 @@ const liveAcpReportsByProvider = new Map<LiveModelProviderGroup, Map<string, Mod
  * changes (a new report, or a manifest patch to the curated row).
  */
 let curatedAcpLiveRows = new Map<string, ModelDescriptor>();
+/** Devin's listed release per curated family row (see `rebuildCuratedAcpLiveRows`). */
+let devinReleaseRowByCuratedId = new Map<string, ModelDescriptor>();
 
 function rebuildCuratedAcpLiveRows(): void {
   const next = new Map<string, ModelDescriptor>();
@@ -1505,8 +1507,38 @@ function rebuildCuratedAcpLiveRows(): void {
       next.set(curatedId, merged);
     }
   }
+  // Devin's curated rows are its family words (`swe`, `gpt`), which Devin runs
+  // as the family's current release. Once Devin has listed that release
+  // (`devin models list`: `swe-2-flash-medium`, "SWE-2 Flash Medium", with the
+  // family's words as aliases), the row carries Devin's own name for it, so the
+  // picker and a chat's chip read what Devin runs. The id and the `--model`
+  // word stay the family's, so a saved chat keeps working.
+  devinReleaseRowByCuratedId = devinFamilyReleaseRows();
+  for (const [curatedId, release] of devinReleaseRowByCuratedId) {
+    const curated = next.get(curatedId) ?? curatedById.get(curatedId);
+    if (!curated || curated.displayName === release.displayName) continue;
+    next.set(curatedId, { ...curated, displayName: release.displayName });
+  }
   curatedAcpLiveRows = next;
   rebuildServedIndexes();
+}
+
+function devinFamilyReleaseRows(): Map<string, ModelDescriptor> {
+  const out = new Map<string, ModelDescriptor>();
+  const live = dynamicAcpByProvider.get("devin");
+  if (!live?.size) return out;
+  const families = MODEL_REGISTRY.filter((row) => row.providerRoute === "devin-acp");
+  for (const release of live.values()) {
+    const name = release.displayName?.trim();
+    if (!name) continue;
+    const words = new Set((release.aliases ?? []).map((alias) => alias.trim().toLowerCase()).filter(Boolean));
+    if (!words.size) continue;
+    for (const family of families) {
+      if (out.has(family.id)) continue;
+      if (words.has(family.providerModelId.trim().toLowerCase())) out.set(family.id, release);
+    }
+  }
+  return out;
 }
 
 /** The row the registry serves for a curated descriptor: live efforts applied when an ACP session reported them. */
@@ -3727,7 +3759,13 @@ function listProviderModelsInternal(provider: ModelProviderGroup): ModelDescript
     const shownCurated = hasLiveAcpModelCatalog(provider)
       ? curated.filter((descriptor) => reported?.has(descriptor.id))
       : curated;
-    return [...shownCurated, ...getDynamicAcpModelDescriptors(provider)];
+    // A Devin family row shown under its release's name stands for that
+    // release, so the release is not listed twice.
+    const standsFor = provider === "devin"
+      ? new Set(shownCurated.map((row) => devinReleaseRowByCuratedId.get(row.id)?.id).filter(Boolean))
+      : null;
+    const live = getDynamicAcpModelDescriptors(provider);
+    return [...shownCurated, ...(standsFor?.size ? live.filter((row) => !standsFor.has(row.id)) : live)];
   }
   return curated;
 }

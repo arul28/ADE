@@ -401,6 +401,18 @@ vi.mock("./cliSignInGate", async (importOriginal) => ({
   readCliLaunchSignIn: vi.fn(async () => "unknown"),
 }));
 
+// This machine's provider settings file: Claude's retention and worktree
+// settings add nothing to the launch line, so launch tests see only the
+// flags they are about.
+vi.mock("../ai/providerMachineSettings", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("../ai/providerMachineSettings")>()),
+  readProviderMachineSettings: vi.fn(() => ({
+    claudeKeepChatHistory: false,
+    claudeAllowOwnWorktrees: true,
+    piCacheWarmBetweenMessages: null,
+  })),
+}));
+
 import { ensureNodePtySpawnHelperExecutable } from "./nodePtySpawnHelper";
 import { readCliLaunchSignIn } from "./cliSignInGate";
 import {
@@ -1187,7 +1199,7 @@ describe("ptyService", () => {
       const written = (mockPty.write as ReturnType<typeof vi.fn>).mock.calls.map((call) => String(call[0])).join("");
       expect(written, "one paste, then Enter").toContain("\x1b[200~first line\nsecond line\x1b[201~");
 
-      // A Devin terminal has no resume metadata, so ADE cannot name its provider; it takes text all the same.
+      // A Devin terminal names its provider; its prompt cannot be read, so it takes text at once.
       await service.create({
         sessionId: "session-devin",
         allowNewSessionId: true,
@@ -1200,7 +1212,7 @@ describe("ptyService", () => {
         args: [],
         startupCommand: "devin",
       });
-      expect(sessionService.get("session-devin")?.resumeMetadata?.provider ?? null, "setup: no provider").toBeNull();
+      expect(sessionService.get("session-devin")?.resumeMetadata?.provider ?? null, "setup: the provider").toBe("devin");
       expect(service.canTakeTypedMessage("session-devin"), "Devin's prompt cannot be read").toBe(true);
       (mockPty.write as ReturnType<typeof vi.fn>).mockClear();
       await service.sendToSession({ sessionId: "session-devin", text: "fix the test" });

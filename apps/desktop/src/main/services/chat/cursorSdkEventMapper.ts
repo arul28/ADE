@@ -299,6 +299,13 @@ export type CursorSdkEventMapperState = {
   textCompactionTurnId: string | null;
   lastContextTokens?: number;
   contextWindow?: number;
+  /**
+   * Shell calls still running, by call id, so the finish lands on the row
+   * the start opened: a command row (even when Cursor sends the finish
+   * without `args`, as for a refused command), or a tool row (`command: ""`)
+   * for a start that named no command. Removed when the call finishes.
+   */
+  openCommands?: Map<string, { command: string; cwd: string }>;
 };
 
 export function createCursorSdkEventMapperState(): CursorSdkEventMapperState {
@@ -615,15 +622,34 @@ export function mapCursorSdkMessageToChatEvents(
           }, runtime),
         ];
       }
-      const command = lowerTool === "shell" || lowerTool === "bash" || lowerTool === "terminal"
-        ? extractCommand(args)
+      const shellTool = lowerTool === "shell" || lowerTool === "bash" || lowerTool === "terminal";
+      // One row per call: a finish without `args` (a refused command names
+      // its command only inside `result.error`) closes the row its start
+      // opened instead of adding a second, failed tool row beside it.
+      // A start that named no command yet opened a tool row; its finish closes
+      // that row rather than opening a command row.
+      const openedAsTool = shellTool && meta.state.openCommands?.get(callId)?.command === "";
+      const opened = shellTool && !openedAsTool ? meta.state.openCommands?.get(callId) : undefined;
+      const command = shellTool && !openedAsTool
+        ? extractCommand(args) ?? opened?.command ?? extractCommand(asRecord(asRecord(result)?.error))
         : null;
+      if (shellTool && status !== "running") {
+        if (openedAsTool) meta.state.openCommands?.delete(callId);
+      } else if (shellTool && !command) {
+        (meta.state.openCommands ??= new Map()).set(callId, { command: "", cwd: meta.cwd });
+      }
       if (command) {
         const outcome = status === "running" ? null : cursorShellOutcome(status, result);
+        const cwd = asRecord(args) ? extractCwd(args, opened?.cwd ?? meta.cwd) : opened?.cwd ?? meta.cwd;
+        if (!outcome) {
+          (meta.state.openCommands ??= new Map()).set(callId, { command, cwd });
+        } else {
+          meta.state.openCommands?.delete(callId);
+        }
         out.push(tagRuntime({
           type: "command" as const,
           command,
-          cwd: extractCwd(args, meta.cwd),
+          cwd,
           output: outcome?.output ?? "",
           itemId: callId,
           turnId,

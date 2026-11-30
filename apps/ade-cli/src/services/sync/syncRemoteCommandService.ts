@@ -317,6 +317,7 @@ import {
   buildTrackedCliLaunchCommand,
   deriveTrackedCliInitialInputSessionMeta,
   isLaunchProfile,
+  isLaunchProfilePlaceholderTitle,
   isTrackedCliPermissionMode,
   LAUNCH_PROFILE_TITLE,
   LAUNCH_PROFILE_TOOL_TYPE,
@@ -5068,14 +5069,19 @@ function registerWorkRemoteCommands({ args, register }: RemoteCommandRegistratio
       ...(resumeMetadata ? { resumeMetadata } : {}),
     });
 
-    if (initialInputMeta.goal) {
+    // A title the caller named is the person's: no automatic title replaces it.
+    const explicitTitle = Boolean(parsed.title?.trim())
+      && !isLaunchProfilePlaceholderTitle(parsed.title, provider)
+      && title === parsed.title?.trim();
+    if (initialInputMeta.goal || explicitTitle) {
       const session = args.sessionService.get(result.sessionId);
       args.sessionService.updateMeta({
         sessionId: result.sessionId,
-        ...(session?.goal?.trim().length ? {} : { goal: initialInputMeta.goal }),
+        ...(session?.goal?.trim().length || !initialInputMeta.goal ? {} : { goal: initialInputMeta.goal }),
         ...(initialInputMeta.promptTitle && title === initialInputMeta.promptTitle
           ? { title: initialInputMeta.promptTitle, manuallyNamed: false }
           : {}),
+        ...(explicitTitle ? { manuallyNamed: true } : {}),
       });
     }
 

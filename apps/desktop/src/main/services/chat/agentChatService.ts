@@ -1786,6 +1786,7 @@ import {
   buildSessionIntelligenceModelCandidates,
   extractLatestAssistantParagraphs,
   formatConversationTranscript,
+  isNamingMetaReply,
   LANE_NAME_FROM_PROMPT_SYSTEM_PROMPT,
   LEGACY_LANE_NAME_SYSTEM_PROMPT,
   MAX_NAMING_WORDS,
@@ -9167,7 +9168,7 @@ function handoffProviderLabel(provider: AgentChatProvider): string {
 // (and from standing ADE's own auto-naming down behind a name that says nothing).
 const DEFAULT_SESSION_TITLES = new Set(["Codex Chat", "Claude Chat", "AI Chat", "Cursor Chat", "Droid Chat", "Pi Chat", "Cursor cloud agent"]);
 const DEFAULT_SESSION_TITLES_NORMALIZED = new Set(
-  [...DEFAULT_SESSION_TITLES, "OpenCode Chat", "Open Code Chat"]
+  [...DEFAULT_SESSION_TITLES, "OpenCode Chat", "Open Code Chat", "Muse Chat"]
     .map((title) => title.toLowerCase()),
 );
 const CURSOR_RUNTIME_AUTH_ERROR =
@@ -19931,6 +19932,10 @@ export function createAgentChatService(args: {
     const normalized = title.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
     if (!normalized.length || DEFAULT_SESSION_TITLES_NORMALIZED.has(normalized)) return null;
     if (normalized === defaultChatSessionTitle(managed.session.provider).toLowerCase()) return null;
+    // An agent that titles its session from the whole prompt it got (Devin,
+    // the other ACP agents) can name DAEX's launch guidance instead of the
+    // person's request ("DAEX Environment Initialization"). That is no title.
+    if (isNamingMetaReply(title, managed.autoTitleSeed ?? null)) return null;
     return title;
   };
 
@@ -20256,12 +20261,13 @@ export function createAgentChatService(args: {
       && !managed.autoTitleShortSeed
     ) return;
 
-    const laneName = sessionService.get(managed.session.id)?.laneName ?? "Current lane";
     const currentTitle = sessionService.get(managed.session.id)?.title ?? null;
-    // What any title call needs. The helper also gets the request and the
-    // outcome; a thread sample already holds both.
+    // What any title call needs. The helper also gets the request and, after
+    // a run, its outcome; a thread sample already holds both. The title names
+    // the person's request: the lane's name and the chat's model are not the
+    // work (a one-line prompt in a lane named "provider-followups-test" came
+    // out "Provider Followups Test Session Title").
     const sharedTitleContext = [
-      `Lane: ${laneName}`,
       ...(managed.autoTitleInheritedContext ?? []),
       hasCustomChatSessionTitle(currentTitle, managed.session.provider)
         ? `Current title: ${String(currentTitle).trim()}`
@@ -20269,13 +20275,14 @@ export function createAgentChatService(args: {
     ].filter((line): line is string => Boolean(line && line.trim().length));
     const titleContext = [
       ...sharedTitleContext,
-      `Model: ${getModelById(managed.session.modelId ?? "")?.displayName ?? managed.session.model}`,
       `Primary request: ${seed}`,
-      args.summary?.trim().length
-        ? `Latest outcome: ${args.summary.trim()}`
-        : managed.preview?.trim().length
-          ? `Latest output: ${managed.preview.trim()}`
-          : null,
+      stage === "initial"
+        ? null
+        : args.summary?.trim().length
+          ? `Latest outcome: ${args.summary.trim()}`
+          : managed.preview?.trim().length
+            ? `Latest output: ${managed.preview.trim()}`
+            : null,
     ].filter((line): line is string => Boolean(line && line.trim().length));
 
     managed.autoTitleInFlight = true;
@@ -20301,6 +20308,9 @@ export function createAgentChatService(args: {
             // (session meta, runtime push), so a manual rename that landed while
             // this request was in flight must stop it here, not after.
             if (sessionIsManuallyNamed(managed) || managed.runtimeTitleAdopted) return null;
+            // An answer about the request ("The user asked for only a title…")
+            // is no title: the next model gets its turn.
+            if (isNamingMetaReply(result.text, seed)) return null;
             return setManagedSessionTitle(managed, result.text);
           },
           onFailure: ({ descriptor, provider, providerLevelFailure, attemptCount: currentAttempt, error }) => {
@@ -20341,6 +20351,7 @@ export function createAgentChatService(args: {
           helperError: lastFailure?.error ?? null,
         });
         const sampledTitle = sample.kind === "answered" && sample.text?.trim()
+          && !isNamingMetaReply(sample.text, seed)
           && !sessionIsManuallyNamed(managed) && !managed.runtimeTitleAdopted && !managed.deleted
           ? setManagedSessionTitle(managed, sample.text)
           : null;

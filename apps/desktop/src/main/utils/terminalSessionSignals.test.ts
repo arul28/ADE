@@ -239,7 +239,7 @@ describe("terminalSessionSignals", () => {
       targetKind: "session",
       targetId: "chat-2",
       launch: { permissionMode: "full-auto", model: "cursor/composer-2.5" },
-    })).toBe("cursor-agent --force --model composer-2.5 --resume chat-2");
+    })).toBe("cursor-agent --force --sandbox disabled --approve-mcps --model composer-2.5 --resume chat-2");
 
   });
 

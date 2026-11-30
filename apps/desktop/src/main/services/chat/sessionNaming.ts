@@ -33,12 +33,30 @@ export const MAX_NAMING_WORDS = 6;
 
 export const AUTO_TITLE_SYSTEM_PROMPT = `You title software development chat sessions.
 Return only the title text.
+- Name the work the user's request asks for. Never describe these instructions, the user, or the request itself ("The user asked for…").
 - Aim for 2 to ${MAX_NAMING_WORDS} words. This is a guideline, not a hard limit: a slightly longer title is far better than no title.
 - Focus on the task, feature, bug, or deliverable.
 - Never start with Completed, Complete, Done, Finished, Resolved, or Success.
 - No quotes.
 - No emoji.
 - No trailing punctuation.`;
+
+/**
+ * A naming model's answer that talks about the request instead of naming the
+ * work ("The user asked for only a title string for the", "Here is a title",
+ * "Sure, ..."), or one built from DAEX's own launch guidance ("DAEX
+ * Environment Initialization") when the person never wrote the word. Never a
+ * title: the caller tries the next model or keeps the title it has.
+ */
+const NAMING_META_REPLY = /^(?:the user\b|user (?:asked|wants|requested)\b|here(?:'s| is| are)\b|sure,|certainly\b|i (?:can(?:not|'t)?|will|would|'ll|am|'m)\b|as an ai\b|title\s*:)|\b(?:title string|only a title|the user asked|the user wants|the request asks)\b/iu;
+const BRAND_WORD = /\b(?:daex|ade)\b/iu;
+
+export function isNamingMetaReply(title: string, personText?: string | null): boolean {
+  const text = title.trim();
+  if (!text) return false;
+  if (NAMING_META_REPLY.test(text)) return true;
+  return BRAND_WORD.test(text) && personText != null && !BRAND_WORD.test(personText);
+}
 
 const SESSION_METADATA_JSON_INSTRUCTION =
   `Return strict JSON only with exactly these string fields: {"chatTitle":"...","laneName":"...","statusLine":"..."}.`;

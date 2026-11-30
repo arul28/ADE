@@ -69,6 +69,7 @@ import type { TerminalShellPreferenceStore } from "./terminalShells";
 import type { TerminalShellSettings } from "../../../shared/types/terminalShells";
 import { detectDevServersInChunk, devServerRegistry } from "../devServers/devServerRegistry";
 import { noteSessionInputOrigin } from "../chat/sessionInputOrigins";
+import { isNamingMetaReply } from "../chat/sessionNaming";
 import type { ResourceAttributionRoot, ResourceAttributionRootKind } from "./resourceUsageSampling";
 import { isPtyOutputHeld, onPtyOutputHoldChange } from "./ptyOutputFlowControl";
 import { noteLiveTurn, plannedStopRecordedFor, registerPlannedStopCliSource } from "../runtime/liveTurnProjects";
@@ -816,6 +817,8 @@ function sanitizeGeneratedCliTitle(raw: string): string {
     "completed", "done", "finished", "success",
   ]);
   if (/^(new session|new chat|untitled chat|untitled)\b/u.test(collapsed)) return "";
+  // A model's note about the request ("The user asked for only a title…") is no title.
+  if (isNamingMetaReply(title)) return "";
   return rejected.has(collapsed) ? "" : title;
 }
 
@@ -922,6 +925,12 @@ type PtyEntry = {
    * wait ends. Shown on the row as `signInNeeded`; never persisted.
    */
   signInHold?: PtySignInHold | null;
+  /**
+   * The CLI has not started: its launch line waits on DAEX's copy of it or on
+   * its sign-in. The shell under it is quiet, which is not a finished turn, so
+   * the row never reads "Done" meanwhile (`enrichSessions`).
+   */
+  cliLaunchPending?: boolean;
   /** The caller's create args, to start the CLI again after a sign-in. Tracked agent CLIs only. */
   signInRelaunchArgs?: PtyCreateArgs | null;
   /** `fresh` for a new launch (its relaunch keeps nothing of this run), `resume` for a resume. */
@@ -4190,16 +4199,16 @@ export function createPtyService({
       logger.info("pty.cli_user_title_skipped_user_renamed", { sessionId: entry.sessionId });
       return;
     }
-    const laneName = session.laneName?.trim() || "Current lane";
     const outputSlice = stripAnsi(readRecentOutputTail(entry)).replace(/\r/g, "\n").trim().slice(-4000);
     const titleModelIds = resolveCliTitleModelIds(session);
     if (!titleModelIds.length) return;
+    // The person's request names the session; the lane's name is not the work.
     const prompt = [
       "Write a concise title for this CLI coding session.",
       "Return only plain text, max 80 characters, no punctuation at the end.",
       "Base it on what the session is actually doing, not the literal opening words.",
+      "Name the work the request asks for, never these instructions or the request itself.",
       "",
-      `Lane: ${laneName}`,
       `Session type: ${session.toolType ?? "terminal"}`,
       "Primary request (first submitted user input):",
       seed,
@@ -9990,6 +9999,7 @@ export function createPtyService({
       // failed or refused download ends the terminal with the reason; nothing
       // else runs. Resolves true once the launch line is written.
       const pending = pendingPinnedLaunch;
+      if (pending && selectedShell) entry.cliLaunchPending = true;
       const pinnedLaunchStarted: Promise<boolean> | null = pending && selectedShell
         ? (async () => {
             const show = (text: string) => {
@@ -10041,7 +10051,9 @@ export function createPtyService({
             if (cmdRefusesLaunchLine(line)) return false;
             scheduleStartupLine(renderForSelectedShell(line));
             return true;
-          })()
+          })().finally(() => {
+            entry.cliLaunchPending = false;
+          })
         : null;
 
       if (requestedInitialInput.length > 0) {
@@ -12051,11 +12063,18 @@ export function createPtyService({
           && computeRuntimeState(row.id, row.status) === "running";
         const isDetachedFromThisRuntime = ownedByLivePeer || runningWithoutReachablePty;
         const fallbackStatus = live ? "running" : row.status;
-        const runtimeState: TerminalRuntimeState = isDetachedFromThisRuntime
+        const computedRuntimeState: TerminalRuntimeState = isDetachedFromThisRuntime
           ? "exited"
           : idlePersistedChatRuntime
             ? "idle"
             : computeRuntimeState(row.id, fallbackStatus);
+        // A CLI that has not started yet (its copy downloading, its sign-in
+        // pending) is starting, not resting: its quiet shell is no "Done".
+        const runtimeState: TerminalRuntimeState = computedRuntimeState === "idle"
+          && !isDetachedFromThisRuntime
+          && live?.[1].cliLaunchPending === true
+          ? "running"
+          : computedRuntimeState;
         // The turn anchor and host-derived lifecycle are emitted HERE, the one
         // chokepoint desktop, lane snapshots, web and iOS all read, so every
         // surface tells the same story about a CLI session. PTY text is not

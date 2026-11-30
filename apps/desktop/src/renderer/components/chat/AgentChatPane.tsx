@@ -18819,9 +18819,28 @@ export function AgentChatPane({
     async (failedTurnId: string | null) => {
       if (!selectedSessionId) return "This chat is no longer selected.";
       if (turnActive) return "A turn is already active in this thread. Wait for it to finish before retrying.";
+      // Retry runs on the model the composer shows now. A pick after the
+      // failure (Gemini refused, Grok chosen) is still deferred to the next
+      // send, so it is written first, as a send would; a limited chat's
+      // switch already in flight lands before the retry.
+      await usageLimitSwitchChainRef.current;
+      const deferred = buildDeferredSessionUpdate(selectedSessionId, nativeControlsRef.current);
+      if (deferred.modelChanged || deferred.fastModeChanged) {
+        try {
+          await withChatPin(chatApiPin(chatRuntimePinRef.current, isBoundScopePaneRef.current), (chatPin) => agentChatApiRef.current.updateSession({
+            sessionId: selectedSessionId,
+            ...deferred.update,
+            ...(sessionProvider === "cursor" ? { cursorCloudServiceTier } : {}),
+          }, chatPin));
+        } catch (switchError) {
+          return errorMessage(switchError);
+        }
+        if (deferredComposerSessionIdRef.current === selectedSessionId) deferredComposerSessionIdRef.current = null;
+        setSessionRoutePick(null);
+      }
       return resendLastUserMessage(selectedSessionId, failedTurnId);
     },
-    [resendLastUserMessage, selectedSessionId, turnActive],
+    [buildDeferredSessionUpdate, cursorCloudServiceTier, resendLastUserMessage, selectedSessionId, sessionProvider, turnActive],
   );
   const handleListChooseProviderFailureModel = useCallback(() => {
     if (turnActive) return;
