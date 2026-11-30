@@ -1358,6 +1358,7 @@ import {
   updateResumeScheduleId,
   usageLimitParkedUntilMirror,
   buildRestartNote,
+  restartCauseForChat,
   collectRestartCancelledWork,
   RESTART_RESUME_MAX_AGE_MS,
   MAX_CONSECUTIVE_RESTART_RESUMES,
@@ -2027,7 +2028,12 @@ import {
   stoppedForGoodListWriters,
   takeCarriedCliSessionsToReopen,
 } from "../runtime/liveTurnProjects";
-import { brainRestartCause, continueAfterRestartAllowed, noteRestartContinuation } from "../runtime/brainUnplannedRestart";
+import {
+  brainRestartCause,
+  brainRestartCauseRun,
+  continueAfterRestartAllowed,
+  noteRestartContinuation,
+} from "../runtime/brainUnplannedRestart";
 import { providerFromTool } from "../../utils/terminalSessionSignals";
 import { createCliCardInputs } from "./cliCardInputs";
 import {
@@ -24571,19 +24577,27 @@ export function createAgentChatService(args: {
     // attribution until a turn finishes, so every later restart would count
     // them again) and what the sweep left running on purpose.
     const reported = new Set(managed.reportedRestartLossIds ?? []);
-    const cancelled = collectRestartCancelledWork(mergeEnvelopeStreams(
+    const chatEvents = mergeEnvelopeStreams(
       transcriptEvents,
       eventHistoryBySession.get(managed.session.id) ?? [],
-    ), { excludeIds: new Set([...reported, ...(options?.excludeIds ?? [])]) });
+    );
+    const cancelled = collectRestartCancelledWork(chatEvents, {
+      excludeIds: new Set([...reported, ...(options?.excludeIds ?? [])]),
+    });
     if (cancelled.length > 0) {
       for (const work of cancelled) if (work.id) reported.add(work.id);
       managed.reportedRestartLossIds = [...reported].slice(-REPORTED_RESTART_LOSS_IDS_LIMIT);
     }
     // Why the previous brain ended, when this start could tell (null in a
-    // process that is not the brain, or with nothing to name). Only for a chat
-    // cut off recently: one that ended or went quiet long ago may have been
-    // cut off by an older restart than the one this start knows.
-    const restartCause = recent ? brainRestartCause() : null;
+    // process that is not the brain, or with nothing to name), and only when
+    // that restart is the one that cut this chat off: the chat has an event
+    // from the run it ended. Else the brain restarted again before this
+    // recovery, and the older restart's cause is unknown.
+    const restartCause = restartCauseForChat({
+      cause: brainRestartCause(),
+      run: brainRestartCauseRun(),
+      events: chatEvents,
+    });
     const note = buildRestartNote({ interruptedTurn: unsettled !== null, cancelled, cause: restartCause });
     // Merged, not replaced: a shutdown that ended this chat's agent process
     // may already have left a note naming work it stopped.

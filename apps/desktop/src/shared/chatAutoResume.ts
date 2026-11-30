@@ -928,6 +928,36 @@ export function mergePendingRestartNote(existing: string | null | undefined, nex
   return `${current}\n\n${addition}`;
 }
 
+/** Clock slack between a chat's events and the brain's run record and last heartbeat. */
+const RESTART_CAUSE_CHAT_SLACK_MS = 60_000;
+
+/**
+ * The restart cause, when it is the restart that cut this chat off: the chat
+ * has an event from the run that restart ended (from the previous brain's
+ * start to `cause.endedAtMs`, never past this brain's start, whose own
+ * events say nothing about that run). A chat with none lost its work at an
+ * older restart (the brain restarted again before this recovery, and the run
+ * in between never touched the chat), so its cause is unknown here: null.
+ */
+export function restartCauseForChat(args: {
+  cause: RestartCause | null;
+  /** When the brain the cause describes started, and when the next one (this one) did. */
+  run: { startedAtMs: number; nextStartedAtMs: number } | null;
+  /** The chat's transcript events. */
+  events: Iterable<{ timestamp?: string | null }>;
+}): RestartCause | null {
+  const { cause, run } = args;
+  if (!cause || !run || !Number.isFinite(run.startedAtMs) || !Number.isFinite(run.nextStartedAtMs)) return null;
+  if (cause.endedAtMs == null || !Number.isFinite(cause.endedAtMs)) return null;
+  const from = run.startedAtMs - RESTART_CAUSE_CHAT_SLACK_MS;
+  const to = Math.min(cause.endedAtMs + RESTART_CAUSE_CHAT_SLACK_MS, run.nextStartedAtMs);
+  for (const event of args.events) {
+    const atMs = event.timestamp ? Date.parse(event.timestamp) : Number.NaN;
+    if (atMs >= from && atMs <= to) return cause;
+  }
+  return null;
+}
+
 /**
  * The one-time note the next turn carries after a restart. It goes to the
  * model only — never a user bubble — and is cleared once delivered. `cause`,
