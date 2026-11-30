@@ -125,7 +125,8 @@ export async function sponsoredAbReport(env: GravityEnv, now: number, days: numb
         retries,
         retryFills,
         hides,
-        hidesPerCard: ratio(hides, fills),
+        // A hide may be of a first request's card or a second's.
+        hidesPerCard: ratio(hides, fills + retryFills),
         gravity: placements ? { impressions, clicks, ctr: ratio(clicks, impressions), revenue: Math.round(sum("revenue") * 100) / 100 } : null,
       };
     }),
@@ -148,7 +149,7 @@ export async function sponsoredReportLines(env: GravityEnv, day: string, freeCos
   const n = (kind: string) => counts.get(kind) ?? 0;
   const lines = [
     `Sponsored (${mode}${live ? ", live" : ", test ads"}): ${n("ad_request")} ad requests, ${n("ad_fill")} filled; `
-    + `${n("ad_retry") > 0 ? `${n("ad_retry")} second requests after a send's no card, ${n("ad_retry_fill")} filled; ` : ""}${n("card_request") > 0 ? `${n("card_request")} timed or routed card requests; ` : ""}${n("index_request")} Index searches, ${n("index_pick")} picks.`,
+    + `${n("ad_retry") > 0 ? `${n("ad_retry")} second requests after a send's no card, ${n("ad_retry_fill")} filled; ` : ""}${n("card_request") > 0 ? `${n("card_request")} timed or routed card requests, ${n("card_fill")} filled, ${n("card_hide")} hidden; ` : ""}${n("index_request")} Index searches, ${n("index_pick")} picks.`,
   ];
   const byFormat = SPLIT_ARMS.filter((format) => n(`ad_request:${format}`) + n(`ad_fill:${format}`) + n(`ad_hide:${format}`) > 0)
     .map((format) => `${FORMAT_WORDS[format]} ${n(`ad_request:${format}`)} asked, ${n(`ad_fill:${format}`)} filled, ${n(`ad_hide:${format}`)} hidden`);
@@ -162,7 +163,7 @@ export async function sponsoredReportLines(env: GravityEnv, day: string, freeCos
     lines.push(
       `DAEX Free Models (${inference.mode}${inference.live ? ", live" : ", test ads"}): ${n("fm_request")} requests from ${accounts?.total ?? 0} accounts; `
       + `${n("fm_input_tokens")} tokens in (${n("fm_cached_input_tokens")} cached), ${n("fm_output_tokens")} out; `
-      + `ads ${n("fm_ad")} asked, ${n("fm_ad_fill")} filled${n("fm_ad_retry") > 0 ? ` (and ${n("fm_ad_retry")} second requests)` : ""}; with no ads, ${n("fm_slowed")} accounts slowed and ${n("fm_paused")} paused; `
+      + `ads ${n("fm_ad")} asked, ${n("fm_ad_fill")} filled${n("fm_ad_retry") > 0 ? ` (and ${n("fm_ad_retry")} second requests, ${n("fm_ad_retry_fill")} filled)` : ""}; with no ads, ${n("fm_slowed")} accounts slowed and ${n("fm_paused")} paused; `
       + `refused ${refused.length ? refused.join(", ") : "none"}.`,
     );
   }

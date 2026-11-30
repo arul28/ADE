@@ -126,13 +126,15 @@ export async function buildAccountState(env: CloudEnv, userId: string, now: numb
   const sponsored = pricing && !knowsV3 && shownPlan !== "free" ? undefined : sponsoredRead;
   // Three independent reads at once. ADE Free Models (`freeModels.ts`), any plan: left out while their switch
   // doesn't reach the account or a key is missing. Timed and routed cards (`sponsoredCards.ts`): left out while
-  // neither setting reaches the account, or the account gets neither sponsored cards nor Free Models.
+  // neither setting reaches the account. Routed cards only with the ad price, read by an app that knows it, and
+  // sponsored cards on (`handleRoutedAd` refuses them otherwise): only then are their chats read.
+  const routedAllowed = Boolean(pricing && knowsV3 && sponsored?.ads);
   const [freeModels, cardRules, macShown] = await Promise.all([
     freeModelsAccountState(env, account, who, now).catch((error: unknown) => {
       reportCloudFailure("cloud.free_models.state_failed", { userId, message: error instanceof Error ? error.message : "unknown" });
       return undefined;
     }),
-    cardRulesAccountState(env, userId).catch((error: unknown) => {
+    cardRulesAccountState(env, userId, { timed: true, routed: routedAllowed }).catch((error: unknown) => {
       reportCloudFailure("cloud.sponsored.card_rules_failed", { message: error instanceof Error ? error.message : "unknown" });
       return undefined;
     }),
@@ -141,7 +143,11 @@ export async function buildAccountState(env: CloudEnv, userId: string, now: numb
       return false;
     }),
   ]);
-  const sponsoredCards = sponsored || freeModels ? cardRules : undefined;
+  // Timed cards only where the account gets sponsored cards or DAEX Free Models.
+  const timedAllowed = Boolean(sponsored || freeModels);
+  const sponsoredCards = !cardRules ? undefined
+    : timedAllowed ? cardRules
+    : cardRules.routed ? { activeMinutes: cardRules.activeMinutes, routed: cardRules.routed } : undefined;
   return {
     ...(pricing && knowsV3 ? { pricing } : {}),
     ...(sponsored ? { sponsored } : {}),
