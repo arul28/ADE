@@ -8478,10 +8478,10 @@ describe("sponsored cards", () => {
     // A reload or a second screen asks for the same reply: the same card, no second request.
     expect(await (await send(OWNER, "/cloud/sponsored/ad", adBody())).json()).toEqual(first);
     expect(gravityCalls).toHaveLength(1);
-    // Two screens ask for a new reply at the same moment: Gravity is asked once.
+    // Two screens ask for a new reply at the same moment: Gravity is asked once, and the second waits for its card.
     const both = await Promise.all([1, 2].map(async () => (await send(OWNER, "/cloud/sponsored/ad", adBody({ turnId: "turn-2" }))).json() as Promise<{ ad: Row | null }>));
     expect(gravityCalls).toHaveLength(2);
-    expect(both.filter((answer) => answer.ad).length).toBe(1);
+    expect(both.filter((answer) => answer.ad).length).toBe(2);
     // No chat text is kept on the server.
     expect(JSON.stringify(harness.rows("select * from cloud_sponsored_turns"))).not.toContain("database");
   });
@@ -8498,26 +8498,28 @@ describe("sponsored cards", () => {
     // The reply's end, under the same turn: the held card, and no second request.
     expect(await ask({ turnId: "msg-key-1" })).toEqual(held);
     expect(gravityCalls).toHaveLength(1);
-    // A turn whose card didn't fill: the reply's end gets none, and Gravity isn't asked again.
+    // A turn whose card didn't fill at the send: the reply's end asks once more, with the reply's text; never a third time.
     gravityAnswer = {};
     expect(await ask({ turnId: "msg-key-2", ...atSend })).toEqual({ ad: null, reason: "no_fill" });
     expect(await ask({ turnId: "msg-key-2" })).toEqual({ ad: null, reason: "no_fill" });
-    expect(gravityCalls).toHaveLength(2);
+    expect(await ask({ turnId: "msg-key-2" })).toEqual({ ad: null, reason: "no_fill" });
+    expect(gravityCalls).toHaveLength(3);
+    expect(gravityCalls[2]!.body.messages).toEqual(adBody().messages);
     // An older app asks only at the reply's end, under the finished turn: one request, as before.
     gravityAnswer = AD;
     expect((await ask({ turnId: "turn-old" })).ad).toMatchObject({ brand: "Neon" });
     expect(await ask({ turnId: "turn-old" })).toMatchObject({ ad: { brand: "Neon" } });
-    expect(gravityCalls).toHaveLength(3);
+    expect(gravityCalls).toHaveLength(4);
     // The send's ask is refused by the same rules: another account's computer gets nothing, and nothing goes.
     harness.exec("update cloud_computers set user_id = ? where instance_id = ?", OTHER, INSTANCE);
     expect(await ask({ turnId: "msg-key-3", ...atSend })).toEqual({ ad: null, reason: "not_cloud" });
-    expect(gravityCalls).toHaveLength(3);
+    expect(gravityCalls).toHaveLength(4);
     // The send's ask filled, then the person said no during the reply: the reply's end is refused, the kept card never sent.
     harness.exec("update cloud_computers set user_id = ? where instance_id = ?", OWNER, INSTANCE);
     expect((await ask({ turnId: "msg-key-4", ...atSend })).ad).toMatchObject({ brand: "Neon" });
     harness.exec("update cloud_sponsored_consent set consent = 'declined' where user_id = ?", OWNER);
     expect(await ask({ turnId: "msg-key-4" })).toEqual({ ad: null, reason: "consent" });
-    expect(gravityCalls).toHaveLength(4);
+    expect(gravityCalls).toHaveLength(5);
   });
 
   // App Tracking Transparency: an iPhone sends the hashed email only once the person allowed tracking.
@@ -9905,6 +9907,93 @@ describe("Pricing v3's ad price", () => {
     // Its reply's end: the proof, and the held card with nothing more sent.
     expect((await card("key-2")).ad).toMatchObject({ brand: "Neon" });
     expect([proofs(), asked(), priced()]).toEqual([["key-1", "key-2"], 1, { rate: 0, adFull: 500 }]);
+  });
+
+  describe("the reply's end after the send's request answered no card", () => {
+    const V3 = { [CLOUD_PRICING_HEADER]: CLOUD_PRICING_VERSION };
+    const atSendText = [{ role: "user", content: "set up a database" }];
+    const replyText = [{ role: "user", content: "set up a database" }, { role: "assistant", content: "I added Postgres with a migration and a pool." }];
+    // Gravity answers no card, then a card, in the order given; each request's text is kept.
+    let gravity: Row[] = [];
+    let fills: boolean[] = [];
+    const ask = async (body: Row, headers: Record<string, string> = V3) => (await fromHome("POST", "/cloud/sponsored/ad", {
+      instanceId: INSTANCE, chatId: "chat-1", turnId: "turn-1", device: { type: "desktop", os: "macos", osVersion: "15.1", ua: "ADE/1.2.133" },
+      format: "below_reply", renderer: "web1", ...body,
+    }, headers)).json() as Promise<{ ad: Row | null; reason?: string }>;
+    const proofs = () => harness.rows("select turn_id from cloud_ad_proofs").map((row) => row.turn_id);
+
+    beforeEach(() => {
+      gravity = [];
+      fills = [];
+      const inner = globalThis.fetch;
+      vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input instanceof Request ? input.url : input);
+        if (!/trygravity\./.test(url)) return inner(input as RequestInfo, init);
+        const body = JSON.parse(String(init?.body ?? "{}")) as Row;
+        if (!body.messages) return new Response("{}", { status: 200 });
+        gravity.push(body);
+        const ad = { adText: "Serverless Postgres.", title: "Neon", brandName: "Neon", cta: "Try Neon", url: "https://neon.tech", clickUrl: "https://api.trygravity.ai/track/click?p=1", impUrl: "https://api.trygravity.ai/ack?p=1" };
+        return new Response(JSON.stringify(fills.shift() ? [ad] : []), { status: 200, headers: { "content-type": "application/json" } });
+      });
+      seedComputer(harness, { multiplier_milli: 500 });
+      provide(harness);
+      saveChat("chat-1");
+    });
+
+    it.each([
+      ["a cloud chat", false],
+      ["a DAEX Free Models chat", true],
+    ])("%s: Gravity is asked once more with the reply's own text, and the card comes; one card event, one proof", async (_name, freeModel) => {
+      if (freeModel) {
+        Object.assign(harness.env, { GRAVITY_INFERENCE_KEY: "gr_inf_test", GRAVITY_INFERENCE: "all" });
+        setting("gravity_inference", "testers");
+        harness.insert("cloud_sponsored_testers", { user_id: OWNER, added_at: NOW });
+        harness.insert("cloud_free_model_consent", { user_id: OWNER, consent: "granted", email_hash: "f".repeat(64), decided_at: NOW, country: "US", terms_version: 1 });
+        harness.insert("cloud_free_model_chats", { user_id: OWNER, chat_id: "chat-1", first_at: clock, last_at: clock, requests: 1 });
+        harness.insert("cloud_free_model_meters", { user_id: OWNER, calls: 300, input_tokens: 0, since_at: clock - HOUR, updated_at: clock });
+      }
+      const calls = () => harness.row("select calls from cloud_free_model_meters where user_id = ?", OWNER)?.calls;
+      fills = [false, true];
+      expect(await ask({ phase: "send", messages: atSendText })).toEqual({ ad: null, reason: "no_fill" });
+      expect(gravity.map((body) => body.messages)).toEqual([atSendText]);
+      if (freeModel) {
+        // The send's request was the turn's card event; the meter fills again before the reply ends.
+        expect(calls()).toBe(0);
+        harness.exec("update cloud_free_model_meters set calls = 300 where user_id = ?", OWNER);
+      }
+      // The reply's end: the proof, then Gravity once more with the reply's text, and its card.
+      expect((await ask({ messages: replyText })).ad).toMatchObject({ brand: "Neon" });
+      expect(gravity.map((body) => body.messages)).toEqual([atSendText, replyText]);
+      expect(proofs()).toEqual(["turn-1"]);
+      if (freeModel) expect(calls()).toBe(300);
+      // Every later look reads that card: nothing more is sent.
+      expect((await ask({ messages: replyText })).ad).toMatchObject({ brand: "Neon" });
+      expect([gravity.length, proofs()]).toEqual([2, ["turn-1"]]);
+    });
+
+    it("two asks at the reply's end at once: one second request, and both get its card", async () => {
+      fills = [false, true];
+      expect((await ask({ phase: "send", messages: atSendText })).reason).toBe("no_fill");
+      // The second screen's ask lands just before the first one takes the turn for its second request.
+      let second: { ad: Row | null } | null = null;
+      landBefore(/set reason = \?, created_at = \?/, async () => {
+        second = await ask({ messages: replyText });
+      });
+      const first = await ask({ messages: replyText });
+      expect([first.ad?.brand, second!.ad?.brand]).toEqual(["Neon", "Neon"]);
+      expect(gravity).toHaveLength(2);
+      expect(proofs()).toEqual(["turn-1"]);
+    });
+
+    it("an app that asks only at the reply's end: one request, its no card kept, never asked again", async () => {
+      fills = [false, false, true, true];
+      for (const headers of [V3, {}]) {
+        const turnId = `old-${Object.keys(headers).length}`;
+        expect(await ask({ turnId, messages: replyText }, headers)).toEqual({ ad: null, reason: "no_fill" });
+        expect(await ask({ turnId, messages: replyText }, headers)).toEqual({ ad: null, reason: "no_fill" });
+      }
+      expect(gravity).toHaveLength(2);
+    });
   });
 
   it("where ads start on, before a reply delivered the notice, proofs count for 24 hours from the first one; past that the price is full and the notice still due, until the next reply delivers it", async () => {

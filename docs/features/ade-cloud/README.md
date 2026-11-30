@@ -459,7 +459,13 @@ Chats on the person's own machines never get a card.
   client draws nothing of it. At the reply's end the client asks once more
   under the same id, as older apps do: every rule is checked again, that ask
   counts the ad price proof and delivers the notice, and it reads the kept
-  answer (no second Gravity request). Only that answer draws. A turn whose
+  answer. When the send's request got no card (it had only the message), the
+  reply's end asks Gravity once more with the request and the reply, under one
+  claim so several screens make one request; that second request counts
+  against the daily limits but is no new card event and no new proof. A
+  request still out when the reply's end asks is waited for (a few seconds),
+  then answered `unavailable`, which the apps ask again on. Only that answer
+  draws. A turn whose
   first message carries no id (Codex's first message of a turn, before the
   app server names it) is asked for only at its end. A failed or stopped turn
   asks nothing at its end: its send's request, if one went, is never shown
