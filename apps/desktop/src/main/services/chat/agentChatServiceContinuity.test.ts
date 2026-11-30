@@ -1339,19 +1339,27 @@ describe("explicit provider-thread continuity recovery", () => {
     service.forceDisposeAll();
   });
 
-  it("a Stop during a writer-lock wait starts no turn and leaves the thread out of recovery", async () => {
+  it.each([
+    { during: "a writer-lock wait", inFlight: false },
+    // Stop lands while the resume request itself is out, and that resume succeeds.
+    { during: "an in-flight resume that then succeeds", inFlight: true },
+  ])("a Stop during $during starts no turn and leaves the thread out of recovery", async ({ inFlight }) => {
     const session = await createPersistedCodexThread();
-    mockState.codexResponseOverrides.set("thread/resume", { error: { code: -32000, message: "thread thread-1 already has an active writer" } });
+    mockState.codexResponseOverrides.set("thread/resume", inFlight
+      ? { thread: { id: "thread-1" } }
+      : { error: { code: -32000, message: "thread thread-1 already has an active writer" } });
+    if (inFlight) mockState.delayedCodexMethods.add("thread/resume");
     const { service } = createService();
 
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     try {
       const sent = service.sendMessage({ sessionId: session.id, text: "Then stop." }, { awaitDispatch: true });
-      const settled = expect(sent).rejects.toThrow("Stopped while Codex was still releasing");
+      const settled = expect(sent).rejects.toThrow("Stopped before the turn started");
       await vi.waitFor(() => expect(mockState.codexRequestPayloads.some((payload) => payload.method === "thread/resume")).toBe(true));
       // The lock clears just as the user stops: the next resume would succeed.
-      mockState.codexResponseOverrides.delete("thread/resume");
+      if (!inFlight) mockState.codexResponseOverrides.delete("thread/resume");
       await service.interrupt({ sessionId: session.id });
+      if (inFlight) mockState.pendingCodexResponses.splice(0).forEach((respond) => respond());
       await vi.advanceTimersByTimeAsync(30_000);
       await settled;
     } finally {

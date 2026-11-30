@@ -6909,13 +6909,20 @@ async function resumeCodexThread<T>(
   const resume = () => retryAfterCodexUnarchive(runtime, params.threadId, () =>
     runtime.request<T>("thread/resume", params, options));
   const stopped = (): CodexWriterLockWaitStoppedError => markExpected(Object.assign(
-    new Error("Stopped while Codex was still releasing this chat's thread. Send again to continue."),
+    new Error("Stopped before the turn started. Send again to continue."),
     { codexWriterLockWaitStopped: true as const },
   ), "user");
+  // A Stop during an in-flight resume that then succeeds still starts no turn.
+  const resumeUnlessStopped = async (): Promise<T> => {
+    const response = await resume();
+    if (stopSignal?.aborted) throw stopped();
+    return response;
+  };
   for (const delayMs of CODEX_WRITER_LOCK_RETRY_DELAYS_MS) {
     try {
-      return await resume();
+      return await resumeUnlessStopped();
     } catch (error) {
+      if (isCodexWriterLockWaitStoppedError(error)) throw error;
       if (!isCodexThreadWriterLockedMessage(error instanceof Error ? error.message : String(error))) throw error;
       if (stopSignal?.aborted) throw stopped();
       await new Promise<void>((resolve) => {
@@ -6930,7 +6937,7 @@ async function resumeCodexThread<T>(
       if (stopSignal?.aborted) throw stopped();
     }
   }
-  return await resume();
+  return await resumeUnlessStopped();
 }
 
 /** `thread/fork` that unarchives a thread Codex archived, then forks it. */
