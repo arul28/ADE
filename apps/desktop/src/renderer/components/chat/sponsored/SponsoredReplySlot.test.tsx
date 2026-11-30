@@ -127,6 +127,49 @@ describe("SponsoredReplySlot: the card is asked for when the turn's message is s
     expect(atEnd).not.toHaveProperty("phase");
   });
 
+  // The send's ask is the turn's own card request (it backs the chat's computer, and opens the turn for timed
+  // cards): a chat scrolled up through the whole turn still makes it. Its card draws only once its place is seen.
+  it("a chat scrolled away from its end asks at the send; the reply's end asks only once its place scrolls into view", async () => {
+    vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+    try {
+      const observers = new Set<{ callback: IntersectionObserverCallback; targets: Element[] }>();
+      globalThis.IntersectionObserver = class {
+        private readonly entry: { callback: IntersectionObserverCallback; targets: Element[] };
+        constructor(callback: IntersectionObserverCallback) {
+          this.entry = { callback, targets: [] };
+          observers.add(this.entry);
+        }
+        observe(target: Element) {
+          this.entry.targets.push(target);
+          this.entry.callback([{ isIntersecting: false, intersectionRatio: 0, target } as IntersectionObserverEntry], this as unknown as IntersectionObserver);
+        }
+        unobserve() {}
+        disconnect() { observers.delete(this.entry); }
+      } as unknown as typeof IntersectionObserver;
+      const scrollIn = () => act(async () => {
+        for (const { callback, targets } of [...observers]) {
+          callback(targets.map((target) => ({ isIntersecting: true, intersectionRatio: 1, target } as IntersectionObserverEntry)), {} as IntersectionObserver);
+        }
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      const advance = () => act(async () => { await vi.advanceTimersByTimeAsync(0); });
+      const phases = () => sponsoredAd.mock.calls.map(([input]) => (input as { phase?: string }).phase ?? "end");
+      sponsoredAd.mockImplementation(async (input: { phase?: string }) => (input.phase === "send" ? { ad: AD } : { ad: null, reason: "no_fill" }));
+      const sessionId = "chat-send-scrolled";
+      const { running, finished } = turn(sessionId);
+      const view = render(<SponsoredReplySlot instanceId="inst-1" sessionId={sessionId} events={running} turnActive paneVisible />);
+      await advance();
+      expect(phases()).toEqual(["send"]);
+      view.rerender(<SponsoredReplySlot instanceId="inst-1" sessionId={sessionId} events={finished} turnActive={false} paneVisible />);
+      await advance();
+      expect(phases()).toEqual(["send"]);
+      await scrollIn();
+      expect(phases()).toEqual(["send", "end"]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("a chat in a hidden pane asks for nothing", async () => {
     const sessionId = "chat-send-hidden";
     render(<SponsoredReplySlot instanceId="inst-1" sessionId={sessionId} events={turn(sessionId).running} turnActive paneVisible={false} />);

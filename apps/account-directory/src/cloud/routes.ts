@@ -16,7 +16,8 @@ import { adsCountryHas, routeSponsored, type GravityEnv } from "./gravity";
 import { freeModelsAccountState, routeFreeModels } from "./freeModels";
 import { endSignInFreeAt, reportNamesWork } from "./signInWait";
 import { ADE_FREE_MODELS } from "../../../desktop/src/shared/adeFreeModels";
-import { noteComputerNetwork, rateMilliFor, smallUsesNoHours, smallUsesNoHoursToday } from "./sponsoredSmall";
+import { freeRuleCharges, noteComputerNetwork, rateMilliFor, smallUsesNoHours, smallUsesNoHoursToday } from "./sponsoredSmall";
+import { pricingV3Mode, pricingV3Reaches } from "./sponsoredSwitch";
 import { readConsent, requestNetwork, sponsoredRequester } from "./sponsoredConsent";
 import { trustedHttpsOrigin } from "../trustedOrigin";
 import { cancelServerLaunch, handleLaunchJoin, isLaunchJoinRequest, launchAutoSizeCheck, rememberLaunchSetupDisk, routeLaunches, startServerLaunch, type LaunchRouteDeps } from "./launches";
@@ -267,16 +268,21 @@ const outOfHoursSentence = (smallFree: boolean, wayOut: keyof typeof SMALL_WAY_O
  * start of it is, with ads on (`ads_on`; with ads off, `ads_off`, turning them on comes first). `null`: no ads
  * where the person is, the paid ways only.
  */
-const agentLaneOutOfHours = (wayOut: keyof typeof SMALL_WAY_OUT | null): string => `You're out of DAEX Cloud credits for this period. A lane an agent or an automation starts has no message of yours behind it, so it starts at the full price, which needs credits. ${
-  wayOut === "ads_on" ? "Start the lane yourself, or pick a plan in Settings › DAEX Cloud › Plans."
-  : wayOut === "ads_off" ? "Turn ads on and start the lane yourself, or pick a plan in Settings › DAEX Cloud › Plans."
-  : "Pick a plan in Settings › DAEX Cloud › Plans."}`;
-/** Free's Small ways out (`SMALL_WAY_OUT`) as a refusal says them, each with its agent lane's own words. */
-const agentLaneSentenceFor = (said: string): string | null => {
+const agentLaneOutOfHours = (wayOut: keyof typeof SMALL_WAY_OUT | null): string => `You're out of DAEX Cloud credits for this period. ${
+  wayOut === "ads_on" ? "A lane an agent or an automation starts has no message of yours behind it, so it starts at the full price, which needs credits. Start the lane yourself, or pick a plan in Settings › DAEX Cloud › Plans."
+  : wayOut === "ads_off" ? "A lane an agent or an automation starts has no message of yours behind it, so it starts at the full price, which needs credits. Turn ads on and start the lane yourself, or pick a plan in Settings › DAEX Cloud › Plans."
+  : "A lane an agent or an automation starts runs at the full price, which needs credits. Pick a plan in Settings › DAEX Cloud › Plans."}`;
+/**
+ * Free's Small refusals with no credits as a refusal says them, each with its agent lane's own words: each way
+ * out of `SMALL_WAY_OUT`, and (`freeUnderV3`: Free, Pricing v3 reaching the account) none, where ads don't reach
+ * the account or aren't offered where it is. Another plan, or an account Pricing v3 doesn't reach, keeps its
+ * own words for that one.
+ */
+const agentLaneSentenceFor = (said: string, freeUnderV3: boolean): string | null => {
   for (const wayOut of Object.keys(SMALL_WAY_OUT) as (keyof typeof SMALL_WAY_OUT)[]) {
     if (said === outOfHoursSentence(false, wayOut)) return agentLaneOutOfHours(wayOut);
   }
-  return null;
+  return freeUnderV3 && said === outOfHoursSentence(false, null) ? agentLaneOutOfHours(null) : null;
 };
 /** Free with no free plan on this computer (`free_refused_at`, one free plan per computer): every size stops, so the refusal says why. */
 const refusedFreePlan = (account?: Pick<AccountRow, "plan" | "free_refused_at">): boolean => account?.plan === "free" && account.free_refused_at != null;
@@ -1021,7 +1027,8 @@ export async function createComputer(env: CloudEnv, userId: string, provider: Cl
     // A lane an agent or an automation starts: its own words (`agentLaneOutOfHours`), never "send a message".
     if (clientMetadata.ade_made_by_agent && empty.refusal === "out_of_hours" && isSmallShape(size)) {
       const said = await empty.response.clone().json().then((answer) => (answer as { error?: { message?: unknown } }).error?.message).catch(() => null);
-      const own = typeof said === "string" ? agentLaneSentenceFor(said) : null;
+      const freeUnderV3 = freeRuleCharges(account) && (await pricingV3Reaches(env as GravityEnv, userId, await pricingV3Mode(env as GravityEnv)));
+      const own = typeof said === "string" ? agentLaneSentenceFor(said, freeUnderV3) : null;
       if (own) return refused(refuse({ response: fail("out_of_hours", own, 402), refusal: "out_of_hours" }));
     }
     return refused(refuse(await adPriceRefusal(empty, first?.noRoom ? "room" : first?.dayFull ? "day" : null)));

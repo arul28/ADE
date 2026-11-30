@@ -33,10 +33,10 @@ import { BRAND } from "../../../../shared/brand";
  * the account's ADE Cloud computers. This slot only asks at the right moment,
  * twice per turn, both under the turn's id:
  * - when the turn's message is sent (`phase: "send"`), in parallel with the
- *   model, while the window and pane are visible and the end of the chat (the
- *   dock: the pane) is on screen. Only a turn whose first message carries its
- *   id; a message sent during the turn shares it. The server asks Gravity
- *   then and keeps the answer; nothing of it draws here.
+ *   model, while the window and pane are visible, wherever the chat is
+ *   scrolled. Only a turn whose first message carries its id; a message sent
+ *   during the turn shares it. The server asks Gravity then and keeps the
+ *   answer; nothing of it draws here.
  * - when the turn finished well, while the card's place is on screen, as
  *   before. This is the only answer that draws: the server checks every rule
  *   again, counts the ad price proof and delivers the notice, then reads the
@@ -445,17 +445,19 @@ function SponsoredReplySlotOn({
   useSponsoredViewer(viewerInstanceId, visible);
 
   // One sponsored card on screen in the whole window. A pane whose place
-  // another card holds doesn't even ask: its card could never show.
+  // another card holds doesn't even ask at the reply's end: its card could
+  // never show. The ask at the send draws nothing, so it doesn't wait.
   const slotId = useId();
   const holder = useSponsoredPlaceHolder();
   // A routed card holds the place yielding (`SponsoredRoutedSlot`): this chat's own card comes first.
   const placeFree = useSponsoredPlaceFree(slotId);
 
   // The card asked for when the turn's message is sent, so the server holds its answer for the turn's
-  // end. The same gate as the ask there, but for the reply: the answer is yes, the window and pane are
-  // visible, the chat's card place is on screen (the end of the chat, where the reply comes; the dock
-  // while the pane is), and no other card holds the window's one place. Never where the server
-  // delivers the notice at the reply's end. It proves nothing and draws nothing.
+  // end: the turn's own card request, which backs the chat's computer and opens the turn for timed cards.
+  // It goes while the answer is yes and the window and pane are visible (a person at this window), never
+  // where the server delivers the notice at the reply's end, wherever the chat is scrolled and whatever
+  // card holds the window's one place: it proves nothing and draws nothing. Its card draws only through
+  // the ask at the reply's end, while its place is on screen and free, and its view link only once seen.
   const sendFormat: CloudSponsoredFormat = !outlets || format === "below_reply" ? "below_reply" : format;
   const sentKey = sent?.turnId ? `${sessionId}:${sent.turnId}` : null;
   const sentRef = useRef({ sent, events });
@@ -465,11 +467,9 @@ function SponsoredReplySlotOn({
   useEffect(() => {
     if (sent && !askAtSend) setSendDone(true);
   }, [sent, askAtSend]);
-  const sendOnScreen = useOnScreen(regionRef, 0, askAtSend && sendFormat !== "above_prompt");
-  const sendSeen = sendFormat === "above_prompt" ? askAtSend : sendOnScreen;
   useEffect(() => {
     const { sent, events: sentEvents } = sentRef.current;
-    if (!askAtSend || !sendSeen || !placeFree || !sent?.turnId || !sentKey) return;
+    if (!askAtSend || !sent?.turnId || !sentKey) return;
     const key = sentKey;
     if (sentAsks.has(key)) return;
     const askAd = window.ade?.cloud?.sponsoredAd;
@@ -498,7 +498,7 @@ function SponsoredReplySlotOn({
         // read the account again so a slowed or paused note goes at once.
         if (pausedRecovery && cloudAccountNow()?.freeModels?.throttle) refreshCloudAccount();
       });
-  }, [askAtSend, sendSeen, placeFree, sentKey, sessionId, instanceId, phoneId, sendFormat, pausedRecovery]);
+  }, [askAtSend, sentKey, sessionId, instanceId, phoneId, sendFormat, pausedRecovery]);
 
   // The card renderer's code loads once a chat that can show a card is open, not when the first card comes.
   useEffect(() => {
@@ -608,7 +608,7 @@ function SponsoredReplySlotOn({
       // The turn's `no_turn` answers used up: none more in it, whatever restarts this effect.
       if ((timedNoTurn.get(sendKey) ?? 0) > TIMED_NO_TURN_TRIES) return;
       // Never before this window's ask at the turn's send was answered: that ask is what the server's timed
-      // claim looks for, and one that has not gone yet (the chat's end not on screen) still may.
+      // claim looks for, and one that has not gone yet (its turn not named yet) still may.
       if (sentAsks.get(sendKey) !== false) {
         cancelSent = subscribeSentAsks(() => {
           if (sentAsks.get(sendKey) !== false) return;
