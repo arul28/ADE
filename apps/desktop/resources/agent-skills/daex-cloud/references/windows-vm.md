@@ -5,22 +5,30 @@ script) when the person has no Windows machine online. It is a recipe, not a
 DAEX feature: the open-source `dockurr/windows` image runs Windows in QEMU/KVM
 inside Docker on the lane's cloud computer. DAEX does not include Windows.
 
-## Tell the person first
+## Offer it, then ask first
 
-Say all three before you start, in one short message:
+Offer a Windows VM when Windows testing would help and no Windows machine of the
+person's is online (`daex machines list`). Never start one on your own: it
+takes a lot of disk, time and credits. Ask in one short message that says all
+three, and start only after the person says yes:
 
 - **Cost.** It needs a full computer (Large or X-Large), which uses credits
   while it is awake. Read the rate (`sizes[].hoursRate`) and the credits left
   from `daex cloud status --json`, and say them as time ("your 30 credits are
-  about 12 hours on a Large"). On Free with few credits left, ask before you go
-  on.
+  about 12 hours on a Large").
 - **Licence.** The image downloads Windows from Microsoft. Neither DAEX nor the
   image includes a licence. `VERSION=11e` installs Windows 11 Enterprise
   evaluation, which expires (Microsoft's evaluation period is 90 days); other
   versions run unactivated. The licence is the person's responsibility. Never
   enter, look for or ask for a product key.
-- **Time.** The first install takes about 15 minutes. Later starts boot in
-  about a minute.
+- **Time and disk.** The first install takes about 25 minutes and up to 21 GB
+  of disk (13 GB once it is done). Later starts boot in about two minutes.
+
+The person's yes also covers what this recipe changes outside the repository:
+`~/windows-vm` and Docker. A DAEX Cloud computer is the lane's own, and newer
+DAEX builds tell agents so. If your instructions still say to change things
+only inside the worktree, the person's yes in your chat is what lets you go on;
+without it, stop and ask.
 
 ## 1. A full computer
 
@@ -46,14 +54,15 @@ person.
 
 ## 2. Grow the disk first, before Windows starts
 
-Every cloud computer starts with a 4 GB disk. Windows needs at least 32 GB free.
-A fresh Windows 11 install used about 13 GB of its disk image, plus the 6–7 GB
-download.
+Every cloud computer starts with a 4 GB disk (more if the repository's setup
+grew it before). Windows needs at least 32 GB free. The disk image peaks at
+about 21 GB during the install and settles at about 13 GB.
 
 - Grow it to the size's maximum once, now:
-  `daex cloud resize --disk 50 --reason "Windows test VM"` on a Large, or
-  `--disk 100` on an X-Large. The disk grows in 4 GB steps, so a Large ends at
-  48 GB. The answer gives the real size, or the maximum if that has changed.
+  `daex cloud resize --disk 48 --reason "Windows test VM"` on a Large, or
+  `--disk 100` on an X-Large. The disk grows in 4 GB steps from 4 GB, so 48 is
+  the most a Large holds (50 is refused on older DAEX builds). The answer gives
+  the real size, or the maximum if that has changed.
 - The grow restarts the computer and cuts your turn. DAEX continues the chat
   afterwards. Never grow while Windows runs: to Windows, the restart is a
   power cut.
@@ -140,13 +149,21 @@ Why each setting:
 
 ```bash
 bash ~/windows-vm/start.sh
-docker logs -f windows-vm     # until "Windows started successfully"
+docker logs windows-vm 2>&1 | tail -3   # the download, then "Windows started successfully"
 ```
 
+- "Windows started successfully" means the **installer** booted, not that
+  Windows is ready. Setup then runs inside the VM for about 20 more minutes and
+  restarts Windows a few times. Windows is ready when the screen (section 6)
+  shows the desktop with the taskbar. Start the screen early and check it every
+  few minutes with `daex screen screenshot --text`.
 - The VM does not count as work. The computer sleeps 3 minutes after the last
   DAEX activity: a chat turn, a terminal command that printed something in the
-  last hour, or someone watching a tool. Stay in your turn while it installs
-  (keep following the logs). Otherwise the install pauses until the next wake.
+  last hour, or someone watching a tool. Stay in your turn until the desktop
+  shows (for example, a loop that prints `docker stats --no-stream` every
+  minute). Otherwise the install pauses until the next wake.
+- Docker warns that the 64 GB disk is bigger than the free space. That is
+  expected: the image is sparse, and the install needs about 21 GB.
 - The download fails, or Microsoft refuses it: tell the person. Do not work
   around Microsoft's download protection. If they give you an ISO, put it at
   `~/windows-vm/win.iso`, `docker rm windows-vm`, and add
@@ -173,8 +190,11 @@ daex screen show --text
 
 ## 7. Get builds in and results out
 
-- `~/windows-vm/shared` is the `Shared` folder on the Windows desktop. Copy a
-  build there, and have Windows write its logs there.
+- `~/windows-vm/shared` is the network folder `\\20.20.20.1\Data` in Windows.
+  Copy a build there, and have Windows write its logs there. Open it by that
+  address (File Explorer's address bar, or `net use Z: \\20.20.20.1\Data`).
+  The `Shared` shortcut on the desktop and `\\host.lan\Data` show an empty
+  folder: the image's file server refuses the name `host.lan`.
 - From another machine, `daex files push --machine <computer> <file> <path>`
   puts the file in **your chat's own copy of the code** on that computer, not
   in the lane's folder. On the computer, find it with
@@ -200,7 +220,7 @@ daex screen show --text
   reinstall.
 - **What deletes the Windows disk:** freeing or deleting the lane, the idle
   cleanup deleting an unused computer (on Free after 3 days unused), or
-  `rm -rf ~/windows-vm`. A reinstall takes about 15 minutes, so there is nothing
+  `rm -rf ~/windows-vm`. A reinstall takes about 25 minutes, so there is nothing
   to back up. Never commit or upload the disk image.
 - **Remove it all:** `docker rm -f windows-vm && rm -rf ~/windows-vm`.
 

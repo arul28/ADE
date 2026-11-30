@@ -1,12 +1,24 @@
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { buildCodingAgentSystemPrompt, composeSystemPrompt } from "./systemPrompt";
 
 describe("buildCodingAgentSystemPrompt", () => {
-  it("returns a prompt containing the cwd", () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  // Where an agent may change things: every computer keeps repository changes in the worktree, and only a
+  // Linux DAEX Cloud computer (its lane's own) widens the rest to the home folder and Docker. A person's own
+  // computer and a cloud Mac keep the strict rule.
+  it.each([
+    ["a person's own computer", "", true],
+    ["a DAEX Cloud Mac", `mac${"0".repeat(32)}`, true],
+    ["a Linux DAEX Cloud computer", "abcde12345", false],
+  ])("on %s, keeps repository changes in the worktree", (_label, cloudId, strict) => {
+    vi.stubEnv("ADE_CLOUD_INSTANCE_ID", cloudId);
     const result = buildCodingAgentSystemPrompt({ cwd: "/my/project" });
     expect(result).toContain("/my/project");
-    expect(result).toContain("mutating commands only inside this worktree");
-    expect(result).toContain("Reading outside it is fine");
+    expect(result).toContain("inside this worktree");
+    expect(result.includes("mutating commands only inside this worktree")).toBe(strict);
   });
 
   it("includes session activity guidance only when a provider supplies it", () => {
