@@ -1725,13 +1725,15 @@ describe("cloud disk grow an agent or the Android emulator asks for", () => {
   // An X-Large computer with an 8 GB disk and 2.7 GB free asks for 7.2 GB free: a 16 GB disk. No plan limits disk:
   // up to the size's disk maximum it grows with nothing to ask, however much the account's computers use.
   // The computer (memory GB, disk GB, free GB), the ask, and what grows: X-Large (4/16) holds 100 GB, Large (4/8) 50,
-  // which a 4 GB start in 4 GB steps can't land on, so its last whole step is 48.
-  it.each<[string, number, number, number, { needFreeBytes: number } | { toGb: number }, string, number[], RegExp | null]>([
-    ["--free grows to the smallest step that frees what was asked, with nothing to ask", 16, 8, 2.7, { needFreeBytes: 7.2 * GB }, "grown", [16], null],
-    ["--disk at a maximum off the step ladder grows to its last whole step, and says why", 8, 4, 3.4, { toGb: 50 }, "grown", [48], /48 GB is the most this size's disk grows to/],
-    ["--disk at the maximum on a disk already at its last step grows nothing, and says so", 8, 48, 3, { toGb: 50 }, "limit", [], /already 48 GB, the most/],
-    ["--disk past the maximum is refused", 8, 4, 3.4, { toGb: 60 }, "limit", [], /grows to 50 GB/],
-  ])("%s", async (_label, memoryGb, diskGb, freeGb, want, state, grows, message) => {
+  // which a 4 GB start in 4 GB steps can't land on, so its last whole step is 48. Last: what the next boot (a new
+  // grower on the same state file, as after the grow's restart) tells the chat: the size grown to, and the `--disk`
+  // asked for when it stopped short of it, so its card can say why.
+  it.each<[string, number, number, number, { needFreeBytes: number } | { toGb: number }, string, number[], RegExp | null, { toGb: number; askedToGb: number | null } | null]>([
+    ["--free grows to the smallest step that frees what was asked, with nothing to ask", 16, 8, 2.7, { needFreeBytes: 7.2 * GB }, "grown", [16], null, { toGb: 16, askedToGb: null }],
+    ["--disk at a maximum off the step ladder grows to its last whole step, and says why", 8, 4, 3.4, { toGb: 50 }, "grown", [48], /48 GB is the most this size's disk grows to/, { toGb: 48, askedToGb: 50 }],
+    ["--disk at the maximum on a disk already at its last step grows nothing, and says so", 8, 48, 3, { toGb: 50 }, "limit", [], /already 48 GB, the most/, null],
+    ["--disk past the maximum is refused", 8, 4, 3.4, { toGb: 60 }, "limit", [], /grows to 50 GB/, null],
+  ])("%s", async (_label, memoryGb, diskGb, freeGb, want, state, grows, message, nextBoot) => {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), "ade-cloud-disk-fit-"));
     try {
       const statfs = vi.spyOn(fs, "statfsSync").mockReturnValue(disk(freeGb, diskGb));
@@ -1756,11 +1758,13 @@ describe("cloud disk grow an agent or the Android emulator asks for", () => {
       };
       const grower = createCloudDiskGrower({ instanceId: "i-1", client: async () => client as never, path: home, adeHome: home });
 
-      const result = await grower.growToFit({ ...want, reason: "Windows test VM", origin: "agent", stillIdle: () => true });
+      const result = await grower.growToFit({ ...want, reason: "Windows test VM", origin: "agent", chat: { chatSessionId: "chat-1", projectRoot: null }, stillIdle: () => true });
 
       expect(result.state).toBe(state);
       expect(resized).toEqual(grows);
       if (message) expect(result.message).toMatch(message);
+      const told = createCloudDiskGrower({ instanceId: "i-1", client: async () => client as never, path: home, adeHome: home }).afterRestart();
+      expect(told ? { toGb: told.toGb, askedToGb: told.askedToGb } : null).toEqual(nextBoot);
     } finally {
       fs.rmSync(home, { recursive: true, force: true });
     }
