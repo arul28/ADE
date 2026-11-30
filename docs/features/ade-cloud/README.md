@@ -459,27 +459,38 @@ Chats on the person's own machines never get a card.
   client draws nothing of it. At the reply's end the client asks once more
   under the same id, as older apps do: every rule is checked again, that ask
   counts the ad price proof and delivers the notice, and it reads the kept
-  answer. When the send's request got no card (it had only the message), or
-  got one for another placement (the desktop sent, the iPhone or the web asks
-  at the reply's end), the reply's end asks Gravity once more, for its own
-  placement, with the request and the reply, under one claim so several
-  screens make one request, and never a third; that second request counts
-  against the daily limits but is no new card event and no new proof. A
-  request still out when the reply's end asks is waited for (a few seconds),
-  then answered `unavailable`, which the apps ask again on. Only that answer
-  draws. A turn whose
-  first message carries no id (Codex's first message of a turn, before the
-  app server names it) is asked for only at its end. A failed or stopped turn
-  asks nothing at its end: its send's request, if one went, is never shown
-  and proves nothing (a Free Models `no_cards` refusal still asks, and reads
-  the kept answer). The iPhone app and older desktop builds ask only at the
-  reply's end, as before.
+  answer. When the send's request got no card (it had only the message),
+  the reply's end asks Gravity once more, for its own placement, with the
+  request and the reply, under one claim so several screens make one
+  request, and never a third. That second request is no new card event (no
+  Free Models meter reset) and no new proof, and it has its own daily count
+  (`ad_retry` 120, `fm_ad_retry` 400 in Free Models chats), so the first
+  requests' limits are as before; with that count used up, or Gravity down,
+  the send's no card is the turn's. A card once kept is never replaced: a
+  screen of another placement (the desktop sent, the iPhone or the web asks
+  at the reply's end) gets no card, as before. A request still out when the
+  reply's end asks is waited for, once per ask and from its start: every ask
+  is answered within 8 s (the apps wait 10 s), and makes a request of its own
+  only with 6.5 s still left (4 s for Gravity's answer, 1.5 s for the icon, a
+  second for the writes). Still out, it answers `unavailable`, which the apps
+  ask again on at the next look. A request whose claim was taken over (it
+  outlived the 15 s after which a claim counts as dead) never saves its late
+  answer and returns the turn's. Only the reply's end's answer draws. A turn
+  whose first message carries no id (Codex's first message of a turn, before
+  the app server names it) is asked for only at its end. A failed or stopped
+  turn asks nothing at its end: its send's request, if one went, is never
+  shown and proves nothing (a Free Models `no_cards` refusal still asks, and
+  reads the kept answer). The iPhone app and older desktop builds ask only at
+  the reply's end, as before, with three differences: two screens asking at
+  once now wait for the one request's answer, a request still out answers
+  `unavailable` instead of no card, and a claim left by a request that died
+  may be taken once more.
 - Gravity's own renderer is used when the client names one (`web1`, `psp1`); DAEX
   keeps placement, hide and link rules.
 - **Index pick** (`daex cloud recommend --need "…"`): an agent on a DAEX Cloud
   computer asks for a service; refused for people, DAEX MCP, automations and
   subagents, and while nobody has the computer's chat open.
-- Daily limits per account (120 ads, 20 searches); viewer rows pruned after a
+- Daily limits per account (120 ads, 20 searches, and the second requests' own 120 / 400); viewer rows pruned after a
   day. iOS asks App Tracking Transparency once before the first card.
 - **Small on Free** (before Pricing v3) needs cards: without a recent US look and a yes, Small costs
   half a credit an hour (`sponsoredSmall.ts`, `SMALL_NO_CARDS_RATE_MILLI`). A

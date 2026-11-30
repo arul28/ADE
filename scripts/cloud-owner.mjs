@@ -290,6 +290,8 @@ switch (command) {
       asked: arm.requests,
       filled: arm.fills,
       "fill rate": pct(arm.fillRate),
+      "2nd asked": arm.retries ?? 0,
+      "2nd filled": arm.retryFills ?? 0,
       hidden: arm.hides,
       "hidden/card": pct(arm.hidesPerCard),
       views: arm.gravity?.impressions ?? "-",
