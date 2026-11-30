@@ -210,9 +210,10 @@ the person it is ready, and ask them to start the chat in it. Never make a compu
 (`daex cloud create --kind vm`). The old computer stays; offer to delete it from
 the new chat.
 
-A Windows VM, to test a Windows build when the person has no Windows machine
-online, also needs a full computer (KVM and Docker are there). Follow
-`references/windows-vm.md` (`daex skill show daex-cloud
-references/windows-vm.md`): it covers the disk, memory, sleep, backups, the
-screen and cleanup. It uses credits while awake, and Windows needs the person's
-own licence: tell them both first.
+A Windows VM can test a Windows build when the person has no Windows machine
+online. It also needs a full computer (KVM and Docker are there). Offer it when
+it would help; start one only after the person says yes, because it takes
+about 25 minutes, up to 21 GB of disk and credits while awake, and Windows
+needs the person's own licence. Follow `references/windows-vm.md` (`daex skill
+show daex-cloud references/windows-vm.md`): it covers the ask, the disk,
+memory, sleep, backups, the screen and cleanup.

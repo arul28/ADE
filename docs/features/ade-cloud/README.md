@@ -1217,8 +1217,18 @@ provider's health and the newest disk measure.
 - **Codex runs with full access** (approval `never`, `danger-full-access`),
   except plan mode, side chats, agent-started and recovery chats and host
   policies. An agent never lifts a chat past its own level.
-- Every agent's prompt carries one line about the computer's memory and
-  `daex cloud resize --request` (`describeAdeCloudComputer`).
+- Every agent's prompt carries one line about the computer's memory, growing
+  its disk (`--free`, no card) and asking for more memory (`--request`)
+  (`describeAdeCloudComputer`). On a full computer (`/dev/kvm` present) it adds
+  that a Windows VM can test a Windows build, to offer and start only after the
+  person says yes (`daex-cloud` skill, `references/windows-vm.md`).
+- **Where an agent may write.** On a Linux cloud computer the worktree rule
+  every prompt carries (`laneWriteScopeSentence`: the system prompt, the lane
+  directive and the Claude background prompt) widens: repository changes stay
+  in the worktree, and the home folder and Docker are the lane's too, asking
+  the person before anything heavy. Without it agents refused a Windows VM, or
+  put its disk inside the repository, where lane backups carry it. A cloud Mac
+  keeps the normal rule (only `~/drive` survives a stop).
 
 ## Sleep and busy rules
 
