@@ -57,7 +57,7 @@ export function describeAdeCloudComputer(): string | null {
     // A Mac has one size and its own simulator: no resize, and `daex apple` runs here, not on a cloud iPhone.
     return `**DAEX Cloud:** you run on this lane's own DAEX Cloud Mac (macOS, Apple silicon, ${memoryGb} GB memory, Xcode). Keep the repository, build output and caches under \`~/drive\` (the only folder a stop keeps). It stops after a few idle minutes; a running build or test counts as work. \`daex apple\` uses this Mac's own simulator. Device signing and notarization need the person's own Apple account and aren't set up here. Details: **daex-cloud**.`;
   }
-  return `**DAEX Cloud:** you run on this lane's own DAEX Cloud computer (Linux, ${memoryGb} GB memory, no swap). A command that ends with "Killed" ran out of memory: DAEX stopped the biggest process to save the computer. For more memory or disk, \`daex cloud resize --request --size <size> --reason "…"\` asks the user on a card. Details: **daex-cloud**.`;
+  return `**DAEX Cloud:** you run on this lane's own DAEX Cloud computer (Linux, ${memoryGb} GB memory, no swap). A command that ends with "Killed" ran out of memory: DAEX stopped the biggest process to save the computer. For more disk, \`daex cloud resize --free <GB> --reason "…"\` grows it with no card, up to its size's maximum (the computer restarts). For more memory, \`daex cloud resize --request --size <size> --reason "…"\` asks the user on a card. Details: **daex-cloud**.`;
 }
 
 /** What a person or an agent reads when a cloud computer refuses a second lane. Stable: the UI and the CLI show it as is. */

@@ -435,7 +435,10 @@ A disk only grows (`resize` with `disk`): by itself near full while idle
 (`cloudDiskGrow.ts`), from the Android pane (a first emulator needs ~7.2 GB;
 `androidDiskGuard.ts`), or by an agent (`daex cloud resize --free <GB>`,
 `cloud.grow_disk`, fit by `cloudDiskGrowFit`). Inside the size's maximum it needs
-no card; past it the server refuses (`tier_limit`). The grow restarts the
+no card; past it the server refuses (`tier_limit`). Disks grow in 4 GB steps
+from a 4 GB start, so a maximum off that ladder (Large's 50 GB) tops out at the
+last whole step (48): a `--disk` at or under the maximum stops there and says
+why, while a `--free` that needs more than it is refused. The grow restarts the
 computer at idle; chats continue after it (cause `disk_grow`). Chat cards come
 from `shared/cloudDiskGrowCard.ts`.
 
