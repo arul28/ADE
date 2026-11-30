@@ -4238,6 +4238,13 @@ export type AgentChatRewindFilesResult = {
    */
   skippedFiles?: AgentChatRewindSkippedFile[];
   /**
+   * When DAEX restores the files from Git (Codex, Grok): each file it will
+   * restore, with its net change from the state it goes back to (`beforeSha`,
+   * the start of the first turn that changed it) to the working tree now.
+   * `insertions` and `deletions` are their sums. Absent from an older brain.
+   */
+  fileStats?: AgentChatRewindFileStat[];
+  /**
    * The agent's own snapshots decide the files and it names no paths before
    * the rewind (Qwen, Grok): `fileChanges` is the count of file changes it
    * recorded from this point on (null when it does not say), `restoresFiles`
@@ -4247,6 +4254,11 @@ export type AgentChatRewindFilesResult = {
    * and then those files stay as they are.
    */
   agentFiles?: AgentChatRewindAgentFiles;
+};
+
+export type AgentChatRewindFileStat = TurnDiffFile & {
+  /** The commit the restore reads the file from; a diff of it against the working tree is what the restore undoes. */
+  beforeSha: string;
 };
 
 export type AgentChatRewindAgentFiles = {

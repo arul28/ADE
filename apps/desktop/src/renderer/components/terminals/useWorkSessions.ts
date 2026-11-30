@@ -4,6 +4,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import { setSessionsPinned as setSessionsPinnedAction } from "./sessionLifecycleActions";
 import { useLocation, useNavigate, useSearchParams } from "react-router-dom";
 import type { AgentChatSession, LaneSummary, TerminalSessionSummary } from "../../../shared/types";
+import { logRendererDebugEvent } from "../../lib/debugLog";
 import { nextScheduledWakeDeadlineMs, scheduledWakeState } from "../../../shared/sessionStatusPresentation";
 import { parentsWithBusySubagents } from "../../../shared/sessionSpawnNesting";
 import type { WorkBoardColumn } from "../../../shared/types/chat";
@@ -170,6 +171,37 @@ function upsertSessionByStartedAt(
   session: TerminalSessionSummary,
 ): TerminalSessionSummary[] {
   return [session, ...sessions.filter((entry) => entry.id !== session.id)].sort(compareSessionsByStartedAtDesc);
+}
+
+/**
+ * A terminal row this window showed live that a list read now lists as ended,
+ * when this window did not stop it (its own stops are recorded, not read).
+ * A live test saw a live, idle Claude CLI read as "Session ended" until a
+ * reload, with no exit on its machine; this logs what the read said, beside
+ * the brain's `pty.session_projected_detached`.
+ */
+function logTerminalRowsEndedByListRead(
+  previous: ReadonlyMap<string, TerminalSessionSummary>,
+  rows: readonly TerminalSessionSummary[],
+  pinKey: string,
+): void {
+  if (previous.size === 0) return;
+  for (const row of rows) {
+    if (row.status === "running" && row.ptyId) continue;
+    const before = previous.get(row.id);
+    if (!before || before.status !== "running" || !before.ptyId || isChatToolType(row.toolType)) continue;
+    logRendererDebugEvent("work.terminal_row_ended_by_list_read", {
+      sessionId: row.id,
+      toolType: row.toolType ?? null,
+      pinKey,
+      previousPtyId: before.ptyId,
+      status: row.status,
+      ptyId: row.ptyId ?? null,
+      runtimeState: row.runtimeState ?? null,
+      endedAt: row.endedAt ?? null,
+      exitCode: row.exitCode ?? null,
+    });
+  }
 }
 
 function mergePendingOptimisticSession(
@@ -2018,6 +2050,7 @@ export function useWorkSessions({ active = true }: UseWorkSessionsOptions = {}) 
       ) {
         return;
       }
+      logTerminalRowsEndedByListRead(sessionsByIdRef.current, rows, requestedPinKey);
       // Read through another machine's copy before an account change: that
       // account's rows are not shown. This is no answer, so the list is read
       // again (queued behind this read) and the caller awaits that read: a

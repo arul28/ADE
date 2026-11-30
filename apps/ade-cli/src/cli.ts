@@ -30915,7 +30915,9 @@ async function runServe(
   // account token on every run (githubShellShim.ts); off, they get a frozen one.
   {
     const { configureGithubShellShim } = await import("../../desktop/src/main/services/github/githubShellShim");
-    configureGithubShellShim({ env: process.env, logger: headlessProjectLogger });
+    // Its CLI entry finds the launcher in a dev checkout, where
+    // `process.resourcesPath` is not the app's (or is unset under Node).
+    configureGithubShellShim({ env: process.env, logger: headlessProjectLogger, cliEntry: process.argv[1] ?? null });
   }
   // Only the machine brain publishes the machine heartbeat; see the helper.
   const servesMachineEndpoint = servesMachineRuntimeEndpoint(rawSocketPath, machineRuntimeNames);

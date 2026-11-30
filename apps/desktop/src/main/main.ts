@@ -11661,7 +11661,13 @@ app.whenReady().then(async () => {
   });
   // `gh` and `git` in this window's agent shells and chats ask for the current
   // account token on every run (githubShellShim.ts); off, they get a frozen one.
-  configureGithubShellShim({ env: process.env, logger: getMachineMainLogger() });
+  // A dev app's `process.resourcesPath` is Electron's own; the launcher it
+  // copies as `gh.exe` is in the app's `resources/native`.
+  configureGithubShellShim({
+    env: process.env,
+    logger: getMachineMainLogger(),
+    resourcesPath: app.isPackaged ? process.resourcesPath : path.join(app.getAppPath(), "resources"),
+  });
   // Direct GitHub reads with that sign-in (no machine). Account-scoped: no pin.
   registerGithubDirectIpc({
     tokenClient: accountGithubAppClient,

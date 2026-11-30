@@ -415,6 +415,11 @@ export type TerminalSessionSummary = {
    */
   signInNeeded?: TerminalSignInNeed | null;
   /**
+   * Live-only: a tracked agent CLI at its prompt that has not run a turn yet.
+   * The row reads "Ready", not "Done": it has finished nothing. Never persisted.
+   */
+  awaitingFirstPrompt?: boolean;
+  /**
    * Settled-lifecycle columns (terminal_sessions.settled_at / status_note /
    * attention_requested_at / attention_message / last_turn_failed_at). All
    * optional for migration tolerance; nullable-ISO semantics match

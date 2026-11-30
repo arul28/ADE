@@ -1748,9 +1748,10 @@ function QuietNoticeRow({
           id={panelId}
           className="ml-[18px] space-y-1.5 border-l border-fg/[0.08] pb-1 pl-3 pt-1"
         >
-          {(grouped ? entries : entries.slice(0, 1)).map((entry) => (
+          {/* The lead's message is the line above: only its detail opens here. */}
+          {(grouped ? entries.filter((entry) => entry.key !== "lead" || entry.event.detail) : entries.slice(0, 1)).map((entry) => (
             <div key={entry.key} className="space-y-1">
-              {grouped ? (
+              {grouped && entry.key !== "lead" ? (
                 <div className="flex min-w-0 items-center gap-2 text-[length:calc(var(--chat-font-size)*10.5/14)] text-fg/55">
                   <QuietEntryIcon event={entry.event} />
                   <span className="min-w-0 break-words">{entry.event.message}</span>

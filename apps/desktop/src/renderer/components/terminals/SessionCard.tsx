@@ -113,6 +113,7 @@ import { deriveSessionRowIndicators } from "../../../shared/sessionDraftIndicato
 import { AgentBrowserPresenceBadge } from "./AgentBrowserPresenceBadge";
 import { SessionDevServerBadge } from "./SessionDevServerBadge";
 import { isTrackedAgentCliToolType } from "../../../shared/types/sessions";
+import { isAgentCliContentLine } from "../../../shared/terminalScreenLines";
 import { SideChatBadge } from "../chat/SideChatBadge";
 import { RemoteWorkBadge } from "../chat/RemoteWorkMarks";
 import { activeRemoteWorkOnRow } from "../../../shared/chatRemoteWork";
@@ -242,7 +243,8 @@ export function shouldShowCursorCloudRowBadge(connected: boolean, agentHref: str
  *      as the question while it blocks,
  *   2. the agent-authored statusNote (prefixed "done:" once settled — the
  *      outcome line),
- *   3. the sanitized terminal output tail,
+ *   3. the sanitized terminal output tail (for an agent CLI: the prompt it
+ *      was last sent, or a real line of its output, never its TUI chrome),
  *   4. the AI session summary,
  *   5. the session goal.
  */
@@ -269,7 +271,12 @@ function getPreviewLine(
       source: "note",
     };
   }
-  const output = sanitizeTerminalInlineText(session.lastOutputPreview, 120);
+  const screenLine = sanitizeTerminalInlineText(session.lastOutputPreview, 120);
+  // An agent CLI's line comes off its screen: only a line of real content,
+  // never its spinner, input box or footer (one an older brain kept included).
+  const output = screenLine && isTrackedAgentCliToolType(session.toolType) && !isAgentCliContentLine(screenLine)
+    ? ""
+    : screenLine;
   if (output && output !== primaryText) {
     return { text: output, linkify: false, source: "output" };
   }

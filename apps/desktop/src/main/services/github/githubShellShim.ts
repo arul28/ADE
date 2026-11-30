@@ -497,6 +497,8 @@ export function installGithubShellShim(args: {
   /** Windows: the native launcher to copy as `gh.exe`; resolved from the app when omitted. */
   launcherSource?: string | null;
   resourcesPath?: string | null;
+  /** The CLI entry a brain runs, so a dev brain finds `apps/desktop/resources/native` (`resolveWindowsCliLauncherSource`). */
+  cliEntry?: string | null;
 }): { install: GithubShellShimInstall | null; reason: string | null } {
   const platform = args.platform ?? process.platform;
   const hash = createHash("sha256").update(args.execPath).digest("hex").slice(0, 16);
@@ -514,7 +516,10 @@ export function installGithubShellShim(args: {
     }
     const launcherSource = args.launcherSource !== undefined
       ? args.launcherSource
-      : resolveWindowsCliLauncherSource({ resourcesPath: args.resourcesPath ?? process.resourcesPath ?? null });
+      : resolveWindowsCliLauncherSource({
+        resourcesPath: args.resourcesPath ?? process.resourcesPath ?? null,
+        cliEntry: args.cliEntry ?? null,
+      });
     const script = path.join(dir, "gh-shim.cjs");
     const spec = (mode: string) => ({
       exe: args.execPath,
@@ -728,7 +733,14 @@ export function configureGithubShellShim(args: {
   env?: NodeJS.ProcessEnv;
   platform?: NodeJS.Platform;
   launcherSource?: string | null;
+  /**
+   * The folder holding `native/ade-cli-launcher.exe`. Defaults to
+   * `process.resourcesPath`, which in a dev desktop app is Electron's own
+   * (`node_modules/electron/dist/resources`), so the dev app passes its own.
+   */
   resourcesPath?: string | null;
+  /** A brain's CLI entry (`resolveWindowsCliLauncherSource`). */
+  cliEntry?: string | null;
   logger?: { warn(message: string, meta?: Record<string, unknown>): void };
 }): string | null {
   if (shimState) return null;
@@ -741,6 +753,7 @@ export function configureGithubShellShim(args: {
     platform,
     launcherSource: args.launcherSource,
     resourcesPath: args.resourcesPath,
+    cliEntry: args.cliEntry,
   });
   if (!installed.install) {
     disabledReason = installed.reason ?? "the shim could not be written";

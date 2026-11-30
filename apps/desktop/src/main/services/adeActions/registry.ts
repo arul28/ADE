@@ -1558,7 +1558,10 @@ function buildChatDomainService(runtime: AdeRuntime): OpaqueService | null {
     },
     getTurnFileDiff: (args?: AgentChatGetTurnFileDiffArgs) => {
       if (!args) throw new Error("Turn file diff args are required.");
-      return getTurnFileDiffFromGit(runtime.projectRoot, args);
+      // The chat's own folder: a lane chat's files are in its worktree.
+      const cwd = (typeof args.sessionId === "string" ? agentChatService.getSessionWorkingDirectory(args.sessionId) : null)
+        ?? runtime.projectRoot;
+      return getTurnFileDiffFromGit(cwd, args);
     },
     saveTempAttachment: (args?: { data?: string; filename?: string }) =>
       saveAgentChatTempAttachment(runtime.projectRoot, args ?? {}),

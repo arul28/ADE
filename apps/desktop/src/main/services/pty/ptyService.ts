@@ -274,7 +274,8 @@ import {
 } from "./cliTurnSignals";
 import { CLAUDE_LANES_NOT_WORKTREES_PROMPT, claudeCliMachineSettings, mergeClaudeLaunchSettings } from "../chat/claudeMachineLaunch";
 import { readProviderMachineSettings } from "../ai/providerMachineSettings";
-import { isTerminalChromeLine, summarizeTerminalSession } from "../../utils/sessionSummary";
+import { summarizeTerminalSession } from "../../utils/sessionSummary";
+import { isAgentCliContentLine } from "../../../shared/terminalScreenLines";
 import { derivePreviewFromChunk, type PreviewCursorState } from "../../utils/terminalPreview";
 import { claudeConfigHome, codexConfigHome, factoryConfigHome, kimiCodeConfigHome } from "../shared/providerConfigHomes";
 import { checkKimiWindowsPrerequisites } from "../ai/acpExecutables";
@@ -1111,6 +1112,20 @@ type PtyEntry = {
    * no hook, so the typed line is the only sign of it.
    */
   cliGoalTypedLine?: string;
+  /**
+   * The line typed into a tracked agent CLI since its last Enter
+   * (`noteCliPromptTyping`), null when keys that move the cursor or recall
+   * history made it unknowable. The line sent becomes the row's subtitle.
+   */
+  cliPromptLine?: string | null;
+  /** Inside a bracketed paste: its line breaks are part of the prompt, not Enter. */
+  cliPromptInPaste?: boolean;
+  /**
+   * The CLI ran a turn in this process (one announced to turn listeners), or
+   * took over a session that had. Until then its idle row reads "Ready", not
+   * "Done" (`awaitingFirstPrompt`).
+   */
+  cliTurnRan?: boolean;
   /** Records the turn again when the oldest live agent stops counting (`recordCliTurnRunning`). */
   cliSubagentRecheckTimer: ReturnType<typeof setTimeout> | null;
   /**
@@ -6605,8 +6620,71 @@ export function createPtyService({
     });
   };
 
-  /** A tracked agent CLI's row line is never its TUI's chrome (spinner, footer hints, tips). */
-  const isAgentCliPreviewLine = (line: string): boolean => !isTerminalChromeLine(line);
+  /**
+   * A tracked agent CLI's row line is real content, never its TUI's chrome:
+   * a spinner verb or its fragments, the input box, key-hint footers
+   * (`isAgentCliContentLine`). Run only on the lines the preview already
+   * rebuilds, so it adds no work per chunk.
+   */
+  const isAgentCliPreviewLine = (line: string): boolean => isAgentCliContentLine(line);
+
+  /**
+   * Follows the line typed into a tracked agent CLI and returns the line an
+   * Enter sent (null when none was sent, or when it cannot be known). Keys
+   * that move the cursor or recall history (any escape sequence but a paste's
+   * markers and focus reports) make the line unknowable until the next Enter;
+   * a paste's line breaks are part of the prompt.
+   */
+  const noteCliPromptTyping = (entry: PtyEntry, data: string): string | null => {
+    let line: string | null = entry.cliPromptLine ?? "";
+    let inPaste = entry.cliPromptInPaste === true;
+    let sent: string | null = null;
+    for (let index = 0; index < data.length; index += 1) {
+      const char = data[index]!;
+      if (char === "\x1b") {
+        if (data.startsWith("\x1b[200~", index)) {
+          inPaste = true;
+          index += 5;
+          continue;
+        }
+        if (data.startsWith("\x1b[201~", index)) {
+          inPaste = false;
+          index += 5;
+          continue;
+        }
+        if (!data.startsWith("\x1b[I", index) && !data.startsWith("\x1b[O", index)) line = null;
+        const sequence = /^\x1b\[[0-?]*[ -/]*[@-~]/.exec(data.slice(index, index + 32));
+        index += sequence ? sequence[0].length - 1 : 0;
+        continue;
+      }
+      if ((char === "\r" || char === "\n") && !inPaste) {
+        if (char === "\n" && data[index - 1] === "\r") continue;
+        sent = line;
+        line = "";
+        continue;
+      }
+      if (line == null) continue;
+      if (char === "\r" || char === "\n") line += " ";
+      else if (char === "\x7f" || char === "\b") line = line.slice(0, -1);
+      else if (char === "\x15" || char === "\x03") line = "";
+      else if (char >= " " && line.length < 4_096) line += char;
+    }
+    entry.cliPromptLine = line;
+    entry.cliPromptInPaste = inPaste;
+    return sent;
+  };
+
+  /**
+   * The prompt the person just sent is the row's subtitle until the agent
+   * writes a real line of its own. A slash command, a menu answer or a line
+   * too short to read stays off the row.
+   */
+  const showSentPromptAsPreview = (entry: PtyEntry, sentLine: string): void => {
+    const prompt = sanitizeTrackedCliPromptSeed(sentLine);
+    if (!prompt || isProviderSlashCommandInput(prompt) || !isAgentCliContentLine(prompt)) return;
+    entry.latestPreviewLine = prompt.length > 220 ? `${prompt.slice(0, 219).trimEnd()}…` : prompt;
+    flushPreview(entry);
+  };
 
   const updatePreviewThrottled = (entry: PtyEntry, chunk: string) => {
     const next = derivePreviewFromChunk({
@@ -6784,6 +6862,8 @@ export function createPtyService({
     // the output already marked as working, with no phase change.
     recordCliTurnRunning(entry);
     if (!transition) return;
+    // Startup chatter is not announced, so only a real turn ends "Ready".
+    if (transition.announce && transition.to !== "idle") entry.cliTurnRan = true;
     // A turn the CLI said failed shows Failed at its prompt, not Done; the
     // next turn's start clears it, as a chat's does. Written before the row's
     // runtime state moves, so the row never shows Done in between.
@@ -6967,6 +7047,9 @@ export function createPtyService({
       noteCliGoalTypedLine(entry, data, submitted);
     }
     const before: CliTurnPhase = turn.phase;
+    const sentLine = typeof data === "string" && data.length > 0 ? noteCliPromptTyping(entry, data) : null;
+    // An Enter while the CLI waits answers its menu; that is no prompt.
+    if (sentLine != null && before !== "needs-input") showSentPromptAsPreview(entry, sentLine);
     if (isHookCliTurnSource(turn.source) && typeof data === "string" && data.length > 0) {
       const interrupt = data === "\x1b" || data === "\x03";
       // A key that picks in a Claude permission or question menu (Enter, a
@@ -7124,6 +7207,32 @@ export function createPtyService({
   const liveEntryBySessionId = (sessionId: string): [string, PtyEntry] | null => (
     Array.from(ptys.entries()).find(([, entry]) => entry.sessionId === sessionId && !entry.disposed) ?? null
   );
+
+  /** Sessions `noteSessionProjectedDetached` has logged, until they read live again. */
+  const detachedProjectionLogged = new Set<string>();
+
+  /**
+   * A terminal row stored as running that this runtime lists as ended
+   * (`detached`: no live terminal here). A live test saw a live, idle Claude
+   * CLI read as ended until a reload, with no exit logged; this names which
+   * rule decided it and what this runtime held for the session. Once per
+   * session until it reads live again.
+   */
+  const noteSessionProjectedDetached = (row: TerminalSessionSummary, ownedByLivePeer: boolean): void => {
+    if (detachedProjectionLogged.has(row.id)) return;
+    detachedProjectionLogged.add(row.id);
+    const held = [...ptys.entries()].filter(([, entry]) => entry.sessionId === row.id);
+    logger.info("pty.session_projected_detached", {
+      sessionId: row.id,
+      toolType: row.toolType ?? null,
+      rowPtyId: row.ptyId ?? null,
+      reason: ownedByLivePeer ? "owned_by_live_peer" : "no_live_terminal_here",
+      rowOwnerPid: row.ownerPid ?? null,
+      thisOwnerPid: ownerPid,
+      heldEntries: held.map(([ptyId, entry]) => ({ ptyId, disposed: entry.disposed })),
+      liveTerminals: ptys.size,
+    });
+  };
 
   /**
    * A Copilot terminal's HTTP turn hook (cliHookHttpServer.ts). Taken only
@@ -10066,6 +10175,10 @@ export function createPtyService({
             { promptSubmitted: effectiveArgs.promptSubmittedAtLaunch === true },
           )
           : null,
+        // A reopened session already ran turns; its idle row is Done.
+        cliTurnRan: priorEndState != null,
+        cliPromptLine: "",
+        cliPromptInPaste: false,
         cliTurnInterruptTimer: null,
         cliGoal: null,
         cliGoalCheckTimer: null,
@@ -12584,6 +12697,8 @@ export function createPtyService({
           && isPersistedChatToolType(row.toolType ?? null)
           && computeRuntimeState(row.id, row.status) === "running";
         const isDetachedFromThisRuntime = ownedByLivePeer || runningWithoutReachablePty;
+        if (isDetachedFromThisRuntime) noteSessionProjectedDetached(row, ownedByLivePeer);
+        else if (live && detachedProjectionLogged.size > 0) detachedProjectionLogged.delete(row.id);
         const fallbackStatus = live ? "running" : row.status;
         const computedRuntimeState: TerminalRuntimeState = isDetachedFromThisRuntime
           ? "exited"
@@ -12642,6 +12757,10 @@ export function createPtyService({
           // state, so a Work row on another machine reads it from here too.
           ...(liveEntry?.cliGoal
             ? { activeGoal: { provider: "claude", objective: liveEntry.cliGoal.condition, status: liveEntry.cliGoal.status } }
+            : {}),
+          // A CLI at its prompt that has run no turn has finished nothing.
+          ...(liveEntry?.cliTurn && liveEntry.cliTurnRan !== true && runtimeState === "idle"
+            ? { awaitingFirstPrompt: true }
             : {}),
           // A CLI waiting on its sign-in raises the row's hand for as long as it
           // waits; output never lowers it, only `releaseSignInHold`. Never stored.

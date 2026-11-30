@@ -10576,7 +10576,10 @@ export function registerIpc({
 
   handle(IPC.agentChatGetTurnFileDiff, async (_event, arg: AgentChatGetTurnFileDiffArgs) => {
     const ctx = getCtx();
-    const cwd = ctx.project?.rootPath;
+    // The chat's own folder: a lane chat's files are in its worktree, which
+    // the main checkout does not have (a new file read there as no text).
+    const cwd = (typeof arg?.sessionId === "string" ? ctx.agentChatService?.getSessionWorkingDirectory(arg.sessionId) : null)
+      ?? ctx.project?.rootPath;
     if (!cwd) throw new Error("No project root");
     // Shared with the `chat.getTurnFileDiff` runtime action. Preload prefers
     // that action and falls back to this channel, so a second copy here meant

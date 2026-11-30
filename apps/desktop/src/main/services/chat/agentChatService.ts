@@ -507,6 +507,8 @@ import { runGit } from "../git/git";
 import {
   captureWorkingTreeFingerprint,
   collectTurnDiffSummary,
+  countAddedLines,
+  parseNumstatZ,
   type WorkingTreeFingerprint,
 } from "./turnDiffSummary";
 import {
@@ -795,6 +797,7 @@ import type {
   AgentChatReactToMessageArgs,
   AgentChatReactToMessageResult,
   AgentChatRewindFilesArgs,
+  AgentChatRewindFileStat,
   AgentChatRewindFilesResult,
   AgentChatRerunLastTurnArgs,
   AgentChatRerunLastTurnResult,
@@ -86784,6 +86787,63 @@ export function createAgentChatService(args: {
     return restored;
   };
 
+  /**
+   * What restoring `files` undoes, for the rewind dialog's header and rows:
+   * each file's net change from the state the restore puts back (`beforeSha`)
+   * to the working tree now. The turns' own diff summaries cannot give this:
+   * each counts against HEAD as its turn saw it, so a new file counted whole
+   * in every turn that touched it, and the header summed them. One stat per
+   * file restored, in its order; a file with no net change reads +0 -0.
+   */
+  const measureRewindRestores = async (
+    managed: ManagedChatSession,
+    files: GitFileRewindRestore[],
+  ): Promise<{ fileStats: AgentChatRewindFileStat[]; insertions: number; deletions: number }> => {
+    const cwd = managed.laneWorktreePath;
+    const safe = files.filter((file) => isSafeRelativeGitPath(file.path));
+    const statByPath = new Map<string, AgentChatRewindFileStat>();
+    const tracked = new Set<string>();
+    const pathsBySha = new Map<string, string[]>();
+    for (const file of safe) pathsBySha.set(file.beforeSha, [...(pathsBySha.get(file.beforeSha) ?? []), file.path]);
+    const nulPaths = (stdout: string): string[] => stdout.split("\0").filter(Boolean);
+    for (const [beforeSha, paths] of pathsBySha) {
+      const [numstat, listedNow, listedBefore] = await Promise.all([
+        runGit(["diff", "--numstat", "--no-renames", "-z", beforeSha, "--", ...paths], { cwd, timeoutMs: 10_000 }),
+        runGit(["ls-files", "-z", "--", ...paths], { cwd, timeoutMs: 10_000 }),
+        runGit(["ls-tree", "-z", "--name-only", beforeSha, "--", ...paths], { cwd, timeoutMs: 10_000 }),
+      ]);
+      if (listedNow.exitCode === 0) for (const listedPath of nulPaths(listedNow.stdout)) tracked.add(listedPath);
+      if (numstat.exitCode !== 0) continue;
+      const atBefore = new Set(listedBefore.exitCode === 0 ? nulPaths(listedBefore.stdout) : []);
+      for (const file of parseNumstatZ(numstat.stdout)) {
+        const onDisk = fs.existsSync(path.resolve(cwd, file.path));
+        const status = !atBefore.has(file.path) ? "A" : onDisk ? "M" : "D";
+        statByPath.set(file.path, { ...file, status, beforeSha });
+      }
+    }
+    // Git's diff never lists a file it does not track: one the turns created
+    // and nobody added is all additions, and the restore deletes it.
+    for (const file of safe) {
+      if (statByPath.has(file.path) || tracked.has(file.path)) continue;
+      try {
+        const absolute = path.resolve(cwd, file.path);
+        const stat = await fs.promises.stat(absolute);
+        if (!stat.isFile()) continue;
+        const additions = stat.size <= 8 * 1024 * 1024 ? countAddedLines(await fs.promises.readFile(absolute)) : 0;
+        statByPath.set(file.path, { path: file.path, additions, deletions: 0, status: "A", beforeSha: file.beforeSha });
+      } catch {
+        // Gone, and not at `beforeSha` either: nothing to undo.
+      }
+    }
+    const fileStats = files.map((file) => statByPath.get(file.path)
+      ?? { path: file.path, additions: 0, deletions: 0, status: "M", beforeSha: file.beforeSha });
+    return {
+      fileStats,
+      insertions: fileStats.reduce((sum, stat) => sum + stat.additions, 0),
+      deletions: fileStats.reduce((sum, stat) => sum + stat.deletions, 0),
+    };
+  };
+
   /** The files a DAEX file rewind left alone (`GitFileRewindPlan.skippedFiles`), once, after it ran. */
   const emitRewindSkippedFilesNotice = (managed: ManagedChatSession, skippedFiles: GitFileRewindPlan["skippedFiles"]): void => {
     if (!skippedFiles.length) return;
@@ -87267,8 +87327,11 @@ export function createAgentChatService(args: {
     const skipped = daexFiles?.skippedFiles.length ? { skippedFiles: daexFiles.skippedFiles } : {};
     // The agent's own count only where its numbers are the ones shown.
     const agentFiles = daexFiles ? {} : { agentFiles: { agentName: name, fileChanges, restoresFiles } };
-    const insertions = daexFiles ? daexFiles.insertions : restoresFiles ? point.insertions ?? 0 : 0;
-    const deletions = daexFiles ? daexFiles.deletions : restoresFiles ? point.deletions ?? 0 : 0;
+    // DAEX's numbers are only the files it will restore, net of every turn.
+    const measured = daexFiles ? await measureRewindRestores(managed, daexFiles.restoreFiles) : null;
+    const fileStats = measured ? { fileStats: measured.fileStats } : {};
+    const insertions = measured ? measured.insertions : restoresFiles ? point.insertions ?? 0 : 0;
+    const deletions = measured ? measured.deletions : restoresFiles ? point.deletions ?? 0 : 0;
     if (dryRun) {
       return {
         canRewind: true,
@@ -87279,6 +87342,7 @@ export function createAgentChatService(args: {
         conversationRollback: true,
         ...agentFiles,
         ...skipped,
+        ...fileStats,
       };
     }
     const executeParams = rewind.executeParams({ sessionId, point });
@@ -87438,15 +87502,17 @@ export function createAgentChatService(args: {
         };
       }
       const skipped = plan.skippedFiles.length ? { skippedFiles: plan.skippedFiles } : {};
+      const measured = await measureRewindRestores(managed, plan.restoreFiles);
       if (dryRun) {
         return {
           canRewind: true,
           filesChanged: plan.filesChanged,
-          insertions: plan.insertions,
-          deletions: plan.deletions,
+          insertions: measured.insertions,
+          deletions: measured.deletions,
           dryRun,
           conversationRollback: true,
           ...skipped,
+          fileStats: measured.fileStats,
         };
       }
 
@@ -87466,8 +87532,8 @@ export function createAgentChatService(args: {
       return {
         canRewind: true,
         filesChanged: restoredFiles,
-        insertions: plan.insertions,
-        deletions: plan.deletions,
+        insertions: measured.insertions,
+        deletions: measured.deletions,
         dryRun,
         conversationRollback: true,
         ...skipped,
@@ -90515,6 +90581,19 @@ ${schedule.prompt}`
     getContextUsage,
     getClaudeUsage,
     rewindFiles,
+    /**
+     * The folder a chat runs in (its lane's worktree, or a personal chat's
+     * own folder), where its turns' files are; null for an id that is not a
+     * chat. The rewind dialog's diff reads the file on disk from here, not
+     * from the project's main checkout.
+     */
+    getSessionWorkingDirectory: (sessionId: string): string | null => {
+      try {
+        return ensureManagedSession(sessionId).laneWorktreePath || null;
+      } catch {
+        return null;
+      }
+    },
     rerunLastTurn,
     codexFuzzyFileSearch,
     dispose,

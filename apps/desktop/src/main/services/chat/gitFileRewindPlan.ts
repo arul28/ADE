@@ -10,8 +10,6 @@ export type GitFileRewindPlan = {
   targetTurnId: string | null;
   hasLaterUserMessage: boolean;
   filesChanged: string[];
-  insertions: number;
-  deletions: number;
   restoreFiles: GitFileRewindRestore[];
   skippedFiles: AgentChatRewindSkippedFile[];
   busyPeerTitle: string | null;
@@ -47,8 +45,6 @@ export function planGitFileRewind(args: {
   let hasLaterUserMessage = false;
   const restoreByPath = new Map<string, GitFileRewindRestore>();
   const skippedByPath = new Map<string, AgentChatRewindSkippedFile["reason"]>();
-  let insertions = 0;
-  let deletions = 0;
 
   for (const envelope of args.envelopes) {
     const event = envelope.event;
@@ -69,9 +65,11 @@ export function planGitFileRewind(args: {
         : null;
     }
 
+    // A turn's own line counts are against HEAD as that turn saw it (a new
+    // file counts whole in every turn that touched it), so they are not
+    // summed: what a restore undoes is measured from Git when the dialog asks
+    // (`measureRewindRestores` in agentChatService.ts).
     if (event.type !== "turn_diff_summary") continue;
-    insertions += Math.max(0, event.totalAdditions);
-    deletions += Math.max(0, event.totalDeletions);
     const dirtyAtStart = event.dirtyAtStart ? new Set(event.dirtyAtStart) : null;
     for (const file of event.files) {
       const filePath = file.path.trim();
@@ -113,8 +111,6 @@ export function planGitFileRewind(args: {
     targetTurnId,
     hasLaterUserMessage,
     filesChanged: [...restoreByPath.keys()],
-    insertions,
-    deletions,
     restoreFiles: [...restoreByPath.values()],
     skippedFiles: [...skippedByPath].map(([filePath, reason]) => ({ path: filePath, reason })),
     busyPeerTitle,
