@@ -185,6 +185,12 @@ import { isSyncMachineWork } from "../power/cloudMoveMark";
 
 type BrainProjectActionsSyncHandlerArgs = {
   logger: Logger;
+  /**
+   * Device ids whose pairing this brain dropped (a computer the account signed
+   * out and wiped). Each one's live socket here closes at once: a socket
+   * authenticates at its hello and never rereads the pairing store.
+   */
+  subscribeDroppedDevices?: (listener: (deviceId: string) => void) => () => void;
   /** A phone typed into a terminal here: use that keeps an ADE Cloud computer awake. */
   onRemoteUse?: (use: { action: string; args: unknown } | "terminal_input") => void;
   /**
@@ -819,6 +825,15 @@ export function createBrainProjectActionsSyncHandler(
   // command is routed to its project's scope.
 
   const peers = new Set<BrainPeerState>();
+  args.subscribeDroppedDevices?.((deviceId) => {
+    for (const peer of peers) {
+      if (!peer.authenticated || peer.metadata?.deviceId !== deviceId) continue;
+      args.logger.warn("sync_brain.dropped_device_closed", { peerDeviceId: deviceId });
+      pairedChannelService.closePeer(peer.ws, "Pairing revoked.", true);
+      peer.authenticated = false;
+      closeSocketQuietly(peer.ws, 4003, "Pairing revoked");
+    }
+  });
   const rosterFanout = createSyncRosterFanout<BrainPeerState>({
     provider: args.rosterProvider,
     subscribers: () => [...peers].filter((peer) =>

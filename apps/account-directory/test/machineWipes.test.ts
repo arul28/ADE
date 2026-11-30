@@ -88,6 +88,14 @@ describe("sign out and wipe a computer", () => {
     const after = await registerAs(owner, "laptop", laptop.pubkey);
     expect(after.status).toBe(403);
     expect(await after.json()).not.toHaveProperty("wipe");
+
+    // The same key back on the roster (a re-pair) and wiped again is a new,
+    // unfinished wipe with a new nonce, never "wiped" from the last one.
+    expect((await registerAs(await mintFreshAuthToken("user_1"), "laptop", laptop.pubkey, { pairing: true })).status).toBe(200);
+    const again = await call(request("DELETE", "/account/machines/laptop?wipe=1&from=desk", owner));
+    expect(await again.json()).toMatchObject({ wipe: { state: "pending", confirmedAt: null } });
+    const second = await (await registerAs(owner, "laptop", laptop.pubkey)).json() as { wipe: { nonce: string } };
+    expect(second.wipe.nonce).not.toBe(refusal.wipe.nonce);
   });
 
   it.each([

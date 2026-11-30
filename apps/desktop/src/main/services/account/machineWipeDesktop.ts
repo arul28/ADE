@@ -14,6 +14,11 @@ import { writeTextAtomic } from "../shared/utils";
  *
  * Event driven: one `fs.watch` on the home folder (no timer), plus one read
  * at start for a wipe that ran while the app was closed.
+ *
+ * Done is recorded only when every clear worked and the marker says so; a
+ * failure leaves it unfinished for the next launch, and the app relaunches
+ * only after a successful write, so a file it cannot write never loops it.
+ * One attempt per launch.
  */
 export function startMachineWipeWatch(args: {
   adeHome: string;
@@ -23,6 +28,7 @@ export function startMachineWipeWatch(args: {
 }): () => void {
   const markerPath = path.join(args.adeHome, MACHINE_WIPE_MARKER_FILE);
   let handling = false;
+  let attempted = false;
   let disposed = false;
 
   const readMarker = (): MachineWipeMarker | null => {
@@ -35,23 +41,31 @@ export function startMachineWipeWatch(args: {
   };
 
   const handle = async (): Promise<void> => {
-    if (handling || disposed) return;
+    if (handling || attempted || disposed) return;
     const marker = readMarker();
     if (!marker || marker.desktopCleared) return;
     handling = true;
+    attempted = true;
     args.logger.warn("desktop.machine_wipe_clearing", { wipedAt: marker.wipedAt });
     try {
       await args.clearWindowData();
     } catch (error) {
+      // Left unfinished: the next launch clears again.
       args.logger.warn("desktop.machine_wipe_clear_failed", { error: error instanceof Error ? error.message : String(error) });
+      handling = false;
+      return;
     }
     // Re-read: the brain may have rewritten the marker (its receipt) meanwhile.
     const latest = readMarker() ?? marker;
     try {
       writeTextAtomic(markerPath, `${JSON.stringify({ ...latest, desktopCleared: true }, null, 2)}\n`, { mode: 0o600 });
-    } catch {
-      // Cleared either way; a second clear on the next start costs nothing.
+    } catch (error) {
+      // Cleared, but unrecorded: relaunching would clear and relaunch forever.
+      args.logger.warn("desktop.machine_wipe_marker_write_failed", { error: error instanceof Error ? error.message : String(error) });
+      handling = false;
+      return;
     }
+    handling = false;
     if (!disposed) args.relaunch();
   };
 

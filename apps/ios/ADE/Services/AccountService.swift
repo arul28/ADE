@@ -1144,6 +1144,8 @@ final class AccountService: ObservableObject {
       if identity?.userId != nextIdentity.userId {
         invalidatePairingAuthorization()
         clearAttentionSnapshot()
+        // Another account's signed-out computers are not this one's.
+        machineWipes = []
         CrashReporting.setUser(accountId: nextIdentity.userId)
       }
       SyncService.shared?.removeAccountOwnedPairings(exceptOwnerId: nextIdentity.userId)

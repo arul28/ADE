@@ -191,6 +191,7 @@ export async function forgetDeletedAccountComputers(env: Pick<CloudEnv, "DB">, u
   await env.DB.batch([
     env.DB.prepare("delete from machines where user_id = ?").bind(userId),
     env.DB.prepare("delete from revoked_machines where user_id = ?").bind(userId),
+    env.DB.prepare("delete from machine_wipes where user_id = ?").bind(userId),
     env.DB.prepare("delete from machine_pairing_grants where user_id = ?").bind(userId),
     env.DB.prepare("delete from cloud_jobs where user_id = ?").bind(userId),
     env.DB.prepare("delete from jev_bonus_days where user_id = ?").bind(userId),

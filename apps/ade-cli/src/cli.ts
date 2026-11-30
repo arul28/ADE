@@ -32080,6 +32080,8 @@ async function runServe(
   // handler verifies PINs against these and the RPC surface below mutates the
   // same instances, so both see the same in-memory state.
   const brainMachineSyncStores = resolveBrainMachineSyncStores(layout.secretsDir);
+  /** Told when a pairing is dropped for a wiped computer (`onPublished` below). */
+  const droppedDeviceListeners = new Set<(deviceId: string) => void>();
   // Same file the per-scope sync services read; another store instance is fine
   // because every read reloads the file. The path doubles as the machine-wide
   // key for the shared relay tunnel client, so a projectless brain and a later
@@ -32341,6 +32343,10 @@ async function runServe(
   sharedSyncListener?.setFallbackConnectionHandler(
     createBrainProjectActionsSyncHandler({
       logger: headlessProjectLogger,
+      subscribeDroppedDevices: (listener) => {
+        droppedDeviceListeners.add(listener);
+        return () => droppedDeviceListeners.delete(listener);
+      },
       onRemoteUse: noteSyncRemoteUse,
       // A lane share guest goes to its project's host (the router set below).
       routeLaneShareGuest: async (handoff) => (await sharedSyncListener?.routeLaneShareGuest(handoff)) ?? false,
@@ -34761,6 +34767,8 @@ async function runServe(
           for (const deviceId of event.wipedDeviceIds) {
             if (!brainMachineSyncStores.pairingStore.hasPairingRecord(deviceId)) continue;
             brainMachineSyncStores.pairingStore.revoke(deviceId);
+            // The projectless ingress: its sockets never reread the store.
+            for (const listener of droppedDeviceListeners) listener(deviceId);
             void activeSyncHostScopeWithoutBooting()
               .then((scope) => scope?.runtime.syncService?.forgetDevice(deviceId))
               .catch((error: unknown) => {

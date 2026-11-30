@@ -2297,22 +2297,28 @@ app.whenReady().then(async () => {
   startMachineWipeWatch({
     adeHome: machineAdeLayout.adeDir,
     logger: { info: (event, meta) => logMachineEvent("info", event, meta ?? {}), warn: (event, meta) => logMachineEvent("warn", event, meta ?? {}) },
+    // Tries every clear, then throws if any failed, so the watcher leaves
+    // the wipe unfinished for the next launch.
     clearWindowData: async () => {
       const partitionsDir = path.join(app.getPath("userData"), "Partitions");
       let partitionNames: string[] = [];
       try {
         partitionNames = fs.readdirSync(partitionsDir);
-      } catch {
-        partitionNames = [];
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
       }
       const sessions = [
         session.defaultSession,
         ...partitionNames.map((name) => session.fromPartition(`persist:${name}`)),
       ];
+      const failures: unknown[] = [];
       for (const target of sessions) {
-        await target.clearStorageData().catch(() => undefined);
-        await target.clearCache().catch(() => undefined);
-        await target.clearAuthCache().catch(() => undefined);
+        for (const clear of [() => target.clearStorageData(), () => target.clearCache(), () => target.clearAuthCache()]) {
+          await clear().catch((error: unknown) => { failures.push(error); });
+        }
+      }
+      if (failures.length > 0) {
+        throw new Error(`${failures.length} window data clears failed: ${failures.map((error) => error instanceof Error ? error.message : String(error)).join("; ")}`);
       }
     },
     relaunch: () => {

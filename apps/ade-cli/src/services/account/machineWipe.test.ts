@@ -32,12 +32,13 @@ function fixture() {
   }
   const project = path.join(root, "repo");
   write(path.join(project, "src/index.ts"), "export {};");
-  for (const file of ["ade.db", "transcripts/chat/1.jsonl", "cto/memory.md", "secrets/api-keys.v1.bin", "cache/x", "local.yaml", "skills/review.md", "templates/pr.md", "worktrees/lane-b/src/feature.ts", "ade.yaml"]) {
+  for (const file of ["ade.db", "transcripts/chat/1.jsonl", "transcripts/README.md", "cto/memory.md", "secrets/api-keys.v1.bin", "cache/x", "local.yaml", "skills/review.md", "templates/pr.md", "worktrees/lane-b/src/feature.ts", "ade.yaml"]) {
     write(path.join(project, ".ade", file));
   }
   execFileSync("git", ["init", "-q"], { cwd: project });
   // A project that commits a file DAEX would otherwise treat as its own.
-  execFileSync("git", ["add", "src/index.ts", ".ade/skills/review.md", ".ade/ade.yaml"], { cwd: project });
+  // A committed file inside a DAEX-local folder keeps only itself.
+  execFileSync("git", ["add", "src/index.ts", ".ade/skills/review.md", ".ade/ade.yaml", ".ade/transcripts/README.md"], { cwd: project });
   execFileSync("git", ["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-qm", "init"], { cwd: project });
   const { publicKey, privateKey } = generateKeyPairSync("ed25519");
   return { root, home, project, publicKey, privateKey };
@@ -66,7 +67,8 @@ describe("runMachineWipe", () => {
     expect(left(path.join(home, "runtime"))).toEqual(["brain-run"]);
     expect(fs.existsSync(path.join(home, "worktrees/lane-a/src.ts"))).toBe(true);
     // The project: its own files and git data, committed DAEX files, shared assets and lanes stay.
-    expect(left(path.join(project, ".ade"))).toEqual(["ade.yaml", "skills", "templates", "worktrees"]);
+    expect(left(path.join(project, ".ade"))).toEqual(["ade.yaml", "skills", "templates", "transcripts", "worktrees"]);
+    expect(left(path.join(project, ".ade/transcripts"))).toEqual(["README.md"]);
     expect(fs.readFileSync(path.join(project, "src/index.ts"), "utf8")).toBe("export {};");
     expect(fs.existsSync(path.join(project, ".git/HEAD"))).toBe(true);
     expect(fs.existsSync(path.join(project, ".ade/worktrees/lane-b/src/feature.ts"))).toBe(true);
@@ -75,6 +77,31 @@ describe("runMachineWipe", () => {
     const receipt = sent[0]!;
     expect(verify(null, Buffer.from(machineWipeReceiptMessage("laptop", "n0nce")), publicKey, Buffer.from(receipt.signature, "base64"))).toBe(true);
     expect(marker.receipt).toBeNull();
+  });
+
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)("holds the receipt while a file is left, and sends it once a later start removes it", async () => {
+    const { home, project, privateKey } = fixture();
+    // A folder whose contents cannot be removed stands in for a file Windows holds open.
+    const held = path.join(project, ".ade/cache");
+    fs.chmodSync(held, 0o500);
+    const sent: string[] = [];
+    const deps = {
+      adeHome: home,
+      platform: process.platform,
+      projectRoots: () => [project],
+      signReceipt: (message: string) => sign(null, Buffer.from(message), privateKey).toString("base64"),
+      signOut: () => {},
+      sendReceipt: async (receipt: { nonce: string }) => { sent.push(receipt.nonce); return true; },
+      logger: quiet,
+    };
+    const marker = await runMachineWipe(deps, { baseUrl: "https://directory.test", machineKey: "laptop", nonce: "n0nce", requestedAt: 1 });
+    expect(marker.leftovers).toEqual([held]);
+    expect(sent).toEqual([]);
+
+    fs.chmodSync(held, 0o700);
+    await finishMachineWipe(deps);
+    expect(fs.existsSync(held)).toBe(false);
+    expect(sent).toEqual(["n0nce"]);
   });
 
   it("keeps an unsent receipt and the second sweep for the next start", async () => {
@@ -95,7 +122,7 @@ describe("runMachineWipe", () => {
     const sent: string[] = [];
     await finishMachineWipe({ adeHome: home, platform: "linux", logger: quiet, sendReceipt: async (receipt) => { sent.push(receipt.nonce); return true; } });
     expect(sent).toEqual(["n0nce"]);
-    expect(fs.existsSync(path.join(project, ".ade/transcripts"))).toBe(false);
+    expect(fs.readdirSync(path.join(project, ".ade/transcripts"))).toEqual(["README.md"]);
     expect(fs.existsSync(path.join(home, "ade.db"))).toBe(false);
     const marker = JSON.parse(fs.readFileSync(path.join(home, "machine-wiped.json"), "utf8"));
     expect(marker).toMatchObject({ receipt: null, resweepProjectRoots: null });

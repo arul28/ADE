@@ -633,20 +633,29 @@ decides; the computers only carry it out.
    account can put any key on its own roster. No new poll: the wipe rides the
    heartbeat the brain already makes, and the one it makes at every start.
 3. The brain (`machineWipe.ts`) signs the receipt with its machine identity
-   key, signs out, deletes the DAEX home except `tools`, `bin`, `sock`,
-   `worktrees` and `runtime/brain-run`, deletes each project's DAEX folder
-   except lane `worktrees`, shared assets and anything git tracks, deletes
-   DAEX's macOS keychain items, writes `machine-wiped.json`, posts
-   `POST /account/machines/:key/wipe-receipt` (no bearer; Ed25519 over
-   `daex-machine-wipe-receipt-v1\n<key>\n<nonce>` against the `pubkey` copied
-   at request time; compare-then-write in one statement), and stops. The next
-   start sweeps the same places once more, retries a held file (Windows) and an
-   unsent receipt.
+   key and writes `machine-wiped.json` before it deletes anything. It signs
+   out, removes the sign-ins DAEX copied in from the account, deletes the DAEX
+   home except `tools`, `bin`, `sock`, `worktrees` and `runtime/brain-run`,
+   and in each project's DAEX folder keeps lane `worktrees`, shared assets and
+   each file git tracks (only that file, never untracked files beside it; when
+   git cannot answer, only the entries DAEX keeps out of git go). It deletes
+   DAEX's macOS keychain items and stops. Names compare case-insensitively on
+   Windows. The receipt, `POST /account/machines/:key/wipe-receipt` (no
+   bearer; Ed25519 over `daex-machine-wipe-receipt-v1\n<key>\n<nonce>`
+   against the `pubkey` copied at request time; compare-then-write in one
+   statement; no receipt without a key), goes only once nothing is left: a
+   held file, an unreadable folder or a busy store keeps it in the marker, and
+   each start retries those, sweeps once more, then sends it.
 4. The desktop app watches the DAEX home for the marker (`fs.watch`, no
    timer), clears every session's storage, cache and auth cache (the in-app
-   browser's sign-ins), and relaunches signed out (`machineWipeDesktop.ts`).
-5. Every other computer's heartbeat answer carries `wipedDeviceIds` (14 days);
-   the brain drops any pairing with those devices and closes them. The list
+   browser's sign-ins), records that only when every clear worked, and
+   relaunches signed out only after that record is written
+   (`machineWipeDesktop.ts`).
+5. Every other computer's heartbeat answer carries `wipedDeviceIds` (the 50
+   newest, no time window); the brain drops any pairing with those devices and
+   closes their live sockets, on a project host and on the projectless
+   ingress. A wipe of a key whose last wipe finished starts over with a new
+   nonce. Account deletion removes `machine_wipes` rows. The list
    answer carries `wipes` (30 days), which the desktop and the phone show as
    **Wipe pending**, **Wiping** or **Wiped** with times.
 

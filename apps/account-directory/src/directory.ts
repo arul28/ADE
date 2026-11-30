@@ -30,7 +30,7 @@ import {
   handleWipeReceipt,
   listMachineWipes,
   pendingWipeForRegister,
-  recentlyWipedDeviceIds,
+  listWipedDeviceIds,
   requestMachineWipe,
 } from "./machineWipes";
 
@@ -1191,7 +1191,7 @@ async function handleRegister(
 /** Never fails the heartbeat: a failure leaves the field out and goes to Sentry. */
 async function readHeartbeatWipedDeviceIds(userId: string, ownDeviceId: string, env: Env): Promise<string[]> {
   try {
-    return (await recentlyWipedDeviceIds(env.DB, userId, Date.now())).filter((id) => id !== ownDeviceId);
+    return (await listWipedDeviceIds(env.DB, userId)).filter((id) => id !== ownDeviceId);
   } catch (error) {
     reportCloudFailure("directory.wiped_device_ids_failed", {
       userId,

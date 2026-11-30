@@ -1154,13 +1154,20 @@ export function createAccountBridge(options: AccountBridgeOptions): AccountBridg
     },
 
     wipeMachine: async (machineKey: string): Promise<AdeAccountMachineRemovalResult> => {
+      // The self guard needs this computer's key: without it, refuse rather
+      // than risk wiping the computer the person is using.
       let localKey: string | null = null;
       try {
         localKey = options.localMachineKey?.()?.trim() || null;
-      } catch {
-        localKey = null;
+      } catch (error) {
+        options.logger?.warn("account.machine_wipe_local_key_unreadable", {
+          error: error instanceof Error ? error.message : String(error),
+        });
       }
-      if (localKey && localKey === machineKey.trim()) {
+      if (!localKey) {
+        throw new Error(`${BRAND.NAME} couldn't read this computer's identity, so nothing was signed out. Try again in a moment.`);
+      }
+      if (localKey === machineKey.trim()) {
         throw new Error(`This is the computer you are using. Sign out of ${BRAND.NAME} here from the Account page instead.`);
       }
       const result = await directoryService().deleteMachine(machineKey, { wipe: true, fromMachineKey: localKey });
@@ -1176,6 +1183,12 @@ export function createAccountBridge(options: AccountBridgeOptions): AccountBridg
           machineKey,
           error: error instanceof Error ? error.message : String(error),
         });
+        // As removal says it: the computer is signed out and its wipe is
+        // recorded, only its Activity is left. Asking again is safe.
+        throw new Error(
+          `The computer was signed out and its wipe is recorded, but its Activity could not be cleared. `
+          + "Try Sign out and wipe again to finish clearing it.",
+        );
       }
       return result;
     },

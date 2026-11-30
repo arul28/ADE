@@ -22,6 +22,13 @@ export type MachineWipeMarker = {
   desktopCleared: boolean;
   /** Projects the next brain start sweeps once more, then null. */
   resweepProjectRoots: string[] | null;
+  /**
+   * Copied sign-ins whose removal failed (a busy store), retried at each start
+   * (`AppliedEntry` from `providerLoginApply.ts`: paths and short hashes, no secrets).
+   */
+  pendingCarriedSignIns: unknown[];
+  /** A folder could not be listed, or the wipe has not run to its end yet. */
+  sweepIncomplete: boolean;
 };
 
 /** What the confirm dialog says is wiped, and what is left. One list for every client. */

@@ -27,8 +27,6 @@ import { readBoundedBody } from "./sinkUtils";
 
 /** How long a finished or abandoned wipe stays on the machine list. */
 export const MACHINE_WIPE_LIST_WINDOW_MS = 30 * 24 * 60 * 60_000;
-/** How long the heartbeat tells the account's other computers to drop a wiped device's pairing. */
-export const MACHINE_WIPE_DEVICE_DROP_WINDOW_MS = 14 * 24 * 60 * 60_000;
 /** The receipt is a nonce and a signature; anything bigger is not one. */
 const MAX_RECEIPT_BODY_BYTES = 4 * 1024;
 const MAX_WIPES_LISTED = 50;
@@ -84,8 +82,9 @@ function randomNonce(): string {
 
 /**
  * Record the revocation and the wipe, and drop the roster row, in one batch.
- * A retry keeps the first request's nonce and time (`do nothing`): the
- * computer may already hold that nonce.
+ * A retry of an unfinished wipe keeps its nonce, time and delivery (the
+ * computer may already hold that nonce). A finished one starts over: the same
+ * key back on the roster means a computer that still has to be wiped.
  */
 async function recordMachineWipe(
   db: D1Database,
@@ -109,8 +108,17 @@ async function recordMachineWipe(
     `).bind(args.userId, args.machineKey, args.deviceId, args.nowMs),
     db.prepare(`
       insert into machine_wipes(user_id, machine_key, device_id, name, pubkey, nonce, requested_at, requested_by)
-      values (?, ?, ?, ?, ?, ?, ?, ?)
-      on conflict(user_id, machine_key) do nothing
+      values (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+      on conflict(user_id, machine_key) do update set
+        device_id = coalesce(?3, machine_wipes.device_id),
+        name = coalesce(?4, machine_wipes.name),
+        pubkey = coalesce(?5, machine_wipes.pubkey),
+        nonce = ?6,
+        requested_at = ?7,
+        requested_by = ?8,
+        delivered_at = null,
+        confirmed_at = null
+      where machine_wipes.confirmed_at is not null
     `).bind(
       args.userId,
       args.machineKey,
@@ -229,14 +237,19 @@ export async function listMachineWipes(db: D1Database, userId: string, nowMs: nu
   return rows.map(statusOf);
 }
 
-/** Device ids of this account's recently wiped computers, for the heartbeat answer. */
-export async function recentlyWipedDeviceIds(db: D1Database, userId: string, nowMs: number): Promise<string[]> {
+/**
+ * Device ids of this account's wiped computers, newest first, for the
+ * heartbeat answer. No time window: a computer that was off for months must
+ * still learn to drop its pairing with them. Bounded by count instead.
+ */
+export async function listWipedDeviceIds(db: D1Database, userId: string): Promise<string[]> {
   const rows = (await db.prepare(`
     select device_id
       from machine_wipes
-     where user_id = ? and requested_at > ? and device_id is not null
+     where user_id = ? and device_id is not null
+     order by requested_at desc
      limit ?
-  `).bind(userId, nowMs - MACHINE_WIPE_DEVICE_DROP_WINDOW_MS, MAX_DEVICE_IDS).all<{ device_id: string }>()).results ?? [];
+  `).bind(userId, MAX_DEVICE_IDS).all<{ device_id: string }>()).results ?? [];
   return rows.map((row) => row.device_id);
 }
 
@@ -297,9 +310,10 @@ export async function handleWipeReceipt(request: Request, db: D1Database, machin
   `).bind(machineKey, nonce).first<{ user_id: string; pubkey: string | null; confirmed_at: number | null }>();
   if (!row) return jsonResponse({ error: "no such wipe", code: "wipe_not_found" }, 404);
   if (row.confirmed_at != null) return jsonResponse({ ok: true, confirmedAt: row.confirmed_at });
-  // A computer that never published a key is held to the nonce alone, which
-  // only its own register call (its account token and its machine key) got.
-  if (row.pubkey && !(await verifyReceiptSignature(row.pubkey, machineWipeReceiptMessage(machineKey, nonce), signature))) {
+  // Only the computer's own key proves it wiped. A computer that never
+  // published one stays "wiping": the nonce alone went to any register under
+  // this account and this key, which is not proof the computer itself acted.
+  if (!row.pubkey || !(await verifyReceiptSignature(row.pubkey, machineWipeReceiptMessage(machineKey, nonce), signature))) {
     return jsonResponse({ error: "receipt signature does not match this computer", code: "wipe_receipt_invalid" }, 403);
   }
   // Compare and write in one statement: a second receipt changes nothing.
