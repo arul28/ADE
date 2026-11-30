@@ -687,7 +687,7 @@ DAEX owns the record and the UI; the vendor's goal mechanism is the engine.
 | Claude | `/goal <condition>` / `/goal clear`; DAEX also tracks it (`noteClaudeGoalCommand`, `settleClaudeGoalOnTurnEnd`) because `active_goal` is unreliable | Set, edit, clear; between turns |
 | Copilot | `/goal` in Autopilot, settled by `session.task_complete` ([Copilot doc](copilot-sdk-provider.md#goals-goal)) | Set, edit, clear; between turns |
 | Muse | MSP `goal/set`, `edit`, `pause`, `resume`, `clear`; `session/goalChanged` carries the whole goal | Set, edit, pause/resume, clear; any time |
-| OpenCode | `/goal` command through `client.session.command` (only when OpenCode lists `goal`) | Set, edit, pause/resume, clear; between turns; status not reported |
+| OpenCode | 2.4's goal plugin: `/goal <objective>\|pause\|resume\|clear` through `client.session.command` (only when OpenCode lists `goal`); status from `opencode.goal` `get` (reopen, after a gap) and its `rpc.opencode.goal.changed` event (`applyOpenCodeGoal`) | Set, edit (a new goal), pause/resume, clear; any time (during a turn straight to the command endpoint, `delivery: "queue"`) |
 | Qwen | ACP `goal` command; `qwen/notify/session/goal-changed` carries only the session id | Set, edit, pause/resume, clear; between turns; status not reported |
 | Grok | ACP `goal` command (`<objective>\|pause\|resume\|clear`), when goal mode is on | Set, edit, pause/resume, clear; between turns; status not reported |
 | Devin | ACP `goal` command (`<objective>\|resume\|clear`) | Set, edit, clear; between turns; status not reported |

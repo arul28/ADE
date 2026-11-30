@@ -233,17 +233,14 @@ export const kimiDialect = defineAcpDialect({
   // `session_cancel` is registered as a notification, not a request, in these
   // binaries. The spec-form notification is the method they implement.
   cancelStyle: "notification",
-  // DAEX's bundled skills as Kimi project skills. 2.8.1's `session/new`
-  // passes `additionalDirectories` to `sessions.create({ additionalDirs })`,
-  // and Kimi scans `<dir>/.agents/skills` in each workspace folder
-  // (`projectRootsForDirs`). The folder is the lane's skill shim, laid out that
-  // way (`cursorAgentSkillShim.ts`). `session/load` and `session/resume`
-  // ignore the field ("engine merges dirs only on create"); the session keeps
-  // the folders it was created with.
-  nativeSkillDirs: {
-    mechanism: "kimi-additional-directories",
-    params: (dirs) => ({ additionalDirectories: [...dirs] }),
-  },
+  // No `nativeSkillDirs`: Kimi 2.8.1 has no per-session skill folder over ACP.
+  // `session/new`'s `additionalDirectories` reach `sessions.create({
+  // additionalDirs })` → `mergeAdditionalDirs`, the session's ephemeral
+  // folders, and its project skill source (`WorkspaceRootSkillSource.workDirs`)
+  // scans only the main folder, the cwd and `sharedAdditionalDirs` (the saved
+  // `.kimi-code/local.toml` and `projects.json` folders). `kimi acp` passes no
+  // `--skills-dir` to `runAcpServer`. DAEX's skills reach Kimi chats as text
+  // (`/daex-*`) and the roots in the guidance, as for Droid and Muse.
   // Subagent rows from the `Agent` and `AgentSwarm` tool calls (`createKimiSubagentTracker`).
   subagentTracker: createKimiSubagentTracker,
   poolEnvKeys: ["KIMI_CODE_HOME", "MOONSHOT_API_KEY"],

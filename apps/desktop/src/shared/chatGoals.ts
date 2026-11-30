@@ -6,7 +6,8 @@ import type { ProviderChatProfile } from "./providerCapabilities";
  *
  * DAEX owns the concept, the record and the card; the vendor's goal mechanism
  * is the engine (Codex `thread/goal/*`, Muse MSP `goal/*`, Claude's and
- * Copilot's `/goal`, the `/goal` command of OpenCode and the ACP agents,
+ * Copilot's `/goal`, the `/goal` command of OpenCode's goal plugin (status
+ * from its `opencode.goal` RPC) and of the ACP agents,
  * Cursor's model-owned `create_goal` / `update_goal` tools, asked by prompt).
  * What a provider can do is its profile's `goals` row
  * (`shared/providerCapabilities.ts`); this module is the record and its
@@ -28,8 +29,8 @@ export type ChatGoal = {
   /** Epoch milliseconds of the last change DAEX saw. */
   updatedAt: number;
   /**
-   * False when the provider reports no goal status back (OpenCode, Grok,
-   * Antigravity), or before Qwen's and Devin's goal reads answer: the record
+   * False when the provider reports no goal status back (Grok, Antigravity),
+   * or before Qwen's and Devin's goal reads answer: the record
    * is what DAEX sent, and the card says the status isn't reported.
    */
   statusReported: boolean;
@@ -168,6 +169,39 @@ export function chatGoalFromClaudeGoal(goal: ClaudeActiveGoal | null | undefined
     statusReported: true,
     ...(goal.iterations > 0 ? { checks: goal.iterations } : {}),
     ...(lastReason ? { lastReason } : {}),
+  };
+}
+
+/**
+ * OpenCode 2.4's goal plugin state (`Goal.State`: `{ id, objective, status:
+ * active|paused|complete, reason?, rounds, … }`, from `opencode.goal` `get`
+ * and its `changed` event) as the shared record. Null for no goal; undefined
+ * for a shape DAEX does not know, which leaves the record as it is.
+ * `complete` is reached; `reason` is the reviewer's last word or what paused
+ * it; `rounds` are the plugin's reviewed continuations.
+ */
+export function chatGoalFromOpenCodeGoal(goal: unknown): ChatGoal | null | undefined {
+  if (goal === null) return null;
+  if (!goal || typeof goal !== "object") return undefined;
+  const record = goal as Record<string, unknown>;
+  const objective = typeof record.objective === "string" ? record.objective.trim() : "";
+  const status: ChatGoalStatus | null = record.status === "active"
+    ? "active"
+    : record.status === "paused"
+      ? "paused"
+      : record.status === "complete"
+        ? "reached"
+        : null;
+  if (!objective || !status) return undefined;
+  const reason = typeof record.reason === "string" ? record.reason.trim() : "";
+  const rounds = finite(record.rounds);
+  return {
+    objective,
+    status,
+    updatedAt: finite(record.updatedAt) ?? 0,
+    statusReported: true,
+    ...(rounds != null && rounds > 0 ? { checks: rounds } : {}),
+    ...(reason ? { lastReason: reason } : {}),
   };
 }
 

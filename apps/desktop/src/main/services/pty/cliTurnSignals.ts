@@ -1038,7 +1038,7 @@ export function openCodeEventTurnSignal(
 
 /** OpenCode's goal plugin (`opencode.goal`, OpenCode 2.4): its RPC id and its change event. */
 export const OPENCODE_GOAL_RPC_ID = "opencode.goal";
-const OPENCODE_GOAL_CHANGED_EVENT = `rpc.${OPENCODE_GOAL_RPC_ID}.changed`;
+export const OPENCODE_GOAL_CHANGED_EVENT = `rpc.${OPENCODE_GOAL_RPC_ID}.changed`;
 
 /**
  * A terminal goal from OpenCode's `Goal.State` (`{ id, objective, status:

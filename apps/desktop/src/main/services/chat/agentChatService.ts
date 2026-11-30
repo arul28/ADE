@@ -1445,7 +1445,6 @@ import {
   type CodexSkillsListResponse,
 } from "../skills/agentSkillRuntimeService";
 import {
-  agentSkillShimIsOwnProjectRoot,
   cursorAgentSkillShimRoot,
   resolveCursorAgentSkillDirs,
 } from "../skills/cursorAgentSkillShim";
@@ -1500,6 +1499,7 @@ import {
   GOAL_BLOCKED_NOTICE_STATUS,
   GOAL_REACHED_NOTICE_STATUS,
   chatGoalFromCodexGoal,
+  chatGoalFromOpenCodeGoal,
   chatGoalFromSnapshot,
   chatGoalIsLive,
   chatGoalStatusFromProvider,
@@ -2089,7 +2089,13 @@ import {
   claudeCronMaxAgeMs,
   createClaudeCliScheduleMirror,
 } from "./claudeCliScheduledWork";
-import { isExactCliTurnSource, type TrackedCliTurnEndedEvent, type TrackedCliTurnStartedEvent } from "../pty/cliTurnSignals";
+import {
+  isExactCliTurnSource,
+  OPENCODE_GOAL_CHANGED_EVENT,
+  OPENCODE_GOAL_RPC_ID,
+  type TrackedCliTurnEndedEvent,
+  type TrackedCliTurnStartedEvent,
+} from "../pty/cliTurnSignals";
 import { createCliChildReports, type ChildCompletionDelivery } from "./cliChildReports";
 import { createAgentShellOutputObserver } from "../devServers/agentShellOutput";
 import {
@@ -21367,6 +21373,8 @@ export function createAgentChatService(args: {
       onEvent: (event) => handleOpenCodeEvent(managed, runtime, event),
       onReconnected: () => {
         void reconcileOpenCodeRuntime(managed, runtime);
+        // A goal change published in the gap is gone with the stream.
+        void readOpenCodeGoal(managed, runtime);
       },
       onServerExit: (error) => handleOpenCodeServerExit(managed, runtime, error),
     });
@@ -21381,8 +21389,12 @@ export function createAgentChatService(args: {
     managed.session.capabilityMode = isLightweightSession(managed.session) ? "fallback" : "full_tooling";
     persistChatState(managed);
     // A reopened session may still be running (a background child woke it
-    // while no runtime listened). Pick that execution up as a turn.
-    if (handle.resumed) void reconcileOpenCodeRuntime(managed, runtime);
+    // while no runtime listened). Pick that execution up as a turn. Its goal
+    // may have moved on (reached, paused by a restart) while no one listened.
+    if (handle.resumed) {
+      void reconcileOpenCodeRuntime(managed, runtime);
+      void readOpenCodeGoal(managed, runtime);
+    }
     return "handled";
   };
 
@@ -30452,6 +30464,51 @@ export function createAgentChatService(args: {
   };
 
   /**
+   * An OpenCode chat's goal as its goal plugin holds it (OpenCode 2.4,
+   * `opencode.goal`): from its `rpc.opencode.goal.changed` event, or from a
+   * `get` after a gap. OpenCode keeps a finished goal until it is cleared, so a
+   * read shows a reached goal only while DAEX still has that goal on record;
+   * `applyChatGoal` says "Goal reached" once, on the change.
+   */
+  const applyOpenCodeGoal = (
+    managed: ManagedChatSession,
+    runtime: OpenCodeRuntime,
+    goal: unknown,
+    source: "event" | "read",
+  ): void => {
+    if (managed.closed || managed.runtime !== runtime) return;
+    const next = chatGoalFromOpenCodeGoal(goal);
+    if (next === undefined) return;
+    if (next?.status === "reached" && source === "read") {
+      const current = chatGoalIsLive(managed.session.chatGoal) ? managed.session.chatGoal : null;
+      if (!current || current.objective !== next.objective) return;
+    }
+    applyChatGoal(managed, next, runtime.activeTurnId ?? undefined);
+  };
+
+  /**
+   * One `opencode.goal` `get` for the chat's session: when a resumed chat
+   * starts and after a gap in the event stream, never on a timer. A server
+   * without the plugin answers with an error, which leaves the record alone.
+   */
+  const readOpenCodeGoal = async (managed: ManagedChatSession, runtime: OpenCodeRuntime): Promise<void> => {
+    try {
+      const answer = await runtime.handle.client.rpc.call({
+        rpcID: OPENCODE_GOAL_RPC_ID,
+        method: "get",
+        input: { sessionID: runtime.handle.sessionId },
+        location: { directory: runtime.handle.directory },
+      });
+      applyOpenCodeGoal(managed, runtime, answer?.output ?? null, "read");
+    } catch (error) {
+      logger.debug("agent_chat.opencode_goal_read_failed", {
+        sessionId: managed.session.id,
+        error: error instanceof Error ? error.message : String(error),
+      });
+    }
+  };
+
+  /**
    * A local Cursor run ended: put the goal its model holds
    * (`CursorSdkGoalReading`, read from the agent's checkpoint) on the card.
    * Cursor keeps a finished goal in its state, so a reached goal shows only
@@ -32945,7 +33002,7 @@ export function createAgentChatService(args: {
    */
   /**
    * A provider that reports no goal status (its profile's goals row says
-   * `status: "sent"`: OpenCode and the ACP agents) runs the `/goal ...`
+   * `status: "sent"`: the ACP agents) runs the `/goal ...`
    * message it is sent, so that message is DAEX's record of the goal. Typed
    * in the composer or sent by the goal card, it is the same message.
    */
@@ -39826,8 +39883,9 @@ export function createAgentChatService(args: {
       });
     }
     // The agent's own per-session skill folders (`AcpDialect.nativeSkillDirs`):
-    // Grok loads the bundled root as a plugin; Kimi, Antigravity and Devin scan the
-    // lane's shim as a workspace folder. Same personal-chat rule as Qwen.
+    // Grok loads the bundled root as a plugin; Antigravity and Devin scan the
+    // lane's shim as a workspace folder. Kimi has no such channel (`kimi.ts`).
+    // Same personal-chat rule as Qwen.
     const acpNativeSkillDirs = ((): string[] => {
       const channel = dialect.nativeSkillDirs;
       if (!channel || devinCloud) return [];
@@ -39843,12 +39901,10 @@ export function createAgentChatService(args: {
         logSkillDelivery(managed, { mechanism: channel.mechanism, rootCount: pluginRoots.length, delivered: true });
         return pluginRoots;
       }
-      if (provider === "kimi" || provider === "antigravity" || provider === "devin") {
+      if (provider === "antigravity" || provider === "devin") {
         const shimRoot = cursorAgentSkillShimRoot({ laneWorktreePath: managed.laneWorktreePath });
-        // Kimi reads only the project root it finds by walking up to `.git`.
         // agy reads `.agents/skills` in the folder itself and in each parent
         // up to its repository root, so the shim's own folder always counts.
-        if (provider === "kimi" && !agentSkillShimIsOwnProjectRoot(shimRoot)) return fail("shim_under_git_checkout");
         const shim = resolveCursorAgentSkillDirs({
           personalSession: false,
           settingSources: ["all"],
@@ -43156,6 +43212,12 @@ export function createAgentChatService(args: {
     if (!sessionId) return;
     const child = sessionId === parentId ? undefined : runtime.subagents.get(sessionId);
     if (sessionId !== parentId && !child) return;
+    // The goal plugin's write (`/goal`, a pause on Stop, the reviewer's
+    // verdict). A child session's goal is its own and not the chat's.
+    if (event.type === OPENCODE_GOAL_CHANGED_EVENT) {
+      if (!child) applyOpenCodeGoal(managed, runtime, (event.data as { goal?: unknown }).goal ?? null, "event");
+      return;
+    }
     if (event.type === "session.synthetic") {
       // OpenCode's completion notice for a background shell. It arrives before
       // the execution it starts, so the job row settles ahead of the new turn.
@@ -43475,6 +43537,8 @@ export function createAgentChatService(args: {
     const client = runtime.handle.client;
     const sessionID = runtime.handle.sessionId;
     let startWatchdog: ReturnType<typeof setTimeout> | null = null;
+    /** The command ran entirely on the server and starts no execution. */
+    let settlesWithCommand = false;
     try {
       // Agent (permissions), session rules, and model (with the effort/Fast
       // variant) live on the OpenCode session. They are checked against the
@@ -43525,6 +43589,12 @@ export function createAgentChatService(args: {
       // (`/nonexistent hello`, a path) is the user's text.
       const commandNames = slash ? await listOpenCodeCommandNames(managed, runtime) : null;
       if (slash && commandNames?.has(slashCommandKey(`/${slash[1]!}`))) {
+        // OpenCode 2.4's goal plugin runs `/goal pause`, `/goal clear` and a
+        // bare `/goal` inside the command and starts no execution (a set or a
+        // resume posts the goal's prompt, which does), so the turn ends here.
+        const goalArgument = slashCommandKey(slash[2] ?? "");
+        settlesWithCommand = slashCommandKey(slash[1]!) === "goal"
+          && (goalArgument === "" || goalArgument === "pause" || goalArgument === "clear");
         await client.session.command({
           sessionID,
           name: slash[1]!,
@@ -43551,12 +43621,16 @@ export function createAgentChatService(args: {
       args.onBackendDispatched?.();
       // OpenCode has the prompt: messages a limit held join its inbox behind it.
       restoreUsageLimitHeldSteers(managed, { promptSentOn: runtime });
-      // A prompt OpenCode admitted but never ran would otherwise hold the chat
-      // on "Working": after a bound, ask the server what happened.
-      startWatchdog = setTimeout(() => {
-        if (runtime.activeTurn === turn && !turn.executionStarted) void reconcileOpenCodeRuntime(managed, runtime);
-      }, OPENCODE_EXECUTION_START_TIMEOUT_MS);
-      startWatchdog.unref?.();
+      if (settlesWithCommand) {
+        if (runtime.activeTurn === turn && !turn.executionStarted) finishOpenCodeTurn(managed, runtime, { status: "completed" });
+      } else {
+        // A prompt OpenCode admitted but never ran would otherwise hold the chat
+        // on "Working": after a bound, ask the server what happened.
+        startWatchdog = setTimeout(() => {
+          if (runtime.activeTurn === turn && !turn.executionStarted) void reconcileOpenCodeRuntime(managed, runtime);
+        }, OPENCODE_EXECUTION_START_TIMEOUT_MS);
+        startWatchdog.unref?.();
+      }
     } catch (error) {
       if (error instanceof OpenCodeSessionInPersonalStoreError || isOpenCodeNotFoundError(error)) {
         managed.runtimeInvalidated = true;
@@ -88972,9 +89046,10 @@ export function createAgentChatService(args: {
    * `chat.setGoal` / `editGoal` / `pauseGoal` / `resumeGoal` / `clearGoal`:
    * one action per goal concept, gated by the provider's profile row. DAEX
    * owns the action; the provider's own mechanism is the engine: Codex
-   * `thread/goal/*`, Muse MSP `goal/*`, and for the rest the `/goal ...`
-   * message the provider runs between turns (Claude, Copilot, OpenCode, the
-   * ACP agents). Answers with the goal now on record; a provider that reports
+   * `thread/goal/*`, Muse MSP `goal/*`, OpenCode's goal plugin (`/goal` on its
+   * command endpoint), and for the rest the `/goal ...` message the provider
+   * runs between turns (Claude, Copilot, the ACP agents). Answers with the
+   * goal now on record; a provider that reports
    * its own change does so later, as events.
    */
   const GOAL_OP_PAST: Record<ChatGoalOp, string> = {
@@ -89019,6 +89094,33 @@ export function createAgentChatService(args: {
       } else {
         await runtime.host.command(`goal/${op}`, { sessionId: museSessionId });
       }
+      return recorded();
+    }
+
+    if (provider === "opencode") {
+      // OpenCode 2.4's goal plugin is the engine: `/goal <objective>|pause|
+      // resume|clear` (no edit; a new objective replaces the goal). Its
+      // `changed` event brings the result back (`applyOpenCodeGoal`).
+      const text = goalCommandText(op, objective);
+      if (managed.session.status !== "active" && !hostedTurnStillActive(managed)) {
+        // Between turns it is the chat's own `/goal` turn, as when typed.
+        await sendMessage({ sessionId, text });
+        return recorded();
+      }
+      // During a turn the command endpoint runs it at once; a new goal's
+      // prompt waits in OpenCode's inbox behind the running work.
+      const runtime = managed.runtime?.kind === "opencode" ? managed.runtime : null;
+      if (!runtime) throw new Error("OpenCode is not running for this chat.");
+      const commandNames = await listOpenCodeCommandNames(managed, runtime);
+      if (!commandNames?.has(slashCommandKey("/goal"))) {
+        throw new Error("This OpenCode server has no /goal command (OpenCode 2.4's goal plugin).");
+      }
+      await runtime.handle.client.session.command({
+        sessionID: runtime.handle.sessionId,
+        name: "goal",
+        text: text.replace(/^\/goal\s*/i, ""),
+        delivery: "queue",
+      });
       return recorded();
     }
 

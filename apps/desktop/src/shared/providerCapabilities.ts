@@ -250,7 +250,8 @@ const daexSkills = (why: string) => ({
 const MUSE_NO_SKILL_ROOT = "Muse 1.4.7 reads skills only from its user, project, built-in and plugin sources; adding one (`muse skills install`, `muse plugins install`) writes Muse's own home, and MSP has no per-session skill folder.";
 const MUSE_CHAT_NO_SKILL_ROOT = "Muse 1.4.25 reads skills from its user, project, built-in and plugin sources, and MSP has no per-session skill folder. Its experimental `skillProvider` capability (the client serves the catalog: `skillProvider/list`, `get` and `readResource`, plus `skillProvider/updated`) is off in the shipped build: the host honours it only with Muse's internal `MUSE_EXPERIMENTAL_SKILL_PROVIDER` gate on, so DAEX does not turn it on.";
 const DEVIN_NO_SKILL_ROOT = "The Devin 3000.15 CLI reads the lane's `.agents/skills`, `~/.claude/skills`, `~/.codex/skills`, its plugins and its own folders; no flag or env adds a folder to the TUI (only ACP's `additionalDirectories` does, which chats use), and `--config` replaces the whole user config.";
-const DROID_NO_SKILL_ROOT = "Droid 1.23 reads `.factory/skills` and its plugins; its `--settings` file has no skill-folder key, and `droid plugin install` writes its config.";
+const KIMI_CHAT_NO_SKILL_ROOT = "Kimi 2.8.1's ACP `additionalDirectories` are the session's only (`mergeAdditionalDirs`), and its project skill source scans just the main folder and the saved workspace folders (`sharedAdditionalDirs`: `.kimi-code/local.toml` and its `projects.json`). `kimi acp` takes no `--skills-dir`, and the rest (`extra_skill_dirs` in `config.toml`, plugins, the saved folders) live in the person's own Kimi home or project.";
+const DROID_NO_SKILL_ROOT ="Droid 1.23 reads `.factory/skills` and its plugins; its `--settings` file has no skill-folder key, and `droid plugin install` writes its config.";
 
 /** The `chat.skills` row of each provider (`ProviderChatProfile.skills`). */
 const CHAT_SKILLS: Readonly<Record<ProviderId, Support>> = {
@@ -270,11 +271,7 @@ const CHAT_SKILLS: Readonly<Record<ProviderId, Support>> = {
   pi: { level: "native", via: "`additionalSkillPaths` (with `noSkills`); `/daex-*` runs as Pi's own `/skill:<name>`" },
   muse: daexSkills(MUSE_CHAT_NO_SKILL_ROOT),
   qwen: { level: "native", via: "`skills.directories` in DAEX's system-defaults file (`QWEN_CODE_SYSTEM_DEFAULTS_PATH`); `/daex-*` runs natively when Qwen lists it as a command" },
-  kimi: {
-    level: "partial",
-    via: "ACP `session/new` `additionalDirectories` with the lane's skill shim, whose `.agents/skills` Kimi scans",
-    gap: "Only a session DAEX creates gets the folder (Kimi ignores it on `session/load`), none when a folder above DAEX's home is a git checkout; not yet checked live.",
-  },
+  kimi: daexSkills(KIMI_CHAT_NO_SKILL_ROOT),
   grok: {
     level: "partial",
     via: "ACP `_meta.pluginDirs` with the bundled plugin root; `/daex-*` runs as the plugin's command when Grok lists it",
@@ -648,14 +645,18 @@ export const PROVIDER_PROFILES: Readonly<Record<ProviderId, ProviderSurfaceProfi
           via: "cancel a child's subagent job (`experimental.job.cancel`, else interrupt the child session), or kill one background shell",
         },
       },
+      // OpenCode 2.4's goal plugin (`opencode.goal`): its RPC has only `get`,
+      // so changes are its `/goal` command, which runs on the server at once.
       goals: {
         level: "partial",
-        via: "OpenCode's `/goal <objective>|pause|resume|clear` command (`client.session.command`)",
-        gap: "Needs OpenCode to list the `goal` command; it sends no goal status to DAEX, so the card shows what DAEX sent.",
+        via: "OpenCode's goal plugin: `/goal <objective>|pause|resume|clear` through `client.session.command` (between turns as the chat's own `/goal` turn, during one straight to the command endpoint with `delivery: \"queue\"`); status from `rpc.call` `opencode.goal` `get` on reopen and after a gap, then its `rpc.opencode.goal.changed` event (active, paused with its reason, complete as reached, rounds as checks)",
+        gap: "Read from the OpenCode 2.4.3 binary, not yet checked with a live goal. The plugin has no edit, so an edit sets a new goal and restarts its rounds. Needs the server to list the `goal` command.",
         edit: true,
         pauseResume: true,
         clear: true,
-        ...SENT_GOAL,
+        markOutcome: false,
+        betweenTurns: false,
+        status: "reported",
       },
       // Each child session is a real session, so session.messages returns the
       // full child transcript; per-child usage is summed from its messages.
@@ -705,7 +706,7 @@ export const PROVIDER_PROFILES: Readonly<Record<ProviderId, ProviderSurfaceProfi
       goals: {
         level: "partial",
         via: "OpenCode's goal plugin on DAEX's server: `rpc.call` `opencode.goal` `get` at attach and after a gap, then its `rpc.opencode.goal.changed` event (active, paused, complete); shown on the Work row and the terminal header",
-        gap: "Read from the OpenCode 2.4.2 binary, not yet checked with a live goal. The row cannot change the goal.",
+        gap: "Read from the OpenCode 2.4.3 binary, not yet checked with a live goal. The row cannot change the goal.",
       },
     },
   },
