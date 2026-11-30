@@ -431,7 +431,8 @@ export function createCtoThreadFallback<M extends CtoFallbackSession>(deps: CtoT
         sessionId: managed.session.id,
         modelId: main.modelId,
         ...(main.reasoningEffort !== undefined ? { reasoningEffort: main.reasoningEffort } : {}),
-        ...(main.copilotContextTier ? { copilotContextTier: main.copilotContextTier } : {}),
+        // The main pick's window, never the backup's.
+        copilotContextTier: main.copilotContextTier ?? "default",
       });
     } catch (error) {
       logger.warn("agent_chat.cto_model_return_failed", {

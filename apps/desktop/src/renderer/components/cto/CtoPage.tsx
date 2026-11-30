@@ -488,27 +488,38 @@ export function CtoPage({ active = true }: { active?: boolean } = {}) {
     if (!window.ade?.cto || switchingModel || !ctoPin) return;
     const current = ctoIdentity?.modelPreferences;
     if (!current) return;
+    // A home change mid-save must not write this home's answers onto the new one.
+    const key = sessionCacheKey;
     setSwitchingModel(true);
-    setError(null);
     try {
       const saved = await window.ade.cto.updateIdentity({
         patch: { modelPreferences: { ...current, copilotContextTier: tier } },
       }, ctoPin);
+      if (!isCurrentCto(key)) return;
+      setCtoIdentity(saved.identity);
       // On a backup the thread keeps the backup's window until it returns.
       if (session?.provider === "copilot" && (session.modelId ?? current.modelId) === current.modelId) {
         const updated = await window.ade.agentChat.updateSession({
           sessionId: session.id,
           copilotContextTier: tier,
         }, ctoPin);
-        ctoPrimarySessions.set(sessionCacheKey, updated);
-        setSession(updated);
+        ctoPrimarySessions.set(key, updated);
+        if (isCurrentCto(key)) setSession(updated);
       }
-      setCtoIdentity(saved.identity);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Couldn't change the context window.");
+      // Settings cover the thread's error pane, so the failure is a toast.
+      if (isCurrentCto(key)) {
+        showToast({
+          id: "cto-context-window-failed",
+          tone: "error",
+          title: "Couldn't change the context window",
+          message: err instanceof Error ? err.message : undefined,
+        });
+      }
     } finally {
       setSwitchingModel(false);
     }
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- isCurrentCto reads a ref
   }, [ctoIdentity, ctoPin, session, sessionCacheKey, switchingModel]);
 
   /** The welcome's pick: save the model, then let the avatar wake before the thread shows. */
