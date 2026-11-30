@@ -355,10 +355,9 @@ export const CLI_RESTART_RESUME_PROMPT =
   `${BRAND.NAME} restarted while you were working, so your last turn ended early and any background agents or tasks you started were stopped before they reported back. Continue the task from where it stopped: re-run the stopped work you still need, and do not redo work that already completed.`;
 
 /**
- * What a reopened agent CLI that ADE did not see at work is told. ADE's
- * signal for "this CLI was working" is weak (a CLI that waits on background
- * agents looks idle), so every reopened CLI hears why it came back; one that
- * was idle answers in one short line and stops.
+ * What a reopened agent CLI that waited on the person, or whose turn was only
+ * guessed from its output, is told (`cliRestartMessage`). The wording also
+ * covers one that was idle after all: it answers in one short line and stops.
  */
 const CLI_REOPENED_IDLE_INSTRUCTION =
   "If you were in the middle of work or waiting on background agents or tasks, they were stopped: tell the user in one line what happened and continue. If you were not doing anything, reply in one short line and stop; do not start new work.";
@@ -484,8 +483,32 @@ export function cliRestartResumePrompt(cause: RestartCause | null | undefined): 
 }
 
 /**
- * The message of a reopened agent CLI that ADE did not see at work. It says
- * why the session came back and lets an idle agent answer in one line and stop.
+ * Which message a reopened agent CLI gets, from its last known state before
+ * the restart. Each message spends one turn, so an idle CLI reopens silently.
+ * - `continue` (`cliRestartResumePrompt`): its turn was running, or it waited
+ *   on background agents it started (Claude and Copilot hooks), by the CLI's
+ *   own signal (or, at a planned stop, its screen).
+ * - `inform` (`cliReopenedIdlePrompt`): it waited on the person (an approval,
+ *   a question, a sign-in), whose prompt the restart took away, or its output
+ *   looked like a turn someone started but no exact signal said so.
+ * - null: idle, or its runtime was stopped for good.
+ */
+export function cliRestartMessage(state: {
+  stoppedForGood: boolean;
+  midTurn: boolean;
+  awaitingUser: boolean;
+  guessedTurn: boolean;
+}): "continue" | "inform" | null {
+  if (state.stoppedForGood) return null;
+  if (state.midTurn) return "continue";
+  if (state.awaitingUser || state.guessedTurn) return "inform";
+  return null;
+}
+
+/**
+ * The message of a reopened agent CLI that waited on the person, or that
+ * looked at work without saying so (`cliRestartMessage`). It says why the
+ * session came back and lets an idle agent answer in one line and stop.
  */
 export function cliReopenedIdlePrompt(cause: RestartCause | null | undefined): string {
   const memory = memoryWords(cause);

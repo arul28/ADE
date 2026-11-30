@@ -24,8 +24,10 @@ import { fileRecordTimeMs, processStartTimeReader, recordIsOwn, recordWriterGone
  *   what the reopen needs in `.ade/cache/cli-reopen/`:
  *   - `turns.<pid>.json`: the CLIs whose turn is running, by their own exact
  *     signal (Claude Code hooks, Codex OSC), kept current by the live runtime.
- *     It says which reopened CLIs are told to continue. A runtime that stops on
- *     purpose deletes its own.
+ *     It says which reopened CLIs are told to continue. `guessed` lists the
+ *     CLIs with no exact signal (Cursor, Qwen) whose output guess was in a
+ *     turn someone started: they are told why they came back, not to continue.
+ *     A runtime that stops on purpose deletes its own.
  *   - `<session>.<owner>.claim`: one reopen per session per dead owner, for
  *     both sources. It is created exclusively right before that session's
  *     reopen, so two runtimes, or a planned list and the derived list, never
@@ -42,6 +44,12 @@ export type CliReopenEntry = {
   sessionId: string;
   /** Its turn was running when the runtime stopped: it is told to continue. */
   midTurn: boolean;
+  /**
+   * It waited on the person (an approval, a question, a sign-in) when the
+   * runtime stopped. The stop clears the row's raised hand, so the list keeps
+   * it: the reopened CLI is told why it came back. Older runtimes ignore it.
+   */
+  awaitingUser?: true;
   /**
    * `chat`: an agent chat whose turn ran when the brain stopped on purpose
    * (`recordPlannedBrainStop`); it is continued by id, not reopened. Older
@@ -89,10 +97,11 @@ function withoutContinues(entries: readonly CliReopenEntry[]): CliReopenEntry[] 
 }
 
 /**
- * Whether a list still makes the next runtime say or continue anything:
- * every entry does, except one stopped for good (a chat, a mid-turn CLI and
- * an idle CLI all get a message; `mergeEntries` keeps a stop for good free
- * of continues).
+ * Whether a list may still make the next runtime say or continue anything:
+ * every entry, except one stopped for good (`mergeEntries` keeps a stop for
+ * good free of continues). An idle CLI says nothing in this runtime, but an
+ * older runtime that takes the list tells every reopened CLI why it came
+ * back, so it counts too.
  */
 function hasContinues(entries: readonly CliReopenEntry[]): boolean {
   return entries.some((entry) => !entry.stoppedForGood);
@@ -121,6 +130,7 @@ function parseEntries(value: unknown): CliReopenEntry[] {
     entries.push({
       sessionId: sessionId.trim(),
       midTurn: record.midTurn === true,
+      ...(record.awaitingUser === true ? { awaitingUser: true as const } : {}),
       ...(record.kind === "chat" ? { kind: "chat" as const } : {}),
       ...(record.acceptedUpdate === true ? { acceptedUpdate: true as const } : {}),
       ...(record.stoppedForGood === true ? { stoppedForGood: true as const } : {}),
@@ -141,7 +151,7 @@ function readFile(filePath: string): CliReopenFile | null {
 
 /**
  * Two lists of one session: chat and accepted update if either says so,
- * mid-turn likewise. Stopped for good if either says so, and then it wins:
+ * mid-turn and awaiting the user likewise. Stopped for good if either says so, and then it wins:
  * the entry continues nothing (no mid-turn, no accepted update), and a chat
  * is dropped, as `withoutContinues` does.
  */
@@ -160,6 +170,7 @@ function mergeEntries(lists: Iterable<readonly CliReopenEntry[]>): CliReopenEntr
         : {
           sessionId: entry.sessionId,
           midTurn: entry.midTurn || earlier?.midTurn === true,
+          ...(entry.awaitingUser || earlier?.awaitingUser ? { awaitingUser: true as const } : {}),
           ...(entry.kind === "chat" || earlier?.kind === "chat" ? { kind: "chat" as const } : {}),
           ...(entry.acceptedUpdate || earlier?.acceptedUpdate ? { acceptedUpdate: true as const } : {}),
         });
@@ -408,11 +419,19 @@ type CliTurnsFile = {
   pid: number;
   ownerStartedAt: string | null;
   sessions: string[];
+  /** Optional: older runtimes write and read only `sessions`. */
+  guessed?: string[];
 };
 
+/** A CLI's turn as the next runtime needs it after a crash. */
+export type CliRecordedTurn = "running" | "guessed" | null;
+
 export type CliTurnRecorder = {
-  /** Mark a CLI's turn as running or not. Writes only on a change. */
-  setRunning(sessionId: string, running: boolean): void;
+  /**
+   * Mark a CLI's turn: `running` by its exact signal (owed a continue),
+   * `guessed` from its output only, or null. Writes only on a change.
+   */
+  setTurn(sessionId: string, turn: CliRecordedTurn): void;
   /** The runtime stops on purpose: delete the file and write nothing more. */
   close(): void;
 };
@@ -427,7 +446,7 @@ export function createCliTurnRecorder(
   owner: { pid: number; ownerStartedAt: string | null },
   onWriteFailed?: (error: unknown) => void,
 ): CliTurnRecorder {
-  const running = new Set<string>();
+  const turns = new Map<string, "running" | "guessed">();
   const dir = crashStateDir(projectRoot);
   const filePath = path.join(dir, `${TURNS_PREFIX}${owner.pid}${TURNS_SUFFIX}`);
   let closed = false;
@@ -443,15 +462,19 @@ export function createCliTurnRecorder(
       do {
         dirty = false;
         if (closed) return;
-        if (running.size === 0) {
+        if (turns.size === 0) {
           await fs.promises.rm(filePath, { force: true });
           continue;
         }
+        const running: string[] = [];
+        const guessed: string[] = [];
+        for (const [sessionId, turn] of turns) (turn === "running" ? running : guessed).push(sessionId);
         const file: CliTurnsFile = {
           version: 1,
           pid: owner.pid,
           ownerStartedAt: owner.ownerStartedAt,
-          sessions: [...running].slice(-MAX_ENTRIES),
+          sessions: running.slice(-MAX_ENTRIES),
+          ...(guessed.length > 0 ? { guessed: guessed.slice(-MAX_ENTRIES) } : {}),
         };
         const tmpPath = `${filePath}.tmp`;
         await fs.promises.mkdir(dir, { recursive: true });
@@ -473,16 +496,16 @@ export function createCliTurnRecorder(
     }
   };
   return {
-    setRunning(sessionId, isRunning) {
-      if (closed || running.has(sessionId) === isRunning) return;
-      if (isRunning) running.add(sessionId);
-      else running.delete(sessionId);
+    setTurn(sessionId, turn) {
+      if (closed || (turns.get(sessionId) ?? null) === turn) return;
+      if (turn) turns.set(sessionId, turn);
+      else turns.delete(sessionId);
       void flush();
     },
     close() {
       if (closed) return;
       closed = true;
-      running.clear();
+      turns.clear();
       try {
         fs.rmSync(filePath, { force: true });
       } catch (error) {
@@ -495,28 +518,32 @@ export function createCliTurnRecorder(
 }
 
 /**
- * The CLIs whose turn was running in that runtime when it stopped, or an
- * empty set. The file must belong to the same process (pid and start time),
+ * The CLIs whose turn was running in that runtime when it stopped (`running`,
+ * by their exact signal) or looked running from their output (`guessed`), or
+ * empty sets. The file must belong to the same process (pid and start time),
  * so a reused pid never makes an idle CLI continue.
  */
-export function readCliTurnsRunning(
+export function readCliTurns(
   projectRoot: string,
   ownerPid: number,
   ownerStartedAt: string | null | undefined,
-): Set<string> {
+): { running: Set<string>; guessed: Set<string> } {
+  const none = { running: new Set<string>(), guessed: new Set<string>() };
   let raw: string;
   try {
     raw = fs.readFileSync(path.join(crashStateDir(projectRoot), `${TURNS_PREFIX}${ownerPid}${TURNS_SUFFIX}`), "utf8");
   } catch (error) {
     // No file: no turn of that runtime was running.
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return new Set();
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return none;
     throw error;
   }
   const parsed = JSON.parse(raw) as Partial<CliTurnsFile>;
-  if (parsed?.version !== 1 || parsed.pid !== ownerPid) return new Set();
-  if ((parsed.ownerStartedAt ?? null) !== (ownerStartedAt ?? null)) return new Set();
-  if (!Array.isArray(parsed.sessions)) return new Set();
-  return new Set(parsed.sessions.filter((id): id is string => typeof id === "string" && id.length > 0));
+  if (parsed?.version !== 1 || parsed.pid !== ownerPid) return none;
+  if ((parsed.ownerStartedAt ?? null) !== (ownerStartedAt ?? null)) return none;
+  const ids = (value: unknown): Set<string> => new Set(
+    Array.isArray(value) ? value.filter((id): id is string => typeof id === "string" && id.length > 0) : [],
+  );
+  return { running: ids(parsed.sessions), guessed: ids(parsed.guessed) };
 }
 
 /**

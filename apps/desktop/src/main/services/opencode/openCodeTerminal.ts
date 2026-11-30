@@ -201,12 +201,22 @@ function parseOpenCodeCommandLine(startupCommand: string): { command: string; ar
  * The terminal's model and effort as an OpenCode model reference. A registry
  * model resolves its effort variant exactly as a chat does; a bare
  * `provider/model` the registry does not know sends the effort as its variant.
+ * A `provider/model` the registry knows as an alias of another model is
+ * OpenCode's own name and is sent as typed: the registry's alias table moves
+ * retired ids to their successors (Haiku 4.5 to Haiku 5.5), which this
+ * OpenCode's catalog may not list, and the person asked for that model.
  */
 function modelRefFor(model: string | null | undefined, reasoningEffort: string | null | undefined): OpenCodeModelRef | null {
   const trimmed = model?.trim();
   if (!trimmed) return null;
   const effort = reasoningEffort?.trim() || null;
-  const descriptor = getModelById(trimmed);
+  const found = getModelById(trimmed);
+  const aliasOfAnotherModel = found != null
+    && trimmed.includes("/")
+    && !decodeOpenCodeRegistryId(trimmed)
+    // `<id>-api` is ADE's own name for the same model, not OpenCode's.
+    && found.id.toLowerCase() !== trimmed.toLowerCase().replace(/-api$/, "");
+  const descriptor = aliasOfAnotherModel ? undefined : found;
   if (descriptor) {
     const base = resolveOpenCodeModelRef(descriptor);
     const selection = resolveOpenCodeFastEffortSelection(descriptor, { fastMode: false, reasoningEffort: effort });

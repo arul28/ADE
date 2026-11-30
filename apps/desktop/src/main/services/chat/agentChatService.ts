@@ -488,7 +488,7 @@ import {
   countCliCrashReopen,
   findCliSessionsCutOffByCrash,
   pruneCliCrashReopenState,
-  readCliTurnsRunning,
+  readCliTurns,
   resetCliCrashReopenCount,
   takeCliSessionsToReopen,
   type CliReopenEntry,
@@ -1376,6 +1376,7 @@ import {
   chatRestartResumePrompt,
   cliReopenedIdlePrompt,
   cliReopenedNotice,
+  cliRestartMessage,
   cliRestartResumePrompt,
   nextRestartResumeStreak,
   restartInterruptedNotice,
@@ -78240,14 +78241,16 @@ export function createAgentChatService(args: {
    * restarts on, never an archived one, and only for a stop in the last few
    * hours. After unclean stops a session reopens at most
    * `MAX_CONSECUTIVE_RESTART_RESUMES` times in a row, and a brain in a restart
-   * loop reopens nothing. Every reopened CLI also gets the same durable row a
-   * chat does, with a message that names why ADE restarted: "continue" for a
-   * CLI whose turn was running (its exact turn signal, else the screen check
-   * at a planned stop), and for any other CLI a message that lets an idle
-   * agent answer in one line and stop. No row for a CLI that waits on the
-   * user's answer, whose runtime was stopped for good, or that got one that
-   * many restarts in a row. One already open (a person or another runtime got
-   * there first) is left alone. Every reopened CLI shows one line in its
+   * loop reopens nothing. A reopened CLI that was not idle also gets the same
+   * durable row a chat does, with a message that names why ADE restarted
+   * (`cliRestartMessage`): "continue" for a CLI whose turn was running or that
+   * waited on its background agents (its exact turn signal, else the screen
+   * check at a planned stop), and a message that lets the agent say what
+   * happened for one that waited on the person or whose turn was only guessed
+   * from output. An idle CLI reopens silently: each message spends a turn. No
+   * row either for a CLI whose runtime was stopped for good, or that got one
+   * that many restarts in a row. One already open (a person or another runtime
+   * got there first) is left alone. Every reopened CLI shows one line in its
    * terminal that says why.
    */
   const reopenCliSessionsAfterRestart = async (): Promise<void> => {
@@ -78343,8 +78346,10 @@ export function createAgentChatService(args: {
       capped: 0,
       reopened: 0,
       continued: 0,
-      /** Reopened CLIs not seen at work that were told why they came back. */
+      /** Reopened CLIs that waited on the person, or looked at work, told why they came back. */
       informed: 0,
+      /** Reopened idle CLIs: no message, no turn spent. */
+      silent: 0,
       continueHeld: 0,
       alreadyOpen: 0,
       notReopenable: 0,
@@ -78380,26 +78385,30 @@ export function createAgentChatService(args: {
     } catch (error) {
       logger.warn("agent_chat.cli_reopen_count_reset_failed", { error: errorText(error) });
     }
-    const turnsByOwner = new Map<string, Set<string>>();
-    /** Its turn was running when its owner stopped, by its own exact signal; unreadable: no (the safe side). */
-    const crashMidTurn = (owner: CliSessionOwner & { ownerPid: number }): boolean => {
+    const turnsByOwner = new Map<string, ReturnType<typeof readCliTurns>>();
+    /**
+     * Its turn when its owner stopped: running by its own exact signal, or
+     * guessed from output; unreadable: neither (the safe side).
+     */
+    const crashTurn = (owner: CliSessionOwner & { ownerPid: number }): "running" | "guessed" | null => {
       const key = `${owner.ownerPid}\0${owner.ownerStartedAt ?? ""}`;
       let turns = turnsByOwner.get(key);
       if (!turns) {
         try {
-          turns = readCliTurnsRunning(projectRoot, owner.ownerPid, owner.ownerStartedAt);
+          turns = readCliTurns(projectRoot, owner.ownerPid, owner.ownerStartedAt);
         } catch (error) {
           logger.warn("agent_chat.cli_reopen_turns_read_failed", { error: errorText(error) });
-          turns = new Set();
+          turns = { running: new Set(), guessed: new Set() };
         }
         turnsByOwner.set(key, turns);
       }
-      return turns.has(owner.sessionId);
+      return turns.running.has(owner.sessionId) ? "running" : turns.guessed.has(owner.sessionId) ? "guessed" : null;
     };
     const entries: Array<{
       owner?: CliSessionOwner & { ownerPid: number };
       sessionId: string;
       midTurn: boolean;
+      awaitingUser?: true;
       acceptedUpdate?: true;
       stoppedForGood?: true;
     }> = [
@@ -78413,7 +78422,8 @@ export function createAgentChatService(args: {
       // older list said about its turn. A crash entry (with an owner) never is one.
       const stoppedForGood = !entry.owner && entry.stoppedForGood === true;
       // Read first, so every drop below logs for exactly the CLIs owed a continue.
-      const midTurn = entry.owner ? crashMidTurn(entry.owner) : !stoppedForGood && entry.midTurn;
+      const recordedTurn = entry.owner ? crashTurn(entry.owner) : null;
+      const midTurn = entry.owner ? recordedTurn === "running" : !stoppedForGood && entry.midTurn;
       const row = sessionService.get(entry.sessionId);
       if (!row?.tracked || !isTrackedAgentCliToolType(row.toolType) || row.archivedAt) {
         tally.notReopenable += 1;
@@ -78455,11 +78465,17 @@ export function createAgentChatService(args: {
         continue;
       }
       try {
-        // Every reopened CLI hears why it came back: ADE's "was it working"
-        // signal misses CLIs that wait on background agents, and an idle one
-        // answers in one short line. Not a CLI that waits on the user's
-        // answer, and not one whose runtime was stopped for good.
-        const wantsContinue = !row.attentionRequestedAt && !stoppedForGood;
+        // Only a CLI that was not idle hears why it came back: at work or on
+        // its background agents, waiting on the person, or guessed at work.
+        // A crash leaves the row's raised hand in place; a planned stop
+        // clears it, so its list keeps it (`awaitingUser`).
+        const message = cliRestartMessage({
+          stoppedForGood,
+          midTurn,
+          awaitingUser: entry.awaitingUser === true || Boolean(row.attentionRequestedAt),
+          guessedTurn: recordedTurn === "guessed",
+        });
+        const wantsContinue = message != null;
         // An update the user accepted starts the count again, as for a chat
         // (`armUpdateResume`): it is not one more restart in a loop. Both
         // wordings count, so a restart loop cannot wake every CLI forever.
@@ -78469,9 +78485,7 @@ export function createAgentChatService(args: {
         const continues = wantsContinue && scheduledWorkScheduler != null && streak <= MAX_CONSECUTIVE_RESTART_RESUMES;
         if (wantsContinue && !continues) tally.continueHeld += 1;
         if (midTurn && !continues) {
-          noteContinueDropped(row.id, row.attentionRequestedAt
-            ? "awaiting_user"
-            : !scheduledWorkScheduler ? "scheduler_unavailable" : "continue_capped");
+          noteContinueDropped(row.id, !scheduledWorkScheduler ? "scheduler_unavailable" : "continue_capped");
         }
         const reopened = await ptyService.resumeSession({ sessionId: row.id }, { reopenAfterRestart: true });
         // A CLI child's card closed with its process; reopening it reopens the card.
@@ -78486,7 +78500,7 @@ export function createAgentChatService(args: {
             kind: "wakeup",
             // Says that its background agents stopped too: a CLI that was only
             // waiting on them would otherwise go on waiting.
-            prompt: midTurn ? cliRestartResumePrompt(brainRestartCause()) : cliReopenedIdlePrompt(brainRestartCause()),
+            prompt: message === "continue" ? cliRestartResumePrompt(brainRestartCause()) : cliReopenedIdlePrompt(brainRestartCause()),
             reason: RESTART_RESUME_REASON,
             fireAt: createdAt,
             createdAt,
@@ -78503,11 +78517,12 @@ export function createAgentChatService(args: {
         }
         // `continued`: told to continue a turn ADE saw running. `informed`:
         // told why it came back, with the idle wording.
-        const told = !continued ? null : midTurn ? "continued" : "informed";
+        const told = !continued ? null : message === "continue" ? "continued" : "informed";
         ptyService.showSessionNotice?.(row.id, cliReopenedNotice({ unexpected, told, cause: brainRestartCause() }));
         tally.reopened += 1;
         if (!unexpected) tally.plannedReopened += 1;
         if (told) tally[told] += 1;
+        else if (!wantsContinue) tally.silent += 1;
       } catch (error) {
         // No resume target, a deleted lane, moved to another machine: it stays ended, as before.
         tally.failed += 1;

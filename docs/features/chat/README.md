@@ -775,7 +775,10 @@ decides for every restart kind.
   reconstructed from session rows of dead owners
   (`findCliSessionsCutOffByCrash`). Each reopen claims once per session and
   owner, at most `MAX_CONSECUTIVE_RESTART_RESUMES` in a row, none in a restart
-  loop. A reopened CLI resumes at its prompt and gets one restart row.
+  loop. A reopened CLI resumes at its prompt. It gets one restart message only
+  when it was not idle (`cliRestartMessage`): a continue when its turn or its
+  background agents ran, a "what happened" note when it waited on the person
+  or only its output looked like a turn. An idle CLI reopens silently.
 - Entry points all go through `runRestartRecoveryIfPending`: the stale-run sweep
   (5 s after start, then every minute), load/startup for `detached` rows, and a
   turn start.

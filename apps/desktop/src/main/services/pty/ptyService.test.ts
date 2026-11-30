@@ -8020,14 +8020,10 @@ describe("ptyService", () => {
       mockPty._emitter.emit("data", "final answer\n");
 
       expect(sessionService.get(sessionId)?.settledAt).toBe("2026-07-23T12:00:00.000Z");
-      // An agent CLI's row line never comes off its screen: its output writes
-      // no line, only its activity, which carries the settle decision.
+      // An agent CLI's row line never comes off its screen, and output with
+      // no turn running (a redraw at its prompt) is not activity either.
       expect(sessionService.setLastOutputPreview).not.toHaveBeenCalled();
-      expect(sessionService.touchSessionActivity).toHaveBeenLastCalledWith(
-        sessionId,
-        expect.any(String),
-        { clearSettled: false },
-      );
+      expect(sessionService.touchSessionActivity).not.toHaveBeenCalled();
 
       service.write({ ptyId, data: "continue\r" });
 

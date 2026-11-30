@@ -633,6 +633,7 @@ function parseCarriedList(value: unknown): CliReopenEntry[] {
     entries.push({
       sessionId: record.sessionId.trim(),
       midTurn: record.midTurn === true,
+      ...(record.awaitingUser === true ? { awaitingUser: true as const } : {}),
       ...(record.kind === "chat" ? { kind: "chat" as const } : {}),
       ...(record.acceptedUpdate === true ? { acceptedUpdate: true as const } : {}),
     });

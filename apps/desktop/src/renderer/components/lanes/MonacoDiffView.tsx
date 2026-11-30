@@ -8,6 +8,9 @@ import { claimAppMenuCommands } from "../../lib/appMenuCommands";
 import { findScopeOwnsTarget, trackFindTargets } from "../../lib/findScope";
 import { loadMonaco } from "../../lib/monacoLoader";
 
+/** The longest a new file waits hidden for its change markers. */
+const DIFF_PENDING_MAX_MS = 8_000;
+
 export type MonacoDiffHandle = {
   getModifiedValue: () => string | null;
   revealLineInCenter: (line: number) => void;
@@ -45,6 +48,21 @@ export const MonacoDiffView = forwardRef<MonacoDiffHandle, { diff: FileDiff; edi
     const editableRef = useRef(editable);
     const [ready, setReady] = useState(false);
     const [failed, setFailed] = useState(false);
+    /**
+     * A newly opened file whose change markers Monaco has not computed yet
+     * (its diff runs in a worker; the first one also starts the worker, about
+     * a second). Its text alone would read as "no changes", so it stays
+     * hidden behind the loading line until then. A refresh of the same file
+     * keeps its old view: a warm worker answers within a frame or two.
+     */
+    const [diffPending, setDiffPending] = useState(false);
+    const shownPathRef = useRef<string | null>(null);
+    const pendingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+    const settleDiffPending = () => {
+      if (pendingTimerRef.current) clearTimeout(pendingTimerRef.current);
+      pendingTimerRef.current = null;
+      setDiffPending(false);
+    };
     const stockTheme = theme === "light" ? "vs" : "vs-dark";
     const resolvedTheme = useActiveResolvedTheme();
     const resolvedThemeRef = useRef(resolvedTheme);
@@ -112,6 +130,10 @@ export const MonacoDiffView = forwardRef<MonacoDiffHandle, { diff: FileDiff; edi
           });
 
           diffEditorRef.current = editor;
+          // Fires with no diff too (a new model clears it), so it checks for one.
+          editor.onDidUpdateDiff(() => {
+            if (editor.getLineChanges() !== null) settleDiffPending();
+          });
           setFailed(false);
           setReady(true);
         })
@@ -121,6 +143,8 @@ export const MonacoDiffView = forwardRef<MonacoDiffHandle, { diff: FileDiff; edi
 
       return () => {
         cancelled = true;
+        if (pendingTimerRef.current) clearTimeout(pendingTimerRef.current);
+        pendingTimerRef.current = null;
         disposeDiffModels(diffEditorRef.current, modelsRef.current);
         modelsRef.current = null;
         try {
@@ -142,10 +166,20 @@ export const MonacoDiffView = forwardRef<MonacoDiffHandle, { diff: FileDiff; edi
           if (diff.isBinary) {
             disposeDiffModels(editor, modelsRef.current);
             modelsRef.current = null;
+            shownPathRef.current = null;
+            settleDiffPending();
             return;
           }
 
           disposeDiffModels(editor, modelsRef.current);
+          if (shownPathRef.current !== diff.path) {
+            shownPathRef.current = diff.path;
+            setDiffPending(true);
+            // Monaco stops a long diff at its own limit and reports what it
+            // has; this only covers a worker that never answers.
+            if (pendingTimerRef.current) clearTimeout(pendingTimerRef.current);
+            pendingTimerRef.current = setTimeout(settleDiffPending, DIFF_PENDING_MAX_MS);
+          }
 
           const lang = diff.language ?? undefined;
           const original = monaco.editor.createModel(diff.original.text ?? "", lang);
@@ -192,15 +226,16 @@ export const MonacoDiffView = forwardRef<MonacoDiffHandle, { diff: FileDiff; edi
         data-ade-find-scope="diff-editor"
         className={cn("relative h-full w-full overflow-hidden rounded-lg border border-border bg-card/60", className)}
       >
-        <div ref={containerRef} className={cn("h-full w-full", (failed || diff.isBinary) && "hidden")} />
+        {/* `invisible`, not `hidden`: Monaco keeps measuring its size while it computes. */}
+        <div ref={containerRef} className={cn("h-full w-full", (failed || diff.isBinary) && "hidden", diffPending && "invisible")} />
         {diff.isBinary ? (
           <div className="flex h-full w-full items-center justify-center p-4 text-xs text-muted-fg">
             Binary diff preview unavailable.
           </div>
         ) : null}
-        {!ready && !failed && !diff.isBinary ? (
+        {(!ready || diffPending) && !failed && !diff.isBinary ? (
           <div className="pointer-events-none absolute inset-0 flex items-center justify-center p-4 text-sm text-muted-fg">
-            Loading diff editor…
+            {ready ? "Loading diff…" : "Loading diff editor…"}
           </div>
         ) : null}
         {failed && !diff.isBinary ? (

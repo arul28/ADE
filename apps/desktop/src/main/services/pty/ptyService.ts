@@ -3514,10 +3514,13 @@ export function createPtyService({
     return screenRunning || agentsLive;
   };
   /**
-   * Only an exact signal counts: a turn guessed from output is not evidence
-   * enough to continue it (see `cliTurnOwedContinue`). While live agents alone
-   * keep it owed, it is checked again when the oldest of them stops counting,
-   * so an idle CLI does not stay recorded as mid-turn.
+   * Only an exact signal counts as running: a turn guessed from output is not
+   * evidence enough to continue it (see `cliTurnOwedContinue`). A CLI with no
+   * exact signal (Cursor, Qwen) whose guess is in a turn someone started (a
+   * submitted line, not startup chatter or a repaint) is recorded as
+   * `guessed`: after a crash it is told why it came back, not to continue.
+   * While live agents alone keep it owed, it is checked again when the oldest
+   * of them stops counting, so an idle CLI does not stay recorded as mid-turn.
    */
   const recordCliTurnRunning = (entry: PtyEntry): void => {
     if (!cliTurnRecorder || !entry.tracked) return;
@@ -3526,7 +3529,12 @@ export function createPtyService({
       entry.cliSubagentRecheckTimer = null;
     }
     const running = !entry.disposed && cliTurnOwedContinue(entry);
-    cliTurnRecorder.setRunning(entry.sessionId, running);
+    const guessed = !running
+      && !entry.disposed
+      && entry.cliTurn != null
+      && !isExactCliTurnSource(entry.cliTurn.source)
+      && cliTurnInProgress(entry);
+    cliTurnRecorder.setTurn(entry.sessionId, running ? "running" : guessed ? "guessed" : null);
     // The next brain opens this project at once if this one crashes mid-turn.
     noteLiveTurn(projectRoot, `cli:${entry.sessionId}`, running);
     const oldestAgent = running ? oldestCountedCliSubagentStart(entry.cliSubagents, Date.now()) : null;
@@ -3548,9 +3556,11 @@ export function createPtyService({
    * screen check alone misses any quiet moment. A CLI waiting on background
    * agents it started (Stop came when they started) is owed one too: the stop
    * kills them, and it would wait for their report forever. Waiting on the
-   * person (a permission prompt) is not a turn to continue. When in doubt it
-   * only reopens: a "continue" typed into an idle CLI would start work nobody
-   * asked for. A CLI ADE cannot reopen (Devin) is left out, with one line.
+   * person (a permission prompt, a question) is not a turn to continue, but
+   * it is kept (`awaitingUser`): the stop clears the row's raised hand, and
+   * the reopened CLI is told why its prompt is gone. When in doubt it only
+   * reopens: a message typed into an idle CLI spends a turn nobody asked
+   * for. A CLI ADE cannot reopen (Devin) is left out, with one line.
    */
   const plannedCliReopenEntries = (): CliReopenEntry[] => {
     const entries: CliReopenEntry[] = [];
@@ -3565,10 +3575,11 @@ export function createPtyService({
         continue;
       }
       const provider = session.resumeMetadata?.provider ?? providerFromTool(session.toolType);
+      const awaitingUser = Boolean(session.attentionRequestedAt) || entry.cliTurn?.phase === "needs-input";
       const midTurn = provider != null
-        && !session.attentionRequestedAt
+        && !awaitingUser
         && cliTurnOwedContinue(entry, { screenFallback: provider });
-      entries.push({ sessionId: entry.sessionId, midTurn });
+      entries.push({ sessionId: entry.sessionId, midTurn, ...(awaitingUser ? { awaitingUser: true as const } : {}) });
     }
     return entries;
   };
@@ -6722,9 +6733,15 @@ export function createPtyService({
     // A new preview line writes the same timestamp with it, so such a tick is
     // one synced row write, not two: one busy terminal was about two database
     // versions a second, each sent to every synced device.
+    //
+    // An agent CLI's output counts only during a turn someone started
+    // (`cliTurnInProgress`): its startup chatter, a late MCP connect, or a
+    // redraw at its prompt would move an idle row's time to "now". Every
+    // tracked CLI has a turn tracker; one without (none today) keeps the clock.
     const candidate = (entry.latestPreviewLine ?? "").trim();
     const previewWillWrite = Boolean(candidate) && candidate !== entry.lastPreviewWritten;
-    if (entry.tracked && !previewWillWrite) {
+    const outputIsActivity = !isAgentCliEntry(entry) || !entry.cliTurn || cliTurnInProgress(entry);
+    if (entry.tracked && !previewWillWrite && outputIsActivity) {
       sessionService.touchSessionActivity(
         entry.sessionId,
         new Date(now).toISOString(),
@@ -6854,6 +6871,19 @@ export function createPtyService({
       && !turn!.submittedSinceEnd;
   };
 
+  /**
+   * A tracked CLI is in a turn someone started: working, after a submitted
+   * line (or a launch's first prompt) or a turn its own signal announced.
+   * Working with neither is startup chatter or a redraw at its prompt (a late
+   * MCP connect, Claude's idle repaint every 10–20 s), which only the output
+   * guess (Cursor, Qwen, or a CLI before its first exact report) reads as
+   * work.
+   */
+  const cliTurnInProgress = (entry: PtyEntry): boolean => {
+    const turn = entry.cliTurn;
+    return turn != null && turn.phase === "working" && (turn.turnAnnounced || turn.submittedSinceEnd);
+  };
+
   /** The CLI's live agents changed: refresh the row and tell the push publisher now. */
   const publishCliSubagentsChanged = (entry: PtyEntry): void => {
     // A CLI waiting only on its agents is still owed a continue after a crash.
@@ -6916,6 +6946,12 @@ export function createPtyService({
         }
         : null;
       if (transition.to === "working" && transition.from === "idle") anchorTurnStart(entry.sessionId);
+      // An answered approval or question goes on with the same turn: the row's
+      // elapsed keeps its start instead of starting again at 0s.
+      if (transition.to === "working" && transition.from === "needs-input" && turn.turnStartedAt != null) {
+        const runtime = runtimeStates.get(entry.sessionId);
+        if (runtime) runtime.runningSince = turn.turnStartedAt;
+      }
       if (transition.to === "working" && isHookCliTurnSource(turn.source)) scheduleIdleTransition(entry.sessionId);
       else clearIdleTimer(entry.sessionId);
       if (transition.to !== "working" && entry.cliTurnInterruptTimer) {
@@ -7100,7 +7136,12 @@ export function createPtyService({
       // turn already idle here: an interrupt then is no goal reached.
       if (interrupt) cancelCliGoalReachedCheck(entry);
     }
-    if (submitted) noteCliTurnSubmit(turn, before);
+    if (submitted) {
+      noteCliTurnSubmit(turn, before);
+      // A line sent while the output guess already reads working makes it a
+      // turn now, with no new signal (`recordCliTurnRunning` writes only on a change).
+      if (!isExactCliTurnSource(turn.source)) recordCliTurnRunning(entry);
+    }
   };
 
   const resyncLiveSessionRowIfNeeded = (entry: PtyEntry, ptyId: string): void => {
@@ -8586,7 +8627,9 @@ export function createPtyService({
 
   const markPtyUserInput = (entry: PtyEntry, data?: string): void => {
     const submitted = typeof data === "string" && isTurnSubmitWrite(data);
-    if (submitted) {
+    // A line sent while a CLI's turn runs (Claude queues it) is no new turn:
+    // the row's elapsed keeps that turn's start.
+    if (submitted && !cliTurnInProgress(entry)) {
       anchorTurnStart(entry.sessionId);
     }
     entry.lastUserInputAt = Date.now();
