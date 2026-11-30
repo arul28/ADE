@@ -9615,7 +9615,8 @@ export function registerIpc({
     _event,
     arg: DraftCreateArgs,
   ): Promise<DraftEntry> => {
-    return createDraft(ensureDbContext().db, arg);
+    // The renderer is the person's own composer.
+    return createDraft(ensureDbContext().db, arg, { createdByPerson: true });
   });
 
   handle(IPC.agentChatDraftsDelete, async (
@@ -9629,7 +9630,7 @@ export function registerIpc({
     _event,
     arg: DraftUpdateArgs,
   ): Promise<DraftEntry | null> => {
-    return updateDraft(ensureDbContext().db, arg);
+    return updateDraft(ensureDbContext().db, arg, { byPerson: true });
   });
 
   handle(IPC.agentChatDraftsClaim, async (

@@ -1491,7 +1491,12 @@ import {
   type TranscriptHistoryPageRead,
 } from "./chatTranscriptHistoryPager";
 import { extractLeadingSlashCommand, isProviderSlashCommandInput } from "../../../shared/chatSlashCommands";
-import { getAgentSkillRootsWithSource, rewriteLegacyBundledSkillCommand } from "../../../shared/agentSkillRoots";
+import {
+  bundledAgentSkillNamed,
+  dedupeBundledAgentSkillRows,
+  getAgentSkillRootsWithSource,
+  rewriteLegacyBundledSkillCommand,
+} from "../../../shared/agentSkillRoots";
 import { CURSOR_CLOUD_RENAME_BLOCKED_MESSAGE, cursorOwnsSessionName } from "../../../shared/cursorCloudNaming";
 import { COMPACT_BLOCKED_TURN_ACTIVE, isManualCompactCommand, manualCompactInstructions } from "../../../shared/contextCompaction";
 import {
@@ -1698,6 +1703,7 @@ import {
   isPiSdkPooledAlive,
   PI_SDK_WORKER_EXIT_BOUND_MS,
   releasePiSdkConnection,
+  waitForPiSdkCredentialWrites,
   type PiSdkPooled,
 } from "./piSdkPool";
 import { piSdkMcpServersFromCaller, piSdkSignInRefusalFromDetail, type PiSdkMcpInit, type PiSdkUiRequestPayload } from "./piSdkProtocol";
@@ -4018,7 +4024,10 @@ function isVisibleCodexSlashCommand(command: { name: string }): boolean {
 }
 
 function isAdeBundledSkillSlashCommand(command: { name: string }): boolean {
-  return /^\/ade(?:-|$)/i.test(command.name.trim());
+  // By the bundled roster, under any spelling: the `/ade-` prefix test missed
+  // every `/daex-*` skill after the rename and caught project skills that
+  // merely start with `ade-`.
+  return bundledAgentSkillNamed(command.name) !== null;
 }
 
 type PendingOpenCodeApproval = {
@@ -71289,7 +71298,12 @@ export function createAgentChatService(args: {
    */
   const messageSession = async (
     { clientSendId, ...args }: AgentChatMessageSessionArgs,
-    options?: { trustedSpawnCompletion?: boolean },
+    /**
+     * Host-only, never from a caller's args. `sentByUser`: the host knows a
+     * person wrote this text (a draft from a person's surface); see
+     * `AgentChatSteerArgs.sentByUser`.
+     */
+    options?: { trustedSpawnCompletion?: boolean; sentByUser?: boolean },
   ): Promise<AgentChatMessageSessionResult> => clientSends.run(
     args.sessionId,
     clientSendId,
@@ -71313,9 +71327,10 @@ export function createAgentChatService(args: {
       contextAttachments = [],
       metadata,
     }: AgentChatMessageSessionArgs,
-    options?: { trustedSpawnCompletion?: boolean },
+    options?: { trustedSpawnCompletion?: boolean; sentByUser?: boolean },
   ): Promise<AgentChatMessageSessionResult> => {
     assertChatNotMovedAway(sessionId, movedAwayPathForMessage(metadata));
+    const sentByUserField = options?.sentByUser === true ? { sentByUser: true } : {};
     // A guest's draft that the owner sends keeps its guest author: a plain
     // prompt on every route below, not only the ones that check it themselves.
     assertPlainPromptText({ text, metadata });
@@ -71389,6 +71404,7 @@ export function createAgentChatService(args: {
         contextAttachments,
         metadata,
         ...(dispatchMode === "queue" ? {} : { dispatchMode }),
+        ...sentByUserField,
       }, { allowPendingInput: isSpawnCompletion });
       if (result.reason === "queue_full") {
         throw new Error("The Claude steer queue is full; the message was not queued.");
@@ -71528,6 +71544,7 @@ export function createAgentChatService(args: {
         attachments,
         contextAttachments,
         metadata,
+        ...sentByUserField,
       },
       { awaitDispatch: false },
     );
@@ -80820,6 +80837,10 @@ export function createAgentChatService(args: {
     }
     await flushAllQueuedTranscriptWrites();
     claudeSubprocessReaper.reapAll("dispose_all");
+    // The Pi workers stopped above may still be saving a refreshed sign-in;
+    // the caller's exit would kill them mid-write. Bounded, and immediate when
+    // none is.
+    await waitForPiSdkCredentialWrites();
   };
 
   const forceDisposeAll = (): void => {
@@ -83195,7 +83216,9 @@ export function createAgentChatService(args: {
    * handles it before sending: it opens the side chat instead.
    */
   const getSlashCommands = async (args: AgentChatSlashCommandsArgs): Promise<AgentChatSlashCommand[]> => {
-    const commands = await getProviderSlashCommands(args);
+    // Every provider: a bundled skill found by folder, through Claude's plugin
+    // and under its old name is one row.
+    const commands = dedupeBundledAgentSkillRows(await getProviderSlashCommands(args));
     const managed = args.sessionId?.trim() ? managedSessions.get(args.sessionId.trim()) ?? null : null;
     if (
       !managed
@@ -86299,11 +86322,12 @@ ${schedule.prompt}`
     },
     isChatMovedAway: (sessionId: string) => Boolean(getCrossMachineMoveLock(sessionId, "draft_delivery")),
     attachmentsReady: (draft: DraftEntry) => draftAttachmentsReady(draft, fs.existsSync),
-    sendToChat: async ({ sessionId, text, attachments, author }: {
+    sendToChat: async ({ sessionId, text, attachments, author, sentByUser }: {
       sessionId: string;
       text: string;
       attachments: AgentChatFileRef[];
       author?: AdeMessageAuthor;
+      sentByUser?: boolean;
     }) => {
       // "auto" is the programmatic twin of the person pressing send: it joins
       // a live turn where the provider supports that, and starts a new turn
@@ -86354,7 +86378,9 @@ ${schedule.prompt}`
         kind: "auto",
         attachments,
         ...(guestAuthor ? { metadata: { author: guestAuthor } } : {}),
-      });
+      // A draft the person wrote (`DraftEntry.createdByPerson`, host-stamped)
+      // lands as theirs, mid-turn too.
+      }, sentByUser === true ? { sentByUser: true } : undefined);
     },
     createChatAndSend: async ({
       laneId,

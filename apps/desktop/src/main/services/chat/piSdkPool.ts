@@ -194,6 +194,77 @@ const DISPOSE_GRACE_MS = 1_500;
  */
 export const PI_SDK_WORKER_EXIT_BOUND_MS = PI_SDK_CREDENTIAL_SETTLE_MS + DISPOSE_GRACE_MS;
 /**
+ * How long a shutdown waits for stopped workers still saving Pi credentials
+ * (`waitForPiSdkCredentialWrites`). It fits inside the brain's 3 s Windows
+ * quit budget (`LOCAL_RUNTIME_QUIT_BRAIN_BUDGET_MS`) with room for the rest
+ * of its teardown.
+ */
+export const PI_SDK_SHUTDOWN_CREDENTIAL_WAIT_MS = 2_000;
+/** How long after its stop a worker has to say it is saving credentials before a shutdown stops waiting on it. */
+const SETTLING_NOTICE_MS = 400;
+
+type StoppingWorker = {
+  stopRequestedAt: number;
+  settling: boolean;
+  /** Set by the first shutdown wait on this worker; no later wait goes past it. */
+  waitDeadline?: number;
+  /** Resolves when the worker reports `settling_credentials`. */
+  settlingNotice: Promise<void>;
+  noteSettling: () => void;
+};
+/** Workers asked to stop that have not exited yet. */
+const stoppingWorkers = new Map<PiSdkPooled, StoppingWorker>();
+
+function createStoppingWorker(): StoppingWorker {
+  let resolveNotice: () => void = () => {};
+  const state: StoppingWorker = {
+    stopRequestedAt: Date.now(),
+    settling: false,
+    settlingNotice: new Promise<void>((resolve) => { resolveNotice = resolve; }),
+    noteSettling: () => {
+      state.settling = true;
+      resolveNotice();
+    },
+  };
+  return state;
+}
+
+/**
+ * Shutdown's wait for Pi credential writes (an OAuth refresh may already have
+ * spent the old single-use refresh token). Waits for every stopped worker that
+ * reported `settling_credentials` to exit, and for one that has not reported
+ * yet, until {@link SETTLING_NOTICE_MS} after its stop or its exit. All of it
+ * within `timeoutMs`. Returns at once when no stopped worker is still running,
+ * so a quit with nothing pending is not held. Never rejects.
+ *
+ * Callers stop the workers first (release every connection); on Windows a
+ * worker dies with its parent, so the parent must not exit before this.
+ */
+export async function waitForPiSdkCredentialWrites(timeoutMs: number = PI_SDK_SHUTDOWN_CREDENTIAL_WAIT_MS): Promise<void> {
+  const now = Date.now();
+  const stopping = [...stoppingWorkers].filter(([worker]) => isAlive(worker));
+  if (!stopping.length) return;
+  const timers: NodeJS.Timeout[] = [];
+  const after = (ms: number): Promise<void> => new Promise((resolve) => { timers.push(setTimeout(resolve, Math.max(0, ms))); });
+  try {
+    await Promise.all(stopping.map(([worker, state]) => {
+      // One budget per worker, however many project runtimes shut down in turn.
+      state.waitDeadline ??= now + timeoutMs;
+      if (state.waitDeadline <= now) return undefined;
+      const exit = worker.waitForExit();
+      const settlingOrNot = state.settling
+        ? Promise.resolve(true)
+        : Promise.race([
+          state.settlingNotice.then(() => true),
+          after(state.stopRequestedAt + SETTLING_NOTICE_MS - now).then(() => false),
+        ]);
+      return Promise.race([exit, after(state.waitDeadline - now), settlingOrNot.then((settling) => (settling ? exit : undefined))]);
+    }));
+  } finally {
+    for (const timer of timers) clearTimeout(timer);
+  }
+}
+/**
  * How long each request may take, and whether missing that deadline means the
  * worker is wedged (`fatal`: the connection is torn down) or only that this one
  * answer is late (the caller just gets the rejection).
@@ -428,6 +499,7 @@ function createPiSdkConnection(args: AcquirePiSdkConnectionArgs): Promise<PiSdkP
   const stopWorker = (): void => {
     if (stopRequested) return;
     stopRequested = true;
+    if (child.exitCode == null && !child.killed) stoppingWorkers.set(worker, createStoppingWorker());
     if (!send({ protocolVersion: PI_SDK_PROTOCOL_VERSION, type: "dispose", requestId: randomUUID() })) {
       escalate();
       return;
@@ -599,6 +671,7 @@ function createPiSdkConnection(args: AcquirePiSdkConnectionArgs): Promise<PiSdkP
       return;
     }
     if (message.type === "lifecycle") {
+      if (message.event === "settling_credentials") stoppingWorkers.get(worker)?.noteSettling();
       if (message.event === "settling_credentials" && disposeTimer && !credentialGraceExtended) {
         credentialGraceExtended = true;
         clearTimeout(disposeTimer);
@@ -623,6 +696,7 @@ function createPiSdkConnection(args: AcquirePiSdkConnectionArgs): Promise<PiSdkP
     removeFromPools();
   });
   child.on("exit", (code, signal) => {
+    stoppingWorkers.delete(worker);
     resolveExit();
     if (disposeTimer) clearTimeout(disposeTimer);
     if (killTimer) clearTimeout(killTimer);

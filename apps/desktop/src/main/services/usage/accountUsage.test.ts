@@ -670,7 +670,7 @@ describe("transcript source identity", () => {
     expect(id).toBe("marker-atomic");
     // Exactly one file, at the final name: a reader on a shared mount never
     // sees a half-written marker, and no `.tmp` file is orphaned.
-    expect(Object.keys(files)).toEqual(["/mnt/home/.ade-usage-source"]);
+    expect(Object.keys(files)).toEqual([path.join("/mnt/home", ".ade-usage-source")]);
   });
 
   it("returns the id already on disk when another machine won the create race", () => {

@@ -102,6 +102,7 @@ import { readRuntimeFileWatchSenderId, toRuntimeFileWatchArgs } from "../../desk
 import { createFileWatchLedger } from "../../desktop/src/main/services/files/fileWatchLedger";
 import { captureAppControlAnalytics } from "../../desktop/src/main/services/analytics/agentTurnProductAnalytics";
 import { stripHostAuthoredMessageProvenance } from "../../desktop/src/main/services/chat/spawnMissionOwnership";
+import { markDraftArgsFromPerson } from "../../desktop/src/main/services/chat/draftService";
 import { isMovedAwayChatError } from "../../desktop/src/shared/crossMachineMoveLock";
 import { crossMachineMoveRelation, withoutCrossMachineCallerFields } from "../../desktop/src/shared/crossMachineHandoff";
 import { runGit } from "../../desktop/src/main/services/git/git";
@@ -4711,6 +4712,22 @@ function withTrustedAgentProvenance(
   return { ...chatArgs, metadata: existingMetadata };
 }
 
+/** Draft actions whose row records whether the person wrote it (`withDraftPersonMark`). */
+const PERSON_MARKED_DRAFT_ACTIONS = new Set(["createDraft", "updateDraft"]);
+
+/**
+ * A draft's "the person wrote this" mark, from the connection and never from
+ * the caller: only the desktop, which saves what its person typed, gets it, as
+ * for `sentByUser`. An agent, a CTO, another brain or a plain `ade` shell
+ * (`daex drafts`, which may be an agent's) does not, and its edit of a
+ * person's draft clears the mark (`updateDraft`). The phone and web client
+ * write drafts over sync, which marks them itself. The mark is a symbol
+ * (`markDraftArgsFromPerson`), so no JSON payload can carry it.
+ */
+function withDraftPersonMark(session: SessionState, args: Record<string, unknown>): Record<string, unknown> {
+  return mayUseUserOnlyActions(session) ? markDraftArgsFromPerson({ ...args }) : args;
+}
+
 /** `withTrustedAgentProvenance` for the `message` of a new chat's first send. */
 function withTrustedOpeningMessageProvenance(
   runtime: AdeRuntime,
@@ -7082,7 +7099,8 @@ async function runTool(args: {
     // mission, not one turn — so no caller, elevated or not, gets to supply it.
     const stampedChatAction = domain === "chat" && HOST_STAMPED_CHAT_ACTIONS.has(action);
     const stampedOpeningMessageAction = domain === "chat" && HOST_STAMPED_OPENING_MESSAGE_CHAT_ACTIONS.has(action);
-    if ((stampedChatAction || stampedOpeningMessageAction) && (argsList || hasScalarArg)) {
+    const personMarkedDraftAction = domain === "chat" && PERSON_MARKED_DRAFT_ACTIONS.has(action);
+    if ((stampedChatAction || stampedOpeningMessageAction || personMarkedDraftAction) && (argsList || hasScalarArg)) {
       // Positional invocation would carry caller metadata straight past the
       // re-derivation below. These actions take object arguments anyway.
       throw new JsonRpcError(
@@ -7958,6 +7976,8 @@ async function runTool(args: {
       const { connectionSignal: _callerSupplied, ...leaseArgs } = scopedObjectArgs;
       scopedObjectArgs = session.connectionSignal ? { ...leaseArgs, connectionSignal: session.connectionSignal } : leaseArgs;
     }
+    // Last, on the very object dispatched (positional args were refused above).
+    if (personMarkedDraftAction) scopedObjectArgs = withDraftPersonMark(session, scopedObjectArgs);
     if (prepareBeforeCall) await prepareBeforeCall();
     try {
       if (!scopedResultHandled) {

@@ -3247,8 +3247,10 @@ describe("adeRpcServer", () => {
     const createCall = fixture.runtime.ptyService.create.mock.calls.at(-1)?.[0] as {
       startupCommand?: string;
     };
-    expect(createCall.startupCommand).toContain('\\\"interactionMode\\\":\\\"agi\\\"');
-    expect(createCall.startupCommand).toContain('\\\"autonomyLevel\\\":\\\"off\\\"');
+    // The settings JSON is quoted for the host shell: escaped quotes inside a
+    // POSIX double-quoted command, bare ones inside a PowerShell '...' literal.
+    expect(createCall.startupCommand).toMatch(/\\?"interactionMode\\?":\\?"agi\\?"/);
+    expect(createCall.startupCommand).toMatch(/\\?"autonomyLevel\\?":\\?"off\\?"/);
     expect(response.structuredContent).toMatchObject({
       provider: "droid",
       droidPermissionMode: "agi",

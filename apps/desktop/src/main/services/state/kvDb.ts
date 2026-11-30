@@ -4432,6 +4432,11 @@ function migrate(db: MigrationDb, rawDb: DatabaseSyncType) {
   // the host; null on every older row, which reads as the host's own user. A
   // nullable column, so an older peer defers it like the columns above.
   safeAddColumn(db, "alter table prompt_stashes add column author_json text");
+  // 1 when the person wrote the draft on a person's surface (the desktop, a
+  // paired phone or web client), so its delivery counts as theirs. Set only
+  // by the host from the caller's connection; an edit from anywhere else
+  // clears it. Nullable, so an older peer defers it like the columns above.
+  safeAddColumn(db, "alter table prompt_stashes add column created_by_person integer");
   // Local-only (LOCAL_ONLY_CRR_EXCLUDED_TABLES): the host's own lane share rights.
   ensureLaneShareRightsSchema(db);
   db.run("create index if not exists idx_prompt_stashes_created on prompt_stashes(created_at)");

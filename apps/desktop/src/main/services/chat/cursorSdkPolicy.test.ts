@@ -111,6 +111,10 @@ describe("Cursor SDK policy", () => {
     ["agent", "shell", { command: "npm test" }, "ask", null],
     ["agent", "write", { path: ".ade/secrets/key.json" }, "deny", "protected"],
     ["full-auto", "shell", { command: "npm install", cwd: LANE }, "allow", null],
+    // Shells and wrappers whose command stays in the lane still run.
+    ["full-auto", "shell", { command: "env FOO=1 nice -n 5 bash -o pipefail -c \"npm test\"", cwd: LANE }, "allow", null],
+    ["full-auto", "shell", { command: "pwsh -NoProfile -ExecutionPolicy Bypass -Command \"npm test\"", cwd: LANE }, "allow", null],
+    ["full-auto", "shell", { command: `pwsh -EncodedCommand ${Buffer.from("npm test", "utf16le").toString("base64")}`, cwd: LANE }, "allow", null],
     // Read-only modes deny side effects, and do not special-case model-visible planning tools.
     ["plan", "write", { path: "src/app.ts", content: "x" }, "deny", null],
     ["plan", "TodoWrite", { todos: [{ content: "Inspect wiring", status: "in_progress" }] }, "deny", null],
@@ -142,6 +146,25 @@ describe("Cursor SDK policy", () => {
       "echo ok > /tmp/ade-outside.txt",
       "cat ~/.aws/credentials",
       "cat $HOME/.aws/credentials",
+      // A quoted `-c` command is a command line of its own.
+      'bash -c "cat /etc/passwd"',
+      "sh -lc 'cat ~/.aws/credentials'",
+      'zsh -e -c "cd .. && ls"',
+      'npm test && bash -c "bash -c \'cat /etc/passwd\'"',
+      // Shell options that take a value come before `-c`.
+      'bash -o pipefail -c "cat /etc/passwd"',
+      "bash +O extglob --rcfile x.rc -c 'cat /etc/passwd'",
+      // Wrappers run the command after them.
+      'env -u BAR FOO=1 bash -c "cat /etc/passwd"',
+      'nice -n 10 sh -c "cat /etc/passwd"',
+      'nohup time -p bash -c "cat /etc/passwd"',
+      'command exec -a x bash -c "cat /etc/passwd"',
+      "env -S \"bash -c 'cat /etc/passwd'\"",
+      // PowerShell's command text, plain or encoded; an encoding it cannot read is refused.
+      'pwsh -NoProfile -Command "Get-Content /etc/passwd"',
+      'powershell.exe -ExecutionPolicy Bypass -c "Get-Content ~/.aws/credentials"',
+      `pwsh -NoLogo -EncodedCommand ${Buffer.from("Get-Content /etc/passwd", "utf16le").toString("base64")}`,
+      "pwsh -e not-base64",
     ].map((command) => ["shell", { command }] as const),
     // Hook payloads whose input is a raw command string.
     ["shell", "cd /etc && cat /etc/passwd"],
@@ -192,11 +215,21 @@ describe("Cursor SDK policy", () => {
       ["type %USERPROFILE%\\.ssh\\id_rsa", "outside the active lane"],
       ["Get-Content $env:USERPROFILE\\.aws\\credentials", "outside the active lane"],
       ["type .ade\\secrets\\token", "protected by DAEX"],
+      // cmd's switches are not paths, but every path in the command it runs is.
+      ["cmd /c type \\Windows\\win.ini", "outside the active lane"],
+      ["cmd.exe /s /c type /etc/passwd", "outside the active lane"],
+      ["cmd /c \"type C:\\Windows\\win.ini\"", "outside the active lane"],
+      ["cmd /q /k \"cd .. && type secret.txt\"", "outside the active lane"],
+      ["cmd /c /etc/passwd", "outside the active lane"],
+      ["cmd /etc/passwd", "outside the active lane"],
     ];
     for (const [command, reason] of cases) {
       const result = decide("full-auto", "shell", { command }, { laneRoot, userHomeDir });
-      expect(result.decision).toBe("deny");
+      expect(result.decision, command).toBe("deny");
       expect(result.reason).toContain(reason);
+    }
+    for (const command of ["cmd /c dir", "cmd.exe /d /s /c \"npm test\"", "CMD /V:ON /C echo ok && cmd /k ver"]) {
+      expect(decide("full-auto", "shell", { command }, { laneRoot, userHomeDir }).decision, command).toBe("allow");
     }
   });
 

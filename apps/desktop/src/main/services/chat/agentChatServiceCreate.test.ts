@@ -2047,10 +2047,16 @@ describe("createAgentChatService", () => {
       expect(userTurnPayload).not.toContain("daex actions list --text");
       const opts = vi.mocked(claudeSdkCreateSessionCompat).mock.calls[0]?.[0] as { systemPrompt?: { append?: string } } | undefined;
       expect(opts?.systemPrompt?.append).toContain("system prompt");
-      // The session is named through its env var, so the prompt holds no
-      // per-chat value and a second chat in the lane reuses the prompt cache.
-      expect(opts?.systemPrompt?.append).toContain("This DAEX chat session's id is in `$ADE_CHAT_SESSION_ID`");
-      expect(opts?.systemPrompt?.append).not.toContain(session.id);
+      if (process.platform === "win32") {
+        // Claude's Windows shell may be Git Bash or PowerShell, so no single
+        // variable spelling works there and the id stays literal.
+        expect(opts?.systemPrompt?.append).toContain(`This DAEX chat session is \`${session.id}\``);
+      } else {
+        // The session is named through its env var, so the prompt holds no
+        // per-chat value and a second chat in the lane reuses the prompt cache.
+        expect(opts?.systemPrompt?.append).toContain("This DAEX chat session's id is in `$ADE_CHAT_SESSION_ID`");
+        expect(opts?.systemPrompt?.append).not.toContain(session.id);
+      }
     });
 
     it("keeps Claude SDK setting sources and skills enabled without output-style plugins", async () => {

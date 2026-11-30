@@ -1054,9 +1054,10 @@ function newCodexLaunchOriginator(): string {
  * launch — not to some other Codex process that happens to share the worktree
  * and the launch window.
  *
- * The slice is taken from the user's own prompt when there is one: everything
- * ahead of it is ADE's fixed session-guidance preamble, which every ADE Codex
- * launch emits and therefore cannot distinguish two of them from each other.
+ * The slice is taken from the user's own prompt when there is one. A Work-tab
+ * launch now puts that prompt first, so the slice starts the text; an older
+ * launch put ADE's fixed session-guidance preamble (which every ADE Codex
+ * launch emits, so it cannot tell two apart) ahead of a "User prompt:" label.
  */
 function codexOwnershipNeedleFromDeliveredText(raw: string | null | undefined): string | null {
   const text = String(raw ?? "").replace(/\r\n?/g, "\n");

@@ -2275,6 +2275,40 @@ function formatOpenCodeDisplayName(modelId: string): string {
     .join(" ");
 }
 
+/** Model-line words Devin writes in capitals. */
+const DEVIN_UPPERCASE_WORDS: ReadonlySet<string> = new Set(["swe", "gpt", "glm", "oss"]);
+
+/**
+ * A Devin model's name from its id, written the way Devin names its models
+ * (its ACP `model` options, Devin 3000.15.14): `swe-2-flash-medium` is
+ * "SWE-2 Flash Medium", `swe-1-6-slow` "SWE-1.6 Slow", `claude-fable-5-2-medium`
+ * "Claude Fable 5.2 Medium". Only for an id with no name of its own: a
+ * restored chat or a status that lists ids before any live list named them.
+ * The generic tidy gave "Swe 2 Flash Medium", which is not Devin's name.
+ */
+function formatDevinModelDisplayName(modelId: string): string {
+  const words: string[] = [];
+  for (const segment of modelId.split(/[-_/\s]+/g).filter(Boolean)) {
+    const previous = words[words.length - 1];
+    // Short numbers only: a date stamp (`20260101`) is a word of its own.
+    if (/^\d{1,2}$/.test(segment) && previous !== undefined) {
+      // A version's parts join with dots (`1-6` is 1.6), and a capitalised
+      // line name takes its version with a hyphen (`swe-2` is SWE-2).
+      if (/\d$/.test(previous)) {
+        words[words.length - 1] = `${previous}.${segment}`;
+        continue;
+      }
+      if (DEVIN_UPPERCASE_WORDS.has(previous.toLowerCase())) {
+        words[words.length - 1] = `${previous}-${segment}`;
+        continue;
+      }
+    }
+    const lower = segment.toLowerCase();
+    words.push(DEVIN_UPPERCASE_WORDS.has(lower) ? lower.toUpperCase() : segment.charAt(0).toUpperCase() + segment.slice(1));
+  }
+  return words.join(" ") || modelId;
+}
+
 export function parseDynamicOpenCodeModelRef(modelId: string): { modelId: string } | null {
   if (decodeOpenCodeRegistryId(modelId)) return null;
   const trimmed = modelId.trim();
@@ -2499,7 +2533,10 @@ export function createDynamicAcpModelDescriptor(
   return {
     id: acpRegistryIdFor(provider, modelId),
     shortId: modelId,
-    displayName: options?.displayName?.trim() || formatOpenCodeDisplayName(modelId),
+    // The agent's own name when it gave one. Devin's ids follow its naming
+    // closely enough to rebuild it; other agents' ids get the generic tidy.
+    displayName: options?.displayName?.trim()
+      || (provider === "devin" ? formatDevinModelDisplayName(modelId) : formatOpenCodeDisplayName(modelId)),
     family: metadata.family,
     authTypes: ["cli-subscription"],
     contextWindow: options?.contextWindow ?? 200_000,

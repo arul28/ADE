@@ -442,9 +442,9 @@ describe("ACP CLI providers", () => {
     expect(launch.args).toEqual(["-m", "kimi-code/k3", "--plan"]);
     expect(launch.assignedSessionId).toBeUndefined();
     expect(launch.startupCommand).not.toContain("Review this lane.");
-    // ADE guidance rides in front of the first prompt; the user prompt comes last.
-    expect(launch.initialInput).toMatch(/^DAEX session guidance\b/u);
-    expect(launch.initialInput?.endsWith("Review this lane.")).toBe(true);
+    // The user prompt opens the first message (CLIs title a thread after it); DAEX guidance follows.
+    expect(launch.initialInput?.startsWith("Review this lane.")).toBe(true);
+    expect(launch.initialInput).toMatch(/\n---\n\nDAEX session guidance\b/u);
     expect(launch.initialInputDelayMs).toBe(750);
   });
 
@@ -522,11 +522,11 @@ describe("ACP CLI providers", () => {
     expect(launch.args.some((arg) => arg.startsWith("--resume"))).toBe(false);
     expect(launch.args).toEqual(expect.arrayContaining(["--model", "gpt-5.4"]));
     expect(launch.args).toEqual(expect.arrayContaining(["--deny-tool=write", "--deny-tool=shell"]));
-    // The first prompt is the ADE guidance followed by the user prompt.
+    // The first prompt is the user prompt followed by the DAEX guidance.
     const iIndex = launch.args.indexOf("-i");
     expect(iIndex).toBeGreaterThan(-1);
-    expect(launch.args[iIndex + 1]).toMatch(/^DAEX session guidance\b/u);
-    expect(launch.args[iIndex + 1].endsWith("Plan the change.")).toBe(true);
+    expect(launch.args[iIndex + 1].startsWith("Plan the change.")).toBe(true);
+    expect(launch.args[iIndex + 1]).toMatch(/\n---\n\nDAEX session guidance\b/u);
     expect(launch.initialInput).toBeUndefined();
 
     // A resume with a message, by id and of the latest session: `-i` beside
@@ -1282,8 +1282,7 @@ describe("buildTrackedCliStartupCommand", () => {
       expect(launch.initialInput).toContain("DAEX session guidance");
       expect(launch.initialInput).toContain("Start working on that user prompt immediately.");
       expect(launch.initialInput).not.toContain("wait for the user's next instruction before taking action");
-      expect(launch.initialInput).toContain("User prompt:");
-      expect(launch.initialInput).toContain("Fix the failing Work tests.");
+      expect(launch.initialInput?.startsWith("Fix the failing Work tests.")).toBe(true);
       expect(launch.startupCommand).toContain("model_reasoning_effort");
       expect(launch.startupCommand).not.toContain("Fix the failing Work tests.");
     });

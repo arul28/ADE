@@ -7,8 +7,18 @@ function text(value: unknown): string | null {
 }
 
 export type CopilotSdkEventMapperState = {
-  /** `command` is set for a shell call, which shows as a command row. */
-  toolNames: Map<string, { name: string; args: unknown; mcp?: { server: string; tool: string }; command?: string }>;
+  /**
+   * `command` is set for a shell call, which shows as a command row; `turnId`
+   * is its row's turn once the call went to the background. `shellRead` is set
+   * for a `read_powershell` / `read_bash` call of a background shell, whose
+   * output goes to that shell's command row.
+   */
+  toolNames: Map<string, { name: string; args: unknown; mcp?: { server: string; tool: string }; command?: string; turnId?: string; shellRead?: string }>;
+  /**
+   * Shell calls Copilot moved to the background, by Copilot's shell id: the
+   * command row (its call id) that a later read of the shell updates.
+   */
+  backgroundShells: Map<string, { itemId: string }>;
   /**
    * A running shell call's output so far: runtime 1.0.117 sends append-only
    * `tool.shell_output` chunks. A running tool row shows the latest result
@@ -46,6 +56,7 @@ export type CopilotSdkEventMapperState = {
 export function createCopilotSdkEventMapperState(): CopilotSdkEventMapperState {
   return {
     toolNames: new Map(),
+    backgroundShells: new Map(),
     shellOutput: new Map(),
     inputTokens: 0,
     outputTokens: 0,
@@ -290,6 +301,115 @@ function copilotCompletedShellOutput(result: string, live: CopilotLiveShellOutpu
   return live.text;
 }
 
+/**
+ * Copilot's tools that read a shell it moved to the background, by the
+ * `shellId` its shell result named: `read_powershell` on Windows, `read_bash`
+ * on macOS and Linux (arguments `{ shellId, delay }`, runtime 1.0.117).
+ */
+const COPILOT_SHELL_READ_TOOLS = new Set(["read_powershell", "read_bash"]);
+
+/**
+ * The line a shell result ends with when the command goes on in the
+ * background (runtime 1.0.117's own patterns): `<command started in
+ * background with shellId: 3. …>` (async), `<command with shellId: 3 is still
+ * running after 30 seconds …>` (a sync call past its wait) and `<command with
+ * shellId: 3 moved to background by the user.>`.
+ */
+const COPILOT_BACKGROUND_TRAILER = /\r?\n?<command (?:started in (?:detached )?background with|with) shellId: ([^\s<>]+?)(?:[.\s][^<>\n]*)?>\s*$/;
+
+/** Background shells remembered at once; a chat rarely has more than a few. */
+const COPILOT_BACKGROUND_SHELLS_MAX = 32;
+
+/** The shell id a result says went on in the background, and the output before that line. */
+function copilotBackgroundShell(output: string, result: Record<string, unknown> | null): { shellId: string; output: string } | null {
+  const trailer = COPILOT_BACKGROUND_TRAILER.exec(output);
+  if (!trailer) return null;
+  const structured = record(result?.structuredContent)?.shellId;
+  const shellId = typeof structured === "string" && structured ? structured : trailer[1]!;
+  return { shellId, output: output.slice(0, trailer.index) };
+}
+
+/**
+ * The output event for a background command's row, from its moved-to-background
+ * result or a read of its shell, with the row's kept text brought up to date.
+ * A read can return the whole output so far or only what is new, and its line
+ * ends can differ from the live chunks' (LF for CRLF). A command row replaces
+ * its text with an output that starts with it and appends any other
+ * (`mergeWorkLogOutput`), so the event is the row's text plus what is new.
+ */
+function copilotBackgroundReadOutput(state: CopilotSdkEventMapperState, itemId: string, output: string): string {
+  const live = state.shellOutput.get(itemId);
+  const keep = (joined: string): void => {
+    state.shellOutput.set(itemId, {
+      text: joined.slice(-COPILOT_LIVE_SHELL_OUTPUT_MAX_CHARS),
+      length: joined.length,
+      overflowed: (live?.overflowed ?? false) || joined.length > COPILOT_LIVE_SHELL_OUTPUT_MAX_CHARS,
+    });
+  };
+  if (!output) return "";
+  if (!live?.text) {
+    keep(output);
+    return output;
+  }
+  // Too long to know what the row starts with: it keeps what it has.
+  if (live.overflowed) return "";
+  const lf = (value: string) => value.replace(/\r\n/g, "\n");
+  const shown = lf(live.text);
+  const next = lf(output);
+  // The whole output so far: only its tail past the row's text is new.
+  if (next.startsWith(shown)) {
+    const joined = `${live.text}${next.slice(shown.length)}`;
+    keep(joined);
+    return joined;
+  }
+  // Already shown: the start of what streamed (a result cut at the wait), or
+  // its end (a read that repeats the last chunks).
+  if (shown.startsWith(next) || shown.endsWith(next)) return live.text;
+  // Only the new output: it is appended.
+  keep(`${live.text}${output}`);
+  return output;
+}
+
+/** Forgets a background shell and its row's kept state. */
+function forgetBackgroundShell(state: CopilotSdkEventMapperState, shellId: string): void {
+  const shell = state.backgroundShells.get(shellId);
+  state.backgroundShells.delete(shellId);
+  if (!shell) return;
+  state.toolNames.delete(shell.itemId);
+  state.shellOutput.delete(shell.itemId);
+}
+
+/**
+ * A read of a background shell, as an update of that shell's command row:
+ * its new output, then its exit code once the result ends with Copilot's
+ * `<shellId: 3 completed with exit code 0>` line. The read itself shows no
+ * row of its own. A read that failed changes nothing.
+ */
+function copilotShellReadEvents(
+  state: CopilotSdkEventMapperState,
+  shellId: string,
+  data: Record<string, unknown>,
+  result: Record<string, unknown> | null,
+  failed: boolean,
+  turnId: string,
+): AgentChatEvent[] {
+  const shell = state.backgroundShells.get(shellId);
+  const start = shell ? state.toolNames.get(shell.itemId) : undefined;
+  if (!shell || start?.command === undefined || failed) return [];
+  const raw = text(result?.content) ?? text(result?.detailedContent) ?? "";
+  const stillRunning = copilotBackgroundShell(raw, result);
+  const finished = stillRunning ? null : splitCopilotShellTrailer(raw);
+  const exitCode = finished ? copilotShellExitCode(data, result) ?? finished.exitCode : null;
+  const done = finished !== null && (exitCode != null || COPILOT_SHELL_TRAILER.test(raw));
+  const output = copilotBackgroundReadOutput(state, shell.itemId, stillRunning?.output ?? finished?.output ?? raw);
+  const row: AgentChatEvent = {
+    type: "command", command: start.command, cwd: copilotShellCwd(result), output, itemId: shell.itemId, turnId: start.turnId ?? turnId,
+    ...(done ? { exitCode, status: exitCode != null && exitCode !== 0 ? "failed" as const : "completed" as const } : { status: "running" as const }),
+  };
+  if (done) forgetBackgroundShell(state, shellId);
+  return [row];
+}
+
 export function mapCopilotSdkEvent(event: unknown, args: { turnId: string; state: CopilotSdkEventMapperState }): AgentChatEvent[] {
   const root = record(event);
   const data = record(root?.data) ?? {};
@@ -342,6 +462,16 @@ export function mapCopilotSdkEvent(event: unknown, args: { turnId: string; state
         state.toolNames.set(id, { name, args: data.arguments ?? {}, command });
         return [{ type: "command", command, cwd: "", output: "", itemId: id, turnId, status: "running" }];
       }
+      if (!server && COPILOT_SHELL_READ_TOOLS.has(name)) {
+        // A read of a shell this chat moved to the background is plumbing: its
+        // output goes to that command's row, and it shows no row of its own.
+        const rawShellId = record(data.arguments)?.shellId;
+        const shellId = typeof rawShellId === "number" ? String(rawShellId) : text(rawShellId);
+        if (shellId && state.backgroundShells.has(shellId)) {
+          state.toolNames.set(id, { name, args: data.arguments ?? {}, shellRead: shellId });
+          return [];
+        }
+      }
       const shown = server && tool ? `${server}:${tool}` : COPILOT_TOOL_ALIASES[name] ?? name;
       state.toolNames.set(id, { name: shown, args: data.arguments ?? {}, ...(server && tool ? { mcp: { server, tool } } : {}) });
       return [{ type: "tool_call", tool: shown, args: data.arguments ?? {}, itemId: id, turnId, ...(server && tool ? { mcp: { server, tool } } : {}) }];
@@ -356,8 +486,27 @@ export function mapCopilotSdkEvent(event: unknown, args: { turnId: string; state
       const failed = data.success === false || text(data.status) === "failed";
       const result = record(data.result);
       const error = record(data.error);
+      if (start?.shellRead !== undefined) return copilotShellReadEvents(state, start.shellRead, data, result, failed, turnId);
       if (start?.command !== undefined) {
-        const shell = splitCopilotShellTrailer(text(result?.content) ?? text(result?.detailedContent) ?? text(error?.message) ?? "");
+        const resultText = text(result?.content) ?? text(result?.detailedContent) ?? text(error?.message) ?? "";
+        const background = failed || copilotShellExitCode(data, result) != null ? null : copilotBackgroundShell(resultText, result);
+        if (background) {
+          // Copilot moved the command to the background (a sync call past its
+          // wait, or an async one): it is still running. The row stays open,
+          // and its later chunks and the reads of its shell update it, so the
+          // command reads as one row instead of the command, a nameless
+          // `shell` row and a `read_powershell` row.
+          state.toolNames.set(id, { ...start, turnId: start.turnId ?? turnId });
+          if (live) state.shellOutput.set(id, live);
+          state.backgroundShells.delete(background.shellId);
+          state.backgroundShells.set(background.shellId, { itemId: id });
+          while (state.backgroundShells.size > COPILOT_BACKGROUND_SHELLS_MAX) {
+            forgetBackgroundShell(state, state.backgroundShells.keys().next().value!);
+          }
+          const output = copilotBackgroundReadOutput(state, id, background.output);
+          return [{ type: "command", command: start.command, cwd: copilotShellCwd(result), output, itemId: id, turnId: start.turnId ?? turnId, status: "running" }];
+        }
+        const shell = splitCopilotShellTrailer(resultText);
         const exitCode = copilotShellExitCode(data, result) ?? shell.exitCode;
         return [{
           type: "command", command: start.command, cwd: copilotShellCwd(result), output: copilotCompletedShellOutput(shell.output, live), itemId: id, turnId,
@@ -492,7 +641,13 @@ export function mapCopilotSdkEvent(event: unknown, args: { turnId: string; state
       return id && progress ? [{ type: "tool_result", tool: start?.name ?? "tool", result: progress, itemId: id, turnId, status: "running", ...(start?.mcp ? { mcp: start.mcp } : {}) }] : [];
     }
     case "tool.shell_output": {
-      const id = text(data.toolCallId); const start = id ? state.toolNames.get(id) : undefined;
+      const callId = text(data.toolCallId);
+      const call = callId ? state.toolNames.get(callId) : undefined;
+      // Output a read of a background shell streams belongs to that shell's row.
+      const readOf = call?.shellRead !== undefined ? state.backgroundShells.get(call.shellRead) : undefined;
+      const id = readOf?.itemId ?? callId;
+      const start = readOf ? state.toolNames.get(readOf.itemId) : call;
+      const chunkTurnId = start?.turnId ?? turnId;
       const chunk = typeof data.text === "string" ? data.text : "";
       if (!id || !chunk) return [];
       // The trailer is the result's, but a chunk must never show it either.
@@ -505,7 +660,7 @@ export function mapCopilotSdkEvent(event: unknown, args: { turnId: string; state
       if (command !== undefined) {
         // A command row appends what each running event carries (as Codex's deltas).
         return copilotLiveShellOutputs(delta, previous)
-          .map((output): AgentChatEvent => ({ type: "command", command, cwd: "", output, itemId: id, turnId, status: "running" }));
+          .map((output): AgentChatEvent => ({ type: "command", command, cwd: "", output, itemId: id, turnId: chunkTurnId, status: "running" }));
       }
       const shown = joined.slice(-COPILOT_LIVE_SHELL_OUTPUT_MAX_CHARS);
       return [{ type: "tool_result", tool: start?.name ?? "shell", result: shown, itemId: id, turnId, status: "running", ...(start?.mcp ? { mcp: start.mcp } : {}) }];

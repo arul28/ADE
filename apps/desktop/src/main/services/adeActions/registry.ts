@@ -168,6 +168,7 @@ import {
   claimDraft,
   createDraft,
   deleteDraft,
+  draftArgsFromPerson,
   getDraft,
   listDrafts,
   updateDraft,
@@ -1473,7 +1474,8 @@ function buildChatDomainService(runtime: AdeRuntime): OpaqueService | null {
       // The service owns validation for both text and attachment-only drafts.
       // Keeping the full object intact is essential on the daemon path: this is
       // the path every runtime-backed desktop uses.
-      const created = createDraft(runtime.db, record);
+      // Marked only by the RPC server, for the desktop (`markDraftArgsFromPerson`).
+      const created = createDraft(runtime.db, record, { createdByPerson: draftArgsFromPerson(record) });
       // A newly armed send should not wait for the periodic sweep to be seen.
       // Optional on purpose: re-arming is an optimisation, and a service that
       // cannot do it still picks the row up on its next sweep.
@@ -1489,7 +1491,7 @@ function buildChatDomainService(runtime: AdeRuntime): OpaqueService | null {
     updateDraft: (args?: DraftUpdateArgs) => {
       const record = readObjectActionArg(args, "chat.updateDraft");
       assertDraftTargetHasAnAgent(runtime, record.schedule);
-      const updated = updateDraft(runtime.db, record);
+      const updated = updateDraft(runtime.db, record, { byPerson: draftArgsFromPerson(record) });
       agentChatService.refreshDraftScheduler?.();
       return updated;
     },

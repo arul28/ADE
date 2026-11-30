@@ -336,7 +336,13 @@ vi.mock("node:crypto", async (importOriginal) => {
 vi.mock("node:child_process", () => ({
   // OpenCode 2.0 orphan recovery probes the process table synchronously. The
   // harness does not launch real provider servers, so report no processes.
-  spawnSync: vi.fn(() => ({ error: new Error("process listing unavailable in test"), status: 1, stdout: "" })),
+  // On Windows the account store locks its folder with System32 icacls; that
+  // call succeeds, as it does on a real machine.
+  spawnSync: vi.fn((command: string) => (
+    /[\\/]icacls\.exe$/i.test(String(command))
+      ? { status: 0, stdout: "", stderr: "" }
+      : { error: new Error("process listing unavailable in test"), status: 1, stdout: "" }
+  )),
   spawn: vi.fn((command: string, args: string[] = []) => {
     if (command === "/usr/bin/security") {
       // The Claude keychain check. No pid, so the reaper signals no real group.

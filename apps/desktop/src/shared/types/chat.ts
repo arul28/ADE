@@ -7543,6 +7543,13 @@ export type DraftEntry = {
   lastError?: string | null;
   /** When this send first paused because its target chat continued on another machine. */
   moveAwayHeldAt?: string | null;
+  /**
+   * Set only by the host: the person wrote this draft on a person's surface
+   * (the desktop, a paired phone or web client) and nothing else has edited
+   * it since, so its delivery counts as sent by the person (`sentByUser`).
+   * Never read from a caller.
+   */
+  createdByPerson?: boolean;
 };
 
 /** Plain drafts keep the original 20-row ceiling. */

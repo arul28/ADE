@@ -389,9 +389,26 @@ export function sanitizeTrackedCliPromptSeed(raw: string): string {
 
 const SESSION_GUIDANCE_HEADING = new RegExp(String.raw`^${PRODUCT_NAME_PATTERN} session guidance\b`, "iu");
 
+/** The rule between the person's prompt and the DAEX guidance after it. */
+const WORK_TAB_GUIDANCE_SEPARATOR = "---";
+
+/**
+ * DAEX's guidance where a Work-tab launch prompt carries it: after the
+ * person's prompt, set off by a `---` rule, to the end of the text. Older
+ * launches put the guidance first, ahead of a "User prompt:" label.
+ */
+export const WORK_TAB_GUIDANCE_AFTER_PROMPT = new RegExp(
+  String.raw`\n[ \t]*-{3,}[ \t]*\n\s*${PRODUCT_NAME_PATTERN} session guidance\b[\s\S]*$`,
+  "iu",
+);
+
 function unwrapAdeGuidancePromptForTitle(raw: string): string {
   const text = raw.trim();
   if (!text.length) return "";
+  const guidanceAfter = WORK_TAB_GUIDANCE_AFTER_PROMPT.exec(text);
+  if (guidanceAfter && guidanceAfter.index > 0) {
+    return stripAdeLaneDirectiveForTitle(text.slice(0, guidanceAfter.index));
+  }
   const marker = /\bUser prompt:\s*/iu.exec(text);
   const looksLikeAdeGuidance =
     SESSION_GUIDANCE_HEADING.test(text)
@@ -1103,7 +1120,7 @@ function workTabCliPreamblePrompt(
   const launchInstruction = hasInitialPrompt
     ? [
         "DAEX session guidance. Treat this as operating guidance for the CLI session",
-        "and keep it in mind while handling the user prompt below.",
+        "and keep it in mind while handling the user prompt above.",
         "Start working on that user prompt immediately.",
       ].join(" ")
     : [
@@ -2170,11 +2187,15 @@ function workTabCliPrompt(
     ? [preamble, "", additionalGuidance].join("\n")
     : preamble;
   if (!initialPrompt) return withAdditionalGuidance;
+  // The person's prompt goes first: Codex (and other CLIs) name a thread after
+  // the start of its first message. DAEX's guidance follows a `---` rule, which
+  // `WORK_TAB_GUIDANCE_AFTER_PROMPT` finds to strip it from titles.
   return [
-    withAdditionalGuidance,
-    "",
-    "User prompt:",
     initialPrompt,
+    "",
+    WORK_TAB_GUIDANCE_SEPARATOR,
+    "",
+    withAdditionalGuidance,
   ].join("\n");
 }
 

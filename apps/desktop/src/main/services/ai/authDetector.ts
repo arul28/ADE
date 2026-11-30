@@ -1570,12 +1570,13 @@ export async function readCopilotRecordedLogins(env: NodeJS.ProcessEnv = process
 }
 
 /**
- * Whether the saved sign-in a status read sees for Copilot or an ACP agent
- * is on disk now. The same files the status read checks, read again; no
+ * Whether the saved sign-in a status read sees for Copilot, Droid or an ACP
+ * agent is on disk now. The same files the status read checks, read again; no
  * process starts. Other providers answer false: their lists do not key on it.
  */
 export async function savedCliSignInPresent(provider: string): Promise<boolean> {
   if (provider === "copilot") return (await inspectCopilotCliCredentials()).authenticated;
+  if (provider === "droid") return (await droidCredentialSeen()) !== null;
   if ((ACP_CLI_NAMES as readonly string[]).includes(provider)) {
     return (await inspectAcpCliCredentials(provider as AcpCliName)).authenticated;
   }

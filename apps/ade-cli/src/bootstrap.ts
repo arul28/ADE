@@ -119,6 +119,7 @@ import {
 import { augmentProcessPathWithShellAndKnownCliDirs, setPathEnvValue } from "../../desktop/src/main/services/ai/cliExecutableResolver";
 import { resolveAdeLayout } from "../../desktop/src/shared/adeLayout";
 import { createAgentChatService, flushAllQueuedTranscriptWrites, listMachineProviderAccountChatLoad, writeSessionLinearIssueContextFile } from "../../desktop/src/main/services/chat/agentChatService";
+import { waitForPiSdkCredentialWrites } from "../../desktop/src/main/services/chat/piSdkPool";
 import { createLaneRuntimeEnvResolver, createSessionLinearEnvResolver } from "../../desktop/src/main/services/pty/terminalSessionEnv";
 import { createChatRuntimeBudget } from "../../desktop/src/main/services/chat/chatRuntimeBudget";
 import { freeModelsRelayDepsFor, processFreeModelsRelay } from "../../desktop/src/main/services/freeModels/freeModelsRelay";
@@ -3679,7 +3680,13 @@ export async function createAdeRuntime(args: {
       ptyService.setMovedAwayCliLock((sessionId) => chatServiceForCliAccounts.getCliMoveLock(sessionId));
     }
     applyFastModePolicyRef = () => agentChatService?.applyFastModePolicy();
-    teardown.push(() => agentChatService?.forceDisposeAll?.());
+    teardown.push(() => {
+      agentChatService?.forceDisposeAll?.();
+      // The Pi workers just stopped may still be saving a refreshed sign-in,
+      // and on Windows they die with this brain. Bounded (inside the step's
+      // cap), and immediate when none is.
+      return waitForPiSdkCredentialWrites();
+    });
     // The brain's one sign-in sync (P5) reaches this runtime's chats and its
     // clients through these: idle processes end on a changed sign-in, and
     // Settings hears the change.

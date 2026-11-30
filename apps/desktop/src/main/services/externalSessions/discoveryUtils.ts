@@ -16,6 +16,7 @@ import {
   resolveCanonicalCommandLineLaunch,
 } from "../../../shared/shell";
 import { PRODUCT_NAME_PATTERN } from "../../../shared/brandNames";
+import { WORK_TAB_GUIDANCE_AFTER_PROMPT } from "../../../shared/cliLaunch";
 
 /**
  * The provider config home a transcript was found in, and the ADE launch
@@ -555,6 +556,8 @@ export function cleanExternalSessionUserText(raw: string): string | null {
   }
 
   text = text
+    // A Work-tab launch puts the person's prompt first and DAEX's guidance after it.
+    .replace(WORK_TAB_GUIDANCE_AFTER_PROMPT, " ")
     .replace(/<system-reminder>[\s\S]*?<\/system-reminder>/giu, " ")
     .replace(LAUNCH_DIRECTIVE_BLOCK, " ")
     .replace(CLI_PRIMER_BLOCK, " ")

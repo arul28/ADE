@@ -5475,15 +5475,21 @@ function registerChatRemoteCommands({ args, register }: RemoteCommandRegistratio
   });
   register("chat.listDrafts", { viewerAllowed: true }, async () =>
     listDrafts(requireService(args.db, "Database not available.")));
+  // The owner's paired phone, web client or desktop writes what its person
+  // typed, as `chat.send` does: the draft's delivery counts as theirs. A
+  // lane-share guest's (`context.author`) does not. Never read from `payload`.
   register("chat.createDraft", { viewerAllowed: true }, async (payload, context) =>
-    createDraft(requireService(args.db, "Database not available."), payload, { author: context.author ?? null }));
+    createDraft(requireService(args.db, "Database not available."), payload, {
+      author: context.author ?? null,
+      createdByPerson: !context.author,
+    }));
   register("chat.deleteDraft", { viewerAllowed: true }, async (payload) => {
     const id = typeof payload.id === "string" ? payload.id.trim() : "";
     if (!id) throw new Error("Missing draft id.");
     return deleteDraft(requireService(args.db, "Database not available."), id);
   });
-  register("chat.updateDraft", { viewerAllowed: true }, async (payload) =>
-    updateDraft(requireService(args.db, "Database not available."), payload));
+  register("chat.updateDraft", { viewerAllowed: true }, async (payload, context) =>
+    updateDraft(requireService(args.db, "Database not available."), payload, { byPerson: !context.author }));
   // Claim-first restore: the host deletes the row and hands back the text, and
   // a null result is the caller's signal that another machine got there first.
   register("chat.claimDraft", { viewerAllowed: true }, async (payload) => {

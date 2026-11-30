@@ -4956,6 +4956,17 @@ describe("ptyService", () => {
       const PI_ROOT = "/Users/ade-test/.pi/agent/sessions";
       const PI_FILE = `${PI_ROOT}/encoded/2026-01-01T00-00-00-000Z_${PI_SESSION_ID}.jsonl`;
 
+      // Pi's home is the harness's fake HOME. The host's USERPROFILE (always
+      // set on Windows) and Pi's own dir variables would otherwise win.
+      beforeEach(() => {
+        vi.stubEnv("USERPROFILE", "");
+        vi.stubEnv("PI_CODING_AGENT_DIR", "");
+        vi.stubEnv("PI_CODING_AGENT_SESSION_DIR", "");
+      });
+      afterEach(() => {
+        vi.unstubAllEnvs();
+      });
+
       /** A native Pi session on disk whose header predates the terminal. */
       function seedOldPiSession(cwd: string) {
         mocks.existsSyncResults.set(PI_ROOT, true);
@@ -10637,7 +10648,9 @@ describe("idle terminal check: what leaves the machine", () => {
 describe("a command another machine runs here once (remoteRunOnceShellLaunch)", () => {
   // The words a chat on another machine sends, and what its shell must not
   // expand: history, variables, command substitution, zsh `=cmd`, quotes.
-  const words = ["a b", "it's", "!x", "$HOME", "=x", "`id`", "50%", "\"q\"", "’curly’"];
+  // `"a b"` and `x="c d"` keep every space inside quotes, which Windows
+  // PowerShell 5.1 passes unwrapped (so they split); `%OS%` must not expand.
+  const words = ["a b", "it's", "!x", "$HOME", "=x", "`id`", "50%", "\"q\"", "’curly’", "\"a b\"", "x=\"c d\"", "e f\\", "%OS%"];
   const echo = "process.stdout.write(JSON.stringify([process.env.ADE_RUN_PROBE, ...process.argv.slice(1)]))";
 
   // Real shells, so the child process module and the file system are the real ones here.

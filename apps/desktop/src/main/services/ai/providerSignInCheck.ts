@@ -196,6 +196,10 @@ export function createProviderSignInCheck(deps: ProviderSignInCheckDeps) {
     if (verdict.state === "signed-in" && !signedInBefore && provider !== "pi" && provider !== "opencode") {
       noteProviderModelsChanged(provider);
     }
+    // Droid keeps its model list on disk; a login found dead drops it too.
+    if (provider === "droid" && verdict.state === "signed-out" && signedInBefore) {
+      noteProviderModelsChanged(provider);
+    }
     deps.dropStatusCaches();
     return {
       provider,

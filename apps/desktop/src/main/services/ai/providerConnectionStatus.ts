@@ -617,10 +617,13 @@ export async function buildProviderConnections(
       },
     ],
     blocker: droidBlocker,
-    signInState: signInStateFromFlags(droidFlags),
+    // Droid's saved login is encrypted, so the files only say one is there,
+    // not that Factory still takes it: "unknown" until a chat or the sign-in
+    // check (applied below) proves it either way. A key is a real answer.
+    signInState: droidCliOk && !droidCli?.verified && !factoryEnvAuth
+      ? "unknown"
+      : signInStateFromFlags(droidFlags),
   };
-  // Droid's saved login is encrypted, so the files only say one is there; a
-  // chat or the sign-in check says whether it still works.
   applyRuntimeHealth(droid, getProviderRuntimeHealth("droid"));
 
   const piInstallation = options?.piInstallation ?? null;
