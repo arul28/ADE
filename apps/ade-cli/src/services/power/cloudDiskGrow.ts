@@ -597,7 +597,11 @@ export function createCloudDiskGrower(deps: {
         // Grown, yet less free than this ask needs (other work wrote meanwhile): say so.
         const short = after && ask.needFreeBytes != null && after.freeBytes < ask.needFreeBytes
           ? ` That's less than the ${gb(ask.needFreeBytes)} asked for: free some space, or ask again.`
-          : "";
+          // This ask's own `--disk`, past the size's last whole step, stopped at it (`cloudDiskGrowFit`): say why it
+          // isn't the size asked for. An earlier grow waited on (`already`) may have been someone else's smaller one.
+          : !already && ask.toGb != null && toGb < ask.toGb
+            ? ` ${toGb} GB is the most this size's disk grows to (it grows in whole steps), not the ${ask.toGb} GB asked for.`
+            : "";
         return grew && after
           ? { state: "grown", fromGb, toGb, message: `This computer's disk grew to ${toGb} GB; ${gb(after.freeBytes)} is free now.${short}` }
           : { state: "growing", fromGb, toGb, message: `${BRAND.NAME} ${already ? "already " : ""}asked to grow this disk to ${toGb} GB, and the computer hasn't restarted yet. Try again in a few minutes.` };
