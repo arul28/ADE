@@ -10007,13 +10007,29 @@ describe("Pricing v3's ad price", () => {
 
     it("one wait per ask, from its start: a request still out is waited for inside the apps' 10 s, and a send's no card that comes late is asked about on the next look", async () => {
       vi.useFakeTimers({ toFake: ["setTimeout"] });
+      // The server's wait arms a 250 ms step (`turnWhenAnswered`). Other timers are the HTTP
+      // client's own (the sign-in check's key fetch), so a pending timer alone says nothing.
+      const fakeSetTimeout = globalThis.setTimeout;
+      let waitArmed = false;
+      globalThis.setTimeout = ((handler: () => void, ms?: number, ...rest: unknown[]) => {
+        if (ms === 250) waitArmed = true;
+        return fakeSetTimeout(handler, ms, ...rest);
+      }) as typeof setTimeout;
       try {
-        // Steps the server's clock with its waits, until the ask is answered.
+        // Steps the server's clock with its waits, until the ask is answered. The clock moves only
+        // once the server waits: before that the request is in real async work (the sign-in check),
+        // and a step then started the server's own wait late by however long that took on the
+        // machine running the test.
         const answered = async (pending: Promise<{ ad: Row | null; reason?: string }>, during?: (waited: number) => void) => {
           const start = clock;
           let answer: { ad: Row | null; reason?: string } | null = null;
           void pending.then((value) => { answer = value; });
           while (!answer) {
+            if (!waitArmed) {
+              await new Promise<void>((resolve) => setImmediate(resolve));
+              continue;
+            }
+            waitArmed = false;
             clock += 250;
             during?.(clock - start);
             await vi.advanceTimersByTimeAsync(250);
@@ -10045,6 +10061,7 @@ describe("Pricing v3's ad price", () => {
         expect((await ask({ turnId: "turn-late", messages: replyText })).ad).toMatchObject({ brand: "Neon" });
         expect(gravity).toHaveLength(1);
       } finally {
+        globalThis.setTimeout = fakeSetTimeout;
         vi.useRealTimers();
       }
     });
