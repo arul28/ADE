@@ -623,6 +623,14 @@ vendors (`shared/backgroundUtilityModel.ts`, `sessionNaming.ts`):
 - One-shots for Qwen, Kimi, Grok, Droid, Devin, Pi, Antigravity and Copilot are
   text only.
 - Helpers run as the chat's own provider account.
+- No automatic call runs on a self-hosted model (`chat/selfHostedModel.ts`):
+  LM Studio, Ollama, a local Pi provider, a DAEX custom provider on a private
+  or local address, or an `opencode.json`-only provider with no price
+  (`openCodeSelfDefined` from the OpenCode inventory). Such a server often
+  holds one model at a time, and a late title or status call reloads the old
+  model over the next chat's (#2712). The chat keeps a title from its words and
+  the agent's own `daex chat note`; the automatic status line, the auto title,
+  and CLI auto titles are skipped. A rename the user asks for still runs.
 - DAEX chats wait ~8 s for a native title, then name a still-default one. Cursor
   Cloud names stay Cursor's. `manuallyNamed: true` stops auto-titles.
   `daex chat generate-names` regenerates.
