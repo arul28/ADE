@@ -897,6 +897,36 @@ describe("explicit provider-thread continuity recovery", () => {
     service.forceDisposeAll();
   });
 
+  it("a Stop during the fork past a writer lock ends the send at once", async () => {
+    const session = await createPersistedCodexThread();
+    mockState.codexResponseOverrides.set("thread/resume", { error: { code: -32000, message: "thread thread-1 already has an active writer" } });
+    mockState.codexResponseOverrides.set("thread/fork", { thread: { id: "thread-fork" } });
+    // The fork's process never answers.
+    mockState.delayedCodexMethods.add("thread/fork");
+    const { service } = createService();
+
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      let outcome: unknown = null;
+      const sent = service.sendMessage({ sessionId: session.id, text: "Then stop." }, { awaitDispatch: true })
+        .then(() => "sent", (error: unknown) => error);
+      void sent.then((value) => { outcome = value; });
+      // Past the three lock waits (10 s): the fork is now running.
+      await vi.advanceTimersByTimeAsync(10_500);
+      await vi.waitFor(() => expect(mockState.codexRequestPayloads.some((payload) => payload.method === "thread/fork")).toBe(true));
+      await service.interrupt({ sessionId: session.id });
+      // Well short of the fork's own 30 s deadline.
+      await vi.advanceTimersByTimeAsync(100);
+      expect(outcome).toBeInstanceOf(Error);
+      expect((outcome as Error).message).toContain("Stopped before the turn started");
+    } finally {
+      vi.useRealTimers();
+    }
+    expect(mockState.codexRequestPayloads.some((payload) => payload.method === "turn/start")).toBe(false);
+    expect(readPersistedChatState(session.id).continuityRecovery).toBeUndefined();
+    expect(readPersistedChatState(session.id).threadId).toBe("thread-1");
+  });
+
   it("keeps a chat open when its explicit retry meets a held writer lock, and resumes the thread once it clears", async () => {
     const session = await createPersistedCodexThread();
     writePersistedChatState(session.id, {

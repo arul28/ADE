@@ -48865,6 +48865,7 @@ export function createAgentChatService(args: {
             timeoutMs: CODEX_WRITER_LOCK_FORK_TIMEOUT_MS,
             logger,
             sessionId: managed.session.id,
+            ...(stopSignal ? { signal: stopSignal } : {}),
           });
         }
       } catch (forkError) {
@@ -48874,8 +48875,8 @@ export function createAgentChatService(args: {
           error: forkError instanceof Error ? forkError.message : String(forkError),
         });
       }
-      if (!forkedThreadId) throw error;
       if (stopSignal?.aborted) throw codexResumeStoppedError();
+      if (!forkedThreadId) throw error;
       const response = await resumeCodexThread<CodexThreadLifecycleResponse>(
         runtime,
         { ...params, threadId: forkedThreadId },

@@ -48,7 +48,10 @@ export async function forkCodexThreadInEphemeralAppServer(args: {
   timeoutMs: number;
   logger: Logger;
   sessionId: string;
+  /** The chat's Stop: ends the fork at once (the process is killed, not waited on) and rejects. */
+  signal?: AbortSignal;
 }): Promise<string> {
+  if (args.signal?.aborted) throw new Error("The fork was stopped.");
   // `executable` is ADE's pinned Codex (resolveCodexExecutable); it never checks for its own update.
   const invocation = resolveCliSpawnInvocation(args.executable, [...CODEX_APP_SERVER_STARTUP_ARGS, ...codexDisableConfiguredMcpArgs(args.env, args.cwd), "app-server"], args.env);
   const proc = spawn(invocation.command, invocation.args, {
@@ -132,35 +135,51 @@ export async function forkCodexThreadInEphemeralAppServer(args: {
   const deadline = new Promise<never>((_, reject) => {
     timer = setTimeout(() => reject(new Error("Codex did not finish the fork in time.")), args.timeoutMs);
   });
+  let onAbort: (() => void) | null = null;
+  const stopped = new Promise<never>((_, reject) => {
+    onAbort = () => reject(new Error("The fork was stopped."));
+    args.signal?.addEventListener("abort", onAbort, { once: true });
+  });
+  stopped.catch(() => {});
   try {
-    return await Promise.race([fork, deadline]);
+    return await Promise.race([fork, deadline, stopped]);
   } finally {
     if (timer) clearTimeout(timer);
+    if (onAbort) args.signal?.removeEventListener("abort", onAbort);
     reader.close();
-    // The caller resumes the new thread in another process next, so the lock
-    // must be gone before this returns: wait for the exit, not just the signal.
-    proc.stdin.end();
-    let graceTimer: NodeJS.Timeout | null = null;
-    const exitedCleanly = await Promise.race([
-      exited.then(() => true),
-      new Promise<boolean>((resolve) => { graceTimer = setTimeout(() => resolve(false), EXIT_GRACE_MS); }),
-    ]);
-    if (graceTimer) clearTimeout(graceTimer);
-    if (!exitedCleanly) {
-      let killTimer: NodeJS.Timeout | null = null;
+    if (args.signal?.aborted) {
+      // Nothing resumes the fork after a Stop, so its lock need not be waited out.
       try {
-        killTimer = terminateChildProcessTree(proc, null);
+        terminateChildProcessTree(proc, null);
       } catch {
         // Already gone.
       }
-      let killWaitTimer: NodeJS.Timeout | null = null;
-      const exitedAfterKill = await Promise.race([
+    } else {
+      // The caller resumes the new thread in another process next, so the lock
+      // must be gone before this returns: wait for the exit, not just the signal.
+      proc.stdin.end();
+      let graceTimer: NodeJS.Timeout | null = null;
+      const exitedCleanly = await Promise.race([
         exited.then(() => true),
-        new Promise<boolean>((resolve) => { killWaitTimer = setTimeout(() => resolve(false), KILL_WAIT_MS); }),
+        new Promise<boolean>((resolve) => { graceTimer = setTimeout(() => resolve(false), EXIT_GRACE_MS); }),
       ]);
-      if (killWaitTimer) clearTimeout(killWaitTimer);
-      if (exitedAfterKill && killTimer) clearTimeout(killTimer);
-      args.logger.warn("agent_chat.codex_fork_host_killed", { sessionId: args.sessionId, exited: exitedAfterKill });
+      if (graceTimer) clearTimeout(graceTimer);
+      if (!exitedCleanly) {
+        let killTimer: NodeJS.Timeout | null = null;
+        try {
+          killTimer = terminateChildProcessTree(proc, null);
+        } catch {
+          // Already gone.
+        }
+        let killWaitTimer: NodeJS.Timeout | null = null;
+        const exitedAfterKill = await Promise.race([
+          exited.then(() => true),
+          new Promise<boolean>((resolve) => { killWaitTimer = setTimeout(() => resolve(false), KILL_WAIT_MS); }),
+        ]);
+        if (killWaitTimer) clearTimeout(killWaitTimer);
+        if (exitedAfterKill && killTimer) clearTimeout(killTimer);
+        args.logger.warn("agent_chat.codex_fork_host_killed", { sessionId: args.sessionId, exited: exitedAfterKill });
+      }
     }
   }
 }
